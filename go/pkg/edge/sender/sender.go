@@ -77,6 +77,17 @@ import (
 // gateway stops answering.
 const streamFinishTimeout = 5 * time.Second
 
+// minSessionDeadline is the minimum remaining context budget required before
+// opening a new EdgeRecordIngestService.Stream. Opening a stream with only a
+// few milliseconds left on the caller's deadline causes the gateway to abort
+// in awaiting_lane_open before the lane_open frame can even cross a WAN link.
+const minSessionDeadline = 500 * time.Millisecond
+
+// defaultLaneOpenTimeout bounds how long a session waits for lane_open_ack after
+// sending lane_open, so a half-open WAN stream fails fast instead of hanging
+// for the entire poll interval.
+const defaultLaneOpenTimeout = 10 * time.Second
+
 // sessionNonceBytes is the size of the fresh random nonce generated for each
 // lane-open handshake; within edgerecord's [MinNonceBytes, MaxNonceBytes].
 const sessionNonceBytes = 32
@@ -170,6 +181,9 @@ type Config struct {
 	// LATE_ADMISSION_REQUIRED into late storage BEFORE that resolution is persisted.
 	// An error leaves the acknowledgement replayable.
 	Relocate func(spool.Record) error
+	// LaneOpenTimeout bounds how long the sender waits for lane_open_ack after
+	// sending lane_open. Zero uses defaultLaneOpenTimeout.
+	LaneOpenTimeout time.Duration
 }
 
 func (c Config) validate() error {
@@ -262,6 +276,13 @@ func (s *Sender) runSession(ctx context.Context) (Result, error) {
 		return Result{RemoteResolvedThrough: s.spool.Resolved()}, ErrNoUnresolvedRecords
 	}
 
+	if err := ctx.Err(); err != nil {
+		return Result{}, fmt.Errorf("sender: open stream: %w", err)
+	}
+	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < minSessionDeadline {
+		return Result{}, fmt.Errorf("sender: insufficient deadline before lane_open: %w", context.DeadlineExceeded)
+	}
+
 	streamCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -293,13 +314,20 @@ func (s *Sender) runSession(ctx context.Context) (Result, error) {
 		return Result{}, fmt.Errorf("sender: built lane_open failed local validation: %w", err)
 	}
 
+	openTimeout := s.cfg.LaneOpenTimeout
+	if openTimeout <= 0 {
+		openTimeout = defaultLaneOpenTimeout
+	}
+	laneOpenTimer := time.AfterFunc(openTimeout, cancel)
 	if err := stream.Send(&edgev1.EdgeRecordClientMessage{
 		Payload: &edgev1.EdgeRecordClientMessage_LaneOpen{LaneOpen: open},
 	}); err != nil {
+		laneOpenTimer.Stop()
 		return Result{}, fmt.Errorf("sender: send lane_open: %w", err)
 	}
 
 	openAck, err := recvLaneOpenAck(stream, open)
+	laneOpenTimer.Stop()
 	if err != nil {
 		return Result{}, err
 	}
