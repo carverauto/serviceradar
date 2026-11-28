@@ -919,3 +919,88 @@ func TestRecoveryReceiptBarrierPrecedesTerminalPersistence(t *testing.T) {
 		})
 	}
 }
+
+type countingStreamClient struct {
+	calls int
+}
+
+func (c *countingStreamClient) Stream(_ context.Context, _ ...grpc.CallOption) (grpc.BidiStreamingClient[edgev1.EdgeRecordClientMessage, edgev1.EdgeRecordServerMessage], error) {
+	c.calls++
+	return nil, errors.New("unexpected Stream call")
+}
+
+func TestRunOnceSkipsStreamWhenRemainingDeadlineBelowMinimum(t *testing.T) {
+	sp, err := spool.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = sp.Close() }()
+
+	if _, err := sp.Append([]byte("0123456789abcdef"), []byte("payload")); err != nil {
+		t.Fatal(err)
+	}
+
+	client := &countingStreamClient{}
+	sender, err := New(sp, client, testConfig(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+
+	_, err = sender.RunOnce(ctx)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("RunOnce error = %v, want %v", err, context.DeadlineExceeded)
+	}
+	if client.calls != 0 {
+		t.Fatalf("Stream called %d times with insufficient deadline, want 0", client.calls)
+	}
+}
+
+type stalledLaneOpenServer struct {
+	edgev1.UnimplementedEdgeRecordIngestServiceServer
+}
+
+func (s *stalledLaneOpenServer) Stream(stream grpc.BidiStreamingServer[edgev1.EdgeRecordClientMessage, edgev1.EdgeRecordServerMessage]) error {
+	if _, err := stream.Recv(); err != nil {
+		return err
+	}
+	<-stream.Context().Done()
+	return stream.Context().Err()
+}
+
+func TestRunOnceBoundsLaneOpenHandshakeTimeout(t *testing.T) {
+	orig := laneOpenTimeout
+	laneOpenTimeout = 80 * time.Millisecond
+	t.Cleanup(func() { laneOpenTimeout = orig })
+
+	sp, err := spool.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = sp.Close() }()
+
+	if _, err := sp.Append([]byte("fedcba9876543210"), []byte("payload")); err != nil {
+		t.Fatal(err)
+	}
+
+	client := dialFakeIngest(t, &stalledLaneOpenServer{})
+	sender, err := New(sp, client, testConfig(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	start := time.Now()
+	_, err = sender.RunOnce(ctx)
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("RunOnce succeeded against stalled lane_open server, want error")
+	}
+	if elapsed >= 2*time.Second {
+		t.Fatalf("RunOnce waited %v for stalled lane_open_ack, want fast failure near %v", elapsed, laneOpenTimeout)
+	}
+}

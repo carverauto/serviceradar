@@ -207,6 +207,9 @@ func (s *edgeLaneSender) RunOnce(ctx context.Context) (edgesender.Result, error)
 	}
 	wrapped := false
 	for visited := 0; visited < spool.MaxGenerationPage; visited++ {
+		if err := ctx.Err(); err != nil {
+			return edgesender.Result{}, err
+		}
 		source, ok := s.store.NextLaneSource(s.lane, &s.ordinal)
 		if !ok {
 			if wrapped || s.ordinal == 0 {
@@ -306,6 +309,10 @@ func (s *edgeLateSender) RunOnce(ctx context.Context) (edgesender.Result, error)
 		errs []error
 	)
 	for _, source := range s.store.LateSources() {
+		if err := ctx.Err(); err != nil {
+			errs = append(errs, err)
+			break
+		}
 		config := edgesender.Config{
 			SpoolID: source.Identity.SpoolID, RouteProfile: source.Identity.Lane.RouteProfile,
 			TrafficClass:                 source.Identity.Lane.TrafficClass,
