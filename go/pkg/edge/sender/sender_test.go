@@ -920,13 +920,15 @@ func TestRecoveryReceiptBarrierPrecedesTerminalPersistence(t *testing.T) {
 	}
 }
 
+var errUnexpectedStreamCall = errors.New("unexpected Stream call")
+
 type countingStreamClient struct {
 	calls int
 }
 
 func (c *countingStreamClient) Stream(_ context.Context, _ ...grpc.CallOption) (grpc.BidiStreamingClient[edgev1.EdgeRecordClientMessage, edgev1.EdgeRecordServerMessage], error) {
 	c.calls++
-	return nil, errors.New("unexpected Stream call")
+	return nil, errUnexpectedStreamCall
 }
 
 func TestRunOnceSkipsStreamWhenRemainingDeadlineBelowMinimum(t *testing.T) {
@@ -971,9 +973,7 @@ func (s *stalledLaneOpenServer) Stream(stream grpc.BidiStreamingServer[edgev1.Ed
 }
 
 func TestRunOnceBoundsLaneOpenHandshakeTimeout(t *testing.T) {
-	orig := laneOpenTimeout
-	laneOpenTimeout = 80 * time.Millisecond
-	t.Cleanup(func() { laneOpenTimeout = orig })
+	const handshakeTimeout = 80 * time.Millisecond
 
 	sp, err := spool.Open(t.TempDir())
 	if err != nil {
@@ -985,8 +985,10 @@ func TestRunOnceBoundsLaneOpenHandshakeTimeout(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	cfg := testConfig(t)
+	cfg.LaneOpenTimeout = handshakeTimeout
 	client := dialFakeIngest(t, &stalledLaneOpenServer{})
-	sender, err := New(sp, client, testConfig(t))
+	sender, err := New(sp, client, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1001,6 +1003,6 @@ func TestRunOnceBoundsLaneOpenHandshakeTimeout(t *testing.T) {
 		t.Fatal("RunOnce succeeded against stalled lane_open server, want error")
 	}
 	if elapsed >= 2*time.Second {
-		t.Fatalf("RunOnce waited %v for stalled lane_open_ack, want fast failure near %v", elapsed, laneOpenTimeout)
+		t.Fatalf("RunOnce waited %v for stalled lane_open_ack, want fast failure near %v", elapsed, handshakeTimeout)
 	}
 }

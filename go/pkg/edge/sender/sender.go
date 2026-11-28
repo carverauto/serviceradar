@@ -83,10 +83,10 @@ const streamFinishTimeout = 5 * time.Second
 // in awaiting_lane_open before the lane_open frame can even cross a WAN link.
 const minSessionDeadline = 500 * time.Millisecond
 
-// laneOpenTimeout bounds how long a session waits for lane_open_ack after
+// defaultLaneOpenTimeout bounds how long a session waits for lane_open_ack after
 // sending lane_open, so a half-open WAN stream fails fast instead of hanging
-// for the entire poll interval. Overridden in unit tests.
-var laneOpenTimeout = 10 * time.Second
+// for the entire poll interval.
+const defaultLaneOpenTimeout = 10 * time.Second
 
 // sessionNonceBytes is the size of the fresh random nonce generated for each
 // lane-open handshake; within edgerecord's [MinNonceBytes, MaxNonceBytes].
@@ -181,6 +181,9 @@ type Config struct {
 	// LATE_ADMISSION_REQUIRED into late storage BEFORE that resolution is persisted.
 	// An error leaves the acknowledgement replayable.
 	Relocate func(spool.Record) error
+	// LaneOpenTimeout bounds how long the sender waits for lane_open_ack after
+	// sending lane_open. Zero uses defaultLaneOpenTimeout.
+	LaneOpenTimeout time.Duration
 }
 
 func (c Config) validate() error {
@@ -311,7 +314,11 @@ func (s *Sender) runSession(ctx context.Context) (Result, error) {
 		return Result{}, fmt.Errorf("sender: built lane_open failed local validation: %w", err)
 	}
 
-	laneOpenTimer := time.AfterFunc(laneOpenTimeout, cancel)
+	openTimeout := s.cfg.LaneOpenTimeout
+	if openTimeout <= 0 {
+		openTimeout = defaultLaneOpenTimeout
+	}
+	laneOpenTimer := time.AfterFunc(openTimeout, cancel)
 	if err := stream.Send(&edgev1.EdgeRecordClientMessage{
 		Payload: &edgev1.EdgeRecordClientMessage_LaneOpen{LaneOpen: open},
 	}); err != nil {
