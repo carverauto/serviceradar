@@ -47,6 +47,9 @@ and returns to the tile map on exit. These bounded map pages reuse the radial
 overview projection, including real attachment fans; older detail payloads
 without that profile retain their layered layout.
 
+The overview's "devices" total counts all active nodes in the published world,
+including external autonomous systems and SaaS destinations when present.
+
 The tiled world reads Dgraph's admitted topology view, including fresh and
 last-known stale attachment, hosted and inferred evidence alongside the canonical
 backbone. Stale links remain visible and marked stale, but never supply current
