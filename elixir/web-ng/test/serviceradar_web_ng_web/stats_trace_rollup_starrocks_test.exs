@@ -48,12 +48,25 @@ defmodule ServiceRadarWebNGWeb.StatsTraceRollupStarRocksTest do
       for _probe <- 1..3 do
         assert_received {:sql, sql}
         # A top-1 read, not MAX: MAX scans every row in the window.
-        assert sql =~ "DESC LIMIT 1"
+        assert [_, column, table] =
+                 Regex.run(
+                   ~r/\ASELECT `(\w+)` FROM serviceradar\.(\w+) .* ORDER BY `\1` DESC LIMIT 1\z/s,
+                   sql
+                 )
+
         refute sql =~ "MAX("
         refute sql =~ "NOW()"
         refute sql =~ "platform."
-        sql
+        {table, column, sql}
       end
+
+    assert probes |> Enum.map(&Tuple.delete_at(&1, 2)) |> Enum.sort() == [
+             {"otel_trace_summaries", "timestamp"},
+             {"otel_traces", "timestamp"},
+             {"traces_stats_5m", "bucket"}
+           ]
+
+    probes = Enum.map(probes, &elem(&1, 2))
 
     # traces_stats_5m is partitioned on `day`; a `bucket`-only cutoff scans
     # every partition the view holds. The raw tables partition on `timestamp`.
