@@ -56,10 +56,16 @@ unanswered probes), so a vanished immediate TCP peer is detected within about
 two minutes. Keepalive probes only that peer: when routers connect through the
 Gateway API TCPRoute, the peer is Envoy, and a router that vanishes without a
 FIN or RST is detected only when Envoy closes its side.
-`idle_timeout_secs` (default unset, `null`) closes a session that starts no
-message for that many seconds, logged at info. If you set it, keep it above
-every router's statistics interval, or healthy sessions reconnect and replay
-their full RIB.
+
+`idle_timeout_secs` closes an established session that starts no message for
+the configured interval and logs the closure at info level. In JSON, omit the
+setting or use `null` to disable it. A configured value must be an integer from
+1 to 604800 seconds (7 days). In Helm, set
+`bmpCollector.config.idleTimeoutSecs`; both an unset value and zero render as
+`null`. Set the timeout above the longest expected silence across all peers,
+including their statistics intervals where enabled, to avoid reconnects and
+full RIB replays.
+
 The collector reads its config only at startup; the Helm chart stamps the
 collector pod with a `checksum/config` annotation of the rendered config, so
 changing any setting through the chart rolls the collector. When the collector
