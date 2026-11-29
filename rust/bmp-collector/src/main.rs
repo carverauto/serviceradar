@@ -352,12 +352,26 @@ mod tests {
         frame
     }
 
+    /// RFC 7854 section 4.3: an Initiation carries both sysDescr (type 1) and
+    /// sysName (type 2) information TLVs.
     fn initiation_frame() -> Vec<u8> {
-        let sys_name = b"router01.example.com";
-        let mut tlv = vec![0, 2]; // sysName
-        tlv.extend_from_slice(&(sys_name.len() as u16).to_be_bytes());
-        tlv.extend_from_slice(sys_name);
-        bmp_frame(4, &tlv)
+        let mut tlvs = Vec::new();
+        for (tlv_type, value) in [
+            (1u16, &b"Example BMP router"[..]),
+            (2, b"router01.example.com"),
+        ] {
+            tlvs.extend_from_slice(&tlv_type.to_be_bytes());
+            tlvs.extend_from_slice(&(value.len() as u16).to_be_bytes());
+            tlvs.extend_from_slice(value);
+        }
+        bmp_frame(4, &tlvs)
+    }
+
+    /// Fails with `what` instead of hanging when an expected outcome never arrives.
+    async fn within<T>(limit: Duration, what: &str, future: impl Future<Output = T>) -> T {
+        tokio::time::timeout(limit, future)
+            .await
+            .unwrap_or_else(|_| panic!("{what} did not happen within {limit:?}"))
     }
 
     fn expect_frame(next: NextFrame) -> Bytes {
@@ -382,7 +396,13 @@ mod tests {
             .await;
             (result, Instant::now())
         });
-        let (result, closed_at) = session.await.unwrap();
+        let (result, closed_at) = within(
+            FRAME_TIMEOUT * 2,
+            "closing a silent new connection",
+            session,
+        )
+        .await
+        .unwrap();
         assert!(result.is_err(), "a silent connection held its session slot");
         assert_eq!(closed_at - connected, FRAME_TIMEOUT);
         assert_eq!(sessions.available_permits(), 1);
@@ -401,7 +421,8 @@ mod tests {
             })
             .await
         });
-        assert_eq!(&frames.recv().await.unwrap()[..], &initiation_frame()[..]);
+        let initiation = within(FRAME_TIMEOUT, "dispatching the Initiation", frames.recv()).await;
+        assert_eq!(&initiation.unwrap()[..], &initiation_frame()[..]);
         tokio::time::sleep(LONG_SILENCE).await;
         assert!(
             !session.is_finished(),
@@ -410,9 +431,18 @@ mod tests {
         // Statistics Report: zeroed per-peer header, no counters.
         let stats = bmp_frame(1, &[0; 46]);
         tx.write_all(&stats).await.unwrap();
-        assert_eq!(&frames.recv().await.unwrap()[..], &stats[..]);
+        let next = within(
+            FRAME_TIMEOUT,
+            "dispatching the message after idling",
+            frames.recv(),
+        )
+        .await;
+        assert_eq!(&next.unwrap()[..], &stats[..]);
         drop(tx);
-        session.await.unwrap().unwrap();
+        within(FRAME_TIMEOUT, "closing the session", session)
+            .await
+            .unwrap()
+            .unwrap();
     }
 
     #[tokio::test(start_paused = true)]
@@ -422,10 +452,14 @@ mod tests {
         tx.write_all(&bmp_frame(1, &[0; 46])).await.unwrap();
         tx.write_all(&initiation_frame()).await.unwrap();
         let mut dispatched = 0;
-        let result = read_session(&mut rx, peer, 1024, FRAME_TIMEOUT, None, |_| {
-            dispatched += 1;
-            async { Ok(()) }
-        })
+        let result = within(
+            FRAME_TIMEOUT * 2,
+            "closing a session that did not start with Initiation",
+            read_session(&mut rx, peer, 1024, FRAME_TIMEOUT, None, |_| {
+                dispatched += 1;
+                async { Ok(()) }
+            }),
+        )
         .await;
         assert!(result.is_ok(), "{result:?}");
         assert_eq!(dispatched, 0);
@@ -436,9 +470,13 @@ mod tests {
         let (_tx, mut rx) = tokio::io::duplex(64);
         let idle = Duration::from_secs(600);
         let started = Instant::now();
-        let next = read_frame(&mut rx, 256, FRAME_TIMEOUT, Some(idle))
-            .await
-            .unwrap();
+        let next = within(
+            idle * 2,
+            "the idle timeout",
+            read_frame(&mut rx, 256, FRAME_TIMEOUT, Some(idle)),
+        )
+        .await
+        .unwrap();
         assert!(matches!(next, NextFrame::Idle(d) if d == idle), "{next:?}");
         assert_eq!(started.elapsed(), idle);
     }
@@ -451,10 +489,14 @@ mod tests {
         tx.write_all(&initiation_frame()).await.unwrap();
         let connected = Instant::now();
         let mut dispatched = 0;
-        let result = read_session(&mut rx, peer, 1024, FRAME_TIMEOUT, Some(idle), |_| {
-            dispatched += 1;
-            async { Ok(()) }
-        })
+        let result = within(
+            idle * 2,
+            "closing an idle established session",
+            read_session(&mut rx, peer, 1024, FRAME_TIMEOUT, Some(idle), |_| {
+                dispatched += 1;
+                async { Ok(()) }
+            }),
+        )
         .await;
         assert!(result.is_ok(), "{result:?}");
         assert_eq!(dispatched, 1);
@@ -474,7 +516,9 @@ mod tests {
             tokio::time::sleep(LONG_SILENCE).await;
             tx.write_all(partial).await.unwrap();
             let stalled_at = Instant::now();
-            let (result, closed_at) = read.await.unwrap();
+            let (result, closed_at) = within(FRAME_TIMEOUT * 2, "expiring a stalled frame", read)
+                .await
+                .unwrap();
             assert!(
                 result
                     .unwrap_err()
@@ -542,7 +586,9 @@ mod tests {
             }
             tokio::time::sleep(Duration::from_secs(10)).await;
         }
-        let (result, closed_at) = read.await.unwrap();
+        let (result, closed_at) = within(FRAME_TIMEOUT * 4, "expiring a trickling frame", read)
+            .await
+            .unwrap();
         assert!(
             result
                 .unwrap_err()
