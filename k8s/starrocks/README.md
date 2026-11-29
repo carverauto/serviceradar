@@ -408,6 +408,11 @@ Before installing, for each cluster: label the ServiceRadar namespace (see
 ([Fresh install](#fresh-install), steps 1 and 2). The FE, BE and CN pods do not
 start until the Secret exists.
 
+An existing shared-data cluster whose CN data claims are not yet on the
+profile's class and size must not take the plain upgrade below: follow
+[Data cache disk](#data-cache-disk) instead. The plain upgrade applies to a
+new cluster, a shared-data cluster already migrated, or a shared-nothing one.
+
 ```bash
 ctx=<your-kube-context>
 helm repo add starrocks https://starrocks.github.io/starrocks-kubernetes-operator
