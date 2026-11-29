@@ -635,7 +635,17 @@ and takes one flag for the disk's class:
 --set starrocksCnSpec.storageSpec.storageClassName=<class>
 ```
 
-Without the flag the volume uses the cluster's default StorageClass. Each
+Without the flag the volume uses the cluster's default StorageClass. The
+overlay keeps logs and spill on `local-path`; on a cluster without that class,
+also pass these two, naming the class the rest of the cluster uses (the class
+the base profile's `starrocksCnSpec` flag named), on install and every upgrade:
+
+```bash
+--set starrocksCnSpec.storageSpec.logStorageClassName=<class>
+--set starrocksCnSpec.storageSpec.spillStorageClassName=<class>
+```
+
+Each
 filesystem behind that class needs 400Gi free for every compute node whose
 cache lands on it, and the class should bind with
 `volumeBindingMode: WaitForFirstConsumer`. An existing shared-data cluster opts
@@ -678,9 +688,10 @@ values later does not move an existing warehouse to another bucket.
   `elixir/serviceradar_core/priv/starrocks/`, and retargets it to
   `analytics.starrocks.database`. A failed step is logged and retried with
   backoff.
-- A warehouse created before daily partitioning is rebuilt in place at
-  startup while it keeps serving and taking writes. Peak storage is about twice
-  the in-retention data until the rebuild finishes.
+- Eligible telemetry tables whose layout predates daily partitioning are
+  rebuilt in place at startup while they keep serving and taking writes. Peak
+  storage for a table is about twice its in-retention data until its rebuild
+  finishes.
 - Core applies each dataset's retention, and holds the runtime memory settings
   below on every backend and compute node.
 

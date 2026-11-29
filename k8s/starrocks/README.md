@@ -280,10 +280,7 @@ When the nodes have a fast local disk (NVMe or SSD) to give the cache, layer
 overlay. It gives each compute node a 400Gi data volume, a fixed
 `datacache_disk_size = 350G` (a little below the volume, leaving room for
 spill, temporary files and the cached primary-key index) and
-`enable_datacache_disk_auto_adjust = false`. Logs and spill stay on
-`local-path`; on a cluster without that class, set
-`starrocksCnSpec.storageSpec.logStorageClassName` and `spillStorageClassName`
-to the class the rest of the cluster uses.
+`enable_datacache_disk_auto_adjust = false`.
 
 The data volume's class is one flag:
 
@@ -296,6 +293,17 @@ class whose volumes land on the dedicated disk. Do not use this overlay on a
 class that carves directories out of the node's root disk: with a fixed size
 and auto-adjust off, the cache can fill that disk. Pass the same choice, the
 flag with the same class or no flag, on every later upgrade.
+
+The overlay keeps logs and spill on `local-path`, because the flag above now
+names the cache disk's class instead of the class every other volume uses. On
+a cluster without `local-path`, also pass these two, naming the class the
+rest of the cluster uses (the class the base profile's `starrocksCnSpec` flag
+named), on install and on every later upgrade:
+
+```bash
+--set starrocksCnSpec.storageSpec.logStorageClassName=<class> \
+--set starrocksCnSpec.storageSpec.spillStorageClassName=<class>
+```
 
 Before installing, check two things about the class:
 
@@ -393,10 +401,10 @@ binding-mode checks above apply too.
      --set starrocksCnSpec.storageSpec.storageClassName="$class" \
      --set starrocksCnSpec.storageSpec.storageSize="$size" \
      --set starrocksCnSpec.storageSpec.logStorageClassName=local-path \
-     --set starrocksCnSpec.storageSpec.spillStorageClassName=local-path
-   k delete sts lab-cn --cascade=orphan
-   wait_for sts/lab-cn && check_templates \
-     || echo "claim templates are not as intended; stop here" >&2
+     --set starrocksCnSpec.storageSpec.spillStorageClassName=local-path \
+     && k delete sts lab-cn --cascade=orphan \
+     && wait_for sts/lab-cn && check_templates \
+     || { echo "upgrade failed or claim templates are not as intended; stop here" >&2; false; }
    ```
 
 2. Replace the compute nodes one at a time. For each ordinal, mark its old
@@ -431,8 +439,9 @@ binding-mode checks above apply too.
      -f k8s/starrocks/values-cluster.yaml \
      -f k8s/starrocks/values-cluster-shared-data.yaml \
      -f k8s/starrocks/values-cluster-shared-data-dedicated-cache.yaml \
-     --set starrocksCnSpec.storageSpec.storageClassName="$class"
-   k rollout status sts/lab-cn --timeout=60m
+     --set starrocksCnSpec.storageSpec.storageClassName="$class" \
+     && k rollout status sts/lab-cn --timeout=60m \
+     || { echo "upgrade or rollout failed; stop here" >&2; false; }
    ```
 
 Then check that every compute node's claim is Bound on the new class and
@@ -493,7 +502,9 @@ shared-data overlay.
 A shared-data cluster whose CN data claims match neither layout, for example
 one installed with its own class or size, keeps its installed values. Export
 them fresh immediately before each rollout that uses them, never from an
-earlier rollout. The export writes a temporary file and sets
+earlier rollout; for the root-password change in
+[Existing installation](#existing-installation), that is before the password
+changes. The export writes a temporary file and sets
 `cluster_values` only when `helm get values` succeeded and wrote something,
 so a failed export leaves `cluster_values` unset and the upgrades refuse to
 run instead of dropping the shared-data settings.
@@ -502,7 +513,6 @@ Set the context, then run exactly one of the four blocks after it.
 
 ```bash
 ctx='<your-kube-context>'
-unset cluster_values
 ```
 
 Shared-nothing:
@@ -522,7 +532,9 @@ StorageClass; for a cluster already running the 400Gi layout, read it from the
 claim template as in
 [Clusters already running a 400Gi cache volume](#clusters-already-running-a-400gi-cache-volume).
 To use the cluster's default class instead, leave out the `--set` part, and
-leave it out on every later upgrade too:
+leave it out on every later upgrade too. On a cluster without `local-path`,
+append the log and spill class flags from
+[Dedicated cache disk](#dedicated-cache-disk-opt-in) as well:
 
 ```bash
 cache_class='<cache-disk-storage-class>'
@@ -750,6 +762,16 @@ installed from this directory.
    fails with `fePasswordSecretName is required`, means the value is not
    reaching the chart.
 
+   Finally, prepare the cluster values for step 5 now, while the old login
+   still works: run the context block and exactly one selection block from
+   [Install](#install). For a shared-data cluster whose CN data claims match
+   neither layout, run the export now rather than reusing an earlier
+   `installed-values.yaml`. Do not go on to step 4 unless this prints them:
+
+   ```bash
+   echo "${cluster_values:?set cluster_values first}"
+   ```
+
 4. **Set the Frontend password by SQL, fed on stdin.** `printf` is a shell
    builtin, so the value appears in no process argument list. `env -u
    MYSQL_PWD` guarantees a passwordless login even if a pod already has
@@ -781,14 +803,12 @@ installed from this directory.
    rejoin, because it still starts without `MYSQL_PWD`. Go straight on.
 
 5. **Upgrade the cluster release with initPassword enabled and `isInstall`
-   false.** Pass the cluster values chosen in [Install](#install): the base
+   false.** Pass the cluster values prepared at the end of step 3: the base
    file alone for shared-nothing; the base plus the shared-data overlay, and
    the dedicated-cache overlay with its class flag where the compute nodes
-   have one, for shared-data; or the base plus its installed values for a
-   shared-data cluster whose CN data claims match neither layout. In that
-   last case, run the export from [Install](#install) again immediately
-   before this upgrade rather than reusing an earlier `installed-values.yaml`.
-   Moving onto a dedicated cache disk
+   have one, for shared-data; or the base plus its installed values, exported
+   in step 3, for a shared-data cluster whose CN data claims match neither
+   layout. Moving onto a dedicated cache disk
    ([Data cache disk](#data-cache-disk)) is a separate change; do it after
    this step, not with it.
 
