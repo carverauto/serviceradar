@@ -12,8 +12,8 @@
       tables' keys in `information_schema.tables_config`, cached per
       node for one minute (`current/0`, `forget/0`; a read under way when
       the node forgets is not cached), read uncached through an injected
-      connection for the schema migrator, the retention applier and the
-      legacy summary expiry.
+      connection for the retention applier and the legacy summary
+      expiry.
 - [ ] 2.2 Ship the partitioned `otel_traces` and `otel_trace_summaries` in
       `priv/starrocks/0022`, so a new warehouse is created on that layout;
       later migrations (0039, 0040, 0041) converge on it through the

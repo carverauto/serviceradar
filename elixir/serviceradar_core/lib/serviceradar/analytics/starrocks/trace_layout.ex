@@ -59,7 +59,7 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceLayout do
 
   With `:query` (an arity-1 SQL function) it is read now through that
   function, from `:database` (default `Env.database/0`); this is how the
-  schema migrator and the retention applier ask, on their own connections.
+  retention applier and the legacy summary expiry ask.
   Without it the per-node cached value is returned, read again once it is a
   minute old.
   """
@@ -86,43 +86,30 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceLayout do
     end
   end
 
-  @doc """
-  The layout of each named table that exists, classified against its base
-  table (the name up to any `__` suffix): `otel_traces` is `:partitioned`
-  when sorted by `(timestamp, trace_id)`, `otel_trace_summaries` when keyed
-  `(trace_id, day)`. A missing table is absent from the map.
-  """
-  @spec tables((String.t() -> {:ok, map()} | {:error, term()}), String.t(), [String.t()]) ::
-          {:ok, %{String.t() => layout()}} | {:error, term()}
-  def tables(query, database, names) do
+  defp detect(query, database) do
     sql =
       "SELECT TABLE_NAME, SORT_KEY, PRIMARY_KEY FROM information_schema.tables_config " <>
-        "WHERE TABLE_SCHEMA = '#{database}' AND TABLE_NAME IN (" <>
-        Enum.map_join(names, ", ", &"'#{&1}'") <> ")"
+        "WHERE TABLE_SCHEMA = '#{database}' AND TABLE_NAME IN ('#{@spans}', '#{@summaries}')"
 
     with {:ok, result} <- query.(sql) do
-      {:ok,
-       result
-       |> Map.get(:rows)
-       |> List.wrap()
-       |> Map.new(fn [table, sort_key, primary_key | _] ->
-         table = to_string(table)
-         base = table |> String.split("__") |> hd()
-         {table, classify(base, key_columns(sort_key), key_columns(primary_key))}
-       end)}
-    end
-  end
+      keys =
+        result
+        |> Map.get(:rows)
+        |> List.wrap()
+        |> Map.new(fn [table, sort_key, primary_key | _] ->
+          {to_string(table), {key_columns(sort_key), key_columns(primary_key)}}
+        end)
 
-  defp classify(@spans, @spans_sort_key, _primary), do: :partitioned
-  defp classify(@summaries, _sort, @summaries_primary_key), do: :partitioned
-  defp classify(_base, _sort, _primary), do: :legacy
+      case keys do
+        %{@spans => {@spans_sort_key, _}, @summaries => {_, @summaries_primary_key}} ->
+          {:ok, :partitioned}
 
-  defp detect(query, database) do
-    case tables(query, database, [@spans, @summaries]) do
-      {:ok, %{@spans => :partitioned, @summaries => :partitioned}} -> {:ok, :partitioned}
-      {:ok, %{@spans => _spans, @summaries => _summaries}} -> {:ok, :legacy}
-      {:ok, _missing} -> {:error, :no_trace_tables}
-      {:error, reason} -> {:error, reason}
+        %{@spans => _spans, @summaries => _summaries} ->
+          {:ok, :legacy}
+
+        _missing ->
+          {:error, :no_trace_tables}
+      end
     end
   end
 

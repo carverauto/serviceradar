@@ -369,7 +369,7 @@ defmodule ServiceRadar.Observability.TelemetryIndexReadTest do
       |> Ash.Query.for_read(:api_index)
       |> Ash.Query.filter(root_service_name == "api")
       |> Ash.Query.sort(timestamp: :desc)
-      |> Ash.Query.set_context(%{starrocks_query: summary_warehouse(parent, :legacy)})
+      |> Ash.Query.set_context(%{starrocks_query: legacy_summary_warehouse(parent)})
 
     assert {:ok, [summary]} =
              TelemetryIndexRead.read(
@@ -398,34 +398,6 @@ defmodule ServiceRadar.Observability.TelemetryIndexReadTest do
     refute summary_sql =~ "`day`"
     refute summary_sql =~ "ROW_NUMBER"
     assert summary.day == nil
-  end
-
-  # Which row of a trace the partitioned index serves, and what it counts,
-  # is StarRocks SQL; test/external/trace_table_migration_live_test.exs checks
-  # it against the engine. Here: the partitioned layout serves the stored
-  # `day` the legacy layout lacks.
-  test "serves the stored day of a summary from the partitioned layout" do
-    with_starrocks(true)
-    parent = self()
-
-    query =
-      OtelTraceSummary
-      |> Ash.Query.for_read(:api_index)
-      |> Ash.Query.filter(root_service_name == "api")
-      |> Ash.Query.sort(timestamp: :desc)
-      |> Ash.Query.page(limit: 10, count: true)
-      |> Ash.Query.set_context(%{starrocks_query: summary_warehouse(parent, :partitioned)})
-
-    assert {:ok, [summary], %{full_count: 1}} =
-             TelemetryIndexRead.read(
-               query,
-               :data_layer_query,
-               index_read_opts(OtelTraceSummary),
-               %{}
-             )
-
-    assert summary.trace_id == "abc123"
-    assert summary.day == ~U[2026-01-01 00:00:00.000000Z]
   end
 
   @sampled_at ~U[2026-01-01 00:00:00.000000Z]
@@ -647,39 +619,25 @@ defmodule ServiceRadar.Observability.TelemetryIndexReadTest do
      }}
   end
 
-  # The summary table on `layout`, answering its layout read itself and every
-  # other statement with one summary row (with a `day` when partitioned), or
-  # with a count.
-  defp summary_warehouse(parent, layout) do
-    {spans_sort_key, primary_key} =
-      if layout == :partitioned,
-        do: {"timestamp, trace_id", "trace_id, day"},
-        else: {"trace_id, timestamp", "trace_id"}
-
+  # The legacy summary table, answering its layout read itself and every
+  # other statement with one summary row, or with a count. Which row of a
+  # trace the partitioned index serves, its `day` and its count are StarRocks
+  # SQL, checked against the engine in
+  # test/external/trace_table_migration_live_test.exs.
+  defp legacy_summary_warehouse(parent) do
     fn
       "SELECT TABLE_NAME, SORT_KEY, PRIMARY_KEY FROM information_schema.tables_config" <> _ ->
         {:ok,
          %{
            rows: [
-             ["otel_traces", spans_sort_key, "trace_id, span_id, timestamp"],
-             ["otel_trace_summaries", "timestamp", primary_key]
+             ["otel_traces", "trace_id, timestamp", "trace_id, span_id, timestamp"],
+             ["otel_trace_summaries", "timestamp", "trace_id"]
            ]
          }}
 
       "SELECT COUNT(" <> _ = sql ->
         send(parent, {:sql, sql})
         {:ok, %{columns: ["count"], rows: [[1]]}}
-
-      sql when layout == :partitioned ->
-        {:ok, result} = reply_rows(sql, parent, :summary)
-        day = "2026-01-01 00:00:00"
-
-        {:ok,
-         %{
-           result
-           | columns: result.columns ++ ["day"],
-             rows: Enum.map(result.rows, &(&1 ++ [day]))
-         }}
 
       sql ->
         reply_rows(sql, parent, :summary)

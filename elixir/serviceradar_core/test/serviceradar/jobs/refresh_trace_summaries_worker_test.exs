@@ -256,7 +256,7 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorkerTest do
 
         sql ->
           send(test, {:sql, sql})
-          {:ok, %{num_rows: 0, rows: [[nil, nil, 0]]}}
+          {:ok, %{num_rows: 0, rows: []}}
       end
     end
 
@@ -302,10 +302,10 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorkerTest do
       assert {:ok, 0} =
                TraceSummaries.upsert(@from, @to, 30, now: @now, query: warehouse(:partitioned))
 
-      # An empty selection stops after reading its range: no write at all.
-      assert [range] = statements()
-      assert range =~ "SELECT MIN(`timestamp`), MAX(`timestamp`), COUNT(*) FROM cand"
-      assert range =~ "created_at > '2026-01-15 10:00:00.000000'"
+      # An empty selection stops after reading its dates: no write at all.
+      assert [dates] = statements()
+      refute dates =~ ~r/^\s*INSERT/i
+      assert dates =~ "created_at > '2026-01-15 10:00:00.000000'"
 
       assert {:ok, 0} = TraceSummaries.expire(30, now: @now, query: warehouse(:partitioned))
       assert statements() == []

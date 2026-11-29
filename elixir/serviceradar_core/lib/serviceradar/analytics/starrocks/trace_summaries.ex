@@ -53,9 +53,10 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
 
   The builder's input is the spans ingested in the run's window whose
   `timestamp` is at or after the candidate floor (`H` before the window's
-  end), as on the legacy layout. A run reads the time range of the selected
-  spans, so every later statement carries literal partition bounds, then
-  writes once, in one `INSERT` that:
+  end), as on the legacy layout. A run reads the dates of the selected
+  spans, so every later statement is bounded to the partitions those dates
+  need (a span far from the others does not widen it to the days between),
+  then writes once, in one `INSERT` that:
 
     1. finds each selected span's owner among the existing rows of its trace;
     2. for a trace with selected spans no existing row owns, makes a
@@ -69,9 +70,9 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
        rows that own a selected span, each from every span it owns.
 
   A row that owns no selected span is not written. A re-run writes the same
-  rows with the same values. The write takes only the selected spans inside
-  the range read first; after it the run re-reads the selected spans and
-  fails if one lies outside that range (a span that arrived in between), so
+  rows with the same values. The write takes only the selected spans on
+  the dates read first; after it the run re-reads the selected spans and
+  fails if one lies on another date (a span that arrived in between), so
   the worker's watermark holds and the next run covers it.
 
   ## Both layouts
@@ -335,47 +336,36 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
     end
   end
 
-  # The literal partition bounds of a run, or :none when nothing is selected.
+  # The dates of the selected spans, or :none when nothing is selected. Every
+  # later statement is bounded by them, date by date, so a span far from the
+  # others does not widen the read to the days between.
   #
-  # An existing row can own a selected span when its day is later than
-  # `lo - 1 day - H`; a candidate row is on a selected date. A written row's
-  # window therefore lies within `[span_lo, span_hi)`. The rows looked up to
-  # assign those spans are every row of a touched trace whose window can
-  # reach `span_lo`, with no upper bound on the day: a later row created
-  # first owns the spans in its window.
+  # A selected span on date d is owned by a row whose day is d - 1, d or
+  # d + 1 (H is under a day), and a candidate row is on d. A written row's
+  # spans therefore lie on d - 2 to d + 2, and the rows that can own one of
+  # those are on d - 3 to d + 3.
   defp bounds(ctx) do
-    range_sql = """
+    dates_sql = """
     WITH cand AS (#{candidates_sql(ctx)})
-    SELECT MIN(`timestamp`), MAX(`timestamp`), COUNT(*) FROM cand
+    SELECT DISTINCT date_trunc('day', `timestamp`) FROM cand
     """
 
-    with {:ok, %{rows: [[lo, hi, n | _]]}} <- run(range_sql, ctx.opts) do
-      if to_integer(n) == 0 do
-        {:ok, :none}
-      else
-        first_day = day_start(DateTime.shift(to_datetime(lo), second: -(@day_seconds + h())))
-        last_day = day_start(DateTime.shift(to_datetime(hi), second: h()))
-        span_lo = DateTime.shift(first_day, second: -h())
-
-        {:ok,
-         %{
-           lo: to_datetime(lo),
-           hi: to_datetime(hi),
-           rows_lo: day_start(DateTime.shift(span_lo, second: -(@day_seconds + h()))),
-           span_lo: span_lo,
-           span_hi: DateTime.shift(last_day, second: @day_seconds + h())
-         }}
+    with {:ok, %{rows: rows}} <- run(dates_sql, ctx.opts) do
+      case Enum.map(rows, fn [day | _] -> day |> to_datetime() |> DateTime.to_date() end) do
+        [] -> {:ok, :none}
+        dates -> {:ok, %{dates: dates |> Enum.uniq() |> Enum.sort(Date)}}
       end
     end
   end
 
-  # A selected span outside the first read's range, which arrived in between,
-  # was left out of the write; the run fails so the watermark holds.
+  # A selected span on a date the first read did not return, which arrived
+  # in between, was left out of the write; the run fails so the watermark
+  # holds.
   defp covered(ctx, bounds) do
     sql = """
     WITH cand AS (#{candidates_sql(ctx)})
     SELECT COUNT(*) FROM cand
-    WHERE `timestamp` < #{literal(bounds.lo)} OR `timestamp` > #{literal(bounds.hi)}
+    WHERE NOT #{on_dates("`timestamp`", bounds.dates, 0)}
     """
 
     with {:ok, %{rows: rows}} <- run(sql, ctx.opts) do
@@ -393,12 +383,38 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
     """
   end
 
-  # The write's selected spans, held to the range the partition bounds were
-  # read from, so every row it writes has its spans inside its window.
+  # The write's selected spans, held to the dates the bounds were read from,
+  # so every row it writes has its spans inside what the write reads.
   defp candidates_sql(ctx, bounds) do
-    candidates_sql(ctx) <>
-      "  AND `timestamp` >= #{literal(bounds.lo)} AND `timestamp` <= #{literal(bounds.hi)}\n"
+    candidates_sql(ctx) <> "  AND #{on_dates("`timestamp`", bounds.dates, 0)}\n"
   end
+
+  # `column` on a date within `spread` days of one of `dates`, as one range
+  # per run of consecutive dates, so each range prunes to its partitions.
+  defp on_dates(column, dates, spread) do
+    dates
+    |> Enum.flat_map(&Date.range(Date.add(&1, -spread), Date.add(&1, spread)))
+    |> Enum.uniq()
+    |> Enum.sort(Date)
+    |> Enum.chunk_while(
+      nil,
+      fn
+        date, nil -> {:cont, {date, date}}
+        date, {first, last} ->
+          if Date.diff(date, last) == 1,
+            do: {:cont, {first, date}},
+            else: {:cont, {first, last}, {date, date}}
+      end,
+      fn run -> {:cont, run, nil} end
+    )
+    |> Enum.map_join(" OR ", fn {first, last} ->
+      "(#{column} >= #{literal(midnight(first))} AND " <>
+        "#{column} < #{literal(midnight(Date.add(last, 1)))})"
+    end)
+    |> then(&"(#{&1})")
+  end
+
+  defp midnight(%Date{} = date), do: DateTime.new!(date, ~T[00:00:00], "Etc/UTC")
 
   defp in_window(ts, day) do
     "#{ts} >= DATE_SUB(#{day}, INTERVAL #{h()} SECOND) " <>
@@ -419,7 +435,7 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
     WITH cand AS (#{candidates_sql(ctx, bounds)}),
     existing AS (
       SELECT s.trace_id, s.day, s.created_at FROM #{summaries()} s
-      WHERE s.day >= #{literal(bounds.rows_lo)}
+      WHERE #{on_dates("s.day", bounds.dates, 3)}
         AND s.trace_id IN (SELECT trace_id FROM cand)
     ),
     unowned AS (
@@ -460,7 +476,7 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
              t.service_namespace, t.deployment_environment, t.kind, t.status_code,
              t.status_message, t.start_time_unix_nano, t.end_time_unix_nano, t.`timestamp`
       FROM #{spans()} t
-      WHERE t.`timestamp` >= #{literal(bounds.span_lo)} AND t.`timestamp` < #{literal(bounds.span_hi)}
+      WHERE #{on_dates("t.`timestamp`", bounds.dates, 2)}
         AND t.`timestamp` >= #{literal(ctx.retention_floor)}
         AND t.trace_id IN (SELECT trace_id FROM written)
     ),
@@ -535,9 +551,6 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
 
   defp candidate_floor(%DateTime{} = instant),
     do: DateTime.shift(instant, second: -@horizon_seconds)
-
-  defp day_start(%DateTime{} = instant),
-    do: DateTime.new!(DateTime.to_date(instant), ~T[00:00:00], "Etc/UTC")
 
   # A naive UTC DATETIME literal with microseconds.
   defp literal(%DateTime{} = instant) do

@@ -139,6 +139,48 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
       assert Enum.count(sent.(), &(&1 =~ ~r/^\s*INSERT/i)) == 1
     end
 
+    test "a far-future span is summarized without reading the days in between", ctx do
+      trace = "c017000000000000000000000000000c"
+      other = "d018000000000000000000000000000d"
+
+      spans!(ctx, [
+        span(trace, "s1", at(-5, ~T[10:00:00])),
+        span(trace, "s2", at(360, ~T[10:00:00]), parent: "s1", created: at(-5, ~T[10:00:40])),
+        # A day between them that this window selects nothing on.
+        span(other, "o1", at(180, ~T[10:00:00]), created: at(-30, ~T[10:00:00]))
+      ])
+
+      {recording, sent} = recording(ctx.query)
+      opts = Keyword.put(builder_opts(ctx), :query, recording)
+
+      assert {:ok, _} =
+               TraceSummaries.upsert(at(-5, ~T[09:59:00]), at(-5, ~T[10:01:00]), 30, opts)
+
+      assert rows_of(ctx, trace) == [
+               {trace, day(-5), at(-5, ~T[10:00:00]), 1},
+               {trace, day(360), at(360, ~T[10:00:00]), 1}
+             ]
+
+      assert [insert] = Enum.filter(sent.(), &(&1 =~ ~r/^\s*INSERT/i))
+
+      # StarRocks' own plan: every read of the span table skips the day
+      # between, so it selects at most two of its three partitions.
+      {:ok, %{rows: plan}} = ctx.query.("EXPLAIN " <> insert)
+      plan = Enum.map_join(plan, "\n", fn [line | _] -> to_string(line) end)
+
+      scans =
+        plan
+        |> String.split("OlapScanNode")
+        |> Enum.filter(&(&1 =~ ~r/TABLE: otel_traces\b/))
+        |> Enum.map(fn node ->
+          [selected, total] = Regex.run(~r/partitions=(\d+)\/(\d+)/, node, capture: :all_but_first)
+          {String.to_integer(selected), String.to_integer(total)}
+        end)
+
+      assert scans != []
+      assert Enum.all?(scans, fn {selected, total} -> total == 3 and selected <= 2 end)
+    end
+
     test "a row created first keeps its spans when an earlier day's row is created after it",
          ctx do
       trace = "e011000000000000000000000000000e"
@@ -234,8 +276,8 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
         span(late, "x1", at(-3, ~T[21:00:00]), created: at(-4, ~T[00:00:00]))
       ])
 
-      # The outlier is written right after the builder reads the range of the
-      # selection: ingested inside the window, stamped past its windows.
+      # The outlier is written right after the builder reads the dates of the
+      # selection: ingested inside the window, stamped on another date.
       outlier =
         span(late, "x2", at(-2, ~T[05:00:00]), parent: "x1", created: at(-3, ~T[10:00:40]))
 
@@ -244,7 +286,7 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
       query = fn sql ->
         result = ctx.query.(sql)
 
-        if sql =~ ~r/MAX\(`timestamp`\), COUNT\(\*\)/ and not Agent.get(written, & &1) do
+        if sql =~ ~r/SELECT DISTINCT date_trunc/ and not Agent.get(written, & &1) do
           Agent.update(written, fn _ -> true end)
           spans!(ctx, [outlier])
         end
@@ -485,7 +527,31 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
     spans!(ctx, [span(trace, "s1", at(-1, ~T[10:00:00]))])
     before = show_create(ctx)
 
-    assert {:ok, [_ | _]} = SchemaMigrator.migrate(migrator_opts(ctx))
+    # The ledger of a warehouse that applied the earlier 0022.
+    ledger = "#{ctx.database}.#{SchemaMigrator.ledger_table()}"
+    legacy_checksum = String.duplicate("0", 64)
+
+    {:ok, _} =
+      ctx.query.("""
+      CREATE TABLE #{ledger} (
+        version INT NOT NULL, name VARCHAR(255) NOT NULL, checksum VARCHAR(64) NOT NULL,
+        applied_at DATETIME NOT NULL
+      )
+      PRIMARY KEY (version) DISTRIBUTED BY HASH(version) BUCKETS 1
+      PROPERTIES ("replication_num" = "1")
+      """)
+
+    {:ok, _} =
+      ctx.query.(
+        "INSERT INTO #{ledger} VALUES (22, 'otel_traces', '#{legacy_checksum}', '2025-01-01 00:00:00')"
+      )
+
+    assert {:ok, applied} = SchemaMigrator.migrate(migrator_opts(ctx))
+    refute 22 in applied
+
+    assert {:ok, %{rows: [[^legacy_checksum]]}} =
+             ctx.query.("SELECT checksum FROM #{ledger} WHERE version = 22")
+
     assert layout(ctx) == :legacy
     assert show_create(ctx) == before
     assert span_ids(ctx, trace) == ["s1"]

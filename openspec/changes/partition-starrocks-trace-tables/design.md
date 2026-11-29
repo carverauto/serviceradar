@@ -314,9 +314,9 @@ neither `day` nor `created_at`, which the partitioned table requires
 (`NOT NULL`, no default), and the partitioned builder reads `day`, which the
 legacy table lacks. A failed run holds the worker's watermark, so the next
 run writes those spans. A reader still on `legacy` sends SQL valid on both
-layouts and can list a trace twice until the minute passes. The schema
-migrator and the retention applier read the layout uncached on their own
-connections, and so does the legacy summary expiry immediately before its
+layouts and can list a trace twice until the minute passes. The retention
+applier reads the layout uncached on its own connection, and so does the
+legacy summary expiry immediately before its
 `DELETE`, which therefore never reaches a partitioned table.
 
 **Every reader and writer branches on it.** On `legacy` each behaves exactly
