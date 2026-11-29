@@ -635,8 +635,11 @@ and takes one flag for the disk's class:
 --set starrocksCnSpec.storageSpec.storageClassName=<class>
 ```
 
-Without the flag the volume uses the cluster's default StorageClass. The
-overlay keeps logs and spill on `local-path`; on a cluster without that class,
+Without the flag the volume uses the cluster's default StorageClass, which is
+safe only when that default class provisions its volumes on the dedicated
+disk; a default class that carves directories out of the node's root disk,
+such as k3s's `local-path`, lets the fixed cache fill that disk, so pass the
+flag there. The overlay keeps logs and spill on `local-path`; on a cluster without that class,
 also pass these two, naming the class the rest of the cluster uses (the class
 the base profile's `starrocksCnSpec` flag named), on install and every upgrade:
 

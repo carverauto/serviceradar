@@ -24,7 +24,8 @@ install the provisioner, or name your own class at first install with
 flag for `starrocksBeSpec` (shared-nothing) or `starrocksCnSpec`
 (shared-data). Pass the same flags on every later upgrade: a volume's class
 is part of its StatefulSet claim template, which cannot change on a running
-cluster.
+cluster. The commands in [Install](#install) build these flags from one
+setting, `base_class`.
 
 ServiceRadar's own development clusters (kube contexts `carverauto` and
 `farm01`) run these same files: `carverauto` the shared-data overlay with a
@@ -345,16 +346,23 @@ and keep that apart from the cache settings in `cn.conf`, whose change rolls
 the nodes on its own. Name the class explicitly here, even when it is the
 cluster default, so the checks below can compare it.
 
-Start by setting the context and the new volume's class and size, and four
-helpers: `wait_for` waits up to five minutes for an object to exist and
-fails on any lookup error other than NotFound; `check_templates` fails
-unless the StatefulSet's data claim template has that class and size and
-every other claim template is on `local-path`; `ordinals` lists the
-StatefulSet's ordinals from its replica count; `check_claim` fails unless a
-compute node's data claim is Bound on that class and size.
+Start by running the context block in [Install](#install), which sets the
+context, `base_class` (the class of every volume but the cache) and
+`storage_flags` (the flags that keep those volumes on it). Then set the new
+volume's class and size, and six helpers: `wait_for` waits up to five
+minutes for an object to exist and fails on any lookup error other than
+NotFound; `on_base_class` fails unless every claim template of a StatefulSet,
+apart from the CN data one, is on `base_class`; `check_templates` fails
+unless the CN data claim template has the new class and size and every
+other CN claim template is on `base_class`; `wait_newer` waits up to five
+minutes for the CN StatefulSet's generation to pass a given one;
+`ordinals` lists the StatefulSet's ordinals from its replica count;
+`check_claim` fails unless a compute node's data claim is Bound on the new
+class and size.
 
 ```bash
-ctx='<your-kube-context>' class='<storageClassName>' size='400Gi'
+: "${ctx:?run the Install context block first}" "${base_class:?run the Install context block first}" "${storage_flags:?run the Install context block first}"
+class='<storageClassName>' size='400Gi'
 k() { kubectl --context "$ctx" -n starrocks "$@"; }
 wait_for() {
   for _ in $(seq 60); do
@@ -364,11 +372,23 @@ wait_for() {
   done
   echo "timed out waiting for $1" >&2; return 1
 }
+on_base_class() {
+  tpl=$(k get sts "$1" -o jsonpath='{range .spec.volumeClaimTemplates[*]}{.metadata.name} {.spec.storageClassName}{"\n"}{end}') || return 1
+  echo "$tpl"
+  [ -n "$tpl" ] && echo "$tpl" | awk -v c="$base_class" '$1 != "cn-data" && $2 != c { bad = 1 } END { exit bad }'
+}
 check_templates() {
   tpl=$(k get sts lab-cn -o jsonpath='{range .spec.volumeClaimTemplates[*]}{.metadata.name} {.spec.storageClassName} {.spec.resources.requests.storage}{"\n"}{end}') || return 1
   echo "$tpl"
-  echo "$tpl" | grep -qx "cn-data $class $size" || return 1
-  ! echo "$tpl" | grep -v '^cn-data ' | grep -vq '^[^ ]* local-path '
+  echo "$tpl" | grep -qx "cn-data $class $size" && on_base_class lab-cn >/dev/null
+}
+wait_newer() {
+  for _ in $(seq 60); do
+    g=$(k get sts lab-cn -o jsonpath='{.metadata.generation}') || return 1
+    [ "$g" -gt "$1" ] && return 0
+    sleep 5
+  done
+  echo "timed out waiting for lab-cn to change" >&2; return 1
 }
 ordinals() {
   r=$(k get sts lab-cn -o jsonpath='{.spec.replicas}') && [ "$r" -gt 0 ] && seq 0 $((r - 1))
@@ -391,20 +411,22 @@ binding-mode checks above apply too.
    values plus the dedicated overlay's storage settings as flags, not the
    overlay itself. Then delete the CN StatefulSet without its pods so the
    operator recreates it, and stop unless its claim templates are the
-   intended ones:
+   intended ones. The block first checks that the frontends and every
+   compute-node volume but the cache are on `base_class`, so the flags
+   cannot move them:
 
    ```bash
-   helm upgrade starrocks-lab starrocks/starrocks \
+   on_base_class lab-fe && on_base_class lab-cn \
+     && helm upgrade starrocks-lab starrocks/starrocks \
      --kube-context "$ctx" --namespace starrocks --version 1.11.7 \
      -f k8s/starrocks/values-cluster.yaml \
      -f k8s/starrocks/values-cluster-shared-data.yaml \
+     $storage_flags \
      --set starrocksCnSpec.storageSpec.storageClassName="$class" \
      --set starrocksCnSpec.storageSpec.storageSize="$size" \
-     --set starrocksCnSpec.storageSpec.logStorageClassName=local-path \
-     --set starrocksCnSpec.storageSpec.spillStorageClassName=local-path \
      && k delete sts lab-cn --cascade=orphan \
      && wait_for sts/lab-cn && check_templates \
-     || { echo "upgrade failed or claim templates are not as intended; stop here" >&2; false; }
+     || { echo "a check or the upgrade failed, or the claim templates are not as intended; stop here" >&2; false; }
    ```
 
 2. Replace the compute nodes one at a time. For each ordinal, mark its old
@@ -431,15 +453,20 @@ binding-mode checks above apply too.
 
 3. Upgrade with the dedicated-cache overlay and the same class. The claim
    templates are already what it renders, so only `cn.conf` changes, and the
-   nodes roll once more:
+   nodes roll once more. The block waits for the operator to apply the change
+   to the StatefulSet before it waits for the roll, so it cannot report the
+   old, already-ready revision:
 
    ```bash
-   helm upgrade starrocks-lab starrocks/starrocks \
+   gen=$(k get sts lab-cn -o jsonpath='{.metadata.generation}') \
+     && helm upgrade starrocks-lab starrocks/starrocks \
      --kube-context "$ctx" --namespace starrocks --version 1.11.7 \
      -f k8s/starrocks/values-cluster.yaml \
      -f k8s/starrocks/values-cluster-shared-data.yaml \
      -f k8s/starrocks/values-cluster-shared-data-dedicated-cache.yaml \
+     $storage_flags \
      --set starrocksCnSpec.storageSpec.storageClassName="$class" \
+     && wait_newer "$gen" \
      && k rollout status sts/lab-cn --timeout=60m \
      || { echo "upgrade or rollout failed; stop here" >&2; false; }
    ```
@@ -509,22 +536,28 @@ changes. The export writes a temporary file and sets
 so a failed export leaves `cluster_values` unset and the upgrades refuse to
 run instead of dropping the shared-data settings.
 
-Set the context, then run exactly one of the four blocks after it.
+Set the context and `base_class`, the StorageClass of every volume except a
+dedicated cache: `local-path` for the profiles as shipped, or the class the
+cluster was installed with in its place. `storage_flags` keeps those volumes
+on it; every block below and every upgrade passes it. Then run exactly one of
+the four blocks after it.
 
 ```bash
 ctx='<your-kube-context>'
+base_class='local-path'
+storage_flags="--set starrocksFESpec.storageSpec.storageClassName=$base_class --set starrocksBeSpec.storageSpec.storageClassName=$base_class --set starrocksCnSpec.storageSpec.logStorageClassName=$base_class --set starrocksCnSpec.storageSpec.spillStorageClassName=$base_class"
 ```
 
 Shared-nothing:
 
 ```bash
-cluster_values="-f k8s/starrocks/values-cluster.yaml"
+cluster_values="-f k8s/starrocks/values-cluster.yaml ${storage_flags:?}"
 ```
 
 Shared-data with the default, auto-sized cache:
 
 ```bash
-cluster_values="-f k8s/starrocks/values-cluster.yaml -f k8s/starrocks/values-cluster-shared-data.yaml"
+cluster_values="-f k8s/starrocks/values-cluster.yaml -f k8s/starrocks/values-cluster-shared-data.yaml ${storage_flags:?} --set starrocksCnSpec.storageSpec.storageClassName=$base_class"
 ```
 
 Shared-data with a dedicated cache disk. Set `cache_class` to the disk's
@@ -532,13 +565,12 @@ StorageClass; for a cluster already running the 400Gi layout, read it from the
 claim template as in
 [Clusters already running a 400Gi cache volume](#clusters-already-running-a-400gi-cache-volume).
 To use the cluster's default class instead, leave out the `--set` part, and
-leave it out on every later upgrade too. On a cluster without `local-path`,
-append the log and spill class flags from
-[Dedicated cache disk](#dedicated-cache-disk-opt-in) as well:
+leave it out on every later upgrade too (`storage_flags` already keeps logs
+and spill on `base_class`):
 
 ```bash
 cache_class='<cache-disk-storage-class>'
-cluster_values="-f k8s/starrocks/values-cluster.yaml -f k8s/starrocks/values-cluster-shared-data.yaml -f k8s/starrocks/values-cluster-shared-data-dedicated-cache.yaml --set starrocksCnSpec.storageSpec.storageClassName=${cache_class:?set cache_class first}"
+cluster_values="-f k8s/starrocks/values-cluster.yaml -f k8s/starrocks/values-cluster-shared-data.yaml -f k8s/starrocks/values-cluster-shared-data-dedicated-cache.yaml ${storage_flags:?} --set starrocksCnSpec.storageSpec.storageClassName=${cache_class:?set cache_class first}"
 ```
 
 Shared-data whose CN data claims match neither layout:
@@ -664,6 +696,9 @@ no setting that turns that off, deliberately.
 
 ### Fresh install
 
+Set `ctx` first, with the context block in [Install](#install); every command
+below passes it.
+
 1. Generate the password into a local file only you can read. It never goes on
    a command line, into shell history, or into a values file:
 
@@ -676,15 +711,15 @@ no setting that turns that off, deliberately.
    printing the value:
 
    ```bash
-   kubectl -n starrocks create secret generic starrocks-root-password \
+   kubectl --context "$ctx" -n starrocks create secret generic starrocks-root-password \
      --from-file=password=starrocks-root-password
-   kubectl -n <serviceradar-namespace> create secret generic serviceradar-starrocks-fe \
+   kubectl --context "$ctx" -n <serviceradar-namespace> create secret generic serviceradar-starrocks-fe \
      --from-file=password=starrocks-root-password
 
    sha256sum < starrocks-root-password
-   kubectl -n starrocks get secret starrocks-root-password \
+   kubectl --context "$ctx" -n starrocks get secret starrocks-root-password \
      -o jsonpath='{.data.password}' | base64 -d | sha256sum
-   kubectl -n <serviceradar-namespace> get secret serviceradar-starrocks-fe \
+   kubectl --context "$ctx" -n <serviceradar-namespace> get secret serviceradar-starrocks-fe \
      -o jsonpath='{.data.password}' | base64 -d | sha256sum
    ```
 
@@ -697,7 +732,7 @@ no setting that turns that off, deliberately.
    which sets the password once the leader FE answers:
 
    ```bash
-   kubectl -n starrocks logs job/lab-initpwd   # "Successfully modified password"
+   kubectl --context "$ctx" -n starrocks logs job/lab-initpwd   # "Successfully modified password"
    ```
 
    `isInstall: true` only has effect on a first `helm install`. A renderer that
@@ -722,6 +757,10 @@ back to back.
 Placeholders: `<serviceradar-namespace>` is the ServiceRadar release's
 namespace; the FE pods are `lab-fe-0..2` and the release `starrocks-lab`, as
 installed from this directory.
+
+Before step 1, run the context block in [Install](#install) once, in the shell
+you will use for every step. Every command below passes that `ctx`, so the
+Secrets, the password change and the upgrade all reach the same cluster.
 
 1. **Generate the password into a local file** (mode 600, no trailing newline):
 
@@ -763,8 +802,8 @@ installed from this directory.
    reaching the chart.
 
    Finally, prepare the cluster values for step 5 now, while the old login
-   still works: run the context block and exactly one selection block from
-   [Install](#install). For a shared-data cluster whose CN data claims match
+   still works: run exactly one selection block from [Install](#install),
+   in the same shell, without running the context block again. For a shared-data cluster whose CN data claims match
    neither layout, run the export now rather than reusing an earlier
    `installed-values.yaml`. Do not go on to step 4 unless this prints them:
 
@@ -778,22 +817,22 @@ installed from this directory.
    `MYSQL_PWD` injected. Run it against the leader FE:
 
    ```bash
-   kubectl -n starrocks exec lab-fe-0 -- env -u MYSQL_PWD \
+   kubectl --context "$ctx" -n starrocks exec lab-fe-0 -- env -u MYSQL_PWD \
      mysql -h 127.0.0.1 -P 9030 -u root -e 'SHOW FRONTENDS\G' \
      | grep -E '^ *(Name|Role):'          # pick the pod whose Role is LEADER
 
    printf "SET PASSWORD = PASSWORD('%s');\n" "$(cat starrocks-root-password)" \
-     | kubectl -n starrocks exec -i <leader-fe-pod> -- env -u MYSQL_PWD \
+     | kubectl --context "$ctx" -n starrocks exec -i <leader-fe-pod> -- env -u MYSQL_PWD \
          mysql -h 127.0.0.1 -P 9030 -u root
    ```
 
    Confirm at once that the old login is gone and the new one works:
 
    ```bash
-   kubectl -n starrocks exec lab-fe-0 -- env -u MYSQL_PWD \
+   kubectl --context "$ctx" -n starrocks exec lab-fe-0 -- env -u MYSQL_PWD \
      mysql -h 127.0.0.1 -P 9030 -u root -e 'SELECT 1'
    # expect: ERROR 1045 (28000): Access denied for user 'root' ...
-   kubectl -n starrocks exec -i lab-fe-0 -- sh -c \
+   kubectl --context "$ctx" -n starrocks exec -i lab-fe-0 -- sh -c \
      'read -r p; MYSQL_PWD="$p" exec mysql -h 127.0.0.1 -P 9030 -u root -e "SELECT 1"' \
      < starrocks-root-password
    # expect: 1
@@ -824,10 +863,10 @@ installed from this directory.
    wiring and wait for the roll:
 
    ```bash
-   kubectl -n starrocks get sts lab-fe \
+   kubectl --context "$ctx" -n starrocks get sts lab-fe \
      -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="MYSQL_PWD")].valueFrom.secretKeyRef.name}{"\n"}'
    # expect: starrocks-root-password   (same for lab-be, or lab-cn on shared-data)
-   kubectl -n starrocks get pods -w
+   kubectl --context "$ctx" -n starrocks get pods -w
    ```
 
 6. **Roll ServiceRadar** with the change from step 3 (`helm upgrade`, or
@@ -836,11 +875,11 @@ installed from this directory.
 
    ```bash
    for d in serviceradar-core serviceradar-web-ng; do
-     kubectl -n <serviceradar-namespace> get deploy "$d" \
+     kubectl --context "$ctx" -n <serviceradar-namespace> get deploy "$d" \
        -o jsonpath='{.metadata.name}{" "}{.spec.template.spec.containers[0].env[?(@.name=="SERVICERADAR_STARROCKS_PASSWORD")].valueFrom.secretKeyRef.name}{"\n"}'
    done
-   kubectl -n <serviceradar-namespace> rollout status deploy/serviceradar-core
-   kubectl -n <serviceradar-namespace> rollout status deploy/serviceradar-web-ng
+   kubectl --context "$ctx" -n <serviceradar-namespace> rollout status deploy/serviceradar-core
+   kubectl --context "$ctx" -n <serviceradar-namespace> rollout status deploy/serviceradar-web-ng
    ```
 
    Each line must end in `serviceradar-starrocks-fe`.
@@ -851,27 +890,27 @@ installed from this directory.
    ```bash
    # Passwordless login is refused (on every FE, not just one).
    for i in 0 1 2; do
-     kubectl -n starrocks exec lab-fe-$i -- env -u MYSQL_PWD \
+     kubectl --context "$ctx" -n starrocks exec lab-fe-$i -- env -u MYSQL_PWD \
        mysql -h 127.0.0.1 -P 9030 -u root -e 'SELECT 1' 2>&1 | head -1
    done
    # expect three times: ERROR 1045 (28000) ...  -- a "1" means it still logs in
 
    # The cluster re-formed with the password (the pods' own MYSQL_PWD).
-   kubectl -n starrocks exec lab-fe-0 -- mysql -h 127.0.0.1 -P 9030 -u root \
+   kubectl --context "$ctx" -n starrocks exec lab-fe-0 -- mysql -h 127.0.0.1 -P 9030 -u root \
      -e 'SHOW FRONTENDS\G SHOW BACKENDS\G SHOW COMPUTE NODES\G' | grep -c 'Alive: true'
    # expect: FE replicas + BE (or CN) replicas
 
    # The application has no authentication errors since its rollout finished.
    # Pick --since so the window starts AFTER step 6 completed.
    for app in serviceradar-core serviceradar-web-ng; do
-     kubectl -n <serviceradar-namespace> logs -l app=$app --since=10m --prefix \
+     kubectl --context "$ctx" -n <serviceradar-namespace> logs -l app=$app --since=10m --prefix \
        | grep -ciE 'access denied|1045|StarRocks warehouse load failed'
    done
    # expect: 0 and 0 -- on anything else, print the lines (drop -c) and read them
 
    # Rows are still landing: run twice a few minutes apart; the value must
    # advance and be later than the step 6 rollout.
-   kubectl -n starrocks exec lab-fe-0 -- mysql -h 127.0.0.1 -P 9030 -u root \
+   kubectl --context "$ctx" -n starrocks exec lab-fe-0 -- mysql -h 127.0.0.1 -P 9030 -u root \
      -e 'SELECT MAX(`timestamp`) FROM serviceradar.timeseries_metrics; SELECT MAX(`time`) FROM serviceradar.ocsf_network_activity'
    ```
 
@@ -891,14 +930,14 @@ release back together, then roll ServiceRadar back to its previous revision
 # 1. Clear the password. The first stdin line is the current password, read
 #    into MYSQL_PWD inside the pod; the rest of stdin is the SQL.
 { cat starrocks-root-password; printf '\n%s\n' "SET PASSWORD = PASSWORD('');"; } \
-  | kubectl -n starrocks exec -i lab-fe-0 -- sh -c \
+  | kubectl --context "$ctx" -n starrocks exec -i lab-fe-0 -- sh -c \
       'read -r p; MYSQL_PWD="$p" exec mysql -h 127.0.0.1 -P 9030 -u root'
 # 2. Roll the cluster release back to before step 5 (removes MYSQL_PWD; the
 #    operator rolls every StarRocks pod).
-helm -n starrocks history starrocks-lab
-helm -n starrocks rollback starrocks-lab <revision-before-step-5>
+helm --kube-context "$ctx" -n starrocks history starrocks-lab
+helm --kube-context "$ctx" -n starrocks rollback starrocks-lab <revision-before-step-5>
 # 3. Roll ServiceRadar back to before step 6.
-helm -n <serviceradar-namespace> rollback serviceradar <revision-before-step-6>
+helm --kube-context "$ctx" -n <serviceradar-namespace> rollback serviceradar <revision-before-step-6>
 ```
 
 Until step 2 has rolled every pod, a StarRocks pod that restarts carries a
@@ -911,7 +950,7 @@ source, with the same ordering.
 Same lockstep: write the new value to a file (step 1), set it by SQL logging
 in with the OLD one, update BOTH Secrets from the new file (`kubectl create
 secret ... --dry-run=client -o yaml | kubectl apply -f -`), then restart the
-StarRocks pods (`kubectl -n starrocks rollout restart sts/lab-fe sts/lab-be`,
+StarRocks pods (`kubectl --context "$ctx" -n starrocks rollout restart sts/lab-fe sts/lab-be`,
 or `sts/lab-cn`) and ServiceRadar. A Secret change reaches a running pod's
 `MYSQL_PWD` only when the pod restarts, so a pod that restarts on its own
 before the Secret is updated cannot rejoin.
