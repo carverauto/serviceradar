@@ -594,7 +594,7 @@ pub(super) fn to_sql_and_params(
         && let Some(normalized) = metric_aggregate_plan(plan, &spec)?
     {
         if let Some(database) = database {
-            let response = super::starrocks::translate_raw(&normalized, database)?;
+            let response = super::starrocks::translate_raw(&normalized, database, None)?;
             return Ok((response.sql, response.params));
         }
         if normalized.downsample.is_some() {

@@ -25,6 +25,13 @@ pub struct AppConfig {
     pub max_cursor_offset: i64,
     pub request_timeout: Duration,
     pub db_statement_timeout: Duration,
+    /// The trace summary writer's late-span horizon, in seconds
+    /// (`TraceSummaries.horizon_seconds/0` in core). StarRocks trace summary
+    /// queries bound the summary's fixed `day` partition column with it, so it
+    /// must be the writer's own value: SRQL holds no copy. The embedding caller
+    /// sets it per translate call; `None` makes StarRocks summary queries fail
+    /// closed instead of compiling without the partition bound.
+    pub trace_summary_horizon_seconds: Option<i64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -122,6 +129,7 @@ impl AppConfig {
             max_cursor_offset: raw.srql_max_cursor_offset.max(0),
             request_timeout: Duration::from_secs(raw.srql_request_timeout_secs.max(1)),
             db_statement_timeout: Duration::from_secs(raw.srql_db_statement_timeout_secs.max(1)),
+            trace_summary_horizon_seconds: None,
         })
     }
 
@@ -141,6 +149,7 @@ impl AppConfig {
             max_cursor_offset: default_max_cursor_offset(),
             request_timeout: Duration::from_secs(default_timeout_secs()),
             db_statement_timeout: Duration::from_secs(default_db_statement_timeout_secs()),
+            trace_summary_horizon_seconds: None,
         }
     }
 }

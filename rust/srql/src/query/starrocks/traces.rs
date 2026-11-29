@@ -26,6 +26,10 @@
 //!   computes the same buckets from `otel_traces` when a view is behind.
 //! * Summary `stats:` uses the CNPG parser, so both accept the same
 //!   expressions; it is one row of the aliased values, as on CNPG.
+//! * Summaries are partitioned on a fixed `day` (the date of the earliest span
+//!   a row was created from). Summary queries add a `day` bound derived from
+//!   their time window and the writer's late-span horizon, which the caller
+//!   must pass, and skip retired rows; listings also return `day`.
 //! * Sort terms carry Postgres's NULL placement, and listings break ties on
 //!   the key, where CNPG leaves ties in no particular order.
 
@@ -173,6 +177,7 @@ pub(super) fn translate(
     plan: &QueryPlan,
     database: &str,
     allow_rollup: bool,
+    trace_summary_horizon: Option<i64>,
 ) -> Result<TranslateResponse> {
     let sql = match plan.entity {
         Entity::Traces => {
@@ -184,14 +189,15 @@ pub(super) fn translate(
         }
         Entity::TraceSummaries => {
             trace_summaries::refuse_unsupported_clauses(plan)?;
+            let horizon = summary_horizon(trace_summary_horizon)?;
             match plan
                 .stats
                 .as_ref()
                 .map(|stats| stats.as_raw().trim())
                 .filter(|raw| !raw.is_empty())
             {
-                Some(raw) => summary_stats_sql(plan, database, raw)?,
-                None => summary_rows_sql(plan, database)?,
+                Some(raw) => summary_stats_sql(plan, database, raw, horizon)?,
+                None => summary_rows_sql(plan, database, horizon)?,
             }
         }
         _ => {
@@ -637,8 +643,49 @@ fn summary_filter(filter: &Filter) -> Result<Option<String>> {
     }))
 }
 
-fn summary_predicates(plan: &QueryPlan) -> Result<Vec<String>> {
+/// The summary writer's late-span horizon `H`, which the embedding caller
+/// passes from the writer's own definition. Without it the `day` bound cannot
+/// be computed, and a summary query is refused rather than compiled without
+/// it.
+fn summary_horizon(horizon: Option<i64>) -> Result<Duration> {
+    match horizon {
+        Some(seconds) if seconds > 0 => Ok(Duration::seconds(seconds)),
+        Some(seconds) => Err(ServiceError::InvalidRequest(format!(
+            "otel_trace_summaries on StarRocks needs a positive summary horizon, got {seconds}"
+        ))),
+        None => Err(ServiceError::InvalidRequest(
+            "otel_trace_summaries on StarRocks needs the trace summary horizon from the \
+             summary writer; the caller did not supply it"
+                .into(),
+        )),
+    }
+}
+
+/// Summaries are partitioned on their fixed `day`, and a predicate on
+/// `timestamp` alone prunes none of those partitions. Every live row satisfies
+/// `day <= timestamp` and `date(timestamp - H) <= day` (the writer assigns each
+/// span to a row whose window `[day - H, day + 1 day + H)` contains it), so for
+/// a window `[start, end]` on `timestamp` the bound
+/// `date_trunc('day', start - H) <= day <= end` drops no row the `timestamp`
+/// bounds keep. Retired rows (`span_count = 0`, emptied by a newer row of the
+/// same trace) are never read; no CNPG summary has zero spans, so this keeps
+/// the CNPG rows.
+fn summary_partition_bounds(plan: &QueryPlan, horizon: Duration) -> Vec<String> {
+    let mut predicates = vec!["`span_count` > 0".to_string()];
+    if let Some(range) = &plan.time_range {
+        let first_day = (range.start - horizon).date_naive();
+        predicates.push(format!(
+            "`day` >= '{} 00:00:00'",
+            first_day.format("%Y-%m-%d")
+        ));
+        predicates.push(format!("`day` <= {}", instant(range.end)));
+    }
+    predicates
+}
+
+fn summary_predicates(plan: &QueryPlan, horizon: Duration) -> Result<Vec<String>> {
     let mut predicates = closed_time_bounds(plan);
+    predicates.extend(summary_partition_bounds(plan, horizon));
     for filter in &plan.filters {
         predicates.extend(summary_filter(filter)?);
     }
@@ -646,9 +693,10 @@ fn summary_predicates(plan: &QueryPlan) -> Result<Vec<String>> {
 }
 
 /// `trace_summaries::build_order_clause`, newest first by default, ties broken
-/// on `trace_id`.
-fn summary_rows_sql(plan: &QueryPlan, database: &str) -> Result<String> {
-    let predicates = summary_predicates(plan)?;
+/// on `trace_id`. The select list is the CNPG listing's plus `day`, the row's
+/// fixed partition key, which trace detail links carry to bound their lookup.
+fn summary_rows_sql(plan: &QueryPlan, database: &str, horizon: Duration) -> Result<String> {
+    let predicates = summary_predicates(plan, horizon)?;
     let mut terms = Vec::with_capacity(plan.order.len() + 1);
     for clause in &plan.order {
         let column = trace_summaries::row_sort_column(clause.field.as_str())?;
@@ -671,6 +719,7 @@ fn summary_rows_sql(plan: &QueryPlan, database: &str) -> Result<String> {
     terms.push(format!("`trace_id` {}", pg_order_sql(tie)));
     let select = SUMMARY_ROW_COLUMNS
         .iter()
+        .chain(std::iter::once(&"day"))
         .map(|column| quoted(column))
         .collect::<Vec<_>>()
         .join(", ");
@@ -684,7 +733,12 @@ fn summary_rows_sql(plan: &QueryPlan, database: &str) -> Result<String> {
 }
 
 /// `trace_summaries::build_stats_select`: one row of the aliased values.
-fn summary_stats_sql(plan: &QueryPlan, database: &str, raw: &str) -> Result<String> {
+fn summary_stats_sql(
+    plan: &QueryPlan,
+    database: &str,
+    raw: &str,
+    horizon: Duration,
+) -> Result<String> {
     let exprs = trace_summaries::parse_stats(raw)?;
     let mut columns = Vec::with_capacity(exprs.len());
     for expr in &exprs {
@@ -707,7 +761,7 @@ fn summary_stats_sql(plan: &QueryPlan, database: &str, raw: &str) -> Result<Stri
     Ok(format!(
         "SELECT {} FROM {database}.otel_trace_summaries{}",
         columns.join(", "),
-        where_sql(&summary_predicates(plan)?)
+        where_sql(&summary_predicates(plan, horizon)?)
     ))
 }
 

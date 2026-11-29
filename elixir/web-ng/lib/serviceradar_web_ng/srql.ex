@@ -26,6 +26,7 @@ defmodule ServiceRadarWebNG.SRQL do
   alias ServiceRadar.Analytics.StarRocks.Query, as: StarRocksQuery
   alias ServiceRadar.Analytics.StarRocks.Readers
   alias ServiceRadar.Analytics.StarRocks.RollupFreshness
+  alias ServiceRadar.Analytics.StarRocks.TraceSummaries
   alias ServiceRadar.Repo
   alias ServiceRadarWebNG.SRQL.EntityAccess
   alias ServiceRadarWebNG.SRQL.FleetQuery
@@ -212,11 +213,16 @@ defmodule ServiceRadarWebNG.SRQL do
   # derived from the caller's scope and never from the request. Every translate
   # -- including the re-translation `RollupFreshness.settle/3` performs -- passes
   # it, because SRQL fails a signal-scoped entity closed when the set is nil.
+  # The warehouse modes also pass the trace summary writer's horizon, which
+  # StarRocks summary queries need for their `day` partition bound.
   defp translate(query, limit, cursor, direction, mode, permitted_signals) do
     query
-    |> Native.translate(limit, cursor, direction, mode, permitted_signals)
+    |> Native.translate(limit, cursor, direction, mode, permitted_signals, translate_options(mode))
     |> decode_translation()
   end
+
+  defp translate_options(mode) when mode in ["starrocks", "starrocks_raw"], do: TraceSummaries.srql_options()
+  defp translate_options(_mode), do: nil
 
   @doc false
   # SRQL reports a permission failure as a `forbidden: ...` error string. This is

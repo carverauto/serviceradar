@@ -13,6 +13,7 @@ defmodule ServiceRadar.Observability.SRQLRunner do
   alias ServiceRadar.Analytics.StarRocks.Query, as: StarRocksQuery
   alias ServiceRadar.Analytics.StarRocks.Readers
   alias ServiceRadar.Analytics.StarRocks.RollupFreshness
+  alias ServiceRadar.Analytics.StarRocks.TraceSummaries
   alias ServiceRadar.Repo
 
   @type page :: %{
@@ -159,7 +160,7 @@ defmodule ServiceRadar.Observability.SRQLRunner do
   end
 
   defp translate(query, limit, cursor, direction, mode, opts) do
-    translate_fn = Keyword.get(opts, :translate_fn, &ServiceRadarSRQL.Native.translate/5)
+    translate_fn = Keyword.get(opts, :translate_fn, &native_translate/5)
 
     case translate_fn.(query, limit, cursor, direction, mode) do
       {:ok, json} when is_binary(json) ->
@@ -175,6 +176,24 @@ defmodule ServiceRadar.Observability.SRQLRunner do
         {:error, {:unexpected_srql_translate_result, other}}
     end
   end
+
+  # The warehouse modes pass the trace summary writer's horizon, which StarRocks
+  # summary queries need for their `day` partition bound.
+  defp native_translate(query, limit, cursor, direction, mode)
+       when mode in ["starrocks", "starrocks_raw"],
+       do:
+         ServiceRadarSRQL.Native.translate(
+           query,
+           limit,
+           cursor,
+           direction,
+           mode,
+           nil,
+           TraceSummaries.srql_options()
+         )
+
+  defp native_translate(query, limit, cursor, direction, mode),
+    do: ServiceRadarSRQL.Native.translate(query, limit, cursor, direction, mode)
 
   defp fetch_sql(%{"sql" => sql}) when is_binary(sql) and sql != "", do: {:ok, sql}
   defp fetch_sql(_), do: {:error, :invalid_srql_translation}

@@ -261,13 +261,13 @@ mod tests {
     }
 
     fn compile(query: &str) -> String {
-        super::super::translate(&plan(query), DB)
+        super::super::translate(&plan(query), DB, None)
             .unwrap_or_else(|err| panic!("{query} must compile for StarRocks: {err}"))
             .sql
     }
 
     fn refused(query: &str) -> ServiceError {
-        match super::super::translate(&plan(query), DB) {
+        match super::super::translate(&plan(query), DB, None) {
             Ok(compiled) => panic!("{query} must be refused, compiled to: {}", compiled.sql),
             Err(err) => err,
         }
@@ -497,7 +497,7 @@ mod tests {
 
         let mut mismatches = Vec::new();
         for query in &corpus {
-            let warehouse = super::super::translate(&plan(query), DB);
+            let warehouse = super::super::translate(&plan(query), DB, None);
             let relational = cnpg(query);
             if warehouse_only_refusals.contains(&query.as_str()) {
                 assert!(

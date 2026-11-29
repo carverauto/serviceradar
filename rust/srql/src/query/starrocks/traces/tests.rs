@@ -4,6 +4,9 @@ use crate::query::{QueryDirection, QueryRequest, build_query_plan};
 
 const DB: &str = "serviceradar";
 const TRACE: &str = "0123456789abcdef0123456789abcdef";
+/// A hand-chosen late-span horizon (4 hours). Production passes the summary
+/// writer's own value; these tests only need a fixed one to reason about.
+const HORIZON: i64 = 4 * 3600;
 
 fn plan(query: &str) -> QueryPlan {
     let config = crate::config::AppConfig::embedded("postgres://example/db".to_string());
@@ -19,19 +22,19 @@ fn plan(query: &str) -> QueryPlan {
 }
 
 fn compile(query: &str) -> String {
-    super::super::translate(&plan(query), DB)
+    super::super::translate(&plan(query), DB, Some(HORIZON))
         .unwrap_or_else(|err| panic!("{query} must compile for StarRocks: {err}"))
         .sql
 }
 
 fn compile_raw(query: &str) -> String {
-    super::super::translate_raw(&plan(query), DB)
+    super::super::translate_raw(&plan(query), DB, Some(HORIZON))
         .unwrap_or_else(|err| panic!("{query} must compile for StarRocks raw: {err}"))
         .sql
 }
 
 fn refused(query: &str) -> ServiceError {
-    match super::super::translate(&plan(query), DB) {
+    match super::super::translate(&plan(query), DB, Some(HORIZON)) {
         Ok(compiled) => panic!("{query} must be refused, compiled to: {}", compiled.sql),
         Err(err) => err,
     }
@@ -111,11 +114,17 @@ fn every_product_query_compiles_on_both_backends() {
 
 #[test]
 fn listings_project_exactly_the_columns_cnpg_selects() {
-    for query in ["in:traces limit:5", "in:otel_trace_summaries limit:5"] {
-        let warehouse = select_columns(&compile(query));
-        let relational = select_columns(&cnpg(query).expect("cnpg"));
-        assert_eq!(warehouse, relational, "{query}");
-    }
+    let query = "in:traces limit:5";
+    let warehouse = select_columns(&compile(query));
+    let relational = select_columns(&cnpg(query).expect("cnpg"));
+    assert_eq!(warehouse, relational, "{query}");
+
+    // Summaries add one column, the row's fixed partition `day`, which trace
+    // detail links carry; every CNPG column stays, in order.
+    let query = "in:otel_trace_summaries limit:5";
+    let mut relational = select_columns(&cnpg(query).expect("cnpg"));
+    relational.push("day".to_string());
+    assert_eq!(select_columns(&compile(query)), relational, "{query}");
 }
 
 #[test]
@@ -142,9 +151,11 @@ fn span_negations_keep_null_rows_and_summary_negations_drop_them() {
         compile("in:traces !span_name:checkout limit:5")
             .contains("(`name` IS NULL OR `name` <> 'checkout')")
     );
+    let summary = compile("in:otel_trace_summaries !root_span_name:checkout limit:5");
     assert!(
-        compile("in:otel_trace_summaries !root_span_name:checkout limit:5")
-            .contains("WHERE `root_span_name` <> 'checkout'")
+        summary.contains("`root_span_name` <> 'checkout'")
+            && !summary.contains("`root_span_name` IS NULL"),
+        "{summary}"
     );
     // Diesel's `<>` on an integer drops NULL rows too.
     assert!(compile("in:traces !status_code:2 limit:5").contains("WHERE `status_code` <> 2"));
@@ -354,7 +365,7 @@ fn both_backends_accept_the_same_queries() {
 
     let mut mismatches = Vec::new();
     for query in &corpus {
-        let warehouse = super::super::translate(&plan(query), DB);
+        let warehouse = super::super::translate(&plan(query), DB, Some(HORIZON));
         let relational = cnpg(query);
         if warehouse.is_ok() != relational.is_ok() {
             mismatches.push(format!(
@@ -365,4 +376,58 @@ fn both_backends_accept_the_same_queries() {
         }
     }
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+}
+
+/// The summaries' `day` bound, worked by hand for `H` of 4 hours. A window
+/// starting at 02:00 reaches back to 22:00 the day before, so three dates are
+/// read; one starting at 12:00 reaches back only to 08:00 the same day, so two.
+/// A row keyed 2026-01-14 whose newest span is 2026-01-15T03:00 (past its day's
+/// midnight, inside the horizon) lies in the first window and its partition is
+/// kept, as the CNPG builder keeps it.
+#[test]
+fn summary_queries_bound_the_day_partition_from_the_window_and_horizon() {
+    let near_midnight = compile(
+        "in:otel_trace_summaries time:[2026-01-15T02:00:00Z,2026-01-16T02:00:00Z] \
+         sort:timestamp:desc limit:20",
+    );
+    assert!(
+        near_midnight.contains("`day` >= '2026-01-14 00:00:00'"),
+        "{near_midnight}"
+    );
+    assert!(
+        near_midnight.contains("`day` <= '2026-01-16 02:00:00.000000'"),
+        "{near_midnight}"
+    );
+    assert!(
+        near_midnight.contains("`span_count` > 0"),
+        "{near_midnight}"
+    );
+
+    let midday = compile(
+        "in:otel_trace_summaries time:[2026-01-15T12:00:00Z,2026-01-16T12:00:00Z] limit:20",
+    );
+    assert!(
+        midday.contains("`day` >= '2026-01-15 00:00:00'"),
+        "{midday}"
+    );
+    assert!(
+        midday.contains("`day` <= '2026-01-16 12:00:00.000000'"),
+        "{midday}"
+    );
+
+    let stats = compile(
+        "in:otel_trace_summaries time:[2026-01-15T02:00:00Z,2026-01-16T02:00:00Z] \
+         stats:\"count() as total\"",
+    );
+    assert!(stats.contains("`day` >= '2026-01-14 00:00:00'"), "{stats}");
+    assert!(stats.contains("`span_count` > 0"), "{stats}");
+}
+
+#[test]
+fn summary_queries_without_a_time_range_skip_retired_rows_only() {
+    let sql = compile(&format!(
+        "in:otel_trace_summaries trace_id:\"{TRACE}\" sort:timestamp:desc limit:1"
+    ));
+    assert!(!sql.contains("`day` >="), "{sql}");
+    assert!(sql.contains("`span_count` > 0"), "{sql}");
 }

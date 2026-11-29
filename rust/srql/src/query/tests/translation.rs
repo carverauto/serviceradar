@@ -2151,3 +2151,39 @@ fn guests_filter_by_runtime_state() {
         "only guests have a runtime state"
     );
 }
+
+/// The summary writer's horizon reaches the StarRocks summary compiler through
+/// the embedding caller's config; without it a summary query is refused rather
+/// than compiled without its partition bound, while span queries (partitioned
+/// on `timestamp`) need no horizon.
+#[test]
+fn starrocks_summary_queries_need_the_writer_horizon() {
+    let summary = "in:otel_trace_summaries time:last_24h sort:timestamp:desc limit:20";
+    let starrocks = |query: &str| QueryRequest {
+        mode: Some("starrocks".into()),
+        ..request_for(query)
+    };
+
+    let err = translate_request(&test_config(), starrocks(summary))
+        .expect_err("a StarRocks summary query without the horizon must be refused");
+    assert!(
+        matches!(err, crate::error::ServiceError::InvalidRequest(_)),
+        "unexpected error: {err:?}"
+    );
+
+    let config = AppConfig {
+        trace_summary_horizon_seconds: Some(4 * 3600),
+        ..test_config()
+    };
+    let compiled = translate_request(&config, starrocks(summary)).expect("summary compiles");
+    assert!(compiled.sql.contains("`day` >= '"), "{}", compiled.sql);
+
+    translate_request(
+        &test_config(),
+        starrocks("in:otel_traces time:last_1h sort:timestamp:desc limit:20"),
+    )
+    .expect("span listings need no horizon");
+
+    // The CNPG builder has no `day` column and needs no horizon.
+    translate_request(&test_config(), request_for(summary)).expect("CNPG summaries compile");
+}

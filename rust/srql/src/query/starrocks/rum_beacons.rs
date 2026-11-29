@@ -415,7 +415,7 @@ mod tests {
             permitted_signals: None,
         };
         let plan = build_query_plan(&config, &request, parser::parse(query).unwrap()).unwrap();
-        super::super::translate(&plan, DB).unwrap()
+        super::super::translate(&plan, DB, None).unwrap()
     }
 
     #[test]

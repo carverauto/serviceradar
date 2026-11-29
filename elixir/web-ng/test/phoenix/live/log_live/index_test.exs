@@ -903,7 +903,8 @@ defmodule ServiceRadarWebNGWeb.LogLive.IndexTest do
     html = render_async(lv)
 
     assert html =~ "Click a trace to open the span waterfall."
-    assert html =~ "/observability/traces/aabbccddeeff00112233445566778899"
+    # The link carries the row's fixed day so detail opens this exact row.
+    assert html =~ "/observability/traces/aabbccddeeff00112233445566778899?day=2026-08-30"
     refute html =~ "tab=logs&amp;q=in%3Alogs+trace_id"
 
     # Row with a usable trace_id is clickable; row without one is inert.
@@ -1187,6 +1188,9 @@ defmodule ServiceRadarWebNGWeb.LogLive.IndexTest do
         %{
           "trace_id" => "aabbccddeeff00112233445566778899",
           "timestamp" => "2026-08-30T18:00:00Z",
+          # A StarRocks summary row's fixed partition day, as the warehouse
+          # returns a DATETIME.
+          "day" => "2026-08-30 00:00:00",
           "root_service_name" => "web-ng",
           "root_span_name" => "GET /api/devices",
           "duration_ms" => 12.5,

@@ -127,5 +127,6 @@ fn test_config() -> AppConfig {
         max_limit: 500,
         request_timeout: StdDuration::from_secs(30),
         db_statement_timeout: StdDuration::from_secs(30),
+        trace_summary_horizon_seconds: None,
     }
 }
