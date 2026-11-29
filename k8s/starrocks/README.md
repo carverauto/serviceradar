@@ -270,8 +270,9 @@ then sizes the cache from the free space of the filesystem the volume sits
 on and shrinks it as that filesystem fills, so the cache cannot fill a disk
 it shares with the rest of the node. The cost is that on a busy shared disk
 the cache can end up small, and different nodes can end up with different
-caches. These are the claim templates every earlier version of this overlay
-created, so an existing shared-data cluster upgrades without a claim change.
+caches. Clusters already on this layout can upgrade without changing their
+claims. For the earlier 400Gi layout, see
+[Clusters already running a 400Gi cache volume](#clusters-already-running-a-400gi-cache-volume).
 
 ### Dedicated cache disk (opt-in)
 
@@ -438,9 +439,9 @@ helm upgrade --install starrocks-lab starrocks/starrocks \
   -f k8s/starrocks/values-cluster.yaml
 ```
 
-Shared-data, with the default auto-sized cache. Its bucket and credentials
-are set on the ServiceRadar release (`analytics.starrocks.profile: sharedData`
-and `analytics.starrocks.sharedData.*`), not here:
+Shared-data, with the default auto-sized cache. Configure its bucket and
+credentials on the ServiceRadar release using the
+[shared-data Helm settings](../../docs/docs/helm-configuration.md#installing-the-starrocks-warehouse).
 
 ```bash
 helm upgrade --install starrocks-lab starrocks/starrocks \

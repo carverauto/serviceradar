@@ -614,53 +614,23 @@ starts, so switching later means reinstalling the warehouse.
 | Shared-nothing | `values-cluster.yaml` | Default. 3 frontends and 3 backends that keep table data on their own volumes. No object storage needed. |
 | Shared-data | `values-cluster.yaml` + `values-cluster-shared-data.yaml` | You have an S3-compatible bucket. 3 frontends and 3 compute nodes that keep table data in the bucket and a cache on local volumes. |
 
-Both profiles are sized for 10Gi memory limits per node and put every volume on
-the StorageClass `local-path` (the Rancher local-path provisioner, which k3s
-ships). On a cluster without that class, install the provisioner, or name your
-own class at first install with
-`--set starrocksFESpec.storageSpec.storageClassName=<class>` plus the same flag
-for `starrocksBeSpec` (shared-nothing) or `starrocksCnSpec` (shared-data), and
-pass the same flags on every later upgrade. A volume's class cannot change on a
-running cluster.
+Both base profiles use the `local-path` StorageClass. For the prerequisite
+and first-install overrides, see the
+[StarRocks profile reference](https://github.com/carverauto/serviceradar/blob/staging/k8s/starrocks/README.md#starrocks-operator).
 
-**Shared-data cache disk.** By default there is nothing to set: each compute
-node gets a 50Gi data volume and StarRocks sizes the cache on it from the free
-space of the disk underneath, shrinking it as that disk fills. If the nodes
-have a fast local disk (NVMe or SSD) to give the cache, add the opt-in overlay
-`values-cluster-shared-data-dedicated-cache.yaml` after the shared-data
-overlay. It gives each compute node a 400Gi data volume with a fixed 350G cache,
-and takes one flag for the disk's class:
-
-```bash
---set starrocksCnSpec.storageSpec.storageClassName=<class>
-```
-
-Without the flag the volume uses the cluster's default StorageClass, which is
-safe only when that default class provisions its volumes on the dedicated
-disk; a default class that carves directories out of the node's root disk,
-such as k3s's `local-path`, lets the fixed cache fill that disk, so pass the
-flag there. The overlay keeps logs and spill on `local-path`; on a cluster without that class,
-also pass these two, naming the class the rest of the cluster uses (the class
-the base profile's `starrocksCnSpec` flag named), on install and every upgrade:
-
-```bash
---set starrocksCnSpec.storageSpec.logStorageClassName=<class>
---set starrocksCnSpec.storageSpec.spillStorageClassName=<class>
-```
-
-Each
-filesystem behind that class needs 400Gi free for every compute node whose
-cache lands on it, and the class should bind with
-`volumeBindingMode: WaitForFirstConsumer`. An existing shared-data cluster opts
-in through a staged volume replacement; see
-[Data cache disk](https://github.com/carverauto/serviceradar/blob/staging/k8s/starrocks/README.md#data-cache-disk).
+**Shared-data cache disk.** Use the default auto-sized cache when the cache
+shares a disk with the rest of the node. Use
+`values-cluster-shared-data-dedicated-cache.yaml` only when its data claims
+provision on dedicated disks. The
+[cache runbook](https://github.com/carverauto/serviceradar/blob/staging/k8s/starrocks/README.md#data-cache-disk)
+covers StorageClass flags, capacity, and how to upgrade an existing cluster.
 
 **ServiceRadar values.** Set `analytics.starrocks.enabled: true` and
 `analytics.starrocks.catalog.fePasswordSecretName` (above). The
 `analytics.starrocks.fe.*` defaults match the release and namespace names the
-README installs. A shared-data warehouse also needs the bucket; the chart's
-post-install Job creates the StarRocks storage volume from it and makes it the
-default:
+README installs. A shared-data warehouse also needs a bucket. The chart's
+Job creates a StarRocks storage volume from the bucket and makes it the
+default on install and upgrade.
 
 ```yaml
 analytics:
@@ -684,19 +654,11 @@ and `secretName`. Use a bucket of its own, never the CNPG backup destination.
 The Job creates the volume only if it does not exist yet, so changing these
 values later does not move an existing warehouse to another bucket.
 
-**What core does on its own.** Nothing in the warehouse is applied by hand:
-
-- Core creates and migrates the warehouse schema on start, on every Helm
-  install and upgrade, from the DDL under
-  `elixir/serviceradar_core/priv/starrocks/`, and retargets it to
-  `analytics.starrocks.database`. A failed step is logged and retried with
-  backoff.
-- Eligible telemetry tables whose layout predates daily partitioning are
-  rebuilt in place at startup while they keep serving and taking writes. Peak
-  storage for a table is about twice its in-retention data until its rebuild
-  finishes.
-- Core applies each dataset's retention, and holds the runtime memory settings
-  below on every backend and compute node.
+**What core does on its own.** Core creates and migrates the warehouse
+schema at startup, rebuilds eligible telemetry tables, applies dataset
+retention, and manages the runtime memory settings below. See the
+[schema runbook](https://github.com/carverauto/serviceradar/blob/staging/k8s/starrocks/README.md#schema)
+for migration behavior and disk requirements.
 
 **Supported versions.** The Kubernetes profiles pin StarRocks 4.1.8 with
 operator and chart 1.11.7. Docker Compose ships
