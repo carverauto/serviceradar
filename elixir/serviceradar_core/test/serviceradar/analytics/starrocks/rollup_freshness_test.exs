@@ -636,6 +636,60 @@ defmodule ServiceRadar.Analytics.StarRocks.RollupFreshnessTest do
       refute RollupFreshness.fresh?(:flows, query: unreachable, stale_after_seconds: 900)
     end
 
+    # A refresh probe whose result cannot be read says nothing about the view,
+    # like one that errors; a readable inactive, FAILED or old refresh is an
+    # answer that the view is unhealthy.
+    test "an unreadable refresh result reuses the verdict; a readable unhealthy one is stale",
+         %{previous: previous} do
+      Application.put_env(
+        :serviceradar_core,
+        StarRocks,
+        Keyword.put(previous, :rollup_cache_ttl_seconds, 1)
+      )
+
+      kept_up = probes([[~N[1999-06-15 12:00:00]]], [[~N[1999-06-15 12:59:00]]])
+
+      for metadata <- [
+            [],
+            [["true", "SUCCESS"]],
+            [["true", "SUCCESS", 5], ["true", "SUCCESS", 5]],
+            [["maybe", "SUCCESS", 5]],
+            [["true", nil, 5]],
+            [["true", "SUCCESS", nil]]
+          ] do
+        assert RollupFreshness.fresh?(:flows, query: kept_up)
+        Process.sleep(1_100)
+
+        log =
+          ExUnit.CaptureLog.capture_log(fn ->
+            assert RollupFreshness.fresh?(:flows, query: refresh_metadata(metadata)),
+                   "#{inspect(metadata)} must reuse the last verdict"
+          end)
+
+        assert log =~ "reusing its last verdict"
+      end
+
+      for metadata <- [
+            [["false", "SUCCESS", 5]],
+            [["true", "FAILED", 5]],
+            [["true", "SUCCESS", 391]]
+          ] do
+        assert RollupFreshness.fresh?(:flows, query: kept_up)
+        Process.sleep(1_100)
+
+        refute RollupFreshness.fresh?(:flows, query: refresh_metadata(metadata)),
+               "#{inspect(metadata)} must fall back to raw"
+      end
+    end
+
+    defp refresh_metadata(metadata) do
+      fn sql ->
+        if String.contains?(sql, "information_schema.materialized_views"),
+          do: result(metadata),
+          else: result([[~N[1999-06-15 12:00:00]]])
+      end
+    end
+
     # Only a probe that does not answer reuses the verdict. One that answers
     # with a lagging view, or a failed refresh, routes to raw as it always has.
     test "an answered stale probe routes to raw even after a fresh verdict", %{previous: previous} do

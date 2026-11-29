@@ -19,6 +19,7 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignals do
   @behaviour ServiceRadar.EventWriter.Processor
 
   alias ServiceRadar.Analytics.StarRocks.Destination
+  alias ServiceRadar.Analytics.StarRocks.StreamLoad
   alias ServiceRadar.Ash.NotificationQueue
   alias ServiceRadar.Automation.Northbound.EventHandlerRunner
   alias ServiceRadar.EventWriter.AlertAdmissionBacklog
@@ -1155,7 +1156,25 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignals do
     end
   end
 
-  defp log_batch_insert_failure(error, stacktrace \\ nil) do
+  # A warehouse load that failed because StarRocks was unreachable, restarting
+  # or saturated is redelivered with backoff (the pipeline marks it transient);
+  # it is an error only when its final delivery dead-letters it.
+  defp log_batch_insert_failure(error, stacktrace \\ nil)
+
+  defp log_batch_insert_failure({:warehouse_load, _dataset, load_reason} = error, stacktrace) do
+    if StreamLoad.transient?(load_reason) do
+      Logger.warning(
+        "Causal signals warehouse load failed transiently: " <>
+          describe_batch_failure(error, stacktrace)
+      )
+    else
+      log_batch_insert_error(error, stacktrace)
+    end
+  end
+
+  defp log_batch_insert_failure(error, stacktrace), do: log_batch_insert_error(error, stacktrace)
+
+  defp log_batch_insert_error(error, stacktrace) do
     detail = describe_batch_failure(error, stacktrace)
 
     case extract_sqlstate(error) do
