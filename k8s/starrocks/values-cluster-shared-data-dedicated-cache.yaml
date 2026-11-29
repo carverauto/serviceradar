@@ -1,0 +1,48 @@
+# Opt-in overlay on values-cluster-shared-data.yaml for compute nodes (CN)
+# whose data cache gets its own fast disk (NVMe or SSD). Layer it last:
+#
+#   -f k8s/starrocks/values-cluster.yaml \
+#   -f k8s/starrocks/values-cluster-shared-data.yaml \
+#   -f k8s/starrocks/values-cluster-shared-data-dedicated-cache.yaml \
+#   --set starrocksCnSpec.storageSpec.storageClassName=<class>
+#
+# Without the --set the CN data claim uses the cluster's default storage
+# class. Pass the class whose volumes land on the dedicated disk; if the
+# default class carves directories out of the node's root disk, do not use
+# this overlay without --set: a fixed cache with auto-adjust off can fill
+# that disk. Logs and spill stay on local-path, as in the shared-data
+# overlay, so only the data claim changes.
+#
+# The claim template is immutable, so an existing shared-data cluster opts in
+# through the staged CN claim migration in README.md ("Data cache disk"). A
+# new cluster can install with it directly.
+
+starrocksCnSpec:
+  storageSpec:
+    # Empty renders no storageClassName: the cluster default class.
+    storageClassName: ""
+    storageSize: 400Gi
+    logStorageClassName: local-path
+    spillStorageClassName: local-path
+  # A node's config is one string, so this restates the shared-data overlay's
+  # CN config (see the comments there) and adds two lines:
+  # datacache_disk_size: a fixed cache a little below the 400Gi volume, leaving
+  #   room for spill, temporary files and the cached primary-key index.
+  # enable_datacache_disk_auto_adjust = false: auto-adjust sizes the cache from
+  #   the filesystem's free space and shrinks it as that space fills, which a
+  #   dedicated disk does not need.
+  # Keep the rest identical to values-cluster-shared-data.yaml;
+  # values_cluster_contract_test.py fails when they differ.
+  config: |
+    sys_log_level = INFO
+    thrift_port = 9060
+    webserver_port = 8040
+    heartbeat_service_port = 9050
+    brpc_port = 8060
+    mem_limit = 70%
+    lake_metadata_cache_limit = 536870912
+    datacache_mem_size = 10%
+    update_memory_limit_percent = 30
+    storage_root_path = /opt/starrocks/cn/storage
+    datacache_disk_size = 350G
+    enable_datacache_disk_auto_adjust = false

@@ -3165,11 +3165,10 @@ analytics:
     # docs/starrocks-upgrade.md through 4.0.17 before applying these pins;
     # existing 4.1 clusters take the patch roll in the same runbook.
     imageTag: "4.1.8"
-    # The warehouse database core and web read, load and retain through. The
-    # chart does not create the schema: every file under priv/starrocks pins
-    # the name `serviceradar`, so changing this requires rewriting the DDL to
-    # match before applying it; k8s/starrocks/README.md carries the exact
-    # command and the list of files a fresh warehouse needs.
+    # The warehouse database core and web read, load and retain through. Core
+    # creates and migrates it on start: the files under priv/starrocks name
+    # `serviceradar`, and the schema migrator retargets them to this name
+    # (k8s/starrocks/README.md, "Schema"). Nothing is applied by hand.
     database: serviceradar
     # Telemetry retention in days, per dataset. The warehouse tables are
     # partitioned by day, so each value is the number of daily partitions
@@ -3202,9 +3201,14 @@ analytics:
       attribution: 30
     # How far an hourly materialized view may lag its own source table before
     # readers stop trusting it and compile from the raw warehouse tables
-    # instead. The views are REFRESH ASYNC with no schedule, so this is the
-    # operator's tolerance for short counts, not a refresh interval. Lowering
-    # it trades chart latency for accuracy; readers never fall back to CNPG.
+    # instead. The views refresh on a schedule (REFRESH ASYNC ... EVERY:
+    # every 5 minutes, every minute for the 5-minute trace view), and readers
+    # separately require the view to be active with a newest refresh, in any
+    # state but FAILED, that started within its cadence plus 90 seconds
+    # (reusing a cached verdict can add up to rollupCacheTtlSeconds). This
+    # setting is the tolerated bucket lag checked in addition to that, not a
+    # refresh interval. Lowering it trades chart latency for accuracy; readers
+    # never fall back to CNPG.
     # Lag is measured in whole hours, because a view buckets by
     # date_trunc('hour', ...) and the source mark is floored to match: the
     # default tolerates a view up to two hours behind, and 3600 one hour.
@@ -3214,15 +3218,17 @@ analytics:
     # bucket is complete, so the newest point of an hourly chart can still be
     # partial.
     rollupStaleAfterSeconds: 7200
-    # How long the freshness gate may reuse a high-water mark before probing
-    # the warehouse again. This is a round-trip saving, not part of the
-    # staleness contract: the several rollup-eligible queries of one dashboard
-    # render share a pair of MAX(...) probes instead of each paying its own.
+    # How long the freshness gate may reuse a high-water mark or a refresh
+    # verdict before probing the warehouse again. This is a round-trip saving,
+    # not part of the staleness contract: the several rollup-eligible queries
+    # of one dashboard render share one set of probes instead of each paying
+    # its own.
     # The cost is symmetric -- a view that goes stale keeps being served for up
     # to this long, and one that catches up keeps paying the raw scan for up to
     # this long -- which is small against the whole hours the marks are
     # compared on. 0 is honoured literally and disables reuse: every query
-    # probes. A failed probe is never cached.
+    # probes. A refresh verdict read successfully is cached whether healthy
+    # or not; a probe that errors or returns an unreadable mark is not cached.
     rollupCacheTtlSeconds: 60
     fe:
       service: lab-fe-service.starrocks.svc.cluster.local
