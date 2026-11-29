@@ -535,14 +535,11 @@ defmodule ServiceRadarWebNGWeb.Stats do
   # live there (priv/starrocks/0022), and the CNPG relations stop receiving
   # rows. A probe error (connectivity blip, query timeout) cannot tell a
   # missing relation apart from an unreachable one, so it reports as unknown
-  # health rather than a missing relation. The marks are taken over the last
-  # day; a quiet day reads as no raw traces, not a lag. otel_traces is
-  # partitioned on `timestamp`, so the cutoff prunes its partitions, and
-  # otel_trace_summaries is unpartitioned but sorted by `timestamp`, so the
-  # cutoff prunes it by zone map. traces_stats_5m is partitioned on `day`, not
-  # `bucket`, so a `bucket` cutoff alone scans every partition the view holds:
-  # its probe also names the cutoff's day. Like the other two probes it has no
-  # upper bound, so all three marks are taken over the same open-ended window.
+  # health rather than a missing relation. All three probes use the same
+  # open-ended window starting one day ago. When no spans qualify, there is
+  # no raw freshness mark to compare. The timestamp cutoff prunes otel_traces
+  # partitions. The rollup probe also filters on `day`, the partition key of
+  # traces_stats_5m, because the `bucket` cutoff alone cannot prune partitions.
   defp starrocks_trace_rollup_status(opts) do
     threshold_seconds =
       Keyword.get(opts, :stale_threshold_seconds, trace_rollup_stale_threshold_seconds())
@@ -577,10 +574,14 @@ defmodule ServiceRadarWebNGWeb.Stats do
       empty_trace_rollup_status()
   end
 
+  # The top-1 query lets StarRocks use a TopN runtime filter to skip segments
+  # whose zone maps rule out a newer value. The cutoff excludes NULLs, and an
+  # empty result maps to nil, preserving the mark returned by MAX.
   defp warehouse_latest(query, table, column, cutoff, partition_predicate \\ "") do
     sql =
-      "SELECT MAX(`#{column}`) FROM #{StarRocksEnv.table(table)} " <>
-        "WHERE `#{column}` >= '#{cutoff}'#{partition_predicate}"
+      "SELECT `#{column}` FROM #{StarRocksEnv.table(table)} " <>
+        "WHERE `#{column}` >= '#{cutoff}'#{partition_predicate} " <>
+        "ORDER BY `#{column}` DESC LIMIT 1"
 
     case query.(sql) do
       {:ok, %{rows: [[value]]}} -> {:ok, warehouse_datetime(value)}
