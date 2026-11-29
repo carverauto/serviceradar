@@ -73,19 +73,23 @@ defmodule ServiceRadar.Analytics.StarRocks.RollupFreshnessTest do
 
   test "a scheduled view fails closed after a stale or failed refresh within the same bucket" do
     # The hourly flow view refreshes every 300 seconds (0038), plus 90 of slack.
+    # A job still PENDING or RUNNING past that bound is stuck, not in flight.
     for metadata <- [
           [["true", "FAILED", 10]],
           [["true", "SUCCESS", 391]],
+          [["true", "RUNNING", 391]],
+          [["true", "PENDING", 391]],
           [["false", "SUCCESS", 5]],
           []
         ] do
       query = fn sql ->
         if String.contains?(sql, "information_schema.materialized_views"),
           do: result(metadata),
-          else: flunk("unhealthy view must select raw before high-water probes")
+          else: result([[~N[1999-06-15 12:00:00]]])
       end
 
-      refute RollupFreshness.fresh?(:flows, query: query)
+      refute RollupFreshness.fresh?(:flows, query: query),
+             "#{inspect(metadata)} must fall back to raw"
     end
   end
 
@@ -133,13 +137,25 @@ defmodule ServiceRadar.Analytics.StarRocks.RollupFreshnessTest do
     end
   end
 
-  # A view whose last successful refresh started `age` seconds ago and whose
-  # newest bucket matches its source table's.
-  defp refreshed_ago(age) do
+  # A view whose newest refresh job, in `state`, started `age` seconds ago and
+  # whose newest bucket matches its source table's.
+  defp refreshed_ago(age, state \\ "SUCCESS") do
     fn sql ->
       if String.contains?(sql, "information_schema.materialized_views"),
-        do: result([["true", "SUCCESS", age]]),
+        do: result([["true", state, age]]),
         else: result([[~N[1999-06-15 12:00:00]]])
+    end
+  end
+
+  # StarRocks reports the newest refresh job: PENDING or RUNNING for a moment
+  # every cadence while the view keeps serving its last completed refresh, and
+  # SKIPPED or MERGED for a job that had nothing of its own to do. Only FAILED
+  # is a failure (TaskRunState.isSuccessState). Treating the in-between states
+  # as unhealthy sent every rollup read in that moment to the raw table.
+  test "a view between scheduled refreshes stays on its rollup" do
+    for state <- ~w(SUCCESS SKIPPED MERGED PENDING RUNNING) do
+      assert RollupFreshness.fresh?(:flows, query: refreshed_ago(5, state)),
+             "a #{state} refresh within the bound must stay on the rollup"
     end
   end
 
@@ -484,6 +500,26 @@ defmodule ServiceRadar.Analytics.StarRocks.RollupFreshnessTest do
       assert events_raw =~ "events"
       assert_received {:probe, events_mv}
       assert events_mv =~ "events_hourly"
+    end
+
+    # A refresh job in flight is a verdict like any other: reused for the
+    # window rather than re-probed by every query that lands in that moment.
+    test "an in-flight refresh verdict is shared within the cache window" do
+      parent = self()
+      caught_up = refreshed_ago(5, "RUNNING")
+
+      query = fn sql ->
+        if String.contains?(sql, "information_schema.materialized_views"),
+          do: send(parent, :refresh_probe)
+
+        caught_up.(sql)
+      end
+
+      assert RollupFreshness.fresh?(:flows, query: query)
+      assert RollupFreshness.fresh?(:flows, query: query)
+
+      assert_received :refresh_probe
+      refute_received :refresh_probe
     end
 
     # A cached failure would hold the rollup shut for the whole window after a

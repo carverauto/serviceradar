@@ -12,10 +12,14 @@ defmodule ServiceRadar.Analytics.StarRocks.RollupFreshness do
   for the 5-minute one), so a reader must verify the view has caught up before
   trusting it: an unrefreshed view returns short counts with no error.
 
-  A recent successful refresh (within the view's cadence plus 90 seconds of
-  execution slack, plus the cache TTL) is required alongside the view's lag
-  behind its own source table. This catches failed refreshes and late rows
-  that bucket maxima alone cannot detect. The cadences below must match the
+  A recent, healthy refresh job (started within the view's cadence plus 90
+  seconds of execution slack, plus the cache TTL) is required alongside the
+  view's lag behind its own source table. This catches failed refreshes and
+  late rows that bucket maxima alone cannot detect. Healthy means any state
+  StarRocks reports for the newest refresh job except FAILED: a finished
+  SUCCESS, MERGED or SKIPPED (nothing new to refresh), or a job still PENDING
+  or RUNNING, during which the view keeps serving its last completed refresh.
+  An inactive view, or a job in any state past the age bound, is not healthy. The cadences below must match the
   newest `REFRESH ASYNC EVERY` in `priv/starrocks`; a gate stricter than the
   schedule would send every rollup read to the raw table. MV-only views with no
   raw-table fallback, such as `horizon_isp_accountability_mv` (`0045`), are
@@ -155,10 +159,25 @@ defmodule ServiceRadar.Analytics.StarRocks.RollupFreshness do
   end
 
   # Bucket maxima cannot detect a failed refresh or missing late rows within
-  # the newest bucket. Scheduled views must also have a recent successful
-  # refresh. Probe metadata rather than scanning the raw table a second time.
-  # Each view's schedule gets 90 seconds of execution slack. Cache age adds at
-  # most its configured TTL. Missing/failed metadata always selects raw SQL.
+  # the newest bucket. Scheduled views must also have a recent, healthy
+  # refresh job. Probe metadata rather than scanning the raw table a second
+  # time. Each view's schedule gets 90 seconds of execution slack. Cache age
+  # adds at most its configured TTL. Failed, inactive or missing metadata
+  # selects raw SQL.
+  #
+  # StarRocks (4.1) reports the newest refresh job here: LAST_REFRESH_STATE is
+  # its finished state, or PENDING/RUNNING while it is still in flight, and
+  # LAST_REFRESH_START_TIME is that job's creation time
+  # (ShowMaterializedViewStatus.fromTaskRuns). A scheduled refresh therefore
+  # reads PENDING or RUNNING for a moment every cadence while the view still
+  # serves its last completed refresh, and SKIPPED when there was nothing new
+  # to refresh. Of the finished states, StarRocks itself counts SUCCESS, MERGED
+  # and SKIPPED as successes (TaskRunState.isSuccessState); FAILED is the only
+  # failure. So every state but FAILED is healthy within the age bound, and
+  # for an in-flight job the age measures how long it has been in flight: one
+  # stuck past its cadence plus slack reads as unhealthy.
+  @healthy_refresh_states ~w(SUCCESS MERGED SKIPPED PENDING RUNNING)
+
   defp refresh_healthy?(run, dataset, mv, cadence, opts) do
     sql = """
     SELECT IS_ACTIVE, LAST_REFRESH_STATE,
@@ -177,15 +196,21 @@ defmodule ServiceRadar.Analytics.StarRocks.RollupFreshness do
 
       :miss ->
         case run.(sql) do
-          {:ok, %{rows: [[active, "SUCCESS", age]]}}
-          when active in [true, "true", "TRUE", 1] and is_integer(age) ->
-            RollupFreshnessCache.put(key, age >= 0 and age <= max_age)
+          {:ok, %{rows: rows}} ->
+            RollupFreshnessCache.put(key, healthy_refresh_row?(rows, max_age))
 
           _ ->
             false
         end
     end
   end
+
+  defp healthy_refresh_row?([[active, state, age]], max_age)
+       when active in [true, "true", "TRUE", 1] and state in @healthy_refresh_states and
+              is_integer(age),
+       do: age >= 0 and age <= max_age
+
+  defp healthy_refresh_row?(_rows, _max_age), do: false
 
   defp stale(dataset, reason) do
     Logger.warning("RollupFreshness: treating #{dataset} rollup as stale",
