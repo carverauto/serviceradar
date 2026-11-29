@@ -1475,13 +1475,19 @@ fn external_egress_reconciles_into_optional_layered_world_without_mutating_inter
 
 #[test]
 fn persisted_counts_include_the_external_layer_a_publication_writes() {
+    let counts = |candidate: &crate::model::Candidate| {
+        (
+            candidate.persisted_node_count,
+            candidate.persisted_relation_count,
+        )
+    };
     // The published world before egress was discovered holds internal rows only.
     let (view, _) = egress_view();
     let first = Builder::new("synthetic-layout".into(), 16)
         .unwrap()
         .reconcile(SourceGraph::from_view_with_egress(view, None).unwrap())
         .unwrap();
-    assert_eq!(first.persisted_counts(), (2, 1));
+    assert_eq!(counts(&first), (2, 1));
 
     let (view, egress) = egress_view();
     let next = imported(&first)
@@ -1499,7 +1505,7 @@ fn persisted_counts_include_the_external_layer_a_publication_writes() {
         next.relations.iter().filter(|row| row.active).count() as u64,
     );
     assert_eq!(staged, (4, 3));
-    assert_eq!(next.persisted_counts(), staged);
+    assert_eq!(counts(&next), (4, 3));
 
     // An incremental publication applies the deltas to the rows already persisted.
     let mut nodes: BTreeSet<String> = first
@@ -1534,8 +1540,16 @@ fn persisted_counts_include_the_external_layer_a_publication_writes() {
     for id in &deltas.deactivate_relation_ids {
         relations.remove(id);
     }
-    assert_eq!(
-        next.persisted_counts(),
-        (nodes.len() as u64, relations.len() as u64)
-    );
+    assert_eq!(counts(&next), (nodes.len() as u64, relations.len() as u64));
+
+    // Egress disappears: the external positions stay as inactive reservations but are not counted.
+    let (view, _) = egress_view();
+    let removed = imported(&next)
+        .reconcile(SourceGraph::from_view_with_egress(view, None).unwrap())
+        .unwrap();
+    assert!(removed
+        .positions
+        .iter()
+        .any(|row| !row.active && row.device_id.starts_with("asn:")));
+    assert_eq!(counts(&removed), (2, 1));
 }

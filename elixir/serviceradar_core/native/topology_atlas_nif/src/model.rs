@@ -410,6 +410,8 @@ impl Builder {
         let relations: Arc<[RelationRow]> = combined_relations.into();
         let world = build_world(layout_version, zmax, positions.iter(), relations.clone())?;
         let deltas = Deltas::new(&old_positions, &old_relations, &positions, &relations);
+        let persisted_node_count = positions.iter().filter(|row| row.active).count() as u64;
+        let persisted_relation_count = relations.iter().filter(|row| row.active).count() as u64;
         Ok(Candidate {
             world,
             source_digest: digest,
@@ -417,6 +419,8 @@ impl Builder {
             relations,
             deltas,
             pipeline_stats,
+            persisted_node_count,
+            persisted_relation_count,
         })
     }
 }
@@ -1149,18 +1153,12 @@ pub struct Candidate {
     pub relations: Arc<[RelationRow]>,
     pub deltas: Deltas,
     pub pipeline_stats: PipelineStats,
-}
-
-impl Candidate {
     /// Active position and relation rows this candidate hands to persistence,
     /// external layer included. Publication verifies the recorded counts
     /// against every active persisted row, so they must not be `Info`'s
     /// internal-only view counts.
-    pub fn persisted_counts(&self) -> (u64, u64) {
-        let nodes = self.positions.iter().filter(|row| row.active).count();
-        let relations = self.relations.iter().filter(|row| row.active).count();
-        (nodes as u64, relations as u64)
-    }
+    pub persisted_node_count: u64,
+    pub persisted_relation_count: u64,
 }
 
 /// Counts taken from the relations already admitted for this publication.
