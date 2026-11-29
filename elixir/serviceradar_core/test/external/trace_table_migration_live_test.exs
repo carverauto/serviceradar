@@ -16,14 +16,15 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
 
   use ExUnit.Case, async: false
 
-  require Ash.Query
-
+  alias Ash.Page.Offset
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Analytics.StarRocks
   alias ServiceRadar.Analytics.StarRocks.Schema
   alias ServiceRadar.Analytics.StarRocks.TraceSummaries
   alias ServiceRadar.Analytics.StarRocks.TraceTableMigration
   alias ServiceRadar.Observability.OtelTraceSummary
+
+  require Ash.Query
 
   @moduletag :external
   @moduletag :starrocks_live
@@ -489,7 +490,7 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
       for {_trace, row_day, ts, _count} <- rows_of(ctx, trace) do
         start = DateTime.new!(row_day, ~T[00:00:00], "Etc/UTC")
         assert DateTime.compare(ts, DateTime.shift(start, second: -h)) != :lt
-        assert DateTime.compare(ts, DateTime.shift(start, second: 86_400 + h)) == :lt
+        assert DateTime.before?(ts, DateTime.shift(start, second: 86_400 + h))
       end
     end
 
@@ -557,6 +558,7 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
   end
 
   defmodule RetentionSettings do
+    @moduledoc false
     alias ServiceRadar.Analytics.StarRocks.Env
 
     def list do
@@ -580,7 +582,9 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
 
   @tag :trace_retention
   test "an empty warehouse records 0047 and applies trace retention to both tables", ctx do
-    alias ServiceRadar.Analytics.StarRocks.{Env, Retention, SchemaMigrator}
+    alias StarRocks.Env
+    alias StarRocks.Retention
+    alias StarRocks.SchemaMigrator
 
     opts = [
       query: ctx.query,
@@ -594,15 +598,21 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
     assert {:ok, versions} = SchemaMigrator.migrate(opts)
     assert 47 in versions
     assert {:ok, []} = SchemaMigrator.migrate(opts)
+
     assert {:ok, %{rows: [[47]]}} =
-             ctx.query.("SELECT version FROM #{ctx.database}.schema_migrations WHERE version = 47")
+             ctx.query.(
+               "SELECT version FROM #{ctx.database}.schema_migrations WHERE version = 47"
+             )
 
     assert TraceSummaries.horizon_seconds() == 14_400
     assert TraceSummaries.srql_options() == %{"trace_summary_horizon_seconds" => 14_400}
 
     assert {:ok, _} = ctx.query.("USE #{ctx.database}")
+
     assert :ok =
              Retention.reconcile(
+               # Oldest first, one per page: a read that paged or sorted before keeping
+               # one row per trace would return the day -3 row here.
                query: ctx.query,
                store: RetentionSettings,
                seeds: Env.default_retention_days()
@@ -663,11 +673,9 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
             )
         )
 
-      # Oldest first, one per page: a read that paged or sorted before keeping
-      # one row per trace would return the day -3 row here.
       actor = SystemActor.system(:trace_table_migration_live_test)
 
-      assert {:ok, %Ash.Page.Offset{results: [row], count: 2} = page} =
+      assert {:ok, %Offset{results: [row], count: 2} = page} =
                OtelTraceSummary
                |> Ash.Query.for_read(:api_index, %{}, actor: actor)
                |> Ash.Query.sort(timestamp: :asc)
@@ -697,7 +705,7 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
 
       # Only the older row has an error: the filter applies before one row per
       # trace is kept, so that row is served.
-      assert {:ok, %Ash.Page.Offset{results: [errored], count: 1}} =
+      assert {:ok, %Offset{results: [errored], count: 1}} =
                OtelTraceSummary
                |> Ash.Query.for_read(:api_index, %{}, actor: actor)
                |> Ash.Query.filter(error_count > 0)
@@ -709,8 +717,6 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
       assert DateTime.to_date(errored.day) == day(-3)
     end
   end
-
-  # -- warehouse ------------------------------------------------------------
 
   defp old_warehouse!(ctx) do
     {:ok, _} = ctx.query.("CREATE DATABASE #{ctx.database}")
@@ -802,10 +808,14 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
   defp recording(query) do
     {:ok, log} = Agent.start_link(fn -> [] end)
 
-    {fn sql ->
-       Agent.update(log, &[sql | &1])
-       query.(sql)
-     end, fn -> log |> Agent.get(& &1) |> Enum.reverse() end}
+    {
+      fn sql ->
+        Agent.update(log, &[sql | &1])
+        query.(sql)
+      end,
+      # -- warehouse ------------------------------------------------------------
+      fn -> log |> Agent.get(& &1) |> Enum.reverse() end
+    }
   end
 
   defp read_only?(sql), do: sql =~ ~r/^\s*(SELECT|SHOW)\b/i

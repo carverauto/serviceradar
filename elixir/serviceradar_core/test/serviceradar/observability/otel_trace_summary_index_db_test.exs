@@ -8,12 +8,13 @@ defmodule ServiceRadar.Observability.OtelTraceSummaryIndexDbTest do
 
   use ServiceRadar.DataCase, async: true
 
-  require Ash.Query
-
+  alias Ash.Error.Invalid
   alias Ecto.Adapters.SQL
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Observability.OtelTraceSummary
   alias ServiceRadar.Repo
+
+  require Ash.Query
 
   @moduletag :integration
 
@@ -67,7 +68,7 @@ defmodule ServiceRadar.Observability.OtelTraceSummaryIndexDbTest do
   test "day can be neither filtered nor sorted on", %{actor: actor} do
     filtered = Ash.Query.filter(index(actor), day == ^~U[2026-01-03 00:00:00Z])
 
-    assert {:error, %Ash.Error.Invalid{errors: filter_errors}} =
+    assert {:error, %Invalid{errors: filter_errors}} =
              Ash.read(filtered, actor: actor, page: [limit: 10])
 
     assert Enum.any?(
@@ -77,7 +78,7 @@ defmodule ServiceRadar.Observability.OtelTraceSummaryIndexDbTest do
 
     sorted = Ash.Query.sort(index(actor), day: :desc)
 
-    assert {:error, %Ash.Error.Invalid{errors: sort_errors}} =
+    assert {:error, %Invalid{errors: sort_errors}} =
              Ash.read(sorted, actor: actor, page: [limit: 10])
 
     assert Enum.any?(sort_errors, &match?(%Ash.Error.Query.UnsortableField{field: :day}, &1))
