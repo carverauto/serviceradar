@@ -22,10 +22,10 @@ defmodule ServiceRadar.Analytics.StarRocks.MySQL do
   carries its limit that way, because StarRocks bounds writes by
   `insert_timeout`, which no session sets. Only SELECT, INSERT and DELETE
   statements, with or without a leading WITH clause, take the hint; any other
-  statement runs under the session's limit. A connection that needs a different limit for statements that cannot
-  carry the hint, as the schema migrator's does, sets it when it connects
-  (`limit_session/3`) and is closed after use, so no pooled session ever
-  carries it.
+  statement runs under the session's limit. The schema migrator sets its DDL
+  limit on a dedicated connection (`limit_session/3`) and closes it after
+  use. Server limits round up to whole seconds and cap at 259,200 seconds,
+  including when the client timeout is `:infinity`.
 
   The caller's `:timeout` bounds the whole time its statement holds the
   connection. The statements `after_connect` sends are bounded by the pool's

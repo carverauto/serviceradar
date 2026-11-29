@@ -125,13 +125,18 @@ also increments the retry counter and returns an error for Oban retry, leaving
 accepted work intact. Health-sampling and receipt-pruning failures do not stop
 recovery wake-ups.
 
-The capability's schema check (the evaluation tables and the
-`fence_alert_rule_admission` trigger) is a deployment fact, so it is queried
-only until it is confirmed. A confirmed schema is kept per node and rechecked
-every five minutes; admission and peer readiness answers then run no catalog
-query, and a database failure after confirmation does not by itself report the
-capability unavailable. Admission also decides readiness, including the peer
-check, before it takes an EventWriter backlog lane lock.
+Each evaluator checks for the evaluation tables and the
+`fence_alert_rule_admission` trigger at startup and every five minutes.
+Admission and peer readiness reuse the node's confirmed result. A recheck
+that finds the schema missing clears the confirmation. A database error
+preserves it. While the schema is unconfirmed, each readiness check queries
+the catalog.
+
+EventWriter checks admission readiness before taking the backlog lane lock.
+Peer backpressure defers admission. On an empty lane, the engine still
+handles other refusals and can accept batches whose records it skips. The
+engine rechecks readiness using the two-second peer pass cache when that
+entry is still valid.
 
 Live mixed-version rollout, disconnected-owner retirement, drain and rollback
 remain unverified until their deployment evidence is recorded. Unit success does

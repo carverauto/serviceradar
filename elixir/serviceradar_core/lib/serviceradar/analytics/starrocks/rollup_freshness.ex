@@ -15,12 +15,13 @@ defmodule ServiceRadar.Analytics.StarRocks.RollupFreshness do
   A recent, healthy refresh job (started within the view's cadence plus 90
   seconds of execution slack, plus the cache TTL) is required alongside the
   view's lag behind its own source table. This catches failed refreshes and
-  late rows that bucket maxima alone cannot detect. Healthy means any state
-  StarRocks reports for the newest refresh job except FAILED: a finished
+  late rows that bucket maxima alone cannot detect. Healthy states for the
+  newest refresh job are a finished
   SUCCESS, MERGED or SKIPPED (nothing new to refresh), or a job still PENDING
   or RUNNING, during which the view keeps serving its last completed refresh.
-  An inactive view, or a job in any state past the age bound, is not healthy. The cadences below must match the
-  newest `REFRESH ASYNC EVERY` in `priv/starrocks`; a gate stricter than the
+  An inactive view, a FAILED job, or a job past the age bound is unhealthy.
+  The cadences below must match the newest `REFRESH ASYNC EVERY` in
+  `priv/starrocks`. A gate stricter than the
   schedule would send every rollup read to the raw table. MV-only views with no
   raw-table fallback, such as `horizon_isp_accountability_mv` (`0045`), are
   intentionally omitted from `@sources` and pass straight through `settle/3`.

@@ -64,7 +64,9 @@ same bytes can decode once the schema is deployed or the fault is fixed. A
 projection whose Dgraph write timed out or failed transiently
 (`ServiceRadar.Dgraph.TransientError`: an unreachable cluster, an aborted
 transaction, or a Zero or Alpha leader election such as `Only leader can decide
-to commit or abort`) fails the same way. Until the stream's threshold such a
+to commit or abort`) fails the same way. Discovery records also get delayed
+redelivery when the sync ingestion queue is full, busy, or unavailable,
+including when a projector wraps the refusal. Until the stream's threshold such a
 record is logged as a warning, at most once per batcher per minute ("Batch
 holds records that failed transiently"), not as `Batch processing failed`;
 a record still failing at the threshold is dead-lettered and logged as an

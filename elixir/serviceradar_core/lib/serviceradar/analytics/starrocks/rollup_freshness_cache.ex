@@ -55,10 +55,10 @@ defmodule ServiceRadar.Analytics.StarRocks.RollupFreshnessCache do
 
   @doc """
   Stores `value` under `key` for the configured ttl, or for `lifetime_ms` when
-  given, unless the entry already held was observed after `observed_at` (a
-  `System.monotonic_time/0` taken when the caller began observing): a probe
-  that answered late never replaces what a later probe saw. A ttl of 0
-  disables every entry, whatever its lifetime.
+  given. Entries are ordered by `observed_at`, the monotonic timestamp taken
+  when the caller started evaluating freshness. An evaluation that started
+  earlier cannot overwrite an entry from one that started later. A TTL of 0
+  disables caching for every lifetime.
   """
   @spec put(term(), value, integer(), pos_integer() | nil) :: value when value: term()
   def put(key, value, observed_at, lifetime_ms \\ nil) do
