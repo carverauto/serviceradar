@@ -41,12 +41,13 @@
       under the larger value remain.
 - [ ] 3.2 One summary builder for writer and migration: select, as today,
       the spans ingested in the window at or after the candidate floor;
-      assign each selected span to the
-      row with the earliest day whose window `[day - H, day + 1 day + H)`
-      contains it; consume the rest in successive row windows, creating a row
-      per window with `day` = date of its earliest span; recompute every row
-      that can hold a selected span from all the spans it owns. Rows only
-      gain spans; nothing is retired.
+      assign each selected span to the row, among those whose window
+      `[day - H, day + 1 day + H)` contains it, with the smallest
+      `(created_at, day)`; give the rest candidate rows on the date of the
+      earliest of them and on the own date of each outside that window,
+      inserting those that own a selected span; in one write per batch,
+      rewrite only the rows that own a selected span, each from every span it
+      owns. Rows only gain spans; nothing is retired.
 - [ ] 3.3 The watermark advances only after every selected span has a row.
 - [ ] 3.4 Remove the warehouse summary `prune` and its call in
       `RefreshTraceSummariesWorker`; keep the CNPG branch.
@@ -54,8 +55,10 @@
       midnight and keep the first `day`; a late span stamped earlier than the
       row's first span joins the row; one refresh with unowned spans on two
       distant days creates two rows; with rows for D and D plus one, a late
-      span in both windows counts in D's row; a later row never takes a span
-      from an earlier one; a span stamped more than a day
+      span in both windows counts in the row created first; a row created
+      later on an earlier day leaves the first row's spans and the first row
+      untouched; a selected span does not rewrite a row whose window cannot
+      hold it; a span stamped more than a day
       plus the horizon in the future starts a row of its own day and leaves
       the ordinary span's key alone; a span ingested after the candidate
       floor passed its timestamp does not update its row; every row

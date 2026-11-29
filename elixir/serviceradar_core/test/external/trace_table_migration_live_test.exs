@@ -16,9 +16,12 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
 
   use ExUnit.Case, async: false
 
+  alias ServiceRadar.Analytics.StarRocks
   alias ServiceRadar.Analytics.StarRocks.Schema
   alias ServiceRadar.Analytics.StarRocks.TraceSummaries
   alias ServiceRadar.Analytics.StarRocks.TraceTableMigration
+  alias ServiceRadar.Observability.OtelTraceSummary
+  alias ServiceRadar.Observability.TelemetryIndexRead
 
   @moduletag :external
   @moduletag :starrocks_live
@@ -138,15 +141,74 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
         span(trace, "s2", at(-5, ~T[10:00:00]), parent: "s1", created: at(-7, ~T[10:00:40]))
       ])
 
-      refresh!(ctx, at(-7, ~T[10:00:00]), at(-7, ~T[10:01:00]))
+      {recording, sent} = recording(ctx.query)
+      opts = Keyword.put(builder_opts(ctx), :query, recording)
+
+      assert {:ok, _} =
+               TraceSummaries.upsert(at(-7, ~T[10:00:00]), at(-7, ~T[10:01:00]), 30, opts)
 
       assert rows_of(ctx, trace) == [
                {trace, day(-7), at(-7, ~T[10:00:00]), 1},
                {trace, day(-5), at(-5, ~T[10:00:00]), 1}
              ]
+
+      # Both rows come from one write.
+      assert Enum.count(sent.(), &(&1 =~ ~r/^\s*INSERT/i)) == 1
     end
 
-    test "a late span in two rows' windows counts in the earlier row", ctx do
+    test "a row created first keeps its spans when an earlier day's row is created after it",
+         ctx do
+      trace = "e011000000000000000000000000000e"
+
+      spans!(ctx, [span(trace, "t", at(-2, ~T[00:00:00]), created: at(-3, ~T[23:50:10]))])
+      refresh!(ctx, at(-3, ~T[23:50:00]), at(-3, ~T[23:51:00]))
+      before = refreshed_at(ctx, trace, day(-2))
+
+      spans!(ctx, [span(trace, "m", at(-3, ~T[19:59:00]), created: at(-3, ~T[23:55:30]))])
+      refresh!(ctx, at(-3, ~T[23:51:00]), at(-3, ~T[23:56:00]))
+
+      # The Monday row's window holds the Tuesday span, but the Tuesday row
+      # was created first and keeps it; that row is not rewritten.
+      assert rows_of(ctx, trace) == [
+               {trace, day(-3), at(-3, ~T[19:59:00]), 1},
+               {trace, day(-2), at(-2, ~T[00:00:00]), 1}
+             ]
+
+      assert refreshed_at(ctx, trace, day(-2)) == before
+    end
+
+    test "a span stamped after midnight joins the row created first the day before", ctx do
+      trace = "f012000000000000000000000000000f"
+
+      spans!(ctx, [span(trace, "m", at(-3, ~T[19:59:00]), created: at(-3, ~T[20:00:00]))])
+      refresh!(ctx, at(-3, ~T[19:59:30]), at(-3, ~T[20:01:00]))
+      spans!(ctx, [span(trace, "t", at(-2, ~T[00:00:00]), parent: "m")])
+      refresh!(ctx, at(-2, ~T[00:00:00]), at(-2, ~T[00:01:00]))
+
+      assert rows_of(ctx, trace) == [{trace, day(-3), at(-2, ~T[00:00:00]), 2}]
+    end
+
+    test "a selected span leaves a row whose window cannot hold it untouched", ctx do
+      trace = "a013000000000000000000000000000a"
+
+      spans!(ctx, [span(trace, "f1", at(-2, ~T[10:00:00]))])
+      refresh!(ctx, at(-2, ~T[10:00:00]), at(-2, ~T[10:01:00]))
+      spans!(ctx, [span(trace, "m1", at(-6, ~T[10:00:00]))])
+      refresh!(ctx, at(-6, ~T[10:00:00]), at(-6, ~T[10:01:00]))
+      before = refreshed_at(ctx, trace, day(-2))
+
+      spans!(ctx, [span(trace, "m2", at(-6, ~T[11:00:00]), parent: "m1")])
+      refresh!(ctx, at(-6, ~T[11:00:00]), at(-6, ~T[11:01:00]))
+
+      assert rows_of(ctx, trace) == [
+               {trace, day(-6), at(-6, ~T[11:00:00]), 2},
+               {trace, day(-2), at(-2, ~T[10:00:00]), 1}
+             ]
+
+      assert refreshed_at(ctx, trace, day(-2)) == before
+    end
+
+    test "a late span in two rows' windows counts in the row created first", ctx do
       trace = "b008000000000000000000000000000b"
       spans!(ctx, [span(trace, "x1", at(-6, ~T[12:00:00]))])
       refresh!(ctx, at(-6, ~T[12:00:00]), at(-6, ~T[12:01:00]))
@@ -159,7 +221,7 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
 
       refresh!(ctx, at(-5, ~T[05:01:00]), at(-5, ~T[05:20:00]))
 
-      # x3 at -5 01:30 lies in the windows of rows -6 and -5; the earlier owns it.
+      # x3 at -5 01:30 lies in the windows of rows -6 and -5; -6 was created first.
       assert rows_of(ctx, trace) == [
                {trace, day(-6), at(-5, ~T[01:30:00]), 2},
                {trace, day(-5), at(-5, ~T[05:00:00]), 1}
@@ -180,25 +242,114 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
       assert {:ok, _} = TraceSummaries.derive_day(Date.add(Date.utc_today(), -4), 30, opts)
 
       # Row -5 takes p and q (both in its window). Row -4's window also
-      # holds q, which stays with the earlier row -5.
+      # holds q, which stays with row -5, created first.
       assert rows_of(ctx, trace) == [
                {trace, day(-5), at(-5, ~T[21:00:00]), 2},
                {trace, day(-4), at(-4, ~T[05:00:00]), 1}
              ]
     end
 
-    test "a span ingested after the candidate floor passed it does not update its row", ctx do
+    test "the candidate floor admits a span stamped at it and not one stamped before", ctx do
       trace = "d010000000000000000000000000000d"
       spans!(ctx, [span(trace, "s1", at(-3, ~T[10:00:00]))])
       refresh!(ctx, at(-3, ~T[10:00:00]), at(-3, ~T[10:01:00]))
 
+      # The run ending 15:01 has its floor four hours earlier, at 11:01.
       spans!(ctx, [
-        span(trace, "s2", at(-3, ~T[10:01:00]), parent: "s1", created: at(-3, ~T[15:00:30]))
+        span(trace, "s2", at(-3, ~T[11:00:59]), parent: "s1", created: at(-3, ~T[15:00:30])),
+        span(trace, "s3", at(-3, ~T[11:01:00]), parent: "s1", created: at(-3, ~T[15:00:40]))
+      ])
+
+      refresh!(ctx, at(-3, ~T[10:01:00]), at(-3, ~T[15:01:00]))
+
+      # s3 is selected and its row recomputed from every span it owns, s2 included.
+      assert rows_of(ctx, trace) == [{trace, day(-3), at(-3, ~T[11:01:00]), 3}]
+    end
+
+    test "a span stamped before the floor and touched by no selected span has no update",
+         ctx do
+      trace = "d014000000000000000000000000000d"
+      spans!(ctx, [span(trace, "s1", at(-3, ~T[10:00:00]))])
+      refresh!(ctx, at(-3, ~T[10:00:00]), at(-3, ~T[10:01:00]))
+
+      spans!(ctx, [
+        span(trace, "s2", at(-3, ~T[11:00:59]), parent: "s1", created: at(-3, ~T[15:00:30]))
       ])
 
       refresh!(ctx, at(-3, ~T[10:01:00]), at(-3, ~T[15:01:00]))
 
       assert rows_of(ctx, trace) == [{trace, day(-3), at(-3, ~T[10:00:00]), 1}]
+    end
+  end
+
+  describe "the summary JSON:API index" do
+    setup ctx do
+      old_warehouse!(ctx)
+      assert TraceTableMigration.run(state(ctx)) == :ok
+
+      previous_database = System.get_env("SERVICERADAR_STARROCKS_DATABASE")
+      previous_config = Application.get_env(:serviceradar_core, StarRocks, [])
+      System.put_env("SERVICERADAR_STARROCKS_DATABASE", ctx.database)
+
+      Application.put_env(
+        :serviceradar_core,
+        StarRocks,
+        Keyword.merge(previous_config, enabled: true, cutover_datasets: [])
+      )
+
+      on_exit(fn ->
+        Application.put_env(:serviceradar_core, StarRocks, previous_config)
+
+        if previous_database,
+          do: System.put_env("SERVICERADAR_STARROCKS_DATABASE", previous_database),
+          else: System.delete_env("SERVICERADAR_STARROCKS_DATABASE")
+      end)
+
+      :ok
+    end
+
+    test "serves each trace once, its newest row, under its trace id", ctx do
+      older = "a015000000000000000000000000000a"
+      other = "b016000000000000000000000000000b"
+
+      {:ok, _} =
+        ctx.query.(
+          "INSERT INTO #{ctx.database}.otel_trace_summaries " <>
+            "(trace_id, day, `timestamp`, span_count, error_count, refreshed_at, created_at) VALUES " <>
+            Enum.map_join(
+              [
+                {older, day(-3), at(-3, ~T[10:00:00])},
+                {older, day(-2), at(-2, ~T[10:00:00])},
+                {other, day(-1), at(-1, ~T[10:00:00])}
+              ],
+              ", ",
+              fn {trace, d, ts} ->
+                "('#{trace}', '#{d} 00:00:00', #{lit(ts)}, 1, 0, #{lit(ts)}, #{lit(ts)})"
+              end
+            )
+        )
+
+      # Oldest first, one per page: a read that paged or sorted before keeping
+      # one row per trace would return the day -3 row here.
+      query =
+        OtelTraceSummary
+        |> Ash.Query.for_read(:api_index)
+        |> Ash.Query.sort(timestamp: :asc)
+        |> Ash.Query.limit(1)
+        |> Ash.Query.page(count: true)
+        |> Ash.Query.set_context(%{starrocks_query: ctx.query})
+
+      assert {:ok, [row], %{full_count: 2}} =
+               TelemetryIndexRead.read(
+                 query,
+                 :data_layer_query,
+                 [table: "otel_trace_summaries"],
+                 %{}
+               )
+
+      assert row.trace_id == older
+      assert DateTime.compare(row.timestamp, at(-2, ~T[10:00:00])) == :eq
+      assert AshJsonApi.Resource.encode_primary_key(row) == older
     end
   end
 
@@ -273,6 +424,16 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
   end
 
   defp read_only?(sql), do: sql =~ ~r/^\s*(SELECT|SHOW)\b/i
+
+  defp refreshed_at(ctx, trace, day) do
+    {:ok, %{rows: [[value]]}} =
+      ctx.query.(
+        "SELECT refreshed_at FROM #{ctx.database}.otel_trace_summaries " <>
+          "WHERE trace_id = '#{trace}' AND day = '#{day} 00:00:00'"
+      )
+
+    value
+  end
 
   defp builder_opts(ctx) do
     [

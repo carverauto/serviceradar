@@ -19,7 +19,7 @@ When StarRocks is the trace backend and an `in:otel_trace_summaries` row or stat
 - **THEN** the generated SQL adds no `day` bound
 
 ### Requirement: StarRocks trace summaries keep a fixed partition day
-The StarRocks `otel_trace_summaries` table SHALL be partitioned by day on a stored `day` column and keyed by `(trace_id, day)`. One summary builder SHALL write every row, for the live writer and the upgrade migration alike. `day` SHALL be the UTC date of the earliest span a row is created from, among the spans known at first summarization, and MUST NOT change after creation; this fixed day replaces a key of `date_trunc('day', timestamp)` and any move of a summary across midnight. Each row has the window `[day - H, day + 1 day + H)`. Every selected span SHALL belong to exactly one row: the existing row with the earliest day whose window contains it, otherwise a new row; a later row SHALL NOT take a span from an earlier one. The writer SHALL select, as today, only spans ingested in its window whose `timestamp` is at or after its candidate floor; a span arriving later than that SHALL NOT update an existing row. The builder SHALL consume spans that no row owns in successive row windows, creating a row with `day` equal to the UTC date of the earliest such span and repeating until every selected span has a row, and the writer's watermark SHALL advance only after that. A row's aggregates SHALL be computed from the spans that belong to it only, and every row that can hold a selected span SHALL be recomputed from all the spans it owns. No row SHALL be written with `span_count = 0`. A future-stamped span is an ordinary span. Every row MUST satisfy `day <= timestamp` and `date(timestamp - H) <= day`.
+The StarRocks `otel_trace_summaries` table SHALL be partitioned by day on a stored `day` column and keyed by `(trace_id, day)`. One summary builder SHALL write every row, for the live writer and the upgrade migration alike. `day` SHALL be the UTC date of the earliest span a row is created from, among the spans known at first summarization, and MUST NOT change after creation; this fixed day replaces a key of `date_trunc('day', timestamp)` and any move of a summary across midnight. Each row has the window `[day - H, day + 1 day + H)`. Every selected span SHALL belong to exactly one row: among the rows whose window contains it, the one with the smallest `(created_at, day)`, where `created_at` is set when a row is first written and never changes, otherwise a new row; a row created later SHALL NOT take a span an existing row owns. The writer SHALL select, as today, only spans ingested in its window whose `timestamp` is at or after its candidate floor; a span arriving later than that SHALL NOT update an existing row. The builder SHALL give spans that no row owns rows in successive windows, on the UTC date of the earliest such span and on the own date of each such span outside that row's window, in a single write per batch, and the writer's watermark SHALL advance only after that write. A row's aggregates SHALL be computed from the spans that belong to it only, and only the rows that own a selected span SHALL be rewritten, each from all the spans it owns. No row SHALL be written with `span_count = 0`. A future-stamped span is an ordinary span. Every row MUST satisfy `day <= timestamp` and `date(timestamp - H) <= day`.
 
 #### Scenario: Late spans across midnight within the horizon
 - **WHEN** a trace first summarized at 23:50 receives a span at 00:10 the next day, within the horizon
@@ -35,11 +35,15 @@ The StarRocks `otel_trace_summaries` table SHALL be partitioned by day on a stor
 
 #### Scenario: A span in two rows' windows
 - **WHEN** a trace has rows for days D and D plus one, and a late span lies in both rows' windows
-- **THEN** it belongs to the row of day D and counts in that row's aggregates only
+- **THEN** it belongs to the row created first and counts in that row's aggregates only
 
-#### Scenario: A later row never takes an earlier row's spans
-- **WHEN** a trace's row of day D owns spans that also lie in the window of a row created later for day D plus one
-- **THEN** those spans stay in D's row, and D's row is never left without a span at or after its day
+#### Scenario: A row created later never takes an existing row's spans
+- **WHEN** a trace's row of day D plus one owns a span stamped just after midnight, and a late span stamped the evening before creates a row of day D whose window also holds it
+- **THEN** that span stays in the row of day D plus one, which is not rewritten, and each span counts in exactly one row
+
+#### Scenario: Rows a selected span cannot reach are not rewritten
+- **WHEN** a trace has rows for a Monday and a Friday and a refresh selects a Monday span
+- **THEN** only the Monday row is rewritten
 
 #### Scenario: A span stamped in the future
 - **WHEN** a trace's first refresh sees an ordinary span and a span stamped more than one day plus the horizon after it

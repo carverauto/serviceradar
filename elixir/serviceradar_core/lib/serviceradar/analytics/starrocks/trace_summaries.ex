@@ -17,38 +17,38 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
   The summary table is partitioned by a stored `day` and keyed
   `(trace_id, day)` (OpenSpec `partition-starrocks-trace-tables`). `day` is
   the UTC date of the earliest span a row is created from and never changes
-  afterwards, so a row never moves partition. A row with day `D` has the
-  window `[D - H, D + 1 day + H)`, `H` being `horizon_seconds/0`. A span
-  belongs to the row of its trace with the earliest day whose window contains
-  it; a row's aggregates are computed from its own spans only. A later row
-  never takes a span from an earlier one, so rows only gain spans, and every
-  row satisfies `day <= timestamp` (its first span is on its day) and
-  `date(timestamp - H) <= day` (its window), which is what SRQL's partition
-  bound relies on.
+  afterwards, so a row never moves partition. `created_at` is the instant the
+  row was first written and never changes either. A row with day `D` has the
+  window `[D - H, D + 1 day + H)`, `H` being `horizon_seconds/0`.
+
+  A span belongs to the row of its trace, among those whose window contains
+  it, with the smallest `(created_at, day)`: the first-created row wins. A
+  row created later never takes a span an existing row owns, so rows only
+  gain spans, and a row's aggregates are computed from its own spans only.
+  Every row satisfies `day <= timestamp` (it owns a span on or after its
+  day) and `date(timestamp - H) <= day` (its window), which is what SRQL's
+  partition bound relies on.
 
   ## The builder
 
   Its input is a set of selected spans. The live writer selects, as before,
   the spans ingested in its window whose `timestamp` is at or after the
   candidate floor (`H` before the window's end); the migration selects every
-  span of one event-time day. One pass:
+  span of one event-time day. A run reads the time range of the selected
+  spans, so every later statement carries literal partition bounds, then
+  writes once, in one `INSERT` that:
 
-    1. reads the time range of the selected spans and the days of the rows
-       of their traces, so every later statement carries literal partition
-       bounds;
-    2. in one `INSERT`, creates a row for each trace that has a selected span
-       no row's window contains (day = the date of the earliest such span),
-       assigns every span of every touched trace to the row with the earliest
-       containing day, and rewrites each row that can hold a selected span
-       from the spans it owns;
-    3. counts the selected spans still without a row: a trace whose selected
-       spans lie further apart than one window needs a row per window.
+    1. finds each selected span's owner among the existing rows of its trace;
+    2. for a trace with selected spans no existing row owns, makes a
+       candidate row on the date of the earliest of them, `D0`, and one on
+       the own date of each of them outside `W(D0)`; candidates share the
+       run's `created_at`, so among them the earlier day wins;
+    3. applies the same ownership rule over existing and candidate rows,
+       keeps the candidates that own a selected span, and rewrites only the
+       rows that own a selected span, each from every span it owns.
 
-  Passes repeat until every selected span has a row. Each pass gives a row to
-  the earliest unowned span of every such trace, so the count falls with
-  every pass; a pass that leaves it unchanged fails the run, and the
-  worker's watermark holds. A re-run rewrites the same rows with the same
-  values.
+  A row that owns no selected span is not written. A re-run writes the same
+  rows with the same values.
 
   A span ingested after the candidate floor has passed its timestamp is not
   selected and does not update its row by itself, as before; it counts in its
@@ -75,7 +75,8 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
   @summary_columns ~w(trace_id day timestamp root_span_id root_span_name root_service_name
                       root_service_namespace deployment_environment root_span_kind
                       start_time_unix_nano end_time_unix_nano duration_ms status_code
-                      status_message service_set span_count error_count refreshed_at)
+                      status_message service_set span_count error_count refreshed_at
+                      created_at)
 
   @doc """
   The late-span horizon `H`, in seconds: the writer's candidate floor, and
@@ -144,9 +145,9 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
 
   @doc """
   Summarizes the spans ingested in `(from, to]` at or after the candidate
-  floor. `now` stamps `refreshed_at` and anchors the retention floor.
-  Returns the rows written; the run has succeeded only when every selected
-  span has a row.
+  floor. `now` stamps `refreshed_at`, the `created_at` of a row this run
+  creates, and anchors the retention floor. Returns the rows written; every
+  selected span has a row once it returns `{:ok, _}`.
   """
   @spec upsert(DateTime.t(), DateTime.t(), pos_integer(), keyword()) ::
           {:ok, non_neg_integer()} | {:error, term()}
@@ -187,41 +188,26 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
       opts: opts
     }
 
-    pass(ctx, 0, nil)
-  end
-
-  defp pass(ctx, written, unowned_before) do
     with {:ok, bounds} <- bounds(ctx) do
       case bounds do
         :none ->
-          {:ok, written}
+          {:ok, 0}
 
         bounds ->
           with {:ok, result} <- run(insert_sql(ctx, bounds), ctx.opts),
-               {:ok, unowned} <- unowned(ctx, bounds) do
-            written = written + (result.num_rows || 0)
-
-            cond do
-              unowned == 0 -> {:ok, written}
-              unowned < (unowned_before || bounds.selected) -> pass(ctx, written, unowned)
-              true -> {:error, {:trace_summaries_not_converged, unowned}}
-            end
-          end
+               do: {:ok, result.num_rows || 0}
       end
     end
   end
 
-  # The literal partition bounds of a pass, or :none when nothing is selected.
+  # The literal partition bounds of a run, or :none when nothing is selected.
   #
-  # Rewritten rows: a row can hold a selected span when its day is later than
-  # `lo - 1 day - H`; every such row of a touched trace is rewritten, with no
-  # upper bound on its day. Owner lookup: a span of a rewritten row's window
-  # can sit in an earlier row's window when that row's day is later than
-  # `rewrite_lo - 1 day - 2H`; those rows take part in ownership only. Spans:
-  # every span of a rewritten row's window, from the earliest rewritten day
-  # (or selected date) less H to the latest one plus a day and H. Two
-  # statements, so both ranges reach StarRocks as literals and prune
-  # partitions.
+  # An existing row can own a selected span when its day is later than
+  # `lo - 1 day - H`; a candidate row is on a selected date. A written row's
+  # window therefore lies within `[span_lo, span_hi)`. The rows looked up to
+  # assign those spans are every row of a touched trace whose window can
+  # reach `span_lo`, with no upper bound on the day: a later row created
+  # first owns the spans in its window.
   defp bounds(ctx) do
     range_sql = """
     WITH cand AS (#{candidates_sql(ctx)})
@@ -232,31 +218,16 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
       if to_integer(n) == 0 do
         {:ok, :none}
       else
-        lo = to_datetime(lo)
-        hi = to_datetime(hi)
-        rewrite_lo = day_start(DateTime.shift(lo, second: -(@day_seconds + h())))
-        owner_lo = day_start(DateTime.shift(rewrite_lo, second: -(@day_seconds + 2 * h())))
+        first_day = day_start(DateTime.shift(to_datetime(lo), second: -(@day_seconds + h())))
+        last_day = day_start(DateTime.shift(to_datetime(hi), second: h()))
+        span_lo = DateTime.shift(first_day, second: -h())
 
-        days_sql = """
-        WITH cand AS (#{candidates_sql(ctx)})
-        SELECT MIN(s.day), MAX(s.day) FROM #{summaries(ctx.opts)} s
-        WHERE s.day >= #{literal(rewrite_lo)}
-          AND s.trace_id IN (SELECT trace_id FROM cand)
-        """
-
-        with {:ok, %{rows: [[lo_day, hi_day | _]]}} <- run(days_sql, ctx.opts) do
-          first_day = earliest([day_start(lo), to_datetime(lo_day)])
-          last_day = latest([day_start(hi), to_datetime(hi_day)])
-
-          {:ok,
-           %{
-             selected: to_integer(n),
-             rewrite_lo: rewrite_lo,
-             owner_lo: owner_lo,
-             span_lo: DateTime.shift(first_day, second: -h()),
-             span_hi: DateTime.shift(last_day, second: @day_seconds + h())
-           }}
-        end
+        {:ok,
+         %{
+           rows_lo: day_start(DateTime.shift(span_lo, second: -(@day_seconds + h()))),
+           span_lo: span_lo,
+           span_hi: DateTime.shift(last_day, second: @day_seconds + h())
+         }}
       end
     end
   end
@@ -268,36 +239,60 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
     """
   end
 
-  # The touched traces' rows that can own a span of this pass.
-  defp rows_sql(ctx, bounds) do
-    """
-    SELECT s.trace_id, s.day FROM #{summaries(ctx.opts)} s
-    WHERE s.day >= #{literal(bounds.owner_lo)}
-      AND s.trace_id IN (SELECT trace_id FROM cand)
-    """
-  end
-
   defp in_window(ts, day) do
     "#{ts} >= DATE_SUB(#{day}, INTERVAL #{h()} SECOND) " <>
       "AND #{ts} < DATE_ADD(#{day}, INTERVAL #{@day_seconds + h()} SECOND)"
   end
 
+  # Rank 1 is the owner: the containing row with the smallest (created_at, day).
+  defp owner_rank(span, row) do
+    "ROW_NUMBER() OVER (PARTITION BY #{span}.trace_id, #{span}.span_id, #{span}.`timestamp` " <>
+      "ORDER BY #{row}.created_at ASC, #{row}.day ASC)"
+  end
+
   defp insert_sql(ctx, bounds) do
+    now = literal(ctx.now)
+
     """
     INSERT INTO #{summaries(ctx.opts)} (#{Enum.map_join(@summary_columns, ", ", &"`#{&1}`")})
     WITH cand AS (#{candidates_sql(ctx)}),
-    existing AS (#{rows_sql(ctx, bounds)}),
+    existing AS (
+      SELECT s.trace_id, s.day, s.created_at FROM #{summaries(ctx.opts)} s
+      WHERE s.day >= #{literal(bounds.rows_lo)}
+        AND s.trace_id IN (SELECT trace_id FROM cand)
+    ),
     unowned AS (
       SELECT c.trace_id, c.`timestamp` FROM cand c
       LEFT ANTI JOIN existing e ON e.trace_id = c.trace_id AND #{in_window("c.`timestamp`", "e.day")}
     ),
-    fresh AS (
+    anchor AS (
       SELECT trace_id, date_trunc('day', MIN(`timestamp`)) AS day FROM unowned GROUP BY trace_id
     ),
-    row_keys AS (
-      SELECT trace_id, day FROM existing
+    fresh AS (
+      SELECT trace_id, day FROM anchor
       UNION
-      SELECT trace_id, day FROM fresh
+      SELECT u.trace_id, date_trunc('day', u.`timestamp`) AS day
+      FROM unowned u JOIN anchor a ON a.trace_id = u.trace_id
+      WHERE NOT (#{in_window("u.`timestamp`", "a.day")})
+    ),
+    candidate_keys AS (
+      SELECT trace_id, day, created_at FROM existing
+      UNION ALL
+      SELECT trace_id, day, #{now} AS created_at FROM fresh
+    ),
+    written AS (
+      SELECT DISTINCT trace_id, day FROM (
+        SELECT c.trace_id, k.day, #{owner_rank("c", "k")} AS rk
+        FROM cand c
+        JOIN candidate_keys k ON k.trace_id = c.trace_id AND #{in_window("c.`timestamp`", "k.day")}
+      ) ranked
+      WHERE rk = 1
+    ),
+    row_keys AS (
+      SELECT trace_id, day, created_at FROM existing
+      UNION ALL
+      SELECT f.trace_id, f.day, #{now} AS created_at
+      FROM fresh f LEFT SEMI JOIN written w ON w.trace_id = f.trace_id AND w.day = f.day
     ),
     trace_spans AS (
       SELECT t.trace_id, t.span_id, t.parent_span_id, t.name, t.service_name,
@@ -306,18 +301,17 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
       FROM #{spans(ctx.opts)} t
       WHERE t.`timestamp` >= #{literal(bounds.span_lo)} AND t.`timestamp` < #{literal(bounds.span_hi)}
         AND t.`timestamp` >= #{literal(ctx.retention_floor)}
-        AND t.trace_id IN (SELECT trace_id FROM cand)
+        AND t.trace_id IN (SELECT trace_id FROM written)
     ),
     owned AS (
-      SELECT * FROM (
-        SELECT t.*, k.day AS owner_day,
-               ROW_NUMBER() OVER (
-                 PARTITION BY t.trace_id, t.span_id, t.`timestamp` ORDER BY k.day ASC
-               ) AS owner_rank
+      SELECT ranked.* FROM (
+        SELECT t.*, k.day AS owner_day, k.created_at AS owner_created_at,
+               #{owner_rank("t", "k")} AS owner_rank
         FROM trace_spans t
         JOIN row_keys k ON k.trace_id = t.trace_id AND #{in_window("t.`timestamp`", "k.day")}
       ) ranked
-      WHERE owner_rank = 1
+      LEFT SEMI JOIN written w ON w.trace_id = ranked.trace_id AND w.day = ranked.owner_day
+      WHERE ranked.owner_rank = 1
     ),
     roots AS (
       SELECT * FROM (
@@ -333,6 +327,7 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
       SELECT
         trace_id,
         owner_day,
+        MIN(owner_created_at) AS created_at,
         MAX(`timestamp`) AS ts,
         MIN(start_time_unix_nano) AS start_ns,
         MAX(end_time_unix_nano) AS end_ns,
@@ -353,23 +348,11 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
       a.start_ns, a.end_ns, CAST(a.end_ns - a.start_ns AS DOUBLE) / 1000000.0,
       r.status_code, r.status_message, a.service_set, a.span_count,
       COALESCE(a.error_count, 0),
-      #{literal(ctx.now)}
+      #{now},
+      a.created_at
     FROM aggregated a
     JOIN roots r ON r.trace_id = a.trace_id AND r.owner_day = a.owner_day
-    WHERE a.owner_day >= #{literal(bounds.rewrite_lo)}
     """
-  end
-
-  # Selected spans still without a row.
-  defp unowned(ctx, bounds) do
-    sql = """
-    WITH cand AS (#{candidates_sql(ctx)}),
-    existing AS (#{rows_sql(ctx, bounds)})
-    SELECT COUNT(*) FROM cand c
-    LEFT ANTI JOIN existing e ON e.trace_id = c.trace_id AND #{in_window("c.`timestamp`", "e.day")}
-    """
-
-    with {:ok, %{rows: rows}} <- run(sql, ctx.opts), do: {:ok, rows |> single() |> to_integer()}
   end
 
   defp h, do: @horizon_seconds
@@ -384,9 +367,6 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
 
   defp day_start(%DateTime{} = instant),
     do: DateTime.new!(DateTime.to_date(instant), ~T[00:00:00], "Etc/UTC")
-
-  defp earliest(values), do: values |> Enum.reject(&is_nil/1) |> Enum.min(DateTime)
-  defp latest(values), do: values |> Enum.reject(&is_nil/1) |> Enum.max(DateTime)
 
   # A naive UTC DATETIME literal with microseconds.
   defp literal(%DateTime{} = instant) do

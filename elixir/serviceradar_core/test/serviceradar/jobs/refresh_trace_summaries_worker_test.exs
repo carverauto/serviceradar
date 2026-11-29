@@ -141,13 +141,10 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorkerTest do
     end
 
     # A warehouse that answers the builder's statements by shape: the range of
-    # the selected spans, the days of their rows, the INSERT, and the selected
-    # spans a pass left without a row. `unowned` is what each INSERT leaves.
+    # the selected spans, then the write.
     defp builder_warehouse(opts) do
       test = self()
-      unowned = Keyword.get(opts, :unowned, [0])
       selected = Keyword.get(opts, :selected, 3)
-      {:ok, agent} = Agent.start_link(fn -> %{inserts: 0} end)
 
       fn sql ->
         send(test, {:sql, sql})
@@ -160,20 +157,12 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorkerTest do
                 {:ok,
                  %{
                    rows: [
-                     [~N[2026-01-15 10:00:00.000000], ~N[2026-01-15 10:04:00.000000], selected]
+                     [~N[2026-01-15 10:00:00.000000], ~N[2026-01-17 10:04:00.000000], selected]
                    ]
                  }}
 
-          sql =~ "SELECT MIN(s.day), MAX(s.day)" ->
-            {:ok, %{rows: [[~N[2026-01-15 00:00:00], ~N[2026-01-15 00:00:00]]]}}
-
           String.starts_with?(sql, "INSERT INTO") ->
-            Agent.update(agent, &%{&1 | inserts: &1.inserts + 1})
             {:ok, %{num_rows: 2, rows: []}}
-
-          sql =~ "SELECT COUNT(*) FROM cand c" ->
-            inserts = Agent.get(agent, & &1.inserts)
-            {:ok, %{rows: [[Enum.at(unowned, inserts - 1, List.last(unowned))]]}}
         end
       end
     end
@@ -196,43 +185,13 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorkerTest do
       refute Enum.any?(sent_statements(), &String.starts_with?(&1, "INSERT"))
     end
 
-    test "spans a pass leaves without a row get another pass, and the run ends once all have one" do
-      assert {:ok, 4} =
-               TraceSummaries.upsert(@from, @to, 30,
-                 now: @now,
-                 query: builder_warehouse(unowned: [1, 0])
-               )
-
-      assert Enum.count(sent_statements(), &String.starts_with?(&1, "INSERT")) == 2
-    end
-
-    test "a pass that gives no further selected span a row fails the run, so the watermark holds" do
-      # Every pass must give a row to the earliest unowned selected span of
-      # each trace; one that leaves the count where it was cannot finish.
-      assert {:error, {:trace_summaries_not_converged, 1}} =
-               TraceSummaries.upsert(@from, @to, 30,
-                 now: @now,
-                 query: builder_warehouse(unowned: [1])
-               )
-
-      assert Enum.count(sent_statements(), &String.starts_with?(&1, "INSERT")) == 2
-    end
-
-    test "instants are UTC microsecond literals, never the Frontend's NOW()" do
-      assert {:ok, _written} =
+    test "selected spans days apart are written in a single statement" do
+      # The selection spans two days, so it needs more than one row; the
+      # builder writes them all at once and reports what the write wrote.
+      assert {:ok, 2} =
                TraceSummaries.upsert(@from, @to, 30, now: @now, query: builder_warehouse([]))
 
-      [insert] = Enum.filter(sent_statements(), &String.starts_with?(&1, "INSERT"))
-
-      assert insert =~ "created_at > '2026-01-15 10:00:00.000000'"
-      assert insert =~ "created_at <= '2026-01-15 10:05:00.250000'"
-      # The candidate floor is the horizon before the window's end, and spans
-      # outside the retention never enter a summary.
-      assert insert =~ "`timestamp` >= '2026-01-15 06:05:00.250000'"
-      assert insert =~ "`timestamp` >= '2025-12-16 10:05:01.000000'"
-      # refreshed_at is stamped with the run's instant.
-      assert insert =~ "'2026-01-15 10:05:01.000000'\nFROM aggregated a"
-      refute insert =~ "NOW()"
+      assert [_range, "INSERT INTO" <> _] = sent_statements()
     end
 
     test "SRQL receives the horizon from this one definition" do

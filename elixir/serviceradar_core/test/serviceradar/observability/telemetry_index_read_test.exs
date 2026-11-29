@@ -3,6 +3,7 @@ defmodule ServiceRadar.Observability.TelemetryIndexReadTest do
 
   alias Ash.Error.Query.InvalidQuery
   alias AshJsonApi.Resource.Info
+  alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Analytics.StarRocks
   alias ServiceRadar.Monitoring.OcsfEvent
   alias ServiceRadar.Observability.JsonApiCompositeId
@@ -14,7 +15,6 @@ defmodule ServiceRadar.Observability.TelemetryIndexReadTest do
   alias ServiceRadar.Observability.TimeseriesMetric
   alias ServiceRadar.Observability.TimeseriesMetricDiskHourly
   alias ServiceRadar.Observability.TimeseriesMetricHourly
-  alias ServiceRadar.Observability.WarehouseOnlyAttributes
 
   require Ash.Query
 
@@ -397,89 +397,49 @@ defmodule ServiceRadar.Observability.TelemetryIndexReadTest do
     refute summary_sql =~ "`error_rate`"
   end
 
-  test "the warehouse summary index serves each trace once, under its trace id" do
-    with_starrocks(true)
-
-    parent = self()
-
-    query =
-      OtelTraceSummary
-      |> Ash.Query.for_read(:api_index)
-      |> Ash.Query.page(count: true)
-      |> Ash.Query.set_context(%{
-        starrocks_query: fn sql ->
-          send(parent, {:sql, sql})
-
-          if String.contains?(sql, "COUNT(*)") do
-            {:ok, %{columns: ["COUNT(*)"], rows: [[1]]}}
-          else
-            {:ok,
-             %{
-               columns: ["trace_id", "timestamp", "span_count", "day"],
-               rows: [["abc123", "2026-01-03 02:00:00.000000", "1", "2026-01-03 00:00:00"]]
-             }}
-          end
-        end
-      })
-
-    assert {:ok, [record], %{full_count: 1}} =
-             TelemetryIndexRead.read(
-               query,
-               :data_layer_query,
-               index_read_opts(OtelTraceSummary),
-               %{}
-             )
-
-    assert record.day == ~U[2026-01-03 00:00:00.000000Z]
-
-    warehouse =
-      WarehouseOnlyAttributes.prepare(
-        Ash.Query.new(OtelTraceSummary),
-        [table: "otel_trace_summaries", attributes: [:day]],
-        %{}
-      )
-
-    assert :day in warehouse.select
-
-    # The table holds a row per trace and day: the page and its count read
-    # one row per trace, the newest live one, so ids cannot repeat.
-    newest_per_trace =
-      "(SELECT * FROM (SELECT s.*, ROW_NUMBER() OVER (PARTITION BY s.`trace_id` " <>
-        "ORDER BY s.`timestamp` DESC, s.`day` DESC) AS trace_row " <>
-        "FROM serviceradar.otel_trace_summaries s WHERE s.`span_count` > 0) ranked " <>
-        "WHERE trace_row = 1) trace_summaries"
-
-    assert_received {:sql, data_sql}
-    assert data_sql =~ "FROM " <> newest_per_trace
-    assert_received {:sql, count_sql}
-    assert count_sql == "SELECT COUNT(*) FROM " <> newest_per_trace
-
-    assert [%{"id" => "abc123", "attributes" => %{"day" => day}}] =
-             serialize(OtelTraceSummary, [prepared_record(OtelTraceSummary, record)])["data"]
-
-    assert day =~ "2026-01-03"
-  end
-
-  test "the summary index serves the trace id as the id and no day from CNPG" do
+  test "the CNPG summary index serves the trace id as the id and no day" do
     with_starrocks(false)
+    actor = SystemActor.system(:telemetry_index_read_test)
+    test = self()
 
-    opts = [table: "otel_trace_summaries", attributes: [:day]]
-    query = WarehouseOnlyAttributes.prepare(Ash.Query.new(OtelTraceSummary), opts, %{})
-    refute :day in (query.select || [])
+    stored = struct(OtelTraceSummary, %{trace_id: "abc123", span_count: 2})
 
-    record =
-      struct(OtelTraceSummary, %{
-        trace_id: "abc123",
-        span_count: 2,
-        day: %Ash.NotLoaded{field: :day, type: :attribute, resource: OtelTraceSummary}
-      })
+    assert {:ok, %Ash.Page.Offset{results: [served]}} =
+             OtelTraceSummary
+             |> Ash.Query.for_read(:api_index, %{}, actor: actor)
+             |> Ash.Query.set_context(%{
+               cnpg_read: fn data_layer_query ->
+                 send(test, {:cnpg_read, data_layer_query})
+                 {:ok, [stored]}
+               end
+             })
+             |> Ash.read(actor: actor, page: [limit: 10])
 
-    [hook] = query.after_action
-    assert {:ok, [served]} = hook.(query, [record])
+    assert_received {:cnpg_read, _data_layer_query}
     assert served.day == nil
 
-    assert [%{"id" => "abc123"}] =
-             serialize(OtelTraceSummary, [prepared_record(OtelTraceSummary, served)])["data"]
+    assert [%{"id" => "abc123", "attributes" => attributes}] =
+             serialize(OtelTraceSummary, [served])["data"]
+
+    assert Map.get(attributes, "day") == nil
+  end
+
+  test "the summary index refuses to filter or sort on the warehouse-only day" do
+    with_starrocks(false)
+
+    filtered =
+      OtelTraceSummary
+      |> Ash.Query.for_read(:api_index)
+      |> Ash.Query.filter(day == ^~U[2026-01-03 00:00:00Z])
+
+    refute filtered.valid?
+
+    sorted =
+      OtelTraceSummary
+      |> Ash.Query.for_read(:api_index)
+      |> Ash.Query.sort(day: :desc)
+
+    refute sorted.valid?
   end
 
   @sampled_at ~U[2026-01-01 00:00:00.000000Z]

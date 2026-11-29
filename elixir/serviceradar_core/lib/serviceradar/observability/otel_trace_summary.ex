@@ -8,7 +8,8 @@ defmodule ServiceRadar.Observability.OtelTraceSummary do
   The JSON:API id is the `trace_id` on both backends. The StarRocks table is
   keyed `(trace_id, day)` and can hold more than one row of a trace; its
   index serves one row per trace, the newest by `timestamp`, and `day` is
-  read only there (CNPG has no such column).
+  read only there (CNPG has no such column), and it can be neither filtered
+  nor sorted on, so no query on it reaches either backend.
   """
 
   use Ash.Resource,
@@ -95,6 +96,8 @@ defmodule ServiceRadar.Observability.OtelTraceSummary do
     attribute :day, :utc_datetime_usec do
       public? true
       select_by_default? false
+      filterable? false
+      sortable? false
       description "StarRocks only: UTC date of the row's first span, its partition"
     end
 

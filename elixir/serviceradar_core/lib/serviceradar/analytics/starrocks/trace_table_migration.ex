@@ -137,7 +137,8 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableMigration do
     service_set ARRAY<VARCHAR(1024)>,
     span_count BIGINT,
     error_count BIGINT,
-    refreshed_at DATETIME
+    refreshed_at DATETIME,
+    created_at DATETIME NOT NULL
   )
   PRIMARY KEY (trace_id, day)
   PARTITION BY date_trunc('day', day)
@@ -282,16 +283,17 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableMigration do
   end
 
   # Summaries are derived from new-layout spans only: the canonical table once
-  # it is swapped, otherwise the copy, and the copy only when every day of the
-  # old table is in it.
+  # it is swapped, otherwise the copy, and the copy only when it holds every
+  # span the old table had been sent by the time this run started copying.
+  # Later arrivals are the pre-swap re-copy's and the accepted gap's.
   defp span_source(state, layout) do
     cond do
       layout[@spans] == :new ->
         {:ok, @spans}
 
       layout[tmp(@spans)] == :new ->
-        with {:ok, source} <- day_counts(state, @spans),
-             {:ok, copied} <- day_counts(state, tmp(@spans)) do
+        with {:ok, source} <- day_counts(state, @spans, state.now),
+             {:ok, copied} <- day_counts(state, tmp(@spans), state.now) do
           if Enum.all?(source, fn {day, count} -> Map.get(copied, day) == count end),
             do: {:ok, tmp(@spans)},
             else: {:error, :span_copy_incomplete}
@@ -547,11 +549,17 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableMigration do
   defp drop_unless_new(state, table, _old),
     do: exec(state, "DROP TABLE IF EXISTS #{qualified(state, table)} FORCE")
 
-  # Row counts per in-retention day, as `%{Date => count}`.
-  defp day_counts(state, table) do
+  # Row counts per in-retention day, as `%{Date => count}`; with
+  # `ingested_by`, only the spans ingested by then.
+  defp day_counts(state, table, ingested_by \\ nil) do
+    ingested =
+      if ingested_by,
+        do: " AND (created_at IS NULL OR created_at <= #{literal(ingested_by)})",
+        else: ""
+
     sql =
       "SELECT date_trunc('day', `timestamp`), COUNT(*) FROM #{qualified(state, table)} " <>
-        "WHERE #{retention_floor(state, @spans)} GROUP BY 1"
+        "WHERE #{retention_floor(state, @spans)}#{ingested} GROUP BY 1"
 
     with {:ok, %{rows: rows}} <- query(state, sql) do
       {:ok, Map.new(rows, fn [day, count | _] -> {to_date(day), to_integer(count)} end)}
