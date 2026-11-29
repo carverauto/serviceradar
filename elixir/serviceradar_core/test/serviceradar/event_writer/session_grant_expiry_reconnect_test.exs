@@ -54,6 +54,23 @@ defmodule ServiceRadar.EventWriter.SessionGrantExpiryReconnectTest do
       refute_receive :connect, 200
       assert closed_log =~ "[warning]"
     end
+
+    test "#{inspect(owner)} backs off when an expired connection exits for another reason" do
+      owner = unquote(owner)
+      failures_key = unquote(failures_key)
+
+      expired = expired_connection()
+      crash = {:badmatch, {:error, :closed}}
+      {crashed_state, crashed_log} = down(owner, expired, failures_key, crash)
+
+      assert Map.fetch!(crashed_state, failures_key) == 3
+      refute_receive :connect, 200
+      assert crashed_log =~ "[warning]"
+
+      {closed_state, _closed_log} = down(owner, expired, failures_key)
+      assert Map.fetch!(closed_state, failures_key) == 3
+      refute_receive :connect, 200
+    end
   end
 
   # A connection process that received the broker's expiry -ERR, reported exactly as Gnat
@@ -77,14 +94,14 @@ defmodule ServiceRadar.EventWriter.SessionGrantExpiryReconnectTest do
     conn
   end
 
-  defp down(owner, conn, failures_key) do
+  defp down(owner, conn, failures_key, reason \\ "connection closed") do
     monitor = make_ref()
     state = owner |> connected_state(conn, monitor) |> Map.put(failures_key, 2)
     parent = self()
 
     log =
       capture_log(fn ->
-        reply = owner.handle_info({:DOWN, monitor, :process, conn, "connection closed"}, state)
+        reply = owner.handle_info({:DOWN, monitor, :process, conn, reason}, state)
         send(parent, {:reply, reply})
       end)
 

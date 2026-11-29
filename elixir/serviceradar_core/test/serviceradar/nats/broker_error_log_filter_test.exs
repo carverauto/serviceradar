@@ -39,6 +39,7 @@ defmodule ServiceRadar.NATS.BrokerErrorLogFilterTest do
 
   setup do
     :ok = SessionGrantExpiry.init()
+    _ = :logger.remove_primary_filter(:serviceradar_nats_broker_errors)
 
     :ok =
       BrokerErrorLogFilter.install(
@@ -101,32 +102,60 @@ defmodule ServiceRadar.NATS.BrokerErrorLogFilterTest do
   # the broker closes for no stated reason, each reconnected by Gnat.ConnectionSupervisor.
   test "an expired grant's close is one info line naming its connection; another close is still an error" do
     port = FakeBroker.start(self())
+    expiring = connect(:synthetic_publisher_bulk, port)
+    closing = connect(:synthetic_publisher_interactive, port)
 
-    log =
-      capture_log(fn ->
-        expiring = connect(:synthetic_publisher_bulk, port)
-        closing = connect(:synthetic_publisher_interactive, port)
-
+    # Each supervisor logs the exit before it reconnects, so each capture holds one close.
+    expired_log =
+      capture_log([level: :info], fn ->
         :ok = :gen_tcp.send(expiring, "-ERR 'User Authentication Expired'\r\n")
         :ok = :gen_tcp.close(expiring)
-        :ok = :gen_tcp.close(closing)
-
-        # Each supervisor logs the exit before it reconnects.
-        assert_receive {:accepted, _}, 5_000
         assert_receive {:accepted, _}, 5_000
       end)
 
-    assert [line] =
-             log
-             |> String.split("\n")
-             |> Enum.filter(&(&1 =~ "NATS session grant expired"))
+    closed_log =
+      capture_log(fn ->
+        :ok = :gen_tcp.close(closing)
+        assert_receive {:accepted, _}, 5_000
+      end)
 
+    assert [line] = log_lines(expired_log)
     assert line =~ "[info] NATS session grant expired on connection synthetic_publisher_bulk "
-    refute log =~ ":synthetic_publisher_bulk terminating"
 
-    # Exactly one supervisor reports a failed connection: the one whose grant did not expire.
-    assert log =~ "GenServer :synthetic_publisher_interactive terminating"
-    assert [_] = Regex.scan(~r/connection failed "connection closed"/, log)
+    refute closed_log =~ "NATS session grant expired"
+    assert closed_log =~ "[error]"
+    assert closed_log =~ "GenServer :synthetic_publisher_interactive terminating"
+    assert [_] = Regex.scan(~r/connection failed "connection closed"/, closed_log)
+  end
+
+  # An expired connection that dies of something other than the broker's close is a failure,
+  # and its expiry must not excuse a later close of the connection that replaces it.
+  test "a marked connection's other exit is still an error and leaves nothing to excuse the next close" do
+    port = FakeBroker.start(self())
+    expiring = connect(:synthetic_publisher_recovery, port)
+    conn = GenServer.whereis(:synthetic_publisher_recovery)
+
+    killed_log =
+      capture_log(fn ->
+        :ok = :gen_tcp.send(expiring, "-ERR 'User Authentication Expired'\r\n")
+        await_expiry(conn)
+        Process.exit(conn, :kill)
+        assert_receive {:accepted, replacement}, 5_000
+        send(self(), {:replacement, replacement})
+      end)
+
+    assert_received {:replacement, replacement}
+    assert killed_log =~ "[error]"
+    assert killed_log =~ "connection failed :killed"
+
+    closed_log =
+      capture_log(fn ->
+        :ok = :gen_tcp.close(replacement)
+        assert_receive {:accepted, _}, 5_000
+      end)
+
+    assert closed_log =~ "GenServer :synthetic_publisher_recovery terminating"
+    assert [_] = Regex.scan(~r/connection failed "connection closed"/, closed_log)
   end
 
   test "leaves other error reports untouched" do
@@ -137,6 +166,24 @@ defmodule ServiceRadar.NATS.BrokerErrorLogFilterTest do
 
     assert log =~ "some_other_report"
     refute log =~ "NATS broker error"
+  end
+
+  defp log_lines(log) do
+    log |> String.split("\n") |> Enum.reject(&(String.trim(&1) == ""))
+  end
+
+  defp await_expiry(conn, attempts \\ 100) do
+    cond do
+      SessionGrantExpiry.planned_stop?(conn, "connection closed") ->
+        :ok
+
+      attempts == 0 ->
+        flunk("the connection never received the expiry -ERR")
+
+      true ->
+        Process.sleep(10)
+        await_expiry(conn, attempts - 1)
+    end
   end
 
   defp connect(name, port) do

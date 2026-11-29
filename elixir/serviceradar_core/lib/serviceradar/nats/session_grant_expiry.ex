@@ -16,18 +16,20 @@ defmodule ServiceRadar.NATS.SessionGrantExpiry do
   process that started the connection (the head of its `$ancestors`). Then:
 
     * the filter drops the connection's crash reports for a `"connection closed"` stop
-      (`closing_after_expiry?/1`);
+      (`planned_stop?/2`);
     * the filter drops `Gnat.ConnectionSupervisor`'s "connection failed" line in the supervisor
-      that started the connection (`take_owned_by/1`);
-    * an owner that monitors its connection treats the `:DOWN` as planned (`take/1`), as the
+      that started the connection (`take_owned_by/2`);
+    * an owner that monitors its connection treats the `:DOWN` as planned (`take/2`), as the
       EventWriter processes holding a `ServiceRadar.EventWriter.ConsumerSetup.open/1`
       connection do.
 
-  A close with no expiry `-ERR` before it is not recorded and is still reported as a failure. A
-  record counts for `window_ms/0` only: the broker closes the socket right after the `-ERR`, so
-  a connection that survives longer and dies later dies of something else. Records are deleted
-  when taken, and every `mark/0` prunes expired ones, so the table holds at most the expiries of
-  one window.
+  Only a stop whose reason is exactly `"connection closed"` is the planned close. Any other
+  exit of a marked connection is a failure, and the record is discarded so it cannot excuse a
+  later close. A close with no expiry `-ERR` before it is not recorded and is still reported as
+  a failure. A record counts for 60 seconds only: the broker closes the socket right after the
+  `-ERR`, so a connection that survives longer and dies later dies of something else. Records
+  are deleted when taken, and every `mark/0` prunes expired ones, so the table holds at most the
+  expiries of one window.
 
   The table is created by `init/0` from `ServiceRadar.NATS.Supervisor`, beside
   `ServiceRadar.NATS.PublishDenials`. Without it nothing is recorded and every close is reported
@@ -36,10 +38,7 @@ defmodule ServiceRadar.NATS.SessionGrantExpiry do
 
   @table __MODULE__
   @window_ms 60_000
-
-  @doc "How long after the expiry `-ERR` a close of that connection counts as planned."
-  @spec window_ms() :: pos_integer()
-  def window_ms, do: @window_ms
+  @closed "connection closed"
 
   @doc """
   Creates the node's table if it does not exist. The caller owns it, so it is called from a
@@ -71,9 +70,13 @@ defmodule ServiceRadar.NATS.SessionGrantExpiry do
     ArgumentError -> :ok
   end
 
-  @doc "Whether `conn` was told its session grant expired within the window. Does not consume."
-  @spec closing_after_expiry?(pid()) :: boolean()
-  def closing_after_expiry?(conn) do
+  @doc """
+  Whether `conn` stopping with `reason` is the planned close after its session grant expired
+  within the window. Does not consume the record of a planned close; discards it for any other
+  reason.
+  """
+  @spec planned_stop?(pid(), term()) :: boolean()
+  def planned_stop?(conn, @closed) do
     case :ets.lookup(@table, conn) do
       [{^conn, _owner, at}] -> fresh?(at)
       [] -> false
@@ -82,14 +85,22 @@ defmodule ServiceRadar.NATS.SessionGrantExpiry do
     ArgumentError -> false
   end
 
+  def planned_stop?(conn, _reason) do
+    :ets.delete(@table, conn)
+    false
+  rescue
+    ArgumentError -> false
+  end
+
   @doc """
-  Consumes the record for `conn`. True when its session grant expired within the window, so
-  its exit is the planned reconnect rather than a failure.
+  Consumes the record for `conn`. True when its session grant expired within the window and it
+  exited with `reason` `"connection closed"`, so its exit is the planned reconnect rather than
+  a failure.
   """
-  @spec take(pid()) :: boolean()
-  def take(conn) do
+  @spec take(pid(), term()) :: boolean()
+  def take(conn, reason) do
     case :ets.take(@table, conn) do
-      [{^conn, _owner, at}] -> fresh?(at)
+      [{^conn, _owner, at}] -> reason == @closed and fresh?(at)
       [] -> false
     end
   rescue
@@ -97,14 +108,15 @@ defmodule ServiceRadar.NATS.SessionGrantExpiry do
   end
 
   @doc """
-  Consumes the records of the connections `owner` started. True when one of them had its
-  session grant expire within the window.
+  Consumes the records of the connections `owner` started, whose connection exited with
+  `reason`. True when that reason is `"connection closed"` and one of them had its session
+  grant expire within the window.
   """
-  @spec take_owned_by(pid()) :: boolean()
-  def take_owned_by(owner) do
+  @spec take_owned_by(pid(), term()) :: boolean()
+  def take_owned_by(owner, reason) do
     records = :ets.match_object(@table, {:_, owner, :_})
     Enum.each(records, &:ets.delete_object(@table, &1))
-    Enum.any?(records, fn {_conn, _owner, at} -> fresh?(at) end)
+    reason == @closed and Enum.any?(records, fn {_conn, _owner, at} -> fresh?(at) end)
   rescue
     ArgumentError -> false
   end

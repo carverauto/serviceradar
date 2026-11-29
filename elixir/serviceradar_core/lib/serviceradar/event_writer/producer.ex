@@ -873,7 +873,8 @@ defmodule ServiceRadar.EventWriter.Producer do
   end
 
   defp schedule_reconnect_after_down(conn, reason, setup_failures) do
-    {outcome, setup_failures, delay} = ConsumerSetup.reconnect_after_down(conn, setup_failures)
+    {outcome, setup_failures, delay} =
+      ConsumerSetup.reconnect_after_down(conn, reason, setup_failures)
 
     case outcome do
       :planned ->

@@ -143,20 +143,32 @@ defmodule ServiceRadar.EventWriter.HorizonTopologyConsumer do
   end
 
   def handle_info({:DOWN, monitor, :process, pid, reason}, %{monitor: monitor} = state) do
-    state = %{state | conn: nil, monitor: nil, connected: false, pull_inflight: 0}
+    {outcome, failures, delay} =
+      ConsumerSetup.reconnect_after_down(pid, reason, state.connect_failures)
 
-    case ConsumerSetup.reconnect_after_down(pid, state.connect_failures) do
-      {:planned, _failures, delay} ->
+    case outcome do
+      :planned ->
         Logger.debug(
           "HorizonTopologyConsumer NATS session grant expired; reconnecting to re-authenticate"
         )
 
-        Process.send_after(self(), :connect, delay)
-        {:noreply, state}
-
-      {:failed, _failures, _delay} ->
-        schedule_reconnect(state, reason)
+      :failed ->
+        Logger.warning(
+          "HorizonTopologyConsumer connection failed: #{inspect(reason)}, retrying in #{delay}ms"
+        )
     end
+
+    Process.send_after(self(), :connect, delay)
+
+    {:noreply,
+     %{
+       state
+       | conn: nil,
+         monitor: nil,
+         connected: false,
+         pull_inflight: 0,
+         connect_failures: failures
+     }}
   end
 
   def handle_info(_msg, state), do: {:noreply, state}

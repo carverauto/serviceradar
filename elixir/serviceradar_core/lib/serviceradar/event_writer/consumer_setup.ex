@@ -72,18 +72,18 @@ defmodule ServiceRadar.EventWriter.ConsumerSetup do
   def close(_conn), do: :ok
 
   @doc """
-  How the owner of an `open/1` connection reconnects after its `:DOWN`, given its consecutive
-  failures so far: `{:planned | :failed, failures, delay_ms}`.
+  How the owner of an `open/1` connection reconnects after its `:DOWN` with `reason`, given its
+  consecutive failures so far: `{:planned | :failed, failures, delay_ms}`.
 
   The broker closes a connection whose session grant expired
-  (`ServiceRadar.NATS.SessionGrantExpiry`); that is the planned re-authentication, so it
-  reconnects at once and is not a failure. Any other exit is one more failure, backed off by
-  `retry_delay/1`.
+  (`ServiceRadar.NATS.SessionGrantExpiry`), and the connection stops with `"connection closed"`;
+  that is the planned re-authentication, so it reconnects at once and is not a failure. Any
+  other exit is one more failure, backed off by `retry_delay/1`.
   """
-  @spec reconnect_after_down(pid(), non_neg_integer()) ::
+  @spec reconnect_after_down(pid(), term(), non_neg_integer()) ::
           {:planned | :failed, non_neg_integer(), non_neg_integer()}
-  def reconnect_after_down(conn, failures) when is_integer(failures) and failures >= 0 do
-    if SessionGrantExpiry.take(conn) do
+  def reconnect_after_down(conn, reason, failures) when is_integer(failures) and failures >= 0 do
+    if SessionGrantExpiry.take(conn, reason) do
       {:planned, failures, 0}
     else
       {:failed, failures + 1, retry_delay(failures + 1)}

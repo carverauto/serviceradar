@@ -32,8 +32,7 @@ defmodule ServiceRadar.NATS.BrokerErrorLogFilter do
   alias ServiceRadar.NATS.SessionGrantExpiry
 
   @filter_id :serviceradar_nats_broker_errors
-  @closed "connection closed"
-  @supervisor_closed ~s(connection failed "connection closed")
+  @supervisor_exit "connection failed "
 
   @doc """
   Installs the filter as a primary logger filter. Safe to call repeatedly: the
@@ -57,11 +56,14 @@ defmodule ServiceRadar.NATS.BrokerErrorLogFilter do
   end
 
   def filter(%{msg: {:string, text}, meta: %{mfa: {Gnat.ConnectionSupervisor, _, _}}}, _identity) do
-    if IO.chardata_to_string(text) == @supervisor_closed and
-         SessionGrantExpiry.take_owned_by(self()) do
-      :stop
-    else
-      :ignore
+    case IO.chardata_to_string(text) do
+      @supervisor_exit <> reason ->
+        if SessionGrantExpiry.take_owned_by(self(), supervisor_exit_reason(reason)),
+          do: :stop,
+          else: :ignore
+
+      _other ->
+        :ignore
     end
   end
 
@@ -103,23 +105,29 @@ defmodule ServiceRadar.NATS.BrokerErrorLogFilter do
   # The terminate and crash reports of a connection process stopping because the broker
   # closed it right after expiring its grant.
   defp connection_stop(report) do
-    if stop_reason(report) == @closed and SessionGrantExpiry.closing_after_expiry?(self()) do
-      :stop
-    else
-      :ignore
+    case stop_reason(report) do
+      {:ok, reason} ->
+        if SessionGrantExpiry.planned_stop?(self(), reason), do: :stop, else: :ignore
+
+      :error ->
+        :ignore
     end
   end
 
-  defp stop_reason(%{label: {:gen_server, :terminate}, reason: reason}), do: reason
+  # `Gnat.ConnectionSupervisor` logs `"connection failed #{inspect(reason)}"`.
+  defp supervisor_exit_reason(~s("connection closed")), do: "connection closed"
+  defp supervisor_exit_reason(reason), do: {:unexpected_exit, reason}
+
+  defp stop_reason(%{label: {:gen_server, :terminate}, reason: reason}), do: {:ok, reason}
 
   defp stop_reason(%{label: {:proc_lib, :crash}, report: [info | _]}) when is_list(info) do
     case Keyword.get(info, :error_info) do
-      {_class, reason, _stacktrace} -> reason
-      _ -> nil
+      {_class, reason, _stacktrace} -> {:ok, reason}
+      _ -> :error
     end
   end
 
-  defp stop_reason(_report), do: nil
+  defp stop_reason(_report), do: :error
 
   defp connection_label do
     case Process.info(self(), :registered_name) do

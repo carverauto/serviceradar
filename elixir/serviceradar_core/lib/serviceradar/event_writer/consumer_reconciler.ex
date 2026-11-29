@@ -169,7 +169,8 @@ defmodule ServiceRadar.EventWriter.ConsumerReconciler do
   def handle_info({:edge_cutover_poll, _stale_conn, _stream_name}, state), do: {:noreply, state}
 
   def handle_info({:DOWN, monitor, :process, pid, reason}, %{monitor: monitor} = state) do
-    {outcome, failures, delay} = ConsumerSetup.reconnect_after_down(pid, state.connect_failures)
+    {outcome, failures, delay} =
+      ConsumerSetup.reconnect_after_down(pid, reason, state.connect_failures)
 
     case outcome do
       :planned ->
