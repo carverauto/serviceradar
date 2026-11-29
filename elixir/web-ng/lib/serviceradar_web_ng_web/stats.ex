@@ -537,12 +537,15 @@ defmodule ServiceRadarWebNGWeb.Stats do
   # missing relation apart from an unreachable one, so it reports as unknown
   # health rather than a missing relation. The marks are taken over the last
   # day; a quiet day reads as no raw traces, not a lag. otel_traces is
-  # partitioned on `timestamp`, so the cutoff prunes its partitions, and
-  # otel_trace_summaries is unpartitioned but sorted by `timestamp`, so the
-  # cutoff prunes it by zone map. traces_stats_5m is partitioned on `day`, not
-  # `bucket`, so a `bucket` cutoff alone scans every partition the view holds:
-  # its probe also names the cutoff's day. Like the other two probes it has no
-  # upper bound, so all three marks are taken over the same open-ended window.
+  # partitioned on `timestamp`, so the cutoff prunes its partitions, but within
+  # them the cutoff prunes nothing for a MAX: otel_traces is sorted by
+  # trace_id and otel_trace_summaries is a primary-key table whose compacted
+  # rowsets span the window, so MAX read the whole day from both. Each mark is
+  # therefore a top-1 read (see `warehouse_latest/5`). traces_stats_5m is
+  # partitioned on `day`, not `bucket`, so a `bucket` cutoff alone scans every
+  # partition the view holds: its probe also names the cutoff's day. Like the
+  # other two probes it has no upper bound, so all three marks are taken over
+  # the same open-ended window.
   defp starrocks_trace_rollup_status(opts) do
     threshold_seconds =
       Keyword.get(opts, :stale_threshold_seconds, trace_rollup_stale_threshold_seconds())
@@ -577,10 +580,16 @@ defmodule ServiceRadarWebNGWeb.Stats do
       empty_trace_rollup_status()
   end
 
+  # A top-1 read rather than MAX: the TopN runtime filter lets the scan skip
+  # every segment whose zone map cannot beat the newest value found so far,
+  # while MAX reads every row in the window, a full day of spans and of
+  # summaries on every traces page load. The cutoff excludes NULLs, so both
+  # forms return the same mark.
   defp warehouse_latest(query, table, column, cutoff, partition_predicate \\ "") do
     sql =
-      "SELECT MAX(`#{column}`) FROM #{StarRocksEnv.table(table)} " <>
-        "WHERE `#{column}` >= '#{cutoff}'#{partition_predicate}"
+      "SELECT `#{column}` FROM #{StarRocksEnv.table(table)} " <>
+        "WHERE `#{column}` >= '#{cutoff}'#{partition_predicate} " <>
+        "ORDER BY `#{column}` DESC LIMIT 1"
 
     case query.(sql) do
       {:ok, %{rows: [[value]]}} -> {:ok, warehouse_datetime(value)}

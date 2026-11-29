@@ -47,7 +47,9 @@ defmodule ServiceRadarWebNGWeb.StatsTraceRollupStarRocksTest do
     probes =
       for _probe <- 1..3 do
         assert_received {:sql, sql}
-        assert sql =~ "SELECT MAX("
+        # A top-1 read, not MAX: MAX scans every row in the window.
+        assert sql =~ "DESC LIMIT 1"
+        refute sql =~ "MAX("
         refute sql =~ "NOW()"
         refute sql =~ "platform."
         sql
