@@ -10,7 +10,7 @@ use anyhow::{Context, Result};
 use arancini_lib::state_store::memory::MemoryStore;
 use bytes::Bytes;
 use clap::Parser;
-use log::{debug, error, info};
+use log::{debug, error, info, warn};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -21,6 +21,7 @@ use tokio::time::{Duration, Instant, timeout, timeout_at};
 
 const BMP_COMMON_HEADER_LEN: usize = 6;
 const BMP_MAX_MESSAGE_TYPE: u8 = 6;
+const BMP_INITIATION_MESSAGE_TYPE: u8 = 4;
 // Bound decoded TLV/stat collections as well as raw bytes before invoking the parser.
 const BMP_DECODE_FRAME_LIMIT: usize = 256 * 1024;
 // BMP has no keepalive message and a router may stay silent indefinitely between route
@@ -146,8 +147,9 @@ async fn handle_connection(
 }
 
 /// RFC 7854 requires a router to send its Initiation message first, so the session's
-/// first complete message must arrive within `frame_timeout` of connecting; a connection
-/// that never speaks BMP cannot hold a session slot. Later waits are idle waits.
+/// first complete message must be an Initiation that arrives within `frame_timeout` of
+/// connecting; a connection that never speaks BMP cannot hold a session slot. Later
+/// waits are idle waits.
 async fn read_session<R, F, Fut>(
     reader: &mut R,
     socket: std::net::SocketAddr,
@@ -173,6 +175,15 @@ where
             anyhow::bail!("no complete BMP message within {frame_timeout:?} of connecting");
         }
     };
+    if let NextFrame::Frame(bytes) = &next
+        && bytes[5] != BMP_INITIATION_MESSAGE_TYPE
+    {
+        warn!(
+            "BMP session {socket} sent message type {} before Initiation; closing session",
+            bytes[5]
+        );
+        return Ok(());
+    }
     loop {
         match next {
             NextFrame::Frame(bytes) => on_frame(bytes).await?,
@@ -357,30 +368,6 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn idle_session_outlives_frame_deadline_and_reads_the_next_message() {
-        let (mut tx, mut rx) = tokio::io::duplex(1024);
-        let initiation = initiation_frame();
-        tx.write_all(&initiation).await.unwrap();
-        let first = read_frame(&mut rx, 1024, FRAME_TIMEOUT, None)
-            .await
-            .unwrap();
-        assert_eq!(&expect_frame(first)[..], &initiation[..]);
-
-        let next =
-            tokio::spawn(async move { read_frame(&mut rx, 1024, FRAME_TIMEOUT, None).await });
-        tokio::time::sleep(LONG_SILENCE).await;
-        assert!(
-            !next.is_finished(),
-            "an idle session was closed by the frame deadline"
-        );
-        // Statistics Report: zeroed per-peer header, no counters.
-        let stats = bmp_frame(1, &[0; 46]);
-        tx.write_all(&stats).await.unwrap();
-        let read = next.await.unwrap().unwrap();
-        assert_eq!(&expect_frame(read)[..], &stats[..]);
-    }
-
-    #[tokio::test(start_paused = true)]
     async fn silent_new_connection_closes_at_the_frame_deadline_and_releases_its_slot() {
         let sessions = Arc::new(Semaphore::new(1));
         let permit = Arc::clone(&sessions).try_acquire_owned().unwrap();
@@ -402,7 +389,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn established_session_waits_idle_after_its_first_message() {
+    async fn established_session_outlives_frame_deadline_and_dispatches_the_next_message() {
         let (mut tx, mut rx) = tokio::io::duplex(1024);
         let peer = "192.0.2.1:179".parse().unwrap();
         tx.write_all(&initiation_frame()).await.unwrap();
@@ -420,8 +407,28 @@ mod tests {
             !session.is_finished(),
             "an established idle session was closed"
         );
+        // Statistics Report: zeroed per-peer header, no counters.
+        let stats = bmp_frame(1, &[0; 46]);
+        tx.write_all(&stats).await.unwrap();
+        assert_eq!(&frames.recv().await.unwrap()[..], &stats[..]);
         drop(tx);
         session.await.unwrap().unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn session_that_does_not_start_with_initiation_closes_before_dispatch() {
+        let (mut tx, mut rx) = tokio::io::duplex(1024);
+        let peer = "192.0.2.1:179".parse().unwrap();
+        tx.write_all(&bmp_frame(1, &[0; 46])).await.unwrap();
+        tx.write_all(&initiation_frame()).await.unwrap();
+        let mut dispatched = 0;
+        let result = read_session(&mut rx, peer, 1024, FRAME_TIMEOUT, None, |_| {
+            dispatched += 1;
+            async { Ok(()) }
+        })
+        .await;
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(dispatched, 0);
     }
 
     #[tokio::test(start_paused = true)]
@@ -496,21 +503,29 @@ mod tests {
         ));
     }
 
-    #[tokio::test]
-    async fn trickling_frames_expire() {
+    /// One absolute deadline runs from the first byte, however steadily bytes keep arriving.
+    #[tokio::test(start_paused = true)]
+    async fn trickling_frames_expire_at_the_frame_deadline_from_the_first_byte() {
         let (mut tx, mut rx) = tokio::io::duplex(64);
-        let result = tokio::join!(
-            read_frame(&mut rx, 256, Duration::from_millis(20), None),
-            async {
-                for byte in [3, 0, 0, 1, 0, 0] {
-                    tx.write_all(&[byte]).await.unwrap();
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
+        let read = tokio::spawn(async move {
+            let result = read_frame(&mut rx, 256, FRAME_TIMEOUT, None).await;
+            (result, Instant::now())
+        });
+        let first_byte = Instant::now();
+        // Header declares a 256-byte frame; one byte every 10 s for 80 s.
+        for byte in [3, 0, 0, 1, 0, 0, 0, 0, 0] {
+            if tx.write_all(&[byte]).await.is_err() {
+                break;
             }
-        );
+            tokio::time::sleep(Duration::from_secs(10)).await;
+        }
+        let (result, closed_at) = read.await.unwrap();
         assert!(
-            result.0.is_err(),
-            "trickling reset the whole-frame deadline"
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("deadline exceeded")
         );
+        assert_eq!(closed_at - first_byte, FRAME_TIMEOUT);
     }
 }
