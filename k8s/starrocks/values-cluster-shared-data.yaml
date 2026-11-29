@@ -100,11 +100,23 @@ starrocksCnSpec:
     limits:
       cpu: "unlimited"
       memory: 10Gi
+  # A shared-data CN's data volume holds only its data cache (plus spill and
+  # temporary files); the tables live in the object store. Every cache miss
+  # is a remote object-store read, so this volume decides how much recent
+  # data stays local. Put it on a fast local disk class (NVMe or SSD)
+  # dedicated to the cache, not a class that carves directories out of the
+  # node's root disk. local-path-cnpg is carverauto's NVMe-backed class;
+  # set your own. Logs and spill stay on local-path: an empty class inherits
+  # storageClassName, and a changed claim template cannot be applied to an
+  # existing StatefulSet. Size it with datacache_disk_size below
+  # (README.md, "Data cache disk").
   storageSpec:
     name: cn
-    storageClassName: local-path
-    storageSize: 50Gi
+    storageClassName: local-path-cnpg
+    storageSize: 400Gi
+    logStorageClassName: local-path
     logStorageSize: 5Gi
+    spillStorageClassName: local-path
   emptyDirs:
     - name: jdbc
       mountPath: /opt/starrocks/jdbc
@@ -170,6 +182,13 @@ starrocksCnSpec:
   # under a schema rewrite). After the #6360 bucket resize (~2,400 tablets),
   # 512 MiB is enough: measured on the lab, each CN dropped from ~75% to
   # ~44% of mem_limit with no load or query errors.
+  # datacache_disk_size is a fixed size, about 87% of the 400Gi data volume,
+  # leaving the rest for spill, temporary files and the cached primary-key
+  # index. With auto-adjust on and the default 100%, StarRocks sizes the
+  # cache from the filesystem's free space, shrinks it as that space fills
+  # and grows it back only after hours idle; on a volume whose filesystem is
+  # shared with anything else the cache ends up a fraction of the volume.
+  # Change storageSize and datacache_disk_size together.
   config: |
     sys_log_level = INFO
     thrift_port = 9060
@@ -181,3 +200,5 @@ starrocksCnSpec:
     datacache_mem_size = 10%
     update_memory_limit_percent = 30
     storage_root_path = /opt/starrocks/cn/storage
+    datacache_disk_size = 350G
+    enable_datacache_disk_auto_adjust = false

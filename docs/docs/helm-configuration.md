@@ -620,6 +620,15 @@ each node's memory reserve and warns below 2.5 GiB. The warehouse user needs
 (the default `root` user has both); without them core logs a warning and the
 warehouse keeps working on StarRocks' defaults.
 
+On a shared-data warehouse, each compute node's data volume is its data
+cache over the object store, and a cache miss is a remote read. Put that
+volume on a fast local disk class (NVMe or SSD) dedicated to the cache, and
+give the cache a fixed size with `enable_datacache_disk_auto_adjust = false`:
+left to auto-adjust, StarRocks sizes the cache from the filesystem's free
+space and shrinks it as a shared disk fills. The shared-data profile sets
+both; the "Data cache disk" section of the `k8s/starrocks` README covers
+resizing.
+
 ## Deployment Provisioning
 
 ServiceRadar does not provision per-customer workloads from inside the Helm chart.

@@ -19,8 +19,9 @@ starts. Both are sized for nodes with a 10Gi memory limit; to resize, follow
 ServiceRadar's own development clusters (kube contexts `carverauto` and
 `farm01`) run these same files: `carverauto` the shared-data overlay with a
 Linode bucket, `farm01` shared-nothing. Where this README names those
-contexts, the bucket, or lab node procedures (SSH, `/etc/sysctl.d`,
-`gitops/VMs/setup-new-VM.sh`), substitute your own. The hosted (SaaS)
+contexts, the bucket, the compute nodes' storage class, or lab node
+procedures (SSH, `/etc/sysctl.d`, `gitops/VMs/setup-new-VM.sh`), substitute
+your own. The hosted (SaaS)
 warehouse is provisioned by the control plane with the same memory rule; node
 sysctl for it belongs with that cluster, not here.
 
@@ -240,6 +241,51 @@ once, when a reserve is below 2.5 GiB, when a key could not be written, or
 when a key needs the config file. The web UI shows the same per-node report
 in the StarRocks Memory Headroom panel under Settings > Cluster Status.
 
+## Data cache disk
+
+Shared-data only. A compute node keeps no table data of its own: its data
+volume holds the data cache (plus spill and temporary files), and every read
+the cache misses goes to the object store. Remote reads cost seconds where
+cached ones cost milliseconds, so the cache size decides how fast queries
+over recent data are once they have gone cold. The cache is filled by every
+load and every compaction rewrite as well as by reads, so data that is not
+read regularly ages out; a small cache turns over in hours.
+
+`values-cluster-shared-data.yaml` sets three things that belong together:
+
+- `storageClassName`: a fast local disk class (NVMe or SSD) dedicated to the
+  cache. Avoid a class that carves directories out of the node's root disk:
+  the cache then competes with everything else on that disk.
+  `local-path-cnpg` is the development cluster's NVMe-backed class; set
+  your own.
+- `storageSize` and `datacache_disk_size`: a fixed cache size a little below
+  the volume (the profile uses 350G on a 400Gi volume), leaving room for
+  spill, temporary files and the cached primary-key index.
+- `enable_datacache_disk_auto_adjust = false`. With auto-adjust on and the
+  default `datacache_disk_size = 100%`, StarRocks sizes the cache from the
+  filesystem's free space, shrinks it as that space fills and grows it back
+  only after hours idle. On a shared filesystem the cache ends up a fraction
+  of the volume, and different nodes end up with very different caches.
+
+Resize by changing `storageSize` and `datacache_disk_size` together. A data
+volume on an existing cluster cannot be resized or moved to another class in
+place: the StatefulSet's claim template is immutable. Because the volume
+holds only cache, the procedure is to apply the values, delete the CN
+StatefulSet with `--cascade=orphan` so the operator recreates it with the new
+template, mark the `cn-data-lab-cn-*` claims for deletion
+(`kubectl delete pvc ... --wait=false`), and let the rolling update replace
+one compute node at a time on a fresh volume. The new caches start empty and
+refill from the object store.
+
+Check the result with:
+
+```sql
+SELECT BE_ID, DISK_QUOTA_BYTES, DISK_USED_BYTES, DIR_SPACES
+FROM information_schema.be_datacache_metrics;
+```
+
+Every compute node should report the configured quota.
+
 ## Install
 
 Pass `--context` / `--kube-context` explicitly; do not assume the current
@@ -278,7 +324,8 @@ helm upgrade --install kube-starrocks-operator starrocks/operator \
   --kube-context "$ctx" --namespace starrocks --version 1.11.7 \
   -f k8s/starrocks/values.yaml
 # Shared-nothing. For shared-data, add -f k8s/starrocks/values-cluster-shared-data.yaml
-# after its bucket and credentials are set for your object store.
+# after its bucket and credentials are set for your object store and the
+# compute nodes' storage class for your cluster (see "Data cache disk").
 helm upgrade --install starrocks-lab starrocks/starrocks \
   --kube-context "$ctx" --namespace starrocks --version 1.11.7 \
   -f k8s/starrocks/values-cluster.yaml
