@@ -1,6 +1,6 @@
 # StarRocks 3.5 to 4.1 upgrade
 
-Fresh installs use 4.1.7. A 3.5 cluster follows 3.5.21 -> 4.0.17 -> 4.1.7.
+Fresh Kubernetes installs use 4.1.8. A 3.5 cluster follows 3.5.21 -> 4.0.17 -> 4.1.8.
 A cluster already on 4.1 takes the [4.1 patch roll](#41-patch-roll) instead.
 The farm01 lab has [its own notes](#farm01-shared-nothing-lab), and the Docker
 Compose warehouse has [a separate procedure](#docker-compose-allin1), because
@@ -39,7 +39,7 @@ and `SR_FE_STATEFULSET` for those selected values.
 ## Each version hop
 
 Complete this sequence for target 4.0.17, verify it, create and synchronize a
-metadata image, then repeat for target 4.1.7. Stop on any failed node or health
+metadata image, then repeat for target 4.1.8. Stop on any failed node or health
 check; do not continue to the next phase or silently roll back.
 
 1. Upgrade only compute nodes. Set the cluster's `starRocksCnSpec.image` to
@@ -117,40 +117,40 @@ check; do not continue to the next phase or silently roll back.
    Keep `waitForFullRollout` enabled. For the next frontend hop, again set
    `OnDelete` and its new image atomically before restarting any pod.
 
-For the second hop, repeat steps 1-5 with target 4.1.7 under the same compute-first, follower-before-leader, image-synchronization, and backup/health prerequisites. The compute image patch is:
+For the second hop, repeat steps 1-5 with target 4.1.8 under the same compute-first, follower-before-leader, image-synchronization, and backup/health prerequisites. The compute image patch is:
 
    ```sh
    kubectl --context "$SR_CONTEXT" -n "$SR_NAMESPACE" patch starrockscluster "$SR_CLUSTER" \
-     --type merge -p '{"spec":{"starRocksCnSpec":{"image":"starrocks/cn-ubuntu:4.1.7"}}}'
+     --type merge -p '{"spec":{"starRocksCnSpec":{"image":"starrocks/cn-ubuntu:4.1.8"}}}'
    ```
 
    for shared-data, or:
 
    ```sh
    kubectl --context "$SR_CONTEXT" -n "$SR_NAMESPACE" patch starrockscluster "$SR_CLUSTER" \
-     --type merge -p '{"spec":{"starRocksBeSpec":{"image":"starrocks/be-ubuntu:4.1.7"}}}'
+     --type merge -p '{"spec":{"starRocksBeSpec":{"image":"starrocks/be-ubuntu:4.1.8"}}}'
    ```
 
    for shared-nothing. The atomic frontend patch is:
 
    ```sh
    kubectl --context "$SR_CONTEXT" -n "$SR_NAMESPACE" patch starrockscluster "$SR_CLUSTER" \
-     --type merge -p '{"spec":{"starRocksFeSpec":{"image":"starrocks/fe-ubuntu:4.1.7","updateStrategy":{"type":"OnDelete","rollingUpdate":null}}}}'
+     --type merge -p '{"spec":{"starRocksFeSpec":{"image":"starrocks/fe-ubuntu:4.1.8","updateStrategy":{"type":"OnDelete","rollingUpdate":null}}}}'
    ```
 
-At completion, persist the final 4.1.7 pins in the Helm release using its
+At completion, persist the final 4.1.8 pins in the Helm release using its
 existing profile and operational overrides, with
 `initPassword.isInstall=false`. Verify the rendered changes first: no storage,
 credential, architecture, or resource change should accompany the image pins.
 Restore the frontend's recorded update strategy after every frontend runs
-4.1.7 and its metadata image has synchronized, as in step 5. Explicitly remove
+4.1.8 and its metadata image has synchronized, as in step 5. Explicitly remove
 or replace the temporary cluster override and verify the resulting
 StatefulSet strategy; omitting `OnDelete` from Helm values does not prove that
 a manually added field was removed from the live cluster.
 
 ## 4.1 patch roll
 
-A patch upgrade within 4.1, such as 4.1.3 -> 4.1.7, is one hop: steps 1-5
+A patch upgrade within 4.1, such as 4.1.7 -> 4.1.8, is one hop: steps 1-5
 above with the target patch version, under the same prerequisites. Upstream
 supports a direct jump across patch versions; there is no intermediate
 version to visit and no second hop to gate on a metadata image, though
@@ -184,7 +184,7 @@ release, including the second hop of a 3.5 upgrade:
   loses every cached block once, and mixed-version compute nodes miss each
   other's peer cache during the roll. Expect a temporary rise in
   object-storage reads and query latency until the cache refills; a rollback
-  to an earlier 4.1 patch invalidates it again. A 4.0 -> 4.1.7 hop keeps its
+  to an earlier 4.1 patch invalidates it again. A 4.0 -> 4.1.8 hop keeps its
   cache.
 
 To roll back a patch upgrade, follow the upstream downgrade order, the
@@ -194,11 +194,10 @@ nodes.
 
 ## farm01 (shared-nothing lab)
 
-farm01 runs a shared-nothing `StarRocksCluster` (three frontends, three
-backends) on 3.5.21 from `values-cluster.yaml`. It is not managed by Argo CD,
-and other people deploy pinned builds there, so the release's live state is
-the source of truth until proven otherwise. It takes both hops above,
-3.5.21 -> 4.0.17 -> 4.1.7, with these additions:
+farm01 uses the shared-nothing profile (three frontends and three backends).
+Operators deploy pinned builds there outside Argo CD, so verify the running
+version before choosing the upgrade path. For a cluster still on 3.5.21,
+follow both hops above, 3.5.21 -> 4.0.17 -> 4.1.8, with these additions:
 
 1. Before anything else, diff what is running against what the repository
    would render, as its own step, and stop on any difference you cannot
@@ -261,7 +260,7 @@ moves it with an upgrade note. `STARROCKS_IMAGE` selects the image for each
 hop. This procedure has not been exercised end to end against a populated
 warehouse. Run it on a copy first, and do not continue past a failed check.
 
-It takes two hops, 3.5.21 -> 4.0.17 -> 4.1.7. There is one frontend and one
+It takes two hops, 3.5.21 -> 4.0.17 -> 4.1.8. There is one frontend and one
 backend, so compute-before-frontend ordering does not apply; the container
 restarts both together. Free disk for about three copies of the volume: the
 backup, the new volume, and the live volume.
@@ -323,7 +322,7 @@ For each hop, with `FROM` the running version and `TO` the target:
 
    The new volume carries the target image's own `fe.conf` and `be.conf`.
    Edits made by hand inside the old volume are not carried; reapply them.
-   For the hop to 4.1.7 only, enable online optimize in the new frontend
+   For the hop to 4.1.8 only, enable online optimize in the new frontend
    configuration:
 
    ```sh
@@ -353,7 +352,7 @@ For each hop, with `FROM` the running version and `TO` the target:
    - New `events` and `timeseries_metrics` rows arrive with timestamps after
      the start.
    - The EventWriter logs carry no new Stream Load failures beyond retries.
-   - On 4.1.7, `q "ADMIN SHOW FRONTEND CONFIG LIKE 'enable_online_optimize_table'"`
+   - On 4.1.8, `q "ADMIN SHOW FRONTEND CONFIG LIKE 'enable_online_optimize_table'"`
      shows `true`.
 
    Then run `ALTER SYSTEM CREATE IMAGE` again and confirm a new generation, as

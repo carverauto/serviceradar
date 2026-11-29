@@ -2,7 +2,7 @@
 # Chart: starrocks/starrocks 1.11.7. See README.md.
 # The shared-data (CN + object storage) profile is values-cluster-shared-data.yaml.
 #
-# Pin: StarRocks 4.1.7 (not 4.1-latest / not :latest).
+# Pin: StarRocks 4.1.8 (not 4.1-latest / not :latest).
 # Existing clusters: follow docs/starrocks-upgrade.md; do not apply both
 # FE and BE image changes together during a version upgrade.
 # Namespace: starrocks (baseline). Operator is a separate Helm release.
@@ -50,14 +50,14 @@ starrocksCluster:
   waitForFullRollout: true
   componentValues:
     image:
-      tag: "4.1.7"
+      tag: "4.1.8"
     runAsNonRoot: false
 
 starrocksFESpec:
   replicas: 3
   image:
     repository: starrocks/fe-ubuntu
-    tag: "4.1.7"
+    tag: "4.1.8"
   imagePullPolicy: IfNotPresent
   runAsNonRoot: false
   service:
@@ -135,7 +135,7 @@ starrocksBeSpec:
   replicas: 3
   image:
     repository: starrocks/be-ubuntu
-    tag: "4.1.7"
+    tag: "4.1.8"
   imagePullPolicy: IfNotPresent
   runAsNonRoot: false
   service:
@@ -194,9 +194,10 @@ starrocksBeSpec:
   # the kernel could kill a backend before StarRocks refused a query.
   # datacache_mem_size (which also caps the page cache) and
   # update_memory_limit_percent (the primary-key index) are the values core
-  # converges at runtime; they are set here too because StarRocks 4.1.7
-  # cannot change update_memory_limit_percent without a restart. Change the
-  # pod memory limit and mem_limit together.
+  # converges at runtime; they are set here too so a restarted backend
+  # starts with them, and because StarRocks before 4.1.8 cannot change
+  # update_memory_limit_percent without a restart. Change the pod memory
+  # limit and mem_limit together.
   config: |
     sys_log_level = INFO
     thrift_port = 9060

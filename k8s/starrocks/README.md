@@ -8,7 +8,7 @@ StarRocks; it connects to a cluster you run, and these files are that cluster:
 | File | What it installs |
 | --- | --- |
 | `values.yaml` | the StarRocks operator, chart/operator **1.11.7** |
-| `values-cluster.yaml` | a shared-nothing `StarRocksCluster`: 3 frontends (FE) and 3 backends (BE), StarRocks **4.1.7** |
+| `values-cluster.yaml` | a shared-nothing `StarRocksCluster`: 3 frontends (FE) and 3 backends (BE), StarRocks **4.1.8** |
 | `values-cluster-shared-data.yaml` | an overlay on `values-cluster.yaml` for shared-data: compute nodes (CN) with a local cache over an object-storage bucket |
 | `namespace.yaml`, `network-policy.yaml` | the `starrocks` namespace and the ingress policy ServiceRadar needs |
 
@@ -27,7 +27,7 @@ sysctl for it belongs with that cluster, not here.
 
 These pins are for fresh installs and clusters that have completed the upgrade.
 For an existing 3.5 cluster, follow [the staged upgrade runbook](../../docs/starrocks-upgrade.md):
-3.5.21 -> 4.0.17 -> 4.1.7, compute nodes before frontends, with the leader
+3.5.21 -> 4.0.17 -> 4.1.8, compute nodes before frontends, with the leader
 frontend last. A cluster already on 4.1 takes the patch roll in the same
 runbook. Applying the final values to all components at once skips that
 ordering. After reaching 4.1, rollback is supported only to 4.0.6 or later.
@@ -211,8 +211,7 @@ Keep it a percentage. Core derives each node's detected memory from it (see
 [What core does](#what-core-does)); an absolute `mem_limit` leaves the reserve
 unknown. Change the pod limit and `mem_limit` together.
 
-`mem_limit` takes effect only from the config file on a restart, so it is the
-one memory setting core cannot set.
+`mem_limit` takes effect only from the config file on a restart.
 
 ### What core does
 
@@ -227,12 +226,14 @@ minutes after that (a node restart puts runtime values back to the file):
 | `lake_metadata_cache_limit` | shared-data CNs only: 8% of the node's process limit, rounded down to 64 MiB, between 128 MiB and 2 GiB (512 MiB at a 6.3 GiB process limit) | 2 GiB |
 
 It writes a key only when the node's live value differs, and only when
-`be_configs` reports the key `MUTABLE` on that node. StarRocks 4.1.7 cannot
-change `update_memory_limit_percent` at runtime, so both profiles also set it
-in the node config; core reports a node whose file disagrees. The warehouse
-user needs `OPERATE` or `NODE` on `SYSTEM` (for `SHOW BACKENDS` / `SHOW COMPUTE
-NODES`) and `UPDATE` on `information_schema.be_configs`; the default `root`
-user has both. Without them core logs a warning and carries on.
+`be_configs` reports the key `MUTABLE` on that node. StarRocks 4.1.8 can
+change `update_memory_limit_percent` at runtime. Both profiles set it in the
+node config for restarts and for builds before 4.1.8. Core reports a
+live value that differs from the desired value and requires a restart.
+The warehouse user needs `OPERATE` or `NODE` on `SYSTEM` (for
+`SHOW BACKENDS` / `SHOW COMPUTE NODES`) and `UPDATE` on
+`information_schema.be_configs`. The default `root` user has both. Without
+these privileges, core logs a warning and carries on.
 
 Core's cluster health (`ServiceRadar.ClusterHealth`, field `starrocks_memory`)
 reports, per node: `mem_limit`, the process limit, the detected memory, the
@@ -1049,7 +1050,7 @@ seccomp) or farm01 `serviceradar`.
 | Operator chart | `starrocks/operator` `1.11.7` |
 | Cluster chart | `starrocks/starrocks` `1.11.7` |
 | Operator image | `starrocks/operator:v1.11.7` |
-| FE/BE/CN image | `starrocks/fe-ubuntu:4.1.7`, `starrocks/be-ubuntu:4.1.7`, `starrocks/cn-ubuntu:4.1.7` |
+| FE/BE/CN image | `starrocks/fe-ubuntu:4.1.8`, `starrocks/be-ubuntu:4.1.8`, `starrocks/cn-ubuntu:4.1.8` |
 | CRD | `starrocksclusters.starrocks.com` from operator tag `v1.11.7` |
 | Namespace | `starrocks`, PSS `baseline` (audit/warn `restricted`) |
 | Profile | farm01: 3 FE + 3 BE shared-nothing; carverauto: 3 FE + 3 CN shared-data |
