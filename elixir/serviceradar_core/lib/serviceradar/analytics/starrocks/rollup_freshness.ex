@@ -36,8 +36,9 @@ defmodule ServiceRadar.Analytics.StarRocks.RollupFreshness do
   the last verdict a complete set of probes reached for the view, for up to
   15 minutes after a probe last answered for it, and logs a warning. A verdict
   rebuilt entirely from cached marks does not extend that window. A refresh
-  probe that returns no row, or a row whose state, activity or age cannot be
-  read, has not answered; a readable inactive, FAILED or old refresh has. Only
+  probe that returns no row, or a row whose activity cannot be read, whose
+  state is not one StarRocks reports for a refresh job, or whose age is not a
+  non-negative elapsed time, has not answered; a readable inactive, FAILED or old refresh has. Only
   without such a verdict does the failure read as stale. The bound keeps a
   long outage from serving a view whose refreshes may have stopped with it;
   it is small against the hours the staleness threshold counts.
@@ -248,6 +249,7 @@ defmodule ServiceRadar.Analytics.StarRocks.RollupFreshness do
   # for an in-flight job the age measures how long it has been in flight: one
   # stuck past its cadence plus slack reads as unhealthy.
   @healthy_refresh_states ~w(SUCCESS MERGED SKIPPED PENDING RUNNING)
+  @refresh_states ["FAILED" | @healthy_refresh_states]
 
   defp refresh_healthy(run, dataset, mv, cadence, opts) do
     sql = """
@@ -278,10 +280,10 @@ defmodule ServiceRadar.Analytics.StarRocks.RollupFreshness do
     do: Keyword.get(opts, :refresh_stale_after_seconds, cadence + @refresh_slack_seconds)
 
   defp healthy_refresh({:ok, %{rows: [[active, state, age]]}}, max_age)
-       when is_binary(state) and is_integer(age) do
+       when state in @refresh_states and is_integer(age) and age >= 0 do
     case active_flag(active) do
       {:ok, active?} ->
-        {:ok, active? and state in @healthy_refresh_states and age >= 0 and age <= max_age}
+        {:ok, active? and state in @healthy_refresh_states and age <= max_age}
 
       :error ->
         :error

@@ -14,6 +14,9 @@ defmodule ServiceRadar.EventWriter.Processors.EdgeRecordDiscoveryDbTest do
 
   use ServiceRadar.DataCase, async: false
 
+  import ExUnit.CaptureLog
+
+  alias Broadway.Message
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Edge.IssuerKey
   alias ServiceRadar.Edge.OutputGrants
@@ -34,6 +37,8 @@ defmodule ServiceRadar.EventWriter.Processors.EdgeRecordDiscoveryDbTest do
   alias Serviceradar.Edge.V1.SyncMetaV1
   alias Serviceradar.Edge.V1.SyncPageBatchV1
   alias Serviceradar.Edge.V1.SyncPopulationReportV1
+  alias ServiceRadar.EventWriter.EdgeRecordTransientError
+  alias ServiceRadar.EventWriter.Pipeline
   alias ServiceRadar.EventWriter.Processors.EdgeRecord
   alias ServiceRadar.Infrastructure.Agent
   alias ServiceRadar.Infrastructure.Partition
@@ -309,6 +314,72 @@ defmodule ServiceRadar.EventWriter.Processors.EdgeRecordDiscoveryDbTest do
 
       ips = first |> partition_devices() |> Enum.map(& &1.ip) |> Enum.sort()
       assert ips == ["192.0.2.60", "192.0.2.61", "192.0.2.62"]
+    end
+
+    # SyncIngestorQueue documents full, busy and unavailable as transient refusals: the same
+    # chunk can be admitted later. A page refused that way is redelivered after the first-delivery
+    # backoff (10 s) rather than raised as an unexplained publish error.
+    test "a page the sync-ingest queue cannot take is a transient failure redelivered with backoff" do
+      previous_queue = Application.fetch_env(:serviceradar_core, :sync_ingestor_queue_server)
+      Application.put_env(:serviceradar_core, :sync_ingestor_async, true)
+      Application.put_env(:serviceradar_core, :sync_ingestor_queue_server, :no_sync_ingest_queue)
+
+      on_exit(fn ->
+        case previous_queue do
+          {:ok, value} ->
+            Application.put_env(:serviceradar_core, :sync_ingestor_queue_server, value)
+
+          :error ->
+            Application.delete_env(:serviceradar_core, :sync_ingestor_queue_server)
+        end
+      end)
+
+      {agent_id, partition, source_id} = sync_source!()
+
+      frame =
+        discovery_frame(
+          @sync_page_contract,
+          sync_page(source_id, ["src-q"], chunk_index: 0),
+          1,
+          bytes_per_row: 16_384,
+          agent_id: agent_id,
+          partition: partition
+        )
+
+      test = self()
+
+      message = %Message{
+        data: frame.record_bytes,
+        metadata: %{
+          headers: frame.headers,
+          subject: "telemetry.edge-record.v1.bulk.p07",
+          dead_letter_after: 20,
+          max_deliver: -1,
+          jetstream_ack: %{
+            stream: "TELEMETRY_EDGE_RECORD_V1_BULK",
+            delivery_count: 1,
+            stream_sequence: 1
+          }
+        },
+        acknowledger:
+          {Pipeline, :ack_ref,
+           %{
+             ack_fun: fn action ->
+               send(test, {:ack_action, action})
+               :ok
+             end
+           }}
+      }
+
+      {result, log} = with_log(fn -> EdgeRecord.process_batch([message]) end)
+
+      assert {:incomplete, 0, [{failed, %EdgeRecordTransientError{} = transient}]} = result
+      assert inspect(transient.reason) =~ "sync_ingest_queue_unavailable"
+      refute log =~ "[error]"
+      assert ledger_count(frame.record) == 0
+
+      Pipeline.ack(:ack_ref, [], [Message.failed(failed, transient)])
+      assert_received {:ack_action, {:nack, 10_000}}
     end
 
     test "a page without a sync run id is refused at decode" do

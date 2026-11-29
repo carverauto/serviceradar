@@ -655,7 +655,10 @@ defmodule ServiceRadar.Analytics.StarRocks.RollupFreshnessTest do
             [["true", "SUCCESS", 5], ["true", "SUCCESS", 5]],
             [["maybe", "SUCCESS", 5]],
             [["true", nil, 5]],
-            [["true", "SUCCESS", nil]]
+            [["true", "", 5]],
+            [["true", "UNKNOWN", 5]],
+            [["true", "SUCCESS", nil]],
+            [["true", "SUCCESS", -5]]
           ] do
         assert RollupFreshness.fresh?(:flows, query: kept_up)
         Process.sleep(1_100)

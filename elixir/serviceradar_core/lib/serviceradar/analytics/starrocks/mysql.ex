@@ -18,9 +18,9 @@ defmodule ServiceRadar.Analytics.StarRocks.MySQL do
   session is opened with the server limit equal to the default client timeout
   (`prepare_session/3`). A caller that passes a different `:timeout` gets the
   same server limit for its statement through a `SET_VAR` hint on that one
-  statement, which leaves the session untouched. Only SELECT, WITH and INSERT
-  statements take the hint; any other statement runs under the session's
-  limit. A connection that needs a different limit for statements that cannot
+  statement, which leaves the session untouched (`limit_statement/2`). Only
+  SELECT, INSERT and DELETE statements, with or without a leading WITH
+  clause, take the hint; any other statement runs under the session's limit. A connection that needs a different limit for statements that cannot
   carry the hint, as the schema migrator's does, sets it when it connects
   (`limit_session/3`) and is closed after use, so no pooled session ever
   carries it.
@@ -39,8 +39,9 @@ defmodule ServiceRadar.Analytics.StarRocks.MySQL do
   @query_timeout_ms 15_000
   # StarRocks accepts query_timeout values up to 259200 seconds (three days).
   @max_server_timeout_s 259_200
-  @hintable_statement ~r/^\s*(?:SELECT|INSERT|WITH)\b/i
-  @hint_keyword ~r/\b(SELECT|INSERT)\b/i
+  # Quoted text and comments are single tokens, so a keyword inside one is never
+  # taken for the statement's own.
+  @statement_token ~r/'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|`[^`]*`|\/\*.*?\*\/|--[^\n]*|\(|\)|[A-Za-z_][A-Za-z0-9_]*/s
 
   @spec child_spec(term()) :: Supervisor.child_spec() | nil
   def child_spec(_opts) do
@@ -80,21 +81,72 @@ defmodule ServiceRadar.Analytics.StarRocks.MySQL do
     end
   end
 
-  # A pooled session already carries the default server limit (`prepare_session/3`).
-  defp limit_statement(sql, @query_timeout_ms), do: sql
+  @doc """
+  The statement `sql` as sent for a caller whose client timeout is
+  `timeout_ms`. A pooled session already carries the default limit, so a
+  statement with the default timeout is sent as is. Any other timeout becomes
+  a `SET_VAR` hint on the outermost statement -- after a leading WITH clause,
+  the final SELECT, INSERT or DELETE -- which is where StarRocks reads it. A
+  read is bounded by `query_timeout`; an INSERT or DELETE by `insert_timeout`
+  as well. A statement that takes no hint is returned unchanged.
+  """
+  @spec limit_statement(String.t(), timeout()) :: String.t()
+  def limit_statement(sql, @query_timeout_ms), do: sql
 
-  defp limit_statement(sql, timeout_ms) do
-    if Regex.match?(@hintable_statement, sql) do
-      Regex.replace(
-        @hint_keyword,
-        sql,
-        "\\1 /*+ SET_VAR(query_timeout = #{server_seconds(timeout_ms)}) */",
-        global: false
-      )
-    else
-      sql
+  def limit_statement(sql, timeout_ms) do
+    case outer_statement(sql) do
+      {offset, keyword} ->
+        seconds = server_seconds(timeout_ms)
+
+        binary_part(sql, 0, offset) <>
+          " /*+ SET_VAR(#{timeout_vars(keyword, seconds)}) */" <>
+          binary_part(sql, offset, byte_size(sql) - offset)
+
+      nil ->
+        sql
     end
   end
+
+  defp timeout_vars("SELECT", seconds), do: "query_timeout = #{seconds}"
+
+  defp timeout_vars(_write, seconds),
+    do: "insert_timeout = #{seconds}, query_timeout = #{seconds}"
+
+  # The end of the outermost statement keyword and the keyword, or nil.
+  defp outer_statement(sql) do
+    @statement_token
+    |> Regex.scan(sql, return: :index)
+    |> Enum.map(fn [{start, length}] -> {start + length, binary_part(sql, start, length)} end)
+    |> Enum.reject(fn {_end, token} -> comment?(token) end)
+    |> case do
+      [{at, word} | rest] ->
+        case String.upcase(word) do
+          keyword when keyword in ["SELECT", "INSERT", "DELETE"] -> {at, keyword}
+          "WITH" -> after_with(rest, 0)
+          _other -> nil
+        end
+
+      [] ->
+        nil
+    end
+  end
+
+  defp after_with([], _depth), do: nil
+  defp after_with([{_at, "("} | rest], depth), do: after_with(rest, depth + 1)
+  defp after_with([{_at, ")"} | rest], depth), do: after_with(rest, depth - 1)
+
+  defp after_with([{at, word} | rest], 0) do
+    case String.upcase(word) do
+      keyword when keyword in ["SELECT", "INSERT", "DELETE"] -> {at, keyword}
+      _other -> after_with(rest, 0)
+    end
+  end
+
+  defp after_with([_token | rest], depth), do: after_with(rest, depth)
+
+  defp comment?("/*" <> _), do: true
+  defp comment?("--" <> _), do: true
+  defp comment?(_token), do: false
 
   defp server_seconds(:infinity), do: @max_server_timeout_s
 
