@@ -69,6 +69,7 @@ spec:
   {{- if or $dataEnabled $data.existingClaim }}
   strategy:
     type: Recreate
+    rollingUpdate: null
   {{- end }}
   selector:
     matchLabels:
