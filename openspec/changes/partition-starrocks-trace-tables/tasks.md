@@ -6,29 +6,25 @@
       latency, profile `IOTimeRemote`), span `MAX(timestamp)` over 1 day, span
       newest-first listing, and trace detail (summary + span lookups) latency.
 
-## 2. Layout and 0047
+## 2. Layout and 0022
 
 - [ ] 2.1 Add `TraceLayout`: `legacy` or `partitioned` from both trace
       tables' keys in `information_schema.tables_config`, cached per
-      node for one minute (`current/0`, `forget/0`), read uncached through an
-      injected connection for the schema migrator and the retention applier.
-- [ ] 2.2 Add the 0047 code step: a warehouse with a row in `otel_traces` or
-      `otel_trace_summaries` gets no DDL and is recorded at once; empty
-      tables get partitioned `__0047` tables, the summary swap, the span swap
-      (which completes the layout flip), a carry of any rows the old span table holds
-      with `created_at` set to now, the rollups dropped and recreated on
-      their shipped schedule without reading their status (a 3.5 Frontend in
-      its first minute lists none), a second carry after a pause, and the temporary tables
-      dropped. A run after the summary swap finishes the rest; a run before
-      it drops its unswapped temporary tables and decides again.
-- [ ] 2.3 `PartitionRebuild` treats an `otel_traces` sorted
-      `(timestamp, trace_id)` as current; legacy tables are handled as before.
-- [ ] 2.4 Tests: a warehouse with rows gets no write and stays legacy; empty
-      tables become partitioned with active scheduled rollups and no copy or
-      refresh; a span written between the check and the swap is kept and
-      summarized; a run interrupted after the summary swap completes, one
-      interrupted before it stays legacy when rows arrived; live StarRocks
-      coverage of both paths and of the migrator end to end.
+      node for one minute (`current/0`, `forget/0`; a read under way when
+      the node forgets is not cached), read uncached through an injected
+      connection for the schema migrator, the retention applier and the
+      legacy summary expiry.
+- [ ] 2.2 Ship the partitioned `otel_traces` and `otel_trace_summaries` in
+      `priv/starrocks/0022`, so a new warehouse is created on that layout;
+      later migrations (0039, 0040, 0041) converge on it through the
+      migrator's skip rules. An existing warehouse, which already applied
+      0022, is not touched.
+- [ ] 2.3 `PartitionRebuild` never rebuilds `otel_traces` or
+      `otel_trace_summaries`.
+- [ ] 2.4 Tests: legacy trace tables are never rebuilt; live StarRocks
+      coverage of a new warehouse through the migrator (partitioned layout,
+      rollups on their shipped schedule read from their definitions) and of
+      an existing legacy warehouse (no change to its tables or spans).
 
 ## 3. Summary builder and writer
 
@@ -110,10 +106,10 @@
 ## 7. Verify
 
 - [ ] 7.1 Install fresh on StarRocks 3.5 (Compose) and on the shipped Helm
-      StarRocks; confirm both tables carry the partitioned layout, no
-      temporary tables remain, both trace rollups are active on schedule, and
-      the summary worker writes rows.
-- [ ] 7.2 Upgrade a warehouse with trace data; confirm 0047 issues no DDL,
+      StarRocks; confirm both tables carry the partitioned layout, both trace
+      rollups are active on schedule, and the summary worker writes rows.
+- [ ] 7.2 Upgrade an existing warehouse; confirm this change issues no DDL
+      against the trace tables,
       the tables are unchanged, and summaries, retention, the JSON:API index
       and SRQL behave as before.
 - [ ] 7.3 On a partitioned warehouse, measure traces list page 1 cold and

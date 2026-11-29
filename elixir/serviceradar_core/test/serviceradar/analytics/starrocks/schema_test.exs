@@ -14,10 +14,7 @@ defmodule ServiceRadar.Analytics.StarRocks.SchemaTest do
     assert versions == Enum.uniq(versions)
 
     for migration <- migrations do
-      # A code step (TraceTableMigration) is run as a whole, not as statements.
-      assert migration.statements != [] or is_function(migration[:run], 1),
-             "#{migration.name} has neither statements nor a code step"
-
+      assert migration.statements != [], "#{migration.name} has no statements"
       assert migration.checksum =~ ~r/^[0-9a-f]{64}$/
 
       for statement <- migration.statements do

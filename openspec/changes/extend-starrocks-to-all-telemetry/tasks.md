@@ -106,7 +106,7 @@
     partitioned by day with the CNPG aggregates' definitions. One retention dataset `traces`
     (default 365, `SERVICERADAR_STARROCKS_RETENTION_DAYS_TRACES`, Helm `retentionDays.traces`,
     Compose `STARROCKS_RETENTION_DAYS_TRACES`). For the partitioned layout
-    migration 0047 gives a warehouse without trace data, see the
+    a new warehouse now gets from 0022, see the
     [trace partitioning design](../partition-starrocks-trace-tables/design.md).
   - [x] 3.2.2 EventWriter `OtelTraces.store/2` writes spans to the warehouse only when StarRocks is
     enabled, to CNPG only otherwise. A span with no trace or span id is rejected on both paths

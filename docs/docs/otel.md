@@ -449,13 +449,12 @@ of the defaults below. Retention for tables that stay on CNPG is enforced by the
 CNPG stores one summary row per trace. StarRocks has two summary layouts, and
 ServiceRadar reads which one a warehouse has from the table itself:
 
-- **Partitioned.** A warehouse created with this release, or one that had no
-  trace data when it was upgraded, partitions `otel_trace_summaries` by a fixed
+- **Partitioned.** A warehouse created with this release partitions `otel_trace_summaries` by a fixed
   UTC day and sorts `otel_traces` by time. A trace can have several summary
   rows, keyed by trace ID and the day assigned when each row is created.
   Summaries expire by that day under the `traces` retention. A summary can
   expire before some of its spans.
-- **Legacy.** A warehouse that already held trace data keeps its existing
+- **Legacy.** A warehouse created before this release keeps its existing
   tables, unchanged: one summary row per trace, pruned by the summary worker
   to the `traces` retention.
 

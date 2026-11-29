@@ -936,20 +936,26 @@ defmodule ServiceRadar.Analytics.StarRocks.PartitionRebuildTest do
     assert tables(agent)["metrics_hourly"].refresh == "ASYNC"
   end
 
-  test "otel_traces on the partitioned trace layout is left alone, not rebuilt onto 0022's sort key" do
-    # Schema version 0047 (TraceTableMigration) gives a warehouse without
-    # trace data this layout; 0022's CREATE sorts by (trace_id, timestamp).
-    agent =
-      start_warehouse(%{
-        "otel_traces" =>
-          sorted(["trace_id", "span_id", "timestamp"], ["2025-01-02"], "`timestamp`, `trace_id`")
-      })
+  test "legacy trace tables are never rebuilt onto the layout 0022 now ships" do
+    # 0022's CREATE sorts otel_traces by (timestamp, trace_id) and partitions
+    # otel_trace_summaries by day. A warehouse created before that keeps its
+    # trace tables as they are, sorted or unpartitioned, with their rows.
+    for spans <- [
+          sorted(["trace_id", "span_id", "timestamp"], ["2025-01-02"], "`trace_id`, `timestamp`"),
+          old(["trace_id", "span_id", "timestamp"], ["2025-01-02"])
+        ] do
+      agent =
+        start_warehouse(%{
+          "otel_traces" => spans,
+          "otel_trace_summaries" => old(["trace_id", "timestamp"], ["2025-01-02"])
+        })
 
-    assert run(agent, %{migrations: Schema.migrations(), retention_days: [{"otel_traces", 30}]}) ==
-             :ok
+      retention = [{"otel_traces", 30}, {"otel_trace_summaries", 30}]
+      assert run(agent, %{migrations: Schema.migrations(), retention_days: retention}) == :ok
 
-    assert sent(agent) == []
-    assert tables(agent)["otel_traces"].sort_key == "`timestamp`, `trace_id`"
+      assert sent(agent) == []
+      assert tables(agent)["otel_traces"] == spans
+    end
   end
 
   test "every table this release retains can be rebuilt from the schema it ships" do
@@ -971,6 +977,7 @@ defmodule ServiceRadar.Analytics.StarRocks.PartitionRebuildTest do
       |> Retention.days_by_table()
       |> Enum.filter(fn {table, _days} ->
         case shipped_create.(table) do
+          _create when table == "otel_traces" -> false
           nil -> false
           create -> create =~ ~r/(?:PRIMARY|UNIQUE)\s+KEY\s*\(/i
         end

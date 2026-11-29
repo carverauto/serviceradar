@@ -400,7 +400,11 @@ defmodule ServiceRadar.Observability.TelemetryIndexReadTest do
     assert summary.day == nil
   end
 
-  test "serves each trace's newest matching summary, with its day, from the partitioned layout" do
+  # Which row of a trace the partitioned index serves, and what it counts,
+  # is StarRocks SQL; test/external/trace_table_migration_live_test.exs checks
+  # it against the engine. Here: the partitioned layout serves the stored
+  # `day` the legacy layout lacks.
+  test "serves the stored day of a summary from the partitioned layout" do
     with_starrocks(true)
     parent = self()
 
@@ -422,17 +426,6 @@ defmodule ServiceRadar.Observability.TelemetryIndexReadTest do
 
     assert summary.trace_id == "abc123"
     assert summary.day == ~U[2026-01-01 00:00:00.000000Z]
-
-    assert_received {:sql, rows_sql}
-    # The filter applies to the stored rows, then one row per trace is kept.
-    assert rows_sql =~
-             "ROW_NUMBER() OVER (PARTITION BY s.`trace_id` ORDER BY s.`timestamp` DESC, s.`day` DESC)"
-
-    assert rows_sql =~ "FROM serviceradar.otel_trace_summaries WHERE `root_service_name` = 'api')"
-    assert rows_sql =~ "`day`"
-
-    assert_received {:sql, count_sql}
-    assert count_sql =~ "SELECT COUNT(DISTINCT `trace_id`) FROM serviceradar.otel_trace_summaries"
   end
 
   @sampled_at ~U[2026-01-01 00:00:00.000000Z]

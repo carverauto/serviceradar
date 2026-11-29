@@ -21,9 +21,9 @@ tension by partitioning on a day that does not move.
 Warehouses that already hold trace data serve users. An upgrade must not
 lose or delay their trace writes, block startup on a long copy, or take the
 trace summary API away. This change therefore gives the partitioned layout
-only to a warehouse whose trace tables hold no rows, which includes every new
-install, and leaves every other warehouse on the existing layout, fully
-supported (Decision 7). Moving those is a later online migration (Decision 8).
+only to a new warehouse, through the 0022 DDL it is created from, and leaves
+every existing warehouse on the existing layout, fully supported
+(Decision 7). Moving those is a later online migration (Decision 8).
 
 Measurements (our own demo environment, StarRocks shared-data, compute nodes
 with a full data cache), by class:
@@ -291,22 +291,23 @@ spans. Those spans have no live summary, and trace detail reaches them
 through the raw-span path of Decision 5 step 3. This is accepted; no
 ownership or retention rule extends the summary's life.
 
-### Decision 7: The partitioned layout for warehouses without trace data; the legacy layout kept everywhere else
+### Decision 7: The partitioned layout for new warehouses, from 0022; the legacy layout kept everywhere else
 
 **Layout detection.** `ServiceRadar.Analytics.StarRocks.TraceLayout` is the
 single source of truth. A warehouse is `partitioned` exactly when, in
 `information_schema.tables_config`, `otel_trace_summaries` has the primary
 key `(trace_id, day)` and `otel_traces` the sort key `(timestamp, trace_id)`;
 it is `legacy` otherwise. There is no marker table that could disagree with
-the tables, and nothing reads `information_schema.materialized_views`. The
-layout flips only when the second of the two swaps completes, for 0047 and
-for Decision 8 alike; between them it is `legacy`, and the legacy summary
+the tables, and nothing reads `information_schema.materialized_views`. When
+Decision 8 moves a warehouse, the layout flips only when the second of its
+two swaps completes; between them it is `legacy`, and the legacy summary
 writer fails on the partitioned summary table rather than write to it.
-`PartitionRebuild` treats an `otel_traces` sorted `(timestamp, trace_id)` as
-current rather than rebuilding it back onto 0022's sort key.
+`PartitionRebuild` never rebuilds `otel_traces` or `otel_trace_summaries`,
+on either layout.
 
 Each node caches the layout for one minute (`TraceLayout.current/0`) and
-never caches an error; the node that swaps forgets its value at once. Until
+never caches an error; the node that swaps forgets its value at once, and a
+read already under way when it forgets does not publish its result. Until
 another node's minute passes it keeps the old layout, and every writer fails
 closed rather than writing the wrong shape: the legacy summary `INSERT` names
 neither `day` nor `created_at`, which the partitioned table requires
@@ -315,7 +316,8 @@ legacy table lacks. A failed run holds the worker's watermark, so the next
 run writes those spans. A reader still on `legacy` sends SQL valid on both
 layouts and can list a trace twice until the minute passes. The schema
 migrator and the retention applier read the layout uncached on their own
-connections.
+connections, and so does the legacy summary expiry immediately before its
+`DELETE`, which therefore never reaches a partitioned table.
 
 **Every reader and writer branches on it.** On `legacy` each behaves exactly
 as before this change:
@@ -331,51 +333,28 @@ as before this change:
 
 `day` can be neither filtered nor sorted on through JSON:API on any backend.
 
-**Schema version 0047.** The StarRocks schema migrator runs 0047 as a code
-step (`TraceTableMigration`). It reads the layout of `otel_traces`,
-`otel_trace_summaries` and their `__0047` counterparts from
-`information_schema`, then:
+**The fresh layout ships in 0022.** `priv/starrocks/0022_otel_traces.sql`
+creates `otel_traces` sorted `(timestamp, trace_id)` with a `trace_id` bloom
+filter, and `otel_trace_summaries` with the stored `day` and `created_at`,
+keyed `(trace_id, day)` and partitioned by `day`, both `CREATE ... IF NOT
+EXISTS`, and the two rollups over the span table. A new warehouse applies
+0022 on its first start and is `partitioned` from then on: no swap, no copy,
+no rollup rebuild, no data-dependent decision at startup. The later
+migrations that touch these tables converge on them through the migrator's
+existing skip rules: 0039's bucket rewrite of `otel_traces` finds every
+partition at its two buckets, 0040 and 0041 drop and recreate the rollups
+(over a near-empty span table), and 0041's `MODIFY COLUMN`s find the
+columns already at their target type.
 
-- **Trace data present.** If `SELECT 1 ... LIMIT 1` finds a row in either
-  canonical table, the step issues no DDL and copies nothing. It records
-  0047 and startup carries on; the warehouse stays `legacy`. A partitioned
-  `__0047` table that an interrupted earlier run created, and never swapped
-  in, is dropped first; nothing ever writes it.
-- **Both tables empty** (every new install runs 0022 and then 0047 on the
-  same start; so does a warehouse that never received a span):
-  1. `otel_trace_summaries__0047` and `otel_traces__0047` are created with
-     the partitioned layout and the traces retention.
-  2. The summary table is swapped in. The layout is still `legacy`, so the
-     legacy summary writer fails on it and holds its watermark.
-  3. The span table is swapped in. This flips the layout (the node forgets
-     its cached value) and leaves the rollups over the span table inactive.
-  4. The rows the old span table (now `otel_traces__0047`) holds, spans
-     written between the emptiness check and the swap, are copied into the
-     new one with `created_at` set to the copy's instant, so the summary
-     worker summarizes them as just ingested. Any summary already written
-     for them went with the old summary table.
-  5. `traces_stats_5m` and `spans_red_1h` are dropped and recreated from
-     the newest shipped definition with the shipped refresh ALTERs. Their
-     tables are near empty, so their scheduled refresh fills them; no refresh
-     runs at startup. No rollup status is read: a StarRocks 3.5 Frontend in
-     its first minute lists no materialized view in
-     `information_schema.materialized_views`, even one it just created.
-  6. After a five-second pause, for a span load that was under way at the
-     swap and commits to the old table, step 4 runs again; then both
-     `__0047` tables are dropped.
+A warehouse that applied an earlier 0022 has it recorded and never runs it
+again; `CREATE ... IF NOT EXISTS` would leave its tables alone even if it
+did. It stays `legacy`, with no DDL and no copy, and `PartitionRebuild`
+leaves both trace tables out of its rebuilds, so nothing at startup moves
+it. Only Decision 8 does. The migrator records 0022's new checksum and does
+not validate it.
 
-  Once the summary table is partitioned a run finishes steps 3 to 6
-  whatever the tables hold, so an interrupted run is completed by the next;
-  a remaining `__0047` table means steps 4 to 6 are still to do.
-
-  Every construct the step and the partitioned builder use runs on
-  StarRocks 3.5.21, the Docker Compose image, as well as 4.x; no version gate
-  is needed.
-  Every intermediate state is one the readers and writers serve: the span
-  table's sort key does not change their SQL.
-
-The fresh path takes seconds and touches tables holding at most the rows of
-the few seconds it runs. A warehouse with data takes two `LIMIT 1` reads.
+Every construct 0022 and the partitioned builder use runs on StarRocks
+3.5.21, the Docker Compose image, as well as 4.x; no version gate is needed.
 
 ### Decision 8 (future work, not in this change): online migration of a warehouse with trace data
 
@@ -480,8 +459,8 @@ away. Sketch:
 
 - **Two layouts in the field.** Warehouses with data stay `legacy` until
   Decision 8 ships, so the legacy paths stay supported and tested, and the
-  partitioned layout's read gains reach only warehouses created without
-  trace data.
+  partitioned layout's read gains reach only warehouses created with this
+  release.
 - **Layout cache window.** A node may act on the old layout for up to a
   minute after a swap. Writers fail closed and retry; a reader can list a
   trace twice until the minute passes (Decision 7).
@@ -501,17 +480,19 @@ away. Sketch:
   three span partitions per touched trace.
 - **Trace detail span lookup loses its short-key index.** Mitigated by the
   mandatory time bound and the bloom filter, and measured before rollout.
-- **Upgrade cost.** None for a warehouse with data: two `LIMIT 1` reads. A
-  warehouse without data: seconds of DDL and a five-second pause.
+- **Upgrade cost.** None: an existing warehouse is not touched, and a new
+  one is created partitioned.
+- **Existing empty warehouses stay legacy.** A warehouse that applied an
+  earlier 0022 but never received a span keeps the legacy layout until
+  Decision 8, like any other existing warehouse.
 
 ## Migration Plan
 
-1. Ship 0047, `TraceLayout`, the layout-branching builder, retention and
-   JSON:API index; the SRQL predicate and trace detail follow, keyed on
-   `trace_layout`.
-2. On upgrade the schema migrator runs 0047 once: a warehouse with trace data
-   records it and is unchanged; an empty one is swapped onto the partitioned
-   layout in seconds (Decision 7).
+1. Ship the partitioned 0022, `TraceLayout`, the layout-branching builder,
+   retention and JSON:API index; the SRQL predicate and trace detail follow,
+   keyed on `trace_layout`.
+2. On upgrade an existing warehouse is unchanged; a new one is created on the
+   partitioned layout (Decision 7).
 3. Measure on a warehouse created on the partitioned layout with cold data:
    page-1 rows read and latency, span high-water probe rows read, trace
    detail latency.

@@ -1,9 +1,10 @@
 defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
   @moduledoc false
 
-  # Runs schema version 0047 (TraceTableMigration), the trace summary builders
-  # and the summary JSON:API index against a live StarRocks warehouse, on both
-  # trace layouts, because which span lands in which summary row is StarRocks
+  # Runs the schema migrator, the trace summary builders and the summary
+  # JSON:API index against a live StarRocks warehouse, on both trace layouts:
+  # the partitioned one priv/starrocks/0022 creates, and the legacy one a
+  # warehouse that applied an earlier 0022 keeps, because which span lands in which summary row is StarRocks
   # SQL and nothing short of the engine checks it. Excluded by default
   # (`:external`); run with
   #
@@ -25,7 +26,6 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
   alias ServiceRadar.Analytics.StarRocks.SchemaMigrator
   alias ServiceRadar.Analytics.StarRocks.TraceLayout
   alias ServiceRadar.Analytics.StarRocks.TraceSummaries
-  alias ServiceRadar.Analytics.StarRocks.TraceTableMigration
   alias ServiceRadar.Observability.OtelTraceSummary
 
   require Ash.Query
@@ -60,78 +60,9 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
     {:ok, query: query, database: database}
   end
 
-  describe "the 0047 migration" do
-    test "a warehouse with trace data is left on the legacy layout, without one write", ctx do
-      old_warehouse!(ctx)
-      spans!(ctx, [span("a001000000000000000000000000000a", "a1", at(-3, ~T[23:00:00]))])
-      before = show_create(ctx)
-
-      {recording, sent} = recording(ctx.query)
-      assert TraceTableMigration.run(state(ctx, %{query: recording})) == :ok
-
-      assert Enum.reject(sent.(), &read_only?/1) == []
-      assert show_create(ctx) == before
-      assert layout(ctx) == :legacy
-    end
-
-    test "empty trace tables become partitioned, with both rollups on their shipped schedule",
-         ctx do
-      old_warehouse!(ctx)
-
-      {recording, sent} = recording(ctx.query)
-      assert TraceTableMigration.run(state(ctx, %{query: recording})) == :ok
-
-      # No history is copied and no rollup is refreshed a day at a time.
-      refute Enum.any?(sent.(), &(&1 =~ ~r/^REFRESH|date_trunc\('hour'/))
-      assert layout(ctx) == :partitioned
-      assert migrated?(ctx)
-
-      # A completed migration only reads.
-      {recording, sent} = recording(ctx.query)
-      assert TraceTableMigration.run(state(ctx, %{query: recording})) == :ok
-      assert Enum.reject(sent.(), &read_only?/1) == []
-    end
-
-    test "a span written between the emptiness check and the swap is kept and summarized",
-         ctx do
-      old_warehouse!(ctx)
-      trace = "b002000000000000000000000000000b"
-      stamped = DateTime.utc_now() |> DateTime.shift(minute: -1) |> DateTime.truncate(:second)
-
-      # The span lands in the legacy table right after the step finds it empty.
-      racing =
-        after_once(ctx.query, ~r/^SELECT 1 FROM \S+\.otel_trace_summaries LIMIT 1$/, fn ->
-          spans!(ctx, [span(trace, "s1", stamped, created: stamped)])
-        end)
-
-      started = DateTime.truncate(DateTime.utc_now(), :second)
-      assert TraceTableMigration.run(state(ctx, %{query: racing})) == :ok
-      assert migrated?(ctx)
-      assert span_ids(ctx, trace) == ["s1"]
-
-      # Carried as just ingested, so the next refresh window summarizes it.
-      {:ok, %{rows: [[created]]}} =
-        ctx.query.(
-          "SELECT created_at FROM #{ctx.database}.otel_traces WHERE trace_id = '#{trace}'"
-        )
-
-      assert DateTime.compare(to_utc(created), started) != :lt
-
-      refresh!(
-        ctx,
-        DateTime.shift(started, second: -1),
-        DateTime.shift(DateTime.utc_now(), second: 1)
-      )
-
-      assert [{^trace, _day, _ts, 1}] = rows_of(ctx, trace)
-    end
-  end
-
   describe "the legacy summary builder" do
     setup ctx do
-      old_warehouse!(ctx)
-      spans!(ctx, [span("0000000000000000000000000000000f", "seed", at(-9, ~T[00:00:00]))])
-      assert TraceTableMigration.run(state(ctx)) == :ok
+      legacy_warehouse!(ctx)
       assert layout(ctx) == :legacy
       :ok
     end
@@ -159,8 +90,7 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
 
   describe "the partitioned summary builder" do
     setup ctx do
-      old_warehouse!(ctx)
-      assert TraceTableMigration.run(state(ctx)) == :ok
+      fresh_warehouse!(ctx)
       assert layout(ctx) == :partitioned
       :ok
     end
@@ -521,36 +451,51 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
   end
 
   @tag :trace_retention
-  test "the migrator puts an empty warehouse on the partitioned layout and retains both tables",
+  test "the migrator gives a new warehouse the partitioned layout and retains both tables",
        ctx do
-    assert {:ok, versions} = SchemaMigrator.migrate(migrator_opts(ctx))
-    assert 47 in versions
+    assert {:ok, [_ | _]} = SchemaMigrator.migrate(migrator_opts(ctx))
     assert {:ok, []} = SchemaMigrator.migrate(migrator_opts(ctx))
     assert layout(ctx) == :partitioned
     assert retained(ctx) == %{"otel_traces" => "3", "otel_trace_summaries" => "3"}
 
-    assert TraceSummaries.srql_options() == %{
+    # Both rollups carry their shipped refresh schedule, read from the view's
+    # own definition (a young Frontend lists no view in
+    # information_schema.materialized_views).
+    for {view, cadence} <- [
+          {"traces_stats_5m", "EVERY(INTERVAL 1 MINUTE)"},
+          {"spans_red_1h", "EVERY(INTERVAL 5 MINUTE)"}
+        ] do
+      {:ok, %{rows: [[_name, ddl | _]]}} =
+        ctx.query.("SHOW CREATE MATERIALIZED VIEW #{ctx.database}.#{view}")
+
+      assert ddl =~ cadence
+      refute ddl =~ "MANUAL"
+    end
+
+    assert srql_options(ctx) == %{
              "trace_summary_horizon_seconds" => 14_400,
              "trace_layout" => "partitioned"
            }
   end
 
   @tag :trace_retention
-  test "the migrator records 0047 on a warehouse with spans and leaves it legacy", ctx do
-    before_0047 = Enum.reject(Schema.migrations(), &(&1.version == 47))
-    assert {:ok, _} = SchemaMigrator.migrate(migrator_opts(ctx, migrations: before_0047))
-    spans!(ctx, [span("e005000000000000000000000000000e", "s1", at(-1, ~T[10:00:00]))])
+  test "the migrator leaves a legacy warehouse's trace tables and spans as they are", ctx do
+    legacy_warehouse!(ctx)
+    trace = "e005000000000000000000000000000e"
+    spans!(ctx, [span(trace, "s1", at(-1, ~T[10:00:00]))])
+    before = show_create(ctx)
 
-    assert {:ok, [47]} = SchemaMigrator.migrate(migrator_opts(ctx))
+    assert {:ok, [_ | _]} = SchemaMigrator.migrate(migrator_opts(ctx))
     assert layout(ctx) == :legacy
+    assert show_create(ctx) == before
+    assert span_ids(ctx, trace) == ["s1"]
     # The unpartitioned summary table has no partitions to keep.
     assert retained(ctx) == %{"otel_traces" => "3", "otel_trace_summaries" => nil}
-    assert TraceSummaries.srql_options()["trace_layout"] == "legacy"
+    assert srql_options(ctx)["trace_layout"] == "legacy"
   end
 
   describe "the summary JSON:API index" do
     setup ctx do
-      old_warehouse!(ctx)
       previous_config = Application.get_env(:serviceradar_core, StarRocks, [])
 
       Application.put_env(
@@ -565,8 +510,7 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
 
     test "serves the legacy table's one row per trace, with no day", ctx do
       trace = "c003000000000000000000000000000c"
-      spans!(ctx, [span("0000000000000000000000000000000f", "seed", at(-9, ~T[00:00:00]))])
-      assert TraceTableMigration.run(state(ctx)) == :ok
+      legacy_warehouse!(ctx)
       assert layout(ctx) == :legacy
 
       {:ok, _} =
@@ -589,7 +533,7 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
     end
 
     test "serves each partitioned trace once, its newest row, under its trace id", ctx do
-      assert TraceTableMigration.run(state(ctx)) == :ok
+      fresh_warehouse!(ctx)
       assert layout(ctx) == :partitioned
 
       older = "a015000000000000000000000000000a"
@@ -657,7 +601,8 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
     end
   end
 
-  defp old_warehouse!(ctx) do
+  # A new warehouse: this release's 0022.
+  defp fresh_warehouse!(ctx) do
     {:ok, _} = ctx.query.("CREATE DATABASE #{ctx.database}")
     create = Enum.find(Schema.migrations(), &(&1.version == 22))
 
@@ -666,54 +611,65 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
     end
   end
 
-  defp state(ctx, extra \\ %{}) do
-    Map.merge(
-      %{
-        query: ctx.query,
-        database: ctx.database,
-        replication_num: 1,
-        migrations: Schema.migrations(),
-        retention_days: [{"otel_traces", 30}],
-        sleep: fn _ms -> :ok end,
-        still_locked: fn -> :ok end
-      },
-      extra
-    )
+  # A warehouse that applied 0022 before it shipped the partitioned layout:
+  # its trace tables as that version created them.
+  defp legacy_warehouse!(ctx) do
+    {:ok, _} = ctx.query.("CREATE DATABASE #{ctx.database}")
+    text = "VARCHAR(1048576)"
+
+    {:ok, _} =
+      ctx.query.("""
+      CREATE TABLE #{ctx.database}.otel_traces (
+        trace_id VARCHAR(32) NOT NULL, span_id VARCHAR(16) NOT NULL,
+        `timestamp` DATETIME NOT NULL, parent_span_id VARCHAR(16), trace_state #{text},
+        name #{text}, kind INT, start_time_unix_nano BIGINT, end_time_unix_nano BIGINT,
+        service_name #{text}, service_version #{text}, service_instance #{text},
+        service_namespace #{text}, deployment_environment #{text}, scope_name #{text},
+        scope_version #{text}, scope_attributes #{text}, status_code INT,
+        status_message #{text}, attributes #{text}, resource_attributes #{text},
+        events #{text}, links #{text}, dropped_attributes_count INT,
+        dropped_events_count INT, dropped_links_count INT, created_at DATETIME,
+        ingest_identity #{text}, ingest_agent_id #{text}, ingest_partition #{text}
+      )
+      PRIMARY KEY (trace_id, span_id, `timestamp`)
+      PARTITION BY date_trunc('day', `timestamp`)
+      DISTRIBUTED BY HASH(trace_id) BUCKETS 2
+      ORDER BY (trace_id, `timestamp`)
+      PROPERTIES ("replication_num" = "1", "enable_persistent_index" = "true",
+                  "partition_live_number" = "365")
+      """)
+
+    {:ok, _} =
+      ctx.query.("""
+      CREATE TABLE #{ctx.database}.otel_trace_summaries (
+        trace_id VARCHAR(32) NOT NULL, `timestamp` DATETIME, root_span_id VARCHAR(16),
+        root_span_name #{text}, root_service_name #{text}, root_service_namespace #{text},
+        deployment_environment #{text}, root_span_kind INT, start_time_unix_nano BIGINT,
+        end_time_unix_nano BIGINT, duration_ms DOUBLE, status_code INT,
+        status_message #{text}, service_set ARRAY<VARCHAR(1024)>, span_count BIGINT,
+        error_count BIGINT, refreshed_at DATETIME
+      )
+      PRIMARY KEY (trace_id)
+      DISTRIBUTED BY HASH(trace_id) BUCKETS 8
+      ORDER BY (`timestamp`)
+      PROPERTIES ("replication_num" = "1", "enable_persistent_index" = "true",
+                  "bloom_filter_columns" = "trace_id")
+      """)
   end
 
-  # Both tables on the partitioned layout, no `__0047` table left, and both
-  # rollups active on their shipped schedule.
-  defp migrated?(ctx) do
-    {:ok, tables} =
-      TraceLayout.tables(ctx.query, ctx.database, [
-        "otel_traces",
-        "otel_trace_summaries",
-        "otel_traces__0047",
-        "otel_trace_summaries__0047"
-      ])
+  # TraceSummaries.srql_options/0 reads the layout through the application's
+  # warehouse transport, pointed here at this test's database.
+  defp srql_options(ctx) do
+    previous = Application.get_env(:serviceradar_core, StarRocks, [])
+    Application.put_env(:serviceradar_core, StarRocks, Keyword.put(previous, :mysql, ctx.query))
+    TraceLayout.forget()
 
-    rollups_shipped? =
-      Enum.all?(
-        [
-          {"traces_stats_5m", "EVERY(INTERVAL 1 MINUTE)"},
-          {"spans_red_1h", "EVERY(INTERVAL 5 MINUTE)"}
-        ],
-        fn {view, cadence} ->
-          {:ok, %{rows: [[_name, ddl | _]]}} =
-            ctx.query.("SHOW CREATE MATERIALIZED VIEW #{ctx.database}.#{view}")
-
-          {:ok, %{rows: [[active]]}} =
-            ctx.query.(
-              "SELECT IS_ACTIVE FROM information_schema.materialized_views " <>
-                "WHERE TABLE_SCHEMA = '#{ctx.database}' AND TABLE_NAME = '#{view}'"
-            )
-
-          ddl =~ cadence and not (ddl =~ "MANUAL") and to_string(active) == "true"
-        end
-      )
-
-    tables == %{"otel_traces" => :partitioned, "otel_trace_summaries" => :partitioned} and
-      rollups_shipped?
+    try do
+      TraceSummaries.srql_options()
+    after
+      Application.put_env(:serviceradar_core, StarRocks, previous)
+      TraceLayout.forget()
+    end
   end
 
   defp layout(ctx) do
@@ -768,17 +724,6 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
     end)
   end
 
-  # Runs `fun` once, right after the first statement matching `pattern`.
-  defp after_once(query, pattern, fun) do
-    {:ok, done} = Agent.start_link(fn -> false end)
-
-    fn sql ->
-      result = query.(sql)
-      if sql =~ pattern and not Agent.get_and_update(done, &{&1, true}), do: fun.()
-      result
-    end
-  end
-
   defp recording(query) do
     {:ok, log} = Agent.start_link(fn -> [] end)
 
@@ -791,8 +736,6 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
       fn -> log |> Agent.get(& &1) |> Enum.reverse() end
     }
   end
-
-  defp read_only?(sql), do: sql =~ ~r/^\s*(SELECT|SHOW)\b/i
 
   defp created_at(ctx, trace, day) do
     {:ok, %{rows: [[value]]}} =

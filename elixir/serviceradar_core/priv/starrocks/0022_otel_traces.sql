@@ -10,15 +10,24 @@
 --
 -- otel_traces is keyed (trace_id, span_id, timestamp), the CNPG primary key
 -- with the partition column last, so a redelivered span upserts the row it
--- already loaded. Buckets hash on trace_id and the sort key leads with it: the
--- trace detail page looks a trace up by id with no time bound, which then reads
--- one tablet per day partition by its short-key index instead of every row.
+-- already loaded. It is sorted by (timestamp, trace_id), so a time-window read
+-- is pruned by zone maps, and buckets hash on trace_id with a trace_id bloom
+-- filter, so the trace detail page's lookup by id skips the tablets that do
+-- not hold it.
 --
--- otel_trace_summaries is keyed by trace_id alone and NOT partitioned: a
--- summary's timestamp is the newest span's and moves as late spans arrive, so a
--- day partition would split one trace across two rows. It is sorted by
--- timestamp, so a time-window listing is pruned by zone maps, and the worker
--- deletes rows older than the traces retention, as it does on CNPG.
+-- otel_trace_summaries is partitioned by a stored `day` and keyed
+-- (trace_id, day): `day` is a UTC midnight fixed when a summary row is created
+-- and never changed, so a row never moves partition as late spans arrive, and
+-- rows expire by partition under the traces retention. `created_at` is when
+-- the row was first written; TraceSummaries decides which row of a trace owns
+-- a span from it (OpenSpec partition-starrocks-trace-tables).
+--
+-- This is the partitioned trace layout (TraceLayout). A warehouse that applied
+-- an earlier version of this file keeps the legacy one: otel_traces sorted by
+-- (trace_id, timestamp) and otel_trace_summaries keyed by trace_id alone, not
+-- partitioned, its expired rows deleted by the summary worker. CREATE ... IF
+-- NOT EXISTS leaves those tables as they are, and PartitionRebuild does not
+-- rebuild either trace table.
 --
 -- The rollups are the CNPG continuous aggregates, partitioned by day in step
 -- with otel_traces (see 0017 for why `day` sits beside `bucket`). time_slice
@@ -66,15 +75,17 @@ CREATE TABLE IF NOT EXISTS serviceradar.otel_traces (
 PRIMARY KEY (trace_id, span_id, `timestamp`)
 PARTITION BY date_trunc('day', `timestamp`)
 DISTRIBUTED BY HASH(trace_id) BUCKETS 2
-ORDER BY (trace_id, `timestamp`)
+ORDER BY (`timestamp`, trace_id)
 PROPERTIES (
   "replication_num" = "3",
   "enable_persistent_index" = "true",
+  "bloom_filter_columns" = "trace_id",
   "partition_live_number" = "365"
 );
 
 CREATE TABLE IF NOT EXISTS serviceradar.otel_trace_summaries (
   trace_id VARCHAR(32) NOT NULL,
+  day DATETIME NOT NULL,
   `timestamp` DATETIME,
   root_span_id VARCHAR(16),
   root_span_name VARCHAR(1048576),
@@ -90,15 +101,18 @@ CREATE TABLE IF NOT EXISTS serviceradar.otel_trace_summaries (
   service_set ARRAY<VARCHAR(1024)>,
   span_count BIGINT,
   error_count BIGINT,
-  refreshed_at DATETIME
+  refreshed_at DATETIME,
+  created_at DATETIME NOT NULL
 )
-PRIMARY KEY (trace_id)
-DISTRIBUTED BY HASH(trace_id) BUCKETS 8
+PRIMARY KEY (trace_id, day)
+PARTITION BY date_trunc('day', day)
+DISTRIBUTED BY HASH(trace_id) BUCKETS 1
 ORDER BY (`timestamp`)
 PROPERTIES (
   "replication_num" = "3",
   "enable_persistent_index" = "true",
-  "bloom_filter_columns" = "trace_id"
+  "bloom_filter_columns" = "trace_id",
+  "partition_live_number" = "365"
 );
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS serviceradar.traces_stats_5m

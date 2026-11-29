@@ -272,7 +272,26 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorkerTest do
       assert {:ok, 0} =
                TraceSummaries.upsert(@from, @to, 30, now: @now, query: warehouse(:legacy))
 
-      assert statements() == [TraceSummaries.upsert_sql(@from, @to, 30, @now)]
+      # The legacy table's columns (staging's 0022: keyed by trace_id, no
+      # `day` or `created_at`) and the staging window: spans ingested in
+      # (from, to] whose timestamp is at most four hours before `to`.
+      assert [insert] = statements()
+
+      [columns] =
+        Regex.run(~r/^INSERT INTO \S+\.otel_trace_summaries \(([^)]*)\)/, insert,
+          capture: :all_but_first
+        )
+
+      assert columns |> String.split(",") |> Enum.map(&(&1 |> String.trim() |> String.trim("`"))) ==
+               ~w(trace_id timestamp root_span_id root_span_name root_service_name
+                  root_service_namespace deployment_environment root_span_kind
+                  start_time_unix_nano end_time_unix_nano duration_ms status_code
+                  status_message service_set span_count error_count refreshed_at)
+
+      assert insert =~
+               "created_at > '2026-01-15 10:00:00.000000' AND created_at <= '2026-01-15 10:05:00.250000'"
+
+      assert insert =~ "`timestamp` >= '2026-01-15 06:05:00.250000'"
 
       assert {:ok, 0} = TraceSummaries.expire(30, now: @now, query: warehouse(:legacy))
       assert [delete] = statements()
@@ -297,6 +316,45 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorkerTest do
 
       assert {:error, :down} = TraceSummaries.upsert(@from, @to, 30, now: @now, query: down)
       assert {:error, :down} = TraceSummaries.expire(30, now: @now, query: down)
+    end
+
+    test "a layout read under way when the node forgets is not cached" do
+      starrocks = ServiceRadar.Analytics.StarRocks
+      previous = Application.get_env(:serviceradar_core, starrocks, [])
+      test = self()
+
+      on_exit(fn ->
+        Application.put_env(:serviceradar_core, starrocks, previous)
+        TraceLayout.forget()
+      end)
+
+      legacy = warehouse(:legacy)
+
+      slow_legacy = fn sql ->
+        send(test, {:reading, self()})
+
+        receive do
+          :answer -> legacy.(sql)
+        end
+      end
+
+      Application.put_env(:serviceradar_core, starrocks, Keyword.put(previous, :mysql, slow_legacy))
+      TraceLayout.forget()
+      reader = Task.async(fn -> TraceLayout.current() end)
+      assert_receive {:reading, pid}
+
+      # The tables are swapped and the node forgets while the old read is out.
+      Application.put_env(
+        :serviceradar_core,
+        starrocks,
+        Keyword.put(previous, :mysql, warehouse(:partitioned))
+      )
+
+      TraceLayout.forget()
+      send(pid, :answer)
+      assert {:ok, :legacy} = Task.await(reader)
+
+      assert {:ok, :partitioned} = TraceLayout.current()
     end
 
     test "SRQL is told the horizon and the layout, and the legacy layout when it cannot be read" do

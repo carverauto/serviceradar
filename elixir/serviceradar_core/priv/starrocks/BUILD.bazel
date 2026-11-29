@@ -51,14 +51,6 @@
 # kept a year (partition_live_number), keyed by (device_uid, changed_at, to_state).
 # 0046 materializes event_type VARCHAR(128) NULL with a bloom filter on events so
 # SRQL event_type filters avoid full-JSON get_json_string() scans.
-# 0047 has no file: it is a code step, ServiceRadar.Analytics.StarRocks.TraceTableMigration
-# (listed in Schema's @code_steps). On a warehouse whose otel_traces and
-# otel_trace_summaries hold no rows it swaps in the partitioned trace layout:
-# otel_traces on ORDER BY (timestamp, trace_id) with a trace_id bloom filter, and
-# otel_trace_summaries on a fixed `day` partition keyed (trace_id, day), then
-# recreates both trace rollups. A warehouse with trace data is left on 0022's layout,
-# untouched; TraceLayout reads which layout a warehouse has, and PartitionRebuild
-# leaves a partitioned otel_traces alone.
 # 0002 sorts timeseries_metrics by metric_type, metric_name, device_id, time. A
 # warehouse whose table predates that sort key is rebuilt onto it by PartitionRebuild,
 # like an unpartitioned one: StarRocks' in-place ORDER BY rewrites the whole table in

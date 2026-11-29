@@ -15,9 +15,9 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
 
   ## Legacy layout
 
-  `otel_trace_summaries` is keyed by `trace_id` alone and not partitioned
-  (`priv/starrocks/0022`). Every warehouse that already held trace data when
-  schema version 0047 ran stays on it.
+  `otel_trace_summaries` is keyed by `trace_id` alone and not partitioned.
+  Every warehouse that applied `priv/starrocks/0022` before it shipped the
+  partitioned layout stays on it.
 
   `upsert_sql/4` is the CNPG worker's `upsert_sql` in StarRocks SQL, with the same
   meaning: the traces with a span ingested in the window, each summarized over
@@ -25,14 +25,14 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
   the true root span (NULL parent) when there is one, otherwise the earliest
   span; `timestamp` is the newest span's; `service_set` is the sorted distinct
   service names, leaving out one wider than its 1024-byte element
-  (`priv/starrocks/0022`) rather than cutting it; `error_count` counts `status_code = 2`. The table's primary
+  rather than cutting it; `error_count` counts `status_code = 2`. The table's primary
   key is `trace_id`, so a re-run upserts. Unlike CNPG it rewrites every
   summary it computes, not only the changed ones, so its count is the rows
   written. `prune/2` deletes the summaries older than the retention.
 
   ## Partitioned layout
 
-  0047 creates it on a warehouse whose trace tables hold no rows (OpenSpec
+  `priv/starrocks/0022` creates it on a new warehouse (OpenSpec
   `partition-starrocks-trace-tables`). The summary table is partitioned by a
   stored `day` and keyed `(trace_id, day)`. `day` is a UTC midnight fixed when
   the row is created and never changed afterwards, so a row never moves
@@ -226,11 +226,12 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
   @doc """
   Removes expired summaries on the warehouse's layout: `prune/2` on the
   legacy layout; nothing on the partitioned one, whose rows expire by
-  partition.
+  partition. The layout is read now, not from the node's cache, so the
+  `DELETE` never reaches a partitioned table.
   """
   @spec expire(pos_integer(), keyword()) :: {:ok, non_neg_integer()} | {:error, term()}
   def expire(retention_days, opts \\ []) do
-    case layout(opts) do
+    case TraceLayout.current(query: &run(&1, opts)) do
       {:ok, :legacy} -> prune(retention_days, opts)
       {:ok, :partitioned} -> {:ok, 0}
       {:error, reason} -> {:error, reason}

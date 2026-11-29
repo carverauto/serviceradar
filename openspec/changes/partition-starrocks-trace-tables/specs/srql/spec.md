@@ -58,24 +58,12 @@ On the partitioned trace layout the StarRocks `otel_trace_summaries` table SHALL
 - **THEN** the refresh does not select it and its row is not updated
 
 ### Requirement: StarRocks trace layout per warehouse
-Each StarRocks warehouse SHALL have one trace layout, `legacy` or `partitioned`, determined from the tables themselves: `partitioned` exactly when `otel_trace_summaries` has the primary key `(trace_id, day)` and `otel_traces` is sorted by `(timestamp, trace_id)`. No separate marker SHALL decide it, and the layout SHALL become `partitioned` only once both tables are swapped in. Schema version 0047 SHALL give a warehouse whose `otel_traces` and `otel_trace_summaries` both hold no rows the partitioned layout, by swapping in empty partitioned tables, copying no history, and recreating `traces_stats_5m` and `spans_red_1h` on their shipped refresh schedule without depending on the warehouse reporting their status; any span written between its emptiness check and the swap SHALL be kept and summarized. A warehouse whose trace tables hold any row SHALL be left on the legacy layout: 0047 MUST issue no DDL and copy nothing there, and SHALL be recorded without delaying startup. Every warehouse trace reader and writer SHALL follow the layout, and on the legacy layout each SHALL behave as it did before this change: the summary writer, its expiry, the retention applier, the JSON:API summaries index and SRQL. A node MAY act on a layout up to one minute old; a writer acting on a stale layout SHALL fail without writing rather than write the other layout's shape.
+Each StarRocks warehouse SHALL have one trace layout, `legacy` or `partitioned`, determined from the tables themselves: `partitioned` exactly when `otel_trace_summaries` has the primary key `(trace_id, day)` and `otel_traces` is sorted by `(timestamp, trace_id)`. No separate marker SHALL decide it, and a later move onto the partitioned layout SHALL make it `partitioned` only once both tables are swapped in. A new warehouse SHALL be created on the partitioned layout by the shipped `otel_traces` DDL (0022), with no swap, copy or other startup step. A warehouse whose trace tables already exist SHALL be left on the layout it has: this change MUST issue no DDL against its trace tables and copy nothing, and the partition rebuild MUST NOT rebuild `otel_traces` or `otel_trace_summaries`. Every warehouse trace reader and writer SHALL follow the layout, and on the legacy layout each SHALL behave as it did before this change: the summary writer, its expiry, the retention applier, the JSON:API summaries index and SRQL. A node MAY act on a layout up to one minute old; a writer acting on a stale layout SHALL fail without writing rather than write the other layout's shape, and the legacy summary expiry SHALL read the layout uncached before it deletes.
 
 #### Scenario: A new install
-- **WHEN** the schema migrator runs 0047 over trace tables that hold no rows
-- **THEN** both tables are on the partitioned layout within seconds, no history is copied, no temporary table remains, and both trace rollups are active on their shipped schedule
+- **WHEN** the schema migrator creates a new warehouse
+- **THEN** both trace tables are on the partitioned layout and both trace rollups carry their shipped refresh schedule
 
-#### Scenario: An upgrade of a warehouse with trace data
-- **WHEN** the schema migrator runs 0047 on a warehouse whose trace tables hold rows
-- **THEN** it issues no DDL, records 0047, and the warehouse stays on the legacy layout with every trace reader and writer behaving as before
-
-#### Scenario: A span written while 0047 swaps the tables
-- **WHEN** a span is written after 0047 finds the tables empty and before it swaps the span table
-- **THEN** the span is in the partitioned `otel_traces` afterwards and the summary worker summarizes it
-
-#### Scenario: Interrupted after the summary table was swapped
-- **WHEN** 0047 stops after swapping the summary table and before it finishes
-- **THEN** the next run completes the partitioned layout whatever the tables hold by then
-
-#### Scenario: Interrupted before the summary table was swapped
-- **WHEN** 0047 stops after creating its temporary tables and before swapping, and rows arrive before the next run
-- **THEN** the next run drops the temporary tables and leaves the warehouse on the legacy layout
+#### Scenario: An upgrade of an existing warehouse
+- **WHEN** the schema migrator runs on a warehouse whose trace tables already exist on the legacy layout
+- **THEN** this change issues no DDL against them, they keep their rows and layout, and every trace reader and writer behaves as before

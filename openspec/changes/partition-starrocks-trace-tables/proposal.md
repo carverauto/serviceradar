@@ -70,12 +70,12 @@ The layout in `priv/starrocks/0022_otel_traces.sql` causes this:
   `DELETE` runs (design Decision 6). At the retention boundary a summary can expire up to
   about a day before some of its spans, which then open through the
   raw-span path.
-- **Partitioned only where there is no trace data yet.** Schema version 0047
-  creates the partitioned tables, swapped in empty with nothing copied, on a
-  warehouse whose `otel_traces` and `otel_trace_summaries` hold no rows, which
-  includes every new install; it takes seconds. A warehouse that already holds
-  trace data is left on the existing (legacy) layout, untouched: 0047 issues
-  no DDL there and is recorded at once (design Decision 7).
+- **Partitioned for new warehouses only.** `priv/starrocks/0022` now creates
+  `otel_traces` and `otel_trace_summaries` on the partitioned layout, so a new
+  install starts on it with no swap, copy or startup step. An existing
+  warehouse already applied 0022 and keeps the existing (legacy) layout,
+  untouched: no DDL, no copy, and `PartitionRebuild` never rebuilds either
+  trace table (design Decision 7).
 - **One source of truth for the layout.** `TraceLayout` reads whether a
   warehouse is `legacy` or `partitioned` from the two trace tables' keys,
   cached per node for a minute. The summary writer, its expiry, retention, the
@@ -102,11 +102,11 @@ The layout in `priv/starrocks/0022_otel_traces.sql` causes this:
 
 - Affected specs: `srql`, `observability-signals`, `warehouse-retention`
 - Affected code:
-  - `elixir/serviceradar_core/lib/serviceradar/analytics/starrocks/schema_migrator.ex`
-    and a new 0047 code step (`trace_table_migration.ex`)
+  - `elixir/serviceradar_core/priv/starrocks/0022_otel_traces.sql` (the
+    partitioned trace tables)
   - `elixir/serviceradar_core/lib/serviceradar/analytics/starrocks/trace_layout.ex` (new)
   - `elixir/serviceradar_core/lib/serviceradar/analytics/starrocks/partition_rebuild.ex`
-    (leaves a partitioned `otel_traces` alone)
+    (never rebuilds the trace tables)
   - `elixir/serviceradar_core/lib/serviceradar/observability/telemetry_index_read.ex`
   - `elixir/serviceradar_core/lib/serviceradar/analytics/starrocks/trace_summaries.ex`
   - `elixir/serviceradar_core/lib/serviceradar/jobs/refresh_trace_summaries_worker.ex`
@@ -116,5 +116,4 @@ The layout in `priv/starrocks/0022_otel_traces.sql` causes this:
   - `rust/srql/src/query/starrocks/traces.rs`
   - `elixir/web-ng/lib/serviceradar_web_ng_web/live/trace_live/show.ex` and the
     traces list link in `log_live/index.ex`
-- Upgrade cost: none for a warehouse with trace data (two `LIMIT 1` reads);
-  seconds for one without.
+- Upgrade cost: none; an existing warehouse is not touched.

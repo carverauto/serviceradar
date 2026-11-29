@@ -10,21 +10,19 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceLayout do
       `(trace_id, timestamp)`.
     * `:partitioned` keys `otel_trace_summaries` by `(trace_id, day)` and
       partitions it on that fixed `day`; `otel_traces` is sorted by
-      `(timestamp, trace_id)`. Schema version 0047
-      (`ServiceRadar.Analytics.StarRocks.TraceTableMigration`) creates it on a
-      warehouse whose trace tables hold no rows, and leaves every other
-      warehouse on `:legacy`.
+      `(timestamp, trace_id)`. `priv/starrocks/0022` creates it on a new
+      warehouse; a warehouse that applied 0022 before it shipped this layout
+      stays on `:legacy`.
 
   The layout is read from the tables themselves
   (`information_schema.tables_config`), not from a marker that could disagree
   with them: a warehouse is `:partitioned` exactly when `otel_trace_summaries`
   has the primary key `(trace_id, day)` and `otel_traces` is sorted by
-  `(timestamp, trace_id)`, and `:legacy` otherwise. A move onto the
-  partitioned layout swaps both tables in, so the layout flips only when the
-  second swap completes, for 0047 and for any later step that moves a
-  warehouse with data. Between the two swaps it is `:legacy`, and the legacy
-  summary writer fails on the partitioned summary table (below) rather than
-  write to it.
+  `(timestamp, trace_id)`, and `:legacy` otherwise. A later step that moves
+  a warehouse with data onto the partitioned layout swaps both tables in, so
+  the layout flips only when the second swap completes. Between the two swaps
+  it is `:legacy`, and the legacy summary writer fails on the partitioned
+  summary table (below) rather than write to it.
 
   ## Cache
 
@@ -38,7 +36,8 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceLayout do
   writes those spans. A reader still on `:legacy` sends SQL that is valid
   on both layouts and can list a trace more than once until the minute
   passes. The node that runs the swap forgets its cached value at once
-  (`forget/0`). An error is never cached.
+  (`forget/0`); a read already under way when it forgets does not publish
+  its result. An error is never cached.
   """
 
   alias ServiceRadar.Analytics.StarRocks.Env
@@ -78,8 +77,13 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceLayout do
   @doc "Drops this node's cached layout, so the next `current/0` reads it again."
   @spec forget() :: :ok
   def forget do
-    :atomics.put(cache(), 1, 0)
-    :ok
+    ref = cache()
+    word = :atomics.get(ref, 1)
+
+    case :atomics.compare_exchange(ref, 1, word, (generation(word) + 1) * 4) do
+      :ok -> :ok
+      _changed -> forget()
+    end
   end
 
   @doc """
@@ -109,10 +113,6 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceLayout do
     end
   end
 
-  @doc "The sort key of `otel_traces` on the partitioned layout."
-  @spec spans_sort_key() :: [String.t()]
-  def spans_sort_key, do: @spans_sort_key
-
   defp classify(@spans, @spans_sort_key, _primary), do: :partitioned
   defp classify(@summaries, _sort, @summaries_primary_key), do: :partitioned
   defp classify(_base, _sort, _primary), do: :legacy
@@ -126,34 +126,48 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceLayout do
     end
   end
 
-  # Slot 1 holds the layout (0 unknown, 1 legacy, 2 partitioned), slot 2 the
-  # monotonic millisecond it was read. The layout is written before its time,
-  # so a reader never pairs a fresh time with an old layout.
+  # Slot 1 holds a generation and the layout as generation * 4 + code (code
+  # 0 unknown, 1 legacy, 2 partitioned), slot 2 the monotonic millisecond the
+  # layout was read. `forget/0` moves to the next generation with code 0. A
+  # read publishes only if slot 1 still holds the word it started from, so a
+  # read that began before a `forget/0` cannot bring the old layout back.
   defp cached do
     ref = cache()
     now = System.monotonic_time(:millisecond)
+    word = :atomics.get(ref, 1)
 
-    case :atomics.get(ref, 1) do
-      code when code != 0 ->
-        if now - :atomics.get(ref, 2) < @max_age_ms,
-          do: {:ok, decode(code)},
-          else: refresh(ref, now)
-
-      _unknown ->
-        refresh(ref, now)
-    end
+    if rem(word, 4) != 0 and now - :atomics.get(ref, 2) < @max_age_ms,
+      do: {:ok, decode(rem(word, 4))},
+      else: refresh(ref, word, now)
   end
 
-  defp refresh(ref, now) do
+  defp refresh(ref, word, now) do
     with {:ok, layout} <-
            detect(&Query.execute(&1, timeout: @detect_timeout_ms), Env.database()) do
-      :atomics.put(ref, 1, encode(layout))
-      :atomics.put(ref, 2, now)
+      published = generation(word) * 4 + encode(layout)
+
+      if :atomics.compare_exchange(ref, 1, word, published) == :ok,
+        do: :atomics.put(ref, 2, now)
+
       {:ok, layout}
     end
   end
 
+  defp generation(word), do: div(word, 4)
+
+  # The atomics are made once per node: a cold start's callers serialize on
+  # a node-local lock, and only the first installs the reference.
   defp cache do
+    case :persistent_term.get(@cache_key, nil) do
+      nil ->
+        :global.trans({@cache_key, self()}, &install/0, [node()])
+
+      ref ->
+        ref
+    end
+  end
+
+  defp install do
     case :persistent_term.get(@cache_key, nil) do
       nil ->
         ref = :atomics.new(2, signed: true)
