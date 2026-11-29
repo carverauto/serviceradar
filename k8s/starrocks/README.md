@@ -262,7 +262,10 @@ read regularly ages out; a small cache turns over in hours.
   `storageClassName`.
 - `storageSize` and `datacache_disk_size`: a fixed cache size a little below
   the volume (the profile uses 350G on a 400Gi volume), leaving room for
-  spill, temporary files and the cached primary-key index.
+  spill, temporary files and the cached primary-key index. A local-path
+  class does not enforce the claim size, and StarRocks clamps the cache to
+  the filesystem's capacity, so the disk behind the class must really have
+  that much free.
 - `enable_datacache_disk_auto_adjust = false`. With auto-adjust on and the
   default `datacache_disk_size = 100%`, StarRocks sizes the cache from the
   filesystem's free space, shrinks it as that space fills and grows it back
@@ -309,6 +312,14 @@ check_claim() {
   [ "$got" = "Bound $class $size" ]
 }
 ```
+
+Before replacing anything, confirm two things on every node a compute node
+can run on. The new class must provision there: each CN keeps its log and
+spill volumes, whose node affinity pins it to its current node, so a cache
+volume the class can only create elsewhere leaves the replacement Pending.
+And the disk behind the class must have the full `storageSize` free (the
+cache plus its headroom), because the claim reporting Bound does not prove
+it.
 
 1. Apply the values with the new `storageClassName` and `storageSize`,
    `logStorageClassName` and `spillStorageClassName` pinned to `local-path`,
