@@ -289,16 +289,31 @@ holds only cache, replace it. With `ctx=<your-kube-context>`:
      jsonpath='{range .spec.volumeClaimTemplates[*]}{.metadata.name} {.spec.storageClassName} {.spec.resources.requests.storage}{"\n"}{end}'
    ```
 
-3. A `cn.conf` change rolls the compute nodes one at a time onto fresh
-   volumes. When the pod template is unchanged (a storage-class-only move),
-   nothing rolls; replace each pod yourself, one at a time:
+3. Replace the compute nodes strictly one at a time. A `cn.conf` change
+   rolls them automatically; wait for that rollout to finish:
 
    ```bash
-   for i in 0 1 2; do
-     kubectl --context "$ctx" -n starrocks delete pod "lab-cn-$i"
-     kubectl --context "$ctx" -n starrocks wait --for=condition=Ready \
-       "pod/lab-cn-$i" --timeout=15m
-   done
+   kubectl --context "$ctx" -n starrocks rollout status sts/lab-cn --timeout=60m
+   ```
+
+   When the pod template is unchanged (a storage-class-only move), nothing
+   rolls; replace each pod yourself. The loop stops at the first failure,
+   before touching the next ordinal, and prints each new claim:
+
+   ```bash
+   (
+     set -e
+     for i in 0 1 2; do
+       kubectl --context "$ctx" -n starrocks delete pod "lab-cn-$i"
+       until kubectl --context "$ctx" -n starrocks get pod "lab-cn-$i" >/dev/null 2>&1; do
+         sleep 5
+       done
+       kubectl --context "$ctx" -n starrocks wait --for=condition=Ready \
+         "pod/lab-cn-$i" --timeout=15m
+       kubectl --context "$ctx" -n starrocks get pvc "cn-data-lab-cn-$i" \
+         -o custom-columns=NAME:.metadata.name,CLASS:.spec.storageClassName,SIZE:.status.capacity.storage
+     done
+   )
    ```
 
    The new caches start empty and refill from the object store.
