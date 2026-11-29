@@ -3,13 +3,9 @@ defmodule ServiceRadar.NATS.SessionGrantExpiry do
   The NATS connections on this node whose session grant the broker just expired, so that the
   close which follows is reported as the planned reconnect it is.
 
-  `ServiceRadar.NATS.ManagedCertificateAuthorization` grants every connection a user JWT that
-  expires after about 12 hours (jittered). At expiry the broker sends
-  `-ERR 'User Authentication Expired'` and closes the socket, Gnat stops with
-  `"connection closed"`, and whatever owns the connection reconnects with a fresh grant.
-  Nothing is lost, but without this record every layer reports that stop as a failure: the
-  connection's own terminate report, `Gnat.ConnectionSupervisor`'s "connection failed", and the
-  `:DOWN` handler of a process that monitors its connection itself.
+  For grants issued by `ServiceRadar.NATS.ManagedCertificateAuthorization`, the broker
+  sends `-ERR 'User Authentication Expired'` at expiry and closes the socket. Gnat stops with
+  `"connection closed"` and the connection owner reconnects with a fresh grant.
 
   `ServiceRadar.NATS.BrokerErrorLogFilter` calls `mark/0` when it sees the expiry `-ERR`. The
   filter runs in the Gnat connection process, so the record is keyed by that pid and names the

@@ -108,7 +108,15 @@ admissions. The authorizer needs publish
 access to `$SYS.REQ.SERVER.*.KICK` and `$SYS.REQ.SERVER.*.CONNZ`, plus its reply inbox;
 the managed Helm authorization configuration supplies those permissions.
 
-Scheduled expiry reconnects the client or leaf. Publishers need acknowledged
+Scheduled expiry reconnects the client or leaf. Elixir services log
+`NATS session grant expired on connection ...` at info level, using the registered
+connection name or the process ID for an unnamed connection. When the broker's
+expiry notice is followed by the expected socket close, the client suppresses the
+associated crash reports. EventWriter schedules an immediate reconnect when it
+handles that close and keeps its retry failure count unchanged. Unexpected closes
+still appear in failure logs.
+
+Publishers need acknowledged
 JetStream writes and stable message IDs when retrying; consumers need durable
 state and acknowledgements. A successful reconnect alone does not prove delivery.
 The stock-broker regression exercises repeated expiry, subscription recovery,
