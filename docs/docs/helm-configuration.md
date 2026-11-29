@@ -608,17 +608,9 @@ node memory. Core creates and migrates the warehouse schema itself on start,
 from the DDL under `elixir/serviceradar_core/priv/starrocks/`. Per-key defaults,
 including retention, are commented in the chart's `values.yaml`.
 
-Size each StarRocks backend or compute node's `mem_limit` as its memory limit
-minus a fixed 3 GiB reserve, written as a percentage (70% of a 10Gi limit).
-`mem_limit` is read only from the node's config file. The other memory settings
-ServiceRadar needs are applied by core at runtime on every StarRocks cluster:
-`datacache_mem_size`, `update_memory_limit_percent` and, on shared-data compute
-nodes, `lake_metadata_cache_limit`. Core sizes them from each node's process
-limit and re-applies them after a node restarts. Core's cluster health reports
-each node's memory reserve and warns below 2.5 GiB. The warehouse user needs
-`OPERATE` or `NODE` on `SYSTEM` and `UPDATE` on `information_schema.be_configs`
-(the default `root` user has both); without them core logs a warning and the
-warehouse keeps working on StarRocks' defaults.
+Follow the StarRocks profiles' memory sizing guidance for node config, runtime
+settings, warehouse privileges, and cluster health warnings.
+[StarRocks memory sizing](https://github.com/carverauto/serviceradar/blob/staging/k8s/starrocks/README.md#memory-sizing)
 
 ## Deployment Provisioning
 

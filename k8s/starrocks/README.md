@@ -210,8 +210,7 @@ Keep it a percentage. Core derives each node's detected memory from it (see
 [What core does](#what-core-does)); an absolute `mem_limit` leaves the reserve
 unknown. Change the pod limit and `mem_limit` together.
 
-`mem_limit` takes effect only from the config file on a restart, so it is the
-one memory setting core cannot set.
+`mem_limit` takes effect only from the config file on a restart.
 
 ### What core does
 
@@ -227,12 +226,13 @@ minutes after that (a node restart puts runtime values back to the file):
 
 It writes a key only when the node's live value differs, and only when
 `be_configs` reports the key `MUTABLE` on that node. StarRocks 4.1.8 can
-change `update_memory_limit_percent` at runtime; earlier builds cannot. Both
-profiles also set it in the node config, which a restarted node starts from
-and an earlier build depends on; core reports a node whose file disagrees.
-The warehouse user needs `OPERATE` or `NODE` on `SYSTEM` (for `SHOW
-BACKENDS` / `SHOW COMPUTE NODES`) and `UPDATE` on
-`information_schema.be_configs`; the default `root` user has both. Without them core logs a warning and carries on.
+change `update_memory_limit_percent` at runtime. Both profiles set it in the
+node config for restarts and for builds before 4.1.8. Core reports a
+live value that differs from the desired value and requires a restart.
+The warehouse user needs `OPERATE` or `NODE` on `SYSTEM` (for
+`SHOW BACKENDS` / `SHOW COMPUTE NODES`) and `UPDATE` on
+`information_schema.be_configs`. The default `root` user has both. Without
+these privileges, core logs a warning and carries on.
 
 Core's cluster health (`ServiceRadar.ClusterHealth`, field `starrocks_memory`)
 reports, per node: `mem_limit`, the process limit, the detected memory, the

@@ -1,6 +1,6 @@
 # StarRocks 3.5 to 4.1 upgrade
 
-Fresh installs use 4.1.8. A 3.5 cluster follows 3.5.21 -> 4.0.17 -> 4.1.8.
+Fresh Kubernetes installs use 4.1.8. A 3.5 cluster follows 3.5.21 -> 4.0.17 -> 4.1.8.
 A cluster already on 4.1 takes the [4.1 patch roll](#41-patch-roll) instead.
 The farm01 lab has [its own notes](#farm01-shared-nothing-lab), and the Docker
 Compose warehouse has [a separate procedure](#docker-compose-allin1), because
@@ -191,11 +191,10 @@ nodes.
 
 ## farm01 (shared-nothing lab)
 
-farm01 runs a shared-nothing `StarRocksCluster` (three frontends, three
-backends) on 3.5.21 from `values-cluster.yaml`. It is not managed by Argo CD,
-and other people deploy pinned builds there, so the release's live state is
-the source of truth until proven otherwise. It takes both hops above,
-3.5.21 -> 4.0.17 -> 4.1.8, with these additions:
+farm01 uses the shared-nothing profile (three frontends and three backends).
+Operators deploy pinned builds there outside Argo CD, so verify the running
+version before choosing the upgrade path. For a cluster still on 3.5.21,
+follow both hops above, 3.5.21 -> 4.0.17 -> 4.1.8, with these additions:
 
 1. Before anything else, diff what is running against what the repository
    would render, as its own step, and stop on any difference you cannot
