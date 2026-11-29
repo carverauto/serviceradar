@@ -101,8 +101,10 @@ its window `W(day)`, and that it owns a span at or after `day` (I1, I2). The
 key need not be the date of the row's earliest span: a candidate row of a
 batch can keep only spans near the end of its window. Late spans upsert the row in place under
 its existing `(trace_id, day)`, as they upsert on `trace_id` today. There is
-no insert-then-delete and no window in which a trace shows twice or not at
-all.
+no insert-then-delete, so no row moves key and no span is ever counted in
+two rows. One trace can still have several rows on different days, for
+example when a span arrives after an earlier row's window has ended; the
+list shows each.
 
 This fixed day is the decision, approved by the user, and it
 supersedes three things the original request named: the key
@@ -145,8 +147,13 @@ For each batch of selected spans, in a single pass and one warehouse write:
    selected span, such as a Friday row when a Monday span is selected, is
    not rewritten.
 
-There is no write-then-check loop. The watermark advances only after the
-write succeeds; a failed statement fails the run and the watermark holds. A
+There is no write-then-check loop. The write takes only the selected spans
+inside the range read first; one bounds check after it re-reads the
+selected spans and fails the run if any now lies outside that range (a span
+that arrived in between), so the watermark holds even though the INSERT
+succeeded and the next run covers that span. The watermark advances only
+after the write and that check succeed; a failed statement fails the run
+and the watermark holds. A
 span batch that commits after a run's write with an ingest time before the
 run's window end is still covered only by the worker's existing 120-second
 ingest overlap, as before this change.
