@@ -270,14 +270,24 @@ read regularly ages out; a small cache turns over in hours.
 Resize by changing `storageSize` and `datacache_disk_size` together. A data
 volume on an existing cluster cannot be resized or moved to another class in
 place: the StatefulSet's claim template is immutable. Because the volume
-holds only cache, the procedure is to apply the values, delete the CN
-StatefulSet with `--cascade=orphan` so the operator recreates it with the new
-template, mark the `cn-data-lab-cn-*` claims for deletion
-(`kubectl delete pvc ... --wait=false`), and let the rolling update replace
-one compute node at a time on a fresh volume. The new caches start empty and
-refill from the object store.
+holds only cache, replace it:
 
-Check the result with:
+1. Mark the old `cn-data-lab-cn-*` claims for deletion first, so no replaced
+   pod can reattach one: `kubectl delete pvc -n starrocks cn-data-lab-cn-0
+   cn-data-lab-cn-1 ... --wait=false`. PVC protection keeps each claim until
+   its pod stops.
+2. Apply the values, then delete the CN StatefulSet with `--cascade=orphan`
+   so the operator recreates it with the new template.
+3. Let the rolling update replace one compute node at a time on a fresh
+   volume. The new caches start empty and refill from the object store.
+
+Check that every `cn-data` claim is new, on the configured class and size:
+
+```bash
+kubectl get pvc -n starrocks -o custom-columns=NAME:.metadata.name,CLASS:.spec.storageClassName,SIZE:.status.capacity.storage,CREATED:.metadata.creationTimestamp | grep cn-data
+```
+
+and that the cache uses it:
 
 ```sql
 SELECT BE_ID, DISK_QUOTA_BYTES, DISK_USED_BYTES, DIR_SPACES

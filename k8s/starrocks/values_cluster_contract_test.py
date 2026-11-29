@@ -31,15 +31,38 @@ def node_config(values: dict, spec_key: str) -> dict:
     return config
 
 
-# Binary units, as both StarRocks ("350G") and Kubernetes ("400Gi") read them.
-_UNITS = {"K": 1 << 10, "M": 1 << 20, "G": 1 << 30, "T": 1 << 40}
+# StarRocks reads datacache_disk_size suffixes as binary multiples.
+_STARROCKS_UNITS = {"": 1, "K": 1 << 10, "M": 1 << 20, "G": 1 << 30, "T": 1 << 40}
+
+# Kubernetes quantities: decimal SI suffixes and binary "i" suffixes.
+_KUBERNETES_UNITS = {
+    "": 1,
+    "k": 10**3,
+    "M": 10**6,
+    "G": 10**9,
+    "T": 10**12,
+    "P": 10**15,
+    "Ki": 1 << 10,
+    "Mi": 1 << 20,
+    "Gi": 1 << 30,
+    "Ti": 1 << 40,
+    "Pi": 1 << 50,
+}
 
 
-def size_bytes(size: str) -> int:
-    number, unit = size[:-1], size[-1].upper()
-    if size.endswith("i"):
-        number, unit = size[:-2], size[-2].upper()
-    return int(number) * _UNITS[unit]
+def _split_size(size: str) -> tuple[int, str]:
+    digits = len(size) - len(size.lstrip("0123456789"))
+    return int(size[:digits]), size[digits:]
+
+
+def starrocks_size_bytes(size: str) -> int:
+    number, unit = _split_size(size)
+    return number * _STARROCKS_UNITS[unit.upper()]
+
+
+def kubernetes_quantity_bytes(quantity: str) -> int:
+    number, unit = _split_size(quantity)
+    return number * _KUBERNETES_UNITS[unit]
 
 
 class StarRocksValuesClusterContractTest(unittest.TestCase):
@@ -82,7 +105,11 @@ class StarRocksValuesClusterContractTest(unittest.TestCase):
         self.assertEqual(config.get("enable_datacache_disk_auto_adjust"), "false")
         cache = config.get("datacache_disk_size", "")
         self.assertFalse(cache.endswith("%"), "datacache_disk_size must be absolute")
-        self.assertLess(size_bytes(cache), size_bytes(storage["storageSize"]))
+        cache_bytes = starrocks_size_bytes(cache)
+        self.assertGreater(cache_bytes, 0, "a zero datacache_disk_size disables the cache")
+        self.assertLess(
+            cache_bytes, kubernetes_quantity_bytes(storage["storageSize"])
+        )
 
 
 if __name__ == "__main__":
