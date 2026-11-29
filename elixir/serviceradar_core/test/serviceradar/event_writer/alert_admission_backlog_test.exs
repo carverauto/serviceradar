@@ -21,6 +21,32 @@ defmodule ServiceRadar.EventWriter.AlertAdmissionBacklogTest do
     def evaluate_metrics(_rows), do: :ok
   end
 
+  defmodule LaneHoldingEngine do
+    @moduledoc false
+    # Its first call holds the caller -- a drainer, inside the lane lock -- until the test
+    # releases it. Every call refuses for capacity, so the backlog stays where it is.
+    def evaluate_events(_events) do
+      if !Application.get_env(:serviceradar_core, :lane_holding_engine_released, false) do
+        Application.put_env(:serviceradar_core, :lane_holding_engine_released, true)
+
+        send(
+          Application.fetch_env!(:serviceradar_core, :lane_holding_engine_test_pid),
+          {:holding_lane, self()}
+        )
+
+        receive do
+          :release -> :ok
+        after
+          10_000 -> :ok
+        end
+      end
+
+      {:error, {:overloaded, :rule_bytes}}
+    end
+
+    def evaluate_metrics(_rows), do: {:error, {:overloaded, :rule_bytes}}
+  end
+
   setup_all do
     TestSupport.start_core!()
     :ok
@@ -116,6 +142,42 @@ defmodule ServiceRadar.EventWriter.AlertAdmissionBacklogTest do
     assert AlertAdmissionBacklog.drain(budget_ms: 50) == 2
     assert pending_ids(:event) == []
     assert pending_ids(:metric) == []
+  end
+
+  # Readiness asks every connected peer and pauses to retry a refusal, while the lane lock
+  # serializes the lane's admissions across the cluster. A batch therefore decides readiness
+  # before it waits for the lane, never while holding it: what readiness says while the batch
+  # waits behind another holder no longer reaches it.
+  @tag sandbox: :unboxed
+  test "a batch decides readiness before it waits for its lane" do
+    [first, second] = records = for n <- 1..2, do: record(:event, n)
+    on_exit(fn -> delete_pending(records) end)
+    parent = self()
+
+    ScriptedStatefulAlertEngine.use_in_test([{:error, {:overloaded, :rule_bytes}}])
+    assert :ok = AlertAdmissionBacklog.admit(:event, [first])
+    assert pending_among(records) == ids([first])
+
+    Application.put_env(:serviceradar_core, :stateful_alert_engine, LaneHoldingEngine)
+    Application.put_env(:serviceradar_core, :lane_holding_engine_test_pid, parent)
+
+    on_exit(fn ->
+      Application.delete_env(:serviceradar_core, :lane_holding_engine_test_pid)
+      Application.delete_env(:serviceradar_core, :lane_holding_engine_released)
+    end)
+
+    drainer = Task.async(fn -> AlertAdmissionBacklog.admit_head(:event) end)
+    assert_receive {:holding_lane, engine}, 5_000
+
+    joining = Task.async(fn -> AlertAdmissionBacklog.admit(:event, [second]) end)
+    assert eventually_waiting_for_lock?(), "the joining batch never waited for the lane lock"
+
+    put_mode(:draining)
+    send(engine, :release)
+
+    assert {:refused, {:overloaded, :rule_bytes}} = Task.await(drainer, 5_000)
+    assert :ok = Task.await(joining, 5_000)
+    assert pending_among(records) == ids([first, second])
   end
 
   test "a genuine refusal fails the admission and defers nothing" do
@@ -214,6 +276,53 @@ defmodule ServiceRadar.EventWriter.AlertAdmissionBacklogTest do
       )
 
     List.flatten(rows)
+  end
+
+  # Committed rows are shared with every other test on the database, so an unboxed case reads
+  # and removes only its own.
+  defp pending_among(records) do
+    %{rows: rows} =
+      Repo.query!(
+        """
+        SELECT occurrence->>'id'
+        FROM platform.lifecycle_pending_admissions
+        WHERE lane = 'event' AND occurrence->>'id' = ANY($1)
+        ORDER BY seq
+        """,
+        [ids(records)]
+      )
+
+    List.flatten(rows)
+  end
+
+  defp delete_pending(records) do
+    Repo.query!(
+      "DELETE FROM platform.lifecycle_pending_admissions WHERE lane = 'event' AND occurrence->>'id' = ANY($1)",
+      [ids(records)]
+    )
+  end
+
+  # A session of this database waiting for an advisory lock: the joining batch, behind the
+  # drainer that holds its lane.
+  defp eventually_waiting_for_lock?(attempts \\ 100) do
+    %{rows: [[waiting]]} =
+      Repo.query!("""
+      SELECT count(*) FROM pg_locks
+      WHERE locktype = 'advisory' AND NOT granted
+        AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+      """)
+
+    cond do
+      waiting > 0 ->
+        true
+
+      attempts == 0 ->
+        false
+
+      true ->
+        Process.sleep(50)
+        eventually_waiting_for_lock?(attempts - 1)
+    end
   end
 
   defp current_health, do: HealthTracker.current_status(:core, "alert-admission-backlog")

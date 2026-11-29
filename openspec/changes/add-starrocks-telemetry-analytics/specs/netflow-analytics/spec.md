@@ -66,7 +66,7 @@ A whole-hour bucket is answered at the hour grain. Requested windows are not hou
 - **AND** a view that is level with an idle source table is still read, because freshness is the view's lag behind that source rather than its age against the wall clock
 - **AND** a source with no rows inside the freshness lookback is read from the view, the same as a source table that holds no rows
 - **AND** a source row inside the lookback with no view row inside it is treated as stale
-- **AND** any probe error or unreadable high-water mark is treated as stale
+- **AND** a probe error or unreadable high-water mark reuses the view's last verdict reached by answered probes, for at most 15 minutes after it was last reached, and is treated as stale when there is no such verdict
 
 #### Scenario: Approximation is requested
 - **WHEN** an explicitly supported approximate analytical operation is selected

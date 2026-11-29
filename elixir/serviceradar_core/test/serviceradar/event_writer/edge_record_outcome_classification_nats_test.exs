@@ -323,6 +323,48 @@ defmodule ServiceRadar.EventWriter.EdgeRecordOutcomeClassificationNatsTest do
     assert log =~ "[error]"
   end
 
+  # The queue's documented transient refusals (full, busy, unavailable) are not the record's
+  # fault either. As an unexplained publish failure each was logged as an error twice per record.
+  test "a sync-ingest queue refusal is a transient failure that is redelivered" do
+    {:ok, repo_pid} = FakeLedgerRepo.start_link()
+    FakeLedgerRepo.bind_process(repo_pid)
+    frame = build_plugin_frame([plugin_item("synthetic-queue-refusal-check")])
+
+    msg = %Message{
+      data: frame.record_bytes,
+      metadata: %{
+        headers: frame.headers,
+        subject: @source_subject,
+        dead_letter_after: 20,
+        max_deliver: -1,
+        jetstream_ack: %{
+          stream: "TELEMETRY_EDGE_RECORD_V1_BULK",
+          delivery_count: 1,
+          stream_sequence: 1
+        }
+      },
+      acknowledger: {Broadway.NoopAcknowledger, nil, nil}
+    }
+
+    # The publish fails with the refusal wrapped in its step's tag, as the telemetry batch
+    # projector wraps its status route's (`{:telemetry_route_failed, reason}`).
+    {result, log} =
+      with_log(fn ->
+        EdgeRecord.process_batch([msg],
+          repo: FakeLedgerRepo,
+          projector_opts: [
+            check_grant_fn: fn _, _, _, _, _ -> :ok end,
+            partition_lookup_fn: fn _id -> {:error, :sync_ingest_queue_unavailable} end
+          ]
+        )
+      end)
+
+    assert {:incomplete, 0, [{failed, %EdgeRecordTransientError{} = transient}]} = result
+    refute EdgeRecordDeadLetter.due?(Message.failed(failed, transient))
+    refute log =~ "[error]"
+    assert FakeLedgerRepo.ledger_count(repo_pid) == 0
+  end
+
   test "settled outcome commits slot and ledger, increments PipelineStats :settled (not :projected), and ACKs without DLQ",
        ctx do
     start_supervised!(PipelineStats)

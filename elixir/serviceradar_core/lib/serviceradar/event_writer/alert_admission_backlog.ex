@@ -72,8 +72,9 @@ defmodule ServiceRadar.EventWriter.AlertAdmissionBacklog do
 
   Records are admitted directly while their lane is empty. A retryable refusal,
   or a lane that already holds a backlog, defers them; a refusal that is not
-  retryable fails the call on either path. The lane lock is held
-  across that choice, so records never overtake a backlog. Returns `:ok` once
+  retryable fails the call on either path. Readiness is decided before the
+  lane lock is taken; the lock is held across the choice, so records never
+  overtake a backlog. Returns `:ok` once
   they are admitted, deferred, or skipped because alert evaluation is not
   activated, in which case nothing is deferred or recorded; `{:error, reason}`
   only for a genuine failure, so the caller fails its batch.
@@ -108,18 +109,30 @@ defmodule ServiceRadar.EventWriter.AlertAdmissionBacklog do
     end
   end
 
-  # The lane lock is held from the empty check through the direct admission or
-  # the deferral, so no record is admitted ahead of an older deferred one.
+  # Readiness is decided before the lane lock is taken. Its peer check can be a
+  # cross-node call with a retry pause, and the lane lock serializes every
+  # admission of the lane across the cluster, on a pooled connection, so
+  # nothing waits on that call while holding the lock. The lock is held from
+  # the empty check through the direct admission or the deferral, so no record
+  # is admitted ahead of an older deferred one.
+  #
+  # A ready verdict still reaches the engine, whose inbox checks readiness again
+  # for every caller; that check is then answered from the passing result this
+  # one just cached. A backpressure verdict defers without calling the engine.
+  # Any other refusal is left to the engine to report, as before, because it
+  # may still accept a batch whose records it skips.
   defp admit_or_defer(signal, records, opts) do
+    readiness = Rollout.admission_ready()
+
     NotificationQueue.with_queue(fn ->
       Repo.transaction(
         fn ->
           AdvisoryLocks.acquire_ordered!([{:exclusive, @lane_lock_prefix <> lane(signal)}])
 
           if pending?(signal) do
-            join!(signal, records, opts)
+            join!(signal, records, readiness, opts)
           else
-            case engine_admit(signal, records) do
+            case admit_to_engine(signal, records, readiness) do
               :ok ->
                 :admitted
 
@@ -137,10 +150,17 @@ defmodule ServiceRadar.EventWriter.AlertAdmissionBacklog do
     error -> {:error, error}
   end
 
+  defp admit_to_engine(signal, records, readiness) do
+    if backpressure?(readiness), do: readiness, else: engine_admit(signal, records)
+  end
+
+  defp backpressure?({:error, reason}), do: retryable?(reason)
+  defp backpressure?(_ready_or_refused), do: false
+
   # Joining skips the engine, so a refusal that is not backpressure is checked
   # here: it fails the call exactly as it would on an empty lane.
-  defp join!(signal, records, opts) do
-    with {:error, reason} <- Rollout.admission_ready(),
+  defp join!(signal, records, readiness, opts) do
+    with {:error, reason} <- readiness,
          false <- retryable?(reason) do
       Repo.rollback(reason)
     else
@@ -175,8 +195,20 @@ defmodule ServiceRadar.EventWriter.AlertAdmissionBacklog do
           {:ok, non_neg_integer()} | {:refused, term()} | :busy | {:error, term()}
   def admit_head(signal) when signal in @signals do
     if activated?(),
-      do: admit_activated_head(signal),
+      do: admit_ready_head(signal),
       else: {:refused, :alert_evaluation_not_activated}
+  end
+
+  # Backpressure is known before the lane lock is taken, so a drainer does not
+  # hold the lane while readiness waits on its peers.
+  defp admit_ready_head(signal) do
+    case Rollout.admission_ready() do
+      {:error, reason} = refusal ->
+        if backpressure?(refusal), do: {:refused, reason}, else: admit_activated_head(signal)
+
+      :ok ->
+        admit_activated_head(signal)
+    end
   end
 
   defp admit_activated_head(signal) do

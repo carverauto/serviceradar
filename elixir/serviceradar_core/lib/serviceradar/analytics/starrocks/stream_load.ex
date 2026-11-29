@@ -267,11 +267,37 @@ defmodule ServiceRadar.Analytics.StarRocks.StreamLoad do
 
   defp retryable?(_reason), do: false
 
+  # A Fail whose message is one of these reports a node that could not be
+  # reached or was going away (a compute node or Frontend restarting), not
+  # anything about the rows: the transaction aborted and persisted nothing.
+  @transport_fail_messages [
+    "couldn't open transport for",
+    "could not resolve host for client socket",
+    "fail to read from socket",
+    "no more data to read",
+    "service is shutting down",
+    "connection refused"
+  ]
+
   defp retryable_load_message?(msg) do
-    String.contains?(msg, "Couldn't open transport for :0") or
-      String.contains?(msg, "Could not resolve host for client socket") or
-      String.contains?(msg, "[E104]Fail to read from Socket")
+    msg = String.downcase(msg)
+    Enum.any?(@transport_fail_messages, &String.contains?(msg, &1))
   end
+
+  @doc """
+  Whether a failed load's reason is transient: a later delivery of the same
+  rows can succeed, because the failure was the warehouse being unreachable,
+  restarting or saturated rather than anything about the rows. These are the
+  reasons a load retries itself, which `persist/3` has already done, and the
+  load admission refusals. Every other reason, a data or schema rejection
+  among them, is not.
+  """
+  @spec transient?(term()) :: boolean()
+  def transient?(reason)
+      when reason in [:load_admission_unavailable, :load_admission_full, :load_admission_timeout],
+      do: true
+
+  def transient?(reason), do: retryable?(reason)
 
   def load_label(table, rows) when is_binary(table) and is_list(rows) do
     identities =

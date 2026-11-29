@@ -1,7 +1,10 @@
 defmodule ServiceRadar.EventWriter.PipelineAckTest do
   use ExUnit.Case, async: false
 
+  import ExUnit.CaptureLog
+
   alias Broadway.Message
+  alias ServiceRadar.Analytics.StarRocks
   alias ServiceRadar.Analytics.StarRocks.LoadSupervisor
   alias ServiceRadar.Analytics.StarRocks.StreamLoad
   alias ServiceRadar.EventWriter.Config
@@ -939,7 +942,7 @@ defmodule ServiceRadar.EventWriter.PipelineAckTest do
   end
 
   test "the running OTel topology coalesces sparse spans, splits loads and ACKs after HTTP completion" do
-    starrocks = ServiceRadar.Analytics.StarRocks
+    starrocks = StarRocks
     previous = Application.get_env(:serviceradar_core, starrocks, [])
     on_exit(fn -> Application.put_env(:serviceradar_core, starrocks, previous) end)
 
@@ -1042,6 +1045,102 @@ defmodule ServiceRadar.EventWriter.PipelineAckTest do
     assert_receive {:warehouse_rows, next_http, ^rows}, 1_000
     send(next_http, :commit)
     assert {:ok, %{loaded: 1}} = Task.await(next)
+  end
+
+  # A warehouse restart answers every load with a transport failure. Until the stream's final
+  # delivery dead-letters it, that batch is redelivered with backoff and logged as a rate-limited
+  # warning; a load the warehouse rejected for its rows stays an error.
+  test "a load failed by a restarting warehouse is transient; a rejected load is an error" do
+    starrocks = StarRocks
+    previous = Application.get_env(:serviceradar_core, starrocks, [])
+    on_exit(fn -> Application.put_env(:serviceradar_core, starrocks, previous) end)
+    start_supervised!(LoadSupervisor)
+
+    restarting = [
+      "Couldn't open transport for 192.0.2.10:9020 (Connection refused)",
+      "FE RPC failure, address=TNetworkAddress(hostname:192.0.2.11, port:9020), reason: No more data to read.",
+      "Service is shutting down"
+    ]
+
+    for message <- restarting do
+      {[failed], log} = run_failing_load(message)
+
+      assert {:failed,
+              %TransientMessageError{
+                reason: {:warehouse_load, _, {:load_status, "Fail", ^message, _}}
+              }} =
+               failed.status
+
+      refute log =~ "[error]"
+    end
+
+    {[failed], log} = run_failing_load("too many filtered rows")
+
+    assert {:failed, {:warehouse_load, _, {:load_status, "Fail", "too many filtered rows", _}}} =
+             failed.status
+
+    assert log =~ "[error]"
+    assert log =~ "Batch processing failed"
+  end
+
+  # Runs one span batch through the traces batcher against a warehouse whose every load fails
+  # with `message`.
+  defp run_failing_load(message) do
+    {:ok, listener} =
+      :gen_tcp.listen(0, [:binary, packet: :line, active: false, ip: {127, 0, 0, 1}])
+
+    {:ok, {_, port}} = :inet.sockname(listener)
+    body = Jason.encode!(%{"Status" => "Fail", "Message" => message})
+    server = Task.async(fn -> serve_failed_loads(listener, body) end)
+
+    Application.put_env(:serviceradar_core, StarRocks,
+      enabled: true,
+      fe_http: "http://127.0.0.1:#{port}"
+    )
+
+    span =
+      Jason.encode!(%{
+        "timestamp" => "2000-01-01T00:00:00Z",
+        "trace_id" => "00000000000000000000000000000002",
+        "span_id" => "0000000000000001",
+        "name" => "synthetic"
+      })
+
+    message = %Message{
+      data: span,
+      metadata: %{subject: "otel.traces.synthetic"},
+      acknowledger: {Broadway.NoopAcknowledger, nil, nil}
+    }
+
+    try do
+      with_log(fn ->
+        Pipeline.handle_batch(:otel_traces, [message], %{batch_key: :default}, %{})
+      end)
+    after
+      :gen_tcp.close(listener)
+      Task.shutdown(server, :brutal_kill)
+    end
+  end
+
+  defp serve_failed_loads(listener, body) do
+    with {:ok, socket} <- :gen_tcp.accept(listener) do
+      {:ok, _request_line} = :gen_tcp.recv(socket, 0, 5_000)
+      bytes = load_headers(socket, 0)
+      :ok = :gen_tcp.send(socket, "HTTP/1.1 100 Continue\r\n\r\n")
+      :ok = :inet.setopts(socket, packet: :raw)
+      {:ok, _rows} = :gen_tcp.recv(socket, bytes, 5_000)
+
+      :ok =
+        :gen_tcp.send(socket, [
+          "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: ",
+          Integer.to_string(byte_size(body)),
+          "\r\n\r\n",
+          body
+        ])
+
+      :gen_tcp.close(socket)
+      serve_failed_loads(listener, body)
+    end
   end
 
   defp serve_loads(listener, parent) do

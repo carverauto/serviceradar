@@ -4,7 +4,6 @@ defmodule ServiceRadar.Analytics.StarRocks.SchemaMigratorTest do
   alias ServiceRadar.Analytics.StarRocks.MySQL
   alias ServiceRadar.Analytics.StarRocks.Schema
   alias ServiceRadar.Analytics.StarRocks.SchemaMigrator
-  alias ServiceRadar.Analytics.StarRocks.Workload
 
   @moduletag :db_free
 
@@ -257,7 +256,7 @@ defmodule ServiceRadar.Analytics.StarRocks.SchemaMigratorTest do
   end
 
   test "the migrator's connection runs DDL in default_wg while the pool's sessions are pinned" do
-    assert {Workload, :pin_session, [_group]} = MySQL.connection_opts([])[:after_connect]
+    assert {MySQL, :prepare_session, [_group]} = MySQL.connection_opts([])[:after_connect]
     refute Keyword.has_key?(SchemaMigrator.connection_opts([]), :after_connect)
   end
 

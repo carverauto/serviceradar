@@ -38,6 +38,7 @@ defmodule ServiceRadar.EventWriter.Pipeline do
 
   alias Broadway.Message
   alias ServiceRadar.Analytics.StarRocks.Destination
+  alias ServiceRadar.Analytics.StarRocks.StreamLoad
   alias ServiceRadar.EventWriter.Config
   alias ServiceRadar.EventWriter.EdgeRecordDeadLetter
   alias ServiceRadar.EventWriter.EdgeRecordDeferredError
@@ -371,7 +372,7 @@ defmodule ServiceRadar.EventWriter.Pipeline do
     processor = get_processor(batcher)
     start_time = System.monotonic_time()
 
-    result = processor.process_batch(messages)
+    result = messages |> processor.process_batch() |> mark_transient()
 
     duration = System.monotonic_time() - start_time
     duration_ms = System.convert_time_unit(duration, :native, :millisecond)
@@ -437,6 +438,27 @@ defmodule ServiceRadar.EventWriter.Pipeline do
         Enum.map(messages, &Message.failed(&1, reason))
     end
   end
+
+  # A warehouse load that failed because StarRocks was unreachable, restarting or saturated
+  # (`StreamLoad.transient?/1`) is not its records' fault. It is marked transient, so it is
+  # redelivered with backoff and logged as a rate-limited warning until the final delivery
+  # dead-letters it. A load the warehouse rejected for its data or schema stays an error.
+  defp mark_transient({:error, reason}), do: {:error, transient_reason(reason)}
+
+  defp mark_transient({:incomplete, count, failures}),
+    do:
+      {:incomplete, count,
+       Enum.map(failures, fn {message, reason} -> {message, transient_reason(reason)} end)}
+
+  defp mark_transient(result), do: result
+
+  defp transient_reason({:warehouse_load, _dataset, load_reason} = reason) do
+    if StreamLoad.transient?(load_reason),
+      do: %TransientMessageError{reason: reason},
+      else: reason
+  end
+
+  defp transient_reason(reason), do: reason
 
   # Returns the level it logged at. A denied republish is logged once per subject by the broker
   # error filter, and a refused edge record once by its dead-letter; both are dead-lettered

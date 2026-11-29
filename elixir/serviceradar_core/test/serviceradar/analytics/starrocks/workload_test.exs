@@ -94,22 +94,32 @@ defmodule ServiceRadar.Analytics.StarRocks.WorkloadTest do
       end
 
       assert apply(module, function, [:conn | args] ++ [record]) == :ok
+      session_statements()
+    end
 
+    defp session_statements do
       receive do
-        {:session, sql} -> sql
+        {:session, sql} -> [sql | session_statements()]
       after
-        0 -> flunk("no session statement")
+        0 -> []
       end
     end
 
-    test "a core node's sessions run in the background group" do
+    # The Frontend enforces query_timeout on its own, 300 seconds unless the
+    # session says otherwise, so a statement whose client gave up after 15
+    # seconds kept scanning on the compute nodes for minutes.
+    test "a core node's sessions hold the server limit to the client timeout and run in the background group" do
       Application.delete_env(:serviceradar_core, Workload)
-      assert connect_statements() == "SET resource_group = 'sr_background'"
+
+      assert connect_statements() == [
+               "SET query_timeout = 15",
+               "SET resource_group = 'sr_background'"
+             ]
     end
 
     test "a web-ng node's sessions run in the interactive group" do
       Application.put_env(:serviceradar_core, Workload, workload: :interactive)
-      assert connect_statements() == "SET resource_group = 'sr_interactive'"
+      assert "SET resource_group = 'sr_interactive'" in connect_statements()
     end
 
     # A warehouse whose resource groups an operator (or another replica's
@@ -121,16 +131,20 @@ defmodule ServiceRadar.Analytics.StarRocks.WorkloadTest do
     end
 
     defp session_query(warehouse) do
-      fn session, "SET resource_group = '" <> quoted ->
-        group = String.trim_trailing(quoted, "'")
+      fn
+        _session, "SET query_timeout = " <> _seconds ->
+          {:ok, %{}}
 
-        Agent.get_and_update(warehouse, fn state ->
-          if MapSet.member?(state.groups, group) do
-            {{:ok, %{}}, put_in(state, [:sessions, session], group)}
-          else
-            {{:error, {:starrocks_mysql, "resource group not exists: #{group}"}}, state}
-          end
-        end)
+        session, "SET resource_group = '" <> quoted ->
+          group = String.trim_trailing(quoted, "'")
+
+          Agent.get_and_update(warehouse, fn state ->
+            if MapSet.member?(state.groups, group) do
+              {{:ok, %{}}, put_in(state, [:sessions, session], group)}
+            else
+              {{:error, {:starrocks_mysql, "resource group not exists: #{group}"}}, state}
+            end
+          end)
       end
     end
 

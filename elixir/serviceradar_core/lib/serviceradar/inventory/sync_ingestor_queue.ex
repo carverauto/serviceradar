@@ -58,6 +58,18 @@ defmodule ServiceRadar.Inventory.SyncIngestorQueue do
   ]
 
   @doc """
+  Whether `reason` is, or wraps, a refusal the queue documents as transient
+  (full, busy, unavailable): the same chunk can be admitted on a later attempt.
+  """
+  @spec transient_refusal?(term()) :: boolean()
+  def transient_refusal?(reason) when reason in @transient_refusals, do: true
+
+  def transient_refusal?(reason) when is_tuple(reason),
+    do: reason |> Tuple.to_list() |> Enum.any?(&transient_refusal?/1)
+
+  def transient_refusal?(_reason), do: false
+
+  @doc """
   Admits one sync result chunk, or returns why it was not admitted.
 
   A refused chunk marks its run incomplete in `SyncRunLedger`, so a run missing
