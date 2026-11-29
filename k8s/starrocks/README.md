@@ -267,10 +267,13 @@ read regularly ages out; a small cache turns over in hours.
   only after hours idle. On a shared filesystem the cache ends up a fraction
   of the volume, and different nodes end up with very different caches.
 
-Resize by changing `storageSize` and `datacache_disk_size` together. A data
-volume on an existing cluster cannot be resized or moved to another class in
-place: the StatefulSet's claim template is immutable. Because the volume
-holds only cache, replace it. Start by setting the context and the new
+A data volume on an existing cluster cannot be resized or moved to another
+class in place: the StatefulSet's claim template is immutable. Because the
+volume holds only cache, replace it, one compute node at a time. Keep the
+volume move apart from any `cn.conf` change, which would roll the nodes on
+its own: change `datacache_disk_size` in a separate upgrade, before the move
+when shrinking and after it when growing, so the cache always fits the
+volume it runs on. Start by setting the context and the new
 volume's class and size, and two helpers: `wait_for` waits up to five
 minutes for an object to exist and fails on any lookup error other than
 NotFound; `check_claim` fails unless a compute node's data claim is Bound on
@@ -302,24 +305,17 @@ check_claim() {
    k delete pvc --wait=false cn-data-lab-cn-0 cn-data-lab-cn-1 cn-data-lab-cn-2
    ```
 
-2. Apply the values, then delete the CN StatefulSet without its pods so the
-   operator recreates it with the new claim template, and confirm it did:
+2. Apply the values with only `storageClassName` and `storageSize`
+   changed, then delete the CN StatefulSet without its pods so the operator
+   recreates it, and stop unless its data claim template is the new one:
 
    ```bash
    k delete sts lab-cn --cascade=orphan
-   wait_for sts/lab-cn && k get sts lab-cn -o \
-     jsonpath='{range .spec.volumeClaimTemplates[*]}{.metadata.name} {.spec.storageClassName} {.spec.resources.requests.storage}{"\n"}{end}'
+   wait_for sts/lab-cn && [ "$(k get sts lab-cn -o jsonpath='{.spec.volumeClaimTemplates[?(@.metadata.name=="cn-data")].spec.storageClassName} {.spec.volumeClaimTemplates[?(@.metadata.name=="cn-data")].spec.resources.requests.storage}')" = "$class $size" ] \
+     || echo "cn-data template is not $class $size; stop here" >&2
    ```
 
-3. Replace the compute nodes strictly one at a time. A `cn.conf` change
-   rolls them automatically; wait for that rollout to finish:
-
-   ```bash
-   k rollout status sts/lab-cn --timeout=60m
-   ```
-
-   When the pod template is unchanged (a storage-class-only move), nothing
-   rolls; replace each pod yourself. The loop stops at the first failure,
+3. Replace the pods one at a time. The loop stops at the first failure,
    before touching the next ordinal:
 
    ```bash
