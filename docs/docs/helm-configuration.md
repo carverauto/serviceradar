@@ -620,6 +620,9 @@ each node's memory reserve and warns below 2.5 GiB. The warehouse user needs
 (the default `root` user has both); without them core logs a warning and the
 warehouse keeps working on StarRocks' defaults.
 
+For shared-data cache disk setup and CN volume migration, see
+[Data cache disk](https://github.com/carverauto/serviceradar/blob/staging/k8s/starrocks/README.md#data-cache-disk).
+
 ## Deployment Provisioning
 
 ServiceRadar does not provision per-customer workloads from inside the Helm chart.
