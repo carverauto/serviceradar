@@ -9,7 +9,9 @@ ARG BINARY_PATH=rust/trapd
 # Use workspace root so workspace deps resolve
 WORKDIR /src
 
-RUN rustup update stable && rustup default stable
+# Stable toolchain pinned to rust-toolchain.toml. Do not build on nightly: the RustSec
+# ignore for curve25519-dalek 4.x in scripts/ci/rustsec-audit.sh assumes a stable rustc.
+RUN rustup toolchain install 1.98.0 --profile minimal && rustup default 1.98.0
 
 # Print debug information
 RUN echo "BINARY_PATH=${BINARY_PATH}" && \
@@ -28,9 +30,6 @@ RUN mkdir -p proto
 COPY proto ./proto/
 RUN mkdir -p rust/otel/proto
 COPY rust/otel/proto ./rust/otel/proto/
-
-# Update Rust to latest to support edition 2024  
-RUN rustup update && rustup install nightly && rustup default nightly
 
 # Copy all workspace members to satisfy cargo workspace requirements
 COPY rust/kvutil ./rust/kvutil/
