@@ -22,8 +22,10 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableMigration do
   whose result is missing:
 
     1. Spans copied: an old-layout `otel_traces` is copied into a new-layout
-       `otel_traces__0047`, one hour a statement, skipping days whose row
-       counts already match.
+       `otel_traces__0047`, one in-retention hour a statement, planned from
+       the old table's per-hour counts: an hour the copy already holds as
+       many rows of is skipped, and every planned hour is verified against
+       its planned count.
     2. Summaries derived: an old-layout `otel_trace_summaries` gets a fresh
        new-layout `otel_trace_summaries__0047`, derived one event-time day at a
        time in ascending order from the new-layout spans only (the canonical
@@ -176,8 +178,8 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableMigration do
       else
         Logger.info("Moving the StarRocks trace tables onto the partitioned layout")
 
-        with {:ok, baseline} <- copy_spans(state, layout),
-             :ok <- derive_summaries(state, baseline),
+        with :ok <- copy_spans(state, layout),
+             :ok <- derive_summaries(state),
              :ok <- swap_spans(state),
              :ok <- swap_summaries(state),
              :ok <- converge_rollups(state),
@@ -195,12 +197,11 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableMigration do
       match?({:ok, []}, pending_rollups(state))
   end
 
-  # 1. Spans copied into a new-layout `otel_traces__0047`. Returns the old
-  # table's per-day counts the copy was planned from (none once swapped).
+  # 1. Spans copied into a new-layout `otel_traces__0047`.
   defp copy_spans(state, layout) do
     case {layout[@spans], layout[tmp(@spans)]} do
       {:new, _tmp} ->
-        {:ok, %{}}
+        :ok
 
       {nil, _tmp} ->
         {:error, {:missing_table, @spans}}
@@ -208,67 +209,60 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableMigration do
       {:old, tmp_layout} ->
         with :ok <- drop_unless_new(state, tmp(@spans), tmp_layout),
              :ok <- exec(state, ddl(state, @spans_ddl, tmp(@spans))) do
-          sync_span_days(state)
+          sync_span_hours(state)
         end
     end
   end
 
-  # Copies every in-retention day of the old span table, future-stamped days
-  # included, whose row count the copy does not match yet, one hour a
-  # statement, and returns the per-day counts it planned from. A copy is an
-  # upsert on the primary key, so a repeated hour is harmless.
-  defp sync_span_days(state) do
+  # Plans from the old span table's in-retention row count per hour, copies
+  # every planned hour the copy holds fewer rows of, one hour a statement,
+  # then verifies each planned hour against its planned count. A copy is an
+  # upsert on the primary key, so a repeated hour is harmless, and spans that
+  # arrive after the plan can only add rows; the live source is never
+  # counted again.
+  defp sync_span_hours(state) do
     with {:ok, columns} <- shared_columns(state, @spans, tmp(@spans)),
-         {:ok, source} <- day_counts(state, @spans),
-         {:ok, copied} <- day_counts(state, tmp(@spans)) do
-      pending = for {day, count} <- source, Map.get(copied, day) != count, do: day
-      pending = Enum.sort(pending, Date)
-
-      if pending != [] do
-        Logger.info("StarRocks trace migration: copying #{length(pending)} days of spans")
-      end
-
-      pending
-      |> Enum.reduce_while(:ok, fn day, :ok ->
-        case copy_day(state, columns, day) do
-          :ok -> {:cont, :ok}
-          {:error, reason} -> {:halt, {:error, {:copy_spans, day, reason}}}
-        end
-      end)
-      |> case do
-        :ok -> {:ok, source}
-        error -> error
+         {:ok, planned} <- hour_counts(state, @spans),
+         {:ok, copied} <- hour_counts(state, tmp(@spans)),
+         :ok <- copy_hours(state, columns, short_hours(planned, copied)),
+         {:ok, copied} <- hour_counts(state, tmp(@spans)) do
+      case short_hours(planned, copied) do
+        [] -> :ok
+        hours -> {:error, {:span_copy_incomplete, hours}}
       end
     end
   end
 
-  defp copy_day(state, columns, day) do
+  defp short_hours(planned, copied) do
+    planned
+    |> Enum.filter(fn {hour, count} -> Map.get(copied, hour, 0) < count end)
+    |> Enum.map(fn {hour, _count} -> hour end)
+    |> Enum.sort()
+  end
+
+  defp copy_hours(state, columns, hours) do
     list = Enum.map_join(columns, ", ", &"`#{&1}`")
-    {from, to} = day_range(day)
 
-    hours_sql =
-      "SELECT DISTINCT date_trunc('hour', `timestamp`) FROM #{qualified(state, @spans)} " <>
-        "WHERE `timestamp` >= #{from} AND `timestamp` < #{to}"
-
-    with {:ok, %{rows: rows}} <- query(state, hours_sql) do
-      rows
-      |> Enum.map(fn [hour | _] -> hour |> to_string() |> String.slice(0, 19) end)
-      |> Enum.reduce_while(:ok, fn hour, :ok ->
-        sql =
-          "INSERT INTO #{qualified(state, tmp(@spans))} (#{list}) " <>
-            "SELECT #{list} FROM #{qualified(state, @spans)} " <>
-            "WHERE `timestamp` >= '#{hour}' AND `timestamp` < DATE_ADD('#{hour}', INTERVAL 1 HOUR)"
-
-        case exec(state, sql) do
-          :ok -> {:cont, :ok}
-          error -> {:halt, error}
-        end
-      end)
+    if hours != [] do
+      Logger.info("StarRocks trace migration: copying #{length(hours)} hours of spans")
     end
+
+    Enum.reduce_while(hours, :ok, fn hour, :ok ->
+      sql =
+        "INSERT INTO #{qualified(state, tmp(@spans))} (#{list}) " <>
+          "SELECT #{list} FROM #{qualified(state, @spans)} " <>
+          "WHERE `timestamp` >= '#{hour}' AND `timestamp` < DATE_ADD('#{hour}', INTERVAL 1 HOUR) " <>
+          "AND #{retention_floor(state, @spans)}"
+
+      case exec(state, sql) do
+        :ok -> {:cont, :ok}
+        {:error, reason} -> {:halt, {:error, {:copy_spans, hour, reason}}}
+      end
+    end)
   end
 
   # 2. Summaries re-derived into a fresh new-layout `otel_trace_summaries__0047`.
-  defp derive_summaries(state, baseline) do
+  defp derive_summaries(state) do
     with {:ok, layout} <- layout(state) do
       case layout[@summaries] do
         :new ->
@@ -278,7 +272,7 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableMigration do
           {:error, {:missing_table, @summaries}}
 
         :old ->
-          with {:ok, source} <- span_source(state, layout, baseline),
+          with {:ok, source} <- span_source(layout),
                :ok <-
                  exec(state, "DROP TABLE IF EXISTS #{qualified(state, tmp(@summaries))} FORCE"),
                :ok <- exec(state, ddl(state, @summaries_ddl, tmp(@summaries))) do
@@ -289,23 +283,13 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableMigration do
   end
 
   # Summaries are derived from new-layout spans only: the canonical table once
-  # it is swapped, otherwise the copy, and the copy only when it holds at
-  # least the spans of every day counted when the copy was planned. Later
-  # arrivals are the pre-swap re-copy's and the accepted gap's.
-  defp span_source(state, layout, baseline) do
+  # it is swapped, otherwise the copy, which this run's step 1 has just
+  # verified against its plan.
+  defp span_source(layout) do
     cond do
-      layout[@spans] == :new ->
-        {:ok, @spans}
-
-      layout[tmp(@spans)] == :new ->
-        with {:ok, copied} <- day_counts(state, tmp(@spans)) do
-          if Enum.all?(baseline, fn {day, count} -> Map.get(copied, day, 0) >= count end),
-            do: {:ok, tmp(@spans)},
-            else: {:error, :span_copy_incomplete}
-        end
-
-      true ->
-        {:error, :no_new_layout_span_table}
+      layout[@spans] == :new -> {:ok, @spans}
+      layout[tmp(@spans)] == :new -> {:ok, tmp(@spans)}
+      true -> {:error, :no_new_layout_span_table}
     end
   end
 
@@ -331,14 +315,14 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableMigration do
     end
   end
 
-  # 3. Rollups dropped, spans swapped. The days copied before the summaries
-  # were derived are checked again first, which carries most spans written
-  # since; any written after that are the accepted gap.
+  # 3. Rollups dropped, spans swapped. The copy is planned, run and verified
+  # again first, which carries most spans written since; any written after
+  # that plan are the accepted gap.
   defp swap_spans(state) do
     with {:ok, layout} <- layout(state) do
       case {layout[@spans], layout[tmp(@spans)]} do
         {:old, :new} ->
-          with {:ok, _counts} <- sync_span_days(state),
+          with :ok <- sync_span_hours(state),
                :ok <- drop_rollups(state) do
             exec(state, "ALTER TABLE #{qualified(state, @spans)} SWAP WITH #{tmp(@spans)}")
           end
@@ -578,16 +562,20 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableMigration do
   defp drop_unless_new(state, table, _old),
     do: exec(state, "DROP TABLE IF EXISTS #{qualified(state, table)} FORCE")
 
-  # Row counts per in-retention day, as `%{Date => count}`.
-  defp day_counts(state, table) do
+  # Row counts per in-retention hour, as `%{"YYYY-MM-DD HH:00:00" => count}`.
+  defp hour_counts(state, table) do
     sql =
-      "SELECT date_trunc('day', `timestamp`), COUNT(*) FROM #{qualified(state, table)} " <>
+      "SELECT date_trunc('hour', `timestamp`), COUNT(*) FROM #{qualified(state, table)} " <>
         "WHERE #{retention_floor(state, @spans)} GROUP BY 1"
 
     with {:ok, %{rows: rows}} <- query(state, sql) do
-      {:ok, Map.new(rows, fn [day, count | _] -> {to_date(day), to_integer(count)} end)}
+      {:ok, Map.new(rows, fn [hour, count | _] -> {hour_text(hour), to_integer(count)} end)}
     end
   end
+
+  defp hour_text(%NaiveDateTime{} = hour), do: Calendar.strftime(hour, "%Y-%m-%d %H:00:00")
+  defp hour_text(%DateTime{} = hour), do: Calendar.strftime(hour, "%Y-%m-%d %H:00:00")
+  defp hour_text(hour), do: hour |> to_string() |> String.slice(0, 13) |> Kernel.<>(":00:00")
 
   defp retention_floor(state, table) do
     from = DateTime.shift(state.now, day: -retention(state, table))

@@ -12,8 +12,9 @@
       `otel_traces`, `otel_trace_summaries` and their `__0047` counterparts and
       resumes from the first incomplete step: copy in-retention spans into a
       new-layout `otel_traces__0047` (`ORDER BY (timestamp, trace_id)`, bloom
-      filter on `trace_id`) one hour per statement, skipping days whose counts
-      match; derive summaries into a new-layout `otel_trace_summaries__0047`
+      filter on `trace_id`) one hour per statement, planned from the source's saved
+      per-hour counts, skipping hours already copied and verifying every
+      planned hour holds at least its planned count; derive summaries into a new-layout `otel_trace_summaries__0047`
       (`day`, `PRIMARY KEY (trace_id, day)`,
       `PARTITION BY date_trunc('day', day)`, bloom filter on `trace_id`) from
       the new-layout span table only, one event-time day per statement

@@ -63,9 +63,12 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
       # the fixture's days are -5, -3 and -2.
       span_days = [day(-5), day(-3), day(-2)]
 
-      assert refreshed_ranges(first_sent.()) ==
-               Enum.map(span_days, &{"traces_stats_5m", &1}) ++
-                 Enum.map(span_days, &{"spans_red_1h", &1})
+      expected =
+        for view <- ["traces_stats_5m", "spans_red_1h"], day <- span_days do
+          {view, "#{day} 00:00:00", "#{Date.add(day, 1)} 00:00:00", :sync}
+        end
+
+      assert refreshes(first_sent.()) == expected
 
       # The design's worked example: one row keyed by the earlier day, two
       # spans, the newer timestamp. Spans more than a day plus the horizon
@@ -599,17 +602,20 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
     )
   end
 
-  # The rollup day ranges a run refreshed, in order, as {view, day}.
-  defp refreshed_ranges(statements) do
-    for sql <- statements,
-        [_, view, day] <-
-          [
-            Regex.run(
-              ~r/^REFRESH MATERIALIZED VIEW \S+\.(\w+) PARTITION START \('(\d{4}-\d{2}-\d{2}) 00:00:00'\) END/,
-              sql
-            )
-          ] do
-      {view, Date.from_iso8601!(day)}
+  # Every rollup refresh a run issued, in order, as
+  # {view, partition start, partition end, :sync | :async}; an unbounded
+  # refresh has nil endpoints.
+  defp refreshes(statements) do
+    for sql <- statements, sql =~ ~r/^REFRESH MATERIALIZED VIEW/ do
+      [_, view] = Regex.run(~r/^REFRESH MATERIALIZED VIEW \S+\.(\w+)/, sql)
+
+      {start, finish} =
+        case Regex.run(~r/PARTITION START \('([^']*)'\) END \('([^']*)'\)/, sql) do
+          [_, start, finish] -> {start, finish}
+          nil -> {nil, nil}
+        end
+
+      {view, start, finish, if(sql =~ ~r/WITH SYNC MODE\s*$/, do: :sync, else: :async)}
     end
   end
 

@@ -278,19 +278,25 @@ names, and continues from the first step whose result is not there:
    `otel_traces__0047` with the new layout unless a table of that name with
    the new layout exists (any other `otel_traces__0047` is dropped first), then
    copy in-retention spans into it one hour per statement, re-sorting them by
-   the new key. A day whose row count already matches the source is skipped,
-   and a copy is an upsert on the primary key, so a repeated hour is harmless.
+   the new key. The copy is planned from the source's in-retention row count
+   per hour, saved for the pass: an hour the copy already holds as many rows
+   of is skipped, and after copying every planned hour must hold at least its
+   planned count (later arrivals can only add rows); the live source is not
+   counted again. A copy is an upsert on the primary key, so a repeated hour
+   is harmless.
 2. **Summaries derived.** The source is the new-layout span table: the
    canonical `otel_traces` once it has the new layout, otherwise
-   `otel_traces__0047` after every in-retention day's count matches. The step
+   `otel_traces__0047` once this run's copy has been verified against its
+   plan. The step
    never derives from an empty or old-layout span table. If
    `otel_trace_summaries` has the old layout, drop any
    `otel_trace_summaries__0047`, create it with the new layout and derive into
    it with the builder, one event-time day per statement in ascending order.
    A run interrupted here starts this step over. No summary row is copied.
 3. **Rollups dropped, spans swapped.** If `otel_traces` has the old layout:
-   drop `traces_stats_5m` and `spans_red_1h`, then swap `otel_traces` with
-   `otel_traces__0047`.
+   plan, copy and verify the spans again as in step 1, with a new saved
+   per-hour plan, then drop `traces_stats_5m` and `spans_red_1h` and swap
+   `otel_traces` with `otel_traces__0047`.
 4. **Summaries swapped.** If `otel_trace_summaries` has the old layout, swap
    it with `otel_trace_summaries__0047`. A run interrupted between steps 3 and
    4 finds the spans already in the new layout under the canonical name, and
