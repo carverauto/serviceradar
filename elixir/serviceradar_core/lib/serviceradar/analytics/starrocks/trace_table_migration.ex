@@ -222,10 +222,11 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableMigration do
   # counted again.
   defp sync_span_hours(state) do
     with {:ok, columns} <- shared_columns(state, @spans, tmp(@spans)),
-         {:ok, planned} <- hour_counts(state, @spans),
-         {:ok, copied} <- hour_counts(state, tmp(@spans)),
+         {:ok, days} <- span_days(state, @spans),
+         {:ok, planned} <- hour_counts(state, @spans, days),
+         {:ok, copied} <- hour_counts(state, tmp(@spans), days),
          :ok <- copy_hours(state, columns, short_hours(planned, copied)),
-         {:ok, copied} <- hour_counts(state, tmp(@spans)) do
+         {:ok, copied} <- hour_counts(state, tmp(@spans), days) do
       case short_hours(planned, copied) do
         [] -> :ok
         hours -> {:error, {:span_copy_incomplete, hours}}
@@ -403,16 +404,28 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableMigration do
     end)
   end
 
-  # The in-retention event-time days of a span table, oldest first.
+  # The in-retention event-time days of a span table, oldest first, read
+  # from its day partitions (`pYYYYMMDD`) rather than from the spans.
   defp span_days(state, table) do
     sql =
-      "SELECT DISTINCT date_trunc('day', `timestamp`) FROM #{qualified(state, table)} " <>
-        "WHERE #{retention_floor(state, @spans)} ORDER BY 1"
+      "SELECT PARTITION_NAME FROM information_schema.partitions_meta " <>
+        "WHERE DB_NAME = '#{state.database}' AND TABLE_NAME = '#{table}'"
+
+    floor_day = state.now |> DateTime.shift(day: -retention(state, @spans)) |> DateTime.to_date()
 
     with {:ok, %{rows: rows}} <- query(state, sql) do
-      {:ok, Enum.map(rows, fn [day | _] -> to_date(day) end)}
+      days =
+        for [name | _] <- rows,
+            [_, digits] <- [Regex.run(~r/^p(\d{8})$/, to_string(name))],
+            {:ok, day} <- [Date.from_iso8601(day_text(digits))],
+            Date.compare(day, floor_day) != :lt,
+            do: day
+
+      {:ok, days |> Enum.uniq() |> Enum.sort(Date)}
     end
   end
+
+  defp day_text(<<y::binary-4, m::binary-2, d::binary-2>>), do: "#{y}-#{m}-#{d}"
 
   defp maybe_create(_state, _view, %{active?: true}, _create), do: :ok
 
@@ -562,15 +575,26 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableMigration do
   defp drop_unless_new(state, table, _old),
     do: exec(state, "DROP TABLE IF EXISTS #{qualified(state, table)} FORCE")
 
-  # Row counts per in-retention hour, as `%{"YYYY-MM-DD HH:00:00" => count}`.
-  defp hour_counts(state, table) do
-    sql =
-      "SELECT date_trunc('hour', `timestamp`), COUNT(*) FROM #{qualified(state, table)} " <>
-        "WHERE #{retention_floor(state, @spans)} GROUP BY 1"
+  # Row counts per in-retention hour of `days`, one day a statement, as
+  # `%{"YYYY-MM-DD HH:00:00" => count}`.
+  defp hour_counts(state, table, days) do
+    Enum.reduce_while(days, {:ok, %{}}, fn day, {:ok, counts} ->
+      {from, to} = day_range(day)
 
-    with {:ok, %{rows: rows}} <- query(state, sql) do
-      {:ok, Map.new(rows, fn [hour, count | _] -> {hour_text(hour), to_integer(count)} end)}
-    end
+      sql =
+        "SELECT date_trunc('hour', `timestamp`), COUNT(*) FROM #{qualified(state, table)} " <>
+          "WHERE `timestamp` >= #{from} AND `timestamp` < #{to} " <>
+          "AND #{retention_floor(state, @spans)} GROUP BY 1"
+
+      case query(state, sql) do
+        {:ok, %{rows: rows}} ->
+          day_counts = Map.new(rows, fn [hour, n | _] -> {hour_text(hour), to_integer(n)} end)
+          {:cont, {:ok, Map.merge(counts, day_counts)}}
+
+        {:error, reason} ->
+          {:halt, {:error, reason}}
+      end
+    end)
   end
 
   defp hour_text(%NaiveDateTime{} = hour), do: Calendar.strftime(hour, "%Y-%m-%d %H:00:00")
@@ -630,13 +654,6 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableMigration do
     fraction = micros |> Integer.to_string() |> String.pad_leading(6, "0")
     "'" <> Calendar.strftime(naive, "%Y-%m-%d %H:%M:%S") <> "." <> fraction <> "'"
   end
-
-  defp to_date(%NaiveDateTime{} = value), do: NaiveDateTime.to_date(value)
-  defp to_date(%DateTime{} = value), do: DateTime.to_date(value)
-  defp to_date(%Date{} = value), do: value
-
-  defp to_date(value) when is_binary(value),
-    do: value |> String.slice(0, 10) |> Date.from_iso8601!()
 
   defp to_integer(value) when is_integer(value), do: value
   defp to_integer(value), do: value |> to_string() |> String.to_integer()

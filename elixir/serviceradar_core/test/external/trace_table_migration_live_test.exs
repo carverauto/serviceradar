@@ -326,9 +326,10 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
       assert DateTime.compare(created_at(ctx, trace, day(-3)), at(-1, ~T[12:00:01.200000])) ==
                :eq
 
-      # A later span rewrites the Monday row; the Tuesday span, in both
+      # A later span between the batch floor (19:58) and the Tuesday window's
+      # start (20:00) rewrites the Monday row; the Tuesday span, in both
       # windows, stays with the Tuesday row created first.
-      spans!(ctx, [span(trace, "m2", at(-3, ~T[20:30:00]), created: at(-3, ~T[23:57:30]))])
+      spans!(ctx, [span(trace, "m2", at(-3, ~T[19:59:30]), created: at(-3, ~T[23:57:30]))])
 
       assert {:ok, _} =
                TraceSummaries.upsert(
@@ -339,7 +340,7 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
                )
 
       assert rows_of(ctx, trace) == [
-               {trace, day(-3), at(-3, ~T[20:30:00]), 2},
+               {trace, day(-3), at(-3, ~T[19:59:30]), 2},
                {trace, day(-2), at(-2, ~T[00:00:00]), 1}
              ]
 
