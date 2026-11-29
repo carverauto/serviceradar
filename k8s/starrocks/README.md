@@ -408,14 +408,30 @@ Before installing, for each cluster: label the ServiceRadar namespace (see
 ([Fresh install](#fresh-install), steps 1 and 2). The FE, BE and CN pods do not
 start until the Secret exists.
 
-An existing shared-data cluster whose CN data claims are not yet on the
-profile's class and size takes this rollout with the shared-data values it
-was installed with, and moves to the new profile separately through
-[Data cache disk](#data-cache-disk). The overlay as shipped applies to a
-new cluster, a shared-data cluster already migrated, or a shared-nothing one.
+Choose the cluster values once and pass them to every upgrade of
+`starrocks-lab`, here and in [Existing installation](#existing-installation).
+A shared-nothing cluster passes `values-cluster.yaml` alone; adding the
+shared-data overlay to it would request a run-mode change. A new shared-data
+cluster, or one whose CN data claims are already on the profile's class and
+size, adds the overlay once its bucket, credentials and compute nodes'
+storage class are set for your cluster. A shared-data cluster whose CN data
+claims are not yet migrated keeps its installed values for these rollouts
+and moves to the new profile separately through
+[Data cache disk](#data-cache-disk).
 
 ```bash
 ctx=<your-kube-context>
+# Set cluster_values with exactly one of the three cases below.
+# Shared-nothing:
+cluster_values="-f k8s/starrocks/values-cluster.yaml"
+# New or already migrated shared-data:
+cluster_values="-f k8s/starrocks/values-cluster.yaml -f k8s/starrocks/values-cluster-shared-data.yaml"
+# Shared-data whose CN data claims are not yet migrated:
+helm get values starrocks-lab --kube-context "$ctx" -n starrocks -o yaml > installed-values.yaml
+cluster_values="-f k8s/starrocks/values-cluster.yaml -f installed-values.yaml"
+```
+
+```bash
 helm repo add starrocks https://starrocks.github.io/starrocks-kubernetes-operator
 helm repo update starrocks
 
@@ -427,19 +443,14 @@ kubectl --context "$ctx" -n starrocks get secret starrocks-root-password >/dev/n
 helm upgrade --install kube-starrocks-operator starrocks/operator \
   --kube-context "$ctx" --namespace starrocks --version 1.11.7 \
   -f k8s/starrocks/values.yaml
-# Shared-nothing. For shared-data, add -f k8s/starrocks/values-cluster-shared-data.yaml
-# after its bucket and credentials are set for your object store and the
-# compute nodes' storage class for your cluster (see "Data cache disk").
 helm upgrade --install starrocks-lab starrocks/starrocks \
   --kube-context "$ctx" --namespace starrocks --version 1.11.7 \
-  -f k8s/starrocks/values-cluster.yaml
+  $cluster_values
 ```
 
-ServiceRadar's development clusters run the same commands in a loop.
-An existing shared-data cluster whose CN data claims are not yet on the
-profile's class and size takes this rollout with the shared-data values it
-was installed with, and moves to the new profile separately through
-[Data cache disk](#data-cache-disk).
+ServiceRadar's development clusters run the same commands in a loop:
+farm01 is shared-nothing, and carverauto is shared-data with its CN data
+claims already on the profile's class and size.
 
 ```bash
 for ctx in carverauto farm01; do
@@ -654,18 +665,17 @@ installed from this directory.
    rejoin, because it still starts without `MYSQL_PWD`. Go straight on.
 
 5. **Upgrade the cluster release with initPassword enabled and `isInstall`
-   false.** Pass the same files the release was installed with, including the
-   shared-data overlay where it applies.
-   An existing shared-data cluster whose CN data claims are not yet on the
-   profile's class and size takes this rollout with the shared-data values it
-   was installed with, and moves to the new profile separately through
-   [Data cache disk](#data-cache-disk).
+   false.** Pass the cluster values chosen in [Install](#install): the base
+   file alone for shared-nothing, the base plus the shared-data overlay for a
+   migrated shared-data cluster, or the base plus its installed values for a
+   shared-data cluster whose CN data claims are not yet migrated (run
+   [Data cache disk](#data-cache-disk) separately, after this step).
 
    ```bash
    helm upgrade starrocks-lab starrocks/starrocks \
-     --namespace starrocks --version 1.11.7 \
-     -f k8s/starrocks/values-cluster.yaml \
-     --set initPassword.isInstall=false
+     --kube-context "$ctx" --namespace starrocks --version 1.11.7 \
+     $cluster_values \
+     --set initPassword.enabled=true --set initPassword.isInstall=false
    ```
 
    This adds `MYSQL_PWD` to the FE, BE and CN specs, so the operator rolls
