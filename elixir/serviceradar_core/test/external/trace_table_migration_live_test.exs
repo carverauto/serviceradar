@@ -68,6 +68,12 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
              ]
 
       assert migrated?(ctx)
+
+      # Every day of spans was refreshed into both rollups: root spans only
+      # for traces_stats_5m (a1, c1), every span for spans_red_1h.
+      assert rollup_days(ctx, "traces_stats_5m") == [{day(-5), 1}, {day(-3), 1}]
+      assert rollup_days(ctx, "spans_red_1h") == [{day(-5), 1}, {day(-3), 1}, {day(-2), 2}]
+
       before = summaries(ctx)
       {recording, sent} = recording(ctx.query)
       assert TraceTableMigration.run(state(ctx, %{query: recording})) == :ok
@@ -562,6 +568,18 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
       extra
     )
   end
+
+  defp rollup_days(ctx, view) do
+    {:ok, %{rows: rows}} =
+      ctx.query.(
+        "SELECT day, SUM(total_count) FROM #{ctx.database}.#{view} GROUP BY day ORDER BY day"
+      )
+
+    Enum.map(rows, fn [day, count] -> {to_date(day), to_integer(count)} end)
+  end
+
+  defp to_integer(value) when is_integer(value), do: value
+  defp to_integer(value), do: value |> to_string() |> String.to_integer()
 
   defp migrated?(ctx) do
     {:ok, %{rows: layout}} =

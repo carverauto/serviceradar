@@ -242,10 +242,7 @@ defmodule ServiceRadar.Observability.TelemetryIndexRead do
   end
 
   defp full_count(table, where, query, opts) do
-    sql =
-      ["SELECT", "COUNT(*)", "FROM", source(table, where)]
-      |> Enum.reject(&is_nil/1)
-      |> Enum.join(" ")
+    sql = "SELECT #{count_expression(table)} FROM #{filtered(table, where)}"
 
     case execute_warehouse(sql, query.context, opts) do
       {:ok, %{rows: [[count]]}} when is_integer(count) and count >= 0 ->
@@ -267,19 +264,23 @@ defmodule ServiceRadar.Observability.TelemetryIndexRead do
     |> Enum.filter(&(&1.name in available))
   end
 
-  # The rows the request's filter keeps. The StarRocks summary table holds a
-  # row per trace and day; of the rows that match, the index serves each
-  # trace's newest, before paging and counting, so the JSON:API id stays the
-  # trace id.
-  defp source("otel_trace_summaries" = table, where) do
-    filtered = Enum.join(Enum.reject([Env.table(table), where], &is_nil/1), " ")
+  # The rows the request's filter keeps.
+  defp filtered(table, where),
+    do: Enum.join(Enum.reject([Env.table(table), where], &is_nil/1), " ")
 
+  # The StarRocks summary table holds a row per trace and day; of the rows
+  # that match, the index serves each trace's newest and counts each trace
+  # once, so the JSON:API id stays the trace id.
+  defp count_expression("otel_trace_summaries"), do: "COUNT(DISTINCT `trace_id`)"
+  defp count_expression(_table), do: "COUNT(*)"
+
+  defp source("otel_trace_summaries" = table, where) do
     "(SELECT * FROM (SELECT s.*, ROW_NUMBER() OVER (PARTITION BY s.`trace_id` " <>
       "ORDER BY s.`timestamp` DESC, s.`day` DESC) AS trace_row FROM (SELECT * FROM " <>
-      filtered <> ") s) ranked WHERE trace_row = 1) trace_summaries"
+      filtered(table, where) <> ") s) ranked WHERE trace_row = 1) trace_summaries"
   end
 
-  defp source(table, where), do: Enum.join(Enum.reject([Env.table(table), where], &is_nil/1), " ")
+  defp source(table, where), do: filtered(table, where)
 
   defp build_sql(table, select_attributes, where, order, limit, offset) do
     [

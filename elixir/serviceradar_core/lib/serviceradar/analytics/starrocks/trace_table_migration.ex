@@ -33,7 +33,8 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableMigration do
     4. The summaries swapped.
     5. `traces_stats_5m` and `spans_red_1h` recreated from the newest shipped
        definition when missing or inactive, given the shipped refresh ALTERs
-       when still on manual refresh, and refreshed to completion.
+       when still on manual refresh, and refreshed synchronously one day
+       partition at a time, oldest first.
     6. Only then every remaining `__0047` table dropped: after the swaps they
        hold the old layouts.
 
@@ -305,13 +306,7 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableMigration do
   end
 
   defp derive_days(state, source) do
-    days_sql =
-      "SELECT DISTINCT date_trunc('day', `timestamp`) FROM #{qualified(state, source)} " <>
-        "WHERE #{retention_floor(state, @spans)} ORDER BY 1"
-
-    with {:ok, %{rows: rows}} <- query(state, days_sql) do
-      days = Enum.map(rows, fn [day | _] -> to_date(day) end)
-
+    with {:ok, days} <- span_days(state, source) do
       if days != [] do
         Logger.info("StarRocks trace migration: deriving summaries for #{length(days)} days")
       end
@@ -396,8 +391,38 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableMigration do
          {:ok, current} <- rollup_state(state, view),
          :ok <- maybe_create(state, view, current, create),
          {:ok, current} <- rollup_state(state, view),
-         :ok <- maybe_alter(state, current, alters) do
-      exec(state, "REFRESH MATERIALIZED VIEW #{qualified(state, view)} WITH SYNC MODE")
+         :ok <- maybe_alter(state, current, alters),
+         {:ok, days} <- span_days(state, @spans) do
+      refresh_days(state, view, days)
+    end
+  end
+
+  # A synchronous refresh does not batch partitions, so the initial refresh
+  # runs one day partition per statement, oldest first, as the shipped
+  # "partition_refresh_number" = "1" does asynchronously.
+  defp refresh_days(state, view, days) do
+    Enum.reduce_while(days, :ok, fn day, :ok ->
+      {from, to} = day_range(day)
+
+      sql =
+        "REFRESH MATERIALIZED VIEW #{qualified(state, view)} " <>
+          "PARTITION START (#{from}) END (#{to}) WITH SYNC MODE"
+
+      case exec(state, sql) do
+        :ok -> {:cont, :ok}
+        error -> {:halt, error}
+      end
+    end)
+  end
+
+  # The in-retention event-time days of a span table, oldest first.
+  defp span_days(state, table) do
+    sql =
+      "SELECT DISTINCT date_trunc('day', `timestamp`) FROM #{qualified(state, table)} " <>
+        "WHERE #{retention_floor(state, @spans)} ORDER BY 1"
+
+    with {:ok, %{rows: rows}} <- query(state, sql) do
+      {:ok, Enum.map(rows, fn [day | _] -> to_date(day) end)}
     end
   end
 

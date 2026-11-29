@@ -272,11 +272,8 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
   # The write's selected spans, held to the range the partition bounds were
   # read from, so every row it writes has its spans inside its window.
   defp candidates_sql(ctx, bounds) do
-    """
-    SELECT trace_id, span_id, `timestamp` FROM #{spans(ctx.opts)}
-    WHERE #{ctx.selector} AND `timestamp` >= #{literal(ctx.retention_floor)}
-      AND `timestamp` >= #{literal(bounds.lo)} AND `timestamp` <= #{literal(bounds.hi)}
-    """
+    candidates_sql(ctx) <>
+      "  AND `timestamp` >= #{literal(bounds.lo)} AND `timestamp` <= #{literal(bounds.hi)}\n"
   end
 
   defp in_window(ts, day) do
