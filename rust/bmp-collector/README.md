@@ -42,6 +42,38 @@ An explicit `"old"` override restores rolling retention and accepts the risk of 
 other metadata and existing subjects. Review stored usage before lowering the
 byte cap, which can affect existing data independently of ingress policy.
 
+`read_timeout_secs` (default 30) bounds one message: it runs from the first
+byte of a BMP message to its last, so a stalled or trickling frame cannot hold a
+session slot. A new session must also deliver its first complete message (the
+RFC 7854 Initiation message) within `read_timeout_secs` of connecting, so a
+connection that never speaks BMP cannot hold a slot. After that,
+`read_timeout_secs` does not bound the wait between messages. BMP has no keepalive,
+and a router sends nothing between route changes except optional statistics
+reports, which are often ten minutes or more apart, so an idle session is
+healthy. Idle sessions stay open by default. Every accepted session enables TCP
+keepalive instead (probes after 60 s of silence, every 15 s, failing after 4
+unanswered probes), so a vanished immediate TCP peer is detected within about
+two minutes. Keepalive probes only that peer: when routers connect through the
+Gateway API TCPRoute, the peer is Envoy, and a router that vanishes without a
+FIN or RST is detected only when Envoy closes its side.
+
+`idle_timeout_secs` closes an established session that starts no message for
+the configured interval and logs the closure at info level. In JSON, omit the
+setting or use `null` to disable it. A configured value must be an integer from
+1 to 604800 seconds (7 days). In Helm, set
+`bmpCollector.config.idleTimeoutSecs`; both an unset value and zero render as
+`null`. Set the timeout above the longest expected silence across all peers,
+including their statistics intervals where enabled, to avoid reconnects and
+full RIB replays.
+
+The collector reads its config only at startup; the Helm chart stamps the
+collector pod with a `checksum/config` annotation of the rendered config, so
+changing any setting through the chart rolls the collector. When the collector
+mounts a PVC (the default data claim or `existingClaim`), the chart uses the
+`Recreate` strategy so the old pod releases the single-node volume before its
+replacement starts. A config change or upgrade therefore stops the collector
+briefly: routers reconnect and replay their RIB once the new pod is ready.
+
 Set `max_connections`, `max_frame_size_bytes`, and `read_timeout_secs` for the
 available memory and router workload. Default frame storage is bounded by
 16 * 256 KiB = 4 MiB, leaving headroom under the chart's 512 MiB limit for

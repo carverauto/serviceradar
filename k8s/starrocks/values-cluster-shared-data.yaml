@@ -100,14 +100,15 @@ starrocksCnSpec:
     limits:
       cpu: "unlimited"
       memory: 10Gi
-  # Set your own CN data storage class (README.md, "Data cache disk").
+  # The data volume holds the data cache, auto-sized by StarRocks. Its claim
+  # template cannot change on a running cluster, so keep these values; a
+  # dedicated cache disk is values-cluster-shared-data-dedicated-cache.yaml
+  # (README.md, "Data cache disk").
   storageSpec:
     name: cn
-    storageClassName: local-path-cnpg
-    storageSize: 400Gi
-    logStorageClassName: local-path
+    storageClassName: local-path
+    storageSize: 50Gi
     logStorageSize: 5Gi
-    spillStorageClassName: local-path
   emptyDirs:
     - name: jdbc
       mountPath: /opt/starrocks/jdbc
@@ -184,5 +185,3 @@ starrocksCnSpec:
     datacache_mem_size = 10%
     update_memory_limit_percent = 30
     storage_root_path = /opt/starrocks/cn/storage
-    datacache_disk_size = 350G
-    enable_datacache_disk_auto_adjust = false

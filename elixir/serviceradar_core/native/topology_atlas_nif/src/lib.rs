@@ -298,8 +298,8 @@ fn candidate_info(env: Env<'_>, candidate: ResourceArc<CandidateResource>) -> Te
                 zmax: info.zmax,
                 algorithm_version: info.algorithm_version.clone(),
                 extent: info.extent,
-                node_count: info.node_count,
-                relation_count: info.relation_count,
+                node_count: candidate.0.persisted_node_count,
+                relation_count: candidate.0.persisted_relation_count,
                 pipeline_stats: candidate.0.pipeline_stats.clone(),
             }),
         )

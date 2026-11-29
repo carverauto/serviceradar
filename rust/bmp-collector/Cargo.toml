@@ -26,4 +26,10 @@ log ={ workspace = true }
 rustls = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
+# TCP keepalive tuning on accepted sessions; tokio exposes no keepalive setter. "all"
+# gates the probe-count builder and the getters the tests read back.
+socket2 = { workspace = true, features = ["all"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "time"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }

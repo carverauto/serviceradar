@@ -598,15 +598,79 @@ to its own pods plus namespaces labelled
 `serviceradar.carverauto.dev/starrocks-client: "true"` on ports 9030, 8030 and
 8040. Label the ServiceRadar namespace before applying it.
 
-This chart does not install StarRocks. The supported install is the operator
-and cluster profiles in
-[`k8s/starrocks`](https://github.com/carverauto/serviceradar/blob/staging/k8s/starrocks/README.md):
-a shared-nothing profile (`values-cluster.yaml`) and a shared-data overlay
-(`values-cluster-shared-data.yaml`). The README there documents the install,
-the root password, the CNPG JDBC catalog and its reader role, and how to size
-node memory. Core creates and migrates the warehouse schema itself on start,
-from the DDL under `elixir/serviceradar_core/priv/starrocks/`. Per-key defaults,
+### Installing the StarRocks warehouse
+
+This chart does not install StarRocks; it connects to a warehouse you run. The
+supported install is the StarRocks operator chart with the values files in
+[`k8s/starrocks`](https://github.com/carverauto/serviceradar/blob/staging/k8s/starrocks/README.md).
+That README carries the commands; this section is what to decide before running
+them.
+
+**Pick a profile once.** StarRocks fixes `run_mode` when its first frontend
+starts, so switching later means reinstalling the warehouse.
+
+| Profile | Values files | Use it when |
+| --- | --- | --- |
+| Shared-nothing | `values-cluster.yaml` | Default. 3 frontends and 3 backends that keep table data on their own volumes. No object storage needed. |
+| Shared-data | `values-cluster.yaml` + `values-cluster-shared-data.yaml` | You have an S3-compatible bucket. 3 frontends and 3 compute nodes that keep table data in the bucket and a cache on local volumes. |
+
+Both base profiles use the `local-path` StorageClass. For the prerequisite
+and first-install overrides, see the
+[StarRocks profile reference](https://github.com/carverauto/serviceradar/blob/staging/k8s/starrocks/README.md#starrocks-operator).
+
+**Shared-data cache disk.** Use the default auto-sized cache when the cache
+shares a disk with the rest of the node. Use
+`values-cluster-shared-data-dedicated-cache.yaml` only when its data claims
+provision on dedicated disks. The
+[cache runbook](https://github.com/carverauto/serviceradar/blob/staging/k8s/starrocks/README.md#data-cache-disk)
+covers StorageClass flags, capacity, and how to upgrade an existing cluster.
+
+**ServiceRadar values.** Set `analytics.starrocks.enabled: true` and
+`analytics.starrocks.catalog.fePasswordSecretName` (above). The
+`analytics.starrocks.fe.*` defaults match the release and namespace names the
+README installs. A shared-data warehouse also needs a bucket. The chart's
+Job creates a StarRocks storage volume from the bucket and makes it the
+default on install and upgrade.
+
+```yaml
+analytics:
+  starrocks:
+    enabled: true
+    profile: sharedData
+    catalog:
+      fePasswordSecretName: serviceradar-starrocks-fe
+    sharedData:
+      objectStorageBucket: <bucket>
+      objectStorageEndpoint: <s3-endpoint-host>
+      objectStorageRegion: <region>
+      objectStoragePrefix: starrocks
+      # Secret in the release namespace with keys access_key_id and
+      # secret_access_key.
+      secretName: <object-store-secret>
+```
+
+The chart refuses to render `profile: sharedData` without `objectStorageBucket`
+and `secretName`. Use a bucket of its own, never the CNPG backup destination.
+The Job creates the volume only if it does not exist yet, so changing these
+values later does not move an existing warehouse to another bucket.
+
+**What core does on its own.** Core creates and migrates the warehouse
+schema at startup, rebuilds eligible telemetry tables, applies dataset
+retention, and manages the runtime memory settings below. See the
+[schema runbook](https://github.com/carverauto/serviceradar/blob/staging/k8s/starrocks/README.md#schema)
+for migration behavior and disk requirements.
+
+**Supported versions.** The Kubernetes profiles pin StarRocks 4.1.8 with
+operator and chart 1.11.7. Docker Compose ships
+`starrocks/allin1-ubuntu:3.5.21`. A 3.5 warehouse, on Kubernetes or Compose,
+moves to 4.1 through
+[the staged upgrade runbook](https://github.com/carverauto/serviceradar/blob/staging/docs/starrocks-upgrade.md)
+(3.5.21 to 4.0.17 to 4.1.8); do not apply the 4.1.8 values to a 3.5 cluster in
+one step. The README in `k8s/starrocks` also documents the root password, the
+CNPG JDBC catalog and its reader role, and memory sizing. Per-key defaults,
 including retention, are commented in the chart's `values.yaml`.
+
+### Memory
 
 Size each StarRocks backend or compute node's `mem_limit` as its memory limit
 minus a fixed 3 GiB reserve, written as a percentage (70% of a 10Gi limit).
@@ -621,9 +685,6 @@ and warns below 2.5 GiB. The warehouse user needs
 `OPERATE` or `NODE` on `SYSTEM` and `UPDATE` on `information_schema.be_configs`
 (the default `root` user has both); without them core logs a warning and the
 warehouse keeps working on StarRocks' defaults.
-
-For shared-data cache disk setup and CN volume migration, see
-[Data cache disk](https://github.com/carverauto/serviceradar/blob/staging/k8s/starrocks/README.md#data-cache-disk).
 
 ## Deployment Provisioning
 
