@@ -37,6 +37,7 @@ defmodule ServiceRadar.NATS.Supervisor do
 
   alias ServiceRadar.NATS.BrokerErrorLogFilter
   alias ServiceRadar.NATS.PublishDenials
+  alias ServiceRadar.NATS.SessionGrantExpiry
 
   require Logger
 
@@ -108,8 +109,10 @@ defmodule ServiceRadar.NATS.Supervisor do
 
   @impl true
   def init(_opts) do
-    # Owned here, by a process as long-lived as the connections whose denials it records.
+    # Owned here, by a process as long-lived as the connections whose denials and session
+    # grant expiries they record.
     :ok = PublishDenials.init()
+    :ok = SessionGrantExpiry.init()
 
     case connection_settings() do
       {:ok, settings, backoff_period} ->
@@ -125,7 +128,8 @@ defmodule ServiceRadar.NATS.Supervisor do
     end
   end
 
-  # Names the connection in broker error reports. Only paths, never secret
+  # Describes the deployment's NATS endpoint and credential source in broker error
+  # reports; the filter names the connection itself. Only paths, never secret
   # material: the TLS client certificate maps to the broker's permission user
   # and the creds file to the JWT user, whichever the server authenticates.
   defp broker_identity(config) do
@@ -142,7 +146,6 @@ defmodule ServiceRadar.NATS.Supervisor do
       end
 
     [
-      connection: @connection_name,
       endpoint: "#{Keyword.get(config, :host, "localhost")}:#{Keyword.get(config, :port, 4222)}",
       credentials: credentials
     ]

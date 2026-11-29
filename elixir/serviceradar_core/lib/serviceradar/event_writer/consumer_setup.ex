@@ -11,6 +11,7 @@ defmodule ServiceRadar.EventWriter.ConsumerSetup do
   """
 
   alias ServiceRadar.EventWriter.Config
+  alias ServiceRadar.NATS.SessionGrantExpiry
 
   @default_connection_timeout_ms 15_000
   @retry_base_ms 5_000
@@ -69,6 +70,25 @@ defmodule ServiceRadar.EventWriter.ConsumerSetup do
   end
 
   def close(_conn), do: :ok
+
+  @doc """
+  How the owner of an `open/1` connection reconnects after its `:DOWN`, given its consecutive
+  failures so far: `{:planned | :failed, failures, delay_ms}`.
+
+  The broker closes a connection whose session grant expired
+  (`ServiceRadar.NATS.SessionGrantExpiry`); that is the planned re-authentication, so it
+  reconnects at once and is not a failure. Any other exit is one more failure, backed off by
+  `retry_delay/1`.
+  """
+  @spec reconnect_after_down(pid(), non_neg_integer()) ::
+          {:planned | :failed, non_neg_integer(), non_neg_integer()}
+  def reconnect_after_down(conn, failures) when is_integer(failures) and failures >= 0 do
+    if SessionGrantExpiry.take(conn) do
+      {:planned, failures, 0}
+    else
+      {:failed, failures + 1, retry_delay(failures + 1)}
+    end
+  end
 
   @doc "Backoff before retry `attempt` of a failed stream or connection: 5 s doubling to 60 s."
   @spec retry_delay(pos_integer()) :: pos_integer()

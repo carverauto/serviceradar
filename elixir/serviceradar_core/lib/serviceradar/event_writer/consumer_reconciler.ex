@@ -168,14 +168,22 @@ defmodule ServiceRadar.EventWriter.ConsumerReconciler do
 
   def handle_info({:edge_cutover_poll, _stale_conn, _stream_name}, state), do: {:noreply, state}
 
-  def handle_info({:DOWN, monitor, :process, _pid, reason}, %{monitor: monitor} = state) do
-    failures = state.connect_failures + 1
-    delay = ConsumerSetup.retry_delay(failures)
+  def handle_info({:DOWN, monitor, :process, pid, reason}, %{monitor: monitor} = state) do
+    {outcome, failures, delay} = ConsumerSetup.reconnect_after_down(pid, state.connect_failures)
 
-    Logger.warning(
-      "EventWriter consumer reconciler NATS connection exited: #{inspect(reason)}, " <>
-        "reconnecting in #{delay}ms"
-    )
+    case outcome do
+      :planned ->
+        Logger.debug(
+          "EventWriter consumer reconciler NATS session grant expired; reconnecting to " <>
+            "re-authenticate"
+        )
+
+      :failed ->
+        Logger.warning(
+          "EventWriter consumer reconciler NATS connection exited: #{inspect(reason)}, " <>
+            "reconnecting in #{delay}ms"
+        )
+    end
 
     Process.send_after(self(), :connect, delay)
 

@@ -43,7 +43,6 @@ defmodule ServiceRadar.NATS.JetStreamPublishDenialTest do
 
     :ok =
       BrokerErrorLogFilter.install(
-        connection: :serviceradar_nats,
         endpoint: "127.0.0.1",
         credentials: "none"
       )
