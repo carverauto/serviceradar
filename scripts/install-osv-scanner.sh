@@ -2,7 +2,7 @@
 
 set -euo pipefail
 
-version="${OSV_SCANNER_VERSION:-v2.3.5}"
+version="${OSV_SCANNER_VERSION:-v2.7.1}"
 install_root="${RUNNER_TEMP:-${HOME}/.local}/bin"
 tmpdir="$(mktemp -d)"
 trap 'rm -rf "${tmpdir}"' EXIT
@@ -11,19 +11,19 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/install-download-integrity
 case "$(uname -s)-$(uname -m)" in
   Linux-x86_64|Linux-amd64)
     asset="osv-scanner_linux_amd64"
-    expected_sha256="${OSV_SCANNER_SHA256:-bb30c580afe5e757d3e959f4afd08a4795ea505ef84c46962b9a738aa573b41b}"
+    expected_sha256="${OSV_SCANNER_SHA256:-fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8}"
     ;;
   Linux-aarch64|Linux-arm64)
     asset="osv-scanner_linux_arm64"
-    expected_sha256="${OSV_SCANNER_SHA256:-fa46ad2b3954db5d5335303d45de921613393285d9a93c140b63b40e35e9ce50}"
+    expected_sha256="${OSV_SCANNER_SHA256:-983d22fbad9724514e3fcc6acc83b5fa64c5ffa6b0d9f510028f22c1b223ff81}"
     ;;
   Darwin-arm64)
     asset="osv-scanner_darwin_arm64"
-    expected_sha256="${OSV_SCANNER_SHA256:-b740efe0b08fb817865e818a498997d5f042f14b8eeafb6393176ce84dd09cf6}"
+    expected_sha256="${OSV_SCANNER_SHA256:-b22c02877a811c8f78956e8643efa554932b7378f590d13f8e97d4e9448a29f3}"
     ;;
   Darwin-x86_64)
     asset="osv-scanner_darwin_amd64"
-    expected_sha256="${OSV_SCANNER_SHA256:-3b1c72d59dcbad99fa4eb2c72bf2e82017f83e0268340e4b00af76a1fea32c85}"
+    expected_sha256="${OSV_SCANNER_SHA256:-b8420d5485ba792626315f1bf9a5a2046e971d38eea75bf9090c38852dbc3b1b}"
     ;;
   *)
     echo "Unsupported platform: $(uname -s)-$(uname -m)" >&2
@@ -31,7 +31,7 @@ case "$(uname -s)-$(uname -m)" in
     ;;
 esac
 
-if [[ "$version" != "v2.3.5" && -z "${OSV_SCANNER_SHA256:-}" ]]; then
+if [[ "$version" != "v2.7.1" && -z "${OSV_SCANNER_SHA256:-}" ]]; then
   expected_sha256=""
 fi
 
