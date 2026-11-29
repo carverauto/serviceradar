@@ -125,6 +125,9 @@ see `README-Docker.md`). NetFlow requires the warehouse: start the `flows`
 profile together with `--profile starrocks` and `STARROCKS_ENABLED=true`.
 Without it EventWriter acknowledges flow batches without storing them, and the
 dashboard NetFlow panel and `in:flows` are refused.
+For the supported warehouse versions and the 3.5 to 4.1 upgrade, Compose
+included, see
+[Installing the StarRocks warehouse](./helm-configuration.md#installing-the-starrocks-warehouse).
 
 The trap, flow, and BMP collectors together start with
 `STARROCKS_ENABLED=true docker compose --profile starrocks --profile network-ingest up -d`.
