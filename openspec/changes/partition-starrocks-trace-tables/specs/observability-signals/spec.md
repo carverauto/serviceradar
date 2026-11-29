@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: StarRocks trace detail lookups are time-bounded by the trace's fixed day
-On the StarRocks backend, when the trace detail page is opened from the traces list and the listed row carries a `day`, the link SHALL carry that `day` and the page SHALL look up the trace summary within the window from `day` to `day` plus one day plus the summary writer's horizon, and SHALL take only the row whose `(trace_id, day)` matches the link exactly. When no row matches, or the link carries no `day`, the page MUST look the summary up by trace id without a time bound and take the newest row. The span query SHALL always carry a time bound: the window derived from the summary when one is found, otherwise the window of the link's `day` or, without one, the last day. On the CNPG backend trace detail SHALL keep its current behavior, and the CNPG summary row shape is unchanged.
+On the StarRocks backend, when the trace detail page is opened from the traces list and the listed row carries a `day`, the link SHALL carry that `day` and the page SHALL look up the trace summary within the window from `day` to `day` plus one day plus the summary writer's horizon, and SHALL take only the row whose `(trace_id, day)` matches the link exactly. When no row matches, or the link carries no `day`, the page MUST look the summary up by trace id without a time bound and take the newest row. The span query SHALL always carry a time bound: the window derived from the summary when one is found, otherwise the window of the link's `day` or, without one, the last day. It SHALL return every retained span of the trace id within that window, the whole trace as today, so for a split trace the span list can include spans counted in another row's aggregates. On the CNPG backend trace detail SHALL keep its current behavior, and the CNPG summary row shape is unchanged.
 
 #### Scenario: Opening a trace from the list
 - **WHEN** a user selects a trace in the traces list with StarRocks enabled
@@ -15,6 +15,10 @@ On the StarRocks backend, when the trace detail page is opened from the traces l
 #### Scenario: A split trace with a newer row in the same window
 - **WHEN** a link carries `day` D and the same trace has a later-day row whose `timestamp` also lies in D's window and is newer
 - **THEN** the page opens the row keyed by D
+
+#### Scenario: Detail of a split trace shows the whole trace
+- **WHEN** a link opens one row of a split trace and the span window also covers spans that belong to the trace's other row
+- **THEN** the span list includes those spans, while the header shows the opened row's aggregates
 
 #### Scenario: The linked row has expired
 - **WHEN** no row of the trace has the link's `day`

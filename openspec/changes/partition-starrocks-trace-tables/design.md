@@ -61,20 +61,22 @@ them from every selection and aggregate, and the writer picks them up once
 the clock passes them (Decision 2). Spans from a host whose clock runs ahead
 therefore appear late rather than wrong.
 
-Each summary row owns a **span interval** `[span_from, span_to)`, stored on
-the row and fixed when the row is created (Decision 2). A trace's intervals
-are disjoint, so every span of the trace belongs to at most one row, and a
-row's aggregates are computed over exactly the visible spans in its own
-interval. For a row with day `D`, the interval lies inside
-`W(D) = [D - H, D + 1 day + H)` and contains the span the row was created
-from, which lies in `[D, D + 1 day)`.
+A row with day `D` has the **row window** `W(D) = [D - H, D + 1 day + H)`.
+A span **belongs** to the existing row of its trace with the greatest day
+whose window contains it; a span no such row contains starts a new row
+(Decision 2). Every span therefore belongs to exactly one row, and a row's
+aggregates are computed from the visible spans that belong to it and no
+others. A row that no longer owns any span at or after its own day is
+**retired** (Decision 2): it is rewritten with `span_count = 0`, ignored when
+spans are assigned, and excluded by every StarRocks summary reader.
 
-Every StarRocks summary row therefore satisfies, with `day` a UTC midnight:
+Every live (not retired) StarRocks summary row therefore satisfies, with
+`day` a UTC midnight:
 
-- **I1** `day <= timestamp`, because the creating span is `>= D` and stays in
-  the row's interval.
+- **I1** `day <= timestamp`, because it owns a span at or after its day and
+  `timestamp` is its newest span.
 - **I2** `timestamp - H < day + 1 day`, that is `date(timestamp - H) <= day`,
-  because every span in the interval is `< D + 1 day + H`.
+  because every span it owns lies in `W(D)`.
 
 Readers rely on nothing else.
 
@@ -82,8 +84,7 @@ Readers rely on nothing else.
 
 ### Decision 1: Partition summaries on a fixed `day`
 
-`otel_trace_summaries` gains `day DATETIME NOT NULL` and the interval columns
-`span_from DATETIME NOT NULL` and `span_to DATETIME NOT NULL`:
+`otel_trace_summaries` gains `day DATETIME NOT NULL`:
 
 ```
 PRIMARY KEY (trace_id, day)
@@ -95,11 +96,19 @@ ORDER BY (`timestamp`)
 
 A StarRocks primary-key table must include its partition column in the key.
 `day` is assigned once, when the row is created: the UTC date of the
-earliest visible span known at that moment that no existing row owns. It
-never changes afterwards, so a summary row never moves partition. Late spans
-upsert the row in place under its existing `(trace_id, day)`, as they upsert
-on `trace_id` today. There is no insert-then-delete and no window in which a
-trace shows twice or not at all.
+earliest visible span it is created from. It never changes afterwards, so a
+summary row never moves partition. Late spans upsert the row in place under
+its existing `(trace_id, day)`, as they upsert on `trace_id` today. There is
+no insert-then-delete and no window in which a trace shows twice or not at
+all.
+
+This fixed first-span day is the decision, approved by the user, and it
+supersedes three things the original request named: the key
+`day = date_trunc('day', timestamp)`, the insert-then-delete move of a
+summary across midnight, and a list link carrying the row's timestamp. A
+trace summarized at 23:50 and updated at 00:10 stays under the earlier day's
+key, and the list link carries `day` (Decision 5). The moving-day scheme is
+listed under the rejected alternatives with its reasons.
 
 ### Decision 2: One builder assigns every span to exactly one row
 
@@ -114,33 +123,36 @@ every visible span of one event-time day (Decision 7).
 
 For each trace with selected spans:
 
-1. Look up the trace's existing rows whose interval can contain a selected
-   span: `day` from `date(<earliest selected> - H)` to
+1. Look up the trace's live rows whose window can contain a selected span:
+   `day` from `date(<earliest selected> - H)` to
    `date(<newest selected> + H)`, two or three day partitions.
-2. A selected span inside an existing row's interval belongs to that row.
-   Intervals are disjoint, so the owner is unique. A span stamped earlier
-   than the row's other spans, but inside its interval, joins that row and
-   leaves its key alone.
+2. A selected span belongs to the live row with the greatest day whose
+   window contains it. A span stamped earlier than the row's other spans, but
+   inside its window, joins that row and leaves its key alone.
 3. The remaining selected spans are consumed in successive row windows: take
-   the earliest unowned span `e`, create a row with `day = date(e)` and the
-   interval `W(day)` clipped to the gap between existing intervals that
-   contains `e`, and assign it every remaining span in that interval. Repeat
-   until every selected span has a row. One pass may therefore create as many
-   `(trace_id, day)` rows as the spans need. An existing row with the same
-   day would own `e`, so a new key never collides with one.
-4. Every row a span was assigned to has its aggregates recomputed from the
-   visible spans in its own interval only.
+   the earliest unowned span `e`, create a row with `day = date(e)`, and
+   assign it every remaining span its window contains. Repeat until every
+   selected span has a row. One pass may therefore create as many
+   `(trace_id, day)` rows as the spans need. A retired row with the same key
+   is reused.
+4. A new row takes from an older row every span in their overlapping windows,
+   because ownership goes to the greatest day. Every row whose owned spans
+   changed, selected or taken, is recomputed from the visible spans that
+   belong to it. A row left owning no span at or after its day is retired,
+   and the spans it still owned are assigned again by steps 2 and 3, which
+   can only place them in rows of earlier days, so the loop ends.
 
 The watermark advances only after the builder has written a row for every
 selected span; a failed statement fails the run and the watermark holds.
 
-A span outside every existing row's interval therefore does not reattach to
-an older partition: it gets a row under its own day, which the list shows as
-a separate entry. The builder counts each new row of a trace that already had
-one (`[:serviceradar, :trace_summaries, :split]` telemetry). Such a trace runs
-longer than a day past its first day; today's summary of it covers only the
-spans inside the candidate floor, so no summary content is lost relative to
-the current behavior.
+A span outside every live row's window therefore does not reattach to an
+older partition: it gets a row under its own day, which the list shows as a
+separate entry. That happens to a trace that still emits spans more than `H`
+past the end of its first row's day, for example one that starts in the last
+hours before midnight and runs past `H` after it. Today's summary of such a
+trace covers only the spans inside the candidate floor, so no summary
+content is lost relative to the current behavior. How often it happens is
+measured from the resulting rows (task 7.3); there is no runtime counter.
 
 `RefreshTraceSummariesWorker`'s skip check considers both sources of
 selected spans: `run_warehouse_upsert/2` runs the builder when
@@ -172,7 +184,8 @@ measured before and after on trace detail (see tasks).
 day >= date_trunc('day', <start> - INTERVAL H SECOND) AND day <= <end>
 ```
 
-next to the existing closed `timestamp` bounds. It cannot drop a row the
+next to the existing closed `timestamp` bounds, together with
+`span_count > 0`, which skips retired rows. It cannot drop a live row the
 `timestamp` bounds keep: for such a row, I1 gives `day <= timestamp <= end`,
 and I2 gives `day >= date(timestamp - H) >= date(start - H)`. A predicate on
 `timestamp` alone cannot prune a table partitioned on `day`. For
@@ -216,7 +229,10 @@ On the StarRocks backend `TraceLive.Show` loads in this order:
    served by the `trace_id` bloom filter in every retained partition. For a
    split trace it returns the newest row.
 3. The span query uses the window `derive_span_window/1` derives from the
-   summary. When there is no summary, or the summary carries no usable times,
+   summary and reads every retained span of the trace id in it, the whole
+   trace as today, not only the spans the selected row owns. For a split
+   trace the span list can therefore include spans counted in another row's
+   aggregates; that is accepted. When there is no summary, or the summary carries no usable times,
    it uses `[D, D + 1 day + H]` padded as today when `D` is known, otherwise
    the last day. A trace with spans and no summary is one the writer has not
    reached yet, so that window holds it. On StarRocks the span query never
@@ -241,31 +257,60 @@ the CNPG `DataRetentionWorker` are unchanged.
 
 ### Decision 7: A one-shot migration at upgrade
 
-The StarRocks schema migrator runs version 0047 once, as a code step rather
-than a SQL file, because the summaries are re-derived with the Decision 2
-builder:
+The StarRocks schema migrator runs version 0047 as a code step rather than a
+SQL file, because the summaries are re-derived with the Decision 2 builder.
+Each run starts by inspecting the schema of `otel_traces`,
+`otel_trace_summaries` and their `__0047` counterparts (partition column, sort
+key and columns from `information_schema`), not by trusting the temporary
+names, and continues from the first step whose result is not there:
 
-1. Drop any leftover `otel_traces__0047` and `otel_trace_summaries__0047`
-   from an earlier failed run, then create both with the new layouts.
-2. `INSERT INTO otel_traces__0047 SELECT ... FROM otel_traces`, one day of
-   in-retention spans per statement, which re-sorts them by the new key.
-3. Re-derive the summaries from `otel_traces__0047` into
-   `otel_trace_summaries__0047` with the builder, one event-time day per
-   statement in ascending order, so each trace's rows and intervals are what
-   the live writer would have produced from the same spans. No summary row
-   is copied.
-4. Swap `otel_traces` with `otel_traces__0047` and `otel_trace_summaries` with
-   `otel_trace_summaries__0047`, drop `traces_stats_5m` and `spans_red_1h`,
-   recreate them against the new `otel_traces` from the newest shipped
-   definitions and their refresh ALTERs, force a refresh, and drop the two
-   old tables. RollupFreshness routes the views' reads to the raw table until
+1. **Spans copied.** If `otel_traces` has the old layout: create
+   `otel_traces__0047` with the new layout unless a table of that name with
+   the new layout exists (any other `otel_traces__0047` is dropped first), then
+   copy in-retention spans into it one day per statement, re-sorting them by
+   the new key. A day whose row count already matches the source is skipped,
+   and a copy is an upsert on the primary key, so a repeated day is harmless.
+2. **Summaries derived.** The source is the new-layout span table: the
+   canonical `otel_traces` once it has the new layout, otherwise
+   `otel_traces__0047` after every in-retention day's count matches. The step
+   never derives from an empty or old-layout span table. If
+   `otel_trace_summaries` has the old layout, drop any
+   `otel_trace_summaries__0047`, create it with the new layout and derive into
+   it with the builder, one event-time day per statement in ascending order.
+   A run interrupted here starts this step over. No summary row is copied.
+3. **Rollups dropped, spans swapped.** If `otel_traces` has the old layout:
+   drop `traces_stats_5m` and `spans_red_1h`, then swap `otel_traces` with
+   `otel_traces__0047`.
+4. **Summaries swapped.** If `otel_trace_summaries` has the old layout, swap
+   it with `otel_trace_summaries__0047`. A run interrupted between steps 3 and
+   4 finds the spans already in the new layout under the canonical name, and
+   step 2 re-derives from them if the temporary summary table is missing or
+   incomplete.
+5. **Rollups recreated.** Recreate `traces_stats_5m` and `spans_red_1h`
+   against the new `otel_traces` from the newest shipped definitions and
+   their refresh ALTERs if either is missing or inactive, and force a
+   refresh. RollupFreshness routes the views' reads to the raw table until
    they are fresh, as it already does.
+6. **Cleanup.** Drop every remaining `__0047` table; after the swaps they hold
+   the old layouts.
 
-A run is idempotent: a table that already has the new layout is not
-migrated again, and a run that stopped before the swap starts over from step
-1. If the step fails, the operator re-runs the migrator. The fresh-install
+A run over a warehouse where both canonical tables have the new layout, both
+rollups are active and no `__0047` table remains does nothing, so the step is
+idempotent. If it fails, the operator re-runs the migrator. The fresh-install
 path is the same steps over empty tables. `PartitionRebuild` is unchanged
 except that it leaves these two tables to this step.
+
+**Replay semantics.** Step 2 derives in event-time order, so a trace's
+earliest retained span creates its first row. Worked example, with `H` of
+4 hours and a trace whose spans are stamped Monday 23:00 and Tuesday 02:00:
+the replay derives Monday first and creates the row `(trace, Monday)` from
+the 23:00 span; the 02:00 span lies in Monday's window, which ends Tuesday
+04:00, and no later row exists, so it joins that row. The result is one row
+keyed by Monday, `span_count` 2, `timestamp` Tuesday 02:00. The live writer
+can key the same trace differently when spans arrive out of order: if the
+02:00 span is summarized first it creates `(trace, Tuesday)`, and the late
+23:00 span then lies in Tuesday's window (from Monday 20:00) and joins that
+row. The migration does not try to reproduce arrival order.
 
 Spans and summary writes that arrive during the migration may be lost or
 summarized late, a short gap in trace data that we accept for these demo
@@ -289,10 +334,12 @@ installations. After the release, SRQL reads the partitioned tables with the
   marker selecting the read and write targets. Dropped: every reviewed race
   in it came from keeping two tables live at once, and the only StarRocks
   installations are demo environments where a short gap is acceptable.
-- **Overlapping row windows.** Letting a span count in every row whose
-  window contains it leaves the older row stale when only the newer one is
-  refreshed, and letting a later row take spans an earlier row already owns
-  can empty that row. Disjoint intervals fixed at creation avoid both.
+- **Count a span in every row whose window contains it.** Rejected: the
+  older row goes stale when only the newer one is refreshed. Each span
+  belongs to one row, the greatest-day row containing it.
+- **Fix each row's span interval at creation.** Rejected: it overrides the
+  approved ownership rule, keeping in an older row a late span that the
+  greatest-day rule gives to the newer one.
 - **Partition on `date_trunc('day', timestamp)` with `timestamp` in the key.**
   Rejected: every late span would add a row instead of replacing one.
 - **Partition on the root span's start day.** Rejected: a late root span
@@ -318,13 +365,15 @@ installations. After the release, SRQL reads the partitioned tables with the
 
 - **Trace gap at upgrade.** Writes during the migration may be lost or
   summarized late (Decision 7).
-- **Split traces.** A trace receiving spans more than a day after its first
-  day shows as two or more list entries. Rare, counted by telemetry, and
-  consistent with the reader bound.
+- **Split traces.** A trace still emitting spans more than `H` past the end
+  of its first row's day shows as two or more list entries, consistent with
+  the reader bound. Frequency is measured from the rows.
+- **Retired rows.** A row emptied by a newer one stays in its partition with
+  `span_count = 0` until it expires; readers skip it.
 - **Clock-ahead hosts.** Spans stamped more than `S` in the future are not
   summarized until the clock reaches them, so they appear late.
-- **Writer read cost.** A refresh recomputes each touched row over its whole
-  interval instead of the candidate floor, a bloom-filtered read of two or
+- **Writer read cost.** A refresh recomputes each touched row from all the
+  spans it owns instead of the candidate floor, a bloom-filtered read of two or
   three span partitions per touched trace.
 - **Trace detail span lookup loses its short-key index.** Mitigated by the
   mandatory time bound and the bloom filter, and measured before rollout.
