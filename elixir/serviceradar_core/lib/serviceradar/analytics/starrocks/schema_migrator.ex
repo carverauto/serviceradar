@@ -240,7 +240,7 @@ defmodule ServiceRadar.Analytics.StarRocks.SchemaMigrator do
   def connection_opts(config) do
     config
     |> MySQL.connection_opts()
-    |> Keyword.drop([:database])
+    |> Keyword.delete(:database)
     |> Keyword.merge(
       name: @conn,
       pool_size: 1,
