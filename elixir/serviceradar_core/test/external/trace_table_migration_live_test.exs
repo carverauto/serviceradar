@@ -95,6 +95,76 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
       assert Enum.reject(sent.(), &read_only?/1) == []
     end
 
+    test "the span copy keeps only the in-retention part of the hour holding the cutoff", ctx do
+      old_warehouse!(ctx)
+      trace = "e022000000000000000000000000000e"
+
+      spans!(ctx, [
+        span(trace, "early", at(-3, ~T[10:10:00])),
+        span(trace, "edge", at(-3, ~T[10:15:00])),
+        span(trace, "kept", at(-3, ~T[10:15:01]))
+      ])
+
+      # Three days' retention from 10:15:00.5 puts the cutoff half a second
+      # after the edge span, inside the hour all three share.
+      clock = %{
+        now: at(0, ~T[10:15:00.500000]),
+        retention_days: [{"otel_traces", 3}, {"otel_trace_summaries", 3}]
+      }
+
+      assert TraceTableMigration.run(state(ctx, clock)) == :ok
+      assert span_ids(ctx, trace) == ["kept"]
+    end
+
+    test "an initial copy that leaves a planned hour short stops before any swap", ctx do
+      old_warehouse!(ctx)
+
+      spans!(ctx, [
+        span("f023000000000000000000000000000f", "a", at(-2, ~T[08:00:00])),
+        span("f023000000000000000000000000000f", "b", at(-2, ~T[09:00:00]))
+      ])
+
+      # The first hourly copy reports success without copying anything.
+      short = skip_once(ctx.query, ~r/^INSERT INTO \S+\.otel_traces__0047/)
+
+      assert {:error, {:span_copy_incomplete, [_hour]}} =
+               TraceTableMigration.run(state(ctx, %{query: short}))
+
+      refute spans_swapped?(ctx)
+      assert TraceTableMigration.run(state(ctx)) == :ok
+      assert span_ids(ctx, "f023000000000000000000000000000f") == ["a", "b"]
+    end
+
+    test "a pre-swap copy that leaves a planned hour short stops before any swap", ctx do
+      old_warehouse!(ctx)
+      trace = "a024000000000000000000000000000a"
+      spans!(ctx, [span(trace, "a", at(-2, ~T[08:00:00]))])
+      {:ok, arrived} = Agent.start_link(fn -> false end)
+
+      # A span arrives while the summaries are derived; from then on every
+      # copy statement reports success without copying.
+      query = fn sql ->
+        cond do
+          sql =~ ~r/^INSERT INTO \S+\.otel_trace_summaries__0047/ and
+              not Agent.get(arrived, & &1) ->
+            Agent.update(arrived, fn _ -> true end)
+            spans!(ctx, [span(trace, "late", at(-2, ~T[09:00:00]), parent: "a")])
+            ctx.query.(sql)
+
+          sql =~ ~r/^INSERT INTO \S+\.otel_traces__0047/ and Agent.get(arrived, & &1) ->
+            {:ok, %{columns: [], rows: [], num_rows: 0}}
+
+          true ->
+            ctx.query.(sql)
+        end
+      end
+
+      assert {:error, {:span_copy_incomplete, [_hour]}} =
+               TraceTableMigration.run(state(ctx, %{query: query}))
+
+      refute spans_swapped?(ctx)
+    end
+
     test "a run interrupted during a rollup's middle day refresh completes on the next run",
          ctx do
       old_warehouse!(ctx)
@@ -749,6 +819,37 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
 
     "('#{trace}', '#{span}', #{lit(ts)}, #{parent}, 'op-#{span}', 1, #{start_ns}, " <>
       "#{start_ns + 1_000_000}, 'example-service', 0, #{lit(created)})"
+  end
+
+  # Reports success for the first statement matching `pattern` without running it.
+  defp skip_once(query, pattern) do
+    {:ok, skipped} = Agent.start_link(fn -> false end)
+
+    fn sql ->
+      if sql =~ pattern and not Agent.get_and_update(skipped, &{&1, true}),
+        do: {:ok, %{columns: [], rows: [], num_rows: 0}},
+        else: query.(sql)
+    end
+  end
+
+  defp span_ids(ctx, trace) do
+    {:ok, %{rows: rows}} =
+      ctx.query.(
+        "SELECT span_id FROM #{ctx.database}.otel_traces WHERE trace_id = '#{trace}' " <>
+          "ORDER BY span_id"
+      )
+
+    Enum.map(rows, fn [id] -> id end)
+  end
+
+  defp spans_swapped?(ctx) do
+    {:ok, %{rows: [[sort_key]]}} =
+      ctx.query.(
+        "SELECT SORT_KEY FROM information_schema.tables_config " <>
+          "WHERE TABLE_SCHEMA = '#{ctx.database}' AND TABLE_NAME = 'otel_traces'"
+      )
+
+    sort_key == "`timestamp`, `trace_id`"
   end
 
   # Fails the nth statement matching `pattern`, once.

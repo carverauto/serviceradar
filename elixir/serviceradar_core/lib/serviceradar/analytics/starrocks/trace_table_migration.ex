@@ -621,13 +621,15 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableMigration do
   defp tmp(table), do: table <> @suffix
   defp qualified(state, table), do: "#{state.database}.#{table}"
 
-  defp day_range(%Date{} = day) do
-    from = DateTime.new!(day, ~T[00:00:00], "Etc/UTC")
-    {literal(from), literal(DateTime.shift(from, day: 1))}
-  end
+  defp day_range(%Date{} = day), do: {"'#{day} 00:00:00'", "'#{Date.add(day, 1)} 00:00:00'"}
 
-  defp literal(%DateTime{} = instant),
-    do: "'" <> Calendar.strftime(instant, "%Y-%m-%d %H:%M:%S") <> "'"
+  # A UTC DATETIME literal with microseconds, as the summary builder renders it.
+  defp literal(%DateTime{} = instant) do
+    naive = instant |> DateTime.shift_zone!("Etc/UTC") |> DateTime.to_naive()
+    {micros, _precision} = naive.microsecond
+    fraction = micros |> Integer.to_string() |> String.pad_leading(6, "0")
+    "'" <> Calendar.strftime(naive, "%Y-%m-%d %H:%M:%S") <> "." <> fraction <> "'"
+  end
 
   defp to_date(%NaiveDateTime{} = value), do: NaiveDateTime.to_date(value)
   defp to_date(%DateTime{} = value), do: DateTime.to_date(value)
