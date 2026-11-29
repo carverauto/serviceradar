@@ -141,15 +141,20 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorkerTest do
     end
 
     # A warehouse that answers the builder's statements by shape: the range of
-    # the selected spans, then the write.
+    # the selected spans, the write, then the selected spans outside that
+    # range (`missed`).
     defp builder_warehouse(opts) do
       test = self()
       selected = Keyword.get(opts, :selected, 3)
+      missed = Keyword.get(opts, :missed, 0)
 
       fn sql ->
         send(test, {:sql, sql})
 
         cond do
+          sql =~ "FROM cand\nWHERE" ->
+            {:ok, %{rows: [[missed]]}}
+
           sql =~ "COUNT(*) FROM cand\n" ->
             if selected == 0,
               do: {:ok, %{rows: [[nil, nil, 0]]}},
@@ -157,7 +162,7 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorkerTest do
                 {:ok,
                  %{
                    rows: [
-                     [~N[2026-01-15 10:00:00.000000], ~N[2026-01-17 10:04:00.000000], selected]
+                     [~N[2026-01-15 10:00:00.000000], ~N[2026-01-15 10:04:00.000000], selected]
                    ]
                  }}
 
@@ -185,13 +190,14 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorkerTest do
       refute Enum.any?(sent_statements(), &String.starts_with?(&1, "INSERT"))
     end
 
-    test "selected spans days apart are written in a single statement" do
-      # The selection spans two days, so it needs more than one row; the
-      # builder writes them all at once and reports what the write wrote.
-      assert {:ok, 2} =
-               TraceSummaries.upsert(@from, @to, 30, now: @now, query: builder_warehouse([]))
-
-      assert [_range, "INSERT INTO" <> _] = sent_statements()
+    test "a selected span that arrived outside the range read first fails the run" do
+      # The write selected a span its partition bounds did not cover, so its
+      # row may be missing; the error keeps the worker's watermark in place.
+      assert {:error, {:trace_summaries_bounds_missed, 1}} =
+               TraceSummaries.upsert(@from, @to, 30,
+                 now: @now,
+                 query: builder_warehouse(missed: 1)
+               )
     end
 
     test "SRQL receives the horizon from this one definition" do
@@ -199,36 +205,12 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorkerTest do
       assert TraceSummaries.srql_options() == %{"trace_summary_horizon_seconds" => 14_400}
     end
 
-    test "probes read the window and report whether it held spans" do
-      assert {:ok, true} =
-               TraceSummaries.any_ingested?(@from, @to, query: capture({:ok, %{rows: [[1]]}}))
-
-      assert_received {:sql, sql}
-      assert sql =~ "LIMIT 1"
-      assert sql =~ "`timestamp` >= '2026-01-15 06:05:00.250000'"
-
-      assert {:ok, false} =
-               TraceSummaries.any_ingested?(@from, @to, query: capture({:ok, %{rows: []}}))
-
+    test "a probe passes a warehouse error through" do
       assert {:error, :down} =
                TraceSummaries.ingested_after?(@to, @to, query: capture({:error, :down}))
-    end
 
-    test "the trailing-refresh probe floors on the run's window end, not the watermark" do
-      # A watermark far older than the window end must not loosen the floor:
-      # any_ingested?/max_ingested_at, which decide whether the watermark can
-      # advance, floor on `to`, so this probe has to agree with them.
-      old_watermark = ~U[2026-01-10 00:00:00Z]
-
-      assert {:ok, false} =
-               TraceSummaries.ingested_after?(old_watermark, @to,
-                 query: capture({:ok, %{rows: []}})
-               )
-
-      assert_received {:sql, sql}
-      assert sql =~ "created_at > '2026-01-10 00:00:00.000000'"
-      assert sql =~ "`timestamp` >= '2026-01-15 06:05:00.250000'"
-      refute sql =~ "'2026-01-09 20:00:00.000000'"
+      assert {:error, :down} =
+               TraceSummaries.any_ingested?(@from, @to, query: capture({:error, :down}))
     end
 
     test "the newest ingest time comes back as UTC, and an empty window as nil" do

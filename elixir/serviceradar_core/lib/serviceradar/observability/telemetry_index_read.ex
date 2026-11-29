@@ -268,12 +268,12 @@ defmodule ServiceRadar.Observability.TelemetryIndexRead do
   end
 
   # The StarRocks summary table holds a row per trace and day; the index
-  # serves one row per trace, its newest live row, before filtering, paging
+  # serves one row per trace, its newest row, before filtering, paging
   # and counting, so the JSON:API id stays the trace id.
   defp source("otel_trace_summaries" = table) do
     "(SELECT * FROM (SELECT s.*, ROW_NUMBER() OVER (PARTITION BY s.`trace_id` " <>
-      "ORDER BY s.`timestamp` DESC, s.`day` DESC) AS trace_row FROM #{Env.table(table)} s " <>
-      "WHERE s.`span_count` > 0) ranked WHERE trace_row = 1) trace_summaries"
+      "ORDER BY s.`timestamp` DESC, s.`day` DESC) AS trace_row FROM #{Env.table(table)} s" <>
+      ") ranked WHERE trace_row = 1) trace_summaries"
   end
 
   defp source(table), do: Env.table(table)

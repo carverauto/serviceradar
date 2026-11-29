@@ -37,8 +37,8 @@
 ## 3. Summary builder and writer
 
 - [ ] 3.1 Expose the candidate floor as `TraceSummaries.horizon_seconds/0`,
-      documented as safe to raise and unsafe to lower while rows written
-      under the larger value remain.
+      documented as a code constant whose change must ship with a
+      re-derivation of the summary table.
 - [ ] 3.2 One summary builder for writer and migration: select, as today,
       the spans ingested in the window at or after the candidate floor;
       assign each selected span to the row, among those whose window

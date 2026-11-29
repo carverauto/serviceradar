@@ -3,7 +3,6 @@ defmodule ServiceRadar.Observability.TelemetryIndexReadTest do
 
   alias Ash.Error.Query.InvalidQuery
   alias AshJsonApi.Resource.Info
-  alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Analytics.StarRocks
   alias ServiceRadar.Monitoring.OcsfEvent
   alias ServiceRadar.Observability.JsonApiCompositeId
@@ -397,51 +396,6 @@ defmodule ServiceRadar.Observability.TelemetryIndexReadTest do
     refute summary_sql =~ "`error_rate`"
   end
 
-  test "the CNPG summary index serves the trace id as the id and no day" do
-    with_starrocks(false)
-    actor = SystemActor.system(:telemetry_index_read_test)
-    test = self()
-
-    stored = struct(OtelTraceSummary, %{trace_id: "abc123", span_count: 2})
-
-    assert {:ok, %Ash.Page.Offset{results: [served]}} =
-             OtelTraceSummary
-             |> Ash.Query.for_read(:api_index, %{}, actor: actor)
-             |> Ash.Query.set_context(%{
-               cnpg_read: fn data_layer_query ->
-                 send(test, {:cnpg_read, data_layer_query})
-                 {:ok, [stored]}
-               end
-             })
-             |> Ash.read(actor: actor, page: [limit: 10])
-
-    assert_received {:cnpg_read, _data_layer_query}
-    assert served.day == nil
-
-    assert [%{"id" => "abc123", "attributes" => attributes}] =
-             serialize(OtelTraceSummary, [served])["data"]
-
-    assert Map.get(attributes, "day") == nil
-  end
-
-  test "the summary index refuses to filter or sort on the warehouse-only day" do
-    with_starrocks(false)
-
-    filtered =
-      OtelTraceSummary
-      |> Ash.Query.for_read(:api_index)
-      |> Ash.Query.filter(day == ^~U[2026-01-03 00:00:00Z])
-
-    refute filtered.valid?
-
-    sorted =
-      OtelTraceSummary
-      |> Ash.Query.for_read(:api_index)
-      |> Ash.Query.sort(day: :desc)
-
-    refute sorted.valid?
-  end
-
   @sampled_at ~U[2026-01-01 00:00:00.000000Z]
   @sampled_at_sql "2026-01-01 00:00:00.000000"
 
@@ -580,20 +534,6 @@ defmodule ServiceRadar.Observability.TelemetryIndexReadTest do
     assert Map.get(row["attributes"], Atom.to_string(field)) == nil
     refute row["id"] == encoded_primary_key(resource, Map.put(record, field, ""))
     refute row["id"] == encoded_primary_key(resource, Map.put(record, field, <<0x1F>>))
-  end
-
-  defp serialize(resource, records) do
-    %AshJsonApi.Request{
-      url: "http://example.test/api/v2",
-      includes_keyword: [],
-      fields: %{},
-      route: %{},
-      domain: ServiceRadar.Observability,
-      all_domains: [ServiceRadar.Observability],
-      resource: resource
-    }
-    |> AshJsonApi.Serializer.serialize_many(offset_page(records), [], %{})
-    |> Jason.decode!()
   end
 
   defp prepared_record(resource, record) do

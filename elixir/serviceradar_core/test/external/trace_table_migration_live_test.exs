@@ -16,12 +16,12 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
 
   use ExUnit.Case, async: false
 
+  alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Analytics.StarRocks
   alias ServiceRadar.Analytics.StarRocks.Schema
   alias ServiceRadar.Analytics.StarRocks.TraceSummaries
   alias ServiceRadar.Analytics.StarRocks.TraceTableMigration
   alias ServiceRadar.Observability.OtelTraceSummary
-  alias ServiceRadar.Observability.TelemetryIndexRead
 
   @moduletag :external
   @moduletag :starrocks_live
@@ -249,6 +249,66 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
              ]
     end
 
+    test "one batch of spans days apart gives every row only spans inside its window", ctx do
+      trace = "c017000000000000000000000000000c"
+      created = at(-6, ~T[12:00:30])
+
+      spans!(ctx, [
+        span(trace, "mon", at(-6, ~T[12:00:00]), created: created),
+        span(trace, "tue", at(-5, ~T[05:00:00]), parent: "mon", created: created),
+        span(trace, "wed", at(-4, ~T[01:00:00]), parent: "mon", created: created),
+        span(trace, "thu", at(-3, ~T[01:00:00]), parent: "mon", created: created)
+      ])
+
+      refresh!(ctx, at(-6, ~T[12:00:00]), at(-6, ~T[12:01:00]))
+
+      # Candidates on -6, -5, -4 and -3; each span goes to the earliest
+      # candidate whose window holds it, and the -3 candidate owns nothing.
+      assert rows_of(ctx, trace) == [
+               {trace, day(-6), at(-6, ~T[12:00:00]), 1},
+               {trace, day(-5), at(-4, ~T[01:00:00]), 2},
+               {trace, day(-4), at(-3, ~T[01:00:00]), 1}
+             ]
+
+      h = TraceSummaries.horizon_seconds()
+
+      for {_trace, row_day, ts, _count} <- rows_of(ctx, trace) do
+        start = DateTime.new!(row_day, ~T[00:00:00], "Etc/UTC")
+        assert DateTime.compare(ts, DateTime.shift(start, second: -h)) != :lt
+        assert DateTime.compare(ts, DateTime.shift(start, second: 86_400 + h)) == :lt
+      end
+    end
+
+    test "the probes count a span stamped at the candidate floor and not one before it",
+         ctx do
+      opts = builder_opts(ctx)
+      from = at(-2, ~T[15:00:00])
+      to = at(-2, ~T[15:01:00])
+      old_watermark = at(-5, ~T[00:00:00])
+
+      spans!(ctx, [
+        span("e018000000000000000000000000000e", "early", at(-2, ~T[11:00:59]),
+          created: at(-2, ~T[15:00:30])
+        )
+      ])
+
+      # The floor is four hours before the window's end, 11:01, whatever the watermark.
+      assert {:ok, false} = TraceSummaries.any_ingested?(from, to, opts)
+      assert {:ok, false} = TraceSummaries.ingested_after?(old_watermark, to, opts)
+      assert {:ok, nil} = TraceSummaries.max_ingested_at(from, to, opts)
+
+      spans!(ctx, [
+        span("e018000000000000000000000000000e", "edge", at(-2, ~T[11:01:00]),
+          created: at(-2, ~T[15:00:40])
+        )
+      ])
+
+      assert {:ok, true} = TraceSummaries.any_ingested?(from, to, opts)
+      assert {:ok, true} = TraceSummaries.ingested_after?(old_watermark, to, opts)
+      assert {:ok, newest} = TraceSummaries.max_ingested_at(from, to, opts)
+      assert DateTime.compare(newest, at(-2, ~T[15:00:40])) == :eq
+    end
+
     test "the candidate floor admits a span stamped at it and not one stamped before", ctx do
       trace = "d010000000000000000000000000000d"
       spans!(ctx, [span(trace, "s1", at(-3, ~T[10:00:00]))])
@@ -331,25 +391,35 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
 
       # Oldest first, one per page: a read that paged or sorted before keeping
       # one row per trace would return the day -3 row here.
-      query =
-        OtelTraceSummary
-        |> Ash.Query.for_read(:api_index)
-        |> Ash.Query.sort(timestamp: :asc)
-        |> Ash.Query.limit(1)
-        |> Ash.Query.page(count: true)
-        |> Ash.Query.set_context(%{starrocks_query: ctx.query})
+      actor = SystemActor.system(:trace_table_migration_live_test)
 
-      assert {:ok, [row], %{full_count: 2}} =
-               TelemetryIndexRead.read(
-                 query,
-                 :data_layer_query,
-                 [table: "otel_trace_summaries"],
-                 %{}
-               )
+      assert {:ok, %Ash.Page.Offset{results: [row], count: 2} = page} =
+               OtelTraceSummary
+               |> Ash.Query.for_read(:api_index, %{}, actor: actor)
+               |> Ash.Query.sort(timestamp: :asc)
+               |> Ash.Query.set_context(%{starrocks_query: ctx.query})
+               |> Ash.read(actor: actor, page: [limit: 1, count: true])
 
       assert row.trace_id == older
-      assert DateTime.compare(row.timestamp, at(-2, ~T[10:00:00])) == :eq
-      assert AshJsonApi.Resource.encode_primary_key(row) == older
+
+      body =
+        %AshJsonApi.Request{
+          url: "http://example.test/api/v2",
+          includes_keyword: [],
+          fields: %{},
+          route: %{},
+          domain: ServiceRadar.Observability,
+          all_domains: [ServiceRadar.Observability],
+          resource: OtelTraceSummary
+        }
+        |> AshJsonApi.Serializer.serialize_many(page, [], %{})
+        |> Jason.decode!()
+
+      assert [%{"id" => ^older, "attributes" => attributes}] = body["data"]
+      assert {:ok, served_day, 0} = DateTime.from_iso8601(attributes["day"])
+      assert DateTime.to_date(served_day) == day(-2)
+      assert {:ok, served_ts, 0} = DateTime.from_iso8601(attributes["timestamp"])
+      assert DateTime.compare(served_ts, at(-2, ~T[10:00:00])) == :eq
     end
   end
 

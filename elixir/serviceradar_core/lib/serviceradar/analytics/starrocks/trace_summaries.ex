@@ -15,19 +15,21 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
   ## Rows
 
   The summary table is partitioned by a stored `day` and keyed
-  `(trace_id, day)` (OpenSpec `partition-starrocks-trace-tables`). `day` is
-  the UTC date of the earliest span a row is created from and never changes
-  afterwards, so a row never moves partition. `created_at` is the instant the
-  row was first written and never changes either. A row with day `D` has the
-  window `[D - H, D + 1 day + H)`, `H` being `horizon_seconds/0`.
+  `(trace_id, day)` (OpenSpec `partition-starrocks-trace-tables`). `day` is a
+  UTC midnight fixed when the row is created and never changed afterwards,
+  so a row never moves partition. `created_at` is the instant the row was
+  first written and never changes either. A row with day `D` has the window
+  `W(D) = [D - H, D + 1 day + H)`, `H` being `horizon_seconds/0`.
 
   A span belongs to the row of its trace, among those whose window contains
   it, with the smallest `(created_at, day)`: the first-created row wins. A
   row created later never takes a span an existing row owns, so rows only
   gain spans, and a row's aggregates are computed from its own spans only.
-  Every row satisfies `day <= timestamp` (it owns a span on or after its
-  day) and `date(timestamp - H) <= day` (its window), which is what SRQL's
-  partition bound relies on.
+  The row-key invariant is that every span a row owns lies in `W(day)`, and
+  that the row owns a span at or after `day`, so `day <= timestamp` and
+  `date(timestamp - H) <= day`; SRQL's `day` partition bound relies on
+  these. A row's `day` need not be the date of its earliest span: a
+  candidate row can keep only spans near the end of its window.
 
   ## The builder
 
@@ -48,7 +50,10 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
        rows that own a selected span, each from every span it owns.
 
   A row that owns no selected span is not written. A re-run writes the same
-  rows with the same values.
+  rows with the same values. After the write the run re-reads the selected
+  spans and fails if one now lies outside the range it read first (a span
+  that arrived in between), so the worker's watermark holds and the next run
+  covers it.
 
   A span ingested after the candidate floor has passed its timestamp is not
   selected and does not update its row by itself, as before; it counts in its
@@ -85,9 +90,10 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
   This is the single definition. SRQL bounds the summary `day` partition with
   it (see `srql_options/0`), so neither SRQL nor web-ng holds a copy.
 
-  Raising it is safe. Lowering it is not, while rows written under the larger
-  value are retained: such a row can hold a span up to the old `H` past its
-  day, outside the bound SRQL would then apply, and the list would drop it.
+  It is a code constant, not a setting, and is neither safe to raise nor to
+  lower on its own: the stored rows' ownership and windows were computed
+  with it. A change must ship with a re-derivation of the summary table,
+  which the 0047 step's derive path performs.
   """
   @spec horizon_seconds() :: pos_integer()
   def horizon_seconds, do: @horizon_seconds
@@ -195,6 +201,7 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
 
         bounds ->
           with {:ok, result} <- run(insert_sql(ctx, bounds), ctx.opts),
+               :ok <- covered(ctx, bounds),
                do: {:ok, result.num_rows || 0}
       end
     end
@@ -224,10 +231,29 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
 
         {:ok,
          %{
+           lo: to_datetime(lo),
+           hi: to_datetime(hi),
            rows_lo: day_start(DateTime.shift(span_lo, second: -(@day_seconds + h()))),
            span_lo: span_lo,
            span_hi: DateTime.shift(last_day, second: @day_seconds + h())
          }}
+      end
+    end
+  end
+
+  # The write read the selected spans again; one outside the first read's
+  # range may have been selected without its window's spans.
+  defp covered(ctx, bounds) do
+    sql = """
+    WITH cand AS (#{candidates_sql(ctx)})
+    SELECT COUNT(*) FROM cand
+    WHERE `timestamp` < #{literal(bounds.lo)} OR `timestamp` > #{literal(bounds.hi)}
+    """
+
+    with {:ok, %{rows: rows}} <- run(sql, ctx.opts) do
+      case rows |> single() |> to_integer() do
+        0 -> :ok
+        missed -> {:error, {:trace_summaries_bounds_missed, missed}}
       end
     end
   end

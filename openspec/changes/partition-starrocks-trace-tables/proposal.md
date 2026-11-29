@@ -32,10 +32,10 @@ The layout in `priv/starrocks/0022_otel_traces.sql` causes this:
 ## What Changes
 
 - `otel_trace_summaries` is partitioned by a stored `day` column and keyed
-  `(trace_id, day)`. `day` is assigned once, when a row is created (the UTC
-  date of the earliest span known when it is created), and never changes.
+  `(trace_id, day)`. `day` is a UTC midnight assigned once, when a row is
+  created, and never changes; every span the row owns lies in its window.
   A summary row therefore never moves partition: no insert-then-delete and no
-  duplicate window. This fixed first-span day replaces the originally
+  duplicate window. This fixed day replaces the originally
   requested `date_trunc('day', timestamp)` key, midnight move and
   timestamp-bearing list link (design Decision 1).
 - One summary builder, shared by the writer and the migration, assigns every

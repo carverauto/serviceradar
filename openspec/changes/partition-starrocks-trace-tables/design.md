@@ -91,15 +91,17 @@ ORDER BY (`timestamp`)
 ```
 
 A StarRocks primary-key table must include its partition column in the key.
-`day` is assigned once, when the row is created: the UTC date of the
-earliest span it is created from, among the spans known at first
-summarization. It never changes afterwards, so a
-summary row never moves partition. Late spans upsert the row in place under
+`day` is a UTC midnight assigned once, when the row is created (Decision 2
+says which), and never changed afterwards, so a summary row never moves
+partition. The row-key invariant is that every span the row owns lies in
+its window `W(day)`, and that it owns a span at or after `day` (I1, I2). The
+key need not be the date of the row's earliest span: a candidate row of a
+batch can keep only spans near the end of its window. Late spans upsert the row in place under
 its existing `(trace_id, day)`, as they upsert on `trace_id` today. There is
 no insert-then-delete and no window in which a trace shows twice or not at
 all.
 
-This fixed first-span day is the decision, approved by the user, and it
+This fixed day is the decision, approved by the user, and it
 supersedes three things the original request named: the key
 `day = date_trunc('day', timestamp)`, the insert-then-delete move of a
 summary across midnight, and a list link carrying the row's timestamp. A
@@ -192,9 +194,12 @@ one place, `TraceSummaries.srql_options/0`, used by both translate entry points
 literal of its own; a StarRocks summary request without the horizon is
 rejected rather than translated without the bound.
 
-`H` may be raised freely. Lowering it is only safe once every row written
-under the larger value has expired, because such a row may violate I2 for the
-smaller value; the `horizon_seconds/0` doc states this.
+`H` is a code constant, not a setting, and is neither raised nor lowered on
+its own: stored rows' ownership and windows were computed with it, and a
+different `H` would reassign spans between existing rows and break I2 for
+rows written under the old value. A change to `H` must ship with a
+re-derivation of the summary table, which the 0047 step's derive path
+performs; the `horizon_seconds/0` doc states this.
 
 Span queries need no new predicate: `otel_traces` is partitioned on an
 expression of `timestamp`, which StarRocks already prunes on.
@@ -367,9 +372,9 @@ installations. After the release, SRQL reads the partitioned tables with the
 - **Copy the summary rows into the new table.** Rejected: rows change while
   they are copied. Re-deriving from spans is deterministic.
 - **Raise a new row's day when a future-stamped span would break I2.**
-  Rejected: the key would no longer be the date of the earliest span known
-  at creation. A future-stamped span outside a row's window starts its own
-  row, which keeps I2 without changing any key.
+  Rejected: the key would change after creation. A future-stamped span
+  outside a row's window starts its own row, which keeps I2 without
+  changing any key.
 - **Defer future-stamped spans until the clock reaches them.** Rejected: an
   extra visibility policy the window bound does not need.
 - **Extend `PartitionRebuild` for a derived `day` column.** Rejected for the
