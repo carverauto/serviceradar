@@ -1,0 +1,42 @@
+#!/usr/bin/env python3
+"""The BMP collector config.json the chart renders, parsed as the collector reads it.
+
+The collector rejects idle_timeout_secs = 0 (it is a NonZeroU64), so an unset or
+zero idleTimeoutSecs must render JSON null, which the collector reads as "never
+close an idle session". read_timeout_secs keeps its documented default of 30.
+"""
+
+import json
+import unittest
+
+from chart_render import render_document
+
+
+def render_config(values=None):
+    config_map = render_document(
+        "templates/bmp-collector.yaml",
+        {"bmpCollector.enabled": True, **(values or {})},
+        namespace="serviceradar-test",
+        kind="ConfigMap",
+    )
+    return json.loads(config_map["data"]["config.json"])
+
+
+class BmpCollectorConfigTest(unittest.TestCase):
+    def test_idle_timeout_is_null_by_default(self):
+        config = render_config()
+        self.assertIn("idle_timeout_secs", config)
+        self.assertIsNone(config["idle_timeout_secs"])
+        self.assertEqual(config["read_timeout_secs"], 30)
+
+    def test_zero_idle_timeout_renders_null(self):
+        self.assertIsNone(render_config({"bmpCollector.config.idleTimeoutSecs": 0})["idle_timeout_secs"])
+
+    def test_configured_idle_timeout_renders_a_number(self):
+        value = render_config({"bmpCollector.config.idleTimeoutSecs": 3600})["idle_timeout_secs"]
+        self.assertIs(type(value), int)
+        self.assertEqual(value, 3600)
+
+
+if __name__ == "__main__":
+    unittest.main()

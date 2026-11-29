@@ -11,6 +11,7 @@ use arancini_lib::state_store::memory::MemoryStore;
 use bytes::Bytes;
 use clap::Parser;
 use log::{debug, error, info};
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::io::{AsyncRead, AsyncReadExt};
@@ -26,6 +27,8 @@ const BMP_DECODE_FRAME_LIMIT: usize = 256 * 1024;
 // changes (statistics reports are optional and often 10+ minutes apart), so a dead peer is
 // detected by TCP keepalive rather than by a read deadline: after 60 s without traffic
 // the kernel probes every 15 s and fails the read after 4 unanswered probes (~2 min).
+// Keepalive probes the immediate TCP peer, which is Envoy rather than the router when
+// routers connect through the Gateway API TCPRoute.
 const TCP_KEEPALIVE_IDLE: Duration = Duration::from_secs(60);
 const TCP_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
 const TCP_KEEPALIVE_PROBES: u32 = 4;
@@ -105,7 +108,7 @@ async fn accept_session(
             drop(stream);
             continue;
         };
-        // Without keepalive a vanished router would hold its session slot forever,
+        // Without keepalive a vanished peer would hold its session slot forever,
         // because an idle session has no read deadline.
         if let Err(err) = enable_tcp_keepalive(&stream) {
             metrics::ACCEPT_ERRORS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -122,33 +125,64 @@ async fn handle_connection(
     cfg: Arc<Config>,
     publisher: Publisher,
 ) -> Result<()> {
-    let frame_timeout = Duration::from_secs(cfg.read_timeout_secs);
-    let idle_timeout = cfg.idle_timeout();
-    loop {
-        match read_frame(
-            &mut stream,
-            cfg.max_frame_size_bytes,
-            frame_timeout,
-            idle_timeout,
-        )
-        .await?
-        {
-            NextFrame::Frame(mut bytes) => {
+    read_session(
+        &mut stream,
+        socket,
+        cfg.max_frame_size_bytes,
+        Duration::from_secs(cfg.read_timeout_secs),
+        cfg.idle_timeout(),
+        |mut bytes| {
+            let publisher = publisher.clone();
+            async move {
                 bmp::process_bmp_message::<MemoryStore, Publisher>(
-                    None,
-                    publisher.clone(),
-                    socket,
-                    &mut bytes,
+                    None, publisher, socket, &mut bytes,
                 )
                 .await
-                .with_context(|| format!("{socket}: failed processing BMP message"))?;
+                .with_context(|| format!("{socket}: failed processing BMP message"))
             }
+        },
+    )
+    .await
+}
+
+/// RFC 7854 requires a router to send its Initiation message first, so the session's
+/// first complete message must arrive within `frame_timeout` of connecting; a connection
+/// that never speaks BMP cannot hold a session slot. Later waits are idle waits.
+async fn read_session<R, F, Fut>(
+    reader: &mut R,
+    socket: std::net::SocketAddr,
+    max_frame_size: usize,
+    frame_timeout: Duration,
+    idle_timeout: Option<Duration>,
+    mut on_frame: F,
+) -> Result<()>
+where
+    R: AsyncRead + Unpin,
+    F: FnMut(Bytes) -> Fut,
+    Fut: Future<Output = Result<()>>,
+{
+    let mut next = match timeout(
+        frame_timeout,
+        read_frame(reader, max_frame_size, frame_timeout, None),
+    )
+    .await
+    {
+        Ok(next) => next?,
+        Err(_) => {
+            metrics::READ_TIMEOUTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            anyhow::bail!("no complete BMP message within {frame_timeout:?} of connecting");
+        }
+    };
+    loop {
+        match next {
+            NextFrame::Frame(bytes) => on_frame(bytes).await?,
             NextFrame::Closed => return Ok(()),
             NextFrame::Idle(idle) => {
                 info!("BMP session {socket} sent nothing for {idle:?}; closing idle session");
                 return Ok(());
             }
         }
+        next = read_frame(reader, max_frame_size, frame_timeout, idle_timeout).await?;
     }
 }
 
@@ -283,15 +317,15 @@ mod tests {
         let (stream, _, _permit) = accept_session(&listener, &sessions).await;
         let socket = socket2::SockRef::from(&stream);
         assert!(socket.keepalive().unwrap());
-        assert_eq!(socket.tcp_keepalive_time().unwrap(), TCP_KEEPALIVE_IDLE);
+        assert_eq!(
+            socket.tcp_keepalive_time().unwrap(),
+            Duration::from_secs(60)
+        );
         assert_eq!(
             socket.tcp_keepalive_interval().unwrap(),
-            TCP_KEEPALIVE_INTERVAL
+            Duration::from_secs(15)
         );
-        assert_eq!(
-            socket.tcp_keepalive_retries().unwrap(),
-            TCP_KEEPALIVE_PROBES
-        );
+        assert_eq!(socket.tcp_keepalive_retries().unwrap(), 4);
     }
 
     const FRAME_TIMEOUT: Duration = Duration::from_secs(30);
@@ -344,6 +378,50 @@ mod tests {
         tx.write_all(&stats).await.unwrap();
         let read = next.await.unwrap().unwrap();
         assert_eq!(&expect_frame(read)[..], &stats[..]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn silent_new_connection_closes_at_the_frame_deadline_and_releases_its_slot() {
+        let sessions = Arc::new(Semaphore::new(1));
+        let permit = Arc::clone(&sessions).try_acquire_owned().unwrap();
+        let (_tx, mut rx) = tokio::io::duplex(64);
+        let peer = "192.0.2.1:179".parse().unwrap();
+        let connected = Instant::now();
+        let session = tokio::spawn(async move {
+            let _permit = permit;
+            let result = read_session(&mut rx, peer, 256, FRAME_TIMEOUT, None, |_| async {
+                Ok(())
+            })
+            .await;
+            (result, Instant::now())
+        });
+        let (result, closed_at) = session.await.unwrap();
+        assert!(result.is_err(), "a silent connection held its session slot");
+        assert_eq!(closed_at - connected, FRAME_TIMEOUT);
+        assert_eq!(sessions.available_permits(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn established_session_waits_idle_after_its_first_message() {
+        let (mut tx, mut rx) = tokio::io::duplex(1024);
+        let peer = "192.0.2.1:179".parse().unwrap();
+        tx.write_all(&initiation_frame()).await.unwrap();
+        let (frames_tx, mut frames) = tokio::sync::mpsc::unbounded_channel();
+        let session = tokio::spawn(async move {
+            read_session(&mut rx, peer, 1024, FRAME_TIMEOUT, None, |bytes| {
+                frames_tx.send(bytes).unwrap();
+                async { Ok(()) }
+            })
+            .await
+        });
+        assert_eq!(&frames.recv().await.unwrap()[..], &initiation_frame()[..]);
+        tokio::time::sleep(LONG_SILENCE).await;
+        assert!(
+            !session.is_finished(),
+            "an established idle session was closed"
+        );
+        drop(tx);
+        session.await.unwrap().unwrap();
     }
 
     #[tokio::test(start_paused = true)]

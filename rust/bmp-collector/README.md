@@ -44,12 +44,18 @@ byte cap, which can affect existing data independently of ingress policy.
 
 `read_timeout_secs` (default 30) bounds one message: it runs from the first
 byte of a BMP message to its last, so a stalled or trickling frame cannot hold a
-session slot. It does not bound the wait between messages. BMP has no keepalive,
+session slot. A new session must also deliver its first complete message (the
+RFC 7854 Initiation message) within `read_timeout_secs` of connecting, so a
+connection that never speaks BMP cannot hold a slot. After that,
+`read_timeout_secs` does not bound the wait between messages. BMP has no keepalive,
 and a router sends nothing between route changes except optional statistics
 reports, which are often ten minutes or more apart, so an idle session is
 healthy. Idle sessions stay open by default. Every accepted session enables TCP
 keepalive instead (probes after 60 s of silence, every 15 s, failing after 4
-unanswered probes), so a vanished router is detected within about two minutes.
+unanswered probes), so a vanished immediate TCP peer is detected within about
+two minutes. Keepalive probes only that peer: when routers connect through the
+Gateway API TCPRoute, the peer is Envoy, and a router that vanishes without a
+FIN or RST is detected only when Envoy closes its side.
 `idle_timeout_secs` (default unset, `null`) closes a session that starts no
 message for that many seconds, logged at info. If you set it, keep it above
 every router's statistics interval, or healthy sessions reconnect and replay

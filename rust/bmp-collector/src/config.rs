@@ -14,13 +14,15 @@ pub struct Config {
     #[serde(default = "default_max_connections")]
     pub max_connections: usize,
     /// Deadline for completing one BMP message, counted from its first byte to its
-    /// last. It bounds a stalled or trickling frame, not the wait between messages.
+    /// last. It bounds a stalled or trickling frame, not the wait between messages. A new
+    /// session must also deliver its first complete message within this deadline.
     #[serde(default = "default_read_timeout_secs")]
     pub read_timeout_secs: u64,
     /// Closes a session when no message starts for this long. Absent or `null` (the
     /// default) never closes an idle session: BMP has no keepalive, routers are silent
     /// between route changes, and statistics reports are optional and often 10+ minutes
-    /// apart, so a dead peer is detected by TCP keepalive instead. When set, it must
+    /// apart, so a dead immediate TCP peer (Envoy on the Gateway API path, not the
+    /// router) is detected by TCP keepalive instead. When set, it must
     /// exceed the longest silence of every peer, such as its statistics interval.
     #[serde(default)]
     pub idle_timeout_secs: Option<NonZeroU64>,
