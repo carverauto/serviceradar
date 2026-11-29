@@ -1,3 +1,37 @@
+# ServiceRadar v1.8.0
+
+This release introduces **ServiceRadar Horizon** internet-egress and ISP accountability telemetry (StarRocks SRQL entities, the `EXTERNAL_TOPOLOGY_V1` WASI pipeline, and an Internet Egress layer in ServiceRadar Atlas), adds **SRQL keyset cursors** for uid-ordered walks, and ships the shared **`serviceradar_ui`** design-system package and **Palisade 0.2.0** web-edge plugs.
+
+## Upgrade Notes
+
+- **Database migrations:** Includes CNPG migrations for camera visual clip captions (`20261124060000`), current-KEV advisory indexes (`20261126013000`, `20261126070100`), an edge sweep projected-rows retention index (`20261126070000`, superseded by the drop below), interface egress settings (`20261127120000`), and the retirement of `platform.edge_sweep_projected_rows` (`20261127090000`). That migration drops the table and its indexes, which frees their disk space, and leaves an empty `UNLOGGED` stub so cores from older releases still running mid-rollout do not fail sweep batches. `core.migrations.expectedVersion` in `helm/serviceradar/values.yaml` is updated to `20261127120000`.
+- **StarRocks schema:** Adds the Horizon telemetry tables (`0044`), the `horizon_isp_accountability_mv` async materialized view (`0045`), and a materialized `events.event_type` column with a bloom filter (`0046`). They are applied by the StarRocks schema migrator on core startup.
+- **Agent gateway limits:** The gRPC `max_body_size` now matches the 16 MiB frame size (`GATEWAY_GRPC_MAX_BODY_SIZE_BYTES`), and the HTTP/2 connection and stream windows are raised above the 64 KiB default, so a busy edge-record lane no longer starves its siblings on WAN links (#7110, #7114).
+
+## Highlights
+
+- **ServiceRadar Horizon: Internet Egress and ISP Accountability**:
+  - StarRocks-only SRQL entities `in:horizon_outages`, `in:horizon_bgp`, `in:horizon_zombies`, `in:horizon_paths` and `in:horizon_isp_accountability`, with EventWriter projection of Horizon OCSF events and `horizon.path_hop` (#6986, #7007, #7023).
+  - `TELEMETRY_PAYLOAD_KIND_EXTERNAL_TOPOLOGY_V1` WASI plugin pipeline, Dgraph external-topology stitching, inside-to-outside egress stitching with `port_speed_mbps` and manual egress configuration (#7060, #7102, #7103, #7109, #7115, #7122).
+  - Internet Egress layer in ServiceRadar Atlas, now rendered natively (#7104, #7132).
+  - RBAC-gated `/api/horizon/*` control-plane proxy and Horizon MCP telemetry tools (#7008, #7016, #7046, #7049, #7083).
+- **ServiceRadar Vantage and Camera Workspace**:
+  - Vantage NATS RPC provider client, NATS identity and Helm wiring (#7059, #7074, #7079, #7082).
+  - Scrubber filmstrip, hover preview, motion event rail, clip playback modal, precision vertical meter, and HLS program-date-time overlay sync (#7001, #7011, #7018, #7031, #7038, #7041).
+  - Faster live WebRTC startup: H.264 GOP cache tee with keyframe replay on connect and PLI, ICE and answer signaling over the status WebSocket and LiveView, and a non-blocking live camera mount (#7086, #7087, #7089, #7091, #7093, #7119, #7128).
+  - NVR keyframe limits, read-timeout rescue, gap-tail recovery, and live `/v1/status` in Recording Settings (#6989, #7014).
+- **SRQL Keyset Cursors**:
+  - v3 HMAC keyset cursors for uid-ordered `devices` and `agents` walks: one index range scan per page with no `srql_max_cursor_offset` ceiling, used by the sweep compiler, ephemeral device expiry, composite check scopes and MTR automation (#7062, #7063, #7075).
+- **`serviceradar_ui` and Palisade**:
+  - New shared Phoenix design-system package (`sr-*` tokens, components, shell, SVG charts, maps) adopted by web-ng, with the branded topbar, brand lockup and segmented nav in 0.2.0 (#7120, #7127, #7133, #7134).
+  - Palisade 0.2.0 web-edge plugs (security headers, trusted-proxy client IP, fail-closed rate limiting, connection limiter, request guard) adopted in web-ng and core (#7121).
+- **Performance**:
+  - Stopped writing and pruning edge sweep projected rows, then dropped the table (#7076, #7096, #7101); rDNS cohort pre-filter in SQL (#7078); Atlas bitmap reconcile every five minutes with live device-write hints (#7064); TraceLive partition pruning and a trace summary bloom filter (#7094, #7098); materialized StarRocks `events.event_type` (#7097).
+- **Reliability and Security Fixes**:
+  - Mapper: IP-literal names no longer overwrite device names, multi-homed LLDP aliases resolve, and multi-site WireGuard links are inferred (#7129).
+  - SyncIngestorQueue drains non-final chunks before `is_final` (#7113); `Dgraph.TransientError` is treated as transient (#7111); edge record stream deadline budget and bounded `lane_open` handshake in the agent (#7136); planned NATS session grant expiry logged at info (#7117).
+  - `ash >= 3.38.0` and `db_connection >= 2.10.3` (CVE-2026-124283, CVE-2026-133555) (#7036); Alpine 3.24 `zstd-libs` `1.6.0-r1` pins (#7105).
+
 # ServiceRadar v1.7.0
 
 This release introduces end-to-end **continuous camera NVR recording, Longshore S3 archiving, automatic local ring eviction, and the 3-pane Camera Timeline Workspace**, the pure-Rust **`serviceradar-media-core`** vision pipeline and GPU **`serviceradar-media-worker`**, **zero-touch Hub NATS certificate authorization and edge leaf onboarding**, and **Settings Backup Export with Terraform round-trip support**.
