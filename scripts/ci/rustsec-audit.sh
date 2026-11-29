@@ -124,6 +124,19 @@ ignores_for() {
       echo RUSTSEC-2026-0580
       echo RUSTSEC-2026-0581
       echo RUSTSEC-2026-0582
+      # curve25519-dalek 5.0.0-rc.1 (AVX-512 backend scalar-multiplication bug, patched
+      #   in >= 5.1.0): connector 0.10.0 -> picky 7.0.0-rc.25 and sspi 0.21.1 both pin
+      #   curve25519-dalek =5.0.0-rc.1 (ed25519-dalek and x25519-dalek =3.0.0-rc.1), so it
+      #   cannot move to 5.1.0 in this IronRDP family. For 4.2.0..5.0.0-rc.1 the advisory
+      #   applies only when the crate is compiled with
+      #   --cfg curve25519_dalek_backend="unstable_avx512" on nightly; no tracked file sets
+      #   curve25519_dalek_backend (git grep), and the probe builds with the stable
+      #   rules_rust toolchain (MODULE.bazel RUST_DEFAULT_VERSION) and rust-toolchain.toml.
+      #   https://rustsec.org/advisories/RUSTSEC-2026-0620 . Accepted 2026-11-29; review
+      #   by 2027-02-28, and remove once the IronRDP family moves off picky 7.0.0-rc.25 and
+      #   sspi 0.21 (ironrdp-connector >= 0.11 requires picky 7.0.0-rc.26, which takes
+      #   ed25519-dalek ^3).
+      echo RUSTSEC-2026-0620
       ;;
   esac
 }
