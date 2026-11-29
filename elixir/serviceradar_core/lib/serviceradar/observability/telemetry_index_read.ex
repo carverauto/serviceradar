@@ -83,6 +83,12 @@ defmodule ServiceRadar.Observability.TelemetryIndexRead do
          status_message service_set span_count error_count)a
   }
 
+  # Warehouse summary rows keyed `(trace_id, day)`: a retired row
+  # (`span_count = 0`) is never served or counted, and a trace can have a live
+  # row per day, so the JSON:API id of such a row is `<trace_id>:<YYYY-MM-DD>`.
+  @live_row_predicates %{"otel_trace_summaries" => "`span_count` > 0"}
+  @day_id_tables ["otel_trace_summaries"]
+
   @dataset_for_table %{
     "events" => :events,
     "logs" => :logs,
@@ -218,11 +224,15 @@ defmodule ServiceRadar.Observability.TelemetryIndexRead do
 
     with {:ok, where} <- where_clause(query.filter, available),
          {:ok, order} <- order_clause(query.sort, available) do
+      where = live_rows(table, where)
       sql = build_sql(table, select_attributes, where, order, query.limit, query.offset)
 
       case execute_warehouse(sql, query.context, opts) do
         {:ok, %{columns: columns, rows: rows}} when is_list(rows) ->
-          records = build_records(query.resource, select_attributes, columns, rows)
+          records =
+            query.resource
+            |> build_records(select_attributes, columns, rows)
+            |> put_day_ids(table, columns, rows)
 
           if count_needed?(query) do
             with {:ok, full_count} <- full_count(table, where, query, opts) do
@@ -267,10 +277,32 @@ defmodule ServiceRadar.Observability.TelemetryIndexRead do
     |> Enum.filter(&(&1.name in available))
   end
 
+  defp live_rows(table, where) do
+    case {Map.fetch(@live_row_predicates, table), where} do
+      {:error, where} -> where
+      {{:ok, predicate}, nil} -> "WHERE " <> predicate
+      {{:ok, predicate}, "WHERE " <> sql} -> "WHERE #{predicate} AND (#{sql})"
+    end
+  end
+
+  defp put_day_ids(records, table, columns, rows) when table in @day_id_tables do
+    index = Enum.find_index(columns, &(to_string(&1) == "day"))
+
+    Enum.zip_with(records, rows, fn record, row ->
+      day = row |> Enum.at(index) |> cast_datetime() |> DateTime.to_date() |> Date.to_iso8601()
+      Ash.Resource.put_metadata(record, :json_api_id, "#{record.trace_id}:#{day}")
+    end)
+  end
+
+  defp put_day_ids(records, _table, _columns, _rows), do: records
+
   defp build_sql(table, select_attributes, where, order, limit, offset) do
+    columns = Enum.map(select_attributes, &"`#{&1.name}`")
+    columns = if table in @day_id_tables, do: columns ++ ["`day`"], else: columns
+
     [
       "SELECT",
-      Enum.map_join(select_attributes, ", ", &"`#{&1.name}`"),
+      Enum.join(columns, ", "),
       "FROM",
       Env.table(table),
       where,

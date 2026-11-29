@@ -13,6 +13,10 @@ defmodule ServiceRadar.Observability.JsonApiCompositeId do
   and from every real string. Every other part stays `to_string/1`, so an id
   with no null part is unchanged. The attribute stays null or the original
   string. `decode_part/1` reverses the id text.
+
+  A record whose read put a `:json_api_id` in its metadata (see
+  `ServiceRadar.Observability.TelemetryIndexRead`) is served under that id;
+  its single key attribute keeps its value.
   """
 
   use Ash.Resource.Preparation
@@ -55,11 +59,14 @@ defmodule ServiceRadar.Observability.JsonApiCompositeId do
 
   @doc false
   def encode_record(%resource{} = record) do
-    case Info.primary_key_fields(resource) do
-      [_, _ | _] = keys ->
+    case {Info.primary_key_fields(resource), Map.get(record.__metadata__, :json_api_id)} do
+      {[key], id} when is_binary(id) ->
+        Map.update!(record, key, &%__MODULE__{id_text: id, attribute: &1})
+
+      {[_, _ | _] = keys, _id} ->
         Enum.reduce(keys, record, &wrap_field/2)
 
-      _keys ->
+      _other ->
         record
     end
   end

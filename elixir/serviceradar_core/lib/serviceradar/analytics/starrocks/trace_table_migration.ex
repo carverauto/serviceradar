@@ -57,9 +57,18 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableMigration do
   @suffix "__0047"
   @rollups ["traces_stats_5m", "spans_red_1h"]
   @default_days 365
-  @future_slack_days 1
-  @spans_sort_key ["timestamp", "trace_id"]
-  @summaries_partition_key ["day"]
+  @layouts %{
+    "otel_traces" => %{
+      partition: ["timestamp"],
+      sort: ["timestamp", "trace_id"],
+      primary: ["trace_id", "span_id", "timestamp"]
+    },
+    "otel_trace_summaries" => %{
+      partition: ["day"],
+      sort: ["timestamp"],
+      primary: ["trace_id", "day"]
+    }
+  }
 
   # The span columns are 0022's, with 0041's widened text. The bucket count
   # is 0039's for spans. A day of summaries is a fraction of a day of spans
@@ -192,7 +201,7 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableMigration do
         :ok
 
       {nil, _tmp} ->
-        exec(state, ddl(state, @spans_ddl, @spans))
+        {:error, {:missing_table, @spans}}
 
       {:old, tmp_layout} ->
         with :ok <- drop_unless_new(state, tmp(@spans), tmp_layout),
@@ -202,9 +211,10 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableMigration do
     end
   end
 
-  # Copies every in-retention day of the old span table whose row count the
-  # copy does not match yet, one hour a statement. A copy is an upsert on the
-  # primary key, so a repeated hour is harmless.
+  # Copies every in-retention day of the old span table, future-stamped days
+  # included, whose row count the copy does not match yet, one hour a
+  # statement. A copy is an upsert on the primary key, so a repeated hour is
+  # harmless.
   defp sync_span_days(state) do
     with {:ok, columns} <- shared_columns(state, @spans, tmp(@spans)),
          {:ok, source} <- day_counts(state, @spans),
@@ -258,7 +268,7 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableMigration do
           :ok
 
         nil ->
-          exec(state, ddl(state, @summaries_ddl, @summaries))
+          {:error, {:missing_table, @summaries}}
 
         :old ->
           with {:ok, source} <- span_source(state, layout),
@@ -295,7 +305,7 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableMigration do
   defp derive_days(state, source) do
     days_sql =
       "SELECT DISTINCT date_trunc('day', `timestamp`) FROM #{qualified(state, source)} " <>
-        "WHERE #{retention_window(state, @spans)} ORDER BY 1"
+        "WHERE #{retention_floor(state, @spans)} ORDER BY 1"
 
     with {:ok, %{rows: rows}} <- query(state, days_sql) do
       days = Enum.map(rows, fn [day | _] -> to_date(day) end)
@@ -496,28 +506,32 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableMigration do
   end
 
   # The four tables -> :new or :old; a table missing from the map does not
-  # exist. A `__0047` table is held to its canonical table's new layout.
+  # exist. A table is :new only when its partition key, sort key and primary
+  # key are all the new layout's; a `__0047` table is held to its canonical
+  # table's.
   defp layout(state) do
     names = Enum.map_join([@spans, @summaries, tmp(@spans), tmp(@summaries)], ", ", &"'#{&1}'")
 
     sql =
-      "SELECT TABLE_NAME, PARTITION_KEY, SORT_KEY FROM information_schema.tables_config " <>
+      "SELECT TABLE_NAME, PARTITION_KEY, SORT_KEY, PRIMARY_KEY FROM information_schema.tables_config " <>
         "WHERE TABLE_SCHEMA = '#{state.database}' AND TABLE_NAME IN (#{names})"
 
     with {:ok, %{rows: rows}} <- query(state, sql) do
       {:ok,
-       Map.new(rows, fn [table, partition_key, sort_key | _] ->
+       Map.new(rows, fn [table, partition_key, sort_key, primary_key | _] ->
          table = to_string(table)
-         {table, kind(String.replace_suffix(table, @suffix, ""), partition_key, sort_key)}
+
+         actual = %{
+           partition: key_columns(partition_key),
+           sort: key_columns(sort_key),
+           primary: key_columns(primary_key)
+         }
+
+         wanted = Map.fetch!(@layouts, String.replace_suffix(table, @suffix, ""))
+         {table, if(actual == wanted, do: :new, else: :old)}
        end)}
     end
   end
-
-  defp kind(@spans, _partition_key, sort_key),
-    do: if(key_columns(sort_key) == @spans_sort_key, do: :new, else: :old)
-
-  defp kind(@summaries, partition_key, _sort_key),
-    do: if(key_columns(partition_key) == @summaries_partition_key, do: :new, else: :old)
 
   defp key_columns(value) do
     value
@@ -537,17 +551,16 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableMigration do
   defp day_counts(state, table) do
     sql =
       "SELECT date_trunc('day', `timestamp`), COUNT(*) FROM #{qualified(state, table)} " <>
-        "WHERE #{retention_window(state, @spans)} GROUP BY 1"
+        "WHERE #{retention_floor(state, @spans)} GROUP BY 1"
 
     with {:ok, %{rows: rows}} <- query(state, sql) do
       {:ok, Map.new(rows, fn [day, count | _] -> {to_date(day), to_integer(count)} end)}
     end
   end
 
-  defp retention_window(state, table) do
+  defp retention_floor(state, table) do
     from = DateTime.shift(state.now, day: -retention(state, table))
-    to = DateTime.shift(state.now, day: @future_slack_days)
-    "`timestamp` >= #{literal(from)} AND `timestamp` < #{literal(to)}"
+    "`timestamp` >= #{literal(from)}"
   end
 
   defp retention(state, table) do

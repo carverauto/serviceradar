@@ -4,6 +4,12 @@ defmodule ServiceRadar.Observability.OtelTraceSummary do
 
   Maps to the `otel_trace_summaries` table, which is incrementally refreshed
   by RefreshTraceSummariesWorker via upserts from otel_traces.
+
+  JSON:API ids: a CNPG row has one row per trace and its id is the
+  `trace_id`. The StarRocks table is keyed `(trace_id, day)` and a trace can
+  have a live row per day, so a warehouse row's id is
+  `<trace_id>:<YYYY-MM-DD>`, built from its `day`. Retired warehouse rows
+  (`span_count = 0`) are never returned or counted.
   """
 
   use Ash.Resource,

@@ -388,12 +388,81 @@ defmodule ServiceRadar.Observability.TelemetryIndexReadTest do
 
     assert_received {:sql, summary_sql}
     assert summary_sql =~ "FROM serviceradar.otel_trace_summaries"
-    assert summary_sql =~ "WHERE `root_service_name` = 'api'"
+    assert summary_sql =~ "WHERE `span_count` > 0 AND (`root_service_name` = 'api')"
     assert summary_sql =~ "ORDER BY `timestamp` DESC"
     assert summary_sql =~ "`service_set`"
     assert summary_sql =~ "`error_count`"
     refute summary_sql =~ "`refreshed_at`"
     refute summary_sql =~ "`error_rate`"
+  end
+
+  test "warehouse summary pages leave out retired rows and id each live day of a trace" do
+    with_starrocks(true)
+
+    parent = self()
+
+    query =
+      OtelTraceSummary
+      |> Ash.Query.for_read(:api_index)
+      |> Ash.Query.page(count: true)
+      |> Ash.Query.set_context(%{
+        starrocks_query: fn sql ->
+          send(parent, {:sql, sql})
+
+          if String.contains?(sql, "COUNT(*)") do
+            {:ok, %{columns: ["COUNT(*)"], rows: [[2]]}}
+          else
+            {:ok,
+             %{
+               columns: ["trace_id", "span_count", "day"],
+               rows: [
+                 ["abc123", "2", "2026-01-01 00:00:00"],
+                 ["abc123", "1", "2026-01-03 00:00:00"]
+               ]
+             }}
+          end
+        end
+      })
+
+    assert {:ok, records, %{full_count: 2}} =
+             TelemetryIndexRead.read(
+               query,
+               :data_layer_query,
+               index_read_opts(OtelTraceSummary),
+               %{}
+             )
+
+    # Retired rows carry span_count = 0 and are filtered before paging and counting.
+    assert_received {:sql, data_sql}
+    assert data_sql =~ "FROM serviceradar.otel_trace_summaries WHERE `span_count` > 0"
+    assert_received {:sql, count_sql}
+
+    assert count_sql ==
+             "SELECT COUNT(*) FROM serviceradar.otel_trace_summaries WHERE `span_count` > 0"
+
+    body = serialize(OtelTraceSummary, Enum.map(records, &prepared_record(OtelTraceSummary, &1)))
+
+    assert Enum.map(body["data"], & &1["id"]) == ["abc123:2026-01-01", "abc123:2026-01-03"]
+    assert Enum.map(records, & &1.trace_id) == ["abc123", "abc123"]
+
+    with_starrocks(false)
+    cnpg = struct(OtelTraceSummary, %{trace_id: "abc123", span_count: 2})
+
+    cnpg_query =
+      OtelTraceSummary
+      |> Ash.Query.for_read(:api_index)
+      |> Ash.Query.set_context(%{cnpg_read: fn _data_layer_query -> {:ok, [cnpg]} end})
+
+    assert {:ok, [cnpg_record]} =
+             TelemetryIndexRead.read(
+               cnpg_query,
+               :data_layer_query,
+               index_read_opts(OtelTraceSummary),
+               %{}
+             )
+
+    body = serialize(OtelTraceSummary, [prepared_record(OtelTraceSummary, cnpg_record)])
+    assert [%{"id" => "abc123"}] = body["data"]
   end
 
   @sampled_at ~U[2026-01-01 00:00:00.000000Z]
@@ -536,6 +605,20 @@ defmodule ServiceRadar.Observability.TelemetryIndexReadTest do
     refute row["id"] == encoded_primary_key(resource, Map.put(record, field, <<0x1F>>))
   end
 
+  defp serialize(resource, records) do
+    %AshJsonApi.Request{
+      url: "http://example.test/api/v2",
+      includes_keyword: [],
+      fields: %{},
+      route: %{},
+      domain: ServiceRadar.Observability,
+      all_domains: [ServiceRadar.Observability],
+      resource: resource
+    }
+    |> AshJsonApi.Serializer.serialize_many(offset_page(records), [], %{})
+    |> Jason.decode!()
+  end
+
   defp prepared_record(resource, record) do
     query = JsonApiCompositeId.prepare(Ash.Query.new(resource), [], %{})
     [hook | _] = query.after_action
@@ -609,9 +692,20 @@ defmodule ServiceRadar.Observability.TelemetryIndexReadTest do
          "root_service_name",
          "duration_ms",
          "span_count",
-         "service_set"
+         "service_set",
+         "day"
        ],
-       rows: [["abc123", "2026-01-01 00:00:00.000000", "api", "12.5", "3", ~s(["api","db"])]]
+       rows: [
+         [
+           "abc123",
+           "2026-01-01 00:00:00.000000",
+           "api",
+           "12.5",
+           "3",
+           ~s(["api","db"]),
+           "2026-01-01 00:00:00"
+         ]
+       ]
      }}
   end
 end

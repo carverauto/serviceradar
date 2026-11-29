@@ -141,22 +141,21 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorkerTest do
     end
 
     # A warehouse that answers the builder's statements by shape: the range of
-    # the selected spans, the days of their rows, the INSERT, and what the pass
-    # left without a row. `unowned` and `retired` are what each pass leaves.
+    # the candidates, the days of their rows, the INSERT, the candidates a pass
+    # left without a row, and the retired rows stored. `unowned` is what each
+    # INSERT leaves; `retired` is what the table holds after 0, 1, ... INSERTs.
     defp builder_warehouse(opts) do
       test = self()
       unowned = Keyword.get(opts, :unowned, [0])
       retired = Keyword.get(opts, :retired, [[]])
       selected = Keyword.get(opts, :selected, 3)
-      {:ok, agent} = Agent.start_link(fn -> %{pass: 0} end)
+      {:ok, agent} = Agent.start_link(fn -> %{inserts: 0} end)
 
       fn sql ->
         send(test, {:sql, sql})
 
         cond do
           sql =~ "COUNT(*) FROM cand\n" ->
-            Agent.update(agent, &%{&1 | pass: &1.pass + 1})
-
             if selected == 0,
               do: {:ok, %{rows: [[nil, nil, 0]]}},
               else:
@@ -171,15 +170,16 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorkerTest do
             {:ok, %{rows: [[~N[2026-01-15 00:00:00], ~N[2026-01-15 00:00:00]]]}}
 
           String.starts_with?(sql, "INSERT INTO") ->
+            Agent.update(agent, &%{&1 | inserts: &1.inserts + 1})
             {:ok, %{num_rows: 2, rows: []}}
 
           sql =~ "SELECT COUNT(*) FROM cand c" ->
-            pass = Agent.get(agent, & &1.pass)
-            {:ok, %{rows: [[Enum.at(unowned, pass - 1, List.last(unowned))]]}}
+            inserts = Agent.get(agent, & &1.inserts)
+            {:ok, %{rows: [[Enum.at(unowned, inserts - 1, List.last(unowned))]]}}
 
-          sql =~ "span_count = 0 AND refreshed_at" ->
-            pass = Agent.get(agent, & &1.pass)
-            {:ok, %{rows: Enum.at(retired, pass - 1, List.last(retired))}}
+          sql =~ "WHERE s.span_count = 0" ->
+            inserts = Agent.get(agent, & &1.inserts)
+            {:ok, %{rows: Enum.at(retired, inserts, List.last(retired))}}
         end
       end
     end
@@ -212,18 +212,21 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorkerTest do
       assert Enum.count(sent_statements(), &String.starts_with?(&1, "INSERT")) == 2
     end
 
-    test "a run that never gives every selected span a row fails, so the watermark holds" do
-      assert {:error, {:trace_summaries_not_converged, passes}} =
+    test "a run that never gives every selected span a row fails after eight passes" do
+      assert {:error, {:trace_summaries_not_converged, 8}} =
                TraceSummaries.upsert(@from, @to, 30,
                  now: @now,
                  query: builder_warehouse(unowned: [1])
                )
 
-      assert Enum.count(sent_statements(), &String.starts_with?(&1, "INSERT")) == passes
+      assert Enum.count(sent_statements(), &String.starts_with?(&1, "INSERT")) == 8
     end
 
+    @rehomed "trace_id = '4ace0000000000000000000000000001' AND `timestamp` >= '2026-01-14 20:00:00.000000' " <>
+               "AND `timestamp` < '2026-01-15 00:00:00.000000'"
+
     test "a retired row's spans before its own day are candidates of the next pass" do
-      retired = [[["4ace0000000000000000000000000001", ~N[2026-01-15 00:00:00]]], []]
+      retired = [[], [["4ace0000000000000000000000000001", ~N[2026-01-15 00:00:00]]]]
 
       assert {:ok, _written} =
                TraceSummaries.upsert(@from, @to, 30,
@@ -234,12 +237,23 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorkerTest do
       [first_insert, second_insert] =
         Enum.filter(sent_statements(), &String.starts_with?(&1, "INSERT"))
 
-      rehomed =
-        "trace_id = '4ace0000000000000000000000000001' AND `timestamp` >= '2026-01-14 20:00:00.000000' " <>
-          "AND `timestamp` < '2026-01-15 00:00:00.000000'"
+      refute first_insert =~ @rehomed
+      assert second_insert =~ @rehomed
+    end
 
-      refute first_insert =~ rehomed
-      assert second_insert =~ rehomed
+    test "a row retired by an earlier, failed run is re-homed from the table on the next run" do
+      # The row was retired and committed before this run started, so only
+      # the table knows it; its unowned spans must be candidates from pass one.
+      retired = [[["4ace0000000000000000000000000001", ~N[2026-01-15 00:00:00]]]]
+
+      assert {:ok, _written} =
+               TraceSummaries.upsert(@from, @to, 30,
+                 now: @now,
+                 query: builder_warehouse(retired: retired)
+               )
+
+      [first_insert] = Enum.filter(sent_statements(), &String.starts_with?(&1, "INSERT"))
+      assert first_insert =~ @rehomed
     end
 
     test "instants are UTC microsecond literals, never the Frontend's NOW()" do
@@ -261,9 +275,7 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorkerTest do
 
     test "SRQL receives the horizon from this one definition" do
       # SRQL's StarRocks summary queries read the horizon under this key.
-      assert TraceSummaries.srql_options() == %{
-               "trace_summary_horizon_seconds" => TraceSummaries.horizon_seconds()
-             }
+      assert TraceSummaries.srql_options() == %{"trace_summary_horizon_seconds" => 14_400}
     end
 
     test "probes read the window and report whether it held spans" do
