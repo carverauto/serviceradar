@@ -23,9 +23,9 @@ defmodule ServiceRadar.Analytics.StarRocks.NodeMemory do
       tablets across three nodes.
 
   A key is written only when the node's live value differs, and only when
-  `be_configs` reports it `MUTABLE` there. StarRocks 4.1.7 cannot change
-  `update_memory_limit_percent` at runtime (later 4.1 builds can); such a key
-  is reported as `:restart_required`, for the node's config file to carry.
+  `be_configs` reports it `MUTABLE` there. StarRocks before 4.1.8 cannot
+  change `update_memory_limit_percent` at runtime; on such a node the key is
+  reported as `:restart_required`, for the node's config file to carry.
 
   Runtime values do not survive a node restart, so this runs shortly after
   start and then every two minutes. It is best effort: a warehouse that does

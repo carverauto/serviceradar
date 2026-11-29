@@ -88,7 +88,7 @@ starrocksCnSpec:
   replicas: 3
   image:
     repository: starrocks/cn-ubuntu
-    tag: "4.1.7"
+    tag: "4.1.8"
   imagePullPolicy: IfNotPresent
   runAsNonRoot: false
   service:
@@ -157,7 +157,7 @@ starrocksCnSpec:
   # process exceed limit". Change the pod limit and mem_limit together.
   # Core converges the three settings below at runtime on every warehouse
   # (README.md, "What core does"); they are set here too so a restarted CN
-  # starts with them, and because StarRocks 4.1.7 cannot change
+  # starts with them, and because StarRocks before 4.1.8 cannot change
   # update_memory_limit_percent at runtime.
   # datacache_mem_size 10%: the memory tier sat at its full 20% cap while
   # reads are served by the disk datacache; halving it returns ~0.55 GB.
