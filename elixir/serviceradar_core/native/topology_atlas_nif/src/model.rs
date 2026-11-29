@@ -1151,6 +1151,18 @@ pub struct Candidate {
     pub pipeline_stats: PipelineStats,
 }
 
+impl Candidate {
+    /// Active position and relation rows this candidate hands to persistence,
+    /// external layer included. Publication verifies the recorded counts
+    /// against every active persisted row, so they must not be `Info`'s
+    /// internal-only view counts.
+    pub fn persisted_counts(&self) -> (u64, u64) {
+        let nodes = self.positions.iter().filter(|row| row.active).count();
+        let relations = self.relations.iter().filter(|row| row.active).count();
+        (nodes as u64, relations as u64)
+    }
+}
+
 /// Counts taken from the relations already admitted for this publication.
 #[derive(Clone, Debug, NifMap)]
 pub struct PipelineStats {

@@ -1314,13 +1314,14 @@ fn an_async_read_permit_is_released_when_dropped() {
     assert!(GATE.try_acquire().is_some());
 }
 
-#[test]
-fn external_egress_reconciles_into_optional_layered_world_without_mutating_internal_tiles() {
-    use dgraph_topology::{EgressTopologyResult, ExternalEdgeRef, ExternalNodeRef};
-    use serviceradar_topology_atlas::{HealthIndex, HealthObservation, HealthState};
+const EXT_CORE: &str = "sr:core-01.example.test";
+const EXT_EDGE: &str = "sr:edge-01.example.test";
 
-    let core = "sr:core-01.example.test";
-    let edge_rtr = "sr:edge-01.example.test";
+/// Two internal devices, and one router egressing to a transit AS that hands off to a SaaS target.
+fn egress_view() -> (TopologyView, dgraph_topology::EgressTopologyResult) {
+    use dgraph_topology::{EgressTopologyResult, ExternalEdgeRef, ExternalNodeRef};
+
+    let (core, edge_rtr) = (EXT_CORE, EXT_EDGE);
     let view = TopologyView::new(
         vec![
             canonical_device(core, "core-01"),
@@ -1398,7 +1399,15 @@ fn external_egress_reconciles_into_optional_layered_world_without_mutating_inter
             },
         ],
     };
+    (view, egress)
+}
 
+#[test]
+fn external_egress_reconciles_into_optional_layered_world_without_mutating_internal_tiles() {
+    use serviceradar_topology_atlas::{HealthIndex, HealthObservation, HealthState};
+
+    let edge_rtr = EXT_EDGE;
+    let (view, egress) = egress_view();
     let source = SourceGraph::from_view_with_egress(view, Some(egress)).unwrap();
     let candidate = Builder::new("synthetic-ext-layout".into(), 16)
         .unwrap()
@@ -1462,4 +1471,71 @@ fn external_egress_reconciles_into_optional_layered_world_without_mutating_inter
     assert_eq!(cold_world.info.relation_count, 1);
     assert!(cold_world.external_geometry.is_some());
     assert!(cold_world.search("asn:64512").is_some());
+}
+
+#[test]
+fn persisted_counts_include_the_external_layer_a_publication_writes() {
+    // The published world before egress was discovered holds internal rows only.
+    let (view, _) = egress_view();
+    let first = Builder::new("synthetic-layout".into(), 16)
+        .unwrap()
+        .reconcile(SourceGraph::from_view_with_egress(view, None).unwrap())
+        .unwrap();
+    assert_eq!(first.persisted_counts(), (2, 1));
+
+    let (view, egress) = egress_view();
+    let next = imported(&first)
+        .reconcile(SourceGraph::from_view_with_egress(view, Some(egress)).unwrap())
+        .unwrap();
+    // The world view keeps its internal-only counts.
+    assert_eq!(
+        (next.world.info.node_count, next.world.info.relation_count),
+        (2, 1)
+    );
+
+    // A relayout stages every candidate row; publication then counts the active ones.
+    let staged = (
+        next.positions.iter().filter(|row| row.active).count() as u64,
+        next.relations.iter().filter(|row| row.active).count() as u64,
+    );
+    assert_eq!(staged, (4, 3));
+    assert_eq!(next.persisted_counts(), staged);
+
+    // An incremental publication applies the deltas to the rows already persisted.
+    let mut nodes: BTreeSet<String> = first
+        .positions
+        .iter()
+        .filter(|row| row.active)
+        .map(|row| row.device_id.clone())
+        .collect();
+    let mut relations: BTreeSet<String> = first
+        .relations
+        .iter()
+        .filter(|row| row.active)
+        .map(|row| row.relation_id.clone())
+        .collect();
+    let deltas = &next.deltas;
+    nodes.extend(
+        deltas
+            .insert_positions
+            .iter()
+            .map(|&i| next.positions[i].device_id.clone()),
+    );
+    nodes.extend(deltas.activate_device_ids.iter().cloned());
+    relations.extend(
+        deltas
+            .upsert_relations
+            .iter()
+            .map(|&i| next.relations[i].relation_id.clone()),
+    );
+    for id in &deltas.deactivate_device_ids {
+        nodes.remove(id);
+    }
+    for id in &deltas.deactivate_relation_ids {
+        relations.remove(id);
+    }
+    assert_eq!(
+        next.persisted_counts(),
+        (nodes.len() as u64, relations.len() as u64)
+    );
 }
