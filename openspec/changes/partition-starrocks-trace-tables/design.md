@@ -120,9 +120,11 @@ The migration selects every span of one event-time day (Decision 7).
 
 For each trace with selected spans:
 
-1. Look up the trace's live rows whose window can contain a selected span:
-   `day` from `date(<earliest selected> - H)` to
-   `date(<newest selected> + H)`, two or three day partitions.
+1. Look up the trace's live rows whose window can contain a selected span.
+   The bounds are `day > <earliest selected> - 1 day - H` and
+   `day <= <newest selected> + H`. For example, with `H` of 4 hours, a
+   Tuesday 02:00 span can belong to a Monday row, whose window ends at
+   Tuesday 04:00.
 2. A selected span belongs to the live row with the greatest day whose
    window contains it. A span stamped earlier than the row's other spans, but
    inside its window, joins that row and leaves its key alone.
@@ -227,9 +229,8 @@ On the StarRocks backend `TraceLive.Show` loads in this order:
    therefore include spans counted in another row's aggregates; that is
    accepted. When there is no summary, or the summary carries no usable times,
    it uses `[D, D + 1 day + H]` padded as today when `D` is known, otherwise
-   the last day. A trace with spans and no summary is one the writer has not
-   reached yet, so that window holds it. On StarRocks the span query never
-   drops its time predicate.
+   the last day. On StarRocks the span query always carries its time
+   predicate.
 4. With no spans in that window, the page renders the existing states: the
    summary's span-expired state when a summary was found, `:not_found`
    otherwise.
