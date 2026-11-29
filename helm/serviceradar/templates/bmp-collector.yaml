@@ -66,6 +66,10 @@ metadata:
     app.kubernetes.io/part-of: serviceradar
 spec:
   replicas: {{ .Values.bmpCollector.replicaCount | default 1 }}
+  {{- if or $dataEnabled $data.existingClaim }}
+  strategy:
+    type: Recreate
+  {{- end }}
   selector:
     matchLabels:
       app: serviceradar-bmp-collector

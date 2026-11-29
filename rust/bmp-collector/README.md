@@ -62,7 +62,11 @@ every router's statistics interval, or healthy sessions reconnect and replay
 their full RIB.
 The collector reads its config only at startup; the Helm chart stamps the
 collector pod with a `checksum/config` annotation of the rendered config, so
-changing any setting through the chart rolls the collector.
+changing any setting through the chart rolls the collector. When the collector
+mounts a PVC (the default data claim or `existingClaim`), the chart uses the
+`Recreate` strategy so the old pod releases the single-node volume before its
+replacement starts. A config change or upgrade therefore stops the collector
+briefly: routers reconnect and replay their RIB once the new pod is ready.
 
 Set `max_connections`, `max_frame_size_bytes`, and `read_timeout_secs` for the
 available memory and router workload. Default frame storage is bounded by

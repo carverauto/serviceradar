@@ -56,6 +56,21 @@ class BmpCollectorConfigTest(unittest.TestCase):
             default, pod_annotations({"bmpCollector.config.readTimeoutSecs": 60})
         )
 
+    def test_pvc_backed_collector_replaces_its_pod_without_overlap(self):
+        """A ReadWriteOnce claim attaches to one node, so a rolling update whose new pod
+        lands elsewhere waits on the old pod forever; Recreate releases it first."""
+        for values in (
+            {},
+            {"bmpCollector.data.enabled": False, "bmpCollector.data.existingClaim": "bmp-data"},
+        ):
+            with self.subTest(values=values):
+                strategy = render("Deployment", values)["spec"].get("strategy")
+                self.assertEqual(strategy, {"type": "Recreate"})
+
+    def test_collector_without_a_pvc_keeps_the_default_rolling_update(self):
+        spec = render("Deployment", {"bmpCollector.data.enabled": False})["spec"]
+        self.assertNotIn("strategy", spec)
+
 
 if __name__ == "__main__":
     unittest.main()
