@@ -54,8 +54,8 @@ exposed as `TraceSummaries.horizon_seconds/0`. It is the single definition.
 SRQL and web-ng receive it from that module; neither holds a literal.
 
 A row with day `D` has the **row window** `W(D) = [D - H, D + 1 day + H)`.
-Each row also stores `created_at`, the instant it was first written, which
-never changes. A span **belongs** to the row of its trace, among those whose
+Each row also stores `created_at`, the instant it was first written, to the
+microsecond and later than every earlier batch's, which never changes. A span **belongs** to the row of its trace, among those whose
 window contains it, with the smallest `(created_at, day)`: the first-created
 row wins. A span no row contains starts a new row (Decision 2). A row created
 later therefore never takes a span an existing row owns, and rows only gain
@@ -143,7 +143,10 @@ For each batch of selected spans, in a single pass and one warehouse write:
    not rewritten.
 
 There is no write-then-check loop. The watermark advances only after the
-write succeeds; a failed statement fails the run and the watermark holds.
+write succeeds; a failed statement fails the run and the watermark holds. A
+span batch that commits after a run's write with an ingest time before the
+run's window end is still covered only by the worker's existing 120-second
+ingest overlap, as before this change.
 
 A span outside every row's window therefore does not reattach to an
 older partition: it gets a row under its own day, which the list shows as a
@@ -178,8 +181,7 @@ measured before and after on trace detail (see tasks).
 day >= date_trunc('day', <start> - INTERVAL H SECOND) AND day <= <end>
 ```
 
-next to the existing closed `timestamp` bounds, together with
-`span_count > 0` as a guard, since every row owns a span. It cannot drop a row the
+next to the existing closed `timestamp` bounds. It cannot drop a row the
 `timestamp` bounds keep: for such a row, I1 gives `day <= timestamp <= end`,
 and I2 gives `day >= date(timestamp - H) >= date(start - H)`. A predicate on
 `timestamp` alone cannot prune a table partitioned on `day`. For

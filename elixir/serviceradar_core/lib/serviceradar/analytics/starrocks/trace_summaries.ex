@@ -44,7 +44,9 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
     2. for a trace with selected spans no existing row owns, makes a
        candidate row on the date of the earliest of them, `D0`, and one on
        the own date of each of them outside `W(D0)`; candidates share the
-       run's `created_at`, so among them the earlier day wins;
+       run's `created_at`, so among them the earlier day wins, while a row
+       of any earlier run, stamped earlier to the microsecond, wins over
+       them;
     3. applies the same ownership rule over existing and candidate rows,
        keeps the candidates that own a selected span, and rewrites only the
        rows that own a selected span, each from every span it owns.
@@ -151,8 +153,9 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
 
   @doc """
   Summarizes the spans ingested in `(from, to]` at or after the candidate
-  floor. `now` stamps `refreshed_at`, the `created_at` of a row this run
-  creates, and anchors the retention floor. Returns the rows written; every
+  floor. `now` stamps `refreshed_at` and anchors the retention floor; a row
+  this run creates gets a `created_at` later, to the microsecond, than any
+  earlier run's in this process. Returns the rows written; every
   selected span has a row once it returns `{:ok, _}`.
   """
   @spec upsert(DateTime.t(), DateTime.t(), pos_integer(), keyword()) ::
@@ -191,6 +194,7 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
       selector: selector,
       retention_floor: DateTime.shift(now, day: -retention_days),
       now: now,
+      created_at: batch_stamp(),
       opts: opts
     }
 
@@ -277,7 +281,7 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
   end
 
   defp insert_sql(ctx, bounds) do
-    now = literal(ctx.now)
+    created_at = literal(ctx.created_at)
 
     """
     INSERT INTO #{summaries(ctx.opts)} (#{Enum.map_join(@summary_columns, ", ", &"`#{&1}`")})
@@ -304,7 +308,7 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
     candidate_keys AS (
       SELECT trace_id, day, created_at FROM existing
       UNION ALL
-      SELECT trace_id, day, #{now} AS created_at FROM fresh
+      SELECT trace_id, day, #{created_at} AS created_at FROM fresh
     ),
     written AS (
       SELECT DISTINCT trace_id, day FROM (
@@ -317,7 +321,7 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
     row_keys AS (
       SELECT trace_id, day, created_at FROM existing
       UNION ALL
-      SELECT f.trace_id, f.day, #{now} AS created_at
+      SELECT f.trace_id, f.day, #{created_at} AS created_at
       FROM fresh f LEFT SEMI JOIN written w ON w.trace_id = f.trace_id AND w.day = f.day
     ),
     trace_spans AS (
@@ -374,11 +378,20 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
       a.start_ns, a.end_ns, CAST(a.end_ns - a.start_ns AS DOUBLE) / 1000000.0,
       r.status_code, r.status_message, a.service_set, a.span_count,
       COALESCE(a.error_count, 0),
-      #{now},
+      #{literal(ctx.now)},
       a.created_at
     FROM aggregated a
     JOIN roots r ON r.trace_id = a.trace_id AND r.owner_day = a.owner_day
     """
+  end
+
+  # A microsecond instant later than every earlier batch's in this process,
+  # so rows of two batches never tie on creation order.
+  defp batch_stamp do
+    key = {__MODULE__, :batch_stamp}
+    stamp = max(System.os_time(:microsecond), Process.get(key, 0) + 1)
+    Process.put(key, stamp)
+    DateTime.from_unix!(stamp, :microsecond)
   end
 
   defp h, do: @horizon_seconds

@@ -66,9 +66,20 @@ defmodule ServiceRadar.Observability.OtelTraceSummaryIndexDbTest do
 
   test "day can be neither filtered nor sorted on", %{actor: actor} do
     filtered = Ash.Query.filter(index(actor), day == ^~U[2026-01-03 00:00:00Z])
-    assert {:error, _reason} = Ash.read(filtered, actor: actor, page: [limit: 10])
+
+    assert {:error, %Ash.Error.Invalid{errors: filter_errors}} =
+             Ash.read(filtered, actor: actor, page: [limit: 10])
+
+    assert Enum.any?(
+             filter_errors,
+             &match?(%Ash.Error.Query.InvalidFilterReference{field: :day}, &1)
+           )
 
     sorted = Ash.Query.sort(index(actor), day: :desc)
-    assert {:error, _reason} = Ash.read(sorted, actor: actor, page: [limit: 10])
+
+    assert {:error, %Ash.Error.Invalid{errors: sort_errors}} =
+             Ash.read(sorted, actor: actor, page: [limit: 10])
+
+    assert Enum.any?(sort_errors, &match?(%Ash.Error.Query.UnsortableField{field: :day}, &1))
   end
 end

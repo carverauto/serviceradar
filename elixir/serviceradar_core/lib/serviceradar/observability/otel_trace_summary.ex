@@ -98,7 +98,7 @@ defmodule ServiceRadar.Observability.OtelTraceSummary do
       select_by_default? false
       filterable? false
       sortable? false
-      description "StarRocks only: UTC date of the row's first span, its partition"
+      description "StarRocks only: fixed UTC-midnight partition key; the row's spans lie in [day - H, day + 1 day + H)"
     end
 
     attribute :timestamp, :utc_datetime_usec do

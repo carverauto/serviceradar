@@ -177,6 +177,35 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
       assert refreshed_at(ctx, trace, day(-2)) == before
     end
 
+    test "two batches within one second keep their creation order through a later rewrite",
+         ctx do
+      trace = "e019000000000000000000000000000e"
+      # Both batches run with the same `now`, as the migration's day replay does.
+      opts = Keyword.put(builder_opts(ctx), :now, at(-1, ~T[12:00:00.500000]))
+
+      spans!(ctx, [span(trace, "t", at(-2, ~T[00:00:00]), created: at(-3, ~T[23:50:10]))])
+
+      assert {:ok, _} =
+               TraceSummaries.upsert(at(-3, ~T[23:50:00]), at(-3, ~T[23:51:00]), 30, opts)
+
+      spans!(ctx, [span(trace, "m", at(-3, ~T[19:59:00]), created: at(-3, ~T[23:55:30]))])
+
+      assert {:ok, _} =
+               TraceSummaries.upsert(at(-3, ~T[23:51:00]), at(-3, ~T[23:56:00]), 30, opts)
+
+      # A later span rewrites the Monday row; the Tuesday span, in both
+      # windows, stays with the Tuesday row created first.
+      spans!(ctx, [span(trace, "m2", at(-3, ~T[20:30:00]), created: at(-3, ~T[23:57:30]))])
+
+      assert {:ok, _} =
+               TraceSummaries.upsert(at(-3, ~T[23:56:00]), at(-3, ~T[23:58:00]), 30, opts)
+
+      assert rows_of(ctx, trace) == [
+               {trace, day(-3), at(-3, ~T[20:30:00]), 2},
+               {trace, day(-2), at(-2, ~T[00:00:00]), 1}
+             ]
+    end
+
     test "a span stamped after midnight joins the row created first the day before", ctx do
       trace = "f012000000000000000000000000000f"
 

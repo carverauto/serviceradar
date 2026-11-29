@@ -76,7 +76,7 @@
       from `SrqlRunner` and web-ng's SRQL client in StarRocks mode.
 - [ ] 5.2 `summary_rows_sql` and `summary_stats_sql` add
       `day >= date_trunc('day', start - H) AND day <= end` when a time range
-      is present, keep `span_count > 0` as a guard, and reject a StarRocks summary request without the horizon.
+      is present, and reject a StarRocks summary request without the horizon.
 - [ ] 5.3 Tests: for a worked example (window and horizon chosen by hand) the
       SQL carries the expected bound; a request without the horizon is
       rejected; parity fixtures, including rows whose newest span lies past

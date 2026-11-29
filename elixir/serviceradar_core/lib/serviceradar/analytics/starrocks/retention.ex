@@ -16,9 +16,10 @@ defmodule ServiceRadar.Analytics.StarRocks.Retention do
   MTR is one dataset over two tables, `mtr_traces` and `mtr_hops`, so a trace and
   its hops expire together; OTel metrics likewise covers `otel_metrics` and
   `otel_metric_points`. OTel traces (`traces`) is `otel_traces` and
-  `otel_trace_summaries`: a summary's partition is its fixed first-span day,
-  so summaries expire with spans by partition and nothing deletes them by
-  row. A summary can expire up to about a day before some of its spans.
+  `otel_trace_summaries`: a summary's partition is its fixed UTC-midnight
+  `day`, whose window `[day - H, day + 1 day + H)` contains every span the
+  row owns, so summaries expire with spans by partition and nothing deletes
+  them by row. A summary can expire up to about a day before some of its spans.
 
   The applier is a process that reconciles the stored settings with the
   warehouse: at start it applies every dataset (a warehouse rebuilt from DDL
