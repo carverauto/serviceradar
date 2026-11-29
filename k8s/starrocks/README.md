@@ -24,8 +24,9 @@ install the provisioner, or name your own class at first install with
 flag for `starrocksBeSpec` (shared-nothing) or `starrocksCnSpec`
 (shared-data). Pass the same flags on every later upgrade: a volume's class
 is part of its StatefulSet claim template, which cannot change on a running
-cluster. The commands in [Install](#install) build these flags from one
-setting, `base_class`.
+cluster. On a running cluster, the context block in [Install](#install)
+reads every volume's class from its claim templates and builds these flags
+for you.
 
 ServiceRadar's own development clusters (kube contexts `carverauto` and
 `farm01`) run these same files: `carverauto` the shared-data overlay with a
@@ -346,22 +347,27 @@ and keep that apart from the cache settings in `cn.conf`, whose change rolls
 the nodes on its own. Name the class explicitly here, even when it is the
 cluster default, so the checks below can compare it.
 
+The root password must already be in place: finish
+[Existing installation](#existing-installation) first on a cluster whose
+`root` has none, because these upgrades enable `initPassword` and a
+replacement compute node logs in with the Secret when it starts.
+
 Start by running the context block in [Install](#install), which sets the
-context, `base_class` (the class of every volume but the cache) and
-`storage_flags` (the flags that keep those volumes on it). Then set the new
-volume's class and size, and six helpers: `wait_for` waits up to five
-minutes for an object to exist and fails on any lookup error other than
-NotFound; `on_base_class` fails unless every claim template of a StatefulSet,
-apart from the CN data one, is on `base_class`; `check_templates` fails
-unless the CN data claim template has the new class and size and every
-other CN claim template is on `base_class`; `wait_newer` waits up to five
-minutes for the CN StatefulSet's generation to pass a given one;
-`ordinals` lists the StatefulSet's ordinals from its replica count;
-`check_claim` fails unless a compute node's data claim is Bound on the new
-class and size.
+context and `storage_flags`, the installed class of every volume, read from
+the claim templates. Then set the new volume's class and size, and seven
+helpers: `wait_for` waits up to five minutes for an object to exist and
+fails on any lookup error other than NotFound; `pw_ok` fails unless the
+root-password Secret is non-empty and logs in to the Frontend; `cn_others`
+prints every CN claim template but the data one; `check_templates` fails
+unless the CN data claim template has the new class and size and the other
+CN claim templates are unchanged; `wait_config` waits up to five minutes
+until the CN StatefulSet carries the `cn.conf` the cluster resource asks
+for, returning at once if it already does; `ordinals` lists the
+StatefulSet's ordinals from its replica count; `check_claim` fails unless a
+compute node's data claim is Bound on the new class and size.
 
 ```bash
-: "${ctx:?run the Install context block first}" "${base_class:?run the Install context block first}" "${storage_flags:?run the Install context block first}"
+: "${ctx:?run the Install context block first}" "${storage_flags?run the Install context block first}"
 class='<storageClassName>' size='400Gi'
 k() { kubectl --context "$ctx" -n starrocks "$@"; }
 wait_for() {
@@ -372,23 +378,32 @@ wait_for() {
   done
   echo "timed out waiting for $1" >&2; return 1
 }
-on_base_class() {
-  tpl=$(k get sts "$1" -o jsonpath='{range .spec.volumeClaimTemplates[*]}{.metadata.name} {.spec.storageClassName}{"\n"}{end}') || return 1
-  echo "$tpl"
-  [ -n "$tpl" ] && echo "$tpl" | awk -v c="$base_class" '$1 != "cn-data" && $2 != c { bad = 1 } END { exit bad }'
+pw_ok() {
+  pw=$(k get secret starrocks-root-password -o jsonpath='{.data.password}') && [ -n "$pw" ] \
+    && printf '%s' "$pw" | base64 -d | k exec -i lab-fe-0 -- sh -c \
+      'read -r p; MYSQL_PWD="$p" exec mysql -h 127.0.0.1 -P 9030 -u root -e "SELECT 1"' >/dev/null \
+    || { echo "the root-password Secret is missing or does not log in" >&2; return 1; }
+}
+cn_tpl() {
+  k get sts lab-cn -o jsonpath='{range .spec.volumeClaimTemplates[*]}{.metadata.name} {.spec.storageClassName} {.spec.resources.requests.storage}{"\n"}{end}'
+}
+cn_others() {
+  tpl=$(cn_tpl) && [ -n "$tpl" ] && echo "$tpl" | grep -v '^cn-data '
 }
 check_templates() {
-  tpl=$(k get sts lab-cn -o jsonpath='{range .spec.volumeClaimTemplates[*]}{.metadata.name} {.spec.storageClassName} {.spec.resources.requests.storage}{"\n"}{end}') || return 1
+  tpl=$(cn_tpl) || return 1
   echo "$tpl"
-  echo "$tpl" | grep -qx "cn-data $class $size" && on_base_class lab-cn >/dev/null
+  echo "$tpl" | grep -qx "cn-data $class $size" \
+    && [ "$(echo "$tpl" | grep -v '^cn-data ')" = "$others" ]
 }
-wait_newer() {
+wait_config() {
   for _ in $(seq 60); do
-    g=$(k get sts lab-cn -o jsonpath='{.metadata.generation}') || return 1
-    [ "$g" -gt "$1" ] && return 0
+    want=$(k get starrockscluster lab -o jsonpath='{.spec.starRocksCnSpec.annotations.app\.starrocks\.io/cn-config-hash}') || return 1
+    got=$(k get sts lab-cn -o jsonpath='{.spec.template.metadata.annotations.app\.starrocks\.io/cn-config-hash}') || return 1
+    [ -n "$want" ] && [ "$want" = "$got" ] && return 0
     sleep 5
   done
-  echo "timed out waiting for lab-cn to change" >&2; return 1
+  echo "timed out waiting for lab-cn to take the new cn.conf" >&2; return 1
 }
 ordinals() {
   r=$(k get sts lab-cn -o jsonpath='{.spec.replicas}') && [ "$r" -gt 0 ] && seq 0 $((r - 1))
@@ -411,12 +426,11 @@ binding-mode checks above apply too.
    values plus the dedicated overlay's storage settings as flags, not the
    overlay itself. Then delete the CN StatefulSet without its pods so the
    operator recreates it, and stop unless its claim templates are the
-   intended ones. The block first checks that the frontends and every
-   compute-node volume but the cache are on `base_class`, so the flags
-   cannot move them:
+   intended ones. The block first checks the root password and records the
+   other CN claim templates, which `storage_flags` keeps as installed:
 
    ```bash
-   on_base_class lab-fe && on_base_class lab-cn \
+   pw_ok && others=$(cn_others) \
      && helm upgrade starrocks-lab starrocks/starrocks \
      --kube-context "$ctx" --namespace starrocks --version 1.11.7 \
      -f k8s/starrocks/values-cluster.yaml \
@@ -438,6 +452,7 @@ binding-mode checks above apply too.
    ```bash
    (
      set -e
+     pw_ok
      ords=$(ordinals)
      for i in $ords; do
        k delete pvc --wait=false "cn-data-lab-cn-$i"
@@ -453,12 +468,13 @@ binding-mode checks above apply too.
 
 3. Upgrade with the dedicated-cache overlay and the same class. The claim
    templates are already what it renders, so only `cn.conf` changes, and the
-   nodes roll once more. The block waits for the operator to apply the change
-   to the StatefulSet before it waits for the roll, so it cannot report the
-   old, already-ready revision:
+   nodes roll once more. The block waits for the operator to put the new
+   `cn.conf` on the StatefulSet before it waits for the roll, so it cannot
+   report the old, already-ready revision, and it can be run again after a
+   timeout:
 
    ```bash
-   gen=$(k get sts lab-cn -o jsonpath='{.metadata.generation}') \
+   pw_ok \
      && helm upgrade starrocks-lab starrocks/starrocks \
      --kube-context "$ctx" --namespace starrocks --version 1.11.7 \
      -f k8s/starrocks/values-cluster.yaml \
@@ -466,7 +482,7 @@ binding-mode checks above apply too.
      -f k8s/starrocks/values-cluster-shared-data-dedicated-cache.yaml \
      $storage_flags \
      --set starrocksCnSpec.storageSpec.storageClassName="$class" \
-     && wait_newer "$gen" \
+     && wait_config \
      && k rollout status sts/lab-cn --timeout=60m \
      || { echo "upgrade or rollout failed; stop here" >&2; false; }
    ```
@@ -536,28 +552,52 @@ changes. The export writes a temporary file and sets
 so a failed export leaves `cluster_values` unset and the upgrades refuse to
 run instead of dropping the shared-data settings.
 
-Set the context and `base_class`, the StorageClass of every volume except a
-dedicated cache: `local-path` for the profiles as shipped, or the class the
-cluster was installed with in its place. `storage_flags` keeps those volumes
-on it; every block below and every upgrade passes it. Then run exactly one of
-the four blocks after it.
+Set the context; the block then reads the installed class of every FE, BE
+and CN volume from the StatefulSets' claim templates into `storage_flags`,
+which every block below passes so that no upgrade asks to move a volume. It
+fails, leaving `storage_flags` unset, on a claim template it does not know or
+one without a class (other than a CN data volume on the cluster default). On
+a cluster not installed yet it reads nothing and `storage_flags` is empty, so
+the files' `local-path` applies; on a cluster without `local-path`, set
+`storage_flags` afterwards to the class flags at the top of this README.
+Then run exactly one of the four blocks after it.
 
 ```bash
 ctx='<your-kube-context>'
-base_class='local-path'
-storage_flags="--set starrocksFESpec.storageSpec.storageClassName=$base_class --set starrocksBeSpec.storageSpec.storageClassName=$base_class --set starrocksCnSpec.storageSpec.logStorageClassName=$base_class --set starrocksCnSpec.storageSpec.spillStorageClassName=$base_class"
+unset storage_flags
+tpl=$(for s in fe be cn; do
+        kubectl --context "$ctx" -n starrocks get sts "lab-$s" --ignore-not-found \
+          -o jsonpath='{range .spec.volumeClaimTemplates[*]}{.metadata.name} {.spec.storageClassName}{"\n"}{end}' || exit 1
+      done) \
+  && flags=$(printf '%s\n' "$tpl" | awk '
+       BEGIN {
+         k["fe-meta"] = "starrocksFESpec.storageSpec.storageClassName"
+         k["fe-log"] = "starrocksFESpec.storageSpec.logStorageClassName"
+         k["be-data"] = "starrocksBeSpec.storageSpec.storageClassName"
+         k["be-log"] = "starrocksBeSpec.storageSpec.logStorageClassName"
+         k["be-spill"] = "starrocksBeSpec.storageSpec.spillStorageClassName"
+         k["cn-data"] = "starrocksCnSpec.storageSpec.storageClassName"
+         k["cn-log"] = "starrocksCnSpec.storageSpec.logStorageClassName"
+         k["cn-spill"] = "starrocksCnSpec.storageSpec.spillStorageClassName"
+       }
+       NF == 0 { next }
+       !($1 in k) || ($2 == "" && $1 != "cn-data") { print "cannot carry claim template " $1 > "/dev/stderr"; bad = 1; next }
+       $2 != "" { printf "--set %s=%s ", k[$1], $2 }
+       END { exit bad }') \
+  && storage_flags=$flags \
+  || echo "cannot read the installed storage classes; storage_flags is unset" >&2
 ```
 
 Shared-nothing:
 
 ```bash
-cluster_values="-f k8s/starrocks/values-cluster.yaml ${storage_flags:?}"
+cluster_values="-f k8s/starrocks/values-cluster.yaml ${storage_flags?run the context block first}"
 ```
 
 Shared-data with the default, auto-sized cache:
 
 ```bash
-cluster_values="-f k8s/starrocks/values-cluster.yaml -f k8s/starrocks/values-cluster-shared-data.yaml ${storage_flags:?} --set starrocksCnSpec.storageSpec.storageClassName=$base_class"
+cluster_values="-f k8s/starrocks/values-cluster.yaml -f k8s/starrocks/values-cluster-shared-data.yaml ${storage_flags?run the context block first}"
 ```
 
 Shared-data with a dedicated cache disk. Set `cache_class` to the disk's
@@ -565,12 +605,12 @@ StorageClass; for a cluster already running the 400Gi layout, read it from the
 claim template as in
 [Clusters already running a 400Gi cache volume](#clusters-already-running-a-400gi-cache-volume).
 To use the cluster's default class instead, leave out the `--set` part, and
-leave it out on every later upgrade too (`storage_flags` already keeps logs
-and spill on `base_class`):
+leave it out on every later upgrade too (`storage_flags` keeps the installed
+class of every other volume):
 
 ```bash
 cache_class='<cache-disk-storage-class>'
-cluster_values="-f k8s/starrocks/values-cluster.yaml -f k8s/starrocks/values-cluster-shared-data.yaml -f k8s/starrocks/values-cluster-shared-data-dedicated-cache.yaml ${storage_flags:?} --set starrocksCnSpec.storageSpec.storageClassName=${cache_class:?set cache_class first}"
+cluster_values="-f k8s/starrocks/values-cluster.yaml -f k8s/starrocks/values-cluster-shared-data.yaml -f k8s/starrocks/values-cluster-shared-data-dedicated-cache.yaml ${storage_flags?run the context block first} --set starrocksCnSpec.storageSpec.storageClassName=${cache_class:?set cache_class first}"
 ```
 
 Shared-data whose CN data claims match neither layout:
@@ -777,7 +817,9 @@ Secrets, the password change and the upgrade all reach the same cluster.
    actually be deployed.** Set
    `analytics.starrocks.catalog.fePasswordSecretName: serviceradar-starrocks-fe`
    in the values or overlay the release is deployed from. Do not let it roll
-   yet (step 6): if the release syncs automatically, pause that first.
+   yet (step 6): if the release syncs automatically, pause that first. A
+   GitOps-managed release must deploy to the cluster `ctx` names; check its
+   destination before going on.
 
    Verify the RENDERED Deployment, not the values file and not a GitOps
    Application spec. Parameter overrides are applied after the values files and
@@ -869,8 +911,9 @@ Secrets, the password change and the upgrade all reach the same cluster.
    kubectl --context "$ctx" -n starrocks get pods -w
    ```
 
-6. **Roll ServiceRadar** with the change from step 3 (`helm upgrade`, or
-   resume the sync). It depends only on step 4, so it need not wait for the
+6. **Roll ServiceRadar** with the change from step 3: `helm upgrade
+   --kube-context "$ctx"` with the release's chart and values, or resume the
+   sync of the GitOps application whose destination you checked in step 3. It depends only on step 4, so it need not wait for the
    StarRocks roll to finish. Then check the LIVE Deployments:
 
    ```bash
