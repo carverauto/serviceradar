@@ -420,7 +420,7 @@ and moves to the new profile separately through
 [Data cache disk](#data-cache-disk).
 
 ```bash
-ctx=<your-kube-context>
+ctx='<your-kube-context>'
 # Set cluster_values with exactly one of the three cases below.
 # Shared-nothing:
 cluster_values="-f k8s/starrocks/values-cluster.yaml"

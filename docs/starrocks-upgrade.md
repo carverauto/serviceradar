@@ -171,6 +171,9 @@ release, including the second hop of a 3.5 upgrade:
   files, unless the release already matches them: a live release can carry
   operational overrides, such as a compute `mem_limit` or init container,
   that a render from the files would change and restart compute nodes for.
+  Keep the installed values for a shared-data cluster whose CN cache claims
+  still need migration. Follow the [CN cache migration](../k8s/starrocks/README.md#data-cache-disk)
+  separately from the version upgrade.
   Confirm the strategy is still `OnDelete` after applying it. After step 3, check every frontend
   reports the key as `true` with `ADMIN SHOW FRONTEND CONFIG LIKE
   'enable_online_optimize_table'`. `ADMIN SET FRONTEND CONFIG` changes only
