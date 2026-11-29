@@ -1,5 +1,6 @@
 """Contract tests for k8s/starrocks Helm values profiles."""
 
+import copy
 import unittest
 from pathlib import Path
 
@@ -9,6 +10,45 @@ import yaml
 STARROCKS_DIR = Path(__file__).resolve().parent
 VALUES_CLUSTER = STARROCKS_DIR / "values-cluster.yaml"
 VALUES_CLUSTER_SHARED_DATA = STARROCKS_DIR / "values-cluster-shared-data.yaml"
+VALUES_CLUSTER_SHARED_DATA_DEDICATED_CACHE = (
+    STARROCKS_DIR / "values-cluster-shared-data-dedicated-cache.yaml"
+)
+
+# The CN claim templates every shared-data cluster installed from these files
+# was created with. A StatefulSet's volumeClaimTemplates are immutable, so a
+# default overlay that renders anything else breaks `helm upgrade` for every
+# existing shared-data install (the operator cannot apply the StatefulSet).
+INSTALLED_SHARED_DATA_CN_STORAGE_SPEC = {
+    "name": "cn",
+    "storageClassName": "local-path",
+    "storageSize": "50Gi",
+    "logStorageSize": "5Gi",
+}
+
+# The two CN settings that turn the auto-sized data cache into a fixed one.
+FIXED_CACHE_KEYS = ("datacache_disk_size", "enable_datacache_disk_auto_adjust")
+
+
+def load(path: Path) -> dict:
+    return yaml.safe_load(path.read_text(encoding="utf-8"))
+
+
+def layered(*paths: Path) -> dict:
+    """Values as Helm coalesces `-f a -f b`: maps merge, later scalars win."""
+
+    def merge(base: dict, overlay: dict) -> dict:
+        merged = copy.deepcopy(base)
+        for key, value in overlay.items():
+            if isinstance(value, dict) and isinstance(merged.get(key), dict):
+                merged[key] = merge(merged[key], value)
+            else:
+                merged[key] = copy.deepcopy(value)
+        return merged
+
+    values: dict = {}
+    for path in paths:
+        values = merge(values, load(path))
+    return values
 
 
 def anti_affinity_match_labels(values: dict, spec_key: str) -> dict:
@@ -69,7 +109,7 @@ def kubernetes_quantity_bytes(quantity: str) -> int:
 
 class StarRocksValuesClusterContractTest(unittest.TestCase):
     def test_values_cluster_pod_anti_affinity_uses_operator_component_labels(self):
-        values = yaml.safe_load(VALUES_CLUSTER.read_text(encoding="utf-8"))
+        values = load(VALUES_CLUSTER)
 
         self.assertEqual(
             anti_affinity_match_labels(values, "starrocksFESpec"),
@@ -83,34 +123,78 @@ class StarRocksValuesClusterContractTest(unittest.TestCase):
     def test_values_cluster_shared_data_pod_anti_affinity_uses_operator_component_labels(
         self,
     ):
-        values = yaml.safe_load(
-            VALUES_CLUSTER_SHARED_DATA.read_text(encoding="utf-8")
-        )
+        values = load(VALUES_CLUSTER_SHARED_DATA)
 
         self.assertEqual(
             anti_affinity_match_labels(values, "starrocksCnSpec"),
             {"app.kubernetes.io/component": "cn"},
         )
 
-    def test_values_cluster_shared_data_pins_the_cn_data_cache_below_its_volume(
-        self,
-    ):
-        # Auto-adjust sizes the cache from the filesystem's free space and
-        # shrinks it as a shared disk fills; the profile pins a fixed size
-        # that fits the data volume with room for spill and temporary files.
-        values = yaml.safe_load(
-            VALUES_CLUSTER_SHARED_DATA.read_text(encoding="utf-8")
-        )
+    def test_default_shared_data_profile_upgrades_installed_clusters_in_place(self):
+        # The default overlay must render the claim templates existing
+        # clusters already have, and leave the data cache auto-sized: a fixed
+        # size with auto-adjust off can fill a data volume that shares its
+        # disk with the rest of the node.
+        values = layered(VALUES_CLUSTER, VALUES_CLUSTER_SHARED_DATA)
         config = node_config(values, "starrocksCnSpec")
+
+        self.assertEqual(
+            values["starrocksCnSpec"]["storageSpec"],
+            INSTALLED_SHARED_DATA_CN_STORAGE_SPEC,
+        )
+        for key in FIXED_CACHE_KEYS:
+            self.assertNotIn(key, config)
+
+    def test_dedicated_cache_overlay_pins_a_fixed_cache_below_its_own_volume(self):
+        base = layered(VALUES_CLUSTER, VALUES_CLUSTER_SHARED_DATA)
+        values = layered(
+            VALUES_CLUSTER,
+            VALUES_CLUSTER_SHARED_DATA,
+            VALUES_CLUSTER_SHARED_DATA_DEDICATED_CACHE,
+        )
         storage = values["starrocksCnSpec"]["storageSpec"]
+        base_storage = base["starrocksCnSpec"]["storageSpec"]
+        config = node_config(values, "starrocksCnSpec")
+
+        # The chart renders an empty class as no storageClassName, so the
+        # claim takes the cluster's default class unless one is passed with
+        # --set.
+        self.assertEqual(storage["storageClassName"], "")
+        # Only the data claim moves: logs and spill stay on the default
+        # profile's class, so opting in replaces one claim template.
+        for key in ("logStorageClassName", "spillStorageClassName"):
+            self.assertEqual(storage[key], base_storage["storageClassName"])
+        self.assertEqual(storage["logStorageSize"], base_storage["logStorageSize"])
+        # Clusters already running a 400Gi cache claim re-apply with no claim
+        # change.
+        self.assertEqual(storage["storageSize"], "400Gi")
 
         self.assertEqual(config.get("enable_datacache_disk_auto_adjust"), "false")
         cache = config.get("datacache_disk_size", "")
-        self.assertFalse(cache.endswith("%"), "datacache_disk_size must be absolute")
-        cache_bytes = starrocks_size_bytes(cache)
-        self.assertGreater(cache_bytes, 0, "a zero datacache_disk_size disables the cache")
+        self.assertEqual(cache, "350G")
         self.assertLess(
-            cache_bytes, kubernetes_quantity_bytes(storage["storageSize"])
+            starrocks_size_bytes(cache),
+            kubernetes_quantity_bytes(storage["storageSize"]),
+        )
+
+    def test_dedicated_cache_overlay_changes_only_the_cache_settings(self):
+        # A node's config is one string, so the overlay restates all of it.
+        # Everything but the fixed-cache keys must stay the default profile's.
+        base = node_config(
+            layered(VALUES_CLUSTER, VALUES_CLUSTER_SHARED_DATA), "starrocksCnSpec"
+        )
+        dedicated = node_config(
+            layered(
+                VALUES_CLUSTER,
+                VALUES_CLUSTER_SHARED_DATA,
+                VALUES_CLUSTER_SHARED_DATA_DEDICATED_CACHE,
+            ),
+            "starrocksCnSpec",
+        )
+
+        self.assertEqual(
+            {k: v for k, v in dedicated.items() if k not in FIXED_CACHE_KEYS},
+            base,
         )
 
 

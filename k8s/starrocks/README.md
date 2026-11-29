@@ -10,17 +10,26 @@ StarRocks; it connects to a cluster you run, and these files are that cluster:
 | `values.yaml` | the StarRocks operator, chart/operator **1.11.7** |
 | `values-cluster.yaml` | a shared-nothing `StarRocksCluster`: 3 frontends (FE) and 3 backends (BE), StarRocks **4.1.8** |
 | `values-cluster-shared-data.yaml` | an overlay on `values-cluster.yaml` for shared-data: compute nodes (CN) with a local cache over an object-storage bucket |
+| `values-cluster-shared-data-dedicated-cache.yaml` | an opt-in overlay on the shared-data overlay for compute nodes whose cache gets its own fast disk (see [Data cache disk](#data-cache-disk)) |
 | `namespace.yaml`, `network-policy.yaml` | the `starrocks` namespace and the ingress policy ServiceRadar needs |
 
 Pick one profile at first install: `run_mode` is fixed when the first FE
 starts. Both are sized for nodes with a 10Gi memory limit; to resize, follow
 [Memory sizing](#memory-sizing).
 
+Both profiles put every volume on the StorageClass `local-path` (the Rancher
+local-path provisioner, which k3s ships). On a cluster without that class,
+install the provisioner, or name your own class at first install with
+`--set starrocksFESpec.storageSpec.storageClassName=<class>` and the same
+flag for `starrocksBeSpec` (shared-nothing) or `starrocksCnSpec`
+(shared-data). Pass the same flags on every later upgrade: a volume's class
+is part of its StatefulSet claim template, which cannot change on a running
+cluster.
+
 ServiceRadar's own development clusters (kube contexts `carverauto` and
 `farm01`) run these same files: `carverauto` the shared-data overlay with a
 Linode bucket, `farm01` shared-nothing. Where this README names those
-contexts, the bucket, the compute nodes' storage class, or lab node
-procedures (SSH, `/etc/sysctl.d`, `gitops/VMs/setup-new-VM.sh`), substitute
+contexts, the bucket, or lab node procedures (SSH, `/etc/sysctl.d`, `gitops/VMs/setup-new-VM.sh`), substitute
 your own. The hosted (SaaS)
 warehouse is provisioned by the control plane with the same memory rule; node
 sysctl for it belongs with that cluster, not here.
@@ -252,43 +261,92 @@ over recent data are once they have gone cold. The cache is filled by every
 load and every compaction rewrite as well as by reads, so data that is not
 read regularly ages out; a small cache turns over in hours.
 
-`values-cluster-shared-data.yaml` sets three things that belong together:
+### Default: nothing to set
 
-- `storageClassName`: a fast local disk class (NVMe or SSD) dedicated to the
-  cache. Avoid a class that carves directories out of the node's root disk:
-  the cache then competes with everything else on that disk.
-  `local-path-cnpg` is the development cluster's NVMe-backed class; set
-  your own. The profile pins `logStorageClassName` and
-  `spillStorageClassName` to `local-path` because empty values inherit
-  `storageClassName`.
-- `storageSize` and `datacache_disk_size`: a fixed cache size a little below
-  the volume (the profile uses 350G on a 400Gi volume), leaving room for
-  spill, temporary files and the cached primary-key index. A local-path
-  class does not enforce the claim size, and StarRocks clamps the cache to
-  the filesystem's capacity, so the disk behind the class must really have
-  that much free: one `storageSize` for every CN whose cache volume lands on
-  that filesystem.
-- `enable_datacache_disk_auto_adjust = false`. With auto-adjust on and the
-  default `datacache_disk_size = 100%`, StarRocks sizes the cache from the
-  filesystem's free space, shrinks it as that space fills and grows it back
-  only after hours idle. On a shared filesystem the cache ends up a fraction
-  of the volume, and different nodes end up with very different caches.
+`values-cluster-shared-data.yaml` gives each compute node a 50Gi `local-path`
+data volume and leaves the cache size to StarRocks: the default
+`datacache_disk_size` with `enable_datacache_disk_auto_adjust` on. StarRocks
+then sizes the cache from the free space of the filesystem the volume sits
+on and shrinks it as that filesystem fills, so the cache cannot fill a disk
+it shares with the rest of the node. The cost is that on a busy shared disk
+the cache can end up small, and different nodes can end up with different
+caches. These are the claim templates every earlier version of this overlay
+created, so an existing shared-data cluster upgrades without a claim change.
 
-A data volume on an existing cluster cannot be resized or moved to another
-class in place: the StatefulSet's claim template is immutable. Because the
-volume holds only cache, replace it, one compute node at a time, and keep
-that apart from the cache settings in `cn.conf`, whose change rolls the
-nodes on its own. Start by setting the context and the new volume's class
-and size, and four helpers: `wait_for` waits up to five minutes for an
-object to exist and fails on any lookup error other than NotFound;
-`check_templates` fails unless the StatefulSet's data claim template has
-that class and size and every other claim template is on `local-path`;
-`ordinals` lists the StatefulSet's ordinals from its replica count;
-`check_claim` fails unless a compute node's data claim is Bound on that
-class and size.
+### Dedicated cache disk (opt-in)
+
+When the nodes have a fast local disk (NVMe or SSD) to give the cache, layer
+`values-cluster-shared-data-dedicated-cache.yaml` after the shared-data
+overlay. It gives each compute node a 400Gi data volume, a fixed
+`datacache_disk_size = 350G` (a little below the volume, leaving room for
+spill, temporary files and the cached primary-key index) and
+`enable_datacache_disk_auto_adjust = false`. Logs and spill stay on
+`local-path`; on a cluster without that class, set
+`starrocksCnSpec.storageSpec.logStorageClassName` and `spillStorageClassName`
+to the class the rest of the cluster uses.
+
+The data volume's class is one flag:
 
 ```bash
-ctx='<your-kube-context>' class='<storageClassName>' size='<storageSize>'
+--set starrocksCnSpec.storageSpec.storageClassName=<class>
+```
+
+Without it the claim takes the cluster's default StorageClass. Name the
+class whose volumes land on the dedicated disk. Do not use this overlay on a
+class that carves directories out of the node's root disk: with a fixed size
+and auto-adjust off, the cache can fill that disk. Pass the same choice, the
+flag with the same class or no flag, on every later upgrade.
+
+Before installing, check two things about the class:
+
+- **Capacity per filesystem.** A local-path-style class does not enforce the
+  claim size, and StarRocks clamps the cache to the filesystem's capacity, so
+  each filesystem behind the class must have one full 400Gi free for every
+  compute node whose cache volume lands on it. The anti-affinity in the
+  profile is only preferred, so two compute nodes can share a node and its
+  disk. A claim reporting Bound does not prove the space is there.
+- **`volumeBindingMode: WaitForFirstConsumer`** (local-path has it), so the
+  claim binds on the node the scheduler picks alongside the compute node's
+  log volume, which a local class pins to one node.
+
+A new cluster installs with the overlay directly (see [Install](#install)).
+
+### Clusters already running a 400Gi cache volume
+
+An earlier version of `values-cluster-shared-data.yaml` itself set a 400Gi
+data volume on its own class and the fixed 350G cache. A cluster that
+applied it keeps that layout by adding the dedicated-cache overlay and
+passing, with the flag, the class its claims are on; re-applying then changes
+nothing. Read that class from the StatefulSet's claim template:
+
+```bash
+kubectl --context "$ctx" -n starrocks get sts lab-cn \
+  -o jsonpath='{.spec.volumeClaimTemplates[?(@.metadata.name=="cn-data")].spec.storageClassName}{"\n"}'
+```
+
+Without the overlay, an upgrade asks for 50Gi `local-path` claims instead and
+the operator cannot apply the StatefulSet.
+
+### Moving an existing cluster onto a dedicated cache disk
+
+Only for a running shared-data cluster on the default layout that opts in;
+a new cluster needs none of this. A data volume cannot be resized or moved
+to another class in place: the StatefulSet's claim template is immutable.
+Because the volume holds only cache, replace it, one compute node at a time,
+and keep that apart from the cache settings in `cn.conf`, whose change rolls
+the nodes on its own. Name the class explicitly here, even when it is the
+cluster default, so the checks below can compare it.
+
+Start by setting the context and the new volume's class and size, and four
+helpers: `wait_for` waits up to five minutes for an object to exist and
+fails on any lookup error other than NotFound; `check_templates` fails
+unless the StatefulSet's data claim template has that class and size and
+every other claim template is on `local-path`; `ordinals` lists the
+StatefulSet's ordinals from its replica count; `check_claim` fails unless a
+compute node's data claim is Bound on that class and size.
+
+```bash
+ctx='<your-kube-context>' class='<storageClassName>' size='400Gi'
 k() { kubectl --context "$ctx" -n starrocks "$@"; }
 wait_for() {
   for _ in $(seq 60); do
@@ -315,23 +373,27 @@ check_claim() {
 }
 ```
 
-Before replacing anything, confirm two things on every node a compute node
-can run on. The new class must provision there: each CN keeps its log and
-spill volumes, whose node affinity pins it to its current node, so a cache
-volume the class can only create elsewhere leaves the replacement Pending.
-The class must also use `volumeBindingMode: WaitForFirstConsumer` (local-path
-does), so the claim binds on the node the scheduler picks alongside those
-volumes. And each filesystem behind the class must have one full
-`storageSize` free (the cache plus its headroom) for every CN whose cache
-volume lands on it, because the claim reporting Bound does not prove it.
+Before replacing anything, confirm on every node a compute node can run on
+that the class provisions there: each compute node keeps its log volume,
+whose node affinity pins it to its current node, so a cache volume the class
+can only create elsewhere leaves the replacement Pending. The capacity and
+binding-mode checks above apply too.
 
-1. Apply the values with the new `storageClassName` and `storageSize`,
-   `logStorageClassName` and `spillStorageClassName` pinned to `local-path`,
-   and `cn.conf` unchanged. Then delete the CN StatefulSet without its pods
-   so the operator recreates it, and stop unless its claim templates are the
+1. Upgrade with the new data volume and `cn.conf` unchanged: the shared-data
+   values plus the dedicated overlay's storage settings as flags, not the
+   overlay itself. Then delete the CN StatefulSet without its pods so the
+   operator recreates it, and stop unless its claim templates are the
    intended ones:
 
    ```bash
+   helm upgrade starrocks-lab starrocks/starrocks \
+     --kube-context "$ctx" --namespace starrocks --version 1.11.7 \
+     -f k8s/starrocks/values-cluster.yaml \
+     -f k8s/starrocks/values-cluster-shared-data.yaml \
+     --set starrocksCnSpec.storageSpec.storageClassName="$class" \
+     --set starrocksCnSpec.storageSpec.storageSize="$size" \
+     --set starrocksCnSpec.storageSpec.logStorageClassName=local-path \
+     --set starrocksCnSpec.storageSpec.spillStorageClassName=local-path
    k delete sts lab-cn --cascade=orphan
    wait_for sts/lab-cn && check_templates \
      || echo "claim templates are not as intended; stop here" >&2
@@ -359,12 +421,17 @@ volume lands on it, because the claim reporting Bound does not prove it.
 
    The new caches start empty and refill from the object store.
 
-3. Apply `datacache_disk_size` and `enable_datacache_disk_auto_adjust =
-   false` in their own upgrade and wait for it to roll. When shrinking the
-   volume, do this step before step 1 instead, so the cache always fits the
-   volume it runs on.
+3. Upgrade with the dedicated-cache overlay and the same class. The claim
+   templates are already what it renders, so only `cn.conf` changes, and the
+   nodes roll once more:
 
    ```bash
+   helm upgrade starrocks-lab starrocks/starrocks \
+     --kube-context "$ctx" --namespace starrocks --version 1.11.7 \
+     -f k8s/starrocks/values-cluster.yaml \
+     -f k8s/starrocks/values-cluster-shared-data.yaml \
+     -f k8s/starrocks/values-cluster-shared-data-dedicated-cache.yaml \
+     --set starrocksCnSpec.storageSpec.storageClassName="$class"
    k rollout status sts/lab-cn --timeout=60m
    ```
 
@@ -383,7 +450,9 @@ SELECT BE_ID, DISK_QUOTA_BYTES, DISK_USED_BYTES, DIR_SPACES
 FROM information_schema.be_datacache_metrics;
 ```
 
-Every compute node should report the configured quota.
+Every compute node should report the configured quota. From now on, pass
+the dedicated-cache overlay and the flag on every upgrade (see
+[Install](#install)).
 
 ## Install
 
@@ -412,21 +481,24 @@ start until the Secret exists.
 Choose the cluster values once and pass them to every upgrade of
 `starrocks-lab`, here and in [Existing installation](#existing-installation).
 A shared-nothing cluster passes `values-cluster.yaml` alone; adding the
-shared-data overlay to it would request a run-mode change. A new shared-data
-cluster, or one whose CN data claims are already on the profile's class and
-size, adds the overlay once its bucket, credentials and compute nodes'
-storage class are set for your cluster. A shared-data cluster whose CN data
-claims are not yet migrated keeps its installed values for these rollouts
-and moves to the new profile separately through
-[Data cache disk](#data-cache-disk). Export those values fresh immediately
-before each rollout that uses them, never from an earlier rollout, and
-switch to the overlay once the claims are migrated. The export writes a
-temporary file and sets `cluster_values` only when `helm get values`
-succeeded and wrote something, so a failed export leaves `cluster_values`
-unset and the upgrades refuse to run instead of dropping the shared-data
-settings.
+shared-data overlay to it would request a run-mode change. A shared-data
+cluster adds the shared-data overlay; its bucket and credentials are set on
+the ServiceRadar release (`analytics.starrocks.profile: sharedData` and
+`analytics.starrocks.sharedData.*`), not here. A shared-data cluster whose
+compute nodes have a dedicated cache disk also adds the dedicated-cache
+overlay and its class flag ([Data cache disk](#data-cache-disk)), including
+a cluster already running a 400Gi cache volume from an earlier version of the
+shared-data overlay.
 
-Set the context, then run exactly one of the three blocks after it.
+A shared-data cluster whose CN data claims match neither layout, for example
+one installed with its own class or size, keeps its installed values. Export
+them fresh immediately before each rollout that uses them, never from an
+earlier rollout. The export writes a temporary file and sets
+`cluster_values` only when `helm get values` succeeded and wrote something,
+so a failed export leaves `cluster_values` unset and the upgrades refuse to
+run instead of dropping the shared-data settings.
+
+Set the context, then run exactly one of the four blocks after it.
 
 ```bash
 ctx='<your-kube-context>'
@@ -439,13 +511,25 @@ Shared-nothing:
 cluster_values="-f k8s/starrocks/values-cluster.yaml"
 ```
 
-New or already migrated shared-data:
+Shared-data with the default, auto-sized cache:
 
 ```bash
 cluster_values="-f k8s/starrocks/values-cluster.yaml -f k8s/starrocks/values-cluster-shared-data.yaml"
 ```
 
-Shared-data whose CN data claims are not yet migrated:
+Shared-data with a dedicated cache disk. Set `cache_class` to the disk's
+StorageClass; for a cluster already running the 400Gi layout, read it from the
+claim template as in
+[Clusters already running a 400Gi cache volume](#clusters-already-running-a-400gi-cache-volume).
+To use the cluster's default class instead, leave out the `--set` part, and
+leave it out on every later upgrade too:
+
+```bash
+cache_class='<cache-disk-storage-class>'
+cluster_values="-f k8s/starrocks/values-cluster.yaml -f k8s/starrocks/values-cluster-shared-data.yaml -f k8s/starrocks/values-cluster-shared-data-dedicated-cache.yaml --set starrocksCnSpec.storageSpec.storageClassName=${cache_class:?set cache_class first}"
+```
+
+Shared-data whose CN data claims match neither layout:
 
 ```bash
 unset cluster_values
@@ -475,8 +559,8 @@ helm upgrade --install starrocks-lab starrocks/starrocks \
 ```
 
 ServiceRadar's development clusters run the same commands in a loop:
-farm01 is shared-nothing, and carverauto is shared-data with its CN data
-claims already on the profile's class and size.
+farm01 is shared-nothing, and carverauto is shared-data with a dedicated
+cache disk, whose class the loop reads from the live claim template.
 
 ```bash
 for ctx in carverauto farm01; do
@@ -492,7 +576,13 @@ for ctx in carverauto farm01; do
     -f k8s/starrocks/values.yaml
   helm_files="-f k8s/starrocks/values-cluster.yaml"
   if [ "$ctx" = carverauto ]; then
+    cache_class=$(kubectl --context "$ctx" -n starrocks get sts lab-cn \
+      -o jsonpath='{.spec.volumeClaimTemplates[?(@.metadata.name=="cn-data")].spec.storageClassName}') \
+      && [ -n "$cache_class" ] \
+      || { echo "$ctx: cannot read the CN data claim class; stopping" >&2; break; }
     helm_files="$helm_files -f k8s/starrocks/values-cluster-shared-data.yaml"
+    helm_files="$helm_files -f k8s/starrocks/values-cluster-shared-data-dedicated-cache.yaml"
+    helm_files="$helm_files --set starrocksCnSpec.storageSpec.storageClassName=$cache_class"
   fi
   helm upgrade --install starrocks-lab starrocks/starrocks \
     --kube-context "$ctx" \
@@ -692,12 +782,15 @@ installed from this directory.
 
 5. **Upgrade the cluster release with initPassword enabled and `isInstall`
    false.** Pass the cluster values chosen in [Install](#install): the base
-   file alone for shared-nothing, the base plus the shared-data overlay for a
-   migrated shared-data cluster, or the base plus its installed values for a
-   shared-data cluster whose CN data claims are not yet migrated (run
-   [Data cache disk](#data-cache-disk) separately, after this step). In that
+   file alone for shared-nothing; the base plus the shared-data overlay, and
+   the dedicated-cache overlay with its class flag where the compute nodes
+   have one, for shared-data; or the base plus its installed values for a
+   shared-data cluster whose CN data claims match neither layout. In that
    last case, run the export from [Install](#install) again immediately
    before this upgrade rather than reusing an earlier `installed-values.yaml`.
+   Moving onto a dedicated cache disk
+   ([Data cache disk](#data-cache-disk)) is a separate change; do it after
+   this step, not with it.
 
    ```bash
    helm upgrade starrocks-lab starrocks/starrocks \
