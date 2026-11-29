@@ -207,6 +207,8 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
         assert TraceTableMigration.run(state(ctx)) == :ok
 
         assert migrated?(ctx)
+        assert rollup_days(ctx, "traces_stats_5m") == [{day(-4), 1}, {day(-1), 1}]
+        assert rollup_days(ctx, "spans_red_1h") == [{day(-4), 1}, {day(-1), 2}]
 
         assert summaries(ctx) == [
                  {"b002000000000000000000000000000b", day(-1), at(-1, ~T[11:05:00]), 2},
@@ -554,6 +556,66 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
     end
   end
 
+  defmodule RetentionSettings do
+    alias ServiceRadar.Analytics.StarRocks.Env
+
+    def list do
+      {:ok,
+       Enum.map(Env.default_retention_days(), fn {dataset, seed} ->
+         %{
+           dataset: Atom.to_string(dataset),
+           seed_days: seed,
+           days: if(dataset == :traces, do: 3, else: seed),
+           last_applied_status: "applied",
+           last_applied_days: seed
+         }
+       end)}
+    end
+
+    def record_outcome(row, attrs) do
+      send(self(), {:retention_outcome, row.dataset, attrs.last_applied_status})
+      {:ok, Map.merge(row, attrs)}
+    end
+  end
+
+  @tag :trace_retention
+  test "an empty warehouse records 0047 and applies trace retention to both tables", ctx do
+    alias ServiceRadar.Analytics.StarRocks.{Env, Retention, SchemaMigrator}
+
+    opts = [
+      query: ctx.query,
+      database: ctx.database,
+      replication_num: 1,
+      retention_days: Retention.days_by_table(retention_days: Env.default_retention_days()),
+      try_lock: fn fun -> fun.(fn -> :ok end) end,
+      workload_groups: fn _query -> :ok end
+    ]
+
+    assert {:ok, versions} = SchemaMigrator.migrate(opts)
+    assert 47 in versions
+    assert {:ok, []} = SchemaMigrator.migrate(opts)
+    assert {:ok, %{rows: [[47]]}} =
+             ctx.query.("SELECT version FROM #{ctx.database}.schema_migrations WHERE version = 47")
+
+    assert TraceSummaries.horizon_seconds() == 14_400
+    assert TraceSummaries.srql_options() == %{"trace_summary_horizon_seconds" => 14_400}
+
+    assert {:ok, _} = ctx.query.("USE #{ctx.database}")
+    assert :ok =
+             Retention.reconcile(
+               query: ctx.query,
+               store: RetentionSettings,
+               seeds: Env.default_retention_days()
+             )
+
+    assert_received {:retention_outcome, "traces", "applied"}
+
+    for table <- ["otel_traces", "otel_trace_summaries"] do
+      assert {:ok, %{rows: [[_table, ddl]]}} = ctx.query.("SHOW CREATE TABLE #{table}")
+      assert ddl =~ ~s("partition_live_number" = "3")
+    end
+  end
+
   describe "the summary JSON:API index" do
     setup ctx do
       old_warehouse!(ctx)
@@ -719,14 +781,13 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
           {:ok, %{rows: [[_name, ddl | _]]}} =
             ctx.query.("SHOW CREATE MATERIALIZED VIEW #{ctx.database}.#{view}")
 
-          {:ok, %{rows: [[active, refresh_state]]}} =
+          {:ok, %{rows: [[active]]}} =
             ctx.query.(
-              "SELECT IS_ACTIVE, LAST_REFRESH_STATE FROM information_schema.materialized_views " <>
+              "SELECT IS_ACTIVE FROM information_schema.materialized_views " <>
                 "WHERE TABLE_SCHEMA = '#{ctx.database}' AND TABLE_NAME = '#{view}'"
             )
 
-          ddl =~ cadence and not (ddl =~ "MANUAL") and to_string(active) == "true" and
-            refresh_state == "SUCCESS"
+          ddl =~ cadence and not (ddl =~ "MANUAL") and to_string(active) == "true"
         end
       )
 

@@ -105,7 +105,8 @@
     as late spans arrive), sorted by timestamp; `traces_stats_5m` and `spans_red_1h` as async MVs
     partitioned by day with the CNPG aggregates' definitions. One retention dataset `traces`
     (default 365, `SERVICERADAR_STARROCKS_RETENTION_DAYS_TRACES`, Helm `retentionDays.traces`,
-    Compose `STARROCKS_RETENTION_DAYS_TRACES`).
+    Compose `STARROCKS_RETENTION_DAYS_TRACES`). For the layout after migration
+    0047, see the [trace partitioning design](../partition-starrocks-trace-tables/design.md).
   - [x] 3.2.2 EventWriter `OtelTraces.store/2` writes spans to the warehouse only when StarRocks is
     enabled, to CNPG only otherwise. A span with no trace or span id is rejected on both paths
     (CNPG's NOT NULL columns used to fail the whole batch on it).

@@ -285,8 +285,9 @@ names, and continues from the first step whose result is not there:
    `otel_traces__0047` with the new layout unless a table of that name with
    the new layout exists (any other `otel_traces__0047` is dropped first), then
    copy in-retention spans into it one hour per statement, re-sorting them by
-   the new key. The copy is planned from the source's in-retention row count
-   per hour, saved for the pass: an hour the copy already holds as many rows
+   the new key. Discover days from partition metadata and run planning and
+   verification counts one UTC day per statement. The copy is planned from
+   the source's in-retention row count per hour, saved for the pass. An hour the copy already holds as many rows
    of is skipped, and after copying every planned hour must hold at least its
    planned count (later arrivals can only add rows); the live source is not
    counted again. A copy is an upsert on the primary key, so a repeated hour
