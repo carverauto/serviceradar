@@ -50,23 +50,18 @@ with a full data cache), by class:
 ## Terms and invariants
 
 `H` is the late-span horizon: the candidate floor the writer already uses,
-exposed as `TraceSummaries.horizon_seconds/0`. `S` is a small clock-skew
-allowance, `TraceSummaries.clock_skew_seconds/0`, defined next to it. These
-are the single definitions. SRQL and web-ng receive `H` from that module;
-neither holds a literal.
-
-A span is **visible to summarization** when its `timestamp` is at most
-`now + S`. Later-stamped spans are deferred: the summary builder excludes
-them from every selection and aggregate, and the writer picks them up once
-the clock passes them (Decision 2). Spans from a host whose clock runs ahead
-therefore appear late rather than wrong.
+exposed as `TraceSummaries.horizon_seconds/0`. It is the single definition.
+SRQL and web-ng receive it from that module; neither holds a literal.
 
 A row with day `D` has the **row window** `W(D) = [D - H, D + 1 day + H)`.
 A span **belongs** to the existing row of its trace with the greatest day
 whose window contains it; a span no such row contains starts a new row
-(Decision 2). Every span therefore belongs to exactly one row, and a row's
-aggregates are computed from the visible spans that belong to it and no
-others. A row that no longer owns any span at or after its own day is
+(Decision 2). A span counts in at most one row, and a row's aggregates are
+computed from the spans that belong to it and no others. A span stamped in
+the future is an ordinary span: if it lies outside every row's window it
+starts a row of its own day, so the window bound below still holds. Only
+spans the writer selects (Decision 2) create or update rows; a span that
+arrives too late to be selected may have no row. A row that no longer owns any span at or after its own day is
 **retired** (Decision 2): it is rewritten with `span_count = 0`, ignored when
 spans are assigned, and excluded by every StarRocks summary reader.
 
@@ -96,7 +91,8 @@ ORDER BY (`timestamp`)
 
 A StarRocks primary-key table must include its partition column in the key.
 `day` is assigned once, when the row is created: the UTC date of the
-earliest visible span it is created from. It never changes afterwards, so a
+earliest span it is created from, among the spans known at first
+summarization. It never changes afterwards, so a
 summary row never moves partition. Late spans upsert the row in place under
 its existing `(trace_id, day)`, as they upsert on `trace_id` today. There is
 no insert-then-delete and no window in which a trace shows twice or not at
@@ -114,12 +110,13 @@ listed under the rejected alternatives with its reasons.
 
 One SQL builder in `TraceSummaries` writes every summary row, for the live
 writer and for the migration's re-derivation alike. Its input is a set of
-**selected spans** per trace, all visible. The writer selects the spans
-ingested in its window (`created_at` in `(from, to]`, `timestamp` at or
-after the candidate floor) plus the deferred spans the clock has just passed
-(`timestamp` in `(from + S, to + S]`). Windows are contiguous, so every
-deferred span is selected once it becomes visible. The migration selects
-every visible span of one event-time day (Decision 7).
+**selected spans** per trace. The writer selects, as today, the spans
+ingested in its window (`created_at` in `(from, to]`) whose `timestamp` is
+at or after the candidate floor, the four-hour window before the run's end.
+A span that arrives later than that, stamped before the floor, is not
+selected and does not update an existing row, exactly as today; it counts
+in its row only when that row is next recomputed because of a selected span.
+The migration selects every span of one event-time day (Decision 7).
 
 For each trace with selected spans:
 
@@ -137,8 +134,8 @@ For each trace with selected spans:
    is reused.
 4. A new row takes from an older row every span in their overlapping windows,
    because ownership goes to the greatest day. Every row whose owned spans
-   changed, selected or taken, is recomputed from the visible spans that
-   belong to it. A row left owning no span at or after its day is retired,
+   changed, selected or taken, is recomputed from the spans that belong to
+   it. A row left owning no span at or after its day is retired,
    and the spans it still owned are assigned again by steps 2 and 3, which
    can only place them in rows of earlier days, so the loop ends.
 
@@ -153,12 +150,6 @@ hours before midnight and runs past `H` after it. Today's summary of such a
 trace covers only the spans inside the candidate floor, so no summary
 content is lost relative to the current behavior. How often it happens is
 measured from the resulting rows (task 7.3); there is no runtime counter.
-
-`RefreshTraceSummariesWorker`'s skip check considers both sources of
-selected spans: `run_warehouse_upsert/2` runs the builder when
-`any_ingested?/3` finds spans ingested in the window or spans whose
-`timestamp` lies in `(from + S, to + S]`. A refresh with no new ingestion
-still summarizes deferred spans whose time has come.
 
 ### Decision 3: Sort spans by time within a day; look up trace ids with a bloom filter
 
@@ -229,10 +220,12 @@ On the StarRocks backend `TraceLive.Show` loads in this order:
    served by the `trace_id` bloom filter in every retained partition. For a
    split trace it returns the newest row.
 3. The span query uses the window `derive_span_window/1` derives from the
-   summary and reads every retained span of the trace id in it, the whole
-   trace as today, not only the spans the selected row owns. For a split
-   trace the span list can therefore include spans counted in another row's
-   aggregates; that is accepted. When there is no summary, or the summary carries no usable times,
+   summary and reads the spans of the trace id in it, the whole trace as
+   today, not only the spans the selected row owns, under the page's
+   existing 1,000-span cap and truncation notice. Spans of every row of the
+   trace are eligible within that cap. For a split trace the span list can
+   therefore include spans counted in another row's aggregates; that is
+   accepted. When there is no summary, or the summary carries no usable times,
    it uses `[D, D + 1 day + H]` padded as today when `D` is known, otherwise
    the last day. A trace with spans and no summary is one the writer has not
    reached yet, so that window holds it. On StarRocks the span query never
@@ -254,6 +247,13 @@ sets `partition_live_number` on both. The warehouse branch of the summary
 removed. No path issues a row-level `DELETE` against the StarRocks summary
 table any more; nothing moves a row between partitions. The CNPG branch and
 the CNPG `DataRetentionWorker` are unchanged.
+
+A summary's partition is its fixed `day`, while its spans sit in the
+partitions of their own timestamps, up to `1 day + H` later. At the retention
+boundary a summary can therefore expire up to about a day before some of its
+spans. Those spans have no live summary, and trace detail reaches them
+through the raw-span path of Decision 5 step 3. This is accepted; no
+ownership or retention rule extends the summary's life.
 
 ### Decision 7: A one-shot migration at upgrade
 
@@ -286,18 +286,27 @@ names, and continues from the first step whose result is not there:
    4 finds the spans already in the new layout under the canonical name, and
    step 2 re-derives from them if the temporary summary table is missing or
    incomplete.
-5. **Rollups recreated.** Recreate `traces_stats_5m` and `spans_red_1h`
-   against the new `otel_traces` from the newest shipped definitions and
-   their refresh ALTERs if either is missing or inactive, and force a
-   refresh. RollupFreshness routes the views' reads to the raw table until
-   they are fresh, as it already does.
-6. **Cleanup.** Drop every remaining `__0047` table; after the swaps they hold
-   the old layouts.
+5. **Rollups recreated.** For each of `traces_stats_5m` and `spans_red_1h`:
+   recreate it against the new `otel_traces` from the newest shipped
+   definition if it is missing or inactive; then read its refresh settings
+   and, if they are not the asynchronous cadence the shipped ALTERs set (a
+   shipped CREATE starts the view as deferred manual), apply those ALTERs;
+   then run its initial refresh to completion. A run that stopped after a
+   CREATE therefore still gets the ALTER and the refresh. RollupFreshness
+   routes the views' reads to the raw table until they are fresh, as it
+   already does.
+6. **Cleanup.** Only after step 5 has completed for both views, drop every
+   remaining `__0047` table; after the swaps they hold the old layouts.
 
 A run over a warehouse where both canonical tables have the new layout, both
-rollups are active and no `__0047` table remains does nothing, so the step is
+rollups are active with their shipped refresh settings and a completed
+refresh, and no `__0047` table remains does nothing, so the step is
 idempotent. If it fails, the operator re-runs the migrator. The fresh-install
-path is the same steps over empty tables. `PartitionRebuild` is unchanged
+path is the same steps over empty tables.
+
+This standalone step replaces the originally requested rebuild through
+`PartitionRebuild` extended for a derived column; with demo-only StarRocks
+installations no live rebuild is needed. `PartitionRebuild` is unchanged
 except that it leaves these two tables to this step.
 
 **Replay semantics.** Step 2 derives in event-time order, so a trace's
@@ -349,7 +358,13 @@ installations. After the release, SRQL reads the partitioned tables with the
   they are copied. Re-deriving from spans is deterministic.
 - **Raise a new row's day when a future-stamped span would break I2.**
   Rejected: the key would no longer be the date of the earliest span known
-  at creation. Deferring spans beyond `now + S` keeps the definition exact.
+  at creation. A future-stamped span outside a row's window starts its own
+  row, which keeps I2 without changing any key.
+- **Defer future-stamped spans until the clock reaches them.** Rejected: an
+  extra visibility policy the window bound does not need.
+- **Extend `PartitionRebuild` for a derived `day` column.** Rejected for the
+  one-shot step of Decision 7: summaries are re-derived, not copied, and
+  demo-only installations need no live rebuild.
 - **An SRQL `day:` filter for trace detail.** Rejected: CNPG has no `day`
   column. A time window derived from the day suffices, and the page matches
   the key on the returned rows.
@@ -370,8 +385,11 @@ installations. After the release, SRQL reads the partitioned tables with the
   the reader bound. Frequency is measured from the rows.
 - **Retired rows.** A row emptied by a newer one stays in its partition with
   `span_count = 0` until it expires; readers skip it.
-- **Clock-ahead hosts.** Spans stamped more than `S` in the future are not
-  summarized until the clock reaches them, so they appear late.
+- **Late arrivals.** A span ingested after the candidate floor has passed
+  its timestamp does not update its row, as today.
+- **Summaries expire before their last spans.** At the retention boundary a
+  summary can expire up to about a day before some of its spans, which then
+  open through the raw-span path (Decision 6).
 - **Writer read cost.** A refresh recomputes each touched row from all the
   spans it owns instead of the candidate floor, a bloom-filtered read of two or
   three span partitions per touched trace.
@@ -383,7 +401,7 @@ installations. After the release, SRQL reads the partitioned tables with the
 
 ## Migration Plan
 
-1. Ship 0047, the builder, the worker's skip check, the SRQL predicate, the
+1. Ship 0047, the builder, the SRQL predicate, the
    trace detail change and the retention change in one release.
 2. On upgrade the schema migrator runs the 0047 step once (Decision 7).
 3. Measure on demo with cold data: page-1 rows read and latency, span

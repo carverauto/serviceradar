@@ -19,7 +19,7 @@ When StarRocks is the trace backend and an `in:otel_trace_summaries` row or stat
 - **THEN** the generated SQL adds no `day` bound
 
 ### Requirement: StarRocks trace summaries keep a fixed partition day
-The StarRocks `otel_trace_summaries` table SHALL be partitioned by day on a stored `day` column and keyed by `(trace_id, day)`. One summary builder SHALL write every row, for the live writer and the upgrade migration alike. `day` SHALL be the UTC date of the earliest visible span a row is created from and MUST NOT change after creation; this fixed day replaces a key of `date_trunc('day', timestamp)` and any move of a summary across midnight. Each row has the window `[day - H, day + 1 day + H)`. Every span SHALL belong to exactly one row: the existing live row with the greatest day whose window contains it, otherwise a new row. The builder SHALL consume spans that no row owns in successive row windows, creating a row with `day` equal to the UTC date of the earliest such span and repeating until every selected span has a row, and the writer's watermark SHALL advance only after that. A row's aggregates SHALL be computed from the spans that belong to it only, and every row whose owned spans change SHALL be recomputed. A row left owning no span at or after its day SHALL be retired: rewritten with `span_count = 0`, ignored for ownership, and skipped by every StarRocks summary reader. A span is visible when its `timestamp` is at most the current time plus the clock-skew allowance; later spans SHALL be deferred from every selection and aggregate until the clock passes them, and the refresh SHALL run for such spans even when nothing new was ingested. Every live row MUST satisfy `day <= timestamp` and `date(timestamp - H) <= day`.
+The StarRocks `otel_trace_summaries` table SHALL be partitioned by day on a stored `day` column and keyed by `(trace_id, day)`. One summary builder SHALL write every row, for the live writer and the upgrade migration alike. `day` SHALL be the UTC date of the earliest span a row is created from, among the spans known at first summarization, and MUST NOT change after creation; this fixed day replaces a key of `date_trunc('day', timestamp)` and any move of a summary across midnight. Each row has the window `[day - H, day + 1 day + H)`. Every selected span SHALL belong to exactly one row: the existing live row with the greatest day whose window contains it, otherwise a new row. The writer SHALL select, as today, only spans ingested in its window whose `timestamp` is at or after its candidate floor; a span arriving later than that SHALL NOT update an existing row. The builder SHALL consume spans that no row owns in successive row windows, creating a row with `day` equal to the UTC date of the earliest such span and repeating until every selected span has a row, and the writer's watermark SHALL advance only after that. A row's aggregates SHALL be computed from the spans that belong to it only, and every row whose owned spans change SHALL be recomputed. A row left owning no span at or after its day SHALL be retired: rewritten with `span_count = 0`, ignored for ownership, and skipped by every StarRocks summary reader. A future-stamped span is an ordinary span. Every live row MUST satisfy `day <= timestamp` and `date(timestamp - H) <= day`.
 
 #### Scenario: Late spans across midnight within the horizon
 - **WHEN** a trace first summarized at 23:50 receives a span at 00:10 the next day, within the horizon
@@ -37,13 +37,16 @@ The StarRocks `otel_trace_summaries` table SHALL be partitioned by day on a stor
 - **WHEN** a trace has rows for days D and D plus one, and a late span lies in both rows' windows
 - **THEN** it belongs to the row of day D plus one and counts in that row's aggregates only
 
-#### Scenario: A span from a host whose clock runs ahead
-- **WHEN** a trace's first refresh sees an ordinary span and a span stamped beyond the current time plus the clock-skew allowance
-- **THEN** the row's `day` is the date of the ordinary span and its aggregates exclude the future-stamped span
-- **AND** a later refresh adds that span once the clock passes it, even if no span was ingested in that refresh's window
+#### Scenario: A span stamped in the future
+- **WHEN** a trace's first refresh sees an ordinary span and a span stamped more than one day plus the horizon after it
+- **THEN** the ordinary span's row is keyed by its own date and the future-stamped span starts a row of its own day
+
+#### Scenario: A span arriving after the candidate floor
+- **WHEN** a span is ingested after the candidate floor has passed its timestamp
+- **THEN** the refresh does not select it and its row is not updated
 
 ### Requirement: StarRocks trace tables are migrated once at upgrade
-An existing warehouse SHALL be moved onto the partitioned trace layout by a one-shot step of the StarRocks schema migrator: copy the spans into a new-layout table, re-derive the summaries from the new-layout spans with the shared builder in event-time order, swap the names, recreate and refresh `traces_stats_5m` and `spans_red_1h` against the new `otel_traces`, and drop the old tables. Each run SHALL determine its progress by inspecting the schema of the canonical and temporary tables, not by their names alone, and SHALL resume from the first incomplete step, including after the span swap and before the summary swap, during rollup recreation, and during cleanup. It MUST NOT derive summaries from an empty or old-layout span table. A run over a fully migrated warehouse SHALL change nothing. Writes arriving during the step may be lost or summarized late.
+An existing warehouse SHALL be moved onto the partitioned trace layout by a one-shot step of the StarRocks schema migrator: copy the spans into a new-layout table, re-derive the summaries from the new-layout spans with the shared builder in event-time order, swap the names, recreate `traces_stats_5m` and `spans_red_1h` against the new `otel_traces` with their shipped refresh settings and complete their initial refresh, and drop the old tables. Each run SHALL determine its progress by inspecting the schema of the canonical and temporary tables, not by their names alone, and SHALL resume from the first incomplete step, including after the span swap and before the summary swap, during rollup recreation, and during cleanup. Temporary tables SHALL be dropped only after both rollups have their shipped refresh settings and a completed initial refresh. This step replaces any rebuild through `PartitionRebuild`. It MUST NOT derive summaries from an empty or old-layout span table. A run over a fully migrated warehouse SHALL change nothing. Writes arriving during the step may be lost or summarized late.
 
 #### Scenario: Interrupted before the swaps
 - **WHEN** the migration stops while copying spans or deriving summaries and the operator re-runs the migrator
@@ -54,8 +57,8 @@ An existing warehouse SHALL be moved onto the partitioned trace layout by a one-
 - **THEN** the re-run derives the summaries from the canonical new-layout `otel_traces` when the temporary summary table is missing or incomplete, and swaps them in
 
 #### Scenario: Interrupted during rollup recreation or cleanup
-- **WHEN** both swaps succeeded and a rollup is missing or a temporary table remains
-- **THEN** the re-run recreates and refreshes the missing rollup and drops the remaining temporary tables
+- **WHEN** both swaps succeeded and a rollup is missing, inactive, still on manual refresh or not yet refreshed, or a temporary table remains
+- **THEN** the re-run recreates the rollup if needed, applies its shipped refresh ALTERs, completes its initial refresh, and only then drops the remaining temporary tables
 
 #### Scenario: Event-time replay of an out-of-order trace
 - **WHEN** a trace has spans stamped Monday 23:00 and Tuesday 02:00, with a horizon of 4 hours

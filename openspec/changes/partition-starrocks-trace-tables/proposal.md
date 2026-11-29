@@ -33,7 +33,7 @@ The layout in `priv/starrocks/0022_otel_traces.sql` causes this:
 
 - `otel_trace_summaries` is partitioned by a stored `day` column and keyed
   `(trace_id, day)`. `day` is assigned once, when a row is created (the UTC
-  date of the earliest visible span it is created from), and never changes.
+  date of the earliest span known when it is created), and never changes.
   A summary row therefore never moves partition: no insert-then-delete and no
   duplicate window. This fixed first-span day replaces the originally
   requested `date_trunc('day', timestamp)` key, midnight move and
@@ -43,11 +43,10 @@ The layout in `priv/starrocks/0022_otel_traces.sql` causes this:
   window (its day widened by a single late-span horizon the writer owns)
   contains it, or a new row. Unowned spans are consumed in successive row
   windows until every selected span has a row. Each row's aggregates cover
-  only its own spans, and a row emptied by a newer one is retired. Spans stamped later than now plus a small clock-skew
-  allowance are deferred until the clock passes them, so spans from a host
-  whose clock runs ahead appear late rather than wrong, and the worker runs
-  the builder for such spans even when nothing new was ingested (design
-  Decision 2).
+  only its own spans, and a row emptied by a newer one is retired. The
+  writer still selects only spans inside its existing four-hour candidate
+  floor, so a span arriving later than that does not update its row, as
+  today (design Decision 2).
 - `otel_traces` keeps day partitions. Its sort key becomes
   `(timestamp, trace_id)` with a bloom filter index on `trace_id`, so
   time-bounded scans prune within a day and trace-id lookups stay cheap
@@ -62,17 +61,20 @@ The layout in `priv/starrocks/0022_otel_traces.sql` causes this:
   summary lookup is bounded by it and takes only the row whose
   `(trace_id, day)` matches exactly; on a miss it falls back to the newest
   row by trace id. The span list shows the whole trace within a bounded
-  window, as today, so for a split trace it can include spans counted in
-  another row. CNPG trace detail is unchanged (design Decision 5).
+  window under the existing 1,000-span cap, as today, so for a split trace
+  it can include spans counted in another row. CNPG trace detail is unchanged (design Decision 5).
 - Warehouse retention expires summary day partitions together with
   `otel_traces` (dataset `traces`). The hourly summary `DELETE` is removed
-  (design Decision 6).
+  (design Decision 6). At the retention boundary a summary can expire up to
+  about a day before some of its spans, which then open through the
+  raw-span path.
 - Existing warehouses are migrated once at upgrade by the StarRocks schema
   migrator: new tables under temporary names, spans copied, summaries
   re-derived from them in event-time order with the shared builder, names
   swapped, the trace rollups (`traces_stats_5m`, `spans_red_1h`) recreated
   and refreshed, old tables dropped. Each run inspects the schema and resumes
-  from wherever an earlier run stopped. Writes arriving during the migration may be lost or
+  from wherever an earlier run stopped. This standalone step replaces the
+  originally requested rebuild through an extended `PartitionRebuild`. Writes arriving during the migration may be lost or
   summarized late, a short trace gap accepted for our demo-only StarRocks
   installations (design Decision 7).
 

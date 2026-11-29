@@ -18,16 +18,18 @@
       `PARTITION BY date_trunc('day', day)`, bloom filter on `trace_id`) from
       the new-layout span table only, one event-time day per statement
       ascending; drop the trace rollups and swap the spans; swap the
-      summaries; recreate `traces_stats_5m` and `spans_red_1h` from the newest
-      definitions and refresh ALTERs if missing or inactive and force a
-      refresh; drop every remaining `__0047` table.
+      summaries; for `traces_stats_5m` and `spans_red_1h`, recreate from the
+      newest definition if missing or inactive, apply the shipped refresh
+      ALTERs if the view's refresh settings differ, and complete its initial
+      refresh; only then drop every remaining `__0047` table.
 - [ ] 2.2 Make `PartitionRebuild` leave `otel_traces` and
       `otel_trace_summaries` to the 0047 step.
 - [ ] 2.3 Tests, with hand-built span fixtures: the design's worked example
       (spans Monday 23:00 and Tuesday 02:00, `H` of 4 hours) migrates to one
       row keyed by Monday with `span_count` 2 and `timestamp` Tuesday 02:00; a
       run interrupted during the copy, during derivation, between the span
-      and summary swaps, during rollup recreation and during cleanup each
+      and summary swaps, after a rollup CREATE but before its ALTER or
+      refresh, and during cleanup each
       completes on re-run, and never derives from an empty or old-layout span
       table; a re-run after completion changes nothing; both rollups exist
       over the new `otel_traces` afterwards.
@@ -36,20 +38,17 @@
 
 - [ ] 3.1 Expose the candidate floor as `TraceSummaries.horizon_seconds/0`,
       documented as safe to raise and unsafe to lower while rows written
-      under the larger value remain, and the clock-skew allowance as
-      `TraceSummaries.clock_skew_seconds/0` beside it.
-- [ ] 3.2 One summary builder for writer and migration: defer spans stamped
-      after `now + S`; select the writer's ingested spans plus the deferred
-      spans the clock has just passed; assign each selected span to the live
+      under the larger value remain.
+- [ ] 3.2 One summary builder for writer and migration: select, as today,
+      the spans ingested in the window at or after the candidate floor;
+      assign each selected span to the live
       row with the greatest day whose window `[day - H, day + 1 day + H)`
       contains it; consume the rest in successive row windows, creating a row
       per window with `day` = date of its earliest span; recompute every row
       whose owned spans changed from the spans it owns; retire a row left
       owning no span at or after its day (`span_count = 0`) and reassign its
       remaining spans.
-- [ ] 3.3 `run_warehouse_upsert/2` runs the builder when spans were ingested
-      in the window or deferred spans have become visible in it; the
-      watermark advances only after every selected span has a row.
+- [ ] 3.3 The watermark advances only after every selected span has a row.
 - [ ] 3.4 Remove the warehouse summary `prune` and its call in
       `RefreshTraceSummariesWorker`; keep the CNPG branch.
 - [ ] 3.5 Tests: late spans within the horizon upsert in place across
@@ -58,9 +57,11 @@
       distant days creates two rows; with rows for D and D plus one, a late
       span in both windows counts only in D plus one's row and D's row is
       recomputed without it; a new row that takes every span of an older row
-      from its day onward retires that row; a span stamped beyond `now + S`
-      is left out of the first summary and its day, then summarized by a
-      later refresh that ingested nothing; every live row satisfies
+      from its day onward retires that row; a span stamped more than a day
+      plus the horizon in the future starts a row of its own day and leaves
+      the ordinary span's key alone; a span ingested after the candidate
+      floor passed its timestamp does not update its row; every live row
+      satisfies
       `day <= timestamp` and `date(timestamp - H) <= day`.
 
 ## 4. Retention
@@ -94,7 +95,9 @@
 - [ ] 6.3 Tests: link with `day`; link with `day` where a split row of the
       same trace with a newer `timestamp` also lies in the window (the link's
       row opens, and its span list includes the other row's spans inside the
-      window); link without `day`; `day` pointing at an expired summary;
+      window, under the 1,000-span cap with its truncation notice); link
+      without `day`; `day` pointing at an expired summary whose later spans
+      are still retained (they open through the raw-span path);
       a StarRocks trace with spans but no summary; a CNPG trace with spans
       and no summary still opens with no time clause.
 
