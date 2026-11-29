@@ -28,7 +28,7 @@ through parsing and rule evaluation, then encode once into a bounded batch.
 
 ## What Zen already provides
 
-ServiceRadar's Cargo.lock pins zen-engine/zen-types 2.1.7 and hipstr 0.8.0.
+See the [workspace lockfile](../../../Cargo.lock) for current dependency versions.
 This investigation read zen-engine 2.0.1 (the version then locked) and the
 gorules/zen checkout at `9c374e1681895261102ba3384d19884e8133be1d`, which
 declares version 2.1.7. Both have the following relevant structure.

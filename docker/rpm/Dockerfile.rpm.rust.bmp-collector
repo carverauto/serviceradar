@@ -13,7 +13,9 @@ RUN dnf install -y capnproto
 
 COPY arancini ./arancini
 
-RUN rustup update && rustup install nightly && rustup default nightly
+# Stable toolchain pinned to rust-toolchain.toml. Do not build on nightly: the RustSec
+# ignore for curve25519-dalek 4.x in scripts/ci/rustsec-audit.sh assumes a stable rustc.
+RUN rustup toolchain install 1.98.0 --profile minimal && rustup default 1.98.0
 
 RUN --mount=type=cache,target=/root/.cargo/registry \
     --mount=type=cache,target=/root/.cargo/git \
