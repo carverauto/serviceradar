@@ -140,35 +140,13 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorkerTest do
       end
     end
 
-    # A warehouse that answers the builder's statements by shape: the range of
-    # the selected spans, the write, then the selected spans outside that
-    # range (`missed`).
-    defp builder_warehouse(opts) do
+    # A warehouse whose selection is empty.
+    defp empty_warehouse do
       test = self()
-      selected = Keyword.get(opts, :selected, 3)
-      missed = Keyword.get(opts, :missed, 0)
 
       fn sql ->
         send(test, {:sql, sql})
-
-        cond do
-          sql =~ "FROM cand\nWHERE" ->
-            {:ok, %{rows: [[missed]]}}
-
-          sql =~ "COUNT(*) FROM cand\n" ->
-            if selected == 0,
-              do: {:ok, %{rows: [[nil, nil, 0]]}},
-              else:
-                {:ok,
-                 %{
-                   rows: [
-                     [~N[2026-01-15 10:00:00.000000], ~N[2026-01-15 10:04:00.000000], selected]
-                   ]
-                 }}
-
-          String.starts_with?(sql, "INSERT INTO") ->
-            {:ok, %{num_rows: 2, rows: []}}
-        end
+        {:ok, %{rows: [[nil, nil, 0]]}}
       end
     end
 
@@ -184,20 +162,10 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorkerTest do
       assert {:ok, 0} =
                TraceSummaries.upsert(@from, @to, 30,
                  now: @now,
-                 query: builder_warehouse(selected: 0)
+                 query: empty_warehouse()
                )
 
       refute Enum.any?(sent_statements(), &String.starts_with?(&1, "INSERT"))
-    end
-
-    test "a selected span that arrived outside the range read first fails the run" do
-      # The write selected a span its partition bounds did not cover, so its
-      # row may be missing; the error keeps the worker's watermark in place.
-      assert {:error, {:trace_summaries_bounds_missed, 1}} =
-               TraceSummaries.upsert(@from, @to, 30,
-                 now: @now,
-                 query: builder_warehouse(missed: 1)
-               )
     end
 
     test "SRQL receives the horizon from this one definition" do

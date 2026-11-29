@@ -180,30 +180,94 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
     test "two batches within one second keep their creation order through a later rewrite",
          ctx do
       trace = "e019000000000000000000000000000e"
-      # Both batches run with the same `now`, as the migration's day replay does.
-      opts = Keyword.put(builder_opts(ctx), :now, at(-1, ~T[12:00:00.500000]))
+      # Both batches run with the same `now`, as the migration's day replay
+      # does, and are stamped a tenth of a second apart within one second.
+      base = Keyword.put(builder_opts(ctx), :now, at(-1, ~T[12:00:00.500000]))
+
+      stamp = fn micros ->
+        Keyword.put(base, :created_at, at(-1, Time.new!(12, 0, 1, {micros, 6})))
+      end
 
       spans!(ctx, [span(trace, "t", at(-2, ~T[00:00:00]), created: at(-3, ~T[23:50:10]))])
 
       assert {:ok, _} =
-               TraceSummaries.upsert(at(-3, ~T[23:50:00]), at(-3, ~T[23:51:00]), 30, opts)
+               TraceSummaries.upsert(
+                 at(-3, ~T[23:50:00]),
+                 at(-3, ~T[23:51:00]),
+                 30,
+                 stamp.(100_000)
+               )
 
       spans!(ctx, [span(trace, "m", at(-3, ~T[19:59:00]), created: at(-3, ~T[23:55:30]))])
 
       assert {:ok, _} =
-               TraceSummaries.upsert(at(-3, ~T[23:51:00]), at(-3, ~T[23:56:00]), 30, opts)
+               TraceSummaries.upsert(
+                 at(-3, ~T[23:51:00]),
+                 at(-3, ~T[23:56:00]),
+                 30,
+                 stamp.(200_000)
+               )
+
+      # Stored to the microsecond: Tuesday's row first, Monday's after it.
+      assert DateTime.compare(created_at(ctx, trace, day(-2)), at(-1, ~T[12:00:01.100000])) ==
+               :eq
+
+      assert DateTime.compare(created_at(ctx, trace, day(-3)), at(-1, ~T[12:00:01.200000])) ==
+               :eq
 
       # A later span rewrites the Monday row; the Tuesday span, in both
       # windows, stays with the Tuesday row created first.
       spans!(ctx, [span(trace, "m2", at(-3, ~T[20:30:00]), created: at(-3, ~T[23:57:30]))])
 
       assert {:ok, _} =
-               TraceSummaries.upsert(at(-3, ~T[23:56:00]), at(-3, ~T[23:58:00]), 30, opts)
+               TraceSummaries.upsert(
+                 at(-3, ~T[23:56:00]),
+                 at(-3, ~T[23:58:00]),
+                 30,
+                 stamp.(300_000)
+               )
 
       assert rows_of(ctx, trace) == [
                {trace, day(-3), at(-3, ~T[20:30:00]), 2},
                {trace, day(-2), at(-2, ~T[00:00:00]), 1}
              ]
+    end
+
+    test "a selected span that arrives after the range is read is left out, and the run fails",
+         ctx do
+      selected = "a020000000000000000000000000000a"
+      late = "b021000000000000000000000000000b"
+
+      spans!(ctx, [
+        span(selected, "s", at(-3, ~T[10:00:00]), created: at(-3, ~T[10:00:30])),
+        span(late, "x1", at(-3, ~T[21:00:00]), created: at(-4, ~T[00:00:00]))
+      ])
+
+      # The outlier is written right after the builder reads the range of the
+      # selection: ingested inside the window, stamped past its windows.
+      outlier =
+        span(late, "x2", at(-2, ~T[05:00:00]), parent: "x1", created: at(-3, ~T[10:00:40]))
+
+      {:ok, written} = Agent.start_link(fn -> false end)
+
+      query = fn sql ->
+        result = ctx.query.(sql)
+
+        if sql =~ ~r/MAX\(`timestamp`\), COUNT\(\*\)/ and not Agent.get(written, & &1) do
+          Agent.update(written, fn _ -> true end)
+          spans!(ctx, [outlier])
+        end
+
+        result
+      end
+
+      opts = Keyword.put(builder_opts(ctx), :query, query)
+
+      assert {:error, {:trace_summaries_bounds_missed, 1}} =
+               TraceSummaries.upsert(at(-3, ~T[10:00:00]), at(-3, ~T[10:01:00]), 30, opts)
+
+      assert rows_of(ctx, selected) == [{selected, day(-3), at(-3, ~T[10:00:00]), 1}]
+      assert rows_of(ctx, late) == []
     end
 
     test "a span stamped after midnight joins the row created first the day before", ctx do
@@ -523,6 +587,16 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
   end
 
   defp read_only?(sql), do: sql =~ ~r/^\s*(SELECT|SHOW)\b/i
+
+  defp created_at(ctx, trace, day) do
+    {:ok, %{rows: [[value]]}} =
+      ctx.query.(
+        "SELECT created_at FROM #{ctx.database}.otel_trace_summaries " <>
+          "WHERE trace_id = '#{trace}' AND day = '#{day} 00:00:00'"
+      )
+
+    to_utc(value)
+  end
 
   defp refreshed_at(ctx, trace, day) do
     {:ok, %{rows: [[value]]}} =

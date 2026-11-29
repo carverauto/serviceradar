@@ -52,10 +52,10 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
        rows that own a selected span, each from every span it owns.
 
   A row that owns no selected span is not written. A re-run writes the same
-  rows with the same values. After the write the run re-reads the selected
-  spans and fails if one now lies outside the range it read first (a span
-  that arrived in between), so the worker's watermark holds and the next run
-  covers it.
+  rows with the same values. The write takes only the selected spans inside
+  the range read first; after it the run re-reads the selected spans and
+  fails if one lies outside that range (a span that arrived in between), so
+  the worker's watermark holds and the next run covers it.
 
   A span ingested after the candidate floor has passed its timestamp is not
   selected and does not update its row by itself, as before; it counts in its
@@ -153,10 +153,10 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
 
   @doc """
   Summarizes the spans ingested in `(from, to]` at or after the candidate
-  floor. `now` stamps `refreshed_at` and anchors the retention floor; a row
-  this run creates gets a `created_at` later, to the microsecond, than any
-  earlier run's in this process. Returns the rows written; every
-  selected span has a row once it returns `{:ok, _}`.
+  floor. `now` stamps `refreshed_at` and anchors the retention floor. A row
+  this run creates gets `:created_at`, by default an instant later, to the
+  microsecond, than any earlier run's in this process. Returns the rows
+  written; every selected span has a row once it returns `{:ok, _}`.
   """
   @spec upsert(DateTime.t(), DateTime.t(), pos_integer(), keyword()) ::
           {:ok, non_neg_integer()} | {:error, term()}
@@ -194,7 +194,7 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
       selector: selector,
       retention_floor: DateTime.shift(now, day: -retention_days),
       now: now,
-      created_at: batch_stamp(),
+      created_at: Keyword.get_lazy(opts, :created_at, &batch_stamp/0),
       opts: opts
     }
 
@@ -245,8 +245,8 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
     end
   end
 
-  # The write read the selected spans again; one outside the first read's
-  # range may have been selected without its window's spans.
+  # A selected span outside the first read's range, which arrived in between,
+  # was left out of the write; the run fails so the watermark holds.
   defp covered(ctx, bounds) do
     sql = """
     WITH cand AS (#{candidates_sql(ctx)})
@@ -269,6 +269,16 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
     """
   end
 
+  # The write's selected spans, held to the range the partition bounds were
+  # read from, so every row it writes has its spans inside its window.
+  defp candidates_sql(ctx, bounds) do
+    """
+    SELECT trace_id, span_id, `timestamp` FROM #{spans(ctx.opts)}
+    WHERE #{ctx.selector} AND `timestamp` >= #{literal(ctx.retention_floor)}
+      AND `timestamp` >= #{literal(bounds.lo)} AND `timestamp` <= #{literal(bounds.hi)}
+    """
+  end
+
   defp in_window(ts, day) do
     "#{ts} >= DATE_SUB(#{day}, INTERVAL #{h()} SECOND) " <>
       "AND #{ts} < DATE_ADD(#{day}, INTERVAL #{@day_seconds + h()} SECOND)"
@@ -285,7 +295,7 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
 
     """
     INSERT INTO #{summaries(ctx.opts)} (#{Enum.map_join(@summary_columns, ", ", &"`#{&1}`")})
-    WITH cand AS (#{candidates_sql(ctx)}),
+    WITH cand AS (#{candidates_sql(ctx, bounds)}),
     existing AS (
       SELECT s.trace_id, s.day, s.created_at FROM #{summaries(ctx.opts)} s
       WHERE s.day >= #{literal(bounds.rows_lo)}

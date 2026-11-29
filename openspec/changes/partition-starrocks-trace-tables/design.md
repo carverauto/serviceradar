@@ -55,7 +55,10 @@ SRQL and web-ng receive it from that module; neither holds a literal.
 
 A row with day `D` has the **row window** `W(D) = [D - H, D + 1 day + H)`.
 Each row also stores `created_at`, the instant it was first written, to the
-microsecond and later than every earlier batch's, which never changes. A span **belongs** to the row of its trace, among those whose
+microsecond and later than every earlier batch's, which never changes.
+Creation order across nodes relies on NTP-synced clocks: skew larger than
+the interval between two batches touching the same trace can misorder
+their rows. A span **belongs** to the row of its trace, among those whose
 window contains it, with the smallest `(created_at, day)`: the first-created
 row wins. A span no row contains starts a new row (Decision 2). A row created
 later therefore never takes a span an existing row owns, and rows only gain
@@ -396,7 +399,8 @@ installations. After the release, SRQL reads the partitioned tables with the
 ## Risks / Trade-offs
 
 - **Trace gap at upgrade.** Writes during the migration may be lost or
-  summarized late (Decision 7).
+  summarized late (Decision 7), and the StarRocks JSON:API summaries index
+  is unavailable between deploy and the 0047 step completing.
 - **Split traces.** A trace still emitting spans more than `H` past the end
   of its first row's day shows as two or more list entries, consistent with
   the reader bound. Frequency is measured from the rows.
