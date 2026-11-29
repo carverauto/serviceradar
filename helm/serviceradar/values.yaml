@@ -2291,11 +2291,13 @@ bmpCollector:
     readBufferBytes: 65536
     maxFrameSizeBytes: 16777216
     maxConnections: 16
-    # Seconds allowed to finish one BMP message once its first byte arrives.
+    # Seconds allowed to finish one BMP message once its first byte arrives, and for a
+    # new session to deliver its first complete message.
     readTimeoutSecs: 30
     # Seconds a session may go without starting a message before it is closed. Unset
     # (the default) keeps idle sessions open: BMP has no keepalive, routers are silent
-    # between route changes, and TCP keepalive detects dead peers. If you set it, keep
+    # between route changes, and TCP keepalive detects a dead immediate TCP peer (Envoy,
+    # not the router, when routers connect through the Gateway API). If you set it, keep
     # it above every router's BMP statistics interval.
     idleTimeoutSecs: null
     metricsAddr: "0.0.0.0:9092"
