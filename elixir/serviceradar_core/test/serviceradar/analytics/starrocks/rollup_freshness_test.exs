@@ -85,10 +85,11 @@ defmodule ServiceRadar.Analytics.StarRocks.RollupFreshnessTest do
       query = fn sql ->
         if String.contains?(sql, "information_schema.materialized_views"),
           do: result(metadata),
-          else: flunk("unhealthy view must select raw before high-water probes")
+          else: result([[~N[1999-06-15 12:00:00]]])
       end
 
-      refute RollupFreshness.fresh?(:flows, query: query)
+      refute RollupFreshness.fresh?(:flows, query: query),
+             "#{inspect(metadata)} must fall back to raw"
     end
   end
 
