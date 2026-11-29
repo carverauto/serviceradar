@@ -1,5 +1,7 @@
 # Build stage
-FROM rustlang/rust:nightly AS builder
+# Stable toolchain pinned to rust-toolchain.toml. Do not build on nightly: the RustSec
+# ignore for curve25519-dalek 4.x in scripts/ci/rustsec-audit.sh assumes a stable rustc.
+FROM rust:1.98.0-bookworm AS builder
 
 # Build from workspace root so path deps resolve
 WORKDIR /usr/src/serviceradar

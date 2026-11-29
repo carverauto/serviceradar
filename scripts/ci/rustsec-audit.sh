@@ -81,6 +81,20 @@ ignores_for() {
       #   https://rustsec.org/advisories/RUSTSEC-2026-0542 . Accepted 2026-11-17; review
       #   by 2027-02-17, and remove once a zen-engine release drops it.
       echo RUSTSEC-2026-0542
+      # curve25519-dalek 4.1.3 (AVX-512 backend scalar-multiplication bug, patched only
+      #   in >= 5.1.0): async-nats 0.53 -> nkeys 0.4.5 -> ed25519-dalek 2.2.0 ->
+      #   curve25519-dalek 4.1.3. No fixed 4.x exists, nkeys 0.4.5 is the latest release
+      #   and requires ed25519-dalek ^2, and ed25519-dalek 2 requires curve25519-dalek ^4.
+      #   For 4.0.0..4.1.3 the advisory applies only when the crate is compiled with a
+      #   nightly rustc (its build.rs then enables runtime AVX-512 selection). Every build
+      #   of the crates that link it uses stable 1.98.0: Bazel's rules_rust toolchain
+      #   (MODULE.bazel RUST_DEFAULT_VERSION), rust-toolchain.toml for cargo, and the
+      #   flow-collector, bmp-collector and trapd Dockerfiles. A new Dockerfile or CI job
+      #   that builds a workspace crate on nightly invalidates this entry.
+      #   The 5.x copy in this lock (via edge-onboarding) is already on 5.1.0.
+      #   https://rustsec.org/advisories/RUSTSEC-2026-0620 . Accepted 2026-11-29; review
+      #   by 2027-02-28, and remove when nkeys moves to ed25519-dalek 3.
+      echo RUSTSEC-2026-0620
       ;;
     rust/netprobe/ebpf/Cargo.lock)
       # anyhow 1.0.102 (unsound downcast_mut after context): only aya-build, the host
