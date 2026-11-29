@@ -29,15 +29,48 @@ defmodule ServiceRadar.Analytics.StarRocks.Schema do
   @sources Enum.map(@paths, &{Path.basename(&1), File.read!(&1)})
 
   @type migration :: %{
-          version: pos_integer(),
-          name: String.t(),
-          checksum: String.t(),
-          statements: [String.t()]
+          required(:version) => pos_integer(),
+          required(:name) => String.t(),
+          required(:checksum) => String.t(),
+          required(:statements) => [String.t()],
+          optional(:run) => (map() -> :ok | {:error, term()})
         }
+
+  # Versions that cannot be written as statements, run as code by the
+  # migrator. Each module exposes version/0, name/0 and run/1.
+  @code_steps [ServiceRadar.Analytics.StarRocks.TraceTableMigration]
 
   @doc "Every shipped migration, ordered by version."
   @spec migrations() :: [migration()]
-  def migrations, do: build(@sources)
+  def migrations, do: build(@sources, @code_steps)
+
+  @doc false
+  @spec build([{String.t(), String.t()}], [module()]) :: [migration()]
+  def build(sources, code_steps) when is_list(code_steps) do
+    steps =
+      Enum.map(code_steps, fn module ->
+        %{
+          version: module.version(),
+          name: module.name(),
+          checksum:
+            :sha256 |> :crypto.hash("code:" <> inspect(module)) |> Base.encode16(case: :lower),
+          statements: [],
+          run: &module.run/1
+        }
+      end)
+
+    sources
+    |> build()
+    |> Kernel.++(steps)
+    |> Enum.sort_by(& &1.version)
+    |> tap(fn migrations ->
+      versions = Enum.map(migrations, & &1.version)
+
+      if versions != Enum.uniq(versions) do
+        raise ArgumentError, "StarRocks schema versions are not unique: #{inspect(versions)}"
+      end
+    end)
+  end
 
   @doc false
   @spec build([{String.t(), String.t()}]) :: [migration()]
@@ -112,6 +145,10 @@ defmodule ServiceRadar.Analytics.StarRocks.Schema do
   warehouse created before partitioning to be rebuilt.
   """
   @spec needs_partitioned_tables?(migration()) :: boolean()
+  # A code step rebuilds partitioned tables and their rollups itself, so it
+  # runs after the partition rebuild like the migrations that create them.
+  def needs_partitioned_tables?(%{run: run}) when is_function(run, 1), do: true
+
   def needs_partitioned_tables?(%{statements: statements}) do
     Enum.any?(
       statements,

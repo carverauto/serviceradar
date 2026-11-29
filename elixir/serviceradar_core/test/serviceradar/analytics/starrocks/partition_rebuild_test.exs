@@ -950,7 +950,10 @@ defmodule ServiceRadar.Analytics.StarRocks.PartitionRebuildTest do
       |> List.last()
     end
 
-    retention =
+    # The trace tables are moved by schema version 0047, not rebuilt here.
+    left_to_0047 = ["otel_traces", "otel_trace_summaries"]
+
+    retained =
       [retention_days: []]
       |> Retention.days_by_table()
       |> Enum.filter(fn {table, _days} ->
@@ -959,6 +962,11 @@ defmodule ServiceRadar.Analytics.StarRocks.PartitionRebuildTest do
           create -> create =~ ~r/(?:PRIMARY|UNIQUE)\s+KEY\s*\(/i
         end
       end)
+
+    {trace_tables, retention} =
+      Enum.split_with(retained, fn {table, _} -> table in left_to_0047 end)
+
+    assert trace_tables |> Enum.map(&elem(&1, 0)) |> Enum.sort() == Enum.sort(left_to_0047)
 
     shipped_columns = fn table ->
       create =
@@ -969,13 +977,17 @@ defmodule ServiceRadar.Analytics.StarRocks.PartitionRebuildTest do
 
     agent =
       start_warehouse(
-        Map.new(retention, fn {table, _days} ->
+        Map.new(retained, fn {table, _days} ->
           {table, old(shipped_columns.(table), ["2025-01-02"])}
         end)
       )
 
     # The real parser, over the real files: a CREATE it cannot read fails here.
-    assert run(agent, %{migrations: Schema.migrations(), retention_days: retention}) == :ok
+    assert run(agent, %{migrations: Schema.migrations(), retention_days: retained}) == :ok
+
+    # Old-layout trace tables are left as they are, for 0047 to move.
+    for {table, _days} <- trace_tables, do: assert(kinds(agent)[table] == :unpartitioned)
+    refute Enum.any?(sent(agent), &(&1 =~ ~r/otel_trace/))
     rebuilt = Map.new(retention, fn {table, _days} -> {table, :partitioned} end)
     assert Map.take(kinds(agent), Map.keys(rebuilt)) == rebuilt
 

@@ -140,30 +140,130 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorkerTest do
       end
     end
 
+    # A warehouse that answers the builder's statements by shape: the range of
+    # the selected spans, the days of their rows, the INSERT, and what the pass
+    # left without a row. `unowned` and `retired` are what each pass leaves.
+    defp builder_warehouse(opts) do
+      test = self()
+      unowned = Keyword.get(opts, :unowned, [0])
+      retired = Keyword.get(opts, :retired, [[]])
+      selected = Keyword.get(opts, :selected, 3)
+      {:ok, agent} = Agent.start_link(fn -> %{pass: 0} end)
+
+      fn sql ->
+        send(test, {:sql, sql})
+
+        cond do
+          sql =~ "COUNT(*) FROM cand\n" ->
+            Agent.update(agent, &%{&1 | pass: &1.pass + 1})
+
+            if selected == 0,
+              do: {:ok, %{rows: [[nil, nil, 0]]}},
+              else:
+                {:ok,
+                 %{
+                   rows: [
+                     [~N[2026-01-15 10:00:00.000000], ~N[2026-01-15 10:04:00.000000], selected]
+                   ]
+                 }}
+
+          sql =~ "SELECT MIN(s.day), MAX(s.day)" ->
+            {:ok, %{rows: [[~N[2026-01-15 00:00:00], ~N[2026-01-15 00:00:00]]]}}
+
+          String.starts_with?(sql, "INSERT INTO") ->
+            {:ok, %{num_rows: 2, rows: []}}
+
+          sql =~ "SELECT COUNT(*) FROM cand c" ->
+            pass = Agent.get(agent, & &1.pass)
+            {:ok, %{rows: [[Enum.at(unowned, pass - 1, List.last(unowned))]]}}
+
+          sql =~ "span_count = 0 AND refreshed_at" ->
+            pass = Agent.get(agent, & &1.pass)
+            {:ok, %{rows: Enum.at(retired, pass - 1, List.last(retired))}}
+        end
+      end
+    end
+
+    defp sent_statements do
+      receive do
+        {:sql, sql} -> [sql | sent_statements()]
+      after
+        0 -> []
+      end
+    end
+
+    test "a window with no selected span writes nothing" do
+      assert {:ok, 0} =
+               TraceSummaries.upsert(@from, @to, 30,
+                 now: @now,
+                 query: builder_warehouse(selected: 0)
+               )
+
+      refute Enum.any?(sent_statements(), &String.starts_with?(&1, "INSERT"))
+    end
+
+    test "spans a pass leaves without a row get another pass, and the run ends once all have one" do
+      assert {:ok, 4} =
+               TraceSummaries.upsert(@from, @to, 30,
+                 now: @now,
+                 query: builder_warehouse(unowned: [1, 0])
+               )
+
+      assert Enum.count(sent_statements(), &String.starts_with?(&1, "INSERT")) == 2
+    end
+
+    test "a run that never gives every selected span a row fails, so the watermark holds" do
+      assert {:error, {:trace_summaries_not_converged, passes}} =
+               TraceSummaries.upsert(@from, @to, 30,
+                 now: @now,
+                 query: builder_warehouse(unowned: [1])
+               )
+
+      assert Enum.count(sent_statements(), &String.starts_with?(&1, "INSERT")) == passes
+    end
+
+    test "a retired row's spans before its own day are candidates of the next pass" do
+      retired = [[["4ace0000000000000000000000000001", ~N[2026-01-15 00:00:00]]], []]
+
+      assert {:ok, _written} =
+               TraceSummaries.upsert(@from, @to, 30,
+                 now: @now,
+                 query: builder_warehouse(retired: retired)
+               )
+
+      [first_insert, second_insert] =
+        Enum.filter(sent_statements(), &String.starts_with?(&1, "INSERT"))
+
+      rehomed =
+        "trace_id = '4ace0000000000000000000000000001' AND `timestamp` >= '2026-01-14 20:00:00.000000' " <>
+          "AND `timestamp` < '2026-01-15 00:00:00.000000'"
+
+      refute first_insert =~ rehomed
+      assert second_insert =~ rehomed
+    end
+
     test "instants are UTC microsecond literals, never the Frontend's NOW()" do
-      sql = TraceSummaries.upsert_sql(@from, @to, 30, @now)
+      assert {:ok, _written} =
+               TraceSummaries.upsert(@from, @to, 30, now: @now, query: builder_warehouse([]))
 
-      assert sql =~ "created_at > '2026-01-15 10:00:00.000000'"
-      assert sql =~ "created_at <= '2026-01-15 10:05:00.250000'"
-      refute sql =~ "NOW()"
+      [insert] = Enum.filter(sent_statements(), &String.starts_with?(&1, "INSERT"))
+
+      assert insert =~ "created_at > '2026-01-15 10:00:00.000000'"
+      assert insert =~ "created_at <= '2026-01-15 10:05:00.250000'"
+      # The candidate floor is the horizon before the window's end, and spans
+      # outside the retention never enter a summary.
+      assert insert =~ "`timestamp` >= '2026-01-15 06:05:00.250000'"
+      assert insert =~ "`timestamp` >= '2025-12-16 10:05:01.000000'"
       # refreshed_at is stamped with the run's instant.
-      assert sql =~ "'2026-01-15 10:05:01.000000'\nFROM aggregated a"
+      assert insert =~ "'2026-01-15 10:05:01.000000'\nFROM row_keys k"
+      refute insert =~ "NOW()"
     end
 
-    test "spans older than four hours before the window, or outside retention, never enter a summary" do
-      sql = TraceSummaries.upsert_sql(@from, @to, 30, @now)
-
-      assert sql =~ "t.`timestamp` >= '2026-01-15 06:05:00.250000'"
-      assert sql =~ "t.`timestamp` >= '2025-12-16 10:05:01.000000'"
-    end
-
-    test "the root is the true root span, else the earliest span" do
-      sql = TraceSummaries.upsert_sql(@from, @to, 30, @now)
-
-      assert sql =~
-               "ORDER BY (parent_span_id IS NULL) DESC, start_time_unix_nano ASC NULLS LAST, span_id ASC"
-
-      assert sql =~ "WHERE rn = 1"
+    test "SRQL receives the horizon from this one definition" do
+      # SRQL's StarRocks summary queries read the horizon under this key.
+      assert TraceSummaries.srql_options() == %{
+               "trace_summary_horizon_seconds" => TraceSummaries.horizon_seconds()
+             }
     end
 
     test "probes read the window and report whether it held spans" do
@@ -213,18 +313,6 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorkerTest do
 
       assert {:ok, nil} =
                TraceSummaries.max_ingested_at(@from, @to, query: capture({:ok, %{rows: [[nil]]}}))
-    end
-
-    test "pruning deletes summaries older than the retention" do
-      assert {:ok, 4} =
-               TraceSummaries.prune(30,
-                 now: @now,
-                 query: capture({:ok, %{num_rows: 4, rows: []}})
-               )
-
-      assert_received {:sql, sql}
-      assert sql =~ "DELETE FROM "
-      assert sql =~ "otel_trace_summaries WHERE `timestamp` < '2025-12-16 10:05:01.000000'"
     end
   end
 end

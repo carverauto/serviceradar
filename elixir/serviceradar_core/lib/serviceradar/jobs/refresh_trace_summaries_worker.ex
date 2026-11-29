@@ -30,9 +30,11 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorker do
   summaries goes through `ServiceRadar.Analytics.StarRocks.TraceSummaries`
   instead, with the same meaning. The watermark and the advisory lock stay in
   CNPG, since they are control-plane state and a run is still one transaction
-  there. The warehouse summary table is pruned to the StarRocks traces
-  retention (`SERVICERADAR_STARROCKS_RETENTION_DAYS_TRACES`), not this worker's
-  `retention_days`, which governs the CNPG table.
+  there. The warehouse summary table is partitioned by a fixed day and
+  expires with the spans under the StarRocks `traces` retention, by
+  partition, so this worker deletes nothing there; its `retention_days`
+  governs the CNPG table only. Warehouse summaries read spans back to that
+  retention (`SERVICERADAR_STARROCKS_RETENTION_DAYS_TRACES`).
 
   ## Scheduling and the trailing refresh
 
@@ -329,8 +331,6 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorker do
   # Slack added to the trailing-probe timeout when flooring the grace.
   @orphan_grace_probe_margin_seconds 10
   @orphan_probe_throttle_key {__MODULE__, :orphan_probe_last_ms}
-  @warehouse_prune_throttle_key {__MODULE__, :warehouse_prune_last_ms}
-  @warehouse_prune_interval_ms 3_600_000
   @min_signed_64 -0x8000000000000000
 
   def upsert_sql, do: @upsert_sql
@@ -926,52 +926,7 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorker do
   end
 
   defp cleanup_old_summaries do
-    if warehouse?(), do: prune_warehouse_summaries(), else: cleanup_cnpg_summaries()
-  end
-
-  # The warehouse summary table is not partitioned (a trace's timestamp moves
-  # as late spans arrive), so its DELETE scans the whole table unlike the
-  # CNPG path's bounded/batched cleanup below; throttled to at most once per
-  # hour per node, and a failure here does not fail the refresh or block the
-  # watermark from advancing since the upsert already committed independently.
-  defp prune_warehouse_summaries do
-    if warehouse_prune_permitted?() do
-      retention_days = warehouse_retention_days()
-
-      case WarehouseSummaries.prune(retention_days, timeout: cleanup_timeout_ms()) do
-        {:ok, deleted} ->
-          log_cleanup(deleted, retention_days, 0)
-
-        {:error, reason} ->
-          Logger.warning("Failed to prune warehouse otel_trace_summaries: #{inspect(reason)}")
-      end
-    end
-
-    :ok
-  end
-
-  # Lock-free per-node throttle: the caller whose compare-and-swap advances
-  # the timestamp is the one that prunes.
-  defp warehouse_prune_permitted? do
-    ref = warehouse_prune_throttle()
-    now = System.monotonic_time(:millisecond)
-    last = :atomics.get(ref, 1)
-
-    now - last >= @warehouse_prune_interval_ms and
-      :atomics.compare_exchange(ref, 1, last, now) == :ok
-  end
-
-  defp warehouse_prune_throttle do
-    case :persistent_term.get(@warehouse_prune_throttle_key, nil) do
-      nil ->
-        ref = :atomics.new(1, signed: true)
-        :atomics.put(ref, 1, @min_signed_64)
-        :persistent_term.put(@warehouse_prune_throttle_key, ref)
-        ref
-
-      ref ->
-        ref
-    end
+    if warehouse?(), do: :ok, else: cleanup_cnpg_summaries()
   end
 
   # Drain expired summary rows in batches until none remain or the time
@@ -1044,8 +999,8 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorker do
 
   defp warehouse?, do: Destination.enabled?()
 
-  # The traces dataset's effective retention (Settings -> Data retention), so
-  # summaries are pruned to the window the spans themselves are kept for.
+  # The traces dataset's effective retention (Settings -> Data retention): a
+  # warehouse summary reads no span older than the spans themselves are kept.
   defp warehouse_retention_days, do: Retention.dataset_days(:traces)
 
   defp cleanup_batch_size do

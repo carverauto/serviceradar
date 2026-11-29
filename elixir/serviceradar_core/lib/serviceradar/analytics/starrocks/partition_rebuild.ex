@@ -126,10 +126,18 @@ defmodule ServiceRadar.Analytics.StarRocks.PartitionRebuild do
           optional(:retention_days) => [{String.t(), pos_integer()}]
         }
 
+  # Moved onto their partitioned layout by schema version 0047
+  # (`TraceTableMigration`), which re-derives the summaries rather than
+  # copying them; their shipped CREATEs in 0022 predate that layout.
+  @left_to_code_steps ["otel_traces", "otel_trace_summaries"]
+
   @doc "Rebuilds every telemetry table whose layout is not the shipped one."
   @spec run(state()) :: :ok | {:error, term()}
   def run(state) do
-    retention = Map.get_lazy(state, :retention_days, &Retention.days_by_table/0)
+    retention =
+      state
+      |> Map.get_lazy(:retention_days, &Retention.days_by_table/0)
+      |> Enum.reject(fn {table, _days} -> table in @left_to_code_steps end)
 
     with {:ok, layout} <- layout(state),
          {:ok, plans} <- plan(state, retention, layout) do

@@ -438,6 +438,17 @@ defmodule ServiceRadar.Analytics.StarRocks.SchemaMigrator do
     end
   end
 
+  # A code step is run as a whole and recorded only when it succeeds; it
+  # resumes from the warehouse's state on the next attempt.
+  defp apply_migration(state, %{run: run} = migration) when is_function(run, 1) do
+    Logger.info("Applying StarRocks schema #{migration.version} (#{migration.name})")
+    state.still_locked.()
+
+    with :ok <- run.(state) do
+      record(state, migration)
+    end
+  end
+
   defp apply_migration(state, migration) do
     Logger.info("Applying StarRocks schema #{migration.version} (#{migration.name})")
 
