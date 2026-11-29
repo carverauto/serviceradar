@@ -186,7 +186,7 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.ExternalProjection do
         outage_state: normalize_outage_state(field(raw, :outage_state)),
         port_speed_mbps: pos_int_or_nil(field(raw, :port_speed_mbps)),
         last_seen: DateTime.to_iso8601(last_seen_dt),
-        expires_at: add_ttl(last_seen_dt, ttl_secs)
+        expires_at: lease_expiry(last_seen_dt, generated_dt, ttl_secs)
       }
 
       Map.update(acc, id, node, &merge_non_nil(&1, node))
@@ -221,7 +221,7 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.ExternalProjection do
         loss_count: if(is_nil(loss), do: 0, else: 1),
         last_seen: DateTime.to_iso8601(last_seen_dt),
         ttl_secs: ttl_secs,
-        expires_at: add_ttl(last_seen_dt, ttl_secs)
+        expires_at: lease_expiry(last_seen_dt, generated_dt, ttl_secs)
       }
 
       Map.update(acc, {src_id, dst_id, kind}, entry, &collapse_edge(&1, entry))
@@ -362,6 +362,18 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.ExternalProjection do
       _ -> fallback || DateTime.truncate(DateTime.utc_now(), :second)
     end
   end
+
+  # A snapshot asserts every entity it carries as current at `generated_at`,
+  # whatever the entity's own `last_seen` says. Leasing from the older of the
+  # two would publish entities that are already expired, which the TTL prune
+  # deletes and the next shard recreates.
+  defp lease_expiry(last_seen_dt, generated_dt, ttl_secs) do
+    last_seen_dt
+    |> latest(generated_dt)
+    |> add_ttl(ttl_secs)
+  end
+
+  defp latest(a, b), do: if(DateTime.after?(a, b), do: a, else: b)
 
   defp add_ttl(dt, ttl_secs) do
     dt |> DateTime.shift(second: ttl_secs) |> DateTime.to_iso8601()

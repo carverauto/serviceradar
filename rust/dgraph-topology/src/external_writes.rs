@@ -20,13 +20,14 @@
 use std::collections::{BTreeSet, HashMap};
 
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
-use dgraph_client::Mutation;
+use dgraph_client::{Mutation, ReadWrite, Txn};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::canonical_read::next_uid;
 use crate::client::{TopologyClient, dql_string};
 use crate::errors::TopologyError;
+use crate::external_diff::{DesiredEntity, Row, uid_list_contains};
 use crate::schema::{EGRESS_STITCH_INGESTOR, HORIZON_INGESTOR};
 use crate::types::{
     ExternalEdgeWrite, ExternalNodeKind, ExternalNodeWrite, ExternalSnapshotWrite,
@@ -41,7 +42,10 @@ pub const DEFAULT_EXTERNAL_TTL_SECS: i64 = 900;
 
 impl TopologyClient {
     /// Upsert a deduplicated Horizon external topology snapshot in bounded
-    /// chunks. Repeating the same snapshot is idempotent.
+    /// chunks. Repeating the same snapshot is idempotent and writes nothing
+    /// beyond a lease refresh once one is due: each chunk reads the stored
+    /// records and commits only new entities and changed predicates (see
+    /// [`crate::external_diff`]).
     ///
     /// # Errors
     ///
@@ -52,28 +56,34 @@ impl TopologyClient {
         snapshot: &ExternalSnapshotWrite,
     ) -> Result<ExternalUpsertStats, TopologyError> {
         let deduped = snapshot.deduped();
-        let mut nodes_upserted = 0usize;
+        let ttl_secs = ttl_i64(deduped.ttl_secs);
+        let mut nodes_written = 0usize;
         for chunk in deduped.nodes.chunks(UPSERT_CHUNK_SIZE) {
-            nodes_upserted += self.upsert_external_node_chunk(chunk).await?;
+            nodes_written += self.upsert_external_node_chunk(chunk, ttl_secs).await?;
         }
 
-        let mut edges_upserted = 0usize;
-        let mut edges_skipped = 0usize;
+        let mut edges = EdgeChunkOutcome::default();
         for chunk in deduped.edges.chunks(UPSERT_CHUNK_SIZE) {
-            let (upserted, skipped) = self.upsert_external_edge_chunk(chunk).await?;
-            edges_upserted += upserted;
-            edges_skipped += skipped;
+            let outcome = self.upsert_external_edge_chunk(chunk, ttl_secs).await?;
+            edges.upserted += outcome.upserted;
+            edges.skipped += outcome.skipped;
+            edges.written += outcome.written;
         }
 
         Ok(ExternalUpsertStats {
-            nodes_upserted,
-            edges_upserted,
-            edges_skipped,
+            nodes_upserted: deduped.nodes.len(),
+            edges_upserted: edges.upserted,
+            edges_skipped: edges.skipped,
+            nodes_written,
+            edges_written: edges.written,
         })
     }
 
     /// Apply an incremental status patch (`outage_state`, `rpki_state`,
-    /// `rtbh_active`) to an existing external node or prefix.
+    /// `rtbh_active`) to an existing external node or prefix. Only predicates
+    /// whose stored value differs are written, and the lease is refreshed as
+    /// described in [`crate::external_diff`]; a patch that changes nothing
+    /// sends no mutation.
     ///
     /// # Errors
     ///
@@ -88,41 +98,24 @@ impl TopologyClient {
             ));
         }
 
+        let (ext_desired, pfx_desired) = external_status_desired(patch);
         let id_q = dql_string(&patch.entity_id);
         let query = format!(
-            "{{\n  ext_node(func: eq(ext.id, {id_q})) {{ ext_u as uid }}\n  pfx_node(func: eq(prefix.cidr, {id_q})) {{ pfx_u as uid }}\n}}"
+            "{{\n  ext(func: eq(ext.id, {id_q})) {{ {} }}\n  pfx(func: eq(prefix.cidr, {id_q})) {{ {} }}\n}}",
+            read_fields([&ext_desired]),
+            read_fields([&pfx_desired]),
         );
 
-        let mut ext_set = json!({
-            "uid": "uid(ext_u)",
-            "ext.stale": false,
-            "ext.last_seen": patch.last_seen,
-        });
-        let mut pfx_set = json!({
-            "uid": "uid(pfx_u)",
-            "prefix.last_seen": patch.last_seen,
-        });
-        if let Some(outage) = &patch.outage_state {
-            ext_set["ext.outage_state"] = json!(outage);
+        let mut txn = self.dgraph().new_txn();
+        let mut blocks = read_blocks(&mut txn, &query).await?;
+        let mut writes = Vec::new();
+        // A patch applies only when the id names exactly one stored entity.
+        for (block, desired) in [("ext", &ext_desired), ("pfx", &pfx_desired)] {
+            if let [row] = blocks.remove(block).unwrap_or_default().as_slice() {
+                push_update(&mut writes, row, desired.changed_fields(row));
+            }
         }
-        if let Some(rpki) = &patch.rpki_state {
-            ext_set["ext.rpki_state"] = json!(rpki);
-            pfx_set["prefix.rpki_state"] = json!(rpki);
-        }
-        if let Some(rtbh) = patch.rtbh_active {
-            ext_set["ext.rtbh_active"] = json!(rtbh);
-            pfx_set["prefix.rtbh_active"] = json!(rtbh);
-        }
-        if let Some(expires_at) = &patch.expires_at {
-            ext_set["ext.expires_at"] = json!(expires_at);
-            pfx_set["prefix.expires_at"] = json!(expires_at);
-        }
-
-        let mutations = vec![
-            ext_mutation("@if(eq(len(ext_u), 1))", &ext_set, None)?,
-            ext_mutation("@if(eq(len(pfx_u), 1))", &pfx_set, None)?,
-        ];
-        let _: Value = self.exec_upsert(&query, mutations).await?;
+        commit_writes(txn, writes).await?;
         Ok(())
     }
 
@@ -265,82 +258,149 @@ impl TopologyClient {
         Ok(stale.into_iter().collect())
     }
 
+    /// Write one chunk of nodes: one read of the stored records, then a single
+    /// commit carrying only new nodes and changed predicates. Returns the number
+    /// of nodes that needed a write.
     async fn upsert_external_node_chunk(
         &self,
         nodes: &[ExternalNodeWrite],
+        ttl_secs: i64,
     ) -> Result<usize, TopologyError> {
         if nodes.is_empty() {
             return Ok(0);
         }
+        let desired: Vec<DesiredEntity> = nodes
+            .iter()
+            .map(|node| external_node_desired(node, ttl_secs))
+            .collect();
+        let (prefixes, others): (Vec<_>, Vec<_>) = nodes
+            .iter()
+            .zip(&desired)
+            .partition(|(node, _)| node.kind == ExternalNodeKind::Prefix);
+
         let mut query = String::from("{\n");
-        let mut mutations = Vec::with_capacity(nodes.len());
-        for (idx, node) in nodes.iter().enumerate() {
-            let id_q = dql_string(&node.id);
-            let pred = if node.kind == ExternalNodeKind::Prefix {
-                "prefix.cidr"
-            } else {
-                "ext.id"
-            };
+        for (block, pred, group) in [
+            ("ext", "ext.id", &others),
+            ("pfx", "prefix.cidr", &prefixes),
+        ] {
+            if group.is_empty() {
+                continue;
+            }
+            let ids = dql_list(group.iter().map(|(node, _)| node.id.as_str()));
+            let fields = read_fields(group.iter().map(|(_, d)| *d));
             query.push_str(&format!(
-                "  n{idx}(func: eq({pred}, {id_q})) {{ u{idx} as uid }}\n"
+                "  {block}(func: eq({pred}, {ids})) {{ {fields} }}\n"
             ));
-            let payload = external_node_json(node, &format!("uid(u{idx})"));
-            mutations.push(ext_mutation(
-                &format!("@if(ge(len(u{idx}), 0))"),
-                &payload,
-                None,
-            )?);
         }
         query.push('}');
-        let _: Value = self.exec_upsert(&query, mutations).await?;
-        Ok(nodes.len())
+
+        let mut txn = self.dgraph().new_txn();
+        let blocks = read_blocks(&mut txn, &query).await?;
+        let ext_rows = rows_by(blocks.get("ext"), "ext.id");
+        let pfx_rows = rows_by(blocks.get("pfx"), "prefix.cidr");
+
+        let mut writes = Vec::new();
+        let mut written = 0usize;
+        for (idx, (node, want)) in nodes.iter().zip(&desired).enumerate() {
+            let stored = if node.kind == ExternalNodeKind::Prefix {
+                pfx_rows.get(node.id.as_str())
+            } else {
+                ext_rows.get(node.id.as_str())
+            };
+            let before = writes.len();
+            match stored {
+                None => writes.push(Value::Object(want.create_payload(&format!("_:n{idx}")))),
+                Some(rows) => {
+                    for row in rows {
+                        push_update(&mut writes, row, want.changed_fields(row));
+                    }
+                }
+            }
+            if writes.len() > before {
+                written += 1;
+            }
+        }
+        commit_writes(txn, writes).await?;
+        Ok(written)
     }
 
+    /// Write one chunk of edges. Every endpoint id in the chunk is resolved
+    /// once (four indexed lookups for the whole chunk, not per edge), stored
+    /// edges are read by link key, and a single commit carries only new edges
+    /// and changed predicates.
     async fn upsert_external_edge_chunk(
         &self,
         edges: &[ExternalEdgeWrite],
-    ) -> Result<(usize, usize), TopologyError> {
+        ttl_secs: i64,
+    ) -> Result<EdgeChunkOutcome, TopologyError> {
+        let mut outcome = EdgeChunkOutcome::default();
         if edges.is_empty() {
-            return Ok((0, 0));
+            return Ok(outcome);
         }
-        let mut query = String::from("{\n");
-        let mut mutations = Vec::with_capacity(edges.len());
-        for (idx, edge) in edges.iter().enumerate() {
-            let src_q = dql_string(&edge.src_id);
-            let dst_q = dql_string(&edge.dst_id);
-            let key_q = dql_string(&edge.link_key());
-            query.push_str(&format!(
-                "  var(func: eq(device.id, {src_q})) {{ sd{idx} as uid }}
-  var(func: eq(hop.ip, {src_q})) {{ sh{idx} as uid }}
-  var(func: eq(prefix.cidr, {src_q})) {{ sp{idx} as uid }}
-  var(func: eq(ext.id, {src_q})) {{ se{idx} as uid }}
-  var(func: eq(device.id, {dst_q})) {{ dd{idx} as uid }}
-  var(func: eq(hop.ip, {dst_q})) {{ dh{idx} as uid }}
-  var(func: eq(prefix.cidr, {dst_q})) {{ dp{idx} as uid }}
-  var(func: eq(ext.id, {dst_q})) {{ de{idx} as uid }}
-  src{idx}(func: uid(sd{idx}, sh{idx}, sp{idx}, se{idx})) {{ s{idx} as uid }}
-  dst{idx}(func: uid(dd{idx}, dh{idx}, dp{idx}, de{idx})) {{ d{idx} as uid }}
-  edge{idx}(func: eq(topo.link_key, {key_q})) {{ e{idx} as uid }}\n"
-            ));
-            let cond = format!("@if(eq(len(s{idx}), 1) AND eq(len(d{idx}), 1))");
-            let payload = external_edge_json(edge, idx);
-            mutations.push(ext_mutation(&cond, &payload, None)?);
-        }
-        query.push('}');
+        let desired: Vec<DesiredEntity> = edges
+            .iter()
+            .map(|edge| external_edge_desired(edge, ttl_secs))
+            .collect();
+        let keys: Vec<String> = edges.iter().map(ExternalEdgeWrite::link_key).collect();
+        let endpoint_ids: BTreeSet<&str> = edges
+            .iter()
+            .flat_map(|edge| [edge.src_id.as_str(), edge.dst_id.as_str()])
+            .collect();
 
-        let blocks: HashMap<String, Vec<UidOnly>> = self.exec_upsert(&query, mutations).await?;
-        let mut upserted = 0usize;
-        let mut skipped = 0usize;
-        for idx in 0..edges.len() {
-            let src_len = blocks.get(&format!("src{idx}")).map_or(0, Vec::len);
-            let dst_len = blocks.get(&format!("dst{idx}")).map_or(0, Vec::len);
-            if src_len == 1 && dst_len == 1 {
-                upserted += 1;
-            } else {
-                skipped += 1;
+        let ids = dql_list(endpoint_ids.iter().copied());
+        let key_list = dql_list(keys.iter().map(String::as_str));
+        let fields = read_fields(&desired);
+        let mut query = String::from("{\n");
+        for (block, pred) in ENDPOINT_PREDICATES {
+            query.push_str(&format!(
+                "  {block}(func: eq({pred}, {ids})) {{ uid {pred} }}\n"
+            ));
+        }
+        query.push_str(&format!(
+            "  edges(func: eq(topo.link_key, {key_list})) {{ {fields} topo.src {{ uid }} topo.dst {{ uid }} }}\n}}"
+        ));
+
+        let mut txn = self.dgraph().new_txn();
+        let blocks = read_blocks(&mut txn, &query).await?;
+        let endpoints = resolve_endpoints(&blocks);
+        let stored_edges = rows_by(blocks.get("edges"), "topo.link_key");
+
+        let mut writes = Vec::new();
+        for (idx, (edge, want)) in edges.iter().zip(&desired).enumerate() {
+            let (Some(src), Some(dst)) = (
+                unique_uid(&endpoints, &edge.src_id),
+                unique_uid(&endpoints, &edge.dst_id),
+            ) else {
+                outcome.skipped += 1;
+                continue;
+            };
+            outcome.upserted += 1;
+            let before = writes.len();
+            match stored_edges.get(keys[idx].as_str()) {
+                None => {
+                    let mut obj = want.create_payload(&format!("_:e{idx}"));
+                    obj.insert("topo.src".to_string(), json!([{ "uid": src }]));
+                    obj.insert("topo.dst".to_string(), json!([{ "uid": dst }]));
+                    writes.push(Value::Object(obj));
+                }
+                Some(rows) => {
+                    for row in rows {
+                        let mut changed = want.changed_fields(row);
+                        for (pred, uid) in [("topo.src", src), ("topo.dst", dst)] {
+                            if !uid_list_contains(row, pred, uid) {
+                                changed.insert(pred.to_string(), json!([{ "uid": uid }]));
+                            }
+                        }
+                        push_update(&mut writes, row, changed);
+                    }
+                }
+            }
+            if writes.len() > before {
+                outcome.written += 1;
             }
         }
-        Ok((upserted, skipped))
+        commit_writes(txn, writes).await?;
+        Ok(outcome)
     }
 
     async fn prune_stale_external_edges(
@@ -477,138 +537,289 @@ fn ext_mutation(
     Ok(mutation)
 }
 
-fn external_node_json(node: &ExternalNodeWrite, uid: &str) -> Value {
+/// Lookups that can resolve an edge endpoint id, as `(block, predicate)`.
+const ENDPOINT_PREDICATES: [(&str, &str); 4] = [
+    ("ep_dev", "device.id"),
+    ("ep_hop", "hop.ip"),
+    ("ep_pfx", "prefix.cidr"),
+    ("ep_ext", "ext.id"),
+];
+
+#[derive(Debug, Default)]
+struct EdgeChunkOutcome {
+    upserted: usize,
+    skipped: usize,
+    written: usize,
+}
+
+type Blocks = HashMap<String, Vec<Row>>;
+
+async fn read_blocks(txn: &mut Txn<ReadWrite>, query: &str) -> Result<Blocks, TopologyError> {
+    let resp = txn
+        .query(query)
+        .await
+        .map_err(|err| TopologyError::from_dgraph(&err))?;
+    serde_json::from_slice(resp.json()).map_err(|err| TopologyError::Serde(err.to_string()))
+}
+
+/// Commit `writes` in the transaction that read the stored state, so a
+/// concurrent write to the same keys aborts one of the two. A chunk with
+/// nothing to write sends no mutation and no commit.
+async fn commit_writes(mut txn: Txn<ReadWrite>, writes: Vec<Value>) -> Result<(), TopologyError> {
+    if writes.is_empty() {
+        return txn
+            .discard()
+            .await
+            .map_err(|err| TopologyError::from_dgraph(&err));
+    }
+    let payload =
+        serde_json::to_vec(&writes).map_err(|err| TopologyError::Serde(err.to_string()))?;
+    txn.mutate(Mutation::new().set_json(payload).commit_now())
+        .await
+        .map_err(|err| TopologyError::from_dgraph(&err))?;
+    Ok(())
+}
+
+fn push_update(writes: &mut Vec<Value>, row: &Row, mut changed: Row) {
+    if changed.is_empty() {
+        return;
+    }
+    if let Some(uid) = row.get("uid") {
+        changed.insert("uid".to_string(), uid.clone());
+        writes.push(Value::Object(changed));
+    }
+}
+
+/// Stored rows grouped by their identity predicate. Duplicates under one id
+/// are all kept so each receives the same update.
+fn rows_by<'a>(rows: Option<&'a Vec<Row>>, pred: &str) -> HashMap<&'a str, Vec<&'a Row>> {
+    let mut map: HashMap<&str, Vec<&Row>> = HashMap::new();
+    for row in rows.into_iter().flatten() {
+        if let Some(id) = row.get(pred).and_then(Value::as_str) {
+            map.entry(id).or_default().push(row);
+        }
+    }
+    map
+}
+
+fn resolve_endpoints(blocks: &Blocks) -> HashMap<&str, BTreeSet<&str>> {
+    let mut map: HashMap<&str, BTreeSet<&str>> = HashMap::new();
+    for (block, pred) in ENDPOINT_PREDICATES {
+        for row in blocks.get(block).into_iter().flatten() {
+            if let (Some(id), Some(uid)) = (
+                row.get(pred).and_then(Value::as_str),
+                row.get("uid").and_then(Value::as_str),
+            ) {
+                map.entry(id).or_default().insert(uid);
+            }
+        }
+    }
+    map
+}
+
+/// An endpoint id resolves only when exactly one stored vertex carries it.
+fn unique_uid<'a>(endpoints: &HashMap<&str, BTreeSet<&'a str>>, id: &str) -> Option<&'a str> {
+    match endpoints.get(id) {
+        Some(uids) if uids.len() == 1 => uids.first().copied(),
+        _ => None,
+    }
+}
+
+/// `uid` plus every predicate the given assertions compare.
+fn read_fields<'a>(desired: impl IntoIterator<Item = &'a DesiredEntity>) -> String {
+    let mut preds = BTreeSet::new();
+    for want in desired {
+        preds.extend(want.content.keys().map(String::as_str));
+        preds.insert(want.last_seen_pred);
+        preds.insert(want.expires_pred);
+    }
+    std::iter::once("uid")
+        .chain(preds)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn dql_list<'a>(values: impl IntoIterator<Item = &'a str>) -> String {
+    let items: Vec<String> = values.into_iter().map(dql_string).collect();
+    format!("[{}]", items.join(", "))
+}
+
+fn ttl_i64(ttl_secs: u64) -> i64 {
+    i64::try_from(ttl_secs).unwrap_or(i64::MAX).max(1)
+}
+
+fn external_node_desired(node: &ExternalNodeWrite, ttl_secs: i64) -> DesiredEntity {
+    let mut content = Row::new();
     if node.kind == ExternalNodeKind::Prefix {
         let family = if node.id.contains(':') {
             "ipv6"
         } else {
             "ipv4"
         };
-        let mut obj = json!({
-            "uid": uid,
-            "dgraph.type": "Prefix",
-            "prefix.cidr": node.id,
-            "prefix.family": family,
-            "prefix.last_seen": node.last_seen,
-        });
-        set_opt(&mut obj, "prefix.asn", node.asn);
-        set_opt(&mut obj, "prefix.rpki_state", node.rpki_state.as_deref());
-        set_opt(&mut obj, "prefix.rtbh_active", node.rtbh_active);
-        set_opt(&mut obj, "prefix.max_length", node.max_length);
-        set_opt(&mut obj, "prefix.irr_status", node.irr_status.as_deref());
-        set_opt(&mut obj, "prefix.expires_at", node.expires_at.as_deref());
-        return obj;
+        put(&mut content, "dgraph.type", Some("Prefix"));
+        put(&mut content, "prefix.cidr", Some(node.id.as_str()));
+        put(&mut content, "prefix.family", Some(family));
+        put(&mut content, "prefix.asn", node.asn);
+        put(
+            &mut content,
+            "prefix.rpki_state",
+            node.rpki_state.as_deref(),
+        );
+        put(&mut content, "prefix.rtbh_active", node.rtbh_active);
+        put(&mut content, "prefix.max_length", node.max_length);
+        put(
+            &mut content,
+            "prefix.irr_status",
+            node.irr_status.as_deref(),
+        );
+        return DesiredEntity {
+            content,
+            last_seen_pred: "prefix.last_seen",
+            expires_pred: "prefix.expires_at",
+            last_seen: node.last_seen.clone(),
+            expires_at: node.expires_at.clone(),
+            ttl_secs,
+        };
     }
 
-    let ingestor = node
-        .ingestor
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(HORIZON_INGESTOR);
-
-    let mut obj = json!({
-        "uid": uid,
-        "dgraph.type": node.kind.as_str(),
-        "ext.id": node.id,
-        "ext.kind": node.kind.as_str(),
-        "ext.ingestor": ingestor,
-        "ext.stale": false,
-        "ext.last_seen": node.last_seen,
-    });
-    set_opt(&mut obj, "ext.asn", node.asn);
-    set_opt(&mut obj, "ext.label", node.label.as_deref());
-    set_opt(&mut obj, "ext.region", node.region.as_deref());
-    set_opt(&mut obj, "ext.ip", node.ip.as_deref());
-    set_opt(&mut obj, "ext.rpki_state", node.rpki_state.as_deref());
-    set_opt(&mut obj, "ext.rtbh_active", node.rtbh_active);
-    set_opt(&mut obj, "ext.metro", node.metro.as_deref());
-    set_opt(&mut obj, "ext.iata", node.iata.as_deref());
-    set_opt(&mut obj, "ext.country_code", node.country_code.as_deref());
-    set_opt(&mut obj, "ext.outage_state", node.outage_state.as_deref());
-    set_opt(
-        &mut obj,
+    let ingestor = non_blank(node.ingestor.as_deref()).unwrap_or(HORIZON_INGESTOR);
+    put(&mut content, "dgraph.type", Some(node.kind.as_str()));
+    put(&mut content, "ext.id", Some(node.id.as_str()));
+    put(&mut content, "ext.kind", Some(node.kind.as_str()));
+    put(&mut content, "ext.ingestor", Some(ingestor));
+    put(&mut content, "ext.stale", Some(false));
+    put(&mut content, "ext.asn", node.asn);
+    put(&mut content, "ext.label", node.label.as_deref());
+    put(&mut content, "ext.region", node.region.as_deref());
+    put(&mut content, "ext.ip", node.ip.as_deref());
+    put(&mut content, "ext.rpki_state", node.rpki_state.as_deref());
+    put(&mut content, "ext.rtbh_active", node.rtbh_active);
+    put(&mut content, "ext.metro", node.metro.as_deref());
+    put(&mut content, "ext.iata", node.iata.as_deref());
+    put(
+        &mut content,
+        "ext.country_code",
+        node.country_code.as_deref(),
+    );
+    put(
+        &mut content,
+        "ext.outage_state",
+        node.outage_state.as_deref(),
+    );
+    put(
+        &mut content,
         "ext.port_speed_mbps",
         node.port_speed_mbps.filter(|&v| v > 0),
     );
-    set_opt(&mut obj, "ext.expires_at", node.expires_at.as_deref());
-    obj
+    DesiredEntity {
+        content,
+        last_seen_pred: "ext.last_seen",
+        expires_pred: "ext.expires_at",
+        last_seen: node.last_seen.clone(),
+        expires_at: node.expires_at.clone(),
+        ttl_secs,
+    }
 }
 
-fn external_edge_json(edge: &ExternalEdgeWrite, idx: usize) -> Value {
-    let ingestor = edge
-        .ingestor
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(HORIZON_INGESTOR);
-    let protocol = if ingestor == EGRESS_STITCH_INGESTOR {
-        "egress"
-    } else {
-        "horizon"
-    };
-    let evidence_class = if ingestor == EGRESS_STITCH_INGESTOR {
-        edge.egress_source
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map_or_else(|| "egress".to_string(), |s| format!("egress-{s}"))
+fn external_edge_desired(edge: &ExternalEdgeWrite, snapshot_ttl_secs: i64) -> DesiredEntity {
+    let ingestor = non_blank(edge.ingestor.as_deref()).unwrap_or(HORIZON_INGESTOR);
+    let egress = ingestor == EGRESS_STITCH_INGESTOR;
+    let protocol = if egress { "egress" } else { "horizon" };
+    let egress_source = non_blank(edge.egress_source.as_deref());
+    let evidence_class = if egress {
+        egress_source.map_or_else(|| "egress".to_string(), |s| format!("egress-{s}"))
     } else {
         "external".to_string()
     };
 
-    let mut obj = json!({
-        "uid": format!("uid(e{idx})"),
-        "dgraph.type": "TopologyEdge",
-        "topo.link_key": edge.link_key(),
-        "topo.src": [{"uid": format!("uid(s{idx})")}],
-        "topo.dst": [{"uid": format!("uid(d{idx})")}],
-        "topo.kind": edge.kind.as_str(),
-        "topo.protocol": protocol,
-        "topo.evidence_class": evidence_class,
-        "topo.ingestor": ingestor,
-        "topo.confidence_tier": "observed",
-        "topo.stale": false,
-        "topo.last_seen": edge.last_seen,
-    });
-    set_opt(&mut obj, "topo.border_asn", edge.border_asn);
-    set_opt(
-        &mut obj,
+    let mut content = Row::new();
+    put(&mut content, "dgraph.type", Some("TopologyEdge"));
+    put(&mut content, "topo.link_key", Some(edge.link_key()));
+    put(&mut content, "topo.kind", Some(edge.kind.as_str()));
+    put(&mut content, "topo.protocol", Some(protocol));
+    put(&mut content, "topo.evidence_class", Some(evidence_class));
+    put(&mut content, "topo.ingestor", Some(ingestor));
+    put(&mut content, "topo.confidence_tier", Some("observed"));
+    put(&mut content, "topo.stale", Some(false));
+    put(&mut content, "topo.border_asn", edge.border_asn);
+    put(
+        &mut content,
         "topo.as_boundary_confidence",
         edge.as_boundary_confidence,
     );
-    set_opt(&mut obj, "topo.avg_rtt_us", edge.avg_rtt_us);
-    set_opt(&mut obj, "topo.loss_pct", edge.loss_pct);
-    set_opt(
-        &mut obj,
+    put(&mut content, "topo.avg_rtt_us", edge.avg_rtt_us);
+    put(&mut content, "topo.loss_pct", edge.loss_pct);
+    put(
+        &mut content,
         "topo.port_speed_mbps",
         edge.port_speed_mbps.filter(|&v| v > 0),
     );
-    set_opt(
-        &mut obj,
+    put(
+        &mut content,
         "topo.if_name_ab",
-        edge.if_name
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty()),
+        non_blank(edge.if_name.as_deref()),
     );
-    set_opt(&mut obj, "topo.if_index_ab", edge.if_index);
-    set_opt(
-        &mut obj,
-        "topo.egress_source",
-        edge.egress_source
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty()),
-    );
-    set_opt(&mut obj, "topo.ttl_secs", edge.ttl_secs);
-    set_opt(&mut obj, "topo.expires_at", edge.expires_at.as_deref());
-    obj
+    put(&mut content, "topo.if_index_ab", edge.if_index);
+    put(&mut content, "topo.egress_source", egress_source);
+    put(&mut content, "topo.ttl_secs", edge.ttl_secs);
+    DesiredEntity {
+        content,
+        last_seen_pred: "topo.last_seen",
+        expires_pred: "topo.expires_at",
+        last_seen: edge.last_seen.clone(),
+        expires_at: edge.expires_at.clone(),
+        ttl_secs: edge
+            .ttl_secs
+            .filter(|&ttl| ttl > 0)
+            .unwrap_or(snapshot_ttl_secs),
+    }
 }
 
-fn set_opt<T: serde::Serialize>(obj: &mut Value, key: &str, val: Option<T>) {
+/// The `ext.*` and `prefix.*` assertions a status patch makes. The lease TTL
+/// is the patch's own `expires_at - last_seen`.
+fn external_status_desired(patch: &ExternalStatusPatch) -> (DesiredEntity, DesiredEntity) {
+    let ttl_secs = patch
+        .expires_at
+        .as_deref()
+        .and_then(|exp| {
+            let exp = DateTime::parse_from_rfc3339(exp.trim()).ok()?;
+            let seen = DateTime::parse_from_rfc3339(patch.last_seen.trim()).ok()?;
+            Some((exp - seen).num_seconds())
+        })
+        .filter(|&ttl| ttl > 0)
+        .unwrap_or(DEFAULT_EXTERNAL_TTL_SECS);
+
+    let mut ext = Row::new();
+    put(&mut ext, "ext.stale", Some(false));
+    put(&mut ext, "ext.outage_state", patch.outage_state.as_deref());
+    put(&mut ext, "ext.rpki_state", patch.rpki_state.as_deref());
+    put(&mut ext, "ext.rtbh_active", patch.rtbh_active);
+
+    let mut pfx = Row::new();
+    put(&mut pfx, "prefix.rpki_state", patch.rpki_state.as_deref());
+    put(&mut pfx, "prefix.rtbh_active", patch.rtbh_active);
+
+    let lease = |content, last_seen_pred, expires_pred| DesiredEntity {
+        content,
+        last_seen_pred,
+        expires_pred,
+        last_seen: patch.last_seen.clone(),
+        expires_at: patch.expires_at.clone(),
+        ttl_secs,
+    };
+    (
+        lease(ext, "ext.last_seen", "ext.expires_at"),
+        lease(pfx, "prefix.last_seen", "prefix.expires_at"),
+    )
+}
+
+fn non_blank(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn put<T: serde::Serialize>(obj: &mut Row, key: &str, val: Option<T>) {
     if let Some(value) = val {
-        obj[key] = json!(value);
+        obj.insert(key.to_string(), json!(value));
     }
 }
 

@@ -216,6 +216,7 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitchTest do
                HorizonTopology.process_message(
                  "serviceradar.horizon.topology.snapshot",
                  snapshot_json,
+                 now: ~U[2026-11-27 12:01:00Z],
                  upsert_external_topology: fn _snap, _opts ->
                    {:ok, %{nodes_upserted: 1, edges_upserted: 0, edges_skipped: 0}}
                  end,
@@ -443,6 +444,7 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitchTest do
                    force: true,
                    settle_ms: 25,
                    max_wait_ms: 500,
+                   min_interval_ms: 0,
                    coalesce_ref: ref,
                    reconcile_fun: reconcile_fun
                  )
@@ -481,6 +483,7 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitchTest do
                  force: true,
                  settle_ms: 10,
                  max_wait_ms: 500,
+                 min_interval_ms: 0,
                  coalesce_ref: ref,
                  reconcile_fun: reconcile_fun
                )
@@ -492,6 +495,7 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitchTest do
                  force: true,
                  settle_ms: 10,
                  max_wait_ms: 500,
+                 min_interval_ms: 0,
                  coalesce_ref: ref,
                  reconcile_fun: reconcile_fun
                )
@@ -501,6 +505,39 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitchTest do
       assert_receive {:run_finished, 1}, 500
       assert_receive {:run_finished, 2}, 500
       refute_receive {:run_finished, _}, 80
+    end
+
+    test "starts passes at least min_interval_ms apart under continuous triggers" do
+      parent = self()
+      ref = :atomics.new(3, signed: false)
+
+      reconcile_fun = fn ->
+        send(parent, :reconciled)
+        :ok
+      end
+
+      trigger = fn ->
+        EgressStitch.maybe_reconcile_all_async(
+          force: true,
+          settle_ms: 5,
+          max_wait_ms: 20,
+          min_interval_ms: 600,
+          coalesce_ref: ref,
+          reconcile_fun: reconcile_fun
+        )
+      end
+
+      # Shards keep arriving for longer than the settle and max-wait windows.
+      for _ <- 1..40 do
+        trigger.()
+        Process.sleep(5)
+      end
+
+      assert_receive :reconciled, 500
+      refute_receive :reconciled, 250
+      # The triggers that arrived during the interval are served by one pass.
+      assert_receive :reconciled, 1_000
+      refute_receive :reconciled, 300
     end
   end
 

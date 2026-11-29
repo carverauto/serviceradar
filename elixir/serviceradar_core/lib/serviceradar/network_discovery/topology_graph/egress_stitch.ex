@@ -26,6 +26,7 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitch do
   @egress_ingestor "egress_stitch_v1"
   @all_reconcile_settle_ms 1_000
   @all_reconcile_max_wait_ms 15_000
+  @all_reconcile_min_interval_ms 300_000
   @coalesce_key {__MODULE__, :reconcile_all_coalesce}
 
   @doc """
@@ -66,6 +67,12 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitch do
   runs after the trailing shard settles (bounded by `:max_wait_ms`), and a
   trigger arriving while reconciliation is in flight schedules one follow-up
   pass instead of being dropped.
+
+  Passes start at least `:min_interval_ms` apart (five minutes by default).
+  Horizon publishes snapshot shards continuously, so without that floor the
+  settle window alone would rerun the full reconcile, which reads every
+  interface row and rewrites the stitch graph, back to back. Triggers that
+  arrive during the interval fold into one trailing pass.
   """
   @spec maybe_reconcile_all_async(keyword()) :: :ok
   def maybe_reconcile_all_async(opts \\ []) when is_list(opts) do
@@ -82,6 +89,13 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitch do
         |> Keyword.get(:max_wait_ms, @all_reconcile_max_wait_ms)
         |> max(settle_ms)
 
+      min_interval_ms =
+        opts
+        |> Keyword.get(:min_interval_ms, @all_reconcile_min_interval_ms)
+        |> max(0)
+
+      timing = %{settle_ms: settle_ms, max_wait_ms: max_wait_ms, min_interval_ms: min_interval_ms}
+
       reconcile_fun = Keyword.get(opts, :reconcile_fun, &reconcile_all/0)
       ref = Keyword.get(opts, :coalesce_ref) || default_coalesce_ref()
 
@@ -89,7 +103,7 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitch do
 
       if :atomics.compare_exchange(ref, 2, 0, 1) == :ok do
         Task.start(fn ->
-          run_coalesced_reconcile(ref, settle_ms, max_wait_ms, reconcile_fun)
+          run_coalesced_reconcile(ref, timing, reconcile_fun)
         end)
       end
     end
@@ -960,31 +974,41 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitch do
     end
   end
 
-  defp run_coalesced_reconcile(ref, settle_ms, max_wait_ms, reconcile_fun) do
+  defp run_coalesced_reconcile(ref, timing, reconcile_fun) do
     completed_gen =
       try do
-        coalesce_loop(ref, settle_ms, max_wait_ms, reconcile_fun)
+        coalesce_loop(ref, timing, reconcile_fun)
       after
         :atomics.put(ref, 2, 0)
       end
 
     if is_integer(completed_gen) and :atomics.get(ref, 1) != completed_gen and
          :atomics.compare_exchange(ref, 2, 0, 1) == :ok do
-      run_coalesced_reconcile(ref, settle_ms, max_wait_ms, reconcile_fun)
+      run_coalesced_reconcile(ref, timing, reconcile_fun)
     end
   end
 
-  defp coalesce_loop(ref, settle_ms, max_wait_ms, reconcile_fun) do
+  # The worker keeps the in-flight flag through the post-run interval, so
+  # triggers arriving then only bump the generation and are served by one
+  # trailing pass once the interval has elapsed.
+  defp coalesce_loop(ref, timing, reconcile_fun) do
     started_ms = System.monotonic_time(:millisecond)
-    run_gen = await_settle(ref, settle_ms, max_wait_ms, started_ms)
+    run_gen = await_settle(ref, timing.settle_ms, timing.max_wait_ms, started_ms)
     :atomics.put(ref, 3, run_gen)
+    run_started_ms = System.monotonic_time(:millisecond)
     _ = reconcile_fun.()
+    hold_min_interval(run_started_ms, timing.min_interval_ms)
 
     if :atomics.get(ref, 1) == run_gen do
       run_gen
     else
-      coalesce_loop(ref, settle_ms, max_wait_ms, reconcile_fun)
+      coalesce_loop(ref, timing, reconcile_fun)
     end
+  end
+
+  defp hold_min_interval(run_started_ms, min_interval_ms) do
+    remaining_ms = min_interval_ms - (System.monotonic_time(:millisecond) - run_started_ms)
+    if remaining_ms > 0, do: Process.sleep(remaining_ms)
   end
 
   defp await_settle(ref, settle_ms, max_wait_ms, started_ms) do

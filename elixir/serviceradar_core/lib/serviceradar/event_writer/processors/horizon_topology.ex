@@ -67,11 +67,19 @@ defmodule ServiceRadar.EventWriter.Processors.HorizonTopology do
   defp dispatch_decoded(@snapshot_subject, decoded, opts) do
     case ExternalProjection.normalize_snapshot(decoded) do
       {:ok, snapshot} ->
-        apply_store_call(
-          fn -> store_fun(opts, :upsert_external_topology).(snapshot, opts) end,
-          opts,
-          @snapshot_subject
-        )
+        if snapshot_expired?(snapshot, opts) do
+          Logger.debug(
+            "HorizonTopology acked expired snapshot shard generated_at=#{snapshot.generated_at}"
+          )
+
+          :ok
+        else
+          apply_store_call(
+            fn -> store_fun(opts, :upsert_external_topology).(snapshot, opts) end,
+            opts,
+            @snapshot_subject
+          )
+        end
 
       {:ignore, :raw_per_round_hops} ->
         Logger.debug("HorizonTopology rejected raw per-round hop payload on snapshot subject")
@@ -113,6 +121,23 @@ defmodule ServiceRadar.EventWriter.Processors.HorizonTopology do
   end
 
   defp status_patch_expired?(_patch, _opts), do: false
+
+  # Snapshots are last-value state: a shard whose `generated_at + ttl_secs` has
+  # passed asserts only entities the TTL prune would delete again, so a backlog
+  # of such shards is acknowledged instead of written.
+  defp snapshot_expired?(%{generated_at: generated_at, ttl_secs: ttl_secs}, opts)
+       when is_binary(generated_at) and is_integer(ttl_secs) do
+    case DateTime.from_iso8601(generated_at) do
+      {:ok, generated_dt, _offset} ->
+        now = Keyword.get(opts, :now, DateTime.utc_now())
+        DateTime.before?(DateTime.shift(generated_dt, second: ttl_secs), now)
+
+      _ ->
+        false
+    end
+  end
+
+  defp snapshot_expired?(_snapshot, _opts), do: false
 
   defp apply_store_call(fun, opts, subject) do
     case fun.() do

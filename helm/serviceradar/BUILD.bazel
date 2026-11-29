@@ -15,6 +15,7 @@ exports_files([
     "Chart.yaml",
     "values.yaml",
     "values-demo.yaml",
+    "values-ha.yaml",
     "helm_unittest_suite_test.py",
 ])
 
