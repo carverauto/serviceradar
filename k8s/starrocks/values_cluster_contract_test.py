@@ -21,10 +21,12 @@ def anti_affinity_match_labels(values: dict, spec_key: str) -> dict:
 
 
 def node_config(values: dict, spec_key: str) -> dict:
-    """The `key = value` lines of a node's config block, comments skipped."""
+    """The `key = value` lines of a node's config block, as StarRocks reads them."""
     config = {}
     for line in values[spec_key]["config"].splitlines():
-        line = line.split("#", 1)[0].strip()
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
         if "=" in line:
             key, value = line.split("=", 1)
             config[key.strip()] = value.strip()

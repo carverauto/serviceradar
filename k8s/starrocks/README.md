@@ -270,21 +270,43 @@ read regularly ages out; a small cache turns over in hours.
 Resize by changing `storageSize` and `datacache_disk_size` together. A data
 volume on an existing cluster cannot be resized or moved to another class in
 place: the StatefulSet's claim template is immutable. Because the volume
-holds only cache, replace it:
+holds only cache, replace it. With `ctx=<your-kube-context>`:
 
 1. Mark the old `cn-data-lab-cn-*` claims for deletion first, so no replaced
-   pod can reattach one: `kubectl delete pvc -n starrocks cn-data-lab-cn-0
-   cn-data-lab-cn-1 ... --wait=false`. PVC protection keeps each claim until
-   its pod stops.
-2. Apply the values, then delete the CN StatefulSet with `--cascade=orphan`
-   so the operator recreates it with the new template.
-3. Let the rolling update replace one compute node at a time on a fresh
-   volume. The new caches start empty and refill from the object store.
+   pod can reattach one. PVC protection keeps each claim until its pod stops:
+
+   ```bash
+   kubectl --context "$ctx" -n starrocks delete pvc --wait=false \
+     cn-data-lab-cn-0 cn-data-lab-cn-1 cn-data-lab-cn-2
+   ```
+
+2. Apply the values, then delete the CN StatefulSet without its pods so the
+   operator recreates it with the new claim template, and confirm it did:
+
+   ```bash
+   kubectl --context "$ctx" -n starrocks delete sts lab-cn --cascade=orphan
+   kubectl --context "$ctx" -n starrocks get sts lab-cn -o \
+     jsonpath='{range .spec.volumeClaimTemplates[*]}{.metadata.name} {.spec.storageClassName} {.spec.resources.requests.storage}{"\n"}{end}'
+   ```
+
+3. A `cn.conf` change rolls the compute nodes one at a time onto fresh
+   volumes. When the pod template is unchanged (a storage-class-only move),
+   nothing rolls; replace each pod yourself, one at a time:
+
+   ```bash
+   for i in 0 1 2; do
+     kubectl --context "$ctx" -n starrocks delete pod "lab-cn-$i"
+     kubectl --context "$ctx" -n starrocks wait --for=condition=Ready \
+       "pod/lab-cn-$i" --timeout=15m
+   done
+   ```
+
+   The new caches start empty and refill from the object store.
 
 Check that every `cn-data` claim is new, on the configured class and size:
 
 ```bash
-kubectl get pvc -n starrocks -o custom-columns=NAME:.metadata.name,CLASS:.spec.storageClassName,SIZE:.status.capacity.storage,CREATED:.metadata.creationTimestamp | grep cn-data
+kubectl --context "$ctx" -n starrocks get pvc -o custom-columns=NAME:.metadata.name,CLASS:.spec.storageClassName,SIZE:.status.capacity.storage,CREATED:.metadata.creationTimestamp | grep cn-data
 ```
 
 and that the cache uses it:
