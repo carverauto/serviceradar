@@ -244,13 +244,16 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignals do
               |> Enum.map(&{&1, reason})
           end
 
-        with {:ok, _} <- routing_store,
-             {:ok, _} <- warehouse do
-          finish_batch(
-            messages,
-            length(parsed_rows),
-            lifecycle_failures ++ bulk_failures
-          )
+        case Enum.reject([routing_store, warehouse], &match?({:ok, _}, &1)) do
+          [] ->
+            finish_batch(
+              messages,
+              length(parsed_rows),
+              lifecycle_failures ++ bulk_failures
+            )
+
+          [first | _] = failures ->
+            Enum.find(failures, first, &(not transient_warehouse_failure?(&1)))
         end
       end
     end
@@ -1159,10 +1162,15 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignals do
   # A warehouse load that failed because StarRocks was unreachable, restarting
   # or saturated is redelivered with backoff (the pipeline marks it transient);
   # it is an error only when its final delivery dead-letters it.
+  defp transient_warehouse_failure?({:error, {:warehouse_load, _dataset, load_reason}}),
+    do: StreamLoad.transient?(load_reason)
+
+  defp transient_warehouse_failure?(_failure), do: false
+
   defp log_batch_insert_failure(error, stacktrace \\ nil)
 
-  defp log_batch_insert_failure({:warehouse_load, _dataset, load_reason} = error, stacktrace) do
-    if StreamLoad.transient?(load_reason) do
+  defp log_batch_insert_failure({:warehouse_load, _dataset, _load_reason} = error, stacktrace) do
+    if transient_warehouse_failure?({:error, error}) do
       Logger.warning(
         "Causal signals warehouse load failed transiently: " <>
           describe_batch_failure(error, stacktrace)

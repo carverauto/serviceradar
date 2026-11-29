@@ -165,9 +165,11 @@ defmodule ServiceRadar.Analytics.StarRocks.RollupFreshness do
         # A verdict is only ever reused for the thresholds it was reached under.
         key = {dataset, :verdict, refresh_max_age(cadence, opts), stale_after_seconds(opts)}
 
-        case verdict(dataset, source, opts) do
+        observed_at = System.monotonic_time()
+
+        case verdict(dataset, source, observed_at, opts) do
           {:ok, fresh, :answered} ->
-            RollupFreshnessCache.put(key, fresh, @failed_probe_verdict_max_age_ms)
+            RollupFreshnessCache.put(key, fresh, observed_at, @failed_probe_verdict_max_age_ms)
 
           {:ok, fresh, :cached} ->
             fresh
@@ -197,12 +199,13 @@ defmodule ServiceRadar.Analytics.StarRocks.RollupFreshness do
   # reason}` when one did not. `source` is `:answered` when at least one probe
   # answered on this call and `:cached` when every answer came from the cache,
   # so only a call that reached the warehouse renews the reuse window.
-  defp verdict(dataset, {mv, raw, column, grain, cadence}, opts) do
+  defp verdict(dataset, {mv, raw, column, grain, cadence}, observed_at, opts) do
     run = runner(opts)
 
-    case refresh_healthy(run, dataset, mv, cadence, opts) do
+    case refresh_healthy(run, dataset, mv, cadence, observed_at, opts) do
       {:ok, true, source} ->
-        with {:ok, fresh, marks} <- caught_up(run, dataset, mv, raw, column, grain, opts),
+        with {:ok, fresh, marks} <-
+               caught_up(run, dataset, mv, raw, column, grain, observed_at, opts),
              do: {:ok, fresh, answered(source, marks)}
 
       other ->
@@ -251,7 +254,7 @@ defmodule ServiceRadar.Analytics.StarRocks.RollupFreshness do
   @healthy_refresh_states ~w(SUCCESS MERGED SKIPPED PENDING RUNNING)
   @refresh_states ["FAILED" | @healthy_refresh_states]
 
-  defp refresh_healthy(run, dataset, mv, cadence, opts) do
+  defp refresh_healthy(run, dataset, mv, cadence, observed_at, opts) do
     sql = """
     SELECT IS_ACTIVE, LAST_REFRESH_STATE,
       TIMESTAMPDIFF(SECOND, LAST_REFRESH_START_TIME, CURRENT_TIMESTAMP())
@@ -270,7 +273,7 @@ defmodule ServiceRadar.Analytics.StarRocks.RollupFreshness do
         result = run.(sql)
 
         case healthy_refresh(result, max_age) do
-          {:ok, healthy} -> {:ok, RollupFreshnessCache.put(key, healthy), :answered}
+          {:ok, healthy} -> {:ok, RollupFreshnessCache.put(key, healthy, observed_at), :answered}
           :error -> {:error, {:refresh_probe, result}}
         end
     end
@@ -296,7 +299,7 @@ defmodule ServiceRadar.Analytics.StarRocks.RollupFreshness do
   defp active_flag(value) when value in [false, "false", "FALSE", 0], do: {:ok, false}
   defp active_flag(_value), do: :error
 
-  defp caught_up(run, dataset, mv, raw, column, grain, opts) do
+  defp caught_up(run, dataset, mv, raw, column, grain, observed_at, opts) do
     stale_after = stale_after_seconds(opts)
     {lookback, source_since, view_day} = windows(grain, stale_after)
 
@@ -306,13 +309,14 @@ defmodule ServiceRadar.Analytics.StarRocks.RollupFreshness do
     mv_sql =
       "SELECT MAX(`bucket`) FROM #{Env.table(mv)} WHERE `day` >= '#{iso(view_day)}'"
 
-    with {:ok, raw_max, raw_source} <- high_water(run, {dataset, :raw, lookback}, raw_sql) do
+    with {:ok, raw_max, raw_source} <-
+           high_water(run, {dataset, :raw, lookback}, raw_sql, observed_at) do
       case raw_max do
         nil ->
           {:ok, true, raw_source}
 
         raw_max ->
-          case high_water(run, {dataset, :mv, lookback}, mv_sql) do
+          case high_water(run, {dataset, :mv, lookback}, mv_sql, observed_at) do
             {:ok, %NaiveDateTime{} = mv_max, mv_source} ->
               {:ok, NaiveDateTime.diff(floor_to_grain(raw_max, grain), mv_max) <= stale_after,
                answered(raw_source, mv_source)}
@@ -358,14 +362,14 @@ defmodule ServiceRadar.Analytics.StarRocks.RollupFreshness do
 
   # Each mark is cached under the window it was read with, so a call with a
   # different threshold never reuses a mark bounded for another one.
-  defp high_water(run, key, sql) do
+  defp high_water(run, key, sql, observed_at) do
     case RollupFreshnessCache.fetch(key) do
       {:ok, mark} ->
         {:ok, mark, :cached}
 
       :miss ->
         case probe(run, sql) do
-          {:ok, mark} -> {:ok, RollupFreshnessCache.put(key, mark), :answered}
+          {:ok, mark} -> {:ok, RollupFreshnessCache.put(key, mark, observed_at), :answered}
           {:error, _reason} = error -> error
         end
     end

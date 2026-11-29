@@ -1,6 +1,8 @@
 defmodule ServiceRadar.Analytics.StarRocks.RollupFreshnessTest do
   use ExUnit.Case, async: false
 
+  import ExUnit.CaptureLog
+
   alias ServiceRadar.Analytics.StarRocks
   alias ServiceRadar.Analytics.StarRocks.Env
   alias ServiceRadar.Analytics.StarRocks.RollupFreshness
@@ -677,12 +679,55 @@ defmodule ServiceRadar.Analytics.StarRocks.RollupFreshnessTest do
             [["true", "FAILED", 5]],
             [["true", "SUCCESS", 391]]
           ] do
+        Process.sleep(1_100)
         assert RollupFreshness.fresh?(:flows, query: kept_up)
         Process.sleep(1_100)
 
         refute RollupFreshness.fresh?(:flows, query: refresh_metadata(metadata)),
                "#{inspect(metadata)} must fall back to raw"
       end
+    end
+
+    # A request that began observing first can answer last. Its healthy refresh
+    # predates a later request's FAILED one, so it must not replace the stale
+    # verdict that later observation reached: the warehouse going away next
+    # would otherwise keep serving a view whose refresh is known to have failed.
+    test "a probe that answers late never replaces a later observation's verdict",
+         %{previous: previous} do
+      Application.put_env(
+        :serviceradar_core,
+        StarRocks,
+        Keyword.put(previous, :rollup_cache_ttl_seconds, 1)
+      )
+
+      test = self()
+
+      slow_healthy = fn sql ->
+        if String.contains?(sql, "information_schema.materialized_views") do
+          send(test, {:refresh_probe_started, self()})
+
+          receive do
+            :answer -> result([["true", "SUCCESS", 5]])
+          end
+        else
+          result([[~N[1999-06-15 12:00:00]]])
+        end
+      end
+
+      early = Task.async(fn -> RollupFreshness.fresh?(:flows, query: slow_healthy) end)
+      assert_receive {:refresh_probe_started, early_probe}
+
+      refute RollupFreshness.fresh?(:flows, query: refresh_metadata([["true", "FAILED", 5]]))
+
+      send(early_probe, :answer)
+      assert Task.await(early)
+
+      Process.sleep(1_100)
+
+      capture_log(fn ->
+        refute RollupFreshness.fresh?(:flows, query: fn _sql -> {:error, :connect_failed} end),
+               "the later FAILED refresh must remain the verdict a failed probe reuses"
+      end)
     end
 
     defp refresh_metadata(metadata) do

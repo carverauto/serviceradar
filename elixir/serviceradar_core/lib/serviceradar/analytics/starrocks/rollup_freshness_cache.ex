@@ -45,7 +45,7 @@ defmodule ServiceRadar.Analytics.StarRocks.RollupFreshnessCache do
   @spec fetch(term()) :: {:ok, term()} | :miss
   def fetch(key) do
     with tid when tid != :undefined <- :ets.whereis(@table),
-         [{^key, value, expires_at}] <- :ets.lookup(tid, key),
+         [{^key, value, expires_at, _observed_at}] <- :ets.lookup(tid, key),
          true <- expires_at > now_ms() do
       {:ok, value}
     else
@@ -55,14 +55,28 @@ defmodule ServiceRadar.Analytics.StarRocks.RollupFreshnessCache do
 
   @doc """
   Stores `value` under `key` for the configured ttl, or for `lifetime_ms` when
-  given. A ttl of 0 disables every entry, whatever its lifetime.
+  given, unless the entry already held was observed after `observed_at` (a
+  `System.monotonic_time/0` taken when the caller began observing): a probe
+  that answered late never replaces what a later probe saw. A ttl of 0
+  disables every entry, whatever its lifetime.
   """
-  @spec put(term(), value, pos_integer() | nil) :: value when value: term()
-  def put(key, value, lifetime_ms \\ nil) do
+  @spec put(term(), value, integer(), pos_integer() | nil) :: value when value: term()
+  def put(key, value, observed_at, lifetime_ms \\ nil) do
     case {ttl_ms(), :ets.whereis(@table)} do
-      {0, _tid} -> :ok
-      {_ttl, :undefined} -> :ok
-      {ttl, tid} -> :ets.insert(tid, {key, value, now_ms() + (lifetime_ms || ttl)})
+      {0, _tid} ->
+        :ok
+
+      {_ttl, :undefined} ->
+        :ok
+
+      {ttl, tid} ->
+        entry = {key, value, now_ms() + (lifetime_ms || ttl), observed_at}
+
+        if !:ets.insert_new(tid, entry) do
+          :ets.select_replace(tid, [
+            {{key, :_, :_, :"$1"}, [{:"=<", :"$1", observed_at}], [{:const, entry}]}
+          ])
+        end
     end
 
     value

@@ -18,9 +18,11 @@ defmodule ServiceRadar.Analytics.StarRocks.MySQL do
   session is opened with the server limit equal to the default client timeout
   (`prepare_session/3`). A caller that passes a different `:timeout` gets the
   same server limit for its statement through a `SET_VAR` hint on that one
-  statement, which leaves the session untouched (`limit_statement/2`). Only
-  SELECT, INSERT and DELETE statements, with or without a leading WITH
-  clause, take the hint; any other statement runs under the session's limit. A connection that needs a different limit for statements that cannot
+  statement, which leaves the session untouched. An INSERT or DELETE always
+  carries its limit that way, because StarRocks bounds writes by
+  `insert_timeout`, which no session sets. Only SELECT, INSERT and DELETE
+  statements, with or without a leading WITH clause, take the hint; any other
+  statement runs under the session's limit. A connection that needs a different limit for statements that cannot
   carry the hint, as the schema migrator's does, sets it when it connects
   (`limit_session/3`) and is closed after use, so no pooled session ever
   carries it.
@@ -81,20 +83,17 @@ defmodule ServiceRadar.Analytics.StarRocks.MySQL do
     end
   end
 
-  @doc """
-  The statement `sql` as sent for a caller whose client timeout is
-  `timeout_ms`. A pooled session already carries the default limit, so a
-  statement with the default timeout is sent as is. Any other timeout becomes
-  a `SET_VAR` hint on the outermost statement -- after a leading WITH clause,
-  the final SELECT, INSERT or DELETE -- which is where StarRocks reads it. A
-  read is bounded by `query_timeout`; an INSERT or DELETE by `insert_timeout`
-  as well. A statement that takes no hint is returned unchanged.
-  """
-  @spec limit_statement(String.t(), timeout()) :: String.t()
-  def limit_statement(sql, @query_timeout_ms), do: sql
-
-  def limit_statement(sql, timeout_ms) do
+  # The timeout becomes a `SET_VAR` hint on the outermost statement -- after a
+  # leading WITH clause, the final SELECT, INSERT or DELETE -- which is where
+  # StarRocks reads it. A read is bounded by `query_timeout`, which a pooled
+  # session already holds at the default, so a read with the default timeout
+  # is sent as is. An INSERT or DELETE is bounded by `insert_timeout`, which no
+  # session sets, so a write always carries it.
+  defp limit_statement(sql, timeout_ms) do
     case outer_statement(sql) do
+      {_offset, "SELECT"} when timeout_ms == @query_timeout_ms ->
+        sql
+
       {offset, keyword} ->
         seconds = server_seconds(timeout_ms)
 
