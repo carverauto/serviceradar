@@ -57,7 +57,6 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableMigration do
   @summaries "otel_trace_summaries"
   @suffix "__0047"
   @rollups ["traces_stats_5m", "spans_red_1h"]
-  @default_days 365
   @layouts %{
     "otel_traces" => %{
       partition: ["timestamp"],
@@ -177,8 +176,8 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableMigration do
       else
         Logger.info("Moving the StarRocks trace tables onto the partitioned layout")
 
-        with :ok <- copy_spans(state, layout),
-             :ok <- derive_summaries(state),
+        with {:ok, baseline} <- copy_spans(state, layout),
+             :ok <- derive_summaries(state, baseline),
              :ok <- swap_spans(state),
              :ok <- swap_summaries(state),
              :ok <- converge_rollups(state),
@@ -196,11 +195,12 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableMigration do
       match?({:ok, []}, pending_rollups(state))
   end
 
-  # 1. Spans copied into a new-layout `otel_traces__0047`.
+  # 1. Spans copied into a new-layout `otel_traces__0047`. Returns the old
+  # table's per-day counts the copy was planned from (none once swapped).
   defp copy_spans(state, layout) do
     case {layout[@spans], layout[tmp(@spans)]} do
       {:new, _tmp} ->
-        :ok
+        {:ok, %{}}
 
       {nil, _tmp} ->
         {:error, {:missing_table, @spans}}
@@ -215,8 +215,8 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableMigration do
 
   # Copies every in-retention day of the old span table, future-stamped days
   # included, whose row count the copy does not match yet, one hour a
-  # statement. A copy is an upsert on the primary key, so a repeated hour is
-  # harmless.
+  # statement, and returns the per-day counts it planned from. A copy is an
+  # upsert on the primary key, so a repeated hour is harmless.
   defp sync_span_days(state) do
     with {:ok, columns} <- shared_columns(state, @spans, tmp(@spans)),
          {:ok, source} <- day_counts(state, @spans),
@@ -228,12 +228,17 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableMigration do
         Logger.info("StarRocks trace migration: copying #{length(pending)} days of spans")
       end
 
-      Enum.reduce_while(pending, :ok, fn day, :ok ->
+      pending
+      |> Enum.reduce_while(:ok, fn day, :ok ->
         case copy_day(state, columns, day) do
           :ok -> {:cont, :ok}
           {:error, reason} -> {:halt, {:error, {:copy_spans, day, reason}}}
         end
       end)
+      |> case do
+        :ok -> {:ok, source}
+        error -> error
+      end
     end
   end
 
@@ -263,7 +268,7 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableMigration do
   end
 
   # 2. Summaries re-derived into a fresh new-layout `otel_trace_summaries__0047`.
-  defp derive_summaries(state) do
+  defp derive_summaries(state, baseline) do
     with {:ok, layout} <- layout(state) do
       case layout[@summaries] do
         :new ->
@@ -273,7 +278,7 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableMigration do
           {:error, {:missing_table, @summaries}}
 
         :old ->
-          with {:ok, source} <- span_source(state, layout),
+          with {:ok, source} <- span_source(state, layout, baseline),
                :ok <-
                  exec(state, "DROP TABLE IF EXISTS #{qualified(state, tmp(@summaries))} FORCE"),
                :ok <- exec(state, ddl(state, @summaries_ddl, tmp(@summaries))) do
@@ -284,18 +289,17 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableMigration do
   end
 
   # Summaries are derived from new-layout spans only: the canonical table once
-  # it is swapped, otherwise the copy, and the copy only when it holds every
-  # span the old table had been sent by the time this run started copying.
-  # Later arrivals are the pre-swap re-copy's and the accepted gap's.
-  defp span_source(state, layout) do
+  # it is swapped, otherwise the copy, and the copy only when it holds at
+  # least the spans of every day counted when the copy was planned. Later
+  # arrivals are the pre-swap re-copy's and the accepted gap's.
+  defp span_source(state, layout, baseline) do
     cond do
       layout[@spans] == :new ->
         {:ok, @spans}
 
       layout[tmp(@spans)] == :new ->
-        with {:ok, source} <- day_counts(state, @spans, state.now),
-             {:ok, copied} <- day_counts(state, tmp(@spans), state.now) do
-          if Enum.all?(source, fn {day, count} -> Map.get(copied, day) == count end),
+        with {:ok, copied} <- day_counts(state, tmp(@spans)) do
+          if Enum.all?(baseline, fn {day, count} -> Map.get(copied, day, 0) >= count end),
             do: {:ok, tmp(@spans)},
             else: {:error, :span_copy_incomplete}
         end
@@ -334,7 +338,7 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableMigration do
     with {:ok, layout} <- layout(state) do
       case {layout[@spans], layout[tmp(@spans)]} do
         {:old, :new} ->
-          with :ok <- sync_span_days(state),
+          with {:ok, _counts} <- sync_span_days(state),
                :ok <- drop_rollups(state) do
             exec(state, "ALTER TABLE #{qualified(state, @spans)} SWAP WITH #{tmp(@spans)}")
           end
@@ -574,17 +578,11 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableMigration do
   defp drop_unless_new(state, table, _old),
     do: exec(state, "DROP TABLE IF EXISTS #{qualified(state, table)} FORCE")
 
-  # Row counts per in-retention day, as `%{Date => count}`; with
-  # `ingested_by`, only the spans ingested by then.
-  defp day_counts(state, table, ingested_by \\ nil) do
-    ingested =
-      if ingested_by,
-        do: " AND (created_at IS NULL OR created_at <= #{literal(ingested_by)})",
-        else: ""
-
+  # Row counts per in-retention day, as `%{Date => count}`.
+  defp day_counts(state, table) do
     sql =
       "SELECT date_trunc('day', `timestamp`), COUNT(*) FROM #{qualified(state, table)} " <>
-        "WHERE #{retention_floor(state, @spans)}#{ingested} GROUP BY 1"
+        "WHERE #{retention_floor(state, @spans)} GROUP BY 1"
 
     with {:ok, %{rows: rows}} <- query(state, sql) do
       {:ok, Map.new(rows, fn [day, count | _] -> {to_date(day), to_integer(count)} end)}
@@ -597,10 +595,10 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableMigration do
   end
 
   defp retention(state, table) do
-    state
-    |> Map.get(:retention_days, [])
-    |> List.keyfind(table, 0, {table, @default_days})
-    |> elem(1)
+    case List.keyfind(state.retention_days, table, 0) do
+      {^table, days} -> days
+      nil -> raise ArgumentError, "no retention days supplied for #{table}"
+    end
   end
 
   defp shared_columns(state, from, to) do

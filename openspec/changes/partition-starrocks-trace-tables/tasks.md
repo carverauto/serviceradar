@@ -12,7 +12,7 @@
       `otel_traces`, `otel_trace_summaries` and their `__0047` counterparts and
       resumes from the first incomplete step: copy in-retention spans into a
       new-layout `otel_traces__0047` (`ORDER BY (timestamp, trace_id)`, bloom
-      filter on `trace_id`) one day per statement, skipping days whose counts
+      filter on `trace_id`) one hour per statement, skipping days whose counts
       match; derive summaries into a new-layout `otel_trace_summaries__0047`
       (`day`, `PRIMARY KEY (trace_id, day)`,
       `PARTITION BY date_trunc('day', day)`, bloom filter on `trace_id`) from
@@ -21,7 +21,7 @@
       summaries; for `traces_stats_5m` and `spans_red_1h`, recreate from the
       newest definition if missing or inactive, apply the shipped refresh
       ALTERs if the view's refresh settings differ, and complete its initial
-      refresh; only then drop every remaining `__0047` table.
+      refresh synchronously one day partition per statement, oldest first; only then drop every remaining `__0047` table.
 - [ ] 2.2 Make `PartitionRebuild` leave `otel_traces` and
       `otel_trace_summaries` to the 0047 step.
 - [ ] 2.3 Tests, with hand-built span fixtures: the design's worked example

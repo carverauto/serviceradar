@@ -277,9 +277,9 @@ names, and continues from the first step whose result is not there:
 1. **Spans copied.** If `otel_traces` has the old layout: create
    `otel_traces__0047` with the new layout unless a table of that name with
    the new layout exists (any other `otel_traces__0047` is dropped first), then
-   copy in-retention spans into it one day per statement, re-sorting them by
+   copy in-retention spans into it one hour per statement, re-sorting them by
    the new key. A day whose row count already matches the source is skipped,
-   and a copy is an upsert on the primary key, so a repeated day is harmless.
+   and a copy is an upsert on the primary key, so a repeated hour is harmless.
 2. **Summaries derived.** The source is the new-layout span table: the
    canonical `otel_traces` once it has the new layout, otherwise
    `otel_traces__0047` after every in-retention day's count matches. The step
@@ -301,7 +301,8 @@ names, and continues from the first step whose result is not there:
    definition if it is missing or inactive; then read its refresh settings
    and, if they are not the asynchronous cadence the shipped ALTERs set (a
    shipped CREATE starts the view as deferred manual), apply those ALTERs;
-   then run its initial refresh to completion. A run that stopped after a
+   then run its initial refresh to completion, synchronously one day partition
+   per statement, oldest first. A run that stopped after a
    CREATE therefore still gets the ALTER and the refresh. RollupFreshness
    routes the views' reads to the raw table until they are fresh, as it
    already does.

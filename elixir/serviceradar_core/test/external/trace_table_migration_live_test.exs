@@ -56,7 +56,16 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
         span("c003000000000000000000000000000c", "c2", at(-2, ~T[12:00:00]), parent: "c1")
       ])
 
-      assert TraceTableMigration.run(state(ctx)) == :ok
+      {first_run, first_sent} = recording(ctx.query)
+      assert TraceTableMigration.run(state(ctx, %{query: first_run})) == :ok
+
+      # Each rollup is refreshed one span day per statement, oldest first:
+      # the fixture's days are -5, -3 and -2.
+      span_days = [day(-5), day(-3), day(-2)]
+
+      assert refreshed_ranges(first_sent.()) ==
+               Enum.map(span_days, &{"traces_stats_5m", &1}) ++
+                 Enum.map(span_days, &{"spans_red_1h", &1})
 
       # The design's worked example: one row keyed by the earlier day, two
       # spans, the newer timestamp. Spans more than a day plus the horizon
@@ -81,6 +90,27 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
 
       # A completed migration only reads: no copy, swap, rollup DDL or refresh.
       assert Enum.reject(sent.(), &read_only?/1) == []
+    end
+
+    test "a run interrupted during a rollup's middle day refresh completes on the next run",
+         ctx do
+      old_warehouse!(ctx)
+
+      spans!(ctx, [
+        span("a001000000000000000000000000000a", "a1", at(-3, ~T[23:00:00])),
+        span("a001000000000000000000000000000a", "a2", at(-2, ~T[02:00:00]), parent: "a1"),
+        span("c003000000000000000000000000000c", "c1", at(-5, ~T[01:00:00])),
+        span("c003000000000000000000000000000c", "c2", at(-2, ~T[12:00:00]), parent: "c1")
+      ])
+
+      # The second of the -5, -3, -2 day refreshes of traces_stats_5m fails.
+      failing = fail_once(ctx.query, ~r/^REFRESH MATERIALIZED VIEW .*PARTITION START/, 2)
+      assert {:error, _reason} = TraceTableMigration.run(state(ctx, %{query: failing}))
+      assert TraceTableMigration.run(state(ctx)) == :ok
+
+      assert migrated?(ctx)
+      assert rollup_days(ctx, "traces_stats_5m") == [{day(-5), 1}, {day(-3), 1}]
+      assert rollup_days(ctx, "spans_red_1h") == [{day(-5), 1}, {day(-3), 1}, {day(-2), 2}]
     end
 
     for {label, pattern, nth} <- [
@@ -567,6 +597,20 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
       },
       extra
     )
+  end
+
+  # The rollup day ranges a run refreshed, in order, as {view, day}.
+  defp refreshed_ranges(statements) do
+    for sql <- statements,
+        [_, view, day] <-
+          [
+            Regex.run(
+              ~r/^REFRESH MATERIALIZED VIEW \S+\.(\w+) PARTITION START \('(\d{4}-\d{2}-\d{2}) 00:00:00'\) END/,
+              sql
+            )
+          ] do
+      {view, Date.from_iso8601!(day)}
+    end
   end
 
   defp rollup_days(ctx, view) do
