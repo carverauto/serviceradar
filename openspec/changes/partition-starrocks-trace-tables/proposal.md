@@ -3,58 +3,62 @@
 ## Why
 
 With StarRocks enabled, the Observability > Traces page is slow on a cold
-cache. On the demo environment the first page of
-`in:otel_trace_summaries time:last_24h sort:timestamp:desc limit:20` took
-4.1 s and 6.1 s on cold reads. Each spent 27 ms of CPU against a 98.5%
-data-cache hit ratio, and the query profile put the time in remote object
-storage reads (`IOTimeRemote`). The same query takes 25-50 ms warm. To return
-20 rows it read 38K-85K.
+cache. On our own demo environment the first page of
+`in:otel_trace_summaries time:last_24h sort:timestamp:desc limit:20` takes
+seconds when cold and tens of milliseconds warm. Almost none of the cold time
+is CPU: the query profile puts it in remote object storage reads
+(`IOTimeRemote`). To return 20 rows the query reads tens of thousands, about a
+full day of summaries.
 
 The layout in `priv/starrocks/0022_otel_traces.sql` causes this:
 
 - `otel_trace_summaries` is a single **unpartitioned** primary-key table
   (`PRIMARY KEY (trace_id)`, `HASH(trace_id) BUCKETS 8`,
-  `ORDER BY (timestamp)`). On demo it held ~8.4M rows over 14 days at
-  visible version ~370K, with a compaction score of ~6. Summaries are upserted
-  whenever late spans arrive, and compaction merges rowsets whose timestamp
-  ranges reach up to the present. A newest-first page therefore opens zone
-  maps, delete vectors and pages in every overlapping rowset of all 8
-  tablets, not only today's data. Once those bytes leave the compute node's
-  data cache, each one is a remote read.
+  `ORDER BY (timestamp)`). Summaries are upserted whenever late spans arrive,
+  and compaction merges rowsets whose timestamp ranges reach up to the
+  present. A newest-first page therefore opens zone maps, delete vectors and
+  pages in every overlapping rowset of all 8 tablets, not only today's data.
+  Once those bytes leave the compute node's data cache, each one is a remote
+  read.
 - `otel_traces` is partitioned by day but sorted by `(trace_id, timestamp)`.
-  A time-bounded scan cannot prune within a day.
-  `SELECT MAX(timestamp) ... WHERE timestamp >= now - 1 day` read 1.48M rows
-  and took up to 5.8 s cold. A newest-first span listing (the traces pane's
-  empty-list fallback) took 1-4 s.
+  A time-bounded scan cannot prune within a day: a one-day `MAX(timestamp)`
+  probe reads the whole day's spans and takes seconds cold, and a
+  newest-first span listing (the traces pane's empty-list fallback) takes
+  about as long.
 - Retention of the unpartitioned summary table is an hourly
-  `DELETE ... WHERE timestamp < cutoff`, measured at 4.3-6.7 s per run. It
+  `DELETE ... WHERE timestamp < cutoff` that takes seconds per run and
   rewrites delete vectors across the whole table.
 
 ## What Changes
 
-- `otel_trace_summaries` is partitioned by day. A new stored column `day`
-  always equals `date_trunc('day', timestamp)`. The primary key becomes
-  `(trace_id, day)`, because a StarRocks primary-key table needs its partition
-  column in the key. One row per trace is kept by moving a summary between
-  partitions when its newest span crosses midnight (design Decision 1).
+- `otel_trace_summaries` is partitioned by a stored `day` column, keyed
+  `(trace_id, day)`. `day` is assigned once, when a trace is first
+  summarized (the UTC date of its earliest span known then), and never
+  changes. A summary row therefore never moves partition: no insert-then-delete
+  and no duplicate window (design Decision 1).
+- The summary writer resolves a trace's existing `day` with a lookup bounded
+  by a single late-span horizon it owns, and enforces that horizon: a span
+  later than the horizon does not reattach to an older partition but opens
+  the trace's row for its own day (design Decision 2).
 - `otel_traces` keeps day partitions. Its sort key becomes
   `(timestamp, trace_id)` with a bloom filter index on `trace_id`, so
   time-bounded scans prune within a day and trace-id lookups stay cheap
-  (design Decision 2).
-- SRQL's StarRocks summary queries add a `day` bound derived exactly from the
-  time window, so the traces list's first page reads only the day partitions
-  its window touches. Span queries already bound on `timestamp`, the partition
-  column, and benefit from the new sort key without a query change.
-- The trace detail page carries the listed row's timestamp into its summary
-  lookup, so following a link from the list never probes every partition.
-  A shared link without it still works.
-- Warehouse retention drops summary day partitions together with
-  `otel_traces` (dataset `traces`). The hourly summary `DELETE` is removed.
-- Existing warehouses are moved onto the new layout by
-  `ServiceRadar.Analytics.StarRocks.PartitionRebuild`, which is extended to
-  fill a derived column (`day`) while copying. The trace rollups
-  (`traces_stats_5m`, `spans_red_1h`) are restored and backfilled the way
-  that path already restores rollups.
+  (design Decision 3).
+- SRQL's StarRocks summary row and stats queries add the partition predicate
+  `day >= date(start - horizon) AND day <= date(end)`, with the horizon passed
+  in from the writer's single definition. Page 1 touches today's partition
+  plus at most the bordering one (design Decision 4).
+- The trace detail link carries the row's fixed `day`. The summary lookup is
+  bounded by it, falls back to an unbounded lookup by trace id, and the span
+  query keeps a time bound even when no summary exists (design Decision 5).
+- Warehouse retention expires summary day partitions together with
+  `otel_traces` (dataset `traces`). The hourly summary `DELETE` is removed
+  (design Decision 6).
+- Existing warehouses re-derive their summaries from `otel_traces` into the
+  partitioned table, day by day on the spans' event time; no mutable summary
+  row is copied. Readers and the writer stay on the old path until the
+  rebuild records a durable cutover marker. The `otel_traces` rebuild
+  explicitly owns `traces_stats_5m` and `spans_red_1h` (design Decision 7).
 
 ## Out of scope
 
@@ -72,12 +76,15 @@ The layout in `priv/starrocks/0022_otel_traces.sql` causes this:
 - Affected code:
   - `elixir/serviceradar_core/priv/starrocks/0047_partition_trace_tables.sql` (new)
   - `elixir/serviceradar_core/lib/serviceradar/analytics/starrocks/partition_rebuild.ex`
+  - a dedicated summary rebuild beside it (design Decision 7)
   - `elixir/serviceradar_core/lib/serviceradar/analytics/starrocks/trace_summaries.ex`
   - `elixir/serviceradar_core/lib/serviceradar/jobs/refresh_trace_summaries_worker.ex`
   - `elixir/serviceradar_core/lib/serviceradar/analytics/starrocks/retention.ex`
+  - `elixir/serviceradar_core/lib/serviceradar/observability/srql_runner.ex` and
+    web-ng's SRQL client (pass the horizon once cut over)
   - `rust/srql/src/query/starrocks/traces.rs`
   - `elixir/web-ng/lib/serviceradar_web_ng_web/live/trace_live/show.ex` and the
     traces list link in `log_live/index.ex`
-- Upgrade cost: a one-time rebuild of both trace tables on existing warehouses.
-  Peak storage is about twice the in-retention trace data, and the trace
-  rollups are backfilled.
+- Upgrade cost: a one-time rebuild of `otel_traces`, a re-derivation of the
+  summaries from it, and a backfill of the trace rollups. Peak storage is
+  about twice the in-retention trace data.

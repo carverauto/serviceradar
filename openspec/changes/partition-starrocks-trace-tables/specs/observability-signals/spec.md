@@ -1,13 +1,22 @@
 ## ADDED Requirements
 
-### Requirement: Trace detail lookups are time-bounded when the caller knows the trace's time
-When the trace detail page is opened from the traces list, the link SHALL carry the listed row's timestamp and the page SHALL bound its trace summary lookup to that row's day. When the timestamp is absent, as on a shared or older link, the page MUST still load the trace through an unbounded lookup by trace id.
+### Requirement: Trace detail lookups are time-bounded by the trace's fixed day
+When the trace detail page is opened from the traces list and the listed row carries a `day`, the link SHALL carry that `day` and the page SHALL look up the trace summary within the window from `day` to `day` plus one day plus the summary writer's horizon. When that lookup finds nothing, or the link carries no `day`, the page MUST look the summary up by trace id without a time bound. The span query SHALL always carry a time bound: the window derived from the summary when one is found, otherwise the window of the link's `day` or, without one, the last day.
 
 #### Scenario: Opening a trace from the list
 - **WHEN** a user selects a trace in the traces list
-- **THEN** the trace detail page looks up the summary within that row's day
+- **THEN** the trace detail page looks up the summary within the window of that row's `day`
 - **AND** loads the trace's spans within the window derived from that summary
 
-#### Scenario: Opening a shared trace link without a timestamp
+#### Scenario: Opening a link long after it was created
+- **WHEN** a user opens a trace link whose trace has received later spans since the link was made
+- **THEN** the summary is still found within the window of the link's `day`
+
+#### Scenario: Opening a shared trace link without a day
 - **WHEN** a user opens a trace detail link that carries only the trace id
 - **THEN** the page finds the summary by trace id without a time bound and renders the trace
+
+#### Scenario: A trace with spans but no summary yet
+- **WHEN** neither summary lookup finds the trace
+- **THEN** the page queries its spans within a bounded window and renders them if found
+- **AND** renders the not-found state otherwise
