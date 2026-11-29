@@ -418,18 +418,29 @@ size, adds the overlay once its bucket, credentials and compute nodes'
 storage class are set for your cluster. A shared-data cluster whose CN data
 claims are not yet migrated keeps its installed values for these rollouts
 and moves to the new profile separately through
-[Data cache disk](#data-cache-disk).
+[Data cache disk](#data-cache-disk). Export those values fresh immediately
+before each rollout that uses them, never from an earlier rollout, and
+switch to the overlay once the claims are migrated. The export writes a
+temporary file and sets `cluster_values` only when `helm get values`
+succeeded and wrote something, so a failed export leaves `cluster_values`
+unset and the upgrades refuse to run instead of dropping the shared-data
+settings.
 
 ```bash
 ctx='<your-kube-context>'
+unset cluster_values
 # Set cluster_values with exactly one of the three cases below.
 # Shared-nothing:
 cluster_values="-f k8s/starrocks/values-cluster.yaml"
 # New or already migrated shared-data:
 cluster_values="-f k8s/starrocks/values-cluster.yaml -f k8s/starrocks/values-cluster-shared-data.yaml"
 # Shared-data whose CN data claims are not yet migrated:
-helm get values starrocks-lab --kube-context "$ctx" -n starrocks -o yaml > installed-values.yaml
-cluster_values="-f k8s/starrocks/values-cluster.yaml -f installed-values.yaml"
+rm -f installed-values.yaml installed-values.yaml.tmp
+helm get values starrocks-lab --kube-context "$ctx" -n starrocks -o yaml > installed-values.yaml.tmp \
+  && [ -s installed-values.yaml.tmp ] \
+  && mv installed-values.yaml.tmp installed-values.yaml \
+  && cluster_values="-f k8s/starrocks/values-cluster.yaml -f installed-values.yaml" \
+  || echo "export failed; cluster_values is unset" >&2
 ```
 
 ```bash
@@ -446,7 +457,7 @@ helm upgrade --install kube-starrocks-operator starrocks/operator \
   -f k8s/starrocks/values.yaml
 helm upgrade --install starrocks-lab starrocks/starrocks \
   --kube-context "$ctx" --namespace starrocks --version 1.11.7 \
-  $cluster_values
+  ${cluster_values:?set cluster_values first}
 ```
 
 ServiceRadar's development clusters run the same commands in a loop:
@@ -670,12 +681,14 @@ installed from this directory.
    file alone for shared-nothing, the base plus the shared-data overlay for a
    migrated shared-data cluster, or the base plus its installed values for a
    shared-data cluster whose CN data claims are not yet migrated (run
-   [Data cache disk](#data-cache-disk) separately, after this step).
+   [Data cache disk](#data-cache-disk) separately, after this step). In that
+   last case, run the export from [Install](#install) again immediately
+   before this upgrade rather than reusing an earlier `installed-values.yaml`.
 
    ```bash
    helm upgrade starrocks-lab starrocks/starrocks \
      --kube-context "$ctx" --namespace starrocks --version 1.11.7 \
-     $cluster_values \
+     ${cluster_values:?set cluster_values first} \
      --set initPassword.enabled=true --set initPassword.isInstall=false
    ```
 
