@@ -3157,11 +3157,10 @@ analytics:
     # docs/starrocks-upgrade.md through 4.0.17 before applying these pins;
     # existing 4.1 clusters take the patch roll in the same runbook.
     imageTag: "4.1.8"
-    # The warehouse database core and web read, load and retain through. The
-    # chart does not create the schema: every file under priv/starrocks pins
-    # the name `serviceradar`, so changing this requires rewriting the DDL to
-    # match before applying it; k8s/starrocks/README.md carries the exact
-    # command and the list of files a fresh warehouse needs.
+    # The warehouse database core and web read, load and retain through. Core
+    # creates and migrates it on start: the files under priv/starrocks name
+    # `serviceradar`, and the schema migrator retargets them to this name
+    # (k8s/starrocks/README.md, "Schema"). Nothing is applied by hand.
     database: serviceradar
     # Telemetry retention in days, per dataset. The warehouse tables are
     # partitioned by day, so each value is the number of daily partitions
@@ -3194,11 +3193,14 @@ analytics:
       attribution: 30
     # How far an hourly materialized view may lag its own source table before
     # readers stop trusting it and compile from the raw warehouse tables
-    # instead. The views refresh on a schedule (REFRESH ASYNC ... EVERY), and
-    # readers separately require a recent scheduled refresh in any state but
-    # FAILED; this setting is the tolerated bucket lag checked in addition to
-    # that, not a refresh interval. Lowering it trades chart latency for
-    # accuracy; readers never fall back to CNPG.
+    # instead. The views refresh on a schedule (REFRESH ASYNC ... EVERY:
+    # every 5 minutes, every minute for the 5-minute trace view), and readers
+    # separately require the view to be active with a newest refresh, in any
+    # state but FAILED, that started within its cadence plus 90 seconds
+    # (reusing a cached verdict can add up to rollupCacheTtlSeconds). This
+    # setting is the tolerated bucket lag checked in addition to that, not a
+    # refresh interval. Lowering it trades chart latency for accuracy; readers
+    # never fall back to CNPG.
     # Lag is measured in whole hours, because a view buckets by
     # date_trunc('hour', ...) and the source mark is floored to match: the
     # default tolerates a view up to two hours behind, and 3600 one hour.
