@@ -36,6 +36,7 @@ data:
       "max_frame_size_bytes" (default 16777216 $cfg.maxFrameSizeBytes)
       "max_connections" (default 16 $cfg.maxConnections)
       "read_timeout_secs" (default 30 $cfg.readTimeoutSecs)
+      "idle_timeout_secs" (($cfg.idleTimeoutSecs | default "") | empty | ternary nil $cfg.idleTimeoutSecs)
       "metrics_addr" (default "0.0.0.0:9092" $cfg.metricsAddr)
       "publish_messages_per_second" (default 1000 $cfg.publishMessagesPerSecond)
       "publish_bytes_per_second" (default 4194304 $cfg.publishBytesPerSecond)

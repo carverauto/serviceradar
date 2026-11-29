@@ -42,6 +42,19 @@ An explicit `"old"` override restores rolling retention and accepts the risk of 
 other metadata and existing subjects. Review stored usage before lowering the
 byte cap, which can affect existing data independently of ingress policy.
 
+`read_timeout_secs` (default 30) bounds one message: it runs from the first
+byte of a BMP message to its last, so a stalled or trickling frame cannot hold a
+session slot. It does not bound the wait between messages. BMP has no keepalive,
+and a router sends nothing between route changes except optional statistics
+reports, which are often ten minutes or more apart, so an idle session is
+healthy. Idle sessions stay open by default. Every accepted session enables TCP
+keepalive instead (probes after 60 s of silence, every 15 s, failing after 4
+unanswered probes), so a vanished router is detected within about two minutes.
+`idle_timeout_secs` (default unset, `null`) closes a session that starts no
+message for that many seconds, logged at info. If you set it, keep it above
+every router's statistics interval, or healthy sessions reconnect and replay
+their full RIB.
+
 Set `max_connections`, `max_frame_size_bytes`, and `read_timeout_secs` for the
 available memory and router workload. Default frame storage is bounded by
 16 * 256 KiB = 4 MiB, leaving headroom under the chart's 512 MiB limit for

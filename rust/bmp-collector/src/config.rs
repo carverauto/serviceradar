@@ -13,8 +13,17 @@ pub struct Config {
     pub max_frame_size_bytes: usize,
     #[serde(default = "default_max_connections")]
     pub max_connections: usize,
+    /// Deadline for completing one BMP message, counted from its first byte to its
+    /// last. It bounds a stalled or trickling frame, not the wait between messages.
     #[serde(default = "default_read_timeout_secs")]
     pub read_timeout_secs: u64,
+    /// Closes a session when no message starts for this long. Absent or `null` (the
+    /// default) never closes an idle session: BMP has no keepalive, routers are silent
+    /// between route changes, and statistics reports are optional and often 10+ minutes
+    /// apart, so a dead peer is detected by TCP keepalive instead. When set, it must
+    /// exceed the longest silence of every peer, such as its statistics interval.
+    #[serde(default)]
+    pub idle_timeout_secs: Option<NonZeroU64>,
     #[serde(default = "default_metrics_addr")]
     pub metrics_addr: String,
     #[serde(default = "default_publish_messages_per_second")]
@@ -131,6 +140,12 @@ impl Config {
         if self.read_timeout_secs == 0 || self.read_timeout_secs > 86_400 {
             anyhow::bail!("read_timeout_secs must be in 1..=86400");
         }
+        if self
+            .idle_timeout_secs
+            .is_some_and(|secs| secs.get() > MAX_IDLE_TIMEOUT_SECS)
+        {
+            anyhow::bail!("idle_timeout_secs must be in 1..={MAX_IDLE_TIMEOUT_SECS}");
+        }
         if self.metrics_addr.parse::<SocketAddr>().is_err() {
             anyhow::bail!("metrics_addr must be a valid socket address");
         }
@@ -153,6 +168,11 @@ impl Config {
             anyhow::bail!("stream_replicas must be > 0");
         }
         Ok(())
+    }
+
+    pub fn idle_timeout(&self) -> Option<Duration> {
+        self.idle_timeout_secs
+            .map(|secs| Duration::from_secs(secs.get()))
     }
 
     pub fn stream_max_age(&self) -> Duration {
@@ -205,6 +225,8 @@ where
         _ => anyhow::bail!("{var} must be a positive integer, got {raw:?}"),
     }
 }
+
+const MAX_IDLE_TIMEOUT_SECS: u64 = 7 * 86_400;
 
 fn default_max_connections() -> usize {
     16
@@ -297,6 +319,11 @@ mod tests {
         let cfg = load(&json_with_stream(None, None), &[]).unwrap();
         assert_eq!(cfg.max_connections, 16);
         assert_eq!(cfg.read_timeout_secs, 30);
+        assert_eq!(
+            cfg.idle_timeout(),
+            None,
+            "idle sessions are kept by default"
+        );
         assert_eq!(cfg.stream_max_age(), Duration::from_secs(86_400));
         assert_eq!(
             cfg.stream_discard_policy,
@@ -309,6 +336,7 @@ mod tests {
             "publish_bytes_per_second",
             "publish_timeout_ms",
             "stream_max_age_secs",
+            "idle_timeout_secs",
         ] {
             let mut value = serde_json::json!({"nats_url": "nats://nats.example.com:4222"});
             value[field] = 0.into();
@@ -319,6 +347,18 @@ mod tests {
         }
         let invalid = serde_json::json!({"nats_url": "nats://nats.example.com:4222", "read_timeout_secs": 86401});
         assert!(load(&invalid.to_string(), &[]).is_err());
+        let invalid = serde_json::json!({"nats_url": "nats://nats.example.com:4222", "idle_timeout_secs": 604_801});
+        assert!(load(&invalid.to_string(), &[]).is_err());
+        for (raw, expected) in [
+            (serde_json::Value::Null, None),
+            (3600.into(), Some(Duration::from_secs(3600))),
+        ] {
+            let value = serde_json::json!({"nats_url": "nats://nats.example.com:4222", "idle_timeout_secs": raw});
+            assert_eq!(
+                load(&value.to_string(), &[]).unwrap().idle_timeout(),
+                expected
+            );
+        }
         let explicit = serde_json::json!({"nats_url": "nats://nats.example.com:4222", "stream_discard_policy": "old"});
         assert_eq!(
             load(&explicit.to_string(), &[])

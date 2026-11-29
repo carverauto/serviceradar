@@ -16,12 +16,19 @@ use std::sync::Arc;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
-use tokio::time::{Duration, Instant, timeout_at};
+use tokio::time::{Duration, Instant, timeout, timeout_at};
 
 const BMP_COMMON_HEADER_LEN: usize = 6;
 const BMP_MAX_MESSAGE_TYPE: u8 = 6;
 // Bound decoded TLV/stat collections as well as raw bytes before invoking the parser.
 const BMP_DECODE_FRAME_LIMIT: usize = 256 * 1024;
+// BMP has no keepalive message and a router may stay silent indefinitely between route
+// changes (statistics reports are optional and often 10+ minutes apart), so a dead peer is
+// detected by TCP keepalive rather than by a read deadline: after 60 s without traffic
+// the kernel probes every 15 s and fails the read after 4 unanswered probes (~2 min).
+const TCP_KEEPALIVE_IDLE: Duration = Duration::from_secs(60);
+const TCP_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
+const TCP_KEEPALIVE_PROBES: u32 = 4;
 
 #[derive(Parser, Debug)]
 #[command(name = "serviceradar-bmp-collector")]
@@ -98,6 +105,13 @@ async fn accept_session(
             drop(stream);
             continue;
         };
+        // Without keepalive a vanished router would hold its session slot forever,
+        // because an idle session has no read deadline.
+        if let Err(err) = enable_tcp_keepalive(&stream) {
+            metrics::ACCEPT_ERRORS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            error!("BMP session {socket}: enabling TCP keepalive failed; dropping session: {err}");
+            continue;
+        }
         return (stream, socket, permit);
     }
 }
@@ -108,38 +122,70 @@ async fn handle_connection(
     cfg: Arc<Config>,
     publisher: Publisher,
 ) -> Result<()> {
-    while let Some(mut bytes) = read_frame(
-        &mut stream,
-        cfg.max_frame_size_bytes,
-        Duration::from_secs(cfg.read_timeout_secs),
-    )
-    .await?
-    {
-        bmp::process_bmp_message::<MemoryStore, Publisher>(
-            None,
-            publisher.clone(),
-            socket,
-            &mut bytes,
+    let frame_timeout = Duration::from_secs(cfg.read_timeout_secs);
+    let idle_timeout = cfg.idle_timeout();
+    loop {
+        match read_frame(
+            &mut stream,
+            cfg.max_frame_size_bytes,
+            frame_timeout,
+            idle_timeout,
         )
-        .await
-        .with_context(|| format!("{socket}: failed processing BMP message"))?;
+        .await?
+        {
+            NextFrame::Frame(mut bytes) => {
+                bmp::process_bmp_message::<MemoryStore, Publisher>(
+                    None,
+                    publisher.clone(),
+                    socket,
+                    &mut bytes,
+                )
+                .await
+                .with_context(|| format!("{socket}: failed processing BMP message"))?;
+            }
+            NextFrame::Closed => return Ok(()),
+            NextFrame::Idle(idle) => {
+                info!("BMP session {socket} sent nothing for {idle:?}; closing idle session");
+                return Ok(());
+            }
+        }
     }
-    Ok(())
 }
 
-/// One absolute deadline spans the header and body. A trickle cannot renew it.
-/// Silent sessions allocate only a stack header; validated frames allocate exactly once.
+#[derive(Debug)]
+enum NextFrame {
+    Frame(Bytes),
+    /// The peer closed the connection between frames.
+    Closed,
+    /// No frame started within the configured idle timeout.
+    Idle(Duration),
+}
+
+/// Waiting for a frame to start is unbounded unless `idle_timeout` is set: BMP has no
+/// keepalive, so a healthy router is silent between route changes. Once the first byte
+/// arrives, one absolute `frame_timeout` deadline spans the rest of the header and the
+/// body, so a trickle cannot renew it. Silent sessions allocate only a stack header;
+/// validated frames allocate exactly once.
 async fn read_frame<R: AsyncRead + Unpin>(
     reader: &mut R,
     max_frame_size: usize,
-    read_timeout: Duration,
-) -> Result<Option<Bytes>> {
-    let deadline = Instant::now() + read_timeout;
+    frame_timeout: Duration,
+    idle_timeout: Option<Duration>,
+) -> Result<NextFrame> {
+    let mut header = [0u8; BMP_COMMON_HEADER_LEN];
+    let first = reader.read(&mut header[..1]);
+    let started = match idle_timeout {
+        Some(idle) => match timeout(idle, first).await {
+            Ok(read) => read?,
+            Err(_) => return Ok(NextFrame::Idle(idle)),
+        },
+        None => first.await?,
+    };
+    if started == 0 {
+        return Ok(NextFrame::Closed);
+    }
+    let deadline = Instant::now() + frame_timeout;
     let result = timeout_at(deadline, async {
-        let mut header = [0u8; BMP_COMMON_HEADER_LEN];
-        if reader.read(&mut header[..1]).await? == 0 {
-            return Ok(None);
-        }
         reader.read_exact(&mut header[1..]).await?;
         let length = packet_length(&header, max_frame_size)?;
         let mut frame = vec![0u8; length];
@@ -147,7 +193,7 @@ async fn read_frame<R: AsyncRead + Unpin>(
         reader
             .read_exact(&mut frame[BMP_COMMON_HEADER_LEN..])
             .await?;
-        Ok(Some(Bytes::from(frame)))
+        Ok(NextFrame::Frame(Bytes::from(frame)))
     })
     .await;
     match result {
@@ -173,6 +219,14 @@ fn packet_length(header: &[u8; BMP_COMMON_HEADER_LEN], max_frame_size: usize) ->
         anyhow::bail!("unsupported BMP message type {}", header[5]);
     }
     Ok(length)
+}
+
+fn enable_tcp_keepalive(stream: &TcpStream) -> std::io::Result<()> {
+    let keepalive = socket2::TcpKeepalive::new()
+        .with_time(TCP_KEEPALIVE_IDLE)
+        .with_interval(TCP_KEEPALIVE_INTERVAL)
+        .with_retries(TCP_KEEPALIVE_PROBES);
+    socket2::SockRef::from(stream).set_tcp_keepalive(&keepalive)
 }
 
 fn path_to_string(path: &Path) -> Result<&str> {
@@ -220,21 +274,129 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn accepted_sessions_enable_tcp_keepalive() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let sessions = Arc::new(Semaphore::new(1));
+        let _client = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (stream, _, _permit) = accept_session(&listener, &sessions).await;
+        let socket = socket2::SockRef::from(&stream);
+        assert!(socket.keepalive().unwrap());
+        assert_eq!(socket.tcp_keepalive_time().unwrap(), TCP_KEEPALIVE_IDLE);
+        assert_eq!(
+            socket.tcp_keepalive_interval().unwrap(),
+            TCP_KEEPALIVE_INTERVAL
+        );
+        assert_eq!(
+            socket.tcp_keepalive_retries().unwrap(),
+            TCP_KEEPALIVE_PROBES
+        );
+    }
+
+    const FRAME_TIMEOUT: Duration = Duration::from_secs(30);
+    /// Longer than both the frame deadline and a 600 s statistics interval.
+    const LONG_SILENCE: Duration = Duration::from_secs(3600);
+
+    fn bmp_frame(msg_type: u8, body: &[u8]) -> Vec<u8> {
+        let mut frame = vec![3];
+        let length = (BMP_COMMON_HEADER_LEN + body.len()) as u32;
+        frame.extend_from_slice(&length.to_be_bytes());
+        frame.push(msg_type);
+        frame.extend_from_slice(body);
+        frame
+    }
+
+    fn initiation_frame() -> Vec<u8> {
+        let sys_name = b"router01.example.com";
+        let mut tlv = vec![0, 2]; // sysName
+        tlv.extend_from_slice(&(sys_name.len() as u16).to_be_bytes());
+        tlv.extend_from_slice(sys_name);
+        bmp_frame(4, &tlv)
+    }
+
+    fn expect_frame(next: NextFrame) -> Bytes {
+        match next {
+            NextFrame::Frame(bytes) => bytes,
+            other => panic!("expected a frame, got {other:?}"),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn idle_session_outlives_frame_deadline_and_reads_the_next_message() {
+        let (mut tx, mut rx) = tokio::io::duplex(1024);
+        let initiation = initiation_frame();
+        tx.write_all(&initiation).await.unwrap();
+        let first = read_frame(&mut rx, 1024, FRAME_TIMEOUT, None)
+            .await
+            .unwrap();
+        assert_eq!(&expect_frame(first)[..], &initiation[..]);
+
+        let next =
+            tokio::spawn(async move { read_frame(&mut rx, 1024, FRAME_TIMEOUT, None).await });
+        tokio::time::sleep(LONG_SILENCE).await;
+        assert!(
+            !next.is_finished(),
+            "an idle session was closed by the frame deadline"
+        );
+        // Statistics Report: zeroed per-peer header, no counters.
+        let stats = bmp_frame(1, &[0; 46]);
+        tx.write_all(&stats).await.unwrap();
+        let read = next.await.unwrap().unwrap();
+        assert_eq!(&expect_frame(read)[..], &stats[..]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn configured_idle_timeout_closes_silent_session_without_error() {
+        let (_tx, mut rx) = tokio::io::duplex(64);
+        let idle = Duration::from_secs(600);
+        let started = Instant::now();
+        let next = read_frame(&mut rx, 256, FRAME_TIMEOUT, Some(idle))
+            .await
+            .unwrap();
+        assert!(matches!(next, NextFrame::Idle(d) if d == idle), "{next:?}");
+        assert_eq!(started.elapsed(), idle);
+    }
+
+    /// The frame deadline starts at the first byte, however long the session idled first.
+    #[tokio::test(start_paused = true)]
+    async fn stalled_frames_expire_at_the_frame_deadline_after_idling() {
+        for partial in [&[3, 0, 0][..], &[3, 0, 0, 1, 0, 0, 1][..]] {
+            let (mut tx, mut rx) = tokio::io::duplex(64);
+            let read = tokio::spawn(async move {
+                let result = read_frame(&mut rx, 256, FRAME_TIMEOUT, None).await;
+                (result, Instant::now())
+            });
+            tokio::time::sleep(LONG_SILENCE).await;
+            tx.write_all(partial).await.unwrap();
+            let stalled_at = Instant::now();
+            let (result, closed_at) = read.await.unwrap();
+            assert!(
+                result
+                    .unwrap_err()
+                    .to_string()
+                    .contains("deadline exceeded"),
+                "{partial:?}"
+            );
+            assert_eq!(closed_at - stalled_at, FRAME_TIMEOUT, "{partial:?}");
+        }
+    }
+
+    #[tokio::test]
     async fn reads_exact_frames_and_rejects_lengths_before_waiting_for_body() {
         let (mut tx, mut rx) = tokio::io::duplex(64);
         tx.write_all(&[3, 0, 0, 0, 6, 4, 3, 0, 0, 0, 6, 5])
             .await
             .unwrap();
         for kind in [4, 5] {
-            let frame = read_frame(&mut rx, 64, Duration::from_secs(1))
+            let frame = read_frame(&mut rx, 64, Duration::from_secs(1), None)
                 .await
-                .unwrap()
                 .unwrap();
-            assert_eq!(&frame[..], &[3, 0, 0, 0, 6, kind]);
+            assert_eq!(&expect_frame(frame)[..], &[3, 0, 0, 0, 6, kind]);
         }
         tx.write_all(&[3, 0, 0, 0, 65, 0]).await.unwrap();
         assert!(
-            read_frame(&mut rx, 64, Duration::from_secs(1))
+            read_frame(&mut rx, 64, Duration::from_secs(1), None)
                 .await
                 .is_err()
         );
@@ -243,37 +405,31 @@ mod tests {
         oversized.push(4); // Initiation TLVs are bounded before parser allocation.
         tx.write_all(&oversized).await.unwrap();
         assert!(
-            read_frame(&mut rx, 16 * 1024 * 1024, Duration::from_secs(1))
+            read_frame(&mut rx, 16 * 1024 * 1024, Duration::from_secs(1), None)
                 .await
                 .is_err()
         );
         drop(tx);
-        assert!(
-            read_frame(&mut rx, 64, Duration::from_secs(1))
+        assert!(matches!(
+            read_frame(&mut rx, 64, Duration::from_secs(1), None)
                 .await
-                .unwrap()
-                .is_none()
-        );
+                .unwrap(),
+            NextFrame::Closed
+        ));
     }
 
     #[tokio::test]
-    async fn silent_partial_and_trickling_frames_expire() {
-        for partial in [&[][..], &[3, 0, 0][..], &[3, 0, 0, 1, 0, 0, 1][..]] {
-            let (mut tx, mut rx) = tokio::io::duplex(64);
-            tx.write_all(partial).await.unwrap();
-            assert!(
-                read_frame(&mut rx, 256, Duration::from_millis(20))
-                    .await
-                    .is_err()
-            );
-        }
+    async fn trickling_frames_expire() {
         let (mut tx, mut rx) = tokio::io::duplex(64);
-        let result = tokio::join!(read_frame(&mut rx, 256, Duration::from_millis(20)), async {
-            for byte in [3, 0, 0, 1, 0, 0] {
-                tx.write_all(&[byte]).await.unwrap();
-                tokio::time::sleep(Duration::from_millis(10)).await;
+        let result = tokio::join!(
+            read_frame(&mut rx, 256, Duration::from_millis(20), None),
+            async {
+                for byte in [3, 0, 0, 1, 0, 0] {
+                    tx.write_all(&[byte]).await.unwrap();
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
             }
-        });
+        );
         assert!(
             result.0.is_err(),
             "trickling reset the whole-frame deadline"
