@@ -269,15 +269,15 @@ read regularly ages out; a small cache turns over in hours.
 
 A data volume on an existing cluster cannot be resized or moved to another
 class in place: the StatefulSet's claim template is immutable. Because the
-volume holds only cache, replace it, one compute node at a time. Keep the
-volume move apart from any `cn.conf` change, which would roll the nodes on
-its own: change `datacache_disk_size` in a separate upgrade, before the move
-when shrinking and after it when growing, so the cache always fits the
-volume it runs on. Start by setting the context and the new
-volume's class and size, and two helpers: `wait_for` waits up to five
-minutes for an object to exist and fails on any lookup error other than
-NotFound; `check_claim` fails unless a compute node's data claim is Bound on
-that class and size.
+volume holds only cache, replace it, one compute node at a time, and keep
+that apart from the cache settings in `cn.conf`, whose change rolls the
+nodes on its own. Start by setting the context and the new volume's class
+and size, and three helpers: `wait_for` waits up to five minutes for an
+object to exist and fails on any lookup error other than NotFound;
+`check_templates` fails unless the StatefulSet's data claim template has
+that class and size and every other claim template is on `local-path`;
+`check_claim` fails unless a compute node's data claim is Bound on that
+class and size.
 
 ```bash
 ctx=<your-kube-context> class=<storageClassName> size=<storageSize>
@@ -289,6 +289,12 @@ wait_for() {
     sleep 5
   done
   echo "timed out waiting for $1" >&2; return 1
+}
+check_templates() {
+  tpl=$(k get sts lab-cn -o jsonpath='{range .spec.volumeClaimTemplates[*]}{.metadata.name} {.spec.storageClassName} {.spec.resources.requests.storage}{"\n"}{end}') || return 1
+  echo "$tpl"
+  echo "$tpl" | grep -qx "cn-data $class $size" || return 1
+  ! echo "$tpl" | grep -v '^cn-data ' | grep -vq '^[^ ]* local-path '
 }
 check_claim() {
   got=$(k get pvc "cn-data-lab-cn-$1" \
@@ -305,14 +311,16 @@ check_claim() {
    k delete pvc --wait=false cn-data-lab-cn-0 cn-data-lab-cn-1 cn-data-lab-cn-2
    ```
 
-2. Apply the values with only `storageClassName` and `storageSize`
-   changed, then delete the CN StatefulSet without its pods so the operator
-   recreates it, and stop unless its data claim template is the new one:
+2. Apply the values with the new `storageClassName` and `storageSize`,
+   `logStorageClassName` and `spillStorageClassName` pinned to `local-path`,
+   and `cn.conf` unchanged. Then delete the CN StatefulSet without its pods
+   so the operator recreates it, and stop unless its claim templates are the
+   intended ones:
 
    ```bash
    k delete sts lab-cn --cascade=orphan
-   wait_for sts/lab-cn && [ "$(k get sts lab-cn -o jsonpath='{.spec.volumeClaimTemplates[?(@.metadata.name=="cn-data")].spec.storageClassName} {.spec.volumeClaimTemplates[?(@.metadata.name=="cn-data")].spec.resources.requests.storage}')" = "$class $size" ] \
-     || echo "cn-data template is not $class $size; stop here" >&2
+   wait_for sts/lab-cn && check_templates \
+     || echo "claim templates are not as intended; stop here" >&2
    ```
 
 3. Replace the pods one at a time. The loop stops at the first failure,
@@ -332,7 +340,17 @@ check_claim() {
 
    The new caches start empty and refill from the object store.
 
-Check that every compute node's claim is Bound on the new class and size:
+4. Apply `datacache_disk_size` and `enable_datacache_disk_auto_adjust =
+   false` in their own upgrade and wait for it to roll. When shrinking the
+   volume, do this step before step 1 instead, so the cache always fits the
+   volume it runs on.
+
+   ```bash
+   k rollout status sts/lab-cn --timeout=60m
+   ```
+
+Then check that every compute node's claim is Bound on the new class and
+size:
 
 ```bash
 (set -e; for i in 0 1 2; do check_claim "$i"; done) && echo "all claims replaced"
