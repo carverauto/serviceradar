@@ -349,11 +349,18 @@ replacement compute node logs in with it when it starts. Pass
 1. Confirm the class: it provisions on the dedicated disk on every node a
    compute node can run on, binds with `WaitForFirstConsumer`, and has 400Gi
    free per compute node (see the checks above).
-2. Apply the storage change alone, keeping `cn.conf` as it is: upgrade with
-   the base file and the shared-data overlay (not the dedicated-cache
-   overlay) plus `--set starrocksCnSpec.storageSpec.storageClassName=<class>`
-   and `--set starrocksCnSpec.storageSpec.storageSize=400Gi`, and the log and
-   spill flags above if the cluster has no `local-path`.
+2. Apply the storage change alone, keeping `cn.conf` and everything else as
+   it is. Start from the files and flags the release was installed with
+   (`helm get values starrocks-lab` shows what it was given), not the dedicated-cache
+   overlay, and add only
+   `--set starrocksCnSpec.storageSpec.storageClassName=<class>`,
+   `--set starrocksCnSpec.storageSpec.storageSize=400Gi`, and
+   `logStorageClassName` and `spillStorageClassName` set explicitly to the
+   class the CN log and spill claims are on now (`local-path` as shipped).
+   Without those two, both follow the data class and their templates change
+   too. Before upgrading, render it with `helm template` (or `helm diff`)
+   and check that the only claim-template change is the `cn-data` class and
+   size.
 3. Delete the CN StatefulSet without its pods,
    `kubectl delete sts lab-cn --cascade=orphan`, so the operator recreates it
    with the new claim template. Check that the recreated StatefulSet's
@@ -363,9 +370,10 @@ replacement compute node logs in with it when it starts. Pass
    claim (`--wait=false`; it goes once the pod stops), then the pod
    `lab-cn-<i>`, and wait for the new pod to be Ready with a Bound 400Gi claim
    on the new class before the next ordinal.
-5. Apply the cache config: upgrade with the dedicated-cache overlay and the
-   same class flag, as in [Install](#install). Only `cn.conf` changes, and
-   the compute nodes roll once more. Then check that every compute node
+5. Apply the cache config: the same files and flags as step 2, with the
+   dedicated-cache overlay added after the shared-data overlay (the size flag
+   may go; the overlay sets 400Gi). Render it first as in step 2: only
+   `cn.conf` may change, and then the compute nodes roll once more. Then check that every compute node
    reports the 350G quota:
 
    ```sql

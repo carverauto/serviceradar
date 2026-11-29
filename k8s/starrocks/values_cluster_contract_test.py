@@ -146,28 +146,32 @@ class StarRocksValuesClusterContractTest(unittest.TestCase):
             self.assertNotIn(key, config)
 
     def test_dedicated_cache_overlay_pins_a_fixed_cache_below_its_own_volume(self):
-        base = layered(VALUES_CLUSTER, VALUES_CLUSTER_SHARED_DATA)
         values = layered(
             VALUES_CLUSTER,
             VALUES_CLUSTER_SHARED_DATA,
             VALUES_CLUSTER_SHARED_DATA_DEDICATED_CACHE,
         )
         storage = values["starrocksCnSpec"]["storageSpec"]
-        base_storage = base["starrocksCnSpec"]["storageSpec"]
         config = node_config(values, "starrocksCnSpec")
 
-        # The chart renders an empty class as no storageClassName, so the
-        # claim takes the cluster's default class unless one is passed with
-        # --set.
-        self.assertEqual(storage["storageClassName"], "")
-        # Only the data claim moves: logs and spill stay on the default
-        # profile's class, so opting in replaces one claim template.
-        for key in ("logStorageClassName", "spillStorageClassName"):
-            self.assertEqual(storage[key], base_storage["storageClassName"])
-        self.assertEqual(storage["logStorageSize"], base_storage["logStorageSize"])
-        # Clusters already running a 400Gi cache claim re-apply with no claim
-        # change.
-        self.assertEqual(storage["storageSize"], "400Gi")
+        # Opting in replaces only the data claim template: the claim name and
+        # every other setting stay as installed, and logs and spill are
+        # pinned to the installed class so they cannot follow the data
+        # claim's class. The empty class renders no storageClassName, so the
+        # data claim takes the cluster's default class unless one is passed
+        # with --set. 400Gi is the size clusters already running a dedicated
+        # cache claim have, so they re-apply with no claim change.
+        installed_class = INSTALLED_SHARED_DATA_CN_STORAGE_SPEC["storageClassName"]
+        self.assertEqual(
+            storage,
+            {
+                **INSTALLED_SHARED_DATA_CN_STORAGE_SPEC,
+                "storageClassName": "",
+                "storageSize": "400Gi",
+                "logStorageClassName": installed_class,
+                "spillStorageClassName": installed_class,
+            },
+        )
 
         self.assertEqual(config.get("enable_datacache_disk_auto_adjust"), "false")
         cache = config.get("datacache_disk_size", "")
