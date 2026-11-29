@@ -1,10 +1,10 @@
 ## ADDED Requirements
 
-### Requirement: Trace detail lookups are time-bounded by the trace's fixed day
-When the trace detail page is opened from the traces list and the listed row carries a `day`, the link SHALL carry that `day` and the page SHALL look up the trace summary within the window from `day` to `day` plus one day plus the summary writer's horizon, and SHALL take only the row whose `(trace_id, day)` matches the link exactly. When no row matches, or the link carries no `day`, the page MUST look the summary up by trace id without a time bound and take the newest row. The CNPG summary row shape is unchanged. The span query SHALL always carry a time bound: the window derived from the summary when one is found, otherwise the window of the link's `day` or, without one, the last day.
+### Requirement: StarRocks trace detail lookups are time-bounded by the trace's fixed day
+On the StarRocks backend, when the trace detail page is opened from the traces list and the listed row carries a `day`, the link SHALL carry that `day` and the page SHALL look up the trace summary within the window from `day` to `day` plus one day plus the summary writer's horizon, and SHALL take only the row whose `(trace_id, day)` matches the link exactly. When no row matches, or the link carries no `day`, the page MUST look the summary up by trace id without a time bound and take the newest row. The span query SHALL always carry a time bound: the window derived from the summary when one is found, otherwise the window of the link's `day` or, without one, the last day. On the CNPG backend trace detail SHALL keep its current behavior, and the CNPG summary row shape is unchanged.
 
 #### Scenario: Opening a trace from the list
-- **WHEN** a user selects a trace in the traces list
+- **WHEN** a user selects a trace in the traces list with StarRocks enabled
 - **THEN** the trace detail page looks up the summary within the window of that row's `day` and opens the row with that exact `day`
 - **AND** loads the trace's spans within the window derived from that summary
 
@@ -25,6 +25,10 @@ When the trace detail page is opened from the traces list and the listed row car
 - **THEN** the page finds the summary by trace id without a time bound and renders the trace
 
 #### Scenario: A trace with spans but no summary yet
-- **WHEN** neither summary lookup finds the trace
+- **WHEN** neither summary lookup finds the trace on StarRocks
 - **THEN** the page queries its spans within a bounded window and renders them if found
 - **AND** renders the not-found state otherwise
+
+#### Scenario: CNPG trace detail is unchanged
+- **WHEN** the CNPG backend serves trace detail and no summary is found
+- **THEN** the span query carries no time clause, as it does today

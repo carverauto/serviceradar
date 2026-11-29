@@ -31,19 +31,21 @@ The layout in `priv/starrocks/0022_otel_traces.sql` causes this:
 
 ## What Changes
 
-- StarRocks trace summaries move to a day-partitioned table,
-  `otel_trace_summaries_by_day`, keyed `(trace_id, day)`. `day` is assigned
-  once, when a trace is first summarized (the UTC date of its earliest
-  visible span known then), and never changes. A summary row therefore never
-  moves partition: no insert-then-delete and no duplicate window (design
-  Decision 1).
-- One summary builder, shared by the writer, the backfill and the catch-up,
-  resolves a trace's existing `day` with a lookup bounded by a single
-  late-span horizon it owns, and enforces that horizon: a span outside every
-  existing row's window opens a row for its own day. Spans stamped later
-  than now plus a small clock-skew allowance are deferred until the clock
-  passes them, so spans from a host whose clock runs ahead appear late rather
-  than wrong (design Decision 2).
+- `otel_trace_summaries` is partitioned by a stored `day` column and keyed
+  `(trace_id, day)`. `day` is assigned once, when a row is created (the UTC
+  date of the earliest visible span it is created from), and never changes.
+  A summary row therefore never moves partition: no insert-then-delete and no
+  duplicate window (design Decision 1).
+- One summary builder, shared by the writer and the migration, assigns every
+  span to exactly one row: the existing row whose stored, disjoint span
+  interval contains it, or a new row. Unowned spans are consumed in
+  successive row windows until every selected span has a row, bounded by a
+  single late-span horizon the writer owns. Each row's aggregates cover only
+  its own spans. Spans stamped later than now plus a small clock-skew
+  allowance are deferred until the clock passes them, so spans from a host
+  whose clock runs ahead appear late rather than wrong, and the worker runs
+  the builder for such spans even when nothing new was ingested (design
+  Decision 2).
 - `otel_traces` keeps day partitions. Its sort key becomes
   `(timestamp, trace_id)` with a bloom filter index on `trace_id`, so
   time-bounded scans prune within a day and trace-id lookups stay cheap
@@ -54,21 +56,21 @@ The layout in `priv/starrocks/0022_otel_traces.sql` causes this:
   24-hour window reads at most the partitions from `date(start - horizon)`
   through `date(end)`: three dates near midnight, two otherwise. Its results
   are unchanged (design Decision 4).
-- The trace detail link carries the row's fixed `day`. The summary lookup is
-  bounded by it and takes only the row whose `(trace_id, day)` matches
-  exactly; on a miss it falls back to the newest row by trace id, and the
-  span query keeps a time bound even when no summary exists (design
-  Decision 5).
+- On StarRocks, the trace detail link carries the row's fixed `day`. The
+  summary lookup is bounded by it and takes only the row whose
+  `(trace_id, day)` matches exactly; on a miss it falls back to the newest
+  row by trace id, and the span query keeps a time bound even when no summary
+  exists. CNPG trace detail is unchanged (design Decision 5).
 - Warehouse retention expires summary day partitions together with
   `otel_traces` (dataset `traces`). The hourly summary `DELETE` is removed
   (design Decision 6).
-- Existing warehouses re-derive their summaries from `otel_traces` into the
-  partitioned table, day by day on the spans' event time; no mutable summary
-  row is copied. The legacy `otel_trace_summaries` stays the authoritative
-  read target until a drained final catch-up has completed and a durable
-  cutover marker is written; only the marker selects the partitioned table,
-  and the legacy table is dropped after it. The `otel_traces` rebuild
-  explicitly owns `traces_stats_5m` and `spans_red_1h` (design Decision 7).
+- Existing warehouses are migrated once at upgrade by the StarRocks schema
+  migrator: new tables under temporary names, spans copied, summaries
+  re-derived from them with the shared builder, names swapped, the trace
+  rollups (`traces_stats_5m`, `spans_red_1h`) recreated and refreshed, old
+  tables dropped. Writes arriving during the migration may be lost or
+  summarized late, a short trace gap accepted for our demo-only StarRocks
+  installations (design Decision 7).
 
 ## Out of scope
 
@@ -84,20 +86,18 @@ The layout in `priv/starrocks/0022_otel_traces.sql` causes this:
 
 - Affected specs: `srql`, `observability-signals`, `warehouse-retention`
 - Affected code:
-  - `elixir/serviceradar_core/priv/starrocks/0047_partition_trace_tables.sql` (new)
+  - `elixir/serviceradar_core/lib/serviceradar/analytics/starrocks/schema_migrator.ex`
+    and a new 0047 migration step
   - `elixir/serviceradar_core/lib/serviceradar/analytics/starrocks/partition_rebuild.ex`
-  - a dedicated summary rebuild beside it (design Decision 7)
+    (leaves the two trace tables to 0047)
   - `elixir/serviceradar_core/lib/serviceradar/analytics/starrocks/trace_summaries.ex`
   - `elixir/serviceradar_core/lib/serviceradar/jobs/refresh_trace_summaries_worker.ex`
   - `elixir/serviceradar_core/lib/serviceradar/analytics/starrocks/retention.ex`
   - `elixir/serviceradar_core/lib/serviceradar/observability/srql_runner.ex` and
-    web-ng's SRQL client (pass the horizon once cut over)
+    web-ng's SRQL client (pass the horizon)
   - `rust/srql/src/query/starrocks/traces.rs`
   - `elixir/web-ng/lib/serviceradar_web_ng_web/live/trace_live/show.ex` and the
     traces list link in `log_live/index.ex`
-  - the direct StarRocks summary readers (`stats.ex`, `service_filter.ex`,
-    `analytics/starrocks/readers.ex`), which take their table from the
-    marker
-- Upgrade cost: a one-time rebuild of `otel_traces`, a re-derivation of the
-  summaries from it, and a backfill of the trace rollups. Peak storage is
-  about twice the in-retention trace data.
+- Upgrade cost: a one-time copy of the in-retention spans, a re-derivation of
+  the summaries from them, a backfill of the trace rollups, and a short gap in
+  trace data. Peak storage is about twice the in-retention trace data.
