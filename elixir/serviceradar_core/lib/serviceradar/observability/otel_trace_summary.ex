@@ -7,7 +7,8 @@ defmodule ServiceRadar.Observability.OtelTraceSummary do
 
   The JSON:API id is the `trace_id` on both backends. The StarRocks table is
   keyed `(trace_id, day)` and can hold more than one row of a trace; its
-  index serves one row per trace, the newest by `timestamp`, and `day` is
+  index applies the request's filter first and serves one row per trace,
+  the newest matching row by `timestamp`, and `day` is
   read only there (CNPG has no such column), and it can be neither filtered
   nor sorted on, so no query on it reaches either backend.
   """

@@ -16,6 +16,8 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
 
   use ExUnit.Case, async: false
 
+  require Ash.Query
+
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Analytics.StarRocks
   alias ServiceRadar.Analytics.StarRocks.Schema
@@ -231,6 +233,13 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
                {trace, day(-3), at(-3, ~T[20:30:00]), 2},
                {trace, day(-2), at(-2, ~T[00:00:00]), 1}
              ]
+
+      # The rewrite kept both rows' creation stamps.
+      assert DateTime.compare(created_at(ctx, trace, day(-2)), at(-1, ~T[12:00:01.100000])) ==
+               :eq
+
+      assert DateTime.compare(created_at(ctx, trace, day(-3)), at(-1, ~T[12:00:01.200000])) ==
+               :eq
     end
 
     test "a selected span that arrives after the range is read is left out, and the run fails",
@@ -471,13 +480,13 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
             "(trace_id, day, `timestamp`, span_count, error_count, refreshed_at, created_at) VALUES " <>
             Enum.map_join(
               [
-                {older, day(-3), at(-3, ~T[10:00:00])},
-                {older, day(-2), at(-2, ~T[10:00:00])},
-                {other, day(-1), at(-1, ~T[10:00:00])}
+                {older, day(-3), at(-3, ~T[10:00:00]), 1},
+                {older, day(-2), at(-2, ~T[10:00:00]), 0},
+                {other, day(-1), at(-1, ~T[10:00:00]), 0}
               ],
               ", ",
-              fn {trace, d, ts} ->
-                "('#{trace}', '#{d} 00:00:00', #{lit(ts)}, 1, 0, #{lit(ts)}, #{lit(ts)})"
+              fn {trace, d, ts, errors} ->
+                "('#{trace}', '#{d} 00:00:00', #{lit(ts)}, 1, #{errors}, #{lit(ts)}, #{lit(ts)})"
               end
             )
         )
@@ -513,6 +522,19 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
       assert DateTime.to_date(served_day) == day(-2)
       assert {:ok, served_ts, 0} = DateTime.from_iso8601(attributes["timestamp"])
       assert DateTime.compare(served_ts, at(-2, ~T[10:00:00])) == :eq
+
+      # Only the older row has an error: the filter applies before one row per
+      # trace is kept, so that row is served.
+      assert {:ok, %Ash.Page.Offset{results: [errored], count: 1}} =
+               OtelTraceSummary
+               |> Ash.Query.for_read(:api_index, %{}, actor: actor)
+               |> Ash.Query.filter(error_count > 0)
+               |> Ash.Query.set_context(%{starrocks_query: ctx.query})
+               |> Ash.read(actor: actor, page: [limit: 10, count: true])
+
+      assert errored.trace_id == older
+      assert DateTime.compare(errored.timestamp, at(-3, ~T[10:00:00])) == :eq
+      assert DateTime.to_date(errored.day) == day(-3)
     end
   end
 

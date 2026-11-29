@@ -243,7 +243,7 @@ defmodule ServiceRadar.Observability.TelemetryIndexRead do
 
   defp full_count(table, where, query, opts) do
     sql =
-      ["SELECT", "COUNT(*)", "FROM", source(table), where]
+      ["SELECT", "COUNT(*)", "FROM", source(table, where)]
       |> Enum.reject(&is_nil/1)
       |> Enum.join(" ")
 
@@ -267,24 +267,26 @@ defmodule ServiceRadar.Observability.TelemetryIndexRead do
     |> Enum.filter(&(&1.name in available))
   end
 
-  # The StarRocks summary table holds a row per trace and day; the index
-  # serves one row per trace, its newest row, before filtering, paging
-  # and counting, so the JSON:API id stays the trace id.
-  defp source("otel_trace_summaries" = table) do
+  # The rows the request's filter keeps. The StarRocks summary table holds a
+  # row per trace and day; of the rows that match, the index serves each
+  # trace's newest, before paging and counting, so the JSON:API id stays the
+  # trace id.
+  defp source("otel_trace_summaries" = table, where) do
+    filtered = Enum.join(Enum.reject([Env.table(table), where], &is_nil/1), " ")
+
     "(SELECT * FROM (SELECT s.*, ROW_NUMBER() OVER (PARTITION BY s.`trace_id` " <>
-      "ORDER BY s.`timestamp` DESC, s.`day` DESC) AS trace_row FROM #{Env.table(table)} s" <>
-      ") ranked WHERE trace_row = 1) trace_summaries"
+      "ORDER BY s.`timestamp` DESC, s.`day` DESC) AS trace_row FROM (SELECT * FROM " <>
+      filtered <> ") s) ranked WHERE trace_row = 1) trace_summaries"
   end
 
-  defp source(table), do: Env.table(table)
+  defp source(table, where), do: Enum.join(Enum.reject([Env.table(table), where], &is_nil/1), " ")
 
   defp build_sql(table, select_attributes, where, order, limit, offset) do
     [
       "SELECT",
       Enum.map_join(select_attributes, ", ", &"`#{&1.name}`"),
       "FROM",
-      source(table),
-      where,
+      source(table, where),
       order,
       limit_offset_sql(limit, offset)
     ]
