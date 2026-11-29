@@ -257,7 +257,9 @@ read regularly ages out; a small cache turns over in hours.
   cache. Avoid a class that carves directories out of the node's root disk:
   the cache then competes with everything else on that disk.
   `local-path-cnpg` is the development cluster's NVMe-backed class; set
-  your own.
+  your own. The profile pins `logStorageClassName` and
+  `spillStorageClassName` to `local-path` because empty values inherit
+  `storageClassName`.
 - `storageSize` and `datacache_disk_size`: a fixed cache size a little below
   the volume (the profile uses 350G on a 400Gi volume), leaving room for
   spill, temporary files and the cached primary-key index.
@@ -280,7 +282,7 @@ that class and size and every other claim template is on `local-path`;
 class and size.
 
 ```bash
-ctx=<your-kube-context> class=<storageClassName> size=<storageSize>
+ctx='<your-kube-context>' class='<storageClassName>' size='<storageSize>'
 k() { kubectl --context "$ctx" -n starrocks "$@"; }
 wait_for() {
   for _ in $(seq 60); do
