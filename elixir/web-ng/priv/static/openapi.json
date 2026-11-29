@@ -16812,6 +16812,15 @@
             "additionalProperties": false,
             "description": "An attributes object for a otel_trace_summary",
             "properties": {
+              "day": {
+                "anyOf": [
+                  {},
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Partitioned StarRocks trace layout only, else null: the row's fixed UTC-midnight partition key; its spans lie in [day - H, day + 1 day + H). Field included by default."
+              },
               "deployment_environment": {
                 "anyOf": [
                   {
@@ -37360,12 +37369,12 @@
             "schema": {
               "additionalProperties": true,
               "example": {
-                "otel_trace_summary": "trace_id,timestamp,root_span_id,root_span_name,root_service_name,root_service_namespace,deployment_environment,root_span_kind,start_time_unix_nano,end_time_unix_nano,duration_ms,status_code,status_message,service_set,span_count,error_count"
+                "otel_trace_summary": "trace_id,day,timestamp,root_span_id,root_span_name,root_service_name,root_service_namespace,deployment_environment,root_span_kind,start_time_unix_nano,end_time_unix_nano,duration_ms,status_code,status_message,service_set,span_count,error_count"
               },
               "properties": {
                 "otel_trace_summary": {
                   "description": "Comma separated field names for otel_trace_summary",
-                  "example": "trace_id,timestamp,root_span_id,root_span_name,root_service_name,root_service_namespace,deployment_environment,root_span_kind,start_time_unix_nano,end_time_unix_nano,duration_ms,status_code,status_message,service_set,span_count,error_count",
+                  "example": "trace_id,day,timestamp,root_span_id,root_span_name,root_service_name,root_service_namespace,deployment_environment,root_span_kind,start_time_unix_nano,end_time_unix_nano,duration_ms,status_code,status_message,service_set,span_count,error_count",
                   "type": "string"
                 }
               },

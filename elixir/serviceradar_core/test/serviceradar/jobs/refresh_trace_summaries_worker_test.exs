@@ -1,6 +1,7 @@
 defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorkerTest do
   use ExUnit.Case, async: false
 
+  alias ServiceRadar.Analytics.StarRocks.TraceLayout
   alias ServiceRadar.Analytics.StarRocks.TraceSummaries
   alias ServiceRadar.Jobs.RefreshTraceSummariesWorker
 
@@ -140,45 +141,62 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorkerTest do
       end
     end
 
-    # A warehouse whose selection is empty.
-    defp empty_warehouse do
-      test = self()
+    test "instants are UTC microsecond literals, never the Frontend's NOW()" do
+      sql = TraceSummaries.upsert_sql(@from, @to, 30, @now)
 
-      fn sql ->
-        send(test, {:sql, sql})
-        {:ok, %{rows: [[nil, nil, 0]]}}
-      end
+      assert sql =~ "created_at > '2026-01-15 10:00:00.000000'"
+      assert sql =~ "created_at <= '2026-01-15 10:05:00.250000'"
+      refute sql =~ "NOW()"
+      # refreshed_at is stamped with the run's instant.
+      assert sql =~ "'2026-01-15 10:05:01.000000'\nFROM aggregated a"
     end
 
-    defp sent_statements do
-      receive do
-        {:sql, sql} -> [sql | sent_statements()]
-      after
-        0 -> []
-      end
+    test "spans older than four hours before the window, or outside retention, never enter a summary" do
+      sql = TraceSummaries.upsert_sql(@from, @to, 30, @now)
+
+      assert sql =~ "t.`timestamp` >= '2026-01-15 06:05:00.250000'"
+      assert sql =~ "t.`timestamp` >= '2025-12-16 10:05:01.000000'"
     end
 
-    test "a window with no selected span writes nothing" do
-      assert {:ok, 0} =
-               TraceSummaries.upsert(@from, @to, 30,
-                 now: @now,
-                 query: empty_warehouse()
-               )
+    test "the root is the true root span, else the earliest span" do
+      sql = TraceSummaries.upsert_sql(@from, @to, 30, @now)
 
-      refute Enum.any?(sent_statements(), &String.starts_with?(&1, "INSERT"))
+      assert sql =~
+               "ORDER BY (parent_span_id IS NULL) DESC, start_time_unix_nano ASC NULLS LAST, span_id ASC"
+
+      assert sql =~ "WHERE rn = 1"
     end
 
-    test "SRQL receives the horizon from this one definition" do
-      # SRQL's StarRocks summary queries read the horizon under this key.
-      assert TraceSummaries.srql_options() == %{"trace_summary_horizon_seconds" => 14_400}
-    end
+    test "probes read the window and report whether it held spans" do
+      assert {:ok, true} =
+               TraceSummaries.any_ingested?(@from, @to, query: capture({:ok, %{rows: [[1]]}}))
 
-    test "a probe passes a warehouse error through" do
+      assert_received {:sql, sql}
+      assert sql =~ "LIMIT 1"
+      assert sql =~ "`timestamp` >= '2026-01-15 06:05:00.250000'"
+
+      assert {:ok, false} =
+               TraceSummaries.any_ingested?(@from, @to, query: capture({:ok, %{rows: []}}))
+
       assert {:error, :down} =
                TraceSummaries.ingested_after?(@to, @to, query: capture({:error, :down}))
+    end
 
-      assert {:error, :down} =
-               TraceSummaries.any_ingested?(@from, @to, query: capture({:error, :down}))
+    test "the trailing-refresh probe floors on the run's window end, not the watermark" do
+      # A watermark far older than the window end must not loosen the floor:
+      # any_ingested?/max_ingested_at, which decide whether the watermark can
+      # advance, floor on `to`, so this probe has to agree with them.
+      old_watermark = ~U[2026-01-10 00:00:00Z]
+
+      assert {:ok, false} =
+               TraceSummaries.ingested_after?(old_watermark, @to,
+                 query: capture({:ok, %{rows: []}})
+               )
+
+      assert_received {:sql, sql}
+      assert sql =~ "created_at > '2026-01-10 00:00:00.000000'"
+      assert sql =~ "`timestamp` >= '2026-01-15 06:05:00.250000'"
+      refute sql =~ "'2026-01-09 20:00:00.000000'"
     end
 
     test "the newest ingest time comes back as UTC, and an empty window as nil" do
@@ -196,6 +214,103 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorkerTest do
 
       assert {:ok, nil} =
                TraceSummaries.max_ingested_at(@from, @to, query: capture({:ok, %{rows: [[nil]]}}))
+    end
+
+    test "pruning deletes summaries older than the retention" do
+      assert {:ok, 4} =
+               TraceSummaries.prune(30,
+                 now: @now,
+                 query: capture({:ok, %{num_rows: 4, rows: []}})
+               )
+
+      assert_received {:sql, sql}
+      assert sql =~ "DELETE FROM "
+      assert sql =~ "otel_trace_summaries WHERE `timestamp` < '2025-12-16 10:05:01.000000'"
+    end
+  end
+
+  # Both warehouse layouts (TraceLayout): a refresh and an expiry take the
+  # path of the layout the warehouse reports, read through the injected
+  # transport. The partitioned builder's row assignment is checked against
+  # StarRocks in test/external/trace_table_migration_live_test.exs.
+  describe "warehouse layouts" do
+    # A warehouse on `layout` whose span selection is empty; every statement
+    # other than the layout read is sent to the test.
+    defp warehouse(layout) do
+      test = self()
+      primary_key = if layout == :partitioned, do: "trace_id, day", else: "trace_id"
+
+      fn
+        "SELECT TABLE_NAME, SORT_KEY, PRIMARY_KEY FROM information_schema.tables_config" <> _ ->
+          {:ok, %{rows: [["otel_trace_summaries", "timestamp", primary_key]]}}
+
+        sql ->
+          send(test, {:sql, sql})
+          {:ok, %{num_rows: 0, rows: [[nil, nil, 0]]}}
+      end
+    end
+
+    defp statements do
+      receive do
+        {:sql, sql} -> [sql | statements()]
+      after
+        0 -> []
+      end
+    end
+
+    test "the legacy layout refreshes with upsert_sql/4 and expires by DELETE" do
+      assert {:ok, 0} =
+               TraceSummaries.upsert(@from, @to, 30, now: @now, query: warehouse(:legacy))
+
+      assert statements() == [TraceSummaries.upsert_sql(@from, @to, 30, @now)]
+
+      assert {:ok, 0} = TraceSummaries.expire(30, now: @now, query: warehouse(:legacy))
+      assert [delete] = statements()
+      assert delete =~ "otel_trace_summaries WHERE `timestamp` < '2025-12-16 10:05:01.000000'"
+    end
+
+    test "the partitioned layout refreshes by day and deletes nothing" do
+      assert {:ok, 0} =
+               TraceSummaries.upsert(@from, @to, 30, now: @now, query: warehouse(:partitioned))
+
+      # An empty selection stops after reading its range: no write at all.
+      assert [range] = statements()
+      assert range =~ "SELECT MIN(`timestamp`), MAX(`timestamp`), COUNT(*) FROM cand"
+      assert range =~ "created_at > '2026-01-15 10:00:00.000000'"
+
+      assert {:ok, 0} = TraceSummaries.expire(30, now: @now, query: warehouse(:partitioned))
+      assert statements() == []
+    end
+
+    test "a layout that cannot be read fails the refresh and the expiry" do
+      down = fn _sql -> {:error, :down} end
+
+      assert {:error, :down} = TraceSummaries.upsert(@from, @to, 30, now: @now, query: down)
+      assert {:error, :down} = TraceSummaries.expire(30, now: @now, query: down)
+    end
+
+    test "SRQL is told the horizon and the layout, and the legacy layout when it cannot be read" do
+      starrocks = ServiceRadar.Analytics.StarRocks
+      previous = Application.get_env(:serviceradar_core, starrocks, [])
+
+      on_exit(fn ->
+        Application.put_env(:serviceradar_core, starrocks, previous)
+        TraceLayout.forget()
+      end)
+
+      for {mysql, layout} <- [
+            {warehouse(:partitioned), "partitioned"},
+            {warehouse(:legacy), "legacy"},
+            {fn _sql -> {:error, :down} end, "legacy"}
+          ] do
+        Application.put_env(:serviceradar_core, starrocks, Keyword.put(previous, :mysql, mysql))
+        TraceLayout.forget()
+
+        assert TraceSummaries.srql_options() == %{
+                 "trace_summary_horizon_seconds" => 14_400,
+                 "trace_layout" => layout
+               }
+      end
     end
   end
 end

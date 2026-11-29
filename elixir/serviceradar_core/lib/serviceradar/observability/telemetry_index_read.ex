@@ -26,7 +26,15 @@ defmodule ServiceRadar.Observability.TelemetryIndexRead do
 
   Test seams live in the query context: `:cnpg_read` replaces the data-layer
   run, `:cnpg_count` replaces the CNPG count query, and `:starrocks_query`
-  replaces `ServiceRadar.Analytics.StarRocks.Query.execute/1`.
+  replaces `ServiceRadar.Analytics.StarRocks.Query.execute/1`, including the
+  read of the trace summary table's layout.
+
+  The warehouse trace summary table has two layouts
+  (`ServiceRadar.Analytics.StarRocks.TraceLayout`). The legacy table holds
+  one row per trace and is read as is; it has no `day`, which is served as
+  nil. The partitioned table can hold several rows of a trace, keyed by
+  `day`: the index applies the request's filter, then serves and counts each
+  trace's newest matching row once, so the JSON:API id stays the trace id.
 
   The offset page's total count is computed when the client requests it
   (`page[count]`), with a `COUNT(*)` query against the active backend, so the
@@ -41,6 +49,7 @@ defmodule ServiceRadar.Observability.TelemetryIndexRead do
   alias ServiceRadar.Analytics.StarRocks.Env
   alias ServiceRadar.Analytics.StarRocks.Query
   alias ServiceRadar.Analytics.StarRocks.Readers
+  alias ServiceRadar.Analytics.StarRocks.TraceLayout
   alias ServiceRadar.Types.Jsonb
 
   # table name -> the subset of the resource's attribute names that warehouse
@@ -213,19 +222,25 @@ defmodule ServiceRadar.Observability.TelemetryIndexRead do
   defp count_needed?(_query), do: false
 
   defp run_warehouse(query, table, opts) do
-    select_attributes = select_attributes(query.resource, table)
-    available = Map.fetch!(@warehouse_columns, table)
+    with {:ok, layout} <- trace_layout(table, query.context, opts) do
+      run_warehouse(query, table, layout, opts)
+    end
+  end
+
+  defp run_warehouse(query, table, layout, opts) do
+    available = warehouse_columns(table, layout)
+    select_attributes = select_attributes(query.resource, available)
 
     with {:ok, where} <- where_clause(query.filter, available),
          {:ok, order} <- order_clause(query.sort, available) do
-      sql = build_sql(table, select_attributes, where, order, query.limit, query.offset)
+      sql = build_sql(table, layout, select_attributes, where, order, query.limit, query.offset)
 
       case execute_warehouse(sql, query.context, opts) do
         {:ok, %{columns: columns, rows: rows}} when is_list(rows) ->
           records = build_records(query.resource, select_attributes, columns, rows)
 
           if count_needed?(query) do
-            with {:ok, full_count} <- full_count(table, where, query, opts) do
+            with {:ok, full_count} <- full_count(table, layout, where, query, opts) do
               {:ok, records, %{full_count: full_count}}
             end
           else
@@ -241,8 +256,8 @@ defmodule ServiceRadar.Observability.TelemetryIndexRead do
     end
   end
 
-  defp full_count(table, where, query, opts) do
-    sql = "SELECT #{count_expression(table)} FROM #{filtered(table, where)}"
+  defp full_count(table, layout, where, query, opts) do
+    sql = "SELECT #{count_expression(table, layout)} FROM #{filtered(table, where)}"
 
     case execute_warehouse(sql, query.context, opts) do
       {:ok, %{rows: [[count]]}} when is_integer(count) and count >= 0 ->
@@ -256,38 +271,53 @@ defmodule ServiceRadar.Observability.TelemetryIndexRead do
     end
   end
 
-  defp select_attributes(resource, table) do
-    available = Map.fetch!(@warehouse_columns, table)
-
+  defp select_attributes(resource, available) do
     resource
     |> Info.attributes()
     |> Enum.filter(&(&1.name in available))
   end
 
+  # The summary table's layout decides its columns and its row shape
+  # (`ServiceRadar.Analytics.StarRocks.TraceLayout`); no other table has one.
+  # An injected `:starrocks_query` answers for it too; otherwise it is the
+  # node's cached value.
+  defp trace_layout("otel_trace_summaries", context, opts) do
+    TraceLayout.current(query: context[:starrocks_query] || Keyword.get(opts, :starrocks_query))
+  end
+
+  defp trace_layout(_table, _context, _opts), do: {:ok, nil}
+
+  # Only the partitioned summary table stores `day`.
+  defp warehouse_columns("otel_trace_summaries", :legacy),
+    do: Map.fetch!(@warehouse_columns, "otel_trace_summaries") -- [:day]
+
+  defp warehouse_columns(table, _layout), do: Map.fetch!(@warehouse_columns, table)
+
   # The rows the request's filter keeps.
   defp filtered(table, where),
     do: Enum.join(Enum.reject([Env.table(table), where], &is_nil/1), " ")
 
-  # The StarRocks summary table holds a row per trace and day; of the rows
+  # The partitioned summary table holds a row per trace and day; of the rows
   # that match, the index serves each trace's newest and counts each trace
-  # once, so the JSON:API id stays the trace id.
-  defp count_expression("otel_trace_summaries"), do: "COUNT(DISTINCT `trace_id`)"
-  defp count_expression(_table), do: "COUNT(*)"
+  # once, so the JSON:API id stays the trace id. The legacy table holds one
+  # row per trace.
+  defp count_expression("otel_trace_summaries", :partitioned), do: "COUNT(DISTINCT `trace_id`)"
+  defp count_expression(_table, _layout), do: "COUNT(*)"
 
-  defp source("otel_trace_summaries" = table, where) do
+  defp source("otel_trace_summaries" = table, :partitioned, where) do
     "(SELECT * FROM (SELECT s.*, ROW_NUMBER() OVER (PARTITION BY s.`trace_id` " <>
       "ORDER BY s.`timestamp` DESC, s.`day` DESC) AS trace_row FROM (SELECT * FROM " <>
       filtered(table, where) <> ") s) ranked WHERE trace_row = 1) trace_summaries"
   end
 
-  defp source(table, where), do: filtered(table, where)
+  defp source(table, _layout, where), do: filtered(table, where)
 
-  defp build_sql(table, select_attributes, where, order, limit, offset) do
+  defp build_sql(table, layout, select_attributes, where, order, limit, offset) do
     [
       "SELECT",
       Enum.map_join(select_attributes, ", ", &"`#{&1.name}`"),
       "FROM",
-      source(table, where),
+      source(table, layout, where),
       order,
       limit_offset_sql(limit, offset)
     ]

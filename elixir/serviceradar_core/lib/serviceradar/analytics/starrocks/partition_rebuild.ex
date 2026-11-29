@@ -95,6 +95,7 @@ defmodule ServiceRadar.Analytics.StarRocks.PartitionRebuild do
 
   alias ServiceRadar.Analytics.StarRocks.Retention
   alias ServiceRadar.Analytics.StarRocks.Schema
+  alias ServiceRadar.Analytics.StarRocks.TraceLayout
 
   require Logger
 
@@ -126,18 +127,10 @@ defmodule ServiceRadar.Analytics.StarRocks.PartitionRebuild do
           optional(:retention_days) => [{String.t(), pos_integer()}]
         }
 
-  # Moved onto their partitioned layout by schema version 0047
-  # (`TraceTableMigration`), which re-derives the summaries rather than
-  # copying them; their shipped CREATEs in 0022 predate that layout.
-  @left_to_code_steps ["otel_traces", "otel_trace_summaries"]
-
   @doc "Rebuilds every telemetry table whose layout is not the shipped one."
   @spec run(state()) :: :ok | {:error, term()}
   def run(state) do
-    retention =
-      state
-      |> Map.get_lazy(:retention_days, &Retention.days_by_table/0)
-      |> Enum.reject(fn {table, _days} -> table in @left_to_code_steps end)
+    retention = Map.get_lazy(state, :retention_days, &Retention.days_by_table/0)
 
     with {:ok, layout} <- layout(state),
          {:ok, plans} <- plan(state, retention, layout) do
@@ -547,7 +540,8 @@ defmodule ServiceRadar.Analytics.StarRocks.PartitionRebuild do
   end
 
   # Every table and view -> :current, :unsorted (partitioned, but not on the
-  # sort key its shipped CREATE names) or :unpartitioned. A `__rebuild` copy is held
+  # sort key its shipped CREATE names, nor on the partitioned trace layout's)
+  # or :unpartitioned. A `__rebuild` copy is held
   # to its base table's shipped CREATE, the one it was made from. A sort key is
   # compared only where that CREATE names one; otherwise StarRocks derives it
   # from the key, and any key it derived is the shipped one.
@@ -561,12 +555,15 @@ defmodule ServiceRadar.Analytics.StarRocks.PartitionRebuild do
         {:ok,
          Map.new(rows, fn [table, partition_key, sort_key | _] ->
            table = to_string(table)
-           shipped = shipped_sort_key(state, String.replace_suffix(table, @suffix, ""))
+           base = String.replace_suffix(table, @suffix, "")
+           shipped = shipped_sort_key(state, base)
+           sort_key = sort_key_columns(sort_key)
 
            kind =
              cond do
                blank?(partition_key) -> :unpartitioned
-               shipped == nil or sort_key_columns(sort_key) == shipped -> :current
+               shipped == nil or sort_key == shipped -> :current
+               trace_partitioned?(base, sort_key) -> :current
                true -> :unsorted
              end
 
@@ -577,6 +574,12 @@ defmodule ServiceRadar.Analytics.StarRocks.PartitionRebuild do
         {:error, reason}
     end
   end
+
+  # `otel_traces` on the partitioned trace layout, which schema version 0047
+  # creates on a warehouse without trace data (`TraceLayout`). Its sort key
+  # is not 0022's, and is not to be rebuilt back onto it.
+  defp trace_partitioned?("otel_traces", sort_key), do: sort_key == TraceLayout.spans_sort_key()
+  defp trace_partitioned?(_table, _sort_key), do: false
 
   defp shipped_sort_key(state, table) do
     pattern = ~r/^CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+\S+\.#{table}\s*\(/i

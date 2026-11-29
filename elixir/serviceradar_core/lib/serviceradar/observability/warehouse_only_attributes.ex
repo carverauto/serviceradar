@@ -5,9 +5,10 @@ defmodule ServiceRadar.Observability.WarehouseOnlyAttributes do
 
   Such an attribute is `select_by_default? false`, so a CNPG read never asks
   for a column CNPG does not have. When the dataset reads the warehouse, this
-  preparation selects it; when it reads CNPG, the unselected value is served
-  as `nil` rather than `%Ash.NotLoaded{}`, which the JSON:API serializer
-  cannot encode.
+  preparation selects it, and `TelemetryIndexRead` serves `nil` for a column
+  the table's layout does not store; when it reads CNPG, the unselected value
+  is served as `nil` rather than `%Ash.NotLoaded{}`, which the JSON:API
+  serializer cannot encode.
 
   Options: `:table` (the `TelemetryIndexRead` table) and `:attributes`.
   """

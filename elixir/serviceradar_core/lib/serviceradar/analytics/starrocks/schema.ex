@@ -143,8 +143,8 @@ defmodule ServiceRadar.Analytics.StarRocks.Schema do
   warehouse created before partitioning to be rebuilt.
   """
   @spec needs_partitioned_tables?(migration()) :: boolean()
-  # A code step rebuilds partitioned tables and their rollups itself, so it
-  # runs after the partition rebuild like the migrations that create them.
+  # A code step may create partitioned tables and their rollups, so it runs
+  # after the partition rebuild like the migrations that create them.
   def needs_partitioned_tables?(%{run: run}) when is_function(run, 1), do: true
 
   def needs_partitioned_tables?(%{statements: statements}) do

@@ -446,12 +446,22 @@ of the defaults below. Retention for tables that stay on CNPG is enforced by the
 | `logs` | OTLP logs and syslog/GELF, with `trace_id`/`span_id` when the SDK provides them | 30 days |
 | `otel_service_catalog` | One row per `service.name` with a last-seen time per signal. Feeds the observability service filter; kept best-effort by EventWriter after logs, traces and metrics persist, and pruned daily | 30 days since last seen |
 
-CNPG stores one summary row per trace. StarRocks can store several rows for a
-trace, keyed by trace ID and a fixed UTC day assigned when each row is created.
-StarRocks expires spans by their event-time day and summaries by their fixed
-day under the same retention setting. A summary can expire before some of its
-spans. The StarRocks JSON:API index still uses the trace ID as the resource ID
-and returns the newest matching summary for each trace.
+CNPG stores one summary row per trace. StarRocks has two summary layouts, and
+ServiceRadar reads which one a warehouse has from the table itself:
+
+- **Partitioned.** A warehouse created with this release, or one that had no
+  trace data when it was upgraded, partitions `otel_trace_summaries` by a fixed
+  UTC day and sorts `otel_traces` by time. A trace can have several summary
+  rows, keyed by trace ID and the day assigned when each row is created.
+  Summaries expire by that day under the `traces` retention. A summary can
+  expire before some of its spans.
+- **Legacy.** A warehouse that already held trace data keeps its existing
+  tables, unchanged: one summary row per trace, pruned by the summary worker
+  to the `traces` retention.
+
+On both, the StarRocks JSON:API index uses the trace ID as the resource ID and
+returns one summary per trace, the newest matching one; `day` is null on the
+legacy layout.
 
 Successful nonempty span writes request an Oban summary refresh - immediate on CNPG-only installs, coalesced behind the warehouse minimum interval when the warehouse is enabled (see `RefreshTraceSummariesWorker.refresh_interval_seconds/0`). Pending
 requests are coalesced, and ingest during an executing refresh can queue a follow-up.

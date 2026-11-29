@@ -15,11 +15,12 @@ defmodule ServiceRadar.Analytics.StarRocks.Retention do
 
   MTR is one dataset over two tables, `mtr_traces` and `mtr_hops`, so a trace and
   its hops expire together; OTel metrics likewise covers `otel_metrics` and
-  `otel_metric_points`. OTel traces (`traces`) is `otel_traces` and
-  `otel_trace_summaries`: a summary's partition is its fixed UTC-midnight
-  `day`, whose window `[day - H, day + 1 day + H)` contains every span the
-  row owns, so summaries expire with spans by partition and nothing deletes
-  them by row. A summary can expire up to about a day before some of its spans.
+  `otel_metric_points`. OTel traces (`traces`) is `otel_traces`, and on the
+  partitioned trace layout (`ServiceRadar.Analytics.StarRocks.TraceLayout`)
+  also `otel_trace_summaries`, whose rows then expire by their fixed `day`
+  partition; a summary can expire up to about a day before some of its spans.
+  On the legacy layout the unpartitioned `otel_trace_summaries` is pruned to
+  the same window by `RefreshTraceSummariesWorker` instead.
 
   The applier is a process that reconciles the stored settings with the
   warehouse: at start it applies every dataset (a warehouse rebuilt from DDL
@@ -55,6 +56,7 @@ defmodule ServiceRadar.Analytics.StarRocks.Retention do
   alias ServiceRadar.Analytics.StarRocks.Env
   alias ServiceRadar.Analytics.StarRocks.MySQL
   alias ServiceRadar.Analytics.StarRocks.Retention.Store
+  alias ServiceRadar.Analytics.StarRocks.TraceLayout
   alias ServiceRadar.Observability.WarehouseRetentionNotifier
 
   require Logger
@@ -70,11 +72,12 @@ defmodule ServiceRadar.Analytics.StarRocks.Retention do
     otel: "otel_metrics",
     otel: "otel_metric_points",
     traces: "otel_traces",
-    traces: "otel_trace_summaries",
     bmp: "bmp_routing_events",
     attribution: "flow_process_attribution_observations",
     rum: "rum_beacons"
   ]
+
+  @partitioned_trace_summaries "otel_trace_summaries"
 
   @min_days 1
   @min_partitions [attribution: 2]
@@ -451,13 +454,8 @@ defmodule ServiceRadar.Analytics.StarRocks.Retention do
         %{status: "pending", error: @missing_table_error, days: nil, retry: false}
 
       tables ->
-        tables
-        |> Enum.reduce_while(:ok, fn table, :ok ->
-          case apply_table(table, partitions, query) do
-            :ok -> {:cont, :ok}
-            {:error, reason} -> {:halt, {:error, table, reason}}
-          end
-        end)
+        dataset
+        |> apply_dataset_tables(tables, partitions, query)
         |> case do
           :ok ->
             %{status: "applied", error: nil, days: days, retry: false}
@@ -472,6 +470,36 @@ defmodule ServiceRadar.Analytics.StarRocks.Retention do
         end
     end
   end
+
+  defp apply_dataset_tables(dataset, tables, partitions, query) do
+    with :ok <- apply_tables(tables, partitions, query),
+         {:ok, layout_tables} <- layout_tables(dataset, query) do
+      apply_tables(layout_tables, partitions, query)
+    end
+  end
+
+  defp apply_tables(tables, partitions, query) do
+    Enum.reduce_while(tables, :ok, fn table, :ok ->
+      case apply_table(table, partitions, query) do
+        :ok -> {:cont, :ok}
+        {:error, reason} -> {:halt, {:error, table, reason}}
+      end
+    end)
+  end
+
+  # The tables a dataset owns only on some warehouse layout: the trace summary
+  # table is partitioned, and so retained here, only on the partitioned trace
+  # layout. The layout is read through the applier's own connection.
+  defp layout_tables(:traces, query) do
+    case TraceLayout.current(query: query) do
+      {:ok, :partitioned} -> {:ok, [@partitioned_trace_summaries]}
+      {:ok, :legacy} -> {:ok, []}
+      {:error, :no_trace_summary_table} -> {:ok, []}
+      {:error, reason} -> {:error, @partitioned_trace_summaries, reason}
+    end
+  end
+
+  defp layout_tables(_dataset, _query), do: {:ok, []}
 
   # A table that already keeps `partitions` is left alone: an ALTER that changes
   # nothing still has to wait behind any schema change running on the table.

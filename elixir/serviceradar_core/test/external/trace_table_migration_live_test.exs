@@ -1,18 +1,20 @@
 defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
   @moduledoc false
 
-  # Runs schema version 0047 (TraceTableMigration) and the trace summary
-  # builder against a live StarRocks warehouse, because which span lands in
-  # which summary row is StarRocks SQL and nothing short of the engine checks
-  # it. Excluded by default (`:external`); run with
+  # Runs schema version 0047 (TraceTableMigration), the trace summary builders
+  # and the summary JSON:API index against a live StarRocks warehouse, on both
+  # trace layouts, because which span lands in which summary row is StarRocks
+  # SQL and nothing short of the engine checks it. Excluded by default
+  # (`:external`); run with
   #
   #   SERVICERADAR_TEST_STARROCKS_HOST=127.0.0.1 SERVICERADAR_TEST_STARROCKS_PORT=9030 \
   #   SERVICERADAR_TEST_STARROCKS_USER=... SERVICERADAR_TEST_STARROCKS_PASSWORD=... \
   #   mix test --include external test/external/trace_table_migration_live_test.exs
   #
   # Each test creates its own database (the user needs CREATE DATABASE) named
-  # `trace_parts_live_<n>` and drops it afterwards. Point it at a scratch
-  # warehouse, never a deployment's. Every span is invented.
+  # `trace_parts_live_<n>`, points the warehouse table names at it, and drops
+  # it afterwards. Point it at a scratch warehouse, never a deployment's. Every
+  # span is invented.
 
   use ExUnit.Case, async: false
 
@@ -20,6 +22,8 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Analytics.StarRocks
   alias ServiceRadar.Analytics.StarRocks.Schema
+  alias ServiceRadar.Analytics.StarRocks.SchemaMigrator
+  alias ServiceRadar.Analytics.StarRocks.TraceLayout
   alias ServiceRadar.Analytics.StarRocks.TraceSummaries
   alias ServiceRadar.Analytics.StarRocks.TraceTableMigration
   alias ServiceRadar.Observability.OtelTraceSummary
@@ -38,7 +42,17 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
       conn |> MyXQL.query(sql, [], query_type: :text, timeout: 900_000) |> to_result()
     end
 
+    # Env.table/1 and TraceLayout name the warehouse tables in this database.
+    previous_database = System.get_env("SERVICERADAR_STARROCKS_DATABASE")
+    System.put_env("SERVICERADAR_STARROCKS_DATABASE", database)
+    TraceLayout.forget()
+
     on_exit(fn ->
+      if previous_database,
+        do: System.put_env("SERVICERADAR_STARROCKS_DATABASE", previous_database),
+        else: System.delete_env("SERVICERADAR_STARROCKS_DATABASE")
+
+      TraceLayout.forget()
       {:ok, cleanup} = MyXQL.start_link(conn_opts())
       MyXQL.query!(cleanup, "DROP DATABASE IF EXISTS #{database} FORCE", [], query_type: :text)
     end)
@@ -47,182 +61,107 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
   end
 
   describe "the 0047 migration" do
-    test "re-derives summaries in event-time order and is a no-op once done", ctx do
+    test "a warehouse with trace data is left on the legacy layout, without one write", ctx do
       old_warehouse!(ctx)
+      spans!(ctx, [span("a001000000000000000000000000000a", "a1", at(-3, ~T[23:00:00]))])
+      before = show_create(ctx)
 
-      spans!(ctx, [
-        span("a001000000000000000000000000000a", "a1", at(-3, ~T[23:00:00])),
-        span("a001000000000000000000000000000a", "a2", at(-2, ~T[02:00:00]), parent: "a1"),
-        span("c003000000000000000000000000000c", "c1", at(-5, ~T[01:00:00])),
-        span("c003000000000000000000000000000c", "c2", at(-2, ~T[12:00:00]), parent: "c1")
-      ])
-
-      {first_run, first_sent} = recording(ctx.query)
-      assert TraceTableMigration.run(state(ctx, %{query: first_run})) == :ok
-
-      # Each rollup is refreshed one span day per statement, oldest first:
-      # the fixture's days are -5, -3 and -2.
-      span_days = [day(-5), day(-3), day(-2)]
-
-      expected =
-        for view <- ["traces_stats_5m", "spans_red_1h"], day <- span_days do
-          {view, "#{day} 00:00:00", "#{Date.add(day, 1)} 00:00:00", :sync}
-        end
-
-      assert refreshes(first_sent.()) == expected
-
-      # The design's worked example: one row keyed by the earlier day, two
-      # spans, the newer timestamp. Spans more than a day plus the horizon
-      # apart get a row each.
-      assert summaries(ctx) == [
-               {"a001000000000000000000000000000a", day(-3), at(-2, ~T[02:00:00]), 2},
-               {"c003000000000000000000000000000c", day(-5), at(-5, ~T[01:00:00]), 1},
-               {"c003000000000000000000000000000c", day(-2), at(-2, ~T[12:00:00]), 1}
-             ]
-
-      assert migrated?(ctx)
-
-      # Every day of spans was refreshed into both rollups: root spans only
-      # for traces_stats_5m (a1, c1), every span for spans_red_1h.
-      assert rollup_days(ctx, "traces_stats_5m") == [{day(-5), 1}, {day(-3), 1}]
-      assert rollup_days(ctx, "spans_red_1h") == [{day(-5), 1}, {day(-3), 1}, {day(-2), 2}]
-
-      before = summaries(ctx)
       {recording, sent} = recording(ctx.query)
       assert TraceTableMigration.run(state(ctx, %{query: recording})) == :ok
-      assert summaries(ctx) == before
 
-      # A completed migration only reads: no copy, swap, rollup DDL or refresh.
       assert Enum.reject(sent.(), &read_only?/1) == []
+      assert show_create(ctx) == before
+      assert layout(ctx) == :legacy
     end
 
-    test "the span copy keeps only the in-retention part of the hour holding the cutoff", ctx do
-      old_warehouse!(ctx)
-      trace = "e022000000000000000000000000000e"
-
-      spans!(ctx, [
-        span(trace, "early", at(-3, ~T[10:10:00])),
-        span(trace, "edge", at(-3, ~T[10:15:00])),
-        span(trace, "kept", at(-3, ~T[10:15:01]))
-      ])
-
-      # Three days' retention from 10:15:00.5 puts the cutoff half a second
-      # after the edge span, inside the hour all three share.
-      clock = %{
-        now: at(0, ~T[10:15:00.500000]),
-        retention_days: [{"otel_traces", 3}, {"otel_trace_summaries", 3}]
-      }
-
-      assert TraceTableMigration.run(state(ctx, clock)) == :ok
-      assert span_ids(ctx, trace) == ["kept"]
-    end
-
-    test "an initial copy that leaves a planned hour short stops before any swap", ctx do
-      old_warehouse!(ctx)
-
-      spans!(ctx, [
-        span("f023000000000000000000000000000f", "a", at(-2, ~T[08:00:00])),
-        span("f023000000000000000000000000000f", "b", at(-2, ~T[09:00:00]))
-      ])
-
-      # The first hourly copy reports success without copying anything.
-      short = skip_once(ctx.query, ~r/^INSERT INTO \S+\.otel_traces__0047/)
-
-      assert {:error, {:span_copy_incomplete, [_hour]}} =
-               TraceTableMigration.run(state(ctx, %{query: short}))
-
-      refute spans_swapped?(ctx)
-      assert TraceTableMigration.run(state(ctx)) == :ok
-      assert span_ids(ctx, "f023000000000000000000000000000f") == ["a", "b"]
-    end
-
-    test "a pre-swap copy that leaves a planned hour short stops before any swap", ctx do
-      old_warehouse!(ctx)
-      trace = "a024000000000000000000000000000a"
-      spans!(ctx, [span(trace, "a", at(-2, ~T[08:00:00]))])
-      {:ok, arrived} = Agent.start_link(fn -> false end)
-
-      # A span arrives while the summaries are derived; from then on every
-      # copy statement reports success without copying.
-      query = fn sql ->
-        cond do
-          sql =~ ~r/^INSERT INTO \S+\.otel_trace_summaries__0047/ and
-              not Agent.get(arrived, & &1) ->
-            Agent.update(arrived, fn _ -> true end)
-            spans!(ctx, [span(trace, "late", at(-2, ~T[09:00:00]), parent: "a")])
-            ctx.query.(sql)
-
-          sql =~ ~r/^INSERT INTO \S+\.otel_traces__0047/ and Agent.get(arrived, & &1) ->
-            {:ok, %{columns: [], rows: [], num_rows: 0}}
-
-          true ->
-            ctx.query.(sql)
-        end
-      end
-
-      assert {:error, {:span_copy_incomplete, [_hour]}} =
-               TraceTableMigration.run(state(ctx, %{query: query}))
-
-      refute spans_swapped?(ctx)
-    end
-
-    test "a run interrupted during a rollup's middle day refresh completes on the next run",
+    test "empty trace tables become partitioned, with both rollups on their shipped schedule",
          ctx do
       old_warehouse!(ctx)
 
-      spans!(ctx, [
-        span("a001000000000000000000000000000a", "a1", at(-3, ~T[23:00:00])),
-        span("a001000000000000000000000000000a", "a2", at(-2, ~T[02:00:00]), parent: "a1"),
-        span("c003000000000000000000000000000c", "c1", at(-5, ~T[01:00:00])),
-        span("c003000000000000000000000000000c", "c2", at(-2, ~T[12:00:00]), parent: "c1")
-      ])
+      {recording, sent} = recording(ctx.query)
+      assert TraceTableMigration.run(state(ctx, %{query: recording})) == :ok
 
-      # The second of the -5, -3, -2 day refreshes of traces_stats_5m fails.
-      failing = fail_once(ctx.query, ~r/^REFRESH MATERIALIZED VIEW .*PARTITION START/, 2)
-      assert {:error, _reason} = TraceTableMigration.run(state(ctx, %{query: failing}))
-      assert TraceTableMigration.run(state(ctx)) == :ok
-
+      # No history is copied and no rollup is refreshed a day at a time.
+      refute Enum.any?(sent.(), &(&1 =~ ~r/^REFRESH|date_trunc\('hour'/))
+      assert layout(ctx) == :partitioned
       assert migrated?(ctx)
-      assert rollup_days(ctx, "traces_stats_5m") == [{day(-5), 1}, {day(-3), 1}]
-      assert rollup_days(ctx, "spans_red_1h") == [{day(-5), 1}, {day(-3), 1}, {day(-2), 2}]
+
+      # A completed migration only reads.
+      {recording, sent} = recording(ctx.query)
+      assert TraceTableMigration.run(state(ctx, %{query: recording})) == :ok
+      assert Enum.reject(sent.(), &read_only?/1) == []
     end
 
-    for {label, pattern, nth} <- [
-          {"the span copy", "INSERT INTO \\S+\\.otel_traces__0047", 2},
-          {"the summary derivation", "INSERT INTO \\S+\\.otel_trace_summaries__0047", 1},
-          {"the span and summary swaps", "SWAP WITH otel_trace_summaries__0047", 1},
-          {"a rollup's CREATE and its ALTER", "^ALTER MATERIALIZED VIEW", 1},
-          {"the cleanup", "^DROP TABLE IF EXISTS \\S+\\.otel_trace_summaries__0047 FORCE", 2}
-        ] do
-      test "a run interrupted during #{label} completes on the next run", ctx do
-        old_warehouse!(ctx)
+    test "a span written between the emptiness check and the swap is kept and summarized",
+         ctx do
+      old_warehouse!(ctx)
+      trace = "b002000000000000000000000000000b"
+      stamped = DateTime.utc_now() |> DateTime.shift(minute: -1) |> DateTime.truncate(:second)
 
-        spans!(ctx, [
-          span("b002000000000000000000000000000b", "b1", at(-1, ~T[10:00:00])),
-          span("b002000000000000000000000000000b", "b2", at(-1, ~T[11:05:00]), parent: "b1"),
-          span("d004000000000000000000000000000d", "d1", at(-4, ~T[09:00:00]))
-        ])
+      # The span lands in the legacy table right after the step finds it empty.
+      racing =
+        after_once(ctx.query, ~r/^SELECT 1 FROM \S+\.otel_trace_summaries LIMIT 1$/, fn ->
+          spans!(ctx, [span(trace, "s1", stamped, created: stamped)])
+        end)
 
-        failing = fail_once(ctx.query, Regex.compile!(unquote(pattern)), unquote(nth))
-        assert {:error, _reason} = TraceTableMigration.run(state(ctx, %{query: failing}))
-        assert TraceTableMigration.run(state(ctx)) == :ok
+      started = DateTime.truncate(DateTime.utc_now(), :second)
+      assert TraceTableMigration.run(state(ctx, %{query: racing})) == :ok
+      assert migrated?(ctx)
+      assert span_ids(ctx, trace) == ["s1"]
 
-        assert migrated?(ctx)
-        assert rollup_days(ctx, "traces_stats_5m") == [{day(-4), 1}, {day(-1), 1}]
-        assert rollup_days(ctx, "spans_red_1h") == [{day(-4), 1}, {day(-1), 2}]
+      # Carried as just ingested, so the next refresh window summarizes it.
+      {:ok, %{rows: [[created]]}} =
+        ctx.query.(
+          "SELECT created_at FROM #{ctx.database}.otel_traces WHERE trace_id = '#{trace}'"
+        )
 
-        assert summaries(ctx) == [
-                 {"b002000000000000000000000000000b", day(-1), at(-1, ~T[11:05:00]), 2},
-                 {"d004000000000000000000000000000d", day(-4), at(-4, ~T[09:00:00]), 1}
-               ]
-      end
+      assert DateTime.compare(to_utc(created), started) != :lt
+
+      refresh!(
+        ctx,
+        DateTime.shift(started, second: -1),
+        DateTime.shift(DateTime.utc_now(), second: 1)
+      )
+
+      assert [{^trace, _day, _ts, 1}] = rows_of(ctx, trace)
     end
   end
 
-  describe "the summary builder" do
+  describe "the legacy summary builder" do
+    setup ctx do
+      old_warehouse!(ctx)
+      spans!(ctx, [span("0000000000000000000000000000000f", "seed", at(-9, ~T[00:00:00]))])
+      assert TraceTableMigration.run(state(ctx)) == :ok
+      assert layout(ctx) == :legacy
+      :ok
+    end
+
+    test "summarizes one row per trace and prunes past the retention", ctx do
+      trace = "d004000000000000000000000000000d"
+      spans!(ctx, [span(trace, "s1", at(-2, ~T[10:00:00]))])
+      spans!(ctx, [span(trace, "s2", at(-2, ~T[10:05:00]), parent: "s1")])
+      refresh!(ctx, at(-2, ~T[09:59:00]), at(-2, ~T[10:06:00]))
+
+      {:ok, %{rows: [[^trace, ts, 2]]}} =
+        ctx.query.(
+          "SELECT trace_id, `timestamp`, span_count FROM #{ctx.database}.otel_trace_summaries " <>
+            "WHERE trace_id = '#{trace}'"
+        )
+
+      assert DateTime.compare(to_utc(ts), at(-2, ~T[10:05:00])) == :eq
+
+      assert {:ok, _deleted} = TraceSummaries.expire(1, query: ctx.query)
+
+      assert {:ok, %{rows: []}} =
+               ctx.query.("SELECT 1 FROM #{ctx.database}.otel_trace_summaries")
+    end
+  end
+
+  describe "the partitioned summary builder" do
     setup ctx do
       old_warehouse!(ctx)
       assert TraceTableMigration.run(state(ctx)) == :ok
+      assert layout(ctx) == :partitioned
       :ok
     end
 
@@ -452,9 +391,10 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
         span(trace, "r", at(-4, ~T[05:00:00]), parent: "p")
       ])
 
-      opts = builder_opts(ctx)
-      assert {:ok, _} = TraceSummaries.derive_day(Date.add(Date.utc_today(), -5), 30, opts)
-      assert {:ok, _} = TraceSummaries.derive_day(Date.add(Date.utc_today(), -4), 30, opts)
+      # q is selected first and creates row -5, which also owns p; r then
+      # creates row -4.
+      refresh!(ctx, at(-5, ~T[21:00:00]), at(-5, ~T[21:01:00]))
+      refresh!(ctx, at(-4, ~T[05:00:00]), at(-4, ~T[05:01:00]))
 
       # Row -5 takes p and q (both in its window). Row -4's window also
       # holds q, which stays with row -5, created first.
@@ -581,59 +521,37 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
   end
 
   @tag :trace_retention
-  test "an empty warehouse records 0047 and applies trace retention to both tables", ctx do
-    alias StarRocks.Env
-    alias StarRocks.Retention
-    alias StarRocks.SchemaMigrator
-
-    opts = [
-      query: ctx.query,
-      database: ctx.database,
-      replication_num: 1,
-      retention_days: Retention.days_by_table(retention_days: Env.default_retention_days()),
-      try_lock: fn fun -> fun.(fn -> :ok end) end,
-      workload_groups: fn _query -> :ok end
-    ]
-
-    assert {:ok, versions} = SchemaMigrator.migrate(opts)
+  test "the migrator puts an empty warehouse on the partitioned layout and retains both tables",
+       ctx do
+    assert {:ok, versions} = SchemaMigrator.migrate(migrator_opts(ctx))
     assert 47 in versions
-    assert {:ok, []} = SchemaMigrator.migrate(opts)
+    assert {:ok, []} = SchemaMigrator.migrate(migrator_opts(ctx))
+    assert layout(ctx) == :partitioned
+    assert retained(ctx) == %{"otel_traces" => "3", "otel_trace_summaries" => "3"}
 
-    assert {:ok, %{rows: [[47]]}} =
-             ctx.query.(
-               "SELECT version FROM #{ctx.database}.schema_migrations WHERE version = 47"
-             )
+    assert TraceSummaries.srql_options() == %{
+             "trace_summary_horizon_seconds" => 14_400,
+             "trace_layout" => "partitioned"
+           }
+  end
 
-    assert TraceSummaries.horizon_seconds() == 14_400
-    assert TraceSummaries.srql_options() == %{"trace_summary_horizon_seconds" => 14_400}
+  @tag :trace_retention
+  test "the migrator records 0047 on a warehouse with spans and leaves it legacy", ctx do
+    before_0047 = Enum.reject(Schema.migrations(), &(&1.version == 47))
+    assert {:ok, _} = SchemaMigrator.migrate(migrator_opts(ctx, migrations: before_0047))
+    spans!(ctx, [span("e005000000000000000000000000000e", "s1", at(-1, ~T[10:00:00]))])
 
-    assert {:ok, _} = ctx.query.("USE #{ctx.database}")
-
-    assert :ok =
-             Retention.reconcile(
-               # Oldest first, one per page: a read that paged or sorted before keeping
-               # one row per trace would return the day -3 row here.
-               query: ctx.query,
-               store: RetentionSettings,
-               seeds: Env.default_retention_days()
-             )
-
-    assert_received {:retention_outcome, "traces", "applied"}
-
-    for table <- ["otel_traces", "otel_trace_summaries"] do
-      assert {:ok, %{rows: [[_table, ddl]]}} = ctx.query.("SHOW CREATE TABLE #{table}")
-      assert ddl =~ ~s("partition_live_number" = "3")
-    end
+    assert {:ok, [47]} = SchemaMigrator.migrate(migrator_opts(ctx))
+    assert layout(ctx) == :legacy
+    # The unpartitioned summary table has no partitions to keep.
+    assert retained(ctx) == %{"otel_traces" => "3", "otel_trace_summaries" => nil}
+    assert TraceSummaries.srql_options()["trace_layout"] == "legacy"
   end
 
   describe "the summary JSON:API index" do
     setup ctx do
       old_warehouse!(ctx)
-      assert TraceTableMigration.run(state(ctx)) == :ok
-
-      previous_database = System.get_env("SERVICERADAR_STARROCKS_DATABASE")
       previous_config = Application.get_env(:serviceradar_core, StarRocks, [])
-      System.put_env("SERVICERADAR_STARROCKS_DATABASE", ctx.database)
 
       Application.put_env(
         :serviceradar_core,
@@ -641,18 +559,39 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
         Keyword.merge(previous_config, enabled: true, cutover_datasets: [])
       )
 
-      on_exit(fn ->
-        Application.put_env(:serviceradar_core, StarRocks, previous_config)
-
-        if previous_database,
-          do: System.put_env("SERVICERADAR_STARROCKS_DATABASE", previous_database),
-          else: System.delete_env("SERVICERADAR_STARROCKS_DATABASE")
-      end)
-
+      on_exit(fn -> Application.put_env(:serviceradar_core, StarRocks, previous_config) end)
       :ok
     end
 
-    test "serves each trace once, its newest row, under its trace id", ctx do
+    test "serves the legacy table's one row per trace, with no day", ctx do
+      trace = "c003000000000000000000000000000c"
+      spans!(ctx, [span("0000000000000000000000000000000f", "seed", at(-9, ~T[00:00:00]))])
+      assert TraceTableMigration.run(state(ctx)) == :ok
+      assert layout(ctx) == :legacy
+
+      {:ok, _} =
+        ctx.query.(
+          "INSERT INTO #{ctx.database}.otel_trace_summaries " <>
+            "(trace_id, `timestamp`, span_count, error_count, refreshed_at) VALUES " <>
+            "('#{trace}', #{lit(at(-1, ~T[10:00:00]))}, 1, 0, #{lit(at(-1, ~T[10:00:00]))})"
+        )
+
+      actor = SystemActor.system(:trace_table_migration_live_test)
+
+      assert {:ok, %Offset{results: [row], count: 1}} =
+               OtelTraceSummary
+               |> Ash.Query.for_read(:api_index, %{}, actor: actor)
+               |> Ash.Query.set_context(%{starrocks_query: ctx.query})
+               |> Ash.read(actor: actor, page: [limit: 10, count: true])
+
+      assert row.trace_id == trace
+      assert row.day == nil
+    end
+
+    test "serves each partitioned trace once, its newest row, under its trace id", ctx do
+      assert TraceTableMigration.run(state(ctx)) == :ok
+      assert layout(ctx) == :partitioned
+
       older = "a015000000000000000000000000000a"
       other = "b016000000000000000000000000000b"
 
@@ -734,48 +673,24 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
         database: ctx.database,
         replication_num: 1,
         migrations: Schema.migrations(),
-        retention_days: [{"otel_traces", 30}, {"otel_trace_summaries", 30}],
+        retention_days: [{"otel_traces", 30}],
+        sleep: fn _ms -> :ok end,
         still_locked: fn -> :ok end
       },
       extra
     )
   end
 
-  # Every rollup refresh a run issued, in order, as
-  # {view, partition start, partition end, :sync | :async}; an unbounded
-  # refresh has nil endpoints.
-  defp refreshes(statements) do
-    for sql <- statements, sql =~ ~r/^REFRESH MATERIALIZED VIEW/ do
-      [_, view] = Regex.run(~r/^REFRESH MATERIALIZED VIEW \S+\.(\w+)/, sql)
-
-      {start, finish} =
-        case Regex.run(~r/PARTITION START \('([^']*)'\) END \('([^']*)'\)/, sql) do
-          [_, start, finish] -> {start, finish}
-          nil -> {nil, nil}
-        end
-
-      {view, start, finish, if(sql =~ ~r/WITH SYNC MODE\s*$/, do: :sync, else: :async)}
-    end
-  end
-
-  defp rollup_days(ctx, view) do
-    {:ok, %{rows: rows}} =
-      ctx.query.(
-        "SELECT day, SUM(total_count) FROM #{ctx.database}.#{view} GROUP BY day ORDER BY day"
-      )
-
-    Enum.map(rows, fn [day, count] -> {to_date(day), to_integer(count)} end)
-  end
-
-  defp to_integer(value) when is_integer(value), do: value
-  defp to_integer(value), do: value |> to_string() |> String.to_integer()
-
+  # Both tables on the partitioned layout, no `__0047` table left, and both
+  # rollups active on their shipped schedule.
   defp migrated?(ctx) do
-    {:ok, %{rows: layout}} =
-      ctx.query.(
-        "SELECT TABLE_NAME, PARTITION_KEY, SORT_KEY FROM information_schema.tables_config " <>
-          "WHERE TABLE_SCHEMA = '#{ctx.database}' ORDER BY TABLE_NAME"
-      )
+    {:ok, tables} =
+      TraceLayout.tables(ctx.query, ctx.database, [
+        "otel_traces",
+        "otel_trace_summaries",
+        "otel_traces__0047",
+        "otel_trace_summaries__0047"
+      ])
 
     rollups_shipped? =
       Enum.all?(
@@ -797,12 +712,71 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
         end
       )
 
-    layout == [
-      ["otel_trace_summaries", "`day`", "`timestamp`"],
-      ["otel_traces", "`timestamp`", "`timestamp`, `trace_id`"],
-      ["spans_red_1h", "`day`", "`day`, `bucket`, `service_name`"],
-      ["traces_stats_5m", "`day`", "`day`, `bucket`, `service_name`"]
-    ] and rollups_shipped?
+    tables == %{"otel_traces" => :partitioned, "otel_trace_summaries" => :partitioned} and
+      rollups_shipped?
+  end
+
+  defp layout(ctx) do
+    {:ok, layout} = TraceLayout.current(query: ctx.query, database: ctx.database)
+    layout
+  end
+
+  defp show_create(ctx) do
+    for table <- ["otel_traces", "otel_trace_summaries"] do
+      {:ok, %{rows: [[_name, ddl | _]]}} =
+        ctx.query.("SHOW CREATE TABLE #{ctx.database}.#{table}")
+
+      ddl
+    end
+  end
+
+  defp migrator_opts(ctx, extra \\ []) do
+    Keyword.merge(
+      [
+        query: ctx.query,
+        database: ctx.database,
+        replication_num: 1,
+        retention_days:
+          StarRocks.Retention.days_by_table(
+            retention_days: StarRocks.Env.default_retention_days()
+          ),
+        try_lock: fn fun -> fun.(fn -> :ok end) end,
+        workload_groups: fn _query -> :ok end
+      ],
+      extra
+    )
+  end
+
+  # Applies the stored retention (traces kept 3 days) and returns each trace
+  # table's partition_live_number, nil where it has none.
+  defp retained(ctx) do
+    assert {:ok, _} = ctx.query.("USE #{ctx.database}")
+
+    assert :ok =
+             StarRocks.Retention.reconcile(
+               query: ctx.query,
+               store: RetentionSettings,
+               seeds: StarRocks.Env.default_retention_days()
+             )
+
+    assert_received {:retention_outcome, "traces", "applied"}
+
+    Map.new(["otel_traces", "otel_trace_summaries"], fn table ->
+      {:ok, %{rows: [[_table, ddl]]}} = ctx.query.("SHOW CREATE TABLE #{table}")
+      value = Regex.run(~r/"partition_live_number" = "(\d+)"/, ddl, capture: :all_but_first)
+      {table, value && hd(value)}
+    end)
+  end
+
+  # Runs `fun` once, right after the first statement matching `pattern`.
+  defp after_once(query, pattern, fun) do
+    {:ok, done} = Agent.start_link(fn -> false end)
+
+    fn sql ->
+      result = query.(sql)
+      if sql =~ pattern and not Agent.get_and_update(done, &{&1, true}), do: fun.()
+      result
+    end
   end
 
   defp recording(query) do
@@ -840,26 +814,10 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
     value
   end
 
-  defp builder_opts(ctx) do
-    [
-      query: ctx.query,
-      spans_table: "#{ctx.database}.otel_traces",
-      summaries_table: "#{ctx.database}.otel_trace_summaries"
-    ]
-  end
+  defp builder_opts(ctx), do: [query: ctx.query]
 
   defp refresh!(ctx, from, to) do
     assert {:ok, _written} = TraceSummaries.upsert(from, to, 30, builder_opts(ctx))
-  end
-
-  defp summaries(ctx) do
-    {:ok, %{rows: rows}} =
-      ctx.query.(
-        "SELECT trace_id, day, `timestamp`, span_count FROM #{ctx.database}.otel_trace_summaries " <>
-          "ORDER BY trace_id, day"
-      )
-
-    Enum.map(rows, fn [trace, day, ts, count] -> {trace, to_date(day), to_utc(ts), count} end)
   end
 
   defp rows_of(ctx, trace) do
@@ -893,17 +851,6 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
       "#{start_ns + 1_000_000}, 'example-service', 0, #{lit(created)})"
   end
 
-  # Reports success for the first statement matching `pattern` without running it.
-  defp skip_once(query, pattern) do
-    {:ok, skipped} = Agent.start_link(fn -> false end)
-
-    fn sql ->
-      if sql =~ pattern and not Agent.get_and_update(skipped, &{&1, true}),
-        do: {:ok, %{columns: [], rows: [], num_rows: 0}},
-        else: query.(sql)
-    end
-  end
-
   defp span_ids(ctx, trace) do
     {:ok, %{rows: rows}} =
       ctx.query.(
@@ -912,27 +859,6 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
       )
 
     Enum.map(rows, fn [id] -> id end)
-  end
-
-  defp spans_swapped?(ctx) do
-    {:ok, %{rows: [[sort_key]]}} =
-      ctx.query.(
-        "SELECT SORT_KEY FROM information_schema.tables_config " <>
-          "WHERE TABLE_SCHEMA = '#{ctx.database}' AND TABLE_NAME = 'otel_traces'"
-      )
-
-    sort_key == "`timestamp`, `trace_id`"
-  end
-
-  # Fails the nth statement matching `pattern`, once.
-  defp fail_once(query, pattern, nth) do
-    {:ok, counter} = Agent.start_link(fn -> 0 end)
-
-    fn sql ->
-      if sql =~ pattern and Agent.get_and_update(counter, &{&1 + 1, &1 + 1}) == nth,
-        do: {:error, :interrupted},
-        else: query.(sql)
-    end
   end
 
   defp at(offset, time), do: DateTime.new!(Date.add(Date.utc_today(), offset), time, "Etc/UTC")

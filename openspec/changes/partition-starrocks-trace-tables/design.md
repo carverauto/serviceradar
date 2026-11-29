@@ -18,8 +18,12 @@ timestamp is the newest span's and moves as late spans arrive, so a day
 partition would split one trace across two rows." This design resolves that
 tension by partitioning on a day that does not move.
 
-The only StarRocks installations are our own demo environments, so the
-upgrade is a one-shot migration rather than a zero-downtime cutover.
+Warehouses that already hold trace data serve users. An upgrade must not
+lose or delay their trace writes, block startup on a long copy, or take the
+trace summary API away. This change therefore gives the partitioned layout
+only to a warehouse whose trace tables hold no rows, which includes every new
+install, and leaves every other warehouse on the existing layout, fully
+supported (Decision 7). Moving those is a later online migration (Decision 8).
 
 Measurements (our own demo environment, StarRocks shared-data, compute nodes
 with a full data cache), by class:
@@ -44,7 +48,10 @@ with a full data cache), by class:
 - Goal: summary retention becomes partition expiry, not a `DELETE`.
 - Non-goal: changing CNPG, the CNPG SRQL row shapes, CNPG trace detail, or
   rollup semantics.
-- Non-goal: a zero-downtime upgrade.
+- Goal: on a warehouse that keeps the legacy layout, every trace reader and
+  writer behaves exactly as before this change.
+- Non-goal (this change): moving a warehouse that holds trace data onto the
+  partitioned layout. That is Decision 8, future work.
 - Non-goal: data-cache sizing or disk placement on compute nodes.
 
 ## Terms and invariants
@@ -116,15 +123,16 @@ listed under the rejected alternatives with its reasons.
 
 ### Decision 2: One builder assigns every span to exactly one row
 
-One SQL builder in `TraceSummaries` writes every summary row, for the live
-writer and for the migration's re-derivation alike. Its input is a set of
+One SQL builder in `TraceSummaries` writes every partitioned summary row,
+for the live writer and for a future re-derivation (Decision 8) alike. Its
+input is a set of
 **selected spans** per trace. The writer selects, as today, the spans
 ingested in its window (`created_at` in `(from, to]`) whose `timestamp` is
 at or after the candidate floor, the four-hour window before the run's end.
 A span that arrives later than that, stamped before the floor, is not
 selected and does not update an existing row, exactly as today; it counts
 in its row only when that row is next recomputed because of a selected span.
-The migration selects every span of one event-time day (Decision 7).
+A re-derivation would select every span of one event-time day (Decision 8).
 
 For each batch of selected spans, in a single pass and one warehouse write:
 
@@ -206,19 +214,25 @@ one place, `TraceSummaries.srql_options/0`, used by both translate entry points
 literal of its own; a StarRocks summary request without the horizon is
 rejected rather than translated without the bound.
 
+The same options carry the warehouse's layout, `trace_layout` = `legacy` or
+`partitioned` (Decision 7). SRQL adds the `day` bound only for `partitioned`;
+for `legacy` it generates the SQL it generates today. When core cannot read
+the layout it sends `legacy`, whose SQL reads only columns both layouts have.
+
 `H` is a code constant, not a setting, and is neither raised nor lowered on
 its own: stored rows' ownership and windows were computed with it, and a
 different `H` would reassign spans between existing rows and break I2 for
 rows written under the old value. A change to `H` must ship with a
-re-derivation of the summary table, which the 0047 step's derive path
-performs; the `horizon_seconds/0` doc states this.
+re-derivation of the partitioned summary table (the Decision 8 derive path);
+the `horizon_seconds/0` doc states this.
 
 Span queries need no new predicate: `otel_traces` is partitioned on an
 expression of `timestamp`, which StarRocks already prunes on.
 
 ### Decision 5: StarRocks trace detail is bounded by the fixed day
 
-The StarRocks summary row shape gains `day`. The CNPG shape is unchanged. The
+The partitioned StarRocks summary row shape gains `day`. The CNPG and legacy
+StarRocks shapes are unchanged. The
 traces list link carries `day` when the row has one. Because `day` never
 changes, a link opened at any later time still names the row's key.
 
@@ -253,17 +267,22 @@ On the StarRocks backend `TraceLive.Show` loads in this order:
 
 On the CNPG backend trace detail keeps today's behavior: rows carry no `day`,
 the summary lookup is unbounded, and with no summary the span query carries
-no time clause.
+no time clause. On the legacy StarRocks layout it keeps today's StarRocks
+behavior: rows carry no `day`, so the link carries none.
 
 ### Decision 6: Retention by partition count
 
-`otel_trace_summaries` joins `otel_traces` under the `traces` dataset in
-`ServiceRadar.Analytics.StarRocks.Retention`, so the stored retention setting
-sets `partition_live_number` on both. The warehouse branch of the summary
-`DELETE` (`TraceSummaries.prune/2` from `RefreshTraceSummariesWorker`) is
-removed. No path issues a row-level `DELETE` against the StarRocks summary
-table any more; nothing moves a row between partitions. The CNPG branch and
-the CNPG `DataRetentionWorker` are unchanged.
+On the partitioned layout `otel_trace_summaries` joins `otel_traces` under
+the `traces` dataset in `ServiceRadar.Analytics.StarRocks.Retention`: the
+applier sets `partition_live_number` on both, and
+`RefreshTraceSummariesWorker` deletes nothing from the warehouse
+(`TraceSummaries.expire/2` is a no-op there). No path issues a row-level
+`DELETE` against the partitioned summary table; nothing moves a row between
+partitions. On the legacy layout retention is unchanged: the applier sets
+`otel_traces` only, and the worker's hourly `TraceSummaries.prune/2` deletes
+summaries older than the retention. The applier asks `TraceLayout` on its
+own connection each time it applies `traces`. The CNPG branch and the CNPG
+`DataRetentionWorker` are unchanged.
 
 A summary's partition is its fixed `day`, while its spans sit in the
 partitions of their own timestamps, up to `1 day + H` later. At the retention
@@ -272,84 +291,114 @@ spans. Those spans have no live summary, and trace detail reaches them
 through the raw-span path of Decision 5 step 3. This is accepted; no
 ownership or retention rule extends the summary's life.
 
-### Decision 7: A one-shot migration at upgrade
+### Decision 7: The partitioned layout for warehouses without trace data; the legacy layout kept everywhere else
 
-The StarRocks schema migrator runs version 0047 as a code step rather than a
-SQL file, because the summaries are re-derived with the Decision 2 builder.
-Each run starts by inspecting the schema of `otel_traces`,
-`otel_trace_summaries` and their `__0047` counterparts (partition column, sort
-key and columns from `information_schema`), not by trusting the temporary
-names, and continues from the first step whose result is not there:
+**Layout detection.** `ServiceRadar.Analytics.StarRocks.TraceLayout` is the
+single source of truth. A warehouse is `partitioned` exactly when
+`otel_trace_summaries` has the primary key `(trace_id, day)` in
+`information_schema.tables_config`, and `legacy` otherwise. There is no
+marker table that could disagree with the tables: whatever swaps the
+partitioned summary table in flips the layout, for 0047 and for Decision 8
+alike. The sort key of `otel_traces` changes no reader's or writer's SQL,
+only how well a time-bounded scan prunes; `PartitionRebuild` treats an
+`otel_traces` sorted `(timestamp, trace_id)` as current rather than
+rebuilding it back onto 0022's sort key.
 
-1. **Spans copied.** If `otel_traces` has the old layout: create
-   `otel_traces__0047` with the new layout unless a table of that name with
-   the new layout exists (any other `otel_traces__0047` is dropped first), then
-   copy in-retention spans into it one hour per statement, re-sorting them by
-   the new key. Discover days from partition metadata and run planning and
-   verification counts one UTC day per statement. The copy is planned from
-   the source's in-retention row count per hour, saved for the pass. An hour the copy already holds as many rows
-   of is skipped, and after copying every planned hour must hold at least its
-   planned count (later arrivals can only add rows); the live source is not
-   counted again. A copy is an upsert on the primary key, so a repeated hour
-   is harmless.
-2. **Summaries derived.** The source is the new-layout span table: the
-   canonical `otel_traces` once it has the new layout, otherwise
-   `otel_traces__0047` once this run's copy has been verified against its
-   plan. The step
-   never derives from an empty or old-layout span table. If
-   `otel_trace_summaries` has the old layout, drop any
-   `otel_trace_summaries__0047`, create it with the new layout and derive into
-   it with the builder, one event-time day per statement in ascending order.
-   A run interrupted here starts this step over. No summary row is copied.
-3. **Rollups dropped, spans swapped.** If `otel_traces` has the old layout:
-   plan, copy and verify the spans again as in step 1, with a new saved
-   per-hour plan, then drop `traces_stats_5m` and `spans_red_1h` and swap
-   `otel_traces` with `otel_traces__0047`.
-4. **Summaries swapped.** If `otel_trace_summaries` has the old layout, swap
-   it with `otel_trace_summaries__0047`. A run interrupted between steps 3 and
-   4 finds the spans already in the new layout under the canonical name, and
-   step 2 re-derives from them if the temporary summary table is missing or
-   incomplete.
-5. **Rollups recreated.** For each of `traces_stats_5m` and `spans_red_1h`:
-   recreate it against the new `otel_traces` from the newest shipped
-   definition if it is missing or inactive; then read its refresh settings
-   and, if they are not the asynchronous cadence the shipped ALTERs set (a
-   shipped CREATE starts the view as deferred manual), apply those ALTERs;
-   then run its initial refresh to completion, synchronously one day partition
-   per statement, oldest first. A run that stopped after a
-   CREATE therefore still gets the ALTER and the refresh. RollupFreshness
-   routes the views' reads to the raw table until they are fresh, as it
-   already does.
-6. **Cleanup.** Only after step 5 has completed for both views, drop every
-   remaining `__0047` table; after the swaps they hold the old layouts.
+Each node caches the layout for one minute (`TraceLayout.current/0`) and
+never caches an error; the node that swaps forgets its value at once. Until
+another node's minute passes it keeps the old layout, and every writer fails
+closed rather than writing the wrong shape: the legacy summary `INSERT` names
+neither `day` nor `created_at`, which the partitioned table requires
+(`NOT NULL`, no default), and the partitioned builder reads `day`, which the
+legacy table lacks. A failed run holds the worker's watermark, so the next
+run writes those spans. A reader still on `legacy` sends SQL valid on both
+layouts and can list a trace twice until the minute passes. The schema
+migrator and the retention applier read the layout uncached on their own
+connections.
 
-A run over a warehouse where both canonical tables have the new layout, both
-rollups are active with their shipped refresh settings and a completed
-refresh, and no `__0047` table remains does nothing, so the step is
-idempotent. If it fails, the operator re-runs the migrator. The fresh-install
-path is the same steps over empty tables.
+**Every reader and writer branches on it.** On `legacy` each behaves exactly
+as before this change:
 
-This standalone step replaces the originally requested rebuild through
-`PartitionRebuild` extended for a derived column; with demo-only StarRocks
-installations no live rebuild is needed. `PartitionRebuild` is unchanged
-except that it leaves these two tables to this step.
+| Path | `legacy` | `partitioned` |
+| --- | --- | --- |
+| `RefreshTraceSummariesWorker` via `TraceSummaries.upsert/4` | `upsert_sql/4`, one row per trace | the Decision 2 builder |
+| Warehouse summary expiry, `TraceSummaries.expire/2` | `prune/2` `DELETE`, hourly | nothing (partition expiry) |
+| Retention applier, dataset `traces` | `otel_traces` | `otel_traces` and `otel_trace_summaries` |
+| JSON:API index (`TelemetryIndexRead`) | the table as is; `day` served null | newest matching row per trace; `day` served |
+| SRQL (`TraceSummaries.srql_options/0`) | `trace_layout` = `legacy` | `trace_layout` = `partitioned`, `day` bound |
+| Trace detail (Decision 5) | as before: no `day` | the fixed-day lookup |
 
-**Replay semantics.** Step 2 derives in event-time order, so a trace's
-earliest retained span creates its first row. Worked example, with `H` of
-4 hours and a trace whose spans are stamped Monday 23:00 and Tuesday 02:00:
-the replay derives Monday first and creates the row `(trace, Monday)` from
-the 23:00 span; the 02:00 span lies in Monday's window, which ends Tuesday
-04:00, so it joins that row. The result is one row
-keyed by Monday, `span_count` 2, `timestamp` Tuesday 02:00. The live writer
-can key the same trace differently when spans arrive out of order: if the
-02:00 span is summarized first it creates `(trace, Tuesday)`, and the late
-23:00 span then lies in Tuesday's window (from Monday 20:00) and joins that
-row. The migration does not try to reproduce arrival order.
+`day` can be neither filtered nor sorted on through JSON:API on any backend.
 
-Spans and summary writes that arrive during the migration may be lost or
-summarized late, a short gap in trace data that we accept for these demo
-installations. After the release, SRQL reads the partitioned tables with the
-`day` predicate; there is no dual read path.
+**Schema version 0047.** The StarRocks schema migrator runs 0047 as a code
+step (`TraceTableMigration`). It reads the layout of `otel_traces`,
+`otel_trace_summaries` and their `__0047` counterparts from
+`information_schema`, then:
+
+- **Trace data present.** If `SELECT 1 ... LIMIT 1` finds a row in either
+  canonical table, the step issues no DDL and copies nothing. It records
+  0047 and startup carries on; the warehouse stays `legacy`. A partitioned
+  `__0047` table that an interrupted earlier run created, and never swapped
+  in, is dropped first; nothing ever writes it.
+- **Both tables empty** (every new install runs 0022 and then 0047 on the
+  same start; so does a warehouse that never received a span):
+  1. `otel_trace_summaries__0047` and `otel_traces__0047` are created with
+     the partitioned layout and the traces retention.
+  2. The summary table is swapped in. This flips the layout; the node
+     forgets its cached value.
+  3. The span table is swapped in, which leaves the rollups over it
+     inactive.
+  4. The rows the old span table (now `otel_traces__0047`) holds, spans
+     written between the emptiness check and the swap, are copied into the
+     new one with `created_at` set to the copy's instant, so the summary
+     worker summarizes them as just ingested. Any summary already written
+     for them went with the old summary table.
+  5. `traces_stats_5m` and `spans_red_1h` are recreated from the newest
+     shipped definition when missing or inactive, and given the shipped
+     refresh ALTERs when not on that schedule. Their tables are near empty,
+     so their scheduled refresh fills them; no refresh runs at startup.
+  6. After a five-second pause, for a span load that was under way at the
+     swap and commits to the old table, step 4 runs again; then both
+     `__0047` tables are dropped.
+
+  Once the summary table is partitioned a run finishes steps 3 to 6
+  whatever the tables hold, so an interrupted run is completed by the next.
+  Every intermediate state is one the readers and writers serve: the span
+  table's sort key does not change their SQL.
+
+The fresh path takes seconds and touches tables holding at most the rows of
+the few seconds it runs. A warehouse with data takes two `LIMIT 1` reads.
+
+### Decision 8 (future work, not in this change): online migration of a warehouse with trace data
+
+A later change moves a `legacy` warehouse with data onto the partitioned
+layout without losing writes, stalling startup or taking the summary API
+away. Sketch:
+
+1. **Off the startup path.** A background job, not a schema migrator step,
+   guarded by its own lock and resumable from what the warehouse holds.
+2. **Throttled backfill.** Create the partitioned tables under temporary
+   names. Copy in-retention spans an hour per statement, with a pause
+   between statements and a bound on concurrent work, so foreground queries
+   and ingestion keep their headroom. Derive partitioned summaries from the
+   copied spans one event-time day at a time, ascending, with the
+   Decision 2 builder. The legacy tables keep serving throughout.
+3. **Catch-up.** Repeat bounded anti-join passes over the hours written
+   since the backfill began until one pass carries less than a small
+   threshold.
+4. **Bounded writer pause.** Pause the span writer and the summary worker
+   for seconds. JetStream retains span messages meanwhile, so nothing is
+   lost. Run a final catch-up and re-derive the summaries of the days it
+   touched.
+5. **Atomic swap.** Swap the span table, then the summary table, which flips
+   `TraceLayout`. Every node sees the new layout within its one-minute cache
+   window, and writers fail closed until it does.
+6. **Rollups.** Recreate `traces_stats_5m` and `spans_red_1h` on the new span
+   table and let their scheduled refresh rebuild them; `RollupFreshness`
+   routes reads to raw spans until they are fresh.
+7. **Abort and retry.** If the final catch-up cannot finish within the pause
+   bound, resume the writers without swapping and retry later. The legacy
+   tables stay authoritative until the swap.
 
 ## Alternatives considered
 
@@ -363,11 +412,19 @@ installations. After the release, SRQL reads the partitioned tables with the
   went stale when the row moved. The retention audit could not tell the
   move's `DELETE` from a retention `DELETE`. A fixed day removes the move and
   all of these with it.
+- **One-shot rebuild at upgrade.** The previous revision of this change
+  rebuilt every warehouse at startup: copy all retained spans, re-derive all
+  summaries, swap. Rejected: on a warehouse with data it blocks startup for
+  the length of the copy, can lose or delay writes made during it, and
+  leaves the summary API unavailable until it finishes. Decision 7 gives
+  that cost to no one; Decision 8 moves such a warehouse online later.
+- **A layout marker table or setting.** Rejected: a marker can disagree with
+  the tables it describes. The summary table's primary key is the layout.
 - **Live rebuild with a cutover marker.** An earlier revision rebuilt the
   tables while serving, with catch-up passes, a visibility drain and a
-  marker selecting the read and write targets. Dropped: every reviewed race
-  in it came from keeping two tables live at once, and the only StarRocks
-  installations are demo environments where a short gap is acceptable.
+  marker selecting the read and write targets. Dropped for this change:
+  every reviewed race in it came from keeping two tables live at once.
+  Decision 8 keeps one live table until a single atomic swap.
 - **Count a span in every row whose window contains it.** Rejected: the
   older row goes stale when only the newer one is refreshed. Each span
   belongs to one row, the first-created row containing it.
@@ -397,9 +454,9 @@ installations. After the release, SRQL reads the partitioned tables with the
   changing any key.
 - **Defer future-stamped spans until the clock reaches them.** Rejected: an
   extra visibility policy the window bound does not need.
-- **Extend `PartitionRebuild` for a derived `day` column.** Rejected for the
-  one-shot step of Decision 7: summaries are re-derived, not copied, and
-  demo-only installations need no live rebuild.
+- **Extend `PartitionRebuild` for a derived `day` column.** Rejected:
+  summaries are re-derived, not copied, and its copy runs on the startup
+  path.
 - **An SRQL `day:` filter for trace detail.** Rejected: CNPG has no `day`
   column. A time window derived from the day suffices, and the page matches
   the key on the returned rows.
@@ -413,9 +470,13 @@ installations. After the release, SRQL reads the partitioned tables with the
 
 ## Risks / Trade-offs
 
-- **Trace gap at upgrade.** Writes during the migration may be lost or
-  summarized late (Decision 7), and the StarRocks JSON:API summaries index
-  is unavailable between deploy and the 0047 step completing.
+- **Two layouts in the field.** Warehouses with data stay `legacy` until
+  Decision 8 ships, so the legacy paths stay supported and tested, and the
+  partitioned layout's read gains reach only warehouses created without
+  trace data.
+- **Layout cache window.** A node may act on the old layout for up to a
+  minute after a swap. Writers fail closed and retry; a reader can list a
+  trace twice until the minute passes (Decision 7).
 - **Split traces.** A trace still emitting spans more than `H` past the end
   of its first row's day shows as two or more list entries, consistent with
   the reader bound. Frequency is measured from the rows.
@@ -432,17 +493,21 @@ installations. After the release, SRQL reads the partitioned tables with the
   three span partitions per touched trace.
 - **Trace detail span lookup loses its short-key index.** Mitigated by the
   mandatory time bound and the bloom filter, and measured before rollout.
-- **Migration cost.** One copy of the in-retention spans, one re-derivation
-  of the summaries from them, and a rollup backfill, with peak storage about
-  twice the in-retention trace data.
+- **Upgrade cost.** None for a warehouse with data: two `LIMIT 1` reads. A
+  warehouse without data: seconds of DDL and a five-second pause.
 
 ## Migration Plan
 
-1. Ship 0047, the builder, the SRQL predicate, the
-   trace detail change and the retention change in one release.
-2. On upgrade the schema migrator runs the 0047 step once (Decision 7).
-3. Measure on demo with cold data: page-1 rows read and latency, span
-   high-water probe rows read, trace detail latency.
+1. Ship 0047, `TraceLayout`, the layout-branching builder, retention and
+   JSON:API index; the SRQL predicate and trace detail follow, keyed on
+   `trace_layout`.
+2. On upgrade the schema migrator runs 0047 once: a warehouse with trace data
+   records it and is unchanged; an empty one is swapped onto the partitioned
+   layout in seconds (Decision 7).
+3. Measure on a warehouse created on the partitioned layout with cold data:
+   page-1 rows read and latency, span high-water probe rows read, trace
+   detail latency.
+4. Decision 8 later moves warehouses with data.
 
 ## Open Questions
 

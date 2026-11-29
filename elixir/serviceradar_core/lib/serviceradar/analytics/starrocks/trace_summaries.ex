@@ -1,25 +1,45 @@
 defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
   @moduledoc """
-  The warehouse half of `ServiceRadar.Jobs.RefreshTraceSummariesWorker`, and
-  the one builder every warehouse trace summary row is written by.
+  The warehouse half of `ServiceRadar.Jobs.RefreshTraceSummariesWorker`.
 
   With StarRocks enabled, EventWriter writes spans to `otel_traces` in the
   warehouse only (`priv/starrocks/0022`), so trace summaries are derived there
   too, into the warehouse `otel_trace_summaries`. The worker keeps its
   ingest-time watermark and its advisory lock in CNPG, which is control-plane
   state, and calls this module for every statement that reads spans or writes
-  summaries. The upgrade that partitions the trace tables
-  (`ServiceRadar.Analytics.StarRocks.TraceTableMigration`) re-derives every
-  summary with the same builder.
+  summaries.
 
-  ## Rows
+  The summary table has one of two layouts, which
+  `ServiceRadar.Analytics.StarRocks.TraceLayout` reads from the warehouse;
+  `upsert/4` and `expire/2` follow it. The span probes are the same on both.
 
-  The summary table is partitioned by a stored `day` and keyed
-  `(trace_id, day)` (OpenSpec `partition-starrocks-trace-tables`). `day` is a
-  UTC midnight fixed when the row is created and never changed afterwards,
-  so a row never moves partition. `created_at` is the instant the row was
-  first written and never changes either. A row with day `D` has the window
-  `W(D) = [D - H, D + 1 day + H)`, `H` being `horizon_seconds/0`.
+  ## Legacy layout
+
+  `otel_trace_summaries` is keyed by `trace_id` alone and not partitioned
+  (`priv/starrocks/0022`). Every warehouse that already held trace data when
+  schema version 0047 ran stays on it.
+
+  `upsert_sql/4` is the CNPG worker's `upsert_sql` in StarRocks SQL, with the same
+  meaning: the traces with a span ingested in the window, each summarized over
+  all of its spans from the last four hours and inside retention; the root is
+  the true root span (NULL parent) when there is one, otherwise the earliest
+  span; `timestamp` is the newest span's; `service_set` is the sorted distinct
+  service names, leaving out one wider than its 1024-byte element
+  (`priv/starrocks/0022`) rather than cutting it; `error_count` counts `status_code = 2`. The table's primary
+  key is `trace_id`, so a re-run upserts. Unlike CNPG it rewrites every
+  summary it computes, not only the changed ones, so its count is the rows
+  written. `prune/2` deletes the summaries older than the retention.
+
+  ## Partitioned layout
+
+  0047 creates it on a warehouse whose trace tables hold no rows (OpenSpec
+  `partition-starrocks-trace-tables`). The summary table is partitioned by a
+  stored `day` and keyed `(trace_id, day)`. `day` is a UTC midnight fixed when
+  the row is created and never changed afterwards, so a row never moves
+  partition. `created_at` is the instant the row was first written and never
+  changes either. A row with day `D` has the window
+  `W(D) = [D - H, D + 1 day + H)`, `H` being `horizon_seconds/0`. Rows expire
+  by partition under the `traces` retention, so nothing deletes them.
 
   A span belongs to the row of its trace, among those whose window contains
   it, with the smallest `(created_at, day)`: the first-created row wins. A
@@ -31,12 +51,9 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
   these. A row's `day` need not be the date of its earliest span: a
   candidate row can keep only spans near the end of its window.
 
-  ## The builder
-
-  Its input is a set of selected spans. The live writer selects, as before,
-  the spans ingested in its window whose `timestamp` is at or after the
-  candidate floor (`H` before the window's end); the migration selects every
-  span of one event-time day. A run reads the time range of the selected
+  The builder's input is the spans ingested in the run's window whose
+  `timestamp` is at or after the candidate floor (`H` before the window's
+  end), as on the legacy layout. A run reads the time range of the selected
   spans, so every later statement carries literal partition bounds, then
   writes once, in one `INSERT` that:
 
@@ -57,27 +74,32 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
   fails if one lies outside that range (a span that arrived in between), so
   the worker's watermark holds and the next run covers it.
 
-  A span ingested after the candidate floor has passed its timestamp is not
-  selected and does not update its row by itself, as before; it counts in its
-  row when that row is next rewritten. Spans older than the warehouse traces
-  retention never enter a summary.
+  ## Both layouts
+
+  Every span read carries the 4-hour `timestamp` floor, which lets StarRocks
+  prune old day partitions while remaining comfortably above the measured
+  ~2h30m max ingest lag. A span ingested after the candidate floor has
+  passed its timestamp is not selected and does not update its summary by
+  itself; spans older than the warehouse traces retention never enter a
+  summary.
 
   StarRocks evaluates `NOW()` in the Frontend's time zone while the tables hold
   UTC, so every instant is passed in as a UTC literal.
 
   Callers may inject the transport with `:query`, the arity-1 seam the other
-  warehouse readers use, and bound a statement with `:timeout` (ms). The
-  migration names its own tables with `:spans_table` and `:summaries_table`
-  (database-qualified).
+  warehouse readers use, and bound a statement with `:timeout` (ms). With
+  `:query` the layout is read through it too.
   """
 
   alias ServiceRadar.Analytics.StarRocks.Env
   alias ServiceRadar.Analytics.StarRocks.Query
+  alias ServiceRadar.Analytics.StarRocks.TraceLayout
 
   @horizon_seconds 14_400
   @day_seconds 86_400
   @max_service_set_name_bytes 1024
   @srql_horizon_option "trace_summary_horizon_seconds"
+  @srql_layout_option "trace_layout"
 
   @summary_columns ~w(trace_id day timestamp root_span_id root_span_name root_service_name
                       root_service_namespace deployment_environment root_span_kind
@@ -93,23 +115,40 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
   it (see `srql_options/0`), so neither SRQL nor web-ng holds a copy.
 
   It is a code constant, not a setting, and is neither safe to raise nor to
-  lower on its own: the stored rows' ownership and windows were computed
-  with it. A change must ship with a re-derivation of the summary table,
-  which the 0047 step's derive path performs.
+  lower on its own: the stored partitioned rows' ownership and windows were
+  computed with it. A change must ship with a re-derivation of the
+  partitioned summary table.
   """
   @spec horizon_seconds() :: pos_integer()
   def horizon_seconds, do: @horizon_seconds
 
-  @doc "The translate option that passes `horizon_seconds/0` to SRQL's StarRocks summary queries."
-  @spec srql_options() :: %{String.t() => pos_integer()}
-  def srql_options, do: %{@srql_horizon_option => horizon_seconds()}
+  @doc """
+  The translate options for SRQL's StarRocks trace summary queries: the
+  horizon (`horizon_seconds/0`) and the warehouse's trace layout, `"legacy"`
+  or `"partitioned"`, which selects the SQL that reads it.
+
+  When the layout cannot be read it is given as `"legacy"`: that SQL reads
+  only columns both layouts have, while the partitioned SQL's `day` bound
+  fails on a legacy table. The query itself then meets the same warehouse
+  that could not answer.
+  """
+  @spec srql_options() :: %{String.t() => pos_integer() | String.t()}
+  def srql_options do
+    layout =
+      case TraceLayout.current() do
+        {:ok, layout} -> layout
+        {:error, _reason} -> :legacy
+      end
+
+    %{@srql_horizon_option => horizon_seconds(), @srql_layout_option => Atom.to_string(layout)}
+  end
 
   @doc "Whether any span with a trace id was ingested in `(from, to]`."
   @spec any_ingested?(DateTime.t(), DateTime.t(), keyword()) ::
           {:ok, boolean()} | {:error, term()}
   def any_ingested?(from, to, opts \\ []) do
     sql = """
-    SELECT 1 FROM #{spans(opts)}
+    SELECT 1 FROM #{spans()}
     WHERE created_at > #{literal(from)} AND created_at <= #{literal(to)}
       AND `timestamp` >= #{literal(candidate_floor(to))}
     LIMIT 1
@@ -130,7 +169,7 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
           {:ok, boolean()} | {:error, term()}
   def ingested_after?(watermark, to, opts \\ []) do
     sql = """
-    SELECT 1 FROM #{spans(opts)}
+    SELECT 1 FROM #{spans()}
     WHERE created_at > #{literal(watermark)} AND `timestamp` >= #{literal(candidate_floor(to))}
     LIMIT 1
     """
@@ -143,7 +182,7 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
           {:ok, DateTime.t() | nil} | {:error, term()}
   def max_ingested_at(from, to, opts \\ []) do
     sql = """
-    SELECT MAX(created_at) FROM #{spans(opts)}
+    SELECT MAX(created_at) FROM #{spans()}
     WHERE created_at > #{literal(from)} AND created_at <= #{literal(to)}
       AND `timestamp` >= #{literal(candidate_floor(to))}
     """
@@ -152,44 +191,128 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
   end
 
   @doc """
-  Summarizes the spans ingested in `(from, to]` at or after the candidate
-  floor. `now` stamps `refreshed_at` and anchors the retention floor. A row
-  this run creates gets `:created_at`, by default an instant later, to the
-  microsecond, than any earlier run's in this process. Returns the rows
-  written; every selected span has a row once it returns `{:ok, _}`.
+  Summarizes the traces with a span ingested in `(from, to]`, on the
+  warehouse's layout. `now` stamps `refreshed_at` and anchors the retention
+  floor. Returns the rows written.
+
+  On the legacy layout this is `upsert_sql/4`. On the partitioned layout
+  every selected span has a row once it returns `{:ok, _}`, and a row this
+  run creates gets `:created_at`, by default an instant later, to the
+  microsecond, than any earlier run's in this process.
   """
   @spec upsert(DateTime.t(), DateTime.t(), pos_integer(), keyword()) ::
           {:ok, non_neg_integer()} | {:error, term()}
   def upsert(from, to, retention_days, opts \\ []) do
-    selector =
-      "created_at > #{literal(from)} AND created_at <= #{literal(to)} " <>
-        "AND `timestamp` >= #{literal(candidate_floor(to))}"
+    now = Keyword.get_lazy(opts, :now, &DateTime.utc_now/0)
 
-    build(selector, retention_days, opts)
+    case layout(opts) do
+      {:ok, :legacy} ->
+        with {:ok, result} <- run(upsert_sql(from, to, retention_days, now), opts) do
+          {:ok, result.num_rows || 0}
+        end
+
+      {:ok, :partitioned} ->
+        selector =
+          "created_at > #{literal(from)} AND created_at <= #{literal(to)} " <>
+            "AND `timestamp` >= #{literal(candidate_floor(to))}"
+
+        build(selector, retention_days, now, opts)
+
+      {:error, reason} ->
+        {:error, reason}
+    end
   end
 
   @doc """
-  Summarizes every span stamped on `day` (UTC), for the migration's
-  event-time replay. Days are derived in ascending order, so a trace's
-  earliest retained span creates its first row.
+  Removes expired summaries on the warehouse's layout: `prune/2` on the
+  legacy layout; nothing on the partitioned one, whose rows expire by
+  partition.
   """
-  @spec derive_day(Date.t(), pos_integer(), keyword()) ::
-          {:ok, non_neg_integer()} | {:error, term()}
-  def derive_day(%Date{} = day, retention_days, opts \\ []) do
-    start = DateTime.new!(day, ~T[00:00:00], "Etc/UTC")
-    finish = DateTime.shift(start, day: 1)
+  @spec expire(pos_integer(), keyword()) :: {:ok, non_neg_integer()} | {:error, term()}
+  def expire(retention_days, opts \\ []) do
+    case layout(opts) do
+      {:ok, :legacy} -> prune(retention_days, opts)
+      {:ok, :partitioned} -> {:ok, 0}
+      {:error, reason} -> {:error, reason}
+    end
+  end
 
-    build(
-      "`timestamp` >= #{literal(start)} AND `timestamp` < #{literal(finish)}",
-      retention_days,
-      opts
+  @doc "Deletes summaries older than `retention_days` before `now`."
+  @spec prune(pos_integer(), keyword()) :: {:ok, non_neg_integer()} | {:error, term()}
+  def prune(retention_days, opts \\ []) do
+    now = Keyword.get_lazy(opts, :now, &DateTime.utc_now/0)
+    cutoff = DateTime.shift(now, day: -retention_days)
+    sql = "DELETE FROM #{summaries()} WHERE `timestamp` < #{literal(cutoff)}"
+
+    with {:ok, result} <- run(sql, opts), do: {:ok, result.num_rows || 0}
+  end
+
+  @doc false
+  @spec upsert_sql(DateTime.t(), DateTime.t(), pos_integer(), DateTime.t()) :: String.t()
+  def upsert_sql(from, to, retention_days, now) do
+    candidate_floor = candidate_floor(to)
+    retention_floor = DateTime.shift(now, day: -retention_days)
+
+    """
+    INSERT INTO #{summaries()} (
+      trace_id, `timestamp`, root_span_id, root_span_name, root_service_name,
+      root_service_namespace, deployment_environment, root_span_kind,
+      start_time_unix_nano, end_time_unix_nano, duration_ms, status_code,
+      status_message, service_set, span_count, error_count, refreshed_at
     )
+    WITH candidates AS (
+      SELECT t.trace_id, t.span_id, t.parent_span_id, t.name, t.service_name,
+             t.service_namespace, t.deployment_environment, t.kind, t.status_code,
+             t.status_message, t.start_time_unix_nano, t.end_time_unix_nano, t.`timestamp`
+      FROM #{spans()} t
+      WHERE t.trace_id IN (
+          SELECT trace_id FROM #{spans()}
+          WHERE created_at > #{literal(from)} AND created_at <= #{literal(to)}
+            AND `timestamp` >= #{literal(candidate_floor)}
+        )
+        AND t.`timestamp` >= #{literal(candidate_floor)}
+        AND t.`timestamp` >= #{literal(retention_floor)}
+    ),
+    roots AS (
+      SELECT * FROM (
+        SELECT c.*, ROW_NUMBER() OVER (
+          PARTITION BY trace_id
+          ORDER BY (parent_span_id IS NULL) DESC, start_time_unix_nano ASC NULLS LAST, span_id ASC
+        ) AS rn
+        FROM candidates c
+      ) ranked
+      WHERE rn = 1
+    ),
+    aggregated AS (
+      SELECT
+        trace_id,
+        MAX(`timestamp`) AS ts,
+        MIN(start_time_unix_nano) AS start_ns,
+        MAX(end_time_unix_nano) AS end_ns,
+        CASE WHEN COUNT(service_name) = 0 THEN NULL
+          ELSE array_sort(array_distinct(array_filter(
+            x -> x IS NOT NULL AND length(x) <= #{@max_service_set_name_bytes},
+            array_agg(service_name)
+          )))
+        END AS service_set,
+        COUNT(*) AS span_count,
+        SUM(CASE WHEN status_code = 2 THEN 1 ELSE 0 END) AS error_count
+      FROM candidates
+      GROUP BY trace_id
+    )
+    SELECT
+      a.trace_id, a.ts, r.span_id, r.name, r.service_name,
+      COALESCE(r.service_namespace, ''), COALESCE(r.deployment_environment, ''), r.kind,
+      a.start_ns, a.end_ns, CAST(a.end_ns - a.start_ns AS DOUBLE) / 1000000.0,
+      r.status_code, r.status_message, a.service_set, a.span_count, a.error_count,
+      #{literal(now)}
+    FROM aggregated a
+    JOIN roots r ON r.trace_id = a.trace_id
+    """
   end
 
   # `selector` is the WHERE clause, over the span table, of the selected spans.
-  defp build(selector, retention_days, opts) do
-    now = Keyword.get_lazy(opts, :now, &DateTime.utc_now/0)
-
+  defp build(selector, retention_days, now, opts) do
     ctx = %{
       selector: selector,
       retention_floor: DateTime.shift(now, day: -retention_days),
@@ -264,7 +387,7 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
 
   defp candidates_sql(ctx) do
     """
-    SELECT trace_id, span_id, `timestamp` FROM #{spans(ctx.opts)}
+    SELECT trace_id, span_id, `timestamp` FROM #{spans()}
     WHERE #{ctx.selector} AND `timestamp` >= #{literal(ctx.retention_floor)}
     """
   end
@@ -291,10 +414,10 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
     created_at = literal(ctx.created_at)
 
     """
-    INSERT INTO #{summaries(ctx.opts)} (#{Enum.map_join(@summary_columns, ", ", &"`#{&1}`")})
+    INSERT INTO #{summaries()} (#{Enum.map_join(@summary_columns, ", ", &"`#{&1}`")})
     WITH cand AS (#{candidates_sql(ctx, bounds)}),
     existing AS (
-      SELECT s.trace_id, s.day, s.created_at FROM #{summaries(ctx.opts)} s
+      SELECT s.trace_id, s.day, s.created_at FROM #{summaries()} s
       WHERE s.day >= #{literal(bounds.rows_lo)}
         AND s.trace_id IN (SELECT trace_id FROM cand)
     ),
@@ -335,7 +458,7 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
       SELECT t.trace_id, t.span_id, t.parent_span_id, t.name, t.service_name,
              t.service_namespace, t.deployment_environment, t.kind, t.status_code,
              t.status_message, t.start_time_unix_nano, t.end_time_unix_nano, t.`timestamp`
-      FROM #{spans(ctx.opts)} t
+      FROM #{spans()} t
       WHERE t.`timestamp` >= #{literal(bounds.span_lo)} AND t.`timestamp` < #{literal(bounds.span_hi)}
         AND t.`timestamp` >= #{literal(ctx.retention_floor)}
         AND t.trace_id IN (SELECT trace_id FROM written)
@@ -403,10 +526,11 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
 
   defp h, do: @horizon_seconds
 
-  defp spans(opts), do: Keyword.get_lazy(opts, :spans_table, fn -> Env.table("otel_traces") end)
+  defp spans, do: Env.table("otel_traces")
+  defp summaries, do: Env.table("otel_trace_summaries")
 
-  defp summaries(opts),
-    do: Keyword.get_lazy(opts, :summaries_table, fn -> Env.table("otel_trace_summaries") end)
+  # Read through an injected transport, otherwise this node's cached value.
+  defp layout(opts), do: TraceLayout.current(Keyword.take(opts, [:query]))
 
   defp candidate_floor(%DateTime{} = instant),
     do: DateTime.shift(instant, second: -@horizon_seconds)

@@ -268,6 +268,40 @@ defmodule ServiceRadar.Analytics.StarRocks.RetentionTest do
       assert %{last_applied_status: "applied", last_applied_days: 365} = FakeStore.row("flows")
     end
 
+    test "the traces retention keeps the summary table's partitions only on the partitioned trace layout" do
+      # The layout is the summary table's primary key (TraceLayout): the legacy
+      # table is not partitioned, and RefreshTraceSummariesWorker prunes it.
+      for {primary_key, altered} <- [
+            {"trace_id, day", ["otel_traces", "otel_trace_summaries"]},
+            {"trace_id", ["otel_traces"]}
+          ] do
+        start_supervised!({FakeStore, applied_rows()})
+        FakeStore.put("traces", %{days: 30, last_applied_status: "pending"})
+        warehouse = warehouse_query(%{"otel_traces" => 365}, {:ok, %{}})
+
+        query = fn
+          "SELECT TABLE_NAME, SORT_KEY, PRIMARY_KEY FROM information_schema.tables_config" <> _ ->
+            {:ok, %{rows: [["otel_trace_summaries", "timestamp", primary_key]]}}
+
+          sql ->
+            warehouse.(sql)
+        end
+
+        assert :ok =
+                 Retention.reconcile(
+                   store: FakeStore,
+                   seeds: Env.default_retention_days(),
+                   query: query
+                 )
+
+        assert sent_sql() ==
+                 Enum.map(altered, &~s|ALTER TABLE `#{&1}` SET ("partition_live_number" = "30")|)
+
+        assert %{last_applied_status: "applied", last_applied_days: 30} = FakeStore.row("traces")
+        stop_supervised!(FakeStore)
+      end
+    end
+
     test "a schema change running on the table leaves the dataset pending, not failed" do
       start_supervised!({FakeStore, applied_rows()})
       FakeStore.put("flows", %{days: 90, last_applied_status: "pending"})

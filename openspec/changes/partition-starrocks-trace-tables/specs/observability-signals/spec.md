@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: StarRocks trace detail lookups are time-bounded by the trace's fixed day
-On the StarRocks backend, when the trace detail page is opened from the traces list and the listed row carries a `day`, the link SHALL carry that `day` and the page SHALL look up the trace summary within the window from `day` to `day` plus one day plus the summary writer's horizon, and SHALL take only the row whose `(trace_id, day)` matches the link exactly. When no row matches, or the link carries no `day`, the page MUST look the summary up by trace id without a time bound and take the newest row. The span query SHALL always carry a time bound: the window derived from the summary when one is found, otherwise the window of the link's `day` or, without one, the last day. It SHALL return the spans of the trace id within that window, the whole trace as today, under the page's existing 1,000-span cap and truncation notice; spans of every row of the trace are eligible within that cap, so for a split trace the span list can include spans counted in another row's aggregates. When the summary has expired before some of its spans, those spans open through the same bounded raw-span path. On the CNPG backend trace detail SHALL keep its current behavior, and the CNPG summary row shape is unchanged.
+On the StarRocks backend on the partitioned trace layout, when the trace detail page is opened from the traces list and the listed row carries a `day`, the link SHALL carry that `day` and the page SHALL look up the trace summary within the window from `day` to `day` plus one day plus the summary writer's horizon, and SHALL take only the row whose `(trace_id, day)` matches the link exactly. When no row matches, or the link carries no `day`, the page MUST look the summary up by trace id without a time bound and take the newest row. The span query SHALL always carry a time bound: the window derived from the summary when one is found, otherwise the window of the link's `day` or, without one, the last day. It SHALL return the spans of the trace id within that window, the whole trace as today, under the page's existing 1,000-span cap and truncation notice; spans of every row of the trace are eligible within that cap, so for a split trace the span list can include spans counted in another row's aggregates. When the summary has expired before some of its spans, those spans open through the same bounded raw-span path. On the CNPG backend, and on the legacy StarRocks trace layout, trace detail SHALL keep its current behavior and the summary row shape is unchanged.
 
 #### Scenario: Opening a trace from the list
 - **WHEN** a user selects a trace in the traces list with StarRocks enabled
@@ -36,3 +36,7 @@ On the StarRocks backend, when the trace detail page is opened from the traces l
 #### Scenario: CNPG trace detail is unchanged
 - **WHEN** the CNPG backend serves trace detail and no summary is found
 - **THEN** the span query carries no time clause, as it does today
+
+#### Scenario: Legacy StarRocks trace detail is unchanged
+- **WHEN** the StarRocks warehouse is on the legacy trace layout
+- **THEN** summary rows carry no `day` and trace detail behaves as before this change

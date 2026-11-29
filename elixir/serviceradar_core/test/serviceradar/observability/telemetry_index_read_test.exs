@@ -369,7 +369,7 @@ defmodule ServiceRadar.Observability.TelemetryIndexReadTest do
       |> Ash.Query.for_read(:api_index)
       |> Ash.Query.filter(root_service_name == "api")
       |> Ash.Query.sort(timestamp: :desc)
-      |> Ash.Query.set_context(%{starrocks_query: &reply_rows(&1, parent, :summary)})
+      |> Ash.Query.set_context(%{starrocks_query: summary_warehouse(parent, :legacy)})
 
     assert {:ok, [summary]} =
              TelemetryIndexRead.read(
@@ -394,6 +394,45 @@ defmodule ServiceRadar.Observability.TelemetryIndexReadTest do
     assert summary_sql =~ "`error_count`"
     refute summary_sql =~ "`refreshed_at`"
     refute summary_sql =~ "`error_rate`"
+    # The legacy summary table has one row per trace and no `day`.
+    refute summary_sql =~ "`day`"
+    refute summary_sql =~ "ROW_NUMBER"
+    assert summary.day == nil
+  end
+
+  test "serves each trace's newest matching summary, with its day, from the partitioned layout" do
+    with_starrocks(true)
+    parent = self()
+
+    query =
+      OtelTraceSummary
+      |> Ash.Query.for_read(:api_index)
+      |> Ash.Query.filter(root_service_name == "api")
+      |> Ash.Query.sort(timestamp: :desc)
+      |> Ash.Query.page(limit: 10, count: true)
+      |> Ash.Query.set_context(%{starrocks_query: summary_warehouse(parent, :partitioned)})
+
+    assert {:ok, [summary], %{full_count: 1}} =
+             TelemetryIndexRead.read(
+               query,
+               :data_layer_query,
+               index_read_opts(OtelTraceSummary),
+               %{}
+             )
+
+    assert summary.trace_id == "abc123"
+    assert summary.day == ~U[2026-01-01 00:00:00.000000Z]
+
+    assert_received {:sql, rows_sql}
+    # The filter applies to the stored rows, then one row per trace is kept.
+    assert rows_sql =~
+             "ROW_NUMBER() OVER (PARTITION BY s.`trace_id` ORDER BY s.`timestamp` DESC, s.`day` DESC)"
+
+    assert rows_sql =~ "FROM serviceradar.otel_trace_summaries WHERE `root_service_name` = 'api')"
+    assert rows_sql =~ "`day`"
+
+    assert_received {:sql, count_sql}
+    assert count_sql =~ "SELECT COUNT(DISTINCT `trace_id`) FROM serviceradar.otel_trace_summaries"
   end
 
   @sampled_at ~U[2026-01-01 00:00:00.000000Z]
@@ -613,5 +652,35 @@ defmodule ServiceRadar.Observability.TelemetryIndexReadTest do
        ],
        rows: [["abc123", "2026-01-01 00:00:00.000000", "api", "12.5", "3", ~s(["api","db"])]]
      }}
+  end
+
+  # The summary table on `layout`, answering its layout read itself and every
+  # other statement with one summary row (with a `day` when partitioned), or
+  # with a count.
+  defp summary_warehouse(parent, layout) do
+    primary_key = if layout == :partitioned, do: "trace_id, day", else: "trace_id"
+
+    fn
+      "SELECT TABLE_NAME, SORT_KEY, PRIMARY_KEY FROM information_schema.tables_config" <> _ ->
+        {:ok, %{rows: [["otel_trace_summaries", "timestamp", primary_key]]}}
+
+      "SELECT COUNT(" <> _ = sql ->
+        send(parent, {:sql, sql})
+        {:ok, %{columns: ["count"], rows: [[1]]}}
+
+      sql when layout == :partitioned ->
+        {:ok, result} = reply_rows(sql, parent, :summary)
+        day = "2026-01-01 00:00:00"
+
+        {:ok,
+         %{
+           result
+           | columns: result.columns ++ ["day"],
+             rows: Enum.map(result.rows, &(&1 ++ [day]))
+         }}
+
+      sql ->
+        reply_rows(sql, parent, :summary)
+    end
   end
 end

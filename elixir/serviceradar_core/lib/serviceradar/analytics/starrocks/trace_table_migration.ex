@@ -1,55 +1,46 @@
 defmodule ServiceRadar.Analytics.StarRocks.TraceTableMigration do
   @moduledoc """
-  StarRocks schema version 0047: moves `otel_traces` and
-  `otel_trace_summaries` onto the partitioned trace layout (OpenSpec
-  `partition-starrocks-trace-tables`, design Decision 7).
+  StarRocks schema version 0047: gives a warehouse without trace data the
+  partitioned trace layout, and leaves every other warehouse on the legacy
+  layout (`ServiceRadar.Analytics.StarRocks.TraceLayout`; OpenSpec
+  `partition-starrocks-trace-tables`).
 
-  * `otel_traces` keeps its day partitions and primary key, and is sorted by
-    `(timestamp, trace_id)` with a bloom filter on `trace_id`, so a
-    time-bounded scan prunes within a day and a trace lookup stays cheap.
-  * `otel_trace_summaries` gains a stored `day`, is keyed `(trace_id, day)`
-    and partitioned on it. Its rows are re-derived from the spans by
-    `ServiceRadar.Analytics.StarRocks.TraceSummaries`, never copied.
+  A warehouse whose `otel_traces` or `otel_trace_summaries` holds a row is not
+  touched: no DDL and no copy. The step is recorded at once and startup
+  carries on, and every trace reader and writer keeps serving the legacy
+  layout. Moving such a warehouse is a separate, online step, not this one.
 
-  StarRocks can change neither a primary key nor the partitioning with ALTER,
-  so both tables are built beside the old ones under a `__0047` name and
-  swapped in. This is a one-shot step, not a live rebuild: spans and summary
-  writes arriving while it runs may be lost or summarized late, a short gap
-  accepted for the installations this ships to.
+  When both tables hold no rows (a new install runs 0022 and this on the same
+  start; so does an existing warehouse that never received a span), the
+  partitioned tables are created under `__0047` names and swapped in, in an
+  order whose every intermediate state the readers and writers serve:
 
-  Every run reads the layout of the canonical and `__0047` tables from
-  `information_schema` (not their names) and continues from the first step
-  whose result is missing:
-
-    1. Spans copied: an old-layout `otel_traces` is copied into a new-layout
-       `otel_traces__0047`, one in-retention hour a statement, planned from
-       the old table's per-hour counts: an hour the copy already holds as
-       many rows of is skipped, and every planned hour is verified against
-       its planned count.
-    2. Summaries derived: an old-layout `otel_trace_summaries` gets a fresh
-       new-layout `otel_trace_summaries__0047`, derived one event-time day at a
-       time in ascending order from the new-layout spans only (the canonical
-       table once swapped, else the fully copied `__0047` one).
-    3. The trace rollups are dropped (a swap leaves them inactive) and the
-       spans swapped.
-    4. The summaries swapped.
+    1. `otel_trace_summaries__0047` and `otel_traces__0047` created with the
+       partitioned layout.
+    2. The summary table swapped. This is what makes the warehouse
+       `:partitioned`; the node forgets its cached layout.
+    3. The span table swapped, which leaves the rollups over it inactive.
+    4. The spans the old span table (now `otel_traces__0047`) holds carried
+       into the new one: spans written between the emptiness check and the
+       swap. Their `created_at` is set to the carry's instant, so the summary
+       worker summarizes them as just ingested; a summary it had already
+       written for them went with the old summary table.
     5. `traces_stats_5m` and `spans_red_1h` recreated from the newest shipped
-       definition when missing or inactive, given the shipped refresh ALTERs
-       when still on manual refresh, and refreshed synchronously one day
-       partition at a time, oldest first.
-    6. Only then every remaining `__0047` table dropped: after the swaps they
-       hold the old layouts.
+       definition when missing or inactive, and given the shipped refresh
+       ALTERs when not on that schedule. Their scheduled refresh fills them.
+    6. After a pause, for a load that was under way at the swap and commits
+       to the old table, the spans carried again; then both `__0047` tables
+       dropped.
 
-  A warehouse whose canonical tables have the new layout, whose rollups are
-  active on their shipped refresh and that has no `__0047` table is left
-  untouched. A fresh install runs the same steps over the empty tables 0022
-  created.
-
-  `PartitionRebuild` leaves these two tables to this step.
+  Each run reads the layout of the four tables from `information_schema`, not
+  their names. Once the summary table is partitioned, a run finishes steps 3
+  to 6 whatever the tables hold. Before that, a partitioned `__0047` table
+  left by an interrupted run is dropped (nothing writes it) and the
+  emptiness check decides again.
   """
 
   alias ServiceRadar.Analytics.StarRocks.Schema
-  alias ServiceRadar.Analytics.StarRocks.TraceSummaries
+  alias ServiceRadar.Analytics.StarRocks.TraceLayout
 
   require Logger
 
@@ -59,18 +50,9 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableMigration do
   @summaries "otel_trace_summaries"
   @suffix "__0047"
   @rollups ["traces_stats_5m", "spans_red_1h"]
-  @layouts %{
-    "otel_traces" => %{
-      partition: ["timestamp"],
-      sort: ["timestamp", "trace_id"],
-      primary: ["trace_id", "span_id", "timestamp"]
-    },
-    "otel_trace_summaries" => %{
-      partition: ["day"],
-      sort: ["timestamp"],
-      primary: ["trace_id", "day"]
-    }
-  }
+  # How long a load that began before the span swap is given to commit to the
+  # old table before its rows are carried the second time.
+  @carry_pause_ms 5_000
 
   # The span columns are 0022's, with 0041's widened text. The bucket count
   # is 0039's for spans. A day of summaries is a fraction of a day of spans
@@ -165,207 +147,153 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableMigration do
   @doc """
   Runs the step. `state` is the migrator's: `:query`, `:database`,
   `:replication_num`, `:migrations` (for the rollup definitions),
-  `:retention_days` (`[{table, days}]`) and `:still_locked`, called before
-  every statement.
+  `:retention_days` (`[{table, days}]`; the `otel_traces` entry sizes both
+  new tables), `:sleep`, and `:still_locked`, called before every statement.
   """
   @spec run(map()) :: :ok | {:error, term()}
   def run(state) do
-    state = Map.put(state, :now, Map.get_lazy(state, :now, &DateTime.utc_now/0))
+    with {:ok, tables} <- tables(state) do
+      case {tables[@spans], tables[@summaries]} do
+        {nil, _summaries} -> {:error, {:missing_table, @spans}}
+        {_spans, nil} -> {:error, {:missing_table, @summaries}}
+        {_spans, :partitioned} -> finish(state)
+        {_spans, :legacy} -> choose(state, tables)
+      end
+    end
+  end
 
-    with {:ok, layout} <- layout(state) do
-      if done?(state, layout) do
-        :ok
+  # Before the summary swap: partitioned only when both tables are empty.
+  defp choose(state, tables) do
+    with :ok <- drop_unswapped(state, tables),
+         {:ok, empty?} <- empty?(state) do
+      if empty? do
+        Logger.info("StarRocks trace tables hold no rows; creating them partitioned")
+
+        with :ok <- create(state, @summaries, @summaries_ddl),
+             :ok <- create(state, @spans, @spans_ddl),
+             :ok <- swap(state, @summaries) do
+          TraceLayout.forget()
+          finish(state)
+        end
       else
-        Logger.info("Moving the StarRocks trace tables onto the partitioned layout")
-
-        with :ok <- copy_spans(state, layout),
-             :ok <- derive_summaries(state),
-             :ok <- swap_spans(state),
-             :ok <- swap_summaries(state),
-             :ok <- converge_rollups(state),
-             :ok <- cleanup(state) do
-          Logger.info("StarRocks trace tables are on the partitioned layout")
-          :ok
-        end
+        Logger.info("StarRocks trace tables hold data; they stay on the legacy layout")
+        :ok
       end
     end
   end
 
-  defp done?(state, layout) do
-    layout[@spans] == :new and layout[@summaries] == :new and
-      not Map.has_key?(layout, tmp(@spans)) and not Map.has_key?(layout, tmp(@summaries)) and
-      match?({:ok, []}, pending_rollups(state))
+  defp drop_unswapped(state, tables) do
+    statements =
+      for table <- [@spans, @summaries], tables[tmp(table)] == :partitioned do
+        "DROP TABLE IF EXISTS #{qualified(state, tmp(table))} FORCE"
+      end
+
+    exec_all(state, statements)
   end
 
-  # 1. Spans copied into a new-layout `otel_traces__0047`.
-  defp copy_spans(state, layout) do
-    case {layout[@spans], layout[tmp(@spans)]} do
-      {:new, _tmp} ->
+  defp empty?(state) do
+    Enum.reduce_while([@spans, @summaries], {:ok, true}, fn table, {:ok, true} ->
+      case query(state, "SELECT 1 FROM #{qualified(state, table)} LIMIT 1") do
+        {:ok, %{rows: []}} -> {:cont, {:ok, true}}
+        {:ok, %{rows: [_ | _]}} -> {:halt, {:ok, false}}
+        {:ok, other} -> {:halt, {:error, {:unexpected_result, table, other}}}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
+  end
+
+  # After the summary swap: steps 3 to 6, each a no-op once done.
+  defp finish(state) do
+    with :ok <- swap_spans(state),
+         {:ok, tables} <- tables(state),
+         :ok <- carry(state, tables),
+         :ok <- converge_rollups(state) do
+      cleanup(state, tables)
+    end
+  end
+
+  defp swap_spans(state) do
+    with {:ok, tables} <- tables(state) do
+      case {tables[@spans], tables[tmp(@spans)]} do
+        {:partitioned, _tmp} ->
+          :ok
+
+        {:legacy, :partitioned} ->
+          swap(state, @spans)
+
+        {:legacy, nil} ->
+          with :ok <- create(state, @spans, @spans_ddl), do: swap(state, @spans)
+
+        # Two legacy span tables: neither is this step's, and neither is
+        # dropped.
+        {:legacy, :legacy} ->
+          {:error, {:unexpected_layout, tmp(@spans)}}
+      end
+    end
+  end
+
+  # The old span table's rows into the new one, as spans ingested now. A
+  # carry is an upsert on the primary key, so carrying twice is harmless.
+  defp carry(state, tables) do
+    if tables[tmp(@spans)] == :legacy do
+      with {:ok, columns} <- shared_columns(state, tmp(@spans), @spans) do
+        now = literal(DateTime.utc_now())
+        list = Enum.map_join(columns, ", ", &"`#{&1}`")
+
+        select =
+          Enum.map_join(columns, ", ", fn
+            "created_at" -> "#{now} AS `created_at`"
+            column -> "`#{column}`"
+          end)
+
+        exec(
+          state,
+          "INSERT INTO #{qualified(state, @spans)} (#{list}) " <>
+            "SELECT #{select} FROM #{qualified(state, tmp(@spans))}"
+        )
+      end
+    else
+      :ok
+    end
+  end
+
+  defp cleanup(state, tables) do
+    case Enum.filter([@spans, @summaries], &Map.has_key?(tables, tmp(&1))) do
+      [] ->
         :ok
 
-      {nil, _tmp} ->
-        {:error, {:missing_table, @spans}}
+      leftovers ->
+        state.sleep.(@carry_pause_ms)
 
-      {:old, tmp_layout} ->
-        with :ok <- drop_unless_new(state, tmp(@spans), tmp_layout),
-             :ok <- exec(state, ddl(state, @spans_ddl, tmp(@spans))) do
-          sync_span_hours(state)
+        with :ok <- carry(state, tables) do
+          exec_all(
+            state,
+            Enum.map(leftovers, &"DROP TABLE IF EXISTS #{qualified(state, tmp(&1))} FORCE")
+          )
         end
     end
   end
 
-  # Plans from the old span table's in-retention row count per hour, copies
-  # every planned hour the copy holds fewer rows of, one hour a statement,
-  # then verifies each planned hour against its planned count. A copy is an
-  # upsert on the primary key, so a repeated hour is harmless, and spans that
-  # arrive after the plan can only add rows; the live source is never
-  # counted again.
-  defp sync_span_hours(state) do
-    with {:ok, columns} <- shared_columns(state, @spans, tmp(@spans)),
-         {:ok, days} <- span_days(state, @spans),
-         {:ok, planned} <- hour_counts(state, @spans, days),
-         {:ok, copied} <- hour_counts(state, tmp(@spans), days),
-         :ok <- copy_hours(state, columns, short_hours(planned, copied)),
-         {:ok, copied} <- hour_counts(state, tmp(@spans), days) do
-      case short_hours(planned, copied) do
-        [] -> :ok
-        hours -> {:error, {:span_copy_incomplete, hours}}
-      end
+  # A fresh `__0047` table of `table` on the partitioned layout, kept for the
+  # traces retention so no partition is expired on the DDL's default.
+  defp create(state, table, template) do
+    sql =
+      template
+      |> String.replace("<table>", tmp(table))
+      |> String.replace("<days>", Integer.to_string(retention(state, @spans)))
+      |> Schema.retarget(state.database, state.replication_num)
+
+    with :ok <- exec(state, "DROP TABLE IF EXISTS #{qualified(state, tmp(table))} FORCE") do
+      exec(state, sql)
     end
   end
 
-  defp short_hours(planned, copied) do
-    planned
-    |> Enum.filter(fn {hour, count} -> Map.get(copied, hour, 0) < count end)
-    |> Enum.map(fn {hour, _count} -> hour end)
-    |> Enum.sort()
-  end
+  defp swap(state, table),
+    do: exec(state, "ALTER TABLE #{qualified(state, table)} SWAP WITH #{tmp(table)}")
 
-  defp copy_hours(state, columns, hours) do
-    list = Enum.map_join(columns, ", ", &"`#{&1}`")
-
-    if hours != [] do
-      Logger.info("StarRocks trace migration: copying #{length(hours)} hours of spans")
-    end
-
-    Enum.reduce_while(hours, :ok, fn hour, :ok ->
-      sql =
-        "INSERT INTO #{qualified(state, tmp(@spans))} (#{list}) " <>
-          "SELECT #{list} FROM #{qualified(state, @spans)} " <>
-          "WHERE `timestamp` >= '#{hour}' AND `timestamp` < DATE_ADD('#{hour}', INTERVAL 1 HOUR) " <>
-          "AND #{retention_floor(state, @spans)}"
-
-      case exec(state, sql) do
-        :ok -> {:cont, :ok}
-        {:error, reason} -> {:halt, {:error, {:copy_spans, hour, reason}}}
-      end
-    end)
-  end
-
-  # 2. Summaries re-derived into a fresh new-layout `otel_trace_summaries__0047`.
-  defp derive_summaries(state) do
-    with {:ok, layout} <- layout(state) do
-      case layout[@summaries] do
-        :new ->
-          :ok
-
-        nil ->
-          {:error, {:missing_table, @summaries}}
-
-        :old ->
-          with {:ok, source} <- span_source(layout),
-               :ok <-
-                 exec(state, "DROP TABLE IF EXISTS #{qualified(state, tmp(@summaries))} FORCE"),
-               :ok <- exec(state, ddl(state, @summaries_ddl, tmp(@summaries))) do
-            derive_days(state, source)
-          end
-      end
-    end
-  end
-
-  # Summaries are derived from new-layout spans only: the canonical table once
-  # it is swapped, otherwise the copy, which this run's step 1 has just
-  # verified against its plan.
-  defp span_source(layout) do
-    cond do
-      layout[@spans] == :new -> {:ok, @spans}
-      layout[tmp(@spans)] == :new -> {:ok, tmp(@spans)}
-      true -> {:error, :no_new_layout_span_table}
-    end
-  end
-
-  defp derive_days(state, source) do
-    with {:ok, days} <- span_days(state, source) do
-      if days != [] do
-        Logger.info("StarRocks trace migration: deriving summaries for #{length(days)} days")
-      end
-
-      opts = [
-        query: &query(state, &1),
-        spans_table: qualified(state, source),
-        summaries_table: qualified(state, tmp(@summaries)),
-        now: state.now
-      ]
-
-      Enum.reduce_while(days, :ok, fn day, :ok ->
-        case TraceSummaries.derive_day(day, retention(state, @summaries), opts) do
-          {:ok, _written} -> {:cont, :ok}
-          {:error, reason} -> {:halt, {:error, {:derive_summaries, day, reason}}}
-        end
-      end)
-    end
-  end
-
-  # 3. Rollups dropped, spans swapped. The copy is planned, run and verified
-  # again first, which carries most spans written since; any written after
-  # that plan are the accepted gap.
-  defp swap_spans(state) do
-    with {:ok, layout} <- layout(state) do
-      case {layout[@spans], layout[tmp(@spans)]} do
-        {:old, :new} ->
-          with :ok <- sync_span_hours(state),
-               :ok <- drop_rollups(state) do
-            exec(state, "ALTER TABLE #{qualified(state, @spans)} SWAP WITH #{tmp(@spans)}")
-          end
-
-        {:old, _other} ->
-          {:error, :span_copy_missing}
-
-        _swapped ->
-          :ok
-      end
-    end
-  end
-
-  # 4. Summaries swapped.
-  defp swap_summaries(state) do
-    with {:ok, layout} <- layout(state) do
-      case {layout[@summaries], layout[tmp(@summaries)]} do
-        {:old, :new} ->
-          exec(state, "ALTER TABLE #{qualified(state, @summaries)} SWAP WITH #{tmp(@summaries)}")
-
-        {:old, _other} ->
-          {:error, :summary_derivation_missing}
-
-        _swapped ->
-          :ok
-      end
-    end
-  end
-
-  defp drop_rollups(state) do
-    Enum.reduce_while(@rollups, :ok, fn view, :ok ->
-      case exec(state, "DROP MATERIALIZED VIEW IF EXISTS #{qualified(state, view)}") do
-        :ok -> {:cont, :ok}
-        error -> {:halt, error}
-      end
-    end)
-  end
-
-  # 5. Each rollup recreated when missing or inactive, given its shipped
-  # refresh ALTERs unless it already runs on their schedule, and refreshed to
-  # completion. Runs whenever the step is not done, so a run that stopped
-  # after a CREATE still gets the ALTER and the refresh.
+  # Each rollup recreated when missing or inactive, and given its shipped
+  # refresh ALTERs unless it already runs on their schedule, so a run that
+  # stopped after a CREATE still gets the ALTER.
   defp converge_rollups(state) do
     Enum.reduce_while(@rollups, :ok, fn view, :ok ->
       case converge_rollup(state, view) do
@@ -379,53 +307,10 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableMigration do
     with {:ok, {create, alters}} <- rollup_statements(state, view),
          {:ok, current} <- rollup_state(state, view),
          :ok <- maybe_create(state, view, current, create),
-         {:ok, current} <- rollup_state(state, view),
-         :ok <- maybe_alter(state, current, alters),
-         {:ok, days} <- span_days(state, @spans) do
-      refresh_days(state, view, days)
+         {:ok, current} <- rollup_state(state, view) do
+      maybe_alter(state, current, alters)
     end
   end
-
-  # A synchronous refresh does not batch partitions, so the initial refresh
-  # runs one day partition per statement, oldest first, as the shipped
-  # "partition_refresh_number" = "1" does asynchronously.
-  defp refresh_days(state, view, days) do
-    Enum.reduce_while(days, :ok, fn day, :ok ->
-      {from, to} = day_range(day)
-
-      sql =
-        "REFRESH MATERIALIZED VIEW #{qualified(state, view)} " <>
-          "PARTITION START (#{from}) END (#{to}) WITH SYNC MODE"
-
-      case exec(state, sql) do
-        :ok -> {:cont, :ok}
-        error -> {:halt, error}
-      end
-    end)
-  end
-
-  # The in-retention event-time days of a span table, oldest first, read
-  # from its day partitions (`pYYYYMMDD`) rather than from the spans.
-  defp span_days(state, table) do
-    sql =
-      "SELECT PARTITION_NAME FROM information_schema.partitions_meta " <>
-        "WHERE DB_NAME = '#{state.database}' AND TABLE_NAME = '#{table}'"
-
-    floor_day = state.now |> DateTime.shift(day: -retention(state, @spans)) |> DateTime.to_date()
-
-    with {:ok, %{rows: rows}} <- query(state, sql) do
-      days =
-        for [name | _] <- rows,
-            [_, digits] <- [Regex.run(~r/^p(\d{8})$/, to_string(name))],
-            {:ok, day} <- [Date.from_iso8601(day_text(digits))],
-            Date.compare(day, floor_day) != :lt,
-            do: day
-
-      {:ok, days |> Enum.uniq() |> Enum.sort(Date)}
-    end
-  end
-
-  defp day_text(<<y::binary-4, m::binary-2, d::binary-2>>), do: "#{y}-#{m}-#{d}"
 
   defp maybe_create(_state, _view, %{active?: true}, _create), do: :ok
 
@@ -441,27 +326,6 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableMigration do
 
   defp maybe_alter(state, %{ddl: ddl}, alters) do
     if scheduled?(ddl, alters), do: :ok, else: exec_all(state, alters)
-  end
-
-  # The rollups still to converge: missing, inactive or not on their shipped
-  # refresh schedule.
-  defp pending_rollups(state) do
-    Enum.reduce_while(@rollups, {:ok, []}, fn view, {:ok, pending} ->
-      with {:ok, {_create, alters}} <- rollup_statements(state, view),
-           {:ok, current} <- rollup_state(state, view) do
-        case current do
-          %{active?: true, ddl: ddl} ->
-            if scheduled?(ddl, alters),
-              do: {:cont, {:ok, pending}},
-              else: {:cont, {:ok, [view | pending]}}
-
-          _other ->
-            {:cont, {:ok, [view | pending]}}
-        end
-      else
-        {:error, reason} -> {:halt, {:error, reason}}
-      end
-    end)
   end
 
   # :missing, or whether the view is active and its definition as StarRocks
@@ -525,92 +389,9 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableMigration do
     end
   end
 
-  # 6. Cleanup, only after both rollups converged.
-  defp cleanup(state) do
-    exec_all(state, [
-      "DROP TABLE IF EXISTS #{qualified(state, tmp(@spans))} FORCE",
-      "DROP TABLE IF EXISTS #{qualified(state, tmp(@summaries))} FORCE"
-    ])
-  end
-
-  # The four tables -> :new or :old; a table missing from the map does not
-  # exist. A table is :new only when its partition key, sort key and primary
-  # key are all the new layout's; a `__0047` table is held to its canonical
-  # table's.
-  defp layout(state) do
-    names = Enum.map_join([@spans, @summaries, tmp(@spans), tmp(@summaries)], ", ", &"'#{&1}'")
-
-    sql =
-      "SELECT TABLE_NAME, PARTITION_KEY, SORT_KEY, PRIMARY_KEY FROM information_schema.tables_config " <>
-        "WHERE TABLE_SCHEMA = '#{state.database}' AND TABLE_NAME IN (#{names})"
-
-    with {:ok, %{rows: rows}} <- query(state, sql) do
-      {:ok,
-       Map.new(rows, fn [table, partition_key, sort_key, primary_key | _] ->
-         table = to_string(table)
-
-         actual = %{
-           partition: key_columns(partition_key),
-           sort: key_columns(sort_key),
-           primary: key_columns(primary_key)
-         }
-
-         wanted = Map.fetch!(@layouts, String.replace_suffix(table, @suffix, ""))
-         {table, if(actual == wanted, do: :new, else: :old)}
-       end)}
-    end
-  end
-
-  defp key_columns(value) do
-    value
-    |> to_string()
-    |> String.split(",")
-    |> Enum.map(&(&1 |> String.trim() |> String.trim("`") |> String.downcase()))
-    |> Enum.reject(&(&1 == ""))
-  end
-
-  defp drop_unless_new(_state, _table, :new), do: :ok
-  defp drop_unless_new(_state, _table, nil), do: :ok
-
-  defp drop_unless_new(state, table, _old),
-    do: exec(state, "DROP TABLE IF EXISTS #{qualified(state, table)} FORCE")
-
-  # Row counts per in-retention hour of `days`, one day a statement, as
-  # `%{"YYYY-MM-DD HH:00:00" => count}`.
-  defp hour_counts(state, table, days) do
-    Enum.reduce_while(days, {:ok, %{}}, fn day, {:ok, counts} ->
-      {from, to} = day_range(day)
-
-      sql =
-        "SELECT date_trunc('hour', `timestamp`), COUNT(*) FROM #{qualified(state, table)} " <>
-          "WHERE `timestamp` >= #{from} AND `timestamp` < #{to} " <>
-          "AND #{retention_floor(state, @spans)} GROUP BY 1"
-
-      case query(state, sql) do
-        {:ok, %{rows: rows}} ->
-          day_counts = Map.new(rows, fn [hour, n | _] -> {hour_text(hour), to_integer(n)} end)
-          {:cont, {:ok, Map.merge(counts, day_counts)}}
-
-        {:error, reason} ->
-          {:halt, {:error, reason}}
-      end
-    end)
-  end
-
-  defp hour_text(%NaiveDateTime{} = hour), do: Calendar.strftime(hour, "%Y-%m-%d %H:00:00")
-  defp hour_text(%DateTime{} = hour), do: Calendar.strftime(hour, "%Y-%m-%d %H:00:00")
-  defp hour_text(hour), do: hour |> to_string() |> String.slice(0, 13) |> Kernel.<>(":00:00")
-
-  defp retention_floor(state, table) do
-    from = DateTime.shift(state.now, day: -retention(state, table))
-    "`timestamp` >= #{literal(from)}"
-  end
-
-  defp retention(state, table) do
-    case List.keyfind(state.retention_days, table, 0) do
-      {^table, days} -> days
-      nil -> raise ArgumentError, "no retention days supplied for #{table}"
-    end
+  defp tables(state) do
+    names = [@spans, @summaries, tmp(@spans), tmp(@summaries)]
+    TraceLayout.tables(&query(state, &1), state.database, names)
   end
 
   defp shared_columns(state, from, to) do
@@ -633,19 +414,15 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableMigration do
     end
   end
 
-  defp ddl(state, template, table) do
-    days = retention(state, String.replace_suffix(table, @suffix, ""))
-
-    template
-    |> String.replace("<table>", table)
-    |> String.replace("<days>", Integer.to_string(days))
-    |> Schema.retarget(state.database, state.replication_num)
+  defp retention(state, table) do
+    case List.keyfind(state.retention_days, table, 0) do
+      {^table, days} -> days
+      nil -> raise ArgumentError, "no retention days supplied for #{table}"
+    end
   end
 
   defp tmp(table), do: table <> @suffix
   defp qualified(state, table), do: "#{state.database}.#{table}"
-
-  defp day_range(%Date{} = day), do: {"'#{day} 00:00:00'", "'#{Date.add(day, 1)} 00:00:00'"}
 
   # A UTC DATETIME literal with microseconds, as the summary builder renders it.
   defp literal(%DateTime{} = instant) do
@@ -654,9 +431,6 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableMigration do
     fraction = micros |> Integer.to_string() |> String.pad_leading(6, "0")
     "'" <> Calendar.strftime(naive, "%Y-%m-%d %H:%M:%S") <> "." <> fraction <> "'"
   end
-
-  defp to_integer(value) when is_integer(value), do: value
-  defp to_integer(value), do: value |> to_string() |> String.to_integer()
 
   defp exec_all(state, statements) do
     Enum.reduce_while(statements, :ok, fn sql, :ok ->
