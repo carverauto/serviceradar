@@ -632,7 +632,7 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableMigration do
   # Every statement goes through here: the migration lock lives in PostgreSQL
   # and can be lost while this runs, so it is checked before each one.
   defp query(state, sql) do
-    Map.get(state, :still_locked, fn -> :ok end).()
+    state.still_locked.()
     state.query.(sql)
   end
 

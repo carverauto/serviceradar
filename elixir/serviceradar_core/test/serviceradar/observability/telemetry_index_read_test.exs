@@ -14,6 +14,7 @@ defmodule ServiceRadar.Observability.TelemetryIndexReadTest do
   alias ServiceRadar.Observability.TimeseriesMetric
   alias ServiceRadar.Observability.TimeseriesMetricDiskHourly
   alias ServiceRadar.Observability.TimeseriesMetricHourly
+  alias ServiceRadar.Observability.WarehouseOnlyAttributes
 
   require Ash.Query
 
@@ -388,7 +389,7 @@ defmodule ServiceRadar.Observability.TelemetryIndexReadTest do
 
     assert_received {:sql, summary_sql}
     assert summary_sql =~ "FROM serviceradar.otel_trace_summaries"
-    assert summary_sql =~ "WHERE `span_count` > 0 AND (`root_service_name` = 'api')"
+    assert summary_sql =~ "WHERE `root_service_name` = 'api'"
     assert summary_sql =~ "ORDER BY `timestamp` DESC"
     assert summary_sql =~ "`service_set`"
     assert summary_sql =~ "`error_count`"
@@ -396,7 +397,7 @@ defmodule ServiceRadar.Observability.TelemetryIndexReadTest do
     refute summary_sql =~ "`error_rate`"
   end
 
-  test "warehouse summary pages leave out retired rows and id each live day of a trace" do
+  test "the warehouse summary index serves each trace once, under its trace id" do
     with_starrocks(true)
 
     parent = self()
@@ -410,21 +411,18 @@ defmodule ServiceRadar.Observability.TelemetryIndexReadTest do
           send(parent, {:sql, sql})
 
           if String.contains?(sql, "COUNT(*)") do
-            {:ok, %{columns: ["COUNT(*)"], rows: [[2]]}}
+            {:ok, %{columns: ["COUNT(*)"], rows: [[1]]}}
           else
             {:ok,
              %{
-               columns: ["trace_id", "span_count", "day"],
-               rows: [
-                 ["abc123", "2", "2026-01-01 00:00:00"],
-                 ["abc123", "1", "2026-01-03 00:00:00"]
-               ]
+               columns: ["trace_id", "timestamp", "span_count", "day"],
+               rows: [["abc123", "2026-01-03 02:00:00.000000", "1", "2026-01-03 00:00:00"]]
              }}
           end
         end
       })
 
-    assert {:ok, records, %{full_count: 2}} =
+    assert {:ok, [record], %{full_count: 1}} =
              TelemetryIndexRead.read(
                query,
                :data_layer_query,
@@ -432,37 +430,56 @@ defmodule ServiceRadar.Observability.TelemetryIndexReadTest do
                %{}
              )
 
-    # Retired rows carry span_count = 0 and are filtered before paging and counting.
+    assert record.day == ~U[2026-01-03 00:00:00.000000Z]
+
+    warehouse =
+      WarehouseOnlyAttributes.prepare(
+        Ash.Query.new(OtelTraceSummary),
+        [table: "otel_trace_summaries", attributes: [:day]],
+        %{}
+      )
+
+    assert :day in warehouse.select
+
+    # The table holds a row per trace and day: the page and its count read
+    # one row per trace, the newest live one, so ids cannot repeat.
+    newest_per_trace =
+      "(SELECT * FROM (SELECT s.*, ROW_NUMBER() OVER (PARTITION BY s.`trace_id` " <>
+        "ORDER BY s.`timestamp` DESC, s.`day` DESC) AS trace_row " <>
+        "FROM serviceradar.otel_trace_summaries s WHERE s.`span_count` > 0) ranked " <>
+        "WHERE trace_row = 1) trace_summaries"
+
     assert_received {:sql, data_sql}
-    assert data_sql =~ "FROM serviceradar.otel_trace_summaries WHERE `span_count` > 0"
+    assert data_sql =~ "FROM " <> newest_per_trace
     assert_received {:sql, count_sql}
+    assert count_sql == "SELECT COUNT(*) FROM " <> newest_per_trace
 
-    assert count_sql ==
-             "SELECT COUNT(*) FROM serviceradar.otel_trace_summaries WHERE `span_count` > 0"
+    assert [%{"id" => "abc123", "attributes" => %{"day" => day}}] =
+             serialize(OtelTraceSummary, [prepared_record(OtelTraceSummary, record)])["data"]
 
-    body = serialize(OtelTraceSummary, Enum.map(records, &prepared_record(OtelTraceSummary, &1)))
+    assert day =~ "2026-01-03"
+  end
 
-    assert Enum.map(body["data"], & &1["id"]) == ["abc123:2026-01-01", "abc123:2026-01-03"]
-    assert Enum.map(records, & &1.trace_id) == ["abc123", "abc123"]
-
+  test "the summary index serves the trace id as the id and no day from CNPG" do
     with_starrocks(false)
-    cnpg = struct(OtelTraceSummary, %{trace_id: "abc123", span_count: 2})
 
-    cnpg_query =
-      OtelTraceSummary
-      |> Ash.Query.for_read(:api_index)
-      |> Ash.Query.set_context(%{cnpg_read: fn _data_layer_query -> {:ok, [cnpg]} end})
+    opts = [table: "otel_trace_summaries", attributes: [:day]]
+    query = WarehouseOnlyAttributes.prepare(Ash.Query.new(OtelTraceSummary), opts, %{})
+    refute :day in (query.select || [])
 
-    assert {:ok, [cnpg_record]} =
-             TelemetryIndexRead.read(
-               cnpg_query,
-               :data_layer_query,
-               index_read_opts(OtelTraceSummary),
-               %{}
-             )
+    record =
+      struct(OtelTraceSummary, %{
+        trace_id: "abc123",
+        span_count: 2,
+        day: %Ash.NotLoaded{field: :day, type: :attribute, resource: OtelTraceSummary}
+      })
 
-    body = serialize(OtelTraceSummary, [prepared_record(OtelTraceSummary, cnpg_record)])
-    assert [%{"id" => "abc123"}] = body["data"]
+    [hook] = query.after_action
+    assert {:ok, [served]} = hook.(query, [record])
+    assert served.day == nil
+
+    assert [%{"id" => "abc123"}] =
+             serialize(OtelTraceSummary, [prepared_record(OtelTraceSummary, served)])["data"]
   end
 
   @sampled_at ~U[2026-01-01 00:00:00.000000Z]
@@ -692,20 +709,9 @@ defmodule ServiceRadar.Observability.TelemetryIndexReadTest do
          "root_service_name",
          "duration_ms",
          "span_count",
-         "service_set",
-         "day"
+         "service_set"
        ],
-       rows: [
-         [
-           "abc123",
-           "2026-01-01 00:00:00.000000",
-           "api",
-           "12.5",
-           "3",
-           ~s(["api","db"]),
-           "2026-01-01 00:00:00"
-         ]
-       ]
+       rows: [["abc123", "2026-01-01 00:00:00.000000", "api", "12.5", "3", ~s(["api","db"])]]
      }}
   end
 end

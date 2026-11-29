@@ -39,11 +39,12 @@ The layout in `priv/starrocks/0022_otel_traces.sql` causes this:
   requested `date_trunc('day', timestamp)` key, midnight move and
   timestamp-bearing list link (design Decision 1).
 - One summary builder, shared by the writer and the migration, assigns every
-  span to exactly one row: the existing row with the greatest day whose
+  span to exactly one row: the existing row with the earliest day whose
   window (its day widened by a single late-span horizon the writer owns)
   contains it, or a new row. Unowned spans are consumed in successive row
   windows until every selected span has a row. Each row's aggregates cover
-  only its own spans, and a row emptied by a newer one is retired. The
+  only its own spans, and a later row never takes a span from an earlier
+  one, so rows only gain spans. The
   writer still selects only spans inside its existing four-hour candidate
   floor, so a span arriving later than that does not update its row, as
   today (design Decision 2).

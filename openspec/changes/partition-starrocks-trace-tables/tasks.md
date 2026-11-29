@@ -41,13 +41,12 @@
       under the larger value remain.
 - [ ] 3.2 One summary builder for writer and migration: select, as today,
       the spans ingested in the window at or after the candidate floor;
-      assign each selected span to the live
-      row with the greatest day whose window `[day - H, day + 1 day + H)`
+      assign each selected span to the
+      row with the earliest day whose window `[day - H, day + 1 day + H)`
       contains it; consume the rest in successive row windows, creating a row
       per window with `day` = date of its earliest span; recompute every row
-      whose owned spans changed from the spans it owns; retire a row left
-      owning no span at or after its day (`span_count = 0`) and reassign its
-      remaining spans.
+      that can hold a selected span from all the spans it owns. Rows only
+      gain spans; nothing is retired.
 - [ ] 3.3 The watermark advances only after every selected span has a row.
 - [ ] 3.4 Remove the warehouse summary `prune` and its call in
       `RefreshTraceSummariesWorker`; keep the CNPG branch.
@@ -55,12 +54,11 @@
       midnight and keep the first `day`; a late span stamped earlier than the
       row's first span joins the row; one refresh with unowned spans on two
       distant days creates two rows; with rows for D and D plus one, a late
-      span in both windows counts only in D plus one's row and D's row is
-      recomputed without it; a new row that takes every span of an older row
-      from its day onward retires that row; a span stamped more than a day
+      span in both windows counts in D's row; a later row never takes a span
+      from an earlier one; a span stamped more than a day
       plus the horizon in the future starts a row of its own day and leaves
       the ordinary span's key alone; a span ingested after the candidate
-      floor passed its timestamp does not update its row; every live row
+      floor passed its timestamp does not update its row; every row
       satisfies
       `day <= timestamp` and `date(timestamp - H) <= day`.
 
@@ -75,7 +73,7 @@
       from `SrqlRunner` and web-ng's SRQL client in StarRocks mode.
 - [ ] 5.2 `summary_rows_sql` and `summary_stats_sql` add
       `day >= date_trunc('day', start - H) AND day <= end` when a time range
-      is present, skip retired rows (`span_count = 0`), and reject a StarRocks summary request without the horizon.
+      is present, keep `span_count > 0` as a guard, and reject a StarRocks summary request without the horizon.
 - [ ] 5.3 Tests: for a worked example (window and horizon chosen by hand) the
       SQL carries the expected bound; a request without the horizon is
       rejected; parity fixtures, including rows whose newest span lies past
@@ -111,7 +109,7 @@
       `date(end)` (three dates near midnight, two otherwise).
 - [ ] 7.3 Confirm every summary satisfies `day <= timestamp` and
       `date(timestamp - H) <= day`, that every span belongs to exactly one
-      live row, and record how many traces have more than one row (the split
+      row, and record how many traces have more than one row (the split
       frequency).
 - [ ] 7.4 Confirm summary partitions expire with `otel_traces` and the
       warehouse audit log shows no row-level `DELETE` of any kind against

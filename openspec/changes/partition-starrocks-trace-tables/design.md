@@ -54,22 +54,20 @@ exposed as `TraceSummaries.horizon_seconds/0`. It is the single definition.
 SRQL and web-ng receive it from that module; neither holds a literal.
 
 A row with day `D` has the **row window** `W(D) = [D - H, D + 1 day + H)`.
-A span **belongs** to the existing row of its trace with the greatest day
+A span **belongs** to the existing row of its trace with the earliest day
 whose window contains it; a span no such row contains starts a new row
-(Decision 2). A span counts in at most one row, and a row's aggregates are
+(Decision 2). A later row therefore never takes a span from an earlier one,
+and rows only gain spans. A span counts in at most one row, and a row's aggregates are
 computed from the spans that belong to it and no others. A span stamped in
 the future is an ordinary span: if it lies outside every row's window it
 starts a row of its own day, so the window bound below still holds. Only
 spans the writer selects (Decision 2) create or update rows; a span that
-arrives too late to be selected may have no row. A row that no longer owns any span at or after its own day is
-**retired** (Decision 2): it is rewritten with `span_count = 0`, ignored when
-spans are assigned, and excluded by every StarRocks summary reader.
+arrives too late to be selected may have no row.
 
-Every live (not retired) StarRocks summary row therefore satisfies, with
-`day` a UTC midnight:
+Every StarRocks summary row therefore satisfies, with `day` a UTC midnight:
 
-- **I1** `day <= timestamp`, because it owns a span at or after its day and
-  `timestamp` is its newest span.
+- **I1** `day <= timestamp`, because a row is created from a span on its
+  day, keeps it, and `timestamp` is its newest span.
 - **I2** `timestamp - H < day + 1 day`, that is `date(timestamp - H) <= day`,
   because every span it owns lies in `W(D)`.
 
@@ -120,31 +118,28 @@ The migration selects every span of one event-time day (Decision 7).
 
 For each trace with selected spans:
 
-1. Look up the trace's live rows whose window can contain a selected span.
-   The bounds are `day > <earliest selected> - 1 day - H` and
-   `day <= <newest selected> + H`. For example, with `H` of 4 hours, a
-   Tuesday 02:00 span can belong to a Monday row, whose window ends at
-   Tuesday 04:00.
-2. A selected span belongs to the live row with the greatest day whose
-   window contains it. A span stamped earlier than the row's other spans, but
-   inside its window, joins that row and leaves its key alone.
+1. Look up the trace's rows whose window can contain a selected span, those
+   with `day > <earliest selected> - 1 day - H`. For example, with `H` of
+   4 hours, a Tuesday 02:00 span can belong to a Monday row, whose window
+   ends at Tuesday 04:00.
+2. A selected span belongs to the row with the earliest day whose window
+   contains it. A span stamped earlier than the row's other spans, but
+   inside its window, joins that row and leaves its key alone. A late span
+   in the overlapping windows of two rows counts in the earlier one.
 3. The remaining selected spans are consumed in successive row windows: take
    the earliest unowned span `e`, create a row with `day = date(e)`, and
    assign it every remaining span its window contains. Repeat until every
-   selected span has a row. One pass may therefore create as many
-   `(trace_id, day)` rows as the spans need. A retired row with the same key
-   is reused.
-4. A new row takes from an older row every span in their overlapping windows,
-   because ownership goes to the greatest day. Every row whose owned spans
-   changed, selected or taken, is recomputed from the spans that belong to
-   it. A row left owning no span at or after its day is retired,
-   and the spans it still owned are assigned again by steps 2 and 3, which
-   can only place them in rows of earlier days, so the loop ends.
+   selected span has a row. Each repetition gives a row to the earliest
+   unowned span of every such trace, so the unowned count falls every time;
+   a repetition that leaves it unchanged fails the run.
+4. Every row that can hold a selected span is recomputed from all the spans
+   that belong to it. No row loses a span to a later one, so there is no
+   row to empty, re-home or mark.
 
 The watermark advances only after the builder has written a row for every
 selected span; a failed statement fails the run and the watermark holds.
 
-A span outside every live row's window therefore does not reattach to an
+A span outside every row's window therefore does not reattach to an
 older partition: it gets a row under its own day, which the list shows as a
 separate entry. That happens to a trace that still emits spans more than `H`
 past the end of its first row's day, for example one that starts in the last
@@ -178,7 +173,7 @@ day >= date_trunc('day', <start> - INTERVAL H SECOND) AND day <= <end>
 ```
 
 next to the existing closed `timestamp` bounds, together with
-`span_count > 0`, which skips retired rows. It cannot drop a live row the
+`span_count > 0` as a guard, since every row owns a span. It cannot drop a row the
 `timestamp` bounds keep: for such a row, I1 gives `day <= timestamp <= end`,
 and I2 gives `day >= date(timestamp - H) >= date(start - H)`. A predicate on
 `timestamp` alone cannot prune a table partitioned on `day`. For
@@ -315,7 +310,7 @@ earliest retained span creates its first row. Worked example, with `H` of
 4 hours and a trace whose spans are stamped Monday 23:00 and Tuesday 02:00:
 the replay derives Monday first and creates the row `(trace, Monday)` from
 the 23:00 span; the 02:00 span lies in Monday's window, which ends Tuesday
-04:00, and no later row exists, so it joins that row. The result is one row
+04:00, so it joins that row. The result is one row
 keyed by Monday, `span_count` 2, `timestamp` Tuesday 02:00. The live writer
 can key the same trace differently when spans arrive out of order: if the
 02:00 span is summarized first it creates `(trace, Tuesday)`, and the late
@@ -346,10 +341,14 @@ installations. After the release, SRQL reads the partitioned tables with the
   installations are demo environments where a short gap is acceptable.
 - **Count a span in every row whose window contains it.** Rejected: the
   older row goes stale when only the newer one is refreshed. Each span
-  belongs to one row, the greatest-day row containing it.
-- **Fix each row's span interval at creation.** Rejected: it overrides the
-  approved ownership rule, keeping in an older row a late span that the
-  greatest-day rule gives to the newer one.
+  belongs to one row, the earliest-day row containing it.
+- **Greatest-day ownership with retirement.** An earlier revision of this
+  design gave a span to the row with the greatest containing day, retired a
+  row left without a span at or after its day (`span_count = 0`) and
+  re-homed its remaining spans in further passes. Rejected: rows could lose
+  spans, and a crash between a retirement and its re-homing left spans
+  without a row that a retry, whose candidate floor had moved on, never
+  revisited. Earliest-day ownership only ever adds spans to a row.
 - **Partition on `date_trunc('day', timestamp)` with `timestamp` in the key.**
   Rejected: every late span would add a row instead of replacing one.
 - **Partition on the root span's start day.** Rejected: a late root span
@@ -384,8 +383,12 @@ installations. After the release, SRQL reads the partitioned tables with the
 - **Split traces.** A trace still emitting spans more than `H` past the end
   of its first row's day shows as two or more list entries, consistent with
   the reader bound. Frequency is measured from the rows.
-- **Retired rows.** A row emptied by a newer one stays in its partition with
-  `span_count = 0` until it expires; readers skip it.
+- **A row created before a future-stamped one.** A future-stamped span can
+  create a row ahead of the clock; a span selected later that is too early
+  for that row's window creates an earlier row, which then owns the spans
+  in both windows. The later row is recomputed from the rest and, if it is
+  left with none, keeps its last written values until it expires. This
+  needs clock skew of more than `H` and is accepted.
 - **Late arrivals.** A span ingested after the candidate floor has passed
   its timestamp does not update its row, as today.
 - **Summaries expire before their last spans.** At the retention boundary a

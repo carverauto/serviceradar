@@ -80,14 +80,8 @@ defmodule ServiceRadar.Observability.TelemetryIndexRead do
     "otel_trace_summaries" => ~w(trace_id timestamp root_span_id root_span_name root_service_name
          root_service_namespace deployment_environment root_span_kind
          start_time_unix_nano end_time_unix_nano duration_ms status_code
-         status_message service_set span_count error_count)a
+         status_message service_set span_count error_count day)a
   }
-
-  # Warehouse summary rows keyed `(trace_id, day)`: a retired row
-  # (`span_count = 0`) is never served or counted, and a trace can have a live
-  # row per day, so the JSON:API id of such a row is `<trace_id>:<YYYY-MM-DD>`.
-  @live_row_predicates %{"otel_trace_summaries" => "`span_count` > 0"}
-  @day_id_tables ["otel_trace_summaries"]
 
   @dataset_for_table %{
     "events" => :events,
@@ -224,15 +218,11 @@ defmodule ServiceRadar.Observability.TelemetryIndexRead do
 
     with {:ok, where} <- where_clause(query.filter, available),
          {:ok, order} <- order_clause(query.sort, available) do
-      where = live_rows(table, where)
       sql = build_sql(table, select_attributes, where, order, query.limit, query.offset)
 
       case execute_warehouse(sql, query.context, opts) do
         {:ok, %{columns: columns, rows: rows}} when is_list(rows) ->
-          records =
-            query.resource
-            |> build_records(select_attributes, columns, rows)
-            |> put_day_ids(table, columns, rows)
+          records = build_records(query.resource, select_attributes, columns, rows)
 
           if count_needed?(query) do
             with {:ok, full_count} <- full_count(table, where, query, opts) do
@@ -253,7 +243,7 @@ defmodule ServiceRadar.Observability.TelemetryIndexRead do
 
   defp full_count(table, where, query, opts) do
     sql =
-      ["SELECT", "COUNT(*)", "FROM", Env.table(table), where]
+      ["SELECT", "COUNT(*)", "FROM", source(table), where]
       |> Enum.reject(&is_nil/1)
       |> Enum.join(" ")
 
@@ -277,34 +267,23 @@ defmodule ServiceRadar.Observability.TelemetryIndexRead do
     |> Enum.filter(&(&1.name in available))
   end
 
-  defp live_rows(table, where) do
-    case {Map.fetch(@live_row_predicates, table), where} do
-      {:error, where} -> where
-      {{:ok, predicate}, nil} -> "WHERE " <> predicate
-      {{:ok, predicate}, "WHERE " <> sql} -> "WHERE #{predicate} AND (#{sql})"
-    end
+  # The StarRocks summary table holds a row per trace and day; the index
+  # serves one row per trace, its newest live row, before filtering, paging
+  # and counting, so the JSON:API id stays the trace id.
+  defp source("otel_trace_summaries" = table) do
+    "(SELECT * FROM (SELECT s.*, ROW_NUMBER() OVER (PARTITION BY s.`trace_id` " <>
+      "ORDER BY s.`timestamp` DESC, s.`day` DESC) AS trace_row FROM #{Env.table(table)} s " <>
+      "WHERE s.`span_count` > 0) ranked WHERE trace_row = 1) trace_summaries"
   end
 
-  defp put_day_ids(records, table, columns, rows) when table in @day_id_tables do
-    index = Enum.find_index(columns, &(to_string(&1) == "day"))
-
-    Enum.zip_with(records, rows, fn record, row ->
-      day = row |> Enum.at(index) |> cast_datetime() |> DateTime.to_date() |> Date.to_iso8601()
-      Ash.Resource.put_metadata(record, :json_api_id, "#{record.trace_id}:#{day}")
-    end)
-  end
-
-  defp put_day_ids(records, _table, _columns, _rows), do: records
+  defp source(table), do: Env.table(table)
 
   defp build_sql(table, select_attributes, where, order, limit, offset) do
-    columns = Enum.map(select_attributes, &"`#{&1.name}`")
-    columns = if table in @day_id_tables, do: columns ++ ["`day`"], else: columns
-
     [
       "SELECT",
-      Enum.join(columns, ", "),
+      Enum.map_join(select_attributes, ", ", &"`#{&1.name}`"),
       "FROM",
-      Env.table(table),
+      source(table),
       where,
       order,
       limit_offset_sql(limit, offset)

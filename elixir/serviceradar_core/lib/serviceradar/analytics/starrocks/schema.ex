@@ -44,9 +44,7 @@ defmodule ServiceRadar.Analytics.StarRocks.Schema do
   @spec migrations() :: [migration()]
   def migrations, do: build(@sources, @code_steps)
 
-  @doc false
-  @spec build([{String.t(), String.t()}], [module()]) :: [migration()]
-  def build(sources, code_steps) when is_list(code_steps) do
+  defp build(sources, code_steps) when is_list(code_steps) do
     steps =
       Enum.map(code_steps, fn module ->
         %{

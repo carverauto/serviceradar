@@ -64,8 +64,12 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
 
       assert migrated?(ctx)
       before = summaries(ctx)
-      assert TraceTableMigration.run(state(ctx)) == :ok
+      {recording, sent} = recording(ctx.query)
+      assert TraceTableMigration.run(state(ctx, %{query: recording})) == :ok
       assert summaries(ctx) == before
+
+      # A completed migration only reads: no copy, swap, rollup DDL or refresh.
+      assert Enum.reject(sent.(), &read_only?/1) == []
     end
 
     for {label, pattern, nth} <- [
@@ -142,7 +146,7 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
              ]
     end
 
-    test "a span in two rows' windows counts only in the later row", ctx do
+    test "a late span in two rows' windows counts in the earlier row", ctx do
       trace = "b008000000000000000000000000000b"
       spans!(ctx, [span(trace, "x1", at(-6, ~T[12:00:00]))])
       refresh!(ctx, at(-6, ~T[12:00:00]), at(-6, ~T[12:01:00]))
@@ -155,13 +159,14 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
 
       refresh!(ctx, at(-5, ~T[05:01:00]), at(-5, ~T[05:20:00]))
 
+      # x3 at -5 01:30 lies in the windows of rows -6 and -5; the earlier owns it.
       assert rows_of(ctx, trace) == [
-               {trace, day(-6), at(-6, ~T[12:00:00]), 1},
-               {trace, day(-5), at(-5, ~T[05:00:00]), 2}
+               {trace, day(-6), at(-5, ~T[01:30:00]), 2},
+               {trace, day(-5), at(-5, ~T[05:00:00]), 1}
              ]
     end
 
-    test "a row emptied by a later one is retired and its earlier span re-homed", ctx do
+    test "a later row never takes spans from an earlier one", ctx do
       trace = "c009000000000000000000000000000c"
 
       spans!(ctx, [
@@ -174,12 +179,12 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
       assert {:ok, _} = TraceSummaries.derive_day(Date.add(Date.utc_today(), -5), 30, opts)
       assert {:ok, _} = TraceSummaries.derive_day(Date.add(Date.utc_today(), -4), 30, opts)
 
-      # The day -5 row is retired (span_count 0); its span before that day
-      # starts a row of day -6.
-      assert ctx
-             |> rows_of(trace, all: true)
-             |> Enum.map(fn {_, day, _, count} -> {day, count} end) ==
-               [{day(-6), 1}, {day(-5), 0}, {day(-4), 2}]
+      # Row -5 takes p and q (both in its window). Row -4's window also
+      # holds q, which stays with the earlier row -5.
+      assert rows_of(ctx, trace) == [
+               {trace, day(-5), at(-5, ~T[21:00:00]), 2},
+               {trace, day(-4), at(-4, ~T[05:00:00]), 1}
+             ]
     end
 
     test "a span ingested after the candidate floor passed it does not update its row", ctx do
@@ -229,16 +234,45 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
           "WHERE TABLE_SCHEMA = '#{ctx.database}' ORDER BY TABLE_NAME"
       )
 
-    {:ok, %{rows: [[_name, stats_ddl | _]]}} =
-      ctx.query.("SHOW CREATE MATERIALIZED VIEW #{ctx.database}.traces_stats_5m")
+    rollups_shipped? =
+      Enum.all?(
+        [
+          {"traces_stats_5m", "EVERY(INTERVAL 1 MINUTE)"},
+          {"spans_red_1h", "EVERY(INTERVAL 5 MINUTE)"}
+        ],
+        fn {view, cadence} ->
+          {:ok, %{rows: [[_name, ddl | _]]}} =
+            ctx.query.("SHOW CREATE MATERIALIZED VIEW #{ctx.database}.#{view}")
+
+          {:ok, %{rows: [[active, refresh_state]]}} =
+            ctx.query.(
+              "SELECT IS_ACTIVE, LAST_REFRESH_STATE FROM information_schema.materialized_views " <>
+                "WHERE TABLE_SCHEMA = '#{ctx.database}' AND TABLE_NAME = '#{view}'"
+            )
+
+          ddl =~ cadence and not (ddl =~ "MANUAL") and to_string(active) == "true" and
+            refresh_state == "SUCCESS"
+        end
+      )
 
     layout == [
       ["otel_trace_summaries", "`day`", "`timestamp`"],
       ["otel_traces", "`timestamp`", "`timestamp`, `trace_id`"],
       ["spans_red_1h", "`day`", "`day`, `bucket`, `service_name`"],
       ["traces_stats_5m", "`day`", "`day`, `bucket`, `service_name`"]
-    ] and stats_ddl =~ "EVERY(INTERVAL 1 MINUTE)" and not (stats_ddl =~ "MANUAL")
+    ] and rollups_shipped?
   end
+
+  defp recording(query) do
+    {:ok, log} = Agent.start_link(fn -> [] end)
+
+    {fn sql ->
+       Agent.update(log, &[sql | &1])
+       query.(sql)
+     end, fn -> log |> Agent.get(& &1) |> Enum.reverse() end}
+  end
+
+  defp read_only?(sql), do: sql =~ ~r/^\s*(SELECT|SHOW)\b/i
 
   defp builder_opts(ctx) do
     [
@@ -256,19 +290,17 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
     {:ok, %{rows: rows}} =
       ctx.query.(
         "SELECT trace_id, day, `timestamp`, span_count FROM #{ctx.database}.otel_trace_summaries " <>
-          "WHERE span_count > 0 ORDER BY trace_id, day"
+          "ORDER BY trace_id, day"
       )
 
     Enum.map(rows, fn [trace, day, ts, count] -> {trace, to_date(day), to_utc(ts), count} end)
   end
 
-  defp rows_of(ctx, trace, opts \\ []) do
-    filter = if opts[:all], do: "", else: " AND span_count > 0"
-
+  defp rows_of(ctx, trace) do
     {:ok, %{rows: rows}} =
       ctx.query.(
         "SELECT trace_id, day, `timestamp`, span_count FROM #{ctx.database}.otel_trace_summaries " <>
-          "WHERE trace_id = '#{trace}'#{filter} ORDER BY day"
+          "WHERE trace_id = '#{trace}' ORDER BY day"
       )
 
     Enum.map(rows, fn [trace, day, ts, count] -> {trace, to_date(day), to_utc(ts), count} end)

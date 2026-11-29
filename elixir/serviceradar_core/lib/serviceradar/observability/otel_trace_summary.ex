@@ -5,11 +5,10 @@ defmodule ServiceRadar.Observability.OtelTraceSummary do
   Maps to the `otel_trace_summaries` table, which is incrementally refreshed
   by RefreshTraceSummariesWorker via upserts from otel_traces.
 
-  JSON:API ids: a CNPG row has one row per trace and its id is the
-  `trace_id`. The StarRocks table is keyed `(trace_id, day)` and a trace can
-  have a live row per day, so a warehouse row's id is
-  `<trace_id>:<YYYY-MM-DD>`, built from its `day`. Retired warehouse rows
-  (`span_count = 0`) are never returned or counted.
+  The JSON:API id is the `trace_id` on both backends. The StarRocks table is
+  keyed `(trace_id, day)` and can hold more than one row of a trace; its
+  index serves one row per trace, the newest by `timestamp`, and `day` is
+  read only there (CNPG has no such column).
   """
 
   use Ash.Resource,
@@ -50,6 +49,9 @@ defmodule ServiceRadar.Observability.OtelTraceSummary do
       manual {ServiceRadar.Observability.TelemetryIndexRead, table: "otel_trace_summaries"}
       prepare ServiceRadar.Observability.JsonApiCompositeId
 
+      prepare {ServiceRadar.Observability.WarehouseOnlyAttributes,
+               table: "otel_trace_summaries", attributes: [:day]}
+
       pagination do
         offset? true
         default_limit 100
@@ -88,6 +90,12 @@ defmodule ServiceRadar.Observability.OtelTraceSummary do
       allow_nil? false
       public? true
       description "Unique trace identifier"
+    end
+
+    attribute :day, :utc_datetime_usec do
+      public? true
+      select_by_default? false
+      description "StarRocks only: UTC date of the row's first span, its partition"
     end
 
     attribute :timestamp, :utc_datetime_usec do
