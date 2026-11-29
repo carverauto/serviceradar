@@ -105,6 +105,19 @@ py_test(
     ],
 )
 
+py_test(
+    name = "bmp_collector_config_test",
+    srcs = ["bmp_collector_config_test.py"],
+    data = [
+        ":chart_files",
+        ":helm_unittest_binary",
+    ],
+    env = {
+        "SERVICERADAR_HELM_UNITTEST_BINARY": "$(rootpath :helm_unittest_binary)",
+    },
+    deps = [":chart_render"],
+)
+
 # Renders chart templates through helm-unittest snapshots for the Python chart tests.
 py_library(
     name = "chart_render",

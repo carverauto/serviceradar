@@ -27,4 +27,8 @@ alias(
 rust_test(
     name = "bmp_collector_test",
     crate = ":serviceradar-bmp-collector",
+    deps = all_crate_deps(
+        cargo_only = True,
+        normal_dev = True,
+    ),
 )

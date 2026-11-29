@@ -6758,6 +6758,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serviceradar-cert-policy",
+ "socket2 0.6.5",
  "tokio",
 ]
 
