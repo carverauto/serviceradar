@@ -60,6 +60,9 @@ FIN or RST is detected only when Envoy closes its side.
 message for that many seconds, logged at info. If you set it, keep it above
 every router's statistics interval, or healthy sessions reconnect and replay
 their full RIB.
+The collector reads its config only at startup; the Helm chart stamps the
+collector pod with a `checksum/config` annotation of the rendered config, so
+changing any setting through the chart rolls the collector.
 
 Set `max_connections`, `max_frame_size_bytes`, and `read_timeout_secs` for the
 available memory and router workload. Default frame storage is bounded by

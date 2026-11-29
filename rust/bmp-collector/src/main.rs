@@ -443,6 +443,25 @@ mod tests {
         assert_eq!(started.elapsed(), idle);
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn established_session_closes_without_error_at_the_configured_idle_timeout() {
+        let (mut tx, mut rx) = tokio::io::duplex(1024);
+        let peer = "192.0.2.1:179".parse().unwrap();
+        let idle = Duration::from_secs(600);
+        tx.write_all(&initiation_frame()).await.unwrap();
+        let connected = Instant::now();
+        let mut dispatched = 0;
+        let result = read_session(&mut rx, peer, 1024, FRAME_TIMEOUT, Some(idle), |_| {
+            dispatched += 1;
+            async { Ok(()) }
+        })
+        .await;
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(dispatched, 1);
+        assert_eq!(connected.elapsed(), idle);
+        drop(tx);
+    }
+
     /// The frame deadline starts at the first byte, however long the session idled first.
     #[tokio::test(start_paused = true)]
     async fn stalled_frames_expire_at_the_frame_deadline_after_idling() {
@@ -512,9 +531,13 @@ mod tests {
             (result, Instant::now())
         });
         let first_byte = Instant::now();
-        // Header declares a 256-byte frame; one byte every 10 s for 80 s.
-        for byte in [3, 0, 0, 1, 0, 0, 0, 0, 0] {
-            if tx.write_all(&[byte]).await.is_err() {
+        // The header of a 256-byte frame completes 5 s in; body bytes follow every 10 s.
+        for byte in [3, 0, 0, 1, 0, 0] {
+            tx.write_all(&[byte]).await.unwrap();
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        for _ in 0..8 {
+            if tx.write_all(&[0]).await.is_err() {
                 break;
             }
             tokio::time::sleep(Duration::from_secs(10)).await;

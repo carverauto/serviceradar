@@ -12,14 +12,21 @@ import unittest
 from chart_render import render_document
 
 
-def render_config(values=None):
-    config_map = render_document(
+def render(kind, values=None):
+    return render_document(
         "templates/bmp-collector.yaml",
         {"bmpCollector.enabled": True, **(values or {})},
         namespace="serviceradar-test",
-        kind="ConfigMap",
+        kind=kind,
     )
-    return json.loads(config_map["data"]["config.json"])
+
+
+def render_config(values=None):
+    return json.loads(render("ConfigMap", values)["data"]["config.json"])
+
+
+def pod_annotations(values=None):
+    return render("Deployment", values)["spec"]["template"]["metadata"]["annotations"]
 
 
 class BmpCollectorConfigTest(unittest.TestCase):
@@ -36,6 +43,18 @@ class BmpCollectorConfigTest(unittest.TestCase):
         value = render_config({"bmpCollector.config.idleTimeoutSecs": 3600})["idle_timeout_secs"]
         self.assertIs(type(value), int)
         self.assertEqual(value, 3600)
+
+    def test_config_change_rolls_the_collector_pod(self):
+        """The collector reads config.json only at startup, so a changed config must
+        change the pod template, which makes Kubernetes replace the pod."""
+        default = pod_annotations()
+        self.assertEqual(default, pod_annotations())
+        self.assertNotEqual(
+            default, pod_annotations({"bmpCollector.config.idleTimeoutSecs": 3600})
+        )
+        self.assertNotEqual(
+            default, pod_annotations({"bmpCollector.config.readTimeoutSecs": 60})
+        )
 
 
 if __name__ == "__main__":
