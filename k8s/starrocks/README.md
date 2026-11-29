@@ -409,8 +409,9 @@ Before installing, for each cluster: label the ServiceRadar namespace (see
 start until the Secret exists.
 
 An existing shared-data cluster whose CN data claims are not yet on the
-profile's class and size must not take the plain upgrade below: follow
-[Data cache disk](#data-cache-disk) instead. The plain upgrade applies to a
+profile's class and size takes this rollout with the shared-data values it
+was installed with, and moves to the new profile separately through
+[Data cache disk](#data-cache-disk). The overlay as shipped applies to a
 new cluster, a shared-data cluster already migrated, or a shared-nothing one.
 
 ```bash
@@ -434,7 +435,11 @@ helm upgrade --install starrocks-lab starrocks/starrocks \
   -f k8s/starrocks/values-cluster.yaml
 ```
 
-ServiceRadar's development clusters run the same commands in a loop:
+ServiceRadar's development clusters run the same commands in a loop.
+An existing shared-data cluster whose CN data claims are not yet on the
+profile's class and size takes this rollout with the shared-data values it
+was installed with, and moves to the new profile separately through
+[Data cache disk](#data-cache-disk).
 
 ```bash
 for ctx in carverauto farm01; do
@@ -650,7 +655,11 @@ installed from this directory.
 
 5. **Upgrade the cluster release with initPassword enabled and `isInstall`
    false.** Pass the same files the release was installed with, including the
-   shared-data overlay where it applies:
+   shared-data overlay where it applies.
+   An existing shared-data cluster whose CN data claims are not yet on the
+   profile's class and size takes this rollout with the shared-data values it
+   was installed with, and moves to the new profile separately through
+   [Data cache disk](#data-cache-disk).
 
    ```bash
    helm upgrade starrocks-lab starrocks/starrocks \
