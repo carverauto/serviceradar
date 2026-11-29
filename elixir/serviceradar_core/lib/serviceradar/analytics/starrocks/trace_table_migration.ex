@@ -17,24 +17,30 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableMigration do
 
     1. `otel_trace_summaries__0047` and `otel_traces__0047` created with the
        partitioned layout.
-    2. The summary table swapped. This is what makes the warehouse
-       `:partitioned`; the node forgets its cached layout.
-    3. The span table swapped, which leaves the rollups over it inactive.
+    2. The summary table swapped. The warehouse is still `:legacy`, so the
+       legacy summary writer fails on the new table and holds its watermark.
+    3. The span table swapped, which makes the warehouse `:partitioned` (the
+       node forgets its cached layout) and leaves the rollups over the span
+       table inactive.
     4. The spans the old span table (now `otel_traces__0047`) holds carried
        into the new one: spans written between the emptiness check and the
        swap. Their `created_at` is set to the carry's instant, so the summary
        worker summarizes them as just ingested; a summary it had already
        written for them went with the old summary table.
-    5. `traces_stats_5m` and `spans_red_1h` recreated from the newest shipped
-       definition when missing or inactive, and given the shipped refresh
-       ALTERs when not on that schedule. Their scheduled refresh fills them.
+    5. `traces_stats_5m` and `spans_red_1h` dropped and recreated from the
+       newest shipped definition with the shipped refresh ALTERs. Their tables
+       hold seconds of rows, so their scheduled refresh fills them. Nothing
+       reads a rollup's status: a StarRocks 3.5 Frontend in its first minute
+       lists no materialized view at all in
+       `information_schema.materialized_views`.
     6. After a pause, for a load that was under way at the swap and commits
        to the old table, the spans carried again; then both `__0047` tables
        dropped.
 
   Each run reads the layout of the four tables from `information_schema`, not
   their names. Once the summary table is partitioned, a run finishes steps 3
-  to 6 whatever the tables hold. Before that, a partitioned `__0047` table
+  to 6 whatever the tables hold; a `__0047` table still present means steps
+  4 to 6 are not done. Before the summary swap, a partitioned `__0047` table
   left by an interrupted run is dropped (nothing writes it) and the
   emptiness check decides again.
   """
@@ -172,7 +178,6 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableMigration do
         with :ok <- create(state, @summaries, @summaries_ddl),
              :ok <- create(state, @spans, @spans_ddl),
              :ok <- swap(state, @summaries) do
-          TraceLayout.forget()
           finish(state)
         end
       else
@@ -202,13 +207,24 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableMigration do
     end)
   end
 
-  # After the summary swap: steps 3 to 6, each a no-op once done.
+  # After the summary swap: steps 3 to 6. A `__0047` table left means the
+  # rollups and the cleanup are still to do.
   defp finish(state) do
     with :ok <- swap_spans(state),
-         {:ok, tables} <- tables(state),
-         :ok <- carry(state, tables),
-         :ok <- converge_rollups(state) do
-      cleanup(state, tables)
+         {:ok, tables} <- tables(state) do
+      TraceLayout.forget()
+
+      case Enum.filter([@spans, @summaries], &Map.has_key?(tables, tmp(&1))) do
+        [] ->
+          :ok
+
+        leftovers ->
+          with :ok <- carry(state, tables),
+               :ok <- recreate_rollups(state) do
+            state.sleep.(@carry_pause_ms)
+            drop_after_carry(state, tables, leftovers)
+          end
+      end
     end
   end
 
@@ -257,20 +273,12 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableMigration do
     end
   end
 
-  defp cleanup(state, tables) do
-    case Enum.filter([@spans, @summaries], &Map.has_key?(tables, tmp(&1))) do
-      [] ->
-        :ok
-
-      leftovers ->
-        state.sleep.(@carry_pause_ms)
-
-        with :ok <- carry(state, tables) do
-          exec_all(
-            state,
-            Enum.map(leftovers, &"DROP TABLE IF EXISTS #{qualified(state, tmp(&1))} FORCE")
-          )
-        end
+  defp drop_after_carry(state, tables, leftovers) do
+    with :ok <- carry(state, tables) do
+      exec_all(
+        state,
+        Enum.map(leftovers, &"DROP TABLE IF EXISTS #{qualified(state, tmp(&1))} FORCE")
+      )
     end
   end
 
@@ -291,83 +299,23 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableMigration do
   defp swap(state, table),
     do: exec(state, "ALTER TABLE #{qualified(state, table)} SWAP WITH #{tmp(table)}")
 
-  # Each rollup recreated when missing or inactive, and given its shipped
-  # refresh ALTERs unless it already runs on their schedule, so a run that
-  # stopped after a CREATE still gets the ALTER.
-  defp converge_rollups(state) do
+  # Each rollup dropped and created again from its shipped definition, then
+  # given its shipped refresh ALTERs. The span table holds only seconds of
+  # rows here, so this costs nothing, and it needs no status read.
+  defp recreate_rollups(state) do
     Enum.reduce_while(@rollups, :ok, fn view, :ok ->
-      case converge_rollup(state, view) do
-        :ok -> {:cont, :ok}
+      with {:ok, {create, alters}} <- rollup_statements(state, view),
+           :ok <-
+             exec_all(state, [
+               "DROP MATERIALIZED VIEW IF EXISTS #{qualified(state, view)}",
+               create | alters
+             ]) do
+        {:cont, :ok}
+      else
         {:error, reason} -> {:halt, {:error, {:rollup, view, reason}}}
       end
     end)
   end
-
-  defp converge_rollup(state, view) do
-    with {:ok, {create, alters}} <- rollup_statements(state, view),
-         {:ok, current} <- rollup_state(state, view),
-         :ok <- maybe_create(state, view, current, create),
-         {:ok, current} <- rollup_state(state, view) do
-      maybe_alter(state, current, alters)
-    end
-  end
-
-  defp maybe_create(_state, _view, %{active?: true}, _create), do: :ok
-
-  defp maybe_create(state, view, %{active?: false}, create) do
-    with :ok <- exec(state, "DROP MATERIALIZED VIEW IF EXISTS #{qualified(state, view)}") do
-      exec(state, create)
-    end
-  end
-
-  defp maybe_create(state, _view, :missing, create), do: exec(state, create)
-
-  defp maybe_alter(_state, :missing, _alters), do: {:error, :rollup_not_created}
-
-  defp maybe_alter(state, %{ddl: ddl}, alters) do
-    if scheduled?(ddl, alters), do: :ok, else: exec_all(state, alters)
-  end
-
-  # :missing, or whether the view is active and its definition as StarRocks
-  # reports it. information_schema.materialized_views reports REFRESH_TYPE
-  # ASYNC for a view created REFRESH DEFERRED MANUAL, so the schedule is read
-  # from SHOW CREATE instead.
-  defp rollup_state(state, view) do
-    sql =
-      "SELECT IS_ACTIVE FROM information_schema.materialized_views " <>
-        "WHERE TABLE_SCHEMA = '#{state.database}' AND TABLE_NAME = '#{view}'"
-
-    with {:ok, %{rows: rows}} <- query(state, sql) do
-      case rows do
-        [] ->
-          {:ok, :missing}
-
-        [[active | _] | _] ->
-          with {:ok, %{rows: [[_name, ddl | _] | _]}} <-
-                 query(state, "SHOW CREATE MATERIALIZED VIEW #{qualified(state, view)}") do
-            {:ok,
-             %{active?: active |> to_string() |> String.downcase() == "true", ddl: to_string(ddl)}}
-          end
-      end
-    end
-  end
-
-  # Whether the view refreshes on the schedule its shipped ALTERs set: not
-  # manual, and every `EVERY(INTERVAL n UNIT)` they name is in its definition
-  # (StarRocks shows it as `REFRESH DEFERRED SCHEDULE EVERY(...)`).
-  defp scheduled?(ddl, alters) do
-    normalized = normalize(ddl)
-
-    not String.contains?(normalized, "REFRESHDEFERREDMANUAL") and
-      Enum.all?(alters, fn alter ->
-        case Regex.run(~r/EVERY\s*\(\s*INTERVAL\s+\d+\s+\w+\s*\)/i, alter) do
-          [every] -> String.contains?(normalized, normalize(every))
-          nil -> true
-        end
-      end)
-  end
-
-  defp normalize(text), do: text |> String.upcase() |> String.replace(~r/\s+/, "")
 
   # The newest shipped CREATE of the view and every ALTER of it shipped after
   # that one: a view created REFRESH DEFERRED MANUAL only gets its schedule

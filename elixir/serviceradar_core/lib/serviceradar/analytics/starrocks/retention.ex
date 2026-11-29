@@ -494,7 +494,7 @@ defmodule ServiceRadar.Analytics.StarRocks.Retention do
     case TraceLayout.current(query: query) do
       {:ok, :partitioned} -> {:ok, [@partitioned_trace_summaries]}
       {:ok, :legacy} -> {:ok, []}
-      {:error, :no_trace_summary_table} -> {:ok, []}
+      {:error, :no_trace_tables} -> {:ok, []}
       {:error, reason} -> {:error, @partitioned_trace_summaries, reason}
     end
   end

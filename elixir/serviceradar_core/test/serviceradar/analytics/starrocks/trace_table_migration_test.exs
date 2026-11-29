@@ -50,9 +50,13 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableMigrationTest do
       assert summaries_swap =~ "otel_trace_summaries SWAP"
       assert spans_swap =~ "otel_traces SWAP"
 
+      # Recreated on their shipped schedule without reading their status,
+      # which a StarRocks 3.5 Frontend in its first minute does not report.
       for view <- ["traces_stats_5m", "spans_red_1h"] do
         assert %{active?: true, scheduled?: true} = rollup(warehouse, view)
       end
+
+      refute Enum.any?(sent(warehouse), &(&1 =~ "information_schema.materialized_views"))
 
       # Nothing refreshes a day at a time or copies history; the only INSERT
       # carries the (empty) swapped-out span table.
@@ -86,6 +90,9 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableMigrationTest do
 
       assert {:error, :injected} = TraceTableMigration.run(state(warehouse))
       assert layouts(warehouse)["otel_trace_summaries"] == :partitioned
+      # Only both swaps make the warehouse partitioned; until then the legacy
+      # writer fails on the new summary table instead of writing to it.
+      assert {:ok, :legacy} = TraceLayout.current(query: query(warehouse), database: @db)
 
       Agent.update(
         warehouse,
@@ -189,25 +196,10 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableMigrationTest do
     {{:ok, %{rows: [["trace_id"], ["span_id"], ["timestamp"], ["created_at"]]}}, s}
   end
 
-  defp execute(s, "SELECT IS_ACTIVE FROM information_schema.materialized_views" <> where) do
-    [view] = Regex.run(~r/TABLE_NAME = '([a-z_0-9]+)'/, where, capture: :all_but_first)
-
-    rows =
-      case s.views[view] do
-        nil -> []
-        %{active?: active?} -> [[to_string(active?)]]
-      end
-
-    {{:ok, %{rows: rows}}, s}
-  end
-
-  defp execute(s, "SHOW CREATE MATERIALIZED VIEW serviceradar." <> view) do
-    schedule =
-      if s.views[view].scheduled?,
-        do: "REFRESH ASYNC EVERY(INTERVAL 1 MINUTE) REFRESH ASYNC EVERY(INTERVAL 5 MINUTE)",
-        else: "REFRESH DEFERRED MANUAL"
-
-    {{:ok, %{rows: [[view, "CREATE MATERIALIZED VIEW #{view} #{schedule}"]]}}, s}
+  # A StarRocks 3.5 Frontend in its first minute lists no materialized view
+  # here, even one it has just created.
+  defp execute(s, "SELECT IS_ACTIVE FROM information_schema.materialized_views" <> _) do
+    {{:ok, %{rows: []}}, s}
   end
 
   defp execute(s, sql) do
@@ -282,6 +274,7 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableMigrationTest do
   end
 
   defp rows(warehouse, table), do: Agent.get(warehouse, &rows_in(&1, table))
+  defp sent(warehouse), do: Agent.get(warehouse, & &1.sent)
   defp rollup(warehouse, view), do: Agent.get(warehouse, & &1.views[view])
 
   defp tmp_tables(warehouse) do

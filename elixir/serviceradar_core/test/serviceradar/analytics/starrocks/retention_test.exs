@@ -269,11 +269,11 @@ defmodule ServiceRadar.Analytics.StarRocks.RetentionTest do
     end
 
     test "the traces retention keeps the summary table's partitions only on the partitioned trace layout" do
-      # The layout is the summary table's primary key (TraceLayout): the legacy
+      # The layout is the two tables' keys (TraceLayout): the legacy summary
       # table is not partitioned, and RefreshTraceSummariesWorker prunes it.
-      for {primary_key, altered} <- [
-            {"trace_id, day", ["otel_traces", "otel_trace_summaries"]},
-            {"trace_id", ["otel_traces"]}
+      for {spans_sort_key, primary_key, altered} <- [
+            {"timestamp, trace_id", "trace_id, day", ["otel_traces", "otel_trace_summaries"]},
+            {"trace_id, timestamp", "trace_id", ["otel_traces"]}
           ] do
         start_supervised!({FakeStore, applied_rows()})
         FakeStore.put("traces", %{days: 30, last_applied_status: "pending"})
@@ -281,7 +281,13 @@ defmodule ServiceRadar.Analytics.StarRocks.RetentionTest do
 
         query = fn
           "SELECT TABLE_NAME, SORT_KEY, PRIMARY_KEY FROM information_schema.tables_config" <> _ ->
-            {:ok, %{rows: [["otel_trace_summaries", "timestamp", primary_key]]}}
+            {:ok,
+             %{
+               rows: [
+                 ["otel_traces", spans_sort_key, "trace_id, span_id, timestamp"],
+                 ["otel_trace_summaries", "timestamp", primary_key]
+               ]
+             }}
 
           sql ->
             warehouse.(sql)

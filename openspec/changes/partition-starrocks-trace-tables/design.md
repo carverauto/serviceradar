@@ -294,15 +294,16 @@ ownership or retention rule extends the summary's life.
 ### Decision 7: The partitioned layout for warehouses without trace data; the legacy layout kept everywhere else
 
 **Layout detection.** `ServiceRadar.Analytics.StarRocks.TraceLayout` is the
-single source of truth. A warehouse is `partitioned` exactly when
-`otel_trace_summaries` has the primary key `(trace_id, day)` in
-`information_schema.tables_config`, and `legacy` otherwise. There is no
-marker table that could disagree with the tables: whatever swaps the
-partitioned summary table in flips the layout, for 0047 and for Decision 8
-alike. The sort key of `otel_traces` changes no reader's or writer's SQL,
-only how well a time-bounded scan prunes; `PartitionRebuild` treats an
-`otel_traces` sorted `(timestamp, trace_id)` as current rather than
-rebuilding it back onto 0022's sort key.
+single source of truth. A warehouse is `partitioned` exactly when, in
+`information_schema.tables_config`, `otel_trace_summaries` has the primary
+key `(trace_id, day)` and `otel_traces` the sort key `(timestamp, trace_id)`;
+it is `legacy` otherwise. There is no marker table that could disagree with
+the tables, and nothing reads `information_schema.materialized_views`. The
+layout flips only when the second of the two swaps completes, for 0047 and
+for Decision 8 alike; between them it is `legacy`, and the legacy summary
+writer fails on the partitioned summary table rather than write to it.
+`PartitionRebuild` treats an `otel_traces` sorted `(timestamp, trace_id)` as
+current rather than rebuilding it back onto 0022's sort key.
 
 Each node caches the layout for one minute (`TraceLayout.current/0`) and
 never caches an error; the node that swaps forgets its value at once. Until
@@ -344,25 +345,32 @@ step (`TraceTableMigration`). It reads the layout of `otel_traces`,
   same start; so does a warehouse that never received a span):
   1. `otel_trace_summaries__0047` and `otel_traces__0047` are created with
      the partitioned layout and the traces retention.
-  2. The summary table is swapped in. This flips the layout; the node
-     forgets its cached value.
-  3. The span table is swapped in, which leaves the rollups over it
-     inactive.
+  2. The summary table is swapped in. The layout is still `legacy`, so the
+     legacy summary writer fails on it and holds its watermark.
+  3. The span table is swapped in. This flips the layout (the node forgets
+     its cached value) and leaves the rollups over the span table inactive.
   4. The rows the old span table (now `otel_traces__0047`) holds, spans
      written between the emptiness check and the swap, are copied into the
      new one with `created_at` set to the copy's instant, so the summary
      worker summarizes them as just ingested. Any summary already written
      for them went with the old summary table.
-  5. `traces_stats_5m` and `spans_red_1h` are recreated from the newest
-     shipped definition when missing or inactive, and given the shipped
-     refresh ALTERs when not on that schedule. Their tables are near empty,
-     so their scheduled refresh fills them; no refresh runs at startup.
+  5. `traces_stats_5m` and `spans_red_1h` are dropped and recreated from
+     the newest shipped definition with the shipped refresh ALTERs. Their
+     tables are near empty, so their scheduled refresh fills them; no refresh
+     runs at startup. No rollup status is read: a StarRocks 3.5 Frontend in
+     its first minute lists no materialized view in
+     `information_schema.materialized_views`, even one it just created.
   6. After a five-second pause, for a span load that was under way at the
      swap and commits to the old table, step 4 runs again; then both
      `__0047` tables are dropped.
 
   Once the summary table is partitioned a run finishes steps 3 to 6
-  whatever the tables hold, so an interrupted run is completed by the next.
+  whatever the tables hold, so an interrupted run is completed by the next;
+  a remaining `__0047` table means steps 4 to 6 are still to do.
+
+  Every construct the step and the partitioned builder use runs on
+  StarRocks 3.5.21, the Docker Compose image, as well as 4.x; no version gate
+  is needed.
   Every intermediate state is one the readers and writers serve: the span
   table's sort key does not change their SQL.
 

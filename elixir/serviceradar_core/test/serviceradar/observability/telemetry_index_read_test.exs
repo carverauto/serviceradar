@@ -658,11 +658,20 @@ defmodule ServiceRadar.Observability.TelemetryIndexReadTest do
   # other statement with one summary row (with a `day` when partitioned), or
   # with a count.
   defp summary_warehouse(parent, layout) do
-    primary_key = if layout == :partitioned, do: "trace_id, day", else: "trace_id"
+    {spans_sort_key, primary_key} =
+      if layout == :partitioned,
+        do: {"timestamp, trace_id", "trace_id, day"},
+        else: {"trace_id, timestamp", "trace_id"}
 
     fn
       "SELECT TABLE_NAME, SORT_KEY, PRIMARY_KEY FROM information_schema.tables_config" <> _ ->
-        {:ok, %{rows: [["otel_trace_summaries", "timestamp", primary_key]]}}
+        {:ok,
+         %{
+           rows: [
+             ["otel_traces", spans_sort_key, "trace_id, span_id, timestamp"],
+             ["otel_trace_summaries", "timestamp", primary_key]
+           ]
+         }}
 
       "SELECT COUNT(" <> _ = sql ->
         send(parent, {:sql, sql})

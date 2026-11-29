@@ -77,7 +77,7 @@ The layout in `priv/starrocks/0022_otel_traces.sql` causes this:
   trace data is left on the existing (legacy) layout, untouched: 0047 issues
   no DDL there and is recorded at once (design Decision 7).
 - **One source of truth for the layout.** `TraceLayout` reads whether a
-  warehouse is `legacy` or `partitioned` from the summary table's primary key,
+  warehouse is `legacy` or `partitioned` from the two trace tables' keys,
   cached per node for a minute. The summary writer, its expiry, retention, the
   JSON:API index and SRQL (`trace_layout` in the translate options) branch on
   it, and on `legacy` each behaves exactly as before this change.

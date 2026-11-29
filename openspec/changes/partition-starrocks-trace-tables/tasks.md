@@ -8,16 +8,17 @@
 
 ## 2. Layout and 0047
 
-- [ ] 2.1 Add `TraceLayout`: `legacy` or `partitioned` from the summary
-      table's primary key in `information_schema.tables_config`, cached per
+- [ ] 2.1 Add `TraceLayout`: `legacy` or `partitioned` from both trace
+      tables' keys in `information_schema.tables_config`, cached per
       node for one minute (`current/0`, `forget/0`), read uncached through an
       injected connection for the schema migrator and the retention applier.
 - [ ] 2.2 Add the 0047 code step: a warehouse with a row in `otel_traces` or
       `otel_trace_summaries` gets no DDL and is recorded at once; empty
-      tables get partitioned `__0047` tables, the summary swap (the layout
-      flip), the span swap, a carry of any rows the old span table holds
-      with `created_at` set to now, the rollups recreated on their shipped
-      schedule, a second carry after a pause, and the temporary tables
+      tables get partitioned `__0047` tables, the summary swap, the span swap
+      (which completes the layout flip), a carry of any rows the old span table holds
+      with `created_at` set to now, the rollups dropped and recreated on
+      their shipped schedule without reading their status (a 3.5 Frontend in
+      its first minute lists none), a second carry after a pause, and the temporary tables
       dropped. A run after the summary swap finishes the rest; a run before
       it drops its unswapped temporary tables and decides again.
 - [ ] 2.3 `PartitionRebuild` treats an `otel_traces` sorted

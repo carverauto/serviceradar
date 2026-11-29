@@ -238,11 +238,21 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorkerTest do
     # other than the layout read is sent to the test.
     defp warehouse(layout) do
       test = self()
-      primary_key = if layout == :partitioned, do: "trace_id, day", else: "trace_id"
+
+      {spans_sort_key, primary_key} =
+        if layout == :partitioned,
+          do: {"timestamp, trace_id", "trace_id, day"},
+          else: {"trace_id, timestamp", "trace_id"}
 
       fn
         "SELECT TABLE_NAME, SORT_KEY, PRIMARY_KEY FROM information_schema.tables_config" <> _ ->
-          {:ok, %{rows: [["otel_trace_summaries", "timestamp", primary_key]]}}
+          {:ok,
+           %{
+             rows: [
+               ["otel_traces", spans_sort_key, "trace_id, span_id, timestamp"],
+               ["otel_trace_summaries", "timestamp", primary_key]
+             ]
+           }}
 
         sql ->
           send(test, {:sql, sql})

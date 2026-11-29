@@ -18,10 +18,13 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceLayout do
   The layout is read from the tables themselves
   (`information_schema.tables_config`), not from a marker that could disagree
   with them: a warehouse is `:partitioned` exactly when `otel_trace_summaries`
-  has the primary key `(trace_id, day)`. Swapping that table in is therefore
-  what flips the layout, for 0047 and for any later step that moves a
-  warehouse with data onto it. The sort key of `otel_traces` changes no
-  reader's or writer's SQL, only how well a time-bounded scan prunes.
+  has the primary key `(trace_id, day)` and `otel_traces` is sorted by
+  `(timestamp, trace_id)`, and `:legacy` otherwise. A move onto the
+  partitioned layout swaps both tables in, so the layout flips only when the
+  second swap completes, for 0047 and for any later step that moves a
+  warehouse with data. Between the two swaps it is `:legacy`, and the legacy
+  summary writer fails on the partitioned summary table (below) rather than
+  write to it.
 
   ## Cache
 
@@ -115,9 +118,10 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceLayout do
   defp classify(_base, _sort, _primary), do: :legacy
 
   defp detect(query, database) do
-    case tables(query, database, [@summaries]) do
-      {:ok, %{@summaries => layout}} -> {:ok, layout}
-      {:ok, _none} -> {:error, :no_trace_summary_table}
+    case tables(query, database, [@spans, @summaries]) do
+      {:ok, %{@spans => :partitioned, @summaries => :partitioned}} -> {:ok, :partitioned}
+      {:ok, %{@spans => _spans, @summaries => _summaries}} -> {:ok, :legacy}
+      {:ok, _missing} -> {:error, :no_trace_tables}
       {:error, reason} -> {:error, reason}
     end
   end
