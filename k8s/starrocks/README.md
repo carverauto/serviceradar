@@ -270,22 +270,44 @@ read regularly ages out; a small cache turns over in hours.
 Resize by changing `storageSize` and `datacache_disk_size` together. A data
 volume on an existing cluster cannot be resized or moved to another class in
 place: the StatefulSet's claim template is immutable. Because the volume
-holds only cache, replace it. With `ctx=<your-kube-context>`:
+holds only cache, replace it. Start by setting the context and the new
+volume's class and size, and two helpers: `wait_for` waits up to five
+minutes for an object to exist and fails on any lookup error other than
+NotFound; `check_claim` fails unless a compute node's data claim is Bound on
+that class and size.
+
+```bash
+ctx=<your-kube-context> class=<storageClassName> size=<storageSize>
+k() { kubectl --context "$ctx" -n starrocks "$@"; }
+wait_for() {
+  for _ in $(seq 60); do
+    out=$(k get "$1" --ignore-not-found -o name) || return 1
+    [ -n "$out" ] && return 0
+    sleep 5
+  done
+  echo "timed out waiting for $1" >&2; return 1
+}
+check_claim() {
+  got=$(k get pvc "cn-data-lab-cn-$1" \
+    -o jsonpath='{.status.phase} {.spec.storageClassName} {.status.capacity.storage}') || return 1
+  echo "cn-data-lab-cn-$1: $got"
+  [ "$got" = "Bound $class $size" ]
+}
+```
 
 1. Mark the old `cn-data-lab-cn-*` claims for deletion first, so no replaced
    pod can reattach one. PVC protection keeps each claim until its pod stops:
 
    ```bash
-   kubectl --context "$ctx" -n starrocks delete pvc --wait=false \
-     cn-data-lab-cn-0 cn-data-lab-cn-1 cn-data-lab-cn-2
+   k delete pvc --wait=false cn-data-lab-cn-0 cn-data-lab-cn-1 cn-data-lab-cn-2
    ```
 
 2. Apply the values, then delete the CN StatefulSet without its pods so the
    operator recreates it with the new claim template, and confirm it did:
 
    ```bash
-   kubectl --context "$ctx" -n starrocks delete sts lab-cn --cascade=orphan
-   kubectl --context "$ctx" -n starrocks get sts lab-cn -o \
+   k delete sts lab-cn --cascade=orphan
+   wait_for sts/lab-cn && k get sts lab-cn -o \
      jsonpath='{range .spec.volumeClaimTemplates[*]}{.metadata.name} {.spec.storageClassName} {.spec.resources.requests.storage}{"\n"}{end}'
    ```
 
@@ -293,35 +315,31 @@ holds only cache, replace it. With `ctx=<your-kube-context>`:
    rolls them automatically; wait for that rollout to finish:
 
    ```bash
-   kubectl --context "$ctx" -n starrocks rollout status sts/lab-cn --timeout=60m
+   k rollout status sts/lab-cn --timeout=60m
    ```
 
    When the pod template is unchanged (a storage-class-only move), nothing
    rolls; replace each pod yourself. The loop stops at the first failure,
-   before touching the next ordinal, and prints each new claim:
+   before touching the next ordinal:
 
    ```bash
    (
      set -e
      for i in 0 1 2; do
-       kubectl --context "$ctx" -n starrocks delete pod "lab-cn-$i"
-       until kubectl --context "$ctx" -n starrocks get pod "lab-cn-$i" >/dev/null 2>&1; do
-         sleep 5
-       done
-       kubectl --context "$ctx" -n starrocks wait --for=condition=Ready \
-         "pod/lab-cn-$i" --timeout=15m
-       kubectl --context "$ctx" -n starrocks get pvc "cn-data-lab-cn-$i" \
-         -o custom-columns=NAME:.metadata.name,CLASS:.spec.storageClassName,SIZE:.status.capacity.storage
+       k delete pod "lab-cn-$i"
+       wait_for "pod/lab-cn-$i"
+       k wait --for=condition=Ready "pod/lab-cn-$i" --timeout=15m
+       check_claim "$i"
      done
    )
    ```
 
    The new caches start empty and refill from the object store.
 
-Check that every `cn-data` claim is new, on the configured class and size:
+Check that every compute node's claim is Bound on the new class and size:
 
 ```bash
-kubectl --context "$ctx" -n starrocks get pvc -o custom-columns=NAME:.metadata.name,CLASS:.spec.storageClassName,SIZE:.status.capacity.storage,CREATED:.metadata.creationTimestamp | grep cn-data
+(set -e; for i in 0 1 2; do check_claim "$i"; done) && echo "all claims replaced"
 ```
 
 and that the cache uses it:
