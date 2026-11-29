@@ -426,15 +426,29 @@ succeeded and wrote something, so a failed export leaves `cluster_values`
 unset and the upgrades refuse to run instead of dropping the shared-data
 settings.
 
+Set the context, then run exactly one of the three blocks after it.
+
 ```bash
 ctx='<your-kube-context>'
 unset cluster_values
-# Set cluster_values with exactly one of the three cases below.
-# Shared-nothing:
+```
+
+Shared-nothing:
+
+```bash
 cluster_values="-f k8s/starrocks/values-cluster.yaml"
-# New or already migrated shared-data:
+```
+
+New or already migrated shared-data:
+
+```bash
 cluster_values="-f k8s/starrocks/values-cluster.yaml -f k8s/starrocks/values-cluster-shared-data.yaml"
-# Shared-data whose CN data claims are not yet migrated:
+```
+
+Shared-data whose CN data claims are not yet migrated:
+
+```bash
+unset cluster_values
 rm -f installed-values.yaml installed-values.yaml.tmp
 helm get values starrocks-lab --kube-context "$ctx" -n starrocks -o yaml > installed-values.yaml.tmp \
   && [ -s installed-values.yaml.tmp ] \
