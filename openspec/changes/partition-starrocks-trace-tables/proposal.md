@@ -31,33 +31,43 @@ The layout in `priv/starrocks/0022_otel_traces.sql` causes this:
 
 ## What Changes
 
-- `otel_trace_summaries` is partitioned by a stored `day` column, keyed
-  `(trace_id, day)`. `day` is assigned once, when a trace is first
-  summarized (the UTC date of its earliest span known then), and never
-  changes. A summary row therefore never moves partition: no insert-then-delete
-  and no duplicate window (design Decision 1).
-- The summary writer resolves a trace's existing `day` with a lookup bounded
-  by a single late-span horizon it owns, and enforces that horizon: a span
-  later than the horizon does not reattach to an older partition but opens
-  the trace's row for its own day (design Decision 2).
+- StarRocks trace summaries move to a day-partitioned table,
+  `otel_trace_summaries_by_day`, keyed `(trace_id, day)`. `day` is assigned
+  once, when a trace is first summarized (the UTC date of its earliest
+  visible span known then), and never changes. A summary row therefore never
+  moves partition: no insert-then-delete and no duplicate window (design
+  Decision 1).
+- One summary builder, shared by the writer, the backfill and the catch-up,
+  resolves a trace's existing `day` with a lookup bounded by a single
+  late-span horizon it owns, and enforces that horizon: a span outside every
+  existing row's window opens a row for its own day. Spans stamped later
+  than now plus a small clock-skew allowance are deferred until the clock
+  passes them, so spans from a host whose clock runs ahead appear late rather
+  than wrong (design Decision 2).
 - `otel_traces` keeps day partitions. Its sort key becomes
   `(timestamp, trace_id)` with a bloom filter index on `trace_id`, so
   time-bounded scans prune within a day and trace-id lookups stay cheap
   (design Decision 3).
 - SRQL's StarRocks summary row and stats queries add the partition predicate
   `day >= date(start - horizon) AND day <= date(end)`, with the horizon passed
-  in from the writer's single definition. Page 1 touches today's partition
-  plus at most the bordering one (design Decision 4).
+  in from the writer's single definition. A first page over the rolling
+  24-hour window reads at most the partitions from `date(start - horizon)`
+  through `date(end)`: three dates near midnight, two otherwise. Its results
+  are unchanged (design Decision 4).
 - The trace detail link carries the row's fixed `day`. The summary lookup is
-  bounded by it, falls back to an unbounded lookup by trace id, and the span
-  query keeps a time bound even when no summary exists (design Decision 5).
+  bounded by it and takes only the row whose `(trace_id, day)` matches
+  exactly; on a miss it falls back to the newest row by trace id, and the
+  span query keeps a time bound even when no summary exists (design
+  Decision 5).
 - Warehouse retention expires summary day partitions together with
   `otel_traces` (dataset `traces`). The hourly summary `DELETE` is removed
   (design Decision 6).
 - Existing warehouses re-derive their summaries from `otel_traces` into the
   partitioned table, day by day on the spans' event time; no mutable summary
-  row is copied. Readers and the writer stay on the old path until the
-  rebuild records a durable cutover marker. The `otel_traces` rebuild
+  row is copied. The legacy `otel_trace_summaries` stays the authoritative
+  read target until a drained final catch-up has completed and a durable
+  cutover marker is written; only the marker selects the partitioned table,
+  and the legacy table is dropped after it. The `otel_traces` rebuild
   explicitly owns `traces_stats_5m` and `spans_red_1h` (design Decision 7).
 
 ## Out of scope
@@ -85,6 +95,9 @@ The layout in `priv/starrocks/0022_otel_traces.sql` causes this:
   - `rust/srql/src/query/starrocks/traces.rs`
   - `elixir/web-ng/lib/serviceradar_web_ng_web/live/trace_live/show.ex` and the
     traces list link in `log_live/index.ex`
+  - the direct StarRocks summary readers (`stats.ex`, `service_filter.ex`,
+    `analytics/starrocks/readers.ex`), which take their table from the
+    marker
 - Upgrade cost: a one-time rebuild of `otel_traces`, a re-derivation of the
   summaries from it, and a backfill of the trace rollups. Peak storage is
   about twice the in-retention trace data.
