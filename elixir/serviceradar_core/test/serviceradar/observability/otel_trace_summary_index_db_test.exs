@@ -60,9 +60,8 @@ defmodule ServiceRadar.Observability.OtelTraceSummaryIndexDbTest do
       |> AshJsonApi.Serializer.serialize_many(page, [], %{})
       |> Jason.decode!()
 
-    assert [%{"id" => @trace, "attributes" => attributes}] = body["data"]
+    assert [%{"id" => @trace, "attributes" => %{"day" => nil} = attributes}] = body["data"]
     assert attributes["span_count"] == 3
-    assert Map.get(attributes, "day") == nil
   end
 
   test "day can be neither filtered nor sorted on", %{actor: actor} do

@@ -588,7 +588,7 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
 
       actor = SystemActor.system(:trace_table_migration_live_test)
 
-      assert {:ok, %Offset{results: [row], count: 1}} =
+      assert {:ok, %Offset{results: [row], count: 1} = page} =
                OtelTraceSummary
                |> Ash.Query.for_read(:api_index, %{}, actor: actor)
                |> Ash.Query.set_context(%{starrocks_query: ctx.query})
@@ -596,6 +596,21 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
 
       assert row.trace_id == trace
       assert row.day == nil
+
+      body =
+        %AshJsonApi.Request{
+          url: "http://example.test/api/v2",
+          includes_keyword: [],
+          fields: %{},
+          route: %{},
+          domain: ServiceRadar.Observability,
+          all_domains: [ServiceRadar.Observability],
+          resource: OtelTraceSummary
+        }
+        |> AshJsonApi.Serializer.serialize_many(page, [], %{})
+        |> Jason.decode!()
+
+      assert [%{"id" => ^trace, "attributes" => %{"day" => nil}}] = body["data"]
     end
 
     test "serves each partitioned trace once, its newest row, under its trace id", ctx do
@@ -721,6 +736,19 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
       PROPERTIES ("replication_num" = "1", "enable_persistent_index" = "true",
                   "bloom_filter_columns" = "trace_id")
       """)
+
+    # 0022's two rollups, whose definitions this release did not change.
+    rollups =
+      Schema.migrations()
+      |> Enum.find(&(&1.version == 22))
+      |> Map.fetch!(:statements)
+      |> Enum.filter(&(&1 =~ ~r/^CREATE MATERIALIZED VIEW/i))
+
+    assert length(rollups) == 2
+
+    for statement <- rollups do
+      {:ok, _} = ctx.query.(Schema.retarget(statement, ctx.database, 1))
+    end
   end
 
   # TraceSummaries.srql_options/0 reads the layout through the application's
