@@ -99,7 +99,8 @@ The system SHALL compute each egress edge's health as `healthy`, `degraded`, `do
 
 A session is live while its router's current BMP connection is up and the
 session has reported fresh evidence on that connection, either a replayed Peer Up
-or a fresh transition. A session whose router disconnected, or whose router
+or a fresh transition. An event carrying an earlier connection's id is not
+evidence. A session whose router disconnected, or whose router
 opened a new connection on which the session has not yet reported, is not live. The health value SHALL
 carry the sources it was derived from.
 

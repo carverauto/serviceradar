@@ -107,7 +107,8 @@ setting covers those.
 That also produces the synthetic withdraws on Peer Down. The collector publishes:
 - `arancini.peers.<router_ip>.<peer_asn>` for Peer Up and Peer Down, with the
   router address, BMP peer type, peer distinguisher, peer address, peer BGP ID,
-  peer ASN, local ASN (from the Peer Up OPEN), state, reason code and timestamp;
+  peer ASN, local ASN (from the Peer Up OPEN), state, reason code, timestamp and
+  the connection id (below);
 - `arancini.routers.<router_ip>` for the router's BMP connection: `connected` on
   Initiation, `disconnected` on Termination or connection loss, and a periodic
   `connected` liveness message while the connection stays up. Every message
@@ -144,6 +145,13 @@ and the session has fresh evidence since the router last connected:
   no `disconnected` was ever delivered (for example a collector crash followed by
   a quick reconnect). A `connected` message repeating the current id is only a
   heartbeat.
+- Peer notifications carry the same connection id as the router messages of the
+  connection they were received on. The current connection of a router is the
+  one named by its latest `connected` message with a new id. The session
+  projector discards any other event, peer notification, heartbeat or
+  `disconnected`, whose connection id is not the router's current connection, so
+  a redelivered or late event from an earlier connection never counts as
+  evidence and never invalidates evidence from the current one.
 - On the new connection, the router replays Peer Up for every established
   session, which sets those sessions `up` and `live`. A session that is neither
   replayed nor reports a fresh transition on the new connection stays `unknown`
@@ -152,6 +160,12 @@ and the session has fresh evidence since the router last connected:
 A session record is retired when it has been down or unknown continuously for
 7 days, or when its router device is deleted. Retiring the last session behind a
 BMP-identified egress edge removes that edge.
+
+A committed session change that adds the first session behind a (interface, ASN)
+pair, or retires the last one, calls the existing
+`EgressStitch.reconcile_device/1` for the interface's device after commit, the
+same way inventory changes do today. This keeps Atlas edges current on
+deployments that receive no Horizon snapshots.
 
 ### Decision 4: Edge health is a pure function of two inputs
 Session state for an edge aggregates the live sessions behind it: `none` when
@@ -185,7 +199,10 @@ After the switch, the MCP modes call Horizon through `HorizonProxy`:
 - The existing MCP inputs keep their meaning and bounds: `seed` (the cone's ASN),
   `max_hops` (1..8, default 4, the cone's depth, sent as Horizon `max_depth`,
   which is at most 8), `limit` (1..200, default 50) and `min_targets` (1..200,
-  default 2).
+  default 2). MCP keeps today's normalization in `API.Access`: out-of-range values
+  are clamped to the maximum and missing, nonpositive or non-integer values take
+  the default, before the request reaches the forwarding boundary. No MCP request
+  accepted today becomes rejected.
 - The MCP route keeps requiring `observability.events.view`, and the new
   `HorizonProxy` allowlist entries require the same permission.
 
@@ -194,7 +211,8 @@ status, shared-fate and customer-cone endpoints, `HorizonProxy` builds the
 request body itself: it constructs the ASN, prefix and address scope from this
 deployment's egress data, rejects a request that carries caller-supplied scope or
 customer-target fields or a non-empty URL query string, and validates `seed`,
-`max_hops`, `limit` and `min_targets` against the bounds above. All supported
+`max_hops`, `limit` and `min_targets` against the bounds above; a direct HTTP
+proxy request outside them is rejected. All supported
 inputs travel in the constructed body. The HTTP proxy controller therefore
 cannot forward arbitrary ASNs or prefixes under the deployment's Horizon
 credential.
@@ -205,6 +223,11 @@ devices through its own egress edges. That mapping replaces the
 
 Without Horizon configured, both modes return `horizon_not_configured`. If the
 configured Horizon lacks the endpoint, they return `horizon_endpoint_unavailable`.
+There is no runtime readiness gate on the configured Horizon. The minimum
+Horizon version is the first release that ships
+`add-horizon-egress-scoped-analyses`; we deploy it before step 2, and the docs
+state it as a requirement. The narrowing gate remains the all-replicas version
+gate.
 Neither mode returns an empty result in those cases, because an empty result
 would look like "no single points of failure".
 

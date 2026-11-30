@@ -48,8 +48,8 @@ graph, which Horizon owns, so Horizon should compute them.
   of Horizon's probe paths happened to cross a covering prefix.
 - **BGP session health from BMP (new).** `bmp-collector` SHALL publish BMP Peer
   Up and Peer Down on `arancini.peers.>`, and the state of each router's BMP
-  connection on `arancini.routers.>`, tagged with a collector-generated
-  connection id. Today it decodes Peer Up/Down and drops
+  connection on `arancini.routers.>`, both tagged with a collector-generated
+  connection id. Events from an earlier connection are discarded. Today it decodes Peer Up/Down and drops
   them, because it runs without a state store. Both subject families are bound to
   the collector's JetStream stream, the collector's publish permissions are
   widened by exactly those two families, and EventWriter consumes both.
@@ -59,7 +59,9 @@ graph, which Horizon owns, so Horizon should compute them.
   connection is lost or replaced by a new connection, that router's sessions
   become `unknown` until the router reports them again. The projection is
   joined to the ServiceRadar device that owns the router address, and to the
-  egress interface whose subnet contains the peer address.
+  egress interface whose subnet contains the peer address. A committed session
+  change that adds or retires a BMP edge triggers the existing egress stitch
+  reconciliation for that device.
 - **Atlas egress health.** The Atlas Internet egress layer SHALL show each egress
   edge as router, then interface, then upstream ASN, with one edge per interface
   and upstream ASN. The edge's health combines the state of its BGP sessions from
@@ -68,12 +70,15 @@ graph, which Horizon owns, so Horizon should compute them.
 - **MCP shared fate and customer cone served by Horizon.** Once the Horizon
   endpoints are deployed, these modes SHALL call them through `HorizonProxy` with
   the existing MCP inputs (`seed`, `max_hops`, `limit`, `min_targets`) and their
-  current bounds. For the egress status, shared-fate and customer-cone endpoints,
+  current bounds and normalization (out-of-range values clamped, invalid values
+  defaulted). For the egress status, shared-fate and customer-cone endpoints,
   `HorizonProxy` itself builds the ASN, prefix and address scope from this
   deployment's egress data, rejects caller-supplied scope or customer-target
   fields and any non-empty URL query string, and validates the permitted inputs, for MCP and HTTP proxy callers
   alike. When Horizon is not configured, the modes SHALL return
-  `horizon_not_configured`. The Dgraph implementations (`external_spof.rs`,
+  `horizon_not_configured`, and with a configured Horizon older than the
+  documented minimum version, `horizon_endpoint_unavailable`, never an empty
+  result. The Dgraph implementations (`external_spof.rs`,
   `query_customer_cone`) stay in place until the switch, and are removed only
   after it. **BREAKING** for MCP clients that relied on these modes without
   Horizon configured.

@@ -5,7 +5,8 @@ The BMP collector SHALL publish BMP Peer Up and Peer Down notifications on `aran
 Each published peer notification SHALL carry:
 - the router address, BMP peer type, peer distinguisher, peer address, peer BGP ID and peer ASN;
 - the local ASN when present;
-- the new state, the reason code, and the time of the notification.
+- the new state, the reason code, and the time of the notification;
+- the connection id of the BMP connection it was received on.
 
 The collector SHALL publish a router's connection as `connected` on BMP
 Initiation and periodically while the connection stays up, and as `disconnected`
@@ -22,13 +23,18 @@ A session's confidence SHALL be `live` while its router's current BMP connection
 is up and the session has reported a Peer Up or a transition on that connection,
 however long it then goes without a transition. A `connected` message with a new
 connection id for a router SHALL make every session of that router `unknown`,
-whether or not a `disconnected` was delivered; a `connected` message repeating
-the current id SHALL NOT change any session. When the router disconnects,
+whether or not a `disconnected` was delivered, and SHALL make that id the
+router's current connection; a `connected` message repeating the current id
+SHALL NOT change any session. The session projector SHALL discard every other
+event, peer notification or connection message, whose connection id is not the
+router's current connection. When the router disconnects,
 or its periodic connection messages stop, every session of that router SHALL
 become `unknown` and keep its last reported state. Replayed Peer Up notifications
 SHALL NOT create duplicate records. A session record SHALL be retired after it
 has been down or `unknown` continuously for 7 days, or when its router device is
-deleted.
+deleted. A committed session change that adds or retires a BMP egress edge SHALL
+trigger the existing egress stitch reconciliation for the device that owns the
+interface, after commit, as inventory changes do.
 
 #### Scenario: Peer Down recorded
 - **WHEN** a monitored router reports Peer Down for a session to peer ASN 64500
@@ -62,6 +68,16 @@ deleted.
 #### Scenario: Reconnect without a delivered disconnect
 - **WHEN** the collector restarts without publishing `disconnected`, and the router reconnects before its liveness deadline, producing `connected` with a new connection id
 - **THEN** every session record of that router has confidence `unknown` until the router reports it on the new connection
+
+#### Scenario: Event from an earlier connection
+- **WHEN** a Peer Up or a `disconnected` carrying the connection id of an earlier connection is delivered after the router's current connection was established
+- **THEN** the event is discarded
+- **AND** no session record changes
+
+#### Scenario: First session on an inventoried interface
+- **WHEN** a Peer Up creates the first session to ASN 64500 on an interface of a known device, and no Horizon snapshot has arrived
+- **THEN** egress stitch reconciliation runs for that device after the session is committed
+- **AND** the interface gains an edge to `asn:64500` with source `bmp`
 
 #### Scenario: Heartbeat
 - **WHEN** the collector publishes a periodic `connected` message repeating the router's current connection id
