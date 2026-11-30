@@ -516,7 +516,6 @@ func TestHTTPSyntheticJourneyDurableEdgePipelineE2E(t *testing.T) {
 		defer cancel()
 		require.NoError(t, manager.executeWithWasm(ctx, assignment, pluginModule{wasm: wasm}))
 		require.True(t, loop.pushPluginResults(), "pushPluginResults should spool plugin result")
-		require.True(t, loop.pushPluginSignals(), "pushPluginSignals should spool telemetry batch")
 		flushJourneySpoolToIngest(t, sp, ingestClient)
 	}
 

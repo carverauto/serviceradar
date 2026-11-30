@@ -154,8 +154,7 @@ type PushLoop struct {
 	// add-on telemetry; nil when the spool did not open.
 	edgeTelemetrySpool edgeMetricsAppender
 	// Each telemetry producer's bounded retry queue, oldest first.
-	pluginTelemetryEdge telemetryEdgeQueue
-	addonTelemetryEdge  telemetryEdgeQueue
+	addonTelemetryEdge telemetryEdgeQueue
 	// edgePluginResultSpool is the same bounded lane owner, connected for Wasm
 	// plugin results; nil when the spool did not open.
 	edgePluginResultSpool edgeMetricsAppender
@@ -665,7 +664,6 @@ func (p *PushLoop) pushStatus(ctx context.Context) {
 	p.pushFlowAttribution()
 	p.pushWorkloadIdentity()
 	p.pushPluginResults()
-	p.pushPluginSignals()
 	p.pushPluginTelemetry(ctx)
 	p.pushAddonTelemetry()
 }

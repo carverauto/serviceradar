@@ -369,10 +369,12 @@ A producer that holds no grant for its contract (before the first config, after
 a revocation, or in a partition with no row) or that has no open spool treats it
 exactly like a spool refusal. It never sends that data on the status path:
 
-- Sysmon, SNMP, ICMP, netperf and periodic sweep summary samples, and
-  plugin telemetry signals, wait in the producer's bounded queue. When the queue
+- Sysmon, SNMP, ICMP, netperf and periodic sweep summary samples wait in the producer's bounded queue. When the queue
   overflows, the oldest entries are dropped and counted as
   `agent_edge_record_dropped_samples_total{reason="awaiting_grant"}`.
+- Plugin telemetry returns an error to the guest when the spool cannot accept
+  its batch. A checkpointed plugin can retry with the original event IDs before
+  advancing its cursor.
 - Flow attribution stops draining the netprobe sidecar. The sidecar keeps the
   events that still fit and counts what its channel drops; the next batch
   reports that count, and the dropped events are not kept.

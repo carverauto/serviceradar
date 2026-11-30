@@ -305,41 +305,41 @@ func newPluginConditionDebouncer(now func() time.Time) *pluginConditionDebouncer
 	}
 }
 
-// filter returns the batch with suppressed condition records removed. Records
-// that are not condition events pass through untouched. A nil debouncer is a
-// no-op so callers need not special-case it.
-//
-// Clears synthesized for a scope-complete marker are inserted directly after
-// that marker, sorted by condition_key. Keeping them next to the snapshot that
-// caused them (rather than at the end of the batch) keeps the output order a
-// pure function of the input order, including when one batch carries markers
-// for several scopes.
-func (d *pluginConditionDebouncer) filter(assignmentID string, batch *addonpb.TelemetryBatch) *addonpb.TelemetryBatch {
-	if d == nil || batch == nil || len(batch.Records) == 0 {
-		return batch
+// Admit commits condition transitions with their telemetry. Undo only the keys
+// touched by this batch so a refused emission can be retried.
+func (d *pluginConditionDebouncer) admit(signal PluginSignalTelemetry, persist func(PluginSignalTelemetry) error) error {
+	if d == nil {
+		return persist(signal)
 	}
-
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
 	now := d.now()
 	d.evictLocked(now)
-
-	kept := make([]*addonpb.TelemetryRecord, 0, len(batch.Records))
-	for _, record := range batch.Records {
-		forward, clears := d.routeLocked(assignmentID, record, now)
+	var undo []func()
+	kept := make([]*addonpb.TelemetryRecord, 0, len(signal.Batch.Records))
+	for _, record := range signal.Batch.Records {
+		forward, clears := d.routeLocked(signal.AssignmentID, record, now, &undo)
 		if forward {
 			kept = append(kept, record)
 		}
 		kept = append(kept, clears...)
 	}
-	batch.Records = kept
-	return batch
+	signal.Batch.Records = kept
+	if len(kept) > 0 {
+		if err := persist(signal); err != nil {
+			for i := len(undo) - 1; i >= 0; i-- {
+				undo[i]()
+			}
+			return err
+		}
+	}
+	return nil
 }
 
 // routeLocked decides whether record is forwarded and returns any clears it
 // causes (only a scope-complete marker causes clears).
-func (d *pluginConditionDebouncer) routeLocked(assignmentID string, record *addonpb.TelemetryRecord, now time.Time) (bool, []*addonpb.TelemetryRecord) {
+func (d *pluginConditionDebouncer) routeLocked(assignmentID string, record *addonpb.TelemetryRecord, now time.Time, undo *[]func()) (bool, []*addonpb.TelemetryRecord) {
 	if record == nil {
 		return false, nil
 	}
@@ -352,16 +352,16 @@ func (d *pluginConditionDebouncer) routeLocked(assignmentID string, record *addo
 		// A scope-complete marker is forwarded unchanged (core may reconcile
 		// against it) after it has closed the keys it no longer lists.
 		if marker, isMarker := parseConditionScopeMarker(record.GetPayload()); isMarker {
-			return true, d.completeScopeLocked(assignmentID, marker, now)
+			return true, d.completeScopeLocked(assignmentID, marker, now, undo)
 		}
 		// Not a condition event (e.g. a plain plugin log/event): never suppress.
 		return true, nil
 	}
 
 	if sample.scope != "" {
-		return d.shouldForwardScopedLocked(assignmentID, record, sample, now), nil
+		return d.shouldForwardScopedLocked(assignmentID, record, sample, now, undo), nil
 	}
-	return d.shouldForwardLocked(assignmentID, sample, now), nil
+	return d.shouldForwardLocked(assignmentID, sample, now, undo), nil
 }
 
 // effectiveConditionLevel applies hysteresis when the raw ratio + thresholds are
@@ -390,7 +390,7 @@ func conditionForwardDue(prev conditionEntry, exists bool, effective conditionLe
 	}
 }
 
-func (d *pluginConditionDebouncer) shouldForwardLocked(assignmentID string, sample conditionSample, now time.Time) bool {
+func (d *pluginConditionDebouncer) shouldForwardLocked(assignmentID string, sample conditionSample, now time.Time, undo *[]func()) bool {
 	stateKey := assignmentID + "\x00" + sample.key
 	prev, exists := d.state[stateKey]
 
@@ -405,6 +405,13 @@ func (d *pluginConditionDebouncer) shouldForwardLocked(assignmentID string, samp
 	if forward {
 		entry.emittedAt = now
 	}
+	*undo = append(*undo, func() {
+		if exists {
+			d.state[stateKey] = prev
+		} else {
+			delete(d.state, stateKey)
+		}
+	})
 	d.state[stateKey] = entry
 	return forward
 }
@@ -420,6 +427,7 @@ func (d *pluginConditionDebouncer) shouldForwardScopedLocked(
 	record *addonpb.TelemetryRecord,
 	sample conditionSample,
 	now time.Time,
+	undo *[]func(),
 ) bool {
 	scopeID := assignmentID + "\x00" + sample.scope
 	entries := d.scopes[scopeID]
@@ -435,7 +443,7 @@ func (d *pluginConditionDebouncer) shouldForwardScopedLocked(
 		if !exists {
 			return false
 		}
-		d.forgetScopedLocked(scopeID, sample.key)
+		d.setScopedLocked(scopeID, sample.key, nil, undo)
 		return true
 	}
 
@@ -450,11 +458,7 @@ func (d *pluginConditionDebouncer) shouldForwardScopedLocked(
 		entry.emittedAt = now
 		entry.template = newConditionClearTemplate(record, sample)
 	}
-	if entries == nil {
-		entries = make(map[string]*scopedConditionEntry)
-		d.scopes[scopeID] = entries
-	}
-	entries[sample.key] = entry
+	d.setScopedLocked(scopeID, sample.key, entry, undo)
 	return forward
 }
 
@@ -466,6 +470,7 @@ func (d *pluginConditionDebouncer) completeScopeLocked(
 	assignmentID string,
 	marker conditionScopeMarker,
 	now time.Time,
+	undo *[]func(),
 ) []*addonpb.TelemetryRecord {
 	scopeID := assignmentID + "\x00" + marker.scope
 	entries := d.scopes[scopeID]
@@ -487,17 +492,32 @@ func (d *pluginConditionDebouncer) completeScopeLocked(
 		if record := d.synthesizeClear(entries[key].template, key, marker.scope, now); record != nil {
 			clears = append(clears, record)
 		}
-		d.forgetScopedLocked(scopeID, key)
+		d.setScopedLocked(scopeID, key, nil, undo)
 	}
 	return clears
 }
 
-func (d *pluginConditionDebouncer) forgetScopedLocked(scopeID, key string) {
+func (d *pluginConditionDebouncer) setScopedLocked(scopeID, key string, entry *scopedConditionEntry, undo *[]func()) {
 	entries := d.scopes[scopeID]
-	delete(entries, key)
-	if len(entries) == 0 {
-		delete(d.scopes, scopeID)
+	prev := entries[key]
+	*undo = append(*undo, func() { d.writeScopedLocked(scopeID, key, prev) })
+	d.writeScopedLocked(scopeID, key, entry)
+}
+
+func (d *pluginConditionDebouncer) writeScopedLocked(scopeID, key string, entry *scopedConditionEntry) {
+	entries := d.scopes[scopeID]
+	if entry == nil {
+		delete(entries, key)
+		if len(entries) == 0 {
+			delete(d.scopes, scopeID)
+		}
+		return
 	}
+	if entries == nil {
+		entries = make(map[string]*scopedConditionEntry)
+		d.scopes[scopeID] = entries
+	}
+	entries[key] = entry
 }
 
 // newConditionClearTemplate copies the parts of a forwarded record a clear is

@@ -209,3 +209,10 @@ func TestConditionDebouncerNilIsNoOp(t *testing.T) {
 		t.Fatal("nil debouncer must pass records through unchanged")
 	}
 }
+
+func (d *pluginConditionDebouncer) filter(assignment string, batch *addonpb.TelemetryBatch) *addonpb.TelemetryBatch {
+	if batch != nil {
+		_ = d.admit(PluginSignalTelemetry{AssignmentID: assignment, Batch: batch}, func(PluginSignalTelemetry) error { return nil })
+	}
+	return batch
+}

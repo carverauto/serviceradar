@@ -17,35 +17,29 @@
 package agent
 
 import (
+	"errors"
 	"strings"
 	"time"
 )
 
-const pluginSignalTelemetryMaxDrainPerPush = 1024
+var errPluginTelemetryUnavailable = errors.New("plugin telemetry spool or grant unavailable")
 
-// pushPluginSignals drains plugin telemetry signals into the telemetry queue and
-// spools them under the telemetry batch grant. The plugin manager's signal
-// buffer drops when full, so signals are drained into the bounded queue even
-// without a grant; overflow while waiting for one is counted as awaiting_grant.
-func (p *PushLoop) pushPluginSignals() bool {
-	p.server.mu.RLock()
-	pluginManager := p.server.pluginManager
-	p.server.mu.RUnlock()
-
-	if pluginManager == nil {
-		return false
+// Return success to the guest only after every part has reached the durable lane.
+// Guests may replay a partially admitted batch using their original event IDs.
+func (p *PushLoop) admitPluginTelemetry(signal PluginSignalTelemetry) error {
+	capability := p.edgeTelemetryCapability(time.Now())
+	if capability == nil {
+		return errPluginTelemetryUnavailable
 	}
-
-	signals := pluginManager.DrainSignals(pluginSignalTelemetryMaxDrainPerPush)
-	items := make([]telemetryEdgeItem, 0, len(signals))
-	for _, signal := range signals {
-		items = append(items, telemetryEdgeItem{
-			producerType: "plugin",
-			producerID:   pluginTelemetryProducerID(signal),
-			batch:        signal.Batch,
-		})
+	item := telemetryEdgeItem{producerType: "plugin", producerID: pluginTelemetryProducerID(signal), batch: signal.Batch}
+	built, filtered, err := buildTelemetryItem(item, capability)
+	if err != nil {
+		return err
 	}
-	return p.queueAndSpoolTelemetry(edgeProducerPluginTelemetry, &p.pluginTelemetryEdge, items)
+	if filtered != 0 {
+		return errPluginTelemetryInvalidPayload
+	}
+	return p.appendTelemetryBuilt(built)
 }
 
 // pluginTelemetryProducerID is the host-stamped telemetry producer id of a
