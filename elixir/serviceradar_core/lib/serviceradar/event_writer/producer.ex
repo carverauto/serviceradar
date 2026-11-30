@@ -299,10 +299,7 @@ defmodule ServiceRadar.EventWriter.Producer do
   end
 
   def handle_info({:DOWN, _ref, :process, pid, reason}, %{conn: conn} = state) when pid == conn do
-    Logger.warning("NATS connection process died: #{inspect(reason)}")
-    setup_failures = state.setup_failures + 1
-    delay = reconnect_delay(reason, setup_failures)
-    Process.send_after(self(), :connect, delay)
+    {setup_failures, delay} = schedule_reconnect_after_down(pid, reason, state.setup_failures)
 
     :telemetry.execute(
       [:serviceradar, :event_writer, :disconnected],
@@ -873,6 +870,22 @@ defmodule ServiceRadar.EventWriter.Producer do
       {:retry_consumer, conn, name},
       delay
     )
+  end
+
+  defp schedule_reconnect_after_down(conn, reason, setup_failures) do
+    {outcome, setup_failures, delay} =
+      ConsumerSetup.reconnect_after_down(conn, reason, setup_failures)
+
+    case outcome do
+      :planned ->
+        Logger.debug("EventWriter NATS session grant expired; reconnecting to re-authenticate")
+
+      :failed ->
+        Logger.warning("NATS connection process died: #{inspect(reason)}")
+    end
+
+    Process.send_after(self(), :connect, delay)
+    {setup_failures, delay}
   end
 
   @doc false
