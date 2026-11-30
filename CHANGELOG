@@ -1,3 +1,31 @@
+# ServiceRadar v1.8.1
+
+This patch release makes every third-party image in the Helm chart mirrorable through an authenticated registry, adds **day-partitioned StarRocks trace tables** for new warehouses together with partition-pruned trace reads, and fixes performance and reliability defects found on the demo deployment: a Dgraph write storm in the Horizon external-topology projection, alert admission contention, unbounded StarRocks queries, and topology worlds that stopped publishing once external nodes were present.
+
+## Upgrade Notes
+
+- **StarRocks trace layout:** New warehouses create day-partitioned `otel_trace_summaries` and timestamp-first `otel_traces` directly in schema step `0022`. **Existing warehouses that already hold trace data keep their current layout untouched.** There is no startup copy or table swap, and readers and writers detect the layout at runtime. Migrating existing warehouses online is planned for a later release.
+- **StarRocks 4.1.8:** The Kubernetes StarRocks profiles and `analytics.starrocks.imageTag` now pin 4.1.8. For existing 4.1.7 clusters this is a patch roll; see `docs/starrocks-upgrade.md`. The Docker Compose image stays on `starrocks/allin1-ubuntu:3.5.21`.
+- **Shared-data CN cache:** The default shared-data overlay keeps the original CN storage (`local-path`, 50Gi data, 5Gi log), so existing installs upgrade with no claim change. A fixed 350G data cache on a dedicated 400Gi volume is now an opt-in overlay (`values-cluster-shared-data-dedicated-cache.yaml`) with a staged claim migration procedure.
+- **Third-party images:** `nats`, `alpine`, `busybox`, `mysql` and `kubectl` are now configurable under `image.thirdParty.*` (`repository`, plus `tag` except `nats`, whose tag stays `image.tags.nats`). Defaults render exactly as before. Pods that pull them now carry the image pull secret (NATS, tools, both StarRocks hook Jobs, checker template bootstrap, CNPG client-CA Job, TURN, faker and the Dgraph backup CronJobs). Unquoted fractional tags such as `3.20` are rejected; quote them.
+- **Dgraph pull secrets:** `global.imagePullSecrets` entries may now be strings or `{name: ...}` maps. Map entries previously rendered as a literal `map[name:...]` secret name.
+
+## Highlights
+
+- **Third-party image mirroring:** Every third-party image the chart renders can be pointed at an authenticated mirror or proxy cache. See "Mirroring third-party images" in the chart README (#7165).
+- **StarRocks trace performance:**
+  - Day-partitioned trace summaries for new warehouses (#7147).
+  - Partition-pruned trace summary listings, stats and the Traces tab health probe, with day-qualified trace links (#7166).
+  - Top-1 rollup health probes instead of `MAX()` scans (#7140).
+  - Fresh rollups stay eligible while a scheduled refresh runs (#7146).
+- **Reliability and performance fixes:**
+  - Dgraph: the Horizon external-topology projection no longer rewrites unchanged predicates or churns expired leases, which caused a ~25k edges/s write storm (#7164).
+  - Core: alert admission no longer runs an uncached capability check under a lock. StarRocks queries set a session `query_timeout` that matches the client timeout. Transient warehouse errors log as warnings (#7151).
+  - Topology worlds publish again when the external layer is present (#7148).
+  - BMP collector: idle sessions stay open by default, and `read_timeout_secs` now bounds a frame once it starts. Dead peers are detected with TCP keepalive (#7149).
+  - NATS: a planned grant expiry logs once at info, and EventWriter reconnects immediately (#7152).
+- **Security and dependencies:** RustSec fixes (`hipstr` 0.8.2, `curve25519-dalek` 5.1.0) (#7145); `k8s.io/client-go` and `apimachinery` 0.37.3, `pkg/sftp` 1.13.13 and `bytes` 1.12.2 (#7153, #7155, #7157, #7158).
+
 # ServiceRadar v1.8.0
 
 This release introduces **ServiceRadar Horizon** internet-egress and ISP accountability telemetry (StarRocks SRQL entities, the `EXTERNAL_TOPOLOGY_V1` WASI pipeline, and an Internet Egress layer in ServiceRadar Atlas), adds **SRQL keyset cursors** for uid-ordered walks, and ships the shared **`serviceradar_ui`** design-system package and **Palisade 0.2.0** web-edge plugs.
