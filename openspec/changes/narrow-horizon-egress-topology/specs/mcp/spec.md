@@ -1,16 +1,32 @@
 ## ADDED Requirements
 
 ### Requirement: Horizon-Served Shared Fate and Customer Cone
-The MCP `topology_blast_radius` modes `shared_fate_spofs` and `customer_cone` SHALL obtain their Internet-graph results from Horizon through the deployment's HorizonProxy, scoped to the deployment's upstream ASNs and egress prefixes, and SHALL map returned ASNs and prefixes to internal devices through the deployment's egress edges.
+Once the configured Horizon provides the egress shared-fate and customer-cone endpoints, the MCP `topology_blast_radius` modes `shared_fate_spofs` and `customer_cone` SHALL obtain their Internet-graph results from it through the deployment's HorizonProxy, and SHALL map returned ASNs and prefixes to internal devices through the deployment's egress edges.
+The request scope SHALL be the deployment's upstream ASNs and egress prefixes,
+sent only to the deployment's own configured Horizon and without a customer
+target. The modes SHALL keep their existing inputs and bounds: `seed`, `max_hops`
+(1..8, default 4), `limit` (1..200, default 50) and `min_targets` (1..200,
+default 2). The MCP route and the HorizonProxy entries for these endpoints SHALL
+require `observability.events.view`.
+
 When Horizon is not configured, these modes SHALL return a `horizon_not_configured`
 error. When the configured Horizon does not provide the endpoint, they SHALL
 return `horizon_endpoint_unavailable`. They SHALL NOT return an empty result in
 either case.
 
 #### Scenario: Shared-fate query with Horizon configured
-- **WHEN** an MCP client requests `shared_fate_spofs`
-- **THEN** the request is sent to Horizon with the deployment's upstream ASNs and egress prefixes
+- **WHEN** a client with `observability.events.view` requests `shared_fate_spofs` with `min_targets` 3
+- **THEN** the request is sent to the configured Horizon with the deployment's upstream ASNs, egress prefixes and `min_targets` 3
 - **AND** each returned single point of failure lists the internal devices whose egress depends on it
+
+#### Scenario: Customer cone keeps its inputs
+- **WHEN** a client requests `customer_cone` with seed `asn:64500`, `max_hops` 3 and `limit` 20
+- **THEN** Horizon is asked for the cone of ASN 64500 with depth 3 and limit 20
+
+#### Scenario: Missing permission
+- **WHEN** a client without `observability.events.view` requests `shared_fate_spofs`
+- **THEN** the request is denied
+- **AND** nothing is sent to Horizon
 
 #### Scenario: Horizon not configured
 - **WHEN** an MCP client requests `customer_cone` on a deployment without Horizon configured

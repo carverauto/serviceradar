@@ -1,14 +1,13 @@
 ## ADDED Requirements
 
 ### Requirement: Atlas Internet Egress Health
-The Atlas Internet egress layer SHALL render each egress edge as router, then egress interface, then upstream ASN, and SHALL show the edge's health (`healthy`, `degraded`, `down` or `unknown`) and the sources of that health.
-The upstream ASN node SHALL link to Horizon's view of that ASN when Horizon is
-configured. The layer SHALL NOT render Horizon probe sites, traceroute hops, IXPs,
-facilities, anycast PoPs or SaaS targets.
+The Atlas Internet egress layer SHALL render each egress edge as router, then egress interface, then upstream ASN, with one edge per interface and upstream ASN, and SHALL show the edge's health (`healthy`, `degraded`, `down` or `unknown`) and the sources of that health.
+The layer SHALL NOT render Horizon probe sites, traceroute hops, IXPs, facilities,
+anycast PoPs or SaaS targets.
 
 #### Scenario: Upstream session down
 - **WHEN** the BMP session behind an egress edge goes down
-- **THEN** the edge renders as `down`
+- **THEN** the edge still renders, as `down`
 - **AND** its tooltip shows the BMP session as the source, with the time of the last transition
 
 #### Scenario: Health from Horizon only

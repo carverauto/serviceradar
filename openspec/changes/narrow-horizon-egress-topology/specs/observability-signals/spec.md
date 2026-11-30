@@ -1,30 +1,51 @@
 ## ADDED Requirements
 
 ### Requirement: BMP Peer Session State
-The BMP collector SHALL publish BMP Peer Up and Peer Down notifications to NATS JetStream, and EventWriter SHALL maintain a current-state record per BGP session keyed by router address, peer address and peer ASN.
-Each published notification SHALL carry:
-- the router address, peer address, peer BGP ID and peer ASN;
+The BMP collector SHALL publish BMP Peer Up and Peer Down notifications, and the state of each router's BMP connection, to NATS JetStream. EventWriter SHALL maintain a current-state record per BGP session keyed by router address, BMP peer type, peer distinguisher, peer address and peer ASN.
+Each published peer notification SHALL carry:
+- the router address, BMP peer type, peer distinguisher, peer address, peer BGP ID and peer ASN;
 - the local ASN when present;
 - the new state, the reason code, and the time of the notification.
 
+The collector SHALL publish a router's connection as `connected` on BMP
+Initiation and periodically while the connection stays up, and as `disconnected`
+on Termination or connection loss.
+
 Each session record SHALL hold:
-- the state and the time of the last transition;
-- the last reason code;
+- the last reported state, the time of the last transition and the last reason code;
+- a confidence of `live` or `unknown`;
 - the joined device and interface, when the join is unambiguous.
 
-Replayed Peer Up notifications SHALL NOT create duplicate records. A session with
-no notification for longer than the configured staleness horizon SHALL be
-reported `unknown`.
+A session's confidence SHALL be `live` while its router's BMP connection is up,
+however long the session goes without a transition. When the router disconnects,
+or its periodic connection messages stop, every session of that router SHALL
+become `unknown` and keep its last reported state. Replayed Peer Up notifications
+SHALL NOT create duplicate records. A session record SHALL be retired after it
+has been down or `unknown` continuously for 7 days, or when its router device is
+deleted.
 
 #### Scenario: Peer Down recorded
 - **WHEN** a monitored router reports Peer Down for a session to peer ASN 64500
 - **THEN** a `peer_down` event is stored and promoted to OCSF
-- **AND** the session record for that router, peer address and ASN shows state `down`, with the transition time and reason
+- **AND** the session record shows state `down`, with the transition time and reason
+
+#### Scenario: Stable session stays live
+- **WHEN** a session has been established for a week without a transition, and its router's BMP connection is up
+- **THEN** the session record shows `up` with confidence `live`
+
+#### Scenario: Router disconnects
+- **WHEN** a router's BMP connection is lost
+- **THEN** every session record of that router has confidence `unknown`
+- **AND** each keeps its last reported state
 
 #### Scenario: Collector restart replays sessions
 - **WHEN** the BMP connection re-establishes and the router replays Peer Up for every established session
-- **THEN** each session record shows `up`
+- **THEN** each replayed session record shows `up` with confidence `live`
 - **AND** no duplicate session records exist
+
+#### Scenario: Same neighbour in two VRFs
+- **WHEN** a router reports sessions to the same peer address and ASN under two different peer distinguishers
+- **THEN** two separate session records exist
 
 #### Scenario: Session joined to an egress interface
 - **WHEN** the router address belongs to a known device, and the peer address falls in exactly one subnet on that device's interfaces
