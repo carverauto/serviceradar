@@ -363,8 +363,9 @@ the tags. Docker Hub proxies typically use `library/` for official images,
 for example `<mirror>/dockerhub/library/nats`.
 
 When upgrading with `helm upgrade --reuse-values` from a chart that predates
-`image.thirdParty`, missing settings use the previous image defaults. Any
-existing `image.tags.nats` override still applies.
+`image.thirdParty`, missing settings use the chart's fallback image references.
+Explicit overrides, including `image.tags.nats`, still apply. See
+[`values.yaml`](values.yaml) for the default image tags.
 
 Quote version tags in values files, for example `tag: "3.20"`. YAML parses an
 unquoted `3.20` as `3.2`, which the chart rejects.
