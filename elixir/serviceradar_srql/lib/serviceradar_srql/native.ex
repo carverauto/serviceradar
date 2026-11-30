@@ -51,21 +51,26 @@ defmodule ServiceRadarSRQL.Native do
   definitions, and return the result as JSON.
 
   `permitted_signals` is as in `translate/6`. `options` is a map with string
-  keys, or `nil`. The key read is `"trace_summary_horizon_seconds"`, the trace
-  summary writer's late-span horizon
-  (`ServiceRadar.Analytics.StarRocks.TraceSummaries.srql_options/0`). StarRocks
-  trace summary queries need it to bound the summaries' `day` partition column
-  and are refused without it. Unknown keys are ignored.
+  keys, or `nil`, from `ServiceRadar.Analytics.StarRocks.TraceSummaries.srql_options/0`.
+  The keys read are `"trace_summary_horizon_seconds"`, the trace summary
+  writer's late-span horizon, and `"trace_layout"`, the warehouse's trace
+  layout (`"legacy"` or `"partitioned"`). StarRocks trace summary queries are
+  refused without the horizon; a missing layout is the legacy one. Unknown keys
+  are ignored.
   """
   def translate(query, limit, cursor, direction, mode, permitted_signals, options) do
     translate_with_options(query, limit, cursor, direction, mode, %{
       permitted_signals: permitted_signals,
-      trace_summary_horizon_seconds: horizon_option(options)
+      trace_summary_horizon_seconds: horizon_option(options),
+      trace_layout: layout_option(options)
     })
   end
 
   defp horizon_option(%{"trace_summary_horizon_seconds" => seconds}) when is_integer(seconds), do: seconds
   defp horizon_option(_options), do: nil
+
+  defp layout_option(%{"trace_layout" => layout}) when is_binary(layout), do: layout
+  defp layout_option(_options), do: nil
 
   @doc false
   def translate_with_options(_query, _limit, _cursor, _direction, _mode, _options), do: :erlang.nif_error(:nif_not_loaded)

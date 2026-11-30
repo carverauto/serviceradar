@@ -47,12 +47,32 @@ fn parse_ast(env: Env, srql_query: String) -> Term {
 /// closed; a permission failure comes back as `{:error, "forbidden: ..."}`.
 ///
 /// `trace_summary_horizon_seconds` is the trace summary writer's late-span
-/// horizon. StarRocks trace summary queries need it to bound the summaries'
-/// `day` partition column and are refused without it.
+/// horizon and `trace_layout` the warehouse's trace layout (`legacy` or
+/// `partitioned`), both from core. StarRocks trace summary queries are refused
+/// without the horizon; a missing layout is the legacy one, and an unknown
+/// name is refused.
 #[derive(rustler::NifMap)]
 struct TranslateOptions {
     permitted_signals: Option<Vec<String>>,
     trace_summary_horizon_seconds: Option<i64>,
+    trace_layout: Option<String>,
+}
+
+fn trace_summary_read(
+    options: &TranslateOptions,
+) -> Result<Option<srql::config::TraceSummaryRead>, String> {
+    let Some(horizon_seconds) = options.trace_summary_horizon_seconds else {
+        return Ok(None);
+    };
+    let layout = match options.trace_layout.as_deref() {
+        None => srql::config::TraceLayout::Legacy,
+        Some(name) => srql::config::TraceLayout::parse(name)
+            .ok_or_else(|| format!("unknown trace layout {name:?}"))?,
+    };
+    Ok(Some(srql::config::TraceSummaryRead {
+        horizon_seconds,
+        layout,
+    }))
 }
 
 /// Translate an SRQL query to SQL. `ServiceRadarSRQL.Native.translate/5..7`
@@ -72,6 +92,11 @@ fn translate_with_options(
         _ => srql::QueryDirection::Next,
     };
 
+    let trace_summary_read = match trace_summary_read(&options) {
+        Ok(read) => read,
+        Err(err) => return (atoms::error(), err).encode(env),
+    };
+
     let request = srql::QueryRequest {
         query: srql_query,
         limit,
@@ -82,7 +107,7 @@ fn translate_with_options(
     };
 
     let mut config = srql::config::AppConfig::embedded("postgres://unused/db".to_string());
-    config.trace_summary_horizon_seconds = options.trace_summary_horizon_seconds;
+    config.trace_summary_read = trace_summary_read;
 
     let response = match srql::query::translate_request(&config, request) {
         Ok(response) => response,

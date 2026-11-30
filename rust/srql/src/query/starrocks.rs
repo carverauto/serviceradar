@@ -1,6 +1,7 @@
 use super::flows::normalize_cidr_literal;
 use super::{PaginationMeta, QueryPlan, TranslateResponse, types::BindParam};
 use crate::{
+    config::TraceSummaryRead,
     error::{Result, ServiceError},
     parser::{Entity, Filter, OrderDirection},
 };
@@ -20,15 +21,14 @@ mod traces;
 /// Compile an authorized SRQL plan to StarRocks SQL.
 ///
 /// Unsupported shapes return a capability error instead of silently falling
-/// back to PostgreSQL. `trace_summary_horizon` is the trace summary writer's
-/// late-span horizon in seconds; trace summary queries need it to bound the
-/// summaries' `day` partition column and are refused without it.
+/// back to PostgreSQL. `trace_summaries` is core's horizon and trace layout;
+/// trace summary queries are refused without it.
 pub fn translate(
     plan: &QueryPlan,
     database: &str,
-    trace_summary_horizon: Option<i64>,
+    trace_summaries: Option<TraceSummaryRead>,
 ) -> Result<TranslateResponse> {
-    translate_inner(plan, database, true, trace_summary_horizon)
+    translate_inner(plan, database, true, trace_summaries)
 }
 
 /// Compile an authorized SRQL plan to StarRocks SQL without hourly rollups.
@@ -39,16 +39,16 @@ pub fn translate(
 pub fn translate_raw(
     plan: &QueryPlan,
     database: &str,
-    trace_summary_horizon: Option<i64>,
+    trace_summaries: Option<TraceSummaryRead>,
 ) -> Result<TranslateResponse> {
-    translate_inner(plan, database, false, trace_summary_horizon)
+    translate_inner(plan, database, false, trace_summaries)
 }
 
 fn translate_inner(
     plan: &QueryPlan,
     database: &str,
     allow_rollup: bool,
-    trace_summary_horizon: Option<i64>,
+    trace_summaries: Option<TraceSummaryRead>,
 ) -> Result<TranslateResponse> {
     if super::sysmon::is_entity(&plan.entity) {
         let (sql, params) = super::sysmon::to_sql_and_params(plan, Some(database), allow_rollup)?;
@@ -80,7 +80,7 @@ fn translate_inner(
     // rollups read `traces_stats_5m`/`spans_red_1h` unless the freshness gate
     // asked for the raw table (`allow_rollup` false).
     if matches!(plan.entity, Entity::Traces | Entity::TraceSummaries) {
-        return traces::translate(plan, database, allow_rollup, trace_summary_horizon);
+        return traces::translate(plan, database, allow_rollup, trace_summaries);
     }
     // BMP routing events are a row listing with no rollup and no stats; the
     // dialect answers the same queries the CNPG `bmp_events` builder answers.
@@ -3298,7 +3298,7 @@ mod tests {
             max_limit: 500,
             request_timeout: StdDuration::from_secs(30),
             db_statement_timeout: StdDuration::from_secs(30),
-            trace_summary_horizon_seconds: None,
+            trace_summary_read: None,
         }
     }
 

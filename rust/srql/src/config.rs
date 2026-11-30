@@ -25,13 +25,41 @@ pub struct AppConfig {
     pub max_cursor_offset: i64,
     pub request_timeout: Duration,
     pub db_statement_timeout: Duration,
-    /// The trace summary writer's late-span horizon, in seconds
-    /// (`TraceSummaries.horizon_seconds/0` in core). StarRocks trace summary
-    /// queries bound the summary's fixed `day` partition column with it, so it
-    /// must be the writer's own value: SRQL holds no copy. The embedding caller
-    /// sets it per translate call; `None` makes StarRocks summary queries fail
-    /// closed instead of compiling without the partition bound.
-    pub trace_summary_horizon_seconds: Option<i64>,
+    /// How StarRocks trace summaries are read, from core's own definitions
+    /// (`TraceSummaries.srql_options/0`): the summary writer's late-span horizon
+    /// and the warehouse's trace layout. SRQL holds no copy of either. The
+    /// embedding caller sets it per translate call; `None` makes StarRocks
+    /// summary queries fail closed.
+    pub trace_summary_read: Option<TraceSummaryRead>,
+}
+
+/// A StarRocks warehouse's trace table layout, read by core from the tables.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TraceLayout {
+    /// The summary table keyed by `trace_id` alone, read as before the layout
+    /// change.
+    Legacy,
+    /// Summaries keyed by `(trace_id, day)` and partitioned on the fixed `day`.
+    Partitioned,
+}
+
+impl TraceLayout {
+    /// The wire names core sends: `legacy` or `partitioned`.
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "legacy" => Some(Self::Legacy),
+            "partitioned" => Some(Self::Partitioned),
+            _ => None,
+        }
+    }
+}
+
+/// What the StarRocks summary compiler needs from core.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TraceSummaryRead {
+    /// The summary writer's late-span horizon `H`, in seconds.
+    pub horizon_seconds: i64,
+    pub layout: TraceLayout,
 }
 
 #[derive(Debug, Deserialize)]
@@ -129,7 +157,7 @@ impl AppConfig {
             max_cursor_offset: raw.srql_max_cursor_offset.max(0),
             request_timeout: Duration::from_secs(raw.srql_request_timeout_secs.max(1)),
             db_statement_timeout: Duration::from_secs(raw.srql_db_statement_timeout_secs.max(1)),
-            trace_summary_horizon_seconds: None,
+            trace_summary_read: None,
         })
     }
 
@@ -149,7 +177,7 @@ impl AppConfig {
             max_cursor_offset: default_max_cursor_offset(),
             request_timeout: Duration::from_secs(default_timeout_secs()),
             db_statement_timeout: Duration::from_secs(default_db_statement_timeout_secs()),
-            trace_summary_horizon_seconds: None,
+            trace_summary_read: None,
         }
     }
 }

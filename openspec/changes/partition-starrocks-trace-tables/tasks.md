@@ -76,10 +76,10 @@
 
 ## 5. SRQL
 
-- [ ] 5.1 Add `TraceSummaries.srql_options/0` carrying the horizon and
+- [x] 5.1 Add `TraceSummaries.srql_options/0` carrying the horizon and
       `trace_layout` (`legacy` when the layout cannot be read), and pass it
       from `SrqlRunner` and web-ng's SRQL client in StarRocks mode.
-- [ ] 5.2 On `trace_layout` = `partitioned`, `summary_rows_sql` and
+- [x] 5.2 On `trace_layout` = `partitioned`, `summary_rows_sql` and
       `summary_stats_sql` add
       `day >= date_trunc('day', start - H) AND day <= end` when a time range
       is present, and reject a StarRocks summary request without the horizon.
@@ -87,7 +87,7 @@
       SQL carries the expected bound; a request without the horizon is
       rejected; parity fixtures, including rows whose newest span lies past
       midnight of their day, return the same rows as the CNPG builder.
-- [ ] 5.4 Confirm `span_rows_sql` needs no change (prunes on `timestamp`).
+- [x] 5.4 Confirm `span_rows_sql` needs no change (prunes on `timestamp`).
 
 ## 6. Trace detail
 
@@ -95,15 +95,18 @@
       trace's newest matching row with its `day`; on the legacy layout read
       the table as before with `day` null; `day` is neither filterable nor
       sortable on any backend.
-- [ ] 6.1 The partitioned StarRocks summary row exposes `day`; the traces list link
+- [x] 6.1 The partitioned StarRocks summary row exposes `day`; the traces list link
       carries it when present. The CNPG row shape is unchanged.
-- [ ] 6.2 On StarRocks, `TraceLive.Show` looks up the summary within
+- [x] 6.2 On StarRocks, `TraceLive.Show` looks up the summary within
       `[day, day + 1 day + H]`, takes only the row whose `day` equals the
       link's, falls back to the newest row by trace id on a miss, and bounds
       the span query by the no-summary window when no summary is found. The
       span query returns the whole trace within its window, as today. On
       CNPG the page keeps today's behavior.
-- [ ] 6.3 Tests: link with `day`; link with `day` where a split row of the
+- [x] 6.4 On the partitioned layout the traces tab's summary health probe
+      (`Stats.trace_rollup_status/1`) adds `day >= date(since - H)`; on the
+      legacy layout it is unchanged.
+- [x] 6.3 Tests: link with `day`; link with `day` where a split row of the
       same trace with a newer `timestamp` also lies in the window (the link's
       row opens, and its span list includes the other row's spans inside the
       window, under the 1,000-span cap with its truncation notice); link

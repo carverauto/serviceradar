@@ -15,17 +15,29 @@ defmodule ServiceRadarWebNGWeb.StatsTraceRollupStarRocksTest do
     on_exit(fn -> Application.put_env(:serviceradar_core, StarRocks, prev) end)
   end
 
-  defp warehouse(marks) do
+  # Answers the trace layout read from the tables' keys, then each probe by
+  # table. Only the probes are reported to the test.
+  defp warehouse(marks, layout \\ :legacy) do
     test = self()
 
     fn sql ->
-      send(test, {:sql, sql})
+      if sql =~ "information_schema.tables_config" do
+        {:ok, %{rows: layout_rows(layout)}}
+      else
+        send(test, {:sql, sql})
 
-      Enum.find_value(marks, {:error, :unexpected_sql}, fn {table, reply} ->
-        if sql =~ "serviceradar.#{table} ", do: reply
-      end)
+        Enum.find_value(marks, {:error, :unexpected_sql}, fn {table, reply} ->
+          if sql =~ "serviceradar.#{table} ", do: reply
+        end)
+      end
     end
   end
+
+  defp layout_rows(:legacy),
+    do: [["otel_traces", "trace_id, timestamp", ""], ["otel_trace_summaries", "trace_id", "trace_id"]]
+
+  defp layout_rows(:partitioned),
+    do: [["otel_traces", "timestamp, trace_id", ""], ["otel_trace_summaries", "timestamp", "trace_id, day"]]
 
   test "reads the latest span, summary and rollup marks from the warehouse" do
     query =
@@ -75,6 +87,38 @@ defmodule ServiceRadarWebNGWeb.StatsTraceRollupStarRocksTest do
     assert [_, rollup_day] = Regex.run(~r/`day` >= '(\d{4}-\d{2}-\d{2}) 00:00:00'/, rollup_sql)
     assert rollup_day in Enum.map([day_before, day_after], &Date.to_iso8601/1)
     refute Enum.any?(raw, &(&1 =~ "`day`"))
+  end
+
+  # On the partitioned layout summaries are partitioned on their fixed `day`;
+  # a `timestamp` cutoff alone opens every retained summary partition. The
+  # bound reaches back the summary writer's horizon before the cutoff's day.
+  test "bounds the summary probe by day on the partitioned trace layout" do
+    query =
+      warehouse(
+        [
+          {"otel_traces", {:ok, %{rows: [[~N[2026-01-15 10:00:00]]]}}},
+          {"otel_trace_summaries", {:ok, %{rows: [[~N[2026-01-15 09:59:30]]]}}},
+          {"traces_stats_5m", {:ok, %{rows: [[~N[2026-01-15 09:55:00]]]}}}
+        ],
+        :partitioned
+      )
+
+    horizon = ServiceRadar.Analytics.StarRocks.TraceSummaries.horizon_seconds()
+    first_day = fn -> DateTime.utc_now() |> DateTime.shift(day: -1, second: -horizon) |> DateTime.to_date() end
+    before = first_day.()
+    status = Stats.trace_rollup_status(query: query)
+    after_ = first_day.()
+
+    assert status.summary_latest_timestamp == ~U[2026-01-15 09:59:30Z]
+
+    summary_sql =
+      Enum.find_value(1..3, fn _probe ->
+        assert_received {:sql, sql}
+        if sql =~ "otel_trace_summaries", do: sql
+      end)
+
+    assert [_, day] = Regex.run(~r/`day` >= '(\d{4}-\d{2}-\d{2}) 00:00:00'/, summary_sql)
+    assert day in Enum.map([before, after_], &Date.to_iso8601/1)
   end
 
   test "reports a lagging summary table when all probes succeed" do

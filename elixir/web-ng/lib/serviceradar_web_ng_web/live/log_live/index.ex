@@ -816,14 +816,6 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     {:noreply, SRQLPage.handle_event(socket, "srql_builder_change", params)}
   end
 
-  # -- alert bulk acknowledgement --------------------------------------------
-  #
-  # Selection lives on the server. The ids a client submits are never treated
-  # as evidence of visibility: `AlertActions.bulk/4` is handed the ids this
-  # server rendered for the viewer's active filter and refuses anything else,
-  # and it re-derives the caller's authority from persistence before it moves
-  # a single alert.
-
   def handle_event("srql_builder_apply", _params, socket) do
     {:noreply, SRQLPage.handle_event(socket, "srql_builder_apply", %{})}
   end
@@ -845,6 +837,14 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   def handle_event("srql_builder_remove_filter", params, socket) do
     {:noreply, SRQLPage.handle_event(socket, "srql_builder_remove_filter", params, entity: current_entity(socket))}
   end
+
+  # -- alert bulk acknowledgement --------------------------------------------
+  #
+  # Selection lives on the server. The ids a client submits are never treated
+  # as evidence of visibility: `AlertActions.bulk/4` is handed the ids this
+  # server rendered for the viewer's active filter and refuses anything else,
+  # and it re-derives the caller's authority from persistence before it moves
+  # a single alert.
 
   def handle_event("alert_select_toggle", %{"id" => id}, socket) when is_binary(id) do
     {:noreply, toggle_alert_selection(socket, id)}

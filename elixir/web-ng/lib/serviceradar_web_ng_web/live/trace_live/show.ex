@@ -8,6 +8,7 @@ defmodule ServiceRadarWebNGWeb.TraceLive.Show do
   import ServiceRadarWebNGWeb.UIComponents
 
   alias ServiceRadar.Analytics.StarRocks.Readers
+  alias ServiceRadar.Analytics.StarRocks.TraceLayout
   alias ServiceRadar.Analytics.StarRocks.TraceSummaries
   alias ServiceRadar.Logging.SecretRedaction
   alias ServiceRadarWebNGWeb.SRQL.Builder
@@ -651,18 +652,26 @@ defmodule ServiceRadarWebNGWeb.TraceLive.Show do
     end
   end
 
-  # With StarRocks enabled, summaries are partitioned on a fixed `day` (the date
-  # of the earliest span a row was created from) and a trace can have more than
-  # one row. Every live row keyed `(trace_id, D)` has its newest span within
-  # `[D, D + 1 day + H]`, `H` being the summary writer's late-span horizon, so a
-  # link carrying `day` looks the summary up in that window -- a lookup of the
-  # few day partitions it covers -- and takes only the row whose `day` is the
-  # link's. With no such row, or no `day`, it takes the newest row by trace id.
+  # On the partitioned StarRocks trace layout summaries are partitioned on a
+  # fixed `day` (the date of the earliest span a row was created from) and a
+  # trace can have more than one row. Every row keyed `(trace_id, D)` has its
+  # newest span within `[D, D + 1 day + H]`, `H` being the summary writer's
+  # late-span horizon, so a link carrying `day` looks the summary up in that
+  # window -- a lookup of the few day partitions it covers -- and takes only
+  # the row whose `day` is the link's. With no such row, or no `day`, it takes
+  # the newest row by trace id. CNPG and the legacy StarRocks layout (one row
+  # per trace, no `day`) keep the lookup they always had. A layout that cannot
+  # be read is treated as legacy, whose SQL is valid on both layouts.
   defp trace_backend do
-    if Readers.mode_for(:otel_traces) == "starrocks", do: :starrocks, else: :cnpg
+    with "starrocks" <- Readers.mode_for(:otel_traces),
+         {:ok, :partitioned} <- TraceLayout.current() do
+      :partitioned
+    else
+      _ -> :standard
+    end
   end
 
-  defp fetch_summary(:starrocks, srql, trace_id, %Date{} = day, scope) do
+  defp fetch_summary(:partitioned, srql, trace_id, %Date{} = day, scope) do
     {from_dt, to_dt} = day_window(day)
 
     dates =
@@ -676,7 +685,7 @@ defmodule ServiceRadarWebNGWeb.TraceLive.Show do
       {:ok, rows} ->
         case Enum.find(rows, &(normalize_trace_day(Map.get(&1, "day")) == {:ok, day})) do
           %{} = summary -> {summary, nil}
-          nil -> fetch_summary(:starrocks, srql, trace_id, nil, scope)
+          nil -> fetch_summary(:partitioned, srql, trace_id, nil, scope)
         end
 
       {:error, message} ->
@@ -684,13 +693,13 @@ defmodule ServiceRadarWebNGWeb.TraceLive.Show do
     end
   end
 
-  defp fetch_summary(:starrocks, srql, trace_id, nil, scope) do
+  defp fetch_summary(:partitioned, srql, trace_id, nil, scope) do
     srql
     |> query_summaries(~s(in:otel_trace_summaries trace_id:"#{trace_id}" sort:timestamp:desc limit:1), scope)
     |> first_summary()
   end
 
-  defp fetch_summary(:cnpg, srql, trace_id, _day, scope) do
+  defp fetch_summary(:standard, srql, trace_id, _day, scope) do
     srql
     |> query_summaries(~s(in:otel_trace_summaries trace_id:"#{trace_id}" limit:1), scope)
     |> first_summary()
@@ -716,13 +725,14 @@ defmodule ServiceRadarWebNGWeb.TraceLive.Show do
 
   defp horizon_seconds, do: TraceSummaries.horizon_seconds()
 
-  # On StarRocks the span query always carries a time bound, so the span table
-  # prunes its day partitions: the summary's window, else the window of the
-  # link's day padded as a summary window is, else the last day. CNPG keeps its
-  # behavior: with no usable summary the span query carries no time clause.
-  defp span_window(:cnpg, summary, _day), do: derive_span_window(summary)
+  # On the partitioned layout the span query always carries a time bound, so
+  # the span table, sorted by time, prunes its day partitions: the summary's
+  # window, else the window of the link's day padded as a summary window is,
+  # else the last day. CNPG and the legacy layout keep their behavior: with no
+  # usable summary the span query carries no time clause.
+  defp span_window(:standard, summary, _day), do: derive_span_window(summary)
 
-  defp span_window(:starrocks, summary, day) do
+  defp span_window(:partitioned, summary, day) do
     case derive_span_window(summary) do
       {:ok, _from_dt, _to_dt} = window -> window
       :error -> fallback_span_window(day)

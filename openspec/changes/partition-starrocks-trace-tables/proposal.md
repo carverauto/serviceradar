@@ -89,8 +89,10 @@ The layout in `priv/starrocks/0022_otel_traces.sql` causes this:
 
 ## Out of scope
 
-- The trace health banner probes (`Stats.trace_rollup_status/1`), which run
-  uncached full-day scans on every page load. Fixed separately as a bug fix.
+- The trace health banner probes (`Stats.trace_rollup_status/1`) beyond one
+  change: on the partitioned layout the summary probe adds a
+  `day >= date(since - H)` bound so it cannot open every retained summary
+  partition. Their other costs are fixed separately.
 - Compute node data-cache sizing and disk placement. That is infrastructure
   and is handled outside this change.
 - Moving a warehouse that already holds trace data onto the partitioned layout

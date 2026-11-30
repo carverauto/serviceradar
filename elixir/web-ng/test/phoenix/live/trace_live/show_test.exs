@@ -10,6 +10,7 @@ defmodule ServiceRadarWebNGWeb.TraceLive.ShowTest do
   import Phoenix.LiveViewTest
 
   alias ServiceRadar.Analytics.StarRocks
+  alias ServiceRadar.Analytics.StarRocks.TraceLayout
   alias ServiceRadarWebNG.AccountsFixtures
   alias ServiceRadarWebNGWeb.TraceLive.ShowTest
 
@@ -318,17 +319,57 @@ defmodule ServiceRadarWebNGWeb.TraceLive.ShowTest do
     refute Enum.any?(queries, &(&1 =~ String.upcase(@trace_id)))
   end
 
+  # StarRocks enabled, with the warehouse answering the trace layout read
+  # (`TraceLayout`, from the tables' keys) for `layout`. SRQL is stubbed as in
+  # every other test here.
+  defp starrocks_layout(layout) do
+    prev = Application.get_env(:serviceradar_core, StarRocks, [])
+    keys = layout_keys(layout)
+
+    mysql = fn sql ->
+      if sql =~ "information_schema.tables_config",
+        do: {:ok, %{rows: keys}},
+        else: {:error, :unexpected_sql}
+    end
+
+    Application.put_env(:serviceradar_core, StarRocks, prev |> Keyword.put(:enabled, true) |> Keyword.put(:mysql, mysql))
+    TraceLayout.forget()
+
+    on_exit(fn ->
+      Application.put_env(:serviceradar_core, StarRocks, prev)
+      TraceLayout.forget()
+    end)
+  end
+
+  defp layout_keys(:legacy),
+    do: [["otel_traces", "trace_id, timestamp", ""], ["otel_trace_summaries", "trace_id", "trace_id"]]
+
+  defp layout_keys(:partitioned),
+    do: [["otel_traces", "timestamp, trace_id", ""], ["otel_trace_summaries", "timestamp", "trace_id, day"]]
+
+  describe "with StarRocks on the legacy trace layout" do
+    setup do
+      starrocks_layout(:legacy)
+      :persistent_term.put({__MODULE__, :scenario}, :spans_without_summary)
+      :ok
+    end
+
+    @tag :web_ng_shared_fixture_db
+    test "spans without a summary are read with no time clause, as before", %{conn: conn} do
+      {:ok, lv, _html} = live(conn, ~p"/observability/traces/#{@trace_id}")
+
+      assert has_element?(lv, "#trace-spans-row-0", "GET /api/devices")
+
+      queries = drain_srql_queries()
+      assert ~s(in:otel_trace_summaries trace_id:"#{@trace_id}" limit:1) in queries
+      assert [span_query] = Enum.filter(queries, &String.starts_with?(&1, "in:traces"))
+      refute span_query =~ "time:["
+    end
+  end
+
   describe "with StarRocks trace summaries partitioned on a fixed day" do
     setup do
-      prev = Application.get_env(:serviceradar_core, StarRocks, [])
-
-      Application.put_env(
-        :serviceradar_core,
-        StarRocks,
-        Keyword.put(prev, :enabled, true)
-      )
-
-      on_exit(fn -> Application.put_env(:serviceradar_core, StarRocks, prev) end)
+      starrocks_layout(:partitioned)
       :persistent_term.put({__MODULE__, :scenario}, :split)
       :ok
     end

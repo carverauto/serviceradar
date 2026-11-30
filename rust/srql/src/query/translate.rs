@@ -35,22 +35,16 @@ pub fn translate_request(config: &AppConfig, request: QueryRequest) -> Result<Tr
     let (sql, params) = if read_model.is_some() {
         (String::new(), Vec::new())
     } else if request.mode.as_deref() == Some("starrocks") {
-        let compiled = starrocks::translate(
-            &plan,
-            &config.starrocks_database,
-            config.trace_summary_horizon_seconds,
-        )?;
+        let compiled =
+            starrocks::translate(&plan, &config.starrocks_database, config.trace_summary_read)?;
         (compiled.sql, compiled.params)
     } else if request.mode.as_deref() == Some("starrocks_raw") {
         // Rollup-freshness fallback: same StarRocks dialect, but hourly
         // materialized views are stale, so compile from the raw tables.
         // This arm must stay ahead of the downsample branch below, or a
         // bucketed query would fall through to the CNPG downsample builder.
-        let compiled = starrocks::translate_raw(
-            &plan,
-            &config.starrocks_database,
-            config.trace_summary_horizon_seconds,
-        )?;
+        let compiled =
+            starrocks::translate_raw(&plan, &config.starrocks_database, config.trace_summary_read)?;
         (compiled.sql, compiled.params)
     } else if matches!(plan.entity, Entity::Flows | Entity::AttributedFlows) {
         return Err(ServiceError::InvalidRequest(
