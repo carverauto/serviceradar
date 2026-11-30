@@ -85,7 +85,7 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceLayout do
   def forget do
     ref = cache()
     word = :atomics.get(ref, 1)
-    next = (generation(word) + 1) &&& @generation_mask
+    next = generation(word) + 1 &&& @generation_mask
 
     case :atomics.compare_exchange(ref, 1, word, next <<< @generation_shift) do
       :ok -> :ok

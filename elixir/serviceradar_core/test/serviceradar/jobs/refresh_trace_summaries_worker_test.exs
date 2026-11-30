@@ -1,6 +1,7 @@
 defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorkerTest do
   use ExUnit.Case, async: false
 
+  alias ServiceRadar.Analytics.StarRocks
   alias ServiceRadar.Analytics.StarRocks.TraceLayout
   alias ServiceRadar.Analytics.StarRocks.TraceSummaries
   alias ServiceRadar.Jobs.RefreshTraceSummariesWorker
@@ -329,7 +330,7 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorkerTest do
     end
 
     test "a layout read under way when the node forgets is not cached" do
-      starrocks = ServiceRadar.Analytics.StarRocks
+      starrocks = StarRocks
       previous = Application.get_env(:serviceradar_core, starrocks, [])
       test = self()
 
@@ -348,7 +349,12 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorkerTest do
         end
       end
 
-      Application.put_env(:serviceradar_core, starrocks, Keyword.put(previous, :mysql, slow_legacy))
+      Application.put_env(
+        :serviceradar_core,
+        starrocks,
+        Keyword.put(previous, :mysql, slow_legacy)
+      )
+
       TraceLayout.forget()
       reader = Task.async(fn -> TraceLayout.current() end)
       assert_receive {:reading, pid}
@@ -368,7 +374,7 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorkerTest do
     end
 
     test "SRQL is told the horizon and the layout, and the legacy layout when it cannot be read" do
-      starrocks = ServiceRadar.Analytics.StarRocks
+      starrocks = StarRocks
       previous = Application.get_env(:serviceradar_core, starrocks, [])
 
       on_exit(fn ->

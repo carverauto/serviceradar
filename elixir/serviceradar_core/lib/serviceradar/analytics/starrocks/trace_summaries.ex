@@ -437,7 +437,9 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
     |> Enum.chunk_while(
       nil,
       fn
-        date, nil -> {:cont, {date, date}}
+        date, nil ->
+          {:cont, {date, date}}
+
         date, {first, last} ->
           if Date.diff(date, last) == 1,
             do: {:cont, {first, date}},
@@ -634,7 +636,6 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
 
   defp single([[value]]), do: value
   defp single(_rows), do: nil
-
 
   defp to_datetime(%DateTime{} = value), do: value
   defp to_datetime(%NaiveDateTime{} = value), do: DateTime.from_naive!(value, "Etc/UTC")

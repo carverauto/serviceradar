@@ -5,6 +5,7 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorkerDbTest do
 
   alias Ecto.Adapters.SQL
   alias Ecto.Adapters.SQL.Sandbox
+  alias ServiceRadar.Analytics.StarRocks
   alias ServiceRadar.Analytics.StarRocks.TraceLayout
   alias ServiceRadar.Jobs.ReapStalePeriodicJobsWorker
   alias ServiceRadar.Jobs.RefreshTraceSummariesWorker
@@ -29,7 +30,7 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorkerDbTest do
   end
 
   test "continuous warehouse enqueues and completion races cannot bypass the persisted interval" do
-    starrocks = ServiceRadar.Analytics.StarRocks
+    starrocks = StarRocks
     previous = Application.get_env(:serviceradar_core, starrocks, [])
     Application.put_env(:serviceradar_core, starrocks, Keyword.put(previous, :enabled, true))
     on_exit(fn -> Application.put_env(:serviceradar_core, starrocks, previous) end)
@@ -97,7 +98,7 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorkerDbTest do
       watermark = stored_watermark()
       # One span, ingested a minute before the watermark (inside the replay
       # overlap), that becomes visible only after the first run's write.
-      missed = watermark |> DateTime.shift(second: -60) |> DateTime.to_naive()
+      missed = watermark |> DateTime.shift(minute: -1) |> DateTime.to_naive()
       day = missed |> NaiveDateTime.to_date() |> NaiveDateTime.new!(~T[00:00:00])
       {:ok, span} = Agent.start_link(fn -> :unseen end)
 
@@ -334,7 +335,7 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorkerDbTest do
   # StarRocks enabled with a partitioned warehouse: the layout read answers
   # with the partitioned keys and every other statement goes to `statement`.
   defp partitioned_warehouse!(statement) do
-    starrocks = ServiceRadar.Analytics.StarRocks
+    starrocks = StarRocks
     previous = Application.get_env(:serviceradar_core, starrocks, [])
 
     on_exit(fn ->

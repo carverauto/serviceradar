@@ -640,8 +640,7 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorker do
       {:ok, {:deferred, seconds}} ->
         {:snooze, seconds}
 
-      {:ok,
-       %{changed: changed, watermark: watermark, window_end: window_end, layout: run_layout}} ->
+      {:ok, %{changed: changed, watermark: watermark, window_end: window_end, layout: run_layout}} ->
         OtelPubSub.broadcast_trace_summaries(%{count: changed})
 
         if spans_ingested_after?(watermark, window_end, run_layout) do
@@ -966,8 +965,7 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorker do
   # back to the run's upper bound when the window held no spans. On the
   # partitioned layout it is the run's upper bound, the end of its last
   # window.
-  defp advance_watermark(_window_start, window_end, :partitioned),
-    do: write_watermark(window_end)
+  defp advance_watermark(_window_start, window_end, :partitioned), do: write_watermark(window_end)
 
   defp advance_watermark(window_start, window_end, _layout),
     do: write_watermark(max_ingested_at(window_start, window_end) || window_end)

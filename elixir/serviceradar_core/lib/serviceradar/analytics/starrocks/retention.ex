@@ -531,7 +531,7 @@ defmodule ServiceRadar.Analytics.StarRocks.Retention do
   # refusing it, which is retried too but shown as a failure.
   defp failure_status(reason)
        when reason in [:connect_failed, :starrocks_mysql_not_started, :no_trace_tables],
-    do: "pending"
+       do: "pending"
 
   defp failure_status(reason) do
     if schema_change_in_progress?(reason), do: "pending", else: "failed"
@@ -556,6 +556,7 @@ defmodule ServiceRadar.Analytics.StarRocks.Retention do
 
   defp format_error(:no_trace_tables),
     do: "the trace span and summary tables are not both created yet"
+
   defp format_error(reason), do: inspect(reason)
 
   defp maybe_log_outcome(dataset, row, %{status: "applied", days: days}) do

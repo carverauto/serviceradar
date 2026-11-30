@@ -605,13 +605,18 @@ defmodule ServiceRadar.Analytics.StarRocks.PartitionRebuild do
 
            kind =
              cond do
-               blank?(partition_key) -> :unpartitioned
-               shipped == nil or sort_key_columns(sort_key) == shipped -> :current
+               blank?(partition_key) ->
+                 :unpartitioned
+
+               shipped == nil or sort_key_columns(sort_key) == shipped ->
+                 :current
+
                table == "otel_traces" and
                    sort_key_columns(sort_key) == @partitioned_spans_sort_key ->
                  :current
 
-               true -> :unsorted
+               true ->
+                 :unsorted
              end
 
            {table, kind}

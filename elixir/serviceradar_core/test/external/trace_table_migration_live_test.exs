@@ -235,6 +235,7 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
         |> Enum.map(fn node ->
           [selected, total] =
             Regex.run(~r/partitions=(\d+)\/(\d+)/, node, capture: :all_but_first)
+
           {String.to_integer(selected), String.to_integer(total)}
         end)
 
@@ -375,19 +376,20 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
     # on its own fails the run, so the watermark holds.
     for {name, selected_at, from, to, outlier_at} <- [
           # An hour after the latest span read, on the date read.
-          {"after the range read", {-5, ~T[10:00:00]}, {-5, ~T[10:00:00]},
-           {-5, ~T[10:01:00]}, {-5, ~T[11:00:00]}},
+          {"after the range read", {-5, ~T[10:00:00]}, {-5, ~T[10:00:00]}, {-5, ~T[10:01:00]},
+           {-5, ~T[11:00:00]}},
           # Exactly at the candidate floor (its ingest time, 10:00:40, less
           # four hours), on the date read.
-          {"at the candidate floor", {-5, ~T[10:00:00]}, {-5, ~T[10:00:00]},
-           {-5, ~T[10:01:00]}, {-5, ~T[06:00:40]}},
+          {"at the candidate floor", {-5, ~T[10:00:00]}, {-5, ~T[10:00:00]}, {-5, ~T[10:01:00]},
+           {-5, ~T[06:00:40]}},
           # At the candidate floor, on the date before any span read.
-          {"at the candidate floor the day before", {-4, ~T[03:00:00]},
-           {-4, ~T[03:03:00]}, {-4, ~T[03:04:00]}, {-5, ~T[23:03:40]}}
+          {"at the candidate floor the day before", {-4, ~T[03:00:00]}, {-4, ~T[03:03:00]},
+           {-4, ~T[03:04:00]}, {-5, ~T[23:03:40]}}
         ] do
       test "a selected span arriving #{name} is written and fails the run", ctx do
         selected = "a022000000000000000000000000000a"
         late = "b023000000000000000000000000000b"
+
         [selected_at, from, to, outlier_at] =
           Enum.map(
             unquote(Macro.escape([selected_at, from, to, outlier_at])),
@@ -861,6 +863,7 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
 
     test "pages partitioned traces in one total order, ties broken by trace id", ctx do
       fresh_warehouse!(ctx)
+
       [a, b, c, d, e, f, g] =
         for p <- ~w(a b c d e f g), do: p <> "017000000000000000000000000000" <> p
 

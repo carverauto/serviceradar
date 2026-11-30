@@ -441,7 +441,12 @@ defmodule ServiceRadar.Observability.TelemetryIndexReadTest do
       |> Ash.Query.set_context(%{starrocks_query: warehouse})
 
     assert {:ok, [first, second]} =
-             TelemetryIndexRead.read(query, :data_layer_query, index_read_opts(OtelTraceSummary), %{})
+             TelemetryIndexRead.read(
+               query,
+               :data_layer_query,
+               index_read_opts(OtelTraceSummary),
+               %{}
+             )
 
     assert {first.trace_id, first.span_count} == {"bbb", 2}
     assert {second.trace_id, second.span_count} == {"aaa", 1}

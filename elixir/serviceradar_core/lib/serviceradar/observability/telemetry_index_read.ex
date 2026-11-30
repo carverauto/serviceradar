@@ -44,6 +44,7 @@ defmodule ServiceRadar.Observability.TelemetryIndexRead do
   use Ash.Resource.ManualRead
 
   alias Ash.Error.Query.InvalidQuery
+  alias Ash.Query.BooleanExpression
   alias Ash.Query.Ref
   alias Ash.Resource.Info
   alias ServiceRadar.Analytics.StarRocks.Env
@@ -304,7 +305,7 @@ defmodule ServiceRadar.Observability.TelemetryIndexRead do
 
   defp timestamp_bounds(%Ash.Filter{expression: expression}), do: timestamp_bounds(expression)
 
-  defp timestamp_bounds(%Ash.Query.BooleanExpression{op: :and, left: left, right: right}),
+  defp timestamp_bounds(%BooleanExpression{op: :and, left: left, right: right}),
     do: timestamp_bounds(left) ++ timestamp_bounds(right)
 
   defp timestamp_bounds(%{__operator__?: true, operator: op, left: left, right: right}) do
@@ -379,6 +380,9 @@ defmodule ServiceRadar.Observability.TelemetryIndexRead do
 
     page =
       [
+        # ---------------------------------------------------------------------------
+        # Result shaping
+        # ---------------------------------------------------------------------------
         "SELECT #{keys} FROM (SELECT #{keys}, ROW_NUMBER() OVER (PARTITION BY `trace_id` " <>
           "ORDER BY `timestamp` DESC, `day` DESC) AS trace_row FROM #{filtered(table, where)}) " <>
           "ranked WHERE trace_row = 1",
@@ -440,10 +444,6 @@ defmodule ServiceRadar.Observability.TelemetryIndexRead do
 
     starrocks_query.(sql)
   end
-
-  # ---------------------------------------------------------------------------
-  # Result shaping
-  # ---------------------------------------------------------------------------
 
   defp build_records(resource, select_attributes, columns, rows) do
     attributes = Info.attributes(resource)
@@ -531,6 +531,9 @@ defmodule ServiceRadar.Observability.TelemetryIndexRead do
         cast_datetime(datetime)
 
       {:error, _reason} ->
+        # ---------------------------------------------------------------------------
+        # Filter, sort and pagination rendering
+        # ---------------------------------------------------------------------------
         case value |> String.replace(" ", "T", global: false) |> NaiveDateTime.from_iso8601() do
           {:ok, naive} -> cast_datetime(naive)
           {:error, _reason} -> value
@@ -583,10 +586,6 @@ defmodule ServiceRadar.Observability.TelemetryIndexRead do
 
   defp decode_document(value), do: value
 
-  # ---------------------------------------------------------------------------
-  # Filter, sort and pagination rendering
-  # ---------------------------------------------------------------------------
-
   defp where_clause(nil, _available), do: {:ok, nil}
 
   defp where_clause(%Ash.Filter{expression: expression}, available),
@@ -606,7 +605,7 @@ defmodule ServiceRadar.Observability.TelemetryIndexRead do
   defp expression_sql(false, _available), do: {:ok, "1 = 0"}
   defp expression_sql(nil, _available), do: {:ok, nil}
 
-  defp expression_sql(%Ash.Query.BooleanExpression{op: op, left: left, right: right}, available)
+  defp expression_sql(%BooleanExpression{op: op, left: left, right: right}, available)
        when op in [:and, :or] do
     with {:ok, left_sql} <- expression_sql(left, available),
          {:ok, right_sql} <- expression_sql(right, available) do
