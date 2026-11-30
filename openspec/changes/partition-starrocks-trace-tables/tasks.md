@@ -37,7 +37,9 @@
       documented as a code constant whose change must ship with a
       re-derivation of the summary table.
 - [ ] 3.2 One summary builder for the partitioned layout: select, as today,
-      the spans ingested in the window at or after the candidate floor;
+      the spans ingested in the window at or after the candidate floor,
+      four hours before the window's start, so a retry after a failed run
+      selects with the same floor;
       assign each selected span to the row, among those whose window
       `[day - H, day + 1 day + H)` contains it, with the smallest
       `(created_at, day)`; give the rest candidate rows on the date of the

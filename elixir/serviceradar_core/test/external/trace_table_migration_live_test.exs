@@ -317,13 +317,13 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
           # An hour after the latest span read, on the date read.
           {"after the range read", {-5, ~T[10:00:00]}, {-5, ~T[10:00:00]},
            {-5, ~T[10:01:00]}, {-5, ~T[11:00:00]}},
-          # Exactly at the candidate floor (the window's end less four hours),
-          # on the date read: a retry's later floor would no longer select it.
+          # Exactly at the candidate floor (the window's start less four
+          # hours), on the date read.
           {"at the candidate floor", {-5, ~T[10:00:00]}, {-5, ~T[10:00:00]},
-           {-5, ~T[10:01:00]}, {-5, ~T[06:01:00]}},
+           {-5, ~T[10:01:00]}, {-5, ~T[06:00:00]}},
           # At the candidate floor, on the date before any span read.
           {"at the candidate floor the day before", {-4, ~T[03:00:00]},
-           {-4, ~T[03:03:00]}, {-4, ~T[03:04:00]}, {-5, ~T[23:04:00]}}
+           {-4, ~T[03:03:00]}, {-4, ~T[03:04:00]}, {-5, ~T[23:03:00]}}
         ] do
       test "a selected span arriving #{name} is written and fails the run", ctx do
         selected = "a022000000000000000000000000000a"
@@ -336,7 +336,8 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
 
         spans!(ctx, [span(selected, "s", selected_at, created: DateTime.shift(from, second: 30))])
         outlier = span(late, "x", outlier_at, created: DateTime.shift(from, second: 40))
-        opts = Keyword.put(builder_opts(ctx), :query, after_probe(ctx, [outlier]))
+        probe = ~r/MIN\(`timestamp`\), MAX\(`timestamp`\)/
+        opts = Keyword.put(builder_opts(ctx), :query, after_statement(ctx, probe, [outlier]))
 
         assert {:error, :trace_summaries_bounds_missed} =
                  TraceSummaries.upsert(from, to, 30, opts)
@@ -347,6 +348,33 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
 
         assert rows_of(ctx, late) == [{late, DateTime.to_date(outlier_at), outlier_at, 1}]
       end
+    end
+
+    test "a floor span that arrives after the write is summarized by the retry", ctx do
+      selected = "a025000000000000000000000000000a"
+      late = "b026000000000000000000000000000b"
+      from = at(-4, ~T[03:03:00])
+      to = at(-4, ~T[03:04:00])
+      floor = DateTime.shift(from, second: -TraceSummaries.horizon_seconds())
+
+      spans!(ctx, [span(selected, "s", at(-4, ~T[03:00:00]), created: at(-4, ~T[03:03:30]))])
+
+      # Visible only after the write, at the candidate floor on the day before,
+      # ingested inside the window.
+      outlier = span(late, "x", floor, created: at(-4, ~T[03:03:40]))
+      query = after_statement(ctx, ~r/^\s*INSERT/i, [outlier])
+
+      assert {:error, :trace_summaries_bounds_missed} =
+               TraceSummaries.upsert(from, to, 30, Keyword.put(builder_opts(ctx), :query, query))
+
+      assert rows_of(ctx, late) == []
+
+      # The watermark held, so the retry starts at the same instant and a
+      # later end; its floor is the same, and it summarizes the span.
+      assert {:ok, _} =
+               TraceSummaries.upsert(from, DateTime.shift(to, second: 10), 30, builder_opts(ctx))
+
+      assert rows_of(ctx, late) == [{late, DateTime.to_date(floor), floor, 1}]
     end
 
     test "a span stamped after midnight joins the row created first the day before", ctx do
@@ -824,15 +852,15 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
     end
   end
 
-  # The warehouse transport, writing `spans` right after the builder reads
-  # the dates and time range of its selection.
-  defp after_probe(ctx, spans) do
+  # The warehouse transport, writing `spans` right after the first statement
+  # that matches `pattern`.
+  defp after_statement(ctx, pattern, spans) do
     {:ok, written} = Agent.start_link(fn -> false end)
 
     fn sql ->
       result = ctx.query.(sql)
 
-      if sql =~ ~r/MIN\(`timestamp`\), MAX\(`timestamp`\)/ and not Agent.get(written, & &1) do
+      if sql =~ pattern and not Agent.get(written, & &1) do
         Agent.update(written, fn _ -> true end)
         spans!(ctx, spans)
       end

@@ -52,8 +52,11 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
   candidate row can keep only spans near the end of its window.
 
   The builder's input is the spans ingested in the run's window whose
-  `timestamp` is at or after the candidate floor (`H` before the window's
-  end), as on the legacy layout. A run reads the dates of the selected
+  `timestamp` is at or after its candidate floor, `H` before the window's
+  start (the legacy layout's floor is `H` before the window's end). A run
+  that fails holds the worker's watermark, so its retry starts the window
+  at the same instant and selects with the same floor: a span eligible in
+  the failed run is eligible in the retry. A run reads the dates of the selected
   spans, so every later statement is bounded to the partitions those dates
   need (a span far from the others does not widen it to the days between),
   then writes once, in one `INSERT` that:
@@ -74,8 +77,7 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
   dates read first; after it the run re-reads the selected spans and fails
   if one lies outside those dates or the exact time range read (a span that
   arrived in between), so the worker's watermark holds and the next run
-  covers it. A span the write already took stays summarized even when a
-  retry's later candidate floor no longer selects it.
+  covers it.
 
   ## Both layouts
 
@@ -217,9 +219,9 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
       {:ok, :partitioned} ->
         selector =
           "created_at > #{literal(from)} AND created_at <= #{literal(to)} " <>
-            "AND `timestamp` >= #{literal(candidate_floor(to))}"
+            "AND `timestamp` >= #{literal(candidate_floor(from))}"
 
-        build(selector, DateTime.to_date(candidate_floor(to)), retention_days, now, opts)
+        build(selector, DateTime.to_date(candidate_floor(from)), retention_days, now, opts)
 
       {:error, reason} ->
         {:error, reason}
@@ -345,7 +347,7 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
   # the days between; the check after the write also holds to the time
   # range. The candidate floor's date is always among the dates, so a span
   # at the floor that arrives on a date the read did not see is still
-  # written; a retry, whose floor has moved past it, would not select it.
+  # written.
   #
   # A selected span on date d is owned by a row whose day is d - 1, d or
   # d + 1 (H is under a day), and a candidate row is on d. A written row's
@@ -407,8 +409,7 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
   # so every row it writes has its spans inside what the write reads. A
   # selected span on those dates but outside the time range read is written
   # too; the check after the write still fails the run for it, so the
-  # watermark holds, but a retry whose candidate floor has passed it does not
-  # leave it without a summary.
+  # watermark holds.
   defp candidates_sql(ctx, bounds) do
     candidates_sql(ctx) <> "  AND #{on_dates("`timestamp`", bounds.dates, 0)}\n"
   end

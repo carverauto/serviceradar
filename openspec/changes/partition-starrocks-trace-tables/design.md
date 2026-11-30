@@ -128,7 +128,11 @@ for the live writer and for a future re-derivation (Decision 8) alike. Its
 input is a set of
 **selected spans** per trace. The writer selects, as today, the spans
 ingested in its window (`created_at` in `(from, to]`) whose `timestamp` is
-at or after the candidate floor, the four-hour window before the run's end.
+at or after the candidate floor, four hours before the window's start
+(`from`). A run that fails holds the watermark, so its retry starts at the
+same `from` and selects with the same floor: a span eligible in the failed
+run stays eligible. (The legacy writer keeps its floor four hours before
+the window's end.)
 A span that arrives later than that, stamped before the floor, is not
 selected and does not update an existing row, exactly as today; it counts
 in its row only when that row is next recomputed because of a selected span.
@@ -161,9 +165,8 @@ arrived on those dates since; one
 bounds check after it re-reads the selected spans and fails the run if any
 now lies outside the dates and the exact time range read (a span that
 arrived in between), so the watermark holds even though the INSERT
-succeeded and the next run covers that span. A span the write already took
-is summarized even when a retry's later candidate floor no longer selects
-it. The watermark advances only
+succeeded and the next run, with the same floor, covers that span. The
+watermark advances only
 after the write and that check succeed; a failed statement fails the run
 and the watermark holds. A
 span batch that commits after a run's write with an ingest time before the
