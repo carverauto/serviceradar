@@ -241,7 +241,7 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
       assert DateTime.compare(created_at(ctx, trace, day(-3)), at(-1, ~T[12:00:01.200000])) ==
                :eq
 
-      # A later span between the batch floor (19:58) and the Tuesday window's
+      # A later span between the batch floor (19:56) and the Tuesday window's
       # start (20:00) rewrites the Monday row; the Tuesday span, in both
       # windows, stays with the Tuesday row created first.
       spans!(ctx, [span(trace, "m2", at(-3, ~T[19:59:30]), created: at(-3, ~T[23:57:30]))])
@@ -482,49 +482,65 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
 
     test "the probes count a span stamped at the candidate floor and not one before it",
          ctx do
-      opts = builder_opts(ctx)
+      opts = Keyword.put(builder_opts(ctx), :layout, :partitioned)
       from = at(-2, ~T[15:00:00])
       to = at(-2, ~T[15:01:00])
-      old_watermark = at(-5, ~T[00:00:00])
 
       spans!(ctx, [
-        span("e018000000000000000000000000000e", "early", at(-2, ~T[11:00:59]),
+        span("e018000000000000000000000000000e", "early", at(-2, ~T[10:59:59]),
           created: at(-2, ~T[15:00:30])
         )
       ])
 
-      # The floor is four hours before the window's end, 11:01, whatever the watermark.
+      # The floor is four hours before the window's start, 11:00; the trailing
+      # probe's is four hours before the watermark the next run starts from.
       assert {:ok, false} = TraceSummaries.any_ingested?(from, to, opts)
-      assert {:ok, false} = TraceSummaries.ingested_after?(old_watermark, to, opts)
+      assert {:ok, false} = TraceSummaries.ingested_after?(from, to, opts)
       assert {:ok, nil} = TraceSummaries.max_ingested_at(from, to, opts)
 
       spans!(ctx, [
-        span("e018000000000000000000000000000e", "edge", at(-2, ~T[11:01:00]),
+        span("f019000000000000000000000000000f", "edge", at(-2, ~T[11:00:00]),
           created: at(-2, ~T[15:00:40])
         )
       ])
 
       assert {:ok, true} = TraceSummaries.any_ingested?(from, to, opts)
-      assert {:ok, true} = TraceSummaries.ingested_after?(old_watermark, to, opts)
+      assert {:ok, true} = TraceSummaries.ingested_after?(from, to, opts)
       assert {:ok, newest} = TraceSummaries.max_ingested_at(from, to, opts)
       assert DateTime.compare(newest, at(-2, ~T[15:00:40])) == :eq
     end
 
-    test "the candidate floor admits a span stamped at it and not one stamped before", ctx do
-      trace = "d010000000000000000000000000000d"
-      spans!(ctx, [span(trace, "s1", at(-3, ~T[10:00:00]))])
-      refresh!(ctx, at(-3, ~T[10:00:00]), at(-3, ~T[10:01:00]))
+    test "the work gate, the watermark probe and the write select the same span", ctx do
+      trace = "c027000000000000000000000000000c"
+      opts = Keyword.put(builder_opts(ctx), :layout, :partitioned)
+      from = at(-2, ~T[10:00:00])
+      to = at(-2, ~T[10:05:00])
 
-      # The run ending 15:01 has its floor four hours earlier, at 11:01.
+      # After the floor four hours before the window's start (06:00), before
+      # the one four hours before its end (06:05).
+      spans!(ctx, [span(trace, "s", at(-2, ~T[06:02:00]), created: at(-2, ~T[10:01:00]))])
+
+      assert {:ok, true} = TraceSummaries.any_ingested?(from, to, opts)
+      assert {:ok, newest} = TraceSummaries.max_ingested_at(from, to, opts)
+      assert DateTime.compare(newest, at(-2, ~T[10:01:00])) == :eq
+      assert {:ok, _} = TraceSummaries.upsert(from, to, 30, opts)
+      assert rows_of(ctx, trace) == [{trace, day(-2), at(-2, ~T[06:02:00]), 1}]
+    end
+
+    test "the candidate floor admits a span stamped at it and not one stamped before", ctx do
+      below = "d010000000000000000000000000000d"
+      at_floor = "e010000000000000000000000000000e"
+
+      # The run from 10:01 has its floor four hours earlier, at 06:01.
       spans!(ctx, [
-        span(trace, "s2", at(-3, ~T[11:00:59]), parent: "s1", created: at(-3, ~T[15:00:30])),
-        span(trace, "s3", at(-3, ~T[11:01:00]), parent: "s1", created: at(-3, ~T[15:00:40]))
+        span(below, "s", at(-3, ~T[06:00:59]), created: at(-3, ~T[15:00:30])),
+        span(at_floor, "s", at(-3, ~T[06:01:00]), created: at(-3, ~T[15:00:40]))
       ])
 
       refresh!(ctx, at(-3, ~T[10:01:00]), at(-3, ~T[15:01:00]))
 
-      # s3 is selected and its row recomputed from every span it owns, s2 included.
-      assert rows_of(ctx, trace) == [{trace, day(-3), at(-3, ~T[11:01:00]), 3}]
+      assert rows_of(ctx, below) == []
+      assert rows_of(ctx, at_floor) == [{at_floor, day(-3), at(-3, ~T[06:01:00]), 1}]
     end
 
     test "a span stamped before the floor and touched by no selected span has no update",
@@ -533,8 +549,9 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
       spans!(ctx, [span(trace, "s1", at(-3, ~T[10:00:00]))])
       refresh!(ctx, at(-3, ~T[10:00:00]), at(-3, ~T[10:01:00]))
 
+      # Just below the next run's floor, four hours before its start (06:01).
       spans!(ctx, [
-        span(trace, "s2", at(-3, ~T[11:00:59]), parent: "s1", created: at(-3, ~T[15:00:30]))
+        span(trace, "s2", at(-3, ~T[06:00:59]), parent: "s1", created: at(-3, ~T[15:00:30]))
       ])
 
       refresh!(ctx, at(-3, ~T[10:01:00]), at(-3, ~T[15:01:00]))

@@ -148,14 +148,21 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
     %{@srql_horizon_option => horizon_seconds(), @srql_layout_option => Atom.to_string(layout)}
   end
 
-  @doc "Whether any span with a trace id was ingested in `(from, to]`."
+  @doc """
+  Whether any span with a trace id was ingested in `(from, to]`.
+
+  This and the other span probes select by the `:layout` given (default
+  `:legacy`), with the same candidate floor `upsert/4` uses on it: `H`
+  before `to` on the legacy layout, `H` before `from` on the partitioned
+  one.
+  """
   @spec any_ingested?(DateTime.t(), DateTime.t(), keyword()) ::
           {:ok, boolean()} | {:error, term()}
   def any_ingested?(from, to, opts \\ []) do
     sql = """
     SELECT 1 FROM #{spans()}
     WHERE created_at > #{literal(from)} AND created_at <= #{literal(to)}
-      AND `timestamp` >= #{literal(candidate_floor(to))}
+      AND `timestamp` >= #{literal(selection_floor(from, to, opts))}
     LIMIT 1
     """
 
@@ -165,17 +172,20 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
   @doc """
   Whether any span was ingested after `watermark` (the trailing-refresh probe).
 
-  The floor is anchored to `to` (the run's window end), the same anchor
-  `any_ingested?/3` and `max_ingested_at/3` use to decide whether the
-  watermark can advance, so this probe cannot disagree with them about a span
-  that sits right at the candidate floor.
+  On the legacy layout the floor is anchored to `to` (the run's window end),
+  the same anchor `any_ingested?/3` and `max_ingested_at/3` use there to
+  decide whether the watermark can advance, so this probe cannot disagree
+  with them about a span that sits right at the candidate floor. On the
+  partitioned layout it is anchored to `watermark`, where the next run's
+  window starts.
   """
   @spec ingested_after?(DateTime.t(), DateTime.t(), keyword()) ::
           {:ok, boolean()} | {:error, term()}
   def ingested_after?(watermark, to, opts \\ []) do
     sql = """
     SELECT 1 FROM #{spans()}
-    WHERE created_at > #{literal(watermark)} AND `timestamp` >= #{literal(candidate_floor(to))}
+    WHERE created_at > #{literal(watermark)}
+      AND `timestamp` >= #{literal(selection_floor(watermark, to, opts))}
     LIMIT 1
     """
 
@@ -189,7 +199,7 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
     sql = """
     SELECT MAX(created_at) FROM #{spans()}
     WHERE created_at > #{literal(from)} AND created_at <= #{literal(to)}
-      AND `timestamp` >= #{literal(candidate_floor(to))}
+      AND `timestamp` >= #{literal(selection_floor(from, to, opts))}
     """
 
     with {:ok, %{rows: rows}} <- run(sql, opts), do: {:ok, rows |> single() |> to_datetime()}
@@ -576,8 +586,21 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
   defp spans, do: Env.table("otel_traces")
   defp summaries, do: Env.table("otel_trace_summaries")
 
-  # Read through an injected transport, otherwise this node's cached value.
-  defp layout(opts), do: TraceLayout.current(Keyword.take(opts, [:query]))
+  # The `:layout` given, else read through an injected transport, else this
+  # node's cached value.
+  defp layout(opts) do
+    case Keyword.fetch(opts, :layout) do
+      {:ok, layout} -> {:ok, layout}
+      :error -> TraceLayout.current(Keyword.take(opts, [:query]))
+    end
+  end
+
+  defp selection_floor(from, to, opts) do
+    case Keyword.get(opts, :layout, :legacy) do
+      :partitioned -> candidate_floor(from)
+      :legacy -> candidate_floor(to)
+    end
+  end
 
   defp candidate_floor(%DateTime{} = instant),
     do: DateTime.shift(instant, second: -@horizon_seconds)
