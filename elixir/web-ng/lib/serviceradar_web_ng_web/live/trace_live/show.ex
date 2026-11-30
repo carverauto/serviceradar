@@ -89,6 +89,15 @@ defmodule ServiceRadarWebNGWeb.TraceLive.Show do
 
   def normalize_trace_day(_value), do: :error
 
+  defp day_param(value) when is_binary(value) do
+    case Date.from_iso8601(value) do
+      {:ok, day} -> day
+      {:error, _} -> nil
+    end
+  end
+
+  defp day_param(_value), do: nil
+
   defp naive_date(value) do
     with {:ok, naive} <- NaiveDateTime.from_iso8601(value), do: {:ok, NaiveDateTime.to_date(naive)}
   end
@@ -131,11 +140,7 @@ defmodule ServiceRadarWebNGWeb.TraceLive.Show do
   def handle_params(%{"trace_id" => raw} = params, _uri, socket) do
     case normalize_trace_id(raw) do
       {:ok, trace_id} ->
-        day =
-          case normalize_trace_day(Map.get(params, "day")) do
-            {:ok, day} -> day
-            :error -> nil
-          end
+        day = day_param(Map.get(params, "day"))
 
         socket =
           socket

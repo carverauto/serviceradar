@@ -4776,7 +4776,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
                 <% time = timestamp_meta(Map.get(trace, "timestamp")) %>
                 <.user_time
                   id={
-                    "trace-time-#{@id}-row-#{signal_time_key(trace, ["trace_id", "span_id"], idx)}"
+                    "trace-time-#{@id}-row-#{signal_time_key(trace, ["trace_id", "span_id"], idx)}#{trace_day_key(trace)}"
                   }
                   value={time.value}
                   timezone={@timezone}
@@ -8283,6 +8283,13 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   end
 
   defp signal_time_key(_row, _identity_fields, index), do: "i-#{index}"
+
+  defp trace_day_key(trace) do
+    case Show.normalize_trace_day(Map.get(trace, "day")) do
+      {:ok, day} -> "-d-#{Date.to_iso8601(day)}"
+      :error -> ""
+    end
+  end
 
   defp signal_dom_token(value) do
     value = to_string(value)

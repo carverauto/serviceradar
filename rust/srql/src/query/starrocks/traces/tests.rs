@@ -448,6 +448,32 @@ fn legacy_summary_queries_compile_without_the_day_column() {
     }
 }
 
+/// A partitioned summary row is identified by `(trace_id, day)`: one trace can
+/// have a row per day, and two such rows can tie on every requested sort key
+/// and on `trace_id`. Paging with LIMIT/OFFSET needs a total order, so `day`
+/// breaks the last tie there; the legacy layout, one row per trace, keeps
+/// `trace_id` as its last term.
+#[test]
+fn partitioned_summary_listings_break_the_last_tie_on_day() {
+    let query = "in:otel_trace_summaries sort:span_count:desc limit:20";
+    let partitioned = compile_on(query, PARTITIONED);
+    assert!(
+        partitioned.contains(
+            "ORDER BY `span_count` DESC NULLS FIRST, `trace_id` DESC NULLS FIRST, \
+             `day` DESC NULLS FIRST LIMIT 20"
+        ),
+        "{partitioned}"
+    );
+
+    let legacy = compile_on(query, LEGACY);
+    assert!(
+        legacy.contains(
+            "ORDER BY `span_count` DESC NULLS FIRST, `trace_id` DESC NULLS FIRST LIMIT 20"
+        ),
+        "{legacy}"
+    );
+}
+
 #[test]
 fn partitioned_summary_queries_without_a_time_range_add_no_day_bound() {
     let sql = compile_on(

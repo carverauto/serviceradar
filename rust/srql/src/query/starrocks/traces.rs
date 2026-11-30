@@ -701,7 +701,8 @@ fn summary_predicates(plan: &QueryPlan, partitioning: Option<Duration>) -> Resul
 /// `trace_summaries::build_order_clause`, newest first by default, ties broken
 /// on `trace_id`. The select list is the CNPG listing's; on the partitioned
 /// layout it adds `day`, the row's fixed partition key, which trace detail
-/// links carry to bound their lookup.
+/// links carry to bound their lookup, and ties are then broken on `day` too,
+/// since a row there is identified by `(trace_id, day)`.
 fn summary_rows_sql(
     plan: &QueryPlan,
     database: &str,
@@ -728,6 +729,9 @@ fn summary_rows_sql(
         ));
     }
     terms.push(format!("`trace_id` {}", pg_order_sql(tie)));
+    if partitioning.is_some() {
+        terms.push(format!("`day` {}", pg_order_sql(tie)));
+    }
     let select = SUMMARY_ROW_COLUMNS
         .iter()
         .chain(partitioning.map(|_| &"day"))

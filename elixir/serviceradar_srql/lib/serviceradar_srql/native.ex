@@ -55,8 +55,8 @@ defmodule ServiceRadarSRQL.Native do
   The keys read are `"trace_summary_horizon_seconds"`, the trace summary
   writer's late-span horizon, and `"trace_layout"`, the warehouse's trace
   layout (`"legacy"` or `"partitioned"`). StarRocks trace summary queries are
-  refused without the horizon; a missing layout is the legacy one. Unknown keys
-  are ignored.
+  refused without the horizon, and a horizon without a layout is refused, as is
+  an unknown layout. Unknown keys are ignored.
   """
   def translate(query, limit, cursor, direction, mode, permitted_signals, options) do
     translate_with_options(query, limit, cursor, direction, mode, %{

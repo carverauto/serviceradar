@@ -49,8 +49,8 @@ fn parse_ast(env: Env, srql_query: String) -> Term {
 /// `trace_summary_horizon_seconds` is the trace summary writer's late-span
 /// horizon and `trace_layout` the warehouse's trace layout (`legacy` or
 /// `partitioned`), both from core. StarRocks trace summary queries are refused
-/// without the horizon; a missing layout is the legacy one, and an unknown
-/// name is refused.
+/// without the horizon, and a horizon without a layout, or with an unknown
+/// one, is refused.
 #[derive(rustler::NifMap)]
 struct TranslateOptions {
     permitted_signals: Option<Vec<String>>,
@@ -64,11 +64,12 @@ fn trace_summary_read(
     let Some(horizon_seconds) = options.trace_summary_horizon_seconds else {
         return Ok(None);
     };
-    let layout = match options.trace_layout.as_deref() {
-        None => srql::config::TraceLayout::Legacy,
-        Some(name) => srql::config::TraceLayout::parse(name)
-            .ok_or_else(|| format!("unknown trace layout {name:?}"))?,
-    };
+    let name = options
+        .trace_layout
+        .as_deref()
+        .ok_or_else(|| "trace summary horizon without a trace layout".to_string())?;
+    let layout = srql::config::TraceLayout::parse(name)
+        .ok_or_else(|| format!("unknown trace layout {name:?}"))?;
     Ok(Some(srql::config::TraceSummaryRead {
         horizon_seconds,
         layout,

@@ -379,8 +379,10 @@ defmodule ServiceRadarWebNGWeb.TraceLive.ShowTest do
       {:ok, lv, _html} = live(conn, ~p"/observability/traces/#{@trace_id}?day=2026-06-10")
 
       # The day-bounded lookup also returns the trace's newer Tuesday row (no
-      # errors); the header shows the Monday row's error count, and the
-      # waterfall shows all 3 of the trace's spans, both rows' alike.
+      # errors); the header shows the Monday row's error count. The span window
+      # is the Monday row's span range padded by 12 hours, so the waterfall
+      # also shows the Tuesday row's span at 04:00, past the Monday row's last
+      # span: all 3 of the trace's spans.
       assert has_element?(lv, "#trace-error-badge", "1 error")
       assert has_element?(lv, "#trace-spans-row-2")
 
@@ -404,8 +406,6 @@ defmodule ServiceRadarWebNGWeb.TraceLive.ShowTest do
 
     @tag :web_ng_shared_fixture_db
     test "a link whose day matches no row falls back to the newest row", %{conn: conn} do
-      :persistent_term.put({__MODULE__, :scenario}, :split_expired_day)
-
       {:ok, lv, _html} = live(conn, ~p"/observability/traces/#{@trace_id}?day=2026-06-08")
 
       refute has_element?(lv, "#trace-error-badge")
@@ -417,11 +417,14 @@ defmodule ServiceRadarWebNGWeb.TraceLive.ShowTest do
 
     @tag :web_ng_shared_fixture_db
     test "spans without a summary are read within the link day's window", %{conn: conn} do
-      :persistent_term.put({__MODULE__, :scenario}, :spans_without_summary)
+      :persistent_term.put({__MODULE__, :scenario}, :dated_spans_without_summary)
 
       {:ok, lv, _html} = live(conn, ~p"/observability/traces/#{@trace_id}?day=2026-06-10")
 
+      # The day's spans run from 23:30 to 04:00 the next day, inside
+      # `[day, day + 1 day + H]` padded by 12 hours on each side.
       assert has_element?(lv, "#trace-spans-row-0", "GET /api/devices")
+      assert has_element?(lv, "#trace-spans-row-2")
 
       # The day's summary window padded by 12 hours on each side.
       window_end = ~D[2026-06-10] |> horizon_day_end() |> DateTime.from_iso8601() |> elem(1) |> DateTime.shift(hour: 12)
@@ -430,16 +433,21 @@ defmodule ServiceRadarWebNGWeb.TraceLive.ShowTest do
     end
 
     @tag :web_ng_shared_fixture_db
-    test "spans without a summary or a day are still read within a time window", %{conn: conn} do
-      :persistent_term.put({__MODULE__, :scenario}, :spans_without_summary)
+    test "spans without a summary or a day are read within the last day", %{conn: conn} do
+      :persistent_term.put({__MODULE__, :scenario}, :dated_spans_without_summary)
 
       {:ok, lv, _html} = live(conn, ~p"/observability/traces/#{@trace_id}")
 
-      assert has_element?(lv, "#trace-spans-row-0", "GET /api/devices")
+      # The trace's spans are from June 2026, outside the last day.
+      refute has_element?(lv, "#trace-spans-row-0")
 
       span_queries = Enum.filter(drain_srql_queries(), &String.starts_with?(&1, "in:traces"))
       assert [span_query] = span_queries
-      assert span_query =~ ~s(trace_id:"#{@trace_id}" time:[)
+      [_, from, to] = Regex.run(~r/time:\[([^,\]]+),([^\]]+)\]/, span_query)
+      {:ok, from_dt, 0} = DateTime.from_iso8601(from)
+      {:ok, to_dt, 0} = DateTime.from_iso8601(to)
+      assert DateTime.diff(to_dt, from_dt) == 86_400
+      assert abs(DateTime.diff(DateTime.utc_now(), to_dt)) < 60
     end
 
     # `[day, day + 1 day + H]` ends at this instant, H being the summary
@@ -482,6 +490,29 @@ defmodule ServiceRadarWebNGWeb.TraceLive.ShowTest do
       scenario = :persistent_term.get({ShowTest, :scenario}, :full)
 
       {:ok, %{"results" => results(query, scenario), "pagination" => %{}, "error" => nil}}
+    end
+
+    # The warehouse applies a query's `time:[from,to]` to the rows' `timestamp`,
+    # both ends inclusive.
+    defp within_time_window(rows, query) do
+      case Regex.run(~r/time:\[([^,\]]+),([^\]]+)\]/, query) do
+        [_, from, to] ->
+          {:ok, from_dt, _} = DateTime.from_iso8601(from)
+          {:ok, to_dt, _} = DateTime.from_iso8601(to)
+
+          Enum.filter(rows, fn row ->
+            {:ok, at, _} = DateTime.from_iso8601(row["timestamp"])
+            DateTime.compare(at, from_dt) != :lt and DateTime.compare(at, to_dt) != :gt
+          end)
+
+        nil ->
+          rows
+      end
+    end
+
+    defp ns(iso) do
+      {:ok, at, 0} = DateTime.from_iso8601(iso)
+      DateTime.to_unix(at, :nanosecond)
     end
 
     @impl true
@@ -545,20 +576,20 @@ defmodule ServiceRadarWebNGWeb.TraceLive.ShowTest do
       ]
     end
 
-    # A split trace on StarRocks: a Monday row (day 2026-06-10, newest span
-    # Tuesday 03:50) and a newer Tuesday row of the same trace. A day-bounded
-    # lookup covering Monday's window returns both, newest first; the
+    # A split trace on StarRocks with H = 4 hours: a Monday row (day
+    # 2026-06-10, spans Monday 23:30 to Tuesday 03:50) and a Tuesday row
+    # holding the one span at Tuesday 04:00, where the Monday row's window
+    # `[D - H, D + 1 day + H)` ends. Rows are filtered on `timestamp`, the
+    # newest span, by a query's time window and returned newest first; the
     # unbounded lookup returns the newest.
     defp results("in:otel_trace_summaries" <> rest, :split) do
-      if String.contains?(rest, "time:["), do: [split_row(:tuesday), split_row(:monday)], else: [split_row(:tuesday)]
+      if String.contains?(rest, "time:["),
+        do: within_time_window([split_row(:tuesday), split_row(:monday)], rest),
+        else: [split_row(:tuesday)]
     end
 
-    defp results("in:otel_trace_summaries" <> rest, :split_expired_day) do
-      if String.contains?(rest, "time:["), do: [], else: [split_row(:tuesday)]
-    end
-
-    defp results("in:traces" <> rest, scenario) when scenario in [:split, :split_expired_day],
-      do: results("in:traces" <> rest, :full)
+    defp results("in:traces" <> rest, scenario) when scenario in [:split, :dated_spans_without_summary],
+      do: within_time_window(split_spans(), rest)
 
     defp results("in:traces" <> _rest, scenario) when scenario in [:full, :spans_without_summary, :nano_summary] do
       # Deliberately out of order: child2, child1, root.
@@ -632,13 +663,60 @@ defmodule ServiceRadarWebNGWeb.TraceLive.ShowTest do
 
     defp results(_query, _scenario), do: []
 
+    defp split_spans do
+      [
+        %{
+          "trace_id" => @trace_id,
+          "span_id" => "cccccccccccccccc",
+          "parent_span_id" => "aaaaaaaaaaaaaaaa",
+          "name" => "render.json",
+          "service_name" => "web-ng",
+          "kind" => 1,
+          "start_time_unix_nano" => ns("2026-06-11T04:00:00Z"),
+          "end_time_unix_nano" => ns("2026-06-11T04:00:00Z") + 10 * @ms,
+          "status_code" => 1,
+          "status_message" => "",
+          "attributes" => "{}",
+          "timestamp" => "2026-06-11T04:00:00Z"
+        },
+        %{
+          "trace_id" => @trace_id,
+          "span_id" => "bbbbbbbbbbbbbbbb",
+          "parent_span_id" => "aaaaaaaaaaaaaaaa",
+          "name" => "core.query",
+          "service_name" => "core-elx",
+          "kind" => 3,
+          "start_time_unix_nano" => ns("2026-06-10T23:30:05Z"),
+          "end_time_unix_nano" => ns("2026-06-10T23:30:30Z"),
+          "status_code" => 2,
+          "status_message" => "boom",
+          "attributes" => "{}",
+          "timestamp" => "2026-06-10T23:30:05Z"
+        },
+        %{
+          "trace_id" => @trace_id,
+          "span_id" => "aaaaaaaaaaaaaaaa",
+          "parent_span_id" => "",
+          "name" => "GET /api/devices",
+          "service_name" => "web-ng",
+          "kind" => 2,
+          "start_time_unix_nano" => ns("2026-06-10T23:30:00Z"),
+          "end_time_unix_nano" => ns("2026-06-11T03:50:00Z"),
+          "status_code" => 0,
+          "status_message" => "",
+          "attributes" => "{}",
+          "timestamp" => "2026-06-10T23:30:00Z"
+        }
+      ]
+    end
+
     defp split_row(:monday) do
       %{
         "trace_id" => @trace_id,
         "day" => "2026-06-10 00:00:00",
         "timestamp" => "2026-06-11T03:50:00Z",
-        "start_time_unix_nano" => @base_ns,
-        "end_time_unix_nano" => @base_ns + 50 * @ms,
+        "start_time_unix_nano" => ns("2026-06-10T23:30:00Z"),
+        "end_time_unix_nano" => ns("2026-06-11T03:50:00Z"),
         "root_span_name" => "GET /api/devices",
         "root_service_name" => "web-ng",
         "duration_ms" => 50.0,
@@ -654,8 +732,8 @@ defmodule ServiceRadarWebNGWeb.TraceLive.ShowTest do
         "trace_id" => @trace_id,
         "day" => "2026-06-11 00:00:00",
         "timestamp" => "2026-06-11T04:00:00Z",
-        "start_time_unix_nano" => @base_ns,
-        "end_time_unix_nano" => @base_ns + 50 * @ms,
+        "start_time_unix_nano" => ns("2026-06-11T04:00:00Z"),
+        "end_time_unix_nano" => ns("2026-06-11T04:00:00Z") + 10 * @ms,
         "root_span_name" => "GET /api/devices",
         "root_service_name" => "web-ng",
         "duration_ms" => 1.0,
