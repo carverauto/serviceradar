@@ -7,7 +7,9 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorker do
 
   1. Reads the watermark; on first run it initializes to one hour ago.
   2. Upserts summaries for traces whose spans were INGESTED in
-     `(watermark - 2 minute overlap, now]`, chunked into bounded windows.
+     `(watermark - 2 minute overlap, end]`, chunked into bounded windows.
+     `end` is the run's clock, or on the partitioned warehouse layout 30
+     seconds before it (never before the watermark), see below.
      Late-arriving spans (event time far older than ingest time) are still
      summarized — worker downtime or NATS backlog no longer drops traces.
   3. Advances the watermark to the max `created_at` processed (or the run's
@@ -43,8 +45,10 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorker do
   in a chunk is a candidate when it arrived at most `H` after its
   `timestamp`, a rule of the span alone, so the chunk, the overlap that
   reads its ingest time again, a retry and the trailing probe all agree on
-  it. A run ends a settle margin behind its clock, so the span batches still
-  committing when it starts are already visible to it. A successful run
+  it. A run ends a settle margin behind its clock, so the span batches
+  committing with ordinary latency when it starts are already visible to it;
+  a slower commit can still fail the run's coverage check, and the retry and
+  the replay overlap pick it up. A successful run
   commits that end as the watermark, so an idle warehouse advances and a
   summarized span ages out of the window; a failed run commits nothing, so
   its retry recomputes the same windows. With no watermark stored yet, the
@@ -669,7 +673,8 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorker do
   Warehouse refreshes coalesce for #{@default_warehouse_refresh_interval_seconds} seconds by
   default. This is a minimum interval after the last watermark write, checked
   under the advisory lock; enqueue/completion races, cron and operator jobs
-  cannot bypass it. Ingest freshness is this interval plus queue/query time.
+  cannot bypass it. Ingest freshness is this interval plus queue/query time,
+  plus the 30-second settle margin on the partitioned warehouse layout.
   The two-minute cron remains the repair bound for a commit racing the trailing
   probe. CNPG stays immediate.
 
@@ -679,7 +684,8 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorker do
   worker runs once per interval, around the clock. At 10 seconds it ran about
   5,000 times a day on a measured deployment, the largest background statement
   there by scan and memory; at 60 it runs at most 1,440 times, and a new trace
-  reaches the list within about a minute.
+  reaches the list within about a minute, or about a minute and a half on the
+  partitioned layout, whose runs end 30 seconds behind their clock.
   """
   def refresh_interval_seconds do
     if warehouse?(),
@@ -758,8 +764,9 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorker do
   # its batch commits, so a run ending at its clock would race the batches
   # still in flight: one that commits during the write lands outside the
   # bounds the run read, the run fails its coverage check and the watermark
-  # holds. The settle covers a batch's flush and an unretried load; slower
-  # commits are left to the replay overlap and the check.
+  # holds. The settle covers ordinary commit latency (a batch's flush and a
+  # typical load); a slower commit can still fail the check, and the retry
+  # and the replay overlap recover it.
   defp window_end(watermark, now, :partitioned),
     do: Enum.max([watermark, DateTime.shift(now, second: -@settle_seconds)], DateTime)
 
