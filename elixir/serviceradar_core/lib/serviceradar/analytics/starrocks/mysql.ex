@@ -11,13 +11,39 @@ defmodule ServiceRadar.Analytics.StarRocks.MySQL do
   (`ServiceRadar.Analytics.StarRocks.Workload`), or by `Workload.Pinner` once
   the group exists, so web-ng's interactive reads and core's background work
   are isolated from each other.
+
+  The Frontend enforces its own `query_timeout` (seconds, 300 by default),
+  independently of how long the client waits. A statement whose client gave up
+  keeps running on the compute nodes until the server's limit, so every pooled
+  session is opened with the server limit equal to the default client timeout
+  (`prepare_session/3`). A caller that passes a different `:timeout` gets the
+  same server limit for its statement through a `SET_VAR` hint on that one
+  statement, which leaves the session untouched. An INSERT or DELETE always
+  carries its limit that way, because StarRocks bounds writes by
+  `insert_timeout`, which no session sets. Only SELECT, INSERT and DELETE
+  statements, with or without a leading WITH clause, take the hint; any other
+  statement runs under the session's limit. The schema migrator sets its DDL
+  limit on a dedicated connection (`limit_session/3`) and closes it after
+  use. Server limits round up to whole seconds and cap at 259,200 seconds,
+  including when the client timeout is `:infinity`.
+
+  The caller's `:timeout` bounds the whole time its statement holds the
+  connection. The statements `after_connect` sends are bounded by the pool's
+  default timeout.
   """
 
   alias ServiceRadar.Analytics.StarRocks.Env
   alias ServiceRadar.Analytics.StarRocks.Workload
 
+  require Logger
+
   @pool __MODULE__
   @query_timeout_ms 15_000
+  # StarRocks accepts query_timeout values up to 259200 seconds (three days).
+  @max_server_timeout_s 259_200
+  # Quoted text and comments are single tokens, so a keyword inside one is never
+  # taken for the statement's own.
+  @statement_token ~r/'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|`[^`]*`|\/\*.*?\*\/|--[^\n]*|\(|\)|[A-Za-z_][A-Za-z0-9_]*/s
 
   @spec child_spec(term()) :: Supervisor.child_spec() | nil
   def child_spec(_opts) do
@@ -38,7 +64,10 @@ defmodule ServiceRadar.Analytics.StarRocks.MySQL do
         {:error, :starrocks_mysql_not_started}
 
       _pid ->
-        case MyXQL.query(conn, sql, [], query_type: :text, timeout: timeout) do
+        case MyXQL.query(conn, limit_statement(sql, timeout), [],
+               query_type: :text,
+               timeout: timeout
+             ) do
           {:ok, result} ->
             {:ok, to_postgrex(result)}
 
@@ -51,6 +80,112 @@ defmodule ServiceRadar.Analytics.StarRocks.MySQL do
           {:error, reason} ->
             {:error, reason}
         end
+    end
+  end
+
+  # The timeout becomes a `SET_VAR` hint on the outermost statement -- after a
+  # leading WITH clause, the final SELECT, INSERT or DELETE -- which is where
+  # StarRocks reads it. A read is bounded by `query_timeout`, which a pooled
+  # session already holds at the default, so a read with the default timeout
+  # is sent as is. An INSERT or DELETE is bounded by `insert_timeout`, which no
+  # session sets, so a write always carries it.
+  defp limit_statement(sql, timeout_ms) do
+    case outer_statement(sql) do
+      {_offset, "SELECT"} when timeout_ms == @query_timeout_ms ->
+        sql
+
+      {offset, keyword} ->
+        seconds = server_seconds(timeout_ms)
+
+        binary_part(sql, 0, offset) <>
+          " /*+ SET_VAR(#{timeout_vars(keyword, seconds)}) */" <>
+          binary_part(sql, offset, byte_size(sql) - offset)
+
+      nil ->
+        sql
+    end
+  end
+
+  defp timeout_vars("SELECT", seconds), do: "query_timeout = #{seconds}"
+
+  defp timeout_vars(_write, seconds),
+    do: "insert_timeout = #{seconds}, query_timeout = #{seconds}"
+
+  # The end of the outermost statement keyword and the keyword, or nil.
+  defp outer_statement(sql) do
+    @statement_token
+    |> Regex.scan(sql, return: :index)
+    |> Enum.map(fn [{start, length}] -> {start + length, binary_part(sql, start, length)} end)
+    |> Enum.reject(fn {_end, token} -> comment?(token) end)
+    |> case do
+      [{at, word} | rest] ->
+        case String.upcase(word) do
+          keyword when keyword in ["SELECT", "INSERT", "DELETE"] -> {at, keyword}
+          "WITH" -> after_with(rest, 0)
+          _other -> nil
+        end
+
+      [] ->
+        nil
+    end
+  end
+
+  defp after_with([], _depth), do: nil
+  defp after_with([{_at, "("} | rest], depth), do: after_with(rest, depth + 1)
+  defp after_with([{_at, ")"} | rest], depth), do: after_with(rest, depth - 1)
+
+  defp after_with([{at, word} | rest], 0) do
+    case String.upcase(word) do
+      keyword when keyword in ["SELECT", "INSERT", "DELETE"] -> {at, keyword}
+      _other -> after_with(rest, 0)
+    end
+  end
+
+  defp after_with([_token | rest], depth), do: after_with(rest, depth)
+
+  defp comment?("/*" <> _), do: true
+  defp comment?("--" <> _), do: true
+  defp comment?(_token), do: false
+
+  defp server_seconds(:infinity), do: @max_server_timeout_s
+
+  defp server_seconds(timeout_ms) when is_integer(timeout_ms) and timeout_ms > 0,
+    do: min(div(timeout_ms + 999, 1_000), @max_server_timeout_s)
+
+  defp text_query(conn, sql), do: MyXQL.query(conn, sql, [], query_type: :text)
+
+  @doc """
+  The pool's `after_connect`: holds the session's server-side `query_timeout`
+  to the default client timeout (`limit_session/3`), then pins it to `group`
+  (`Workload.pin_session/3`). Neither step fails the connection.
+  """
+  @spec prepare_session(term(), String.t(), (term(), String.t() ->
+                                               {:ok, term()} | {:error, term()})) ::
+          :ok
+  def prepare_session(conn, group, query \\ &text_query/2) do
+    limit_session(conn, @query_timeout_ms, query)
+    Workload.pin_session(conn, group, query)
+  end
+
+  @doc """
+  Holds a session's server-side `query_timeout` to the client timeout
+  `timeout_ms`, rounded up to whole seconds and capped at the StarRocks
+  maximum. A session whose limit could not be set keeps the server default;
+  the failure is logged and never fails the connection.
+  """
+  @spec limit_session(term(), timeout(), (term(), String.t() ->
+                                            {:ok, term()} | {:error, term()})) :: :ok
+  def limit_session(conn, timeout_ms, query \\ &text_query/2) do
+    case query.(conn, "SET query_timeout = #{server_seconds(timeout_ms)}") do
+      {:ok, _result} ->
+        :ok
+
+      {:error, reason} ->
+        Logger.warning("StarRocks session query_timeout could not be set",
+          reason: inspect(reason, limit: 10, printable_limit: 500)
+        )
+
+        :ok
     end
   end
 
@@ -80,8 +215,9 @@ defmodule ServiceRadar.Analytics.StarRocks.MySQL do
       pool_size: Keyword.get(config, :mysql_pool_size, 8),
       timeout: @query_timeout_ms,
       connect_timeout: 3_000,
-      # Every session runs in this node's resource group (Workload).
-      after_connect: {Workload, :pin_session, [Workload.resource_group(Workload.current())]}
+      # Every session holds the server limit to the client timeout and runs
+      # in this node's resource group (Workload).
+      after_connect: {__MODULE__, :prepare_session, [Workload.resource_group(Workload.current())]}
     ]
   end
 

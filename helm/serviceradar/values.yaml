@@ -3226,9 +3226,12 @@ analytics:
     # The cost is symmetric -- a view that goes stale keeps being served for up
     # to this long, and one that catches up keeps paying the raw scan for up to
     # this long -- which is small against the whole hours the marks are
-    # compared on. 0 is honoured literally and disables reuse: every query
-    # probes. A refresh verdict read successfully is cached whether healthy
-    # or not; a probe that errors or returns an unreadable mark is not cached.
+    # compared on. A refresh verdict read successfully is cached whether healthy
+    # or not. A failed or unreadable probe is never cached; it reuses the view's
+    # last verdict from answered probes for up to 15 minutes, so a warehouse
+    # restart does not send long-window reads to raw scans, and reads as stale
+    # only without one. 0 is honoured literally and disables reuse: every query
+    # probes, and a failed probe reads as stale.
     rollupCacheTtlSeconds: 60
     fe:
       service: lab-fe-service.starrocks.svc.cluster.local

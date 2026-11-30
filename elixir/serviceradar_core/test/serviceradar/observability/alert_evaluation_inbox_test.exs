@@ -1378,7 +1378,10 @@ defmodule ServiceRadar.Observability.AlertEvaluationInboxTest do
     assert [] = work(rule, actor)
   end
 
-  test "short-timeout alert evaluation DB callers name their caller, record store_unavailable, and recover without data loss",
+  # The durable-evaluation schema is a deployment fact. Once confirmed it answers every
+  # readiness check -- this node's admission and each peer's -- with no catalog query, so
+  # admission never waits for a pooled connection just to learn the schema is still there.
+  test "short-timeout alert evaluation DB callers name their caller, record store_unavailable, and recover without data loss, while readiness needs no database",
        %{rule: rule, actor: actor} do
     ensure_metric_publisher!()
     assert {:ok, [_]} = Inbox.admit(:event, [event()])
@@ -1457,8 +1460,11 @@ defmodule ServiceRadar.Observability.AlertEvaluationInboxTest do
 
     log =
       capture_log([level: :warning], fn ->
-        assert {:evaluator, {:error, :alert_evaluation_capability_unavailable}} =
+        # The admission above confirmed the schema; no connection is needed to repeat it.
+        assert {:evaluator, {:ok, capability}} =
                  :erpc.call(node(), PeerReadiness, :readiness, [], 5_000)
+
+        assert capability == Rollout.capability_name()
 
         assert {:error, %DBConnection.ConnectionError{reason: :queue_timeout}} =
                  AlertRuntimeMetrics.sample_health()
@@ -1470,14 +1476,8 @@ defmodule ServiceRadar.Observability.AlertEvaluationInboxTest do
     send(holder.pid, :release_sandbox)
     assert :ok = Task.await(holder, 5_000)
 
-    assert_receive {:repo_query_caller, {Rollout, :capability}, 1_000}, 1_000
     assert_receive {:repo_query_caller, {AlertRuntimeMetrics, :sample_health}, 1_000}, 1_000
     assert_receive {:repo_query_caller, {RecoveryWorker, :recover_ready_rules}, 2_000}, 1_000
-
-    assert_receive {:alert_caller_failed,
-                    [:serviceradar, :stateful_alert_engine, :capability_query_failed],
-                    %{caller: {Rollout, :capability}}},
-                   1_000
 
     assert_receive {:alert_caller_failed,
                     [:serviceradar, :stateful_alert_engine, :sample_health_failed],
@@ -1489,15 +1489,13 @@ defmodule ServiceRadar.Observability.AlertEvaluationInboxTest do
                     %{caller: {RecoveryWorker, :recover_ready_rules}}},
                    1_000
 
-    assert alert_maintenance_store_failures() == before_store_failures + 3
+    refute_received {:alert_caller_failed,
+                     [:serviceradar, :stateful_alert_engine, :capability_query_failed], _}
+
+    assert alert_maintenance_store_failures() == before_store_failures + 2
     assert alert_maintenance_retries() == before_retries + 1
 
-    assert length(
-             String.split(
-               log,
-               "Alert evaluation capability query failed ({ServiceRadar.Observability.StatefulAlertEngine.Rollout, :capability})"
-             )
-           ) == 2
+    refute log =~ "Alert evaluation capability query failed"
 
     assert length(
              String.split(

@@ -16,6 +16,10 @@ defmodule ServiceRadar.Analytics.StarRocks.RollupFreshnessCache do
   it is small against the hour the marks are compared on. Only successful marks
   are stored, so a failed probe is retried rather than pinning the gate closed.
 
+  It also keeps each view's last verdict for longer than the ttl, so a probe
+  that fails while the warehouse restarts reuses it instead of sending the
+  query to the raw table (`RollupFreshness`).
+
   This process owns the table. When it is not running -- StarRocks disabled,
   or a database-free test -- every lookup misses and every probe runs, so the
   gate's verdict never depends on the cache existing.
@@ -41,7 +45,7 @@ defmodule ServiceRadar.Analytics.StarRocks.RollupFreshnessCache do
   @spec fetch(term()) :: {:ok, term()} | :miss
   def fetch(key) do
     with tid when tid != :undefined <- :ets.whereis(@table),
-         [{^key, value, expires_at}] <- :ets.lookup(tid, key),
+         [{^key, value, expires_at, _observed_at}] <- :ets.lookup(tid, key),
          true <- expires_at > now_ms() do
       {:ok, value}
     else
@@ -49,12 +53,30 @@ defmodule ServiceRadar.Analytics.StarRocks.RollupFreshnessCache do
     end
   end
 
-  @spec put(term(), value) :: value when value: term()
-  def put(key, value) do
+  @doc """
+  Stores `value` under `key` for the configured ttl, or for `lifetime_ms` when
+  given. Entries are ordered by `observed_at`, the monotonic timestamp taken
+  when the caller started evaluating freshness. An evaluation that started
+  earlier cannot overwrite an entry from one that started later. A TTL of 0
+  disables caching for every lifetime.
+  """
+  @spec put(term(), value, integer(), pos_integer() | nil) :: value when value: term()
+  def put(key, value, observed_at, lifetime_ms \\ nil) do
     case {ttl_ms(), :ets.whereis(@table)} do
-      {0, _tid} -> :ok
-      {_ttl, :undefined} -> :ok
-      {ttl, tid} -> :ets.insert(tid, {key, value, now_ms() + ttl})
+      {0, _tid} ->
+        :ok
+
+      {_ttl, :undefined} ->
+        :ok
+
+      {ttl, tid} ->
+        entry = {key, value, now_ms() + (lifetime_ms || ttl), observed_at}
+
+        if !:ets.insert_new(tid, entry) do
+          :ets.select_replace(tid, [
+            {{key, :_, :_, :"$1"}, [{:"=<", :"$1", observed_at}], [{:const, entry}]}
+          ])
+        end
     end
 
     value

@@ -142,6 +142,10 @@ defmodule ServiceRadar.Application do
         # bounded JetStream metric accumulator rather than a coordinator ETS.
         ingestion_metrics_child(),
 
+        # Confirms the durable alert-evaluation schema once, so admission and
+        # peer readiness answers do not query the catalog per batch.
+        alert_schema_capability_child(),
+
         # Owns the short-lived cache of a passing alert-evaluation peer check,
         # which admission runs once per ingest batch.
         alert_peer_readiness_child(),
@@ -222,6 +226,11 @@ defmodule ServiceRadar.Application do
 
   defp ingestion_metrics_child do
     if alert_evaluator_role?(), do: ServiceRadar.Ingestion.RuntimeMetrics
+  end
+
+  defp alert_schema_capability_child do
+    if repo_enabled?() and alert_evaluator_role?(),
+      do: ServiceRadar.Observability.StatefulAlertEngine.SchemaCapability
   end
 
   defp alert_peer_readiness_child do

@@ -1,6 +1,8 @@
 defmodule ServiceRadar.Analytics.StarRocks.RollupFreshnessTest do
   use ExUnit.Case, async: false
 
+  import ExUnit.CaptureLog
+
   alias ServiceRadar.Analytics.StarRocks
   alias ServiceRadar.Analytics.StarRocks.Env
   alias ServiceRadar.Analytics.StarRocks.RollupFreshness
@@ -600,6 +602,178 @@ defmodule ServiceRadar.Analytics.StarRocks.RollupFreshnessTest do
       assert_received :mv_probe
       assert_received :raw_probe
       assert_received :mv_probe
+    end
+
+    # A compute-node or Frontend restart fails every probe. Reading that as
+    # stale sent long-window dashboard reads to raw scans of months of rows
+    # while the warehouse was still recovering, so a failed probe reuses the
+    # view's last answered verdict -- after its marks have expired too.
+    test "a probe that fails after its marks expire reuses the view's last verdict",
+         %{previous: previous} do
+      Application.put_env(
+        :serviceradar_core,
+        StarRocks,
+        Keyword.put(previous, :rollup_cache_ttl_seconds, 1)
+      )
+
+      kept_up = probes([[~N[1999-06-15 12:00:00]]], [[~N[1999-06-15 12:59:00]]])
+      unreachable = fn _sql -> {:error, :connect_failed} end
+      timed_out = fn _sql -> exit(:timeout) end
+      unreadable = healthy_refresh(fn _sql -> result([["not-a-timestamp"]]) end)
+
+      assert RollupFreshness.fresh?(:flows, query: kept_up)
+      Process.sleep(1_100)
+
+      for {failure, probe} <- [connect: unreachable, timeout: timed_out, unreadable: unreadable] do
+        log =
+          ExUnit.CaptureLog.capture_log(fn ->
+            assert RollupFreshness.fresh?(:flows, query: probe),
+                   "a #{failure} probe must keep the rollup the last answer chose"
+          end)
+
+        assert log =~ "reusing its last verdict"
+      end
+
+      # A verdict is reused only for the thresholds it was reached under.
+      refute RollupFreshness.fresh?(:flows, query: unreachable, stale_after_seconds: 900)
+    end
+
+    # A refresh probe whose result cannot be read says nothing about the view,
+    # like one that errors; a readable inactive, FAILED or old refresh is an
+    # answer that the view is unhealthy.
+    test "an unreadable refresh result reuses the verdict; a readable unhealthy one is stale",
+         %{previous: previous} do
+      Application.put_env(
+        :serviceradar_core,
+        StarRocks,
+        Keyword.put(previous, :rollup_cache_ttl_seconds, 1)
+      )
+
+      kept_up = probes([[~N[1999-06-15 12:00:00]]], [[~N[1999-06-15 12:59:00]]])
+
+      for metadata <- [
+            [],
+            [["true", "SUCCESS"]],
+            [["true", "SUCCESS", 5], ["true", "SUCCESS", 5]],
+            [["maybe", "SUCCESS", 5]],
+            [["true", nil, 5]],
+            [["true", "", 5]],
+            [["true", "UNKNOWN", 5]],
+            [["true", "SUCCESS", nil]],
+            [["true", "SUCCESS", -5]]
+          ] do
+        assert RollupFreshness.fresh?(:flows, query: kept_up)
+        Process.sleep(1_100)
+
+        log =
+          ExUnit.CaptureLog.capture_log(fn ->
+            assert RollupFreshness.fresh?(:flows, query: refresh_metadata(metadata)),
+                   "#{inspect(metadata)} must reuse the last verdict"
+          end)
+
+        assert log =~ "reusing its last verdict"
+      end
+
+      for metadata <- [
+            [["false", "SUCCESS", 5]],
+            [["true", "FAILED", 5]],
+            [["true", "SUCCESS", 391]]
+          ] do
+        Process.sleep(1_100)
+        assert RollupFreshness.fresh?(:flows, query: kept_up)
+        Process.sleep(1_100)
+
+        refute RollupFreshness.fresh?(:flows, query: refresh_metadata(metadata)),
+               "#{inspect(metadata)} must fall back to raw"
+      end
+    end
+
+    # A request that began observing first can answer last. Its healthy refresh
+    # predates a later request's FAILED one, so it must not replace the stale
+    # verdict that later observation reached: the warehouse going away next
+    # would otherwise keep serving a view whose refresh is known to have failed.
+    test "a probe that answers late never replaces a later observation's verdict",
+         %{previous: previous} do
+      Application.put_env(
+        :serviceradar_core,
+        StarRocks,
+        Keyword.put(previous, :rollup_cache_ttl_seconds, 1)
+      )
+
+      test = self()
+
+      slow_healthy = fn sql ->
+        if String.contains?(sql, "information_schema.materialized_views") do
+          send(test, {:refresh_probe_started, self()})
+
+          receive do
+            :answer -> result([["true", "SUCCESS", 5]])
+          end
+        else
+          result([[~N[1999-06-15 12:00:00]]])
+        end
+      end
+
+      early = Task.async(fn -> RollupFreshness.fresh?(:flows, query: slow_healthy) end)
+      assert_receive {:refresh_probe_started, early_probe}
+
+      refute RollupFreshness.fresh?(:flows, query: refresh_metadata([["true", "FAILED", 5]]))
+
+      send(early_probe, :answer)
+      assert Task.await(early)
+
+      Process.sleep(1_100)
+
+      capture_log(fn ->
+        refute RollupFreshness.fresh?(:flows, query: fn _sql -> {:error, :connect_failed} end),
+               "the later FAILED refresh must remain the verdict a failed probe reuses"
+      end)
+    end
+
+    defp refresh_metadata(metadata) do
+      fn sql ->
+        if String.contains?(sql, "information_schema.materialized_views"),
+          do: result(metadata),
+          else: result([[~N[1999-06-15 12:00:00]]])
+      end
+    end
+
+    # Only a probe that does not answer reuses the verdict. One that answers
+    # with a lagging view, or a failed refresh, routes to raw as it always has.
+    test "an answered stale probe routes to raw even after a fresh verdict", %{previous: previous} do
+      Application.put_env(
+        :serviceradar_core,
+        StarRocks,
+        Keyword.put(previous, :rollup_cache_ttl_seconds, 1)
+      )
+
+      assert RollupFreshness.fresh?(:flows,
+               query: probes([[~N[1999-06-15 12:00:00]]], [[~N[1999-06-15 12:59:00]]])
+             )
+
+      Process.sleep(1_100)
+
+      refute RollupFreshness.fresh?(:flows,
+               query: probes([[~N[1999-06-15 09:00:00]]], [[~N[1999-06-15 12:59:00]]])
+             )
+
+      # The stale answer is now the verdict a failed probe falls back to.
+      Process.sleep(1_100)
+      refute RollupFreshness.fresh?(:flows, query: fn _sql -> {:error, :connect_failed} end)
+    end
+
+    test "a zero ttl leaves a failed probe without a verdict to reuse", %{previous: previous} do
+      Application.put_env(
+        :serviceradar_core,
+        StarRocks,
+        Keyword.put(previous, :rollup_cache_ttl_seconds, 0)
+      )
+
+      assert RollupFreshness.fresh?(:flows,
+               query: probes([[~N[1999-06-15 12:00:00]]], [[~N[1999-06-15 12:59:00]]])
+             )
+
+      refute RollupFreshness.fresh?(:flows, query: fn _sql -> {:error, :connect_failed} end)
     end
 
     test "a configured ttl is what the cache stores marks for", %{previous: previous} do

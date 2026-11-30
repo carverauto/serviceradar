@@ -15,19 +15,34 @@ defmodule ServiceRadar.Analytics.StarRocks.RollupFreshness do
   A recent, healthy refresh job (started within the view's cadence plus 90
   seconds of execution slack, plus the cache TTL) is required alongside the
   view's lag behind its own source table. This catches failed refreshes and
-  late rows that bucket maxima alone cannot detect. Healthy means any state
-  StarRocks reports for the newest refresh job except FAILED: a finished
+  late rows that bucket maxima alone cannot detect. Healthy states for the
+  newest refresh job are a finished
   SUCCESS, MERGED or SKIPPED (nothing new to refresh), or a job still PENDING
   or RUNNING, during which the view keeps serving its last completed refresh.
-  An inactive view, or a job in any state past the age bound, is not healthy. The cadences below must match the
-  newest `REFRESH ASYNC EVERY` in `priv/starrocks`; a gate stricter than the
+  An inactive view, a FAILED job, or a job past the age bound is unhealthy.
+  The cadences below must match the newest `REFRESH ASYNC EVERY` in
+  `priv/starrocks`. A gate stricter than the
   schedule would send every rollup read to the raw table. MV-only views with no
   raw-table fallback, such as `horizon_isp_accountability_mv` (`0045`), are
   intentionally omitted from `@sources` and pass straight through `settle/3`.
   After that health check, a source table holding no rows reads as fresh.
-  Any error, empty result, or unparseable
-  high-water mark reads as stale, which routes the query to the StarRocks
-  raw table, never CNPG.
+  A probe that answers and shows the view stale or unhealthy routes the query
+  to the StarRocks raw table, never CNPG.
+
+  A probe that does not answer -- a transport error, a timeout, a raise or
+  exit, or a result that cannot be read -- says nothing about the view. During
+  a compute-node or Frontend restart every probe fails, and reading that as
+  stale turned long-window dashboard reads into raw scans of months of rows
+  against a warehouse that was already recovering. So a failed probe reuses
+  the last verdict a complete set of probes reached for the view, for up to
+  15 minutes after a probe last answered for it, and logs a warning. A verdict
+  rebuilt entirely from cached marks does not extend that window. A refresh
+  probe that returns no row, or a row whose activity cannot be read, whose
+  state is not one StarRocks reports for a refresh job, or whose age is not a
+  non-negative elapsed time, has not answered; a readable inactive, FAILED or old refresh has. Only
+  without such a verdict does the failure read as stale. The bound keeps a
+  long outage from serving a view whose refreshes may have stopped with it;
+  it is small against the hours the staleness threshold counts.
 
   Both marks are read on the same grain: `bucket` is `date_trunc('hour', ...)`
   for the hourly views and `time_slice(..., INTERVAL 5 MINUTE)` for
@@ -53,13 +68,13 @@ defmodule ServiceRadar.Analytics.StarRocks.RollupFreshness do
   view's `day` partition column, because a predicate on `bucket` prunes nothing.
 
   `RollupFreshnessCache` holds each mark for `rollup_cache_ttl_seconds` so the
-  queries of one dashboard render share a pair of probes. Callers inject the
+  queries of one dashboard render share a pair of probes, and holds the last
+  verdict for the failed-probe fallback; a ttl of 0 disables both. Callers inject the
   transport with `:query`, the arity-1 seam the readers already use; otherwise
   probes go through `Query.execute/1` like every other statement.
 
   The gate sits in the request path, so it never raises: a probe or cache
-  lookup that throws or exits is logged and read as stale, which routes the
-  query to the StarRocks raw table like every other failure here.
+  lookup that throws or exits is logged and handled as a failed probe.
   """
 
   alias ServiceRadar.Analytics.StarRocks
@@ -87,6 +102,10 @@ defmodule ServiceRadar.Analytics.StarRocks.RollupFreshness do
   # How long a scheduled refresh may run past its cadence before the view is
   # treated as having missed it.
   @refresh_slack_seconds 90
+
+  # How long a verdict reached by answered probes stands in for probes that
+  # fail (see the moduledoc).
+  @failed_probe_verdict_max_age_ms to_timeout(minute: 15)
 
   @spec dataset_for_sql(term()) :: atom() | nil
   def dataset_for_sql(sql) when is_binary(sql) do
@@ -143,11 +162,22 @@ defmodule ServiceRadar.Analytics.StarRocks.RollupFreshness do
 
   def fresh?(dataset, opts) when is_atom(dataset) and is_list(opts) do
     case Map.get(@sources, dataset) do
-      {mv, raw, column, grain, cadence} ->
-        run = runner(opts)
+      {_mv, _raw, _column, _grain, cadence} = source ->
+        # A verdict is only ever reused for the thresholds it was reached under.
+        key = {dataset, :verdict, refresh_max_age(cadence, opts), stale_after_seconds(opts)}
 
-        refresh_healthy?(run, dataset, mv, cadence, opts) and
-          caught_up?(run, dataset, mv, raw, column, grain, opts)
+        observed_at = System.monotonic_time()
+
+        case verdict(dataset, source, observed_at, opts) do
+          {:ok, fresh, :answered} ->
+            RollupFreshnessCache.put(key, fresh, observed_at, @failed_probe_verdict_max_age_ms)
+
+          {:ok, fresh, :cached} ->
+            fresh
+
+          {:error, reason} ->
+            failed_probe(dataset, key, reason)
+        end
 
       nil ->
         false
@@ -158,12 +188,58 @@ defmodule ServiceRadar.Analytics.StarRocks.RollupFreshness do
     :exit, reason -> stale(dataset, reason)
   end
 
+  defp stale(dataset, reason) do
+    Logger.warning("RollupFreshness: treating #{dataset} rollup as stale",
+      reason: inspect(reason, limit: 10, printable_limit: 500)
+    )
+
+    false
+  end
+
+  # `{:ok, fresh, source}` when every probe it needed answered, `{:error,
+  # reason}` when one did not. `source` is `:answered` when at least one probe
+  # answered on this call and `:cached` when every answer came from the cache,
+  # so only a call that reached the warehouse renews the reuse window.
+  defp verdict(dataset, {mv, raw, column, grain, cadence}, observed_at, opts) do
+    run = runner(opts)
+
+    case refresh_healthy(run, dataset, mv, cadence, observed_at, opts) do
+      {:ok, true, source} ->
+        with {:ok, fresh, marks} <-
+               caught_up(run, dataset, mv, raw, column, grain, observed_at, opts),
+             do: {:ok, fresh, answered(source, marks)}
+
+      other ->
+        other
+    end
+  rescue
+    error -> {:error, error}
+  catch
+    :exit, reason -> {:error, {:exit, reason}}
+  end
+
+  defp failed_probe(dataset, key, reason) do
+    case RollupFreshnessCache.fetch(key) do
+      {:ok, fresh} ->
+        Logger.warning(
+          "RollupFreshness: #{dataset} probe failed; reusing its last verdict " <>
+            "(#{if fresh, do: "fresh", else: "stale"})",
+          reason: inspect(reason, limit: 10, printable_limit: 500)
+        )
+
+        fresh
+
+      :miss ->
+        stale(dataset, reason)
+    end
+  end
+
   # Bucket maxima cannot detect a failed refresh or missing late rows within
   # the newest bucket. Scheduled views must also have a recent, healthy
   # refresh job. Probe metadata rather than scanning the raw table a second
   # time. Each view's schedule gets 90 seconds of execution slack. Cache age
-  # adds at most its configured TTL. Failed, inactive or missing metadata
-  # selects raw SQL.
+  # adds at most its configured TTL. A failed, inactive or old refresh selects
+  # raw SQL; a missing or unreadable row is a probe that did not answer.
   #
   # StarRocks (4.1) reports the newest refresh job here: LAST_REFRESH_STATE is
   # its finished state, or PENDING/RUNNING while it is still in flight, and
@@ -177,8 +253,9 @@ defmodule ServiceRadar.Analytics.StarRocks.RollupFreshness do
   # for an in-flight job the age measures how long it has been in flight: one
   # stuck past its cadence plus slack reads as unhealthy.
   @healthy_refresh_states ~w(SUCCESS MERGED SKIPPED PENDING RUNNING)
+  @refresh_states ["FAILED" | @healthy_refresh_states]
 
-  defp refresh_healthy?(run, dataset, mv, cadence, opts) do
+  defp refresh_healthy(run, dataset, mv, cadence, observed_at, opts) do
     sql = """
     SELECT IS_ACTIVE, LAST_REFRESH_STATE,
       TIMESTAMPDIFF(SECOND, LAST_REFRESH_START_TIME, CURRENT_TIMESTAMP())
@@ -186,67 +263,78 @@ defmodule ServiceRadar.Analytics.StarRocks.RollupFreshness do
     WHERE TABLE_SCHEMA = '#{Env.config()[:database]}' AND TABLE_NAME = '#{mv}'
     """
 
-    max_age = Keyword.get(opts, :refresh_stale_after_seconds, cadence + @refresh_slack_seconds)
-
+    max_age = refresh_max_age(cadence, opts)
     key = {dataset, :refresh, max_age}
 
     case RollupFreshnessCache.fetch(key) do
-      {:ok, value} ->
-        value
+      {:ok, healthy} ->
+        {:ok, healthy, :cached}
 
       :miss ->
-        case run.(sql) do
-          {:ok, %{rows: rows}} ->
-            RollupFreshnessCache.put(key, healthy_refresh_row?(rows, max_age))
+        result = run.(sql)
 
-          _ ->
-            false
+        case healthy_refresh(result, max_age) do
+          {:ok, healthy} -> {:ok, RollupFreshnessCache.put(key, healthy, observed_at), :answered}
+          :error -> {:error, {:refresh_probe, result}}
         end
     end
   end
 
-  defp healthy_refresh_row?([[active, state, age]], max_age)
-       when active in [true, "true", "TRUE", 1] and state in @healthy_refresh_states and
-              is_integer(age),
-       do: age >= 0 and age <= max_age
+  defp refresh_max_age(cadence, opts),
+    do: Keyword.get(opts, :refresh_stale_after_seconds, cadence + @refresh_slack_seconds)
 
-  defp healthy_refresh_row?(_rows, _max_age), do: false
+  defp healthy_refresh({:ok, %{rows: [[active, state, age]]}}, max_age)
+       when state in @refresh_states and is_integer(age) and age >= 0 do
+    case active_flag(active) do
+      {:ok, active?} ->
+        {:ok, active? and state in @healthy_refresh_states and age <= max_age}
 
-  defp stale(dataset, reason) do
-    Logger.warning("RollupFreshness: treating #{dataset} rollup as stale",
-      reason: inspect(reason)
-    )
-
-    false
+      :error ->
+        :error
+    end
   end
 
-  defp caught_up?(run, dataset, mv, raw, column, grain, opts) do
+  defp healthy_refresh(_result, _max_age), do: :error
+
+  defp active_flag(value) when value in [true, "true", "TRUE", 1], do: {:ok, true}
+  defp active_flag(value) when value in [false, "false", "FALSE", 0], do: {:ok, false}
+  defp active_flag(_value), do: :error
+
+  defp caught_up(run, dataset, mv, raw, column, grain, observed_at, opts) do
     stale_after = stale_after_seconds(opts)
     {lookback, source_since, view_day} = windows(grain, stale_after)
 
     raw_sql =
       "SELECT MAX(`#{column}`) FROM #{Env.table(raw)} WHERE `#{column}` >= '#{iso(source_since)}'"
 
-    case high_water(run, {dataset, :raw, lookback}, raw_sql) do
-      {:ok, nil} ->
-        true
+    mv_sql =
+      "SELECT MAX(`bucket`) FROM #{Env.table(mv)} WHERE `day` >= '#{iso(view_day)}'"
 
-      {:ok, raw_max} ->
-        mv_sql =
-          "SELECT MAX(`bucket`) FROM #{Env.table(mv)} WHERE `day` >= '#{iso(view_day)}'"
+    with {:ok, raw_max, raw_source} <-
+           high_water(run, {dataset, :raw, lookback}, raw_sql, observed_at) do
+      case raw_max do
+        nil ->
+          {:ok, true, raw_source}
 
-        case high_water(run, {dataset, :mv, lookback}, mv_sql) do
-          {:ok, %NaiveDateTime{} = mv_max} ->
-            NaiveDateTime.diff(floor_to_grain(raw_max, grain), mv_max) <= stale_after
+        raw_max ->
+          case high_water(run, {dataset, :mv, lookback}, mv_sql, observed_at) do
+            {:ok, %NaiveDateTime{} = mv_max, mv_source} ->
+              {:ok, NaiveDateTime.diff(floor_to_grain(raw_max, grain), mv_max) <= stale_after,
+               answered(raw_source, mv_source)}
 
-          _ ->
-            false
-        end
+            # An empty view over a source with rows inside the window is lag.
+            {:ok, nil, mv_source} ->
+              {:ok, false, answered(raw_source, mv_source)}
 
-      :error ->
-        false
+            {:error, _reason} = error ->
+              error
+          end
+      end
     end
   end
+
+  defp answered(:cached, :cached), do: :cached
+  defp answered(_source, _other), do: :answered
 
   # The source window is twice the sum of the threshold and one bucket width:
   # a row older than that which a successfully refreshed view has not absorbed
@@ -275,24 +363,29 @@ defmodule ServiceRadar.Analytics.StarRocks.RollupFreshness do
 
   # Each mark is cached under the window it was read with, so a call with a
   # different threshold never reuses a mark bounded for another one.
-  defp high_water(run, key, sql) do
+  defp high_water(run, key, sql, observed_at) do
     case RollupFreshnessCache.fetch(key) do
       {:ok, mark} ->
-        mark
+        {:ok, mark, :cached}
 
       :miss ->
         case probe(run, sql) do
-          {:ok, _} = mark -> RollupFreshnessCache.put(key, mark)
-          :error -> :error
+          {:ok, mark} -> {:ok, RollupFreshnessCache.put(key, mark, observed_at), :answered}
+          {:error, _reason} = error -> error
         end
     end
   end
 
   defp probe(run, sql) do
     case run.(sql) do
-      {:ok, %{rows: [[nil]]}} -> {:ok, nil}
-      {:ok, %{rows: [[value]]}} -> to_naive(value)
-      _ -> :error
+      {:ok, %{rows: [[nil]]}} ->
+        {:ok, nil}
+
+      {:ok, %{rows: [[value]]} = result} ->
+        with :error <- to_naive(value), do: {:error, {:unreadable_mark, result}}
+
+      other ->
+        {:error, {:high_water_probe, other}}
     end
   end
 

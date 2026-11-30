@@ -231,14 +231,21 @@ defmodule ServiceRadar.Analytics.StarRocks.SchemaMigrator do
   until this module has created that database; this connection names none.
   Nor is it pinned to the node's resource group: the background group's
   per-query memory cap is sized for background reads, and a bucket rewrite or
-  a `PartitionRebuild` copy needs more, so DDL runs in `default_wg`.
+  a `PartitionRebuild` copy needs more, so DDL runs in `default_wg`. Its
+  session's server-side `query_timeout` is held to the DDL client timeout, for
+  the statements a `SET_VAR` hint cannot reach; the connection is closed after
+  each migration, so that limit never reaches a pooled session.
   """
   @spec connection_opts(keyword()) :: keyword()
   def connection_opts(config) do
     config
     |> MySQL.connection_opts()
-    |> Keyword.drop([:database, :after_connect])
-    |> Keyword.merge(name: @conn, pool_size: 1)
+    |> Keyword.delete(:database)
+    |> Keyword.merge(
+      name: @conn,
+      pool_size: 1,
+      after_connect: {MySQL, :limit_session, [@ddl_timeout_ms]}
+    )
   end
 
   defp with_query(opts, fun) do

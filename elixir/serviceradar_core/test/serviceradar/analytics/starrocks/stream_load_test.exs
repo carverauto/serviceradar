@@ -91,9 +91,14 @@ defmodule ServiceRadar.Analytics.StarRocks.StreamLoadTest do
   end
 
   test "transient compute-node transport Fail messages retry with the same label at warning while unrelated Fail messages do not" do
+    # A compute node or Frontend restarting answers with each of these; the rows are not at fault.
     transient_messages = [
       "Couldn't open transport for :0 (Could not resolve host for client socket.)",
-      "[E104]Fail to read from Socket"
+      "[E104]Fail to read from Socket",
+      "Couldn't open transport for 192.0.2.10:9020 (Connection refused)",
+      "FE RPC failure, address=TNetworkAddress(hostname:192.0.2.11, port:9020), reason: No more data to read.",
+      "Service is shutting down",
+      "send fragments failed: connection refused"
     ]
 
     for message <- transient_messages do
