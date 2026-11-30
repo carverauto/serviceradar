@@ -399,8 +399,10 @@ defmodule ServiceRadarWebNGWeb.TraceLive.ShowTest do
     test "a link without day opens the newest row by trace id", %{conn: conn} do
       {:ok, lv, _html} = live(conn, ~p"/observability/traces/#{@trace_id}")
 
-      # The newest (Tuesday) row has no errors.
+      # The newest (Tuesday) row has no errors, and its root operation is the
+      # one span it holds, not the waterfall's root span.
       refute has_element?(lv, "#trace-error-badge")
+      assert has_element?(lv, "#trace-summary-bar", "web-ng · render.json")
 
       assert ~s(in:otel_trace_summaries trace_id:"#{@trace_id}" sort:timestamp:desc limit:1) in drain_srql_queries()
     end
@@ -410,6 +412,7 @@ defmodule ServiceRadarWebNGWeb.TraceLive.ShowTest do
       {:ok, lv, _html} = live(conn, ~p"/observability/traces/#{@trace_id}?day=2026-06-08")
 
       refute has_element?(lv, "#trace-error-badge")
+      assert has_element?(lv, "#trace-summary-bar", "web-ng · render.json")
 
       queries = drain_srql_queries()
       assert Enum.any?(queries, &(&1 =~ ~s(time:[2026-06-08T00:00:00Z,)))

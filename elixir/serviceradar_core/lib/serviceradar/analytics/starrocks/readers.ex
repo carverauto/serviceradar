@@ -26,6 +26,8 @@ defmodule ServiceRadar.Analytics.StarRocks.Readers do
   # or it routes and authorizes an entity different from the one that executes.
   alias ServiceRadar.Analytics.StarRocks
 
+  @trace_summary_entities ~w(otel_trace_summaries trace_summaries traces_summaries)
+
   @spec entity_for_query(String.t()) :: String.t() | nil
   def entity_for_query(query) when is_binary(query) do
     query
@@ -113,7 +115,7 @@ defmodule ServiceRadar.Analytics.StarRocks.Readers do
   """
   @spec trace_summary_query?(String.t()) :: boolean()
   def trace_summary_query?(query) when is_binary(query),
-    do: entity_for_query(query) in ~w(otel_trace_summaries trace_summaries traces_summaries)
+    do: entity_for_query(query) in @trace_summary_entities
 
   defp normalize_entity(entity) do
     entity
@@ -229,8 +231,7 @@ defmodule ServiceRadar.Analytics.StarRocks.Readers do
         :otel_metrics
 
       e
-      when e in ~w(otel_traces traces trace_spans otel_trace_summaries trace_summaries
-                     traces_summaries) ->
+      when e in @trace_summary_entities or e in ~w(otel_traces traces trace_spans) ->
         :otel_traces
 
       e
