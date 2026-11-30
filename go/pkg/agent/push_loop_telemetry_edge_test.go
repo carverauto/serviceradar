@@ -38,7 +38,7 @@ import (
 	edgev1 "github.com/carverauto/serviceradar/proto/edge/v1"
 )
 
-func telemetryGrantLimits(t *testing.T, agentID string, maxRows uint32, maxWriteBytes uint64) *proto.EdgeOutputGrant {
+func telemetryGrantLimits(t testing.TB, agentID string, maxRows uint32, maxWriteBytes uint64) *proto.EdgeOutputGrant {
 	t.Helper()
 	_, key, err := ed25519.GenerateKey(nil)
 	require.NoError(t, err)
@@ -217,6 +217,30 @@ func TestTelemetryBatchSplitsOversizedBatchesAndFiltersRelayKinds(t *testing.T) 
 		}
 	}
 	require.Equal(t, 4, total, "the relay-kind record is filtered, the routed records all land")
+}
+
+func BenchmarkBuildTelemetryItem(b *testing.B) {
+	const count = 256
+	grant := telemetryGrantLimits(b, sysmonEdgeAgentID, count, count*edgerecord.TelemetryProjectedWriteBytesPerRecord)
+	capability := &edgev1.EdgeSignedCapabilityV1{}
+	require.NoError(b, gproto.Unmarshal(grant.ProductionCapability, capability))
+
+	for _, payloadBytes := range []int{1024, 3072} {
+		b.Run(fmt.Sprintf("%d_bytes", payloadBytes), func(b *testing.B) {
+			rows := make([]*addonpb.TelemetryRecord, count)
+			for i := range rows {
+				rows[i] = ocsfTelemetryRecord(fmt.Sprintf(`{"class_uid":4003,"sequence":%d,"message":"%s"}`, i, strings.Repeat("a", payloadBytes)))
+			}
+			item := telemetryEdgeItem{producerType: "plugin", producerID: "bench", batch: &addonpb.TelemetryBatch{Records: rows}}
+			b.ReportAllocs()
+			for b.Loop() {
+				built, skipped, err := buildTelemetryItem(item, capability)
+				if err != nil || skipped != 0 || len(built.records) == 0 {
+					b.Fatalf("failed to pack batch: skipped=%d err=%v", skipped, err)
+				}
+			}
+		})
+	}
 }
 
 func TestTelemetryBatchSplitsAtGrantRowCeiling(t *testing.T) {
