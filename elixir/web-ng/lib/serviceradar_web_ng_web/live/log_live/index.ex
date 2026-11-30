@@ -70,8 +70,8 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   @max_netflow_limit 100
   @default_netflow_stack_mode "ports"
   @multi_span_filter "span_count:>1"
-  @default_traces_query_base "in:otel_trace_summaries time:last_24h"
   @default_trace_cards_window "last_24h"
+  @default_traces_query_base "in:otel_trace_summaries time:#{@default_trace_cards_window}"
 
   @impl true
   def mount(_params, _session, socket) do
