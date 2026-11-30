@@ -16,6 +16,7 @@ load(
 )
 load(
     "//docker/images:service_images.bzl",
+    "alpine_3_24_base",
     "declare_common_tools_layer",
     "declare_custom_base_service_container_amd64",
     "declare_loaded_oci_image_amd64",
@@ -70,14 +71,16 @@ declare_serviceradar_user_layer()
 declare_apk_rootfs_targets([
     ("iputils_ping", "@alpine_iputils_ping_apk//file"),
     ("nmap", "@alpine_nmap_apk//file"),
+    ("libssh2", "@alpine_libssh2_apk//file"),
+    ("lua54_libs", "@alpine_lua54_libs_apk//file"),
+    ("libstdcxx", "@alpine_libstdcxx_apk//file"),
+    ("libgcc", "@alpine_libgcc_apk//file"),
     ("netcat", "@alpine_netcat_openbsd_apk//file"),
     ("inetutils_telnet", "@alpine_inetutils_telnet_apk//file"),
     ("libcap2", "@alpine_libcap2_apk//file"),
     ("libpcap", "@alpine_libpcap_apk//file"),
     ("libbsd", "@alpine_libbsd_apk//file"),
     ("libmd", "@alpine_libmd_apk//file"),
-    ("bash", "@alpine_bash_apk//file"),
-    ("readline", "@alpine_readline_apk//file"),
 ])
 
 apk_rootfs_amd64(
@@ -93,8 +96,6 @@ fi
 )
 
 declare_apk_rootfs_targets([
-    ("libncursesw", "@alpine_libncursesw_apk//file"),
-    ("ncurses_terminfo_base", "@alpine_ncurses_terminfo_base_apk//file"),
     ("tools_bash", "@alpine_3_24_bash_apk//file"),
     ("tools_openssl", "@alpine_3_24_openssl_apk//file"),
     ("tools_libssl3", "@alpine_3_24_libssl3_apk//file"),
@@ -722,10 +723,7 @@ declare_multiarch_image_index(
 
 declare_custom_base_service_container_amd64(
     name = "cert_generator_image_amd64",
-    base = select({
-        "//build/platforms:target_linux_arm64": "@alpine_3_24_linux_arm64_v8//:alpine_3_24_linux_arm64_v8",
-        "//conditions:default": "@alpine_3_24_linux_amd64//:alpine_3_24_linux_amd64",
-    }),
+    base = alpine_3_24_base(),
     empty_dirs = ["certs"],
     entrypoint = [
         "/bin/sh",
@@ -776,10 +774,7 @@ alias(
 
 declare_custom_base_service_container_amd64(
     name = "tools_image_amd64",
-    base = select({
-        "//build/platforms:target_linux_arm64": "@alpine_3_24_linux_arm64_v8//:alpine_3_24_linux_arm64_v8",
-        "//conditions:default": "@alpine_3_24_linux_amd64//:alpine_3_24_linux_amd64",
-    }),
+    base = alpine_3_24_base(),
     cmd = ["/bin/sh"],
     empty_dirs = [
         "etc/serviceradar/certs",

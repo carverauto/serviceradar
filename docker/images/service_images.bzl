@@ -72,10 +72,11 @@ def _debian_bookworm_slim_base():
         "@debian_bookworm_slim_linux_arm64_v8//:debian_bookworm_slim_linux_arm64_v8",
     )
 
-def _alpine_3_20_base():
+def alpine_3_24_base():
+    """Alpine 3.24 base image for the target platform."""
     return _platform_select(
-        "@alpine_3_20_linux_amd64//:alpine_3_20_linux_amd64",
-        "@alpine_3_20_linux_arm64_v8//:alpine_3_20_linux_arm64_v8",
+        "@alpine_3_24_linux_amd64//:alpine_3_24_linux_amd64",
+        "@alpine_3_24_linux_arm64_v8//:alpine_3_24_linux_arm64_v8",
     )
 
 def _service_env(extra_env):
@@ -318,7 +319,7 @@ def alpine_service_image_amd64(
 
     service_image_amd64(
         name = name,
-        base = _alpine_3_20_base(),
+        base = alpine_3_24_base(),
         tars = _common_tools_layers() + extra_tars + [layer],
         entrypoint = entrypoint,
         cmd = cmd,

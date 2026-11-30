@@ -569,7 +569,7 @@ use_repo(
 # registry.carverauto.dev/mirror/library/ubuntu:24.04-YYYYMMDD`; the tag keeps Harbor
 # retention from collecting it), then bump `digest` here. ubuntu_noble's digest is also
 # pinned in docker/images/Dockerfile.workflow-runner; update both together.
-# Last refresh: 2026-11-30 (ubuntu_noble, alpine_3_24, alpine_3_20, debian_bookworm_slim).
+# Last refresh: 2026-11-30 (ubuntu_noble, alpine_3_24, debian_bookworm_slim).
 oci_ext = use_extension("@rules_oci//oci:extensions.bzl", "oci")
 oci_ext.pull(
     name = "ubuntu_jammy",
@@ -602,15 +602,6 @@ oci_ext.pull(
     image = "registry.carverauto.dev/mirror/carverauto/arc-runner",
     platforms = [
         "linux/amd64",
-    ],
-)
-oci_ext.pull(
-    name = "alpine_3_20",
-    digest = "sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc",
-    image = "registry.carverauto.dev/mirror/library/alpine:3.20",
-    platforms = [
-        "linux/amd64",
-        "linux/arm64/v8",
     ],
 )
 oci_ext.pull(
@@ -686,14 +677,10 @@ oci_ext.pull(
         "linux/amd64",
     ],
 )
-
 use_repo(
     oci_ext,
     "actions_runner",
     "actions_runner_linux_amd64",
-    "alpine_3_20",
-    "alpine_3_20_linux_amd64",
-    "alpine_3_20_linux_arm64_v8",
     "alpine_3_24",
     "alpine_3_24_linux_amd64",
     "alpine_3_24_linux_arm64_v8",
@@ -1848,145 +1835,193 @@ http_file(
 
 http_file(
     name = "alpine_iputils_ping_apk",
-    sha256 = "a31f461f77b81b1c2291b38f0e4a887f83b39de5eaba2f88946d33c249e09082",
+    sha256 = "ebc6aeb08a472279e01c18c651af71b224645cf8c38fa65c02a402e0ad294d5c",
     urls = [
-        "https://dl-cdn.alpinelinux.org/alpine/v3.20/main/x86_64/iputils-ping-20240117-r0.apk",
+        "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/iputils-ping-20250605-r2.apk",
     ],
 )
 
 http_file(
     name = "alpine_iputils_ping_apk_arm64",
-    sha256 = "ea1a562e247b8656ce3acd39378f2e8747b867175b01ad6189504daf4a3937c5",
+    sha256 = "58bcb166822fff2785e70f52acf5d86891dd2cacf3ffb0e30fce3fa2a330271b",
     urls = [
-        "https://dl-cdn.alpinelinux.org/alpine/v3.20/main/aarch64/iputils-ping-20240117-r0.apk",
+        "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64/iputils-ping-20250605-r2.apk",
     ],
 )
 
 http_file(
     name = "alpine_nmap_apk",
-    sha256 = "4259d97c8f0d59c74e090950d1b33d303da3d1122ea3a636308786292996d131",
+    sha256 = "45372718c61b46ea4fadc23fc66491f00b7e6e1f5805c7eb7402200c035f84ec",
     urls = [
-        "https://dl-cdn.alpinelinux.org/alpine/v3.20/main/x86_64/nmap-7.95-r0.apk",
+        "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/nmap-7.99-r0.apk",
     ],
 )
 
 http_file(
     name = "alpine_nmap_apk_arm64",
-    sha256 = "c3f029f9d57cea11918aced42eeafda13dd522619868a196f0b36d03d9bd2043",
+    sha256 = "a86be50592d3f2465e5ca6815279398a7774e7008f3cd58a04ef8bb6a19bd03e",
     urls = [
-        "https://dl-cdn.alpinelinux.org/alpine/v3.20/main/aarch64/nmap-7.95-r0.apk",
+        "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64/nmap-7.99-r0.apk",
+    ],
+)
+
+http_file(
+    name = "alpine_libssh2_apk",
+    sha256 = "13f707f411380e1e195e590ba80bce4c2406ffed6b28ef03f75043b45db156d5",
+    urls = [
+        "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libssh2-1.11.1-r4.apk",
+    ],
+)
+
+http_file(
+    name = "alpine_libssh2_apk_arm64",
+    sha256 = "c72b94198dd37e5cdc9c0e584d031eb31f9b24b5cf87be48032c9e247fd9e7eb",
+    urls = [
+        "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64/libssh2-1.11.1-r4.apk",
+    ],
+)
+
+http_file(
+    name = "alpine_lua54_libs_apk",
+    sha256 = "3a77aaf5c0d396e62faf67f5d5d190a06b3960c50ed8d531dad68557db638aa8",
+    urls = [
+        "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/lua5.4-libs-5.4.8-r0.apk",
+    ],
+)
+
+http_file(
+    name = "alpine_lua54_libs_apk_arm64",
+    sha256 = "8c8c3a0bcf83a14068f6c6fe5cd6f05304ba194b561fd93353cf3ba7255024fa",
+    urls = [
+        "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64/lua5.4-libs-5.4.8-r0.apk",
+    ],
+)
+
+http_file(
+    name = "alpine_libstdcxx_apk",
+    sha256 = "14c987b556f5385a5db18376e788c75f37d85321b8dc1920d926ea7daac1d6f6",
+    urls = [
+        "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libstdc++-15.2.0-r5.apk",
+    ],
+)
+
+http_file(
+    name = "alpine_libstdcxx_apk_arm64",
+    sha256 = "2302e766d4e4926038ec166ecb85837ee884576115236ddb565e3a5fca4a11d7",
+    urls = [
+        "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64/libstdc++-15.2.0-r5.apk",
+    ],
+)
+
+http_file(
+    name = "alpine_libgcc_apk",
+    sha256 = "393dcd32629f06d7d85409c272d142d0c082772d10b87ef55ee82f47de3be637",
+    urls = [
+        "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libgcc-15.2.0-r5.apk",
+    ],
+)
+
+http_file(
+    name = "alpine_libgcc_apk_arm64",
+    sha256 = "369aaa6e9d099a737bad6dd3e6c2fe7bb1547ca26d22b94ee0411228f709b403",
+    urls = [
+        "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64/libgcc-15.2.0-r5.apk",
     ],
 )
 
 http_file(
     name = "alpine_netcat_openbsd_apk",
-    sha256 = "a1d83ec145cf1e2c56e6a032066770575d0fee477e443dc25dc23a1bdff920ce",
+    sha256 = "031be54954a4be213747b209de5b154dafd77c0997c741668242d1c7b42992ce",
     urls = [
-        "https://dl-cdn.alpinelinux.org/alpine/v3.20/main/x86_64/netcat-openbsd-1.226-r0.apk",
+        "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/netcat-openbsd-1.234.1-r0.apk",
     ],
 )
 
 http_file(
     name = "alpine_netcat_openbsd_apk_arm64",
-    sha256 = "d7a07cf53de0584b12ae3233df7640e7815db2fc5c6ba69a76510668b0c70733",
+    sha256 = "022716eb93bbe2419d85baba6cc5ff8d3b58575d1e94f28ced3b05f2dbb0ff72",
     urls = [
-        "https://dl-cdn.alpinelinux.org/alpine/v3.20/main/aarch64/netcat-openbsd-1.226-r0.apk",
+        "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64/netcat-openbsd-1.234.1-r0.apk",
     ],
 )
 
 http_file(
     name = "alpine_inetutils_telnet_apk",
-    sha256 = "75e4ddbbd4f2f59558ca2603f38ef22cc48bb8f0b20f2f232a7e8ed1a40e07f6",
+    sha256 = "ca515a1081c6036e537c7221e39d96e106c65128112eed18c845bcde5a9d9ebe",
     urls = [
-        "https://dl-cdn.alpinelinux.org/alpine/v3.20/community/x86_64/inetutils-telnet-2.5-r0.apk",
+        "https://dl-cdn.alpinelinux.org/alpine/v3.24/community/x86_64/inetutils-telnet-2.8-r0.apk",
     ],
 )
 
 http_file(
     name = "alpine_inetutils_telnet_apk_arm64",
-    sha256 = "d115b06dde9d1163fa1ce9e96a99492c7a5b559bc87b854f80bd4fcdffbc7974",
+    sha256 = "adb6124f28fff4daba09bee9ceca15a837a51970f927156d7e351633f37dfb14",
     urls = [
-        "https://dl-cdn.alpinelinux.org/alpine/v3.20/community/aarch64/inetutils-telnet-2.5-r0.apk",
+        "https://dl-cdn.alpinelinux.org/alpine/v3.24/community/aarch64/inetutils-telnet-2.8-r0.apk",
     ],
 )
 
 http_file(
     name = "alpine_libcap2_apk",
-    sha256 = "8ec50cd7887f19c6936dd25a48796c5aa60dec019809b7813f9173aecabd1b43",
+    sha256 = "42886a7b4bcde26347c712925c8dc7db202b6029ef9b8c7ee81577ab7bdd8fad",
     urls = [
-        "https://dl-cdn.alpinelinux.org/alpine/v3.20/main/x86_64/libcap2-2.78-r0.apk",
+        "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libcap2-2.78-r0.apk",
     ],
 )
 
 http_file(
     name = "alpine_libcap2_apk_arm64",
-    sha256 = "80cfbaffa9b278a4a4cbb0ebe0290232925dcaa9d6b45673b2b1cd6c6d92b200",
+    sha256 = "e13be383f18b1fcfe895361d816ff7cfd2b3c265e442bb371c4a234b29b0e4a9",
     urls = [
-        "https://dl-cdn.alpinelinux.org/alpine/v3.20/main/aarch64/libcap2-2.78-r0.apk",
+        "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64/libcap2-2.78-r0.apk",
     ],
 )
 
 http_file(
     name = "alpine_libpcap_apk",
-    sha256 = "79b8536d0854612169de44eea053423daa07fde6ab836edaee9444143090d8f3",
+    sha256 = "1883aff264d8b5901f6bbc3575929ad01855e24d06557b7d0ad9762241b7e3cf",
     urls = [
-        "https://dl-cdn.alpinelinux.org/alpine/v3.20/main/x86_64/libpcap-1.10.4-r1.apk",
+        "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libpcap-1.10.7-r0.apk",
     ],
 )
 
 http_file(
     name = "alpine_libpcap_apk_arm64",
-    sha256 = "ad4265e548c457143d2b43f0b972c17670150bc2dfe6ad65da8ed6fdb0b7b920",
+    sha256 = "e0bcd33b4cf451476abbf0b61725ab0a4b61465a5bd427c7e7cb4bdadf65cee2",
     urls = [
-        "https://dl-cdn.alpinelinux.org/alpine/v3.20/main/aarch64/libpcap-1.10.4-r1.apk",
+        "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64/libpcap-1.10.7-r0.apk",
     ],
 )
 
 http_file(
     name = "alpine_libbsd_apk",
-    sha256 = "8936afde94982d1152fab86d45e8ced56004ef9c21c78719b86c056a8b25769d",
+    sha256 = "407597c04b41dbfe8a05b35d45a3453e32fae7df84aed3a06ff48dd4df1338b6",
     urls = [
-        "https://dl-cdn.alpinelinux.org/alpine/v3.20/main/x86_64/libbsd-0.12.2-r0.apk",
+        "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libbsd-0.12.2-r0.apk",
     ],
 )
 
 http_file(
     name = "alpine_libbsd_apk_arm64",
-    sha256 = "5685d7302b4bbb5665e6ad3e59c61e4cfa69bd2c78911f4fae5d2439b0088eba",
+    sha256 = "1c4129bef0862afa2a7414217e8c3a50609abfe2e264b6f7ba6a5452ed6c3b35",
     urls = [
-        "https://dl-cdn.alpinelinux.org/alpine/v3.20/main/aarch64/libbsd-0.12.2-r0.apk",
+        "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64/libbsd-0.12.2-r0.apk",
     ],
 )
 
 http_file(
     name = "alpine_libmd_apk",
-    sha256 = "831be0b851d8dbf0cb9e9412cba2e799d24cebea966660bb863426c6d18e88eb",
+    sha256 = "f6d68d072fcefc8edd4ffe3afc341ca391f8a9a209130628fb065d98b18a2792",
     urls = [
-        "https://dl-cdn.alpinelinux.org/alpine/v3.20/main/x86_64/libmd-1.1.0-r0.apk",
+        "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libmd-1.2.0-r0.apk",
     ],
 )
 
 http_file(
     name = "alpine_libmd_apk_arm64",
-    sha256 = "48ef621c994f1ed7a56b6ecac6534a0dff889e067384e5863a742adf73b3b2c2",
+    sha256 = "cb94430ebc45dbd5dd6882bfd296bb73ea3c337691f469bd1438e696a6e867eb",
     urls = [
-        "https://dl-cdn.alpinelinux.org/alpine/v3.20/main/aarch64/libmd-1.1.0-r0.apk",
-    ],
-)
-
-http_file(
-    name = "alpine_bash_apk",
-    sha256 = "132bb6f77fcad208b44b54d1fd73cb5e02cfea18f884b399f8de0e38b5134a93",
-    urls = [
-        "https://dl-cdn.alpinelinux.org/alpine/v3.20/main/x86_64/bash-5.2.26-r0.apk",
-    ],
-)
-
-http_file(
-    name = "alpine_bash_apk_arm64",
-    sha256 = "081b0a361203d37732fdc65412c9bb2d5944e7dc198c76d23b4cb30743d8c461",
-    urls = [
-        "https://dl-cdn.alpinelinux.org/alpine/v3.20/main/aarch64/bash-5.2.26-r0.apk",
+        "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64/libmd-1.2.0-r0.apk",
     ],
 )
 
@@ -1995,54 +2030,6 @@ http_file(
     sha256 = "276f43ce9b2d5878422bca94ca94e882a7eb263abe171d233ac037201ffcaf06",
     urls = [
         "https://github.com/sgerrand/alpine-pkg-glibc/releases/download/2.35-r1/glibc-2.35-r1.apk",
-    ],
-)
-
-http_file(
-    name = "alpine_libncursesw_apk",
-    sha256 = "db40dff96b7bb668257e45a5d14cab346bdfc7992598d5c51ee64dfc4ad014d5",
-    urls = [
-        "https://dl-cdn.alpinelinux.org/alpine/v3.20/main/x86_64/libncursesw-6.4_p20240420-r2.apk",
-    ],
-)
-
-http_file(
-    name = "alpine_libncursesw_apk_arm64",
-    sha256 = "0def98cbfab5e85e4ddfacd85840d79039f60a7e9a7717294ffa68a9c63370d8",
-    urls = [
-        "https://dl-cdn.alpinelinux.org/alpine/v3.20/main/aarch64/libncursesw-6.4_p20240420-r2.apk",
-    ],
-)
-
-http_file(
-    name = "alpine_ncurses_terminfo_base_apk",
-    sha256 = "555948e6b67d4bddc213673843a63bbd3d30548133bdff8aff9e66988285ae7e",
-    urls = [
-        "https://dl-cdn.alpinelinux.org/alpine/v3.20/main/x86_64/ncurses-terminfo-base-6.4_p20240420-r2.apk",
-    ],
-)
-
-http_file(
-    name = "alpine_ncurses_terminfo_base_apk_arm64",
-    sha256 = "82141d0035a58317791e139a0b68c0837c98c0836bc0bafb10bb16adf0bcc7bd",
-    urls = [
-        "https://dl-cdn.alpinelinux.org/alpine/v3.20/main/aarch64/ncurses-terminfo-base-6.4_p20240420-r2.apk",
-    ],
-)
-
-http_file(
-    name = "alpine_readline_apk",
-    sha256 = "177b9c76718d0a12cd1c27f2a3e422341ad93259ad56d77f55da712563049aed",
-    urls = [
-        "https://dl-cdn.alpinelinux.org/alpine/v3.20/main/x86_64/readline-8.2.10-r0.apk",
-    ],
-)
-
-http_file(
-    name = "alpine_readline_apk_arm64",
-    sha256 = "9e69da5ea8ff8c0bdde1ffa272ec4287684eebda8fdfe0f4a45d842d0ff787e6",
-    urls = [
-        "https://dl-cdn.alpinelinux.org/alpine/v3.20/main/aarch64/readline-8.2.10-r0.apk",
     ],
 )
 

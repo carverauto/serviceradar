@@ -116,9 +116,9 @@ Usage: {{ include "serviceradar.imagePullPolicy" . }}
 {{/*
 Build a reference to a third-party image the chart renders itself, from
 image.thirdParty.<name>.repository and .tag; NATS keeps its tag in
-image.tags.nats. A key absent from values falls back to the reference the chart
-hardcoded before these values existed, so `helm upgrade --reuse-values` from
-such a release still renders; a key set to "" fails. A fractional tag fails
+image.tags.nats. The fallback references keep `helm upgrade --reuse-values`
+working for releases that predate image.thirdParty. Keep the fallback tags
+aligned with values.yaml. A key set to "" fails. A fractional tag fails
 because YAML has already parsed it as a number (3.20 is 3.2), so it must be
 quoted.
 Usage: {{ include "serviceradar.thirdPartyImage" (dict "Values" .Values "name" "alpine") }}
@@ -126,7 +126,7 @@ Usage: {{ include "serviceradar.thirdPartyImage" (dict "Values" .Values "name" "
 {{- define "serviceradar.thirdPartyImage" -}}
 {{- $previous := dict
   "nats" (dict "repository" "nats")
-  "alpine" (dict "repository" "alpine" "tag" "3.20")
+  "alpine" (dict "repository" "alpine" "tag" "3.24")
   "busybox" (dict "repository" "busybox" "tag" "1.36")
   "mysql" (dict "repository" "mysql" "tag" "8.4")
   "kubectl" (dict "repository" "bitnami/kubectl" "tag" "latest") -}}

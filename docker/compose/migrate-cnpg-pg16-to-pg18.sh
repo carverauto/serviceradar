@@ -82,7 +82,7 @@ copy_volume() {
   docker run --rm \
     -v "${from_volume}:/from:ro" \
     -v "${to_volume}:/to" \
-    alpine:3.20 \
+    alpine:3.24 \
     sh -ceu '
       rm -rf /to/.??* /to/* 2>/dev/null || true
       cp -a /from/. /to/
@@ -104,7 +104,7 @@ read_optional_file_from_volume() {
 
   docker run --rm \
     -v "${volume}:/data:ro" \
-    alpine:3.20 \
+    alpine:3.24 \
     sh -ceu "
       if [ -f /data/${filename} ]; then
         tr -d '\\r\\n' < /data/${filename}
@@ -152,7 +152,7 @@ seed_credentials_volume() {
     -e CNPG_SUPERUSER_PASSWORD="${SOURCE_SUPERUSER_PASSWORD}" \
     -e CNPG_PASSWORD="${APP_PASSWORD}" \
     -v "${CREDENTIALS_VOLUME}:/etc/serviceradar/cnpg" \
-    alpine:3.20 \
+    alpine:3.24 \
     sh -ceu '
       umask 077
       mkdir -p /etc/serviceradar/cnpg
@@ -196,7 +196,7 @@ detect_source_version() {
 
   docker run --rm \
     -v "${DATA_VOLUME}:/data:ro" \
-    alpine:3.20 \
+    alpine:3.24 \
     sh -ceu '
       if [ -f /data/PG_VERSION ]; then
         tr -d "\r\n" < /data/PG_VERSION
@@ -300,7 +300,7 @@ log "Promoting migrated PG${EXPECTED_TARGET_MAJOR} data back into ${DATA_VOLUME}
 docker run --rm \
   -v "${STAGE_VOLUME}:/from:ro" \
   -v "${DATA_VOLUME}:/to" \
-  alpine:3.20 \
+  alpine:3.24 \
   sh -ceu '
     rm -rf /to/.??* /to/* 2>/dev/null || true
     cp -a /from/. /to/

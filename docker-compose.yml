@@ -1,6 +1,6 @@
 services:
   cert-generator:
-    image: alpine:3.20
+    image: alpine:3.24
     container_name: serviceradar-cert-generator-mtls
     environment:
       # Optional extra SAN entries for `cnpg.pem` so clients can connect using a LAN IP
@@ -45,7 +45,7 @@ services:
     restart: "no"
 
   db-credentials:
-    image: alpine:3.20
+    image: alpine:3.24
     container_name: serviceradar-db-credentials
     volumes:
       - cnpg-credentials:/etc/serviceradar/cnpg
@@ -65,7 +65,7 @@ services:
       - serviceradar-net
 
   cnpg-data-permissions-fixer:
-    image: alpine:3.20
+    image: alpine:3.24
     container_name: serviceradar-cnpg-data-permissions-fixer
     volumes:
       - cnpg-data:/var/lib/postgresql/18/docker
@@ -155,7 +155,7 @@ services:
     restart: unless-stopped
 
   dgraph-acl:
-    image: alpine:3.20
+    image: alpine:3.24
     container_name: serviceradar-dgraph-acl
     volumes:
       - dgraph-acl:/dgraph/acl
@@ -222,7 +222,7 @@ services:
       - serviceradar-net
 
   cert-permissions-fixer:
-    image: alpine:3.20
+    image: alpine:3.24
     container_name: serviceradar-cert-permissions-fixer-mtls
     volumes:
       - cert-data:/etc/serviceradar/certs
@@ -236,7 +236,7 @@ services:
       - serviceradar-net
 
   migrations-permissions-fixer:
-    image: alpine:3.20
+    image: alpine:3.24
     container_name: serviceradar-migrations-permissions-fixer
     volumes:
       - migrations-data:/var/lib/serviceradar/migrations
@@ -252,7 +252,7 @@ services:
       - serviceradar-net
 
   plugin-packages-permissions-fixer:
-    image: alpine:3.20
+    image: alpine:3.24
     container_name: serviceradar-plugin-packages-permissions-fixer
     volumes:
       - plugin-packages:/var/lib/serviceradar/plugin-packages
@@ -298,7 +298,7 @@ services:
 
   # Bootstrap admin credentials (idempotent).
   config-updater:
-    image: alpine:3.20
+    image: alpine:3.24
     container_name: serviceradar-config-updater
     environment:
       - SERVICERADAR_ADMIN_EMAIL=${SERVICERADAR_ADMIN_EMAIL:-root@localhost}
@@ -311,7 +311,7 @@ services:
       - serviceradar-net
 
   cloak-keygen:
-    image: alpine:3.20
+    image: alpine:3.24
     container_name: serviceradar-cloak-keygen
     volumes:
       - cloak-key:/etc/serviceradar/cloak
@@ -664,7 +664,7 @@ services:
 
   # Initialize NATS resolver directory for account JWT persistence
   nats-config-init:
-    image: alpine:3.20
+    image: alpine:3.24
     container_name: serviceradar-nats-config-init
     volumes:
       - nats-data:/data

@@ -413,7 +413,7 @@ docker volume create serviceradar_falcosidekick-certs
 docker run --rm \
   -v serviceradar_cert-data:/source:ro \
   -v serviceradar_falcosidekick-certs:/dest \
-  alpine:3.20 sh -ec '
+  alpine:3.24 sh -ec '
     rm -rf /dest/*
     cp /source/root.pem /dest/root.pem
     cp /source/falcosidekick.pem /dest/falcosidekick.pem

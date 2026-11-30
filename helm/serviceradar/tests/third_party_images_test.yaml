@@ -51,12 +51,12 @@ tests:
         documentSelector: {path: kind, value: StatefulSet}
       - equal:
           path: spec.template.spec.initContainers[0].image
-          value: alpine:3.20
+          value: alpine:3.24
         template: templates/log-collector.yaml
         documentSelector: {path: kind, value: Deployment}
       - equal:
           path: spec.template.spec.initContainers[0].image
-          value: alpine:3.20
+          value: alpine:3.24
         template: templates/flow-collector.yaml
         documentSelector: {path: kind, value: Deployment}
       - equal:
@@ -112,7 +112,7 @@ tests:
         documentSelector: {path: kind, value: StatefulSet}
       - equal:
           path: spec.template.spec.initContainers[0].image
-          value: alpine:3.20
+          value: alpine:3.24
         template: templates/log-collector.yaml
         documentSelector: {path: kind, value: Deployment}
       - equal:
@@ -147,12 +147,12 @@ tests:
         documentSelector: {path: kind, value: StatefulSet}
       - equal:
           path: spec.template.spec.initContainers[0].image
-          value: mirror.example/dockerhub/library/alpine:3.20
+          value: mirror.example/dockerhub/library/alpine:3.24
         template: templates/log-collector.yaml
         documentSelector: {path: kind, value: Deployment}
       - equal:
           path: spec.template.spec.initContainers[0].image
-          value: mirror.example/dockerhub/library/alpine:3.20
+          value: mirror.example/dockerhub/library/alpine:3.24
         template: templates/flow-collector.yaml
         documentSelector: {path: kind, value: Deployment}
       - equal:

@@ -9,10 +9,10 @@ def arm64_apk_label(apk_target):
     checksum, so the label mapping is mechanical rather than a second inventory to maintain.
 
     Args:
-        apk_target: Label of the amd64 APK file target, e.g. `@alpine_bash_apk//file`.
+        apk_target: Label of the amd64 APK file target, e.g. `@alpine_nmap_apk//file`.
 
     Returns:
-        The corresponding arm64 label, e.g. `@alpine_bash_apk_arm64//file`.
+        The corresponding arm64 label, e.g. `@alpine_nmap_apk_arm64//file`.
     """
     if not apk_target.startswith("@") or "//" not in apk_target:
         fail("expected an APK file label like @foo_apk//file, got '{}'".format(apk_target))
@@ -153,6 +153,11 @@ _NETUTILS_PACKAGES = [
     "libmd",
     "libbsd",
     "nmap",
+    # Nmap needs these shared libraries in addition to the base and libpcap.
+    "libssh2",
+    "lua54_libs",
+    "libstdcxx",
+    "libgcc",
     "netcat",
     "inetutils_telnet",
 ]
