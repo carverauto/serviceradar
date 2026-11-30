@@ -197,6 +197,11 @@ impl ExternalEdgeWrite {
 pub struct ExternalSnapshotWrite {
     pub generated_at: String,
     pub ttl_secs: u64,
+    /// Horizon shards are acknowledged without writing once
+    /// `generated_at + ttl_secs` has passed. Locally generated writes (egress
+    /// stitch) leave this unset and are always written in full.
+    #[serde(default)]
+    pub discard_when_expired: bool,
     pub nodes: Vec<ExternalNodeWrite>,
     pub edges: Vec<ExternalEdgeWrite>,
 }
@@ -234,6 +239,7 @@ impl ExternalSnapshotWrite {
         Self {
             generated_at: self.generated_at.clone(),
             ttl_secs: self.ttl_secs,
+            discard_when_expired: self.discard_when_expired,
             nodes: node_map.into_values().collect(),
             edges: edge_map.into_values().collect(),
         }

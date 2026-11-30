@@ -45,45 +45,54 @@ impl TopologyClient {
     /// chunks. Repeating the same snapshot is idempotent and writes nothing
     /// beyond a lease refresh once one is due: each chunk reads the stored
     /// records and commits only new entities and changed predicates (see
-    /// [`crate::external_diff`]). A shard whose `generated_at + ttl_secs` has
-    /// passed asserts only entities the TTL prune would delete again, so no
-    /// chunk is written once that deadline is reached, however long the shard
-    /// waited to get here.
+    /// [`crate::external_diff`]). When `discard_when_expired` is set (Horizon
+    /// shards), a shard whose `generated_at + ttl_secs` has passed asserts only
+    /// entities the TTL prune would delete again, so no mutation is submitted
+    /// once that deadline is reached, however long the shard waited to get
+    /// there.
     ///
     /// # Errors
     ///
-    /// Returns [`TopologyError`] if `generated_at` is not RFC3339 or a Dgraph
-    /// transaction fails or returns an invalid response.
+    /// Returns [`TopologyError`] if a Horizon shard's `generated_at` is not
+    /// RFC3339 or a Dgraph transaction fails or returns an invalid response.
     pub async fn upsert_external_topology(
         &self,
         snapshot: &ExternalSnapshotWrite,
     ) -> Result<ExternalUpsertStats, TopologyError> {
         let deduped = snapshot.deduped();
         let ttl_secs = ttl_i64(deduped.ttl_secs);
-        let deadline = DateTime::parse_from_rfc3339(deduped.generated_at.trim())
-            .map_err(|err| {
-                TopologyError::InvalidValue(format!("snapshot generated_at must be RFC3339: {err}"))
-            })?
-            .with_timezone(&Utc)
-            + Duration::seconds(ttl_secs);
+        let deadline = if deduped.discard_when_expired {
+            let generated =
+                DateTime::parse_from_rfc3339(deduped.generated_at.trim()).map_err(|err| {
+                    TopologyError::InvalidValue(format!(
+                        "snapshot generated_at must be RFC3339: {err}"
+                    ))
+                })?;
+            Some(generated.with_timezone(&Utc) + Duration::seconds(ttl_secs))
+        } else {
+            None
+        };
         let mut stats = ExternalUpsertStats {
             nodes_upserted: 0,
             edges_upserted: 0,
             edges_skipped: 0,
         };
         for chunk in deduped.nodes.chunks(UPSERT_CHUNK_SIZE) {
-            if deadline < Utc::now() {
+            if past(deadline) {
                 return Ok(stats);
             }
-            self.upsert_external_node_chunk(chunk, ttl_secs).await?;
+            self.upsert_external_node_chunk(chunk, ttl_secs, deadline)
+                .await?;
             stats.nodes_upserted += chunk.len();
         }
 
         for chunk in deduped.edges.chunks(UPSERT_CHUNK_SIZE) {
-            if deadline < Utc::now() {
+            if past(deadline) {
                 return Ok(stats);
             }
-            let outcome = self.upsert_external_edge_chunk(chunk, ttl_secs).await?;
+            let outcome = self
+                .upsert_external_edge_chunk(chunk, ttl_secs, deadline)
+                .await?;
             stats.edges_upserted += outcome.upserted;
             stats.edges_skipped += outcome.skipped;
         }
@@ -126,7 +135,7 @@ impl TopologyClient {
                 push_update(&mut writes, row, desired.changed_fields(row));
             }
         }
-        commit_writes(txn, writes).await?;
+        commit_writes(txn, writes, None).await?;
         Ok(())
     }
 
@@ -275,6 +284,7 @@ impl TopologyClient {
         &self,
         nodes: &[ExternalNodeWrite],
         ttl_secs: i64,
+        deadline: Option<DateTime<Utc>>,
     ) -> Result<(), TopologyError> {
         if nodes.is_empty() {
             return Ok(());
@@ -325,7 +335,7 @@ impl TopologyClient {
                 }
             }
         }
-        commit_writes(txn, writes).await
+        commit_writes(txn, writes, deadline).await
     }
 
     /// Write one chunk of edges. Every endpoint id in the chunk is resolved
@@ -336,6 +346,7 @@ impl TopologyClient {
         &self,
         edges: &[ExternalEdgeWrite],
         ttl_secs: i64,
+        deadline: Option<DateTime<Utc>>,
     ) -> Result<EdgeChunkOutcome, TopologyError> {
         let mut outcome = EdgeChunkOutcome::default();
         if edges.is_empty() {
@@ -399,7 +410,7 @@ impl TopologyClient {
                 }
             }
         }
-        commit_writes(txn, writes).await?;
+        commit_writes(txn, writes, deadline).await?;
         Ok(outcome)
     }
 
@@ -563,9 +574,14 @@ async fn read_blocks(txn: &mut Txn<ReadWrite>, query: &str) -> Result<Blocks, To
 
 /// Commit `writes` in the transaction that read the stored state, so a
 /// concurrent write to the same keys aborts one of the two. A chunk with
-/// nothing to write sends no mutation and no commit.
-async fn commit_writes(mut txn: Txn<ReadWrite>, writes: Vec<Value>) -> Result<(), TopologyError> {
-    if writes.is_empty() {
+/// nothing to write, or whose deadline passed while it was read, sends no
+/// mutation and no commit.
+async fn commit_writes(
+    mut txn: Txn<ReadWrite>,
+    writes: Vec<Value>,
+    deadline: Option<DateTime<Utc>>,
+) -> Result<(), TopologyError> {
+    if writes.is_empty() || past(deadline) {
         return txn
             .discard()
             .await
@@ -577,6 +593,10 @@ async fn commit_writes(mut txn: Txn<ReadWrite>, writes: Vec<Value>) -> Result<()
         .await
         .map_err(|err| TopologyError::from_dgraph(&err))?;
     Ok(())
+}
+
+fn past(deadline: Option<DateTime<Utc>>) -> bool {
+    deadline.is_some_and(|deadline| deadline < Utc::now())
 }
 
 fn push_update(writes: &mut Vec<Value>, row: &Row, mut changed: Row) {

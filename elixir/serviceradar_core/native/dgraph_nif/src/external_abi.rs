@@ -140,6 +140,7 @@ impl NifExternalEdgeWrite {
 pub struct NifExternalSnapshotWrite {
     pub generated_at: String,
     pub ttl_secs: u64,
+    pub discard_when_expired: bool,
     pub nodes: Vec<NifExternalNodeWrite>,
     pub edges: Vec<NifExternalEdgeWrite>,
 }
@@ -159,6 +160,7 @@ impl NifExternalSnapshotWrite {
         Ok(ExternalSnapshotWrite {
             generated_at: self.generated_at,
             ttl_secs: self.ttl_secs,
+            discard_when_expired: self.discard_when_expired,
             nodes,
             edges,
         })

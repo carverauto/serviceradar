@@ -144,6 +144,7 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.ExternalProjection do
          schema_version: 1,
          generated_at: generated_iso,
          ttl_secs: ttl_secs,
+         discard_when_expired: true,
          nodes: normalized_nodes,
          edges: normalized_edges
        }}

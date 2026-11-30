@@ -23,6 +23,8 @@ struct MockExternalDgraph {
     sets: Vec<Value>,
     next_uid: u64,
     next_ts: u64,
+    /// Latency added to every request, to model a slow Alpha.
+    latency: std::time::Duration,
     /// Transactions whose entity read has not yet been followed by a write.
     read_ts: HashSet<u64>,
     /// Writes of transactions that have not committed yet.
@@ -603,6 +605,8 @@ impl Dgraph for ServerHandle {
         Err(Status::unimplemented("unused"))
     }
     async fn query(&self, req: Request<api::Request>) -> Result<Response<api::Response>, Status> {
+        let latency = self.0.lock().expect("lock").latency;
+        tokio::time::sleep(latency).await;
         let res = self.0.lock().expect("lock").handle(req.into_inner())?;
         Ok(Response::new(res))
     }
@@ -1222,6 +1226,7 @@ async fn prune_stale_external_preserves_egress_stitch_and_reconcile_removes_stal
     let _ = ExternalSnapshotWrite {
         generated_at: "2026-11-25T00:00:00Z".to_string(),
         ttl_secs: 900,
+        discard_when_expired: false,
         nodes: vec![ExternalNodeWrite {
             id: "asn:64512".to_string(),
             kind: ExternalNodeKind::Asn,
@@ -1615,6 +1620,7 @@ fn horizon_shard(
     ExternalSnapshotWrite {
         generated_at: chrono::Utc::now().to_rfc3339(),
         ttl_secs: 900,
+        discard_when_expired: true,
         nodes: vec![
             asn,
             node("transit:192.0.2.1", ExternalNodeKind::TransitRouter),
@@ -1825,6 +1831,64 @@ async fn shard_past_its_ttl_is_acknowledged_without_reading_or_writing() {
     assert_eq!(guard.sets, Vec::<Value>::new());
     assert_eq!(guard.nodes.len(), 1);
     drop(guard);
+    task.abort();
+}
+
+#[tokio::test]
+async fn shard_that_expires_while_its_chunk_is_read_submits_no_mutation() {
+    let (client, shared, task) = start_with_gateway().await;
+    shared.lock().expect("lock").latency = std::time::Duration::from_millis(1_500);
+    let mut shard = horizon_shard(
+        "2026-11-25T00:00:00Z",
+        "2026-11-25T00:15:00Z",
+        "AS64500",
+        1_000,
+    );
+    // Valid when the first chunk is admitted, expired once its read returns.
+    shard.ttl_secs = 1;
+
+    client
+        .upsert_external_topology(&shard)
+        .await
+        .expect("expired shard is acknowledged");
+    let guard = shared.lock().expect("lock");
+    assert_eq!(
+        guard.queries.len(),
+        1,
+        "only the first chunk's read was sent"
+    );
+    assert_eq!(guard.sets, Vec::<Value>::new());
+    assert!(guard.pending.is_empty(), "no mutation was submitted");
+    assert_eq!(guard.nodes.len(), 1);
+    drop(guard);
+    task.abort();
+}
+
+#[tokio::test]
+async fn locally_generated_write_is_written_in_full_regardless_of_age() {
+    let (client, shared, task) = start_with_gateway().await;
+    let mut shard = horizon_shard(
+        "2026-11-25T00:00:00Z",
+        "2026-11-25T00:15:00Z",
+        "AS64500",
+        1_000,
+    );
+    shard.discard_when_expired = false;
+    shard.generated_at = (chrono::Utc::now() - chrono::Duration::seconds(901)).to_rfc3339();
+
+    let stats = client
+        .upsert_external_topology(&shard)
+        .await
+        .expect("write");
+    assert_eq!(
+        (
+            stats.nodes_upserted,
+            stats.edges_upserted,
+            stats.edges_skipped
+        ),
+        (3, 2, 1)
+    );
+    assert_eq!(take_sets(&shared).len(), 5);
     task.abort();
 }
 

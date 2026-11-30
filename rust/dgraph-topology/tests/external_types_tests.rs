@@ -108,6 +108,7 @@ fn snapshot_deduped_collapses_duplicate_nodes_and_edges() {
     let snap = ExternalSnapshotWrite {
         generated_at: "2026-11-25T00:00:00Z".to_string(),
         ttl_secs: 900,
+        discard_when_expired: false,
         nodes: vec![
             sample_node("asn:64512", ExternalNodeKind::Asn),
             sample_node("asn:64512", ExternalNodeKind::Asn),
@@ -179,6 +180,7 @@ fn snapshot_deduped_preserves_max_positive_port_speed_mbps() {
     let snap = ExternalSnapshotWrite {
         generated_at: "2026-11-27T00:00:00Z".to_string(),
         ttl_secs: 900,
+        discard_when_expired: false,
         nodes: vec![ixp_fast, ixp_slow, ixp_none, ixp_zero, ixp_neg],
         edges: vec![
             edge_fast,
