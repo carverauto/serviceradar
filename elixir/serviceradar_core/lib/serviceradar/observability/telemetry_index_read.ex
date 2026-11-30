@@ -235,18 +235,8 @@ defmodule ServiceRadar.Observability.TelemetryIndexRead do
     with {:ok, where} <- where_clause(query.filter, available),
          {:ok, order} <- order_clause(query.sort, available) do
       where = with_day_bounds(where, day_bounds(table, layout, query.filter))
-      sql =
-        build_sql(
-          table,
-          layout,
-          select_attributes,
-          where,
-          {order, query.sort},
-          query.limit,
-          query.offset
-        )
 
-      case execute_warehouse(sql, query.context, opts) do
+      case page_rows(table, layout, select_attributes, where, order, query, opts) do
         {:ok, %{columns: columns, rows: rows}} when is_list(rows) ->
           records = build_records(query.resource, select_attributes, columns, rows)
 
@@ -364,57 +354,91 @@ defmodule ServiceRadar.Observability.TelemetryIndexRead do
   defp count_expression(_table, _layout), do: "COUNT(*)"
 
   # The page of the partitioned summary table is chosen over trace keys and
-  # the sort columns alone: each trace's newest matching row is ranked, the
-  # page is cut, and only then is the response read, for the rows on it.
-  defp build_sql(
+  # the sort columns alone: each trace's newest matching row is ranked and
+  # the page is cut. Only then is the response read, for exactly the
+  # (trace_id, day) rows on the page, and returned in the page's order.
+  defp page_rows(
          "otel_trace_summaries" = table,
          :partitioned,
          select_attributes,
          where,
-         {order, sort},
-         limit,
-         offset
+         order,
+         query,
+         opts
        ) do
     keys =
-      ["trace_id", "day", "timestamp" | sort_columns(sort)]
+      ["trace_id", "day", "timestamp" | sort_columns(query.sort)]
       |> Enum.uniq()
       |> Enum.map_join(", ", &"`#{&1}`")
 
-    page =
+    page_sql =
       [
         "SELECT #{keys} FROM (SELECT #{keys}, ROW_NUMBER() OVER (PARTITION BY `trace_id` " <>
           "ORDER BY `timestamp` DESC, `day` DESC) AS trace_row FROM #{filtered(table, where)}) " <>
           "ranked WHERE trace_row = 1",
         order,
-        limit_offset_sql(limit, offset)
+        limit_offset_sql(query.limit, query.offset)
       ]
       |> Enum.reject(&is_nil/1)
       |> Enum.join(" ")
 
-    [
-      "SELECT",
-      Enum.map_join(select_attributes, ", ", &"`#{&1.name}`"),
-      "FROM (SELECT",
-      Enum.map_join(select_attributes, ", ", &"s.`#{&1.name}`"),
-      "FROM (#{page}) page JOIN (SELECT * FROM #{filtered(table, where)}) s",
-      "ON s.`trace_id` = page.`trace_id` AND s.`day` = page.`day`) trace_summaries",
-      order
-    ]
-    |> Enum.reject(&is_nil/1)
-    |> Enum.join(" ")
+    with {:ok, %{columns: columns, rows: rows}} when is_list(rows) <-
+           execute_warehouse(page_sql, query.context, opts) do
+      page = Enum.map(rows, &row_key(columns, &1))
+      payload(table, select_attributes, page, query, opts)
+    end
   end
 
-  defp build_sql(table, _layout, select_attributes, where, {order, _sort}, limit, offset) do
+  defp page_rows(table, _layout, select_attributes, where, order, query, opts) do
     [
       "SELECT",
       Enum.map_join(select_attributes, ", ", &"`#{&1.name}`"),
       "FROM",
       filtered(table, where),
       order,
-      limit_offset_sql(limit, offset)
+      limit_offset_sql(query.limit, query.offset)
     ]
     |> Enum.reject(&is_nil/1)
     |> Enum.join(" ")
+    |> execute_warehouse(query.context, opts)
+  end
+
+  defp payload(_table, select_attributes, [], _query, _opts),
+    do: {:ok, %{columns: Enum.map(select_attributes, &to_string(&1.name)), rows: []}}
+
+  defp payload(table, select_attributes, page, query, opts) do
+    with {:ok, pairs} <- pairs_sql(page),
+         {:ok, days} <- in_sql("`day`", page |> Enum.map(&elem(&1, 1)) |> Enum.uniq()) do
+      sql =
+        "SELECT #{Enum.map_join(select_attributes, ", ", &"`#{&1.name}`")} " <>
+          "FROM #{Env.table(table)} WHERE #{days} AND (#{pairs})"
+
+      with {:ok, %{columns: columns, rows: rows}} when is_list(rows) <-
+             execute_warehouse(sql, query.context, opts) do
+        by_key = Map.new(rows, &{row_key(columns, &1), &1})
+        {:ok, %{columns: columns, rows: for(key <- page, row = by_key[key], do: row)}}
+      end
+    end
+  end
+
+  defp row_key(columns, row) do
+    values = columns |> Enum.zip(row) |> Map.new()
+    {to_string(values["trace_id"]), values["day"]}
+  end
+
+  defp pairs_sql(page) do
+    Enum.reduce_while(page, {:ok, []}, fn {trace_id, day}, {:ok, acc} ->
+      with {:ok, trace} <- literal_sql(trace_id),
+           {:ok, day} <- literal_sql(day) do
+        {:cont, {:ok, ["(`trace_id` = #{trace} AND `day` = #{day})" | acc]}}
+      else
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
+    |> case do
+      {:ok, pairs} -> {:ok, pairs |> Enum.reverse() |> Enum.join(" OR ")}
+      error -> error
+    end
   end
 
   defp sort_columns(sort) do

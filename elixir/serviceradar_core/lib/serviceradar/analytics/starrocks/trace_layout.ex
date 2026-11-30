@@ -40,6 +40,8 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceLayout do
   its result. An error is never cached.
   """
 
+  import Bitwise
+
   alias ServiceRadar.Analytics.StarRocks.Env
   alias ServiceRadar.Analytics.StarRocks.Query
 
@@ -51,6 +53,10 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceLayout do
   @summaries_primary_key ["trace_id", "day"]
 
   @cache_key {__MODULE__, :cache}
+  # The cache word: generation (20 bits) | read time in ms (40 bits) | layout (2 bits).
+  @generation_shift 42
+  @generation_mask 0xFFFFF
+  @time_mask 0xFFFFFFFFFF
   @max_age_ms 60_000
   @detect_timeout_ms 10_000
 
@@ -79,8 +85,9 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceLayout do
   def forget do
     ref = cache()
     word = :atomics.get(ref, 1)
+    next = (generation(word) + 1) &&& @generation_mask
 
-    case :atomics.compare_exchange(ref, 1, word, (generation(word) + 1) * 4) do
+    case :atomics.compare_exchange(ref, 1, word, next <<< @generation_shift) do
       :ok -> :ok
       _changed -> forget()
     end
@@ -113,34 +120,41 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceLayout do
     end
   end
 
-  # Slot 1 holds a generation and the layout as generation * 4 + code (code
-  # 0 unknown, 1 legacy, 2 partitioned), slot 2 the monotonic millisecond the
-  # layout was read. `forget/0` moves to the next generation with code 0. A
-  # read publishes only if slot 1 still holds the word it started from, so a
-  # read that began before a `forget/0` cannot bring the old layout back.
+  # One atomic word holds the whole cache state: a generation, the
+  # millisecond since the VM started that the layout was read, and the layout
+  # (0 unknown, 1 legacy, 2 partitioned), so a reader never sees one without
+  # the others. `forget/0` moves to the next generation with no layout. A read
+  # publishes only if the word is still the one it started from, so a read
+  # that began before a `forget/0` cannot bring the old layout back.
   defp cached do
     ref = cache()
-    now = System.monotonic_time(:millisecond)
+    now = now_ms()
     word = :atomics.get(ref, 1)
+    code = word &&& 3
 
-    if rem(word, 4) != 0 and now - :atomics.get(ref, 2) < @max_age_ms,
-      do: {:ok, decode(rem(word, 4))},
+    if code != 0 and now - read_at(word) < @max_age_ms,
+      do: {:ok, decode(code)},
       else: refresh(ref, word, now)
   end
 
   defp refresh(ref, word, now) do
     with {:ok, layout} <-
            detect(&Query.execute(&1, timeout: @detect_timeout_ms), Env.database()) do
-      published = generation(word) * 4 + encode(layout)
+      published =
+        generation(word) <<< @generation_shift ||| (now &&& @time_mask) <<< 2 ||| encode(layout)
 
-      if :atomics.compare_exchange(ref, 1, word, published) == :ok,
-        do: :atomics.put(ref, 2, now)
-
+      _ = :atomics.compare_exchange(ref, 1, word, published)
       {:ok, layout}
     end
   end
 
-  defp generation(word), do: div(word, 4)
+  defp generation(word), do: word >>> @generation_shift
+  defp read_at(word), do: word >>> 2 &&& @time_mask
+
+  defp now_ms do
+    started = System.convert_time_unit(:erlang.system_info(:start_time), :native, :millisecond)
+    System.monotonic_time(:millisecond) - started
+  end
 
   # The atomics are made once per node: a cold start's callers serialize on
   # a node-local lock, and only the first installs the reference.
@@ -157,7 +171,7 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceLayout do
   defp install do
     case :persistent_term.get(@cache_key, nil) do
       nil ->
-        ref = :atomics.new(2, signed: true)
+        ref = :atomics.new(1, signed: true)
         :persistent_term.put(@cache_key, ref)
         ref
 

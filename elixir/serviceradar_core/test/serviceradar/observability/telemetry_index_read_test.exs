@@ -450,6 +450,68 @@ defmodule ServiceRadar.Observability.TelemetryIndexReadTest do
     end
   end
 
+  # The partitioned page is chosen over keys first; the response is then read
+  # for exactly the (trace_id, day) rows on the page, never the whole table,
+  # and served in the page's order whatever order the warehouse returns.
+  test "the partitioned page reads its payload for the page's keys only, in page order" do
+    with_starrocks(true)
+    parent = self()
+
+    warehouse = fn
+      "SELECT TABLE_NAME, SORT_KEY, PRIMARY_KEY FROM information_schema.tables_config" <> _ ->
+        {:ok,
+         %{
+           rows: [
+             ["otel_traces", "timestamp, trace_id", "trace_id, span_id, timestamp"],
+             ["otel_trace_summaries", "timestamp", "trace_id, day"]
+           ]
+         }}
+
+      "SELECT `trace_id`, `day`, `timestamp` FROM (" <> _ = sql ->
+        send(parent, {:page, sql})
+
+        {:ok,
+         %{
+           columns: ["trace_id", "day", "timestamp"],
+           rows: [
+             ["bbb", "2026-01-02 00:00:00", "2026-01-02 10:00:00"],
+             ["aaa", "2026-01-01 00:00:00", "2026-01-01 10:00:00"]
+           ]
+         }}
+
+      sql ->
+        send(parent, {:payload, sql})
+
+        {:ok,
+         %{
+           columns: ["trace_id", "day", "timestamp", "span_count"],
+           rows: [
+             ["aaa", "2026-01-01 00:00:00", "2026-01-01 10:00:00", "1"],
+             ["bbb", "2026-01-02 00:00:00", "2026-01-02 10:00:00", "2"]
+           ]
+         }}
+    end
+
+    query =
+      OtelTraceSummary
+      |> Ash.Query.for_read(:api_index)
+      |> Ash.Query.sort(timestamp: :desc)
+      |> Ash.Query.page(limit: 2)
+      |> Ash.Query.set_context(%{starrocks_query: warehouse})
+
+    assert {:ok, [first, second]} =
+             TelemetryIndexRead.read(query, :data_layer_query, index_read_opts(OtelTraceSummary), %{})
+
+    assert {first.trace_id, first.span_count} == {"bbb", 2}
+    assert {second.trace_id, second.span_count} == {"aaa", 1}
+
+    assert_received {:page, _page_sql}
+    assert_received {:payload, payload_sql}
+    assert payload_sql =~ "`day` IN ('2026-01-02 00:00:00', '2026-01-01 00:00:00')"
+    assert payload_sql =~ "(`trace_id` = 'bbb' AND `day` = '2026-01-02 00:00:00')"
+    assert payload_sql =~ "(`trace_id` = 'aaa' AND `day` = '2026-01-01 00:00:00')"
+  end
+
   @sampled_at ~U[2026-01-01 00:00:00.000000Z]
   @sampled_at_sql "2026-01-01 00:00:00.000000"
 
