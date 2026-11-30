@@ -217,6 +217,25 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.ExternalProjectionTest do
     assert edge.expires_at == "2026-11-25T01:15:00Z"
   end
 
+  test "keeps the latest observation and lease when a node id repeats, in either order" do
+    later = %{"id" => "asn:64504", "kind" => "ASN", "last_seen" => "2026-11-25T00:10:00Z"}
+    earlier = %{"id" => "asn:64504", "kind" => "ASN", "last_seen" => "2026-11-25T00:00:00Z"}
+
+    for nodes <- [[later, earlier], [earlier, later]] do
+      payload = %{
+        "schema_version" => 1,
+        "generated_at" => "2026-11-25T00:00:00Z",
+        "ttl_secs" => 900,
+        "nodes" => nodes,
+        "edges" => []
+      }
+
+      assert {:ok, %{nodes: [node]}} = ExternalProjection.normalize_snapshot(payload)
+      assert node.last_seen == "2026-11-25T00:10:00Z"
+      assert node.expires_at == "2026-11-25T00:25:00Z"
+    end
+  end
+
   test "HorizonTopology acks snapshot shards older than their TTL without calling Dgraph" do
     test_pid = self()
 

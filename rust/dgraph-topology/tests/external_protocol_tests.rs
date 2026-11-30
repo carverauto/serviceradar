@@ -1847,10 +1847,18 @@ async fn shard_that_expires_while_its_chunk_is_read_submits_no_mutation() {
     // Valid when the first chunk is admitted, expired once its read returns.
     shard.ttl_secs = 1;
 
-    client
+    let stats = client
         .upsert_external_topology(&shard)
         .await
         .expect("expired shard is acknowledged");
+    assert_eq!(
+        (
+            stats.nodes_upserted,
+            stats.edges_upserted,
+            stats.edges_skipped
+        ),
+        (0, 0, 0)
+    );
     let guard = shared.lock().expect("lock");
     assert_eq!(
         guard.queries.len(),

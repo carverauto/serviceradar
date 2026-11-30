@@ -190,7 +190,7 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.ExternalProjection do
         expires_at: lease_expiry(last_seen_dt, generated_dt, ttl_secs)
       }
 
-      Map.update(acc, id, node, &merge_non_nil(&1, node))
+      Map.update(acc, id, node, &merge_node(&1, node))
     else
       acc
     end
@@ -261,6 +261,14 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.ExternalProjection do
       last_seen: entry.last_seen,
       ttl_secs: entry.ttl_secs,
       expires_at: entry.expires_at
+    }
+  end
+
+  defp merge_node(earlier, later) do
+    %{
+      merge_non_nil(earlier, later)
+      | last_seen: max(earlier.last_seen, later.last_seen),
+        expires_at: max(earlier.expires_at, later.expires_at)
     }
   end
 

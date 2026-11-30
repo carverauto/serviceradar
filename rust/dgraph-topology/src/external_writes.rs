@@ -81,8 +81,12 @@ impl TopologyClient {
             if past(deadline) {
                 return Ok(stats);
             }
-            self.upsert_external_node_chunk(chunk, ttl_secs, deadline)
-                .await?;
+            if let Commit::Expired = self
+                .upsert_external_node_chunk(chunk, ttl_secs, deadline)
+                .await?
+            {
+                return Ok(stats);
+            }
             stats.nodes_upserted += chunk.len();
         }
 
@@ -90,9 +94,12 @@ impl TopologyClient {
             if past(deadline) {
                 return Ok(stats);
             }
-            let outcome = self
+            let Some(outcome) = self
                 .upsert_external_edge_chunk(chunk, ttl_secs, deadline)
-                .await?;
+                .await?
+            else {
+                return Ok(stats);
+            };
             stats.edges_upserted += outcome.upserted;
             stats.edges_skipped += outcome.skipped;
         }
@@ -285,9 +292,9 @@ impl TopologyClient {
         nodes: &[ExternalNodeWrite],
         ttl_secs: i64,
         deadline: Option<DateTime<Utc>>,
-    ) -> Result<(), TopologyError> {
+    ) -> Result<Commit, TopologyError> {
         if nodes.is_empty() {
-            return Ok(());
+            return Ok(Commit::Done);
         }
         let desired: Vec<DesiredEntity> = nodes
             .iter()
@@ -347,10 +354,10 @@ impl TopologyClient {
         edges: &[ExternalEdgeWrite],
         ttl_secs: i64,
         deadline: Option<DateTime<Utc>>,
-    ) -> Result<EdgeChunkOutcome, TopologyError> {
+    ) -> Result<Option<EdgeChunkOutcome>, TopologyError> {
         let mut outcome = EdgeChunkOutcome::default();
         if edges.is_empty() {
-            return Ok(outcome);
+            return Ok(Some(outcome));
         }
         let desired: Vec<DesiredEntity> = edges
             .iter()
@@ -410,8 +417,10 @@ impl TopologyClient {
                 }
             }
         }
-        commit_writes(txn, writes, deadline).await?;
-        Ok(outcome)
+        Ok(match commit_writes(txn, writes, deadline).await? {
+            Commit::Done => Some(outcome),
+            Commit::Expired => None,
+        })
     }
 
     async fn prune_stale_external_edges(
@@ -556,6 +565,13 @@ const ENDPOINT_PREDICATES: [(&str, &str); 4] = [
     ("ep_ext", "ext.id"),
 ];
 
+/// Whether a chunk's transaction ran to completion or was dropped because its
+/// shard expired before the mutation could be submitted.
+enum Commit {
+    Done,
+    Expired,
+}
+
 #[derive(Debug, Default)]
 struct EdgeChunkOutcome {
     upserted: usize,
@@ -575,24 +591,29 @@ async fn read_blocks(txn: &mut Txn<ReadWrite>, query: &str) -> Result<Blocks, To
 /// Commit `writes` in the transaction that read the stored state, so a
 /// concurrent write to the same keys aborts one of the two. A chunk with
 /// nothing to write, or whose deadline passed while it was read, sends no
-/// mutation and no commit.
+/// mutation and no commit; the latter reports [`Commit::Expired`].
 async fn commit_writes(
     mut txn: Txn<ReadWrite>,
     writes: Vec<Value>,
     deadline: Option<DateTime<Utc>>,
-) -> Result<(), TopologyError> {
-    if writes.is_empty() || past(deadline) {
-        return txn
-            .discard()
+) -> Result<Commit, TopologyError> {
+    let expired = past(deadline);
+    if writes.is_empty() || expired {
+        txn.discard()
             .await
-            .map_err(|err| TopologyError::from_dgraph(&err));
+            .map_err(|err| TopologyError::from_dgraph(&err))?;
+        return Ok(if expired {
+            Commit::Expired
+        } else {
+            Commit::Done
+        });
     }
     let payload =
         serde_json::to_vec(&writes).map_err(|err| TopologyError::Serde(err.to_string()))?;
     txn.mutate(Mutation::new().set_json(payload).commit_now())
         .await
         .map_err(|err| TopologyError::from_dgraph(&err))?;
-    Ok(())
+    Ok(Commit::Done)
 }
 
 fn past(deadline: Option<DateTime<Utc>>) -> bool {
