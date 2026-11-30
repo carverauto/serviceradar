@@ -357,7 +357,9 @@ defmodule ServiceRadar.Observability.TelemetryIndexRead do
   # the sort columns alone: each trace's newest matching row is ranked and
   # the page is cut. The response is read for exactly the (trace_id, day)
   # rows on the page, from the same filtered rows, in the same statement, so
-  # the page and its payload come from one snapshot.
+  # the page and its payload come from one snapshot. The page order ends on
+  # `trace_id`, so traces tied on the requested sort keep one order across
+  # offsets and within the page.
   defp page_rows(
          "otel_trace_summaries" = table,
          :partitioned,
@@ -367,6 +369,8 @@ defmodule ServiceRadar.Observability.TelemetryIndexRead do
          query,
          opts
        ) do
+    order = if order, do: order <> ", `trace_id` ASC", else: "ORDER BY `trace_id` ASC"
+
     keys =
       ["trace_id", "day", "timestamp" | sort_columns(query.sort)]
       |> Enum.uniq()
@@ -383,11 +387,7 @@ defmodule ServiceRadar.Observability.TelemetryIndexRead do
       |> Enum.reject(&is_nil/1)
       |> Enum.join(" ")
 
-    on_page =
-      with_day_bounds(where, [
-        "`day` IN (SELECT `day` FROM page)",
-        "`trace_id` IN (SELECT `trace_id` FROM page)"
-      ])
+    on_page = with_day_bounds(where, ["`day` IN (SELECT `day` FROM page)"])
 
     [
       "WITH page AS (#{page})",
@@ -398,7 +398,6 @@ defmodule ServiceRadar.Observability.TelemetryIndexRead do
       "trace_summaries",
       order
     ]
-    |> Enum.reject(&is_nil/1)
     |> Enum.join(" ")
     |> execute_warehouse(query.context, opts)
   end

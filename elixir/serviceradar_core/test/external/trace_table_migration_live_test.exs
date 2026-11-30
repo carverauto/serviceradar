@@ -694,6 +694,49 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
       assert windowed.trace_id == older
       assert DateTime.to_date(windowed.day) == day(-2)
     end
+
+    test "pages partitioned traces in one total order, ties broken by trace id", ctx do
+      fresh_warehouse!(ctx)
+      [a, b, c, d] = for p <- ~w(a b c d), do: p <> "017000000000000000000000000000" <> p
+
+      {:ok, _} =
+        ctx.query.(
+          "INSERT INTO #{ctx.database}.otel_trace_summaries " <>
+            "(trace_id, day, `timestamp`, span_count, error_count, refreshed_at, created_at) VALUES " <>
+            Enum.map_join(
+              [
+                # a and b tie on timestamp; d has a newer row outside the window.
+                {b, day(-2), at(-2, ~T[10:00:00])},
+                {a, day(-2), at(-2, ~T[10:00:00])},
+                {c, day(-2), at(-2, ~T[09:00:00])},
+                {d, day(-2), at(-2, ~T[08:00:00])},
+                {d, day(-1), at(-1, ~T[10:00:00])}
+              ],
+              ", ",
+              fn {trace, on_day, ts} ->
+                "('#{trace}', '#{on_day} 00:00:00', #{lit(ts)}, 1, 0, #{lit(ts)}, #{lit(ts)})"
+              end
+            )
+        )
+
+      actor = SystemActor.system(:trace_table_migration_live_test)
+      to = at(-2, ~T[12:00:00])
+
+      page = fn offset ->
+        assert {:ok, %Offset{results: rows, count: 4}} =
+                 OtelTraceSummary
+                 |> Ash.Query.for_read(:api_index, %{}, actor: actor)
+                 |> Ash.Query.filter(timestamp <= ^to)
+                 |> Ash.Query.sort(timestamp: :desc)
+                 |> Ash.Query.set_context(%{starrocks_query: ctx.query})
+                 |> Ash.read(actor: actor, page: [limit: 2, offset: offset, count: true])
+
+        Enum.map(rows, &{&1.trace_id, DateTime.to_date(&1.day)})
+      end
+
+      assert page.(0) == [{a, day(-2)}, {b, day(-2)}]
+      assert page.(2) == [{c, day(-2)}, {d, day(-2)}]
+    end
   end
 
   # A new warehouse: this release's 0022.
