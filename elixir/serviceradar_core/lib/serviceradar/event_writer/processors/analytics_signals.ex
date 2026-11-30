@@ -252,11 +252,23 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignals do
               lifecycle_failures ++ bulk_failures
             )
 
-          [first | _] = failures ->
-            Enum.find(failures, first, &(not transient_warehouse_failure?(&1)))
+          [transient | _] = failures ->
+            case Enum.find(failures, &(not transient_warehouse_failure?(&1))) do
+              nil -> transient_load(messages, lifecycle_failures ++ bulk_failures, transient)
+              hard -> hard
+            end
         end
       end
     end
+  end
+
+  # A load that failed transiently fails every message, but a message that
+  # already failed for its own reason keeps it.
+  defp transient_load(_messages, [], failure), do: failure
+
+  defp transient_load(messages, message_failures, {:error, reason}) do
+    failed = Map.new(Enum.uniq_by(message_failures, &elem(&1, 0)))
+    {:incomplete, 0, Enum.map(messages, &{&1, Map.get(failed, &1, reason)})}
   end
 
   # A series is admitted in `seq` order from its stored snapshots, one
@@ -1117,7 +1129,10 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignals do
       case fun.() do
         {:error, reason} ->
           root_error = resolve_logged_error(reason)
-          log_batch_insert_failure(root_error)
+
+          if !transient_warehouse_failure?({:error, root_error}),
+            do: log_batch_insert_failure(root_error)
+
           {:error, root_error}
 
         other ->
@@ -1167,22 +1182,7 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignals do
 
   defp transient_warehouse_failure?(_failure), do: false
 
-  defp log_batch_insert_failure(error, stacktrace \\ nil)
-
-  defp log_batch_insert_failure({:warehouse_load, _dataset, _load_reason} = error, stacktrace) do
-    if transient_warehouse_failure?({:error, error}) do
-      Logger.warning(
-        "Causal signals warehouse load failed transiently: " <>
-          describe_batch_failure(error, stacktrace)
-      )
-    else
-      log_batch_insert_error(error, stacktrace)
-    end
-  end
-
-  defp log_batch_insert_failure(error, stacktrace), do: log_batch_insert_error(error, stacktrace)
-
-  defp log_batch_insert_error(error, stacktrace) do
+  defp log_batch_insert_failure(error, stacktrace \\ nil) do
     detail = describe_batch_failure(error, stacktrace)
 
     case extract_sqlstate(error) do
