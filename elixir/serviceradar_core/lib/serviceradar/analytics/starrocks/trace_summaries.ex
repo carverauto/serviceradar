@@ -52,11 +52,13 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
   candidate row can keep only spans near the end of its window.
 
   The builder's input is the spans ingested in the run's window whose
-  `timestamp` is at or after its candidate floor, `H` before the window's
-  start (the legacy layout's floor is `H` before the window's end). A run
-  that fails holds the worker's watermark, so its retry starts the window
-  at the same instant and selects with the same floor: a span eligible in
-  the failed run is eligible in the retry. A run reads the dates of the selected
+  `timestamp` is at or after its candidate floor, `H` plus the longest
+  refresh window (`window_slack_seconds/0`) before the window's start (the
+  legacy layout's floor is `H` before the window's end). The slack keeps the
+  floor no later than that of any earlier window whose ingest range the
+  worker's replay overlap reads again, so a span eligible there stays
+  eligible. A run that fails holds the worker's watermark, so its retry
+  starts the window at the same instant and selects with the same floor. A run reads the dates of the selected
   spans, so every later statement is bounded to the partitions those dates
   need (a span far from the others does not widen it to the days between),
   then writes once, in one `INSERT` that:
@@ -101,6 +103,7 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
   alias ServiceRadar.Analytics.StarRocks.TraceLayout
 
   @horizon_seconds 14_400
+  @window_slack_seconds 300
   @day_seconds 86_400
   @max_service_set_name_bytes 1024
   @srql_horizon_option "trace_summary_horizon_seconds"
@@ -128,6 +131,15 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
   def horizon_seconds, do: @horizon_seconds
 
   @doc """
+  The longest refresh window, in seconds, the partitioned candidate floor
+  allows for: a window's floor is `H` plus this before its start. The
+  worker's windows (`RefreshTraceSummariesWorker.ingest_chunk_seconds/0`)
+  must be no longer.
+  """
+  @spec window_slack_seconds() :: pos_integer()
+  def window_slack_seconds, do: @window_slack_seconds
+
+  @doc """
   The translate options for SRQL's StarRocks trace summary queries: the
   horizon (`horizon_seconds/0`) and the warehouse's trace layout, `"legacy"`
   or `"partitioned"`, which selects the SQL that reads it.
@@ -153,7 +165,7 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
 
   It selects by the `:layout` given (default `:legacy`), with the candidate
   floor `upsert/4` uses on it: `H` before `to` on the legacy layout, `H`
-  before `from` on the partitioned one.
+  plus `window_slack_seconds/0` before `from` on the partitioned one.
   """
   @spec any_ingested?(DateTime.t(), DateTime.t(), keyword()) ::
           {:ok, boolean()} | {:error, term()}
@@ -175,7 +187,8 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
   end, the same anchor `any_ingested?/3` and `max_ingested_at/3` use there to
   decide whether the watermark can advance, so this probe cannot disagree
   with them about a span that sits right at the candidate floor; the
-  partitioned worker passes the start of the next run's first window.
+  partitioned worker passes the start of the next run's first window less
+  `window_slack_seconds/0`, so the floor is that window's own.
   """
   @spec ingested_after?(DateTime.t(), DateTime.t(), keyword()) ::
           {:ok, boolean()} | {:error, term()}
@@ -226,9 +239,9 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
       {:ok, :partitioned} ->
         selector =
           "created_at > #{literal(from)} AND created_at <= #{literal(to)} " <>
-            "AND `timestamp` >= #{literal(candidate_floor(from))}"
+            "AND `timestamp` >= #{literal(partitioned_floor(from))}"
 
-        build(selector, DateTime.to_date(candidate_floor(from)), retention_days, now, opts)
+        build(selector, DateTime.to_date(partitioned_floor(from)), retention_days, now, opts)
 
       {:error, reason} ->
         {:error, reason}
@@ -594,10 +607,13 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
 
   defp selection_floor(from, to, opts) do
     case Keyword.get(opts, :layout, :legacy) do
-      :partitioned -> candidate_floor(from)
+      :partitioned -> partitioned_floor(from)
       :legacy -> candidate_floor(to)
     end
   end
+
+  defp partitioned_floor(%DateTime{} = from),
+    do: DateTime.shift(from, second: -(@horizon_seconds + @window_slack_seconds))
 
   defp candidate_floor(%DateTime{} = instant),
     do: DateTime.shift(instant, second: -@horizon_seconds)

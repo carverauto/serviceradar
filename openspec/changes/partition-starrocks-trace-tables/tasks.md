@@ -38,7 +38,8 @@
       re-derivation of the summary table.
 - [ ] 3.2 One summary builder for the partitioned layout: select, as today,
       the spans ingested in the window at or after the candidate floor,
-      four hours before the window's start, each window derived from the
+      four hours plus the 300-second window slack before the window's
+      start, each window derived from the
       committed watermark and the run's end committed as the watermark, so
       a retry after a failed run selects with the same floor;
       assign each selected span to the row, among those whose window

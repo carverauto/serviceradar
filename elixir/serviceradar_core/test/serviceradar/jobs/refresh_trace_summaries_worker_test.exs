@@ -21,6 +21,11 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorkerTest do
     assert RefreshTraceSummariesWorker.ingest_chunk_seconds() == 300
   end
 
+  test "no refresh window is longer than the partitioned floor's window slack" do
+    assert RefreshTraceSummariesWorker.ingest_chunk_seconds() <=
+             TraceSummaries.window_slack_seconds()
+  end
+
   test "uses production-safe query timeout defaults" do
     Application.delete_env(:serviceradar_core, RefreshTraceSummariesWorker)
 

@@ -5,6 +5,7 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorkerDbTest do
 
   alias Ecto.Adapters.SQL
   alias Ecto.Adapters.SQL.Sandbox
+  alias ServiceRadar.Analytics.StarRocks.TraceLayout
   alias ServiceRadar.Jobs.ReapStalePeriodicJobsWorker
   alias ServiceRadar.Jobs.RefreshTraceSummariesWorker
   alias ServiceRadar.Repo
@@ -67,6 +68,54 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorkerDbTest do
            ).rows == before
 
     assert [%Oban.Job{id: ^id}] = incomplete_jobs()
+  end
+
+  describe "a run on the partitioned warehouse layout" do
+    test "with nothing ingested commits the run's end as the watermark" do
+      partitioned_warehouse!(fn _sql -> {:ok, %{num_rows: 0, rows: []}} end)
+      watermark = stored_watermark()
+      started = DateTime.utc_now()
+
+      assert :ok = RefreshTraceSummariesWorker.perform(%Oban.Job{})
+
+      committed = stored_watermark()
+      assert DateTime.after?(committed, watermark)
+      assert DateTime.compare(committed, started) != :lt
+      assert DateTime.compare(committed, DateTime.utc_now()) != :gt
+    end
+
+    test "that fails leaves the watermark as it was" do
+      partitioned_warehouse!(fn _sql -> {:error, :down} end)
+      watermark = stored_watermark()
+
+      assert {:error, :down} = RefreshTraceSummariesWorker.perform(%Oban.Job{})
+      assert stored_watermark() == watermark
+    end
+
+    test "with no watermark stored stores the initial one and ends without a warehouse read" do
+      test = self()
+
+      partitioned_warehouse!(fn sql ->
+        send(test, {:sql, sql})
+        {:ok, %{num_rows: 0, rows: []}}
+      end)
+
+      SQL.query!(Repo, "DELETE FROM observability_watermarks WHERE key = $1", [
+        RefreshTraceSummariesWorker.watermark_key()
+      ])
+
+      started = DateTime.utc_now()
+      assert {:snooze, 1} = RefreshTraceSummariesWorker.perform(%Oban.Job{})
+
+      initial = stored_watermark()
+      assert DateTime.diff(started, initial) in 3599..3601
+      refute_received {:sql, _statement}
+
+      # The next run is not deferred and starts from that watermark.
+      assert :ok = RefreshTraceSummariesWorker.perform(%Oban.Job{})
+      assert_received {:sql, _statement}
+      assert DateTime.after?(stored_watermark(), initial)
+    end
   end
 
   test "ingest enqueues during an executing refresh coalesce into the running job" do
@@ -230,6 +279,48 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorkerDbTest do
   end
 
   defp request_refresh, do: RefreshTraceSummariesWorker.enqueue()
+
+  # StarRocks enabled with a partitioned warehouse: the layout read answers
+  # with the partitioned keys and every other statement goes to `statement`.
+  defp partitioned_warehouse!(statement) do
+    starrocks = ServiceRadar.Analytics.StarRocks
+    previous = Application.get_env(:serviceradar_core, starrocks, [])
+
+    on_exit(fn ->
+      Application.put_env(:serviceradar_core, starrocks, previous)
+      TraceLayout.forget()
+    end)
+
+    mysql = fn
+      "SELECT TABLE_NAME, SORT_KEY, PRIMARY_KEY FROM information_schema.tables_config" <> _ ->
+        {:ok,
+         %{
+           rows: [
+             ["otel_traces", "timestamp, trace_id", "trace_id, span_id, timestamp"],
+             ["otel_trace_summaries", "timestamp", "trace_id, day"]
+           ]
+         }}
+
+      sql ->
+        statement.(sql)
+    end
+
+    config = previous |> Keyword.put(:enabled, true) |> Keyword.put(:mysql, mysql)
+    Application.put_env(:serviceradar_core, starrocks, config)
+    TraceLayout.forget()
+  end
+
+  defp stored_watermark do
+    %{rows: [[watermark]]} =
+      SQL.query!(Repo, "SELECT watermark FROM observability_watermarks WHERE key = $1", [
+        RefreshTraceSummariesWorker.watermark_key()
+      ])
+
+    case watermark do
+      %DateTime{} -> watermark
+      %NaiveDateTime{} -> DateTime.from_naive!(watermark, "Etc/UTC")
+    end
+  end
 
   defp insert_executing!(opts) do
     attempted_at =
