@@ -99,11 +99,55 @@ defmodule ServiceRadar.Analytics.StarRocks.PartitionRebuild do
   require Logger
 
   @suffix "__rebuild"
-  # The trace tables keep the layout they were created with: 0022's CREATE
-  # names the partitioned trace layout, and a warehouse created before it
-  # stays on the legacy one (`TraceLayout`). Rebuilding a legacy trace table
-  # here would be the startup history copy that layout is spared.
-  @trace_tables ["otel_traces", "otel_trace_summaries"]
+  # 0022 now creates otel_traces on the partitioned trace layout
+  # (`TraceLayout`), which only a new warehouse gets. An existing warehouse's
+  # span table is rebuilt, as before, onto the legacy layout 0022 shipped
+  # until then, never onto the partitioned one; a span table already on the
+  # partitioned layout is current.
+  @legacy_spans_create """
+  CREATE TABLE IF NOT EXISTS serviceradar.otel_traces (
+    trace_id VARCHAR(32) NOT NULL,
+    span_id VARCHAR(16) NOT NULL,
+    `timestamp` DATETIME NOT NULL,
+    parent_span_id VARCHAR(16),
+    trace_state VARCHAR(1048576),
+    name VARCHAR(1048576),
+    kind INT,
+    start_time_unix_nano BIGINT,
+    end_time_unix_nano BIGINT,
+    service_name VARCHAR(1048576),
+    service_version VARCHAR(1048576),
+    service_instance VARCHAR(1048576),
+    service_namespace VARCHAR(1048576),
+    deployment_environment VARCHAR(1048576),
+    scope_name VARCHAR(1048576),
+    scope_version VARCHAR(1048576),
+    scope_attributes VARCHAR(1048576),
+    status_code INT,
+    status_message VARCHAR(1048576),
+    attributes VARCHAR(1048576),
+    resource_attributes VARCHAR(1048576),
+    events VARCHAR(1048576),
+    links VARCHAR(1048576),
+    dropped_attributes_count INT,
+    dropped_events_count INT,
+    dropped_links_count INT,
+    created_at DATETIME,
+    ingest_identity VARCHAR(1048576),
+    ingest_agent_id VARCHAR(1048576),
+    ingest_partition VARCHAR(1048576)
+  )
+  PRIMARY KEY (trace_id, span_id, `timestamp`)
+  PARTITION BY date_trunc('day', `timestamp`)
+  DISTRIBUTED BY HASH(trace_id) BUCKETS 2
+  ORDER BY (trace_id, `timestamp`)
+  PROPERTIES (
+    "replication_num" = "3",
+    "enable_persistent_index" = "true",
+    "partition_live_number" = "365"
+  )
+  """
+  @partitioned_spans_sort_key ["timestamp", "trace_id"]
   @catch_up_passes 2
   @catch_up_pause_ms 5_000
   @future_slack_days 1
@@ -134,10 +178,7 @@ defmodule ServiceRadar.Analytics.StarRocks.PartitionRebuild do
   @doc "Rebuilds every telemetry table whose layout is not the shipped one."
   @spec run(state()) :: :ok | {:error, term()}
   def run(state) do
-    retention =
-      state
-      |> Map.get_lazy(:retention_days, &Retention.days_by_table/0)
-      |> Enum.reject(fn {table, _days} -> table in @trace_tables end)
+    retention = Map.get_lazy(state, :retention_days, &Retention.days_by_table/0)
 
     with {:ok, layout} <- layout(state),
          {:ok, plans} <- plan(state, retention, layout) do
@@ -492,9 +533,7 @@ defmodule ServiceRadar.Analytics.StarRocks.PartitionRebuild do
   # copied and be silently dropped. A table that needs no rebuild never
   # reaches here, so one created partitioned stays untouched whatever its key.
   defp spec(state, table, days) do
-    pattern = ~r/^CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+\S+\.#{table}\s*\(/i
-
-    case last_statement(state, pattern) do
+    case shipped_create(state, table) do
       nil ->
         {:error, :no_partitioned_definition}
 
@@ -547,7 +586,8 @@ defmodule ServiceRadar.Analytics.StarRocks.PartitionRebuild do
   end
 
   # Every table and view -> :current, :unsorted (partitioned, but not on the
-  # sort key its shipped CREATE names) or :unpartitioned. A `__rebuild` copy is held
+  # sort key its shipped CREATE names, nor an otel_traces on the partitioned
+  # trace layout) or :unpartitioned. A `__rebuild` copy is held
   # to its base table's shipped CREATE, the one it was made from. A sort key is
   # compared only where that CREATE names one; otherwise StarRocks derives it
   # from the key, and any key it derived is the shipped one.
@@ -567,6 +607,10 @@ defmodule ServiceRadar.Analytics.StarRocks.PartitionRebuild do
              cond do
                blank?(partition_key) -> :unpartitioned
                shipped == nil or sort_key_columns(sort_key) == shipped -> :current
+               table == "otel_traces" and
+                   sort_key_columns(sort_key) == @partitioned_spans_sort_key ->
+                 :current
+
                true -> :unsorted
              end
 
@@ -578,10 +622,14 @@ defmodule ServiceRadar.Analytics.StarRocks.PartitionRebuild do
     end
   end
 
-  defp shipped_sort_key(state, table) do
-    pattern = ~r/^CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+\S+\.#{table}\s*\(/i
+  defp shipped_create(_state, "otel_traces"), do: @legacy_spans_create
 
-    with statement when is_binary(statement) <- last_statement(state, pattern),
+  defp shipped_create(state, table) do
+    last_statement(state, ~r/^CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+\S+\.#{table}\s*\(/i)
+  end
+
+  defp shipped_sort_key(state, table) do
+    with statement when is_binary(statement) <- shipped_create(state, table),
          [_, columns] <- Regex.run(~r/\bORDER\s+BY\s*\(([^)]*)\)/i, statement) do
       sort_key_columns(columns)
     else

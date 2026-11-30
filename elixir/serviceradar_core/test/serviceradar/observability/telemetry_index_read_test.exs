@@ -400,6 +400,56 @@ defmodule ServiceRadar.Observability.TelemetryIndexReadTest do
     assert summary.day == nil
   end
 
+  # The partitioned summary table's row-key invariant (OpenSpec
+  # partition-starrocks-trace-tables): `day <= timestamp` and
+  # `date(timestamp - 4h) <= day`. A timestamp bound of the filter therefore
+  # bounds `day`, for the page and for its count.
+  test "a timestamp bound limits the partitioned summary days the page and count read" do
+    with_starrocks(true)
+    parent = self()
+
+    warehouse = fn
+      "SELECT TABLE_NAME, SORT_KEY, PRIMARY_KEY FROM information_schema.tables_config" <> _ ->
+        {:ok,
+         %{
+           rows: [
+             ["otel_traces", "timestamp, trace_id", "trace_id, span_id, timestamp"],
+             ["otel_trace_summaries", "timestamp", "trace_id, day"]
+           ]
+         }}
+
+      "SELECT COUNT(" <> _ = sql ->
+        send(parent, {:sql, sql})
+        {:ok, %{columns: ["count"], rows: [[0]]}}
+
+      sql ->
+        send(parent, {:sql, sql})
+        {:ok, %{columns: ["trace_id"], rows: []}}
+    end
+
+    query =
+      OtelTraceSummary
+      |> Ash.Query.for_read(:api_index)
+      |> Ash.Query.filter(
+        timestamp >= ^~U[2026-01-15 02:00:00Z] and timestamp < ^~U[2026-01-15 12:00:00Z]
+      )
+      |> Ash.Query.page(limit: 10, count: true)
+      |> Ash.Query.set_context(%{starrocks_query: warehouse})
+
+    assert {:ok, [], %{full_count: 0}} =
+             TelemetryIndexRead.read(query, :data_layer_query, index_read_opts(OtelTraceSummary), %{})
+
+    assert_received {:sql, page_sql}
+    assert_received {:sql, count_sql}
+
+    for sql <- [page_sql, count_sql] do
+      # 02:00 less four hours is the previous date.
+      assert sql =~ "`day` >= '2026-01-14 00:00:00'"
+      assert sql =~ ~r/`day` <= '2026-01-15 12:00:00(\.0+)?'/
+      assert sql =~ ~r/`timestamp` >= '2026-01-15 02:00:00(\.0+)?'/
+    end
+  end
+
   @sampled_at ~U[2026-01-01 00:00:00.000000Z]
   @sampled_at_sql "2026-01-01 00:00:00.000000"
 
@@ -620,7 +670,7 @@ defmodule ServiceRadar.Observability.TelemetryIndexReadTest do
   end
 
   # The legacy summary table, answering its layout read itself and every
-  # other statement with one summary row, or with a count. Which row of a
+  # other statement with one summary row. Which row of a
   # trace the partitioned index serves, its `day` and its count are StarRocks
   # SQL, checked against the engine in
   # test/external/trace_table_migration_live_test.exs.
@@ -634,10 +684,6 @@ defmodule ServiceRadar.Observability.TelemetryIndexReadTest do
              ["otel_trace_summaries", "timestamp", "trace_id"]
            ]
          }}
-
-      "SELECT COUNT(" <> _ = sql ->
-        send(parent, {:sql, sql})
-        {:ok, %{columns: ["count"], rows: [[1]]}}
 
       sql ->
         reply_rows(sql, parent, :summary)

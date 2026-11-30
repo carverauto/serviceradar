@@ -679,6 +679,20 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
       assert errored.trace_id == older
       assert DateTime.compare(errored.timestamp, at(-3, ~T[10:00:00])) == :eq
       assert DateTime.to_date(errored.day) == day(-3)
+
+      # A timestamp window also bounds the days read; it serves the same row.
+      from = at(-2, ~T[09:00:00])
+      to = at(-2, ~T[11:00:00])
+
+      assert {:ok, %Offset{results: [windowed], count: 1}} =
+               OtelTraceSummary
+               |> Ash.Query.for_read(:api_index, %{}, actor: actor)
+               |> Ash.Query.filter(timestamp >= ^from and timestamp <= ^to)
+               |> Ash.Query.set_context(%{starrocks_query: ctx.query})
+               |> Ash.read(actor: actor, page: [limit: 10, count: true])
+
+      assert windowed.trace_id == older
+      assert DateTime.to_date(windowed.day) == day(-2)
     end
   end
 
@@ -767,7 +781,7 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
   end
 
   defp layout(ctx) do
-    {:ok, layout} = TraceLayout.current(query: ctx.query, database: ctx.database)
+    {:ok, layout} = TraceLayout.current(query: ctx.query)
     layout
   end
 

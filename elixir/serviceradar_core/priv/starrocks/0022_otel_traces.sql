@@ -26,8 +26,9 @@
 -- an earlier version of this file keeps the legacy one: otel_traces sorted by
 -- (trace_id, timestamp) and otel_trace_summaries keyed by trace_id alone, not
 -- partitioned, its expired rows deleted by the summary worker. CREATE ... IF
--- NOT EXISTS leaves those tables as they are, and PartitionRebuild does not
--- rebuild either trace table.
+-- NOT EXISTS leaves those tables as they are. PartitionRebuild rebuilds such a
+-- warehouse's span table, as it did before, onto that legacy layout, never
+-- onto this one, and counts a span table on this layout as current.
 --
 -- The rollups are the CNPG continuous aggregates, partitioned by day in step
 -- with otel_traces (see 0017 for why `day` sits beside `bucket`). time_slice

@@ -19,9 +19,14 @@
       later migrations (0039, 0040, 0041) converge on it through the
       migrator's skip rules. An existing warehouse, which already applied
       0022, is not touched.
-- [ ] 2.3 `PartitionRebuild` never rebuilds `otel_traces` or
-      `otel_trace_summaries`.
-- [ ] 2.4 Tests: legacy trace tables are never rebuilt; live StarRocks
+- [ ] 2.3 `PartitionRebuild` keeps its behaviour for an existing
+      warehouse's `otel_traces`: an unpartitioned span table, and a rebuild
+      an earlier release left unfinished, go onto the legacy layout 0022
+      shipped before, never the partitioned one; a span table on the
+      partitioned layout is current.
+- [ ] 2.4 Tests: an unpartitioned legacy span table is rebuilt onto the legacy
+      layout, an unfinished earlier rebuild is finished, a span table on
+      either layout is left alone; live StarRocks
       coverage of a new warehouse through the migrator (partitioned layout,
       rollups on their shipped schedule read from their definitions) and of
       an existing legacy warehouse (no change to its tables or spans).

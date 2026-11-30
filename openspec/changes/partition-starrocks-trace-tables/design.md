@@ -302,8 +302,10 @@ the tables, and nothing reads `information_schema.materialized_views`. When
 Decision 8 moves a warehouse, the layout flips only when the second of its
 two swaps completes; between them it is `legacy`, and the legacy summary
 writer fails on the partitioned summary table rather than write to it.
-`PartitionRebuild` never rebuilds `otel_traces` or `otel_trace_summaries`,
-on either layout.
+`PartitionRebuild` never moves a warehouse onto the partitioned layout: it
+rebuilds an existing warehouse's unpartitioned `otel_traces`, and finishes a
+rebuild an earlier release left, onto the legacy layout 0022 shipped before,
+and counts an `otel_traces` on the partitioned layout as current.
 
 Each node caches the layout for one minute (`TraceLayout.current/0`) and
 never caches an error; the node that swaps forgets its value at once, and a
@@ -349,8 +351,8 @@ columns already at their target type.
 A warehouse that applied an earlier 0022 has it recorded and never runs it
 again; `CREATE ... IF NOT EXISTS` would leave its tables alone even if it
 did. It stays `legacy`, with no DDL and no copy, and `PartitionRebuild`
-leaves both trace tables out of its rebuilds, so nothing at startup moves
-it. Only Decision 8 does. The migrator records 0022's new checksum and does
+rebuilds its span table, where it still needs one, onto the legacy layout
+only, so nothing at startup moves it. Only Decision 8 does. The migrator records 0022's new checksum and does
 not validate it.
 
 Every construct 0022 and the partitioned builder use runs on StarRocks

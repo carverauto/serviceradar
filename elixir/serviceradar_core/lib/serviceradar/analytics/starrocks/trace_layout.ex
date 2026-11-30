@@ -58,7 +58,7 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceLayout do
   The warehouse's trace layout.
 
   With `:query` (an arity-1 SQL function) it is read now through that
-  function, from `:database` (default `Env.database/0`); this is how the
+  function, from `Env.database/0`; this is how the
   retention applier and the legacy summary expiry ask.
   Without it the per-node cached value is returned, read again once it is a
   minute old.
@@ -67,7 +67,7 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceLayout do
   def current(opts \\ []) do
     case Keyword.get(opts, :query) do
       query when is_function(query, 1) ->
-        detect(query, Keyword.get_lazy(opts, :database, &Env.database/0))
+        detect(query, Env.database())
 
       nil ->
         cached()

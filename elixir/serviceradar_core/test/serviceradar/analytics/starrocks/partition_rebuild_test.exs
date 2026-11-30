@@ -936,22 +936,44 @@ defmodule ServiceRadar.Analytics.StarRocks.PartitionRebuildTest do
     assert tables(agent)["metrics_hourly"].refresh == "ASYNC"
   end
 
-  test "legacy trace tables are never rebuilt onto the layout 0022 now ships" do
-    # 0022's CREATE sorts otel_traces by (timestamp, trace_id) and partitions
-    # otel_trace_summaries by day. A warehouse created before that keeps its
-    # trace tables as they are, sorted or unpartitioned, with their rows.
-    for spans <- [
-          sorted(["trace_id", "span_id", "timestamp"], ["2025-01-02"], "`trace_id`, `timestamp`"),
-          old(["trace_id", "span_id", "timestamp"], ["2025-01-02"])
-        ] do
-      agent =
-        start_warehouse(%{
-          "otel_traces" => spans,
-          "otel_trace_summaries" => old(["trace_id", "timestamp"], ["2025-01-02"])
-        })
+  # 0022 now creates otel_traces sorted (timestamp, trace_id), the partitioned
+  # trace layout only a new warehouse gets. An existing warehouse's span table
+  # keeps the legacy layout 0022 shipped before: sorted (trace_id, timestamp).
+  @spans_columns ["trace_id", "span_id", "timestamp"]
+  @trace_retention %{migrations: Schema.migrations(), retention_days: [{"otel_traces", 30}]}
 
-      retention = [{"otel_traces", 30}, {"otel_trace_summaries", 30}]
-      assert run(agent, %{migrations: Schema.migrations(), retention_days: retention}) == :ok
+  test "an unpartitioned legacy span table is rebuilt onto the legacy layout" do
+    agent = start_warehouse(%{"otel_traces" => old(@spans_columns, ["2025-01-02"])})
+
+    assert run(agent, @trace_retention) == :ok
+
+    assert kinds(agent) == %{"otel_traces" => :partitioned}
+    assert tables(agent)["otel_traces"].sort_key == "`trace_id`, `timestamp`"
+    assert Enum.count(sent(agent), &(&1 =~ "SWAP WITH")) == 1
+  end
+
+  test "a span table rebuild an earlier release left after its swap is finished" do
+    agent =
+      start_warehouse(%{
+        "otel_traces" => sorted(@spans_columns, ["2025-01-02"], "`trace_id`, `timestamp`"),
+        "otel_traces__rebuild" => old(@spans_columns, ["2025-01-02"])
+      })
+
+    assert run(agent, @trace_retention) == :ok
+
+    assert kinds(agent) == %{"otel_traces" => :partitioned}
+    statements = sent(agent)
+    refute Enum.any?(statements, &(&1 =~ ~r/SWAP|CREATE TABLE/))
+    assert Enum.count(statements, &(&1 =~ "LEFT ANTI JOIN")) == 2
+    assert List.last(statements) == "DROP TABLE IF EXISTS warehouse.otel_traces__rebuild FORCE"
+  end
+
+  test "a span table on either trace layout is left alone" do
+    for sort_key <- ["`trace_id`, `timestamp`", "`timestamp`, `trace_id`"] do
+      spans = sorted(@spans_columns, ["2025-01-02"], sort_key)
+      agent = start_warehouse(%{"otel_traces" => spans})
+
+      assert run(agent, @trace_retention) == :ok
 
       assert sent(agent) == []
       assert tables(agent)["otel_traces"] == spans
@@ -977,7 +999,6 @@ defmodule ServiceRadar.Analytics.StarRocks.PartitionRebuildTest do
       |> Retention.days_by_table()
       |> Enum.filter(fn {table, _days} ->
         case shipped_create.(table) do
-          _create when table == "otel_traces" -> false
           nil -> false
           create -> create =~ ~r/(?:PRIMARY|UNIQUE)\s+KEY\s*\(/i
         end

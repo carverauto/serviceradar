@@ -50,6 +50,7 @@ defmodule ServiceRadar.Observability.TelemetryIndexRead do
   alias ServiceRadar.Analytics.StarRocks.Query
   alias ServiceRadar.Analytics.StarRocks.Readers
   alias ServiceRadar.Analytics.StarRocks.TraceLayout
+  alias ServiceRadar.Analytics.StarRocks.TraceSummaries
   alias ServiceRadar.Types.Jsonb
 
   # table name -> the subset of the resource's attribute names that warehouse
@@ -233,6 +234,7 @@ defmodule ServiceRadar.Observability.TelemetryIndexRead do
 
     with {:ok, where} <- where_clause(query.filter, available),
          {:ok, order} <- order_clause(query.sort, available) do
+      where = with_day_bounds(where, day_bounds(table, layout, query.filter))
       sql = build_sql(table, layout, select_attributes, where, order, query.limit, query.offset)
 
       case execute_warehouse(sql, query.context, opts) do
@@ -292,6 +294,54 @@ defmodule ServiceRadar.Observability.TelemetryIndexRead do
     do: Map.fetch!(@warehouse_columns, "otel_trace_summaries") -- [:day]
 
   defp warehouse_columns(table, _layout), do: Map.fetch!(@warehouse_columns, table)
+
+  # On the partitioned summary table, the `day` partitions a `timestamp`
+  # bound of the filter allows, from the row-key invariant `day <= timestamp`
+  # and `date(timestamp - H) <= day`. Only bounds every matching row obeys
+  # (top-level conjuncts) are used, and the timestamp predicate stays, so
+  # the rows kept, and the row ranked newest per trace, do not change.
+  defp day_bounds("otel_trace_summaries", :partitioned, filter), do: timestamp_bounds(filter)
+  defp day_bounds(_table, _layout, _filter), do: []
+
+  defp timestamp_bounds(%Ash.Filter{expression: expression}), do: timestamp_bounds(expression)
+
+  defp timestamp_bounds(%Ash.Query.BooleanExpression{op: :and, left: left, right: right}),
+    do: timestamp_bounds(left) ++ timestamp_bounds(right)
+
+  defp timestamp_bounds(%{__operator__?: true, operator: op, left: left, right: right}) do
+    with :timestamp <- filter_field(left),
+         {:ok, instant} <- utc_instant(right) do
+      lower =
+        if op in [:>=, :>, :==] do
+          floor = DateTime.shift(instant, second: -TraceSummaries.horizon_seconds())
+          day = DateTime.new!(DateTime.to_date(floor), ~T[00:00:00], "Etc/UTC")
+          ["`day` >= '#{datetime_literal(day)}'"]
+        else
+          []
+        end
+
+      upper = if op in [:<=, :<, :==], do: ["`day` <= '#{datetime_literal(instant)}'"], else: []
+      lower ++ upper
+    else
+      _ -> []
+    end
+  end
+
+  defp timestamp_bounds(_expression), do: []
+
+  defp filter_field(%Ref{relationship_path: []} = ref), do: Ref.name(ref)
+  defp filter_field(%{name: name}) when is_atom(name), do: name
+  defp filter_field(_other), do: nil
+
+  defp utc_instant(%DateTime{} = value), do: {:ok, DateTime.shift_zone!(value, "Etc/UTC")}
+  defp utc_instant(%NaiveDateTime{} = value), do: {:ok, DateTime.from_naive!(value, "Etc/UTC")}
+  defp utc_instant(_value), do: :error
+
+  defp with_day_bounds(where, []), do: where
+  defp with_day_bounds(nil, bounds), do: "WHERE " <> Enum.join(bounds, " AND ")
+
+  defp with_day_bounds("WHERE " <> sql, bounds),
+    do: "WHERE " <> Enum.join(bounds ++ [sql], " AND ")
 
   # The rows the request's filter keeps.
   defp filtered(table, where),

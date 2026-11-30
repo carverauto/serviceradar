@@ -74,8 +74,9 @@ The layout in `priv/starrocks/0022_otel_traces.sql` causes this:
   `otel_traces` and `otel_trace_summaries` on the partitioned layout, so a new
   install starts on it with no swap, copy or startup step. An existing
   warehouse already applied 0022 and keeps the existing (legacy) layout,
-  untouched: no DDL, no copy, and `PartitionRebuild` never rebuilds either
-  trace table (design Decision 7).
+  untouched: no DDL, no copy, and `PartitionRebuild` never moves it onto the
+  partitioned layout; it keeps rebuilding an unpartitioned span table onto
+  the legacy layout, as before (design Decision 7).
 - **One source of truth for the layout.** `TraceLayout` reads whether a
   warehouse is `legacy` or `partitioned` from the two trace tables' keys,
   cached per node for a minute. The summary writer, its expiry, retention, the
@@ -106,7 +107,7 @@ The layout in `priv/starrocks/0022_otel_traces.sql` causes this:
     partitioned trace tables)
   - `elixir/serviceradar_core/lib/serviceradar/analytics/starrocks/trace_layout.ex` (new)
   - `elixir/serviceradar_core/lib/serviceradar/analytics/starrocks/partition_rebuild.ex`
-    (never rebuilds the trace tables)
+    (rebuilds an existing span table onto the legacy layout only)
   - `elixir/serviceradar_core/lib/serviceradar/observability/telemetry_index_read.ex`
   - `elixir/serviceradar_core/lib/serviceradar/analytics/starrocks/trace_summaries.ex`
   - `elixir/serviceradar_core/lib/serviceradar/jobs/refresh_trace_summaries_worker.ex`
