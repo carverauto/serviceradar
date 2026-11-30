@@ -919,22 +919,13 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorker do
   end
 
   defp spans_ingested_after?(watermark, window_end, layout) do
-    if warehouse?() do
-      anchor = floor_anchor(watermark, window_end, layout)
-      warehouse_spans_ingested_after?(watermark, anchor, layout)
-    else
-      cnpg_spans_ingested_after?(watermark)
-    end
+    if warehouse?(),
+      do: warehouse_spans_ingested_after?(watermark, window_end, layout),
+      else: cnpg_spans_ingested_after?(watermark)
   end
 
-  # The instant the trailing probe's floor is `H` before: the run's end on
-  # the legacy layout; the watermark on the partitioned one, whose own
-  # candidate rule the probe applies.
-  defp floor_anchor(watermark, _window_end, :partitioned), do: watermark
-  defp floor_anchor(_watermark, window_end, _layout), do: window_end
-
-  defp warehouse_spans_ingested_after?(watermark, anchor, layout) do
-    case WarehouseSummaries.ingested_after?(watermark, anchor,
+  defp warehouse_spans_ingested_after?(watermark, window_end, layout) do
+    case WarehouseSummaries.ingested_after?(watermark, window_end,
            timeout: probe_timeout_ms(),
            layout: layout
          ) do

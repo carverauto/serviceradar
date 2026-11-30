@@ -412,30 +412,35 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
     # The worker's runs, chunk by chunk (RefreshTraceSummariesWorker), on the
     # partitioned layout: a run commits its end as the watermark.
 
-    test "a span the overlap reads again gets the same answer as in its first window", ctx do
-      within = "c031000000000000000000000000000c"
-      beyond = "d031000000000000000000000000000d"
+    test "an ingest time gets the same answer in its first window and in the overlap's replay",
+         ctx do
+      # Two equivalent pairs, ingested at 10:02: one span exactly H after its
+      # timestamp, one eight minutes later than that. Each pair has its own
+      # traces, so each window is judged on rows only it can write.
+      first_within = "c031000000000000000000000000000c"
+      first_beyond = "d031000000000000000000000000000d"
+      replay_within = "c032000000000000000000000000000c"
+      replay_beyond = "d032000000000000000000000000000d"
 
-      # The first run, 10:00 to 10:03, reads 09:58-10:03.
+      pair = fn within, beyond ->
+        [
+          span(within, "s", at(-2, ~T[06:02:00]), created: at(-2, ~T[10:02:00])),
+          span(beyond, "s", at(-2, ~T[05:54:00]), created: at(-2, ~T[10:02:00]))
+        ]
+      end
+
+      # The first run, 10:00 to 10:03, reads 09:58-10:03 with its pair visible.
+      spans!(ctx, pair.(first_within, first_beyond))
       assert :ok = worker_run(ctx, at(-2, ~T[10:00:00]), at(-2, ~T[10:03:00]))
+      assert rows_of(ctx, first_within) == [{first_within, day(-2), at(-2, ~T[06:02:00]), 1}]
+      assert rows_of(ctx, first_beyond) == []
 
-      # Committed after that run read the window, both ingested at 10:02
-      # inside it: one exactly H after its timestamp, one eight minutes
-      # later than that.
-      spans!(ctx, [
-        span(within, "s", at(-2, ~T[06:02:00]), created: at(-2, ~T[10:02:00])),
-        span(beyond, "s", at(-2, ~T[05:54:00]), created: at(-2, ~T[10:02:00]))
-      ])
-
-      # The next run's window, 10:01-10:05, reads that ingest time again.
+      # The other pair is committed after that run read the window; the next
+      # run's window, 10:01-10:05, reads its ingest time again.
+      spans!(ctx, pair.(replay_within, replay_beyond))
       assert :ok = worker_run(ctx, at(-2, ~T[10:03:00]), at(-2, ~T[10:05:00]))
-      assert rows_of(ctx, within) == [{within, day(-2), at(-2, ~T[06:02:00]), 1}]
-      assert rows_of(ctx, beyond) == []
-
-      # The first window, run again with both visible, agrees.
-      assert :ok = worker_run(ctx, at(-2, ~T[10:00:00]), at(-2, ~T[10:03:00]))
-      assert rows_of(ctx, within) == [{within, day(-2), at(-2, ~T[06:02:00]), 1}]
-      assert rows_of(ctx, beyond) == []
+      assert rows_of(ctx, replay_within) == [{replay_within, day(-2), at(-2, ~T[06:02:00]), 1}]
+      assert rows_of(ctx, replay_beyond) == []
     end
 
     test "a span that arrived H after its timestamp in a later window of the run is summarized",

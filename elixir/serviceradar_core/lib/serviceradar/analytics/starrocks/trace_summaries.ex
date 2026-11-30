@@ -177,7 +177,8 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
   with them about a span that sits right at the candidate floor. With
   `layout: :partitioned` it counts only a span that arrived at most `H`
   after its `timestamp`, the partitioned candidate rule; the partitioned
-  worker passes the watermark as `to`, a bound that rule implies.
+  worker passes the run's end, the watermark it commits, a bound that rule
+  implies.
   """
   @spec ingested_after?(DateTime.t(), DateTime.t(), keyword()) ::
           {:ok, boolean()} | {:error, term()}
