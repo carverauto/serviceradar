@@ -570,7 +570,7 @@ actions:
     # Redirects work to pods in the self hosted cluster.
     self_hosted: true
 
-    # The pull-request fleet: four executors (32Gi/8 CPU requests each, one runner apiece), Helm
+    # The pull-request fleet: five executors (32Gi/8 CPU requests each, one runner apiece), Helm
     # release `buildbuddy-workflows-pr`. BazelCI and its two database actions run on it in
     # parallel. Matched against the executor's `poolName`, so the two must match at all times.
     pool: "workflows-pr"
@@ -709,7 +709,7 @@ actions:
     # Redirects work to pods in the self hosted cluster.
     self_hosted: true
 
-    # The pull-request fleet: four executors (32Gi/8 CPU requests each, one runner apiece), Helm
+    # The pull-request fleet: five executors (32Gi/8 CPU requests each, one runner apiece), Helm
     # release `buildbuddy-workflows-pr`. BazelCI and its two database actions run on it in
     # parallel. Matched against the executor's `poolName`, so the two must match at all times.
     pool: "workflows-pr"
@@ -747,11 +747,14 @@ actions:
       # Writes /tmp/serviceradar-skip-core-integration when no target of this action depends on a changed file.
       # Always exits 0; any doubt runs the lifecycle.
       - run: python3 build/ci/select_integration_actions.py --action core
+      # Skipped runs exit before Bazel starts, so they free the shared executor in seconds.
       - run: >-
+          [ -e "${SERVICERADAR_SKIP_MARKER:-/tmp/serviceradar-skip-core-integration}" ] ||
           bazel run -c opt --config=ci //build/ci:verify_git_metadata --
           --expected-commit "$(git rev-parse HEAD)"
       # Put Harbor credentials into ~/.docker/config.json, for rules_oci's registry fetches.
       - run: >-
+          [ -e "${SERVICERADAR_SKIP_MARKER:-/tmp/serviceradar-skip-core-integration}" ] ||
           bazel run -c opt --config=ci --//build:enable_integration_tests //:buildbuddy_setup_docker_auth --verbose_failures
 
       # The database lifecycle. ONE step: the invocations share a shell, and BuildBuddy has no
@@ -1042,7 +1045,7 @@ actions:
     # Redirects work to pods in the self hosted cluster.
     self_hosted: true
 
-    # The pull-request fleet: four executors (32Gi/8 CPU requests each, one runner apiece), Helm
+    # The pull-request fleet: five executors (32Gi/8 CPU requests each, one runner apiece), Helm
     # release `buildbuddy-workflows-pr`. BazelCI and its two database actions run on it in
     # parallel. Matched against the executor's `poolName`, so the two must match at all times.
     pool: "workflows-pr"
@@ -1074,11 +1077,14 @@ actions:
       # Writes /tmp/serviceradar-skip-web-ng-db when no target of this action depends on a changed file.
       # Always exits 0; any doubt runs the lifecycle.
       - run: python3 build/ci/select_integration_actions.py --action web_ng
+      # Skipped runs exit before Bazel starts, so they free the shared executor in seconds.
       - run: >-
+          [ -e "${SERVICERADAR_SKIP_MARKER:-/tmp/serviceradar-skip-web-ng-db}" ] ||
           bazel run -c opt --config=ci //build/ci:verify_git_metadata --
           --expected-commit "$(git rev-parse HEAD)"
       # Put Harbor credentials into ~/.docker/config.json, for rules_oci's registry fetches.
       - run: >-
+          [ -e "${SERVICERADAR_SKIP_MARKER:-/tmp/serviceradar-skip-web-ng-db}" ] ||
           bazel run -c opt --config=ci --//build:enable_integration_tests //:buildbuddy_setup_docker_auth --verbose_failures
 
       # The database lifecycle. ONE step: the invocations share a shell, and BuildBuddy has no
