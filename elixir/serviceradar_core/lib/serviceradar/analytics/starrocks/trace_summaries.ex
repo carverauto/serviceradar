@@ -364,15 +364,13 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
   defp covered(ctx, bounds) do
     sql = """
     WITH cand AS (#{candidates_sql(ctx)})
-    SELECT COUNT(*) FROM cand
+    SELECT 1 FROM cand
     WHERE NOT #{on_dates("`timestamp`", bounds.dates, 0)}
+    LIMIT 1
     """
 
     with {:ok, %{rows: rows}} <- run(sql, ctx.opts) do
-      case rows |> single() |> to_integer() do
-        0 -> :ok
-        missed -> {:error, {:trace_summaries_bounds_missed, missed}}
-      end
+      if rows == [], do: :ok, else: {:error, :trace_summaries_bounds_missed}
     end
   end
 
@@ -570,9 +568,6 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
   defp single([[value | _] | _]), do: value
   defp single(_rows), do: nil
 
-  defp to_integer(value) when is_integer(value), do: value
-  defp to_integer(nil), do: 0
-  defp to_integer(value), do: value |> to_string() |> String.to_integer()
 
   defp to_datetime(%DateTime{} = value), do: value
   defp to_datetime(%NaiveDateTime{} = value), do: DateTime.from_naive!(value, "Etc/UTC")

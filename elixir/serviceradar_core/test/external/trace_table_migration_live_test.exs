@@ -296,7 +296,7 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
 
       opts = Keyword.put(builder_opts(ctx), :query, query)
 
-      assert {:error, {:trace_summaries_bounds_missed, 1}} =
+      assert {:error, :trace_summaries_bounds_missed} =
                TraceSummaries.upsert(at(-3, ~T[10:00:00]), at(-3, ~T[10:01:00]), 30, opts)
 
       assert rows_of(ctx, selected) == [{selected, day(-3), at(-3, ~T[10:00:00]), 1}]
@@ -705,10 +705,11 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
             "(trace_id, day, `timestamp`, span_count, error_count, refreshed_at, created_at) VALUES " <>
             Enum.map_join(
               [
-                # a and b tie on timestamp; d has a newer row outside the window.
-                {b, day(-2), at(-2, ~T[10:00:00])},
+                # b and c tie on timestamp across the page boundary; d has a
+                # newer row outside the window.
                 {a, day(-2), at(-2, ~T[10:00:00])},
                 {c, day(-2), at(-2, ~T[09:00:00])},
+                {b, day(-2), at(-2, ~T[09:00:00])},
                 {d, day(-2), at(-2, ~T[08:00:00])},
                 {d, day(-1), at(-1, ~T[10:00:00])}
               ],
