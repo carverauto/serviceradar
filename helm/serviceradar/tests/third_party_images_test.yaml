@@ -295,3 +295,31 @@ tests:
       - failedTemplate:
           errorMessage: image.thirdParty.mysql.repository is required
         template: templates/starrocks-catalog-job.yaml
+
+  # YAML parses an unquoted 3.10 as the float 3.1; rendering it would silently
+  # pull a different image.
+  - it: fails on an unquoted fractional third-party tag
+    set:
+      image.thirdParty.alpine.tag: 3.10
+    asserts:
+      - failedTemplate:
+          errorMessage: "image.thirdParty.alpine.tag must be quoted: YAML reads it as the number 3.1"
+        template: templates/log-collector.yaml
+
+  - it: fails on an unquoted fractional NATS tag
+    set:
+      image.tags.nats: 2.10
+    asserts:
+      - failedTemplate:
+          errorMessage: "image.tags.nats must be quoted: YAML reads it as the number 2.1"
+        template: templates/nats.yaml
+
+  - it: renders a whole-number third-party tag
+    set:
+      image.thirdParty.busybox.tag: 2
+    asserts:
+      - equal:
+          path: spec.template.spec.initContainers[0].image
+          value: busybox:2
+        template: templates/web.yaml
+        documentSelector: {path: kind, value: Deployment}
