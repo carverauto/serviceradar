@@ -351,8 +351,38 @@ for the failure mode and recovery instructions.
 - If `secrets.autoGenerate=false`, your pre-created secret must also include `edge-onboarding-key`, `cluster-cookie`, `web-ng-secret-key-base`, and the other runtime keys expected by the chart.
 - For runtime certificate and NATS signing key provisioning on install and upgrade, see the [in-chart certificate generator](../../docs/docs/tls-security.md#in-chart-certificate-generator).
 - The chart does not generate image pull secrets. Published images pull anonymously, so none is required; set `image.registryPullSecret=""` to drop the default `registry-carverauto-dev-cred` reference, or create that secret (or override the name) when pulling through an authenticated mirror. Keep a real secret name there if you enable `argocdImageUpdater.pullSecretReader`, whose Role needs one.
-- Third-party images the chart renders (NATS, the alpine/busybox init containers, the mysql client in the StarRocks hook Jobs, kubectl) are set under `image.thirdParty.<name>.repository`/`.tag`; the NATS tag stays `image.tags.nats`. Dgraph, gobgp and the TURN relay keep their own `dgraph.image`, `gobgp.image` and `webrtc.turnServer.image`. To pull through a mirror, override only the repositories, so chart upgrades still move the tags; for a Docker Hub proxy that usually means `library/` for official images (e.g. `<mirror>/dockerhub/library/nats`). Quote version tags in values files (`tag: "3.20"`): YAML reads an unquoted `3.20` as the number 3.2, and the chart refuses to render such a tag. Some optional workloads take their image from a separate key that `dgraph.image` and `gobgp.image` do not cover; override these too when they are enabled: `dgraph.backups.image` (backup CronJobs), `dgraph.alpha.initContainers.init.image` (Alpha init container), `dgraph.ratel.image` (Ratel) and `faker.gobgp.image` (faker's gobgp init container). Every pod that pulls one of these carries `image.registryPullSecret`. The Dgraph subchart (backup CronJobs included) cannot read it: its pods carry a non-empty `global.imagePullSecrets` (secret names or `{name: ...}` entries), otherwise `dgraph.image.pullSecrets`, so set one of them when `dgraph.image` points at an authenticated mirror.
 - The in-cluster agent writes mutable checker config, cache files, and managed release payloads under `/var/lib/serviceradar`; keep the default PVC-backed `agent.*Storage` settings enabled in Kubernetes production environments.
+
+### Mirroring third-party images
+
+Use `image.thirdParty.<name>.repository` for `nats`, `alpine`, `busybox`, `mysql`,
+and `kubectl`. NATS continues to use `image.tags.nats` for its tag. The other
+images in this list use `image.thirdParty.<name>.tag`. For a mirror that carries the same tags as
+upstream, override only the repositories so chart upgrades continue to select
+the tags. Docker Hub proxies typically use `library/` for official images,
+for example `<mirror>/dockerhub/library/nats`.
+
+When upgrading with `helm upgrade --reuse-values` from a chart that predates
+`image.thirdParty`, missing settings use the previous image defaults. Any
+existing `image.tags.nats` override still applies.
+
+Quote version tags in values files, for example `tag: "3.20"`. YAML parses an
+unquoted `3.20` as `3.2`, which the chart rejects.
+
+Dgraph, GoBGP, and the TURN relay use `dgraph.image`, `gobgp.image`, and
+`webrtc.turnServer.image` respectively. Set the separate image overrides for
+any of these optional workloads you enable:
+
+- Dgraph backup CronJobs use `dgraph.backups.image`.
+- The Dgraph Alpha init container uses `dgraph.alpha.initContainers.init.image`.
+- Ratel uses `dgraph.ratel.image`.
+- The faker GoBGP init container uses `faker.gobgp.image`.
+
+For authenticated mirrors, set `image.registryPullSecret` as described above
+for ServiceRadar chart pods. For Dgraph pods, including the backup CronJobs,
+set `global.imagePullSecrets` to a non-empty list of secret names or
+`{name: ...}` entries. If that list is empty or unset, Dgraph uses
+`dgraph.image.pullSecrets`, a list of secret names.
 
 ### CNPG telemetry retention
 

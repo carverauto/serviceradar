@@ -154,10 +154,9 @@ Usage: {{ include "serviceradar.thirdPartyImage" (dict "Values" .Values "name" "
 {{- end -}}
 
 {{/*
-Pod-level imagePullSecrets for image.registryPullSecret. Every pod that pulls an
-image from a registry that may be private renders this, third-party images
-included, so pointing image.thirdParty.* at an authenticated mirror needs no
-further template change.
+Apply the same pod credential to first-party and third-party images rendered
+by ServiceRadar templates, including hooks. Dgraph resolves its credentials
+through its own helper.
 */}}
 {{- define "serviceradar.imagePullSecrets" -}}
 {{- if .Values.image.registryPullSecret }}
