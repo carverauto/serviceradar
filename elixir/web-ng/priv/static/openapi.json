@@ -16814,7 +16814,11 @@
             "properties": {
               "day": {
                 "anyOf": [
-                  {},
+                  {
+                    "format": "date-time",
+                    "nullable": true,
+                    "type": "string"
+                  },
                   {
                     "type": "null"
                   }

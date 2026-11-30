@@ -244,14 +244,20 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
       # start (20:00) rewrites the Monday row; the Tuesday span, in both
       # windows, stays with the Tuesday row created first.
       spans!(ctx, [span(trace, "m2", at(-3, ~T[19:59:30]), created: at(-3, ~T[23:57:30]))])
+      tuesday_refreshed = refreshed_at(ctx, trace, day(-2))
+      later = at(-1, ~T[12:05:00])
 
       assert {:ok, _} =
                TraceSummaries.upsert(
                  at(-3, ~T[23:56:00]),
                  at(-3, ~T[23:58:00]),
                  30,
-                 stamp.(300_000)
+                 Keyword.put(stamp.(300_000), :now, later)
                )
+
+      # Only the rewritten Monday row carries the later refresh.
+      assert DateTime.compare(to_utc(refreshed_at(ctx, trace, day(-3))), later) == :eq
+      assert refreshed_at(ctx, trace, day(-2)) == tuesday_refreshed
 
       assert rows_of(ctx, trace) == [
                {trace, day(-3), at(-3, ~T[19:59:30]), 2},
@@ -697,8 +703,8 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
 
     test "pages partitioned traces in one total order, ties broken by trace id", ctx do
       fresh_warehouse!(ctx)
-      [a, b, c, d, e] =
-        for p <- ~w(a b c d e), do: p <> "017000000000000000000000000000" <> p
+      [a, b, c, d, e, f] =
+        for p <- ~w(a b c d e f), do: p <> "017000000000000000000000000000" <> p
 
       {:ok, _} =
         ctx.query.(
@@ -709,14 +715,15 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
                 # b and c tie on timestamp across the page boundary. d's
                 # matching row is on day -3 and its newer row, outside the
                 # window, on day -2, the day of c on the same page: only the
-                # (trace_id, day) pair keeps that row out. e, far outside the
-                # window, adds a partition the page must not read.
+                # (trace_id, day) pair keeps that row out. e and f, after and
+                # before the window, add partitions the page must not read.
                 {a, day(-2), at(-2, ~T[10:00:00])},
                 {c, day(-2), at(-2, ~T[09:00:00])},
                 {b, day(-2), at(-2, ~T[09:00:00])},
                 {d, day(-3), at(-3, ~T[23:00:00])},
                 {d, day(-2), at(-2, ~T[13:00:00])},
-                {e, day(0), at(0, ~T[00:30:00])}
+                {e, day(0), at(0, ~T[00:30:00])},
+                {f, day(-6), at(-6, ~T[10:00:00])}
               ],
               ", ",
               fn {trace, on_day, ts} ->
@@ -726,6 +733,7 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
         )
 
       actor = SystemActor.system(:trace_table_migration_live_test)
+      from = at(-3, ~T[12:00:00])
       to = at(-2, ~T[12:00:00])
 
       {recording, sent} = recording(ctx.query)
@@ -734,7 +742,7 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
         assert {:ok, %Offset{results: rows, count: 4}} =
                  OtelTraceSummary
                  |> Ash.Query.for_read(:api_index, %{}, actor: actor)
-                 |> Ash.Query.filter(timestamp <= ^to)
+                 |> Ash.Query.filter(timestamp >= ^from and timestamp <= ^to)
                  |> Ash.Query.sort(timestamp: :desc)
                  |> Ash.Query.set_context(%{starrocks_query: recording})
                  |> Ash.read(actor: actor, page: [limit: 2, offset: offset, count: true])
@@ -746,7 +754,8 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
       assert page.(2) == [{c, day(-2)}, {d, day(-3)}]
 
       # StarRocks' own plan: every scan of the summary table in the page
-      # statement, the payload's included, leaves out e's day.
+      # statement, the payload's included, reads only days -3 and -2 of the
+      # four, leaving out e's day after the window and f's before it.
       statement = sent.() |> Enum.filter(&String.starts_with?(&1, "WITH page AS")) |> List.last()
       {:ok, %{rows: plan}} = ctx.query.("EXPLAIN " <> statement)
       plan = Enum.map_join(plan, "\n", fn [line | _] -> to_string(line) end)
@@ -763,7 +772,7 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
         end)
 
       assert length(scans) >= 2
-      assert Enum.all?(scans, fn {selected, total} -> total == 3 and selected <= 2 end)
+      assert Enum.all?(scans, fn {selected, total} -> total == 4 and selected <= 2 end)
     end
   end
 

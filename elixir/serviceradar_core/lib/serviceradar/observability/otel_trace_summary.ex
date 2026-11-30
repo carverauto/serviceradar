@@ -96,7 +96,7 @@ defmodule ServiceRadar.Observability.OtelTraceSummary do
       description "Unique trace identifier"
     end
 
-    attribute :day, :utc_datetime_usec do
+    attribute :day, :utc_datetime do
       public? true
       select_by_default? false
       filterable? false

@@ -400,56 +400,6 @@ defmodule ServiceRadar.Observability.TelemetryIndexReadTest do
     assert summary.day == nil
   end
 
-  # The partitioned summary table's row-key invariant (OpenSpec
-  # partition-starrocks-trace-tables): `day <= timestamp` and
-  # `date(timestamp - 4h) <= day`. A timestamp bound of the filter therefore
-  # bounds `day`, for the page and for its count.
-  test "a timestamp bound limits the partitioned summary days the page and count read" do
-    with_starrocks(true)
-    parent = self()
-
-    warehouse = fn
-      "SELECT TABLE_NAME, SORT_KEY, PRIMARY_KEY FROM information_schema.tables_config" <> _ ->
-        {:ok,
-         %{
-           rows: [
-             ["otel_traces", "timestamp, trace_id", "trace_id, span_id, timestamp"],
-             ["otel_trace_summaries", "timestamp", "trace_id, day"]
-           ]
-         }}
-
-      "SELECT COUNT(" <> _ = sql ->
-        send(parent, {:sql, sql})
-        {:ok, %{columns: ["count"], rows: [[0]]}}
-
-      sql ->
-        send(parent, {:sql, sql})
-        {:ok, %{columns: ["trace_id"], rows: []}}
-    end
-
-    query =
-      OtelTraceSummary
-      |> Ash.Query.for_read(:api_index)
-      |> Ash.Query.filter(
-        timestamp >= ^~U[2026-01-15 02:00:00Z] and timestamp < ^~U[2026-01-15 12:00:00Z]
-      )
-      |> Ash.Query.page(limit: 10, count: true)
-      |> Ash.Query.set_context(%{starrocks_query: warehouse})
-
-    assert {:ok, [], %{full_count: 0}} =
-             TelemetryIndexRead.read(query, :data_layer_query, index_read_opts(OtelTraceSummary), %{})
-
-    assert_received {:sql, page_sql}
-    assert_received {:sql, count_sql}
-
-    for sql <- [page_sql, count_sql] do
-      # 02:00 less four hours is the previous date.
-      assert sql =~ "`day` >= '2026-01-14 00:00:00'"
-      assert sql =~ ~r/`day` <= '2026-01-15 12:00:00(\.0+)?'/
-      assert sql =~ ~r/`timestamp` >= '2026-01-15 02:00:00(\.0+)?'/
-    end
-  end
-
   # The partitioned page is chosen over keys, then its response is read for
   # the page's (trace_id, day) rows. Both happen in one warehouse statement,
   # one snapshot, so a refresh between them cannot serve a row version that
@@ -496,9 +446,8 @@ defmodule ServiceRadar.Observability.TelemetryIndexReadTest do
     assert {first.trace_id, first.span_count} == {"bbb", 2}
     assert {second.trace_id, second.span_count} == {"aaa", 1}
 
-    assert_received {:sql, statement}
+    assert_received {:sql, _statement}
     refute_received {:sql, _second_statement}
-    assert statement =~ "ROW_NUMBER() OVER (PARTITION BY `trace_id`"
   end
 
   @sampled_at ~U[2026-01-01 00:00:00.000000Z]

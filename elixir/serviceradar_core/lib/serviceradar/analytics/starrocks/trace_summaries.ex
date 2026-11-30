@@ -565,7 +565,7 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
     end
   end
 
-  defp single([[value | _] | _]), do: value
+  defp single([[value]]), do: value
   defp single(_rows), do: nil
 
 
