@@ -92,6 +92,54 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorkerDbTest do
       assert stored_watermark() == watermark
     end
 
+    test "that fails its check after writing leaves the watermark, and its retry writes again" do
+      test = self()
+      {:ok, checks} = Agent.start_link(fn -> 0 end)
+      now = DateTime.utc_now()
+      day = now |> DateTime.to_date() |> NaiveDateTime.new!(~T[00:00:00])
+      stamp = DateTime.to_naive(now)
+
+      partitioned_warehouse!(fn sql ->
+        cond do
+          sql =~ ~r/^\s*INSERT/i ->
+            send(test, {:insert, sql})
+            {:ok, %{num_rows: 1, rows: []}}
+
+          sql =~ "MIN(`timestamp`), MAX(`timestamp`)" ->
+            {:ok, %{num_rows: 1, rows: [[day, stamp, stamp]]}}
+
+          # The check after the write: a selected span arrived after the
+          # read, on the first run only.
+          sql =~ "WHERE NOT (" ->
+            first? = Agent.get_and_update(checks, &{&1 == 0, &1 + 1})
+            {:ok, %{num_rows: 0, rows: if(first?, do: [[1]], else: [])}}
+
+          # The work gate; the trailing probe, with no upper bound, finds nothing.
+          sql =~ "created_at <=" ->
+            {:ok, %{num_rows: 1, rows: [[1]]}}
+
+          true ->
+            {:ok, %{num_rows: 0, rows: []}}
+        end
+      end)
+
+      watermark = stored_watermark()
+      first_window = window_literal(DateTime.shift(watermark, second: -120))
+
+      assert {:error, :trace_summaries_bounds_missed} =
+               RefreshTraceSummariesWorker.perform(%Oban.Job{})
+
+      assert_received {:insert, insert}
+      assert insert =~ "created_at > #{first_window}"
+      assert stored_watermark() == watermark
+
+      # The retry reads and writes the same first window, then commits.
+      assert :ok = RefreshTraceSummariesWorker.perform(%Oban.Job{})
+      assert_received {:insert, retried}
+      assert retried =~ "created_at > #{first_window}"
+      assert DateTime.after?(stored_watermark(), watermark)
+    end
+
     test "with no watermark stored stores the initial one and ends without a warehouse read" do
       test = self()
 
@@ -308,6 +356,13 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorkerDbTest do
     config = previous |> Keyword.put(:enabled, true) |> Keyword.put(:mysql, mysql)
     Application.put_env(:serviceradar_core, starrocks, config)
     TraceLayout.forget()
+  end
+
+  defp window_literal(%DateTime{} = instant) do
+    naive = DateTime.to_naive(instant)
+    {micros, _precision} = naive.microsecond
+    fraction = micros |> Integer.to_string() |> String.pad_leading(6, "0")
+    "'" <> Calendar.strftime(naive, "%Y-%m-%d %H:%M:%S") <> "." <> fraction <> "'"
   end
 
   defp stored_watermark do

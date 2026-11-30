@@ -27,7 +27,6 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
   alias ServiceRadar.Analytics.StarRocks.SchemaMigrator
   alias ServiceRadar.Analytics.StarRocks.TraceLayout
   alias ServiceRadar.Analytics.StarRocks.TraceSummaries
-  alias ServiceRadar.Jobs.RefreshTraceSummariesWorker
   alias ServiceRadar.Observability.OtelTraceSummary
 
   require Ash.Query
@@ -222,8 +221,10 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
 
       assert [insert] = Enum.filter(sent.(), &(&1 =~ ~r/^\s*INSERT/i))
 
-      # StarRocks' own plan: every read of the span table skips the day
-      # between, so it selects at most two of its three partitions.
+      # StarRocks' own plan for the write: its every read of the span table
+      # skips the day between, so it selects at most two of its three
+      # partitions. (The reads that find the dates, and the check after the
+      # write, have no upper bound, so that they see a future-stamped span.)
       {:ok, %{rows: plan}} = ctx.query.("EXPLAIN " <> insert)
       plan = Enum.map_join(plan, "\n", fn [line | _] -> to_string(line) end)
 
@@ -409,8 +410,8 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
       end
     end
 
-    # The worker's runs, chunk by chunk (RefreshTraceSummariesWorker), on the
-    # partitioned layout: a run commits its end as the watermark.
+    # The windows the worker's runs read again: the replay overlap and the
+    # retry of a failed run.
 
     test "an ingest time gets the same answer in its first window and in the overlap's replay",
          ctx do
@@ -429,35 +430,25 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
         ]
       end
 
-      # The first run, 10:00 to 10:03, reads 09:58-10:03 with its pair visible.
+      # The first window, 09:58-10:03, read with its pair visible.
       spans!(ctx, pair.(first_within, first_beyond))
-      assert :ok = worker_run(ctx, at(-2, ~T[10:00:00]), at(-2, ~T[10:03:00]))
+      refresh!(ctx, at(-2, ~T[09:58:00]), at(-2, ~T[10:03:00]))
       assert rows_of(ctx, first_within) == [{first_within, day(-2), at(-2, ~T[06:02:00]), 1}]
       assert rows_of(ctx, first_beyond) == []
 
-      # The other pair is committed after that run read the window; the next
-      # run's window, 10:01-10:05, reads its ingest time again.
+      # The other pair is committed after that window was read; the next
+      # window, 10:01-10:05, reads its ingest time again.
       spans!(ctx, pair.(replay_within, replay_beyond))
-      assert :ok = worker_run(ctx, at(-2, ~T[10:03:00]), at(-2, ~T[10:05:00]))
+      refresh!(ctx, at(-2, ~T[10:01:00]), at(-2, ~T[10:05:00]))
       assert rows_of(ctx, replay_within) == [{replay_within, day(-2), at(-2, ~T[06:02:00]), 1}]
       assert rows_of(ctx, replay_beyond) == []
     end
 
-    test "a span that arrived H after its timestamp in a later window of the run is summarized",
+    test "a window that failed on a span written after its read summarizes it when run again",
          ctx do
-      trace = "c030000000000000000000000000000c"
-      # Windows from 09:58: 09:58-10:03, 10:03-10:08; the span is ingested
-      # at 10:05, in the second, exactly H after its timestamp.
-      spans!(ctx, [span(trace, "s", at(-2, ~T[06:05:00]), created: at(-2, ~T[10:05:00]))])
-
-      assert :ok = worker_run(ctx, at(-2, ~T[10:00:00]), at(-2, ~T[10:08:00]))
-      assert rows_of(ctx, trace) == [{trace, day(-2), at(-2, ~T[06:05:00]), 1}]
-    end
-
-    test "a failed run retries with the same floor and summarizes the span it missed", ctx do
       selected = "a025000000000000000000000000000a"
       late = "b026000000000000000000000000000b"
-      watermark = at(-4, ~T[03:05:00])
+      from = at(-4, ~T[03:03:00])
       # Ingested at 03:03:40, so its floor is 23:03:40 the day before.
       floor = at(-5, ~T[23:03:40])
 
@@ -466,14 +457,16 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
       # Visible only after the write, at the floor, ingested inside the window.
       outlier = span(late, "x", floor, created: at(-4, ~T[03:03:40]))
       query = after_statement(ctx, ~r/^\s*INSERT/i, [outlier])
+      opts = Keyword.put(builder_opts(ctx), :query, query)
 
       assert {:error, :trace_summaries_bounds_missed} =
-               worker_run(ctx, watermark, at(-4, ~T[03:04:00]), query: query)
+               TraceSummaries.upsert(from, at(-4, ~T[03:04:00]), 30, opts)
 
       assert rows_of(ctx, late) == []
 
-      # Nothing was committed, so the retry, later, runs the same first window.
-      assert :ok = worker_run(ctx, watermark, at(-4, ~T[03:04:10]))
+      # The worker commits no watermark for a failed run, so its retry reads
+      # the same window again.
+      refresh!(ctx, from, at(-4, ~T[03:04:10]))
       assert rows_of(ctx, late) == [{late, DateTime.to_date(floor), floor, 1}]
     end
 
@@ -964,25 +957,6 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
 
       result
     end
-  end
-
-  # One worker run on the partitioned layout from `watermark` to `now`: the
-  # worker's windows, each gated and written. The caller commits `now` as
-  # the watermark when it returns :ok.
-  defp worker_run(ctx, watermark, now, extra \\ []) do
-    opts = Keyword.merge(builder_opts(ctx), [layout: :partitioned] ++ extra)
-
-    watermark
-    |> RefreshTraceSummariesWorker.refresh_windows(now)
-    |> Enum.reduce_while(:ok, fn {from, to}, :ok ->
-      with {:ok, true} <- TraceSummaries.any_ingested?(from, to, opts),
-           {:ok, _written} <- TraceSummaries.upsert(from, to, 30, opts) do
-        {:cont, :ok}
-      else
-        {:ok, false} -> {:cont, :ok}
-        {:error, reason} -> {:halt, {:error, reason}}
-      end
-    end)
   end
 
   # The legacy span table's columns, as the earlier 0022 created them.

@@ -58,9 +58,10 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
   of it, and a retry all give the same answer for the same ingest time. The
   statements also carry the bound it implies, `timestamp >= from - H`, so
   that StarRocks prunes partitions. A run reads the dates of the selected
-  spans, so every later statement is bounded to the partitions those dates
-  need (a span far from the others does not widen it to the days between),
-  then writes once, in one `INSERT` that:
+  spans, so the write reads only the partitions those dates need (a span far
+  from the others does not widen it to the days between); that read and the
+  check after the write have no upper bound, so they find a future-stamped
+  span. It then writes once, in one `INSERT` that:
 
     1. finds each selected span's owner among the existing rows of its trace;
     2. for a trace with selected spans no existing row owns, makes a
@@ -349,10 +350,10 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
   end
 
   # The dates of the selected spans and their exact time range, or :none
-  # when nothing is selected. Every later statement is bounded by the dates,
-  # date by date, so a span far from the others does not widen the read to
-  # the days between; the check after the write also holds to the time
-  # range. The date of `from - H`, the earliest a candidate can be stamped,
+  # when nothing is selected. The write is bounded by the dates, date by
+  # date, so a span far from the others does not widen its read to the days
+  # between; the check after the write holds the selection to the dates and
+  # the time range. The date of `from - H`, the earliest a candidate can be stamped,
   # is always among the dates, so a span stamped that early that arrives on
   # a date the read did not see is still written.
   #

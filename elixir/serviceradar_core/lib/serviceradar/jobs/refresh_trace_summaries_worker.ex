@@ -804,11 +804,10 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorker do
     end
   end
 
-  @doc false
   # The ingest windows of a run from `watermark` to `now`: the first starts
   # the replay overlap before the watermark, each later one where the
   # previous ended.
-  def refresh_windows(watermark, now) do
+  defp refresh_windows(watermark, now) do
     watermark
     |> DateTime.shift(second: -@watermark_overlap_seconds)
     |> build_windows(now)
