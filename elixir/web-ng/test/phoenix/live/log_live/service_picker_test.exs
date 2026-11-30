@@ -290,16 +290,18 @@ defmodule ServiceRadarWebNGWeb.LogLive.ServicePickerTest do
 
       queries = srql_queries()
 
-      assert "in:otel_traces time:last_24h rollup_stats:summary" in queries
+      assert "in:otel_traces time:last_6h rollup_stats:summary" in queries
       refute Enum.any?(queries, &(&1 =~ "in:otel_trace_summaries" and &1 =~ "stats:"))
 
       assert has_element?(lv, "#traces-card-total", "900")
       assert has_element?(lv, "#traces-card-errors", "9")
       refute has_element?(lv, ~s(#traces-summary-cards [data-role="all-services"]))
 
-      # The rollup counted the last 24 hours, so that is what the cards list.
-      assert card_query(lv, "traces-card-errors") =~ "time:last_24h"
-      refute card_query(lv, "traces-card-errors") =~ "time:last_6h"
+      # The rollup counted the list's six hours, so that is what the cards list.
+      for card <- ~w(traces-card-total traces-card-successful traces-card-errors traces-card-error-rate) do
+        assert card_query(lv, card) =~ "time:last_6h"
+        refute card_query(lv, card) =~ "last_24h"
+      end
     end
 
     defp card_query(lv, id) do

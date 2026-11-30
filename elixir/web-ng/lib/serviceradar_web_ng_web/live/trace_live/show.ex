@@ -76,8 +76,7 @@ defmodule ServiceRadarWebNGWeb.TraceLive.Show do
     value = String.trim(value)
 
     with {:error, _} <- Date.from_iso8601(value),
-         {:error, _} <- naive_date(value),
-         {:error, _} <- zoned_date(value) do
+         {:error, _} <- naive_date(value) do
       :error
     end
   end
@@ -95,13 +94,6 @@ defmodule ServiceRadarWebNGWeb.TraceLive.Show do
 
   defp naive_date(value) do
     with {:ok, naive} <- NaiveDateTime.from_iso8601(value), do: {:ok, NaiveDateTime.to_date(naive)}
-  end
-
-  defp zoned_date(value) do
-    case DateTime.from_iso8601(value) do
-      {:ok, datetime, _offset} -> {:ok, DateTime.to_date(datetime)}
-      {:error, _} = error -> error
-    end
   end
 
   @impl true

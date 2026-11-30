@@ -71,7 +71,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   @default_netflow_stack_mode "ports"
   @multi_span_filter "span_count:>1"
   @default_traces_query_base "in:otel_trace_summaries time:last_24h"
-  @rollup_cards_window "last_24h"
+  @default_trace_cards_window "last_24h"
 
   @impl true
   def mount(_params, _session, socket) do
@@ -137,7 +137,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
      |> assign(:alert_summary, empty_alert_summary())
      |> assign(:netflow_summary, empty_netflow_summary())
      |> assign(:trace_stats, %{total: 0, error_traces: 0, slow_traces: 0})
-     |> assign(:trace_cards_window, @rollup_cards_window)
+     |> assign(:trace_cards_window, @default_trace_cards_window)
      |> assign(:trace_latency, %{
        avg_duration_ms: 0.0,
        p95_duration_ms: 0.0,
@@ -8545,14 +8545,14 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     scope = Map.get(socket.assigns, :current_scope)
     query = socket.assigns |> Map.get(:srql, %{}) |> Map.get(:query) |> to_string()
     service_scope = socket |> service_stats_scope() |> trace_cards_scope()
-    window = query_time_window(query) || @rollup_cards_window
+    window = query_time_window(query) || @default_trace_cards_window
     rollup_status = Task.async(fn -> Stats.trace_rollup_status() end)
-    {trace_stats, trace_latency, cards_window} = load_trace_summary_cards(srql_module, scope, service_scope, window)
+    {trace_stats, trace_latency} = load_trace_summary_cards(srql_module, scope, service_scope, window)
 
     socket
     |> assign(:service_stats_scope, service_scope)
     |> assign(:trace_stats, trace_stats)
-    |> assign(:trace_cards_window, cards_window)
+    |> assign(:trace_cards_window, window)
     |> assign(:trace_latency, trace_latency)
     |> assign(:trace_rollup_status, Task.await(rollup_status, :infinity))
     |> assign(:metrics_stats, empty_metrics_stats())
@@ -9427,7 +9427,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   defp trace_cards_scope(_pattern_or_unsupported), do: :all_services
 
   # Unfiltered, every trace card comes from the pre-computed CAGG
-  # (rollup_stats:summary) for the 24h window, and the services count from the
+  # (rollup_stats:summary) for the list's window, and the services count from the
   # OTel service catalog.
   #
   # With an exact service selection the rollup cannot be used for counts: it
@@ -9453,12 +9453,12 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
         {:error, _reason} -> %{total: nil, error_traces: nil, slow_traces: 0}
       end
 
-    {trace_stats, trace_latency(rollup, Task.await(service_count, :infinity), true), window}
+    {trace_stats, trace_latency(rollup, Task.await(service_count, :infinity), true)}
   end
 
-  defp load_trace_summary_cards(srql_module, scope, _service_scope, _window) do
+  defp load_trace_summary_cards(srql_module, scope, _service_scope, window) do
     service_count = Task.async(fn -> trace_service_count(srql_module, scope, nil) end)
-    summary = Stats.traces_summary(srql_module: srql_module, scope: scope, time: @rollup_cards_window)
+    summary = Stats.traces_summary(srql_module: srql_module, scope: scope, time: window)
 
     trace_stats = %{
       total: Map.get(summary, :total, 0),
@@ -9466,7 +9466,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
       slow_traces: 0
     }
 
-    {trace_stats, trace_latency(summary, Task.await(service_count, :infinity), false), @rollup_cards_window}
+    {trace_stats, trace_latency(summary, Task.await(service_count, :infinity), false)}
   end
 
   # Latency cards (and the services count beside P95) always come from the
