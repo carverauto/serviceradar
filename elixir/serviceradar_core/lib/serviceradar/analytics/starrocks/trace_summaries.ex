@@ -71,8 +71,9 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
 
   A row that owns no selected span is not written. A re-run writes the same
   rows with the same values. The write takes only the selected spans on
-  the dates read first; after it the run re-reads the selected spans and
-  fails if one lies on another date (a span that arrived in between), so
+  the dates and within the time range read first; after it the run re-reads
+  the selected spans and fails if one lies outside them (a span that
+  arrived in between), so
   the worker's watermark holds and the next run covers it.
 
   ## Both layouts
@@ -336,9 +337,10 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
     end
   end
 
-  # The dates of the selected spans, or :none when nothing is selected. Every
-  # later statement is bounded by them, date by date, so a span far from the
-  # others does not widen the read to the days between.
+  # The dates of the selected spans and their exact time range, or :none
+  # when nothing is selected. Every later statement is bounded by the dates,
+  # date by date, so a span far from the others does not widen the read to
+  # the days between; the write also holds to the time range.
   #
   # A selected span on date d is owned by a row whose day is d - 1, d or
   # d + 1 (H is under a day), and a candidate row is on d. A written row's
@@ -347,25 +349,36 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
   defp bounds(ctx) do
     dates_sql = """
     WITH cand AS (#{candidates_sql(ctx)})
-    SELECT DISTINCT date_trunc('day', `timestamp`) FROM cand
+    SELECT date_trunc('day', `timestamp`), MIN(`timestamp`), MAX(`timestamp`) FROM cand
+    GROUP BY date_trunc('day', `timestamp`)
     """
 
     with {:ok, %{rows: rows}} <- run(dates_sql, ctx.opts) do
-      case Enum.map(rows, fn [day | _] -> day |> to_datetime() |> DateTime.to_date() end) do
-        [] -> {:ok, :none}
-        dates -> {:ok, %{dates: dates |> Enum.uniq() |> Enum.sort(Date)}}
+      days = Enum.map(rows, fn [day, lo, hi] -> {to_datetime(day), lo, hi} end)
+
+      case days do
+        [] ->
+          {:ok, :none}
+
+        days ->
+          {:ok,
+           %{
+             dates: days |> Enum.map(&DateTime.to_date(elem(&1, 0))) |> Enum.sort(Date),
+             lo: days |> Enum.map(&to_datetime(elem(&1, 1))) |> Enum.min(DateTime),
+             hi: days |> Enum.map(&to_datetime(elem(&1, 2))) |> Enum.max(DateTime)
+           }}
       end
     end
   end
 
-  # A selected span on a date the first read did not return, which arrived
-  # in between, was left out of the write; the run fails so the watermark
-  # holds.
+  # A selected span outside what the first read returned (another date, or
+  # past its time range on the same date), which arrived in between, was
+  # left out of the write; the run fails so the watermark holds.
   defp covered(ctx, bounds) do
     sql = """
     WITH cand AS (#{candidates_sql(ctx)})
     SELECT 1 FROM cand
-    WHERE NOT #{on_dates("`timestamp`", bounds.dates, 0)}
+    WHERE NOT (#{written_range(bounds)})
     LIMIT 1
     """
 
@@ -381,10 +394,16 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
     """
   end
 
-  # The write's selected spans, held to the dates the bounds were read from,
-  # so every row it writes has its spans inside what the write reads.
+  # The write's selected spans, held to the dates and the time range the
+  # bounds were read from, so every row it writes has its spans inside what
+  # the write reads.
   defp candidates_sql(ctx, bounds) do
-    candidates_sql(ctx) <> "  AND #{on_dates("`timestamp`", bounds.dates, 0)}\n"
+    candidates_sql(ctx) <> "  AND #{written_range(bounds)}\n"
+  end
+
+  defp written_range(bounds) do
+    "#{on_dates("`timestamp`", bounds.dates, 0)} AND `timestamp` >= #{literal(bounds.lo)} " <>
+      "AND `timestamp` <= #{literal(bounds.hi)}"
   end
 
   # `column` on a date within `spread` days of one of `dates`, as one range
