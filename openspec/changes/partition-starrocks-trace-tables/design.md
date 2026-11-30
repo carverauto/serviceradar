@@ -155,11 +155,14 @@ For each batch of selected spans, in a single pass and one warehouse write:
    selected span, such as a Friday row when a Monday span is selected, is
    not rewritten.
 
-There is no write-then-check loop. The write takes only the selected spans
-inside the range read first; one bounds check after it re-reads the
-selected spans and fails the run if any now lies outside that range (a span
-that arrived in between), so the watermark holds even though the INSERT
-succeeded and the next run covers that span. The watermark advances only
+There is no write-then-check loop. The write takes the selected spans on
+the dates read first, including any that arrived on those dates since; one
+bounds check after it re-reads the selected spans and fails the run if any
+now lies outside the dates and the exact time range read (a span that
+arrived in between), so the watermark holds even though the INSERT
+succeeded and the next run covers that span. A span the write already took
+is summarized even when a retry's later candidate floor no longer selects
+it. The watermark advances only
 after the write and that check succeed; a failed statement fails the run
 and the watermark holds. A
 span batch that commits after a run's write with an ingest time before the

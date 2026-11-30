@@ -70,11 +70,12 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
        rows that own a selected span, each from every span it owns.
 
   A row that owns no selected span is not written. A re-run writes the same
-  rows with the same values. The write takes only the selected spans on
-  the dates and within the time range read first; after it the run re-reads
-  the selected spans and fails if one lies outside them (a span that
-  arrived in between), so
-  the worker's watermark holds and the next run covers it.
+  rows with the same values. The write takes the selected spans on the
+  dates read first; after it the run re-reads the selected spans and fails
+  if one lies outside those dates or the exact time range read (a span that
+  arrived in between), so the worker's watermark holds and the next run
+  covers it. A span the write already took stays summarized even when a
+  retry's later candidate floor no longer selects it.
 
   ## Both layouts
 
@@ -394,11 +395,14 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
     """
   end
 
-  # The write's selected spans, held to the dates and the time range the
-  # bounds were read from, so every row it writes has its spans inside what
-  # the write reads.
+  # The write's selected spans, held to the dates the bounds were read from,
+  # so every row it writes has its spans inside what the write reads. A
+  # selected span on those dates but outside the time range read is written
+  # too; the check after the write still fails the run for it, so the
+  # watermark holds, but a retry whose candidate floor has passed it does not
+  # leave it without a summary.
   defp candidates_sql(ctx, bounds) do
-    candidates_sql(ctx) <> "  AND #{written_range(bounds)}\n"
+    candidates_sql(ctx) <> "  AND #{on_dates("`timestamp`", bounds.dates, 0)}\n"
   end
 
   defp written_range(bounds) do

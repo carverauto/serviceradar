@@ -311,11 +311,21 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorkerTest do
       assert statements() == []
     end
 
-    test "a layout that cannot be read fails the refresh and the expiry" do
-      down = fn _sql -> {:error, :down} end
+    test "a layout that cannot be read fails the refresh and the expiry without a write" do
+      test = self()
+
+      down = fn
+        "SELECT TABLE_NAME, SORT_KEY, PRIMARY_KEY FROM information_schema.tables_config" <> _ ->
+          {:error, :down}
+
+        sql ->
+          send(test, {:sql, sql})
+          {:ok, %{num_rows: 0, rows: []}}
+      end
 
       assert {:error, :down} = TraceSummaries.upsert(@from, @to, 30, now: @now, query: down)
       assert {:error, :down} = TraceSummaries.expire(30, now: @now, query: down)
+      refute_received {:sql, _statement}
     end
 
     test "a layout read under way when the node forgets is not cached" do

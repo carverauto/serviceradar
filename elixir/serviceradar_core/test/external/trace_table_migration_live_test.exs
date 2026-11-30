@@ -310,16 +310,23 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
       assert rows_of(ctx, late) == []
     end
 
-    test "a selected span that arrives on the same date but past the range read fails the run",
+    test "spans arriving on the date read, outside its range, are written and fail the run",
          ctx do
       selected = "a022000000000000000000000000000a"
       late = "b023000000000000000000000000000b"
+      floor = "c024000000000000000000000000000c"
 
       spans!(ctx, [span(selected, "s", at(-5, ~T[10:00:00]), created: at(-5, ~T[10:00:30]))])
 
-      # Written right after the builder reads the selection: ingested inside
-      # the window, on the selected date, an hour after the latest span read.
-      outlier = span(late, "x", at(-5, ~T[11:00:00]), created: at(-5, ~T[10:00:40]))
+      # Written right after the builder reads the selection, before its write:
+      # ingested inside the window, on the selected date, one an hour after
+      # the latest span read and one exactly at the candidate floor (the
+      # window's end less four hours), which a retry's later floor would no
+      # longer select.
+      outlier = [
+        span(late, "x", at(-5, ~T[11:00:00]), created: at(-5, ~T[10:00:40])),
+        span(floor, "f", at(-5, ~T[06:01:00]), created: at(-5, ~T[10:00:45]))
+      ]
 
       {:ok, written} = Agent.start_link(fn -> false end)
 
@@ -328,7 +335,7 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
 
         if sql =~ ~r/MIN\(`timestamp`\), MAX\(`timestamp`\)/ and not Agent.get(written, & &1) do
           Agent.update(written, fn _ -> true end)
-          spans!(ctx, [outlier])
+          spans!(ctx, outlier)
         end
 
         result
@@ -340,7 +347,8 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
                TraceSummaries.upsert(at(-5, ~T[10:00:00]), at(-5, ~T[10:01:00]), 30, opts)
 
       assert rows_of(ctx, selected) == [{selected, day(-5), at(-5, ~T[10:00:00]), 1}]
-      assert rows_of(ctx, late) == []
+      assert rows_of(ctx, late) == [{late, day(-5), at(-5, ~T[11:00:00]), 1}]
+      assert rows_of(ctx, floor) == [{floor, day(-5), at(-5, ~T[06:01:00]), 1}]
     end
 
     test "a span stamped after midnight joins the row created first the day before", ctx do
