@@ -2151,3 +2151,52 @@ fn guests_filter_by_runtime_state() {
         "only guests have a runtime state"
     );
 }
+
+/// Core's horizon and trace layout reach the StarRocks summary compiler through
+/// the embedding caller's config; without them a summary query is refused
+/// rather than compiled against a guessed layout, while span queries
+/// (partitioned on `timestamp` on both layouts) need neither.
+#[test]
+fn starrocks_summary_queries_need_the_layout_and_horizon_from_core() {
+    use crate::config::{TraceLayout, TraceSummaryRead};
+
+    let summary = "in:otel_trace_summaries time:last_24h sort:timestamp:desc limit:20";
+    let starrocks = |query: &str| QueryRequest {
+        mode: Some("starrocks".into()),
+        ..request_for(query)
+    };
+
+    let err = translate_request(&test_config(), starrocks(summary))
+        .expect_err("a StarRocks summary query without core's options must be refused");
+    assert!(
+        matches!(err, crate::error::ServiceError::InvalidRequest(_)),
+        "unexpected error: {err:?}"
+    );
+
+    let with_layout = |layout| AppConfig {
+        trace_summary_read: Some(TraceSummaryRead {
+            horizon_seconds: 4 * 3600,
+            layout,
+        }),
+        ..test_config()
+    };
+    let partitioned = translate_request(&with_layout(TraceLayout::Partitioned), starrocks(summary))
+        .expect("partitioned summary compiles");
+    assert!(
+        partitioned.sql.contains("`day` >= '"),
+        "{}",
+        partitioned.sql
+    );
+    let legacy = translate_request(&with_layout(TraceLayout::Legacy), starrocks(summary))
+        .expect("legacy summary compiles");
+    assert!(!legacy.sql.contains("`day`"), "{}", legacy.sql);
+
+    translate_request(
+        &test_config(),
+        starrocks("in:otel_traces time:last_1h sort:timestamp:desc limit:20"),
+    )
+    .expect("span listings need no summary options");
+
+    // The CNPG builder has no `day` column and needs no options.
+    translate_request(&test_config(), request_for(summary)).expect("CNPG summaries compile");
+}

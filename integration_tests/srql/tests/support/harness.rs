@@ -109,6 +109,7 @@ fn test_config(database_url: String, tls_config: &FixtureTlsConfig) -> AppConfig
         max_limit: 500,
         request_timeout: Duration::from_secs(30),
         db_statement_timeout: Duration::from_secs(30),
+        trace_summary_read: None,
     }
 }
 

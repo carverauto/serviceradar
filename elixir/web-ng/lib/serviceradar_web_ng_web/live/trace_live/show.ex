@@ -7,6 +7,9 @@ defmodule ServiceRadarWebNGWeb.TraceLive.Show do
 
   import ServiceRadarWebNGWeb.UIComponents
 
+  alias ServiceRadar.Analytics.StarRocks.Readers
+  alias ServiceRadar.Analytics.StarRocks.TraceLayout
+  alias ServiceRadar.Analytics.StarRocks.TraceSummaries
   alias ServiceRadar.Logging.SecretRedaction
   alias ServiceRadarWebNGWeb.SRQL.Builder
   alias ServiceRadarWebNGWeb.SRQL.Page, as: SRQLPage
@@ -61,6 +64,37 @@ defmodule ServiceRadarWebNGWeb.TraceLive.Show do
 
   def normalize_span_id(_value), do: :error
 
+  @doc """
+  Normalizes a trace summary's `day` -- the fixed UTC partition day the
+  StarRocks summary row was created under -- to a `Date`.
+
+  Accepts the ISO 8601 date or date-time string SRQL returns and returns
+  `{:ok, date}` or `:error`. The Traces list uses this to build detail links.
+  """
+  def normalize_trace_day(value) when is_binary(value) do
+    value = String.trim(value)
+
+    with {:error, _} <- Date.from_iso8601(value),
+         {:error, _} <- naive_date(value) do
+      :error
+    end
+  end
+
+  def normalize_trace_day(_value), do: :error
+
+  defp day_param(value) when is_binary(value) do
+    case Date.from_iso8601(value) do
+      {:ok, day} -> day
+      {:error, _} -> nil
+    end
+  end
+
+  defp day_param(_value), do: nil
+
+  defp naive_date(value) do
+    with {:ok, naive} <- NaiveDateTime.from_iso8601(value), do: {:ok, NaiveDateTime.to_date(naive)}
+  end
+
   @impl true
   def mount(params, _session, socket) do
     {:ok,
@@ -92,6 +126,8 @@ defmodule ServiceRadarWebNGWeb.TraceLive.Show do
   def handle_params(%{"trace_id" => raw} = params, _uri, socket) do
     case normalize_trace_id(raw) do
       {:ok, trace_id} ->
+        day = day_param(Map.get(params, "day"))
+
         socket =
           socket
           |> assign(:trace_id, trace_id)
@@ -102,7 +138,7 @@ defmodule ServiceRadarWebNGWeb.TraceLive.Show do
         if connected?(socket) do
           {:noreply,
            socket
-           |> load_trace(srql_module(), trace_id)
+           |> load_trace(srql_module(), trace_id, day)
            |> maybe_expand_span(Map.get(params, "span"))}
         else
           {:noreply, assign(socket, :state, :loading)}
@@ -556,10 +592,12 @@ defmodule ServiceRadarWebNGWeb.TraceLive.Show do
   # Loading
   # ----------------------------------------------------------------------
 
-  defp load_trace(socket, srql, trace_id) do
+  defp load_trace(socket, srql, trace_id, day) do
     scope = socket.assigns.current_scope
-    {summary, summary_error} = fetch_summary(srql, trace_id, scope)
-    {spans, spans_error, truncated?} = fetch_spans(srql, trace_id, scope, derive_span_window(summary))
+    backend = trace_backend()
+    {summary, summary_error} = fetch_summary(backend, srql, trace_id, day, scope)
+    span_window = span_window(backend, summary, day)
+    {spans, spans_error, truncated?} = fetch_spans(srql, trace_id, scope, span_window)
 
     state =
       cond do
@@ -605,15 +643,97 @@ defmodule ServiceRadarWebNGWeb.TraceLive.Show do
     end
   end
 
-  defp fetch_summary(srql, trace_id, scope) do
-    query = ~s(in:otel_trace_summaries trace_id:"#{trace_id}" limit:1)
-
-    case srql.query(query, %{scope: scope}) do
-      {:ok, %{"results" => [%{} = summary | _]}} -> {summary, nil}
-      {:ok, %{"results" => _}} -> {nil, nil}
-      {:error, reason} -> {nil, "Failed to load trace summary: #{format_error(reason)}"}
-      {:ok, other} -> {nil, "Unexpected trace summary response: #{inspect(other)}"}
+  # On the partitioned StarRocks layout, summaries use a fixed UTC `day`
+  # assigned at row creation. A trace can have more than one summary row.
+  # Every row keyed `(trace_id, D)` has its
+  # newest span within `[D, D + 1 day + H]`, `H` being the summary writer's
+  # late-span horizon, so a link carrying `day` looks the summary up in that
+  # window -- a lookup of the few day partitions it covers -- and takes only
+  # the row whose `day` is the link's. With no such row, or no `day`, it takes
+  # the newest row by trace id. CNPG and the legacy StarRocks layout (one row
+  # per trace, no `day`) keep the lookup they always had. A layout that cannot
+  # be read is treated as legacy, whose SQL is valid on both layouts.
+  defp trace_backend do
+    with "starrocks" <- Readers.mode_for(:otel_traces),
+         {:ok, :partitioned} <- TraceLayout.current() do
+      :partitioned
+    else
+      _ -> :standard
     end
+  end
+
+  defp fetch_summary(:partitioned, srql, trace_id, %Date{} = day, scope) do
+    {from_dt, to_dt} = day_window(day)
+
+    dates =
+      Date.diff(DateTime.to_date(to_dt), from_dt |> DateTime.shift(second: -horizon_seconds()) |> DateTime.to_date()) + 1
+
+    query =
+      ~s(in:otel_trace_summaries trace_id:"#{trace_id}" ) <>
+        format_srql_time_clause({:ok, from_dt, to_dt}) <> "limit:#{dates}"
+
+    case query_summaries(srql, query, scope) do
+      {:ok, rows} ->
+        case Enum.find(rows, &(normalize_trace_day(Map.get(&1, "day")) == {:ok, day})) do
+          %{} = summary -> {summary, nil}
+          nil -> fetch_summary(:standard, srql, trace_id, nil, scope)
+        end
+
+      {:error, message} ->
+        {nil, message}
+    end
+  end
+
+  defp fetch_summary(_backend, srql, trace_id, _day, scope) do
+    srql
+    |> query_summaries(~s(in:otel_trace_summaries trace_id:"#{trace_id}" limit:1), scope)
+    |> first_summary()
+  end
+
+  defp query_summaries(srql, query, scope) do
+    case srql.query(query, %{scope: scope}) do
+      {:ok, %{"results" => rows}} when is_list(rows) -> {:ok, Enum.filter(rows, &is_map/1)}
+      {:ok, %{"results" => _}} -> {:ok, []}
+      {:error, reason} -> {:error, "Failed to load trace summary: #{format_error(reason)}"}
+      {:ok, other} -> {:error, "Unexpected trace summary response: #{inspect(other)}"}
+    end
+  end
+
+  defp first_summary({:ok, [summary | _]}), do: {summary, nil}
+  defp first_summary({:ok, []}), do: {nil, nil}
+  defp first_summary({:error, message}), do: {nil, message}
+
+  defp day_window(%Date{} = day) do
+    from_dt = DateTime.new!(day, ~T[00:00:00], "Etc/UTC")
+    {from_dt, DateTime.shift(from_dt, second: 86_400 + horizon_seconds())}
+  end
+
+  defp horizon_seconds, do: TraceSummaries.horizon_seconds()
+
+  # On the partitioned layout the span query always carries a time bound, so
+  # the span table, sorted by time, prunes its day partitions: the summary's
+  # window, else the window of the link's day padded as a summary window is,
+  # else the last day. CNPG and the legacy layout keep their behavior: with no
+  # usable summary the span query carries no time clause.
+  defp span_window(:standard, summary, _day), do: derive_span_window(summary)
+
+  defp span_window(:partitioned, summary, day) do
+    case derive_span_window(summary) do
+      {:ok, _from_dt, _to_dt} = window -> window
+      :error -> fallback_span_window(day)
+    end
+  end
+
+  defp fallback_span_window(%Date{} = day) do
+    {from_dt, to_dt} = day_window(day)
+
+    {:ok, DateTime.shift(from_dt, second: -@span_window_pad_seconds),
+     DateTime.shift(to_dt, second: @span_window_pad_seconds)}
+  end
+
+  defp fallback_span_window(nil) do
+    to_dt = DateTime.utc_now()
+    {:ok, DateTime.shift(to_dt, day: -1), to_dt}
   end
 
   defp fetch_spans(srql, trace_id, scope, span_window) do

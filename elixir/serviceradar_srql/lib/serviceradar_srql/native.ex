@@ -43,7 +43,37 @@ defmodule ServiceRadarSRQL.Native do
   needs the set and lacks it, or asks for a signal outside it, returns
   `{:error, "forbidden: " <> reason}`.
   """
-  def translate(_query, _limit, _cursor, _direction, _mode, _permitted_signals), do: :erlang.nif_error(:nif_not_loaded)
+  def translate(query, limit, cursor, direction, mode, permitted_signals),
+    do: translate(query, limit, cursor, direction, mode, permitted_signals, nil)
+
+  @doc """
+  Translate an SRQL query to SQL with compile options from the caller's own
+  definitions, and return the result as JSON.
+
+  `permitted_signals` is as in `translate/6`. `options` is a map with string
+  keys, or `nil`, from `ServiceRadar.Analytics.StarRocks.TraceSummaries.srql_options/0`.
+  The keys read are `"trace_summary_horizon_seconds"`, the trace summary
+  writer's late-span horizon, and `"trace_layout"`, the warehouse's trace
+  layout (`"legacy"` or `"partitioned"`). StarRocks trace summary queries are
+  refused without the horizon, and a horizon without a layout is refused, as is
+  an unknown layout. Unknown keys are ignored.
+  """
+  def translate(query, limit, cursor, direction, mode, permitted_signals, options) do
+    translate_with_options(query, limit, cursor, direction, mode, %{
+      permitted_signals: permitted_signals,
+      trace_summary_horizon_seconds: horizon_option(options),
+      trace_layout: layout_option(options)
+    })
+  end
+
+  defp horizon_option(%{"trace_summary_horizon_seconds" => seconds}) when is_integer(seconds), do: seconds
+  defp horizon_option(_options), do: nil
+
+  defp layout_option(%{"trace_layout" => layout}) when is_binary(layout), do: layout
+  defp layout_option(_options), do: nil
+
+  @doc false
+  def translate_with_options(_query, _limit, _cursor, _direction, _mode, _options), do: :erlang.nif_error(:nif_not_loaded)
 
   @doc """
   Sign the next keyset cursor for a keyset-paged translation.

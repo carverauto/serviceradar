@@ -905,13 +905,13 @@ mod tests {
     }
 
     fn compile(query: &str) -> String {
-        super::super::translate(&plan(query), DB)
+        super::super::translate(&plan(query), DB, None)
             .unwrap_or_else(|err| panic!("{query} must compile for StarRocks: {err}"))
             .sql
     }
 
     fn refused(query: &str) -> ServiceError {
-        match super::super::translate(&plan(query), DB) {
+        match super::super::translate(&plan(query), DB, None) {
             Ok(compiled) => panic!("{query} must be refused, compiled to: {}", compiled.sql),
             Err(err) => err,
         }
@@ -1043,14 +1043,14 @@ mod tests {
                 + chrono::Duration::microseconds(123_456),
             end: Utc.with_ymd_and_hms(2026, 1, 2, 2, 45, 0).unwrap(),
         });
-        let fresh = super::super::translate(&p, DB).expect("compile").sql;
+        let fresh = super::super::translate(&p, DB, None).expect("compile").sql;
         assert!(
             fresh.contains(
                 " FROM serviceradar.mtr_hops_hourly WHERE `bucket` >= '2026-01-01 00:00:00.000000' AND `bucket` < '2026-01-02 03:00:00.000000'"
             ),
             "{fresh}"
         );
-        let stale = super::super::translate_raw(&p, DB)
+        let stale = super::super::translate_raw(&p, DB, None)
             .expect("compile raw")
             .sql;
         assert!(
@@ -1071,7 +1071,7 @@ mod tests {
             start: Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap(),
             end: Utc.with_ymd_and_hms(2026, 1, 2, 0, 0, 0).unwrap(),
         });
-        let fresh = super::super::translate(&p, DB).expect("compile").sql;
+        let fresh = super::super::translate(&p, DB, None).expect("compile").sql;
         assert!(
             fresh.contains(
                 " FROM serviceradar.mtr_hops_hourly WHERE `bucket` >= '2026-01-01 00:00:00.000000' AND `bucket` < '2026-01-02 00:00:00.000000'"
@@ -1082,7 +1082,7 @@ mod tests {
             !fresh.contains("`bucket` < '2026-01-02 01:00:00.000000'"),
             "{fresh}"
         );
-        let stale = super::super::translate_raw(&p, DB)
+        let stale = super::super::translate_raw(&p, DB, None)
             .expect("compile raw")
             .sql;
         assert!(
@@ -1234,7 +1234,7 @@ mod tests {
                 + chrono::Duration::microseconds(123_456),
             end: Utc.with_ymd_and_hms(2026, 1, 2, 0, 0, 0).unwrap(),
         });
-        let compiled = super::super::translate(&plan, DB).expect("compile");
+        let compiled = super::super::translate(&plan, DB, None).expect("compile");
         assert!(
             compiled.sql.contains(
                 " WHERE `time` >= '2026-01-01 00:00:00.123456' AND `time` < '2026-01-02 00:00:00.000000' GROUP BY "
@@ -1634,7 +1634,7 @@ mod tests {
 
         let mut mismatches = Vec::new();
         for query in &corpus {
-            let warehouse = super::super::translate(&plan(query), DB);
+            let warehouse = super::super::translate(&plan(query), DB, None);
             let relational = cnpg(query);
             if warehouse.is_ok() != relational.is_ok() {
                 mismatches.push(format!(

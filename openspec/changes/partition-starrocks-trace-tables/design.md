@@ -44,7 +44,8 @@ with a full data cache), by class:
   unchanged.
 - Goal: time-bounded span scans (newest-first listings, high-water probes)
   prune within a day partition.
-- Goal: StarRocks trace detail stays fast and always time-bounded.
+- Goal: trace detail on the partitioned StarRocks layout keeps span reads
+  time-bounded.
 - Goal: summary retention becomes partition expiry, not a `DELETE`.
 - Non-goal: changing CNPG, the CNPG SRQL row shapes, CNPG trace detail, or
   rollup semantics.
@@ -206,8 +207,8 @@ listings, the rollups' per-day refresh) then prune segments and pages by zone
 map within the day. A StarRocks trace detail span lookup is a
 partition-pruned, hash-bucket-pruned scan of a short window filtered by the
 `trace_id` bloom filter, which replaces the old leading-`trace_id` short key.
-StarRocks trace detail always sends a time bound (Decision 5). The change is
-measured before and after on trace detail (see tasks).
+The trace detail span window is defined in Decision 5. See the tasks for
+before-and-after measurements.
 
 ### Decision 4: SRQL bounds `day` from the time window and the passed horizon
 
@@ -256,7 +257,7 @@ StarRocks shapes are unchanged. The
 traces list link carries `day` when the row has one. Because `day` never
 changes, a link opened at any later time still names the row's key.
 
-On the StarRocks backend `TraceLive.Show` loads in this order:
+On the partitioned StarRocks layout `TraceLive.Show` loads in this order:
 
 1. With `day = D`: `in:otel_trace_summaries trace_id:"<id>"
    time:[D, D + 1 day + H]`, limited to the number of dates from
@@ -279,8 +280,7 @@ On the StarRocks backend `TraceLive.Show` loads in this order:
    therefore include spans counted in another row's aggregates; that is
    accepted. When there is no summary, or the summary carries no usable times,
    it uses `[D, D + 1 day + H]` padded as today when `D` is known, otherwise
-   the last day. On StarRocks the span query always carries its time
-   predicate.
+   the last day.
 4. With no spans in that window, the page renders the existing states: the
    summary's span-expired state when a summary was found, `:not_found`
    otherwise.
@@ -288,7 +288,8 @@ On the StarRocks backend `TraceLive.Show` loads in this order:
 On the CNPG backend trace detail keeps today's behavior: rows carry no `day`,
 the summary lookup is unbounded, and with no summary the span query carries
 no time clause. On the legacy StarRocks layout it keeps today's StarRocks
-behavior: rows carry no `day`, so the link carries none.
+behavior: rows carry no `day`, so the link carries none. Layout detection
+errors use the legacy read path.
 
 ### Decision 6: Retention by partition count
 

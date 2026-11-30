@@ -4,6 +4,16 @@ use crate::query::{QueryDirection, QueryRequest, build_query_plan};
 
 const DB: &str = "serviceradar";
 const TRACE: &str = "0123456789abcdef0123456789abcdef";
+/// A hand-chosen late-span horizon (4 hours) on each layout. Production passes
+/// core's own values; these tests only need fixed ones to reason about.
+const LEGACY: TraceSummaryRead = TraceSummaryRead {
+    horizon_seconds: 4 * 3600,
+    layout: TraceLayout::Legacy,
+};
+const PARTITIONED: TraceSummaryRead = TraceSummaryRead {
+    horizon_seconds: 4 * 3600,
+    layout: TraceLayout::Partitioned,
+};
 
 fn plan(query: &str) -> QueryPlan {
     let config = crate::config::AppConfig::embedded("postgres://example/db".to_string());
@@ -19,19 +29,23 @@ fn plan(query: &str) -> QueryPlan {
 }
 
 fn compile(query: &str) -> String {
-    super::super::translate(&plan(query), DB)
+    compile_on(query, LEGACY)
+}
+
+fn compile_on(query: &str, read: TraceSummaryRead) -> String {
+    super::super::translate(&plan(query), DB, Some(read))
         .unwrap_or_else(|err| panic!("{query} must compile for StarRocks: {err}"))
         .sql
 }
 
 fn compile_raw(query: &str) -> String {
-    super::super::translate_raw(&plan(query), DB)
+    super::super::translate_raw(&plan(query), DB, Some(LEGACY))
         .unwrap_or_else(|err| panic!("{query} must compile for StarRocks raw: {err}"))
         .sql
 }
 
 fn refused(query: &str) -> ServiceError {
-    match super::super::translate(&plan(query), DB) {
+    match super::super::translate(&plan(query), DB, Some(LEGACY)) {
         Ok(compiled) => panic!("{query} must be refused, compiled to: {}", compiled.sql),
         Err(err) => err,
     }
@@ -116,6 +130,18 @@ fn listings_project_exactly_the_columns_cnpg_selects() {
         let relational = select_columns(&cnpg(query).expect("cnpg"));
         assert_eq!(warehouse, relational, "{query}");
     }
+
+    // On the partitioned layout summaries add one column, the row's fixed
+    // partition `day`, which trace detail links carry; every CNPG column
+    // stays, in order.
+    let query = "in:otel_trace_summaries limit:5";
+    let mut relational = select_columns(&cnpg(query).expect("cnpg"));
+    relational.push("day".to_string());
+    assert_eq!(
+        select_columns(&compile_on(query, PARTITIONED)),
+        relational,
+        "{query}"
+    );
 }
 
 #[test]
@@ -354,7 +380,7 @@ fn both_backends_accept_the_same_queries() {
 
     let mut mismatches = Vec::new();
     for query in &corpus {
-        let warehouse = super::super::translate(&plan(query), DB);
+        let warehouse = super::super::translate(&plan(query), DB, Some(LEGACY));
         let relational = cnpg(query);
         if warehouse.is_ok() != relational.is_ok() {
             mismatches.push(format!(
@@ -365,4 +391,95 @@ fn both_backends_accept_the_same_queries() {
         }
     }
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+}
+
+/// The summaries' `day` bound on the partitioned layout, worked by hand for
+/// `H` of 4 hours. A window starting at 02:00 reaches back to 22:00 the day
+/// before, so three dates are read; one starting at 12:00 reaches back only to
+/// 08:00 the same day, so two. A row keyed 2026-01-14 whose newest span is
+/// 2026-01-15T03:00 (past its day's midnight, inside the horizon) lies in the
+/// first window and its partition is kept, as the CNPG builder keeps it.
+#[test]
+fn partitioned_summary_queries_bound_the_day_partition_from_the_window_and_horizon() {
+    let near_midnight = compile_on(
+        "in:otel_trace_summaries time:[2026-01-15T02:00:00Z,2026-01-16T02:00:00Z] \
+         sort:timestamp:desc limit:20",
+        PARTITIONED,
+    );
+    assert!(
+        near_midnight.contains(
+            "WHERE `timestamp` >= '2026-01-15 02:00:00.000000' \
+             AND `timestamp` <= '2026-01-16 02:00:00.000000' \
+             AND `day` >= '2026-01-14 00:00:00' \
+             AND `day` <= '2026-01-16 02:00:00.000000'"
+        ),
+        "{near_midnight}"
+    );
+
+    let midday = compile_on(
+        "in:otel_trace_summaries time:[2026-01-15T12:00:00Z,2026-01-16T12:00:00Z] limit:20",
+        PARTITIONED,
+    );
+    assert!(
+        midday.contains("`day` >= '2026-01-15 00:00:00' AND `day` <= '2026-01-16 12:00:00.000000'"),
+        "{midday}"
+    );
+
+    let stats = compile_on(
+        "in:otel_trace_summaries time:[2026-01-15T02:00:00Z,2026-01-16T02:00:00Z] \
+         stats:\"count() as total\"",
+        PARTITIONED,
+    );
+    assert!(stats.contains("`day` >= '2026-01-14 00:00:00'"), "{stats}");
+}
+
+/// The legacy layout has no `day` column to bound or return, so its summary
+/// SQL stays what it was before the partitioned layout existed.
+#[test]
+fn legacy_summary_queries_compile_without_the_day_column() {
+    for query in [
+        "in:otel_trace_summaries time:[2026-01-15T02:00:00Z,2026-01-16T02:00:00Z] \
+         sort:timestamp:desc limit:20",
+        "in:otel_trace_summaries time:[2026-01-15T02:00:00Z,2026-01-16T02:00:00Z] \
+         stats:\"count() as total\"",
+    ] {
+        let sql = compile_on(query, LEGACY);
+        assert!(!sql.contains("`day`"), "{sql}");
+    }
+}
+
+/// A partitioned summary row is identified by `(trace_id, day)`: one trace can
+/// have a row per day, and two such rows can tie on every requested sort key
+/// and on `trace_id`. Paging with LIMIT/OFFSET needs a total order, so `day`
+/// breaks the last tie there; the legacy layout, one row per trace, keeps
+/// `trace_id` as its last term.
+#[test]
+fn partitioned_summary_listings_break_the_last_tie_on_day() {
+    let query = "in:otel_trace_summaries sort:span_count:desc limit:20";
+    let partitioned = compile_on(query, PARTITIONED);
+    assert!(
+        partitioned.contains(
+            "ORDER BY `span_count` DESC NULLS FIRST, `trace_id` DESC NULLS FIRST, \
+             `day` DESC NULLS FIRST LIMIT 20"
+        ),
+        "{partitioned}"
+    );
+
+    let legacy = compile_on(query, LEGACY);
+    assert!(
+        legacy.contains(
+            "ORDER BY `span_count` DESC NULLS FIRST, `trace_id` DESC NULLS FIRST LIMIT 20"
+        ),
+        "{legacy}"
+    );
+}
+
+#[test]
+fn partitioned_summary_queries_without_a_time_range_add_no_day_bound() {
+    let sql = compile_on(
+        &format!("in:otel_trace_summaries trace_id:\"{TRACE}\" sort:timestamp:desc limit:1"),
+        PARTITIONED,
+    );
+    assert!(!sql.contains("`day` >="), "{sql}");
+    assert!(!sql.contains("`day` <="), "{sql}");
 }

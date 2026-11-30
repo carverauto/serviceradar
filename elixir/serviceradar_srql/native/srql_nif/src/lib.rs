@@ -38,26 +38,64 @@ fn parse_ast(env: Env, srql_query: String) -> Term {
     }
 }
 
-/// Translate an SRQL query to SQL.
+/// Compile options from the caller's own definitions, never from the query
+/// string. Decoded from an Elixir map with exactly these atom keys.
 ///
 /// `permitted_signals` is the caller's trusted set of viewable OTel signals
-/// (`logs`, `traces`, `metrics`), computed by its access gate and never taken
-/// from the query string. `nil` means no set was supplied, and queries that
-/// need one (`in:otel_services`) fail closed. A permission failure comes back
-/// as `{:error, "forbidden: ..."}`.
+/// (`logs`, `traces`, `metrics`), computed by its access gate. `nil` means no
+/// set was supplied, and queries that need one (`in:otel_services`) fail
+/// closed; a permission failure comes back as `{:error, "forbidden: ..."}`.
+///
+/// `trace_summary_horizon_seconds` is the trace summary writer's late-span
+/// horizon and `trace_layout` the warehouse's trace layout (`legacy` or
+/// `partitioned`), both from core. StarRocks trace summary queries are refused
+/// without the horizon, and a horizon without a layout, or with an unknown
+/// one, is refused.
+#[derive(rustler::NifMap)]
+struct TranslateOptions {
+    permitted_signals: Option<Vec<String>>,
+    trace_summary_horizon_seconds: Option<i64>,
+    trace_layout: Option<String>,
+}
+
+fn trace_summary_read(
+    options: &TranslateOptions,
+) -> Result<Option<srql::config::TraceSummaryRead>, String> {
+    let Some(horizon_seconds) = options.trace_summary_horizon_seconds else {
+        return Ok(None);
+    };
+    let name = options
+        .trace_layout
+        .as_deref()
+        .ok_or_else(|| "trace summary horizon without a trace layout".to_string())?;
+    let layout = srql::config::TraceLayout::parse(name)
+        .ok_or_else(|| format!("unknown trace layout {name:?}"))?;
+    Ok(Some(srql::config::TraceSummaryRead {
+        horizon_seconds,
+        layout,
+    }))
+}
+
+/// Translate an SRQL query to SQL. `ServiceRadarSRQL.Native.translate/5..7`
+/// build `options` and call this.
 #[rustler::nif(schedule = "DirtyCpu")]
-fn translate(
+fn translate_with_options(
     env: Env,
     srql_query: String,
     limit: Option<i64>,
     cursor: Option<String>,
     direction: Option<String>,
     mode: Option<String>,
-    permitted_signals: Option<Vec<String>>,
+    options: TranslateOptions,
 ) -> Term {
     let direction = match direction.as_deref() {
         Some("prev") => srql::QueryDirection::Prev,
         _ => srql::QueryDirection::Next,
+    };
+
+    let trace_summary_read = match trace_summary_read(&options) {
+        Ok(read) => read,
+        Err(err) => return (atoms::error(), err).encode(env),
     };
 
     let request = srql::QueryRequest {
@@ -66,10 +104,11 @@ fn translate(
         cursor,
         direction,
         mode,
-        permitted_signals,
+        permitted_signals: options.permitted_signals,
     };
 
-    let config = srql::config::AppConfig::embedded("postgres://unused/db".to_string());
+    let mut config = srql::config::AppConfig::embedded("postgres://unused/db".to_string());
+    config.trace_summary_read = trace_summary_read;
 
     let response = match srql::query::translate_request(&config, request) {
         Ok(response) => response,

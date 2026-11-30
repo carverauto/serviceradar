@@ -38,6 +38,8 @@ defmodule ServiceRadarWebNGWeb.Stats do
   alias ServiceRadar.Analytics.StarRocks.LogEventConsumers
   alias ServiceRadar.Analytics.StarRocks.Query, as: StarRocksQuery
   alias ServiceRadar.Analytics.StarRocks.Readers
+  alias ServiceRadar.Analytics.StarRocks.TraceLayout
+  alias ServiceRadar.Analytics.StarRocks.TraceSummaries
   alias ServiceRadar.Repo, as: CoreRepo
   alias ServiceRadarWebNG.Repo
   alias ServiceRadarWebNGWeb.Stats.Compute
@@ -550,7 +552,14 @@ defmodule ServiceRadarWebNGWeb.Stats do
     rollup_day = " AND `day` >= '#{Date.to_iso8601(DateTime.to_date(since))} 00:00:00'"
 
     with {:ok, raw} <- warehouse_latest(query, "otel_traces", "timestamp", cutoff),
-         {:ok, summary} <- warehouse_latest(query, "otel_trace_summaries", "timestamp", cutoff),
+         {:ok, summary} <-
+           warehouse_latest(
+             query,
+             "otel_trace_summaries",
+             "timestamp",
+             cutoff,
+             summary_day_bound(trace_layout(opts), since)
+           ),
          {:ok, rollup} <-
            warehouse_latest(query, "traces_stats_5m", "bucket", cutoff, rollup_day) do
       assess_trace_rollup_status(
@@ -572,6 +581,31 @@ defmodule ServiceRadarWebNGWeb.Stats do
       Logger.warning("trace rollup health verification failed: #{Exception.message(error)}")
 
       empty_trace_rollup_status()
+  end
+
+  # On the partitioned trace layout summaries are partitioned on a fixed `day`,
+  # and every row satisfies `date(timestamp - H) <= day`, so the bound below
+  # drops no row the `timestamp` cutoff keeps while pruning older partitions.
+  # The legacy summary table has no `day` column; a layout that cannot be read
+  # is treated as legacy, whose probe is valid on both.
+  defp summary_day_bound(:partitioned, since) do
+    first_day = since |> DateTime.shift(second: -TraceSummaries.horizon_seconds()) |> DateTime.to_date()
+    " AND `day` >= '#{Date.to_iso8601(first_day)} 00:00:00'"
+  end
+
+  defp summary_day_bound(_layout, _since), do: ""
+
+  defp trace_layout(opts) do
+    result =
+      case Keyword.fetch(opts, :query) do
+        {:ok, query} -> TraceLayout.current(query: query)
+        :error -> TraceLayout.current()
+      end
+
+    case result do
+      {:ok, layout} -> layout
+      {:error, _reason} -> :legacy
+    end
   end
 
   # The top-1 query lets StarRocks use a TopN runtime filter to skip segments

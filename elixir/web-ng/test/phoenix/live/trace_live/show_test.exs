@@ -9,6 +9,8 @@ defmodule ServiceRadarWebNGWeb.TraceLive.ShowTest do
 
   import Phoenix.LiveViewTest
 
+  alias ServiceRadar.Analytics.StarRocks
+  alias ServiceRadar.Analytics.StarRocks.TraceLayout
   alias ServiceRadarWebNG.AccountsFixtures
   alias ServiceRadarWebNGWeb.TraceLive.ShowTest
 
@@ -317,6 +319,155 @@ defmodule ServiceRadarWebNGWeb.TraceLive.ShowTest do
     refute Enum.any?(queries, &(&1 =~ String.upcase(@trace_id)))
   end
 
+  # StarRocks enabled, with the warehouse answering the trace layout read
+  # (`TraceLayout`, from the tables' keys) for `layout`. SRQL is stubbed as in
+  # every other test here.
+  defp starrocks_layout(layout) do
+    prev = Application.get_env(:serviceradar_core, StarRocks, [])
+    keys = layout_keys(layout)
+
+    mysql = fn sql ->
+      if sql =~ "information_schema.tables_config",
+        do: {:ok, %{rows: keys}},
+        else: {:error, :unexpected_sql}
+    end
+
+    Application.put_env(:serviceradar_core, StarRocks, prev |> Keyword.put(:enabled, true) |> Keyword.put(:mysql, mysql))
+    TraceLayout.forget()
+
+    on_exit(fn ->
+      Application.put_env(:serviceradar_core, StarRocks, prev)
+      TraceLayout.forget()
+    end)
+  end
+
+  defp layout_keys(:legacy),
+    do: [["otel_traces", "trace_id, timestamp", ""], ["otel_trace_summaries", "trace_id", "trace_id"]]
+
+  defp layout_keys(:partitioned),
+    do: [["otel_traces", "timestamp, trace_id", ""], ["otel_trace_summaries", "timestamp", "trace_id, day"]]
+
+  describe "with StarRocks on the legacy trace layout" do
+    setup do
+      starrocks_layout(:legacy)
+      :persistent_term.put({__MODULE__, :scenario}, :spans_without_summary)
+      :ok
+    end
+
+    @tag :web_ng_shared_fixture_db
+    test "spans without a summary are read with no time clause, as before", %{conn: conn} do
+      {:ok, lv, _html} = live(conn, ~p"/observability/traces/#{@trace_id}")
+
+      assert has_element?(lv, "#trace-spans-row-0", "GET /api/devices")
+
+      queries = drain_srql_queries()
+      assert ~s(in:otel_trace_summaries trace_id:"#{@trace_id}" limit:1) in queries
+      assert [span_query] = Enum.filter(queries, &String.starts_with?(&1, "in:traces"))
+      refute span_query =~ "time:["
+    end
+  end
+
+  describe "with StarRocks trace summaries partitioned on a fixed day" do
+    setup do
+      starrocks_layout(:partitioned)
+      :persistent_term.put({__MODULE__, :scenario}, :split)
+      :ok
+    end
+
+    @tag :web_ng_shared_fixture_db
+    test "a link with day opens that exact row of a split trace and the whole trace's spans", %{conn: conn} do
+      {:ok, lv, _html} = live(conn, ~p"/observability/traces/#{@trace_id}?day=2026-06-10")
+
+      # The day-bounded lookup returns both rows, the newer Tuesday row (no
+      # errors) first, which a limit-one lookup would have opened; the header
+      # shows the requested Monday row's error count. The span window is the
+      # Monday row's span range padded by 12 hours, so the waterfall also shows
+      # the Tuesday row's span at 04:00, past the Monday row's last span: all 3
+      # of the trace's spans.
+      assert has_element?(lv, "#trace-error-badge", "1 error")
+      assert has_element?(lv, "#trace-spans-row-2")
+
+      queries = drain_srql_queries()
+      window_end = horizon_day_end(~D[2026-06-10])
+
+      assert ~s(in:otel_trace_summaries trace_id:"#{@trace_id}" time:[2026-06-10T00:00:00Z,#{window_end}] limit:3) in queries
+
+      refute ~s(in:otel_trace_summaries trace_id:"#{@trace_id}" limit:1) in queries
+    end
+
+    @tag :web_ng_shared_fixture_db
+    test "a link without day opens the newest row by trace id", %{conn: conn} do
+      {:ok, lv, _html} = live(conn, ~p"/observability/traces/#{@trace_id}")
+
+      # The newest (Tuesday) row has no errors, and its root operation is the
+      # one span it holds, not the waterfall's root span.
+      refute has_element?(lv, "#trace-error-badge")
+      assert has_element?(lv, "#trace-summary-bar", "web-ng · render.json")
+
+      assert ~s(in:otel_trace_summaries trace_id:"#{@trace_id}" limit:1) in drain_srql_queries()
+    end
+
+    @tag :web_ng_shared_fixture_db
+    test "a link whose day matches no row falls back to the newest row", %{conn: conn} do
+      {:ok, lv, _html} = live(conn, ~p"/observability/traces/#{@trace_id}?day=2026-06-08")
+
+      refute has_element?(lv, "#trace-error-badge")
+      assert has_element?(lv, "#trace-summary-bar", "web-ng · render.json")
+
+      queries = drain_srql_queries()
+      assert Enum.any?(queries, &(&1 =~ ~s(time:[2026-06-08T00:00:00Z,)))
+      assert ~s(in:otel_trace_summaries trace_id:"#{@trace_id}" limit:1) in queries
+    end
+
+    @tag :web_ng_shared_fixture_db
+    test "spans without a summary are read within the link day's window", %{conn: conn} do
+      :persistent_term.put({__MODULE__, :scenario}, :dated_spans_without_summary)
+
+      {:ok, lv, _html} = live(conn, ~p"/observability/traces/#{@trace_id}?day=2026-06-10")
+
+      # The day's spans run from 23:30 to 04:00 the next day, inside
+      # `[day, day + 1 day + H]` padded by 12 hours on each side.
+      assert has_element?(lv, "#trace-spans-row-0", "GET /api/devices")
+      assert has_element?(lv, "#trace-spans-row-2")
+
+      # The day's summary window padded by 12 hours on each side.
+      window_end = ~D[2026-06-10] |> horizon_day_end() |> DateTime.from_iso8601() |> elem(1) |> DateTime.shift(hour: 12)
+
+      assert ~s(in:traces trace_id:"#{@trace_id}" time:[2026-06-09T12:00:00Z,#{DateTime.to_iso8601(window_end)}] sort:start_time_unix_nano:asc limit:1000) in drain_srql_queries()
+    end
+
+    @tag :web_ng_shared_fixture_db
+    test "spans without a summary or a day are read within the last day", %{conn: conn} do
+      :persistent_term.put({__MODULE__, :scenario}, :dated_spans_without_summary)
+      opened_at = DateTime.utc_now()
+
+      {:ok, lv, _html} = live(conn, ~p"/observability/traces/#{@trace_id}")
+
+      # The trace's spans are from June 2026, outside the last day.
+      refute has_element?(lv, "#trace-spans-row-0")
+
+      span_queries = Enum.filter(drain_srql_queries(), &String.starts_with?(&1, "in:traces"))
+      assert [span_query] = span_queries
+      [_, from, to] = Regex.run(~r/time:\[([^,\]]+),([^\]]+)\]/, span_query)
+      {:ok, from_dt, 0} = DateTime.from_iso8601(from)
+      {:ok, to_dt, 0} = DateTime.from_iso8601(to)
+      assert DateTime.diff(to_dt, from_dt, :microsecond) == 86_400_000_000
+      # The window ends no earlier than the page was opened, so a span started
+      # a fraction of a second before then is inside it.
+      assert DateTime.compare(to_dt, opened_at) != :lt
+      assert DateTime.diff(DateTime.utc_now(), to_dt) < 60
+    end
+
+    # `[day, day + 1 day + H]` ends at this instant, H being the summary
+    # writer's horizon (an input here, not the logic under test).
+    defp horizon_day_end(day) do
+      day
+      |> DateTime.new!(~T[00:00:00], "Etc/UTC")
+      |> DateTime.shift(second: 86_400 + ServiceRadar.Analytics.StarRocks.TraceSummaries.horizon_seconds())
+      |> DateTime.to_iso8601()
+    end
+  end
+
   defp drain_srql_queries(acc \\ []) do
     receive do
       {:srql_query, query} ->
@@ -347,6 +498,34 @@ defmodule ServiceRadarWebNGWeb.TraceLive.ShowTest do
       scenario = :persistent_term.get({ShowTest, :scenario}, :full)
 
       {:ok, %{"results" => results(query, scenario), "pagination" => %{}, "error" => nil}}
+    end
+
+    # The warehouse applies a query's `time:[from,to]` to the rows' `timestamp`,
+    # both ends inclusive.
+    defp within_time_window(rows, query) do
+      case Regex.run(~r/time:\[([^,\]]+),([^\]]+)\]/, query) do
+        [_, from, to] ->
+          {:ok, from_dt, _} = DateTime.from_iso8601(from)
+          {:ok, to_dt, _} = DateTime.from_iso8601(to)
+
+          Enum.filter(rows, fn row ->
+            {:ok, at, _} = DateTime.from_iso8601(row["timestamp"])
+            DateTime.compare(at, from_dt) != :lt and DateTime.compare(at, to_dt) != :gt
+          end)
+
+        nil ->
+          rows
+      end
+    end
+
+    defp query_limit(query) do
+      [_, limit] = Regex.run(~r/limit:(\d+)/, query)
+      String.to_integer(limit)
+    end
+
+    defp ns(iso) do
+      {:ok, at, 0} = DateTime.from_iso8601(iso)
+      DateTime.to_unix(at, :nanosecond)
     end
 
     @impl true
@@ -409,6 +588,24 @@ defmodule ServiceRadarWebNGWeb.TraceLive.ShowTest do
         }
       ]
     end
+
+    # A split trace on StarRocks with H = 4 hours: a Monday row (day
+    # 2026-06-10) holding the spans started Monday 23:30 and Tuesday 03:50,
+    # and a Tuesday row holding the one span started Tuesday 04:00, where the
+    # Monday row's window `[D - H, D + 1 day + H)` ends. A row's `timestamp`
+    # is its newest span's. As the warehouse does, the stub filters rows on
+    # `timestamp` by a query's time window, returns them newest first (StarRocks
+    # summary listings' default order) and applies the
+    # query's limit.
+    defp results("in:otel_trace_summaries" <> rest, :split) do
+      [split_row(:monday), split_row(:tuesday)]
+      |> within_time_window(rest)
+      |> Enum.sort_by(& &1["timestamp"], :desc)
+      |> Enum.take(query_limit(rest))
+    end
+
+    defp results("in:traces" <> rest, scenario) when scenario in [:split, :dated_spans_without_summary],
+      do: within_time_window(split_spans(), rest)
 
     defp results("in:traces" <> _rest, scenario) when scenario in [:full, :spans_without_summary, :nano_summary] do
       # Deliberately out of order: child2, child1, root.
@@ -481,5 +678,86 @@ defmodule ServiceRadarWebNGWeb.TraceLive.ShowTest do
     end
 
     defp results(_query, _scenario), do: []
+
+    defp split_spans do
+      [
+        %{
+          "trace_id" => @trace_id,
+          "span_id" => "cccccccccccccccc",
+          "parent_span_id" => "aaaaaaaaaaaaaaaa",
+          "name" => "render.json",
+          "service_name" => "web-ng",
+          "kind" => 1,
+          "start_time_unix_nano" => ns("2026-06-11T04:00:00Z"),
+          "end_time_unix_nano" => ns("2026-06-11T04:00:00Z") + 10 * @ms,
+          "status_code" => 1,
+          "status_message" => "",
+          "attributes" => "{}",
+          "timestamp" => "2026-06-11T04:00:00Z"
+        },
+        %{
+          "trace_id" => @trace_id,
+          "span_id" => "bbbbbbbbbbbbbbbb",
+          "parent_span_id" => "aaaaaaaaaaaaaaaa",
+          "name" => "core.query",
+          "service_name" => "core-elx",
+          "kind" => 3,
+          "start_time_unix_nano" => ns("2026-06-11T03:50:00Z"),
+          "end_time_unix_nano" => ns("2026-06-11T03:50:30Z"),
+          "status_code" => 2,
+          "status_message" => "boom",
+          "attributes" => "{}",
+          "timestamp" => "2026-06-11T03:50:00Z"
+        },
+        %{
+          "trace_id" => @trace_id,
+          "span_id" => "aaaaaaaaaaaaaaaa",
+          "parent_span_id" => "",
+          "name" => "GET /api/devices",
+          "service_name" => "web-ng",
+          "kind" => 2,
+          "start_time_unix_nano" => ns("2026-06-10T23:30:00Z"),
+          "end_time_unix_nano" => ns("2026-06-11T03:51:00Z"),
+          "status_code" => 0,
+          "status_message" => "",
+          "attributes" => "{}",
+          "timestamp" => "2026-06-10T23:30:00Z"
+        }
+      ]
+    end
+
+    defp split_row(:monday) do
+      %{
+        "trace_id" => @trace_id,
+        "day" => "2026-06-10 00:00:00",
+        "timestamp" => "2026-06-11T03:50:00Z",
+        "start_time_unix_nano" => ns("2026-06-10T23:30:00Z"),
+        "end_time_unix_nano" => ns("2026-06-11T03:51:00Z"),
+        "root_span_name" => "GET /api/devices",
+        "root_service_name" => "web-ng",
+        "duration_ms" => 15_660_000.0,
+        "span_count" => 2,
+        "error_count" => 1,
+        "status_code" => 2,
+        "service_set" => ["web-ng", "core-elx"]
+      }
+    end
+
+    defp split_row(:tuesday) do
+      %{
+        "trace_id" => @trace_id,
+        "day" => "2026-06-11 00:00:00",
+        "timestamp" => "2026-06-11T04:00:00Z",
+        "start_time_unix_nano" => ns("2026-06-11T04:00:00Z"),
+        "end_time_unix_nano" => ns("2026-06-11T04:00:00Z") + 10 * @ms,
+        "root_span_name" => "render.json",
+        "root_service_name" => "web-ng",
+        "duration_ms" => 10.0,
+        "span_count" => 1,
+        "error_count" => 0,
+        "status_code" => 1,
+        "service_set" => ["web-ng"]
+      }
+    end
   end
 end

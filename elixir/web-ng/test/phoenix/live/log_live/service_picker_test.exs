@@ -252,6 +252,36 @@ defmodule ServiceRadarWebNGWeb.LogLive.ServicePickerTest do
       assert has_element?(lv, ~s(#traces-card-avg-duration [data-role="all-services"]))
       assert has_element?(lv, ~s(#traces-card-p95-duration [data-role="all-services"]))
       refute has_element?(lv, ~s(#traces-card-total [data-role="all-services"]))
+
+      # Each card lists the traces it counted: the list's own window.
+      assert card_query(lv, "traces-card-errors") =~ "time:last_6h"
+      assert card_query(lv, "traces-card-total") =~ "time:last_6h"
+      assert card_query(lv, "traces-card-successful") =~ "time:last_6h"
+      refute card_query(lv, "traces-card-errors") =~ "time:last_24h"
+    end
+
+    # SRQL reads `timeframe:` as `time:`, and an absolute range may hold a
+    # space after its comma; the cards count, and link to, that same window.
+    for {label, clause, window} <- [
+          {"timeframe preset", "timeframe:last_6h", "last_6h"},
+          {"absolute range with a space", "time:[2026-11-29T08:00:00Z, 2026-11-29T10:00:00Z]",
+           "[2026-11-29T08:00:00Z,2026-11-29T10:00:00Z]"}
+        ] do
+      @clause clause
+      @window window
+      test "the cards count and list the query's #{label} window", %{conn: conn} do
+        q = ~s(in:otel_trace_summaries #{@clause} sort:timestamp:desc service_name:"billing")
+        {:ok, lv, _html} = live(conn, ~p"/observability/traces?#{%{q: q}}")
+        render_async(lv)
+
+        assert ~s|in:otel_trace_summaries time:#{@window} service_name:"billing" stats:"count() as total"| in srql_queries()
+        assert has_element?(lv, "#traces-card-total", "1")
+
+        for card <- ~w(traces-card-total traces-card-successful traces-card-errors traces-card-error-rate) do
+          assert card_query(lv, card) =~ "time:#{@window}"
+          refute card_query(lv, card) =~ "last_24h"
+        end
+      end
     end
 
     test "unfiltered, every trace card still comes from the rollup", %{conn: conn} do
@@ -260,12 +290,29 @@ defmodule ServiceRadarWebNGWeb.LogLive.ServicePickerTest do
 
       queries = srql_queries()
 
-      assert "in:otel_traces time:last_24h rollup_stats:summary" in queries
+      assert "in:otel_traces time:last_6h rollup_stats:summary" in queries
       refute Enum.any?(queries, &(&1 =~ "in:otel_trace_summaries" and &1 =~ "stats:"))
 
       assert has_element?(lv, "#traces-card-total", "900")
       assert has_element?(lv, "#traces-card-errors", "9")
       refute has_element?(lv, ~s(#traces-summary-cards [data-role="all-services"]))
+
+      # The rollup counted the list's six hours, so that is what the cards list.
+      for card <- ~w(traces-card-total traces-card-successful traces-card-errors traces-card-error-rate) do
+        assert card_query(lv, card) =~ "time:last_6h"
+        refute card_query(lv, card) =~ "last_24h"
+      end
+    end
+
+    defp card_query(lv, id) do
+      [href] =
+        lv
+        |> element("##{id}")
+        |> render()
+        |> LazyHTML.from_fragment()
+        |> LazyHTML.attribute("href")
+
+      href |> URI.parse() |> Map.fetch!(:query) |> URI.decode_query() |> Map.fetch!("q")
     end
   end
 

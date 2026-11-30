@@ -51,6 +51,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   alias ServiceRadarWebNGWeb.SRQL.Page, as: SRQLPage
   alias ServiceRadarWebNGWeb.Stats
   alias ServiceRadarWebNGWeb.Stats.Query, as: StatsQuery
+  alias ServiceRadarWebNGWeb.TraceLive.Show
 
   require Ash.Query
   require Logger
@@ -69,7 +70,8 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   @max_netflow_limit 100
   @default_netflow_stack_mode "ports"
   @multi_span_filter "span_count:>1"
-  @default_traces_query_base "in:otel_trace_summaries time:last_24h"
+  @default_trace_cards_window "last_24h"
+  @default_traces_query_base "in:otel_trace_summaries time:#{@default_trace_cards_window}"
 
   @impl true
   def mount(_params, _session, socket) do
@@ -135,6 +137,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
      |> assign(:alert_summary, empty_alert_summary())
      |> assign(:netflow_summary, empty_netflow_summary())
      |> assign(:trace_stats, %{total: 0, error_traces: 0, slow_traces: 0})
+     |> assign(:trace_cards_window, @default_trace_cards_window)
      |> assign(:trace_latency, %{
        avg_duration_ms: 0.0,
        p95_duration_ms: 0.0,
@@ -1661,6 +1664,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
               stats={@trace_stats}
               latency={@trace_latency}
               service_scope={@service_stats_scope}
+              time_window={@trace_cards_window}
             />
             <.metrics_summary
               :if={@active_tab == "metrics"}
@@ -4347,6 +4351,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   attr(:stats, :map, required: true)
   attr(:latency, :map, required: true)
   attr(:service_scope, :any, default: nil)
+  attr(:time_window, :string, required: true)
 
   defp traces_summary(assigns) do
     total = Map.get(assigns.stats, :total, 0)
@@ -4382,7 +4387,13 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
         title="Total Traces"
         value={trace_count_value(@total)}
         icon="hero-clock"
-        href={traces_card_href(@service_scope, "in:otel_trace_summaries sort:timestamp:desc")}
+        href={
+          traces_card_href(
+            @service_scope,
+            @time_window,
+            "in:otel_trace_summaries sort:timestamp:desc"
+          )
+        }
       />
       <.obs_stat
         id="traces-card-successful"
@@ -4393,6 +4404,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
         href={
           traces_card_href(
             @service_scope,
+            @time_window,
             "in:otel_trace_summaries error_count:0 sort:timestamp:desc"
           )
         }
@@ -4406,6 +4418,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
         href={
           traces_card_href(
             @service_scope,
+            @time_window,
             "in:otel_trace_summaries error_count:>0 sort:timestamp:desc"
           )
         }
@@ -4419,6 +4432,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
         href={
           traces_card_href(
             @service_scope,
+            @time_window,
             "in:otel_trace_summaries error_count:>0 sort:timestamp:desc"
           )
         }
@@ -4775,7 +4789,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
                 <% time = timestamp_meta(Map.get(trace, "timestamp")) %>
                 <.user_time
                   id={
-                    "trace-time-#{@id}-row-#{signal_time_key(trace, ["trace_id", "span_id"], idx)}"
+                    "trace-time-#{@id}-row-#{signal_time_key(trace, ["trace_id", "span_id"], idx)}#{trace_day_key(trace)}"
                   }
                   value={time.value}
                   timezone={@timezone}
@@ -8283,6 +8297,13 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
 
   defp signal_time_key(_row, _identity_fields, index), do: "i-#{index}"
 
+  defp trace_day_key(trace) do
+    case Show.normalize_trace_day(Map.get(trace, "day")) do
+      {:ok, day} -> "-d-#{Date.to_iso8601(day)}"
+      :error -> ""
+    end
+  end
+
   defp signal_dom_token(value) do
     value = to_string(value)
 
@@ -8326,6 +8347,27 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   defp effective_log_timestamp(log) do
     Map.get(log, "observed_timestamp") || Map.get(log, "timestamp")
   end
+
+  # The query's time window as SRQL itself reads it (`time:` or `timeframe:`,
+  # absolute ranges included), as a `time:` value, or nil when it has none.
+  defp query_time_window(query) do
+    with {:ok, json} <- ServiceRadarWebNG.SRQL.Native.parse_ast(query),
+         {:ok, %{"time_filter" => %{"type" => type} = spec}} <- Jason.decode(json) do
+      time_window_value(type, Map.get(spec, "value"))
+    else
+      _ -> nil
+    end
+  end
+
+  defp time_window_value("relative_minutes", n), do: "last_#{n}m"
+  defp time_window_value("relative_hours", n), do: "last_#{n}h"
+  defp time_window_value("relative_days", n), do: "last_#{n}d"
+  defp time_window_value("today", _value), do: "today"
+  defp time_window_value("yesterday", _value), do: "yesterday"
+  defp time_window_value("absolute", %{"start" => from, "end" => to}), do: "[#{from},#{to}]"
+  defp time_window_value("absolute_open_end", %{"start" => from}), do: "[#{from},]"
+  defp time_window_value("absolute_open_start", %{"end" => to}), do: "[,#{to}]"
+  defp time_window_value(_type, _value), do: nil
 
   defp extract_time_from_query(""), do: nil
 
@@ -8509,13 +8551,14 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     scope = Map.get(socket.assigns, :current_scope)
     query = socket.assigns |> Map.get(:srql, %{}) |> Map.get(:query) |> to_string()
     service_scope = socket |> service_stats_scope() |> trace_cards_scope()
-    window = extract_time_from_query(query) || "last_24h"
+    window = query_time_window(query) || @default_trace_cards_window
     rollup_status = Task.async(fn -> Stats.trace_rollup_status() end)
     {trace_stats, trace_latency} = load_trace_summary_cards(srql_module, scope, service_scope, window)
 
     socket
     |> assign(:service_stats_scope, service_scope)
     |> assign(:trace_stats, trace_stats)
+    |> assign(:trace_cards_window, window)
     |> assign(:trace_latency, trace_latency)
     |> assign(:trace_rollup_status, Task.await(rollup_status, :infinity))
     |> assign(:metrics_stats, empty_metrics_stats())
@@ -8563,6 +8606,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     :alert_evaluation_mode,
     :service_stats_scope,
     :trace_stats,
+    :trace_cards_window,
     :trace_latency,
     :trace_rollup_status,
     :metrics_stats,
@@ -9389,7 +9433,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   defp trace_cards_scope(_pattern_or_unsupported), do: :all_services
 
   # Unfiltered, every trace card comes from the pre-computed CAGG
-  # (rollup_stats:summary) for the 24h window, and the services count from the
+  # (rollup_stats:summary) for the list's window, and the services count from the
   # OTel service catalog.
   #
   # With an exact service selection the rollup cannot be used for counts: it
@@ -9418,9 +9462,9 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     {trace_stats, trace_latency(rollup, Task.await(service_count, :infinity), true)}
   end
 
-  defp load_trace_summary_cards(srql_module, scope, _service_scope, _window) do
+  defp load_trace_summary_cards(srql_module, scope, _service_scope, window) do
     service_count = Task.async(fn -> trace_service_count(srql_module, scope, nil) end)
-    summary = Stats.traces_summary(srql_module: srql_module, scope: scope)
+    summary = Stats.traces_summary(srql_module: srql_module, scope: scope, time: window)
 
     trace_stats = %{
       total: Map.get(summary, :total, 0),
@@ -10615,16 +10659,27 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
+  # A StarRocks summary row carries its fixed partition `day`; the link carries
+  # it so trace detail can bound its summary lookup and open this exact row.
   defp trace_detail_path(trace) do
-    case ServiceRadarWebNGWeb.TraceLive.Show.normalize_trace_id(Map.get(trace, "trace_id")) do
-      {:ok, trace_id} -> "/observability/traces/#{trace_id}"
-      :error -> nil
+    case Show.normalize_trace_id(Map.get(trace, "trace_id")) do
+      {:ok, trace_id} ->
+        case Show.normalize_trace_day(Map.get(trace, "day")) do
+          {:ok, day} -> "/observability/traces/#{trace_id}?day=#{Date.to_iso8601(day)}"
+          :error -> "/observability/traces/#{trace_id}"
+        end
+
+      :error ->
+        nil
     end
   end
 
   # Stat-card click-through targets (same patch pattern as the logs cards).
   # Card drill-downs keep an exact service selection (a pattern is not carried:
   # trace summaries match service names exactly).
+  # A traces card's drill-down lists the window the card counted.
+  defp traces_card_href(service_scope, window, q), do: traces_card_href(service_scope, "#{q} time:#{window}")
+
   defp traces_card_href(service_scope, q), do: ObservabilityPaths.path("traces", %{q: scope_card_query(q, service_scope)})
 
   defp metrics_card_href(service_scope, q),

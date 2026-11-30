@@ -1,6 +1,7 @@
 use super::flows::normalize_cidr_literal;
 use super::{PaginationMeta, QueryPlan, TranslateResponse, types::BindParam};
 use crate::{
+    config::TraceSummaryRead,
     error::{Result, ServiceError},
     parser::{Entity, Filter, OrderDirection},
 };
@@ -20,9 +21,14 @@ mod traces;
 /// Compile an authorized SRQL plan to StarRocks SQL.
 ///
 /// Unsupported shapes return a capability error instead of silently falling
-/// back to PostgreSQL.
-pub fn translate(plan: &QueryPlan, database: &str) -> Result<TranslateResponse> {
-    translate_inner(plan, database, true)
+/// back to PostgreSQL. `trace_summaries` is core's horizon and trace layout;
+/// trace summary queries are refused without it.
+pub fn translate(
+    plan: &QueryPlan,
+    database: &str,
+    trace_summaries: Option<TraceSummaryRead>,
+) -> Result<TranslateResponse> {
+    translate_inner(plan, database, true, trace_summaries)
 }
 
 /// Compile an authorized SRQL plan to StarRocks SQL without hourly rollups.
@@ -30,14 +36,19 @@ pub fn translate(plan: &QueryPlan, database: &str) -> Result<TranslateResponse> 
 /// The Elixir rollup-freshness gate selects this entry point when an hourly
 /// materialized view is stale: the query reads the StarRocks raw table
 /// instead, never CNPG.
-pub fn translate_raw(plan: &QueryPlan, database: &str) -> Result<TranslateResponse> {
-    translate_inner(plan, database, false)
+pub fn translate_raw(
+    plan: &QueryPlan,
+    database: &str,
+    trace_summaries: Option<TraceSummaryRead>,
+) -> Result<TranslateResponse> {
+    translate_inner(plan, database, false, trace_summaries)
 }
 
 fn translate_inner(
     plan: &QueryPlan,
     database: &str,
     allow_rollup: bool,
+    trace_summaries: Option<TraceSummaryRead>,
 ) -> Result<TranslateResponse> {
     if super::sysmon::is_entity(&plan.entity) {
         let (sql, params) = super::sysmon::to_sql_and_params(plan, Some(database), allow_rollup)?;
@@ -69,7 +80,7 @@ fn translate_inner(
     // rollups read `traces_stats_5m`/`spans_red_1h` unless the freshness gate
     // asked for the raw table (`allow_rollup` false).
     if matches!(plan.entity, Entity::Traces | Entity::TraceSummaries) {
-        return traces::translate(plan, database, allow_rollup);
+        return traces::translate(plan, database, allow_rollup, trace_summaries);
     }
     // BMP routing events are a row listing with no rollup and no stats; the
     // dialect answers the same queries the CNPG `bmp_events` builder answers.
@@ -3287,6 +3298,7 @@ mod tests {
             max_limit: 500,
             request_timeout: StdDuration::from_secs(30),
             db_statement_timeout: StdDuration::from_secs(30),
+            trace_summary_read: None,
         }
     }
 
@@ -3301,6 +3313,7 @@ mod tests {
                 r#"in:timeseries_metrics metric_type:"sysmon.cpu" metric_name:"cpu.usage_percent" time:last_30d bucket:1h agg:avg series:uid sort:timestamp:desc limit:500"#,
             ),
             "serviceradar",
+            None,
         )
         .expect("metric downsample compiles");
 
@@ -3327,6 +3340,7 @@ mod tests {
         let compiled = translate(
             &plan("in:flows time:last_7d bucket:1h agg:sum"),
             "serviceradar",
+            None,
         )
         .expect("flow downsample compiles");
 
@@ -3344,6 +3358,7 @@ mod tests {
                 r#"in:timeseries_metrics metric_type:"sysmon.memory" metric_name:"memory.used_percent" time:last_30d bucket:1h agg:avg series:uid stats:profile_hour_of_week(value) timezone:"America/Chicago" sort:dow:asc,hod:asc limit:500"#,
             ),
             "serviceradar",
+            None,
         )
         .expect("profile compiles");
 
@@ -3397,6 +3412,7 @@ mod tests {
                 r#"in:timeseries_metrics metric_type:"sysmon.cpu" metric_name:"cpu.usage_percent" time:last_30d bucket:1h agg:avg series:uid stats:profile_hour_of_week_peak(value) timezone:"UTC" sort:dow:asc,hod:asc limit:400"#,
             ),
             "serviceradar",
+            None,
         )
         .expect("peak profile compiles");
 
@@ -3418,6 +3434,7 @@ mod tests {
                 r#"in:timeseries_metrics metric_type:"sysmon.cpu" metric_name:"cpu.usage_percent" time:last_30d bucket:1h agg:avg series:uid stats:profile_hour_of_week_peak(value) timezone:"UTC" sort:dow:asc,hod:asc limit:400"#,
             ),
             "serviceradar",
+            None,
         )
         .expect("raw profile compiles");
 
@@ -3442,6 +3459,7 @@ mod tests {
                 r#"in:flows time:last_30d bucket:1h agg:avg stats:profile_hour_of_week(value) limit:10"#,
             ),
             "serviceradar",
+            None,
         )
         .expect_err("flows have no hour-of-week profile");
 
@@ -3455,6 +3473,7 @@ mod tests {
                 r#"in:timeseries_metrics time:last_30d bucket:1h agg:avg stats:profile_hour_of_week(usage_percent) limit:10"#,
             ),
             "serviceradar",
+            None,
         )
         .expect_err("profile only supports value");
 
@@ -3471,8 +3490,9 @@ mod tests {
     fn both_entry_points_compile_the_same_profile_answer() {
         let query = r#"in:timeseries_metrics metric_type:"sysmon.cpu" metric_name:"cpu.usage_percent" time:last_30d bucket:1h agg:avg series:uid stats:profile_hour_of_week(value) timezone:"UTC" limit:500"#;
 
-        let rollup_entry = translate(&plan(query), "serviceradar").expect("profile compiles");
-        let raw_entry = translate_raw(&plan(query), "serviceradar").expect("raw profile compiles");
+        let rollup_entry = translate(&plan(query), "serviceradar", None).expect("profile compiles");
+        let raw_entry =
+            translate_raw(&plan(query), "serviceradar", None).expect("raw profile compiles");
 
         assert!(
             rollup_entry
@@ -3512,6 +3532,7 @@ mod tests {
                 r#"in:timeseries_metrics if_index:3 time:last_30d bucket:1h agg:avg stats:profile_hour_of_week(value) timezone:"UTC" limit:500"#,
             ),
             "serviceradar",
+            None,
         )
         .expect("profile compiles");
 
@@ -3532,8 +3553,9 @@ mod tests {
     fn a_fleet_wide_profile_filtered_only_on_view_dimensions_reads_the_view() {
         let query = r#"in:timeseries_metrics metric_type:"snmp" metric_name:"ifOutOctets" time:last_180d bucket:1h agg:avg stats:profile_hour_of_week_peak(value) timezone:"UTC" limit:500"#;
 
-        let rollup_entry = translate(&plan(query), "serviceradar").expect("profile compiles");
-        let raw_entry = translate_raw(&plan(query), "serviceradar").expect("raw profile compiles");
+        let rollup_entry = translate(&plan(query), "serviceradar", None).expect("profile compiles");
+        let raw_entry =
+            translate_raw(&plan(query), "serviceradar", None).expect("raw profile compiles");
 
         assert!(
             rollup_entry
@@ -3578,6 +3600,7 @@ mod tests {
                 r#"in:timeseries_metrics metric_type:"sysmon.cpu" metric_name:"cpu.usage_percent" time:last_30d bucket:1h agg:avg stats:profile_hour_of_week_full(value) timezone:"UTC" sort:bucket_count:desc limit:50"#,
             ),
             "serviceradar",
+            None,
         )
         .expect("profile compiles");
 
@@ -3594,6 +3617,7 @@ mod tests {
                 r#"in:timeseries_metrics metric_type:"sysmon.cpu" metric_name:"cpu.usage_percent" time:last_30d bucket:1h agg:avg stats:profile_hour_of_week_peak(value) timezone:"UTC" sort:sample_value:desc limit:50"#,
             ),
             "serviceradar",
+            None,
         )
         .expect("peak profile compiles");
 
@@ -3612,6 +3636,7 @@ mod tests {
                 r#"in:timeseries_metrics metric_type:"sysmon.cpu" metric_name:"cpu.usage_percent" time:last_30d bucket:1h agg:avg stats:profile_hour_of_week(value) timezone:"UTC" sort:dow:asc,hod:asc limit:500"#,
             ),
             "serviceradar",
+            None,
         )
         .expect("profile compiles");
 
@@ -3633,8 +3658,9 @@ mod tests {
     fn profile_window_bounds_are_widened_to_whole_hours() {
         let query = r#"in:timeseries_metrics metric_type:"sysmon.cpu" metric_name:"cpu.usage_percent" time:[2026-09-11T00:37:00Z,2026-09-19T15:37:00Z] bucket:1h agg:avg series:uid stats:profile_hour_of_week_peak(value) timezone:"UTC" limit:400"#;
 
-        let rollup_entry = translate(&plan(query), "serviceradar").expect("profile compiles");
-        let raw_entry = translate_raw(&plan(query), "serviceradar").expect("raw profile compiles");
+        let rollup_entry = translate(&plan(query), "serviceradar", None).expect("profile compiles");
+        let raw_entry =
+            translate_raw(&plan(query), "serviceradar", None).expect("raw profile compiles");
 
         // The hour holding `start` is included whole, and the hour holding
         // `end` is admitted by pushing the exclusive upper bound out to the
@@ -3657,6 +3683,7 @@ mod tests {
                 r#"in:timeseries_metrics metric_type:"sysmon.cpu" metric_name:"cpu.usage_percent" time:[2026-09-11T00:00:00Z,2026-09-19T15:00:00Z] bucket:1h agg:avg stats:profile_hour_of_week(value) timezone:"UTC" limit:400"#,
             ),
             "serviceradar",
+            None,
         )
         .expect("profile compiles");
 
@@ -3692,6 +3719,7 @@ mod tests {
                 "in:timeseries_metrics metric_name:drone.position.lat time:last_2m bucket:2m agg:last series:tags.asset_id",
             ),
             "serviceradar",
+            None,
         )
         .unwrap();
         assert!(compiled.sql.contains("MAX_BY("), "{}", compiled.sql);
@@ -3710,6 +3738,7 @@ mod tests {
             let compiled = translate(
                 &plan(&format!("in:flows time:last_1h direction:{ui}")),
                 "serviceradar",
+                None,
             )
             .unwrap();
             assert!(
@@ -3722,6 +3751,7 @@ mod tests {
         let listed = translate(
             &plan("in:flows time:last_1h direction:(internal,outbound)"),
             "serviceradar",
+            None,
         )
         .unwrap();
         assert!(
@@ -3734,6 +3764,7 @@ mod tests {
         let other = translate(
             &plan("in:flows time:last_1h protocol_name:internal"),
             "serviceradar",
+            None,
         )
         .unwrap();
         assert!(other.sql.contains("'internal'"), "{}", other.sql);
@@ -3746,7 +3777,7 @@ mod tests {
             "in:flows time:last_1h direction:ingress",
             "in:flows time:last_1h sort:direction:asc",
         ] {
-            let compiled = translate(&plan(query), "serviceradar").unwrap();
+            let compiled = translate(&plan(query), "serviceradar", None).unwrap();
             let sql = &compiled.sql;
             assert!(sql.contains("cnpg_platform.platform.netflow_local_cidrs_catalog"));
 
@@ -3782,7 +3813,7 @@ mod tests {
 
     #[test]
     fn stats_preserve_count_fields_distinct_and_reject_partial_expressions() {
-        let compiled = translate(&plan(r#"in:flows time:last_1h stats:"count(src_endpoint_port) as ports, count_distinct(src_endpoint_ip) as talkers" sort:talkers:desc"#), "serviceradar").unwrap();
+        let compiled = translate(&plan(r#"in:flows time:last_1h stats:"count(src_endpoint_port) as ports, count_distinct(src_endpoint_ip) as talkers" sort:talkers:desc"#), "serviceradar", None).unwrap();
         assert!(compiled.sql.starts_with("SELECT COUNT(src_endpoint_port) AS ports, COUNT(DISTINCT src_endpoint_ip) AS talkers FROM "));
         assert!(compiled.sql.contains("ORDER BY talkers DESC"));
         for expression in [
@@ -3794,7 +3825,10 @@ mod tests {
             "count(body) as bad",
         ] {
             let query = format!("in:flows time:last_1h stats:\"{expression}\"");
-            assert!(translate(&plan(&query), "serviceradar").is_err(), "{query}");
+            assert!(
+                translate(&plan(&query), "serviceradar", None).is_err(),
+                "{query}"
+            );
         }
     }
 
@@ -3803,6 +3837,7 @@ mod tests {
         let compiled = translate(
             &plan(r#"in:flows time:last_1h stats:"sum(bytes_in) as volume by time:5m" sort:bucket:asc limit:288"#),
             "serviceradar",
+            None,
         )
         .expect("sort:bucket:asc on a by time: dimension must compile");
         assert!(
@@ -3827,6 +3862,7 @@ mod tests {
                         "in:flows {filter} time:last_1h stats:\"sum({field}) as volume\""
                     )),
                     "serviceradar",
+                    None,
                 )
                 .unwrap();
                 assert!(stats.sql.starts_with(&format!("SELECT SUM((CAST(COALESCE({total}, 0) AS DOUBLE) * GREATEST(COALESCE({prefix}sampling_rate, 1), 1))) AS volume")));
@@ -3835,6 +3871,7 @@ mod tests {
                         "in:flows {filter} time:last_1h bucket:1m agg:sum value_field:{field}"
                     )),
                     "serviceradar",
+                    None,
                 )
                 .unwrap();
                 assert!(
@@ -3857,7 +3894,7 @@ mod tests {
             "packets_total",
         ] {
             let query = format!("in:flows time:last_1h stats:\"sum({field}) as volume\"");
-            let compiled = translate(&plan(&query), "serviceradar").unwrap();
+            let compiled = translate(&plan(&query), "serviceradar", None).unwrap();
             let value = field_sql(&plan(&query), field).unwrap();
             let sampled = format!(
                 "(CAST(COALESCE({value}, 0) AS DOUBLE) * GREATEST(COALESCE(sampling_rate, 1), 1))"
@@ -3872,6 +3909,7 @@ mod tests {
                     "in:flows time:last_1h bucket:1m agg:sum value_field:{field}"
                 )),
                 "serviceradar",
+                None,
             )
             .unwrap();
             // A one-minute chart spreads the sampled value; the share only scales it.
@@ -3885,6 +3923,7 @@ mod tests {
         let count = translate(
             &plan(r#"in:flows time:last_1h stats:"count(bytes_in) as observations""#),
             "serviceradar",
+            None,
         )
         .unwrap();
         assert!(
@@ -3899,6 +3938,7 @@ mod tests {
         let compiled = translate(
             &plan("in:flows time:last_1h device_id:device-example"),
             "serviceradar",
+            None,
         )
         .unwrap();
         assert!(compiled.sql.contains("src_endpoint_ip IN (SELECT d.ip"));
@@ -3907,7 +3947,7 @@ mod tests {
         assert!(compiled.sql.contains("OR sampler_address IN (SELECT ec.sampler_address FROM cnpg_platform.platform.netflow_exporter_cache ec WHERE ec.device_uid = 'device-example')"));
         let addresses = translate(&plan(
             r#"in:flows time:last_1h device_addr:[192.0.2.1,192.0.2.2] stats:"count(*) as total""#,
-        ), "serviceradar")
+        ), "serviceradar", None)
         .unwrap();
         assert!(addresses.sql.contains("(src_endpoint_ip IN ('192.0.2.1', '192.0.2.2') OR dst_endpoint_ip IN ('192.0.2.1', '192.0.2.2') OR sampler_address IN ('192.0.2.1', '192.0.2.2'))"));
         let mut invalid = plan("in:flows time:last_1h");
@@ -3916,7 +3956,7 @@ mod tests {
             op: crate::parser::FilterOp::In,
             value: crate::parser::FilterValue::List(vec![]),
         });
-        assert!(translate(&invalid, "serviceradar").is_err());
+        assert!(translate(&invalid, "serviceradar", None).is_err());
     }
 
     #[test]
@@ -3926,11 +3966,15 @@ mod tests {
             "in:flows time:last_1h sort:time:desc",
             "in:attributed_flows time:last_1h sort:time:desc",
         ] {
-            let compiled = translate(&plan(query), "serviceradar").unwrap();
+            let compiled = translate(&plan(query), "serviceradar", None).unwrap();
             assert!(compiled.sql.contains("ORDER BY time DESC, id DESC LIMIT"));
         }
-        let explicit =
-            translate(&plan("in:flows time:last_1h sort:id:asc"), "serviceradar").unwrap();
+        let explicit = translate(
+            &plan("in:flows time:last_1h sort:id:asc"),
+            "serviceradar",
+            None,
+        )
+        .unwrap();
         assert!(explicit.sql.contains("ORDER BY id ASC LIMIT"));
     }
 
@@ -3944,7 +3988,10 @@ mod tests {
             "in:flows time:last_1h bucket:1m series:body",
             "in:flows time:last_1h unknown_field:value",
         ] {
-            assert!(translate(&plan(query), "serviceradar").is_err(), "{query}");
+            assert!(
+                translate(&plan(query), "serviceradar", None).is_err(),
+                "{query}"
+            );
         }
     }
 
@@ -3982,13 +4029,14 @@ mod tests {
 
     #[test]
     fn unmatched_attribution_and_long_downsample_use_raw_rows() {
-        let compiled = translate(&plan(r#"in:attributed_flows time:last_7d attribution_status:unmatched stats:"count(*) as total by attribution_status""#), "serviceradar").unwrap();
+        let compiled = translate(&plan(r#"in:attributed_flows time:last_7d attribution_status:unmatched stats:"count(*) as total by attribution_status""#), "serviceradar", None).unwrap();
         assert!(compiled.sql.contains("END = 'unmatched'"));
         assert!(compiled.sql.contains("GROUP BY CASE WHEN pid IS NULL"));
         assert!(!compiled.sql.contains("AND pid IS NOT NULL"));
         let chart = translate(
             &plan("in:attributed_flows time:last_7d bucket:1h agg:sum value_field:bytes_total"),
             "serviceradar",
+            None,
         )
         .unwrap();
         assert!(
@@ -4006,6 +4054,7 @@ mod tests {
         let chart = translate(
             &plan("in:flows time:last_7d bucket:1h agg:sum value_field:bytes_total"),
             "serviceradar",
+            None,
         )
         .expect("rollup chart");
         assert!(
@@ -4031,6 +4080,7 @@ mod tests {
         let raw = translate_raw(
             &plan("in:flows time:last_7d bucket:1h agg:sum value_field:bytes_total"),
             "serviceradar",
+            None,
         )
         .expect("raw fallback");
         assert!(
@@ -4058,6 +4108,7 @@ mod tests {
                 "in:flows time:[2026-09-11T15:37:12Z,2026-09-11T18:30:00Z] bucket:1h agg:sum value_field:bytes_total",
             ),
             "serviceradar",
+            None,
         )
         .expect("overlap window");
         assert!(rollup.sql.contains("ocsf_network_activity_hourly"));
@@ -4079,6 +4130,7 @@ mod tests {
                 "in:flows time:[2026-09-11T15:37:12Z,2026-09-11T18:30:00Z] bucket:15m agg:sum value_field:bytes_total",
             ),
             "serviceradar",
+            None,
         )
         .expect("raw window");
         assert!(!raw.sql.contains("_hourly"), "{}", raw.sql);
@@ -4110,8 +4162,8 @@ mod tests {
             ),
         ] {
             let query = format!("in:flows time:{window} bucket:1h agg:sum value_field:bytes_total");
-            let fresh = translate(&plan(&query), "serviceradar").expect("fresh chart");
-            let stale = translate_raw(&plan(&query), "serviceradar").expect("stale fallback");
+            let fresh = translate(&plan(&query), "serviceradar", None).expect("fresh chart");
+            let stale = translate_raw(&plan(&query), "serviceradar", None).expect("stale fallback");
 
             assert!(
                 fresh.sql.contains("ocsf_network_activity_hourly"),
@@ -4133,6 +4185,7 @@ mod tests {
         let fine = translate(
             &plan("in:flows time:last_7d bucket:15m agg:sum value_field:bytes_total"),
             "serviceradar",
+            None,
         )
         .expect("fine chart");
         assert!(!fine.sql.contains("_hourly"), "{}", fine.sql);
@@ -4141,6 +4194,7 @@ mod tests {
         let filtered = translate(
             &plan("in:flows time:last_7d src_endpoint_ip:192.0.2.10 bucket:1h agg:sum value_field:bytes_total"),
             "serviceradar",
+            None,
         )
         .expect("filtered chart");
         assert!(!filtered.sql.contains("_hourly"), "{}", filtered.sql);
@@ -4149,6 +4203,7 @@ mod tests {
         let series = translate(
             &plan("in:flows time:last_7d bucket:1h agg:sum value_field:bytes_total series:protocol_group"),
             "serviceradar",
+            None,
         )
         .expect("series chart");
         assert!(!series.sql.contains("_hourly"), "{}", series.sql);
@@ -4157,6 +4212,7 @@ mod tests {
         let totals = translate(
             &plan(r#"in:flows time:last_7d stats:"sum(bytes_total) as bytes_total""#),
             "serviceradar",
+            None,
         )
         .expect("totals");
         assert!(!totals.sql.contains("_hourly"), "{}", totals.sql);
@@ -4172,6 +4228,7 @@ mod tests {
                 r#"in:snmp_metrics device_id:"dev-1" if_index:7 time:last_24h bucket:5m agg:rate series:metric_name"#,
             ),
             "serviceradar",
+            None,
         )
         .expect("interface rate chart");
         let sql = &chart.sql;
@@ -4210,6 +4267,7 @@ mod tests {
         let chart = translate(
             &plan("in:snmp_metrics time:last_1h bucket:1m agg:rate series:metric_name"),
             "serviceradar",
+            None,
         )
         .expect("rate chart");
         let sql = &chart.sql;
@@ -4236,6 +4294,7 @@ mod tests {
         let chart = translate(
             &plan("in:timeseries_metrics time:last_1h bucket:1m agg:rate_sum series:metric_name"),
             "serviceradar",
+            None,
         )
         .expect("fleet rate chart");
 
@@ -4254,6 +4313,7 @@ mod tests {
         let chart = translate(
             &plan("in:snmp_metrics time:last_30d bucket:6h agg:rate series:device_id"),
             "serviceradar",
+            None,
         )
         .expect("long rate chart");
 
@@ -4267,6 +4327,7 @@ mod tests {
         let chart = translate(
             &plan("in:flows time:last_1h bucket:5m agg:rate value_field:bytes_total"),
             "serviceradar",
+            None,
         )
         .expect("flow rate chart");
 
@@ -4283,6 +4344,7 @@ mod tests {
                 r#"in:timeseries_metrics metric_type:"sysmon.cpu" time:last_24h bucket:5m agg:max series:core_id"#,
             ),
             "serviceradar",
+            None,
         )
         .expect("per-core chart");
         assert!(
@@ -4296,6 +4358,7 @@ mod tests {
         let by_tag = translate(
             &plan("in:timeseries_metrics time:last_1h bucket:1m agg:rate_sum series:tags.radius-server"),
             "serviceradar",
+            None,
         )
         .expect("split by an arbitrary tag");
         assert!(
@@ -4315,7 +4378,7 @@ mod tests {
             "in:flows time:last_1h bucket:5m agg:sum value_field:bytes_total",
             "in:snmp_metrics time:last_1h bucket:5m agg:rate",
         ] {
-            let sql = translate(&plan(query), "serviceradar").unwrap().sql;
+            let sql = translate(&plan(query), "serviceradar", None).unwrap().sql;
             assert!(sql.contains("CAST(NULL AS STRING) AS series"), "{sql}");
             assert!(!sql.contains("'all'"), "{sql}");
         }
@@ -4323,7 +4386,7 @@ mod tests {
             "in:snmp_metrics time:last_1h bucket:5m agg:max series:if_index",
             "in:snmp_metrics time:last_1h bucket:5m agg:rate series:if_index",
         ] {
-            let sql = translate(&plan(query), "serviceradar").unwrap().sql;
+            let sql = translate(&plan(query), "serviceradar", None).unwrap().sql;
             assert!(sql.contains("COALESCE(CAST("), "{sql}");
             assert!(sql.contains(" AS STRING), '') AS series"), "{sql}");
         }
@@ -4340,7 +4403,7 @@ mod tests {
                 continue; // refused by the parser, which is also a refusal
             };
             assert!(
-                translate(&parsed, "serviceradar").is_err(),
+                translate(&parsed, "serviceradar", None).is_err(),
                 "{series} must be refused"
             );
             refused_by_the_dialect += 1;
@@ -4359,6 +4422,7 @@ mod tests {
         let newest = translate(
             &plan("in:timeseries_metrics time:last_30d bucket:5m agg:avg sort:timestamp:desc limit:300"),
             "serviceradar",
+            None,
         )
         .expect("newest buckets");
         assert!(
@@ -4379,6 +4443,7 @@ mod tests {
         let oldest = translate(
             &plan("in:timeseries_metrics time:last_30d bucket:5m agg:avg limit:300"),
             "serviceradar",
+            None,
         )
         .expect("default order");
         assert!(
@@ -4398,6 +4463,7 @@ mod tests {
         let chart = translate(
             &plan("in:snmp_metrics time:last_24h bucket:5m agg:rate series:metric_name sort:timestamp:desc limit:4"),
             "serviceradar",
+            None,
         )
         .expect("newest rate buckets");
         assert!(chart.sql.starts_with("WITH ordered AS ("), "{}", chart.sql);
@@ -4422,6 +4488,7 @@ mod tests {
         let chart = translate(
             &plan("in:snmp_metrics time:last_30d bucket:6h agg:avg value_field:value series:device_id"),
             "serviceradar",
+            None,
         )
         .expect("metric rollup chart");
         assert!(
@@ -4446,7 +4513,7 @@ mod tests {
     fn flow_map_stats_group_by_endpoints_and_rewrite_bytes_total() {
         let compiled = translate(&plan(
             r#"in:flows time:last_1h stats:"sum(bytes_total) as bytes_total, sum(packets_total) as packets_total, count(*) as flow_count by src_endpoint_ip,dst_endpoint_ip" limit:120"#,
-        ), "serviceradar")
+        ), "serviceradar", None)
         .expect("compile");
         assert!(
             compiled
@@ -4470,8 +4537,8 @@ mod tests {
 
     #[test]
     fn flow_row_select_projects_protocol_group_and_bytes_total() {
-        let compiled =
-            translate(&plan("in:flows time:last_1h limit:5"), "serviceradar").expect("compile");
+        let compiled = translate(&plan("in:flows time:last_1h limit:5"), "serviceradar", None)
+            .expect("compile");
         assert!(
             compiled.sql.contains("AS protocol_group"),
             "{}",
@@ -4496,7 +4563,7 @@ mod tests {
             "in:attributed_flows time:last_1h limit:5",
             "in:flows in_if_name:eth0 time:last_1h limit:5",
         ] {
-            let compiled = translate(&plan(query), "serviceradar").expect("compile");
+            let compiled = translate(&plan(query), "serviceradar", None).expect("compile");
             let projection = compiled.sql.split(" FROM ").next().unwrap();
             assert!(
                 projection.contains("COALESCE(flow_source, 'Unknown') AS flow_source")
@@ -4515,7 +4582,7 @@ mod tests {
             "in:flows time:last_1h limit:5",
             "in:attributed_flows time:last_1h limit:5",
         ] {
-            let compiled = translate(&plan(query), "serviceradar").expect("compile");
+            let compiled = translate(&plan(query), "serviceradar", None).expect("compile");
             let projection = compiled.sql.split(" FROM ").next().unwrap();
             for column in [
                 "`partition`",
@@ -4538,6 +4605,7 @@ mod tests {
         let compiled = translate(
             &plan("in:flows in_if_name:eth0 time:last_24h sort:time:desc limit:100"),
             "serviceradar",
+            None,
         )
         .expect("interface filtered rows");
 
@@ -4574,7 +4642,7 @@ mod tests {
                 "in:attributed_flows {window} bucket:1m agg:rate_sum value_field:bytes_in limit:120"
             ),
         ] {
-            let sql = translate(&plan(&query), "serviceradar").unwrap().sql;
+            let sql = translate(&plan(&query), "serviceradar", None).unwrap().sql;
             // One row per overlapped bucket, named by its offset from the row's own bucket.
             assert!(
                 sql.contains(&format!("seconds_add({home}, spread.k)")),
@@ -4616,6 +4684,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
                 r#"in:flows {window} stats:"sum(bytes_total) as bytes, count(*) as flows, avg(bytes_total) as mean by time:1m""#
             )),
             "serviceradar",
+            None,
         )
         .unwrap()
         .sql;
@@ -4661,9 +4730,9 @@ AND milliseconds_diff({home}, start_time) > 0)"
         ] {
             let plan = plan(&query);
             let compiled = if raw {
-                translate_raw(&plan, "serviceradar")
+                translate_raw(&plan, "serviceradar", None)
             } else {
-                translate(&plan, "serviceradar")
+                translate(&plan, "serviceradar", None)
             }
             .unwrap();
             assert!(
@@ -4678,7 +4747,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
     fn flow_downsample_emits_timestamp_series_value() {
         let compiled = translate(&plan(
             "in:flows time:last_1h bucket:1m agg:sum value_field:bytes_total series:protocol_group limit:2000",
-        ), "serviceradar")
+        ), "serviceradar", None)
         .expect("compile");
         assert!(
             compiled.sql.contains(
@@ -4703,6 +4772,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
         let compiled = translate(
             &plan(r#"in:flows time:last_1h stats:"sum(bytes_in) as bytes_in" limit:10"#),
             "serviceradar",
+            None,
         )
         .expect("compile");
         assert!(
@@ -4728,6 +4798,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
                 r#"in:flows time:last_1h stats:"loss_ratio(packets_in, packets_out) as loss by app" limit:10"#,
             ),
             "serviceradar",
+            None,
         )
         .expect("compile");
 
@@ -4750,6 +4821,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
                 r#"in:flows time:last_1h stats:"wavg(bytes_in, packets_in) as avg_size by app" limit:10"#,
             ),
             "serviceradar",
+            None,
         )
         .expect("compile");
 
@@ -4777,7 +4849,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
             };
             let query =
                 format!(r#"in:flows time:last_1h stats:"{name}({args}) as v by app" limit:10"#);
-            translate(&plan(&query), "serviceradar")
+            translate(&plan(&query), "serviceradar", None)
                 .unwrap_or_else(|err| panic!("{name} must compile for StarRocks: {err}"));
         }
     }
@@ -4788,7 +4860,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
             r#"in:flows time:last_1h stats:"loss_ratio(packets_in) as loss by app" limit:10"#,
             r#"in:flows time:last_1h stats:"wavg(bytes_in) as avg_size by app" limit:10"#,
         ] {
-            let result = translate(&plan(query), "serviceradar");
+            let result = translate(&plan(query), "serviceradar", None);
             assert!(result.is_err(), "{query} should be refused");
         }
     }
@@ -4802,6 +4874,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
                 r#"in:flows time:last_1h stats:"loss_ratio(packets_in, packets_out) as loss, sum(bytes_in) as bytes_in by app" limit:10"#,
             ),
             "serviceradar",
+            None,
         )
         .expect("compile");
 
@@ -4818,6 +4891,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
                 r#"in:flows time:last_1h stats:"sum(bytes_in) as bytes_in by time:5m" limit:100"#,
             ),
             "serviceradar",
+            None,
         )
         .expect("compile");
 
@@ -4836,6 +4910,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
         let compiled = translate(
             &plan(r#"in:flows time:last_7d stats:"sum(bytes_in) as bytes_in" limit:10"#),
             "serviceradar",
+            None,
         )
         .expect("compile");
         assert!(
@@ -4851,7 +4926,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
     fn unsupported_mv_filters_fall_back_to_raw_flows() {
         let compiled = translate(&plan(
             r#"in:flows time:last_7d src_endpoint_ip:192.0.2.10 stats:"sum(bytes_in) as bytes_in" limit:10"#,
-        ), "serviceradar")
+        ), "serviceradar", None)
         .expect("compile");
         assert!(
             compiled
@@ -4869,6 +4944,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
         let compiled = translate(
             &plan(r#"in:timeseries_metrics time:last_1h stats:"avg(value) as avg_value" limit:20"#),
             "serviceradar",
+            None,
         )
         .expect("compile");
         assert!(
@@ -4885,6 +4961,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
         let compiled = translate(
             &plan(r#"in:snmp_metrics time:last_7d stats:"avg(value) as avg_value" limit:20"#),
             "serviceradar",
+            None,
         )
         .expect("compile");
         assert!(
@@ -4898,12 +4975,17 @@ AND milliseconds_diff({home}, start_time) > 0)"
 
     #[test]
     fn logs_and_events_compile_to_starrocks_sql() {
-        let logs = translate(&plan("in:logs time:last_1h limit:5"), "serviceradar").expect("logs");
+        let logs =
+            translate(&plan("in:logs time:last_1h limit:5"), "serviceradar", None).expect("logs");
         assert!(logs.sql.contains("FROM serviceradar.logs"));
         assert!(logs.sql.contains("`timestamp`"));
 
-        let events =
-            translate(&plan("in:events time:last_1h limit:5"), "serviceradar").expect("events");
+        let events = translate(
+            &plan("in:events time:last_1h limit:5"),
+            "serviceradar",
+            None,
+        )
+        .expect("events");
         assert!(events.sql.contains("FROM serviceradar.events"));
         assert!(events.sql.contains("`time`"));
         refute_postgres(&logs.sql);
@@ -4921,7 +5003,9 @@ AND milliseconds_diff({home}, start_time) > 0)"
             "in:security_findings time:[2026-09-19T10:00:00Z,2026-09-19T16:00:00Z] severity:High limit:20",
         );
         listing.offset = 40;
-        let sql = translate(&listing, "serviceradar").expect("events").sql;
+        let sql = translate(&listing, "serviceradar", None)
+            .expect("events")
+            .sql;
 
         assert_eq!(
             sql,
@@ -4939,6 +5023,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
         let sorted = translate(
             &plan("in:events time:last_1h sort:severity_id:desc limit:5"),
             "serviceradar",
+            None,
         )
         .expect("sorted")
         .sql;
@@ -4952,11 +5037,12 @@ AND milliseconds_diff({home}, start_time) > 0)"
         let stats = translate(
             &plan("in:events time:last_1h stats:\"count() as total\""),
             "serviceradar",
+            None,
         )
         .expect("stats")
         .sql;
         assert!(!stats.contains("page_id"), "{stats}");
-        let logs = translate(&plan("in:logs time:last_1h limit:5"), "serviceradar")
+        let logs = translate(&plan("in:logs time:last_1h limit:5"), "serviceradar", None)
             .expect("logs")
             .sql;
         assert!(
@@ -4972,6 +5058,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
                 "in:logs time:[2026-09-19T10:00:00Z,2026-09-19T16:00:00Z] sort:timestamp:desc limit:5",
             ),
             "serviceradar",
+            None,
         )
         .expect("logs compile");
         let sql = &compiled.sql;
@@ -4989,6 +5076,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
         let compiled = translate(
             &plan("in:attributed_flows time:last_1h limit:5"),
             "serviceradar",
+            None,
         )
         .expect("compile");
         assert!(
@@ -5015,7 +5103,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
     fn flow_hostname_join_cnpg_devices() {
         let compiled = translate(&plan(
             r#"in:flows hostname:host-alpha time:last_1h stats:"sum(bytes_in) as bytes_in" limit:10"#,
-        ), "serviceradar")
+        ), "serviceradar", None)
         .expect("compile");
         assert!(
             compiled
@@ -5037,6 +5125,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
                 "{base} stats:\"sum(bytes_total) as total_bytes by dst_country_iso2\" sort:total_bytes:desc limit:64"
             )),
             "serviceradar",
+            None,
         )
         .expect("destination country breakdown");
         assert!(
@@ -5058,6 +5147,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
                 "{base} stats:\"sum(bytes_total) as total_bytes by src_country\" sort:total_bytes:desc limit:64"
             )),
             "serviceradar",
+            None,
         )
         .expect("source country breakdown");
         assert!(
@@ -5076,6 +5166,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
                 "{base} stats:\"sum(bytes_total) as total_bytes by dst_endpoint_port\" limit:5"
             )),
             "serviceradar",
+            None,
         )
         .expect("plain breakdown");
         assert!(
@@ -5095,6 +5186,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
                 "{base} stats:sum(bytes_total) as bytes_total by sampler_address,input_snmp,in_if_name,in_if_speed_bps sort:bytes_total:desc limit:5"
             )),
             "serviceradar",
+            None,
         )
         .expect("ingress top interfaces");
         assert!(
@@ -5118,6 +5210,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
                 "{base} stats:sum(bytes_total) as bytes_total by sampler_address,output_snmp,out_if_name,out_if_speed_bps sort:bytes_total:desc limit:5"
             )),
             "serviceradar",
+            None,
         )
         .expect("egress top interfaces");
         assert!(
@@ -5136,6 +5229,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
         let compiled = translate(
             &plan("in:flows time:last_1h stats:sum(bytes_total) as bytes_total by sampler_address limit:5"),
             "serviceradar",
+            None,
         )
         .expect("compile");
         assert!(!compiled.sql.contains("netflow_interface_cache"));
@@ -5146,7 +5240,8 @@ AND milliseconds_diff({home}, start_time) > 0)"
         assert!(
             translate(
                 &plan("in:flows prefix_tag:example time:last_1h limit:10"),
-                "serviceradar"
+                "serviceradar",
+                None
             )
             .is_err()
         );
@@ -5154,8 +5249,8 @@ AND milliseconds_diff({home}, start_time) > 0)"
 
     #[test]
     fn plain_flows_do_not_join_the_cnpg_catalog() {
-        let compiled =
-            translate(&plan("in:flows time:last_1h limit:5"), "serviceradar").expect("compile");
+        let compiled = translate(&plan("in:flows time:last_1h limit:5"), "serviceradar", None)
+            .expect("compile");
         assert!(!compiled.sql.contains("cnpg_platform"));
         assert!(
             compiled
@@ -5166,8 +5261,12 @@ AND milliseconds_diff({home}, start_time) > 0)"
 
     #[test]
     fn current_alert_state_stays_a_capability_error() {
-        let err =
-            translate(&plan("in:alerts time:last_1h limit:5"), "serviceradar").expect_err("alerts");
+        let err = translate(
+            &plan("in:alerts time:last_1h limit:5"),
+            "serviceradar",
+            None,
+        )
+        .expect_err("alerts");
         assert!(err.to_string().contains("starrocks_unsupported_entity"));
     }
 
@@ -5181,6 +5280,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
                 r#"in:flows time:last_1h stats:"sum(bytes_total) as bytes_total, sum(packets_total) as packets_total, count(*) as flow_count, min(time) as first_seen, max(time) as last_seen" limit:1"#,
             ),
             "serviceradar",
+            None,
         )
         .expect("flow summary");
         assert!(compiled.sql.contains("AS first_seen"));
@@ -5195,12 +5295,13 @@ AND milliseconds_diff({home}, start_time) > 0)"
         let attributed = translate(
             &plan("in:attributed_flows time:last_1h limit:5"),
             "serviceradar",
+            None,
         )
         .expect("attributed");
         assert!(attributed.sql.contains("event_type = 'attributed_flow'"));
 
         let flows =
-            translate(&plan("in:flows time:last_1h limit:5"), "serviceradar").expect("flows");
+            translate(&plan("in:flows time:last_1h limit:5"), "serviceradar", None).expect("flows");
         assert!(!flows.sql.contains("event_type ="));
     }
 
@@ -5213,7 +5314,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
             "in:logs time:last_1h limit:5",
             "in:events time:last_1h limit:5",
         ] {
-            let compiled = translate(&plan(query), "warehouse").expect(query);
+            let compiled = translate(&plan(query), "warehouse", None).expect(query);
             assert!(
                 compiled.sql.contains("warehouse."),
                 "{query} did not use the configured database: {}",
@@ -5232,6 +5333,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
         let compiled = translate(
             &plan("in:flows time:last_1h src_prefix_tags:example limit:5"),
             "serviceradar",
+            None,
         )
         .expect("prefix tags");
         assert!(!compiled.sql.contains("cnpg_platform"));
@@ -5246,6 +5348,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
         let findings = translate(
             &plan("in:security_findings time:last_1h limit:5"),
             "serviceradar",
+            None,
         )
         .expect("findings");
         assert!(findings.sql.contains("FROM serviceradar.events"));
@@ -5254,6 +5357,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
         let scans = translate(
             &plan("in:scan_activity time:last_1h limit:5"),
             "serviceradar",
+            None,
         )
         .expect("scans");
         assert!(scans.sql.contains("class_uid = 6007 AND category_uid = 6"));
@@ -5261,13 +5365,18 @@ AND milliseconds_diff({home}, start_time) > 0)"
         let dns = translate(
             &plan("in:dns_activity time:last_1h limit:5"),
             "serviceradar",
+            None,
         )
         .expect("dns");
         assert!(dns.sql.contains("class_uid = 4003 AND category_uid = 4"));
 
         // The unscoped entity spans every family, exactly as it does on CNPG.
-        let all =
-            translate(&plan("in:events time:last_1h limit:5"), "serviceradar").expect("events");
+        let all = translate(
+            &plan("in:events time:last_1h limit:5"),
+            "serviceradar",
+            None,
+        )
+        .expect("events");
         assert!(!all.sql.contains("class_uid"));
         assert!(!all.sql.contains("category_uid"));
     }
@@ -5289,7 +5398,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
                 "class_uid = 4003 AND category_uid = 4",
             ),
         ] {
-            let compiled = translate(&plan(query), "serviceradar").expect(query);
+            let compiled = translate(&plan(query), "serviceradar", None).expect(query);
             assert!(compiled.sql.contains(expected), "{query}: {}", compiled.sql);
         }
     }
@@ -5299,18 +5408,24 @@ AND milliseconds_diff({home}, start_time) > 0)"
         let snmp = translate(
             &plan("in:snmp_metrics time:last_1h limit:5"),
             "serviceradar",
+            None,
         )
         .expect("snmp");
         assert!(snmp.sql.contains("FROM serviceradar.timeseries_metrics"));
         assert!(snmp.sql.contains("metric_type = 'snmp'"));
 
-        let netperf =
-            translate(&plan("in:netperf time:last_1h limit:5"), "serviceradar").expect("netperf");
+        let netperf = translate(
+            &plan("in:netperf time:last_1h limit:5"),
+            "serviceradar",
+            None,
+        )
+        .expect("netperf");
         assert!(netperf.sql.contains("metric_type = 'rperf'"));
 
         let netperf_metrics = translate(
             &plan("in:netperf_metrics time:last_1h limit:5"),
             "serviceradar",
+            None,
         )
         .expect("netperf_metrics");
         assert!(netperf_metrics.sql.contains("metric_type = 'rperf'"));
@@ -5319,6 +5434,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
         let all = translate(
             &plan("in:timeseries_metrics time:last_1h limit:5"),
             "serviceradar",
+            None,
         )
         .expect("all");
         assert!(!all.sql.contains("metric_type ="));
@@ -5328,7 +5444,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
     fn flow_grouping_quotes_the_reserved_partition_column() {
         let compiled = translate(&plan(
             r#"in:flows time:last_1h stats:"sum(bytes_total) as bytes_total by src_endpoint_ip,dst_endpoint_ip,partition" limit:10"#,
-        ), "serviceradar")
+        ), "serviceradar", None)
         .expect("partition grouping");
         assert!(compiled.sql.contains("`partition` AS flow_partition"));
         assert!(
@@ -5340,8 +5456,12 @@ AND milliseconds_diff({home}, start_time) > 0)"
 
     #[test]
     fn unsupported_entities_return_a_capability_error() {
-        let err = translate(&plan("in:devices time:last_1h limit:5"), "serviceradar")
-            .expect_err("devices");
+        let err = translate(
+            &plan("in:devices time:last_1h limit:5"),
+            "serviceradar",
+            None,
+        )
+        .expect_err("devices");
         assert!(err.to_string().contains("starrocks_unsupported_entity"));
     }
 
@@ -5353,6 +5473,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
                     r#"in:flows time:last_1h stats:"count(*) as flows by {group}" limit:10"#
                 )),
                 "serviceradar",
+                None,
             )
             .expect(group);
             let sql = &compiled.sql;
@@ -5421,6 +5542,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
                     r#"in:flows time:last_1h stats:"count(*) as flows by {group}" limit:10"#
                 )),
                 "serviceradar",
+                None,
             )
             .expect(group);
             let sql = &compiled.sql;
@@ -5442,6 +5564,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
                 r#"in:flows time:last_1h stats:"sum(bytes_total) as bytes by exporter_name" sort:bytes:desc limit:10"#,
             ),
             "serviceradar",
+            None,
         )
         .expect("exporter_name grouping");
         let sql = &compiled.sql;
@@ -5468,6 +5591,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
         let series = translate(
             &plan("in:flows time:last_24h bucket:1h agg:sum value_field:bytes_total series:exporter_name"),
             "serviceradar",
+            None,
         )
         .expect("exporter_name series");
         assert!(
@@ -5484,6 +5608,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
         let plain = translate(
             &plan(r#"in:flows time:last_1h stats:"count(*) as flows by sampler_address""#),
             "serviceradar",
+            None,
         )
         .expect("plain grouping");
         assert!(
@@ -5550,6 +5675,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
                     r#"in:flows time:last_1h {query} stats:"count(*) as flows" limit:10"#
                 )),
                 "serviceradar",
+                None,
             )
             .expect(query);
             let sql = &compiled.sql;
@@ -5592,6 +5718,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
         let compiled = translate(
             &plan(r#"in:flows time:last_1h !src_cidr:192.0.2.0/24 stats:"count(*) as flows""#),
             "serviceradar",
+            None,
         )
         .expect("negated src_cidr");
         assert!(
@@ -5624,6 +5751,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
                     r#"in:flows time:last_1h {query} stats:"count(*) as flows""#
                 )),
                 "serviceradar",
+                None,
             )
             .expect(query);
             let sql = &compiled.sql;
@@ -5651,6 +5779,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
                 let err = translate(
                     &plan(&format!("in:flows time:last_1h {prefix}src_cidr:{list}")),
                     "serviceradar",
+                    None,
                 )
                 .expect_err(list);
                 assert!(matches!(err, ServiceError::InvalidRequest(_)), "{err}");
@@ -5666,6 +5795,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
                 r#"in:flows time:last_1h src_cidr:192.0.2.0/24 stats:"count(*) as flows by exporter_name""#,
             ),
             "serviceradar",
+            None,
         )
         .expect("cidr with exporter join");
         assert!(
@@ -5688,6 +5818,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
                 r#"in:flows time:last_1h dst_cidr:192.0.2.0/24 stats:"count(*) as flows by direction""#,
             ),
             "serviceradar",
+            None,
         )
         .expect("cidr with direction");
         assert_eq!(directed.sql.matches("AS src_ip_hex").count(), 1);
@@ -5706,6 +5837,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
         let compiled = translate(
             &plan(r#"in:flows time:last_1h stats:"count(*) as flows by src_cidr:24""#),
             "serviceradar",
+            None,
         )
         .expect("prefix grouping");
         let sql = &compiled.sql;
@@ -5753,6 +5885,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
                 r#"in:flows time:last_1h stats:"sum(bytes_total) as bytes by src_cidr:20, dst_cidr:48" sort:bytes:desc"#,
             ),
             "serviceradar",
+            None,
         )
         .expect("two prefixes");
         let sql = &compiled.sql;
@@ -5794,6 +5927,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
                 r#"in:flows time:last_1h src_cidr:192.0.2.0/24 stats:"sum(bytes_total) as bytes by src_cidr:24, dst_endpoint_port" sort:bytes:desc limit:5 other:true"#,
             ),
             "serviceradar",
+            None,
         )
         .expect("filtered grouping");
         let sql = &compiled.sql;
@@ -5826,6 +5960,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
                     r#"in:flows time:last_1h stats:"count(*) as flows by {group}""#
                 )),
                 "serviceradar",
+                None,
             )
             .expect_err(group);
             assert!(
@@ -5851,6 +5986,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
                 let err = translate(
                     &plan(&format!("in:flows time:last_1h {field}:{value}")),
                     "serviceradar",
+                    None,
                 )
                 .expect_err(value);
                 assert!(
@@ -5872,6 +6008,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
             let err = translate(
                 &plan(&format!("in:flows time:last_1h {query}")),
                 "serviceradar",
+                None,
             )
             .expect_err(query);
             assert!(
@@ -5888,7 +6025,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
     }
 
     fn refused(query: &str) -> String {
-        match translate(&plan(query), "serviceradar") {
+        match translate(&plan(query), "serviceradar", None) {
             Ok(compiled) => panic!("expected a refusal, compiled: {}", compiled.sql),
             Err(err) => {
                 assert!(
@@ -5905,6 +6042,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
         let compiled = translate(
             &plan("in:logs time:[2026-09-19T10:00:00Z,2026-09-19T16:00:00Z] rollup_stats:severity"),
             "serviceradar",
+            None,
         )
         .expect("severity rollup");
         let sql = &compiled.sql;
@@ -5945,6 +6083,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
         let compiled = translate(
             &plan("in:logs time:last_1h rollup_stats:severity service_name:(alpha,beta)"),
             "serviceradar",
+            None,
         )
         .expect("service filter");
         assert!(
@@ -5967,6 +6106,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
                 "in:events time:[2026-09-19T10:00:00Z,2026-09-19T16:00:00Z] rollup_stats:anomaly_findings limit:1",
             ),
             "serviceradar",
+            None,
         )
         .expect("anomaly rollup");
         let sql = &compiled.sql;
@@ -6047,14 +6187,16 @@ AND milliseconds_diff({home}, start_time) > 0)"
     #[test]
     fn a_flow_top_n_keeps_its_other_tail() {
         let query = "in:flows time:[1999-06-15T00:00:00Z,1999-06-16T00:00:00Z] stats:\"sum(bytes_total) as total_bytes by src_endpoint_ip\" sort:total_bytes:desc limit:3";
-        let plain = translate(&plan(query), "serviceradar").expect("plain").sql;
+        let plain = translate(&plan(query), "serviceradar", None)
+            .expect("plain")
+            .sql;
         let grouped = plain
             .strip_suffix(" ORDER BY total_bytes DESC LIMIT 3 OFFSET 0")
             .expect(&plain);
         // The sampling-rate weighting is the grouped query's, untouched.
         assert!(grouped.contains("sampling_rate"), "{grouped}");
 
-        let sql = translate(&plan(&format!("{query} other:true")), "serviceradar")
+        let sql = translate(&plan(&format!("{query} other:true")), "serviceradar", None)
             .expect("other")
             .sql;
         assert_eq!(
@@ -6070,6 +6212,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
         let sql = translate(
             &plan("in:flows time:last_1h stats:\"sum(bytes_total) as total_bytes by src_endpoint_ip, dst_endpoint_port, dst_endpoint_ip\" sort:total_bytes:desc limit:40 other:true"),
             "serviceradar",
+            None,
         )
         .expect("sankey")
         .sql;
@@ -6085,6 +6228,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
         let sql = translate(
             &plan("in:timeseries_metrics time:last_1h stats:\"count(*) as samples by device_id\" sort:samples:desc limit:5 other:true"),
             "serviceradar",
+            None,
         )
         .expect("metrics")
         .sql;
@@ -6111,7 +6255,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
             "in:logs time:last_1h stats:\"count(*) as total by service_name\" sort:total:desc limit:10",
         );
         logs.other = true;
-        let err = translate(&logs, "serviceradar").expect_err("logs");
+        let err = translate(&logs, "serviceradar", None).expect_err("logs");
         assert!(matches!(err, ServiceError::InvalidRequest(_)), "{err:?}");
         assert!(err.to_string().contains("other:true"), "{err}");
     }
@@ -6122,6 +6266,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
             let compiled = translate(
                 &plan(&format!("in:logs time:last_1h {field}:ERROR")),
                 "serviceradar",
+                None,
             )
             .expect(field);
             assert!(
@@ -6134,6 +6279,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
         let list = translate(
             &plan("in:logs time:last_1h severity:(Fatal,ERROR)"),
             "serviceradar",
+            None,
         )
         .expect("list");
         assert!(
@@ -6143,8 +6289,12 @@ AND milliseconds_diff({home}, start_time) > 0)"
             list.sql
         );
 
-        let negated =
-            translate(&plan("in:logs time:last_1h !level:Debug"), "serviceradar").expect("negated");
+        let negated = translate(
+            &plan("in:logs time:last_1h !level:Debug"),
+            "serviceradar",
+            None,
+        )
+        .expect("negated");
         assert!(
             negated.sql.contains("LOWER(severity_text) != 'debug'"),
             "{}",
@@ -6159,6 +6309,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
                 "in:logs time:last_1h severity:(ERROR,err) severity_number:(17,18,19,20) severity_match:any",
             ),
             "serviceradar",
+            None,
         )
         .expect("severity any");
         let sql = &compiled.sql;
@@ -6197,6 +6348,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
         let compiled = translate(
             &plan("in:logs time:last_1h device_id:\"sr:device-0001\""),
             "serviceradar",
+            None,
         )
         .expect("device_id");
         let sql = &compiled.sql;
@@ -6238,6 +6390,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
         let negated = translate(
             &plan("in:logs time:last_1h !device_id:\"sr:device-0001\""),
             "serviceradar",
+            None,
         )
         .expect("negated");
         assert!(
@@ -6263,6 +6416,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
         let compiled = translate(
             &plan("in:events log_level:(ERROR,error) time:last_1h sort:time:desc limit:100"),
             "serviceradar",
+            None,
         )
         .expect("log_level");
         assert!(
@@ -6277,6 +6431,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
         let exact = translate(
             &plan("in:events event_type:anomaly time:last_1h"),
             "serviceradar",
+            None,
         )
         .expect("event_type exact");
         assert!(
@@ -6289,6 +6444,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
         let compiled = translate(
             &plan("in:events event_type:(anomaly,anomaly_detection) time:last_1h"),
             "serviceradar",
+            None,
         )
         .expect("event_type list");
         let sql = &compiled.sql;
@@ -6303,6 +6459,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
         let negated = translate(
             &plan("in:events !event_type:anomaly time:last_1h"),
             "serviceradar",
+            None,
         )
         .expect("negated");
         assert!(
@@ -6316,6 +6473,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
         let negated_list = translate(
             &plan("in:events !event_type:(anomaly,anomaly_detection) time:last_1h"),
             "serviceradar",
+            None,
         )
         .expect("negated list");
         assert!(
@@ -6340,6 +6498,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
                 "in:events source_type:capacity_forecasting finding_uid:finding-0001 time:last_1h",
             ),
             "serviceradar",
+            None,
         )
         .expect("finding_uid");
         let sql = &compiled.sql;
@@ -6372,6 +6531,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
                     "in:events {field}:sr:device-0001 sort:time:desc limit:50"
                 )),
                 "serviceradar",
+                None,
             )
             .expect("scalar device filter");
             assert!(
@@ -6410,6 +6570,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
                     "in:{entity} device_uid:[\"sr:device-0001\",\"host01.example.com\",\"192.0.2.10\"] time:[1999-06-15T00:00:00Z,1999-06-16T00:00:00Z] sort:time:desc limit:50"
                 )),
                 "serviceradar",
+                None,
             )
             .expect(entity);
             let sql = &compiled.sql;
@@ -6447,6 +6608,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
         let compiled = translate(
             &plan("in:events device_uid:\"Host01.example.com\" time:last_1h"),
             "serviceradar",
+            None,
         )
         .expect("mixed-case alias");
         let sql = &compiled.sql;
@@ -6469,6 +6631,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
         let compiled = translate(
             &plan("in:events !device_id:\"host02.example.com\" time:last_1h"),
             "serviceradar",
+            None,
         )
         .expect("negated");
         let sql = &compiled.sql;
@@ -6539,7 +6702,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
                 "AND (status_detail IS NULL OR status_detail != 'refused')",
             ),
         ] {
-            let compiled = translate(&plan(query), "serviceradar").expect(query);
+            let compiled = translate(&plan(query), "serviceradar", None).expect(query);
             assert!(
                 compiled.sql.contains(predicate),
                 "{query}: {}",
@@ -6553,6 +6716,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
         let compiled = translate(
             &plan("in:flows time:last_1h !app:\"%HTTP%\""),
             "serviceradar",
+            None,
         )
         .expect("flows");
         assert!(
@@ -6572,6 +6736,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
                     "in:events {field}:host01.example.com time:last_1h"
                 )),
                 "serviceradar",
+                None,
             )
             .expect(field);
             let sql = &compiled.sql;
@@ -6597,6 +6762,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
         let rollup = translate(
             &plan("in:events time:last_1h rollup_stats:anomaly_findings"),
             "serviceradar",
+            None,
         )
         .expect("rollup");
         for (kind, verdict) in [
@@ -6611,6 +6777,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
                     "in:events finding_rollup:{kind} time:last_1h sort:time:desc"
                 )),
                 "serviceradar",
+                None,
             )
             .expect(kind);
             assert!(
@@ -6640,6 +6807,7 @@ AND milliseconds_diff({home}, start_time) > 0)"
         let compiled = translate(
             &plan("in:events event_type:\"x' OR '1'='1\" time:last_1h"),
             "serviceradar",
+            None,
         )
         .expect("quoted value");
         assert!(
