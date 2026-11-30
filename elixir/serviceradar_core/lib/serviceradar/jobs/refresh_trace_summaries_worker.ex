@@ -36,12 +36,18 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorker do
   partitioned layout its rows expire by partition under that retention and
   nothing is deleted (`TraceSummaries.expire/2`).
 
-  A run reads the warehouse's trace layout once and hands it to every
-  warehouse statement, so the work gate, the write, the watermark and the
-  trailing probe select spans by the same rule. On the partitioned layout a
-  first run stores its initial window start as the watermark before it runs,
-  so a run that fails retries from the same window start and with the same
-  candidate floor.
+  A job reads the warehouse's trace layout once and hands it to every
+  warehouse statement. On the partitioned layout every refresh chunk's window
+  derives from the committed watermark only: the first starts the replay
+  overlap before it, each later one where the previous ended. A chunk's
+  candidate floor is `H` before its start, and its work gate, write and
+  post-write check use that window and floor. A successful run commits the
+  run's end as the watermark, so an idle warehouse advances and a summarized
+  span ages out of the window; a failed run commits nothing, so its retry
+  recomputes the same windows and floors. The trailing probe uses the floor
+  of the next run's first chunk. Before the first partitioned run the job
+  stores the initial watermark and reads it back, and fails rather than run
+  without it.
 
   ## Scheduling and the trailing refresh
 
@@ -609,8 +615,12 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorker do
 
   @impl Oban.Worker
   def perform(_job) do
-    store_initial_watermark()
+    with {:ok, layout} <- bootstrap_watermark() do
+      refresh(layout)
+    end
+  end
 
+  defp refresh(layout) do
     result =
       Repo.transact(
         fn ->
@@ -621,7 +631,7 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorker do
               # result the query helpers already handle. Probe with to_regclass
               # before any of those statements.
               if trace_summary_relations_present?() do
-                refresh_when_due()
+                refresh_when_due(layout)
               else
                 {:ok, :tables_missing}
               end
@@ -638,10 +648,10 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorker do
         {:snooze, seconds}
 
       {:ok,
-       %{changed: changed, watermark: watermark, window_end: window_end, layout: layout}} ->
+       %{changed: changed, watermark: watermark, window_end: window_end, layout: run_layout}} ->
         OtelPubSub.broadcast_trace_summaries(%{count: changed})
 
-        if spans_ingested_after?(watermark, window_end, layout) do
+        if spans_ingested_after?(watermark, window_end, run_layout) do
           {:snooze, max(refresh_interval_seconds(), @trailing_refresh_delay_seconds)}
         else
           :ok
@@ -684,16 +694,16 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorker do
       else: 0
   end
 
-  defp refresh_when_due do
+  defp refresh_when_due(layout) do
     if warehouse?() do
       case SQL.query!(Repo, @refresh_delay_sql, [@watermark_key, refresh_interval_seconds()],
              timeout: watermark_timeout_ms()
            ) do
         %{rows: [[seconds]]} when seconds > 0 -> {:ok, {:deferred, seconds}}
-        _ -> refresh_summaries()
+        _ -> refresh_summaries(layout)
       end
     else
-      refresh_summaries()
+      refresh_summaries(layout)
     end
   end
 
@@ -716,14 +726,14 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorker do
     Oban.Worker.backoff(%{job | attempt: max(attempt - snoozes, 1), max_attempts: @max_attempts})
   end
 
-  defp refresh_summaries do
+  defp refresh_summaries(bootstrap_layout) do
     now = DateTime.utc_now()
 
-    with {:ok, layout} <- warehouse_layout() do
-      watermark = read_watermark(now)
+    with {:ok, layout} <- run_layout(bootstrap_layout),
+         {:ok, watermark} <- run_watermark(now, layout) do
       window_start = DateTime.shift(watermark, second: -@watermark_overlap_seconds)
 
-      with {:ok, changed} <- run_chunked_upsert(window_start, now, layout),
+      with {:ok, changed} <- run_chunked_upsert(watermark, now, layout),
            {:ok, new_watermark} <- advance_watermark(window_start, now, layout),
            :ok <- cleanup_old_summaries() do
         Logger.info(
@@ -745,22 +755,61 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorker do
     if warehouse?(), do: TraceLayout.current(), else: {:ok, nil}
   end
 
-  # On the partitioned warehouse layout a first run's window start is stored
+  # With StarRocks enabled and no watermark stored yet, the layout is read
+  # here and, on the partitioned layout, the first run's watermark is stored
   # before the run, outside its transaction (which a failed run rolls back),
-  # so a retry starts from the same window start with the same candidate
-  # floor. Its `updated_at` is that start, so the refresh interval does not
-  # defer the first run. A row already stored is left alone.
-  defp store_initial_watermark do
-    if warehouse?() and TraceLayout.current() == {:ok, :partitioned} do
-      initial = DateTime.shift(DateTime.utc_now(), second: -@initial_lookback_seconds)
-
-      _ =
-        SQL.query(Repo, @store_initial_watermark_sql, [@watermark_key, initial],
-          timeout: watermark_timeout_ms()
-        )
+  # and read back, so every run, retries included, starts from a committed
+  # watermark; the run then uses that same layout. Its `updated_at` is that
+  # watermark, so the refresh interval does not defer the first run. A row
+  # already stored is left alone.
+  defp bootstrap_watermark do
+    with true <- warehouse?(),
+         {:error, :no_trace_summaries_watermark} <- committed_watermark(),
+         {:ok, layout} <- TraceLayout.current(),
+         :ok <- store_initial_watermark(layout) do
+      {:ok, layout}
+    else
+      false -> {:ok, nil}
+      {:ok, %DateTime{}} -> {:ok, nil}
+      {:error, %Postgrex.Error{postgres: %{code: :undefined_table}}} -> {:ok, nil}
+      {:error, reason} -> {:error, reason}
     end
+  end
 
-    :ok
+  defp store_initial_watermark(:partitioned) do
+    initial = DateTime.shift(DateTime.utc_now(), second: -@initial_lookback_seconds)
+
+    with {:ok, _result} <-
+           SQL.query(Repo, @store_initial_watermark_sql, [@watermark_key, initial],
+             timeout: watermark_timeout_ms()
+           ),
+         {:ok, _watermark} <- committed_watermark() do
+      :ok
+    end
+  end
+
+  defp store_initial_watermark(_layout), do: :ok
+
+  defp run_layout(nil), do: warehouse_layout()
+  defp run_layout(layout), do: {:ok, layout}
+
+  defp run_watermark(_now, :partitioned), do: committed_watermark()
+  defp run_watermark(now, _layout), do: {:ok, read_watermark(now)}
+
+  defp committed_watermark do
+    case SQL.query(Repo, @read_watermark_sql, [@watermark_key], timeout: watermark_timeout_ms()) do
+      {:ok, %{rows: [[%DateTime{} = watermark]]}} ->
+        {:ok, watermark}
+
+      {:ok, %{rows: [[%NaiveDateTime{} = watermark]]}} ->
+        {:ok, DateTime.from_naive!(watermark, "Etc/UTC")}
+
+      {:ok, _none} ->
+        {:error, :no_trace_summaries_watermark}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
   end
 
   defp read_watermark(now) do
@@ -776,9 +825,20 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorker do
     end
   end
 
-  defp run_chunked_upsert(window_start, window_end, layout) do
-    window_start
-    |> build_windows(window_end)
+  @doc false
+  # The ingest windows of a run from `watermark` to `now`: the first starts
+  # the replay overlap before the watermark, each later one where the
+  # previous ended.
+  def refresh_windows(watermark, now) do
+    watermark
+    |> DateTime.shift(second: -@watermark_overlap_seconds)
+    |> build_windows(now)
+    |> Enum.to_list()
+  end
+
+  defp run_chunked_upsert(watermark, window_end, layout) do
+    watermark
+    |> refresh_windows(window_end)
     |> Enum.reduce_while({:ok, 0}, fn {chunk_start, chunk_end}, {:ok, total} ->
       case run_upsert(chunk_start, chunk_end, layout) do
         {:ok, changed} -> {:cont, {:ok, total + changed}}
@@ -882,15 +942,20 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorker do
 
   defp spans_ingested_after?(watermark, window_end, layout) do
     if warehouse?(),
-      do: warehouse_spans_ingested_after?(watermark, window_end, layout),
+      do: warehouse_spans_ingested_after?(watermark, floor_anchor(watermark, window_end, layout)),
       else: cnpg_spans_ingested_after?(watermark)
   end
 
-  defp warehouse_spans_ingested_after?(watermark, window_end, layout) do
-    case WarehouseSummaries.ingested_after?(watermark, window_end,
-           timeout: probe_timeout_ms(),
-           layout: layout
-         ) do
+  # The instant the trailing probe's floor is `H` before: the run's end on
+  # the legacy layout, the next run's first window start on the partitioned
+  # one.
+  defp floor_anchor(watermark, _window_end, :partitioned),
+    do: DateTime.shift(watermark, second: -@watermark_overlap_seconds)
+
+  defp floor_anchor(_watermark, window_end, _layout), do: window_end
+
+  defp warehouse_spans_ingested_after?(watermark, anchor) do
+    case WarehouseSummaries.ingested_after?(watermark, anchor, timeout: probe_timeout_ms()) do
       {:ok, ingested?} ->
         ingested?
 
@@ -926,10 +991,16 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorker do
   end
 
   # Advance the watermark to the max created_at actually processed, falling
-  # back to the run's upper bound when the window held no spans.
-  defp advance_watermark(window_start, window_end, layout) do
-    new_watermark = max_ingested_at(window_start, window_end, layout) || window_end
+  # back to the run's upper bound when the window held no spans. On the
+  # partitioned layout it is the run's upper bound, the end of its last
+  # window.
+  defp advance_watermark(_window_start, window_end, :partitioned),
+    do: write_watermark(window_end)
 
+  defp advance_watermark(window_start, window_end, _layout),
+    do: write_watermark(max_ingested_at(window_start, window_end) || window_end)
+
+  defp write_watermark(new_watermark) do
     case SQL.query(
            Repo,
            @write_watermark_sql,
@@ -949,11 +1020,10 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorker do
     end
   end
 
-  defp max_ingested_at(window_start, window_end, layout) do
+  defp max_ingested_at(window_start, window_end) do
     if warehouse?() do
       case WarehouseSummaries.max_ingested_at(window_start, window_end,
-             timeout: watermark_timeout_ms(),
-             layout: layout
+             timeout: watermark_timeout_ms()
            ) do
         {:ok, max_created_at} -> max_created_at
         {:error, _reason} -> nil

@@ -151,10 +151,9 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
   @doc """
   Whether any span with a trace id was ingested in `(from, to]`.
 
-  This and the other span probes select by the `:layout` given (default
-  `:legacy`), with the same candidate floor `upsert/4` uses on it: `H`
-  before `to` on the legacy layout, `H` before `from` on the partitioned
-  one.
+  It selects by the `:layout` given (default `:legacy`), with the candidate
+  floor `upsert/4` uses on it: `H` before `to` on the legacy layout, `H`
+  before `from` on the partitioned one.
   """
   @spec any_ingested?(DateTime.t(), DateTime.t(), keyword()) ::
           {:ok, boolean()} | {:error, term()}
@@ -172,20 +171,18 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
   @doc """
   Whether any span was ingested after `watermark` (the trailing-refresh probe).
 
-  On the legacy layout the floor is anchored to `to` (the run's window end),
-  the same anchor `any_ingested?/3` and `max_ingested_at/3` use there to
+  The floor is `H` before `to`. The legacy worker passes the run's window
+  end, the same anchor `any_ingested?/3` and `max_ingested_at/3` use there to
   decide whether the watermark can advance, so this probe cannot disagree
-  with them about a span that sits right at the candidate floor. On the
-  partitioned layout it is anchored to `watermark`, where the next run's
-  window starts.
+  with them about a span that sits right at the candidate floor; the
+  partitioned worker passes the start of the next run's first window.
   """
   @spec ingested_after?(DateTime.t(), DateTime.t(), keyword()) ::
           {:ok, boolean()} | {:error, term()}
   def ingested_after?(watermark, to, opts \\ []) do
     sql = """
     SELECT 1 FROM #{spans()}
-    WHERE created_at > #{literal(watermark)}
-      AND `timestamp` >= #{literal(selection_floor(watermark, to, opts))}
+    WHERE created_at > #{literal(watermark)} AND `timestamp` >= #{literal(candidate_floor(to))}
     LIMIT 1
     """
 
@@ -199,7 +196,7 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
     sql = """
     SELECT MAX(created_at) FROM #{spans()}
     WHERE created_at > #{literal(from)} AND created_at <= #{literal(to)}
-      AND `timestamp` >= #{literal(selection_floor(from, to, opts))}
+      AND `timestamp` >= #{literal(candidate_floor(to))}
     """
 
     with {:ok, %{rows: rows}} <- run(sql, opts), do: {:ok, rows |> single() |> to_datetime()}

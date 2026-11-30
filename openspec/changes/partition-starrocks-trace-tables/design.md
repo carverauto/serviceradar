@@ -129,10 +129,18 @@ input is a set of
 **selected spans** per trace. The writer selects, as today, the spans
 ingested in its window (`created_at` in `(from, to]`) whose `timestamp` is
 at or after the candidate floor, four hours before the window's start
-(`from`). A run that fails holds the watermark, so its retry starts at the
-same `from` and selects with the same floor: a span eligible in the failed
-run stays eligible. (The legacy writer keeps its floor four hours before
-the window's end.)
+(`from`). Every refresh chunk's window derives from the committed watermark
+only: the first starts the 120-second replay overlap before it, each later
+one where the previous ended, and the work gate, the write and its
+post-write check all use that chunk's window and floor. A successful run
+commits its end as the watermark, so an idle warehouse advances and a
+summarized span ages out of the window; a failed run commits nothing, so its
+retry recomputes the same windows and floors and a span eligible in the
+failed run stays eligible. The trailing probe uses the floor of the next
+run's first window. Before the first run the worker stores the initial
+watermark and reads it back, and fails rather than run from a moving clock.
+(The legacy writer keeps staging's rules: its floor four hours before the
+window's end, its watermark the newest ingest time processed.)
 A span that arrives later than that, stamped before the floor, is not
 selected and does not update an existing row, exactly as today; it counts
 in its row only when that row is next recomputed because of a selected span.

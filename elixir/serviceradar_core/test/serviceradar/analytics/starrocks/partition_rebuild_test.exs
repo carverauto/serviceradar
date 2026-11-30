@@ -150,21 +150,6 @@ defmodule ServiceRadar.Analytics.StarRocks.PartitionRebuildTest do
       else: {ok(), apply_ddl(state, sql)}
   end
 
-  # The catch-up's anti-join, for tables that model their rows (key =>
-  # {hour, value}): the copy's rows of the hour whose key the table lacks.
-  defp catch_up(state, table, copy, hour) do
-    case {state.tables[table], state.tables[copy]} do
-      {%{rows: rows}, %{rows: copy_rows}} ->
-        carried =
-          for {key, {^hour, _value} = row} <- copy_rows, not Map.has_key?(rows, key), do: {key, row}
-
-        update_in(state.tables[table].rows, &Map.merge(&1, Map.new(carried)))
-
-      _ ->
-        state
-    end
-  end
-
   defp apply_ddl(state, sql) do
     cond do
       match = Regex.run(~r/^CREATE TABLE IF NOT EXISTS warehouse\.(\w+__rebuild) \(/, sql) ->
@@ -189,14 +174,6 @@ defmodule ServiceRadar.Analytics.StarRocks.PartitionRebuildTest do
           ) ->
         [_, copy, hour] = match
         update_in(state.tables[copy].hours, &[hour | &1])
-
-      match =
-          Regex.run(
-            ~r/^INSERT INTO warehouse\.(\w+) .* FROM warehouse\.(\w+__rebuild) o .* WHERE o\.`\w+` >= '(\d{4}-\d\d-\d\d \d\d:00:00)'/s,
-            sql
-          ) ->
-        [_, table, copy, hour] = match
-        catch_up(state, table, copy, hour)
 
       match = Regex.run(~r/^ALTER TABLE warehouse\.(\w+) SWAP WITH (\w+)$/, sql) ->
         [_, table, copy] = match
@@ -975,35 +952,18 @@ defmodule ServiceRadar.Analytics.StarRocks.PartitionRebuildTest do
     assert Enum.count(sent(agent), &(&1 =~ "SWAP WITH")) == 1
   end
 
+  # Which span the finishing catch-up keeps is StarRocks SQL, checked against
+  # the engine in test/external/trace_table_migration_live_test.exs.
   test "a span table rebuild an earlier release left after its swap is finished" do
-    # The swapped-out copy holds a span written during the swap that the
-    # canonical table lacks, and an older version of a span the canonical
-    # table has since rewritten.
-    canonical =
-      @spans_columns
-      |> sorted(["2025-01-02"], "`trace_id`, `timestamp`")
-      |> Map.put(:rows, %{"shared" => {"2025-01-02 00:00:00", "newer"}})
-
-    copy =
-      @spans_columns
-      |> old(["2025-01-02", "2025-01-02 05:00:00"])
-      |> Map.put(:rows, %{
-        "shared" => {"2025-01-02 00:00:00", "older"},
-        "copy-only" => {"2025-01-02 05:00:00", "during swap"}
+    agent =
+      start_warehouse(%{
+        "otel_traces" => sorted(@spans_columns, ["2025-01-02"], "`trace_id`, `timestamp`"),
+        "otel_traces__rebuild" => old(@spans_columns, ["2025-01-02"])
       })
-
-    agent = start_warehouse(%{"otel_traces" => canonical, "otel_traces__rebuild" => copy})
 
     assert run(agent, @trace_retention) == :ok
 
     assert kinds(agent) == %{"otel_traces" => :partitioned}
-
-    assert tables(agent)["otel_traces"].rows == %{
-             "shared" => {"2025-01-02 00:00:00", "newer"},
-             "copy-only" => {"2025-01-02 05:00:00", "during swap"}
-           }
-
-    refute Map.has_key?(tables(agent), "otel_traces__rebuild")
     refute Enum.any?(sent(agent), &(&1 =~ ~r/SWAP|CREATE TABLE/))
   end
 

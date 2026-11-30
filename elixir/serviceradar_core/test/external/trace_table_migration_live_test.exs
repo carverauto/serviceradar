@@ -22,10 +22,12 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
   alias Ash.Page.Offset
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Analytics.StarRocks
+  alias ServiceRadar.Analytics.StarRocks.PartitionRebuild
   alias ServiceRadar.Analytics.StarRocks.Schema
   alias ServiceRadar.Analytics.StarRocks.SchemaMigrator
   alias ServiceRadar.Analytics.StarRocks.TraceLayout
   alias ServiceRadar.Analytics.StarRocks.TraceSummaries
+  alias ServiceRadar.Jobs.RefreshTraceSummariesWorker
   alias ServiceRadar.Observability.OtelTraceSummary
 
   require Ash.Query
@@ -65,6 +67,63 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
       legacy_warehouse!(ctx)
       assert layout(ctx) == :legacy
       :ok
+    end
+
+    test "a span table rebuild an earlier release left is finished without losing a span",
+         ctx do
+      trace = "a028000000000000000000000000000a"
+      ts = lit(at(-2, ~T[10:00:00]))
+
+      {:ok, _} =
+        ctx.query.("""
+        CREATE TABLE #{ctx.database}.otel_traces__rebuild (#{legacy_span_columns()})
+        PRIMARY KEY (trace_id, span_id, `timestamp`)
+        DISTRIBUTED BY HASH(trace_id) BUCKETS 2
+        PROPERTIES ("replication_num" = "1", "enable_persistent_index" = "true")
+        """)
+
+      # The canonical table has since rewritten the shared span; the copy also
+      # holds a span written during the swap.
+      {:ok, _} =
+        ctx.query.(
+          "INSERT INTO #{ctx.database}.otel_traces (trace_id, span_id, `timestamp`, name) " <>
+            "VALUES ('#{trace}', 'shared', #{ts}, 'newer')"
+        )
+
+      {:ok, _} =
+        ctx.query.(
+          "INSERT INTO #{ctx.database}.otel_traces__rebuild " <>
+            "(trace_id, span_id, `timestamp`, name) VALUES " <>
+            "('#{trace}', 'shared', #{ts}, 'older'), " <>
+            "('#{trace}', 'copy-only', #{lit(at(-2, ~T[10:05:00]))}, 'during swap')"
+        )
+
+      assert :ok =
+               PartitionRebuild.run(%{
+                 query: ctx.query,
+                 database: ctx.database,
+                 replication_num: 1,
+                 migrations: Schema.migrations(),
+                 sleep: fn _ms -> :ok end,
+                 still_locked: fn -> :ok end,
+                 retention_days: [{"otel_traces", 30}]
+               })
+
+      {:ok, %{rows: rows}} =
+        ctx.query.(
+          "SELECT span_id, name FROM #{ctx.database}.otel_traces WHERE trace_id = '#{trace}'"
+        )
+
+      assert Map.new(rows, fn [span_id, name] -> {span_id, name} end) == %{
+               "shared" => "newer",
+               "copy-only" => "during swap"
+             }
+
+      assert {:ok, %{rows: []}} =
+               ctx.query.(
+                 "SELECT 1 FROM information_schema.tables WHERE table_schema = " <>
+                   "'#{ctx.database}' AND table_name = 'otel_traces__rebuild'"
+               )
     end
 
     test "summarizes one row per trace and prunes past the retention", ctx do
@@ -350,30 +409,61 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
       end
     end
 
-    test "a floor span that arrives after the write is summarized by the retry", ctx do
+    # The worker's runs, chunk by chunk (RefreshTraceSummariesWorker), on the
+    # partitioned layout: a run commits its end as the watermark.
+
+    test "an idle period after one span advances the watermark and stops rewriting it", ctx do
+      trace = "c029000000000000000000000000000c"
+      spans!(ctx, [span(trace, "s", at(-2, ~T[10:00:30]), created: at(-2, ~T[10:00:30]))])
+
+      assert :ok = worker_run(ctx, at(-2, ~T[10:00:00]), at(-2, ~T[10:03:00]))
+      refreshed = refreshed_at(ctx, trace, day(-2))
+
+      # The next run starts from the committed end, 10:03, less the overlap.
+      {:ok, sent} = Agent.start_link(fn -> [] end)
+
+      recording = fn sql ->
+        Agent.update(sent, &[sql | &1])
+        ctx.query.(sql)
+      end
+
+      assert :ok =
+               worker_run(ctx, at(-2, ~T[10:03:00]), at(-2, ~T[10:20:00]), query: recording)
+
+      assert refreshed_at(ctx, trace, day(-2)) == refreshed
+      refute Enum.any?(Agent.get(sent, & &1), &(&1 =~ ~r/^\s*INSERT/i))
+    end
+
+    test "a span at the floor of a later window of the run is summarized", ctx do
+      trace = "c030000000000000000000000000000c"
+      # Windows from 09:58: 09:58-10:03, 10:03-10:08. The second's floor is
+      # 06:03; its first span is at that floor, ingested at 10:05.
+      spans!(ctx, [span(trace, "s", at(-2, ~T[06:03:00]), created: at(-2, ~T[10:05:00]))])
+
+      assert :ok = worker_run(ctx, at(-2, ~T[10:00:00]), at(-2, ~T[10:08:00]))
+      assert rows_of(ctx, trace) == [{trace, day(-2), at(-2, ~T[06:03:00]), 1}]
+    end
+
+    test "a failed run retries with the same floor and summarizes the span it missed", ctx do
       selected = "a025000000000000000000000000000a"
       late = "b026000000000000000000000000000b"
-      from = at(-4, ~T[03:03:00])
-      to = at(-4, ~T[03:04:00])
-      floor = DateTime.shift(from, second: -TraceSummaries.horizon_seconds())
+      watermark = at(-4, ~T[03:05:00])
+      # The run's first window starts at 03:03, so its floor is 23:03 the day before.
+      floor = at(-5, ~T[23:03:00])
 
       spans!(ctx, [span(selected, "s", at(-4, ~T[03:00:00]), created: at(-4, ~T[03:03:30]))])
 
-      # Visible only after the write, at the candidate floor on the day before,
-      # ingested inside the window.
+      # Visible only after the write, at the floor, ingested inside the window.
       outlier = span(late, "x", floor, created: at(-4, ~T[03:03:40]))
       query = after_statement(ctx, ~r/^\s*INSERT/i, [outlier])
 
       assert {:error, :trace_summaries_bounds_missed} =
-               TraceSummaries.upsert(from, to, 30, Keyword.put(builder_opts(ctx), :query, query))
+               worker_run(ctx, watermark, at(-4, ~T[03:04:00]), query: query)
 
       assert rows_of(ctx, late) == []
 
-      # The watermark held, so the retry starts at the same instant and a
-      # later end; its floor is the same, and it summarizes the span.
-      assert {:ok, _} =
-               TraceSummaries.upsert(from, DateTime.shift(to, second: 10), 30, builder_opts(ctx))
-
+      # Nothing was committed, so the retry, later, runs the same first window.
+      assert :ok = worker_run(ctx, watermark, at(-4, ~T[03:04:10]))
       assert rows_of(ctx, late) == [{late, DateTime.to_date(floor), floor, 1}]
     end
 
@@ -492,11 +582,11 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
         )
       ])
 
-      # The floor is four hours before the window's start, 11:00; the trailing
-      # probe's is four hours before the watermark the next run starts from.
+      # The floor is four hours before the window's start, 11:00; the
+      # trailing probe's is four hours before the anchor it is given, here
+      # the same window start.
       assert {:ok, false} = TraceSummaries.any_ingested?(from, to, opts)
-      assert {:ok, false} = TraceSummaries.ingested_after?(from, to, opts)
-      assert {:ok, nil} = TraceSummaries.max_ingested_at(from, to, opts)
+      assert {:ok, false} = TraceSummaries.ingested_after?(from, from, opts)
 
       spans!(ctx, [
         span("f019000000000000000000000000000f", "edge", at(-2, ~T[11:00:00]),
@@ -505,26 +595,7 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
       ])
 
       assert {:ok, true} = TraceSummaries.any_ingested?(from, to, opts)
-      assert {:ok, true} = TraceSummaries.ingested_after?(from, to, opts)
-      assert {:ok, newest} = TraceSummaries.max_ingested_at(from, to, opts)
-      assert DateTime.compare(newest, at(-2, ~T[15:00:40])) == :eq
-    end
-
-    test "the work gate, the watermark probe and the write select the same span", ctx do
-      trace = "c027000000000000000000000000000c"
-      opts = Keyword.put(builder_opts(ctx), :layout, :partitioned)
-      from = at(-2, ~T[10:00:00])
-      to = at(-2, ~T[10:05:00])
-
-      # After the floor four hours before the window's start (06:00), before
-      # the one four hours before its end (06:05).
-      spans!(ctx, [span(trace, "s", at(-2, ~T[06:02:00]), created: at(-2, ~T[10:01:00]))])
-
-      assert {:ok, true} = TraceSummaries.any_ingested?(from, to, opts)
-      assert {:ok, newest} = TraceSummaries.max_ingested_at(from, to, opts)
-      assert DateTime.compare(newest, at(-2, ~T[10:01:00])) == :eq
-      assert {:ok, _} = TraceSummaries.upsert(from, to, 30, opts)
-      assert rows_of(ctx, trace) == [{trace, day(-2), at(-2, ~T[06:02:00]), 1}]
+      assert {:ok, true} = TraceSummaries.ingested_after?(from, from, opts)
     end
 
     test "the candidate floor admits a span stamped at it and not one stamped before", ctx do
@@ -886,6 +957,43 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
     end
   end
 
+  # One worker run on the partitioned layout from `watermark` to `now`: the
+  # worker's windows, each gated and written. The caller commits `now` as
+  # the watermark when it returns :ok.
+  defp worker_run(ctx, watermark, now, extra \\ []) do
+    opts = Keyword.merge(builder_opts(ctx), [layout: :partitioned] ++ extra)
+
+    watermark
+    |> RefreshTraceSummariesWorker.refresh_windows(now)
+    |> Enum.reduce_while(:ok, fn {from, to}, :ok ->
+      with {:ok, true} <- TraceSummaries.any_ingested?(from, to, opts),
+           {:ok, _written} <- TraceSummaries.upsert(from, to, 30, opts) do
+        {:cont, :ok}
+      else
+        {:ok, false} -> {:cont, :ok}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
+  end
+
+  # The legacy span table's columns, as the earlier 0022 created them.
+  defp legacy_span_columns do
+    text = "VARCHAR(1048576)"
+
+    """
+    trace_id VARCHAR(32) NOT NULL, span_id VARCHAR(16) NOT NULL,
+    `timestamp` DATETIME NOT NULL, parent_span_id VARCHAR(16), trace_state #{text},
+    name #{text}, kind INT, start_time_unix_nano BIGINT, end_time_unix_nano BIGINT,
+    service_name #{text}, service_version #{text}, service_instance #{text},
+    service_namespace #{text}, deployment_environment #{text}, scope_name #{text},
+    scope_version #{text}, scope_attributes #{text}, status_code INT,
+    status_message #{text}, attributes #{text}, resource_attributes #{text},
+    events #{text}, links #{text}, dropped_attributes_count INT,
+    dropped_events_count INT, dropped_links_count INT, created_at DATETIME,
+    ingest_identity #{text}, ingest_agent_id #{text}, ingest_partition #{text}
+    """
+  end
+
   # A new warehouse: this release's 0022.
   defp fresh_warehouse!(ctx) do
     {:ok, _} = ctx.query.("CREATE DATABASE #{ctx.database}")
@@ -904,18 +1012,7 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
 
     {:ok, _} =
       ctx.query.("""
-      CREATE TABLE #{ctx.database}.otel_traces (
-        trace_id VARCHAR(32) NOT NULL, span_id VARCHAR(16) NOT NULL,
-        `timestamp` DATETIME NOT NULL, parent_span_id VARCHAR(16), trace_state #{text},
-        name #{text}, kind INT, start_time_unix_nano BIGINT, end_time_unix_nano BIGINT,
-        service_name #{text}, service_version #{text}, service_instance #{text},
-        service_namespace #{text}, deployment_environment #{text}, scope_name #{text},
-        scope_version #{text}, scope_attributes #{text}, status_code INT,
-        status_message #{text}, attributes #{text}, resource_attributes #{text},
-        events #{text}, links #{text}, dropped_attributes_count INT,
-        dropped_events_count INT, dropped_links_count INT, created_at DATETIME,
-        ingest_identity #{text}, ingest_agent_id #{text}, ingest_partition #{text}
-      )
+      CREATE TABLE #{ctx.database}.otel_traces (#{legacy_span_columns()})
       PRIMARY KEY (trace_id, span_id, `timestamp`)
       PARTITION BY date_trunc('day', `timestamp`)
       DISTRIBUTED BY HASH(trace_id) BUCKETS 2
