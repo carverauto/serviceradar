@@ -355,8 +355,9 @@ defmodule ServiceRadar.Observability.TelemetryIndexRead do
 
   # The page of the partitioned summary table is chosen over trace keys and
   # the sort columns alone: each trace's newest matching row is ranked and
-  # the page is cut. Only then is the response read, for exactly the
-  # (trace_id, day) rows on the page, and returned in the page's order.
+  # the page is cut. The response is read for exactly the (trace_id, day)
+  # rows on the page, from the same filtered rows, in the same statement, so
+  # the page and its payload come from one snapshot.
   defp page_rows(
          "otel_trace_summaries" = table,
          :partitioned,
@@ -371,7 +372,7 @@ defmodule ServiceRadar.Observability.TelemetryIndexRead do
       |> Enum.uniq()
       |> Enum.map_join(", ", &"`#{&1}`")
 
-    page_sql =
+    page =
       [
         "SELECT #{keys} FROM (SELECT #{keys}, ROW_NUMBER() OVER (PARTITION BY `trace_id` " <>
           "ORDER BY `timestamp` DESC, `day` DESC) AS trace_row FROM #{filtered(table, where)}) " <>
@@ -382,11 +383,24 @@ defmodule ServiceRadar.Observability.TelemetryIndexRead do
       |> Enum.reject(&is_nil/1)
       |> Enum.join(" ")
 
-    with {:ok, %{columns: columns, rows: rows}} when is_list(rows) <-
-           execute_warehouse(page_sql, query.context, opts) do
-      page = Enum.map(rows, &row_key(columns, &1))
-      payload(table, select_attributes, page, query, opts)
-    end
+    on_page =
+      with_day_bounds(where, [
+        "`day` IN (SELECT `day` FROM page)",
+        "`trace_id` IN (SELECT `trace_id` FROM page)"
+      ])
+
+    [
+      "WITH page AS (#{page})",
+      "SELECT",
+      Enum.map_join(select_attributes, ", ", &"`#{&1.name}`"),
+      "FROM (SELECT s.* FROM (SELECT * FROM #{filtered(table, on_page)}) s",
+      "LEFT SEMI JOIN page p ON s.`trace_id` = p.`trace_id` AND s.`day` = p.`day`)",
+      "trace_summaries",
+      order
+    ]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.join(" ")
+    |> execute_warehouse(query.context, opts)
   end
 
   defp page_rows(table, _layout, select_attributes, where, order, query, opts) do
@@ -401,44 +415,6 @@ defmodule ServiceRadar.Observability.TelemetryIndexRead do
     |> Enum.reject(&is_nil/1)
     |> Enum.join(" ")
     |> execute_warehouse(query.context, opts)
-  end
-
-  defp payload(_table, select_attributes, [], _query, _opts),
-    do: {:ok, %{columns: Enum.map(select_attributes, &to_string(&1.name)), rows: []}}
-
-  defp payload(table, select_attributes, page, query, opts) do
-    with {:ok, pairs} <- pairs_sql(page),
-         {:ok, days} <- in_sql("`day`", page |> Enum.map(&elem(&1, 1)) |> Enum.uniq()) do
-      sql =
-        "SELECT #{Enum.map_join(select_attributes, ", ", &"`#{&1.name}`")} " <>
-          "FROM #{Env.table(table)} WHERE #{days} AND (#{pairs})"
-
-      with {:ok, %{columns: columns, rows: rows}} when is_list(rows) <-
-             execute_warehouse(sql, query.context, opts) do
-        by_key = Map.new(rows, &{row_key(columns, &1), &1})
-        {:ok, %{columns: columns, rows: for(key <- page, row = by_key[key], do: row)}}
-      end
-    end
-  end
-
-  defp row_key(columns, row) do
-    values = columns |> Enum.zip(row) |> Map.new()
-    {to_string(values["trace_id"]), values["day"]}
-  end
-
-  defp pairs_sql(page) do
-    Enum.reduce_while(page, {:ok, []}, fn {trace_id, day}, {:ok, acc} ->
-      with {:ok, trace} <- literal_sql(trace_id),
-           {:ok, day} <- literal_sql(day) do
-        {:cont, {:ok, ["(`trace_id` = #{trace} AND `day` = #{day})" | acc]}}
-      else
-        {:error, reason} -> {:halt, {:error, reason}}
-      end
-    end)
-    |> case do
-      {:ok, pairs} -> {:ok, pairs |> Enum.reverse() |> Enum.join(" OR ")}
-      error -> error
-    end
   end
 
   defp sort_columns(sort) do

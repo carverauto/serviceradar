@@ -450,10 +450,12 @@ defmodule ServiceRadar.Observability.TelemetryIndexReadTest do
     end
   end
 
-  # The partitioned page is chosen over keys first; the response is then read
-  # for exactly the (trace_id, day) rows on the page, never the whole table,
-  # and served in the page's order whatever order the warehouse returns.
-  test "the partitioned page reads its payload for the page's keys only, in page order" do
+  # The partitioned page is chosen over keys, then its response is read for
+  # the page's (trace_id, day) rows. Both happen in one warehouse statement,
+  # one snapshot, so a refresh between them cannot serve a row version that
+  # fails the filter or reorders the page: the warehouse answers once, and
+  # its rows are served as it ordered them.
+  test "a partitioned page is selected and read in one warehouse statement" do
     with_starrocks(true)
     parent = self()
 
@@ -467,27 +469,15 @@ defmodule ServiceRadar.Observability.TelemetryIndexReadTest do
            ]
          }}
 
-      "SELECT `trace_id`, `day`, `timestamp` FROM (" <> _ = sql ->
-        send(parent, {:page, sql})
-
-        {:ok,
-         %{
-           columns: ["trace_id", "day", "timestamp"],
-           rows: [
-             ["bbb", "2026-01-02 00:00:00", "2026-01-02 10:00:00"],
-             ["aaa", "2026-01-01 00:00:00", "2026-01-01 10:00:00"]
-           ]
-         }}
-
       sql ->
-        send(parent, {:payload, sql})
+        send(parent, {:sql, sql})
 
         {:ok,
          %{
            columns: ["trace_id", "day", "timestamp", "span_count"],
            rows: [
-             ["aaa", "2026-01-01 00:00:00", "2026-01-01 10:00:00", "1"],
-             ["bbb", "2026-01-02 00:00:00", "2026-01-02 10:00:00", "2"]
+             ["bbb", "2026-01-02 00:00:00", "2026-01-02 10:00:00", "2"],
+             ["aaa", "2026-01-01 00:00:00", "2026-01-01 10:00:00", "1"]
            ]
          }}
     end
@@ -495,6 +485,7 @@ defmodule ServiceRadar.Observability.TelemetryIndexReadTest do
     query =
       OtelTraceSummary
       |> Ash.Query.for_read(:api_index)
+      |> Ash.Query.filter(timestamp < ^~U[2026-01-03 12:00:00Z])
       |> Ash.Query.sort(timestamp: :desc)
       |> Ash.Query.page(limit: 2)
       |> Ash.Query.set_context(%{starrocks_query: warehouse})
@@ -505,11 +496,10 @@ defmodule ServiceRadar.Observability.TelemetryIndexReadTest do
     assert {first.trace_id, first.span_count} == {"bbb", 2}
     assert {second.trace_id, second.span_count} == {"aaa", 1}
 
-    assert_received {:page, _page_sql}
-    assert_received {:payload, payload_sql}
-    assert payload_sql =~ "`day` IN ('2026-01-02 00:00:00', '2026-01-01 00:00:00')"
-    assert payload_sql =~ "(`trace_id` = 'bbb' AND `day` = '2026-01-02 00:00:00')"
-    assert payload_sql =~ "(`trace_id` = 'aaa' AND `day` = '2026-01-01 00:00:00')"
+    assert_received {:sql, statement}
+    refute_received {:sql, _second_statement}
+    assert statement =~ "ROW_NUMBER() OVER (PARTITION BY `trace_id`"
+    assert statement =~ "LEFT SEMI JOIN page p ON s.`trace_id` = p.`trace_id` AND s.`day` = p.`day`"
   end
 
   @sampled_at ~U[2026-01-01 00:00:00.000000Z]

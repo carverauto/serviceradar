@@ -108,6 +108,12 @@
       a StarRocks trace with spans but no summary; a CNPG trace with spans
       and no summary still opens with no time clause.
 
+## Release dependency
+
+- [ ] This change and the readers change (SRQL `day` predicate and
+      `trace_layout`, trace detail's exact-day lookup) ship in the same
+      release; no release is cut between them.
+
 ## 7. Verify
 
 - [ ] 7.1 Install fresh on StarRocks 3.5 (Compose) and on the shipped Helm

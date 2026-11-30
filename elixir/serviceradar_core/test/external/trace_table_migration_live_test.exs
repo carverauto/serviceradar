@@ -794,21 +794,16 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
     end
   end
 
-  defp migrator_opts(ctx, extra \\ []) do
-    Keyword.merge(
-      [
-        query: ctx.query,
-        database: ctx.database,
-        replication_num: 1,
-        retention_days:
-          StarRocks.Retention.days_by_table(
-            retention_days: StarRocks.Env.default_retention_days()
-          ),
-        try_lock: fn fun -> fun.(fn -> :ok end) end,
-        workload_groups: fn _query -> :ok end
-      ],
-      extra
-    )
+  defp migrator_opts(ctx) do
+    [
+      query: ctx.query,
+      database: ctx.database,
+      replication_num: 1,
+      retention_days:
+        StarRocks.Retention.days_by_table(retention_days: StarRocks.Env.default_retention_days()),
+      try_lock: fn fun -> fun.(fn -> :ok end) end,
+      workload_groups: fn _query -> :ok end
+    ]
   end
 
   # Applies the stored retention (traces kept 3 days) and returns each trace

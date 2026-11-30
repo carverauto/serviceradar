@@ -491,8 +491,10 @@ away. Sketch:
 ## Migration Plan
 
 1. Ship the partitioned 0022, `TraceLayout`, the layout-branching builder,
-   retention and JSON:API index; the SRQL predicate and trace detail follow,
-   keyed on `trace_layout`.
+   retention and JSON:API index, together with the readers change (the SRQL
+   `day` predicate keyed on `trace_layout`, and trace detail's exact-day
+   lookup). The two changes ship in the same release, and no release is cut
+   between them: a new warehouse on the partitioned layout needs both.
 2. On upgrade an existing warehouse is unchanged; a new one is created on the
    partitioned layout (Decision 7).
 3. Measure on a warehouse created on the partitioned layout with cold data:
