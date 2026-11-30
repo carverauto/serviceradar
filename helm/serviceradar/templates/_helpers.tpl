@@ -116,18 +116,28 @@ Usage: {{ include "serviceradar.imagePullPolicy" . }}
 {{/*
 Build a reference to a third-party image the chart renders itself, from
 image.thirdParty.<name>.repository and .tag. A caller may pass "tag" to take it
-from elsewhere: NATS keeps its tag in image.tags.nats.
+from elsewhere: NATS keeps its tag in image.tags.nats. A key absent from values
+falls back to the reference the chart hardcoded before these values existed, so
+`helm upgrade --reuse-values` from such a release still renders; a key set to ""
+fails.
 Usage: {{ include "serviceradar.thirdPartyImage" (dict "Values" .Values "name" "alpine") }}
 */}}
 {{- define "serviceradar.thirdPartyImage" -}}
+{{- $previous := dict
+  "nats" (dict "repository" "nats")
+  "alpine" (dict "repository" "alpine" "tag" "3.20")
+  "busybox" (dict "repository" "busybox" "tag" "1.36")
+  "mysql" (dict "repository" "mysql" "tag" "8.4")
+  "kubectl" (dict "repository" "bitnami/kubectl" "tag" "latest") -}}
 {{- $images := (.Values.image | default dict).thirdParty | default dict -}}
 {{- $image := index $images .name | default dict -}}
-{{- $repository := $image.repository | default "" -}}
+{{- $fallback := index $previous .name | default dict -}}
+{{- $repository := ternary $image.repository $fallback.repository (hasKey $image "repository") | default "" | toString -}}
 {{- $tag := "" -}}
 {{- if hasKey . "tag" -}}
 {{- $tag = toString .tag -}}
 {{- else -}}
-{{- $tag = toString ($image.tag | default "") -}}
+{{- $tag = ternary $image.tag $fallback.tag (hasKey $image "tag") | default "" | toString -}}
 {{- end -}}
 {{- if not $repository -}}
 {{- fail (printf "image.thirdParty.%s.repository is required" .name) -}}

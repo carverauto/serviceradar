@@ -98,6 +98,38 @@ tests:
         template: templates/nats.yaml
         documentSelector: {path: kind, value: StatefulSet}
 
+  # helm upgrade --reuse-values keeps the previous release's values, which have
+  # no image.thirdParty map.
+  - it: keeps the historical references when image.thirdParty is absent
+    set:
+      image.thirdParty: null
+      image.tags.nats: 2.14.1-alpine
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: nats:2.14.1-alpine
+        template: templates/nats.yaml
+        documentSelector: {path: kind, value: StatefulSet}
+      - equal:
+          path: spec.template.spec.initContainers[0].image
+          value: alpine:3.20
+        template: templates/log-collector.yaml
+        documentSelector: {path: kind, value: Deployment}
+      - equal:
+          path: spec.template.spec.initContainers[?(@.name=="init-plugin-storage")].image
+          value: busybox:1.36
+        template: templates/web.yaml
+        documentSelector: {path: kind, value: Deployment}
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: mysql:8.4
+        template: templates/starrocks-catalog-job.yaml
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: bitnami/kubectl:latest
+        template: templates/cnpg-client-ca-secret-job.yaml
+        documentSelector: {path: kind, value: Job}
+
   - it: repoints every third-party image at a mirror and keeps the chart's tags
     set:
       image.thirdParty.nats.repository: mirror.example/dockerhub/library/nats
