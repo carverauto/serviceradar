@@ -152,9 +152,10 @@ spec:
     spec:
       {{- include "serviceradar.podDnsConfig" . | nindent 6 }}
       {{- include "serviceradar.topologySpread" (dict "root" . "app" "serviceradar-nats") | nindent 6 }}
+      {{- include "serviceradar.imagePullSecrets" . | nindent 6 }}
       containers:
       - name: nats
-        image: nats:{{ .Values.image.tags.nats | default "latest" }}
+        image: {{ include "serviceradar.thirdPartyImage" (dict "Values" .Values "name" "nats" "tag" (.Values.image.tags.nats | default "latest")) }}
         imagePullPolicy: {{ include "serviceradar.imagePullPolicy" . }}
         {{- include "serviceradar.containerSecurityContext" . | nindent 8 }}
         command: ["/bin/sh", "-ec"]

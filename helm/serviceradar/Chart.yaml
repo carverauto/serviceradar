@@ -6,9 +6,9 @@ version: 1.8.0
 appVersion: "1.8.0"
 
 # Dgraph chart 24.1.4, vendored unpacked in charts/dgraph with the pod dnsConfig
-# patch. No repository, so `helm dependency build` uses that directory and never
-# fetches the unpatched upstream archive. Images are overridden to the Harbor
-# mirror in values.yaml.
+# patch and an imagePullSecrets patch that accepts {name: ...} entries. No
+# repository, so `helm dependency build` uses that directory and never fetches
+# the unpatched upstream archive. dgraph.image in values.yaml selects the image.
 # condition: dgraph.enabled so CI/demo can point at an external cluster instead.
 dependencies:
   - name: dgraph

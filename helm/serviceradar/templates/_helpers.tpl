@@ -113,6 +113,37 @@ Usage: {{ include "serviceradar.imagePullPolicy" . }}
 {{- $global.imagePullPolicy | default "IfNotPresent" -}}
 {{- end -}}
 
+{{/*
+Build a reference to a third-party image the chart renders itself, from
+image.thirdParty.<name>.repository and .tag. A caller may pass "tag" to take it
+from elsewhere: NATS keeps its tag in image.tags.nats.
+Usage: {{ include "serviceradar.thirdPartyImage" (dict "Values" .Values "name" "alpine") }}
+*/}}
+{{- define "serviceradar.thirdPartyImage" -}}
+{{- $images := (.Values.image | default dict).thirdParty | default dict -}}
+{{- $image := index $images .name | default dict -}}
+{{- $repository := $image.repository | default "" -}}
+{{- $tag := "" -}}
+{{- if hasKey . "tag" -}}
+{{- $tag = toString .tag -}}
+{{- else -}}
+{{- $tag = toString ($image.tag | default "") -}}
+{{- end -}}
+{{- if not $repository -}}
+{{- fail (printf "image.thirdParty.%s.repository is required" .name) -}}
+{{- end -}}
+{{- if not $tag -}}
+{{- fail (printf "image.thirdParty.%s.tag is required" .name) -}}
+{{- end -}}
+{{- printf "%s:%s" $repository $tag -}}
+{{- end -}}
+
+{{/*
+Pod-level imagePullSecrets for image.registryPullSecret. Every pod that pulls an
+image from a registry that may be private renders this, third-party images
+included, so pointing image.thirdParty.* at an authenticated mirror needs no
+further template change.
+*/}}
 {{- define "serviceradar.imagePullSecrets" -}}
 {{- if .Values.image.registryPullSecret }}
 imagePullSecrets:

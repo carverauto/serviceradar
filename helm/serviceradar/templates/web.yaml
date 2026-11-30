@@ -322,7 +322,7 @@ spec:
       initContainers:
       {{- if $pluginStorageFileBackend }}
       - name: init-plugin-storage
-        image: busybox:1.36
+        image: {{ include "serviceradar.thirdPartyImage" (dict "Values" .Values "name" "busybox") }}
         imagePullPolicy: IfNotPresent
         securityContext:
           allowPrivilegeEscalation: false

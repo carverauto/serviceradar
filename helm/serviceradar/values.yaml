@@ -55,8 +55,35 @@ image:
   # carry current releases. Override only to pull from your own mirror.
   registry: registry.carverauto.dev/serviceradar
   # Published images pull anonymously, so this secret is only needed for an
-  # authenticated mirror. Set it to "" to drop the reference.
+  # authenticated mirror. Set it to "" to drop the reference. Every chart pod
+  # renders it, including those that pull image.thirdParty images. The dgraph
+  # subchart does not read it: set dgraph.image.pullSecrets as well.
   registryPullSecret: registry-carverauto-dev-cred
+  # Third-party images the chart's own templates render, as repository + tag
+  # like gobgp.image, webrtc.turnServer.image and dgraph.image. To pull through
+  # a mirror, override only `repository` so chart upgrades keep moving the tag.
+  # Docker Hub official images live under library/ on most mirrors, e.g.
+  # registry.example.com/dockerhub/library/alpine.
+  thirdParty:
+    nats:
+      # The tag is image.tags.nats.
+      repository: nats
+    # log-collector and flow-collector init containers.
+    alpine:
+      repository: alpine
+      tag: "3.20"
+    # agent, web-ng and faker init containers.
+    busybox:
+      repository: busybox
+      tag: "1.36"
+    # StarRocks catalog and storage-volume hook Jobs (mysql client).
+    mysql:
+      repository: mysql
+      tag: "8.4"
+    # CNPG client CA secret Job (only with cnpg.requireClientCert).
+    kubectl:
+      repository: bitnami/kubectl
+      tag: latest
   tags:
     # Default tag for first-party ServiceRadar images. Empty means "use the
     # chart appVersion" (see serviceradar.imageTag). Do not hardcode a version
@@ -2581,6 +2608,12 @@ dgraph:
     repository: dgraph/dgraph
     tag: v25.4.0
     pullPolicy: IfNotPresent
+    # The subchart cannot read image.registryPullSecret, so keep this in step
+    # with it. Secret NAMES as plain strings: the subchart renders each entry as
+    # `- name: <entry>`. A non-empty global.imagePullSecrets replaces this list
+    # and must use the same string shape.
+    pullSecrets:
+      - registry-carverauto-dev-cred
   serviceAccount:
     create: true
     name: dgraph

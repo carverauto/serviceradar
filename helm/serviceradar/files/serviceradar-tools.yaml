@@ -24,6 +24,7 @@ spec:
         fsGroup: 1001
         seccompProfile:
           type: RuntimeDefault
+      {{- include "serviceradar.imagePullSecrets" . | nindent 6 }}
       initContainers:
       - name: init-debug-tools
         image: {{ include "serviceradar.imageRef" (dict "Values" .Values "Chart" .Chart "name" "serviceradar-tools" "service" "tools") }}

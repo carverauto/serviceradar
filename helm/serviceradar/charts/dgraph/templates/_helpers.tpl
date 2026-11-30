@@ -148,6 +148,11 @@ Return the proper Docker Image Registry Secret Names
 */}}
 {{- define "dgraph.imagePullSecrets" -}}
 {{/*
+ServiceRadar patch: an entry may be a secret name or a {name: ...} map, the
+shape Kubernetes and most charts use for global.imagePullSecrets. Upstream
+rendered a map entry as `name: map[name:...]`.
+*/}}
+{{/*
 Helm 2.11 supports the assignment of a value to a variable defined in a different scope,
 but Helm 2.9 and 2.10 doesn't support it, so we need to implement this if-else logic.
 Also, we can't use a single if because lazy evaluation is not an option
@@ -156,18 +161,18 @@ Also, we can't use a single if because lazy evaluation is not an option
 {{- if .Values.global.imagePullSecrets }}
 imagePullSecrets:
 {{- range .Values.global.imagePullSecrets }}
-  - name: {{ . }}
+  - name: {{ if kindIs "map" . }}{{ .name }}{{ else }}{{ . }}{{ end }}
 {{- end }}
 {{- else if .Values.image.pullSecrets }}
 imagePullSecrets:
 {{- range .Values.image.pullSecrets }}
-  - name: {{ . }}
+  - name: {{ if kindIs "map" . }}{{ .name }}{{ else }}{{ . }}{{ end }}
 {{- end }}
 {{- end -}}
 {{- else if .Values.image.pullSecrets }}
 imagePullSecrets:
 {{- range .Values.image.pullSecrets }}
-  - name: {{ . }}
+  - name: {{ if kindIs "map" . }}{{ .name }}{{ else }}{{ . }}{{ end }}
 {{- end }}
 {{- end -}}
 {{- end -}}

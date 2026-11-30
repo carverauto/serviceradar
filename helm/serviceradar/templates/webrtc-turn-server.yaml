@@ -145,6 +145,7 @@ spec:
         fsGroup: 9000
         seccompProfile:
           type: RuntimeDefault
+      {{- include "serviceradar.imagePullSecrets" . | nindent 6 }}
       initContainers:
       - name: render-config
         image: {{ $imageRef }}
