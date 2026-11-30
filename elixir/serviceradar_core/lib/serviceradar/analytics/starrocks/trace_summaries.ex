@@ -219,7 +219,7 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
           "created_at > #{literal(from)} AND created_at <= #{literal(to)} " <>
             "AND `timestamp` >= #{literal(candidate_floor(to))}"
 
-        build(selector, retention_days, now, opts)
+        build(selector, DateTime.to_date(candidate_floor(to)), retention_days, now, opts)
 
       {:error, reason} ->
         {:error, reason}
@@ -316,9 +316,10 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
   end
 
   # `selector` is the WHERE clause, over the span table, of the selected spans.
-  defp build(selector, retention_days, now, opts) do
+  defp build(selector, floor_date, retention_days, now, opts) do
     ctx = %{
       selector: selector,
+      floor_date: floor_date,
       retention_floor: DateTime.shift(now, day: -retention_days),
       now: now,
       created_at: Keyword.get_lazy(opts, :created_at, &batch_stamp/0),
@@ -341,7 +342,10 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
   # The dates of the selected spans and their exact time range, or :none
   # when nothing is selected. Every later statement is bounded by the dates,
   # date by date, so a span far from the others does not widen the read to
-  # the days between; the write also holds to the time range.
+  # the days between; the check after the write also holds to the time
+  # range. The candidate floor's date is always among the dates, so a span
+  # at the floor that arrives on a date the read did not see is still
+  # written; a retry, whose floor has moved past it, would not select it.
   #
   # A selected span on date d is owned by a row whose day is d - 1, d or
   # d + 1 (H is under a day), and a candidate row is on d. A written row's
@@ -364,7 +368,11 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
         days ->
           {:ok,
            %{
-             dates: days |> Enum.map(&DateTime.to_date(elem(&1, 0))) |> Enum.sort(Date),
+             dates:
+               days
+               |> Enum.map(&DateTime.to_date(elem(&1, 0)))
+               |> then(&Enum.uniq([ctx.floor_date | &1]))
+               |> Enum.sort(Date),
              lo: days |> Enum.map(&to_datetime(elem(&1, 1))) |> Enum.min(DateTime),
              hi: days |> Enum.map(&to_datetime(elem(&1, 2))) |> Enum.max(DateTime)
            }}

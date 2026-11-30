@@ -175,6 +175,17 @@ defmodule ServiceRadar.Analytics.StarRocks.PartitionRebuildTest do
         [_, copy, hour] = match
         update_in(state.tables[copy].hours, &[hour | &1])
 
+      match =
+          Regex.run(
+            ~r/^INSERT INTO warehouse\.(\w+) .* FROM warehouse\.(\w+__rebuild) o .* WHERE o\.`\w+` >= '(\d{4}-\d\d-\d\d \d\d:00:00)'/s,
+            sql
+          ) ->
+        [_, table, copy, hour] = match
+
+        if hour in state.tables[copy].hours,
+          do: update_in(state.tables[table].hours, &Enum.uniq([hour | &1])),
+          else: state
+
       match = Regex.run(~r/^ALTER TABLE warehouse\.(\w+) SWAP WITH (\w+)$/, sql) ->
         [_, table, copy] = match
         swapped = %{table => state.tables[copy], copy => state.tables[table]}
@@ -953,19 +964,20 @@ defmodule ServiceRadar.Analytics.StarRocks.PartitionRebuildTest do
   end
 
   test "a span table rebuild an earlier release left after its swap is finished" do
+    # The swapped-out copy holds an hour of spans written during the swap
+    # that the canonical table lacks.
     agent =
       start_warehouse(%{
         "otel_traces" => sorted(@spans_columns, ["2025-01-02"], "`trace_id`, `timestamp`"),
-        "otel_traces__rebuild" => old(@spans_columns, ["2025-01-02"])
+        "otel_traces__rebuild" => old(@spans_columns, ["2025-01-02", "2025-01-02 05:00:00"])
       })
 
     assert run(agent, @trace_retention) == :ok
 
     assert kinds(agent) == %{"otel_traces" => :partitioned}
-    statements = sent(agent)
-    refute Enum.any?(statements, &(&1 =~ ~r/SWAP|CREATE TABLE/))
-    assert Enum.count(statements, &(&1 =~ "LEFT ANTI JOIN")) == 2
-    assert List.last(statements) == "DROP TABLE IF EXISTS warehouse.otel_traces__rebuild FORCE"
+    assert "2025-01-02 05:00:00" in tables(agent)["otel_traces"].hours
+    refute Map.has_key?(tables(agent), "otel_traces__rebuild")
+    refute Enum.any?(sent(agent), &(&1 =~ ~r/SWAP|CREATE TABLE/))
   end
 
   test "a span table on either trace layout is left alone" do

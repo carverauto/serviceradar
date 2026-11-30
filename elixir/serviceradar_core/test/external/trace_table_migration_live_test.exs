@@ -310,45 +310,43 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
       assert rows_of(ctx, late) == []
     end
 
-    test "spans arriving on the date read, outside its range, are written and fail the run",
-         ctx do
-      selected = "a022000000000000000000000000000a"
-      late = "b023000000000000000000000000000b"
-      floor = "c024000000000000000000000000000c"
+    # Each span below is written right after the builder reads the selection
+    # and before its write, ingested inside the window. It is written, and
+    # on its own fails the run, so the watermark holds.
+    for {name, selected_at, from, to, outlier_at} <- [
+          # An hour after the latest span read, on the date read.
+          {"after the range read", {-5, ~T[10:00:00]}, {-5, ~T[10:00:00]},
+           {-5, ~T[10:01:00]}, {-5, ~T[11:00:00]}},
+          # Exactly at the candidate floor (the window's end less four hours),
+          # on the date read: a retry's later floor would no longer select it.
+          {"at the candidate floor", {-5, ~T[10:00:00]}, {-5, ~T[10:00:00]},
+           {-5, ~T[10:01:00]}, {-5, ~T[06:01:00]}},
+          # At the candidate floor, on the date before any span read.
+          {"at the candidate floor the day before", {-4, ~T[03:00:00]},
+           {-4, ~T[03:03:00]}, {-4, ~T[03:04:00]}, {-5, ~T[23:04:00]}}
+        ] do
+      test "a selected span arriving #{name} is written and fails the run", ctx do
+        selected = "a022000000000000000000000000000a"
+        late = "b023000000000000000000000000000b"
+        [selected_at, from, to, outlier_at] =
+          Enum.map(
+            unquote(Macro.escape([selected_at, from, to, outlier_at])),
+            fn {offset, time} -> at(offset, time) end
+          )
 
-      spans!(ctx, [span(selected, "s", at(-5, ~T[10:00:00]), created: at(-5, ~T[10:00:30]))])
+        spans!(ctx, [span(selected, "s", selected_at, created: DateTime.shift(from, second: 30))])
+        outlier = span(late, "x", outlier_at, created: DateTime.shift(from, second: 40))
+        opts = Keyword.put(builder_opts(ctx), :query, after_probe(ctx, [outlier]))
 
-      # Written right after the builder reads the selection, before its write:
-      # ingested inside the window, on the selected date, one an hour after
-      # the latest span read and one exactly at the candidate floor (the
-      # window's end less four hours), which a retry's later floor would no
-      # longer select.
-      outlier = [
-        span(late, "x", at(-5, ~T[11:00:00]), created: at(-5, ~T[10:00:40])),
-        span(floor, "f", at(-5, ~T[06:01:00]), created: at(-5, ~T[10:00:45]))
-      ]
+        assert {:error, :trace_summaries_bounds_missed} =
+                 TraceSummaries.upsert(from, to, 30, opts)
 
-      {:ok, written} = Agent.start_link(fn -> false end)
+        assert rows_of(ctx, selected) == [
+                 {selected, DateTime.to_date(selected_at), selected_at, 1}
+               ]
 
-      query = fn sql ->
-        result = ctx.query.(sql)
-
-        if sql =~ ~r/MIN\(`timestamp`\), MAX\(`timestamp`\)/ and not Agent.get(written, & &1) do
-          Agent.update(written, fn _ -> true end)
-          spans!(ctx, outlier)
-        end
-
-        result
+        assert rows_of(ctx, late) == [{late, DateTime.to_date(outlier_at), outlier_at, 1}]
       end
-
-      opts = Keyword.put(builder_opts(ctx), :query, query)
-
-      assert {:error, :trace_summaries_bounds_missed} =
-               TraceSummaries.upsert(at(-5, ~T[10:00:00]), at(-5, ~T[10:01:00]), 30, opts)
-
-      assert rows_of(ctx, selected) == [{selected, day(-5), at(-5, ~T[10:00:00]), 1}]
-      assert rows_of(ctx, late) == [{late, day(-5), at(-5, ~T[11:00:00]), 1}]
-      assert rows_of(ctx, floor) == [{floor, day(-5), at(-5, ~T[06:01:00]), 1}]
     end
 
     test "a span stamped after midnight joins the row created first the day before", ctx do
@@ -823,6 +821,23 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
         assert scans != []
         assert Enum.all?(scans, fn {selected, total} -> total == 5 and selected <= 3 end)
       end
+    end
+  end
+
+  # The warehouse transport, writing `spans` right after the builder reads
+  # the dates and time range of its selection.
+  defp after_probe(ctx, spans) do
+    {:ok, written} = Agent.start_link(fn -> false end)
+
+    fn sql ->
+      result = ctx.query.(sql)
+
+      if sql =~ ~r/MIN\(`timestamp`\), MAX\(`timestamp`\)/ and not Agent.get(written, & &1) do
+        Agent.update(written, fn _ -> true end)
+        spans!(ctx, spans)
+      end
+
+      result
     end
   end
 

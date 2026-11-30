@@ -156,7 +156,8 @@ For each batch of selected spans, in a single pass and one warehouse write:
    not rewritten.
 
 There is no write-then-check loop. The write takes the selected spans on
-the dates read first, including any that arrived on those dates since; one
+the dates read first and on the candidate floor's date, including any that
+arrived on those dates since; one
 bounds check after it re-reads the selected spans and fails the run if any
 now lies outside the dates and the exact time range read (a span that
 arrived in between), so the watermark holds even though the INSERT
