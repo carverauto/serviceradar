@@ -52,9 +52,9 @@ require (
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20260928230214-8a89bd6388cc
 	google.golang.org/grpc v1.85.0
 	google.golang.org/protobuf v1.36.12
-	k8s.io/api v0.37.2
+	k8s.io/api v0.37.3
 	k8s.io/apimachinery v0.37.3
-	k8s.io/client-go v0.37.2
+	k8s.io/client-go v0.37.3
 	pgregory.net/rapid v1.3.0
 )
 
