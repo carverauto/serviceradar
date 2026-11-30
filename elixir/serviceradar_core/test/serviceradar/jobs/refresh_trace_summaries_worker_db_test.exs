@@ -92,51 +92,54 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorkerDbTest do
       assert stored_watermark() == watermark
     end
 
-    test "that fails its check after writing leaves the watermark, and its retry writes again" do
+    test "that fails its check after writing leaves the watermark, and its retry writes the span" do
       test = self()
-      {:ok, checks} = Agent.start_link(fn -> 0 end)
-      now = DateTime.utc_now()
-      day = now |> DateTime.to_date() |> NaiveDateTime.new!(~T[00:00:00])
-      stamp = DateTime.to_naive(now)
+      watermark = stored_watermark()
+      # One span, ingested a minute before the watermark (inside the replay
+      # overlap), that becomes visible only after the first run's write.
+      missed = watermark |> DateTime.shift(second: -60) |> DateTime.to_naive()
+      day = missed |> NaiveDateTime.to_date() |> NaiveDateTime.new!(~T[00:00:00])
+      {:ok, span} = Agent.start_link(fn -> :unseen end)
 
       partitioned_warehouse!(fn sql ->
+        in_window? = ingest_window_holds?(sql, missed)
+
         cond do
           sql =~ ~r/^\s*INSERT/i ->
-            send(test, {:insert, sql})
+            if in_window? and Agent.get(span, & &1) == :visible do
+              Agent.update(span, fn _ -> :written end)
+              send(test, {:written, stored_watermark()})
+            else
+              Agent.update(span, &if(&1 == :unseen, do: :visible, else: &1))
+            end
+
             {:ok, %{num_rows: 1, rows: []}}
 
           sql =~ "MIN(`timestamp`), MAX(`timestamp`)" ->
-            {:ok, %{num_rows: 1, rows: [[day, stamp, stamp]]}}
+            {:ok, %{num_rows: 1, rows: [[day, missed, missed]]}}
 
-          # The check after the write: a selected span arrived after the
-          # read, on the first run only.
           sql =~ "WHERE NOT (" ->
-            first? = Agent.get_and_update(checks, &{&1 == 0, &1 + 1})
-            {:ok, %{num_rows: 0, rows: if(first?, do: [[1]], else: [])}}
+            missed? = in_window? and Agent.get(span, & &1) == :visible
+            {:ok, %{num_rows: 0, rows: if(missed?, do: [[1]], else: [])}}
 
-          # The work gate; the trailing probe, with no upper bound, finds nothing.
           sql =~ "created_at <=" ->
-            {:ok, %{num_rows: 1, rows: [[1]]}}
+            {:ok, %{num_rows: 0, rows: if(in_window?, do: [[1]], else: [])}}
 
           true ->
             {:ok, %{num_rows: 0, rows: []}}
         end
       end)
 
-      watermark = stored_watermark()
-      first_window = window_literal(DateTime.shift(watermark, second: -120))
-
       assert {:error, :trace_summaries_bounds_missed} =
                RefreshTraceSummariesWorker.perform(%Oban.Job{})
 
-      assert_received {:insert, insert}
-      assert insert =~ "created_at > #{first_window}"
+      refute_received {:written, _watermark}
       assert stored_watermark() == watermark
 
-      # The retry reads and writes the same first window, then commits.
+      # The retry's windows hold the span's ingest time again: it is written
+      # while the old watermark still stands, and only then does it advance.
       assert :ok = RefreshTraceSummariesWorker.perform(%Oban.Job{})
-      assert_received {:insert, retried}
-      assert retried =~ "created_at > #{first_window}"
+      assert_received {:written, ^watermark}
       assert DateTime.after?(stored_watermark(), watermark)
     end
 
@@ -358,11 +361,19 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorkerDbTest do
     TraceLayout.forget()
   end
 
-  defp window_literal(%DateTime{} = instant) do
-    naive = DateTime.to_naive(instant)
-    {micros, _precision} = naive.microsecond
-    fraction = micros |> Integer.to_string() |> String.pad_leading(6, "0")
-    "'" <> Calendar.strftime(naive, "%Y-%m-%d %H:%M:%S") <> "." <> fraction <> "'"
+  # Whether the statement's ingest window, `created_at > from AND
+  # created_at <= to`, holds `instant`.
+  defp ingest_window_holds?(sql, instant) do
+    case Regex.run(~r/created_at > '([^']+)' AND created_at <= '([^']+)'/, sql,
+           capture: :all_but_first
+         ) do
+      [from, to] ->
+        NaiveDateTime.after?(instant, NaiveDateTime.from_iso8601!(from)) and
+          not NaiveDateTime.after?(instant, NaiveDateTime.from_iso8601!(to))
+
+      nil ->
+        false
+    end
   end
 
   defp stored_watermark do
