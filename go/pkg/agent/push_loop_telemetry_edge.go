@@ -253,8 +253,8 @@ func buildTelemetryItem(
 }
 
 // longestTelemetryPrefix packs the longest prefix of records that forms one
-// valid telemetry batch record under capability. A packed run is found by
-// bisection, since a batch only grows as records are added.
+// valid telemetry batch record under capability. Size the protobuf payload
+// first so fitting a batch usually takes one encode and validation.
 func longestTelemetryPrefix(
 	source *addonpb.TelemetrySource,
 	counters *addonpb.TelemetryCounters,
@@ -266,18 +266,28 @@ func longestTelemetryPrefix(
 		limit = int(maxRows)
 	}
 
+	part := &addonpb.TelemetryBatch{Source: source, Counters: counters}
+	remaining := edgeTelemetryMaxPayloadBytes - proto.Size(part)
+	var single addonpb.TelemetryBatch
+	for i := range records[:limit] {
+		// A singleton includes the repeated field's tag and length prefix.
+		single.Records = records[i : i+1]
+		remaining -= proto.Size(&single)
+		if remaining < 0 {
+			limit = i
+			break
+		}
+	}
+
 	bestN := 0
 	var bestRecord *edgev1.EdgeRecordV1
 	var bestBody []byte
 	var lastErr error
 	lo, hi := 1, limit
-	for lo <= hi {
-		mid := lo + (hi-lo)/2
-		part := &addonpb.TelemetryBatch{
-			Source:   source,
-			Counters: counters,
-			Records:  records[:mid],
-		}
+	// The complete envelope can still exceed its bound. Start with the
+	// payload-sized prefix and bisect only if that candidate fails.
+	for mid := limit; lo <= hi; mid = lo + (hi-lo)/2 {
+		part.Records = records[:mid]
 		record, body, err := telemetryEdgeRecord(part, capability)
 		if err == nil {
 			bestN, bestRecord, bestBody = mid, record, body
