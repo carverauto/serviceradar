@@ -690,7 +690,7 @@ defmodule ServiceRadarWebNGWeb.TraceLive.Show do
       {:ok, rows} ->
         case Enum.find(rows, &(normalize_trace_day(Map.get(&1, "day")) == {:ok, day})) do
           %{} = summary -> {summary, nil}
-          nil -> fetch_summary(:partitioned, srql, trace_id, nil, scope)
+          nil -> fetch_summary(:standard, srql, trace_id, nil, scope)
         end
 
       {:error, message} ->
@@ -698,13 +698,7 @@ defmodule ServiceRadarWebNGWeb.TraceLive.Show do
     end
   end
 
-  defp fetch_summary(:partitioned, srql, trace_id, nil, scope) do
-    srql
-    |> query_summaries(~s(in:otel_trace_summaries trace_id:"#{trace_id}" sort:timestamp:desc limit:1), scope)
-    |> first_summary()
-  end
-
-  defp fetch_summary(:standard, srql, trace_id, _day, scope) do
+  defp fetch_summary(_backend, srql, trace_id, _day, scope) do
     srql
     |> query_summaries(~s(in:otel_trace_summaries trace_id:"#{trace_id}" limit:1), scope)
     |> first_summary()

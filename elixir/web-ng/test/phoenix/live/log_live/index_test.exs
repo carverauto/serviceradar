@@ -874,8 +874,9 @@ defmodule ServiceRadarWebNGWeb.LogLive.IndexTest do
     assert html =~ "q=in%3Aotel_metrics+is_slow%3Atrue+sort%3Atimestamp%3Adesc"
 
     # Errors / Error Rate cards pivot to the error trace list (the RED error
-    # counts come from spans, which drill down via trace summaries).
-    assert html =~ "q=in%3Aotel_trace_summaries+error_count%3A%3E0+sort%3Atimestamp%3Adesc"
+    # counts come from spans, which drill down via trace summaries) over the
+    # last 24 hours the RED rollup counts.
+    assert html =~ "q=in%3Aotel_trace_summaries+error_count%3A%3E0+sort%3Atimestamp%3Adesc+time%3Alast_24h"
     assert html =~ "/observability/traces"
   end
 
@@ -886,10 +887,11 @@ defmodule ServiceRadarWebNGWeb.LogLive.IndexTest do
 
     html = render_async(lv)
 
-    # Total -> reset; Successful -> error_count:0; Errors -> error_count:>0.
-    assert html =~ "q=in%3Aotel_trace_summaries+sort%3Atimestamp%3Adesc"
-    assert html =~ "q=in%3Aotel_trace_summaries+error_count%3A0+sort%3Atimestamp%3Adesc"
-    assert html =~ "q=in%3Aotel_trace_summaries+error_count%3A%3E0+sort%3Atimestamp%3Adesc"
+    # Total -> reset; Successful -> error_count:0; Errors -> error_count:>0,
+    # each over the last 24 hours the rollup cards count.
+    assert html =~ "q=in%3Aotel_trace_summaries+sort%3Atimestamp%3Adesc+time%3Alast_24h"
+    assert html =~ "q=in%3Aotel_trace_summaries+error_count%3A0+sort%3Atimestamp%3Adesc+time%3Alast_24h"
+    assert html =~ "q=in%3Aotel_trace_summaries+error_count%3A%3E0+sort%3Atimestamp%3Adesc+time%3Alast_24h"
   end
 
   @tag :web_ng_shared_fixture_db

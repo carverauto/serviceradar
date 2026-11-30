@@ -392,7 +392,7 @@ defmodule ServiceRadarWebNGWeb.TraceLive.ShowTest do
 
       assert ~s(in:otel_trace_summaries trace_id:"#{@trace_id}" time:[2026-06-10T00:00:00Z,#{window_end}] limit:3) in queries
 
-      refute Enum.any?(queries, &(&1 =~ "sort:timestamp:desc limit:1"))
+      refute ~s(in:otel_trace_summaries trace_id:"#{@trace_id}" limit:1) in queries
     end
 
     @tag :web_ng_shared_fixture_db
@@ -404,7 +404,7 @@ defmodule ServiceRadarWebNGWeb.TraceLive.ShowTest do
       refute has_element?(lv, "#trace-error-badge")
       assert has_element?(lv, "#trace-summary-bar", "web-ng · render.json")
 
-      assert ~s(in:otel_trace_summaries trace_id:"#{@trace_id}" sort:timestamp:desc limit:1) in drain_srql_queries()
+      assert ~s(in:otel_trace_summaries trace_id:"#{@trace_id}" limit:1) in drain_srql_queries()
     end
 
     @tag :web_ng_shared_fixture_db
@@ -416,7 +416,7 @@ defmodule ServiceRadarWebNGWeb.TraceLive.ShowTest do
 
       queries = drain_srql_queries()
       assert Enum.any?(queries, &(&1 =~ ~s(time:[2026-06-08T00:00:00Z,)))
-      assert ~s(in:otel_trace_summaries trace_id:"#{@trace_id}" sort:timestamp:desc limit:1) in queries
+      assert ~s(in:otel_trace_summaries trace_id:"#{@trace_id}" limit:1) in queries
     end
 
     @tag :web_ng_shared_fixture_db
@@ -594,8 +594,8 @@ defmodule ServiceRadarWebNGWeb.TraceLive.ShowTest do
     # and a Tuesday row holding the one span started Tuesday 04:00, where the
     # Monday row's window `[D - H, D + 1 day + H)` ends. A row's `timestamp`
     # is its newest span's. As the warehouse does, the stub filters rows on
-    # `timestamp` by a query's time window, returns them newest first (every
-    # summary lookup here sorts so, explicitly or by default) and applies the
+    # `timestamp` by a query's time window, returns them newest first (StarRocks
+    # summary listings' default order) and applies the
     # query's limit.
     defp results("in:otel_trace_summaries" <> rest, :split) do
       [split_row(:monday), split_row(:tuesday)]

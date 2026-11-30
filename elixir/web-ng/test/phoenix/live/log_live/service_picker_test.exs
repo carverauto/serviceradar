@@ -252,6 +252,10 @@ defmodule ServiceRadarWebNGWeb.LogLive.ServicePickerTest do
       assert has_element?(lv, ~s(#traces-card-avg-duration [data-role="all-services"]))
       assert has_element?(lv, ~s(#traces-card-p95-duration [data-role="all-services"]))
       refute has_element?(lv, ~s(#traces-card-total [data-role="all-services"]))
+
+      # Each card lists the traces it counted: the list's own window.
+      assert card_query(lv, "traces-card-errors") =~ "time:last_6h"
+      assert card_query(lv, "traces-card-total") =~ "time:last_6h"
     end
 
     test "unfiltered, every trace card still comes from the rollup", %{conn: conn} do
@@ -266,6 +270,21 @@ defmodule ServiceRadarWebNGWeb.LogLive.ServicePickerTest do
       assert has_element?(lv, "#traces-card-total", "900")
       assert has_element?(lv, "#traces-card-errors", "9")
       refute has_element?(lv, ~s(#traces-summary-cards [data-role="all-services"]))
+
+      # The rollup counted the last 24 hours, so that is what the cards list.
+      assert card_query(lv, "traces-card-errors") =~ "time:last_24h"
+      refute card_query(lv, "traces-card-errors") =~ "time:last_6h"
+    end
+
+    defp card_query(lv, id) do
+      [href] =
+        lv
+        |> element("##{id}")
+        |> render()
+        |> LazyHTML.from_fragment()
+        |> LazyHTML.attribute("href")
+
+      href |> URI.parse() |> Map.fetch!(:query) |> URI.decode_query() |> Map.fetch!("q")
     end
   end
 
