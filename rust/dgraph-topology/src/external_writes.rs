@@ -46,10 +46,9 @@ impl TopologyClient {
     /// beyond a lease refresh once one is due: each chunk reads the stored
     /// records and commits only new entities and changed predicates (see
     /// [`crate::external_diff`]). When `discard_when_expired` is set (Horizon
-    /// shards), a shard whose `generated_at + ttl_secs` has passed asserts only
-    /// entities the TTL prune would delete again, so no mutation is submitted
-    /// once that deadline is reached, however long the shard waited to get
-    /// there.
+    /// shards), `generated_at + ttl_secs` sets the write deadline. A chunk
+    /// discarded on expiry contributes no counts. Earlier completed chunks
+    /// remain committed and are included in the returned counts.
     ///
     /// # Errors
     ///

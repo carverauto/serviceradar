@@ -122,9 +122,8 @@ defmodule ServiceRadar.EventWriter.Processors.HorizonTopology do
 
   defp status_patch_expired?(_patch, _opts), do: false
 
-  # Snapshots are last-value state: a shard whose `generated_at + ttl_secs` has
-  # passed asserts only entities the TTL prune would delete again, so a backlog
-  # of such shards is acknowledged instead of written.
+  # Acknowledge expired shards before calling the store so a backlog of
+  # superseded snapshots does not churn the graph.
   defp snapshot_expired?(%{generated_at: generated_at, ttl_secs: ttl_secs}, opts) do
     {:ok, generated_dt, _offset} = DateTime.from_iso8601(generated_at)
     now = Keyword.get(opts, :now, DateTime.utc_now())

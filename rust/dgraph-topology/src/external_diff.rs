@@ -28,11 +28,10 @@
 //! asserts with what is stored and emits only the predicates whose value
 //! differs.
 //!
-//! `last_seen`/`expires_at` advance on every snapshot by construction, so they
-//! are refreshed as a lease rather than diffed: the stored expiry carries a
-//! slack of a third of the TTL, and the lease is rewritten only once a
-//! snapshot's own expiry reaches the stored one. The stored expiry is
-//! therefore never earlier than the expiry of the latest assertion, so a
+//! The assertion expiry can advance even when the observation time stays
+//! fixed. The stored expiry carries slack of a third of the TTL, and the
+//! lease is rewritten only once the asserted expiry reaches the stored one.
+//! The stored expiry is therefore never earlier than the asserted expiry, so a
 //! coarse refresh cannot let the TTL prune delete an entity that a current
 //! snapshot still asserts. A due refresh rewrites `last_seen` only when the
 //! assertion's observation time is later than the stored one, so it never

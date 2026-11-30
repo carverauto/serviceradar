@@ -177,10 +177,8 @@ services:
     environment:
       - DGRAPH_ALPHA_ACL=secret-file=/dgraph/acl/hmac_secret_file
       - DGRAPH_ALPHA_SECURITY=whitelist=0.0.0.0/0
-      # Bounded posting-list cache; remove-on-update drops a cached list on
-      # write instead of keeping an updated copy of every written key.
+      # See the Dgraph service notes in docs/docs/docker-setup.md.
       - DGRAPH_ALPHA_CACHE=size-mb=512; remove-on-update=true
-      # Soft heap limit so the Go runtime collects before the host runs out.
       - GOMEMLIMIT=3GiB
     ports:
       - "127.0.0.1:9080:9080"

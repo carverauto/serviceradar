@@ -64,15 +64,11 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitch do
   Repo are active.
 
   Rapid multi-shard snapshot bursts reset the settle timer so reconciliation
-  runs after the trailing shard settles (bounded by `:max_wait_ms`), and a
-  trigger arriving while reconciliation is in flight schedules one follow-up
-  pass instead of being dropped.
-
-  Passes start at least `:min_interval_ms` apart (five minutes by default).
-  Horizon publishes snapshot shards continuously, so without that floor the
-  settle window alone would rerun the full reconcile, which reads every
-  interface row and rewrites the stitch graph, back to back. Triggers that
-  arrive during the interval fold into one trailing pass.
+  waits for the start interval and then for the trailing shard to settle.
+  `:max_wait_ms` limits the settle phase. Passes start at least
+  `:min_interval_ms` apart because each pass reads
+  every interface row. Triggers pending before the next start fold into one
+  pass, including triggers received during a pass that raises.
   """
   @spec maybe_reconcile_all_async(keyword()) :: :ok
   def maybe_reconcile_all_async(opts \\ []) when is_list(opts) do
