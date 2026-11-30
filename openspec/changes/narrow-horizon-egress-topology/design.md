@@ -132,13 +132,15 @@ the same neighbour address in two VRFs stays two sessions. It records:
 - the joined device uid and interface uid.
 
 Confidence follows the router's BMP connection, not a timer on transitions. A
-quiet, stable session stays `live` for as long as its router's connection is up:
+quiet, stable session stays `live` for as long as its router's connection is up
+and the session has fresh evidence since the router last connected:
 - On `disconnected`, or when the router's liveness messages stop (for example
   after a collector crash that never published `disconnected`), every session of
   that router becomes `unknown` and keeps its last reported state for display.
 - On reconnect, the router replays Peer Up for every established session, which
-  sets those sessions `up` and `live`. A session that is not replayed stays
-  `unknown` until it reports a transition or is retired.
+  sets those sessions `up` and `live`. A `connected` message alone does not
+  restore any session: a session that is not replayed stays `unknown` until it
+  reports a transition or is retired.
 
 A session record is retired when it has been down or unknown continuously for
 7 days, or when its router device is deleted. Retiring the last session behind a
@@ -158,8 +160,7 @@ up, `down` when all are down, and `partial` when some are down and some are up.
 | none | active outage | degraded |
 | none | no active outage | unknown |
 
-This function computes health in one place (Elixir), and both Atlas and MCP use
-it. Horizon status is optional: without Horizon, health comes from BMP alone.
+This function computes health in one place (Elixir) for Atlas. Horizon status is optional: without Horizon, health comes from BMP alone.
 
 ### Decision 5: Shared-fate and customer-cone analyses move to Horizon, last
 The Horizon endpoints ship first, in `serviceradar-commercial`. Until they are
@@ -185,8 +186,9 @@ Scope is enforced at the one boundary both entry points share. For the egress
 status, shared-fate and customer-cone endpoints, `HorizonProxy` builds the
 request body itself: it constructs the ASN, prefix and address scope from this
 deployment's egress data, rejects a request that carries caller-supplied scope or
-customer-target fields, and validates `seed`, `max_hops`, `limit` and
-`min_targets` against the bounds above. The HTTP proxy controller therefore
+customer-target fields or a non-empty URL query string, and validates `seed`,
+`max_hops`, `limit` and `min_targets` against the bounds above. All supported
+inputs travel in the constructed body. The HTTP proxy controller therefore
 cannot forward arbitrary ASNs or prefixes under the deployment's Horizon
 credential.
 
@@ -214,8 +216,10 @@ page it is deleting, at delete time, so an entity that became eligible after the
 page was read is kept.
 
 The sweep ships with the egress-only filter, after the MCP switch (Decision 5).
-It deletes nothing until the projector holds a successful egress status lookup,
-so a Horizon outage at startup cannot empty the prefix set.
+It never deletes on a stale lookup result: a delete whose eligibility depends on
+the egress status lookup is deferred until the lookup has succeeded for the
+current egress inputs (addresses and upstream ASNs). After an input change, or
+while Horizon is failing, those deletes wait for a later pass.
 
 During a rolling upgrade, old core replicas still run the full projector and
 would recreate what the sweep removes. The sweep therefore starts only once every
@@ -226,8 +230,7 @@ recreated before it stopped.
 The sweep is paced by a delete budget per interval. Ingestion and reads continue
 while it runs. Its watermark is stored, so a restart resumes the current pass.
 Fresh installs have nothing to prune, and a pass that finds nothing out of set is
-cheap. The sweep reports progress as a health event, and each pass finishes with a
-single summary log line. Badger reclaims the freed space through its normal
+cheap. Each pass finishes with a single summary log line. Badger reclaims the freed space through its normal
 value-log GC. No operator step is required.
 
 ## Risks / Trade-offs

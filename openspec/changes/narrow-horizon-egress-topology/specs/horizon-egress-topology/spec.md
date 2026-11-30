@@ -25,7 +25,7 @@ Horizon probe sites (`Vantage`), traceroute hops, IXPs, facilities, anycast PoPs
 SaaS targets and AS-relationship edges are outside the egress set.
 
 #### Scenario: Snapshot entity outside the egress set
-- **WHEN** a Horizon snapshot shard contains an ASN that is not the upstream ASN of any egress interface
+- **WHEN** a Horizon snapshot shard contains an ASN that is neither an upstream ASN of any egress interface nor an origin ASN of an eligible egress prefix
 - **THEN** the shard is acknowledged
 - **AND** no node or edge for that ASN is written
 
@@ -96,7 +96,10 @@ The system SHALL compute each egress edge's health as `healthy`, `degraded`, `do
 - with at least one live session down and at least one up: `degraded`;
 - with at least one live session, all up: `degraded` when the upstream has an active outage or an egress prefix has RTBH or RPKI-invalid state, otherwise `healthy`.
 
-A session is live while its router's BMP connection is up. The health value SHALL
+A session is live while its router's BMP connection is up and the session has
+reported fresh evidence (a Peer Up or a transition) since that connection was
+established. A session whose router disconnected, or that was not replayed after
+a reconnect, is not live. The health value SHALL
 carry the sources it was derived from.
 
 #### Scenario: Session down
@@ -115,6 +118,11 @@ carry the sources it was derived from.
 - **WHEN** the BMP connection of the router behind an egress edge is lost, and Horizon reports nothing adverse for the upstream ASN
 - **THEN** the edge health is `unknown`, not `healthy`
 
+#### Scenario: Reconnect without replay
+- **WHEN** a router reconnects after a disconnect and does not replay Peer Up for a session that was `up` before, and Horizon reports nothing adverse
+- **THEN** that session is not live
+- **AND** an edge with no other live session has health `unknown`, not `healthy`
+
 #### Scenario: No BMP and no Horizon status
 - **WHEN** no BMP session is known for the edge and Horizon reports nothing for the upstream ASN
 - **THEN** the edge health is `unknown`, not `healthy`
@@ -124,7 +132,9 @@ The system SHALL remove external nodes, prefix records and edges outside the egr
 Each delete SHALL re-check egress-set membership at delete time and SHALL keep an
 entity that is in the set at that moment. The sweep SHALL NOT be enabled before
 the MCP `shared_fate_spofs` and `customer_cone` modes are served by Horizon, and
-SHALL NOT delete before the projector holds a successful egress status lookup. It
+SHALL defer any delete whose eligibility depends on an egress status lookup that
+has not succeeded for the current egress inputs; it SHALL NOT delete on a stale
+lookup result. It
 SHALL start only when every core replica runs a version with the egress-only
 projector, and SHALL keep running
 in later passes so that entities an older replica recreated are removed. The
@@ -139,6 +149,11 @@ persist its progress so that a restart resumes the current pass.
 #### Scenario: Entity becomes eligible during a pass
 - **WHEN** the sweep has read a page containing a prefix, and before the delete an egress interface gains an address that the prefix covers
 - **THEN** the prefix is not deleted
+
+#### Scenario: Lookup fails after an egress change
+- **WHEN** an egress interface gains an address covered by a prefix already in the graph, and the egress status lookup for the new inputs fails
+- **THEN** the sweep does not delete that prefix or its attachments
+- **AND** a later pass decides once the lookup succeeds for the current inputs
 
 #### Scenario: Rolling upgrade
 - **WHEN** at least one core replica still runs the previous version

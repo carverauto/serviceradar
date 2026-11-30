@@ -12,7 +12,7 @@ these endpoints SHALL require `observability.events.view`.
 For the egress status, shared-fate and customer-cone endpoints, HorizonProxy
 SHALL construct the ASN, prefix and address scope from the deployment's egress
 data, SHALL reject a request that carries caller-supplied scope or
-customer-target fields, and SHALL validate `seed`, `max_hops`, `limit` and
+customer-target fields or a non-empty URL query string, and SHALL validate `seed`, `max_hops`, `limit` and
 `min_targets` against the bounds above. This applies to MCP and HTTP proxy
 callers alike.
 

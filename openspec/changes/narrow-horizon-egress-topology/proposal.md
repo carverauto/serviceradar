@@ -69,7 +69,7 @@ graph, which Horizon owns, so Horizon should compute them.
   current bounds. For the egress status, shared-fate and customer-cone endpoints,
   `HorizonProxy` itself builds the ASN, prefix and address scope from this
   deployment's egress data, rejects caller-supplied scope or customer-target
-  fields, and validates the permitted inputs, for MCP and HTTP proxy callers
+  fields and any non-empty URL query string, and validates the permitted inputs, for MCP and HTTP proxy callers
   alike. When Horizon is not configured, the modes SHALL return
   `horizon_not_configured`. The Dgraph implementations (`external_spof.rs`,
   `query_customer_cone`) stay in place until the switch, and are removed only
@@ -79,7 +79,8 @@ graph, which Horizon owns, so Horizon should compute them.
   SHALL delete external nodes, prefix records and edges that the narrowed
   projection no longer owns. Each delete re-checks membership, the sweep starts
   only when every core replica runs the new version, and ingestion and reads stay
-  up throughout. The egress-only filter and the sweep ship only after the MCP
+  up throughout. A delete that depends on an egress lookup not yet resolved for
+  the current egress inputs is deferred. The egress-only filter and the sweep ship only after the MCP
   modes have switched to Horizon, so the Dgraph analyses never lose their inputs.
 
 ## Impact

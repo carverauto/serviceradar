@@ -16,8 +16,10 @@ Each session record SHALL hold:
 - a confidence of `live` or `unknown`;
 - the joined device and interface, when the join is unambiguous.
 
-A session's confidence SHALL be `live` while its router's BMP connection is up,
-however long the session goes without a transition. When the router disconnects,
+A session's confidence SHALL be `live` while its router's BMP connection is up
+and the session has reported a Peer Up or a transition since that connection was
+established, however long it then goes without a transition. A `connected`
+message alone SHALL NOT restore a session's prior state or confidence. When the router disconnects,
 or its periodic connection messages stop, every session of that router SHALL
 become `unknown` and keep its last reported state. Replayed Peer Up notifications
 SHALL NOT create duplicate records. A session record SHALL be retired after it
@@ -47,6 +49,11 @@ deleted.
 - **WHEN** the BMP connection re-establishes and the router replays Peer Up for every established session
 - **THEN** each replayed session record shows `up` with confidence `live`
 - **AND** no duplicate session records exist
+
+#### Scenario: Reconnect without replay
+- **WHEN** a router reconnects and publishes `connected`, but does not replay Peer Up for a session that was `up` before the disconnect
+- **THEN** that session record keeps confidence `unknown`
+- **AND** it becomes `live` only when the router reports Peer Up or another transition for it
 
 #### Scenario: Same neighbour in two VRFs
 - **WHEN** a router reports sessions to the same peer address and ASN under two different peer distinguishers
