@@ -43,10 +43,13 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorker do
   in a chunk is a candidate when it arrived at most `H` after its
   `timestamp`, a rule of the span alone, so the chunk, the overlap that
   reads its ingest time again, a retry and the trailing probe all agree on
-  it. A successful run commits the run's end as the watermark, so an idle
-  warehouse advances and a summarized span ages out of the window; a failed
-  run commits nothing, so its retry recomputes the same windows. With no watermark stored yet, the first
-  partitioned run stores one and ends, so no run writes from a moving clock.
+  it. A run ends a settle margin behind its clock, so the span batches still
+  committing when it starts are already visible to it. A successful run
+  commits that end as the watermark, so an idle warehouse advances and a
+  summarized span ages out of the window; a failed run commits nothing, so
+  its retry recomputes the same windows. With no watermark stored yet, the
+  first partitioned run stores one and ends, so no run writes from a moving
+  clock.
 
   ## Scheduling and the trailing refresh
 
@@ -331,6 +334,8 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorker do
   # Re-scan a small overlap before the watermark to absorb writer commit
   # skew (rows whose created_at predates their commit visibility).
   @watermark_overlap_seconds 120
+  # How far a partitioned run ends behind its clock; see window_end/3.
+  @settle_seconds 30
   # First run: initialize the watermark one hour back.
   @initial_lookback_seconds 3600
   # Delay before the trailing refresh, so it coalesces the batches that
@@ -724,17 +729,19 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorker do
     with {:ok, layout} <- warehouse_layout(),
          {:ok, watermark} <- run_watermark(now, layout) do
       window_start = DateTime.shift(watermark, second: -@watermark_overlap_seconds)
+      window_end = window_end(watermark, now, layout)
 
-      with {:ok, changed} <- run_chunked_upsert(watermark, now, layout),
-           {:ok, new_watermark} <- advance_watermark(window_start, now, layout),
+      with {:ok, changed} <- run_chunked_upsert(watermark, window_end, layout),
+           {:ok, new_watermark} <- advance_watermark(window_start, window_end, layout),
            :ok <- cleanup_old_summaries() do
         Logger.info(
           "Refreshed otel_trace_summaries (ingest-time watermark)",
           watermark: DateTime.to_iso8601(watermark),
-          window_end: DateTime.to_iso8601(now)
+          window_end: DateTime.to_iso8601(window_end)
         )
 
-        {:ok, %{changed: changed, watermark: new_watermark, window_end: now, layout: layout}}
+        {:ok,
+         %{changed: changed, watermark: new_watermark, window_end: window_end, layout: layout}}
       end
     else
       :bootstrapped -> {:ok, {:deferred, 1}}
@@ -745,6 +752,18 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorker do
       Logger.error("Failed to refresh otel_trace_summaries: #{Exception.message(error)}")
       {:error, error}
   end
+
+  # A partitioned run ends `@settle_seconds` before its clock, never before
+  # the committed watermark. EventWriter stamps a span's `created_at` before
+  # its batch commits, so a run ending at its clock would race the batches
+  # still in flight: one that commits during the write lands outside the
+  # bounds the run read, the run fails its coverage check and the watermark
+  # holds. The settle covers a batch's flush and an unretried load; slower
+  # commits are left to the replay overlap and the check.
+  defp window_end(watermark, now, :partitioned),
+    do: Enum.max([watermark, DateTime.shift(now, second: -@settle_seconds)], DateTime)
+
+  defp window_end(_watermark, now, _layout), do: now
 
   defp warehouse_layout do
     if warehouse?(), do: TraceLayout.current(), else: {:ok, nil}
