@@ -59,6 +59,11 @@ defmodule ServiceRadar.Analytics.StarRocks.MySQLTest do
     defp unused(recorder), do: {:disconnect, RuntimeError.exception("unused"), recorder}
   end
 
+  setup_all do
+    {:ok, _} = Application.ensure_all_started(:db_connection)
+    :ok
+  end
+
   setup do
     name = :"starrocks_frontend_#{System.unique_integer([:positive])}"
 

@@ -2,12 +2,14 @@
 
 EventWriter's shared Stream Load client makes at most three attempts for a
 transient connection failure, an unresolved load label, HTTP 408, 429, 500,
-502, 503, or 504, or a load `Status` of `Fail` whose message reports a
-compute-node transport failure during a restart (`Couldn't open transport for
-:0`, `Could not resolve host for client socket`, or `[E104]Fail to read from
-Socket`). Any other `Fail` message is not retried. Backoff starts at 250 ms, doubles, and includes up to 20%
-jitter. The call has a 90-second budget; a caller's shorter `http_timeout`
-also bounds retries. Redirects and HTTP requests consume that same budget.
+502, 503, or 504, or a load `Status` of `Fail` whose message matches the
+case-insensitive transport and shutdown classifier in
+[`StreamLoad`](../elixir/serviceradar_core/lib/serviceradar/analytics/starrocks/stream_load.ex).
+Examples include `Connection refused`, `No more data to read`, and
+`Service is shutting down`. Backoff starts at 250 ms, doubles, and includes
+up to 20% jitter. The call has a 90-second budget. A caller's shorter
+`http_timeout` also bounds retries. Redirects and HTTP requests consume that
+same budget.
 
 Transport retries start at the frontend again, retaining the original label,
 encoded body, and load headers. An uncertain commit is polled through
@@ -32,20 +34,16 @@ Delete-and-replace deliveries have a separate label lifetime so redelivery can
 restore a previously replaced row; see the replacement contract in
 [`Destination`](../elixir/serviceradar_core/lib/serviceradar/analytics/starrocks/destination.ex).
 
-After the budget or attempt limit is reached, the error returns to the processor
-and Broadway fails the batch. EventWriter NAKs it for JetStream redelivery.
-The final configured delivery emits the existing terminal-delivery log and
-dead-letter telemetry before TERM. Neither retry exhaustion nor an unresolved
-label is treated as a successful load.
+After the budget or attempt limit is reached, the error returns to the
+processor. For retryable load errors and load-admission refusals, EventWriter
+NAKs the affected records with backoff for JetStream redelivery. Look for
+`Batch holds records that failed transiently; redelivering them`, rate-limited
+to one warning per batcher per minute. Data and schema rejections such as
+`too many filtered rows` remain batch errors. The final configured delivery
+emits the terminal-delivery error and dead-letter telemetry before TERM.
 
-For datasets still using CNPG followed by warehouse delivery, retries stay
-inside the warehouse leg: a transient warehouse failure does not repeat the
-completed CNPG insert. If retries exhaust and JetStream redelivers, the existing
-idempotent CNPG writer runs again. Metrics use `(timestamp, gateway_id,
-series_key)` with `on_conflict: :nothing`; warehouse primary keys also protect
-replays regrouped into different batches. This is not a durable cross-delivery
-completion ledger. Metrics backend cutover is separate work; this repair does
-not change readers or backend selection.
+Warehouse primary keys protect replays regrouped into different batches. See
+the [data pipeline](docs/data-pipeline.md) for backend routing.
 
 Each failed attempt logs dataset, table, batch row count, label, attempt,
 frontend/coordinator role, dialed host and port, underlying error, and whether
