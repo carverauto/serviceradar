@@ -283,8 +283,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.IndexTest do
     for {path, table, expected} <- [
           {~p"/observability/traces", "traces",
            %{
-             "2026-08-30T18:00:00Z" =>
-               "trace-time-traces-row-s-aabbccddeeff00112233445566778899-d-2026-08-30",
+             "2026-08-30T18:00:00Z" => "trace-time-traces-row-s-aabbccddeeff00112233445566778899-d-2026-08-30",
              "2026-08-30T18:01:00Z" => "trace-time-traces-row-s-11f067aa0ba902b8"
            }},
           {~p"/observability/metrics", "metrics",
