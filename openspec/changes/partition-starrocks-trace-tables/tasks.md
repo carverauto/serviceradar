@@ -97,12 +97,12 @@
       sortable on any backend.
 - [x] 6.1 The partitioned StarRocks summary row exposes `day`; the traces list link
       carries it when present. The CNPG row shape is unchanged.
-- [x] 6.2 On StarRocks, `TraceLive.Show` looks up the summary within
+- [x] 6.2 On partitioned StarRocks, `TraceLive.Show` looks up the summary within
       `[day, day + 1 day + H]`, takes only the row whose `day` equals the
       link's, falls back to the newest row by trace id on a miss, and bounds
       the span query by the no-summary window when no summary is found. The
       span query returns the whole trace within its window, as today. On
-      CNPG the page keeps today's behavior.
+      legacy StarRocks and CNPG the page keeps today's behavior.
 - [x] 6.4 On the partitioned layout the traces tab's summary health probe
       (`Stats.trace_rollup_status/1`) adds `day >= date(since - H)`; on the
       legacy layout it is unchanged.

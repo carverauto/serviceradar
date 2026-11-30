@@ -483,9 +483,9 @@ The trace detail page at `/observability/traces/<trace_id>` renders the span
 tree with correlated logs. The logs and metrics views link to it by trace ID.
 On partitioned StarRocks, a link from the Traces list includes `?day=YYYY-MM-DD`
 to open that day's summary. A trace-ID-only link or a day whose summary has
-expired opens the newest available summary for that trace. If no summary
-remains, the page looks for spans in the linked day's padded window, or in
-the last 24 hours when the link has no day.
+expired opens the newest available summary for that trace. If the page
+finds no summary with usable timing, it looks for spans in the linked day's
+padded window, or in the last 24 hours when the link has no day.
 
 The Total Traces, Successful, Errors, and Error Rate cards link to summaries
 in the selected time window, which defaults to the last 24 hours. Counts on
