@@ -18,6 +18,8 @@ templates:
   - templates/tools.yaml
   - charts/dgraph/templates/zero/statefulset.yaml
   - charts/dgraph/templates/alpha/statefulset.yaml
+  - charts/dgraph/templates/backups/cronjob-full.yaml
+  - charts/dgraph/templates/backups/cronjob-inc.yaml
 set:
   global.imageTag: v1.0.0
   flowCollector.enabled: true
@@ -166,6 +168,8 @@ tests:
     set:
       image.registryPullSecret: mirror-cred
       dgraph.image.pullSecrets: [mirror-cred]
+      dgraph.backups.full.enabled: true
+      dgraph.backups.incremental.enabled: true
     asserts:
       - equal:
           path: spec.template.spec.imagePullSecrets
@@ -214,6 +218,14 @@ tests:
           value: [{name: mirror-cred}]
         template: charts/dgraph/templates/alpha/statefulset.yaml
         documentSelector: {path: kind, value: StatefulSet}
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.imagePullSecrets
+          value: [{name: mirror-cred}]
+        template: charts/dgraph/templates/backups/cronjob-full.yaml
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.imagePullSecrets
+          value: [{name: mirror-cred}]
+        template: charts/dgraph/templates/backups/cronjob-inc.yaml
 
   - it: omits the pull secret when registryPullSecret is empty
     set:
@@ -234,10 +246,11 @@ tests:
       global.imagePullSecrets:
         - name: map-shaped
         - string-shaped
+        - name: "12345"
     asserts:
       - equal:
           path: spec.template.spec.imagePullSecrets
-          value: [{name: map-shaped}, {name: string-shaped}]
+          value: [{name: map-shaped}, {name: string-shaped}, {name: "12345"}]
         template: charts/dgraph/templates/zero/statefulset.yaml
         documentSelector: {path: kind, value: StatefulSet}
 

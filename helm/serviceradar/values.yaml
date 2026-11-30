@@ -57,7 +57,7 @@ image:
   # Published images pull anonymously, so this secret is only needed for an
   # authenticated mirror. Set it to "" to drop the reference. Every chart pod
   # renders it, including those that pull image.thirdParty images. The dgraph
-  # subchart does not read it: set dgraph.image.pullSecrets as well.
+  # subchart does not read it; see dgraph.image.pullSecrets.
   registryPullSecret: registry-carverauto-dev-cred
   # Third-party images the chart's own templates render, as repository + tag
   # like gobgp.image, webrtc.turnServer.image and dgraph.image. To pull through
@@ -2608,12 +2608,13 @@ dgraph:
     repository: dgraph/dgraph
     tag: v25.4.0
     pullPolicy: IfNotPresent
-    # The subchart cannot read image.registryPullSecret, so keep this in step
-    # with it. Secret NAMES as plain strings: the subchart renders each entry as
-    # `- name: <entry>`. A non-empty global.imagePullSecrets replaces this list
-    # and must use the same string shape.
-    pullSecrets:
-      - registry-carverauto-dev-cred
+    # The subchart cannot read image.registryPullSecret. Its pods (backup
+    # CronJobs included) carry a non-empty global.imagePullSecrets (secret
+    # names or {name: ...} entries), otherwise dgraph.image.pullSecrets (secret
+    # names). Set one of them when dgraph.image points at an authenticated
+    # mirror; the default docker.io image pulls anonymously.
+    # pullSecrets:
+    #   - registry-carverauto-dev-cred
   serviceAccount:
     create: true
     name: dgraph

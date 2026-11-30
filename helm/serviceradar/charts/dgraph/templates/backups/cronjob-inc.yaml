@@ -42,6 +42,7 @@ spec:
           {{- if .Values.serviceAccount.create }}
           serviceAccountName: {{ .Values.serviceAccount.name }}
           {{- end }}
+{{- include "dgraph.imagePullSecrets" . | indent 10 }}
           {{- if .Values.backups.schedulerName }}
           schedulerName: {{ .Values.backups.schedulerName }}
           {{- end }}
