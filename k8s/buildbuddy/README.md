@@ -361,9 +361,10 @@ number off the log line rather than assuming either rule, and confirm it clears 
 
 ### Dedicated LargeIngestionGate pool
 
-Pool `workflows` has members on two clusters: `buildbuddy-workflows` (and
-`buildbuddy-workflows-2`) here, and farm01's `buildbuddy-workflows` release (3 replicas,
-56Gi limits). A further release on this cluster serves a pool of its own:
+Pool `workflows` has members on two clusters: `buildbuddy-workflows` here and farm01's
+`buildbuddy-workflows` release (3 replicas, 56Gi limits). `buildbuddy-workflows-2` no longer
+belongs to this fleet: since 2026-11-30 it serves a separate private pool (two 8 CPU / 32Gi
+executors), so never upgrade it with `values-workflows.yaml`. A further release on this cluster serves a pool of its own:
 
 | cluster | release | values | pool | replicas | volumes | runs |
 |---|---|---|---|---|---|---|

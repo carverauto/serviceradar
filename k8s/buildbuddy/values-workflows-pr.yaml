@@ -18,10 +18,10 @@
 #     (the other three: 2/7, 4/9, 3/9). That VM has the most KSM-merged memory and memory-stall
 #     time on its Proxmox host. Drop this term once that host's memory overcommit is fixed;
 #   - preferred: away from the RBE executors (release `buildbuddy`) and StarRocks pods.
-#     Preferred, not required: four executors plus at least three RBE executors do not fit on
+#     Preferred, not required: five executors plus at least three RBE executors do not fit on
 #     six worker nodes one-per-node. Existing pods' preferred anti-affinity is scored for new
 #     pods too, so KEDA's RBE scale-ups also lean away from these executors.
-# Changing any of this changes the pod template, which rolls all four executors. Each drains
+# Changing any of this changes the pod template, which rolls all five executors. Each drains
 # its running task first (max_shutdown_duration below), and a moved executor starts with a cold
 # hostPath cache on its new node.
 affinity:
@@ -148,7 +148,7 @@ image:
   repository: gcr.io/flame-public/buildbuddy-executor-enterprise
   tag: enterprise-v2.290.0
 poolName: workflows-pr
-replicas: 4
+replicas: 5
 resources:
   limits:
     cpu: "12"
