@@ -1867,6 +1867,70 @@ http_file(
 )
 
 http_file(
+    name = "alpine_libssh2_apk",
+    sha256 = "13f707f411380e1e195e590ba80bce4c2406ffed6b28ef03f75043b45db156d5",
+    urls = [
+        "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libssh2-1.11.1-r4.apk",
+    ],
+)
+
+http_file(
+    name = "alpine_libssh2_apk_arm64",
+    sha256 = "c72b94198dd37e5cdc9c0e584d031eb31f9b24b5cf87be48032c9e247fd9e7eb",
+    urls = [
+        "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64/libssh2-1.11.1-r4.apk",
+    ],
+)
+
+http_file(
+    name = "alpine_lua54_libs_apk",
+    sha256 = "3a77aaf5c0d396e62faf67f5d5d190a06b3960c50ed8d531dad68557db638aa8",
+    urls = [
+        "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/lua5.4-libs-5.4.8-r0.apk",
+    ],
+)
+
+http_file(
+    name = "alpine_lua54_libs_apk_arm64",
+    sha256 = "8c8c3a0bcf83a14068f6c6fe5cd6f05304ba194b561fd93353cf3ba7255024fa",
+    urls = [
+        "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64/lua5.4-libs-5.4.8-r0.apk",
+    ],
+)
+
+http_file(
+    name = "alpine_libstdcxx_apk",
+    sha256 = "14c987b556f5385a5db18376e788c75f37d85321b8dc1920d926ea7daac1d6f6",
+    urls = [
+        "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libstdc++-15.2.0-r5.apk",
+    ],
+)
+
+http_file(
+    name = "alpine_libstdcxx_apk_arm64",
+    sha256 = "2302e766d4e4926038ec166ecb85837ee884576115236ddb565e3a5fca4a11d7",
+    urls = [
+        "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64/libstdc++-15.2.0-r5.apk",
+    ],
+)
+
+http_file(
+    name = "alpine_libgcc_apk",
+    sha256 = "393dcd32629f06d7d85409c272d142d0c082772d10b87ef55ee82f47de3be637",
+    urls = [
+        "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libgcc-15.2.0-r5.apk",
+    ],
+)
+
+http_file(
+    name = "alpine_libgcc_apk_arm64",
+    sha256 = "369aaa6e9d099a737bad6dd3e6c2fe7bb1547ca26d22b94ee0411228f709b403",
+    urls = [
+        "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64/libgcc-15.2.0-r5.apk",
+    ],
+)
+
+http_file(
     name = "alpine_netcat_openbsd_apk",
     sha256 = "031be54954a4be213747b209de5b154dafd77c0997c741668242d1c7b42992ce",
     urls = [

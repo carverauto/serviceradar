@@ -153,6 +153,11 @@ _NETUTILS_PACKAGES = [
     "libmd",
     "libbsd",
     "nmap",
+    # Nmap needs these shared libraries in addition to the base and libpcap.
+    "libssh2",
+    "lua54_libs",
+    "libstdcxx",
+    "libgcc",
     "netcat",
     "inetutils_telnet",
 ]

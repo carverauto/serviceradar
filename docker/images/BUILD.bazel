@@ -71,6 +71,10 @@ declare_serviceradar_user_layer()
 declare_apk_rootfs_targets([
     ("iputils_ping", "@alpine_iputils_ping_apk//file"),
     ("nmap", "@alpine_nmap_apk//file"),
+    ("libssh2", "@alpine_libssh2_apk//file"),
+    ("lua54_libs", "@alpine_lua54_libs_apk//file"),
+    ("libstdcxx", "@alpine_libstdcxx_apk//file"),
+    ("libgcc", "@alpine_libgcc_apk//file"),
     ("netcat", "@alpine_netcat_openbsd_apk//file"),
     ("inetutils_telnet", "@alpine_inetutils_telnet_apk//file"),
     ("libcap2", "@alpine_libcap2_apk//file"),
