@@ -181,7 +181,16 @@ defmodule ServiceRadar.Observability.SRQLRunner do
   # the warehouse's trace layout, which select and bound their `day` partition.
   defp native_translate(query, limit, cursor, direction, mode) do
     if mode in ["starrocks", "starrocks_raw"] and Readers.trace_summary_query?(query),
-      do: ServiceRadarSRQL.Native.translate(query, limit, cursor, direction, mode, nil, TraceSummaries.srql_options()),
+      do:
+        ServiceRadarSRQL.Native.translate(
+          query,
+          limit,
+          cursor,
+          direction,
+          mode,
+          nil,
+          TraceSummaries.srql_options()
+        ),
       else: ServiceRadarSRQL.Native.translate(query, limit, cursor, direction, mode)
   end
 

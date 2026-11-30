@@ -4387,7 +4387,13 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
         title="Total Traces"
         value={trace_count_value(@total)}
         icon="hero-clock"
-        href={traces_card_href(@service_scope, @time_window, "in:otel_trace_summaries sort:timestamp:desc")}
+        href={
+          traces_card_href(
+            @service_scope,
+            @time_window,
+            "in:otel_trace_summaries sort:timestamp:desc"
+          )
+        }
       />
       <.obs_stat
         id="traces-card-successful"
