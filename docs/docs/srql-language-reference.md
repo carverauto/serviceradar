@@ -1222,6 +1222,12 @@ Sortable fields: `timestamp`, `start_time_unix_nano`, `end_time_unix_nano`,
 
 ### otel_trace_summaries
 
+On the [partitioned StarRocks trace layout](./otel.md#storage-model), listed
+rows include their fixed UTC partition `day`. Time-bounded listings and
+`stats:` queries prune summary partitions using the writer's late-span
+horizon, so a summary from the previous day can still match by its newest
+span's timestamp.
+
 `service_name` matches a trace when any participating span (`service_set`) has that
 service, not only the root span. Use an exact name (`service_name:checkout`) or a list
 (`service_name:(checkout,cart)`); `!service_name:` also matches traces with no recorded

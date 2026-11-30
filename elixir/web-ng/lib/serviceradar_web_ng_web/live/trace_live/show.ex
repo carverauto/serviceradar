@@ -68,9 +68,8 @@ defmodule ServiceRadarWebNGWeb.TraceLive.Show do
   Normalizes a trace summary's `day` -- the fixed UTC partition day the
   StarRocks summary row was created under -- to a `Date`.
 
-  Accepts the ISO 8601 date or date-time string SRQL returns (`"2026-01-15"`, `"2026-01-15 00:00:00"`). Returns
-  `{:ok, date}` or `:error`. Shared with the observability traces pane, whose
-  links carry the day so this page can bound its summary lookup.
+  Accepts the ISO 8601 date or date-time string SRQL returns and returns
+  `{:ok, date}` or `:error`. The Traces list uses this to build detail links.
   """
   def normalize_trace_day(value) when is_binary(value) do
     value = String.trim(value)
@@ -644,9 +643,9 @@ defmodule ServiceRadarWebNGWeb.TraceLive.Show do
     end
   end
 
-  # On the partitioned StarRocks trace layout summaries are partitioned on a
-  # fixed `day` (the date of the earliest span a row was created from) and a
-  # trace can have more than one row. Every row keyed `(trace_id, D)` has its
+  # On the partitioned StarRocks layout, summaries use a fixed UTC `day`
+  # assigned at row creation. A trace can have more than one summary row.
+  # Every row keyed `(trace_id, D)` has its
   # newest span within `[D, D + 1 day + H]`, `H` being the summary writer's
   # late-span horizon, so a link carrying `day` looks the summary up in that
   # window -- a lookup of the few day partitions it covers -- and takes only

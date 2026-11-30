@@ -29,7 +29,7 @@
 //! * Summary queries need core's trace layout and the summary writer's
 //!   late-span horizon, which the caller must pass. On the legacy layout they
 //!   compile as before. On the partitioned layout summaries are partitioned on
-//!   a fixed `day` (the date of the earliest span a row was created from):
+//!   the fixed UTC `day` assigned at row creation:
 //!   queries add a `day` bound derived from their time window and the horizon,
 //!   and listings also return `day`.
 //! * Sort terms carry Postgres's NULL placement, and listings break ties on

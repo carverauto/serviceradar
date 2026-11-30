@@ -104,10 +104,6 @@ defmodule ServiceRadar.Analytics.StarRocks.Readers do
     [current |> Enum.reverse() |> Enum.join() | tokens]
   end
 
-  # Match rust/srql `unquote`: inside quotes a backslash is dropped and the
-  # next character is kept, then one outer " or ' pair is removed. `parse_entity`
-  # then trims any remaining quotes and lowercases. An undecoded `in:"dev\ices"`
-  # would be an unknown name here and `devices` in the compiler.
   @doc """
   Whether the query reads trace summaries (`in:otel_trace_summaries` or a
   spelling the SRQL parser accepts for it), resolved as `entity_for_query/1`
@@ -117,6 +113,10 @@ defmodule ServiceRadar.Analytics.StarRocks.Readers do
   def trace_summary_query?(query) when is_binary(query),
     do: entity_for_query(query) in @trace_summary_entities
 
+  # Match rust/srql `unquote`: inside quotes a backslash is dropped and the
+  # next character is kept, then one outer " or ' pair is removed. `parse_entity`
+  # then trims any remaining quotes and lowercases. An undecoded `in:"dev\ices"`
+  # would be an unknown name here and `devices` in the compiler.
   defp normalize_entity(entity) do
     entity
     |> unquote_srql()
