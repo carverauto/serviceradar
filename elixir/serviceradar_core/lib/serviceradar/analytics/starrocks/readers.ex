@@ -106,6 +106,15 @@ defmodule ServiceRadar.Analytics.StarRocks.Readers do
   # next character is kept, then one outer " or ' pair is removed. `parse_entity`
   # then trims any remaining quotes and lowercases. An undecoded `in:"dev\ices"`
   # would be an unknown name here and `devices` in the compiler.
+  @doc """
+  Whether the query reads trace summaries (`in:otel_trace_summaries` or a
+  spelling the SRQL parser accepts for it), resolved as `entity_for_query/1`
+  resolves the entity.
+  """
+  @spec trace_summary_query?(String.t()) :: boolean()
+  def trace_summary_query?(query) when is_binary(query),
+    do: entity_for_query(query) in ~w(otel_trace_summaries trace_summaries traces_summaries)
+
   defp normalize_entity(entity) do
     entity
     |> unquote_srql()

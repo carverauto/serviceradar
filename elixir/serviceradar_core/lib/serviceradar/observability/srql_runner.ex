@@ -177,23 +177,13 @@ defmodule ServiceRadar.Observability.SRQLRunner do
     end
   end
 
-  # The warehouse modes pass the trace summary writer's horizon, which StarRocks
-  # summary queries need for their `day` partition bound.
-  defp native_translate(query, limit, cursor, direction, mode)
-       when mode in ["starrocks", "starrocks_raw"],
-       do:
-         ServiceRadarSRQL.Native.translate(
-           query,
-           limit,
-           cursor,
-           direction,
-           mode,
-           nil,
-           TraceSummaries.srql_options()
-         )
-
-  defp native_translate(query, limit, cursor, direction, mode),
-    do: ServiceRadarSRQL.Native.translate(query, limit, cursor, direction, mode)
+  # StarRocks trace summary queries are passed the summary writer's horizon and
+  # the warehouse's trace layout, which select and bound their `day` partition.
+  defp native_translate(query, limit, cursor, direction, mode) do
+    if mode in ["starrocks", "starrocks_raw"] and Readers.trace_summary_query?(query),
+      do: ServiceRadarSRQL.Native.translate(query, limit, cursor, direction, mode, nil, TraceSummaries.srql_options()),
+      else: ServiceRadarSRQL.Native.translate(query, limit, cursor, direction, mode)
+  end
 
   defp fetch_sql(%{"sql" => sql}) when is_binary(sql) and sql != "", do: {:ok, sql}
   defp fetch_sql(_), do: {:error, :invalid_srql_translation}

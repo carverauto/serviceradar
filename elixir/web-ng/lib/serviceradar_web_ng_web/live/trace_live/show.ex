@@ -752,7 +752,7 @@ defmodule ServiceRadarWebNGWeb.TraceLive.Show do
   end
 
   defp fallback_span_window(nil) do
-    to_dt = DateTime.truncate(DateTime.utc_now(), :second)
+    to_dt = DateTime.utc_now()
     {:ok, DateTime.shift(to_dt, day: -1), to_dt}
   end
 
