@@ -478,15 +478,12 @@ func TestPluginSignalWithAGrantSpoolsTheAssignmentStamp(t *testing.T) {
 		}},
 		Records: []*addonpb.TelemetryRecord{ocsfTelemetryRecord(`{"class_uid":4003}`)},
 	}
-	manager := &PluginManager{signals: make(chan PluginSignalTelemetry, 1)}
-	manager.signals <- PluginSignalTelemetry{
+	err := loop.admitPluginTelemetry(PluginSignalTelemetry{
 		AssignmentID: "assignment-9",
 		PluginID:     "plugin-9",
 		Batch:        forged,
-	}
-	loop.server.pluginManager = manager
-
-	require.True(t, loop.pushPluginSignals())
+	})
+	require.NoError(t, err)
 
 	batches := spooledTelemetryBatches(t, sp)
 	require.Len(t, batches, 1)
@@ -542,15 +539,12 @@ func TestPluginTelemetryExternalTopologySpoolsUnderPluginStamp(t *testing.T) {
 		},
 	}
 
-	manager := &PluginManager{signals: make(chan PluginSignalTelemetry, 1)}
-	manager.signals <- PluginSignalTelemetry{
+	err := loop.admitPluginTelemetry(PluginSignalTelemetry{
 		AssignmentID: "assignment-horizon-1",
 		PluginID:     "horizon-feed",
 		Batch:        batch,
-	}
-	loop.server.pluginManager = manager
-
-	require.True(t, loop.pushPluginSignals())
+	})
+	require.NoError(t, err)
 
 	batches := spooledTelemetryBatches(t, sp)
 	require.Len(t, batches, 1)

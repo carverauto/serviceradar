@@ -29,7 +29,7 @@ import (
 )
 
 // Plugin signals and native add-on telemetry share one standing-grant
-// contract (serviceradar.telemetry.batch) and this one producer. A batch stays
+// contract (serviceradar.telemetry.batch) and the same durable appender. An add-on batch stays
 // queued until the spool has admitted every part that formed a valid record,
 // or until it overflows the queue's bound. A record that cannot form a
 // valid part is dropped on its own; the parts already built keep the event
@@ -38,7 +38,7 @@ import (
 // from agent configuration, never from what the guest put in its batch source.
 
 const (
-	// maxEdgeTelemetryQueuedRecords bounds either telemetry retry queue, in
+	// maxEdgeTelemetryQueuedRecords bounds the add-on telemetry retry queue, in
 	// telemetry records across its queued batches. A batch already admitted
 	// (the head, or the only pending item) is kept when it alone exceeds the
 	// bound; the bound drops the oldest backlog behind that batch.
@@ -65,6 +65,9 @@ func (p *PushLoop) dropEdgeTelemetry(producer edgeProducer, reason edgeDropReaso
 func (p *PushLoop) SetEdgeTelemetrySpool(sp *RecordSpool) {
 	if sp != nil {
 		sp.SetTrustProvider(p.EdgeRecordTrustSnapshot)
+	}
+	if p.server != nil && p.server.pluginManager != nil {
+		p.server.pluginManager.admitTelemetry = p.admitPluginTelemetry
 	}
 	if sp == nil {
 		p.edgeTelemetrySpool = nil
@@ -184,7 +187,8 @@ func (p *PushLoop) spoolTelemetry(
 			queue.pending = queue.pending[1:]
 			queue.built = built
 		}
-		if !p.appendTelemetryBuilt(producer, queue.built) {
+		if err := p.appendTelemetryBuilt(queue.built); err != nil {
+			p.logger.Warn().Err(err).Msg("Failed to spool telemetry batch; will retry")
 			return sent
 		}
 		queue.built = nil
@@ -192,21 +196,18 @@ func (p *PushLoop) spoolTelemetry(
 	}
 }
 
-func (p *PushLoop) appendTelemetryBuilt(producer edgeProducer, built *telemetryBuiltItem) bool {
+func (p *PushLoop) appendTelemetryBuilt(built *telemetryBuiltItem) error {
 	if err := prepareRecordParts(p.edgeTelemetrySpool, built.records, built.bodies, &built.prepared); err != nil {
-		p.logger.Warn().Err(err).Msg("Record attribution unavailable; retaining pending records")
-		return false
+		return err
 	}
 	for built.next < len(built.records) {
 		record := built.records[built.next]
 		if err := built.prepared[built.next].append(p.edgeTelemetrySpool, record, built.bodies[built.next]); err != nil {
-			p.logger.Warn().Err(err).Msg("Failed to spool telemetry batch part; will retry")
-			return false
+			return err
 		}
 		built.next++
 	}
-	_ = producer
-	return true
+	return nil
 }
 
 // buildTelemetryItem stamps the host producer identity onto a clone of the

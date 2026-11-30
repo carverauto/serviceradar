@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	"github.com/tetratelabs/wazero"
 
 	"github.com/carverauto/serviceradar/go/pkg/logger"
@@ -277,6 +278,14 @@ func TestActionModeCanEmitOCSFEventTelemetry(t *testing.T) {
 	manager := NewPluginManager(t.Context(), PluginManagerConfig{Logger: logger.NewTestLogger()})
 	t.Cleanup(manager.Stop)
 
+	dir := t.TempDir()
+	sp, err := openTestRecordSpool(t, dir)
+	require.NoError(t, err)
+	loop := telemetryLoop(t, sp)
+	loop.server.pluginManager = manager
+	loop.SetEdgeTelemetrySpool(sp)
+	telemetryCapability(t, loop)
+
 	runtime := wazero.NewRuntime(t.Context())
 	t.Cleanup(func() { _ = runtime.Close(t.Context()) })
 	// One exported memory page; the host function reads the batch from it.
@@ -290,7 +299,7 @@ func TestActionModeCanEmitOCSFEventTelemetry(t *testing.T) {
 	}
 
 	batch := []byte(`{"records":[{"event_id":"fault-f1-open","payload_kind":"ocsf_event",` +
-		`"payload":{"class_uid":1008,"severity_id":4,"message":"conveyor jam"}}]}`)
+		`"payload":{"class_uid":1008,"severity_id":4,"message":"conveyor jam","unmapped":{"condition_key":"conveyor","level":"critical"}}}]}`)
 	if !module.Memory().Write(0, batch) {
 		t.Fatal("write batch to Wasm memory")
 	}
@@ -306,24 +315,22 @@ func TestActionModeCanEmitOCSFEventTelemetry(t *testing.T) {
 	if got := emit(map[string]bool{}); got != pluginErrDenied {
 		t.Fatalf("emit without capability = %d, want denied", got)
 	}
-	select {
-	case signal := <-manager.signals:
-		t.Fatalf("denied emission enqueued a signal: %+v", signal)
-	default:
-	}
+	allowed := map[string]bool{pluginCapabilityEmitTelemetry: true}
+	usage := sp.allocator.Usage()
+	require.NoError(t, sp.allocator.SetCapacity(usage.Floor+1))
+	require.NotEqual(t, pluginErrOK, emit(allowed), "a full spool must refuse the batch")
+	require.Empty(t, spooledTelemetryBatches(t, sp))
 
-	if got := emit(map[string]bool{pluginCapabilityEmitTelemetry: true}); got != pluginErrOK {
-		t.Fatalf("emit from action = %d, want OK", got)
-	}
-	select {
-	case signal := <-manager.signals:
-		if signal.AssignmentID != "demo-ot" || len(signal.Batch.GetRecords()) != 1 ||
-			signal.Batch.GetRecords()[0].GetEventId() != "fault-f1-open" {
-			t.Fatalf("unexpected signal: %+v", signal)
-		}
-	default:
-		t.Fatal("action-mode emission did not reach the telemetry path")
-	}
+	require.NoError(t, sp.allocator.SetCapacity(1<<30))
+	require.Equal(t, pluginErrOK, emit(allowed), "the same condition must be retryable")
+	require.NoError(t, sp.Close())
+	reopened, err := openTestRecordSpool(t, dir)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = reopened.Close() })
+	batches := spooledTelemetryBatches(t, reopened)
+	require.Len(t, batches, 1)
+	require.Len(t, batches[0].GetRecords(), 1)
+	require.Equal(t, "fault-f1-open", batches[0].GetRecords()[0].GetEventId())
 }
 
 func TestPluginPayloadSucceededGatesAcknowledgement(t *testing.T) {

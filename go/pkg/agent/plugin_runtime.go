@@ -141,12 +141,12 @@ type PluginManager struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	mu      sync.RWMutex
-	runners map[string]*pluginRunner
-	streams map[string]*pluginAssignment
-	actions map[string]*pluginAssignment
-	results chan PluginResult
-	signals chan PluginSignalTelemetry
+	mu             sync.RWMutex
+	runners        map[string]*pluginRunner
+	streams        map[string]*pluginAssignment
+	actions        map[string]*pluginAssignment
+	results        chan PluginResult
+	admitTelemetry func(PluginSignalTelemetry) error
 
 	actionMu              sync.Mutex
 	activeActions         map[string]struct{}

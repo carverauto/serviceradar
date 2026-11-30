@@ -136,7 +136,6 @@ func NewPluginManager(ctx context.Context, cfg PluginManagerConfig) *PluginManag
 		activeActions:                 make(map[string]struct{}),
 		streamExecutions:              make(map[uint64]activePluginStreamExecution),
 		results:                       make(chan PluginResult, 1024),
-		signals:                       make(chan PluginSignalTelemetry, 1024),
 		conditions:                    newPluginConditionDebouncer(time.Now),
 		runOverrides:                  newRunOverrideStore(),
 		states:                        make(map[string]*assignmentState),
@@ -1161,36 +1160,6 @@ func (m *PluginManager) tryEnqueueResult(result PluginResult) {
 		m.logger.Warn().
 			Str("assignment_id", result.AssignmentID).
 			Msg("Plugin result dropped due to backpressure")
-	}
-}
-
-// DrainSignals returns up to max pending plugin-emitted telemetry batches.
-func (m *PluginManager) DrainSignals(max int) []PluginSignalTelemetry {
-	if m == nil || max <= 0 {
-		return nil
-	}
-
-	signals := make([]PluginSignalTelemetry, 0, max)
-	for i := 0; i < max; i++ {
-		select {
-		case signal := <-m.signals:
-			signals = append(signals, signal)
-		default:
-			return signals
-		}
-	}
-
-	return signals
-}
-
-func (m *PluginManager) enqueueSignal(signal PluginSignalTelemetry) {
-	select {
-	case m.signals <- signal:
-	default:
-		m.logger.Warn().
-			Str("assignment_id", signal.AssignmentID).
-			Str("plugin_id", signal.PluginID).
-			Msg("Plugin telemetry dropped due to backpressure")
 	}
 }
 
