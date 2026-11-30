@@ -697,7 +697,8 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
 
     test "pages partitioned traces in one total order, ties broken by trace id", ctx do
       fresh_warehouse!(ctx)
-      [a, b, c, d] = for p <- ~w(a b c d), do: p <> "017000000000000000000000000000" <> p
+      [a, b, c, d, e] =
+        for p <- ~w(a b c d e), do: p <> "017000000000000000000000000000" <> p
 
       {:ok, _} =
         ctx.query.(
@@ -705,13 +706,17 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
             "(trace_id, day, `timestamp`, span_count, error_count, refreshed_at, created_at) VALUES " <>
             Enum.map_join(
               [
-                # b and c tie on timestamp across the page boundary; d has a
-                # newer row outside the window.
+                # b and c tie on timestamp across the page boundary. d's
+                # matching row is on day -3 and its newer row, outside the
+                # window, on day -2, the day of c on the same page: only the
+                # (trace_id, day) pair keeps that row out. e, far outside the
+                # window, adds a partition the page must not read.
                 {a, day(-2), at(-2, ~T[10:00:00])},
                 {c, day(-2), at(-2, ~T[09:00:00])},
                 {b, day(-2), at(-2, ~T[09:00:00])},
-                {d, day(-2), at(-2, ~T[08:00:00])},
-                {d, day(-1), at(-1, ~T[10:00:00])}
+                {d, day(-3), at(-3, ~T[23:00:00])},
+                {d, day(-2), at(-2, ~T[13:00:00])},
+                {e, day(0), at(0, ~T[00:30:00])}
               ],
               ", ",
               fn {trace, on_day, ts} ->
@@ -723,20 +728,42 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
       actor = SystemActor.system(:trace_table_migration_live_test)
       to = at(-2, ~T[12:00:00])
 
+      {recording, sent} = recording(ctx.query)
+
       page = fn offset ->
         assert {:ok, %Offset{results: rows, count: 4}} =
                  OtelTraceSummary
                  |> Ash.Query.for_read(:api_index, %{}, actor: actor)
                  |> Ash.Query.filter(timestamp <= ^to)
                  |> Ash.Query.sort(timestamp: :desc)
-                 |> Ash.Query.set_context(%{starrocks_query: ctx.query})
+                 |> Ash.Query.set_context(%{starrocks_query: recording})
                  |> Ash.read(actor: actor, page: [limit: 2, offset: offset, count: true])
 
         Enum.map(rows, &{&1.trace_id, DateTime.to_date(&1.day)})
       end
 
       assert page.(0) == [{a, day(-2)}, {b, day(-2)}]
-      assert page.(2) == [{c, day(-2)}, {d, day(-2)}]
+      assert page.(2) == [{c, day(-2)}, {d, day(-3)}]
+
+      # StarRocks' own plan: every scan of the summary table in the page
+      # statement, the payload's included, leaves out e's day.
+      statement = sent.() |> Enum.filter(&String.starts_with?(&1, "WITH page AS")) |> List.last()
+      {:ok, %{rows: plan}} = ctx.query.("EXPLAIN " <> statement)
+      plan = Enum.map_join(plan, "\n", fn [line | _] -> to_string(line) end)
+
+      scans =
+        plan
+        |> String.split("OlapScanNode")
+        |> Enum.filter(&(&1 =~ ~r/TABLE: otel_trace_summaries\b/))
+        |> Enum.map(fn node ->
+          [selected, total] =
+            Regex.run(~r/partitions=(\d+)\/(\d+)/, node, capture: :all_but_first)
+
+          {String.to_integer(selected), String.to_integer(total)}
+        end)
+
+      assert length(scans) >= 2
+      assert Enum.all?(scans, fn {selected, total} -> total == 3 and selected <= 2 end)
     end
   end
 

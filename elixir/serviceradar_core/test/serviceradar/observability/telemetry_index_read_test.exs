@@ -499,7 +499,6 @@ defmodule ServiceRadar.Observability.TelemetryIndexReadTest do
     assert_received {:sql, statement}
     refute_received {:sql, _second_statement}
     assert statement =~ "ROW_NUMBER() OVER (PARTITION BY `trace_id`"
-    assert statement =~ "LEFT SEMI JOIN page p ON s.`trace_id` = p.`trace_id` AND s.`day` = p.`day`"
   end
 
   @sampled_at ~U[2026-01-01 00:00:00.000000Z]

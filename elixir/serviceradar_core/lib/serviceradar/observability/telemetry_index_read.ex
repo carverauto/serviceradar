@@ -357,7 +357,8 @@ defmodule ServiceRadar.Observability.TelemetryIndexRead do
   # the sort columns alone: each trace's newest matching row is ranked and
   # the page is cut. The response is read for exactly the (trace_id, day)
   # rows on the page, in the same statement, so the page and its payload
-  # come from one snapshot. The page order ends on
+  # come from one snapshot; it carries the filter's literal `day` bounds, so
+  # it prunes partitions as the ranking does. The page order ends on
   # `trace_id`, so traces tied on the requested sort keep one order across
   # offsets and within the page.
   defp page_rows(
@@ -387,7 +388,11 @@ defmodule ServiceRadar.Observability.TelemetryIndexRead do
       |> Enum.reject(&is_nil/1)
       |> Enum.join(" ")
 
-    on_page = "WHERE `day` IN (SELECT `day` FROM page)"
+    on_page =
+      with_day_bounds(
+        nil,
+        timestamp_bounds(query.filter) ++ ["`day` IN (SELECT `day` FROM page)"]
+      )
 
     [
       "WITH page AS (#{page})",
