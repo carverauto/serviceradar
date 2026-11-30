@@ -38,10 +38,10 @@ import (
 	edgev1 "github.com/carverauto/serviceradar/proto/edge/v1"
 )
 
-func telemetryGrantLimits(t testing.TB, agentID string, maxRows uint32, maxWriteBytes uint64) *proto.EdgeOutputGrant {
-	t.Helper()
+func telemetryGrantLimits(tb testing.TB, agentID string, maxRows uint32, maxWriteBytes uint64) *proto.EdgeOutputGrant {
+	tb.Helper()
 	_, key, err := ed25519.GenerateKey(nil)
-	require.NoError(t, err)
+	require.NoError(tb, err)
 	digest := sha256.Sum256([]byte("synthetic-telemetry-contract"))
 	now := time.Now()
 	capability := &edgev1.EdgeSignedCapabilityV1{
@@ -65,7 +65,7 @@ func telemetryGrantLimits(t testing.TB, agentID string, maxRows uint32, maxWrite
 	}
 	edgerecord.SignCapability(capability, key)
 	encoded, err := gproto.Marshal(capability)
-	require.NoError(t, err)
+	require.NoError(tb, err)
 	return &proto.EdgeOutputGrant{
 		ContractId:           edgerecord.TelemetryBatchContractID,
 		ContractVersion:      edgerecord.TelemetryBatchContractVersion,
