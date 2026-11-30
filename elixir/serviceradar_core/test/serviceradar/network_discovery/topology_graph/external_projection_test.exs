@@ -170,10 +170,13 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.ExternalProjectionTest do
         "edges" => []
       })
 
+    now = ~U[2026-11-25 00:01:00Z]
+
     assert {:error, :transient} =
              HorizonTopology.process_message(
                "serviceradar.horizon.topology.snapshot",
                snapshot_json,
+               now: now,
                upsert_external_topology: fn _snap, _opts -> {:error, :transient} end
              )
 
@@ -181,9 +184,90 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.ExternalProjectionTest do
              HorizonTopology.process_message(
                "serviceradar.horizon.topology.snapshot",
                snapshot_json,
+               now: now,
                final_delivery?: true,
                upsert_external_topology: fn _snap, _opts -> {:error, :transient} end
              )
+  end
+
+  test "leases every snapshot entity from generated_at, not from an older last_seen" do
+    payload = %{
+      "schema_version" => 1,
+      "generated_at" => "2026-11-25T01:00:00Z",
+      "ttl_secs" => 900,
+      "nodes" => [
+        %{"id" => "asn:64502", "kind" => "ASN", "last_seen" => "2026-11-25T00:00:00Z"}
+      ],
+      "edges" => [
+        %{
+          "src_id" => "asn:64502",
+          "dst_id" => "asn:64503",
+          "kind" => "as_rel_peer",
+          "last_seen" => "2026-11-25T00:00:00Z"
+        }
+      ]
+    }
+
+    assert {:ok, %{nodes: [node], edges: [edge]}} =
+             ExternalProjection.normalize_snapshot(payload)
+
+    assert node.last_seen == "2026-11-25T00:00:00Z"
+    assert node.expires_at == "2026-11-25T01:15:00Z"
+    assert edge.last_seen == "2026-11-25T00:00:00Z"
+    assert edge.expires_at == "2026-11-25T01:15:00Z"
+  end
+
+  test "keeps the latest observation and lease when a node id repeats, in either order" do
+    later = %{"id" => "asn:64504", "kind" => "ASN", "last_seen" => "2026-11-25T00:10:00Z"}
+    earlier = %{"id" => "asn:64504", "kind" => "ASN", "last_seen" => "2026-11-25T00:00:00Z"}
+
+    for nodes <- [[later, earlier], [earlier, later]] do
+      payload = %{
+        "schema_version" => 1,
+        "generated_at" => "2026-11-25T00:00:00Z",
+        "ttl_secs" => 900,
+        "nodes" => nodes,
+        "edges" => []
+      }
+
+      assert {:ok, %{nodes: [node]}} = ExternalProjection.normalize_snapshot(payload)
+      assert node.last_seen == "2026-11-25T00:10:00Z"
+      assert node.expires_at == "2026-11-25T00:25:00Z"
+    end
+  end
+
+  test "HorizonTopology acks snapshot shards older than their TTL without calling Dgraph" do
+    test_pid = self()
+
+    upsert = fn snapshot, _opts ->
+      send(test_pid, {:upsert_snapshot, snapshot.generated_at})
+      {:ok, %{nodes_upserted: 0, edges_upserted: 0, edges_skipped: 0}}
+    end
+
+    shard = fn generated_at ->
+      Jason.encode!(%{
+        "schema_version" => 1,
+        "generated_at" => generated_at,
+        "ttl_secs" => 900,
+        "nodes" => [],
+        "edges" => []
+      })
+    end
+
+    now = ~U[2026-11-25 00:40:00Z]
+
+    for generated_at <- ["2026-11-25T00:24:59Z", "2026-11-25T00:30:00Z"] do
+      assert :ok =
+               HorizonTopology.process_message(
+                 "serviceradar.horizon.topology.snapshot",
+                 shard.(generated_at),
+                 now: now,
+                 upsert_external_topology: upsert
+               )
+    end
+
+    assert_received {:upsert_snapshot, "2026-11-25T00:30:00Z"}
+    refute_received {:upsert_snapshot, _}
   end
 
   test "HorizonTopology skips expired outage and BGP status updates without calling Dgraph" do

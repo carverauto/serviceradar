@@ -125,6 +125,14 @@ Key values: topology graph (`dgraph`, `graph`)
 - Dgraph is the only topology graph. A release with `dgraph.enabled=false` and
   no `dgraph.external.host` fails to render rather than running without
   topology.
+- **Dgraph Alpha memory.** When overriding `dgraph.alpha.resources.limits.memory`,
+  tune `dgraph.alpha.extraEnvs` with it. The standalone Dgraph chart profiles
+  use the same keys without the `dgraph.` prefix. These Kubernetes profiles target
+  about 81% of the Alpha container limit with the soft Go runtime memory target
+  `GOMEMLIMIT`, leaving headroom for memory outside the Go runtime's accounting.
+  `DGRAPH_ALPHA_CACHE` sets an explicit posting-list cache size and enables
+  `remove-on-update` so writes evict cached lists. These settings are supplied
+  through the environment so an `extraFlags` override preserves them.
 - The store layout, credential handling, and the reset procedure are in
   [Network Topology](./network-topology.md).
 

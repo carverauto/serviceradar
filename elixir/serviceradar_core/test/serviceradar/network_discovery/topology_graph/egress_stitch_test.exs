@@ -216,6 +216,7 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitchTest do
                HorizonTopology.process_message(
                  "serviceradar.horizon.topology.snapshot",
                  snapshot_json,
+                 now: ~U[2026-11-27 12:01:00Z],
                  upsert_external_topology: fn _snap, _opts ->
                    {:ok, %{nodes_upserted: 1, edges_upserted: 0, edges_skipped: 0}}
                  end,
@@ -426,7 +427,7 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitchTest do
   describe "EgressStitch.maybe_reconcile_all_async/1 trailing-edge coalesce" do
     test "coalesces rapid multi-shard triggers and executes after the trailing shard settles" do
       parent = self()
-      ref = :atomics.new(3, signed: false)
+      ref = :atomics.new(4, signed: false)
       shard_counter = :atomics.new(1, signed: false)
 
       reconcile_fun = fn ->
@@ -443,6 +444,7 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitchTest do
                    force: true,
                    settle_ms: 25,
                    max_wait_ms: 500,
+                   min_interval_ms: 0,
                    coalesce_ref: ref,
                    reconcile_fun: reconcile_fun
                  )
@@ -456,7 +458,7 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitchTest do
 
     test "schedules a trailing pass when a trigger arrives during an in-flight reconcile" do
       parent = self()
-      ref = :atomics.new(3, signed: false)
+      ref = :atomics.new(4, signed: false)
       run_counter = :atomics.new(1, signed: false)
 
       reconcile_fun = fn ->
@@ -481,6 +483,7 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitchTest do
                  force: true,
                  settle_ms: 10,
                  max_wait_ms: 500,
+                 min_interval_ms: 0,
                  coalesce_ref: ref,
                  reconcile_fun: reconcile_fun
                )
@@ -492,6 +495,7 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitchTest do
                  force: true,
                  settle_ms: 10,
                  max_wait_ms: 500,
+                 min_interval_ms: 0,
                  coalesce_ref: ref,
                  reconcile_fun: reconcile_fun
                )
@@ -501,6 +505,115 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitchTest do
       assert_receive {:run_finished, 1}, 500
       assert_receive {:run_finished, 2}, 500
       refute_receive {:run_finished, _}, 80
+    end
+
+    test "starts passes at least min_interval_ms apart under continuous triggers" do
+      parent = self()
+      ref = :atomics.new(4, signed: false)
+
+      reconcile_fun = fn ->
+        send(parent, {:reconciled, System.monotonic_time(:millisecond)})
+        :ok
+      end
+
+      trigger = fn ->
+        EgressStitch.maybe_reconcile_all_async(
+          force: true,
+          settle_ms: 5,
+          max_wait_ms: 20,
+          min_interval_ms: 600,
+          coalesce_ref: ref,
+          reconcile_fun: reconcile_fun
+        )
+      end
+
+      # Shards keep arriving for longer than the settle and max-wait windows.
+      for _ <- 1..40 do
+        trigger.()
+        Process.sleep(5)
+      end
+
+      assert_receive {:reconciled, first_ms}, 500
+      # The triggers that arrived during the interval are served by one pass.
+      assert_receive {:reconciled, second_ms}, 1_500
+      assert second_ms - first_ms >= 600
+      refute_receive {:reconciled, _}, 300
+    end
+
+    test "a pass that raises still consumes min_interval_ms" do
+      parent = self()
+      ref = :atomics.new(4, signed: false)
+
+      trigger = fn reconcile_fun ->
+        EgressStitch.maybe_reconcile_all_async(
+          force: true,
+          settle_ms: 5,
+          max_wait_ms: 20,
+          min_interval_ms: 600,
+          coalesce_ref: ref,
+          reconcile_fun: reconcile_fun
+        )
+      end
+
+      stamp = fn -> send(parent, {:reconciled, System.monotonic_time(:millisecond)}) end
+
+      capture_log(fn ->
+        trigger.(fn ->
+          stamp.()
+          raise "reconcile failed"
+        end)
+
+        assert_receive {:reconciled, first_ms}, 500
+        # Let the failed pass finish and the worker release the in-flight flag.
+        Process.sleep(50)
+
+        trigger.(stamp)
+        assert_receive {:reconciled, second_ms}, 1_500
+        assert second_ms - first_ms >= 600
+      end)
+    end
+
+    test "a trigger that arrives during a pass that raises is served by one trailing pass" do
+      parent = self()
+      ref = :atomics.new(4, signed: false)
+      calls = :atomics.new(1, signed: false)
+
+      reconcile_fun = fn ->
+        send(parent, {:reconciling, self(), System.monotonic_time(:millisecond)})
+
+        if :atomics.add_get(calls, 1, 1) == 1 do
+          receive do
+            :fail -> raise "reconcile failed"
+          end
+        end
+
+        :ok
+      end
+
+      trigger = fn ->
+        EgressStitch.maybe_reconcile_all_async(
+          force: true,
+          settle_ms: 5,
+          max_wait_ms: 20,
+          min_interval_ms: 600,
+          coalesce_ref: ref,
+          reconcile_fun: reconcile_fun
+        )
+      end
+
+      capture_log(fn ->
+        trigger.()
+        assert_receive {:reconciling, worker, first_ms}, 500
+
+        # A shard arrives while the pass is in flight, then the pass raises
+        # and no further shard arrives.
+        trigger.()
+        send(worker, :fail)
+
+        assert_receive {:reconciling, _worker, second_ms}, 1_500
+        assert second_ms - first_ms >= 600
+        refute_receive {:reconciling, _, _}, 300
+      end)
     end
   end
 

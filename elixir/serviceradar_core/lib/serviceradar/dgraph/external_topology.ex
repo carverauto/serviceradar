@@ -211,6 +211,7 @@ defmodule ServiceRadar.Dgraph.ExternalTopology do
      %{
        generated_at: to_string(generated_at),
        ttl_secs: max(ttl_secs, 1),
+       discard_when_expired: get_field(snapshot, :discard_when_expired) == true,
        nodes: nodes,
        edges: edges
      }}

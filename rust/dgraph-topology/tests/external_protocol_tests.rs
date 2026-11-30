@@ -1,9 +1,9 @@
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use dgraph_topology::{
     EGRESS_STITCH_INGESTOR, ExternalEdgeKind, ExternalEdgeWrite, ExternalNodeKind,
-    ExternalNodeWrite, ExternalSnapshotWrite, TopologyClient,
+    ExternalNodeWrite, ExternalSnapshotWrite, ExternalStatusPatch, TopologyClient,
 };
 use proto_dgraph::api;
 use proto_dgraph::api::dgraph_server::{Dgraph, DgraphServer};
@@ -19,11 +19,65 @@ struct MockExternalDgraph {
     edges: Vec<Value>,
     prefix_links: Vec<Value>,
     queries: Vec<String>,
+    /// Every committed `set_json` object, in commit order.
+    sets: Vec<Value>,
+    next_uid: u64,
+    next_ts: u64,
+    /// Latency added to every request, to model a slow Alpha.
+    latency: std::time::Duration,
+    /// Transactions whose entity read has not yet been followed by a write.
+    read_ts: HashSet<u64>,
+    /// Writes of transactions that have not committed yet.
+    pending: HashMap<u64, Vec<Value>>,
 }
 
 impl MockExternalDgraph {
+    /// Assigns a fresh start timestamp to a request that opens a transaction
+    /// and echoes it back, the way Dgraph does.
     fn handle(&mut self, req: api::Request) -> Result<api::Response, Status> {
+        let ts = if req.start_ts == 0 {
+            self.next_ts += 1;
+            self.next_ts
+        } else if req.start_ts <= self.next_ts {
+            req.start_ts
+        } else {
+            return Err(Status::invalid_argument("unknown start_ts"));
+        };
+        let mut res = self.route(req, ts)?;
+        res.txn = Some(api::TxnContext {
+            start_ts: ts,
+            ..Default::default()
+        });
+        Ok(res)
+    }
+
+    /// A chunk write (a `set_json` mutation without a query) must run in the
+    /// transaction whose entity read it was planned from, and becomes visible
+    /// only once that transaction commits.
+    fn route(&mut self, req: api::Request, ts: u64) -> Result<api::Response, Status> {
         self.queries.push(req.query.clone());
+        for m in &req.mutations {
+            let Ok(set) = serde_json::from_slice::<Value>(&m.set_json) else {
+                continue;
+            };
+            let objs = match set {
+                Value::Array(items) => items,
+                obj => vec![obj],
+            };
+            if req.query.is_empty() && !self.read_ts.remove(&ts) {
+                return Err(Status::failed_precondition(
+                    "write outside the transaction that read the stored state",
+                ));
+            }
+            self.pending.entry(ts).or_default().extend(objs);
+        }
+        if req.commit_now {
+            self.commit(ts);
+        }
+        if req.mutations.is_empty() && is_entity_read(&req.query) {
+            self.read_ts.insert(ts);
+            return Ok(self.handle_entity_read(&req.query));
+        }
         if !req.mutations.is_empty() && req.query.contains("aged as uid") {
             return self.handle_prune(&req.query);
         }
@@ -116,6 +170,91 @@ impl MockExternalDgraph {
                 .retain(|n| !removed.contains(&n["uid"].as_str().unwrap_or("").to_string()));
         }
         Ok(ok_json(json!({ "stale": aged })))
+    }
+
+    /// Answers the per-chunk reads of the external write path: every
+    /// `NAME(func: eq(PRED, VALUE | [VALUES]))` block returns the stored
+    /// entities whose `PRED` is one of the values.
+    fn handle_entity_read(&self, query: &str) -> api::Response {
+        let mut out = serde_json::Map::new();
+        for line in query.lines() {
+            let Some((name, rest)) = line.trim().split_once("(func: eq(") else {
+                continue;
+            };
+            let Some((pred, rest)) = rest.split_once(", ") else {
+                continue;
+            };
+            let Some((raw, selection)) = rest.split_once(")) {") else {
+                continue;
+            };
+            let wanted: Vec<Value> = match serde_json::from_str(raw).expect("values") {
+                Value::Array(items) => items,
+                one => vec![one],
+            };
+            let selection = parse_selection(selection);
+            let rows: Vec<Value> = self
+                .nodes
+                .iter()
+                .chain(&self.edges)
+                .filter(|e| e.get(pred).is_some_and(|v| wanted.contains(v)))
+                .map(|e| project(e, &selection))
+                .collect();
+            out.insert(name.to_string(), Value::Array(rows));
+        }
+        ok_json(Value::Object(out))
+    }
+
+    fn commit(&mut self, ts: u64) {
+        for obj in self.pending.remove(&ts).unwrap_or_default() {
+            self.apply_set(&obj);
+            self.sets.push(obj);
+        }
+    }
+
+    /// Applies a `set_json` object the way Dgraph does: a blank node creates
+    /// an entity, an explicit uid merges into it, and list predicates append.
+    fn apply_set(&mut self, obj: &Value) {
+        let Some(uid) = obj["uid"].as_str() else {
+            return;
+        };
+        if uid.starts_with("uid(") {
+            return;
+        }
+        let target = if uid.starts_with("_:") {
+            self.next_uid += 1;
+            let fresh = json!({ "uid": format!("{:#x}", 0x1000 + self.next_uid) });
+            if obj.get("topo.link_key").is_some() {
+                self.edges.push(fresh);
+                self.edges.last_mut()
+            } else {
+                self.nodes.push(fresh);
+                self.nodes.last_mut()
+            }
+        } else {
+            self.nodes
+                .iter_mut()
+                .chain(self.edges.iter_mut())
+                .find(|e| e["uid"] == uid)
+        };
+        let target = target.expect("set targets a stored uid");
+        for (pred, value) in obj.as_object().expect("object") {
+            match pred.as_str() {
+                "uid" => {}
+                "dgraph.type" | "topo.src" | "topo.dst" => {
+                    let list = target[pred.as_str()]
+                        .as_array()
+                        .cloned()
+                        .unwrap_or_default();
+                    let mut list = list;
+                    match value {
+                        Value::Array(items) => list.extend(items.iter().cloned()),
+                        one => list.push(one.clone()),
+                    }
+                    target[pred.as_str()] = Value::Array(list);
+                }
+                _ => target[pred.as_str()] = value.clone(),
+            }
+        }
     }
 
     fn handle_seed_resolve(&self, query: &str) -> Result<api::Response, Status> {
@@ -466,6 +605,8 @@ impl Dgraph for ServerHandle {
         Err(Status::unimplemented("unused"))
     }
     async fn query(&self, req: Request<api::Request>) -> Result<Response<api::Response>, Status> {
+        let latency = self.0.lock().expect("lock").latency;
+        tokio::time::sleep(latency).await;
         let res = self.0.lock().expect("lock").handle(req.into_inner())?;
         Ok(Response::new(res))
     }
@@ -474,9 +615,16 @@ impl Dgraph for ServerHandle {
     }
     async fn commit_or_abort(
         &self,
-        _req: Request<api::TxnContext>,
+        req: Request<api::TxnContext>,
     ) -> Result<Response<api::TxnContext>, Status> {
-        Ok(Response::new(api::TxnContext::default()))
+        let ctx = req.into_inner();
+        let mut state = self.0.lock().expect("lock");
+        if ctx.aborted {
+            state.pending.remove(&ctx.start_ts);
+        } else {
+            state.commit(ctx.start_ts);
+        }
+        Ok(Response::new(ctx))
     }
     async fn check_version(
         &self,
@@ -554,6 +702,66 @@ async fn start_mock(
         .await
         .expect("connect");
     (client, shared, task)
+}
+
+/// A block's selection set: each predicate, with the fields selected under it
+/// when it is a nested `[uid]` edge.
+fn parse_selection(selection: &str) -> Vec<(&str, Vec<&str>)> {
+    let mut tokens: Vec<&str> = selection.split_whitespace().collect();
+    assert_eq!(tokens.pop(), Some("}"), "block closes on its line");
+    let mut fields = Vec::new();
+    let mut iter = tokens.into_iter().peekable();
+    while let Some(pred) = iter.next() {
+        let mut nested = Vec::new();
+        if iter.peek() == Some(&"{") {
+            iter.next();
+            for inner in iter.by_ref() {
+                if inner == "}" {
+                    break;
+                }
+                nested.push(inner);
+            }
+        }
+        fields.push((pred, nested));
+    }
+    fields
+}
+
+/// Returns only the selected predicates of a stored entity, as Dgraph does.
+fn project(row: &Value, selection: &[(&str, Vec<&str>)]) -> Value {
+    let mut out = serde_json::Map::new();
+    for (pred, nested) in selection {
+        let Some(value) = row.get(*pred) else {
+            continue;
+        };
+        let value = if nested.is_empty() {
+            value.clone()
+        } else {
+            let items = value.as_array().expect("nested edge list");
+            Value::Array(
+                items
+                    .iter()
+                    .map(|item| {
+                        let inner: Vec<(&str, Vec<&str>)> =
+                            nested.iter().map(|f| (*f, Vec::new())).collect();
+                        project(item, &inner)
+                    })
+                    .collect(),
+            )
+        };
+        out.insert((*pred).to_string(), value);
+    }
+    Value::Object(out)
+}
+
+fn is_entity_read(query: &str) -> bool {
+    [
+        "ext(func: eq(ext.id,",
+        "pfx(func: eq(prefix.cidr,",
+        "ep_dev(func: eq(device.id,",
+    ]
+    .iter()
+    .any(|block| query.contains(block))
 }
 
 fn ok_json(val: Value) -> api::Response {
@@ -1018,6 +1226,7 @@ async fn prune_stale_external_preserves_egress_stitch_and_reconcile_removes_stal
     let _ = ExternalSnapshotWrite {
         generated_at: "2026-11-25T00:00:00Z".to_string(),
         ttl_secs: 900,
+        discard_when_expired: false,
         nodes: vec![ExternalNodeWrite {
             id: "asn:64512".to_string(),
             kind: ExternalNodeKind::Asn,
@@ -1357,5 +1566,470 @@ async fn egress_topology_blocks_provider_customer_cones_and_caps_shallow_peers()
     let peer_count = res.edges.iter().filter(|e| e.kind == "AS_REL_PEER").count();
     assert_eq!(peer_count, 8, "shallow peers must be capped at 8");
 
+    task.abort();
+}
+
+/// A Horizon snapshot shard as `ExternalProjection` normalizes it: every
+/// entity's lease is `generated_at + ttl`. The shard itself is stamped now so
+/// it is still current when written; its entities carry the given times.
+fn horizon_shard(
+    generated_at: &str,
+    expires_at: &str,
+    asn_label: &str,
+    rtt_us: i64,
+) -> ExternalSnapshotWrite {
+    let node = |id: &str, kind: ExternalNodeKind| ExternalNodeWrite {
+        id: id.to_string(),
+        kind,
+        asn: Some(64_500),
+        label: Some(format!("{id} label")),
+        region: Some("region-a".to_string()),
+        ip: Some("192.0.2.1".to_string()),
+        rpki_state: Some("valid".to_string()),
+        rtbh_active: Some(false),
+        max_length: Some(24),
+        irr_status: Some("registered".to_string()),
+        metro: Some("metro-a".to_string()),
+        iata: Some("AAA".to_string()),
+        country_code: Some("ZZ".to_string()),
+        outage_state: Some("healthy".to_string()),
+        port_speed_mbps: Some(10_000),
+        ingestor: None,
+        last_seen: generated_at.to_string(),
+        expires_at: Some(expires_at.to_string()),
+    };
+    let mut asn = node("asn:64500", ExternalNodeKind::Asn);
+    asn.label = Some(asn_label.to_string());
+    let edge = |src: &str, dst: &str, kind: ExternalEdgeKind| ExternalEdgeWrite {
+        src_id: src.to_string(),
+        dst_id: dst.to_string(),
+        kind,
+        border_asn: Some(64_500),
+        as_boundary_confidence: Some(0.5),
+        avg_rtt_us: Some(rtt_us),
+        loss_pct: Some(0.0),
+        port_speed_mbps: Some(10_000),
+        if_name: Some("eth0".to_string()),
+        if_index: Some(3),
+        egress_source: Some("manual".to_string()),
+        ingestor: None,
+        last_seen: generated_at.to_string(),
+        ttl_secs: Some(900),
+        expires_at: Some(expires_at.to_string()),
+    };
+    ExternalSnapshotWrite {
+        generated_at: chrono::Utc::now().to_rfc3339(),
+        ttl_secs: 900,
+        discard_when_expired: true,
+        nodes: vec![
+            asn,
+            node("transit:192.0.2.1", ExternalNodeKind::TransitRouter),
+            node("198.51.100.0/24", ExternalNodeKind::Prefix),
+        ],
+        edges: vec![
+            edge(
+                "transit:192.0.2.1",
+                "asn:64500",
+                ExternalEdgeKind::BorderHandoff,
+            ),
+            edge("sr:gw-01", "asn:64500", ExternalEdgeKind::EgressesTo),
+            edge(
+                "transit:192.0.2.1",
+                "asn:64511",
+                ExternalEdgeKind::BorderHandoff,
+            ),
+        ],
+    }
+}
+
+async fn start_with_gateway() -> (
+    TopologyClient,
+    Arc<Mutex<MockExternalDgraph>>,
+    JoinHandle<()>,
+) {
+    start_mock(MockExternalDgraph {
+        nodes: vec![json!({"uid": "0x1", "dgraph.type": ["Device"], "device.id": "sr:gw-01"})],
+        ..Default::default()
+    })
+    .await
+}
+
+/// Takes the `set_json` objects recorded since the last call, keyed by the
+/// identity of the entity each one wrote.
+fn take_sets(shared: &Arc<Mutex<MockExternalDgraph>>) -> Vec<Value> {
+    std::mem::take(&mut shared.lock().expect("lock").sets)
+}
+
+fn keys(obj: &Value) -> BTreeSet<&str> {
+    obj.as_object()
+        .expect("object")
+        .keys()
+        .map(String::as_str)
+        .collect()
+}
+
+fn stored<'a>(guard: &'a MockExternalDgraph, pred: &str, id: &str) -> &'a Value {
+    guard
+        .nodes
+        .iter()
+        .chain(&guard.edges)
+        .find(|e| e[pred] == id)
+        .expect("stored entity")
+}
+
+#[tokio::test]
+async fn reasserting_external_snapshot_writes_only_new_entities_and_changed_predicates() {
+    let (client, shared, task) = start_with_gateway().await;
+
+    let created = client
+        .upsert_external_topology(&horizon_shard(
+            "2026-11-25T00:00:00Z",
+            "2026-11-25T00:15:00Z",
+            "AS64500",
+            1_000,
+        ))
+        .await
+        .expect("create");
+    assert_eq!(created.edges_skipped, 1);
+    let creates = take_sets(&shared);
+    assert_eq!(creates.len(), 5);
+    {
+        let guard = shared.lock().expect("lock");
+        let asn = stored(&guard, "ext.id", "asn:64500");
+        assert_eq!(asn["dgraph.type"], json!(["ASN"]));
+        assert_eq!(asn["ext.kind"], "ASN");
+        assert_eq!(asn["ext.ingestor"], "horizon_topology_v1");
+        assert_eq!(asn["ext.stale"], false);
+        assert_eq!(asn["ext.label"], "AS64500");
+        assert_eq!(asn["ext.last_seen"], "2026-11-25T00:00:00Z");
+        // The stored lease carries a third of the TTL as refresh slack.
+        assert_eq!(asn["ext.expires_at"], "2026-11-25T00:20:00Z");
+        let border = stored(
+            &guard,
+            "topo.link_key",
+            "BORDER_HANDOFF|transit:192.0.2.1|asn:64500||",
+        );
+        assert_eq!(border["dgraph.type"], json!(["TopologyEdge"]));
+        assert_eq!(border["topo.protocol"], "horizon");
+        assert_eq!(border["topo.evidence_class"], "external");
+        assert_eq!(border["topo.confidence_tier"], "observed");
+        assert_eq!(border["topo.stale"], false);
+        assert_eq!(border["topo.avg_rtt_us"], 1_000);
+        assert_eq!(border["topo.src"].as_array().map(Vec::len), Some(1));
+        assert_eq!(border["topo.expires_at"], "2026-11-25T00:20:00Z");
+    }
+
+    // The next shard a minute later asserts the same topology: one read per
+    // chunk, no mutation at all.
+    let queries_before = shared.lock().expect("lock").queries.len();
+    let unchanged = client
+        .upsert_external_topology(&horizon_shard(
+            "2026-11-25T00:01:00Z",
+            "2026-11-25T00:16:00Z",
+            "AS64500",
+            1_000,
+        ))
+        .await
+        .expect("reassert");
+    assert_eq!(unchanged.edges_skipped, 1);
+    assert_eq!(take_sets(&shared), Vec::<Value>::new());
+    assert_eq!(
+        shared.lock().expect("lock").queries.len() - queries_before,
+        2
+    );
+
+    // A changed label and a changed RTT rewrite exactly those predicates.
+    client
+        .upsert_external_topology(&horizon_shard(
+            "2026-11-25T00:02:00Z",
+            "2026-11-25T00:17:00Z",
+            "AS64500 renamed",
+            2_000,
+        ))
+        .await
+        .expect("change");
+    let sets = take_sets(&shared);
+    let written: Vec<BTreeSet<&str>> = sets.iter().map(keys).collect();
+    assert_eq!(
+        written,
+        vec![
+            BTreeSet::from(["uid", "ext.label"]),
+            BTreeSet::from(["uid", "topo.avg_rtt_us"]),
+            BTreeSet::from(["uid", "topo.avg_rtt_us"]),
+        ]
+    );
+    assert_eq!(sets[0]["ext.label"], "AS64500 renamed");
+    task.abort();
+}
+
+#[tokio::test]
+async fn external_lease_refreshes_only_once_due_and_never_moves_back() {
+    let (client, shared, task) = start_with_gateway().await;
+    let shard = |at: &str, exp: &str| horizon_shard(at, exp, "AS64500", 1_000);
+    client
+        .upsert_external_topology(&shard("2026-11-25T00:00:00Z", "2026-11-25T00:15:00Z"))
+        .await
+        .expect("create");
+    take_sets(&shared);
+
+    // An older shard delivered late moves nothing backwards.
+    client
+        .upsert_external_topology(&shard("2026-11-24T23:55:00Z", "2026-11-25T00:10:00Z"))
+        .await
+        .expect("late shard");
+    assert_eq!(take_sets(&shared), Vec::<Value>::new());
+
+    // Once a shard's own expiry reaches the stored lease, only the lease is
+    // rewritten, again padded by the slack.
+    client
+        .upsert_external_topology(&shard("2026-11-25T00:05:00Z", "2026-11-25T00:20:00Z"))
+        .await
+        .expect("refresh");
+    let sets = take_sets(&shared);
+    assert_eq!(sets.len(), 5);
+    for set in &sets {
+        let lease: BTreeSet<&str> = keys(set)
+            .into_iter()
+            .filter(|k| *k != "uid")
+            .map(|k| k.rsplit('.').next().expect("suffix"))
+            .collect();
+        assert_eq!(lease, BTreeSet::from(["expires_at", "last_seen"]), "{set}");
+    }
+    let guard = shared.lock().expect("lock");
+    let asn = stored(&guard, "ext.id", "asn:64500");
+    assert_eq!(asn["ext.expires_at"], "2026-11-25T00:25:00Z");
+    assert_eq!(asn["ext.last_seen"], "2026-11-25T00:05:00Z");
+    drop(guard);
+    task.abort();
+}
+
+#[tokio::test]
+async fn shard_past_its_ttl_is_acknowledged_without_reading_or_writing() {
+    let (client, shared, task) = start_with_gateway().await;
+    let mut shard = horizon_shard(
+        "2026-11-25T00:00:00Z",
+        "2026-11-25T00:15:00Z",
+        "AS64500",
+        1_000,
+    );
+    shard.generated_at = (chrono::Utc::now() - chrono::Duration::seconds(901)).to_rfc3339();
+
+    let stats = client
+        .upsert_external_topology(&shard)
+        .await
+        .expect("expired shard is acknowledged");
+    assert_eq!(
+        (
+            stats.nodes_upserted,
+            stats.edges_upserted,
+            stats.edges_skipped
+        ),
+        (0, 0, 0)
+    );
+    let guard = shared.lock().expect("lock");
+    assert_eq!(guard.queries, Vec::<String>::new());
+    assert_eq!(guard.sets, Vec::<Value>::new());
+    assert_eq!(guard.nodes.len(), 1);
+    drop(guard);
+    task.abort();
+}
+
+#[tokio::test]
+async fn shard_that_expires_while_its_chunk_is_read_submits_no_mutation() {
+    let (client, shared, task) = start_with_gateway().await;
+    shared.lock().expect("lock").latency = std::time::Duration::from_millis(1_500);
+    let mut shard = horizon_shard(
+        "2026-11-25T00:00:00Z",
+        "2026-11-25T00:15:00Z",
+        "AS64500",
+        1_000,
+    );
+    // Valid when the first chunk is admitted, expired once its read returns.
+    shard.ttl_secs = 1;
+
+    let stats = client
+        .upsert_external_topology(&shard)
+        .await
+        .expect("expired shard is acknowledged");
+    assert_eq!(
+        (
+            stats.nodes_upserted,
+            stats.edges_upserted,
+            stats.edges_skipped
+        ),
+        (0, 0, 0)
+    );
+    let guard = shared.lock().expect("lock");
+    assert_eq!(
+        guard.queries.len(),
+        1,
+        "only the first chunk's read was sent"
+    );
+    assert_eq!(guard.sets, Vec::<Value>::new());
+    assert!(guard.pending.is_empty(), "no mutation was submitted");
+    assert_eq!(guard.nodes.len(), 1);
+    drop(guard);
+    task.abort();
+}
+
+#[tokio::test]
+async fn locally_generated_write_is_written_in_full_regardless_of_age() {
+    let (client, shared, task) = start_with_gateway().await;
+    let mut shard = horizon_shard(
+        "2026-11-25T00:00:00Z",
+        "2026-11-25T00:15:00Z",
+        "AS64500",
+        1_000,
+    );
+    shard.discard_when_expired = false;
+    shard.generated_at = (chrono::Utc::now() - chrono::Duration::seconds(901)).to_rfc3339();
+
+    let stats = client
+        .upsert_external_topology(&shard)
+        .await
+        .expect("write");
+    assert_eq!(
+        (
+            stats.nodes_upserted,
+            stats.edges_upserted,
+            stats.edges_skipped
+        ),
+        (3, 2, 1)
+    );
+    assert_eq!(take_sets(&shared).len(), 5);
+    task.abort();
+}
+
+/// Sets every entity's observation time, keeping the shard's leases.
+fn observed_at(mut shard: ExternalSnapshotWrite, at: &str) -> ExternalSnapshotWrite {
+    for node in &mut shard.nodes {
+        node.last_seen = at.to_string();
+    }
+    for edge in &mut shard.edges {
+        edge.last_seen = at.to_string();
+    }
+    shard
+}
+
+#[tokio::test]
+async fn due_lease_refresh_rewrites_last_seen_only_when_the_observation_advances() {
+    let (client, shared, task) = start_with_gateway().await;
+    let shard = |at: &str, exp: &str| horizon_shard(at, exp, "AS64500", 1_000);
+    client
+        .upsert_external_topology(&shard("2026-11-25T00:00:00Z", "2026-11-25T00:15:00Z"))
+        .await
+        .expect("create");
+    take_sets(&shared);
+
+    let expiry_only = |sets: &[Value]| {
+        assert_eq!(sets.len(), 5);
+        for set in sets {
+            let lease: BTreeSet<&str> = keys(set)
+                .into_iter()
+                .filter(|k| *k != "uid")
+                .map(|k| k.rsplit('.').next().expect("suffix"))
+                .collect();
+            assert_eq!(lease, BTreeSet::from(["expires_at"]), "{set}");
+        }
+    };
+
+    // A shard generated later reasserts the unchanged observation; its lease
+    // is due, so only the expiry moves.
+    client
+        .upsert_external_topology(&observed_at(
+            shard("2026-11-25T00:05:00Z", "2026-11-25T00:20:00Z"),
+            "2026-11-25T00:00:00Z",
+        ))
+        .await
+        .expect("unchanged observation");
+    expiry_only(&take_sets(&shared));
+
+    // An older observation never replaces the stored one.
+    client
+        .upsert_external_topology(&observed_at(
+            shard("2026-11-25T00:10:00Z", "2026-11-25T00:25:00Z"),
+            "2026-11-24T23:59:00Z",
+        ))
+        .await
+        .expect("older observation");
+    expiry_only(&take_sets(&shared));
+
+    let guard = shared.lock().expect("lock");
+    let asn = stored(&guard, "ext.id", "asn:64500");
+    assert_eq!(asn["ext.last_seen"], "2026-11-25T00:00:00Z");
+    assert_eq!(asn["ext.expires_at"], "2026-11-25T00:30:00Z");
+    let border = stored(
+        &guard,
+        "topo.link_key",
+        "BORDER_HANDOFF|transit:192.0.2.1|asn:64500||",
+    );
+    assert_eq!(border["topo.last_seen"], "2026-11-25T00:00:00Z");
+    assert_eq!(border["topo.expires_at"], "2026-11-25T00:30:00Z");
+    drop(guard);
+    task.abort();
+}
+
+#[tokio::test]
+async fn status_patch_that_changes_nothing_sends_no_mutation() {
+    let (client, shared, task) = start_mock(MockExternalDgraph {
+        nodes: vec![json!({
+            "uid": "0x2",
+            "dgraph.type": ["ASN"],
+            "ext.id": "asn:64501",
+            "ext.stale": false,
+            "ext.outage_state": "confirmed_outage",
+            "ext.last_seen": "2026-11-25T00:00:00Z",
+            "ext.expires_at": "2026-11-25T00:20:00Z"
+        })],
+        ..Default::default()
+    })
+    .await;
+    let patch = |state: &str, at: &str, exp: &str| ExternalStatusPatch {
+        entity_id: "asn:64501".to_string(),
+        kind: None,
+        outage_state: Some(state.to_string()),
+        rpki_state: None,
+        rtbh_active: None,
+        last_seen: at.to_string(),
+        expires_at: Some(exp.to_string()),
+    };
+
+    client
+        .upsert_external_status(&patch(
+            "confirmed_outage",
+            "2026-11-25T00:01:00Z",
+            "2026-11-25T00:16:00Z",
+        ))
+        .await
+        .expect("unchanged patch");
+    assert_eq!(take_sets(&shared), Vec::<Value>::new());
+
+    client
+        .upsert_external_status(&patch(
+            "resolved",
+            "2026-11-25T00:02:00Z",
+            "2026-11-25T00:17:00Z",
+        ))
+        .await
+        .expect("changed patch");
+    let sets = take_sets(&shared);
+    assert_eq!(
+        sets,
+        vec![json!({"uid": "0x2", "ext.outage_state": "resolved"})]
+    );
+
+    // A due lease with an unchanged observation time moves only the expiry.
+    client
+        .upsert_external_status(&patch(
+            "resolved",
+            "2026-11-25T00:00:00Z",
+            "2026-11-25T00:20:00Z",
+        ))
+        .await
+        .expect("due lease");
+    assert_eq!(
+        take_sets(&shared),
+        vec![json!({"uid": "0x2", "ext.expires_at": "2026-11-25T00:26:40Z"})]
+    );
     task.abort();
 }

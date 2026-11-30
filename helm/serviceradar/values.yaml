@@ -2659,6 +2659,18 @@ dgraph:
     acl:
       enabled: true
       file: {}
+    # Memory guardrails, sized to resources.limits.memory above; change them
+    # together. GOMEMLIMIT (~80% of the limit) makes the Go runtime collect
+    # before the kernel OOM-kills the pod; the rest covers Badger's off-heap
+    # buffers. The posting-list cache is bounded explicitly, and
+    # remove-on-update drops a cached list on write instead of keeping an
+    # updated copy of every written key in memory. Both are environment
+    # variables so that an install overriding extraFlags keeps them.
+    extraEnvs:
+      - name: GOMEMLIMIT
+        value: 6656MiB
+      - name: DGRAPH_ALPHA_CACHE
+        value: "size-mb=1024; remove-on-update=true"
     extraFlags: >-
       --tls "ca-cert=/dgraph/tls/ca.crt; server-cert=/dgraph/tls/tls.crt;
       server-key=/dgraph/tls/tls.key"

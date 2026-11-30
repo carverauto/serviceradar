@@ -26,6 +26,7 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitch do
   @egress_ingestor "egress_stitch_v1"
   @all_reconcile_settle_ms 1_000
   @all_reconcile_max_wait_ms 15_000
+  @all_reconcile_min_interval_ms 300_000
   @coalesce_key {__MODULE__, :reconcile_all_coalesce}
 
   @doc """
@@ -63,9 +64,11 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitch do
   Repo are active.
 
   Rapid multi-shard snapshot bursts reset the settle timer so reconciliation
-  runs after the trailing shard settles (bounded by `:max_wait_ms`), and a
-  trigger arriving while reconciliation is in flight schedules one follow-up
-  pass instead of being dropped.
+  waits for the start interval and then for the trailing shard to settle.
+  `:max_wait_ms` limits the settle phase. Passes start at least
+  `:min_interval_ms` apart because each pass reads
+  every interface row. Triggers pending before the next start fold into one
+  pass, including triggers received during a pass that raises.
   """
   @spec maybe_reconcile_all_async(keyword()) :: :ok
   def maybe_reconcile_all_async(opts \\ []) when is_list(opts) do
@@ -82,6 +85,13 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitch do
         |> Keyword.get(:max_wait_ms, @all_reconcile_max_wait_ms)
         |> max(settle_ms)
 
+      min_interval_ms =
+        opts
+        |> Keyword.get(:min_interval_ms, @all_reconcile_min_interval_ms)
+        |> max(0)
+
+      timing = %{settle_ms: settle_ms, max_wait_ms: max_wait_ms, min_interval_ms: min_interval_ms}
+
       reconcile_fun = Keyword.get(opts, :reconcile_fun, &reconcile_all/0)
       ref = Keyword.get(opts, :coalesce_ref) || default_coalesce_ref()
 
@@ -89,7 +99,7 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitch do
 
       if :atomics.compare_exchange(ref, 2, 0, 1) == :ok do
         Task.start(fn ->
-          run_coalesced_reconcile(ref, settle_ms, max_wait_ms, reconcile_fun)
+          run_coalesced_reconcile(ref, timing, reconcile_fun)
         end)
       end
     end
@@ -951,7 +961,7 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitch do
   defp default_coalesce_ref do
     case :persistent_term.get(@coalesce_key, nil) do
       nil ->
-        ref = :atomics.new(3, signed: false)
+        ref = :atomics.new(4, signed: false)
         :persistent_term.put(@coalesce_key, ref)
         ref
 
@@ -960,31 +970,60 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitch do
     end
   end
 
-  defp run_coalesced_reconcile(ref, settle_ms, max_wait_ms, reconcile_fun) do
+  defp run_coalesced_reconcile(ref, timing, reconcile_fun) do
     completed_gen =
       try do
-        coalesce_loop(ref, settle_ms, max_wait_ms, reconcile_fun)
+        coalesce_loop(ref, timing, reconcile_fun)
       after
         :atomics.put(ref, 2, 0)
       end
 
     if is_integer(completed_gen) and :atomics.get(ref, 1) != completed_gen and
          :atomics.compare_exchange(ref, 2, 0, 1) == :ok do
-      run_coalesced_reconcile(ref, settle_ms, max_wait_ms, reconcile_fun)
+      run_coalesced_reconcile(ref, timing, reconcile_fun)
     end
   end
 
-  defp coalesce_loop(ref, settle_ms, max_wait_ms, reconcile_fun) do
+  # Slot 4 holds the earliest time the next pass may start. It is set before
+  # a pass runs, so a pass that raises still consumes the interval, and the
+  # worker holds the in-flight flag while it waits, so triggers arriving then
+  # only bump the generation and are served by one trailing pass. A pass that
+  # raises is logged and the worker continues, so a trigger that arrived
+  # during it is still served.
+  defp coalesce_loop(ref, timing, reconcile_fun) do
+    await_start_deadline(ref)
     started_ms = System.monotonic_time(:millisecond)
-    run_gen = await_settle(ref, settle_ms, max_wait_ms, started_ms)
+    run_gen = await_settle(ref, timing.settle_ms, timing.max_wait_ms, started_ms)
     :atomics.put(ref, 3, run_gen)
-    _ = reconcile_fun.()
+    :atomics.put(ref, 4, coalesce_clock_ms() + timing.min_interval_ms)
+
+    try do
+      reconcile_fun.()
+    catch
+      kind, reason ->
+        Logger.error(
+          "EgressStitch reconcile_all pass failed: " <>
+            Exception.format(kind, reason, __STACKTRACE__)
+        )
+    end
 
     if :atomics.get(ref, 1) == run_gen do
       run_gen
     else
-      coalesce_loop(ref, settle_ms, max_wait_ms, reconcile_fun)
+      coalesce_loop(ref, timing, reconcile_fun)
     end
+  end
+
+  defp await_start_deadline(ref) do
+    remaining_ms = :atomics.get(ref, 4) - coalesce_clock_ms()
+    if remaining_ms > 0, do: Process.sleep(remaining_ms)
+  end
+
+  # Milliseconds since the VM started: monotonic and never negative, so it
+  # fits the unsigned coalescing slots and an unset deadline (0) never waits.
+  defp coalesce_clock_ms do
+    System.monotonic_time(:millisecond) -
+      System.convert_time_unit(:erlang.system_info(:start_time), :native, :millisecond)
   end
 
   defp await_settle(ref, settle_ms, max_wait_ms, started_ms) do

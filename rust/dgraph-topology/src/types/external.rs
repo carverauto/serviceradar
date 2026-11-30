@@ -197,13 +197,19 @@ impl ExternalEdgeWrite {
 pub struct ExternalSnapshotWrite {
     pub generated_at: String,
     pub ttl_secs: u64,
+    /// Horizon shards are acknowledged without writing once
+    /// `generated_at + ttl_secs` has passed. Locally generated writes (egress
+    /// stitch) leave this unset and are always written in full.
+    #[serde(default)]
+    pub discard_when_expired: bool,
     pub nodes: Vec<ExternalNodeWrite>,
     pub edges: Vec<ExternalEdgeWrite>,
 }
 
 impl ExternalSnapshotWrite {
     /// Deduplicate nodes by `id` and collapse edges by `link_key` (latest wins,
-    /// preserving the maximum positive `port_speed_mbps`).
+    /// preserving the maximum positive `port_speed_mbps` and the latest
+    /// `last_seen` and `expires_at` whatever the input order).
     #[must_use]
     pub fn deduped(&self) -> Self {
         let mut node_map: BTreeMap<String, ExternalNodeWrite> = BTreeMap::new();
@@ -214,6 +220,8 @@ impl ExternalSnapshotWrite {
                 if let Some(prev) = node_map.get(&node.id) {
                     next.port_speed_mbps =
                         max_positive_opt(prev.port_speed_mbps, next.port_speed_mbps);
+                    next.last_seen = later(&prev.last_seen, &next.last_seen).to_string();
+                    next.expires_at = later_opt(&prev.expires_at, &next.expires_at);
                 }
                 node_map.insert(node.id.clone(), next);
             }
@@ -227,6 +235,8 @@ impl ExternalSnapshotWrite {
                 if let Some(prev) = edge_map.get(&key) {
                     next.port_speed_mbps =
                         max_positive_opt(prev.port_speed_mbps, next.port_speed_mbps);
+                    next.last_seen = later(&prev.last_seen, &next.last_seen).to_string();
+                    next.expires_at = later_opt(&prev.expires_at, &next.expires_at);
                 }
                 edge_map.insert(key, next);
             }
@@ -234,9 +244,28 @@ impl ExternalSnapshotWrite {
         Self {
             generated_at: self.generated_at.clone(),
             ttl_secs: self.ttl_secs,
+            discard_when_expired: self.discard_when_expired,
             nodes: node_map.into_values().collect(),
             edges: edge_map.into_values().collect(),
         }
+    }
+}
+
+/// The later of two RFC3339 timestamps; one that does not parse loses.
+fn later<'a>(a: &'a str, b: &'a str) -> &'a str {
+    let parse = |raw: &str| chrono::DateTime::parse_from_rfc3339(raw.trim()).ok();
+    match (parse(a), parse(b)) {
+        (Some(x), Some(y)) if y > x => b,
+        (None, Some(_)) => b,
+        _ => a,
+    }
+}
+
+fn later_opt(a: &Option<String>, b: &Option<String>) -> Option<String> {
+    match (a, b) {
+        (Some(x), Some(y)) => Some(later(x, y).to_string()),
+        (Some(x), None) | (None, Some(x)) => Some(x.clone()),
+        (None, None) => None,
     }
 }
 

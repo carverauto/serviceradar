@@ -67,11 +67,19 @@ defmodule ServiceRadar.EventWriter.Processors.HorizonTopology do
   defp dispatch_decoded(@snapshot_subject, decoded, opts) do
     case ExternalProjection.normalize_snapshot(decoded) do
       {:ok, snapshot} ->
-        apply_store_call(
-          fn -> store_fun(opts, :upsert_external_topology).(snapshot, opts) end,
-          opts,
-          @snapshot_subject
-        )
+        if snapshot_expired?(snapshot, opts) do
+          Logger.debug(
+            "HorizonTopology acked expired snapshot shard generated_at=#{snapshot.generated_at}"
+          )
+
+          :ok
+        else
+          apply_store_call(
+            fn -> store_fun(opts, :upsert_external_topology).(snapshot, opts) end,
+            opts,
+            @snapshot_subject
+          )
+        end
 
       {:ignore, :raw_per_round_hops} ->
         Logger.debug("HorizonTopology rejected raw per-round hop payload on snapshot subject")
@@ -113,6 +121,14 @@ defmodule ServiceRadar.EventWriter.Processors.HorizonTopology do
   end
 
   defp status_patch_expired?(_patch, _opts), do: false
+
+  # Acknowledge expired shards before calling the store so a backlog of
+  # superseded snapshots does not churn the graph.
+  defp snapshot_expired?(%{generated_at: generated_at, ttl_secs: ttl_secs}, opts) do
+    {:ok, generated_dt, _offset} = DateTime.from_iso8601(generated_at)
+    now = Keyword.get(opts, :now, DateTime.utc_now())
+    DateTime.before?(DateTime.shift(generated_dt, second: ttl_secs), now)
+  end
 
   defp apply_store_call(fun, opts, subject) do
     case fun.() do

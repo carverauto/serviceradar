@@ -11,6 +11,9 @@ Use Docker Compose to run the full ServiceRadar platform stack (core-elx, agent-
 Dgraph is the topology graph store. Compose runs it with ACL on and TLS off,
 bound to loopback, then runs the one-shot `dgraph-migrate` container, which
 applies the topology schema and exits. All topology reads and writes use Dgraph.
+The Compose service sets a soft Go runtime memory target and bounds the Alpha
+posting-list cache with eviction on update. The defaults are in the `dgraph`
+service environment in `docker-compose.yml`.
 See [Network Topology](./network-topology.md).
 
 ## Quick Start

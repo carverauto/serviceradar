@@ -15,12 +15,29 @@ py_test(
         "//config/environments:ci.textproto",
         "//config/environments:demo.textproto",
         "//config/environments:saas.textproto",
+        "//k8s/buildbuddy:values.yaml",
+        "//k8s/buildbuddy:values-workflows.yaml",
         "//k8s/dgraph:ci/certificate.yaml",
         "//k8s/dgraph:ci/httproute-ca.yaml",
         "//k8s/dgraph:ci/namespace.yaml",
         "//k8s/dgraph:demo/certificate.yaml",
         "//k8s/dgraph:deploy-dgraph.sh",
-        "//k8s/buildbuddy:values.yaml",
-        "//k8s/buildbuddy:values-workflows.yaml",
     ],
+)
+
+# Every deployed Alpha carries GOMEMLIMIT and a bounded posting-list cache sized to its memory
+# limit. The limits and the guardrails sit in different keys of the same files and drift apart
+# independently, so the inputs are declared and read together.
+py_test(
+    name = "dgraph_memory_guardrails_test",
+    size = "small",
+    srcs = ["dgraph_memory_guardrails_test.py"],
+    data = [
+        "//:docker-compose.yml",
+        "//helm/serviceradar:values.yaml",
+        "//helm/serviceradar:values-ha.yaml",
+        "//k8s/dgraph:ci/values.yaml",
+        "//k8s/dgraph:demo/values.yaml",
+    ],
+    deps = ["@pyyaml//:yaml"],
 )

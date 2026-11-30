@@ -164,6 +164,18 @@ coalesced, accepted, not accepted and failed projections, with `queue_wait_ms`
 and `duration_ms`) and a `dgraph` lane (every Dgraph call's outcome, timeouts
 and retries, with `duration_ms` and `queue_wait_ms`).
 
+### Horizon projection lag
+
+Horizon acknowledges snapshot shards without writing to the graph if they
+arrive after their generation time plus TTL. If a shard expires during
+processing, completed chunks remain in the graph and expired chunks are discarded. Entity leases use the later of
+the observation and snapshot generation times, plus the TTL, so an older
+observation can remain current when a fresh snapshot still includes it.
+
+Full egress stitch reconciliation starts at least five minutes apart by
+default. Snapshot triggers received during the interval are combined into one
+follow-up pass, so stitched links can trail the external topology.
+
 ### Dgraph superuser credentials
 
 With the in-chart cluster (`dgraph.enabled=true`), the `groot` password is

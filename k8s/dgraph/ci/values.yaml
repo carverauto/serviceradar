@@ -156,6 +156,13 @@ alpha:
     # a values file is a secret committed to the repository, so it is created out of band.
     file: {}
 
+  # See Dgraph Alpha memory in docs/docs/helm-configuration.md.
+  extraEnvs:
+    - name: GOMEMLIMIT
+      value: 6656MiB
+    - name: DGRAPH_ALPHA_CACHE
+      value: "size-mb=1024; remove-on-update=true"
+
   extraFlags: >-
     --tls "ca-cert=/dgraph/tls/ca.crt; server-cert=/dgraph/tls/tls.crt;
     server-key=/dgraph/tls/tls.key"

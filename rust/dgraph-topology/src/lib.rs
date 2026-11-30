@@ -27,6 +27,7 @@ mod client;
 mod downstream;
 mod dql_rows;
 mod errors;
+mod external_diff;
 mod external_reads;
 mod external_rows;
 mod external_spof;

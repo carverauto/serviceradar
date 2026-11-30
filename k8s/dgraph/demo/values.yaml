@@ -163,6 +163,13 @@ alpha:
     enabled: true
     file: {}
 
+  # See Dgraph Alpha memory in docs/docs/helm-configuration.md.
+  extraEnvs:
+    - name: GOMEMLIMIT
+      value: 13312MiB
+    - name: DGRAPH_ALPHA_CACHE
+      value: "size-mb=2048; remove-on-update=true"
+
   # client-cert/client-key accompany internal-port=true; see the note on zero.extraFlags.
   extraFlags: >-
     --tls "ca-cert=/dgraph/tls/ca.crt; server-cert=/dgraph/tls/tls.crt;

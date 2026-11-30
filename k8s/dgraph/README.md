@@ -55,8 +55,10 @@ The reference design that follows:
   dataset demands it, because cross-group transactions are the expensive kind.
 - **Reach for tuning before nodes.** In the thread above, a 12-node/4-group cluster degrading
   from ~20k to ~5k objects/sec was answered with posting-list cache and compactor settings, not
-  more nodes. Raise `--cache_percentage` (posting list) and `--badger.numCompactors` (4 → 8 for
-  sustained writes) before scaling out.
+  more nodes. See the Dgraph Alpha memory guidance in the
+  [Helm configuration guide](../../docs/docs/helm-configuration.md)
+  for posting-list cache tuning. For sustained writes, consider raising
+  `--badger.numCompactors` from 4 to 8 before scaling out.
 
 Sizing from the [deployment patterns
 guide](https://docs.dgraph.io/installation/deployment-patterns): dev 2 cores/4GB/50GB, small

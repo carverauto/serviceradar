@@ -177,6 +177,9 @@ services:
     environment:
       - DGRAPH_ALPHA_ACL=secret-file=/dgraph/acl/hmac_secret_file
       - DGRAPH_ALPHA_SECURITY=whitelist=0.0.0.0/0
+      # See the Dgraph service notes in docs/docs/docker-setup.md.
+      - DGRAPH_ALPHA_CACHE=size-mb=512; remove-on-update=true
+      - GOMEMLIMIT=3GiB
     ports:
       - "127.0.0.1:9080:9080"
       - "127.0.0.1:8080:8080"

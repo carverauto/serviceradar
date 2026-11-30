@@ -108,6 +108,7 @@ fn snapshot_deduped_collapses_duplicate_nodes_and_edges() {
     let snap = ExternalSnapshotWrite {
         generated_at: "2026-11-25T00:00:00Z".to_string(),
         ttl_secs: 900,
+        discard_when_expired: false,
         nodes: vec![
             sample_node("asn:64512", ExternalNodeKind::Asn),
             sample_node("asn:64512", ExternalNodeKind::Asn),
@@ -134,6 +135,45 @@ fn snapshot_deduped_collapses_duplicate_nodes_and_edges() {
     assert_eq!(deduped.nodes.len(), 3);
     assert_eq!(deduped.edges.len(), 1);
     assert_eq!(deduped.edges[0].avg_rtt_us, Some(2_000));
+}
+
+#[test]
+fn snapshot_deduped_keeps_latest_observation_and_lease_in_either_order() {
+    let mut later_node = sample_node("asn:64512", ExternalNodeKind::Asn);
+    later_node.last_seen = "2026-11-25T00:10:00Z".to_string();
+    later_node.expires_at = Some("2026-11-25T00:25:00Z".to_string());
+    let earlier_node = sample_node("asn:64512", ExternalNodeKind::Asn);
+    let mut later_edge = sample_edge("asn:64512", "asn:64513", ExternalEdgeKind::AsRelPeer, 1_000);
+    later_edge.last_seen = "2026-11-25T00:10:00Z".to_string();
+    later_edge.expires_at = Some("2026-11-25T00:25:00Z".to_string());
+    let earlier_edge = sample_edge("asn:64512", "asn:64513", ExternalEdgeKind::AsRelPeer, 2_000);
+
+    for (nodes, edges) in [
+        (
+            vec![later_node.clone(), earlier_node.clone()],
+            vec![later_edge.clone(), earlier_edge.clone()],
+        ),
+        (
+            vec![earlier_node.clone(), later_node.clone()],
+            vec![earlier_edge.clone(), later_edge.clone()],
+        ),
+    ] {
+        let deduped = ExternalSnapshotWrite {
+            generated_at: "2026-11-25T00:00:00Z".to_string(),
+            ttl_secs: 900,
+            discard_when_expired: false,
+            nodes,
+            edges,
+        }
+        .deduped();
+        for (last_seen, expires_at) in [
+            (&deduped.nodes[0].last_seen, &deduped.nodes[0].expires_at),
+            (&deduped.edges[0].last_seen, &deduped.edges[0].expires_at),
+        ] {
+            assert_eq!(last_seen, "2026-11-25T00:10:00Z");
+            assert_eq!(expires_at.as_deref(), Some("2026-11-25T00:25:00Z"));
+        }
+    }
 }
 
 #[test]
@@ -179,6 +219,7 @@ fn snapshot_deduped_preserves_max_positive_port_speed_mbps() {
     let snap = ExternalSnapshotWrite {
         generated_at: "2026-11-27T00:00:00Z".to_string(),
         ttl_secs: 900,
+        discard_when_expired: false,
         nodes: vec![ixp_fast, ixp_slow, ixp_none, ixp_zero, ixp_neg],
         edges: vec![
             edge_fast,
