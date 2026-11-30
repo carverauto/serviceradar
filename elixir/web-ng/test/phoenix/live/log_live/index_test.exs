@@ -874,9 +874,8 @@ defmodule ServiceRadarWebNGWeb.LogLive.IndexTest do
     assert html =~ "q=in%3Aotel_metrics+is_slow%3Atrue+sort%3Atimestamp%3Adesc"
 
     # Errors / Error Rate cards pivot to the error trace list (the RED error
-    # counts come from spans, which drill down via trace summaries) over the
-    # last 24 hours the RED rollup counts.
-    assert html =~ "q=in%3Aotel_trace_summaries+error_count%3A%3E0+sort%3Atimestamp%3Adesc+time%3Alast_24h"
+    # counts come from spans, which drill down via trace summaries).
+    assert html =~ "q=in%3Aotel_trace_summaries+error_count%3A%3E0+sort%3Atimestamp%3Adesc"
     assert html =~ "/observability/traces"
   end
 

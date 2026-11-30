@@ -68,15 +68,10 @@ defmodule ServiceRadarWebNGWeb.TraceLive.Show do
   Normalizes a trace summary's `day` -- the fixed UTC partition day the
   StarRocks summary row was created under -- to a `Date`.
 
-  Accepts a `Date`, `NaiveDateTime` or `DateTime`, or an ISO 8601 date or
-  date-time string (`"2026-01-15"`, `"2026-01-15 00:00:00"`). Returns
+  Accepts the ISO 8601 date or date-time string SRQL returns (`"2026-01-15"`, `"2026-01-15 00:00:00"`). Returns
   `{:ok, date}` or `:error`. Shared with the observability traces pane, whose
   links carry the day so this page can bound its summary lookup.
   """
-  def normalize_trace_day(%Date{} = day), do: {:ok, day}
-  def normalize_trace_day(%NaiveDateTime{} = day), do: {:ok, NaiveDateTime.to_date(day)}
-  def normalize_trace_day(%DateTime{} = day), do: {:ok, DateTime.to_date(day)}
-
   def normalize_trace_day(value) when is_binary(value) do
     value = String.trim(value)
 

@@ -1670,7 +1670,6 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
               :if={@active_tab == "metrics"}
               stats={@metrics_stats}
               service_scope={@service_stats_scope}
-              time_window={rollup_cards_window()}
             />
             <.metric_window_controls
               :if={@active_tab == "netflows"}
@@ -4456,7 +4455,6 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
 
   attr(:stats, :map, required: true)
   attr(:service_scope, :any, default: nil)
-  attr(:time_window, :string, required: true)
 
   defp metrics_summary(assigns) do
     total = Map.get(assigns.stats, :total, 0)
@@ -4500,7 +4498,6 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
         href={
           traces_card_href(
             @service_scope,
-            @time_window,
             "in:otel_trace_summaries error_count:>0 sort:timestamp:desc"
           )
         }
@@ -4513,7 +4510,6 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
         href={
           traces_card_href(
             @service_scope,
-            @time_window,
             "in:otel_trace_summaries error_count:>0 sort:timestamp:desc"
           )
         }
@@ -9178,15 +9174,8 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
 
   defp build_metrics_stats(srql_module, scope, service_scope) do
     # rollup_stats:red over spans_red_1h already includes error_rate (0-100).
-    Stats.metrics_summary(
-      srql_module: srql_module,
-      scope: scope,
-      service_name: card_service_filter(service_scope),
-      time: @rollup_cards_window
-    )
+    Stats.metrics_summary(srql_module: srql_module, scope: scope, service_name: card_service_filter(service_scope))
   end
-
-  defp rollup_cards_window, do: @rollup_cards_window
 
   # What the active pane's service filter means for its stat cards; see
   # `ServiceFilter.stats_scope/1`.
@@ -10682,9 +10671,10 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   # Stat-card click-through targets (same patch pattern as the logs cards).
   # Card drill-downs keep an exact service selection (a pattern is not carried:
   # trace summaries match service names exactly).
-  # A card's drill-down lists the window the card counted.
-  defp traces_card_href(service_scope, window, q),
-    do: ObservabilityPaths.path("traces", %{q: scope_card_query("#{q} time:#{window}", service_scope)})
+  # A traces card's drill-down lists the window the card counted.
+  defp traces_card_href(service_scope, window, q), do: traces_card_href(service_scope, "#{q} time:#{window}")
+
+  defp traces_card_href(service_scope, q), do: ObservabilityPaths.path("traces", %{q: scope_card_query(q, service_scope)})
 
   defp metrics_card_href(service_scope, q),
     do: ObservabilityPaths.path("metrics", %{q: scope_card_query(q, service_scope)})
