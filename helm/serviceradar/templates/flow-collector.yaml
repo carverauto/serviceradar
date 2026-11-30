@@ -185,7 +185,7 @@ spec:
           mountPath: /var/log/serviceradar
       initContainers:
       - name: wait-for-cert-files
-        image: alpine:3.20
+        image: {{ include "serviceradar.thirdPartyImage" (dict "Values" .Values "name" "alpine") }}
         {{- include "serviceradar.nonRootContainerSecurityContext" . | nindent 8 }}
         command: ["/bin/sh", "-ec"]
         args:

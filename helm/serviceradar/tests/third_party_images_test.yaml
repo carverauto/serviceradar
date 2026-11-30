@@ -1,0 +1,325 @@
+suite: third-party images and their pull secret
+release:
+  name: serviceradar
+  namespace: serviceradar-test
+templates:
+  - templates/nats.yaml
+  - templates/log-collector.yaml
+  - templates/flow-collector.yaml
+  - templates/agent.yaml
+  - templates/serviceradar-config.yaml
+  - templates/web.yaml
+  - templates/dev/faker.yaml
+  - templates/starrocks-catalog-job.yaml
+  - templates/starrocks-storage-volume-job.yaml
+  - templates/cnpg-client-ca-secret-job.yaml
+  - templates/checker-templates-kv-bootstrap-job.yaml
+  - templates/webrtc-turn-server.yaml
+  - templates/tools.yaml
+  - charts/dgraph/templates/zero/statefulset.yaml
+  - charts/dgraph/templates/alpha/statefulset.yaml
+  - charts/dgraph/templates/backups/cronjob-full.yaml
+  - charts/dgraph/templates/backups/cronjob-inc.yaml
+set:
+  global.imageTag: v1.0.0
+  flowCollector.enabled: true
+  faker.enabled: true
+  webNg.pluginStorage.enabled: true
+  webNg.pluginStorage.backend: file
+  cnpg.requireClientCert: true
+  checkerTemplates.enabled: true
+  analytics.starrocks.enabled: true
+  analytics.starrocks.catalog.enabled: true
+  analytics.starrocks.catalog.fePasswordSecretName: sr-fe-password
+  analytics.starrocks.profile: sharedData
+  analytics.starrocks.sharedData.secretName: object-store
+  analytics.starrocks.sharedData.objectStorageBucket: bucket
+  webrtc.turnServer.enabled: true
+  webrtc.turnServer.exposure: service
+  webrtc.turnServer.externalHostname: turn.example.com
+  webrtc.iceCredentials.backend: static_secret
+  webrtc.iceCredentials.staticSecret.existingSecretName: turn-secret
+tests:
+  # The defaults are the references the templates hardcoded before these values
+  # existed; changing one is an image change for every existing install.
+  - it: keeps the historical third-party references by default
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: nats:2.14.0-alpine
+        template: templates/nats.yaml
+        documentSelector: {path: kind, value: StatefulSet}
+      - equal:
+          path: spec.template.spec.initContainers[0].image
+          value: alpine:3.20
+        template: templates/log-collector.yaml
+        documentSelector: {path: kind, value: Deployment}
+      - equal:
+          path: spec.template.spec.initContainers[0].image
+          value: alpine:3.20
+        template: templates/flow-collector.yaml
+        documentSelector: {path: kind, value: Deployment}
+      - equal:
+          path: spec.template.spec.initContainers[?(@.name=="init-checkers")].image
+          value: busybox:1.36
+        template: templates/agent.yaml
+        documentSelector: {path: kind, value: Deployment}
+      - equal:
+          path: spec.template.spec.initContainers[?(@.name=="init-plugin-storage")].image
+          value: busybox:1.36
+        template: templates/web.yaml
+        documentSelector: {path: kind, value: Deployment}
+      - equal:
+          path: spec.template.spec.initContainers[?(@.name=="init-faker-data")].image
+          value: busybox:1.36
+        template: templates/dev/faker.yaml
+        documentSelector: {path: kind, value: Deployment}
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: mysql:8.4
+        template: templates/starrocks-catalog-job.yaml
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: mysql:8.4
+        template: templates/starrocks-storage-volume-job.yaml
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: bitnami/kubectl:latest
+        template: templates/cnpg-client-ca-secret-job.yaml
+        documentSelector: {path: kind, value: Job}
+
+  - it: still takes the NATS tag from image.tags.nats
+    set:
+      image.tags.nats: 2.14.1-alpine
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: nats:2.14.1-alpine
+        template: templates/nats.yaml
+        documentSelector: {path: kind, value: StatefulSet}
+
+  # helm upgrade --reuse-values keeps the previous release's values, which have
+  # no image.thirdParty map.
+  - it: keeps the historical references when image.thirdParty is absent
+    set:
+      image.thirdParty: null
+      image.tags.nats: 2.14.1-alpine
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: nats:2.14.1-alpine
+        template: templates/nats.yaml
+        documentSelector: {path: kind, value: StatefulSet}
+      - equal:
+          path: spec.template.spec.initContainers[0].image
+          value: alpine:3.20
+        template: templates/log-collector.yaml
+        documentSelector: {path: kind, value: Deployment}
+      - equal:
+          path: spec.template.spec.initContainers[?(@.name=="init-plugin-storage")].image
+          value: busybox:1.36
+        template: templates/web.yaml
+        documentSelector: {path: kind, value: Deployment}
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: mysql:8.4
+        template: templates/starrocks-catalog-job.yaml
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: bitnami/kubectl:latest
+        template: templates/cnpg-client-ca-secret-job.yaml
+        documentSelector: {path: kind, value: Job}
+
+  - it: repoints every third-party image at a mirror and keeps the chart's tags
+    set:
+      image.thirdParty.nats.repository: mirror.example/dockerhub/library/nats
+      image.thirdParty.alpine.repository: mirror.example/dockerhub/library/alpine
+      image.thirdParty.busybox.repository: mirror.example/dockerhub/library/busybox
+      image.thirdParty.mysql.repository: mirror.example/dockerhub/library/mysql
+      image.thirdParty.kubectl.repository: mirror.example/dockerhub/bitnami/kubectl
+      webrtc.turnServer.image.repository: mirror.example/ghcr/processone/eturnal
+      dgraph.image.registry: mirror.example/dockerhub
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: mirror.example/dockerhub/library/nats:2.14.0-alpine
+        template: templates/nats.yaml
+        documentSelector: {path: kind, value: StatefulSet}
+      - equal:
+          path: spec.template.spec.initContainers[0].image
+          value: mirror.example/dockerhub/library/alpine:3.20
+        template: templates/log-collector.yaml
+        documentSelector: {path: kind, value: Deployment}
+      - equal:
+          path: spec.template.spec.initContainers[0].image
+          value: mirror.example/dockerhub/library/alpine:3.20
+        template: templates/flow-collector.yaml
+        documentSelector: {path: kind, value: Deployment}
+      - equal:
+          path: spec.template.spec.initContainers[?(@.name=="init-checkers")].image
+          value: mirror.example/dockerhub/library/busybox:1.36
+        template: templates/agent.yaml
+        documentSelector: {path: kind, value: Deployment}
+      - equal:
+          path: spec.template.spec.initContainers[?(@.name=="init-plugin-storage")].image
+          value: mirror.example/dockerhub/library/busybox:1.36
+        template: templates/web.yaml
+        documentSelector: {path: kind, value: Deployment}
+      - equal:
+          path: spec.template.spec.initContainers[?(@.name=="init-faker-data")].image
+          value: mirror.example/dockerhub/library/busybox:1.36
+        template: templates/dev/faker.yaml
+        documentSelector: {path: kind, value: Deployment}
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: mirror.example/dockerhub/library/mysql:8.4
+        template: templates/starrocks-catalog-job.yaml
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: mirror.example/dockerhub/library/mysql:8.4
+        template: templates/starrocks-storage-volume-job.yaml
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: mirror.example/dockerhub/bitnami/kubectl:latest
+        template: templates/cnpg-client-ca-secret-job.yaml
+        documentSelector: {path: kind, value: Job}
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: mirror.example/ghcr/processone/eturnal:1.12.3
+        template: templates/webrtc-turn-server.yaml
+        documentSelector: {path: kind, value: Deployment}
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: mirror.example/dockerhub/dgraph/dgraph:v25.4.0
+        template: charts/dgraph/templates/zero/statefulset.yaml
+        documentSelector: {path: kind, value: StatefulSet}
+
+  # A private mirror is only reachable with the pull secret, so every pod that
+  # pulls one of these images has to carry it.
+  - it: renders the pull secret on every pod that pulls a third-party image
+    set:
+      image.registryPullSecret: mirror-cred
+      dgraph.image.pullSecrets: [mirror-cred]
+      dgraph.backups.full.enabled: true
+      dgraph.backups.incremental.enabled: true
+    asserts:
+      - equal:
+          path: spec.template.spec.imagePullSecrets
+          value: [{name: mirror-cred}]
+        template: templates/nats.yaml
+        documentSelector: {path: kind, value: StatefulSet}
+      - equal:
+          path: spec.template.spec.imagePullSecrets
+          value: [{name: mirror-cred}]
+        template: templates/dev/faker.yaml
+        documentSelector: {path: kind, value: Deployment}
+      - equal:
+          path: spec.template.spec.imagePullSecrets
+          value: [{name: mirror-cred}]
+        template: templates/starrocks-catalog-job.yaml
+      - equal:
+          path: spec.template.spec.imagePullSecrets
+          value: [{name: mirror-cred}]
+        template: templates/starrocks-storage-volume-job.yaml
+      - equal:
+          path: spec.template.spec.imagePullSecrets
+          value: [{name: mirror-cred}]
+        template: templates/cnpg-client-ca-secret-job.yaml
+        documentSelector: {path: kind, value: Job}
+      - equal:
+          path: spec.template.spec.imagePullSecrets
+          value: [{name: mirror-cred}]
+        template: templates/checker-templates-kv-bootstrap-job.yaml
+      - equal:
+          path: spec.template.spec.imagePullSecrets
+          value: [{name: mirror-cred}]
+        template: templates/webrtc-turn-server.yaml
+        documentSelector: {path: kind, value: Deployment}
+      - equal:
+          path: spec.template.spec.imagePullSecrets
+          value: [{name: mirror-cred}]
+        template: templates/tools.yaml
+        documentSelector: {path: kind, value: Deployment}
+      - equal:
+          path: spec.template.spec.imagePullSecrets
+          value: [{name: mirror-cred}]
+        template: charts/dgraph/templates/zero/statefulset.yaml
+        documentSelector: {path: kind, value: StatefulSet}
+      - equal:
+          path: spec.template.spec.imagePullSecrets
+          value: [{name: mirror-cred}]
+        template: charts/dgraph/templates/alpha/statefulset.yaml
+        documentSelector: {path: kind, value: StatefulSet}
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.imagePullSecrets
+          value: [{name: mirror-cred}]
+        template: charts/dgraph/templates/backups/cronjob-full.yaml
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.imagePullSecrets
+          value: [{name: mirror-cred}]
+        template: charts/dgraph/templates/backups/cronjob-inc.yaml
+
+  - it: omits the pull secret when registryPullSecret is empty
+    set:
+      image.registryPullSecret: ""
+    asserts:
+      - notExists:
+          path: spec.template.spec.imagePullSecrets
+        template: templates/nats.yaml
+        documentSelector: {path: kind, value: StatefulSet}
+      - notExists:
+          path: spec.template.spec.imagePullSecrets
+        template: templates/starrocks-catalog-job.yaml
+
+  # The hosted control plane passes global.imagePullSecrets as {name: ...} maps;
+  # the upstream dgraph helper rendered those as `name: map[name:...]`.
+  - it: accepts global.imagePullSecrets as secret names or name maps for dgraph
+    set:
+      global.imagePullSecrets:
+        - name: map-shaped
+        - string-shaped
+        - name: "12345"
+    asserts:
+      - equal:
+          path: spec.template.spec.imagePullSecrets
+          value: [{name: map-shaped}, {name: string-shaped}, {name: "12345"}]
+        template: charts/dgraph/templates/zero/statefulset.yaml
+        documentSelector: {path: kind, value: StatefulSet}
+
+  - it: fails when a third-party repository is blanked
+    set:
+      image.thirdParty.mysql.repository: ""
+      # Only one mysql Job renders, so the failure is attributed to it.
+      analytics.starrocks.profile: sharedNothing
+    asserts:
+      - failedTemplate:
+          errorMessage: image.thirdParty.mysql.repository is required
+        template: templates/starrocks-catalog-job.yaml
+
+  # YAML parses an unquoted 3.10 as the float 3.1; rendering it would silently
+  # pull a different image.
+  - it: fails on an unquoted fractional third-party tag
+    set:
+      image.thirdParty.alpine.tag: 3.10
+    asserts:
+      - failedTemplate:
+          errorMessage: "image.thirdParty.alpine.tag must be quoted: YAML reads it as the number 3.1"
+        template: templates/log-collector.yaml
+
+  - it: fails on an unquoted fractional NATS tag
+    set:
+      image.tags.nats: 2.10
+    asserts:
+      - failedTemplate:
+          errorMessage: "image.tags.nats must be quoted: YAML reads it as the number 2.1"
+        template: templates/nats.yaml
+
+  - it: renders a whole-number third-party tag
+    set:
+      image.thirdParty.busybox.tag: 2
+    asserts:
+      - equal:
+          path: spec.template.spec.initContainers[0].image
+          value: busybox:2
+        template: templates/web.yaml
+        documentSelector: {path: kind, value: Deployment}

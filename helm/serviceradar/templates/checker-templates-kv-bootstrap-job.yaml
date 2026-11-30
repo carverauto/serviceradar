@@ -21,6 +21,7 @@ spec:
       {{- include "serviceradar.podDnsConfig" . | nindent 6 }}
       restartPolicy: Never
       serviceAccountName: {{ (include "serviceradar.componentServiceAccount" (dict "values" .Values "component" "core")) }}
+      {{- include "serviceradar.imagePullSecrets" . | nindent 6 }}
       containers:
         - name: kv-bootstrap
           image: {{ include "serviceradar.imageRef" (dict "Values" .Values "Chart" .Chart "name" "serviceradar-tools" "service" "tools") }}

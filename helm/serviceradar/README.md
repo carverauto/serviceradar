@@ -353,6 +353,37 @@ for the failure mode and recovery instructions.
 - The chart does not generate image pull secrets. Published images pull anonymously, so none is required; set `image.registryPullSecret=""` to drop the default `registry-carverauto-dev-cred` reference, or create that secret (or override the name) when pulling through an authenticated mirror. Keep a real secret name there if you enable `argocdImageUpdater.pullSecretReader`, whose Role needs one.
 - The in-cluster agent writes mutable checker config, cache files, and managed release payloads under `/var/lib/serviceradar`; keep the default PVC-backed `agent.*Storage` settings enabled in Kubernetes production environments.
 
+### Mirroring third-party images
+
+Use `image.thirdParty.<name>.repository` for `nats`, `alpine`, `busybox`, `mysql`,
+and `kubectl`. NATS continues to use `image.tags.nats` for its tag. The other
+images in this list use `image.thirdParty.<name>.tag`. For a mirror that carries the same tags as
+upstream, override only the repositories so chart upgrades continue to select
+the tags. Docker Hub proxies typically use `library/` for official images,
+for example `<mirror>/dockerhub/library/nats`.
+
+When upgrading with `helm upgrade --reuse-values` from a chart that predates
+`image.thirdParty`, missing settings use the previous image defaults. Any
+existing `image.tags.nats` override still applies.
+
+Quote version tags in values files, for example `tag: "3.20"`. YAML parses an
+unquoted `3.20` as `3.2`, which the chart rejects.
+
+Dgraph, GoBGP, and the TURN relay use `dgraph.image`, `gobgp.image`, and
+`webrtc.turnServer.image` respectively. Set the separate image overrides for
+any of these optional workloads you enable:
+
+- Dgraph backup CronJobs use `dgraph.backups.image`.
+- The Dgraph Alpha init container uses `dgraph.alpha.initContainers.init.image`.
+- Ratel uses `dgraph.ratel.image`.
+- The faker GoBGP init container uses `faker.gobgp.image`.
+
+For authenticated mirrors, set `image.registryPullSecret` as described above
+for ServiceRadar chart pods. For Dgraph pods, including the backup CronJobs,
+set `global.imagePullSecrets` to a non-empty list of secret names or
+`{name: ...}` entries. If that list is empty or unset, Dgraph uses
+`dgraph.image.pullSecrets`, a list of secret names.
+
 ### CNPG telemetry retention
 
 Installs that keep telemetry in CNPG set retention under `core.observabilityRetention`. `DataRetentionWorker` reconciles the Timescale policies on its nightly run. When StarRocks is enabled it remains the telemetry store, and `analytics.starrocks.retentionDays` is unchanged by these keys.

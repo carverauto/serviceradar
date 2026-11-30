@@ -37,9 +37,10 @@ spec:
       {{- include "serviceradar.podDnsConfig" . | nindent 6 }}
       restartPolicy: Never
       automountServiceAccountToken: false
+      {{- include "serviceradar.imagePullSecrets" . | nindent 6 }}
       containers:
         - name: create-catalog
-          image: mysql:8.4
+          image: {{ include "serviceradar.thirdPartyImage" (dict "Values" .Values "name" "mysql") }}
           imagePullPolicy: IfNotPresent
           command: ["/bin/sh", "-c"]
           args:

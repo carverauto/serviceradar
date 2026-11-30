@@ -113,6 +113,51 @@ Usage: {{ include "serviceradar.imagePullPolicy" . }}
 {{- $global.imagePullPolicy | default "IfNotPresent" -}}
 {{- end -}}
 
+{{/*
+Build a reference to a third-party image the chart renders itself, from
+image.thirdParty.<name>.repository and .tag; NATS keeps its tag in
+image.tags.nats. A key absent from values falls back to the reference the chart
+hardcoded before these values existed, so `helm upgrade --reuse-values` from
+such a release still renders; a key set to "" fails. A fractional tag fails
+because YAML has already parsed it as a number (3.20 is 3.2), so it must be
+quoted.
+Usage: {{ include "serviceradar.thirdPartyImage" (dict "Values" .Values "name" "alpine") }}
+*/}}
+{{- define "serviceradar.thirdPartyImage" -}}
+{{- $previous := dict
+  "nats" (dict "repository" "nats")
+  "alpine" (dict "repository" "alpine" "tag" "3.20")
+  "busybox" (dict "repository" "busybox" "tag" "1.36")
+  "mysql" (dict "repository" "mysql" "tag" "8.4")
+  "kubectl" (dict "repository" "bitnami/kubectl" "tag" "latest") -}}
+{{- $images := (.Values.image | default dict).thirdParty | default dict -}}
+{{- $image := index $images .name | default dict -}}
+{{- $fallback := index $previous .name | default dict -}}
+{{- $repository := ternary $image.repository $fallback.repository (hasKey $image "repository") | default "" | toString -}}
+{{- $tagPath := printf "image.thirdParty.%s.tag" .name -}}
+{{- $rawTag := ternary $image.tag $fallback.tag (hasKey $image "tag") -}}
+{{- if eq .name "nats" -}}
+{{- $tagPath = "image.tags.nats" -}}
+{{- $rawTag = ((.Values.image | default dict).tags | default dict).nats | default "latest" -}}
+{{- end -}}
+{{- if and (kindIs "float64" $rawTag) (ne $rawTag (floor $rawTag)) -}}
+{{- fail (printf "%s must be quoted: YAML reads it as the number %v" $tagPath $rawTag) -}}
+{{- end -}}
+{{- $tag := $rawTag | default "" | toString -}}
+{{- if not $repository -}}
+{{- fail (printf "image.thirdParty.%s.repository is required" .name) -}}
+{{- end -}}
+{{- if not $tag -}}
+{{- fail (printf "%s is required" $tagPath) -}}
+{{- end -}}
+{{- printf "%s:%s" $repository $tag -}}
+{{- end -}}
+
+{{/*
+Apply the same pod credential to first-party and third-party images rendered
+by ServiceRadar templates, including hooks. Dgraph resolves its credentials
+through its own helper.
+*/}}
 {{- define "serviceradar.imagePullSecrets" -}}
 {{- if .Values.image.registryPullSecret }}
 imagePullSecrets:
