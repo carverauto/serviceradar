@@ -36,12 +36,12 @@
 - [ ] 3.1 Expose the candidate floor as `TraceSummaries.horizon_seconds/0`,
       documented as a code constant whose change must ship with a
       re-derivation of the summary table.
-- [ ] 3.2 One summary builder for the partitioned layout: select, as today,
-      the spans ingested in the window at or after the candidate floor,
-      four hours plus the 300-second window slack before the window's
-      start, each window derived from the
+- [ ] 3.2 One summary builder for the partitioned layout: select
+      the spans ingested in the window that arrived at most four hours
+      after their event time (`timestamp >= created_at - H`, with the
+      implied `timestamp >= from - H` for pruning), each window derived from the
       committed watermark and the run's end committed as the watermark, so
-      a retry after a failed run selects with the same floor;
+      a retry after a failed run selects the same spans;
       assign each selected span to the row, among those whose window
       `[day - H, day + 1 day + H)` contains it, with the smallest
       `(created_at, day)`; give the rest candidate rows on the date of the

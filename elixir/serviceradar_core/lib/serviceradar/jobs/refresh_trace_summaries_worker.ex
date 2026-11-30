@@ -39,16 +39,13 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorker do
   A job reads the warehouse's trace layout once and hands it to every
   warehouse statement. On the partitioned layout every refresh chunk's window
   derives from the committed watermark only: the first starts the replay
-  overlap before it, each later one where the previous ended. A chunk's
-  candidate floor is `H` plus the longest window
-  (`TraceSummaries.window_slack_seconds/0`) before its start, so it is no
-  later than the floor of any earlier window whose ingest range the overlap
-  reads again; its work gate, write and post-write check use that window and
-  floor. A successful run commits the
-  run's end as the watermark, so an idle warehouse advances and a summarized
-  span ages out of the window; a failed run commits nothing, so its retry
-  recomputes the same windows and floors. The trailing probe uses the floor
-  of the next run's first chunk. With no watermark stored yet, the first
+  overlap before it, each later one where the previous ended. A span ingested
+  in a chunk is a candidate when it arrived at most `H` after its
+  `timestamp`, a rule of the span alone, so the chunk, the overlap that
+  reads its ingest time again, a retry and the trailing probe all agree on
+  it. A successful run commits the run's end as the watermark, so an idle
+  warehouse advances and a summarized span ages out of the window; a failed
+  run commits nothing, so its retry recomputes the same windows. With no watermark stored yet, the first
   partitioned run stores one and ends, so no run writes from a moving clock.
 
   ## Scheduling and the trailing refresh
@@ -922,23 +919,25 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorker do
   end
 
   defp spans_ingested_after?(watermark, window_end, layout) do
-    if warehouse?(),
-      do: warehouse_spans_ingested_after?(watermark, floor_anchor(watermark, window_end, layout)),
-      else: cnpg_spans_ingested_after?(watermark)
+    if warehouse?() do
+      anchor = floor_anchor(watermark, window_end, layout)
+      warehouse_spans_ingested_after?(watermark, anchor, layout)
+    else
+      cnpg_spans_ingested_after?(watermark)
+    end
   end
 
   # The instant the trailing probe's floor is `H` before: the run's end on
-  # the legacy layout; on the partitioned one, the next run's first window
-  # start less the window slack, so the probe uses that window's floor.
-  defp floor_anchor(watermark, _window_end, :partitioned) do
-    slack = WarehouseSummaries.window_slack_seconds()
-    DateTime.shift(watermark, second: -(@watermark_overlap_seconds + slack))
-  end
-
+  # the legacy layout; the watermark on the partitioned one, whose own
+  # candidate rule the probe applies.
+  defp floor_anchor(watermark, _window_end, :partitioned), do: watermark
   defp floor_anchor(_watermark, window_end, _layout), do: window_end
 
-  defp warehouse_spans_ingested_after?(watermark, anchor) do
-    case WarehouseSummaries.ingested_after?(watermark, anchor, timeout: probe_timeout_ms()) do
+  defp warehouse_spans_ingested_after?(watermark, anchor, layout) do
+    case WarehouseSummaries.ingested_after?(watermark, anchor,
+           timeout: probe_timeout_ms(),
+           layout: layout
+         ) do
       {:ok, ingested?} ->
         ingested?
 

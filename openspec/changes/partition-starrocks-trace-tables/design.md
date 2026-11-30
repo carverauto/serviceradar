@@ -126,31 +126,27 @@ listed under the rejected alternatives with its reasons.
 One SQL builder in `TraceSummaries` writes every partitioned summary row,
 for the live writer and for a future re-derivation (Decision 8) alike. Its
 input is a set of
-**selected spans** per trace. The writer selects, as today, the spans
-ingested in its window (`created_at` in `(from, to]`) whose `timestamp` is
-at or after the candidate floor, four hours plus a window slack before the
-window's start (`from`). Every refresh chunk's window derives from the
-committed watermark only: the first starts the 120-second replay overlap
+**selected spans** per trace. The writer selects the spans ingested in its
+window (`created_at` in `(from, to]`) that arrived no more than four hours
+after their event time: `timestamp >= created_at - H`. Eligibility is a
+property of the span, not of the window, so one ingest time gets the same
+answer in its first window, in the 120-second replay overlap that reads it
+again, in a retry and in the trailing probe. Every statement also carries
+the bound the rule implies, `timestamp >= from - H`, for partition pruning,
+and the selected-date bounds below. Every refresh chunk's window derives
+from the committed watermark only: the first starts the replay overlap
 before it, each later one where the previous ended, and the work gate, the
-write and its post-write check all use that chunk's window and floor. The
-slack (`TraceSummaries.window_slack_seconds/0`, 300 seconds) is the longest
-chunk the worker cuts, so a chunk's floor is never later than the floor of
-any earlier window whose ingest range the overlap reads again: that earlier
-window started at most one chunk before this one's ingest range, and a span
-committed after that window read its range but stamped inside its floor is
-still inside the next run's floor. The worker's chunk length must not exceed
-the slack; a unit test holds the two together. A successful run
-commits its end as the watermark, so an idle warehouse advances and a
+write and its post-write check all use that chunk's window. A successful
+run commits its end as the watermark, so an idle warehouse advances and a
 summarized span ages out of the window; a failed run commits nothing, so its
-retry recomputes the same windows and floors and a span eligible in the
-failed run stays eligible. The trailing probe uses the floor of the next
-run's first window. With no watermark stored, the first partitioned run,
-past the advisory lock and the refresh-interval check, stores the initial
-one and ends, so no run writes from a moving clock; the legacy path keeps
-staging's watermark read.
+retry recomputes the same windows. The trailing probe counts the spans
+ingested after the watermark under the same rule. With no watermark stored,
+the first partitioned run, past the advisory lock and the refresh-interval
+check, stores the initial one and ends, so no run writes from a moving
+clock; the legacy path keeps staging's watermark read.
 (The legacy writer keeps staging's rules: its floor four hours before the
 window's end, its watermark the newest ingest time processed.)
-A span that arrives later than that, stamped before the floor, is not
+A span that arrives more than four hours after its event time is not
 selected and does not update an existing row, exactly as today; it counts
 in its row only when that row is next recomputed because of a selected span.
 A re-derivation would select every span of one event-time day (Decision 8).
@@ -177,12 +173,12 @@ For each batch of selected spans, in a single pass and one warehouse write:
    not rewritten.
 
 There is no write-then-check loop. The write takes the selected spans on
-the dates read first and on the candidate floor's date, including any that
+the dates read first and on the date of `from - H`, including any that
 arrived on those dates since; one
 bounds check after it re-reads the selected spans and fails the run if any
 now lies outside the dates and the exact time range read (a span that
 arrived in between), so the watermark holds even though the INSERT
-succeeded and the next run, with the same floor, covers that span. The
+succeeded and the next run, with the same rule, covers that span. The
 watermark advances only
 after the write and that check succeed; a failed statement fails the run
 and the watermark holds. A

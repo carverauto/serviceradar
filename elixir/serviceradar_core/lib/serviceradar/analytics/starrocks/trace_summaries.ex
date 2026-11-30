@@ -51,14 +51,13 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
   these. A row's `day` need not be the date of its earliest span: a
   candidate row can keep only spans near the end of its window.
 
-  The builder's input is the spans ingested in the run's window whose
-  `timestamp` is at or after its candidate floor, `H` plus the longest
-  refresh window (`window_slack_seconds/0`) before the window's start (the
-  legacy layout's floor is `H` before the window's end). The slack keeps the
-  floor no later than that of any earlier window whose ingest range the
-  worker's replay overlap reads again, so a span eligible there stays
-  eligible. A run that fails holds the worker's watermark, so its retry
-  starts the window at the same instant and selects with the same floor. A run reads the dates of the selected
+  The builder's input is the spans ingested in the run's window that arrived
+  no more than `H` after their event time, `timestamp >= created_at - H`
+  (the legacy layout's floor is `H` before the window's end). Whether a span
+  is a candidate depends on the span alone, so a window, the worker's replay
+  of it, and a retry all give the same answer for the same ingest time. The
+  statements also carry the bound it implies, `timestamp >= from - H`, so
+  that StarRocks prunes partitions. A run reads the dates of the selected
   spans, so every later statement is bounded to the partitions those dates
   need (a span far from the others does not widen it to the days between),
   then writes once, in one `INSERT` that:
@@ -103,7 +102,6 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
   alias ServiceRadar.Analytics.StarRocks.TraceLayout
 
   @horizon_seconds 14_400
-  @window_slack_seconds 300
   @day_seconds 86_400
   @max_service_set_name_bytes 1024
   @srql_horizon_option "trace_summary_horizon_seconds"
@@ -131,15 +129,6 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
   def horizon_seconds, do: @horizon_seconds
 
   @doc """
-  The longest refresh window, in seconds, the partitioned candidate floor
-  allows for: a window's floor is `H` plus this before its start. The
-  worker's windows (`RefreshTraceSummariesWorker.ingest_chunk_seconds/0`)
-  must be no longer.
-  """
-  @spec window_slack_seconds() :: pos_integer()
-  def window_slack_seconds, do: @window_slack_seconds
-
-  @doc """
   The translate options for SRQL's StarRocks trace summary queries: the
   horizon (`horizon_seconds/0`) and the warehouse's trace layout, `"legacy"`
   or `"partitioned"`, which selects the SQL that reads it.
@@ -163,17 +152,16 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
   @doc """
   Whether any span with a trace id was ingested in `(from, to]`.
 
-  It selects by the `:layout` given (default `:legacy`), with the candidate
-  floor `upsert/4` uses on it: `H` before `to` on the legacy layout, `H`
-  plus `window_slack_seconds/0` before `from` on the partitioned one.
+  It selects by the `:layout` given (default `:legacy`) as `upsert/4` does
+  on it: a `timestamp` at most `H` before `to` on the legacy layout, at most
+  `H` before the span's own `created_at` on the partitioned one.
   """
   @spec any_ingested?(DateTime.t(), DateTime.t(), keyword()) ::
           {:ok, boolean()} | {:error, term()}
   def any_ingested?(from, to, opts \\ []) do
     sql = """
     SELECT 1 FROM #{spans()}
-    WHERE created_at > #{literal(from)} AND created_at <= #{literal(to)}
-      AND `timestamp` >= #{literal(selection_floor(from, to, opts))}
+    WHERE #{ingested_in(from, to, opts)}
     LIMIT 1
     """
 
@@ -186,16 +174,17 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
   The floor is `H` before `to`. The legacy worker passes the run's window
   end, the same anchor `any_ingested?/3` and `max_ingested_at/3` use there to
   decide whether the watermark can advance, so this probe cannot disagree
-  with them about a span that sits right at the candidate floor; the
-  partitioned worker passes the start of the next run's first window less
-  `window_slack_seconds/0`, so the floor is that window's own.
+  with them about a span that sits right at the candidate floor. With
+  `layout: :partitioned` it counts only a span that arrived at most `H`
+  after its `timestamp`, the partitioned candidate rule; the partitioned
+  worker passes the watermark as `to`, a bound that rule implies.
   """
   @spec ingested_after?(DateTime.t(), DateTime.t(), keyword()) ::
           {:ok, boolean()} | {:error, term()}
   def ingested_after?(watermark, to, opts \\ []) do
     sql = """
     SELECT 1 FROM #{spans()}
-    WHERE created_at > #{literal(watermark)} AND `timestamp` >= #{literal(candidate_floor(to))}
+    WHERE created_at > #{literal(watermark)} AND `timestamp` >= #{literal(candidate_floor(to))}#{arrival_bound(opts)}
     LIMIT 1
     """
 
@@ -237,11 +226,8 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
         end
 
       {:ok, :partitioned} ->
-        selector =
-          "created_at > #{literal(from)} AND created_at <= #{literal(to)} " <>
-            "AND `timestamp` >= #{literal(partitioned_floor(from))}"
-
-        build(selector, DateTime.to_date(partitioned_floor(from)), retention_days, now, opts)
+        selector = ingested_in(from, to, layout: :partitioned)
+        build(selector, DateTime.to_date(candidate_floor(from)), retention_days, now, opts)
 
       {:error, reason} ->
         {:error, reason}
@@ -365,9 +351,9 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
   # when nothing is selected. Every later statement is bounded by the dates,
   # date by date, so a span far from the others does not widen the read to
   # the days between; the check after the write also holds to the time
-  # range. The candidate floor's date is always among the dates, so a span
-  # at the floor that arrives on a date the read did not see is still
-  # written.
+  # range. The date of `from - H`, the earliest a candidate can be stamped,
+  # is always among the dates, so a span stamped that early that arrives on
+  # a date the read did not see is still written.
   #
   # A selected span on date d is owned by a row whose day is d - 1, d or
   # d + 1 (H is under a day), and a candidate row is on d. A written row's
@@ -605,15 +591,26 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
     end
   end
 
-  defp selection_floor(from, to, opts) do
+  # The spans ingested in `(from, to]` that are candidates on the layout.
+  defp ingested_in(from, to, opts) do
+    window = "created_at > #{literal(from)} AND created_at <= #{literal(to)}"
+
     case Keyword.get(opts, :layout, :legacy) do
-      :partitioned -> partitioned_floor(from)
-      :legacy -> candidate_floor(to)
+      :partitioned ->
+        window <>
+          "\n  AND `timestamp` >= #{literal(candidate_floor(from))}" <> arrival_bound(opts)
+
+      :legacy ->
+        window <> "\n  AND `timestamp` >= #{literal(candidate_floor(to))}"
     end
   end
 
-  defp partitioned_floor(%DateTime{} = from),
-    do: DateTime.shift(from, second: -(@horizon_seconds + @window_slack_seconds))
+  defp arrival_bound(opts) do
+    case Keyword.get(opts, :layout, :legacy) do
+      :partitioned -> "\n  AND `timestamp` >= DATE_SUB(created_at, INTERVAL #{h()} SECOND)"
+      :legacy -> ""
+    end
+  end
 
   defp candidate_floor(%DateTime{} = instant),
     do: DateTime.shift(instant, second: -@horizon_seconds)

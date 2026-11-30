@@ -300,8 +300,8 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
       assert DateTime.compare(created_at(ctx, trace, day(-3)), at(-1, ~T[12:00:01.200000])) ==
                :eq
 
-      # A later span between the batch floor (19:51) and the Tuesday window's
-      # start (20:00) rewrites the Monday row; the Tuesday span, in both
+      # A later span that arrived within H (ingested 23:57:30) and before the
+      # Tuesday window's start (20:00) rewrites the Monday row; the Tuesday span, in both
       # windows, stays with the Tuesday row created first.
       spans!(ctx, [span(trace, "m2", at(-3, ~T[19:59:30]), created: at(-3, ~T[23:57:30]))])
       tuesday_refreshed = refreshed_at(ctx, trace, day(-2))
@@ -376,13 +376,13 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
           # An hour after the latest span read, on the date read.
           {"after the range read", {-5, ~T[10:00:00]}, {-5, ~T[10:00:00]},
            {-5, ~T[10:01:00]}, {-5, ~T[11:00:00]}},
-          # Exactly at the candidate floor (the window's start less four
-          # hours and the five-minute window slack), on the date read.
+          # Exactly at the candidate floor (its ingest time, 10:00:40, less
+          # four hours), on the date read.
           {"at the candidate floor", {-5, ~T[10:00:00]}, {-5, ~T[10:00:00]},
-           {-5, ~T[10:01:00]}, {-5, ~T[05:55:00]}},
+           {-5, ~T[10:01:00]}, {-5, ~T[06:00:40]}},
           # At the candidate floor, on the date before any span read.
           {"at the candidate floor the day before", {-4, ~T[03:00:00]},
-           {-4, ~T[03:03:00]}, {-4, ~T[03:04:00]}, {-5, ~T[22:58:00]}}
+           {-4, ~T[03:03:00]}, {-4, ~T[03:04:00]}, {-5, ~T[23:03:40]}}
         ] do
       test "a selected span arriving #{name} is written and fails the run", ctx do
         selected = "a022000000000000000000000000000a"
@@ -412,37 +412,49 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
     # The worker's runs, chunk by chunk (RefreshTraceSummariesWorker), on the
     # partitioned layout: a run commits its end as the watermark.
 
-    test "a span the overlap reads again is summarized by the next run", ctx do
-      trace = "c031000000000000000000000000000c"
+    test "a span the overlap reads again gets the same answer as in its first window", ctx do
+      within = "c031000000000000000000000000000c"
+      beyond = "d031000000000000000000000000000d"
 
-      # The first run, 10:00 to 10:03, reads 09:58-10:03 with floor 05:53.
+      # The first run, 10:00 to 10:03, reads 09:58-10:03.
       assert :ok = worker_run(ctx, at(-2, ~T[10:00:00]), at(-2, ~T[10:03:00]))
 
-      # Committed after that run read the window, stamped inside the first
-      # run's floor and ingested inside its window.
-      spans!(ctx, [span(trace, "s", at(-2, ~T[05:59:00]), created: at(-2, ~T[10:02:00]))])
+      # Committed after that run read the window, both ingested at 10:02
+      # inside it: one exactly H after its timestamp, one eight minutes
+      # later than that.
+      spans!(ctx, [
+        span(within, "s", at(-2, ~T[06:02:00]), created: at(-2, ~T[10:02:00])),
+        span(beyond, "s", at(-2, ~T[05:54:00]), created: at(-2, ~T[10:02:00]))
+      ])
 
       # The next run's window, 10:01-10:05, reads that ingest time again.
       assert :ok = worker_run(ctx, at(-2, ~T[10:03:00]), at(-2, ~T[10:05:00]))
-      assert rows_of(ctx, trace) == [{trace, day(-2), at(-2, ~T[05:59:00]), 1}]
+      assert rows_of(ctx, within) == [{within, day(-2), at(-2, ~T[06:02:00]), 1}]
+      assert rows_of(ctx, beyond) == []
+
+      # The first window, run again with both visible, agrees.
+      assert :ok = worker_run(ctx, at(-2, ~T[10:00:00]), at(-2, ~T[10:03:00]))
+      assert rows_of(ctx, within) == [{within, day(-2), at(-2, ~T[06:02:00]), 1}]
+      assert rows_of(ctx, beyond) == []
     end
 
-    test "a span at the floor of a later window of the run is summarized", ctx do
+    test "a span that arrived H after its timestamp in a later window of the run is summarized",
+         ctx do
       trace = "c030000000000000000000000000000c"
-      # Windows from 09:58: 09:58-10:03, 10:03-10:08. The second's floor is
-      # 05:58; its first span is at that floor, ingested at 10:05.
-      spans!(ctx, [span(trace, "s", at(-2, ~T[05:58:00]), created: at(-2, ~T[10:05:00]))])
+      # Windows from 09:58: 09:58-10:03, 10:03-10:08; the span is ingested
+      # at 10:05, in the second, exactly H after its timestamp.
+      spans!(ctx, [span(trace, "s", at(-2, ~T[06:05:00]), created: at(-2, ~T[10:05:00]))])
 
       assert :ok = worker_run(ctx, at(-2, ~T[10:00:00]), at(-2, ~T[10:08:00]))
-      assert rows_of(ctx, trace) == [{trace, day(-2), at(-2, ~T[05:58:00]), 1}]
+      assert rows_of(ctx, trace) == [{trace, day(-2), at(-2, ~T[06:05:00]), 1}]
     end
 
     test "a failed run retries with the same floor and summarizes the span it missed", ctx do
       selected = "a025000000000000000000000000000a"
       late = "b026000000000000000000000000000b"
       watermark = at(-4, ~T[03:05:00])
-      # The run's first window starts at 03:03, so its floor is 22:58 the day before.
-      floor = at(-5, ~T[22:58:00])
+      # Ingested at 03:03:40, so its floor is 23:03:40 the day before.
+      floor = at(-5, ~T[23:03:40])
 
       spans!(ctx, [span(selected, "s", at(-4, ~T[03:00:00]), created: at(-4, ~T[03:03:30]))])
 
@@ -570,44 +582,40 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
       to = at(-2, ~T[15:01:00])
 
       spans!(ctx, [
-        span("e018000000000000000000000000000e", "early", at(-2, ~T[10:54:59]),
+        span("e018000000000000000000000000000e", "early", at(-2, ~T[11:00:29]),
           created: at(-2, ~T[15:00:30])
         )
       ])
 
-      # The floor is four hours and the window slack before the window's
-      # start, 10:55; the trailing probe's is four hours before the anchor
-      # it is given, here the window start less the slack, as the worker
-      # gives it.
-      anchor = DateTime.shift(from, second: -TraceSummaries.window_slack_seconds())
+      # A span's floor is four hours before its own ingest time: 11:00:30
+      # here. The trailing probe is given the watermark, as the worker does.
       assert {:ok, false} = TraceSummaries.any_ingested?(from, to, opts)
-      assert {:ok, false} = TraceSummaries.ingested_after?(from, anchor, opts)
+      assert {:ok, false} = TraceSummaries.ingested_after?(from, from, opts)
 
       spans!(ctx, [
-        span("f019000000000000000000000000000f", "edge", at(-2, ~T[10:55:00]),
+        span("f019000000000000000000000000000f", "edge", at(-2, ~T[11:00:40]),
           created: at(-2, ~T[15:00:40])
         )
       ])
 
       assert {:ok, true} = TraceSummaries.any_ingested?(from, to, opts)
-      assert {:ok, true} = TraceSummaries.ingested_after?(from, anchor, opts)
+      assert {:ok, true} = TraceSummaries.ingested_after?(from, from, opts)
     end
 
     test "the candidate floor admits a span stamped at it and not one stamped before", ctx do
       below = "d010000000000000000000000000000d"
       at_floor = "e010000000000000000000000000000e"
 
-      # The run from 10:01 has its floor four hours and the window slack
-      # earlier, at 05:56.
+      # Each span's floor is four hours before its own ingest time.
       spans!(ctx, [
-        span(below, "s", at(-3, ~T[05:55:59]), created: at(-3, ~T[15:00:30])),
-        span(at_floor, "s", at(-3, ~T[05:56:00]), created: at(-3, ~T[15:00:40]))
+        span(below, "s", at(-3, ~T[11:00:29]), created: at(-3, ~T[15:00:30])),
+        span(at_floor, "s", at(-3, ~T[11:00:40]), created: at(-3, ~T[15:00:40]))
       ])
 
       refresh!(ctx, at(-3, ~T[10:01:00]), at(-3, ~T[15:01:00]))
 
       assert rows_of(ctx, below) == []
-      assert rows_of(ctx, at_floor) == [{at_floor, day(-3), at(-3, ~T[05:56:00]), 1}]
+      assert rows_of(ctx, at_floor) == [{at_floor, day(-3), at(-3, ~T[11:00:40]), 1}]
     end
 
     test "a span stamped before the floor and touched by no selected span has no update",
@@ -616,10 +624,9 @@ defmodule ServiceRadar.External.TraceTableMigrationLiveTest do
       spans!(ctx, [span(trace, "s1", at(-3, ~T[10:00:00]))])
       refresh!(ctx, at(-3, ~T[10:00:00]), at(-3, ~T[10:01:00]))
 
-      # Just below the next run's floor, four hours and the window slack
-      # before its start (05:56).
+      # Just below its floor, four hours before its ingest time (11:00:30).
       spans!(ctx, [
-        span(trace, "s2", at(-3, ~T[05:55:59]), parent: "s1", created: at(-3, ~T[15:00:30]))
+        span(trace, "s2", at(-3, ~T[11:00:29]), parent: "s1", created: at(-3, ~T[15:00:30]))
       ])
 
       refresh!(ctx, at(-3, ~T[10:01:00]), at(-3, ~T[15:01:00]))
