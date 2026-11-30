@@ -5,7 +5,7 @@ probe sites. Horizon `Vantage` nodes are Horizon probe locations, not this
 deployment's routers. Horizon never emits `EGRESSES_TO`. This deployment's side of
 the graph exists only through `EgressStitch`, which links an interface to an
 `asn:<n>` node. Today the projector mirrors the whole snapshot into Dgraph, so the
-graph holds thousands of entities that no Atlas view renders. Each snapshot also
+graph holds many entities that no Atlas view renders. Each snapshot also
 refreshes those entities' leases. That refresh was the write storm.
 
 Consumers of the external graph on staging (`710467d0c0`), and how this change
@@ -110,7 +110,9 @@ That also produces the synthetic withdraws on Peer Down. The collector publishes
   peer ASN, local ASN (from the Peer Up OPEN), state, reason code and timestamp;
 - `arancini.routers.<router_ip>` for the router's BMP connection: `connected` on
   Initiation, `disconnected` on Termination or connection loss, and a periodic
-  `connected` liveness message while the connection stays up.
+  `connected` liveness message while the connection stays up. Every message
+  carries a connection id that the collector generates when it accepts the TCP
+  connection; liveness messages repeat the current id.
 
 Delivery is wired end to end:
 - Both subject families (`arancini.peers.>`, `arancini.routers.>`) are added to
@@ -137,10 +139,15 @@ and the session has fresh evidence since the router last connected:
 - On `disconnected`, or when the router's liveness messages stop (for example
   after a collector crash that never published `disconnected`), every session of
   that router becomes `unknown` and keeps its last reported state for display.
-- On reconnect, the router replays Peer Up for every established session, which
-  sets those sessions `up` and `live`. A `connected` message alone does not
-  restore any session: a session that is not replayed stays `unknown` until it
-  reports a transition or is retired.
+- A `connected` message with a new connection id for a router invalidates all
+  prior session evidence for that router: its sessions become `unknown`, even if
+  no `disconnected` was ever delivered (for example a collector crash followed by
+  a quick reconnect). A `connected` message repeating the current id is only a
+  heartbeat.
+- On the new connection, the router replays Peer Up for every established
+  session, which sets those sessions `up` and `live`. A session that is neither
+  replayed nor reports a fresh transition on the new connection stays `unknown`
+  until it does or is retired.
 
 A session record is retired when it has been down or unknown continuously for
 7 days, or when its router device is deleted. Retiring the last session behind a
@@ -216,6 +223,9 @@ page it is deleting, at delete time, so an entity that became eligible after the
 page was read is kept.
 
 The sweep ships with the egress-only filter, after the MCP switch (Decision 5).
+Both are enabled only when every serving core and web-ng replica reports a version with the Horizon-backed MCP modes. This reuses the
+all-replicas version gate below, extended to the web-ng replicas that serve MCP,
+so no replica still serving the Dgraph analyses loses its inputs mid-rollout.
 It never deletes on a stale lookup result: a delete whose eligibility depends on
 the egress status lookup is deferred until the lookup has succeeded for the
 current egress inputs (addresses and upstream ASNs). After an input change, or
@@ -257,7 +267,7 @@ value-log GC. No operator step is required.
 2. After the `serviceradar-commercial` endpoints are deployed: add the scoped
    `HorizonProxy` allowlist entries and switch the MCP modes to Horizon.
 3. Only after step 2: ship the egress-only projection filter, with the egress
-   status lookup, and the recurring prune sweep.
+   status lookup, and the recurring prune sweep. Both enable only when every serving core and web-ng replica reports a version with the Horizon-backed MCP modes.
 4. Delete the Dgraph SPOF and cone code.
 
 Narrowing and pruning MUST NOT ship before the MCP switch. Each step is backward

@@ -18,8 +18,9 @@ set. The ASN anchor that a stitch needs SHALL be created when the stitch is
 written. When the lookup fails, the projector SHALL keep its last successful
 result and SHALL NOT widen the projection.
 
-The egress-only projection SHALL NOT be enabled before the MCP
-`shared_fate_spofs` and `customer_cone` modes are served by Horizon.
+The egress-only projection SHALL NOT be enabled until every serving core and
+web-ng replica reports a version whose MCP `shared_fate_spofs` and
+`customer_cone` modes are served by Horizon.
 
 Horizon probe sites (`Vantage`), traceroute hops, IXPs, facilities, anycast PoPs,
 SaaS targets and AS-relationship edges are outside the egress set.
@@ -96,10 +97,10 @@ The system SHALL compute each egress edge's health as `healthy`, `degraded`, `do
 - with at least one live session down and at least one up: `degraded`;
 - with at least one live session, all up: `degraded` when the upstream has an active outage or an egress prefix has RTBH or RPKI-invalid state, otherwise `healthy`.
 
-A session is live while its router's BMP connection is up and the session has
-reported fresh evidence (a Peer Up or a transition) since that connection was
-established. A session whose router disconnected, or that was not replayed after
-a reconnect, is not live. The health value SHALL
+A session is live while its router's current BMP connection is up and the
+session has reported fresh evidence on that connection, either a replayed Peer Up
+or a fresh transition. A session whose router disconnected, or whose router
+opened a new connection on which the session has not yet reported, is not live. The health value SHALL
 carry the sources it was derived from.
 
 #### Scenario: Session down
@@ -119,7 +120,7 @@ carry the sources it was derived from.
 - **THEN** the edge health is `unknown`, not `healthy`
 
 #### Scenario: Reconnect without replay
-- **WHEN** a router reconnects after a disconnect and does not replay Peer Up for a session that was `up` before, and Horizon reports nothing adverse
+- **WHEN** a router opens a new BMP connection, with or without a prior `disconnected`, and reports neither a replayed Peer Up nor a transition for a session that was `up` before, and Horizon reports nothing adverse
 - **THEN** that session is not live
 - **AND** an edge with no other live session has health `unknown`, not `healthy`
 
@@ -130,8 +131,9 @@ carry the sources it was derived from.
 ### Requirement: Online Prune of Out-of-Set External Entities
 The system SHALL remove external nodes, prefix records and edges outside the egress set, including interface attachments to out-of-set entities, with a throttled, recurring background sweep.
 Each delete SHALL re-check egress-set membership at delete time and SHALL keep an
-entity that is in the set at that moment. The sweep SHALL NOT be enabled before
-the MCP `shared_fate_spofs` and `customer_cone` modes are served by Horizon, and
+entity that is in the set at that moment. The sweep SHALL NOT be enabled until
+every serving core and web-ng replica reports a version whose MCP
+`shared_fate_spofs` and `customer_cone` modes are served by Horizon, and
 SHALL defer any delete whose eligibility depends on an egress status lookup that
 has not succeeded for the current egress inputs; it SHALL NOT delete on a stale
 lookup result. It
@@ -154,6 +156,10 @@ persist its progress so that a restart resumes the current pass.
 - **WHEN** an egress interface gains an address covered by a prefix already in the graph, and the egress status lookup for the new inputs fails
 - **THEN** the sweep does not delete that prefix or its attachments
 - **AND** a later pass decides once the lookup succeeds for the current inputs
+
+#### Scenario: MCP replica not yet switched
+- **WHEN** any serving core or web-ng replica still runs a version whose shared-fate and customer-cone modes read the graph store
+- **THEN** neither the egress-only filter nor the sweep is enabled
 
 #### Scenario: Rolling upgrade
 - **WHEN** at least one core replica still runs the previous version

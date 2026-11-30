@@ -7,13 +7,13 @@ connects to the Internet, and whether that connection is healthy. To serve that,
 the Horizon topology projector writes Horizon's whole external graph into Dgraph:
 Horizon probe sites (`Vantage`), every traceroute hop (`TransitRouter`), IXPs,
 facilities, anycast PoPs, SaaS targets, prefixes, and an ASN graph expanded from
-CAIDA AS relationships. A demo deployment holds thousands of ASN and transit-router
-nodes and tens of thousands of links, while Atlas draws a few dozen of them.
+CAIDA AS relationships. The graph grows with the Internet, while Atlas draws only
+the few entities on this deployment's egress edge.
 
 Keeping that mirror current was the source of the Dgraph write storm fixed in
-#7164. The writes left the graph at roughly 200 GiB of MVCC history around tens of
-megabytes of live data. Replicas took hours to resync, and Alphas were repeatedly
-OOM-killed. The mirror also does not answer the question Atlas asks: no BGP session
+#7164. Every snapshot refreshed the lease of every mirrored entity, so each
+refresh rewrote large parts of the graph and piled up MVCC history far larger
+than the live data. The mirror also does not answer the question Atlas asks: no BGP session
 state exists anywhere in the graph. It holds only Horizon's `outage_state`,
 `rpki_state` and `rtbh_active` flags.
 
@@ -48,14 +48,16 @@ graph, which Horizon owns, so Horizon should compute them.
   of Horizon's probe paths happened to cross a covering prefix.
 - **BGP session health from BMP (new).** `bmp-collector` SHALL publish BMP Peer
   Up and Peer Down on `arancini.peers.>`, and the state of each router's BMP
-  connection on `arancini.routers.>`. Today it decodes Peer Up/Down and drops
+  connection on `arancini.routers.>`, tagged with a collector-generated
+  connection id. Today it decodes Peer Up/Down and drops
   them, because it runs without a state store. Both subject families are bound to
   the collector's JetStream stream, the collector's publish permissions are
   widened by exactly those two families, and EventWriter consumes both.
   EventWriter SHALL keep a current-state projection per session, keyed by router
   address, BMP peer type, peer distinguisher, peer address and peer ASN.
   Confidence in a session's state follows the router's BMP connection: when the
-  connection is lost, that router's sessions become `unknown`. The projection is
+  connection is lost or replaced by a new connection, that router's sessions
+  become `unknown` until the router reports them again. The projection is
   joined to the ServiceRadar device that owns the router address, and to the
   egress interface whose subnet contains the peer address.
 - **Atlas egress health.** The Atlas Internet egress layer SHALL show each egress
@@ -80,8 +82,8 @@ graph, which Horizon owns, so Horizon should compute them.
   projection no longer owns. Each delete re-checks membership, the sweep starts
   only when every core replica runs the new version, and ingestion and reads stay
   up throughout. A delete that depends on an egress lookup not yet resolved for
-  the current egress inputs is deferred. The egress-only filter and the sweep ship only after the MCP
-  modes have switched to Horizon, so the Dgraph analyses never lose their inputs.
+  the current egress inputs is deferred. The egress-only filter and the sweep are enabled only
+  when every serving core and web-ng replica reports a version with the Horizon-backed MCP modes, so no replica still serving the Dgraph analyses loses its inputs.
 
 ## Impact
 

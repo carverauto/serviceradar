@@ -9,17 +9,21 @@ Each published peer notification SHALL carry:
 
 The collector SHALL publish a router's connection as `connected` on BMP
 Initiation and periodically while the connection stays up, and as `disconnected`
-on Termination or connection loss.
+on Termination or connection loss. Every connection message SHALL carry a
+connection id that the collector generates for each accepted BMP connection;
+periodic messages SHALL repeat the current id.
 
 Each session record SHALL hold:
 - the last reported state, the time of the last transition and the last reason code;
 - a confidence of `live` or `unknown`;
 - the joined device and interface, when the join is unambiguous.
 
-A session's confidence SHALL be `live` while its router's BMP connection is up
-and the session has reported a Peer Up or a transition since that connection was
-established, however long it then goes without a transition. A `connected`
-message alone SHALL NOT restore a session's prior state or confidence. When the router disconnects,
+A session's confidence SHALL be `live` while its router's current BMP connection
+is up and the session has reported a Peer Up or a transition on that connection,
+however long it then goes without a transition. A `connected` message with a new
+connection id for a router SHALL make every session of that router `unknown`,
+whether or not a `disconnected` was delivered; a `connected` message repeating
+the current id SHALL NOT change any session. When the router disconnects,
 or its periodic connection messages stop, every session of that router SHALL
 become `unknown` and keep its last reported state. Replayed Peer Up notifications
 SHALL NOT create duplicate records. A session record SHALL be retired after it
@@ -51,9 +55,17 @@ deleted.
 - **AND** no duplicate session records exist
 
 #### Scenario: Reconnect without replay
-- **WHEN** a router reconnects and publishes `connected`, but does not replay Peer Up for a session that was `up` before the disconnect
+- **WHEN** a router reconnects and the collector publishes `connected` with a new connection id, but the router does not replay Peer Up for a session that was `up` before
 - **THEN** that session record keeps confidence `unknown`
 - **AND** it becomes `live` only when the router reports Peer Up or another transition for it
+
+#### Scenario: Reconnect without a delivered disconnect
+- **WHEN** the collector restarts without publishing `disconnected`, and the router reconnects before its liveness deadline, producing `connected` with a new connection id
+- **THEN** every session record of that router has confidence `unknown` until the router reports it on the new connection
+
+#### Scenario: Heartbeat
+- **WHEN** the collector publishes a periodic `connected` message repeating the router's current connection id
+- **THEN** no session record changes
 
 #### Scenario: Same neighbour in two VRFs
 - **WHEN** a router reports sessions to the same peer address and ASN under two different peer distinguishers

@@ -18,7 +18,8 @@ callers alike.
 
 These modes SHALL keep their existing graph-store implementation until this
 switch is deployed, and the Horizon projection SHALL NOT be narrowed or pruned
-before it.
+until every serving core and web-ng replica reports a version with the
+Horizon-backed modes.
 
 When Horizon is not configured, these modes SHALL return a `horizon_not_configured`
 error. When the configured Horizon does not provide the endpoint, they SHALL
