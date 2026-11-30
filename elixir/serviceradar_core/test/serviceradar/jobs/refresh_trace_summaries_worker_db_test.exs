@@ -72,17 +72,20 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorkerDbTest do
   end
 
   describe "a run on the partitioned warehouse layout" do
-    test "with nothing ingested commits the run's end as the watermark" do
+    # The run's end is the settle margin behind its clock, so a span batch
+    # stamped just before the run and still committing is left to the next
+    # run instead of landing in this one's write.
+    test "with nothing ingested commits the run's end, the settle margin behind its clock" do
       partitioned_warehouse!(fn _sql -> {:ok, %{num_rows: 0, rows: []}} end)
       watermark = stored_watermark()
-      started = DateTime.utc_now()
+      started = DateTime.shift(DateTime.utc_now(), second: -30)
 
       assert :ok = RefreshTraceSummariesWorker.perform(%Oban.Job{})
 
       committed = stored_watermark()
       assert DateTime.after?(committed, watermark)
       assert DateTime.compare(committed, started) != :lt
-      assert DateTime.compare(committed, DateTime.utc_now()) != :gt
+      assert DateTime.compare(committed, DateTime.shift(DateTime.utc_now(), second: -30)) != :gt
     end
 
     test "that fails leaves the watermark as it was" do

@@ -39,9 +39,8 @@
 - [ ] 3.2 One summary builder for the partitioned layout: select
       the spans ingested in the window that arrived at most four hours
       after their event time (`timestamp >= created_at - H`, with the
-      implied `timestamp >= from - H` for pruning), each window derived from the
-      committed watermark and the run's end committed as the watermark, so
-      a retry after a failed run selects the same spans;
+      implied `timestamp >= from - H` for pruning). Use the refresh window and
+      watermark defined in the [SRQL requirement](specs/srql/spec.md);
       assign each selected span to the row, among those whose window
       `[day - H, day + 1 day + H)` contains it, with the smallest
       `(created_at, day)`; give the rest candidate rows on the date of the

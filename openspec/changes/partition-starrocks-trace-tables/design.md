@@ -134,14 +134,11 @@ property of the span, not of the window, so one ingest time gets the same
 answer in its first window, in the 120-second replay overlap that reads it
 again, in a retry and in the trailing probe. Every statement also carries
 the bound the rule implies, `timestamp >= from - H`, for partition pruning,
-and the selected-date bounds below. Every refresh chunk's window derives
-from the committed watermark only: the first starts the replay overlap
-before it, each later one where the previous ended, and the work gate, the
-write and its post-write check all use that chunk's window. A successful
-run commits its end as the watermark, so an idle warehouse advances and a
-summarized span ages out of the window; a failed run commits nothing, so its
-retry recomputes the same windows. The trailing probe counts the spans
-ingested after the watermark under the same rule. With no watermark stored,
+and the selected-date bounds below. The [SRQL requirement](specs/srql/spec.md)
+defines the refresh window and watermark. Within that window, each chunk
+starts where the previous one ended. The work gate, write and post-write
+check all use that chunk's bounds. The trailing probe uses the settled
+cutoff and the same eligibility rule. With no watermark stored,
 the first partitioned run, past the advisory lock and the refresh-interval
 check, stores the initial one and ends, so no run writes from a moving
 clock; the legacy path keeps staging's watermark read.
