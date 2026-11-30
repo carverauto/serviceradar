@@ -25,9 +25,8 @@ provides the egress status, shared-fate and customer-cone endpoints, and it SHAL
 be documented. No runtime readiness gate is applied to the configured Horizon.
 
 These modes SHALL keep their existing graph-store implementation until this
-switch is deployed, and the Horizon projection SHALL NOT be narrowed or pruned
-until every serving core and web-ng replica reports a version with the
-Horizon-backed modes.
+switch is deployed. The [projection and prune requirements](../horizon-egress-topology/spec.md)
+define the rollout gate that preserves their graph inputs during the switch.
 
 When Horizon is not configured, these modes SHALL return a `horizon_not_configured`
 error. When the configured Horizon does not provide the endpoint, they SHALL

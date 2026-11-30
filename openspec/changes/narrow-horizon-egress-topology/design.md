@@ -246,19 +246,16 @@ page it is deleting, at delete time, so an entity that became eligible after the
 page was read is kept.
 
 The sweep ships with the egress-only filter, after the MCP switch (Decision 5).
-Both are enabled only when every serving core and web-ng replica reports a version with the Horizon-backed MCP modes. This reuses the
-all-replicas version gate below, extended to the web-ng replicas that serve MCP,
-so no replica still serving the Dgraph analyses loses its inputs mid-rollout.
+The [projection rollout gate](specs/horizon-egress-topology/spec.md#requirement-egress-only-horizon-graph-projection)
+reuses the existing all-replicas version check and includes the web-ng replicas
+that serve MCP, preserving the inputs to the Dgraph analyses during rollout.
 It never deletes on a stale lookup result: a delete whose eligibility depends on
 the egress status lookup is deferred until the lookup has succeeded for the
 current egress inputs (addresses and upstream ASNs). After an input change, or
 while Horizon is failing, those deletes wait for a later pass.
 
-During a rolling upgrade, old core replicas still run the full projector and
-would recreate what the sweep removes. The sweep therefore starts only once every
-core replica in the cluster reports the new version. It then runs as a recurring
-pass, not a one-shot migration, so a later pass removes anything an old replica
-recreated before it stopped.
+Old core replicas can still write out-of-set entities during a rolling upgrade.
+Recurring passes remove anything an old replica recreated before it stopped.
 
 The sweep is paced by a delete budget per interval. Ingestion and reads continue
 while it runs. Its watermark is stored, so a restart resumes the current pass.
@@ -290,7 +287,7 @@ value-log GC. No operator step is required.
 2. After the `serviceradar-commercial` endpoints are deployed: add the scoped
    `HorizonProxy` allowlist entries and switch the MCP modes to Horizon.
 3. Only after step 2: ship the egress-only projection filter, with the egress
-   status lookup, and the recurring prune sweep. Both enable only when every serving core and web-ng replica reports a version with the Horizon-backed MCP modes.
+   status lookup, and the recurring prune sweep under the gate in Decision 6.
 4. Delete the Dgraph SPOF and cone code.
 
 Narrowing and pruning MUST NOT ship before the MCP switch. Each step is backward

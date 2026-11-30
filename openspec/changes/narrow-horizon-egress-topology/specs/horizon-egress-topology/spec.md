@@ -132,15 +132,12 @@ carry the sources it was derived from.
 ### Requirement: Online Prune of Out-of-Set External Entities
 The system SHALL remove external nodes, prefix records and edges outside the egress set, including interface attachments to out-of-set entities, with a throttled, recurring background sweep.
 Each delete SHALL re-check egress-set membership at delete time and SHALL keep an
-entity that is in the set at that moment. The sweep SHALL NOT be enabled until
-every serving core and web-ng replica reports a version whose MCP
-`shared_fate_spofs` and `customer_cone` modes are served by Horizon, and
-SHALL defer any delete whose eligibility depends on an egress status lookup that
-has not succeeded for the current egress inputs; it SHALL NOT delete on a stale
-lookup result. It
-SHALL start only when every core replica runs a version with the egress-only
-projector, and SHALL keep running
-in later passes so that entities an older replica recreated are removed. The
+entity that is in the set at that moment. The sweep SHALL follow the rollout gate
+in [Egress-Only Horizon Graph Projection](#requirement-egress-only-horizon-graph-projection)
+and SHALL start only when every core replica runs a version with the egress-only
+projector. It SHALL defer any delete whose eligibility depends on an egress
+status lookup until the lookup succeeds for the current inputs. It SHALL keep
+running in later passes to remove entities an older replica recreated. The
 sweep SHALL NOT block startup, stop ingestion, or make graph reads fail. It SHALL
 persist its progress so that a restart resumes the current pass.
 

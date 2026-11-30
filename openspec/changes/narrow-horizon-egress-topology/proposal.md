@@ -84,11 +84,9 @@ graph, which Horizon owns, so Horizon should compute them.
   Horizon configured.
 - **Prune the existing mirror online.** A throttled, recurring background sweep
   SHALL delete external nodes, prefix records and edges that the narrowed
-  projection no longer owns. Each delete re-checks membership, the sweep starts
-  only when every core replica runs the new version, and ingestion and reads stay
-  up throughout. A delete that depends on an egress lookup not yet resolved for
-  the current egress inputs is deferred. The egress-only filter and the sweep are enabled only
-  when every serving core and web-ng replica reports a version with the Horizon-backed MCP modes, so no replica still serving the Dgraph analyses loses its inputs.
+  projection no longer owns. The sweep keeps ingestion and graph reads available
+  throughout. The [projection and prune requirements](specs/horizon-egress-topology/spec.md)
+  define the shared rollout gate and the conditions for deleting an entity.
 
 ## Impact
 
