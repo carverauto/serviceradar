@@ -1,3 +1,22 @@
+# ServiceRadar v1.8.2
+
+This patch release stops the partitioned StarRocks trace summary refresh from failing on spans still being written, and makes the agent acknowledge plugin telemetry only after it is durably spooled.
+
+## Highlights
+
+- **Trace summaries:** On the day-partitioned trace layout, each
+  summary refresh now ends 30 seconds behind its clock, so span
+  batches still committing when it starts are visible to it. A run
+  no longer fails with `:trace_summaries_bounds_missed` when a
+  batch lands mid-write. New traces reach the list about 30 seconds
+  later. The legacy layout is unchanged (#7169).
+- **Agent plugin telemetry:** The telemetry host call returns
+  success only after the batch is written to the durable edge
+  spool under its signed grant, so a plugin that advances its
+  checkpoint no longer loses accepted telemetry on backpressure or
+  restart. A failed admission rolls back condition transitions so
+  a retry delivers the initial observation (#7171).
+
 # ServiceRadar v1.8.1
 
 This patch release makes every third-party image in the Helm chart mirrorable through an authenticated registry, adds **day-partitioned StarRocks trace tables** for new warehouses together with partition-pruned trace reads, and fixes performance and reliability defects found on the demo deployment: a Dgraph write storm in the Horizon external-topology projection, alert admission contention, unbounded StarRocks queries, and topology worlds that stopped publishing once external nodes were present.
