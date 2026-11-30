@@ -489,12 +489,12 @@ defmodule ServiceRadar.Analytics.StarRocks.Retention do
 
   # The tables a dataset owns only on some warehouse layout: the trace summary
   # table is partitioned, and so retained here, only on the partitioned trace
-  # layout. The layout is read through the applier's own connection.
+  # layout. The layout is read through the applier's own connection; until
+  # both trace tables exist the dataset stays pending and is retried.
   defp layout_tables(:traces, query) do
     case TraceLayout.current(query: query) do
       {:ok, :partitioned} -> {:ok, [@partitioned_trace_summaries]}
       {:ok, :legacy} -> {:ok, []}
-      {:error, :no_trace_tables} -> {:ok, []}
       {:error, reason} -> {:error, @partitioned_trace_summaries, reason}
     end
   end
@@ -529,7 +529,8 @@ defmodule ServiceRadar.Analytics.StarRocks.Retention do
   # The Frontend did not answer, or a schema change on the table has to finish
   # first: the value is still on its way. Anything else is the warehouse
   # refusing it, which is retried too but shown as a failure.
-  defp failure_status(reason) when reason in [:connect_failed, :starrocks_mysql_not_started],
+  defp failure_status(reason)
+       when reason in [:connect_failed, :starrocks_mysql_not_started, :no_trace_tables],
     do: "pending"
 
   defp failure_status(reason) do
@@ -552,6 +553,9 @@ defmodule ServiceRadar.Analytics.StarRocks.Retention do
   defp format_error({:starrocks_mysql, message}) when is_binary(message), do: message
   defp format_error(:connect_failed), do: "the StarRocks Frontend did not answer"
   defp format_error(:starrocks_mysql_not_started), do: "the StarRocks connection is not started"
+
+  defp format_error(:no_trace_tables),
+    do: "the trace span and summary tables are not both created yet"
   defp format_error(reason), do: inspect(reason)
 
   defp maybe_log_outcome(dataset, row, %{status: "applied", days: days}) do

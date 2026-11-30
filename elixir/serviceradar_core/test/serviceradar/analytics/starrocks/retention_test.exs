@@ -89,12 +89,26 @@ defmodule ServiceRadar.Analytics.StarRocks.RetentionTest do
     end)
   end
 
+  @trace_tables_sql "SELECT TABLE_NAME, SORT_KEY, PRIMARY_KEY FROM information_schema.tables_config"
+
+  # Answers every statement with `result`, except the trace layout read,
+  # which sees both trace tables on the legacy layout.
   defp recording_query(result \\ {:ok, %{}}) do
     parent = self()
 
-    fn sql ->
-      send(parent, {:sql, sql})
-      if is_function(result, 0), do: result.(), else: result
+    fn
+      @trace_tables_sql <> _ ->
+        {:ok,
+         %{
+           rows: [
+             ["otel_traces", "trace_id, timestamp", "trace_id, span_id, timestamp"],
+             ["otel_trace_summaries", "timestamp", "trace_id"]
+           ]
+         }}
+
+      sql ->
+        send(parent, {:sql, sql})
+        if is_function(result, 0), do: result.(), else: result
     end
   end
 
@@ -306,6 +320,48 @@ defmodule ServiceRadar.Analytics.StarRocks.RetentionTest do
         assert %{last_applied_status: "applied", last_applied_days: 30} = FakeStore.row("traces")
         stop_supervised!(FakeStore)
       end
+    end
+
+    test "traces stay pending and are retried while the summary table is not yet created" do
+      # A fresh install's migrator creates otel_traces before
+      # otel_trace_summaries; a reconcile between the two must not record the
+      # dataset applied, or the summary table created next keeps its default.
+      start_supervised!({FakeStore, applied_rows()})
+      FakeStore.put("traces", %{days: 3, last_applied_status: "pending"})
+      summaries = :atomics.new(1, [])
+      warehouse = warehouse_query(%{"otel_traces" => 365}, {:ok, %{}})
+
+      query = fn
+        @trace_tables_sql <> _ ->
+          spans = ["otel_traces", "timestamp, trace_id", "trace_id, span_id, timestamp"]
+
+          rows =
+            if :atomics.get(summaries, 1) == 1,
+              do: [spans, ["otel_trace_summaries", "timestamp", "trace_id, day"]],
+              else: [spans]
+
+          {:ok, %{rows: rows}}
+
+        sql ->
+          warehouse.(sql)
+      end
+
+      opts = [store: FakeStore, seeds: Env.default_retention_days(), query: query]
+
+      assert :retry = Retention.reconcile(opts)
+
+      assert %{last_applied_status: "pending", last_applied_days: 365, last_applied_error: error} =
+               FakeStore.row("traces")
+
+      assert error =~ "not both created"
+      _ = sent_sql()
+
+      :atomics.put(summaries, 1, 1)
+      assert :ok = Retention.reconcile(opts)
+
+      alter = ~s|ALTER TABLE `otel_trace_summaries` SET ("partition_live_number" = "3")|
+      assert alter in sent_sql()
+      assert %{last_applied_status: "applied", last_applied_days: 3} = FakeStore.row("traces")
     end
 
     test "a schema change running on the table leaves the dataset pending, not failed" do
