@@ -235,7 +235,16 @@ defmodule ServiceRadar.Observability.TelemetryIndexRead do
     with {:ok, where} <- where_clause(query.filter, available),
          {:ok, order} <- order_clause(query.sort, available) do
       where = with_day_bounds(where, day_bounds(table, layout, query.filter))
-      sql = build_sql(table, layout, select_attributes, where, order, query.limit, query.offset)
+      sql =
+        build_sql(
+          table,
+          layout,
+          select_attributes,
+          where,
+          {order, query.sort},
+          query.limit,
+          query.offset
+        )
 
       case execute_warehouse(sql, query.context, opts) do
         {:ok, %{columns: columns, rows: rows}} when is_list(rows) ->
@@ -354,25 +363,71 @@ defmodule ServiceRadar.Observability.TelemetryIndexRead do
   defp count_expression("otel_trace_summaries", :partitioned), do: "COUNT(DISTINCT `trace_id`)"
   defp count_expression(_table, _layout), do: "COUNT(*)"
 
-  defp source("otel_trace_summaries" = table, :partitioned, where) do
-    "(SELECT * FROM (SELECT s.*, ROW_NUMBER() OVER (PARTITION BY s.`trace_id` " <>
-      "ORDER BY s.`timestamp` DESC, s.`day` DESC) AS trace_row FROM (SELECT * FROM " <>
-      filtered(table, where) <> ") s) ranked WHERE trace_row = 1) trace_summaries"
+  # The page of the partitioned summary table is chosen over trace keys and
+  # the sort columns alone: each trace's newest matching row is ranked, the
+  # page is cut, and only then is the response read, for the rows on it.
+  defp build_sql(
+         "otel_trace_summaries" = table,
+         :partitioned,
+         select_attributes,
+         where,
+         {order, sort},
+         limit,
+         offset
+       ) do
+    keys =
+      ["trace_id", "day", "timestamp" | sort_columns(sort)]
+      |> Enum.uniq()
+      |> Enum.map_join(", ", &"`#{&1}`")
+
+    page =
+      [
+        "SELECT #{keys} FROM (SELECT #{keys}, ROW_NUMBER() OVER (PARTITION BY `trace_id` " <>
+          "ORDER BY `timestamp` DESC, `day` DESC) AS trace_row FROM #{filtered(table, where)}) " <>
+          "ranked WHERE trace_row = 1",
+        order,
+        limit_offset_sql(limit, offset)
+      ]
+      |> Enum.reject(&is_nil/1)
+      |> Enum.join(" ")
+
+    [
+      "SELECT",
+      Enum.map_join(select_attributes, ", ", &"`#{&1.name}`"),
+      "FROM (SELECT",
+      Enum.map_join(select_attributes, ", ", &"s.`#{&1.name}`"),
+      "FROM (#{page}) page JOIN (SELECT * FROM #{filtered(table, where)}) s",
+      "ON s.`trace_id` = page.`trace_id` AND s.`day` = page.`day`) trace_summaries",
+      order
+    ]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.join(" ")
   end
 
-  defp source(table, _layout, where), do: filtered(table, where)
-
-  defp build_sql(table, layout, select_attributes, where, order, limit, offset) do
+  defp build_sql(table, _layout, select_attributes, where, {order, _sort}, limit, offset) do
     [
       "SELECT",
       Enum.map_join(select_attributes, ", ", &"`#{&1.name}`"),
       "FROM",
-      source(table, layout, where),
+      filtered(table, where),
       order,
       limit_offset_sql(limit, offset)
     ]
     |> Enum.reject(&is_nil/1)
     |> Enum.join(" ")
+  end
+
+  defp sort_columns(sort) do
+    sort
+    |> List.wrap()
+    |> Enum.map(fn
+      {field, _direction} -> field
+      field -> field
+    end)
+    |> Enum.map(fn
+      %Ref{} = ref -> to_string(Ref.name(ref))
+      field -> to_string(field)
+    end)
   end
 
   defp execute_warehouse(sql, context, opts) do
