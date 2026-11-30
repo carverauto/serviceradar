@@ -8346,6 +8346,27 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     Map.get(log, "observed_timestamp") || Map.get(log, "timestamp")
   end
 
+  # The query's time window as SRQL itself reads it (`time:` or `timeframe:`,
+  # absolute ranges included), as a `time:` value, or nil when it has none.
+  defp query_time_window(query) do
+    with {:ok, json} <- ServiceRadarWebNG.SRQL.Native.parse_ast(query),
+         {:ok, %{"time_filter" => %{"type" => type} = spec}} <- Jason.decode(json) do
+      time_window_value(type, Map.get(spec, "value"))
+    else
+      _ -> nil
+    end
+  end
+
+  defp time_window_value("relative_minutes", n), do: "last_#{n}m"
+  defp time_window_value("relative_hours", n), do: "last_#{n}h"
+  defp time_window_value("relative_days", n), do: "last_#{n}d"
+  defp time_window_value("today", _value), do: "today"
+  defp time_window_value("yesterday", _value), do: "yesterday"
+  defp time_window_value("absolute", %{"start" => from, "end" => to}), do: "[#{from},#{to}]"
+  defp time_window_value("absolute_open_end", %{"start" => from}), do: "[#{from},]"
+  defp time_window_value("absolute_open_start", %{"end" => to}), do: "[,#{to}]"
+  defp time_window_value(_type, _value), do: nil
+
   defp extract_time_from_query(""), do: nil
 
   defp extract_time_from_query(query) when is_binary(query) do
@@ -8528,7 +8549,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     scope = Map.get(socket.assigns, :current_scope)
     query = socket.assigns |> Map.get(:srql, %{}) |> Map.get(:query) |> to_string()
     service_scope = socket |> service_stats_scope() |> trace_cards_scope()
-    window = extract_time_from_query(query) || "last_24h"
+    window = query_time_window(query) || @rollup_cards_window
     rollup_status = Task.async(fn -> Stats.trace_rollup_status() end)
     {trace_stats, trace_latency, cards_window} = load_trace_summary_cards(srql_module, scope, service_scope, window)
 

@@ -260,6 +260,30 @@ defmodule ServiceRadarWebNGWeb.LogLive.ServicePickerTest do
       refute card_query(lv, "traces-card-errors") =~ "time:last_24h"
     end
 
+    # SRQL reads `timeframe:` as `time:`, and an absolute range may hold a
+    # space after its comma; the cards count, and link to, that same window.
+    for {label, clause, window} <- [
+          {"timeframe preset", "timeframe:last_6h", "last_6h"},
+          {"absolute range with a space", "time:[2026-11-29T08:00:00Z, 2026-11-29T10:00:00Z]",
+           "[2026-11-29T08:00:00Z,2026-11-29T10:00:00Z]"}
+        ] do
+      @clause clause
+      @window window
+      test "the cards count and list the query's #{label} window", %{conn: conn} do
+        q = ~s(in:otel_trace_summaries #{@clause} sort:timestamp:desc service_name:"billing")
+        {:ok, lv, _html} = live(conn, ~p"/observability/traces?#{%{q: q}}")
+        render_async(lv)
+
+        assert ~s|in:otel_trace_summaries time:#{@window} service_name:"billing" stats:"count() as total"| in srql_queries()
+        assert has_element?(lv, "#traces-card-total", "1")
+
+        for card <- ~w(traces-card-total traces-card-successful traces-card-errors traces-card-error-rate) do
+          assert card_query(lv, card) =~ "time:#{@window}"
+          refute card_query(lv, card) =~ "last_24h"
+        end
+      end
+    end
+
     test "unfiltered, every trace card still comes from the rollup", %{conn: conn} do
       {:ok, lv, _html} = live(conn, ~p"/observability/traces?#{%{q: "in:otel_trace_summaries time:last_6h"}}")
       render_async(lv)
