@@ -428,7 +428,8 @@ exits nonzero if any of these checks stays at zero: span count and distinct trac
 
 All tables live in CNPG (TimescaleDB hypertables), except `otel_metrics`,
 `otel_metric_points`, `otel_traces` and `otel_trace_summaries`: with the optional
-StarRocks warehouse enabled, EventWriter writes those to the warehouse only. SRQL
+StarRocks warehouse enabled, EventWriter writes spans and metrics to the warehouse
+only, and the summary worker derives trace summaries there. SRQL
 and the `/api/v2` JSON:API indexes read them from there, retained by the `otel`
 (metrics) and `traces` (spans and summaries) datasets in Settings -> System ->
 Data retention, seeded from `STARROCKS_RETENTION_DAYS_OTEL` and
@@ -446,21 +447,23 @@ of the defaults below. Retention for tables that stay on CNPG is enforced by the
 | `logs` | OTLP logs and syslog/GELF, with `trace_id`/`span_id` when the SDK provides them | 30 days |
 | `otel_service_catalog` | One row per `service.name` with a last-seen time per signal. Feeds the observability service filter; kept best-effort by EventWriter after logs, traces and metrics persist, and pruned daily | 30 days since last seen |
 
-CNPG stores one summary row per trace. StarRocks has two summary layouts, and
-ServiceRadar reads which one a warehouse has from the table itself:
+CNPG stores one summary row per trace. ServiceRadar detects the StarRocks
+trace layout from both trace tables:
 
 - **Partitioned.** A warehouse created with this release partitions `otel_trace_summaries` by a fixed
   UTC day and sorts `otel_traces` by time. A trace can have several summary
   rows, keyed by trace ID and the day assigned when each row is created.
   Summaries expire by that day under the `traces` retention. A summary can
   expire before some of its spans.
-- **Legacy.** A warehouse created before this release keeps its existing
-  tables, unchanged: one summary row per trace, pruned by the summary worker
-  to the `traces` retention.
+- **Legacy.** A warehouse that already applied the earlier trace schema stays
+  on that layout, even if its trace tables are empty. The summary worker
+  prunes its single summary row per trace according to the `traces` retention.
 
-On both, the StarRocks JSON:API index uses the trace ID as the resource ID and
-returns one summary per trace, the newest matching one; `day` is null on the
-legacy layout.
+The JSON:API summary index uses the trace ID as the resource ID. On the
+partitioned layout it returns the newest matching summary for each trace,
+with its `day`. On legacy StarRocks and CNPG, `day` is null. The field is
+available for selection on every backend. Filtering and sorting by `day`
+are unsupported.
 
 Successful nonempty span writes request an Oban summary refresh - immediate on CNPG-only installs, coalesced behind the warehouse minimum interval when the warehouse is enabled (see `RefreshTraceSummariesWorker.refresh_interval_seconds/0`). Pending
 requests are coalesced, and ingest during an executing refresh can queue a follow-up.
