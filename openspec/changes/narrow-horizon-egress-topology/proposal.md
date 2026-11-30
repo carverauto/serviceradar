@@ -29,47 +29,58 @@ graph, which Horizon owns, so Horizon should compute them.
   - the prefixes that cover this deployment's egress addresses;
   - the status of both (outage, RTBH, RPKI).
 
-  Eligibility is decided per snapshot row against current interface data, so the
-  order in which snapshot shards arrive does not matter. Everything else in a
-  Horizon snapshot is acknowledged without a graph write.
-- **Upstream ASN derivation without Horizon probe paths.** Each egress interface
-  is stitched to its upstream ASN by, in order:
+  The covering prefixes and their origin ASNs are discovered with Horizon's egress
+  status lookup by egress address, which also returns their current status and
+  attributes. Membership therefore depends neither on the order in which snapshot
+  shards arrive nor on rows an earlier snapshot projected. Snapshot rows only
+  refresh entities already in the set; everything else in a Horizon snapshot is
+  acknowledged without a graph write.
+- **Upstream ASN derivation without Horizon probe paths.** The primary upstream
+  of each egress interface is chosen by, in order:
   1. the operator setting `egress_upstream_asn`;
-  2. the peer ASN of an eBGP session that BMP has reported on that interface. The
-     edge is kept while the session is down, so a failed upstream shows as down
-     instead of disappearing;
+  2. the peer ASN of an eBGP session that BMP has reported on that interface;
   3. the origin ASN of the most specific Horizon prefix that covers the interface's
      global address, as today.
 
-  Today, automatic stitching works only when one of Horizon's probe paths happened
-  to cross a covering prefix.
+  BMP-observed sessions to other ASNs remain as separate secondary edges marked
+  `bmp`. A BMP edge is kept while its sessions are down, so a failed upstream shows
+  as down instead of disappearing. Today, automatic stitching works only when one
+  of Horizon's probe paths happened to cross a covering prefix.
 - **BGP session health from BMP (new).** `bmp-collector` SHALL publish BMP Peer
-  Up and Peer Down, and the state of each router's BMP connection. Today it decodes
-  Peer Up/Down and drops them, because it runs without a state store. EventWriter
-  SHALL keep a current-state projection per session, keyed by router address, BMP
-  peer type, peer distinguisher, peer address and peer ASN. Confidence in a
-  session's state follows the router's BMP connection: when the connection is
-  lost, that router's sessions become `unknown`. The projection is joined to the
-  ServiceRadar device that owns the router address, and to the egress interface
-  whose subnet contains the peer address.
+  Up and Peer Down on `arancini.peers.>`, and the state of each router's BMP
+  connection on `arancini.routers.>`. Today it decodes Peer Up/Down and drops
+  them, because it runs without a state store. Both subject families are bound to
+  the collector's JetStream stream, the collector's publish permissions are
+  widened by exactly those two families, and EventWriter consumes both.
+  EventWriter SHALL keep a current-state projection per session, keyed by router
+  address, BMP peer type, peer distinguisher, peer address and peer ASN.
+  Confidence in a session's state follows the router's BMP connection: when the
+  connection is lost, that router's sessions become `unknown`. The projection is
+  joined to the ServiceRadar device that owns the router address, and to the
+  egress interface whose subnet contains the peer address.
 - **Atlas egress health.** The Atlas Internet egress layer SHALL show each egress
   edge as router, then interface, then upstream ASN, with one edge per interface
   and upstream ASN. The edge's health combines the state of its BGP sessions from
   BMP with Horizon status for the upstream ASN and our own prefixes, and is
   reported as healthy, degraded, down or unknown.
 - **MCP shared fate and customer cone served by Horizon.** Once the Horizon
-  endpoints are deployed, these modes SHALL call them through `HorizonProxy`,
-  passing this deployment's upstream ASNs and egress prefixes and the existing MCP
-  inputs (`seed`, `max_hops`, `limit`, `min_targets`) with their current bounds.
-  When Horizon is not configured, they SHALL return `horizon_not_configured`. The
-  Dgraph implementations (`external_spof.rs`, `query_customer_cone`) stay in place
-  until the switch, and are removed only after it. **BREAKING** for MCP clients
-  that relied on these modes without Horizon configured.
+  endpoints are deployed, these modes SHALL call them through `HorizonProxy` with
+  the existing MCP inputs (`seed`, `max_hops`, `limit`, `min_targets`) and their
+  current bounds. For the egress status, shared-fate and customer-cone endpoints,
+  `HorizonProxy` itself builds the ASN, prefix and address scope from this
+  deployment's egress data, rejects caller-supplied scope or customer-target
+  fields, and validates the permitted inputs, for MCP and HTTP proxy callers
+  alike. When Horizon is not configured, the modes SHALL return
+  `horizon_not_configured`. The Dgraph implementations (`external_spof.rs`,
+  `query_customer_cone`) stay in place until the switch, and are removed only
+  after it. **BREAKING** for MCP clients that relied on these modes without
+  Horizon configured.
 - **Prune the existing mirror online.** A throttled, recurring background sweep
   SHALL delete external nodes, prefix records and edges that the narrowed
   projection no longer owns. Each delete re-checks membership, the sweep starts
   only when every core replica runs the new version, and ingestion and reads stay
-  up throughout.
+  up throughout. The egress-only filter and the sweep ship only after the MCP
+  modes have switched to Horizon, so the Dgraph analyses never lose their inputs.
 
 ## Impact
 
@@ -79,8 +90,9 @@ graph, which Horizon owns, so Horizon should compute them.
   - `mcp` (ADDED: Horizon-served blast-radius modes);
   - `topology-god-view` (ADDED: egress edge health).
 - Affected code:
-  - `rust/bmp-collector` (Peer Up/Down and connection-state publish);
-  - EventWriter `analytics_signals.ex` and a new BMP session projection;
+  - `rust/bmp-collector` (Peer Up/Down and connection-state publish, stream subjects);
+  - collector publish permissions in `helm/serviceradar/templates/_nats_static_users.tpl` and `edge/managed_component_nats_permissions.ex`;
+  - EventWriter `config.ex`, `pipeline.ex`, `analytics_signals.ex` and a new BMP session projection;
   - `horizon_topology.ex`, `external_projection.ex`, `egress_stitch.ex`;
   - in `rust/dgraph-topology`: `external_writes.rs`, `external_reads.rs`, `external_spof.rs` (removed after the switch), `types/external.rs`;
   - `topology_atlas_nif`;
@@ -89,7 +101,9 @@ graph, which Horizon owns, so Horizon should compute them.
 - Cross-repo dependency and ordering: the Horizon endpoints for egress status,
   shared fate and customer cone are specified and built first, in
   `carverauto/serviceradar-commercial` (`add-horizon-egress-scoped-analyses`).
-  The MCP switch, the removal of the Dgraph SPOF and cone code, and the status
-  lookup for newly eligible entities land only after those endpoints are deployed.
-  Until then the MCP modes keep working on their current Dgraph implementation.
+  Rollout order: (1) BMP session state, the health function and Atlas health on
+  the current projection; (2) after those endpoints are deployed, the MCP switch
+  to Horizon; (3) only then the egress-only projection filter and the prune sweep;
+  (4) removal of the Dgraph SPOF and cone code. Until step 2 the MCP modes keep
+  working on their current Dgraph implementation over the full projection.
 - Ships in the same release as, or after, #7164's write-storm fix.

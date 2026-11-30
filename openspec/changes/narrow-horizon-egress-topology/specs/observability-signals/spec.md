@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: BMP Peer Session State
-The BMP collector SHALL publish BMP Peer Up and Peer Down notifications, and the state of each router's BMP connection, to NATS JetStream. EventWriter SHALL maintain a current-state record per BGP session keyed by router address, BMP peer type, peer distinguisher, peer address and peer ASN.
+The BMP collector SHALL publish BMP Peer Up and Peer Down notifications on `arancini.peers.>`, and the state of each router's BMP connection on `arancini.routers.>`, to NATS JetStream. Both subject families SHALL be bound to the collector's JetStream stream, and the collector's publish permissions SHALL be extended by exactly those two subject families. EventWriter SHALL consume both, and SHALL maintain a current-state record per BGP session keyed by router address, BMP peer type, peer distinguisher, peer address and peer ASN.
 Each published peer notification SHALL carry:
 - the router address, BMP peer type, peer distinguisher, peer address, peer BGP ID and peer ASN;
 - the local ASN when present;
@@ -32,6 +32,11 @@ deleted.
 #### Scenario: Stable session stays live
 - **WHEN** a session has been established for a week without a transition, and its router's BMP connection is up
 - **THEN** the session record shows `up` with confidence `live`
+
+#### Scenario: Router connection message delivered
+- **WHEN** the BMP collector publishes a `disconnected` message on `arancini.routers.<router_ip>`
+- **THEN** NATS accepts the publish into the collector's stream
+- **AND** EventWriter consumes it and marks that router's sessions `unknown`
 
 #### Scenario: Router disconnects
 - **WHEN** a router's BMP connection is lost

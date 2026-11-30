@@ -5,9 +5,20 @@ Once the configured Horizon provides the egress shared-fate and customer-cone en
 The request scope SHALL be the deployment's upstream ASNs and egress prefixes,
 sent only to the deployment's own configured Horizon and without a customer
 target. The modes SHALL keep their existing inputs and bounds: `seed`, `max_hops`
-(1..8, default 4), `limit` (1..200, default 50) and `min_targets` (1..200,
-default 2). The MCP route and the HorizonProxy entries for these endpoints SHALL
-require `observability.events.view`.
+(1..8, default 4, sent as Horizon `max_depth`), `limit` (1..200, default 50) and
+`min_targets` (1..200, default 2). The MCP route and the HorizonProxy entries for
+these endpoints SHALL require `observability.events.view`.
+
+For the egress status, shared-fate and customer-cone endpoints, HorizonProxy
+SHALL construct the ASN, prefix and address scope from the deployment's egress
+data, SHALL reject a request that carries caller-supplied scope or
+customer-target fields, and SHALL validate `seed`, `max_hops`, `limit` and
+`min_targets` against the bounds above. This applies to MCP and HTTP proxy
+callers alike.
+
+These modes SHALL keep their existing graph-store implementation until this
+switch is deployed, and the Horizon projection SHALL NOT be narrowed or pruned
+before it.
 
 When Horizon is not configured, these modes SHALL return a `horizon_not_configured`
 error. When the configured Horizon does not provide the endpoint, they SHALL
@@ -22,6 +33,16 @@ either case.
 #### Scenario: Customer cone keeps its inputs
 - **WHEN** a client requests `customer_cone` with seed `asn:64500`, `max_hops` 3 and `limit` 20
 - **THEN** Horizon is asked for the cone of ASN 64500 with depth 3 and limit 20
+
+#### Scenario: Caller-supplied scope through the HTTP proxy
+- **WHEN** a client with `observability.events.view` posts to the shared-fate endpoint through the Horizon proxy with its own list of ASNs or prefixes, or a customer target
+- **THEN** the request is rejected
+- **AND** nothing is sent to Horizon
+
+#### Scenario: Out-of-bounds input
+- **WHEN** a client requests `customer_cone` with `max_hops` 9
+- **THEN** the request is rejected
+- **AND** nothing is sent to Horizon
 
 #### Scenario: Missing permission
 - **WHEN** a client without `observability.events.view` requests `shared_fate_spofs`

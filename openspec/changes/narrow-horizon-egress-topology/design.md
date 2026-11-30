@@ -43,49 +43,58 @@ Non-goals:
 
 ### Decision 1: The egress set is defined by ServiceRadar, row by row
 An external entity is projected only when a ServiceRadar-owned fact references it:
-- an egress interface's upstream ASN, from any of the three derivation sources;
-- an egress prefix, meaning a Horizon prefix that covers a global address on an
-  egress interface;
-- an ASN or prefix named in a status update for one of those.
+- an egress interface's upstream ASN from the operator setting or a BMP session
+  (primary or secondary, Decision 2);
+- an egress prefix, meaning the most specific Horizon prefix that covers a global
+  address on an egress interface, and that prefix's origin ASNs.
 
-Eligibility is decided statelessly for each snapshot row:
-- A prefix row is in the set when it covers a global address of an egress
-  interface. The check uses CNPG interface addresses directly, not what an
-  earlier snapshot projected, so it does not matter whether the prefix shard
-  arrives before or after the ASN shard.
-- An ASN row is in the set when it is an upstream ASN from the operator setting
-  or a BMP session, or the origin of an in-set prefix row.
-- The `asn:<n>` anchor that a stitch needs is created on demand when the stitch
-  is written, even if no snapshot has carried that ASN yet.
+The egress set is computed from ServiceRadar data and Horizon's egress status
+lookup, never from snapshot rows:
+- The operator and BMP upstream ASNs come from CNPG.
+- Covering prefixes and their origin ASNs come from Horizon's
+  `POST /api/v1/egress/status`. The projector sends this deployment's egress
+  interface addresses and its operator and BMP upstream ASNs. For each address
+  the lookup returns the most specific covering prefix, its observed origin ASNs,
+  the prefix status and the attributes and status of those ASNs, or
+  `not_covered`; it also returns attributes and status for each upstream ASN sent.
 
-The interface addresses and BMP-derived upstream ASNs are cached, and the cache
-is invalidated when an interface or session changes. Snapshot rows outside the
-set are acknowledged without a write.
+The projector runs the lookup when the egress addresses or upstream ASNs change
+and once per snapshot generation, and writes every newly eligible prefix, origin
+ASN and upstream ASN with the attributes and status the lookup returned. A
+covering prefix and its origin ASN are therefore projected together, whatever
+order snapshot shards arrive in and whether or not an earlier snapshot projected
+them. The `asn:<n>` anchor a stitch needs is created when the stitch is written.
 
-An entity can become eligible after its snapshot row has already gone by, for
-example when an interface gains an address or a new BMP session appears. The
-projector then fetches the entity's current status from Horizon's
-`POST /api/v1/egress/status` and writes it, instead of waiting for the next full
-snapshot. Until those endpoints are deployed, the entity is written without
-status and picks it up from the next snapshot or status update.
+Snapshot rows refresh entities that are already in the set and are otherwise
+acknowledged without a write. When the lookup fails, the projector keeps the last
+successful result and retries; it never widens the projection.
 
 Alternative considered: filtering inside Horizon per tenant. That was rejected
 because Horizon knows nothing about this deployment's interfaces, and the
 self-hosted (OSS) path needs the filter even when Horizon serves many consumers.
+The lookup only answers questions about addresses and ASNs ServiceRadar names.
 
 ### Decision 2: Upstream ASN precedence and edge identity
+Precedence selects the primary upstream of an interface:
 1. The operator's `egress_upstream_asn` setting always wins.
-2. Otherwise, the peer ASN of an eBGP session that BMP has reported, in any
+2. Otherwise, the peer ASNs of eBGP sessions that BMP has reported, in any
    current state. The session's peer address must fall in a subnet on the
    interface.
 3. Otherwise, the origin ASN of the longest covering Horizon prefix, which is
    today's behaviour.
 
+Edges from the winning source are flagged primary (`topo.egress_primary`). When
+the operator setting wins, BMP-observed sessions to other ASNs on the same
+interface remain as separate secondary edges with source `bmp`. A prefix-origin
+edge is written only when neither the operator setting nor BMP applies.
+
 There is one edge per (interface, upstream ASN). Several sessions to the same ASN
 on one interface (for example IPv4 and IPv6, or two routers) aggregate onto that
-edge. An edge identified by BMP stays while its session is down, so the upstream
-renders as down instead of disappearing. It is removed only when the last session
-record behind it is retired (Decision 3).
+edge, including the edge to the operator's ASN. A BMP edge, primary or secondary,
+stays while its sessions are down, so the upstream renders as down instead of
+disappearing. It is removed only when the last session record behind it is
+retired (Decision 3). The egress set and the prune (Decision 6) include the ASNs
+of primary and secondary edges alike.
 
 The source is recorded on the edge (`topo.egress_source`: `manual`, `bmp`,
 `prefix_origin`).
@@ -102,6 +111,16 @@ That also produces the synthetic withdraws on Peer Down. The collector publishes
 - `arancini.routers.<router_ip>` for the router's BMP connection: `connected` on
   Initiation, `disconnected` on Termination or connection loss, and a periodic
   `connected` liveness message while the connection stays up.
+
+Delivery is wired end to end:
+- Both subject families (`arancini.peers.>`, `arancini.routers.>`) are added to
+  the subjects of the collector's existing `ARANCINI_CAUSAL` stream.
+- The collector's NATS publish allowlist, both the static user in
+  `_nats_static_users.tpl` and the edge grant in
+  `managed_component_nats_permissions.ex`, gains exactly those two subject
+  families and nothing broader.
+- EventWriter consumes both: peer messages feed the events table and the session
+  projection; router messages drive session confidence.
 
 EventWriter `AnalyticsSignals` maps peer messages to `peer_up` and `peer_down`
 events in `bmp_routing_events`, and promotes them to OCSF as it already does for
@@ -126,9 +145,9 @@ A session record is retired when it has been down or unknown continuously for
 BMP-identified egress edge removes that edge.
 
 ### Decision 4: Edge health is a pure function of two inputs
-Session state for an edge aggregates every live session behind it: `up` when all
-are up, `partial` when some are down, `down` when all are down, and `none` when
-no session is known or none is live.
+Session state for an edge aggregates the live sessions behind it: `none` when
+that set is empty (no session known, or none live), otherwise `up` when all are
+up, `down` when all are down, and `partial` when some are down and some are up.
 
 | BMP sessions | Horizon upstream status | Edge health |
 |---|---|---|
@@ -145,20 +164,31 @@ it. Horizon status is optional: without Horizon, health comes from BMP alone.
 ### Decision 5: Shared-fate and customer-cone analyses move to Horizon, last
 The Horizon endpoints ship first, in `serviceradar-commercial`. Until they are
 deployed, `shared_fate_spofs` and `customer_cone` keep their current Dgraph
-implementations unchanged, so neither mode goes dark during the rollout. Note
-that these implementations see less context once the projection narrows, which
-is acceptable for that window. The switch to Horizon, and the deletion of
-`external_spof.rs`, `query_customer_cone` and their NIF wrappers, happen in a
-later step, after the endpoints are available.
+implementations unchanged, over the full projection, so neither mode goes dark
+during the rollout. The switch to Horizon is a prerequisite for narrowing the
+projection: the egress-only filter and the prune sweep (Decision 6) ship only
+after it, because they remove the SaaS targets and AS-relationship edges the
+Dgraph implementations read. The deletion of `external_spof.rs`,
+`query_customer_cone` and their NIF wrappers comes last.
 
 After the switch, the MCP modes call Horizon through `HorizonProxy`:
 - The scope is the deployment's upstream ASNs and egress prefixes. It goes only to
   the deployment's own configured Horizon. No customer target is sent.
 - The existing MCP inputs keep their meaning and bounds: `seed` (the cone's ASN),
-  `max_hops` (1..8, default 4, the cone's depth), `limit` (1..200, default 50) and
-  `min_targets` (1..200, default 2).
+  `max_hops` (1..8, default 4, the cone's depth, sent as Horizon `max_depth`,
+  which is at most 8), `limit` (1..200, default 50) and `min_targets` (1..200,
+  default 2).
 - The MCP route keeps requiring `observability.events.view`, and the new
   `HorizonProxy` allowlist entries require the same permission.
+
+Scope is enforced at the one boundary both entry points share. For the egress
+status, shared-fate and customer-cone endpoints, `HorizonProxy` builds the
+request body itself: it constructs the ASN, prefix and address scope from this
+deployment's egress data, rejects a request that carries caller-supplied scope or
+customer-target fields, and validates `seed`, `max_hops`, `limit` and
+`min_targets` against the bounds above. The HTTP proxy controller therefore
+cannot forward arbitrary ASNs or prefixes under the deployment's Horizon
+credential.
 
 Horizon returns ASNs, prefixes and paths. ServiceRadar maps them back to internal
 devices through its own egress edges. That mapping replaces the
@@ -183,6 +213,10 @@ Each delete is conditional. The sweep re-checks egress-set membership for the
 page it is deleting, at delete time, so an entity that became eligible after the
 page was read is kept.
 
+The sweep ships with the egress-only filter, after the MCP switch (Decision 5).
+It deletes nothing until the projector holds a successful egress status lookup,
+so a Horizon outage at startup cannot empty the prefix set.
+
 During a rolling upgrade, old core replicas still run the full projector and
 would recreate what the sweep removes. The sweep therefore starts only once every
 core replica in the cluster reports the new version. It then runs as a recurring
@@ -206,9 +240,6 @@ value-log GC. No operator step is required.
 - **The MCP modes need Horizon.** After the switch, OSS deployments without
   Horizon lose shared-fate and customer-cone results. Without the Internet graph,
   those results were never meaningful there anyway.
-- **Narrower Dgraph modes before the switch.** Between the projection change and
-  the MCP switch, the Dgraph shared-fate and cone modes see only the egress edge.
-  They keep working, with less context, until Horizon serves them.
 - **Subnet match for BMP peers.** The match can attach a session to the wrong
   interface when subnets overlap across VRFs. The join prefers an interface on the
   device that owns the BMP router address, and records ambiguity instead of
@@ -216,20 +247,15 @@ value-log GC. No operator step is required.
 
 ## Migration Plan
 
-1. Ship BMP peer and connection-state publishing and the session projection.
-   This is additive and has no consumer yet.
-2. Ship the egress-set filter in the projector, the stitch precedence and the
-   health function.
-3. Ship the Atlas health rendering.
-4. Ship the recurring prune sweep.
-5. After the `serviceradar-commercial` endpoints are deployed: switch the MCP
-   modes to Horizon, add the `HorizonProxy` allowlist entries and the status
-   lookup for newly eligible entities, then delete the Dgraph SPOF and cone code.
+1. BMP peer and connection-state publishing with its stream, permission and
+   EventWriter wiring; the session projection; the stitch precedence; the health
+   function; and Atlas health rendering, all on the current full projection.
+   This is additive.
+2. After the `serviceradar-commercial` endpoints are deployed: add the scoped
+   `HorizonProxy` allowlist entries and switch the MCP modes to Horizon.
+3. Only after step 2: ship the egress-only projection filter, with the egress
+   status lookup, and the recurring prune sweep.
+4. Delete the Dgraph SPOF and cone code.
 
-Steps 1 to 4 can go in one release. Each step is backward compatible with the one
-before it.
-
-## Open Questions
-
-- Should an egress interface with an operator `egress_upstream_asn` also show BMP
-  sessions to other ASNs on it? Proposed: yes, as additional edges marked `bmp`.
+Narrowing and pruning MUST NOT ship before the MCP switch. Each step is backward
+compatible with the one before it.
