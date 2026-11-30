@@ -567,8 +567,9 @@ use_repo(
 # own. To refresh one, copy the current upstream digest into Harbor's `mirror` project
 # under a dated tag (e.g. `crane copy docker.io/library/ubuntu:24.04@sha256:<d>
 # registry.carverauto.dev/mirror/library/ubuntu:24.04-YYYYMMDD`; the tag keeps Harbor
-# retention from collecting it), then bump `digest` here. Last refresh: 2026-11-30
-# (ubuntu_noble, alpine_3_24, alpine_3_20, debian_bookworm_slim).
+# retention from collecting it), then bump `digest` here. ubuntu_noble's digest is also
+# pinned in docker/images/Dockerfile.workflow-runner; update both together.
+# Last refresh: 2026-11-30 (ubuntu_noble, alpine_3_24, alpine_3_20, debian_bookworm_slim).
 oci_ext = use_extension("@rules_oci//oci:extensions.bzl", "oci")
 oci_ext.pull(
     name = "ubuntu_jammy",
