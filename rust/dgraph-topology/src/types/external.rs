@@ -266,10 +266,6 @@ pub struct ExternalUpsertStats {
     pub nodes_upserted: usize,
     pub edges_upserted: usize,
     pub edges_skipped: usize,
-    /// Nodes that were created or had at least one predicate rewritten.
-    pub nodes_written: usize,
-    /// Resolved edges that were created or had at least one predicate rewritten.
-    pub edges_written: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

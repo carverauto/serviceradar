@@ -125,19 +125,11 @@ defmodule ServiceRadar.EventWriter.Processors.HorizonTopology do
   # Snapshots are last-value state: a shard whose `generated_at + ttl_secs` has
   # passed asserts only entities the TTL prune would delete again, so a backlog
   # of such shards is acknowledged instead of written.
-  defp snapshot_expired?(%{generated_at: generated_at, ttl_secs: ttl_secs}, opts)
-       when is_binary(generated_at) and is_integer(ttl_secs) do
-    case DateTime.from_iso8601(generated_at) do
-      {:ok, generated_dt, _offset} ->
-        now = Keyword.get(opts, :now, DateTime.utc_now())
-        DateTime.before?(DateTime.shift(generated_dt, second: ttl_secs), now)
-
-      _ ->
-        false
-    end
+  defp snapshot_expired?(%{generated_at: generated_at, ttl_secs: ttl_secs}, opts) do
+    {:ok, generated_dt, _offset} = DateTime.from_iso8601(generated_at)
+    now = Keyword.get(opts, :now, DateTime.utc_now())
+    DateTime.before?(DateTime.shift(generated_dt, second: ttl_secs), now)
   end
-
-  defp snapshot_expired?(_snapshot, _opts), do: false
 
   defp apply_store_call(fun, opts, subject) do
     case fun.() do

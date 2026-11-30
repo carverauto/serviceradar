@@ -45,11 +45,40 @@ def alpha_values(path, keys):
     return values["alpha"]
 
 
+def parse_superflag(raw):
+    """Split a Dgraph superflag ("key=value; key=value") into its options."""
+    options = {}
+    for part in raw.split(";"):
+        part = part.strip()
+        if not part:
+            continue
+        key, sep, value = part.partition("=")
+        assert sep, f"superflag option {part!r} has no value"
+        key = key.strip().lower()
+        assert key not in options, f"superflag repeats {key!r}"
+        options[key] = value.strip()
+    return options
+
+
+def parse_bool(value):
+    assert value in ("true", "false"), f"not a boolean: {value!r}"
+    return value == "true"
+
+
+def parse_positive_int(value):
+    assert re.fullmatch(r"\d+", value), f"not an integer: {value!r}"
+    number = int(value)
+    assert number > 0, f"not positive: {value!r}"
+    return number
+
+
 def check_cache(test, label, cache, gomemlimit):
-    test.assertIn("remove-on-update=true", cache, label)
-    size_mb = re.search(r"size-mb=(\d+)", cache)
-    test.assertIsNotNone(size_mb, f"{label}: cache size is not explicit")
-    test.assertLessEqual(int(size_mb.group(1)) * 2**20, gomemlimit // 4, label)
+    options = parse_superflag(cache)
+    test.assertIn("remove-on-update", options, label)
+    test.assertIs(parse_bool(options["remove-on-update"]), True, label)
+    test.assertIn("size-mb", options, f"{label}: cache size is not explicit")
+    size_mb = parse_positive_int(options["size-mb"])
+    test.assertLessEqual(size_mb * 2**20, gomemlimit // 4, label)
 
 
 class DgraphMemoryGuardrailsTest(unittest.TestCase):
@@ -75,11 +104,11 @@ class DgraphMemoryGuardrailsTest(unittest.TestCase):
         compose = yaml.safe_load((REPO / "docker-compose.yml").read_text())
         env = dict(item.split("=", 1) for item in compose["services"]["dgraph"]["environment"])
 
-        default = re.fullmatch(r"\$\{DGRAPH_GOMEMLIMIT:-(\S+)\}", env.get("GOMEMLIMIT", ""))
-        self.assertIsNotNone(default, "compose GOMEMLIMIT must default through DGRAPH_GOMEMLIMIT")
-        cache = re.sub(r"\$\{DGRAPH_CACHE_MB:-(\d+)\}", r"\1", env.get("DGRAPH_ALPHA_CACHE", ""))
-        check_cache(self, "compose", cache, to_bytes(default.group(1)))
-
+        self.assertIn("GOMEMLIMIT", env, "compose")
+        gomemlimit = to_bytes(env["GOMEMLIMIT"])
+        self.assertGreater(gomemlimit, 0, "compose")
+        self.assertIn("DGRAPH_ALPHA_CACHE", env, "compose")
+        check_cache(self, "compose", env["DGRAPH_ALPHA_CACHE"], gomemlimit)
 
 if __name__ == "__main__":
     unittest.main()

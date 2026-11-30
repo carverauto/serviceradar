@@ -427,7 +427,7 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitchTest do
   describe "EgressStitch.maybe_reconcile_all_async/1 trailing-edge coalesce" do
     test "coalesces rapid multi-shard triggers and executes after the trailing shard settles" do
       parent = self()
-      ref = :atomics.new(3, signed: false)
+      ref = :atomics.new(4, signed: false)
       shard_counter = :atomics.new(1, signed: false)
 
       reconcile_fun = fn ->
@@ -458,7 +458,7 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitchTest do
 
     test "schedules a trailing pass when a trigger arrives during an in-flight reconcile" do
       parent = self()
-      ref = :atomics.new(3, signed: false)
+      ref = :atomics.new(4, signed: false)
       run_counter = :atomics.new(1, signed: false)
 
       reconcile_fun = fn ->
@@ -509,10 +509,10 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitchTest do
 
     test "starts passes at least min_interval_ms apart under continuous triggers" do
       parent = self()
-      ref = :atomics.new(3, signed: false)
+      ref = :atomics.new(4, signed: false)
 
       reconcile_fun = fn ->
-        send(parent, :reconciled)
+        send(parent, {:reconciled, System.monotonic_time(:millisecond)})
         :ok
       end
 
@@ -533,11 +533,44 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitchTest do
         Process.sleep(5)
       end
 
-      assert_receive :reconciled, 500
-      refute_receive :reconciled, 250
+      assert_receive {:reconciled, first_ms}, 500
       # The triggers that arrived during the interval are served by one pass.
-      assert_receive :reconciled, 1_000
-      refute_receive :reconciled, 300
+      assert_receive {:reconciled, second_ms}, 1_500
+      assert second_ms - first_ms >= 600
+      refute_receive {:reconciled, _}, 300
+    end
+
+    test "a pass that raises still consumes min_interval_ms" do
+      parent = self()
+      ref = :atomics.new(4, signed: false)
+
+      trigger = fn reconcile_fun ->
+        EgressStitch.maybe_reconcile_all_async(
+          force: true,
+          settle_ms: 5,
+          max_wait_ms: 20,
+          min_interval_ms: 600,
+          coalesce_ref: ref,
+          reconcile_fun: reconcile_fun
+        )
+      end
+
+      stamp = fn -> send(parent, {:reconciled, System.monotonic_time(:millisecond)}) end
+
+      capture_log(fn ->
+        trigger.(fn ->
+          stamp.()
+          raise "reconcile failed"
+        end)
+
+        assert_receive {:reconciled, first_ms}, 500
+        # Let the failed worker exit and release the in-flight flag.
+        Process.sleep(50)
+
+        trigger.(stamp)
+        assert_receive {:reconciled, second_ms}, 1_500
+        assert second_ms - first_ms >= 600
+      end)
     end
   end
 

@@ -34,7 +34,9 @@
 //! snapshot's own expiry reaches the stored one. The stored expiry is
 //! therefore never earlier than the expiry of the latest assertion, so a
 //! coarse refresh cannot let the TTL prune delete an entity that a current
-//! snapshot still asserts.
+//! snapshot still asserts. A due refresh rewrites `last_seen` only when the
+//! assertion's observation time is later than the stored one, so it never
+//! moves backwards and an unchanged observation is not rewritten.
 
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use serde_json::{Map, Value, json};
@@ -61,7 +63,7 @@ impl DesiredEntity {
     pub(crate) fn create_payload(&self, uid: &str) -> Row {
         let mut obj = self.content.clone();
         obj.insert("uid".to_string(), json!(uid));
-        self.put_lease(&mut obj);
+        self.put_lease(&mut obj, None);
         obj
     }
 
@@ -82,7 +84,7 @@ impl DesiredEntity {
             }
         }
         if self.lease_due(current) {
-            self.put_lease(&mut changed);
+            self.put_lease(&mut changed, Some(current));
         }
         changed
     }
@@ -91,12 +93,26 @@ impl DesiredEntity {
         Duration::seconds((self.ttl_secs / 3).max(1))
     }
 
-    fn put_lease(&self, obj: &mut Row) {
-        obj.insert(self.last_seen_pred.to_string(), json!(self.last_seen));
+    fn put_lease(&self, obj: &mut Row, current: Option<&Row>) {
+        if current.is_none_or(|row| self.last_seen_advances(row)) {
+            obj.insert(self.last_seen_pred.to_string(), json!(self.last_seen));
+        }
         if let Some(expires_at) = &self.expires_at {
             let stored = parse_ts(expires_at)
                 .map_or_else(|| expires_at.clone(), |exp| format_ts(exp + self.slack()));
             obj.insert(self.expires_pred.to_string(), json!(stored));
+        }
+    }
+
+    fn last_seen_advances(&self, current: &Row) -> bool {
+        let stored = current
+            .get(self.last_seen_pred)
+            .and_then(Value::as_str)
+            .and_then(parse_ts);
+        match (parse_ts(&self.last_seen), stored) {
+            (Some(desired), Some(stored)) => desired > stored,
+            (_, None) => true,
+            (None, Some(_)) => false,
         }
     }
 

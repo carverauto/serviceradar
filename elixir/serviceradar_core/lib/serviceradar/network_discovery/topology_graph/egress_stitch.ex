@@ -965,7 +965,7 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitch do
   defp default_coalesce_ref do
     case :persistent_term.get(@coalesce_key, nil) do
       nil ->
-        ref = :atomics.new(3, signed: false)
+        ref = :atomics.new(4, signed: false)
         :persistent_term.put(@coalesce_key, ref)
         ref
 
@@ -988,16 +988,17 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitch do
     end
   end
 
-  # The worker keeps the in-flight flag through the post-run interval, so
-  # triggers arriving then only bump the generation and are served by one
-  # trailing pass once the interval has elapsed.
+  # Slot 4 holds the earliest time the next pass may start. It is set before
+  # a pass runs, so a pass that raises still consumes the interval, and the
+  # worker holds the in-flight flag while it waits, so triggers arriving then
+  # only bump the generation and are served by one trailing pass.
   defp coalesce_loop(ref, timing, reconcile_fun) do
+    await_start_deadline(ref)
     started_ms = System.monotonic_time(:millisecond)
     run_gen = await_settle(ref, timing.settle_ms, timing.max_wait_ms, started_ms)
     :atomics.put(ref, 3, run_gen)
-    run_started_ms = System.monotonic_time(:millisecond)
+    :atomics.put(ref, 4, coalesce_clock_ms() + timing.min_interval_ms)
     _ = reconcile_fun.()
-    hold_min_interval(run_started_ms, timing.min_interval_ms)
 
     if :atomics.get(ref, 1) == run_gen do
       run_gen
@@ -1006,9 +1007,16 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitch do
     end
   end
 
-  defp hold_min_interval(run_started_ms, min_interval_ms) do
-    remaining_ms = min_interval_ms - (System.monotonic_time(:millisecond) - run_started_ms)
+  defp await_start_deadline(ref) do
+    remaining_ms = :atomics.get(ref, 4) - coalesce_clock_ms()
     if remaining_ms > 0, do: Process.sleep(remaining_ms)
+  end
+
+  # Milliseconds since the VM started: monotonic and never negative, so it
+  # fits the unsigned coalescing slots and an unset deadline (0) never waits.
+  defp coalesce_clock_ms do
+    System.monotonic_time(:millisecond) -
+      System.convert_time_unit(:erlang.system_info(:start_time), :native, :millisecond)
   end
 
   defp await_settle(ref, settle_ms, max_wait_ms, started_ms) do

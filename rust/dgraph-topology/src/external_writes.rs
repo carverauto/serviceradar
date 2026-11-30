@@ -57,9 +57,8 @@ impl TopologyClient {
     ) -> Result<ExternalUpsertStats, TopologyError> {
         let deduped = snapshot.deduped();
         let ttl_secs = ttl_i64(deduped.ttl_secs);
-        let mut nodes_written = 0usize;
         for chunk in deduped.nodes.chunks(UPSERT_CHUNK_SIZE) {
-            nodes_written += self.upsert_external_node_chunk(chunk, ttl_secs).await?;
+            self.upsert_external_node_chunk(chunk, ttl_secs).await?;
         }
 
         let mut edges = EdgeChunkOutcome::default();
@@ -67,15 +66,12 @@ impl TopologyClient {
             let outcome = self.upsert_external_edge_chunk(chunk, ttl_secs).await?;
             edges.upserted += outcome.upserted;
             edges.skipped += outcome.skipped;
-            edges.written += outcome.written;
         }
 
         Ok(ExternalUpsertStats {
             nodes_upserted: deduped.nodes.len(),
             edges_upserted: edges.upserted,
             edges_skipped: edges.skipped,
-            nodes_written,
-            edges_written: edges.written,
         })
     }
 
@@ -259,15 +255,14 @@ impl TopologyClient {
     }
 
     /// Write one chunk of nodes: one read of the stored records, then a single
-    /// commit carrying only new nodes and changed predicates. Returns the number
-    /// of nodes that needed a write.
+    /// commit carrying only new nodes and changed predicates.
     async fn upsert_external_node_chunk(
         &self,
         nodes: &[ExternalNodeWrite],
         ttl_secs: i64,
-    ) -> Result<usize, TopologyError> {
+    ) -> Result<(), TopologyError> {
         if nodes.is_empty() {
-            return Ok(0);
+            return Ok(());
         }
         let desired: Vec<DesiredEntity> = nodes
             .iter()
@@ -300,14 +295,12 @@ impl TopologyClient {
         let pfx_rows = rows_by(blocks.get("pfx"), "prefix.cidr");
 
         let mut writes = Vec::new();
-        let mut written = 0usize;
         for (idx, (node, want)) in nodes.iter().zip(&desired).enumerate() {
             let stored = if node.kind == ExternalNodeKind::Prefix {
                 pfx_rows.get(node.id.as_str())
             } else {
                 ext_rows.get(node.id.as_str())
             };
-            let before = writes.len();
             match stored {
                 None => writes.push(Value::Object(want.create_payload(&format!("_:n{idx}")))),
                 Some(rows) => {
@@ -316,12 +309,8 @@ impl TopologyClient {
                     }
                 }
             }
-            if writes.len() > before {
-                written += 1;
-            }
         }
-        commit_writes(txn, writes).await?;
-        Ok(written)
+        commit_writes(txn, writes).await
     }
 
     /// Write one chunk of edges. Every endpoint id in the chunk is resolved
@@ -375,7 +364,6 @@ impl TopologyClient {
                 continue;
             };
             outcome.upserted += 1;
-            let before = writes.len();
             match stored_edges.get(keys[idx].as_str()) {
                 None => {
                     let mut obj = want.create_payload(&format!("_:e{idx}"));
@@ -394,9 +382,6 @@ impl TopologyClient {
                         push_update(&mut writes, row, changed);
                     }
                 }
-            }
-            if writes.len() > before {
-                outcome.written += 1;
             }
         }
         commit_writes(txn, writes).await?;
@@ -549,7 +534,6 @@ const ENDPOINT_PREDICATES: [(&str, &str); 4] = [
 struct EdgeChunkOutcome {
     upserted: usize,
     skipped: usize,
-    written: usize,
 }
 
 type Blocks = HashMap<String, Vec<Row>>;
