@@ -106,9 +106,11 @@ class DgraphMemoryGuardrailsTest(unittest.TestCase):
 
         self.assertIn("GOMEMLIMIT", env, "compose")
         gomemlimit = to_bytes(env["GOMEMLIMIT"])
-        self.assertGreater(gomemlimit, 0, "compose")
+        self.assertEqual(gomemlimit, 3 * 2**30, "compose GOMEMLIMIT must be 3 GiB")
         self.assertIn("DGRAPH_ALPHA_CACHE", env, "compose")
         check_cache(self, "compose", env["DGRAPH_ALPHA_CACHE"], gomemlimit)
+        cache = parse_superflag(env["DGRAPH_ALPHA_CACHE"])
+        self.assertEqual(parse_positive_int(cache["size-mb"]), 512, "compose cache must be 512 MiB")
 
 if __name__ == "__main__":
     unittest.main()

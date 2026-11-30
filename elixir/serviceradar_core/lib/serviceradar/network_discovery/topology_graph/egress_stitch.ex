@@ -991,14 +991,25 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitch do
   # Slot 4 holds the earliest time the next pass may start. It is set before
   # a pass runs, so a pass that raises still consumes the interval, and the
   # worker holds the in-flight flag while it waits, so triggers arriving then
-  # only bump the generation and are served by one trailing pass.
+  # only bump the generation and are served by one trailing pass. A pass that
+  # raises is logged and the worker continues, so a trigger that arrived
+  # during it is still served.
   defp coalesce_loop(ref, timing, reconcile_fun) do
     await_start_deadline(ref)
     started_ms = System.monotonic_time(:millisecond)
     run_gen = await_settle(ref, timing.settle_ms, timing.max_wait_ms, started_ms)
     :atomics.put(ref, 3, run_gen)
     :atomics.put(ref, 4, coalesce_clock_ms() + timing.min_interval_ms)
-    _ = reconcile_fun.()
+
+    try do
+      reconcile_fun.()
+    catch
+      kind, reason ->
+        Logger.error(
+          "EgressStitch reconcile_all pass failed: " <>
+            Exception.format(kind, reason, __STACKTRACE__)
+        )
+    end
 
     if :atomics.get(ref, 1) == run_gen do
       run_gen

@@ -182,19 +182,20 @@ impl MockExternalDgraph {
             let Some((pred, rest)) = rest.split_once(", ") else {
                 continue;
             };
-            let Some((raw, _)) = rest.split_once(")) {") else {
+            let Some((raw, selection)) = rest.split_once(")) {") else {
                 continue;
             };
             let wanted: Vec<Value> = match serde_json::from_str(raw).expect("values") {
                 Value::Array(items) => items,
                 one => vec![one],
             };
+            let selection = parse_selection(selection);
             let rows: Vec<Value> = self
                 .nodes
                 .iter()
                 .chain(&self.edges)
                 .filter(|e| e.get(pred).is_some_and(|v| wanted.contains(v)))
-                .cloned()
+                .map(|e| project(e, &selection))
                 .collect();
             out.insert(name.to_string(), Value::Array(rows));
         }
@@ -697,6 +698,56 @@ async fn start_mock(
         .await
         .expect("connect");
     (client, shared, task)
+}
+
+/// A block's selection set: each predicate, with the fields selected under it
+/// when it is a nested `[uid]` edge.
+fn parse_selection(selection: &str) -> Vec<(&str, Vec<&str>)> {
+    let mut tokens: Vec<&str> = selection.split_whitespace().collect();
+    assert_eq!(tokens.pop(), Some("}"), "block closes on its line");
+    let mut fields = Vec::new();
+    let mut iter = tokens.into_iter().peekable();
+    while let Some(pred) = iter.next() {
+        let mut nested = Vec::new();
+        if iter.peek() == Some(&"{") {
+            iter.next();
+            for inner in iter.by_ref() {
+                if inner == "}" {
+                    break;
+                }
+                nested.push(inner);
+            }
+        }
+        fields.push((pred, nested));
+    }
+    fields
+}
+
+/// Returns only the selected predicates of a stored entity, as Dgraph does.
+fn project(row: &Value, selection: &[(&str, Vec<&str>)]) -> Value {
+    let mut out = serde_json::Map::new();
+    for (pred, nested) in selection {
+        let Some(value) = row.get(*pred) else {
+            continue;
+        };
+        let value = if nested.is_empty() {
+            value.clone()
+        } else {
+            let items = value.as_array().expect("nested edge list");
+            Value::Array(
+                items
+                    .iter()
+                    .map(|item| {
+                        let inner: Vec<(&str, Vec<&str>)> =
+                            nested.iter().map(|f| (*f, Vec::new())).collect();
+                        project(item, &inner)
+                    })
+                    .collect(),
+            )
+        };
+        out.insert((*pred).to_string(), value);
+    }
+    Value::Object(out)
 }
 
 fn is_entity_read(query: &str) -> bool {
@@ -1514,7 +1565,8 @@ async fn egress_topology_blocks_provider_customer_cones_and_caps_shallow_peers()
 }
 
 /// A Horizon snapshot shard as `ExternalProjection` normalizes it: every
-/// entity's lease is `generated_at + ttl`.
+/// entity's lease is `generated_at + ttl`. The shard itself is stamped now so
+/// it is still current when written; its entities carry the given times.
 fn horizon_shard(
     generated_at: &str,
     expires_at: &str,
@@ -1561,7 +1613,7 @@ fn horizon_shard(
         expires_at: Some(expires_at.to_string()),
     };
     ExternalSnapshotWrite {
-        generated_at: generated_at.to_string(),
+        generated_at: chrono::Utc::now().to_rfc3339(),
         ttl_secs: 900,
         nodes: vec![
             asn,
@@ -1741,6 +1793,37 @@ async fn external_lease_refreshes_only_once_due_and_never_moves_back() {
     let asn = stored(&guard, "ext.id", "asn:64500");
     assert_eq!(asn["ext.expires_at"], "2026-11-25T00:25:00Z");
     assert_eq!(asn["ext.last_seen"], "2026-11-25T00:05:00Z");
+    drop(guard);
+    task.abort();
+}
+
+#[tokio::test]
+async fn shard_past_its_ttl_is_acknowledged_without_reading_or_writing() {
+    let (client, shared, task) = start_with_gateway().await;
+    let mut shard = horizon_shard(
+        "2026-11-25T00:00:00Z",
+        "2026-11-25T00:15:00Z",
+        "AS64500",
+        1_000,
+    );
+    shard.generated_at = (chrono::Utc::now() - chrono::Duration::seconds(901)).to_rfc3339();
+
+    let stats = client
+        .upsert_external_topology(&shard)
+        .await
+        .expect("expired shard is acknowledged");
+    assert_eq!(
+        (
+            stats.nodes_upserted,
+            stats.edges_upserted,
+            stats.edges_skipped
+        ),
+        (0, 0, 0)
+    );
+    let guard = shared.lock().expect("lock");
+    assert_eq!(guard.queries, Vec::<String>::new());
+    assert_eq!(guard.sets, Vec::<Value>::new());
+    assert_eq!(guard.nodes.len(), 1);
     drop(guard);
     task.abort();
 }

@@ -564,12 +564,55 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitchTest do
         end)
 
         assert_receive {:reconciled, first_ms}, 500
-        # Let the failed worker exit and release the in-flight flag.
+        # Let the failed pass finish and the worker release the in-flight flag.
         Process.sleep(50)
 
         trigger.(stamp)
         assert_receive {:reconciled, second_ms}, 1_500
         assert second_ms - first_ms >= 600
+      end)
+    end
+
+    test "a trigger that arrives during a pass that raises is served by one trailing pass" do
+      parent = self()
+      ref = :atomics.new(4, signed: false)
+      calls = :atomics.new(1, signed: false)
+
+      reconcile_fun = fn ->
+        send(parent, {:reconciling, self(), System.monotonic_time(:millisecond)})
+
+        if :atomics.add_get(calls, 1, 1) == 1 do
+          receive do
+            :fail -> raise "reconcile failed"
+          end
+        end
+
+        :ok
+      end
+
+      trigger = fn ->
+        EgressStitch.maybe_reconcile_all_async(
+          force: true,
+          settle_ms: 5,
+          max_wait_ms: 20,
+          min_interval_ms: 600,
+          coalesce_ref: ref,
+          reconcile_fun: reconcile_fun
+        )
+      end
+
+      capture_log(fn ->
+        trigger.()
+        assert_receive {:reconciling, worker, first_ms}, 500
+
+        # A shard arrives while the pass is in flight, then the pass raises
+        # and no further shard arrives.
+        trigger.()
+        send(worker, :fail)
+
+        assert_receive {:reconciling, _worker, second_ms}, 1_500
+        assert second_ms - first_ms >= 600
+        refute_receive {:reconciling, _, _}, 300
       end)
     end
   end

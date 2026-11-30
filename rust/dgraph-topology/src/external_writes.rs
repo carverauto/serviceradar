@@ -45,34 +45,49 @@ impl TopologyClient {
     /// chunks. Repeating the same snapshot is idempotent and writes nothing
     /// beyond a lease refresh once one is due: each chunk reads the stored
     /// records and commits only new entities and changed predicates (see
-    /// [`crate::external_diff`]).
+    /// [`crate::external_diff`]). A shard whose `generated_at + ttl_secs` has
+    /// passed asserts only entities the TTL prune would delete again, so no
+    /// chunk is written once that deadline is reached, however long the shard
+    /// waited to get here.
     ///
     /// # Errors
     ///
-    /// Returns [`TopologyError`] if a Dgraph transaction fails or returns an
-    /// invalid response.
+    /// Returns [`TopologyError`] if `generated_at` is not RFC3339 or a Dgraph
+    /// transaction fails or returns an invalid response.
     pub async fn upsert_external_topology(
         &self,
         snapshot: &ExternalSnapshotWrite,
     ) -> Result<ExternalUpsertStats, TopologyError> {
         let deduped = snapshot.deduped();
         let ttl_secs = ttl_i64(deduped.ttl_secs);
+        let deadline = DateTime::parse_from_rfc3339(deduped.generated_at.trim())
+            .map_err(|err| {
+                TopologyError::InvalidValue(format!("snapshot generated_at must be RFC3339: {err}"))
+            })?
+            .with_timezone(&Utc)
+            + Duration::seconds(ttl_secs);
+        let mut stats = ExternalUpsertStats {
+            nodes_upserted: 0,
+            edges_upserted: 0,
+            edges_skipped: 0,
+        };
         for chunk in deduped.nodes.chunks(UPSERT_CHUNK_SIZE) {
+            if deadline < Utc::now() {
+                return Ok(stats);
+            }
             self.upsert_external_node_chunk(chunk, ttl_secs).await?;
+            stats.nodes_upserted += chunk.len();
         }
 
-        let mut edges = EdgeChunkOutcome::default();
         for chunk in deduped.edges.chunks(UPSERT_CHUNK_SIZE) {
+            if deadline < Utc::now() {
+                return Ok(stats);
+            }
             let outcome = self.upsert_external_edge_chunk(chunk, ttl_secs).await?;
-            edges.upserted += outcome.upserted;
-            edges.skipped += outcome.skipped;
+            stats.edges_upserted += outcome.upserted;
+            stats.edges_skipped += outcome.skipped;
         }
-
-        Ok(ExternalUpsertStats {
-            nodes_upserted: deduped.nodes.len(),
-            edges_upserted: edges.upserted,
-            edges_skipped: edges.skipped,
-        })
+        Ok(stats)
     }
 
     /// Apply an incremental status patch (`outage_state`, `rpki_state`,
