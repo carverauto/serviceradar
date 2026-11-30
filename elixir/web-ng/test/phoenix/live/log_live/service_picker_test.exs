@@ -256,6 +256,8 @@ defmodule ServiceRadarWebNGWeb.LogLive.ServicePickerTest do
       # Each card lists the traces it counted: the list's own window.
       assert card_query(lv, "traces-card-errors") =~ "time:last_6h"
       assert card_query(lv, "traces-card-total") =~ "time:last_6h"
+      assert card_query(lv, "traces-card-successful") =~ "time:last_6h"
+      refute card_query(lv, "traces-card-errors") =~ "time:last_24h"
     end
 
     test "unfiltered, every trace card still comes from the rollup", %{conn: conn} do

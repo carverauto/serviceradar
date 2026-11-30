@@ -8583,6 +8583,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     :alert_evaluation_mode,
     :service_stats_scope,
     :trace_stats,
+    :trace_cards_window,
     :trace_latency,
     :trace_rollup_status,
     :metrics_stats,
