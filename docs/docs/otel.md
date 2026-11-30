@@ -469,8 +469,11 @@ Successful nonempty span writes request an Oban summary refresh - immediate on C
 requests are coalesced, and ingest during an executing refresh can queue a follow-up.
 Refreshes are serialized with a transaction-scoped advisory lock; a competing worker
 snoozes and retries. After commit, changed summaries trigger a Live UI refresh.
-The default two-minute cron remains a fallback. Summary visibility depends on worker
-availability and completion, rather than requiring a cron tick for every batch.
+The default two-minute cron remains a fallback. With default settings and
+steady ingest, traces typically reach the list about a minute after ingestion
+on legacy StarRocks and about a minute and a half on partitioned StarRocks. The partitioned
+refresh leaves the newest 30 seconds of ingest time for a later run to allow
+span batches to commit. Queue and query time can add to the delay.
 
 Canonical identifier contract: `trace_id` is stored as 32-character lowercase hex and
 `span_id`/`parent_span_id` as 16-character lowercase hex in every table (absent or

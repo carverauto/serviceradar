@@ -8,12 +8,13 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorker do
   1. Reads the watermark; on first run it initializes to one hour ago.
   2. Upserts summaries for traces whose spans were INGESTED in
      `(watermark - 2 minute overlap, end]`, chunked into bounded windows.
-     `end` is the run's clock, or on the partitioned warehouse layout 30
-     seconds before it (never before the watermark), see below.
+     On the partitioned warehouse layout, `end` uses the settled cutoff
+     described below. CNPG and legacy StarRocks use the run's clock.
      Late-arriving spans (event time far older than ingest time) are still
      summarized — worker downtime or NATS backlog no longer drops traces.
-  3. Advances the watermark to the max `created_at` processed (or the run's
-     upper bound when no spans were seen).
+  3. Commits the upper bound as the partitioned warehouse watermark. CNPG
+     and legacy StarRocks use the max `created_at` processed, falling back
+     to the upper bound when no spans were seen.
   4. Prunes summary rows older than retention, draining batches until none
      remain or a bounded time budget expires.
 
@@ -39,21 +40,18 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorker do
   nothing is deleted (`TraceSummaries.expire/2`).
 
   A job reads the warehouse's trace layout once and hands it to every
-  warehouse statement. On the partitioned layout every refresh chunk's window
-  derives from the committed watermark only: the first starts the replay
-  overlap before it, each later one where the previous ended. A span ingested
-  in a chunk is a candidate when it arrived at most `H` after its
+  warehouse statement. On the partitioned layout, the first chunk starts
+  one replay overlap before the committed watermark and each later chunk
+  starts where the previous one ended. A span ingested in a chunk is a
+  candidate when it arrived at most `H` after its
   `timestamp`, a rule of the span alone, so the chunk, the overlap that
   reads its ingest time again, a retry and the trailing probe all agree on
-  it. A run ends a settle margin behind its clock, so the span batches
-  committing with ordinary latency when it starts are already visible to it;
-  a slower commit can still fail the run's coverage check, and the retry and
-  the replay overlap pick it up. A successful run
-  commits that end as the watermark, so an idle warehouse advances and a
-  summarized span ages out of the window; a failed run commits nothing, so
-  its retry recomputes the same windows. With no watermark stored yet, the
-  first partitioned run stores one and ends, so no run writes from a moving
-  clock.
+  it. The partitioned cutoff is the later of the committed watermark and
+  the run's clock minus the settle margin. This margin allows for
+  ordinary commit latency. A slower commit can still fail the coverage check.
+  The watermark then holds and the retry starts from the same replay overlap.
+  With no watermark stored yet, the first partitioned run stores the initial
+  watermark and exits before writing summaries.
 
   ## Scheduling and the trailing refresh
 
@@ -68,13 +66,12 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorker do
   wrote and, if there are any, snoozes for the warehouse coalescing interval
   (one second on CNPG). Snoozing reschedules
   this same row, so there is exactly one follow-up and later enqueues keep
-  coalescing into it. The probe compares against the watermark rather than
-  the run's upper bound because `created_at` is stamped before the batch
-  commits, so a late commit can land inside the window the run already
-  scanned. What the probe cannot see (a batch committed between the probe and
-  Oban recording the run as finished, or one stamped behind rows the run
-  already processed) waits for the next enqueue; the cron bounds that delay
-  and the watermark overlap re-scans those rows.
+  coalescing into it. On the partitioned layout the probe looks for
+  eligible spans stamped after the settled cutoff. On other layouts it
+  looks past the committed watermark, which can precede the run's clock.
+  A batch that commits after the probe, or is stamped at or before the
+  watermark, can wait for the next enqueue or cron tick. The replay
+  overlap re-scans spans stamped shortly before the watermark.
 
   Oban counts every snooze as an attempt, so `backoff/1` discounts them;
   otherwise a failure after a long stream of follow-ups would be retried days
@@ -673,8 +670,7 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorker do
   Warehouse refreshes coalesce for #{@default_warehouse_refresh_interval_seconds} seconds by
   default. This is a minimum interval after the last watermark write, checked
   under the advisory lock; enqueue/completion races, cron and operator jobs
-  cannot bypass it. Ingest freshness is this interval plus queue/query time,
-  plus the 30-second settle margin on the partitioned warehouse layout.
+  cannot bypass it. See the OTel storage model for trace-list freshness.
   The two-minute cron remains the repair bound for a commit racing the trailing
   probe. CNPG stays immediate.
 
@@ -683,9 +679,7 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorker do
   interval sets how often that fixed cost is paid: under steady ingest the
   worker runs once per interval, around the clock. At 10 seconds it ran about
   5,000 times a day on a measured deployment, the largest background statement
-  there by scan and memory; at 60 it runs at most 1,440 times, and a new trace
-  reaches the list within about a minute, or about a minute and a half on the
-  partitioned layout, whose runs end 30 seconds behind their clock.
+  there by scan and memory. At 60 seconds it runs at most 1,440 times a day.
   """
   def refresh_interval_seconds do
     if warehouse?(),
@@ -764,9 +758,8 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorker do
   # its batch commits, so a run ending at its clock would race the batches
   # still in flight: one that commits during the write lands outside the
   # bounds the run read, the run fails its coverage check and the watermark
-  # holds. The settle covers ordinary commit latency (a batch's flush and a
-  # typical load); a slower commit can still fail the check, and the retry
-  # and the replay overlap recover it.
+  # holds. The margin allows for a batch flush and a typical load. The
+  # coverage check and replay overlap still handle slower commits.
   defp window_end(watermark, now, :partitioned),
     do: Enum.max([watermark, DateTime.shift(now, second: -@settle_seconds)], DateTime)
 
