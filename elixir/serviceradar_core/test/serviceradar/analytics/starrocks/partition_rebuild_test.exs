@@ -936,6 +936,49 @@ defmodule ServiceRadar.Analytics.StarRocks.PartitionRebuildTest do
     assert tables(agent)["metrics_hourly"].refresh == "ASYNC"
   end
 
+  # 0022 now creates otel_traces sorted (timestamp, trace_id), the partitioned
+  # trace layout only a new warehouse gets. An existing warehouse's span table
+  # keeps the legacy layout 0022 shipped before: sorted (trace_id, timestamp).
+  @spans_columns ["trace_id", "span_id", "timestamp"]
+  @trace_retention %{migrations: Schema.migrations(), retention_days: [{"otel_traces", 30}]}
+
+  test "an unpartitioned legacy span table is rebuilt onto the legacy layout" do
+    agent = start_warehouse(%{"otel_traces" => old(@spans_columns, ["2025-01-02"])})
+
+    assert run(agent, @trace_retention) == :ok
+
+    assert kinds(agent) == %{"otel_traces" => :partitioned}
+    assert tables(agent)["otel_traces"].sort_key == "`trace_id`, `timestamp`"
+    assert Enum.count(sent(agent), &(&1 =~ "SWAP WITH")) == 1
+  end
+
+  # Which span the finishing catch-up keeps is StarRocks SQL, checked against
+  # the engine in test/external/trace_table_migration_live_test.exs.
+  test "a span table rebuild an earlier release left after its swap is finished" do
+    agent =
+      start_warehouse(%{
+        "otel_traces" => sorted(@spans_columns, ["2025-01-02"], "`trace_id`, `timestamp`"),
+        "otel_traces__rebuild" => old(@spans_columns, ["2025-01-02"])
+      })
+
+    assert run(agent, @trace_retention) == :ok
+
+    assert kinds(agent) == %{"otel_traces" => :partitioned}
+    refute Enum.any?(sent(agent), &(&1 =~ ~r/SWAP|CREATE TABLE/))
+  end
+
+  test "a span table on either trace layout is left alone" do
+    for sort_key <- ["`trace_id`, `timestamp`", "`timestamp`, `trace_id`"] do
+      spans = sorted(@spans_columns, ["2025-01-02"], sort_key)
+      agent = start_warehouse(%{"otel_traces" => spans})
+
+      assert run(agent, @trace_retention) == :ok
+
+      assert sent(agent) == []
+      assert tables(agent)["otel_traces"] == spans
+    end
+  end
+
   test "every table this release retains can be rebuilt from the schema it ships" do
     statements = Enum.flat_map(Schema.migrations(), & &1.statements)
 

@@ -26,7 +26,15 @@ defmodule ServiceRadar.Observability.TelemetryIndexRead do
 
   Test seams live in the query context: `:cnpg_read` replaces the data-layer
   run, `:cnpg_count` replaces the CNPG count query, and `:starrocks_query`
-  replaces `ServiceRadar.Analytics.StarRocks.Query.execute/1`.
+  replaces `ServiceRadar.Analytics.StarRocks.Query.execute/1`, including the
+  read of the trace summary table's layout.
+
+  The warehouse trace summary table has two layouts
+  (`ServiceRadar.Analytics.StarRocks.TraceLayout`). The legacy table holds
+  one row per trace and is read as is; it has no `day`, which is served as
+  nil. The partitioned table can hold several rows of a trace, keyed by
+  `day`: the index applies the request's filter, then serves and counts each
+  trace's newest matching row once, so the JSON:API id stays the trace id.
 
   The offset page's total count is computed when the client requests it
   (`page[count]`), with a `COUNT(*)` query against the active backend, so the
@@ -36,11 +44,14 @@ defmodule ServiceRadar.Observability.TelemetryIndexRead do
   use Ash.Resource.ManualRead
 
   alias Ash.Error.Query.InvalidQuery
+  alias Ash.Query.BooleanExpression
   alias Ash.Query.Ref
   alias Ash.Resource.Info
   alias ServiceRadar.Analytics.StarRocks.Env
   alias ServiceRadar.Analytics.StarRocks.Query
   alias ServiceRadar.Analytics.StarRocks.Readers
+  alias ServiceRadar.Analytics.StarRocks.TraceLayout
+  alias ServiceRadar.Analytics.StarRocks.TraceSummaries
   alias ServiceRadar.Types.Jsonb
 
   # table name -> the subset of the resource's attribute names that warehouse
@@ -80,7 +91,7 @@ defmodule ServiceRadar.Observability.TelemetryIndexRead do
     "otel_trace_summaries" => ~w(trace_id timestamp root_span_id root_span_name root_service_name
          root_service_namespace deployment_environment root_span_kind
          start_time_unix_nano end_time_unix_nano duration_ms status_code
-         status_message service_set span_count error_count)a
+         status_message service_set span_count error_count day)a
   }
 
   @dataset_for_table %{
@@ -213,19 +224,25 @@ defmodule ServiceRadar.Observability.TelemetryIndexRead do
   defp count_needed?(_query), do: false
 
   defp run_warehouse(query, table, opts) do
-    select_attributes = select_attributes(query.resource, table)
-    available = Map.fetch!(@warehouse_columns, table)
+    with {:ok, layout} <- trace_layout(table, query.context, opts) do
+      run_warehouse(query, table, layout, opts)
+    end
+  end
+
+  defp run_warehouse(query, table, layout, opts) do
+    available = warehouse_columns(table, layout)
+    select_attributes = select_attributes(query.resource, available)
 
     with {:ok, where} <- where_clause(query.filter, available),
          {:ok, order} <- order_clause(query.sort, available) do
-      sql = build_sql(table, select_attributes, where, order, query.limit, query.offset)
+      where = with_day_bounds(where, day_bounds(table, layout, query.filter))
 
-      case execute_warehouse(sql, query.context, opts) do
+      case page_rows(table, layout, select_attributes, where, order, query, opts) do
         {:ok, %{columns: columns, rows: rows}} when is_list(rows) ->
           records = build_records(query.resource, select_attributes, columns, rows)
 
           if count_needed?(query) do
-            with {:ok, full_count} <- full_count(table, where, query, opts) do
+            with {:ok, full_count} <- full_count(table, layout, where, query, opts) do
               {:ok, records, %{full_count: full_count}}
             end
           else
@@ -241,11 +258,8 @@ defmodule ServiceRadar.Observability.TelemetryIndexRead do
     end
   end
 
-  defp full_count(table, where, query, opts) do
-    sql =
-      ["SELECT", "COUNT(*)", "FROM", Env.table(table), where]
-      |> Enum.reject(&is_nil/1)
-      |> Enum.join(" ")
+  defp full_count(table, layout, where, query, opts) do
+    sql = "SELECT #{count_expression(table, layout)} FROM #{filtered(table, where)}"
 
     case execute_warehouse(sql, query.context, opts) do
       {:ok, %{rows: [[count]]}} when is_integer(count) and count >= 0 ->
@@ -259,26 +273,169 @@ defmodule ServiceRadar.Observability.TelemetryIndexRead do
     end
   end
 
-  defp select_attributes(resource, table) do
-    available = Map.fetch!(@warehouse_columns, table)
-
+  defp select_attributes(resource, available) do
     resource
     |> Info.attributes()
     |> Enum.filter(&(&1.name in available))
   end
 
-  defp build_sql(table, select_attributes, where, order, limit, offset) do
+  # The summary table's layout decides its columns and its row shape
+  # (`ServiceRadar.Analytics.StarRocks.TraceLayout`); no other table has one.
+  # An injected `:starrocks_query` answers for it too; otherwise it is the
+  # node's cached value.
+  defp trace_layout("otel_trace_summaries", context, opts) do
+    TraceLayout.current(query: context[:starrocks_query] || Keyword.get(opts, :starrocks_query))
+  end
+
+  defp trace_layout(_table, _context, _opts), do: {:ok, nil}
+
+  # Only the partitioned summary table stores `day`.
+  defp warehouse_columns("otel_trace_summaries", :legacy),
+    do: Map.fetch!(@warehouse_columns, "otel_trace_summaries") -- [:day]
+
+  defp warehouse_columns(table, _layout), do: Map.fetch!(@warehouse_columns, table)
+
+  # On the partitioned summary table, the `day` partitions a `timestamp`
+  # bound of the filter allows, from the row-key invariant `day <= timestamp`
+  # and `date(timestamp - H) <= day`. Only bounds every matching row obeys
+  # (top-level conjuncts) are used, and the timestamp predicate stays, so
+  # the rows kept, and the row ranked newest per trace, do not change.
+  defp day_bounds("otel_trace_summaries", :partitioned, filter), do: timestamp_bounds(filter)
+  defp day_bounds(_table, _layout, _filter), do: []
+
+  defp timestamp_bounds(%Ash.Filter{expression: expression}), do: timestamp_bounds(expression)
+
+  defp timestamp_bounds(%BooleanExpression{op: :and, left: left, right: right}),
+    do: timestamp_bounds(left) ++ timestamp_bounds(right)
+
+  defp timestamp_bounds(%{__operator__?: true, operator: op, left: left, right: right}) do
+    with :timestamp <- filter_field(left),
+         {:ok, instant} <- utc_instant(right) do
+      lower =
+        if op in [:>=, :>, :==] do
+          floor = DateTime.shift(instant, second: -TraceSummaries.horizon_seconds())
+          day = DateTime.new!(DateTime.to_date(floor), ~T[00:00:00], "Etc/UTC")
+          ["`day` >= '#{datetime_literal(day)}'"]
+        else
+          []
+        end
+
+      upper = if op in [:<=, :<, :==], do: ["`day` <= '#{datetime_literal(instant)}'"], else: []
+      lower ++ upper
+    else
+      _ -> []
+    end
+  end
+
+  defp timestamp_bounds(_expression), do: []
+
+  defp filter_field(%Ref{relationship_path: []} = ref), do: Ref.name(ref)
+  defp filter_field(%{name: name}) when is_atom(name), do: name
+  defp filter_field(_other), do: nil
+
+  defp utc_instant(%DateTime{} = value), do: {:ok, DateTime.shift_zone!(value, "Etc/UTC")}
+  defp utc_instant(%NaiveDateTime{} = value), do: {:ok, DateTime.from_naive!(value, "Etc/UTC")}
+  defp utc_instant(_value), do: :error
+
+  defp with_day_bounds(where, []), do: where
+  defp with_day_bounds(nil, bounds), do: "WHERE " <> Enum.join(bounds, " AND ")
+
+  defp with_day_bounds("WHERE " <> sql, bounds),
+    do: "WHERE " <> Enum.join(bounds ++ [sql], " AND ")
+
+  # The rows the request's filter keeps.
+  defp filtered(table, where),
+    do: Enum.join(Enum.reject([Env.table(table), where], &is_nil/1), " ")
+
+  # The partitioned summary table holds a row per trace and day; of the rows
+  # that match, the index serves each trace's newest and counts each trace
+  # once, so the JSON:API id stays the trace id. The legacy table holds one
+  # row per trace.
+  defp count_expression("otel_trace_summaries", :partitioned), do: "COUNT(DISTINCT `trace_id`)"
+  defp count_expression(_table, _layout), do: "COUNT(*)"
+
+  # The page of the partitioned summary table is chosen over trace keys and
+  # the sort columns alone: each trace's newest matching row is ranked and
+  # the page is cut. The response is read for exactly the (trace_id, day)
+  # rows on the page, in the same statement, so the page and its payload
+  # come from one snapshot; it carries the filter's literal `day` bounds, so
+  # it prunes partitions as the ranking does. The page order ends on
+  # `trace_id`, so traces tied on the requested sort keep one order across
+  # offsets and within the page.
+  defp page_rows(
+         "otel_trace_summaries" = table,
+         :partitioned,
+         select_attributes,
+         where,
+         order,
+         query,
+         opts
+       ) do
+    order = if order, do: order <> ", `trace_id` ASC", else: "ORDER BY `trace_id` ASC"
+
+    keys =
+      ["trace_id", "day", "timestamp" | sort_columns(query.sort)]
+      |> Enum.uniq()
+      |> Enum.map_join(", ", &"`#{&1}`")
+
+    page =
+      [
+        # ---------------------------------------------------------------------------
+        # Result shaping
+        # ---------------------------------------------------------------------------
+        "SELECT #{keys} FROM (SELECT #{keys}, ROW_NUMBER() OVER (PARTITION BY `trace_id` " <>
+          "ORDER BY `timestamp` DESC, `day` DESC) AS trace_row FROM #{filtered(table, where)}) " <>
+          "ranked WHERE trace_row = 1",
+        order,
+        limit_offset_sql(query.limit, query.offset)
+      ]
+      |> Enum.reject(&is_nil/1)
+      |> Enum.join(" ")
+
+    on_page =
+      with_day_bounds(
+        nil,
+        timestamp_bounds(query.filter) ++ ["`day` IN (SELECT `day` FROM page)"]
+      )
+
+    [
+      "WITH page AS (#{page})",
+      "SELECT",
+      Enum.map_join(select_attributes, ", ", &"`#{&1.name}`"),
+      "FROM (SELECT s.* FROM (SELECT * FROM #{filtered(table, on_page)}) s",
+      "LEFT SEMI JOIN page p ON s.`trace_id` = p.`trace_id` AND s.`day` = p.`day`)",
+      "trace_summaries",
+      order
+    ]
+    |> Enum.join(" ")
+    |> execute_warehouse(query.context, opts)
+  end
+
+  defp page_rows(table, _layout, select_attributes, where, order, query, opts) do
     [
       "SELECT",
       Enum.map_join(select_attributes, ", ", &"`#{&1.name}`"),
       "FROM",
-      Env.table(table),
-      where,
+      filtered(table, where),
       order,
-      limit_offset_sql(limit, offset)
+      limit_offset_sql(query.limit, query.offset)
     ]
     |> Enum.reject(&is_nil/1)
     |> Enum.join(" ")
+    |> execute_warehouse(query.context, opts)
+  end
+
+  defp sort_columns(sort) do
+    sort
+    |> List.wrap()
+    |> Enum.map(fn
+      {field, _direction} -> field
+      field -> field
+    end)
+    |> Enum.map(fn
+      %Ref{} = ref -> to_string(Ref.name(ref))
+      field -> to_string(field)
+    end)
   end
 
   defp execute_warehouse(sql, context, opts) do
@@ -287,10 +444,6 @@ defmodule ServiceRadar.Observability.TelemetryIndexRead do
 
     starrocks_query.(sql)
   end
-
-  # ---------------------------------------------------------------------------
-  # Result shaping
-  # ---------------------------------------------------------------------------
 
   defp build_records(resource, select_attributes, columns, rows) do
     attributes = Info.attributes(resource)
@@ -378,6 +531,9 @@ defmodule ServiceRadar.Observability.TelemetryIndexRead do
         cast_datetime(datetime)
 
       {:error, _reason} ->
+        # ---------------------------------------------------------------------------
+        # Filter, sort and pagination rendering
+        # ---------------------------------------------------------------------------
         case value |> String.replace(" ", "T", global: false) |> NaiveDateTime.from_iso8601() do
           {:ok, naive} -> cast_datetime(naive)
           {:error, _reason} -> value
@@ -430,10 +586,6 @@ defmodule ServiceRadar.Observability.TelemetryIndexRead do
 
   defp decode_document(value), do: value
 
-  # ---------------------------------------------------------------------------
-  # Filter, sort and pagination rendering
-  # ---------------------------------------------------------------------------
-
   defp where_clause(nil, _available), do: {:ok, nil}
 
   defp where_clause(%Ash.Filter{expression: expression}, available),
@@ -453,7 +605,7 @@ defmodule ServiceRadar.Observability.TelemetryIndexRead do
   defp expression_sql(false, _available), do: {:ok, "1 = 0"}
   defp expression_sql(nil, _available), do: {:ok, nil}
 
-  defp expression_sql(%Ash.Query.BooleanExpression{op: op, left: left, right: right}, available)
+  defp expression_sql(%BooleanExpression{op: op, left: left, right: right}, available)
        when op in [:and, :or] do
     with {:ok, left_sql} <- expression_sql(left, available),
          {:ok, right_sql} <- expression_sql(right, available) do

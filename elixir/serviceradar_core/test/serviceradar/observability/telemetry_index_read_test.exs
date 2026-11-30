@@ -369,7 +369,7 @@ defmodule ServiceRadar.Observability.TelemetryIndexReadTest do
       |> Ash.Query.for_read(:api_index)
       |> Ash.Query.filter(root_service_name == "api")
       |> Ash.Query.sort(timestamp: :desc)
-      |> Ash.Query.set_context(%{starrocks_query: &reply_rows(&1, parent, :summary)})
+      |> Ash.Query.set_context(%{starrocks_query: legacy_summary_warehouse(parent)})
 
     assert {:ok, [summary]} =
              TelemetryIndexRead.read(
@@ -394,6 +394,65 @@ defmodule ServiceRadar.Observability.TelemetryIndexReadTest do
     assert summary_sql =~ "`error_count`"
     refute summary_sql =~ "`refreshed_at`"
     refute summary_sql =~ "`error_rate`"
+    # The legacy summary table has one row per trace and no `day`.
+    refute summary_sql =~ "`day`"
+    refute summary_sql =~ "ROW_NUMBER"
+    assert summary.day == nil
+  end
+
+  # The partitioned page is chosen over keys, then its response is read for
+  # the page's (trace_id, day) rows. Both happen in one warehouse statement,
+  # one snapshot, so a refresh between them cannot serve a row version that
+  # fails the filter or reorders the page: the warehouse answers once, and
+  # its rows are served as it ordered them.
+  test "a partitioned page is selected and read in one warehouse statement" do
+    with_starrocks(true)
+    parent = self()
+
+    warehouse = fn
+      "SELECT TABLE_NAME, SORT_KEY, PRIMARY_KEY FROM information_schema.tables_config" <> _ ->
+        {:ok,
+         %{
+           rows: [
+             ["otel_traces", "timestamp, trace_id", "trace_id, span_id, timestamp"],
+             ["otel_trace_summaries", "timestamp", "trace_id, day"]
+           ]
+         }}
+
+      sql ->
+        send(parent, {:sql, sql})
+
+        {:ok,
+         %{
+           columns: ["trace_id", "day", "timestamp", "span_count"],
+           rows: [
+             ["bbb", "2026-01-02 00:00:00", "2026-01-02 10:00:00", "2"],
+             ["aaa", "2026-01-01 00:00:00", "2026-01-01 10:00:00", "1"]
+           ]
+         }}
+    end
+
+    query =
+      OtelTraceSummary
+      |> Ash.Query.for_read(:api_index)
+      |> Ash.Query.filter(timestamp < ^~U[2026-01-03 12:00:00Z])
+      |> Ash.Query.sort(timestamp: :desc)
+      |> Ash.Query.page(limit: 2)
+      |> Ash.Query.set_context(%{starrocks_query: warehouse})
+
+    assert {:ok, [first, second]} =
+             TelemetryIndexRead.read(
+               query,
+               :data_layer_query,
+               index_read_opts(OtelTraceSummary),
+               %{}
+             )
+
+    assert {first.trace_id, first.span_count} == {"bbb", 2}
+    assert {second.trace_id, second.span_count} == {"aaa", 1}
+
+    assert_received {:sql, _statement}
+    refute_received {:sql, _second_statement}
   end
 
   @sampled_at ~U[2026-01-01 00:00:00.000000Z]
@@ -613,5 +672,26 @@ defmodule ServiceRadar.Observability.TelemetryIndexReadTest do
        ],
        rows: [["abc123", "2026-01-01 00:00:00.000000", "api", "12.5", "3", ~s(["api","db"])]]
      }}
+  end
+
+  # The legacy summary table, answering its layout read itself and every
+  # other statement with one summary row. Which row of a
+  # trace the partitioned index serves, its `day` and its count are StarRocks
+  # SQL, checked against the engine in
+  # test/external/trace_table_migration_live_test.exs.
+  defp legacy_summary_warehouse(parent) do
+    fn
+      "SELECT TABLE_NAME, SORT_KEY, PRIMARY_KEY FROM information_schema.tables_config" <> _ ->
+        {:ok,
+         %{
+           rows: [
+             ["otel_traces", "trace_id, timestamp", "trace_id, span_id, timestamp"],
+             ["otel_trace_summaries", "timestamp", "trace_id"]
+           ]
+         }}
+
+      sql ->
+        reply_rows(sql, parent, :summary)
+    end
   end
 end

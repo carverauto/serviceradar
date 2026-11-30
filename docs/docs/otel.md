@@ -428,7 +428,8 @@ exits nonzero if any of these checks stays at zero: span count and distinct trac
 
 All tables live in CNPG (TimescaleDB hypertables), except `otel_metrics`,
 `otel_metric_points`, `otel_traces` and `otel_trace_summaries`: with the optional
-StarRocks warehouse enabled, EventWriter writes those to the warehouse only. SRQL
+StarRocks warehouse enabled, EventWriter writes spans and metrics to the warehouse
+only, and the summary worker derives trace summaries there. SRQL
 and the `/api/v2` JSON:API indexes read them from there, retained by the `otel`
 (metrics) and `traces` (spans and summaries) datasets in Settings -> System ->
 Data retention, seeded from `STARROCKS_RETENTION_DAYS_OTEL` and
@@ -440,11 +441,29 @@ of the defaults below. Retention for tables that stay on CNPG is enforced by the
 | Table | Contents | Default retention |
 |---|---|---|
 | `otel_traces` | One row per span (`trace_id`, `span_id`, `parent_span_id`, timing, status, attributes) | 3 days |
-| `otel_trace_summaries` | One row per trace: root span, `span_count`, `error_count`, `duration_ms`, `service_set`. Maintained by an incremental worker | 3 days |
+| `otel_trace_summaries` | Root span, `span_count`, `error_count`, `duration_ms`, and `service_set`. Maintained by an incremental worker | 3 days |
 | `otel_metrics` | Span-derived performance samples from `otel.metrics.derived` protobuf MetricBatch payloads (spans slower than 100 ms are flagged `is_slow`) | 30 days |
 | `otel_metric_points` | OTLP metric data points: Sums, Gauges, Histograms, keyed by `(timestamp, metric_name, service_name, attributes_hash)`. Exponential histograms and summaries are counted in pipeline accounting but not yet decoded (spec'd follow-up) | 30 days |
 | `logs` | OTLP logs and syslog/GELF, with `trace_id`/`span_id` when the SDK provides them | 30 days |
 | `otel_service_catalog` | One row per `service.name` with a last-seen time per signal. Feeds the observability service filter; kept best-effort by EventWriter after logs, traces and metrics persist, and pruned daily | 30 days since last seen |
+
+CNPG stores one summary row per trace. ServiceRadar detects the StarRocks
+trace layout from both trace tables:
+
+- **Partitioned.** A warehouse created with this release partitions `otel_trace_summaries` by a fixed
+  UTC day and sorts `otel_traces` by time. A trace can have several summary
+  rows, keyed by trace ID and the day assigned when each row is created.
+  Summaries expire by that day under the `traces` retention. A summary can
+  expire before some of its spans.
+- **Legacy.** A warehouse that already applied the earlier trace schema stays
+  on that layout, even if its trace tables are empty. The summary worker
+  prunes its single summary row per trace according to the `traces` retention.
+
+The JSON:API summary index uses the trace ID as the resource ID. On the
+partitioned layout it returns the newest matching summary for each trace,
+with its `day`. On legacy StarRocks and CNPG, `day` is null. The field is
+available for selection on every backend. Filtering and sorting by `day`
+are unsupported.
 
 Successful nonempty span writes request an Oban summary refresh - immediate on CNPG-only installs, coalesced behind the warehouse minimum interval when the warehouse is enabled (see `RefreshTraceSummariesWorker.refresh_interval_seconds/0`). Pending
 requests are coalesced, and ingest during an executing refresh can queue a follow-up.

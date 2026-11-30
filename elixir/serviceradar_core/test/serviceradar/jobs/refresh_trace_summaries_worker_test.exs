@@ -1,6 +1,8 @@
 defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorkerTest do
   use ExUnit.Case, async: false
 
+  alias ServiceRadar.Analytics.StarRocks
+  alias ServiceRadar.Analytics.StarRocks.TraceLayout
   alias ServiceRadar.Analytics.StarRocks.TraceSummaries
   alias ServiceRadar.Jobs.RefreshTraceSummariesWorker
 
@@ -225,6 +227,174 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorkerTest do
       assert_received {:sql, sql}
       assert sql =~ "DELETE FROM "
       assert sql =~ "otel_trace_summaries WHERE `timestamp` < '2025-12-16 10:05:01.000000'"
+    end
+  end
+
+  # Both warehouse layouts (TraceLayout): a refresh and an expiry take the
+  # path of the layout the warehouse reports, read through the injected
+  # transport. The partitioned builder's row assignment is checked against
+  # StarRocks in test/external/trace_table_migration_live_test.exs.
+  describe "warehouse layouts" do
+    # A warehouse on `layout` whose span selection is empty; every statement
+    # other than the layout read is sent to the test.
+    defp warehouse(layout) do
+      test = self()
+
+      {spans_sort_key, primary_key} =
+        if layout == :partitioned,
+          do: {"timestamp, trace_id", "trace_id, day"},
+          else: {"trace_id, timestamp", "trace_id"}
+
+      fn
+        "SELECT TABLE_NAME, SORT_KEY, PRIMARY_KEY FROM information_schema.tables_config" <> _ ->
+          {:ok,
+           %{
+             rows: [
+               ["otel_traces", spans_sort_key, "trace_id, span_id, timestamp"],
+               ["otel_trace_summaries", "timestamp", primary_key]
+             ]
+           }}
+
+        sql ->
+          send(test, {:sql, sql})
+          {:ok, %{num_rows: 0, rows: []}}
+      end
+    end
+
+    defp statements do
+      receive do
+        {:sql, sql} -> [sql | statements()]
+      after
+        0 -> []
+      end
+    end
+
+    test "the legacy layout refreshes with upsert_sql/4 and expires by DELETE" do
+      assert {:ok, 0} =
+               TraceSummaries.upsert(@from, @to, 30, now: @now, query: warehouse(:legacy))
+
+      # The legacy table's columns (staging's 0022: keyed by trace_id, no
+      # `day` or `created_at`) and the staging window: spans ingested in
+      # (from, to] whose timestamp is at most four hours before `to`.
+      assert [insert] = statements()
+
+      [columns] =
+        Regex.run(~r/^INSERT INTO \S+\.otel_trace_summaries \(([^)]*)\)/, insert,
+          capture: :all_but_first
+        )
+
+      assert columns |> String.split(",") |> Enum.map(&(&1 |> String.trim() |> String.trim("`"))) ==
+               ~w(trace_id timestamp root_span_id root_span_name root_service_name
+                  root_service_namespace deployment_environment root_span_kind
+                  start_time_unix_nano end_time_unix_nano duration_ms status_code
+                  status_message service_set span_count error_count refreshed_at)
+
+      assert insert =~
+               "created_at > '2026-01-15 10:00:00.000000' AND created_at <= '2026-01-15 10:05:00.250000'"
+
+      assert insert =~ "`timestamp` >= '2026-01-15 06:05:00.250000'"
+
+      assert {:ok, 0} = TraceSummaries.expire(30, now: @now, query: warehouse(:legacy))
+      assert [delete] = statements()
+      assert delete =~ "otel_trace_summaries WHERE `timestamp` < '2025-12-16 10:05:01.000000'"
+    end
+
+    test "the partitioned layout refreshes by day and deletes nothing" do
+      assert {:ok, 0} =
+               TraceSummaries.upsert(@from, @to, 30, now: @now, query: warehouse(:partitioned))
+
+      # An empty selection stops after reading its dates: no write at all.
+      assert [dates] = statements()
+      refute dates =~ ~r/^\s*INSERT/i
+      assert dates =~ "created_at > '2026-01-15 10:00:00.000000'"
+
+      assert {:ok, 0} = TraceSummaries.expire(30, now: @now, query: warehouse(:partitioned))
+      assert statements() == []
+    end
+
+    test "a layout that cannot be read fails the refresh and the expiry without a write" do
+      test = self()
+
+      down = fn
+        "SELECT TABLE_NAME, SORT_KEY, PRIMARY_KEY FROM information_schema.tables_config" <> _ ->
+          {:error, :down}
+
+        sql ->
+          send(test, {:sql, sql})
+          {:ok, %{num_rows: 0, rows: []}}
+      end
+
+      assert {:error, :down} = TraceSummaries.upsert(@from, @to, 30, now: @now, query: down)
+      assert {:error, :down} = TraceSummaries.expire(30, now: @now, query: down)
+      refute_received {:sql, _statement}
+    end
+
+    test "a layout read under way when the node forgets is not cached" do
+      starrocks = StarRocks
+      previous = Application.get_env(:serviceradar_core, starrocks, [])
+      test = self()
+
+      on_exit(fn ->
+        Application.put_env(:serviceradar_core, starrocks, previous)
+        TraceLayout.forget()
+      end)
+
+      legacy = warehouse(:legacy)
+
+      slow_legacy = fn sql ->
+        send(test, {:reading, self()})
+
+        receive do
+          :answer -> legacy.(sql)
+        end
+      end
+
+      Application.put_env(
+        :serviceradar_core,
+        starrocks,
+        Keyword.put(previous, :mysql, slow_legacy)
+      )
+
+      TraceLayout.forget()
+      reader = Task.async(fn -> TraceLayout.current() end)
+      assert_receive {:reading, pid}
+
+      # The tables are swapped and the node forgets while the old read is out.
+      Application.put_env(
+        :serviceradar_core,
+        starrocks,
+        Keyword.put(previous, :mysql, warehouse(:partitioned))
+      )
+
+      TraceLayout.forget()
+      send(pid, :answer)
+      assert {:ok, :legacy} = Task.await(reader)
+
+      assert {:ok, :partitioned} = TraceLayout.current()
+    end
+
+    test "SRQL is told the horizon and the layout, and the legacy layout when it cannot be read" do
+      starrocks = StarRocks
+      previous = Application.get_env(:serviceradar_core, starrocks, [])
+
+      on_exit(fn ->
+        Application.put_env(:serviceradar_core, starrocks, previous)
+        TraceLayout.forget()
+      end)
+
+      for {mysql, layout} <- [
+            {warehouse(:partitioned), "partitioned"},
+            {warehouse(:legacy), "legacy"},
+            {fn _sql -> {:error, :down} end, "legacy"}
+          ] do
+        Application.put_env(:serviceradar_core, starrocks, Keyword.put(previous, :mysql, mysql))
+        TraceLayout.forget()
+
+        assert TraceSummaries.srql_options() == %{
+                 "trace_summary_horizon_seconds" => 14_400,
+                 "trace_layout" => layout
+               }
+      end
     end
   end
 end

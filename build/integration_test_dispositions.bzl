@@ -176,6 +176,7 @@ ASYNC_INTEGRATION_SRCS = [
     "test/serviceradar/observability/mtr_hypertable_integration_test.exs",
     "test/serviceradar/observability/netflow_settings_geoip_status_test.exs",
     "test/serviceradar/observability/otel_service_catalog_prune_worker_test.exs",
+    "test/serviceradar/observability/otel_trace_summary_index_db_test.exs",
     "test/serviceradar/observability/rule_seeder_test.exs",
     "test/serviceradar/observability/seasonal_disposition/chronological_state_migration_db_test.exs",
     "test/serviceradar/observability/seasonal_disposition/verdict_emitter_test.exs",

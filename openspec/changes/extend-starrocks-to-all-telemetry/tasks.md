@@ -98,14 +98,9 @@
     same offset pagination. The same reader covers `/api/v2/logs`
     and the timeseries routes in 5.4.
 - [ ] 3.2 OTel traces/spans with RED and summary rollups as MVs; trace-by-id lookup.
-  - [x] 3.2.1 Warehouse DDL `priv/starrocks/0022_otel_traces.sql`: `otel_traces` keyed by the CNPG
-    primary key (trace_id, span_id, timestamp), day partitions, hash-bucketed and sorted by
-    trace_id so the detail page's unbounded trace-by-id lookup reads one tablet per day by short
-    key; `otel_trace_summaries` keyed by trace_id and NOT partitioned (a summary's timestamp moves
-    as late spans arrive), sorted by timestamp; `traces_stats_5m` and `spans_red_1h` as async MVs
-    partitioned by day with the CNPG aggregates' definitions. One retention dataset `traces`
-    (default 365, `SERVICERADAR_STARROCKS_RETENTION_DAYS_TRACES`, Helm `retentionDays.traces`,
-    Compose `STARROCKS_RETENTION_DAYS_TRACES`).
+  - [x] 3.2.1 Warehouse DDL `priv/starrocks/0022_otel_traces.sql` creates the span and summary
+    tables and the `traces_stats_5m` and `spans_red_1h` async materialized views. See the
+    [trace partitioning design](../partition-starrocks-trace-tables/design.md) for layouts and retention.
   - [x] 3.2.2 EventWriter `OtelTraces.store/2` writes spans to the warehouse only when StarRocks is
     enabled, to CNPG only otherwise. A span with no trace or span id is rejected on both paths
     (CNPG's NOT NULL columns used to fail the whole batch on it).

@@ -4,6 +4,15 @@ defmodule ServiceRadar.Observability.OtelTraceSummary do
 
   Maps to the `otel_trace_summaries` table, which is incrementally refreshed
   by RefreshTraceSummariesWorker via upserts from otel_traces.
+
+  The JSON:API id is the `trace_id` on every backend. CNPG and the legacy
+  StarRocks layout hold one row per trace and have no `day`, which is served
+  as null. The partitioned StarRocks layout
+  (`ServiceRadar.Analytics.StarRocks.TraceLayout`) keys the table
+  `(trace_id, day)` and can hold more than one row of a trace; its index
+  applies the request's filter first and serves one row per trace, the
+  newest matching row by `timestamp`, with its `day`. `day` can be neither
+  filtered nor sorted on, so no query on it reaches any backend.
   """
 
   use Ash.Resource,
@@ -44,6 +53,9 @@ defmodule ServiceRadar.Observability.OtelTraceSummary do
       manual {ServiceRadar.Observability.TelemetryIndexRead, table: "otel_trace_summaries"}
       prepare ServiceRadar.Observability.JsonApiCompositeId
 
+      prepare {ServiceRadar.Observability.WarehouseOnlyAttributes,
+               table: "otel_trace_summaries", attributes: [:day]}
+
       pagination do
         offset? true
         default_limit 100
@@ -82,6 +94,15 @@ defmodule ServiceRadar.Observability.OtelTraceSummary do
       allow_nil? false
       public? true
       description "Unique trace identifier"
+    end
+
+    attribute :day, :utc_datetime do
+      public? true
+      select_by_default? false
+      filterable? false
+      sortable? false
+
+      description "Partitioned StarRocks trace layout only, else null: the row's fixed UTC-midnight partition key; its spans lie in [day - H, day + 1 day + H)"
     end
 
     attribute :timestamp, :utc_datetime_usec do

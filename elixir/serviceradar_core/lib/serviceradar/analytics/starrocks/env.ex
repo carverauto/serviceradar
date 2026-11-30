@@ -77,7 +77,7 @@ defmodule ServiceRadar.Analytics.StarRocks.Env do
       fe_mysql_host: fe_mysql_host(),
       fe_mysql_port: fe_mysql_port(),
       mysql_pool_size: mysql_pool_size(),
-      database: nonempty("SERVICERADAR_STARROCKS_DATABASE", "serviceradar"),
+      database: database(),
       user: nonempty("SERVICERADAR_STARROCKS_USER", "root"),
       password: System.get_env("SERVICERADAR_STARROCKS_PASSWORD", ""),
       retention_days: retention_days(),
@@ -90,11 +90,12 @@ defmodule ServiceRadar.Analytics.StarRocks.Env do
   @spec default_stream_load() :: keyword(pos_integer())
   def default_stream_load, do: @default_stream_load
 
+  @doc "The warehouse database the telemetry tables live in."
+  @spec database() :: String.t()
+  def database, do: nonempty("SERVICERADAR_STARROCKS_DATABASE", "serviceradar")
+
   @spec table(String.t()) :: String.t()
-  def table(name) when is_binary(name) do
-    database = nonempty("SERVICERADAR_STARROCKS_DATABASE", "serviceradar")
-    "#{database}.#{name}"
-  end
+  def table(name) when is_binary(name), do: "#{database()}.#{name}"
 
   @spec default_retention_days() :: keyword(pos_integer())
   def default_retention_days, do: @default_retention_days
