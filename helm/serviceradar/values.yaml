@@ -71,7 +71,7 @@ image:
     # log-collector and flow-collector init containers.
     alpine:
       repository: alpine
-      tag: "3.20"
+      tag: "3.24"
     # agent, web-ng and faker init containers.
     busybox:
       repository: busybox

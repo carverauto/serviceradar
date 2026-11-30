@@ -126,7 +126,7 @@ Usage: {{ include "serviceradar.thirdPartyImage" (dict "Values" .Values "name" "
 {{- define "serviceradar.thirdPartyImage" -}}
 {{- $previous := dict
   "nats" (dict "repository" "nats")
-  "alpine" (dict "repository" "alpine" "tag" "3.20")
+  "alpine" (dict "repository" "alpine" "tag" "3.24")
   "busybox" (dict "repository" "busybox" "tag" "1.36")
   "mysql" (dict "repository" "mysql" "tag" "8.4")
   "kubectl" (dict "repository" "bitnami/kubectl" "tag" "latest") -}}

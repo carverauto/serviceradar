@@ -569,7 +569,7 @@ use_repo(
 # registry.carverauto.dev/mirror/library/ubuntu:24.04-YYYYMMDD`; the tag keeps Harbor
 # retention from collecting it), then bump `digest` here. ubuntu_noble's digest is also
 # pinned in docker/images/Dockerfile.workflow-runner; update both together.
-# Last refresh: 2026-11-30 (ubuntu_noble, alpine_3_24, alpine_3_20, debian_bookworm_slim).
+# Last refresh: 2026-11-30 (ubuntu_noble, alpine_3_24, debian_bookworm_slim; alpine_3_20 removed, its images moved to alpine_3_24).
 oci_ext = use_extension("@rules_oci//oci:extensions.bzl", "oci")
 oci_ext.pull(
     name = "ubuntu_jammy",
@@ -602,15 +602,6 @@ oci_ext.pull(
     image = "registry.carverauto.dev/mirror/carverauto/arc-runner",
     platforms = [
         "linux/amd64",
-    ],
-)
-oci_ext.pull(
-    name = "alpine_3_20",
-    digest = "sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc",
-    image = "registry.carverauto.dev/mirror/library/alpine:3.20",
-    platforms = [
-        "linux/amd64",
-        "linux/arm64/v8",
     ],
 )
 oci_ext.pull(
@@ -691,9 +682,6 @@ use_repo(
     oci_ext,
     "actions_runner",
     "actions_runner_linux_amd64",
-    "alpine_3_20",
-    "alpine_3_20_linux_amd64",
-    "alpine_3_20_linux_arm64_v8",
     "alpine_3_24",
     "alpine_3_24_linux_amd64",
     "alpine_3_24_linux_arm64_v8",
