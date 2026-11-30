@@ -85,9 +85,9 @@
 # `/usr/bin/env: 'python3': No such file or directory`. Re-run that diff before removing
 # anything, and prefer leaving a package in over reasoning about whether a step reaches it.
 #
-# Pinned by digest: a floating `24.04` tag would rebuild this image into a different base
-# without the tag changing, and the glibc version is the thing that must not move.
-FROM registry.carverauto.dev/mirror/library/ubuntu:24.04@sha256:d1e2e92c075e5ca139d51a140fff46f84315c0fdce203eab2807c7e495eff4f9
+# Pinning the base digest keeps glibc changes tied to deliberate refreshes.
+# See the OCI Toolchain section in MODULE.bazel for the refresh procedure.
+FROM registry.carverauto.dev/mirror/library/ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b
 
 # ca-certificates  HTTPS to the BuildBuddy app, Harbor, and every Bazel repository fetch
 # git              the ci_runner clones the repository into the workspace
