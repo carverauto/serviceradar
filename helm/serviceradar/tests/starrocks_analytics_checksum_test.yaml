@@ -22,14 +22,14 @@ tests:
     asserts:
       - equal:
           path: spec.template.metadata.annotations['checksum/starrocks-analytics']
-          value: 9109a47663ef0191b102c47b6e3f19952401cf536c44bbfe772e2f8f682e405b
+          value: a258e1fb42fd29eb37e78122cef5d500fd53527c09d222c34b50f5a7a4444673
         documentSelector:
           path: kind
           value: Deployment
         template: templates/web.yaml
       - equal:
           path: spec.template.metadata.annotations['checksum/starrocks-analytics']
-          value: 9109a47663ef0191b102c47b6e3f19952401cf536c44bbfe772e2f8f682e405b
+          value: a258e1fb42fd29eb37e78122cef5d500fd53527c09d222c34b50f5a7a4444673
         documentSelector:
           path: kind
           value: Deployment
@@ -50,7 +50,7 @@ tests:
         template: templates/web.yaml
       - notEqual:
           path: spec.template.metadata.annotations['checksum/starrocks-analytics']
-          value: 9109a47663ef0191b102c47b6e3f19952401cf536c44bbfe772e2f8f682e405b
+          value: a258e1fb42fd29eb37e78122cef5d500fd53527c09d222c34b50f5a7a4444673
         documentSelector:
           path: kind
           value: Deployment
@@ -64,7 +64,7 @@ tests:
         template: templates/core.yaml
       - notEqual:
           path: spec.template.metadata.annotations['checksum/starrocks-analytics']
-          value: 9109a47663ef0191b102c47b6e3f19952401cf536c44bbfe772e2f8f682e405b
+          value: a258e1fb42fd29eb37e78122cef5d500fd53527c09d222c34b50f5a7a4444673
         documentSelector:
           path: kind
           value: Deployment

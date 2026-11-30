@@ -4,6 +4,32 @@
 {{- /* The ARANCINI_CAUSAL reservation the chart budget counted (serviceradar.jetstreamBudget). */ -}}
 {{- $aranciniJs := (include "serviceradar.jetstreamBudget" . | fromJson).sizes.arancini -}}
 {{- $dataEnabled := ne false (get $data "enabled") -}}
+{{- $configJson := dict
+    "listen_addr" (default "0.0.0.0:11019" $cfg.listenAddr)
+    "read_buffer_bytes" (default 65536 $cfg.readBufferBytes)
+    "max_frame_size_bytes" (default 16777216 $cfg.maxFrameSizeBytes)
+    "max_connections" (default 16 $cfg.maxConnections)
+    "read_timeout_secs" (default 30 $cfg.readTimeoutSecs)
+    "idle_timeout_secs" (($cfg.idleTimeoutSecs | default "") | empty | ternary nil $cfg.idleTimeoutSecs)
+    "metrics_addr" (default "0.0.0.0:9092" $cfg.metricsAddr)
+    "publish_messages_per_second" (default 1000 $cfg.publishMessagesPerSecond)
+    "publish_bytes_per_second" (default 4194304 $cfg.publishBytesPerSecond)
+    "stream_discard_policy" (default "new" $cfg.streamDiscardPolicy)
+    "nats_url" (default (printf "nats://serviceradar-nats.%s.svc.cluster.local:4222" .Release.Namespace) $cfg.natsUrl)
+    "nats_domain" (($cfg.natsDomain | default "") | empty | ternary nil $cfg.natsDomain)
+    "nats_creds_file" (($cfg.natsCredsFile | default "") | empty | ternary nil $cfg.natsCredsFile)
+    "nats_tls_required" (include "serviceradar.boolDefaultTrue" (list $cfg "natsTlsRequired") | eq "true")
+    "nats_tls_first" (default false $cfg.natsTlsFirst)
+    "nats_tls_ca_cert_path" (default "/etc/serviceradar/certs/root.pem" $cfg.natsTlsCaCertPath)
+    "nats_tls_client_cert_path" (default "/etc/serviceradar/certs/bmp-collector.pem" $cfg.natsTlsClientCertPath)
+    "nats_tls_client_key_path" (default "/etc/serviceradar/certs/bmp-collector-key.pem" $cfg.natsTlsClientKeyPath)
+    "stream_name" (default "ARANCINI_CAUSAL" $cfg.streamName)
+    "subject_prefix" (default "arancini.updates" $cfg.subjectPrefix)
+    "stream_subjects" (default (list) $cfg.streamSubjects)
+    "stream_max_bytes" (int64 $aranciniJs.maxBytes)
+    "stream_replicas" (int64 $aranciniJs.replicas)
+    "publish_timeout_ms" (default 5000 $cfg.publishTimeoutMs)
+    | toPrettyJson -}}
 {{- if and $dataEnabled (not $data.existingClaim) }}
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -30,31 +56,7 @@ metadata:
     app.kubernetes.io/part-of: serviceradar
 data:
   config.json: |
-    {{- dict
-      "listen_addr" (default "0.0.0.0:11019" $cfg.listenAddr)
-      "read_buffer_bytes" (default 65536 $cfg.readBufferBytes)
-      "max_frame_size_bytes" (default 16777216 $cfg.maxFrameSizeBytes)
-      "max_connections" (default 16 $cfg.maxConnections)
-      "read_timeout_secs" (default 30 $cfg.readTimeoutSecs)
-      "metrics_addr" (default "0.0.0.0:9092" $cfg.metricsAddr)
-      "publish_messages_per_second" (default 1000 $cfg.publishMessagesPerSecond)
-      "publish_bytes_per_second" (default 4194304 $cfg.publishBytesPerSecond)
-      "stream_discard_policy" (default "new" $cfg.streamDiscardPolicy)
-      "nats_url" (default (printf "nats://serviceradar-nats.%s.svc.cluster.local:4222" .Release.Namespace) $cfg.natsUrl)
-      "nats_domain" (($cfg.natsDomain | default "") | empty | ternary nil $cfg.natsDomain)
-      "nats_creds_file" (($cfg.natsCredsFile | default "") | empty | ternary nil $cfg.natsCredsFile)
-      "nats_tls_required" (include "serviceradar.boolDefaultTrue" (list $cfg "natsTlsRequired") | eq "true")
-      "nats_tls_first" (default false $cfg.natsTlsFirst)
-      "nats_tls_ca_cert_path" (default "/etc/serviceradar/certs/root.pem" $cfg.natsTlsCaCertPath)
-      "nats_tls_client_cert_path" (default "/etc/serviceradar/certs/bmp-collector.pem" $cfg.natsTlsClientCertPath)
-      "nats_tls_client_key_path" (default "/etc/serviceradar/certs/bmp-collector-key.pem" $cfg.natsTlsClientKeyPath)
-      "stream_name" (default "ARANCINI_CAUSAL" $cfg.streamName)
-      "subject_prefix" (default "arancini.updates" $cfg.subjectPrefix)
-      "stream_subjects" (default (list) $cfg.streamSubjects)
-      "stream_max_bytes" (int64 $aranciniJs.maxBytes)
-      "stream_replicas" (int64 $aranciniJs.replicas)
-      "publish_timeout_ms" (default 5000 $cfg.publishTimeoutMs)
-      | toPrettyJson | nindent 4 }}
+    {{- $configJson | nindent 4 }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -64,6 +66,11 @@ metadata:
     app.kubernetes.io/part-of: serviceradar
 spec:
   replicas: {{ .Values.bmpCollector.replicaCount | default 1 }}
+  {{- if or $dataEnabled $data.existingClaim }}
+  strategy:
+    type: Recreate
+    rollingUpdate: null
+  {{- end }}
   selector:
     matchLabels:
       app: serviceradar-bmp-collector
@@ -74,6 +81,7 @@ spec:
         app.kubernetes.io/part-of: serviceradar
       annotations:
         {{- include "serviceradar.runtimeCertRollAnnotations" . | nindent 8 }}
+        checksum/config: {{ $configJson | sha256sum }}
       {{- if .Values.global.forceRolloutOnUpgrade }}
         serviceradar.io/release-revision: {{ .Release.Revision | quote }}
       {{- end }}

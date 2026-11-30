@@ -2291,7 +2291,15 @@ bmpCollector:
     readBufferBytes: 65536
     maxFrameSizeBytes: 16777216
     maxConnections: 16
+    # Seconds allowed to finish one BMP message once its first byte arrives, and for a
+    # new session to deliver its first complete message.
     readTimeoutSecs: 30
+    # Seconds a session may go without starting a message before it is closed. Unset
+    # (the default) keeps idle sessions open: BMP has no keepalive, routers are silent
+    # between route changes, and TCP keepalive detects a dead immediate TCP peer (Envoy,
+    # not the router, when routers connect through the Gateway API). If you set it, keep
+    # it above every router's BMP statistics interval.
+    idleTimeoutSecs: null
     metricsAddr: "0.0.0.0:9092"
     publishMessagesPerSecond: 1000
     publishBytesPerSecond: 4194304
@@ -2651,6 +2659,18 @@ dgraph:
     acl:
       enabled: true
       file: {}
+    # Memory guardrails, sized to resources.limits.memory above; change them
+    # together. GOMEMLIMIT (~80% of the limit) makes the Go runtime collect
+    # before the kernel OOM-kills the pod; the rest covers Badger's off-heap
+    # buffers. The posting-list cache is bounded explicitly, and
+    # remove-on-update drops a cached list on write instead of keeping an
+    # updated copy of every written key in memory. Both are environment
+    # variables so that an install overriding extraFlags keeps them.
+    extraEnvs:
+      - name: GOMEMLIMIT
+        value: 6656MiB
+      - name: DGRAPH_ALPHA_CACHE
+        value: "size-mb=1024; remove-on-update=true"
     extraFlags: >-
       --tls "ca-cert=/dgraph/tls/ca.crt; server-cert=/dgraph/tls/tls.crt;
       server-key=/dgraph/tls/tls.key"
@@ -3153,15 +3173,14 @@ analytics:
     # analytics object store (DuckDB/StarRocks), never the CNPG Barman destination.
     profile: sharedNothing
     operatorChartVersion: "1.11.7"
-    # Fresh installs target 4.1.7. Existing 3.5 clusters must follow
+    # Fresh installs target 4.1.8. Existing 3.5 clusters must follow
     # docs/starrocks-upgrade.md through 4.0.17 before applying these pins;
     # existing 4.1 clusters take the patch roll in the same runbook.
-    imageTag: "4.1.7"
-    # The warehouse database core and web read, load and retain through. The
-    # chart does not create the schema: every file under priv/starrocks pins
-    # the name `serviceradar`, so changing this requires rewriting the DDL to
-    # match before applying it; k8s/starrocks/README.md carries the exact
-    # command and the list of files a fresh warehouse needs.
+    imageTag: "4.1.8"
+    # The warehouse database core and web read, load and retain through. Core
+    # creates and migrates it on start: the files under priv/starrocks name
+    # `serviceradar`, and the schema migrator retargets them to this name
+    # (k8s/starrocks/README.md, "Schema"). Nothing is applied by hand.
     database: serviceradar
     # Telemetry retention in days, per dataset. The warehouse tables are
     # partitioned by day, so each value is the number of daily partitions
@@ -3194,9 +3213,14 @@ analytics:
       attribution: 30
     # How far an hourly materialized view may lag its own source table before
     # readers stop trusting it and compile from the raw warehouse tables
-    # instead. The views are REFRESH ASYNC with no schedule, so this is the
-    # operator's tolerance for short counts, not a refresh interval. Lowering
-    # it trades chart latency for accuracy; readers never fall back to CNPG.
+    # instead. The views refresh on a schedule (REFRESH ASYNC ... EVERY:
+    # every 5 minutes, every minute for the 5-minute trace view), and readers
+    # separately require the view to be active with a newest refresh, in any
+    # state but FAILED, that started within its cadence plus 90 seconds
+    # (reusing a cached verdict can add up to rollupCacheTtlSeconds). This
+    # setting is the tolerated bucket lag checked in addition to that, not a
+    # refresh interval. Lowering it trades chart latency for accuracy; readers
+    # never fall back to CNPG.
     # Lag is measured in whole hours, because a view buckets by
     # date_trunc('hour', ...) and the source mark is floored to match: the
     # default tolerates a view up to two hours behind, and 3600 one hour.
@@ -3206,15 +3230,20 @@ analytics:
     # bucket is complete, so the newest point of an hourly chart can still be
     # partial.
     rollupStaleAfterSeconds: 7200
-    # How long the freshness gate may reuse a high-water mark before probing
-    # the warehouse again. This is a round-trip saving, not part of the
-    # staleness contract: the several rollup-eligible queries of one dashboard
-    # render share a pair of MAX(...) probes instead of each paying its own.
+    # How long the freshness gate may reuse a high-water mark or a refresh
+    # verdict before probing the warehouse again. This is a round-trip saving,
+    # not part of the staleness contract: the several rollup-eligible queries
+    # of one dashboard render share one set of probes instead of each paying
+    # its own.
     # The cost is symmetric -- a view that goes stale keeps being served for up
     # to this long, and one that catches up keeps paying the raw scan for up to
     # this long -- which is small against the whole hours the marks are
-    # compared on. 0 is honoured literally and disables reuse: every query
-    # probes. A failed probe is never cached.
+    # compared on. A refresh verdict read successfully is cached whether healthy
+    # or not. A failed or unreadable probe is never cached; it reuses the view's
+    # last verdict from answered probes for up to 15 minutes, so a warehouse
+    # restart does not send long-window reads to raw scans, and reads as stale
+    # only without one. 0 is honoured literally and disables reuse: every query
+    # probes, and a failed probe reads as stale.
     rollupCacheTtlSeconds: 60
     fe:
       service: lab-fe-service.starrocks.svc.cluster.local
