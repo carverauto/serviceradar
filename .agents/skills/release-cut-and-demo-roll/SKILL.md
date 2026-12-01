@@ -31,7 +31,7 @@ Use this skill for the formal release path: update release metadata, cut the rel
 - Prefer published release artifacts over rebuilding images locally in this workflow.
 - Roll formal releases with the semver image tag, for example `v1.2.41`. The `sha-<commit>` path is for unpublished local demo testing only.
 - Do not re-enable Image Updater, prune, or automated self-heal until the generated-secret, CNPG, and deployment drift called out in `k8s/argocd/applications/demo-prod.yaml` has been reviewed and normalized.
-- While that hold is active, no ImageUpdater may reference `serviceradar-demo-*`. The former `serviceradar-demo-image-updater` was deleted in carverauto/gitops `3023afc`; a NotFound for it is the configured hold state, not a failed release.
+- While that hold is active, no ImageUpdater `applicationRefs[].namePattern` glob may match `serviceradar-demo-prod`. The former `serviceradar-demo-image-updater` was deleted in carverauto/gitops `3023afc`; a NotFound for it is the configured hold state, not a failed release.
 - Automatic sync is authorized only for the guarded, publication-verified `demo/prod-release` branch and must remain non-pruning and non-self-healing. Generated secrets, CNPG resources, and unrelated live drift still require explicit operator judgment.
 
 ## Pre-Cut Gates
@@ -245,11 +245,23 @@ kubectl get application -n argocd serviceradar-demo-prod \
 Expect `true|false|false`. Then confirm no Image Updater manages demo:
 
 ```bash
-kubectl get imageupdater -n argocd -o json |
-  jq -r '.items[] | select(any(.spec.applicationRefs[]?; .namePattern | test("serviceradar-demo"))) | .metadata.name'
+if json=$(kubectl get imageupdater -n argocd -o json); then
+  jq -r --arg app serviceradar-demo-prod '.items[]
+    | select(any(.spec.applicationRefs[]?.namePattern // empty;
+        ("^" + (gsub("(?<c>[.+^$|(){}\\[\\]\\\\])"; "\\\(.c)") | gsub("\\*"; ".*") | gsub("\\?"; ".")) + "$") as $re
+        | $app | test($re)))
+    | .metadata.name' <<<"$json"
+else
+  echo "ImageUpdater list FAILED: hold not confirmed" >&2
+fi
 ```
 
-Expect no output. The `serviceradar-demo-image-updater` resource was deleted on purpose
+The jq filter applies each `applicationRefs[].namePattern` as a glob to the
+application name `serviceradar-demo-prod` and prints every ImageUpdater that
+selects it. The hold is confirmed only when the list succeeds and prints nothing;
+a `FAILED` line (for example Forbidden on `list`) is not confirmation.
+
+The `serviceradar-demo-image-updater` resource was deleted on purpose
 (carverauto/gitops `3023afc`, 2026-09-11) because it matched zero applications and
 zero images; its absence is the hold, not a failure. Any output here means someone
 re-enabled image updates for demo, which bypasses the guarded release branch.
@@ -318,7 +330,7 @@ Close with:
 - whether refs were pushed
 - whether release artifacts were confirmed published
 - `demo/prod-release` revision and image tag
-- Image Updater hold status (no ImageUpdater references demo)
+- Image Updater hold status (ImageUpdater list succeeded and no `namePattern` matches `serviceradar-demo-prod`)
 - automatic-sync result, or the investigated manual recovery result when one was required
 - final `demo` rollout status
 - any residual risk or follow-up needed
