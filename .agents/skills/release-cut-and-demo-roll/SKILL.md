@@ -255,10 +255,11 @@ Expect `true|false|false`. Then run the Image Updater name-pattern check:
 ) || { echo "ImageUpdater check FAILED: hold not confirmed" >&2; false; }
 ```
 
-It prints `<imageupdater> <namePattern>` for every pattern that is a glob or equals
-`serviceradar-demo-prod`; false positives are expected. The hold is confirmed when
-the command exits zero and either prints nothing, or every printed updater was
-reviewed (for example its label selectors) and does not select `serviceradar-demo-prod`.
+It prints `<imageupdater> <namePattern>` for the exact name `serviceradar-demo-prod`
+and for any pattern containing `*`, `?`, `[`, or a backslash. The hold is confirmed
+when the command exits zero and either prints nothing or you review every printed
+line and confirm that the updater's rule excludes `serviceradar-demo-prod` (for
+example, because of its label selector).
 A nonzero exit (for example Forbidden on `list`) is not confirmation. The former
 `serviceradar-demo-image-updater` was deleted in carverauto/gitops `3023afc`
 (2026-09-11) because it matched nothing, so this check replaces the named lookup.
