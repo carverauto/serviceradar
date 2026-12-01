@@ -22,8 +22,7 @@ defmodule ServiceRadar.EventWriter.AlertAdmissionBacklog do
   transaction that deletes the rows only when every record was accepted. The
   inbox commits the in-order prefix of a refused chunk and deduplicates it on
   retry, so a retry admits exactly the remainder, still in order. One drainer
-  holds a lane at a time. Scheduled drains briefly retry a busy lane after returning
-  their database connection.
+  holds a lane at a time. See `drain/1` for scheduled draining.
 
   Lifecycle occurrences share the table in the `lifecycle` lane, keyed by
   series, and are owned by `ServiceRadar.EventWriter.Processors.AnalyticsSignals`.
@@ -241,10 +240,9 @@ defmodule ServiceRadar.EventWriter.AlertAdmissionBacklog do
   @doc """
   Drains each deferred lane from its head, chunk by chunk, until it is empty,
   refused, persistently busy, or its own `:budget_ms` (default 30 seconds) has
-  elapsed. A scheduled drain gives a competing writer up to five consecutive
-  short pauses to finish before moving on to the next lane; each admitted chunk
-  restores them, and no pause starts past the lane's deadline. Returns
-  the number of records admitted.
+  elapsed. Returns the number of records admitted.
+
+  See `docs/alert-evaluation-rollout.md` for the lock retry policy.
   """
   @spec drain(keyword()) :: non_neg_integer()
   def drain(opts \\ []) do
