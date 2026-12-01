@@ -346,6 +346,11 @@ func (d *pluginConditionDebouncer) routeLocked(assignmentID string, record *addo
 	if record.GetPayloadKind() != addonpb.TelemetryPayloadKind_TELEMETRY_PAYLOAD_KIND_OCSF_EVENT {
 		return true, nil
 	}
+	// A transition feed already identifies each occurrence. Only snapshot
+	// observations need agent-side state to detect changes or synthesize clears.
+	if record.GetMetadata()["condition_mode"] == "transition" {
+		return true, nil
+	}
 
 	sample, ok := parseConditionSample(record.GetPayload())
 	if !ok {

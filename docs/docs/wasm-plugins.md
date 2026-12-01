@@ -288,6 +288,13 @@ and are not a streaming telemetry surface.
 
 ### Condition events and condition scopes
 
+For a cursor-based feed that already emits individual condition transitions,
+set `metadata.condition_mode` to `transition` on each OCSF telemetry record
+and supply a stable `event_id` for retries. The agent forwards each record
+without retaining the condition or generating clears. The producer supplies
+any explicit recovery events. This setting belongs on the telemetry record
+envelope. The OCSF payload keeps its usual condition and correlation fields.
+
 A Wasm plugin keeps no state between runs, so a check that reports a resource's
 health emits the same condition every run. The agent de-duplicates these for
 the plugin. An `ocsf_event` telemetry record is a condition event when its
