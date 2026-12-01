@@ -148,6 +148,26 @@ func newTestScopeDebouncer(clock *time.Time) *pluginConditionDebouncer {
 	return d
 }
 
+func TestConditionTransitionsPassThroughWithoutChangingSnapshotState(t *testing.T) {
+	now := testScopeEpoch()
+	d := newTestScopeDebouncer(&now)
+	first := ocsfRecord(t, "event-one", scopedConditionPayload(testKeyHot, testScopeA, "warning"))
+	second := ocsfRecord(t, "event-two", scopedConditionPayload(testKeyHot, testScopeA, "warning"))
+	first.Metadata["condition_mode"] = "transition"
+	second.Metadata["condition_mode"] = "transition"
+	marker := scopeMarker(t, testScopeA)
+	records := []*addonpb.TelemetryRecord{first, second, marker}
+	got := d.filter("a1", &addonpb.TelemetryBatch{Records: records}).GetRecords()
+	if len(got) != len(records) {
+		t.Fatalf("expected two distinct observations and the marker, got %d records", len(got))
+	}
+	for i, want := range records {
+		if got[i] != want {
+			t.Fatalf("record %d was replaced or suppressed", i)
+		}
+	}
+}
+
 type scopeStep struct {
 	assignment string // defaults to "a1"
 	advance    time.Duration
