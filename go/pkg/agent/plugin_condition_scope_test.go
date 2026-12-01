@@ -151,12 +151,12 @@ func newTestScopeDebouncer(clock *time.Time) *pluginConditionDebouncer {
 func TestConditionTransitionsPassThroughWithoutChangingSnapshotState(t *testing.T) {
 	now := testScopeEpoch()
 	d := newTestScopeDebouncer(&now)
-	first := ocsfRecord(t, "event-one", scopedConditionPayload(testKeyHot, testScopeA, "warning"))
-	second := ocsfRecord(t, "event-two", scopedConditionPayload(testKeyHot, testScopeA, "warning"))
-	first.Metadata["condition_mode"] = "transition"
-	second.Metadata["condition_mode"] = "transition"
-	marker := scopeMarker(t, testScopeA)
-	records := []*addonpb.TelemetryRecord{first, second, marker}
+	transition := func(eventID string) *addonpb.TelemetryRecord {
+		record := ocsfRecord(t, eventID, scopedConditionPayload(testKeyHot, testScopeA, "warning"))
+		record.Metadata["condition_mode"] = "transition"
+		return record
+	}
+	records := []*addonpb.TelemetryRecord{transition("event-one"), transition("event-two"), scopeMarker(t, testScopeA)}
 	got := d.filter("a1", &addonpb.TelemetryBatch{Records: records}).GetRecords()
 	if len(got) != len(records) {
 		t.Fatalf("expected two distinct observations and the marker, got %d records", len(got))
