@@ -1,11 +1,7 @@
 #!/usr/bin/env python3
-"""The bundled agent's rendered agent.json names only where its edge-record spool lives.
+"""Render the spool path and optional sender interval into the bundled agent's config.
 
-The pipeline has no chart values: the sender and spool always run and core delivers
-the spool budget. The chart still owns the agent's runtime volume
-(agent.runtimeStorage), so it tells the agent to keep its spool on that volume. A
-spool anywhere else would sit on the container's writable layer and lose every
-unsent record when the pod is replaced.
+The spool must follow the runtime volume so queued records survive pod replacement.
 """
 
 from pathlib import Path
@@ -85,6 +81,10 @@ class EdgeRecordAgentConfigTest(unittest.TestCase):
     def test_default_values_place_the_spool_on_the_runtime_volume_and_nothing_else(self):
         sender = render_agent_config({})["edge_record_sender"]
         self.assertEqual(sender, {"spool_dir": "/var/lib/serviceradar/agent/edge-records"})
+
+    def test_sender_poll_interval_is_rendered_in_the_agent_config(self):
+        sender = render_agent_config({"agent.edgeRecordSender.pollInterval": "7s"})["edge_record_sender"]
+        self.assertEqual(sender["poll_interval"], "7s")
 
     def test_the_spool_follows_a_moved_runtime_volume(self):
         sender = render_agent_config({"agent.runtimeStorage.basePath": "/srv/agent-runtime"})[

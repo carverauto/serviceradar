@@ -320,6 +320,8 @@ agentGateway:
       external-dns.alpha.kubernetes.io/hostname: "demo-gw.serviceradar.cloud."
 
 agent:
+  edgeRecordSender:
+    pollInterval: "10s"
   enabled: true
   hostNetwork: false
   allowNetRaw: false

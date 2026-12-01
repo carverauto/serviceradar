@@ -1802,6 +1802,9 @@ objectStoreRetention:
   datasvcTimeoutMs: 30000
   webNgMaintenanceQueueLimit: 1
 agent:
+  edgeRecordSender:
+    # How often the agent forwards queued telemetry. Empty uses the binary default.
+    pollInterval: ""
   enabled: true
   agentId: "k8s-agent"
   hostNetwork: true
