@@ -22,7 +22,7 @@ defmodule ServiceRadar.EventWriter.AlertAdmissionBacklog do
   transaction that deletes the rows only when every record was accepted. The
   inbox commits the in-order prefix of a refused chunk and deduplicates it on
   retry, so a retry admits exactly the remainder, still in order. One drainer
-  holds a lane at a time; a busy lane is left to its holder.
+  holds a lane at a time. See `drain/1` for scheduled draining.
 
   Lifecycle occurrences share the table in the `lifecycle` lane, keyed by
   series, and are owned by `ServiceRadar.EventWriter.Processors.AnalyticsSignals`.
@@ -57,6 +57,8 @@ defmodule ServiceRadar.EventWriter.AlertAdmissionBacklog do
   @unhealthy_oldest_ms 600_000
   @unhealthy_count 100_000
   @drain_budget_ms 30_000
+  @busy_retry_ms 200
+  @busy_retries 5
 
   @doc """
   Whether a refusal is transient backpressure that the backlog absorbs. Every
@@ -237,9 +239,10 @@ defmodule ServiceRadar.EventWriter.AlertAdmissionBacklog do
 
   @doc """
   Drains each deferred lane from its head, chunk by chunk, until it is empty,
-  refused, held by another drainer, or its own `:budget_ms` (default 30
-  seconds) has elapsed, so a busy lane never takes another lane's turn. Returns
-  the number of records admitted.
+  refused, persistently busy, or its own `:budget_ms` (default 30 seconds) has
+  elapsed. Returns the number of records admitted.
+
+  See `docs/alert-evaluation-rollout.md` for the lock retry policy.
   """
   @spec drain(keyword()) :: non_neg_integer()
   def drain(opts \\ []) do
@@ -356,7 +359,7 @@ defmodule ServiceRadar.EventWriter.AlertAdmissionBacklog do
     })
   end
 
-  defp drain_lane(signal, deadline, admitted) do
+  defp drain_lane(signal, deadline, admitted, retries_left \\ @busy_retries) do
     if System.monotonic_time(:millisecond) >= deadline do
       admitted
     else
@@ -369,6 +372,20 @@ defmodule ServiceRadar.EventWriter.AlertAdmissionBacklog do
 
         {:refused, _reason} ->
           admitted
+
+        :busy when retries_left > 0 ->
+          if System.monotonic_time(:millisecond) + @busy_retry_ms < deadline do
+            :telemetry.execute(
+              [:serviceradar, :event_writer, :alert_admission_backlog, :busy_retry],
+              %{delay_ms: @busy_retry_ms},
+              %{lane: lane(signal)}
+            )
+
+            Process.sleep(@busy_retry_ms)
+            drain_lane(signal, deadline, admitted, retries_left - 1)
+          else
+            admitted
+          end
 
         :busy ->
           admitted

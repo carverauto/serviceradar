@@ -64,8 +64,13 @@ longest-waiting first, admits each in `seq` order up to its first refusal and
 continues with the next series, so series stuck behind a saturated rule do not
 starve the rest; that part stops after 1,000 admissions or 30 seconds. It then
 drains the `event` and `metric` lanes from their heads, each until it is empty,
-refused, held by another drainer, or its own 30-second budget has elapsed, so a
-busy event lane never takes the metric lane's turn. A node in `prepared` mode
+refused, or its own 30-second budget has elapsed. On a busy lock the scheduled
+drain returns its database connection before waiting 200 ms to retry. It makes
+up to five consecutive retries per lane. Each admitted chunk resets the retry
+count. A retry waits only if the full delay fits before the lane's deadline,
+and a new attempt starts only before that deadline. An incoming batch acquires
+the lane lock to write its deferral. After joining the backlog, its single head
+admission attempt yields immediately on a busy lock. A node in `prepared` mode
 neither admits nor deletes backlog rows in any lane; they wait for an activated
 peer. Nothing caps the backlog and nothing in it
 is truncated; it is bounded by the CNPG volume.
