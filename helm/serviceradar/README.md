@@ -484,10 +484,17 @@ core:
 
 ### Durable edge-record pipeline
 
-The durable edge-record pipeline is always on and has no chart values. The
+The durable edge-record pipeline is always on. The
 chart fails to render when any `edgeRecords` key is set; delete the block from
 your values before upgrading (see "Upgrading from the static registry" in
 `docs/docs/data-pipeline.md`).
+
+Set `agent.edgeRecordSender.pollInterval` to a Go duration such as `10s` to
+change how often the bundled agent forwards queued records. The agent defaults
+to 30 seconds. For the EVENTS consumer, `core.extraEnv` accepts
+`EVENT_WRITER_EVENTS_PULL_BATCH_SIZE` and `EVENT_WRITER_EVENTS_MAX_ACK_PENDING`.
+The latter bounds unacknowledged messages per worker. A warehouse write can hold
+up to half that window.
 
 - **Core** derives its contract registry from the release's contract catalog
   and signs each registry epoch with its edge issuer key. It issues a standing

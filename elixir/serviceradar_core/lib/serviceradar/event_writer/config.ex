@@ -275,6 +275,7 @@ defmodule ServiceRadar.EventWriter.Config do
     streams =
       config
       |> load_non_flow_streams()
+      |> Enum.map(&tune_events_consumer/1)
       |> apply_jetstream_sizes(load_jetstream_sizes(config))
 
     # Non-flow streams must also fail closed on durable/inbox collisions after
@@ -1856,6 +1857,22 @@ defmodule ServiceRadar.EventWriter.Config do
     Enum.each(streams, &assert_valid_event_writer_stream_subject!/1)
     streams
   end
+
+  defp tune_events_consumer(%{name: "EVENTS"} = stream) do
+    overrides = [
+      consumer_pull_batch_size: "EVENT_WRITER_EVENTS_PULL_BATCH_SIZE",
+      consumer_max_ack_pending: "EVENT_WRITER_EVENTS_MAX_ACK_PENDING"
+    ]
+
+    Enum.reduce(overrides, stream, fn {key, env}, acc ->
+      case load_positive_int(env, nil, nil) do
+        nil -> acc
+        size -> Map.put(acc, key, size)
+      end
+    end)
+  end
+
+  defp tune_events_consumer(stream), do: stream
 
   defp load_non_flow_streams(config) do
     config

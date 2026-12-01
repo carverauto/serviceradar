@@ -883,6 +883,33 @@ defmodule ServiceRadar.EventWriter.ConfigTest do
   end
 
   describe "load/0" do
+    test "worker flow control can be overridden for EVENTS independently of other events stream consumers" do
+      vars = %{
+        "EVENT_WRITER_EVENTS_PULL_BATCH_SIZE" => "24",
+        "EVENT_WRITER_EVENTS_MAX_ACK_PENDING" => "192"
+      }
+
+      previous = Map.new(vars, fn {name, _} -> {name, System.get_env(name)} end)
+
+      on_exit(fn ->
+        Enum.each(previous, fn
+          {name, nil} -> System.delete_env(name)
+          {name, value} -> System.put_env(name, value)
+        end)
+      end)
+
+      original = Config.load().streams
+      System.put_env(vars)
+      streams = Config.load().streams
+      events = Enum.find(streams, &(&1.name == "EVENTS"))
+
+      assert events.consumer_pull_batch_size == 24
+      assert events.consumer_max_ack_pending == 192
+
+      assert Enum.reject(streams, &(&1.name == "EVENTS")) ==
+               Enum.reject(original, &(&1.name == "EVENTS"))
+    end
+
     test "returns Config struct" do
       config = Config.load()
 
