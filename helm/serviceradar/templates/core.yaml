@@ -14,6 +14,7 @@
 {{- $cnpgPooler := default (dict) $cnpg.pooler -}}
 {{- $cnpgPoolerRoute := default (dict) $cnpgPooler.route -}}
 {{- $coreVals := default (dict) .Values.core -}}
+{{- $coreImageService := ternary "coreDeployment" "core" (not (empty (get (default (dict) .Values.image.digests) "coreDeployment"))) -}}
 {{- $coreObanShutdownGrace := int (default 60 $coreVals.obanShutdownGracePeriodSeconds) -}}
 {{- $coreTerminationGrace := int (default 90 $coreVals.terminationGracePeriodSeconds) -}}
 {{- if lt $coreTerminationGrace (add $coreObanShutdownGrace 15) -}}
@@ -193,7 +194,7 @@ spec:
       {{- end }}
       containers:
       - name: core-elx
-        image: {{ include "serviceradar.imageRef" (dict "Values" .Values "Chart" .Chart "name" "serviceradar-core-elx" "service" "core") }}
+        image: {{ include "serviceradar.imageRef" (dict "Values" .Values "Chart" .Chart "name" "serviceradar-core-elx" "service" $coreImageService) }}
         imagePullPolicy: {{ include "serviceradar.imagePullPolicy" . }}
         {{- include "serviceradar.containerSecurityContext" . | nindent 8 }}
         ports:
