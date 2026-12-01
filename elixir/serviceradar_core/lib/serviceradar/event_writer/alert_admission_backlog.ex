@@ -241,8 +241,9 @@ defmodule ServiceRadar.EventWriter.AlertAdmissionBacklog do
   @doc """
   Drains each deferred lane from its head, chunk by chunk, until it is empty,
   refused, persistently busy, or its own `:budget_ms` (default 30 seconds) has
-  elapsed. A scheduled drain gives a competing writer up to five short pauses
-  to finish before moving on to the next lane. Returns
+  elapsed. A scheduled drain gives a competing writer up to five consecutive
+  short pauses to finish before moving on to the next lane; each admitted chunk
+  restores them, and no pause starts past the lane's deadline. Returns
   the number of records admitted.
   """
   @spec drain(keyword()) :: non_neg_integer()

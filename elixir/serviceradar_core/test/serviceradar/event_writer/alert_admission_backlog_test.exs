@@ -145,10 +145,14 @@ defmodule ServiceRadar.EventWriter.AlertAdmissionBacklogTest do
   end
 
   @tag sandbox: :unboxed
-  test "the scheduled drain retries after a competing transaction releases the event lane" do
+  test "the scheduled drain retries a held event lane and deletes rows only once admitted" do
     records = for n <- 1..2, do: record(:event, n)
     on_exit(fn -> delete_pending(records) end)
-    ScriptedStatefulAlertEngine.use_in_test([{:error, {:overloaded, :rule_bytes}}])
+    ScriptedStatefulAlertEngine.use_in_test([
+      {:error, {:overloaded, :rule_bytes}},
+      {:error, {:overloaded, :rule_bytes}}
+    ])
+
     assert :ok = AlertAdmissionBacklog.admit(:event, records)
     assert_receive {:evaluated, _refused}
 
@@ -188,7 +192,12 @@ defmodule ServiceRadar.EventWriter.AlertAdmissionBacklogTest do
     assert pending_among(records) == ids(records)
     send(holder.pid, :release_lane)
     assert {:ok, :ok} = Task.await(holder)
-    assert Task.await(drain) >= length(records)
+    Task.await(drain)
+    assert_receive {:evaluated, refused}
+    assert ids(refused) == ids(records)
+    assert pending_among(records) == ids(records)
+
+    assert AlertAdmissionBacklog.drain() >= length(records)
     assert_receive {:evaluated, admitted}
     assert ids(admitted) == ids(records)
     assert pending_among(records) == []

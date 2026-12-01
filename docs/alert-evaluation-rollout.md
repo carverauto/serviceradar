@@ -65,8 +65,11 @@ continues with the next series, so series stuck behind a saturated rule do not
 starve the rest; that part stops after 1,000 admissions or 30 seconds. It then
 drains the `event` and `metric` lanes from their heads, each until it is empty,
 refused, or its own 30-second budget has elapsed. On a busy lock the scheduled
-drain retries up to five times, 200 ms apart, before moving to the next lane.
-Incoming writers still yield immediately when another transaction holds the lane. A node in `prepared` mode
+drain releases its connection and retries up to five consecutive times, 200 ms
+apart, before moving to the next lane; an admitted chunk restores those retries,
+and no retry starts after the lane's budget has elapsed. An incoming batch waits
+for the lane lock to write its deferral, but its head admission after joining
+yields at once when another transaction holds the lane. A node in `prepared` mode
 neither admits nor deletes backlog rows in any lane; they wait for an activated
 peer. Nothing caps the backlog and nothing in it
 is truncated; it is bounded by the CNPG volume.
