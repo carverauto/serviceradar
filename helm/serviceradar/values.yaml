@@ -110,6 +110,7 @@ image:
   # Optional per-service digest pins. Keys match image.tags service names
   # (core, webNg, agent, agentGateway, datasvc, tools, etc.). Values can be
   # either "sha256:..." or "@sha256:..."; when set they override tags.
+  # coreDeployment pins only the Core process. Other Core workloads use the core pin.
   digests: {}
 
 argocdImageUpdater:
