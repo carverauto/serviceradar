@@ -148,6 +148,7 @@ defmodule ServiceRadar.EventWriter.AlertAdmissionBacklogTest do
   test "the scheduled drain retries a held event lane and deletes rows only once admitted" do
     records = for n <- 1..2, do: record(:event, n)
     on_exit(fn -> delete_pending(records) end)
+
     ScriptedStatefulAlertEngine.use_in_test([
       {:error, {:overloaded, :rule_bytes}},
       {:error, {:overloaded, :rule_bytes}}
