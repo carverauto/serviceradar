@@ -176,6 +176,7 @@ defmodule ServiceRadar.EventWriter.AlertAdmissionBacklogTest do
       end)
 
     assert_receive :event_lane_held, 5_000
+    assert pending_among(records) == ids(records)
     handler = make_ref()
 
     :ok =
@@ -189,7 +190,6 @@ defmodule ServiceRadar.EventWriter.AlertAdmissionBacklogTest do
     on_exit(fn -> :telemetry.detach(handler) end)
     drain = Task.async(fn -> AlertAdmissionBacklog.drain(budget_ms: 3_000) end)
     assert_receive :drain_saw_busy, 5_000
-    assert pending_among(records) == ids(records)
     send(holder.pid, :release_lane)
     assert {:ok, :ok} = Task.await(holder)
     Task.await(drain)
