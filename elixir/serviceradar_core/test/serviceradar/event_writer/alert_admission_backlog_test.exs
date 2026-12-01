@@ -144,6 +144,56 @@ defmodule ServiceRadar.EventWriter.AlertAdmissionBacklogTest do
     assert pending_ids(:metric) == []
   end
 
+  @tag sandbox: :unboxed
+  test "the scheduled drain retries after a competing transaction releases the event lane" do
+    records = for n <- 1..2, do: record(:event, n)
+    on_exit(fn -> delete_pending(records) end)
+    ScriptedStatefulAlertEngine.use_in_test([{:error, {:overloaded, :rule_bytes}}])
+    assert :ok = AlertAdmissionBacklog.admit(:event, records)
+    assert_receive {:evaluated, _refused}
+
+    owner = self()
+
+    holder =
+      Task.async(fn ->
+        Repo.transaction(fn ->
+          Repo.query!("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
+            "alert-admission-backlog:lane:v1:event"
+          ])
+
+          send(owner, :event_lane_held)
+
+          receive do
+            :release_lane -> :ok
+          after
+            5_000 -> flunk("lane was never released")
+          end
+        end)
+      end)
+
+    assert_receive :event_lane_held, 5_000
+    handler = make_ref()
+
+    :ok =
+      :telemetry.attach(
+        handler,
+        [:serviceradar, :event_writer, :alert_admission_backlog, :busy_retry],
+        fn _name, _measurements, %{lane: "event"}, pid -> send(pid, :drain_saw_busy) end,
+        owner
+      )
+
+    on_exit(fn -> :telemetry.detach(handler) end)
+    drain = Task.async(fn -> AlertAdmissionBacklog.drain(budget_ms: 3_000) end)
+    assert_receive :drain_saw_busy, 5_000
+    assert pending_among(records) == ids(records)
+    send(holder.pid, :release_lane)
+    assert {:ok, :ok} = Task.await(holder)
+    assert Task.await(drain) >= length(records)
+    assert_receive {:evaluated, admitted}
+    assert ids(admitted) == ids(records)
+    assert pending_among(records) == []
+  end
+
   # Readiness asks every connected peer and pauses to retry a refusal, while the lane lock
   # serializes the lane's admissions across the cluster. A batch therefore decides readiness
   # before it waits for the lane, never while holding it: what readiness says while the batch
