@@ -31,7 +31,7 @@ Use this skill for the formal release path: update release metadata, cut the rel
 - Prefer published release artifacts over rebuilding images locally in this workflow.
 - Roll formal releases with the semver image tag, for example `v1.2.41`. The `sha-<commit>` path is for unpublished local demo testing only.
 - Do not re-enable Image Updater, prune, or automated self-heal until the generated-secret, CNPG, and deployment drift called out in `k8s/argocd/applications/demo-prod.yaml` has been reviewed and normalized.
-- While that hold is active, `serviceradar-demo-image-updater` is expected to report zero matched applications and zero managed images. Treat `0|0|NoErrors:False` as the configured hold state, not a failed release.
+- While that hold is active, no ImageUpdater may select `serviceradar-demo-prod`; confirm it with the name-pattern check in "Roll Demo To The Release Tag".
 - Automatic sync is authorized only for the guarded, publication-verified `demo/prod-release` branch and must remain non-pruning and non-self-healing. Generated secrets, CNPG resources, and unrelated live drift still require explicit operator judgment.
 
 ## Pre-Cut Gates
@@ -242,14 +242,27 @@ kubectl get application -n argocd serviceradar-demo-prod \
   -o jsonpath='{.spec.syncPolicy.automated.enabled}{"|"}{.spec.syncPolicy.automated.prune}{"|"}{.spec.syncPolicy.automated.selfHeal}{"\n"}'
 ```
 
-Expect `true|false|false`. Then check the Image Updater hold state for context:
+Expect `true|false|false`. Then run the Image Updater name-pattern check:
 
 ```bash
-kubectl get imageupdater -n argocd serviceradar-demo-image-updater \
-  -o jsonpath='{.status.applicationsMatched}{"|"}{.status.imagesManaged}{"|"}{range .status.conditions[?(@.type=="Error")]}{.reason}{":"}{.status}{":"}{.message}{end}{"\n"}'
+(
+  set -o pipefail
+  kubectl get imageupdater -n argocd -o json |
+    jq -r '.items[] | .metadata.name as $n
+      | .spec.applicationRefs[]?.namePattern // empty
+      | select(test("[*?\\[\\\\]") or . == "serviceradar-demo-prod")
+      | "\($n) \(.)"'
+) || { echo "ImageUpdater check FAILED: hold not confirmed" >&2; false; }
 ```
 
-Expect zero matched applications, zero managed images, and an `Error` condition with reason `NoErrors` and status `False` while the Image Updater hold is active.
+It prints `<imageupdater> <namePattern>` for the exact name `serviceradar-demo-prod`
+and for any pattern containing `*`, `?`, `[`, or a backslash. The hold is confirmed
+when the command exits zero and either prints nothing or you review every printed
+line and confirm that the updater's rule excludes `serviceradar-demo-prod` (for
+example, because of its label selector).
+A nonzero exit (for example Forbidden on `list`) is not confirmation. The former
+`serviceradar-demo-image-updater` was deleted in carverauto/gitops `3023afc`
+(2026-09-11) because it matched nothing, so this check replaces the named lookup.
 
 Use an authenticated Argo CLI context or the Argo UI. The usual local CLI context expects the Argo server on `127.0.0.1:18443`; start its port-forward in a separate shell when it is not already reachable:
 
@@ -315,7 +328,7 @@ Close with:
 - whether refs were pushed
 - whether release artifacts were confirmed published
 - `demo/prod-release` revision and image tag
-- Image Updater hold status
+- Image Updater hold status (name-pattern check exited zero; every printed updater, if any, reviewed and not selecting `serviceradar-demo-prod`)
 - automatic-sync result, or the investigated manual recovery result when one was required
 - final `demo` rollout status
 - any residual risk or follow-up needed
