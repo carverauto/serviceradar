@@ -188,8 +188,15 @@ defmodule Palisade.RedirectOrigin do
 
   defp loopback_http_uri?(_uri), do: false
 
-  defp explicit_port?(uri, port) when is_integer(port) do
-    String.contains?(uri, ":" <> Integer.to_string(port))
+  defp explicit_port?(uri, port) when is_binary(uri) and is_integer(port) do
+    case String.split(uri, "://", parts: 2) do
+      [_scheme, rest] ->
+        authority = rest |> String.split(["/", "?", "#"], parts: 2) |> hd()
+        String.ends_with?(authority, ":" <> Integer.to_string(port))
+
+      _ ->
+        false
+    end
   end
 
   defp explicit_port?(_uri, _port), do: false

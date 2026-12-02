@@ -104,8 +104,13 @@ defmodule Palisade.OutboundURLPolicyTest do
     end
 
     test "fe80::/10 (link-local)" do
-      assert {:error, :disallowed_host} =
-               OutboundURLPolicy.validate_https_public_url("https://[fe80::1]/foo")
+      for url <- [
+            "https://[fe80::1]/foo",
+            "https://[fe81::1]/foo",
+            "https://[febf::1]/foo"
+          ] do
+        assert {:error, :disallowed_host} = OutboundURLPolicy.validate_https_public_url(url)
+      end
     end
 
     test "fc00::/7 (unique-local)" do

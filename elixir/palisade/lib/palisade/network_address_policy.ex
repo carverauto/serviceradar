@@ -177,7 +177,9 @@ defmodule Palisade.NetworkAddressPolicy do
     private_or_loopback_ip?({high_a, high_b, low_a, low_b})
   end
 
-  defp private_or_loopback_ipv6?({0xFE80, _, _, _, _, _, _, _}), do: true
+  defp private_or_loopback_ipv6?({w1, _, _, _, _, _, _, _}) when band(w1, 0xFFC0) == 0xFE80,
+    do: true
+
   defp private_or_loopback_ipv6?({0xFC00, _, _, _, _, _, _, _}), do: true
   defp private_or_loopback_ipv6?({0xFD00, _, _, _, _, _, _, _}), do: true
 
