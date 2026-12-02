@@ -129,8 +129,9 @@ defmodule Palisade.OIDC.JWKS do
     * `:server` - cache server/ETS table name (default `Palisade.OIDC.JWKS`), or
       `nil` to perform an uncached SSRF-checked fetch.
     * `:force_refresh` - when `true`, enforces the 60s refetch throttle per
-      `jwks_uri`, busts the stale cache entry only when unthrottled, and fetches
-      fresh keys. Returns `{:error, :jwks_refetch_throttled}` when throttled.
+      `jwks_uri` and overwrites cached keys on HTTP 200 (preserving previously
+      cached keys on transient errors). Returns
+      `{:error, :jwks_refetch_throttled}` when throttled.
     * `:fetcher` - 2-arity `(url, opts)` test seam replacing `OutboundFetch.get/2`
       after URL policy checks.
     * `:allowed_ports` - forwarded to `Palisade.OutboundURLPolicy`.
@@ -238,7 +239,6 @@ defmodule Palisade.OIDC.JWKS do
           Keyword.get(opts, :refetch_min_interval_ms, config.refetch_min_interval_ms)
 
         :ets.insert(server, {{:refetch_guard, jwks_uri}, true, now + guard_interval})
-        :ets.delete(server, {:jwks, jwks_uri})
         fetch_uncached(jwks_uri, opts, {server, config, now})
     end
   end

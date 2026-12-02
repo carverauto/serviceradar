@@ -146,6 +146,8 @@ defmodule Palisade.RedirectOriginTest do
             "http://127.0.0.1:54321/cli/callback#frag",
             "https://127.0.0.1:54321/cli/callback",
             "http://127.0.0.1/cli/callback",
+            "http://127.0.0.1/cli/callback?x=:80",
+            "http://[::1]/cli/callback?x=:80",
             "http://192.0.2.1:54321/cli/callback"
           ] do
         assert {:error, :invalid_redirect_uri} =
@@ -155,6 +157,13 @@ defmodule Palisade.RedirectOriginTest do
                    allow_loopback_ephemeral_port: true
                  )
       end
+
+      assert {:error, :invalid_redirect_uri} =
+               RedirectOrigin.validate_redirect_uri(
+                 "http://127.0.0.1/cli/callback?x=:80",
+                 ["http://127.0.0.1:4317/cli/callback?x=:80"],
+                 allow_loopback_ephemeral_port: true
+               )
     end
   end
 end

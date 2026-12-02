@@ -99,6 +99,60 @@ defmodule Palisade.OIDC.JWKSTest do
     assert :atomics.get(calls, 1) == 3
   end
 
+  test "preserves previously valid cached keys and throttles for 60s when force_refresh gets HTTP 503" do
+    server = :"jwks_503_#{System.unique_integer([:positive])}"
+    start_supervised!({JWKS, name: server})
+
+    cached_key = %{"kty" => "RSA", "kid" => "cached-1", "use" => "sig"}
+    calls = :atomics.new(1, signed: false)
+
+    fetcher = fn _url, _opts ->
+      case :atomics.add_get(calls, 1, 1) do
+        1 -> {:ok, %{status: 200, body: %{"keys" => [cached_key]}}}
+        _ -> {:ok, %{status: 503, body: %{"error" => "service_unavailable"}}}
+      end
+    end
+
+    # Prime cache at t = 1_000
+    assert {:ok, [^cached_key]} =
+             JWKS.get_or_fetch(@jwks_uri, server: server, fetcher: fetcher, now_ms: 1_000)
+
+    assert :atomics.get(calls, 1) == 1
+
+    # force_refresh fails with 503 at t = 2_000
+    assert {:error, :jwks_fetch_failed} =
+             JWKS.get_or_fetch(@jwks_uri,
+               server: server,
+               fetcher: fetcher,
+               force_refresh: true,
+               now_ms: 2_000
+             )
+
+    assert :atomics.get(calls, 1) == 2
+
+    # Previously valid cached keys are STILL returned without hitting upstream
+    assert {:ok, [^cached_key]} =
+             JWKS.get_or_fetch(@jwks_uri, server: server, fetcher: fetcher, now_ms: 2_500)
+
+    assert :atomics.get(calls, 1) == 2
+
+    # Subsequent force_refresh calls within 60s are throttled (no upstream stampede)
+    assert {:error, :jwks_refetch_throttled} =
+             JWKS.get_or_fetch(@jwks_uri,
+               server: server,
+               fetcher: fetcher,
+               force_refresh: true,
+               now_ms: 61_999
+             )
+
+    assert :atomics.get(calls, 1) == 2
+
+    assert {:ok, [^cached_key]} =
+             JWKS.get_or_fetch(@jwks_uri, server: server, fetcher: fetcher, now_ms: 61_999)
+
+    assert :atomics.get(calls, 1) == 2
+  end
+
   test "select_jwk/3 matches kid/alg, skips enc keys, and rejects incompatible key types" do
     ed_key = %{"kty" => "OKP", "crv" => "Ed25519", "kid" => "ed-1", "use" => "sig"}
     rsa_key = %{"kty" => "RSA", "kid" => "rsa-1", "alg" => "RS256", "use" => "sig"}
