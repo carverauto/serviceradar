@@ -1,6 +1,6 @@
 # Bazel evaluates this file with `elixir -r` and does not load Mix
 # dependencies. Plug.Conn and StreamData fetch their application env.
-for app <- [:plug, :stream_data] do
+for app <- [:plug, :jose, :jason, :stream_data] do
   case Application.load(app) do
     :ok -> :ok
     {:error, {:already_loaded, ^app}} -> :ok

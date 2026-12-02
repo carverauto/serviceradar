@@ -20,6 +20,8 @@ filegroup(
 )
 
 PALISADE_DEPS = [
+    "@hexpm//:jason",
+    "@hexpm//:jose",
     "@hexpm//:plug",
     "@hexpm//:req",
     "@rules_elixir//elixir",
@@ -41,7 +43,7 @@ mix_app(
 # StreamData is a test-only dependency.
 ex_unit_tests(
     name = "unit_tests",
-    srcs = glob(["test/palisade/*_test.exs"]),
+    srcs = glob(["test/palisade/**/*_test.exs"]),
     load_config = False,
     test_helper = "test/test_helper.exs",
     deps = [

@@ -1,7 +1,7 @@
 defmodule Palisade.MixProject do
   use Mix.Project
 
-  @version "0.2.0"
+  @version "0.3.0"
   @source_url "https://github.com/carverauto/serviceradar/tree/staging/elixir/palisade"
 
   def project do
@@ -29,10 +29,11 @@ defmodule Palisade.MixProject do
 
   defp description do
     """
-    Trust-boundary primitives for Elixir web services: SSRF-safe
-    outbound URL policy and fetch, plus plugs for security headers,
-    trusted-proxy client IP, rate limiting, connection caps and
-    malformed-request rejection.
+    Trust-boundary and OIDC/JWT auth primitives for Elixir web services:
+    SSRF-safe outbound URL policy and fetch, PKCE, tokens, redirect and
+    __Host- cookie validation, OIDC discovery/JWKS/client, JWT verifier,
+    and plugs for security headers, client IP, rate limiting, connection
+    caps and malformed-request rejection.
     """
   end
 
@@ -49,13 +50,16 @@ defmodule Palisade.MixProject do
 
   defp deps do
     [
-      # HTTP client for OutboundFetch. Both CRM and ServiceRadar
-      # already pull Req in transitively; pinning here so palisade
-      # builds standalone.
-      {:req, "~> 0.6"},
-      # Plug behaviour and Plug.Conn for the web-edge plugs.
+      # HTTP client for OutboundFetch and OIDC HTTP requests.
+      {:req, "~> 0.6 or ~> 0.7"},
+      # Plug behaviour and Plug.Conn for web-edge plugs and secure compare.
       {:plug, "~> 1.14"},
+      # JWT / JWK verification.
+      {:jose, "~> 1.11.13"},
+      # JSON encoding/decoding for JWT headers and OIDC payloads.
+      {:jason, "~> 1.2"},
       # Dev / test tooling.
+      {:ex_doc, "~> 0.34", only: :dev, runtime: false},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
       {:stream_data, "~> 1.1", only: :test}
     ]
