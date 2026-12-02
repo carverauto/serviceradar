@@ -127,7 +127,7 @@ defmodule ServiceRadar.Edge.ComponentCertificateAuthorityTest do
     refute "logs.syslog" in grants[@first].publish
   end
 
-  test "bmp authorization grant covers a published update subject" do
+  test "BMP collector can publish routing updates and session events" do
     site = "00000000-0000-4000-8000-000000000123"
 
     components = [
@@ -156,17 +156,24 @@ defmodule ServiceRadar.Edge.ComponentCertificateAuthorityTest do
         [bmp, flow]
       )
 
-    published = "arancini.updates.v4_10_0_0_1.64513.1_1"
     bmp_allow = signed_publish_allow(grants[bmp])
     flow_allow = signed_publish_allow(grants[flow])
 
-    assert Enum.any?(bmp_allow, &nats_subject_allows?(&1, published))
+    for subject <- [
+          "arancini.updates.v4_192_0_2_1.64496.1_1",
+          "arancini.peers.v4_192_0_2_1.64496",
+          "arancini.routers.v4_192_0_2_1"
+        ] do
+      assert Enum.any?(bmp_allow, &nats_subject_allows?(&1, subject))
+      refute Enum.any?(flow_allow, &nats_subject_allows?(&1, subject))
+    end
+
+    refute Enum.any?(bmp_allow, &nats_subject_allows?(&1, "arancini.other.router"))
     refute Enum.any?(bmp_allow, &nats_subject_allows?(&1, "arancini.updates"))
     refute Enum.any?(bmp_allow, &nats_subject_allows?(&1, "flows.raw.netflow"))
     assert Enum.any?(flow_allow, &nats_subject_allows?(&1, "flows.raw.netflow"))
     assert Enum.any?(flow_allow, &nats_subject_allows?(&1, "flows.raw.sflow"))
     refute Enum.any?(flow_allow, &nats_subject_allows?(&1, "flows.raw.netflow.extra"))
-    refute Enum.any?(flow_allow, &nats_subject_allows?(&1, published))
   end
 
   test "log collector grant covers its normalized log subject" do

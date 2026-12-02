@@ -56,7 +56,10 @@ defmodule ServiceRadar.Edge.ManagedComponentNatsPermissions do
   def transport("trapd"), do: %{subjects: ["logs.snmp"], stream: "events"}
 
   def transport("bmp-collector"),
-    do: %{subjects: ["arancini.updates.>"], stream: "ARANCINI_CAUSAL"}
+    do: %{
+      subjects: ["arancini.updates.>", "arancini.peers.>", "arancini.routers.>"],
+      stream: "ARANCINI_CAUSAL"
+    }
 
   def transport(_), do: nil
 
