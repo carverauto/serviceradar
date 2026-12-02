@@ -13,17 +13,18 @@ Apache-2.0. Elixir `~> 1.15`. Fetches use [Req](https://hex.pm/packages/req). Th
 ```elixir
 def deps do
   [
-    {:palisade, "~> 0.2"}
+    {:palisade, "~> 0.3"}
   ]
 end
 ```
 
-Palisade has no application callback. Start the rate-limit table and the connection limiter from your supervision tree when you use them:
+Palisade has no application callback. Start the rate-limit table, connection limiter, and JWKS cache from your supervision tree when you use them:
 
 ```elixir
 children = [
   {Palisade.RateLimit.ETS, max_entries: 100_000},
   {Palisade.ConnectionLimiter, name: MyAppWeb.LiveLimiter, max_active_per_key: 20},
+  Palisade.OIDC.JWKS,
   MyAppWeb.Endpoint
 ]
 ```
@@ -96,3 +97,14 @@ end
 ```
 
 `Palisade.Plug.RequestGuard` rejects a GET or HEAD that carries a body or `transfer-encoding` (400), a query string longer than `:max_query_length` (414, default 4096 bytes), more headers than `:max_headers` (431, default 100), and, when `:allowed_query_params` is set, a query parameter outside that list (400).
+
+## OIDC, JWT, PKCE, tokens, redirects, and cookies
+
+- `Palisade.PKCE`: RFC 7636 `S256` verifier generation, challenge derivation, format checking, and constant-time verification.
+- `Palisade.Token`: CSPRNG token generation (`generate/1`, `generate_hex/1`), SHA-256 digests (`digest/1`, `digest_hex/1`), and `verify_digest/2`.
+- `Palisade.RedirectOrigin`: `sanitize_relative_path/2`, `allowed_origin?/2`, and `validate_redirect_uri/3` (exact match by default, opt-in RFC 8252 loopback ephemeral port support).
+- `Palisade.SessionCookie`: `cookie_options/2` and `validate_host_prefix!/2` enforcing `http_only: true`, `secure: true`, `path: "/"`, `same_site: "Lax"`, and `__Host-` prefix invariants.
+- `Palisade.OIDC.Discovery`: `fetch/2` and `validate_metadata/2` backed by `Palisade.OutboundFetch` and `Palisade.OutboundURLPolicy`.
+- `Palisade.OIDC.JWKS`: consumer-supervised ETS cache (`child_spec/1`), `get_or_fetch/2` with a 60-second unknown-`kid` refetch throttle, and `select_jwk/3`.
+- `Palisade.JWT.Verifier`: `verify/3` enforcing asymmetric algorithm allowlists (`["EdDSA", "ES256", "RS256"]` by default; `"none"` and `HS*` rejected before `JOSE`), `exp`/`nbf`/`iat` clock skew (60s), `iss`, `aud`, `nonce`, `typ`, and required claims.
+- `Palisade.OIDC.Client`: config-parameterized OIDC client (`authorize_url/2`, `exchange_code/4`, `refresh_tokens/3`, `verify_id_token/3`, `verify_logout_token/3`, `extract_user_info/2`).
