@@ -148,6 +148,17 @@ class OpenIdentityTest(unittest.TestCase):
                         self.assertFalse(may(users[subject_dn], direction, subject))
 
 
+class BmpSessionPermissionsTest(unittest.TestCase):
+    def test_collector_can_publish_peer_and_router_session_events(self):
+        users = index_users_by_subject(render_static_users())
+        bmp = users[chart_subject("serviceradar-bmp-collector")]
+        for subject in ("arancini.peers.v4_192_0_2_1.64496", "arancini.routers.v4_192_0_2_1"):
+            with self.subTest(subject=subject):
+                self.assertTrue(may_publish(bmp, subject))
+                self.assertFalse(may(bmp, "subscribe", subject))
+        self.assertFalse(may_publish(bmp, "arancini.other.router"))
+
+
 class NormalizedLogSubjectTest(unittest.TestCase):
     def test_only_the_log_collector_may_publish_normalized_logs(self):
         for rendering, values in RENDERINGS.items():
