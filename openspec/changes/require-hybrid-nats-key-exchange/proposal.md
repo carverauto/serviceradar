@@ -2,7 +2,7 @@
 
 ## Why
 
-The Rust managed NATS client explicitly uses a classical-only rustls provider. The broker can negotiate hybrid key exchange today. Requiring it after a compatibility rollout protects retained NATS traffic against a future break of classical key exchange.
+The broker already supports hybrid key exchange, but the managed Rust NATS client previously offered only classical groups. Requiring hybrid key exchange after a compatibility rollout protects retained NATS traffic against a future break of classical key exchange.
 
 ## What changes
 
@@ -14,4 +14,4 @@ The Rust managed NATS client explicitly uses a classical-only rustls provider. T
 
 - New capability: `nats-transport-security`.
 - Affected code: managed Rust NATS connector, its real-handshake test, and the Helm NATS client listener.
-- Related: [#7196](https://github.com/carverauto/serviceradar/issues/7196); phase two covers externally issued PEM ML-DSA mTLS in a separate follow-up proposal.
+- Phase two covers externally issued PEM ML-DSA mTLS without an OpenBao dependency in a separate proposal. [#7196](https://github.com/carverauto/serviceradar/issues/7196)
