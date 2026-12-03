@@ -27,6 +27,7 @@ defmodule ServiceRadarWebNG.Application do
     base_children =
       [
         ServiceRadarWebNG.CertificatePolicyCache,
+        ServiceRadarWebNG.HorizonProxy.Upstream,
         # Web telemetry
         ServiceRadarWebNG.Topology.WorldSupervisor,
         # Runtime topology link cache served to the dashboard and God View streams.

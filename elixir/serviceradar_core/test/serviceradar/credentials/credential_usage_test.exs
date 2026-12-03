@@ -81,6 +81,8 @@ defmodule ServiceRadar.Credentials.CredentialUsageTest do
                {:credential_rule, ids.credential_rule, nil},
                {:declarative_check, ids.declarative_check, "api_auth"},
                {:device_snmp_credential, ids.device_snmp_credential, nil},
+               {:horizon_integrations, ids.horizon_integrations, :api_key},
+               {:horizon_integrations, ids.horizon_integrations, :watchlist_api_key},
                {:integration_source, ids.integration_source, nil},
                {:mapper_job, ids.mapper_job, nil},
                {:mapper_mikrotik_controller, ids.mapper_mikrotik_controller, nil},
@@ -297,6 +299,7 @@ defmodule ServiceRadar.Credentials.CredentialUsageTest do
       mapper_unifi_controller: uuid(),
       mapper_mikrotik_controller: uuid(),
       integration_source: uuid(),
+      horizon_integrations: horizon_integrations_id(),
       outbound_mail_settings: outbound_mail_settings_id(),
       recording_archive_settings: "deployment",
       plugin_repository: uuid(),
@@ -333,6 +336,11 @@ defmodule ServiceRadar.Credentials.CredentialUsageTest do
     sql!(
       "INSERT INTO platform.integration_sources (id, name, source_type, endpoint, encrypted_credentials_encrypted, credential_secret_id) VALUES ($1, 'Usage integration', 'custom', 'https://integration.example.test', $2, $3)",
       [dump(ids.integration_source), <<0, 1, 2>>, dump(secret_id)]
+    )
+
+    sql!(
+      "UPDATE platform.horizon_integrations SET api_base_url = 'https://horizon.example.test', encrypted_api_key = $1, encrypted_watchlist_api_key = $1, api_key_secret_id = $2, watchlist_api_key_secret_id = $2 WHERE id = $3",
+      [<<0, 1, 2>>, dump(secret_id), dump(ids.horizon_integrations)]
     )
 
     sql!(
@@ -555,6 +563,17 @@ defmodule ServiceRadar.Credentials.CredentialUsageTest do
         dump(callback_id)
       ]
     )
+  end
+
+  defp horizon_integrations_id do
+    sql!(
+      "INSERT INTO platform.horizon_integrations (id, inserted_at, updated_at) VALUES (gen_random_uuid(), now(), now()) ON CONFLICT DO NOTHING"
+    )
+
+    %{rows: [[id]]} =
+      sql!("SELECT id FROM platform.horizon_integrations ORDER BY inserted_at LIMIT 1")
+
+    Ecto.UUID.load!(id)
   end
 
   defp outbound_mail_settings_id do

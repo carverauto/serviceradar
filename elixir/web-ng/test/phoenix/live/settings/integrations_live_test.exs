@@ -5,13 +5,20 @@ defmodule ServiceRadarWebNGWeb.Settings.IntegrationsLiveTest do
   import Phoenix.LiveViewTest
 
   alias ServiceRadar.AgentConfig.DependencyDiagnostics
+  alias ServiceRadar.Edge.AgentCommandBus
   alias ServiceRadar.Infrastructure.Agent
+  alias ServiceRadar.Integrations.HorizonSettings
   alias ServiceRadar.Integrations.IntegrationSource
   alias ServiceRadar.Integrations.IntegrationUpdateRun
   alias ServiceRadar.Integrations.IntegrationUpdateRunTarget
+  alias ServiceRadar.Plugins.Plugin
+  alias ServiceRadar.Plugins.PluginAssignment
+  alias ServiceRadar.Plugins.PluginPackage
+  alias ServiceRadar.ProcessRegistry
   alias ServiceRadar.Repo
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.AccountsFixtures
+  alias ServiceRadarWebNG.HorizonProxy.Upstream
 
   require Ash.Query
 
@@ -1004,5 +1011,318 @@ defmodule ServiceRadarWebNGWeb.Settings.IntegrationsLiveTest do
       # not shown at all.
       refute html =~ "pci-isolation"
     end
+  end
+
+  describe "Horizon integration tab" do
+    setup do
+      prev_client = Application.get_env(:serviceradar_web_ng, :horizon_proxy_http_client)
+      prev_resolver = Application.get_env(:serviceradar_web_ng, :horizon_proxy_upstream_resolver)
+      prev_config = Application.get_env(:serviceradar_web_ng, :horizon_proxy)
+
+      Application.delete_env(:serviceradar_web_ng, :horizon_proxy_upstream_resolver)
+      Upstream.invalidate_cache()
+
+      on_exit(fn ->
+        restore_app_env(:horizon_proxy_http_client, prev_client)
+        restore_app_env(:horizon_proxy_upstream_resolver, prev_resolver)
+        restore_app_env(:horizon_proxy, prev_config)
+        Upstream.invalidate_cache()
+      end)
+
+      :ok
+    end
+
+    test "renders Horizon tab, saves encrypted keys, preserves on blank, and clears on explicit clear", %{
+      conn: conn,
+      scope: scope
+    } do
+      {:ok, lv, html} = live(conn, ~p"/settings/networks/integrations?tab=horizon")
+
+      assert html =~ "Horizon API Connection"
+      assert html =~ "Collector Assignment Sync"
+      assert html =~ "Readiness &amp; Dashboard Status"
+      assert has_element?(lv, "#horizon-settings-form")
+
+      lv
+      |> form("#horizon-settings-form", %{
+        "horizon" => %{
+          "enabled" => "true",
+          "api_base_url" => "https://horizon.example.test",
+          "feed_mode" => "accountability_only",
+          "api_key" => "hrz_live_feed_key_secret_123",
+          "watchlist_api_key" => "hrz_live_watchlist_key_secret_456",
+          "clear_api_key" => "false",
+          "clear_watchlist_api_key" => "false"
+        }
+      })
+      |> render_submit()
+
+      rendered = render(lv)
+      assert rendered =~ "Saved"
+      refute rendered =~ "hrz_live_feed_key_secret_123"
+      refute rendered =~ "hrz_live_watchlist_key_secret_456"
+
+      {:ok, saved} = HorizonSettings.get_settings(actor: scope.user)
+      assert saved.enabled == true
+      assert saved.api_base_url == "https://horizon.example.test"
+      assert saved.feed_mode == "accountability_only"
+      assert saved.api_key == "hrz_live_feed_key_secret_123"
+      assert saved.watchlist_api_key == "hrz_live_watchlist_key_secret_456"
+      assert saved.api_key_present == true
+      assert saved.watchlist_api_key_present == true
+
+      # Submitting blank key inputs preserves both existing encrypted keys.
+      lv
+      |> form("#horizon-settings-form", %{
+        "horizon" => %{
+          "enabled" => "true",
+          "api_base_url" => "https://horizon.example.test",
+          "feed_mode" => "full_feed",
+          "api_key" => "",
+          "watchlist_api_key" => "",
+          "clear_api_key" => "false",
+          "clear_watchlist_api_key" => "false"
+        }
+      })
+      |> render_submit()
+
+      {:ok, preserved} = HorizonSettings.get_settings(actor: scope.user)
+      assert preserved.feed_mode == "full_feed"
+      assert preserved.api_key == "hrz_live_feed_key_secret_123"
+      assert preserved.watchlist_api_key == "hrz_live_watchlist_key_secret_456"
+
+      # Checking clear_* wipes stored encrypted keys.
+      lv
+      |> form("#horizon-settings-form", %{
+        "horizon" => %{
+          "enabled" => "false",
+          "api_base_url" => "https://horizon.example.test",
+          "feed_mode" => "proxy_only",
+          "api_key" => "",
+          "watchlist_api_key" => "",
+          "clear_api_key" => "true",
+          "clear_watchlist_api_key" => "true"
+        }
+      })
+      |> render_submit()
+
+      {:ok, cleared} = HorizonSettings.get_settings(actor: scope.user)
+      assert cleared.enabled == false
+      assert cleared.feed_mode == "proxy_only"
+      assert is_nil(cleared.api_key)
+      assert is_nil(cleared.watchlist_api_key)
+      assert cleared.api_key_present == false
+      assert cleared.watchlist_api_key_present == false
+    end
+
+    test "runs async connection test and persists result without leaking bearer token", %{
+      conn: conn,
+      scope: scope
+    } do
+      test_secret = "hrz_live_test_connection_secret_xyz"
+      test_pid = self()
+
+      Application.put_env(:serviceradar_web_ng, :horizon_proxy_http_client, fn req_opts ->
+        send(test_pid, {:horizon_test_req, req_opts})
+
+        {:ok,
+         %Req.Response{
+           status: 200,
+           headers: %{"content-type" => ["application/json"]},
+           body: Jason.encode!(%{"status" => "healthy", "feeds" => [%{"id" => "outages"}]})
+         }}
+      end)
+
+      {:ok, lv, _html} = live(conn, ~p"/settings/networks/integrations?tab=horizon")
+
+      lv
+      |> form("#horizon-settings-form", %{
+        "horizon" => %{
+          "enabled" => "true",
+          "api_base_url" => "https://horizon.example.test",
+          "feed_mode" => "accountability_only",
+          "api_key" => test_secret
+        }
+      })
+      |> render_submit()
+
+      lv
+      |> element("#horizon-test-connection-btn")
+      |> render_click()
+
+      html = render_async(lv)
+
+      assert_receive {:horizon_test_req, req_opts}
+      assert req_opts[:url] == "https://horizon.example.test/api/v1/feeds/status"
+      assert {"authorization", "Bearer #{test_secret}"} in req_opts[:headers]
+
+      assert html =~ "Connected (HTTP 200 (1 feeds reported))"
+      assert html =~ "Passed"
+      refute html =~ test_secret
+
+      {:ok, settings} = HorizonSettings.get_settings(actor: scope.user)
+      assert settings.last_test_status == "ok"
+      assert settings.last_test_message =~ "Connected (HTTP 200 (1 feeds reported))"
+      assert %DateTime{} = settings.last_tested_at
+      refute settings.last_test_message =~ test_secret
+    end
+
+    test "HorizonProxy.Upstream prefers enabled HorizonSettings over legacy PluginAssignment", %{
+      scope: scope
+    } do
+      agent = create_connected_agent!()
+      register_agent_control_session!(agent.uid)
+      package = create_approved_horizon_package!()
+
+      _legacy_assignment =
+        PluginAssignment
+        |> Ash.Changeset.for_create(
+          :create,
+          %{
+            agent_uid: agent.uid,
+            plugin_package_id: package.id,
+            enabled: true,
+            interval_seconds: 60,
+            params: %{
+              "api_base_url" => "https://legacy.horizon.example.test",
+              "api_key" => "hrz_legacy_plugin_key"
+            }
+          },
+          actor: system_actor()
+        )
+        |> Ash.create!()
+
+      # Ensure singleton exists and starts disabled so legacy assignment wins first.
+      settings =
+        case HorizonSettings.get_settings(actor: scope.user) do
+          {:ok, %HorizonSettings{} = existing} -> existing
+          _ -> HorizonSettings.create!(%{}, actor: scope.user)
+        end
+
+      {:ok, settings} =
+        HorizonSettings.update_settings(
+          settings,
+          %{
+            enabled: false,
+            api_base_url: "https://settings.horizon.example.test",
+            api_key: "hrz_settings_feed_key",
+            watchlist_api_key: "hrz_settings_watchlist_key"
+          },
+          actor: scope.user
+        )
+
+      Upstream.invalidate_cache()
+
+      assert {:ok,
+              %{
+                base_url: "https://legacy.horizon.example.test",
+                api_key: "hrz_legacy_plugin_key",
+                source: :plugin_assignment
+              }} = Upstream.resolve_with_source()
+
+      # Enabling HorizonSettings takes precedence over legacy PluginAssignment.
+      {:ok, _enabled_settings} =
+        HorizonSettings.update_settings(settings, %{enabled: true}, actor: scope.user)
+
+      Upstream.invalidate_cache()
+
+      assert {:ok,
+              %{
+                base_url: "https://settings.horizon.example.test",
+                api_key: "hrz_settings_watchlist_key",
+                source: :horizon_settings
+              }} = Upstream.resolve_with_source()
+    end
+
+    defp create_approved_horizon_package! do
+      plugin_id = "cloud.serviceradar.horizon-feed"
+
+      case Plugin
+           |> Ash.Query.for_read(:read)
+           |> Ash.Query.filter(plugin_id == ^plugin_id)
+           |> Ash.read_one(actor: system_actor()) do
+        {:ok, %Plugin{}} ->
+          :ok
+
+        _ ->
+          Plugin
+          |> Ash.Changeset.for_create(
+            :create,
+            %{plugin_id: plugin_id, name: "Horizon Feed", description: "Horizon feed collector"},
+            actor: system_actor()
+          )
+          |> Ash.create!()
+      end
+
+      version = "1.0.#{System.unique_integer([:positive])}"
+
+      package =
+        PluginPackage
+        |> Ash.Changeset.for_create(
+          :create,
+          %{
+            plugin_id: plugin_id,
+            name: "Horizon Feed",
+            version: version,
+            entrypoint: "main.wasm",
+            runtime: "wasi-preview1",
+            outputs: "serviceradar.plugin_result.v1",
+            manifest: %{
+              "id" => plugin_id,
+              "name" => "Horizon Feed",
+              "version" => version,
+              "entrypoint" => "main.wasm",
+              "runtime" => "wasi-preview1",
+              "outputs" => "serviceradar.plugin_result.v1"
+            },
+            config_schema: %{}
+          },
+          actor: system_actor()
+        )
+        |> Ash.create!()
+
+      package
+      |> Ash.Changeset.for_update(:approve, %{approved_by: "test"}, actor: system_actor())
+      |> Ash.update!()
+    end
+
+    defp register_agent_control_session!(agent_uid) do
+      partition_id = "test"
+
+      assert {:ok, _pid} =
+               ProcessRegistry.register(
+                 {:agent_control, partition_id, agent_uid, node()},
+                 %{
+                   agent_id: agent_uid,
+                   partition_id: partition_id,
+                   gateway_node: node(),
+                   capabilities: ["wasm"]
+                 }
+               )
+
+      assert_control_session_live!(agent_uid, 40)
+
+      on_exit(fn ->
+        _ = ProcessRegistry.unregister({:agent_control, partition_id, agent_uid, node()})
+      end)
+    end
+
+    defp assert_control_session_live!(_agent_uid, 0) do
+      flunk("agent control session did not converge")
+    end
+
+    defp assert_control_session_live!(agent_uid, attempts) do
+      case AgentCommandBus.resolve_control_session_evidence(agent_uid) do
+        {:ok, %{agent_id: ^agent_uid}} ->
+          :ok
+
+        _other ->
+          Process.sleep(10)
+          assert_control_session_live!(agent_uid, attempts - 1)
+      end
+    end
+
+    defp restore_app_env(key, nil), do: Application.delete_env(:serviceradar_web_ng, key)
+    defp restore_app_env(key, value), do: Application.put_env(:serviceradar_web_ng, key, value)
   end
 end

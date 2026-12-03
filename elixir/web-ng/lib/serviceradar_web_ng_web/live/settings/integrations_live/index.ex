@@ -22,7 +22,7 @@ defmodule ServiceRadarWebNGWeb.Settings.IntegrationsLive.Index do
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.Settings.Shell
 
-  @supported_tabs ~w(crm_ipam mapbox)
+  @supported_tabs ~w(crm_ipam mapbox horizon)
 
   @doc "In-page tab query parameter values handled by this LiveView."
   @spec supported_tabs() :: [String.t()]
@@ -203,6 +203,11 @@ defmodule ServiceRadarWebNGWeb.Settings.IntegrationsLive.Index do
         "sweep_modes" => q["sweep_modes"] || Map.get(q, :sweep_modes, [])
       }
     end)
+  end
+
+  @impl true
+  def handle_info({:horizon_flash, level, message}, socket) when level in [:info, :error] do
+    {:noreply, put_flash(socket, level, message)}
   end
 
   @impl true
@@ -657,6 +662,7 @@ defmodule ServiceRadarWebNGWeb.Settings.IntegrationsLive.Index do
   defp normalize_settings_tab(value) when is_binary(value) do
     case String.downcase(String.trim(value)) do
       "mapbox" -> "mapbox"
+      "horizon" -> "horizon"
       "crm_ipam" -> "crm_ipam"
       _ -> "crm_ipam"
     end
@@ -791,6 +797,12 @@ defmodule ServiceRadarWebNGWeb.Settings.IntegrationsLive.Index do
               class={["sr-ui-tab", @settings_tab == "mapbox" && "sr-ui-tab-active"]}
             >
               Mapbox
+            </.link>
+            <.link
+              patch={~p"/settings/networks/integrations?tab=horizon"}
+              class={["sr-ui-tab", @settings_tab == "horizon" && "sr-ui-tab-active"]}
+            >
+              Horizon
             </.link>
           </div>
         </div>
@@ -1146,6 +1158,14 @@ defmodule ServiceRadarWebNGWeb.Settings.IntegrationsLive.Index do
             <div class="text-sm text-sr-muted">Mapbox settings are unavailable.</div>
           <% end %>
         </.ui_panel>
+
+        <.live_component
+          :if={@settings_tab == "horizon"}
+          module={ServiceRadarWebNGWeb.Settings.IntegrationsLive.HorizonTab}
+          id="horizon-integration-tab"
+          scope={@current_scope}
+          available_credentials={@available_credentials}
+        />
       </Shell.settings_chrome>
 
       <.create_modal

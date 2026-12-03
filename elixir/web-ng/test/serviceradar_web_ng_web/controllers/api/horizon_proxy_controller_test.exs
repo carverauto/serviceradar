@@ -8,9 +8,11 @@ defmodule ServiceRadarWebNGWeb.Api.HorizonProxyControllerTest do
   alias Phoenix.Router.NoRouteError
   alias Plug.CSRFProtection.InvalidCSRFTokenError
   alias ServiceRadar.Identity.RBAC.Catalog
+  alias ServiceRadar.Integrations.HorizonSettings
   alias ServiceRadar.Security.RateLimiter
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.HorizonProxy
+  alias ServiceRadarWebNG.HorizonProxy.Upstream
   alias ServiceRadarWebNGWeb.Api.HorizonProxyController
   alias ServiceRadarWebNGWeb.Auth.ConfigCache
   alias ServiceRadarWebNGWeb.Router
@@ -345,6 +347,202 @@ defmodule ServiceRadarWebNGWeb.Api.HorizonProxyControllerTest do
 
       assert {:ok, "https://[2001:db8::1]:8443"} =
                HorizonProxy.validate_base_url("https://[2001:db8::1]:8443/")
+    end
+  end
+
+  describe "HorizonProxy.test_connection/1" do
+    test "returns ok with latency and safe summary on 200 without leaking bearer token" do
+      stub_http_client(fn req_opts ->
+        send(self(), {:test_conn_req, req_opts})
+
+        {:ok,
+         %Req.Response{
+           status: 200,
+           headers: %{"content-type" => ["application/json"]},
+           body: Jason.encode!(%{"status" => "healthy", "feeds" => [%{"id" => "outages"}, %{"id" => "bgp"}]})
+         }}
+      end)
+
+      log =
+        capture_log(fn ->
+          assert {:ok, %{status: 200, latency_ms: latency_ms, body_summary: summary}} =
+                   HorizonProxy.test_connection(%{
+                     base_url: "#{@upstream_base}/",
+                     api_key: @secret_api_key
+                   })
+
+          assert is_integer(latency_ms) and latency_ms >= 0
+          assert summary == "HTTP 200 (2 feeds reported)"
+          refute summary =~ @secret_api_key
+        end)
+
+      refute log =~ @secret_api_key
+      assert_receive {:test_conn_req, req_opts}
+      assert req_opts[:method] == :get
+      assert req_opts[:url] == "#{@upstream_base}/api/v1/feeds/status"
+      assert {"authorization", "Bearer #{@secret_api_key}"} in req_opts[:headers]
+      assert req_opts[:redirect] == false
+      assert req_opts[:receive_timeout] == 10_000
+      assert req_opts[:retry] == false
+    end
+
+    test "returns :unauthorized on 401 and 403 without leaking bearer token" do
+      for status <- [401, 403] do
+        stub_http_client(fn _req_opts ->
+          {:ok,
+           %Req.Response{
+             status: status,
+             headers: %{"content-type" => ["application/json"]},
+             body: Jason.encode!(%{"error" => "invalid_token"})
+           }}
+        end)
+
+        log =
+          capture_log(fn ->
+            assert {:error, :unauthorized} =
+                     HorizonProxy.test_connection(%{
+                       base_url: @upstream_base,
+                       api_key: @secret_api_key
+                     })
+          end)
+
+        refute log =~ @secret_api_key
+      end
+    end
+
+    test "rejects SSRF and non-HTTPS URLs before making any HTTP call" do
+      stub_http_client(fn req_opts ->
+        send(self(), {:unexpected_http_call, req_opts})
+        {:ok, %Req.Response{status: 200, headers: %{}, body: "{}"}}
+      end)
+
+      for bad_url <- [
+            "http://api.horizon.serviceradar.cloud",
+            "https://169.254.169.254",
+            "https://127.0.0.1",
+            "https://localhost",
+            "https://metadata.google.internal",
+            "https://user:pass@api.horizon.serviceradar.cloud"
+          ] do
+        assert {:error, :invalid_upstream_url} =
+                 HorizonProxy.test_connection(%{base_url: bad_url, api_key: @secret_api_key})
+
+        refute_received {:unexpected_http_call, _}
+      end
+    end
+
+    test "maps timeout, transport errors, and non-2xx statuses without leaking bearer token" do
+      stub_http_client(fn _req_opts -> {:error, %Req.TransportError{reason: :timeout}} end)
+
+      timeout_log =
+        capture_log(fn ->
+          assert {:error, :upstream_timeout} =
+                   HorizonProxy.test_connection(%{base_url: @upstream_base, api_key: @secret_api_key})
+        end)
+
+      refute timeout_log =~ @secret_api_key
+
+      stub_http_client(fn _req_opts -> {:error, %Req.TransportError{reason: :econnrefused}} end)
+
+      unavailable_log =
+        capture_log(fn ->
+          assert {:error, :upstream_unavailable} =
+                   HorizonProxy.test_connection(%{base_url: @upstream_base, api_key: @secret_api_key})
+        end)
+
+      refute unavailable_log =~ @secret_api_key
+
+      stub_http_client(fn _req_opts ->
+        {:ok, %Req.Response{status: 502, headers: %{}, body: "bad gateway"}}
+      end)
+
+      assert {:error, {:http_error, 502}} =
+               HorizonProxy.test_connection(%{base_url: @upstream_base, api_key: @secret_api_key})
+    end
+
+    test "tests :current target via resolved upstream" do
+      stub_upstream({:ok, %{base_url: @upstream_base, api_key: @secret_api_key}})
+
+      stub_http_client(fn req_opts ->
+        send(self(), {:current_test_req, req_opts})
+        {:ok, %Req.Response{status: 200, headers: %{}, body: Jason.encode!(%{"status" => "ok"})}}
+      end)
+
+      assert {:ok, %{status: 200, body_summary: "HTTP 200 (status: ok)"}} =
+               HorizonProxy.test_connection(:current)
+
+      assert_receive {:current_test_req, req_opts}
+      assert req_opts[:url] == "#{@upstream_base}/api/v1/feeds/status"
+    end
+  end
+
+  describe "HorizonProxy.Upstream cache and HorizonSettings URL validation" do
+    test "caches app config upstream resolution and invalidates on invalidate_cache/0" do
+      if is_nil(Process.whereis(Upstream)) do
+        start_supervised!(Upstream)
+      end
+
+      Application.delete_env(:serviceradar_web_ng, :horizon_proxy_upstream_resolver)
+      Upstream.invalidate_cache()
+
+      Application.put_env(:serviceradar_web_ng, :horizon_proxy,
+        base_url: "https://first.horizon.example.com",
+        api_key: "first-key"
+      )
+
+      assert {:ok, %{base_url: "https://first.horizon.example.com", api_key: "first-key", source: :env}} =
+               Upstream.resolve_with_source()
+
+      # Update env without invalidating: cached entry should still be served.
+      Application.put_env(:serviceradar_web_ng, :horizon_proxy,
+        base_url: "https://second.horizon.example.com",
+        api_key: "second-key"
+      )
+
+      assert {:ok, %{base_url: "https://first.horizon.example.com", api_key: "first-key", source: :env}} =
+               Upstream.resolve_with_source()
+
+      # Custom test hook bypasses ETS cache immediately.
+      stub_upstream({:ok, %{base_url: "https://hook.horizon.example.com", api_key: "hook-key"}})
+
+      assert {:ok, %{base_url: "https://hook.horizon.example.com", api_key: "hook-key", source: :custom}} =
+               Upstream.resolve_with_source()
+
+      Application.delete_env(:serviceradar_web_ng, :horizon_proxy_upstream_resolver)
+
+      # After invalidation, the new env config is resolved.
+      assert :ok = Upstream.invalidate_cache()
+
+      assert {:ok, %{base_url: "https://second.horizon.example.com", api_key: "second-key", source: :env}} =
+               Upstream.resolve_with_source()
+
+      Upstream.invalidate_cache()
+    end
+
+    test "HorizonSettings.valid_api_base_url?/1 rejects localhost, private IPs, and non-https URLs" do
+      assert HorizonSettings.valid_api_base_url?("https://api.horizon.serviceradar.cloud")
+      assert HorizonSettings.valid_api_base_url?("https://horizon.example.com:8443/v1")
+
+      for bad_url <- [
+            "http://api.horizon.serviceradar.cloud",
+            "https://localhost",
+            "https://sub.localhost",
+            "https://127.0.0.1",
+            "https://10.0.0.5",
+            "https://172.16.0.1",
+            "https://192.168.1.10",
+            "https://100.64.0.1",
+            "https://169.254.169.254",
+            "https://[fd00::1]",
+            "https://[::1]",
+            "https://user:pass@api.horizon.serviceradar.cloud",
+            "https://api.horizon.serviceradar.cloud?token=abc",
+            "https://api.horizon.serviceradar.cloud#frag",
+            "https://api.horizon.serviceradar.cloud\r\n"
+          ] do
+        refute HorizonSettings.valid_api_base_url?(bad_url),
+               "expected HorizonSettings.valid_api_base_url?(#{inspect(bad_url)}) to be false"
+      end
     end
   end
 
