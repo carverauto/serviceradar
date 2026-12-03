@@ -6,6 +6,7 @@
     "authorization_settings": [],
     "device_hostname_rdns_settings": [],
     "edge_pipeline_settings": [],
+    "horizon_integrations": [],
     "mapbox_settings": [],
     "netflow_settings": [],
     "outbound_mail_settings": [],

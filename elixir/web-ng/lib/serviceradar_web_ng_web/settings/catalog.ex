@@ -2133,7 +2133,8 @@ defmodule ServiceRadarWebNGWeb.Settings.Catalog do
         "csv",
         "oauth",
         "custom field",
-        "mapbox"
+        "mapbox",
+        "horizon"
       ],
       tabs: [
         %{
@@ -2150,6 +2151,14 @@ defmodule ServiceRadarWebNGWeb.Settings.Catalog do
           title: "Mapbox",
           route: "/settings/networks/integrations?tab=mapbox",
           keywords: ["mapbox", "map", "token", "map style", "tiles"],
+          permission: nil
+        },
+        %{
+          id: :horizon,
+          tab: "horizon",
+          title: "Horizon",
+          route: "/settings/networks/integrations?tab=horizon",
+          keywords: ["horizon", "bgp", "outage", "watchlist", "feed", "accountability"],
           permission: nil
         }
       ],

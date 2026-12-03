@@ -10,6 +10,7 @@ defmodule ServiceRadar.Integrations do
   use Ash.Domain
 
   resources do
+    resource ServiceRadar.Integrations.HorizonSettings
     resource ServiceRadar.Integrations.IntegrationSource
     resource ServiceRadar.Integrations.IntegrationUpdateRun
     resource ServiceRadar.Integrations.IntegrationUpdateRunTarget

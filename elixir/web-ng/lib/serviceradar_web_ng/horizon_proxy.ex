@@ -12,6 +12,7 @@ defmodule ServiceRadarWebNG.HorizonProxy do
   require Logger
 
   @receive_timeout_ms 15_000
+  @test_connection_timeout_ms 10_000
   @connect_timeout_ms 5_000
   @get_max_retries 2
   @get_retry_delay_ms 50
@@ -55,7 +56,23 @@ defmodule ServiceRadarWebNG.HorizonProxy do
 
   @type upstream_config :: Upstream.config()
 
+  @type test_connection_result :: %{
+          status: pos_integer(),
+          latency_ms: non_neg_integer(),
+          body_summary: String.t()
+        }
+
+  @type test_connection_error ::
+          :not_configured
+          | :invalid_upstream_url
+          | :unauthorized
+          | :upstream_timeout
+          | :upstream_unavailable
+          | {:http_error, pos_integer()}
+
   defdelegate resolve_upstream(), to: Upstream, as: :resolve
+  defdelegate resolve_upstream_with_source(), to: Upstream, as: :resolve_with_source
+  defdelegate invalidate_upstream_cache(), to: Upstream, as: :invalidate_cache
   defdelegate validate_base_url(url), to: Upstream
 
   @doc """
@@ -129,22 +146,7 @@ defmodule ServiceRadarWebNG.HorizonProxy do
         body
       )
 
-    finch_opt =
-      if Process.whereis(ServiceRadarWebNG.HorizonFinch) do
-        [finch: [name: ServiceRadarWebNG.HorizonFinch]]
-      else
-        [
-          finch: [
-            conn_opts: [transport_opts: [timeout: @connect_timeout_ms]],
-            conn_max_idle_time: 10_000,
-            http2: [
-              ping_interval: 15_000,
-              max_connection_age: 300_000,
-              max_connection_age_jitter: 30_000
-            ]
-          ]
-        ]
-      end
+    finch_opt = horizon_finch_opts()
 
     base_opts =
       [
@@ -177,6 +179,142 @@ defmodule ServiceRadarWebNG.HorizonProxy do
       {:error, reason} ->
         Logger.warning("Horizon proxy upstream request failed for #{route.upstream_path}: #{sanitize_error(reason)}")
         {:error, :upstream_unavailable}
+    end
+  end
+
+  @doc """
+  Tests connectivity and authentication against Horizon's `/api/v1/feeds/status`
+  endpoint using either `:current` (`Upstream.resolve/0`) or an explicit
+  `%{base_url: ..., api_key: ...}` map.
+
+  Applies full SSRF validation to `base_url` and never returns or logs the
+  Bearer token.
+  """
+  @spec test_connection(:current | upstream_config()) ::
+          {:ok, test_connection_result()} | {:error, test_connection_error()}
+  def test_connection(target \\ :current) do
+    with {:ok, %{base_url: base_url, api_key: api_key}} <- resolve_test_target(target) do
+      url = build_upstream_url(base_url, "/api/v1/feeds/status", "")
+
+      req_opts =
+        [
+          method: :get,
+          url: url,
+          headers: [
+            {"authorization", "Bearer #{api_key}"},
+            {"accept", @default_accept_header}
+          ],
+          receive_timeout: @test_connection_timeout_ms,
+          redirect: false,
+          decode_body: false,
+          retry: false
+        ] ++ horizon_finch_opts()
+
+      http_client =
+        Application.get_env(:serviceradar_web_ng, :horizon_proxy_http_client, &Req.request/1)
+
+      started_ms = System.monotonic_time(:millisecond)
+      response = http_client.(req_opts)
+      latency_ms = max(0, System.monotonic_time(:millisecond) - started_ms)
+
+      handle_test_connection_response(response, latency_ms)
+    end
+  end
+
+  defp resolve_test_target(:current), do: Upstream.resolve()
+
+  defp resolve_test_target(%{base_url: base_url, api_key: api_key}) do
+    with {:ok, normalized_base} <- validate_base_url(base_url),
+         key when is_binary(key) and key != "" <- normalize_api_key(api_key) do
+      {:ok, %{base_url: normalized_base, api_key: key}}
+    else
+      {:error, :invalid_upstream_url} -> {:error, :invalid_upstream_url}
+      _ -> {:error, :not_configured}
+    end
+  end
+
+  defp resolve_test_target(_other), do: {:error, :not_configured}
+
+  defp normalize_api_key(key) when is_binary(key) do
+    case String.trim(key) do
+      "" -> nil
+      trimmed -> trimmed
+    end
+  end
+
+  defp normalize_api_key(_), do: nil
+
+  defp handle_test_connection_response({:ok, %Req.Response{status: status, body: resp_body}}, latency_ms)
+       when is_integer(status) and status >= 200 and status < 300 do
+    {:ok,
+     %{
+       status: status,
+       latency_ms: latency_ms,
+       body_summary: summarize_status_body(status, resp_body)
+     }}
+  end
+
+  defp handle_test_connection_response({:ok, %Req.Response{status: status}}, _latency_ms) when status in [401, 403] do
+    {:error, :unauthorized}
+  end
+
+  defp handle_test_connection_response({:ok, %Req.Response{status: status}}, _latency_ms) when is_integer(status) do
+    {:error, {:http_error, status}}
+  end
+
+  defp handle_test_connection_response({:error, %{reason: :timeout}}, _latency_ms) do
+    Logger.warning("Horizon connection test timed out")
+    {:error, :upstream_timeout}
+  end
+
+  defp handle_test_connection_response({:error, reason}, _latency_ms) do
+    Logger.warning("Horizon connection test failed: #{sanitize_error(reason)}")
+    {:error, :upstream_unavailable}
+  end
+
+  defp handle_test_connection_response(_other, _latency_ms) do
+    {:error, :upstream_unavailable}
+  end
+
+  defp summarize_status_body(status, body) when is_binary(body) do
+    case Jason.decode(body) do
+      {:ok, %{"feeds" => feeds}} when is_list(feeds) ->
+        "HTTP #{status} (#{length(feeds)} feeds reported)"
+
+      {:ok, %{"feeds" => feeds}} when is_map(feeds) ->
+        "HTTP #{status} (#{map_size(feeds)} feeds reported)"
+
+      {:ok, %{"status" => feed_status}} when is_binary(feed_status) ->
+        clean_status =
+          feed_status
+          |> String.replace(@control_chars_regex, "")
+          |> String.trim()
+          |> String.slice(0, 64)
+
+        if clean_status == "", do: "HTTP #{status}", else: "HTTP #{status} (status: #{clean_status})"
+
+      _ ->
+        "HTTP #{status}"
+    end
+  end
+
+  defp summarize_status_body(status, _body), do: "HTTP #{status}"
+
+  defp horizon_finch_opts do
+    if Process.whereis(ServiceRadarWebNG.HorizonFinch) do
+      [finch: [name: ServiceRadarWebNG.HorizonFinch]]
+    else
+      [
+        finch: [
+          conn_opts: [transport_opts: [timeout: @connect_timeout_ms]],
+          conn_max_idle_time: 10_000,
+          http2: [
+            ping_interval: 15_000,
+            max_connection_age: 300_000,
+            max_connection_age_jitter: 30_000
+          ]
+        ]
+      ]
     end
   end
 

@@ -1,24 +1,35 @@
 defmodule ServiceRadarWebNG.HorizonProxy.Upstream do
   @moduledoc """
-  Server-side upstream Horizon base URL and Bearer API key resolution and
-  SSRF validation.
+  Server-side upstream Horizon base URL and Bearer API key resolution,
+  short-TTL ETS caching, and SSRF validation.
 
   Resolution order:
-  1. Enabled `cloud.serviceradar.horizon-feed` plugin assignment
-  2. Application config `:serviceradar_web_ng, :horizon_proxy` or
-     `SERVICERADAR_HORIZON_API_URL` / `SERVICERADAR_HORIZON_API_KEY` env vars
+  1. `:horizon_proxy_upstream_resolver` test hook (bypasses ETS cache)
+  2. Enabled `ServiceRadar.Integrations.HorizonSettings` singleton (`:horizon_settings`)
+  3. Legacy fallback: enabled `cloud.serviceradar.horizon-feed` plugin assignment (`:plugin_assignment`)
+  4. Application config `:serviceradar_web_ng, :horizon_proxy` or
+     `SERVICERADAR_HORIZON_API_URL` / `SERVICERADAR_HORIZON_API_KEY` env vars (`:env`)
+  5. `{:error, :not_configured}`
   """
+
+  use GenServer
 
   import Bitwise
 
   alias Palisade.NetworkAddressPolicy
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Credentials.SecretBroker
+  alias ServiceRadar.Integrations.HorizonSettings
   alias ServiceRadar.Plugins.PluginAssignment
   alias ServiceRadar.Plugins.PluginPackage
   alias ServiceRadar.Plugins.SecretRefs
 
   require Ash.Query
   require Logger
+
+  @cache_table :serviceradar_horizon_proxy_upstream_cache
+  @cache_key :upstream
+  @cache_ttl_ms 30_000
 
   @horizon_plugin_id "cloud.serviceradar.horizon-feed"
 
@@ -50,19 +61,88 @@ defmodule ServiceRadarWebNG.HorizonProxy.Upstream do
     {{240, 0, 0, 0}, 4}
   ]
 
+  @type source :: :horizon_settings | :plugin_assignment | :env | :custom
+
   @type config :: %{
           base_url: String.t(),
           api_key: String.t()
         }
+
+  @type sourced_config :: %{
+          base_url: String.t(),
+          api_key: String.t(),
+          source: source()
+        }
+
+  def start_link(opts \\ []) do
+    GenServer.start_link(__MODULE__, opts, name: __MODULE__)
+  end
+
+  @impl true
+  def init(_opts) do
+    ensure_cache_table()
+    {:ok, %{}}
+  end
+
+  @doc """
+  Invalidates the cached upstream resolution entry so changes to
+  `HorizonSettings` take effect immediately.
+  """
+  @spec invalidate_cache() :: :ok
+  def invalidate_cache do
+    if :ets.whereis(@cache_table) != :undefined do
+      :ets.delete(@cache_table, @cache_key)
+    end
+
+    :ok
+  rescue
+    ArgumentError -> :ok
+  end
 
   @doc """
   Resolves and validates the upstream Horizon base URL and Bearer API key.
   """
   @spec resolve() :: {:ok, config()} | {:error, :not_configured | :invalid_upstream_url}
   def resolve do
-    with {:ok, %{base_url: base_url, api_key: api_key}} <- fetch_raw_upstream(),
-         {:ok, normalized_base} <- validate_base_url(base_url) do
-      {:ok, %{base_url: normalized_base, api_key: api_key}}
+    case resolve_with_source() do
+      {:ok, %{base_url: base_url, api_key: api_key}} ->
+        {:ok, %{base_url: base_url, api_key: api_key}}
+
+      {:error, _reason} = error ->
+        error
+    end
+  end
+
+  @doc """
+  Resolves and validates the upstream Horizon base URL, Bearer API key, and the
+  configuration source that supplied them.
+  """
+  @spec resolve_with_source() :: {:ok, sourced_config()} | {:error, :not_configured | :invalid_upstream_url}
+  def resolve_with_source do
+    case Application.get_env(:serviceradar_web_ng, :horizon_proxy_upstream_resolver) do
+      resolver when is_function(resolver, 0) ->
+        validate_resolved_upstream(resolver.(), :custom)
+
+      _ ->
+        resolve_cached()
+    end
+  end
+
+  @doc """
+  Extracts and resolves credentials (`base_url` and `api_key`) from a
+  `HorizonSettings` struct, preferring inline or secret-backed
+  `watchlist_api_key` over `api_key`.
+  """
+  @spec resolve_settings_credentials(HorizonSettings.t()) ::
+          {:ok, config()} | {:error, :not_configured}
+  def resolve_settings_credentials(%HorizonSettings{} = settings) do
+    base_url = present_string(settings.api_base_url)
+    api_key = resolve_settings_api_key(settings)
+
+    if base_url && api_key do
+      {:ok, %{base_url: base_url, api_key: api_key}}
+    else
+      {:error, :not_configured}
     end
   end
 
@@ -98,15 +178,82 @@ defmodule ServiceRadarWebNG.HorizonProxy.Upstream do
 
   def validate_base_url(_), do: {:error, :invalid_upstream_url}
 
-  defp fetch_raw_upstream do
-    case Application.get_env(:serviceradar_web_ng, :horizon_proxy_upstream_resolver) do
-      resolver when is_function(resolver, 0) ->
-        resolver.()
+  defp resolve_cached do
+    case cache_get() do
+      {:hit, result} ->
+        result
 
-      _ ->
-        resolve_from_plugin_assignment() || resolve_from_config_or_env() || {:error, :not_configured}
+      :miss ->
+        result = validate_resolved_upstream(fetch_uncached_upstream(), :env)
+
+        cache_put(result)
+        result
     end
   end
+
+  defp validate_resolved_upstream({:ok, %{base_url: base_url, api_key: api_key} = config}, default_source) do
+    with {:ok, normalized_base} <- validate_base_url(base_url) do
+      {:ok,
+       %{
+         base_url: normalized_base,
+         api_key: api_key,
+         source: Map.get(config, :source, default_source)
+       }}
+    end
+  end
+
+  defp validate_resolved_upstream({:error, _reason} = error, _default_source), do: error
+  defp validate_resolved_upstream(_other, _default_source), do: {:error, :not_configured}
+
+  defp fetch_uncached_upstream do
+    resolve_from_horizon_settings() ||
+      resolve_from_plugin_assignment() ||
+      resolve_from_config_or_env() ||
+      {:error, :not_configured}
+  end
+
+  defp resolve_from_horizon_settings do
+    actor = SystemActor.system(:horizon_proxy)
+
+    case HorizonSettings.get_settings(actor: actor) do
+      {:ok, %HorizonSettings{enabled: true} = settings} ->
+        case resolve_settings_credentials(settings) do
+          {:ok, %{base_url: base_url, api_key: api_key}} ->
+            {:ok, %{base_url: base_url, api_key: api_key, source: :horizon_settings}}
+
+          _ ->
+            nil
+        end
+
+      _ ->
+        nil
+    end
+  rescue
+    error ->
+      Logger.warning("Horizon proxy settings lookup failed: #{inspect(error.__struct__)}")
+      nil
+  end
+
+  defp resolve_settings_api_key(%HorizonSettings{} = settings) do
+    usable_secret(settings.watchlist_api_key) ||
+      resolve_credential_secret(settings.watchlist_api_key_secret_id) ||
+      usable_secret(settings.api_key) ||
+      resolve_credential_secret(settings.api_key_secret_id)
+  end
+
+  defp resolve_credential_secret(secret_id) when is_binary(secret_id) and secret_id != "" do
+    case SecretBroker.resolve_network_credential_secret(secret_id,
+           actor: SystemActor.system(:horizon_proxy_secret),
+           resolution_location: :control_plane
+         ) do
+      {:ok, %{value: value}} -> usable_secret(value)
+      _ -> nil
+    end
+  rescue
+    _ -> nil
+  end
+
+  defp resolve_credential_secret(_), do: nil
 
   defp resolve_from_plugin_assignment do
     actor = SystemActor.system(:horizon_proxy)
@@ -143,7 +290,7 @@ defmodule ServiceRadarWebNG.HorizonProxy.Upstream do
     api_key = resolve_api_key(resolved_params)
 
     if base_url && api_key do
-      {:ok, %{base_url: base_url, api_key: api_key}}
+      {:ok, %{base_url: base_url, api_key: api_key, source: :plugin_assignment}}
     end
   end
 
@@ -195,8 +342,42 @@ defmodule ServiceRadarWebNG.HorizonProxy.Upstream do
         present_string(System.get_env("SERVICERADAR_HORIZON_API_KEY"))
 
     if base_url && api_key do
-      {:ok, %{base_url: base_url, api_key: api_key}}
+      {:ok, %{base_url: base_url, api_key: api_key, source: :env}}
     end
+  end
+
+  defp ensure_cache_table do
+    if :ets.whereis(@cache_table) == :undefined do
+      :ets.new(@cache_table, [:named_table, :set, :public, read_concurrency: true])
+    end
+
+    :ok
+  end
+
+  defp cache_get do
+    if :ets.whereis(@cache_table) == :undefined do
+      :miss
+    else
+      now = System.monotonic_time(:millisecond)
+
+      case :ets.lookup(@cache_table, @cache_key) do
+        [{@cache_key, expires_at, result}] when expires_at > now -> {:hit, result}
+        _ -> :miss
+      end
+    end
+  rescue
+    ArgumentError -> :miss
+  end
+
+  defp cache_put(result) do
+    if :ets.whereis(@cache_table) != :undefined do
+      expires_at = System.monotonic_time(:millisecond) + @cache_ttl_ms
+      :ets.insert(@cache_table, {@cache_key, expires_at, result})
+    end
+
+    :ok
+  rescue
+    ArgumentError -> :ok
   end
 
   defp present_string(val) when is_binary(val) do
