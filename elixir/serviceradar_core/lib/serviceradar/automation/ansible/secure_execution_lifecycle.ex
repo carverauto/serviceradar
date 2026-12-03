@@ -36,7 +36,6 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionLifecycle do
          true <- observed == expected || {:error, :accepted_job_snapshot_drift} do
       :ok
     else
-      false -> {:error, :accepted_job_snapshot_drift}
       {:error, _reason} = error -> error
     end
   end
@@ -205,7 +204,6 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionLifecycle do
         {:cont, {:ok, [{target, status, diagnostics} | acc]}}
       else
         {:error, _reason} = error -> {:halt, error}
-        false -> {:halt, {:error, :terminal_host_summary_missing}}
       end
     end)
     |> case do

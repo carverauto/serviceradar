@@ -22,8 +22,6 @@ defmodule ServiceRadarWebNGWeb.Plugs.ApiErrorHandler do
 
   @behaviour Plug
 
-  require Logger
-
   @impl Plug
   def init(opts), do: opts
 

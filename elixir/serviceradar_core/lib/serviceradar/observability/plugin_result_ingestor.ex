@@ -2314,10 +2314,6 @@ defmodule ServiceRadar.Observability.PluginResultIngestor do
       {:error, {kind, reason}}
   end
 
-  defp ingest_handler(handler, _payload, _status, _observed_at, _handler_context, _actor) do
-    {:error, {:invalid_handler, handler}}
-  end
-
   defp handler_opts(opts, observed_at, handler_context, actor) do
     opts
     |> Keyword.put_new(:defer_artifact_cleanup, handler_context.defer_cleanup?)

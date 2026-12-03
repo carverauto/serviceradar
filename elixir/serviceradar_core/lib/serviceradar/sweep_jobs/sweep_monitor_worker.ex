@@ -41,7 +41,6 @@ defmodule ServiceRadar.SweepJobs.SweepMonitorWorker do
   alias ServiceRadar.SweepJobs.ObanSupport
   alias ServiceRadar.SweepJobs.SweepGroup
 
-  require Ash.Query
   require Logger
 
   # Grace period added to expected sweep time before considering it missed

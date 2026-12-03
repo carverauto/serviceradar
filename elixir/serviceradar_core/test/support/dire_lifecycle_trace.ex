@@ -1244,7 +1244,6 @@ defmodule ServiceRadar.DireLifecycleTrace do
   defp identifier_rows(real), do: [identifier_key(real)]
 
   # The {type, value} a match or a merge row names.
-  defp identifier_key({:src, v}), do: {:armis_device_id, v}
   defp identifier_key({:mac, mac}), do: {:mac, mac |> String.replace(":", "") |> String.upcase()}
   defp identifier_key({:agent, v}), do: {:agent_id, v}
 

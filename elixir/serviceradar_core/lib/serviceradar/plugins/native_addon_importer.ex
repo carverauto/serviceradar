@@ -508,7 +508,6 @@ defmodule ServiceRadar.Plugins.NativeAddonImporter do
       :error
     else
       {:ok, _bytes} = ok -> ok
-      bytes when is_binary(bytes) -> {:ok, bytes}
     end
   end
 

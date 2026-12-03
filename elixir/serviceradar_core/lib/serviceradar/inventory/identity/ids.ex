@@ -16,8 +16,6 @@ defmodule ServiceRadar.Inventory.Identity.Ids do
   alias ServiceRadar.Inventory.Identity.TlsCertificateFingerprint
   alias ServiceRadar.Inventory.IntegrationIdentity
 
-  require Logger
-
   @identifier_priority [
     :agent_id,
     :armis_device_id,
@@ -197,8 +195,6 @@ defmodule ServiceRadar.Inventory.Identity.Ids do
     Enum.uniq(explicit ++ raw_integration_bridge(metadata, canonical_integration_id))
   end
 
-  defp get_legacy_integration_ids(_metadata, _canonical_integration_id), do: []
-
   defp raw_integration_bridge(metadata, canonical_integration_id) do
     raw = get_trimmed(metadata, "integration_id")
 
@@ -221,8 +217,6 @@ defmodule ServiceRadar.Inventory.Identity.Ids do
       true -> candidate
     end
   end
-
-  defp get_integration_id(_metadata, _hardware_serial), do: nil
 
   # A bare integration_id coexisting with a typed provider identifier is the
   # legacy compatibility echo of that identifier, not a second device
@@ -274,8 +268,6 @@ defmodule ServiceRadar.Inventory.Identity.Ids do
   end
 
   defp get_armis_id(metadata) when is_map(metadata), do: get_trimmed(metadata, "armis_device_id")
-
-  defp get_armis_id(_metadata), do: nil
 
   defp identifier_partition(update, metadata) do
     partition = String.trim(update[:partition] || "default")
@@ -432,13 +424,8 @@ defmodule ServiceRadar.Inventory.Identity.Ids do
           return_random_uuid()
       end
 
-    if is_binary(hash_input) do
-      hash_bytes = :crypto.hash(:sha256, hash_input)
-      uuid_from_hash(hash_bytes)
-    else
-      # Already a UUID string from return_random_uuid()
-      hash_input
-    end
+    hash_bytes = :crypto.hash(:sha256, hash_input)
+    uuid_from_hash(hash_bytes)
   end
 
   @doc """

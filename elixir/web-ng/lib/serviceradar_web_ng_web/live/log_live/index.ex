@@ -53,7 +53,6 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   alias ServiceRadarWebNGWeb.Stats.Query, as: StatsQuery
   alias ServiceRadarWebNGWeb.TraceLive.Show
 
-  require Ash.Query
   require Logger
 
   @default_limit 20
@@ -1302,8 +1301,6 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     }
   end
 
-  defp load_netflow_context(_flow, _scope), do: %{}
-
   defp safe_netflow_context_value(key, fun) when is_function(fun, 0) do
     fun.()
   rescue
@@ -1381,8 +1378,6 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   end
 
   defp read_ipinfo(_user, _ip), do: nil
-
-  defp maybe_enrich_ipinfo(nil, _ip), do: nil
 
   defp maybe_enrich_ipinfo(user, ip) when is_binary(ip) do
     if IpInfo.available?() do
@@ -5966,10 +5961,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
                       Filter destination
                     </.link>
                   </:item>
-                  <:item :if={
-                    is_integer(to_int(netflow_port(flow, :dst))) and
-                      to_int(netflow_port(flow, :dst)) > 0
-                  }>
+                  <:item :if={to_int(netflow_port(flow, :dst)) > 0}>
                     <.link
                       patch={
                         netflow_filter_patch(
@@ -6959,8 +6951,6 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp netflow_attribution_process_label(_), do: "No process match"
-
   defp netflow_attribution_agent_id(flow) when is_map(flow) do
     flow |> flow_get(["agent_id"]) |> clean_display_value()
   end
@@ -6977,19 +6967,13 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     attribution |> flow_get_in(["uid"]) |> clean_display_value()
   end
 
-  defp netflow_attribution_uid(_), do: nil
-
   defp netflow_attribution_container_id(%{} = attribution) do
     attribution |> flow_get_in(["container_id"]) |> clean_display_value()
   end
 
-  defp netflow_attribution_container_id(_), do: nil
-
   defp netflow_attribution_cmdline(%{} = attribution) do
     attribution |> flow_get_in(["cmdline"]) |> clean_display_value()
   end
-
-  defp netflow_attribution_cmdline(_), do: nil
 
   defp netflow_attribution_workload_label(%{} = attribution) do
     workload = attribution |> flow_get_in(["workload_identity"]) |> normalize_json_map()
@@ -7004,8 +6988,6 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
       true -> nil
     end
   end
-
-  defp netflow_attribution_workload_label(_), do: nil
 
   defp netflow_attribution_public_endpoint_label(%{} = attribution) do
     endpoint = attribution |> flow_get_in(["public_endpoint"]) |> normalize_json_map()
@@ -7043,8 +7025,6 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
       parts -> Enum.join(parts, " · ")
     end
   end
-
-  defp netflow_attribution_public_endpoint_label(_), do: nil
 
   defp normalize_json_map(%{} = map) do
     Map.new(map, fn {k, v} -> {to_string(k), v} end)
@@ -7125,7 +7105,6 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
 
   defp netflow_value(_flow, _keys), do: nil
 
-  defp netflow_present?(nil), do: false
   defp netflow_present?(""), do: false
 
   defp netflow_present?(value) when is_binary(value) do
@@ -7148,8 +7127,8 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   defp netflow_map_markers(_context, _flow), do: []
 
   defp netflow_map_dom_id(flow) when is_map(flow) do
-    src = to_string(netflow_addr(flow, :src) || "")
-    dst = to_string(netflow_addr(flow, :dst) || "")
+    src = to_string(netflow_addr(flow, :src))
+    dst = to_string(netflow_addr(flow, :dst))
     sp = to_string(netflow_port(flow, :src) || "")
     dp = to_string(netflow_port(flow, :dst) || "")
     ts = to_string(Map.get(flow, "time") || Map.get(flow, :time) || "")
@@ -7203,7 +7182,6 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   end
 
   # Format AS path as "AS1 → AS2 → AS3"
-  defp format_bgp_as_path([]), do: nil
 
   defp format_bgp_as_path(path) when is_list(path) do
     Enum.map_join(path, " → ", &to_string/1)
@@ -7267,8 +7245,6 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
       _ -> nil
     end
   end
-
-  defp iso2_flag_emoji(_), do: nil
 
   defp parse_netflow_talker_cidr(nil), do: nil
   defp parse_netflow_talker_cidr(""), do: nil
@@ -8295,8 +8271,6 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp signal_time_key(_row, _identity_fields, index), do: "i-#{index}"
-
   defp trace_day_key(trace) do
     case Show.normalize_trace_day(Map.get(trace, "day")) do
       {:ok, day} -> "-d-#{Date.to_iso8601(day)}"
@@ -8378,7 +8352,6 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp extract_filter_from_query(nil, _field), do: nil
   defp extract_filter_from_query("", _field), do: nil
 
   defp extract_filter_from_query(query, field) when is_binary(query) and is_binary(field) do
@@ -8469,8 +8442,6 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
       end
     )
   end
-
-  defp compute_netflow_summary(_), do: empty_netflow_summary()
 
   defp panel_live?("logs", assigns), do: Map.get(assigns, :logs_live?, false)
   defp panel_live?("netflows", assigns), do: Map.get(assigns, :netflows_live?, false)

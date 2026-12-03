@@ -94,7 +94,7 @@ defmodule ServiceRadar.Observability.SeasonalDisposition.EdgeBaseline do
          dow when is_integer(dow) and dow in 0..6 <- get(row, :dow),
          hod when is_integer(hod) and hod in 0..23 <- get(row, :hod),
          {:ok, center, scale} <- center_scale(row, robust_statistic),
-         true <- is_number(center) and is_number(scale) and scale >= 0.0 do
+         true <- scale >= 0.0 do
       [
         {series_key,
          %{

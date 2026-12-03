@@ -35,7 +35,6 @@ defmodule ServiceRadar.Identity.AliasEvents do
   alias ServiceRadar.Repo
 
   require Ash.Query
-  require Logger
 
   defmodule AliasRecord do
     @moduledoc """

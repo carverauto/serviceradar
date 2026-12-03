@@ -221,8 +221,6 @@ defmodule ServiceRadar.Edge.NatsLeafConfigGenerator do
   defp map_value(map, key) when is_map(map),
     do: Map.get(map, key) || Map.get(map, Atom.to_string(key))
 
-  defp map_value(_map, _key), do: nil
-
   @doc """
   Generates the setup script for deploying the NATS leaf server.
 

@@ -23,7 +23,6 @@ defmodule ServiceRadar.Inventory.Remediation.TestDebris do
   alias ServiceRadar.Inventory.Remediation.Manifest
   alias ServiceRadar.Repo
 
-  require Ash.Query
   require Logger
 
   @step "test-debris"

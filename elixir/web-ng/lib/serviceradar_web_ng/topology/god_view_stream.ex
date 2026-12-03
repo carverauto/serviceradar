@@ -69,10 +69,7 @@ defmodule ServiceRadarWebNG.Topology.GodViewStream do
   @edge_sparkline_metrics ~w(ifHCInOctets ifHCOutOctets ifInOctets ifOutOctets)
   @edge_sparkline_bucket_seconds 900
   @unplaced_device_type_ids [1, 6, 9, 10, 12, 15, 99]
-  @proximity_collision_iterations 8
-  @proximity_collision_min_distance 34.0
   @drop_counter_key {__MODULE__, :dropped_updates}
-  @layout_cache_key {__MODULE__, :layout_cache}
   @snapshot_cache_key {__MODULE__, :snapshot_cache}
 
   defguardp ec_membership_inputs(
@@ -241,10 +238,7 @@ defmodule ServiceRadarWebNG.Topology.GodViewStream do
   defp build_projection(actor, snapshot_opts) do
     with {:ok, links} <- fetch_topology_links(actor),
          {:ok, nodes, edges, pipeline_stats} <- build_nodes_and_edges(actor, links),
-         {:ok, layout_indexed_edges} <- index_edges(nodes, layout_transport_edges(edges)),
          {:ok, causal_indexed_edges} <- index_edges(nodes, causal_transport_edges(edges)) do
-      layout_revision = topology_revision(nodes, layout_indexed_edges)
-      nodes = maybe_apply_backend_layout(nodes, layout_indexed_edges, layout_revision)
       nodes = apply_causal_states(nodes, causal_indexed_edges)
       edges = promote_projection_attachment_candidates(edges, nodes)
       nodes = materialize_projection_attachment_nodes(nodes, edges)
@@ -275,18 +269,6 @@ defmodule ServiceRadarWebNG.Topology.GodViewStream do
          bitmap_metadata: bitmap_metadata,
          pipeline_stats: pipeline_stats
        }}
-    end
-  end
-
-  defp maybe_apply_backend_layout(nodes, indexed_edges, topology_revision)
-       when is_list(nodes) and is_list(indexed_edges) do
-    if legacy_backend_layout_authority_enabled?() do
-      nodes
-      |> apply_native_layout_with_indexed_edges(indexed_edges, topology_revision)
-      |> resolve_coordinate_collisions()
-      |> resolve_proximity_collisions()
-    else
-      nodes
     end
   end
 
@@ -950,8 +932,6 @@ defmodule ServiceRadarWebNG.Topology.GodViewStream do
       (metadata["raw_evidence_class"] || metadata[:raw_evidence_class]) == "inferred-segment"
   end
 
-  defp inferred_segment_edge?(_edge), do: false
-
   # The spanning forest above is meant to span only NON-attachment edges -- an endpoint hanging
   # off an access port cannot prove transport connectivity, and it is collapsed later anyway.
   # The routing never implemented that intent: inferred_segment_edge?/1 matches on evidence-class
@@ -986,8 +966,6 @@ defmodule ServiceRadarWebNG.Topology.GodViewStream do
     metadata = Map.get(edge, :metadata) || %{}
     (metadata["connectivity_forest_bridge"] || metadata[:connectivity_forest_bridge]) == true
   end
-
-  defp connectivity_forest_bridge?(_edge), do: false
 
   defp collapse_endpoint_attachments(edges, device_by_id) when is_list(edges) and is_map(device_by_id) do
     {attachment_edges, other_edges} =
@@ -1282,30 +1260,6 @@ defmodule ServiceRadarWebNG.Topology.GodViewStream do
             normalize_id(Map.get(edge, :confidence_reason)) == "single_identifier_inference"
         end)
     end
-  end
-
-  defp ambiguous_low_confidence_attachment_group?(nil, grouped_edges, device_by_id)
-       when is_list(grouped_edges) and is_map(device_by_id) do
-    distinct_viable_anchors =
-      grouped_edges
-      |> Enum.map(fn edge ->
-        anchor_id = attachment_anchor_id(edge, device_by_id)
-        {anchor_id, Map.get(device_by_id, anchor_id)}
-      end)
-      |> Enum.reject(fn
-        {anchor_id, anchor_device} when is_binary(anchor_id) ->
-          anonymous_unresolved_node?(anchor_id, anchor_device)
-
-        _ ->
-          true
-      end)
-      |> Enum.uniq_by(&elem(&1, 0))
-
-    length(distinct_viable_anchors) > 1 and
-      Enum.all?(grouped_edges, fn edge ->
-        attachment_confidence_rank(Map.get(edge, :confidence_tier)) <= 1 and
-          normalize_id(Map.get(edge, :confidence_reason)) == "single_identifier_inference"
-      end)
   end
 
   defp ambiguous_low_confidence_attachment_group?(_group_key, _grouped_edges, _device_by_id), do: false
@@ -1852,93 +1806,9 @@ defmodule ServiceRadarWebNG.Topology.GodViewStream do
     {x, y}
   end
 
-  defp apply_native_layout_with_indexed_edges(nodes, indexed_edges, topology_revision)
-       when is_list(nodes) and is_list(indexed_edges) do
-    if indexed_edges == [] do
-      nodes
-    else
-      apply_layout_from_cache_or_native(nodes, indexed_edges, topology_revision)
-    end
-  end
-
-  defp apply_native_layout_with_indexed_edges(nodes, _, _), do: nodes
-
-  defp layout_transport_edges(edges) when is_list(edges) do
-    Enum.reject(edges, &endpoint_attachment_edge?/1)
-  end
-
   defp causal_transport_edges(edges) when is_list(edges) do
     Enum.reject(edges, &endpoint_attachment_edge?/1)
   end
-
-  defp apply_layout_from_cache_or_native(nodes, indexed_edges, topology_revision) do
-    case layout_coordinates_cache(topology_revision) do
-      {:ok, coords_by_id} ->
-        apply_cached_coordinates(nodes, coords_by_id)
-
-      :miss ->
-        apply_native_layout_and_cache(nodes, indexed_edges, topology_revision)
-    end
-  end
-
-  defp apply_native_layout_and_cache(nodes, indexed_edges, topology_revision) do
-    node_weights = Enum.map(nodes, &node_layout_weight/1)
-
-    case Native.layout_nodes_hypergraph(length(nodes), indexed_edges, node_weights) do
-      coordinates when is_list(coordinates) and length(coordinates) == length(nodes) ->
-        nodes_with_coords = apply_layout_coordinates(nodes, coordinates)
-        put_layout_coordinates_cache(topology_revision, nodes_with_coords)
-        nodes_with_coords
-
-      _ ->
-        nodes
-    end
-  end
-
-  defp apply_layout_coordinates(nodes, coordinates) when is_list(nodes) and is_list(coordinates) do
-    nodes
-    |> Enum.zip(coordinates)
-    |> Enum.map(fn
-      {node, {x, y}} when is_integer(x) and is_integer(y) ->
-        %{node | x: x, y: y}
-
-      {node, _} ->
-        node
-    end)
-  end
-
-  defp apply_layout_coordinates(nodes, _), do: nodes
-
-  defp apply_cached_coordinates(nodes, coords_by_id) when is_list(nodes) and is_map(coords_by_id) do
-    Enum.map(nodes, fn node ->
-      case Map.get(coords_by_id, node.id) do
-        {x, y} when is_integer(x) and is_integer(y) -> %{node | x: x, y: y}
-        _ -> node
-      end
-    end)
-  end
-
-  defp apply_cached_coordinates(nodes, _), do: nodes
-
-  defp node_layout_weight(node) when is_map(node) do
-    kind =
-      node
-      |> Map.get(:kind, "endpoint")
-      |> to_string()
-      |> String.trim()
-      |> String.downcase()
-
-    cond do
-      kind in ["router", "firewall", "load_balancer"] -> 1000
-      kind in ["switch", "hub"] -> 900
-      kind in ["access point", "ap"] -> 850
-      kind in ["ids", "ips"] -> 800
-      kind in ["server", "virtual"] -> 600
-      true -> 300
-    end
-  end
-
-  defp node_layout_weight(_), do: 300
 
   defp index_edges(nodes, edges) when is_list(nodes) and is_list(edges) do
     node_index =
@@ -2946,34 +2816,6 @@ defmodule ServiceRadarWebNG.Topology.GodViewStream do
       health_signal: :unknown
     }
   end
-
-  defp build_expanded_endpoint_placeholder_node(endpoint_id, _group) when is_binary(endpoint_id) do
-    ip = ip_like_id(endpoint_id)
-
-    %{
-      id: endpoint_id,
-      label: expanded_endpoint_placeholder_label(ip, nil),
-      kind: "endpoint",
-      x: 0,
-      y: 0,
-      state: 3,
-      pps: 0,
-      oper_up: nil,
-      details_json:
-        normalize_details_json(%{
-          id: endpoint_id,
-          ip: ip,
-          type: "unknown",
-          identity_source: "mapper_topology_sighting",
-          cluster_placeholder: true
-        }),
-      geo_lat: nil,
-      geo_lon: nil,
-      health_signal: :unknown
-    }
-  end
-
-  defp build_expanded_endpoint_placeholder_node(_endpoint_id, _group), do: %{}
 
   defp expanded_endpoint_placeholder_label(ip, mac) do
     normalize_id(ip) || normalize_id(mac) || "Unidentified endpoint"
@@ -4345,8 +4187,6 @@ defmodule ServiceRadarWebNG.Topology.GodViewStream do
       ]
   end
 
-  defp endpoint_like_node?(_node), do: false
-
   defp provisional_identity_state?(device) when is_map(device) do
     device
     |> Map.get(:metadata, %{})
@@ -4765,8 +4605,6 @@ defmodule ServiceRadarWebNG.Topology.GodViewStream do
 
     Map.put(group, :visible_endpoint_ids, visible_endpoint_ids)
   end
-
-  defp limit_expanded_cluster_group(group, _nodes_by_id) when is_map(group), do: group
 
   defp stable_expanded_cluster_member?(endpoint_id, nodes_by_id) when is_binary(endpoint_id) and is_map(nodes_by_id) do
     case Map.get(nodes_by_id, endpoint_id) do
@@ -5286,165 +5124,6 @@ defmodule ServiceRadarWebNG.Topology.GodViewStream do
   end
 
   def rendered_pipeline_stats(pipeline_stats, _nodes, _edges), do: pipeline_stats
-
-  defp resolve_coordinate_collisions(nodes) when is_list(nodes) do
-    nodes_by_id = Map.new(nodes, &{&1.id, &1})
-
-    updated =
-      nodes
-      |> Enum.group_by(fn node -> {Map.get(node, :x), Map.get(node, :y)} end)
-      |> Enum.reduce(nodes_by_id, &resolve_grouped_coordinate_collision/2)
-
-    Enum.map(nodes, fn node -> Map.get(updated, node.id, node) end)
-  end
-
-  defp resolve_grouped_coordinate_collision({{x, y}, grouped_nodes}, acc)
-       when is_map(acc) and is_number(x) and is_number(y) and is_list(grouped_nodes) and length(grouped_nodes) > 1 do
-    {fixed_nodes, movable_nodes} =
-      Enum.split_with(grouped_nodes, &Map.get(&1, :_cluster_node, false))
-
-    orbit_colliding_nodes(acc, movable_nodes, length(fixed_nodes), {x, y})
-  end
-
-  defp resolve_grouped_coordinate_collision({_xy, _grouped_nodes}, acc) when is_map(acc), do: acc
-
-  defp orbit_colliding_nodes(acc, [], _fixed_count, _origin) when is_map(acc), do: acc
-
-  defp orbit_colliding_nodes(acc, movable_nodes, fixed_count, {x, y})
-       when is_map(acc) and is_list(movable_nodes) and is_integer(fixed_count) and is_number(x) and is_number(y) do
-    movable_nodes
-    |> Enum.sort_by(&to_string(Map.get(&1, :id)))
-    |> Enum.with_index(fixed_count)
-    |> Enum.reduce(acc, fn {node, idx}, inner ->
-      adjusted =
-        orbit_colliding_node(node, idx, fixed_count, length(movable_nodes), {x, y})
-
-      Map.put(inner, node.id, adjusted)
-    end)
-  end
-
-  defp orbit_colliding_node(node, idx, fixed_count, movable_count, {x, y})
-       when is_map(node) and is_integer(idx) and is_integer(fixed_count) and is_integer(movable_count) do
-    angle = 2 * :math.pi() * idx / (movable_count + fixed_count) + endpoint_angle_offset(node.id)
-    radius = 18.0 + div(idx, 8) * 12.0
-
-    %{
-      node
-      | x: round(x + radius * :math.cos(angle)),
-        y: round(y + radius * :math.sin(angle))
-    }
-  end
-
-  defp resolve_proximity_collisions(nodes) when is_list(nodes) do
-    node_by_id = Map.new(nodes, &{&1.id, &1})
-
-    ids =
-      nodes
-      |> Enum.map(& &1.id)
-      |> Enum.sort()
-
-    pairs =
-      for {left_id, idx} <- Enum.with_index(ids),
-          right_id <- Enum.drop(ids, idx + 1) do
-        {left_id, right_id}
-      end
-
-    relaxed_positions =
-      Enum.reduce(1..@proximity_collision_iterations, map_coordinates(nodes), fn _iteration, positions ->
-        Enum.reduce(pairs, positions, fn {left_id, right_id}, acc ->
-          separate_nearby_pair(acc, node_by_id, left_id, right_id)
-        end)
-      end)
-
-    Enum.map(nodes, fn node ->
-      case Map.get(relaxed_positions, node.id) do
-        {x, y} when is_number(x) and is_number(y) ->
-          %{node | x: round(x), y: round(y)}
-
-        _ ->
-          node
-      end
-    end)
-  end
-
-  defp map_coordinates(nodes) when is_list(nodes) do
-    Map.new(nodes, fn node ->
-      {node.id, {Map.get(node, :x, 0) * 1.0, Map.get(node, :y, 0) * 1.0}}
-    end)
-  end
-
-  defp separate_nearby_pair(positions, node_by_id, left_id, right_id)
-       when is_map(positions) and is_map(node_by_id) and is_binary(left_id) and is_binary(right_id) do
-    with {left_x, left_y} when is_number(left_x) and is_number(left_y) <-
-           Map.get(positions, left_id),
-         {right_x, right_y} when is_number(right_x) and is_number(right_y) <-
-           Map.get(positions, right_id) do
-      dx = right_x - left_x
-      dy = right_y - left_y
-      distance = :math.sqrt(dx * dx + dy * dy)
-
-      if distance >= @proximity_collision_min_distance do
-        positions
-      else
-        overlap = @proximity_collision_min_distance - distance
-        {ux, uy} = separation_unit_vector(left_id, right_id, dx, dy, distance)
-        left_mobility = collision_mobility(Map.get(node_by_id, left_id))
-        right_mobility = collision_mobility(Map.get(node_by_id, right_id))
-        mobility_total = max(left_mobility + right_mobility, 0.001)
-        left_share = left_mobility / mobility_total
-        right_share = right_mobility / mobility_total
-        x_push = overlap * 0.28
-        y_push = overlap * 0.92
-
-        positions
-        |> Map.put(
-          left_id,
-          {left_x - ux * x_push * left_share, left_y - uy * y_push * left_share}
-        )
-        |> Map.put(
-          right_id,
-          {right_x + ux * x_push * right_share, right_y + uy * y_push * right_share}
-        )
-      end
-    else
-      _ -> positions
-    end
-  end
-
-  defp separate_nearby_pair(positions, _node_by_id, _left_id, _right_id), do: positions
-
-  defp separation_unit_vector(left_id, right_id, dx, dy, distance)
-       when is_binary(left_id) and is_binary(right_id) and is_number(dx) and is_number(dy) and is_number(distance) do
-    if distance > 0.001 do
-      {dx / distance, dy / distance}
-    else
-      angle = 2 * :math.pi() * :erlang.phash2({left_id, right_id}, 10_000) / 10_000
-      {max(:math.cos(angle), 0.18), :math.sin(angle)}
-    end
-  end
-
-  defp separation_unit_vector(_left_id, _right_id, _dx, _dy, _distance), do: {0.0, 1.0}
-
-  defp collision_mobility(node) when is_map(node) do
-    if Map.get(node, :_cluster_node, false) do
-      0.0
-    else
-      case node_layout_weight(node) do
-        weight when weight >= 950 -> 0.35
-        weight when weight >= 850 -> 0.55
-        weight when weight >= 600 -> 0.85
-        _ -> 1.2
-      end
-    end
-  end
-
-  defp collision_mobility(_node), do: 1.0
-
-  defp endpoint_angle_offset(anchor_id) when is_binary(anchor_id) do
-    2 * :math.pi() * :erlang.phash2(anchor_id, 10_000) / 10_000
-  end
-
-  defp endpoint_angle_offset(_), do: 0.0
 
   defp routing_causal_node_overrides(nodes) when is_list(nodes) do
     indexed_keys =
@@ -6095,8 +5774,6 @@ defmodule ServiceRadarWebNG.Topology.GodViewStream do
     end
   end
 
-  defp promote_attachment_candidate_edge(edge, _device_by_id) when is_map(edge), do: edge
-
   defp promote_projection_attachment_candidates(edges, nodes) when is_list(edges) and is_list(nodes) do
     nodes_by_id = Map.new(nodes, &{normalize_id(Map.get(&1, :id)), &1})
     Enum.map(edges, &promote_projection_attachment_candidate_edge(&1, nodes_by_id))
@@ -6461,39 +6138,6 @@ defmodule ServiceRadarWebNG.Topology.GodViewStream do
       value -> value
     end
   end
-
-  defp legacy_backend_layout_authority_enabled? do
-    # Backend-authored geometry is retired. The frontend is the only active
-    # layout authority for visible topology, so this legacy path stays
-    # permanently disabled while the remaining dead helpers are removed in
-    # follow-up cleanup.
-    false
-  end
-
-  defp layout_coordinates_cache(topology_revision) when is_integer(topology_revision) do
-    case :persistent_term.get(@layout_cache_key, nil) do
-      %{topology_revision: ^topology_revision, coords_by_id: coords_by_id}
-      when is_map(coords_by_id) ->
-        {:ok, coords_by_id}
-
-      _ ->
-        :miss
-    end
-  end
-
-  defp put_layout_coordinates_cache(topology_revision, nodes) when is_integer(topology_revision) and is_list(nodes) do
-    coords_by_id =
-      Map.new(nodes, fn node ->
-        {node.id, {normalize_u16(Map.get(node, :x, 0)), normalize_u16(Map.get(node, :y, 0))}}
-      end)
-
-    :persistent_term.put(@layout_cache_key, %{
-      topology_revision: topology_revision,
-      coords_by_id: coords_by_id
-    })
-  end
-
-  defp put_layout_coordinates_cache(_, _), do: :ok
 
   defp snapshot_coalesce_ms do
     Application.get_env(

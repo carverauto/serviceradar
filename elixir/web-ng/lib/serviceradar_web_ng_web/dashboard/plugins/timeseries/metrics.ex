@@ -144,8 +144,6 @@ defmodule ServiceRadarWebNGWeb.Dashboard.Plugins.Timeseries.Metrics do
     end
   end
 
-  defp series_base_name(name), do: name
-
   defp normalize_counter_series({series, points}), do: {series, normalize_points(points), %{}}
 
   defp normalize_counter_series({series, points, metadata}) when is_map(metadata) do

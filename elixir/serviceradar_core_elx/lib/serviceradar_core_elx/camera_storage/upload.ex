@@ -231,8 +231,6 @@ defmodule ServiceRadarCoreElx.CameraStorage.Upload do
     end
   end
 
-  defp canonical_put_sha(_, _, _, _), do: {:error, :invalid_signed_request_evidence}
-
   defp valid_canonical_fields?(method, date, digest, headers) do
     is_binary(method) and is_binary(date) and is_binary(digest) and
       byte_size(digest) == 32 and is_binary(headers)

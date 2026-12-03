@@ -36,7 +36,6 @@ defmodule ServiceRadar.Plugins.SNMPRequirementCatalog do
   alias ServiceRadar.SNMPProfiles.SNMPProfile
 
   require Ash.Query
-  require Logger
 
   # What a plugin owns on the template. Everything else, on either row, belongs
   # to the operator.

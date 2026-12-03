@@ -160,9 +160,7 @@ defmodule ServiceRadar.Automation.Ansible.AwxLaunchPreflightAttestation do
              {:error, :awx_preflight_partition_drift} do
       :ok
     else
-      false -> {:error, :awx_preflight_dispatch_principal_drift}
       {:error, _reason} = error -> error
-      _ -> {:error, :awx_preflight_dispatch_principal_drift}
     end
   end
 
@@ -192,7 +190,6 @@ defmodule ServiceRadar.Automation.Ansible.AwxLaunchPreflightAttestation do
            ) || {:error, :awx_preflight_binding_drift} do
       :ok
     else
-      false -> {:error, :awx_preflight_binding_drift}
       {:error, _reason} = error -> error
       _ -> {:error, :awx_preflight_binding_drift}
     end
@@ -212,9 +209,7 @@ defmodule ServiceRadar.Automation.Ansible.AwxLaunchPreflightAttestation do
          true <- DateTime.before?(now, expires_at) || {:error, :awx_preflight_evidence_expired} do
       :ok
     else
-      false -> {:error, :awx_preflight_timestamp_invalid}
       {:error, _reason} = error -> error
-      _ -> {:error, :awx_preflight_timestamp_invalid}
     end
   end
 
@@ -261,9 +256,7 @@ defmodule ServiceRadar.Automation.Ansible.AwxLaunchPreflightAttestation do
              {:error, :awx_preflight_evidence_mismatch} do
       :ok
     else
-      false -> {:error, :awx_preflight_evidence_mismatch}
       {:error, _reason} = error -> error
-      _ -> {:error, :awx_preflight_evidence_mismatch}
     end
   end
 
@@ -376,9 +369,7 @@ defmodule ServiceRadar.Automation.Ansible.AwxLaunchPreflightAttestation do
              {:error, :awx_preflight_timestamp_invalid} do
       :ok
     else
-      false -> {:error, :awx_preflight_timestamp_invalid}
       {:error, _reason} = error -> error
-      _ -> {:error, :awx_preflight_timestamp_invalid}
     end
   end
 
@@ -513,8 +504,6 @@ defmodule ServiceRadar.Automation.Ansible.AwxLaunchPreflightAttestation do
        do: :crypto.hash_equals(left, right)
 
   defp secure_equal(_left, _right), do: false
-
-  defp value(map, key) when is_map(map) and is_binary(key), do: Map.get(map, key)
 
   defp value(map, key) when is_map(map) do
     case Map.fetch(map, key) do

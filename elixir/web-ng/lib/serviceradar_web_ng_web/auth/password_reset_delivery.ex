@@ -62,7 +62,6 @@ defmodule ServiceRadarWebNGWeb.Auth.PasswordResetDelivery do
       {:user_lookup, _failure} -> {:error, :request_rejected}
       {:recovery_policy, _failure} -> {:error, :request_rejected}
       {:token_creation, _failure} -> {:error, :request_rejected}
-      _other -> {:error, :request_rejected}
     end
   rescue
     _exception -> {:error, :request_rejected}

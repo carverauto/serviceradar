@@ -586,7 +586,7 @@ defmodule ServiceRadar.HTTP.EgressClient do
 
   defp write_into(file) do
     fn {:data, chunk}, acc ->
-      case IO.binwrite(file, chunk) do
+      case :file.write(file, chunk) do
         :ok -> {:cont, acc}
         {:error, reason} -> {:error, reason}
       end

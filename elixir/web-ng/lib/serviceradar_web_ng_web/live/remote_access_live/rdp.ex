@@ -101,7 +101,6 @@ defmodule ServiceRadarWebNGWeb.RemoteAccessLive.RDP do
   defp load_state_message(:forbidden), do: "You do not have permission to open RDP remote-access sessions."
   defp load_state_message(:not_found), do: "No enabled RDP target is authorized for this device."
   defp load_state_message(:unavailable), do: "The authorized RDP target could not be loaded."
-  defp load_state_message(:ready), do: "RDP target ready."
 
   defp target_label(%{"label" => label}, _fallback) when is_binary(label) and label != "", do: label
   defp target_label(_target, fallback), do: fallback

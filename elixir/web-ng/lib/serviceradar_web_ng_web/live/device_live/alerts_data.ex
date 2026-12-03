@@ -3,7 +3,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AlertsData do
 
   alias ServiceRadar.Monitoring.Alert
 
-  require Ash.Query
   require Logger
 
   @limit 50

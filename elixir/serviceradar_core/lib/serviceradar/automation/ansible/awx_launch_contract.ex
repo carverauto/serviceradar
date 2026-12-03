@@ -1377,8 +1377,6 @@ defmodule ServiceRadar.Automation.Ansible.AwxLaunchContract do
       else: {:error, :invalid_awx_selected_host_name}
   end
 
-  defp normalize_host_name(_value), do: {:error, :invalid_awx_selected_host_name}
-
   defp literal_awx_host_token?(value) when is_binary(value) do
     byte_size(value) in 1..255 and value not in ["all", "ungrouped"] and
       value
@@ -1431,8 +1429,6 @@ defmodule ServiceRadar.Automation.Ansible.AwxLaunchContract do
            else: {:error, :invalid_awx_selected_host_address}
     end
   end
-
-  defp normalize_address(_value), do: {:error, :invalid_awx_selected_host_address}
 
   defp strip_ipv6_brackets(value) do
     if byte_size(value) >= 2 and String.starts_with?(value, "[") and String.ends_with?(value, "]"),

@@ -11,8 +11,6 @@ defmodule ServiceRadarWebNG.Dev.ClusterDebug do
       iex> ServiceRadarWebNG.Dev.ClusterDebug.registry_state()
   """
 
-  require Logger
-
   @doc """
   Print complete cluster status.
   """

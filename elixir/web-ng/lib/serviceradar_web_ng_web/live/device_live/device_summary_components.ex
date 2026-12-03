@@ -293,8 +293,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceSummaryComponents do
     metadata_value(row, primary_key) || metadata_value(row, fallback_key)
   end
 
-  defp snmp_metadata_value(_row, _primary_key, _fallback_key), do: nil
-
   defp snmp_owner(row) when is_map(row) do
     owner_name =
       case Map.get(row, "owner") do
@@ -307,8 +305,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceSummaryComponents do
       metadata_value(row, "sys_owner") ||
       metadata_value(row, "sys_contact")
   end
-
-  defp snmp_owner(_row), do: nil
 
   defp classification_provenance_label(row) when is_map(row) do
     source = row |> metadata_value("classification_source") |> normalize_metadata_source()
@@ -326,8 +322,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceSummaryComponents do
     end
   end
 
-  defp classification_provenance_label(_row), do: "Unspecified"
-
   defp device_type_label(row) when is_map(row) do
     first_present([
       Map.get(row, "type"),
@@ -339,8 +333,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceSummaryComponents do
       device_type_name(Map.get(row, "type_id"))
     ])
   end
-
-  defp device_type_label(_row), do: nil
 
   defp device_type_name(0), do: "Unknown"
   defp device_type_name(1), do: "Server"
@@ -413,8 +405,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceSummaryComponents do
       Map.get(row, :first_seen_time)
     ])
   end
-
-  defp device_added_at(_row), do: nil
 
   defp device_last_seen(row) do
     metadata = row_metadata(row)

@@ -368,9 +368,6 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcher do
   defp rebuild_request(%Attempt{stage: :cancel_job} = attempt, _resources),
     do: Contract.cancel_job_request(attempt.expected_job_id)
 
-  defp rebuild_request(_attempt, _resources),
-    do: {:error, :secure_execution_command_stage_not_dispatchable}
-
   defp claim(attempt, now, opts) do
     lease_token = Ecto.UUID.generate()
     lease_expires_at = DateTime.shift(now, second: @lease_seconds)

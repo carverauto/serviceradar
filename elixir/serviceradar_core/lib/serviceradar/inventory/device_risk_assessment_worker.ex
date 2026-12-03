@@ -107,8 +107,6 @@ defmodule ServiceRadar.Inventory.DeviceRiskAssessmentWorker do
   end
 
   defp vuln_devices(count) when is_integer(count), do: count
-  defp vuln_devices(%{devices: count}), do: count
-  defp vuln_devices(_other), do: 0
 
   defp normalize_stats(count) when is_integer(count), do: %{devices: count}
   defp normalize_stats(%{} = stats), do: stats

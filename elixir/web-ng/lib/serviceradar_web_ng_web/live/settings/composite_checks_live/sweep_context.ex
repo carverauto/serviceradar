@@ -15,8 +15,6 @@ defmodule ServiceRadarWebNGWeb.Settings.CompositeChecksLive.SweepContext do
 
   alias ServiceRadar.SweepJobs.SweepGroup
 
-  require Ash.Query
-
   @default_partition "default"
 
   @type group_view :: %{

@@ -162,8 +162,7 @@ defmodule ServiceRadar.Observability.NetflowOuiDatasetRefreshWorker do
              |> List.first()
              |> String.trim()
              |> String.upcase(),
-           {prefix, ""} <- Integer.parse(hex, 16),
-           true <- is_integer(prefix) and prefix >= 0 do
+           {prefix, ""} when prefix >= 0 <- Integer.parse(hex, 16) do
         Map.put(acc, prefix, %{
           oui_prefix_int: prefix,
           oui_prefix_hex: hex,

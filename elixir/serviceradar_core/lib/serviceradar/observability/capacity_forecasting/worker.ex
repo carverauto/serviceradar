@@ -624,7 +624,6 @@ defmodule ServiceRadar.Observability.CapacityForecasting.Worker do
   end
 
   defp iso8601_or_nil(%DateTime{} = datetime), do: DateTime.to_iso8601(datetime)
-  defp iso8601_or_nil(_value), do: nil
 
   defp no_projected_exhaustion?(forecast, threshold)
        when is_number(threshold) and threshold > 0 do
@@ -1482,7 +1481,6 @@ defmodule ServiceRadar.Observability.CapacityForecasting.Worker do
       {:ok, {:ok, settings}} -> {:ok, settings}
       {:ok, {:error, reason}} -> {:error, reason}
       {:error, reason} -> {:error, reason}
-      {:error, reason, _stacktrace} -> {:error, reason}
     end
   end
 end

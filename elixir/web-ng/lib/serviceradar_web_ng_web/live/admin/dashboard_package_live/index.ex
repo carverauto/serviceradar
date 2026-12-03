@@ -1211,7 +1211,7 @@ defmodule ServiceRadarWebNGWeb.Admin.DashboardPackageLive.Index do
   defp placement_label("dashboard"), do: "Dashboard"
   defp placement_label("map"), do: "Map"
   defp placement_label("custom"), do: "Custom"
-  defp placement_label(value), do: to_string(value || "Dashboard")
+  defp placement_label(value), do: to_string(value)
 
   defp short_hash(value) when is_binary(value) and byte_size(value) >= 12, do: String.slice(value, 0, 12)
   defp short_hash(value) when is_binary(value), do: value
@@ -1224,7 +1224,7 @@ defmodule ServiceRadarWebNGWeb.Admin.DashboardPackageLive.Index do
   defp status_badge_variant(_), do: "ghost"
 
   defp status_label(value) when is_atom(value), do: Atom.to_string(value)
-  defp status_label(value), do: to_string(value || "unknown")
+  defp status_label(value), do: to_string(value)
 
   defp verification_badge_variant("verified"), do: "success"
   defp verification_badge_variant("failed"), do: "error"

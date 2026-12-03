@@ -872,7 +872,7 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator do
     """
   end
 
-  defp generate_readme(package, tls_key_pem \\ nil) do
+  defp generate_readme(package, tls_key_pem) do
     collector_type = to_string(package.collector_type)
     config_file = config_filename(package)
     cert_contents = readme_cert_contents(package, tls_key_pem)

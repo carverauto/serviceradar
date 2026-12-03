@@ -8,8 +8,6 @@ defmodule ServiceRadar.Inventory.Sync.DeviceRecords do
   alias ServiceRadar.Inventory.Sync.MacVendor
   alias ServiceRadar.Inventory.Sync.SourcePolicy
 
-  require Logger
-
   @address_fallback_strength AttributeStrength.strength("name", :address_fallback)
 
   def build_device_upsert_records(resolved_updates, timestamp) do

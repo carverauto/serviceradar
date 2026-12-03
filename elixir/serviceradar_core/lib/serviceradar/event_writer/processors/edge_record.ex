@@ -80,6 +80,7 @@ defmodule ServiceRadar.EventWriter.Processors.EdgeRecord do
 
   @behaviour ServiceRadar.EventWriter.Processor
 
+  alias OpenTelemetry.Tracer
   alias ServiceRadar.Ash.NotificationQueue
   alias ServiceRadar.Dgraph.TransientError
   alias ServiceRadar.Edge.ContractCatalog
@@ -99,7 +100,6 @@ defmodule ServiceRadar.EventWriter.Processors.EdgeRecord do
   alias ServiceRadar.Repo
 
   require Logger
-  require OpenTelemetry.Tracer, as: Tracer
 
   @ash_inputs [Ash.Changeset, Ash.Query, Ash.ActionInput]
 

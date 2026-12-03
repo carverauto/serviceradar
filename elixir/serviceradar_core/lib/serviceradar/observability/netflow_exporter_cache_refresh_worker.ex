@@ -301,8 +301,6 @@ defmodule ServiceRadar.Observability.NetflowExporterCacheRefreshWorker do
   # `:detected` is excluded, matching the identity subsystem rather than SRQL: a
   # detected alias can carry a single sighting, and one stray observation must
   # not capture a flow corpus.
-  defp load_devices_by_alias([], _actor), do: %{}
-
   defp load_devices_by_alias(ips, actor) do
     query_opts = if actor, do: [actor: actor], else: []
 

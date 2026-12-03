@@ -10,8 +10,6 @@ defmodule ServiceRadar.Observability.MtrConsensusWorker do
   alias ServiceRadar.Observability.MtrConsensusEvaluator
   alias ServiceRadar.Observability.MtrPolicy
 
-  require Logger
-
   @default_retention_ms 300_000
 
   def start_link(opts \\ []) do

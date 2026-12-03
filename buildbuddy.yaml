@@ -2224,7 +2224,7 @@ actions:
           set -euo pipefail
 
           OTP_VERSION="28.3"
-          ELIXIR_VERSION="1.19.4"
+          ELIXIR_VERSION="1.20.5"
           prefix="${HOME}/.serviceradar-beam"
           otp_dir="${prefix}/otp-${OTP_VERSION}"
           elixir_dir="${prefix}/elixir-${ELIXIR_VERSION}-otp-28"

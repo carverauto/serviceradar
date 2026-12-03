@@ -206,10 +206,10 @@ elixir_config_ext = use_extension("@rules_elixir//bzlmod:extensions.bzl", "elixi
 # bytecode, so one archive serves every platform; the sha256 is the one builds.hex.pm
 # publishes for it in builds.txt.
 elixir_config_ext.prebuilt_elixir_from_hex_builds(
-    name = "elixir_1_19_4",
+    name = "elixir_1_20_5",
     otp_major = "28",
-    sha256 = "8fd7b5705b756c0e1ec71f9e8281b4b75801b9564f0205b5035319e8505ad2b4",
-    version = "1.19.4",
+    sha256 = "47720f3b11a66bbebeeabb4af045c35084b3f9544bb82d9e67d78d3f77e45c09",
+    version = "1.20.5",
 )
 use_repo(elixir_config_ext, "elixir_config")
 
@@ -236,7 +236,7 @@ register_toolchains(
     "@erlang_config//otp_28_1:toolchain_major_minor",
     "@erlang_config//otp_28_1_darwin:toolchain_major",
     "@erlang_config//otp_28_1_darwin:toolchain_major_minor",
-    "@elixir_config//elixir_1_19_4:toolchain",
+    "@elixir_config//elixir_1_20_5:toolchain",
 )
 
 # Force toolchain resolution to use the hermetic Erlang toolchains (avoid the

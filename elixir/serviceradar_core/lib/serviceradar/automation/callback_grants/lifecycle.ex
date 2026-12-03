@@ -259,7 +259,6 @@ defmodule ServiceRadar.Automation.CallbackGrants.Lifecycle do
              {:error, :accepted_credentials_mismatch} do
       validate_job_binding(grant, binding)
     else
-      false -> {:error, :invalid_accepted_job_binding}
       {:error, _reason} = error -> error
     end
   end

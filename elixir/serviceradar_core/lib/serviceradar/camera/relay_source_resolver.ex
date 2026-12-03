@@ -18,8 +18,6 @@ defmodule ServiceRadar.Camera.RelaySourceResolver do
   alias ServiceRadar.Camera.StreamProfile
   alias ServiceRadar.Inventory.DeviceLifecycle
 
-  require Ash.Query
-
   @type relay_payload :: map()
   @type fetcher_result :: {:ok, struct() | map()} | {:error, term()}
   @type profile_fetcher :: (Ecto.UUID.t(), Ecto.UUID.t() -> fetcher_result)

@@ -1511,8 +1511,6 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.HealthComponents do
     end
   end
 
-  defp format_num(_), do: "0"
-
   defp extract_reservations_breakdown(health_summary) when is_map(health_summary) do
     raw = Map.get(health_summary, :reservations, %{})
     by_state = Map.get(raw, :by_state, %{})

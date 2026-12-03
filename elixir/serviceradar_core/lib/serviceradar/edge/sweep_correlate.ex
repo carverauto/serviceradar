@@ -158,8 +158,6 @@ defmodule ServiceRadar.Edge.SweepCorrelate do
     end
   end
 
-  defp validate_body(_), do: {:error, {:enum_admission, :source}}
-
   # Bind the batch to the enclosing record's signed source authority.
   #
   # The record is passed WHOLE, not just its claims: the presence of
@@ -177,8 +175,6 @@ defmodule ServiceRadar.Edge.SweepCorrelate do
       times(claims, batch)
     end
   end
-
-  defp correlate(_record, _batch), do: {:error, {:enum_admission, :source}}
 
   @doc """
   Correlate the batch carried in `record.payload` (decoded under its declared codec)

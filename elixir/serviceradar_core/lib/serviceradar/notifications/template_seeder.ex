@@ -74,7 +74,6 @@ defmodule ServiceRadar.Notifications.TemplateSeeder do
   alias ServiceRadar.Notifications.NotificationTemplate
   alias ServiceRadar.Notifications.SeedFingerprint
 
-  require Ash.Query
   require Logger
 
   # The seeder-owned fields, matching `NotificationTemplate`'s content fields.

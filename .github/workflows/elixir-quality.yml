@@ -197,7 +197,7 @@ jobs:
           ImageOS: ubuntu24
         with:
           otp-version: '28.3'
-          elixir-version: '1.19.4'
+          elixir-version: '1.20.5'
 
       - name: Cache Elixir dependencies and build
         if: ${{ steps.decide.outputs.lint == 'true' }}

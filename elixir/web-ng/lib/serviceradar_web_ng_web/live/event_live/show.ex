@@ -566,7 +566,7 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
         entity: "events",
         query: query,
         draft: query,
-        page_path: page_path || "/events/#{event_id}",
+        page_path: page_path,
         error: nil,
         loading: false
       })
@@ -619,8 +619,6 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
   defp stream_context_label(%{} = event) do
     Map.get(event, "host") || Map.get(event, "log_provider") || Map.get(event, "source")
   end
-
-  defp stream_context_label(_), do: nil
 
   # -- detail header / meta ---------------------------------------------------
 
@@ -833,7 +831,7 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
     assigns =
       assigns
       |> assign(:primary, primary)
-      |> assign(:empty?, primary == "" or is_nil(primary))
+      |> assign(:empty?, primary == "")
 
     ~H"""
     <div :if={not @empty?} class="space-y-3">
@@ -1289,8 +1287,6 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
     end)
   end
 
-  defp anomaly_dimensions(_event, _finding), do: %{}
-
   # Load charts when we have enough identity to query collected metrics.
   defp anomaly_metrics_loadable?(%{device_uid: device_uid, if_index: if_index, snmp?: true})
        when is_binary(device_uid) and device_uid != "" and is_integer(if_index) and if_index > 0 do
@@ -1323,8 +1319,6 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
       Logger.warning("anomaly metric panel load crashed: #{Exception.message(error)}")
       {:error, Exception.message(error)}
   end
-
-  defp load_anomaly_metric_panels(_ctx, _event, _scope), do: {:ok, []}
 
   defp try_anomaly_metric_queries(queries, scope, ctx) do
     result =
@@ -1449,8 +1443,6 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
       assigns
     end
   end
-
-  defp anomaly_panel_assigns(_panel, _chart_focus, timezone), do: %{compact: true, timezone: timezone}
 
   defp anomaly_metric_time_range(ctx, event) do
     center = Map.get(ctx, :event_time) || event_time_from_event(event)
@@ -2197,7 +2189,7 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
     msg = event_message(event)
 
     cond do
-      is_binary(msg) and String.trim(msg) != "" ->
+      String.trim(msg) != "" ->
         msg
         |> String.trim()
         |> String.replace(~r/\s+/, " ")
@@ -2538,8 +2530,6 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
       meaningful_map?(waf)
   end
 
-  defp waf_event?(_), do: false
-
   defp falco_event?(event) when is_map(event) do
     signal = get_in(event, ["metadata", "security_signal"]) || %{}
     falco = falco_payload(event)
@@ -2642,8 +2632,6 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
     if is_map(signal), do: signal, else: %{}
   end
 
-  defp security_signal(_event), do: %{}
-
   defp nested_map(map, path) when is_map(map) and is_list(path) do
     case nested_value(map, path) do
       %{} = nested -> nested
@@ -2683,8 +2671,6 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
 
     if is_map(attrs), do: Map.get(attrs, key) || Map.get(attrs, log_attribute_atom_key(key))
   end
-
-  defp log_attribute(_event, _key), do: nil
 
   defp log_attribute_atom_key("event_type"), do: :event_type
   defp log_attribute_atom_key(_key), do: :__unknown__

@@ -137,7 +137,7 @@ defmodule ServiceRadar.Automation.LaunchEnvelopes.Cipher do
   defp decrypt_bytes(ciphertext, key, aad) do
     <<iv::binary-size(@iv_bytes), rest::binary>> = ciphertext
     encrypted_bytes = byte_size(rest) - @tag_bytes
-    <<encrypted::binary-size(encrypted_bytes), tag::binary-size(@tag_bytes)>> = rest
+    <<encrypted::binary-size(^encrypted_bytes), tag::binary-size(@tag_bytes)>> = rest
 
     case :crypto.crypto_one_time_aead(:aes_256_gcm, key, iv, encrypted, aad, tag, false) do
       plaintext when is_binary(plaintext) -> {:ok, plaintext}

@@ -1072,8 +1072,6 @@ defmodule ServiceRadar.Plugins.ProxmoxHostAuthority do
     end
   end
 
-  defp ssh_host_key_policy(_auth_mode, _params), do: {:error, :invalid_ssh_host_key_policy}
-
   defp maybe_put(map, _key, value) when value in [nil, ""], do: map
   defp maybe_put(map, key, value), do: Map.put(map, key, value)
 

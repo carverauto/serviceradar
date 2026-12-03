@@ -13,7 +13,6 @@ defmodule ServiceRadar.Identity.PrivilegedMembership do
   alias ServiceRadar.Repo
 
   require Ash.Expr
-  require Ash.Query
   require Logger
 
   @permission "identity.user_groups.manage"

@@ -248,7 +248,6 @@ defmodule ServiceRadar.Automation.CallbackGrants.CurrentAuthority do
          authorization_version: authorization_version
        }}
     else
-      false -> {:error, :principal_changed}
       {:error, _} = error -> error
     end
   end
@@ -516,7 +515,6 @@ defmodule ServiceRadar.Automation.CallbackGrants.CurrentAuthority do
          :ok <- verified_scope(stage, execution, snapshot, targets) do
       :ok
     else
-      false -> {:error, :job_not_active}
       {:error, _} = error -> error
     end
   end
@@ -600,7 +598,6 @@ defmodule ServiceRadar.Automation.CallbackGrants.CurrentAuthority do
          true <- canonical_equal?(proposed, expected) || {:error, :job_binding_changed} do
       :ok
     else
-      false -> {:error, :job_binding_changed}
       {:error, _} -> {:error, :job_binding_changed}
     end
   end
@@ -739,7 +736,6 @@ defmodule ServiceRadar.Automation.CallbackGrants.CurrentAuthority do
          "awx_created_by_id" => value(binding, :awx_created_by_id)
        }}
     else
-      false -> {:error, :awx_binding_changed}
       {:error, _} = error -> error
     end
   end
@@ -760,7 +756,6 @@ defmodule ServiceRadar.Automation.CallbackGrants.CurrentAuthority do
          true <- value(machine, :kind) == "ssh" || {:error, :awx_binding_changed} do
       {:ok, ids}
     else
-      false -> {:error, :awx_binding_changed}
       {:error, _} = error -> error
     end
   end

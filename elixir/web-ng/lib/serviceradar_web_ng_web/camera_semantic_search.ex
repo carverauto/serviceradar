@@ -722,7 +722,6 @@ defmodule ServiceRadarWebNGWeb.CameraSemanticSearch do
 
   defp stringify_basis(_), do: "received"
 
-  defp stringify_uncertainty(nil), do: "unmeasured"
   defp stringify_uncertainty(:unmeasured), do: "unmeasured"
   defp stringify_uncertainty(val) when is_integer(val), do: "#{val} us"
   defp stringify_uncertainty(val), do: to_string(val)

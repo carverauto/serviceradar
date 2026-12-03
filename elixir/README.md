@@ -90,11 +90,11 @@ Hermetic, pinned in `MODULE.bazel`:
 
 ```python
 erlang_config_ext.internal_erlang_from_github_release(name = "otp_28_1", version = "28.1", ...)
-elixir_config_ext.internal_elixir_from_github_release(name = "elixir_1_19_4", version = "1.19.4", ...)
+elixir_config_ext.prebuilt_elixir_from_hex_builds(name = "elixir_1_20_5", version = "1.20.5", otp_major = "28", ...)
 register_toolchains(
     "@erlang_config//otp_28_1:toolchain_major",
     "@erlang_config//otp_28_1:toolchain_major_minor",
-    "@elixir_config//elixir_1_19_4:toolchain",
+    "@elixir_config//elixir_1_20_5:toolchain",
 )
 ```
 

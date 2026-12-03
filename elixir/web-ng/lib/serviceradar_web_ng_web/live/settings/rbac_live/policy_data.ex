@@ -5,8 +5,6 @@ defmodule ServiceRadarWebNGWeb.Settings.RbacLive.PolicyData do
   alias ServiceRadar.Identity.UserGroup
   alias ServiceRadarWebNG.RBAC, as: WebRBAC
 
-  require Ash.Query
-
   Module.register_attribute(__MODULE__, :sobelow_skip, accumulate: true)
 
   @load_permissions ["settings.rbac.manage", "identity.user_groups.view"]

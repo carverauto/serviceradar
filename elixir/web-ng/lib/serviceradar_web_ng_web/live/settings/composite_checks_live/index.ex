@@ -33,8 +33,6 @@ defmodule ServiceRadarWebNGWeb.Settings.CompositeChecksLive.Index do
   alias ServiceRadarWebNGWeb.Settings.Shell
   alias ServiceRadarWebNGWeb.SRQL.ScopeBuilder
 
-  require Ash.Query
-
   @current_path "/settings/networks/composite-checks"
   @view_permission "composite_checks.view"
   @manage_permission "composite_checks.manage"

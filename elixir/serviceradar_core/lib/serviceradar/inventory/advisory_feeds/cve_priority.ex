@@ -358,16 +358,12 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.CvePriority do
     }
   end
 
-  defp from_priority_map(_map), do: %__MODULE__{}
-
   defp priority_map(metadata) when is_map(metadata) do
     case Map.get(metadata, "priority") || Map.get(metadata, :priority) do
       %{} = priority -> priority
       _ -> metadata
     end
   end
-
-  defp priority_map(_metadata), do: %{}
 
   defp nist_nvd2_enabled? do
     Repo.one(

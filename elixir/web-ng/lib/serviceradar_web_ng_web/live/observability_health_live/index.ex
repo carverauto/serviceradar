@@ -687,9 +687,9 @@ defmodule ServiceRadarWebNGWeb.ObservabilityHealthLive.Index do
       health_rows: [],
       capacity_rows: capacity_rows,
       capacity_skipped: capacity_skipped,
-      anomaly_count: summary.anomaly_count || length(anomaly_rows),
-      health_count: summary.health_count || length(anomaly_rows),
-      capacity_count: max(summary.capacity_count || 0, length(capacity_rows))
+      anomaly_count: summary.anomaly_count,
+      health_count: summary.health_count,
+      capacity_count: max(summary.capacity_count, length(capacity_rows))
     }
   end
 

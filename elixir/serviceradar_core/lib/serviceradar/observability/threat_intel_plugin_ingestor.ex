@@ -171,8 +171,6 @@ defmodule ServiceRadar.Observability.ThreatIntelPluginIngestor do
     }
   end
 
-  defp status_metadata(_status), do: %{agent_id: nil, assignment_id: nil}
-
   defp do_ingest(page, payload, status, actor, observed_at) do
     page
     |> Page.from_map(status)

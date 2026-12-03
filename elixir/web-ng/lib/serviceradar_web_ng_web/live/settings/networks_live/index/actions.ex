@@ -54,8 +54,6 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.Actions do
   end
 
   def apply_action(socket, :edit_group, %{"id" => id}) do
-    require Logger
-
     case load_sweep_group(socket.assigns.current_scope, id) do
       nil ->
         socket

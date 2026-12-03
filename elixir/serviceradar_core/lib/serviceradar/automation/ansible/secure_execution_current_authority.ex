@@ -150,7 +150,6 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCurrentAuthority do
          authorization_version: authorization_version
        }}
     else
-      false -> {:error, :principal_changed}
       {:error, _reason} = error -> error
     end
   end
@@ -344,7 +343,6 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCurrentAuthority do
          :ok <- current_approval_age(phase, issued_at, now) do
       :ok
     else
-      false -> {:error, :approval_changed}
       {:error, _reason} = error -> error
     end
   end

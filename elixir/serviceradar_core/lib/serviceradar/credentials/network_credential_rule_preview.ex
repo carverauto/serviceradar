@@ -10,8 +10,6 @@ defmodule ServiceRadar.Credentials.NetworkCredentialRulePreview do
   alias ServiceRadar.Plugins.SRQLInputResolver
   alias ServiceRadar.Plugins.ValueUtils
 
-  require Ash.Query
-
   @type preview_result :: %{
           rule_id: String.t() | nil,
           matched_devices: non_neg_integer(),

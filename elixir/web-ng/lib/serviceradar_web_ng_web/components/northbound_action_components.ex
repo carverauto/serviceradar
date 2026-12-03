@@ -506,8 +506,6 @@ defmodule ServiceRadarWebNGWeb.NorthboundActionComponents do
     end
   end
 
-  defp progress_summary_active?(_entry, _summary), do: false
-
   defp poll_attempt_text(count) when is_integer(count) and count > 0, do: "poll #{count}"
   defp poll_attempt_text(_count), do: nil
 

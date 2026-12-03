@@ -27,8 +27,6 @@ defmodule ServiceRadar.Camera.RecordingArchiveSettings do
   alias ServiceRadar.Policies.Checks.ActorHasPermission
   alias ServiceRadar.Storage.StorageEntitlements
 
-  require Ash.Query
-
   @singleton_id "deployment"
   @provider "s3_compatible"
   @system_actor SystemActor.system(:camera_recording_archive_settings)

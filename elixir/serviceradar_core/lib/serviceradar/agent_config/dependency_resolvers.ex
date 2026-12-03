@@ -11,8 +11,6 @@ defmodule ServiceRadar.AgentConfig.DependencyResolvers do
   alias ServiceRadar.SNMPProfiles.SNMPProfile
   alias ServiceRadar.SNMPProfiles.SNMPTarget
 
-  require Ash.Query
-
   @type affected_agents :: [String.t()] | :all_online
 
   @doc "Resolves a coalesced invalidation scope, falling back to the fleet on uncertainty."

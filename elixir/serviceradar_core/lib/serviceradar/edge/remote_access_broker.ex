@@ -825,8 +825,6 @@ defmodule ServiceRadar.Edge.RemoteAccessBroker do
     |> Map.new()
   end
 
-  defp record_replay_event(%{recording: nil}, _attrs), do: :ok
-
   defp record_replay_event(state, attrs) do
     _ = state.recordings.record_event(state.recording, attrs, recording_opts(state))
     :ok
@@ -1437,9 +1435,6 @@ defmodule ServiceRadar.Edge.RemoteAccessBroker do
       validate_ssh_certificate_auth(certificate)
     end
   end
-
-  defp validate_ssh_certificate_target(certificate_target, _session_target)
-       when certificate_target == %{}, do: :ok
 
   defp validate_ssh_certificate_target(certificate_target, session_target) do
     conflict? =

@@ -1850,7 +1850,7 @@ defmodule ServiceRadar.Edge.AgentGatewaySync do
   defp active_ip_unique_conflict?(reason), do: index_conflict?(reason)
 
   defp ip_taken_error?(%Ash.Error.Changes.InvalidChanges{} = error) do
-    fields = List.wrap(Map.get(error, :fields, [])) ++ List.wrap(Map.get(error, :field))
+    fields = List.wrap(error.fields)
     message = to_string(Map.get(error, :message, ""))
 
     :ip in fields and String.contains?(message, "has already been taken")
@@ -1878,8 +1878,6 @@ defmodule ServiceRadar.Edge.AgentGatewaySync do
   defp metadata_value(metadata, key) when is_map(metadata) do
     Map.get(metadata, key) || Map.get(metadata, to_string(key))
   end
-
-  defp metadata_value(_metadata, _key), do: nil
 
   defp present_string?(value) when is_binary(value), do: String.trim(value) != ""
   defp present_string?(_value), do: false

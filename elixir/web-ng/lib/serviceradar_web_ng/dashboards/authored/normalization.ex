@@ -48,8 +48,6 @@ defmodule ServiceRadarWebNG.Dashboards.Authored.Normalization do
         end
       end
 
-      defp fetch_map(_map, _keys), do: nil
-
       defp fetch_integer(map, keys) when is_map(map) do
         case fetch_value(map, keys) do
           value when is_integer(value) ->
@@ -66,8 +64,6 @@ defmodule ServiceRadarWebNG.Dashboards.Authored.Normalization do
         end
       end
 
-      defp fetch_integer(_map, _keys), do: nil
-
       defp fetch_boolean(map, keys) when is_map(map) do
         case fetch_value(map, keys) do
           value when is_boolean(value) -> value
@@ -75,8 +71,6 @@ defmodule ServiceRadarWebNG.Dashboards.Authored.Normalization do
           _ -> nil
         end
       end
-
-      defp fetch_boolean(_map, _keys), do: nil
 
       defp fetch_datetime(map, keys) when is_map(map) do
         case fetch_value(map, keys) do
@@ -93,8 +87,6 @@ defmodule ServiceRadarWebNG.Dashboards.Authored.Normalization do
             nil
         end
       end
-
-      defp fetch_datetime(_map, _keys), do: nil
 
       defp fetch_recipients(map) when is_map(map) do
         case fetch_value(map, [:recipients, "recipients"]) do
@@ -113,8 +105,6 @@ defmodule ServiceRadarWebNG.Dashboards.Authored.Normalization do
             nil
         end
       end
-
-      defp fetch_recipients(_map), do: nil
 
       defp fetch_value(map, keys) when is_map(map) and is_list(keys) do
         Enum.reduce_while(keys, nil, fn key, _acc ->

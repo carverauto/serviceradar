@@ -29,8 +29,6 @@ defmodule ServiceRadar.Infrastructure.Changes.PublishStateChange do
   alias ServiceRadar.Changes.AfterAction
   alias ServiceRadar.Infrastructure.HealthTracker
 
-  require Logger
-
   @impl true
   def init(opts) do
     entity_type = Keyword.fetch!(opts, :entity_type)

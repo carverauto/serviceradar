@@ -816,8 +816,6 @@ defmodule ServiceRadar.Automation.Northbound.Dispatcher do
     end)
   end
 
-  defp mark_invocation_failed(_invocation, _reason, _actor), do: :ok
-
   defp list_targets(invocation_id, actor) do
     case ActionInvocationTarget.list_for_invocation(invocation_id, actor: actor) do
       {:ok, targets} -> targets

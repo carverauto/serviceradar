@@ -18,7 +18,6 @@ defmodule ServiceRadarWebNG.Dashboards.GroupAccess do
   alias ServiceRadar.Repo
 
   require Ash.Expr
-  require Ash.Query
   require Logger
 
   @page_size 50

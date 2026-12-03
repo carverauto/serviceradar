@@ -351,8 +351,6 @@ defmodule ServiceRadarWebNG.Edge.ReleaseSourceImporter do
     end)
   end
 
-  defp extract_asset_api_urls(_repo, _release), do: %{}
-
   defp maybe_put_asset_api_urls(source_metadata, asset_api_urls)
        when is_map(asset_api_urls) and map_size(asset_api_urls) > 0 do
     Map.put(source_metadata, "asset_api_urls", asset_api_urls)

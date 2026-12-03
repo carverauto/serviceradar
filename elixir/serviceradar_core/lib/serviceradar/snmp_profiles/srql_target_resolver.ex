@@ -30,9 +30,6 @@ defmodule ServiceRadar.SNMPProfiles.SrqlTargetResolver do
   alias ServiceRadar.SRQLDeviceMatcher
   alias ServiceRadar.SRQLProfileResolver
 
-  require Ash.Query
-  require Logger
-
   @doc """
   Resolves the matching SNMP profile for a device using SRQL targeting.
 

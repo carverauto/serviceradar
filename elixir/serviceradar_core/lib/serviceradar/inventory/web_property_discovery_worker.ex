@@ -764,8 +764,6 @@ defmodule ServiceRadar.Inventory.WebPropertyDiscoveryWorker do
     end)
   end
 
-  defp fetch_live_device_uids_by_ips([]), do: []
-
   defp fetch_live_device_uids_by_ips(ips) do
     query =
       from(d in "ocsf_devices",

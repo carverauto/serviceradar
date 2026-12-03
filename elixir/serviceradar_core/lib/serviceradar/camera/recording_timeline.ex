@@ -2020,8 +2020,6 @@ defmodule ServiceRadar.Camera.RecordingTimeline do
     end
   end
 
-  defp cast_uuid(_val, err_atom), do: {:error, err_atom}
-
   defp parse_int(val) when is_integer(val), do: {:ok, val}
 
   defp parse_int(val) when is_binary(val) do

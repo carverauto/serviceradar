@@ -868,8 +868,6 @@ defmodule ServiceRadar.AgentCommands.PersistenceWorker do
     ingest_bulk_target_traces(command_id, data, updates)
   end
 
-  defp ingest_bulk_mtr_progress(_payload, _data), do: :ok
-
   defp ingest_bulk_target_traces(nil, _data, _updates), do: :ok
   defp ingest_bulk_target_traces(_command_id, _data, []), do: :ok
 

@@ -12,7 +12,6 @@ defmodule ServiceRadarWebNGWeb.Plugs.ControlPlaneStorageEntitlements do
 
   import Plug.Conn
 
-  alias Ash.Error.Invalid
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Camera.RecordingHolds
   alias ServiceRadar.Storage.StorageEntitlements
@@ -217,24 +216,8 @@ defmodule ServiceRadarWebNGWeb.Plugs.ControlPlaneStorageEntitlements do
     respond(conn, 409, %{status: to_string(reason)})
   end
 
-  defp respond_entitlement_result(conn, {:error, {reason, _detail}}) when reason in @conflict_reasons do
-    respond(conn, 409, %{status: to_string(reason)})
-  end
-
   defp respond_entitlement_result(conn, {:error, reason}) when reason in @bad_request_reasons do
     respond(conn, 400, %{status: to_string(reason)})
-  end
-
-  defp respond_entitlement_result(conn, {:error, {reason, _detail}}) when reason in @bad_request_reasons do
-    respond(conn, 400, %{status: to_string(reason)})
-  end
-
-  defp respond_entitlement_result(conn, {:error, {:invalid_field, _field, _msg}}) do
-    respond(conn, 400, %{status: "invalid_entitlement"})
-  end
-
-  defp respond_entitlement_result(conn, {:error, %Invalid{}}) do
-    respond(conn, 400, %{status: "invalid_entitlement"})
   end
 
   defp respond_entitlement_result(conn, {:error, _reason}) do

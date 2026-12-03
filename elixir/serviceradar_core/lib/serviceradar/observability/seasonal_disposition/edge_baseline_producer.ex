@@ -243,10 +243,6 @@ defmodule ServiceRadar.Observability.SeasonalDisposition.EdgeBaselineProducer do
     end
   end
 
-  defp batched_baseline_rows(source, opts) do
-    Worker.edge_baseline_rows(full_profile_source(source), opts)
-  end
-
   defp max_combos_per_query(opts) do
     max(int_opt(opts, :edge_baseline_max_combos_per_query, @default_max_combos_per_query), 1)
   end

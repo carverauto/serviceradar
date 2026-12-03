@@ -24,8 +24,6 @@ defmodule ServiceRadar.Camera.RecordingAccessAudit do
   alias ServiceRadar.Camera.Source
   alias ServiceRadar.Policies.Checks.ActorHasPermission
 
-  require Ash.Query
-
   @event_kinds [:playlist_window, :hold_placed, :hold_released, :semantic_search]
   @source_modes [:auto, :local, :archive]
   @time_bases [:received, :camera_reported]

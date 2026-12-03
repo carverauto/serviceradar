@@ -2234,7 +2234,6 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
       |> then(&{:ok, &1})
     else
       {:error, reason} -> proxmox_console_target_unavailable(device_uid, reason)
-      other -> proxmox_console_target_unavailable(device_uid, {:unexpected_result, other})
     end
   end
 
@@ -2738,7 +2737,6 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
   end
 
   defp map_present?(map) when is_map(map), do: map_size(map) > 0
-  defp map_present?(_), do: false
 
   defp fetch_map_value(map, key, default \\ nil)
 
@@ -2789,8 +2787,6 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
       true -> :absent
     end
   end
-
-  defp fetch_override_list(_map, _key), do: :absent
 
   defp narrow_string_scope(base, :absent), do: base
 
@@ -2880,8 +2876,6 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
       true -> :absent
     end
   end
-
-  defp fetch_override_value(_map, _key), do: :absent
 
   defp narrow_positive_resource(base, :absent), do: base
 

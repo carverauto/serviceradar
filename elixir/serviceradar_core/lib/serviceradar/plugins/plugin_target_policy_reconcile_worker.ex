@@ -14,7 +14,6 @@ defmodule ServiceRadar.Plugins.PluginTargetPolicyReconcileWorker do
   alias ServiceRadar.Plugins.PluginTargetPolicyOps
   alias ServiceRadar.SweepJobs.ObanSupport
 
-  require Ash.Query
   require Logger
 
   @default_reschedule_seconds 60

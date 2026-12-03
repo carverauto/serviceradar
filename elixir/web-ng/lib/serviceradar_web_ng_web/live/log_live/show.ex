@@ -462,7 +462,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Show do
         entity: "logs",
         query: query,
         draft: query,
-        page_path: page_path || "/logs/#{log_id}",
+        page_path: page_path,
         error: nil,
         loading: false
       })
@@ -1043,8 +1043,6 @@ defmodule ServiceRadarWebNGWeb.LogLive.Show do
     |> truncate_headline(110)
   end
 
-  defp summarize_headline(_), do: nil
-
   # Logger/Ash walls: cut at stack frames or the long "This happens when…" docs.
   defp strip_logger_stack_and_docs(text) when is_binary(text) do
     text
@@ -1252,8 +1250,6 @@ defmodule ServiceRadarWebNGWeb.LogLive.Show do
     end
   end
 
-  defp extract_event_code(_), do: nil
-
   # "… mcad[1977]: wireless_agg_stats.log_sta_anomalies(): BSSID=…"
   # Skip when a richer wevent/EVENT subject exists.
   defp extract_function_event(body) when is_binary(body) do
@@ -1329,8 +1325,6 @@ defmodule ServiceRadarWebNGWeb.LogLive.Show do
     s != "" and Regex.match?(~r/^\d+(?:\.\d+)?$/, s)
   end
 
-  defp pure_numeric_token?(_), do: true
-
   defp has_latin_letter?(s) when is_binary(s), do: Regex.match?(~r/[A-Za-z]/, s)
   defp has_latin_letter?(_), do: false
 
@@ -1342,8 +1336,6 @@ defmodule ServiceRadarWebNGWeb.LogLive.Show do
       Regex.match?(~r/^[0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){1,5}\b/, t)
   end
 
-  defp mac_tail_headline?(_), do: false
-
   # Titles that are only metric tokens: idle(60) timeout(180)
   defp metrics_only_headline?(title) when is_binary(title) do
     tokens = String.split(title)
@@ -1352,13 +1344,9 @@ defmodule ServiceRadarWebNGWeb.LogLive.Show do
       Enum.all?(tokens, &Regex.match?(~r/^[A-Za-z_][\w-]*\(\d+\)$/, &1))
   end
 
-  defp metrics_only_headline?(_), do: false
-
   defp kernel_timestamp_headline?(title) when is_binary(title) do
     Regex.match?(~r/^\d+\.\d+$/, String.trim(title))
   end
-
-  defp kernel_timestamp_headline?(_), do: false
 
   # Host/mac only — keeps wevent[pid] and the rest of the payload.
   defp peel_host_prefix(body) when is_binary(body) do
@@ -1483,8 +1471,6 @@ defmodule ServiceRadarWebNGWeb.LogLive.Show do
 
     process_pairs ++ dispatcher_pairs ++ event_pairs
   end
-
-  defp extract_event_pairs(_), do: []
 
   defp extract_kv_pairs(body) when is_binary(body) do
     ~r/\b([A-Za-z_][A-Za-z0-9_]{0,24})=(?:"([^"]*)"|([^\s]*))/

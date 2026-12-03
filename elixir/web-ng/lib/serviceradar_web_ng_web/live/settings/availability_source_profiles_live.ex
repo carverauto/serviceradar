@@ -11,8 +11,6 @@ defmodule ServiceRadarWebNGWeb.Settings.AvailabilitySourceProfilesLive do
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.Settings.Shell
 
-  require Ash.Query
-
   @current_path "/settings/networks/availability-sources"
 
   @impl true

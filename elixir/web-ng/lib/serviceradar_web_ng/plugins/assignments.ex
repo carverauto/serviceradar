@@ -573,8 +573,6 @@ defmodule ServiceRadarWebNG.Plugins.Assignments do
     Map.get(attrs, :confirm) == true or Map.get(attrs, "confirm") == true
   end
 
-  defp confirmation?(_attrs), do: false
-
   defp decorate_legacy_recovery(assignments, opts) when is_list(assignments) do
     Enum.map(assignments, &decorate_legacy_recovery_row(&1, opts))
   end
