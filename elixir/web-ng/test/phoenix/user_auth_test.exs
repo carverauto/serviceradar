@@ -1,5 +1,5 @@
 defmodule ServiceRadarWebNGWeb.UserAuthTest do
-  use ServiceRadarWebNGWeb.ConnCase, async: true
+  use ServiceRadarWebNGWeb.ConnCase, async: false
 
   import ServiceRadarWebNG.AccountsFixtures
 
@@ -49,6 +49,48 @@ defmodule ServiceRadarWebNGWeb.UserAuthTest do
       refute get_session(conn, "user_token")
       assert redirected_to(conn) == ~p"/"
     end
+
+    test "revokes both access and refresh tokens on logout", %{conn: conn, user: user} do
+      {:ok, conn} = UserAuth.put_user_session(conn, user)
+      access_token = get_session(conn, "user_token")
+      refresh_token = get_session(conn, "user_refresh_token")
+
+      assert is_binary(access_token)
+      assert is_binary(refresh_token)
+
+      logged_out_conn = UserAuth.log_out_user(conn)
+      refute get_session(logged_out_conn, "user_token")
+      refute get_session(logged_out_conn, "user_refresh_token")
+
+      assert {:error, :revoked} = Guardian.verify_token(access_token, token_type: "access")
+      assert {:error, :revoked} = Guardian.verify_token(refresh_token, token_type: "refresh")
+    end
+  end
+
+  describe "put_user_session/3" do
+    test "stores access token, refresh token, session_started_at, and session_last_active_at", %{
+      conn: conn,
+      user: user
+    } do
+      {:ok, conn} = UserAuth.put_user_session(conn, user)
+
+      access_token = get_session(conn, "user_token")
+      refresh_token = get_session(conn, "user_refresh_token")
+      started_at = get_session(conn, :session_started_at)
+      last_active_at = get_session(conn, "session_last_active_at")
+
+      assert {:ok, verified_user, access_claims} = Guardian.verify_token(access_token, token_type: "access")
+      assert verified_user.id == user.id
+      assert access_claims["typ"] == "access"
+
+      assert {:ok, refresh_user, refresh_claims} = Guardian.verify_token(refresh_token, token_type: "refresh")
+      assert refresh_user.id == user.id
+      assert refresh_claims["typ"] == "refresh"
+
+      assert is_integer(started_at)
+      assert is_integer(last_active_at)
+      assert last_active_at >= started_at
+    end
   end
 
   describe "fetch_current_scope_for_user/2" do
@@ -66,7 +108,10 @@ defmodule ServiceRadarWebNGWeb.UserAuthTest do
       assert conn.assigns.current_scope.user == nil
     end
 
-    test "refreshes the session token and sets session_started_at", %{conn: conn, user: user} do
+    test "keeps fresh session token stable without burst churn while recording timestamps", %{
+      conn: conn,
+      user: user
+    } do
       {:ok, token, _claims} = Guardian.create_access_token(user)
 
       conn =
@@ -74,10 +119,113 @@ defmodule ServiceRadarWebNGWeb.UserAuthTest do
         |> put_session("user_token", token)
         |> UserAuth.fetch_current_scope_for_user([])
 
-      refreshed_token = get_session(conn, "user_token")
-      assert refreshed_token != token
+      assert get_session(conn, "user_token") == token
       assert is_integer(get_session(conn, :session_started_at))
+      assert is_integer(get_session(conn, "session_last_active_at"))
       assert conn.assigns.current_scope.user.id == user.id
+    end
+
+    test "rotates session token when remaining TTL is below renewal threshold", %{
+      conn: conn,
+      user: user
+    } do
+      {:ok, token, _claims} = Guardian.create_access_token(user, ttl: {10, :minute})
+      {:ok, refresh_token, _refresh_claims} = Guardian.create_refresh_token(user)
+      now = System.system_time(:second)
+
+      conn =
+        conn
+        |> put_session("user_token", token)
+        |> put_session("user_refresh_token", refresh_token)
+        |> put_session(:session_started_at, now - 3_000)
+        |> put_session("session_last_active_at", now - 300)
+        |> UserAuth.fetch_current_scope_for_user([])
+
+      refreshed_token = get_session(conn, "user_token")
+      assert is_binary(refreshed_token)
+      assert refreshed_token != token
+      assert get_session(conn, "user_refresh_token") == refresh_token
+      assert get_session(conn, "session_last_active_at") >= now
+      assert conn.assigns.current_scope.user.id == user.id
+    end
+
+    test "recovers an expired access token using refresh token when within idle and absolute timeouts", %{
+      conn: conn,
+      user: user
+    } do
+      {:ok, expired_access, _claims} = Guardian.create_access_token(user, ttl: {-5, :minute})
+      {:ok, refresh_token, _refresh_claims} = Guardian.create_refresh_token(user)
+      now = System.system_time(:second)
+
+      conn =
+        conn
+        |> put_session("user_token", expired_access)
+        |> put_session("user_refresh_token", refresh_token)
+        |> put_session(:session_started_at, now - 4_200)
+        |> put_session("session_last_active_at", now - 600)
+        |> UserAuth.fetch_current_scope_for_user([])
+
+      new_access_token = get_session(conn, "user_token")
+      assert is_binary(new_access_token)
+      assert new_access_token != expired_access
+      assert {:ok, verified_user, _claims} = Guardian.verify_token(new_access_token, token_type: "access")
+      assert verified_user.id == user.id
+      assert get_session(conn, "user_refresh_token") == refresh_token
+      assert get_session(conn, "session_last_active_at") >= now
+      assert conn.assigns.current_scope.user.id == user.id
+    end
+
+    test "rejects and clears session when idle_timeout_seconds has elapsed even with valid refresh token", %{
+      conn: conn,
+      user: user
+    } do
+      {:ok, expired_access, _claims} = Guardian.create_access_token(user, ttl: {-5, :minute})
+      {:ok, refresh_token, _refresh_claims} = Guardian.create_refresh_token(user)
+      now = System.system_time(:second)
+
+      conn =
+        conn
+        |> put_session("user_token", expired_access)
+        |> put_session("user_refresh_token", refresh_token)
+        |> put_session(:session_started_at, now - 7_200)
+        |> put_session("session_last_active_at", now - 3_700)
+        |> UserAuth.fetch_current_scope_for_user([])
+
+      assert conn.assigns.current_scope.user == nil
+      refute get_session(conn, "user_token")
+      refute get_session(conn, "user_refresh_token")
+    end
+
+    test "concurrent requests with the same cookie do not clobber or revoke the session", %{
+      conn: conn,
+      user: user
+    } do
+      {:ok, expired_access, _claims} = Guardian.create_access_token(user, ttl: {-5, :minute})
+      {:ok, refresh_token, _refresh_claims} = Guardian.create_refresh_token(user)
+      now = System.system_time(:second)
+
+      base_conn =
+        conn
+        |> put_session("user_token", expired_access)
+        |> put_session("user_refresh_token", refresh_token)
+        |> put_session(:session_started_at, now - 4_000)
+        |> put_session("session_last_active_at", now - 300)
+
+      results =
+        1..6
+        |> Task.async_stream(
+          fn _ -> UserAuth.fetch_current_scope_for_user(base_conn, []) end,
+          max_concurrency: 6
+        )
+        |> Enum.map(fn {:ok, result_conn} -> result_conn end)
+
+      for result_conn <- results do
+        assert result_conn.assigns.current_scope.user.id == user.id
+        assert is_binary(get_session(result_conn, "user_token"))
+        assert get_session(result_conn, "user_refresh_token") == refresh_token
+      end
+
+      assert {:ok, _user, _claims} = Guardian.verify_token(refresh_token, token_type: "refresh")
     end
 
     test "assigns sanitized session identity claims to current_scope", %{conn: conn, user: user} do
@@ -255,4 +403,102 @@ defmodule ServiceRadarWebNGWeb.UserAuthTest do
       }
     end
   end
+
+  describe "POST /auth/session/keepalive and >1h Horizon proxy continuity" do
+    setup do
+      prev_client = Application.get_env(:serviceradar_web_ng, :horizon_proxy_http_client)
+      prev_resolver = Application.get_env(:serviceradar_web_ng, :horizon_proxy_upstream_resolver)
+
+      on_exit(fn ->
+        restore_env(:horizon_proxy_http_client, prev_client)
+        restore_env(:horizon_proxy_upstream_resolver, prev_resolver)
+      end)
+
+      :ok
+    end
+
+    test "rejects unauthenticated keepalive with 401", %{conn: conn} do
+      conn = post(conn, ~p"/auth/session/keepalive")
+      assert json_response(conn, 401) == %{"error" => "authentication_required"}
+    end
+
+    test "rejects keepalive when idle_timeout_seconds has elapsed and clears session", %{
+      conn: conn,
+      user: user
+    } do
+      {:ok, token, _claims} = Guardian.create_access_token(user)
+      {:ok, refresh_token, _refresh_claims} = Guardian.create_refresh_token(user)
+      now = System.system_time(:second)
+
+      conn =
+        conn
+        |> put_session("user_token", token)
+        |> put_session("user_refresh_token", refresh_token)
+        |> put_session(:session_started_at, now - 7_200)
+        |> put_session("session_last_active_at", now - 3_700)
+        |> post(~p"/auth/session/keepalive")
+
+      assert json_response(conn, 401) == %{"error" => "authentication_required"}
+      refute get_session(conn, "user_token")
+      refute get_session(conn, "user_refresh_token")
+    end
+
+    test "renews session cookie on keepalive after >1h active session and Horizon proxy calls succeed", %{
+      conn: conn,
+      user: user
+    } do
+      Application.put_env(:serviceradar_web_ng, :horizon_proxy_upstream_resolver, fn ->
+        {:ok, %{base_url: "https://api.horizon.serviceradar.cloud", api_key: "hrz_test_key"}}
+      end)
+
+      Application.put_env(:serviceradar_web_ng, :horizon_proxy_http_client, fn req_opts ->
+        {:ok,
+         %Req.Response{
+           status: 200,
+           headers: %{"content-type" => ["application/json"]},
+           body: Jason.encode!(%{"url" => req_opts[:url]})
+         }}
+      end)
+
+      {:ok, initial_token, _claims} = Guardian.create_access_token(user)
+      {:ok, refresh_token, _refresh_claims} = Guardian.create_refresh_token(user)
+      now = System.system_time(:second)
+      started_at = now - 5_400
+      previous_active_at = now - 900
+
+      keepalive_conn =
+        conn
+        |> put_session("user_token", initial_token)
+        |> put_session("user_refresh_token", refresh_token)
+        |> put_session(:session_started_at, started_at)
+        |> put_session("session_last_active_at", previous_active_at)
+        |> post(~p"/auth/session/keepalive")
+
+      assert response(keepalive_conn, 204) == ""
+      assert get_resp_header(keepalive_conn, "cache-control") == ["no-store"]
+      assert get_resp_header(keepalive_conn, "set-cookie") != []
+
+      renewed_token = get_session(keepalive_conn, "user_token")
+      assert is_binary(renewed_token)
+      assert renewed_token != initial_token
+      assert get_session(keepalive_conn, "user_refresh_token") == refresh_token
+      assert get_session(keepalive_conn, "session_last_active_at") >= now
+
+      for path <- [
+            "/api/horizon/v1/bgp/sankey?limit=10",
+            "/api/horizon/v1/bgp/watchlist",
+            "/api/horizon/v1/bgp/watchlist/events"
+          ] do
+        proxy_conn =
+          keepalive_conn
+          |> recycle()
+          |> get(path)
+
+        assert proxy_conn.status == 200
+      end
+    end
+  end
+
+  defp restore_env(key, nil), do: Application.delete_env(:serviceradar_web_ng, key)
+  defp restore_env(key, val), do: Application.put_env(:serviceradar_web_ng, key, val)
 end

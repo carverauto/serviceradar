@@ -181,6 +181,17 @@ defmodule ServiceRadarWebNGWeb.Router do
     plug(:require_authenticated_user_api)
   end
 
+  # Browser session keepalive (cookie + CSRF authenticated, JSON error on expiry).
+  pipeline :session_keepalive do
+    plug(SecurityHeaders)
+    plug(:fetch_session)
+    plug(:protect_from_forgery)
+    plug(GatewayAuth)
+    plug(:fetch_current_scope_for_user)
+    plug(:set_ash_actor)
+    plug(:require_authenticated_user_api)
+  end
+
   pipeline :archive_media_api do
     plug(:accepts, ["mp4", "jpg", "jpeg", "json"])
     plug(SecurityHeaders)
@@ -1162,6 +1173,12 @@ defmodule ServiceRadarWebNGWeb.Router do
   # appropriate rate-limit + lockout pipelines layered on top of
   # `:browser`. The form-render GETs and sign-out / registration
   # routes stay in the unmetered `:browser` scope.
+
+  scope "/auth", ServiceRadarWebNGWeb do
+    pipe_through([:session_keepalive, :rate_limit_api_default])
+
+    post("/session/keepalive", UserSessionController, :keepalive)
+  end
 
   scope "/auth", ServiceRadarWebNGWeb do
     pipe_through(:browser)

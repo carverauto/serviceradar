@@ -132,6 +132,24 @@ defmodule ServiceRadarWebNGWeb.UserSessionController do
   defp keyword_get_string(_vars, key), do: key
 
   @doc """
+  Refreshes the active browser session cookie while within idle and absolute timeouts.
+  """
+  def keepalive(conn, _params) do
+    case UserAuth.keepalive_session(conn) do
+      {:ok, refreshed_conn} ->
+        refreshed_conn
+        |> put_resp_header("cache-control", "no-store")
+        |> send_resp(:no_content, "")
+
+      {:error, failed_conn} ->
+        failed_conn
+        |> put_resp_header("cache-control", "no-store")
+        |> put_status(:unauthorized)
+        |> json(%{error: "authentication_required"})
+    end
+  end
+
+  @doc """
   Logs the user out.
   """
   def delete(conn, _params) do
