@@ -5,7 +5,6 @@ defmodule ServiceRadarWebNGWeb.Settings.IntegrationsLiveTest do
   import Phoenix.LiveViewTest
 
   alias ServiceRadar.AgentConfig.DependencyDiagnostics
-  alias ServiceRadar.Edge.AgentCommandBus
   alias ServiceRadar.Infrastructure.Agent
   alias ServiceRadar.Integrations.HorizonSettings
   alias ServiceRadar.Integrations.IntegrationSource
@@ -14,7 +13,6 @@ defmodule ServiceRadarWebNGWeb.Settings.IntegrationsLiveTest do
   alias ServiceRadar.Plugins.Plugin
   alias ServiceRadar.Plugins.PluginAssignment
   alias ServiceRadar.Plugins.PluginPackage
-  alias ServiceRadar.ProcessRegistry
   alias ServiceRadar.Repo
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.AccountsFixtures
@@ -1171,7 +1169,7 @@ defmodule ServiceRadarWebNGWeb.Settings.IntegrationsLiveTest do
       scope: scope
     } do
       agent = create_connected_agent!()
-      register_agent_control_session!(agent.uid)
+      ServiceRadarWebNG.AshTestHelpers.register_control_session!(agent.uid, "test")
       package = create_approved_horizon_package!()
 
       _legacy_assignment =
@@ -1284,42 +1282,6 @@ defmodule ServiceRadarWebNGWeb.Settings.IntegrationsLiveTest do
       package
       |> Ash.Changeset.for_update(:approve, %{approved_by: "test"}, actor: system_actor())
       |> Ash.update!()
-    end
-
-    defp register_agent_control_session!(agent_uid) do
-      partition_id = "test"
-
-      assert {:ok, _pid} =
-               ProcessRegistry.register(
-                 {:agent_control, partition_id, agent_uid, node()},
-                 %{
-                   agent_id: agent_uid,
-                   partition_id: partition_id,
-                   gateway_node: node(),
-                   capabilities: ["wasm"]
-                 }
-               )
-
-      assert_control_session_live!(agent_uid, 40)
-
-      on_exit(fn ->
-        _ = ProcessRegistry.unregister({:agent_control, partition_id, agent_uid, node()})
-      end)
-    end
-
-    defp assert_control_session_live!(_agent_uid, 0) do
-      flunk("agent control session did not converge")
-    end
-
-    defp assert_control_session_live!(agent_uid, attempts) do
-      case AgentCommandBus.resolve_control_session_evidence(agent_uid) do
-        {:ok, %{agent_id: ^agent_uid}} ->
-          :ok
-
-        _other ->
-          Process.sleep(10)
-          assert_control_session_live!(agent_uid, attempts - 1)
-      end
     end
 
     defp restore_app_env(key, nil), do: Application.delete_env(:serviceradar_web_ng, key)
