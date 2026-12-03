@@ -9,6 +9,15 @@ helm:
   - name: image.digests.agent
     value: sha256:97f84ec71885af4b50da3028ada2b6a7911b15eb87fc2fa421ec682003e7811c
     forcestring: true
+  - name: image.digests.core
+    value: sha256:ffe31676aae4fed5d9223b2c9e32ebf72ce65081e2a87a92770fd042710c9341
+    forcestring: true
   - name: image.digests.coreDeployment
-    value: sha256:84e8b1095cadd41ce9f522ae69243476f6e79acc18b236d32a9acac768bd069a
+    value: sha256:ffe31676aae4fed5d9223b2c9e32ebf72ce65081e2a87a92770fd042710c9341
+    forcestring: true
+  - name: image.digests.webNg
+    value: sha256:b19b87bb762b4b727cd124e8df70345165deb2e02870ab0dd88c88e6a359dd4a
+    forcestring: true
+  - name: core.migrations.expectedVersion
+    value: "20261203100000"
     forcestring: true
