@@ -1271,7 +1271,12 @@ defmodule ServiceRadarWebNGWeb.Settings.IntegrationsLiveTest do
               "version" => version,
               "entrypoint" => "main.wasm",
               "runtime" => "wasi-preview1",
-              "outputs" => "serviceradar.plugin_result.v1"
+              "outputs" => "serviceradar.plugin_result.v1",
+              "capabilities" => ["get_config"],
+              "resources" => %{
+                "requested_cpu_ms" => 1000,
+                "requested_memory_mb" => 64
+              }
             },
             config_schema: %{}
           },
