@@ -17,6 +17,8 @@ const DASHBOARD_WASM_INTERFACE = "dashboard-wasm-v1"
 const DASHBOARD_BROWSER_MODULE_INTERFACE = "dashboard-browser-module-v1"
 const DASHBOARD_BUILT_IN_INTERFACE = "dashboard-built-in-v1"
 const MAX_MERCATOR_LAT = 85.05112878
+const SESSION_KEEPALIVE_INTERVAL_MS = 15 * 60 * 1000
+const SESSION_KEEPALIVE_PATH = "/auth/session/keepalive"
 
 let mapDependenciesPromise = null
 
@@ -325,6 +327,9 @@ const DashboardWasmHost = {
     this._bootGen = 0
     this._frameUpdateCallbacks = []
     this._hostPayloadSignature = null
+    this._keepaliveTimer = null
+    this._keepaliveInFlight = null
+    this._lastKeepaliveAt = Date.now()
     this._onResize = () => this.resizeMap()
     this._onThemeChange = () => this.applyThemeStyle()
     this._onVisibilityChange = () => {
@@ -332,6 +337,7 @@ const DashboardWasmHost = {
         this._cameraApi?.pageHidden()
       } else {
         this._cameraApi?.pageVisible()
+        this.maybeTriggerSessionKeepalive()
       }
     }
     window.addEventListener("resize", this._onResize)
@@ -347,6 +353,7 @@ const DashboardWasmHost = {
       attributeFilter: ["data-theme", "class", "style"],
     })
 
+    this.startSessionKeepalive()
     this.boot()
   },
 
@@ -517,6 +524,7 @@ const DashboardWasmHost = {
   destroyed() {
     this._destroyed = true
     this._bootGen = (this._bootGen || 0) + 1
+    this.stopSessionKeepalive()
     try {
       this._bootAbortController?.abort()
     } catch (_error) {}
@@ -538,6 +546,72 @@ const DashboardWasmHost = {
     this._eventsApi?.clear()
     this._eventsApi = null
     this._actionsApi = null
+  },
+
+  startSessionKeepalive() {
+    this.stopSessionKeepalive()
+    if (typeof setInterval !== "function") return
+
+    this._keepaliveTimer = setInterval(() => {
+      this.sendSessionKeepalive()
+    }, SESSION_KEEPALIVE_INTERVAL_MS)
+    this._keepaliveTimer?.unref?.()
+  },
+
+  stopSessionKeepalive() {
+    if (this._keepaliveTimer) {
+      clearInterval(this._keepaliveTimer)
+      this._keepaliveTimer = null
+    }
+    this._keepaliveInFlight = null
+  },
+
+  maybeTriggerSessionKeepalive() {
+    if (this._destroyed) return
+    if (Date.now() - (this._lastKeepaliveAt || 0) >= SESSION_KEEPALIVE_INTERVAL_MS) {
+      this.sendSessionKeepalive()
+    }
+  },
+
+  sendSessionKeepalive() {
+    if (this._destroyed) return Promise.resolve(false)
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") return Promise.resolve(false)
+    if (typeof globalThis.fetch !== "function") return Promise.resolve(false)
+    if (this._keepaliveInFlight) return this._keepaliveInFlight
+
+    const csrfToken = document?.querySelector?.("meta[name='csrf-token']")?.getAttribute?.("content") || ""
+
+    const request = Promise.resolve()
+      .then(() =>
+        globalThis.fetch(SESSION_KEEPALIVE_PATH, {
+          method: "POST",
+          credentials: "same-origin",
+          headers: {
+            "x-csrf-token": csrfToken,
+            accept: "application/json",
+          },
+        }),
+      )
+      .then((response) => {
+        if (this._destroyed) return false
+        if (response?.ok) {
+          this._lastKeepaliveAt = Date.now()
+          return true
+        }
+        if (response?.status === 401) {
+          this.stopSessionKeepalive()
+        }
+        return false
+      })
+      .catch(() => false)
+      .finally(() => {
+        if (this._keepaliveInFlight === request) {
+          this._keepaliveInFlight = null
+        }
+      })
+
+    this._keepaliveInFlight = request
+    return request
   },
 
   closeCameraSessions() {

@@ -6,6 +6,7 @@ defmodule ServiceRadarWebNGWeb.Api.HorizonProxyControllerTest do
   import Plug.Conn
 
   alias Phoenix.Router.NoRouteError
+  alias Plug.CSRFProtection.InvalidCSRFTokenError
   alias ServiceRadar.Identity.RBAC.Catalog
   alias ServiceRadar.Security.RateLimiter
   alias ServiceRadarWebNG.Accounts.Scope
@@ -1478,7 +1479,7 @@ defmodule ServiceRadarWebNGWeb.Api.HorizonProxyControllerTest do
       Plug.CSRFProtection.delete_csrf_token()
 
       error =
-        assert_raise Plug.CSRFProtection.InvalidCSRFTokenError, fn ->
+        assert_raise InvalidCSRFTokenError, fn ->
           build_conn()
           |> init_test_session(%{})
           |> put_private(:plug_skip_csrf_protection, false)
@@ -1507,6 +1508,125 @@ defmodule ServiceRadarWebNGWeb.Api.HorizonProxyControllerTest do
       assert_receive {:upstream_request, req_opts}
       assert req_opts[:method] == :post
       assert req_opts[:url] == "#{@upstream_base}/api/v1/snapshots"
+    end
+  end
+
+  describe "session keepalive and >1h Horizon proxy continuity" do
+    setup do
+      stub_upstream({:ok, %{base_url: @upstream_base, api_key: @secret_api_key}})
+
+      stub_http_client(fn req_opts ->
+        send(self(), {:upstream_request, req_opts})
+
+        {:ok,
+         %Req.Response{
+           status: 200,
+           headers: %{"content-type" => ["application/json"]},
+           body: Jason.encode!(%{"ok" => true, "url" => req_opts[:url]})
+         }}
+      end)
+
+      user = %ServiceRadar.Identity.User{
+        id: "00000000-0000-4000-8000-000000000001",
+        email: "viewer@example.com",
+        role: :viewer,
+        role_profile_id: nil
+      }
+
+      viewer_scope = Scope.for_user(user, permissions: Catalog.permissions_for_role(:viewer))
+      %{viewer_scope: viewer_scope}
+    end
+
+    test "rejects unauthenticated and missing-CSRF keepalive requests" do
+      Plug.CSRFProtection.delete_csrf_token()
+
+      error =
+        assert_raise InvalidCSRFTokenError, fn ->
+          build_conn()
+          |> init_test_session(%{})
+          |> put_private(:plug_skip_csrf_protection, false)
+          |> post("/auth/session/keepalive", %{})
+        end
+
+      assert Plug.Exception.status(error) == 403
+
+      csrf_token = Plug.CSRFProtection.get_csrf_token()
+      csrf_state = Plug.CSRFProtection.dump_state()
+
+      unauth_conn =
+        build_conn()
+        |> init_test_session(%{"_csrf_token" => csrf_state})
+        |> put_private(:plug_skip_csrf_protection, false)
+        |> put_req_header("x-csrf-token", csrf_token)
+        |> post("/auth/session/keepalive", %{})
+
+      assert json_response(unauth_conn, 401) == %{"error" => "authentication_required"}
+      refute_received {:upstream_request, _}
+    end
+
+    test "keepalive refreshes active >1h session and allows Horizon Sankey and Watchlist proxy calls", %{
+      viewer_scope: viewer_scope
+    } do
+      Plug.CSRFProtection.delete_csrf_token()
+      csrf_token = Plug.CSRFProtection.get_csrf_token()
+      csrf_state = Plug.CSRFProtection.dump_state()
+      now = System.system_time(:second)
+
+      keepalive_conn =
+        build_conn()
+        |> init_test_session(%{
+          "_csrf_token" => csrf_state,
+          "user_token" => "initial-session-token",
+          :session_started_at => now - 5_400,
+          "session_last_active_at" => now - 900
+        })
+        |> put_private(:plug_skip_csrf_protection, false)
+        |> put_req_header("x-csrf-token", csrf_token)
+        |> assign(:current_scope, viewer_scope)
+        |> post("/auth/session/keepalive", %{})
+
+      assert response(keepalive_conn, 204) == ""
+      assert get_resp_header(keepalive_conn, "cache-control") == ["no-store"]
+      assert is_binary(get_session(keepalive_conn, "user_token"))
+      assert get_session(keepalive_conn, "user_token") != "initial-session-token"
+      assert get_session(keepalive_conn, "session_last_active_at") >= now
+
+      for path <- [
+            "/api/horizon/v1/bgp/sankey?limit=10",
+            "/api/horizon/v1/bgp/watchlist",
+            "/api/horizon/v1/bgp/watchlist/events"
+          ] do
+        proxy_conn = dispatch_router(:get, path, viewer_scope)
+        assert proxy_conn.status == 200
+        assert_receive {:upstream_request, _req_opts}
+      end
+    end
+
+    test "keepalive rejects idle-expired session and clears session tokens", %{
+      viewer_scope: viewer_scope
+    } do
+      Plug.CSRFProtection.delete_csrf_token()
+      csrf_token = Plug.CSRFProtection.get_csrf_token()
+      csrf_state = Plug.CSRFProtection.dump_state()
+      now = System.system_time(:second)
+
+      conn =
+        build_conn()
+        |> init_test_session(%{
+          "_csrf_token" => csrf_state,
+          "user_token" => "stale-access-token",
+          "user_refresh_token" => "stale-refresh-token",
+          :session_started_at => now - 7_200,
+          "session_last_active_at" => now - 3_700
+        })
+        |> put_private(:plug_skip_csrf_protection, false)
+        |> put_req_header("x-csrf-token", csrf_token)
+        |> assign(:current_scope, viewer_scope)
+        |> post("/auth/session/keepalive", %{})
+
+      assert json_response(conn, 401) == %{"error" => "authentication_required"}
+      refute get_session(conn, "user_token")
+      refute get_session(conn, "user_refresh_token")
     end
   end
 
