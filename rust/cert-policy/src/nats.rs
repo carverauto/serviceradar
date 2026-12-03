@@ -212,7 +212,11 @@ async fn connect_managed<A: ToServerAddrs>(
     for cert in CertificateDer::pem_file_iter(ca_file)? {
         roots.add(cert?)?;
     }
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let mut provider = rustls::crypto::ring::default_provider();
+    provider
+        .kx_groups
+        .insert(0, rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768);
+    let provider = Arc::new(provider);
     let base =
         WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider.clone()).build()?;
     let verifier = PolicyVerifier::new(base, store.clone());

@@ -165,6 +165,7 @@ For detailed edge agent deployment, see the [Edge Agent Guide](../docs/docs/edge
 | `cnpg.backup.barmanObjectStore.s3Credentials.secretName` | Kubernetes Secret containing object-store access keys referenced by CNPG | `""` |
 | `cnpg.backup.scheduledBackup.schedule` | Six-field CNPG ScheduledBackup cron expression | `"0 0 0 * * *"` |
 | `nats.persistence.storageClassName` | StorageClass for NATS JetStream file-store volumes. Defaults to `global.storage.encryptedStorageClassName` when empty. | `""` |
+| `nats.requireHybridClientKex` | Require TLS 1.3 with X25519MLKEM768 on the built-in NATS client listener. Enable only after every client family and TLS configuration in use on that listener has demonstrated hybrid negotiation. Classical-only clients fail TLS negotiation when enabled. Cluster routes and leaf listeners keep their existing TLS settings. | `false` |
 | `datasvc.data.storageClassName` | StorageClass for optional datasvc local object-store volumes. Defaults to `global.storage.encryptedStorageClassName` when enabled and empty. | `""` |
 | `webNg.checkOrigin` | Enable Phoenix/LiveView origin checks for browser and WebSocket requests. Disable only for local reverse-proxy debugging. | `"true"` |
 | `cnpg.pooler.enabled` | Deploy a CNPG-managed PgBouncer pooler | `false` |

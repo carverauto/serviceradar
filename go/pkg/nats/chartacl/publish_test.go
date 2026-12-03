@@ -176,6 +176,52 @@ func TestChartPublishPermissions(t *testing.T) {
 	assertChartPublishers(t, srv, pki)
 }
 
+func TestChartNATSClientHybridPolicy(t *testing.T) {
+	pki := newTestPKI(t)
+	cert, _ := pki.issue(t, clientSubject(t, coreSubject), x509.ExtKeyUsageClientAuth)
+	checkConnection := func(srv *server.Server, group tls.CurveID, minVersion, maxVersion uint16) error {
+		conn, err := nats.Connect(srv.ClientURL(), nats.Secure(&tls.Config{
+			Certificates:     []tls.Certificate{cert},
+			RootCAs:          pki.pool,
+			MinVersion:       minVersion,
+			MaxVersion:       maxVersion,
+			CurvePreferences: []tls.CurveID{group},
+		}), nats.Timeout(3*time.Second), nats.NoReconnect())
+		if err != nil {
+			return err
+		}
+		defer conn.Close()
+
+		state, err := conn.TLSConnectionState()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if state.CurveID != group || state.Version != maxVersion {
+			t.Fatalf("negotiated TLS version %#x and group %v, want %#x and %v", state.Version, state.CurveID, maxVersion, group)
+		}
+		if err := conn.FlushTimeout(3 * time.Second); err != nil {
+			t.Fatalf("NATS round trip: %v", err)
+		}
+		return nil
+	}
+
+	compatible := startServer(t, renderChart(t, pki, nil).conf)
+	strict := startServer(t, renderChart(t, pki, map[string]any{"requireHybridClientKex": true}).conf)
+	if err := checkConnection(strict, tls.X25519MLKEM768, tls.VersionTLS13, tls.VersionTLS13); err != nil {
+		t.Fatalf("strict listener rejected hybrid client: %v", err)
+	}
+	for _, version := range []uint16{tls.VersionTLS13, tls.VersionTLS12} {
+		// Reuse the same credentials and client on the compatibility listener
+		// to prove the negative is specific to the strict policy.
+		if err := checkConnection(compatible, tls.CurveP256, version, version); err != nil {
+			t.Fatalf("compatibility listener rejected classical client on %#x: %v", version, err)
+		}
+		if err := checkConnection(strict, tls.CurveP256, version, version); err == nil {
+			t.Fatalf("strict listener accepted classical client on %#x", version)
+		}
+	}
+}
+
 // TestCalloutGrantsMatchStaticUsers enables certificate authorization, so the
 // broker delegates every built-in identity to the callout. The responder grants
 // each certificate the block the chart's serviceradar-nats-static-users

@@ -236,6 +236,9 @@ partitionId: ""
 nats:
   replicas: 3
   clusterName: "serviceradar"
+  # Require TLS 1.3 X25519MLKEM768 on the client listener. Enable only
+  # after every client has demonstrated hybrid negotiation with this broker.
+  requireHybridClientKex: false
   # nats-server debug and trace logging. Debug writes [DBG] RAFT and ping-timer
   # lines continuously on every server; trace also logs every protocol message.
   # Turn them on only while diagnosing the NATS cluster.
