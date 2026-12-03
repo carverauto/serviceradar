@@ -20,6 +20,10 @@ defmodule ServiceRadar.NATS.ManagedCertificateAuthorizationIntegrationTest do
 
   @moduletag :integration
   @auth_subject "$SYS.REQ.USER.AUTH"
+  @connz_subject "$SYS.REQ.SERVER.PING.CONNZ"
+  @connz_attempt_timeout_ms 2_000
+  @connz_request_budget_ms 4_000
+  @connz_max_retries 1
   @account "EDGE"
 
   @tag timeout: 120_000
@@ -741,7 +745,7 @@ defmodule ServiceRadar.NATS.ManagedCertificateAuthorizationIntegrationTest do
   defp leaf_fingerprints(client) do
     body = Jason.encode!(%{auth: true, acc: @account, offset: 0, limit: 256})
 
-    case Gnat.request(client, "$SYS.REQ.SERVER.PING.CONNZ", body, receive_timeout: 2_000) do
+    case request_connz(client, body) do
       {:ok, %{body: response}} ->
         decoded = Jason.decode!(response)
 
@@ -754,6 +758,29 @@ defmodule ServiceRadar.NATS.ManagedCertificateAuthorizationIntegrationTest do
 
       other ->
         {:error, other}
+    end
+  end
+
+  defp request_connz(client, body) do
+    deadline_ms = System.monotonic_time(:millisecond) + @connz_request_budget_ms
+    do_request_connz(client, body, @connz_max_retries, deadline_ms)
+  end
+
+  defp do_request_connz(client, body, retries_left, deadline_ms) do
+    remaining_ms = deadline_ms - System.monotonic_time(:millisecond)
+
+    if remaining_ms <= 0 do
+      {:error, :timeout}
+    else
+      timeout_ms = min(@connz_attempt_timeout_ms, remaining_ms)
+
+      case Gnat.request(client, @connz_subject, body, receive_timeout: timeout_ms) do
+        {:error, :timeout} when retries_left > 0 ->
+          do_request_connz(client, body, retries_left - 1, deadline_ms)
+
+        other ->
+          other
+      end
     end
   end
 
