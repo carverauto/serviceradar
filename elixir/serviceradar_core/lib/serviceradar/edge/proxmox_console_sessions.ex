@@ -556,9 +556,6 @@ defmodule ServiceRadar.Edge.ProxmoxConsoleSessions do
       {:error, reason}
       when reason in [:console_assignment_unavailable, :ambiguous_console_assignment] ->
         format_rule_denial(reason, rule, opts)
-
-      {:error, reason} ->
-        {:error, reason}
     end
   end
 

@@ -2274,8 +2274,6 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
 
   defp valid_uuid_or_nil(_value), do: nil
 
-  defp restore_deleted_devices([], _answered, _actor), do: :ok
-
   defp restore_deleted_devices(device_uids, answered, actor) do
     case load_deleted_devices(device_uids, actor) do
       {:ok, devices} ->
@@ -2649,8 +2647,6 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
     do: SweepMonitorWorker.parse_interval_to_seconds(interval)
 
   defp get_available_wins_window(_group), do: @default_available_wins_window_seconds
-
-  defp maybe_add_sweep_source([]), do: :ok
 
   defp maybe_add_sweep_source(device_uids) do
     add_sweep_to_discovery_sources(device_uids)

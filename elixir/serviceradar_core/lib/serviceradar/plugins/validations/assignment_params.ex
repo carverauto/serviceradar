@@ -93,7 +93,7 @@ defmodule ServiceRadar.Plugins.Validations.AssignmentParams do
 
   defp resolve_schema(_schema_from_context, package_id) do
     case load_schema(package_id) do
-      {:ok, schema} -> {:ok, schema || %{}}
+      {:ok, schema} -> {:ok, schema}
       {:error, _} -> {:error, :package_lookup}
     end
   end
@@ -157,8 +157,6 @@ defmodule ServiceRadar.Plugins.Validations.AssignmentParams do
     end
   end
 
-  defp validate_secret_linkage(_schema, _params), do: :ok
-
   defp authorize_policy_assignment(changeset, actor) do
     new_source = Ash.Changeset.get_attribute(changeset, :source)
     existing_source = Map.get(changeset.data, :source)
@@ -218,7 +216,7 @@ defmodule ServiceRadar.Plugins.Validations.AssignmentParams do
 
   defp load_prior_schema(prior_package_id) do
     case load_schema(prior_package_id) do
-      {:ok, prior_schema} -> {:ok, prior_schema || %{}}
+      {:ok, prior_schema} -> {:ok, prior_schema}
       {:error, _reason} -> {:error, :package_lookup}
     end
   end
@@ -269,8 +267,6 @@ defmodule ServiceRadar.Plugins.Validations.AssignmentParams do
       :ok
     end
   end
-
-  defp validate_auth_linkage(_params), do: :ok
 
   defp normalize_string(value) when is_binary(value) do
     case String.trim(value) do

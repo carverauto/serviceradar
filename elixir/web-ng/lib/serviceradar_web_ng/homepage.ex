@@ -37,8 +37,6 @@ defmodule ServiceRadarWebNG.Homepage do
   alias ServiceRadar.Identity.UserGroupMembership
   alias ServiceRadarWebNG.Dashboards
 
-  require Ash.Query
-
   @fallback_path "/dashboard"
   @overview_path "/dashboard"
   @dashboards_index_path "/dashboards"

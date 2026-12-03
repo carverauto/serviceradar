@@ -19,8 +19,6 @@ defmodule ServiceRadar.Monitoring.NetperfPolicy do
   alias ServiceRadar.Policies.Checks.ActorHasPermission
   alias ServiceRadar.Repo
 
-  require Ash.Query
-
   @manage_check {ActorHasPermission, permission: "settings.networks.manage"}
 
   @fields [

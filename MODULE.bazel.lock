@@ -532,7 +532,7 @@
     "@@rules_elixir+//bzlmod:extensions.bzl%elixir_config": {
       "general": {
         "bzlTransitiveDigest": "WbShFnh2LhnhtiMhC4il2oiux1Uls62kQKSDaOxiVY4=",
-        "usagesDigest": "GHJ+wgLpNvF1uUTg18MCvk7ZjcY7e2IGVySpYGyIAoQ=",
+        "usagesDigest": "oUJ0SX2YwOok9+AXYFHr0F7IancniBorf1Tlgb4hQC4=",
         "recordedInputs": [
           "REPO_MAPPING:rules_elixir+,bazel_tools bazel_tools",
           "REPO_MAPPING:rules_elixir+,rules_erlang rules_erlang+"
@@ -542,19 +542,19 @@
             "repoRuleId": "@@rules_elixir+//repositories:elixir_config.bzl%elixir_config",
             "attributes": {
               "types": {
-                "elixir_1_19_4": "prebuilt"
+                "elixir_1_20_5": "prebuilt"
               },
               "versions": {
-                "elixir_1_19_4": "1.19.4"
+                "elixir_1_20_5": "1.20.5"
               },
               "urls": {
-                "elixir_1_19_4": "https://builds.hex.pm/builds/elixir/v1.19.4-otp-28.zip"
+                "elixir_1_20_5": "https://builds.hex.pm/builds/elixir/v1.20.5-otp-28.zip"
               },
               "strip_prefixs": {
-                "elixir_1_19_4": ""
+                "elixir_1_20_5": ""
               },
               "sha256s": {
-                "elixir_1_19_4": "8fd7b5705b756c0e1ec71f9e8281b4b75801b9564f0205b5035319e8505ad2b4"
+                "elixir_1_20_5": "47720f3b11a66bbebeeabb4af045c35084b3f9544bb82d9e67d78d3f77e45c09"
               },
               "elixir_homes": {}
             }

@@ -1095,11 +1095,8 @@ defmodule ServiceRadarWebNGWeb.Settings.RemoteAccessDesktopTargetsLive do
       value when is_atom(value) ->
         value |> to_string() |> blank_to_nil()
 
-      value when not is_nil(value) ->
+      value ->
         value |> to_string() |> blank_to_nil()
-
-      _ ->
-        nil
     end)
   end
 

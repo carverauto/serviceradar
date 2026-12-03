@@ -55,9 +55,7 @@ defmodule ServiceRadar.Automation.Ansible.ControllerSecuritySnapshot do
          true <- stringify(expected) == current || {:error, :controller_security_snapshot_drift} do
       :ok
     else
-      false -> {:error, :controller_security_snapshot_drift}
       {:error, _reason} = error -> error
-      _ -> {:error, :controller_security_snapshot_drift}
     end
   end
 

@@ -296,8 +296,6 @@ defmodule ServiceRadar.EventWriter.Processors.Metrics do
     )
   end
 
-  defp accumulate_decode_stats(stats, _message, _rows, _row_count, _duration), do: stats
-
   # Per-batch decode telemetry. Emits ONE aggregated decode/completed and ONE
   # schema_version event per distinct {source, schema_version} group in the batch,
   # replacing the old per-message pair of :telemetry.execute calls.
@@ -346,7 +344,7 @@ defmodule ServiceRadar.EventWriter.Processors.Metrics do
   defp schema_version(_rows), do: "unknown"
 
   defp source(metadata) when is_map(metadata) do
-    metadata[:source] || metadata["source"] || subject(metadata) || "unknown"
+    metadata[:source] || metadata["source"] || subject(metadata)
   end
 
   defp source(_metadata), do: "unknown"

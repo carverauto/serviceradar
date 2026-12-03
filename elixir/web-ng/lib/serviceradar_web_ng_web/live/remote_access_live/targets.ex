@@ -7,8 +7,6 @@ defmodule ServiceRadarWebNGWeb.RemoteAccessLive.Targets do
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.FeatureFlags
 
-  require Ash.Query
-
   @app_permission "devices.remote_access.app.open"
   @tcp_permission "devices.remote_access.tcp.open"
 

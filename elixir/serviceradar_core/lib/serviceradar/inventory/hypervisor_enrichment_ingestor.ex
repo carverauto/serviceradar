@@ -486,8 +486,6 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestor do
       :ok
   end
 
-  defp retire_legacy_proxmox_records(_records, _actor), do: :ok
-
   @doc """
   Repairs one bounded page of saved owners and existing projections.
 
@@ -1611,8 +1609,6 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestor do
   defp private_management_ip?(value) when is_binary(value) do
     String.starts_with?(value, ["10.", "192.168."]) or private_172_ip?(value)
   end
-
-  defp private_management_ip?(_value), do: false
 
   defp private_172_ip?("172." <> rest) do
     case rest |> String.split(".", parts: 2) |> List.first() |> Integer.parse() do
@@ -3601,8 +3597,6 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestor do
     |> List.first()
     |> blank_to_nil()
   end
-
-  defp strip_cidr(_value), do: nil
 
   defp field_value(map, key) do
     string_key = to_string(key)

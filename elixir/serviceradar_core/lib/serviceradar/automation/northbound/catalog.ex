@@ -26,7 +26,6 @@ defmodule ServiceRadar.Automation.Northbound.Catalog do
   alias ServiceRadar.Automation.Northbound.ActionProvider
   alias ServiceRadar.Automation.Northbound.PluginPackageContext
 
-  require Ash.Query
   require Logger
 
   @type action_summary :: %{

@@ -592,12 +592,8 @@ defmodule ServiceRadar.DataService.Client do
           {result, state}
         end
 
-      {:error, reason, new_state} ->
-        if retryable_channel_error?(reason) do
-          {with_direct_channel(fun), new_state}
-        else
-          {{:error, reason}, new_state}
-        end
+      {:error, :not_connected, new_state} ->
+        {with_direct_channel(fun), new_state}
     end
   end
 

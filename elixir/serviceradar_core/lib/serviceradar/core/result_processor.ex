@@ -21,8 +21,6 @@ defmodule ServiceRadar.Core.ResultProcessor do
 
   alias ServiceRadar.Identity.DeviceLookup
 
-  require Logger
-
   # Limits for metadata encoding
   @max_port_results_detailed 512
   @max_open_ports_detailed 256

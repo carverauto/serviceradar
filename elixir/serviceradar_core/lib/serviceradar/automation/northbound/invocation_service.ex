@@ -18,8 +18,6 @@ defmodule ServiceRadar.Automation.Northbound.InvocationService do
   alias ServiceRadar.Automation.Northbound.TargetResolver
   alias ServiceRadar.Identity.RBAC
 
-  require Ash.Query
-
   @type launch_attrs :: map()
 
   @spec create_invocation(launch_attrs(), keyword()) ::

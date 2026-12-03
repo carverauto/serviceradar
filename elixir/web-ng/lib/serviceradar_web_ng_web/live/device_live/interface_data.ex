@@ -872,8 +872,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
       MapSet.member?(favorited_uids, canonical)
   end
 
-  defp favorited_interface?(_favorited_uids, _uid, _if_index), do: false
-
   defp escape_value(value) when is_binary(value) do
     value
     |> String.replace("\\", "\\\\")

@@ -1125,8 +1125,6 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionController do
   defp format_reason(:approval_consumed), do: "remote access approval has already been used"
   defp format_reason(:approval_scope_mismatch), do: "remote access approval does not match the requested session"
 
-  defp format_reason(reason), do: Atom.to_string(reason)
-
   defp remote_access_session_manager do
     Application.get_env(
       :serviceradar_web_ng,

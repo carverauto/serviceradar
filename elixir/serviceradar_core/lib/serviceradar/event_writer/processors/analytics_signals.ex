@@ -1828,8 +1828,6 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignals do
   defp bmp_subject?(subject) when is_binary(subject),
     do: String.starts_with?(subject, "bmp.events.") or arancini_subject?(subject)
 
-  defp bmp_subject?(_), do: false
-
   # The migration repairs existing routing projections, but the Helm migration
   # hook runs before the BMP collector rollout. Keep this projection-side guard
   # until every collector is known to publish canonical IPv4 strings. `raw_data`
@@ -1910,10 +1908,6 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignals do
         subject_to_event_type(subject)
 
     normalize_event_type(candidate)
-  end
-
-  defp infer_event_type(subject, _payload) when is_binary(subject) do
-    subject_to_event_type(subject)
   end
 
   defp infer_event_type(_, _), do: "unknown"
@@ -2156,8 +2150,6 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignals do
       true -> "unknown"
     end
   end
-
-  defp infer_signal_type(_subject, _payload), do: "unknown"
 
   defp normalize_source(payload, subject) do
     %{

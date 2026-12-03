@@ -507,8 +507,6 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonSyncWorker do
     )
   end
 
-  defp redact_url_userinfo(value), do: value
-
   defp sensitive_log_key?(key) do
     normalized =
       key

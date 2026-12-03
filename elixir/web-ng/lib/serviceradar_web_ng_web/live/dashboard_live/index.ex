@@ -284,8 +284,6 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index do
     Enum.any?(instances, &(&1.route_slug == route_slug))
   end
 
-  defp dashboard_package_route?(_instances, _route_slug), do: false
-
   defp assign_dashboard(socket, dashboard_assigns) when is_map(dashboard_assigns) do
     dashboard_assigns =
       case socket.assigns[:map_view] do

@@ -39,8 +39,6 @@ defmodule ServiceRadar.Inventory.Discovery.Decoders.Fingerprint do
   alias Serviceradar.Agent.Netprobe.V1.FingerprintEventBatch
   alias ServiceRadar.Inventory.Discovery.Decoders.Timestamps
 
-  require Logger
-
   # The sentinel the agent's banner-grab path sets as profile_id. It selects a
   # different source AND a different metadata prefix, and suppresses profile_id
   # itself -- reporting the sentinel back as a profile would be noise.

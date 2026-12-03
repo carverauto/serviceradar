@@ -18,7 +18,6 @@ defmodule ServiceRadar.Credentials.PluginCredentialRuleReconcileWorker do
   alias ServiceRadar.Jobs.SelfScheduling
   alias ServiceRadar.SweepJobs.ObanSupport
 
-  require Ash.Query
   require Logger
 
   @default_reschedule_seconds 60

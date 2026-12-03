@@ -311,10 +311,8 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestorQueue do
   end
 
   defp start_task_fallback(task_fun) do
-    case Task.start(task_fun) do
-      {:ok, pid} -> {:ok, pid, Process.monitor(pid)}
-      {:error, reason} -> {:error, reason}
-    end
+    {:ok, pid} = Task.start(task_fun)
+    {:ok, pid, Process.monitor(pid)}
   end
 
   defp ingest_report(payload, opts) do

@@ -48,7 +48,6 @@ defmodule ServiceRadarWebNG.AlertActions do
   alias ServiceRadar.Notifications.RoutingWorker
   alias ServiceRadarWebNG.RBAC
 
-  require Ash.Query
   require Logger
 
   @permission "observability.alerts.manage"

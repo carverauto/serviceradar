@@ -74,7 +74,7 @@ defmodule ServiceRadarNVR.IngestStream do
     }
 
   defp take(%{buffer: bytes} = stream, count) when byte_size(bytes) >= count do
-    <<result::binary-size(count), rest::binary>> = bytes
+    <<result::binary-size(^count), rest::binary>> = bytes
     {:ok, result, %{stream | buffer: rest}}
   end
 

@@ -35,8 +35,6 @@ defmodule ServiceRadar.EventWriter.DeviceCorrelationCache do
 
   use GenServer
 
-  require Logger
-
   @table_name :serviceradar_device_correlation_cache
   @default_ttl_ms to_timeout(second: 30)
   @negative_ttl_ms to_timeout(second: 10)

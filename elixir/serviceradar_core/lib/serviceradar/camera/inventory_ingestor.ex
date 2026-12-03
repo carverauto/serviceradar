@@ -165,7 +165,7 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
     details = details_payload_or_self(payload)
 
     invalid_descriptor_list?(payload) or
-      (is_map(details) and details != payload and invalid_descriptor_list?(details))
+      (details != payload and invalid_descriptor_list?(details))
   end
 
   defp invalid_descriptor_list?(map) when is_map(map) do
@@ -466,8 +466,6 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
         detail_descriptors
     end
   end
-
-  defp extract_details_camera_descriptors(_details), do: []
 
   defp upsert_source(attrs, actor) do
     attrs
@@ -1007,8 +1005,6 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
     |> normalize_identifier_component()
   end
 
-  defp camera_vendor_camera_id(_value), do: nil
-
   defp metadata_map(value) when is_map(value), do: value
   defp metadata_map(_value), do: %{}
 
@@ -1187,8 +1183,6 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
     |> Enum.reject(&blank?/1)
     |> Enum.uniq()
   end
-
-  defp mac_lookup_candidates(_mac), do: []
 
   defp register_camera_identifiers(device_uid, attrs, actor)
        when is_binary(device_uid) and is_map(attrs) do
@@ -1997,9 +1991,6 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
         {:ok, uid} when is_binary(uid) and uid != "" ->
           {:ok, uid}
 
-        {:ok, nil} ->
-          IdentityReconciler.resolve_device_id(update, actor: actor)
-
         {:error, :not_found} ->
           IdentityReconciler.resolve_device_id(update, actor: actor)
 
@@ -2021,7 +2012,6 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
   defp default_resolve_device_uid(descriptor, status, actor) do
     case resolve_identity_from_hints(descriptor, status, actor) do
       {:ok, uid} when is_binary(uid) and uid != "" -> {:ok, uid}
-      {:ok, nil} -> {:ok, nil}
       {:error, reason} when reason in [:not_found, :no_identity_hints, :unresolved] -> {:ok, nil}
       {:error, _} = error -> error
       _ -> {:ok, nil}
@@ -2056,12 +2046,6 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
             end
 
           {:error, :no_identity_hints} ->
-            lookup_device_by_hostname(descriptor_hostname(descriptor), actor)
-
-          {:error, _} = error ->
-            error
-
-          _ ->
             lookup_device_by_hostname(descriptor_hostname(descriptor), actor)
         end
     end

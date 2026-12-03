@@ -232,10 +232,8 @@ defmodule ServiceRadar.Edge.PlanValidate do
       prev = if i == 0, do: <<>>, else: Enum.at(pages, i - 1).page_sha256
 
       cond do
-        # A malformed page or range LIST is a typed rejection, not a raise: `ranges:
-        # :bad` and `ranges: [7]` previously crashed a validator whose contract promises
-        # {:error, reason}.
-        not is_map(p) or not is_list(ranges) or not Enum.all?(ranges, &is_map/1) ->
+        # Range entries must be maps before their fields can be read or hashed.
+        not is_list(ranges) or not Enum.all?(ranges, &is_map/1) ->
           {:halt, {:error, :page_bounds}}
 
         # Integer DOMAINS before the page digest hashes them.

@@ -7,8 +7,6 @@ defmodule ServiceRadarWebNG.FieldSurveyRoomArtifacts do
   alias ServiceRadarWebNG.FieldSurveyArtifactStore
   alias ServiceRadarWebNG.FieldSurveyFloorplan
 
-  require Ash.Changeset
-
   @allowed_artifact_types MapSet.new(["roomplan_usdz", "floorplan_geojson", "point_cloud_ply"])
   @default_artifact_type "roomplan_usdz"
   @default_content_type "application/octet-stream"

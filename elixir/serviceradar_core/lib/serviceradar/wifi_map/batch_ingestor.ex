@@ -223,8 +223,6 @@ defmodule ServiceRadar.WifiMap.BatchIngestor do
     end
   end
 
-  defp extract_wifi_map_body(_payload), do: :ignore
-
   defp present_explicit_wifi_map?(candidate) when is_map(candidate) do
     fetch_value(candidate, ["wifi_map", "wifiMap"]) != nil
   end
@@ -261,11 +259,7 @@ defmodule ServiceRadar.WifiMap.BatchIngestor do
           nil
 
         wifi_map_payload?(candidate) ->
-          nested =
-            map_value(candidate, ["wifi_map", "wifiMap", "data", "batch"]) ||
-              candidate
-
-          if is_map(nested), do: nested
+          map_value(candidate, ["wifi_map", "wifiMap", "data", "batch"]) || candidate
 
         true ->
           nested = map_value(candidate, ["wifi_map", "wifiMap"])

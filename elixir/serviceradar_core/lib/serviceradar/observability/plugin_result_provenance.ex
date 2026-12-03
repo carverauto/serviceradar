@@ -110,8 +110,6 @@ defmodule ServiceRadar.Observability.PluginResultProvenance do
     end
   end
 
-  defp fetch(_map, _key), do: nil
-
   defp decode(details) when is_map(details), do: details
 
   defp decode(details) when is_binary(details) do

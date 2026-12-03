@@ -114,8 +114,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SysmonMetrics.Series do
     end
   end
 
-  defp sysmon_display_subtitle_detail(_rows, _series_field, singular, _plural), do: "max per #{singular}"
-
   def timeseries_viz(y_field, series_field) do
     suggestion =
       maybe_put_series(

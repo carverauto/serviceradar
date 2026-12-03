@@ -148,8 +148,6 @@ defmodule ServiceRadar.Observability.MtrGraph do
     end
   end
 
-  defp parse_int(_value, default), do: default
-
   defp parse_float(value, default) when is_binary(value) do
     value = String.trim(value)
 
@@ -158,8 +156,6 @@ defmodule ServiceRadar.Observability.MtrGraph do
       _ -> default
     end
   end
-
-  defp parse_float(_value, default), do: default
 
   # A hop whose IP matches a known device is that Device; otherwise it is a
   # HopNode keyed by its address.

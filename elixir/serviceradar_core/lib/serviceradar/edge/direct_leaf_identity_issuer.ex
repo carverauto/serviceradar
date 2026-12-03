@@ -17,7 +17,6 @@ defmodule ServiceRadar.Edge.DirectLeafIdentityIssuer do
   alias ServiceRadar.Edge.EdgeSite
 
   require Ash.Query
-  require Logger
 
   @gateway_cert_issuer ServiceRadarAgentGateway.CertIssuer
   @gateway_revocation ServiceRadarAgentGateway.AgentCertificateRevocation

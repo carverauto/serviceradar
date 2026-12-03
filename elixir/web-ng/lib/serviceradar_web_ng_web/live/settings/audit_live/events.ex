@@ -607,6 +607,4 @@ defmodule ServiceRadarWebNGWeb.Settings.AuditLive.Events do
   rescue
     _ -> inspect(details, pretty: true)
   end
-
-  defp pretty_details(details), do: inspect(details, pretty: true)
 end

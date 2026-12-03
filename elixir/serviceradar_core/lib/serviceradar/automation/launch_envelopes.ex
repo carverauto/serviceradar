@@ -190,7 +190,6 @@ defmodule ServiceRadar.Automation.LaunchEnvelopes do
          issued_at: DateTime.truncate(issued_at, :microsecond)
        }}
     else
-      false -> {:error, :invalid_launch_envelope_allocation}
       {:error, _reason} -> {:error, :invalid_launch_envelope_allocation}
     end
   end

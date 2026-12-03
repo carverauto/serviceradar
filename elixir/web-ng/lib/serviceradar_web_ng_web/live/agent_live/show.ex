@@ -2012,8 +2012,6 @@ defmodule ServiceRadarWebNGWeb.AgentLive.Show do
     |> Enum.any?(&(&1 == "host-network-visibility" or String.starts_with?(&1, "host-network-visibility.")))
   end
 
-  defp host_visibility_capable?(_agent), do: false
-
   defp host_visibility_surfaces(agent) do
     capabilities =
       agent
@@ -2221,8 +2219,6 @@ defmodule ServiceRadarWebNGWeb.AgentLive.Show do
       true -> "#{seconds}s"
     end
   end
-
-  defp format_bytes(nil), do: "—"
 
   defp format_bytes(bytes) when is_integer(bytes) do
     cond do

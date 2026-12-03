@@ -24,7 +24,6 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
   alias ServiceRadar.Security.RateLimiter
   alias ServiceRadar.SweepJobs.AgentAssignment
 
-  require Ash.Query
   require Logger
 
   @default_ttl_seconds 60
@@ -2931,8 +2930,6 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
     |> Map.get(:partition_id, Map.get(command, "partition_id"))
     |> normalize_optional_string()
   end
-
-  defp command_partition(_command), do: nil
 
   defp mark_failed(command, reason, ash_opts) do
     if control_repo_available?() do

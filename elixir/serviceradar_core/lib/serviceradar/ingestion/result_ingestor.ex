@@ -63,9 +63,6 @@ defmodule ServiceRadar.Ingestion.ResultIngestor do
       :ok ->
         publish_service_state(status, opts)
 
-      {:ok, _result} = ok ->
-        with :ok <- publish_service_state(status, opts), do: ok
-
       {:declined, reason} = declined ->
         Logger.warning("Results processing declined: #{inspect(reason)}")
         declined
@@ -320,15 +317,11 @@ defmodule ServiceRadar.Ingestion.ResultIngestor do
     |> parse_integer()
   end
 
-  defp parse_total_hosts(_payload), do: nil
-
   defp parse_scanner_metrics(payload) when is_map(payload) do
     value = payload["scanner_stats"]
 
     if is_map(value), do: value
   end
-
-  defp parse_scanner_metrics(_payload), do: nil
 
   defp parse_banner_grab_summary(payload) when is_map(payload) do
     value = payload["banner_grab"] || payload["bannerGrab"]
@@ -336,13 +329,9 @@ defmodule ServiceRadar.Ingestion.ResultIngestor do
     if is_map(value), do: value
   end
 
-  defp parse_banner_grab_summary(_payload), do: nil
-
   defp parse_cancelled_flag(payload) when is_map(payload) do
     if payload["cancelled"] == true, do: true
   end
-
-  defp parse_cancelled_flag(_payload), do: nil
 
   defp build_sweep_result(host, last_sweep_time, network) when is_map(host) do
     case host_ip(host) do

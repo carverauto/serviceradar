@@ -1022,8 +1022,6 @@ defmodule ServiceRadar.Edge.AgentReleaseManager do
     end)
   end
 
-  defp cancel_overlapping_active_rollouts([], _actor), do: :ok
-
   defp cancel_overlapping_active_rollouts(agent_ids, actor) do
     requested_agent_ids = MapSet.new(agent_ids)
 

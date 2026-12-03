@@ -260,7 +260,7 @@ defmodule ServiceRadar.Automation.Ansible.FileCallbackResponsePolicyProvider do
 
   defp encoded_key_type(<<size::unsigned-big-integer-size(32), rest::binary>>)
        when size > 0 and byte_size(rest) >= size do
-    <<key_type::binary-size(size), _::binary>> = rest
+    <<key_type::binary-size(^size), _::binary>> = rest
     key_type
   end
 

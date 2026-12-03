@@ -527,7 +527,7 @@ defmodule ServiceRadar.Edge.PublicationIdentity do
   defp take_u64(_), do: {:error, :truncated_u64}
 
   defp take_bytes(<<n::big-64, rest::binary>>) when n <= byte_size(rest) do
-    <<field::binary-size(n), rest2::binary>> = rest
+    <<field::binary-size(^n), rest2::binary>> = rest
     {:ok, field, rest2}
   end
 

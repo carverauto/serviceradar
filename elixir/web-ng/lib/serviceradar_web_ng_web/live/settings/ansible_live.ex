@@ -31,7 +31,6 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive do
   alias ServiceRadarWebNGWeb.Settings.AnsibleLive.ReviewComponents
   alias ServiceRadarWebNGWeb.Settings.Shell
 
-  require Ash.Query
   require Logger
 
   @awx_credential_provider "awx"
@@ -1913,7 +1912,6 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive do
 
   defp normalize_transaction_result({:ok, value}), do: {:ok, value}
   defp normalize_transaction_result({:error, reason}), do: {:error, reason}
-  defp normalize_transaction_result({:error, reason, _stacktrace}), do: {:error, reason}
 
   defp sanitize_controller_form_params(params) do
     params

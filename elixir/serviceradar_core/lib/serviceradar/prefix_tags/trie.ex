@@ -205,7 +205,6 @@ defmodule ServiceRadar.PrefixTags.Trie do
   end
 
   defp later_datetime(a, _) when not is_nil(a), do: a
-  defp later_datetime(_, b), do: b
 
   # Prepend matches as we descend so the deepest (most-specific) entries end up
   # at the head of the list. Nodes may hold multiple VRF variants of a prefix.

@@ -76,7 +76,7 @@ jobs:
           ImageOS: ubuntu24
         with:
           otp-version: '28.3'
-          elixir-version: '1.19.4'
+          elixir-version: '1.20.5'
 
       # Caches the mix_audit escript and fetched deps. It deliberately does NOT
       # cache the advisory database: that is fetched fresh on every run, and the

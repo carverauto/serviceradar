@@ -38,8 +38,6 @@ defmodule ServiceRadar.Observability.ServiceIdentity do
     Keyword.get(attrs, key) || keyword_string_value(attrs, Atom.to_string(key))
   end
 
-  defp fetch(_attrs, _key), do: nil
-
   defp keyword_string_value(attrs, key) when is_list(attrs) and is_binary(key) do
     case List.keyfind(attrs, key, 0) do
       {^key, value} -> value

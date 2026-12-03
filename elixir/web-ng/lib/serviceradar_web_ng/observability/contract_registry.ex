@@ -47,7 +47,6 @@ defmodule ServiceRadarWebNG.Observability.ContractRegistry do
   alias ServiceRadar.Plugins.Manifest
   alias ServiceRadar.Plugins.PluginPackage
 
-  require Ash.Query
   require Logger
 
   @table :serviceradar_display_contracts

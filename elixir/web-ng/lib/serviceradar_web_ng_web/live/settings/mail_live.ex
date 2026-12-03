@@ -11,8 +11,6 @@ defmodule ServiceRadarWebNGWeb.Settings.MailLive do
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.Settings.Shell
 
-  require Ash.Query
-
   @impl true
   def mount(_params, _session, socket) do
     scope = socket.assigns.current_scope

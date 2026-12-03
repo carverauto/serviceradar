@@ -724,6 +724,4 @@ defmodule ServiceRadar.Automation.Ansible.VariableSchema do
       :error -> Map.get(map, Atom.to_string(key))
     end
   end
-
-  defp map_value(_map, _key), do: nil
 end

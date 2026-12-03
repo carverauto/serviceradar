@@ -646,13 +646,9 @@ defmodule ServiceRadar.Inventory.SyncIngestor do
     Aliases.process_alias_conflicts(resolved_updates, actor)
   end
 
-  defp maybe_process_alias_conflicts(_result, _resolved_updates, _actor), do: :ok
-
   defp maybe_process_alias_updates(:ok, resolved_updates, actor) do
     Aliases.process_alias_updates(resolved_updates, actor)
   end
-
-  defp maybe_process_alias_updates(_result, _resolved_updates, _actor), do: :ok
 
   defp finalize_ingest_results(
          device_result,

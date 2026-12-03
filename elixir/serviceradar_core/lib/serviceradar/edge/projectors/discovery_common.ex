@@ -31,7 +31,6 @@ defmodule ServiceRadar.Edge.Projectors.DiscoveryCommon do
          ) do
       :ok -> fun.(agent_id)
       {:error, :output_grant_not_current} -> {:refused, :output_grant_not_current}
-      {:error, reason} -> {:error, reason}
     end
   end
 

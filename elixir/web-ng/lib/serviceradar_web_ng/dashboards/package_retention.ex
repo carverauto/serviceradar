@@ -21,7 +21,6 @@ defmodule ServiceRadarWebNG.Dashboards.PackageRetention do
   alias ServiceRadar.Dashboards.DashboardPackage
   alias ServiceRadarWebNG.Plugins.Storage
 
-  require Ash.Query
   require Logger
 
   @type summary :: %{

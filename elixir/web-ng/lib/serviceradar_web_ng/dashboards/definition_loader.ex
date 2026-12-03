@@ -18,8 +18,6 @@ defmodule ServiceRadarWebNG.Dashboards.DefinitionLoader do
   alias ServiceRadarWebNG.Dashboards.Definition
   alias ServiceRadarWebNG.Dashboards.ReportIndex
 
-  require Logger
-
   @definition_dir "dashboards"
 
   @doc "Directory holding the shipped definitions."

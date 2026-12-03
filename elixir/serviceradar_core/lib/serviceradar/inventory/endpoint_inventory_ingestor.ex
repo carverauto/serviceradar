@@ -19,7 +19,6 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
   alias ServiceRadar.Inventory.EndpointInventoryVulnerabilityRisk
   alias ServiceRadar.Repo
 
-  require Ash.Query
   require Logger
 
   @collector_name "serviceradar-endpoint-inventory"
@@ -1279,8 +1278,6 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
     |> Payload.metadata()
     |> Payload.string_value(:reported_package_set_hash)
   end
-
-  defp current_server_package_set_hash(nil), do: nil
 
   defp current_server_package_set_hash(current) do
     Map.get(current, :server_package_set_hash) ||

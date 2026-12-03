@@ -39,8 +39,6 @@ defmodule ServiceRadar.Inventory.Discovery.Buffer do
   """
   use GenServer
 
-  require Logger
-
   # Long enough to outlast a slow multi-part push, short enough that a producer
   # dying mid-snapshot does not pin memory. Matches the agent-side assembler
   # this replaces.

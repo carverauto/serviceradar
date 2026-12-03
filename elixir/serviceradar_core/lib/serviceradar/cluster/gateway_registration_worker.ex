@@ -53,13 +53,8 @@ defmodule ServiceRadar.GatewayRegistrationWorker do
       "[GatewayRegistrationWorker] Registering gateway: #{gateway_id} partition=#{partition} domain=#{domain} node=#{Node.self()}"
     )
 
-    case ServiceRadar.GatewayTracker.register(gateway_id, metadata) do
-      :ok ->
-        Logger.info("[GatewayRegistrationWorker] Gateway registered successfully: #{gateway_id}")
-
-      error ->
-        Logger.error("[GatewayRegistrationWorker] Failed to register gateway: #{inspect(error)}")
-    end
+    :ok = ServiceRadar.GatewayTracker.register(gateway_id, metadata)
+    Logger.info("[GatewayRegistrationWorker] Gateway registered successfully: #{gateway_id}")
 
     schedule_heartbeat()
     {:ok, state}

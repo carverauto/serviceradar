@@ -82,5 +82,4 @@ defmodule ServiceRadar.Inventory.Identity.SourceRetirementWorker do
 
   defp handle_result({:ok, _stats}), do: :ok
   defp handle_result({:error, {:mass_retirement_refused, _counts}}), do: :ok
-  defp handle_result({:error, _reason} = error), do: error
 end

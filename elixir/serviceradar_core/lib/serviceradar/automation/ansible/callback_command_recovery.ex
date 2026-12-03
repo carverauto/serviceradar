@@ -140,8 +140,6 @@ defmodule ServiceRadar.Automation.Ansible.CallbackCommandRecovery do
     end
   end
 
-  defp reauthorize_inflight_continuation(_attempt, _command, _opts), do: :ok
-
   defp process_terminal(command, opts, process_opts) do
     coordinator_opts =
       opts

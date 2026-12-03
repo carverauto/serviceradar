@@ -135,7 +135,6 @@ defmodule ServiceRadar.Automation.CallbackGrants.CleanupReconciler do
        |> Map.put("awx_job_id", job_id)
        |> Map.put("credential_id", credential_id)}
     else
-      false -> {:error, :cleanup_context_mismatch}
       {:error, _reason} = error -> error
     end
   end

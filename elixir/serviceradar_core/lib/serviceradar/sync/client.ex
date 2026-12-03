@@ -342,7 +342,7 @@ defmodule ServiceRadar.Sync.Client do
   end
 
   defp chunk_binary(data, chunk_size, acc) do
-    <<chunk::binary-size(chunk_size), rest::binary>> = data
+    <<chunk::binary-size(^chunk_size), rest::binary>> = data
     chunk_binary(rest, chunk_size, [chunk | acc])
   end
 

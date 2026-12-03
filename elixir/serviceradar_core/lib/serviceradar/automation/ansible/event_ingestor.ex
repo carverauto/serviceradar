@@ -330,7 +330,6 @@ defmodule ServiceRadar.Automation.Ansible.EventIngestor do
   defp terminal_state_for(:record_partial), do: :partial
   defp terminal_state_for(:record_failed), do: :failed
   defp terminal_state_for(:record_canceled), do: :canceled
-  defp terminal_state_for(_), do: :unknown
 
   defp advance_watermark_if_needed(run, max_counter, actions)
        when is_integer(max_counter) and max_counter > 0 do

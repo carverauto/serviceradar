@@ -9,8 +9,6 @@ defmodule ServiceRadar.Dashboards.Checks.ActorCanSchedulePublicDashboard do
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Dashboards.AuthoredDashboard
 
-  require Ash.Query
-
   @impl true
   def describe(_opts), do: "actor can schedule a public or shared authored dashboard"
 

@@ -117,8 +117,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.LogComponents do
     Map.get(log, "observed_timestamp") || Map.get(log, "timestamp") || Map.get(log, "time")
   end
 
-  defp log_timestamp(_log), do: nil
-
   defp log_id(log) when is_map(log) do
     case Map.get(log, "id") do
       nil -> "unknown"

@@ -771,8 +771,6 @@ defmodule ServiceRadar.EventWriter.Pipeline do
     end)
   end
 
-  defp determine_batcher(_), do: :default
-
   defp ack_message(%{acknowledger: {_, _, ack_data}} = message, action) do
     telemetry_action =
       case action do

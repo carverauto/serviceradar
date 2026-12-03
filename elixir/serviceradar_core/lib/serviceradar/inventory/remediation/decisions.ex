@@ -346,9 +346,8 @@ defmodule ServiceRadar.Inventory.Remediation.Decisions do
     with {:ok, groups} <- proxmox_cluster_groups(v2_rows),
          :ok <- check_proxmox_multi_cluster(groups),
          :ok <- check_proxmox_live(device),
-         :ok <- check_proxmox_partitions(device, v2_rows, mac_rows),
-         {:ok, plan} <- build_proxmox_split_plan(device, groups, mac_rows) do
-      {:split, plan}
+         :ok <- check_proxmox_partitions(device, v2_rows, mac_rows) do
+      build_proxmox_split_plan(device, groups, mac_rows)
     end
   end
 

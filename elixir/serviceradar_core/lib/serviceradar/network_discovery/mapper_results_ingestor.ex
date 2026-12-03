@@ -3450,8 +3450,6 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     interface_ip == device_ip || String.starts_with?(interface_ip, device_ip <> "/")
   end
 
-  defp ip_matches?(_, _), do: false
-
   defp maybe_put(map, _key, nil), do: map
   defp maybe_put(map, key, value), do: Map.put(map, key, value)
 
@@ -3815,7 +3813,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
 
   defp add_deterministic_wireguard_links(records) do
     context = inference_context(records)
-    partition = context.partition || "default"
+    partition = context.partition
 
     interfaces =
       partition
@@ -4812,8 +4810,6 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     end)
   end
 
-  defp put_topology_index_entry(index, _bucket, nil), do: index
-
   defp put_topology_index_entry(index, bucket, value) do
     put_topology_index_entry(index, bucket, value, value)
   end
@@ -5781,8 +5777,6 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
       if String.starts_with?(name, prefix), do: kind
     end)
   end
-
-  defp insert_bulk([], _resource, _actor, _label), do: {:ok, %{accepted: [], rejected: []}}
 
   defp insert_bulk(records, resource, actor, label) do
     {prepared_records, opts} = prepare_bulk_records(records, resource, actor)

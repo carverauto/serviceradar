@@ -87,8 +87,6 @@ defmodule ServiceRadarWebNGWeb.Api.IdentityController do
   defp outcome({:mac_ip_conflict, ip_uid, mac_uid}),
     do: %{"error" => "mac_ip_conflict", "ip_uid" => ip_uid, "mac_uid" => mac_uid}
 
-  defp outcome(_), do: %{"error" => "not_found"}
-
   defp single_target(params) do
     case params["ip"] || params[:ip] do
       ip when is_binary(ip) and ip != "" -> {:ok, normalize(params, default_partition(params))}
@@ -219,11 +217,5 @@ defmodule ServiceRadarWebNGWeb.Api.IdentityController do
       "ip_uid" => ip_uid,
       "mac_uid" => mac_uid
     })
-  end
-
-  defp render_error(conn, _reason) do
-    conn
-    |> put_status(:not_found)
-    |> json(%{"error" => "not_found", "message" => "no device found at that address"})
   end
 end

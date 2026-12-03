@@ -218,10 +218,5 @@ defmodule ServiceRadar.Inventory.Sync.MacVendor do
     end
   end
 
-  defp normalize_snapshot(value) do
-    case Ecto.UUID.cast(value) do
-      {:ok, uuid} -> uuid
-      :error -> nil
-    end
-  end
+  defp normalize_snapshot(_value), do: nil
 end

@@ -209,7 +209,7 @@ defmodule ServiceRadar.Inventory.MetricRuleSync do
       nil -> default
       value when is_boolean(value) -> value
       value when is_binary(value) -> String.downcase(value) in ["true", "1", "yes", "on"]
-      value -> !!value
+      _ -> true
     end
   end
 

@@ -582,7 +582,7 @@ defmodule ServiceRadarWebNGWeb.AlertLive.Show do
         entity: "alerts",
         query: query,
         draft: query,
-        page_path: page_path || "/alerts/#{alert_id}",
+        page_path: page_path,
         error: nil,
         loading: false,
         builder_available: true,
@@ -647,8 +647,6 @@ defmodule ServiceRadarWebNGWeb.AlertLive.Show do
   defp stream_context_label(%{} = alert) do
     Map.get(alert, "status") || Map.get(alert, "source_type")
   end
-
-  defp stream_context_label(_), do: nil
 
   # -- header / meta ----------------------------------------------------------
 
@@ -1545,8 +1543,6 @@ defmodule ServiceRadarWebNGWeb.AlertLive.Show do
       end
     end)
   end
-
-  defp flatten_scalar_metadata(_), do: []
 
   attr :alert, :map, required: true
 

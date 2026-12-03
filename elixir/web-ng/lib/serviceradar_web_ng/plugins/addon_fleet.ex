@@ -700,8 +700,6 @@ defmodule ServiceRadarWebNG.Plugins.AddonFleet do
 
   defp stale_scanner_producer_diagnostic(_addon_id, _version), do: nil
 
-  defp explicitly_unhealthy?(nil), do: false
-
   defp explicitly_unhealthy?(status) do
     state = status.state |> to_string() |> String.downcase()
 

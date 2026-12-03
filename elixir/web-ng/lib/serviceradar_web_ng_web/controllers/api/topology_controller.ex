@@ -60,11 +60,6 @@ defmodule ServiceRadarWebNGWeb.Api.TopologyController do
         conn
         |> put_status(:forbidden)
         |> json(%{error: "forbidden"})
-
-      {:error, reason} ->
-        conn
-        |> put_status(:bad_request)
-        |> json(%{error: "route_analysis_failed", reason: inspect(reason)})
     end
   end
 

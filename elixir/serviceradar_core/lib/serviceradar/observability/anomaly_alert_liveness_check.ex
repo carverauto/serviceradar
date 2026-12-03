@@ -120,7 +120,6 @@ defmodule ServiceRadar.Observability.AnomalyAlertLivenessCheck do
     case RuleSeeder.seed_all() do
       :ok -> :ok
       nil -> {:error, :rule_seeder_disabled}
-      other -> {:error, {:unexpected_rule_seeder_result, other}}
     end
   end
 

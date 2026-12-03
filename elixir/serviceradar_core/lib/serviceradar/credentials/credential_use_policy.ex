@@ -62,7 +62,6 @@ defmodule ServiceRadar.Credentials.CredentialUsePolicy do
       {:error, :credential_use_policy_denied} = denied -> denied
       {:error, _reason} -> {:error, :credential_use_policy_invalid}
       false -> {:error, :credential_use_policy_denied}
-      _other -> {:error, :credential_use_policy_invalid}
     end
   end
 

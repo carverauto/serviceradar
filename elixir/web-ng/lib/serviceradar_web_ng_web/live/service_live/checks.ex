@@ -406,8 +406,6 @@ defmodule ServiceRadarWebNGWeb.ServiceLive.Checks do
     end)
   end
 
-  defp extract_numeric_count(_), do: 0
-
   defp empty_status_summary do
     %{"healthy" => 0, "degraded" => 0, "down" => 0, "unknown" => 0}
   end

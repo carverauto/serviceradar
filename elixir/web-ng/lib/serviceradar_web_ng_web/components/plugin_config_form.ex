@@ -372,8 +372,6 @@ defmodule ServiceRadarWebNGWeb.PluginConfigForm do
     end
   end
 
-  defp coverage_rule_names(_coverage), do: "(unnamed)"
-
   defp coverage_scope_label(coverage) when is_map(coverage) do
     provider = Map.get(coverage, :provider, Map.get(coverage, "provider"))
     purpose = Map.get(coverage, :purpose, Map.get(coverage, "purpose"))
@@ -382,8 +380,6 @@ defmodule ServiceRadarWebNGWeb.PluginConfigForm do
     |> Enum.reject(&is_nil/1)
     |> Enum.map_join("/", &to_string/1)
   end
-
-  defp coverage_scope_label(_coverage), do: ""
 
   defp docs_url(explicit_url, schema) do
     Enum.find(

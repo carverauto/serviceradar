@@ -21,8 +21,6 @@ defmodule ServiceRadarWebNGWeb.BGPLive.Index do
 
   alias ServiceRadar.BGP.Stats
 
-  require Logger
-
   @impl true
   def mount(_params, _session, socket) do
     # Subscribe to BGP observation updates

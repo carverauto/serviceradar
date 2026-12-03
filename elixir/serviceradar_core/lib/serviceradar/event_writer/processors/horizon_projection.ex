@@ -502,15 +502,10 @@ defmodule ServiceRadar.EventWriter.Processors.HorizonProjection do
   defp build_nats_status_event(_row, _opts), do: :ignore
 
   defp fresh_status_event?(time, opts) do
-    case normalize_time(time) do
-      %DateTime{} = dt ->
-        now = Keyword.get(opts, :now, DateTime.utc_now())
-        age_secs = DateTime.diff(now, dt, :second)
-        age_secs >= -@status_max_future_skew_secs and age_secs <= @status_ttl_secs
-
-      _ ->
-        false
-    end
+    (%DateTime{} = dt) = normalize_time(time)
+    now = Keyword.get(opts, :now, DateTime.utc_now())
+    age_secs = DateTime.diff(now, dt, :second)
+    age_secs >= -@status_max_future_skew_secs and age_secs <= @status_ttl_secs
   end
 
   defp map_outage_entity(entity_type, unmapped) do

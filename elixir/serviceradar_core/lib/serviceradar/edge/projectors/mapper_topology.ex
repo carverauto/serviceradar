@@ -63,7 +63,6 @@ defmodule ServiceRadar.Edge.Projectors.MapperTopology do
 
       case MapperResultsIngestor.ingest_topology(message, %{}) do
         :ok -> :ok
-        {:ok, _} -> :ok
         {:error, reason} -> {:error, {:mapper_topology_ingest_failed, reason}}
       end
     end)

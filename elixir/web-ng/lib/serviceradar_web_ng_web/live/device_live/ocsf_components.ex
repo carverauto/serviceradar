@@ -501,6 +501,4 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.OcsfComponents do
       true -> "#{bytes} B"
     end
   end
-
-  defp format_bytes(_), do: "—"
 end

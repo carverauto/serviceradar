@@ -701,8 +701,6 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
     end
   end
 
-  defp present_caption?(_), do: false
-
   defp format_hit_object_class(cls) when is_binary(cls) do
     trimmed = String.trim(cls)
     if trimmed == "", do: nil, else: String.capitalize(trimmed)

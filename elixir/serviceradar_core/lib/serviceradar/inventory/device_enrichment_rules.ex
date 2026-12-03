@@ -142,7 +142,6 @@ defmodule ServiceRadar.Inventory.DeviceEnrichmentRules do
     case YamlElixir.read_from_string(content) do
       {:ok, parsed} -> validate_rule_document(parsed, source: source, file: file)
       {:error, reason} -> {:error, ["YAML parse error: #{inspect(reason)}"]}
-      parsed -> validate_rule_document(parsed, source: source, file: file)
     end
   end
 
@@ -217,12 +216,6 @@ defmodule ServiceRadar.Inventory.DeviceEnrichmentRules do
         {:error, reason} ->
           Logger.warning("Skipping invalid enrichment rule file #{file}: #{inspect(reason)}")
           []
-
-        parsed ->
-          parsed
-          |> extract_rules()
-          |> Enum.map(&normalize_rule(&1, source_label, file))
-          |> Enum.reject(&is_nil/1)
       end
     end)
   rescue
@@ -336,8 +329,6 @@ defmodule ServiceRadar.Inventory.DeviceEnrichmentRules do
     end)
   end
 
-  defp validate_match_branch(_branch, label), do: {:error, "#{label} must be a map"}
-
   defp invalid_match_value?(_key, value) do
     invalid_scalar_or_list?(value, &(is_integer(&1) or is_binary(&1) or is_atom(&1)))
   end
@@ -395,8 +386,6 @@ defmodule ServiceRadar.Inventory.DeviceEnrichmentRules do
     end)
   end
 
-  defp all_match?(_ctx, _), do: true
-
   defp any_match?(_ctx, any) when any in [%{}, []], do: true
 
   defp any_match?(ctx, any) when is_map(any) do
@@ -404,8 +393,6 @@ defmodule ServiceRadar.Inventory.DeviceEnrichmentRules do
       matches_condition?(ctx, key, expected)
     end)
   end
-
-  defp any_match?(_ctx, _), do: true
 
   defp matches_condition?(ctx, key, expected) do
     normalized_key = normalize_key(key)

@@ -16,8 +16,6 @@ defmodule ServiceRadar.Identity.RoleProfile do
   alias ServiceRadar.Identity.Changes.RequirePrivilegeBoundary
   alias ServiceRadar.Identity.Validations.PermissionKeys
 
-  require Ash.Query
-
   @rbac_manage_permission ServiceRadar.Identity.Constants.rbac_manage_permission()
   @rbac_manage_check {ServiceRadar.Policies.Checks.ActorHasPermission,
                       permission: @rbac_manage_permission}

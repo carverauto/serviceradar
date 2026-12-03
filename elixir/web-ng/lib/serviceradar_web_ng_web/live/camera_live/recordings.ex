@@ -3758,7 +3758,6 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
   defp modal_category_label(:package), do: "Package"
   defp modal_category_label(:motion), do: "Motion"
   defp modal_category_label(:recording), do: "Recording"
-  defp modal_category_label(_), do: "Detection"
 
   defp us_to_datetime_safe(us) when is_integer(us) do
     case DateTime.from_unix(us, :microsecond) do

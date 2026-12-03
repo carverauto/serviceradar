@@ -887,7 +887,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
 
   defp term_type(term) when is_atom(term), do: :atom
   defp term_type(term) when is_binary(term), do: :binary
-  defp term_type(term) when is_boolean(term), do: :boolean
   defp term_type(term) when is_float(term), do: :float
   defp term_type(term) when is_function(term), do: :function
   defp term_type(term) when is_integer(term), do: :integer
@@ -895,7 +894,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
   defp term_type(term) when is_port(term), do: :port
   defp term_type(term) when is_reference(term), do: :reference
   defp term_type(term) when is_bitstring(term), do: :bitstring
-  defp term_type(_term), do: :unknown
 
   # Device lifecycle broadcasts arrive on a global topic for every device in
   # the deployment, so the currently displayed device can be "refreshed" far
@@ -2110,8 +2108,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
       load_anomaly_capacity_detail_sysmon_sections(socket, row, detail)
     end
   end
-
-  defp load_anomaly_capacity_detail_metric_sections(_socket, _detail), do: []
 
   defp load_anomaly_capacity_detail_sysmon_sections(socket, row, detail) do
     with identity when is_map(identity) <-

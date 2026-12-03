@@ -17,8 +17,6 @@ defmodule ServiceRadarWebNGWeb.DashboardFrameChannel.Actions do
   alias ServiceRadarWebNG.Northbound.ActionForm
   alias ServiceRadarWebNG.RBAC
 
-  require Ash.Query
-
   @capability "actions.invoke"
   @launch_permission "northbound.actions.launch"
   @scopes ~w(device interface)

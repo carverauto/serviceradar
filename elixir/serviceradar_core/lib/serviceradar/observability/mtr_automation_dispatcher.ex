@@ -324,9 +324,6 @@ defmodule ServiceRadar.Observability.MtrAutomationDispatcher do
 
       {:error, _} = error ->
         error
-
-      other ->
-        {:error, other}
     end
   end
 

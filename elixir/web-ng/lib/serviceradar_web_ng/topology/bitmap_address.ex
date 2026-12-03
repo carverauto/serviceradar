@@ -38,7 +38,7 @@ defmodule ServiceRadarWebNG.Topology.BitmapAddress do
          true <- not mapped? or length >= 96 do
       length = if mapped?, do: length - 96, else: length
       bits = byte_size(packed) * 8
-      <<number::unsigned-big-size(bits)>> = packed
+      <<number::unsigned-big-size(^bits)>> = packed
       network = (number >>> (bits - length)) <<< (bits - length)
       {:ok, <<network::unsigned-big-size(bits)>>, length}
     else

@@ -27,7 +27,6 @@ defmodule ServiceRadar.AgentConfig.Compilers.NetperfCompiler do
   alias ServiceRadar.SRQLAst
   alias ServiceRadar.SRQLQuery
 
-  require Ash.Query
   require Logger
 
   @impl true

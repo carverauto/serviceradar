@@ -132,8 +132,7 @@ defmodule ServiceRadarWebNGWeb.SRQLComponents do
         data-compact={to_string(@compact)}
         data-disabled={to_string(@disabled)}
         class={[
-          @compact && "h-9",
-          !@compact && "min-h-28",
+          "min-h-28",
           "overflow-hidden rounded-lg border border-sr-line bg-sr-surface",
           @editor_class
         ]}

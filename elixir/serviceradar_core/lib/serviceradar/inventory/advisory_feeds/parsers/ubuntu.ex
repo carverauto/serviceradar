@@ -1282,8 +1282,6 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Parsers.Ubuntu do
     end
   end
 
-  defp sorted_unique_by(_, _, label), do: {:error, label}
-
   defp sorted_unique(values, label) do
     with :ok <- equal(values, Enum.sort(values), label) do
       condition(length(values) == MapSet.size(MapSet.new(values)), label)

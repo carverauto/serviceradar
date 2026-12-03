@@ -127,9 +127,6 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.EventHandlers.Groups 
 
       {:error, :not_found} ->
         {:noreply, put_flash(socket, :error, "Sweep group not found")}
-
-      {:error, reason} ->
-        {:noreply, put_flash(socket, :error, "Failed to run sweep group: #{format_error(reason)}")}
     end
   end
 

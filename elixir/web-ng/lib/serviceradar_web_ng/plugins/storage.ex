@@ -15,8 +15,6 @@ defmodule ServiceRadarWebNG.Plugins.Storage do
   alias ServiceRadar.Plugins.PluginPackage
   alias ServiceRadarWebNG.Web.EndpointConfig
 
-  require Logger
-
   Module.register_attribute(__MODULE__, :sobelow_skip, accumulate: true)
 
   @default_upload_ttl_seconds 900
@@ -531,7 +529,7 @@ defmodule ServiceRadarWebNG.Plugins.Storage do
 
   defp do_chunk_binary(payload, chunk_size, acc) do
     case payload do
-      <<chunk::binary-size(chunk_size), rest::binary>> ->
+      <<chunk::binary-size(^chunk_size), rest::binary>> ->
         do_chunk_binary(rest, chunk_size, [chunk | acc])
 
       chunk ->

@@ -176,7 +176,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.BumblebeeComponents do
 
   defp field(nil, _field), do: nil
   defp field(%{} = row, field), do: Map.get(row, field) || Map.get(row, to_string(field))
-  defp field(row, field) when is_struct(row), do: Map.get(row, field)
   defp field(_row, _field), do: nil
 
   defp root_summary(nil), do: nil

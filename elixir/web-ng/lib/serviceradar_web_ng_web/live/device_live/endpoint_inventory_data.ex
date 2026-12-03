@@ -503,8 +503,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryData do
     )
   end
 
-  defp overlay_advisory(advisory, _nvd, _cwes), do: advisory
-
   defp put_display_field(row, :cwes, value) when is_struct(row) do
     metadata = overlay_metadata(field(row, :metadata), value, nil)
     put_display_field(row, :metadata, metadata)
