@@ -2,6 +2,8 @@ use crate::{Snapshot, Store, fingerprint, nats};
 use async_nats::ConnectOptions;
 use chrono::{Duration as ChronoDuration, Utc};
 use rcgen::{BasicConstraints, Certificate, CertificateParams, IsCa};
+use rustls::NamedGroup;
+use rustls::crypto::CryptoProvider;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use std::sync::Arc;
 use std::time::Duration;
@@ -13,9 +15,12 @@ use tokio_rustls::TlsAcceptor;
 // The small protocol peer supplies actual TLS and the minimum NATS handshake.
 // async-nats owns its real socket and reconnect task; no connection-close mock
 // or callback invocation can make this test pass without EOF at the peer.
-async fn nats_peer(cert: Vec<u8>, key: Vec<u8>) -> (String, oneshot::Receiver<()>) {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let tls = rustls::ServerConfig::builder_with_provider(provider)
+async fn nats_peer(
+    cert: Vec<u8>,
+    key: Vec<u8>,
+    provider: CryptoProvider,
+) -> (String, oneshot::Receiver<NamedGroup>, oneshot::Receiver<()>) {
+    let tls = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
         .with_safe_default_protocol_versions()
         .unwrap()
         .with_no_client_auth()
@@ -26,6 +31,7 @@ async fn nats_peer(cert: Vec<u8>, key: Vec<u8>) -> (String, oneshot::Receiver<()
         .unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
+    let (group_tx, group_rx) = oneshot::channel();
     let (closed_tx, closed_rx) = oneshot::channel();
     tokio::spawn(async move {
         let (mut socket, _) = listener.accept().await.unwrap();
@@ -34,6 +40,8 @@ async fn nats_peer(cert: Vec<u8>, key: Vec<u8>) -> (String, oneshot::Receiver<()
             .accept(socket)
             .await
             .unwrap();
+        let group = tls.get_ref().1.negotiated_key_exchange_group().unwrap();
+        let _ = group_tx.send(group.name());
         let mut stream = BufReader::new(tls);
         let mut line = String::new();
         loop {
@@ -51,7 +59,11 @@ async fn nats_peer(cert: Vec<u8>, key: Vec<u8>) -> (String, oneshot::Receiver<()
             }
         }
     });
-    (format!("nats://localhost:{}", address.port()), closed_rx)
+    (
+        format!("nats://localhost:{}", address.port()),
+        group_rx,
+        closed_rx,
+    )
 }
 
 fn apply(store: &Store, lifetime: ChronoDuration, allowed: &[String]) {
@@ -83,8 +95,18 @@ async fn policy_closes_actual_nats_socket_and_preserves_same_serial_control() {
     let fp_a = fingerprint(&CertificateDer::from(a_der.clone()));
     let fp_b = fingerprint(&CertificateDer::from(b_der.clone()));
     assert_ne!(fp_a, fp_b);
-    let (address_a, closed_a) = nats_peer(a_der, a.serialize_private_key_der()).await;
-    let (address_b, closed_b) = nats_peer(b_der, b.serialize_private_key_der()).await;
+    let (address_a, group_a, closed_a) = nats_peer(
+        a_der,
+        a.serialize_private_key_der(),
+        rustls::crypto::aws_lc_rs::default_provider(),
+    )
+    .await;
+    let (address_b, group_b, closed_b) = nats_peer(
+        b_der,
+        b.serialize_private_key_der(),
+        rustls::crypto::ring::default_provider(),
+    )
+    .await;
     let files = tempfile::tempdir().unwrap();
     let ca_path = files.path().join("ca.pem");
     let cert_path = files.path().join("client.pem");
@@ -120,6 +142,8 @@ async fn policy_closes_actual_nats_socket_and_preserves_same_serial_control() {
     .unwrap();
     let guard_a = guard_a.unwrap();
     let guard_b = guard_b.unwrap();
+    assert_eq!(group_a.await.unwrap(), NamedGroup::X25519MLKEM768);
+    assert_eq!(group_b.await.unwrap(), NamedGroup::X25519);
     client_a.flush().await.unwrap();
     client_b.flush().await.unwrap();
     apply(&store, ChronoDuration::seconds(1), &[fp_b]);
@@ -314,8 +338,18 @@ async fn enrolled_local_leaf_survives_stale_policy_but_closes_on_revocation_and_
     let b_der = b.serialize_der_with_signer(&ca).unwrap();
     let fp_a = fingerprint(&CertificateDer::from(a_der.clone()));
     let fp_b = fingerprint(&CertificateDer::from(b_der.clone()));
-    let (address_a, closed_a) = nats_peer(a_der, a.serialize_private_key_der()).await;
-    let (address_b, closed_b) = nats_peer(b_der, b.serialize_private_key_der()).await;
+    let (address_a, _, closed_a) = nats_peer(
+        a_der,
+        a.serialize_private_key_der(),
+        rustls::crypto::ring::default_provider(),
+    )
+    .await;
+    let (address_b, _, closed_b) = nats_peer(
+        b_der,
+        b.serialize_private_key_der(),
+        rustls::crypto::ring::default_provider(),
+    )
+    .await;
     let files = tempfile::tempdir().unwrap();
     let ca_path = files.path().join("ca.pem");
     let cert_path = files.path().join("client.pem");

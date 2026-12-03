@@ -200,6 +200,10 @@ spec:
             ca_file: "/etc/serviceradar/certs/root.pem"
             verify: true
             verify_and_map: true
+            {{- if eq (default false $nats.requireHybridClientKex) true }}
+            min_version: "1.3"
+            curve_preferences: ["X25519MLKEM768"]
+            {{- end }}
           }
           {{- if $certAuthEnabled }}
           $(cat /etc/serviceradar/certs/nats-callout-authorization.conf)
