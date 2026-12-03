@@ -14,4 +14,4 @@ The Rust managed NATS client explicitly uses a classical-only rustls provider. T
 
 - New capability: `nats-transport-security`.
 - Affected code: managed Rust NATS connector, its real-handshake test, and the Helm NATS client listener.
-- Related: [#7196](https://github.com/carverauto/serviceradar/issues/7196) and [ML-DSA identity follow-up](../support-external-nats-mldsa-mtls/proposal.md).
+- Related: [#7196](https://github.com/carverauto/serviceradar/issues/7196); phase two covers externally issued PEM ML-DSA mTLS in a separate follow-up proposal.

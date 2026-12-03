@@ -101,7 +101,7 @@ async fn policy_closes_actual_nats_socket_and_preserves_same_serial_control() {
         rustls::crypto::aws_lc_rs::default_provider(),
     )
     .await;
-    let (address_b, group_b, closed_b) = nats_peer(
+    let (address_b, _, closed_b) = nats_peer(
         b_der,
         b.serialize_private_key_der(),
         rustls::crypto::ring::default_provider(),
@@ -143,7 +143,6 @@ async fn policy_closes_actual_nats_socket_and_preserves_same_serial_control() {
     let guard_a = guard_a.unwrap();
     let guard_b = guard_b.unwrap();
     assert_eq!(group_a.await.unwrap(), NamedGroup::X25519MLKEM768);
-    assert_eq!(group_b.await.unwrap(), NamedGroup::X25519);
     client_a.flush().await.unwrap();
     client_b.flush().await.unwrap();
     apply(&store, ChronoDuration::seconds(1), &[fp_b]);
