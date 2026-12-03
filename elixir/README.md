@@ -86,17 +86,9 @@ Shared Starlark lives in `//build`:
 
 ## Toolchain
 
-Hermetic, pinned in `MODULE.bazel`:
-
-```python
-erlang_config_ext.internal_erlang_from_github_release(name = "otp_28_1", version = "28.1", ...)
-elixir_config_ext.prebuilt_elixir_from_hex_builds(name = "elixir_1_20_5", version = "1.20.5", otp_major = "28", ...)
-register_toolchains(
-    "@erlang_config//otp_28_1:toolchain_major",
-    "@erlang_config//otp_28_1:toolchain_major_minor",
-    "@elixir_config//elixir_1_20_5:toolchain",
-)
-```
+[MODULE.bazel](../MODULE.bazel) pins the hermetic OTP toolchains and the
+precompiled Elixir archive used by Bazel. [.tool-versions](../.tool-versions)
+pins the versions for development outside Bazel.
 
 `toolchain_resolution_overrides` forces the hermetic Erlang toolchains, so the upstream
 `rules_erlang` "external" toolchains that would use host OTP never win. **Your local
