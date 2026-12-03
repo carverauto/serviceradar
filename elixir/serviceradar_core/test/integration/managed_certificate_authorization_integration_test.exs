@@ -252,10 +252,9 @@ defmodule ServiceRadar.NATS.ManagedCertificateAuthorizationIntegrationTest do
 
     assert await_leaf_members(sys, [right.fingerprint], log_path, [left.fingerprint])
     assert System.monotonic_time(:millisecond) - revoked_at < 5_000
-    assert stable_leaf_split(sys, left.fingerprint, right.fingerprint, log_path)
     :ok = Gnat.pub(bridge_left, "example.managed.leaf", "after")
     refute_receive {:msg, %{body: "after", topic: "example.managed.leaf"}}, 1_000
-    assert right.fingerprint in leaf_fingerprints!(sys, log_path)
+    assert stable_leaf_split(sys, left.fingerprint, right.fingerprint, log_path)
   end
 
   defp start_supervised_authorizer! do
@@ -736,13 +735,6 @@ defmodule ServiceRadar.NATS.ManagedCertificateAuthorizationIntegrationTest do
       true ->
         Process.sleep(500)
         await_upstream_observation(component_id, opts, attempts - 1)
-    end
-  end
-
-  defp leaf_fingerprints!(client, log_path) do
-    case leaf_fingerprints(client) do
-      {:ok, found} -> found
-      {:error, reason} -> flunk("CONNZ failed: #{inspect(reason)}\n#{log_tail(log_path)}")
     end
   end
 
