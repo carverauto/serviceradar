@@ -13,10 +13,13 @@ helm:
     value: sha256:ffe31676aae4fed5d9223b2c9e32ebf72ce65081e2a87a92770fd042710c9341
     forcestring: true
   - name: image.digests.coreDeployment
-    value: sha256:ffe31676aae4fed5d9223b2c9e32ebf72ce65081e2a87a92770fd042710c9341
+    value: sha256:a942f0ae4971258683d791fdd1957aebdc5b477038acda03b689ba4f902e3bbe
     forcestring: true
   - name: image.digests.webNg
-    value: sha256:b19b87bb762b4b727cd124e8df70345165deb2e02870ab0dd88c88e6a359dd4a
+    value: sha256:f866e3046403147f97b94eac6ce7bf6ce027b6037f66ff2d2687cc11f5c01039
+    forcestring: true
+  - name: image.digests.agentGateway
+    value: sha256:302d0dc0f56d0e636d42a93c1bb6b66985880b915c1660402a8ef5959aea5cf1
     forcestring: true
   - name: core.migrations.expectedVersion
     value: "20261203100000"
