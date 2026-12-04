@@ -20,10 +20,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/x509"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -51,7 +54,7 @@ const (
 // TestCollectorProcessUnderChartPermissions runs the log collector binary, with
 // its syslog, OTLP and RUM parts enabled as the chart enables them, against the
 // hybrid-only broker the chart configures. The Rust client the collector ships
-// must create the events stream, deliver syslog
+// must create the events stream, deliver syslog and OTLP logs
 // into it, and pick up a ruleset published after it started, and the broker
 // must not have refused it anything on the way.
 func TestCollectorProcessUnderChartPermissions(t *testing.T) {
@@ -90,6 +93,8 @@ func TestCollectorProcessUnderChartPermissions(t *testing.T) {
 	collector.sendUntil(t, received, func(msg jetstream.Msg) bool {
 		return msg.Subject() == "logs.normalized.syslog" && msg.Headers().Get("Sr-Ruleset-Id") == emptyRulesetDigest
 	})
+
+	collector.sendOTLPLogUntil(t, received, "synthetic-otlp-hybrid-log")
 
 	if lines := refused.all(); len(lines) != 0 {
 		t.Fatalf("the broker refused the collector:\n%s\ncollector output:\n%s", strings.Join(lines, "\n"), collector.output())
@@ -192,9 +197,10 @@ func (*refusals) Debugf(string, ...any)                {}
 func (*refusals) Tracef(string, ...any)                {}
 
 type collectorProcess struct {
-	syslog *net.UDPAddr
-	stderr *bytes.Buffer
-	mu     *sync.Mutex
+	syslog   *net.UDPAddr
+	otelHTTP string
+	stderr   *bytes.Buffer
+	mu       *sync.Mutex
 }
 
 func (c *collectorProcess) output() string {
@@ -239,6 +245,70 @@ func (c *collectorProcess) sendUntil(t *testing.T, received <-chan jetstream.Msg
 	}
 }
 
+func protoBytes(fieldNum uint64, payload []byte) []byte {
+	out := binary.AppendUvarint(nil, fieldNum<<3|2)
+	out = binary.AppendUvarint(out, uint64(len(payload)))
+	return append(out, payload...)
+}
+
+func syntheticOTLPLogRequest(body string) []byte {
+	anyValue := protoBytes(1, []byte(body))
+	logRecord := protoBytes(5, anyValue)
+	scopeLogs := protoBytes(2, logRecord)
+	resourceLogs := protoBytes(2, scopeLogs)
+	return protoBytes(1, resourceLogs)
+}
+
+func (c *collectorProcess) sendOTLPLogUntil(t *testing.T, received <-chan jetstream.Msg, body string) {
+	t.Helper()
+
+	payload := syntheticOTLPLogRequest(body)
+	client := &http.Client{Timeout: 5 * time.Second}
+	deadline := time.After(60 * time.Second)
+	tick := time.NewTicker(250 * time.Millisecond)
+
+	defer tick.Stop()
+
+	var lastErr string
+	for {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, c.otelHTTP, bytes.NewReader(payload))
+		if err != nil {
+			t.Fatalf("build OTLP log request: %v", err)
+		}
+		req.Header.Set("Content-Type", "application/x-protobuf")
+
+		resp, err := client.Do(req)
+		if err == nil {
+			respBody, _ := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				break
+			}
+			lastErr = fmt.Sprintf("status %d: %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
+		} else {
+			lastErr = err.Error()
+		}
+
+		select {
+		case <-tick.C:
+		case <-deadline:
+			t.Fatalf("OTLP log export did not succeed (%s); collector output:\n%s", lastErr, c.output())
+		}
+	}
+
+	marker := []byte(body)
+	for {
+		select {
+		case msg := <-received:
+			if msg.Subject() == "logs.otel" && bytes.Contains(msg.Data(), marker) {
+				return
+			}
+		case <-deadline:
+			t.Fatalf("no matching logs.otel message arrived within the deadline; collector output:\n%s", c.output())
+		}
+	}
+}
+
 type lockedWriter struct {
 	mu  *sync.Mutex
 	buf *bytes.Buffer
@@ -266,6 +336,7 @@ func startCollector(t *testing.T, pki *testPKI, srv *server.Server) *collectorPr
 
 	natsURL := "tls://" + srv.Addr().String()
 	syslog := freeUDPAddr(t)
+	otelHTTPPort := freeTCPPort(t)
 
 	flowggerFile := filepath.Join(dir, "flowgger.toml")
 	otelFile := filepath.Join(dir, "otel.toml")
@@ -330,7 +401,7 @@ key_file = %q
 [rum]
 enabled = true
 max_body_bytes = 65536
-`, freeTCPPort(t), freeTCPPort(t), natsURL, certFile, keyFile, caFile, certFile, keyFile), 0o644)
+`, freeTCPPort(t), otelHTTPPort, natsURL, certFile, keyFile, caFile, certFile, keyFile), 0o644)
 
 	writeFile(t, collectorFile, fmt.Appendf(nil, `[flowgger]
 enabled = true
@@ -354,6 +425,7 @@ ca_file = %q
 
 	process := startCollectorBinary(t, logCollectorBinaryEnv, dir, "--config", collectorFile)
 	process.syslog = syslog
+	process.otelHTTP = fmt.Sprintf("http://127.0.0.1:%d/v1/logs", otelHTTPPort)
 	return process
 }
 

@@ -77,7 +77,6 @@ async fn nats_peer(
 #[tokio::test]
 async fn direct_nats_tls_prefers_hybrid_and_rereads_pem_on_reconnect() {
     use rustls::{RootCertStore, server::WebPkiClientVerifier};
-    use std::error::Error as _;
 
     let authority = |name| {
         let mut params = CertificateParams::default();
@@ -101,7 +100,7 @@ async fn direct_nats_tls_prefers_hybrid_and_rereads_pem_on_reconnect() {
             WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider.clone())
                 .build()
                 .unwrap();
-        let config = rustls::ServerConfig::builder_with_provider(provider)
+        let mut config = rustls::ServerConfig::builder_with_provider(provider)
             .with_protocol_versions(&[&rustls::version::TLS13])
             .unwrap()
             .with_client_cert_verifier(verifier)
@@ -112,17 +111,21 @@ async fn direct_nats_tls_prefers_hybrid_and_rereads_pem_on_reconnect() {
                 PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(server.serialize_private_key_der())),
             )
             .unwrap();
+        config.ignore_client_order = false;
         TlsAcceptor::from(Arc::new(config))
     };
-    let mut strict = rustls::crypto::aws_lc_rs::default_provider();
-    strict.kx_groups = vec![rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768];
-    let first_tls = acceptor(&first_ca, strict);
+    let mut hybrid_and_classical = rustls::crypto::aws_lc_rs::default_provider();
+    hybrid_and_classical.kx_groups = vec![
+        rustls::crypto::aws_lc_rs::kx_group::X25519,
+        rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768,
+    ];
+    let first_tls = acceptor(&first_ca, hybrid_and_classical);
     let mut classical = rustls::crypto::ring::default_provider();
     classical.kx_groups = vec![rustls::crypto::ring::kx_group::X25519];
     let second_tls = acceptor(&second_ca, classical);
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = format!("nats://localhost:{}", listener.local_addr().unwrap().port());
+    let address = format!("nats://{}", listener.local_addr().unwrap());
     let (observations, mut handshakes) = mpsc::channel(2);
     let (rotate, ready_to_rotate) = oneshot::channel();
     let broker = tokio::spawn(async move {
@@ -166,29 +169,44 @@ async fn direct_nats_tls_prefers_hybrid_and_rereads_pem_on_reconnect() {
     let options = |root: &std::path::Path| {
         nats::prefer_hybrid_key_exchange(
             ConnectOptions::new()
+                .tls_server_name("localhost")
                 .add_root_certificates(root.to_path_buf())
                 .add_client_certificate(cert_path.clone(), key_path.clone()),
         )
     };
-    assert_eq!(
-        options(&ca_path)
-            .tls_server_name("other-broker.example.test")
-            .connect(&address)
-            .await
-            .unwrap_err()
-            .kind(),
-        async_nats::ConnectErrorKind::Tls,
-    );
+    fn tls_error(rejection: &async_nats::ConnectError) -> Option<&rustls::Error> {
+        use std::error::Error as _;
+        let mut current = rejection.source();
+        while let Some(error) = current {
+            if let Some(tls) = error
+                .downcast_ref::<std::io::Error>()
+                .and_then(std::io::Error::get_ref)
+                .and_then(|inner| inner.downcast_ref::<rustls::Error>())
+            {
+                return Some(tls);
+            }
+            current = error.source();
+        }
+        None
+    }
+    let wrong_name = options(&ca_path)
+        .tls_server_name("other-broker.example.test")
+        .connect(&address)
+        .await
+        .unwrap_err();
+    assert_eq!(wrong_name.kind(), async_nats::ConnectErrorKind::Tls);
+    assert!(matches!(
+        tls_error(&wrong_name),
+        Some(rustls::Error::InvalidCertificate(
+            rustls::CertificateError::NotValidForName
+                | rustls::CertificateError::NotValidForNameContext { .. }
+        ))
+    ));
     let untrusted_ca = files.path().join("untrusted-ca.pem");
     std::fs::write(&untrusted_ca, second_ca.serialize_pem().unwrap()).unwrap();
     let rejection = options(&untrusted_ca).connect(&address).await.unwrap_err();
-    let tls_error = rejection
-        .source()
-        .and_then(|error| error.downcast_ref::<std::io::Error>())
-        .and_then(std::io::Error::get_ref)
-        .and_then(|error| error.downcast_ref::<rustls::Error>());
     assert_eq!(
-        tls_error,
+        tls_error(&rejection),
         Some(&rustls::Error::InvalidCertificate(
             rustls::CertificateError::UnknownIssuer
         )),
