@@ -124,6 +124,17 @@ Or directly: `http://your-serviceradar-instance/bgp-routing`
 - Shows contribution by sampler
 - Validates data collection pipeline
 
+#### Horizon PathSense Plausibility
+
+With StarRocks enabled and permission to view events, the panel summarizes up
+to ten recent Horizon BGP events in the selected time range. It shows their
+plausibility bands, scores, and model dates when available. Event details show
+the PathSense facts for individual Horizon BGP events.
+
+**Horizon BGP Events** opens the Dashboard with a 24-hour query. Use the
+Dashboard to adjust the query and view the PathSense columns.
+[Horizon BGP SRQL reference](srql-language-reference.md#horizon_bgp)
+
 ### Filtering and Time Ranges
 
 **Time Range Selector**:

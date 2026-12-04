@@ -98,7 +98,8 @@ Notes:
   - `cidr:` — either endpoint in a CIDR
   - Prefer these over inventing `(src_* OR dst_*)` syntax
 - **Ranges** are expressed by repeating a numeric field with two comparison bounds:
-  `usage_percent:>80 usage_percent:<95`.
+  `usage_percent:>80 usage_percent:<95`. Use the opposite comparison to express
+  the complement of a bound. A leading `!` on a comparison filter is rejected.
 - List filters accept at most 200 values.
 
 ## Wildcards
@@ -937,16 +938,20 @@ and `other:true` are rejected. `time:` filters `time`.
 | `caida_leak_inference` | text (`=`, `!=`, `%`, list) | Route-leak inference classification |
 | `watchlist_id` | text (`=`, `!=`, `%`, list) | Matching watchlist identifier |
 | `client_label` | text (`=`, `!=`, `%`, list) | Watchlist label |
-| `pathsense_score` | float (`=`, `!=`, `>`, `>=`, `<`, `<=`) | Horizon PathSense AS-path plausibility score |
+| `pathsense_score` | finite float (`=`, `!=`, `>`, `>=`, `<`, `<=`) | Horizon PathSense AS-path plausibility score |
 | `pathsense_band` | text (`=`, `!=`, `%`, list) | Horizon PathSense plausibility band (e.g. `unusual`, `typical`, `reference`) |
 | `pathsense_model_date` | text (`=`, `!=`, `%`, list) | Horizon PathSense model date (`YYYYMMDD`) |
 
-Sortable fields: `time` (default, descending), `kind`, `level`, `origin_asn`, `pathsense_score`.
-Unsupported sort fields are rejected.
+PathSense fields can be absent, including on older events. A zero score is a
+recorded value. Score filters accept a single number. Inequality
+(`!pathsense_score:0`) also matches rows with a missing score.
+
+Sortable fields are `time` (default, descending), `kind`, `level`, `origin_asn`,
+and `pathsense_score`. The engine appends descending `time` and `event_id` as
+tie-breakers when those fields are absent from the ordering.
 
 ```text
 in:horizon_bgp kind:(hijack,watchlist) prefix:198.51.100.0/24 origin_asn:64512 time:last_24h
-in:horizon_bgp pathsense_band:unusual pathsense_score:>=0.75 time:last_24h sort:pathsense_score:desc
 ```
 
 ### horizon_zombies
