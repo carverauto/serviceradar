@@ -147,6 +147,12 @@ spec:
                 return 1
               }
 
+              is_retained_terminal_pod() {
+                phase=$1
+                deleted=$2
+                [ -z "$deleted" ] && { [ "$phase" = "Failed" ] || [ "$phase" = "Succeeded" ]; }
+              }
+
               members=
               legacy=false
               owner_path='{.metadata.annotations.meta\.helm\.sh/release-name}{"|"}{.metadata.annotations.meta\.helm\.sh/release-namespace}'
@@ -179,10 +185,13 @@ spec:
                 fi
 
                 pod_env=$(env_fields '.spec' "$container" "$flag")
-                pod_transport="{range .items[*]}{.metadata.name}{'|'}{.spec.terminationGracePeriodSeconds}{'|'}$pod_env{'|end'}{'\n'}{end}"
+                pod_transport="{range .items[*]}{.metadata.name}{'|'}{.status.phase}{'|'}{.metadata.deletionTimestamp}{'|'}{.spec.terminationGracePeriodSeconds}{'|'}$pod_env{'|end'}{'\n'}{end}"
                 pod_transports=$(kube get pods -l "app=$deployment" -o "jsonpath=$pod_transport")
-                while IFS='|' read -r pod pod_grace p_en p_en_from p_opt p_opt_from p_url p_url_from p_key p_key_from _; do
+                while IFS='|' read -r pod pod_phase pod_deleted pod_grace p_en p_en_from p_opt p_opt_from p_url p_url_from p_key p_key_from _; do
                   [ -n "$pod" ] || continue
+                  if is_retained_terminal_pod "$pod_phase" "$pod_deleted"; then
+                    continue
+                  fi
                   record_grace "$pod_grace"
                   if ! is_encrypted_transport "$p_en" "$p_en_from" "$p_opt" "$p_opt_from" "$p_url" "$p_url_from" "$p_key" "$p_key_from"; then
                     legacy=true
@@ -266,8 +275,19 @@ spec:
                   fi
                 done
                 if [ "$settled" = "true" ]; then
-                  remaining=$(kube get pods -l 'app in (serviceradar-core,serviceradar-web-ng,serviceradar-agent-gateway)' -o name)
-                  if [ -z "$remaining" ]; then
+                  pod_states=$(kube get pods -l 'app in (serviceradar-core,serviceradar-web-ng,serviceradar-agent-gateway)' -o "jsonpath={range .items[*]}{.metadata.name}{'|'}{.status.phase}{'|'}{.metadata.deletionTimestamp}{'|end'}{'\n'}{end}")
+                  remaining=false
+                  while IFS='|' read -r pod pod_phase pod_deleted _; do
+                    [ -n "$pod" ] || continue
+                    if is_retained_terminal_pod "$pod_phase" "$pod_deleted"; then
+                      continue
+                    fi
+                    remaining=true
+                    break
+                  done <<EOF
+              $pod_states
+              EOF
+                  if [ "$remaining" = "false" ]; then
                     echo "Previous Erlang distribution peers have stopped"
                     exit 0
                   fi
