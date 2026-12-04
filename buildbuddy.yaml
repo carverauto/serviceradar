@@ -2225,10 +2225,9 @@ actions:
 
           OTP_VERSION=$(awk '$1 == "erlang" {print $2}' .tool-versions)
           ELIXIR_VERSION=$(awk '$1 == "elixir" {print $2}' .tool-versions)
-          otp_major="${OTP_VERSION%%.*}"
           prefix="${HOME}/.serviceradar-beam"
           otp_dir="${prefix}/otp-${OTP_VERSION}"
-          elixir_dir="${prefix}/elixir-${ELIXIR_VERSION}-otp-${otp_major}"
+          elixir_dir="${prefix}/elixir-${ELIXIR_VERSION}"
 
           mkdir -p "${prefix}"
 
@@ -2246,7 +2245,7 @@ actions:
           if [[ ! -x "${elixir_dir}/bin/mix" ]]; then
             rm -rf "${elixir_dir}"
             mkdir -p "${elixir_dir}"
-            curl -fsSL "https://builds.hex.pm/builds/elixir/v${ELIXIR_VERSION}-otp-${otp_major}.zip" \
+            curl -fsSL "https://builds.hex.pm/builds/elixir/v${ELIXIR_VERSION}.zip" \
               -o /tmp/elixir.zip
             unzip -q /tmp/elixir.zip -d "${elixir_dir}"
             rm -f /tmp/elixir.zip
