@@ -1,8 +1,11 @@
-use crate::parser::{Filter, FilterOp, FilterValue};
+use crate::{
+    error::{Result, ServiceError},
+    parser::{Filter, FilterOp, FilterValue},
+};
 
 pub(super) const MAX_FILTER_LIST_VALUES: usize = 200;
 
-pub(super) fn build_filter(key: &str, value: FilterValue) -> Filter {
+pub(super) fn build_filter(key: &str, value: FilterValue) -> Result<Filter> {
     let mut field = key.trim();
     let mut negated = false;
     if let Some(stripped) = field.strip_prefix('!') {
@@ -12,14 +15,26 @@ pub(super) fn build_filter(key: &str, value: FilterValue) -> Filter {
 
     let (op, final_value) = match value {
         FilterValue::Scalar(v) => {
-            if let Some(stripped) = v.strip_prefix(">=") {
-                (FilterOp::Gte, FilterValue::Scalar(stripped.to_string()))
-            } else if let Some(stripped) = v.strip_prefix('>') {
-                (FilterOp::Gt, FilterValue::Scalar(stripped.to_string()))
-            } else if let Some(stripped) = v.strip_prefix("<=") {
-                (FilterOp::Lte, FilterValue::Scalar(stripped.to_string()))
-            } else if let Some(stripped) = v.strip_prefix('<') {
-                (FilterOp::Lt, FilterValue::Scalar(stripped.to_string()))
+            if v.starts_with(">=")
+                || v.starts_with('>')
+                || v.starts_with("<=")
+                || v.starts_with('<')
+            {
+                if negated {
+                    return Err(ServiceError::InvalidRequest(format!(
+                        "negated range comparison is not supported for '{field}'"
+                    )));
+                }
+                if let Some(stripped) = v.strip_prefix(">=") {
+                    (FilterOp::Gte, FilterValue::Scalar(stripped.to_string()))
+                } else if let Some(stripped) = v.strip_prefix('>') {
+                    (FilterOp::Gt, FilterValue::Scalar(stripped.to_string()))
+                } else if let Some(stripped) = v.strip_prefix("<=") {
+                    (FilterOp::Lte, FilterValue::Scalar(stripped.to_string()))
+                } else {
+                    let stripped = v.strip_prefix('<').unwrap_or(&v);
+                    (FilterOp::Lt, FilterValue::Scalar(stripped.to_string()))
+                }
             } else if v.contains('%') && supports_implicit_like(field) {
                 if negated {
                     (FilterOp::NotLike, FilterValue::Scalar(v))
@@ -41,11 +56,11 @@ pub(super) fn build_filter(key: &str, value: FilterValue) -> Filter {
         }
     };
 
-    Filter {
+    Ok(Filter {
         field: normalize_field_name(field),
         op,
         value: final_value,
-    }
+    })
 }
 
 /// Field names are case-insensitive, but a JSONB sub-key is not.

@@ -540,7 +540,11 @@ defmodule ServiceRadarWebNG.HorizonPathSenseE2ETest do
             {"NaN", ["", "—"]},
             {"Infinity", ["", "—"]},
             {"-Infinity", ["", "—"]},
-            {-0.01, ["", "—", "-0.01"]}
+            {-0.01, ["", "—"]},
+            {-0.5, ["", "—"]},
+            {"-0.5", ["", "—"]},
+            {-1.0e-5, ["", "—"]},
+            {"-1.0e-5", ["", "—"]}
           ] do
         html =
           render_component(&SRQLComponents.srql_cell/1,
@@ -555,9 +559,36 @@ defmodule ServiceRadarWebNG.HorizonPathSenseE2ETest do
         refute html =~ "undefined"
         refute html =~ "NaN"
         refute html =~ "Infinity"
+        refute html =~ "-0"
         text = html |> LazyHTML.from_fragment() |> LazyHTML.text() |> String.trim()
         assert text in allowed_texts
       end
+
+      for signed_zero <- [-0.0, "-0.0"] do
+        html =
+          render_component(&SRQLComponents.srql_cell/1,
+            id: "ps-score-neg-zero",
+            col: "pathsense_score",
+            value: signed_zero,
+            timezone: "Etc/UTC"
+          )
+
+        doc = LazyHTML.from_fragment(html)
+        assert String.trim(LazyHTML.text(doc)) == "0"
+        refute html =~ "-0"
+        assert [_span] = doc |> LazyHTML.query("span[title='0.0']") |> Enum.to_list()
+      end
+
+      general_sub_epsilon =
+        render_component(&SRQLComponents.srql_cell/1,
+          id: "rtt-sub-epsilon",
+          col: "avg_rtt_ms",
+          value: -1.0e-5,
+          timezone: "Etc/UTC"
+        )
+
+      assert String.trim(LazyHTML.text(LazyHTML.from_fragment(general_sub_epsilon))) == "0"
+      refute general_sub_epsilon =~ ">-0<"
     end
 
     test "F7-T2-05: XSS and HTML-injection payloads in PathSense fields are escaped" do
@@ -1084,6 +1115,60 @@ defmodule ServiceRadarWebNG.HorizonPathSenseE2ETest do
       assert unscored_html =~ "Horizon PathSense"
       assert unscored_html =~ "unscored"
       assert unscored_html =~ "—"
+    end
+  end
+
+  describe "Tier 5 — Adversarial SRQL Builder & StarRocks Round-Trip Hardening" do
+    test "BUG-O4: Builder.parse and Native.translate reject negated range filters" do
+      for query <- [
+            "in:horizon_bgp !pathsense_score:>0.5",
+            "in:horizon_bgp !pathsense_score:>=0.5",
+            "in:horizon_bgp !pathsense_score:<0.5",
+            "in:horizon_bgp !pathsense_score:<=0.5"
+          ] do
+        assert {:error, :invalid_filter} = Builder.parse(query)
+        assert {:error, _reason} = Native.translate(query, nil, nil, nil, "starrocks")
+      end
+    end
+
+    test "BUG-O5: Builder.build does not merge multiple pathsense_score filters into unsupported list syntax" do
+      base = Builder.default_state("horizon_bgp", 25)
+
+      eq_state =
+        Map.put(base, "filters", [
+          %{"field" => "pathsense_score", "op" => "equals", "value" => "0.5"},
+          %{"field" => "pathsense_score", "op" => "equals", "value" => "0.8"},
+          %{"field" => "pathsense_band", "op" => "equals", "value" => "unusual"},
+          %{"field" => "pathsense_band", "op" => "equals", "value" => "typical"}
+        ])
+
+      eq_query = Builder.build(eq_state)
+      assert eq_query =~ "pathsense_score:0.5"
+      assert eq_query =~ "pathsense_score:0.8"
+      assert eq_query =~ "pathsense_band:(unusual,typical)"
+      refute eq_query =~ "pathsense_score:("
+
+      %{"sql" => eq_sql} = translate_starrocks!(eq_query)
+      assert eq_sql =~ "`pathsense_score` = 0.5"
+      assert eq_sql =~ "`pathsense_score` = 0.8"
+      assert eq_sql =~ "`pathsense_band` IN ('unusual', 'typical')"
+      assert {:ok, _reparsed} = Builder.parse(eq_query)
+
+      neq_state =
+        Map.put(base, "filters", [
+          %{"field" => "pathsense_score", "op" => "not_equals", "value" => "0.5"},
+          %{"field" => "pathsense_score", "op" => "not_equals", "value" => "0.8"}
+        ])
+
+      neq_query = Builder.build(neq_state)
+      assert neq_query =~ "!pathsense_score:0.5"
+      assert neq_query =~ "!pathsense_score:0.8"
+      refute neq_query =~ "!pathsense_score:("
+
+      %{"sql" => neq_sql} = translate_starrocks!(neq_query)
+      assert neq_sql =~ "(`pathsense_score` IS NULL OR `pathsense_score` <> 0.5)"
+      assert neq_sql =~ "(`pathsense_score` IS NULL OR `pathsense_score` <> 0.8)"
+      assert {:ok, _reparsed} = Builder.parse(neq_query)
     end
   end
 end

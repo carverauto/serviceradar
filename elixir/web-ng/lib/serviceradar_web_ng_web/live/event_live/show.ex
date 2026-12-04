@@ -2652,7 +2652,7 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
     raw = decode_json_map(map_value(event, "raw_data"))
 
     map_value(event, "log_name") in ["horizon.bgp_anomaly", "horizon.bgp_watchlist"] or
-      Enum.any?([unmapped, raw], &present_pathsense_payload?/1)
+      Enum.any?([unmapped, raw, event], &present_pathsense_payload?/1)
   end
 
   def horizon_bgp_event?(_), do: false
@@ -2670,7 +2670,7 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
   def horizon_bgp_facts(event) when is_map(event) do
     unmapped = decode_json_map(map_value(event, "unmapped"))
     raw = decode_json_map(map_value(event, "raw_data"))
-    maps = [unmapped, raw]
+    maps = [unmapped, raw, event]
 
     pathsense_band = first_bgp_string(maps, ["pathsense_band"])
     pathsense_score = format_pathsense_score(first_bgp_value(maps, ["pathsense_score"]))
@@ -2781,12 +2781,21 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
 
   defp format_bgp_as_hop_scalar(_asn, hop), do: [inspect(hop)]
 
-  defp format_pathsense_score(val) when is_float(val), do: format_pathsense_float(val)
-  defp format_pathsense_score(val) when is_integer(val), do: format_pathsense_float(val * 1.0)
+  defp format_pathsense_score(val) when is_float(val) do
+    cond do
+      val < 0.0 -> nil
+      val == 0.0 -> "0"
+      true -> format_pathsense_float(val)
+    end
+  end
+
+  defp format_pathsense_score(val) when is_integer(val) do
+    if val < 0, do: nil, else: format_pathsense_float(val * 1.0)
+  end
 
   defp format_pathsense_score(val) when is_binary(val) do
     case Float.parse(String.trim(val)) do
-      {parsed, ""} -> format_pathsense_float(parsed)
+      {parsed, ""} -> format_pathsense_score(parsed)
       _ -> nil
     end
   end
@@ -2794,10 +2803,17 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
   defp format_pathsense_score(_), do: nil
 
   defp format_pathsense_float(val) when is_float(val) do
-    val
-    |> :erlang.float_to_binary(decimals: 4)
-    |> String.trim_trailing("0")
-    |> String.trim_trailing(".")
+    if val == 0.0 do
+      "0"
+    else
+      formatted =
+        val
+        |> :erlang.float_to_binary(decimals: 4)
+        |> String.trim_trailing("0")
+        |> String.trim_trailing(".")
+
+      if formatted == "-0", do: "0", else: formatted
+    end
   end
 
   defp anomaly_detection_payload(event) when is_map(event) do

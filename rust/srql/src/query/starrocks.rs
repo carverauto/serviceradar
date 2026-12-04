@@ -3136,7 +3136,13 @@ pub(super) fn pg_order_sql(direction: OrderDirection) -> &'static str {
 }
 
 pub(super) fn sql_literal(value: &str) -> String {
-    format!("'{}'", value.replace('\\', "\\\\").replace('\'', "''"))
+    format!(
+        "'{}'",
+        value
+            .replace('\\', "\\\\")
+            .replace('\0', "\\0")
+            .replace('\'', "''")
+    )
 }
 
 fn device_scope_sql(plan: &QueryPlan, filter: &Filter) -> Result<String> {

@@ -202,7 +202,7 @@ pub fn parse(input: &str) -> Result<QueryAst> {
                         )));
                     }
                 }
-                filters.push(build_filter(raw_key, value));
+                filters.push(build_filter(raw_key, value)?);
             }
         }
     }

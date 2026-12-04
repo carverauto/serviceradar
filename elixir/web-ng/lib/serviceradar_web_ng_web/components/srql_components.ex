@@ -617,7 +617,11 @@ defmodule ServiceRadarWebNGWeb.SRQLComponents do
   end
 
   defp format_cell_value(col, value) when is_number(value) do
-    format_numeric_cell(col, value)
+    if pathsense_score_column?(col) do
+      format_pathsense_score_number(col, value)
+    else
+      format_numeric_cell(col, value)
+    end
   end
 
   defp format_cell_value(_col, value) when is_list(value) or is_map(value) do
@@ -632,6 +636,7 @@ defmodule ServiceRadarWebNGWeb.SRQLComponents do
   defp format_cell_value(_col, value), do: {:text, %{value: to_string(value), title: nil}}
 
   defp format_numeric_cell(col, value) do
+    value = if is_float(value) and value == 0.0, do: 0.0, else: value
     raw = to_string(value)
 
     formatted =
@@ -674,6 +679,8 @@ defmodule ServiceRadarWebNGWeb.SRQLComponents do
   defp format_cell_number(value) when is_integer(value), do: delimit_integer(value)
 
   defp format_cell_number(value) when is_float(value) do
+    value = if value == 0.0, do: 0.0, else: value
+
     decimals =
       cond do
         abs(value) >= 100 -> 2
@@ -681,16 +688,24 @@ defmodule ServiceRadarWebNGWeb.SRQLComponents do
         true -> 4
       end
 
-    value
-    |> :erlang.float_to_binary(decimals: decimals)
-    |> trim_decimal()
-    |> delimit_decimal()
+    formatted =
+      value
+      |> :erlang.float_to_binary(decimals: decimals)
+      |> trim_decimal()
+      |> delimit_decimal()
+
+    if formatted == "-0", do: "0", else: formatted
   end
 
   defp format_scaled(value) when is_float(value) do
-    value
-    |> :erlang.float_to_binary(decimals: 2)
-    |> trim_decimal()
+    value = if value == 0.0, do: 0.0, else: value
+
+    formatted =
+      value
+      |> :erlang.float_to_binary(decimals: 2)
+      |> trim_decimal()
+
+    if formatted == "-0", do: "0", else: formatted
   end
 
   defp delimit_decimal("-" <> rest), do: "-" <> delimit_decimal(rest)
@@ -767,16 +782,29 @@ defmodule ServiceRadarWebNGWeb.SRQLComponents do
 
   @non_finite_float_strings ~w(nan inf +inf -inf infinity +infinity -infinity)
 
+  defp format_pathsense_score_number(col, value) when is_number(value) do
+    cond do
+      value < 0 -> {:text, %{value: "", title: nil}}
+      is_float(value) and value == 0.0 -> format_numeric_cell(col, 0.0)
+      true -> format_numeric_cell(col, value)
+    end
+  end
+
   defp format_pathsense_score_binary(col, value) when is_binary(value) do
     trimmed = String.trim(value)
 
-    if String.downcase(trimmed) in @non_finite_float_strings do
-      {:text, %{value: "", title: nil}}
-    else
-      case Float.parse(trimmed) do
-        {parsed, ""} -> format_numeric_cell(col, parsed)
-        _ -> {:text, %{value: trimmed, title: nil}}
-      end
+    cond do
+      trimmed == "" ->
+        {:text, %{value: "", title: nil}}
+
+      String.downcase(trimmed) in @non_finite_float_strings ->
+        {:text, %{value: "", title: nil}}
+
+      true ->
+        case Float.parse(trimmed) do
+          {parsed, ""} -> format_pathsense_score_number(col, parsed)
+          _ -> {:text, %{value: "", title: nil}}
+        end
     end
   end
 

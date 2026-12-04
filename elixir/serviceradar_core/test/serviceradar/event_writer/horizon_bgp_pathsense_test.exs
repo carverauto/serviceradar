@@ -275,19 +275,64 @@ defmodule ServiceRadar.EventWriter.HorizonBgpPathSenseTest do
       end
     end
 
-    test "F6-T2-02: non-finite, malformed, and non-scalar pathsense_score coerce safely to nil" do
+    test "F6-T2-02: non-finite, malformed, negative, -0.0, and non-scalar pathsense_score coerce safely" do
       for {bad_score, idx} <-
-            Enum.with_index(["NaN", "Infinity", "-Infinity", "invalid", "", %{"v" => 1}, [1.0]]) do
+            Enum.with_index([
+              "NaN",
+              "Infinity",
+              "-Infinity",
+              "1.0e309",
+              -0.5,
+              "-0.5",
+              -1,
+              "-1.0e-5",
+              "invalid",
+              "",
+              %{"v" => 1},
+              [1.0]
+            ]) do
         row = bgp_anomaly_row("bgp-bad-#{idx}", %{"pathsense_score" => bad_score})
         %{bgp_events: [projected]} = HorizonProjection.build_projections([row])
 
         assert is_nil(projected.pathsense_score),
-               "expected nil for malformed pathsense_score #{inspect(bad_score)}, got #{inspect(projected.pathsense_score)}"
+               "expected nil for invalid pathsense_score #{inspect(bad_score)}, got #{inspect(projected.pathsense_score)}"
 
         [encoded] = Rows.encode(:horizon_bgp_events, [projected])
         assert is_nil(encoded["pathsense_score"])
         assert {:ok, _json} = Jason.encode(encoded)
       end
+
+      for {neg_zero, idx} <- Enum.with_index([-0.0, "-0.0"]) do
+        row = bgp_anomaly_row("bgp-neg-zero-#{idx}", %{"pathsense_score" => neg_zero})
+        %{bgp_events: [projected]} = HorizonProjection.build_projections([row])
+        assert projected.pathsense_score === 0.0
+
+        [encoded] = Rows.encode(:horizon_bgp_events, [projected])
+        assert encoded["pathsense_score"] === 0.0
+      end
+
+      [direct_neg, direct_neg_zero] =
+        Rows.encode(:horizon_bgp_events, [
+          %{
+            time: ~U[2026-12-03 16:05:00Z],
+            event_id: "r1",
+            kind: "hijack",
+            level: "critical",
+            prefix: "198.51.100.0/24",
+            pathsense_score: -0.5
+          },
+          %{
+            time: ~U[2026-12-03 16:05:00Z],
+            event_id: "r2",
+            kind: "hijack",
+            level: "critical",
+            prefix: "198.51.100.0/24",
+            pathsense_score: -0.0
+          }
+        ])
+
+      assert is_nil(direct_neg["pathsense_score"])
+      assert direct_neg_zero["pathsense_score"] === 0.0
     end
 
     test "F6-T2-03: absent PathSense keys and explicit nils on anomaly and watchlist encode cleanly as NULL" do
@@ -320,7 +365,7 @@ defmodule ServiceRadar.EventWriter.HorizonBgpPathSenseTest do
       end
     end
 
-    test "F6-T2-04: empty/whitespace strings normalize to nil and >32-byte strings encode safely" do
+    test "F6-T2-04: empty/non-binary strings normalize to nil and >32-byte strings null with telemetry" do
       blank_row =
         bgp_anomaly_row("bgp-blank-str", %{
           "pathsense_band" => "   ",
@@ -331,20 +376,53 @@ defmodule ServiceRadar.EventWriter.HorizonBgpPathSenseTest do
       assert is_nil(blank_projected.pathsense_band)
       assert is_nil(blank_projected.pathsense_model_date)
 
+      non_binary_row =
+        bgp_anomaly_row("bgp-int-str", %{
+          "pathsense_band" => 123,
+          "pathsense_model_date" => 20_261_203
+        })
+
+      %{bgp_events: [non_binary_projected]} =
+        HorizonProjection.build_projections([non_binary_row])
+
+      assert is_nil(non_binary_projected.pathsense_band)
+      assert is_nil(non_binary_projected.pathsense_model_date)
+
+      handler = {__MODULE__, :pathsense_scalar_invalid, System.unique_integer()}
+      parent = self()
+
+      :telemetry.attach(
+        handler,
+        [:serviceradar, :starrocks, :horizon_bgp_events, :scalar_invalid],
+        fn event, measurements, metadata, _ -> send(parent, {event, measurements, metadata}) end,
+        nil
+      )
+
+      on_exit(fn -> :telemetry.detach(handler) end)
+
+      oversized_band = String.duplicate("x", 48)
+      oversized_date = String.duplicate("2", 48)
+
       oversized_row =
         bgp_anomaly_row("bgp-wide-str", %{
-          "pathsense_band" => String.duplicate("x", 48),
-          "pathsense_model_date" => String.duplicate("2", 48)
+          "pathsense_band" => oversized_band,
+          "pathsense_model_date" => oversized_date
         })
 
       %{bgp_events: [wide_projected]} = HorizonProjection.build_projections([oversized_row])
       [encoded] = Rows.encode(:horizon_bgp_events, [wide_projected])
       assert {:ok, _json} = Jason.encode(encoded)
 
-      for col <- ["pathsense_band", "pathsense_model_date"] do
-        val = encoded[col]
-        assert is_nil(val) or (is_binary(val) and byte_size(val) <= 32)
-      end
+      assert is_nil(encoded["pathsense_band"])
+      assert is_nil(encoded["pathsense_model_date"])
+      assert encoded["raw_data"]["pathsense_band"] == oversized_band
+      assert encoded["raw_data"]["pathsense_model_date"] == oversized_date
+
+      assert_received {[:serviceradar, :starrocks, :horizon_bgp_events, :scalar_invalid],
+                       %{bytes: 48, max_bytes: 32}, %{field: "pathsense_band"}}
+
+      assert_received {[:serviceradar, :starrocks, :horizon_bgp_events, :scalar_invalid],
+                       %{bytes: 48, max_bytes: 32}, %{field: "pathsense_model_date"}}
     end
 
     test "F6-T2-06: migration 0047 adds missing columns, skips when already present, and retargets cleanly" do

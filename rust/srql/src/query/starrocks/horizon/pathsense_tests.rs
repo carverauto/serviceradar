@@ -400,3 +400,104 @@ fn t3_horizon_bgp_wildcard_band_score_sort_and_cursor_pagination() {
 
     assert_eq!(back_to_page1.sql, page1.sql);
 }
+
+// ============================================================================
+// Tier 5 (Adversarial Hardening): BUG-O1, BUG-O3, BUG-O4, BUG-O5
+// ============================================================================
+
+#[test]
+fn horizon_bgp_escapes_nul_bytes_in_sql_literals() {
+    let resp = translate_starrocks("in:horizon_bgp pathsense_band:\"unusual\0drop\" limit:5")
+        .expect("NUL byte in text literal should be escaped safely");
+    assert!(
+        !resp.sql.as_bytes().contains(&0),
+        "SQL must never contain raw NUL bytes: {:?}",
+        resp.sql
+    );
+    assert!(
+        resp.sql.contains(r"`pathsense_band` = 'unusual\0drop'"),
+        "expected NUL byte to be escaped as \\0, got: {}",
+        resp.sql
+    );
+
+    let model_query = format!(
+        r#"in:horizon_bgp pathsense_model_date:"2026\\{}1203" limit:5"#,
+        '\0'
+    );
+    let model_resp = translate_starrocks(&model_query)
+        .expect("backslash + NUL byte should remain distinctly escaped");
+    assert!(!model_resp.sql.as_bytes().contains(&0));
+    assert!(
+        model_resp
+            .sql
+            .contains(r"`pathsense_model_date` = '2026\\\01203'"),
+        "unexpected escaping: {}",
+        model_resp.sql
+    );
+}
+
+#[test]
+fn horizon_bgp_canonicalizes_negative_zero_pathsense_score() {
+    let eq_resp = translate_starrocks("in:horizon_bgp pathsense_score:-0.0 limit:5")
+        .expect("-0.0 should canonicalize cleanly");
+    assert!(
+        eq_resp.sql.contains("`pathsense_score` = 0"),
+        "expected canonicalized = 0, got: {}",
+        eq_resp.sql
+    );
+    assert!(
+        !eq_resp.sql.contains("= -0"),
+        "SQL must never emit = -0: {}",
+        eq_resp.sql
+    );
+
+    let gte_resp = translate_starrocks("in:horizon_bgp pathsense_score:>=-0.0 limit:5")
+        .expect(">=-0.0 should canonicalize cleanly");
+    assert!(
+        gte_resp.sql.contains("`pathsense_score` >= 0"),
+        "expected canonicalized >= 0, got: {}",
+        gte_resp.sql
+    );
+    assert!(!gte_resp.sql.contains(">= -0"));
+}
+
+#[test]
+fn horizon_bgp_rejects_negated_range_comparisons() {
+    for query in [
+        "in:horizon_bgp !pathsense_score:>0.5 limit:5",
+        "in:horizon_bgp !pathsense_score:>=0.5 limit:5",
+        "in:horizon_bgp !pathsense_score:<0.5 limit:5",
+        "in:horizon_bgp !pathsense_score:<=0.5 limit:5",
+    ] {
+        assert!(
+            matches!(
+                translate_starrocks(query),
+                Err(ServiceError::InvalidRequest(_))
+            ),
+            "expected InvalidRequest for negated range query '{query}'"
+        );
+    }
+}
+
+#[test]
+fn horizon_bgp_negated_pathsense_score_preserves_null_rows() {
+    let score_neq = translate_starrocks("in:horizon_bgp !pathsense_score:0.5 limit:5")
+        .expect("!pathsense_score:0.5 should translate");
+    assert!(
+        score_neq
+            .sql
+            .contains("(`pathsense_score` IS NULL OR `pathsense_score` <> 0.5)"),
+        "expected NULL-preserving negation for pathsense_score, got: {}",
+        score_neq.sql
+    );
+
+    let band_neq = translate_starrocks("in:horizon_bgp !pathsense_band:unusual limit:5")
+        .expect("!pathsense_band:unusual should translate");
+    assert!(
+        band_neq
+            .sql
+            .contains("(`pathsense_band` IS NULL OR `pathsense_band` != 'unusual')"),
+        "expected NULL-preserving negation for pathsense_band, got: {}",
+        band_neq.sql
+    );
+}

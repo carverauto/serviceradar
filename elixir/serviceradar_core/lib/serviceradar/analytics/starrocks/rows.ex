@@ -249,7 +249,7 @@ defmodule ServiceRadar.Analytics.StarRocks.Rows do
       "caida_leak_inference" => stringify(value(row, :caida_leak_inference)),
       "watchlist_id" => stringify(value(row, :watchlist_id)),
       "client_label" => stringify(value(row, :client_label)),
-      "pathsense_score" => value(row, :pathsense_score),
+      "pathsense_score" => non_negative_float(value(row, :pathsense_score)),
       "pathsense_band" =>
         identifier(:horizon_bgp_events, :pathsense_band, value(row, :pathsense_band)),
       "pathsense_model_date" =>
@@ -863,6 +863,12 @@ defmodule ServiceRadar.Analytics.StarRocks.Rows do
   defp sum_pair(a, nil) when is_integer(a), do: a
   defp sum_pair(nil, b) when is_integer(b), do: b
   defp sum_pair(_, _), do: nil
+
+  defp non_negative_float(nil), do: nil
+  defp non_negative_float(val) when is_float(val) and val > 0.0, do: val
+  defp non_negative_float(val) when is_float(val) and val == 0.0, do: 0.0
+  defp non_negative_float(val) when is_integer(val) and val >= 0, do: val * 1.0
+  defp non_negative_float(_), do: nil
 
   defp stringify(nil), do: nil
   defp stringify(value) when is_binary(value), do: value

@@ -36,6 +36,19 @@ defmodule ServiceRadarWebNGWeb.EventLive.HorizonBgpSummaryTest do
                "raw_data" => ~s({"pathsense_score":"NaN"})
              }) == false
 
+      assert Show.horizon_bgp_event?(%{
+               "log_name" => "syslog.auth",
+               "unmapped" => %{"pathsense_score" => -0.5}
+             }) == false
+
+      assert Show.horizon_bgp_event?(%{
+               "log_name" => "syslog.auth",
+               "raw_data" => ~s({"pathsense_score":"-1.0e-5"})
+             }) == false
+
+      assert Show.horizon_bgp_event?(%{"pathsense_band" => "unusual"}) == true
+      assert Show.horizon_bgp_event?(%{"pathsense_score" => -0.0}) == true
+
       assert Show.horizon_bgp_event?(nil) == false
       assert Show.horizon_bgp_event?("horizon.bgp_anomaly") == false
     end
@@ -158,6 +171,100 @@ defmodule ServiceRadarWebNGWeb.EventLive.HorizonBgpSummaryTest do
 
         assert html =~ css_class
       end
+    end
+
+    test "normalizes signed zero scores to 0 and rejects negative scores" do
+      for score <- [-0.0, "-0.0"] do
+        facts =
+          Show.horizon_bgp_facts(%{
+            "log_name" => "horizon.bgp_anomaly",
+            "unmapped" => %{"pathsense_band" => "reference", "pathsense_score" => score}
+          })
+
+        assert facts.pathsense_score == "0"
+
+        html =
+          render_component(&Show.horizon_bgp_summary/1,
+            event: %{
+              "log_name" => "horizon.bgp_anomaly",
+              "unmapped" => %{"pathsense_band" => "reference", "pathsense_score" => score}
+            }
+          )
+
+        assert html =~ ~r/<span[^>]*title="0"[^>]*>\s*0\s*<\/span>/
+        refute html =~ ~r/>\s*-0(?:\.0)?\s*</
+        refute html =~ ~s(title="-0")
+      end
+
+      for bad_score <- [-0.5, "-0.5", -1.0e-5, "-1.0e-5"] do
+        facts =
+          Show.horizon_bgp_facts(%{
+            "log_name" => "horizon.bgp_anomaly",
+            "unmapped" => %{"pathsense_band" => "uncalibrated", "pathsense_score" => bad_score}
+          })
+
+        assert is_nil(facts.pathsense_score)
+
+        html =
+          render_component(&Show.horizon_bgp_summary/1,
+            event: %{
+              "log_name" => "horizon.bgp_anomaly",
+              "unmapped" => %{"pathsense_band" => "uncalibrated", "pathsense_score" => bad_score}
+            }
+          )
+
+        refute html =~ ~r/>\s*-0(?:\.0)?\s*</
+        refute html =~ "-0.5"
+        refute html =~ ~s(title="-0")
+        assert html =~ "—"
+      end
+    end
+
+    test "supports mixed unmapped/raw_data and top-level horizon_bgp row fields" do
+      mixed_facts =
+        Show.horizon_bgp_facts(%{
+          "log_name" => "horizon.bgp_anomaly",
+          "unmapped" => %{"pathsense_score" => 0.72, "covering_prefix" => "198.51.100.0/24"},
+          "raw_data" => ~s({"pathsense_band":"unusual","pathsense_model_date":"20261203"})
+        })
+
+      assert mixed_facts.has_pathsense? == true
+      assert mixed_facts.prefix == "198.51.100.0/24"
+      assert mixed_facts.pathsense_score == "0.72"
+      assert mixed_facts.pathsense_band == "unusual"
+      assert mixed_facts.pathsense_model_date == "20261203"
+
+      flat_row = %{
+        "event_id" => "bgp-flat-1",
+        "kind" => "hijack",
+        "level" => "critical",
+        "prefix" => "203.0.113.0/24",
+        "origin_asn" => 64_512,
+        "as_path" => [64_500, 64_512],
+        "rpki_status" => "invalid",
+        "caida_leak_inference" => "none",
+        "watchlist_id" => "wl-edge-1",
+        "client_label" => "Prod Edge",
+        "pathsense_score" => 0.88,
+        "pathsense_band" => "unusual",
+        "pathsense_model_date" => "20261203"
+      }
+
+      flat_facts = Show.horizon_bgp_facts(flat_row)
+      assert flat_facts.has_pathsense? == true
+      assert flat_facts.prefix == "203.0.113.0/24"
+      assert flat_facts.origin_asn == "AS64512"
+      assert flat_facts.as_path == "64500 → 64512"
+      assert flat_facts.client_label == "Prod Edge"
+      assert flat_facts.pathsense_score == "0.88"
+      assert flat_facts.pathsense_band == "unusual"
+      assert flat_facts.pathsense_model_date == "20261203"
+
+      html = render_component(&Show.horizon_bgp_summary/1, event: flat_row)
+      assert html =~ "Horizon PathSense"
+      assert html =~ "203.0.113.0/24"
+      assert html =~ "0.88"
+      assert html =~ "unusual"
     end
   end
 end

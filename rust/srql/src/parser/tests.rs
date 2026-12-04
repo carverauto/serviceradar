@@ -1201,3 +1201,20 @@ fn an_escaped_quote_does_not_end_the_token() {
     );
     assert_eq!(ast.limit, Some(5));
 }
+
+#[test]
+fn rejects_negated_range_comparisons() {
+    for query in [
+        "in:horizon_bgp !pathsense_score:>0.5",
+        "in:horizon_bgp !pathsense_score:>=0.5",
+        "in:horizon_bgp !pathsense_score:<0.5",
+        "in:horizon_bgp !pathsense_score:<=0.5",
+        "in:logs !severity_number:>10",
+    ] {
+        let err = parse(query).unwrap_err();
+        assert!(
+            matches!(err, ServiceError::InvalidRequest(_)),
+            "expected InvalidRequest for '{query}', got {err:?}"
+        );
+    }
+}

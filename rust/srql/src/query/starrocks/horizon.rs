@@ -200,7 +200,13 @@ fn integer_filter_sql<T: std::fmt::Display>(
 fn float_filter_sql(field: &str, filter: &Filter) -> Result<String> {
     let sql_op = numeric_op_sql(field, &filter.op, false)?;
     let value = parse_f64(filter.value.as_scalar()?)?;
-    Ok(format!("{} {sql_op} {value}", quoted(field)))
+    let col = quoted(field);
+    let predicate = format!("{col} {sql_op} {value}");
+    if matches!(filter.op, FilterOp::NotEq) {
+        Ok(format!("({col} IS NULL OR {predicate})"))
+    } else {
+        Ok(predicate)
+    }
 }
 
 fn numeric_op_sql(field: &str, op: &FilterOp, allow_lists: bool) -> Result<&'static str> {
@@ -265,6 +271,7 @@ fn parse_f64(raw: &str) -> Result<f64> {
     raw.parse::<f64>()
         .ok()
         .filter(|value| value.is_finite())
+        .map(|value| if value == 0.0 { 0.0 } else { value })
         .ok_or_else(|| ServiceError::InvalidRequest(format!("invalid float '{raw}'")))
 }
 
