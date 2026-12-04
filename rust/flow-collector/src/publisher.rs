@@ -1002,7 +1002,8 @@ impl Publisher {
     async fn connect_once(
         &mut self,
     ) -> Result<(Client, jetstream::Context, jetstream::Context, Duration)> {
-        let mut options = ConnectOptions::new();
+        let mut options =
+            serviceradar_cert_policy::nats::prefer_hybrid_key_exchange(ConnectOptions::new());
 
         if let Some(sec) = &self.config.security {
             match sec.mode {

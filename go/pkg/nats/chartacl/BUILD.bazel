@@ -15,12 +15,16 @@ go_test(
         "//helm/serviceradar:Chart.yaml",
         "//helm/serviceradar:chart_files",
         "//helm/serviceradar:helm_unittest_binary",
+        "//rust/flow-collector",
         "//rust/log-collector",
+        "//rust/trapd",
     ],
     env = {
         "SERVICERADAR_CHART_YAML": "$(rlocationpath //helm/serviceradar:Chart.yaml)",
+        "SERVICERADAR_FLOW_COLLECTOR_BINARY": "$(rlocationpath //rust/flow-collector)",
         "SERVICERADAR_LOG_COLLECTOR_BINARY": "$(rlocationpath //rust/log-collector)",
         "SERVICERADAR_HELM_UNITTEST_BINARY": "$(rlocationpath //helm/serviceradar:helm_unittest_binary)",
+        "SERVICERADAR_TRAPD_BINARY": "$(rlocationpath //rust/trapd)",
     },
     deps = [
         "@com_github_nats_io_jwt_v2//:jwt",

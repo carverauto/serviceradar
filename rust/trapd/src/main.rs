@@ -118,7 +118,9 @@ async fn main() -> Result<()> {
     let socket = UdpSocket::bind(&cfg.listen_addr).await?;
 
     let creds_path = cfg.nats_creds_path();
-    let mut options = async_nats::ConnectOptions::new();
+    let mut options = serviceradar_cert_policy::nats::prefer_hybrid_key_exchange(
+        async_nats::ConnectOptions::new(),
+    );
     if let Some(creds_path) = &creds_path {
         options = options.credentials_file(creds_path).await?;
     }
