@@ -255,7 +255,9 @@ configured, which applies the signed fingerprint allowlist.
 
 For an existing TCP cluster, schedule a control-plane interruption. A TLS node
 cannot join a TCP node, so an ordinary rolling update can leave two active
-clusters running the same work. Use this cutover:
+clusters running the same work. Use the staged cutover below for the Git-sourced
+demo and for Helm installations with both `flowCollector.enabled=true` and
+`nats.certificateAuthorization.enabled=true`. For other Helm installations:
 
 1. Record the current deployment revision, intended replica counts, image pins,
    cluster membership, and NATS and ingestion health. Check that each role's
@@ -266,17 +268,13 @@ clusters running the same work. Use this cutover:
    pods to terminate before starting TLS peers. Leave CNPG and NATS running.
 3. Apply the chart with `distributionTls.enabled=true` and restore the recorded
    replica counts. The mandatory ConfigMap volume prevents a pod from starting
-   before its TLS options are available. If both `flowCollector.enabled=true`
-   and `nats.certificateAuthorization.enabled=true`, do not run `helm upgrade`
-   while Core is stopped; use the staged procedure below instead.
+   before its TLS options are available.
 4. Verify `inet_tls` and every expected Erlang distribution peer from the new
    pods. Read the negotiated group on a live TLS socket, then exercise an RPC and
    confirm ingestion advances after the cutover.
 5. If the previous transport must be restored, stop all three roles again before
-   reverting the flag and starting the old configuration (or use the staged
-   rollback order below when both `flowCollector.enabled=true` and
-   `nats.certificateAuthorization.enabled=true`). Check cluster membership and
-   ingestion after recovery.
+   reverting the flag and starting the old configuration. Check cluster
+   membership and ingestion after recovery.
 
 For Helm installations with both `flowCollector.enabled=true` and
 `nats.certificateAuthorization.enabled=true`, and for the Git-sourced demo,
@@ -285,7 +283,9 @@ running `helm upgrade` or an Argo sync while Core is stopped stalls in the
 certificate authorization requires Core before the Deployments are updated. Use
 this staged sequence instead:
 
-1. Render the target manifests with `distributionTls.enabled=true` before
+1. Record the current revision, replica counts, image pins, and cluster and
+   ingestion health. Check the role certificates and runtime as in step 1 above.
+   Render the target manifests with `distributionTls.enabled=true` before
    stopping the cluster. On the Git-sourced demo, finish any running Argo sync
    first and keep the deployment PR open while stopping the three roles.
 2. Stop all Core, Web-NG, and Agent Gateway replicas and wait for the old pods
@@ -303,7 +303,8 @@ this staged sequence instead:
 5. Complete reconciliation with Core running: run `helm upgrade` with
    `distributionTls.enabled=true` (for Helm releases) or merge the deployment PR
    so Argo reconciles the same configuration (for the Git-sourced demo). Normal
-   hooks then run with Core available.
+   hooks then run with Core available. After reconciliation, recheck transport,
+   cluster membership, and ingestion.
 
 Use the same staged ordering for a transport rollback when those hooks are
 active: stop all three roles and wait for TLS pods to terminate (keeping any
@@ -314,9 +315,8 @@ TCP cluster membership and Core availability before running `helm upgrade` with
 removes the Helm-owned `serviceradar-distribution-tls` ConfigMap) or merging the
 rollback PR.
 
-Keep the demo opt-in in `helm/serviceradar/values-demo.yaml` on the source
-branch used for releases. Stable release promotion replaces the deployment
-branch with the released commit.
+See [Demo Handoff](./RELEASE_PUBLISHING.md#demo-handoff) for preserving the
+transport setting during release promotion.
 
 ## Local mTLS ERTS Cluster (web-ng + agent-gateway)
 
