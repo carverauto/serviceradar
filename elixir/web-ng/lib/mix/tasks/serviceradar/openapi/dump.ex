@@ -21,8 +21,10 @@ defmodule Mix.Tasks.Serviceradar.Openapi.Dump do
 
   ## Options
 
-    * `--check` - do not write; compare the freshly generated spec against the
-      committed file and exit non-zero (with a diff hint) if they differ.
+    * `--check` - compare the committed JSON document with the generated spec
+      without writing the file. The check ignores whitespace and object key
+      order, preserves array order, and exits non-zero on invalid JSON,
+      duplicate object keys, or differences in content.
     * `--path PATH` - override the output path
       (default: `priv/static/openapi.json`, relative to the web-ng project root).
   """

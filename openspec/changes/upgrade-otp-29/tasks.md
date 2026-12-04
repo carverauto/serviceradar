@@ -1,6 +1,6 @@
 # Tasks
 
-- [x] 1. Pin OTP 29.1.3 and the matching Elixir 1.20.5 build across Bazel toolchains, release payloads, and ServiceRadar application/container CI and developer setup (excluding the independently tagged Palisade and ServiceRadar UI Hex package publishing gates, which retain OTP 28.1).
+- [x] 1. Pin OTP 29.1.3 and the matching Elixir 1.20.5 build across Bazel toolchains, release payloads, and ServiceRadar application/container CI and developer setup. See the [proposal scope](proposal.md#impact) for the independently tagged Hex publishing gates.
 - [x] 2. Package OpenSSL 3.5 and the matching OTP crypto NIFs in the Elixir images.
 - [ ] 3. Run remote unit, integration, quality, and release packaging checks with compiler warnings fatal.
 - [ ] 4. Publish signed commit images. Verify boot, native library loading, and the runtime and OpenSSL versions for supported release architectures. Verify NATS TLS negotiation and reconnect with a JetStream round trip.
