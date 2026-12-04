@@ -138,7 +138,10 @@ spec:
                 if [ "$enabled" = "true" ] && [ -z "$enabled_from" ] && [ "$optfile" = "/etc/serviceradar/distribution/ssl_dist.conf" ] && [ -z "$optfile_from" ]; then
                   return 0
                 fi
-                if [ -n "$managed_url" ] && [ -z "$managed_url_from" ] && [ -n "$managed_key" ] && [ -z "$managed_key_from" ]; then
+                if [ -n "$managed_url" ] && [ -z "$managed_url_from" ]; then
+                  return 0
+                fi
+                if [ -n "$managed_key" ] && [ -z "$managed_key_from" ]; then
                   return 0
                 fi
                 return 1
