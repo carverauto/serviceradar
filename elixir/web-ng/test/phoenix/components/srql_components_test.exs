@@ -344,7 +344,10 @@ defmodule ServiceRadarWebNGWeb.Components.SRQLComponentsTest do
           %{"pathsense_score" => 0.873412},
           %{"pathsense_score" => "0.4200"},
           %{"pathsense_score" => nil},
-          %{"pathsense_score" => "n/a"}
+          %{"pathsense_score" => "n/a"},
+          %{"pathsense_score" => "NaN"},
+          %{"pathsense_score" => "Infinity"},
+          %{"pathsense_score" => "-Infinity"}
         ]
       )
 
@@ -353,8 +356,10 @@ defmodule ServiceRadarWebNGWeb.Components.SRQLComponentsTest do
     texts = Enum.map(cells, &String.trim(LazyHTML.text(&1)))
     titles = LazyHTML.attribute(cells, "title")
 
-    assert texts == ["0.8734", "0.42", "", "n/a"]
+    assert texts == ["0.8734", "0.42", "", "n/a", "", "", ""]
     assert Enum.at(titles, 0) == "0.873412"
+    refute html =~ "NaN"
+    refute html =~ "Infinity"
   end
 
   defp badge_variant_class(class_attr) do

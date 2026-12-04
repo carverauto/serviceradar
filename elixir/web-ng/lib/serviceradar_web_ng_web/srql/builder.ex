@@ -435,12 +435,14 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
 
   defp allowed_sort_fields(entity) do
     case Catalog.entity(entity) do
-      %{id: id} when id in ["devices", "gateways"] ->
-        if id == "gateways" do
-          ["last_seen", "gateway_id", "status", "agent_count", "checker_count"]
-        else
-          ["last_seen", "hostname", "ip", "uid", "is_available"]
-        end
+      %{id: "gateways"} ->
+        ["last_seen", "gateway_id", "status", "agent_count", "checker_count"]
+
+      %{id: "devices"} ->
+        ["last_seen", "hostname", "ip", "uid", "is_available"]
+
+      %{id: "horizon_bgp"} ->
+        ["time", "kind", "level", "origin_asn", "pathsense_score"]
 
       _ ->
         nil

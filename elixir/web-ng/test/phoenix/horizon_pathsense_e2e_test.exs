@@ -17,6 +17,7 @@ defmodule ServiceRadarWebNG.HorizonPathSenseE2ETest do
   alias ServiceRadar.EventWriter.Processors.Events
   alias ServiceRadar.EventWriter.Processors.HorizonProjection
   alias ServiceRadarSRQL.Native
+  alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.Mcp.Docs
   alias ServiceRadarWebNG.SRQL
   alias ServiceRadarWebNGWeb.BGPLive.Index, as: BGPLiveIndex
@@ -101,6 +102,13 @@ defmodule ServiceRadarWebNG.HorizonPathSenseE2ETest do
     |> String.split(",")
     |> Enum.map(fn col -> col |> String.trim() |> String.trim("`") end)
     |> Enum.sort()
+  end
+
+  defp table_header_names(html, table_selector \\ "table") do
+    html
+    |> LazyHTML.from_fragment()
+    |> LazyHTML.query("#{table_selector} thead th")
+    |> Enum.map(&(&1 |> LazyHTML.text() |> String.trim()))
   end
 
   # ----------------------------------------------------------------------------
@@ -246,28 +254,36 @@ defmodule ServiceRadarWebNG.HorizonPathSenseE2ETest do
       refute html =~ ~s(phx-hook="UserTime")
     end
 
-    test "F7-T1-05: Dashboard QueryResults and Table plugin render horizon_bgp PathSense rows" do
-      rows = [
-        %{
-          "time" => "2026-12-03T16:05:00Z",
-          "kind" => "hijack",
-          "prefix" => "198.51.100.0/24",
-          "origin_asn" => 64_512,
-          "pathsense_band" => "unusual",
-          "pathsense_score" => 0.94,
-          "pathsense_model_date" => "20261203"
-        }
-      ]
+    test "F7-T1-05: Dashboard QueryResults and Table plugin render all 15 horizon_bgp PathSense columns in canonical order" do
+      %{bgp_events: [projected]} =
+        HorizonProjection.build_projections([
+          bgp_anomaly_row("bgp-t1-05", %{
+            "pathsense_band" => "unusual",
+            "pathsense_score" => 0.94,
+            "pathsense_model_date" => "20261203"
+          })
+        ])
+
+      rows = Rows.encode(:horizon_bgp_events, [projected])
+      assert map_size(hd(rows)) == 15
+
+      %{"viz" => viz} = translate_starrocks!("in:horizon_bgp limit:10")
+      expected_cols = Enum.map(viz["columns"], & &1["name"])
+      assert length(expected_cols) == 15
+      assert Enum.at(expected_cols, 11) == "pathsense_score"
+      assert Enum.at(expected_cols, 12) == "pathsense_band"
+      assert Enum.at(expected_cols, 13) == "pathsense_model_date"
 
       qr_html =
         render_component(&QueryResults.render/1,
           rows: rows,
-          srql: %{error: nil, pagination: %{}, query: "in:horizon_bgp limit:10"},
+          srql: %{error: nil, pagination: %{}, viz: viz, query: "in:horizon_bgp limit:10"},
           limit: 10,
           current_page: 1,
           timezone: "Etc/UTC"
         )
 
+      assert table_header_names(qr_html, "#dashboard-query-table") == expected_cols
       assert qr_html =~ "198.51.100.0/24"
       assert qr_html =~ "unusual"
       assert qr_html =~ "0.94"
@@ -277,15 +293,10 @@ defmodule ServiceRadarWebNG.HorizonPathSenseE2ETest do
       {:ok, panel_assigns} =
         DashboardTablePlugin.build(%{
           "results" => rows,
-          "columns" => [
-            "kind",
-            "prefix",
-            "origin_asn",
-            "pathsense_band",
-            "pathsense_score",
-            "pathsense_model_date"
-          ]
+          "viz" => viz
         })
+
+      assert panel_assigns.columns == expected_cols
 
       plugin_html =
         render_component(DashboardTablePlugin,
@@ -293,39 +304,109 @@ defmodule ServiceRadarWebNG.HorizonPathSenseE2ETest do
           panel_assigns: Map.put(panel_assigns, :timezone, "Etc/UTC")
         )
 
+      assert table_header_names(plugin_html, "#panel-bgp-ps-plugin-table") == expected_cols
       assert plugin_html =~ "pathsense_band"
       assert plugin_html =~ "pathsense_score"
+      assert plugin_html =~ "pathsense_model_date"
       assert plugin_html =~ "unusual"
       assert plugin_html =~ "0.94"
       assert plugin_html =~ "20261203"
     end
 
-    test "F7-T1-06: BGPLive.Index renders cleanly without regression" do
-      html =
-        render_component(&BGPLiveIndex.render/1,
-          flash: %{},
-          current_scope: %{
-            user: %{email: "operator@example.com", role: :operator, timezone: "Etc/UTC"}
-          },
-          srql: %{enabled: false, page_path: "/observability/bgp"},
-          bgp_live?: false,
-          has_data: false,
-          time_range: "last_1h",
-          source_protocol: nil,
-          selected_as: nil,
-          selected_community: nil,
-          data_sources: [],
-          traffic_timeseries: %{series: [], data: []},
-          traffic_data: [],
-          max_bytes: 1,
-          communities: [],
-          path_diversity: %{unique_paths: 0, avg_path_length: 0.0, hop_distribution: %{}},
-          topology: [],
-          as_path_details: [],
-          prefix_analysis: []
+    test "F7-T1-06: BGPLive.Index gates and links #bgp-horizon-events-link to translatable horizon_bgp query" do
+      prev = Application.get_env(:serviceradar_core, StarRocks)
+
+      on_exit(fn ->
+        if prev == nil do
+          Application.delete_env(:serviceradar_core, StarRocks)
+        else
+          Application.put_env(:serviceradar_core, StarRocks, prev)
+        end
+      end)
+
+      base_assigns = [
+        flash: %{},
+        srql: %{enabled: false, page_path: "/observability/bgp"},
+        bgp_live?: false,
+        has_data: false,
+        time_range: "last_1h",
+        source_protocol: nil,
+        selected_as: nil,
+        selected_community: nil,
+        data_sources: [],
+        traffic_timeseries: %{series: [], data: []},
+        traffic_data: [],
+        max_bytes: 1,
+        communities: [],
+        path_diversity: %{unique_paths: 0, avg_path_length: 0.0, hop_distribution: %{}},
+        topology: [],
+        as_path_details: [],
+        prefix_analysis: []
+      ]
+
+      user = %{email: "operator@example.com", role: :operator, timezone: "Etc/UTC"}
+
+      Application.put_env(
+        :serviceradar_core,
+        StarRocks,
+        Keyword.put(prev || [], :enabled, false)
+      )
+
+      disabled_html =
+        render_component(
+          &BGPLiveIndex.render/1,
+          Keyword.put(base_assigns, :current_scope, %Scope{
+            user: user,
+            permissions: MapSet.new(["observability.events.view"])
+          })
         )
 
-      assert html =~ "BGP Routing"
+      assert disabled_html =~ "BGP Routing"
+      refute disabled_html =~ "bgp-horizon-events-link"
+
+      Application.put_env(
+        :serviceradar_core,
+        StarRocks,
+        Keyword.put(prev || [], :enabled, true)
+      )
+
+      unauthorized_html =
+        render_component(
+          &BGPLiveIndex.render/1,
+          Keyword.put(base_assigns, :current_scope, %Scope{
+            user: user,
+            permissions: MapSet.new(["observability.traces.view"])
+          })
+        )
+
+      refute unauthorized_html =~ "bgp-horizon-events-link"
+
+      enabled_html =
+        render_component(
+          &BGPLiveIndex.render/1,
+          Keyword.put(base_assigns, :current_scope, %Scope{
+            user: user,
+            permissions: MapSet.new(["observability.events.view"])
+          })
+        )
+
+      assert enabled_html =~ "BGP Routing"
+
+      [link] =
+        enabled_html
+        |> LazyHTML.from_fragment()
+        |> LazyHTML.query("#bgp-horizon-events-link")
+        |> Enum.to_list()
+
+      href = link |> LazyHTML.attribute("href") |> List.first()
+      assert is_binary(href)
+      assert String.starts_with?(href, "/dashboard?q=in%3Ahorizon_bgp")
+
+      %{"q" => target_query} = URI.decode_query(URI.parse(href).query)
+      assert target_query == "in:horizon_bgp time:last_24h sort:time:desc"
+
+      %{"sql" => sql} = translate_starrocks!(target_query)
+      assert sql =~ "FROM serviceradar.horizon_bgp_events"
     end
   end
 
@@ -423,7 +504,9 @@ defmodule ServiceRadarWebNG.HorizonPathSenseE2ETest do
       refute empty_html =~ "undefined"
 
       for {bad_val, allowed_texts} <- [
-            {"NaN", ["", "—", "NaN"]},
+            {"NaN", ["", "—"]},
+            {"Infinity", ["", "—"]},
+            {"-Infinity", ["", "—"]},
             {-0.01, ["", "—", "-0.01"]}
           ] do
         html =
@@ -437,6 +520,8 @@ defmodule ServiceRadarWebNG.HorizonPathSenseE2ETest do
         assert badge_classes_for(html) == []
         refute html =~ ~s(phx-hook="UserTime")
         refute html =~ "undefined"
+        refute html =~ "NaN"
+        refute html =~ "Infinity"
         text = html |> LazyHTML.from_fragment() |> LazyHTML.text() |> String.trim()
         assert text in allowed_texts
       end
@@ -519,6 +604,14 @@ defmodule ServiceRadarWebNG.HorizonPathSenseE2ETest do
       assert rebuilt_sql =~ "`pathsense_band` = 'unusual'"
       assert rebuilt_sql =~ "`pathsense_score` >= 0.5"
 
+      score_sorted = Builder.update(state, %{"sort_field" => "pathsense_score"})
+      assert score_sorted["sort_field"] == "pathsense_score"
+      %{"sql" => score_sorted_sql} = translate_starrocks!(Builder.build(score_sorted))
+      assert score_sorted_sql =~ "ORDER BY `pathsense_score`"
+
+      invalid_sorted = Builder.update(state, %{"sort_field" => "pathsense_band"})
+      assert invalid_sorted["sort_field"] == "time"
+
       # Nullable PathSense fields on minimal OCSF events must not break Catalog enums contract.
       %{bgp_events: [minimal]} = HorizonProjection.build_projections([bgp_anomaly_row("bgp-min-1")])
       string_row = Map.new(minimal, fn {k, v} -> {Atom.to_string(k), v} end)
@@ -529,14 +622,15 @@ defmodule ServiceRadarWebNG.HorizonPathSenseE2ETest do
       end
     end
 
-    test "T3-03: viz::horizon::bgp_events columns drive SRQLComponents.srql_results_table/1" do
-      %{"viz" => %{"columns" => viz_cols}} =
+    test "T3-03: viz::horizon::bgp_events columns drive SRQLComponents, QueryResults, and DashboardTablePlugin without truncation" do
+      %{"viz" => %{"columns" => viz_cols} = viz} =
         translate_starrocks!("in:horizon_bgp pathsense_band:unusual limit:10")
 
       col_names = Enum.map(viz_cols, & &1["name"])
-      assert "pathsense_score" in col_names
-      assert "pathsense_band" in col_names
-      assert "pathsense_model_date" in col_names
+      assert length(col_names) == 15
+      assert Enum.at(col_names, 11) == "pathsense_score"
+      assert Enum.at(col_names, 12) == "pathsense_band"
+      assert Enum.at(col_names, 13) == "pathsense_model_date"
 
       %{bgp_events: [projected]} =
         HorizonProjection.build_projections([
@@ -548,6 +642,7 @@ defmodule ServiceRadarWebNG.HorizonPathSenseE2ETest do
         ])
 
       [encoded] = Rows.encode(:horizon_bgp_events, [projected])
+      assert map_size(encoded) == 15
 
       html =
         render_component(&SRQLComponents.srql_results_table/1,
@@ -557,11 +652,45 @@ defmodule ServiceRadarWebNG.HorizonPathSenseE2ETest do
           rows: [encoded]
         )
 
+      assert table_header_names(html, "#t3-viz-table") == col_names
       assert html =~ ~s(phx-hook="UserTime")
       assert html =~ "unusual"
       assert html =~ "0.875"
       assert html =~ "20261203"
       assert html =~ "sr-ui-badge"
+
+      qr_html =
+        render_component(&QueryResults.render/1,
+          rows: [encoded],
+          srql: %{
+            error: nil,
+            pagination: %{},
+            viz: viz,
+            query: "in:horizon_bgp pathsense_band:unusual limit:10"
+          },
+          limit: 10,
+          current_page: 1,
+          timezone: "America/Chicago"
+        )
+
+      assert table_header_names(qr_html, "#dashboard-query-table") == col_names
+      assert qr_html =~ "unusual"
+      assert qr_html =~ "0.875"
+      assert qr_html =~ "20261203"
+
+      {:ok, panel_assigns} = DashboardTablePlugin.build(%{"results" => [encoded], "viz" => viz})
+      assert panel_assigns.columns == col_names
+
+      plugin_html =
+        render_component(DashboardTablePlugin,
+          id: "t3-plugin-table",
+          panel_assigns: Map.put(panel_assigns, :timezone, "America/Chicago")
+        )
+
+      assert table_header_names(plugin_html, "#panel-t3-plugin-table-table") == col_names
+      assert plugin_html =~ "unusual"
+      assert plugin_html =~ "0.875"
+      assert plugin_html =~ "20261203"
     end
 
     test "T3-04: SRQL cookbook documents horizon_bgp PathSense fields and recipes translate" do

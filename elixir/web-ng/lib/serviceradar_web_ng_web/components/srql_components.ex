@@ -765,12 +765,18 @@ defmodule ServiceRadarWebNGWeb.SRQLComponents do
     %{label: value, variant: variant}
   end
 
+  @non_finite_float_strings ~w(nan inf +inf -inf infinity +infinity -infinity)
+
   defp format_pathsense_score_binary(col, value) when is_binary(value) do
     trimmed = String.trim(value)
 
-    case Float.parse(trimmed) do
-      {parsed, ""} -> format_numeric_cell(col, parsed)
-      _ -> {:text, %{value: trimmed, title: nil}}
+    if String.downcase(trimmed) in @non_finite_float_strings do
+      {:text, %{value: "", title: nil}}
+    else
+      case Float.parse(trimmed) do
+        {parsed, ""} -> format_numeric_cell(col, parsed)
+        _ -> {:text, %{value: trimmed, title: nil}}
+      end
     end
   end
 

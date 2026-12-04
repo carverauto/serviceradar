@@ -256,3 +256,100 @@ fn horizon_bgp_real_world_scenarios_translate_cleanly() {
     .expect("unscored scenario should translate");
     assert!(unscored.sql.contains("`pathsense_band` = 'unscored'"));
 }
+
+// ============================================================================
+// Tier 3 (F6): Cross-Feature Pairwise Integration Tests
+// ============================================================================
+
+#[test]
+fn t3_horizon_bgp_spec_columns_match_select_and_viz_in_exact_order() {
+    let resp = translate_starrocks("in:horizon_bgp limit:5").expect("should translate horizon_bgp");
+
+    let select_body = resp
+        .sql
+        .strip_prefix("SELECT ")
+        .and_then(|rest| rest.split(" FROM ").next())
+        .expect("SQL should start with SELECT <cols> FROM");
+    let select_cols: Vec<&str> = select_body
+        .split(',')
+        .map(|col| col.trim().trim_matches('`'))
+        .collect();
+
+    assert_eq!(select_cols.as_slice(), super::specs::BGP_SPEC.columns);
+    assert_eq!(select_cols.len(), 15);
+    assert_eq!(select_cols[11], "pathsense_score");
+    assert_eq!(select_cols[12], "pathsense_band");
+    assert_eq!(select_cols[13], "pathsense_model_date");
+
+    let viz = resp.viz.expect("should include viz metadata");
+    let viz_cols: Vec<&str> = viz.columns.iter().map(|col| col.name.as_str()).collect();
+    assert_eq!(viz_cols.as_slice(), super::specs::BGP_SPEC.columns);
+}
+
+#[test]
+fn t3_horizon_bgp_wildcard_band_score_sort_and_cursor_pagination() {
+    let config = AppConfig::embedded("postgres://localhost/serviceradar".to_string());
+    let query = "in:horizon_bgp pathsense_band:%usu% pathsense_score:>=0.5 sort:pathsense_score:desc limit:2";
+
+    let page1 = translate_request(
+        &config,
+        QueryRequest {
+            query: query.to_string(),
+            limit: Some(2),
+            cursor: None,
+            direction: QueryDirection::Next,
+            mode: Some("starrocks".to_string()),
+            permitted_signals: None,
+        },
+    )
+    .expect("page 1 should translate");
+
+    assert!(page1.sql.contains("LOWER(`pathsense_band`) LIKE '%usu%'"));
+    assert!(page1.sql.contains("`pathsense_score` >= 0.5"));
+    assert!(page1.sql.contains("ORDER BY `pathsense_score` DESC"));
+    assert!(page1.sql.contains("LIMIT 2 OFFSET 0"));
+    assert!(page1.pagination.prev_cursor.is_none());
+    let next_cursor = page1
+        .pagination
+        .next_cursor
+        .clone()
+        .expect("page 1 should emit next_cursor");
+
+    let page2 = translate_request(
+        &config,
+        QueryRequest {
+            query: query.to_string(),
+            limit: Some(2),
+            cursor: Some(next_cursor),
+            direction: QueryDirection::Next,
+            mode: Some("starrocks".to_string()),
+            permitted_signals: None,
+        },
+    )
+    .expect("page 2 should translate with cursor");
+
+    assert!(page2.sql.contains("LOWER(`pathsense_band`) LIKE '%usu%'"));
+    assert!(page2.sql.contains("`pathsense_score` >= 0.5"));
+    assert!(page2.sql.contains("ORDER BY `pathsense_score` DESC"));
+    assert!(page2.sql.contains("LIMIT 2 OFFSET 2"));
+    let prev_cursor = page2
+        .pagination
+        .prev_cursor
+        .clone()
+        .expect("page 2 should emit prev_cursor");
+
+    let back_to_page1 = translate_request(
+        &config,
+        QueryRequest {
+            query: query.to_string(),
+            limit: Some(2),
+            cursor: Some(prev_cursor),
+            direction: QueryDirection::Prev,
+            mode: Some("starrocks".to_string()),
+            permitted_signals: None,
+        },
+    )
+    .expect("prev cursor should return to offset 0");
+
+    assert_eq!(back_to_page1.sql, page1.sql);
+}

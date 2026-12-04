@@ -75,6 +75,46 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.QueryResultsTest do
     assert socket.assigns.query_results == []
   end
 
+  test "preserves ordered viz columns beyond 10 columns and keeps 10-column default when viz is absent" do
+    ordered_cols = for idx <- 1..15, do: "col_#{String.pad_leading(Integer.to_string(idx), 2, "0")}"
+    row = Map.new(ordered_cols, fn col -> {col, "val_#{col}"} end)
+    viz = %{"columns" => Enum.map(ordered_cols, &%{"name" => &1})}
+
+    with_viz_html =
+      render_component(&QueryResults.render/1,
+        rows: [row],
+        srql: %{error: nil, pagination: %{}, query: "in:horizon_bgp limit:5", viz: viz},
+        limit: 5,
+        current_page: 1,
+        timezone: "Etc/UTC"
+      )
+
+    with_viz_headers =
+      with_viz_html
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.query("#dashboard-query-table thead th")
+      |> Enum.map(&(&1 |> LazyHTML.text() |> String.trim()))
+
+    assert with_viz_headers == ordered_cols
+
+    without_viz_html =
+      render_component(&QueryResults.render/1,
+        rows: [row],
+        srql: %{error: nil, pagination: %{}, query: "in:horizon_bgp limit:5"},
+        limit: 5,
+        current_page: 1,
+        timezone: "Etc/UTC"
+      )
+
+    without_viz_headers =
+      without_viz_html
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.query("#dashboard-query-table thead th")
+      |> Enum.map(&(&1 |> LazyHTML.text() |> String.trim()))
+
+    assert length(without_viz_headers) == 10
+  end
+
   defp load_query(socket \\ connected_socket()) do
     {:noreply, socket} = Index.handle_params(%{"q" => @query}, "/dashboard?#{URI.encode_query(%{"q" => @query})}", socket)
     socket
