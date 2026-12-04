@@ -26,7 +26,9 @@ Install/upgrade
 - Test unreleased chart changes from a source checkout (chart development only; operators use the OCI chart above):
   - `helm upgrade --install serviceradar ./helm/serviceradar -n serviceradar -f my-values.yaml`
 - Quick overrides without a file: add `--set` flags (examples below).
-- For `distributionTls.enabled` and the coordinated restart, see the
+- Erlang distribution mTLS is enabled by default for Core, Web-NG, and Agent
+  Gateway; upgrading a plaintext cohort with Helm hooks enabled triggers the
+  coordinated restart. See the
   [Erlang distribution TLS runbook](https://github.com/carverauto/serviceradar/blob/staging/docs/agent-runbooks.md#kubernetes-erlang-distribution-tls).
 - MCP (`/mcp`) is off by default. Enable with `--set webNg.mcpEnabled="true"`
   (the chart must template `SERVICERADAR_MCP_*` from that key; `extraEnv` cannot

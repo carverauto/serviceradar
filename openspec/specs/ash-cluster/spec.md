@@ -79,7 +79,7 @@ Kubernetes operators can schedule a coordinated cutover using the
 - **AND** connection SHALL fail if certificate is invalid
 
 #### Scenario: Chart-managed peer identity validation
-- **GIVEN** Kubernetes Core, Web-NG, and Agent Gateway deployments with `distributionTls.enabled=true`
+- **GIVEN** chart-managed Kubernetes Core, Web-NG, and Agent Gateway deployments using the default distribution TLS configuration
 - **WHEN** two peers establish an ERTS distribution connection
 - **THEN** each peer SHALL verify the other's certificate against the runtime CA
 - **AND** each certificate SHALL contain a DNS SAN that exactly matches an allowed ServiceRadar role identity

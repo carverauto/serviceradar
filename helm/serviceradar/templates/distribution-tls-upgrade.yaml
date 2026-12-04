@@ -1,5 +1,10 @@
 {{- if .Release.IsUpgrade }}
 {{- $hook := dict "helm.sh/hook" "pre-upgrade" "helm.sh/hook-weight" "100" "helm.sh/hook-delete-policy" "before-hook-creation,hook-succeeded" }}
+{{- $coreVals := default (dict) .Values.core }}
+{{- $coreTerminationGrace := int (default 90 $coreVals.terminationGracePeriodSeconds) }}
+{{- $configuredGrace := max $coreTerminationGrace 30 }}
+{{- $activeDeadlineSeconds := add $configuredGrace 120 }}
+{{- $maxWaitSeconds := sub $activeDeadlineSeconds 30 }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -48,7 +53,7 @@ metadata:
     {{- toYaml $hook | nindent 4 }}
 spec:
   backoffLimit: 0
-  activeDeadlineSeconds: 210
+  activeDeadlineSeconds: {{ $activeDeadlineSeconds }}
   template:
     metadata:
       labels:
@@ -70,65 +75,97 @@ spec:
               value: {{ .Release.Namespace | quote }}
             - name: HELM_RELEASE
               value: {{ .Release.Name | quote }}
+            - name: MAX_WAIT_SECONDS
+              value: {{ $maxWaitSeconds | quote }}
           command: ["/bin/sh", "-ec"]
           args:
             - |
               kube() {
-                kubectl --kubeconfig=/dev/stdin --namespace "$RELEASE_NAMESPACE" --request-timeout=5s "$@" <<'CONFIG'
-              apiVersion: v1
-              kind: Config
-              current-context: upgrade-hook
-              clusters:
-                - name: kubernetes
-                  cluster:
-                    server: https://kubernetes.default.svc
-                    certificate-authority: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
-              contexts:
-                - name: upgrade-hook
-                  context:
-                    cluster: kubernetes
-                    user: service-account
-              users:
-                - name: service-account
-                  user:
-                    tokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
-              CONFIG
+                kubectl --namespace "$RELEASE_NAMESPACE" --request-timeout=5s "$@"
+              }
+
+              max_grace=30
+              record_grace() {
+                case "$1" in
+                  ''|*[!0-9]*) ;;
+                  *)
+                    if [ "$1" -gt "$max_grace" ]; then
+                      max_grace=$1
+                    fi
+                    ;;
+                esac
+              }
+
+              env_fields() {
+                prefix=$1
+                container=$2
+                flag=$3
+                e="$prefix.containers[?(@.name==\"$container\")].env"
+                flag_e="$e[?(@.name==\"$flag\")]"
+                opt_e="$e[?(@.name==\"SSL_DIST_OPTFILE\")]"
+                url_e="$e[?(@.name==\"SERVICERADAR_CERT_POLICY_URL\")]"
+                key_e="$e[?(@.name==\"SERVICERADAR_CERT_POLICY_KEY_FILE\")]"
+                printf '%s' "{$flag_e.value}{'|'}{$flag_e.valueFrom}{'|'}{$opt_e.value}{'|'}{$opt_e.valueFrom}{'|'}{$url_e.value}{'|'}{$url_e.valueFrom}{'|'}{$key_e.value}{'|'}{$key_e.valueFrom}"
+              }
+
+              is_encrypted_transport() {
+                enabled=$1
+                enabled_from=$2
+                optfile=$3
+                optfile_from=$4
+                managed_url=$5
+                managed_url_from=$6
+                managed_key=$7
+                managed_key_from=$8
+                if [ "$enabled" = "true" ] && [ -z "$enabled_from" ] && [ "$optfile" = "/etc/serviceradar/distribution/ssl_dist.conf" ] && [ -z "$optfile_from" ]; then
+                  return 0
+                fi
+                if [ -n "$managed_url" ] && [ -z "$managed_url_from" ] && [ -n "$managed_key" ] && [ -z "$managed_key_from" ]; then
+                  return 0
+                fi
+                return 1
               }
 
               members=
               legacy=false
+              owner_path='{.metadata.annotations.meta\.helm\.sh/release-name}{"|"}{.metadata.annotations.meta\.helm\.sh/release-namespace}'
               for deployment in serviceradar-core serviceradar-web-ng serviceradar-agent-gateway; do
-                owner_path='{.metadata.annotations.meta\.helm\.sh/release-name}{"|"}{.metadata.annotations.meta\.helm\.sh/release-namespace}'
-                info=$(kube get deployment "$deployment" --ignore-not-found -o "jsonpath={.spec.replicas}{'|'}$owner_path")
-                [ -n "$info" ] || continue
-                replicas=${info%%|*}
-                if [ "${info#*|}" != "$HELM_RELEASE|$RELEASE_NAMESPACE" ]; then
-                  echo "Refusing to scale a deployment outside this Helm release: $deployment" >&2
-                  exit 1
-                fi
-                members="$members $deployment=$replicas"
-
                 case "$deployment" in
                   serviceradar-core) container=core-elx; flag=ENABLE_TLS_DIST ;;
                   serviceradar-web-ng) container=web-ng; flag=CLUSTER_TLS_ENABLED ;;
                   serviceradar-agent-gateway) container=agent-gateway; flag=ENABLE_TLS_DIST ;;
                 esac
-                env_path=".spec.containers[?(@.name==\"$container\")].env"
-                enabled_path="$env_path[?(@.name==\"$flag\")].value"
-                options_path="$env_path[?(@.name==\"SSL_DIST_OPTFILE\")].value"
-                policy_url="$env_path[?(@.name==\"SERVICERADAR_CERT_POLICY_URL\")]"
-                policy_key="$env_path[?(@.name==\"SERVICERADAR_CERT_POLICY_KEY_FILE\")]"
-                transport="{range .items[*]}{.metadata.name}{'|'}{$enabled_path}{'|'}{$options_path}{'|'}{$policy_url.value}{$policy_url.valueFrom}{'|'}{$policy_key.value}{$policy_key.valueFrom}{'\n'}{end}"
-                pod_transports=$(kube get pods -l "app=$deployment" -o "jsonpath=$transport")
-                while IFS='|' read -r pod enabled optfile managed_url managed_key; do
+
+                dep_env=$(env_fields '.spec.template.spec' "$container" "$flag")
+                dep_info=$(kube get deployment "$deployment" --ignore-not-found -o "jsonpath={.spec.replicas}{'|'}$owner_path{'|'}{.metadata.generation}{'|'}{.status.observedGeneration}{'|'}{.status.replicas}{'|'}{.spec.template.spec.terminationGracePeriodSeconds}{'|'}$dep_env{'|end'}")
+                [ -n "$dep_info" ] || continue
+
+                IFS='|' read -r replicas rel_name rel_ns gen obs_gen status_replicas dep_grace d_en d_en_from d_opt d_opt_from d_url d_url_from d_key d_key_from _ <<EOF
+              $dep_info
+              EOF
+                [ -n "$replicas" ] || replicas=1
+                if [ "$rel_name|$rel_ns" != "$HELM_RELEASE|$RELEASE_NAMESPACE" ]; then
+                  echo "Refusing to scale a deployment outside this Helm release: $deployment" >&2
+                  exit 1
+                fi
+                members="$members $deployment=$replicas"
+                record_grace "$dep_grace"
+
+                if [ "$replicas" -gt 0 ] || [ -z "$gen" ] || [ "$obs_gen" != "$gen" ] || [ "${status_replicas:-0}" -gt 0 ]; then
+                  if ! is_encrypted_transport "$d_en" "$d_en_from" "$d_opt" "$d_opt_from" "$d_url" "$d_url_from" "$d_key" "$d_key_from"; then
+                    legacy=true
+                  fi
+                fi
+
+                pod_env=$(env_fields '.spec' "$container" "$flag")
+                pod_transport="{range .items[*]}{.metadata.name}{'|'}{.spec.terminationGracePeriodSeconds}{'|'}$pod_env{'|end'}{'\n'}{end}"
+                pod_transports=$(kube get pods -l "app=$deployment" -o "jsonpath=$pod_transport")
+                while IFS='|' read -r pod pod_grace p_en p_en_from p_opt p_opt_from p_url p_url_from p_key p_key_from _; do
                   [ -n "$pod" ] || continue
-                  if [ "$enabled" = "true" ] && [ "$optfile" = "/etc/serviceradar/distribution/ssl_dist.conf" ]; then
-                    continue
+                  record_grace "$pod_grace"
+                  if ! is_encrypted_transport "$p_en" "$p_en_from" "$p_opt" "$p_opt_from" "$p_url" "$p_url_from" "$p_key" "$p_key_from"; then
+                    legacy=true
                   fi
-                  if [ -n "$managed_url" ] && [ -n "$managed_key" ]; then
-                    continue
-                  fi
-                  legacy=true
                 done <<EOF
               $pod_transports
               EOF
@@ -142,11 +179,20 @@ spec:
               scaled=
               restore_on_error() {
                 result=$?
+                set +e
                 trap - EXIT
                 if [ "$result" -ne 0 ]; then
                   for member in $scaled; do
-                    if ! kube scale "deployment/${member%=*}" --current-replicas=0 --replicas="${member#*=}"; then
-                      echo "Could not restore the replica count for ${member%=*}" >&2
+                    dep=${member%=*}
+                    prior=${member#*=}
+                    if observed=$(kube get deployment "$dep" -o 'jsonpath={.spec.replicas}'); then
+                      [ -n "$observed" ] || observed=1
+                      if [ "$observed" -gt 0 ]; then
+                        continue
+                      fi
+                    fi
+                    if ! kube scale "deployment/$dep" --current-replicas=0 --replicas="$prior"; then
+                      echo "Could not restore the replica count for $dep" >&2
                     fi
                   done
                 fi
@@ -159,16 +205,40 @@ spec:
                 deployment=${member%=*}
                 replicas=${member#*=}
                 if [ "$replicas" -gt 0 ]; then
-                  kube scale "deployment/$deployment" --current-replicas="$replicas" --replicas=0
                   scaled="$scaled $member"
+                  kube scale "deployment/$deployment" --current-replicas="$replicas" --replicas=0
                 fi
               done
-              deadline=$(($(date +%s) + 120))
+
+              wait_seconds=$((max_grace + 30))
+              if [ "$wait_seconds" -gt "$MAX_WAIT_SECONDS" ]; then
+                wait_seconds=$MAX_WAIT_SECONDS
+              fi
+              deadline=$(($(date +%s) + wait_seconds))
               while :; do
-                remaining=$(kube get pods -l 'app in (serviceradar-core,serviceradar-web-ng,serviceradar-agent-gateway)' -o name)
-                if [ -z "$remaining" ]; then
-                  echo "Previous Erlang distribution peers have stopped"
-                  exit 0
+                settled=true
+                for member in $members; do
+                  deployment=${member%=*}
+                  state=$(kube get deployment "$deployment" -o 'jsonpath={.spec.replicas}{"|"}{.metadata.generation}{"|"}{.status.observedGeneration}{"|"}{.status.replicas}{"|end"}')
+                  IFS='|' read -r cur_replicas gen obs_gen status_replicas _ <<EOF
+              $state
+              EOF
+                  [ -n "$cur_replicas" ] || cur_replicas=1
+                  if [ "$cur_replicas" -ne 0 ]; then
+                    echo "Deployment $deployment was scaled to $cur_replicas replicas during cutover" >&2
+                    exit 1
+                  fi
+                  if [ -z "$gen" ] || [ "$obs_gen" != "$gen" ] || [ "${status_replicas:-0}" -ne 0 ]; then
+                    settled=false
+                    break
+                  fi
+                done
+                if [ "$settled" = "true" ]; then
+                  remaining=$(kube get pods -l 'app in (serviceradar-core,serviceradar-web-ng,serviceradar-agent-gateway)' -o name)
+                  if [ -z "$remaining" ]; then
+                    echo "Previous Erlang distribution peers have stopped"
+                    exit 0
+                  fi
                 fi
                 if [ "$(date +%s)" -ge "$deadline" ]; then
                   echo "Timed out waiting for the previous Erlang distribution peers to stop" >&2

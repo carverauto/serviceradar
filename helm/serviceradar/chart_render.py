@@ -35,6 +35,7 @@ def render_templates(
     *,
     release: str = "serviceradar",
     namespace: str,
+    upgrade: bool = False,
     source_chart: Path = CHART_DIR,
     values_files: list[Path] = (),
     combined: bool = False,
@@ -86,7 +87,7 @@ def render_templates(
         }]
         suite = {
             "suite": "render templates",
-            "release": {"name": release, "namespace": namespace},
+            "release": {"name": release, "namespace": namespace, "upgrade": upgrade},
             "tests": tests,
         }
         if templates is not None:
@@ -122,6 +123,7 @@ def render_release(
     *,
     release: str = "serviceradar",
     namespace: str,
+    upgrade: bool = False,
     source_chart: Path = CHART_DIR,
     values_files: list[Path] = (),
 ) -> list[dict]:
@@ -131,16 +133,25 @@ def render_release(
         overrides,
         release=release,
         namespace=namespace,
+        upgrade=upgrade,
         source_chart=source_chart,
         values_files=values_files,
         combined=True,
     )["all"]
 
 
-def render_document(template: str, overrides: dict, *, namespace: str, kind: str, name: str | None = None) -> dict:
+def render_document(
+    template: str,
+    overrides: dict,
+    *,
+    namespace: str,
+    kind: str,
+    name: str | None = None,
+    upgrade: bool = False,
+) -> dict:
     """Render one template and return its single document of `kind` (and `name`)."""
     docs = [
-        doc for doc in render_templates([template], overrides, namespace=namespace)[template]
+        doc for doc in render_templates([template], overrides, namespace=namespace, upgrade=upgrade)[template]
         if doc["kind"] == kind and (name is None or doc["metadata"]["name"] == name)
     ]
     if len(docs) != 1:
