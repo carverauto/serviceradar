@@ -236,6 +236,7 @@ panic = "abort"
 # Security patch rationale and removal instructions:
 # third_party/rust_patches/tonic-0.14.6/README.serviceradar.md
 [patch.crates-io]
+async-nats = { path = "third_party/rust_patches/async-nats-0.53.0" }
 tonic = { path = "third_party/rust_patches/tonic-0.14.6" }
 
 # Crate build configuration, read by rules_rs from Cargo's own metadata table.

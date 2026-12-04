@@ -1,8 +1,9 @@
 ## Decisions
 
-1. Keep the explicit ring provider at `rust/cert-policy/src/nats.rs` in the managed connection path and prepend only the upstream AWS-LC `X25519MLKEM768` group to its key-exchange list. The workspace builds AWS-LC for Longshore today. Preserve ring's authentication algorithms, client key provider, cipher suites, and classical groups beneath the existing managed certificate policy, and leave the process-wide provider and unrelated TLS paths alone. The unmanaged path retains its existing behavior in this slice and still needs compatibility evidence wherever it uses the strict listener.
+1. Use the existing ring provider augmented with the upstream AWS-LC `X25519MLKEM768` group for managed NATS and the selected direct collector connections. Preserve ring's authentication algorithms, client key provider, cipher suites, and classical groups. Select the provider per NATS connection so HTTPS, gRPC, and other consumers continue to use their existing providers.
 2. In the compatibility rollout, offer hybrid key exchange and keep the existing classical interoperability. In strict mode, render `min_version: "1.3"` and `curve_preferences: ["X25519MLKEM768"]` inside the existing NATS client `tls` block. A Helm or operator rollback explicitly restores the prior mode. A client error cannot relax the broker policy. Leaf and cluster-route listeners retain their current configuration and need their own compatibility gates before enforcement.
 3. Use the negotiated group as evidence. A TLS 1.3 version, a cipher suite, an enabled feature, a ready pod, and broker connection counts cannot identify the key-exchange group. Read the group at a handshake endpoint or via an isolated observation of the ServerHello. Keep captured traffic and real identifiers out of source and test fixtures.
+4. Use the [pinned `async-nats` patch](../../../third_party/rust_patches/async-nats-0.53.0/README.serviceradar.md) for provider selection on the direct collector paths. Keep their NATS credentials and reconnect settings in their existing options.
 
 ## Farm01 rollout
 

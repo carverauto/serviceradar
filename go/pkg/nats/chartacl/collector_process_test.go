@@ -20,8 +20,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/x509"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -35,7 +40,9 @@ import (
 )
 
 const (
-	logCollectorBinaryEnv = "SERVICERADAR_LOG_COLLECTOR_BINARY"
+	flowCollectorBinaryEnv = "SERVICERADAR_FLOW_COLLECTOR_BINARY"
+	logCollectorBinaryEnv  = "SERVICERADAR_LOG_COLLECTOR_BINARY"
+	trapdBinaryEnv         = "SERVICERADAR_TRAPD_BINARY"
 
 	// The empty ruleset and the digest rust/zen-normalize and core's publisher
 	// both assert for it.
@@ -46,14 +53,13 @@ const (
 
 // TestCollectorProcessUnderChartPermissions runs the log collector binary, with
 // its syslog, OTLP and RUM parts enabled as the chart enables them, against the
-// broker the chart configures. The JetStream API subjects a client uses are a
-// property of that client, so the grants are checked with the Rust client the
-// collector ships: the process must create the events stream, deliver syslog
+// hybrid-only broker the chart configures. The Rust client the collector ships
+// must create the events stream, deliver syslog and OTLP logs
 // into it, and pick up a ruleset published after it started, and the broker
 // must not have refused it anything on the way.
 func TestCollectorProcessUnderChartPermissions(t *testing.T) {
 	pki := newTestPKI(t)
-	rendered := renderChart(t, pki, nil)
+	rendered := renderChart(t, pki, map[string]any{"requireHybridClientKex": true})
 	srv := startServer(t, rendered.conf)
 
 	refused := &refusals{}
@@ -88,8 +94,73 @@ func TestCollectorProcessUnderChartPermissions(t *testing.T) {
 		return msg.Subject() == "logs.normalized.syslog" && msg.Headers().Get("Sr-Ruleset-Id") == emptyRulesetDigest
 	})
 
+	collector.sendOTLPLogUntil(t, received, "synthetic-otlp-hybrid-log")
+
 	if lines := refused.all(); len(lines) != 0 {
 		t.Fatalf("the broker refused the collector:\n%s\ncollector output:\n%s", strings.Join(lines, "\n"), collector.output())
+	}
+}
+
+func TestFlowAndTrapCollectorsCreateStreamsOverHybridTLS(t *testing.T) {
+	for _, service := range []struct {
+		name, binaryEnv, stream string
+	}{
+		{"flow-collector", flowCollectorBinaryEnv, "flows"},
+		{"trapd", trapdBinaryEnv, "events"},
+	} {
+		t.Run(service.name, func(t *testing.T) {
+			pki := newTestPKI(t)
+			chart := renderChartWith(t, pki,
+				map[string]any{"requireHybridClientKex": true},
+				map[string]any{"flowCollector": map[string]any{"enabled": true}},
+			)
+			srv := startServer(t, chart.conf)
+			core := jetStreamAs(t, pki, srv, coreSubject)
+			if _, err := core.Stream(t.Context(), service.stream); !errors.Is(err, jetstream.ErrStreamNotFound) {
+				t.Fatalf("expected %s to be absent before starting the collector, got %v", service.stream, err)
+			}
+
+			dir := t.TempDir()
+			dn := "CN=serviceradar-" + service.name + ",OU=Kubernetes,O=ServiceRadar,L=San Francisco,ST=CA,C=US"
+			cert, key := pki.issue(t, clientSubject(t, dn), x509.ExtKeyUsageClientAuth)
+			certFile := filepath.Join(dir, "client.pem")
+			keyFile := filepath.Join(dir, "client-key.pem")
+			writeFile(t, certFile, pemBlock("CERTIFICATE", cert.Certificate[0]), 0o644)
+			writeFile(t, keyFile, key, 0o600)
+
+			tls := map[string]any{
+				"ca_file":   filepath.Join(pki.dir, "root.pem"),
+				"cert_file": certFile,
+				"key_file":  keyFile,
+			}
+			config := map[string]any{
+				"nats_url":    "tls://" + srv.Addr().String(),
+				"stream_name": service.stream,
+			}
+			configFile := filepath.Join(dir, "collector.json")
+			args := []string{"--config", configFile}
+			if service.name == "flow-collector" {
+				config["security"] = map[string]any{"mode": "mtls", "tls": tls}
+				config["stream_max_bytes"] = 1 << 20
+				config["listeners"] = []map[string]string{
+					{"protocol": "sflow", "listen_addr": "127.0.0.1:0", "subject": "flows.raw.sflow"},
+				}
+				args = append(args, "--bootstrap-stream")
+			} else {
+				tls["mode"] = "mtls"
+				config["nats_security"] = tls
+				config["listen_addr"] = "127.0.0.1:0"
+				config["subject"] = "logs.snmp"
+			}
+			data, err := json.Marshal(config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, configFile, data, 0o600)
+
+			process := startCollectorBinary(t, service.binaryEnv, dir, args...)
+			waitForStream(t, core, service.stream, process)
+		})
 	}
 }
 
@@ -126,9 +197,10 @@ func (*refusals) Debugf(string, ...any)                {}
 func (*refusals) Tracef(string, ...any)                {}
 
 type collectorProcess struct {
-	syslog *net.UDPAddr
-	stderr *bytes.Buffer
-	mu     *sync.Mutex
+	syslog   *net.UDPAddr
+	otelHTTP string
+	stderr   *bytes.Buffer
+	mu       *sync.Mutex
 }
 
 func (c *collectorProcess) output() string {
@@ -173,6 +245,70 @@ func (c *collectorProcess) sendUntil(t *testing.T, received <-chan jetstream.Msg
 	}
 }
 
+func protoBytes(fieldNum uint64, payload []byte) []byte {
+	out := binary.AppendUvarint(nil, fieldNum<<3|2)
+	out = binary.AppendUvarint(out, uint64(len(payload)))
+	return append(out, payload...)
+}
+
+func syntheticOTLPLogRequest(body string) []byte {
+	anyValue := protoBytes(1, []byte(body))
+	logRecord := protoBytes(5, anyValue)
+	scopeLogs := protoBytes(2, logRecord)
+	resourceLogs := protoBytes(2, scopeLogs)
+	return protoBytes(1, resourceLogs)
+}
+
+func (c *collectorProcess) sendOTLPLogUntil(t *testing.T, received <-chan jetstream.Msg, body string) {
+	t.Helper()
+
+	payload := syntheticOTLPLogRequest(body)
+	client := &http.Client{Timeout: 5 * time.Second}
+	deadline := time.After(60 * time.Second)
+	tick := time.NewTicker(250 * time.Millisecond)
+
+	defer tick.Stop()
+
+	var lastErr string
+	for {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, c.otelHTTP, bytes.NewReader(payload))
+		if err != nil {
+			t.Fatalf("build OTLP log request: %v", err)
+		}
+		req.Header.Set("Content-Type", "application/x-protobuf")
+
+		resp, err := client.Do(req)
+		if err == nil {
+			respBody, _ := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				break
+			}
+			lastErr = fmt.Sprintf("status %d: %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
+		} else {
+			lastErr = err.Error()
+		}
+
+		select {
+		case <-tick.C:
+		case <-deadline:
+			t.Fatalf("OTLP log export did not succeed (%s); collector output:\n%s", lastErr, c.output())
+		}
+	}
+
+	marker := []byte(body)
+	for {
+		select {
+		case msg := <-received:
+			if msg.Subject() == "logs.otel" && bytes.Contains(msg.Data(), marker) {
+				return
+			}
+		case <-deadline:
+			t.Fatalf("no matching logs.otel message arrived within the deadline; collector output:\n%s", c.output())
+		}
+	}
+}
+
 type lockedWriter struct {
 	mu  *sync.Mutex
 	buf *bytes.Buffer
@@ -200,6 +336,7 @@ func startCollector(t *testing.T, pki *testPKI, srv *server.Server) *collectorPr
 
 	natsURL := "tls://" + srv.Addr().String()
 	syslog := freeUDPAddr(t)
+	otelHTTPPort := freeTCPPort(t)
 
 	flowggerFile := filepath.Join(dir, "flowgger.toml")
 	otelFile := filepath.Join(dir, "otel.toml")
@@ -264,7 +401,7 @@ key_file = %q
 [rum]
 enabled = true
 max_body_bytes = 65536
-`, freeTCPPort(t), freeTCPPort(t), natsURL, certFile, keyFile, caFile, certFile, keyFile), 0o644)
+`, freeTCPPort(t), otelHTTPPort, natsURL, certFile, keyFile, caFile, certFile, keyFile), 0o644)
 
 	writeFile(t, collectorFile, fmt.Appendf(nil, `[flowgger]
 enabled = true
@@ -286,11 +423,20 @@ key_file = %q
 ca_file = %q
 `, flowggerFile, otelFile, freeTCPPort(t), natsURL, certFile, keyFile, caFile), 0o644)
 
-	process := &collectorProcess{syslog: syslog, stderr: &bytes.Buffer{}, mu: &sync.Mutex{}}
+	process := startCollectorBinary(t, logCollectorBinaryEnv, dir, "--config", collectorFile)
+	process.syslog = syslog
+	process.otelHTTP = fmt.Sprintf("http://127.0.0.1:%d/v1/logs", otelHTTPPort)
+	return process
+}
+
+func startCollectorBinary(t *testing.T, binaryEnv, dir string, args ...string) *collectorProcess {
+	t.Helper()
+
+	process := &collectorProcess{stderr: &bytes.Buffer{}, mu: &sync.Mutex{}}
 	out := lockedWriter{mu: process.mu, buf: process.stderr}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	cmd := exec.CommandContext(ctx, runfile(t, logCollectorBinaryEnv), "--config", collectorFile)
+	cmd := exec.CommandContext(ctx, runfile(t, binaryEnv), args...)
 	cmd.Dir = dir
 	cmd.Stdout = out
 	cmd.Stderr = out
@@ -302,7 +448,7 @@ ca_file = %q
 
 	if err := cmd.Start(); err != nil {
 		cancel()
-		t.Fatalf("start the log collector: %v", err)
+		t.Fatalf("start %s: %v", binaryEnv, err)
 	}
 
 	t.Cleanup(func() {

@@ -399,10 +399,12 @@ Bumping `@openssl` is a separate, deliberate act: change the `bazel_dep` version
 `//MODULE.bazel` and rebuild. `openssl-sys` probes the headers it is pointed at, so a major
 OpenSSL move can require moving the `openssl-sys` pin with it.
 
-### The `[patch.crates-io]` crate: tonic
+### Local `[patch.crates-io]` entries
 
 See the [tonic patch README](../third_party/rust_patches/tonic-0.14.6/README.serviceradar.md)
 for its source changes, security rationale, Cargo/Bazel selection, and removal instructions.
+See the [async-nats patch README](../third_party/rust_patches/async-nats-0.53.0/README.serviceradar.md)
+for its TLS provider option and removal criteria.
 
 ---
 
@@ -624,6 +626,6 @@ bazel test  //rust/...
 | `Cargo.toml` (root) | **every** dependency version; alphabetical |
 | `third_party/crate_mirror/` | the vendored `.crate` archives (generated -- never hand-edit) |
 | `MODULE.bazel` | the `crate.from_cargo` extension + per-crate `crate.annotation` tags |
-| `third_party/rust_patches/` | the pq-src source patch and the `[patch.crates-io]` tonic |
+| `third_party/rust_patches/` | the pq-src source patch and local `[patch.crates-io]` crates |
 | `//third_party/crate_mirror:sync` | refresh the archives from `Cargo.lock`, verify checksums, prune |
 | `scripts/update-rust-bazel-deps.sh` | the wrapper: `cargo update` -> `cargo check` -> `crate_mirror:sync` -> `bazel build` (`make update-rust-deps`) |

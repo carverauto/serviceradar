@@ -202,7 +202,9 @@ impl Connector for NatsBucket {
         // the watch, so `follow` reports the ruleset stale and reconnects with
         // its own backoff; a client left reconnecting on its own would keep a
         // dead watch open, and a dropped one would never stop.
-        let mut options = ConnectOptions::new().max_reconnects(1);
+        let mut options = serviceradar_cert_policy::nats::prefer_hybrid_key_exchange(
+            ConnectOptions::new().max_reconnects(1),
+        );
         if let Some(creds_file) = &config.creds_file {
             options = options
                 .credentials_file(creds_file)

@@ -1,11 +1,11 @@
-//! Managed NATS TLS configuration and active-connection policy enforcement.
+//! NATS TLS configuration and active-connection policy enforcement.
 
 use crate::{Admission, PolicyVerifier, Store, VerifiedPeer, read_privileged_json};
 use async_nats::{Client, ConnectOptions, Event, ServerAddr, ToServerAddrs};
 use rustls::client::{Resumption, WebPkiServerVerifier};
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
-use rustls::{ClientConfig, RootCertStore};
+use rustls::{ClientConfig, RootCertStore, crypto::CryptoProvider};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -62,7 +62,20 @@ impl Drop for Guard {
     }
 }
 
-/// Optional managed adoption. No policy file preserves existing TLS behavior.
+fn hybrid_provider() -> Arc<CryptoProvider> {
+    let mut provider = rustls::crypto::ring::default_provider();
+    provider
+        .kx_groups
+        .insert(0, rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768);
+    Arc::new(provider)
+}
+
+/// Prefers hybrid key exchange whenever these NATS options use TLS.
+pub fn prefer_hybrid_key_exchange(options: ConnectOptions) -> ConnectOptions {
+    options.tls_crypto_provider(hybrid_provider())
+}
+
+/// Uses the caller's connection options when there is no managed policy file.
 /// Managed peers require all TLS inputs and an agent-installed policy. Only an
 /// explicit privileged local-leaf binding permits its last verified stale policy;
 /// the exact endpoint, enrolled server DNS name, full fingerprint, and PKIX still apply.
@@ -212,11 +225,7 @@ async fn connect_managed<A: ToServerAddrs>(
     for cert in CertificateDer::pem_file_iter(ca_file)? {
         roots.add(cert?)?;
     }
-    let mut provider = rustls::crypto::ring::default_provider();
-    provider
-        .kx_groups
-        .insert(0, rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768);
-    let provider = Arc::new(provider);
+    let provider = hybrid_provider();
     let base =
         WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider.clone()).build()?;
     let verifier = PolicyVerifier::new(base, store.clone());
@@ -320,8 +329,10 @@ async fn monitor(
             .ok_or(crate::Error::Unavailable)
             .and_then(|peer| store.authorize_peer(&peer));
         if let Ok(admission) = admission {
-            let transport_connected =
-                matches!(client.connection_state(), async_nats::connection::State::Connected);
+            let transport_connected = matches!(
+                client.connection_state(),
+                async_nats::connection::State::Connected
+            );
             let current = *status.borrow();
             if let Some(next) = restored_enforcement(current, admission, transport_connected) {
                 status.send_replace(next);

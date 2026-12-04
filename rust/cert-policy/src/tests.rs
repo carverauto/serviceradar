@@ -8,9 +8,34 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::TcpListener;
-use tokio::sync::oneshot;
-use tokio_rustls::TlsAcceptor;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{mpsc, oneshot};
+use tokio_rustls::{TlsAcceptor, server::TlsStream};
+
+async fn accept_nats_tls(
+    listener: &TcpListener,
+    acceptor: TlsAcceptor,
+) -> std::io::Result<TlsStream<TcpStream>> {
+    let (mut socket, _) = listener.accept().await?;
+    socket
+        .write_all(b"INFO {\"server_id\":\"SYNTHETIC_POLICY_SERVER\",\"version\":\"2.14.0\",\"proto\":1,\"max_payload\":1048576,\"tls_required\":true}\r\n")
+        .await?;
+    acceptor.accept(socket).await
+}
+
+async fn respond_to_nats_pings(tls: &mut TlsStream<TcpStream>) {
+    let mut stream = BufReader::new(tls);
+    let mut line = String::new();
+    loop {
+        line.clear();
+        match stream.read_line(&mut line).await {
+            Ok(0) | Err(_) => return,
+            Ok(_) if line == "PING\r\n" => stream.get_mut().write_all(b"PONG\r\n").await.unwrap(),
+            Ok(_) if line.starts_with("CONNECT ") => {}
+            Ok(_) => panic!("unexpected NATS command: {line}"),
+        }
+    }
+}
 
 // The small protocol peer supplies actual TLS and the minimum NATS handshake.
 // async-nats owns its real socket and reconnect task; no connection-close mock
@@ -34,36 +59,174 @@ async fn nats_peer(
     let (group_tx, group_rx) = oneshot::channel();
     let (closed_tx, closed_rx) = oneshot::channel();
     tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.unwrap();
-        socket.write_all(b"INFO {\"server_id\":\"SYNTHETIC_POLICY_SERVER\",\"version\":\"2.14.0\",\"proto\":1,\"max_payload\":1048576,\"tls_required\":true}\r\n").await.unwrap();
-        let tls = TlsAcceptor::from(Arc::new(tls))
-            .accept(socket)
+        let mut tls = accept_nats_tls(&listener, TlsAcceptor::from(Arc::new(tls)))
             .await
             .unwrap();
         let group = tls.get_ref().1.negotiated_key_exchange_group().unwrap();
         let _ = group_tx.send(group.name());
-        let mut stream = BufReader::new(tls);
-        let mut line = String::new();
-        loop {
-            line.clear();
-            match stream.read_line(&mut line).await {
-                Ok(0) | Err(_) => {
-                    let _ = closed_tx.send(());
-                    return;
-                }
-                Ok(_) if line == "PING\r\n" => {
-                    stream.get_mut().write_all(b"PONG\r\n").await.unwrap()
-                }
-                Ok(_) if line.starts_with("CONNECT ") => {}
-                Ok(_) => panic!("unexpected NATS command: {line}"),
-            }
-        }
+        respond_to_nats_pings(&mut tls).await;
+        let _ = closed_tx.send(());
     });
     (
         format!("nats://localhost:{}", address.port()),
         group_rx,
         closed_rx,
     )
+}
+
+#[tokio::test]
+async fn direct_nats_tls_prefers_hybrid_and_rereads_pem_on_reconnect() {
+    use rustls::{RootCertStore, server::WebPkiClientVerifier};
+
+    let authority = |name| {
+        let mut params = CertificateParams::default();
+        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        params
+            .distinguished_name
+            .push(rcgen::DnType::CommonName, name);
+        Certificate::from_params(params).unwrap()
+    };
+    let first_ca = authority("Synthetic NATS CA A");
+    let second_ca = authority("Synthetic NATS CA B");
+    let acceptor = |ca: &Certificate, provider: CryptoProvider| {
+        let server =
+            Certificate::from_params(CertificateParams::new(vec!["localhost".into()])).unwrap();
+        let mut roots = RootCertStore::empty();
+        roots
+            .add(CertificateDer::from(ca.serialize_der().unwrap()))
+            .unwrap();
+        let provider = Arc::new(provider);
+        let verifier =
+            WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider.clone())
+                .build()
+                .unwrap();
+        let config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_client_cert_verifier(verifier)
+            .with_single_cert(
+                vec![CertificateDer::from(
+                    server.serialize_der_with_signer(ca).unwrap(),
+                )],
+                PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(server.serialize_private_key_der())),
+            )
+            .unwrap();
+        TlsAcceptor::from(Arc::new(config))
+    };
+    let mut hybrid_and_classical = rustls::crypto::aws_lc_rs::default_provider();
+    hybrid_and_classical.kx_groups = vec![
+        rustls::crypto::aws_lc_rs::kx_group::X25519,
+        rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768,
+    ];
+    let first_tls = acceptor(&first_ca, hybrid_and_classical);
+    let mut classical = rustls::crypto::ring::default_provider();
+    classical.kx_groups = vec![rustls::crypto::ring::kx_group::X25519];
+    let second_tls = acceptor(&second_ca, classical);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("nats://{}", listener.local_addr().unwrap());
+    let (observations, mut handshakes) = mpsc::channel(2);
+    let (rotate, ready_to_rotate) = oneshot::channel();
+    let broker = tokio::spawn(async move {
+        let report = |stream: &TlsStream<TcpStream>| {
+            let session = stream.get_ref().1;
+            (
+                session.negotiated_key_exchange_group().unwrap().name(),
+                session.peer_certificates().unwrap()[0].to_vec(),
+            )
+        };
+        for _ in 0..2 {
+            assert!(accept_nats_tls(&listener, first_tls.clone()).await.is_err());
+        }
+        let mut stream = accept_nats_tls(&listener, first_tls).await.unwrap();
+        observations.send(report(&stream)).await.unwrap();
+        tokio::select! {
+            _ = ready_to_rotate => {}
+            _ = respond_to_nats_pings(&mut stream) => panic!("first connection closed before rotation"),
+        }
+        drop(stream);
+        let mut stream = accept_nats_tls(&listener, second_tls).await.unwrap();
+        observations.send(report(&stream)).await.unwrap();
+        respond_to_nats_pings(&mut stream).await;
+    });
+
+    let files = tempfile::tempdir().unwrap();
+    let ca_path = files.path().join("ca.pem");
+    let cert_path = files.path().join("client.pem");
+    let key_path = files.path().join("client-key.pem");
+    let write_credentials = |ca: &Certificate| {
+        let client = Certificate::from_params(CertificateParams::default()).unwrap();
+        std::fs::write(&ca_path, ca.serialize_pem().unwrap()).unwrap();
+        std::fs::write(&cert_path, client.serialize_pem_with_signer(ca).unwrap()).unwrap();
+        std::fs::write(&key_path, client.serialize_private_key_pem()).unwrap();
+        // Read the certificate actually written to disk. rcgen generates the
+        // signature when it serializes, so another serialization may differ.
+        use rustls::pki_types::pem::PemObject;
+        CertificateDer::from_pem_file(&cert_path).unwrap().to_vec()
+    };
+    let first_cert = write_credentials(&first_ca);
+    let options = |root: &std::path::Path| {
+        nats::prefer_hybrid_key_exchange(
+            ConnectOptions::new()
+                .tls_server_name("localhost")
+                .add_root_certificates(root.to_path_buf())
+                .add_client_certificate(cert_path.clone(), key_path.clone()),
+        )
+    };
+    fn tls_error(rejection: &async_nats::ConnectError) -> Option<&rustls::Error> {
+        use std::error::Error as _;
+        let mut current = rejection.source();
+        while let Some(error) = current {
+            if let Some(tls) = error
+                .downcast_ref::<std::io::Error>()
+                .and_then(std::io::Error::get_ref)
+                .and_then(|inner| inner.downcast_ref::<rustls::Error>())
+            {
+                return Some(tls);
+            }
+            current = error.source();
+        }
+        None
+    }
+    let wrong_name = options(&ca_path)
+        .tls_server_name("other-broker.example.test")
+        .connect(&address)
+        .await
+        .unwrap_err();
+    assert_eq!(wrong_name.kind(), async_nats::ConnectErrorKind::Tls);
+    assert!(matches!(
+        tls_error(&wrong_name),
+        Some(rustls::Error::InvalidCertificate(
+            rustls::CertificateError::NotValidForName
+                | rustls::CertificateError::NotValidForNameContext { .. }
+        ))
+    ));
+    let untrusted_ca = files.path().join("untrusted-ca.pem");
+    std::fs::write(&untrusted_ca, second_ca.serialize_pem().unwrap()).unwrap();
+    let rejection = options(&untrusted_ca).connect(&address).await.unwrap_err();
+    assert_eq!(
+        tls_error(&rejection),
+        Some(&rustls::Error::InvalidCertificate(
+            rustls::CertificateError::UnknownIssuer
+        )),
+    );
+    let client = options(&ca_path).connect(address).await.unwrap();
+    assert_eq!(
+        handshakes.recv().await.unwrap(),
+        (NamedGroup::X25519MLKEM768, first_cert),
+    );
+    client.flush().await.unwrap();
+    let second_cert = write_credentials(&second_ca);
+    rotate.send(()).unwrap();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), handshakes.recv())
+            .await
+            .unwrap()
+            .unwrap(),
+        (NamedGroup::X25519, second_cert),
+    );
+    client.flush().await.unwrap();
+    broker.abort();
 }
 
 fn apply(store: &Store, lifetime: ChronoDuration, allowed: &[String]) {
@@ -294,7 +457,11 @@ fn fresh_admission_restores_publishing_after_unconfirmed_only_while_transport_is
         None
     );
     assert_eq!(
-        super::restored_enforcement(EnforcementStatus::Disconnected, Admission::StaleLocal, false),
+        super::restored_enforcement(
+            EnforcementStatus::Disconnected,
+            Admission::StaleLocal,
+            false
+        ),
         None
     );
     assert_eq!(
