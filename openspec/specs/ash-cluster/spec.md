@@ -67,16 +67,26 @@ The system SHALL support adding and removing nodes without application restart.
 - **AND** the node SHALL leave the cluster cleanly
 
 ### Requirement: mTLS for ERTS Distribution
-The system SHALL use mutual TLS for all inter-node communication.
+ERTS distribution SHALL use mutual TLS for every peer connection when mutual TLS is enabled.
+Kubernetes operators can schedule a coordinated cutover using the
+[distribution TLS runbook](../../../docs/agent-runbooks.md#kubernetes-erlang-distribution-tls).
 
 #### Scenario: TLS certificate validation
+- **GIVEN** mutual TLS is enabled for ERTS distribution
 - **WHEN** a node attempts to join the cluster
 - **THEN** the node SHALL present a valid certificate
 - **AND** the certificate SHALL be signed by the trusted CA
 - **AND** connection SHALL fail if certificate is invalid
 
+#### Scenario: Chart-managed peer identity validation
+- **GIVEN** Kubernetes Core, Web-NG, and Agent Gateway deployments with `distributionTls.enabled=true`
+- **WHEN** two peers establish an ERTS distribution connection
+- **THEN** each peer SHALL verify the other's certificate against the runtime CA
+- **AND** each certificate SHALL contain a DNS SAN that exactly matches an allowed ServiceRadar role identity
+- **AND** both peers SHALL still authenticate with the cluster cookie
+
 #### Scenario: Encrypted inter-node communication
-- **GIVEN** two nodes in the cluster
+- **GIVEN** two nodes in a cluster with mutual TLS enabled for ERTS distribution
 - **WHEN** they communicate via ERTS distribution
 - **THEN** all traffic SHALL be encrypted with TLS
 - **AND** no plaintext data SHALL traverse the network
