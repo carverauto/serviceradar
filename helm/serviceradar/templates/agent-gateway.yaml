@@ -242,7 +242,7 @@ spec:
       volumes:
       - name: tmp
         emptyDir: {}
-      {{- include "serviceradar.distributionTlsVolume" (dict "root" . "role" "gateway") | nindent 6 }}
+      {{- include "serviceradar.distributionTlsVolume" "gateway" | nindent 6 }}
       - name: cert-data
         secret:
           secretName: {{ include "serviceradar.runtimeCertsSecretName" . | quote }}

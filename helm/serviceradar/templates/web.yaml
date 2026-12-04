@@ -76,7 +76,7 @@
 {{- fail (printf "%s must be configured through webNg.controlPlaneRuntime.mediaWorker" $key) -}}
 {{- end -}}
 {{- end -}}
-{{- include "serviceradar.distributionTlsValidateOverrides" (dict "root" . "component" "webNg" "values" $webNg) -}}
+{{- include "serviceradar.distributionTlsValidateOverrides" (dict "component" "webNg" "values" $webNg) -}}
 {{- if $controlPlaneMediaEnabled -}}
 {{- if not (kindIs "string" $controlPlaneMedia.deploymentRef) -}}
 {{- fail "webNg.controlPlaneRuntime.media.deploymentRef must be a canonical lowercase UUID" -}}
@@ -1055,7 +1055,7 @@ spec:
             - {key: ca.crt, path: ca.crt}
       {{- end }}
       {{- include "serviceradar.dgraph.caVolume" $ | nindent 6 }}
-      {{- include "serviceradar.distributionTlsVolume" (dict "root" . "role" "web") | nindent 6 }}
+      {{- include "serviceradar.distributionTlsVolume" "web" | nindent 6 }}
       - name: cert-data
         secret:
           secretName: {{ include "serviceradar.runtimeCertsSecretName" . | quote }}

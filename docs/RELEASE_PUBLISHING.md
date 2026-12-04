@@ -370,10 +370,6 @@ release-source steps, before publication. A missing file is allowed.
 Successful stable, non-draft publication then advances `demo/prod-release` to
 that commit.
 
-Keep `distributionTls.enabled: true` in the release source's
-`helm/serviceradar/values-demo.yaml`. The stable promotion uses the released
-commit's overlay, so an opt-in present only on the deployment branch is lost.
-
 `serviceradar-demo-prod` tracks the branch and syncs it automatically, with
 prune and self-heal off. Image Updater stays disabled. Do not patch
 `global.imageTag` on the live Application. Rollout checks are in
