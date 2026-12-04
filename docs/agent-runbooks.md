@@ -266,20 +266,54 @@ clusters running the same work. Use this cutover:
    pods to terminate before starting TLS peers. Leave CNPG and NATS running.
 3. Apply the chart with `distributionTls.enabled=true` and restore the recorded
    replica counts. The mandatory ConfigMap volume prevents a pod from starting
-   before its TLS options are available.
+   before its TLS options are available. If both `flowCollector.enabled=true`
+   and `nats.certificateAuthorization.enabled=true`, do not run `helm upgrade`
+   while Core is stopped; use the staged procedure below instead.
 4. Verify `inet_tls` and every expected Erlang distribution peer from the new
    pods. Read the negotiated group on a live TLS socket, then exercise an RPC and
    confirm ingestion advances after the cutover.
 5. If the previous transport must be restored, stop all three roles again before
-   reverting the flag and starting the old configuration. Check cluster
-   membership and ingestion after recovery.
+   reverting the flag and starting the old configuration (or use the staged
+   rollback order below when both `flowCollector.enabled=true` and
+   `nats.certificateAuthorization.enabled=true`). Check cluster membership and
+   ingestion after recovery.
 
-For the Git-sourced demo, finish any running Argo sync before the cutover.
-Keep the deployment PR open while stopping the three roles. Apply only the
-rendered distribution ConfigMap and the three corresponding Pod template
-changes, restore the replica counts, and verify TLS from the new pods before
-merging. Argo can then reconcile the same configuration and run its normal
-hooks with Core available. Use the same ordering for a transport rollback.
+For Helm installations with both `flowCollector.enabled=true` and
+`nats.certificateAuthorization.enabled=true`, and for the Git-sourced demo,
+running `helm upgrade` or an Argo sync while Core is stopped stalls in the
+`serviceradar-flow-collector-bootstrap` pre-upgrade hook because NATS
+certificate authorization requires Core before the Deployments are updated. Use
+this staged sequence instead:
+
+1. Render the target manifests with `distributionTls.enabled=true` before
+   stopping the cluster. On the Git-sourced demo, finish any running Argo sync
+   first and keep the deployment PR open while stopping the three roles.
+2. Stop all Core, Web-NG, and Agent Gateway replicas and wait for the old pods
+   to terminate, leaving CNPG and NATS running.
+3. Apply only the rendered `serviceradar-distribution-tls` ConfigMap and the
+   three corresponding Pod template changes (`serviceradar-core`,
+   `serviceradar-web-ng`, and `serviceradar-agent-gateway`). For a Helm-managed
+   release, set Helm ownership metadata on the pre-created ConfigMap so the
+   subsequent upgrade adopts it instead of failing ownership validation: label
+   `app.kubernetes.io/managed-by=Helm` and annotations
+   `meta.helm.sh/release-name=<release>` and
+   `meta.helm.sh/release-namespace=<namespace>`.
+4. Restore the recorded replica counts and verify `inet_tls`, peer membership,
+   negotiated TLS group, RPC, and Core availability from the new pods.
+5. Complete reconciliation with Core running: run `helm upgrade` with
+   `distributionTls.enabled=true` (for Helm releases) or merge the deployment PR
+   so Argo reconciles the same configuration (for the Git-sourced demo). Normal
+   hooks then run with Core available.
+
+Use the same staged ordering for a transport rollback when those hooks are
+active: stop all three roles and wait for TLS pods to terminate (keeping any
+rollback PR open on the Git-sourced demo), revert the three Deployments' Pod
+templates to the pre-TLS configuration, restore the replica counts, and verify
+TCP cluster membership and Core availability before running `helm upgrade` with
+`distributionTls.enabled=false` (which runs hooks with Core available and
+removes the Helm-owned `serviceradar-distribution-tls` ConfigMap) or merging the
+rollback PR.
+
 Keep the demo opt-in in `helm/serviceradar/values-demo.yaml` on the source
 branch used for releases. Stable release promotion replaces the deployment
 branch with the released commit.

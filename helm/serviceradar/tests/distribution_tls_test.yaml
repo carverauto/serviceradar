@@ -48,6 +48,25 @@ tests:
           path: data["web.conf"]
           pattern: '\{keyfile, "/etc/serviceradar/certs/web-key\.pem"\}'
 
+  - it: enables the distribution ConfigMap in values-demo.yaml without parameter overrides
+    template: templates/distribution-tls.yaml
+    values:
+      - ../values-demo.yaml
+    asserts:
+      - hasDocuments:
+          count: 1
+      - isKind:
+          of: ConfigMap
+      - equal:
+          path: metadata.name
+          value: serviceradar-distribution-tls
+      - isNotEmpty:
+          path: data["core.conf"]
+      - isNotEmpty:
+          path: data["gateway.conf"]
+      - isNotEmpty:
+          path: data["web.conf"]
+
   - it: mounts a required core distribution config
     template: templates/core.yaml
     documentSelector: &deployment
