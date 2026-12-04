@@ -19,6 +19,7 @@
 {{- if lt $coreTerminationGrace (add $coreObanShutdownGrace 15) -}}
 {{- fail (printf "core.terminationGracePeriodSeconds (%d) must be at least 15s above core.obanShutdownGracePeriodSeconds (%d): Kubernetes kills the pod at the termination grace, so a shorter one cuts Oban's shutdown wait short and orphans the jobs it was waiting for" $coreTerminationGrace $coreObanShutdownGrace) -}}
 {{- end -}}
+{{- include "serviceradar.distributionTlsValidateOverrides" (dict "root" . "component" "core" "values" $coreVals) -}}
 {{- $migrationVals := default (dict) $coreVals.migrations -}}
 {{- $migrationsEnabled := include "serviceradar.boolDefaultTrue" (list $migrationVals "enabled") | eq "true" -}}
 {{- $webNg := default (dict) .Values.webNg -}}
@@ -285,6 +286,7 @@ spec:
         {{- include "serviceradar.agentCertValidityEnv" . | nindent 8 }}
         - name: CLUSTER_ENABLED
           value: "true"
+        {{- include "serviceradar.distributionTlsEnv" . | nindent 8 }}
         - name: CLUSTER_STRATEGY
           value: {{ default "dns" $coreVals.clusterStrategy | quote }}
         - name: CLUSTER_DNS_QUERY
@@ -1009,6 +1011,7 @@ spec:
         - name: nats-static-users
           mountPath: /etc/serviceradar/nats-static-users
           readOnly: true
+        {{- include "serviceradar.distributionTlsMount" . | nindent 8 }}
         {{- include "serviceradar.runtimeCertRotationVolumeMount" . | nindent 8 }}
         {{- include "serviceradar.natsCalloutSeedsVolumeMount" . | nindent 8 }}
         {{- if $natsEnabled }}
@@ -1097,6 +1100,7 @@ spec:
       {{- include "serviceradar.webrtcIceVolume" $webrtcIce | nindent 6 }}
       - name: ansible-catalog
         emptyDir: {}
+      {{- include "serviceradar.distributionTlsVolume" (dict "root" . "role" "core") | nindent 6 }}
       - name: cert-data
         secret:
           secretName: {{ include "serviceradar.runtimeCertsSecretName" . | quote }}

@@ -231,6 +231,49 @@ export CNPG_CERT_DIR=/path/to/private/serviceradar-certs
 mix phx.server
 ```
 
+## Kubernetes Erlang distribution TLS
+
+`distributionTls.enabled` defaults to `false`. Enable it for Core, Web-NG, and
+Agent Gateway together. The chart mounts a required, read-only OTP options file
+for each role and uses the existing runtime CA and role certificates. TLS 1.3
+requires a client certificate. Both peers verify the certificate chain and
+require an exact DNS SAN of `serviceradar-core`, `serviceradar-web-ng`, or
+`serviceradar-agent-gateway`. Erlang still checks the cluster cookie. The
+runtime negotiates the TLS key exchange group, including `X25519MLKEM768` when
+supported by both peers. Certificate signatures follow the configured issuer.
+
+See [issue #7196](https://github.com/carverauto/serviceradar/issues/7196).
+
+While `distributionTls.enabled=true`, the chart owns `CLUSTER_TLS_ENABLED`,
+`ENABLE_TLS_DIST`, and `SSL_DIST_OPTFILE` and rejects overrides in Core and
+Web-NG `extraEnv` and `extraEnvValueFrom`. The chart also rejects either
+managed peer certificate policy variable in those maps
+(`SERVICERADAR_CERT_POLICY_URL` or `SERVICERADAR_CERT_POLICY_KEY_FILE`). Keep
+`distributionTls.enabled=false` on managed policy deployments. The deployed
+OTP 29 release scripts select `managed_ssl_dist.config` when the policy is
+configured, which applies the signed fingerprint allowlist.
+
+For an existing TCP cluster, schedule a control-plane interruption. A TLS node
+cannot join a TCP node, so an ordinary rolling update can leave two active
+clusters running the same work. Use this cutover:
+
+1. Record the current deployment revision, intended replica counts, image pins,
+   cluster membership, and NATS and ingestion health. Check that each role's
+   mounted certificate has client and server TLS usage and its ServiceRadar role
+   DNS SAN. Run an isolated TLS distribution and RPC check with the actual
+   runtime before changing the shared cluster.
+2. Drain and stop all Core, Web-NG, and Agent Gateway replicas. Wait for the old
+   pods to terminate before starting TLS peers. Leave CNPG and NATS running.
+3. Apply the chart with `distributionTls.enabled=true` and restore the recorded
+   replica counts. The mandatory ConfigMap volume prevents a pod from starting
+   before its TLS options are available.
+4. Verify `inet_tls` and every expected Erlang distribution peer from the new
+   pods. Read the negotiated group on a live TLS socket, then exercise an RPC and
+   confirm ingestion advances after the cutover.
+5. If the previous transport must be restored, stop all three roles again before
+   reverting the flag and starting the old configuration. Check cluster
+   membership and ingestion after recovery.
+
 ## Local mTLS ERTS Cluster (web-ng + agent-gateway)
 
 Use this when validating TLS distribution locally without Docker. This keeps `web-ng` and `serviceradar_agent_gateway` joined over mTLS ERTS.

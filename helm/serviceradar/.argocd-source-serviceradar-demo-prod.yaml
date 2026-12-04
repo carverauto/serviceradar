@@ -24,3 +24,6 @@ helm:
   - name: image.digests.trapd
     value: sha256:a3e56f554b46b9056ebbbe8422788778d0621ab9f824724a3159e94a84bd6d57
     forcestring: true
+  - name: distributionTls.enabled
+    value: "true"
+    forceString: true
