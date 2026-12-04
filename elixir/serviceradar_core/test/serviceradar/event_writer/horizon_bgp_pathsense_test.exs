@@ -87,7 +87,9 @@ defmodule ServiceRadar.EventWriter.HorizonBgpPathSenseTest do
   end
 
   defp parse_create_table_schema(ddl, table_name) do
-    pattern = ~r/^CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+`?[\w.]+#{Regex.escape(table_name)}`?\s*\((.*?)\)\s*(?:PRIMARY|DUPLICATE|AGGREGATE|UNIQUE|PARTITION|DISTRIBUTED|ORDER|PROPERTIES)/is
+    pattern =
+      ~r/^CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+`?[\w.]+#{Regex.escape(table_name)}`?\s*\((.*?)\)\s*(?:PRIMARY|DUPLICATE|AGGREGATE|UNIQUE|PARTITION|DISTRIBUTED|ORDER|PROPERTIES)/is
+
     [_, body] = Regex.run(pattern, ddl)
 
     body

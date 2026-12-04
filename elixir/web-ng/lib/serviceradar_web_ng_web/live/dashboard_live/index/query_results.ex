@@ -71,8 +71,7 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.QueryResults do
 
   defp viz_columns(%{viz: %{"columns" => cols}}) when is_list(cols), do: normalize_viz_columns(cols)
 
-  defp viz_columns(%{"viz" => %{"columns" => cols}}) when is_list(cols),
-    do: normalize_viz_columns(cols)
+  defp viz_columns(%{"viz" => %{"columns" => cols}}) when is_list(cols), do: normalize_viz_columns(cols)
 
   defp viz_columns(_), do: nil
 

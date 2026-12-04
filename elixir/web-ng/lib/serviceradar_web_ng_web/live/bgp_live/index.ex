@@ -570,8 +570,7 @@ defmodule ServiceRadarWebNGWeb.BGPLive.Index do
           kind: horizon_text(row, "kind"),
           origin_asn: format_horizon_asn(horizon_value(row, "origin_asn")),
           pathsense_band: horizon_text(row, "pathsense_band"),
-          pathsense_score:
-            SRQLComponents.format_pathsense_score(horizon_value(row, "pathsense_score")),
+          pathsense_score: SRQLComponents.format_pathsense_score(horizon_value(row, "pathsense_score")),
           pathsense_model_date: horizon_text(row, "pathsense_model_date")
         }
       end)
@@ -615,6 +614,7 @@ defmodule ServiceRadarWebNGWeb.BGPLive.Index do
   end
 
   defp format_horizon_asn(val) when is_integer(val), do: "AS#{val}"
+
   defp format_horizon_asn(val) when is_binary(val) do
     trimmed = String.trim(val)
 

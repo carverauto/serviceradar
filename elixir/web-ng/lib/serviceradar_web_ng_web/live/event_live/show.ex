@@ -2643,9 +2643,7 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
     pathsense_band = first_bgp_string(maps, ["pathsense_band"])
 
     pathsense_score =
-      ServiceRadarWebNGWeb.SRQLComponents.format_pathsense_score(
-        first_bgp_value(maps, ["pathsense_score"])
-      )
+      ServiceRadarWebNGWeb.SRQLComponents.format_pathsense_score(first_bgp_value(maps, ["pathsense_score"]))
 
     pathsense_model_date = first_bgp_string(maps, ["pathsense_model_date"])
 
