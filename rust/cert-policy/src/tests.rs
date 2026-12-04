@@ -100,7 +100,7 @@ async fn direct_nats_tls_prefers_hybrid_and_rereads_pem_on_reconnect() {
             WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider.clone())
                 .build()
                 .unwrap();
-        let mut config = rustls::ServerConfig::builder_with_provider(provider)
+        let config = rustls::ServerConfig::builder_with_provider(provider)
             .with_protocol_versions(&[&rustls::version::TLS13])
             .unwrap()
             .with_client_cert_verifier(verifier)
@@ -111,7 +111,6 @@ async fn direct_nats_tls_prefers_hybrid_and_rereads_pem_on_reconnect() {
                 PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(server.serialize_private_key_der())),
             )
             .unwrap();
-        config.ignore_client_order = false;
         TlsAcceptor::from(Arc::new(config))
     };
     let mut hybrid_and_classical = rustls::crypto::aws_lc_rs::default_provider();
