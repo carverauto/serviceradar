@@ -274,6 +274,27 @@ clusters running the same work. Use this cutover:
    reverting the flag and starting the old configuration. Check cluster
    membership and ingestion after recovery.
 
+For the Git-sourced demo (`serviceradar-demo-prod`, which auto-syncs
+`demo/prod-release` with `selfHeal: false`), finish any running Argo sync before
+the cutover. Either keep the deployment PR open while stopping all three roles
+or pause automated sync on `serviceradar-demo-prod` until the old pods have
+terminated; never let a merge-triggered sync roll the three Deployments while
+plaintext pods still serve. After all old pods terminate, apply only the
+rendered distribution ConfigMap and the three corresponding Pod template
+changes, restore the replica counts, and verify TLS from the new pods before
+merging (or triggering Argo sync and re-enabling automated sync). Argo can then
+reconcile the same configuration and run its normal hooks with Core available.
+Apply the same gate to a transport rollback or revert PR: keep the revert PR
+open (or hold Argo reconciliation) until all three TLS roles have stopped and
+terminated before applying the plaintext configuration and merging.
+
+Keep the demo opt-in (`distributionTls.enabled: true`) in
+`helm/serviceradar/values-demo.yaml` on the release source branch (`staging`,
+tracked in PR #7216) as well as `demo/prod-release`. Stable release promotion
+replaces `demo/prod-release` with the released commit, so cutting a release
+without `values-demo.yaml` carrying the opt-in would silently roll demo back to
+plaintext.
+
 ## Local mTLS ERTS Cluster (web-ng + agent-gateway)
 
 Use this when validating TLS distribution locally without Docker. This keeps `web-ng` and `serviceradar_agent_gateway` joined over mTLS ERTS.
