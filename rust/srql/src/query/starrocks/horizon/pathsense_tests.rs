@@ -89,7 +89,6 @@ fn horizon_bgp_sources_contain_zero_legacy_internal_identifiers() {
 // ============================================================================
 
 #[test]
-#[ignore = "requires M4 horizon_bgp PathSense fields (run in M5 with -- --include-ignored)"]
 fn horizon_bgp_translates_pathsense_filters_and_sort() {
     let resp = translate_starrocks(
         "in:horizon_bgp pathsense_band:unusual pathsense_score:>0.5 pathsense_model_date:20261203 time:last_24h sort:pathsense_score:desc limit:25",
@@ -125,7 +124,6 @@ fn horizon_bgp_translates_pathsense_filters_and_sort() {
 }
 
 #[test]
-#[ignore = "requires M4 horizon_bgp PathSense fields (run in M5 with -- --include-ignored)"]
 fn horizon_bgp_viz_metadata_includes_pathsense_columns() {
     let resp = translate_starrocks("in:horizon_bgp limit:5").expect("should translate horizon_bgp");
     let viz = resp.viz.expect("should include viz metadata");
@@ -159,7 +157,6 @@ fn horizon_bgp_viz_metadata_includes_pathsense_columns() {
 // ============================================================================
 
 #[test]
-#[ignore = "requires M4 horizon_bgp PathSense fields (run in M5 with -- --include-ignored)"]
 fn horizon_bgp_accepts_zero_pathsense_score() {
     for query in [
         "in:horizon_bgp pathsense_score:0 limit:5",
@@ -176,7 +173,6 @@ fn horizon_bgp_accepts_zero_pathsense_score() {
 }
 
 #[test]
-#[ignore = "requires M4 horizon_bgp PathSense fields (run in M5 with -- --include-ignored)"]
 fn horizon_bgp_rejects_non_finite_and_malformed_pathsense_score() {
     for query in [
         "in:horizon_bgp pathsense_score:NaN",
@@ -198,7 +194,6 @@ fn horizon_bgp_rejects_non_finite_and_malformed_pathsense_score() {
 }
 
 #[test]
-#[ignore = "requires M4 horizon_bgp PathSense fields (run in M5 with -- --include-ignored)"]
 fn horizon_bgp_rejects_invalid_operators_and_escapes_sql_injection() {
     let float_list_err = translate_starrocks("in:horizon_bgp pathsense_score:(0.1,0.5)")
         .expect_err("pathsense_score list filter should fail operator check");
@@ -232,7 +227,6 @@ fn horizon_bgp_rejects_invalid_operators_and_escapes_sql_injection() {
 // ============================================================================
 
 #[test]
-#[ignore = "requires M4 horizon_bgp PathSense fields (run in M5 with -- --include-ignored)"]
 fn horizon_bgp_real_world_scenarios_translate_cleanly() {
     let hijack = translate_starrocks(
         "in:horizon_bgp kind:hijack prefix:198.51.100.0/24 pathsense_band:unusual pathsense_score:>0.8 time:last_24h sort:pathsense_score:desc limit:25",
