@@ -381,7 +381,7 @@ defmodule ServiceRadar.EventWriter.HorizonBgpPathSenseTest do
   # ----------------------------------------------------------------------------
 
   describe "Tier 4 — Real-world BGP scenarios project and encode cleanly" do
-    test "projects hijack, route leak, typical shift, reference 0.0, unscored withdrawal, and watchlist" do
+    test "projects hijack, route leak, typical shift, reference 0.0, uncalibrated, unscored withdrawal, and watchlists" do
       rows = [
         bgp_anomaly_row(
           "bgp-s1-hijack",
@@ -425,6 +425,19 @@ defmodule ServiceRadar.EventWriter.HorizonBgpPathSenseTest do
           "2026-12-03T16:03:00Z"
         ),
         bgp_anomaly_row(
+          "bgp-s3-uncalibrated",
+          %{
+            "kind" => "origin_change",
+            "level" => "info",
+            "covering_prefix" => "192.0.2.0/24",
+            "origin_asn" => 64_517,
+            "pathsense_score" => nil,
+            "pathsense_band" => "uncalibrated",
+            "pathsense_model_date" => "20261203"
+          },
+          "2026-12-03T16:03:30Z"
+        ),
+        bgp_anomaly_row(
           "bgp-s4-reference",
           %{
             "kind" => "flap",
@@ -451,11 +464,22 @@ defmodule ServiceRadar.EventWriter.HorizonBgpPathSenseTest do
           },
           "2026-12-03T16:05:00Z"
         ),
-        bgp_watchlist_row("bgp-s5-watchlist", %{}, "2026-12-03T16:06:00Z")
+        bgp_watchlist_row("bgp-s5-watchlist", %{}, "2026-12-03T16:06:00Z"),
+        bgp_watchlist_row(
+          "bgp-s5-watchlist-ps",
+          %{
+            "watchlist_id" => "wl-edge-1",
+            "label" => "Prod Edge Prefix",
+            "pathsense_score" => 0.72,
+            "pathsense_band" => "unusual",
+            "pathsense_model_date" => "20261203"
+          },
+          "2026-12-03T16:06:30Z"
+        )
       ]
 
       %{bgp_events: projected} = HorizonProjection.build_projections(rows)
-      assert length(projected) == 6
+      assert length(projected) == 8
 
       encoded = Rows.encode(:horizon_bgp_events, projected)
       by_id = Map.new(encoded, &{&1["event_id"], &1})
@@ -463,13 +487,25 @@ defmodule ServiceRadar.EventWriter.HorizonBgpPathSenseTest do
       assert by_id["bgp-s1-hijack"]["pathsense_band"] == "unusual"
       assert by_id["bgp-s1-hijack"]["pathsense_score"] == 0.94
       assert by_id["bgp-s2-leak"]["pathsense_band"] == "unusual"
+      assert by_id["bgp-s2-leak"]["pathsense_score"] == 0.62
+      assert by_id["bgp-s2-leak"]["caida_leak_inference"] == "valley_free_violation"
       assert by_id["bgp-s3-typical"]["pathsense_band"] == "typical"
+      assert by_id["bgp-s3-uncalibrated"]["pathsense_band"] == "uncalibrated"
+      assert is_nil(by_id["bgp-s3-uncalibrated"]["pathsense_score"])
+      assert by_id["bgp-s3-uncalibrated"]["pathsense_model_date"] == "20261203"
       assert by_id["bgp-s4-reference"]["pathsense_band"] == "reference"
       assert by_id["bgp-s4-reference"]["pathsense_score"] === 0.0
       assert by_id["bgp-s5-unscored"]["pathsense_band"] == "unscored"
       assert is_nil(by_id["bgp-s5-unscored"]["pathsense_score"])
+      assert by_id["bgp-s5-watchlist"]["kind"] == "watchlist"
       assert is_nil(by_id["bgp-s5-watchlist"]["pathsense_band"])
       assert is_nil(by_id["bgp-s5-watchlist"]["pathsense_score"])
+      assert by_id["bgp-s5-watchlist-ps"]["kind"] == "watchlist"
+      assert by_id["bgp-s5-watchlist-ps"]["watchlist_id"] == "wl-edge-1"
+      assert by_id["bgp-s5-watchlist-ps"]["client_label"] == "Prod Edge Prefix"
+      assert by_id["bgp-s5-watchlist-ps"]["pathsense_band"] == "unusual"
+      assert by_id["bgp-s5-watchlist-ps"]["pathsense_score"] == 0.72
+      assert by_id["bgp-s5-watchlist-ps"]["pathsense_model_date"] == "20261203"
 
       assert {:ok, _json} = Jason.encode(encoded)
     end

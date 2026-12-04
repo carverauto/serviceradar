@@ -236,12 +236,37 @@ fn horizon_bgp_real_world_scenarios_translate_cleanly() {
     assert!(hijack.sql.contains("`pathsense_band` = 'unusual'"));
     assert!(hijack.sql.contains("`pathsense_score` > 0.8"));
 
+    let route_leak = translate_starrocks(
+        "in:horizon_bgp kind:route_leak caida_leak_inference:valley_free_violation pathsense_band:unusual pathsense_score:>=0.5 time:last_24h sort:pathsense_score:desc limit:25",
+    )
+    .expect("route leak scenario should translate");
+    assert!(route_leak.sql.contains("`kind` = 'route_leak'"));
+    assert!(
+        route_leak
+            .sql
+            .contains("`caida_leak_inference` = 'valley_free_violation'")
+    );
+    assert!(route_leak.sql.contains("`pathsense_band` = 'unusual'"));
+    assert!(route_leak.sql.contains("`pathsense_score` >= 0.5"));
+    assert!(route_leak.sql.contains("ORDER BY `pathsense_score` DESC"));
+    assert!(route_leak.sql.contains("LIMIT 25 OFFSET 0"));
+
     let typical = translate_starrocks(
         "in:horizon_bgp pathsense_band:typical pathsense_score:<0.5 time:last_24h limit:25",
     )
     .expect("typical scenario should translate");
     assert!(typical.sql.contains("`pathsense_band` = 'typical'"));
     assert!(typical.sql.contains("`pathsense_score` < 0.5"));
+
+    let uncalibrated =
+        translate_starrocks("in:horizon_bgp pathsense_band:uncalibrated time:last_24h limit:25")
+            .expect("uncalibrated scenario should translate");
+    assert!(
+        uncalibrated
+            .sql
+            .contains("`pathsense_band` = 'uncalibrated'")
+    );
+    assert!(uncalibrated.sql.contains("LIMIT 25 OFFSET 0"));
 
     let reference = translate_starrocks(
         "in:horizon_bgp pathsense_band:reference pathsense_score:0 time:last_24h limit:25",
@@ -255,6 +280,28 @@ fn horizon_bgp_real_world_scenarios_translate_cleanly() {
     )
     .expect("unscored scenario should translate");
     assert!(unscored.sql.contains("`pathsense_band` = 'unscored'"));
+
+    let watchlist_multi = translate_starrocks(
+        "in:horizon_bgp kind:(hijack,route_leak,watchlist) watchlist_id:wl-edge-1 pathsense_band:(unusual,typical) time:last_24h sort:pathsense_score:desc limit:25",
+    )
+    .expect("watchlist multi-event scenario should translate");
+    assert!(
+        watchlist_multi
+            .sql
+            .contains("`kind` IN ('hijack', 'route_leak', 'watchlist')")
+    );
+    assert!(watchlist_multi.sql.contains("`watchlist_id` = 'wl-edge-1'"));
+    assert!(
+        watchlist_multi
+            .sql
+            .contains("`pathsense_band` IN ('unusual', 'typical')")
+    );
+    assert!(
+        watchlist_multi
+            .sql
+            .contains("ORDER BY `pathsense_score` DESC")
+    );
+    assert!(watchlist_multi.sql.contains("LIMIT 25 OFFSET 0"));
 }
 
 // ============================================================================
