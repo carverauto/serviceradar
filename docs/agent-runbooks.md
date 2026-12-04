@@ -251,13 +251,15 @@ chart reserves `CLUSTER_TLS_ENABLED`, `ENABLE_TLS_DIST`, and
 
 A new install starts with TLS. The first upgrade from TCP briefly interrupts
 the control plane. Schedule the interruption and run `helm upgrade` with its
-hooks. Use the controlled recovery procedure below for the first transition
-instead of Helm's automatic rollback. The cutover hook waits until the
-Core-dependent pre-upgrade hooks finish, stops the three BEAM deployments,
-and waits for their old pods to terminate. Helm applies the TLS configuration
-and restores the
-configured replica counts. NATS and CNPG stay up. Upgrades with an already
-encrypted cohort keep their normal rollout.
+hooks. Default shutdown grace periods fit Helm's default 5-minute timeout; for
+non-default long shutdown graces, pass `--timeout` greater than the rendered
+cutover Job's `activeDeadlineSeconds` plus scheduling margin so Helm does not
+time out before handover. Use the controlled recovery procedure below for the
+first transition instead of Helm's automatic rollback. The cutover hook waits
+until the Core-dependent pre-upgrade hooks finish, stops the three BEAM
+deployments, and waits for their old pods to terminate. Helm applies the TLS
+configuration and restores the configured replica counts. NATS and CNPG stay
+up. Upgrades with an already encrypted cohort keep their normal rollout.
 
 After the upgrade, check that all three roles are Ready. Verify `inet_tls`,
 all expected peers and negotiated key exchange groups, then exercise an RPC
@@ -265,13 +267,20 @@ and confirm that ingestion advances.
 
 If the cutover hook fails before Helm applies the new templates, it attempts
 to restore the previous replica counts. Inspect the hook logs and the three
-Deployments before retrying. If Helm failed after the hook finished, inspect
-which templates Helm applied and whether their pods are running. Stop all
-three roles before recovering a partially applied transport change. Restore
-the last healthy revision or finish the TLS upgrade as a single coordinated
-restart. For a deliberate rollback to a plaintext revision, wait for every
-TLS pod to terminate before applying the old revision. Once the roles return,
-check cluster membership and ingestion.
+Deployments before retrying, passing a `--timeout` above the rendered cutover
+Job's `activeDeadlineSeconds` plus scheduling margin for long shutdown graces.
+If Helm failed after the hook finished, inspect which templates Helm applied
+and whether their pods are running. Stop all three roles and wait for every
+old pod to terminate before recovering a partially applied transport change.
+If retrying `helm upgrade` would rerun a Core-dependent pre-upgrade hook (such
+as flow-collector bootstrap with NATS certificate authorization), either bring
+back the last known healthy revision in a coordinated rollback and verify Core
+authorization is running before retrying, or apply the rendered distribution
+ConfigMap and TLS Deployment templates and restart Core (and the other two
+roles) before running a normal Helm reconciliation. For a deliberate rollback
+to a plaintext revision, wait for every TLS pod to terminate before applying
+the old revision. Once the roles return, check cluster membership and
+ingestion.
 
 ### Git-sourced deployments
 

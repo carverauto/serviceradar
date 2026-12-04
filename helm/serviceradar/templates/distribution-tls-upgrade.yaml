@@ -196,7 +196,7 @@ spec:
 
               wait_seconds=$((max_grace + 30))
               if [ "$wait_seconds" -gt "$MAX_WAIT_SECONDS" ]; then
-                echo "Terminating workloads require a ${wait_seconds}s stop wait (${max_grace}s grace), exceeding this hook Job's ${MAX_WAIT_SECONDS}s wait budget; set core.terminationGracePeriodSeconds to at least ${max_grace} for this upgrade" >&2
+                echo "Terminating workloads require a ${wait_seconds}s stop wait (${max_grace}s grace), exceeding this hook Job's ${MAX_WAIT_SECONDS}s wait budget; set core.terminationGracePeriodSeconds to at least ${max_grace} and pass a Helm --timeout above the rendered Job activeDeadlineSeconds plus scheduling margin" >&2
                 exit 1
               fi
 
