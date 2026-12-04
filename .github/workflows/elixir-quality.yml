@@ -196,8 +196,8 @@ jobs:
         env:
           ImageOS: ubuntu24
         with:
-          otp-version: '28.3'
-          elixir-version: '1.20.5'
+          version-file: .tool-versions
+          version-type: strict
 
       - name: Cache Elixir dependencies and build
         if: ${{ steps.decide.outputs.lint == 'true' }}
@@ -208,10 +208,9 @@ jobs:
             ~/.mix
             ${{ matrix.project }}/deps
             ${{ matrix.project }}/_build
-          key: ${{ runner.os }}-elixir-lint-${{ matrix.name }}-${{ hashFiles(format('{0}/mix.exs', matrix.project), format('{0}/mix.lock', matrix.project), format('{0}/.formatter.exs', matrix.project), format('{0}/.credo.exs', matrix.project), 'elixir/.credo.base.exs', 'elixir/.credo.ex_dna.exs', 'elixir/.credo.ex_slop.exs', '.tool-versions', 'scripts/elixir_quality.sh') }}
+          key: ${{ runner.os }}-elixir-lint-${{ hashFiles('.tool-versions') }}-${{ matrix.name }}-${{ hashFiles(format('{0}/mix.exs', matrix.project), format('{0}/mix.lock', matrix.project), format('{0}/.formatter.exs', matrix.project), format('{0}/.credo.exs', matrix.project), 'elixir/.credo.base.exs', 'elixir/.credo.ex_dna.exs', 'elixir/.credo.ex_slop.exs', '.tool-versions', 'scripts/elixir_quality.sh') }}
           restore-keys: |
-            ${{ runner.os }}-elixir-lint-${{ matrix.name }}-
-            ${{ runner.os }}-elixir-quality-${{ matrix.name }}-
+            ${{ runner.os }}-elixir-lint-${{ hashFiles('.tool-versions') }}-${{ matrix.name }}-
 
       # Lock-stability gate (serviceradar#4034): a bare `mix deps.get`
       # silently re-resolves to the newest satisfying versions and dirties the

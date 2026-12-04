@@ -532,7 +532,7 @@
     "@@rules_elixir+//bzlmod:extensions.bzl%elixir_config": {
       "general": {
         "bzlTransitiveDigest": "WbShFnh2LhnhtiMhC4il2oiux1Uls62kQKSDaOxiVY4=",
-        "usagesDigest": "oUJ0SX2YwOok9+AXYFHr0F7IancniBorf1Tlgb4hQC4=",
+        "usagesDigest": "EA7lXeJI4XWyyN9WZMf9KbV1jm0Hz/LOAVsm4VsT7xY=",
         "recordedInputs": [
           "REPO_MAPPING:rules_elixir+,bazel_tools bazel_tools",
           "REPO_MAPPING:rules_elixir+,rules_erlang rules_erlang+"
@@ -548,13 +548,13 @@
                 "elixir_1_20_5": "1.20.5"
               },
               "urls": {
-                "elixir_1_20_5": "https://builds.hex.pm/builds/elixir/v1.20.5-otp-28.zip"
+                "elixir_1_20_5": "https://builds.hex.pm/builds/elixir/v1.20.5-otp-29.zip"
               },
               "strip_prefixs": {
                 "elixir_1_20_5": ""
               },
               "sha256s": {
-                "elixir_1_20_5": "47720f3b11a66bbebeeabb4af045c35084b3f9544bb82d9e67d78d3f77e45c09"
+                "elixir_1_20_5": "f424d6f0bb710a1d4898f2645d8ad6cab3f5eab8d71848c0dda2579d3a8e8a06"
               },
               "elixir_homes": {}
             }
@@ -565,7 +565,7 @@
     "@@rules_erlang+//bzlmod:extensions.bzl%erlang_config": {
       "general": {
         "bzlTransitiveDigest": "s2Ps4azDRHa4AiHziyBtXV++UkmJr/OulTeht13HzwM=",
-        "usagesDigest": "4Q7u3zQLRdP3kte22zxrVvVac+TwuFP+myCPWQV8keQ=",
+        "usagesDigest": "12JqzlYq+WZCHKcvyOj9es6/Ml2rOSTNjwbxFgcFmW8=",
         "recordedInputs": [
           "REPO_MAPPING:rules_erlang+,bazel_skylib bazel_skylib+",
           "REPO_MAPPING:rules_erlang+,bazel_tools bazel_tools"
@@ -576,43 +576,43 @@
             "attributes": {
               "rules_erlang_workspace": "@rules_erlang",
               "types": {
-                "otp_28_1_darwin": "internal",
-                "otp_28_1": "prebuilt"
+                "otp_29_1_3_darwin": "internal",
+                "otp_29_1_3": "prebuilt"
               },
               "versions": {
-                "otp_28_1_darwin": "28.1",
-                "otp_28_1": "28.1"
+                "otp_29_1_3_darwin": "29.1.3",
+                "otp_29_1_3": "29.1.3"
               },
               "urls": {
-                "otp_28_1_darwin": "https://github.com/erlang/otp/releases/download/OTP-28.1/otp_src_28.1.tar.gz",
-                "otp_28_1": "https://builds.hex.pm/builds/otp/amd64/ubuntu-24.04/OTP-28.1.tar.gz"
+                "otp_29_1_3_darwin": "https://github.com/erlang/otp/releases/download/OTP-29.1.3/otp_src_29.1.3.tar.gz",
+                "otp_29_1_3": "https://builds.hex.pm/builds/otp/amd64/ubuntu-24.04/OTP-29.1.3.tar.gz"
               },
               "strip_prefixs": {
-                "otp_28_1_darwin": "otp_src_28.1",
-                "otp_28_1": "OTP-28.1"
+                "otp_29_1_3_darwin": "otp_src_29.1.3",
+                "otp_29_1_3": "OTP-29.1.3"
               },
               "sha256s": {
-                "otp_28_1_darwin": "c7c6fe06a3bf0031187d4cb10d30e11de119b38bdba7cd277898f75d53bdb218",
-                "otp_28_1": "6f7a95250a83f999909cf64dc375fd08809eb057f61b24eecdf2b3b44fe621ab"
+                "otp_29_1_3_darwin": "44d8ee7f0964537ddb328fe2f6307d3338c3fdd1b2826938d490907771ba70d2",
+                "otp_29_1_3": "1436e790ad4d3d0e8737c3f81010df48460be8bb981b24395ffdb50eb2bdf322"
               },
               "erlang_homes": {},
               "pre_configure_cmdss": {
-                "otp_28_1_darwin": []
+                "otp_29_1_3_darwin": []
               },
               "extra_configure_optss": {
-                "otp_28_1_darwin": []
+                "otp_29_1_3_darwin": []
               },
               "post_configure_cmdss": {
-                "otp_28_1_darwin": []
+                "otp_29_1_3_darwin": []
               },
               "extra_make_optss": {
-                "otp_28_1_darwin": []
+                "otp_29_1_3_darwin": []
               },
               "extra_exec_constraintss": {
-                "otp_28_1_darwin": [
+                "otp_29_1_3_darwin": [
                   "@platforms//os:macos"
                 ],
-                "otp_28_1": [
+                "otp_29_1_3": [
                   "@platforms//os:linux"
                 ]
               }
