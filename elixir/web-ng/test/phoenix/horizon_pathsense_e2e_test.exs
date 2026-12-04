@@ -1,0 +1,610 @@
+defmodule ServiceRadarWebNG.HorizonPathSenseE2ETest do
+  @moduledoc """
+  Clean-room opaque-box E2E tests (Tiers 1-4) for Horizon PathSense
+  generic OCSF fields (`pathsense_score`, `pathsense_band`,
+  `pathsense_model_date`) across `Catalog`, `Builder`, `Native.translate`,
+  `SRQL.query/2`, `SRQLComponents`, `Dashboard.Plugins.Table`,
+  `DashboardLive.Index.QueryResults`, `BGPLive.Index`, and `Docs.cookbook`
+  (Contract D / Features F6 & F7).
+  """
+
+  use ExUnit.Case, async: false
+
+  import Phoenix.LiveViewTest
+
+  alias ServiceRadar.Analytics.StarRocks
+  alias ServiceRadar.Analytics.StarRocks.Rows
+  alias ServiceRadar.EventWriter.Processors.Events
+  alias ServiceRadar.EventWriter.Processors.HorizonProjection
+  alias ServiceRadarSRQL.Native
+  alias ServiceRadarWebNG.Mcp.Docs
+  alias ServiceRadarWebNG.SRQL
+  alias ServiceRadarWebNGWeb.BGPLive.Index, as: BGPLiveIndex
+  alias ServiceRadarWebNGWeb.Dashboard.Plugins.Table, as: DashboardTablePlugin
+  alias ServiceRadarWebNGWeb.DashboardLive.Index.QueryResults
+  alias ServiceRadarWebNGWeb.SRQL.Builder
+  alias ServiceRadarWebNGWeb.SRQL.Catalog
+  alias ServiceRadarWebNGWeb.SRQLComponents
+
+  @moduletag :db_free
+
+  @horizon_events_scope %{permissions: MapSet.new(["observability.events.view"])}
+  @horizon_traces_scope %{permissions: MapSet.new(["observability.traces.view"])}
+
+  defp ocsf_row(payload) do
+    Events.parse_message(%{data: Jason.encode!(payload), metadata: %{subject: "events.ocsf.processed"}})
+  end
+
+  defp bgp_anomaly_row(id, overrides \\ %{}, time \\ "2026-12-03T16:05:00Z") do
+    unmapped =
+      Map.merge(
+        %{
+          "event_id" => id,
+          "kind" => "hijack",
+          "level" => "critical",
+          "covering_prefix" => "198.51.100.0/24",
+          "origin_asn" => 64_512,
+          "as_path" => [64_500, 64_512],
+          "rpki_status" => "invalid",
+          "caida_leak_inference" => "none"
+        },
+        overrides
+      )
+
+    ocsf_row(%{
+      "id" => "horizon.bgp_anomalies:#{id}",
+      "time" => time,
+      "class_uid" => 1008,
+      "category_uid" => 1,
+      "type_uid" => 100_801,
+      "activity_id" => 1,
+      "severity_id" => 5,
+      "log_name" => "horizon.bgp_anomaly",
+      "log_provider" => "horizon.bgp_anomalies",
+      "unmapped" => unmapped
+    })
+  end
+
+  defp postgrex_result(columns, rows) do
+    %Postgrex.Result{
+      command: :select,
+      columns: columns,
+      rows: rows,
+      num_rows: length(rows),
+      connection_id: 0,
+      messages: []
+    }
+  end
+
+  defp badge_classes_for(html) do
+    html
+    |> LazyHTML.from_fragment()
+    |> LazyHTML.query("span.sr-ui-badge")
+    |> Enum.map(fn el ->
+      class_attr = el |> LazyHTML.attribute("class") |> List.first() || ""
+      text = el |> LazyHTML.text() |> String.trim()
+      {text, String.split(class_attr)}
+    end)
+  end
+
+  defp translate_starrocks!(query) do
+    assert {:ok, json} = Native.translate(query, nil, nil, nil, "starrocks"),
+           "expected StarRocks translation to accept #{inspect(query)}"
+
+    Jason.decode!(json)
+  end
+
+  defp extract_select_columns(sql) do
+    assert [_, cols_str] = Regex.run(~r/^SELECT\s+(.*?)\s+FROM\s+/i, sql)
+
+    cols_str
+    |> String.split(",")
+    |> Enum.map(fn col -> col |> String.trim() |> String.trim("`") end)
+    |> Enum.sort()
+  end
+
+  # ----------------------------------------------------------------------------
+  # Tier 1 — Feature F6 (Catalog & StarRocks Execution) & Feature F7 (UI)
+  # ----------------------------------------------------------------------------
+
+  describe "Tier 1 — Catalog, StarRocks execution, and UI rendering" do
+    test "F6-T1-05: Catalog.entity and Catalog.structured expose PathSense fields on horizon_bgp" do
+      entity = Catalog.entity("horizon_bgp")
+      assert "pathsense_score" in entity.filter_fields
+      assert "pathsense_band" in entity.filter_fields
+      assert "pathsense_model_date" in entity.filter_fields
+      assert "pathsense_score" in Map.get(entity, :numeric_fields, [])
+
+      exact = Catalog.exact_fields(entity)
+      assert "pathsense_band" in exact
+      assert "pathsense_model_date" in exact
+
+      structured = Catalog.structured()["entities"]["horizon_bgp"]
+      assert "pathsense_score" in structured["fields"]["filter"]
+      assert "pathsense_band" in structured["fields"]["filter"]
+      assert "pathsense_model_date" in structured["fields"]["filter"]
+      assert "pathsense_score" in structured["fields"]["numeric"]
+    end
+
+    test "F6-T1-06: SRQL.query executes PathSense filter query with StarRocks and enforces RBAC" do
+      prev = Application.get_env(:serviceradar_core, StarRocks)
+
+      on_exit(fn ->
+        if prev == nil do
+          Application.delete_env(:serviceradar_core, StarRocks)
+        else
+          Application.put_env(:serviceradar_core, StarRocks, prev)
+        end
+      end)
+
+      parent = self()
+
+      mysql = fn sql ->
+        send(parent, {:starrocks_query, sql})
+
+        {:ok,
+         postgrex_result(
+           [
+             "event_id",
+             "kind",
+             "prefix",
+             "pathsense_score",
+             "pathsense_band",
+             "pathsense_model_date"
+           ],
+           [["bgp-ps-900", "hijack", "198.51.100.0/24", 0.91, "unusual", "20261203"]]
+         )}
+      end
+
+      Application.put_env(
+        :serviceradar_core,
+        StarRocks,
+        (prev || [])
+        |> Keyword.put(:enabled, true)
+        |> Keyword.put(:cutover_datasets, [])
+        |> Keyword.put(:mysql, mysql)
+      )
+
+      query =
+        "in:horizon_bgp pathsense_band:unusual pathsense_score:>=0.5 time:last_24h limit:10"
+
+      assert {:error, :forbidden} = SRQL.query(query, %{scope: @horizon_traces_scope})
+
+      assert {:ok, %{"results" => [row], "viz" => viz, "error" => nil}} =
+               SRQL.query(query, %{scope: @horizon_events_scope})
+
+      assert row["pathsense_band"] == "unusual"
+      assert row["pathsense_score"] == 0.91
+      assert row["pathsense_model_date"] == "20261203"
+      assert is_map(viz) and viz["columns"] != []
+
+      assert_received {:starrocks_query, sql}
+      assert sql =~ "FROM serviceradar.horizon_bgp_events"
+      assert sql =~ "`pathsense_band` = 'unusual'"
+      assert sql =~ "`pathsense_score` >= 0.5"
+    end
+
+    test "F7-T1-01: SRQLComponents renders semantic ui_badge pills for unusual, typical, and reference" do
+      html =
+        render_component(&SRQLComponents.srql_results_table/1,
+          id: "ps-bands",
+          timezone: "Etc/UTC",
+          columns: ["event_id", "pathsense_band"],
+          rows: [
+            %{"event_id" => "e1", "pathsense_band" => "unusual"},
+            %{"event_id" => "e2", "pathsense_band" => "typical"},
+            %{"event_id" => "e3", "pathsense_band" => "reference"}
+          ]
+        )
+
+      badges = html |> badge_classes_for() |> Map.new()
+
+      assert Map.has_key?(badges, "unusual")
+      assert Map.has_key?(badges, "typical")
+      assert Map.has_key?(badges, "reference")
+
+      unusual_classes = badges["unusual"]
+      typical_classes = badges["typical"]
+      reference_classes = badges["reference"]
+
+      assert Enum.any?(unusual_classes, &(&1 in ["sr-ui-badge-warning", "sr-ui-badge-error"]))
+      assert "sr-ui-badge-info" in typical_classes
+      assert Enum.any?(reference_classes, &(&1 in ["sr-ui-badge-success", "sr-ui-badge-outline"]))
+      assert length(Enum.uniq([unusual_classes, typical_classes, reference_classes])) == 3
+    end
+
+    test "F7-T1-02: SRQLComponents formats pathsense_score and pathsense_model_date cleanly" do
+      html =
+        render_component(&SRQLComponents.srql_results_table/1,
+          id: "ps-score-date",
+          timezone: "Etc/UTC",
+          columns: ["pathsense_score", "pathsense_model_date"],
+          rows: [%{"pathsense_score" => 0.875, "pathsense_model_date" => "20261203"}]
+        )
+
+      assert html =~ "0.875"
+      assert html =~ "20261203"
+      refute html =~ ~s(phx-hook="UserTime")
+    end
+
+    test "F7-T1-05: Dashboard QueryResults and Table plugin render horizon_bgp PathSense rows" do
+      rows = [
+        %{
+          "time" => "2026-12-03T16:05:00Z",
+          "kind" => "hijack",
+          "prefix" => "198.51.100.0/24",
+          "origin_asn" => 64_512,
+          "pathsense_band" => "unusual",
+          "pathsense_score" => 0.94,
+          "pathsense_model_date" => "20261203"
+        }
+      ]
+
+      qr_html =
+        render_component(&QueryResults.render/1,
+          rows: rows,
+          srql: %{error: nil, pagination: %{}, query: "in:horizon_bgp limit:10"},
+          limit: 10,
+          current_page: 1,
+          timezone: "Etc/UTC"
+        )
+
+      assert qr_html =~ "198.51.100.0/24"
+      assert qr_html =~ "unusual"
+      assert qr_html =~ "0.94"
+      assert qr_html =~ "20261203"
+      assert qr_html =~ "sr-ui-badge"
+
+      {:ok, panel_assigns} =
+        DashboardTablePlugin.build(%{
+          "results" => rows,
+          "columns" => [
+            "kind",
+            "prefix",
+            "origin_asn",
+            "pathsense_band",
+            "pathsense_score",
+            "pathsense_model_date"
+          ]
+        })
+
+      plugin_html =
+        render_component(DashboardTablePlugin,
+          id: "bgp-ps-plugin",
+          panel_assigns: Map.put(panel_assigns, :timezone, "Etc/UTC")
+        )
+
+      assert plugin_html =~ "pathsense_band"
+      assert plugin_html =~ "pathsense_score"
+      assert plugin_html =~ "unusual"
+      assert plugin_html =~ "0.94"
+      assert plugin_html =~ "20261203"
+    end
+
+    test "F7-T1-06: BGPLive.Index renders cleanly without regression" do
+      html =
+        render_component(&BGPLiveIndex.render/1,
+          flash: %{},
+          current_scope: %{
+            user: %{email: "operator@example.com", role: :operator, timezone: "Etc/UTC"}
+          },
+          srql: %{enabled: false, page_path: "/observability/bgp"},
+          bgp_live?: false,
+          has_data: false,
+          time_range: "last_1h",
+          source_protocol: nil,
+          selected_as: nil,
+          selected_community: nil,
+          data_sources: [],
+          traffic_timeseries: %{series: [], data: []},
+          traffic_data: [],
+          max_bytes: 1,
+          communities: [],
+          path_diversity: %{unique_paths: 0, avg_path_length: 0.0, hop_distribution: %{}},
+          topology: [],
+          as_path_details: [],
+          prefix_analysis: []
+        )
+
+      assert html =~ "BGP Routing"
+    end
+  end
+
+  # ----------------------------------------------------------------------------
+  # Tier 2 — Feature F7 Boundary & Defensive UI Cases
+  # ----------------------------------------------------------------------------
+
+  describe "Tier 2 — SRQLComponents PathSense boundary & escaping checks" do
+    test "F7-T2-01: nil and empty pathsense_band do not render an empty badge pill" do
+      for empty_val <- [nil, ""] do
+        html =
+          render_component(&SRQLComponents.srql_cell/1,
+            id: "ps-empty-band",
+            col: "pathsense_band",
+            value: empty_val,
+            timezone: "Etc/UTC"
+          )
+
+        assert badge_classes_for(html) == []
+        assert Enum.empty?(LazyHTML.query(LazyHTML.from_fragment(html), "span.sr-ui-badge"))
+      end
+    end
+
+    test "F7-T2-02: uncalibrated, unscored, and unknown band variants render neutral badge without crashing" do
+      for variant <- ["uncalibrated", "unscored", "provisional"] do
+        html =
+          render_component(&SRQLComponents.srql_cell/1,
+            id: "ps-variant-#{variant}",
+            col: "pathsense_band",
+            value: variant,
+            timezone: "Etc/UTC"
+          )
+
+        badges = badge_classes_for(html)
+        assert [{^variant, classes}] = badges
+        assert Enum.any?(classes, &(&1 in ["sr-ui-badge-ghost", "sr-ui-badge-outline"]))
+      end
+    end
+
+    test "F7-T2-03: pathsense_score 0.0 renders 0/0.0 while nil renders empty" do
+      zero_html =
+        render_component(&SRQLComponents.srql_cell/1,
+          id: "ps-score-zero",
+          col: "pathsense_score",
+          value: 0.0,
+          timezone: "Etc/UTC"
+        )
+
+      assert zero_html =~ "0"
+      refute String.trim(LazyHTML.text(LazyHTML.from_fragment(zero_html))) == ""
+
+      nil_html =
+        render_component(&SRQLComponents.srql_cell/1,
+          id: "ps-score-nil",
+          col: "pathsense_score",
+          value: nil,
+          timezone: "Etc/UTC"
+        )
+
+      assert String.trim(LazyHTML.text(LazyHTML.from_fragment(nil_html))) == ""
+    end
+
+    test "F7-T2-04: malformed pathsense_score values render safely without raising" do
+      for bad_val <- ["NaN", "", -0.01] do
+        html =
+          render_component(&SRQLComponents.srql_cell/1,
+            id: "ps-score-bad",
+            col: "pathsense_score",
+            value: bad_val,
+            timezone: "Etc/UTC"
+          )
+
+        assert is_binary(html)
+      end
+    end
+
+    test "F7-T2-05: XSS and HTML-injection payloads in PathSense fields are escaped" do
+      xss_band = "<script>alert(1)</script>"
+      xss_date = "20261203\" onclick=\"alert(1)"
+
+      html =
+        render_component(&SRQLComponents.srql_results_table/1,
+          id: "ps-xss",
+          timezone: "Etc/UTC",
+          columns: ["pathsense_band", "pathsense_model_date"],
+          rows: [%{"pathsense_band" => xss_band, "pathsense_model_date" => xss_date}]
+        )
+
+      refute html =~ "<script>alert(1)</script>"
+      refute html =~ "onclick=\"alert(1)"
+      assert html =~ "&lt;script&gt;alert(1)&lt;/script&gt;"
+    end
+  end
+
+  # ----------------------------------------------------------------------------
+  # Tier 3 — Cross-Feature Pairwise Integration (Contract D)
+  # ----------------------------------------------------------------------------
+
+  describe "Tier 3 — Cross-feature pairwise parity across Projection, SRQL, Catalog, and UI" do
+    test "T3-01: HorizonProjection -> Rows.encode columns match Rust BGP_SPEC SELECT columns" do
+      %{bgp_events: [projected]} =
+        HorizonProjection.build_projections([
+          bgp_anomaly_row("bgp-t3-1", %{
+            "pathsense_score" => 0.55,
+            "pathsense_band" => "unusual",
+            "pathsense_model_date" => "20261203"
+          })
+        ])
+
+      [encoded] = Rows.encode(:horizon_bgp_events, [projected])
+      encoded_cols = encoded |> Map.keys() |> Enum.sort()
+
+      %{"sql" => sql} = translate_starrocks!("in:horizon_bgp limit:1")
+      select_cols = extract_select_columns(sql)
+
+      assert encoded_cols == select_cols
+      assert "pathsense_score" in select_cols
+      assert "pathsense_band" in select_cols
+      assert "pathsense_model_date" in select_cols
+    end
+
+    test "T3-02: Catalog <-> Native.translate <-> Builder round-trip & projector enum parity" do
+      bgp_meta = Catalog.structured()["entities"]["horizon_bgp"]
+      filter_fields = bgp_meta["fields"]["filter"]
+      numeric_fields = bgp_meta["fields"]["numeric"]
+
+      for field <- ["pathsense_score", "pathsense_band", "pathsense_model_date"] do
+        assert field in filter_fields
+      end
+
+      assert "pathsense_score" in numeric_fields
+
+      for field <- filter_fields do
+        query =
+          if field in numeric_fields do
+            "in:horizon_bgp #{field}:>=0 limit:5"
+          else
+            "in:horizon_bgp #{field}:sample limit:5"
+          end
+
+        %{"sql" => sql} = translate_starrocks!(query)
+        assert sql =~ "`#{field}`"
+      end
+
+      round_trip_query =
+        "in:horizon_bgp time:last_24h pathsense_band:unusual pathsense_score:>=0.5 sort:time:desc limit:25"
+
+      assert {:ok, state} = Builder.parse(round_trip_query)
+      rebuilt = Builder.build(state)
+      %{"sql" => rebuilt_sql} = translate_starrocks!(rebuilt)
+      assert rebuilt_sql =~ "`pathsense_band` = 'unusual'"
+      assert rebuilt_sql =~ "`pathsense_score` >= 0.5"
+
+      # Nullable PathSense fields on minimal OCSF events must not break Catalog enums contract.
+      %{bgp_events: [minimal]} = HorizonProjection.build_projections([bgp_anomaly_row("bgp-min-1")])
+      string_row = Map.new(minimal, fn {k, v} -> {Atom.to_string(k), v} end)
+
+      for {enum_field, allowed} <- Map.get(bgp_meta, "enums", %{}) do
+        val = string_row |> Map.fetch!(enum_field) |> to_string()
+        assert val in allowed
+      end
+    end
+
+    test "T3-03: viz::horizon::bgp_events columns drive SRQLComponents.srql_results_table/1" do
+      %{"viz" => %{"columns" => viz_cols}} =
+        translate_starrocks!("in:horizon_bgp pathsense_band:unusual limit:10")
+
+      col_names = Enum.map(viz_cols, & &1["name"])
+      assert "pathsense_score" in col_names
+      assert "pathsense_band" in col_names
+      assert "pathsense_model_date" in col_names
+
+      %{bgp_events: [projected]} =
+        HorizonProjection.build_projections([
+          bgp_anomaly_row("bgp-t3-3", %{
+            "pathsense_score" => 0.875,
+            "pathsense_band" => "unusual",
+            "pathsense_model_date" => "20261203"
+          })
+        ])
+
+      [encoded] = Rows.encode(:horizon_bgp_events, [projected])
+
+      html =
+        render_component(&SRQLComponents.srql_results_table/1,
+          id: "t3-viz-table",
+          timezone: "America/Chicago",
+          columns: col_names,
+          rows: [encoded]
+        )
+
+      assert html =~ ~s(phx-hook="UserTime")
+      assert html =~ "unusual"
+      assert html =~ "0.875"
+      assert html =~ "20261203"
+      assert html =~ "sr-ui-badge"
+    end
+
+    test "T3-04: SRQL cookbook documents horizon_bgp PathSense fields and recipes translate" do
+      cookbook = Docs.cookbook()
+      assert cookbook =~ "pathsense_score"
+      assert cookbook =~ "pathsense_band"
+      assert cookbook =~ "pathsense_model_date"
+
+      [_before, horizon_section] =
+        String.split(cookbook, "## Horizon Internet Weather, BGP, Zombies, and Multipath Paths", parts: 2)
+
+      [section_body | _rest] = String.split(horizon_section, "\n## ", parts: 2)
+
+      bgp_recipes =
+        ~r/```\n(.*?)\n```/s
+        |> Regex.scan(section_body, capture: :all_but_first)
+        |> List.flatten()
+        |> Enum.flat_map(&String.split(&1, "\n", trim: true))
+        |> Enum.map(&String.trim/1)
+        |> Enum.filter(&String.starts_with?(&1, "in:horizon_bgp"))
+        |> Enum.map(&String.replace(&1, "<watchlist-id>", "wl-sample-1"))
+
+      assert Enum.any?(bgp_recipes, &String.contains?(&1, "pathsense_"))
+
+      for recipe <- bgp_recipes do
+        %{"sql" => sql} = translate_starrocks!(recipe)
+        assert sql =~ "FROM serviceradar.horizon_bgp_events"
+      end
+    end
+  end
+
+  # ----------------------------------------------------------------------------
+  # Tier 4 — End-to-End Real-World Scenarios
+  # ----------------------------------------------------------------------------
+
+  describe "Tier 4 — End-to-end OSS PathSense scenarios" do
+    test "renders hijack, route leak, typical, reference 0.0, and unscored scenarios end-to-end" do
+      ocsf_events = [
+        bgp_anomaly_row("bgp-e2e-hijack", %{
+          "kind" => "hijack",
+          "level" => "critical",
+          "pathsense_score" => 0.94,
+          "pathsense_band" => "unusual",
+          "pathsense_model_date" => "20261203"
+        }),
+        bgp_anomaly_row("bgp-e2e-leak", %{
+          "kind" => "route_leak",
+          "level" => "warning",
+          "caida_leak_inference" => "valley_free_violation",
+          "pathsense_score" => 0.62,
+          "pathsense_band" => "unusual",
+          "pathsense_model_date" => "20261203"
+        }),
+        bgp_anomaly_row("bgp-e2e-typical", %{
+          "kind" => "origin_change",
+          "level" => "warning",
+          "pathsense_score" => 0.18,
+          "pathsense_band" => "typical",
+          "pathsense_model_date" => "20261203"
+        }),
+        bgp_anomaly_row("bgp-e2e-ref", %{
+          "kind" => "flap",
+          "level" => "info",
+          "pathsense_score" => 0.0,
+          "pathsense_band" => "reference",
+          "pathsense_model_date" => "20261203"
+        }),
+        bgp_anomaly_row("bgp-e2e-unscored", %{
+          "kind" => "withdrawal",
+          "level" => "info",
+          "as_path" => [],
+          "pathsense_score" => nil,
+          "pathsense_band" => "unscored",
+          "pathsense_model_date" => "20261203"
+        })
+      ]
+
+      %{bgp_events: projected} = HorizonProjection.build_projections(ocsf_events)
+      encoded_rows = Rows.encode(:horizon_bgp_events, projected)
+
+      %{"viz" => %{"columns" => viz_cols}} =
+        translate_starrocks!("in:horizon_bgp time:last_24h sort:pathsense_score:desc limit:25")
+
+      columns = Enum.map(viz_cols, & &1["name"])
+
+      html =
+        render_component(&SRQLComponents.srql_results_table/1,
+          id: "t4-e2e-scenarios",
+          timezone: "Etc/UTC",
+          columns: columns,
+          rows: encoded_rows
+        )
+
+      badges = html |> badge_classes_for() |> Enum.map(&elem(&1, 0))
+      assert "unusual" in badges
+      assert "typical" in badges
+      assert "reference" in badges
+      assert "unscored" in badges
+      assert html =~ "0.94"
+      assert html =~ "0.62"
+      assert html =~ "0.18"
+      assert html =~ "20261203"
+    end
+  end
+end

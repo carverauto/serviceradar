@@ -4,6 +4,8 @@
 //! `in:horizon_isp_accountability`
 //! (`priv/starrocks/0045_horizon_isp_accountability_mv.sql`).
 
+#[cfg(test)]
+mod pathsense_tests;
 mod specs;
 #[cfg(test)]
 mod tests;
