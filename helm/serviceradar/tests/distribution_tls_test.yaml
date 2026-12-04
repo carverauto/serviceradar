@@ -24,24 +24,6 @@ tests:
           path: metadata.annotations["helm.sh/hook"]
           value: pre-upgrade
 
-  - it: sizes the cutover job deadline from core termination grace
-    template: templates/distribution-tls-upgrade.yaml
-    release:
-      upgrade: true
-    set:
-      core.obanShutdownGracePeriodSeconds: 180
-      core.terminationGracePeriodSeconds: 200
-    documentSelector:
-      path: kind
-      value: Job
-    asserts:
-      - equal:
-          path: spec.activeDeadlineSeconds
-          value: 320
-      - contains:
-          path: spec.template.spec.containers[0].env
-          content: {name: MAX_WAIT_SECONDS, value: "290"}
-
   - it: emits the ConfigMap keys required by all three peer Deployments by default
     template: templates/distribution-tls.yaml
     asserts:

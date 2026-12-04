@@ -4,7 +4,7 @@
 {{- $coreTerminationGrace := int (default 90 $coreVals.terminationGracePeriodSeconds) }}
 {{- $configuredGrace := max $coreTerminationGrace 30 }}
 {{- $activeDeadlineSeconds := add $configuredGrace 120 }}
-{{- $maxWaitSeconds := sub $activeDeadlineSeconds 30 }}
+{{- $maxWaitSeconds := sub $activeDeadlineSeconds 60 }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -81,7 +81,25 @@ spec:
           args:
             - |
               kube() {
-                kubectl --namespace "$RELEASE_NAMESPACE" --request-timeout=5s "$@"
+                kubectl --kubeconfig=/dev/stdin --namespace "$RELEASE_NAMESPACE" --request-timeout=5s "$@" <<'CONFIG'
+              apiVersion: v1
+              kind: Config
+              current-context: upgrade-hook
+              clusters:
+                - name: kubernetes
+                  cluster:
+                    server: https://kubernetes.default.svc
+                    certificate-authority: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+              contexts:
+                - name: upgrade-hook
+                  context:
+                    cluster: kubernetes
+                    user: service-account
+              users:
+                - name: service-account
+                  user:
+                    tokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
+              CONFIG
               }
 
               max_grace=30
@@ -149,9 +167,9 @@ spec:
                   exit 1
                 fi
                 members="$members $deployment=$replicas"
-                record_grace "$dep_grace"
 
                 if [ "$replicas" -gt 0 ] || [ -z "$gen" ] || [ "$obs_gen" != "$gen" ] || [ "${status_replicas:-0}" -gt 0 ]; then
+                  record_grace "$dep_grace"
                   if ! is_encrypted_transport "$d_en" "$d_en_from" "$d_opt" "$d_opt_from" "$d_url" "$d_url_from" "$d_key" "$d_key_from"; then
                     legacy=true
                   fi
@@ -174,6 +192,12 @@ spec:
               if [ "$legacy" = "false" ]; then
                 echo "No plaintext Erlang distribution peers require a coordinated restart"
                 exit 0
+              fi
+
+              wait_seconds=$((max_grace + 30))
+              if [ "$wait_seconds" -gt "$MAX_WAIT_SECONDS" ]; then
+                echo "Terminating workloads require a ${wait_seconds}s stop wait (${max_grace}s grace), exceeding this hook Job's ${MAX_WAIT_SECONDS}s wait budget; set core.terminationGracePeriodSeconds to at least ${max_grace} for this upgrade" >&2
+                exit 1
               fi
 
               scaled=
@@ -205,15 +229,20 @@ spec:
                 deployment=${member%=*}
                 replicas=${member#*=}
                 if [ "$replicas" -gt 0 ]; then
+                  prev_scaled=$scaled
                   scaled="$scaled $member"
-                  kube scale "deployment/$deployment" --current-replicas="$replicas" --replicas=0
+                  if ! scale_err=$(kube scale "deployment/$deployment" --current-replicas="$replicas" --replicas=0 2>&1); then
+                    printf '%s\n' "$scale_err" >&2
+                    case "$scale_err" in
+                      *"Expected replicas to be "*)
+                        scaled=$prev_scaled
+                        ;;
+                    esac
+                    exit 1
+                  fi
                 fi
               done
 
-              wait_seconds=$((max_grace + 30))
-              if [ "$wait_seconds" -gt "$MAX_WAIT_SECONDS" ]; then
-                wait_seconds=$MAX_WAIT_SECONDS
-              fi
               deadline=$(($(date +%s) + wait_seconds))
               while :; do
                 settled=true
