@@ -19,6 +19,7 @@
 {{- if lt $coreTerminationGrace (add $coreObanShutdownGrace 15) -}}
 {{- fail (printf "core.terminationGracePeriodSeconds (%d) must be at least 15s above core.obanShutdownGracePeriodSeconds (%d): Kubernetes kills the pod at the termination grace, so a shorter one cuts Oban's shutdown wait short and orphans the jobs it was waiting for" $coreTerminationGrace $coreObanShutdownGrace) -}}
 {{- end -}}
+{{- include "serviceradar.distributionTlsValidateOverrides" (dict "root" . "component" "core" "values" $coreVals) -}}
 {{- $migrationVals := default (dict) $coreVals.migrations -}}
 {{- $migrationsEnabled := include "serviceradar.boolDefaultTrue" (list $migrationVals "enabled") | eq "true" -}}
 {{- $webNg := default (dict) .Values.webNg -}}

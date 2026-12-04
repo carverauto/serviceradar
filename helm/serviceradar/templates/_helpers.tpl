@@ -2169,8 +2169,37 @@ dnsConfig:
 {{- toJson (dict "enabled" (and (eq (include "serviceradar.boolDefaultTrue" (list $collector "enabled")) "true") (gt (len $resultPorts) 0)) "type" (default "LoadBalancer" $service.type) "annotations" (default (dict) $service.annotations) "externalTrafficPolicy" (default "" $service.externalTrafficPolicy) "loadBalancerIP" (default "" $address) "ports" $resultPorts) -}}
 {{- end -}}
 
+{{- define "serviceradar.distributionTlsEnabled" -}}
+{{- if eq "true" (toString (.Values.distributionTls | default dict).enabled) -}}true{{- else -}}false{{- end -}}
+{{- end -}}
+
+{{- define "serviceradar.distributionTlsValidateOverrides" -}}
+{{- if eq "true" (include "serviceradar.distributionTlsEnabled" .root) -}}
+  {{- $component := .component -}}
+  {{- $vals := default (dict) .values -}}
+  {{- $extraEnv := default (dict) $vals.extraEnv -}}
+  {{- $extraEnvValueFrom := default (dict) $vals.extraEnvValueFrom -}}
+  {{- range $key := list "CLUSTER_TLS_ENABLED" "ENABLE_TLS_DIST" "SSL_DIST_OPTFILE" -}}
+    {{- if hasKey $extraEnv $key -}}
+      {{- fail (printf "%s.extraEnv.%s cannot be set while distributionTls.enabled is true" $component $key) -}}
+    {{- end -}}
+    {{- if hasKey $extraEnvValueFrom $key -}}
+      {{- fail (printf "%s.extraEnvValueFrom.%s cannot be set while distributionTls.enabled is true" $component $key) -}}
+    {{- end -}}
+  {{- end -}}
+  {{- range $key := list "SERVICERADAR_CERT_POLICY_URL" "SERVICERADAR_CERT_POLICY_KEY_FILE" -}}
+    {{- if hasKey $extraEnv $key -}}
+      {{- fail (printf "%s.extraEnv.%s cannot be combined with distributionTls.enabled=true; keep distributionTls.enabled=false for managed certificate policy deployments" $component $key) -}}
+    {{- end -}}
+    {{- if hasKey $extraEnvValueFrom $key -}}
+      {{- fail (printf "%s.extraEnvValueFrom.%s cannot be combined with distributionTls.enabled=true; keep distributionTls.enabled=false for managed certificate policy deployments" $component $key) -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+{{- end -}}
+
 {{- define "serviceradar.distributionTlsEnv" -}}
-{{- if eq "true" (toString (.Values.distributionTls | default dict).enabled) -}}
+{{- if eq "true" (include "serviceradar.distributionTlsEnabled" .) -}}
 - name: CLUSTER_TLS_ENABLED
   value: "true"
 - name: ENABLE_TLS_DIST
@@ -2181,7 +2210,7 @@ dnsConfig:
 {{- end -}}
 
 {{- define "serviceradar.distributionTlsMount" -}}
-{{- if eq "true" (toString (.Values.distributionTls | default dict).enabled) -}}
+{{- if eq "true" (include "serviceradar.distributionTlsEnabled" .) -}}
 - name: distribution-tls
   mountPath: /etc/serviceradar/distribution
   readOnly: true
@@ -2189,7 +2218,7 @@ dnsConfig:
 {{- end -}}
 
 {{- define "serviceradar.distributionTlsVolume" -}}
-{{- if eq "true" (toString (.root.Values.distributionTls | default dict).enabled) -}}
+{{- if eq "true" (include "serviceradar.distributionTlsEnabled" .root) -}}
 - name: distribution-tls
   configMap:
     name: serviceradar-distribution-tls

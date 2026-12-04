@@ -1,4 +1,4 @@
-{{- if eq "true" (toString (.Values.distributionTls | default dict).enabled) }}
+{{- if eq "true" (include "serviceradar.distributionTlsEnabled" .) }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -6,6 +6,6 @@ metadata:
 data:
 {{- range $role := list "core" "gateway" "web" }}
   {{ $role }}.conf: |-
-{{ tpl ($.Files.Get "files/distribution-tls.config") (dict "role" $role) | indent 4 }}
+{{ tpl ($.Files.Get "files/distribution-tls.config") (dict "Template" $.Template "role" $role) | indent 4 }}
 {{- end }}
 {{- end }}

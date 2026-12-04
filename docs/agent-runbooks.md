@@ -241,6 +241,15 @@ identity in the certificate. The Erlang cookie still controls cluster
 membership. With a compatible OTP 29 and OpenSSL runtime, TLS 1.3 prefers
 `X25519MLKEM768`. Certificate signatures follow the configured issuer.
 
+While `distributionTls.enabled=true`, the chart owns `CLUSTER_TLS_ENABLED`,
+`ENABLE_TLS_DIST`, and `SSL_DIST_OPTFILE` and rejects per-role `extraEnv` or
+`extraEnvValueFrom` overrides for them. Keep `distributionTls.enabled=false` on
+deployments that configure managed peer certificate policy
+(`SERVICERADAR_CERT_POLICY_URL` and `SERVICERADAR_CERT_POLICY_KEY_FILE`): on
+the deployed OTP 29 images, the release script replaces `SSL_DIST_OPTFILE` with
+`managed_ssl_dist.config` (enforcing the signed fingerprint allowlist instead
+of the Helm service-SAN config), so the chart rejects combining both.
+
 For an existing TCP cluster, schedule a control-plane interruption. A TLS node
 cannot join a TCP node, so an ordinary rolling update can leave two active
 clusters running the same work. Use this cutover:
