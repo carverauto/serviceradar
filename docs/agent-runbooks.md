@@ -274,6 +274,16 @@ clusters running the same work. Use this cutover:
    reverting the flag and starting the old configuration. Check cluster
    membership and ingestion after recovery.
 
+For the Git-sourced demo, finish any running Argo sync before the cutover.
+Keep the deployment PR open while stopping the three roles. Apply only the
+rendered distribution ConfigMap and the three corresponding Pod template
+changes, restore the replica counts, and verify TLS from the new pods before
+merging. Argo can then reconcile the same configuration and run its normal
+hooks with Core available. Use the same ordering for a transport rollback.
+Keep the demo opt-in in `helm/serviceradar/values-demo.yaml` on the source
+branch used for releases. Stable release promotion replaces the deployment
+branch with the released commit.
+
 ## Local mTLS ERTS Cluster (web-ng + agent-gateway)
 
 Use this when validating TLS distribution locally without Docker. This keeps `web-ng` and `serviceradar_agent_gateway` joined over mTLS ERTS.
