@@ -544,6 +544,16 @@ in:bmp_events prefix:%203.0.113.0% time:last_7d sort:time:desc
 
 Advertisements and withdrawals touching a prefix.
 
+### Rank recent Horizon BGP events by PathSense score
+
+```srql
+in:horizon_bgp time:last_24h pathsense_score:>=0 sort:pathsense_score:desc limit:50
+```
+
+Use this in the Dashboard to rank events with a recorded score. See the
+[Horizon BGP field reference](./srql-language-reference.md#horizon_bgp)
+for filter and sort options.
+
 ---
 
 ## Building queries for alert rules

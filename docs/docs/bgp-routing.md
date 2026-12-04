@@ -132,8 +132,8 @@ plausibility bands, scores, and model dates when available. Event details show
 the PathSense facts for individual Horizon BGP events.
 
 **Horizon BGP Events** opens the Dashboard with a 24-hour query. Use the
-Dashboard to adjust the query and view the PathSense columns.
-[Horizon BGP SRQL reference](srql-language-reference.md#horizon_bgp)
+Dashboard to adjust the query and view the PathSense columns. See the
+[PathSense query recipe](./srql-cookbook.md#rank-recent-horizon-bgp-events-by-pathsense-score).
 
 ### Filtering and Time Ranges
 

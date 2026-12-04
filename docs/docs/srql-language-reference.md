@@ -106,8 +106,9 @@ Notes:
 
 ## Wildcards
 
-`%` is the wildcard character for string matching. It matches any run of characters
-and emits a case-insensitive `ILIKE` (or `NOT ILIKE` when negated).
+`%` matches any run of characters in fields that support wildcard filtering.
+Wildcard matches are case-insensitive. Prefix the field name with `!` to negate
+the match.
 
 ```srql
 in:devices hostname:router-%      # starts with "router-"
@@ -942,12 +943,16 @@ and `other:true` are rejected. `time:` filters `time`.
 | `client_label` | text (`=`, `!=`, `%`, list) | Watchlist label |
 | `pathsense_score` | finite float (`=`, `!=`, `>`, `>=`, `<`, `<=`) | Horizon PathSense AS-path plausibility score |
 | `pathsense_band` | text (`=`, `!=`, `%`, list) | Horizon PathSense plausibility band (e.g. `unusual`, `typical`, `reference`) |
-| `pathsense_model_date` | text (`=`, `!=`, `%`, list) | Horizon PathSense model date (`YYYYMMDD`) |
+| `pathsense_model_date` | text (`=`, `!=`, `%`, list) | Horizon PathSense model date, typically in `YYYYMMDD` form |
 
 PathSense fields can be absent, including on older events. A zero score is a
 recorded value. Score filters accept a single number. Ordered comparisons
 (`<`, `<=`, `>`, `>=`) match only rows with a recorded score, whereas negated
 equality (`!pathsense_score:0`) also matches rows with a missing score.
+
+In scalar text patterns for this entity, `%` is a wildcard. Underscores and
+backslashes match literally. For example, `client_label:%core_edge%` matches
+labels containing `core_edge`, including case variants.
 
 Sortable fields are `time` (default, descending), `kind`, `level`, `origin_asn`,
 and `pathsense_score`. The engine appends descending `time` and `event_id` as
