@@ -513,8 +513,10 @@ defmodule ServiceRadarWebNGWeb.EventLive.ShowTest do
     test "F7-T2-04 & F7-T2-05: handles malformed score safely and HTML-escapes XSS payloads", %{
       conn: conn
     } do
-      {:ok, _lv_bad, html_bad} = live(conn, ~p"/events/horizon-bgp-malformed-1")
+      {:ok, lv_bad, html_bad} = live(conn, ~p"/events/horizon-bgp-malformed-1")
       assert html_bad =~ "Horizon PathSense"
+      assert has_element?(lv_bad, "span.sr-ui-badge", "uncalibrated")
+      refute html_bad =~ "NaN"
 
       {:ok, _lv_xss, html_xss} = live(conn, ~p"/events/horizon-bgp-xss-1")
       refute html_xss =~ "<script>alert(1)</script>"

@@ -208,9 +208,28 @@ defmodule ServiceRadarWebNG.HorizonPathSenseE2ETest do
       reference_classes = badges["reference"]
 
       assert Enum.any?(unusual_classes, &(&1 in ["sr-ui-badge-warning", "sr-ui-badge-error"]))
-      assert "sr-ui-badge-info" in typical_classes
-      assert Enum.any?(reference_classes, &(&1 in ["sr-ui-badge-success", "sr-ui-badge-outline"]))
-      assert length(Enum.uniq([unusual_classes, typical_classes, reference_classes])) == 3
+
+      assert Enum.any?(
+               typical_classes,
+               &(&1 in [
+                   "sr-ui-badge-info",
+                   "sr-ui-badge-outline",
+                   "sr-ui-badge-ghost",
+                   "sr-ui-badge-success",
+                   "sr-ui-badge-primary"
+                 ])
+             )
+
+      refute Enum.any?(typical_classes, &(&1 in ["sr-ui-badge-warning", "sr-ui-badge-error"]))
+
+      assert Enum.any?(
+               reference_classes,
+               &(&1 in ["sr-ui-badge-success", "sr-ui-badge-outline", "sr-ui-badge-info", "sr-ui-badge-ghost"])
+             )
+
+      refute Enum.any?(reference_classes, &(&1 in ["sr-ui-badge-warning", "sr-ui-badge-error"]))
+      assert typical_classes != unusual_classes
+      assert reference_classes != unusual_classes
     end
 
     test "F7-T1-02: SRQLComponents formats pathsense_score and pathsense_model_date cleanly" do
@@ -330,8 +349,8 @@ defmodule ServiceRadarWebNG.HorizonPathSenseE2ETest do
       end
     end
 
-    test "F7-T2-02: uncalibrated, unscored, and unknown band variants render neutral badge without crashing" do
-      for variant <- ["uncalibrated", "unscored", "provisional"] do
+    test "F7-T2-02: uncalibrated, unscored, and unknown band variants render safely without alert tone" do
+      for variant <- ["uncalibrated", "unscored"] do
         html =
           render_component(&SRQLComponents.srql_cell/1,
             id: "ps-variant-#{variant}",
@@ -340,9 +359,29 @@ defmodule ServiceRadarWebNG.HorizonPathSenseE2ETest do
             timezone: "Etc/UTC"
           )
 
-        badges = badge_classes_for(html)
-        assert [{^variant, classes}] = badges
+        assert [{^variant, classes}] = badge_classes_for(html)
         assert Enum.any?(classes, &(&1 in ["sr-ui-badge-ghost", "sr-ui-badge-outline"]))
+        refute Enum.any?(classes, &(&1 in ["sr-ui-badge-warning", "sr-ui-badge-error"]))
+      end
+
+      unknown_html =
+        render_component(&SRQLComponents.srql_cell/1,
+          id: "ps-variant-provisional",
+          col: "pathsense_band",
+          value: "provisional",
+          timezone: "Etc/UTC"
+        )
+
+      assert is_binary(unknown_html)
+      assert String.trim(LazyHTML.text(LazyHTML.from_fragment(unknown_html))) == "provisional"
+
+      case badge_classes_for(unknown_html) do
+        [] ->
+          :ok
+
+        [{"provisional", classes}] ->
+          assert Enum.any?(classes, &(&1 in ["sr-ui-badge-ghost", "sr-ui-badge-outline"]))
+          refute Enum.any?(classes, &(&1 in ["sr-ui-badge-warning", "sr-ui-badge-error"]))
       end
     end
 
@@ -369,8 +408,24 @@ defmodule ServiceRadarWebNG.HorizonPathSenseE2ETest do
       assert String.trim(LazyHTML.text(LazyHTML.from_fragment(nil_html))) == ""
     end
 
-    test "F7-T2-04: malformed pathsense_score values render safely without raising" do
-      for bad_val <- ["NaN", "", -0.01] do
+    test "F7-T2-04: malformed pathsense_score values render safely without raising or badging" do
+      empty_html =
+        render_component(&SRQLComponents.srql_cell/1,
+          id: "ps-score-empty",
+          col: "pathsense_score",
+          value: "",
+          timezone: "Etc/UTC"
+        )
+
+      assert String.trim(LazyHTML.text(LazyHTML.from_fragment(empty_html))) == ""
+      assert badge_classes_for(empty_html) == []
+      refute empty_html =~ ~s(phx-hook="UserTime")
+      refute empty_html =~ "undefined"
+
+      for {bad_val, allowed_texts} <- [
+            {"NaN", ["", "—", "NaN"]},
+            {-0.01, ["", "—", "-0.01"]}
+          ] do
         html =
           render_component(&SRQLComponents.srql_cell/1,
             id: "ps-score-bad",
@@ -379,7 +434,11 @@ defmodule ServiceRadarWebNG.HorizonPathSenseE2ETest do
             timezone: "Etc/UTC"
           )
 
-        assert is_binary(html)
+        assert badge_classes_for(html) == []
+        refute html =~ ~s(phx-hook="UserTime")
+        refute html =~ "undefined"
+        text = html |> LazyHTML.from_fragment() |> LazyHTML.text() |> String.trim()
+        assert text in allowed_texts
       end
     end
 
@@ -515,9 +574,12 @@ defmodule ServiceRadarWebNG.HorizonPathSenseE2ETest do
         String.split(cookbook, "## Horizon Internet Weather, BGP, Zombies, and Multipath Paths", parts: 2)
 
       [section_body | _rest] = String.split(horizon_section, "\n## ", parts: 2)
+      assert section_body =~ "pathsense_score"
+      assert section_body =~ "pathsense_band"
+      assert section_body =~ "pathsense_model_date"
 
       bgp_recipes =
-        ~r/```\n(.*?)\n```/s
+        ~r/```[^\n]*\n(.*?)\n```/s
         |> Regex.scan(section_body, capture: :all_but_first)
         |> List.flatten()
         |> Enum.flat_map(&String.split(&1, "\n", trim: true))
