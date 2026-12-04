@@ -501,12 +501,14 @@ defmodule ServiceRadarWebNGWeb.EventLive.ShowTest do
       {:ok, lv_ref, html_ref} = live(conn, ~p"/events/horizon-bgp-reference-1")
       assert html_ref =~ "Horizon PathSense"
       assert has_element?(lv_ref, "span.sr-ui-badge", "reference")
-      assert html_ref =~ "0.0"
+      assert has_element?(lv_ref, "#horizon-bgp-summary span[title='0']", "0")
+      assert horizon_bgp_fact_value(html_ref, "PathSense Score") == "0"
 
       {:ok, lv_unscored, html_unscored} = live(conn, ~p"/events/horizon-bgp-unscored-1")
       assert html_unscored =~ "Horizon PathSense"
       assert has_element?(lv_unscored, "span.sr-ui-badge", "unscored")
-      assert html_unscored =~ "20261203"
+      assert horizon_bgp_fact_value(html_unscored, "PathSense Score") == "—"
+      assert horizon_bgp_fact_value(html_unscored, "Model Date") == "20261203"
     end
 
     @tag :web_ng_shared_fixture_db
@@ -517,11 +519,25 @@ defmodule ServiceRadarWebNGWeb.EventLive.ShowTest do
       assert html_bad =~ "Horizon PathSense"
       assert has_element?(lv_bad, "span.sr-ui-badge", "uncalibrated")
       refute html_bad =~ "NaN"
+      assert horizon_bgp_fact_value(html_bad, "PathSense Score") == "—"
 
       {:ok, _lv_xss, html_xss} = live(conn, ~p"/events/horizon-bgp-xss-1")
+      assert html_xss =~ "&lt;script&gt;alert(1)&lt;/script&gt;"
       refute html_xss =~ "<script>alert(1)</script>"
       refute html_xss =~ "onclick=\"alert(1)"
     end
+  end
+
+  defp horizon_bgp_fact_value(html, label) do
+    html
+    |> LazyHTML.from_fragment()
+    |> LazyHTML.query("#horizon-bgp-summary div.min-w-0")
+    |> Enum.find_value(fn fact ->
+      case fact |> LazyHTML.query("span") |> Enum.map(&(&1 |> LazyHTML.text() |> String.trim())) do
+        [^label, value] -> value
+        _ -> nil
+      end
+    end)
   end
 
   defp unwrap_page({:ok, %Ash.Page.Keyset{results: results}}), do: results
