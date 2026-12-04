@@ -26,6 +26,8 @@ Install/upgrade
 - Test unreleased chart changes from a source checkout (chart development only; operators use the OCI chart above):
   - `helm upgrade --install serviceradar ./helm/serviceradar -n serviceradar -f my-values.yaml`
 - Quick overrides without a file: add `--set` flags (examples below).
+- Before upgrading a cluster that uses plaintext Erlang distribution, follow the
+  [Erlang distribution TLS runbook](https://github.com/carverauto/serviceradar/blob/staging/docs/agent-runbooks.md#kubernetes-erlang-distribution-tls).
 - MCP (`/mcp`) is off by default. Enable with `--set webNg.mcpEnabled="true"`
   (the chart must template `SERVICERADAR_MCP_*` from that key; `extraEnv` cannot
   shadow it). Demo overlay `values-demo.yaml` already turns it on. Client setup

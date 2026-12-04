@@ -76,6 +76,7 @@
 {{- fail (printf "%s must be configured through webNg.controlPlaneRuntime.mediaWorker" $key) -}}
 {{- end -}}
 {{- end -}}
+{{- include "serviceradar.distributionTlsValidateOverrides" (dict "component" "webNg" "values" $webNg) -}}
 {{- if $controlPlaneMediaEnabled -}}
 {{- if not (kindIs "string" $controlPlaneMedia.deploymentRef) -}}
 {{- fail "webNg.controlPlaneRuntime.media.deploymentRef must be a canonical lowercase UUID" -}}
@@ -550,6 +551,7 @@ spec:
           value: {{ $coreAddress | quote }}
         - name: CLUSTER_ENABLED
           value: {{ include "serviceradar.boolDefaultTrue" (list $webNg "clusterEnabled") | quote }}
+        {{- include "serviceradar.distributionTlsEnv" . | nindent 8 }}
         - name: CLUSTER_STRATEGY
           value: {{ $webClusterStrategy | quote }}
         - name: CLUSTER_DNS_QUERY
@@ -943,6 +945,7 @@ spec:
         - name: cert-data
           mountPath: /etc/serviceradar/certs
           readOnly: true
+        {{- include "serviceradar.distributionTlsMount" . | nindent 8 }}
         {{- if $automationCallbacksEnabled }}
         - name: automation-callback-secrets
           mountPath: /etc/serviceradar/automation-callback
@@ -1052,6 +1055,7 @@ spec:
             - {key: ca.crt, path: ca.crt}
       {{- end }}
       {{- include "serviceradar.dgraph.caVolume" $ | nindent 6 }}
+      {{- include "serviceradar.distributionTlsVolume" "web" | nindent 6 }}
       - name: cert-data
         secret:
           secretName: {{ include "serviceradar.runtimeCertsSecretName" . | quote }}

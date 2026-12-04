@@ -2168,3 +2168,42 @@ dnsConfig:
 {{- end -}}
 {{- toJson (dict "enabled" (and (eq (include "serviceradar.boolDefaultTrue" (list $collector "enabled")) "true") (gt (len $resultPorts) 0)) "type" (default "LoadBalancer" $service.type) "annotations" (default (dict) $service.annotations) "externalTrafficPolicy" (default "" $service.externalTrafficPolicy) "loadBalancerIP" (default "" $address) "ports" $resultPorts) -}}
 {{- end -}}
+
+{{- define "serviceradar.distributionTlsValidateOverrides" -}}
+  {{- $component := .component -}}
+  {{- $vals := default (dict) .values -}}
+  {{- $extraEnv := default (dict) $vals.extraEnv -}}
+  {{- $extraEnvValueFrom := default (dict) $vals.extraEnvValueFrom -}}
+  {{- range $key := list "CLUSTER_TLS_ENABLED" "ENABLE_TLS_DIST" "SSL_DIST_OPTFILE" -}}
+    {{- if hasKey $extraEnv $key -}}
+      {{- fail (printf "%s.extraEnv.%s is reserved for Erlang distribution TLS" $component $key) -}}
+    {{- end -}}
+    {{- if hasKey $extraEnvValueFrom $key -}}
+      {{- fail (printf "%s.extraEnvValueFrom.%s is reserved for Erlang distribution TLS" $component $key) -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+
+{{- define "serviceradar.distributionTlsEnv" -}}
+- name: CLUSTER_TLS_ENABLED
+  value: "true"
+- name: ENABLE_TLS_DIST
+  value: "true"
+- name: SSL_DIST_OPTFILE
+  value: "/etc/serviceradar/distribution/ssl_dist.conf"
+{{- end -}}
+
+{{- define "serviceradar.distributionTlsMount" -}}
+- name: distribution-tls
+  mountPath: /etc/serviceradar/distribution
+  readOnly: true
+{{- end -}}
+
+{{- define "serviceradar.distributionTlsVolume" -}}
+- name: distribution-tls
+  configMap:
+    name: serviceradar-distribution-tls
+    items:
+      - key: {{ printf "%s.conf" . | quote }}
+        path: ssl_dist.conf
+{{- end -}}

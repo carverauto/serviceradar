@@ -231,6 +231,84 @@ export CNPG_CERT_DIR=/path/to/private/serviceradar-certs
 mix phx.server
 ```
 
+## Kubernetes Erlang distribution TLS
+
+The Helm chart requires mutual TLS for Erlang distribution between Core,
+Web-NG, and Agent Gateway. It mounts a read-only OTP options file for each role
+and uses the existing runtime CA and role certificates. TLS 1.3 requires a
+client certificate. With the chart-provided options, both peers verify the
+certificate chain and an exact DNS SAN of `serviceradar-core`,
+`serviceradar-web-ng`, or `serviceradar-agent-gateway`. Erlang also checks
+the cluster cookie. OTP
+negotiates the key exchange group, including `X25519MLKEM768` when both peers
+support it. Certificate signatures follow the configured issuer.
+
+Deployments with a managed peer certificate policy continue using the
+packaged `managed_ssl_dist.config` and its signed fingerprint allowlist. The
+chart reserves `CLUSTER_TLS_ENABLED`, `ENABLE_TLS_DIST`, and
+`SSL_DIST_OPTFILE` for its three clustered deployments. Remove these names
+from their `extraEnv` and `extraEnvValueFrom` values before upgrading.
+
+### Helm installs and upgrades
+
+A new install starts with TLS. The first upgrade from TCP briefly interrupts
+the control plane. Schedule the interruption and run `helm upgrade` with its
+hooks. Default shutdown grace periods fit Helm's default 5-minute timeout; for
+non-default long shutdown graces, pass `--timeout` greater than the rendered
+cutover Job's `activeDeadlineSeconds` plus scheduling margin so Helm does not
+time out before handover. Use the controlled recovery procedure below for the
+first transition instead of Helm's automatic rollback. The cutover hook waits
+until the Core-dependent pre-upgrade hooks finish, stops the three BEAM
+deployments, and waits for their old pods to terminate. Helm applies the TLS
+configuration and restores the configured replica counts. NATS and CNPG stay
+up. The hook skips the restart when it can confirm TLS from the workload
+configuration. Schedule the interruption if TLS is configured through a
+custom options path or both managed policy settings come from references.
+
+After the upgrade, check that all three roles are Ready. Verify `inet_tls`,
+all expected peers and negotiated key exchange groups, then exercise an RPC
+and confirm that ingestion advances.
+
+If the cutover hook fails before Helm applies the new templates, it attempts
+to restore the previous replica counts. Inspect the hook logs and the three
+Deployments before retrying. If the hook reports an insufficient shutdown
+budget, it stops before scaling any deployment. Set
+`core.terminationGracePeriodSeconds` to at least the largest grace period
+reported by the hook, then recalculate the Helm timeout using the new Job
+deadline and scheduling margin.
+
+If Helm failed after the hook finished, inspect which templates Helm applied
+and whether their pods are running. Stop all three roles and wait for every
+old pod to terminate before recovering a partially applied transport change.
+Restore the last known healthy revision, verify Core and NATS certificate
+authorization are serving, and then retry the upgrade. For a deliberate
+rollback to a plaintext revision, wait for every TLS pod to terminate before
+applying the old revision. Once the roles return, check cluster membership and
+ingestion.
+
+### Git-sourced deployments
+
+Argo renders the install manifests, so perform the first TCP-to-TLS transition
+as a coordinated maintenance operation. Wait for any running sync to finish,
+pause Argo reconciliation, and hold writes to the tracked deployment ref,
+including stable release promotions and unrelated merges, while keeping the
+deployment PR open and stopping all three roles. Wait for the old pods to
+terminate, apply the rendered distribution ConfigMap and the three Pod template
+changes, then restore the replica counts. Once the verified TLS workloads and
+ingestion are healthy, merge the specific deployment PR. Resume Argo
+reconciliation once the tracked revision matches the verified transport,
+with Core available for NATS bootstrap hooks.
+Recheck peer and ingestion health after reconciliation, then reopen the window
+to further deployments. Use the same coordination and order for a rollback that
+changes the transport.
+
+### Docker Compose
+
+The production Compose stack mounts the distribution options and runtime
+certificates for all three clustered roles. Keep those mounts on stack
+upgrades. If a required options file is missing, unreadable, or empty, the
+release exits instead of starting plaintext distribution.
+
 ## Local mTLS ERTS Cluster (web-ng + agent-gateway)
 
 Use this when validating TLS distribution locally without Docker. This keeps `web-ng` and `serviceradar_agent_gateway` joined over mTLS ERTS.

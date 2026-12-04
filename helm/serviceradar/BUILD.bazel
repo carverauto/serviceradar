@@ -242,6 +242,23 @@ py_test(
 )
 
 py_test(
+    name = "distribution_tls_upgrade_test",
+    srcs = ["distribution_tls_upgrade_test.py"],
+    data = [
+        "Chart.lock",
+        ":chart_files",
+        ":helm_unittest_binary",
+    ],
+    env = {
+        "SERVICERADAR_HELM_UNITTEST_BINARY": "$(rootpath :helm_unittest_binary)",
+    },
+    deps = [
+        ":chart_render",
+        "@pyyaml//:yaml",
+    ],
+)
+
+py_test(
     name = "component_gates_test",
     srcs = ["component_gates_test.py"],
     # EVERY template, not a named subset. The test DERIVES which components render a workload,

@@ -93,7 +93,7 @@ To deploy edge agents:
 
 **Security Model:**
 - Edge agents communicate only via gRPC (no ERTS/Erlang distribution)
-- Internal service-to-service traffic uses mTLS by default
+- See the [Erlang distribution TLS runbook](../../docs/agent-runbooks.md#kubernetes-erlang-distribution-tls) for control-plane transport settings and cutover.
 - Default Kubernetes installs use deployment-managed certificates published into a Kubernetes Secret and mounted into workloads
 - For legacy SPIRE installations, follow [Migrating off SPIRE](../../docs/docs/migrating-off-spire.md) before upgrading
 - Isolation is enforced by deployment boundaries and database credentials
