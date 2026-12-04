@@ -21,9 +21,9 @@ required TLS options file is missing, unreadable, or empty.
 - **AND** all old distribution Pods terminate before the new TLS peers begin serving
 - **AND** the three roles return at their configured replica counts with NATS and CNPG available throughout
 
-#### Scenario: Helm upgrades a cluster already using mutual TLS
+#### Scenario: Helm recognizes a cluster already using mutual TLS
 
-- **GIVEN** the deployment uses mutual TLS, including an existing managed certificate policy
+- **GIVEN** the hook can identify mutual TLS from the workload configuration
 - **WHEN** the chart is upgraded
 - **THEN** the peer authentication policy remains active
 - **AND** the upgrade proceeds without a plaintext-to-TLS restart

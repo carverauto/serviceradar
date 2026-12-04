@@ -15,8 +15,9 @@ missing. Both deployment paths need to make mutual TLS the default.
   credentials.
 - **BREAKING** A Helm upgrade from plaintext restarts the three control-plane
   roles together. The first transition briefly interrupts the control plane
-  while NATS and CNPG stay available. Already encrypted installations keep
-  their normal upgrade behavior.
+  while NATS and CNPG stay available. See the
+  [cutover runbook](../../../docs/agent-runbooks.md#helm-installs-and-upgrades)
+  for when the restart is required.
 - Preserve the managed certificate-policy path and the production Compose
   stack's default TLS configuration. Fail startup when the required options
   file is missing, unreadable, or empty. Peers require valid credentials.

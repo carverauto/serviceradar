@@ -17,7 +17,8 @@ flow stream bootstrap. The hook inspects only the release's Core, Web-NG,
 and Agent Gateway workloads. If a legacy peer is present, record the scale
 and stop all three roles. Wait for the old Pods, including terminating Pods,
 to disappear before the normal upgrade applies the TLS templates and desired
-replica counts. An already encrypted cohort needs no coordinated restart.
+replica counts. The hook skips the restart for a cohort it can identify as
+encrypted from its workload configuration.
 NATS, CNPG, collectors, existing credentials, and persistent volumes stay
 available.
 

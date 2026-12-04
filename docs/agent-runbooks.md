@@ -236,16 +236,18 @@ mix phx.server
 The Helm chart requires mutual TLS for Erlang distribution between Core,
 Web-NG, and Agent Gateway. It mounts a read-only OTP options file for each role
 and uses the existing runtime CA and role certificates. TLS 1.3 requires a
-client certificate. Both peers verify the certificate chain and an exact DNS
-SAN of `serviceradar-core`, `serviceradar-web-ng`, or
-`serviceradar-agent-gateway`. Erlang also checks the cluster cookie. OTP
+client certificate. With the chart-provided options, both peers verify the
+certificate chain and an exact DNS SAN of `serviceradar-core`,
+`serviceradar-web-ng`, or `serviceradar-agent-gateway`. Erlang also checks
+the cluster cookie. OTP
 negotiates the key exchange group, including `X25519MLKEM768` when both peers
 support it. Certificate signatures follow the configured issuer.
 
 Deployments with a managed peer certificate policy continue using the
 packaged `managed_ssl_dist.config` and its signed fingerprint allowlist. The
 chart reserves `CLUSTER_TLS_ENABLED`, `ENABLE_TLS_DIST`, and
-`SSL_DIST_OPTFILE` for its three clustered deployments.
+`SSL_DIST_OPTFILE` for its three clustered deployments. Remove these names
+from their `extraEnv` and `extraEnvValueFrom` values before upgrading.
 
 ### Helm installs and upgrades
 
@@ -259,7 +261,9 @@ first transition instead of Helm's automatic rollback. The cutover hook waits
 until the Core-dependent pre-upgrade hooks finish, stops the three BEAM
 deployments, and waits for their old pods to terminate. Helm applies the TLS
 configuration and restores the configured replica counts. NATS and CNPG stay
-up. Upgrades with an already encrypted cohort keep their normal rollout.
+up. The hook skips the restart when it can confirm TLS from the workload
+configuration. Schedule the interruption if TLS is configured through a
+custom options path or both managed policy settings come from references.
 
 After the upgrade, check that all three roles are Ready. Verify `inet_tls`,
 all expected peers and negotiated key exchange groups, then exercise an RPC
@@ -267,8 +271,12 @@ and confirm that ingestion advances.
 
 If the cutover hook fails before Helm applies the new templates, it attempts
 to restore the previous replica counts. Inspect the hook logs and the three
-Deployments before retrying, passing a `--timeout` above the rendered cutover
-Job's `activeDeadlineSeconds` plus scheduling margin for long shutdown graces.
+Deployments before retrying. If the hook reports an insufficient shutdown
+budget, it stops before scaling any deployment. Set
+`core.terminationGracePeriodSeconds` to at least the largest grace period
+reported by the hook, then recalculate the Helm timeout using the new Job
+deadline and scheduling margin.
+
 If Helm failed after the hook finished, inspect which templates Helm applied
 and whether their pods are running. Stop all three roles and wait for every
 old pod to terminate before recovering a partially applied transport change.
@@ -281,14 +289,15 @@ ingestion.
 ### Git-sourced deployments
 
 Argo renders the install manifests, so perform the first TCP-to-TLS transition
-as a coordinated maintenance operation. Wait for any running sync to finish and
-hold writes to the Argo-tracked deployment ref for the maintenance window,
+as a coordinated maintenance operation. Wait for any running sync to finish,
+pause Argo reconciliation, and hold writes to the tracked deployment ref,
 including stable release promotions and unrelated merges, while keeping the
 deployment PR open and stopping all three roles. Wait for the old pods to
 terminate, apply the rendered distribution ConfigMap and the three Pod template
 changes, then restore the replica counts. Once the verified TLS workloads and
-ingestion are healthy, merge the specific deployment PR and let normal
-automatic reconciliation finish with Core available for NATS bootstrap hooks.
+ingestion are healthy, merge the specific deployment PR. Resume Argo
+reconciliation once the tracked revision matches the verified transport,
+with Core available for NATS bootstrap hooks.
 Recheck peer and ingestion health after reconciliation, then reopen the window
 to further deployments. Use the same coordination and order for a rollback that
 changes the transport.
