@@ -12,7 +12,7 @@ The managed Rust NATS client SHALL prefer TLS 1.3 X25519MLKEM768 while preservin
 - **THEN** the client refuses the connection
 
 ### Requirement: Direct Rust collector TLS connections prefer hybrid key exchange
-The flow, log, and trap collector NATS clients SHALL prefer TLS 1.3 X25519MLKEM768 on their direct TLS connections and retain their configured peer trust, TLS requirements, PEM reload behavior, and NATS authentication.
+The flow, log, and trap collector NATS clients SHALL prefer TLS 1.3 X25519MLKEM768 on their direct TLS connections and retain their configured peer trust, TLS requirements, PEM reload behavior, and NATS authentication. This includes the log collector's syslog and embedded OTLP publishers and its separate rules watcher.
 
 #### Scenario: Collector publishes on a hybrid-capable broker
 - **WHEN** a collector connects directly with deployment-provided PEM credentials and its configured NATS authentication

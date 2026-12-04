@@ -403,9 +403,8 @@ OpenSSL move can require moving the `openssl-sys` pin with it.
 
 See the [tonic patch README](../third_party/rust_patches/tonic-0.14.6/README.serviceradar.md)
 for its source changes, security rationale, Cargo/Bazel selection, and removal instructions.
-The [async-nats patch](../third_party/rust_patches/async-nats-0.53.0/README.serviceradar.md)
-lets the NATS clients select a TLS provider while async-nats rereads PEM files
-on reconnect.
+See the [async-nats patch README](../third_party/rust_patches/async-nats-0.53.0/README.serviceradar.md)
+for its TLS provider option and removal criteria.
 
 ---
 

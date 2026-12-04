@@ -5,8 +5,8 @@
 - [x] 1.3 Add the opt-in Helm client-listener policy and verify that an actual strict NATS server accepts the hybrid client and rejects a classical-only client.
 - [x] 1.4 Run the three focused checks on BuildBuddy (invocation `fb215122-b1a2-4936-a4a5-b0de1fe075e2`).
 - [x] 1.5 Submit the committed implementation through no-mistakes.
-- [x] 1.6 Apply the shared hybrid provider to the direct flow, log, and trap NATS clients, including the log rules watcher, with both Cargo and Bazel using the same TLS configuration behavior.
-- [x] 1.7 Exercise the collector connections against compatible and strict NATS with synthetic credentials. Verify negotiated group, certificate and hostname rejection, PEM rotation on reconnect, and collector publish and rules watch behavior.
+- [x] 1.6 Implement the [direct collector TLS requirement](specs/nats-transport-security/spec.md#requirement-direct-rust-collector-tls-connections-prefer-hybrid-key-exchange) in Cargo and Bazel.
+- [x] 1.7 Add a Rust peer test for group preference, classical fallback, issuer and hostname rejection, and PEM rotation. Add strict NATS process checks for flow and trap stream creation, syslog and embedded OTLP delivery, and the log rules watch.
 
 ## 2. Farm01
 
