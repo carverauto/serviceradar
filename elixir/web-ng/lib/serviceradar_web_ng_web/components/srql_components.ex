@@ -802,10 +802,25 @@ defmodule ServiceRadarWebNGWeb.SRQLComponents do
 
       true ->
         case Float.parse(trimmed) do
-          {parsed, ""} -> format_pathsense_score_number(col, parsed)
-          _ -> {:text, %{value: "", title: nil}}
+          {parsed, ""} ->
+            format_pathsense_score_number(col, parsed)
+
+          {_parsed, _rest} ->
+            {:text, %{value: "", title: nil}}
+
+          :error ->
+            if numeric_like_score_string?(trimmed) do
+              {:text, %{value: "", title: nil}}
+            else
+              {:text, %{value: trimmed, title: nil}}
+            end
         end
     end
+  end
+
+  defp numeric_like_score_string?(value) when is_binary(value) do
+    Regex.match?(~r/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?/, value) or
+      Regex.match?(~r/^[+-]?0[xbo]/i, value)
   end
 
   defp time_column?(col) do

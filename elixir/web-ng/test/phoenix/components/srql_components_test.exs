@@ -362,6 +362,38 @@ defmodule ServiceRadarWebNGWeb.Components.SRQLComponentsTest do
     refute html =~ "Infinity"
   end
 
+  test "results table rejects overflowing, partial, non-decimal, and negative pathsense_score strings while preserving n/a and -0.0" do
+    html =
+      render_component(&SRQLComponents.srql_results_table/1,
+        id: "pathsense-score-edge-cases",
+        columns: ["pathsense_score"],
+        timezone: "Etc/UTC",
+        rows: [
+          %{"pathsense_score" => "n/a"},
+          %{"pathsense_score" => "1.0e309"},
+          %{"pathsense_score" => "-1.0e309"},
+          %{"pathsense_score" => "0.42abc"},
+          %{"pathsense_score" => "0x10"},
+          %{"pathsense_score" => "0b10"},
+          %{"pathsense_score" => "0o10"},
+          %{"pathsense_score" => "-0.5"},
+          %{"pathsense_score" => "-1.0e-5"},
+          %{"pathsense_score" => "-0.0"}
+        ]
+      )
+
+    document = LazyHTML.from_fragment(html)
+    cells = LazyHTML.query(document, "tbody td span")
+    texts = Enum.map(cells, &String.trim(LazyHTML.text(&1)))
+
+    assert texts == ["n/a", "", "", "", "", "", "", "", "", "0"]
+    refute html =~ "1.0e309"
+    refute html =~ "0.42abc"
+    refute html =~ "0x10"
+    refute html =~ "-0.5"
+    refute html =~ "-1.0e-5"
+  end
+
   defp badge_variant_class(class_attr) do
     variants = ~w(
       sr-ui-badge-warning

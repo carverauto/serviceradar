@@ -840,8 +840,12 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
           |> String.trim_trailing(")")
           |> String.replace("\\ ", " ")
 
-        op = if negated, do: "not_equals", else: "equals"
-        {:ok, op, inner}
+        if negated and negated_range_list?(inner) do
+          {:error, :invalid_filter}
+        else
+          op = if negated, do: "not_equals", else: "equals"
+          {:ok, op, inner}
+        end
 
       String.starts_with?(value, ">=") ->
         if negated,
@@ -871,6 +875,18 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
         op = if negated, do: "not_equals", else: "equals"
         {:ok, op, String.replace(value, "\\ ", " ")}
     end
+  end
+
+  defp negated_range_list?(inner) when is_binary(inner) do
+    inner
+    |> String.split(",")
+    |> Enum.any?(fn item ->
+      item
+      |> String.trim()
+      |> maybe_unquote()
+      |> String.trim()
+      |> String.starts_with?([">=", "<=", ">", "<"])
+    end)
   end
 
   defp maybe_unquote("\"" <> value) do

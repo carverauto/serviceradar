@@ -1124,7 +1124,12 @@ defmodule ServiceRadarWebNG.HorizonPathSenseE2ETest do
             "in:horizon_bgp !pathsense_score:>0.5",
             "in:horizon_bgp !pathsense_score:>=0.5",
             "in:horizon_bgp !pathsense_score:<0.5",
-            "in:horizon_bgp !pathsense_score:<=0.5"
+            "in:horizon_bgp !pathsense_score:<=0.5",
+            "in:horizon_bgp !pathsense_score:(>0.5)",
+            "in:horizon_bgp !pathsense_score:(>=0.5)",
+            "in:horizon_bgp !pathsense_score:(<0.5)",
+            "in:horizon_bgp !pathsense_score:(<=0.5)",
+            "in:horizon_bgp !pathsense_score:(0.5,>0.8)"
           ] do
         assert {:error, :invalid_filter} = Builder.parse(query)
         assert {:error, _reason} = Native.translate(query, nil, nil, nil, "starrocks")
