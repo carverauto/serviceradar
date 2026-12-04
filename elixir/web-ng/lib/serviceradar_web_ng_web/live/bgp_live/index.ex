@@ -20,6 +20,10 @@ defmodule ServiceRadarWebNGWeb.BGPLive.Index do
   import ServiceRadarWebNGWeb.BGPLive.Components
 
   alias ServiceRadar.BGP.Stats
+  alias ServiceRadarWebNGWeb.SRQLComponents
+
+  @horizon_band_order ~w(unusual typical reference uncalibrated unscored)
+  @horizon_time_ranges ~w(last_1h last_6h last_24h last_7d)
 
   @impl true
   def mount(_params, _session, socket) do
@@ -32,6 +36,7 @@ defmodule ServiceRadarWebNGWeb.BGPLive.Index do
      socket
      |> assign(:page_title, "BGP Routing")
      |> assign(:bgp_live?, false)
+     |> assign(:horizon_bgp_events, [])
      |> assign(:srql, %{enabled: false, page_path: "/observability/bgp"})}
   end
 
@@ -54,6 +59,7 @@ defmodule ServiceRadarWebNGWeb.BGPLive.Index do
       |> assign(:bgp_params, tracked_bgp_params(params))
       |> assign(:_bgp_loaded, true)
       |> load_bgp_statistics()
+      |> load_horizon_bgp_summary()
 
     {:noreply, socket}
   end
@@ -80,7 +86,7 @@ defmodule ServiceRadarWebNGWeb.BGPLive.Index do
     # Refresh on new BGP observations only while live tailing is on.
     {:noreply,
      if(Map.get(socket.assigns, :bgp_live?, false),
-       do: load_bgp_statistics(socket),
+       do: socket |> load_bgp_statistics() |> load_horizon_bgp_summary(),
        else: socket
      )}
   end
@@ -91,7 +97,7 @@ defmodule ServiceRadarWebNGWeb.BGPLive.Index do
 
     {:noreply,
      if(Map.get(socket.assigns, :bgp_live?, false),
-       do: load_bgp_statistics(socket),
+       do: socket |> load_bgp_statistics() |> load_horizon_bgp_summary(),
        else: socket
      )}
   end
@@ -194,8 +200,41 @@ defmodule ServiceRadarWebNGWeb.BGPLive.Index do
     !Enum.empty?(traffic_data) or !Enum.empty?(communities) or !Enum.empty?(topology)
   end
 
+  defp load_horizon_bgp_summary(socket) do
+    scope = Map.get(socket.assigns, :current_scope)
+
+    if connected?(socket) and horizon_bgp_link_visible?(scope) do
+      time_range = horizon_time_range(Map.get(socket.assigns, :time_range))
+      query = "in:horizon_bgp time:#{time_range} sort:time:desc limit:10"
+
+      events =
+        case srql_module().query(query, %{scope: scope}) do
+          {:ok, %{"results" => results}} when is_list(results) -> results
+          _ -> []
+        end
+
+      assign(socket, :horizon_bgp_events, events)
+    else
+      assign(socket, :horizon_bgp_events, [])
+    end
+  end
+
+  defp srql_module do
+    Application.get_env(:serviceradar_web_ng, :srql_module, ServiceRadarWebNG.SRQL)
+  end
+
+  defp horizon_time_range(range) when range in @horizon_time_ranges, do: range
+  defp horizon_time_range(_), do: "last_24h"
+
   @impl true
   def render(assigns) do
+    assigns =
+      assigns
+      |> assign_new(:horizon_bgp_events, fn -> [] end)
+      |> then(fn a ->
+        assign(a, :horizon_pathsense_summary, build_horizon_pathsense_summary(a.horizon_bgp_events))
+      end)
+
     ~H"""
     <Layouts.app flash={@flash} current_scope={@current_scope} srql={@srql}>
       <div class="sr-observability-page mx-auto max-w-screen-2xl space-y-6 px-4 py-6 font-sans sm:px-6 lg:px-8">
@@ -282,6 +321,11 @@ defmodule ServiceRadarWebNGWeb.BGPLive.Index do
             </div>
           </div>
         <% end %>
+
+        <.horizon_pathsense_summary_panel
+          :if={horizon_bgp_link_visible?(@current_scope)}
+          summary={@horizon_pathsense_summary}
+        />
 
         <%= if @has_data do %>
           <!-- Export Button -->
@@ -446,6 +490,142 @@ defmodule ServiceRadarWebNGWeb.BGPLive.Index do
     ServiceRadar.Analytics.StarRocks.Readers.enabled?() and
       ServiceRadarWebNG.RBAC.can?(scope, "observability.events.view")
   end
+
+  attr(:summary, :map, required: true)
+
+  defp horizon_pathsense_summary_panel(assigns) do
+    ~H"""
+    <section
+      id="bgp-horizon-pathsense-summary"
+      class="overflow-hidden rounded-sr-surface border border-sr-line bg-sr-surface shadow-sr-surface"
+    >
+      <div class="flex flex-wrap items-center justify-between gap-3 border-b border-sr-line px-4 py-3 sm:px-5">
+        <div class="min-w-0">
+          <h2 class="text-sm font-semibold text-sr-ink">Horizon PathSense Plausibility</h2>
+          <p class="text-xs text-sr-muted">
+            <span>{@summary.total_count} recent Horizon BGP events</span>
+            <span :if={@summary.latest_model_date} class="ml-2 font-mono">
+              Model {@summary.latest_model_date}
+            </span>
+          </p>
+        </div>
+
+        <div :if={@summary.band_counts != []} class="flex flex-wrap items-center gap-2">
+          <span
+            :for={{band, count} <- @summary.band_counts}
+            class="inline-flex items-center gap-1.5 text-xs text-sr-muted"
+          >
+            <SRQLComponents.pathsense_band_badge value={band} size="sm" />
+            <span class="font-mono text-sr-ink">{count}</span>
+          </span>
+        </div>
+      </div>
+
+      <div :if={@summary.rows == []} class="px-4 py-4 text-sm text-sr-muted sm:px-5">
+        No Horizon BGP PathSense events in the selected time window.
+      </div>
+
+      <div :if={@summary.rows != []} class="overflow-x-auto">
+        <table class="w-full text-left text-xs">
+          <thead class="border-b border-sr-line bg-sr-subtle text-sr-muted">
+            <tr>
+              <th class="px-4 py-2 font-medium">Prefix</th>
+              <th class="px-4 py-2 font-medium">Kind</th>
+              <th class="px-4 py-2 font-medium">Origin ASN</th>
+              <th class="px-4 py-2 font-medium">PathSense Band</th>
+              <th class="px-4 py-2 font-medium">Score</th>
+              <th class="px-4 py-2 font-medium">Model Date</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-sr-line">
+            <tr :for={row <- @summary.rows}>
+              <td class="px-4 py-2 font-mono text-sr-ink">{row.prefix || "—"}</td>
+              <td class="px-4 py-2 text-sr-ink">{row.kind || "—"}</td>
+              <td class="px-4 py-2 font-mono text-sr-ink">{row.origin_asn || "—"}</td>
+              <td class="px-4 py-2">
+                <SRQLComponents.pathsense_band_badge
+                  :if={row.pathsense_band}
+                  value={row.pathsense_band}
+                  size="sm"
+                />
+                <span :if={is_nil(row.pathsense_band)} class="text-sr-muted">—</span>
+              </td>
+              <td class="px-4 py-2 font-mono text-sr-ink">{row.pathsense_score || "—"}</td>
+              <td class="px-4 py-2 font-mono text-sr-muted">{row.pathsense_model_date || "—"}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+    """
+  end
+
+  defp build_horizon_pathsense_summary(events) when is_list(events) do
+    rows =
+      events
+      |> Enum.filter(&is_map/1)
+      |> Enum.map(fn row ->
+        %{
+          prefix: horizon_text(row, "prefix"),
+          kind: horizon_text(row, "kind"),
+          origin_asn: format_horizon_asn(horizon_value(row, "origin_asn")),
+          pathsense_band: horizon_text(row, "pathsense_band"),
+          pathsense_score:
+            SRQLComponents.format_pathsense_score(horizon_value(row, "pathsense_score")),
+          pathsense_model_date: horizon_text(row, "pathsense_model_date")
+        }
+      end)
+
+    band_counts =
+      rows
+      |> Enum.map(& &1.pathsense_band)
+      |> Enum.reject(&is_nil/1)
+      |> Enum.frequencies()
+      |> Enum.sort_by(fn {band, _count} ->
+        down = String.downcase(band)
+        idx = Enum.find_index(@horizon_band_order, &(&1 == down)) || length(@horizon_band_order)
+        {idx, down}
+      end)
+
+    latest_model_date = Enum.find_value(rows, & &1.pathsense_model_date)
+
+    %{
+      total_count: length(rows),
+      band_counts: band_counts,
+      latest_model_date: latest_model_date,
+      rows: rows
+    }
+  end
+
+  defp build_horizon_pathsense_summary(_), do: %{total_count: 0, band_counts: [], latest_model_date: nil, rows: []}
+
+  defp horizon_value(row, key) when is_map(row) do
+    Map.get(row, key)
+  end
+
+  defp horizon_text(row, key) do
+    case horizon_value(row, key) do
+      val when is_binary(val) ->
+        trimmed = String.trim(val)
+        if trimmed == "", do: nil, else: trimmed
+
+      _ ->
+        nil
+    end
+  end
+
+  defp format_horizon_asn(val) when is_integer(val), do: "AS#{val}"
+  defp format_horizon_asn(val) when is_binary(val) do
+    trimmed = String.trim(val)
+
+    cond do
+      trimmed == "" -> nil
+      String.starts_with?(String.upcase(trimmed), "AS") -> String.upcase(trimmed)
+      true -> "AS#{trimmed}"
+    end
+  end
+
+  defp format_horizon_asn(_), do: nil
 
   # Generate CSV export of current data
   defp generate_csv_export(socket) do

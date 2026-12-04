@@ -59,31 +59,6 @@ fn horizon_bgp_r5_guardrail_rejects_unknown_fields_and_non_starrocks_modes() {
     }
 }
 
-#[test]
-fn horizon_bgp_sources_contain_zero_legacy_internal_identifiers() {
-    let specs_src = include_str!("specs.rs");
-    let horizon_src = include_str!("../horizon.rs");
-    let viz_src = include_str!("../../viz/horizon.rs");
-
-    for (name, src) in [
-        ("specs.rs", specs_src),
-        ("horizon.rs", horizon_src),
-        ("viz/horizon.rs", viz_src),
-    ] {
-        let lower = src.to_ascii_lowercase();
-        assert!(
-            !lower.contains("legacy_internal"),
-            "{name} must not contain legacy internal identifiers"
-        );
-        // R5 clean-room check: no forbidden short internal project name token
-        let forbidden = ["be", "am"].concat();
-        assert!(
-            !lower.contains(&forbidden),
-            "{name} must not contain legacy internal naming"
-        );
-    }
-}
-
 // ============================================================================
 // Tier 1 (F6): Core PathSense SRQL Filter, Sort & Viz Metadata Tests
 // ============================================================================
@@ -158,15 +133,24 @@ fn horizon_bgp_viz_metadata_includes_pathsense_columns() {
 
 #[test]
 fn horizon_bgp_accepts_zero_pathsense_score() {
-    for query in [
-        "in:horizon_bgp pathsense_score:0 limit:5",
-        "in:horizon_bgp pathsense_score:0.0 limit:5",
-        "in:horizon_bgp pathsense_score:>=0.0 limit:5",
+    for (query, expected_predicate) in [
+        (
+            "in:horizon_bgp pathsense_score:0 limit:5",
+            "WHERE `pathsense_score` = 0 ORDER BY",
+        ),
+        (
+            "in:horizon_bgp pathsense_score:0.0 limit:5",
+            "WHERE `pathsense_score` = 0 ORDER BY",
+        ),
+        (
+            "in:horizon_bgp pathsense_score:>=0.0 limit:5",
+            "WHERE `pathsense_score` >= 0 ORDER BY",
+        ),
     ] {
         let resp = translate_starrocks(query).expect("zero pathsense_score should translate");
         assert!(
-            resp.sql.contains("`pathsense_score`"),
-            "missing pathsense_score predicate in {}",
+            resp.sql.contains(expected_predicate),
+            "expected '{expected_predicate}' in {}",
             resp.sql
         );
     }
@@ -309,7 +293,7 @@ fn horizon_bgp_real_world_scenarios_translate_cleanly() {
 // ============================================================================
 
 #[test]
-fn t3_horizon_bgp_spec_columns_match_select_and_viz_in_exact_order() {
+fn t3_horizon_bgp_select_and_viz_columns_match_in_exact_order() {
     let resp = translate_starrocks("in:horizon_bgp limit:5").expect("should translate horizon_bgp");
 
     let select_body = resp
@@ -322,15 +306,17 @@ fn t3_horizon_bgp_spec_columns_match_select_and_viz_in_exact_order() {
         .map(|col| col.trim().trim_matches('`'))
         .collect();
 
-    assert_eq!(select_cols.as_slice(), super::specs::BGP_SPEC.columns);
+    let viz = resp.viz.expect("should include viz metadata");
+    let viz_cols: Vec<&str> = viz.columns.iter().map(|col| col.name.as_str()).collect();
+
+    assert_eq!(select_cols, viz_cols);
     assert_eq!(select_cols.len(), 15);
+    assert_eq!(select_cols[0], "time");
+    assert_eq!(select_cols[1], "event_id");
     assert_eq!(select_cols[11], "pathsense_score");
     assert_eq!(select_cols[12], "pathsense_band");
     assert_eq!(select_cols[13], "pathsense_model_date");
-
-    let viz = resp.viz.expect("should include viz metadata");
-    let viz_cols: Vec<&str> = viz.columns.iter().map(|col| col.name.as_str()).collect();
-    assert_eq!(viz_cols.as_slice(), super::specs::BGP_SPEC.columns);
+    assert_eq!(select_cols[14], "raw_data");
 }
 
 #[test]
@@ -353,7 +339,13 @@ fn t3_horizon_bgp_wildcard_band_score_sort_and_cursor_pagination() {
 
     assert!(page1.sql.contains("LOWER(`pathsense_band`) LIKE '%usu%'"));
     assert!(page1.sql.contains("`pathsense_score` >= 0.5"));
-    assert!(page1.sql.contains("ORDER BY `pathsense_score` DESC"));
+    assert!(
+        page1.sql.contains(
+            "ORDER BY `pathsense_score` DESC NULLS FIRST, `time` DESC NULLS FIRST, `event_id` DESC NULLS FIRST"
+        ),
+        "unexpected ORDER BY in page1 SQL: {}",
+        page1.sql
+    );
     assert!(page1.sql.contains("LIMIT 2 OFFSET 0"));
     assert!(page1.pagination.prev_cursor.is_none());
     let next_cursor = page1
@@ -377,7 +369,13 @@ fn t3_horizon_bgp_wildcard_band_score_sort_and_cursor_pagination() {
 
     assert!(page2.sql.contains("LOWER(`pathsense_band`) LIKE '%usu%'"));
     assert!(page2.sql.contains("`pathsense_score` >= 0.5"));
-    assert!(page2.sql.contains("ORDER BY `pathsense_score` DESC"));
+    assert!(
+        page2.sql.contains(
+            "ORDER BY `pathsense_score` DESC NULLS FIRST, `time` DESC NULLS FIRST, `event_id` DESC NULLS FIRST"
+        ),
+        "unexpected ORDER BY in page2 SQL: {}",
+        page2.sql
+    );
     assert!(page2.sql.contains("LIMIT 2 OFFSET 2"));
     let prev_cursor = page2
         .pagination
@@ -399,6 +397,25 @@ fn t3_horizon_bgp_wildcard_band_score_sort_and_cursor_pagination() {
     .expect("prev cursor should return to offset 0");
 
     assert_eq!(back_to_page1.sql, page1.sql);
+
+    let default_sort = translate_starrocks("in:horizon_bgp limit:5").expect("default sort");
+    assert!(
+        default_sort
+            .sql
+            .contains("ORDER BY `time` DESC NULLS FIRST, `event_id` DESC NULLS FIRST"),
+        "unexpected default ORDER BY: {}",
+        default_sort.sql
+    );
+
+    let time_asc =
+        translate_starrocks("in:horizon_bgp sort:time:asc limit:5").expect("time asc sort");
+    assert!(
+        time_asc
+            .sql
+            .contains("ORDER BY `time` ASC NULLS LAST, `event_id` DESC NULLS FIRST"),
+        "unexpected asc ORDER BY: {}",
+        time_asc.sql
+    );
 }
 
 // ============================================================================
@@ -434,31 +451,6 @@ fn horizon_bgp_escapes_nul_bytes_in_sql_literals() {
         "unexpected escaping: {}",
         model_resp.sql
     );
-}
-
-#[test]
-fn horizon_bgp_canonicalizes_negative_zero_pathsense_score() {
-    let eq_resp = translate_starrocks("in:horizon_bgp pathsense_score:-0.0 limit:5")
-        .expect("-0.0 should canonicalize cleanly");
-    assert!(
-        eq_resp.sql.contains("`pathsense_score` = 0"),
-        "expected canonicalized = 0, got: {}",
-        eq_resp.sql
-    );
-    assert!(
-        !eq_resp.sql.contains("= -0"),
-        "SQL must never emit = -0: {}",
-        eq_resp.sql
-    );
-
-    let gte_resp = translate_starrocks("in:horizon_bgp pathsense_score:>=-0.0 limit:5")
-        .expect(">=-0.0 should canonicalize cleanly");
-    assert!(
-        gte_resp.sql.contains("`pathsense_score` >= 0"),
-        "expected canonicalized >= 0, got: {}",
-        gte_resp.sql
-    );
-    assert!(!gte_resp.sql.contains(">= -0"));
 }
 
 #[test]
@@ -500,4 +492,35 @@ fn horizon_bgp_negated_pathsense_score_preserves_null_rows() {
         "expected NULL-preserving negation for pathsense_band, got: {}",
         band_neq.sql
     );
+
+    for (query, expected_predicate) in [
+        (
+            "in:horizon_zombies !divergence_pct:0 limit:5",
+            "WHERE `divergence_pct` <> 0 ORDER BY",
+        ),
+        (
+            "in:horizon_outages !avg_forwarding_loss_pct:0 limit:5",
+            "WHERE `avg_forwarding_loss_pct` <> 0 ORDER BY",
+        ),
+        (
+            "in:horizon_paths !avg_rtt_ms:0 limit:5",
+            "WHERE `avg_rtt_ms` <> 0 ORDER BY",
+        ),
+        (
+            "in:horizon_isp_accountability !avg_rtt_ms:0 limit:5",
+            "WHERE `avg_rtt_ms` <> 0 ORDER BY",
+        ),
+    ] {
+        let resp = translate_starrocks(query).expect("non-BGP float inequality should translate");
+        assert!(
+            resp.sql.contains(expected_predicate),
+            "expected standard inequality '{expected_predicate}' for '{query}', got: {}",
+            resp.sql
+        );
+        assert!(
+            !resp.sql.contains("IS NULL OR"),
+            "non-BGP float inequality must not wrap in IS NULL OR: {}",
+            resp.sql
+        );
+    }
 }

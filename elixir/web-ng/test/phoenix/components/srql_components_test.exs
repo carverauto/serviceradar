@@ -378,7 +378,10 @@ defmodule ServiceRadarWebNGWeb.Components.SRQLComponentsTest do
           %{"pathsense_score" => "0o10"},
           %{"pathsense_score" => "-0.5"},
           %{"pathsense_score" => "-1.0e-5"},
-          %{"pathsense_score" => "-0.0"}
+          %{"pathsense_score" => "-0.0"},
+          %{"pathsense_score" => Integer.pow(10, 309)},
+          %{"pathsense_score" => 1.0e300},
+          %{"pathsense_score" => "1.0e300"}
         ]
       )
 
@@ -386,7 +389,7 @@ defmodule ServiceRadarWebNGWeb.Components.SRQLComponentsTest do
     cells = LazyHTML.query(document, "tbody td span")
     texts = Enum.map(cells, &String.trim(LazyHTML.text(&1)))
 
-    assert texts == ["n/a", "", "", "", "", "", "", "", "", "0"]
+    assert texts == ["n/a", "", "", "", "", "", "", "", "", "0", "", "1.0e300", "1.0e300"]
     refute html =~ "1.0e309"
     refute html =~ "0.42abc"
     refute html =~ "0x10"

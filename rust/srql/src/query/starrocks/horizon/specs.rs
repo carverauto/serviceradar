@@ -10,6 +10,7 @@ pub(super) struct HorizonSpec {
     pub(super) f64_fields: &'static [&'static str],
     pub(super) bool_fields: &'static [&'static str],
     pub(super) sort_fields: &'static [&'static str],
+    pub(super) tie_breakers: &'static [&'static str],
 }
 
 pub(super) const OUTAGES_SPEC: HorizonSpec = HorizonSpec {
@@ -55,6 +56,7 @@ pub(super) const OUTAGES_SPEC: HorizonSpec = HorizonSpec {
         "corroborating_pop_count",
         "avg_forwarding_loss_pct",
     ],
+    tie_breakers: &[],
 };
 
 pub(super) const BGP_SPEC: HorizonSpec = HorizonSpec {
@@ -96,6 +98,7 @@ pub(super) const BGP_SPEC: HorizonSpec = HorizonSpec {
     f64_fields: &["pathsense_score"],
     bool_fields: &[],
     sort_fields: &["time", "kind", "level", "origin_asn", "pathsense_score"],
+    tie_breakers: &["time", "event_id"],
 };
 
 pub(super) const ZOMBIES_SPEC: HorizonSpec = HorizonSpec {
@@ -124,6 +127,7 @@ pub(super) const ZOMBIES_SPEC: HorizonSpec = HorizonSpec {
     f64_fields: &["divergence_pct"],
     bool_fields: &["is_beacon"],
     sort_fields: &["time", "status", "divergence_pct", "first_seen_at"],
+    tie_breakers: &[],
 };
 
 pub(super) const PATHS_SPEC: HorizonSpec = HorizonSpec {
@@ -167,6 +171,7 @@ pub(super) const PATHS_SPEC: HorizonSpec = HorizonSpec {
     f64_fields: &["forwarding_loss_pct", "avg_rtt_ms"],
     bool_fields: &["is_cloud", "mtu_blackhole_detected"],
     sort_fields: &["time", "hop_ttl", "forwarding_loss_pct", "avg_rtt_ms"],
+    tie_breakers: &[],
 };
 
 pub(super) const ISP_ACCOUNTABILITY_SPEC: HorizonSpec = HorizonSpec {
@@ -220,4 +225,5 @@ pub(super) const ISP_ACCOUNTABILITY_SPEC: HorizonSpec = HorizonSpec {
         "first_blame_tier",
         "sample_count",
     ],
+    tie_breakers: &[],
 };

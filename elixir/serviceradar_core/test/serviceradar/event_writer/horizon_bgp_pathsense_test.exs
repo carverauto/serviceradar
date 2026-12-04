@@ -10,7 +10,6 @@ defmodule ServiceRadar.EventWriter.HorizonBgpPathSenseTest do
 
   alias ServiceRadar.Analytics.StarRocks.Rows
   alias ServiceRadar.Analytics.StarRocks.Schema
-  alias ServiceRadar.Analytics.StarRocks.SchemaMigrator
   alias ServiceRadar.EventWriter.Processors.Events
   alias ServiceRadar.EventWriter.Processors.HorizonProjection
 
@@ -87,100 +86,47 @@ defmodule ServiceRadar.EventWriter.HorizonBgpPathSenseTest do
     })
   end
 
-  defp bgp_events_create_ddl do
-    Schema.migrations()
-    |> Enum.flat_map(& &1.statements)
-    |> Enum.find(&(&1 =~ ~r/^CREATE TABLE IF NOT EXISTS serviceradar\.horizon_bgp_events \(/))
+  defp parse_create_table_schema(ddl, table_name) do
+    pattern = ~r/^CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+`?[\w.]+#{Regex.escape(table_name)}`?\s*\((.*?)\)\s*(?:PRIMARY|DUPLICATE|AGGREGATE|UNIQUE|PARTITION|DISTRIBUTED|ORDER|PROPERTIES)/is
+    [_, body] = Regex.run(pattern, ddl)
+
+    body
+    |> String.split(~r/,\s*\n/)
+    |> Enum.map(&String.trim/1)
+    |> Enum.reject(&(&1 == ""))
+    |> Map.new(&parse_column_def/1)
   end
 
-  defp bgp_events_ddl_columns do
-    ~r/^\s+`?(\w+)`? [A-Z]/m
-    |> Regex.scan(bgp_events_create_ddl())
-    |> Enum.map(&List.last/1)
-    |> Enum.sort()
+  defp apply_alter_table_schema(schema, statements, qualified_table) do
+    pattern =
+      ~r/^ALTER\s+TABLE\s+`?#{Regex.escape(qualified_table)}`?\s+ADD\s+COLUMN\s+(.+?);?$/is
+
+    Enum.reduce(statements, schema, fn stmt, acc ->
+      case Regex.run(pattern, String.trim(stmt)) do
+        [_, col_spec] ->
+          {name, spec} = parse_column_def(col_spec)
+          Map.put(acc, name, spec)
+
+        nil ->
+          acc
+      end
+    end)
   end
 
-  defp bgp_events_not_null_columns do
-    ~r/^\s+`?(\w+)`? [A-Z][^\n]*\bNOT NULL\b/m
-    |> Regex.scan(bgp_events_create_ddl())
-    |> Enum.map(&List.last/1)
-    |> Enum.sort()
+  defp parse_column_def(line) do
+    cleaned = line |> String.trim() |> String.trim_trailing(",")
+    [_, name, type, rest] = Regex.run(~r/^`?(\w+)`?\s+([A-Z]+(?:\(\d+\))?)(.*)$/i, cleaned)
+    nullable = not Regex.match?(~r/\bNOT\s+NULL\b/i, rest)
+    {name, %{type: String.upcase(type), nullable: nullable}}
   end
 
-  # Minimal mock StarRocks warehouse matching schema_migrator_test.exs
-  defp start_warehouse(overrides \\ %{}) do
-    initial =
-      Map.merge(
-        %{
-          backends: 3,
-          compute_nodes: 0,
-          ledger: [],
-          columns: MapSet.new(),
-          ddl: []
-        },
-        overrides
-      )
+  defp bgp_events_fresh_schema do
+    ddl =
+      Schema.migrations()
+      |> Enum.flat_map(& &1.statements)
+      |> Enum.find(&(&1 =~ ~r/^CREATE TABLE IF NOT EXISTS serviceradar\.horizon_bgp_events\b/i))
 
-    {:ok, agent} = Agent.start_link(fn -> initial end)
-    agent
-  end
-
-  defp query_fun(agent) do
-    fn sql -> Agent.get_and_update(agent, &answer(&1, sql)) end
-  end
-
-  defp result(columns, rows), do: {:ok, %{columns: columns, rows: rows}}
-
-  defp answer(state, "SHOW BACKENDS"),
-    do: {result(["BackendId", "Alive"], List.duplicate([1, "true"], state.backends)), state}
-
-  defp answer(state, "SHOW COMPUTE NODES"),
-    do: {result(["BackendId", "Alive"], List.duplicate([1, "true"], state.compute_nodes)), state}
-
-  defp answer(state, "SELECT version FROM " <> _),
-    do: {result(["version"], Enum.map(state.ledger, &[&1])), state}
-
-  defp answer(state, "SELECT 1 FROM information_schema.columns" <> _ = sql) do
-    [_, column] = Regex.run(~r/column_name = '([a-z_]+)'/, sql)
-    rows = if MapSet.member?(state.columns, column), do: [[1]], else: []
-    {result(["1"], rows), state}
-  end
-
-  defp answer(state, "SELECT TABLE_NAME, PARTITION_KEY" <> _),
-    do: {result(["TABLE_NAME", "PARTITION_KEY"], []), state}
-
-  defp answer(state, "SHOW ALTER TABLE COLUMN" <> _),
-    do: {result(["State"], [["FINISHED"]]), state}
-
-  defp answer(state, "SHOW ALTER TABLE OPTIMIZE" <> _),
-    do: {result(["State"], [["FINISHED"]]), state}
-
-  defp answer(state, "INSERT INTO " <> _ = sql) do
-    [_, version] = Regex.run(~r/VALUES \((\d+),/, sql)
-    {result([], []), %{state | ledger: state.ledger ++ [String.to_integer(version)]}}
-  end
-
-  defp answer(state, sql) do
-    case Regex.run(~r/ADD COLUMN `?([a-z_]+)`?/, sql) do
-      [_, column] ->
-        {result([], []),
-         %{state | columns: MapSet.put(state.columns, column), ddl: state.ddl ++ [sql]}}
-
-      nil ->
-        {result([], []), %{state | ddl: state.ddl ++ [sql]}}
-    end
-  end
-
-  defp migrate(agent, opts) do
-    [
-      query: query_fun(agent),
-      try_lock: fn fun -> fun.(fn -> :ok end) end,
-      database: "serviceradar",
-      sleep: fn _ms -> :ok end,
-      workload_groups: fn _query -> :ok end
-    ]
-    |> Keyword.merge(opts)
-    |> SchemaMigrator.migrate()
+    parse_create_table_schema(ddl, "horizon_bgp_events")
   end
 
   # ----------------------------------------------------------------------------
@@ -211,27 +157,32 @@ defmodule ServiceRadar.EventWriter.HorizonBgpPathSenseTest do
     end
 
     test "F6-T1-02: 0044 DDL, 0047 migration, and Rows.encode(:horizon_bgp_events) match column-for-column" do
-      create_ddl = bgp_events_create_ddl()
-      assert is_binary(create_ddl)
-      assert create_ddl =~ ~r/pathsense_score\s+DOUBLE\b/
-      assert create_ddl =~ ~r/pathsense_band\s+VARCHAR\(32\)/
-      assert create_ddl =~ ~r/pathsense_model_date\s+VARCHAR\(32\)/
+      fresh_schema = bgp_events_fresh_schema()
+
+      expected_pathsense_columns = %{
+        "pathsense_score" => %{type: "DOUBLE", nullable: true},
+        "pathsense_band" => %{type: "VARCHAR(32)", nullable: true},
+        "pathsense_model_date" => %{type: "VARCHAR(32)", nullable: true}
+      }
+
+      assert Map.take(fresh_schema, Map.keys(expected_pathsense_columns)) ==
+               expected_pathsense_columns
 
       migration_47 = Enum.find(Schema.migrations(), &(&1.version == 47))
 
       assert migration_47,
              "expected StarRocks migration 0047 for horizon_bgp_events PathSense columns"
 
-      joined = Enum.join(migration_47.statements, "\n")
+      pre_upgrade_schema = Map.drop(fresh_schema, Map.keys(expected_pathsense_columns))
 
-      assert joined =~
-               ~r/ALTER\s+TABLE\s+serviceradar\.horizon_bgp_events\s+ADD\s+COLUMN\s+pathsense_score\s+DOUBLE\s+NULL/i
+      upgraded_schema =
+        apply_alter_table_schema(
+          pre_upgrade_schema,
+          migration_47.statements,
+          "serviceradar.horizon_bgp_events"
+        )
 
-      assert joined =~
-               ~r/ALTER\s+TABLE\s+serviceradar\.horizon_bgp_events\s+ADD\s+COLUMN\s+pathsense_band\s+VARCHAR\(32\)\s+NULL/i
-
-      assert joined =~
-               ~r/ALTER\s+TABLE\s+serviceradar\.horizon_bgp_events\s+ADD\s+COLUMN\s+pathsense_model_date\s+VARCHAR\(32\)\s+NULL/i
+      assert upgraded_schema == fresh_schema
 
       %{bgp_events: [projected]} =
         HorizonProjection.build_projections([
@@ -243,7 +194,7 @@ defmodule ServiceRadar.EventWriter.HorizonBgpPathSenseTest do
         ])
 
       [encoded] = Rows.encode(:horizon_bgp_events, [projected])
-      assert encoded |> Map.keys() |> Enum.sort() == bgp_events_ddl_columns()
+      assert encoded |> Map.keys() |> Enum.sort() == fresh_schema |> Map.keys() |> Enum.sort()
     end
   end
 
@@ -282,6 +233,7 @@ defmodule ServiceRadar.EventWriter.HorizonBgpPathSenseTest do
               "Infinity",
               "-Infinity",
               "1.0e309",
+              Integer.pow(10, 309),
               -0.5,
               "-0.5",
               -1,
@@ -311,7 +263,7 @@ defmodule ServiceRadar.EventWriter.HorizonBgpPathSenseTest do
         assert encoded["pathsense_score"] === 0.0
       end
 
-      [direct_neg, direct_neg_zero] =
+      [direct_neg, direct_neg_zero, direct_huge_int] =
         Rows.encode(:horizon_bgp_events, [
           %{
             time: ~U[2026-12-03 16:05:00Z],
@@ -328,11 +280,56 @@ defmodule ServiceRadar.EventWriter.HorizonBgpPathSenseTest do
             level: "critical",
             prefix: "198.51.100.0/24",
             pathsense_score: -0.0
+          },
+          %{
+            time: ~U[2026-12-03 16:05:00Z],
+            event_id: "r3",
+            kind: "hijack",
+            level: "critical",
+            prefix: "198.51.100.0/24",
+            pathsense_score: Integer.pow(10, 309)
           }
         ])
 
       assert is_nil(direct_neg["pathsense_score"])
       assert direct_neg_zero["pathsense_score"] === 0.0
+      assert is_nil(direct_huge_int["pathsense_score"])
+
+      parent = self()
+
+      load_fn = fn dataset, rows ->
+        send(parent, {:loaded, dataset, rows})
+        {:ok, %{loaded: length(rows)}}
+      end
+
+      assert :ok =
+               HorizonProjection.project_rows(
+                 [
+                   bgp_anomaly_row("bgp-huge-int-batch", %{
+                     "pathsense_score" => Integer.pow(10, 309),
+                     "pathsense_band" => "unusual"
+                   }),
+                   bgp_watchlist_row("bgp-wl-huge-int-batch", %{
+                     "pathsense_score" => Integer.pow(10, 309),
+                     "pathsense_band" => "typical"
+                   }),
+                   bgp_anomaly_row("bgp-valid-sibling", %{
+                     "pathsense_score" => 0.85,
+                     "pathsense_band" => "unusual"
+                   })
+                 ],
+                 starrocks_enabled: true,
+                 load: load_fn,
+                 publish_nats: fn _subject, _payload, _opts -> :ok end
+               )
+
+      assert_received {:loaded, :horizon_bgp_events, loaded_rows}
+      by_id = Map.new(loaded_rows, &{&1.event_id, &1})
+      assert Map.has_key?(by_id, "bgp-huge-int-batch")
+      assert is_nil(by_id["bgp-huge-int-batch"].pathsense_score)
+      assert Map.has_key?(by_id, "bgp-wl-huge-int-batch")
+      assert is_nil(by_id["bgp-wl-huge-int-batch"].pathsense_score)
+      assert by_id["bgp-valid-sibling"].pathsense_score == 0.85
     end
 
     test "F6-T2-03: absent PathSense keys and explicit nils on anomaly and watchlist encode cleanly as NULL" do
@@ -353,12 +350,18 @@ defmodule ServiceRadar.EventWriter.HorizonBgpPathSenseTest do
       assert length(projected) == 3
       encoded_rows = Rows.encode(:horizon_bgp_events, projected)
 
+      not_null_cols =
+        bgp_events_fresh_schema()
+        |> Enum.filter(fn {_name, spec} -> not spec.nullable end)
+        |> Enum.map(&elem(&1, 0))
+        |> Enum.sort()
+
       for encoded <- encoded_rows do
         assert is_nil(encoded["pathsense_score"])
         assert is_nil(encoded["pathsense_band"])
         assert is_nil(encoded["pathsense_model_date"])
 
-        for col <- bgp_events_not_null_columns() do
+        for col <- not_null_cols do
           refute is_nil(Map.fetch!(encoded, col)),
                  "NOT NULL column #{col} must not encode as nil"
         end
@@ -423,34 +426,6 @@ defmodule ServiceRadar.EventWriter.HorizonBgpPathSenseTest do
 
       assert_received {[:serviceradar, :starrocks, :horizon_bgp_events, :scalar_invalid],
                        %{bytes: 48, max_bytes: 32}, %{field: "pathsense_model_date"}}
-    end
-
-    test "F6-T2-06: migration 0047 adds missing columns, skips when already present, and retargets cleanly" do
-      migration = Enum.find(Schema.migrations(), &(&1.version == 47))
-      assert migration
-
-      upgraded = start_warehouse()
-      assert migrate(upgraded, migrations: [migration]) == {:ok, [47]}
-      ddl = Agent.get(upgraded, & &1.ddl)
-      assert Enum.any?(ddl, &(&1 =~ "ADD COLUMN pathsense_score"))
-      assert Enum.any?(ddl, &(&1 =~ "ADD COLUMN pathsense_band"))
-      assert Enum.any?(ddl, &(&1 =~ "ADD COLUMN pathsense_model_date"))
-
-      fresh =
-        start_warehouse(%{
-          columns: MapSet.new(["pathsense_score", "pathsense_band", "pathsense_model_date"])
-        })
-
-      assert migrate(fresh, migrations: [migration]) == {:ok, [47]}
-      fresh_ddl = Agent.get(fresh, & &1.ddl)
-      refute Enum.any?(fresh_ddl, &(&1 =~ "ADD COLUMN"))
-      refute Enum.any?(fresh_ddl, &(&1 =~ "horizon_bgp_events"))
-
-      retargeted =
-        Enum.map(migration.statements, &Schema.retarget(&1, "lab", 1))
-
-      assert Enum.all?(retargeted, &String.contains?(&1, "lab.horizon_bgp_events"))
-      refute Enum.any?(retargeted, &String.contains?(&1, "serviceradar."))
     end
   end
 

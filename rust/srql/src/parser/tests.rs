@@ -421,6 +421,21 @@ fn promotes_horizon_bgp_text_wildcards_to_like() {
 
     let exact = parse("in:horizon_bgp pathsense_band:unusual").unwrap();
     assert!(matches!(exact.filters[0].op, FilterOp::Eq));
+
+    for query in [
+        "in:logs level:%warn%",
+        "in:events kind:%bgp%",
+        "in:horizon_zombies prefix:%198.51%",
+        "in:events event_id:%evt%",
+        "in:events rpki_status:%invalid%",
+        "in:events watchlist_id:%wl%",
+    ] {
+        let ast = parse(query).unwrap();
+        assert!(
+            matches!(ast.filters[0].op, FilterOp::Eq),
+            "non-BGP query '{query}' must not promote % wildcard to Like"
+        );
+    }
 }
 
 #[test]

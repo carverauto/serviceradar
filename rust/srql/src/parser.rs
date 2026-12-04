@@ -31,7 +31,7 @@ use crate::{
 
 use duration::{normalize_optional_string, parse_bucket_seconds, parse_downsample_agg};
 use entity::parse_entity;
-use filters::{MAX_FILTER_LIST_VALUES, build_filter};
+use filters::{MAX_FILTER_LIST_VALUES, build_filter, promote_entity_wildcards};
 use order::parse_order;
 use stats::{MAX_STATS_EXPR_LEN, merge_stats_exprs, parse_stats_expr};
 use tokens::{parse_value, split_token, tokenize, unquote};
@@ -210,6 +210,8 @@ pub fn parse(input: &str) -> Result<QueryAst> {
     let entity = entity.ok_or_else(|| {
         ServiceError::InvalidRequest("queries must include an in:<entity> token".into())
     })?;
+
+    promote_entity_wildcards(&entity, &mut filters);
 
     let downsample = downsample_bucket_seconds.map(|bucket_seconds| DownsampleSpec {
         bucket_seconds,

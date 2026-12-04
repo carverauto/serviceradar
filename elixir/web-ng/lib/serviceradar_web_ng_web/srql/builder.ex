@@ -8,11 +8,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
   @allowed_filter_ops ["contains", "not_contains", "equals", "not_equals", "gt", "gte", "lt", "lte"]
   @allowed_downsample_aggs ["avg", "min", "max", "sum", "count"]
   @non_list_fields_by_entity %{
-    "horizon_bgp" => ["pathsense_score"],
-    "horizon_outages" => ["avg_forwarding_loss_pct", "avg_synthetic_failure_pct"],
-    "horizon_zombies" => ["divergence_pct", "is_beacon"],
-    "horizon_paths" => ["forwarding_loss_pct", "avg_rtt_ms", "is_cloud", "mtu_blackhole_detected"],
-    "horizon_isp_accountability" => ["forwarding_loss_pct", "avg_rtt_ms", "max_rtt_ms"]
+    "horizon_bgp" => ["pathsense_score"]
   }
 
   @type state :: map()
@@ -121,6 +117,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
     with {:ok, parts} <- parse_tokens(tokens),
          :ok <- reject_unknown_tokens(tokens, parts),
          :ok <- validate_filter_fields(parts.entity, parts.filters),
+         :ok <- validate_non_list_fields(parts.entity, parts.filters),
          :ok <-
            validate_downsample(
              parts.entity,
@@ -789,14 +786,16 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
     case String.split(token, ":", parts: 2) do
       [field, value] ->
         {field, negated} = parse_filter_field(field)
-        value = String.trim(value)
+        raw_value = String.trim(value)
+        list? = list_syntax?(raw_value)
 
-        case parse_filter_value(negated, value, String.downcase(field)) do
+        case parse_filter_value(negated, raw_value, String.downcase(field)) do
           {:ok, op, final_value} ->
             filter = %{
               "field" => String.downcase(field),
               "op" => op,
-              "value" => final_value
+              "value" => final_value,
+              "list?" => list?
             }
 
             {:ok, %{acc | filters: acc.filters ++ [filter]}}
@@ -810,13 +809,21 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
     end
   end
 
-  defp unwrap_like("%" <> rest) do
-    rest
-    |> String.trim_trailing("%")
-    |> String.replace("\\ ", " ")
+  defp list_syntax?(value) when is_binary(value) do
+    (String.starts_with?(value, "(") and String.ends_with?(value, ")")) or
+      (String.starts_with?(value, "[") and String.ends_with?(value, "]"))
   end
 
-  defp unwrap_like(value), do: value
+  defp unwrap_contains_like("%" <> rest) do
+    if String.ends_with?(rest, "%") do
+      inner = binary_part(rest, 0, byte_size(rest) - 1)
+      if inner == "", do: :error, else: {:ok, String.replace(inner, "\\ ", " ")}
+    else
+      :error
+    end
+  end
+
+  defp unwrap_contains_like(_value), do: :error
 
   defp parse_filter_field(field) when is_binary(field) do
     field = String.trim(field)
@@ -828,24 +835,19 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
     end
   end
 
-  defp parse_filter_value(negated, value, field) do
-    value = String.trim(value)
-    value = maybe_unquote(value)
+  defp parse_filter_value(negated, raw_value, field) do
+    value = maybe_unquote(raw_value)
 
     cond do
-      String.starts_with?(value, "(") and String.ends_with?(value, ")") ->
+      String.starts_with?(raw_value, "(") and String.ends_with?(raw_value, ")") ->
         inner =
-          value
+          raw_value
           |> String.trim_leading("(")
           |> String.trim_trailing(")")
           |> String.replace("\\ ", " ")
 
-        if negated and negated_range_list?(inner) do
-          {:error, :invalid_filter}
-        else
-          op = if negated, do: "not_equals", else: "equals"
-          {:ok, op, inner}
-        end
+        op = if negated, do: "not_equals", else: "equals"
+        {:ok, op, inner}
 
       String.starts_with?(value, ">=") ->
         if negated,
@@ -868,25 +870,19 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
           else: {:ok, "lt", String.replace_prefix(value, "<", "")}
 
       field != "search" and String.contains?(value, "%") ->
-        op = if negated, do: "not_contains", else: "contains"
-        {:ok, op, unwrap_like(value)}
+        case unwrap_contains_like(value) do
+          {:ok, unwrapped} ->
+            op = if negated, do: "not_contains", else: "contains"
+            {:ok, op, unwrapped}
+
+          :error ->
+            {:error, :unsupported_wildcard}
+        end
 
       true ->
         op = if negated, do: "not_equals", else: "equals"
         {:ok, op, String.replace(value, "\\ ", " ")}
     end
-  end
-
-  defp negated_range_list?(inner) when is_binary(inner) do
-    inner
-    |> String.split(",")
-    |> Enum.any?(fn item ->
-      item
-      |> String.trim()
-      |> maybe_unquote()
-      |> String.trim()
-      |> String.starts_with?([">=", "<=", ">", "<"])
-    end)
   end
 
   defp maybe_unquote("\"" <> value) do
@@ -1022,6 +1018,17 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
     filters
     |> Enum.map(&Map.get(&1, "field"))
     |> Enum.reject(fn field -> is_nil(field) or field in allowed end)
+  end
+
+  defp validate_non_list_fields(entity, filters) do
+    non_list_fields = get_non_list_fields(entity)
+
+    invalid? =
+      Enum.any?(filters, fn filter ->
+        Map.get(filter, "list?", false) and Map.get(filter, "field") in non_list_fields
+      end)
+
+    if invalid?, do: {:error, :invalid_filter}, else: :ok
   end
 
   defp normalize_filters(entity, filters) when is_list(filters) do

@@ -1,6 +1,6 @@
 use crate::{
     error::{Result, ServiceError},
-    parser::{Filter, FilterOp, FilterValue},
+    parser::{Entity, Filter, FilterOp, FilterValue},
 };
 
 pub(super) const MAX_FILTER_LIST_VALUES: usize = 200;
@@ -63,6 +63,39 @@ pub(super) fn build_filter(key: &str, value: FilterValue) -> Result<Filter> {
     })
 }
 
+pub(super) fn promote_entity_wildcards(entity: &Entity, filters: &mut [Filter]) {
+    if !matches!(entity, Entity::HorizonBgp) {
+        return;
+    }
+
+    for filter in filters {
+        let has_wildcard = matches!(&filter.value, FilterValue::Scalar(v) if v.contains('%'));
+        if has_wildcard && is_horizon_bgp_text_field(&filter.field) {
+            match filter.op {
+                FilterOp::Eq => filter.op = FilterOp::Like,
+                FilterOp::NotEq => filter.op = FilterOp::NotLike,
+                _ => {}
+            }
+        }
+    }
+}
+
+fn is_horizon_bgp_text_field(field: &str) -> bool {
+    matches!(
+        field,
+        "event_id"
+            | "kind"
+            | "level"
+            | "prefix"
+            | "rpki_status"
+            | "caida_leak_inference"
+            | "watchlist_id"
+            | "client_label"
+            | "pathsense_band"
+            | "pathsense_model_date"
+    )
+}
+
 /// Field names are case-insensitive, but a JSONB sub-key is not.
 ///
 /// `tags.<key>` and `metadata.<key>` address arbitrary keys that ingestion
@@ -112,7 +145,6 @@ fn supports_implicit_like(field: &str) -> bool {
             | "authority"
             | "binary_package"
             | "body"
-            | "caida_leak_inference"
             | "category"
             | "canonical_origin"
             | "cert_fingerprint"
@@ -122,7 +154,6 @@ fn supports_implicit_like(field: &str) -> bool {
             | "check_name"
             | "check_slug"
             | "classification"
-            | "client_label"
             | "cluster"
             | "collector"
             | "component"
@@ -161,7 +192,6 @@ fn supports_implicit_like(field: &str) -> bool {
             | "ecosystem"
             | "error"
             | "event"
-            | "event_id"
             | "event_name"
             | "feed_key"
             | "fixed_version"
@@ -173,11 +203,9 @@ fn supports_implicit_like(field: &str) -> bool {
             | "ingest_agent_id"
             | "interface"
             | "ip"
-            | "kind"
             | "label"
             | "last_error"
             | "latest_approved_version"
-            | "level"
             | "mac"
             | "manager"
             | "message"
@@ -201,13 +229,10 @@ fn supports_implicit_like(field: &str) -> bool {
             | "package_version"
             | "parent_span_id"
             | "partition_id"
-            | "pathsense_band"
-            | "pathsense_model_date"
             | "plugin_id"
             | "plugin_name"
             | "policy_id"
             | "port"
-            | "prefix"
             | "protocol"
             | "protocol_group"
             | "provider"
@@ -220,7 +245,6 @@ fn supports_implicit_like(field: &str) -> bool {
             | "result_status"
             | "rollout_state"
             | "root_span_id"
-            | "rpki_status"
             | "runtime"
             | "service"
             | "service_name"
@@ -264,7 +288,6 @@ fn supports_implicit_like(field: &str) -> bool {
             | "hw_info.cpu_type"
             | "hw_info.cpu_architecture"
             | "vlan_uid"
-            | "watchlist_id"
             | "fact_key"
             | "switch_port_attachment.switch_hostname"
             | "switch_port_attachment.port"

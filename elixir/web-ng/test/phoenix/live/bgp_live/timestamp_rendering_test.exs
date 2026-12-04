@@ -54,24 +54,63 @@ defmodule ServiceRadarWebNGWeb.BGPLive.TimestampRenderingTest do
 
     unauthorized_html = render_component(&Index.render/1, page_assigns())
     refute unauthorized_html =~ "bgp-horizon-events-link"
+    refute unauthorized_html =~ "bgp-horizon-pathsense-summary"
 
     authorized_scope = %Scope{
       user: %{email: "operator@example.com", role: :operator, timezone: @timezone},
       permissions: MapSet.new(["observability.events.view"])
     }
 
+    horizon_events = [
+      %{
+        "prefix" => "198.51.100.0/24",
+        "kind" => "hijack",
+        "origin_asn" => 64_512,
+        "pathsense_band" => "unusual",
+        "pathsense_score" => 0.91,
+        "pathsense_model_date" => "20261203"
+      },
+      %{
+        "prefix" => "203.0.113.0/24",
+        "kind" => "flap",
+        "origin_asn" => 64_515,
+        "pathsense_band" => "reference",
+        "pathsense_score" => 0.0,
+        "pathsense_model_date" => "20261203"
+      }
+    ]
+
     authorized_html =
-      render_component(&Index.render/1, Map.put(page_assigns(), :current_scope, authorized_scope))
+      render_component(
+        &Index.render/1,
+        page_assigns()
+        |> Map.put(:current_scope, authorized_scope)
+        |> Map.put(:horizon_bgp_events, horizon_events)
+      )
 
     assert authorized_html =~ "bgp-horizon-events-link"
     assert authorized_html =~ "in%3Ahorizon_bgp"
+    assert authorized_html =~ "bgp-horizon-pathsense-summary"
+    assert authorized_html =~ "Horizon PathSense Plausibility"
+    assert authorized_html =~ "198.51.100.0/24"
+    assert authorized_html =~ "AS64512"
+    assert authorized_html =~ "sr-ui-badge-warning"
+    assert authorized_html =~ "sr-ui-badge-success"
+    assert authorized_html =~ "0.91"
+    assert authorized_html =~ "20261203"
 
     Application.put_env(:serviceradar_core, StarRocks, Keyword.put(prev || [], :enabled, false))
 
     disabled_html =
-      render_component(&Index.render/1, Map.put(page_assigns(), :current_scope, authorized_scope))
+      render_component(
+        &Index.render/1,
+        page_assigns()
+        |> Map.put(:current_scope, authorized_scope)
+        |> Map.put(:horizon_bgp_events, horizon_events)
+      )
 
     refute disabled_html =~ "bgp-horizon-events-link"
+    refute disabled_html =~ "bgp-horizon-pathsense-summary"
   end
 
   defp timeseries do

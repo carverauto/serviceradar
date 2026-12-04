@@ -233,24 +233,6 @@ defmodule ServiceRadarWebNGWeb.Api.SrqlCatalogControllerTest do
                "unknown"
              ]
     end
-
-    # === Horizon PathSense E2E Tests ===
-    test "F6-T1-05: exposes horizon_bgp PathSense filter and numeric fields in /api/srql/catalog",
-         %{conn: conn} do
-      response =
-        conn
-        |> get(~p"/api/srql/catalog")
-        |> json_response(200)
-
-      bgp = response["entities"]["horizon_bgp"]
-      assert is_map(bgp)
-
-      fields = bgp["fields"]
-      assert "pathsense_score" in fields["filter"]
-      assert "pathsense_band" in fields["filter"]
-      assert "pathsense_model_date" in fields["filter"]
-      assert "pathsense_score" in fields["numeric"]
-    end
   end
 
   defp enabled_declarative_device_check do

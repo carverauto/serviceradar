@@ -867,7 +867,13 @@ defmodule ServiceRadar.Analytics.StarRocks.Rows do
   defp non_negative_float(nil), do: nil
   defp non_negative_float(val) when is_float(val) and val > 0.0, do: val
   defp non_negative_float(val) when is_float(val) and val == 0.0, do: 0.0
-  defp non_negative_float(val) when is_integer(val) and val >= 0, do: val * 1.0
+
+  defp non_negative_float(val) when is_integer(val) and val >= 0 do
+    val * 1.0
+  rescue
+    ArithmeticError -> nil
+  end
+
   defp non_negative_float(_), do: nil
 
   defp stringify(nil), do: nil

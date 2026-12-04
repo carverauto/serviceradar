@@ -1819,7 +1819,10 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
           </h2>
         </div>
         <div class="flex shrink-0 items-center gap-2">
-          <.pathsense_band_badge :if={not blank?(@bgp.pathsense_band)} value={@bgp.pathsense_band} />
+          <ServiceRadarWebNGWeb.SRQLComponents.pathsense_band_badge
+            :if={not blank?(@bgp.pathsense_band)}
+            value={@bgp.pathsense_band}
+          />
           <.severity_badge value={Map.get(@event, "severity")} />
         </div>
       </div>
@@ -1846,28 +1849,6 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
         />
       </div>
     </div>
-    """
-  end
-
-  attr(:value, :string, required: true)
-
-  defp pathsense_band_badge(assigns) do
-    trimmed = String.trim(assigns.value)
-
-    variant =
-      case String.downcase(trimmed) do
-        "unusual" -> "warning"
-        "typical" -> "info"
-        "reference" -> "success"
-        "uncalibrated" -> "outline"
-        "unscored" -> "ghost"
-        _ -> "ghost"
-      end
-
-    assigns = assigns |> assign(:variant, variant) |> assign(:label, trimmed)
-
-    ~H"""
-    <.ui_badge variant={@variant} size="sm">{@label}</.ui_badge>
     """
   end
 
@@ -2648,32 +2629,24 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
 
   @doc false
   def horizon_bgp_event?(event) when is_map(event) do
-    unmapped = decode_json_map(map_value(event, "unmapped"))
-    raw = decode_json_map(map_value(event, "raw_data"))
-
-    map_value(event, "log_name") in ["horizon.bgp_anomaly", "horizon.bgp_watchlist"] or
-      Enum.any?([unmapped, raw, event], &present_pathsense_payload?/1)
+    map_value(event, "log_name") in ["horizon.bgp_anomaly", "horizon.bgp_watchlist"]
   end
 
   def horizon_bgp_event?(_), do: false
-
-  defp present_pathsense_payload?(payload) when is_map(payload) do
-    present_text?(map_value(payload, "pathsense_band")) or
-      not is_nil(format_pathsense_score(map_value(payload, "pathsense_score")))
-  end
-
-  defp present_text?(val) when is_binary(val), do: String.trim(val) != ""
-  defp present_text?(val) when is_number(val), do: true
-  defp present_text?(_), do: false
 
   @doc false
   def horizon_bgp_facts(event) when is_map(event) do
     unmapped = decode_json_map(map_value(event, "unmapped"))
     raw = decode_json_map(map_value(event, "raw_data"))
-    maps = [unmapped, raw, event]
+    maps = [unmapped, raw]
 
     pathsense_band = first_bgp_string(maps, ["pathsense_band"])
-    pathsense_score = format_pathsense_score(first_bgp_value(maps, ["pathsense_score"]))
+
+    pathsense_score =
+      ServiceRadarWebNGWeb.SRQLComponents.format_pathsense_score(
+        first_bgp_value(maps, ["pathsense_score"])
+      )
+
     pathsense_model_date = first_bgp_string(maps, ["pathsense_model_date"])
 
     %{
@@ -2753,9 +2726,7 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
 
   defp format_bgp_as_path(_), do: nil
 
-  defp format_bgp_as_hop(nil), do: []
   defp format_bgp_as_hop(hop) when is_integer(hop), do: [Integer.to_string(hop)]
-  defp format_bgp_as_hop(hop) when is_float(hop), do: [to_string(hop)]
 
   defp format_bgp_as_hop(hop) when is_binary(hop) do
     trimmed = String.trim(hop)
@@ -2764,57 +2735,13 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
 
   defp format_bgp_as_hop(%{} = hop) do
     case first_bgp_value([hop], ["asn", "as"]) do
-      nil -> [inspect(hop)]
-      asn -> format_bgp_as_hop_scalar(asn, hop)
+      asn when is_integer(asn) -> [Integer.to_string(asn)]
+      asn when is_binary(asn) -> format_bgp_as_hop(asn)
+      _ -> []
     end
   end
 
-  defp format_bgp_as_hop(hop), do: [inspect(hop)]
-
-  defp format_bgp_as_hop_scalar(asn, _hop) when is_integer(asn), do: [Integer.to_string(asn)]
-  defp format_bgp_as_hop_scalar(asn, _hop) when is_float(asn), do: [to_string(asn)]
-
-  defp format_bgp_as_hop_scalar(asn, hop) when is_binary(asn) do
-    trimmed = String.trim(asn)
-    if trimmed == "", do: [inspect(hop)], else: [trimmed]
-  end
-
-  defp format_bgp_as_hop_scalar(_asn, hop), do: [inspect(hop)]
-
-  defp format_pathsense_score(val) when is_float(val) do
-    cond do
-      val < 0.0 -> nil
-      val == 0.0 -> "0"
-      true -> format_pathsense_float(val)
-    end
-  end
-
-  defp format_pathsense_score(val) when is_integer(val) do
-    if val < 0, do: nil, else: format_pathsense_float(val * 1.0)
-  end
-
-  defp format_pathsense_score(val) when is_binary(val) do
-    case Float.parse(String.trim(val)) do
-      {parsed, ""} -> format_pathsense_score(parsed)
-      _ -> nil
-    end
-  end
-
-  defp format_pathsense_score(_), do: nil
-
-  defp format_pathsense_float(val) when is_float(val) do
-    if val == 0.0 do
-      "0"
-    else
-      formatted =
-        val
-        |> :erlang.float_to_binary(decimals: 4)
-        |> String.trim_trailing("0")
-        |> String.trim_trailing(".")
-
-      if formatted == "-0", do: "0", else: formatted
-    end
-  end
+  defp format_bgp_as_hop(_), do: []
 
   defp anomaly_detection_payload(event) when is_map(event) do
     metadata = map_value(event, "metadata") || %{}

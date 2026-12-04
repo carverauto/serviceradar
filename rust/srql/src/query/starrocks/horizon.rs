@@ -148,7 +148,8 @@ fn filter_sql(spec: &HorizonSpec, filter: &Filter) -> Result<String> {
         return integer_filter_sql(field, filter, parse_i64);
     }
     if spec.f64_fields.contains(&field) {
-        return float_filter_sql(field, filter);
+        let keep_null = spec.entity_name == "horizon_bgp" && field == "pathsense_score";
+        return float_filter_sql(field, filter, keep_null);
     }
     if spec.bool_fields.contains(&field) {
         let op = match filter.op {
@@ -197,12 +198,12 @@ fn integer_filter_sql<T: std::fmt::Display>(
     }
 }
 
-fn float_filter_sql(field: &str, filter: &Filter) -> Result<String> {
+fn float_filter_sql(field: &str, filter: &Filter, keep_null: bool) -> Result<String> {
     let sql_op = numeric_op_sql(field, &filter.op, false)?;
     let value = parse_f64(filter.value.as_scalar()?)?;
     let col = quoted(field);
     let predicate = format!("{col} {sql_op} {value}");
-    if matches!(filter.op, FilterOp::NotEq) {
+    if keep_null && matches!(filter.op, FilterOp::NotEq) {
         Ok(format!("({col} IS NULL OR {predicate})"))
     } else {
         Ok(predicate)
@@ -226,32 +227,49 @@ fn numeric_op_sql(field: &str, op: &FilterOp, allow_lists: bool) -> Result<&'sta
 }
 
 fn order_clause(spec: &HorizonSpec, order: &[OrderClause]) -> Result<String> {
+    let mut terms = Vec::with_capacity(order.len().max(1) + spec.tie_breakers.len());
+    let mut seen = Vec::with_capacity(order.len().max(1) + spec.tie_breakers.len());
+
     if order.is_empty() {
-        return Ok(format!(
+        seen.push(spec.time_column);
+        terms.push(format!(
             "{} {}",
             quoted(spec.time_column),
             pg_order_sql(OrderDirection::Desc)
         ));
+    } else {
+        for clause in order {
+            let field = if clause.field == "time" {
+                spec.time_column
+            } else {
+                clause.field.as_str()
+            };
+            if !spec.sort_fields.contains(&field) {
+                return Err(ServiceError::InvalidRequest(format!(
+                    "unsupported sort field for {}: '{}'",
+                    spec.entity_name, clause.field
+                )));
+            }
+            if !seen.contains(&field) {
+                seen.push(field);
+            }
+            terms.push(format!(
+                "{} {}",
+                quoted(field),
+                pg_order_sql(clause.direction)
+            ));
+        }
     }
 
-    let mut terms = Vec::with_capacity(order.len());
-    for clause in order {
-        let field = if clause.field == "time" {
-            spec.time_column
-        } else {
-            clause.field.as_str()
-        };
-        if !spec.sort_fields.contains(&field) {
-            return Err(ServiceError::InvalidRequest(format!(
-                "unsupported sort field for {}: '{}'",
-                spec.entity_name, clause.field
-            )));
+    for &tie_col in spec.tie_breakers {
+        if !seen.contains(&tie_col) {
+            seen.push(tie_col);
+            terms.push(format!(
+                "{} {}",
+                quoted(tie_col),
+                pg_order_sql(OrderDirection::Desc)
+            ));
         }
-        terms.push(format!(
-            "{} {}",
-            quoted(field),
-            pg_order_sql(clause.direction)
-        ));
     }
 
     Ok(terms.join(", "))
@@ -271,7 +289,6 @@ fn parse_f64(raw: &str) -> Result<f64> {
     raw.parse::<f64>()
         .ok()
         .filter(|value| value.is_finite())
-        .map(|value| if value == 0.0 { 0.0 } else { value })
         .ok_or_else(|| ServiceError::InvalidRequest(format!("invalid float '{raw}'")))
 }
 

@@ -1059,7 +1059,8 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
         "pathsense_model_date"
       ],
       numeric_fields: ["origin_asn", "pathsense_score"],
-      exact_fields: ["event_id", "level", "prefix", "pathsense_band", "pathsense_model_date"],
+      exact_fields: ["event_id", "level", "prefix"],
+      default_exact_fields: ["pathsense_band", "pathsense_model_date"],
       known_values: %{
         "level" => ["critical", "warning", "info"]
       },
@@ -3271,6 +3272,12 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
 
   def exact_fields(%{} = entity), do: Map.get(entity, :exact_fields, [])
 
+  def default_exact_fields(entity_id) when is_binary(entity_id) do
+    entity_id |> entity() |> default_exact_fields()
+  end
+
+  def default_exact_fields(%{} = entity), do: Map.get(entity, :default_exact_fields, [])
+
   @doc """
   Default filter operator for a field on an entity.
 
@@ -3291,7 +3298,8 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
         field in Map.get(entity, :numeric_fields, []) or
         field in Map.get(entity, :timestamp_fields, []) or
         field in address_fields(entity) or
-        field in exact_fields(entity)
+        field in exact_fields(entity) or
+        field in default_exact_fields(entity)
 
     if exact?, do: "equals", else: "contains"
   end

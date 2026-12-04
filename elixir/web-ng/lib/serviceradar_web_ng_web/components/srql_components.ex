@@ -636,7 +636,6 @@ defmodule ServiceRadarWebNGWeb.SRQLComponents do
   defp format_cell_value(_col, value), do: {:text, %{value: to_string(value), title: nil}}
 
   defp format_numeric_cell(col, value) do
-    value = if is_float(value) and value == 0.0, do: 0.0, else: value
     raw = to_string(value)
 
     formatted =
@@ -678,9 +677,11 @@ defmodule ServiceRadarWebNGWeb.SRQLComponents do
 
   defp format_cell_number(value) when is_integer(value), do: delimit_integer(value)
 
-  defp format_cell_number(value) when is_float(value) do
-    value = if value == 0.0, do: 0.0, else: value
+  defp format_cell_number(value) when is_float(value) and abs(value) >= 1.0e15 do
+    :erlang.float_to_binary(value, [:short])
+  end
 
+  defp format_cell_number(value) when is_float(value) do
     decimals =
       cond do
         abs(value) >= 100 -> 2
@@ -688,24 +689,16 @@ defmodule ServiceRadarWebNGWeb.SRQLComponents do
         true -> 4
       end
 
-    formatted =
-      value
-      |> :erlang.float_to_binary(decimals: decimals)
-      |> trim_decimal()
-      |> delimit_decimal()
-
-    if formatted == "-0", do: "0", else: formatted
+    value
+    |> :erlang.float_to_binary(decimals: decimals)
+    |> trim_decimal()
+    |> delimit_decimal()
   end
 
   defp format_scaled(value) when is_float(value) do
-    value = if value == 0.0, do: 0.0, else: value
-
-    formatted =
-      value
-      |> :erlang.float_to_binary(decimals: 2)
-      |> trim_decimal()
-
-    if formatted == "-0", do: "0", else: formatted
+    value
+    |> :erlang.float_to_binary(decimals: 2)
+    |> trim_decimal()
   end
 
   defp delimit_decimal("-" <> rest), do: "-" <> delimit_decimal(rest)
@@ -757,36 +750,100 @@ defmodule ServiceRadarWebNGWeb.SRQLComponents do
   end
 
   defp pathsense_band_cell(value) when is_binary(value) do
-    trimmed = String.trim(value)
-
-    if trimmed == "" do
-      {:text, %{value: "", title: nil}}
-    else
-      {:severity, pathsense_band_badge(trimmed)}
+    case pathsense_band_badge_spec(value) do
+      nil -> {:text, %{value: "", title: nil}}
+      badge -> {:severity, badge}
     end
   end
 
-  defp pathsense_band_badge(value) when is_binary(value) do
-    variant =
-      case String.downcase(value) do
-        "unusual" -> "warning"
-        "typical" -> "info"
-        "reference" -> "success"
-        "uncalibrated" -> "outline"
-        "unscored" -> "ghost"
-        _ -> "ghost"
-      end
+  @doc false
+  def pathsense_band_badge_spec(value) when is_binary(value) do
+    trimmed = String.trim(value)
 
-    %{label: value, variant: variant}
+    if trimmed == "" do
+      nil
+    else
+      variant =
+        case String.downcase(trimmed) do
+          "unusual" -> "warning"
+          "typical" -> "info"
+          "reference" -> "success"
+          "uncalibrated" -> "outline"
+          "unscored" -> "ghost"
+          _ -> "ghost"
+        end
+
+      %{label: trimmed, variant: variant}
+    end
+  end
+
+  def pathsense_band_badge_spec(_), do: nil
+
+  attr(:value, :string, required: true)
+  attr(:size, :string, default: "sm")
+
+  def pathsense_band_badge(assigns) do
+    assigns = assign(assigns, :badge, pathsense_band_badge_spec(assigns.value))
+
+    ~H"""
+    <.ui_badge :if={@badge} variant={@badge.variant} size={@size}>{@badge.label}</.ui_badge>
+    """
   end
 
   @non_finite_float_strings ~w(nan inf +inf -inf infinity +infinity -infinity)
 
-  defp format_pathsense_score_number(col, value) when is_number(value) do
+  @doc false
+  def format_pathsense_score(value) do
+    case parse_pathsense_score_float(value) do
+      nil ->
+        nil
+
+      0.0 ->
+        "0"
+
+      score when score >= 1.0e15 ->
+        :erlang.float_to_binary(score, [:short])
+
+      score ->
+        score
+        |> :erlang.float_to_binary(decimals: 4)
+        |> trim_decimal()
+    end
+  end
+
+  defp parse_pathsense_score_float(value) when is_float(value) do
     cond do
-      value < 0 -> {:text, %{value: "", title: nil}}
-      is_float(value) and value == 0.0 -> format_numeric_cell(col, 0.0)
-      true -> format_numeric_cell(col, value)
+      value < 0.0 -> nil
+      value == 0.0 -> 0.0
+      true -> value
+    end
+  end
+
+  defp parse_pathsense_score_float(value) when is_integer(value) and value >= 0 do
+    value * 1.0
+  rescue
+    ArithmeticError -> nil
+  end
+
+  defp parse_pathsense_score_float(value) when is_binary(value) do
+    trimmed = String.trim(value)
+
+    if trimmed == "" or String.downcase(trimmed) in @non_finite_float_strings do
+      nil
+    else
+      case Float.parse(trimmed) do
+        {parsed, ""} -> parse_pathsense_score_float(parsed)
+        _ -> nil
+      end
+    end
+  end
+
+  defp parse_pathsense_score_float(_), do: nil
+
+  defp format_pathsense_score_number(col, value) when is_number(value) do
+    case parse_pathsense_score_float(value) do
+      nil -> {:text, %{value: "", title: nil}}
+      score -> format_numeric_cell(col, score)
     end
   end
 
@@ -1056,6 +1113,7 @@ defmodule ServiceRadarWebNGWeb.SRQLComponents do
       |> assign(:value_fields, value_fields)
       |> assign(:boolean_fields, boolean_fields)
       |> assign(:exact_fields, Catalog.exact_fields(config))
+      |> assign(:default_exact_fields, Catalog.default_exact_fields(config))
       |> assign(:comparison_fields, comparison_fields)
       |> assign(:address_fields, address_fields)
       |> assign(:filter_fields, filter_fields)
@@ -1216,7 +1274,9 @@ defmodule ServiceRadarWebNGWeb.SRQLComponents do
                       <% is_bool_field = (filter["field"] || "") in @boolean_fields %>
                       <% is_comparison_field =
                         (filter["field"] || "") in @comparison_fields %>
-                      <% is_address_field = (filter["field"] || "") in @address_fields %>
+                      <% is_default_exact_field =
+                        (filter["field"] || "") in @address_fields or
+                          (filter["field"] || "") in @default_exact_fields %>
                       <div class="flex items-center gap-3">
                         <.query_builder_pill label="Filter">
                           <%= if @filter_fields == [] do %>
@@ -1287,7 +1347,7 @@ defmodule ServiceRadarWebNGWeb.SRQLComponents do
                                 </option>
                               </.ui_inline_select>
                             <% else %>
-                              <%= if is_address_field do %>
+                              <%= if is_default_exact_field do %>
                                 <%!-- Addresses match exactly by default; `contains` on an
                                       address is a substring match (10.0.0.1 also matching
                                       110.0.0.1), so it stays available but is not first. --%>

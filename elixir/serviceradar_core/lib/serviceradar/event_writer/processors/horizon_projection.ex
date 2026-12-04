@@ -372,7 +372,12 @@ defmodule ServiceRadar.EventWriter.Processors.HorizonProjection do
 
   defp parse_float(nil), do: nil
   defp parse_float(value) when is_float(value), do: value
-  defp parse_float(value) when is_integer(value), do: value * 1.0
+
+  defp parse_float(value) when is_integer(value) do
+    value * 1.0
+  rescue
+    ArithmeticError -> nil
+  end
 
   defp parse_float(value) when is_binary(value) do
     case Float.parse(String.trim(value)) do

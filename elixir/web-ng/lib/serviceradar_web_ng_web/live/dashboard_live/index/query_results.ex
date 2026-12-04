@@ -11,13 +11,7 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.QueryResults do
   attr(:timezone, :string, required: true)
 
   def render(assigns) do
-    columns = viz_columns(assigns.srql)
-    max_columns = if is_list(columns), do: max(length(columns), 10), else: 10
-
-    assigns =
-      assigns
-      |> assign(:columns, columns)
-      |> assign(:max_columns, max_columns)
+    assigns = assign(assigns, :columns, table_columns(assigns.srql, assigns.rows))
 
     ~H"""
     <section id="dashboard-query-results" class="space-y-4">
@@ -38,7 +32,6 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.QueryResults do
         id="dashboard-query-table"
         rows={@rows}
         columns={@columns}
-        max_columns={@max_columns}
         timezone={@timezone}
         empty_message="No results for this query and time window."
       />
@@ -56,18 +49,30 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.QueryResults do
     """
   end
 
-  defp viz_columns(srql) when is_map(srql) do
-    viz = Map.get(srql, :viz) || Map.get(srql, "viz")
+  defp table_columns(srql, rows) when is_list(rows) do
+    row_keys =
+      rows
+      |> Enum.flat_map(fn
+        %{} = row -> Enum.map(Map.keys(row), &to_string/1)
+        _ -> []
+      end)
+      |> MapSet.new()
 
-    columns =
-      case viz do
-        %{"columns" => cols} when is_list(cols) -> cols
-        %{columns: cols} when is_list(cols) -> cols
-        _ -> nil
-      end
-
-    normalize_viz_columns(columns)
+    with false <- MapSet.size(row_keys) == 0,
+         columns when is_list(columns) <- viz_columns(srql),
+         true <- MapSet.subset?(row_keys, MapSet.new(columns)) do
+      Enum.filter(columns, &MapSet.member?(row_keys, &1))
+    else
+      _ -> nil
+    end
   end
+
+  defp table_columns(_srql, _rows), do: nil
+
+  defp viz_columns(%{viz: %{"columns" => cols}}) when is_list(cols), do: normalize_viz_columns(cols)
+
+  defp viz_columns(%{"viz" => %{"columns" => cols}}) when is_list(cols),
+    do: normalize_viz_columns(cols)
 
   defp viz_columns(_), do: nil
 
@@ -81,21 +86,9 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.QueryResults do
     if columns == [], do: nil, else: columns
   end
 
-  defp normalize_viz_columns(_), do: nil
-
-  defp column_name(%{} = column) do
-    [:name, "name", :field, "field", :id, "id"]
-    |> Enum.find_value(&Map.get(column, &1))
-    |> column_name()
-  end
-
-  defp column_name(value) when is_binary(value) do
+  defp column_name(%{"name" => value}) when is_binary(value) do
     trimmed = String.trim(value)
     if trimmed == "", do: nil, else: trimmed
-  end
-
-  defp column_name(value) when is_atom(value) and not is_nil(value) do
-    value |> Atom.to_string() |> column_name()
   end
 
   defp column_name(_), do: nil

@@ -13,41 +13,19 @@ defmodule ServiceRadarWebNGWeb.EventLive.HorizonBgpSummaryTest do
       assert Show.horizon_bgp_event?(%{"log_name" => "horizon.bgp_watchlist"}) == true
     end
 
-    test "returns true for zero and non-empty PathSense payloads" do
-      assert Show.horizon_bgp_event?(%{"unmapped" => %{"pathsense_score" => 0.0}}) == true
-      assert Show.horizon_bgp_event?(%{"unmapped" => %{"pathsense_score" => 0}}) == true
-      assert Show.horizon_bgp_event?(%{"raw_data" => ~s({"pathsense_score":"0.0"})}) == true
-      assert Show.horizon_bgp_event?(%{"unmapped" => %{"pathsense_band" => "unusual"}}) == true
-    end
-
-    test "rejects whitespace, NaN, and non-map inputs" do
+    test "does not classify non-Horizon events by PathSense field presence" do
       assert Show.horizon_bgp_event?(%{
                "log_name" => "syslog.auth",
-               "unmapped" => %{"pathsense_band" => "   "}
+               "unmapped" => %{"pathsense_score" => 0.9, "pathsense_band" => "unusual"}
              }) == false
 
       assert Show.horizon_bgp_event?(%{
-               "log_name" => "syslog.auth",
-               "unmapped" => %{"pathsense_score" => "   "}
+               "log_name" => "custom.provider",
+               "raw_data" => ~s({"pathsense_score":0.0,"pathsense_band":"reference"})
              }) == false
 
-      assert Show.horizon_bgp_event?(%{
-               "log_name" => "syslog.auth",
-               "raw_data" => ~s({"pathsense_score":"NaN"})
-             }) == false
-
-      assert Show.horizon_bgp_event?(%{
-               "log_name" => "syslog.auth",
-               "unmapped" => %{"pathsense_score" => -0.5}
-             }) == false
-
-      assert Show.horizon_bgp_event?(%{
-               "log_name" => "syslog.auth",
-               "raw_data" => ~s({"pathsense_score":"-1.0e-5"})
-             }) == false
-
-      assert Show.horizon_bgp_event?(%{"pathsense_band" => "unusual"}) == true
-      assert Show.horizon_bgp_event?(%{"pathsense_score" => -0.0}) == true
+      assert Show.horizon_bgp_event?(%{"pathsense_band" => "unusual", "pathsense_score" => 0.8}) ==
+               false
 
       assert Show.horizon_bgp_event?(nil) == false
       assert Show.horizon_bgp_event?("horizon.bgp_anomaly") == false
@@ -89,7 +67,7 @@ defmodule ServiceRadarWebNGWeb.EventLive.HorizonBgpSummaryTest do
       assert facts.pathsense_score == nil
     end
 
-    test "formats map, nested, and blank as_path entries without raising" do
+    test "formats supported ASN hops and drops unsupported values without inspect dumps" do
       map_hops =
         Show.horizon_bgp_facts(%{
           "unmapped" => %{"as_path" => [%{"asn" => 64_512}, %{"as" => "64500"}]}
@@ -103,8 +81,26 @@ defmodule ServiceRadarWebNGWeb.EventLive.HorizonBgpSummaryTest do
       blank_hops = Show.horizon_bgp_facts(%{"unmapped" => %{"as_path" => [nil, "   "]}})
 
       assert map_hops.as_path == "64512 → 64500"
-      assert mixed_hops.as_path == ~s(3356 → [64500, 64501] → %{"org" => "peer"})
+      assert mixed_hops.as_path == "3356"
       assert blank_hops.as_path == nil
+    end
+
+    test "handles overflowing integer scores and large representable floats without raising" do
+      overflow_facts =
+        Show.horizon_bgp_facts(%{
+          "log_name" => "horizon.bgp_anomaly",
+          "unmapped" => %{"pathsense_score" => Integer.pow(10, 309), "pathsense_band" => "unusual"}
+        })
+
+      assert is_nil(overflow_facts.pathsense_score)
+
+      huge_float_facts =
+        Show.horizon_bgp_facts(%{
+          "log_name" => "horizon.bgp_anomaly",
+          "unmapped" => %{"pathsense_score" => 1.0e300, "pathsense_band" => "unusual"}
+        })
+
+      assert huge_float_facts.pathsense_score == "1.0e300"
     end
   end
 
@@ -220,7 +216,7 @@ defmodule ServiceRadarWebNGWeb.EventLive.HorizonBgpSummaryTest do
       end
     end
 
-    test "supports mixed unmapped/raw_data and top-level horizon_bgp row fields" do
+    test "reads PathSense fields from unmapped and raw_data but ignores top-level flat keys" do
       mixed_facts =
         Show.horizon_bgp_facts(%{
           "log_name" => "horizon.bgp_anomaly",
@@ -234,37 +230,19 @@ defmodule ServiceRadarWebNGWeb.EventLive.HorizonBgpSummaryTest do
       assert mixed_facts.pathsense_band == "unusual"
       assert mixed_facts.pathsense_model_date == "20261203"
 
-      flat_row = %{
-        "event_id" => "bgp-flat-1",
-        "kind" => "hijack",
-        "level" => "critical",
+      flat_only = %{
+        "log_name" => "horizon.bgp_anomaly",
         "prefix" => "203.0.113.0/24",
-        "origin_asn" => 64_512,
-        "as_path" => [64_500, 64_512],
-        "rpki_status" => "invalid",
-        "caida_leak_inference" => "none",
-        "watchlist_id" => "wl-edge-1",
-        "client_label" => "Prod Edge",
         "pathsense_score" => 0.88,
         "pathsense_band" => "unusual",
         "pathsense_model_date" => "20261203"
       }
 
-      flat_facts = Show.horizon_bgp_facts(flat_row)
-      assert flat_facts.has_pathsense? == true
-      assert flat_facts.prefix == "203.0.113.0/24"
-      assert flat_facts.origin_asn == "AS64512"
-      assert flat_facts.as_path == "64500 → 64512"
-      assert flat_facts.client_label == "Prod Edge"
-      assert flat_facts.pathsense_score == "0.88"
-      assert flat_facts.pathsense_band == "unusual"
-      assert flat_facts.pathsense_model_date == "20261203"
-
-      html = render_component(&Show.horizon_bgp_summary/1, event: flat_row)
-      assert html =~ "Horizon PathSense"
-      assert html =~ "203.0.113.0/24"
-      assert html =~ "0.88"
-      assert html =~ "unusual"
+      flat_facts = Show.horizon_bgp_facts(flat_only)
+      assert flat_facts.has_pathsense? == false
+      assert is_nil(flat_facts.pathsense_score)
+      assert is_nil(flat_facts.pathsense_band)
+      assert is_nil(flat_facts.pathsense_model_date)
     end
   end
 end
