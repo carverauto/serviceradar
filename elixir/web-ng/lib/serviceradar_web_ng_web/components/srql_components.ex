@@ -798,7 +798,7 @@ defmodule ServiceRadarWebNGWeb.SRQLComponents do
       nil ->
         nil
 
-      0.0 ->
+      score when score == 0.0 ->
         "0"
 
       score when score >= 1.0e15 ->
