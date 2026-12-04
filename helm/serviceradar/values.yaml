@@ -49,6 +49,11 @@ global:
     # default StorageClass.
     allowInsecureStorage: false
 
+# Enable for all members of the Helm Erlang cluster in one coordinated cutover.
+# Existing releases require an explicit opt-in because TLS and TCP nodes cannot peer.
+distributionTls:
+  enabled: false
+
 image:
   # Base registry/repository prefix for first-party ServiceRadar images. They
   # are published only here and pull anonymously; ghcr.io/carverauto does not

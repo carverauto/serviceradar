@@ -1,0 +1,193 @@
+suite: coordinated Erlang distribution TLS
+templates:
+  - templates/core.yaml
+  - templates/agent-gateway.yaml
+  - templates/web.yaml
+  - templates/distribution-tls.yaml
+tests:
+  - it: leaves the distribution config absent before the cutover
+    template: templates/distribution-tls.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: emits the ConfigMap keys required by all three peer Deployments
+    template: templates/distribution-tls.yaml
+    set: &enabled
+      distributionTls.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 1
+      - isKind:
+          of: ConfigMap
+      - equal:
+          path: metadata.name
+          value: serviceradar-distribution-tls
+      - isNotEmpty:
+          path: data["core.conf"]
+      - isNotEmpty:
+          path: data["gateway.conf"]
+      - isNotEmpty:
+          path: data["web.conf"]
+
+  - it: enables distribution TLS in the demo overlay
+    template: templates/distribution-tls.yaml
+    values:
+      - ../values-demo.yaml
+    asserts:
+      - hasDocuments:
+          count: 1
+      - isKind:
+          of: ConfigMap
+      - equal:
+          path: metadata.name
+          value: serviceradar-distribution-tls
+      - isNotEmpty:
+          path: data["core.conf"]
+      - isNotEmpty:
+          path: data["gateway.conf"]
+      - isNotEmpty:
+          path: data["web.conf"]
+
+  - it: mounts a required core distribution config
+    template: templates/core.yaml
+    documentSelector: &deployment
+      path: kind
+      value: Deployment
+      skipEmptyTemplates: true
+    set: *enabled
+    asserts:
+      - &optfile
+        contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: SSL_DIST_OPTFILE, value: /etc/serviceradar/distribution/ssl_dist.conf}
+      - &enable_tls
+        contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: ENABLE_TLS_DIST, value: "true"}
+      - &mount
+        contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content: {name: distribution-tls, mountPath: /etc/serviceradar/distribution, readOnly: true}
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: distribution-tls
+            configMap:
+              name: serviceradar-distribution-tls
+              items: [{key: core.conf, path: ssl_dist.conf}]
+
+  - it: mounts a required gateway distribution config
+    template: templates/agent-gateway.yaml
+    documentSelector: *deployment
+    set: *enabled
+    asserts:
+      - *optfile
+      - *enable_tls
+      - *mount
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: distribution-tls
+            configMap:
+              name: serviceradar-distribution-tls
+              items: [{key: gateway.conf, path: ssl_dist.conf}]
+
+  - it: mounts a required web distribution config
+    template: templates/web.yaml
+    documentSelector: *deployment
+    set: *enabled
+    asserts:
+      - *optfile
+      - *mount
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: CLUSTER_TLS_ENABLED, value: "true"}
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: distribution-tls
+            configMap:
+              name: serviceradar-distribution-tls
+              items: [{key: web.conf, path: ssl_dist.conf}]
+
+  - it: rejects core literal overrides of switch-owned TLS variables
+    template: templates/core.yaml
+    set:
+      distributionTls.enabled: true
+      core.extraEnv.ENABLE_TLS_DIST: "false"
+    asserts:
+      - failedTemplate:
+          errorMessage: core.extraEnv.ENABLE_TLS_DIST cannot be set while distributionTls.enabled is true
+
+  - it: rejects core valueFrom overrides of switch-owned TLS variables
+    template: templates/core.yaml
+    set:
+      distributionTls.enabled: true
+      core.extraEnvValueFrom.SSL_DIST_OPTFILE:
+        configMapKeyRef:
+          name: custom-env
+          key: optfile
+    asserts:
+      - failedTemplate:
+          errorMessage: core.extraEnvValueFrom.SSL_DIST_OPTFILE cannot be set while distributionTls.enabled is true
+
+  - it: rejects web literal overrides of switch-owned TLS variables
+    template: templates/web.yaml
+    set:
+      distributionTls.enabled: true
+      webNg.extraEnv.CLUSTER_TLS_ENABLED: "false"
+    asserts:
+      - failedTemplate:
+          errorMessage: webNg.extraEnv.CLUSTER_TLS_ENABLED cannot be set while distributionTls.enabled is true
+
+  - it: rejects web valueFrom overrides of switch-owned TLS variables
+    template: templates/web.yaml
+    set:
+      distributionTls.enabled: true
+      webNg.extraEnvValueFrom.ENABLE_TLS_DIST:
+        configMapKeyRef:
+          name: custom-env
+          key: enable-tls
+    asserts:
+      - failedTemplate:
+          errorMessage: webNg.extraEnvValueFrom.ENABLE_TLS_DIST cannot be set while distributionTls.enabled is true
+
+  - it: rejects combining distributionTls with managed certificate policy on core
+    template: templates/core.yaml
+    set:
+      distributionTls.enabled: true
+      core.extraEnv.SERVICERADAR_CERT_POLICY_URL: https://policy.example.invalid/.well-known/serviceradar/certificate-policy
+    asserts:
+      - failedTemplate:
+          errorMessage: core.extraEnv.SERVICERADAR_CERT_POLICY_URL cannot be combined with distributionTls.enabled=true; keep distributionTls.enabled=false for managed certificate policy deployments
+
+  - it: rejects combining distributionTls with managed certificate policy valueFrom on web
+    template: templates/web.yaml
+    set:
+      distributionTls.enabled: true
+      webNg.extraEnvValueFrom.SERVICERADAR_CERT_POLICY_KEY_FILE:
+        configMapKeyRef:
+          name: policy-env
+          key: key-file
+    asserts:
+      - failedTemplate:
+          errorMessage: webNg.extraEnvValueFrom.SERVICERADAR_CERT_POLICY_KEY_FILE cannot be combined with distributionTls.enabled=true; keep distributionTls.enabled=false for managed certificate policy deployments
+
+  - it: preserves managed certificate policy env vars when distributionTls is disabled
+    template: templates/core.yaml
+    documentSelector: *deployment
+    set:
+      core.extraEnv.SERVICERADAR_CERT_POLICY_URL: https://policy.example.invalid/.well-known/serviceradar/certificate-policy
+      core.extraEnv.SERVICERADAR_CERT_POLICY_KEY_FILE: /etc/serviceradar/policy/key.pub
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVICERADAR_CERT_POLICY_URL
+            value: https://policy.example.invalid/.well-known/serviceradar/certificate-policy
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVICERADAR_CERT_POLICY_KEY_FILE
+            value: /etc/serviceradar/policy/key.pub
