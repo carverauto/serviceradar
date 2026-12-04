@@ -84,10 +84,9 @@ if [[ "${chart_app_version}" != "${expected_version}" ]]; then
   exit 1
 fi
 
-# The demo Argo CD source override pins the image tag every demo workload pulls,
-# and the release job pushes this commit to the demo release branch. A stale pin
-# ships the previous release's images under this release's chart, so the
-# migrations hook runs old code and web-ng waits forever for the new schema.
+# The release commit sets the default Demo image tag. A stale tag can run
+# an older migrations hook under the new chart and leave web-ng waiting for
+# the new schema. Per-service digest overrides take precedence over this tag.
 demo_argocd_source="helm/serviceradar/.argocd-source-serviceradar-demo-prod.yaml"
 if git cat-file -e "${release_commit}:${demo_argocd_source}" 2>/dev/null; then
   demo_image_tag="$(
