@@ -75,8 +75,7 @@ jobs:
         env:
           ImageOS: ubuntu24
         with:
-          otp-version: '28.3'
-          elixir-version: '1.20.5'
+          version-file: .tool-versions
 
       # Caches the mix_audit escript and fetched deps. It deliberately does NOT
       # cache the advisory database: that is fetched fresh on every run, and the
@@ -88,9 +87,9 @@ jobs:
             ~/.hex
             ~/.mix
             elixir/*/deps
-          key: ${{ runner.os }}-elixir-dep-audit-${{ hashFiles('elixir/**/mix.lock', '.tool-versions', 'scripts/elixir_dep_audit.sh') }}
+          key: ${{ runner.os }}-elixir-dep-audit-${{ hashFiles('.tool-versions') }}-${{ hashFiles('elixir/**/mix.lock', '.tool-versions', 'scripts/elixir_dep_audit.sh') }}
           restore-keys: |
-            ${{ runner.os }}-elixir-dep-audit-
+            ${{ runner.os }}-elixir-dep-audit-${{ hashFiles('.tool-versions') }}-
 
       - name: Install Hex and Rebar
         run: |

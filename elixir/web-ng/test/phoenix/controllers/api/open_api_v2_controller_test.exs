@@ -91,15 +91,10 @@ defmodule ServiceRadarWebNGWeb.Api.OpenApiV2ControllerTest do
   end
 
   test "committed priv/static/openapi.json matches AshJsonApiRouter.spec/0 with zero drift" do
-    expected =
-      AshJsonApiRouter.spec()
-      |> Jason.encode!(pretty: true)
-      |> Kernel.<>("\n")
+    expected = AshJsonApiRouter.spec() |> Jason.encode!() |> Jason.decode!()
+    decoded = @committed_openapi_path |> File.read!() |> Jason.decode!()
 
-    committed = File.read!(@committed_openapi_path)
-    assert committed == expected
-
-    decoded = Jason.decode!(committed)
+    assert decoded === expected
 
     for rel_path <- [
           "/declarative-checks",

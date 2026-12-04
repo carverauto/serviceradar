@@ -84,7 +84,8 @@ defmodule Mix.Tasks.Serviceradar.Openapi.Dump do
           """)
       end
 
-    if committed == json do
+    # JSON object key order can differ across Erlang runtimes.
+    if Jason.decode(committed) === {:ok, Jason.decode!(json)} do
       Mix.shell().info("OpenAPI spec #{Path.relative_to_cwd(path)} is up to date.")
     else
       Mix.raise("""

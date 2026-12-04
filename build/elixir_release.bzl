@@ -13,12 +13,12 @@ None and the rule falls back to `include_erts: true`, which is what the build ha
 load("@rules_elixir//:elixir_release.bzl", _elixir_release = "elixir_release")
 
 SHIPPED_ERTS_OTP_ROOT = select({
-    Label("//build/platforms:target_linux_arm64"): "@otp_28_1_linux_arm64//:otp_root",
+    Label("//build/platforms:target_linux_arm64"): "@otp_29_1_3_linux_arm64//:otp_root",
     "//conditions:default": None,
 })
 
 SHIPPED_ERTS_ROOT_MARKER = select({
-    Label("//build/platforms:target_linux_arm64"): "@otp_28_1_linux_arm64//:root_marker",
+    Label("//build/platforms:target_linux_arm64"): "@otp_29_1_3_linux_arm64//:root_marker",
     "//conditions:default": None,
 })
 

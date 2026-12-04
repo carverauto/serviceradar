@@ -107,3 +107,68 @@ filegroup(
         "//conditions:default": [":sysroot_amd64_tar"],
     }),
 )
+
+# The crypto NIF and its callback have the same OTP release as the rest of the
+# image. Put the paired libcrypto and libssl on the release process's search path.
+[
+    alias(
+        name = nif,
+        actual = select({
+            "//build/platforms:target_linux_arm64": "@otp_29_1_3_crypto_arm64//:" + nif + ".so",
+            "//conditions:default": "@otp_29_1_3_crypto_amd64//:" + nif + ".so",
+        }),
+    )
+    for nif in [
+        "crypto",
+        "crypto_callback",
+    ]
+]
+
+[
+    alias(
+        name = target,
+        actual = select({
+            "//build/platforms:target_linux_arm64": "@elixir_openssl_" + package + "_arm64//file",
+            "//conditions:default": "@elixir_openssl_" + package + "_amd64//file",
+        }),
+    )
+    for target, package in [
+        ("elixir_libssl", "libssl3t64"),
+        ("elixir_openssl", "openssl"),
+        ("elixir_legacy_provider", "openssl-provider-legacy"),
+    ]
+]
+
+genrule(
+    name = "elixir_runtime_layer",
+    srcs = [
+        ":crypto",
+        ":crypto_callback",
+        ":elixir_legacy_provider",
+        ":elixir_libssl",
+        ":elixir_openssl",
+    ],
+    outs = ["elixir_openssl_runtime.tar"],
+    cmd = """
+set -euo pipefail
+work=$$(mktemp -d)
+trap 'rm -rf "$$work"' EXIT
+dpkg-deb -x "$(location :elixir_openssl)" "$$work/debs"
+dpkg-deb -x "$(location :elixir_libssl)" "$$work/debs"
+dpkg-deb -x "$(location :elixir_legacy_provider)" "$$work/debs"
+
+layer="$$work/layer"
+# The Elixir services put /app/bin first when starting OpenSSL subprocesses.
+install -D -m 0755 "$$work/debs/usr/bin/openssl" "$$layer/app/bin/openssl"
+crypto_dir="$$layer/app/lib/crypto-5.10.1/priv/lib"
+install -D -m 0755 "$(location :crypto)" "$$crypto_dir/crypto.so"
+install -D -m 0755 "$(location :crypto_callback)" "$$crypto_dir/crypto_callback.so"
+install -D -m 0755 "$$work/debs"/usr/lib/*-linux-gnu/libcrypto.so.3 "$$layer/app/openssl/lib/libcrypto.so.3"
+install -D -m 0755 "$$work/debs"/usr/lib/*-linux-gnu/libssl.so.3 "$$layer/app/openssl/lib/libssl.so.3"
+install -D -m 0755 "$$work/debs"/usr/lib/*-linux-gnu/ossl-modules/legacy.so "$$layer/app/openssl/modules/legacy.so"
+install -D -m 0644 "$$work/debs/usr/share/doc/libssl3t64/copyright" "$$layer/app/openssl/copyright"
+tar --sort=name --mtime=@0 --owner=0 --group=0 -cf "$@" -C "$$layer" .
+""",
+    target_compatible_with = ["@platforms//os:linux"],
+    visibility = ["//visibility:public"],
+)

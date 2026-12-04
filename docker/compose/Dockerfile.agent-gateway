@@ -10,7 +10,7 @@
 #              -e GATEWAY_PARTITION_ID=partition-1 \
 #              serviceradar-agent-gateway
 
-FROM hexpm/elixir:1.20.5-erlang-28.3.3-debian-bookworm-20261123-slim AS build
+FROM hexpm/elixir:1.20.5-erlang-29.1.3-debian-bookworm-20261123-slim AS build
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \

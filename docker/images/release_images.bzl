@@ -204,8 +204,7 @@ def elixir_release_image_amd64(
 
     if cmd == None:
         cmd = ["start"]
-    if env == None:
-        env = {}
+    env = dict(env or {}, LD_LIBRARY_PATH = "/app/openssl/lib", OPENSSL_MODULES = "/app/openssl/modules")
     if exposed_ports == None:
         exposed_ports = []
     if extra_tars == None:
@@ -217,13 +216,17 @@ def elixir_release_image_amd64(
         "org.opencontainers.image.title": image_title,
     }
 
-    user_layer = "//docker/images:serviceradar_user_layer"
+    release_layers = [
+        "//docker/images:serviceradar_user_layer",
+        rootfs_tar,
+        "//third_party/openssl:elixir_runtime_layer",
+    ]
 
     if base_image_name:
         oci_image(
             name = base_image_name,
             base = base,
-            tars = [user_layer, rootfs_tar],
+            tars = release_layers,
             entrypoint = entrypoint,
             cmd = cmd,
             env = env,
@@ -254,7 +257,7 @@ def elixir_release_image_amd64(
     oci_image(
         name = name,
         base = base,
-        tars = [user_layer, rootfs_tar] + extra_tars,
+        tars = release_layers + extra_tars,
         entrypoint = entrypoint,
         cmd = cmd,
         env = env,
