@@ -79,7 +79,9 @@ defmodule ServiceRadarWebNGWeb.EventLive.ShowTest do
     assert html =~ "Horizon BGP"
     assert html =~ "198.51.100.0/24"
     assert html =~ "AS64512"
-    refute has_element?(lv, "#horizon-bgp-summary .sr-ui-badge-warning")
+    assert has_element?(lv, "#horizon-bgp-summary .sr-ui-badge-warning", "Warning")
+    refute html =~ "Horizon PathSense"
+    assert horizon_bgp_fact_value(html, "PathSense Score") == "—"
   end
 
   @tag :web_ng_shared_fixture_db
