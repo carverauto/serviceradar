@@ -195,6 +195,9 @@ defmodule ServiceRadar.EventWriter.Processors.HorizonProjection do
          caida_leak_inference: non_empty_string(unmapped["caida_leak_inference"]),
          watchlist_id: nil,
          client_label: nil,
+         pathsense_score: parse_float(unmapped["pathsense_score"]),
+         pathsense_band: non_empty_string(unmapped["pathsense_band"]),
+         pathsense_model_date: non_empty_string(unmapped["pathsense_model_date"]),
          raw_data: unmapped
        }}
     end
@@ -221,6 +224,9 @@ defmodule ServiceRadar.EventWriter.Processors.HorizonProjection do
          caida_leak_inference: nil,
          watchlist_id: non_empty_string(unmapped["watchlist_id"]),
          client_label: non_empty_string(unmapped["label"]),
+         pathsense_score: parse_float(unmapped["pathsense_score"]),
+         pathsense_band: non_empty_string(unmapped["pathsense_band"]),
+         pathsense_model_date: non_empty_string(unmapped["pathsense_model_date"]),
          raw_data: unmapped
        }}
     end

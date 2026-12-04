@@ -1053,10 +1053,13 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
         "rpki_status",
         "caida_leak_inference",
         "watchlist_id",
-        "client_label"
+        "client_label",
+        "pathsense_score",
+        "pathsense_band",
+        "pathsense_model_date"
       ],
-      numeric_fields: ["origin_asn"],
-      exact_fields: ["event_id", "level", "prefix"],
+      numeric_fields: ["origin_asn", "pathsense_score"],
+      exact_fields: ["event_id", "level", "prefix", "pathsense_band", "pathsense_model_date"],
       known_values: %{
         "level" => ["critical", "warning", "info"]
       },

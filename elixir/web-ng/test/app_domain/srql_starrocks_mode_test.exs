@@ -636,7 +636,11 @@ defmodule ServiceRadarWebNG.SRQLStarRocksModeTest do
             {:ok, postgrex_result(["outage_id", "status", "origin_asn"], [["out-900", "active", 64_500]])}
 
           sql =~ "serviceradar.horizon_bgp_events" ->
-            {:ok, postgrex_result(["event_id", "kind", "prefix"], [["bgp-900", "watchlist", "198.51.100.0/24"]])}
+            {:ok,
+             postgrex_result(
+               ["event_id", "kind", "prefix", "pathsense_score", "pathsense_band", "pathsense_model_date"],
+               [["bgp-900", "watchlist", "198.51.100.0/24", 0.8734, "unusual", "20261203"]]
+             )}
 
           sql =~ "serviceradar.horizon_bgp_zombies" ->
             {:ok, postgrex_result(["episode_id", "is_beacon", "divergence_pct"], [["ep-900", 1, 35.5]])}
@@ -671,15 +675,23 @@ defmodule ServiceRadarWebNG.SRQLStarRocksModeTest do
 
       assert {:ok, %{"results" => [bgp], "viz" => bgp_viz, "error" => nil}} =
                SRQL.query(
-                 "in:horizon_bgp kind:(hijack,watchlist) prefix:198.51.100.0/24 time:last_24h limit:10",
+                 "in:horizon_bgp kind:(hijack,watchlist) prefix:198.51.100.0/24 " <>
+                   "pathsense_score:>=0.75 pathsense_band:unusual pathsense_model_date:20261203 " <>
+                   "time:last_24h sort:pathsense_score:desc limit:10",
                  %{scope: @horizon_events_scope}
                )
 
       assert bgp["event_id"] == "bgp-900"
+      assert bgp["pathsense_score"] == 0.8734
+      assert bgp["pathsense_band"] == "unusual"
       assert is_map(bgp_viz) and bgp_viz["columns"] != []
       assert_received {:starrocks_query, bgp_sql}
       assert bgp_sql =~ "FROM serviceradar.horizon_bgp_events"
       assert bgp_sql =~ "`kind` IN ('hijack', 'watchlist')"
+      assert bgp_sql =~ "`pathsense_score` >= 0.75"
+      assert bgp_sql =~ "`pathsense_band` = 'unusual'"
+      assert bgp_sql =~ "`pathsense_model_date` = '20261203'"
+      assert bgp_sql =~ "ORDER BY `pathsense_score` DESC"
 
       assert {:ok, %{"results" => [zombie], "viz" => zombie_viz, "error" => nil}} =
                SRQL.query(

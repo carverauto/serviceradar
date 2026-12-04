@@ -258,6 +258,88 @@ defmodule ServiceRadar.EventWriter.HorizonProjectionTest do
       assert by_id["bgp-wl-9"].as_path == [174, 64_555]
       assert by_id["bgp-wl-9"].watchlist_id == "wl-edge-1"
       assert by_id["bgp-wl-9"].client_label == "Prod Edge Prefix"
+      assert by_id["bgp-anom-1"].pathsense_score == nil
+      assert by_id["bgp-anom-1"].pathsense_band == nil
+      assert by_id["bgp-anom-1"].pathsense_model_date == nil
+    end
+
+    test "projects PathSense plausibility fields on horizon.bgp_anomaly and horizon.bgp_watchlist" do
+      scored =
+        ocsf_row(%{
+          "id" => "horizon.bgp_anomalies:bgp-ps-1",
+          "time" => "2026-11-23T16:05:00Z",
+          "class_uid" => 1008,
+          "category_uid" => 1,
+          "type_uid" => 100_801,
+          "activity_id" => 1,
+          "severity_id" => 5,
+          "log_name" => "horizon.bgp_anomaly",
+          "log_provider" => "horizon.bgp_anomalies",
+          "unmapped" => %{
+            "event_id" => "bgp-ps-1",
+            "covering_prefix" => "198.51.100.0/24",
+            "pathsense_score" => 0.8734,
+            "pathsense_band" => "unusual",
+            "pathsense_model_date" => "20261203"
+          }
+        })
+
+      zero_string =
+        ocsf_row(%{
+          "id" => "horizon.bgp_anomalies:bgp-ps-2",
+          "time" => "2026-11-23T16:06:00Z",
+          "class_uid" => 1008,
+          "category_uid" => 1,
+          "type_uid" => 100_801,
+          "activity_id" => 1,
+          "severity_id" => 3,
+          "log_name" => "horizon.bgp_anomaly",
+          "log_provider" => "horizon.bgp_anomalies",
+          "unmapped" => %{
+            "event_id" => "bgp-ps-2",
+            "covering_prefix" => "198.51.101.0/24",
+            "pathsense_score" => "0.0",
+            "pathsense_band" => "  reference  ",
+            "pathsense_model_date" => "   "
+          }
+        })
+
+      invalid_nan =
+        ocsf_row(%{
+          "id" => "horizon.bgp_watchlist:bgp-ps-3",
+          "time" => "2026-11-23T16:07:00Z",
+          "class_uid" => 1008,
+          "category_uid" => 1,
+          "type_uid" => 100_801,
+          "activity_id" => 1,
+          "severity_id" => 4,
+          "log_name" => "horizon.bgp_watchlist",
+          "log_provider" => "horizon.bgp_watchlist",
+          "unmapped" => %{
+            "event_id" => "bgp-ps-3",
+            "observed_prefix" => "203.0.113.0/24",
+            "pathsense_score" => "NaN",
+            "pathsense_band" => "typical",
+            "pathsense_model_date" => "20261203"
+          }
+        })
+
+      %{bgp_events: events} =
+        HorizonProjection.build_projections([scored, zero_string, invalid_nan])
+
+      by_id = Map.new(events, &{&1.event_id, &1})
+
+      assert by_id["bgp-ps-1"].pathsense_score == 0.8734
+      assert by_id["bgp-ps-1"].pathsense_band == "unusual"
+      assert by_id["bgp-ps-1"].pathsense_model_date == "20261203"
+
+      assert by_id["bgp-ps-2"].pathsense_score == 0.0
+      assert by_id["bgp-ps-2"].pathsense_band == "reference"
+      assert by_id["bgp-ps-2"].pathsense_model_date == nil
+
+      assert by_id["bgp-ps-3"].pathsense_score == nil
+      assert by_id["bgp-ps-3"].pathsense_band == "typical"
+      assert by_id["bgp-ps-3"].pathsense_model_date == "20261203"
     end
 
     test "projects horizon.bgp_zombie OCSF payload and ignores control events" do

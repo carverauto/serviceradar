@@ -249,6 +249,9 @@ defmodule ServiceRadar.Analytics.StarRocks.Rows do
       "caida_leak_inference" => stringify(value(row, :caida_leak_inference)),
       "watchlist_id" => stringify(value(row, :watchlist_id)),
       "client_label" => stringify(value(row, :client_label)),
+      "pathsense_score" => value(row, :pathsense_score),
+      "pathsense_band" => stringify(value(row, :pathsense_band)),
+      "pathsense_model_date" => stringify(value(row, :pathsense_model_date)),
       "raw_data" => json_document(value(row, :raw_data)) || %{}
     }
   end

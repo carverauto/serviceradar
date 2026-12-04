@@ -1188,4 +1188,41 @@ defmodule ServiceRadar.Analytics.StarRocks.SchemaMigratorTest do
     refute Enum.any?(state(fresh).ddl, &(&1 =~ "ADD COLUMN event_type"))
     refute Enum.any?(state(fresh).ddl, &(&1 =~ "bloom_filter_columns"))
   end
+
+  test "migration 47 adds horizon_bgp_events PathSense columns and skips when already present" do
+    migration = shipped(47)
+
+    # Upgraded warehouse: PathSense columns do not exist yet.
+    agent = start_warehouse()
+    assert migrate(agent, migrations: [migration]) == {:ok, [47]}
+
+    ddl = state(agent).ddl
+
+    assert Enum.any?(
+             ddl,
+             &(&1 =~
+                 "ALTER TABLE serviceradar.horizon_bgp_events ADD COLUMN pathsense_score DOUBLE NULL")
+           )
+
+    assert Enum.any?(
+             ddl,
+             &(&1 =~
+                 "ALTER TABLE serviceradar.horizon_bgp_events ADD COLUMN pathsense_band VARCHAR(32) NULL")
+           )
+
+    assert Enum.any?(
+             ddl,
+             &(&1 =~
+                 "ALTER TABLE serviceradar.horizon_bgp_events ADD COLUMN pathsense_model_date VARCHAR(32) NULL")
+           )
+
+    # Fresh warehouse: 0044 already created all three PathSense columns.
+    fresh =
+      start_warehouse(%{
+        columns: MapSet.new(["pathsense_score", "pathsense_band", "pathsense_model_date"])
+      })
+
+    assert migrate(fresh, migrations: [migration]) == {:ok, [47]}
+    refute Enum.any?(state(fresh).ddl, &(&1 =~ "ADD COLUMN pathsense_"))
+  end
 end

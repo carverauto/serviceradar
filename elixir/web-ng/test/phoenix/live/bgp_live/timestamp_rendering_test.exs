@@ -1,8 +1,10 @@
 defmodule ServiceRadarWebNGWeb.BGPLive.TimestampRenderingTest do
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: false
 
   import Phoenix.LiveViewTest
 
+  alias ServiceRadar.Analytics.StarRocks
+  alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNGWeb.BGPLive.Components
   alias ServiceRadarWebNGWeb.BGPLive.Index
 
@@ -35,6 +37,41 @@ defmodule ServiceRadarWebNGWeb.BGPLive.TimestampRenderingTest do
 
     assert chart |> LazyHTML.attribute("data-data") |> List.first() |> Jason.decode!() ==
              timeseries().data
+  end
+
+  test "Horizon BGP Events link is gated by StarRocks enablement and observability.events.view" do
+    prev = Application.get_env(:serviceradar_core, StarRocks)
+
+    on_exit(fn ->
+      if is_nil(prev) do
+        Application.delete_env(:serviceradar_core, StarRocks)
+      else
+        Application.put_env(:serviceradar_core, StarRocks, prev)
+      end
+    end)
+
+    Application.put_env(:serviceradar_core, StarRocks, Keyword.put(prev || [], :enabled, true))
+
+    unauthorized_html = render_component(&Index.render/1, page_assigns())
+    refute unauthorized_html =~ "bgp-horizon-events-link"
+
+    authorized_scope = %Scope{
+      user: %{email: "operator@example.com", role: :operator, timezone: @timezone},
+      permissions: MapSet.new(["observability.events.view"])
+    }
+
+    authorized_html =
+      render_component(&Index.render/1, Map.put(page_assigns(), :current_scope, authorized_scope))
+
+    assert authorized_html =~ "bgp-horizon-events-link"
+    assert authorized_html =~ "in%3Ahorizon_bgp"
+
+    Application.put_env(:serviceradar_core, StarRocks, Keyword.put(prev || [], :enabled, false))
+
+    disabled_html =
+      render_component(&Index.render/1, Map.put(page_assigns(), :current_scope, authorized_scope))
+
+    refute disabled_html =~ "bgp-horizon-events-link"
   end
 
   defp timeseries do

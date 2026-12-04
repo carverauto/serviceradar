@@ -926,6 +926,62 @@ defmodule ServiceRadar.Analytics.StarRocks.RowsTest do
     end
   end
 
+  describe "Horizon BGP events" do
+    defp horizon_bgp_row(overrides \\ %{}) do
+      Map.merge(
+        %{
+          time: ~U[2026-11-23 16:05:00Z],
+          event_id: "bgp-row-1",
+          kind: "hijack",
+          level: "critical",
+          prefix: "198.51.100.0/24",
+          origin_asn: 64_512,
+          as_path: [3356, 64_500, 64_512],
+          rpki_status: "invalid",
+          caida_leak_inference: "valley_free_violation",
+          watchlist_id: nil,
+          client_label: nil,
+          pathsense_score: 0.8734,
+          pathsense_band: "unusual",
+          pathsense_model_date: "20261203",
+          raw_data: %{"event_id" => "bgp-row-1"}
+        },
+        overrides
+      )
+    end
+
+    test "a Horizon BGP row carries exactly the warehouse columns and preserves 0.0 and nil" do
+      [scored, zero, absent] =
+        Rows.encode(:horizon_bgp_events, [
+          horizon_bgp_row(),
+          horizon_bgp_row(%{
+            event_id: "bgp-row-2",
+            pathsense_score: 0.0,
+            pathsense_band: "reference",
+            pathsense_model_date: "20261203"
+          }),
+          horizon_bgp_row(%{
+            event_id: "bgp-row-3",
+            pathsense_score: nil,
+            pathsense_band: nil,
+            pathsense_model_date: nil
+          })
+        ])
+
+      assert scored |> Map.keys() |> Enum.sort() == ddl_columns("horizon_bgp_events")
+      assert scored["pathsense_score"] == 0.8734
+      assert scored["pathsense_band"] == "unusual"
+      assert scored["pathsense_model_date"] == "20261203"
+
+      assert zero["pathsense_score"] == 0.0
+      assert zero["pathsense_band"] == "reference"
+
+      assert absent["pathsense_score"] == nil
+      assert absent["pathsense_band"] == nil
+      assert absent["pathsense_model_date"] == nil
+    end
+  end
+
   # The column list of the shipped CREATE, so an encoder that misses or
   # misspells a column fails here rather than loading NULL into it.
   defp ddl_columns(table) do

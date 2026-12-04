@@ -61,6 +61,28 @@ defmodule ServiceRadarWebNGWeb.EventLive.ShowTest do
   end
 
   @tag :web_ng_shared_fixture_db
+  test "renders Horizon PathSense card with plausibility band, score, and BGP facts", %{conn: conn} do
+    {:ok, lv, html} = live(conn, ~p"/events/horizon-bgp-pathsense-1")
+
+    assert has_element?(lv, "#horizon-bgp-summary")
+    assert has_element?(lv, "#horizon-bgp-summary .sr-ui-badge-warning", "unusual")
+    assert html =~ "Horizon PathSense"
+    assert html =~ "0.8734"
+    assert html =~ "20261203"
+  end
+
+  @tag :web_ng_shared_fixture_db
+  test "renders Horizon BGP card details and degrades gracefully without PathSense fields", %{conn: conn} do
+    {:ok, lv, html} = live(conn, ~p"/events/horizon-bgp-no-pathsense-1")
+
+    assert has_element?(lv, "#horizon-bgp-summary")
+    assert html =~ "Horizon BGP"
+    assert html =~ "198.51.100.0/24"
+    assert html =~ "AS64512"
+    refute has_element?(lv, "#horizon-bgp-summary .sr-ui-badge-warning")
+  end
+
+  @tag :web_ng_shared_fixture_db
   test "renders the event instant semantically in the authenticated timezone", %{conn: conn} do
     {:ok, lv, _html} = live(conn, ~p"/events/#{@event_id}")
 
@@ -473,6 +495,12 @@ defmodule ServiceRadarWebNGWeb.EventLive.ShowTest do
         String.contains?(query, "in:events") and String.contains?(query, "capacity-forecast-1") ->
           {:ok, %{"results" => [capacity_forecast_event()], "pagination" => %{}, "error" => nil}}
 
+        String.contains?(query, "in:events") and String.contains?(query, "horizon-bgp-pathsense-1") ->
+          {:ok, %{"results" => [horizon_bgp_pathsense_event()], "pagination" => %{}, "error" => nil}}
+
+        String.contains?(query, "in:events") and String.contains?(query, "horizon-bgp-no-pathsense-1") ->
+          {:ok, %{"results" => [horizon_bgp_no_pathsense_event()], "pagination" => %{}, "error" => nil}}
+
         String.contains?(query, "in:events") ->
           {:ok, %{"results" => [proxmox_event()], "pagination" => %{}, "error" => nil}}
 
@@ -488,6 +516,8 @@ defmodule ServiceRadarWebNGWeb.EventLive.ShowTest do
     def event_fixture("dns-rpz-1"), do: dns_rpz_event()
     def event_fixture("snmp-anomaly-1"), do: snmp_anomaly_event()
     def event_fixture("capacity-forecast-1"), do: capacity_forecast_event()
+    def event_fixture("horizon-bgp-pathsense-1"), do: horizon_bgp_pathsense_event()
+    def event_fixture("horizon-bgp-no-pathsense-1"), do: horizon_bgp_no_pathsense_event()
     def event_fixture(_id), do: proxmox_event()
 
     @impl true
@@ -652,6 +682,49 @@ defmodule ServiceRadarWebNGWeb.EventLive.ShowTest do
             "status" => "projected",
             "projected_exhaustion_at" => "2026-08-30T18:45:00Z"
           }
+        }
+      }
+    end
+
+    defp horizon_bgp_pathsense_event do
+      %{
+        "id" => "horizon-bgp-pathsense-1",
+        "time" => "2026-12-03T16:05:00Z",
+        "severity" => "Critical",
+        "log_name" => "horizon.bgp_anomaly",
+        "log_provider" => "horizon.bgp_anomalies",
+        "message" => "BGP origin hijack detected for 198.51.100.0/24",
+        "unmapped" => %{
+          "event_id" => "horizon-bgp-pathsense-1",
+          "kind" => "hijack",
+          "level" => "critical",
+          "covering_prefix" => "198.51.100.0/24",
+          "origin_asn" => 64_512,
+          "as_path" => [3356, 64_500, 64_512],
+          "rpki_status" => "invalid",
+          "caida_leak_inference" => "valley_free_violation",
+          "pathsense_score" => 0.873412,
+          "pathsense_band" => "unusual",
+          "pathsense_model_date" => "20261203"
+        }
+      }
+    end
+
+    defp horizon_bgp_no_pathsense_event do
+      %{
+        "id" => "horizon-bgp-no-pathsense-1",
+        "time" => "2026-12-03T16:05:00Z",
+        "severity" => "Warning",
+        "log_name" => "horizon.bgp_anomaly",
+        "log_provider" => "horizon.bgp_anomalies",
+        "message" => "BGP anomaly detected for 198.51.100.0/24",
+        "unmapped" => %{
+          "event_id" => "horizon-bgp-no-pathsense-1",
+          "kind" => "anomaly",
+          "level" => "warning",
+          "covering_prefix" => "198.51.100.0/24",
+          "origin_asn" => 64_512,
+          "rpki_status" => "valid"
         }
       }
     end

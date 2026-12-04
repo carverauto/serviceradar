@@ -609,6 +609,8 @@ defmodule ServiceRadarWebNGWeb.SRQLComponents do
   defp format_cell_value(col, value) when is_binary(value) do
     cond do
       severity_column?(col) -> {:severity, severity_badge(value)}
+      pathsense_band_column?(col) -> pathsense_band_cell(value)
+      pathsense_score_column?(col) -> format_pathsense_score_binary(col, value)
       time_column?(col) -> format_time_string(value)
       true -> format_text_string(value)
     end
@@ -729,6 +731,47 @@ defmodule ServiceRadarWebNGWeb.SRQLComponents do
   defp severity_column?(col) do
     col_key = String.downcase(col)
     col_key in ["severity", "severity_text", "level", "service_status"]
+  end
+
+  defp pathsense_band_column?(col) do
+    col |> to_string() |> String.trim() |> String.downcase() == "pathsense_band"
+  end
+
+  defp pathsense_score_column?(col) do
+    col |> to_string() |> String.trim() |> String.downcase() == "pathsense_score"
+  end
+
+  defp pathsense_band_cell(value) when is_binary(value) do
+    trimmed = String.trim(value)
+
+    if trimmed == "" do
+      {:text, %{value: "", title: nil}}
+    else
+      {:severity, pathsense_band_badge(trimmed)}
+    end
+  end
+
+  defp pathsense_band_badge(value) when is_binary(value) do
+    variant =
+      case String.downcase(value) do
+        "unusual" -> "warning"
+        "typical" -> "info"
+        "reference" -> "success"
+        "uncalibrated" -> "outline"
+        "unscored" -> "ghost"
+        _ -> "ghost"
+      end
+
+    %{label: value, variant: variant}
+  end
+
+  defp format_pathsense_score_binary(col, value) when is_binary(value) do
+    trimmed = String.trim(value)
+
+    case Float.parse(trimmed) do
+      {parsed, ""} -> format_numeric_cell(col, parsed)
+      _ -> {:text, %{value: trimmed, title: nil}}
+    end
   end
 
   defp time_column?(col) do

@@ -253,6 +253,16 @@ defmodule ServiceRadarWebNGWeb.BGPLive.Index do
                 Clear Filters
               </.ui_button>
             <% end %>
+
+            <.ui_button
+              :if={horizon_bgp_link_visible?(@current_scope)}
+              id="bgp-horizon-events-link"
+              navigate={~p"/dashboard?#{%{q: "in:horizon_bgp time:last_24h sort:time:desc"}}"}
+              size="sm"
+              variant="outline"
+            >
+              Horizon BGP Events
+            </.ui_button>
           </div>
         </div>
 
@@ -431,6 +441,11 @@ defmodule ServiceRadarWebNGWeb.BGPLive.Index do
   end
 
   defp parse_int(int) when is_integer(int), do: int
+
+  defp horizon_bgp_link_visible?(scope) do
+    ServiceRadar.Analytics.StarRocks.Readers.enabled?() and
+      ServiceRadarWebNG.RBAC.can?(scope, "observability.events.view")
+  end
 
   # Generate CSV export of current data
   defp generate_csv_export(socket) do

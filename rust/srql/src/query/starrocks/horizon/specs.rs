@@ -74,6 +74,9 @@ pub(super) const BGP_SPEC: HorizonSpec = HorizonSpec {
         "caida_leak_inference",
         "watchlist_id",
         "client_label",
+        "pathsense_score",
+        "pathsense_band",
+        "pathsense_model_date",
         "raw_data",
     ],
     text_fields: &[
@@ -85,12 +88,14 @@ pub(super) const BGP_SPEC: HorizonSpec = HorizonSpec {
         "caida_leak_inference",
         "watchlist_id",
         "client_label",
+        "pathsense_band",
+        "pathsense_model_date",
     ],
     i32_fields: &[],
     i64_fields: &["origin_asn"],
-    f64_fields: &[],
+    f64_fields: &["pathsense_score"],
     bool_fields: &[],
-    sort_fields: &["time", "kind", "level", "origin_asn"],
+    sort_fields: &["time", "kind", "level", "origin_asn", "pathsense_score"],
 };
 
 pub(super) const ZOMBIES_SPEC: HorizonSpec = HorizonSpec {

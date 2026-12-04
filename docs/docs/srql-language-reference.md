@@ -937,12 +937,16 @@ and `other:true` are rejected. `time:` filters `time`.
 | `caida_leak_inference` | text (`=`, `!=`, `%`, list) | Route-leak inference classification |
 | `watchlist_id` | text (`=`, `!=`, `%`, list) | Matching watchlist identifier |
 | `client_label` | text (`=`, `!=`, `%`, list) | Watchlist label |
+| `pathsense_score` | float (`=`, `!=`, `>`, `>=`, `<`, `<=`) | Horizon PathSense AS-path plausibility score |
+| `pathsense_band` | text (`=`, `!=`, `%`, list) | Horizon PathSense plausibility band (e.g. `unusual`, `typical`, `reference`) |
+| `pathsense_model_date` | text (`=`, `!=`, `%`, list) | Horizon PathSense model date (`YYYYMMDD`) |
 
-Sortable fields: `time` (default, descending), `kind`, `level`, `origin_asn`.
+Sortable fields: `time` (default, descending), `kind`, `level`, `origin_asn`, `pathsense_score`.
 Unsupported sort fields are rejected.
 
 ```text
 in:horizon_bgp kind:(hijack,watchlist) prefix:198.51.100.0/24 origin_asn:64512 time:last_24h
+in:horizon_bgp pathsense_band:unusual pathsense_score:>=0.75 time:last_24h sort:pathsense_score:desc
 ```
 
 ### horizon_zombies
