@@ -242,7 +242,9 @@ require an exact DNS SAN of `serviceradar-core`, `serviceradar-web-ng`, or
 runtime negotiates the TLS key exchange group, including `X25519MLKEM768` when
 supported by both peers. Certificate signatures follow the configured issuer.
 
-See [issue #7196](https://github.com/carverauto/serviceradar/issues/7196).
+The chart change is tracked in [PR #7216](https://github.com/carverauto/serviceradar/pull/7216).
+The broader post-quantum cryptography audit is tracked in
+[issue #7196](https://github.com/carverauto/serviceradar/issues/7196).
 
 While `distributionTls.enabled=true`, the chart owns `CLUSTER_TLS_ENABLED`,
 `ENABLE_TLS_DIST`, and `SSL_DIST_OPTFILE` and rejects overrides in Core and
@@ -275,22 +277,24 @@ clusters running the same work. Use this cutover:
    membership and ingestion after recovery.
 
 For the Git-sourced demo (`serviceradar-demo-prod`, which auto-syncs
-`demo/prod-release` with `selfHeal: false`), finish any running Argo sync before
-the cutover. Either keep the deployment PR open while stopping all three roles
-or pause automated sync on `serviceradar-demo-prod` until the old pods have
-terminated; never let a merge-triggered sync roll the three Deployments while
-plaintext pods still serve. After all old pods terminate, apply only the
+`demo/prod-release` with `selfHeal: false`), proceed only after farm01 has
+verified all applications and Erlang peer links with the signed images pinned
+for demo. Keep those image pins and the collector pins unchanged. Finish any
+running Argo sync before the cutover. Either keep the deployment PR open or
+pause automated sync on `serviceradar-demo-prod` before stopping all three
+roles. After all old pods terminate, apply only the
 rendered distribution ConfigMap and the three corresponding Pod template
 changes, restore the replica counts, and verify TLS from the new pods before
-merging (or triggering Argo sync and re-enabling automated sync). Argo can then
+allowing Argo to reconcile. Merge the PR if it is still open and resume
+automated sync if it was paused. Argo can then
 reconcile the same configuration and run its normal hooks with Core available.
 Apply the same gate to a transport rollback or revert PR: keep the revert PR
 open (or hold Argo reconciliation) until all three TLS roles have stopped and
 terminated before applying the plaintext configuration and merging.
 
 Keep the demo opt-in (`distributionTls.enabled: true`) in
-`helm/serviceradar/values-demo.yaml` on the release source branch (`staging`,
-tracked in PR #7216) as well as `demo/prod-release`. Stable release promotion
+`helm/serviceradar/values-demo.yaml` on the release source branch (`staging`)
+as well as `demo/prod-release`. Stable release promotion
 replaces `demo/prod-release` with the released commit, so cutting a release
 without `values-demo.yaml` carrying the opt-in would silently roll demo back to
 plaintext.
