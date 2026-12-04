@@ -15,3 +15,12 @@ helm:
   - name: image.digests.agentGateway
     value: sha256:bc7dbaee549a0156ffa5f2f3312c46654c6afedb4c615d4a3d0588a092397ef7
     forcestring: true
+  - name: image.digests.flowCollector
+    value: sha256:f8e7f5986fce81ce63f8868edd676b49549406e76bfa7582c6bda97cafa0fed0
+    forcestring: true
+  - name: image.digests.logCollector
+    value: sha256:8a6627c434494cc3bdd364b8aab4a987bc46c67bc9c5e9c9582f3f1f7d802fff
+    forcestring: true
+  - name: image.digests.trapd
+    value: sha256:a3e56f554b46b9056ebbbe8422788778d0621ab9f824724a3159e94a84bd6d57
+    forcestring: true
