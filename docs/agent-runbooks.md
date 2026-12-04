@@ -281,14 +281,17 @@ ingestion.
 ### Git-sourced deployments
 
 Argo renders the install manifests, so perform the first TCP-to-TLS transition
-as a coordinated maintenance operation. Finish any running sync and keep the
-deployment PR open while stopping all three roles. Wait for the old pods to
-terminate, apply the rendered distribution ConfigMap and the three Pod
-template changes, then restore the replica counts. Verify TLS and ingestion
-before merging the deployment PR. Argo then reconciles the same transport with
-Core available for NATS bootstrap hooks. Recheck peer and ingestion health
-after reconciliation. Use the same order for a rollback that changes the
-transport.
+as a coordinated maintenance operation. Wait for any running sync to finish and
+hold writes to the Argo-tracked deployment ref for the maintenance window,
+including stable release promotions and unrelated merges, while keeping the
+deployment PR open and stopping all three roles. Wait for the old pods to
+terminate, apply the rendered distribution ConfigMap and the three Pod template
+changes, then restore the replica counts. Once the verified TLS workloads and
+ingestion are healthy, merge the specific deployment PR and let normal
+automatic reconciliation finish with Core available for NATS bootstrap hooks.
+Recheck peer and ingestion health after reconciliation, then reopen the window
+to further deployments. Use the same coordination and order for a rollback that
+changes the transport.
 
 ### Docker Compose
 
