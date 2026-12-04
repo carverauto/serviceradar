@@ -370,6 +370,12 @@ release-source steps, before publication. A missing file is allowed.
 Successful stable, non-draft publication then advances `demo/prod-release` to
 that commit.
 
+For a Demo-only image promotion between releases, update the selected
+`image.digests.*` parameters in the same Argo CD source file through a pull
+request targeting `demo/prod-release`. Each digest takes precedence over
+`global.imageTag` for its service. Workloads without a service digest override
+continue to use the release tag.
+
 `serviceradar-demo-prod` tracks the branch and syncs it automatically, with
 prune and self-heal off. Image Updater stays disabled. Do not patch
 `global.imageTag` on the live Application. Rollout checks are in

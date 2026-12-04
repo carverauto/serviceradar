@@ -37,7 +37,7 @@ Related runbooks in this directory:
 - Deploy to demo: `helm upgrade --install serviceradar ./helm/serviceradar -n demo -f helm/serviceradar/values-demo.yaml --set global.imageTag="sha-<git-sha>" --rollback-on-failure`.
   - `values-demo.yaml` carries the `external-dns` annotation for `demo-gw.serviceradar.cloud`; using only `values.yaml` will drop the DNS record.
 - `values-demo.yaml` is an overlay on top of `values.yaml`, not a full copy of every chart value. Missing keys usually mean "inherit the default chart value."
-- Demo pins ServiceRadar workloads to immutable `sha-...` tags via `global.imageTag`; use `image.digests` only when you need per-service overrides.
+- See [Demo Handoff](RELEASE_PUBLISHING.md#demo-handoff) for the release tag and per-service image overrides.
 - Demo admission is Kyverno-enforced. Images admitted to `demo` must be signed with the release key that matches `docs/cosign.pub`; local `~/.cosign/cosign.key` signatures will not pass cluster policy.
 - Local convenience helper: `sr_demo_deploy <sha-...|git-sha>`
   - Defined in `~/.zshrc`

@@ -68,11 +68,8 @@ one- or two-service image pin, keep using `image.digests.*` (digests of the
 
 ### Demo overlay
 
-`helm/serviceradar/values-demo.yaml` sets `webNg.mcpEnabled: "true"` so
-carverauto `demo` (Authentik SSO at `https://demo.serviceradar.cloud/mcp`)
-stays on across Image Updater write-back. Do not put that flag only in
-`.argocd-source-serviceradar-demo-prod.yaml`; write-back replaces the
-parameter list.
+`helm/serviceradar/values-demo.yaml` enables `webNg.mcpEnabled` for Authentik
+SSO at `https://demo.serviceradar.cloud/mcp`.
 
 ### Argo CD
 
