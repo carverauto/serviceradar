@@ -285,6 +285,7 @@ spec:
         {{- include "serviceradar.agentCertValidityEnv" . | nindent 8 }}
         - name: CLUSTER_ENABLED
           value: "true"
+        {{- include "serviceradar.distributionTlsEnv" . | nindent 8 }}
         - name: CLUSTER_STRATEGY
           value: {{ default "dns" $coreVals.clusterStrategy | quote }}
         - name: CLUSTER_DNS_QUERY
@@ -1009,6 +1010,7 @@ spec:
         - name: nats-static-users
           mountPath: /etc/serviceradar/nats-static-users
           readOnly: true
+        {{- include "serviceradar.distributionTlsMount" . | nindent 8 }}
         {{- include "serviceradar.runtimeCertRotationVolumeMount" . | nindent 8 }}
         {{- include "serviceradar.natsCalloutSeedsVolumeMount" . | nindent 8 }}
         {{- if $natsEnabled }}
@@ -1097,6 +1099,7 @@ spec:
       {{- include "serviceradar.webrtcIceVolume" $webrtcIce | nindent 6 }}
       - name: ansible-catalog
         emptyDir: {}
+      {{- include "serviceradar.distributionTlsVolume" (dict "root" . "role" "core") | nindent 6 }}
       - name: cert-data
         secret:
           secretName: {{ include "serviceradar.runtimeCertsSecretName" . | quote }}

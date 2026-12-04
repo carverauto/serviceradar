@@ -1,0 +1,75 @@
+suite: coordinated Erlang distribution TLS
+templates:
+  - templates/core.yaml
+  - templates/agent-gateway.yaml
+  - templates/web.yaml
+  - templates/distribution-tls.yaml
+tests:
+  - it: leaves the distribution config absent before the cutover
+    template: templates/distribution-tls.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: mounts a required core distribution config
+    template: templates/core.yaml
+    documentSelector: &deployment
+      path: kind
+      value: Deployment
+      skipEmptyTemplates: true
+    set: &enabled
+      distributionTls.enabled: true
+    asserts:
+      - &optfile
+        contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: SSL_DIST_OPTFILE, value: /etc/serviceradar/distribution/ssl_dist.conf}
+      - &enable_tls
+        contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: ENABLE_TLS_DIST, value: "true"}
+      - &mount
+        contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content: {name: distribution-tls, mountPath: /etc/serviceradar/distribution, readOnly: true}
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: distribution-tls
+            configMap:
+              name: serviceradar-distribution-tls
+              items: [{key: core.conf, path: ssl_dist.conf}]
+
+  - it: mounts a required gateway distribution config
+    template: templates/agent-gateway.yaml
+    documentSelector: *deployment
+    set: *enabled
+    asserts:
+      - *optfile
+      - *enable_tls
+      - *mount
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: distribution-tls
+            configMap:
+              name: serviceradar-distribution-tls
+              items: [{key: gateway.conf, path: ssl_dist.conf}]
+
+  - it: mounts a required web distribution config
+    template: templates/web.yaml
+    documentSelector: *deployment
+    set: *enabled
+    asserts:
+      - *optfile
+      - *mount
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: CLUSTER_TLS_ENABLED, value: "true"}
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: distribution-tls
+            configMap:
+              name: serviceradar-distribution-tls
+              items: [{key: web.conf, path: ssl_dist.conf}]

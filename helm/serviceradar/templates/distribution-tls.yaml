@@ -1,0 +1,11 @@
+{{- if eq "true" (toString (.Values.distributionTls | default dict).enabled) }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: serviceradar-distribution-tls
+data:
+{{- range $role := list "core" "gateway" "web" }}
+  {{ $role }}.conf: |-
+{{ tpl ($.Files.Get "files/distribution-tls.config") (dict "role" $role) | indent 4 }}
+{{- end }}
+{{- end }}

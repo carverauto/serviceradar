@@ -117,6 +117,7 @@ spec:
         {{- end }}
         - name: CLUSTER_ENABLED
           value: "true"
+        {{- include "serviceradar.distributionTlsEnv" . | nindent 8 }}
         - name: CLUSTER_STRATEGY
           value: {{ default "dns" $gateway.clusterStrategy | quote }}
         - name: CLUSTER_DNS_QUERY
@@ -203,6 +204,7 @@ spec:
         {{- end }}
         {{- end }}
         volumeMounts:
+        {{- include "serviceradar.distributionTlsMount" . | nindent 8 }}
         - name: tmp
           mountPath: /tmp
         - name: cert-data
@@ -240,6 +242,7 @@ spec:
       volumes:
       - name: tmp
         emptyDir: {}
+      {{- include "serviceradar.distributionTlsVolume" (dict "root" . "role" "gateway") | nindent 6 }}
       - name: cert-data
         secret:
           secretName: {{ include "serviceradar.runtimeCertsSecretName" . | quote }}

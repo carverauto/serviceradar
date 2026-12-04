@@ -2168,3 +2168,33 @@ dnsConfig:
 {{- end -}}
 {{- toJson (dict "enabled" (and (eq (include "serviceradar.boolDefaultTrue" (list $collector "enabled")) "true") (gt (len $resultPorts) 0)) "type" (default "LoadBalancer" $service.type) "annotations" (default (dict) $service.annotations) "externalTrafficPolicy" (default "" $service.externalTrafficPolicy) "loadBalancerIP" (default "" $address) "ports" $resultPorts) -}}
 {{- end -}}
+
+{{- define "serviceradar.distributionTlsEnv" -}}
+{{- if eq "true" (toString (.Values.distributionTls | default dict).enabled) -}}
+- name: CLUSTER_TLS_ENABLED
+  value: "true"
+- name: ENABLE_TLS_DIST
+  value: "true"
+- name: SSL_DIST_OPTFILE
+  value: "/etc/serviceradar/distribution/ssl_dist.conf"
+{{- end -}}
+{{- end -}}
+
+{{- define "serviceradar.distributionTlsMount" -}}
+{{- if eq "true" (toString (.Values.distributionTls | default dict).enabled) -}}
+- name: distribution-tls
+  mountPath: /etc/serviceradar/distribution
+  readOnly: true
+{{- end -}}
+{{- end -}}
+
+{{- define "serviceradar.distributionTlsVolume" -}}
+{{- if eq "true" (toString (.root.Values.distributionTls | default dict).enabled) -}}
+- name: distribution-tls
+  configMap:
+    name: serviceradar-distribution-tls
+    items:
+      - key: {{ printf "%s.conf" .role | quote }}
+        path: ssl_dist.conf
+{{- end -}}
+{{- end -}}

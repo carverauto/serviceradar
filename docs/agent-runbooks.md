@@ -231,6 +231,37 @@ export CNPG_CERT_DIR=/path/to/private/serviceradar-certs
 mix phx.server
 ```
 
+## Kubernetes Erlang distribution TLS
+
+Set `distributionTls.enabled=true` for Core, Web-NG, and Agent Gateway
+together. The chart mounts the OTP options file and uses the existing runtime
+CA and role certificates. The server requires a client certificate. Both
+directions verify the CA and require a Core, Web-NG, or Agent Gateway DNS
+identity in the certificate. The Erlang cookie still controls cluster
+membership. With a compatible OTP 29 and OpenSSL runtime, TLS 1.3 prefers
+`X25519MLKEM768`. Certificate signatures follow the configured issuer.
+
+For an existing TCP cluster, schedule a control-plane interruption. A TLS node
+cannot join a TCP node, so an ordinary rolling update can leave two active
+clusters running the same work. Use this cutover:
+
+1. Record the current deployment revision, intended replica counts, image pins,
+   cluster membership, and NATS and ingestion health. Check that each role's
+   mounted certificate has client and server TLS usage and its ServiceRadar role
+   DNS SAN. Run an isolated TLS distribution and RPC check with the actual
+   runtime before changing the shared cluster.
+2. Drain and stop all Core, Web-NG, and Agent Gateway replicas. Wait for the old
+   pods to terminate before starting TLS peers. Leave CNPG and NATS running.
+3. Apply the chart with `distributionTls.enabled=true` and restore the recorded
+   replica counts. The mandatory ConfigMap volume prevents a pod from starting
+   before its TLS options are available.
+4. Verify `inet_tls` and every expected Erlang distribution peer from the new
+   pods. Read the negotiated group on a live TLS socket, then exercise an RPC and
+   confirm ingestion advances after the cutover.
+5. If the previous transport must be restored, stop all three roles again before
+   reverting the flag and starting the old configuration. Check cluster
+   membership and ingestion after recovery.
+
 ## Local mTLS ERTS Cluster (web-ng + agent-gateway)
 
 Use this when validating TLS distribution locally without Docker. This keeps `web-ng` and `serviceradar_agent_gateway` joined over mTLS ERTS.
