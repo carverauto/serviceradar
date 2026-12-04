@@ -1,3 +1,28 @@
+# ServiceRadar v1.9.0
+
+This release adds in-app Horizon integration setup and opt-in hybrid
+post-quantum key exchange for the built-in NATS client listener. The
+Elixir services now run on Elixir 1.20.5 with Erlang/OTP 28.
+
+## Highlights
+
+- Configure the Horizon connection under Settings > Integrations > Horizon.
+  Core resolves the upstream connection for the Horizon API proxy (#7199).
+- Enable `nats.requireHybridClientKex` to require TLS 1.3 with
+  `X25519MLKEM768` on the built-in NATS client listener. The setting defaults
+  to off. Verify hybrid negotiation for every client family on the listener
+  before enabling it (#7198).
+- Keep the HTTP session cookie valid during long-lived LiveView sessions (#7197).
+- Allow BMP collectors to publish peer and router session events under their
+  scoped grants (#7185).
+- Retry the scheduled alert drain when its admission lane is briefly busy (#7181).
+
+## Upgrade Notes
+
+- CNPG migration `20261203100000` adds the Horizon integration table (#7199).
+- The NATS option changes client key exchange. Existing mTLS certificates
+  continue to authenticate clients and servers (#7198).
+
 # ServiceRadar v1.8.2
 
 This patch release stops the partitioned StarRocks trace summary refresh from failing on spans still being written, and makes the agent acknowledge plugin telemetry only after it is durably spooled.
