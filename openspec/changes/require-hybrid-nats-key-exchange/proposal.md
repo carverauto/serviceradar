@@ -2,7 +2,7 @@
 
 ## Why
 
-The broker and managed Rust NATS connections already support hybrid key exchange. The direct PEM connections used by the deployed collectors still offer only classical groups. Requiring hybrid key exchange after a compatibility rollout protects retained NATS traffic against a future break of classical key exchange.
+Before this change, the broker and managed Rust NATS connections already supported hybrid key exchange, while the affected direct PEM collector connections offered only classical groups. Requiring hybrid key exchange after a compatibility rollout protects retained NATS traffic against a future break of classical key exchange.
 
 ## What changes
 

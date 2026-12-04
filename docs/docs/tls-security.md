@@ -23,11 +23,11 @@ For deployment-specific TLS setup, see:
 ## Collector connections to NATS
 
 On direct NATS TLS connections, flow-collector, log-collector (including its
-embedded OTLP publisher and rules watcher), and trapd prefer TLS 1.3
-`X25519MLKEM768`. They can also connect to brokers that offer a mutually
-supported classical group. They still verify the broker's certificate issuer
-and hostname, reread their configured PEM files on reconnect, and use their
-configured NATS credentials.
+rules watcher), trapd, and the standalone and embedded OTLP collectors
+prefer TLS 1.3 `X25519MLKEM768`. They can also connect to brokers that offer a
+mutually supported classical group. They still verify the broker's certificate
+issuer and hostname, reread their configured PEM files on reconnect, and use
+their configured NATS credentials.
 
 ## Kubernetes Certificates
 
