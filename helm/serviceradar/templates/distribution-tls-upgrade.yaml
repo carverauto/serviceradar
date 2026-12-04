@@ -26,7 +26,7 @@ rules:
   - apiGroups: ["apps"]
     resources: ["deployments/scale"]
     resourceNames: ["serviceradar-core", "serviceradar-web-ng", "serviceradar-agent-gateway"]
-    verbs: ["get", "patch", "update"]
+    verbs: ["get", "update"]
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["list"]

@@ -272,14 +272,10 @@ Job's `activeDeadlineSeconds` plus scheduling margin for long shutdown graces.
 If Helm failed after the hook finished, inspect which templates Helm applied
 and whether their pods are running. Stop all three roles and wait for every
 old pod to terminate before recovering a partially applied transport change.
-If retrying `helm upgrade` would rerun a Core-dependent pre-upgrade hook (such
-as flow-collector bootstrap with NATS certificate authorization), either bring
-back the last known healthy revision in a coordinated rollback and verify Core
-authorization is running before retrying, or apply the rendered distribution
-ConfigMap and TLS Deployment templates and restart Core (and the other two
-roles) before running a normal Helm reconciliation. For a deliberate rollback
-to a plaintext revision, wait for every TLS pod to terminate before applying
-the old revision. Once the roles return, check cluster membership and
+Restore the last known healthy revision, verify Core and NATS certificate
+authorization are serving, and then retry the upgrade. For a deliberate
+rollback to a plaintext revision, wait for every TLS pod to terminate before
+applying the old revision. Once the roles return, check cluster membership and
 ingestion.
 
 ### Git-sourced deployments
