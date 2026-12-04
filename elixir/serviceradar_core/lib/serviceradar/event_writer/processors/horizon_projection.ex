@@ -195,6 +195,9 @@ defmodule ServiceRadar.EventWriter.Processors.HorizonProjection do
          caida_leak_inference: non_empty_string(unmapped["caida_leak_inference"]),
          watchlist_id: nil,
          client_label: nil,
+         pathsense_score: parse_pathsense_score(unmapped["pathsense_score"]),
+         pathsense_band: non_empty_string(unmapped["pathsense_band"]),
+         pathsense_model_date: non_empty_string(unmapped["pathsense_model_date"]),
          raw_data: unmapped
        }}
     end
@@ -221,6 +224,9 @@ defmodule ServiceRadar.EventWriter.Processors.HorizonProjection do
          caida_leak_inference: nil,
          watchlist_id: non_empty_string(unmapped["watchlist_id"]),
          client_label: non_empty_string(unmapped["label"]),
+         pathsense_score: parse_pathsense_score(unmapped["pathsense_score"]),
+         pathsense_band: non_empty_string(unmapped["pathsense_band"]),
+         pathsense_model_date: non_empty_string(unmapped["pathsense_model_date"]),
          raw_data: unmapped
        }}
     end
@@ -356,9 +362,22 @@ defmodule ServiceRadar.EventWriter.Processors.HorizonProjection do
 
   defp parse_int(_), do: nil
 
+  defp parse_pathsense_score(value) do
+    case parse_float(value) do
+      score when is_float(score) and score > 0.0 -> score
+      score when is_float(score) and score == 0.0 -> 0.0
+      _ -> nil
+    end
+  end
+
   defp parse_float(nil), do: nil
   defp parse_float(value) when is_float(value), do: value
-  defp parse_float(value) when is_integer(value), do: value * 1.0
+
+  defp parse_float(value) when is_integer(value) do
+    value * 1.0
+  rescue
+    ArithmeticError -> nil
+  end
 
   defp parse_float(value) when is_binary(value) do
     case Float.parse(String.trim(value)) do

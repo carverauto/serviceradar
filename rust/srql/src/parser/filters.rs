@@ -1,8 +1,11 @@
-use crate::parser::{Filter, FilterOp, FilterValue};
+use crate::{
+    error::{Result, ServiceError},
+    parser::{Entity, Filter, FilterOp, FilterValue},
+};
 
 pub(super) const MAX_FILTER_LIST_VALUES: usize = 200;
 
-pub(super) fn build_filter(key: &str, value: FilterValue) -> Filter {
+pub(super) fn build_filter(key: &str, value: FilterValue) -> Result<Filter> {
     let mut field = key.trim();
     let mut negated = false;
     if let Some(stripped) = field.strip_prefix('!') {
@@ -12,14 +15,26 @@ pub(super) fn build_filter(key: &str, value: FilterValue) -> Filter {
 
     let (op, final_value) = match value {
         FilterValue::Scalar(v) => {
-            if let Some(stripped) = v.strip_prefix(">=") {
-                (FilterOp::Gte, FilterValue::Scalar(stripped.to_string()))
-            } else if let Some(stripped) = v.strip_prefix('>') {
-                (FilterOp::Gt, FilterValue::Scalar(stripped.to_string()))
-            } else if let Some(stripped) = v.strip_prefix("<=") {
-                (FilterOp::Lte, FilterValue::Scalar(stripped.to_string()))
-            } else if let Some(stripped) = v.strip_prefix('<') {
-                (FilterOp::Lt, FilterValue::Scalar(stripped.to_string()))
+            if v.starts_with(">=")
+                || v.starts_with('>')
+                || v.starts_with("<=")
+                || v.starts_with('<')
+            {
+                if negated {
+                    return Err(ServiceError::InvalidRequest(format!(
+                        "negated range comparison is not supported for '{field}'"
+                    )));
+                }
+                if let Some(stripped) = v.strip_prefix(">=") {
+                    (FilterOp::Gte, FilterValue::Scalar(stripped.to_string()))
+                } else if let Some(stripped) = v.strip_prefix('>') {
+                    (FilterOp::Gt, FilterValue::Scalar(stripped.to_string()))
+                } else if let Some(stripped) = v.strip_prefix("<=") {
+                    (FilterOp::Lte, FilterValue::Scalar(stripped.to_string()))
+                } else {
+                    let stripped = v.strip_prefix('<').unwrap_or(&v);
+                    (FilterOp::Lt, FilterValue::Scalar(stripped.to_string()))
+                }
             } else if v.contains('%') && supports_implicit_like(field) {
                 if negated {
                     (FilterOp::NotLike, FilterValue::Scalar(v))
@@ -41,11 +56,44 @@ pub(super) fn build_filter(key: &str, value: FilterValue) -> Filter {
         }
     };
 
-    Filter {
+    Ok(Filter {
         field: normalize_field_name(field),
         op,
         value: final_value,
+    })
+}
+
+pub(super) fn promote_entity_wildcards(entity: &Entity, filters: &mut [Filter]) {
+    if !matches!(entity, Entity::HorizonBgp) {
+        return;
     }
+
+    for filter in filters {
+        let has_wildcard = matches!(&filter.value, FilterValue::Scalar(v) if v.contains('%'));
+        if has_wildcard && is_horizon_bgp_text_field(&filter.field) {
+            match filter.op {
+                FilterOp::Eq => filter.op = FilterOp::Like,
+                FilterOp::NotEq => filter.op = FilterOp::NotLike,
+                _ => {}
+            }
+        }
+    }
+}
+
+fn is_horizon_bgp_text_field(field: &str) -> bool {
+    matches!(
+        field,
+        "event_id"
+            | "kind"
+            | "level"
+            | "prefix"
+            | "rpki_status"
+            | "caida_leak_inference"
+            | "watchlist_id"
+            | "client_label"
+            | "pathsense_band"
+            | "pathsense_model_date"
+    )
 }
 
 /// Field names are case-insensitive, but a JSONB sub-key is not.

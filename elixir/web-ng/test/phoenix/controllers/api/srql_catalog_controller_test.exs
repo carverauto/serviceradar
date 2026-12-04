@@ -149,6 +149,22 @@ defmodule ServiceRadarWebNGWeb.Api.SrqlCatalogControllerTest do
       assert "status" in fields["filter"]
     end
 
+    test "exposes Horizon PathSense fields on horizon_bgp", %{conn: conn} do
+      response =
+        conn
+        |> get(~p"/api/srql/catalog")
+        |> json_response(200)
+
+      bgp = response["entities"]["horizon_bgp"]
+      fields = bgp["fields"]
+
+      assert "pathsense_score" in fields["filter"]
+      assert "pathsense_band" in fields["filter"]
+      assert "pathsense_model_date" in fields["filter"]
+      assert "pathsense_score" in fields["numeric"]
+      assert bgp["enums"] == %{"level" => ["critical", "warning", "info"]}
+    end
+
     test "offers an enabled check as a device field with its verdicts", %{conn: conn} do
       check = enabled_composite_check()
 

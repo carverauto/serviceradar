@@ -7,6 +7,9 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
   @max_limit 5000
   @allowed_filter_ops ["contains", "not_contains", "equals", "not_equals", "gt", "gte", "lt", "lte"]
   @allowed_downsample_aggs ["avg", "min", "max", "sum", "count"]
+  @non_list_fields_by_entity %{
+    "horizon_bgp" => ["pathsense_score"]
+  }
 
   @type state :: map()
 
@@ -114,6 +117,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
     with {:ok, parts} <- parse_tokens(tokens),
          :ok <- reject_unknown_tokens(tokens, parts),
          :ok <- validate_filter_fields(parts.entity, parts.filters),
+         :ok <- validate_non_list_fields(parts.entity, parts.filters),
          :ok <-
            validate_downsample(
              parts.entity,
@@ -435,12 +439,14 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
 
   defp allowed_sort_fields(entity) do
     case Catalog.entity(entity) do
-      %{id: id} when id in ["devices", "gateways"] ->
-        if id == "gateways" do
-          ["last_seen", "gateway_id", "status", "agent_count", "checker_count"]
-        else
-          ["last_seen", "hostname", "ip", "uid", "is_available"]
-        end
+      %{id: "gateways"} ->
+        ["last_seen", "gateway_id", "status", "agent_count", "checker_count"]
+
+      %{id: "devices"} ->
+        ["last_seen", "hostname", "ip", "uid", "is_available"]
+
+      %{id: "horizon_bgp"} ->
+        ["time", "kind", "level", "origin_asn", "pathsense_score"]
 
       _ ->
         nil
@@ -518,7 +524,8 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
 
   defp maybe_add_filters(tokens, entity, filters) when is_list(filters) do
     # Group filters by field and operator type for merging
-    grouped = group_filters_for_merge(filters)
+    non_list_fields = get_non_list_fields(entity)
+    grouped = group_filters_for_merge(filters, non_list_fields)
     array_fields = get_array_fields(entity)
 
     Enum.reduce(grouped, tokens, fn filter_group, acc ->
@@ -536,12 +543,18 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
     end
   end
 
-  # Group filters that can be merged (same field, compatible operators)
-  defp group_filters_for_merge(filters) do
-    # Separate filters into mergeable (equals/not_equals) and non-mergeable (contains)
+  defp get_non_list_fields(entity) do
+    canonical_id = Catalog.entity(entity).id
+    Map.get(@non_list_fields_by_entity, canonical_id, [])
+  end
+
+  # Group filters that can be merged (same field, compatible operators, list-capable field)
+  defp group_filters_for_merge(filters, non_list_fields) do
+    # Separate filters into mergeable (equals/not_equals on list-capable fields) and non-mergeable
     {mergeable, non_mergeable} =
-      Enum.split_with(filters, fn %{"op" => op} ->
-        op in ["equals", "not_equals"]
+      Enum.split_with(filters, fn %{"field" => field, "op" => op} ->
+        op in ["equals", "not_equals"] and
+          (field |> safe_to_string() |> String.trim()) not in non_list_fields
       end)
 
     # Group mergeable filters by {field, op}
@@ -550,62 +563,75 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
       |> Enum.group_by(fn %{"field" => field, "op" => op} -> {field, op} end)
       |> Enum.map(fn {{field, op}, group} ->
         values = group |> Enum.map(&Map.get(&1, "value")) |> Enum.filter(&(&1 != ""))
-        %{"field" => field, "op" => op, "values" => values}
+        %{"field" => field, "op" => op, "values" => values, "allow_list" => true}
       end)
 
     # Non-mergeable filters stay as single-value
     singles =
       Enum.map(non_mergeable, fn %{"field" => field, "op" => op, "value" => value} ->
-        %{"field" => field, "op" => op, "values" => [value]}
+        allow_list = (field |> safe_to_string() |> String.trim()) not in non_list_fields
+        %{"field" => field, "op" => op, "values" => [value], "allow_list" => allow_list}
       end)
 
     merged ++ singles
   end
 
-  defp build_merged_filter_token(%{"field" => field, "op" => op, "values" => values}, array_fields) do
+  defp build_merged_filter_token(%{"field" => field, "op" => op, "values" => values} = group, array_fields) do
     field = field |> safe_to_string() |> String.trim()
-    if field == "", do: nil, else: build_filter_by_op(field, op, values, array_fields)
+    allow_list = Map.get(group, "allow_list", true)
+
+    if field == "", do: nil, else: build_filter_by_op(field, op, values, array_fields, allow_list)
   end
 
-  defp build_filter_by_op(field, "equals", values, array_fields) do
+  defp build_filter_by_op(field, "equals", values, _array_fields, false = _allow_list) do
+    value = values |> List.first() |> safe_to_string() |> String.trim()
+    if value == "", do: nil, else: build_equals_token(field, [value], false)
+  end
+
+  defp build_filter_by_op(field, "equals", values, array_fields, true = _allow_list) do
     expanded = expand_comma_values(values)
     is_array_field = field in array_fields
     build_equals_token(field, expanded, is_array_field)
   end
 
-  defp build_filter_by_op(field, "not_equals", values, array_fields) do
+  defp build_filter_by_op(field, "not_equals", values, _array_fields, false = _allow_list) do
+    value = values |> List.first() |> safe_to_string() |> String.trim()
+    if value == "", do: nil, else: build_not_equals_token(field, [value], false)
+  end
+
+  defp build_filter_by_op(field, "not_equals", values, array_fields, true = _allow_list) do
     expanded = expand_comma_values(values)
     is_array_field = field in array_fields
     build_not_equals_token(field, expanded, is_array_field)
   end
 
-  defp build_filter_by_op(field, "contains", values, _array_fields) do
+  defp build_filter_by_op(field, "contains", values, _array_fields, _allow_list) do
     value = values |> List.first() |> safe_to_string() |> String.trim()
     if value == "", do: nil, else: "#{field}:#{escape_value("%#{value}%")}"
   end
 
-  defp build_filter_by_op(field, "not_contains", values, _array_fields) do
+  defp build_filter_by_op(field, "not_contains", values, _array_fields, _allow_list) do
     value = values |> List.first() |> safe_to_string() |> String.trim()
     if value == "", do: nil, else: "!#{field}:#{escape_value("%#{value}%")}"
   end
 
-  defp build_filter_by_op(field, "gt", values, _array_fields) do
+  defp build_filter_by_op(field, "gt", values, _array_fields, _allow_list) do
     build_comparison_token(field, ">", values)
   end
 
-  defp build_filter_by_op(field, "gte", values, _array_fields) do
+  defp build_filter_by_op(field, "gte", values, _array_fields, _allow_list) do
     build_comparison_token(field, ">=", values)
   end
 
-  defp build_filter_by_op(field, "lt", values, _array_fields) do
+  defp build_filter_by_op(field, "lt", values, _array_fields, _allow_list) do
     build_comparison_token(field, "<", values)
   end
 
-  defp build_filter_by_op(field, "lte", values, _array_fields) do
+  defp build_filter_by_op(field, "lte", values, _array_fields, _allow_list) do
     build_comparison_token(field, "<=", values)
   end
 
-  defp build_filter_by_op(_field, _op, _values, _array_fields), do: nil
+  defp build_filter_by_op(_field, _op, _values, _array_fields, _allow_list), do: nil
 
   defp build_comparison_token(field, op, values) do
     value = values |> List.first() |> safe_to_string() |> String.trim()
@@ -760,29 +786,44 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
     case String.split(token, ":", parts: 2) do
       [field, value] ->
         {field, negated} = parse_filter_field(field)
-        value = String.trim(value)
-        {op, final_value} = parse_filter_value(negated, value, String.downcase(field))
+        raw_value = String.trim(value)
+        list? = list_syntax?(raw_value)
 
-        filter = %{
-          "field" => String.downcase(field),
-          "op" => op,
-          "value" => final_value
-        }
+        case parse_filter_value(negated, raw_value, String.downcase(field)) do
+          {:ok, op, final_value} ->
+            filter = %{
+              "field" => String.downcase(field),
+              "op" => op,
+              "value" => final_value,
+              "list?" => list?
+            }
 
-        {:ok, %{acc | filters: acc.filters ++ [filter]}}
+            {:ok, %{acc | filters: acc.filters ++ [filter]}}
+
+          {:error, reason} ->
+            {:error, reason}
+        end
 
       _ ->
         {:error, :invalid_token}
     end
   end
 
-  defp unwrap_like("%" <> rest) do
-    rest
-    |> String.trim_trailing("%")
-    |> String.replace("\\ ", " ")
+  defp list_syntax?(value) when is_binary(value) do
+    (String.starts_with?(value, "(") and String.ends_with?(value, ")")) or
+      (String.starts_with?(value, "[") and String.ends_with?(value, "]"))
   end
 
-  defp unwrap_like(value), do: value
+  defp unwrap_contains_like("%" <> rest) do
+    if String.ends_with?(rest, "%") do
+      inner = binary_part(rest, 0, byte_size(rest) - 1)
+      if inner == "", do: :error, else: {:ok, String.replace(inner, "\\ ", " ")}
+    else
+      :error
+    end
+  end
+
+  defp unwrap_contains_like(_value), do: :error
 
   defp parse_filter_field(field) when is_binary(field) do
     field = String.trim(field)
@@ -794,40 +835,53 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
     end
   end
 
-  defp parse_filter_value(negated, value, field) do
-    value = String.trim(value)
-    value = maybe_unquote(value)
+  defp parse_filter_value(negated, raw_value, field) do
+    value = maybe_unquote(raw_value)
 
     cond do
-      String.starts_with?(value, "(") and String.ends_with?(value, ")") ->
+      String.starts_with?(raw_value, "(") and String.ends_with?(raw_value, ")") ->
         inner =
-          value
+          raw_value
           |> String.trim_leading("(")
           |> String.trim_trailing(")")
           |> String.replace("\\ ", " ")
 
         op = if negated, do: "not_equals", else: "equals"
-        {op, inner}
+        {:ok, op, inner}
 
       String.starts_with?(value, ">=") ->
-        {"gte", String.replace_prefix(value, ">=", "")}
+        if negated,
+          do: {:error, :invalid_filter},
+          else: {:ok, "gte", String.replace_prefix(value, ">=", "")}
 
       String.starts_with?(value, "<=") ->
-        {"lte", String.replace_prefix(value, "<=", "")}
+        if negated,
+          do: {:error, :invalid_filter},
+          else: {:ok, "lte", String.replace_prefix(value, "<=", "")}
 
       String.starts_with?(value, ">") ->
-        {"gt", String.replace_prefix(value, ">", "")}
+        if negated,
+          do: {:error, :invalid_filter},
+          else: {:ok, "gt", String.replace_prefix(value, ">", "")}
 
       String.starts_with?(value, "<") ->
-        {"lt", String.replace_prefix(value, "<", "")}
+        if negated,
+          do: {:error, :invalid_filter},
+          else: {:ok, "lt", String.replace_prefix(value, "<", "")}
 
       field != "search" and String.contains?(value, "%") ->
-        op = if negated, do: "not_contains", else: "contains"
-        {op, unwrap_like(value)}
+        case unwrap_contains_like(value) do
+          {:ok, unwrapped} ->
+            op = if negated, do: "not_contains", else: "contains"
+            {:ok, op, unwrapped}
+
+          :error ->
+            {:error, :unsupported_wildcard}
+        end
 
       true ->
         op = if negated, do: "not_equals", else: "equals"
-        {op, String.replace(value, "\\ ", " ")}
+        {:ok, op, String.replace(value, "\\ ", " ")}
     end
   end
 
@@ -964,6 +1018,17 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
     filters
     |> Enum.map(&Map.get(&1, "field"))
     |> Enum.reject(fn field -> is_nil(field) or field in allowed end)
+  end
+
+  defp validate_non_list_fields(entity, filters) do
+    non_list_fields = get_non_list_fields(entity)
+
+    invalid? =
+      Enum.any?(filters, fn filter ->
+        Map.get(filter, "list?", false) and Map.get(filter, "field") in non_list_fields
+      end)
+
+    if invalid?, do: {:error, :invalid_filter}, else: :ok
   end
 
   defp normalize_filters(entity, filters) when is_list(filters) do

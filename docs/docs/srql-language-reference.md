@@ -98,13 +98,17 @@ Notes:
   - `cidr:` — either endpoint in a CIDR
   - Prefer these over inventing `(src_* OR dst_*)` syntax
 - **Ranges** are expressed by repeating a numeric field with two comparison bounds:
-  `usage_percent:>80 usage_percent:<95`.
+  `usage_percent:>80 usage_percent:<95`. For rows with a recorded value, use the
+  opposite comparison (`<=`/`>` or `>=`/`<`) to express the complement of an upper
+  or lower bound; rows with a missing (`NULL`) value match neither bound. A
+  leading `!` on a comparison filter is rejected.
 - List filters accept at most 200 values.
 
 ## Wildcards
 
-`%` is the wildcard character for string matching. It matches any run of characters
-and emits a case-insensitive `ILIKE` (or `NOT ILIKE` when negated).
+`%` matches any run of characters in fields that support wildcard filtering.
+Wildcard matches are case-insensitive. Prefix the field name with `!` to negate
+the match.
 
 ```srql
 in:devices hostname:router-%      # starts with "router-"
@@ -937,9 +941,22 @@ and `other:true` are rejected. `time:` filters `time`.
 | `caida_leak_inference` | text (`=`, `!=`, `%`, list) | Route-leak inference classification |
 | `watchlist_id` | text (`=`, `!=`, `%`, list) | Matching watchlist identifier |
 | `client_label` | text (`=`, `!=`, `%`, list) | Watchlist label |
+| `pathsense_score` | finite float (`=`, `!=`, `>`, `>=`, `<`, `<=`) | Horizon PathSense AS-path plausibility score |
+| `pathsense_band` | text (`=`, `!=`, `%`, list) | Horizon PathSense plausibility band (e.g. `unusual`, `typical`, `reference`) |
+| `pathsense_model_date` | text (`=`, `!=`, `%`, list) | Horizon PathSense model date, typically in `YYYYMMDD` form |
 
-Sortable fields: `time` (default, descending), `kind`, `level`, `origin_asn`.
-Unsupported sort fields are rejected.
+PathSense fields can be absent, including on older events. A zero score is a
+recorded value. Score filters accept a single number. Ordered comparisons
+(`<`, `<=`, `>`, `>=`) match only rows with a recorded score, whereas negated
+equality (`!pathsense_score:0`) also matches rows with a missing score.
+
+In scalar text patterns for this entity, `%` is a wildcard. Underscores and
+backslashes match literally. For example, `client_label:%core_edge%` matches
+labels containing `core_edge`, including case variants.
+
+Sortable fields are `time` (default, descending), `kind`, `level`, `origin_asn`,
+and `pathsense_score`. The engine appends descending `time` and `event_id` as
+tie-breakers when those fields are absent from the ordering.
 
 ```text
 in:horizon_bgp kind:(hijack,watchlist) prefix:198.51.100.0/24 origin_asn:64512 time:last_24h

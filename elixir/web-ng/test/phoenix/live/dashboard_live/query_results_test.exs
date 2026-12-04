@@ -75,6 +75,103 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.QueryResultsTest do
     assert socket.assigns.query_results == []
   end
 
+  test "preserves ordered viz columns beyond 10 columns and keeps 10-column default when viz is absent" do
+    ordered_cols = for idx <- 1..15, do: "col_#{String.pad_leading(Integer.to_string(idx), 2, "0")}"
+    row = Map.new(ordered_cols, fn col -> {col, "val_#{col}"} end)
+    viz = %{"columns" => Enum.map(ordered_cols, &%{"name" => &1})}
+
+    with_viz_html =
+      render_component(&QueryResults.render/1,
+        rows: [row],
+        srql: %{error: nil, pagination: %{}, query: "in:horizon_bgp limit:5", viz: viz},
+        limit: 5,
+        current_page: 1,
+        timezone: "Etc/UTC"
+      )
+
+    with_viz_headers =
+      with_viz_html
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.query("#dashboard-query-table thead th")
+      |> Enum.map(&(&1 |> LazyHTML.text() |> String.trim()))
+
+    assert with_viz_headers == ordered_cols
+
+    without_viz_html =
+      render_component(&QueryResults.render/1,
+        rows: [row],
+        srql: %{error: nil, pagination: %{}, query: "in:horizon_bgp limit:5"},
+        limit: 5,
+        current_page: 1,
+        timezone: "Etc/UTC"
+      )
+
+    without_viz_headers =
+      without_viz_html
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.query("#dashboard-query-table thead th")
+      |> Enum.map(&(&1 |> LazyHTML.text() |> String.trim()))
+
+    assert length(without_viz_headers) == 10
+  end
+
+  test "falls back to row keys when viz columns do not cover aggregate or projected row shape" do
+    devices_viz = %{
+      "columns" => [
+        %{"name" => "uid"},
+        %{"name" => "hostname"},
+        %{"name" => "ip"},
+        %{"name" => "device_type"}
+      ]
+    }
+
+    aggregate_html =
+      render_component(&QueryResults.render/1,
+        rows: [%{"type" => "router", "total" => 5}],
+        srql: %{
+          error: nil,
+          pagination: %{},
+          query: "in:devices stats:count() as total by type",
+          viz: devices_viz
+        },
+        limit: 10,
+        current_page: 1,
+        timezone: "Etc/UTC"
+      )
+
+    aggregate_doc = LazyHTML.from_fragment(aggregate_html)
+
+    aggregate_headers =
+      aggregate_doc
+      |> LazyHTML.query("#dashboard-query-table thead th")
+      |> Enum.map(&(&1 |> LazyHTML.text() |> String.trim()))
+
+    assert Enum.sort(aggregate_headers) == ["total", "type"]
+    refute "uid" in aggregate_headers
+    refute "hostname" in aggregate_headers
+    assert LazyHTML.text(LazyHTML.query(aggregate_doc, "#dashboard-query-table tbody")) =~ "router"
+    assert LazyHTML.text(LazyHTML.query(aggregate_doc, "#dashboard-query-table tbody")) =~ "5"
+
+    ignored_alias_viz = %{"columns" => [%{"field" => "wrong"}, %{name: "also_wrong"}, :atom_col]}
+
+    alias_html =
+      render_component(&QueryResults.render/1,
+        rows: [%{"event_id" => "evt-1", "pathsense_band" => "unusual"}],
+        srql: %{error: nil, pagination: %{}, query: "in:horizon_bgp limit:5", viz: ignored_alias_viz},
+        limit: 5,
+        current_page: 1,
+        timezone: "Etc/UTC"
+      )
+
+    alias_headers =
+      alias_html
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.query("#dashboard-query-table thead th")
+      |> Enum.map(&(&1 |> LazyHTML.text() |> String.trim()))
+
+    assert Enum.sort(alias_headers) == ["event_id", "pathsense_band"]
+  end
+
   defp load_query(socket \\ connected_socket()) do
     {:noreply, socket} = Index.handle_params(%{"q" => @query}, "/dashboard?#{URI.encode_query(%{"q" => @query})}", socket)
     socket
