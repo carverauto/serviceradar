@@ -609,8 +609,6 @@ defmodule ServiceRadarWebNGWeb.EventLive.ShowTest do
     def event_fixture("dns-rpz-1"), do: dns_rpz_event()
     def event_fixture("snmp-anomaly-1"), do: snmp_anomaly_event()
     def event_fixture("capacity-forecast-1"), do: capacity_forecast_event()
-    def event_fixture("horizon-bgp-pathsense-1"), do: horizon_bgp_pathsense_event()
-    def event_fixture("horizon-bgp-no-pathsense-1"), do: horizon_bgp_no_pathsense_event()
     def event_fixture(_id), do: proxmox_event()
 
     @impl true

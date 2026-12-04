@@ -524,3 +524,57 @@ fn horizon_bgp_negated_pathsense_score_preserves_null_rows() {
         );
     }
 }
+
+#[test]
+fn horizon_bgp_like_escapes_underscore_and_backslash_while_preserving_percent() {
+    let pos = translate_starrocks(
+        r#"in:horizon_bgp client_label:%core_edge% caida_leak_inference:%valley_free% pathsense_band:%foo_bar% limit:5"#,
+    )
+    .expect("positive LIKE with underscores should translate");
+    assert!(
+        pos.sql
+            .contains(r"LOWER(`client_label`) LIKE '%core\\_edge%'"),
+        "expected escaped underscore in LIKE, got: {}",
+        pos.sql
+    );
+    assert!(
+        pos.sql
+            .contains(r"LOWER(`caida_leak_inference`) LIKE '%valley\\_free%'"),
+        "expected escaped underscore in LIKE, got: {}",
+        pos.sql
+    );
+    assert!(
+        pos.sql
+            .contains(r"LOWER(`pathsense_band`) LIKE '%foo\\_bar%'"),
+        "expected escaped underscore in LIKE, got: {}",
+        pos.sql
+    );
+
+    let neg = translate_starrocks("in:horizon_bgp !client_label:%core_edge% limit:5")
+        .expect("negated LIKE with underscore should translate");
+    assert!(
+        neg.sql.contains(
+            r"(`client_label` IS NULL OR LOWER(`client_label`) NOT LIKE '%core\\_edge%')"
+        ),
+        "expected escaped underscore in NOT LIKE, got: {}",
+        neg.sql
+    );
+
+    let backslash = translate_starrocks(r#"in:horizon_bgp client_label:"%a\\b%" limit:5"#)
+        .expect("LIKE with literal backslash should translate");
+    assert!(
+        backslash
+            .sql
+            .contains(r"LOWER(`client_label`) LIKE '%a\\\\b%'"),
+        "expected double-escaped backslash in LIKE, got: {}",
+        backslash.sql
+    );
+
+    let exact = translate_starrocks("in:horizon_bgp client_label:core_edge limit:5")
+        .expect("exact match with underscore should not escape underscore");
+    assert!(
+        exact.sql.contains("`client_label` = 'core_edge'"),
+        "exact equality must not escape underscore, got: {}",
+        exact.sql
+    );
+}

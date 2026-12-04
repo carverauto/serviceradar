@@ -2285,9 +2285,6 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
       falco_event?(event) ->
         "falco"
 
-      horizon_bgp_event?(event) ->
-        "horizon-bgp"
-
       is_binary(log_name) and String.contains?(log_name, "oban") ->
         "oban"
 
@@ -2640,6 +2637,9 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
     raw = decode_json_map(map_value(event, "raw_data"))
     maps = [unmapped, raw]
 
+    {prefix_keys, origin_asn_keys, as_path_keys} =
+      horizon_bgp_route_keys(map_value(event, "log_name"))
+
     pathsense_band = first_bgp_string(maps, ["pathsense_band"])
 
     pathsense_score =
@@ -2648,9 +2648,9 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
     pathsense_model_date = first_bgp_string(maps, ["pathsense_model_date"])
 
     %{
-      prefix: first_bgp_string(maps, ["covering_prefix", "observed_prefix", "prefix"]),
-      origin_asn: format_bgp_asn(first_bgp_value(maps, ["origin_asn", "observed_origin_asn"])),
-      as_path: format_bgp_as_path(first_bgp_value(maps, ["as_path", "observed_as_path"])),
+      prefix: first_bgp_string(maps, prefix_keys),
+      origin_asn: format_bgp_asn(first_bgp_value(maps, origin_asn_keys)),
+      as_path: format_bgp_as_path(first_bgp_value(maps, as_path_keys)),
       rpki_status: first_bgp_string(maps, ["rpki_status"]),
       leak_inference: first_bgp_string(maps, ["caida_leak_inference"]),
       watchlist_id: first_bgp_string(maps, ["watchlist_id"]),
@@ -2662,6 +2662,14 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
         not blank?(pathsense_band) or not blank?(pathsense_score) or
           not blank?(pathsense_model_date)
     }
+  end
+
+  defp horizon_bgp_route_keys("horizon.bgp_watchlist") do
+    {["observed_prefix"], ["observed_origin_asn"], ["observed_as_path"]}
+  end
+
+  defp horizon_bgp_route_keys(_log_name) do
+    {["covering_prefix", "prefix"], ["origin_asn"], ["as_path"]}
   end
 
   defp decode_json_map(%{} = map), do: map

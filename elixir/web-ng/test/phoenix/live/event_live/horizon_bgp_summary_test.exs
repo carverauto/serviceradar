@@ -102,6 +102,50 @@ defmodule ServiceRadarWebNGWeb.EventLive.HorizonBgpSummaryTest do
 
       assert huge_float_facts.pathsense_score == "1.0e300"
     end
+
+    test "selects observed route fields for horizon.bgp_watchlist and covering fields for horizon.bgp_anomaly" do
+      watchlist_event = %{
+        "log_name" => "horizon.bgp_watchlist",
+        "unmapped" => %{
+          "covering_prefix" => "192.0.2.0/24",
+          "observed_prefix" => "192.0.2.128/25",
+          "origin_asn" => 64_512,
+          "observed_origin_asn" => 64_555,
+          "as_path" => [64_500, 64_512],
+          "observed_as_path" => [64_501, 64_555],
+          "pathsense_band" => "unusual",
+          "pathsense_score" => 0.81
+        }
+      }
+
+      watchlist_facts = Show.horizon_bgp_facts(watchlist_event)
+      assert watchlist_facts.prefix == "192.0.2.128/25"
+      assert watchlist_facts.origin_asn == "AS64555"
+      assert watchlist_facts.as_path == "64501 → 64555"
+
+      watchlist_html = render_component(&Show.horizon_bgp_summary/1, event: watchlist_event)
+      assert watchlist_html =~ "192.0.2.128/25"
+      refute watchlist_html =~ "192.0.2.0/24"
+      assert watchlist_html =~ "AS64555"
+      assert watchlist_html =~ "64501 → 64555"
+
+      anomaly_facts =
+        Show.horizon_bgp_facts(%{
+          "log_name" => "horizon.bgp_anomaly",
+          "unmapped" => %{
+            "covering_prefix" => "198.51.100.0/24",
+            "observed_prefix" => "198.51.100.128/25",
+            "origin_asn" => 64_512,
+            "observed_origin_asn" => 64_555,
+            "as_path" => [64_500, 64_512],
+            "observed_as_path" => [64_501, 64_555]
+          }
+        })
+
+      assert anomaly_facts.prefix == "198.51.100.0/24"
+      assert anomaly_facts.origin_asn == "AS64512"
+      assert anomaly_facts.as_path == "64500 → 64512"
+    end
   end
 
   describe "horizon_bgp_summary/1" do

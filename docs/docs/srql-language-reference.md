@@ -98,8 +98,10 @@ Notes:
   - `cidr:` — either endpoint in a CIDR
   - Prefer these over inventing `(src_* OR dst_*)` syntax
 - **Ranges** are expressed by repeating a numeric field with two comparison bounds:
-  `usage_percent:>80 usage_percent:<95`. Use the opposite comparison to express
-  the complement of a bound. A leading `!` on a comparison filter is rejected.
+  `usage_percent:>80 usage_percent:<95`. For rows with a recorded value, use the
+  opposite comparison (`<=`/`>` or `>=`/`<`) to express the complement of an upper
+  or lower bound; rows with a missing (`NULL`) value match neither bound. A
+  leading `!` on a comparison filter is rejected.
 - List filters accept at most 200 values.
 
 ## Wildcards
@@ -943,8 +945,9 @@ and `other:true` are rejected. `time:` filters `time`.
 | `pathsense_model_date` | text (`=`, `!=`, `%`, list) | Horizon PathSense model date (`YYYYMMDD`) |
 
 PathSense fields can be absent, including on older events. A zero score is a
-recorded value. Score filters accept a single number. Inequality
-(`!pathsense_score:0`) also matches rows with a missing score.
+recorded value. Score filters accept a single number. Ordered comparisons
+(`<`, `<=`, `>`, `>=`) match only rows with a recorded score, whereas negated
+equality (`!pathsense_score:0`) also matches rows with a missing score.
 
 Sortable fields are `time` (default, descending), `kind`, `level`, `origin_asn`,
 and `pathsense_score`. The engine appends descending `time` and `event_id` as

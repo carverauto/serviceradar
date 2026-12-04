@@ -297,7 +297,7 @@ defmodule ServiceRadar.EventWriter.HorizonProjectionTest do
           "log_provider" => "horizon.bgp_anomalies",
           "unmapped" => %{
             "event_id" => "bgp-ps-2",
-            "covering_prefix" => "198.51.101.0/24",
+            "covering_prefix" => "192.0.2.0/24",
             "pathsense_score" => "0.0",
             "pathsense_band" => "  reference  ",
             "pathsense_model_date" => "   "

@@ -780,11 +780,15 @@ fn text_filter_sql(column: &str, filter: &Filter, keep_null: bool) -> Result<Str
         )),
         FilterOp::Like => format!(
             "LOWER({column}) LIKE {}",
-            sql_literal(&filter.value.as_scalar()?.to_lowercase())
+            sql_literal(&escape_like_pattern(
+                &filter.value.as_scalar()?.to_lowercase()
+            ))
         ),
         FilterOp::NotLike => negation(format!(
             "LOWER({column}) NOT LIKE {}",
-            sql_literal(&filter.value.as_scalar()?.to_lowercase())
+            sql_literal(&escape_like_pattern(
+                &filter.value.as_scalar()?.to_lowercase()
+            ))
         )),
         FilterOp::In => format!(
             "{column} IN ({})",
@@ -3143,6 +3147,18 @@ pub(super) fn sql_literal(value: &str) -> String {
             .replace('\0', "\\0")
             .replace('\'', "''")
     )
+}
+
+fn escape_like_pattern(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '\\' => escaped.push_str("\\\\"),
+            '_' => escaped.push_str("\\_"),
+            _ => escaped.push(ch),
+        }
+    }
+    escaped
 }
 
 fn device_scope_sql(plan: &QueryPlan, filter: &Filter) -> Result<String> {

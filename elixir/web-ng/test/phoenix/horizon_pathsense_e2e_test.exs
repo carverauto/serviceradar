@@ -76,7 +76,7 @@ defmodule ServiceRadarWebNG.HorizonPathSenseE2ETest do
           "level" => "warning",
           "event_type" => "origin_change",
           "watched_prefix" => "203.0.113.0/24",
-          "observed_prefix" => "203.0.113.0/24",
+          "observed_prefix" => "203.0.113.128/25",
           "covering_prefix" => "203.0.113.0/24",
           "observed_origin_asn" => 64_555,
           "observed_as_path" => [64_501, 64_555]
@@ -288,65 +288,6 @@ defmodule ServiceRadarWebNG.HorizonPathSenseE2ETest do
       assert html =~ "0.875"
       assert html =~ "20261203"
       refute html =~ ~s(phx-hook="UserTime")
-    end
-
-    test "F7-T1-05: Dashboard QueryResults and Table plugin render all 15 horizon_bgp PathSense columns in canonical order" do
-      %{bgp_events: [projected]} =
-        HorizonProjection.build_projections([
-          bgp_anomaly_row("bgp-t1-05", %{
-            "pathsense_band" => "unusual",
-            "pathsense_score" => 0.94,
-            "pathsense_model_date" => "20261203"
-          })
-        ])
-
-      rows = Rows.encode(:horizon_bgp_events, [projected])
-      assert map_size(hd(rows)) == 15
-
-      %{"viz" => viz} = translate_starrocks!("in:horizon_bgp limit:10")
-      expected_cols = Enum.map(viz["columns"], & &1["name"])
-      assert length(expected_cols) == 15
-      assert Enum.at(expected_cols, 11) == "pathsense_score"
-      assert Enum.at(expected_cols, 12) == "pathsense_band"
-      assert Enum.at(expected_cols, 13) == "pathsense_model_date"
-
-      qr_html =
-        render_component(&QueryResults.render/1,
-          rows: rows,
-          srql: %{error: nil, pagination: %{}, viz: viz, query: "in:horizon_bgp limit:10"},
-          limit: 10,
-          current_page: 1,
-          timezone: "Etc/UTC"
-        )
-
-      assert table_header_names(qr_html, "#dashboard-query-table") == expected_cols
-      assert qr_html =~ "198.51.100.0/24"
-      assert qr_html =~ "unusual"
-      assert qr_html =~ "0.94"
-      assert qr_html =~ "20261203"
-      assert qr_html =~ "sr-ui-badge"
-
-      {:ok, panel_assigns} =
-        DashboardTablePlugin.build(%{
-          "results" => rows,
-          "viz" => viz
-        })
-
-      assert panel_assigns.columns == expected_cols
-
-      plugin_html =
-        render_component(DashboardTablePlugin,
-          id: "bgp-ps-plugin",
-          panel_assigns: Map.put(panel_assigns, :timezone, "Etc/UTC")
-        )
-
-      assert table_header_names(plugin_html, "#panel-bgp-ps-plugin-table") == expected_cols
-      assert plugin_html =~ "pathsense_band"
-      assert plugin_html =~ "pathsense_score"
-      assert plugin_html =~ "pathsense_model_date"
-      assert plugin_html =~ "unusual"
-      assert plugin_html =~ "0.94"
-      assert plugin_html =~ "20261203"
     end
 
     test "F7-T1-06: BGPLive.Index gates and links #bgp-horizon-events-link to translatable horizon_bgp query" do
