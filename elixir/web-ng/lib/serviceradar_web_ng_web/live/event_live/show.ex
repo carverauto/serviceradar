@@ -1794,7 +1794,8 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
 
   attr(:event, :map, required: true)
 
-  defp horizon_bgp_summary(assigns) do
+  @doc false
+  def horizon_bgp_summary(assigns) do
     bgp = horizon_bgp_facts(assigns.event)
     eyebrow = if bgp.has_pathsense?, do: "Horizon PathSense", else: "Horizon BGP"
 
@@ -2645,19 +2646,28 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
 
   defp capacity_forecast_event?(_), do: false
 
-  defp horizon_bgp_event?(event) when is_map(event) do
+  @doc false
+  def horizon_bgp_event?(event) when is_map(event) do
     unmapped = decode_json_map(map_value(event, "unmapped"))
     raw = decode_json_map(map_value(event, "raw_data"))
 
     map_value(event, "log_name") in ["horizon.bgp_anomaly", "horizon.bgp_watchlist"] or
-      Enum.any?([unmapped, raw], fn payload ->
-        Enum.any?(["pathsense_band", "pathsense_score"], &(not blank?(map_value(payload, &1))))
-      end)
+      Enum.any?([unmapped, raw], &present_pathsense_payload?/1)
   end
 
-  defp horizon_bgp_event?(_), do: false
+  def horizon_bgp_event?(_), do: false
 
-  defp horizon_bgp_facts(event) when is_map(event) do
+  defp present_pathsense_payload?(payload) when is_map(payload) do
+    present_text?(map_value(payload, "pathsense_band")) or
+      not is_nil(format_pathsense_score(map_value(payload, "pathsense_score")))
+  end
+
+  defp present_text?(val) when is_binary(val), do: String.trim(val) != ""
+  defp present_text?(val) when is_number(val), do: true
+  defp present_text?(_), do: false
+
+  @doc false
+  def horizon_bgp_facts(event) when is_map(event) do
     unmapped = decode_json_map(map_value(event, "unmapped"))
     raw = decode_json_map(map_value(event, "raw_data"))
     maps = [unmapped, raw]
@@ -2698,10 +2708,13 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
     Enum.find_value(maps, fn payload ->
       Enum.find_value(keys, fn key ->
         val = map_value(payload, key)
-        if blank?(val), do: nil, else: val
+        if blank_bgp_value?(val), do: nil, else: val
       end)
     end)
   end
+
+  defp blank_bgp_value?(val) when is_binary(val), do: String.trim(val) == ""
+  defp blank_bgp_value?(val), do: val in [nil, []]
 
   defp first_bgp_string(maps, keys) do
     case first_bgp_value(maps, keys) do
@@ -2732,10 +2745,41 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
   defp format_bgp_asn(_), do: nil
 
   defp format_bgp_as_path(path) when is_list(path) and path != [] do
-    Enum.map_join(path, " → ", &to_string/1)
+    case Enum.flat_map(path, &format_bgp_as_hop/1) do
+      [] -> nil
+      hops -> Enum.join(hops, " → ")
+    end
   end
 
   defp format_bgp_as_path(_), do: nil
+
+  defp format_bgp_as_hop(nil), do: []
+  defp format_bgp_as_hop(hop) when is_integer(hop), do: [Integer.to_string(hop)]
+  defp format_bgp_as_hop(hop) when is_float(hop), do: [to_string(hop)]
+
+  defp format_bgp_as_hop(hop) when is_binary(hop) do
+    trimmed = String.trim(hop)
+    if trimmed == "", do: [], else: [trimmed]
+  end
+
+  defp format_bgp_as_hop(%{} = hop) do
+    case first_bgp_value([hop], ["asn", "as"]) do
+      nil -> [inspect(hop)]
+      asn -> format_bgp_as_hop_scalar(asn, hop)
+    end
+  end
+
+  defp format_bgp_as_hop(hop), do: [inspect(hop)]
+
+  defp format_bgp_as_hop_scalar(asn, _hop) when is_integer(asn), do: [Integer.to_string(asn)]
+  defp format_bgp_as_hop_scalar(asn, _hop) when is_float(asn), do: [to_string(asn)]
+
+  defp format_bgp_as_hop_scalar(asn, hop) when is_binary(asn) do
+    trimmed = String.trim(asn)
+    if trimmed == "", do: [inspect(hop)], else: [trimmed]
+  end
+
+  defp format_bgp_as_hop_scalar(_asn, hop), do: [inspect(hop)]
 
   defp format_pathsense_score(val) when is_float(val), do: format_pathsense_float(val)
   defp format_pathsense_score(val) when is_integer(val), do: format_pathsense_float(val * 1.0)

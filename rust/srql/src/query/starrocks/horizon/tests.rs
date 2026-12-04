@@ -377,3 +377,18 @@ fn horizon_isp_accountability_emits_day_partition_bounds_matching_time_window() 
         .expect("unbounded query should translate");
     assert!(!unbounded.sql.contains(" WHERE "));
 }
+
+#[test]
+fn horizon_bgp_promotes_text_wildcards_to_like() {
+    let resp = translate_starrocks(
+        "in:horizon_bgp pathsense_band:%usu% !pathsense_model_date:%2025% kind:%leak% rpki_status:%invalid%",
+    )
+    .expect("wildcard filters on horizon_bgp text fields should translate");
+
+    assert!(resp.sql.contains("LOWER(`pathsense_band`) LIKE '%usu%'"));
+    assert!(resp.sql.contains(
+        "(`pathsense_model_date` IS NULL OR LOWER(`pathsense_model_date`) NOT LIKE '%2025%')"
+    ));
+    assert!(resp.sql.contains("LOWER(`kind`) LIKE '%leak%'"));
+    assert!(resp.sql.contains("LOWER(`rpki_status`) LIKE '%invalid%'"));
+}

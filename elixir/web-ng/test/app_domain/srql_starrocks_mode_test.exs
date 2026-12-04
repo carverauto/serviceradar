@@ -2,9 +2,11 @@ defmodule ServiceRadarWebNG.SRQLStarRocksModeTest do
   use ExUnit.Case, async: false
 
   alias ServiceRadar.Analytics.StarRocks
+  alias ServiceRadarSRQL.Native
   alias ServiceRadarWebNG.SRQL
   alias ServiceRadarWebNGWeb.DashboardLive.Data
   alias ServiceRadarWebNGWeb.DashboardLive.Window
+  alias ServiceRadarWebNGWeb.SRQL.Catalog
 
   @moduletag :db_free
 
@@ -757,10 +759,29 @@ defmodule ServiceRadarWebNG.SRQLStarRocksModeTest do
 
       for entity <- ~w(horizon_outages horizon_bgp horizon_zombies horizon_paths) do
         assert {:error, reason} =
-                 ServiceRadarSRQL.Native.translate("in:#{entity} limit:5", nil, nil, nil, nil)
+                 Native.translate("in:#{entity} limit:5", nil, nil, nil, nil)
 
         assert to_string(reason) =~ "StarRocks"
       end
+    end
+
+    test "translates horizon_bgp % wildcards to LIKE SQL" do
+      query =
+        "in:horizon_bgp pathsense_band:%usu% !pathsense_model_date:%2025% " <>
+          "kind:%leak% rpki_status:%invalid% limit:10"
+
+      assert {:ok, json} = Native.translate(query, nil, nil, nil, "starrocks")
+      %{"sql" => sql} = Jason.decode!(json)
+
+      assert sql =~ "LOWER(`pathsense_band`) LIKE '%usu%'"
+      assert sql =~ "LOWER(`pathsense_model_date`) NOT LIKE '%2025%'"
+      assert sql =~ "LOWER(`kind`) LIKE '%leak%'"
+      assert sql =~ "LOWER(`rpki_status`) LIKE '%invalid%'"
+    end
+
+    test "keeps Catalog default_filter_op exact for horizon_bgp PathSense fields" do
+      assert Catalog.default_filter_op("horizon_bgp", "pathsense_band") == "equals"
+      assert Catalog.default_filter_op("horizon_bgp", "pathsense_model_date") == "equals"
     end
   end
 

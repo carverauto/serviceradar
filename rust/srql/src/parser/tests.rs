@@ -391,6 +391,39 @@ fn promotes_vulnerability_assessment_text_wildcards_to_like() {
 }
 
 #[test]
+fn promotes_horizon_bgp_text_wildcards_to_like() {
+    for field in [
+        "caida_leak_inference",
+        "client_label",
+        "event_id",
+        "kind",
+        "level",
+        "pathsense_band",
+        "pathsense_model_date",
+        "prefix",
+        "rpki_status",
+        "watchlist_id",
+    ] {
+        let query = format!("in:horizon_bgp {field}:%needle%");
+        let ast = parse(&query).unwrap();
+        assert!(
+            matches!(ast.filters[0].op, FilterOp::Like),
+            "{field} must promote % wildcard to Like: {query}"
+        );
+
+        let negated_query = format!("in:horizon_bgp !{field}:%needle%");
+        let negated_ast = parse(&negated_query).unwrap();
+        assert!(
+            matches!(negated_ast.filters[0].op, FilterOp::NotLike),
+            "{field} must promote negated % wildcard to NotLike: {negated_query}"
+        );
+    }
+
+    let exact = parse("in:horizon_bgp pathsense_band:unusual").unwrap();
+    assert!(matches!(exact.filters[0].op, FilterOp::Eq));
+}
+
+#[test]
 fn rejects_cpes_as_an_advisory_entity_alias() {
     let err = parse("in:cpes limit:1").unwrap_err();
     assert!(
