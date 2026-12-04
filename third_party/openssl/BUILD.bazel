@@ -167,7 +167,14 @@ install -D -m 0755 "$$work/debs"/usr/lib/*-linux-gnu/libcrypto.so.3 "$$layer/app
 install -D -m 0755 "$$work/debs"/usr/lib/*-linux-gnu/libssl.so.3 "$$layer/app/openssl/lib/libssl.so.3"
 install -D -m 0755 "$$work/debs"/usr/lib/*-linux-gnu/ossl-modules/legacy.so "$$layer/app/openssl/modules/legacy.so"
 install -D -m 0644 "$$work/debs/usr/share/doc/libssl3t64/copyright" "$$layer/app/openssl/copyright"
-tar --sort=name --mtime=@0 --owner=0 --group=0 -cf "$@" -C "$$layer" .
+tar --sort=name --mtime=@0 --owner=0 --group=0 -cf "$@" -C "$$layer" \
+  app/bin/openssl \
+  app/lib/crypto-5.10.1/priv/lib/crypto.so \
+  app/lib/crypto-5.10.1/priv/lib/crypto_callback.so \
+  app/openssl/copyright \
+  app/openssl/lib/libcrypto.so.3 \
+  app/openssl/lib/libssl.so.3 \
+  app/openssl/modules/legacy.so
 """,
     target_compatible_with = ["@platforms//os:linux"],
     visibility = ["//visibility:public"],

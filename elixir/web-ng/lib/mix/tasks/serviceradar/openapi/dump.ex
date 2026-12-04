@@ -30,6 +30,8 @@ defmodule Mix.Tasks.Serviceradar.Openapi.Dump do
   use Boundary, top_level?: true, check: [in: false, out: false]
   use Mix.Task
 
+  alias ServiceRadar.JSONDocument
+
   @default_relative_path "priv/static/openapi.json"
 
   @impl Mix.Task
@@ -50,6 +52,15 @@ defmodule Mix.Tasks.Serviceradar.Openapi.Dump do
       check(path, json)
     else
       write(path, json)
+    end
+  end
+
+  @spec decode_document(binary()) :: {:ok, map()} | {:error, term()}
+  def decode_document(json) when is_binary(json) do
+    case Jason.decode(json, objects: :ordered_objects) do
+      {:ok, %Jason.OrderedObject{} = object} -> JSONDocument.to_map(object, arrays: true)
+      {:ok, _non_object} -> {:error, :expected_json_object}
+      {:error, _reason} = error -> error
     end
   end
 
@@ -84,8 +95,9 @@ defmodule Mix.Tasks.Serviceradar.Openapi.Dump do
           """)
       end
 
-    # JSON object key order can differ across Erlang runtimes.
-    if Jason.decode(committed) === {:ok, Jason.decode!(json)} do
+    {:ok, expected} = decode_document(json)
+
+    if decode_document(committed) === {:ok, expected} do
       Mix.shell().info("OpenAPI spec #{Path.relative_to_cwd(path)} is up to date.")
     else
       Mix.raise("""
