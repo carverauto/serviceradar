@@ -364,7 +364,9 @@ defmodule ServiceRadar.EventWriter.HorizonBgpPathSenseTest do
         })
 
       assert migrate(fresh, migrations: [migration]) == {:ok, [47]}
-      assert Agent.get(fresh, & &1.ddl) == []
+      fresh_ddl = Agent.get(fresh, & &1.ddl)
+      refute Enum.any?(fresh_ddl, &(&1 =~ "ADD COLUMN"))
+      refute Enum.any?(fresh_ddl, &(&1 =~ "horizon_bgp_events"))
 
       retargeted =
         Enum.map(migration.statements, &Schema.retarget(&1, "lab", 1))

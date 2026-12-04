@@ -980,6 +980,40 @@ defmodule ServiceRadar.Analytics.StarRocks.RowsTest do
       assert absent["pathsense_band"] == nil
       assert absent["pathsense_model_date"] == nil
     end
+
+    test "Horizon BGP PathSense VARCHAR(32) fields past 32 bytes are stored as NULL and counted" do
+      handler = {__MODULE__, :horizon_bgp_scalar_invalid, System.unique_integer()}
+      parent = self()
+
+      :telemetry.attach(
+        handler,
+        [:serviceradar, :starrocks, :horizon_bgp_events, :scalar_invalid],
+        fn event, measurements, metadata, _ -> send(parent, {event, measurements, metadata}) end,
+        nil
+      )
+
+      on_exit(fn -> :telemetry.detach(handler) end)
+
+      assert [%{"pathsense_band" => nil, "pathsense_model_date" => nil}] =
+               Rows.encode(:horizon_bgp_events, [
+                 horizon_bgp_row(%{
+                   pathsense_band: String.duplicate("b", 33),
+                   pathsense_model_date: String.duplicate("2", 33)
+                 })
+               ])
+
+      assert_received {
+        [:serviceradar, :starrocks, :horizon_bgp_events, :scalar_invalid],
+        %{bytes: 33, max_bytes: 32},
+        %{field: "pathsense_band"}
+      }
+
+      assert_received {
+        [:serviceradar, :starrocks, :horizon_bgp_events, :scalar_invalid],
+        %{bytes: 33, max_bytes: 32},
+        %{field: "pathsense_model_date"}
+      }
+    end
   end
 
   # The column list of the shipped CREATE, so an encoder that misses or

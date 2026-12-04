@@ -250,8 +250,10 @@ defmodule ServiceRadar.Analytics.StarRocks.Rows do
       "watchlist_id" => stringify(value(row, :watchlist_id)),
       "client_label" => stringify(value(row, :client_label)),
       "pathsense_score" => value(row, :pathsense_score),
-      "pathsense_band" => stringify(value(row, :pathsense_band)),
-      "pathsense_model_date" => stringify(value(row, :pathsense_model_date)),
+      "pathsense_band" =>
+        identifier(:horizon_bgp_events, :pathsense_band, value(row, :pathsense_band)),
+      "pathsense_model_date" =>
+        identifier(:horizon_bgp_events, :pathsense_model_date, value(row, :pathsense_model_date)),
       "raw_data" => json_document(value(row, :raw_data)) || %{}
     }
   end
@@ -583,6 +585,7 @@ defmodule ServiceRadar.Analytics.StarRocks.Rows do
     bmp_routing_events: %{router_id: 256, router_ip: 64, peer_ip: 64, prefix: 128},
     events: %{src_endpoint_ip: 64, trace_id: 64, span_id: 64},
     flow_attribution_observations: %{agent_id: 256, container_id: 256},
+    horizon_bgp_events: %{pathsense_band: 32, pathsense_model_date: 32},
     logs: %{trace_id: 64, span_id: 64, source_ip: 64},
     otel_traces: %{trace_id: 32, span_id: 16, parent_span_id: 16}
   }
