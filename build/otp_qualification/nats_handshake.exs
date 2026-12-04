@@ -1,5 +1,9 @@
 defmodule NatsHandshake do
+  alias Gnat.Jetstream.API.Consumer, as: JetstreamConsumerApi
+  alias ServiceRadar.NATS.JetstreamConsumer
+
   @stream "QUALIFICATION"
+  @consumer "qualification-pull"
   @subject "qualification.hybrid"
 
   def run do
@@ -88,21 +92,56 @@ defmodule NatsHandshake do
       false = first == second
       check_hybrid(second)
 
-      %{"config" => %{"name" => @stream}} =
-        request(second, "$JS.API.STREAM.CREATE.#{@stream}", %{
-          name: @stream,
-          subjects: [@subject],
-          storage: "memory"
-        })
+      {:ok, %{stream_name: @stream, consumer_name: @consumer}} =
+        JetstreamConsumer.ensure_durable(second,
+          stream_name: @stream,
+          consumer_name: @consumer,
+          filter_subject: @subject,
+          deliver_policy: :all,
+          stream_storage: "memory",
+          stream_replicas: 1
+        )
 
       %{"stream" => @stream, "seq" => 1} = request(second, @subject, %{check: "hybrid"})
 
-      %{"message" => %{"subject" => @subject, "data" => data}} =
-        request(second, "$JS.API.STREAM.MSG.GET.#{@stream}", %{seq: 1})
+      pull_subject = "_INBOX.qualification.#{:erlang.unique_integer([:positive])}"
+      {:ok, sid} = Gnat.sub(second, self(), pull_subject)
 
-      %{"check" => "hybrid"} = data |> Base.decode64!() |> Jason.decode!()
+      try do
+        :ok =
+          JetstreamConsumerApi.request_next_message(
+            second,
+            @stream,
+            @consumer,
+            pull_subject,
+            nil,
+            batch: 1,
+            expires: 5_000_000_000
+          )
 
-      IO.puts("Packaged Gnat negotiated X25519MLKEM768 on connect and reconnect and passed the JetStream round trip")
+        message =
+          receive do
+            {:msg, %{sid: ^sid, topic: @subject, body: body, reply_to: reply_to} = msg}
+            when is_binary(body) and is_binary(reply_to) ->
+              false = Map.has_key?(msg, :status)
+              msg
+
+            {:msg, %{sid: ^sid} = unexpected} ->
+              raise "unexpected JetStream consumer message: #{inspect(unexpected)}"
+          after
+            5_000 ->
+              raise "timed out waiting for JetStream consumer delivery"
+          end
+
+        %{"check" => "hybrid"} = Jason.decode!(message.body)
+        {:ok, %{body: ""}} = Gnat.request(second, message.reply_to, "+ACK")
+      after
+        Gnat.unsub(second, sid)
+      end
+
+      IO.puts(
+        "Packaged Gnat negotiated X25519MLKEM768 on connect and reconnect and passed the JetStream publish and consume round trip"
+      )
     after
       GenServer.stop(supervisor)
     end

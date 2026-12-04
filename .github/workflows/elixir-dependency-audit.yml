@@ -76,6 +76,7 @@ jobs:
           ImageOS: ubuntu24
         with:
           version-file: .tool-versions
+          version-type: strict
 
       # Caches the mix_audit escript and fetched deps. It deliberately does NOT
       # cache the advisory database: that is fetched fresh on every run, and the

@@ -197,6 +197,7 @@ jobs:
           ImageOS: ubuntu24
         with:
           version-file: .tool-versions
+          version-type: strict
 
       - name: Cache Elixir dependencies and build
         if: ${{ steps.decide.outputs.lint == 'true' }}
