@@ -1288,8 +1288,9 @@ hostedRuntime:
 
 nats:
   replicas: 3
-  # Enable each topology explicitly after its peers pass qualification.
-  requireHybridRouteKex: false
+  requireHybridRouteKex: true
+  # Keep the shared listener compatible until all demo clients qualify.
+  requireHybridClientKex: false
   # Edge leaf servers connect here; the listener exists only with certificate
   # authorization on.
   leafnodes:

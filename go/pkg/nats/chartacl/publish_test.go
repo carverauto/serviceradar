@@ -235,7 +235,7 @@ func TestChartNATSRouteAndLeafHybridPolicies(t *testing.T) {
 		{name: "strict by default"},
 		{name: "route compatibility", routeCompatible: true},
 		{name: "leaf compatibility", leafCompatible: true},
-		{name: "demo rollout hold", routeCompatible: true, leafCompatible: true, demoOverlay: true},
+		{name: "demo strict routes with compatible leaves", leafCompatible: true, demoOverlay: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pki := newTestPKI(t)

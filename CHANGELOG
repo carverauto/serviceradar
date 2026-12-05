@@ -1,3 +1,46 @@
+# ServiceRadar v1.9.1
+
+This release ships Erlang/OTP 29.1.3 with OpenSSL 3.5, enables mutual TLS
+for Erlang distribution by default, and adds hybrid key exchange to more
+NATS connections.
+
+## Highlights
+
+- Package Elixir 1.20.5 with Erlang/OTP 29.1.3 and OpenSSL 3.5 so the
+  shipped Elixir runtimes can negotiate X25519MLKEM768 (#7209).
+- Require TLS 1.3 and mutual certificate authentication for Erlang
+  distribution between Core, Web-NG, and Agent Gateway on supported Helm
+  and Docker Compose deployments (#7216).
+- Prefer TLS 1.3 X25519MLKEM768 on NATS connections from the flow, log,
+  SNMP trap, OTLP, and BMP collectors. The log collector's rules watcher
+  also prefers the hybrid group (#7213, #7218).
+- Require TLS 1.3 and X25519MLKEM768 by default on managed NATS cluster
+  routes and leaf links. The shared client listener has its own policy
+  setting (#7220).
+- Expose Horizon PathSense score, band, and model date in BGP telemetry
+  queries and the UI (#7214).
+- Update Phoenix, Ash, and supporting Hex packages to address published
+  security advisories.
+
+## Upgrade Notes
+
+- The public Helm charts now default to `ghcr.io/carverauto` for
+  first-party images. If you use a mirror, set `image.registry` on the
+  main chart or `global.imageRegistry` on the Kubernetes edge chart
+  (#7222).
+- The first Helm upgrade from plaintext Erlang distribution briefly stops
+  Core, Web-NG, and Agent Gateway together before starting them with mTLS.
+  Compose expects the TLS options and credentials supplied by the stack
+  configuration (#7216).
+- Qualify the installed NATS peers before upgrading. Set
+  `nats.requireHybridRouteKex=false` or
+  `nats.leafnodes.requireHybridKex=false` temporarily for unqualified
+  routes or leaf links. Enable each policy after its peers demonstrate
+  hybrid reconnect and delivery. The demo overlay enables strict routes
+  and retains the client and leaf compatibility settings (#7220, #7223).
+- StarRocks schema step `0047` adds the PathSense columns to
+  `horizon_bgp` (#7214).
+
 # ServiceRadar v1.9.0
 
 This release adds in-app Horizon integration setup and opt-in hybrid
