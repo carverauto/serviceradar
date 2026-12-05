@@ -2,8 +2,8 @@ apiVersion: v2
 name: serviceradar
 description: Helm chart for deploying the ServiceRadar 
 type: application
-version: 1.9.0
-appVersion: "1.9.0"
+version: 1.9.1
+appVersion: "1.9.1"
 
 # Dgraph chart 24.1.4, vendored unpacked in charts/dgraph with the pod dnsConfig
 # patch and an imagePullSecrets patch that accepts {name: ...} entries. No
