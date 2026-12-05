@@ -40,6 +40,7 @@ import (
 )
 
 const (
+	bmpCollectorBinaryEnv  = "SERVICERADAR_BMP_COLLECTOR_BINARY"
 	flowCollectorBinaryEnv = "SERVICERADAR_FLOW_COLLECTOR_BINARY"
 	logCollectorBinaryEnv  = "SERVICERADAR_LOG_COLLECTOR_BINARY"
 	trapdBinaryEnv         = "SERVICERADAR_TRAPD_BINARY"
@@ -101,18 +102,22 @@ func TestCollectorProcessUnderChartPermissions(t *testing.T) {
 	}
 }
 
-func TestFlowAndTrapCollectorsCreateStreamsOverHybridTLS(t *testing.T) {
+func TestCollectorsCreateStreamsOverHybridTLS(t *testing.T) {
 	for _, service := range []struct {
 		name, binaryEnv, stream string
 	}{
 		{"flow-collector", flowCollectorBinaryEnv, "flows"},
 		{"trapd", trapdBinaryEnv, "events"},
+		{"bmp-collector", bmpCollectorBinaryEnv, "ARANCINI_CAUSAL"},
 	} {
 		t.Run(service.name, func(t *testing.T) {
 			pki := newTestPKI(t)
 			chart := renderChartWith(t, pki,
 				map[string]any{"requireHybridClientKex": true},
-				map[string]any{"flowCollector": map[string]any{"enabled": true}},
+				map[string]any{
+					"flowCollector": map[string]any{"enabled": true},
+					"bmpCollector":  map[string]any{"enabled": true},
+				},
 			)
 			srv := startServer(t, chart.conf)
 			core := jetStreamAs(t, pki, srv, coreSubject)
@@ -139,18 +144,26 @@ func TestFlowAndTrapCollectorsCreateStreamsOverHybridTLS(t *testing.T) {
 			}
 			configFile := filepath.Join(dir, "collector.json")
 			args := []string{"--config", configFile}
-			if service.name == "flow-collector" {
+			switch service.name {
+			case "flow-collector":
 				config["security"] = map[string]any{"mode": "mtls", "tls": tls}
 				config["stream_max_bytes"] = 1 << 20
 				config["listeners"] = []map[string]string{
 					{"protocol": "sflow", "listen_addr": "127.0.0.1:0", "subject": "flows.raw.sflow"},
 				}
 				args = append(args, "--bootstrap-stream")
-			} else {
+			case "trapd":
 				tls["mode"] = "mtls"
 				config["nats_security"] = tls
 				config["listen_addr"] = "127.0.0.1:0"
 				config["subject"] = "logs.snmp"
+			case "bmp-collector":
+				config["listen_addr"] = "127.0.0.1:0"
+				config["metrics_addr"] = "127.0.0.1:0"
+				config["stream_max_bytes"] = 1 << 20
+				config["nats_tls_ca_cert_path"] = tls["ca_file"]
+				config["nats_tls_client_cert_path"] = certFile
+				config["nats_tls_client_key_path"] = keyFile
 			}
 			data, err := json.Marshal(config)
 			if err != nil {
