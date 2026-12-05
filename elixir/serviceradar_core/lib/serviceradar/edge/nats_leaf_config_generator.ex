@@ -40,8 +40,6 @@ defmodule ServiceRadar.Edge.NatsLeafConfigGenerator do
     leaf remote (default: false; set only when the bundle ships minted creds)
   - `:direct_leaf_identities` - assignment-scoped identities and their derived
     subject scopes to render as local NATS authorization users
-  - `:require_hybrid_kex` - require hybrid TLS on the upstream link
-    (defaults to the deployment's policy)
 
   ## Returns
 
@@ -55,12 +53,7 @@ defmodule ServiceRadar.Edge.NatsLeafConfigGenerator do
     debug = Keyword.get(opts, :debug, false)
     credentials_line = render_credentials_line(Keyword.get(opts, :with_credentials, false))
 
-    require_hybrid_kex =
-      Keyword.get(
-        opts,
-        :require_hybrid_kex,
-        Application.get_env(:serviceradar, :nats_leaf_require_hybrid_kex, true)
-      )
+    require_hybrid_kex = Application.get_env(:serviceradar, :nats_leaf_require_hybrid_kex, true)
 
     direct_leaf_authorization =
       opts

@@ -6,8 +6,8 @@
 
 ## 2. Qualify the topology
 
-- [ ] 2.1 Run shipped-version route and leaf handshakes with synthetic certificates. Prove strict mode rejects classical-only peers and preserves identity checks and scoped JetStream delivery.
-- [ ] 2.2 Verify a mixed-version rolling route upgrade, quorum and delivery, and reconnect using the CLI-installed edge configuration and cert rotation.
+- [x] 2.1 Run shipped-version route and leaf handshakes with synthetic certificates. Prove strict mode rejects classical-only peers and preserves identity checks and scoped JetStream delivery.
+- [x] 2.2 Verify a mixed-version rolling route upgrade, quorum and delivery, and reconnect using the CLI-installed edge configuration and cert rotation.
 - [ ] 2.3 Run the relevant remote Bazel checks and submit through no-mistakes.
 
 ## 3. Roll out

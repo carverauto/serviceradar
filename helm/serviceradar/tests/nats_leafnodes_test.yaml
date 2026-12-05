@@ -383,3 +383,50 @@ tests:
         documentSelector:
           path: kind
           value: Deployment
+
+  - it: omits the hybrid-leaf compatibility env on web-ng by default
+    template: templates/web.yaml
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          any: true
+          content:
+            name: SERVICERADAR_NATS_LEAF_REQUIRE_HYBRID_KEX
+        documentSelector:
+          path: kind
+          value: Deployment
+
+  - it: propagates explicit leaf compatibility to web-ng
+    template: templates/web.yaml
+    set:
+      nats.leafnodes.requireHybridKex: false
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVICERADAR_NATS_LEAF_REQUIRE_HYBRID_KEX
+            value: "false"
+        documentSelector:
+          path: kind
+          value: Deployment
+
+  - it: preserves demo route and leaf compatibility until explicit promotion
+    values:
+      - ../values-demo.yaml
+    asserts:
+      - template: templates/nats.yaml
+        documentSelector:
+          path: kind
+          value: StatefulSet
+        notMatchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'X25519MLKEM768'
+      - template: templates/web.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVICERADAR_NATS_LEAF_REQUIRE_HYBRID_KEX
+            value: "false"
