@@ -24,7 +24,8 @@ classical-only key exchange. Those links also carry JetStream traffic.
 
 - Affected capability is `nats-transport-security`.
 - Affected paths include the Helm NATS StatefulSet, the managed leaf
-  configuration generator and delivery path, and CLI topology bootstrap.
+  configuration generator and delivery path, and packaged topology
+  reference configurations.
 - A broker unable to negotiate the required group cannot join a strict
   cluster or connect to a strict leaf listener. Inventory existing peers
   before applying the new defaults to a live deployment.

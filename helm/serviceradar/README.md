@@ -165,9 +165,9 @@ For detailed edge agent deployment, see the [Edge Agent Guide](../docs/docs/edge
 | `cnpg.backup.barmanObjectStore.s3Credentials.secretName` | Kubernetes Secret containing object-store access keys referenced by CNPG | `""` |
 | `cnpg.backup.scheduledBackup.schedule` | Six-field CNPG ScheduledBackup cron expression | `"0 0 0 * * *"` |
 | `nats.persistence.storageClassName` | StorageClass for NATS JetStream file-store volumes. Defaults to `global.storage.encryptedStorageClassName` when empty. | `""` |
-| `nats.requireHybridClientKex` | Require TLS 1.3 with X25519MLKEM768 on the built-in NATS client listener. Enable only after every client family and TLS configuration in use on that listener has demonstrated hybrid negotiation. | `false` |
-| `nats.requireHybridRouteKex` | Require TLS 1.3 with X25519MLKEM768 on broker-to-broker routes. Set to `false` temporarily when upgrading incompatible route peers. | `true` |
-| `nats.leafnodes.requireHybridKex` | Require TLS 1.3 with X25519MLKEM768 on the hub leaf listener and on managed leaf configurations issued by Web-NG. Set to `false` temporarily for unqualified leaf deployments. | `true` |
+| `nats.requireHybridClientKex` | [Hybrid TLS policy for the NATS client listener](../../docs/docs/tls-security.md#nats-cluster-routes-and-upstream-leaf-links) | [Chart defaults](values.yaml) |
+| `nats.requireHybridRouteKex` | [Hybrid TLS policy for cluster routes](../../docs/docs/tls-security.md#nats-cluster-routes-and-upstream-leaf-links) | [Chart defaults](values.yaml) |
+| `nats.leafnodes.requireHybridKex` | [Hybrid TLS policy for leaf links](../../docs/docs/tls-security.md#nats-cluster-routes-and-upstream-leaf-links) | [Chart defaults](values.yaml) |
 | `datasvc.data.storageClassName` | StorageClass for optional datasvc local object-store volumes. Defaults to `global.storage.encryptedStorageClassName` when enabled and empty. | `""` |
 | `webNg.checkOrigin` | Enable Phoenix/LiveView origin checks for browser and WebSocket requests. Disable only for local reverse-proxy debugging. | `"true"` |
 | `cnpg.pooler.enabled` | Deploy a CNPG-managed PgBouncer pooler | `false` |
