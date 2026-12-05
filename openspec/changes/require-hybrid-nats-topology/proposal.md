@@ -13,10 +13,10 @@ classical-only key exchange. Those links also carry JetStream traffic.
 - Provide independent, explicit route and leaf compatibility settings for
   staged upgrades and rollback. A failed handshake never changes the policy.
 - Apply the policy to Helm, the configuration delivered by
-  `serviceradar-cli edge install leaf`, and the CLI NATS bootstrap topology
-  it configures. Cover supported packaged hub and leaf configurations that
-  open these links. The single-broker Compose service has no route or leaf
-  links to configure.
+  `serviceradar-cli edge install leaf`, and supported packaged hub and leaf
+  configurations that open these links. The Compose service and
+  `serviceradar-cli bootstrap-nats` start individual brokers without routes
+  or leaf links.
 - Qualify the exact hub and leaf runtime versions, then roll routes before
   leaf enforcement. Verify quorum, leaf reconnect, and JetStream delivery.
 

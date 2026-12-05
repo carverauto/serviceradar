@@ -410,17 +410,10 @@ tests:
           path: kind
           value: Deployment
 
-  - it: preserves demo route and leaf compatibility until explicit promotion
+  - it: propagates the demo leaf rollout hold to web-ng
     values:
       - ../values-demo.yaml
     asserts:
-      - template: templates/nats.yaml
-        documentSelector:
-          path: kind
-          value: StatefulSet
-        notMatchRegex:
-          path: spec.template.spec.containers[0].args[0]
-          pattern: 'X25519MLKEM768'
       - template: templates/web.yaml
         documentSelector:
           path: kind

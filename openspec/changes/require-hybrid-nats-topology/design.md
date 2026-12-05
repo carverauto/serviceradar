@@ -14,10 +14,10 @@ discovery, and leaf account permissions in their existing paths.
 
 Use separate Helm values for route and leaf enforcement, with strict
 defaults and an explicit compatibility value for each. Test that an explicit
-`false` survives rendering and reaches the managed leaf generator. The CLI
-bootstrap and supported package configurations must express the same TLS
-requirements when they configure these links. A strict configuration with
-missing TLS inputs must fail with a clear error.
+`false` survives rendering and reaches the managed leaf generator. The
+packaged topology configurations express the same TLS requirements.
+The demo overlay keeps both compatibility settings until each topology
+is promoted explicitly.
 
 The existing client-listener control is independent. The change concerns
 key exchange. Certificate and application signatures are covered by their

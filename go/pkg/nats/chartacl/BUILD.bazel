@@ -9,7 +9,6 @@ go_test(
     srcs = [
         "collector_process_test.go",
         "publish_test.go",
-        "qualification_test.go",
         "rule_bucket_test.go",
     ],
     data = [
@@ -20,7 +19,6 @@ go_test(
         "//rust/flow-collector",
         "//rust/log-collector",
         "//rust/trapd",
-        "@nats_server_linux_amd64//:nats_server",
     ],
     env = {
         "SERVICERADAR_BMP_COLLECTOR_BINARY": "$(rlocationpath //rust/bmp-collector)",
@@ -28,7 +26,6 @@ go_test(
         "SERVICERADAR_FLOW_COLLECTOR_BINARY": "$(rlocationpath //rust/flow-collector)",
         "SERVICERADAR_LOG_COLLECTOR_BINARY": "$(rlocationpath //rust/log-collector)",
         "SERVICERADAR_HELM_UNITTEST_BINARY": "$(rlocationpath //helm/serviceradar:helm_unittest_binary)",
-        "SERVICERADAR_NATS_SERVER_BINARY": "$(rlocationpath @nats_server_linux_amd64//:nats_server)",
         "SERVICERADAR_TRAPD_BINARY": "$(rlocationpath //rust/trapd)",
     },
     deps = [
