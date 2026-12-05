@@ -533,6 +533,10 @@ spec:
         - name: SERVICERADAR_NATS_LEAF_UPSTREAM_URL
           value: {{ . | quote }}
         {{- end }}
+        {{- if eq (include "serviceradar.natsLeafRequireHybridKex" .) "false" }}
+        - name: SERVICERADAR_NATS_LEAF_REQUIRE_HYBRID_KEX
+          value: "false"
+        {{- end }}
         - name: NATS_URL
           value: {{ $natsUrl | quote }}
         {{- if or .Values.natsCreds.platform .Values.natsCreds.autoGenerate }}

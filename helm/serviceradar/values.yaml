@@ -239,6 +239,9 @@ nats:
   # Require TLS 1.3 X25519MLKEM768 on the client listener. Enable only
   # after every client has demonstrated hybrid negotiation with this broker.
   requireHybridClientKex: false
+  # Require hybrid TLS on broker-to-broker routes. Use false temporarily
+  # during an upgrade if a route peer cannot yet negotiate the group.
+  requireHybridRouteKex: true
   # nats-server debug and trace logging. Debug writes [DBG] RAFT and ping-timer
   # lines continuously on every server; trace also logs every protocol message.
   # Turn them on only while diagnosing the NATS cluster.
@@ -311,6 +314,8 @@ nats:
   leafnodes:
     enabled: false
     port: 7422
+    # Requires hybrid TLS on the hub listener and managed leaf remotes.
+    requireHybridKex: true
     tls:
       extraDnsNames: []
   # NATS certificate authorization: with it on, the broker admits a client

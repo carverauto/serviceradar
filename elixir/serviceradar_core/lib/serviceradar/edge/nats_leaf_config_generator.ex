@@ -40,6 +40,8 @@ defmodule ServiceRadar.Edge.NatsLeafConfigGenerator do
     leaf remote (default: false; set only when the bundle ships minted creds)
   - `:direct_leaf_identities` - assignment-scoped identities and their derived
     subject scopes to render as local NATS authorization users
+  - `:require_hybrid_kex` - require hybrid TLS on the upstream link
+    (defaults to the deployment's policy)
 
   ## Returns
 
@@ -52,6 +54,13 @@ defmodule ServiceRadar.Edge.NatsLeafConfigGenerator do
     jetstream_max_file = Keyword.get(opts, :jetstream_max_file, "10G")
     debug = Keyword.get(opts, :debug, false)
     credentials_line = render_credentials_line(Keyword.get(opts, :with_credentials, false))
+
+    require_hybrid_kex =
+      Keyword.get(
+        opts,
+        :require_hybrid_kex,
+        Application.get_env(:serviceradar, :nats_leaf_require_hybrid_kex, true)
+      )
 
     direct_leaf_authorization =
       opts
@@ -120,10 +129,20 @@ defmodule ServiceRadar.Edge.NatsLeafConfigGenerator do
                     cert_file: #{nats_string(if upstream_tls, do: upstream_tls <> "/component.pem", else: "/etc/nats/certs/nats-leaf.pem")}
                     key_file: #{nats_string(if upstream_tls, do: upstream_tls <> "/component-key.pem", else: "/etc/nats/certs/nats-leaf-key.pem")}
                     ca_file: #{nats_string(if upstream_tls, do: upstream_tls <> "/root.pem", else: "/etc/nats/certs/ca-chain.pem")}
+    #{render_upstream_hybrid_kex(require_hybrid_kex)}
                 }
             }
         ]
     }
+    """
+  end
+
+  defp render_upstream_hybrid_kex(false), do: ""
+
+  defp render_upstream_hybrid_kex(_) do
+    """
+                    min_version: "1.3"
+                    curve_preferences: ["X25519MLKEM768"]
     """
   end
 

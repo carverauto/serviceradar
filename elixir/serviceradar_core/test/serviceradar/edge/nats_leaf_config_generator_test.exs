@@ -157,6 +157,26 @@ defmodule ServiceRadar.Edge.NatsLeafConfigGeneratorTest do
                ~s(credentials: "/etc/nats/creds/account.creds")
     end
 
+    test "requires hybrid TLS upstream for managed leaves" do
+      [local, remote] =
+        @site
+        |> Map.put(:id, "00000000-0000-4000-8000-000000000005")
+        |> NatsLeafConfigGenerator.generate_config(@leaf, managed_component_id: "example-leaf")
+        |> String.split("leafnodes {", parts: 2)
+
+      refute local =~ "curve_preferences"
+      assert remote =~ ~s(min_version: "1.3")
+      assert remote =~ ~s(curve_preferences: ["X25519MLKEM768"])
+    end
+
+    test "allows a compatible upstream when explicitly configured" do
+      config = NatsLeafConfigGenerator.generate_config(@site, @leaf, require_hybrid_kex: false)
+
+      refute config =~ "curve_preferences"
+      refute config =~ "min_version"
+      assert config =~ ~s(ca_file: "/etc/nats/certs/ca-chain.pem")
+    end
+
     test "setup script manages the serviceradar-nats unit with packaged ownership" do
       script = NatsLeafConfigGenerator.generate_setup_script(@site)
 

@@ -29,6 +29,33 @@ mutually supported classical group. They still verify the broker's certificate
 issuer and hostname, reread their configured PEM files on reconnect, and use
 their configured NATS credentials.
 
+## NATS cluster routes and upstream leaf links
+
+ServiceRadar-managed NATS routes and upstream leaf links require TLS 1.3
+with `X25519MLKEM768` by default. The hub listener and the upstream TLS block
+in the managed leaf configuration use the same Helm policy. The leaf's
+local client listener and the hub's client listener have separate settings.
+Keep client compatibility enabled wherever customer-operated NATS clients
+connect. Keep leaf compatibility enabled on hubs with leaf brokers whose
+installed versions and TLS settings you cannot verify. SNMP, syslog, flow
+and BMP ingress continue to use their configured device-facing protocols.
+
+Before upgrading a cluster, inventory its broker and leaf binaries, including
+offline leaves. The chart and current NATS package ship NATS 2.14.0. Validate
+hybrid negotiation with the installed binaries and their issuer and hostname
+settings before enforcing it. For a mixed fleet, set
+`nats.requireHybridRouteKex=false` and/or `nats.leafnodes.requireHybridKex=false`
+as needed before upgrading. Restore strict routes first. Verify route recovery,
+JetStream quorum, and fresh delivery before restoring strict leaf links.
+Refresh the CLI-managed leaf configuration and verify reconnect and delivery
+for every expected leaf.
+
+If a rollout loses quorum or an expected leaf cannot reconnect, restore the
+previous settings for that link type and check delivery again. For manually
+maintained hub or leaf configurations, the equivalent temporary compatibility
+setting is to omit `min_version` and `curve_preferences` from the affected
+route or leaf `tls` block while keeping mutual TLS.
+
 ## Kubernetes Certificates
 
 ### In-chart certificate generator
