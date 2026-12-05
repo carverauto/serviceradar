@@ -2,7 +2,7 @@
 
 ## Context
 
-- **web-ng stack.** Phoenix 1.8.15 and LiveView 1.2.12. Tailwind v4 is built through `@tailwindcss/cli`, and esbuild runs through bun scripts. Under Bazel, assets are built by `//elixir/web-ng/assets` (`aspect_rules_js` with a pnpm lockfile). Heroicons are vendored. daisyUI is removed.
+- **web-ng stack.** See the [web-ng Mix lockfile](../../../elixir/web-ng/mix.lock) for the resolved Phoenix and LiveView versions. Tailwind v4 is built through `@tailwindcss/cli`, and esbuild runs through bun scripts. Under Bazel, assets are built by `//elixir/web-ng/assets` (`aspect_rules_js` with a pnpm lockfile). Heroicons are vendored. daisyUI is removed.
 - **Reusable code in web-ng today:**
   - `ui_components.ex` (854 lines). It is coupled only through `CoreComponents.icon/1` and long app-specific `phx-value-*` include lists.
   - The token block in `assets/css/app.css` (about lines 30-150 and 440-540).

@@ -94,7 +94,7 @@ defmodule ServiceRadarCore.MixProject do
       # EEF-CVE-2026-101028: Ash.count/exists/aggregate skipping related
       # resources' read policies in filters and sorts; fixed in 3.34.6.
       # CVE-2026-124283: fixed in 3.38.0.
-      {:ash, "~> 3.38.0"},
+      {:ash, "~> 3.39.1"},
       # The floors below are the first releases carrying the fixes for the Hex
       # advisories open against the previously locked versions
       # (`mix hex.audit`); do not lower them. The ash_postgres floor covers
@@ -173,7 +173,7 @@ defmodule ServiceRadarCore.MixProject do
       {:ex_json_schema, "~> 0.10"},
       {:elixir_uuid, path: "../../third_party/hex_vendored/elixir_uuid"},
       {:file_system, "~> 1.0"},
-      {:yaml_elixir, "~> 2.12"},
+      {:yaml_elixir, "~> 2.13"},
       {:req, "~> 0.7"},
       {:mint, "~> 1.11"},
       # Bundle CA certs for minimal containers (core-elx/web-ng releases) so HTTPS works.
@@ -188,7 +188,7 @@ defmodule ServiceRadarCore.MixProject do
       # declares it *optional*, so without it an SMTP relay configuration
       # compiles, deploys, and then fails at the first send. It is a direct
       # dependency rather than an optional one for exactly that reason.
-      {:swoosh, "~> 1.5"},
+      {:swoosh, "~> 1.30"},
       {:gen_smtp, "~> 1.2"},
 
       # Password hashing (for authentication)
