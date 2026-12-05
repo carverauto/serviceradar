@@ -24,3 +24,6 @@ helm:
   - name: image.digests.trapd
     value: sha256:a3e56f554b46b9056ebbbe8422788778d0621ab9f824724a3159e94a84bd6d57
     forcestring: true
+  - name: image.digests.bmpCollector
+    value: sha256:107601a85e0691f9789de863216d7c37bd13aee0e13aa44e2ab5c9611aeedcab
+    forcestring: true
