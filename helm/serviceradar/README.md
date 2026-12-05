@@ -19,8 +19,10 @@ helm upgrade --install serviceradar oci://registry.carverauto.dev/serviceradar/c
 
 `my-values.yaml` holds only your site overrides. The chart version is the
 release version without the leading `v` (release `vX.Y.Z` is chart `X.Y.Z`).
-The chart and the first-party images under `registry.carverauto.dev/serviceradar`
-pull anonymously, so no registry login is needed. Release packaging fills
+First-party images default to `ghcr.io/carverauto` (set by `image.registry`),
+and the chart and images pull anonymously, so no registry login is needed. To
+pull from Harbor or your own mirror, set `image.registry`, for example
+`--set image.registry=registry.carverauto.dev/serviceradar`. Release packaging fills
 `image.digests` from the verified image promotion receipt, so published chart
 packages select exact first-party image contents. CNPG preserves its version tag
 alongside its digest. The source chart keeps an empty digest map for development.
@@ -353,7 +355,7 @@ for the failure mode and recovery instructions.
 - That shared secret also owns the default edge onboarding signing key and Erlang cluster cookie. Leave `secrets.edgeOnboardingKey` and `webNg.clusterCookie` empty to auto-generate unique install-scoped values; set them explicitly only when you need deterministic secret material or are rotating to a planned replacement.
 - If `secrets.autoGenerate=false`, your pre-created secret must also include `edge-onboarding-key`, `cluster-cookie`, `web-ng-secret-key-base`, and the other runtime keys expected by the chart.
 - For runtime certificate and NATS signing key provisioning on install and upgrade, see the [in-chart certificate generator](../../docs/docs/tls-security.md#in-chart-certificate-generator).
-- The chart does not generate image pull secrets. Published images pull anonymously, so none is required; set `image.registryPullSecret=""` to drop the default `registry-carverauto-dev-cred` reference, or create that secret (or override the name) when pulling through an authenticated mirror. Keep a real secret name there if you enable `argocdImageUpdater.pullSecretReader`, whose Role needs one.
+- The chart does not generate image pull secrets. Published images pull anonymously, so `image.registryPullSecret` defaults to empty; set it to a secret you create when pulling through an authenticated mirror. Keep a real secret name there if you enable `argocdImageUpdater.pullSecretReader`, whose Role needs one.
 - The in-cluster agent writes mutable checker config, cache files, and managed release payloads under `/var/lib/serviceradar`; keep the default PVC-backed `agent.*Storage` settings enabled in Kubernetes production environments.
 
 ### Mirroring third-party images

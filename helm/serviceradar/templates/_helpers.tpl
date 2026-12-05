@@ -27,7 +27,7 @@ Get the base registry/repository prefix for first-party ServiceRadar images.
 */}}
 {{- define "serviceradar.imageRegistry" -}}
 {{- $image := .Values.image | default dict -}}
-{{- trimSuffix "/" (default "registry.carverauto.dev/serviceradar" $image.registry) -}}
+{{- trimSuffix "/" (default "ghcr.io/carverauto" $image.registry) -}}
 {{- end -}}
 
 {{/*

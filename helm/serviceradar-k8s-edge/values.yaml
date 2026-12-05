@@ -17,7 +17,7 @@ fullnameOverride: ""
 global:
   # Image tag for agent + k8s-inventory (semver or sha-*)
   imageTag: "v1.4.29"
-  imageRegistry: "registry.carverauto.dev/serviceradar"
+  imageRegistry: "ghcr.io/carverauto"
   imagePullPolicy: IfNotPresent
   imagePullSecrets: []
 
