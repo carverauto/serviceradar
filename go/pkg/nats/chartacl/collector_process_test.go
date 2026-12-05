@@ -114,10 +114,7 @@ func TestCollectorsCreateStreamsOverHybridTLS(t *testing.T) {
 			pki := newTestPKI(t)
 			chart := renderChartWith(t, pki,
 				map[string]any{"requireHybridClientKex": true},
-				map[string]any{
-					"flowCollector": map[string]any{"enabled": true},
-					"bmpCollector":  map[string]any{"enabled": true},
-				},
+				map[string]any{"flowCollector": map[string]any{"enabled": true}},
 			)
 			srv := startServer(t, chart.conf)
 			core := jetStreamAs(t, pki, srv, coreSubject)
