@@ -7,7 +7,7 @@ description: Edge-native IP camera VMS and private on-premises visual intelligen
 
 # ServiceRadar Vantage (VMS)
 
-![ServiceRadar Vantage](/img/vantage-logo-dark.png)
+![ServiceRadar Vantage](/img/vantage-logo-light.png)
 
 Conventional IP camera deployments split physical security video into a separate
 appliance or cloud subscription, disconnected from switch ports, identity rules,

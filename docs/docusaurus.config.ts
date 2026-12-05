@@ -98,9 +98,21 @@ const config: Config = {
           },
         ],
         theme: {
-          // Brand green (dark-mode primary)
-          primaryColor: '#3ecf87',
-          primaryColorDark: '#3ecf87',
+          // serviceradar.cloud light palette (see src/css/custom.css tokens)
+          primaryColor: '#0b824d',
+          theme: {
+            colors: {
+              text: {primary: '#0b1720', secondary: '#5d6977'},
+              border: {light: '#dde4e1', dark: '#c8d3ce'},
+            },
+            typography: {
+              code: {color: '#0b1720', backgroundColor: '#eff4f1'},
+              links: {color: '#0b824d', visited: '#0b824d', hover: '#076b3e'},
+            },
+            sidebar: {backgroundColor: '#fcfdfd', textColor: '#0b1720'},
+            // Code samples stay on a dark panel; use brand ink, not Infima gray.
+            rightPanel: {backgroundColor: '#0b1720'},
+          },
         },
       },
     ] satisfies Redocusaurus.PresetEntry,
@@ -108,8 +120,10 @@ const config: Config = {
 
   themeConfig: {
     image: 'img/serviceradar-social-card.png',
+    // Light only. With disableSwitch, Docusaurus ignores (and deletes) any
+    // stored `theme` preference, so returning visitors who saved dark get light.
     colorMode: {
-      defaultMode: 'dark',
+      defaultMode: 'light',
       disableSwitch: true,
       respectPrefersColorScheme: false,
     },
@@ -147,7 +161,6 @@ const config: Config = {
           href: 'https://serviceradar.cloud',
           label: 'Cloud',
           position: 'right',
-          className: 'navbar__link--cloud',
         },
         {
           href: 'https://demo.serviceradar.cloud',
@@ -157,7 +170,7 @@ const config: Config = {
       ],
     },
     footer: {
-      style: 'dark',
+      style: 'light',
       links: [
         {
           title: 'Docs',
@@ -219,10 +232,9 @@ const config: Config = {
     },
     prism: {
       theme: prismThemes.github,
-      darkTheme: prismThemes.dracula,
     },
     mermaid: {
-      theme: {light: 'neutral', dark: 'dark'},
+      theme: {light: 'neutral', dark: 'neutral'},
     },
   } satisfies Preset.ThemeConfig,
 };
