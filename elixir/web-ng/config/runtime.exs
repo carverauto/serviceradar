@@ -1875,6 +1875,10 @@ if config_env() == :prod do
       _ -> repo_config
     end
 
+  config :serviceradar,
+         :nats_leaf_require_hybrid_kex,
+         System.get_env("SERVICERADAR_NATS_LEAF_REQUIRE_HYBRID_KEX") != "false"
+
   config :serviceradar_core, ServiceRadar.Repo, repo_config
 
   config :serviceradar_core,

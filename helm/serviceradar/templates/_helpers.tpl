@@ -389,6 +389,11 @@ all be on, matching templates/nats.yaml.
 {{- ternary "true" "false" (and $natsEnabled $leafnodesEnabled $certAuthEnabled) -}}
 {{- end -}}
 
+{{- define "serviceradar.natsLeafRequireHybridKex" -}}
+{{- $leafnodes := default dict (get (default dict .Values.nats) "leafnodes") -}}
+{{- ternary "false" "true" (eq (toString (get $leafnodes "requireHybridKex")) "false") -}}
+{{- end -}}
+
 {{/*
 Settings telling core what the chart rendered for the NATS hub so it can report
 hub readiness without inspecting the broker configuration.

@@ -53,6 +53,8 @@ defmodule ServiceRadar.Edge.NatsLeafConfigGenerator do
     debug = Keyword.get(opts, :debug, false)
     credentials_line = render_credentials_line(Keyword.get(opts, :with_credentials, false))
 
+    require_hybrid_kex = Application.get_env(:serviceradar, :nats_leaf_require_hybrid_kex, true)
+
     direct_leaf_authorization =
       opts
       |> Keyword.get(:direct_leaf_identities, [])
@@ -120,10 +122,20 @@ defmodule ServiceRadar.Edge.NatsLeafConfigGenerator do
                     cert_file: #{nats_string(if upstream_tls, do: upstream_tls <> "/component.pem", else: "/etc/nats/certs/nats-leaf.pem")}
                     key_file: #{nats_string(if upstream_tls, do: upstream_tls <> "/component-key.pem", else: "/etc/nats/certs/nats-leaf-key.pem")}
                     ca_file: #{nats_string(if upstream_tls, do: upstream_tls <> "/root.pem", else: "/etc/nats/certs/ca-chain.pem")}
+    #{render_upstream_hybrid_kex(require_hybrid_kex)}
                 }
             }
         ]
     }
+    """
+  end
+
+  defp render_upstream_hybrid_kex(false), do: ""
+
+  defp render_upstream_hybrid_kex(_) do
+    """
+                    min_version: "1.3"
+                    curve_preferences: ["X25519MLKEM768"]
     """
   end
 
