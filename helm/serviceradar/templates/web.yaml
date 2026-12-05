@@ -533,10 +533,8 @@ spec:
         - name: SERVICERADAR_NATS_LEAF_UPSTREAM_URL
           value: {{ . | quote }}
         {{- end }}
-        {{- if eq (include "serviceradar.natsLeafRequireHybridKex" .) "false" }}
         - name: SERVICERADAR_NATS_LEAF_REQUIRE_HYBRID_KEX
-          value: "false"
-        {{- end }}
+          value: {{ include "serviceradar.natsLeafRequireHybridKex" . | quote }}
         - name: NATS_URL
           value: {{ $natsUrl | quote }}
         {{- if or .Values.natsCreds.platform .Values.natsCreds.autoGenerate }}
@@ -849,7 +847,7 @@ spec:
         {{- include "serviceradar.graph.env" $ | nindent 8 }}
         {{- with .Values.webNg.extraEnv }}
         {{- range $name, $value := . }}
-        {{- if not (has $name (list "SERVICERADAR_MCP_ENABLED" "SERVICERADAR_MCP_CLIENT_CREDENTIALS_ENABLED" "SERVICERADAR_MCP_REFRESH_TTL_SECONDS" "SERVICERADAR_TOPOLOGY_BITMAP_ENABLED" "SERVICERADAR_TOPOLOGY_BITMAP_TAG_KEYS")) }}
+        {{- if not (has $name (list "SERVICERADAR_MCP_ENABLED" "SERVICERADAR_MCP_CLIENT_CREDENTIALS_ENABLED" "SERVICERADAR_MCP_REFRESH_TTL_SECONDS" "SERVICERADAR_TOPOLOGY_BITMAP_ENABLED" "SERVICERADAR_TOPOLOGY_BITMAP_TAG_KEYS" "SERVICERADAR_NATS_LEAF_REQUIRE_HYBRID_KEX")) }}
         - name: {{ $name | quote }}
           value: {{ $value | quote }}
         {{- end }}
@@ -857,7 +855,7 @@ spec:
         {{- end }}
         {{- with .Values.webNg.extraEnvValueFrom }}
         {{- range $name, $valueFrom := . }}
-        {{- if not (has $name (list "SERVICERADAR_MCP_ENABLED" "SERVICERADAR_MCP_CLIENT_CREDENTIALS_ENABLED" "SERVICERADAR_MCP_REFRESH_TTL_SECONDS" "SERVICERADAR_TOPOLOGY_BITMAP_ENABLED" "SERVICERADAR_TOPOLOGY_BITMAP_TAG_KEYS")) }}
+        {{- if not (has $name (list "SERVICERADAR_MCP_ENABLED" "SERVICERADAR_MCP_CLIENT_CREDENTIALS_ENABLED" "SERVICERADAR_MCP_REFRESH_TTL_SECONDS" "SERVICERADAR_TOPOLOGY_BITMAP_ENABLED" "SERVICERADAR_TOPOLOGY_BITMAP_TAG_KEYS" "SERVICERADAR_NATS_LEAF_REQUIRE_HYBRID_KEX")) }}
         - name: {{ $name | quote }}
           valueFrom:
 {{- toYaml $valueFrom | nindent 12 }}

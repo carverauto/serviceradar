@@ -34,11 +34,13 @@ their configured NATS credentials.
 ServiceRadar-managed NATS routes and upstream leaf links require TLS 1.3
 with `X25519MLKEM768` by default. The hub listener and the upstream TLS block
 in the managed leaf configuration use the same Helm policy. The leaf's
-local client listener and the hub's client listener have separate settings.
-Keep client compatibility enabled wherever customer-operated NATS clients
-connect. Keep leaf compatibility enabled on hubs with leaf brokers whose
-installed versions and TLS settings you cannot verify. SNMP, syslog, flow
-and BMP ingress continue to use their configured device-facing protocols.
+local client listener and the hub's client listener have separate settings;
+keep `nats.requireHybridClientKex` disabled until every ServiceRadar-owned
+NATS client has been qualified for hybrid key exchange. Keep leaf
+compatibility enabled on hubs with leaf brokers whose installed versions
+and TLS settings you cannot verify. OTLP exporters, inbound syslog senders,
+SNMP traps, flow telemetry, and BMP ingress continue to use their configured
+device-facing protocols and collector ingress listeners.
 
 Before upgrading a cluster, inventory its broker and leaf binaries, including
 offline leaves. The chart and current NATS package ship NATS 2.14.0. Validate
