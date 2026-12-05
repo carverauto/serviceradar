@@ -50,15 +50,16 @@ global:
     allowInsecureStorage: false
 
 image:
-  # Base registry/repository prefix for first-party ServiceRadar images. They
-  # are published only here and pull anonymously; ghcr.io/carverauto does not
-  # carry current releases. Override only to pull from your own mirror.
-  registry: registry.carverauto.dev/serviceradar
-  # Published images pull anonymously, so this secret is only needed for an
-  # authenticated mirror. Set it to "" to drop the reference. Every chart pod
+  # Base registry/repository prefix for first-party ServiceRadar images.
+  # Releases are mirrored to ghcr.io/carverauto, which pulls anonymously.
+  # Our own deployments set registry.carverauto.dev/serviceradar instead (see
+  # values-demo.yaml and values-tenant.yaml). Override to pull from a mirror.
+  registry: ghcr.io/carverauto
+  # Published images pull anonymously, so no secret is needed by default. Set a
+  # secret name when pulling through an authenticated mirror. Every chart pod
   # renders it, including those that pull image.thirdParty images. The dgraph
   # subchart does not read it; see dgraph.image.pullSecrets.
-  registryPullSecret: registry-carverauto-dev-cred
+  registryPullSecret: ""
   # Third-party images the chart's own templates render, as repository + tag
   # like gobgp.image, webrtc.turnServer.image and dgraph.image. To pull through
   # a mirror, override only `repository` so chart upgrades keep moving the tag.
