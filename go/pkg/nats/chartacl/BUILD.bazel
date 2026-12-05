@@ -15,11 +15,13 @@ go_test(
         "//helm/serviceradar:Chart.yaml",
         "//helm/serviceradar:chart_files",
         "//helm/serviceradar:helm_unittest_binary",
+        "//rust/bmp-collector",
         "//rust/flow-collector",
         "//rust/log-collector",
         "//rust/trapd",
     ],
     env = {
+        "SERVICERADAR_BMP_COLLECTOR_BINARY": "$(rlocationpath //rust/bmp-collector)",
         "SERVICERADAR_CHART_YAML": "$(rlocationpath //helm/serviceradar:Chart.yaml)",
         "SERVICERADAR_FLOW_COLLECTOR_BINARY": "$(rlocationpath //rust/flow-collector)",
         "SERVICERADAR_LOG_COLLECTOR_BINARY": "$(rlocationpath //rust/log-collector)",

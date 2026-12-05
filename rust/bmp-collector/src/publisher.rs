@@ -32,7 +32,8 @@ pub struct Publisher {
 impl Publisher {
     pub async fn connect(config: Arc<Config>) -> Result<Self> {
         ensure_rustls_provider_installed();
-        let mut options = ConnectOptions::new();
+        let mut options =
+            serviceradar_cert_policy::nats::prefer_hybrid_key_exchange(ConnectOptions::new());
 
         if let Some(creds_file) = &config.nats_creds_file {
             options = options
