@@ -2411,13 +2411,13 @@ filegroup(
 [
     http_file(
         name = "mdex_native_nif_" + arch,
-        downloaded_file_path = "libmdex_native_nif-v0.2.5-nif-2.15-" + arch + "-unknown-linux-gnu.so.tar.gz",
+        downloaded_file_path = "libmdex_native_nif-v0.3.6-nif-2.15-" + arch + "-unknown-linux-gnu.so.tar.gz",
         sha256 = sha,
-        urls = ["https://github.com/leandrocp/mdex_native/releases/download/v0.2.5/libmdex_native_nif-v0.2.5-nif-2.15-" + arch + "-unknown-linux-gnu.so.tar.gz"],
+        urls = ["https://github.com/leandrocp/mdex_native/releases/download/v0.3.6/libmdex_native_nif-v0.3.6-nif-2.15-" + arch + "-unknown-linux-gnu.so.tar.gz"],
     )
     for arch, sha in [
-        ("x86_64", "d3ec8cd4237c25791dba415ae08acb90f57eee927275de644b2a96dbbe9c6c71"),
-        ("aarch64", "4a842f2427e8fffa19d781d6083ebbfba53ce4b822064276779d4c05d85fbd11"),
+        ("x86_64", "60292ab57790a0976b084411ca5a60137471906a974ec8d96e71ede9a979d937"),
+        ("aarch64", "8563fc2cf2a1ab5b3c6b7f118f77ff6cb90416c2db602a363e21e36a38e4d528"),
     ]
 ]
 
