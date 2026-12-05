@@ -103,6 +103,8 @@ func TestCollectorProcessUnderChartPermissions(t *testing.T) {
 }
 
 func TestCollectorsCreateStreamsOverHybridTLS(t *testing.T) {
+	const loopbackEphemeralAddr = "127.0.0.1:0"
+
 	for _, service := range []struct {
 		name, binaryEnv, stream string
 	}{
@@ -146,17 +148,17 @@ func TestCollectorsCreateStreamsOverHybridTLS(t *testing.T) {
 				config["security"] = map[string]any{"mode": "mtls", "tls": tls}
 				config["stream_max_bytes"] = 1 << 20
 				config["listeners"] = []map[string]string{
-					{"protocol": "sflow", "listen_addr": "127.0.0.1:0", "subject": "flows.raw.sflow"},
+					{"protocol": "sflow", "listen_addr": loopbackEphemeralAddr, "subject": "flows.raw.sflow"},
 				}
 				args = append(args, "--bootstrap-stream")
 			case "trapd":
 				tls["mode"] = "mtls"
 				config["nats_security"] = tls
-				config["listen_addr"] = "127.0.0.1:0"
+				config["listen_addr"] = loopbackEphemeralAddr
 				config["subject"] = "logs.snmp"
 			case "bmp-collector":
-				config["listen_addr"] = "127.0.0.1:0"
-				config["metrics_addr"] = "127.0.0.1:0"
+				config["listen_addr"] = loopbackEphemeralAddr
+				config["metrics_addr"] = loopbackEphemeralAddr
 				config["stream_max_bytes"] = 1 << 20
 				config["nats_tls_ca_cert_path"] = tls["ca_file"]
 				config["nats_tls_client_cert_path"] = certFile
