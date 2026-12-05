@@ -1287,6 +1287,8 @@ hostedRuntime:
 
 nats:
   replicas: 3
+  requireHybridRouteKex: true
+  requireHybridClientKex: false
   # Edge leaf servers connect here; the listener exists only with certificate
   # authorization on.
   leafnodes:
