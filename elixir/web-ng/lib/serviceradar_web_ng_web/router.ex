@@ -737,6 +737,11 @@ defmodule ServiceRadarWebNGWeb.Router do
     post("/horizon/:version/*path", HorizonProxyController, :proxy)
     patch("/horizon/:version/*path", HorizonProxyController, :proxy)
     delete("/horizon/:version/*path", HorizonProxyController, :proxy)
+
+    get("/dashboards/:slug/proxy/*path", DashboardProxyController, :proxy)
+    post("/dashboards/:slug/proxy/*path", DashboardProxyController, :proxy)
+    patch("/dashboards/:slug/proxy/*path", DashboardProxyController, :proxy)
+    delete("/dashboards/:slug/proxy/*path", DashboardProxyController, :proxy)
   end
 
   # Admin API (session/JWT auth)
