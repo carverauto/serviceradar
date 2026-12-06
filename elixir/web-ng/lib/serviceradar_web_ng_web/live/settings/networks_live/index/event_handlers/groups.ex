@@ -42,6 +42,36 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.EventHandlers.Groups 
     {:noreply, assign(socket, :active_scans_filter, filter)}
   end
 
+  def handle_event("toggle_availability_transition_events", _params, socket) do
+    scope = socket.assigns.current_scope
+
+    if can_manage_networks?(scope) do
+      next_enabled = socket.assigns.availability_transition_events != true
+
+      case set_availability_transition_events(scope, next_enabled) do
+        {:ok, updated} ->
+          flash_message =
+            if updated.transition_events,
+              do: "Device availability events enabled",
+              else: "Device availability events disabled"
+
+          {:noreply,
+           socket
+           |> assign(:availability_transition_events, updated.transition_events)
+           |> put_flash(:info, flash_message)}
+
+        {:error, reason} ->
+          Logger.error("Failed to update deployment availability transition events",
+            reason: inspect(reason)
+          )
+
+          {:noreply, put_flash(socket, :error, "Failed to update device availability events")}
+      end
+    else
+      {:noreply, put_flash(socket, :error, "Not authorized to manage network settings")}
+    end
+  end
+
   def handle_event("toggle_group", %{"id" => id}, socket) do
     scope = socket.assigns.current_scope
 

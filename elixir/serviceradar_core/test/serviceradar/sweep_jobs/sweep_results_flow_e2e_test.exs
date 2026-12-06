@@ -5241,6 +5241,85 @@ defmodule ServiceRadar.SweepJobs.SweepResultsFlowE2ETest do
       assert row.metadata["sweep_reporter_expectation"] == "expected"
       assert row.metadata["sweep_resolved_group_id"] == group.id
     end
+
+    test "available sweep promotes a stronger IP class over a link-local primary without swapping same-class IPv4",
+         %{actor: actor} do
+      unique_id = Ash.UUID.generate()
+      agent_id = "promote-ip-agent-#{unique_id}"
+      register_reporter!(actor, agent_id)
+
+      suffix = System.unique_integer([:positive])
+      hex = suffix |> rem(65_535) |> Integer.to_string(16) |> String.pad_leading(4, "0")
+      link_local = "fe80::200:5eff:fe01:#{String.downcase(hex)}"
+      promoted_ipv4 = "198.51.100.#{rem(suffix, 200) + 10}"
+      private_ipv4 = "10.240.#{rem(div(suffix, 200), 250) + 1}.#{rem(suffix, 200) + 10}"
+      public_alias_ipv4 = "203.0.113.#{rem(suffix, 200) + 10}"
+
+      link_local_device =
+        reporter_device!(actor, unique_id, "ll", true,
+          ip: link_local,
+          ip_source: "netprobe-census"
+        )
+
+      {:ok, ll_alias} =
+        DeviceAliasState.create_detected(
+          %{
+            device_id: link_local_device.uid,
+            partition: "default",
+            alias_type: :ip,
+            alias_value: promoted_ipv4,
+            metadata: %{}
+          },
+          actor: actor
+        )
+
+      assert {:ok, _} =
+               DeviceAliasState.record_sighting(ll_alias, %{confirm_threshold: 1}, actor: actor)
+
+      private_device =
+        reporter_device!(actor, unique_id, "priv", true,
+          ip: private_ipv4,
+          ip_source: "mapper"
+        )
+
+      {:ok, priv_alias} =
+        DeviceAliasState.create_detected(
+          %{
+            device_id: private_device.uid,
+            partition: "default",
+            alias_type: :ip,
+            alias_value: public_alias_ipv4,
+            metadata: %{}
+          },
+          actor: actor
+        )
+
+      assert {:ok, _} =
+               DeviceAliasState.record_sighting(priv_alias, %{confirm_threshold: 1}, actor: actor)
+
+      group = reporter_group!(actor, unique_id, "promote-ip", [agent_id])
+
+      assert {:ok, _stats} =
+               SweepResultsIngestor.ingest_results(
+                 [available_result(promoted_ipv4), available_result(public_alias_ipv4)],
+                 Ash.UUID.generate(),
+                 sweep_group_id: group.id,
+                 agent_id: agent_id,
+                 authenticated_agent_id: agent_id,
+                 authenticated_partition_id: "default",
+                 config_version: "promote-#{unique_id}"
+               )
+
+      promoted = reload_device!(actor, link_local_device.uid)
+      assert promoted.ip == promoted_ipv4
+      assert promoted.ip_source == "sweep"
+      assert promoted.ip_seen_at
+
+      # Same-class usable IPv4 (global 350 vs private 340) must NOT displace the stored IPv4.
+      unchanged = reload_device!(actor, private_device.uid)
+      assert unchanged.ip == private_ipv4
+      assert unchanged.ip_source == "mapper"
+    end
   end
 
   defp register_reporter!(actor, agent_id) do

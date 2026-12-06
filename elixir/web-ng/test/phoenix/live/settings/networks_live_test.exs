@@ -1465,4 +1465,47 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLiveTest do
 
     assert has_element?(lv, "#device-cleanup-form")
   end
+
+  test "toggles deployment device availability transition events from the Sweep Groups tab", %{
+    conn: conn,
+    scope: scope
+  } do
+    unique = System.unique_integer([:positive])
+
+    {:ok, _group} =
+      SweepGroup
+      |> Ash.Changeset.for_create(:create, %{
+        name: "Availability Group #{unique}",
+        emit_availability_events: true
+      })
+      |> Ash.create(scope: scope)
+
+    Repo.query!("UPDATE platform.availability_settings SET transition_events = false WHERE singleton")
+
+    {:ok, lv, _html} = live(conn, ~p"/settings/networks")
+
+    assert has_element?(lv, "#availability-transition-events-panel")
+    assert render(element(lv, "#availability-transition-events-status")) =~ "Disabled"
+    assert has_element?(lv, "#availability-transition-events-muted-warning")
+
+    lv
+    |> element("#toggle-availability-transition-events")
+    |> render_click()
+
+    assert render(element(lv, "#availability-transition-events-status")) =~ "Enabled"
+    refute has_element?(lv, "#availability-transition-events-muted-warning")
+
+    assert %{rows: [[true]]} =
+             Repo.query!("SELECT transition_events FROM platform.availability_settings WHERE singleton")
+
+    lv
+    |> element("#toggle-availability-transition-events")
+    |> render_click()
+
+    assert render(element(lv, "#availability-transition-events-status")) =~ "Disabled"
+    assert has_element?(lv, "#availability-transition-events-muted-warning")
+
+    assert %{rows: [[false]]} =
+             Repo.query!("SELECT transition_events FROM platform.availability_settings WHERE singleton")
+  end
 end

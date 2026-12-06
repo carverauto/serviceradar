@@ -1514,7 +1514,10 @@ defmodule ServiceRadarWebNGWeb.Settings.Catalog do
         "icmp",
         "banner grab",
         "fingerprint",
-        "rate limit"
+        "rate limit",
+        "availability events",
+        "transition events",
+        "device unreachable"
       ],
       tabs: [
         %{
@@ -1522,7 +1525,7 @@ defmodule ServiceRadarWebNGWeb.Settings.Catalog do
           tab: "groups",
           title: "Sweep Groups",
           route: "/settings/networks?tab=groups",
-          keywords: ["sweep", "groups", "schedules", "targets"],
+          keywords: ["sweep", "groups", "schedules", "targets", "availability events", "transition events"],
           permission: nil
         },
         %{

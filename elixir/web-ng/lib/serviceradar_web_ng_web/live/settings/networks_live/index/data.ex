@@ -3,6 +3,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.Data do
 
   alias ServiceRadar.Credentials.NetworkCredentialSecret
   alias ServiceRadar.Infrastructure.Agent
+  alias ServiceRadar.Inventory.AvailabilitySettings
   alias ServiceRadar.NetworkDiscovery.MapperJob
   alias ServiceRadar.SweepJobs.LeaseDelivery
   alias ServiceRadar.SweepJobs.SweepGroup
@@ -12,6 +13,19 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.Data do
   alias ServiceRadarWebNGWeb.Live.Settings.NetworksLive.AgentPicker
 
   require Ash.Query
+
+  def load_availability_transition_events(scope) do
+    case AvailabilitySettings.get_settings(scope: scope) do
+      {:ok, %{transition_events: enabled?}} when is_boolean(enabled?) -> enabled?
+      _ -> nil
+    end
+  end
+
+  def set_availability_transition_events(scope, enabled?) when is_boolean(enabled?) do
+    with {:ok, settings} <- AvailabilitySettings.get_settings(scope: scope) do
+      AvailabilitySettings.update_settings(settings, %{transition_events: enabled?}, scope: scope)
+    end
+  end
 
   def load_sweep_groups(scope) do
     query =
