@@ -49,7 +49,7 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.Record do
     do: fetch_attr(record, :device_id) || record_device_uid(record)
 
   def record_field_value(record, "agent_id"),
-    do: fetch_attr(record, :agent_id) || record_agent_id(record)
+    do: non_empty_string(fetch_attr(record, :agent_id)) || record_agent_id(record)
 
   def record_field_value(record, "gateway_id"), do: fetch_attr(record, :gateway_id)
   def record_field_value(record, "partition"), do: fetch_attr(record, :partition)
@@ -68,7 +68,7 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.Record do
     do: fetch_attr(record, :device_uid) || record_device_uid(record)
 
   def record_field_value(record, "serviceradar.agent_id"),
-    do: fetch_attr(record, :agent_id) || record_agent_id(record)
+    do: non_empty_string(fetch_attr(record, :agent_id)) || record_agent_id(record)
 
   def record_field_value(record, "serviceradar.gateway_id"), do: fetch_attr(record, :gateway_id)
 

@@ -118,4 +118,81 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.RecordRenderTemplateTes
     assert Record.event_source_details(%{id: nil})["source_event_id"] == ""
     assert Record.log_source_details(%{id: nil})["source_log_id"] == ""
   end
+
+  describe "record_field_value/2 agent_id attribution fallbacks" do
+    test "extracts agent_id from promoted event log_attributes, health agent block, unmapped, and service_radar metadata" do
+      from_log_attrs = %{
+        unmapped: %{
+          "log_attributes" => %{
+            "agent_id" => "agent-from-log-attrs",
+            "health" => %{"entity_type" => "agent", "entity_id" => "agent-from-health"}
+          }
+        }
+      }
+
+      from_health_block = %{
+        unmapped: %{
+          "log_attributes" => %{
+            "health" => %{"entity_type" => "agent", "entity_id" => "agent-from-health"}
+          }
+        }
+      }
+
+      from_unmapped = %{
+        unmapped: %{
+          "agent_id" => "agent-from-unmapped",
+          "log_attributes" => %{}
+        }
+      }
+
+      from_service_radar = %{
+        unmapped: %{},
+        metadata: %{"service_radar" => %{"agent_id" => "agent-from-service-radar"}}
+      }
+
+      from_serviceradar = %{
+        unmapped: %{},
+        metadata: %{serviceradar: %{agent_id: "agent-from-serviceradar"}}
+      }
+
+      for key <- ["agent_id", "serviceradar.agent_id"] do
+        assert Record.record_field_value(from_log_attrs, key) == "agent-from-log-attrs"
+        assert Record.record_field_value(from_health_block, key) == "agent-from-health"
+        assert Record.record_field_value(from_unmapped, key) == "agent-from-unmapped"
+        assert Record.record_field_value(from_service_radar, key) == "agent-from-service-radar"
+        assert Record.record_field_value(from_serviceradar, key) == "agent-from-serviceradar"
+      end
+    end
+
+    test "does not treat a non-agent health entity_id as an agent_id" do
+      core_health_event = %{
+        unmapped: %{
+          "log_attributes" => %{
+            "health" => %{
+              "entity_type" => "core",
+              "entity_id" => "seasonal-baseline-freshness"
+            }
+          }
+        }
+      }
+
+      assert Record.record_field_value(core_health_event, "agent_id") == nil
+      assert Record.record_field_value(core_health_event, "serviceradar.agent_id") == nil
+    end
+
+    test "ignores blank or whitespace-only agent_id values and continues fallback resolution" do
+      record = %{
+        agent_id: "   ",
+        unmapped: %{
+          "log_attributes" => %{
+            "agent_id" => "",
+            "health" => %{"entity_type" => "agent", "entity_id" => "  agent-trimmed-01  "}
+          }
+        }
+      }
+
+      assert Record.record_field_value(record, "agent_id") == "agent-trimmed-01"
+      assert Record.record_field_value(record, "serviceradar.agent_id") == "agent-trimmed-01"
+    end
+  end
 end
