@@ -6,13 +6,15 @@ defmodule ServiceRadar.SweepJobs.Changes.EnableAvailabilityTransitionEvents do
   The merged availability resolver gates `device.unavailable` / `device.available`
   events behind both the deployment setting (`availability_settings.transition_events`)
   and the deciding sweep group's `emit_availability_events` flag. Because the
-  deployment setting defaults to `false` and has no separate UI control, enabling
-  `emit_availability_events` on a sweep group would otherwise remain silently inert
-  until support ran `Operator.transition_events(true)`.
+  deployment setting defaults to `false`, enabling `emit_availability_events` on a
+  sweep group also turns it on automatically so the group does not remain silently
+  inert until an operator enables it separately in Settings or via
+  `Operator.transition_events(true)`.
 
   Only triggers when `emit_availability_events` is set to `true` on create or
   transitions from `false` to `true` on update, so unrelated edits to an existing
-  group do not override an explicit `Operator.transition_events(false)` mute.
+  group do not override an explicit deployment mute via the Settings toggle or
+  `Operator.transition_events(false)`.
   """
 
   use Ash.Resource.Change

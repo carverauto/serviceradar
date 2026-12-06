@@ -54,7 +54,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.View.SweepGroups do
             <p
               :if={not @availability_transition_events and @emitting_group_count > 0}
               id="availability-transition-events-muted-warning"
-              class="text-xs text-warning"
+              class="text-xs text-[var(--color-warning)]"
             >
               {@emitting_group_count} sweep group(s) have availability events enabled, but
               deployment-wide availability events are disabled. Enable this setting to publish
