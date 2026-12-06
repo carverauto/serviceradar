@@ -5341,6 +5341,70 @@ defmodule ServiceRadar.SweepJobs.SweepResultsFlowE2ETest do
       assert unchanged.ip == private_ipv4
       assert unchanged.ip_source == "mapper"
     end
+
+    test "unexpected reporter does not promote a stronger swept IP even for its availability_source_agent_id device",
+         %{actor: actor} do
+      unique_id = Ash.UUID.generate()
+      expected_agent = "promote-expected-agent-#{unique_id}"
+      unexpected_agent = "promote-unexpected-agent-#{unique_id}"
+      Enum.each([expected_agent, unexpected_agent], &register_reporter!(actor, &1))
+
+      suffix = System.unique_integer([:positive])
+      hex = suffix |> rem(65_535) |> Integer.to_string(16) |> String.pad_leading(4, "0")
+      link_local = "fe80::200:5eff:fe02:#{String.downcase(hex)}"
+      detected_ipv4 = "198.51.100.#{rem(suffix, 200) + 10}"
+
+      device =
+        reporter_device!(actor, unique_id, "unexpected-ll", false,
+          ip: link_local,
+          availability_source_agent_id: unexpected_agent
+        )
+
+      stamp_ip_provenance!(device.uid, "netprobe-census", DateTime.utc_now())
+
+      assert {:ok, detected_alias} =
+               DeviceAliasState.create_detected(
+                 %{
+                   device_id: device.uid,
+                   partition: "default",
+                   alias_type: :ip,
+                   alias_value: detected_ipv4,
+                   metadata: %{}
+                 },
+                 actor: actor
+               )
+
+      group = reporter_group!(actor, unique_id, "unexpected-promote-ip", [expected_agent])
+
+      assert {:ok, _stats} =
+               SweepResultsIngestor.ingest_results(
+                 [available_result(detected_ipv4)],
+                 Ash.UUID.generate(),
+                 actor: actor,
+                 sweep_group_id: group.id,
+                 agent_id: unexpected_agent,
+                 authenticated_agent_id: unexpected_agent,
+                 authenticated_partition_id: "default",
+                 config_version: "unexpected-promote-#{unique_id}"
+               )
+
+      reloaded = reload_device!(actor, device.uid)
+      assert reloaded.metadata["sweep_last_available_at"]
+      assert reloaded.ip == link_local
+      assert reloaded.ip_source == "netprobe-census"
+
+      assert {:ok, alias_after} = Ash.get(DeviceAliasState, detected_alias.id, actor: actor)
+      assert alias_after.state == :detected
+
+      assert {:ok, availability_row} =
+               DeviceAgentAvailability.get_by_device_agent(
+                 device.uid,
+                 unexpected_agent,
+                 actor: actor
+               )
+
+      assert availability_row.metadata["sweep_reporter_expectation"] == "unexpected"
+    end
   end
 
   defp register_reporter!(actor, agent_id) do
