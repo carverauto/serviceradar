@@ -48,7 +48,9 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.Record do
   def record_field_value(record, "device_id"),
     do: fetch_attr(record, :device_id) || record_device_uid(record)
 
-  def record_field_value(record, "agent_id"), do: fetch_attr(record, :agent_id)
+  def record_field_value(record, "agent_id"),
+    do: fetch_attr(record, :agent_id) || record_agent_id(record)
+
   def record_field_value(record, "gateway_id"), do: fetch_attr(record, :gateway_id)
   def record_field_value(record, "partition"), do: fetch_attr(record, :partition)
   def record_field_value(record, "series_key"), do: fetch_attr(record, :series_key)
@@ -65,7 +67,8 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.Record do
   def record_field_value(record, "serviceradar.device_uid"),
     do: fetch_attr(record, :device_uid) || record_device_uid(record)
 
-  def record_field_value(record, "serviceradar.agent_id"), do: fetch_attr(record, :agent_id)
+  def record_field_value(record, "serviceradar.agent_id"),
+    do: fetch_attr(record, :agent_id) || record_agent_id(record)
 
   def record_field_value(record, "serviceradar.gateway_id"), do: fetch_attr(record, :gateway_id)
 
@@ -83,6 +86,43 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.Record do
     |> record_device()
     |> map_value("uid")
   end
+
+  def record_agent_id(record) do
+    log_attrs = event_log_attributes(record)
+    unmapped = event_unmapped(record)
+    metadata = fetch_attr(record, :metadata) || %{}
+
+    service_radar =
+      map_value(metadata, "service_radar") || map_value(metadata, "serviceradar") || %{}
+
+    non_empty_string(map_value(log_attrs, "agent_id")) ||
+      health_agent_entity_id(log_attrs) ||
+      non_empty_string(map_value(unmapped, "agent_id")) ||
+      non_empty_string(map_value(service_radar, "agent_id"))
+  end
+
+  defp health_agent_entity_id(log_attrs) when is_map(log_attrs) do
+    case map_value(log_attrs, "health") do
+      %{} = health ->
+        if map_value(health, "entity_type") == "agent" do
+          non_empty_string(map_value(health, "entity_id"))
+        end
+
+      _ ->
+        nil
+    end
+  end
+
+  defp health_agent_entity_id(_), do: nil
+
+  defp non_empty_string(value) when is_binary(value) do
+    case String.trim(value) do
+      "" -> nil
+      trimmed -> trimmed
+    end
+  end
+
+  defp non_empty_string(_), do: nil
 
   def record_has_time?(record) do
     Map.has_key?(record, :time) || Map.has_key?(record, "time")

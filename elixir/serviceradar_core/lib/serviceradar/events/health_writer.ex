@@ -73,7 +73,25 @@ defmodule ServiceRadar.Events.HealthWriter do
         "reason" => maybe_string(event.reason)
       }
     }
+    |> maybe_put_agent_id(event)
+    |> maybe_put_device_uid(event)
   end
+
+  defp maybe_put_agent_id(attrs, %{entity_type: entity_type, entity_id: entity_id})
+       when entity_type in [:agent, "agent"] and is_binary(entity_id) and entity_id != "" do
+    Map.put(attrs, "agent_id", entity_id)
+  end
+
+  defp maybe_put_agent_id(attrs, _event), do: attrs
+
+  defp maybe_put_device_uid(attrs, %{metadata: metadata}) when is_map(metadata) do
+    case Map.get(metadata, :device_uid) || Map.get(metadata, "device_uid") do
+      uid when is_binary(uid) and uid != "" -> Map.put(attrs, "device_uid", uid)
+      _ -> attrs
+    end
+  end
+
+  defp maybe_put_device_uid(attrs, _event), do: attrs
 
   defp severity_for_state(state) when state in [:offline, :disconnected, :failing, :unhealthy],
     do: OCSF.severity_high()

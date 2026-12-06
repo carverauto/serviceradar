@@ -60,4 +60,22 @@ defmodule ServiceRadar.Events.HealthWriterTest do
     assert payload.attributes["health"]["reason"] == nil
     assert payload.attributes["health"]["entity_id"] == "seasonal-baseline-freshness"
   end
+
+  test "agent transitions include agent_id and optional device_uid in attributes" do
+    payload =
+      HealthWriter.payload(
+        health_event(%{
+          entity_type: :agent,
+          entity_id: "agent-edge-01",
+          old_state: :connected,
+          new_state: :disconnected,
+          metadata: %{gateway_id: "gw-1", device_uid: "sr:agent-host-01"}
+        })
+      )
+
+    assert payload.attributes["agent_id"] == "agent-edge-01"
+    assert payload.attributes["device_uid"] == "sr:agent-host-01"
+    assert payload.attributes["health"]["entity_type"] == "agent"
+    assert payload.attributes["health"]["entity_id"] == "agent-edge-01"
+  end
 end

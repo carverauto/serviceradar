@@ -7,9 +7,12 @@ defmodule ServiceRadar.Events.HealthStateChangePipelineTest do
   # its subject, as the JetStream consumer would.
   use ServiceRadar.DataCase, async: false
 
+  alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.ClusterHealth
   alias ServiceRadar.Events.HealthWriter
+  alias ServiceRadar.Infrastructure.Agent
   alias ServiceRadar.Infrastructure.HealthEvent
+  alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Observability.LogPromotion
   alias ServiceRadar.Observability.RuleSeeder
   alias ServiceRadar.ProcessRegistry
@@ -83,6 +86,61 @@ defmodule ServiceRadar.Events.HealthStateChangePipelineTest do
     assert agent_alert_statuses(second) == ["pending"]
   end
 
+  test "agent_disconnected alerts attribute device_uid via HealthEvent metadata and agent correlation" do
+    actor = SystemActor.system(:health_state_change_pipeline_test)
+    unique = System.unique_integer([:positive])
+    now = DateTime.utc_now()
+
+    device_from_meta = "sr:agent-disconnect-meta-#{unique}"
+    agent_from_meta = "pipeline-agent-meta-#{unique}"
+
+    device_from_corr = "sr:agent-disconnect-corr-#{unique}"
+    agent_from_corr = "pipeline-agent-corr-#{unique}"
+
+    for uid <- [device_from_meta, device_from_corr] do
+      Device
+      |> Ash.Changeset.for_create(
+        :create,
+        %{
+          uid: uid,
+          hostname: "#{uid}.example.test",
+          type_id: 0,
+          is_available: true,
+          first_seen_time: now,
+          last_seen_time: now
+        },
+        actor: actor
+      )
+      |> Ash.create!(actor: actor)
+    end
+
+    Agent
+    |> Ash.Changeset.for_create(
+      :register_connected,
+      %{
+        uid: agent_from_corr,
+        name: agent_from_corr,
+        type_id: 0,
+        device_uid: device_from_corr,
+        capabilities: []
+      },
+      actor: actor
+    )
+    |> Ash.create!(actor: actor)
+
+    meta_event = %{
+      agent_transition(agent_from_meta, :connected, :disconnected)
+      | metadata: %{device_uid: device_from_meta}
+    }
+
+    assert :ok = HealthWriter.write(meta_event)
+    assert :ok = HealthWriter.write(agent_transition(agent_from_corr, :connected, :disconnected))
+    TestSupport.complete_alert_effects!()
+
+    assert agent_alert_device_uids(agent_from_meta) == [device_from_meta]
+    assert agent_alert_device_uids(agent_from_corr) == [device_from_corr]
+  end
+
   test "a transition of a non-core entity is not promoted" do
     entity_id = "pipeline-gateway-#{System.unique_integer([:positive])}"
 
@@ -142,6 +200,21 @@ defmodule ServiceRadar.Events.HealthStateChangePipelineTest do
       Repo.query!(
         """
         SELECT status
+        FROM platform.alerts
+        WHERE metadata->>'incident_rule_name' = 'agent_disconnected'
+          AND metadata #>> '{incident_group_values,health.entity_id}' = $1
+        ORDER BY created_at
+        """,
+        [agent_id]
+      ).rows
+    )
+  end
+
+  defp agent_alert_device_uids(agent_id) do
+    List.flatten(
+      Repo.query!(
+        """
+        SELECT device_uid
         FROM platform.alerts
         WHERE metadata->>'incident_rule_name' = 'agent_disconnected'
           AND metadata #>> '{incident_group_values,health.entity_id}' = $1
