@@ -12,6 +12,7 @@ defmodule ServiceRadar.DeclarativeChecks.AssignmentCompiler do
   """
 
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Ash.Page
   alias ServiceRadar.CompositeChecks.Scope
   alias ServiceRadar.Credentials.CredentialBrokerGrant
   alias ServiceRadar.DeclarativeChecks.CredentialResolver
@@ -570,10 +571,15 @@ defmodule ServiceRadar.DeclarativeChecks.AssignmentCompiler do
         if uids == [] do
           []
         else
-          Device
-          |> Ash.Query.for_read(:read, %{}, actor: actor)
-          |> Ash.Query.filter(uid in ^uids and is_nil(deleted_at))
-          |> Ash.read!(actor: actor)
+          uids
+          |> Enum.chunk_every(500)
+          |> Enum.flat_map(fn chunk ->
+            Device
+            |> Ash.Query.for_read(:read, %{}, actor: actor)
+            |> Ash.Query.filter(uid in ^chunk and is_nil(deleted_at))
+            |> Ash.read!(actor: actor, page: [limit: 500])
+            |> Page.unwrap!()
+          end)
         end
 
       _ ->

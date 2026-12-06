@@ -8,6 +8,8 @@ defmodule ServiceRadar.AgentConfig.DependencyCatalogTest do
   alias ServiceRadar.AgentConfig.DependencyCatalog.Entry
   alias ServiceRadar.AgentConfig.DependencyDiagnostics
   alias ServiceRadar.AgentConfig.DependencyDispatcher
+  alias ServiceRadar.DeclarativeChecks.DeclarativeCheck
+  alias ServiceRadar.DeclarativeChecks.DeclarativeCheckCredentialBinding
   alias ServiceRadar.Infrastructure.Agent
   alias ServiceRadar.Integrations.IntegrationSource
   alias ServiceRadar.Integrations.SyncConfigGenerator
@@ -476,6 +478,173 @@ defmodule ServiceRadar.AgentConfig.DependencyCatalogTest do
       }
 
       assert [] = DependencyCatalog.for_notification(mark_delivered_notification)
+    end
+  end
+
+  describe "declarative check dependencies" do
+    test "declares agent config dependencies for declarative checks and credential bindings" do
+      [check_entry] = DependencyCatalog.for_resource(DeclarativeCheck)
+      [binding_entry] = DependencyCatalog.for_resource(DeclarativeCheckCredentialBinding)
+
+      assert check_entry.id == :declarative_check_agent_config
+      assert check_entry.config_type == :agent
+      assert check_entry.dispatch == :push_affected_agents
+      assert check_entry.action_names == [:create, :update, :destroy]
+
+      assert binding_entry.id == :declarative_check_credential_binding_agent_config
+      assert binding_entry.config_type == :agent
+      assert binding_entry.dispatch == :push_affected_agents
+      assert binding_entry.action_names == [:create, :upsert, :update, :destroy]
+    end
+
+    test "dispatcher pushes explicit edge agent for DeclarativeCheck create and ignores record_pass" do
+      check = %{
+        id: "check-edge-1",
+        name: "Synthetic HTTP Check",
+        nodes: [
+          %{
+            "id" => "probe_1",
+            "kind" => "http_request",
+            "config" => %{"url" => "http://192.0.2.10:8080/health", "agent_id" => "agent-edge-1"}
+          },
+          %{"id" => "out_1", "kind" => "alert_output", "config" => %{}}
+        ]
+      }
+
+      notification = %Notification{
+        resource: DeclarativeCheck,
+        action: %{type: :create, name: :create},
+        data: check
+      }
+
+      assert {:ok, [diagnostic]} =
+               DependencyDispatcher.dispatch(notification,
+                 command_bus: CommandBus,
+                 config_server: ConfigServer,
+                 diagnostics: Diagnostics
+               )
+
+      assert_received {:push_config, "agent-edge-1"}
+      assert_received {:diagnostic, ^diagnostic}
+      assert diagnostic.affected_agents == ["agent-edge-1"]
+      assert diagnostic.result == :ok
+
+      record_pass_notification = %Notification{
+        resource: DeclarativeCheck,
+        action: %{type: :update, name: :record_pass},
+        data: check
+      }
+
+      assert {:ok, []} =
+               DependencyDispatcher.dispatch(record_pass_notification,
+                 command_bus: CommandBus,
+                 config_server: ConfigServer,
+                 diagnostics: Diagnostics
+               )
+
+      refute_received {:push_config, _}
+      refute_received {:push_config_for_type, _}
+    end
+
+    test "dispatcher pushes both previous and replacement agents when an edge check changes agent_id" do
+      previous = %{
+        id: "check-edge-2",
+        name: "Reassigned HTTP Check",
+        nodes: [
+          %{
+            "id" => "probe_1",
+            "kind" => "http_request",
+            "config" => %{"url" => "http://192.0.2.10:8080/health", "agent_id" => "agent-old"}
+          }
+        ]
+      }
+
+      current = %{
+        id: "check-edge-2",
+        name: "Reassigned HTTP Check",
+        nodes: [
+          %{
+            "id" => "probe_1",
+            "kind" => "http_request",
+            "config" => %{"url" => "http://192.0.2.10:8080/health", "agent_id" => "agent-new"}
+          }
+        ]
+      }
+
+      notification = %Notification{
+        resource: DeclarativeCheck,
+        action: %{type: :update, name: :update},
+        changeset: %{data: previous},
+        data: current
+      }
+
+      assert {:ok, [diagnostic]} =
+               DependencyDispatcher.dispatch(notification,
+                 command_bus: CommandBus,
+                 config_server: ConfigServer,
+                 diagnostics: Diagnostics
+               )
+
+      assert_received {:push_config, "agent-old"}
+      assert_received {:push_config, "agent-new"}
+      assert diagnostic.affected_agents == ["agent-new", "agent-old"]
+      assert diagnostic.result == :ok
+    end
+
+    test "dispatcher pushes fleet for unpinned edge probe and pushes nothing for core-only checks" do
+      unpinned = %Notification{
+        resource: DeclarativeCheck,
+        action: %{type: :create, name: :create},
+        data: %{
+          id: "check-unpinned",
+          name: "Fleet HTTP Check",
+          nodes: [
+            %{
+              "id" => "probe_1",
+              "kind" => "http_request",
+              "config" => %{"url" => "https://example.test/health"}
+            }
+          ]
+        }
+      }
+
+      assert {:ok, [unpinned_diag]} =
+               DependencyDispatcher.dispatch(unpinned,
+                 command_bus: CommandBus,
+                 config_server: ConfigServer,
+                 diagnostics: Diagnostics
+               )
+
+      assert_received {:push_config_for_type, :agent}
+      assert unpinned_diag.affected_agents == :all_online
+
+      core_only = %Notification{
+        resource: DeclarativeCheck,
+        action: %{type: :create, name: :create},
+        data: %{
+          id: "check-core-only",
+          name: "Core Posture Check",
+          nodes: [
+            %{
+              "id" => "posture_1",
+              "kind" => "platform_posture",
+              "config" => %{"evaluator" => "storage.hold_pin_pressure"}
+            }
+          ]
+        }
+      }
+
+      assert {:ok, [core_diag]} =
+               DependencyDispatcher.dispatch(core_only,
+                 command_bus: CommandBus,
+                 config_server: ConfigServer,
+                 diagnostics: Diagnostics
+               )
+
+      refute_received {:push_config, _}
+      refute_received {:push_config_for_type, _}
+      assert core_diag.affected_agents == []
+      assert core_diag.result == :ok
     end
   end
 
