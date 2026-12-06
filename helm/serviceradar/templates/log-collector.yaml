@@ -211,6 +211,7 @@ metadata:
     app.kubernetes.io/part-of: serviceradar
 spec:
   replicas: {{ .Values.logCollector.replicaCount | default 1 }}
+  {{- include "serviceradar.deploymentStrategy" (dict "component" "logCollector" "strategy" .Values.logCollector.strategy) | nindent 2 }}
   selector:
     matchLabels:
       app: serviceradar-log-collector

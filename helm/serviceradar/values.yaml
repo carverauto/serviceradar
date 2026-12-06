@@ -539,6 +539,10 @@ vantage:
 
 core:
   replicas: 3
+  # Optional Deployment update strategy override (e.g. RollingUpdate with
+  # rollingUpdate: {maxSurge: 0, maxUnavailable: 1} on tightly-packed clusters
+  # with hard hostname topologySpread). Defaults to type: RollingUpdate.
+  strategy: {}
   # Graceful shutdown for the core-elx pod, which runs every core Oban queue.
   # On SIGTERM Oban stops fetching and waits obanShutdownGracePeriodSeconds for
   # executing jobs; one still running then is killed and left `executing` for a
@@ -1503,6 +1507,10 @@ geoipMmdb:
   storageClassName: ""
 webNg:
   replicas: 3
+  # Optional Deployment update strategy override (e.g. RollingUpdate with
+  # rollingUpdate: {maxSurge: 0, maxUnavailable: 1} on tightly-packed clusters
+  # with hard hostname topologySpread).
+  strategy: {}
   database:
     poolSize: 10
     queueTargetMs: 2000

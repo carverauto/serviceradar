@@ -157,8 +157,7 @@ metadata:
     app.kubernetes.io/part-of: serviceradar
 spec:
   replicas: {{ if hasKey $coreVals "replicas" }}{{ $coreVals.replicas }}{{ else }}1{{ end }}
-  strategy:
-    type: RollingUpdate
+  {{- include "serviceradar.deploymentStrategy" (dict "component" "core" "strategy" $coreVals.strategy "defaultType" "RollingUpdate") | nindent 2 }}
   selector:
     matchLabels:
       app: serviceradar-core
