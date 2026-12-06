@@ -7,12 +7,16 @@ defmodule ServiceRadar.EventWriter.DeviceCorrelation do
   metadata stable by preferring explicit device UIDs, then agent mappings, then
   inventory IP/hostname lookups.
 
-  Each database lookup has a 1,500 ms task budget. A lookup timeout or database
-  connection failure stops remaining database fallbacks for that candidate and
-  returns `nil` without caching the result, so a later event can retry. It
-  increments the `:other_results` lane's `:timeout` counter and emits
-  `[:serviceradar, :event_writer, :device_correlation, :lookup_timeout]` with
-  caller, operation, and reason metadata, plus one caller-naming warning.
+  Outside an active `ServiceRadar.Repo` transaction, each database lookup runs
+  in a linked task with a 1,500 ms budget. Inside an active transaction
+  (`Repo.in_transaction?()`), the lookup runs inline on the caller's existing
+  transaction connection so it never checks out a nested pool connection or
+  self-deadlocks on the Ecto sandbox connection. In either mode, a lookup
+  timeout or database connection failure stops remaining database fallbacks for
+  that candidate and returns `nil` without caching the result, so a later event
+  can retry. It increments the `:other_results` lane's `:timeout` counter and
+  emits `[:serviceradar, :event_writer, :device_correlation, :lookup_timeout]`
+  with caller, operation, and reason metadata, plus one caller-naming warning.
   """
 
   import Ash.Expr
@@ -499,36 +503,51 @@ defmodule ServiceRadar.EventWriter.DeviceCorrelation do
     else
       caller = {__MODULE__, operation}
 
-      task =
-        Task.async(fn ->
-          Process.set_label(caller)
-
-          try do
-            fun.()
-          rescue
-            error in DBConnection.ConnectionError -> {:error, error}
-          end
-        end)
-
-      case Task.yield(task, @lookup_timeout_ms) || Task.shutdown(task, :brutal_kill) do
-        {:ok, {:error, error}} ->
-          if connection_error?(error) do
-            lookup_timed_out(caller, operation, error)
-          else
-            {:error, error}
-          end
-
-        {:ok, result} ->
-          result
-
-        {:exit, reason} ->
-          lookup_timed_out(caller, operation, {:exit, reason})
-
-        nil ->
-          lookup_timed_out(caller, operation, :timeout)
+      if Repo.in_transaction?() do
+        # Execute inline on the caller's active transaction connection so we
+        # never check out a nested pool connection (or self-deadlock on the
+        # single Ecto sandbox connection).
+        handle_lookup_result(caller, operation, run_lookup(fun))
+      else
+        bounded_task_lookup(caller, operation, fun)
       end
     end
   end
+
+  defp bounded_task_lookup(caller, operation, fun) do
+    task =
+      Task.async(fn ->
+        Process.set_label(caller)
+        run_lookup(fun)
+      end)
+
+    case Task.yield(task, @lookup_timeout_ms) || Task.shutdown(task, :brutal_kill) do
+      {:ok, result} ->
+        handle_lookup_result(caller, operation, result)
+
+      {:exit, reason} ->
+        lookup_timed_out(caller, operation, {:exit, reason})
+
+      nil ->
+        lookup_timed_out(caller, operation, :timeout)
+    end
+  end
+
+  defp run_lookup(fun) do
+    fun.()
+  rescue
+    error in DBConnection.ConnectionError -> {:error, error}
+  end
+
+  defp handle_lookup_result(caller, operation, {:error, error}) do
+    if connection_error?(error) do
+      lookup_timed_out(caller, operation, error)
+    else
+      {:error, error}
+    end
+  end
+
+  defp handle_lookup_result(_caller, _operation, result), do: result
 
   defp connection_error?(%DBConnection.ConnectionError{}), do: true
 
