@@ -2051,12 +2051,17 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestorDbTest do
           "#{100 + rem(suffix, 800)}"
         )
 
+      {:ok, nic_ref} =
+        IntegrationIdentity.proxmox_v3_child_ref(
+          host_identity.provider_instance_ref,
+          "guest-nic",
+          [guest_identity.provider_ref, mac]
+        )
+
       Device
       |> Ash.Changeset.for_create(:create, %{
         uid: guest_uid,
         ip: link_local,
-        ip_source: "netprobe-census",
-        ip_seen_at: previous_seen_at,
         mac: mac,
         hostname: "guest-no-agent-#{suffix}",
         type: "Virtual",
@@ -2064,6 +2069,12 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestorDbTest do
         discovery_sources: ["netprobe-census"]
       })
       |> Ash.create!(actor: actor)
+
+      %{num_rows: 1} =
+        Repo.query!(
+          "UPDATE platform.ocsf_devices SET ip_source = $2, ip_seen_at = $3 WHERE uid = $1",
+          [guest_uid, "netprobe-census", DateTime.to_naive(previous_seen_at)]
+        )
 
       register_identifier!(actor, guest_uid, :mac, mac)
       register_identifier!(actor, guest_uid, :integration_id, guest_identity.provider_ref)
@@ -2091,7 +2102,7 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestorDbTest do
           ],
           "network_interfaces" => [
             %{
-              "provider_ref" => "proxmox:nic:#{suffix}",
+              "provider_ref" => nic_ref,
               "host_provider_ref" => host_identity.provider_ref,
               "guest_provider_ref" => guest_identity.provider_ref,
               "name" => "net0",

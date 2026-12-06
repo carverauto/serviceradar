@@ -5256,11 +5256,8 @@ defmodule ServiceRadar.SweepJobs.SweepResultsFlowE2ETest do
       private_ipv4 = "10.240.#{rem(div(suffix, 200), 250) + 1}.#{rem(suffix, 200) + 10}"
       public_alias_ipv4 = "203.0.113.#{rem(suffix, 200) + 10}"
 
-      link_local_device =
-        reporter_device!(actor, unique_id, "ll", true,
-          ip: link_local,
-          ip_source: "netprobe-census"
-        )
+      link_local_device = reporter_device!(actor, unique_id, "ll", true, ip: link_local)
+      stamp_ip_provenance!(link_local_device.uid, "netprobe-census", DateTime.utc_now())
 
       {:ok, ll_alias} =
         DeviceAliasState.create_detected(
@@ -5277,11 +5274,7 @@ defmodule ServiceRadar.SweepJobs.SweepResultsFlowE2ETest do
       assert {:ok, _} =
                DeviceAliasState.record_sighting(ll_alias, %{confirm_threshold: 1}, actor: actor)
 
-      nil_primary_device =
-        reporter_device!(actor, unique_id, "nil", true,
-          ip: nil,
-          ip_source: nil
-        )
+      nil_primary_device = reporter_device!(actor, unique_id, "nil", true, ip: nil)
 
       {:ok, nil_alias} =
         DeviceAliasState.create_detected(
@@ -5298,11 +5291,8 @@ defmodule ServiceRadar.SweepJobs.SweepResultsFlowE2ETest do
       assert {:ok, _} =
                DeviceAliasState.record_sighting(nil_alias, %{confirm_threshold: 1}, actor: actor)
 
-      private_device =
-        reporter_device!(actor, unique_id, "priv", true,
-          ip: private_ipv4,
-          ip_source: "mapper"
-        )
+      private_device = reporter_device!(actor, unique_id, "priv", true, ip: private_ipv4)
+      stamp_ip_provenance!(private_device.uid, "mapper", DateTime.utc_now())
 
       {:ok, priv_alias} =
         DeviceAliasState.create_detected(
@@ -5383,6 +5373,16 @@ defmodule ServiceRadar.SweepJobs.SweepResultsFlowE2ETest do
              |> Ash.create(actor: actor)
 
     device
+  end
+
+  defp stamp_ip_provenance!(uid, source, seen_at) do
+    %{num_rows: 1} =
+      Repo.query!(
+        "UPDATE platform.ocsf_devices SET ip_source = $2, ip_seen_at = $3 WHERE uid = $1",
+        [uid, source, DateTime.to_naive(seen_at)]
+      )
+
+    :ok
   end
 
   defp reporter_group!(actor, unique_id, suffix, agent_ids, attrs \\ %{}) do
