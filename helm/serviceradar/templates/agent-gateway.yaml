@@ -40,6 +40,7 @@ metadata:
     app.kubernetes.io/part-of: serviceradar
 spec:
   replicas: {{ default 1 $gateway.replicas }}
+  {{- include "serviceradar.deploymentStrategy" (dict "component" "agentGateway" "strategy" $gateway.strategy) | nindent 2 }}
   selector:
     matchLabels:
       app: serviceradar-agent-gateway

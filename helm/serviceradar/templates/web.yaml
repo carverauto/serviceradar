@@ -274,6 +274,7 @@ metadata:
   name: serviceradar-web-ng
 spec:
   replicas: {{ default 1 $webNg.replicas }}
+  {{- include "serviceradar.deploymentStrategy" (dict "component" "webNg" "strategy" $webNg.strategy) | nindent 2 }}
   selector:
     matchLabels:
       app: serviceradar-web-ng

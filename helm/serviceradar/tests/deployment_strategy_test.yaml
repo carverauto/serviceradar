@@ -1,0 +1,187 @@
+suite: Configurable Deployment update strategy for core, webNg, agentGateway, datasvc, and logCollector
+templates:
+  - templates/core.yaml
+  - templates/web.yaml
+  - templates/agent-gateway.yaml
+  - templates/datasvc.yaml
+  - templates/log-collector.yaml
+release:
+  namespace: serviceradar-test
+tests:
+  - it: preserves default strategy rendering when overrides are omitted
+    set:
+      agentGateway.enabled: true
+    asserts:
+      - template: templates/core.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.strategy
+          value:
+            type: RollingUpdate
+      - template: templates/web.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        isNull:
+          path: spec.strategy
+      - template: templates/agent-gateway.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        isNull:
+          path: spec.strategy
+      - template: templates/datasvc.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        isNull:
+          path: spec.strategy
+      - template: templates/log-collector.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        isNull:
+          path: spec.strategy
+
+  - it: renders in-place RollingUpdate (maxSurge 0, maxUnavailable 1) across multi-replica deployments
+    set:
+      agentGateway.enabled: true
+      core.strategy:
+        type: RollingUpdate
+        rollingUpdate:
+          maxSurge: 0
+          maxUnavailable: 1
+      webNg.strategy:
+        type: RollingUpdate
+        rollingUpdate:
+          maxSurge: 0
+          maxUnavailable: 1
+      agentGateway.strategy:
+        type: RollingUpdate
+        rollingUpdate:
+          maxSurge: 0
+          maxUnavailable: 1
+      datasvc.strategy:
+        type: RollingUpdate
+        rollingUpdate:
+          maxSurge: 0
+          maxUnavailable: 1
+      logCollector.strategy:
+        type: RollingUpdate
+        rollingUpdate:
+          maxSurge: 0
+          maxUnavailable: 1
+    asserts:
+      - template: templates/core.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.strategy
+          value:
+            type: RollingUpdate
+            rollingUpdate:
+              maxSurge: 0
+              maxUnavailable: 1
+      - template: templates/web.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.strategy
+          value:
+            type: RollingUpdate
+            rollingUpdate:
+              maxSurge: 0
+              maxUnavailable: 1
+      - template: templates/agent-gateway.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.strategy
+          value:
+            type: RollingUpdate
+            rollingUpdate:
+              maxSurge: 0
+              maxUnavailable: 1
+      - template: templates/datasvc.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.strategy
+          value:
+            type: RollingUpdate
+            rollingUpdate:
+              maxSurge: 0
+              maxUnavailable: 1
+      - template: templates/log-collector.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.strategy
+          value:
+            type: RollingUpdate
+            rollingUpdate:
+              maxSurge: 0
+              maxUnavailable: 1
+
+  - it: supports Recreate strategy without rollingUpdate
+    set:
+      core.strategy:
+        type: Recreate
+      webNg.strategy:
+        type: Recreate
+    asserts:
+      - template: templates/core.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.strategy
+          value:
+            type: Recreate
+      - template: templates/web.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.strategy
+          value:
+            type: Recreate
+
+  - it: rejects Recreate strategy combined with rollingUpdate
+    set:
+      core.strategy:
+        type: Recreate
+        rollingUpdate:
+          maxUnavailable: 1
+    asserts:
+      - template: templates/core.yaml
+        failedTemplate:
+          errorMessage: "core.strategy.rollingUpdate cannot be set when strategy.type is Recreate"
+
+  - it: rejects RollingUpdate with both maxSurge and maxUnavailable set to 0
+    set:
+      webNg.strategy:
+        type: RollingUpdate
+        rollingUpdate:
+          maxSurge: 0
+          maxUnavailable: 0
+    asserts:
+      - template: templates/web.yaml
+        failedTemplate:
+          errorMessage: "webNg.strategy.rollingUpdate cannot set both maxSurge and maxUnavailable to 0"
+
+  - it: rejects unsupported strategy types
+    set:
+      core.strategy:
+        type: BlueGreen
+    asserts:
+      - template: templates/core.yaml
+        failedTemplate:
+          errorMessage: "core.strategy.type must be RollingUpdate or Recreate (got BlueGreen)"

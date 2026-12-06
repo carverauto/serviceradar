@@ -767,6 +767,52 @@ topologySpreadConstraints:
 {{- end -}}
 
 {{/*
+Deployment update strategy helper. Renders `strategy:` from a component's
+`.strategy` map when provided (supporting `type: RollingUpdate` with optional
+`rollingUpdate.maxSurge` / `rollingUpdate.maxUnavailable`, or `type: Recreate`).
+When omitted, renders `defaultType` if non-empty or nothing.
+Usage: {{- include "serviceradar.deploymentStrategy" (dict "component" "core" "strategy" $coreVals.strategy "defaultType" "RollingUpdate") | nindent 2 }}
+*/}}
+{{- define "serviceradar.deploymentStrategy" -}}
+{{- $component := default "component" .component -}}
+{{- $strategy := .strategy -}}
+{{- $defaultType := default "" .defaultType -}}
+{{- if and $strategy (not (kindIs "map" $strategy)) -}}
+  {{- fail (printf "%s.strategy must be a map" $component) -}}
+{{- end -}}
+{{- if and (kindIs "map" $strategy) (gt (len $strategy) 0) }}
+{{- $type := default "RollingUpdate" $strategy.type -}}
+{{- if not (has $type (list "RollingUpdate" "Recreate")) -}}
+  {{- fail (printf "%s.strategy.type must be RollingUpdate or Recreate (got %v)" $component $type) -}}
+{{- end -}}
+{{- $hasRu := and (hasKey $strategy "rollingUpdate") (not (empty $strategy.rollingUpdate)) -}}
+{{- if and (eq $type "Recreate") $hasRu -}}
+  {{- fail (printf "%s.strategy.rollingUpdate cannot be set when strategy.type is Recreate" $component) -}}
+{{- end -}}
+{{- if $hasRu -}}
+  {{- $ru := $strategy.rollingUpdate -}}
+  {{- if not (kindIs "map" $ru) -}}
+    {{- fail (printf "%s.strategy.rollingUpdate must be a map" $component) -}}
+  {{- end -}}
+  {{- $surgeZero := and (hasKey $ru "maxSurge") (or (eq (toString $ru.maxSurge) "0") (eq (toString $ru.maxSurge) "0%")) -}}
+  {{- $unavailZero := and (hasKey $ru "maxUnavailable") (or (eq (toString $ru.maxUnavailable) "0") (eq (toString $ru.maxUnavailable) "0%")) -}}
+  {{- if and $surgeZero $unavailZero -}}
+    {{- fail (printf "%s.strategy.rollingUpdate cannot set both maxSurge and maxUnavailable to 0" $component) -}}
+  {{- end -}}
+{{- end }}
+strategy:
+  type: {{ $type }}
+  {{- if $hasRu }}
+  rollingUpdate:
+    {{- toYaml $strategy.rollingUpdate | nindent 4 }}
+  {{- end }}
+{{- else if $defaultType }}
+strategy:
+  type: {{ $defaultType }}
+{{- end }}
+{{- end -}}
+
+{{/*
 Restricted-compliant pod-level securityContext.
 Usage: {{- include "serviceradar.podSecurityContext" . | nindent 6 }}
 */}}
