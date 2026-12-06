@@ -17,6 +17,8 @@ defmodule ServiceRadar.AgentConfig.DependencyCatalog do
   alias ServiceRadar.AgentConfig.ConfigInstance
   alias ServiceRadar.AgentConfig.ConfigServer
   alias ServiceRadar.AgentConfig.DependencyResolvers
+  alias ServiceRadar.DeclarativeChecks.DeclarativeCheck
+  alias ServiceRadar.DeclarativeChecks.DeclarativeCheckCredentialBinding
   alias ServiceRadar.Edge.AgentConfigGenerator
   alias ServiceRadar.Integrations.IntegrationSource
   alias ServiceRadar.Inventory.Device
@@ -94,6 +96,27 @@ defmodule ServiceRadar.AgentConfig.DependencyCatalog do
         dispatch: :push_affected_agents,
         action_names: [:create, :update, :destroy, :enable, :disable, :reassign_device],
         description: "Service checks are delivered in the unified agent check list."
+      },
+      %Entry{
+        id: :declarative_check_agent_config,
+        resource: DeclarativeCheck,
+        config_type: :agent,
+        generator: AgentConfigGenerator,
+        affected_agents: {DependencyResolvers, :declarative_check_agents, []},
+        dispatch: :push_affected_agents,
+        action_names: [:create, :update, :destroy],
+        description: "Edge-bearing declarative checks are compiled into agent plugin assignments."
+      },
+      %Entry{
+        id: :declarative_check_credential_binding_agent_config,
+        resource: DeclarativeCheckCredentialBinding,
+        config_type: :agent,
+        generator: AgentConfigGenerator,
+        affected_agents: {DependencyResolvers, :declarative_check_binding_agents, []},
+        dispatch: :push_affected_agents,
+        action_names: [:create, :upsert, :update, :destroy],
+        description:
+          "Declarative check credential bindings supply broker grants for compiled edge checks."
       },
       %Entry{
         id: :plugin_assignment_agent_config,
@@ -423,6 +446,8 @@ defmodule ServiceRadar.AgentConfig.DependencyCatalog do
       compiler_source_resources() ++
         [
           ConfigInstance,
+          DeclarativeCheck,
+          DeclarativeCheckCredentialBinding,
           IntegrationSource,
           ServiceCheck,
           PluginAssignment,

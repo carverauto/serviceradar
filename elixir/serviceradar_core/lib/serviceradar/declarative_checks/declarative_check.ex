@@ -12,7 +12,10 @@ defmodule ServiceRadar.DeclarativeChecks.DeclarativeCheck do
   use Ash.Resource,
     domain: ServiceRadar.DeclarativeChecks,
     data_layer: AshPostgres.DataLayer,
-    notifiers: [ServiceRadar.DeclarativeChecks.ScheduleNotifier],
+    notifiers: [
+      ServiceRadar.DeclarativeChecks.ScheduleNotifier,
+      ServiceRadar.AgentConfig.DependencyNotifier
+    ],
     authorizers: [Ash.Policy.Authorizer],
     primary_read_warning?: false
 
