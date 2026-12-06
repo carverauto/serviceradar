@@ -913,15 +913,15 @@ const DashboardWasmHost = {
       const {query, body, headers: rawHeaders, ...rest} = init || {}
       const url = buildUrl(path, query)
       const method = String(rest.method || "GET").toUpperCase()
-      const headers = new Headers(rawHeaders || {})
+      const headers = new globalThis.Headers(rawHeaders || {})
 
       let normalizedBody = body
       if (
         body &&
         typeof body === "object" &&
-        !(body instanceof FormData) &&
+        !(typeof globalThis.FormData === "function" && body instanceof globalThis.FormData) &&
         !(body instanceof URLSearchParams) &&
-        !(body instanceof Blob) &&
+        !(typeof globalThis.Blob === "function" && body instanceof globalThis.Blob) &&
         !(body instanceof ArrayBuffer) &&
         !ArrayBuffer.isView(body)
       ) {
@@ -950,7 +950,7 @@ const DashboardWasmHost = {
     }
 
     const proxyJson = async (path, init = {}) => {
-      const headers = new Headers(init?.headers || {})
+      const headers = new globalThis.Headers(init?.headers || {})
       if (!headers.has("accept")) headers.set("accept", "application/json")
       const response = await proxyFetch(path, {...init, headers})
       if (response.status === 204) return null

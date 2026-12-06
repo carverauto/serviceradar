@@ -216,10 +216,17 @@ defmodule ServiceRadarWebNG.Dashboards.Proxy do
     base_url_key = Map.get(auth, "base_url_setting") || "api_base_url"
     raw_base_url = fetch_setting(instance_settings, base_url_key)
 
-    with base_url when is_binary(base_url) and base_url != "" <- present_string(raw_base_url) || {:error, :not_configured},
+    with {:ok, base_url} <- require_present_string(raw_base_url),
          {:ok, normalized_base} <- validate_base_url_and_host(base_url, api_proxy, true),
          {:ok, auth_headers} <- resolve_auth_headers(auth, instance_settings, opts) do
       {:ok, %{base_url: normalized_base, auth_headers: auth_headers}}
+    end
+  end
+
+  defp require_present_string(value) do
+    case present_string(value) do
+      str when is_binary(str) -> {:ok, str}
+      nil -> {:error, :not_configured}
     end
   end
 
