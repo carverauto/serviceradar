@@ -1230,7 +1230,7 @@ defmodule ServiceRadarWebNGWeb.Admin.DashboardPackageLive.Index do
   defp verification_badge_variant("failed"), do: "error"
   defp verification_badge_variant(_), do: "ghost"
 
-  @sensitive_capabilities ~w(camera.stream.view actions.invoke)
+  @sensitive_capabilities ~w(camera.stream.view actions.invoke api.proxy)
 
   defp sensitive_capability?(capability), do: capability in @sensitive_capabilities
 
@@ -1243,6 +1243,9 @@ defmodule ServiceRadarWebNGWeb.Admin.DashboardPackageLive.Index do
 
   defp capability_review_note("actions.invoke"),
     do: "Launches plugin actions on devices using the viewer's own action permissions"
+
+  defp capability_review_note("api.proxy"),
+    do: "Proxies authenticated HTTP requests to manifest-declared upstream hosts and routes using server-side credentials"
 
   defp capability_review_note("events.subscribe"), do: "Receives live events the viewer is allowed to read"
 

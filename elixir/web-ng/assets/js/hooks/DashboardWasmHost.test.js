@@ -314,6 +314,56 @@ describe("DashboardWasmHost browser-module API", () => {
     expect(pushes.map((push) => push.event)).toEqual(["events:subscribe", "actions:invoke", "frames:refresh"])
   })
 
+  test("gates api.proxy on capability and routes requests through /api/dashboards/:slug/proxy/*path", async () => {
+    const hook = hookContext()
+    const denied = hook.browserModuleApi(
+      baseHost({
+        instance: {route_slug: "custom-net"},
+        package: {...baseHost().package, capabilities: ["srql.execute"]},
+      })
+    )
+    expect(denied.proxy.allowed()).toBe(false)
+    expect(() => denied.proxy.url("/v1/sites/site-1")).toThrow(expect.objectContaining({code: "capability_denied"}))
+
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({ok: true}),
+    }))
+    const originalFetch = globalThis.fetch
+    globalThis.fetch = fetchMock
+
+    try {
+      const api = hook.browserModuleApi(
+        baseHost({
+          instance: {route_slug: "custom-net"},
+          package: {...baseHost().package, capabilities: ["api.proxy"]},
+        })
+      )
+
+      expect(api.proxy.allowed()).toBe(true)
+      expect(api.proxy.url("/v1/sites/site-1", {window: "24h", empty: null})).toBe(
+        "/api/dashboards/custom-net/proxy/v1/sites/site-1?window=24h"
+      )
+
+      const data = await api.proxy.json("/v1/alerts", {
+        method: "POST",
+        body: {site_id: "site-1"},
+      })
+      expect(data).toEqual({ok: true})
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      const [calledUrl, calledInit] = fetchMock.mock.calls[0]
+      expect(calledUrl).toBe("/api/dashboards/custom-net/proxy/v1/alerts")
+      expect(calledInit.method).toBe("POST")
+      expect(calledInit.credentials).toBe("same-origin")
+      expect(calledInit.body).toBe(JSON.stringify({site_id: "site-1"}))
+      expect(calledInit.headers.get("content-type")).toBe("application/json")
+      expect(calledInit.headers.get("accept")).toBe("application/json")
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+  })
+
   test("a partial refresh keeps previous arrow bytes for frames it did not re-query", () => {
     const previous = new Uint8Array([1, 2, 3])
     const hook = hookContext()
