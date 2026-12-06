@@ -5242,7 +5242,7 @@ defmodule ServiceRadar.SweepJobs.SweepResultsFlowE2ETest do
       assert row.metadata["sweep_resolved_group_id"] == group.id
     end
 
-    test "available sweep promotes a stronger IP class over a link-local primary without swapping same-class IPv4",
+    test "available sweep promotes a stronger IP class over a link-local or nil primary without swapping same-class IPv4",
          %{actor: actor} do
       unique_id = Ash.UUID.generate()
       agent_id = "promote-ip-agent-#{unique_id}"
@@ -5252,6 +5252,7 @@ defmodule ServiceRadar.SweepJobs.SweepResultsFlowE2ETest do
       hex = suffix |> rem(65_535) |> Integer.to_string(16) |> String.pad_leading(4, "0")
       link_local = "fe80::200:5eff:fe01:#{String.downcase(hex)}"
       promoted_ipv4 = "198.51.100.#{rem(suffix, 200) + 10}"
+      nil_primary_ipv4 = "192.0.2.#{rem(suffix, 200) + 10}"
       private_ipv4 = "10.240.#{rem(div(suffix, 200), 250) + 1}.#{rem(suffix, 200) + 10}"
       public_alias_ipv4 = "203.0.113.#{rem(suffix, 200) + 10}"
 
@@ -5275,6 +5276,27 @@ defmodule ServiceRadar.SweepJobs.SweepResultsFlowE2ETest do
 
       assert {:ok, _} =
                DeviceAliasState.record_sighting(ll_alias, %{confirm_threshold: 1}, actor: actor)
+
+      nil_primary_device =
+        reporter_device!(actor, unique_id, "nil", true,
+          ip: nil,
+          ip_source: nil
+        )
+
+      {:ok, nil_alias} =
+        DeviceAliasState.create_detected(
+          %{
+            device_id: nil_primary_device.uid,
+            partition: "default",
+            alias_type: :ip,
+            alias_value: nil_primary_ipv4,
+            metadata: %{}
+          },
+          actor: actor
+        )
+
+      assert {:ok, _} =
+               DeviceAliasState.record_sighting(nil_alias, %{confirm_threshold: 1}, actor: actor)
 
       private_device =
         reporter_device!(actor, unique_id, "priv", true,
@@ -5301,7 +5323,11 @@ defmodule ServiceRadar.SweepJobs.SweepResultsFlowE2ETest do
 
       assert {:ok, _stats} =
                SweepResultsIngestor.ingest_results(
-                 [available_result(promoted_ipv4), available_result(public_alias_ipv4)],
+                 [
+                   available_result(promoted_ipv4),
+                   available_result(nil_primary_ipv4),
+                   available_result(public_alias_ipv4)
+                 ],
                  Ash.UUID.generate(),
                  sweep_group_id: group.id,
                  agent_id: agent_id,
@@ -5314,6 +5340,11 @@ defmodule ServiceRadar.SweepJobs.SweepResultsFlowE2ETest do
       assert promoted.ip == promoted_ipv4
       assert promoted.ip_source == "sweep"
       assert promoted.ip_seen_at
+
+      promoted_from_nil = reload_device!(actor, nil_primary_device.uid)
+      assert promoted_from_nil.ip == nil_primary_ipv4
+      assert promoted_from_nil.ip_source == "sweep"
+      assert promoted_from_nil.ip_seen_at
 
       # Same-class usable IPv4 (global 350 vs private 340) must NOT displace the stored IPv4.
       unchanged = reload_device!(actor, private_device.uid)

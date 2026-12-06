@@ -2691,7 +2691,7 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
         FROM ocsf_devices AS d
         JOIN candidates AS c ON c.uid = d.uid
         WHERE d.deleted_at IS NULL
-          AND platform.sr_address_strength(c.ip) / 100 > platform.sr_address_strength(d.ip) / 100
+          AND platform.sr_address_strength(c.ip) / 100 > COALESCE(platform.sr_address_strength(d.ip), 0) / 100
         ORDER BY d.uid
         FOR NO KEY UPDATE OF d
       )
@@ -2704,7 +2704,7 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
       FROM locked
       WHERE d.uid = locked.uid
         AND d.deleted_at IS NULL
-        AND platform.sr_address_strength(locked.ip) / 100 > platform.sr_address_strength(d.ip) / 100
+        AND platform.sr_address_strength(locked.ip) / 100 > COALESCE(platform.sr_address_strength(d.ip), 0) / 100
         AND NOT EXISTS (
           SELECT 1
           FROM ocsf_devices AS owner
