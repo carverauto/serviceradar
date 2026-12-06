@@ -2665,19 +2665,14 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
     add_sweep_to_discovery_sources(device_uids)
   end
 
-  # When a device responds as available on an address in a strictly stronger fitness
-  # class than its stored primary (for example, a usable IPv4 over a stored fe80::
-  # link-local or nil), promote that live swept address as primary. Same-class
-  # addresses (e.g. private vs public IPv4 on a multi-homed host) are never swapped.
+  # When a device responds as available to an expected reporter on an address in a
+  # strictly stronger fitness class than its stored primary (for example, a usable
+  # IPv4 over a stored fe80:: link-local or nil), promote that live swept address
+  # as primary. Same-class addresses (e.g. private vs public IPv4 on a multi-homed
+  # host) are never swapped.
   defp promote_swept_primary_ips(_batches, [], _reporter_context, _seen_at, _modified_at), do: []
 
-  defp promote_swept_primary_ips(
-         batches,
-         available_uids,
-         reporter_context,
-         seen_at,
-         modified_at
-       ) do
+  defp promote_swept_primary_ips(batches, available_uids, reporter_context, seen_at, modified_at) do
     if expected_reporter?(reporter_context) do
       do_promote_swept_primary_ips(batches, available_uids, seen_at, modified_at)
     else

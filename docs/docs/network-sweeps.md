@@ -316,11 +316,12 @@ normal interval.
 - Sweep results update device availability and discovery metadata. When one
   agent sweeps a device at several addresses, the device is available from that
   agent if any address answered in the sweep, whatever order the results arrive in.
-- When a device responds as available on a swept address in a strictly stronger
-  address fitness class than its stored primary IP (for example, a usable IPv4
-  address over a stored link-local address or no primary IP) and no other live
-  device in the same partition owns that address, the sweep promotes it as the
-  device's primary IP (`ip_source = 'sweep'`). Same-class addresses (such as
-  two usable IPv4 addresses on a multi-homed host) are never swapped.
+- When a device responds as available to an assigned agent on a swept address
+  in a strictly stronger address fitness class than its stored primary IP (for
+  example, a usable IPv4 address over a stored link-local address or no primary
+  IP) and no other live device in the same partition owns that address, the
+  sweep promotes it as the device's primary IP (`ip_source = 'sweep'`).
+  Same-class addresses (such as two usable IPv4 addresses on a multi-homed host)
+  are never swapped.
 - Large result sets are split by the agent into several edge records, each within
   the record size bound.
