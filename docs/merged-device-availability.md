@@ -107,7 +107,9 @@ The resolver is the only emitter of `device.available` and `device.unavailable`.
 are published only when the deployment setting `transition_events` is on and, for a
 transition decided by a sweep group's per-agent results, only when that group has
 availability events enabled. The setting started on exactly when some sweep group
-already emitted availability events. Support can change it:
+already emitted availability events, turns on automatically when a sweep group enables
+`emit_availability_events`, and can be toggled in the UI under **Settings -> Network
+Services -> Discovery -> Sweep Profiles** (Sweep Groups tab). Support can also change it:
 
 ```bash
 kubectl -n <namespace> exec deploy/serviceradar-core -c core-elx -- \

@@ -55,6 +55,7 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.DeviceAgentAvailability
   alias ServiceRadar.Inventory.DevicePubSub
+  alias ServiceRadar.Inventory.Identity.Address
   alias ServiceRadar.Inventory.Identity.Fence
   alias ServiceRadar.Inventory.Identity.Ids
   alias ServiceRadar.Inventory.IdentityReconciler
@@ -1980,6 +1981,15 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
           availability_policy
         )
 
+      promoted_ip_uids =
+        promote_swept_primary_ips(
+          batches,
+          available_uids,
+          reporter_context,
+          availability_timestamp,
+          status_timestamp
+        )
+
       down_rows =
         update_device_statuses_with_hysteresis(
           unavailable_uids,
@@ -1990,7 +2000,10 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
 
       # Publish the returned identities once the transaction commits; the merged
       # resolver publishes the availability transitions.
-      invalidated_uids = Enum.map(recovered_rows ++ down_rows, fn [uid | _state] -> uid end)
+      invalidated_uids =
+        Enum.uniq(
+          Enum.map(recovered_rows ++ down_rows, fn [uid | _state] -> uid end) ++ promoted_ip_uids
+        )
 
       if invalidated_uids != [] do
         NotificationQueue.after_commit(fn ->
@@ -2650,6 +2663,114 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
 
   defp maybe_add_sweep_source(device_uids) do
     add_sweep_to_discovery_sources(device_uids)
+  end
+
+  # When a device responds as available to an expected reporter on an address in a
+  # strictly stronger fitness class than its stored primary (for example, a usable
+  # IPv4 over a stored fe80:: link-local or nil), promote that live swept address
+  # as primary. Same-class addresses (e.g. private vs public IPv4 on a multi-homed
+  # host) are never swapped.
+  defp promote_swept_primary_ips(_batches, [], _reporter_context, _seen_at, _modified_at), do: []
+
+  defp promote_swept_primary_ips(batches, available_uids, reporter_context, seen_at, modified_at) do
+    if expected_reporter?(reporter_context) do
+      do_promote_swept_primary_ips(batches, available_uids, seen_at, modified_at)
+    else
+      []
+    end
+  end
+
+  defp do_promote_swept_primary_ips(batches, available_uids, seen_at, modified_at) do
+    candidates = best_available_ips_by_uid(batches, MapSet.new(available_uids))
+
+    if map_size(candidates) == 0 do
+      []
+    else
+      {uids, ips} =
+        candidates
+        |> Enum.sort_by(&elem(&1, 0))
+        |> Enum.unzip()
+
+      sql = """
+      WITH candidates AS (
+        SELECT uid, ip
+        FROM unnest($1::text[], $2::text[]) AS t(uid, ip)
+      ),
+      locked AS (
+        SELECT d.uid, d.partition, c.ip
+        FROM ocsf_devices AS d
+        JOIN candidates AS c ON c.uid = d.uid
+        WHERE d.deleted_at IS NULL
+          AND platform.sr_address_strength(c.ip) / 100 > COALESCE(platform.sr_address_strength(d.ip), 0) / 100
+        ORDER BY d.uid
+        FOR NO KEY UPDATE OF d
+      )
+      UPDATE ocsf_devices AS d
+      SET
+        ip = locked.ip,
+        ip_source = 'sweep',
+        ip_seen_at = ($3::timestamptz AT TIME ZONE 'utc'),
+        modified_time = ($4::timestamptz AT TIME ZONE 'utc')
+      FROM locked
+      WHERE d.uid = locked.uid
+        AND d.deleted_at IS NULL
+        AND platform.sr_address_strength(locked.ip) / 100 > COALESCE(platform.sr_address_strength(d.ip), 0) / 100
+        AND NOT EXISTS (
+          SELECT 1
+          FROM ocsf_devices AS owner
+          WHERE owner.deleted_at IS NULL
+            AND owner.uid <> d.uid
+            AND owner.partition = locked.partition
+            AND owner.ip = locked.ip
+        )
+      RETURNING d.uid
+      """
+
+      opts = if Repo.in_transaction?(), do: [mode: :savepoint], else: []
+
+      case Repo.query(sql, [uids, ips, seen_at, modified_at], opts) do
+        {:ok, %{rows: rows}} ->
+          Enum.map(rows, &hd/1)
+
+        {:error, %Postgrex.Error{postgres: %{code: :unique_violation}}} ->
+          Logger.debug(
+            "SweepResultsIngestor: skipped primary IP promotion due to concurrent active IP owner"
+          )
+
+          []
+
+        {:error, reason} ->
+          Logger.warning(
+            "SweepResultsIngestor: failed to promote swept primary IPs: #{inspect(reason)}"
+          )
+
+          []
+      end
+    end
+  end
+
+  defp best_available_ips_by_uid(batches, available_uid_set) do
+    by_uid =
+      Enum.reduce(batches, %{}, fn {results, device_map}, acc ->
+        Enum.reduce(results, acc, fn result, inner ->
+          ip = extract_ip(result)
+          uid = device_id_for_ip(device_map, ip)
+
+          if result_available?(result) and is_binary(uid) and
+               MapSet.member?(available_uid_set, uid) and Address.strength(ip) > 0 do
+            Map.update(inner, uid, ip, fn current ->
+              if Address.better?(ip, current), do: ip, else: current
+            end)
+          else
+            inner
+          end
+        end)
+      end)
+
+    # Drop any address claimed by more than one device in the same batch so the
+    # multi-row update cannot collide on ocsf_devices_unique_active_ip_idx.
+    ip_counts = Enum.frequencies(Map.values(by_uid))
+    Map.filter(by_uid, fn {_uid, ip} -> Map.get(ip_counts, ip) == 1 end)
   end
 
   defp add_sweep_to_discovery_sources(device_uids) do

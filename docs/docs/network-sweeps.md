@@ -29,6 +29,22 @@ Sweep groups are the primary unit of configuration. Each group includes:
 - **Partition / agent assignment**: Choose the target-device partition and
   which agents receive the sweep.
 - **Enabled toggle**: Disable a group without deleting it.
+- **Emit availability events**: Publish `device.unavailable` and
+  `device.available` transition events when this group decides a device's
+  merged availability. Enabling it on a group also turns on deployment-wide
+  **Device Availability Events**.
+
+### Device Availability Events
+
+The **Device Availability Events** panel at the top of the **Sweep Groups** tab
+controls the deployment-wide toggle for `device.unavailable` and
+`device.available` transition events (from sweeps, hypervisors, or agents).
+Sweep-decided transitions also require **Emit availability events** on the
+sweep group. Creating a group with **Emit availability events** enabled, or
+turning it on for an existing group, automatically enables the deployment
+toggle; unrelated edits to an already-emitting group preserve an explicit
+deployment mute. When one or more sweep groups emit availability events while
+the deployment toggle is off, the panel displays a warning banner.
 
 ### Deleting a Group
 
@@ -300,5 +316,12 @@ normal interval.
 - Sweep results update device availability and discovery metadata. When one
   agent sweeps a device at several addresses, the device is available from that
   agent if any address answered in the sweep, whatever order the results arrive in.
+- When a device responds as available to an assigned agent on a swept address
+  in a strictly stronger address fitness class than its stored primary IP (for
+  example, a usable IPv4 address over a stored link-local address or no primary
+  IP) and no other live device in the same partition owns that address, the
+  sweep promotes it as the device's primary IP (`ip_source = 'sweep'`).
+  Same-class addresses (such as two usable IPv4 addresses on a multi-homed host)
+  are never swapped.
 - Large result sets are split by the agent into several edge records, each within
   the record size bound.

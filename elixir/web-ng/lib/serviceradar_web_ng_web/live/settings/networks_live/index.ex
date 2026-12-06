@@ -58,6 +58,11 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index do
           %{}
         end
 
+      availability_transition_events =
+        if connected?(socket) do
+          load_availability_transition_events(scope)
+        end
+
       if connected?(socket) do
         SweepPubSub.subscribe()
         AgentCommandsPubSub.subscribe()
@@ -70,6 +75,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index do
         |> assign(:current_path, "/settings/networks")
         |> assign(:active_tab, :groups)
         |> assign(:sweep_groups, sweep_groups)
+        |> assign(:availability_transition_events, availability_transition_events)
         |> assign(:sweep_group_summary_agents, sweep_group_summary_agents)
         |> assign(:sweep_lease_horizons, sweep_lease_horizons)
         |> assign(:sweep_lease_agents, %{})

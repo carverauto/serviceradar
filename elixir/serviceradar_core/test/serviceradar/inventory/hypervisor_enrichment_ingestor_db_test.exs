@@ -2015,6 +2015,117 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestorDbTest do
                  [candidate_uid]
                ).rows
     end
+
+    test "existing guest without observed hypervisor IPs does not echo its stored link-local IP as hypervisor_enrichment",
+         %{actor: actor} do
+      suffix = System.unique_integer([:positive])
+      scope = node_source_scope()
+      cluster = "cluster-guest-ip-#{suffix}"
+      node = "hv-node-#{suffix}"
+      host_ip = "198.51.100.#{rem(suffix, 200) + 10}"
+      guest_uid = "sr:" <> Ecto.UUID.generate()
+      hex = suffix |> rem(65_535) |> Integer.to_string(16) |> String.pad_leading(4, "0")
+      link_local = "fe80::200:5eff:fe00:#{String.downcase(hex)}"
+      mac = "02005E00" <> String.upcase(hex)
+
+      mac_colon =
+        mac |> String.graphemes() |> Enum.chunk_every(2) |> Enum.map_join(":", &Enum.join/1)
+
+      previous_seen_at = ~U[2026-01-15 12:00:00.000000Z]
+
+      {:ok, host_identity} =
+        IntegrationIdentity.proxmox_v3_fields(
+          scope.integration_id,
+          scope.controller_id,
+          cluster,
+          "node",
+          node
+        )
+
+      {:ok, guest_identity} =
+        IntegrationIdentity.proxmox_v3_fields(
+          scope.integration_id,
+          scope.controller_id,
+          cluster,
+          "qemu",
+          "#{100 + rem(suffix, 800)}"
+        )
+
+      {:ok, nic_ref} =
+        IntegrationIdentity.proxmox_v3_child_ref(
+          host_identity.provider_instance_ref,
+          "guest-nic",
+          [guest_identity.provider_ref, mac]
+        )
+
+      Device
+      |> Ash.Changeset.for_create(:create, %{
+        uid: guest_uid,
+        ip: link_local,
+        mac: mac,
+        hostname: "guest-no-agent-#{suffix}",
+        type: "Virtual",
+        type_id: 6,
+        discovery_sources: ["netprobe-census"]
+      })
+      |> Ash.create!(actor: actor)
+
+      %{num_rows: 1} =
+        Repo.query!(
+          "UPDATE platform.ocsf_devices SET ip_source = $2, ip_seen_at = $3 WHERE uid = $1",
+          [guest_uid, "netprobe-census", DateTime.to_naive(previous_seen_at)]
+        )
+
+      register_identifier!(actor, guest_uid, :mac, mac)
+      register_identifier!(actor, guest_uid, :integration_id, guest_identity.provider_ref)
+
+      payload = %{
+        "details" => %{
+          "schema" => "serviceradar.hypervisor_enrichment.v1",
+          "provider" => "proxmox",
+          "hosts" => [
+            Map.merge(host_identity, %{
+              "name" => node,
+              "status" => "online",
+              "metadata" => %{"partition" => "default", "ip" => host_ip}
+            })
+          ],
+          "guests" => [
+            Map.merge(guest_identity, %{
+              "host_provider_ref" => host_identity.provider_ref,
+              "name" => "guest-no-agent-#{suffix}",
+              "guest_type" => "vm",
+              "status" => "running",
+              "vmid" => 100 + rem(suffix, 800),
+              "metadata" => %{"partition" => "default"}
+            })
+          ],
+          "network_interfaces" => [
+            %{
+              "provider_ref" => nic_ref,
+              "host_provider_ref" => host_identity.provider_ref,
+              "guest_provider_ref" => guest_identity.provider_ref,
+              "name" => "net0",
+              "mac_address" => mac_colon,
+              "ip_addresses" => [],
+              "source" => "config",
+              "metadata" => %{"partition" => "default", "config_key" => "net0"}
+            }
+          ]
+        }
+      }
+
+      assert :ok =
+               HypervisorEnrichmentIngestor.ingest(payload, %{},
+                 actor: actor,
+                 source_scope: scope
+               )
+
+      reloaded = Ash.get!(Device, guest_uid, actor: actor)
+      assert reloaded.ip == link_local
+      assert reloaded.ip_source == "netprobe-census"
+      assert reloaded.ip_seen_at == previous_seen_at
+    end
   end
 
   defp node_source_scope do

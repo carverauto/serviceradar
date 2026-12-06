@@ -95,6 +95,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.View do
                   <% :groups -> %>
                     <SweepGroups.render
                       groups={@sweep_groups}
+                      availability_transition_events={@availability_transition_events}
                       summary_agents={@sweep_group_summary_agents}
                       lease_horizons={@sweep_lease_horizons}
                       sweep_command_statuses={@sweep_command_statuses}

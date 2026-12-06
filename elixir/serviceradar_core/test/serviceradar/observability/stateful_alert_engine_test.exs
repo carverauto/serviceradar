@@ -634,8 +634,7 @@ defmodule ServiceRadar.Observability.StatefulAlertEngineTest do
              run_liveness_and_complete!(
                actor: actor,
                now: now,
-               series_key: series_key,
-               timeout_ms: 1_000
+               series_key: series_key
              )
 
     assert result.series_key == series_key

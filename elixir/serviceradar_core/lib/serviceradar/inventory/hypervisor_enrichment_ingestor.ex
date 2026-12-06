@@ -1238,10 +1238,12 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestor do
              guest_resolution.merge_sources,
              actor
            ) do
+      observed_guest_ip_by_ref = primary_ip_by_guest(records.network_interfaces)
+
       guest_ip_by_ref =
         Map.merge(
           guest_resolution.inferred_ips,
-          primary_ip_by_guest(records.network_interfaces)
+          observed_guest_ip_by_ref
         )
 
       host_ip_by_ref = primary_ip_by_host(records.network_interfaces)
@@ -1276,6 +1278,11 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestor do
         end)
         |> reject_guests_without_network_identity()
 
+      # Existing guest devices only get IPs the hypervisor itself observed on
+      # their NICs (or metadata). Passing `guest_resolution.inferred_ips` here
+      # echoed a device's already-stored IP back as a fresh `hypervisor_enrichment`
+      # sighting every poll, hijacking `ip_source`/`ip_seen_at` even for link-local
+      # addresses on guests without a guest agent.
       updates =
         host_updates ++
           guest_updates ++
@@ -1283,7 +1290,7 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestor do
           existing_device_updates(
             records.guests,
             :virtual_guest,
-            guest_ip_by_ref,
+            observed_guest_ip_by_ref,
             guest_macs,
             guest_device_macs
           )
@@ -2670,9 +2677,9 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestor do
 
         inferred_ip =
           if MapSet.size(g_ips) == 0 do
-            Enum.find_value(matched, fn cand ->
-              cand.ip || (cand.awx && cand.awx.ip)
-            end)
+            matched
+            |> Enum.flat_map(fn cand -> [cand.ip, cand.awx && cand.awx.ip] end)
+            |> Address.best()
           end
 
         by_ref =
