@@ -78,6 +78,17 @@ defmodule ServiceRadar.DeclarativeChecks.AssignmentCompilerDbTest do
               }
             },
             %{
+              "id" => "assert_1",
+              "kind" => "threshold_assert",
+              "label" => "Latency Threshold",
+              "config" => %{
+                "field" => "latency_ms",
+                "warn" => %{"op" => ">=", "value" => 500},
+                "crit" => %{"op" => ">=", "value" => 2_000},
+                "fail_closed_field" => "probe_failed"
+              }
+            },
+            %{
               "id" => "out_1",
               "kind" => "alert_output",
               "label" => "Verdict",
@@ -89,6 +100,13 @@ defmodule ServiceRadar.DeclarativeChecks.AssignmentCompilerDbTest do
               "id" => "e1",
               "source" => "probe_1",
               "source_handle" => "signal",
+              "target" => "assert_1",
+              "target_handle" => "in"
+            },
+            %{
+              "id" => "e2",
+              "source" => "assert_1",
+              "source_handle" => "verdict",
               "target" => "out_1",
               "target_handle" => "in"
             }
