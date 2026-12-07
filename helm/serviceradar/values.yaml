@@ -2700,9 +2700,13 @@ dgraph:
       timeoutSeconds: 5
       failureThreshold: 6
       successThreshold: 1
+    # Use /probe/graphql for readiness (matching upstream Dgraph defaults) so an
+    # Alpha that is still bootstrapping, lagging Raft, or unable to answer reads
+    # is kept out of Service endpoints. Keep liveness on /health?live=1 so
+    # Kubernetes does not restart-loop a follower while it catches up.
     customReadinessProbe:
       httpGet:
-        path: /health
+        path: /probe/graphql
         port: 8080
         scheme: HTTPS
       initialDelaySeconds: 15

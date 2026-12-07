@@ -1,0 +1,21 @@
+suite: dgraph alpha probes
+release:
+  name: serviceradar
+  namespace: serviceradar-test
+templates:
+  - charts/dgraph/templates/alpha/statefulset.yaml
+tests:
+  - it: probes /probe/graphql over HTTPS for readiness and /health?live=1 for liveness
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].readinessProbe.httpGet.path
+          value: /probe/graphql
+      - equal:
+          path: spec.template.spec.containers[0].readinessProbe.httpGet.scheme
+          value: HTTPS
+      - equal:
+          path: spec.template.spec.containers[0].livenessProbe.httpGet.path
+          value: /health?live=1
+      - equal:
+          path: spec.template.spec.containers[0].livenessProbe.httpGet.scheme
+          value: HTTPS

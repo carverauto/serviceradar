@@ -192,6 +192,35 @@ naming the ACL user. Leave `credentialsSecret` empty to dial an external
 cluster that has ACL disabled. A password is never a chart value, because
 `graph.env` renders into the Deployment spec.
 
+### Dgraph Alpha readiness and recovery
+
+With the in-chart Dgraph cluster (`dgraph.enabled=true`), each Alpha pod uses
+HTTPS `GET /probe/graphql` for its Kubernetes readiness probe and
+`GET /health?live=1` for liveness. An Alpha that is still bootstrapping,
+lagging Raft consensus, or unable to answer reads fails `/probe/graphql` and is
+automatically removed from the `dgraph-alpha` Service endpoints so queries,
+`serviceradar-dgraph-acl-bootstrap`, and `serviceradar-dgraph-schema` route
+only to healthy peers while liveness avoids crash-looping a catching-up
+follower.
+
+Both post-upgrade hook Jobs (`serviceradar-dgraph-acl-bootstrap` and
+`serviceradar-dgraph-schema`) enforce per-request timeouts and a 600-second Job
+deadline (`activeDeadlineSeconds`) so a stalled Alpha replica cannot block a
+Helm upgrade or ArgoCD sync indefinitely.
+
+If an Alpha pod remains `0/1 Ready` with its `max_assigned` timestamp stuck
+behind healthy peers (checked via `GET https://localhost:8080/health` on each
+Alpha) after quorum is otherwise healthy (for example, 2 of 3 Alphas `1/1 Ready`):
+
+1. Confirm the remaining replicas are healthy and hold Raft quorum.
+2. Delete the stuck Alpha pod first to check whether a clean restart triggers
+   snapshot catch-up from the leader.
+3. If the replica stays behind leader log compaction after restart, scale down
+   or remove the stuck member from Zero (`/removeNode?id=<raft-id>&group=1`),
+   delete its PersistentVolumeClaim (`datadir-<alpha-pod>`), and let the
+   StatefulSet recreate the pod with a clean volume so it rejoins from a leader
+   snapshot.
+
 ### Dgraph reset
 
 The canonical topology is derived from evidence. To rebuild it, reset mapper

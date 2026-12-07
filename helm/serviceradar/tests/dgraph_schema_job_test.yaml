@@ -15,6 +15,9 @@ tests:
           content:
             name: DGRAPH_HOST
             value: serviceradar-dgraph-alpha.serviceradar-test.svc.cluster.local
+      - equal:
+          path: spec.activeDeadlineSeconds
+          value: 600
       - matchRegex:
           path: spec.template.spec.containers[0].args[0]
           pattern: dgraph-migrate
