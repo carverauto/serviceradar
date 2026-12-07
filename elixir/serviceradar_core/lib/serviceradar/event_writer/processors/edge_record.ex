@@ -506,6 +506,9 @@ defmodule ServiceRadar.EventWriter.Processors.EdgeRecord do
       SyncIngestorQueue.transient_refusal?(reason) ->
         raise EdgeRecordTransientError, reason: reason
 
+      reason == :sync_run_incomplete ->
+        raise EdgeRecordTransientError, reason: reason
+
       true ->
         raise "edge record publish failed: #{inspect(reason)}"
     end

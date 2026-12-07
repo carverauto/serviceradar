@@ -36,26 +36,27 @@ defmodule ServiceRadar.Inventory.SyncRunLedger do
     with {:ok, source, run} <- identity(meta),
          total when is_integer(total) and total > 0 <- value(meta, :total_chunks),
          population when is_map(population) <- value(meta, :population) do
-      Repo.query!(
-        """
-        UPDATE platform.sync_ingest_runs SET final_meta = $3
-        WHERE sync_service_id = $1 AND sync_run_id = $2 AND NOT incomplete
-        """,
-        [
-          Ecto.UUID.dump!(source),
-          run,
-          %{
-            "total_chunks" => total,
-            "total_devices" => value(meta, :total_devices),
-            "population" => population,
-            "observed_at" => DateTime.to_iso8601(observed_at)
-          }
-        ]
-      )
-
-      :ok
+      case Repo.query!(
+             """
+             UPDATE platform.sync_ingest_runs SET final_meta = $3
+             WHERE sync_service_id = $1 AND sync_run_id = $2 AND NOT incomplete
+             """,
+             [
+               Ecto.UUID.dump!(source),
+               run,
+               %{
+                 "total_chunks" => total,
+                 "total_devices" => value(meta, :total_devices),
+                 "population" => population,
+                 "observed_at" => DateTime.to_iso8601(observed_at)
+               }
+             ]
+           ) do
+        %{num_rows: 1} -> :deferred
+        _ -> :not_deferred
+      end
     else
-      _ -> :ok
+      _ -> :not_deferred
     end
   end
 

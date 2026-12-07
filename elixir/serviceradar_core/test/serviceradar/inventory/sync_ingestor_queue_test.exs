@@ -531,6 +531,56 @@ defmodule ServiceRadar.Inventory.SyncIngestorQueueTest do
     assert_receive :ingest_finished, 1_000
   end
 
+  test "await_commit does not ack before commit and redelivers cleanly across coordinator handoff" do
+    Application.put_env(:serviceradar_core, :sync_ingestor_coalesce_ms, 500)
+    Application.put_env(:serviceradar_core, :sync_ingestor_queue_max_chunks, 10)
+    Application.put_env(:serviceradar_core, :sync_ingestor_test_delay_ms, 0)
+
+    tasks = start_supervised!(Supervisor.child_spec(Task.Supervisor, id: :handoff_tasks))
+    name = :"sync_handoff_#{System.unique_integer([:positive])}"
+    Application.put_env(:serviceradar_core, :sync_ingestor_queue_server, name)
+
+    queue_1 =
+      start_supervised!(
+        Supervisor.child_spec({SyncIngestorQueue, name: name, task_supervisor: tasks},
+          id: :handoff_queue
+        )
+      )
+
+    payload = Jason.encode!([%{"device_id" => "dev-handoff-1", "ip" => "192.0.2.88"}])
+
+    caller =
+      Task.async(fn ->
+        SyncIngestorQueue.enqueue(payload, caller_retries: true, await_commit: true)
+      end)
+
+    # Wait until the old coordinator queue has received the chunk into pending RAM,
+    # before the coalesce window flushes or commits it.
+    assert eventually(fn -> :sys.get_state(queue_1).bytes > 0 end)
+    refute_received {:ingest_started, _}
+    assert Task.yield(caller, 20) == nil
+
+    # Force coordinator handoff: stop old queue before commit, then start replacement.
+    :ok = stop_supervised!(:handoff_queue)
+    assert {:error, :sync_ingest_queue_unavailable} = Task.await(caller, 2_000)
+    refute_received {:ingest_started, _}
+
+    Application.put_env(:serviceradar_core, :sync_ingestor_coalesce_ms, 20)
+
+    queue_2 =
+      start_supervised!(
+        Supervisor.child_spec({SyncIngestorQueue, name: name, task_supervisor: tasks},
+          id: :handoff_queue
+        )
+      )
+
+    assert queue_2 != queue_1
+
+    assert :ok = SyncIngestorQueue.enqueue(payload, caller_retries: true, await_commit: true)
+    assert_received {:ingest_started, [%{"device_id" => "dev-handoff-1"}]}
+    assert_received :ingest_finished
+  end
+
   defp restore_env(key, value), do: Application.put_env(:serviceradar_core, key, value)
 
   defp flush_mailbox do

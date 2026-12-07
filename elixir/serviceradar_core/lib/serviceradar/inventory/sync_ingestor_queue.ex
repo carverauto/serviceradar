@@ -100,44 +100,80 @@ defmodule ServiceRadar.Inventory.SyncIngestorQueue do
         is_final: headers[:is_final] == true
       }
 
-      result = reserve_and_submit(Directory.whereis(queue_server()), descriptor, message)
+      await_commit = Keyword.get(opts, :await_commit, false)
+      await_timeout_ms = Keyword.get(opts, :await_timeout_ms, await_commit_timeout_ms())
 
-      case result do
-        {:error, reason} when reason in @transient_refusals ->
+      case reserve_and_submit(
+             Directory.whereis(queue_server()),
+             descriptor,
+             message,
+             await_commit,
+             await_timeout_ms
+           ) do
+        {:admission_error, reason} when reason in @transient_refusals ->
           if !Keyword.get(opts, :caller_retries, false), do: SyncRunLedger.reject(headers)
+          {:error, reason}
 
-        {:error, _reason} ->
+        {:admission_error, reason} ->
           SyncRunLedger.reject(headers)
+          {:error, reason}
 
-        _admitted ->
-          :ok
+        {:commit_result, result} ->
+          result
       end
-
-      result
     end
   end
 
   # Both calls go to the one resolved pid: a reservation is held by the queue
   # that granted it.
-  defp reserve_and_submit(nil, descriptor, _message),
-    do: not_admitted(:sync_ingest_queue_unavailable, descriptor)
+  defp reserve_and_submit(nil, descriptor, _message, _await_commit, _await_timeout_ms),
+    do: {:admission_error, not_admitted_reason(:sync_ingest_queue_unavailable, descriptor)}
 
-  defp reserve_and_submit(queue, descriptor, message) do
-    with {:ok, id} <- GenServer.call(queue, {:reserve, descriptor}, @call_timeout_ms) do
-      GenServer.call(queue, {:submit, id, message}, @call_timeout_ms)
+  defp reserve_and_submit(queue, descriptor, message, false, _await_timeout_ms) do
+    case GenServer.call(queue, {:reserve, descriptor}, @call_timeout_ms) do
+      {:ok, id} ->
+        case GenServer.call(queue, {:submit, id, message}, @call_timeout_ms) do
+          :ok -> {:commit_result, :ok}
+          {:error, reason} -> {:admission_error, reason}
+        end
+
+      {:error, reason} ->
+        {:admission_error, reason}
     end
   catch
-    :exit, {:timeout, _call} -> not_admitted(:sync_ingest_queue_busy, descriptor)
-    :exit, _reason -> not_admitted(:sync_ingest_queue_unavailable, descriptor)
+    :exit, {:timeout, _call} ->
+      {:admission_error, not_admitted_reason(:sync_ingest_queue_busy, descriptor)}
+
+    :exit, _reason ->
+      {:admission_error, not_admitted_reason(:sync_ingest_queue_unavailable, descriptor)}
+  end
+
+  defp reserve_and_submit(queue, descriptor, message, true, await_timeout_ms) do
+    case GenServer.call(queue, {:reserve, descriptor}, @call_timeout_ms) do
+      {:ok, id} ->
+        case GenServer.call(queue, {:submit_and_await, id, message}, await_timeout_ms) do
+          {:error, reason} when reason in @transient_refusals -> {:admission_error, reason}
+          result -> {:commit_result, result}
+        end
+
+      {:error, reason} ->
+        {:admission_error, reason}
+    end
+  catch
+    :exit, {:timeout, _call} ->
+      {:admission_error, not_admitted_reason(:sync_ingest_queue_busy, descriptor)}
+
+    :exit, _reason ->
+      {:admission_error, not_admitted_reason(:sync_ingest_queue_unavailable, descriptor)}
   end
 
   # The queue records its own refusals; these are the ones it could not record.
-  defp not_admitted(reason, descriptor) do
+  defp not_admitted_reason(reason, descriptor) do
     lane_reason =
       if reason == :sync_ingest_queue_busy, do: :admission_timeout, else: :lane_unavailable
 
     emit(:rejected, %{count: 1, payload_bytes: descriptor.bytes}, %{reason: lane_reason})
-    {:error, reason}
+    reason
   end
 
   def ingest_sync_results(message), do: do_ingest_results(message)
@@ -193,7 +229,8 @@ defmodule ServiceRadar.Inventory.SyncIngestorQueue do
         phase: :reserved,
         message: nil,
         monitor: Process.monitor(owner),
-        timer: timer
+        timer: timer,
+        waiter: nil
       }
 
       emit(:admitted, %{count: 1, payload_bytes: bytes})
@@ -208,24 +245,38 @@ defmodule ServiceRadar.Inventory.SyncIngestorQueue do
   end
 
   def handle_call({:submit, id, message}, _from, state) do
+    case submit_job(state, id, message, nil) do
+      {:ok, next_state} -> {:reply, :ok, next_state}
+      :error -> {:reply, {:error, :sync_ingest_queue_full}, state}
+    end
+  end
+
+  def handle_call({:submit_and_await, id, message}, from, state) do
+    case submit_job(state, id, message, from) do
+      {:ok, next_state} -> {:noreply, next_state}
+      :error -> {:reply, {:error, :sync_ingest_queue_full}, state}
+    end
+  end
+
+  defp submit_job(state, id, message, waiter) do
     bytes = if is_binary(message), do: byte_size(message), else: 0
 
     case state.jobs[id] do
       %{phase: :reserved, bytes: ^bytes} = job ->
         Process.cancel_timer(job.timer)
         Process.demonitor(job.monitor, [:flush])
-        job = %{job | phase: :pending, message: message, timer: nil, monitor: nil}
+        job = %{job | phase: :pending, message: message, timer: nil, monitor: nil, waiter: waiter}
 
-        state = %{
+        next_state = %{
           state
           | jobs: Map.put(state.jobs, id, job),
             pending: :queue.in(id, state.pending)
         }
 
-        {:reply, :ok, maybe_flush(state)}
+        {:ok, maybe_flush(next_state)}
 
       _ ->
-        {:reply, {:error, :sync_ingest_queue_full}, state}
+        :error
     end
   end
 
@@ -258,10 +309,13 @@ defmodule ServiceRadar.Inventory.SyncIngestorQueue do
     state = %{state | active: nil}
 
     if reason == :normal and active.result != nil do
-      accepted = Enum.all?(active.result, &(&1 == :ok or match?({:ok, _}, &1)))
+      %{results: results, outcomes: outcomes} = normalize_worker_result(active.result)
+      accepted = Enum.all?(results, &accepted_result?/1)
       outcome = if(accepted, do: :accepted, else: :not_accepted)
       result = if(accepted, do: :committed, else: :execution_failed)
       duration_ms = System.monotonic_time(:millisecond) - active.started_at
+
+      reply_waiters(state.jobs, active.ids, outcomes)
 
       emit(
         :completion,
@@ -283,7 +337,19 @@ defmodule ServiceRadar.Inventory.SyncIngestorQueue do
         )
       end
 
-      pending = :queue.join(:queue.from_list(active.ids), state.pending)
+      {awaited_ids, retry_ids} =
+        Enum.split_with(active.ids, fn id ->
+          match?(%{waiter: waiter} when not is_nil(waiter), state.jobs[id])
+        end)
+
+      reply_waiters(
+        state.jobs,
+        awaited_ids,
+        Map.new(awaited_ids, &{&1, {:error, :sync_ingest_queue_busy}})
+      )
+
+      state = release(state, awaited_ids)
+      pending = :queue.join(:queue.from_list(retry_ids), state.pending)
       {:noreply, arm(%{state | pending: pending})}
     end
   end
@@ -299,6 +365,48 @@ defmodule ServiceRadar.Inventory.SyncIngestorQueue do
   def handle_info(:advertise, state), do: {:noreply, advertise(state)}
 
   def handle_info(_message, state), do: {:noreply, state}
+
+  @impl true
+  def terminate(_reason, state) do
+    Enum.each(state.jobs, fn
+      {_id, %{waiter: waiter}} when not is_nil(waiter) ->
+        safe_reply(waiter, {:error, :sync_ingest_queue_unavailable})
+
+      _ ->
+        :ok
+    end)
+
+    :ok
+  end
+
+  defp accepted_result?(:ok), do: true
+  defp accepted_result?({:ok, _}), do: true
+  defp accepted_result?({:deferred, _}), do: true
+  defp accepted_result?(_), do: false
+
+  defp normalize_worker_result(%{results: results, outcomes: outcomes}),
+    do: %{results: results, outcomes: outcomes}
+
+  defp normalize_worker_result(results) when is_list(results),
+    do: %{results: results, outcomes: %{}}
+
+  defp reply_waiters(jobs, ids, outcomes) do
+    Enum.each(ids, fn id ->
+      case jobs[id] do
+        %{waiter: waiter} when not is_nil(waiter) ->
+          safe_reply(waiter, Map.get(outcomes, id, :ok))
+
+        _ ->
+          :ok
+      end
+    end)
+  end
+
+  defp safe_reply(waiter, reply) do
+    GenServer.reply(waiter, reply)
+  catch
+    _, _ -> :ok
+  end
 
   defp advertise(%{name: nil} = state), do: state
 
@@ -350,32 +458,49 @@ defmodule ServiceRadar.Inventory.SyncIngestorQueue do
       state
     else
       {ids, rest} = take_next_batch(state.pending, state.jobs, queue_max_chunks())
-      messages = Enum.map(ids, &state.jobs[&1].message)
+      entries = Enum.map(ids, &{&1, state.jobs[&1].message})
       owner = self()
 
       fun = fn ->
-        decoded = Enum.map(messages, &decode_results/1)
+        decoded = Enum.map(entries, fn {id, message} -> {id, decode_results(message)} end)
 
-        batches =
-          Enum.flat_map(decoded, fn decoded ->
-            case decoded do
-              {:ok, updates} ->
-                [updates]
+        {valid_entries, decode_outcomes, decode_errors} =
+          Enum.reduce(decoded, {[], %{}, []}, fn
+            {id, {:ok, updates}}, {valid, outcomes, errs} ->
+              {[{id, updates} | valid], outcomes, errs}
 
-              {:error, reason} ->
-                Logger.warning("Sync result decode rejected: #{inspect(reason)}")
-                emit(:rejected, %{count: 1}, %{reason: :malformed_payload})
-                []
-            end
+            {id, {:error, reason}}, {valid, outcomes, errs} ->
+              Logger.warning("Sync result decode rejected: #{inspect(reason)}")
+              emit(:rejected, %{count: 1}, %{reason: :malformed_payload})
+              err = {:error, {:sync_decode, reason}}
+              {valid, Map.put(outcomes, id, err), [err | errs]}
           end)
+
+        valid_entries = Enum.reverse(valid_entries)
+        decode_errors = Enum.reverse(decode_errors)
 
         result =
           WorkerBudget.run(
             WorkerBudget,
             :sync,
             fn ->
-              results = batches |> group_batches_for_ingestion() |> Enum.map(&ingest_updates/1)
-              results ++ for {:error, reason} <- decoded, do: {:error, {:sync_decode, reason}}
+              {group_results, group_outcomes} =
+                valid_entries
+                |> group_entries_for_ingestion()
+                |> Enum.reduce({[], decode_outcomes}, fn {group_ids, updates},
+                                                         {results_acc, outcomes_acc} ->
+                  outcome = ingest_updates(updates)
+
+                  outcomes_acc =
+                    Enum.reduce(group_ids, outcomes_acc, &Map.put(&2, &1, outcome))
+
+                  {[outcome | results_acc], outcomes_acc}
+                end)
+
+              %{
+                results: Enum.reverse(group_results, decode_errors),
+                outcomes: group_outcomes
+              }
             end
           )
 
@@ -513,6 +638,14 @@ defmodule ServiceRadar.Inventory.SyncIngestorQueue do
       max(chunk_count, 1)
   end
 
+  defp await_commit_timeout_ms do
+    Application.get_env(
+      :serviceradar_core,
+      :sync_ingestor_await_timeout_ms,
+      batch_deadline_ms(queue_max_chunks()) + 5_000
+    )
+  end
+
   defp max_per_run do
     Application.get_env(:serviceradar_core, :sync_ingestor_max_per_run, 50)
   end
@@ -535,6 +668,22 @@ defmodule ServiceRadar.Inventory.SyncIngestorQueue do
     |> Enum.uniq_by(&sync_chunk_key/1)
     |> Enum.chunk_by(&sync_batch_key/1)
     |> Enum.map(&List.flatten/1)
+  end
+
+  defp group_entries_for_ingestion(entries) when is_list(entries) do
+    entries
+    |> Enum.chunk_by(fn {_id, updates} -> sync_batch_key(updates) end)
+    |> Enum.map(fn group ->
+      ids = Enum.map(group, &elem(&1, 0))
+
+      updates =
+        group
+        |> Enum.map(&elem(&1, 1))
+        |> Enum.uniq_by(&sync_chunk_key/1)
+        |> List.flatten()
+
+      {ids, updates}
+    end)
   end
 
   defp sync_chunk_key(updates) do
@@ -668,6 +817,24 @@ defmodule ServiceRadar.Inventory.SyncIngestorQueue do
         Logger.warning("Sync results decode failed: #{inspect(reason)}")
         {:error, {:invalid_sync_results, reason}}
     end
+  end
+
+  defp record_sync_status(updates, actor, {:deferred, :sync_run_incomplete}, sync_meta, nil) do
+    sync_service_id = sync_service_id(sync_meta)
+
+    action_attrs = %{
+      device_count: sync_device_count(strip_sync_control_updates(updates), sync_meta)
+    }
+
+    SyncRunLedger.with_open_newest_run(sync_meta, fn ->
+      with_sync_service(sync_service_id, actor, fn source ->
+        update_sync_source(source, actor, :sync_start, action_attrs, sync_service_id, "resuming")
+      end)
+    end)
+  rescue
+    error ->
+      Logger.warning("Error recording deferred sync status: #{inspect(error)}")
+      {:error, error}
   end
 
   defp record_sync_status(updates, actor, ingest_result, sync_meta, control_failure) do
@@ -1007,6 +1174,10 @@ defmodule ServiceRadar.Inventory.SyncIngestorQueue do
 
       {:error, :not_armis_source} ->
         :ok
+
+      {:deferred, :sync_run_incomplete} ->
+        emit(:incomplete_run, %{count: 1})
+        {:deferred, :sync_run_incomplete}
 
       {:error, :sync_run_incomplete} ->
         emit(:incomplete_run, %{count: 1})

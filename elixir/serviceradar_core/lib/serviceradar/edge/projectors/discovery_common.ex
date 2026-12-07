@@ -43,18 +43,18 @@ defmodule ServiceRadar.Edge.Projectors.DiscoveryCommon do
   """
   @spec schedule_sync_ingestion(binary()) :: :ok | {:error, term()}
   def schedule_sync_ingestion(message) do
-    if Application.get_env(:serviceradar_core, :sync_ingestor_async, true) do
-      case SyncIngestorQueue.enqueue(message, caller_retries: true) do
-        :ok -> :ok
-        {:ok, _} -> :ok
-        {:error, reason} -> {:error, reason}
+    result =
+      if Application.get_env(:serviceradar_core, :sync_ingestor_async, true) do
+        SyncIngestorQueue.enqueue(message, caller_retries: true, await_commit: true)
+      else
+        SyncIngestorQueue.ingest_sync_results(message)
       end
-    else
-      case SyncIngestorQueue.ingest_sync_results(message) do
-        :ok -> :ok
-        {:ok, _} -> :ok
-        {:error, reason} -> {:error, reason}
-      end
+
+    case result do
+      :ok -> :ok
+      {:ok, _} -> :ok
+      {:deferred, :sync_run_incomplete} -> {:error, :sync_run_incomplete}
+      {:error, reason} -> {:error, reason}
     end
   end
 
