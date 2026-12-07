@@ -47,8 +47,10 @@
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use serde_json::{Map, Value, json};
 
+use crate::external_writes::DEFAULT_EXTERNAL_TTL_SECS;
+
 /// Minimum absolute RTT shift (1 ms) required to trigger an immediate write
-/// between lease refreshes; must also meet [`RTT_RELATIVE_DEADBAND_DENOM`].
+/// between lease refreshes; must also meet [`RTT_RELATIVE_DEADBAND_RATIO`].
 const RTT_ABS_DEADBAND_US: f64 = 1_000.0;
 
 /// Minimum relative RTT shift (1/10 = 10%) required alongside
@@ -109,8 +111,12 @@ impl DesiredEntity {
         changed
     }
 
-    fn slack(&self) -> Duration {
+    fn expiry_slack(&self) -> Duration {
         Duration::seconds(self.ttl_secs.max(1))
+    }
+
+    fn fallback_refresh_interval(&self) -> Duration {
+        Duration::seconds((self.ttl_secs.min(DEFAULT_EXTERNAL_TTL_SECS) / 3).max(1))
     }
 
     fn put_lease(&self, obj: &mut Row, current: Option<&Row>) {
@@ -118,8 +124,10 @@ impl DesiredEntity {
             obj.insert(self.last_seen_pred.to_string(), json!(self.last_seen));
         }
         if let Some(expires_at) = &self.expires_at {
-            let stored = parse_ts(expires_at)
-                .map_or_else(|| expires_at.clone(), |exp| format_ts(exp + self.slack()));
+            let stored = parse_ts(expires_at).map_or_else(
+                || expires_at.clone(),
+                |exp| format_ts(exp + self.expiry_slack()),
+            );
             obj.insert(self.expires_pred.to_string(), json!(stored));
         }
     }
@@ -150,7 +158,7 @@ impl DesiredEntity {
             .and_then(Value::as_str)
             .and_then(parse_ts);
         match (parse_ts(&self.last_seen), stored_seen) {
-            (Some(desired), Some(stored)) => desired - stored >= self.slack(),
+            (Some(desired), Some(stored)) => desired - stored >= self.fallback_refresh_interval(),
             (_, None) => true,
             (None, Some(_)) => false,
         }

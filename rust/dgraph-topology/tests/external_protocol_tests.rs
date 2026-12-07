@@ -1804,6 +1804,91 @@ async fn external_lease_refreshes_only_once_due_and_never_moves_back() {
 }
 
 #[tokio::test]
+async fn snapshot_without_expires_at_refreshes_last_seen_before_default_ttl_prune() {
+    let (client, shared, task) = start_with_gateway().await;
+    let shard_without_expiry = |at: &str, ttl_secs: u64| {
+        let mut shard = horizon_shard(at, at, "AS64500", 1_000);
+        shard.ttl_secs = ttl_secs;
+        for node in &mut shard.nodes {
+            node.expires_at = None;
+        }
+        for edge in &mut shard.edges {
+            edge.expires_at = None;
+            edge.ttl_secs = None;
+        }
+        shard
+    };
+
+    client
+        .upsert_external_topology(&shard_without_expiry("2026-11-25T00:00:00Z", 900))
+        .await
+        .expect("create");
+    take_sets(&shared);
+
+    let last_seen_only = |sets: &[Value]| {
+        assert_eq!(sets.len(), 5);
+        for set in sets {
+            let lease: BTreeSet<&str> = keys(set)
+                .into_iter()
+                .filter(|k| *k != "uid")
+                .map(|k| k.rsplit('.').next().expect("suffix"))
+                .collect();
+            assert_eq!(lease, BTreeSet::from(["last_seen"]), "{set}");
+        }
+    };
+
+    // Inside the fallback refresh interval (< 300s), reassertion sends no write.
+    client
+        .upsert_external_topology(&shard_without_expiry("2026-11-25T00:04:00Z", 900))
+        .await
+        .expect("within refresh interval");
+    assert_eq!(take_sets(&shared), Vec::<Value>::new());
+
+    // At 300s (well before the 900s fallback prune cutoff), last_seen is rewritten.
+    client
+        .upsert_external_topology(&shard_without_expiry("2026-11-25T00:05:00Z", 900))
+        .await
+        .expect("fallback refresh");
+    last_seen_only(&take_sets(&shared));
+
+    // Prune after DEFAULT_EXTERNAL_TTL_SECS from T0 preserves the refreshed entities.
+    let pruned = client
+        .prune_stale_external("2026-11-25T00:15:01Z")
+        .await
+        .expect("prune after 900s");
+    assert_eq!(pruned, 0);
+    take_sets(&shared);
+
+    // Even with a larger snapshot TTL (3600s), absence of expires_at still refreshes
+    // before the 900s fallback prune window expires.
+    client
+        .upsert_external_topology(&shard_without_expiry("2026-11-25T00:10:00Z", 3_600))
+        .await
+        .expect("fallback refresh with large ttl");
+    last_seen_only(&take_sets(&shared));
+
+    let pruned_later = client
+        .prune_stale_external("2026-11-25T00:20:01Z")
+        .await
+        .expect("prune after second 900s window");
+    assert_eq!(pruned_later, 0);
+
+    let guard = shared.lock().expect("lock");
+    let asn = stored(&guard, "ext.id", "asn:64500");
+    assert_eq!(asn["ext.last_seen"], "2026-11-25T00:10:00Z");
+    assert!(asn.get("ext.expires_at").is_none());
+    let border = stored(
+        &guard,
+        "topo.link_key",
+        "BORDER_HANDOFF|transit:192.0.2.1|asn:64500||",
+    );
+    assert_eq!(border["topo.last_seen"], "2026-11-25T00:10:00Z");
+    assert!(border.get("topo.expires_at").is_none());
+    drop(guard);
+    task.abort();
+}
+
+#[tokio::test]
 async fn volatile_edge_rtt_jitter_is_suppressed_until_material_or_lease_due() {
     let (client, shared, task) = start_with_gateway().await;
     client
