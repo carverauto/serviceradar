@@ -617,16 +617,52 @@ async fn hosted_containment_batch_dedupes_hosts_and_guards_deletes() {
         "6 guarded mutations per unique guest (3 HOSTED_ON + 3 CONTAINS)"
     );
 
-    // Every mutation that carries a delete payload must be guarded by gt(len(...), 0)
+    // Every delete entry must guard its exact uid(var) target with gt(len(var), 0)
     // so empty variables never trigger blank-node UID allocations.
+    let mut guarded_deletes = 0usize;
     for (cond, _set, delete) in batch {
-        if delete != &json!({}) {
+        if delete == &json!({}) {
+            continue;
+        }
+        let entries: Vec<&Value> = match delete {
+            Value::Array(items) => items.iter().collect(),
+            Value::Object(_) => vec![delete],
+            other => panic!("unexpected delete payload shape: {other}"),
+        };
+        assert!(
+            !entries.is_empty(),
+            "delete payload must name at least one target: cond={cond}"
+        );
+        let inner = cond
+            .strip_prefix("@if(")
+            .and_then(|rest| rest.strip_suffix(')'))
+            .unwrap_or_else(|| panic!("expected @if(...) condition, got {cond}"));
+        let conjuncts: Vec<&str> = inner.split(" AND ").map(str::trim).collect();
+        for entry in entries {
+            let uid = entry["uid"]
+                .as_str()
+                .expect("delete target must carry a uid reference");
+            let var = uid
+                .strip_prefix("uid(")
+                .and_then(|rest| rest.strip_suffix(')'))
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| panic!("expected uid(<var>) delete target, got {uid}"));
+            let expected_guard = format!("gt(len({var}), 0)");
             assert!(
-                cond.contains("gt(len("),
-                "delete mutation must guard non-empty target variable: cond={cond} delete={delete}"
+                conjuncts.contains(&expected_guard.as_str()),
+                "delete mutation must guard {var} with {expected_guard}: cond={cond} delete={delete}"
             );
+            assert!(
+                query.contains(&format!("{var} as uid")),
+                "delete variable {var} must be bound in query: {query}"
+            );
+            guarded_deletes += 1;
         }
     }
+    assert_eq!(
+        guarded_deletes, 8,
+        "each of the 2 unique guests has 2 HOSTED_ON and 2 CONTAINS delete mutations"
+    );
     assert_eq!(batch[0].1["topo.kind"], "HOSTED_ON");
     assert_eq!(
         batch[0].2,

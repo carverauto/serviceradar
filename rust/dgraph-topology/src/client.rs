@@ -113,9 +113,12 @@ impl TopologyClient {
     /// Upsert Devices and the Interfaces they own in one Dgraph request: one
     /// conditional mutation per device writes the device, every interface in
     /// `interfaces` whose `device_id` names it, and the `device.interfaces`
-    /// edges between them. Writes exactly what [`Self::upsert_device`]
-    /// followed by [`Self::upsert_interface`] for each interface would, without
-    /// a round trip per interface. Idempotent.
+    /// edges between them, without a round trip per interface. Idempotent.
+    ///
+    /// An id-only device (no optional attributes and no interfaces in this
+    /// batch) uses `@if(eq(len(dv), 0))` so it is created if missing and incurs
+    /// no write when the Device vertex already exists. Devices with attributes
+    /// or interfaces use `@if(le(len(dv), 1))` to create or update the node.
     ///
     /// A device id held by more than one Device vertex is ambiguous: its
     /// mutation is skipped and its id is returned, so one bad identity cannot

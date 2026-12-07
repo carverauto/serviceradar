@@ -108,6 +108,9 @@ defmodule ServiceRadar.Dgraph do
   interface count. Each interface's `:device_id` must name a device in
   `devices`, and device ids must not repeat.
 
+  An id-only device with no interfaces is created only when missing, incurring
+  no write if it already exists.
+
   Returns `{:ok, skipped}` with the ids of devices that were not written
   because more than one Device vertex carries the id.
   """
