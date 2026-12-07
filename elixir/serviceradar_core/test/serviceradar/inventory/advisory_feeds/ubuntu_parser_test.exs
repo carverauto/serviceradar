@@ -229,6 +229,16 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.UbuntuParserTest do
              Ubuntu.parse_record(projected,
                known_products: %{product["id"] => String.duplicate("f", 64)}
              )
+
+    assert {:error, {:invalid_ubuntu_projection, :known_products}} =
+             Ubuntu.parse_record(projected,
+               known_products: %{"not-a-uuid" => product["digest"]}
+             )
+
+    assert {:error, {:invalid_ubuntu_projection, :known_product_sets}} =
+             Ubuntu.parse_record(projected,
+               known_product_sets: %{set["id"] => "not-a-digest"}
+             )
   end
 
   test "ETS validation context enforces atomicity, reuse, collision rejection, and cleanup" do

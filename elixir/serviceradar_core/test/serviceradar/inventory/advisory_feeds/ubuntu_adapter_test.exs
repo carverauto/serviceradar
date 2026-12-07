@@ -184,6 +184,7 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.UbuntuAdapterTest do
              )
 
     assert_raise RuntimeError, ~r/timed out/, fn -> Enum.to_list(timed.records) end
+    assert owned_validation_tables() == []
 
     {failing, failing_prefix} = script_helper!(tmp_dir, "System.halt(7)\n", "nonzero")
 
@@ -198,6 +199,8 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.UbuntuAdapterTest do
     assert_raise RuntimeError, ~r/exited before complete terminal frame: 7/, fn ->
       Enum.to_list(failed.records)
     end
+
+    assert owned_validation_tables() == []
   end
 
   test "prepared manifest is v2, bounded, self-accounting, and tied to acquired archives", %{
