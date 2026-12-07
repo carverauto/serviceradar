@@ -544,14 +544,36 @@ defmodule ServiceRadar.Notifications.SuppressionTest do
         |> Map.put(:rule, %{cooldown_seconds: 600})
         |> Map.put(:last_dispatch_at, DateTime.shift(@now, second: -30))
 
+      explicit_throttled = trigger(base(), :throttled)
+
       for reason <- [:resolve, "resolve"] do
         assert Suppression.evaluate(Map.put(base_throttled, :lifecycle_reason, reason)) == :allow
+
+        assert Suppression.evaluate(Map.put(explicit_throttled, :lifecycle_reason, reason)) ==
+                 :allow
       end
 
-      for reason <- [:fire, :renotify, :escalate] do
+      for reason <- [:fire, :renotify, :escalate, nil] do
         assert {:suppress, :throttled, _detail} =
                  Suppression.evaluate(Map.put(base_throttled, :lifecycle_reason, reason))
       end
+    end
+
+    test "resolution close-outs remain subject to non-cadence suppressions" do
+      base_resolve_throttled =
+        base()
+        |> trigger(:throttled)
+        |> Map.put(:lifecycle_reason, :resolve)
+
+      assert {:suppress, :silence, _detail} =
+               base_resolve_throttled
+               |> trigger(:silence)
+               |> Suppression.evaluate()
+
+      assert {:suppress, :channel_disabled, _detail} =
+               base_resolve_throttled
+               |> trigger(:channel_disabled)
+               |> Suppression.evaluate()
     end
   end
 
