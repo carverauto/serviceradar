@@ -34,9 +34,13 @@
 //! expiry is therefore never earlier than the asserted expiry, so a coarse
 //! refresh cannot let the TTL prune delete an entity that a current snapshot
 //! still asserts, and transient edges that flicker across a single TTL window
-//! do not churn UIDs and Badger tombstones. A due refresh rewrites `last_seen`
-//! only when the assertion's observation time is later than the stored one, so
-//! it never moves backwards and an unchanged observation is not rewritten.
+//! do not churn UIDs and Badger tombstones. Entities without an explicit
+//! `expires_at` refresh `last_seen` on a shorter interval (a third of the
+//! lesser of the snapshot TTL and [`DEFAULT_EXTERNAL_TTL_SECS`]) so they renew
+//! safely before the fallback `last_seen` prune fires. A due refresh rewrites
+//! `last_seen` only when the assertion's observation time is later than the
+//! stored one, so it never moves backwards and an unchanged observation is not
+//! rewritten.
 //!
 //! Volatile edge telemetry (`topo.avg_rtt_us`, `topo.loss_pct`) jitters on
 //! every snapshot. Between lease refreshes, sub-threshold jitter is ignored so
@@ -50,7 +54,8 @@ use serde_json::{Map, Value, json};
 use crate::external_writes::DEFAULT_EXTERNAL_TTL_SECS;
 
 /// Minimum absolute RTT shift (1 ms) required to trigger an immediate write
-/// between lease refreshes; must also meet [`RTT_RELATIVE_DEADBAND_RATIO`].
+/// between lease refreshes; must also meet [`RTT_RELATIVE_DEADBAND_RATIO`]
+/// (transitions to/from 0 always write).
 const RTT_ABS_DEADBAND_US: f64 = 1_000.0;
 
 /// Minimum relative RTT shift (1/10 = 10%) required alongside

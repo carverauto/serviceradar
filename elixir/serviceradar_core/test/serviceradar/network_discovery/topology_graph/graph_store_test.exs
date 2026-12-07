@@ -192,4 +192,30 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.GraphStoreTest do
     assert :ok = HorizonTopologyConsumer.prune_once(now)
     assert_receive {:graph_store_call, :prune_stale_external, {"2026-11-25T00:16:00Z", []}}
   end
+
+  test "HorizonTopologyConsumer defaults stale-prune scheduling to 15 minutes and honors overrides" do
+    parent = self()
+
+    default_task =
+      Task.async(fn ->
+        {:ok, state} = HorizonTopologyConsumer.init([])
+        send(parent, {:default_state, state.prune_interval_ms})
+        assert_received :connect
+        refute_receive :prune_stale, 50
+      end)
+
+    Task.await(default_task, 1_000)
+    assert_received {:default_state, 900_000}
+
+    override_task =
+      Task.async(fn ->
+        {:ok, state} = HorizonTopologyConsumer.init(prune_interval_ms: 25)
+        send(parent, {:override_state, state.prune_interval_ms})
+        assert_received :connect
+        assert_receive :prune_stale, 500
+      end)
+
+    Task.await(override_task, 1_000)
+    assert_received {:override_state, 25}
+  end
 end
