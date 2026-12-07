@@ -10,7 +10,7 @@ require (
 	github.com/bazelbuild/rules_go v0.65.0
 	github.com/bluenviron/gortsplib/v5 v5.7.0
 	github.com/bluenviron/mediacommon/v2 v2.10.1
-	github.com/charmbracelet/bubbles v1.0.0
+	github.com/charmbracelet/bubbles v1.0.1
 	github.com/charmbracelet/bubbletea v1.3.10
 	github.com/charmbracelet/lipgloss v1.1.0
 	github.com/cilium/ebpf v0.22.0
