@@ -27,9 +27,10 @@ pub const CONNECT_DEADLINE: Duration = Duration::from_secs(10);
 /// backpressure on Dgraph, not a refusal.
 pub const MAX_ITEM_IN_FLIGHT: usize = 8;
 
-/// Whole-graph reads, pruning and the canonical rebuild in flight at once. A
-/// separate pool, so a few long bulk calls can never take every slot the
-/// per-item writes need, and a burst of item writes cannot starve bulk work.
+/// Whole-graph reads, pruning, chunked bulk writes and the canonical rebuild
+/// in flight at once. A separate pool, so a few long bulk calls can never take
+/// every slot the per-item writes need, and a burst of item writes cannot
+/// starve bulk work.
 pub const MAX_BULK_IN_FLIGHT: usize = 2;
 
 /// Which in-flight pool a call draws its permit from.

@@ -81,6 +81,14 @@ defmodule ServiceRadar.Dgraph.Native do
   @spec replace_contained_edge(url(), map(), deadline_ms()) :: submission()
   def replace_contained_edge(_url, _edge, _deadline_ms), do: :erlang.nif_error(:nif_not_loaded)
 
+  @doc """
+  Replace a batch of `HOSTED_ON` edges and their `CONTAINS` twins in chunked
+  atomic transactions.
+  """
+  @spec replace_hosted_containment_edges(url(), [map()], deadline_ms()) :: submission()
+  def replace_hosted_containment_edges(_url, _edges, _deadline_ms),
+    do: :erlang.nif_error(:nif_not_loaded)
+
   @spec upsert_canonical_edge(url(), map(), deadline_ms()) :: submission()
   def upsert_canonical_edge(_url, _edge, _deadline_ms), do: :erlang.nif_error(:nif_not_loaded)
 

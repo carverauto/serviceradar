@@ -153,6 +153,11 @@ defmodule ServiceRadar.DgraphTest do
                 "upsert @if skipped: hosted replacement empty for " <>
                   "hosted replacement requires virtualization projection, distinct endpoints, and an observation timestamp"} =
                  Dgraph.replace_hosted_edge(Map.merge(edge, invalid))
+
+        assert {:error,
+                "upsert @if skipped: hosted replacement empty for " <>
+                  "hosted replacement requires virtualization projection, distinct endpoints, and an observation timestamp"} =
+                 Dgraph.replace_hosted_containment_edges([Map.merge(edge, invalid)])
       end
     after
       restore_env("DGRAPH_URL", env_url)
@@ -252,6 +257,85 @@ defmodule ServiceRadar.DgraphTest do
       # than waiting out its deadline behind the bulk calls.
       refute reason =~ "waiting for an in-flight slot", reason
       assert reason =~ "timed out"
+    end
+
+    test "replace_hosted_containment_edges uses the bulk deadline and bulk pool" do
+      Application.put_env(:serviceradar_core, Dgraph,
+        item_deadline_ms: 5_000,
+        bulk_deadline_ms: 300,
+        reply_margin_ms: 1_000
+      )
+
+      edge = %{
+        source: "synthetic-guest",
+        target: "synthetic-host",
+        kind: :hosted_on,
+        protocol: "virtualization_inventory",
+        evidence_class: "hosted-virtual",
+        ingestor: "hypervisor_enrichment_v1",
+        last_seen: "2030-02-03T04:05:06Z"
+      }
+
+      started = System.monotonic_time(:millisecond)
+
+      assert {:error,
+              %TransientError{
+                operation: :replace_hosted_containment_edges,
+                kind: :timeout,
+                reason: reason
+              }} = Dgraph.replace_hosted_containment_edges([edge])
+
+      elapsed_ms = System.monotonic_time(:millisecond) - started
+      assert reason =~ "timed out"
+      assert elapsed_ms < 2_500
+
+      Application.put_env(:serviceradar_core, Dgraph,
+        item_deadline_ms: 800,
+        reply_margin_ms: 1_000
+      )
+
+      {:ok, url} = Dgraph.url()
+
+      nif_edge = %{
+        source: "synthetic-guest",
+        target: "synthetic-host",
+        kind: :hosted_on,
+        protocol: "virtualization_inventory",
+        evidence_class: "hosted-virtual",
+        ingestor: "hypervisor_enrichment_v1",
+        if_name_ab: nil,
+        if_name_ba: nil,
+        if_index_ab: nil,
+        if_index_ba: nil,
+        confidence_tier: nil,
+        flow_pps_ab: nil,
+        flow_pps_ba: nil,
+        flow_bps_ab: nil,
+        flow_bps_ba: nil,
+        capacity_bps: nil,
+        telemetry_eligible: false,
+        last_seen: "2030-02-03T04:05:06Z",
+        mutation_id: nil,
+        agent_id: nil,
+        pair_support_rank: 0,
+        mtr: nil
+      }
+
+      bulk =
+        for _ <- 1..10 do
+          assert {:ok, _ref, handle} =
+                   Native.replace_hosted_containment_edges(url, [nif_edge], 5_000)
+
+          handle
+        end
+
+      on_exit(fn -> Enum.each(bulk, &Native.cancel/1) end)
+
+      assert {:error, %TransientError{reason: item_reason}} =
+               Dgraph.query("{ q(func: uid(0x1)) { uid } }")
+
+      refute item_reason =~ "waiting for an in-flight slot", item_reason
+      assert item_reason =~ "timed out"
     end
 
     test "a call whose caller dies releases its slot" do
@@ -407,7 +491,21 @@ defmodule ServiceRadar.DgraphTest do
     end
 
     test "does not retry operations whose repeat is not safe" do
+      assert :ok = Dgraph.replace_hosted_containment_edges([])
       assert {:error, _} = Dgraph.prune_stale("2030-01-01T00:00:00Z", ["MTR_PATH"])
+
+      assert {:error, %TransientError{operation: :replace_hosted_containment_edges}} =
+               Dgraph.replace_hosted_containment_edges([
+                 %{
+                   source: "synthetic-guest",
+                   target: "synthetic-host",
+                   kind: :hosted_on,
+                   protocol: "virtualization_inventory",
+                   evidence_class: "hosted-virtual",
+                   ingestor: "hypervisor_enrichment_v1",
+                   last_seen: "2030-02-03T04:05:06Z"
+                 }
+               ])
 
       assert {:error, _} =
                Dgraph.retire_hosted_edge(

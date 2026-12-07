@@ -6,6 +6,7 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.DgraphBatchProjectionTest 
 
   alias ServiceRadar.Dgraph
   alias ServiceRadar.NetworkDiscovery.TopologyGraph
+  alias ServiceRadar.NetworkDiscovery.TopologyGraph.DgraphPersist
 
   @call_stop [:serviceradar, :dgraph, :call, :stop]
 
@@ -96,6 +97,48 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.DgraphBatchProjectionTest 
 
     assert {:error, _reason} = TopologyGraph.upsert_links(report_x)
     assert calls() == [:upsert_device_graphs]
+  end
+
+  test "hosted containment links ensure devices in one request, not per guest" do
+    host = "sr:hypervisor-#{System.unique_integer([:positive])}.example.com"
+
+    assert :ok = DgraphPersist.upsert_hosted_containment_links([])
+    assert calls() == []
+
+    links =
+      for index <- 1..20 do
+        %{
+          guest_device_id: "#{host}-guest#{index}",
+          host_device_id: host,
+          observed_at: "2030-02-03T04:05:06Z"
+        }
+      end
+
+    assert {:error, :invalid_hosted_link} =
+             DgraphPersist.upsert_hosted_containment_links([
+               hd(links),
+               %{guest_device_id: host, host_device_id: host, observed_at: "2030-02-03T04:05:06Z"}
+             ])
+
+    assert calls() == []
+
+    # The batched device-ensure request fails first, so no per-guest upsert_device
+    # calls or edge replacement requests run.
+    assert {:error, _reason} = DgraphPersist.upsert_hosted_containment_links(links)
+    assert calls() == [:upsert_device_graphs]
+
+    # Single-edge APIs remain backwards-compatible and reject invalid payloads before connecting.
+    assert {:error, :invalid_hosted_link} =
+             DgraphPersist.upsert_hosted_link(%{guest_device_id: host, host_device_id: host})
+
+    assert {:error, :invalid_contained_link} =
+             DgraphPersist.upsert_contained_link(%{guest_device_id: host, host_device_id: host})
+
+    assert calls() == []
+    assert {:error, _reason} = DgraphPersist.upsert_hosted_link(hd(links))
+    assert calls() == [:upsert_device]
+    assert {:error, _reason} = DgraphPersist.upsert_contained_link(hd(links))
+    assert calls() == [:upsert_device]
   end
 
   defp neighbor_link(switch, neighbor_ip) do
