@@ -1932,17 +1932,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "deep_causality_num_dual"
-version = "0.1.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cba8abd023e3e1f52a68a60a4ba6359aba5ece56e44512251aae388792484547"
-dependencies = [
- "deep_causality_algebra",
- "deep_causality_haft",
- "deep_causality_num",
-]
-
-[[package]]
 name = "deep_causality_par"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1972,17 +1961,15 @@ dependencies = [
 
 [[package]]
 name = "deep_causality_tensor"
-version = "0.6.5"
+version = "0.6.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c613813e7ad3142fa9da79f12e5dd9ec8c08cb81cb10a8ecd32f073c24a219cc"
+checksum = "04ca8db1c835ba9744c266f09b41e0148b9ed5086e0892ce0a4c44dca5342edf"
 dependencies = [
  "deep_causality_algebra",
  "deep_causality_ast",
  "deep_causality_haft",
  "deep_causality_linear",
  "deep_causality_num",
- "deep_causality_num_complex",
- "deep_causality_num_dual",
  "deep_causality_stats",
 ]
 
