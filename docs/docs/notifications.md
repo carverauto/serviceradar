@@ -497,6 +497,11 @@ If an incident is paging too often, the fix is the rule's `renotify_seconds`, no
 a notification setting. If an incident is paging too rarely, check whether a
 route `throttle_seconds` or a policy `repeat_interval_seconds` is narrowing it.
 
+Cadence throttling applies only to incident pages (`fire`, `renotify`,
+`escalate`): resolution close-outs (`resolve`) are never suppressed by an active
+cadence window, and a sent close-out never counts as a prior incident dispatch
+to throttle a subsequent `fire` page.
+
 Routing requests are idempotent on `{alert_id, lifecycle_reason, step_number,
 dedupe_key}`, where `lifecycle_reason` is one of fire, renotify, escalate, or
 resolve. A duplicate lifecycle callback, an Oban retry, or an overlapping
@@ -565,7 +570,7 @@ the conditionals nest.
 | 2 | `silence` | An active silence's matchers matched this alert | Silences tab; the row names the silence |
 | 3 | `schedule` | The dispatch instant fell outside the route's schedule window | The route's bound schedule |
 | 4 | `snoozed` | The alert is snoozed until a future timestamp | Alert detail page: `snooze_until` |
-| 5 | `throttled` | Cadence: you were paged for this incident recently | Rule `cooldown_seconds`, route `throttle_seconds` |
+| 5 | `throttled` | Cadence: you were paged for this incident recently (incident pages only; `resolve` close-outs are never throttled) | Rule `cooldown_seconds`, route `throttle_seconds` |
 | 6 | `acknowledged` | A human already owns the incident, so an `if_unacknowledged` rung has nothing to do | Alert detail page: who acknowledged |
 | 7 | `channel_disabled` | The channel is disabled or its provider is deactivated. Per-channel: siblings in the same fan-out set may have gone out normally | Channels tab |
 | 8 | `dependency` | **Reserved and not emitted today.** Topology-driven parent/child suppression ("do not page for fifty devices behind one downed switch") is a follow-on. It is in the vocabulary so the enum does not have to change when the feature lands | n/a |
