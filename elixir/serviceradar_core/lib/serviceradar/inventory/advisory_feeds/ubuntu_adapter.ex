@@ -253,14 +253,22 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.UbuntuAdapter do
       |> Enum.sort()
       |> List.to_tuple()
 
+    validation_context = Ubuntu.new_validation_context()
+
     port =
-      Port.open({:spawn_executable, helper}, [
-        :binary,
-        :exit_status,
-        :use_stdio,
-        {:packet, 4},
-        {:args, args_prefix ++ ["stream", "--prepared-dir", acquired.prepared_dir]}
-      ])
+      try do
+        Port.open({:spawn_executable, helper}, [
+          :binary,
+          :exit_status,
+          :use_stdio,
+          {:packet, 4},
+          {:args, args_prefix ++ ["stream", "--prepared-dir", acquired.prepared_dir]}
+        ])
+      rescue
+        error ->
+          Ubuntu.release_validation_context(validation_context)
+          reraise error, __STACKTRACE__
+      end
 
     %{
       port: port,
@@ -270,8 +278,7 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.UbuntuAdapter do
       opts: parser_opts,
       expected_cves: expected_cves,
       record_count: 0,
-      known_products: %{},
-      known_product_sets: %{},
+      validation_context: validation_context,
       counters: Map.new(@counter_keys, &{&1, 0}),
       wire_bytes: 0,
       wire_frames: 0,
@@ -287,19 +294,14 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.UbuntuAdapter do
 
         case decode_record_frame(
                payload,
-               state.opts ++
-                 [
-                   known_products: state.known_products,
-                   known_product_sets: state.known_product_sets
-                 ]
+               Keyword.put(state.opts, :validation_context, state.validation_context)
              ) do
           {:ok, ^expected_cve, record, context, counters} ->
             next =
               state
               |> account_wire(frame)
               |> Map.put(:record_count, state.record_count + 1)
-              |> Map.put(:known_products, context.products)
-              |> Map.put(:known_product_sets, context.product_sets)
+              |> Map.put(:validation_context, context)
               |> Map.put(:counters, add_counters(state.counters, counters))
 
             {[{:ok, record}], next}
@@ -334,10 +336,14 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.UbuntuAdapter do
     end
   end
 
-  defp close_port(%{port: port}) do
-    if Port.info(port), do: Port.close(port)
-  rescue
-    ArgumentError -> :ok
+  defp close_port(%{port: port} = state) do
+    Ubuntu.release_validation_context(Map.get(state, :validation_context))
+
+    try do
+      if Port.info(port), do: Port.close(port)
+    rescue
+      ArgumentError -> :ok
+    end
   end
 
   @doc false
@@ -408,8 +414,8 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.UbuntuAdapter do
       "osv_affected_entry_count" => counters.osv_affected_entries,
       "vex_statement_count" => counters.vex_statements,
       "logical_product_occurrence_count" => counters.logical_product_occurrences,
-      "unique_product_count" => map_size(state.known_products),
-      "unique_product_set_count" => map_size(state.known_product_sets),
+      "unique_product_count" => Ubuntu.known_product_count(state.validation_context),
+      "unique_product_set_count" => Ubuntu.known_product_set_count(state.validation_context),
       "assertion_count" => counters.assertions,
       "unscoped_product_count" => counters.unscoped_products,
       "repaired_source_purl_count" => counters.repaired_source_purls,

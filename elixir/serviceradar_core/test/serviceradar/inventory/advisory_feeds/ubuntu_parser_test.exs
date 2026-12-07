@@ -231,6 +231,45 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.UbuntuParserTest do
              )
   end
 
+  test "ETS validation context commits atomically, reuses prior definitions, and releases tables" do
+    projected = valid_projected_record()
+
+    replay =
+      projected
+      |> Map.put("products", [])
+      |> Map.put("product_sets", [])
+
+    ctx = Ubuntu.new_validation_context()
+
+    try do
+      # A late validation failure must not leak products or product sets into the context.
+      tampered = Map.put(projected, "projection_digest", String.duplicate("0", 64))
+
+      assert {:error, {:invalid_ubuntu_projection, :projection_digest}} =
+               Ubuntu.validate_record(tampered, validation_context: ctx)
+
+      assert Ubuntu.known_product_count(ctx) == 0
+      assert Ubuntu.known_product_set_count(ctx) == 0
+
+      assert {:ok, _record, ^ctx, _counters} =
+               Ubuntu.validate_record(projected, validation_context: ctx)
+
+      assert Ubuntu.known_product_count(ctx) == length(projected["products"])
+      assert Ubuntu.known_product_set_count(ctx) == length(projected["product_sets"])
+
+      assert {:ok, _record, ^ctx, _counters} =
+               Ubuntu.validate_record(replay, validation_context: ctx)
+
+      assert {:error, {:invalid_ubuntu_projection, :products}} =
+               Ubuntu.validate_record(projected, validation_context: :invalid)
+    after
+      assert :ok = Ubuntu.release_validation_context(ctx)
+    end
+
+    assert :ets.info(ctx.products) == :undefined
+    assert :ets.info(ctx.product_sets) == :undefined
+  end
+
   test "rejects assertion key, set digest, and top-level projection digest tampering" do
     projected = valid_projected_record()
 
