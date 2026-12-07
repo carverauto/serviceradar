@@ -2864,6 +2864,13 @@ networkPolicy:
       enabled: true
       allowedCIDRs:
         - "0.0.0.0/0"
+    logCollectorSyslog:
+      # In-cluster namespaces whose pods may send syslog to the log collector
+      # (UDP/514 and, when logCollector.tcpCollector is enabled, its TCP
+      # listener), e.g. [harbor] for Harbor's audit log forwarder. Empty renders
+      # no policy. Separate from logCollectorExternal, which admits CIDRs only
+      # when an external LoadBalancer Service is enabled.
+      allowedNamespaces: []
     otlpExternal:
       # The serviceradar-otlp LoadBalancer receives OTLP/gRPC telemetry from
       # external senders. Keep this separate from the namespace-wide ingress
