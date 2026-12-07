@@ -86,6 +86,7 @@ spec:
               fi
               attempt=$((attempt + 1))
               if [ "${attempt}" -ge 10 ]; then
+                echo "Dgraph admin unreachable after 10 attempts" >&2
                 return 1
               fi
               echo "dgraph admin request failed, retry ${attempt}/10" >&2
@@ -96,7 +97,8 @@ spec:
           access_token_for() {
             printf '{"query":"mutation($p: String!){ login(userId: \\"groot\\", password: $p){ response{ accessJWT } } }","variables":{"p":%s}}' \
               "$(printf '%s' "$1" | jq -Rs .)" >/tmp/login.json
-            admin_post_retry "$(cat /tmp/login.json)" | jq -r '.data.login.response.accessJWT // ""'
+            resp="$(admin_post_retry "$(cat /tmp/login.json)")" || return 1
+            printf '%s' "${resp}" | jq -r '.data.login.response.accessJWT // ""'
           }
 
           i=0
@@ -110,7 +112,8 @@ spec:
             sleep 5
           done
 
-          if [ -n "$(access_token_for "${DGRAPH_GROOT_PASSWORD}")" ]; then
+          TOKEN="$(access_token_for "${DGRAPH_GROOT_PASSWORD}")"
+          if [ -n "${TOKEN}" ]; then
             echo "groot already uses the generated password"
             exit 0
           fi
@@ -127,7 +130,8 @@ spec:
             "$(printf '%s' "${DGRAPH_GROOT_PASSWORD}" | jq -Rs .)" >/tmp/rotate.json
           admin_post_retry "$(cat /tmp/rotate.json)" "${TOKEN}" >/tmp/rotate-out
 
-          if [ -z "$(access_token_for "${DGRAPH_GROOT_PASSWORD}")" ]; then
+          VERIFY_TOKEN="$(access_token_for "${DGRAPH_GROOT_PASSWORD}")"
+          if [ -z "${VERIFY_TOKEN}" ]; then
             echo "password rotation did not take effect"
             cat /tmp/rotate-out || true
             exit 1
