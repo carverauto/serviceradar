@@ -38,6 +38,7 @@ defmodule ServiceRadar.Inventory.SyncIngestorQueue do
   @max_items 64
   @max_bytes 64 * 1_024 * 1_024
   @call_timeout_ms 1_000
+  @default_await_timeout_ms 90_000
   @advertise_retry_ms 100
   @advertise_retry_max_ms 5_000
 
@@ -129,16 +130,26 @@ defmodule ServiceRadar.Inventory.SyncIngestorQueue do
   defp reserve_and_submit(nil, descriptor, _message, _await_commit, _await_timeout_ms),
     do: {:admission_error, not_admitted_reason(:sync_ingest_queue_unavailable, descriptor)}
 
-  defp reserve_and_submit(queue, descriptor, message, false, _await_timeout_ms) do
-    case GenServer.call(queue, {:reserve, descriptor}, @call_timeout_ms) do
-      {:ok, id} ->
-        case GenServer.call(queue, {:submit, id, message}, @call_timeout_ms) do
-          :ok -> {:commit_result, :ok}
-          {:error, reason} -> {:admission_error, reason}
-        end
+  defp reserve_and_submit(_queue, descriptor, _message, true, await_timeout_ms)
+       when is_integer(await_timeout_ms) and await_timeout_ms <= 0 do
+    emit(:timeout, %{count: 1, payload_bytes: descriptor.bytes}, %{reason: :await_timeout})
+    {:admission_error, :sync_ingest_queue_busy}
+  end
 
-      {:error, reason} ->
-        {:admission_error, reason}
+  defp reserve_and_submit(queue, descriptor, message, await_commit, await_timeout_ms) do
+    case reserve_slot(queue, descriptor) do
+      {:ok, id} ->
+        submit_reserved(queue, id, descriptor, message, await_commit, await_timeout_ms)
+
+      {:admission_error, _reason} = error ->
+        error
+    end
+  end
+
+  defp reserve_slot(queue, descriptor) do
+    case GenServer.call(queue, {:reserve, descriptor}, @call_timeout_ms) do
+      {:ok, id} -> {:ok, id}
+      {:error, reason} -> {:admission_error, reason}
     end
   catch
     :exit, {:timeout, _call} ->
@@ -148,16 +159,10 @@ defmodule ServiceRadar.Inventory.SyncIngestorQueue do
       {:admission_error, not_admitted_reason(:sync_ingest_queue_unavailable, descriptor)}
   end
 
-  defp reserve_and_submit(queue, descriptor, message, true, await_timeout_ms) do
-    case GenServer.call(queue, {:reserve, descriptor}, @call_timeout_ms) do
-      {:ok, id} ->
-        case GenServer.call(queue, {:submit_and_await, id, message}, await_timeout_ms) do
-          {:error, reason} when reason in @transient_refusals -> {:admission_error, reason}
-          result -> {:commit_result, result}
-        end
-
-      {:error, reason} ->
-        {:admission_error, reason}
+  defp submit_reserved(queue, id, descriptor, message, false, _await_timeout_ms) do
+    case GenServer.call(queue, {:submit, id, message}, @call_timeout_ms) do
+      :ok -> {:commit_result, :ok}
+      {:error, reason} -> {:admission_error, reason}
     end
   catch
     :exit, {:timeout, _call} ->
@@ -165,6 +170,24 @@ defmodule ServiceRadar.Inventory.SyncIngestorQueue do
 
     :exit, _reason ->
       {:admission_error, not_admitted_reason(:sync_ingest_queue_unavailable, descriptor)}
+  end
+
+  defp submit_reserved(queue, id, descriptor, message, true, await_timeout_ms) do
+    case GenServer.call(queue, {:submit_and_await, id, message}, await_timeout_ms) do
+      {:error, reason} when reason in @transient_refusals -> {:admission_error, reason}
+      result -> {:commit_result, result}
+    end
+  catch
+    :exit, {:timeout, _call} ->
+      emit(:timeout, %{count: 1, payload_bytes: descriptor.bytes}, %{reason: :await_timeout})
+      {:admission_error, :sync_ingest_queue_busy}
+
+    :exit, _reason ->
+      emit(:coordinator_restart, %{count: 1, payload_bytes: descriptor.bytes}, %{
+        reason: :lane_unavailable
+      })
+
+      {:admission_error, :sync_ingest_queue_unavailable}
   end
 
   # The queue records its own refusals; these are the ones it could not record.
@@ -309,7 +332,7 @@ defmodule ServiceRadar.Inventory.SyncIngestorQueue do
     state = %{state | active: nil}
 
     if reason == :normal and active.result != nil do
-      %{results: results, outcomes: outcomes} = normalize_worker_result(active.result)
+      %{results: results, outcomes: outcomes} = active.result
       accepted = Enum.all?(results, &accepted_result?/1)
       outcome = if(accepted, do: :accepted, else: :not_accepted)
       result = if(accepted, do: :committed, else: :execution_failed)
@@ -384,17 +407,11 @@ defmodule ServiceRadar.Inventory.SyncIngestorQueue do
   defp accepted_result?({:deferred, _}), do: true
   defp accepted_result?(_), do: false
 
-  defp normalize_worker_result(%{results: results, outcomes: outcomes}),
-    do: %{results: results, outcomes: outcomes}
-
-  defp normalize_worker_result(results) when is_list(results),
-    do: %{results: results, outcomes: %{}}
-
   defp reply_waiters(jobs, ids, outcomes) do
     Enum.each(ids, fn id ->
       case jobs[id] do
         %{waiter: waiter} when not is_nil(waiter) ->
-          safe_reply(waiter, Map.get(outcomes, id, :ok))
+          safe_reply(waiter, Map.fetch!(outcomes, id))
 
         _ ->
           :ok
@@ -642,7 +659,7 @@ defmodule ServiceRadar.Inventory.SyncIngestorQueue do
     Application.get_env(
       :serviceradar_core,
       :sync_ingestor_await_timeout_ms,
-      batch_deadline_ms(queue_max_chunks()) + 5_000
+      min(batch_deadline_ms(queue_max_chunks()) + 5_000, @default_await_timeout_ms)
     )
   end
 
@@ -662,27 +679,36 @@ defmodule ServiceRadar.Inventory.SyncIngestorQueue do
     )
   end
 
-  @doc false
-  def group_batches_for_ingestion(batches) when is_list(batches) do
-    batches
-    |> Enum.uniq_by(&sync_chunk_key/1)
-    |> Enum.chunk_by(&sync_batch_key/1)
-    |> Enum.map(&List.flatten/1)
-  end
-
   defp group_entries_for_ingestion(entries) when is_list(entries) do
     entries
-    |> Enum.chunk_by(fn {_id, updates} -> sync_batch_key(updates) end)
+    |> deduplicate_entries()
+    |> Enum.chunk_by(fn {_ids, updates} -> sync_batch_key(updates) end)
     |> Enum.map(fn group ->
-      ids = Enum.map(group, &elem(&1, 0))
-
-      updates =
-        group
-        |> Enum.map(&elem(&1, 1))
-        |> Enum.uniq_by(&sync_chunk_key/1)
-        |> List.flatten()
-
+      ids = Enum.flat_map(group, &elem(&1, 0))
+      updates = Enum.flat_map(group, &elem(&1, 1))
       {ids, updates}
+    end)
+  end
+
+  defp deduplicate_entries(entries) do
+    {order, by_key} =
+      Enum.reduce(entries, {[], %{}}, fn {id, updates}, {order, by_key} ->
+        key = sync_chunk_key(updates)
+
+        case by_key do
+          %{^key => {ids, first_updates}} ->
+            {order, Map.put(by_key, key, {[id | ids], first_updates})}
+
+          _ ->
+            {[key | order], Map.put(by_key, key, {[id], updates})}
+        end
+      end)
+
+    order
+    |> Enum.reverse()
+    |> Enum.map(fn key ->
+      {ids, updates} = Map.fetch!(by_key, key)
+      {Enum.reverse(ids), updates}
     end)
   end
 

@@ -90,6 +90,7 @@ defmodule ServiceRadar.EventWriter.Processors.EdgeRecord do
   alias ServiceRadar.Edge.PublicationIdentity
   alias Serviceradar.Edge.V1.EdgeRecordV1
   alias ServiceRadar.Edge.WireDecode
+  alias ServiceRadar.EventWriter.Config
   alias ServiceRadar.EventWriter.EdgeRecordDeadLetter
   alias ServiceRadar.EventWriter.EdgeRecordDeferredError
   alias ServiceRadar.EventWriter.EdgeRecordRefusedError
@@ -115,9 +116,17 @@ defmodule ServiceRadar.EventWriter.Processors.EdgeRecord do
   """
   @impl true
   def process_batch(messages, batch_opts \\ []) do
+    batch_started_monotonic = System.monotonic_time()
+
+    ack_wait_ms =
+      case Keyword.get(batch_opts, :ack_wait_ms) do
+        ms when is_integer(ms) and ms > 0 -> ms
+        _ -> Config.ack_wait_ms()
+      end
+
     {count, failures} =
       Enum.reduce(messages, {0, []}, fn message, {count, failures} ->
-        case process_one(message, batch_opts) do
+        case process_one(message, batch_opts, batch_started_monotonic, ack_wait_ms) do
           {:ok, ingested} -> {count + ingested, failures}
           {:failed, reason} -> {count, [{message, reason} | failures]}
         end
@@ -130,20 +139,39 @@ defmodule ServiceRadar.EventWriter.Processors.EdgeRecord do
   end
 
   # Each outcome is also counted per output contract (`ServiceRadar.Edge.PipelineStats`).
-  defp process_one(%{data: data} = message, batch_opts) when is_binary(data) do
+  defp process_one(%{data: data} = message, batch_opts, batch_started_monotonic, ack_wait_ms)
+       when is_binary(data) do
     decoded = WireDecode.decode_record(data)
-    process_one(message, decoded, contract_of(decoded), batch_opts)
+
+    process_one(
+      message,
+      decoded,
+      contract_of(decoded),
+      batch_opts,
+      batch_started_monotonic,
+      ack_wait_ms
+    )
   end
 
-  defp process_one(_message, _batch_opts), do: {:ok, 0}
+  defp process_one(_message, _batch_opts, _batch_started_monotonic, _ack_wait_ms), do: {:ok, 0}
 
-  defp process_one(%{data: data, metadata: metadata} = message, decoded, contract, batch_opts) do
+  defp process_one(
+         %{data: data, metadata: metadata} = message,
+         decoded,
+         contract,
+         batch_opts,
+         batch_started_monotonic,
+         ack_wait_ms
+       ) do
     headers = Map.get(metadata || %{}, :headers, %{})
     repo = Keyword.get(batch_opts, :repo, Repo)
     extra_opts = Keyword.get(batch_opts, :projector_opts, [])
+    await_timeout_ms = remaining_await_timeout_ms(metadata, batch_started_monotonic, ack_wait_ms)
 
     opts =
-      Keyword.merge(extra_opts,
+      extra_opts
+      |> Keyword.put_new(:await_timeout_ms, await_timeout_ms)
+      |> Keyword.merge(
         test_hook: test_hook(),
         publication: publication_of(metadata)
       )
@@ -267,6 +295,21 @@ defmodule ServiceRadar.EventWriter.Processors.EdgeRecord do
   # The audit route carries only audit deliveries; `ingest/4` refuses anything else there.
   defp publication_of(%{subject: "telemetry.edge-record-audit." <> _}), do: :audit
   defp publication_of(_metadata), do: :primary
+
+  defp remaining_await_timeout_ms(metadata, batch_started_monotonic, ack_wait_ms)
+       when is_integer(ack_wait_ms) and ack_wait_ms > 0 do
+    started =
+      case metadata do
+        %{received_monotonic: monotonic} when is_integer(monotonic) -> monotonic
+        _ -> batch_started_monotonic
+      end
+
+    elapsed_ms =
+      max(System.convert_time_unit(System.monotonic_time() - started, :native, :millisecond), 0)
+
+    margin_ms = min(30_000, div(ack_wait_ms, 4))
+    max(ack_wait_ms - margin_ms - elapsed_ms, 0)
+  end
 
   @doc """
   Decodes one raw edge-record frame (`record_bytes`, exactly what a gateway
@@ -466,7 +509,8 @@ defmodule ServiceRadar.EventWriter.Processors.EdgeRecord do
         :ingestor_opts,
         :cleanup_artifacts_fn,
         :persist_snapshot_fn,
-        :ingest_scan_fn
+        :ingest_scan_fn,
+        :await_timeout_ms
       ])
   end
 

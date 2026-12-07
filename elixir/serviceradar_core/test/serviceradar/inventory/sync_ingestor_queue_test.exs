@@ -10,6 +10,7 @@ defmodule ServiceRadar.Inventory.SyncIngestorQueueTest do
 
   import ExUnit.CaptureLog
 
+  alias ServiceRadar.Edge.Projectors.DiscoveryCommon
   alias ServiceRadar.Ingestion.WorkerBudget
   alias ServiceRadar.Inventory.SyncIngestorQueue
   alias ServiceRadar.Inventory.SyncIngestorQueue.Directory
@@ -228,6 +229,9 @@ defmodule ServiceRadar.Inventory.SyncIngestorQueueTest do
   end
 
   test "keeps different sync run envelopes in separate arrival-ordered groups" do
+    Application.put_env(:serviceradar_core, :sync_ingestor_coalesce_ms, 50)
+    Application.put_env(:serviceradar_core, :sync_ingestor_queue_max_chunks, 10)
+
     batch = fn source_id, run_id, chunk_index, device_id ->
       [
         %{
@@ -248,21 +252,27 @@ defmodule ServiceRadar.Inventory.SyncIngestorQueueTest do
     b1 = batch.("source-b", "run-b", 0, "b-1")
     a3 = batch.("source-a", "run-a", 2, "a-3")
 
-    assert SyncIngestorQueue.group_batches_for_ingestion([a1, a2, b1, a3]) == [
-             List.flatten([a1, a2]),
-             b1,
-             a3
-           ]
+    Enum.each([a1, a2, b1, a3], fn updates ->
+      assert :ok = SyncIngestorQueue.enqueue(Jason.encode!(updates))
+    end)
+
+    expected_a1_a2 = a1 ++ a2
+    assert_receive {:ingest_started, ^expected_a1_a2}, 1_000
+    assert_receive {:ingest_started, ^b1}, 1_000
+    assert_receive {:ingest_started, ^a3}, 1_000
   end
 
-  test "deduplicates repeated deliveries of the same chunk by run_id and chunk_index" do
-    chunk = fn chunk_index, device_id ->
+  test "deduplicates repeated chunks across the whole batch and replies to every waiter" do
+    Application.put_env(:serviceradar_core, :sync_ingestor_coalesce_ms, 200)
+    Application.put_env(:serviceradar_core, :sync_ingestor_queue_max_chunks, 10)
+
+    chunk = fn source_id, run_id, chunk_index, device_id ->
       [
         %{
           "device_id" => device_id,
           "sync_meta" => %{
-            "sync_service_id" => "source-a",
-            "sync_run_id" => "run-dup",
+            "sync_service_id" => source_id,
+            "sync_run_id" => run_id,
             "chunk_index" => chunk_index,
             "total_chunks" => 2,
             "is_final" => false
@@ -271,14 +281,34 @@ defmodule ServiceRadar.Inventory.SyncIngestorQueueTest do
       ]
     end
 
-    c0_a = chunk.(0, "device-a")
-    c0_b = chunk.(0, "device-b")
-    c0_c = chunk.(0, "device-c")
-    c1 = chunk.(1, "device-x")
+    c0_a = chunk.("source-a", "run-dup", 0, "device-a")
+    c0_b = chunk.("source-a", "run-dup", 0, "device-b")
+    other = chunk.("source-b", "run-other", 0, "device-other")
+    c0_c = chunk.("source-a", "run-dup", 0, "device-c")
+    c1 = chunk.("source-a", "run-dup", 1, "device-x")
 
-    result = SyncIngestorQueue.group_batches_for_ingestion([c0_a, c0_b, c0_c, c1])
+    assert :ok = SyncIngestorQueue.enqueue(Jason.encode!(c0_a))
+    assert :ok = SyncIngestorQueue.enqueue(Jason.encode!(c0_b))
+    assert :ok = SyncIngestorQueue.enqueue(Jason.encode!(other))
 
-    assert result == [List.flatten([c0_a, c1])]
+    interleaved_dup_waiter =
+      Task.async(fn ->
+        SyncIngestorQueue.enqueue(Jason.encode!(c0_c), caller_retries: true, await_commit: true)
+      end)
+
+    assert eventually(fn ->
+             queue = Application.fetch_env!(:serviceradar_core, :sync_ingestor_queue_server)
+             map_size(:sys.get_state(queue).jobs) == 4
+           end)
+
+    assert :ok = SyncIngestorQueue.enqueue(Jason.encode!(c1))
+
+    assert :ok = Task.await(interleaved_dup_waiter, 2_000)
+
+    assert_receive {:ingest_started, ^c0_a}, 1_000
+    assert_receive {:ingest_started, ^other}, 1_000
+    assert_receive {:ingest_started, ^c1}, 1_000
+    refute_receive {:ingest_started, _}, 100
   end
 
   test "strips an accounting-only collection final marker from device ingestion" do
@@ -579,6 +609,57 @@ defmodule ServiceRadar.Inventory.SyncIngestorQueueTest do
     assert :ok = SyncIngestorQueue.enqueue(payload, caller_retries: true, await_commit: true)
     assert_received {:ingest_started, [%{"device_id" => "dev-handoff-1"}]}
     assert_received :ingest_finished
+  end
+
+  test "await_commit timeout emits timeout telemetry and respects zero-budget fail-fast",
+       %{test: test} do
+    Application.put_env(:serviceradar_core, :sync_ingestor_coalesce_ms, 20)
+    Application.put_env(:serviceradar_core, :sync_ingestor_test_delay_ms, 250)
+    previous_async = Application.get_env(:serviceradar_core, :sync_ingestor_async)
+    Application.put_env(:serviceradar_core, :sync_ingestor_async, true)
+
+    parent = self()
+    rejected_handler = {__MODULE__, test, :rejected}
+    timeout_handler = {__MODULE__, test, :timeout}
+
+    :ok =
+      :telemetry.attach(
+        rejected_handler,
+        [:serviceradar, :admission_lane, :rejected],
+        fn _event, _measurements, metadata, _ -> send(parent, {:rejected, metadata.reason}) end,
+        nil
+      )
+
+    :ok =
+      :telemetry.attach(
+        timeout_handler,
+        [:serviceradar, :admission_lane, :timeout],
+        fn _event, _measurements, metadata, _ -> send(parent, {:timeout, metadata.reason}) end,
+        nil
+      )
+
+    on_exit(fn ->
+      :telemetry.detach(rejected_handler)
+      :telemetry.detach(timeout_handler)
+      restore_env(:sync_ingestor_async, previous_async)
+    end)
+
+    payload = Jason.encode!([%{"device_id" => "dev-await-timeout", "ip" => "192.0.2.89"}])
+
+    assert {:error, :sync_ingest_queue_busy} =
+             DiscoveryCommon.schedule_sync_ingestion(payload, await_timeout_ms: 80)
+
+    assert_receive {:timeout, :await_timeout}, 500
+    refute_receive {:rejected, _}, 50
+    assert_receive {:ingest_started, _}, 1_000
+    assert_receive :ingest_finished, 1_000
+
+    assert {:error, :sync_ingest_queue_busy} =
+             DiscoveryCommon.schedule_sync_ingestion(payload, await_timeout_ms: 0)
+
+    assert_receive {:timeout, :await_timeout}, 500
+    refute_receive {:rejected, _}, 50
+    refute_receive {:ingest_started, _}, 100
   end
 
   defp restore_env(key, value), do: Application.put_env(:serviceradar_core, key, value)
