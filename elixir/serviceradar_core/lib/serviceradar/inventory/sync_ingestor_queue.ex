@@ -6,19 +6,21 @@ defmodule ServiceRadar.Inventory.SyncIngestorQueue do
   is set by CNPG search_path credentials.
 
   The queue runs on the coordinator node only, while its producers (EventWriter
-  edge-record projectors) run on every core replica. `enqueue/1` therefore
+  edge-record projectors) run on every core replica. `enqueue/2` therefore
   resolves the queue through `ServiceRadar.Inventory.SyncIngestorQueue.Directory`,
   which finds it on another node when it is not registered on this one.
 
-  `enqueue/1` reports why a payload was not admitted:
+  `enqueue/2` reports why a payload was not admitted or committed:
 
     * `:sync_ingest_queue_full` - the queue answered and its admission limits
       (`max_items`, `max_bytes`, per-run) are reached.
     * `:sync_ingest_queue_busy` - the queue exists but did not answer within the
-      call window. Like `:sync_ingest_queue_full`, this is backpressure: retry
-      later.
+      call or `await_commit` window, or the worker crashed or timed out before
+      an awaited chunk committed. Like `:sync_ingest_queue_full`, this is
+      backpressure: retry later.
     * `:sync_ingest_queue_unavailable` - no queue is running anywhere in the
-      cluster, or it went away during the call.
+      cluster, or it went away (for example on coordinator handoff or shutdown)
+      before the call or awaited commit finished.
   """
 
   use GenServer
@@ -74,11 +76,23 @@ defmodule ServiceRadar.Inventory.SyncIngestorQueue do
   Admits one sync result chunk, or returns why it was not admitted.
 
   A refused chunk marks its run incomplete in `SyncRunLedger`, so a run missing
-  a chunk never activates its source snapshot. Pass `caller_retries: true` when
-  the caller retries a refusal itself, as an edge record is redelivered: a
-  transient refusal (full, busy, unavailable) then leaves the ledger alone,
-  because the retry either commits the chunk or the run fails closed on the
-  chunk index it never received. Any other refusal still marks the run.
+  a chunk never activates its source snapshot.
+
+  Options:
+
+    * `:caller_retries` - when `true`, a transient refusal (full, busy,
+      unavailable) leaves `SyncRunLedger` alone because the caller retries the
+      chunk itself (as an edge record is redelivered); any other refusal still
+      marks the run. Defaults to `false`.
+    * `:await_commit` - when `true`, waits until the chunk's coalesced batch
+      commits and returns its per-chunk outcome (`:ok`,
+      `{:deferred, :sync_run_incomplete}`, or `{:error, reason}`), or
+      `:sync_ingest_queue_busy` / `:sync_ingest_queue_unavailable` if the await
+      times out, the worker crashes or times out, or the queue stops before
+      commit. Defaults to `false`.
+    * `:await_timeout_ms` - call timeout in milliseconds when `:await_commit`
+      is `true`. Defaults to `:sync_ingestor_await_timeout_ms` (or the queue's
+      bounded default).
   """
   # The producer extracts the small ordering identity. It is already a bounded
   # ingestion worker; no JSON decode or database call occurs in queue callbacks.

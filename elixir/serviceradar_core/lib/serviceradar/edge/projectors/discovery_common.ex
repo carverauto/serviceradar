@@ -35,11 +35,16 @@ defmodule ServiceRadar.Edge.Projectors.DiscoveryCommon do
   end
 
   @doc """
-  Hands a rebuilt legacy JSON payload to the sync ingestion pipeline the
-  same way `ServiceRadar.Ingestion.ResultIngestor.schedule_sync_ingestion/1`
-  does: queued when async ingestion is enabled, inline otherwise. A refusal
-  fails the record, which is redelivered, so a transient queue refusal does
-  not mark the sync run incomplete.
+  Hands a rebuilt legacy JSON payload to the sync ingestion pipeline:
+  queued with `caller_retries: true` and `await_commit: true` when async
+  ingestion is enabled (bounded by `opts[:await_timeout_ms]` and
+  `:sync_ingestor_await_timeout_ms`), or ingested inline otherwise.
+
+  Waiting for durable commit ensures JetStream does not acknowledge an edge
+  record until `SyncIngestorQueue` commits it. A transient queue refusal or a
+  deferred resumable incomplete run (`{:deferred, :sync_run_incomplete}`,
+  returned here as `{:error, :sync_run_incomplete}`) fails the record for
+  transient redelivery without marking the sync run incomplete.
   """
   @spec schedule_sync_ingestion(binary(), keyword()) :: :ok | {:error, term()}
   def schedule_sync_ingestion(message, opts \\ []) do

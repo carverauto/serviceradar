@@ -25,11 +25,17 @@ defmodule ServiceRadar.Inventory.SyncIngestorQueueTest do
       delay_ms = next_delay_ms()
       if is_integer(delay_ms) and delay_ms > 0, do: Process.sleep(delay_ms)
 
+      result =
+        case Application.get_env(:serviceradar_core, :sync_ingestor_test_result_fn) do
+          fun when is_function(fun, 1) -> fun.(updates)
+          _ -> :ok
+        end
+
       if pid = Application.get_env(:serviceradar_core, :sync_ingestor_test_pid) do
         send(pid, :ingest_finished)
       end
 
-      :ok
+      result
     end
 
     # :sync_ingestor_test_delays scripts one delay per ingest call, in order;
@@ -54,10 +60,12 @@ defmodule ServiceRadar.Inventory.SyncIngestorQueueTest do
     previous_delays = Application.get_env(:serviceradar_core, :sync_ingestor_test_delays)
     previous_timeout = Application.get_env(:serviceradar_core, :sync_ingestor_worker_timeout_ms)
     previous_pid = Application.get_env(:serviceradar_core, :sync_ingestor_test_pid)
+    previous_result_fn = Application.get_env(:serviceradar_core, :sync_ingestor_test_result_fn)
     previous_queue_server = Application.get_env(:serviceradar_core, :sync_ingestor_queue_server)
 
     Application.put_env(:serviceradar_core, :sync_ingestor, TestIngestor)
     Application.put_env(:serviceradar_core, :sync_ingestor_test_pid, self())
+    Application.delete_env(:serviceradar_core, :sync_ingestor_test_result_fn)
 
     if !Process.whereis(WorkerBudget) do
       start_supervised!({WorkerBudget, pool_size: 10})
@@ -79,6 +87,7 @@ defmodule ServiceRadar.Inventory.SyncIngestorQueueTest do
       restore_env(:sync_ingestor_test_delays, previous_delays)
       restore_env(:sync_ingestor_worker_timeout_ms, previous_timeout)
       restore_env(:sync_ingestor_test_pid, previous_pid)
+      restore_env(:sync_ingestor_test_result_fn, previous_result_fn)
       restore_env(:sync_ingestor_queue_server, previous_queue_server)
     end)
 
@@ -660,6 +669,172 @@ defmodule ServiceRadar.Inventory.SyncIngestorQueueTest do
     assert_receive {:timeout, :await_timeout}, 500
     refute_receive {:rejected, _}, 50
     refute_receive {:ingest_started, _}, 100
+  end
+
+  test "await_commit tracks per-chunk outcomes across runs, decode errors, and deferred runs",
+       %{test: test} do
+    Application.put_env(:serviceradar_core, :sync_ingestor_coalesce_ms, 200)
+    Application.put_env(:serviceradar_core, :sync_ingestor_queue_max_chunks, 10)
+    previous_async = Application.get_env(:serviceradar_core, :sync_ingestor_async)
+    Application.put_env(:serviceradar_core, :sync_ingestor_async, true)
+
+    parent = self()
+    completion_handler = {__MODULE__, test, :completion}
+
+    :ok =
+      :telemetry.attach(
+        completion_handler,
+        [:serviceradar, :admission_lane, :completion],
+        fn _event, measurements, metadata, _ ->
+          send(parent, {:completion, measurements, metadata})
+        end,
+        nil
+      )
+
+    on_exit(fn ->
+      :telemetry.detach(completion_handler)
+      restore_env(:sync_ingestor_async, previous_async)
+    end)
+
+    Application.put_env(:serviceradar_core, :sync_ingestor_test_result_fn, fn updates ->
+      case hd(updates)["device_id"] do
+        "dev-ok" -> :ok
+        "dev-fail" -> {:error, :run_b_failed}
+        "dev-deferred" -> {:deferred, :sync_run_incomplete}
+      end
+    end)
+
+    chunk = fn source_id, run_id, device_id ->
+      Jason.encode!([
+        %{
+          "device_id" => device_id,
+          "sync_meta" => %{
+            "sync_service_id" => source_id,
+            "sync_run_id" => run_id,
+            "chunk_index" => 0,
+            "total_chunks" => 1,
+            "is_final" => false
+          }
+        }
+      ])
+    end
+
+    ok_waiter =
+      Task.async(fn ->
+        SyncIngestorQueue.enqueue(chunk.("source-a", "run-a", "dev-ok"),
+          caller_retries: true,
+          await_commit: true
+        )
+      end)
+
+    fail_waiter =
+      Task.async(fn ->
+        SyncIngestorQueue.enqueue(chunk.("source-b", "run-b", "dev-fail"),
+          caller_retries: true,
+          await_commit: true
+        )
+      end)
+
+    bad_waiter =
+      Task.async(fn ->
+        SyncIngestorQueue.enqueue("{not-json", caller_retries: true, await_commit: true)
+      end)
+
+    assert eventually(fn ->
+             queue = Application.fetch_env!(:serviceradar_core, :sync_ingestor_queue_server)
+             map_size(:sys.get_state(queue).jobs) == 3
+           end)
+
+    assert :ok = Task.await(ok_waiter, 2_000)
+    assert {:error, :run_b_failed} = Task.await(fail_waiter, 2_000)
+    assert {:error, {:sync_decode, _}} = Task.await(bad_waiter, 2_000)
+
+    assert_receive {:completion, _measurements,
+                    %{outcome: :not_accepted, result: :execution_failed}},
+                   1_000
+
+    # A deferred resumable incomplete run returns {:error, :sync_run_incomplete} to
+    # DiscoveryCommon callers (so EdgeRecord nacks transiently) while recording
+    # accepted/committed queue completion telemetry.
+    Application.put_env(:serviceradar_core, :sync_ingestor_coalesce_ms, 20)
+
+    assert {:error, :sync_run_incomplete} =
+             DiscoveryCommon.schedule_sync_ingestion(chunk.("source-c", "run-c", "dev-deferred"))
+
+    assert_receive {:completion, _measurements, %{outcome: :accepted, result: :committed}}, 1_000
+  end
+
+  test "worker crash and timeout reply busy to awaited chunks and retry async siblings" do
+    Application.put_env(:serviceradar_core, :sync_ingestor_coalesce_ms, 200)
+    Application.put_env(:serviceradar_core, :sync_ingestor_queue_max_chunks, 10)
+    queue = Application.fetch_env!(:serviceradar_core, :sync_ingestor_queue_server)
+
+    attempts = :atomics.new(1, [])
+
+    Application.put_env(:serviceradar_core, :sync_ingestor_test_result_fn, fn _updates ->
+      if :atomics.add_get(attempts, 1, 1) == 1 do
+        exit(:synthetic_worker_crash)
+      else
+        :ok
+      end
+    end)
+
+    awaited_payload = Jason.encode!([%{"device_id" => "dev-crash-awaited"}])
+    async_payload = Jason.encode!([%{"device_id" => "dev-crash-async"}])
+
+    awaited =
+      Task.async(fn ->
+        SyncIngestorQueue.enqueue(awaited_payload, caller_retries: true, await_commit: true)
+      end)
+
+    assert eventually(fn -> map_size(:sys.get_state(queue).jobs) == 1 end)
+    assert :ok = SyncIngestorQueue.enqueue(async_payload)
+    assert {:error, :sync_ingest_queue_busy} = Task.await(awaited, 2_000)
+
+    # First attempt ran both chunks and crashed; retry runs only the fire-and-forget sibling.
+    assert_receive {:ingest_started,
+                    [
+                      %{"device_id" => "dev-crash-awaited"},
+                      %{"device_id" => "dev-crash-async"}
+                    ]},
+                   1_000
+
+    assert_receive {:ingest_started, [%{"device_id" => "dev-crash-async"}]}, 2_000
+    assert_receive :ingest_finished, 1_000
+    assert eventually(fn -> :sys.get_state(queue).bytes == 0 end)
+    assert map_size(:sys.get_state(queue).jobs) == 0
+
+    # Execution timeout follows the same rule: busy to awaited caller, retry async sibling.
+    Application.delete_env(:serviceradar_core, :sync_ingestor_test_result_fn)
+    Application.put_env(:serviceradar_core, :sync_ingestor_worker_timeout_ms, 80)
+    Application.put_env(:serviceradar_core, :sync_ingestor_test_delays, [500])
+
+    timeout_awaited_payload = Jason.encode!([%{"device_id" => "dev-timeout-awaited"}])
+    timeout_async_payload = Jason.encode!([%{"device_id" => "dev-timeout-async"}])
+
+    timeout_awaited =
+      Task.async(fn ->
+        SyncIngestorQueue.enqueue(timeout_awaited_payload,
+          caller_retries: true,
+          await_commit: true
+        )
+      end)
+
+    assert eventually(fn -> map_size(:sys.get_state(queue).jobs) == 1 end)
+    assert :ok = SyncIngestorQueue.enqueue(timeout_async_payload)
+    assert {:error, :sync_ingest_queue_busy} = Task.await(timeout_awaited, 2_000)
+
+    assert_receive {:ingest_started,
+                    [
+                      %{"device_id" => "dev-timeout-awaited"},
+                      %{"device_id" => "dev-timeout-async"}
+                    ]},
+                   1_000
+
+    assert_receive {:ingest_started, [%{"device_id" => "dev-timeout-async"}]}, 2_000
+    assert_receive :ingest_finished, 1_000
+    assert eventually(fn -> :sys.get_state(queue).bytes == 0 end)
+    assert map_size(:sys.get_state(queue).jobs) == 0
   end
 
   defp restore_env(key, value), do: Application.put_env(:serviceradar_core, key, value)

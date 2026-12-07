@@ -296,7 +296,7 @@ defmodule ServiceRadar.Inventory.SyncIngestorQueueDbTest do
     assert :ok = SyncIngestorQueue.enqueue(control(first_unattributable))
     assert_eventually(fn -> :sys.get_state(queue).bytes == 0 end)
 
-    assert {:error, {:source_snapshot_activation_failed, :sync_run_incomplete}} =
+    assert {:deferred, :sync_run_incomplete} =
              SyncIngestorQueue.ingest_sync_results(control(final_unattributable))
 
     assert snapshot_count(source.id, run_unattributable) == 0

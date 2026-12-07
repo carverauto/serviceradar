@@ -535,9 +535,10 @@ defmodule ServiceRadar.EventWriter.Processors.EdgeRecord do
     end
   end
 
-  # A failure that wraps a transient Dgraph error (a timeout or a leader election) or a
-  # transient sync-ingest queue refusal (full, busy, unavailable) is not the record's fault: it
-  # fails as `EdgeRecordTransientError`, redelivered with backoff and logged as the transient
+  # A failure that wraps a transient Dgraph error (a timeout or a leader election), a
+  # transient sync-ingest queue refusal (full, busy, unavailable), or a resumable
+  # `:sync_run_incomplete` deferral is not the record's fault: it fails as
+  # `EdgeRecordTransientError`, redelivered with backoff and logged as the transient
   # condition it is. Any other failure is unexplained and raises as an error.
   defp raise_publish_failure(reason) do
     cond do

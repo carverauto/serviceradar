@@ -29,8 +29,10 @@ defmodule ServiceRadar.Inventory.SyncRunLedger do
   missing, so the chunk that completes the run can activate it.
 
   Chunks are not delivered in index order, so the final chunk can commit before an
-  earlier one. A run that has rejected a chunk is incomplete for good and keeps
-  nothing.
+  earlier one. Returns `:deferred` when the run is still open and `final_meta` was
+  stored, or `:not_deferred` when the run has already been marked incomplete or the
+  metadata is unusable. A run that has rejected a chunk is incomplete for good and
+  keeps nothing.
   """
   def defer_final(meta, %DateTime{} = observed_at) do
     with {:ok, source, run} <- identity(meta),
