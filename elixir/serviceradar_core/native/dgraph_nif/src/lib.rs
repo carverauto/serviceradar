@@ -293,7 +293,7 @@ fn replace_contained_edge(
 }
 
 /// Replace a batch of HOSTED_ON edges and their CONTAINS twins in chunked
-/// atomic transactions.
+/// atomic transactions (uses the bulk pool).
 #[rustler::nif]
 fn replace_hosted_containment_edges(
     env: Env<'_>,
@@ -307,9 +307,13 @@ fn replace_hosted_containment_edges(
             return rejected(env, err.to_string());
         }
     }
-    write_call(env, url, deadline_ms, move |client| async move {
-        client.replace_hosted_containment_edges(&writes).await
-    })
+    write_call_in(
+        env,
+        url,
+        Pool::Bulk,
+        deadline_ms,
+        move |client| async move { client.replace_hosted_containment_edges(&writes).await },
+    )
 }
 
 #[rustler::nif]

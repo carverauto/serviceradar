@@ -14,8 +14,8 @@ defmodule ServiceRadar.Dgraph do
   Calls are asynchronous NIFs (see `ServiceRadar.Dgraph.Call`): a stalled
   Dgraph holds no scheduler, and every call ends by its deadline with
   `{:error, reason}`. Single-item reads and writes get `:item_deadline_ms`
-  (default 30 s). Whole-graph reads and pruning get `:bulk_deadline_ms`
-  (default 300 s). The canonical rebuild is a sequence of chunk calls, each
+  (default 30 s). Whole-graph reads, pruning, and chunked bulk writes get
+  `:bulk_deadline_ms` (default 300 s). The canonical rebuild is a sequence of chunk calls, each
   with the item deadline, and has no deadline as a whole. Calls beyond the
   native in-flight limit wait for a slot (per-item and bulk calls have
   separate pools), and that wait counts against the deadline.
@@ -238,7 +238,7 @@ defmodule ServiceRadar.Dgraph do
 
       call(
         :replace_hosted_containment_edges,
-        :item,
+        :bulk,
         false,
         &Native.replace_hosted_containment_edges(url, edge_maps, &1)
       )
