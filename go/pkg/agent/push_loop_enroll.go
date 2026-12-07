@@ -151,6 +151,7 @@ func (p *PushLoop) enrollOnce(ctx context.Context) error {
 		}
 	}
 
+	p.recordGatewayPush(time.Now())
 	p.setEnrolled(true)
 	p.logger.Info().
 		Str("agent_id", helloResp.AgentId).
