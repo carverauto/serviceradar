@@ -102,7 +102,7 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Parsers.Ubuntu do
   end
 
   @doc false
-  @spec release_validation_context(ValidationContext.t() | map() | nil) :: :ok
+  @spec release_validation_context(ValidationContext.t()) :: :ok
   def release_validation_context(%ValidationContext{
         products: products,
         product_sets: product_sets
@@ -112,17 +112,13 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Parsers.Ubuntu do
     :ok
   end
 
-  def release_validation_context(_), do: :ok
-
   @doc false
-  @spec known_product_count(ValidationContext.t() | map()) :: non_neg_integer()
+  @spec known_product_count(ValidationContext.t()) :: non_neg_integer()
   def known_product_count(%ValidationContext{products: table}), do: ets_size(table)
-  def known_product_count(%{products: products}) when is_map(products), do: map_size(products)
 
   @doc false
-  @spec known_product_set_count(ValidationContext.t() | map()) :: non_neg_integer()
+  @spec known_product_set_count(ValidationContext.t()) :: non_neg_integer()
   def known_product_set_count(%ValidationContext{product_sets: table}), do: ets_size(table)
-  def known_product_set_count(%{product_sets: sets}) when is_map(sets), do: map_size(sets)
 
   @doc false
   @spec product_lookup_key(String.t(), String.t(), String.t(), String.t()) :: String.t()

@@ -336,8 +336,8 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.UbuntuAdapter do
     end
   end
 
-  defp close_port(%{port: port} = state) do
-    Ubuntu.release_validation_context(Map.get(state, :validation_context))
+  defp close_port(%{port: port, validation_context: validation_context}) do
+    Ubuntu.release_validation_context(validation_context)
 
     try do
       if Port.info(port), do: Port.close(port)
