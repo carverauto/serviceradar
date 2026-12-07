@@ -95,7 +95,16 @@ defmodule ServiceRadar.Infrastructure.Changes.PublishStateChange do
 
   # Get entity-specific metadata fields
   defp get_entity_metadata(record, :gateway), do: %{partition_id: Map.get(record, :partition_id)}
-  defp get_entity_metadata(record, :agent), do: %{gateway_id: Map.get(record, :gateway_id)}
+
+  defp get_entity_metadata(record, :agent) do
+    base = %{gateway_id: Map.get(record, :gateway_id)}
+
+    case Map.get(record, :device_uid) do
+      uid when is_binary(uid) and uid != "" -> Map.put(base, :device_uid, uid)
+      _ -> base
+    end
+  end
+
   defp get_entity_metadata(record, :checker), do: %{agent_uid: Map.get(record, :agent_uid)}
   defp get_entity_metadata(_record, _), do: %{}
 

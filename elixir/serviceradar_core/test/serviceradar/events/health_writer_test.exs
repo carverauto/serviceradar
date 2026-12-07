@@ -60,4 +60,54 @@ defmodule ServiceRadar.Events.HealthWriterTest do
     assert payload.attributes["health"]["reason"] == nil
     assert payload.attributes["health"]["entity_id"] == "seasonal-baseline-freshness"
   end
+
+  test "agent transitions include agent_id and optional device_uid in attributes" do
+    payload =
+      HealthWriter.payload(
+        health_event(%{
+          entity_type: :agent,
+          entity_id: "agent-edge-01",
+          old_state: :connected,
+          new_state: :disconnected,
+          metadata: %{gateway_id: "gw-1", device_uid: "sr:agent-host-01"}
+        })
+      )
+
+    assert payload.attributes["agent_id"] == "agent-edge-01"
+    assert payload.attributes["device_uid"] == "sr:agent-host-01"
+    assert payload.attributes["health"]["entity_type"] == "agent"
+    assert payload.attributes["health"]["entity_id"] == "agent-edge-01"
+  end
+
+  test "agent transitions accept string-keyed device_uid and omit blank device_uid" do
+    with_string_key =
+      HealthWriter.payload(
+        health_event(%{
+          entity_type: :agent,
+          entity_id: "agent-edge-02",
+          old_state: :connected,
+          new_state: :disconnected,
+          metadata: %{"gateway_id" => "gw-1", "device_uid" => "sr:agent-host-02"}
+        })
+      )
+
+    assert with_string_key.attributes["agent_id"] == "agent-edge-02"
+    assert with_string_key.attributes["device_uid"] == "sr:agent-host-02"
+
+    for metadata <- [%{gateway_id: "gw-1"}, %{device_uid: nil}, %{device_uid: ""}] do
+      without_device =
+        HealthWriter.payload(
+          health_event(%{
+            entity_type: :agent,
+            entity_id: "agent-edge-03",
+            old_state: :connected,
+            new_state: :disconnected,
+            metadata: metadata
+          })
+        )
+
+      assert without_device.attributes["agent_id"] == "agent-edge-03"
+      refute Map.has_key?(without_device.attributes, "device_uid")
+    end
+  end
 end

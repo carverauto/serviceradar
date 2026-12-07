@@ -331,9 +331,12 @@ The seeded rule `agent_disconnected` opens one critical incident per agent when
 the state monitor marks it `disconnected`, which happens after the agent has not
 checked in for the stale-agent timeout (5 minutes by default), so a short restart
 does not page. The incident clears when the agent checks in again (`connected`)
-or is superseded or retired (`unavailable`). Route it with a match on
-`alert.metadata.incident_rule_name` equal to `agent_disconnected`, as above.
-Gateway and checker transitions appear on the health timeline but raise no alert.
+or is superseded or retired (`unavailable`). When the agent is linked to a host
+device, the alert is attributed to that device (`device_uid`), so `device.*`
+route and silence predicates and device out-of-service suppression apply. Route
+it with a match on `alert.metadata.incident_rule_name` equal to
+`agent_disconnected`, as above. Gateway and checker transitions appear on the
+health timeline but raise no alert.
 
 ### The match expression grammar
 
