@@ -1865,6 +1865,21 @@ defmodule ServiceRadar.EventWriter.Processors.EdgeRecordDbTest do
                Repo.get!(SweepGroupExecution, frame.execution_id)
     end
 
+    test "a primary delivery holds its execution's lock until the transaction ends" do
+      frame = build_unleased_sweep_frame(gateway_header: "gw-at-publish")
+      key = UnleasedSweepResults.execution_lock_key(Ecto.UUID.dump!(frame.execution_id))
+
+      other_key =
+        UnleasedSweepResults.execution_lock_key(Ecto.UUID.dump!(Ecto.UUID.generate()))
+
+      refute holds_advisory_xact_lock?(key)
+
+      assert {:ok, :inserted} = EdgeRecord.ingest(frame.record_bytes, frame.headers, Repo)
+
+      assert holds_advisory_xact_lock?(key)
+      refute holds_advisory_xact_lock?(other_key)
+    end
+
     test "a redelivered record is a replay and ingests nothing again" do
       frame = build_unleased_sweep_frame(gateway_header: "gw-at-publish")
 
@@ -3390,6 +3405,28 @@ defmodule ServiceRadar.EventWriter.Processors.EdgeRecordDbTest do
         order_by: h.ip
       )
     )
+  end
+
+  # pg_locks splits a bigint advisory key into classid (high 32 bits) and objid (low 32 bits).
+  defp holds_advisory_xact_lock?(key) do
+    %{rows: [[held?]]} =
+      Repo.query!(
+        """
+        SELECT EXISTS (
+          SELECT 1
+          FROM pg_locks AS l, (SELECT hashtextextended($1, 0) AS k) AS h
+          WHERE l.locktype = 'advisory'
+            AND l.pid = pg_backend_pid()
+            AND l.granted
+            AND l.objsubid = 1
+            AND l.classid::bigint = ((h.k >> 32) & 4294967295)
+            AND l.objid::bigint = (h.k & 4294967295)
+        )
+        """,
+        [key]
+      )
+
+    held?
   end
 
   # An unleased group's results: one host reached by ICMP with SSH open and HTTPS closed, and one
