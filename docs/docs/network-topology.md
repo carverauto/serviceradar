@@ -168,9 +168,17 @@ and retries, with `duration_ms` and `queue_wait_ms`).
 
 Horizon acknowledges snapshot shards without writing to the graph if they
 arrive after their generation time plus TTL. If a shard expires during
-processing, completed chunks remain in the graph and expired chunks are discarded. Entity leases use the later of
-the observation and snapshot generation times, plus the TTL, so an older
-observation can remain current when a fresh snapshot still includes it.
+processing, completed chunks remain in the graph and expired chunks are discarded.
+Entity leases use the later of the observation and snapshot generation times,
+plus the TTL, so an older observation can remain current when a fresh snapshot
+still includes it. Stored expiries carry an extra TTL of slack and renew once
+the asserted expiry reaches the stored one, and stale external topology pruning
+runs every 15 minutes by default.
+
+Between lease refreshes, small external edge telemetry changes are suppressed
+(`avg_rtt_us` shifts below 1 ms or 10%, and `loss_pct` shifts below 0.5
+percentage points, except transitions to or from 0). Material changes write
+immediately, and due lease refreshes flush the exact latest values.
 
 Full egress stitch reconciliation starts at least five minutes apart by
 default. Snapshot triggers received during the interval are combined into one

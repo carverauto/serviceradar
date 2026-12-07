@@ -32,7 +32,7 @@ defmodule ServiceRadar.EventWriter.HorizonTopologyConsumer do
   @pull_batch_size 16
   @pull_expires_ns 2_000_000_000
   @idle_poll_ms 2_500
-  @prune_interval_ms 300_000
+  @prune_interval_ms 900_000
   @max_deliver 5
 
   defstruct [

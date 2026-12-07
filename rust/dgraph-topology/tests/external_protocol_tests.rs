@@ -1702,8 +1702,8 @@ async fn reasserting_external_snapshot_writes_only_new_entities_and_changed_pred
         assert_eq!(asn["ext.stale"], false);
         assert_eq!(asn["ext.label"], "AS64500");
         assert_eq!(asn["ext.last_seen"], "2026-11-25T00:00:00Z");
-        // The stored lease carries a third of the TTL as refresh slack.
-        assert_eq!(asn["ext.expires_at"], "2026-11-25T00:20:00Z");
+        // The stored lease carries one full TTL of refresh slack.
+        assert_eq!(asn["ext.expires_at"], "2026-11-25T00:30:00Z");
         let border = stored(
             &guard,
             "topo.link_key",
@@ -1716,7 +1716,7 @@ async fn reasserting_external_snapshot_writes_only_new_entities_and_changed_pred
         assert_eq!(border["topo.stale"], false);
         assert_eq!(border["topo.avg_rtt_us"], 1_000);
         assert_eq!(border["topo.src"].as_array().map(Vec::len), Some(1));
-        assert_eq!(border["topo.expires_at"], "2026-11-25T00:20:00Z");
+        assert_eq!(border["topo.expires_at"], "2026-11-25T00:30:00Z");
     }
 
     // The next shard a minute later asserts the same topology: one read per
@@ -1782,7 +1782,7 @@ async fn external_lease_refreshes_only_once_due_and_never_moves_back() {
     // Once a shard's own expiry reaches the stored lease, only the lease is
     // rewritten, again padded by the slack.
     client
-        .upsert_external_topology(&shard("2026-11-25T00:05:00Z", "2026-11-25T00:20:00Z"))
+        .upsert_external_topology(&shard("2026-11-25T00:15:00Z", "2026-11-25T00:30:00Z"))
         .await
         .expect("refresh");
     let sets = take_sets(&shared);
@@ -1797,9 +1797,435 @@ async fn external_lease_refreshes_only_once_due_and_never_moves_back() {
     }
     let guard = shared.lock().expect("lock");
     let asn = stored(&guard, "ext.id", "asn:64500");
-    assert_eq!(asn["ext.expires_at"], "2026-11-25T00:25:00Z");
-    assert_eq!(asn["ext.last_seen"], "2026-11-25T00:05:00Z");
+    assert_eq!(asn["ext.expires_at"], "2026-11-25T00:45:00Z");
+    assert_eq!(asn["ext.last_seen"], "2026-11-25T00:15:00Z");
     drop(guard);
+    task.abort();
+}
+
+#[tokio::test]
+async fn snapshot_without_expires_at_refreshes_last_seen_before_default_ttl_prune() {
+    let (client, shared, task) = start_with_gateway().await;
+    let shard_without_expiry = |at: &str, ttl_secs: u64| {
+        let mut shard = horizon_shard(at, at, "AS64500", 1_000);
+        shard.ttl_secs = ttl_secs;
+        for node in &mut shard.nodes {
+            node.expires_at = None;
+        }
+        for edge in &mut shard.edges {
+            edge.expires_at = None;
+            edge.ttl_secs = None;
+        }
+        shard
+    };
+
+    client
+        .upsert_external_topology(&shard_without_expiry("2026-11-25T00:00:00Z", 900))
+        .await
+        .expect("create");
+    take_sets(&shared);
+
+    let last_seen_only = |sets: &[Value]| {
+        assert_eq!(sets.len(), 5);
+        for set in sets {
+            let lease: BTreeSet<&str> = keys(set)
+                .into_iter()
+                .filter(|k| *k != "uid")
+                .map(|k| k.rsplit('.').next().expect("suffix"))
+                .collect();
+            assert_eq!(lease, BTreeSet::from(["last_seen"]), "{set}");
+        }
+    };
+
+    // Inside the fallback refresh interval (< 300s), reassertion sends no write.
+    client
+        .upsert_external_topology(&shard_without_expiry("2026-11-25T00:04:00Z", 900))
+        .await
+        .expect("within refresh interval");
+    assert_eq!(take_sets(&shared), Vec::<Value>::new());
+
+    // At 300s (well before the 900s fallback prune cutoff), last_seen is rewritten.
+    client
+        .upsert_external_topology(&shard_without_expiry("2026-11-25T00:05:00Z", 900))
+        .await
+        .expect("fallback refresh");
+    last_seen_only(&take_sets(&shared));
+
+    // Prune after DEFAULT_EXTERNAL_TTL_SECS from T0 preserves the refreshed entities.
+    let pruned = client
+        .prune_stale_external("2026-11-25T00:15:01Z")
+        .await
+        .expect("prune after 900s");
+    assert_eq!(pruned, 0);
+    take_sets(&shared);
+
+    // Even with a larger snapshot TTL (3600s), absence of expires_at still refreshes
+    // before the 900s fallback prune window expires.
+    client
+        .upsert_external_topology(&shard_without_expiry("2026-11-25T00:10:00Z", 3_600))
+        .await
+        .expect("fallback refresh with large ttl");
+    last_seen_only(&take_sets(&shared));
+
+    let pruned_later = client
+        .prune_stale_external("2026-11-25T00:20:01Z")
+        .await
+        .expect("prune after second 900s window");
+    assert_eq!(pruned_later, 0);
+
+    let guard = shared.lock().expect("lock");
+    let asn = stored(&guard, "ext.id", "asn:64500");
+    assert_eq!(asn["ext.last_seen"], "2026-11-25T00:10:00Z");
+    assert!(asn.get("ext.expires_at").is_none());
+    let border = stored(
+        &guard,
+        "topo.link_key",
+        "BORDER_HANDOFF|transit:192.0.2.1|asn:64500||",
+    );
+    assert_eq!(border["topo.last_seen"], "2026-11-25T00:10:00Z");
+    assert!(border.get("topo.expires_at").is_none());
+    drop(guard);
+    task.abort();
+}
+
+#[tokio::test]
+async fn volatile_edge_rtt_jitter_is_suppressed_until_material_or_lease_due() {
+    let (client, shared, task) = start_with_gateway().await;
+    client
+        .upsert_external_topology(&horizon_shard(
+            "2026-11-25T00:00:00Z",
+            "2026-11-25T00:15:00Z",
+            "AS64500",
+            25_000,
+        ))
+        .await
+        .expect("create");
+    take_sets(&shared);
+
+    // Routine microsecond jitter (< 1ms and < 10%) between lease refreshes
+    // sends no mutation at all.
+    client
+        .upsert_external_topology(&horizon_shard(
+            "2026-11-25T00:01:00Z",
+            "2026-11-25T00:16:00Z",
+            "AS64500",
+            25_400,
+        ))
+        .await
+        .expect("small rtt jitter");
+    assert_eq!(take_sets(&shared), Vec::<Value>::new());
+
+    // A material RTT spike (>= 1ms and >= 10%) writes immediately.
+    client
+        .upsert_external_topology(&horizon_shard(
+            "2026-11-25T00:02:00Z",
+            "2026-11-25T00:17:00Z",
+            "AS64500",
+            30_000,
+        ))
+        .await
+        .expect("material rtt jump");
+    let spike_sets = take_sets(&shared);
+    assert_eq!(spike_sets.len(), 2);
+    for set in &spike_sets {
+        assert_eq!(keys(set), BTreeSet::from(["uid", "topo.avg_rtt_us"]));
+        assert_eq!(set["topo.avg_rtt_us"], 30_000);
+    }
+
+    // Once the lease is due, even sub-threshold RTT drift flushes alongside
+    // the lease refresh so stored telemetry stays current.
+    client
+        .upsert_external_topology(&horizon_shard(
+            "2026-11-25T00:15:00Z",
+            "2026-11-25T00:30:00Z",
+            "AS64500",
+            30_250,
+        ))
+        .await
+        .expect("due lease flush");
+    let lease_sets = take_sets(&shared);
+    assert_eq!(lease_sets.len(), 5);
+    let guard = shared.lock().expect("lock");
+    let border = stored(
+        &guard,
+        "topo.link_key",
+        "BORDER_HANDOFF|transit:192.0.2.1|asn:64500||",
+    );
+    assert_eq!(border["topo.avg_rtt_us"], 30_250);
+    assert_eq!(border["topo.expires_at"], "2026-11-25T00:45:00Z");
+    drop(guard);
+    task.abort();
+}
+
+#[tokio::test]
+async fn volatile_edge_deadband_enforces_combined_rtt_thresholds_loss_pct_and_zero_transitions() {
+    let (client, shared, task) = start_with_gateway().await;
+    let shard_with_metrics = |at: &str, exp: &str, rtt_us: i64, loss_pct: f64| {
+        let mut shard = horizon_shard(at, exp, "AS64500", rtt_us);
+        for edge in &mut shard.edges {
+            edge.loss_pct = Some(loss_pct);
+        }
+        shard
+    };
+
+    client
+        .upsert_external_topology(&shard_with_metrics(
+            "2026-11-25T00:00:00Z",
+            "2026-11-25T00:15:00Z",
+            25_000,
+            2.0,
+        ))
+        .await
+        .expect("create");
+    take_sets(&shared);
+
+    // RTT diff >= 1ms (1_500us) but < 10% (6%) stays suppressed.
+    client
+        .upsert_external_topology(&shard_with_metrics(
+            "2026-11-25T00:01:00Z",
+            "2026-11-25T00:16:00Z",
+            26_500,
+            2.0,
+        ))
+        .await
+        .expect("rtt above abs but below rel");
+    assert_eq!(take_sets(&shared), Vec::<Value>::new());
+
+    // Material drop to 2_000us writes immediately.
+    client
+        .upsert_external_topology(&shard_with_metrics(
+            "2026-11-25T00:02:00Z",
+            "2026-11-25T00:17:00Z",
+            2_000,
+            2.0,
+        ))
+        .await
+        .expect("material rtt drop");
+    let drop_sets = take_sets(&shared);
+    assert_eq!(drop_sets.len(), 2);
+    for set in &drop_sets {
+        assert_eq!(keys(set), BTreeSet::from(["uid", "topo.avg_rtt_us"]));
+        assert_eq!(set["topo.avg_rtt_us"], 2_000);
+    }
+
+    // RTT diff >= 10% (25%) but < 1ms (500us) stays suppressed.
+    client
+        .upsert_external_topology(&shard_with_metrics(
+            "2026-11-25T00:03:00Z",
+            "2026-11-25T00:18:00Z",
+            2_500,
+            2.0,
+        ))
+        .await
+        .expect("rtt above rel but below abs");
+    assert_eq!(take_sets(&shared), Vec::<Value>::new());
+
+    // Zero transitions on RTT always write, even below 1ms.
+    client
+        .upsert_external_topology(&shard_with_metrics(
+            "2026-11-25T00:04:00Z",
+            "2026-11-25T00:19:00Z",
+            0,
+            2.0,
+        ))
+        .await
+        .expect("rtt to zero");
+    assert_eq!(take_sets(&shared).len(), 2);
+
+    client
+        .upsert_external_topology(&shard_with_metrics(
+            "2026-11-25T00:05:00Z",
+            "2026-11-25T00:20:00Z",
+            100,
+            2.0,
+        ))
+        .await
+        .expect("rtt from zero");
+    let from_zero_sets = take_sets(&shared);
+    assert_eq!(from_zero_sets.len(), 2);
+    for set in &from_zero_sets {
+        assert_eq!(keys(set), BTreeSet::from(["uid", "topo.avg_rtt_us"]));
+        assert_eq!(set["topo.avg_rtt_us"], 100);
+    }
+
+    client
+        .upsert_external_topology(&shard_with_metrics(
+            "2026-11-25T00:06:00Z",
+            "2026-11-25T00:21:00Z",
+            0,
+            2.0,
+        ))
+        .await
+        .expect("small rtt back to zero");
+    assert_eq!(take_sets(&shared).len(), 2);
+
+    // Loss jitter < 0.5 percentage points is suppressed.
+    client
+        .upsert_external_topology(&shard_with_metrics(
+            "2026-11-25T00:07:00Z",
+            "2026-11-25T00:22:00Z",
+            0,
+            2.4,
+        ))
+        .await
+        .expect("small loss jitter");
+    assert_eq!(take_sets(&shared), Vec::<Value>::new());
+
+    // Material loss shift >= 0.5 percentage points writes immediately.
+    client
+        .upsert_external_topology(&shard_with_metrics(
+            "2026-11-25T00:08:00Z",
+            "2026-11-25T00:23:00Z",
+            0,
+            2.6,
+        ))
+        .await
+        .expect("material loss jump");
+    let loss_sets = take_sets(&shared);
+    assert_eq!(loss_sets.len(), 2);
+    for set in &loss_sets {
+        assert_eq!(keys(set), BTreeSet::from(["uid", "topo.loss_pct"]));
+        assert_eq!(set["topo.loss_pct"], 2.6);
+    }
+
+    // Drop to 0.2% (material), then 0.2% -> 0.0% and 0.0% -> 0.1% zero
+    // transitions write immediately.
+    client
+        .upsert_external_topology(&shard_with_metrics(
+            "2026-11-25T00:09:00Z",
+            "2026-11-25T00:24:00Z",
+            0,
+            0.2,
+        ))
+        .await
+        .expect("drop loss to 0.2");
+    assert_eq!(take_sets(&shared).len(), 2);
+
+    client
+        .upsert_external_topology(&shard_with_metrics(
+            "2026-11-25T00:10:00Z",
+            "2026-11-25T00:25:00Z",
+            0,
+            0.0,
+        ))
+        .await
+        .expect("loss to zero");
+    assert_eq!(take_sets(&shared).len(), 2);
+
+    client
+        .upsert_external_topology(&shard_with_metrics(
+            "2026-11-25T00:11:00Z",
+            "2026-11-25T00:26:00Z",
+            0,
+            0.1,
+        ))
+        .await
+        .expect("loss from zero");
+    let loss_from_zero = take_sets(&shared);
+    assert_eq!(loss_from_zero.len(), 2);
+    for set in &loss_from_zero {
+        assert_eq!(keys(set), BTreeSet::from(["uid", "topo.loss_pct"]));
+        assert_eq!(set["topo.loss_pct"], 0.1);
+    }
+
+    // Sub-threshold loss drift (0.1% -> 0.3%) flushes when the lease becomes due.
+    client
+        .upsert_external_topology(&shard_with_metrics(
+            "2026-11-25T00:15:00Z",
+            "2026-11-25T00:30:00Z",
+            0,
+            0.3,
+        ))
+        .await
+        .expect("due lease flushes sub-threshold loss");
+    assert_eq!(take_sets(&shared).len(), 5);
+    let guard = shared.lock().expect("lock");
+    let border = stored(
+        &guard,
+        "topo.link_key",
+        "BORDER_HANDOFF|transit:192.0.2.1|asn:64500||",
+    );
+    assert_eq!(border["topo.loss_pct"], 0.3);
+    assert_eq!(border["topo.expires_at"], "2026-11-25T00:45:00Z");
+    drop(guard);
+    task.abort();
+}
+
+#[tokio::test]
+async fn external_upsert_batches_in_500_entity_chunks() {
+    let (client, shared, task) = start_mock(MockExternalDgraph::default()).await;
+    let make_nodes = |count: i64, offset: i64| -> Vec<ExternalNodeWrite> {
+        (0..count)
+            .map(|i| {
+                let asn = 4_200_000_000i64 + offset + i;
+                ExternalNodeWrite {
+                    id: format!("asn:{asn}"),
+                    kind: ExternalNodeKind::Asn,
+                    asn: Some(asn),
+                    label: Some(format!("AS{asn}")),
+                    region: None,
+                    ip: None,
+                    rpki_state: None,
+                    rtbh_active: None,
+                    max_length: None,
+                    irr_status: None,
+                    metro: None,
+                    iata: None,
+                    country_code: None,
+                    outage_state: None,
+                    port_speed_mbps: None,
+                    ingestor: None,
+                    last_seen: "2026-11-25T00:00:00Z".to_string(),
+                    expires_at: Some("2026-11-25T00:15:00Z".to_string()),
+                }
+            })
+            .collect()
+    };
+
+    // Exactly 500 entities fit into 1 chunk (1 entity read + 1 commit write).
+    let stats_500 = client
+        .upsert_external_topology(&ExternalSnapshotWrite {
+            generated_at: chrono::Utc::now().to_rfc3339(),
+            ttl_secs: 900,
+            discard_when_expired: true,
+            nodes: make_nodes(500, 0),
+            edges: Vec::new(),
+        })
+        .await
+        .expect("upsert 500 nodes");
+    assert_eq!(stats_500.nodes_upserted, 500);
+    {
+        let mut guard = shared.lock().expect("lock");
+        let reads = guard.queries.iter().filter(|q| !q.is_empty()).count();
+        let writes = guard.queries.iter().filter(|q| q.is_empty()).count();
+        assert_eq!(reads, 1, "500 entities must be read in a single chunk");
+        assert_eq!(writes, 1, "500 entities must commit in a single chunk");
+        assert_eq!(guard.sets.len(), 500);
+        guard.queries.clear();
+        guard.sets.clear();
+    }
+
+    // 501 fresh entities split into 2 chunks (500 + 1).
+    let stats_501 = client
+        .upsert_external_topology(&ExternalSnapshotWrite {
+            generated_at: chrono::Utc::now().to_rfc3339(),
+            ttl_secs: 900,
+            discard_when_expired: true,
+            nodes: make_nodes(501, 1_000),
+            edges: Vec::new(),
+        })
+        .await
+        .expect("upsert 501 nodes");
+    assert_eq!(stats_501.nodes_upserted, 501);
+    {
+        let guard = shared.lock().expect("lock");
+        let reads = guard.queries.iter().filter(|q| !q.is_empty()).count();
+        let writes = guard.queries.iter().filter(|q| q.is_empty()).count();
+        assert_eq!(reads, 2, "501 entities must split into 2 read chunks");
+        assert_eq!(writes, 2, "501 entities must commit in 2 write chunks");
+        assert_eq!(guard.sets.len(), 501);
+    }
+
     task.abort();
 }
 
@@ -1937,7 +2363,7 @@ async fn due_lease_refresh_rewrites_last_seen_only_when_the_observation_advances
     // is due, so only the expiry moves.
     client
         .upsert_external_topology(&observed_at(
-            shard("2026-11-25T00:05:00Z", "2026-11-25T00:20:00Z"),
+            shard("2026-11-25T00:15:00Z", "2026-11-25T00:30:00Z"),
             "2026-11-25T00:00:00Z",
         ))
         .await
@@ -1947,7 +2373,7 @@ async fn due_lease_refresh_rewrites_last_seen_only_when_the_observation_advances
     // An older observation never replaces the stored one.
     client
         .upsert_external_topology(&observed_at(
-            shard("2026-11-25T00:10:00Z", "2026-11-25T00:25:00Z"),
+            shard("2026-11-25T00:30:00Z", "2026-11-25T00:45:00Z"),
             "2026-11-24T23:59:00Z",
         ))
         .await
@@ -1957,14 +2383,14 @@ async fn due_lease_refresh_rewrites_last_seen_only_when_the_observation_advances
     let guard = shared.lock().expect("lock");
     let asn = stored(&guard, "ext.id", "asn:64500");
     assert_eq!(asn["ext.last_seen"], "2026-11-25T00:00:00Z");
-    assert_eq!(asn["ext.expires_at"], "2026-11-25T00:30:00Z");
+    assert_eq!(asn["ext.expires_at"], "2026-11-25T01:00:00Z");
     let border = stored(
         &guard,
         "topo.link_key",
         "BORDER_HANDOFF|transit:192.0.2.1|asn:64500||",
     );
     assert_eq!(border["topo.last_seen"], "2026-11-25T00:00:00Z");
-    assert_eq!(border["topo.expires_at"], "2026-11-25T00:30:00Z");
+    assert_eq!(border["topo.expires_at"], "2026-11-25T01:00:00Z");
     drop(guard);
     task.abort();
 }
@@ -2029,7 +2455,7 @@ async fn status_patch_that_changes_nothing_sends_no_mutation() {
         .expect("due lease");
     assert_eq!(
         take_sets(&shared),
-        vec![json!({"uid": "0x2", "ext.expires_at": "2026-11-25T00:26:40Z"})]
+        vec![json!({"uid": "0x2", "ext.expires_at": "2026-11-25T00:40:00Z"})]
     );
     task.abort();
 }
