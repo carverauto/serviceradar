@@ -28,6 +28,7 @@ func (p *PushLoop) setInterval(d time.Duration) {
 	p.stateMu.Lock()
 	p.interval = d
 	p.stateMu.Unlock()
+	p.notifyHeartbeatLoop()
 }
 
 func (p *PushLoop) getStatusDebounceInterval() time.Duration {
@@ -153,6 +154,33 @@ func (p *PushLoop) setEnrolled(v bool) {
 	p.stateMu.Lock()
 	p.enrolled = v
 	p.stateMu.Unlock()
+	if v {
+		p.notifyHeartbeatLoop()
+	}
+}
+
+func (p *PushLoop) getLastGatewayPush() time.Time {
+	p.stateMu.RLock()
+	defer p.stateMu.RUnlock()
+	return p.lastGatewayPush
+}
+
+func (p *PushLoop) recordGatewayPush(ts time.Time) {
+	p.stateMu.Lock()
+	if ts.After(p.lastGatewayPush) {
+		p.lastGatewayPush = ts
+	}
+	p.stateMu.Unlock()
+}
+
+func (p *PushLoop) notifyHeartbeatLoop() {
+	if p.heartbeatWakeCh == nil {
+		return
+	}
+	select {
+	case p.heartbeatWakeCh <- struct{}{}:
+	default:
+	}
 }
 
 func (p *PushLoop) getSweepResultsSequence() string {

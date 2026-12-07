@@ -115,6 +115,8 @@ type PushLoop struct {
 	statusHeartbeatConfigured  bool
 	lastStatusPush             time.Time
 	lastStatusSignature        string
+	lastGatewayPush            time.Time
+	heartbeatWakeCh            chan struct{}
 	syncRuntime                *SyncRuntime
 	mtrState                   *mtrCheckerState
 	mtrOnDemandSem             chan struct{}
@@ -249,12 +251,13 @@ type PushLoop struct {
 
 // Default intervals
 const (
-	defaultPushInterval            = 30 * time.Second
-	defaultConfigPollInterval      = 60 * time.Second
-	defaultEnrollRetryDelay        = 2 * time.Second
-	maxEnrollRetryDelay            = 30 * time.Second
-	defaultStatusHeartbeatInterval = 5 * time.Minute
-	rdpAdapterAddonID              = "rdp"
+	defaultPushInterval             = 30 * time.Second
+	defaultConfigPollInterval       = 60 * time.Second
+	defaultEnrollRetryDelay         = 2 * time.Second
+	maxEnrollRetryDelay             = 30 * time.Second
+	defaultStatusHeartbeatInterval  = 5 * time.Minute
+	defaultLivenessHeartbeatTimeout = 10 * time.Second
+	rdpAdapterAddonID               = "rdp"
 )
 
 func gatewayIDFromClient(gateway *agentgateway.GatewayClient) string {
@@ -319,6 +322,7 @@ func NewPushLoop(server *Server, gateway *agentgateway.GatewayClient, interval t
 		logger:                         log,
 		done:                           make(chan struct{}),
 		stopCh:                         make(chan struct{}),
+		heartbeatWakeCh:                make(chan struct{}, 1),
 		configPollInterval:             defaultConfigPollInterval,
 		icmpChecks:                     make(map[string]*icmpCheckConfig),
 		icmpLastRun:                    make(map[string]time.Time),
@@ -519,7 +523,14 @@ func (p *PushLoop) Start(ctx context.Context) error {
 	p.cancelMu.Lock()
 	p.cancel = cancel
 	p.cancelMu.Unlock()
-	defer cancel()
+	hbDone := make(chan struct{})
+	hbStarted := false
+	defer func() {
+		cancel()
+		if hbStarted {
+			<-hbDone
+		}
+	}()
 
 	p.stateMu.Lock()
 	p.started = true
@@ -549,7 +560,12 @@ func (p *PushLoop) Start(ctx context.Context) error {
 		}
 	}
 
-	// Start config polling in a separate goroutine
+	// Start config polling and independent liveness heartbeat in separate goroutines.
+	hbStarted = true
+	go func() {
+		defer close(hbDone)
+		p.heartbeatLoop(runCtx)
+	}()
 	go p.configPollLoop(runCtx)
 	go p.superviseControlStreamLoop(runCtx)
 	go p.monitorReleaseActivation(runCtx)
@@ -574,7 +590,15 @@ func (p *PushLoop) Start(ctx context.Context) error {
 		case <-timer.C:
 			if p.isEnrolled() {
 				// Normal operation: push status
+				pushStart := time.Now()
 				p.pushStatus(runCtx)
+				if pushElapsed, interval := time.Since(pushStart), p.getInterval(); interval > 0 && pushElapsed > interval {
+					p.logger.Warn().
+						Dur("push_duration", pushElapsed).
+						Dur("interval", interval).
+						Dur("push_lag", pushElapsed-interval).
+						Msg("Push cycle exceeded heartbeat interval; push path is lagging")
+				}
 			} else {
 				// Not enrolled: attempt to connect and enroll
 				p.attemptConnectionAndEnrollment(runCtx)

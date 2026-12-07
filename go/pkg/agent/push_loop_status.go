@@ -34,8 +34,7 @@ const (
 	maxPluginResultsPerDrain = 10
 )
 
-// pushRegularStatuses sends non-sysmon statuses via PushStatus.
-func (p *PushLoop) pushRegularStatuses(ctx context.Context, statuses []*proto.GatewayServiceStatus, reason statusPushReason) bool {
+func (p *PushLoop) buildStatusRequest(statuses []*proto.GatewayServiceStatus) *proto.GatewayStatusRequest {
 	p.server.mu.RLock()
 	agentID := p.server.config.AgentID
 	partition := p.server.config.Partition
@@ -44,6 +43,102 @@ func (p *PushLoop) pushRegularStatuses(ctx context.Context, statuses []*proto.Ga
 	gatewayID := p.gateway.GetGatewayID()
 	runtimeMetadata := currentRuntimeMetadata()
 
+	return &proto.GatewayStatusRequest{
+		Services:  statuses,
+		GatewayId: gatewayID,
+		AgentId:   agentID,
+		Timestamp: time.Now().UnixNano(),
+		Partition: partition,
+		SourceIp:  p.getSourceIP(),
+		KvStoreId: kvStoreID,
+		Version:   runtimeMetadata.Version,
+		Hostname:  runtimeMetadata.Hostname,
+		Os:        runtimeMetadata.Os,
+		Arch:      runtimeMetadata.Arch,
+	}
+}
+
+// heartbeatLoop keeps the agent's liveness heartbeat independent of the serial
+// status/result push loop so slow pushes show up as push lag rather than
+// flapping a healthy agent offline.
+func (p *PushLoop) heartbeatLoop(ctx context.Context) {
+	for {
+		interval := p.getInterval()
+		if interval <= 0 {
+			interval = defaultPushInterval
+		}
+
+		wait := interval
+		if p.isEnrolled() && p.gateway != nil && p.gateway.IsConnected() {
+			lastPush := p.getLastGatewayPush()
+			if lastPush.IsZero() {
+				wait = 0
+			} else if remaining := interval - time.Since(lastPush); remaining > 0 {
+				wait = remaining
+			} else {
+				wait = 0
+			}
+		}
+
+		if wait > 0 {
+			if !p.waitHeartbeat(ctx, wait) {
+				return
+			}
+			continue
+		}
+
+		p.sendLivenessHeartbeat(ctx)
+		if !p.waitHeartbeat(ctx, interval) {
+			return
+		}
+	}
+}
+
+func (p *PushLoop) waitHeartbeat(ctx context.Context, d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+
+	select {
+	case <-ctx.Done():
+		return false
+	case <-p.stopCh:
+		return false
+	case <-p.heartbeatWakeCh:
+		return true
+	case <-timer.C:
+		return true
+	}
+}
+
+func (p *PushLoop) sendLivenessHeartbeat(ctx context.Context) bool {
+	if !p.isEnrolled() || p.gateway == nil || !p.gateway.IsConnected() {
+		return false
+	}
+
+	hbCtx, cancel := context.WithTimeout(ctx, defaultLivenessHeartbeatTimeout)
+	defer cancel()
+
+	req := p.buildStatusRequest(nil)
+	resp, err := p.gateway.PushStatus(hbCtx, req)
+	if err != nil {
+		if ctx.Err() == nil {
+			p.logger.Warn().Err(err).Msg("Failed to send liveness heartbeat to gateway")
+		}
+		return false
+	}
+
+	if resp.Received {
+		p.recordGatewayPush(time.Now())
+		p.logger.Debug().Msg("Sent liveness heartbeat to gateway")
+		return true
+	}
+
+	p.logger.Warn().Msg("Gateway did not acknowledge liveness heartbeat")
+	return false
+}
+
+// pushRegularStatuses sends non-sysmon statuses via PushStatus.
+func (p *PushLoop) pushRegularStatuses(ctx context.Context, statuses []*proto.GatewayServiceStatus, reason statusPushReason) bool {
 	if len(statuses) > 0 {
 		var invalidNames int
 		serviceNames := make([]string, 0, len(statuses))
@@ -78,19 +173,7 @@ func (p *PushLoop) pushRegularStatuses(ctx context.Context, statuses []*proto.Ga
 		}
 	}
 
-	req := &proto.GatewayStatusRequest{
-		Services:  statuses,
-		GatewayId: gatewayID,
-		AgentId:   agentID,
-		Timestamp: time.Now().UnixNano(),
-		Partition: partition,
-		SourceIp:  p.getSourceIP(),
-		KvStoreId: kvStoreID,
-		Version:   runtimeMetadata.Version,
-		Hostname:  runtimeMetadata.Hostname,
-		Os:        runtimeMetadata.Os,
-		Arch:      runtimeMetadata.Arch,
-	}
+	req := p.buildStatusRequest(statuses)
 
 	resp, err := p.gateway.PushStatus(ctx, req)
 	if err != nil {
@@ -99,6 +182,7 @@ func (p *PushLoop) pushRegularStatuses(ctx context.Context, statuses []*proto.Ga
 	}
 
 	if resp.Received {
+		p.recordGatewayPush(time.Now())
 		p.applyEndpointInventoryDirectives(resp)
 		logEvent := p.logger.Info()
 		if reason == statusPushReasonHeartbeat {
@@ -223,6 +307,7 @@ func (p *PushLoop) pushPluginTelemetry(ctx context.Context) bool {
 	}
 
 	if resp.Received {
+		p.recordGatewayPush(time.Now())
 		p.logger.Debug().Msg("Successfully pushed plugin telemetry")
 		return true
 	}

@@ -24,6 +24,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/carverauto/serviceradar/go/pkg/agentgateway"
 	"github.com/carverauto/serviceradar/go/pkg/logger"
@@ -204,5 +205,147 @@ func TestPushPluginTelemetryTransientGatewayFailureLogsWarnAndDeliversOnNextCycl
 	}
 	if telemetryPayload.Executions.Total != 3 || telemetryPayload.Assignments.Admitted != 1 {
 		t.Fatalf("delivered plugin telemetry payload = %+v, want total=3 admitted=1", telemetryPayload)
+	}
+}
+
+type blockingPushGateway struct {
+	proto.UnimplementedAgentGatewayServiceServer
+
+	pushStarted chan struct{}
+	releasePush chan struct{}
+	startOnce   sync.Once
+
+	heartbeatCh chan time.Time
+}
+
+func (g *blockingPushGateway) Hello(
+	_ context.Context,
+	req *proto.AgentHelloRequest,
+) (*proto.AgentHelloResponse, error) {
+	return &proto.AgentHelloResponse{
+		Accepted:  true,
+		AgentId:   req.GetAgentId(),
+		GatewayId: "gw-test",
+	}, nil
+}
+
+func (g *blockingPushGateway) GetConfig(
+	_ context.Context,
+	req *proto.AgentConfigRequest,
+) (*proto.AgentConfigResponse, error) {
+	return &proto.AgentConfigResponse{
+		NotModified:   true,
+		ConfigVersion: req.GetConfigVersion(),
+	}, nil
+}
+
+func (g *blockingPushGateway) PushStatus(
+	ctx context.Context,
+	req *proto.GatewayStatusRequest,
+) (*proto.GatewayStatusResponse, error) {
+	if len(req.GetServices()) == 0 {
+		select {
+		case g.heartbeatCh <- time.Now():
+		default:
+		}
+		return &proto.GatewayStatusResponse{Received: true}, nil
+	}
+
+	g.startOnce.Do(func() { close(g.pushStarted) })
+	select {
+	case <-g.releasePush:
+		return &proto.GatewayStatusResponse{Received: true}, nil
+	case <-ctx.Done():
+		return nil, status.FromContextError(ctx.Err()).Err()
+	}
+}
+
+func TestHeartbeatContinuesWhilePushPathBlocked(t *testing.T) {
+	t.Setenv("SR_ALLOW_INSECURE", "true")
+
+	gw := &blockingPushGateway{
+		pushStarted: make(chan struct{}),
+		releasePush: make(chan struct{}),
+		heartbeatCh: make(chan time.Time, 32),
+	}
+	lis, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	grpcServer := grpc.NewServer()
+	proto.RegisterAgentGatewayServiceServer(grpcServer, gw)
+	go func() { _ = grpcServer.Serve(lis) }()
+	t.Cleanup(func() {
+		grpcServer.Stop()
+		_ = lis.Close()
+	})
+
+	client := agentgateway.NewGatewayClient(lis.Addr().String(), nil, logger.NewTestLogger())
+	t.Cleanup(func() { _ = client.Disconnect() })
+
+	logCapture := newCapturingTestLogger()
+	server := &Server{
+		config: &ServerConfig{
+			AgentID:   "agent-hb-test",
+			Partition: "default",
+			HostIP:    "192.0.2.20",
+		},
+	}
+
+	const heartbeatInterval = 40 * time.Millisecond
+	loop := NewPushLoop(server, client, heartbeatInterval, logCapture)
+
+	runCtx, cancel := context.WithCancel(t.Context())
+	startDone := make(chan error, 1)
+	go func() {
+		startDone <- loop.Start(runCtx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		stopCtx, stopCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer stopCancel()
+		_ = loop.Stop(stopCtx)
+		<-startDone
+	})
+
+	// Wait until the serial status push is in-flight and blocked on the gateway.
+	select {
+	case <-gw.pushStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for status push to enter blocked gateway handler")
+	}
+
+	// While the serial push path remains held for >3x the heartbeat interval,
+	// independent liveness heartbeats must keep arriving on schedule.
+	const wantHeartbeats = 3
+	deadline := time.After(2 * time.Second)
+	for i := 0; i < wantHeartbeats; i++ {
+		select {
+		case <-gw.heartbeatCh:
+		case <-deadline:
+			t.Fatalf("received only %d/%d liveness heartbeats while push path was blocked", i, wantHeartbeats)
+		}
+	}
+
+	// Unblock the slow push and verify it completes cleanly and logs push lag.
+	close(gw.releasePush)
+
+	waitLag := time.After(2 * time.Second)
+	for {
+		foundLag := false
+		for _, msg := range logCapture.messagesAtLevel(t, "warn") {
+			if strings.Contains(msg, "Push cycle exceeded heartbeat interval") {
+				foundLag = true
+				break
+			}
+		}
+		if foundLag {
+			break
+		}
+		select {
+		case <-waitLag:
+			t.Fatalf("expected push lag warning log after slow push completed; got warns=%v", logCapture.messagesAtLevel(t, "warn"))
+		case <-time.After(10 * time.Millisecond):
+		}
 	}
 }

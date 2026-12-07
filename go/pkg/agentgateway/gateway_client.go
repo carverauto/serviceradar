@@ -346,8 +346,7 @@ func (g *GatewayClient) PushStatus(ctx context.Context, req *proto.GatewayStatus
 	resp, err := client.PushStatus(pushCtx, req)
 	if err != nil {
 		g.logger.Error().Err(err).Msg("Failed to push status to gateway")
-		// Mark as disconnected on error to trigger reconnect
-		g.markDisconnected()
+		g.markDisconnectedOnTransportFailure(err)
 		return nil, fmt.Errorf("failed to push status: %w", err)
 	}
 

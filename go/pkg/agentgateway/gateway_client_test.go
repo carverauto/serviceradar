@@ -293,3 +293,40 @@ func TestHelloDropsConnectionOnlyOnTransportFailure(t *testing.T) {
 		})
 	}
 }
+
+// A slow PushStatus that times out or is cancelled must not tear down the
+// shared gateway connection used by concurrent heartbeats and ControlStream;
+// transport loss (Unavailable) still must.
+func TestPushStatusDropsConnectionOnlyOnTransportFailure(t *testing.T) {
+	tests := []struct {
+		name          string
+		rpcErr        error
+		wantConnected bool
+	}{
+		{name: "deadline exceeded", rpcErr: status.Error(codes.DeadlineExceeded, "slow push"), wantConnected: true},
+		{name: "context canceled", rpcErr: context.Canceled, wantConnected: true},
+		{name: "transport unavailable", rpcErr: status.Error(codes.Unavailable, "connection lost"), wantConnected: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			mockClient := proto.NewMockAgentGatewayServiceClient(ctrl)
+			client := NewGatewayClient("gateway:50052", nil, logger.NewTestLogger())
+			client.client = mockClient
+			client.connected = true
+
+			mockClient.EXPECT().
+				PushStatus(gomock.Any(), gomock.Any()).
+				Return(nil, tt.rpcErr)
+
+			_, err := client.PushStatus(t.Context(), &proto.GatewayStatusRequest{AgentId: "agent-1"})
+			if err == nil {
+				t.Fatal("PushStatus returned nil error")
+			}
+			if connected := client.connected && client.client != nil; connected != tt.wantConnected {
+				t.Fatalf("connected after PushStatus error = %v, want %v", connected, tt.wantConnected)
+			}
+		})
+	}
+}
