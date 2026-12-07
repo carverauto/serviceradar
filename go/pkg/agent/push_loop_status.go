@@ -110,9 +110,9 @@ func (p *PushLoop) waitHeartbeat(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-func (p *PushLoop) sendLivenessHeartbeat(ctx context.Context) bool {
+func (p *PushLoop) sendLivenessHeartbeat(ctx context.Context) {
 	if !p.isEnrolled() || p.gateway == nil || !p.gateway.IsConnected() {
-		return false
+		return
 	}
 
 	hbCtx, cancel := context.WithTimeout(ctx, defaultLivenessHeartbeatTimeout)
@@ -124,17 +124,16 @@ func (p *PushLoop) sendLivenessHeartbeat(ctx context.Context) bool {
 		if ctx.Err() == nil {
 			p.logger.Warn().Err(err).Msg("Failed to send liveness heartbeat to gateway")
 		}
-		return false
+		return
 	}
 
 	if resp.Received {
 		p.recordGatewayPush(time.Now())
 		p.logger.Debug().Msg("Sent liveness heartbeat to gateway")
-		return true
+		return
 	}
 
 	p.logger.Warn().Msg("Gateway did not acknowledge liveness heartbeat")
-	return false
 }
 
 // pushRegularStatuses sends non-sysmon statuses via PushStatus.

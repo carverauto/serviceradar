@@ -70,13 +70,13 @@ func (c *capturingTestLogger) WithFields(fields map[string]interface{}) zerolog.
 func (c *capturingTestLogger) SetLevel(level zerolog.Level) { c.log = c.log.Level(level) }
 func (*capturingTestLogger) SetDebug(_ bool)                {}
 
-func (c *capturingTestLogger) messagesAtLevel(t *testing.T, level string) []string {
+func (c *capturingTestLogger) entriesAtLevel(t *testing.T, level string) []map[string]any {
 	t.Helper()
 	c.mu.Lock()
 	raw := c.buf.String()
 	c.mu.Unlock()
 
-	var messages []string
+	var entries []map[string]any
 	for _, line := range strings.Split(strings.TrimSpace(raw), "\n") {
 		if strings.TrimSpace(line) == "" {
 			continue
@@ -86,11 +86,21 @@ func (c *capturingTestLogger) messagesAtLevel(t *testing.T, level string) []stri
 			t.Fatalf("decode log entry %q: %v", line, err)
 		}
 		if entry["level"] == level {
-			msg, _ := entry["message"].(string)
-			messages = append(messages, msg)
+			entries = append(entries, entry)
 		}
 	}
 
+	return entries
+}
+
+func (c *capturingTestLogger) messagesAtLevel(t *testing.T, level string) []string {
+	t.Helper()
+	entries := c.entriesAtLevel(t, level)
+	messages := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		msg, _ := entry["message"].(string)
+		messages = append(messages, msg)
+	}
 	return messages
 }
 
@@ -208,6 +218,14 @@ func TestPushPluginTelemetryTransientGatewayFailureLogsWarnAndDeliversOnNextCycl
 	}
 }
 
+type heartbeatObservation struct {
+	agentID     string
+	gatewayID   string
+	partition   string
+	hasDeadline bool
+	remaining   time.Duration
+}
+
 type blockingPushGateway struct {
 	proto.UnimplementedAgentGatewayServiceServer
 
@@ -215,7 +233,7 @@ type blockingPushGateway struct {
 	releasePush chan struct{}
 	startOnce   sync.Once
 
-	heartbeatCh chan time.Time
+	heartbeatCh chan heartbeatObservation
 }
 
 func (g *blockingPushGateway) Hello(
@@ -244,8 +262,20 @@ func (g *blockingPushGateway) PushStatus(
 	req *proto.GatewayStatusRequest,
 ) (*proto.GatewayStatusResponse, error) {
 	if len(req.GetServices()) == 0 {
+		now := time.Now()
+		dl, ok := ctx.Deadline()
+		var rem time.Duration
+		if ok {
+			rem = dl.Sub(now)
+		}
 		select {
-		case g.heartbeatCh <- time.Now():
+		case g.heartbeatCh <- heartbeatObservation{
+			agentID:     req.GetAgentId(),
+			gatewayID:   req.GetGatewayId(),
+			partition:   req.GetPartition(),
+			hasDeadline: ok,
+			remaining:   rem,
+		}:
 		default:
 		}
 		return &proto.GatewayStatusResponse{Received: true}, nil
@@ -266,7 +296,7 @@ func TestHeartbeatContinuesWhilePushPathBlocked(t *testing.T) {
 	gw := &blockingPushGateway{
 		pushStarted: make(chan struct{}),
 		releasePush: make(chan struct{}),
-		heartbeatCh: make(chan time.Time, 32),
+		heartbeatCh: make(chan heartbeatObservation, 32),
 	}
 	lis, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
@@ -316,30 +346,42 @@ func TestHeartbeatContinuesWhilePushPathBlocked(t *testing.T) {
 	}
 
 	// While the serial push path remains held for >3x the heartbeat interval,
-	// independent liveness heartbeats must keep arriving on schedule.
+	// independent liveness heartbeats must keep arriving on schedule with bounded deadlines.
 	const wantHeartbeats = 3
 	deadline := time.After(2 * time.Second)
 	for i := 0; i < wantHeartbeats; i++ {
 		select {
-		case <-gw.heartbeatCh:
+		case obs := <-gw.heartbeatCh:
+			if obs.agentID != "agent-hb-test" || obs.gatewayID != "gw-test" || obs.partition != "default" {
+				t.Fatalf("heartbeat %d metadata = (%q, %q, %q), want (agent-hb-test, gw-test, default)", i, obs.agentID, obs.gatewayID, obs.partition)
+			}
+			if !obs.hasDeadline || obs.remaining <= 0 || obs.remaining > defaultLivenessHeartbeatTimeout+time.Second {
+				t.Fatalf("heartbeat %d RPC deadline = (present=%v, remaining=%v), want bounded within %v", i, obs.hasDeadline, obs.remaining, defaultLivenessHeartbeatTimeout)
+			}
 		case <-deadline:
 			t.Fatalf("received only %d/%d liveness heartbeats while push path was blocked", i, wantHeartbeats)
 		}
 	}
 
-	// Unblock the slow push and verify it completes cleanly and logs push lag.
+	// Unblock the slow push and verify it completes cleanly and logs structured push lag.
 	close(gw.releasePush)
 
 	waitLag := time.After(2 * time.Second)
 	for {
-		foundLag := false
-		for _, msg := range logCapture.messagesAtLevel(t, "warn") {
-			if strings.Contains(msg, "Push cycle exceeded heartbeat interval") {
-				foundLag = true
+		var lagEntry map[string]any
+		for _, entry := range logCapture.entriesAtLevel(t, "warn") {
+			if msg, _ := entry["message"].(string); strings.Contains(msg, "Push cycle exceeded heartbeat interval") {
+				lagEntry = entry
 				break
 			}
 		}
-		if foundLag {
+		if lagEntry != nil {
+			pushLag, okLag := lagEntry["push_lag"].(float64)
+			pushDuration, okDur := lagEntry["push_duration"].(float64)
+			intervalVal, okInt := lagEntry["interval"].(float64)
+			if !okLag || !okDur || !okInt || pushLag <= 0 || intervalVal <= 0 || pushDuration <= intervalVal {
+				t.Fatalf("unexpected structured push_lag fields in warn log: %+v", lagEntry)
+			}
 			break
 		}
 		select {

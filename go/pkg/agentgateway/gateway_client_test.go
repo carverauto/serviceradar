@@ -6,8 +6,10 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"net"
 	"strings"
 	"testing"
+	"time"
 
 	"go.uber.org/mock/gomock"
 	"google.golang.org/grpc"
@@ -328,5 +330,176 @@ func TestPushStatusDropsConnectionOnlyOnTransportFailure(t *testing.T) {
 				t.Fatalf("connected after PushStatus error = %v, want %v", connected, tt.wantConnected)
 			}
 		})
+	}
+}
+
+type sharedConnGatewayServer struct {
+	proto.UnimplementedAgentGatewayServiceServer
+
+	slowStarted chan struct{}
+}
+
+func (s *sharedConnGatewayServer) PushStatus(
+	ctx context.Context,
+	req *proto.GatewayStatusRequest,
+) (*proto.GatewayStatusResponse, error) {
+	if len(req.GetServices()) == 0 {
+		return &proto.GatewayStatusResponse{Received: true}, nil
+	}
+
+	if req.GetServices()[0].GetServiceName() == "slow-cancel" {
+		select {
+		case s.slowStarted <- struct{}{}:
+		default:
+		}
+	}
+
+	<-ctx.Done()
+	return nil, status.FromContextError(ctx.Err()).Err()
+}
+
+func (s *sharedConnGatewayServer) ControlStream(
+	stream grpc.BidiStreamingServer[proto.ControlStreamRequest, proto.ControlStreamResponse],
+) error {
+	for {
+		req, err := stream.Recv()
+		if err != nil {
+			return err
+		}
+		cmdID := "ctrl-ok"
+		if hello := req.GetHello(); hello != nil && hello.GetAgentId() != "" {
+			cmdID = "ack-" + hello.GetAgentId()
+		}
+		if err := stream.Send(&proto.ControlStreamResponse{
+			Payload: &proto.ControlStreamResponse_Command{
+				Command: &proto.CommandRequest{CommandId: cmdID},
+			},
+		}); err != nil {
+			return err
+		}
+	}
+}
+
+// Exercises a real in-process gRPC connection to verify that call-scoped
+// DeadlineExceeded and context cancellation on a slow PushStatus keep the
+// shared connection, concurrent ControlStream, and liveness heartbeats alive,
+// while transport loss (Unavailable) tears the connection down.
+func TestPushStatusRealGRPCSharedConnectionSurvival(t *testing.T) {
+	t.Setenv("SR_ALLOW_INSECURE", "true")
+
+	gw := &sharedConnGatewayServer{
+		slowStarted: make(chan struct{}, 4),
+	}
+	lis, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	grpcServer := grpc.NewServer()
+	proto.RegisterAgentGatewayServiceServer(grpcServer, gw)
+	go func() { _ = grpcServer.Serve(lis) }()
+	t.Cleanup(func() {
+		grpcServer.Stop()
+		_ = lis.Close()
+	})
+
+	client := NewGatewayClient(lis.Addr().String(), nil, logger.NewTestLogger())
+	t.Cleanup(func() { _ = client.Disconnect() })
+
+	if err := client.Connect(t.Context()); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+
+	ctrlCtx, ctrlCancel := context.WithCancel(t.Context())
+	defer ctrlCancel()
+	ctrlStream, err := client.ControlStream(ctrlCtx)
+	if err != nil {
+		t.Fatalf("ControlStream: %v", err)
+	}
+
+	assertControlAndHeartbeatHealthy := func(label string) {
+		t.Helper()
+		if !client.IsConnected() {
+			t.Fatalf("%s: expected GatewayClient to remain connected", label)
+		}
+
+		hbResp, hbErr := client.PushStatus(t.Context(), &proto.GatewayStatusRequest{AgentId: "agent-1"})
+		if hbErr != nil || !hbResp.GetReceived() {
+			t.Fatalf("%s: concurrent empty-service heartbeat PushStatus = (%v, %v), want received=true", label, hbResp, hbErr)
+		}
+
+		if err := ctrlStream.Send(&proto.ControlStreamRequest{
+			Payload: &proto.ControlStreamRequest_Hello{
+				Hello: &proto.ControlStreamHello{AgentId: "agent-1"},
+			},
+		}); err != nil {
+			t.Fatalf("%s: ControlStream.Send failed: %v", label, err)
+		}
+		ctrlResp, err := ctrlStream.Recv()
+		if err != nil {
+			t.Fatalf("%s: ControlStream.Recv failed: %v", label, err)
+		}
+		if got := ctrlResp.GetCommand().GetCommandId(); got != "ack-agent-1" {
+			t.Fatalf("%s: ControlStream command_id = %q, want ack-agent-1", label, got)
+		}
+	}
+
+	assertControlAndHeartbeatHealthy("initial")
+
+	slowReq := &proto.GatewayStatusRequest{
+		AgentId: "agent-1",
+		Services: []*proto.GatewayServiceStatus{
+			{ServiceName: "slow-svc", Available: true},
+		},
+	}
+
+	// 1. Slow PushStatus hitting DeadlineExceeded must not drop the shared connection.
+	dlCtx, dlCancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer dlCancel()
+	_, err = client.PushStatus(dlCtx, slowReq)
+	if status.Code(err) != codes.DeadlineExceeded {
+		t.Fatalf("slow PushStatus deadline error = %v (code %v), want DeadlineExceeded", err, status.Code(err))
+	}
+	assertControlAndHeartbeatHealthy("after deadline exceeded")
+
+	// 2. Slow PushStatus cancelled by caller must not drop the shared connection.
+	cancelReq := &proto.GatewayStatusRequest{
+		AgentId: "agent-1",
+		Services: []*proto.GatewayServiceStatus{
+			{ServiceName: "slow-cancel", Available: true},
+		},
+	}
+	cancelCtx, cancelSlow := context.WithCancel(t.Context())
+	slowErrCh := make(chan error, 1)
+	go func() {
+		_, pushErr := client.PushStatus(cancelCtx, cancelReq)
+		slowErrCh <- pushErr
+	}()
+	select {
+	case <-gw.slowStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for cancellable PushStatus to reach server")
+	}
+	cancelSlow()
+	select {
+	case err = <-slowErrCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for cancelled PushStatus to return")
+	}
+	if status.Code(err) != codes.Canceled && !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled PushStatus error = %v (code %v), want Canceled", err, status.Code(err))
+	}
+	assertControlAndHeartbeatHealthy("after context canceled")
+
+	// 3. Real transport loss (server stop -> Unavailable) must tear down the connection.
+	ctrlCancel()
+	grpcServer.Stop()
+	_ = lis.Close()
+
+	_, err = client.PushStatus(t.Context(), &proto.GatewayStatusRequest{AgentId: "agent-1"})
+	if status.Code(err) != codes.Unavailable {
+		t.Fatalf("PushStatus after server stop error = %v (code %v), want Unavailable", err, status.Code(err))
+	}
+	if client.IsConnected() {
+		t.Fatal("expected GatewayClient to disconnect after transport Unavailable failure")
 	}
 }
