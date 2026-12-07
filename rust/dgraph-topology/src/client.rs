@@ -508,9 +508,10 @@ impl TopologyClient {
     ///
     /// # Errors
     ///
-    /// Returns [`TopologyError::InvalidValue`] if any edge fails hosted
-    /// replacement validation (nothing is written), [`TopologyError::ConditionSkipped`]
-    /// if any guest or host endpoint is missing or ambiguous, or another
+    /// Returns [`TopologyError::ConditionSkipped`] if any edge fails hosted
+    /// replacement validation (nothing is written) or if any guest or host
+    /// endpoint is missing or ambiguous, [`TopologyError::InvalidValue`] if a
+    /// `topo.last_seen` timestamp cannot be parsed as RFC 3339, or another
     /// [`TopologyError`] if a transaction fails.
     pub async fn replace_hosted_containment_edges(
         &self,

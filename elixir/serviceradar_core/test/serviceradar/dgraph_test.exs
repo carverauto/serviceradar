@@ -491,7 +491,21 @@ defmodule ServiceRadar.DgraphTest do
     end
 
     test "does not retry operations whose repeat is not safe" do
+      assert :ok = Dgraph.replace_hosted_containment_edges([])
       assert {:error, _} = Dgraph.prune_stale("2030-01-01T00:00:00Z", ["MTR_PATH"])
+
+      assert {:error, %TransientError{operation: :replace_hosted_containment_edges}} =
+               Dgraph.replace_hosted_containment_edges([
+                 %{
+                   source: "synthetic-guest",
+                   target: "synthetic-host",
+                   kind: :hosted_on,
+                   protocol: "virtualization_inventory",
+                   evidence_class: "hosted-virtual",
+                   ingestor: "hypervisor_enrichment_v1",
+                   last_seen: "2030-02-03T04:05:06Z"
+                 }
+               ])
 
       assert {:error, _} =
                Dgraph.retire_hosted_edge(

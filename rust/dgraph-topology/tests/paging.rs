@@ -709,13 +709,166 @@ async fn hosted_containment_batch_rejects_missing_or_ambiguous_endpoints() {
 }
 
 #[tokio::test]
+async fn hosted_containment_batch_chunks_at_50_breaks_ties_last_wins_and_guards_invalid_batches() {
+    let mut response = serde_json::Map::new();
+    for index in 0..50 {
+        response.insert(
+            format!("src{index}"),
+            json!([{"uid": format!("0x{:x}", index + 1)}]),
+        );
+    }
+    response.insert("host0".to_owned(), json!([{"uid": "0x100"}]));
+    response.insert("host1".to_owned(), json!([{"uid": "0x101"}]));
+
+    let server = RunningServer::start(Fixture {
+        allow_multi_mutation: true,
+        mutation_response: Value::Object(response),
+        ..Fixture::default()
+    })
+    .await;
+
+    let make_edge = |guest: &str, host: &str, ts: &str| {
+        EdgeWrite::new(
+            guest,
+            host,
+            EdgeKind::HostedOn,
+            "virtualization_inventory",
+            "hosted-virtual",
+            "hypervisor_enrichment_v1",
+        )
+        .with_last_seen(ts)
+    };
+
+    // Empty batch is a zero-RPC no-op.
+    server
+        .client
+        .replace_hosted_containment_edges(&[])
+        .await
+        .expect("empty hosted batch");
+    assert!(
+        server
+            .fixture
+            .lock()
+            .expect("fixture lock")
+            .mutation_batches
+            .is_empty(),
+        "empty batch must send zero Dgraph RPCs"
+    );
+
+    // An invalid edge anywhere in the batch fails validation before any RPC is sent.
+    let invalid_batch = vec![
+        make_edge(
+            "sr:guest-valid.example.test",
+            "sr:host-a.example.test",
+            "2030-02-03T05:00:00Z",
+        ),
+        make_edge(
+            "sr:guest-self.example.test",
+            "sr:guest-self.example.test",
+            "2030-02-03T05:00:00Z",
+        ),
+    ];
+    assert!(
+        server
+            .client
+            .replace_hosted_containment_edges(&invalid_batch)
+            .await
+            .is_err()
+    );
+    assert!(
+        server
+            .fixture
+            .lock()
+            .expect("fixture lock")
+            .mutation_batches
+            .is_empty(),
+        "invalid batch must fail before writing any chunk"
+    );
+
+    // 62 unique guests on 2 shared hosts (matching demo scale), plus:
+    // - guest 0 repeated with an equal instant in a different timezone offset: last entry wins;
+    // - guest 1 repeated with an older observation before a newer one: newer entry wins.
+    let mut edges = Vec::with_capacity(64);
+    edges.push(make_edge(
+        "sr:guest-00.example.test",
+        "sr:host-tie-loser.example.test",
+        "2030-02-03T05:00:00Z",
+    ));
+    edges.push(make_edge(
+        "sr:guest-01.example.test",
+        "sr:host-older-loser.example.test",
+        "2030-02-03T04:00:00Z",
+    ));
+    for index in 0..62 {
+        let host = if index % 2 == 0 {
+            "sr:host-a.example.test"
+        } else {
+            "sr:host-b.example.test"
+        };
+        let ts = if index == 0 {
+            "2030-02-03T07:00:00+02:00"
+        } else {
+            "2030-02-03T05:00:00Z"
+        };
+        edges.push(make_edge(
+            &format!("sr:guest-{index:02}.example.test"),
+            host,
+            ts,
+        ));
+    }
+
+    server
+        .client
+        .replace_hosted_containment_edges(&edges)
+        .await
+        .expect("62-guest chunked hosted+contained replacement");
+
+    let fixture = server.fixture.lock().expect("fixture lock");
+    assert_eq!(
+        fixture.mutation_batches.len(),
+        2,
+        "62 unique guests must split into 2 transactions (50 + 12)"
+    );
+    assert_eq!(
+        fixture.mutation_batches[0].1.len(),
+        50 * 6,
+        "first chunk carries 50 guests x 6 guarded mutations"
+    );
+    assert_eq!(
+        fixture.mutation_batches[1].1.len(),
+        12 * 6,
+        "second chunk carries remaining 12 guests x 6 guarded mutations"
+    );
+
+    let (chunk0_query, _) = &fixture.mutation_batches[0];
+    let (chunk1_query, _) = &fixture.mutation_batches[1];
+    assert!(chunk0_query.contains("src49(") && !chunk0_query.contains("src50("));
+    assert!(chunk1_query.contains("src11(") && !chunk1_query.contains("src12("));
+    for (query, _) in &fixture.mutation_batches {
+        assert!(
+            !query.contains("sr:host-tie-loser.example.test"),
+            "equal-timestamp duplicate must keep the last entry: {query}"
+        );
+        assert!(
+            !query.contains("sr:host-older-loser.example.test"),
+            "older duplicate before newer must be dropped: {query}"
+        );
+        assert!(
+            !query.contains("host2("),
+            "only the two winning shared hosts should be queried per chunk: {query}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn upsert_device_graphs_skips_existing_id_only_devices() {
     let server = RunningServer::start(Fixture {
         allow_multi_mutation: true,
         mutation_response: json!({
             "dev0": [{"uid": "0x1"}],
             "dev1": [{"uid": "0x2"}],
-            "dev2": [{"uid": "0x3"}]
+            "dev2": [{"uid": "0x3"}],
+            "dev3": [{"uid": "0x4"}, {"uid": "0x5"}]
         }),
         ..Fixture::default()
     })
@@ -725,6 +878,7 @@ async fn upsert_device_graphs_skips_existing_id_only_devices() {
         DeviceWrite::new("sr:bare.example.test"),
         DeviceWrite::new("sr:with-ip.example.test").with_ip("192.0.2.10"),
         DeviceWrite::new("sr:with-iface.example.test"),
+        DeviceWrite::new("sr:ambiguous-bare.example.test"),
     ];
     let interfaces = [InterfaceWrite::new(
         "sr:with-iface.example.test/eth0",
@@ -736,7 +890,11 @@ async fn upsert_device_graphs_skips_existing_id_only_devices() {
         .upsert_device_graphs(&devices, &interfaces)
         .await
         .expect("device graph batch");
-    assert!(skipped.is_empty());
+    assert_eq!(
+        skipped,
+        vec!["sr:ambiguous-bare.example.test".to_owned()],
+        "ambiguous id-only device must still be reported as skipped"
+    );
 
     let fixture = server.fixture.lock().expect("fixture lock");
     let (_query, batch) = &fixture.mutation_batches[0];
@@ -751,6 +909,10 @@ async fn upsert_device_graphs_skips_existing_id_only_devices() {
     assert_eq!(
         batch[2].0, "@if(le(len(dv2), 1))",
         "device with interfaces updates when present"
+    );
+    assert_eq!(
+        batch[3].0, "@if(eq(len(dv3), 0))",
+        "ambiguous id-only device also uses create-if-missing guard"
     );
 }
 
