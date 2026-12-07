@@ -1702,8 +1702,8 @@ async fn reasserting_external_snapshot_writes_only_new_entities_and_changed_pred
         assert_eq!(asn["ext.stale"], false);
         assert_eq!(asn["ext.label"], "AS64500");
         assert_eq!(asn["ext.last_seen"], "2026-11-25T00:00:00Z");
-        // The stored lease carries a third of the TTL as refresh slack.
-        assert_eq!(asn["ext.expires_at"], "2026-11-25T00:20:00Z");
+        // The stored lease carries one full TTL of refresh slack.
+        assert_eq!(asn["ext.expires_at"], "2026-11-25T00:30:00Z");
         let border = stored(
             &guard,
             "topo.link_key",
@@ -1716,7 +1716,7 @@ async fn reasserting_external_snapshot_writes_only_new_entities_and_changed_pred
         assert_eq!(border["topo.stale"], false);
         assert_eq!(border["topo.avg_rtt_us"], 1_000);
         assert_eq!(border["topo.src"].as_array().map(Vec::len), Some(1));
-        assert_eq!(border["topo.expires_at"], "2026-11-25T00:20:00Z");
+        assert_eq!(border["topo.expires_at"], "2026-11-25T00:30:00Z");
     }
 
     // The next shard a minute later asserts the same topology: one read per
@@ -1782,7 +1782,7 @@ async fn external_lease_refreshes_only_once_due_and_never_moves_back() {
     // Once a shard's own expiry reaches the stored lease, only the lease is
     // rewritten, again padded by the slack.
     client
-        .upsert_external_topology(&shard("2026-11-25T00:05:00Z", "2026-11-25T00:20:00Z"))
+        .upsert_external_topology(&shard("2026-11-25T00:15:00Z", "2026-11-25T00:30:00Z"))
         .await
         .expect("refresh");
     let sets = take_sets(&shared);
@@ -1797,8 +1797,77 @@ async fn external_lease_refreshes_only_once_due_and_never_moves_back() {
     }
     let guard = shared.lock().expect("lock");
     let asn = stored(&guard, "ext.id", "asn:64500");
-    assert_eq!(asn["ext.expires_at"], "2026-11-25T00:25:00Z");
-    assert_eq!(asn["ext.last_seen"], "2026-11-25T00:05:00Z");
+    assert_eq!(asn["ext.expires_at"], "2026-11-25T00:45:00Z");
+    assert_eq!(asn["ext.last_seen"], "2026-11-25T00:15:00Z");
+    drop(guard);
+    task.abort();
+}
+
+#[tokio::test]
+async fn volatile_edge_rtt_jitter_is_suppressed_until_material_or_lease_due() {
+    let (client, shared, task) = start_with_gateway().await;
+    client
+        .upsert_external_topology(&horizon_shard(
+            "2026-11-25T00:00:00Z",
+            "2026-11-25T00:15:00Z",
+            "AS64500",
+            25_000,
+        ))
+        .await
+        .expect("create");
+    take_sets(&shared);
+
+    // Routine microsecond jitter (< 1ms and < 10%) between lease refreshes
+    // sends no mutation at all.
+    client
+        .upsert_external_topology(&horizon_shard(
+            "2026-11-25T00:01:00Z",
+            "2026-11-25T00:16:00Z",
+            "AS64500",
+            25_400,
+        ))
+        .await
+        .expect("small rtt jitter");
+    assert_eq!(take_sets(&shared), Vec::<Value>::new());
+
+    // A material RTT spike (>= 1ms and >= 10%) writes immediately.
+    client
+        .upsert_external_topology(&horizon_shard(
+            "2026-11-25T00:02:00Z",
+            "2026-11-25T00:17:00Z",
+            "AS64500",
+            30_000,
+        ))
+        .await
+        .expect("material rtt jump");
+    let spike_sets = take_sets(&shared);
+    assert_eq!(spike_sets.len(), 2);
+    for set in &spike_sets {
+        assert_eq!(keys(set), BTreeSet::from(["uid", "topo.avg_rtt_us"]));
+        assert_eq!(set["topo.avg_rtt_us"], 30_000);
+    }
+
+    // Once the lease is due, even sub-threshold RTT drift flushes alongside
+    // the lease refresh so stored telemetry stays current.
+    client
+        .upsert_external_topology(&horizon_shard(
+            "2026-11-25T00:15:00Z",
+            "2026-11-25T00:30:00Z",
+            "AS64500",
+            30_250,
+        ))
+        .await
+        .expect("due lease flush");
+    let lease_sets = take_sets(&shared);
+    assert_eq!(lease_sets.len(), 5);
+    let guard = shared.lock().expect("lock");
+    let border = stored(
+        &guard,
+        "topo.link_key",
+        "BORDER_HANDOFF|transit:192.0.2.1|asn:64500||",
+    );
+    assert_eq!(border["topo.avg_rtt_us"], 30_250);
+    assert_eq!(border["topo.expires_at"], "2026-11-25T00:45:00Z");
     drop(guard);
     task.abort();
 }
@@ -1937,7 +2006,7 @@ async fn due_lease_refresh_rewrites_last_seen_only_when_the_observation_advances
     // is due, so only the expiry moves.
     client
         .upsert_external_topology(&observed_at(
-            shard("2026-11-25T00:05:00Z", "2026-11-25T00:20:00Z"),
+            shard("2026-11-25T00:15:00Z", "2026-11-25T00:30:00Z"),
             "2026-11-25T00:00:00Z",
         ))
         .await
@@ -1947,7 +2016,7 @@ async fn due_lease_refresh_rewrites_last_seen_only_when_the_observation_advances
     // An older observation never replaces the stored one.
     client
         .upsert_external_topology(&observed_at(
-            shard("2026-11-25T00:10:00Z", "2026-11-25T00:25:00Z"),
+            shard("2026-11-25T00:30:00Z", "2026-11-25T00:45:00Z"),
             "2026-11-24T23:59:00Z",
         ))
         .await
@@ -1957,14 +2026,14 @@ async fn due_lease_refresh_rewrites_last_seen_only_when_the_observation_advances
     let guard = shared.lock().expect("lock");
     let asn = stored(&guard, "ext.id", "asn:64500");
     assert_eq!(asn["ext.last_seen"], "2026-11-25T00:00:00Z");
-    assert_eq!(asn["ext.expires_at"], "2026-11-25T00:30:00Z");
+    assert_eq!(asn["ext.expires_at"], "2026-11-25T01:00:00Z");
     let border = stored(
         &guard,
         "topo.link_key",
         "BORDER_HANDOFF|transit:192.0.2.1|asn:64500||",
     );
     assert_eq!(border["topo.last_seen"], "2026-11-25T00:00:00Z");
-    assert_eq!(border["topo.expires_at"], "2026-11-25T00:30:00Z");
+    assert_eq!(border["topo.expires_at"], "2026-11-25T01:00:00Z");
     drop(guard);
     task.abort();
 }
@@ -2029,7 +2098,7 @@ async fn status_patch_that_changes_nothing_sends_no_mutation() {
         .expect("due lease");
     assert_eq!(
         take_sets(&shared),
-        vec![json!({"uid": "0x2", "ext.expires_at": "2026-11-25T00:26:40Z"})]
+        vec![json!({"uid": "0x2", "ext.expires_at": "2026-11-25T00:40:00Z"})]
     );
     task.abort();
 }

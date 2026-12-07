@@ -178,10 +178,9 @@ alpha:
     --acl "secret-file=/dgraph/acl/hmac_secret_file"
 
   # HTTPS probes, for the same reason as Zero: TLS moves all of port 8080 to HTTPS.
-  # /health?live=1 answers as soon as the process is alive; plain /health only once the Alpha
-  # can serve -- that split is the point, so the two paths differ. Readiness also moves off the
-  # chart's /probe/graphql: this chart targets v24 and we run v25.4.0, and /health is what the
-  # v25 docs document.
+  # /health?live=1 answers as soon as the process is alive; /probe/graphql gates
+  # readiness on the Alpha's ability to serve reads so a lagging or wedged replica
+  # is pulled from Service endpoints without triggering liveness restart loops.
   livenessProbe:
     enabled: false
   readinessProbe:
@@ -200,7 +199,7 @@ alpha:
 
   customReadinessProbe:
     httpGet:
-      path: /health
+      path: /probe/graphql
       port: 8080
       scheme: HTTPS
     initialDelaySeconds: 15

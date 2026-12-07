@@ -105,10 +105,9 @@ alpha:
   # The kubelet does not verify a probe's certificate, so a privately-issued cert needs no CA
   # here -- the probe asks whether Dgraph answers, not who it is.
   #
-  # /health?live=1 answers as soon as the process is alive; plain /health only once the Alpha
-  # can serve. That is the liveness/readiness split, so it is deliberately not the same path.
-  # Readiness also moves off the chart's /probe/graphql: this chart targets v24 and we run
-  # v25.4.0, and /health is the endpoint the v25 docs actually document.
+  # /health?live=1 answers as soon as the process is alive; /probe/graphql gates
+  # readiness on the Alpha's ability to serve reads so a lagging or wedged replica
+  # is pulled from Service endpoints without triggering liveness restart loops.
   livenessProbe:
     enabled: false
   readinessProbe:
@@ -127,7 +126,7 @@ alpha:
 
   customReadinessProbe:
     httpGet:
-      path: /health
+      path: /probe/graphql
       port: 8080
       scheme: HTTPS
     initialDelaySeconds: 15

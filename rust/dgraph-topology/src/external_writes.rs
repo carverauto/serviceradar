@@ -34,7 +34,7 @@ use crate::types::{
     ExternalStatusPatch, ExternalUpsertStats,
 };
 
-const UPSERT_CHUNK_SIZE: usize = 100;
+const UPSERT_CHUNK_SIZE: usize = 500;
 const AGE_PAGE_SIZE: usize = 4096;
 /// Default TTL (15 minutes) used as a fallback against `last_seen` only when
 /// `expires_at` is absent on an external node or edge.

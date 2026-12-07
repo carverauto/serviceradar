@@ -29,16 +29,36 @@
 //! differs.
 //!
 //! The assertion expiry can advance even when the observation time stays
-//! fixed. The stored expiry carries slack of a third of the TTL, and the
-//! lease is rewritten only once the asserted expiry reaches the stored one.
-//! The stored expiry is therefore never earlier than the asserted expiry, so a
-//! coarse refresh cannot let the TTL prune delete an entity that a current
-//! snapshot still asserts. A due refresh rewrites `last_seen` only when the
-//! assertion's observation time is later than the stored one, so it never
-//! moves backwards and an unchanged observation is not rewritten.
+//! fixed. The stored expiry carries one full TTL of slack, and the lease is
+//! rewritten only once the asserted expiry reaches the stored one. The stored
+//! expiry is therefore never earlier than the asserted expiry, so a coarse
+//! refresh cannot let the TTL prune delete an entity that a current snapshot
+//! still asserts, and transient edges that flicker across a single TTL window
+//! do not churn UIDs and Badger tombstones. A due refresh rewrites `last_seen`
+//! only when the assertion's observation time is later than the stored one, so
+//! it never moves backwards and an unchanged observation is not rewritten.
+//!
+//! Volatile edge telemetry (`topo.avg_rtt_us`, `topo.loss_pct`) jitters on
+//! every snapshot. Between lease refreshes, sub-threshold jitter is ignored so
+//! minor microsecond RTT drift does not force a Dgraph commit across every
+//! chunk; material changes write immediately, and due lease refreshes always
+//! flush the exact latest value.
 
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use serde_json::{Map, Value, json};
+
+/// Minimum absolute RTT shift (1 ms) required to trigger an immediate write
+/// between lease refreshes; must also meet [`RTT_RELATIVE_DEADBAND_DENOM`].
+const RTT_ABS_DEADBAND_US: f64 = 1_000.0;
+
+/// Minimum relative RTT shift (1/10 = 10%) required alongside
+/// [`RTT_ABS_DEADBAND_US`] to trigger an immediate write between lease
+/// refreshes.
+const RTT_RELATIVE_DEADBAND_RATIO: f64 = 0.10;
+
+/// Minimum packet-loss shift (percentage points) required to trigger an
+/// immediate write between lease refreshes (transitions to/from 0 always write).
+const LOSS_ABS_DEADBAND_PCT: f64 = 0.5;
 
 /// A stored entity as read back from Dgraph: predicate name to JSON value.
 pub(crate) type Row = Map<String, Value>;
@@ -69,6 +89,7 @@ impl DesiredEntity {
     /// Predicates of an existing entity whose stored value differs from this
     /// assertion, plus the lease when it is due. Empty when nothing changed.
     pub(crate) fn changed_fields(&self, current: &Row) -> Row {
+        let lease_due = self.lease_due(current);
         let mut changed = Row::new();
         for (pred, value) in &self.content {
             let unchanged = if pred == "dgraph.type" {
@@ -76,20 +97,20 @@ impl DesiredEntity {
             } else {
                 current
                     .get(pred)
-                    .is_some_and(|cur| values_equal(cur, value))
+                    .is_some_and(|cur| field_unchanged(pred, cur, value, lease_due))
             };
             if !unchanged {
                 changed.insert(pred.clone(), value.clone());
             }
         }
-        if self.lease_due(current) {
+        if lease_due {
             self.put_lease(&mut changed, Some(current));
         }
         changed
     }
 
     fn slack(&self) -> Duration {
-        Duration::seconds((self.ttl_secs / 3).max(1))
+        Duration::seconds(self.ttl_secs.max(1))
     }
 
     fn put_lease(&self, obj: &mut Row, current: Option<&Row>) {
@@ -142,6 +163,36 @@ fn type_present(current: Option<&Value>, wanted: &Value) -> bool {
         Some(Value::Array(types)) => types.contains(wanted),
         Some(single) => single == wanted,
         None => false,
+    }
+}
+
+/// Compare a stored predicate value with the asserted value. Between lease
+/// refreshes, volatile telemetry predicates (`topo.avg_rtt_us`,
+/// `topo.loss_pct`) apply a deadband so routine microsecond jitter does not
+/// trigger commits on every snapshot; a due lease refresh always compares
+/// exact values so the latest reading is persisted.
+fn field_unchanged(pred: &str, current: &Value, wanted: &Value, lease_due: bool) -> bool {
+    if values_equal(current, wanted) {
+        return true;
+    }
+    if lease_due {
+        return false;
+    }
+    match (pred, current.as_f64(), wanted.as_f64()) {
+        ("topo.avg_rtt_us", Some(cur), Some(want)) => {
+            if (cur == 0.0) != (want == 0.0) {
+                return false;
+            }
+            let diff = (want - cur).abs();
+            diff < RTT_ABS_DEADBAND_US || diff < cur.abs() * RTT_RELATIVE_DEADBAND_RATIO
+        }
+        ("topo.loss_pct", Some(cur), Some(want)) => {
+            if (cur == 0.0) != (want == 0.0) {
+                return false;
+            }
+            (want - cur).abs() < LOSS_ABS_DEADBAND_PCT
+        }
+        _ => false,
     }
 }
 
