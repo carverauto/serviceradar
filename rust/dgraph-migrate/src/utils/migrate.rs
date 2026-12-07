@@ -79,12 +79,12 @@ pub async fn run_with_client(
     }
 }
 
-/// Connect to `target` with a bounded [`CONNECT_TIMEOUT`] handshake deadline.
+/// Connect to `target` with a bounded 15-second handshake deadline.
 ///
 /// # Errors
 ///
 /// Returns [`MigrateError::Connect`] when the cluster is unreachable or does
-/// not complete connection and login within [`CONNECT_TIMEOUT`].
+/// not complete connection and login within the 15-second connect timeout.
 pub async fn connect(target: &str) -> Result<DgraphClient, MigrateError> {
     connect_with_timeout(target, CONNECT_TIMEOUT, || DgraphClient::connect(target)).await
 }

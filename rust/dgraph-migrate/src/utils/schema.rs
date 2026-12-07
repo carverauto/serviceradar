@@ -36,8 +36,9 @@ use crate::types::{SchemaReport, SchemaSpec};
 ///
 /// # Errors
 ///
-/// Returns [`MigrateError::Schema`] if the cluster refuses the alteration, or
-/// is still building indexes after a bounded wait of one minute.
+/// Returns [`MigrateError::Schema`] if the cluster refuses the alteration, an
+/// alteration RPC times out (60s), or the cluster is still building indexes
+/// after a bounded wait of one minute.
 pub async fn apply(client: &DgraphClient, spec: SchemaSpec) -> Result<(), MigrateError> {
     alter_when_idle(|| client.set_schema(spec.schema())).await
 }
@@ -46,8 +47,8 @@ pub async fn apply(client: &DgraphClient, spec: SchemaSpec) -> Result<(), Migrat
 ///
 /// # Errors
 ///
-/// Returns an error only when the cluster cannot be queried. An incomplete
-/// schema is a successful result.
+/// Returns [`MigrateError::Schema`] only when the cluster cannot be queried or
+/// a schema query times out (30s). An incomplete schema is a successful result.
 pub async fn verify(client: &DgraphClient, spec: SchemaSpec) -> Result<SchemaReport, MigrateError> {
     let present_predicates = query_predicates(client, spec.predicates()).await?;
     let present_types = query_types(client, spec.types()).await?;
@@ -76,8 +77,9 @@ pub async fn verify(client: &DgraphClient, spec: SchemaSpec) -> Result<SchemaRep
 ///
 /// # Errors
 ///
-/// Returns [`MigrateError::Schema`] on the first drop the cluster refuses, or
-/// that is still refused for indexing after a bounded wait of one minute.
+/// Returns [`MigrateError::Schema`] on the first drop the cluster refuses, if a
+/// drop RPC times out (60s), or if a drop is still refused for indexing after a
+/// bounded wait of one minute.
 pub async fn remove(client: &DgraphClient, spec: SchemaSpec) -> Result<(), MigrateError> {
     // Types first. A type definition only names predicates, so dropping it
     // first leaves no window in which a type refers to a predicate that has
