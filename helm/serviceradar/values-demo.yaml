@@ -423,6 +423,10 @@ networkPolicy:
         - "10.0.2.1/32"
         - "10.0.2.0/24"
         - "192.168.6.0/24"
+    logCollectorSyslog:
+      # Harbor forwards its audit log to serviceradar-log-collector-tcp:514.
+      allowedNamespaces:
+        - harbor
   egress:
     allowDNS: true
     allowKubeAPIServer: true

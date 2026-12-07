@@ -220,3 +220,29 @@ tests:
           value:
             - from: [{ipBlock: {cidr: 192.0.2.0/24}}]
               ports: [{protocol: TCP, port: 514}]
+
+  - it: admits syslog from allowed in-cluster namespaces on UDP and the TCP listener
+    template: templates/network-policy.yaml
+    documentSelector: {path: metadata.name, value: serviceradar-log-collector-syslog}
+    set:
+      networkPolicy.enabled: true
+      networkPolicy.ingress.logCollectorSyslog.allowedNamespaces: [harbor]
+      logCollector.tcpCollector.enabled: true
+    asserts:
+      - equal: {path: spec.podSelector.matchLabels.app, value: serviceradar-log-collector}
+      - equal:
+          path: spec.ingress
+          value:
+            - from: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: harbor}}}]
+              ports: [{protocol: UDP, port: 514}, {protocol: TCP, port: 514}]
+
+  - it: renders no in-cluster syslog policy without allowed namespaces
+    template: templates/network-policy.yaml
+    documentSelector:
+      path: metadata.name
+      value: serviceradar-log-collector-syslog
+      skipEmptyTemplates: true
+    set:
+      networkPolicy.enabled: true
+    asserts:
+      - hasDocuments: {count: 0}

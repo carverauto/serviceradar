@@ -127,6 +127,11 @@
   {{- $logCollectorExternalPorts = append $logCollectorExternalPorts (dict "protocol" $port.protocol "port" $port.targetPort) -}}
 {{- end -}}
 {{- $hasLogCollectorExternalPorts := gt (len $logCollectorExternalPorts) 0 -}}
+{{- $logCollectorSyslogNamespaces := default (list) (default (dict) $ingress.logCollectorSyslog).allowedNamespaces -}}
+{{- $logCollectorSyslogPorts := list (dict "protocol" "UDP" "port" 514) -}}
+{{- if default false (default (dict) $logCollector.tcpCollector).enabled -}}
+  {{- $logCollectorSyslogPorts = append $logCollectorSyslogPorts (dict "protocol" "TCP" "port" (int (include "serviceradar.logCollectorSyslogTcpTargetPort" .))) -}}
+{{- end -}}
 {{- $logCollectorOtlp := default (dict) $logCollector.otlp -}}
 {{- $logCollectorOtlpService := default (dict) $logCollectorOtlp.service -}}
 {{- $logCollectorOtlpServiceEnabled := default false $logCollectorOtlpService.enabled -}}
@@ -529,6 +534,33 @@ spec:
       ports:
 {{- include "serviceradar.networkPolicyPorts" $logCollectorExternalPorts | trim | nindent 8 }}
 {{- end }}
+{{- end }}
+{{- if $logCollectorSyslogNamespaces }}
+---
+# In-cluster syslog senders (e.g. Harbor's audit log forwarder). The other
+# log-collector policies admit only OTLP and external UDP, so without this a
+# pod in another namespace cannot reach the TCP listener.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "serviceradar.fullname" . }}-log-collector-syslog
+  labels:
+    app.kubernetes.io/part-of: serviceradar
+spec:
+  podSelector:
+    matchLabels:
+      app: serviceradar-log-collector
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+{{- range $ns := $logCollectorSyslogNamespaces }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $ns | quote }}
+{{- end }}
+      ports:
+{{- include "serviceradar.networkPolicyPorts" $logCollectorSyslogPorts | trim | nindent 8 }}
 {{- end }}
 {{- if and $logCollectorOtlpServiceEnabled $otlpExternalEnabled $hasOtlpExternalCIDRs $hasLogCollectorOtlpPorts (ne $logCollectorOtlpServiceType "ClusterIP") }}
 ---
