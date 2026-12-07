@@ -9,6 +9,9 @@ tests:
       - equal:
           path: metadata.annotations["helm.sh/hook-weight"]
           value: "4"
+      - equal:
+          path: spec.activeDeadlineSeconds
+          value: 600
       - contains:
           path: spec.template.spec.containers[0].env
           content:
