@@ -231,13 +231,23 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.UbuntuParserTest do
              )
   end
 
-  test "ETS validation context commits atomically, reuses prior definitions, and releases tables" do
+  test "ETS validation context enforces atomicity, reuse, collision rejection, and cleanup" do
     projected = valid_projected_record()
+    projected_two = valid_projected_record(two_products?: true)
+    [product] = projected["products"]
+    [set] = projected["product_sets"]
+    [set_two] = projected_two["product_sets"]
+    conflicting_digest = String.duplicate("f", 64)
 
     replay =
       projected
       |> Map.put("products", [])
       |> Map.put("product_sets", [])
+
+    new_set_with_prior_product =
+      Map.update!(projected_two, "products", fn products ->
+        Enum.reject(products, &(&1["id"] == product["id"]))
+      end)
 
     ctx = Ubuntu.new_validation_context()
 
@@ -259,6 +269,34 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.UbuntuParserTest do
 
       assert {:ok, _record, ^ctx, _counters} =
                Ubuntu.validate_record(replay, validation_context: ctx)
+
+      :ets.insert(ctx.product_sets, {set_two["id"], conflicting_digest})
+
+      assert {:error, {:invalid_ubuntu_projection, :product_set_collision}} =
+               Ubuntu.validate_record(new_set_with_prior_product, validation_context: ctx)
+
+      assert Ubuntu.known_product_count(ctx) == 1
+      assert :ets.lookup(ctx.product_sets, set_two["id"]) == [{set_two["id"], conflicting_digest}]
+
+      :ets.delete(ctx.product_sets, set_two["id"])
+
+      assert {:ok, _record, ^ctx, _counters} =
+               Ubuntu.validate_record(new_set_with_prior_product, validation_context: ctx)
+
+      assert Ubuntu.known_product_count(ctx) == 2
+      assert Ubuntu.known_product_set_count(ctx) == 2
+
+      :ets.insert(ctx.product_sets, {set["id"], conflicting_digest})
+
+      assert {:error, {:invalid_ubuntu_projection, :assertion_product_set}} =
+               Ubuntu.validate_record(replay, validation_context: ctx)
+
+      :ets.insert(ctx.products, {product["id"], conflicting_digest})
+
+      assert {:error, {:invalid_ubuntu_projection, :product_collision}} =
+               Ubuntu.validate_record(projected, validation_context: ctx)
+
+      assert :ets.lookup(ctx.products, product["id"]) == [{product["id"], conflicting_digest}]
 
       assert {:error, {:invalid_ubuntu_projection, :products}} =
                Ubuntu.validate_record(projected, validation_context: :invalid)
