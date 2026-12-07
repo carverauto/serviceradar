@@ -153,6 +153,11 @@ defmodule ServiceRadar.DgraphTest do
                 "upsert @if skipped: hosted replacement empty for " <>
                   "hosted replacement requires virtualization projection, distinct endpoints, and an observation timestamp"} =
                  Dgraph.replace_hosted_edge(Map.merge(edge, invalid))
+
+        assert {:error,
+                "upsert @if skipped: hosted replacement empty for " <>
+                  "hosted replacement requires virtualization projection, distinct endpoints, and an observation timestamp"} =
+                 Dgraph.replace_hosted_containment_edges([Map.merge(edge, invalid)])
       end
     after
       restore_env("DGRAPH_URL", env_url)

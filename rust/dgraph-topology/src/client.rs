@@ -32,6 +32,9 @@ use crate::types::{
 /// this many rows stay far below the gRPC receive limit.
 const AGE_PAGE_SIZE: usize = 4096;
 
+/// Hosted+contained link pairs written in one Dgraph transaction.
+const HOSTED_CONTAINMENT_CHUNK_SIZE: usize = 50;
+
 /// Topology operations against one Dgraph client.
 #[derive(Clone)]
 pub struct TopologyClient {
@@ -174,12 +177,15 @@ impl TopologyClient {
             if !edges.is_empty() {
                 device_node["device.interfaces"] = Value::Array(edges);
             }
+            let id_only =
+                ifaces.is_empty() && device_node.as_object().is_some_and(|map| map.len() == 3);
             set.insert(0, device_node);
-            mutations.push(mutation(
-                &format!("@if(le(len(dv{index}), 1))"),
-                &Value::Array(set),
-                None,
-            )?);
+            let condition = if id_only {
+                format!("@if(eq(len(dv{index}), 0))")
+            } else {
+                format!("@if(le(len(dv{index}), 1))")
+            };
+            mutations.push(mutation(&condition, &Value::Array(set), None)?);
         }
         query.push('}');
         let blocks: std::collections::HashMap<String, Vec<UidRow>> =
@@ -481,6 +487,54 @@ impl TopologyClient {
         let _: Value = self
             .upsert(&query, "", &json!({}), Some(&json!({"uid": "uid(e)"})))
             .await?;
+        Ok(())
+    }
+
+    /// Replace a batch of `hypervisor_enrichment_v1` `HOSTED_ON` edges and
+    /// their `CONTAINS` twins in chunked atomic Dgraph transactions.
+    ///
+    /// Each input [`EdgeWrite`] describes the `HOSTED_ON` direction (`source`
+    /// is the guest, `target` is the host). Repeating guest ids are collapsed
+    /// to the newest `topo.last_seen` (last entry wins on equal timestamps) so
+    /// no transaction mutates the same projection twice.
+    ///
+    /// Unlike single-edge replacement, delete mutations are guarded by
+    /// `gt(len(...), 0)` so routine same-host timestamp refreshes neither
+    /// tombstone `topo.dst`/`topo.src` nor trigger blank-node UID allocations
+    /// for empty superseded-edge variables.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TopologyError::InvalidValue`] if any edge fails hosted
+    /// replacement validation (nothing is written), [`TopologyError::ConditionSkipped`]
+    /// if any guest or host endpoint is missing or ambiguous, or another
+    /// [`TopologyError`] if a transaction fails.
+    pub async fn replace_hosted_containment_edges(
+        &self,
+        edges: &[EdgeWrite],
+    ) -> Result<(), TopologyError> {
+        if edges.is_empty() {
+            return Ok(());
+        }
+        for edge in edges {
+            edge.validate_hosted_replacement()?;
+        }
+        let deduped = dedupe_hosted_edges(edges)?;
+        for chunk in deduped.chunks(HOSTED_CONTAINMENT_CHUNK_SIZE) {
+            let (query, mutations, host_count) = hosted_containment_chunk_request(chunk)?;
+            let blocks: std::collections::HashMap<String, Vec<UidRow>> =
+                self.upsert_mutations(&query, mutations).await?;
+            let invalid_guest = (0..chunk.len())
+                .any(|index| blocks.get(&format!("src{index}")).map_or(0, Vec::len) != 1);
+            let invalid_host = (0..host_count)
+                .any(|index| blocks.get(&format!("host{index}")).map_or(0, Vec::len) != 1);
+            if invalid_guest || invalid_host {
+                return Err(TopologyError::ConditionSkipped(
+                    "hosted containment replacement".to_owned(),
+                    "source or target identity is missing or ambiguous".to_owned(),
+                ));
+            }
+        }
         Ok(())
     }
 
@@ -1387,6 +1441,178 @@ fn interface_node(iface: &InterfaceWrite, uid: &str) -> Value {
 
 fn require_block(rows: &[UidRow], block: &str, key: &str) -> Result<(), TopologyError> {
     require_rows(rows.len(), block, key)
+}
+
+fn dedupe_hosted_edges(edges: &[EdgeWrite]) -> Result<Vec<&EdgeWrite>, TopologyError> {
+    let mut winners: std::collections::HashMap<
+        &str,
+        (usize, chrono::DateTime<chrono::FixedOffset>),
+    > = std::collections::HashMap::with_capacity(edges.len());
+    for (index, edge) in edges.iter().enumerate() {
+        let observed = chrono::DateTime::parse_from_rfc3339(edge.last_seen()).map_err(|err| {
+            TopologyError::InvalidValue(format!(
+                "invalid topo.last_seen {}: {err}",
+                edge.last_seen()
+            ))
+        })?;
+        match winners.get(edge.source()) {
+            Some(&(_, best)) if observed < best => {}
+            _ => {
+                winners.insert(edge.source(), (index, observed));
+            }
+        }
+    }
+    let mut indices: Vec<usize> = winners.into_values().map(|(index, _)| index).collect();
+    indices.sort_unstable();
+    Ok(indices.into_iter().map(|index| &edges[index]).collect())
+}
+
+fn hosted_containment_chunk_request(
+    chunk: &[&EdgeWrite],
+) -> Result<(String, Vec<Mutation>, usize), TopologyError> {
+    let owner = dql_string("hypervisor_enrichment_v1");
+    let mut host_indices: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    let mut host_ids: Vec<&str> = Vec::new();
+    let mut edge_host_idx: Vec<usize> = Vec::with_capacity(chunk.len());
+    for edge in chunk {
+        let host_idx = *host_indices.entry(edge.target()).or_insert_with(|| {
+            let next = host_ids.len();
+            host_ids.push(edge.target());
+            next
+        });
+        edge_host_idx.push(host_idx);
+    }
+
+    let mut query = String::from("{\n");
+    for (host_idx, host_id) in host_ids.iter().enumerate() {
+        let target = dql_string(host_id);
+        query.push_str(&format!(
+            "  host{host_idx}(func: eq(device.id, {target})) {{ h{host_idx} as uid }}\n"
+        ));
+    }
+
+    let mut mutations = Vec::with_capacity(chunk.len() * 6);
+    for (index, (edge, &host_idx)) in chunk.iter().zip(&edge_host_idx).enumerate() {
+        let guest = dql_string(edge.source());
+        let observed_at = dql_string(edge.last_seen());
+        let hosted_key = format!(
+            "HOSTED_ON|{}|projection=hypervisor_enrichment_v1",
+            edge.source()
+        );
+        let contained_key = format!(
+            "CONTAINS|{}|projection=hypervisor_enrichment_v1",
+            edge.source()
+        );
+        let hosted_key_q = dql_string(&hosted_key);
+        let contained_key_q = dql_string(&contained_key);
+
+        query.push_str(&format!(
+            "  src{index}(func: eq(device.id, {guest})) {{ s{index} as uid }}\n\
+             \x20 var(func: uid(s{index})) {{\n\
+             \x20   ~topo.src @filter(eq(topo.kind, \"HOSTED_ON\") AND eq(topo.ingestor, {owner})) {{ ho{index} as uid }}\n\
+             \x20   ~topo.dst @filter(eq(topo.kind, \"CONTAINS\") AND eq(topo.ingestor, {owner})) {{ co{index} as uid }}\n\
+             \x20 }}\n\
+             \x20 var(func: eq(topo.link_key, {hosted_key_q})) {{ hc{index} as uid }}\n\
+             \x20 var(func: eq(topo.link_key, {contained_key_q})) {{ cc{index} as uid }}\n\
+             \x20 var(func: uid(hc{index})) @filter(eq(topo.last_seen, {observed_at}) AND uid_in(topo.dst, uid(h{host_idx}))) {{ hi{index} as uid }}\n\
+             \x20 var(func: uid(cc{index})) @filter(eq(topo.last_seen, {observed_at}) AND uid_in(topo.src, uid(h{host_idx}))) {{ ci{index} as uid }}\n\
+             \x20 var(func: uid(hc{index})) @filter(NOT uid_in(topo.dst, uid(h{host_idx}))) {{ hr{index} as uid }}\n\
+             \x20 var(func: uid(cc{index})) @filter(NOT uid_in(topo.src, uid(h{host_idx}))) {{ cr{index} as uid }}\n\
+             \x20 var(func: uid(ho{index})) @filter(NOT uid(hc{index})) {{ he{index} as uid }}\n\
+             \x20 var(func: uid(co{index})) @filter(NOT uid(cc{index})) {{ ce{index} as uid }}\n\
+             \x20 var(func: uid(ho{index})) @filter(gt(topo.last_seen, {observed_at})) {{ hn{index} as uid }}\n\
+             \x20 var(func: uid(co{index})) @filter(gt(topo.last_seen, {observed_at})) {{ cn{index} as uid }}\n"
+        ));
+
+        let hosted_set = hosted_projection_node(edge, &hosted_key, index, host_idx);
+        let hosted_base = format!(
+            "eq(len(s{index}), 1) AND eq(len(h{host_idx}), 1) AND eq(len(hn{index}), 0) AND eq(len(hi{index}), 0)"
+        );
+        mutations.push(mutation(
+            &format!("@if({hosted_base} AND eq(len(hr{index}), 0))"),
+            &hosted_set,
+            None,
+        )?);
+        mutations.push(mutation(
+            &format!("@if({hosted_base} AND gt(len(hr{index}), 0))"),
+            &hosted_set,
+            Some(&json!([{"uid": format!("uid(hr{index})"), "topo.dst": null}])),
+        )?);
+        mutations.push(mutation(
+            &format!("@if({hosted_base} AND gt(len(he{index}), 0))"),
+            &json!({}),
+            Some(&json!([{"uid": format!("uid(he{index})")}])),
+        )?);
+
+        let contained_set = contained_projection_node(edge, &contained_key, index, host_idx);
+        let contained_base = format!(
+            "eq(len(s{index}), 1) AND eq(len(h{host_idx}), 1) AND eq(len(cn{index}), 0) AND eq(len(ci{index}), 0)"
+        );
+        mutations.push(mutation(
+            &format!("@if({contained_base} AND eq(len(cr{index}), 0))"),
+            &contained_set,
+            None,
+        )?);
+        mutations.push(mutation(
+            &format!("@if({contained_base} AND gt(len(cr{index}), 0))"),
+            &contained_set,
+            Some(&json!([{"uid": format!("uid(cr{index})"), "topo.src": null}])),
+        )?);
+        mutations.push(mutation(
+            &format!("@if({contained_base} AND gt(len(ce{index}), 0))"),
+            &json!({}),
+            Some(&json!([{"uid": format!("uid(ce{index})")}])),
+        )?);
+    }
+
+    query.push('}');
+    Ok((query, mutations, host_ids.len()))
+}
+
+fn hosted_projection_node(
+    edge: &EdgeWrite,
+    projection_key: &str,
+    index: usize,
+    host_idx: usize,
+) -> Value {
+    json!({
+        "uid": format!("uid(hc{index})"),
+        "dgraph.type": "TopologyEdge",
+        "topo.link_key": projection_key,
+        "topo.src": [{"uid": format!("uid(s{index})")}],
+        "topo.dst": [{"uid": format!("uid(h{host_idx})")}],
+        "topo.kind": "HOSTED_ON",
+        "topo.protocol": edge.protocol(),
+        "topo.evidence_class": edge.evidence_class(),
+        "topo.ingestor": edge.ingestor(),
+        "topo.confidence_tier": edge.confidence_tier(),
+        "topo.telemetry_eligible": false,
+        "topo.stale": false,
+        "topo.last_seen": edge.last_seen(),
+    })
+}
+
+fn contained_projection_node(
+    edge: &EdgeWrite,
+    projection_key: &str,
+    index: usize,
+    host_idx: usize,
+) -> Value {
+    json!({
+        "uid": format!("uid(cc{index})"),
+        "dgraph.type": "TopologyEdge",
+        "topo.link_key": projection_key,
+        "topo.src": [{"uid": format!("uid(h{host_idx})")}],
+        "topo.dst": [{"uid": format!("uid(s{index})")}],
+        "topo.kind": "CONTAINS",
+        "topo.protocol": edge.protocol(),
+        "topo.evidence_class": edge.evidence_class(),
+        "topo.ingestor": edge.ingestor(),
+        "topo.confidence_tier": edge.confidence_tier(),
+        "topo.telemetry_eligible": false,
+        "topo.stale": false,
+        "topo.last_seen": edge.last_seen(),
+    })
 }
 
 /// Quote `value` as a DQL string literal. Dgraph unquotes DQL strings with

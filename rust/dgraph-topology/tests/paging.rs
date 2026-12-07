@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use dgraph_topology::{EdgeKind, EdgeWrite, TopologyClient};
+use dgraph_topology::{DeviceWrite, EdgeKind, EdgeWrite, InterfaceWrite, TopologyClient};
 use proto_dgraph::api;
 use proto_dgraph::api::dgraph_server::{Dgraph, DgraphServer};
 use serde_json::{Value, json};
@@ -47,6 +47,9 @@ struct PageCall {
     bytes: usize,
 }
 
+type RecordedMutation = (String, Value, Value);
+type MutationBatch = (String, Vec<RecordedMutation>);
+
 #[derive(Default)]
 struct Fixture {
     nodes: Vec<Value>,
@@ -56,6 +59,8 @@ struct Fixture {
     queries: Vec<String>,
     mutations: Vec<Value>,
     mutation_contracts: Vec<(String, String, Value)>,
+    allow_multi_mutation: bool,
+    mutation_batches: Vec<MutationBatch>,
     mutation_response: Value,
     snapshot_established: bool,
     faults_delivered: usize,
@@ -101,11 +106,35 @@ impl Fixture {
 
     fn query(&mut self, request: api::Request) -> Result<api::Response, Status> {
         if !request.mutations.is_empty() {
-            if request.read_only || request.mutations.len() != 1 {
+            if request.read_only || (!self.allow_multi_mutation && request.mutations.len() != 1) {
                 return self.violation("edge upsert must use one write mutation");
             }
             if request.query.contains("aged as uid") {
                 return self.age(&request);
+            }
+            if self.allow_multi_mutation {
+                let mut batch = Vec::with_capacity(request.mutations.len());
+                for mutation in &request.mutations {
+                    let set = if mutation.set_json.is_empty() {
+                        json!({})
+                    } else {
+                        serde_json::from_slice(&mutation.set_json)
+                            .map_err(|err| Status::invalid_argument(err.to_string()))?
+                    };
+                    let delete = if mutation.delete_json.is_empty() {
+                        json!({})
+                    } else {
+                        serde_json::from_slice(&mutation.delete_json)
+                            .map_err(|err| Status::invalid_argument(err.to_string()))?
+                    };
+                    batch.push((mutation.cond.clone(), set, delete));
+                }
+                self.mutation_batches.push((request.query, batch));
+                return Ok(api::Response {
+                    json: serde_json::to_vec(&self.mutation_response()).expect("mutation response"),
+                    txn: Some(api::TxnContext::default()),
+                    ..Default::default()
+                });
             }
             let mutation = &request.mutations[0];
             self.mutations.push(
@@ -506,6 +535,187 @@ async fn hosted_replacement_rejects_missing_or_ambiguous_endpoint_identities() {
         .with_last_seen("2030-02-03T04:05:06Z");
         assert!(server.client.replace_hosted_edge(&edge).await.is_err());
     }
+}
+
+#[tokio::test]
+async fn hosted_containment_batch_dedupes_hosts_and_guards_deletes() {
+    let server = RunningServer::start(Fixture {
+        allow_multi_mutation: true,
+        mutation_response: json!({
+            "src0": [{"uid": "0x1"}],
+            "src1": [{"uid": "0x2"}],
+            "host0": [{"uid": "0x10"}]
+        }),
+        ..Fixture::default()
+    })
+    .await;
+
+    let make_edge = |guest: &str, host: &str, ts: &str| {
+        EdgeWrite::new(
+            guest,
+            host,
+            EdgeKind::HostedOn,
+            "virtualization_inventory",
+            "hosted-virtual",
+            "hypervisor_enrichment_v1",
+        )
+        .with_last_seen(ts)
+    };
+
+    // Guest A repeats with an older timestamp after a newer one: newest must win.
+    // Both guests share the same host, which must be queried once as host0.
+    let edges = vec![
+        make_edge(
+            "sr:guest-a.example.test",
+            "sr:host-1.example.test",
+            "2030-02-03T05:00:00Z",
+        ),
+        make_edge(
+            "sr:guest-a.example.test",
+            "sr:host-stale.example.test",
+            "2030-02-03T04:00:00Z",
+        ),
+        make_edge(
+            "sr:guest-b.example.test",
+            "sr:host-1.example.test",
+            "2030-02-03T05:00:00Z",
+        ),
+    ];
+
+    server
+        .client
+        .replace_hosted_containment_edges(&edges)
+        .await
+        .expect("batched hosted+contained replacement");
+
+    let fixture = server.fixture.lock().expect("fixture lock");
+    assert_eq!(fixture.mutation_batches.len(), 1, "one txn for the chunk");
+    let (query, batch) = &fixture.mutation_batches[0];
+    assert!(
+        query.contains("host0(func: eq(device.id, \"sr:host-1.example.test\"))"),
+        "{query}"
+    );
+    assert!(
+        !query.contains("host1("),
+        "shared host should be looked up once: {query}"
+    );
+    assert!(
+        !query.contains("sr:host-stale.example.test"),
+        "older duplicate guest must be dropped: {query}"
+    );
+    assert!(
+        query.contains("src0(func: eq(device.id, \"sr:guest-a.example.test\"))"),
+        "{query}"
+    );
+    assert!(
+        query.contains("src1(func: eq(device.id, \"sr:guest-b.example.test\"))"),
+        "{query}"
+    );
+    assert_eq!(
+        batch.len(),
+        12,
+        "6 guarded mutations per unique guest (3 HOSTED_ON + 3 CONTAINS)"
+    );
+
+    // Every mutation that carries a delete payload must be guarded by gt(len(...), 0)
+    // so empty variables never trigger blank-node UID allocations.
+    for (cond, _set, delete) in batch {
+        if delete != &json!({}) {
+            assert!(
+                cond.contains("gt(len("),
+                "delete mutation must guard non-empty target variable: cond={cond} delete={delete}"
+            );
+        }
+    }
+    assert_eq!(batch[0].1["topo.kind"], "HOSTED_ON");
+    assert_eq!(
+        batch[0].2,
+        json!({}),
+        "same-host/create mutation has no delete_json"
+    );
+    assert_eq!(batch[3].1["topo.kind"], "CONTAINS");
+    assert_eq!(
+        batch[3].2,
+        json!({}),
+        "same-host/create CONTAINS mutation has no delete_json"
+    );
+}
+
+#[tokio::test]
+async fn hosted_containment_batch_rejects_missing_or_ambiguous_endpoints() {
+    for response in [
+        json!({"src0": [], "host0": [{"uid": "0x10"}]}),
+        json!({"src0": [{"uid": "0x1"}], "host0": [{"uid": "0x10"}, {"uid": "0x11"}]}),
+    ] {
+        let server = RunningServer::start(Fixture {
+            allow_multi_mutation: true,
+            mutation_response: response,
+            ..Fixture::default()
+        })
+        .await;
+        let edge = EdgeWrite::new(
+            "sr:guest.example.test",
+            "sr:host.example.test",
+            EdgeKind::HostedOn,
+            "virtualization_inventory",
+            "hosted-virtual",
+            "hypervisor_enrichment_v1",
+        )
+        .with_last_seen("2030-02-03T04:05:06Z");
+        assert!(
+            server
+                .client
+                .replace_hosted_containment_edges(&[edge])
+                .await
+                .is_err()
+        );
+    }
+}
+
+#[tokio::test]
+async fn upsert_device_graphs_skips_existing_id_only_devices() {
+    let server = RunningServer::start(Fixture {
+        allow_multi_mutation: true,
+        mutation_response: json!({
+            "dev0": [{"uid": "0x1"}],
+            "dev1": [{"uid": "0x2"}],
+            "dev2": [{"uid": "0x3"}]
+        }),
+        ..Fixture::default()
+    })
+    .await;
+
+    let devices = [
+        DeviceWrite::new("sr:bare.example.test"),
+        DeviceWrite::new("sr:with-ip.example.test").with_ip("192.0.2.10"),
+        DeviceWrite::new("sr:with-iface.example.test"),
+    ];
+    let interfaces = [InterfaceWrite::new(
+        "sr:with-iface.example.test/eth0",
+        "sr:with-iface.example.test",
+    )];
+
+    let skipped = server
+        .client
+        .upsert_device_graphs(&devices, &interfaces)
+        .await
+        .expect("device graph batch");
+    assert!(skipped.is_empty());
+
+    let fixture = server.fixture.lock().expect("fixture lock");
+    let (_query, batch) = &fixture.mutation_batches[0];
+    assert_eq!(
+        batch[0].0, "@if(eq(len(dv0), 0))",
+        "id-only device with no interfaces skips rewrite when present"
+    );
+    assert_eq!(
+        batch[1].0, "@if(le(len(dv1), 1))",
+        "device with attributes updates when present"
+    );
+    assert_eq!(
+        batch[2].0, "@if(le(len(dv2), 1))",
+        "device with interfaces updates when present"
+    );
 }
 
 fn argument(

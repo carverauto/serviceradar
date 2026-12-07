@@ -6,6 +6,7 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.DgraphBatchProjectionTest 
 
   alias ServiceRadar.Dgraph
   alias ServiceRadar.NetworkDiscovery.TopologyGraph
+  alias ServiceRadar.NetworkDiscovery.TopologyGraph.DgraphPersist
 
   @call_stop [:serviceradar, :dgraph, :call, :stop]
 
@@ -95,6 +96,24 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.DgraphBatchProjectionTest 
     assert calls() == []
 
     assert {:error, _reason} = TopologyGraph.upsert_links(report_x)
+    assert calls() == [:upsert_device_graphs]
+  end
+
+  test "hosted containment links ensure devices in one request, not per guest" do
+    host = "sr:hypervisor-#{System.unique_integer([:positive])}.example.com"
+
+    links =
+      for index <- 1..20 do
+        %{
+          guest_device_id: "#{host}-guest#{index}",
+          host_device_id: host,
+          observed_at: "2030-02-03T04:05:06Z"
+        }
+      end
+
+    # The batched device-ensure request fails first, so no per-guest upsert_device
+    # calls or edge replacement requests run.
+    assert {:error, _reason} = DgraphPersist.upsert_hosted_containment_links(links)
     assert calls() == [:upsert_device_graphs]
   end
 

@@ -222,6 +222,26 @@ defmodule ServiceRadar.Dgraph do
     end
   end
 
+  @doc """
+  Replace a batch of `hypervisor_enrichment_v1` `HOSTED_ON` edges and their
+  `CONTAINS` twins in chunked atomic Dgraph transactions.
+  """
+  @spec replace_hosted_containment_edges([map()]) :: write_result()
+  def replace_hosted_containment_edges([]), do: :ok
+
+  def replace_hosted_containment_edges(edges) when is_list(edges) do
+    with {:ok, url} <- url() do
+      edge_maps = Enum.map(edges, &edge_map/1)
+
+      call(
+        :replace_hosted_containment_edges,
+        :item,
+        false,
+        &Native.replace_hosted_containment_edges(url, edge_maps, &1)
+      )
+    end
+  end
+
   @spec upsert_canonical_edge(map()) :: write_result()
   def upsert_canonical_edge(edge) when is_map(edge) do
     with {:ok, url} <- url() do
