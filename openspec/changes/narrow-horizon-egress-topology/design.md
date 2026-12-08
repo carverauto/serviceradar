@@ -137,29 +137,34 @@ the same neighbour address in two VRFs stays two sessions. It records:
 Confidence follows the router's BMP connection, not a timer on transitions. A
 quiet, stable session stays `live` for as long as its router's connection is up
 and the session has fresh evidence since the router last connected:
-- On `disconnected`, or when the router's liveness messages stop (for example
-  after a collector crash that never published `disconnected`), every session of
-  that router becomes `unknown` and keeps its last reported state for display.
+- On `disconnected`, every session of that router becomes `unknown` and keeps
+  its last reported state for display. When the router's liveness messages stop
+  (for example after a collector crash or consumer stall), the router
+  transitions to `lapsed` and its sessions become `unknown`; if non-stale
+  liveness later resumes on that same connection id, the router returns to
+  `connected` and sessions from that connection id return to `live`.
 - A `connected` message with a new connection id for a router invalidates all
   prior session evidence for that router: its sessions become `unknown`, even if
   no `disconnected` was ever delivered (for example a collector crash followed by
-  a quick reconnect). A `connected` message repeating the current id is only a
-  heartbeat.
+  a quick reconnect). While the router is `connected`, a `connected` or
+  `heartbeat` message repeating the current id refreshes liveness without
+  changing sessions.
 - Peer notifications carry the same connection id as the router messages of the
-  connection they were received on. The current connection of a router is the
-  one named by its latest `connected` message with a new id. The session
-  projector discards any other event, peer notification, heartbeat or
-  `disconnected`, whose connection id is not the router's current connection, so
-  a redelivered or late event from an earlier connection never counts as
-  evidence and never invalidates evidence from the current one.
+  connection they were received on. The session projector discards any router or
+  peer event whose connection id is not the router's current connection, unless
+  JetStream `stream_seq` ordering proves a peer notification belongs to a newer
+  connection whose router `connected` event on the separate consumer has not yet
+  been applied, so a redelivered or late event from an earlier connection never
+  counts as evidence and never invalidates evidence from the current one.
 - On the new connection, the router replays Peer Up for every established
   session, which sets those sessions `up` and `live`. A session that is neither
   replayed nor reports a fresh transition on the new connection stays `unknown`
   until it does or is retired.
 
 A session record is retired when it has been down or unknown continuously for
-7 days, or when its router device is deleted. Retiring the last session behind a
-BMP-identified egress edge removes that edge.
+7 days, or on a non-merge deletion of its router device (merge tombstones
+re-join to the surviving device instead of retiring). Retiring the last session
+behind a BMP-identified egress edge removes that edge.
 
 A committed session change that adds the first session behind a (interface, ASN)
 pair, or retires the last one, calls the existing

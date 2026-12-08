@@ -458,8 +458,12 @@ defmodule ServiceRadar.EventWriter.Config do
 
     * `ANALYTICS_PREDICTIONS` - anomaly episodes merge `producer_states` from an
       unlocked read and have no unique open-episode index.
-    * `BMP_CAUSAL`, `ARANCINI_CAUSAL`, `SIEM_CAUSAL` - causal prediction events
-      decide "new transition" from a read of existing ids, then replace.
+    * `BMP_CAUSAL`, `ARANCINI_CAUSAL`, `ARANCINI_PEERS`, `SIEM_CAUSAL` - causal
+      prediction events decide "new transition" from a read of existing ids,
+      then replace (`ARANCINI_PEERS` also projects `platform.bmp_peer_sessions`).
+    * `ARANCINI_ROUTERS` - serializes router BMP connection lifecycle updates
+      for `platform.bmp_router_connections` and `platform.bmp_peer_sessions`
+      confidence transitions on the coordinator.
     * `K8S_INVENTORY` - public endpoint snapshots soft-delete rows missing from
       the snapshot with no fence against an older snapshot committing last.
     * `TRIVY` - report and finding upserts are last-arrival-wins with unsorted

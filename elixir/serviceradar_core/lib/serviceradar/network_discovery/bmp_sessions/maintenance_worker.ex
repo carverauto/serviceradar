@@ -5,10 +5,12 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.MaintenanceWorker do
 
   1. Marks sessions `unknown` when a connected router's BMP liveness heartbeat
      lapses beyond the configured timeout.
-  2. Retires sessions whose joined router device was deleted.
+  2. Retires sessions whose joined router device was deleted (excluding merge
+     tombstones, which are re-joined to the surviving device in step 4).
   3. Retires sessions continuously `down` or `unknown` for at least 7 days.
-  4. Re-joins sessions lacking a matched device/interface once inventory learns
-     the router address or interface subnet.
+  4. Re-joins sessions lacking a matched device/interface (or referencing a
+     merged device tombstone) once inventory learns the router address or
+     interface subnet.
   """
 
   use Oban.Worker,

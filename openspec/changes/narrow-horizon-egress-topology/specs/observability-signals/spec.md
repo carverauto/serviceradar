@@ -24,17 +24,24 @@ is up and the session has reported a Peer Up or a transition on that connection,
 however long it then goes without a transition. A `connected` message with a new
 connection id for a router SHALL make every session of that router `unknown`,
 whether or not a `disconnected` was delivered, and SHALL make that id the
-router's current connection; a `connected` message repeating the current id
-SHALL NOT change any session. The session projector SHALL discard every other
-event, peer notification or connection message, whose connection id is not the
-router's current connection. When the router disconnects,
-or its periodic connection messages stop, every session of that router SHALL
-become `unknown` and keep its last reported state. Replayed Peer Up notifications
-SHALL NOT create duplicate records. A session record SHALL be retired after it
-has been down or `unknown` continuously for 7 days, or when its router device is
-deleted. A committed session change that adds or retires a BMP egress edge SHALL
-trigger the existing egress stitch reconciliation for the device that owns the
-interface, after commit, as inventory changes do.
+router's current connection. While the router's current connection is `connected`,
+a `connected` or `heartbeat` message repeating the current id SHALL refresh
+liveness without changing any session; when liveness has lapsed (`lapsed`),
+non-stale liveness resuming on that same connection id SHALL return the router
+to `connected` and restore sessions from that connection id to `live`. The
+session projector SHALL discard any router event or peer notification whose
+connection id is not the router's current connection, unless JetStream
+`stream_seq` ordering proves an arriving peer notification belongs to a newer
+connection whose router `connected` event has not yet been applied. When the
+router disconnects, or its periodic connection messages stop, every session of
+that router SHALL become `unknown` and keep its last reported state. Replayed
+Peer Up notifications SHALL NOT create duplicate records. A session record SHALL
+be retired after it has been down or `unknown` continuously for 7 days, or when
+its router device is deleted (non-merge deletion; merge tombstones re-join to
+the surviving device instead of retiring). A committed session change that adds
+or retires a BMP egress edge SHALL trigger the existing egress stitch
+reconciliation for the device that owns the interface, after commit, as
+inventory changes do.
 
 #### Scenario: Peer Down recorded
 - **WHEN** a monitored router reports Peer Down for a session to peer ASN 64500
@@ -80,8 +87,13 @@ interface, after commit, as inventory changes do.
 - **AND** the interface gains an edge to `asn:64500` with source `bmp`
 
 #### Scenario: Heartbeat
-- **WHEN** the collector publishes a periodic `connected` message repeating the router's current connection id
+- **WHEN** the collector publishes a periodic `connected` or `heartbeat` message repeating the router's current connection id while the router connection is `connected`
 - **THEN** no session record changes
+
+#### Scenario: Lapsed liveness resumes on same connection
+- **WHEN** a router's liveness lapses (marking its connection `lapsed` and its sessions `unknown`), and a non-stale `connected` or `heartbeat` message later arrives with the same connection id
+- **THEN** the router connection returns to `connected`
+- **AND** sessions from that connection id return to confidence `live`
 
 #### Scenario: Same neighbour in two VRFs
 - **WHEN** a router reports sessions to the same peer address and ASN under two different peer distinguishers
@@ -94,4 +106,9 @@ interface, after commit, as inventory changes do.
 #### Scenario: Ambiguous interface match
 - **WHEN** the peer address falls in subnets on more than one of the device's interfaces
 - **THEN** the session record is stored without an interface reference
-- **AND** the record is marked ambiguous
+- **AND** the record is marked `ambiguous` with the sorted candidate interface UIDs
+
+#### Scenario: Ambiguous router device match
+- **WHEN** the router address belongs to more than one active inventory device
+- **THEN** the session record is stored without a device or interface reference
+- **AND** the record is marked `router_ambiguous` with the sorted candidate device UIDs
