@@ -584,6 +584,7 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.FeedWorker do
 
   defp do_run("ubuntu-osv-vex", _opts) do
     _ = Staging.prune_feed("ubuntu-osv-vex", keep: 0)
+    acquire_started = System.monotonic_time(:millisecond)
 
     with {:ok, entry} <- FeedRegistry.fetch("ubuntu-osv-vex"),
          true <- Staging.volume_available?() || {:error, :staging_volume_unavailable},
@@ -594,6 +595,12 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.FeedWorker do
            Acquisition.acquire_ubuntu_pair(entry.feed, osv_url, vex_url, run_id(),
              timeout_ms: 1_800_000
            ) do
+      Logger.info(
+        "advisory_feeds: ubuntu-osv-vex acquired pair " <>
+          "(osv_bytes=#{acquired.artifacts.osv.bytes}, vex_bytes=#{acquired.artifacts.vex.bytes}, " <>
+          "elapsed_ms=#{System.monotonic_time(:millisecond) - acquire_started})"
+      )
+
       with_run_cleanup(acquired, fn ->
         load_ubuntu_snapshot(acquired, provider: entry.provider, feed_key: entry.feed_key)
       end)
@@ -781,8 +788,18 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.FeedWorker do
         :feed_key
       ])
 
+    prepare_started = System.monotonic_time(:millisecond)
+
     with {:ok, snapshot} <- UbuntuAdapter.prepare_pair(acquired, adapter_opts),
          :ok <- Loader.validate_completeness(snapshot.completeness) do
+      Logger.info(
+        "advisory_feeds: #{feed_key} prepared snapshot " <>
+          "(cves=#{snapshot.completeness.source_objects_seen}, " <>
+          "osv=#{snapshot.manifest["osv"]["count"]}, " <>
+          "vex=#{snapshot.manifest["vex"]["count"]}, " <>
+          "elapsed_ms=#{System.monotonic_time(:millisecond) - prepare_started})"
+      )
+
       generation = Loader.next_generation(provider, feed_key)
 
       with_comparison_table(provider, feed_key, fn existing_state ->

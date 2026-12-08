@@ -51,6 +51,37 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.UbuntuAdapterTest do
     assert Enum.find(assertions, &(&1.source_kind == "ubuntu_openvex")).raw[
              "archive_sha256"
            ] == @vex_digest
+
+    assert owned_validation_tables() == []
+  end
+
+  test "packet replay releases ETS validation tables when stream aborts on error", %{
+    tmp_dir: tmp_dir
+  } do
+    acquired = acquired(tmp_dir)
+    manifest = manifest_fixture()
+    record = projected_fixture()
+    bad_record = Map.put(record, "projection_digest", String.duplicate("0", 64))
+
+    {bad_projection, bad_projection_prefix} =
+      helper!(
+        tmp_dir,
+        packet(record_payload(bad_record)) <> packet(terminal_payload(record, manifest)),
+        "ets-cleanup"
+      )
+
+    assert {:ok, snapshot} =
+             UbuntuAdapter.prepare_pair(acquired,
+               helper: bad_projection,
+               helper_args_prefix: bad_projection_prefix,
+               runner: manifest_runner(manifest)
+             )
+
+    assert_raise RuntimeError, ~r/invalid Ubuntu projection frame/, fn ->
+      Enum.to_list(snapshot.records)
+    end
+
+    assert owned_validation_tables() == []
   end
 
   test "packet replay requires exactly one terminal followed by exit zero", %{tmp_dir: tmp_dir} do
@@ -153,6 +184,7 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.UbuntuAdapterTest do
              )
 
     assert_raise RuntimeError, ~r/timed out/, fn -> Enum.to_list(timed.records) end
+    assert owned_validation_tables() == []
 
     {failing, failing_prefix} = script_helper!(tmp_dir, "System.halt(7)\n", "nonzero")
 
@@ -167,6 +199,8 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.UbuntuAdapterTest do
     assert_raise RuntimeError, ~r/exited before complete terminal frame: 7/, fn ->
       Enum.to_list(failed.records)
     end
+
+    assert owned_validation_tables() == []
   end
 
   test "prepared manifest is v2, bounded, self-accounting, and tied to acquired archives", %{
@@ -343,5 +377,20 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.UbuntuAdapterTest do
     File.chmod!(path, 0o755)
 
     {path, []}
+  end
+
+  defp owned_validation_tables do
+    owner = self()
+
+    Enum.filter(:ets.all(), fn table ->
+      case :ets.info(table) do
+        info when is_list(info) ->
+          Keyword.get(info, :owner) == owner and
+            Keyword.get(info, :name) in [:ubuntu_known_products, :ubuntu_known_product_sets]
+
+        _ ->
+          false
+      end
+    end)
   end
 end

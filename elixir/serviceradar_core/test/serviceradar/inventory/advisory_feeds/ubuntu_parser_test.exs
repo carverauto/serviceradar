@@ -229,6 +229,93 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.UbuntuParserTest do
              Ubuntu.parse_record(projected,
                known_products: %{product["id"] => String.duplicate("f", 64)}
              )
+
+    assert {:error, {:invalid_ubuntu_projection, :known_products}} =
+             Ubuntu.parse_record(projected,
+               known_products: %{"not-a-uuid" => product["digest"]}
+             )
+
+    assert {:error, {:invalid_ubuntu_projection, :known_product_sets}} =
+             Ubuntu.parse_record(projected,
+               known_product_sets: %{set["id"] => "not-a-digest"}
+             )
+  end
+
+  test "ETS validation context enforces atomicity, reuse, collision rejection, and cleanup" do
+    projected = valid_projected_record()
+    projected_two = valid_projected_record(two_products?: true)
+    [product] = projected["products"]
+    [set] = projected["product_sets"]
+    [set_two] = projected_two["product_sets"]
+    conflicting_digest = String.duplicate("f", 64)
+
+    replay =
+      projected
+      |> Map.put("products", [])
+      |> Map.put("product_sets", [])
+
+    new_set_with_prior_product =
+      Map.update!(projected_two, "products", fn products ->
+        Enum.reject(products, &(&1["id"] == product["id"]))
+      end)
+
+    ctx = Ubuntu.new_validation_context()
+
+    try do
+      # A late validation failure must not leak products or product sets into the context.
+      tampered = Map.put(projected, "projection_digest", String.duplicate("0", 64))
+
+      assert {:error, {:invalid_ubuntu_projection, :projection_digest}} =
+               Ubuntu.validate_record(tampered, validation_context: ctx)
+
+      assert Ubuntu.known_product_count(ctx) == 0
+      assert Ubuntu.known_product_set_count(ctx) == 0
+
+      assert {:ok, _record, ^ctx, _counters} =
+               Ubuntu.validate_record(projected, validation_context: ctx)
+
+      assert Ubuntu.known_product_count(ctx) == length(projected["products"])
+      assert Ubuntu.known_product_set_count(ctx) == length(projected["product_sets"])
+
+      assert {:ok, _record, ^ctx, _counters} =
+               Ubuntu.validate_record(replay, validation_context: ctx)
+
+      :ets.insert(ctx.product_sets, {set_two["id"], conflicting_digest})
+
+      assert {:error, {:invalid_ubuntu_projection, :product_set_collision}} =
+               Ubuntu.validate_record(new_set_with_prior_product, validation_context: ctx)
+
+      assert Ubuntu.known_product_count(ctx) == 1
+      assert :ets.lookup(ctx.product_sets, set_two["id"]) == [{set_two["id"], conflicting_digest}]
+
+      :ets.delete(ctx.product_sets, set_two["id"])
+
+      assert {:ok, _record, ^ctx, _counters} =
+               Ubuntu.validate_record(new_set_with_prior_product, validation_context: ctx)
+
+      assert Ubuntu.known_product_count(ctx) == 2
+      assert Ubuntu.known_product_set_count(ctx) == 2
+
+      :ets.insert(ctx.product_sets, {set["id"], conflicting_digest})
+
+      assert {:error, {:invalid_ubuntu_projection, :assertion_product_set}} =
+               Ubuntu.validate_record(replay, validation_context: ctx)
+
+      :ets.insert(ctx.products, {product["id"], conflicting_digest})
+
+      assert {:error, {:invalid_ubuntu_projection, :product_collision}} =
+               Ubuntu.validate_record(projected, validation_context: ctx)
+
+      assert :ets.lookup(ctx.products, product["id"]) == [{product["id"], conflicting_digest}]
+
+      assert {:error, {:invalid_ubuntu_projection, :products}} =
+               Ubuntu.validate_record(projected, validation_context: :invalid)
+    after
+      assert :ok = Ubuntu.release_validation_context(ctx)
+    end
+
+    assert :ets.info(ctx.products) == :undefined
+    assert :ets.info(ctx.product_sets) == :undefined
   end
 
   test "rejects assertion key, set digest, and top-level projection digest tampering" do
