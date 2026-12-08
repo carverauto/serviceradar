@@ -54,6 +54,7 @@ defmodule ServiceRadar.EventWriter.Config do
   """
 
   alias ServiceRadar.EventWriter.Processors.AnalyticsSignals
+  alias ServiceRadar.EventWriter.Processors.BmpRouterState
   alias ServiceRadar.EventWriter.Processors.EdgeRecord
   alias ServiceRadar.EventWriter.Processors.Events
   alias ServiceRadar.EventWriter.Processors.Flows
@@ -141,7 +142,7 @@ defmodule ServiceRadar.EventWriter.Config do
   @default_startup_wait_bound_ms 60_000
 
   # See coordinator_stream?/1 for why each stays on the coordinator.
-  @coordinator_streams ~w(ANALYTICS_PREDICTIONS BMP_CAUSAL ARANCINI_CAUSAL SIEM_CAUSAL K8S_INVENTORY TRIVY)
+  @coordinator_streams ~w(ANALYTICS_PREDICTIONS BMP_CAUSAL ARANCINI_CAUSAL ARANCINI_PEERS ARANCINI_ROUTERS SIEM_CAUSAL K8S_INVENTORY TRIVY)
 
   # `max_ack_pending` is still the server-side delivered-but-unacked ceiling for
   # each durable, but pull mode means it is a safety bound rather than a push
@@ -1442,6 +1443,22 @@ defmodule ServiceRadar.EventWriter.Config do
         stream_name: "ARANCINI_CAUSAL",
         subject: "arancini.updates.>",
         processor: AnalyticsSignals,
+        batch_size: 100,
+        batch_timeout: 1_000
+      },
+      %{
+        name: "ARANCINI_PEERS",
+        stream_name: "ARANCINI_CAUSAL",
+        subject: "arancini.peers.>",
+        processor: AnalyticsSignals,
+        batch_size: 100,
+        batch_timeout: 1_000
+      },
+      %{
+        name: "ARANCINI_ROUTERS",
+        stream_name: "ARANCINI_CAUSAL",
+        subject: "arancini.routers.>",
+        processor: BmpRouterState,
         batch_size: 100,
         batch_timeout: 1_000
       },

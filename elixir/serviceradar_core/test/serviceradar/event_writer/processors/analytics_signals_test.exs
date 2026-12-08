@@ -1274,6 +1274,66 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignalsTest do
       assert routed.batcher == :arancini_causal
     end
 
+    test "arancini peer and router subjects route to dedicated batchers and normalize peer_up/peer_down" do
+      peer_payload = %{
+        "router_addr" => "::ffff:192.0.2.10",
+        "peer_type" => 0,
+        "peer_distinguisher" => "",
+        "peer_addr" => "198.51.100.2",
+        "peer_bgp_id" => "198.51.100.2",
+        "peer_asn" => 64_500,
+        "local_asn" => 64_510,
+        "state" => "down",
+        "reason_code" => 1,
+        "reason" => "Local system closed",
+        "timestamp" => "2026-12-08T12:00:00Z",
+        "connection_id" => "conn-peer-1"
+      }
+
+      peer_event = %{
+        data: Jason.encode!(peer_payload),
+        metadata: %{
+          subject: "arancini.peers.192_0_2_10.64500",
+          received_at: DateTime.utc_now()
+        },
+        ack_data: %{}
+      }
+
+      routed_peer = Pipeline.handle_message(:default, Pipeline.transform(peer_event, []), %{})
+      assert routed_peer.batcher == :arancini_peers
+
+      row =
+        AnalyticsSignals.parse_message(%{data: peer_event.data, metadata: peer_event.metadata})
+
+      assert row
+      assert row.metadata["signal_type"] == "bmp"
+      assert row.metadata["event_type"] == "peer_down"
+      assert row.metadata["source"]["system"] == "arancini"
+      assert row.metadata["routing_correlation"]["router_ip"] == "192.0.2.10"
+      assert row.metadata["routing_correlation"]["peer_ip"] == "198.51.100.2"
+      assert row.metadata["routing_correlation"]["peer_asn"] == 64_500
+      assert row.metadata["routing_correlation"]["local_asn"] == 64_510
+
+      router_event = %{
+        data:
+          Jason.encode!(%{
+            "router_addr" => "192.0.2.10",
+            "state" => "connected",
+            "event" => "connected",
+            "connection_id" => "conn-peer-1",
+            "timestamp" => "2026-12-08T12:00:00Z"
+          }),
+        metadata: %{
+          subject: "arancini.routers.192_0_2_10",
+          received_at: DateTime.utc_now()
+        },
+        ack_data: %{}
+      }
+
+      routed_router = Pipeline.handle_message(:default, Pipeline.transform(router_event, []), %{})
+      assert routed_router.batcher == :arancini_routers
+    end
+
     test "analytics prediction subjects route to the declared analytics_predictions batcher" do
       event = %{
         data: Jason.encode!(%{"signal_type" => "prediction", "event_type" => "anomaly"}),

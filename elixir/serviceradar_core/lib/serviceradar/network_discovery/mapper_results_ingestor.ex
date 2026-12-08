@@ -40,6 +40,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   alias ServiceRadar.Inventory.Sync.Normalize
   alias ServiceRadar.Inventory.Sync.RankedAttributeWrite
   alias ServiceRadar.Inventory.Sync.StateEvents
+  alias ServiceRadar.NetworkDiscovery.BmpSessions.Joiner, as: BmpSessionJoiner
   alias ServiceRadar.NetworkDiscovery.MapperJob
   alias ServiceRadar.NetworkDiscovery.TopologyGraph
   alias ServiceRadar.NetworkDiscovery.TopologyLink
@@ -99,9 +100,13 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
           # handle_bulk_result/3 but must not stop the surviving interface
           # evidence from reaching the graph projection.
           {:ok, _summary} ->
-            classified_records
-            |> Stream.map(& &1.device_id)
-            |> DevicePubSub.broadcast_invalidated()
+            device_ids =
+              classified_records
+              |> Enum.map(& &1.device_id)
+              |> Enum.uniq()
+
+            DevicePubSub.broadcast_invalidated(device_ids)
+            _ = BmpSessionJoiner.reconcile_for_devices(device_ids)
 
             TopologyProjectionWorker.enqueue(:interfaces, classified_records)
             record_job_runs(updates, status: :success, include_interface_counts: true)

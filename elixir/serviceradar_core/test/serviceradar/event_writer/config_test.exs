@@ -163,6 +163,8 @@ defmodule ServiceRadar.EventWriter.ConfigTest do
       assert "METRICS" in stream_names
       assert "BMP_CAUSAL" in stream_names
       assert "ARANCINI_CAUSAL" in stream_names
+      assert "ARANCINI_PEERS" in stream_names
+      assert "ARANCINI_ROUTERS" in stream_names
       assert "SIEM_CAUSAL" in stream_names
       assert "ANALYTICS_PREDICTIONS" in stream_names
       refute "ATTRIBUTED_FLOW" in stream_names

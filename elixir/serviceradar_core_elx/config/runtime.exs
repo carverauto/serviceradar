@@ -1909,6 +1909,22 @@ if config_env() == :prod do
           batch_timeout: 1_000
         },
         %{
+          name: "ARANCINI_PEERS",
+          stream_name: "ARANCINI_CAUSAL",
+          subject: "arancini.peers.>",
+          processor: AnalyticsSignals,
+          batch_size: 100,
+          batch_timeout: 1_000
+        },
+        %{
+          name: "ARANCINI_ROUTERS",
+          stream_name: "ARANCINI_CAUSAL",
+          subject: "arancini.routers.>",
+          processor: ServiceRadar.EventWriter.Processors.BmpRouterState,
+          batch_size: 100,
+          batch_timeout: 1_000
+        },
+        %{
           name: "SIEM_CAUSAL",
           stream_name: "events",
           subject: "siem.events.>",
