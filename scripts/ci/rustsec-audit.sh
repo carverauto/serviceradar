@@ -103,17 +103,20 @@ ignores_for() {
       #   pinned nightly (see that directory's README).
       echo RUSTSEC-2026-0190
       # serde_json 1.0.150 (RawValue validation skip / untrusted Value stack overflow,
-      #   patched in >= 1.0.157): reached solely via aya-build -> cargo_metadata, the
-      #   host build script of aya-ebpf-bindings/aya-ebpf-cty; it is not compiled into
-      #   the shipped no_std eBPF object and only parses local cargo metadata at build
-      #   time. Upgrading requires re-vendoring third_party/netprobe_ebpf_vendor against
-      #   the pinned nightly (see that directory's README).
+      #   patched in >= 1.0.157; bool map-key non-UTF-8 error message, patched in
+      #   >= 1.0.156): reached solely via aya-build -> cargo_metadata, the host build
+      #   script of aya-ebpf-bindings/aya-ebpf-cty; it is not compiled into the shipped
+      #   no_std eBPF object and only parses local cargo metadata at build time.
+      #   Upgrading requires re-vendoring third_party/netprobe_ebpf_vendor against the
+      #   pinned nightly (see that directory's README).
       #   https://rustsec.org/advisories/RUSTSEC-2026-0649
       #   https://rustsec.org/advisories/RUSTSEC-2026-0650
-      #   Accepted 2026-12-07; review by 2027-03-07, and remove on the next
-      #   third_party/netprobe_ebpf_vendor refresh.
+      #   https://rustsec.org/advisories/RUSTSEC-2026-0659
+      #   Accepted 2026-12-07 (0649/0650) and 2026-12-08 (0659); review by 2027-03-07,
+      #   and remove on the next third_party/netprobe_ebpf_vendor refresh.
       echo RUSTSEC-2026-0649
       echo RUSTSEC-2026-0650
+      echo RUSTSEC-2026-0659
       ;;
     rust/rdp-connector-probe/Cargo.lock)
       # Reviewed IronRDP family: blocking/connector 0.10.0, core 0.2.1, graphics/pdu
