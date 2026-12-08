@@ -161,8 +161,7 @@ func (s *CaptureStream) Next(ctx context.Context) (*netprobepb.PcapngBlock, erro
 // asks netprobe, and the terminal block is what confirms it.
 func (s *CaptureStream) Close() {
 	s.closeOnce.Do(func() {
-		s.sink.close()
-		s.client.removeCaptureSession(s.sessionID)
+		s.client.removeCaptureSession(s.sessionID, s.sink)
 	})
 }
 
@@ -192,7 +191,7 @@ func (c *Client) StartCapture(
 		Payload: &netprobepb.NetprobeFrame_StartRemoteCapture{StartRemoteCapture: request},
 	})
 	if err != nil {
-		c.removeCaptureSession(request.GetSessionId())
+		c.removeCaptureSession(request.GetSessionId(), sink)
 
 		var errorFrame ErrorFrame
 		if errors.As(err, &errorFrame) {
@@ -208,7 +207,7 @@ func (c *Client) StartCapture(
 
 	header := frame.GetPcapngBlock()
 	if header == nil {
-		c.removeCaptureSession(request.GetSessionId())
+		c.removeCaptureSession(request.GetSessionId(), sink)
 
 		return nil, nil, fmt.Errorf("%w: expected a pcapng header, got %T",
 			ErrUnexpectedFrame, frame.GetPayload())
@@ -245,11 +244,16 @@ func (c *Client) ActiveCaptureCount() int {
 	return len(c.captureSessions)
 }
 
-func (c *Client) removeCaptureSession(sessionID string) {
+func (c *Client) deleteCaptureSession(sessionID string, sink *captureSink) {
 	c.captureMu.Lock()
-	sink := c.captureSessions[sessionID]
-	delete(c.captureSessions, sessionID)
+	if c.captureSessions[sessionID] == sink {
+		delete(c.captureSessions, sessionID)
+	}
 	c.captureMu.Unlock()
+}
+
+func (c *Client) removeCaptureSession(sessionID string, sink *captureSink) {
+	c.deleteCaptureSession(sessionID, sink)
 
 	if sink != nil {
 		sink.close()
@@ -271,9 +275,17 @@ func (c *Client) lookupCaptureSession(sessionID string) *captureSink {
 // for a session this agent does not know about is a real anomaly, and silently
 // discarding it is how "the capture produced nothing" becomes unexplainable.
 func (c *Client) routeCaptureBlock(block *netprobepb.PcapngBlock) bool {
-	sink := c.lookupCaptureSession(block.GetSessionId())
+	sessionID := block.GetSessionId()
+	sink := c.lookupCaptureSession(sessionID)
 	if sink == nil {
 		return false
+	}
+
+	if block.GetFinal() {
+		// Unregister before enqueuing the terminal block so any consumer that
+		// receives it (or the subsequent EOF) observes ActiveCaptureCount()
+		// already decremented.
+		c.deleteCaptureSession(sessionID, sink)
 	}
 
 	timer := time.NewTimer(CaptureBlockTimeout)
@@ -286,7 +298,6 @@ func (c *Client) routeCaptureBlock(block *netprobepb.PcapngBlock) bool {
 			// then sees the end rather than waiting for a block that will
 			// never come.
 			sink.close()
-			c.removeCaptureSession(block.GetSessionId())
 		}
 
 		return true
@@ -296,15 +307,16 @@ func (c *Client) routeCaptureBlock(block *netprobepb.PcapngBlock) bool {
 	case <-timer.C:
 		c.recordEventDrop(EventStreamCapture, EventDropStalledConsumer)
 		c.logger.Error().
-			Str("session_id", block.GetSessionId()).
+			Str("session_id", sessionID).
 			Dur("waited", CaptureBlockTimeout).
 			Msg("netprobe: capture consumer stalled; ending the session rather than dropping a " +
 				"pcapng block, which would corrupt the capture undetectably")
+		c.deleteCaptureSession(sessionID, sink)
 		sink.fail(fmt.Errorf("%w after %s", ErrCaptureConsumerStalled, CaptureBlockTimeout))
-		c.removeCaptureSession(block.GetSessionId())
 
 		return true
 	case <-c.done:
+		c.deleteCaptureSession(sessionID, sink)
 		sink.fail(c.closeError())
 
 		return true

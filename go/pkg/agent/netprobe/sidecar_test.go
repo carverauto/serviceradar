@@ -97,7 +97,7 @@ func TestSidecarCapturesEngineVersionOnHealthy(t *testing.T) {
 				PingAck: &netprobepb.PingAck{
 					SentAtUnixNano:           ping.GetSentAtUnixNano(),
 					AckedAtUnixNano:          ping.GetSentAtUnixNano() + 1,
-					FingerprintEngineVersion: "engine-v1",
+					FingerprintEngineVersion: "engine-v1", //nolint:staticcheck // SA1019: covers legacy proto field during migration window
 				},
 			},
 		}

@@ -100,7 +100,7 @@ func serveClientScenario(t *testing.T, conn net.Conn) {
 				PingAck: &netprobepb.PingAck{
 					SentAtUnixNano:                     ping.GetSentAtUnixNano(),
 					AckedAtUnixNano:                    ping.GetSentAtUnixNano() + 1,
-					FingerprintEngineVersion:           "test-engine",
+					FingerprintEngineVersion:           "test-engine", //nolint:staticcheck // SA1019: covers legacy proto field during migration window
 					P0FCorpusRevision:                  "p0f-rev",
 					ServiceradarAdditionsRevision:      "sr-additions-rev",
 					Ja4SpecRevision:                    "ja4-rev",

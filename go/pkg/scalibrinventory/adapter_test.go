@@ -17,10 +17,12 @@
 package scalibrinventory
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -243,6 +245,9 @@ func TestScaLibrConfigDefaultsAndValidationMatchTransportContract(t *testing.T) 
 		},
 		"oversize output": func(got *Config) {
 			got.MaxOutputBytes = endpointinventory.MaxSpoolPayloadBytes + 1
+		},
+		"negative max file size": func(got *Config) {
+			got.MaxFileSize = -1
 		},
 	}
 	for name, mutate := range tests {
@@ -611,4 +616,104 @@ func TestScaLibrPayloadUsesSharedPendingAckAndReconcileLifecycle(t *testing.T) {
 		third.Metadata[endpointinventory.MetadataReasonKey] != endpointinventory.MetadataReasonFullScanHashUnchanged {
 		t.Fatalf("acknowledged identical full scan should be a freshness-only status: %#v", third)
 	}
+}
+
+func TestRunnerExecutesScaLibrScanWithInt64MaxFileSize(t *testing.T) {
+	scanRoot := t.TempDir()
+	dpkgDir := filepath.Join(scanRoot, "var", "lib", "dpkg")
+	if err := os.MkdirAll(dpkgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	statusBody := strings.Join([]string{
+		"Package: synth-pkg",
+		"Status: install ok installed",
+		"Priority: optional",
+		"Section: utils",
+		"Architecture: amd64",
+		"Version: 1.2.3-1",
+		"Maintainer: Synthetic <synth@example.invalid>",
+		"Description: Synthetic package for osv-scalibr scan validation",
+		"",
+	}, "\n")
+	if err := os.WriteFile(filepath.Join(dpkgDir, "status"), []byte(statusBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	const largeLimit = int64(1) << 33 // 8 GiB, exceeds 32-bit int32 max
+
+	t.Run("large int64 limit extracts synthetic package", func(t *testing.T) {
+		stateDir := t.TempDir()
+		cfg := DefaultConfig()
+		cfg.Enabled = true
+		cfg.AgentID = scalibrTestAgentID
+		cfg.ScanRoots = []string{scanRoot}
+		cfg.ScaLibrPlugins = []string{"os/dpkg"}
+		cfg.MaxFileSize = largeLimit
+		cfg.SpoolDir = filepath.Join(stateDir, "spool")
+		cfg.CacheDir = filepath.Join(stateDir, "cache")
+		cfg.TmpDir = filepath.Join(stateDir, "tmp")
+		cfg.ProfilePath = filepath.Join(stateDir, "absent-profile.json")
+		cfg.UploadJitter = "0s"
+
+		cfgPath := filepath.Join(stateDir, "scalibr.json")
+		raw, err := json.Marshal(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(cfgPath, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		loaded, err := LoadConfig(cfgPath)
+		if err != nil {
+			t.Fatalf("LoadConfig() error = %v", err)
+		}
+		if loaded.MaxFileSize != largeLimit {
+			t.Fatalf("loaded MaxFileSize = %d, want %d", loaded.MaxFileSize, largeLimit)
+		}
+
+		payload, err := NewRunner(loaded).Run(context.Background())
+		if err != nil {
+			t.Fatalf("Runner.Run() error = %v", err)
+		}
+		if payload == nil {
+			t.Fatal("Runner.Run() returned nil payload")
+		}
+		if payload.State != scanStateScanned || payload.CoverageState != coverageComplete {
+			t.Fatalf("scan state = %s/%s, want scanned/complete (diagnostics=%#v)", payload.State, payload.CoverageState, payload.Diagnostics)
+		}
+		if payload.PackageCount != 1 || payload.SBOM == nil || len(payload.SBOM.Components) != 1 {
+			t.Fatalf("expected 1 extracted package and SBOM component, got count=%d sbom=%#v", payload.PackageCount, payload.SBOM)
+		}
+		comp := payload.SBOM.Components[0]
+		if comp.Name != "synth-pkg" || comp.Version != "1.2.3-1" {
+			t.Fatalf("unexpected SBOM component: %#v", comp)
+		}
+	})
+
+	t.Run("small limit excludes oversized dpkg status file", func(t *testing.T) {
+		stateDir := t.TempDir()
+		cfg := DefaultConfig()
+		cfg.Enabled = true
+		cfg.AgentID = scalibrTestAgentID
+		cfg.ScanRoots = []string{scanRoot}
+		cfg.ScaLibrPlugins = []string{"os/dpkg"}
+		cfg.MaxFileSize = 16
+		cfg.SpoolDir = filepath.Join(stateDir, "spool")
+		cfg.CacheDir = filepath.Join(stateDir, "cache")
+		cfg.TmpDir = filepath.Join(stateDir, "tmp")
+		cfg.ProfilePath = filepath.Join(stateDir, "absent-profile.json")
+		cfg.UploadJitter = "0s"
+
+		payload, err := NewRunner(cfg).Run(context.Background())
+		if err != nil {
+			t.Fatalf("Runner.Run() error = %v", err)
+		}
+		if payload == nil {
+			t.Fatal("Runner.Run() returned nil payload")
+		}
+		if payload.PackageCount != 0 {
+			t.Fatalf("expected oversized status file to be skipped under MaxFileSize=16, got PackageCount=%d", payload.PackageCount)
+		}
+	})
 }

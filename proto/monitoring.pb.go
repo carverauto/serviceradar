@@ -8417,9 +8417,7 @@ type SysmonConfig struct {
 	DiskExcludePaths []string `protobuf:"bytes,14,rep,name=disk_exclude_paths,json=diskExcludePaths,proto3" json:"disk_exclude_paths,omitempty"`
 	// Alert thresholds as key-value pairs
 	// Keys: cpu_warning, cpu_critical, memory_warning, memory_critical,
-	//
-	//	disk_warning, disk_critical
-	//
+	//       disk_warning, disk_critical
 	// Values: percentage as string (e.g., "80", "95")
 	Thresholds map[string]string `protobuf:"bytes,10,rep,name=thresholds,proto3" json:"thresholds,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	// Profile metadata (for UI display and debugging)

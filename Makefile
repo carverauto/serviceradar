@@ -22,10 +22,10 @@ GOBIN ?= $$($(GO) env GOPATH)/bin
 BUF_VERSION ?= v1.70.0
 BUF ?= go run github.com/bufbuild/buf/cmd/buf@$(BUF_VERSION)
 # Must match the pin in .github/workflows/golangci-lint.yml -- that workflow is the gate a PR
-# has to satisfy, and the two golangci-lint releases do not agree on what is a finding. v2.11.4
-# bundles goconst v1.8.2, v2.12.2 bundles v1.10.0, and the newer one reports ~1700 findings in
-# this tree that the pinned one reports zero of.
-GOLANGCI_LINT_VERSION ?= v2.11.4
+# has to satisfy, and golangci-lint releases do not agree on what is a finding. v2.15.0 supports
+# Go 1.27 export data; .golangci.yml sets goconst exclude-types=[call,compositelit] to preserve
+# the pre-v2.12 goconst detection scope.
+GOLANGCI_LINT_VERSION ?= v2.15.0
 GOLANGCI_LINT_DIR ?= $(shell $(GO) env GOPATH)/bin/golangci-lint-$(GOLANGCI_LINT_VERSION)
 GOLANGCI_LINT ?= $(GOLANGCI_LINT_DIR)/golangci-lint
 GOLANGCI_LINT_TIMEOUT ?= 30m

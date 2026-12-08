@@ -1021,11 +1021,11 @@ type VisibilityAgentConfig struct {
 	// disagrees with the identity the agent already reports under. Two things need
 	// it, and both are wrong without it:
 	//
-	//   - DPI subject selection. A DPI event has two endpoints and the device is a
+	//   * DPI subject selection. A DPI event has two endpoints and the device is a
 	//     choice between them; the collector's own address wins when it is either
 	//     one. Core cannot make that choice (it has no attested collector address),
 	//     so netprobe must, before it sends.
-	//   - The process snapshot's subject, which IS this host.
+	//   * The process snapshot's subject, which IS this host.
 	//
 	// Empty means neither can be done and the affected payloads are not emitted,
 	// rather than emitted against a guessed subject.

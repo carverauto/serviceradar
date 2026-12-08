@@ -100,7 +100,8 @@ func (s *NetworkSweeper) abortBannerGrabPhase(phase *activeBannerGrabPhase) {
 	}
 
 	phase.engine.Stop()
-	<-phase.done
+	err := <-phase.done
+	_ = err
 
 	s.bannerMu.Lock()
 	if s.bannerPhase == phase.engine {

@@ -335,7 +335,8 @@ func TestHeartbeatContinuesWhilePushPathBlocked(t *testing.T) {
 		stopCtx, stopCancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer stopCancel()
 		_ = loop.Stop(stopCtx)
-		<-startDone
+		err := <-startDone
+		_ = err
 	})
 
 	// Wait until the serial status push is in-flight and blocked on the gateway.
