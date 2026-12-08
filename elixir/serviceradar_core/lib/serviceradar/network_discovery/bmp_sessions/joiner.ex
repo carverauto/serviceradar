@@ -157,28 +157,40 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Joiner do
   """
   @spec resolve_join(String.t(), String.t()) :: join_result()
   def resolve_join(router_ip, peer_ip) when is_binary(router_ip) and is_binary(peer_ip) do
-    case resolve_router_device_uid(router_ip) do
-      nil ->
-        %{
-          device_uid: nil,
-          interface_uid: nil,
-          interface_join_status: "unmatched",
-          interface_join_candidates: []
-        }
+    router_ip
+    |> load_router_join_context()
+    |> join_with_context(peer_ip)
+  end
 
-      device_uid ->
-        interfaces = load_device_interfaces(device_uid)
-        Map.put(match_peer_interface(peer_ip, interfaces), :device_uid, device_uid)
+  def resolve_join(_, _), do: unmatched_join()
+
+  @doc """
+  Loads the resolved router device UID and its discovered interfaces once so
+  multiple peer events for the same router can be joined without repeated DB
+  lookups.
+  """
+  @spec load_router_join_context(String.t()) :: {String.t() | nil, [interface_info()]}
+  def load_router_join_context(router_ip) when is_binary(router_ip) do
+    case resolve_router_device_uid(router_ip) do
+      nil -> {nil, []}
+      device_uid -> {device_uid, load_device_interfaces(device_uid)}
     end
   end
 
-  def resolve_join(_, _),
-    do: %{
-      device_uid: nil,
-      interface_uid: nil,
-      interface_join_status: "unmatched",
-      interface_join_candidates: []
-    }
+  def load_router_join_context(_), do: {nil, []}
+
+  @doc """
+  Computes the peer interface join using a previously loaded router join context.
+  """
+  @spec join_with_context({String.t() | nil, [interface_info()]}, String.t()) :: join_result()
+  def join_with_context({nil, _interfaces}, _peer_ip), do: unmatched_join()
+
+  def join_with_context({device_uid, interfaces}, peer_ip)
+      when is_binary(device_uid) and is_list(interfaces) and is_binary(peer_ip) do
+    Map.put(match_peer_interface(peer_ip, interfaces), :device_uid, device_uid)
+  end
+
+  def join_with_context(_, _), do: unmatched_join()
 
   @doc """
   Resolves `router_ip` to the unique active (`deleted_at IS NULL`) device UID.
@@ -235,7 +247,7 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Joiner do
 
   @doc """
   Re-joins stored BMP peer sessions that belong to any device in `device_uids`
-  or that do not yet have a matched device/interface join.
+  or whose `router_ip` matches an address owned by those devices.
 
   Triggers egress stitch reconciliation after commit for any device whose
   `(device_uid, interface_uid, peer_asn)` edge set changed.
@@ -254,35 +266,47 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Joiner do
     if uids == [] or Process.whereis(Repo) == nil do
       {:ok, 0}
     else
-      query =
-        from(s in PeerSession,
-          where:
-            is_nil(s.device_uid) or s.device_uid in ^uids or s.interface_join_status != "matched"
-        )
-
-      reconcile_sessions(query, opts)
+      reconcile_sessions(
+        fn ->
+          device_ips = load_device_ips(uids)
+          sessions_for_devices_query(uids, device_ips)
+        end,
+        opts
+      )
     end
   end
 
   @doc """
-  Re-joins all stored BMP peer sessions that currently lack a matched device or interface join.
+  Re-joins all stored BMP peer sessions that currently lack a matched device or
+  interface join, or still reference a merged device tombstone.
   """
   @spec reconcile_unmatched(keyword()) :: {:ok, non_neg_integer()} | {:error, term()}
   def reconcile_unmatched(opts \\ []) when is_list(opts) do
     query =
       from(s in PeerSession,
-        where: is_nil(s.device_uid) or s.interface_join_status != "matched"
+        where:
+          is_nil(s.device_uid) or
+            s.interface_join_status != "matched" or
+            fragment(
+              """
+              EXISTS (
+                SELECT 1 FROM platform.ocsf_devices d
+                WHERE d.uid = ? AND d.deleted_at IS NOT NULL AND d.deleted_reason = 'merged'
+              )
+              """,
+              s.device_uid
+            )
       )
 
-    reconcile_sessions(query, opts)
+    reconcile_sessions(fn -> query end, opts)
   end
 
-  defp reconcile_sessions(query, opts) do
+  defp reconcile_sessions(query_fun, opts) when is_function(query_fun, 0) do
     now = Keyword.get(opts, :now) || DateTime.utc_now()
 
     result =
       Repo.transaction(fn ->
-        sessions = Repo.all(query)
+        sessions = Repo.all(query_fun.())
 
         if sessions == [] do
           {0, []}
@@ -293,7 +317,7 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Joiner do
 
     case result do
       {:ok, {updated_count, devices_to_reconcile}} ->
-        Enum.each(devices_to_reconcile, &Projector.dispatch_egress_reconcile(&1, opts))
+        Projector.dispatch_egress_reconciles(devices_to_reconcile, opts)
         {:ok, updated_count}
 
       {:error, reason} ->
@@ -304,6 +328,66 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Joiner do
       Logger.debug("BMP session inventory re-join skipped: #{Exception.message(error)}")
       {:error, error}
   end
+
+  defp sessions_for_devices_query(uids, []) do
+    from(s in PeerSession, where: s.device_uid in ^uids)
+  end
+
+  defp sessions_for_devices_query(uids, device_ips) do
+    from(s in PeerSession,
+      where: s.device_uid in ^uids or s.router_ip in ^device_ips
+    )
+  end
+
+  defp load_device_ips(uids) do
+    primary_ips =
+      case Repo.query(
+             """
+             SELECT ip
+             FROM platform.ocsf_devices
+             WHERE uid = ANY($1) AND deleted_at IS NULL AND ip IS NOT NULL
+             """,
+             [uids]
+           ) do
+        {:ok, %{rows: rows}} -> Enum.map(rows, fn [ip] -> ip end)
+        _ -> []
+      end
+
+    interface_ips =
+      case Repo.query(
+             """
+             SELECT device_ip, COALESCE(ip_addresses, ARRAY[]::text[])
+             FROM platform.discovered_interfaces
+             WHERE device_id = ANY($1)
+             """,
+             [uids]
+           ) do
+        {:ok, %{rows: rows}} ->
+          Enum.flat_map(rows, fn [device_ip, ip_addresses] ->
+            [device_ip | List.wrap(ip_addresses)]
+          end)
+
+        _ ->
+          []
+      end
+
+    (primary_ips ++ interface_ips)
+    |> Enum.flat_map(&extract_canonical_ips/1)
+    |> Enum.uniq()
+  rescue
+    _ -> []
+  catch
+    :exit, _ -> []
+  end
+
+  defp extract_canonical_ips(value) when is_binary(value) do
+    value
+    |> String.split([",", " "], trim: true)
+    |> Enum.map(&canonical_ip/1)
+    |> Enum.reject(&is_nil/1)
+  end
+
+  defp extract_canonical_ips(_), do: []
 
   defp reconcile_session_list(sessions, now) do
     router_cache =
@@ -363,16 +447,11 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Joiner do
   defp compute_cached_join(session, router_cache, interface_cache) do
     case Map.get(router_cache, session.router_ip) do
       nil ->
-        %{
-          device_uid: nil,
-          interface_uid: nil,
-          interface_join_status: "unmatched",
-          interface_join_candidates: []
-        }
+        unmatched_join()
 
       device_uid ->
         interfaces = Map.get(interface_cache, device_uid, [])
-        Map.put(match_peer_interface(session.peer_ip, interfaces), :device_uid, device_uid)
+        join_with_context({device_uid, interfaces}, session.peer_ip)
     end
   end
 
@@ -441,6 +520,15 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Joiner do
     _ -> nil
   catch
     :exit, _ -> nil
+  end
+
+  defp unmatched_join do
+    %{
+      device_uid: nil,
+      interface_uid: nil,
+      interface_join_status: "unmatched",
+      interface_join_candidates: []
+    }
   end
 
   defp unmatched_interface do

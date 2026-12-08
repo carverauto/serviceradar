@@ -102,6 +102,36 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessionsTest do
                :discard
     end
 
+    test "resumes liveness on non-stale same-connection connected/heartbeat after lapse and discards stale seq" do
+      lapsed = current_conn("conn-1", "lapsed", 15)
+
+      assert Projector.decide_router_event(lapsed, router_event("conn-1", "connected", 16)) ==
+               :resume_liveness
+
+      assert Projector.decide_router_event(lapsed, router_event("conn-1", "heartbeat", 16)) ==
+               :resume_liveness
+
+      assert Projector.decide_router_event(lapsed, router_event("conn-1", "heartbeat", 15)) ==
+               :discard
+
+      assert Projector.decide_router_event(lapsed, router_event("conn-1", "disconnected", 16)) ==
+               :disconnect
+
+      assert Projector.decide_router_event(lapsed, router_event("conn-2", "connected", 20)) ==
+               :new_connection
+    end
+
+    test "discards stale stream_seq heartbeats and duplicate disconnects" do
+      active = current_conn("conn-2", "connected", 20)
+      closed = current_conn("conn-2", "disconnected", 22)
+
+      assert Projector.decide_router_event(active, router_event("conn-2", "heartbeat", 20)) ==
+               :discard
+
+      assert Projector.decide_router_event(closed, router_event("conn-2", "disconnected", 23)) ==
+               :discard
+    end
+
     test "discards heartbeat and disconnected events from non-current connections" do
       current = current_conn("conn-2", "connected", 20)
 
@@ -127,6 +157,16 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessionsTest do
       assert Projector.decide_peer_event(active, peer_event("conn-1", 15)) == :discard
     end
 
+    test "resumes a lapsed connection on non-stale same-connection peer event and discards stale seq" do
+      lapsed = current_conn("conn-2", "lapsed", 20)
+
+      assert Projector.decide_peer_event(lapsed, peer_event("conn-2", 21)) ==
+               :accept_and_resume_connection
+
+      assert Projector.decide_peer_event(lapsed, peer_event("conn-2", 20)) == :discard
+      assert Projector.decide_peer_event(lapsed, peer_event("conn-2", 19)) == :discard
+    end
+
     test "seeds or advances connection when peer consumer observes a newer JetStream sequence first" do
       assert Projector.decide_peer_event(nil, peer_event("conn-1", 10)) ==
                :accept_and_seed_connection
@@ -141,6 +181,7 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessionsTest do
   describe "BmpRouterState.parse_message/1" do
     test "parses connected, heartbeat, and disconnected payloads and canonicalizes mapped IPv4" do
       now = "2026-12-08T12:00:00Z"
+      received_at = ~U[2026-12-08 12:05:00.000000Z]
 
       for {event_kind, state} <- [
             {"connected", "connected"},
@@ -158,6 +199,7 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessionsTest do
             }),
           metadata: %{
             subject: "arancini.routers.192_0_2_10",
+            received_at: received_at,
             jetstream_ack: %{stream_sequence: 42}
           }
         }
@@ -167,6 +209,7 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessionsTest do
         assert parsed.connection_id == "conn-abc"
         assert parsed.event == event_kind
         assert parsed.stream_seq == 42
+        assert parsed.received_at == received_at
       end
     end
 

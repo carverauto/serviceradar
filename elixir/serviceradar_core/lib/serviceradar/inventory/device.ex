@@ -642,9 +642,11 @@ defmodule ServiceRadar.Inventory.Device do
 
         case result do
           %Ash.BulkResult{status: :success} ->
+            RetireBmpSessions.handle_soft_deleted_devices(device_uids, deleted_reason)
             :ok
 
           %Ash.BulkResult{status: :partial_success, errors: errors} ->
+            RetireBmpSessions.handle_soft_deleted_devices(nil, deleted_reason)
             {:error, List.first(errors) || :partial_failure}
 
           %Ash.BulkResult{status: :error, errors: errors} ->

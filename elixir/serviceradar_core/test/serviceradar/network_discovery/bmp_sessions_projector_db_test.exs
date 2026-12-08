@@ -5,6 +5,7 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessionsProjectorDbTest do
 
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Inventory.Device
+  alias ServiceRadar.Inventory.Identity.MergeEngine
   alias ServiceRadar.NetworkDiscovery.BmpSessions.Joiner
   alias ServiceRadar.NetworkDiscovery.BmpSessions.PeerSession
   alias ServiceRadar.NetworkDiscovery.BmpSessions.Projector
@@ -277,6 +278,302 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessionsProjectorDbTest do
 
       assert sessions_for_router(router_ip) == []
     end
+
+    test "measures liveness by receive time, lapses once, and restores same-connection sessions on resume" do
+      router_ip = "192.0.2.50"
+      t_skewed_event = ~U[2026-12-08 09:50:00.000000Z]
+      t0 = ~U[2026-12-08 10:00:00.000000Z]
+      t_down = ~U[2026-12-08 10:00:10.000000Z]
+      t_check_ok = ~U[2026-12-08 10:01:00.000000Z]
+      t_lapsed = ~U[2026-12-08 10:05:00.000000Z]
+      t_resumed = ~U[2026-12-08 10:06:00.000000Z]
+
+      # Earlier connection conn-0 has a session that is never replayed on conn-1.
+      assert {:ok, 1} =
+               Projector.project_router_events(
+                 [router_evt(router_ip, "conn-0", "connected", t_skewed_event, stream_seq: 1)],
+                 now: t0
+               )
+
+      assert {:ok, 1} =
+               Projector.project_peer_events(
+                 [
+                   peer_evt(router_ip, "198.51.100.20", 64_500, "up", "conn-0", t_skewed_event,
+                     rd: "64500:old",
+                     stream_seq: 2
+                   )
+                 ],
+                 now: t0
+               )
+
+      # New connection conn-1 arrives with a collector timestamp 10 minutes behind core wall clock.
+      assert {:ok, 1} =
+               Projector.project_router_events(
+                 [
+                   router_evt(router_ip, "conn-1", "connected", t_skewed_event,
+                     stream_seq: 10,
+                     received_at: t0
+                   )
+                 ],
+                 now: t0
+               )
+
+      assert {:ok, 2} =
+               Projector.project_peer_events(
+                 [
+                   peer_evt(router_ip, "198.51.100.21", 64_500, "up", "conn-1", t0,
+                     rd: "64500:up",
+                     stream_seq: 11,
+                     received_at: t0
+                   ),
+                   peer_evt(router_ip, "198.51.100.22", 64_500, "down", "conn-1", t_down,
+                     rd: "64500:down",
+                     stream_seq: 12,
+                     received_at: t0
+                   )
+                 ],
+                 now: t0
+               )
+
+      # Receive time t0 is within the 120s window at t_check_ok despite the 10-minute skewed event timestamp.
+      assert {:ok, 0} =
+               Projector.lapse_stale_connections(now: t_check_ok, liveness_timeout_seconds: 120)
+
+      assert Repo.get!(RouterConnection, router_ip).state == "connected"
+
+      # After the timeout elapses, router transitions to "lapsed" and a second tick is a no-op.
+      assert {:ok, 3} =
+               Projector.lapse_stale_connections(now: t_lapsed, liveness_timeout_seconds: 120)
+
+      assert Repo.get!(RouterConnection, router_ip).state == "lapsed"
+
+      assert {:ok, 0} =
+               Projector.lapse_stale_connections(now: t_lapsed, liveness_timeout_seconds: 120)
+
+      # Resumed heartbeat on conn-1 restores only conn-1 sessions, preserving down's clock and leaving conn-0 unknown.
+      assert {:ok, 1} =
+               Projector.project_router_events(
+                 [
+                   router_evt(router_ip, "conn-1", "connected", t_resumed,
+                     stream_seq: 15,
+                     received_at: t_resumed
+                   )
+                 ],
+                 now: t_resumed
+               )
+
+      assert Repo.get!(RouterConnection, router_ip).state == "connected"
+
+      by_rd = Map.new(sessions_for_router(router_ip), &{&1.peer_distinguisher, &1})
+      assert by_rd["64500:up"].confidence == "live"
+      assert is_nil(by_rd["64500:up"].unknown_or_down_since)
+      assert by_rd["64500:down"].confidence == "live"
+      assert by_rd["64500:down"].unknown_or_down_since == t_down
+      assert by_rd["64500:old"].confidence == "unknown"
+    end
+
+    test "preserves and re-joins BMP sessions across device merge instead of deleting them" do
+      router_ip = "192.0.2.60"
+      from_uid = insert_device!(router_ip)
+      to_uid = insert_device!(nil)
+      insert_interface!(from_uid, router_ip, "if:wan0", ["198.51.100.33/30"])
+
+      t0 = ~U[2026-12-08 10:00:00.000000Z]
+
+      assert {:ok, 1} =
+               Projector.project_router_events([router_evt(router_ip, "conn-1", "connected", t0)],
+                 now: t0
+               )
+
+      assert {:ok, 1} =
+               Projector.project_peer_events(
+                 [peer_evt(router_ip, "198.51.100.34", 64_503, "up", "conn-1", t0)],
+                 now: t0,
+                 reconcile_device_fun: fn _ -> :ok end
+               )
+
+      [before_merge] = sessions_for_router(router_ip)
+      assert before_merge.device_uid == from_uid
+      assert before_merge.interface_uid == "if:wan0"
+
+      actor = SystemActor.system(:bmp_session_merge_test)
+
+      assert :ok =
+               MergeEngine.merge_devices(from_uid, to_uid,
+                 actor: actor,
+                 reason: "bmp_session_merge_test"
+               )
+
+      [after_merge] = sessions_for_router(router_ip)
+      assert after_merge.device_uid == to_uid
+      assert after_merge.interface_uid == "if:wan0"
+      assert after_merge.interface_join_status == "matched"
+
+      # Maintenance cron catch-all must also not delete sessions whose device_uid is a merged tombstone.
+      Repo.update_all(
+        from(s in PeerSession, where: s.id == ^after_merge.id),
+        set: [device_uid: from_uid]
+      )
+
+      assert {:ok, 0} = Projector.retire_sessions_for_deleted_devices(nil)
+      assert length(sessions_for_router(router_ip)) == 1
+
+      assert {:ok, 1} = Joiner.reconcile_unmatched(reconcile_device_fun: fn _ -> :ok end)
+      [healed] = sessions_for_router(router_ip)
+      assert healed.device_uid == to_uid
+    end
+
+    test "reconciles the retired device when a peer upsert moves or unmatches an existing edge" do
+      router_ip = "192.0.2.70"
+      device_a = insert_device!(router_ip)
+      device_b = insert_device!("192.0.2.71")
+      insert_interface!(device_a, router_ip, "if:eth0", ["198.51.100.41/30"])
+      insert_interface!(device_b, "192.0.2.71", "if:eth1", ["198.51.100.41/30"])
+
+      t0 = ~U[2026-12-08 10:00:00.000000Z]
+      t1 = ~U[2026-12-08 10:01:00.000000Z]
+      reconciled = start_recorder()
+
+      assert {:ok, 1} =
+               Projector.project_router_events([router_evt(router_ip, "conn-1", "connected", t0)],
+                 now: t0
+               )
+
+      assert {:ok, 1} =
+               Projector.project_peer_events(
+                 [peer_evt(router_ip, "198.51.100.42", 64_504, "up", "conn-1", t0)],
+                 now: t0,
+                 reconcile_device_fun: record_fun(reconciled)
+               )
+
+      assert recorded(reconciled) == [device_a]
+
+      # Move router_ip ownership from device_a to device_b; next peer event must reconcile both device_a and device_b.
+      Repo.query!("UPDATE platform.ocsf_devices SET ip = NULL WHERE uid = $1", [device_a])
+
+      Repo.query!(
+        "UPDATE platform.discovered_interfaces SET device_ip = NULL WHERE device_id = $1",
+        [device_a]
+      )
+
+      Repo.query!("UPDATE platform.ocsf_devices SET ip = $1 WHERE uid = $2", [router_ip, device_b])
+
+      reconciled_move = start_recorder()
+
+      assert {:ok, 1} =
+               Projector.project_peer_events(
+                 [peer_evt(router_ip, "198.51.100.42", 64_504, "down", "conn-1", t1)],
+                 now: t1,
+                 reconcile_device_fun: record_fun(reconciled_move)
+               )
+
+      assert Enum.sort(recorded(reconciled_move)) == Enum.sort([device_a, device_b])
+    end
+
+    test "ignores stale redelivered peer events on the same connection" do
+      router_ip = "192.0.2.80"
+      t1 = ~U[2026-12-08 10:00:00.000000Z]
+      t2 = ~U[2026-12-08 10:01:00.000000Z]
+
+      assert {:ok, 1} =
+               Projector.project_router_events(
+                 [router_evt(router_ip, "conn-1", "connected", t1, stream_seq: 1)],
+                 now: t1
+               )
+
+      assert {:ok, 2} =
+               Projector.project_peer_events(
+                 [
+                   peer_evt(router_ip, "198.51.100.50", 64_505, "up", "conn-1", t1,
+                     stream_seq: 10
+                   ),
+                   peer_evt(router_ip, "198.51.100.50", 64_505, "down", "conn-1", t1,
+                     stream_seq: 11,
+                     reason_code: 3,
+                     reason: "Peer closed"
+                   )
+                 ],
+                 now: t2
+               )
+
+      # Redelivered Peer Up with lower stream_seq (even same timestamp) must not overwrite Peer Down.
+      assert {:ok, 0} =
+               Projector.project_peer_events(
+                 [
+                   peer_evt(router_ip, "198.51.100.50", 64_505, "up", "conn-1", t1,
+                     stream_seq: 10
+                   )
+                 ],
+                 now: t2
+               )
+
+      [session] = sessions_for_router(router_ip)
+      assert session.state == "down"
+      assert session.last_stream_seq == 11
+      assert session.unknown_or_down_since == t1
+
+      # Without stream_seq, an older last_transition_at must also be ignored.
+      router_ip_ts = "192.0.2.81"
+
+      assert {:ok, 1} =
+               Projector.project_router_events(
+                 [router_evt(router_ip_ts, "conn-1", "connected", t1)],
+                 now: t1
+               )
+
+      assert {:ok, 1} =
+               Projector.project_peer_events(
+                 [peer_evt(router_ip_ts, "198.51.100.51", 64_505, "down", "conn-1", t2)],
+                 now: t2
+               )
+
+      assert {:ok, 0} =
+               Projector.project_peer_events(
+                 [peer_evt(router_ip_ts, "198.51.100.51", 64_505, "up", "conn-1", t1)],
+                 now: t2
+               )
+
+      [ts_session] = sessions_for_router(router_ip_ts)
+      assert ts_session.state == "down"
+      assert ts_session.unknown_or_down_since == t2
+    end
+
+    test "scopes Joiner.reconcile_for_devices to the given devices and their addresses" do
+      router_a_ip = "192.0.2.90"
+      router_b_ip = "192.0.2.91"
+      t0 = ~U[2026-12-08 10:00:00.000000Z]
+
+      assert {:ok, 1} =
+               Projector.project_router_events(
+                 [router_evt(router_a_ip, "conn-1", "connected", t0)],
+                 now: t0
+               )
+
+      assert {:ok, 1} =
+               Projector.project_peer_events(
+                 [peer_evt(router_a_ip, "198.51.100.62", 64_506, "up", "conn-1", t0)],
+                 now: t0
+               )
+
+      device_a = insert_device!(router_a_ip)
+      insert_interface!(device_a, router_a_ip, "if:xe-0/0/0", ["198.51.100.61/30"])
+      device_b = insert_device!(router_b_ip)
+
+      # Reconciling unrelated device_b must not scan/re-join router_a's globally unmatched session.
+      assert {:ok, 0} =
+               Joiner.reconcile_for_devices([device_b], reconcile_device_fun: fn _ -> :ok end)
+
+      [still_unmatched] = sessions_for_router(router_a_ip)
+      assert is_nil(still_unmatched.device_uid)
+
+      # Reconciling device_a matches router_a's session via device_a's IP set.
+      assert {:ok, 1} =
+               Joiner.reconcile_for_devices([device_a], reconcile_device_fun: fn _ -> :ok end)
+
+      [matched] = sessions_for_router(router_a_ip)
+      assert matched.device_uid == device_a
+      assert matched.interface_uid == "if:xe-0/0/0"
+    end
   end
 
   defp insert_device!(ip) do
@@ -310,13 +607,14 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessionsProjectorDbTest do
     )
   end
 
-  defp router_evt(router_ip, conn_id, kind, ts) do
+  defp router_evt(router_ip, conn_id, kind, ts, opts \\ []) do
     %{
       router_ip: router_ip,
       connection_id: conn_id,
       event: kind,
       timestamp: ts,
-      stream_seq: nil
+      stream_seq: Keyword.get(opts, :stream_seq),
+      received_at: Keyword.get(opts, :received_at)
     }
   end
 
@@ -334,7 +632,8 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessionsProjectorDbTest do
       reason: Keyword.get(opts, :reason),
       timestamp: ts,
       connection_id: conn_id,
-      stream_seq: nil
+      stream_seq: Keyword.get(opts, :stream_seq),
+      received_at: Keyword.get(opts, :received_at)
     }
   end
 

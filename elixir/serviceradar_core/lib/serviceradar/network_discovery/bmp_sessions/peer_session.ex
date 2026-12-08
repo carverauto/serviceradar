@@ -23,6 +23,7 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.PeerSession do
     field(:last_reason_code, :integer)
     field(:last_reason, :string)
     field(:connection_id, :string)
+    field(:last_stream_seq, :integer)
     field(:unknown_or_down_since, :utc_datetime_usec)
     field(:device_uid, :string)
     field(:interface_uid, :string)
@@ -47,6 +48,7 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.PeerSession do
           last_reason_code: integer() | nil,
           last_reason: String.t() | nil,
           connection_id: String.t(),
+          last_stream_seq: integer() | nil,
           unknown_or_down_since: DateTime.t() | nil,
           device_uid: String.t() | nil,
           interface_uid: String.t() | nil,

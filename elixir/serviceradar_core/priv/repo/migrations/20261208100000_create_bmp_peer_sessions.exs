@@ -46,6 +46,7 @@ defmodule ServiceRadar.Repo.Migrations.CreateBmpPeerSessions do
       add(:last_reason_code, :integer)
       add(:last_reason, :text)
       add(:connection_id, :text, null: false)
+      add(:last_stream_seq, :bigint)
       add(:unknown_or_down_since, :utc_datetime_usec)
       add(:device_uid, :text)
       add(:interface_uid, :text)

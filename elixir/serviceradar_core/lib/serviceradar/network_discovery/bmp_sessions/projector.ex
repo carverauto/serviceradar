@@ -10,7 +10,12 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
     session of that router from other connections as `confidence = "unknown"`
     (preserving their last reported `state`) and makes the new id current.
   - A `connected` or `heartbeat` message repeating the router's current
-    `connection_id` refreshes `last_seen_at` and changes no sessions.
+    `connection_id` while `"connected"` refreshes `last_seen_at` and changes no
+    sessions.
+  - When liveness lapses, the router transitions to `"lapsed"` and its sessions
+    become `confidence = "unknown"`. When non-stale liveness resumes on that
+    same `connection_id`, the router returns to `"connected"` and sessions from
+    that `connection_id` return to `"live"`.
   - A `disconnected` message for the router's current `connection_id` sets the
     connection state to `"disconnected"` and marks all of the router's sessions
     as `confidence = "unknown"`, preserving their last reported `state`.
@@ -18,8 +23,9 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
     connection is discarded (unless JetStream `stream_seq` proves the peer event
     belongs to a newer connection whose `connected` message on the separate
     router consumer has not been applied yet).
-  - A session becomes `confidence = "live"` only on a Peer Up or transition
-    carrying the router's current active `connection_id`.
+  - A session becomes `confidence = "live"` on a Peer Up or transition carrying
+    the router's current active `connection_id`, or when a lapsed connection
+    resumes on that same `connection_id`.
   - After commit, any change that adds the first session behind a
     `(device_uid, interface_uid, peer_asn)` egress edge or retires the last one
     triggers `EgressStitch` reconciliation for that device.
@@ -27,6 +33,7 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
 
   import Ecto.Query, only: [from: 2]
 
+  alias ServiceRadar.Ash.NotificationQueue
   alias ServiceRadar.NetworkDiscovery.BmpSessions.Joiner
   alias ServiceRadar.NetworkDiscovery.BmpSessions.PeerSession
   alias ServiceRadar.NetworkDiscovery.BmpSessions.RouterConnection
@@ -41,34 +48,40 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
   @lock_namespace "serviceradar:bmp-router:"
 
   @type router_event :: %{
-          router_ip: String.t(),
-          connection_id: String.t(),
-          event: String.t(),
-          timestamp: DateTime.t(),
-          stream_seq: integer() | nil
+          required(:router_ip) => String.t(),
+          required(:connection_id) => String.t(),
+          required(:event) => String.t(),
+          required(:timestamp) => DateTime.t(),
+          required(:stream_seq) => integer() | nil,
+          optional(:received_at) => DateTime.t() | nil
         }
 
   @type peer_event :: %{
-          router_ip: String.t(),
-          peer_type: integer(),
-          peer_distinguisher: String.t(),
-          peer_ip: String.t(),
-          peer_asn: integer(),
-          peer_bgp_id: String.t() | nil,
-          local_asn: integer() | nil,
-          state: String.t(),
-          reason_code: integer() | nil,
-          reason: String.t() | nil,
-          timestamp: DateTime.t(),
-          connection_id: String.t(),
-          stream_seq: integer() | nil
+          required(:router_ip) => String.t(),
+          required(:peer_type) => integer(),
+          required(:peer_distinguisher) => String.t(),
+          required(:peer_ip) => String.t(),
+          required(:peer_asn) => integer(),
+          required(:peer_bgp_id) => String.t() | nil,
+          required(:local_asn) => integer() | nil,
+          required(:state) => String.t(),
+          required(:reason_code) => integer() | nil,
+          required(:reason) => String.t() | nil,
+          required(:timestamp) => DateTime.t(),
+          required(:connection_id) => String.t(),
+          required(:stream_seq) => integer() | nil,
+          optional(:received_at) => DateTime.t() | nil
         }
 
   @type router_decision ::
-          :new_connection | :refresh_liveness | :disconnect | :discard
+          :new_connection | :refresh_liveness | :resume_liveness | :disconnect | :discard
 
   @type peer_decision ::
-          :accept | :accept_and_seed_connection | :accept_and_advance_connection | :discard
+          :accept
+          | :accept_and_resume_connection
+          | :accept_and_seed_connection
+          | :accept_and_advance_connection
+          | :discard
 
   @doc """
   Pure decision function for a normalized router connection event against the
@@ -81,7 +94,7 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
         :new_connection
 
       current.connection_id == event.connection_id ->
-        if current.state == "connected", do: :refresh_liveness, else: :discard
+        same_connection_liveness_decision(current, event)
 
       stale_stream_seq?(current, event) ->
         :discard
@@ -92,16 +105,16 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
   end
 
   def decide_router_event(current, %{event: "heartbeat"} = event) do
-    if current != nil and current.connection_id == event.connection_id and
-         current.state == "connected" do
-      :refresh_liveness
+    if current != nil and current.connection_id == event.connection_id do
+      same_connection_liveness_decision(current, event)
     else
       :discard
     end
   end
 
   def decide_router_event(current, %{event: "disconnected"} = event) do
-    if current != nil and current.connection_id == event.connection_id do
+    if current != nil and current.connection_id == event.connection_id and
+         current.state in ["connected", "lapsed"] do
       :disconnect
     else
       :discard
@@ -109,6 +122,16 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
   end
 
   def decide_router_event(_current, _event), do: :discard
+
+  defp same_connection_liveness_decision(%RouterConnection{state: "connected"} = current, event) do
+    if stale_stream_seq?(current, event), do: :discard, else: :refresh_liveness
+  end
+
+  defp same_connection_liveness_decision(%RouterConnection{state: "lapsed"} = current, event) do
+    if stale_stream_seq?(current, event), do: :discard, else: :resume_liveness
+  end
+
+  defp same_connection_liveness_decision(_current, _event), do: :discard
 
   @doc """
   Pure decision function for a normalized peer notification event against the
@@ -121,6 +144,10 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
     cond do
       current.connection_id == event.connection_id and current.state == "connected" ->
         :accept
+
+      current.connection_id == event.connection_id and current.state == "lapsed" and
+          not stale_stream_seq?(current, event) ->
+        :accept_and_resume_connection
 
       current.connection_id == event.connection_id ->
         :discard
@@ -149,7 +176,8 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
          connection_id: connection_id,
          event: event,
          timestamp: parse_timestamp(payload["timestamp"], opts),
-         stream_seq: Keyword.get(opts, :stream_seq)
+         stream_seq: Keyword.get(opts, :stream_seq),
+         received_at: parse_optional_datetime(Keyword.get(opts, :received_at))
        }}
     else
       {:error, :invalid_event}
@@ -183,7 +211,8 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
          reason: non_blank_string(payload["reason"]),
          timestamp: parse_timestamp(payload["timestamp"], opts),
          connection_id: connection_id,
-         stream_seq: Keyword.get(opts, :stream_seq)
+         stream_seq: Keyword.get(opts, :stream_seq),
+         received_at: parse_optional_datetime(Keyword.get(opts, :received_at))
        }}
     else
       {:error, :invalid_event}
@@ -211,7 +240,8 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
   @doc """
   Applies a batch of normalized peer notification events to CNPG and triggers
   egress stitch reconciliation after commit for any device that gained its first
-  session behind a `(device_uid, interface_uid, peer_asn)` edge.
+  session behind a `(device_uid, interface_uid, peer_asn)` edge or retired the
+  last one.
   """
   @spec project_peer_events([peer_event()], keyword()) ::
           {:ok, non_neg_integer()} | {:error, term()}
@@ -220,22 +250,28 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
 
   def project_peer_events(events, opts) when is_list(events) and is_list(opts) do
     now = Keyword.get(opts, :now) || DateTime.utc_now()
-    join_fun = Keyword.get(opts, :join_fun, &Joiner.resolve_join/2)
+    custom_join_fun = Keyword.get(opts, :join_fun)
 
     result =
       Repo.transaction(fn ->
-        Enum.reduce(events, {0, MapSet.new()}, fn event, {applied, devices} ->
-          case apply_peer_event_in_tx(event, now, join_fun) do
-            {:applied, nil} -> {applied + 1, devices}
-            {:applied, device_uid} -> {applied + 1, MapSet.put(devices, device_uid)}
-            :discarded -> {applied, devices}
-          end
-        end)
+        {applied, devices, _join_cache} =
+          Enum.reduce(events, {0, MapSet.new(), %{}}, fn event, {applied, devices, join_cache} ->
+            case apply_peer_event_in_tx(event, now, custom_join_fun, join_cache) do
+              {:applied, reconciled_devices, next_cache} ->
+                next_devices = Enum.reduce(reconciled_devices, devices, &MapSet.put(&2, &1))
+                {applied + 1, next_devices, next_cache}
+
+              {:discarded, next_cache} ->
+                {applied, devices, next_cache}
+            end
+          end)
+
+        {applied, MapSet.to_list(devices)}
       end)
 
     case result do
       {:ok, {applied, devices}} ->
-        Enum.each(devices, &dispatch_egress_reconcile(&1, opts))
+        dispatch_egress_reconciles(devices, opts)
         {:ok, applied}
 
       {:error, reason} ->
@@ -244,8 +280,9 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
   end
 
   @doc """
-  Marks sessions `confidence = "unknown"` for any connected router whose
-  `last_seen_at` has lapsed beyond the liveness timeout.
+  Marks sessions `confidence = "unknown"` and transitions router state to
+  `"lapsed"` for any connected router whose `last_seen_at` has lapsed beyond
+  the liveness timeout.
   """
   @spec lapse_stale_connections(keyword()) :: {:ok, non_neg_integer()} | {:error, term()}
   def lapse_stale_connections(opts \\ []) when is_list(opts) do
@@ -265,15 +302,17 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
       Enum.reduce(stale_routers, 0, fn router_ip, count ->
         lock_router(router_ip)
 
-        still_stale? =
-          Repo.exists?(
+        {lapsed_routers, _} =
+          Repo.update_all(
             from(c in RouterConnection,
               where:
-                c.router_ip == ^router_ip and c.state == "connected" and c.last_seen_at < ^cutoff
-            )
+                c.router_ip == ^router_ip and c.state == "connected" and
+                  c.last_seen_at < ^cutoff
+            ),
+            set: [state: "lapsed", updated_at: now]
           )
 
-        if still_stale? do
+        if lapsed_routers > 0 do
           {updated, _} = mark_router_sessions_unknown(router_ip, nil, now, now)
           count + updated
         else
@@ -314,7 +353,7 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
 
     case result do
       {:ok, {count, devices}} ->
-        Enum.each(devices, &dispatch_egress_reconcile(&1, opts))
+        dispatch_egress_reconciles(devices, opts)
         {:ok, count}
 
       {:error, reason} ->
@@ -327,7 +366,7 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
 
   When `device_uids` is provided, retires all sessions joined to those UIDs.
   When `device_uids` is `nil`, retires all sessions joined to a device whose
-  `ocsf_devices` row is soft-deleted (`deleted_at IS NOT NULL`) or missing.
+  `ocsf_devices` row is soft-deleted (excluding merge tombstones) or missing.
   """
   @spec retire_sessions_for_deleted_devices([String.t()] | nil, keyword()) ::
           {:ok, non_neg_integer()} | {:error, term()}
@@ -342,12 +381,26 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
 
     case result do
       {:ok, {count, devices}} ->
-        Enum.each(devices, &dispatch_egress_reconcile(&1, opts))
+        dispatch_egress_reconciles(devices, opts)
         {:ok, count}
 
       {:error, reason} ->
         {:error, reason}
     end
+  end
+
+  @doc """
+  Dispatches egress stitch reconciliation for `devices` after the enclosing
+  transaction commits.
+  """
+  @spec dispatch_egress_reconciles([String.t()], keyword()) :: :ok
+  def dispatch_egress_reconciles(devices, opts \\ [])
+  def dispatch_egress_reconciles([], _opts), do: :ok
+
+  def dispatch_egress_reconciles(devices, opts) when is_list(devices) and is_list(opts) do
+    NotificationQueue.after_commit(fn ->
+      Enum.each(devices, &dispatch_egress_reconcile(&1, opts))
+    end)
   end
 
   @doc """
@@ -407,6 +460,7 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
   defp apply_router_event_in_tx(event, now) do
     lock_router(event.router_ip)
     current = Repo.get(RouterConnection, event.router_ip)
+    seen_at = event_seen_at(event, now)
 
     case decide_router_event(current, event) do
       :new_connection ->
@@ -415,7 +469,7 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
           event.connection_id,
           "connected",
           event.timestamp,
-          event.timestamp,
+          seen_at,
           nil,
           max_stream_seq(current, event),
           now
@@ -425,7 +479,7 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
         true
 
       :refresh_liveness ->
-        last_seen = max_datetime(current.last_seen_at, event.timestamp)
+        last_seen = max_datetime(current.last_seen_at, seen_at)
 
         Repo.update_all(from(c in RouterConnection, where: c.router_ip == ^event.router_ip),
           set: [
@@ -437,8 +491,23 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
 
         true
 
+      :resume_liveness ->
+        last_seen = max_datetime(current.last_seen_at, seen_at)
+
+        Repo.update_all(from(c in RouterConnection, where: c.router_ip == ^event.router_ip),
+          set: [
+            state: "connected",
+            last_seen_at: last_seen,
+            last_stream_seq: max_stream_seq(current, event),
+            updated_at: now
+          ]
+        )
+
+        restore_lapsed_sessions(event.router_ip, event.connection_id, now)
+        true
+
       :disconnect ->
-        last_seen = max_datetime(current.last_seen_at, event.timestamp)
+        last_seen = max_datetime(current.last_seen_at, seen_at)
 
         Repo.update_all(from(c in RouterConnection, where: c.router_ip == ^event.router_ip),
           set: [
@@ -458,18 +527,33 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
     end
   end
 
-  defp apply_peer_event_in_tx(event, now, join_fun) do
+  defp apply_peer_event_in_tx(event, now, custom_join_fun, join_cache) do
     lock_router(event.router_ip)
     current = Repo.get(RouterConnection, event.router_ip)
+    seen_at = event_seen_at(event, now)
 
     case decide_peer_event(current, event) do
       :discard ->
-        :discarded
+        {:discarded, join_cache}
 
       :accept ->
-        bump_connection_liveness(current, event, now)
-        device_to_reconcile = upsert_peer_session(event, now, join_fun)
-        {:applied, device_to_reconcile}
+        bump_connection_liveness(current, event, seen_at, now)
+        apply_peer_upsert(event, now, custom_join_fun, join_cache)
+
+      :accept_and_resume_connection ->
+        last_seen = max_datetime(current.last_seen_at, seen_at)
+
+        Repo.update_all(from(c in RouterConnection, where: c.router_ip == ^event.router_ip),
+          set: [
+            state: "connected",
+            last_seen_at: last_seen,
+            last_stream_seq: max_stream_seq(current, event),
+            updated_at: now
+          ]
+        )
+
+        restore_lapsed_sessions(event.router_ip, event.connection_id, now)
+        apply_peer_upsert(event, now, custom_join_fun, join_cache)
 
       :accept_and_seed_connection ->
         upsert_router_connection(
@@ -477,14 +561,13 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
           event.connection_id,
           "connected",
           event.timestamp,
-          event.timestamp,
+          seen_at,
           nil,
           event.stream_seq,
           now
         )
 
-        device_to_reconcile = upsert_peer_session(event, now, join_fun)
-        {:applied, device_to_reconcile}
+        apply_peer_upsert(event, now, custom_join_fun, join_cache)
 
       :accept_and_advance_connection ->
         upsert_router_connection(
@@ -492,16 +575,44 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
           event.connection_id,
           "connected",
           event.timestamp,
-          event.timestamp,
+          seen_at,
           nil,
           max_stream_seq(current, event),
           now
         )
 
         mark_router_sessions_unknown(event.router_ip, event.connection_id, event.timestamp, now)
-        device_to_reconcile = upsert_peer_session(event, now, join_fun)
-        {:applied, device_to_reconcile}
+        apply_peer_upsert(event, now, custom_join_fun, join_cache)
     end
+  end
+
+  defp apply_peer_upsert(event, now, custom_join_fun, join_cache) do
+    {join, next_cache} =
+      resolve_peer_join(event.router_ip, event.peer_ip, custom_join_fun, join_cache)
+
+    case upsert_peer_session(event, join, now) do
+      {:applied, devices} -> {:applied, devices, next_cache}
+      :discarded -> {:discarded, next_cache}
+    end
+  end
+
+  defp resolve_peer_join(router_ip, peer_ip, custom_join_fun, join_cache)
+       when is_function(custom_join_fun, 2) do
+    {custom_join_fun.(router_ip, peer_ip), join_cache}
+  end
+
+  defp resolve_peer_join(router_ip, peer_ip, nil, join_cache) do
+    {context, next_cache} =
+      case Map.fetch(join_cache, router_ip) do
+        {:ok, cached} ->
+          {cached, join_cache}
+
+        :error ->
+          loaded = Joiner.load_router_join_context(router_ip)
+          {loaded, Map.put(join_cache, router_ip, loaded)}
+      end
+
+    {Joiner.join_with_context(context, peer_ip), next_cache}
   end
 
   defp upsert_router_connection(
@@ -540,15 +651,41 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
     )
   end
 
-  defp bump_connection_liveness(current, event, now) do
-    last_seen = max_datetime(current.last_seen_at, event.timestamp)
-    next_seq = max_stream_seq(current, event)
+  defp bump_connection_liveness(current, event, seen_at, now) do
+    if not stale_stream_seq?(current, event) do
+      last_seen = max_datetime(current.last_seen_at, seen_at)
+      next_seq = max_stream_seq(current, event)
 
-    if last_seen != current.last_seen_at or next_seq != current.last_stream_seq do
-      Repo.update_all(from(c in RouterConnection, where: c.router_ip == ^event.router_ip),
-        set: [last_seen_at: last_seen, last_stream_seq: next_seq, updated_at: now]
-      )
+      if last_seen != current.last_seen_at or next_seq != current.last_stream_seq do
+        Repo.update_all(from(c in RouterConnection, where: c.router_ip == ^event.router_ip),
+          set: [last_seen_at: last_seen, last_stream_seq: next_seq, updated_at: now]
+        )
+      end
     end
+  end
+
+  defp restore_lapsed_sessions(router_ip, connection_id, now) do
+    Repo.update_all(
+      from(s in PeerSession,
+        where:
+          s.router_ip == ^router_ip and
+            s.connection_id == ^connection_id and
+            s.confidence == "unknown",
+        update: [
+          set: [
+            confidence: "live",
+            unknown_or_down_since:
+              fragment(
+                "CASE WHEN ? = 'up' THEN NULL ELSE ? END",
+                s.state,
+                s.unknown_or_down_since
+              ),
+            updated_at: ^now
+          ]
+        ]
+      ),
+      []
+    )
   end
 
   defp mark_router_sessions_unknown(router_ip, keep_connection_id, since_ts, now) do
@@ -578,11 +715,12 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
     )
   end
 
-  defp upsert_peer_session(event, now, join_fun) do
-    join = join_fun.(event.router_ip, event.peer_ip)
+  defp upsert_peer_session(event, join, now) do
+    previous_edge = fetch_session_edge(event)
+    new_edge = edge_tuple(join.device_uid, join.interface_uid, event.peer_asn)
 
-    edge_existed_before? =
-      edge_present?(join.device_uid, join.interface_uid, event.peer_asn)
+    new_edge_existed_before? =
+      new_edge != nil and edge_present?(join.device_uid, join.interface_uid, event.peer_asn)
 
     unknown_or_down_since =
       if event.state == "up", do: nil, else: event.timestamp
@@ -591,7 +729,7 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
     # - Peer Up (state == "up", confidence == "live") clears unknown_or_down_since to NULL.
     # - Peer Down preserves an existing unknown_or_down_since so the continuous 7-day
     #   retirement clock is never reset by repeated down/unknown transitions.
-    %{rows: _} =
+    %{num_rows: num_rows} =
       Repo.query!(
         """
         INSERT INTO platform.bmp_peer_sessions (
@@ -609,6 +747,7 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
           last_reason_code,
           last_reason,
           connection_id,
+          last_stream_seq,
           unknown_or_down_since,
           device_uid,
           interface_uid,
@@ -620,7 +759,7 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
         VALUES (
           gen_random_uuid(),
           $1, $2, $3, $4, $5, $6, $7, $8, 'live',
-          $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $18
+          $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $19
         )
         ON CONFLICT (router_ip, peer_type, peer_distinguisher, peer_ip, peer_asn)
         DO UPDATE SET
@@ -632,6 +771,7 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
           last_reason_code = EXCLUDED.last_reason_code,
           last_reason = EXCLUDED.last_reason,
           connection_id = EXCLUDED.connection_id,
+          last_stream_seq = EXCLUDED.last_stream_seq,
           unknown_or_down_since = CASE
             WHEN EXCLUDED.state = 'up' THEN NULL
             ELSE COALESCE(platform.bmp_peer_sessions.unknown_or_down_since, EXCLUDED.unknown_or_down_since)
@@ -641,6 +781,16 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
           interface_join_status = EXCLUDED.interface_join_status,
           interface_join_candidates = EXCLUDED.interface_join_candidates,
           updated_at = EXCLUDED.updated_at
+        WHERE EXCLUDED.connection_id <> platform.bmp_peer_sessions.connection_id
+           OR (
+             EXCLUDED.last_stream_seq IS NOT NULL
+             AND platform.bmp_peer_sessions.last_stream_seq IS NOT NULL
+             AND EXCLUDED.last_stream_seq >= platform.bmp_peer_sessions.last_stream_seq
+           )
+           OR (
+             (EXCLUDED.last_stream_seq IS NULL OR platform.bmp_peer_sessions.last_stream_seq IS NULL)
+             AND EXCLUDED.last_transition_at >= platform.bmp_peer_sessions.last_transition_at
+           )
         """,
         [
           event.router_ip,
@@ -655,6 +805,7 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
           event.reason_code,
           event.reason,
           event.connection_id,
+          event.stream_seq,
           unknown_or_down_since,
           join.device_uid,
           join.interface_uid,
@@ -664,10 +815,60 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
         ]
       )
 
-    if not edge_existed_before? and is_binary(join.device_uid) and is_binary(join.interface_uid) do
-      join.device_uid
+    if num_rows == 0 do
+      :discarded
+    else
+      devices =
+        []
+        |> maybe_add_new_edge_device(new_edge, new_edge_existed_before?)
+        |> maybe_add_retired_edge_device(previous_edge, new_edge)
+        |> Enum.uniq()
+
+      {:applied, devices}
     end
   end
+
+  defp fetch_session_edge(event) do
+    case Repo.one(
+           from(s in PeerSession,
+             where:
+               s.router_ip == ^event.router_ip and
+                 s.peer_type == ^event.peer_type and
+                 s.peer_distinguisher == ^event.peer_distinguisher and
+                 s.peer_ip == ^event.peer_ip and
+                 s.peer_asn == ^event.peer_asn,
+             select: {s.device_uid, s.interface_uid, s.peer_asn}
+           )
+         ) do
+      {device_uid, interface_uid, peer_asn} -> edge_tuple(device_uid, interface_uid, peer_asn)
+      nil -> nil
+    end
+  end
+
+  defp maybe_add_new_edge_device(devices, {device_uid, _interface_uid, _peer_asn}, false),
+    do: [device_uid | devices]
+
+  defp maybe_add_new_edge_device(devices, _new_edge, _existed?), do: devices
+
+  defp maybe_add_retired_edge_device(devices, nil, _new_edge), do: devices
+  defp maybe_add_retired_edge_device(devices, same, same), do: devices
+
+  defp maybe_add_retired_edge_device(devices, {device_uid, interface_uid, peer_asn}, _new_edge) do
+    if edge_present?(device_uid, interface_uid, peer_asn) do
+      devices
+    else
+      [device_uid | devices]
+    end
+  end
+
+  defp edge_tuple(device_uid, interface_uid, peer_asn)
+       when is_binary(device_uid) and device_uid != "" and is_binary(interface_uid) and
+              interface_uid != "" and
+              is_integer(peer_asn) do
+    {device_uid, interface_uid, peer_asn}
+  end
+
+  defp edge_tuple(_, _, _), do: nil
 
   defp delete_sessions_for_devices([]), do: []
 
@@ -703,7 +904,8 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
           AND NOT EXISTS (
             SELECT 1
             FROM platform.ocsf_devices AS d
-            WHERE d.uid = s.device_uid AND d.deleted_at IS NULL
+            WHERE d.uid = s.device_uid
+              AND (d.deleted_at IS NULL OR d.deleted_reason = 'merged')
           )
         RETURNING s.device_uid, s.interface_uid, s.peer_asn
         """,
@@ -768,6 +970,16 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
       true -> cur
     end
   end
+
+  defp event_seen_at(event, now) do
+    case Map.get(event, :received_at) do
+      %DateTime{} = dt -> dt
+      _ -> now
+    end
+  end
+
+  defp parse_optional_datetime(%DateTime{} = dt), do: dt
+  defp parse_optional_datetime(_), do: nil
 
   defp max_datetime(a, b) do
     if DateTime.before?(a, b), do: b, else: a
