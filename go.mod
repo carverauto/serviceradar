@@ -11,7 +11,7 @@ require (
 	github.com/bluenviron/gortsplib/v5 v5.7.0
 	github.com/bluenviron/mediacommon/v2 v2.10.1
 	github.com/charmbracelet/bubbles v1.0.1
-	github.com/charmbracelet/bubbletea v1.3.10
+	github.com/charmbracelet/bubbletea v1.3.11
 	github.com/charmbracelet/lipgloss v1.1.0
 	github.com/cilium/ebpf v0.22.0
 	github.com/google/osv-scalibr v0.5.4
