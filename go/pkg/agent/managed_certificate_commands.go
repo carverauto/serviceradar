@@ -13,8 +13,11 @@ import (
 )
 
 const (
-	commandTypeCertificatePrepare = "certificates.prepare"
-	commandTypeCertificateInstall = "certificates.install"
+	commandTypeCertificatePrepare          = "certificates.prepare"
+	commandTypeCertificateInstall          = "certificates.install"
+	managedCertificatePolicyRPCTimeout     = 8 * time.Second
+	managedCertificatePolicyInstallTimeout = 15 * time.Second
+	managedCertificatePolicySlowWarn       = 4 * time.Second
 )
 
 func (p *PushLoop) handleManagedCertificateCommand(ctx context.Context, cmd *proto.CommandRequest, sender *controlStreamSender) {
@@ -106,18 +109,39 @@ func (p *PushLoop) refreshManagedCertificatePolicy(ctx context.Context) error {
 		}
 		return err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
-	defer cancel()
+	rpcStart := time.Now()
+	rpcCtx, rpcCancel := context.WithTimeout(ctx, managedCertificatePolicyRPCTimeout)
+	defer rpcCancel()
 	observed := localReceiverFingerprintHeader()
 	if observed != "" {
-		ctx = metadata.AppendToOutgoingContext(ctx, "x-serviceradar-observed-certs", observed)
+		rpcCtx = metadata.AppendToOutgoingContext(rpcCtx, "x-serviceradar-observed-certs", observed)
 	}
-	response, trailer, err := p.gateway.GetCertificatePolicy(ctx, &proto.CertificatePolicyRequest{})
+	response, trailer, err := p.gateway.GetCertificatePolicy(rpcCtx, &proto.CertificatePolicyRequest{})
+	rpcElapsed := time.Since(rpcStart)
 	if err != nil {
+		p.logger.Warn().
+			Err(err).
+			Dur("rpc_elapsed", rpcElapsed).
+			Msg("Managed certificate policy RPC failed")
 		return err
 	}
-	if _, err = InstallManagedCertificatePolicy(ctx, ManagedCertificatePolicyEnvelope{Payload: response.GetPayload(), Signature: response.GetSignature()}); err != nil {
+	installStart := time.Now()
+	installCtx, installCancel := context.WithTimeout(ctx, managedCertificatePolicyInstallTimeout)
+	defer installCancel()
+	if _, err = InstallManagedCertificatePolicy(installCtx, ManagedCertificatePolicyEnvelope{Payload: response.GetPayload(), Signature: response.GetSignature()}); err != nil {
+		p.logger.Warn().
+			Err(err).
+			Dur("rpc_elapsed", rpcElapsed).
+			Dur("install_elapsed", time.Since(installStart)).
+			Msg("Managed certificate policy updater failed")
 		return err
+	}
+	installElapsed := time.Since(installStart)
+	if installElapsed >= managedCertificatePolicySlowWarn {
+		p.logger.Warn().
+			Dur("rpc_elapsed", rpcElapsed).
+			Dur("install_elapsed", installElapsed).
+			Msg("Managed certificate policy install was slow")
 	}
 	ackLocalReceiverFingerprints(strings.Join(trailer.Get("x-serviceradar-recorded-certs"), ","))
 	return nil

@@ -24,7 +24,9 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 
 	"github.com/carverauto/serviceradar/go/pkg/agent"
 	agentaddon "github.com/carverauto/serviceradar/go/pkg/agent/addon"
@@ -62,7 +64,8 @@ func run(args []string) error {
 		return fmt.Errorf("%w: %w", errInvalidUsage, err)
 	}
 
-	ctx := context.Background()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 
 	switch {
 	case opts.ManagedCertificates != "":
