@@ -62,25 +62,10 @@ defmodule ServiceRadarWebNGWeb.Auth.OIDCClient do
   def authorize_url(opts \\ []) do
     with {:ok, config} <- get_config(),
          {:ok, metadata} <- fetch_discovery_metadata(config.discovery_url) do
-      case PalisadeOIDC.authorize_url(
-             to_palisade_config(config),
-             Keyword.put(opts, :metadata, metadata)
-           ) do
-        {:ok, _url, _session} = ok ->
-          ok
-
-        {:error, reason} when reason in @endpoint_policy_errors ->
-          {:error, :discovery_failed}
-
-        {:error, {:missing_metadata_fields, _missing}} ->
-          {:error, :discovery_failed}
-
-        {:error, {:invalid_endpoint, _field, _reason}} ->
-          {:error, :discovery_failed}
-
-        {:error, _reason} = error ->
-          error
-      end
+      config
+      |> to_palisade_config()
+      |> PalisadeOIDC.authorize_url(Keyword.put(opts, :metadata, metadata))
+      |> normalize_endpoint_error(:discovery_failed)
     end
   end
 
@@ -101,27 +86,10 @@ defmodule ServiceRadarWebNGWeb.Auth.OIDCClient do
         |> Keyword.put(:metadata, metadata)
         |> maybe_put_http_poster()
 
-      case PalisadeOIDC.exchange_code(
-             to_palisade_config(config),
-             code,
-             Keyword.get(opts, :code_verifier),
-             exchange_opts
-           ) do
-        {:ok, _tokens} = ok ->
-          ok
-
-        {:error, reason} when reason in @endpoint_policy_errors ->
-          {:error, :token_exchange_failed}
-
-        {:error, {:missing_metadata_fields, _missing}} ->
-          {:error, :token_exchange_failed}
-
-        {:error, {:invalid_endpoint, _field, _reason}} ->
-          {:error, :token_exchange_failed}
-
-        {:error, _reason} = error ->
-          error
-      end
+      config
+      |> to_palisade_config()
+      |> PalisadeOIDC.exchange_code(code, Keyword.get(opts, :code_verifier), exchange_opts)
+      |> normalize_endpoint_error(:token_exchange_failed)
     end
   end
 
@@ -136,22 +104,10 @@ defmodule ServiceRadarWebNGWeb.Auth.OIDCClient do
          {:ok, metadata} <- fetch_discovery_metadata(config.discovery_url) do
       refresh_opts = maybe_put_http_poster(metadata: metadata)
 
-      case PalisadeOIDC.refresh_tokens(to_palisade_config(config), refresh_token, refresh_opts) do
-        {:ok, _tokens} = ok ->
-          ok
-
-        {:error, reason} when reason in @endpoint_policy_errors ->
-          {:error, :token_exchange_failed}
-
-        {:error, {:missing_metadata_fields, _missing}} ->
-          {:error, :token_exchange_failed}
-
-        {:error, {:invalid_endpoint, _field, _reason}} ->
-          {:error, :token_exchange_failed}
-
-        {:error, _reason} = error ->
-          error
-      end
+      config
+      |> to_palisade_config()
+      |> PalisadeOIDC.refresh_tokens(refresh_token, refresh_opts)
+      |> normalize_endpoint_error(:token_exchange_failed)
     end
   end
 
@@ -272,6 +228,22 @@ defmodule ServiceRadarWebNGWeb.Auth.OIDCClient do
     case OIDCStrategy.get_config() do
       nil -> {:error, :oidc_not_configured}
       config -> {:ok, config}
+    end
+  end
+
+  defp normalize_endpoint_error(result, failure_atom) do
+    case result do
+      {:error, reason} when reason in @endpoint_policy_errors ->
+        {:error, failure_atom}
+
+      {:error, {:missing_metadata_fields, _missing}} ->
+        {:error, failure_atom}
+
+      {:error, {:invalid_endpoint, _field, _reason}} ->
+        {:error, failure_atom}
+
+      other ->
+        other
     end
   end
 
