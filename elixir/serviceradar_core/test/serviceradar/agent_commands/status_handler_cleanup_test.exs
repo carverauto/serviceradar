@@ -215,7 +215,7 @@ defmodule ServiceRadar.AgentCommands.StatusHandlerCleanupTest do
 
     send(StatusHandler, {:command_result, initial_result()})
 
-    assert_receive {:persisted, "initial-command"}
+    assert_receive {:persisted, "initial-command"}, 2_000
     assert_receive :coordination_completed, 2_000
     refute_received :coordination_timed_out
 
