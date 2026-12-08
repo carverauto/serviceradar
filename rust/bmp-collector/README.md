@@ -1,8 +1,9 @@
 # serviceradar-bmp-collector
 
 The Rust adapter backs the Bazel BMP collector image used by Helm and Docker
-Compose. It accepts BMP v3 and publishes route events to NATS JetStream before
-EventWriter persists them.
+Compose. It accepts BMP v3 and publishes route-monitoring updates, Peer Up/Down
+notifications, and router connection lifecycle events to the `ARANCINI_CAUSAL`
+NATS JetStream stream.
 
 The default admission limits are 16 simultaneous sessions, an effective
 256 KiB frame ceiling, and a 30-second absolute read deadline per frame.
@@ -20,6 +21,40 @@ Add-Path inputs. The collector rejects the whole message before materializing
 per-prefix updates. Prefix parsing itself still occurs in the bounded BGP
 message decoder. Valid IPv4/IPv6 announcements and withdrawals retain their
 existing JSON and subject contracts.
+
+On startup and stream reconciliation, the collector ensures `ARANCINI_CAUSAL`
+covers three subject families (preserving any additional configured or existing
+stream subjects):
+
+- Route updates under `subject_prefix` (default `arancini.updates`, wildcard
+  `arancini.updates.>`): `<subject_prefix>.<router_ip>.<peer_asn>.<afi>_<safi>`.
+- Peer Up and Peer Down notifications under `peers_subject_prefix` (default
+  `arancini.peers`, wildcard `arancini.peers.>`):
+  `<peers_subject_prefix>.<router_ip>.<peer_asn>`, carrying `router_addr`,
+  `peer_type`, `peer_distinguisher`, `peer_addr`, `peer_bgp_id`, `peer_asn`,
+  optional `local_asn` (extracted from the Peer Up sent OPEN when present),
+  `state` (`"up"` or `"down"`), optional `reason_code` and `reason` (on Peer
+  Down), `timestamp`, and `connection_id`.
+- Router connection lifecycle events under `routers_subject_prefix` (default
+  `arancini.routers`, wildcard `arancini.routers.>`):
+  `<routers_subject_prefix>.<router_ip>`, carrying `router_addr`, `state`,
+  `event`, `connection_id` (a UUID v4 generated per accepted TCP connection),
+  and `timestamp`. A session emits `connected` on BMP Initiation, periodic
+  liveness heartbeats (`state: "connected"`, `event: "heartbeat"`) every
+  `router_heartbeat_interval_secs` (default `30`, integer `1..=3600`), and
+  `disconnected` on BMP Termination or connection loss after Initiation.
+
+Subject `<router_ip>` tokens encode IPv4 as `v4_<a>_<b>_<c>_<d>` (including
+IPv4-mapped IPv6 addresses) and IPv6 as `v6_<hex_segments>`.
+
+Each accepted TCP session maintains an in-memory per-session prefix table
+(`NormalizedMemoryStore`, wrapping arancini-lib's `MemoryStore` with IPv4
+address normalization). All route announcements pass through so re-announcements
+and path or attribute changes are never suppressed, while withdrawals publish
+only for prefixes currently tracked in that session's store. On Peer Down, the
+collector publishes the Peer Down event to `arancini.peers.>` first and then
+emits synthetic withdrawals (`synthetic: true`) to `arancini.updates.>` for each
+tracked prefix of that peer.
 
 All publisher clones share limits of 1,000 messages and 4 MiB of serialized
 payload per one-second window. Retries consume the same limits. Bursts wait
@@ -77,9 +112,12 @@ briefly: routers reconnect and replay their RIB once the new pod is ready.
 Set `max_connections`, `max_frame_size_bytes`, and `read_timeout_secs` for the
 available memory and router workload. Default frame storage is bounded by
 16 * 256 KiB = 4 MiB, leaving headroom under the chart's 512 MiB limit for
-prefix decoding, published updates, NATS, and runtime overhead. Increasing
-`max_connections` requires accounting for the additional decoded collections
-and runtime overhead in the memory limit. Configuring frames above 256 KiB
+prefix decoding, published updates, NATS, runtime overhead, and each session's
+in-memory `NormalizedMemoryStore` prefix table. Because each accepted session
+tracks announced prefixes per `(router, peer, pre/post-policy)` to emit
+synthetic withdrawals on Peer Down, memory usage grows with active routing table
+sizes across concurrent sessions; size pod memory limits accordingly for
+full-table peers or higher `max_connections`. Configuring frames above 256 KiB
 does not raise the hard decoder ceiling.
 
 Prometheus counters are served at `/metrics` on `metrics_addr` (default

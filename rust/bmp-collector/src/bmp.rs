@@ -79,6 +79,9 @@ impl StateStore for NormalizedMemoryStore {
         peer_addr: &std::net::IpAddr,
         update: &Update,
     ) -> bool {
+        // Arancini's MemoryStore keys only on (prefix, len, post_policy, adj_rib_out),
+        // not path/attributes, so always emit announcements to preserve path changes
+        // while keeping present-only filtering for withdrawals.
         let changed =
             self.inner
                 .update(&map_to_ipv6(*router_addr), &map_to_ipv6(*peer_addr), update);
@@ -185,6 +188,9 @@ pub async fn process_bmp_message<T: StateStore, S: UpdateSender + BmpEventSender
                 "{socket}: PeerDownNotification: {}. Reason: {:?}",
                 metadata.peer_addr, reason
             );
+            // Publish Peer Down before synthetic withdraws so downstream consumers
+            // observe the session drop immediately rather than waiting behind a
+            // rate-limited full-table withdraw burst.
             let event = peer_down_payload(socket.ip(), &header, reason, connection_id, Utc::now());
             tx.send_peer_event(socket.ip(), event)
                 .await

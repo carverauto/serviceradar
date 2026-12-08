@@ -35,13 +35,13 @@ In addition to flow-derived AS data, ServiceRadar deploys a dedicated **BMP coll
 
 The BMP collector:
 - Listens for BMP sessions over **TCP 11019** (`listen_addr`, default `0.0.0.0:11019`).
-- Publishes BMP updates to a JetStream stream named **`ARANCINI_CAUSAL`** (`stream_name`).
-- Uses the subject prefix **`arancini.updates`**, so the stream covers `arancini.updates.>`.
+- Publishes BMP telemetry to a JetStream stream named **`ARANCINI_CAUSAL`** (`stream_name`).
+- Uses the subject prefixes **`arancini.updates`** (route updates, including synthetic withdrawals on Peer Down), **`arancini.peers`** (Peer Up/Down notifications), and **`arancini.routers`** (router connection lifecycle and heartbeats), so `ARANCINI_CAUSAL` covers `arancini.updates.>`, `arancini.peers.>`, and `arancini.routers.>` (see `rust/bmp-collector/README.md` for payload schemas, per-session state, and config keys).
 - Connects to NATS with mTLS by default.
 
 Point a router's BMP station configuration at the collector's TCP 11019 endpoint to stream routing updates.
 
-What can be verified from the code today: BMP updates land in the `ARANCINI_CAUSAL` JetStream stream under `arancini.updates.>`. Routing events (`bmp_routing_events`, queried as `in:bmp_events`) are stored in the StarRocks warehouse when it is enabled and in CNPG when it is not. The warehouse table and retention contract is in `k8s/starrocks/README.md`. Whether and how those updates are joined into the `bgp_routing_info` table is not confirmed here — the BGP dashboard and `bgp_routing_info` queries described below are populated from NetFlow/IPFIX exports.
+What can be verified from the code today: BMP route updates land in `ARANCINI_CAUSAL` under `arancini.updates.>`, Peer Up/Down notifications under `arancini.peers.>`, and router connection lifecycle events under `arancini.routers.>`. Routing events (`bmp_routing_events`, queried as `in:bmp_events`) are stored in the StarRocks warehouse when it is enabled and in CNPG when it is not. The warehouse table and retention contract is in `k8s/starrocks/README.md`. Whether and how those updates are joined into the `bgp_routing_info` table is not confirmed here — the BGP dashboard and `bgp_routing_info` queries described below are populated from NetFlow/IPFIX exports.
 
 ## BGP Data Model
 
