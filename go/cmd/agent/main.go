@@ -304,7 +304,10 @@ func shutdownGracefully(
 			log.Warn().Err(err).Msg("Push loop stop did not complete before timeout")
 		}
 		select {
-		case <-errChan:
+		case err := <-errChan:
+			if err != nil && !errors.Is(err, context.Canceled) {
+				log.Debug().Err(err).Msg("Push loop exited with error during shutdown")
+			}
 		case <-shutdownCtx.Done():
 			return
 		}

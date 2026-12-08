@@ -38,7 +38,7 @@ func TestFingerprintEventToDiscoveredDeviceTCP(t *testing.T) {
 		InterfaceName:      "en0",
 		ObservedAtUnixNano: observed.UnixNano(),
 		Evidence: &netprobepb.FingerprintEvent_Tcp{
-			Tcp: &netprobepb.TcpFingerprint{
+			Tcp: &netprobepb.TcpFingerprint{ //nolint:staticcheck // SA1019: covers legacy proto field during migration window
 				Signature:  "64240:64:1:60:M1460,S,T,N,W7",
 				OsFamily:   "linux",
 				OsName:     "Linux 5.x",
@@ -102,7 +102,7 @@ func TestFingerprintEventToDiscoveredDeviceTLSAndHTTP(t *testing.T) {
 			event: &netprobepb.FingerprintEvent{
 				Ip: "192.0.2.20",
 				Evidence: &netprobepb.FingerprintEvent_Tls{
-					Tls: &netprobepb.TlsFingerprint{
+					Tls: &netprobepb.TlsFingerprint{ //nolint:staticcheck // SA1019: covers legacy proto field during migration window
 						Ja4:         "t13d1516h2_8daaf6152771_b0da82dd1658",
 						Ja4S:        "t130200_1301_a56c5b993250",
 						SniRedacted: "example.invalid",
@@ -121,7 +121,7 @@ func TestFingerprintEventToDiscoveredDeviceTLSAndHTTP(t *testing.T) {
 			event: &netprobepb.FingerprintEvent{
 				Ip: "192.0.2.30",
 				Evidence: &netprobepb.FingerprintEvent_Http{
-					Http: &netprobepb.HttpFingerprint{
+					Http: &netprobepb.HttpFingerprint{ //nolint:staticcheck // SA1019: covers legacy proto field during migration window
 						UserAgent:      "curl/8.7.1",
 						Server:         "nginx",
 						AcceptLanguage: "en-US",
@@ -212,7 +212,7 @@ func TestFingerprintEventsToResults(t *testing.T) {
 		{
 			Ip: "192.0.2.40",
 			Evidence: &netprobepb.FingerprintEvent_Http{
-				Http: &netprobepb.HttpFingerprint{Server: "apache"},
+				Http: &netprobepb.HttpFingerprint{Server: "apache"}, //nolint:staticcheck // SA1019: covers legacy proto field during migration window
 			},
 		},
 	}, TranslationOptions{AgentID: "agent-a", GatewayID: "gateway-a"})

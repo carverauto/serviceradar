@@ -118,7 +118,8 @@ func TestBeginRecoveryExcludesResolutionUntilDurableHold(t *testing.T) {
 	select {
 	case err := <-resolved:
 		close(release)
-		<-done
+		doneErr := <-done
+		_ = doneErr
 		t.Fatal("resolution crossed freeze-to-hold window", err)
 	case <-time.After(20 * time.Millisecond):
 	}

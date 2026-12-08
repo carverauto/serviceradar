@@ -257,7 +257,8 @@ func waitForAsyncErr(ch <-chan error, within time.Duration) bool {
 	timer := time.NewTimer(within)
 	defer timer.Stop()
 	select {
-	case <-ch:
+	case err := <-ch:
+		_ = err
 		return true
 	case <-timer.C:
 		return false
