@@ -31,6 +31,13 @@ All notable changes to palisade are recorded here. The project follows
 - `jose ~> 1.11.13`, `jason ~> 1.2`, and `ex_doc ~> 0.34` (dev) dependencies;
   `req` constraint widened to `~> 0.6 or ~> 0.7`.
 
+### Fixed
+
+- A JWKS refresh that fails keeps the previously cached keys.
+- Link-local IPv6 checks cover the whole `fe80::/10` range.
+- Redirect URI port checks read the port from the authority, so a port
+  inside the path or query does not count.
+
 ## 0.2.0
 
 ### Added
