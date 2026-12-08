@@ -401,7 +401,7 @@ defmodule ServiceRadarWebNGWeb.Auth.OIDCClientTest do
 
     test "rejects alg=none, wrong issuer, wrong audience, and mismatched nonce", %{jwk: jwk} do
       none_header = %{"alg" => "none", "typ" => "JWT"} |> Jason.encode!() |> Base.url_encode64(padding: false)
-      payload = base_claims(%{}) |> Jason.encode!() |> Base.url_encode64(padding: false)
+      payload = %{} |> base_claims() |> Jason.encode!() |> Base.url_encode64(padding: false)
       none_token = "#{none_header}.#{payload}.sig"
 
       assert {:error, :disallowed_algorithm} = OIDCClient.verify_id_token(none_token, nonce: "test-nonce")
