@@ -77,7 +77,7 @@ ignores_for() {
       #   by 2027-02-17.
       echo RUSTSEC-2026-0555
       # humantime 2.4.0 (unmaintained; no vulnerability reported): only zen-expression
-      #   requires it, through zen-engine's latest release (2.1.7).
+      #   requires it, through zen-engine's latest release (2.1.8).
       #   https://rustsec.org/advisories/RUSTSEC-2026-0542 . Accepted 2026-11-17; review
       #   by 2027-02-17, and remove once a zen-engine release drops it.
       echo RUSTSEC-2026-0542
