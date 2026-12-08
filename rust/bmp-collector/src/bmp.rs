@@ -79,12 +79,14 @@ impl StateStore for NormalizedMemoryStore {
         peer_addr: &std::net::IpAddr,
         update: &Update,
     ) -> bool {
-        self.inner
-            .update(&map_to_ipv6(*router_addr), &map_to_ipv6(*peer_addr), update)
+        let changed =
+            self.inner
+                .update(&map_to_ipv6(*router_addr), &map_to_ipv6(*peer_addr), update);
+        update.announced || changed
     }
 }
 
-pub async fn process_bmp_message<T: StateStore, S: UpdateSender + BmpEventSender + Clone>(
+pub async fn process_bmp_message<T: StateStore, S: UpdateSender + BmpEventSender>(
     state: Option<AsyncState<T>>,
     tx: S,
     socket: SocketAddr,
@@ -135,19 +137,19 @@ pub async fn process_bmp_message<T: StateStore, S: UpdateSender + BmpEventSender
                 connection_id,
                 Utc::now(),
             );
-            peer_up_notification(state, tx.clone(), metadata.clone(), body)
-                .await
-                .with_context(|| {
-                    format!(
-                        "{socket}: PeerUpNotification processing failed for peer {}",
-                        metadata.peer_addr
-                    )
-                })?;
             tx.send_peer_event(socket.ip(), event)
                 .await
                 .with_context(|| {
                     format!(
                         "{socket}: failed publishing BMP Peer Up event for peer {}",
+                        metadata.peer_addr
+                    )
+                })?;
+            peer_up_notification(state, tx, metadata.clone(), body)
+                .await
+                .with_context(|| {
+                    format!(
+                        "{socket}: PeerUpNotification processing failed for peer {}",
                         metadata.peer_addr
                     )
                 })?;
@@ -183,20 +185,20 @@ pub async fn process_bmp_message<T: StateStore, S: UpdateSender + BmpEventSender
                 "{socket}: PeerDownNotification: {}. Reason: {:?}",
                 metadata.peer_addr, reason
             );
-            peer_down_notification(state, tx.clone(), metadata.clone(), body)
-                .await
-                .with_context(|| {
-                    format!(
-                        "{socket}: PeerDownNotification processing failed for peer {}",
-                        metadata.peer_addr
-                    )
-                })?;
             let event = peer_down_payload(socket.ip(), &header, reason, connection_id, Utc::now());
             tx.send_peer_event(socket.ip(), event)
                 .await
                 .with_context(|| {
                     format!(
                         "{socket}: failed publishing BMP Peer Down event for peer {}",
+                        metadata.peer_addr
+                    )
+                })?;
+            peer_down_notification(state, tx, metadata.clone(), body)
+                .await
+                .with_context(|| {
+                    format!(
+                        "{socket}: PeerDownNotification processing failed for peer {}",
                         metadata.peer_addr
                     )
                 })?;
@@ -600,6 +602,7 @@ mod tests {
         updates: tokio::sync::mpsc::Sender<arancini_lib::update::Update>,
         peers: tokio::sync::mpsc::Sender<(std::net::IpAddr, crate::model::PeerEventPayload)>,
         routers: tokio::sync::mpsc::Sender<(std::net::IpAddr, crate::model::RouterEventPayload)>,
+        order: tokio::sync::mpsc::UnboundedSender<String>,
     }
 
     impl UpdateSender for TestSink {
@@ -608,10 +611,19 @@ mod tests {
             update: arancini_lib::update::Update,
         ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + 'a>> {
             Box::pin(async move {
+                let kind = if update.synthetic {
+                    "update:synthetic_withdraw"
+                } else if update.announced {
+                    "update:announce"
+                } else {
+                    "update:withdraw"
+                };
                 self.updates
                     .send(update)
                     .await
-                    .map_err(|err| anyhow::anyhow!("{err}"))
+                    .map_err(|err| anyhow::anyhow!("{err}"))?;
+                let _ = self.order.send(kind.to_string());
+                Ok(())
             })
         }
     }
@@ -623,10 +635,13 @@ mod tests {
             event: crate::model::PeerEventPayload,
         ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + 'a>> {
             Box::pin(async move {
+                let kind = format!("peer:{}", event.state);
                 self.peers
                     .send((router_addr, event))
                     .await
-                    .map_err(|err| anyhow::anyhow!("{err}"))
+                    .map_err(|err| anyhow::anyhow!("{err}"))?;
+                let _ = self.order.send(kind);
+                Ok(())
             })
         }
 
@@ -636,10 +651,13 @@ mod tests {
             event: crate::model::RouterEventPayload,
         ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + 'a>> {
             Box::pin(async move {
+                let kind = format!("router:{}", event.event);
                 self.routers
                     .send((router_addr, event))
                     .await
-                    .map_err(|err| anyhow::anyhow!("{err}"))
+                    .map_err(|err| anyhow::anyhow!("{err}"))?;
+                let _ = self.order.send(kind);
+                Ok(())
             })
         }
     }
@@ -648,24 +666,38 @@ mod tests {
         updates: tokio::sync::mpsc::Receiver<arancini_lib::update::Update>,
         peers: tokio::sync::mpsc::Receiver<(std::net::IpAddr, crate::model::PeerEventPayload)>,
         routers: tokio::sync::mpsc::Receiver<(std::net::IpAddr, crate::model::RouterEventPayload)>,
+        order: tokio::sync::mpsc::UnboundedReceiver<String>,
     }
 
     fn test_sink(update_cap: usize) -> (TestSink, TestReceivers) {
         let (updates_tx, updates_rx) = tokio::sync::mpsc::channel(update_cap);
         let (peers_tx, peers_rx) = tokio::sync::mpsc::channel(32);
         let (routers_tx, routers_rx) = tokio::sync::mpsc::channel(32);
+        let (order_tx, order_rx) = tokio::sync::mpsc::unbounded_channel();
         (
             TestSink {
                 updates: updates_tx,
                 peers: peers_tx,
                 routers: routers_tx,
+                order: order_tx,
             },
             TestReceivers {
                 updates: updates_rx,
                 peers: peers_rx,
                 routers: routers_rx,
+                order: order_rx,
             },
         )
+    }
+
+    fn as_path_attr(asns: &[u32]) -> Vec<u8> {
+        let mut value = vec![2, asns.len() as u8];
+        for asn in asns {
+            value.extend_from_slice(&asn.to_be_bytes());
+        }
+        let mut attr = vec![0x40, 2, value.len() as u8];
+        attr.extend_from_slice(&value);
+        attr
     }
 
     fn bgp_open_bytes(header_asn: u16, four_byte_asn: Option<u32>, bgp_id: [u8; 4]) -> Vec<u8> {
@@ -896,11 +928,19 @@ mod tests {
         assert!(announced.announced);
         assert!(!announced.synthetic);
 
-        // Peer Down produces both a synthetic withdraw via MemoryStore and a peer-down event.
+        // Peer Down publishes the peer-down event before synthetic withdraws.
+        while rx_all.order.try_recv().is_ok() {}
         let mut peer_down = peer_down_frame(1, 0x0000_fc00_0000_0064, [192, 0, 2, 2], 64_512, 4);
         process_bmp_message(state.clone(), tx.clone(), socket, "conn-1", &mut peer_down)
             .await
             .unwrap();
+
+        assert_eq!(rx_all.order.try_recv().unwrap(), "peer:down");
+        assert_eq!(
+            rx_all.order.try_recv().unwrap(),
+            "update:synthetic_withdraw"
+        );
+        assert!(rx_all.order.try_recv().is_err());
 
         let withdraw = rx_all.updates.try_recv().unwrap();
         assert!(!withdraw.announced);
@@ -927,6 +967,126 @@ mod tests {
         assert_eq!(disconnected.state, "disconnected");
         assert_eq!(disconnected.event, "disconnected");
         assert_eq!(disconnected.connection_id, "conn-1");
+    }
+
+    #[tokio::test]
+    async fn reannouncements_publish_path_changes_while_preserving_withdraw_filter_and_single_synthetic_withdraw()
+     {
+        use arancini_lib::state::new_state;
+
+        let socket = "192.0.2.1:11019".parse().unwrap();
+        let state = Some(new_state(NormalizedMemoryStore::new()));
+        let (tx, mut rx_all) = test_sink(32);
+
+        let sent_open = bgp_open_bytes(64_500, None, [192, 0, 2, 1]);
+        let recv_open = bgp_open_bytes(64_512, None, [192, 0, 2, 2]);
+        let mut peer_up = peer_up_frame(0, 0, [192, 0, 2, 2], 64_512, &sent_open, &recv_open);
+        process_bmp_message(state.clone(), tx.clone(), socket, "conn-2", &mut peer_up)
+            .await
+            .unwrap();
+        let _ = rx_all.peers.try_recv().unwrap();
+
+        let prefix = [24, 198, 51, 100];
+        let mut first = route_frame(&prefix, &[], &as_path_attr(&[64_512]));
+        process_bmp_message(state.clone(), tx.clone(), socket, "conn-2", &mut first)
+            .await
+            .unwrap();
+
+        let mut reannounced = route_frame(&prefix, &[], &as_path_attr(&[64_513, 64_512]));
+        process_bmp_message(
+            state.clone(),
+            tx.clone(),
+            socket,
+            "conn-2",
+            &mut reannounced,
+        )
+        .await
+        .unwrap();
+
+        let first_update = rx_all.updates.try_recv().unwrap();
+        assert!(first_update.announced);
+        assert_eq!(first_update.attrs.as_path, vec![64_512]);
+
+        let second_update = rx_all.updates.try_recv().unwrap();
+        assert!(second_update.announced);
+        assert_eq!(second_update.attrs.as_path, vec![64_513, 64_512]);
+        assert!(rx_all.updates.try_recv().is_err());
+
+        // Withdraw of an untracked prefix stays filtered; withdraw of a tracked prefix is emitted once.
+        let other_prefix = [24, 203, 0, 113];
+        let mut untracked_withdraw = route_frame(&[], &other_prefix, &[]);
+        process_bmp_message(
+            state.clone(),
+            tx.clone(),
+            socket,
+            "conn-2",
+            &mut untracked_withdraw,
+        )
+        .await
+        .unwrap();
+        assert!(rx_all.updates.try_recv().is_err());
+
+        let mut tracked_announce = route_frame(&other_prefix, &[], &as_path_attr(&[64_512]));
+        process_bmp_message(
+            state.clone(),
+            tx.clone(),
+            socket,
+            "conn-2",
+            &mut tracked_announce,
+        )
+        .await
+        .unwrap();
+        assert!(rx_all.updates.try_recv().unwrap().announced);
+
+        let mut tracked_withdraw = route_frame(&[], &other_prefix, &[]);
+        process_bmp_message(
+            state.clone(),
+            tx.clone(),
+            socket,
+            "conn-2",
+            &mut tracked_withdraw,
+        )
+        .await
+        .unwrap();
+        let explicit_withdraw = rx_all.updates.try_recv().unwrap();
+        assert!(!explicit_withdraw.announced);
+        assert!(!explicit_withdraw.synthetic);
+
+        let mut duplicate_withdraw = route_frame(&[], &other_prefix, &[]);
+        process_bmp_message(
+            state.clone(),
+            tx.clone(),
+            socket,
+            "conn-2",
+            &mut duplicate_withdraw,
+        )
+        .await
+        .unwrap();
+        assert!(rx_all.updates.try_recv().is_err());
+
+        // Peer Down emits peer-down first and a single synthetic withdraw for the re-announced prefix.
+        while rx_all.order.try_recv().is_ok() {}
+        let mut peer_down = peer_down_frame(0, 0, [192, 0, 2, 2], 64_512, 4);
+        process_bmp_message(state, tx, socket, "conn-2", &mut peer_down)
+            .await
+            .unwrap();
+
+        assert_eq!(rx_all.order.try_recv().unwrap(), "peer:down");
+        assert_eq!(
+            rx_all.order.try_recv().unwrap(),
+            "update:synthetic_withdraw"
+        );
+        assert!(rx_all.order.try_recv().is_err());
+
+        let synthetic = rx_all.updates.try_recv().unwrap();
+        assert!(!synthetic.announced);
+        assert!(synthetic.synthetic);
+        assert_eq!(
+            synthetic.prefix_addr,
+            "::ffff:198.51.100.0".parse::<std::net::IpAddr>().unwrap()
+        );
+        assert_eq!(synthetic.prefix_len, 24);
+        assert!(rx_all.updates.try_recv().is_err());
     }
 
     #[test]
