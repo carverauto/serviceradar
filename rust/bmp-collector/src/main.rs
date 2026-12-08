@@ -4,20 +4,24 @@ mod metrics;
 mod model;
 mod publisher;
 
+use crate::bmp::{BmpMessageOutcome, NormalizedMemoryStore};
 use crate::config::Config;
-use crate::publisher::Publisher;
+use crate::publisher::{BmpEventSender, Publisher};
 use anyhow::{Context, Result};
-use arancini_lib::state_store::memory::MemoryStore;
+use arancini_lib::sender::UpdateSender;
+use arancini_lib::state::new_state;
 use bytes::Bytes;
+use chrono::Utc;
 use clap::Parser;
 use log::{debug, error, info, warn};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::Semaphore;
-use tokio::time::{Duration, Instant, timeout, timeout_at};
+use tokio::sync::{Mutex, Semaphore};
+use tokio::time::{Duration, Instant, MissedTickBehavior, interval_at, timeout, timeout_at};
 
 const BMP_COMMON_HEADER_LEN: usize = 6;
 const BMP_MAX_MESSAGE_TYPE: u8 = 6;
@@ -126,24 +130,126 @@ async fn handle_connection(
     cfg: Arc<Config>,
     publisher: Publisher,
 ) -> Result<()> {
-    read_session(
+    run_connection_session(
         &mut stream,
         socket,
         cfg.max_frame_size_bytes,
         Duration::from_secs(cfg.read_timeout_secs),
         cfg.idle_timeout(),
+        cfg.router_heartbeat_interval(),
+        publisher,
+    )
+    .await
+}
+
+async fn run_connection_session<R, S>(
+    reader: &mut R,
+    socket: std::net::SocketAddr,
+    max_frame_size: usize,
+    frame_timeout: Duration,
+    idle_timeout: Option<Duration>,
+    heartbeat_interval: Duration,
+    sender: S,
+) -> Result<()>
+where
+    R: AsyncRead + Unpin,
+    S: UpdateSender + BmpEventSender + Clone + 'static,
+{
+    let connection_id = Arc::new(uuid::Uuid::new_v4().to_string());
+    let state = new_state(NormalizedMemoryStore::new());
+    let initiated = Arc::new(AtomicBool::new(false));
+    let terminated = Arc::new(AtomicBool::new(false));
+    let heartbeat_task: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>> =
+        Arc::new(Mutex::new(None));
+
+    let session_result = read_session(
+        reader,
+        socket,
+        max_frame_size,
+        frame_timeout,
+        idle_timeout,
         |mut bytes| {
-            let publisher = publisher.clone();
+            let sender = sender.clone();
+            let state = state.clone();
+            let connection_id = Arc::clone(&connection_id);
+            let initiated = Arc::clone(&initiated);
+            let terminated = Arc::clone(&terminated);
+            let heartbeat_task = Arc::clone(&heartbeat_task);
             async move {
-                bmp::process_bmp_message::<MemoryStore, Publisher>(
-                    None, publisher, socket, &mut bytes,
+                let outcome = bmp::process_bmp_message::<NormalizedMemoryStore, S>(
+                    Some(state),
+                    sender.clone(),
+                    socket,
+                    &connection_id,
+                    &mut bytes,
                 )
                 .await
-                .with_context(|| format!("{socket}: failed processing BMP message"))
+                .with_context(|| format!("{socket}: failed processing BMP message"))?;
+
+                match outcome {
+                    BmpMessageOutcome::Initiated => {
+                        if !initiated.swap(true, Ordering::AcqRel) {
+                            let handle = spawn_router_heartbeat(
+                                sender,
+                                socket,
+                                Arc::clone(&connection_id),
+                                heartbeat_interval,
+                            );
+                            *heartbeat_task.lock().await = Some(handle);
+                        }
+                    }
+                    BmpMessageOutcome::Terminated => {
+                        terminated.store(true, Ordering::Release);
+                        if let Some(handle) = heartbeat_task.lock().await.take() {
+                            handle.abort();
+                            let _ = handle.await;
+                        }
+                    }
+                    BmpMessageOutcome::Continue => {}
+                }
+
+                Ok(())
             }
         },
     )
-    .await
+    .await;
+
+    if let Some(handle) = heartbeat_task.lock().await.take() {
+        handle.abort();
+        let _ = handle.await;
+    }
+
+    if initiated.load(Ordering::Acquire) && !terminated.load(Ordering::Acquire) {
+        let disconnected =
+            model::router_disconnected_payload(socket.ip(), &connection_id, Utc::now());
+        if let Err(err) = sender.send_router_event(socket.ip(), disconnected).await {
+            warn!("BMP session {socket}: failed publishing disconnected event: {err:#}");
+        }
+    }
+
+    session_result
+}
+
+fn spawn_router_heartbeat<S>(
+    sender: S,
+    socket: std::net::SocketAddr,
+    connection_id: Arc<String>,
+    heartbeat_interval: Duration,
+) -> tokio::task::JoinHandle<()>
+where
+    S: BmpEventSender + 'static,
+{
+    tokio::spawn(async move {
+        let mut ticker = interval_at(Instant::now() + heartbeat_interval, heartbeat_interval);
+        ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        loop {
+            ticker.tick().await;
+            let event = model::router_heartbeat_payload(socket.ip(), &connection_id, Utc::now());
+            if let Err(err) = sender.send_router_event(socket.ip(), event).await {
+                warn!("BMP session {socket}: failed publishing liveness heartbeat: {err:#}");
+            }
+        }
+    })
 }
 
 /// RFC 7854 requires a router to send its Initiation message first, so the session's
@@ -596,5 +702,195 @@ mod tests {
                 .contains("deadline exceeded")
         );
         assert_eq!(closed_at - first_byte, FRAME_TIMEOUT);
+    }
+
+    #[derive(Clone)]
+    struct SessionTestSink {
+        updates: tokio::sync::mpsc::UnboundedSender<arancini_lib::update::Update>,
+        peers: tokio::sync::mpsc::UnboundedSender<(std::net::IpAddr, model::PeerEventPayload)>,
+        routers: tokio::sync::mpsc::UnboundedSender<(std::net::IpAddr, model::RouterEventPayload)>,
+    }
+
+    impl UpdateSender for SessionTestSink {
+        fn send<'a>(
+            &'a self,
+            update: arancini_lib::update::Update,
+        ) -> std::pin::Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>> {
+            Box::pin(async move {
+                self.updates
+                    .send(update)
+                    .map_err(|err| anyhow::anyhow!("{err}"))
+            })
+        }
+    }
+
+    impl BmpEventSender for SessionTestSink {
+        fn send_peer_event<'a>(
+            &'a self,
+            router_addr: std::net::IpAddr,
+            event: model::PeerEventPayload,
+        ) -> std::pin::Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>> {
+            Box::pin(async move {
+                self.peers
+                    .send((router_addr, event))
+                    .map_err(|err| anyhow::anyhow!("{err}"))
+            })
+        }
+
+        fn send_router_event<'a>(
+            &'a self,
+            router_addr: std::net::IpAddr,
+            event: model::RouterEventPayload,
+        ) -> std::pin::Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>> {
+            Box::pin(async move {
+                self.routers
+                    .send((router_addr, event))
+                    .map_err(|err| anyhow::anyhow!("{err}"))
+            })
+        }
+    }
+
+    struct SessionTestReceivers {
+        _updates: tokio::sync::mpsc::UnboundedReceiver<arancini_lib::update::Update>,
+        _peers: tokio::sync::mpsc::UnboundedReceiver<(std::net::IpAddr, model::PeerEventPayload)>,
+        routers:
+            tokio::sync::mpsc::UnboundedReceiver<(std::net::IpAddr, model::RouterEventPayload)>,
+    }
+
+    fn session_test_sink() -> (SessionTestSink, SessionTestReceivers) {
+        let (updates_tx, updates_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (peers_tx, peers_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (routers_tx, routers_rx) = tokio::sync::mpsc::unbounded_channel();
+        (
+            SessionTestSink {
+                updates: updates_tx,
+                peers: peers_tx,
+                routers: routers_tx,
+            },
+            SessionTestReceivers {
+                _updates: updates_rx,
+                _peers: peers_rx,
+                routers: routers_rx,
+            },
+        )
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn session_emits_connected_periodic_heartbeat_and_disconnected_with_same_connection_id() {
+        let (mut tx, mut rx) = tokio::io::duplex(256);
+        let socket: std::net::SocketAddr = "192.0.2.10:11019".parse().unwrap();
+        let (sink, mut rx_all) = session_test_sink();
+        let routers_rx = &mut rx_all.routers;
+
+        let session = tokio::spawn(async move {
+            run_connection_session(
+                &mut rx,
+                socket,
+                256,
+                FRAME_TIMEOUT,
+                None,
+                Duration::from_secs(30),
+                sink,
+            )
+            .await
+        });
+
+        tx.write_all(&bmp_frame(BMP_INITIATION_MESSAGE_TYPE, &[]))
+            .await
+            .unwrap();
+        let (_, connected) = within(
+            Duration::from_secs(1),
+            "receiving connected event",
+            routers_rx.recv(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(connected.router_addr, "192.0.2.10");
+        assert_eq!(connected.state, "connected");
+        assert_eq!(connected.event, "connected");
+        assert!(!connected.connection_id.is_empty());
+
+        // Advance time to trigger one liveness heartbeat repeating the same connection id.
+        tokio::time::advance(Duration::from_secs(30)).await;
+        let (_, heartbeat) = within(
+            Duration::from_secs(1),
+            "receiving liveness heartbeat",
+            routers_rx.recv(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(heartbeat.state, "connected");
+        assert_eq!(heartbeat.event, "heartbeat");
+        assert_eq!(heartbeat.connection_id, connected.connection_id);
+
+        // Dropping the TCP peer emits a single disconnected event with the same connection id.
+        drop(tx);
+        within(Duration::from_secs(1), "closing session", session)
+            .await
+            .unwrap()
+            .unwrap();
+        let (_, disconnected) = routers_rx.try_recv().unwrap();
+        assert_eq!(disconnected.state, "disconnected");
+        assert_eq!(disconnected.event, "disconnected");
+        assert_eq!(disconnected.connection_id, connected.connection_id);
+        assert!(routers_rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn termination_message_does_not_emit_duplicate_disconnected_on_eof() {
+        let (mut tx, mut rx) = tokio::io::duplex(256);
+        let socket: std::net::SocketAddr = "192.0.2.11:11019".parse().unwrap();
+        let (sink, mut rx_all) = session_test_sink();
+        let routers_rx = &mut rx_all.routers;
+
+        tx.write_all(&bmp_frame(BMP_INITIATION_MESSAGE_TYPE, &[]))
+            .await
+            .unwrap();
+        tx.write_all(&bmp_frame(5, &[])).await.unwrap();
+        drop(tx);
+
+        run_connection_session(
+            &mut rx,
+            socket,
+            256,
+            FRAME_TIMEOUT,
+            None,
+            Duration::from_secs(30),
+            sink,
+        )
+        .await
+        .unwrap();
+
+        let (_, first) = routers_rx.try_recv().unwrap();
+        let (_, second) = routers_rx.try_recv().unwrap();
+        assert_eq!(first.event, "connected");
+        assert_eq!(second.event, "disconnected");
+        assert_eq!(first.connection_id, second.connection_id);
+        assert!(routers_rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn rejected_non_initiation_connection_emits_no_router_events() {
+        let (mut tx, mut rx) = tokio::io::duplex(256);
+        let socket: std::net::SocketAddr = "192.0.2.12:11019".parse().unwrap();
+        let (sink, mut rx_all) = session_test_sink();
+        let routers_rx = &mut rx_all.routers;
+
+        tx.write_all(&bmp_frame(0, &[])).await.unwrap();
+        drop(tx);
+
+        run_connection_session(
+            &mut rx,
+            socket,
+            256,
+            FRAME_TIMEOUT,
+            None,
+            Duration::from_secs(30),
+            sink,
+        )
+        .await
+        .unwrap();
+
+        assert!(routers_rx.try_recv().is_err());
     }
 }

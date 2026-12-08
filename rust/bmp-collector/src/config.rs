@@ -57,6 +57,12 @@ pub struct Config {
     pub stream_name: String,
     #[serde(default = "default_subject_prefix")]
     pub subject_prefix: String,
+    #[serde(default = "default_peers_subject_prefix")]
+    pub peers_subject_prefix: String,
+    #[serde(default = "default_routers_subject_prefix")]
+    pub routers_subject_prefix: String,
+    #[serde(default = "default_router_heartbeat_interval_secs")]
+    pub router_heartbeat_interval_secs: NonZeroU64,
     #[serde(default)]
     pub stream_subjects: Option<Vec<String>>,
     #[serde(default = "default_stream_max_bytes")]
@@ -166,6 +172,17 @@ impl Config {
         if self.subject_prefix.trim().is_empty() {
             anyhow::bail!("subject_prefix is required");
         }
+        if self.peers_subject_prefix.trim().is_empty() {
+            anyhow::bail!("peers_subject_prefix is required");
+        }
+        if self.routers_subject_prefix.trim().is_empty() {
+            anyhow::bail!("routers_subject_prefix is required");
+        }
+        if self.router_heartbeat_interval_secs.get() > MAX_ROUTER_HEARTBEAT_INTERVAL_SECS {
+            anyhow::bail!(
+                "router_heartbeat_interval_secs must be in 1..={MAX_ROUTER_HEARTBEAT_INTERVAL_SECS}"
+            );
+        }
         if self.stream_replicas == 0 {
             anyhow::bail!("stream_replicas must be > 0");
         }
@@ -181,6 +198,10 @@ impl Config {
         Duration::from_secs(self.stream_max_age_secs.get())
     }
 
+    pub fn router_heartbeat_interval(&self) -> Duration {
+        Duration::from_secs(self.router_heartbeat_interval_secs.get())
+    }
+
     pub fn listen_addr_parsed(&self) -> anyhow::Result<SocketAddr> {
         self.listen_addr
             .parse()
@@ -188,14 +209,17 @@ impl Config {
     }
 
     pub fn stream_subjects_resolved(&self) -> Vec<String> {
-        let wildcard = format!("{}.>", self.subject_prefix.trim_end_matches('.'));
-        let mut subjects = self
-            .stream_subjects
-            .clone()
-            .unwrap_or_else(|| vec![wildcard.clone()]);
+        let required = [
+            format!("{}.>", self.subject_prefix.trim_end_matches('.')),
+            format!("{}.>", self.peers_subject_prefix.trim_end_matches('.')),
+            format!("{}.>", self.routers_subject_prefix.trim_end_matches('.')),
+        ];
+        let mut subjects = self.stream_subjects.clone().unwrap_or_default();
 
-        if !subjects.iter().any(|v| v == &wildcard) {
-            subjects.push(wildcard);
+        for wildcard in required {
+            if !subjects.iter().any(|v| v == &wildcard) {
+                subjects.push(wildcard);
+            }
         }
 
         subjects.sort();
@@ -229,6 +253,7 @@ where
 }
 
 const MAX_IDLE_TIMEOUT_SECS: u64 = 7 * 86_400;
+const MAX_ROUTER_HEARTBEAT_INTERVAL_SECS: u64 = 3_600;
 
 fn default_max_connections() -> usize {
     16
@@ -267,6 +292,19 @@ fn default_stream_name() -> String {
 
 fn default_subject_prefix() -> String {
     "arancini.updates".to_string()
+}
+
+fn default_peers_subject_prefix() -> String {
+    "arancini.peers".to_string()
+}
+
+fn default_routers_subject_prefix() -> String {
+    "arancini.routers".to_string()
+}
+
+fn default_router_heartbeat_interval_secs() -> NonZeroU64 {
+    const THIRTY_SECS: NonZeroU64 = NonZeroU64::new(30).unwrap();
+    THIRTY_SECS
 }
 
 fn default_stream_max_bytes() -> i64 {

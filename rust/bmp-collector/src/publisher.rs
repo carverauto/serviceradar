@@ -1,5 +1,5 @@
 use crate::config::Config;
-use crate::model;
+use crate::model::{self, PeerEventPayload, RouterEventPayload};
 use anyhow::{Context, Result};
 use arancini_lib::sender::UpdateSender;
 use arancini_lib::update::Update;
@@ -14,12 +14,28 @@ use async_nats::jetstream::{
 };
 use log::{debug, info, warn};
 use std::collections::HashMap;
+use std::future::Future;
 use std::net::IpAddr;
 use std::path::Path;
+use std::pin::Pin;
 use std::sync::Once;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::time::timeout;
+
+pub trait BmpEventSender: Send + Sync {
+    fn send_peer_event<'a>(
+        &'a self,
+        router_addr: IpAddr,
+        event: PeerEventPayload,
+    ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>>;
+
+    fn send_router_event<'a>(
+        &'a self,
+        router_addr: IpAddr,
+        event: RouterEventPayload,
+    ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>>;
+}
 
 #[derive(Clone)]
 pub struct Publisher {
@@ -93,7 +109,52 @@ impl Publisher {
     }
 
     async fn publish_update(&self, update: &Update) -> Result<()> {
-        match self.publish_update_once(update).await {
+        let subject = subject_for_update(&self.config.subject_prefix, update);
+        let payload = serde_json::to_vec(&model::to_payload(update))?;
+        self.publish_bytes(&subject, payload).await?;
+        debug!(
+            "published arancini update router={} peer={} prefix={}/{} to {}",
+            update.router_addr, update.peer_addr, update.prefix_addr, update.prefix_len, subject
+        );
+        Ok(())
+    }
+
+    async fn publish_peer_event(
+        &self,
+        router_addr: IpAddr,
+        event: &PeerEventPayload,
+    ) -> Result<()> {
+        let subject = subject_for_peer_event(
+            &self.config.peers_subject_prefix,
+            router_addr,
+            event.peer_asn,
+        );
+        let payload = serde_json::to_vec(event)?;
+        self.publish_bytes(&subject, payload).await?;
+        debug!(
+            "published BMP peer event router={} peer={} asn={} state={} to {}",
+            event.router_addr, event.peer_addr, event.peer_asn, event.state, subject
+        );
+        Ok(())
+    }
+
+    async fn publish_router_event(
+        &self,
+        router_addr: IpAddr,
+        event: &RouterEventPayload,
+    ) -> Result<()> {
+        let subject = subject_for_router_event(&self.config.routers_subject_prefix, router_addr);
+        let payload = serde_json::to_vec(event)?;
+        self.publish_bytes(&subject, payload).await?;
+        debug!(
+            "published BMP router event router={} state={} event={} to {}",
+            event.router_addr, event.state, event.event, subject
+        );
+        Ok(())
+    }
+
+    async fn publish_bytes(&self, subject: &str, payload: Vec<u8>) -> Result<()> {
+        match self.publish_bytes_once(subject, &payload).await {
             Ok(()) => Ok(()),
             Err(err) if stream_missing(&err) => {
                 warn!(
@@ -101,15 +162,13 @@ impl Publisher {
                     self.config.stream_name
                 );
                 ensure_stream(&self.config, &self.js).await?;
-                self.publish_update_once(update).await
+                self.publish_bytes_once(subject, &payload).await
             }
             Err(err) => Err(err),
         }
     }
 
-    async fn publish_update_once(&self, update: &Update) -> Result<()> {
-        let subject = subject_for_update(&self.config.subject_prefix, update);
-        let payload = serde_json::to_vec(&model::to_payload(update))?;
+    async fn publish_bytes_once(&self, subject: &str, payload: &[u8]) -> Result<()> {
         loop {
             let wait = {
                 let mut budget = self.budget.lock().unwrap_or_else(|e| e.into_inner());
@@ -131,9 +190,9 @@ impl Publisher {
             async {
                 let ack = self
                     .js
-                    .publish(subject.clone(), payload.into())
+                    .publish(subject.to_string(), payload.to_vec().into())
                     .await
-                    .with_context(|| format!("failed publishing update to {subject}"))?;
+                    .with_context(|| format!("failed publishing message to {subject}"))?;
                 ack.await?;
                 Ok::<(), anyhow::Error>(())
             },
@@ -146,10 +205,6 @@ impl Publisher {
             )
         })??;
 
-        debug!(
-            "published arancini update router={} peer={} prefix={}/{} to {}",
-            update.router_addr, update.peer_addr, update.prefix_addr, update.prefix_len, subject
-        );
         Ok(())
     }
 }
@@ -228,6 +283,24 @@ impl UpdateSender for Publisher {
     }
 }
 
+impl BmpEventSender for Publisher {
+    fn send_peer_event<'a>(
+        &'a self,
+        router_addr: IpAddr,
+        event: PeerEventPayload,
+    ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>> {
+        Box::pin(async move { self.publish_peer_event(router_addr, &event).await })
+    }
+
+    fn send_router_event<'a>(
+        &'a self,
+        router_addr: IpAddr,
+        event: RouterEventPayload,
+    ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>> {
+        Box::pin(async move { self.publish_router_event(router_addr, &event).await })
+    }
+}
+
 fn stream_missing(err: &anyhow::Error) -> bool {
     err.chain().any(|cause| {
         cause
@@ -246,6 +319,21 @@ fn subject_for_update(base_subject: &str, update: &Update) -> String {
         update.peer_asn,
         afi_safi
     )
+}
+
+pub fn subject_for_peer_event(base_subject: &str, router_addr: IpAddr, peer_asn: u32) -> String {
+    let router_ip = router_ip_subject_token(router_addr);
+    format!(
+        "{}.{}.{}",
+        base_subject.trim_end_matches('.'),
+        router_ip,
+        peer_asn
+    )
+}
+
+pub fn subject_for_router_event(base_subject: &str, router_addr: IpAddr) -> String {
+    let router_ip = router_ip_subject_token(router_addr);
+    format!("{}.{}", base_subject.trim_end_matches('.'), router_ip)
 }
 
 fn router_ip_subject_token(ip: IpAddr) -> String {
@@ -669,7 +757,11 @@ mod tests {
         }
         jetstream::stream::Config {
             name: "ARANCINI_CAUSAL".to_string(),
-            subjects: vec!["arancini.updates.>".to_string()],
+            subjects: vec![
+                "arancini.peers.>".to_string(),
+                "arancini.routers.>".to_string(),
+                "arancini.updates.>".to_string(),
+            ],
             storage: StorageType::File,
             retention: RetentionPolicy::Limits,
             max_bytes,
@@ -777,6 +869,8 @@ mod tests {
                 "bgp.causal.extra.>".to_string(),
                 "arancini.updates.>".to_string(),
                 "arancini.peer.>".to_string(),
+                "arancini.peers.>".to_string(),
+                "arancini.routers.>".to_string(),
             ]
         );
         assert_eq!(
@@ -840,6 +934,41 @@ mod tests {
             created.metadata.get(OWNER_METADATA_KEY).map(String::as_str),
             Some(OWNER)
         );
-        assert_eq!(created.subjects, vec!["arancini.updates.>".to_string()]);
+        assert_eq!(
+            created.subjects,
+            vec![
+                "arancini.peers.>".to_string(),
+                "arancini.routers.>".to_string(),
+                "arancini.updates.>".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn peer_and_router_subjects_encode_router_ip_and_peer_asn() {
+        let v4: IpAddr = "192.0.2.10".parse().unwrap();
+        let v4_mapped: IpAddr = "::ffff:192.0.2.10".parse().unwrap();
+        let v6: IpAddr = "2001:db8::1".parse().unwrap();
+
+        assert_eq!(
+            subject_for_peer_event("arancini.peers", v4, 64500),
+            "arancini.peers.v4_192_0_2_10.64500"
+        );
+        assert_eq!(
+            subject_for_peer_event("arancini.peers", v4_mapped, 64500),
+            "arancini.peers.v4_192_0_2_10.64500"
+        );
+        assert_eq!(
+            subject_for_peer_event("arancini.peers", v6, 65001),
+            "arancini.peers.v6_2001_db8_0_0_0_0_0_1.65001"
+        );
+        assert_eq!(
+            subject_for_router_event("arancini.routers", v4),
+            "arancini.routers.v4_192_0_2_10"
+        );
+        assert_eq!(
+            subject_for_router_event("arancini.routers", v6),
+            "arancini.routers.v6_2001_db8_0_0_0_0_0_1"
+        );
     }
 }

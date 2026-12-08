@@ -6752,6 +6752,7 @@ dependencies = [
  "serviceradar-cert-policy",
  "socket2 0.6.5",
  "tokio",
+ "uuid",
 ]
 
 [[package]]
