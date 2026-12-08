@@ -59,11 +59,11 @@ defmodule ServiceRadar.Edge.Projectors.MapperDevices do
   ingestion after checking the standing grant is still current.
   """
   @impl true
-  def publish(%EdgeRecordV1{} = record, %MapperDeviceBatchV1{} = batch, _opts) do
+  def publish(%EdgeRecordV1{} = record, %MapperDeviceBatchV1{} = batch, opts) do
     DiscoveryCommon.with_current_grant(record, fn _agent_id ->
       message = batch.devices |> Enum.map(&device_update/1) |> DiscoveryCommon.encode_updates()
       MapperResultsIngestor.record_runs_from_payload(message)
-      DiscoveryCommon.schedule_sync_ingestion(message)
+      DiscoveryCommon.schedule_sync_ingestion(message, opts)
     end)
   end
 

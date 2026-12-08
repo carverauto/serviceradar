@@ -708,6 +708,15 @@ defmodule ServiceRadar.EventWriter.Config do
   def default_ack_wait_ns, do: @default_ack_wait_ns
 
   @doc """
+  Returns the effective consumer `ack_wait` in milliseconds.
+  """
+  @spec ack_wait_ms() :: pos_integer()
+  def ack_wait_ms do
+    config = Application.get_env(:serviceradar_core, ServiceRadar.EventWriter, [])
+    div(load_ack_wait_ns(config), 1_000_000)
+  end
+
+  @doc """
   Returns the default consumer `max_deliver`.
   """
   @spec default_max_deliver() :: pos_integer()

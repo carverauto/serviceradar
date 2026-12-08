@@ -29,33 +29,36 @@ defmodule ServiceRadar.Inventory.SyncRunLedger do
   missing, so the chunk that completes the run can activate it.
 
   Chunks are not delivered in index order, so the final chunk can commit before an
-  earlier one. A run that has rejected a chunk is incomplete for good and keeps
-  nothing.
+  earlier one. Returns `:deferred` when the run is still open and `final_meta` was
+  stored, or `:not_deferred` when the run has already been marked incomplete or the
+  metadata is unusable. A run that has rejected a chunk is incomplete for good and
+  keeps nothing.
   """
   def defer_final(meta, %DateTime{} = observed_at) do
     with {:ok, source, run} <- identity(meta),
          total when is_integer(total) and total > 0 <- value(meta, :total_chunks),
          population when is_map(population) <- value(meta, :population) do
-      Repo.query!(
-        """
-        UPDATE platform.sync_ingest_runs SET final_meta = $3
-        WHERE sync_service_id = $1 AND sync_run_id = $2 AND NOT incomplete
-        """,
-        [
-          Ecto.UUID.dump!(source),
-          run,
-          %{
-            "total_chunks" => total,
-            "total_devices" => value(meta, :total_devices),
-            "population" => population,
-            "observed_at" => DateTime.to_iso8601(observed_at)
-          }
-        ]
-      )
-
-      :ok
+      case Repo.query!(
+             """
+             UPDATE platform.sync_ingest_runs SET final_meta = $3
+             WHERE sync_service_id = $1 AND sync_run_id = $2 AND NOT incomplete
+             """,
+             [
+               Ecto.UUID.dump!(source),
+               run,
+               %{
+                 "total_chunks" => total,
+                 "total_devices" => value(meta, :total_devices),
+                 "population" => population,
+                 "observed_at" => DateTime.to_iso8601(observed_at)
+               }
+             ]
+           ) do
+        %{num_rows: 1} -> :deferred
+        _ -> :not_deferred
+      end
     else
-      _ -> :ok
+      _ -> :not_deferred
     end
   end
 

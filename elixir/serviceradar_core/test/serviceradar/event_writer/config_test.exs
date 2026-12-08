@@ -1312,6 +1312,36 @@ defmodule ServiceRadar.EventWriter.ConfigTest do
     end
   end
 
+  describe "ack_wait_ms/0" do
+    test "returns the effective consumer ack_wait in milliseconds" do
+      original = Application.get_env(:serviceradar_core, ServiceRadar.EventWriter)
+      original_env = System.get_env("EVENT_WRITER_ACK_WAIT_SECONDS")
+      System.delete_env("EVENT_WRITER_ACK_WAIT_SECONDS")
+      Application.delete_env(:serviceradar_core, ServiceRadar.EventWriter)
+
+      on_exit(fn ->
+        if original,
+          do: Application.put_env(:serviceradar_core, ServiceRadar.EventWriter, original),
+          else: Application.delete_env(:serviceradar_core, ServiceRadar.EventWriter)
+
+        if original_env,
+          do: System.put_env("EVENT_WRITER_ACK_WAIT_SECONDS", original_env),
+          else: System.delete_env("EVENT_WRITER_ACK_WAIT_SECONDS")
+      end)
+
+      assert Config.ack_wait_ms() == div(Config.default_ack_wait_ns(), 1_000_000)
+
+      Application.put_env(:serviceradar_core, ServiceRadar.EventWriter,
+        ack_wait_ns: 60_000_000_000
+      )
+
+      assert Config.ack_wait_ms() == 60_000
+
+      System.put_env("EVENT_WRITER_ACK_WAIT_SECONDS", "45")
+      assert Config.ack_wait_ms() == 45_000
+    end
+  end
+
   defp default_sized_streams do
     Config.apply_jetstream_sizes(Config.default_streams(), Config.default_jetstream_sizes())
   end
