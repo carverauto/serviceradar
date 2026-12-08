@@ -24,6 +24,7 @@ const (
 	managedCertificatePolicyTempPrefix = ".policy-"
 	managedCertificatePolicyStageName  = ".policy.tmp"
 	managedCertificatePolicyTempMaxAge = time.Minute
+	managedCertificatePolicyFileMode   = 0644
 )
 
 type managedCertificatePolicySnapshot struct {
@@ -93,7 +94,7 @@ func (s managedCertificatePolicyStore) install(ctx context.Context, envelope Man
 		return nil, err
 	}
 	dir := filepath.Dir(s.path)
-	sweepStalePolicyTempFiles(dir, s.now(), managedCertificatePolicyTempMaxAge)
+	sweepStalePolicyTempFiles(dir, s.now())
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -117,7 +118,7 @@ func (s managedCertificatePolicyStore) install(ctx context.Context, envelope Man
 	// between write and rename cannot accumulate unbounded temp files in the directory.
 	stagePath := filepath.Join(dir, managedCertificatePolicyStageName)
 	defer func() { _ = os.Remove(stagePath) }()
-	if err := writeAndSyncPolicyStageFile(stagePath, envelope.Payload, 0644); err != nil {
+	if err := writeAndSyncPolicyStageFile(stagePath, envelope.Payload); err != nil {
 		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
@@ -132,7 +133,7 @@ func (s managedCertificatePolicyStore) install(ctx context.Context, envelope Man
 	return &ManagedCertificatePolicyInstallation{true, snapshot.GeneratedAt, snapshot.ValidUntil}, nil
 }
 
-func sweepStalePolicyTempFiles(dir string, now time.Time, maxAge time.Duration) {
+func sweepStalePolicyTempFiles(dir string, now time.Time) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return
@@ -146,14 +147,14 @@ func sweepStalePolicyTempFiles(dir string, now time.Time, maxAge time.Duration) 
 		if err != nil || !info.Mode().IsRegular() {
 			continue
 		}
-		if now.Sub(info.ModTime()) >= maxAge {
+		if now.Sub(info.ModTime()) >= managedCertificatePolicyTempMaxAge {
 			_ = os.Remove(filepath.Join(dir, name))
 		}
 	}
 }
 
-func writeAndSyncPolicyStageFile(stagePath string, data []byte, perm os.FileMode) error {
-	f, err := os.OpenFile(stagePath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|unix.O_NOFOLLOW, perm)
+func writeAndSyncPolicyStageFile(stagePath string, data []byte) error {
+	f, err := os.OpenFile(stagePath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|unix.O_NOFOLLOW, managedCertificatePolicyFileMode)
 	if err != nil {
 		return err
 	}
@@ -162,7 +163,7 @@ func writeAndSyncPolicyStageFile(stagePath string, data []byte, perm os.FileMode
 		return err
 	}
 	// A restrictive agent umask must not prevent receiver processes reading policy.
-	if err := f.Chmod(perm); err != nil {
+	if err := f.Chmod(managedCertificatePolicyFileMode); err != nil {
 		_ = f.Close()
 		return err
 	}

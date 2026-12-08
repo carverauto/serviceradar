@@ -685,7 +685,7 @@ func backupFile(path string) (string, error) {
 	if err := os.Rename(path, backup); err != nil {
 		return "", fmt.Errorf("backup file %s: %w", path, err)
 	}
-	pruneOldBackups(path, maxAgentAssetBackups)
+	pruneOldBackups(path)
 	return backup, nil
 }
 
@@ -703,14 +703,11 @@ func backupDirectory(path string) (string, error) {
 	if err := os.Rename(path, backup); err != nil {
 		return "", fmt.Errorf("backup dir %s: %w", path, err)
 	}
-	pruneOldBackups(path, maxAgentAssetBackups)
+	pruneOldBackups(path)
 	return backup, nil
 }
 
-func pruneOldBackups(path string, keep int) {
-	if keep <= 0 {
-		return
-	}
+func pruneOldBackups(path string) {
 	clean := filepath.Clean(path)
 	dir := filepath.Dir(clean)
 	prefix := filepath.Base(clean) + ".bak."
@@ -730,11 +727,11 @@ func pruneOldBackups(path string, keep int) {
 		}
 		backups = append(backups, name)
 	}
-	if len(backups) <= keep {
+	if len(backups) <= maxAgentAssetBackups {
 		return
 	}
 	slices.Sort(backups)
-	for _, name := range backups[:len(backups)-keep] {
+	for _, name := range backups[:len(backups)-maxAgentAssetBackups] {
 		_ = os.RemoveAll(filepath.Join(dir, name))
 	}
 }
