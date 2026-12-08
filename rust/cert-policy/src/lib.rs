@@ -193,22 +193,25 @@ impl VerifiedPeer {
             || rustls::Error::General("managed peer certificate identity is invalid".into());
         let certificate =
             x509_cert::Certificate::from_der(end_entity.as_ref()).map_err(|_| invalid())?;
-        let bound_local_leaf = if let Some(expected) = local_leaf_dns_name {
-            let (_, names) = certificate
-                .tbs_certificate
-                .get::<SubjectAltName>()
-                .map_err(|_| invalid())?
-                .ok_or_else(invalid)?;
-            if !names.0.iter().any(|name| matches!(name, GeneralName::DnsName(dns) if dns.as_str() == expected)) {
-                return Err(invalid());
-            }
-            true
-        } else {
-            false
-        };
+        let bound_local_leaf =
+            if let Some(expected) = local_leaf_dns_name {
+                let (_, names) = certificate
+                    .tbs_certificate()
+                    .get_extension::<SubjectAltName>()
+                    .map_err(|_| invalid())?
+                    .ok_or_else(invalid)?;
+                if !names.0.iter().any(
+                    |name| matches!(name, GeneralName::DnsName(dns) if dns.as_str() == expected),
+                ) {
+                    return Err(invalid());
+                }
+                true
+            } else {
+                false
+            };
         let mut not_after = certificate
-            .tbs_certificate
-            .validity
+            .tbs_certificate()
+            .validity()
             .not_after
             .to_system_time();
         for intermediate in intermediates {
@@ -216,8 +219,8 @@ impl VerifiedPeer {
                 x509_cert::Certificate::from_der(intermediate.as_ref()).map_err(|_| invalid())?;
             not_after = not_after.min(
                 certificate
-                    .tbs_certificate
-                    .validity
+                    .tbs_certificate()
+                    .validity()
                     .not_after
                     .to_system_time(),
             );
