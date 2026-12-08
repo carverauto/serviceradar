@@ -254,6 +254,65 @@ defmodule ServiceRadarWebNGWeb.Auth.OIDCClientTest do
       refute Map.has_key?(form, :code_verifier)
       assert form[:client_secret] == "client-secret"
     end
+
+    test "retries once on a closed pooled connection and recovers" do
+      put_oidc_provider(@jwks_uri)
+      attempts = :atomics.new(1, signed: false)
+
+      Application.put_env(@app, :oidc_token_poster, fn _url, _opts ->
+        case :atomics.add_get(attempts, 1, 1) do
+          1 -> {:error, %Req.TransportError{reason: :closed}}
+          2 -> {:ok, %{status: 200, body: %{"access_token" => "recovered", "id_token" => "id"}}}
+        end
+      end)
+
+      assert {:ok, %{"access_token" => "recovered"}} =
+               OIDCClient.exchange_code("auth-code", retry_delay_ms: 1)
+
+      assert :atomics.get(attempts, 1) == 2
+    end
+
+    test "does not retry a timeout transport error" do
+      put_oidc_provider(@jwks_uri)
+      attempts = :atomics.new(1, signed: false)
+
+      Application.put_env(@app, :oidc_token_poster, fn _url, _opts ->
+        :atomics.add(attempts, 1, 1)
+        {:error, %Req.TransportError{reason: :timeout}}
+      end)
+
+      assert {:error, :token_exchange_failed} =
+               OIDCClient.exchange_code("auth-code", retry_delay_ms: 1)
+
+      assert :atomics.get(attempts, 1) == 1
+    end
+  end
+
+  describe "refresh_tokens/1" do
+    test "rejects empty and non-binary refresh tokens" do
+      assert {:error, :invalid_refresh_token} = OIDCClient.refresh_tokens("")
+      assert {:error, :invalid_refresh_token} = OIDCClient.refresh_tokens(nil)
+    end
+
+    test "posts grant_type=refresh_token with client credentials" do
+      put_oidc_provider(@jwks_uri)
+      capture_token_posts()
+
+      assert {:ok, %{"access_token" => "tok"}} = OIDCClient.refresh_tokens("refresh-tok-1")
+      assert_receive {:token_post, url, opts}
+      assert url == "https://example.com/token"
+      form = form_body(opts)
+      assert form[:grant_type] == "refresh_token"
+      assert form[:refresh_token] == "refresh-tok-1"
+      assert form[:client_id] == @client_id
+      assert form[:client_secret] == "client-secret"
+    end
+
+    test "normalizes outbound policy violations to :token_exchange_failed" do
+      put_oidc_provider(@jwks_uri, %{"token_endpoint" => "https://127.0.0.1/token"})
+
+      assert {:error, :token_exchange_failed} = OIDCClient.refresh_tokens("refresh-tok-1")
+    end
   end
 
   describe "validate_config/0" do
@@ -339,6 +398,71 @@ defmodule ServiceRadarWebNGWeb.Auth.OIDCClientTest do
 
       assert {:ok, _claims} = OIDCClient.verify_id_token(token, nonce: "test-nonce")
     end
+
+    test "rejects alg=none, wrong issuer, wrong audience, and mismatched nonce", %{jwk: jwk} do
+      none_header = %{"alg" => "none", "typ" => "JWT"} |> Jason.encode!() |> Base.url_encode64(padding: false)
+      payload = base_claims(%{}) |> Jason.encode!() |> Base.url_encode64(padding: false)
+      none_token = "#{none_header}.#{payload}.sig"
+
+      assert {:error, :disallowed_algorithm} = OIDCClient.verify_id_token(none_token, nonce: "test-nonce")
+
+      bad_iss = sign_id_token(jwk, "sig-key-1", base_claims(%{"iss" => "https://evil.example.com"}))
+      assert {:error, :invalid_issuer} = OIDCClient.verify_id_token(bad_iss, nonce: "test-nonce")
+
+      bad_aud = sign_id_token(jwk, "sig-key-1", base_claims(%{"aud" => "other-client"}))
+      assert {:error, :invalid_audience} = OIDCClient.verify_id_token(bad_aud, nonce: "test-nonce")
+
+      list_aud = sign_id_token(jwk, "sig-key-1", base_claims(%{"aud" => ["other", @client_id]}))
+      assert {:ok, _claims} = OIDCClient.verify_id_token(list_aud, nonce: "test-nonce")
+
+      valid = sign_id_token(jwk, "sig-key-1", base_claims(%{}))
+      assert {:error, :invalid_nonce} = OIDCClient.verify_id_token(valid, nonce: "wrong-nonce")
+    end
+  end
+
+  describe "verify_logout_token/1" do
+    setup do
+      {jwk, public_jwk} = generate_signing_key("bcl-key-1")
+      put_oidc_provider(@jwks_uri)
+      ConfigCache.put_cached("oidc_jwks:#{@jwks_uri}", [public_jwk], ttl: to_timeout(minute: 5))
+
+      %{jwk: jwk}
+    end
+
+    test "rejects empty and non-binary logout tokens" do
+      assert {:error, :invalid_logout_token} = OIDCClient.verify_logout_token("")
+      assert {:error, :invalid_logout_token} = OIDCClient.verify_logout_token(nil)
+    end
+
+    test "verifies valid back-channel logout tokens with sid or sub and no exp", %{jwk: jwk} do
+      sid_token = sign_id_token(jwk, "bcl-key-1", base_logout_claims(%{"sid" => "sess-1"}))
+      assert {:ok, %{"sid" => "sess-1"}} = OIDCClient.verify_logout_token(sid_token)
+
+      sub_token = sign_id_token(jwk, "bcl-key-1", base_logout_claims(%{"sub" => "user-1"}))
+      assert {:ok, %{"sub" => "user-1"}} = OIDCClient.verify_logout_token(sub_token)
+    end
+
+    test "enforces back-channel logout claim and security boundaries", %{jwk: jwk} do
+      now = System.system_time(:second)
+
+      with_nonce =
+        sign_id_token(jwk, "bcl-key-1", base_logout_claims(%{"sid" => "sess-1", "nonce" => "forbidden"}))
+
+      assert {:error, :nonce_present} = OIDCClient.verify_logout_token(with_nonce)
+
+      missing_event =
+        sign_id_token(jwk, "bcl-key-1", base_logout_claims(%{"sid" => "sess-1", "events" => %{}}))
+
+      assert {:error, :invalid_events} = OIDCClient.verify_logout_token(missing_event)
+
+      missing_subject = sign_id_token(jwk, "bcl-key-1", base_logout_claims(%{}))
+      assert {:error, :missing_sid} = OIDCClient.verify_logout_token(missing_subject)
+
+      expired =
+        sign_id_token(jwk, "bcl-key-1", base_logout_claims(%{"sid" => "sess-1", "exp" => now - 120}))
+
+      assert {:error, :token_expired} = OIDCClient.verify_logout_token(expired)
+    end
   end
 
   describe "verify_id_token/2 JWKS refetch on kid miss (mocked IdP)" do
@@ -420,6 +544,21 @@ defmodule ServiceRadarWebNGWeb.Auth.OIDCClientTest do
         "exp" => now + 300,
         "iat" => now,
         "nbf" => now
+      },
+      overrides
+    )
+  end
+
+  defp base_logout_claims(overrides) do
+    now = System.system_time(:second)
+
+    Map.merge(
+      %{
+        "iss" => @issuer,
+        "aud" => @client_id,
+        "iat" => now,
+        "jti" => "logout-jti-1",
+        "events" => %{"http://schemas.openid.net/event/backchannel-logout" => %{}}
       },
       overrides
     )

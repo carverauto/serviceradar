@@ -18,8 +18,6 @@ defmodule ServiceRadarWebNGWeb.Auth.OIDCClient do
   alias ServiceRadarWebNGWeb.Auth.ConfigCache
   alias ServiceRadarWebNGWeb.Auth.OIDCStrategy
 
-  require Logger
-
   # Allowed clock skew (seconds) when validating the time-based JWT claims
   # exp/nbf/iat. Accounts for small clock drift between the IdP and this host.
   @clock_skew_seconds 60

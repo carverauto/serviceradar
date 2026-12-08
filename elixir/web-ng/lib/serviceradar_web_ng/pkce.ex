@@ -1,9 +1,8 @@
 defmodule ServiceRadarWebNG.Pkce do
   @moduledoc """
-  RFC 7636 PKCE helpers shared by the upstream OIDC client and MCP OAuth.
+  RFC 7636 PKCE helper facade delegating to `Palisade.PKCE`.
 
-  Delegates to `Palisade.PKCE`. Only S256 is implemented; `plain` is
-  intentionally unsupported.
+  Only S256 is implemented; `plain` is intentionally unsupported.
   """
 
   @doc """
