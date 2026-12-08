@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -42,6 +43,10 @@ const (
 	// re-enrollment may move aside during migration. It is not written by the
 	// agent enrollment path.
 	defaultAgentNATSCredsPath = "/etc/serviceradar/creds/nats-agent.creds"
+
+	// maxAgentAssetBackups caps the number of .bak.<timestamp> backups kept per
+	// backed-up path across repeated re-enrollments.
+	maxAgentAssetBackups = 5
 
 	agentConfigKeyNATSURL       = "nats_url"
 	agentConfigKeyNATSCredsFile = "nats_creds_file"
@@ -680,6 +685,7 @@ func backupFile(path string) (string, error) {
 	if err := os.Rename(path, backup); err != nil {
 		return "", fmt.Errorf("backup file %s: %w", path, err)
 	}
+	pruneOldBackups(path, maxAgentAssetBackups)
 	return backup, nil
 }
 
@@ -697,7 +703,40 @@ func backupDirectory(path string) (string, error) {
 	if err := os.Rename(path, backup); err != nil {
 		return "", fmt.Errorf("backup dir %s: %w", path, err)
 	}
+	pruneOldBackups(path, maxAgentAssetBackups)
 	return backup, nil
+}
+
+func pruneOldBackups(path string, keep int) {
+	if keep <= 0 {
+		return
+	}
+	clean := filepath.Clean(path)
+	dir := filepath.Dir(clean)
+	prefix := filepath.Base(clean) + ".bak."
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	var backups []string
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasPrefix(name, prefix) {
+			continue
+		}
+		suffix := strings.TrimPrefix(name, prefix)
+		if _, err := time.Parse("20060102-150405", suffix); err != nil {
+			continue
+		}
+		backups = append(backups, name)
+	}
+	if len(backups) <= keep {
+		return
+	}
+	slices.Sort(backups)
+	for _, name := range backups[:len(backups)-keep] {
+		_ = os.RemoveAll(filepath.Join(dir, name))
+	}
 }
 
 func backupName(path string) string {

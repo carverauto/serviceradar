@@ -452,7 +452,7 @@ func useSignedLocalNATSPolicy(t *testing.T, when time.Time, fingerprints []strin
 	when = when.UTC()
 	snapshot := managedCertificatePolicySnapshot{Version: 1, GeneratedAt: when, ValidUntil: when.Add(30 * time.Second), AllowedFingerprints: fingerprints}
 	store := managedCertificatePolicyStore{path: ManagedCertificatePolicyPath, key: public, now: func() time.Time { return when }}
-	if _, err := store.install(signedManagedPolicy(t, private, snapshot)); err != nil {
+	if _, err := store.install(context.Background(), signedManagedPolicy(t, private, snapshot)); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Chown(ManagedCertificatePolicyPath, 0, 0); err != nil {
