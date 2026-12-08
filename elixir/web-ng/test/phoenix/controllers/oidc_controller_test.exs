@@ -179,11 +179,13 @@ defmodule ServiceRadarWebNGWeb.OIDCControllerTest do
         "issuer" => @issuer,
         "authorization_endpoint" => "https://example.com/authorize",
         "token_endpoint" => "https://example.com/token",
-        "jwks_uri" => "#{@issuer}/jwks",
+        "jwks_uri" => "https://example.com/jwks",
         "code_challenge_methods_supported" => ["S256"]
       },
       ttl: to_timeout(minute: 5)
     )
+
+    ConfigCache.put_cached("oidc_jwks:https://example.com/jwks", [], ttl: to_timeout(minute: 5))
 
     :ok
   end

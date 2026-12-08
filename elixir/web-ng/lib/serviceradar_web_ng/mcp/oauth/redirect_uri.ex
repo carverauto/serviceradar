@@ -1,10 +1,12 @@
 defmodule ServiceRadarWebNG.Mcp.OAuth.RedirectURI do
   @moduledoc false
 
+  alias Palisade.RedirectOrigin
+
   @loopback_hosts MapSet.new(["127.0.0.1", "localhost", "[::1]", "::1"])
-  @allowed_https_uris MapSet.new([
-                        "https://antigravity.google/oauth-callback"
-                      ])
+  @allowed_https_uris [
+    "https://antigravity.google/oauth-callback"
+  ]
 
   @spec allowed?(term()) :: boolean()
   def allowed?(uri) when is_binary(uri) do
@@ -29,7 +31,7 @@ defmodule ServiceRadarWebNG.Mcp.OAuth.RedirectURI do
 
   @spec allowlisted_https?(term()) :: boolean()
   def allowlisted_https?(uri) when is_binary(uri) do
-    MapSet.member?(@allowed_https_uris, uri)
+    match?({:ok, _}, RedirectOrigin.validate_redirect_uri(uri, @allowed_https_uris))
   end
 
   def allowlisted_https?(_), do: false

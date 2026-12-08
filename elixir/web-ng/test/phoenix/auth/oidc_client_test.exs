@@ -18,7 +18,7 @@ defmodule ServiceRadarWebNGWeb.Auth.OIDCClientTest do
 
   @issuer "https://idp.example.com"
   @client_id "client-id"
-  @jwks_uri "https://idp.example.com/jwks"
+  @jwks_uri "https://example.com/jwks"
   @app :serviceradar_web_ng
 
   setup do
@@ -141,8 +141,8 @@ defmodule ServiceRadarWebNGWeb.Auth.OIDCClientTest do
         %{
           "issuer" => "https://idp.example.com",
           "authorization_endpoint" => "https://127.0.0.1/authorize",
-          "token_endpoint" => "https://idp.example.com/token",
-          "jwks_uri" => "https://idp.example.com/jwks"
+          "token_endpoint" => "https://example.com/token",
+          "jwks_uri" => "https://example.com/jwks"
         },
         ttl: to_timeout(minute: 5)
       )
@@ -220,9 +220,9 @@ defmodule ServiceRadarWebNGWeb.Auth.OIDCClientTest do
         "oidc_metadata:https://idp.example.com",
         %{
           "issuer" => "https://idp.example.com",
-          "authorization_endpoint" => "https://idp.example.com/authorize",
+          "authorization_endpoint" => "https://example.com/authorize",
           "token_endpoint" => "https://127.0.0.1/token",
-          "jwks_uri" => "https://idp.example.com/jwks"
+          "jwks_uri" => "https://example.com/jwks"
         },
         ttl: to_timeout(minute: 5)
       )
