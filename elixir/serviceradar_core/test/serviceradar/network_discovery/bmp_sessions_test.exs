@@ -76,6 +76,21 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessionsTest do
     end
   end
 
+  describe "Joiner.join_with_context/2" do
+    test "records router_ambiguous with candidate device UIDs when multiple devices own router_ip" do
+      assert Joiner.join_with_context(
+               {:ambiguous, ["sr:router-a", "sr:router-b"]},
+               "198.51.100.2"
+             ) ==
+               %{
+                 device_uid: nil,
+                 interface_uid: nil,
+                 interface_join_status: "router_ambiguous",
+                 interface_join_candidates: ["sr:router-a", "sr:router-b"]
+               }
+    end
+  end
+
   describe "Projector.decide_router_event/2" do
     test "accepts first connected event as new_connection" do
       event = router_event("conn-1", "connected", 10)
@@ -219,6 +234,44 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessionsTest do
                  data: Jason.encode!(%{"router_addr" => "192.0.2.10", "state" => "connected"}),
                  metadata: %{subject: "arancini.routers.192_0_2_10"}
                })
+    end
+  end
+
+  describe "Projector.parse_peer_event/2" do
+    test "maps collector peer_type labels and integer codes to RFC 7854/9069 peer types" do
+      base = %{
+        "router_addr" => "::ffff:192.0.2.10",
+        "peer_distinguisher" => "64500:1",
+        "peer_addr" => "198.51.100.2",
+        "peer_bgp_id" => "198.51.100.2",
+        "peer_asn" => 64_500,
+        "local_asn" => 64_510,
+        "state" => "up",
+        "timestamp" => "2026-12-08T12:00:00Z",
+        "connection_id" => "conn-1"
+      }
+
+      for {raw_type, expected_code} <- [
+            {"global", 0},
+            {"rd", 1},
+            {"local", 2},
+            {"local_rib", 3},
+            {0, 0},
+            {1, 1},
+            {2, 2},
+            {3, 3},
+            {nil, 0}
+          ] do
+        payload =
+          if is_nil(raw_type), do: base, else: Map.put(base, "peer_type", raw_type)
+
+        assert {:ok, parsed} = Projector.parse_peer_event(payload)
+        assert parsed.peer_type == expected_code
+        assert parsed.router_ip == "192.0.2.10"
+      end
+
+      assert {:error, :invalid_event} =
+               Projector.parse_peer_event(Map.put(base, "peer_type", "unknown_type"))
     end
   end
 

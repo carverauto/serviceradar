@@ -40,6 +40,7 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
   alias ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitch
   alias ServiceRadar.NetworkDiscovery.TopologyGraph.Store
   alias ServiceRadar.NetworkDiscovery.TopologyProjectionWorker
+  alias ServiceRadar.Observability.AdvisoryLocks
   alias ServiceRadar.Repo
   alias ServiceRadar.SweepJobs.ObanSupport
 
@@ -195,12 +196,14 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
     connection_id = non_blank_string(payload["connection_id"])
     state = normalize_peer_state(payload["state"])
 
-    if is_binary(router_ip) and is_binary(peer_ip) and is_integer(peer_asn) and
-         is_binary(connection_id) and state != nil do
+    with {:ok, peer_type} <- normalize_peer_type(payload["peer_type"]),
+         true <-
+           is_binary(router_ip) and is_binary(peer_ip) and is_integer(peer_asn) and
+             is_binary(connection_id) and state != nil do
       {:ok,
        %{
          router_ip: router_ip,
-         peer_type: parse_int(payload["peer_type"]) || 0,
+         peer_type: peer_type,
          peer_distinguisher: normalize_distinguisher(payload["peer_distinguisher"]),
          peer_ip: peer_ip,
          peer_asn: peer_asn,
@@ -215,7 +218,8 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
          received_at: parse_optional_datetime(Keyword.get(opts, :received_at))
        }}
     else
-      {:error, :invalid_event}
+      _ ->
+        {:error, :invalid_event}
     end
   end
 
@@ -231,6 +235,8 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
     now = Keyword.get(opts, :now) || DateTime.utc_now()
 
     Repo.transaction(fn ->
+      lock_routers(Enum.map(events, & &1.router_ip))
+
       Enum.reduce(events, 0, fn event, applied ->
         if apply_router_event_in_tx(event, now), do: applied + 1, else: applied
       end)
@@ -254,6 +260,8 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
 
     result =
       Repo.transaction(fn ->
+        lock_routers(Enum.map(events, & &1.router_ip))
+
         {applied, devices, _join_cache} =
           Enum.reduce(events, {0, MapSet.new(), %{}}, fn event, {applied, devices, join_cache} ->
             case apply_peer_event_in_tx(event, now, custom_join_fun, join_cache) do
@@ -295,13 +303,14 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
         Repo.all(
           from(c in RouterConnection,
             where: c.state == "connected" and c.last_seen_at < ^cutoff,
-            select: c.router_ip
+            select: c.router_ip,
+            order_by: [asc: c.router_ip]
           )
         )
 
-      Enum.reduce(stale_routers, 0, fn router_ip, count ->
-        lock_router(router_ip)
+      lock_routers(stale_routers)
 
+      Enum.reduce(stale_routers, 0, fn router_ip, count ->
         {lapsed_routers, _} =
           Repo.update_all(
             from(c in RouterConnection,
@@ -336,19 +345,39 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
 
     result =
       Repo.transaction(fn ->
-        {count, deleted_rows} =
-          Repo.delete_all(
+        expired_routers =
+          Repo.all(
             from(s in PeerSession,
               where:
                 not is_nil(s.unknown_or_down_since) and
                   s.unknown_or_down_since <= ^cutoff and
                   (s.state == "down" or s.confidence == "unknown"),
-              select: {s.device_uid, s.interface_uid, s.peer_asn}
+              distinct: true,
+              select: s.router_ip,
+              order_by: [asc: s.router_ip]
             )
           )
 
-        devices = devices_with_retired_edges(deleted_rows)
-        {count, devices}
+        if expired_routers == [] do
+          {0, []}
+        else
+          lock_routers(expired_routers)
+
+          {count, deleted_rows} =
+            Repo.delete_all(
+              from(s in PeerSession,
+                where:
+                  s.router_ip in ^expired_routers and
+                    not is_nil(s.unknown_or_down_since) and
+                    s.unknown_or_down_since <= ^cutoff and
+                    (s.state == "down" or s.confidence == "unknown"),
+                select: {s.device_uid, s.interface_uid, s.peer_asn}
+              )
+            )
+
+          devices = devices_with_retired_edges(deleted_rows)
+          {count, devices}
+        end
       end)
 
     case result do
@@ -455,10 +484,20 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
     end
   end
 
+  @doc false
+  @spec lock_routers([String.t()]) :: :ok
+  def lock_routers(router_ips) when is_list(router_ips) do
+    router_ips
+    |> Enum.filter(&is_binary/1)
+    |> Enum.uniq()
+    |> Enum.sort()
+    |> Enum.map(&{:exclusive, @lock_namespace <> &1})
+    |> AdvisoryLocks.acquire_ordered!()
+  end
+
   # -- Transaction internals --
 
   defp apply_router_event_in_tx(event, now) do
-    lock_router(event.router_ip)
     current = Repo.get(RouterConnection, event.router_ip)
     seen_at = event_seen_at(event, now)
 
@@ -528,7 +567,6 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
   end
 
   defp apply_peer_event_in_tx(event, now, custom_join_fun, join_cache) do
-    lock_router(event.router_ip)
     current = Repo.get(RouterConnection, event.router_ip)
     seen_at = event_seen_at(event, now)
 
@@ -883,23 +921,40 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
     if uids == [] do
       []
     else
-      {_count, rows} =
-        Repo.delete_all(
+      router_ips =
+        Repo.all(
           from(s in PeerSession,
             where: s.device_uid in ^uids,
-            select: {s.device_uid, s.interface_uid, s.peer_asn}
+            distinct: true,
+            select: s.router_ip,
+            order_by: [asc: s.router_ip]
           )
         )
 
-      rows
+      if router_ips == [] do
+        []
+      else
+        lock_routers(router_ips)
+
+        {_count, rows} =
+          Repo.delete_all(
+            from(s in PeerSession,
+              where: s.router_ip in ^router_ips and s.device_uid in ^uids,
+              select: {s.device_uid, s.interface_uid, s.peer_asn}
+            )
+          )
+
+        rows
+      end
     end
   end
 
   defp delete_sessions_for_devices(nil) do
-    %{rows: rows} =
+    %{rows: router_rows} =
       Repo.query!(
         """
-        DELETE FROM platform.bmp_peer_sessions AS s
+        SELECT DISTINCT s.router_ip
+        FROM platform.bmp_peer_sessions AS s
         WHERE s.device_uid IS NOT NULL
           AND NOT EXISTS (
             SELECT 1
@@ -907,14 +962,39 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
             WHERE d.uid = s.device_uid
               AND (d.deleted_at IS NULL OR d.deleted_reason = 'merged')
           )
-        RETURNING s.device_uid, s.interface_uid, s.peer_asn
+        ORDER BY s.router_ip ASC
         """,
         []
       )
 
-    Enum.map(rows, fn [device_uid, interface_uid, peer_asn] ->
-      {device_uid, interface_uid, peer_asn}
-    end)
+    router_ips = Enum.map(router_rows, fn [router_ip] -> router_ip end)
+
+    if router_ips == [] do
+      []
+    else
+      lock_routers(router_ips)
+
+      %{rows: rows} =
+        Repo.query!(
+          """
+          DELETE FROM platform.bmp_peer_sessions AS s
+          WHERE s.router_ip = ANY($1)
+            AND s.device_uid IS NOT NULL
+            AND NOT EXISTS (
+              SELECT 1
+              FROM platform.ocsf_devices AS d
+              WHERE d.uid = s.device_uid
+                AND (d.deleted_at IS NULL OR d.deleted_reason = 'merged')
+            )
+          RETURNING s.device_uid, s.interface_uid, s.peer_asn
+          """,
+          [router_ips]
+        )
+
+      Enum.map(rows, fn [device_uid, interface_uid, peer_asn] ->
+        {device_uid, interface_uid, peer_asn}
+      end)
+    end
   end
 
   defp devices_with_retired_edges(deleted_rows) do
@@ -945,11 +1025,6 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
   end
 
   defp edge_present?(_, _, _), do: false
-
-  defp lock_router(router_ip) do
-    Repo.query!("SELECT pg_advisory_xact_lock(hashtext($1))", [@lock_namespace <> router_ip])
-    :ok
-  end
 
   defp stale_stream_seq?(%RouterConnection{last_stream_seq: cur}, %{stream_seq: seq})
        when is_integer(cur) and is_integer(seq), do: seq <= cur
@@ -1012,6 +1087,36 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
       _ -> nil
     end
   end
+
+  defp normalize_peer_type(nil), do: {:ok, 0}
+  defp normalize_peer_type(val) when is_integer(val) and val >= 0 and val <= 255, do: {:ok, val}
+
+  defp normalize_peer_type(val) when is_binary(val) do
+    case val |> String.trim() |> String.downcase() do
+      "" ->
+        {:ok, 0}
+
+      "global" ->
+        {:ok, 0}
+
+      "rd" ->
+        {:ok, 1}
+
+      "local" ->
+        {:ok, 2}
+
+      "local_rib" ->
+        {:ok, 3}
+
+      raw ->
+        case Integer.parse(raw) do
+          {int, ""} when int >= 0 and int <= 255 -> {:ok, int}
+          _ -> :error
+        end
+    end
+  end
+
+  defp normalize_peer_type(_), do: :error
 
   defp normalize_distinguisher(nil), do: ""
 

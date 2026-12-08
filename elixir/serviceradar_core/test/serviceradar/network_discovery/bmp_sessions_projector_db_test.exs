@@ -574,6 +574,188 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessionsProjectorDbTest do
       assert matched.device_uid == device_a
       assert matched.interface_uid == "if:xe-0/0/0"
     end
+
+    test "preserves distinct sessions across collector peer_type labels with identical peer keys" do
+      router_ip = "192.0.2.95"
+      t0 = ~U[2026-12-08 10:00:00.000000Z]
+
+      assert {:ok, 1} =
+               Projector.project_router_events(
+                 [router_evt(router_ip, "conn-1", "connected", t0)],
+                 now: t0
+               )
+
+      assert {:ok, 4} =
+               Projector.project_peer_events(
+                 [
+                   peer_evt(router_ip, "198.51.100.70", 64_507, "up", "conn-1", t0,
+                     peer_type: "global"
+                   ),
+                   peer_evt(router_ip, "198.51.100.70", 64_507, "down", "conn-1", t0,
+                     peer_type: "rd"
+                   ),
+                   peer_evt(router_ip, "198.51.100.70", 64_507, "up", "conn-1", t0,
+                     peer_type: "local"
+                   ),
+                   peer_evt(router_ip, "198.51.100.70", 64_507, "down", "conn-1", t0,
+                     peer_type: "local_rib"
+                   )
+                 ],
+                 now: t0
+               )
+
+      by_type =
+        router_ip
+        |> sessions_for_router()
+        |> Map.new(&{&1.peer_type, &1.state})
+
+      assert by_type == %{0 => "up", 1 => "down", 2 => "up", 3 => "down"}
+    end
+
+    test "records router_ambiguous for duplicate primary or interface router IPs and heals when cleared" do
+      t0 = ~U[2026-12-08 10:00:00.000000Z]
+
+      # Primary IP ambiguity across two active devices.
+      primary_router_ip = "192.0.2.96"
+      dev_p1 = insert_device!(primary_router_ip)
+      dev_p2 = insert_device!(primary_router_ip)
+      insert_interface!(dev_p1, primary_router_ip, "if:eth0", ["198.51.100.81/30"])
+
+      assert {:ok, 1} =
+               Projector.project_router_events(
+                 [router_evt(primary_router_ip, "conn-1", "connected", t0)],
+                 now: t0
+               )
+
+      assert {:ok, 1} =
+               Projector.project_peer_events(
+                 [peer_evt(primary_router_ip, "198.51.100.82", 64_508, "up", "conn-1", t0)],
+                 now: t0
+               )
+
+      [primary_ambiguous] = sessions_for_router(primary_router_ip)
+      assert is_nil(primary_ambiguous.device_uid)
+      assert is_nil(primary_ambiguous.interface_uid)
+      assert primary_ambiguous.interface_join_status == "router_ambiguous"
+      assert primary_ambiguous.interface_join_candidates == Enum.sort([dev_p1, dev_p2])
+
+      # Clearing dev_p2's IP and reconciling dev_p2 resolves the router_ambiguous session to dev_p1.
+      Repo.query!("UPDATE platform.ocsf_devices SET ip = NULL WHERE uid = $1", [dev_p2])
+
+      assert {:ok, 1} =
+               Joiner.reconcile_for_devices([dev_p2], reconcile_device_fun: fn _ -> :ok end)
+
+      [primary_resolved] = sessions_for_router(primary_router_ip)
+      assert primary_resolved.device_uid == dev_p1
+      assert primary_resolved.interface_uid == "if:eth0"
+      assert primary_resolved.interface_join_status == "matched"
+      assert primary_resolved.interface_join_candidates == []
+
+      # Interface IP ambiguity (shared VIP on discovered_interfaces across two active devices).
+      vip_router_ip = "192.0.2.97"
+      dev_v1 = insert_device!("192.0.2.98")
+      dev_v2 = insert_device!("192.0.2.99")
+      insert_interface!(dev_v1, "192.0.2.98", "if:lo0", ["#{vip_router_ip}/32"])
+      insert_interface!(dev_v1, "192.0.2.98", "if:wan0", ["198.51.100.85/30"])
+      insert_interface!(dev_v2, "192.0.2.99", "if:lo0", ["#{vip_router_ip}/32"])
+
+      assert {:ok, 1} =
+               Projector.project_router_events(
+                 [router_evt(vip_router_ip, "conn-1", "connected", t0)],
+                 now: t0
+               )
+
+      assert {:ok, 1} =
+               Projector.project_peer_events(
+                 [peer_evt(vip_router_ip, "198.51.100.86", 64_509, "up", "conn-1", t0)],
+                 now: t0
+               )
+
+      [vip_ambiguous] = sessions_for_router(vip_router_ip)
+      assert is_nil(vip_ambiguous.device_uid)
+      assert is_nil(vip_ambiguous.interface_uid)
+      assert vip_ambiguous.interface_join_status == "router_ambiguous"
+      assert vip_ambiguous.interface_join_candidates == Enum.sort([dev_v1, dev_v2])
+
+      Repo.query!("DELETE FROM platform.discovered_interfaces WHERE device_id = $1", [dev_v2])
+
+      assert {:ok, 1} = Joiner.reconcile_unmatched(reconcile_device_fun: fn _ -> :ok end)
+
+      [vip_resolved] = sessions_for_router(vip_router_ip)
+      assert vip_resolved.device_uid == dev_v1
+      assert vip_resolved.interface_uid == "if:wan0"
+      assert vip_resolved.interface_join_status == "matched"
+      assert vip_resolved.interface_join_candidates == []
+    end
+
+    test "acquires router advisory locks in canonical sorted order across router, peer, and lapse batches" do
+      router_a = "192.0.2.101"
+      router_b = "192.0.2.102"
+      t0 = ~U[2026-12-08 10:00:00.000000Z]
+      t1 = ~U[2026-12-08 10:00:10.000000Z]
+      t_lapsed = ~U[2026-12-08 10:05:00.000000Z]
+
+      expected_keys = [
+        "serviceradar:bmp-router:#{router_a}",
+        "serviceradar:bmp-router:#{router_b}"
+      ]
+
+      # Reverse-ordered router batch must acquire locks in ascending router_ip order
+      # while preserving per-router event sequence.
+      router_locks =
+        capture_advisory_lock_keys(fn ->
+          assert {:ok, 3} =
+                   Projector.project_router_events(
+                     [
+                       router_evt(router_b, "conn-b1", "connected", t0, stream_seq: 1),
+                       router_evt(router_a, "conn-a1", "connected", t0, stream_seq: 1),
+                       router_evt(router_b, "conn-b2", "connected", t1, stream_seq: 2)
+                     ],
+                     now: t0
+                   )
+        end)
+
+      assert router_locks == expected_keys
+      assert Repo.get!(RouterConnection, router_b).connection_id == "conn-b2"
+
+      # Reverse-ordered peer batch must acquire locks in ascending router_ip order
+      # while preserving per-router event sequence.
+      peer_locks =
+        capture_advisory_lock_keys(fn ->
+          assert {:ok, 3} =
+                   Projector.project_peer_events(
+                     [
+                       peer_evt(router_b, "198.51.100.90", 64_510, "up", "conn-b2", t0,
+                         stream_seq: 10
+                       ),
+                       peer_evt(router_a, "198.51.100.91", 64_510, "up", "conn-a1", t0,
+                         stream_seq: 10
+                       ),
+                       peer_evt(router_b, "198.51.100.90", 64_510, "down", "conn-b2", t1,
+                         stream_seq: 11
+                       )
+                     ],
+                     now: t0
+                   )
+        end)
+
+      assert peer_locks == expected_keys
+      assert [%{state: "down"}] = sessions_for_router(router_b)
+
+      # Lapse cron must acquire locks in ascending router_ip order across stale routers.
+      lapse_locks =
+        capture_advisory_lock_keys(fn ->
+          assert {:ok, count} =
+                   Projector.lapse_stale_connections(
+                     now: t_lapsed,
+                     liveness_timeout_seconds: 120
+                   )
+
+          assert count >= 2
+        end)
+
+      assert Enum.filter(lapse_locks, &(&1 in expected_keys)) == expected_keys
+    end
   end
 
   defp insert_device!(ip) do
@@ -619,22 +801,62 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessionsProjectorDbTest do
   end
 
   defp peer_evt(router_ip, peer_ip, peer_asn, state, conn_id, ts, opts \\ []) do
-    %{
-      router_ip: router_ip,
-      peer_type: Keyword.get(opts, :peer_type, 0),
-      peer_distinguisher: Keyword.get(opts, :rd, ""),
-      peer_ip: peer_ip,
-      peer_asn: peer_asn,
-      peer_bgp_id: peer_ip,
-      local_asn: 64_510,
-      state: state,
-      reason_code: Keyword.get(opts, :reason_code),
-      reason: Keyword.get(opts, :reason),
-      timestamp: ts,
-      connection_id: conn_id,
-      stream_seq: Keyword.get(opts, :stream_seq),
-      received_at: Keyword.get(opts, :received_at)
+    payload = %{
+      "router_addr" => router_ip,
+      "peer_type" => Keyword.get(opts, :peer_type, "global"),
+      "peer_distinguisher" => Keyword.get(opts, :rd, ""),
+      "peer_addr" => peer_ip,
+      "peer_bgp_id" => peer_ip,
+      "peer_asn" => peer_asn,
+      "local_asn" => 64_510,
+      "state" => state,
+      "reason_code" => Keyword.get(opts, :reason_code),
+      "reason" => Keyword.get(opts, :reason),
+      "timestamp" => DateTime.to_iso8601(ts),
+      "connection_id" => conn_id
     }
+
+    {:ok, event} =
+      Projector.parse_peer_event(payload,
+        stream_seq: Keyword.get(opts, :stream_seq),
+        received_at: Keyword.get(opts, :received_at)
+      )
+
+    event
+  end
+
+  defp capture_advisory_lock_keys(fun) when is_function(fun, 0) do
+    owner = self()
+    handler_id = "bmp-lock-order-#{System.unique_integer([:positive])}"
+    {:ok, collector} = Agent.start_link(fn -> [] end)
+
+    :ok =
+      :telemetry.attach(
+        handler_id,
+        [:service_radar, :repo, :query],
+        fn _event, _measurements, metadata, _config ->
+          if self() == owner and is_binary(metadata[:query]) and
+               String.contains?(metadata[:query], "pg_advisory_xact_lock") do
+            keys =
+              case metadata[:params] do
+                [keys, _shared] when is_list(keys) -> keys
+                [key] when is_binary(key) -> [key]
+                _ -> []
+              end
+
+            Agent.update(collector, &(&1 ++ keys))
+          end
+        end,
+        nil
+      )
+
+    try do
+      fun.()
+      Agent.get(collector, & &1)
+    after
+      :telemetry.detach(handler_id)
+      Agent.stop(collector)
+    end
   end
 
   defp sessions_for_router(router_ip) do

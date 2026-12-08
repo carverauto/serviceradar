@@ -1277,7 +1277,7 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignalsTest do
     test "arancini peer and router subjects route to dedicated batchers and normalize peer_up/peer_down" do
       peer_payload = %{
         "router_addr" => "::ffff:192.0.2.10",
-        "peer_type" => 0,
+        "peer_type" => "global",
         "peer_distinguisher" => "",
         "peer_addr" => "198.51.100.2",
         "peer_bgp_id" => "198.51.100.2",
