@@ -260,6 +260,7 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewHorizonEgressOverlayTest do
     assert edge_horizon_only.health == "degraded"
     assert edge_horizon_only.has_bmp_session_data == false
     assert edge_horizon_only.egress_primary == false
+
     assert [
              %{kind: "horizon_outage", state: "confirmed_outage"},
              %{

@@ -170,9 +170,12 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitchTest do
       assert manual_asn.ingestor == "egress_stitch_v1"
 
       manual_vantage =
-        Enum.find(plan.edges, &(&1.src_id == "sr:gw-manual" and &1.dst_id == "vantage:van-missing"))
+        Enum.find(
+          plan.edges,
+          &(&1.src_id == "sr:gw-manual" and &1.dst_id == "vantage:van-missing")
+        )
 
-      assert manual_vantage != nil
+      assert manual_vantage
       assert manual_vantage.egress_source == "manual"
       assert manual_vantage.egress_primary == false
 
@@ -195,7 +198,7 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitchTest do
       fw_vantage =
         Enum.find(plan.edges, &(&1.src_id == "sr:fw-tags" and &1.dst_id == "vantage:van-1"))
 
-      assert fw_vantage != nil
+      assert fw_vantage
       assert fw_vantage.egress_source == "manual"
       assert fw_vantage.egress_primary == false
 

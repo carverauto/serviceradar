@@ -727,11 +727,36 @@ export default class WorldMapRenderer {
     header.append(openLink)
 
     const nodes = [header]
-    const outages = data.external_nodes.filter((node) => {
+    const deviceIds = new Set(
+      data.egress_devices
+        .map((device) => String(device?.id || "").trim())
+        .filter(Boolean),
+    )
+    const asnById = new Map(
+      data.external_nodes
+        .filter((node) => String(node?.kind || "").trim() === "ASN" && String(node?.id || "").trim() !== "")
+        .map((node) => [String(node.id).trim(), node]),
+    )
+    const seenDirectEdges = new Set()
+    const directEdges = []
+    const renderedAsns = new Map()
+    for (const edge of data.edges) {
+      const src = String(edge?.src_id || "").trim()
+      const dst = String(edge?.dst_id || "").trim()
+      const kind = String(edge?.kind || "EGRESSES_TO").trim().toUpperCase()
+      if (kind !== "EGRESSES_TO" || !deviceIds.has(src) || !asnById.has(dst)) continue
+      const iface = typeof edge?.if_name === "string" ? edge.if_name.trim() : ""
+      const key = `${src}|${iface}|${dst}`
+      if (seenDirectEdges.has(key)) continue
+      seenDirectEdges.add(key)
+      directEdges.push(edge)
+      renderedAsns.set(dst, asnById.get(dst))
+    }
+    const outages = [...renderedAsns.values()].filter((node) => {
       const sev = horizonSeverity(node)
       return sev === "outage" || sev === "degraded"
     }).length
-    const summaryText = `${data.egress_devices.length} egress · ${data.external_nodes.length} external · ${data.edges.length} links${outages > 0 ? ` · ${outages} alerts` : ""}`
+    const summaryText = `${data.egress_devices.length} egress · ${renderedAsns.size} external · ${directEdges.length} links${outages > 0 ? ` · ${outages} alerts` : ""}`
     nodes.push(element("div", "mt-1.5 text-[11px] text-sr-muted", summaryText))
 
     if (data.egress_devices.length === 0) {
