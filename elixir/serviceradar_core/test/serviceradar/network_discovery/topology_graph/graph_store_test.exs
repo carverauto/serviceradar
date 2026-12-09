@@ -68,19 +68,6 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.GraphStoreTest do
         )
 
     @impl true
-    def shared_fate_spofs(opts),
-      do: notify(:shared_fate_spofs, opts, {:ok, [%{"id" => "asn:64512", "target_count" => 3}]})
-
-    @impl true
-    def customer_cone_impact(asn, opts),
-      do:
-        notify(
-          :customer_cone_impact,
-          {asn, opts},
-          {:ok, %{"asn_id" => to_string(asn), "prefixes" => [%{"id" => "198.51.100.0/24"}]}}
-        )
-
-    @impl true
     def multi_hop_trace(query, opts),
       do:
         notify(
@@ -157,12 +144,6 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.GraphStoreTest do
              TopologyGraph.blast_radius("asn:64512", max_hops: 3)
 
     assert_receive {:graph_store_call, :blast_radius, {"asn:64512", [max_hops: 3]}}
-
-    assert {:ok, [%{"id" => "asn:64512"}]} = TopologyGraph.shared_fate_spofs(min_targets: 2)
-    assert_receive {:graph_store_call, :shared_fate_spofs, [min_targets: 2]}
-
-    assert {:ok, %{"asn_id" => "64512"}} = TopologyGraph.customer_cone_impact(64_512, limit: 10)
-    assert_receive {:graph_store_call, :customer_cone_impact, {64_512, [limit: 10]}}
 
     assert {:ok, %{"found" => true}} =
              TopologyGraph.multi_hop_trace(%{from: "sr:edge-01", to: "saas:api.example"},

@@ -46,18 +46,6 @@ defmodule ServiceRadarWebNG.McpRunnerUnitTest do
     end
 
     @impl true
-    def shared_fate_spofs(opts) do
-      send(self(), {:graph_shared_fate_spofs, opts})
-      {:ok, [%{"id" => "asn:64512", "target_count" => 3}]}
-    end
-
-    @impl true
-    def customer_cone_impact(asn, opts) do
-      send(self(), {:graph_customer_cone, asn, opts})
-      {:ok, %{"asn_id" => to_string(asn), "prefixes" => [%{"id" => "198.51.100.0/24"}], "edges" => []}}
-    end
-
-    @impl true
     def multi_hop_trace(query, opts) do
       send(self(), {:graph_multi_hop_trace, query, opts})
       {:ok, %{"found" => true, "hops" => 2, "nodes" => [], "edges" => []}}

@@ -318,11 +318,52 @@ egress prefix status:
 | `none` (no sessions, or none live) | No active upstream outage | `unknown` |
 
 Upstream ASN nodes aggregate their incident egress edges using
-`down > degraded > healthy > unknown`. Tooltips and detail panels show each
+`down > degraded > healthy > unknown`. Horizon status is optional: without
+Horizon configured, edge health comes from BMP session state alone (`healthy`,
+`degraded`, `down`, or `unknown` when no live BMP sessions exist). Without BMP,
+edge health comes from Horizon status alone (`degraded` during an active
+upstream outage, `unknown` otherwise). Tooltips and detail panels show each
 contributing health source (`bmp` session state, counts, and last transition
 timestamp; `horizon_outage`; `horizon_prefix`) and explicitly display
 `No BGP session data available` when no live BMP session data exists for the
 edge.
+
+### Horizon-dependent MCP modes
+
+The `topology_blast_radius` MCP tool splits its modes between Dgraph and
+Horizon:
+
+- `blast_radius` and `multi_hop_trace` query Dgraph directly and traverse the
+  projected graph (ending at direct upstream ASNs once egress-only projection
+  is active).
+- `shared_fate_spofs` and `customer_cone` require a configured Horizon upstream
+  and run through `HorizonProxy` (`POST /api/horizon/v1/egress/shared-fate` to
+  Horizon `POST /api/v1/egress/shared-fate`, and
+  `POST /api/horizon/v1/egress/customer-cone` to Horizon
+  `POST /api/v1/egress/customer-cone`). Both require `observability.events.view`.
+
+For these endpoints, `HorizonProxy` assembles the deployment's ASN, prefix, and
+address scope server-side from ServiceRadar egress data, rejects caller-supplied
+scope fields, customer-target fields, and non-empty URL query strings, and
+enforces parameter bounds (`max_hops` `1..8` sent as `max_depth`, `limit`
+`1..200`, `min_targets` `1..200`; `customer_cone` requires `seed` to belong to
+the deployment's egress ASN scope). ServiceRadar maps Horizon's returned ASNs
+and prefixes back to internal devices using its own egress edges.
+
+Without Horizon configured, both modes return `horizon_not_configured`. If the
+configured Horizon does not serve the egress endpoints, both return
+`horizon_endpoint_unavailable` (neither returns an empty result, which would
+falsely imply zero single points of failure or an empty customer cone).
+
+**Minimum Horizon version**: egress-only projection (`POST /api/v1/egress/status`)
+and the Horizon-backed MCP modes (`POST /api/v1/egress/shared-fate`,
+`POST /api/v1/egress/customer-cone`) require a Horizon release that ships the
+egress-scoped analysis APIs (Horizon `0.1.0` with
+`add-horizon-egress-scoped-analyses` or later; confirm the `Egress` operations
+appear in `/api/v1/openapi.json` on your Horizon origin). See
+[MCP Integration](./mcp-integration.md) and
+[Horizon control-plane proxy](./api-reference.md#horizon-control-plane-proxy)
+for request and error details.
 
 ## Known Limitations
 

@@ -25,20 +25,20 @@ use serde::Deserialize;
 use crate::client::{TopologyClient, dql_string};
 use crate::errors::TopologyError;
 use crate::external_rows::{
-    AsnsBlock, HopExpandBlock, PrefixConeBlock, PrefixesBlock, RawEdge, RawNode, Subgraph,
-    add_node, dedup_raw_nodes, insert_node, record_edge, record_simple_edge, shortest_path_trace,
+    AsnsBlock, HopExpandBlock, PrefixesBlock, RawEdge, RawNode, Subgraph, add_node,
+    dedup_raw_nodes, insert_node, record_edge, record_simple_edge, shortest_path_trace,
 };
 use crate::types::{
-    BlastRadiusResult, CustomerConeResult, DEFAULT_EGRESS_TARGETS_LIMIT, EgressDeviceRef,
-    EgressTopologyResult, ExternalEdgeRef, ExternalEgressTargetsResult, MAX_EGRESS_TARGETS_LIMIT,
-    MultiHopTraceResult, clamp_max_hops, clamp_query_limit,
+    BlastRadiusResult, DEFAULT_EGRESS_TARGETS_LIMIT, EgressDeviceRef, EgressTopologyResult,
+    ExternalEdgeRef, ExternalEgressTargetsResult, MAX_EGRESS_TARGETS_LIMIT, MultiHopTraceResult,
+    clamp_max_hops, clamp_query_limit,
 };
 
-pub(crate) const NODE_FIELDS: &str = "uid dgraph.type device.id device.hostname device.ip hop.ip \
+const NODE_FIELDS: &str = "uid dgraph.type device.id device.hostname device.ip hop.ip \
   prefix.cidr prefix.asn prefix.rpki_state prefix.rtbh_active \
   ext.id ext.kind ext.asn ext.label ext.region ext.ip ext.rpki_state \
   ext.rtbh_active ext.outage_state ext.port_speed_mbps ext.metro ext.iata ext.country_code ext.stale";
-pub(crate) const EDGE_BODY: &str = "topo.kind topo.border_asn topo.as_boundary_confidence \
+const EDGE_BODY: &str = "topo.kind topo.border_asn topo.as_boundary_confidence \
   topo.avg_rtt_us topo.loss_pct topo.port_speed_mbps topo.if_name_ab topo.if_index_ab \
   topo.egress_source topo.egress_primary topo.last_seen";
 
@@ -82,64 +82,6 @@ impl TopologyClient {
             internal_devices,
             prefixes,
             external_nodes,
-            edges: graph.edges,
-        })
-    }
-
-    /// Compute bounded BGP customer-cone impact from `asn_id` (`max_hops`
-    /// clamped `1..=8`, `limit` clamped `1..=200`).
-    ///
-    /// # Errors
-    ///
-    /// Returns [`TopologyError`] if `asn_id` is empty or a Dgraph query fails.
-    pub async fn query_customer_cone(
-        &self,
-        asn_id: &str,
-        max_hops: u8,
-        limit: usize,
-    ) -> Result<CustomerConeResult, TopologyError> {
-        let raw = require_nonempty_id(asn_id, "asn_id")?;
-        let hops = clamp_max_hops(max_hops);
-        let cap = clamp_query_limit(limit);
-        let mut txn = self.dgraph().new_read_only_txn();
-        let asn_num = parse_asn_number(raw);
-        let seeds = resolve_asn_seeds(&mut txn, raw, asn_num).await?;
-        let graph = expand_customer_cone(&mut txn, &seeds, asn_num, hops, cap).await?;
-
-        let mut customer_asns = Vec::new();
-        let mut peer_asns = Vec::new();
-        let mut prefixes = Vec::new();
-        let mut impacted_devices = Vec::new();
-        let mut saas_targets = Vec::new();
-
-        for (uid, node) in &graph.nodes {
-            if seeds.iter().any(|s| s.uid == *uid) {
-                continue;
-            }
-            if node.is_internal_device() {
-                impacted_devices.push(node.to_ref());
-            } else if node.is_prefix() {
-                prefixes.push(node.to_ref());
-            } else if node.kind() == "SaasTarget" {
-                saas_targets.push(node.to_ref());
-            } else if node.kind() == "ASN" {
-                if graph.peer_uids.contains(uid) {
-                    peer_asns.push(node.to_ref());
-                } else {
-                    customer_asns.push(node.to_ref());
-                }
-            }
-        }
-
-        Ok(CustomerConeResult {
-            asn_id: raw.to_string(),
-            max_hops: hops,
-            truncated: graph.truncated,
-            customer_asns,
-            peer_asns,
-            prefixes,
-            impacted_devices,
-            saas_targets,
             edges: graph.edges,
         })
     }
@@ -507,7 +449,7 @@ fn parse_asn_number(raw: &str) -> Option<i64> {
     stripped.parse::<i64>().ok().filter(|&n| n > 0)
 }
 
-pub(crate) async fn ro_query<T>(txn: &mut Txn<ReadOnly>, query: &str) -> Result<T, TopologyError>
+async fn ro_query<T>(txn: &mut Txn<ReadOnly>, query: &str) -> Result<T, TopologyError>
 where
     T: for<'de> Deserialize<'de>,
 {
@@ -534,24 +476,6 @@ async fn resolve_seed_nodes(
     if let Some(asn) = parse_asn_number(seed) {
         blocks.push_str(&format!(
             "\n  g(func: eq(ext.asn, {asn})) @filter(eq(ext.kind, \"ASN\") AND NOT eq(ext.stale, true)) {{ {NODE_FIELDS} }}"
-        ));
-    }
-    let query = format!("{{\n{blocks}\n}}");
-    let map: BTreeMap<String, Vec<RawNode>> = ro_query(txn, &query).await?;
-    Ok(dedup_raw_nodes(map.into_values().flatten().collect()))
-}
-
-async fn resolve_asn_seeds(
-    txn: &mut Txn<ReadOnly>,
-    raw: &str,
-    asn_num: Option<i64>,
-) -> Result<Vec<RawNode>, TopologyError> {
-    let q = dql_string(raw);
-    let mut blocks =
-        format!("  a(func: eq(ext.id, {q})) @filter(NOT eq(ext.stale, true)) {{ {NODE_FIELDS} }}");
-    if let Some(asn) = asn_num {
-        blocks.push_str(&format!(
-            "\n  b(func: eq(ext.asn, {asn})) @filter(eq(ext.kind, \"ASN\") AND NOT eq(ext.stale, true)) {{ {NODE_FIELDS} }}"
         ));
     }
     let query = format!("{{\n{blocks}\n}}");
@@ -707,7 +631,6 @@ async fn expand_subgraph(
     Ok(Subgraph {
         nodes,
         edges,
-        peer_uids: HashSet::new(),
         truncated,
     })
 }
@@ -847,154 +770,4 @@ async fn bridge_asn_prefixes(
         }
     }
     Ok(())
-}
-
-async fn expand_customer_cone(
-    txn: &mut Txn<ReadOnly>,
-    seeds: &[RawNode],
-    asn_num: Option<i64>,
-    max_hops: usize,
-    limit: usize,
-) -> Result<Subgraph, TopologyError> {
-    let mut nodes: BTreeMap<String, RawNode> = BTreeMap::new();
-    let mut seen_edges: BTreeSet<String> = BTreeSet::new();
-    let mut edges = Vec::new();
-    let mut peer_uids = HashSet::new();
-    let mut frontier = Vec::new();
-    let mut truncated = false;
-
-    for s in seeds {
-        if nodes.len() >= limit {
-            truncated = true;
-            break;
-        }
-        if !s.uid.is_empty() && nodes.insert(s.uid.clone(), s.clone()).is_none() {
-            frontier.push(s.uid.clone());
-        }
-    }
-
-    if let Some(asn) = asn_num {
-        let query = format!(
-            "{{\n  prefixes(func: eq(prefix.asn, {asn}), first: {limit}) {{ {NODE_FIELDS} ~iface.prefixes {{ ~device.interfaces {{ {NODE_FIELDS} }} }} }}\n}}"
-        );
-        let parsed: PrefixConeBlock = ro_query(txn, &query).await?;
-        for pfx in parsed.prefixes {
-            let pfx_id = pfx.node.canonical_id();
-            if !add_node(pfx.node, &mut nodes, &mut frontier, limit, &mut truncated) {
-                continue;
-            }
-            if let Some(seed) = seeds.first().filter(|s| nodes.contains_key(&s.uid)) {
-                record_simple_edge(
-                    &seed.canonical_id(),
-                    &pfx_id,
-                    "ORIGIN_PREFIX",
-                    &mut seen_edges,
-                    &mut edges,
-                    limit,
-                    &mut truncated,
-                );
-            }
-            for iface in pfx.rev_ifaces {
-                for dev in iface.devices {
-                    let dev_id = dev.canonical_id();
-                    let mut dummy_frontier = Vec::new();
-                    if add_node(dev, &mut nodes, &mut dummy_frontier, limit, &mut truncated) {
-                        record_simple_edge(
-                            &dev_id,
-                            &pfx_id,
-                            "INTERFACE_PREFIX",
-                            &mut seen_edges,
-                            &mut edges,
-                            limit,
-                            &mut truncated,
-                        );
-                    }
-                }
-            }
-        }
-    }
-
-    for depth in 0..max_hops {
-        if frontier.is_empty() || nodes.len() >= limit || edges.len() >= limit {
-            if !frontier.is_empty() {
-                truncated = true;
-            }
-            break;
-        }
-        let uids = frontier.join(", ");
-        let query = format!(
-            "{{\n  q(func: uid({uids})) {{\n    uid\n    ~topo.src @filter(NOT eq(topo.stale, true) AND eq(topo.kind, [\"AS_REL_PROVIDER\", \"AS_REL_PEER\", \"IXP_MEMBER\", \"ANYCAST_SERVES\", \"BORDER_HANDOFF\", \"TRACEROUTE_HOP\", \"EGRESSES_TO\"])) {{ {EDGE_BODY} topo.dst {{ {NODE_FIELDS} }} }}\n    ~topo.dst @filter(NOT eq(topo.stale, true) AND eq(topo.kind, [\"EGRESSES_TO\", \"BORDER_HANDOFF\"])) {{ {EDGE_BODY} topo.src {{ {NODE_FIELDS} }} }}\n  }}\n}}"
-        );
-        let parsed: HopExpandBlock = ro_query(txn, &query).await?;
-        let mut next_frontier = Vec::new();
-        for row in parsed.q {
-            let Some(src_node) = nodes.get(&row.uid).cloned() else {
-                continue;
-            };
-            let src_id = src_node.canonical_id();
-            for e in row.out_edges {
-                if e.kind == "AS_REL_PEER" && depth > 0 {
-                    continue;
-                }
-                for dst_node in e.dst.iter().filter(|n| !n.stale).cloned() {
-                    let is_peer = e.kind == "AS_REL_PEER";
-                    let dst_uid = dst_node.uid.clone();
-                    let dst_id = dst_node.canonical_id();
-                    if add_node(
-                        dst_node,
-                        &mut nodes,
-                        &mut next_frontier,
-                        limit,
-                        &mut truncated,
-                    ) {
-                        if is_peer {
-                            peer_uids.insert(dst_uid);
-                        }
-                        record_edge(
-                            &src_id,
-                            &dst_id,
-                            &e.kind,
-                            &e,
-                            &mut seen_edges,
-                            &mut edges,
-                            limit,
-                            &mut truncated,
-                        );
-                    }
-                }
-            }
-            for e in row.in_edges {
-                for far_node in e.src.iter().filter(|n| !n.stale).cloned() {
-                    let far_id = far_node.canonical_id();
-                    let is_device = far_node.is_internal_device();
-                    let mut dummy_frontier = Vec::new();
-                    let target_frontier = if is_device {
-                        &mut dummy_frontier
-                    } else {
-                        &mut next_frontier
-                    };
-                    if add_node(far_node, &mut nodes, target_frontier, limit, &mut truncated) {
-                        record_edge(
-                            &far_id,
-                            &src_id,
-                            &e.kind,
-                            &e,
-                            &mut seen_edges,
-                            &mut edges,
-                            limit,
-                            &mut truncated,
-                        );
-                    }
-                }
-            }
-        }
-        frontier = next_frontier;
-    }
-
-    Ok(Subgraph {
-        nodes,
-        edges,
-        peer_uids,
-        truncated,
-    })
 }

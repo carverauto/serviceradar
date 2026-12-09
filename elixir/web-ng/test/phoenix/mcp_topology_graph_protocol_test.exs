@@ -50,22 +50,6 @@ defmodule ServiceRadarWebNGWeb.McpTopologyGraphProtocolTest do
     end
 
     @impl true
-    def shared_fate_spofs(_opts) do
-      {:ok, [%{"id" => "ixp:64512", "kind" => "IXP", "target_count" => 3, "device_count" => 2}]}
-    end
-
-    @impl true
-    def customer_cone_impact(asn, _opts) do
-      {:ok,
-       %{
-         "asn_id" => to_string(asn),
-         "prefixes" => [%{"id" => "203.0.113.0/24", "rpki_state" => "valid"}],
-         "impacted_devices" => [%{"id" => "sr:edge-01"}],
-         "edges" => []
-       }}
-    end
-
-    @impl true
     def multi_hop_trace(query, _opts) do
       {:ok,
        %{

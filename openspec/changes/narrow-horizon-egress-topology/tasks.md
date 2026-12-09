@@ -21,8 +21,8 @@
 - [x] 3.6 Live Dgraph test: mixed in-set/out-of-set fixture, entity becoming eligible mid-pass, interrupted and resumed pass, lookup failing after an egress address change (no delete), an out-of-set entity recreated after a pass and removed by the next, ingestion running concurrently
 
 ## 4. Remove the Dgraph analyses
-- [ ] 4.1 Delete `external_spof.rs`, `query_customer_cone` and their NIF wrappers
+- [x] 4.1 Delete `external_spof.rs`, `query_customer_cone` and their NIF wrappers
 
 ## 5. Docs
-- [ ] 5.1 `docs/docs/network-topology.md`: egress edge model (primary and secondary upstreams), health sources and their absence, Horizon-dependent MCP modes and the minimum Horizon version that provides the egress endpoints
-- [ ] 5.2 BMP docs: peer session state, connection-based confidence, retirement, and the interface subnet join rule
+- [x] 5.1 `docs/docs/network-topology.md`: egress edge model (primary and secondary upstreams), health sources and their absence, Horizon-dependent MCP modes and the minimum Horizon version that provides the egress endpoints
+- [x] 5.2 BMP docs: peer session state, connection-based confidence, retirement, and the interface subnet join rule
