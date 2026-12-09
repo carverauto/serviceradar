@@ -1,5 +1,5 @@
 defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.HorizonEgressLookupTest do
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: false
 
   alias ServiceRadar.NetworkDiscovery.TopologyGraph.HorizonEgressLookup
 
@@ -254,7 +254,11 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.HorizonEgressLookupTest do
       {:ok,
        %{
          status: 200,
-         body: %{"asns" => [%{"asn" => 64_500, "outages" => []}], "prefixes" => [], "addresses" => []}
+         body: %{
+           "asns" => [%{"asn" => 64_500, "outages" => []}],
+           "prefixes" => [],
+           "addresses" => []
+         }
        }}
     end
 
@@ -392,7 +396,7 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.HorizonEgressLookupTest do
           )
       end)
 
-    assert_receive {:DOWN, ^ref, :process, ^pid, :normal}
+    assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, 5_000
     assert {:ok, cached} = HorizonEgressLookup.cached_egress_set()
     assert MapSet.member?(cached.eligible_prefixes, "203.0.113.0/24")
     assert MapSet.member?(cached.eligible_asns, 64_500)

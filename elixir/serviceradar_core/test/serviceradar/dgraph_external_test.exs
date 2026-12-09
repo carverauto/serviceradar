@@ -127,6 +127,12 @@ defmodule ServiceRadar.DgraphExternalTest do
 
     assert {:error, %TransientError{operation: :query_blast_radius}} =
              ExternalTopology.blast_radius("198.51.100.0/24", max_hops: 99, limit: 999)
+
+    assert {:error, %TransientError{operation: :scan_external_prune_page}} =
+             ExternalTopology.scan_external_prune_page("external_edges", 0, 10)
+
+    assert {:error, %TransientError{operation: :delete_external_prune_items}} =
+             ExternalTopology.delete_external_prune_items("external_nodes", ["0x1"])
   end
 
   defp restore_env(name, nil), do: System.delete_env(name)

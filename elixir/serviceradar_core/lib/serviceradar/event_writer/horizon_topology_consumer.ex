@@ -3,7 +3,9 @@ defmodule ServiceRadar.EventWriter.HorizonTopologyConsumer do
   Coordinator-owned fail-open NATS JetStream pull consumer for Horizon external
   topology snapshots (`serviceradar.horizon.topology.snapshot`) and outage/BGP
   updates (`serviceradar.horizon.outages.>`, `serviceradar.horizon.bgp.>`), plus
-  periodic TTL pruning of expired external topology edges.
+  periodic TTL pruning of expired external topology edges, egress status lookup
+  sync (`HorizonEgressLookup`), and gated online out-of-set pruning
+  (`ExternalPruneSweep`).
   """
 
   use GenServer

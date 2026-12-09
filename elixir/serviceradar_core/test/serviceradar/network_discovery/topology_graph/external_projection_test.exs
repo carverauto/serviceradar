@@ -752,13 +752,17 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.ExternalProjectionTest do
       })
 
     # Cold start loads scope + calls Horizon once.
-    assert :ok = HorizonTopology.process_message("serviceradar.horizon.outages.asn", patch_asn, opts)
+    assert :ok =
+             HorizonTopology.process_message("serviceradar.horizon.outages.asn", patch_asn, opts)
+
     assert_received {:cached_status_patch, "asn:64500"}
     assert Agent.get(scope_calls, & &1) == 1
     assert Agent.get(http_calls, & &1) == 1
 
     # Subsequent status patches serve from the cached egress set with zero scope/HTTP calls.
-    assert :ok = HorizonTopology.process_message("serviceradar.horizon.bgp.rpki", patch_prefix, opts)
+    assert :ok =
+             HorizonTopology.process_message("serviceradar.horizon.bgp.rpki", patch_prefix, opts)
+
     assert_received {:cached_status_patch, "203.0.113.0/24"}
     assert Agent.get(scope_calls, & &1) == 1
     assert Agent.get(http_calls, & &1) == 1

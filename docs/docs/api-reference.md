@@ -283,11 +283,14 @@ deployment's egress ASNs) and `503` (`egress_scope_unavailable` when loading
 the egress scope fails).
 
 Upstream configuration is resolved server-side from an enabled
-`cloud.serviceradar.horizon-feed` plugin assignment first (`api_base_url` plus
-`watchlist_api_key` or `api_key`, resolving `watchlist_api_key_secret_ref` and
-`api_key_secret_ref` via `SecretRefs`), falling back to `:serviceradar_web_ng,
-:horizon_proxy` application config or `SERVICERADAR_HORIZON_API_URL` and
-`SERVICERADAR_HORIZON_API_KEY`. The upstream base URL must use `https://` with
+`ServiceRadar.Integrations.HorizonSettings` singleton first (`api_base_url`
+plus inline or secret-backed `watchlist_api_key` or `api_key`), then a legacy
+enabled `cloud.serviceradar.horizon-feed` plugin assignment (`api_base_url`
+plus `watchlist_api_key` or `api_key`, resolving `watchlist_api_key_secret_ref`
+and `api_key_secret_ref` via `SecretRefs`), falling back to
+`:serviceradar_web_ng, :horizon_proxy` or `:serviceradar_core,
+:horizon_egress_lookup` application config or `SERVICERADAR_HORIZON_API_URL`
+and `SERVICERADAR_HORIZON_API_KEY`. The upstream base URL must use `https://` with
 no userinfo, query, fragment, or control characters, and must not target
 loopback, unspecified, link-local, cloud metadata, multicast, or reserved
 addresses (directly or via DNS resolution). Upstream redirects are disabled;

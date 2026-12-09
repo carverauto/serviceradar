@@ -204,7 +204,7 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressRolloutGateTest do
         )
       end)
 
-    assert_receive {:DOWN, ^ref, :process, ^pid, :normal}
+    assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, 5_000
     assert :ets.whereis(missing_table) == :undefined
   end
 end
