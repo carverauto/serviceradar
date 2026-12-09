@@ -13,14 +13,12 @@
 # limitations under the License.
 
 # Multi-stage build for ServiceRadar data services (KV + object store)
-FROM golang:1.25.0 AS builder
+#
+# Base images are pinned by the digest of their multi-arch index. A daily job reports when
+# Docker Hub's tag moves; bump the digest then (`crane digest docker.io/library/<image>:<tag>`).
+FROM golang:1.27.5-trixie@sha256:523e75d7317f946a01ec5c2be132f9b54a7440a23c82cc1c05410652921e8001 AS builder
 
 WORKDIR /src
-
-# Install build dependencies
-RUN apt-get update && apt-get install -y \
-    gcc \
-    libc6-dev
 
 # Copy go mod files first for better caching
 COPY go.mod go.sum ./
@@ -43,8 +41,8 @@ RUN CGO_ENABLED=0 GOOS=linux \
     go build \
     -o wait-for-port ./go/cmd/tools/waitforport
 
-# Runtime stage - using Ubuntu for better compatibility
-FROM ubuntu:22.04
+# Runtime stage
+FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
 
 # Install runtime dependencies including grpcurl for health checks
 RUN apt-get update && \
@@ -60,12 +58,13 @@ RUN apt-get update && \
         | tar -xz -C /usr/local/bin grpcurl \
     && chmod +x /usr/local/bin/grpcurl
 
-# Create non-root user
-RUN useradd -m -u 1000 serviceradar
+# Non-root user, uid/gid 10001 as in the Bazel-built images
+RUN groupadd --gid 10001 serviceradar && \
+    useradd --uid 10001 --gid 10001 --create-home serviceradar
 
 # Create necessary directories with proper permissions
 RUN mkdir -p /etc/serviceradar /var/log/serviceradar /var/lib/serviceradar && \
-    chown -R serviceradar:serviceradar /etc/serviceradar /var/log/serviceradar /var/lib/serviceradar
+    chown -R 10001:10001 /etc/serviceradar /var/log/serviceradar /var/lib/serviceradar
 
 # Copy binary from builder
 COPY --from=builder /src/serviceradar-datasvc /usr/local/bin/serviceradar-datasvc
@@ -79,7 +78,7 @@ COPY docker/compose/entrypoint-datasvc.sh /usr/local/bin/entrypoint.sh
 RUN chmod +x /usr/local/bin/entrypoint.sh
 
 # Switch to non-root user
-USER serviceradar
+USER 10001:10001
 
 # Set working directory
 WORKDIR /var/lib/serviceradar

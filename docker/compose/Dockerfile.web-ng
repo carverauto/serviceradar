@@ -1,63 +1,78 @@
-FROM hexpm/elixir:1.20.5-erlang-29.1.3-debian-bookworm-20261123-slim AS build
+# ServiceRadar web-ng (Phoenix), run from a compiled source tree with `mix phx.server`.
+#
+# Build:
+#   docker build -f docker/compose/Dockerfile.web-ng -t serviceradar-web-ng .
+#
+# Base images are pinned by the digest of their multi-arch index. A daily job reports when
+# Docker Hub's tag moves; bump the digest then (`crane digest docker.io/<image>:<tag>`).
+# Both stages use the same image: the runtime stage runs code and NIFs compiled in the
+# build stage.
+
+FROM hexpm/elixir:1.20.5-erlang-29.1.3-debian-trixie-20261123-slim@sha256:dd2f7f6045aeb22b7645270a32c32d531671cec4371cec13eb897f064240a176 AS build
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
     ca-certificates \
     curl \
     git \
+    nodejs \
     pkg-config \
     protobuf-compiler \
     libssl-dev \
     unzip \
   && rm -rf /var/lib/apt/lists/*
 
-RUN curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+# Rustler compiles the NIFs during `mix compile`. Same toolchain as rust-toolchain.toml.
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+    | sh -s -- -y --profile minimal --default-toolchain 1.98.0
 RUN curl -fsSL https://bun.sh/install | bash
 ENV PATH="/root/.cargo/bin:/root/.bun/bin:${PATH}"
 
 WORKDIR /app
 
-# Preserve repo-relative layout so all path deps resolve naturally:
-#   elixir/web-ng/mix.exs uses path: "../serviceradar_core", "../datasvc", etc.
-#   elixir/serviceradar_srql/native/srql_nif/Cargo.toml uses path: "../../../../rust/srql"
+# Preserve the repo-relative layout so all path deps resolve naturally.
+#
+# The NIF crates are members of the root Cargo workspace, and Cargo loads every member's
+# manifest before it builds one, so the whole workspace has to be in the image.
+COPY Cargo.toml Cargo.lock ./
+COPY config ./config
+COPY integration_tests ./integration_tests
+# topology-atlas embeds the ELK layout bundle.
+COPY js/topology-layout ./js/topology-layout
+COPY proto ./proto
+COPY rust ./rust
+COPY third_party/rust_patches ./third_party/rust_patches
+COPY elixir/serviceradar_object_storage/native ./elixir/serviceradar_object_storage/native
+
+# Files read at compile time from outside the Mix projects: add-on manifests and config
+# schemas (serviceradar_core) and signal display contracts (web-ng's SignalDisplay).
+COPY addons ./addons
+COPY integrations ./integrations
+COPY go/cmd/wasm-plugins/axis/display ./go/cmd/wasm-plugins/axis/display
+COPY go/cmd/wasm-plugins/proxmox/display ./go/cmd/wasm-plugins/proxmox/display
+COPY go/cmd/wasm-plugins/unifi-protect/display ./go/cmd/wasm-plugins/unifi-protect/display
+COPY go/pkg/trivysidecar/display ./go/pkg/trivysidecar/display
+
+# Mix path dependencies of web-ng
+COPY third_party/hex_vendored ./third_party/hex_vendored
+COPY elixir/datasvc ./elixir/datasvc
 COPY elixir/palisade ./elixir/palisade
 COPY elixir/serviceradar_core ./elixir/serviceradar_core
 COPY elixir/serviceradar_nvr_client ./elixir/serviceradar_nvr_client
 COPY elixir/serviceradar_recording_control ./elixir/serviceradar_recording_control
 COPY elixir/serviceradar_recording_metadata ./elixir/serviceradar_recording_metadata
 COPY elixir/serviceradar_srql ./elixir/serviceradar_srql
-COPY elixir/datasvc ./elixir/datasvc
-COPY elixir/connection ./elixir/connection
-COPY elixir/vendor ./elixir/vendor
+COPY elixir/serviceradar_ui ./elixir/serviceradar_ui
 
 # Copy web-ng application
 COPY elixir/web-ng ./elixir/web-ng
 
-COPY proto ./proto
-
-COPY rust/srql ./rust/srql
-COPY rust/kvutil ./rust/kvutil
-
-RUN mkdir -p /app/rust \
-  && cat > /app/rust/Cargo.toml <<'EOF'
-[workspace]
-resolver = "2"
-members = [
-  "srql",
-  "kvutil",
-]
-
-[workspace.dependencies]
-tonic = { version = "0.12", features = ["tls"] }
-prost = "0.13"
-tonic-build = "0.12"
-tokio = { version = "1" }
-tokio-stream = "0.1"
-EOF
-
 WORKDIR /app/elixir/web-ng
 
-ENV MIX_ENV=prod
+# Hex and Rebar live outside $HOME so the non-root runtime user finds them.
+ENV MIX_ENV=prod \
+    MIX_HOME=/opt/mix \
+    HEX_HOME=/opt/hex
 
 RUN mix local.hex --force && mix local.rebar --force
 RUN HEX_HTTP_CONCURRENCY=1 HEX_HTTP_TIMEOUT=120 mix deps.get --only prod
@@ -65,23 +80,33 @@ RUN mix deps.compile
 RUN mix compile
 RUN mix assets.deploy
 
-FROM hexpm/elixir:1.20.5-erlang-29.1.3-debian-bookworm-20261123-slim AS runtime
+FROM hexpm/elixir:1.20.5-erlang-29.1.3-debian-trixie-20261123-slim@sha256:dd2f7f6045aeb22b7645270a32c32d531671cec4371cec13eb897f064240a176 AS runtime
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     git \
   && rm -rf /var/lib/apt/lists/*
 
-ENV MIX_ENV=prod
+# Non-root user, uid/gid 10001 as in the Bazel-built images
+RUN groupadd --gid 10001 serviceradar \
+  && useradd --uid 10001 --gid 10001 --create-home --shell /bin/bash serviceradar
+
+ENV MIX_ENV=prod \
+    MIX_HOME=/opt/mix \
+    HEX_HOME=/opt/hex
+
+RUN mix local.hex --force && mix local.rebar --force \
+  && chown -R 10001:10001 /opt/mix /opt/hex
+
+# Copy compiled Elixir code and the Rust workspace manifests and sources
+COPY --from=build --chown=10001:10001 /app/elixir /app/elixir
+COPY --from=build --chown=10001:10001 /app/rust /app/rust
+COPY --from=build --chown=10001:10001 /app/proto /app/proto
+COPY --from=build --chown=10001:10001 /app/Cargo.toml /app/Cargo.lock /app/
 
 WORKDIR /app/elixir/web-ng
 
-RUN mix local.hex --force && mix local.rebar --force
-
-# Copy compiled Elixir code and Rust workspace
-COPY --from=build /app/elixir /app/elixir
-COPY --from=build /app/rust /app/rust
-COPY --from=build /app/proto /app/proto
+USER 10001:10001
 
 EXPOSE 4000
 
