@@ -260,11 +260,102 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewHorizonEgressOverlayTest do
     assert edge_horizon_only.health == "degraded"
     assert edge_horizon_only.has_bmp_session_data == false
     assert edge_horizon_only.egress_primary == false
-    assert [%{kind: "horizon_outage", state: "confirmed_outage"}] =
-             edge_horizon_only.health_sources
+    assert [
+             %{kind: "horizon_outage", state: "confirmed_outage"},
+             %{
+               kind: "horizon_prefix",
+               rtbh_active: true,
+               rpki_invalid: false,
+               prefixes: ["198.51.100.0/24"]
+             }
+           ] = edge_horizon_only.health_sources
 
     asn_64500 = Enum.find(payload.external_nodes, &(&1.id == "asn:64500"))
     assert asn_64500.health == "down"
+  end
+
+  test "degrades a live-up BMP edge when a device egress prefix originated by a different ASN has RTBH active" do
+    sample_response = %{
+      "max_hops" => 2,
+      "truncated" => false,
+      "egress_devices" => [
+        %{
+          "id" => "sr:edge-rtr-02",
+          "kind" => "Device",
+          "label" => "edge-rtr-02",
+          "ip" => "192.0.2.2",
+          "if_name" => "et-0/0/0",
+          "egress_source" => "bmp"
+        }
+      ],
+      "external_nodes" => [
+        %{
+          "id" => "asn:64512",
+          "kind" => "ASN",
+          "label" => "Transit Peer",
+          "asn" => 64_512,
+          "outage_state" => "up"
+        },
+        %{
+          "id" => "198.51.100.0/24",
+          "kind" => "Prefix",
+          "asn" => 65_000,
+          "rtbh_active" => true,
+          "rpki_state" => "valid"
+        }
+      ],
+      "edges" => [
+        %{
+          "src_id" => "sr:edge-rtr-02",
+          "dst_id" => "asn:64512",
+          "kind" => "EGRESSES_TO",
+          "border_asn" => 64_512,
+          "if_name" => "et-0/0/0",
+          "egress_source" => "bmp",
+          "egress_primary" => true
+        },
+        %{
+          "src_id" => "sr:edge-rtr-02",
+          "dst_id" => "198.51.100.0/24",
+          "kind" => "INTERFACE_PREFIX"
+        },
+        %{
+          "src_id" => "sr:edge-rtr-02",
+          "dst_id" => "198.51.100.0/24",
+          "kind" => "INTERFACE_PREFIX"
+        }
+      ]
+    }
+
+    bmp_sessions = [
+      %{
+        device_uid: "sr:edge-rtr-02",
+        interface_uid: "if-0",
+        if_name: "et-0/0/0",
+        peer_asn: 64_512,
+        state: "up",
+        confidence: "live",
+        last_transition_at: ~U[2026-11-27 12:20:00Z]
+      }
+    ]
+
+    socket =
+      GodViewHorizonEgressOverlay.push_egress_data(base_socket(),
+        now_ms: 1_000,
+        egress_topology_fun: fn _opts -> {:ok, sample_response} end,
+        bmp_sessions_fun: fn ["sr:edge-rtr-02"] -> bmp_sessions end
+      )
+
+    assert [["god_view:horizon_egress_data", payload]] = pop_push_events(socket)
+    assert [edge] = payload.edges
+    assert edge.dst_id == "asn:64512"
+    assert edge.health == "degraded"
+    assert edge.has_bmp_session_data == true
+
+    assert Enum.any?(edge.health_sources, fn src ->
+             src.kind == "horizon_prefix" and src.rtbh_active == true and
+               src.prefixes == ["198.51.100.0/24"]
+           end)
   end
 
   test "caches normalized payload for 10_000ms and refreshes after TTL expires" do

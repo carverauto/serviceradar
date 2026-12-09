@@ -138,7 +138,7 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewHorizonEgressOverlay do
 
     device_ids = MapSet.new(egress_devices, & &1.id)
     nodes_by_id = Map.new(all_external_nodes, &{&1.id, &1})
-    prefixes_by_device_asn = index_device_prefixes(all_edges, nodes_by_id, device_ids)
+    prefixes_by_device = index_device_prefixes(all_edges, nodes_by_id, device_ids)
 
     # Render only router -> egress interface -> upstream ASN edges.
     direct_egress_edges =
@@ -161,7 +161,7 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewHorizonEgressOverlay do
         asn_node = Map.get(nodes_by_id, edge.dst_id)
         upstream_asn = edge.border_asn || asn_node.asn || parse_asn_id(edge.dst_id)
         matched_sessions = match_edge_bmp_sessions(bmp_sessions, edge.src_id, edge.if_name, upstream_asn)
-        prefixes = Map.get(prefixes_by_device_asn, {edge.src_id, upstream_asn}, [])
+        prefixes = Map.get(prefixes_by_device, edge.src_id, [])
 
         horizon_status = %{
           outage_state: asn_node.outage_state,
@@ -240,45 +240,13 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewHorizonEgressOverlay do
   end
 
   defp index_device_prefixes(edges, nodes_by_id, device_ids) do
-    origin_asns_by_prefix =
-      Enum.reduce(edges, %{}, fn edge, acc ->
-        if edge.kind == "ORIGIN_PREFIX" do
-          {asn_id, prefix_id} =
-            case {Map.get(nodes_by_id, edge.src_id), Map.get(nodes_by_id, edge.dst_id)} do
-              {%{kind: "ASN"}, %{kind: "Prefix"}} -> {edge.src_id, edge.dst_id}
-              {%{kind: "Prefix"}, %{kind: "ASN"}} -> {edge.dst_id, edge.src_id}
-              _ -> {nil, nil}
-            end
-
-          asn = asn_id && (get_in(nodes_by_id, [asn_id, :asn]) || parse_asn_id(asn_id))
-
-          if is_integer(asn) and is_binary(prefix_id) do
-            Map.update(acc, prefix_id, MapSet.new([asn]), &MapSet.put(&1, asn))
-          else
-            acc
-          end
-        else
-          acc
-        end
-      end)
-
-    Enum.reduce(edges, %{}, fn edge, acc ->
+    edges
+    |> Enum.reduce(%{}, fn edge, acc ->
       if edge.kind == "INTERFACE_PREFIX" and MapSet.member?(device_ids, edge.src_id) do
         case Map.get(nodes_by_id, edge.dst_id) do
           %{kind: "Prefix"} = prefix_node ->
-            asns =
-              origin_asns_by_prefix
-              |> Map.get(prefix_node.id, MapSet.new())
-              |> then(fn set ->
-                if is_integer(prefix_node.asn) and prefix_node.asn > 0 do
-                  MapSet.put(set, prefix_node.asn)
-                else
-                  set
-                end
-              end)
-
-            Enum.reduce(asns, acc, fn asn, inner ->
-              Map.update(inner, {edge.src_id, asn}, [prefix_node], &[prefix_node | &1])
+            Map.update(acc, edge.src_id, %{prefix_node.id => prefix_node}, fn by_id ->
+              Map.put_new(by_id, prefix_node.id, prefix_node)
             end)
 
           _ ->
@@ -287,6 +255,9 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewHorizonEgressOverlay do
       else
         acc
       end
+    end)
+    |> Map.new(fn {device_id, by_id} ->
+      {device_id, by_id |> Map.values() |> Enum.sort_by(& &1.id)}
     end)
   end
 
