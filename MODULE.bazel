@@ -14,14 +14,13 @@ bazel_dep(name = "rules_rs", version = "0.0.99")
 
 # Fork carrying the vendoring work.
 #
-# The patch repoints the Linux zlib runtime that rules_rs unpacks for the rustc
-# toolchain. It pinned two Ubuntu pool URLs, and Ubuntu deletes a pool entry as
-# soon as a security update supersedes it -- both are now 404, so any cold
-# fetch of the Linux Rust toolchain fails outright. A warm cache hid this until
-# the first expunge. Launchpad's +files endpoint keeps every published version
-# permanently and serves byte-identical archives (both sha256 values below are
-# unchanged), so it goes first and the pool URLs stay as fallbacks in case they
-# come back.
+# The patch pins the current Ubuntu Noble zlib1g runtime that rules_rs unpacks for
+# the rustc toolchain (same patch as serviceradar-commercial). Ubuntu deletes a pool
+# entry once an update supersedes it, so the pool and security URLs go 404 sooner or
+# later. Launchpad's +files URL keeps every version but times out often enough to
+# fail a cold fetch on its own, so x86_64 also lists a snapshot.ubuntu.com URL
+# (permanent, byte-identical). The ports archive is not snapshotted, so aarch64 has
+# the pool and Launchpad only.
 git_override(
     module_name = "rules_rs",
     commit = "64dcc3fce2286b7fccbbe1703e4d1f87fbf1cbbd",
