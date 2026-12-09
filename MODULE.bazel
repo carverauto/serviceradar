@@ -1052,25 +1052,30 @@ filegroup(
     ]
 ]
 
-# Debian 13's OpenSSL 3.5.9 libraries support the glibc in the Ubuntu 24.04
+# Debian 13's OpenSSL 3.5.10 libraries support the glibc in the Ubuntu 24.04
 # release base. Pin the CLI, libraries, and legacy provider from the same build.
+# trixie-security ships a fix before the point release moves it into the main
+# pool, so both pools are listed; snapshot.debian.org keeps every build after
+# the mirrors drop it. .github/workflows/openssl-pin-watch.yml reports a newer
+# build to Discord.
 [
     http_file(
         name = "elixir_openssl_" + package + "_" + arch,
-        downloaded_file_path = "{}_3.5.9-1~deb13u1_{}.deb".format(package, arch),
+        downloaded_file_path = "{}_3.5.10-1~deb13u1_{}.deb".format(package, arch),
         sha256 = sha256,
         urls = [
-            "https://deb.debian.org/debian/pool/main/o/openssl/{}_3.5.9-1~deb13u1_{}.deb".format(package, arch),
+            "https://deb.debian.org/debian-security/pool/updates/main/o/openssl/{}_3.5.10-1~deb13u1_{}.deb".format(package, arch),
+            "https://deb.debian.org/debian/pool/main/o/openssl/{}_3.5.10-1~deb13u1_{}.deb".format(package, arch),
             "https://snapshot.debian.org/file/" + sha1,
         ],
     )
     for package, arch, sha1, sha256 in [
-        ("libssl3t64", "amd64", "774ae73b31deffbc5c60605819dd72fff63499a3", "ffefb9af363e0e4592251b2533eb06453c8e470f7772e40263c4b2129251a6d5"),
-        ("libssl3t64", "arm64", "a4864524fcbe219fa7f98f99ff3965677c28a3c7", "18edc2b123e8e81efcc14ea5502454b4505285aa9d3325c22315e9304acb25ca"),
-        ("openssl", "amd64", "79a9159dc2e882a8c9c0e3d6d348e50b6c663bfd", "faf53a993766c81f94f35b6a31202f0dcd936e1529791790a393aa59f41c0993"),
-        ("openssl", "arm64", "675a402a5d728472b6a25cd27f26eec6a6860c8f", "fe9c979716871f260fa50a920298036896677dd0a74a34c5589c18635cdef4b5"),
-        ("openssl-provider-legacy", "amd64", "4756f3ad7f391cb773612e846df51dd3b1869d3a", "67c70904c8d494b4631e136a6bdb692cbb44515757d63c55e7bd1d2016f9f09f"),
-        ("openssl-provider-legacy", "arm64", "967815223e59061a1a06d1ac05abece4b714b822", "007165f42b5cecf71674a047480f96035e290c2f0c5102030cb186481bb8dc84"),
+        ("libssl3t64", "amd64", "fa5bd984000b45d427c04253b3c028aed24fb1dd", "0637cf06d62cb22ef7b285b2e9b43a2ad6c27efcd6cc477e4b17115ded573031"),
+        ("libssl3t64", "arm64", "4862f730fdc245eacb70aee01d24e0ab3525a176", "4b4eaf64e5c5eccbbd561f30620f4e37e66b32de0cde5f90c7c44f5c2a42fc56"),
+        ("openssl", "amd64", "5f2e3e4a4e480b055d4d1401b512ddf2d43a4666", "e525d011b6f9911b831260b9204e421c0fc1c3bf007b0070d4928ee7f7f4b890"),
+        ("openssl", "arm64", "28dba703144e3a8abacc2ea7dfc5d9993858b1c8", "d7ea0b39752015615fe84e30db6dd724da8d0a27a506b75f3aa83814d84cf6d4"),
+        ("openssl-provider-legacy", "amd64", "d96d967966ba0cffff5ddb36182e8c4c8ccbc140", "15c713d20c7a6793d71cd1fc701410d4dd263ca4dd993361387dce1d48bb0bda"),
+        ("openssl-provider-legacy", "arm64", "67592dbe87ab2423073de427332eafdc90b49cb3", "2ed2256deb20080a662c1e503c2b6000f21b11d9930c59dc93ce9b379fc76e2f"),
     ]
 ]
 
