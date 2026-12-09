@@ -30,7 +30,6 @@ mod errors;
 mod external_diff;
 mod external_reads;
 mod external_rows;
-mod external_spof;
 mod external_writes;
 mod reads;
 mod schema;
@@ -53,11 +52,11 @@ pub use crate::schema::{
     PRED_LINK_KEY, PRED_PREFIX_CIDR, PREDICATES, SCHEMA, TYPES, schema_spec,
 };
 pub use crate::types::{
-    BlastRadiusResult, CanonicalDevice, CanonicalEdge, CanonicalGraph, ChangeWrite,
-    CustomerConeResult, DeviceWrite, EdgeKind, EdgeWrite, EgressDeviceRef, EgressTopologyResult,
-    ExternalEdgeKind, ExternalEdgeRef, ExternalEdgeWrite, ExternalEgressTargetsResult,
-    ExternalNodeKind, ExternalNodeRef, ExternalNodeWrite, ExternalPruneItem, ExternalPrunePage,
-    ExternalPrunePhase, ExternalSnapshotWrite, ExternalStatusPatch, ExternalUpsertStats, HopWrite,
-    InterfaceWrite, MtrMetrics, MultiHopTraceResult, NeighbourhoodEdge, PrefixWrite,
-    SharedFateSpof, TopologyView, clamp_max_hops, clamp_query_limit, link_key,
+    BlastRadiusResult, CanonicalDevice, CanonicalEdge, CanonicalGraph, ChangeWrite, DeviceWrite,
+    EdgeKind, EdgeWrite, EgressDeviceRef, EgressTopologyResult, ExternalEdgeKind, ExternalEdgeRef,
+    ExternalEdgeWrite, ExternalEgressTargetsResult, ExternalNodeKind, ExternalNodeRef,
+    ExternalNodeWrite, ExternalPruneItem, ExternalPrunePage, ExternalPrunePhase,
+    ExternalSnapshotWrite, ExternalStatusPatch, ExternalUpsertStats, HopWrite, InterfaceWrite,
+    MtrMetrics, MultiHopTraceResult, NeighbourhoodEdge, PrefixWrite, TopologyView, clamp_max_hops,
+    clamp_query_limit, link_key,
 };

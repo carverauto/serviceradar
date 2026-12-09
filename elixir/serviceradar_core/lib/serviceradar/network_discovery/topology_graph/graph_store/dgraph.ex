@@ -78,24 +78,6 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.GraphStore.Dgraph do
   def blast_radius(_seed, _opts), do: {:error, "seed id must be a string"}
 
   @impl true
-  def shared_fate_spofs(opts \\ []) when is_list(opts) do
-    if writable?() do
-      ExternalTopology.shared_fate_spofs(opts)
-    else
-      {:error, :graph_store_unavailable}
-    end
-  end
-
-  @impl true
-  def customer_cone_impact(asn, opts \\ []) when is_list(opts) do
-    if writable?() do
-      ExternalTopology.customer_cone_impact(asn, opts)
-    else
-      {:error, :graph_store_unavailable}
-    end
-  end
-
-  @impl true
   def multi_hop_trace(query, opts \\ []) when is_map(query) and is_list(opts) do
     src_id = query[:from] || query["from"] || query[:src_id] || query["src_id"]
     dst_id = query[:to] || query["to"] || query[:dst_id] || query["dst_id"]

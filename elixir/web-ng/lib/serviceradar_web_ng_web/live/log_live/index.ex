@@ -3,6 +3,11 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   use ServiceRadarWebNGWeb, :live_view
 
   import ServiceRadarWebNGWeb.LogLive.Index.TrafficLabels, only: [format_netflow_bytes: 1]
+
+  import ServiceRadarWebNGWeb.LogLive.NetflowDetailsEndpoints,
+    only: [netflow_flow_source_badge: 1, netflow_protocol_badge: 1]
+
+  import ServiceRadarWebNGWeb.LogLive.NetflowDetailsModal, only: [netflow_details_modal: 1]
   import ServiceRadarWebNGWeb.LogLive.NetflowSummaryPanel, only: [netflow_summary: 1]
   import ServiceRadarWebNGWeb.MetricWindowComponents, only: [metric_window_controls: 1]
   import ServiceRadarWebNGWeb.NetflowLive.Visualize.FlowAccess, only: [flow_source_label: 1]
@@ -4476,76 +4481,9 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     "#{count} IOC match#{if count == 1, do: "", else: "es"}; severity #{severity}; #{source_text}"
   end
 
-  attr(:side, :string, required: true)
-  attr(:geo, :any, default: nil)
+  def country_flag_emoji(nil), do: nil
 
-  defp netflow_geoip_asn_line(assigns) do
-    geo = assigns.geo
-
-    assigns =
-      assigns
-      |> assign(:country_iso2, if(geo, do: geo.country_iso2))
-      |> assign(:flag, country_flag_emoji(if(geo, do: geo.country_iso2)))
-      |> assign(:loc, geo_loc_string(geo))
-      |> assign(:asn, geo_asn_string(geo))
-      |> assign(:as_org, if(geo, do: geo.as_org))
-
-    ~H"""
-    <div class="mt-1 text-sr-muted">
-      {@side}:
-      <%= if @geo do %>
-        <span class="font-mono">
-          <%= if is_binary(@country_iso2) and @country_iso2 != "" do %>
-            <.ui_badge size="xs" variant="ghost" class="font-mono">{@country_iso2}</.ui_badge>
-            <span :if={is_binary(@flag)} class="ml-1">{@flag}</span>
-          <% end %>
-
-          <%= if is_binary(@loc) and @loc != "" do %>
-            <span class="ml-2">{@loc}</span>
-          <% end %>
-
-          <%= if is_binary(@asn) and @asn != "" do %>
-            <span class="ml-2">{@asn}</span>
-          <% end %>
-
-          <%= if is_binary(@as_org) and @as_org != "" do %>
-            <span class="ml-2 text-sr-muted">{@as_org}</span>
-          <% end %>
-        </span>
-      <% else %>
-        <span class="text-sr-muted">n/a</span>
-      <% end %>
-    </div>
-    """
-  end
-
-  defp geo_loc_string(nil), do: nil
-
-  defp geo_loc_string(geo) do
-    [geo.city, geo.region, geo.country_name]
-    |> Enum.filter(&is_binary/1)
-    |> Enum.map(&String.trim/1)
-    |> Enum.reject(&(&1 == ""))
-    |> Enum.uniq()
-    |> Enum.join(", ")
-    |> case do
-      "" -> nil
-      s -> s
-    end
-  end
-
-  defp geo_asn_string(nil), do: nil
-
-  defp geo_asn_string(geo) do
-    case geo.asn do
-      n when is_integer(n) and n > 0 -> "AS#{n}"
-      _ -> nil
-    end
-  end
-
-  defp country_flag_emoji(nil), do: nil
-
-  defp country_flag_emoji(iso2) when is_binary(iso2) do
+  def country_flag_emoji(iso2) when is_binary(iso2) do
     iso2 = iso2 |> String.trim() |> String.upcase()
 
     if String.length(iso2) == 2 and Regex.match?(~r/^[A-Z]{2}$/, iso2) do
@@ -4555,9 +4493,9 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp country_flag_emoji(_), do: nil
+  def country_flag_emoji(_), do: nil
 
-  defp flow_get(flow, keys) when is_map(flow) and is_list(keys) do
+  def flow_get(flow, keys) when is_map(flow) and is_list(keys) do
     Enum.find_value(keys, fn key ->
       case key do
         k when is_binary(k) -> Map.get(flow, k)
@@ -4567,7 +4505,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end)
   end
 
-  defp flow_get(_flow, _keys), do: nil
+  def flow_get(_flow, _keys), do: nil
 
   defp flow_get_in(data, path) when is_map(data) and is_list(path) do
     get_in(data, Enum.map(path, &to_string/1))
@@ -4575,7 +4513,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
 
   defp flow_get_in(_data, _path), do: nil
 
-  defp tcp_flag_tooltip(flag) when is_binary(flag) do
+  def tcp_flag_tooltip(flag) when is_binary(flag) do
     case String.upcase(String.trim(flag)) do
       "FIN" -> "FIN: sender finished sending data."
       "SYN" -> "SYN: synchronize sequence numbers."
@@ -4590,7 +4528,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp tcp_flag_tooltip(_), do: "TCP flag."
+  def tcp_flag_tooltip(_), do: "TCP flag."
 
   defp fetch_arin_asn(asn) when is_integer(asn) and asn > 0 do
     url = "https://whois.arin.net/rest/asn/AS#{asn}.json"
@@ -4652,687 +4590,17 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   defp arin_error_text(:not_found), do: "ASN not found in ARIN."
   defp arin_error_text(_), do: "ASN lookup failed."
 
-  attr(:flow, :map, required: true)
-  attr(:context, :map, default: %{})
-  attr(:base_path, :string, required: true)
-  attr(:query, :string, required: true)
-  attr(:limit, :integer, required: true)
-  attr(:compact?, :boolean, default: false)
-  attr(:talker_cidr, :integer, default: nil)
-  attr(:compare_mode, :string, default: "off")
-  attr(:geo_side, :string, default: "dst")
-  attr(:sankey_prefix, :integer, default: 24)
-  attr(:stack_mode, :string, default: @default_netflow_stack_mode)
-  attr(:graph_mode, :string, default: "stacked")
-  attr(:view, :string, default: "overview")
-  attr(:arin_lookup, :map, default: %{})
-  attr(:timezone, :string, required: true)
+  def netflow_addr(flow, :src), do: netflow_value(flow, ["src_endpoint_ip", "src_addr"]) || "—"
 
-  defp netflow_details_modal(assigns) do
-    src_provider = flow_get(assigns.flow, ["src_hosting_provider"])
-    dst_provider = flow_get(assigns.flow, ["dst_hosting_provider"])
+  def netflow_addr(flow, :dst), do: netflow_value(flow, ["dst_endpoint_ip", "dst_addr"]) || "—"
 
-    src_prefix_tags = netflow_prefix_tags(assigns.flow, :src)
-    dst_prefix_tags = netflow_prefix_tags(assigns.flow, :dst)
+  def netflow_port(flow, :src), do: netflow_value(flow, ["src_endpoint_port", "src_port"])
+  def netflow_port(flow, :dst), do: netflow_value(flow, ["dst_endpoint_port", "dst_port"])
 
-    direction_label = flow_get(assigns.flow, ["direction_label"])
+  def netflow_protocol_num(flow), do: netflow_value(flow, ["protocol_num", "protocol"])
+  def netflow_protocol_name(flow), do: netflow_value(flow, ["protocol_name"])
 
-    tcp_flags_labels = flow_get(assigns.flow, ["tcp_flags_labels"])
-
-    tcp_flags_labels =
-      if is_list(tcp_flags_labels), do: Enum.map(tcp_flags_labels, &to_string/1), else: []
-
-    tcp_flags_raw = flow_get(assigns.flow, ["tcp_flags"])
-    attribution = netflow_attribution(assigns.flow)
-
-    assigns =
-      assigns
-      |> assign(:src_ip, netflow_addr(assigns.flow, :src))
-      |> assign(:dst_ip, netflow_addr(assigns.flow, :dst))
-      |> assign(:src_port, netflow_port(assigns.flow, :src))
-      |> assign(:dst_port, netflow_port(assigns.flow, :dst))
-      |> assign(:service_label, netflow_service_label(assigns.flow, netflow_port(assigns.flow, :dst)))
-      |> assign(:src_cc, netflow_country_iso2(assigns.flow, :src))
-      |> assign(:dst_cc, netflow_country_iso2(assigns.flow, :dst))
-      |> assign(:mapbox, Map.get(assigns.context || %{}, :mapbox))
-      |> assign(:map_markers, netflow_map_markers(assigns.context || %{}, assigns.flow))
-      |> assign(:src_provider, src_provider)
-      |> assign(:dst_provider, dst_provider)
-      |> assign(:src_prefix_tags, src_prefix_tags)
-      |> assign(:dst_prefix_tags, dst_prefix_tags)
-      |> assign(:direction_label, direction_label)
-      |> assign(:tcp_flags_labels, tcp_flags_labels)
-      |> assign(:tcp_flags_raw, tcp_flags_raw)
-      |> assign(:attribution, attribution)
-
-    ~H"""
-    <dialog
-      id="observability-netflow-details-modal"
-      class="sr-ui-modal sr-ui-modal-open"
-      phx-hook="DialogTopLayer"
-      data-cancel="netflow_close"
-      phx-window-keydown="netflow_close"
-      phx-key="escape"
-    >
-      <div class="sr-ui-modal-box sr-ui-modal-box-wide">
-        <div class="flex shrink-0 items-start justify-between gap-4 border-b border-sr-line px-5 py-4">
-          <div class="min-w-0">
-            <div class="text-sm font-semibold tracking-tight text-sr-ink">Flow details</div>
-            <div class="text-xs text-sr-muted font-mono">
-              <% timestamp = Map.get(@flow, "time") || Map.get(@flow, "timestamp") %>
-              <.user_time
-                id="netflow-flow-detail-time"
-                value={timestamp}
-                timezone={@timezone}
-                style={:full}
-                fallback={timestamp || "—"}
-              />
-            </div>
-          </div>
-          <.ui_icon_button variant="ghost" size="sm" phx-click="netflow_close" aria-label="Close">
-            <.icon name="hero-x-mark" class="size-5" />
-          </.ui_icon_button>
-        </div>
-
-        <div class="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-hidden p-3 lg:grid-cols-3">
-          <.ui_panel
-            class="min-h-0 min-w-0 max-h-full overflow-y-auto lg:col-span-2"
-            body_class="!p-0"
-          >
-            <div class="divide-y divide-sr-line">
-              <div class="p-4">
-                <div class="text-xs font-medium uppercase tracking-wider text-sr-muted">
-                  Endpoints
-                </div>
-                <div class="mt-2 grid grid-cols-1 gap-3 md:grid-cols-2">
-                  <div class="min-w-0 rounded-lg border border-sr-line bg-sr-subtle/30 p-3">
-                    <div class="text-[10px] uppercase tracking-wider text-sr-muted">
-                      Source
-                    </div>
-                    <div class="mt-1 break-all font-mono text-sm leading-snug text-sr-ink">
-                      {@src_ip}{if @src_port, do: ":#{@src_port}", else: ""}
-                    </div>
-                    <div :if={@src_cc} class="mt-1 text-xs text-sr-muted">
-                      <span class="mr-1">{country_flag_emoji(@src_cc)}</span>
-                      <span class="font-mono">{@src_cc}</span>
-                      <span :if={geo = Map.get(@context, :src_geo)} class="ml-2">
-                        <%= if is_binary(geo.country_name) and geo.country_name != "" do %>
-                          {geo.country_name}
-                        <% end %>
-                      </span>
-                    </div>
-                    <div
-                      :if={is_binary(@src_provider) and @src_provider != ""}
-                      class="mt-1 text-xs text-sr-muted"
-                    >
-                      Provider: <span class="font-mono">{@src_provider}</span>
-                    </div>
-                    <PrefixTagChips.static
-                      tags={@src_prefix_tags}
-                      wrapper_class="mt-1 flex flex-wrap gap-1"
-                    />
-                    <div class="mt-2 flex flex-wrap gap-2">
-                      <.ui_button
-                        size="xs"
-                        variant="ghost"
-                        phx-click="netflow_modal_filter"
-                        phx-value-field="src_ip"
-                        phx-value-value={@src_ip}
-                      >
-                        Filter src
-                      </.ui_button>
-                    </div>
-                  </div>
-
-                  <div class="min-w-0 rounded-lg border border-sr-line bg-sr-subtle/30 p-3">
-                    <div class="text-[10px] uppercase tracking-wider text-sr-muted">
-                      Destination
-                    </div>
-                    <div class="mt-1 break-all font-mono text-sm leading-snug text-sr-ink">
-                      {@dst_ip}{if @dst_port, do: ":#{@dst_port}", else: ""}
-                    </div>
-                    <div :if={@dst_cc} class="mt-1 text-xs text-sr-muted">
-                      <span class="mr-1">{country_flag_emoji(@dst_cc)}</span>
-                      <span class="font-mono">{@dst_cc}</span>
-                      <span :if={geo = Map.get(@context, :dst_geo)} class="ml-2">
-                        <%= if is_binary(geo.country_name) and geo.country_name != "" do %>
-                          {geo.country_name}
-                        <% end %>
-                      </span>
-                    </div>
-                    <div :if={@service_label} class="mt-1 text-xs text-sr-muted">
-                      Service: <span class="font-mono">{@service_label}</span>
-                    </div>
-                    <div
-                      :if={is_binary(@dst_provider) and @dst_provider != ""}
-                      class="mt-1 text-xs text-sr-muted"
-                    >
-                      Provider: <span class="font-mono">{@dst_provider}</span>
-                    </div>
-                    <PrefixTagChips.static
-                      tags={@dst_prefix_tags}
-                      wrapper_class="mt-1 flex flex-wrap gap-1"
-                    />
-                    <div class="mt-2 flex flex-wrap gap-2">
-                      <.ui_button
-                        size="xs"
-                        variant="ghost"
-                        phx-click="netflow_modal_filter"
-                        phx-value-field="dst_ip"
-                        phx-value-value={@dst_ip}
-                      >
-                        Filter dst
-                      </.ui_button>
-                      <.ui_button
-                        :if={@dst_port}
-                        size="xs"
-                        variant="ghost"
-                        phx-click="netflow_modal_filter"
-                        phx-value-field="dst_port"
-                        phx-value-value={to_string(@dst_port)}
-                      >
-                        Filter port
-                      </.ui_button>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <div class="p-4">
-                <div class="text-xs uppercase tracking-wider text-sr-muted">Traffic</div>
-                <div class="mt-2 grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div class="rounded-lg border border-sr-line bg-sr-subtle/30 p-3">
-                    <div class="text-[10px] uppercase tracking-wider text-sr-muted">Flow</div>
-                    <div class="mt-1 flex flex-wrap items-center gap-2">
-                      <.netflow_protocol_badge
-                        protocol={netflow_protocol_num(@flow)}
-                        name={netflow_protocol_name(@flow)}
-                      />
-                      <.netflow_flow_source_badge flow_source={flow_source_label(@flow)} />
-                    </div>
-                    <div
-                      :if={is_binary(@direction_label) and @direction_label != ""}
-                      class="mt-1 text-[11px] text-sr-muted"
-                    >
-                      direction: <span class="font-mono">{@direction_label}</span>
-                    </div>
-                  </div>
-                  <div class="rounded-lg border border-sr-line bg-sr-subtle/30 p-3">
-                    <div class="text-[10px] uppercase tracking-wider text-sr-muted">
-                      Volume
-                    </div>
-                    <div class="mt-1 flex items-center gap-4">
-                      <div>
-                        <div class="text-[10px] text-sr-muted">Packets</div>
-                        <div class="font-mono text-sm">
-                          {format_netflow_number(netflow_packets(@flow))}
-                        </div>
-                      </div>
-                      <div>
-                        <div class="text-[10px] text-sr-muted">Bytes</div>
-                        <div class="font-mono text-sm">
-                          {format_netflow_bytes(netflow_bytes(@flow))}
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                <div
-                  :if={netflow_protocol_num(@flow) |> to_int() == 6}
-                  class="mt-3 rounded border border-sr-line bg-sr-surface/60 p-2"
-                >
-                  <% flag_set = MapSet.new(Enum.map(@tcp_flags_labels, &String.upcase(to_string(&1)))) %>
-                  <div class="text-[10px] uppercase tracking-wide text-sr-muted">
-                    TCP Flags
-                  </div>
-                  <div class="mt-1 flex flex-wrap gap-1">
-                    <%= for flag <- ["CWR", "ECE", "URG", "ACK", "PSH", "RST", "SYN", "FIN"] do %>
-                      <% active = MapSet.member?(flag_set, flag) %>
-                      <span class="sr-ui-tooltip sr-ui-tooltip-top" data-tip={tcp_flag_tooltip(flag)}>
-                        <span class={[
-                          "inline-flex h-5 min-w-6 items-center justify-center rounded border px-1 text-[10px] font-mono cursor-help",
-                          if(active,
-                            do: "border-sr-brand bg-sr-brand/15 text-sr-brand",
-                            else: "border-sr-line text-sr-muted"
-                          )
-                        ]}>
-                          {flag}
-                        </span>
-                      </span>
-                    <% end %>
-                  </div>
-                  <div
-                    :if={not is_nil(@tcp_flags_raw) and @tcp_flags_labels == []}
-                    class="mt-1 text-[10px] text-sr-muted"
-                  >
-                    raw mask: <span class="font-mono">{@tcp_flags_raw}</span>
-                  </div>
-                </div>
-              </div>
-
-              <div class="p-4">
-                <div class="text-xs uppercase tracking-wider text-sr-muted">Map</div>
-                <%= if @mapbox && @mapbox.enabled &&
-                      is_binary(Map.get(@mapbox, :access_token)) &&
-                      String.trim(Map.get(@mapbox, :access_token)) != "" do %>
-                  <div class="mt-2 rounded-lg overflow-hidden border border-sr-line bg-sr-subtle/30">
-                    <div
-                      id={netflow_map_dom_id(@flow)}
-                      class="h-64 w-full"
-                      phx-hook="MapboxFlowMap"
-                      phx-update="ignore"
-                      data-enabled="true"
-                      data-access-token={Map.get(@mapbox, :access_token) || ""}
-                      data-style-light={
-                        Map.get(@mapbox, :style_light) || "mapbox://styles/mapbox/light-v11"
-                      }
-                      data-style-dark={
-                        Map.get(@mapbox, :style_dark) || "mapbox://styles/mapbox/dark-v11"
-                      }
-                      data-markers={Jason.encode!(@map_markers)}
-                    >
-                    </div>
-                  </div>
-                  <div class="mt-1 text-xs text-sr-muted">
-                    <%= if @map_markers != [] do %>
-                      Tip: click markers for details.
-                    <% else %>
-                      No GeoIP coordinates available for this flow yet (showing default map).
-                    <% end %>
-                  </div>
-                <% else %>
-                  <div class="mt-2 text-sm text-sr-muted">
-                    Mapbox is disabled or missing an access token.
-                  </div>
-                <% end %>
-              </div>
-            </div>
-          </.ui_panel>
-
-          <.ui_panel class="min-h-0 min-w-0 max-h-full overflow-y-auto lg:col-span-1">
-            <div>
-              <div class="text-xs font-medium uppercase tracking-wider text-sr-muted">
-                Security and Enrichment
-              </div>
-
-              <div class="mt-3 space-y-4 text-xs leading-relaxed">
-                <div>
-                  <div class="flex items-center justify-between gap-2">
-                    <div class="font-semibold">Process attribution</div>
-                    <.ui_badge :if={is_map(@attribution)} size="xs" variant="success">
-                      attributed
-                    </.ui_badge>
-                  </div>
-                  <%= if is_map(@attribution) do %>
-                    <div class="mt-1 text-sr-muted">
-                      Process:
-                      <span class="font-mono">
-                        {netflow_attribution_process_label(@attribution)}
-                      </span>
-                    </div>
-                    <div class="mt-1 text-sr-muted">
-                      Agent:
-                      <span class="font-mono">
-                        {display_text(netflow_attribution_agent_id(@flow))}
-                      </span>
-                      <span
-                        :if={partition = netflow_attribution_partition(@flow)}
-                        class="ml-2 font-mono text-sr-muted"
-                      >
-                        ({partition})
-                      </span>
-                    </div>
-                    <div
-                      :if={uid = netflow_attribution_uid(@attribution)}
-                      class="mt-1 text-sr-muted"
-                    >
-                      UID: <span class="font-mono">{uid}</span>
-                    </div>
-                    <div
-                      :if={container_id = netflow_attribution_container_id(@attribution)}
-                      class="mt-1 text-sr-muted"
-                    >
-                      Container: <span class="font-mono break-all">{container_id}</span>
-                    </div>
-                    <div class="mt-1 text-sr-muted">
-                      Workload:
-                      <span class="font-mono">
-                        {display_text(netflow_attribution_workload_label(@attribution))}
-                      </span>
-                    </div>
-                    <div
-                      :if={cmdline = netflow_attribution_cmdline(@attribution)}
-                      class="mt-1 text-sr-muted"
-                    >
-                      Command: <span class="font-mono break-all">{cmdline}</span>
-                    </div>
-                    <div
-                      :if={public_endpoint = netflow_attribution_public_endpoint_label(@attribution)}
-                      class="mt-1 text-sr-muted"
-                    >
-                      Public endpoint: <span class="font-mono break-all">{public_endpoint}</span>
-                    </div>
-                    <div class="mt-2 flex flex-wrap gap-2">
-                      <.ui_button href={attributed_flow_path(@flow)} variant="ghost" size="xs">
-                        <.icon name="hero-cpu-chip" class="size-3.5" /> Attributed Flow
-                      </.ui_button>
-                    </div>
-                  <% else %>
-                    <div class="mt-1 text-sr-muted">
-                      <.ui_badge size="xs" variant="ghost">no match</.ui_badge>
-                      <span class="ml-2">No process context is attached to this flow row.</span>
-                    </div>
-                  <% end %>
-                </div>
-
-                <div>
-                  <div class="font-semibold">GeoIP / ASN</div>
-                  <.netflow_geoip_asn_line side="Source" geo={Map.get(@context, :src_geo)} />
-                  <.netflow_geoip_asn_line side="Dest" geo={Map.get(@context, :dst_geo)} />
-                </div>
-
-                <div>
-                  <div class="font-semibold">Threat intel</div>
-                  <div class="mt-1 text-sr-muted">
-                    Source: <span class="font-mono">{@src_ip}</span>
-                    <%= if match = Map.get(@context, :src_threat) do %>
-                      <.ui_badge size="xs" variant="warning" class="ml-2">match</.ui_badge>
-                      <span class="ml-2 font-mono">
-                        {match.match_count} indicators
-                      </span>
-                    <% else %>
-                      <.ui_badge size="xs" variant="ghost" class="ml-2">none</.ui_badge>
-                    <% end %>
-                  </div>
-                  <div class="mt-1 text-sr-muted">
-                    Dest: <span class="font-mono">{@dst_ip}</span>
-                    <%= if match = Map.get(@context, :dst_threat) do %>
-                      <.ui_badge size="xs" variant="warning" class="ml-2">match</.ui_badge>
-                      <span class="ml-2 font-mono">
-                        {match.match_count} indicators
-                      </span>
-                    <% else %>
-                      <.ui_badge size="xs" variant="ghost" class="ml-2">none</.ui_badge>
-                    <% end %>
-                  </div>
-                </div>
-
-                <div>
-                  <div class="font-semibold">Port scan</div>
-                  <%= if scan = Map.get(@context, :src_port_scan) do %>
-                    <div class="mt-1 text-sr-muted">
-                      <.ui_badge size="xs" variant="error">flagged</.ui_badge>
-                      <span class="ml-2 font-mono">{scan.unique_ports} unique ports</span>
-                    </div>
-                  <% else %>
-                    <div class="mt-1 text-sr-muted">
-                      <.ui_badge size="xs" variant="ghost">not flagged</.ui_badge>
-                    </div>
-                  <% end %>
-                </div>
-
-                <div :if={anomaly = Map.get(@context, :dst_port_anomaly)}>
-                  <div class="font-semibold">Port anomaly</div>
-                  <div class="mt-1 text-sr-muted">
-                    <.ui_badge size="xs" variant="error">anomalous</.ui_badge>
-                    <span class="ml-2 font-mono">
-                      {format_netflow_bytes(anomaly.current_bytes)} vs baseline {format_netflow_bytes(
-                        anomaly.baseline_bytes
-                      )}
-                    </span>
-                  </div>
-                </div>
-
-                <div>
-                  <div class="font-semibold">ipinfo.io/lite</div>
-                  <%= if info = Map.get(@context, :src_ipinfo) do %>
-                    <div class="mt-1 text-sr-muted">
-                      Source:
-                      <span class="font-mono">
-                        {Enum.join(
-                          Enum.filter([info.city, info.region, info.country_code], &(&1 && &1 != "")),
-                          ", "
-                        )}
-                        <%= if is_integer(info.as_number) and info.as_number > 0 do %>
-                          <button
-                            type="button"
-                            phx-click="netflow_lookup_asn"
-                            phx-value-asn={info.as_number}
-                            class={[
-                              "ml-2 font-mono underline decoration-dotted underline-offset-2 hover:text-sr-brand",
-                              Map.get(@arin_lookup || %{}, :asn) == info.as_number && "text-sr-brand"
-                            ]}
-                          >
-                            AS{info.as_number}
-                          </button>
-                        <% end %>
-                        <%= if is_binary(info.as_name) and info.as_name != "" do %>
-                          <span class="ml-2 text-sr-muted">{info.as_name}</span>
-                        <% end %>
-                      </span>
-                    </div>
-                  <% else %>
-                    <div class="mt-1 text-sr-muted">
-                      Source: <span class="text-sr-muted">n/a</span>
-                    </div>
-                  <% end %>
-
-                  <%= if info = Map.get(@context, :dst_ipinfo) do %>
-                    <div class="mt-1 text-sr-muted">
-                      Dest:
-                      <span class="font-mono">
-                        {Enum.join(
-                          Enum.filter([info.city, info.region, info.country_code], &(&1 && &1 != "")),
-                          ", "
-                        )}
-                        <%= if is_integer(info.as_number) and info.as_number > 0 do %>
-                          <button
-                            type="button"
-                            phx-click="netflow_lookup_asn"
-                            phx-value-asn={info.as_number}
-                            class={[
-                              "ml-2 font-mono underline decoration-dotted underline-offset-2 hover:text-sr-brand",
-                              Map.get(@arin_lookup || %{}, :asn) == info.as_number && "text-sr-brand"
-                            ]}
-                          >
-                            AS{info.as_number}
-                          </button>
-                        <% end %>
-                        <%= if is_binary(info.as_name) and info.as_name != "" do %>
-                          <span class="ml-2 text-sr-muted">{info.as_name}</span>
-                        <% end %>
-                      </span>
-                    </div>
-                  <% else %>
-                    <div class="mt-1 text-sr-muted">
-                      Dest: <span class="text-sr-muted">n/a</span>
-                    </div>
-                  <% end %>
-                </div>
-
-                <div>
-                  <div class="font-semibold">ARIN ASN lookup</div>
-                  <div class="mt-1 text-sr-muted">
-                    Click any AS number above to load ARIN details.
-                  </div>
-                  <%= if is_binary(Map.get(@arin_lookup || %{}, :error)) and Map.get(@arin_lookup || %{}, :error) != "" do %>
-                    <div class="mt-1 text-rose-400">{Map.get(@arin_lookup, :error)}</div>
-                  <% end %>
-                  <%= if data = Map.get(@arin_lookup || %{}, :data) do %>
-                    <div class="mt-2 rounded-lg border border-sr-line bg-sr-subtle/30 p-2 text-[11px] font-mono space-y-1">
-                      <div>
-                        {data.handle} {if is_binary(data.name), do: "- #{data.name}", else: ""}
-                      </div>
-                      <div :if={is_binary(data.org_name) and data.org_name != ""}>
-                        org: {data.org_name}
-                      </div>
-                      <div :if={is_binary(data.range) and data.range != ""}>range: {data.range}</div>
-                      <div :if={is_binary(data.registration_date) and data.registration_date != ""}>
-                        registered: {data.registration_date}
-                      </div>
-                      <div :if={is_binary(data.update_date) and data.update_date != ""}>
-                        updated: {data.update_date}
-                      </div>
-                      <div :if={is_binary(data.ref) and data.ref != ""}>
-                        whois:
-                        <a
-                          href={data.ref}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          class="text-sr-brand hover:underline"
-                        >
-                          {data.ref}
-                        </a>
-                      </div>
-                    </div>
-                  <% end %>
-                </div>
-
-                <div>
-                  <div class="font-semibold">rDNS</div>
-                  <%= if rdns = Map.get(@context, :src_rdns) do %>
-                    <div class="mt-1 text-sr-muted">
-                      Source:
-                      <span class="font-mono">
-                        <%= if rdns.status == "ok" and is_binary(rdns.hostname) and rdns.hostname != "" do %>
-                          {rdns.hostname}
-                        <% else %>
-                          <span class="text-sr-muted">n/a</span>
-                        <% end %>
-                      </span>
-                    </div>
-                  <% else %>
-                    <div class="mt-1 text-sr-muted">
-                      Source: <span class="text-sr-muted">n/a</span>
-                    </div>
-                  <% end %>
-
-                  <%= if rdns = Map.get(@context, :dst_rdns) do %>
-                    <div class="mt-1 text-sr-muted">
-                      Dest:
-                      <span class="font-mono">
-                        <%= if rdns.status == "ok" and is_binary(rdns.hostname) and rdns.hostname != "" do %>
-                          {rdns.hostname}
-                        <% else %>
-                          <span class="text-sr-muted">n/a</span>
-                        <% end %>
-                      </span>
-                    </div>
-                  <% else %>
-                    <div class="mt-1 text-sr-muted">
-                      Dest: <span class="text-sr-muted">n/a</span>
-                    </div>
-                  <% end %>
-                </div>
-
-                <% as_path = netflow_bgp_as_path(@flow) %>
-                <% bgp_communities = netflow_bgp_communities(@flow) %>
-                <%= if as_path || bgp_communities do %>
-                  <div class="pt-3 border-t border-sr-line mt-3">
-                    <div class="font-semibold">BGP Routing</div>
-
-                    <%= if as_path do %>
-                      <div class="mt-2">
-                        <div class="text-[10px] uppercase tracking-wider text-sr-muted">
-                          AS Path ({length(as_path)} hops)
-                        </div>
-                        <div class="mt-1 font-mono text-xs text-sr-ink/90 break-all">
-                          {format_bgp_as_path(as_path)}
-                        </div>
-                      </div>
-                    <% end %>
-
-                    <%= if bgp_communities do %>
-                      <div class="mt-2">
-                        <div class="text-[10px] uppercase tracking-wider text-sr-muted">
-                          BGP Communities
-                        </div>
-                        <div class="mt-1 flex flex-wrap gap-1">
-                          <%= for community <- bgp_communities do %>
-                            <.ui_badge size="sm" variant="outline" class="font-mono">
-                              {format_bgp_community(community)}
-                            </.ui_badge>
-                          <% end %>
-                        </div>
-                      </div>
-                    <% end %>
-                  </div>
-                <% end %>
-              </div>
-            </div>
-          </.ui_panel>
-        </div>
-      </div>
-
-      <form method="dialog" class="sr-ui-modal-backdrop">
-        <button phx-click="netflow_close">close</button>
-      </form>
-    </dialog>
-    """
-  end
-
-  attr(:protocol, :any, default: nil)
-  attr(:name, :any, default: nil)
-
-  defp netflow_protocol_badge(assigns) do
-    protocol = assigns.protocol
-    name = assigns.name
-    protocol_num = to_int(protocol)
-
-    {label, variant} = netflow_protocol_label_variant(protocol_num, protocol, name)
-
-    assigns = assign(assigns, label: label, variant: variant)
-
-    ~H"""
-    <.ui_badge variant={@variant}>{@label}</.ui_badge>
-    """
-  end
-
-  defp netflow_protocol_label_variant(6, _protocol, _name), do: {"TCP", "success"}
-  defp netflow_protocol_label_variant(17, _protocol, _name), do: {"UDP", "info"}
-  defp netflow_protocol_label_variant(1, _protocol, _name), do: {"ICMP", "ghost"}
-
-  defp netflow_protocol_label_variant(_protocol_num, protocol, name) do
-    label =
-      cond do
-        is_binary(name) and name != "" -> String.upcase(name)
-        is_binary(protocol) and protocol != "" -> protocol
-        true -> "Unknown"
-      end
-
-    {label, "ghost"}
-  end
-
-  defp netflow_flow_source_badge(assigns) do
-    {label, variant} =
-      case assigns.flow_source do
-        "sFlow" <> _ = label -> {label, "primary"}
-        "NetFlow v5" -> {"NetFlow v5", "warning"}
-        "NetFlow v9" -> {"NetFlow v9", "info"}
-        "IPFIX" -> {"IPFIX", "success"}
-        nil -> {"Unknown", "ghost"}
-        other -> {other, "ghost"}
-      end
-
-    assigns = assign(assigns, label: label, variant: variant)
-
-    ~H"""
-    <.ui_badge variant={@variant}>{@label}</.ui_badge>
-    """
-  end
-
-  defp netflow_addr(flow, :src), do: netflow_value(flow, ["src_endpoint_ip", "src_addr"]) || "—"
-
-  defp netflow_addr(flow, :dst), do: netflow_value(flow, ["dst_endpoint_ip", "dst_addr"]) || "—"
-
-  defp netflow_port(flow, :src), do: netflow_value(flow, ["src_endpoint_port", "src_port"])
-  defp netflow_port(flow, :dst), do: netflow_value(flow, ["dst_endpoint_port", "dst_port"])
-
-  defp netflow_protocol_num(flow), do: netflow_value(flow, ["protocol_num", "protocol"])
-  defp netflow_protocol_name(flow), do: netflow_value(flow, ["protocol_name"])
-
-  defp netflow_packets(flow) do
+  def netflow_packets(flow) do
     total = flow |> netflow_value(["packets_total", "packets"]) |> to_int()
 
     if total > 0 do
@@ -5345,9 +4613,9 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp netflow_bytes(flow), do: netflow_value(flow, ["bytes_total", "octets"])
+  def netflow_bytes(flow), do: netflow_value(flow, ["bytes_total", "octets"])
 
-  defp netflow_attribution(flow) when is_map(flow) do
+  def netflow_attribution(flow) when is_map(flow) do
     pid = flow |> flow_get(["pid"]) |> clean_display_value()
     uid = flow |> flow_get(["uid"]) |> clean_display_value()
     comm = flow |> flow_get(["comm"]) |> clean_display_value()
@@ -5371,9 +4639,9 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp netflow_attribution(_flow), do: nil
+  def netflow_attribution(_flow), do: nil
 
-  defp netflow_attribution_process_label(%{} = attribution) do
+  def netflow_attribution_process_label(%{} = attribution) do
     comm = attribution |> flow_get_in(["comm"]) |> clean_display_value()
     pid = attribution |> flow_get_in(["pid"]) |> clean_display_value()
 
@@ -5385,31 +4653,31 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp netflow_attribution_agent_id(flow) when is_map(flow) do
+  def netflow_attribution_agent_id(flow) when is_map(flow) do
     flow |> flow_get(["agent_id"]) |> clean_display_value()
   end
 
-  defp netflow_attribution_agent_id(_), do: nil
+  def netflow_attribution_agent_id(_), do: nil
 
-  defp netflow_attribution_partition(flow) when is_map(flow) do
+  def netflow_attribution_partition(flow) when is_map(flow) do
     flow |> flow_get(["partition"]) |> clean_display_value()
   end
 
-  defp netflow_attribution_partition(_), do: nil
+  def netflow_attribution_partition(_), do: nil
 
-  defp netflow_attribution_uid(%{} = attribution) do
+  def netflow_attribution_uid(%{} = attribution) do
     attribution |> flow_get_in(["uid"]) |> clean_display_value()
   end
 
-  defp netflow_attribution_container_id(%{} = attribution) do
+  def netflow_attribution_container_id(%{} = attribution) do
     attribution |> flow_get_in(["container_id"]) |> clean_display_value()
   end
 
-  defp netflow_attribution_cmdline(%{} = attribution) do
+  def netflow_attribution_cmdline(%{} = attribution) do
     attribution |> flow_get_in(["cmdline"]) |> clean_display_value()
   end
 
-  defp netflow_attribution_workload_label(%{} = attribution) do
+  def netflow_attribution_workload_label(%{} = attribution) do
     workload = attribution |> flow_get_in(["workload_identity"]) |> normalize_json_map()
     ns = workload |> flow_get(["pod_namespace"]) |> clean_display_value()
     pod = workload |> flow_get(["pod_name"]) |> clean_display_value()
@@ -5423,7 +4691,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp netflow_attribution_public_endpoint_label(%{} = attribution) do
+  def netflow_attribution_public_endpoint_label(%{} = attribution) do
     endpoint = attribution |> flow_get_in(["public_endpoint"]) |> normalize_json_map()
     service_name = endpoint |> flow_get(["service_name"]) |> clean_display_value()
     namespace = endpoint |> flow_get(["namespace"]) |> clean_display_value()
@@ -5473,7 +4741,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
 
   defp normalize_json_map(_), do: %{}
 
-  defp attributed_flow_path(flow) do
+  def attributed_flow_path(flow) do
     "/observability/flows/attributed?" <>
       URI.encode_query(%{
         q: attributed_flow_query(flow),
@@ -5513,7 +4781,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp display_text(value), do: clean_display_value(value) || "-"
+  def display_text(value), do: clean_display_value(value) || "-"
 
   defp clean_display_value(nil), do: nil
   defp clean_display_value(""), do: nil
@@ -5554,13 +4822,13 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
 
   defp netflow_present?(_), do: false
 
-  defp netflow_map_markers(context, flow) when is_map(context) and is_map(flow) do
+  def netflow_map_markers(context, flow) when is_map(context) and is_map(flow) do
     MapMarkers.netflow_map_markers(context, flow)
   end
 
-  defp netflow_map_markers(_context, _flow), do: []
+  def netflow_map_markers(_context, _flow), do: []
 
-  defp netflow_map_dom_id(flow) when is_map(flow) do
+  def netflow_map_dom_id(flow) when is_map(flow) do
     src = to_string(netflow_addr(flow, :src))
     dst = to_string(netflow_addr(flow, :dst))
     sp = to_string(netflow_port(flow, :src) || "")
@@ -5570,7 +4838,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     "netflow-flow-map-#{digest}"
   end
 
-  defp netflow_map_dom_id(_), do: "netflow-flow-map"
+  def netflow_map_dom_id(_), do: "netflow-flow-map"
 
   defp netflow_asn(flow, :src) when is_map(flow) do
     case to_int(netflow_value(flow, ["src_as_number", "src_asn"])) do
@@ -5588,27 +4856,27 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
 
   defp netflow_asn(_flow, _side), do: nil
 
-  defp netflow_country_iso2(flow, :src) when is_map(flow) do
+  def netflow_country_iso2(flow, :src) when is_map(flow) do
     value = netflow_value(flow, ["src_country_iso2", "src_country"])
     normalize_iso2(value)
   end
 
-  defp netflow_country_iso2(flow, :dst) when is_map(flow) do
+  def netflow_country_iso2(flow, :dst) when is_map(flow) do
     value = netflow_value(flow, ["dst_country_iso2", "dst_country"])
     normalize_iso2(value)
   end
 
-  defp netflow_country_iso2(_flow, _side), do: nil
+  def netflow_country_iso2(_flow, _side), do: nil
 
   # BGP data extraction
-  defp netflow_bgp_as_path(flow) when is_map(flow) do
+  def netflow_bgp_as_path(flow) when is_map(flow) do
     case netflow_value(flow, ["as_path"]) do
       path when is_list(path) and path != [] -> path
       _ -> nil
     end
   end
 
-  defp netflow_bgp_communities(flow) when is_map(flow) do
+  def netflow_bgp_communities(flow) when is_map(flow) do
     case netflow_value(flow, ["bgp_communities"]) do
       communities when is_list(communities) and communities != [] -> communities
       _ -> nil
@@ -5616,12 +4884,12 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   end
 
   # Format AS path as "AS1 → AS2 → AS3"
-  defp format_bgp_as_path(path) when is_list(path) do
+  def format_bgp_as_path(path) when is_list(path) do
     Enum.map_join(path, " → ", &to_string/1)
   end
 
   # Format BGP community (decode 32-bit integer to AS:value format)
-  defp format_bgp_community(community) when is_integer(community) do
+  def format_bgp_community(community) when is_integer(community) do
     # Well-known communities (RFC 1997)
     case community do
       0xFFFFFF01 ->
@@ -5644,14 +4912,14 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp format_bgp_community(community) when is_binary(community) do
+  def format_bgp_community(community) when is_binary(community) do
     case Integer.parse(community) do
       {int_val, ""} -> format_bgp_community(int_val)
       _ -> community
     end
   end
 
-  defp format_bgp_community(_), do: "—"
+  def format_bgp_community(_), do: "—"
 
   defp normalize_iso2(value) when is_binary(value) do
     value = value |> String.trim() |> String.upcase()
@@ -5873,7 +5141,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
 
   defp netflow_legacy_limit(_query, _limit), do: nil
 
-  defp netflow_prefix_tags(flow, side) when side in [:src, :dst] do
+  def netflow_prefix_tags(flow, side) when side in [:src, :dst] do
     prefix = to_string(side)
     tags = flow_get(flow, ["#{prefix}_prefix_tags"])
 
@@ -6001,7 +5269,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
 
   def format_netflow_pps(_), do: "—"
 
-  defp format_netflow_number(num) when is_integer(num), do: Integer.to_string(num)
+  def format_netflow_number(num) when is_integer(num), do: Integer.to_string(num)
 
   attr(:metric, :map, required: true)
 
@@ -6770,17 +6038,17 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   defp truthy_param?(true), do: true
   defp truthy_param?(_), do: false
 
-  defp to_int(value) when is_integer(value), do: value
-  defp to_int(value) when is_float(value), do: trunc(value)
+  def to_int(value) when is_integer(value), do: value
+  def to_int(value) when is_float(value), do: trunc(value)
 
-  defp to_int(value) when is_binary(value) do
+  def to_int(value) when is_binary(value) do
     case Integer.parse(String.trim(value)) do
       {parsed, ""} -> parsed
       _ -> 0
     end
   end
 
-  defp to_int(_), do: 0
+  def to_int(_), do: 0
 
   defp srql_module do
     Application.get_env(:serviceradar_web_ng, :srql_module, ServiceRadarWebNG.SRQL)

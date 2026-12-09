@@ -76,47 +76,6 @@ defmodule ServiceRadar.Dgraph.ExternalTopology do
     end
   end
 
-  @spec shared_fate_spofs(keyword()) :: {:ok, [map()]} | {:error, term()}
-  def shared_fate_spofs(opts \\ []) when is_list(opts) do
-    min_targets = opts |> Keyword.get(:min_targets, 2) |> clamp_positive(2, @max_limit)
-    limit = clamp_limit(Keyword.get(opts, :limit, @default_limit))
-
-    with {:ok, url} <- Dgraph.url(),
-         {:ok, json} <-
-           call(
-             :query_shared_fate_spofs,
-             :bulk,
-             false,
-             &Native.query_shared_fate_spofs(url, min_targets, limit, &1)
-           ) do
-      decode_json(json)
-    end
-  end
-
-  @spec customer_cone_impact(String.t() | pos_integer(), keyword()) ::
-          {:ok, map()} | {:error, term()}
-  def customer_cone_impact(asn_id, opts \\ []) when is_list(opts) do
-    asn_str = asn_id |> to_string() |> String.trim()
-
-    if asn_str == "" do
-      {:error, "asn_id must not be empty"}
-    else
-      max_hops = clamp_hops(Keyword.get(opts, :max_hops, @default_max_hops))
-      limit = clamp_limit(Keyword.get(opts, :limit, @default_limit))
-
-      with {:ok, url} <- Dgraph.url(),
-           {:ok, json} <-
-             call(
-               :query_customer_cone,
-               :item,
-               false,
-               &Native.query_customer_cone(url, asn_str, max_hops, limit, &1)
-             ) do
-        decode_json(json)
-      end
-    end
-  end
-
   @spec multi_hop_trace(String.t(), String.t() | nil, keyword()) ::
           {:ok, map()} | {:error, term()}
   def multi_hop_trace(src_id, dst_id \\ nil, opts \\ [])
