@@ -323,6 +323,13 @@ func (preflight *structuralPreflight) consumeBool() error {
 	return newDiagnostic("invalid JSON structure")
 }
 
+func skipDigits(raw []byte, i int) int {
+	for i < len(raw) && raw[i] >= '0' && raw[i] <= '9' {
+		i++
+	}
+	return i
+}
+
 func (preflight *structuralPreflight) scanNumberBytes() ([]byte, error) {
 	if err := preflight.reserveToken(); err != nil {
 		return nil, err
@@ -337,36 +344,32 @@ func (preflight *structuralPreflight) scanNumberBytes() ([]byte, error) {
 	if i >= n {
 		return nil, newDiagnostic("invalid JSON number")
 	}
-	if raw[i] == '0' {
+	switch {
+	case raw[i] == '0':
 		i++
-	} else if raw[i] >= '1' && raw[i] <= '9' {
-		i++
-		for i < n && raw[i] >= '0' && raw[i] <= '9' {
-			i++
-		}
-	} else {
+	case raw[i] >= '1' && raw[i] <= '9':
+		i = skipDigits(raw, i+1)
+	default:
 		return nil, newDiagnostic("invalid JSON number")
 	}
 	if i < n && raw[i] == '.' {
 		i++
-		if i >= n || raw[i] < '0' || raw[i] > '9' {
+		next := skipDigits(raw, i)
+		if next == i {
 			return nil, newDiagnostic("invalid JSON number")
 		}
-		for i < n && raw[i] >= '0' && raw[i] <= '9' {
-			i++
-		}
+		i = next
 	}
 	if i < n && (raw[i] == 'e' || raw[i] == 'E') {
 		i++
 		if i < n && (raw[i] == '+' || raw[i] == '-') {
 			i++
 		}
-		if i >= n || raw[i] < '0' || raw[i] > '9' {
+		next := skipDigits(raw, i)
+		if next == i {
 			return nil, newDiagnostic("invalid JSON number")
 		}
-		for i < n && raw[i] >= '0' && raw[i] <= '9' {
-			i++
-		}
+		i = next
 	}
 	preflight.pos = i
 	return raw[start:i], nil

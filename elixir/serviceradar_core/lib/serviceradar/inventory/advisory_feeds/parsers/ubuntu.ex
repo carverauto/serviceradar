@@ -1528,8 +1528,7 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Parsers.Ubuntu do
   defp fast_scalar_json_bound(value) when is_boolean(value) or is_nil(value), do: {:ok, 5}
 
   defp fast_scalar_json_bound(value)
-       when is_integer(value) and value >= @min_int64 and value <= @max_int64,
-       do: {:ok, 21}
+       when is_integer(value) and value >= @min_int64 and value <= @max_int64, do: {:ok, 21}
 
   defp fast_scalar_json_bound([]), do: {:ok, 2}
   defp fast_scalar_json_bound(value) when value == %{}, do: {:ok, 2}

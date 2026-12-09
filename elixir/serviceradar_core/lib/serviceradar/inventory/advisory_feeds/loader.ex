@@ -165,10 +165,10 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Loader do
   `source_objects_seen`. Otherwise nothing is promoted or withdrawn.
 
   Options: `:provider`, `:feed_key`, `:completeness` (required), `:generation`,
-  `:chunk_size`, `:chunk_bytes`, `:now`, `:existing_state`,
-  `:existing_comparison_state`, `:existing_modified`, `:normalization_version`,
-  `:transaction_timeout_ms` (each chunk transaction), and `:timeout_ms` (each
-  finalization statement).
+  `:chunk_size`, `:chunk_bytes`, `:chunk_pause_ms`, `:on_chunk_flushed`, `:now`,
+  `:existing_state`, `:existing_comparison_state`, `:existing_modified`,
+  `:normalization_version`, `:transaction_timeout_ms` (each chunk transaction),
+  and `:timeout_ms` (each finalization statement).
 
   Existing state precedence is `:existing_state`,
   `:existing_comparison_state`, `:existing_modified`, then the database.

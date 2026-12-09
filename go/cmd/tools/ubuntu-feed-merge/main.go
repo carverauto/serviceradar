@@ -773,10 +773,6 @@ func writeRunAtomicOptions(destination string, budget *workBudget, syncDisk bool
 	})
 }
 
-func writeRunStreamAtomic(destination string, budget *workBudget, write func(io.Writer) error) (int64, error) {
-	return writeRunStreamAtomicOptions(destination, budget, true, zstd.SpeedDefault, write)
-}
-
 func writeRunStreamAtomicOptions(destination string, budget *workBudget, syncDisk bool, level zstd.EncoderLevel, write func(io.Writer) error) (int64, error) {
 	return writeAtomicOptions(destination, budget, syncDisk, func(w io.Writer) error {
 		zw, err := zstd.NewWriter(w,
@@ -1612,22 +1608,8 @@ func projectPreparedPass(or, vr *runReader, m *manifest, out io.Writer, credits 
 			oRecord, oErr = or.next(lim)
 			vRecord, vErr = vr.next(lim)
 		}
-		projected, err := projectRecordWithLimits(cve, oraw, vraw, m.OSV.ArchiveSHA256, m.VEX.ArchiveSHA256, projection, lim.projection)
-		if err != nil {
+		if err := emitProjectedRecord(cve, oraw, vraw, m, projection, out, credits, lim, &wire); err != nil {
 			return err
-		}
-		encoded, err := json.Marshal(projected)
-		if err != nil {
-			return err
-		}
-		if err := credits.consume(); err != nil {
-			return err
-		}
-		if err := writeCountedTypedFrame(out, recordFrame, encoded, lim.frameBytes, &wire); err != nil {
-			if errors.Is(err, errEncodedOutputCap) {
-				return err
-			}
-			return fmt.Errorf("%s projection frame: %w", cve, err)
 		}
 		records++
 	}
@@ -1663,6 +1645,27 @@ func projectPreparedPass(or, vr *runReader, m *manifest, out io.Writer, credits 
 		return err
 	}
 	return writeCountedTypedFrame(out, controlFrame, encoded, lim.frameBytes, &wire)
+}
+
+func emitProjectedRecord(cve string, oraw, vraw []byte, m *manifest, projection *projectionState, out io.Writer, credits *frameCreditLimiter, lim limits, wire *wireCounters) error {
+	projected, err := projectRecordWithLimits(cve, oraw, vraw, m.OSV.ArchiveSHA256, m.VEX.ArchiveSHA256, projection, lim.projection)
+	if err != nil {
+		return err
+	}
+	encoded, err := json.Marshal(projected)
+	if err != nil {
+		return err
+	}
+	if err := credits.consume(); err != nil {
+		return err
+	}
+	if err := writeCountedTypedFrame(out, recordFrame, encoded, lim.frameBytes, wire); err != nil {
+		if errors.Is(err, errEncodedOutputCap) {
+			return err
+		}
+		return fmt.Errorf("%s projection frame: %w", cve, err)
+	}
+	return nil
 }
 
 type wireCounters struct {
@@ -1891,10 +1894,6 @@ func merge(osv, vex string, out io.Writer, lim limits) error {
 		return err
 	}
 	return streamPrepared(prepared, out, lim)
-}
-
-func run(args []string, stdout, stderr io.Writer) int {
-	return runWithInput(args, nil, stdout, stderr)
 }
 
 func runWithInput(args []string, stdin io.Reader, stdout, stderr io.Writer) int {

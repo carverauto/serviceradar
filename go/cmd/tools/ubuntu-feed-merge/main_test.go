@@ -2669,7 +2669,8 @@ func readFrames(t *testing.T, data []byte) [][]byte {
 func TestStreamCreditFramesBackpressureAndEOF(t *testing.T) {
 	dir := t.TempDir()
 	cves := []string{"CVE-2099-9101", "CVE-2099-9102", "CVE-2099-9103"}
-	var osvEntries, vexEntries []entry
+	osvEntries := make([]entry, 0, len(cves))
+	vexEntries := make([]entry, 0, len(cves))
 	for _, cve := range cves {
 		osvEntries = append(osvEntries, entry{syntheticOSVPath(cve), validOSV(cve)})
 		vexEntries = append(vexEntries, entry{syntheticVEXPath(cve), validVEX(cve)})
