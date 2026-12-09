@@ -25,9 +25,8 @@ defmodule ServiceRadarWebNGWeb.Api.HorizonProxyController do
          {:ok, route} <-
            HorizonProxy.resolve_route(conn.method, version, path_segments, conn.request_path),
          :ok <- require_permission(conn, route.required_permission),
-         {:ok, query_string} <- HorizonProxy.validate_query_string(conn.query_string),
-         {:ok, upstream} <- HorizonProxy.resolve_upstream(),
-         {:ok, body} <- encode_request_body(conn, route.method) do
+         {:ok, query_string, body} <- prepare_upstream_request(conn, route),
+         {:ok, upstream} <- HorizonProxy.resolve_upstream() do
       case HorizonProxy.forward(route, upstream, query_string: query_string, body: body, accept: accept) do
         {:ok, %{status: 204}} ->
           send_resp(conn, 204, "")
@@ -69,6 +68,11 @@ defmodule ServiceRadarWebNGWeb.Api.HorizonProxyController do
         |> put_status(:bad_request)
         |> json(%{error: "invalid_body"})
 
+      {:error, :empty_egress_scope} ->
+        conn
+        |> put_status(:unprocessable_entity)
+        |> json(%{error: "empty_egress_scope"})
+
       {:error, reason} ->
         {:error, reason}
     end
@@ -80,6 +84,20 @@ defmodule ServiceRadarWebNGWeb.Api.HorizonProxyController do
     case get_req_header(conn, "accept") do
       [] -> nil
       values -> Enum.join(values, ", ")
+    end
+  end
+
+  defp prepare_upstream_request(conn, route) do
+    if HorizonProxy.egress_scoped_route?(route) do
+      with {:ok, %{body: body}} <-
+             HorizonProxy.prepare_egress_request(route, conn.body_params, conn.query_string) do
+        {:ok, "", body}
+      end
+    else
+      with {:ok, query_string} <- HorizonProxy.validate_query_string(conn.query_string),
+           {:ok, body} <- encode_request_body(conn, route.method) do
+        {:ok, query_string, body}
+      end
     end
   end
 

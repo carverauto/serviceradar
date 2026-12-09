@@ -162,8 +162,42 @@ defmodule ServiceRadarWebNG.Api.Access do
   end
 
   defp dispatch_graph_mode("shared_fate_spofs", _params, opts) do
-    with {:ok, spofs} <- TopologyGraph.shared_fate_spofs(opts) do
-      {:ok, %{"mode" => "shared_fate_spofs", "spofs" => spofs, "count" => length(spofs)}}
+    limit = Keyword.fetch!(opts, :limit)
+    min_targets = Keyword.fetch!(opts, :min_targets)
+
+    case HorizonProxy.call_egress(:shared_fate, %{
+           "min_targets" => min_targets,
+           "limit" => limit
+         }) do
+      {:ok, %{data: report, scope: egress_scope}} ->
+        raw_nodes = report |> Map.get("nodes", []) |> List.wrap()
+
+        spofs =
+          raw_nodes
+          |> Enum.take(limit)
+          |> Enum.map(&map_shared_fate_spof(&1, egress_scope))
+
+        {:ok,
+         %{
+           "mode" => "shared_fate_spofs",
+           "spofs" => spofs,
+           "count" => length(spofs),
+           "coverage" => Map.get(report, "coverage"),
+           "truncated" => Map.get(report, "nodes_truncated") == true or length(raw_nodes) > limit
+         }}
+
+      {:error, :empty_egress_scope} ->
+        {:ok,
+         %{
+           "mode" => "shared_fate_spofs",
+           "spofs" => [],
+           "count" => 0,
+           "coverage" => "none",
+           "truncated" => false
+         }}
+
+      {:error, reason} ->
+        map_horizon_egress_error(reason)
     end
   end
 
@@ -175,9 +209,50 @@ defmodule ServiceRadarWebNG.Api.Access do
   end
 
   defp dispatch_graph_mode("customer_cone", params, opts) do
-    with {:ok, seed} <- parse_graph_seed(params[:seed] || params["seed"], "seed"),
-         {:ok, result} <- TopologyGraph.customer_cone_impact(seed, opts) do
-      {:ok, Map.put(result, "mode", "customer_cone")}
+    max_hops = Keyword.fetch!(opts, :max_hops)
+    limit = Keyword.fetch!(opts, :limit)
+
+    with {:ok, seed} <- parse_graph_seed(params[:seed] || params["seed"], "seed") do
+      case HorizonProxy.call_egress(:customer_cone, %{
+             "seed" => seed,
+             "max_hops" => max_hops,
+             "limit" => limit
+           }) do
+        {:ok, %{data: report, scope: egress_scope, params: %{seed_asn: seed_asn}}} ->
+          customer_asns =
+            report
+            |> Map.get("customer_asns", [])
+            |> List.wrap()
+            |> Enum.filter(&is_integer/1)
+
+          impacted_asns = Enum.uniq([seed_asn | customer_asns])
+
+          impacted_devices =
+            impacted_asns
+            |> Enum.flat_map(&Map.get(egress_scope.devices_by_asn, &1, []))
+            |> Enum.uniq()
+            |> Enum.sort()
+            |> Enum.map(&%{"id" => &1, "kind" => "Device"})
+
+          customer_asn_nodes =
+            Enum.map(customer_asns, fn asn ->
+              %{"id" => "asn:#{asn}", "kind" => "ASN", "asn" => asn}
+            end)
+
+          {:ok,
+           %{
+             "mode" => "customer_cone",
+             "asn_id" => seed,
+             "max_hops" => max_hops,
+             "truncated" => Map.get(report, "truncated") == true,
+             "customer_asns" => customer_asn_nodes,
+             "impacted_devices" => impacted_devices,
+             "asns" => Map.get(report, "asns", [])
+           }}
+
+        {:error, reason} ->
+          map_horizon_egress_error(reason)
+      end
     end
   end
 
@@ -188,6 +263,46 @@ defmodule ServiceRadarWebNG.Api.Access do
       {:ok, Map.put(result, "mode", "multi_hop_trace")}
     end
   end
+
+  defp map_shared_fate_spof(node, egress_scope) when is_map(node) do
+    upstream_asns =
+      node
+      |> Map.get("upstream_asns", [])
+      |> List.wrap()
+      |> Enum.filter(&is_integer/1)
+
+    targets =
+      node
+      |> Map.get("targets", [])
+      |> List.wrap()
+
+    devices =
+      upstream_asns
+      |> Enum.flat_map(&Map.get(egress_scope.devices_by_asn, &1, []))
+      |> Enum.uniq()
+      |> Enum.sort()
+
+    %{
+      "id" => Map.get(node, "id"),
+      "kind" => Map.get(node, "kind"),
+      "asn" => Map.get(node, "asn"),
+      "targets" => targets,
+      "target_count" => length(targets),
+      "upstream_asns" => upstream_asns,
+      "devices" => devices,
+      "device_count" => length(devices)
+    }
+  end
+
+  defp map_horizon_egress_error(:not_configured), do: {:error, "horizon_not_configured"}
+  defp map_horizon_egress_error(:endpoint_unavailable), do: {:error, "horizon_endpoint_unavailable"}
+  defp map_horizon_egress_error(:invalid_body), do: {:error, "invalid seed"}
+  defp map_horizon_egress_error(:invalid_upstream_url), do: {:error, "horizon_endpoint_unavailable"}
+  defp map_horizon_egress_error(:upstream_timeout), do: {:error, "horizon_endpoint_unavailable"}
+  defp map_horizon_egress_error(:upstream_unavailable), do: {:error, "horizon_endpoint_unavailable"}
+  defp map_horizon_egress_error({:http_error, _status}), do: {:error, "horizon_endpoint_unavailable"}
+  defp map_horizon_egress_error(reason) when is_binary(reason), do: {:error, reason}
+  defp map_horizon_egress_error(_reason), do: {:error, "horizon_endpoint_unavailable"}
 
   defp parse_graph_mode(mode) when is_binary(mode) do
     case String.trim(mode) do

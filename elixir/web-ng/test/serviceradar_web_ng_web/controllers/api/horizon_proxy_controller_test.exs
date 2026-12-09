@@ -59,12 +59,14 @@ defmodule ServiceRadarWebNGWeb.Api.HorizonProxyControllerTest do
     prev_client = Application.get_env(:serviceradar_web_ng, :horizon_proxy_http_client)
     prev_resolver = Application.get_env(:serviceradar_web_ng, :horizon_proxy_upstream_resolver)
     prev_config = Application.get_env(:serviceradar_web_ng, :horizon_proxy)
+    prev_scope_loader = Application.get_env(:serviceradar_web_ng, :horizon_egress_scope_loader)
     clear_rate_limiter()
 
     on_exit(fn ->
       restore_env(:horizon_proxy_http_client, prev_client)
       restore_env(:horizon_proxy_upstream_resolver, prev_resolver)
       restore_env(:horizon_proxy, prev_config)
+      restore_env(:horizon_egress_scope_loader, prev_scope_loader)
       Process.delete(:horizon_proxy_req_adapter)
       clear_rate_limiter()
     end)
@@ -1960,6 +1962,128 @@ defmodule ServiceRadarWebNGWeb.Api.HorizonProxyControllerTest do
     stub_http_client(fn req_opts ->
       Req.request(Keyword.put(req_opts, :adapter, __MODULE__))
     end)
+  end
+
+  describe "POST /api/horizon/v1/egress/* server-scoped endpoints" do
+    setup do
+      stub_upstream({:ok, %{base_url: @upstream_base, api_key: @secret_api_key}})
+
+      Application.put_env(:serviceradar_web_ng, :horizon_egress_scope_loader, fn ->
+        %{
+          asns: [64_500, 64_501],
+          prefixes: ["198.51.100.0/24"],
+          addresses: ["198.51.100.10"],
+          devices_by_asn: %{64_500 => ["sr:rtr-01"], 64_501 => ["sr:rtr-02"]},
+          devices_by_prefix: %{"198.51.100.0/24" => ["sr:rtr-01"]}
+        }
+      end)
+
+      stub_http_client(fn req_opts ->
+        send(self(), {:upstream_request, req_opts})
+
+        {:ok,
+         %Req.Response{
+           status: 200,
+           headers: %{"content-type" => ["application/json"]},
+           body: Jason.encode!(%{"ok" => true})
+         }}
+      end)
+
+      %{
+        events_scope: scope_with_permissions(:viewer, MapSet.new(["observability.events.view"])),
+        traces_scope: scope_with_permissions(:viewer, MapSet.new(["observability.traces.view"]))
+      }
+    end
+
+    test "requires observability.events.view and builds server-side scope for status, shared-fate, and customer-cone",
+         %{events_scope: events_scope, traces_scope: traces_scope} do
+      for path <- [
+            "/api/horizon/v1/egress/status",
+            "/api/horizon/v1/egress/shared-fate",
+            "/api/horizon/v1/egress/customer-cone"
+          ] do
+        denied = call_proxy(:post, path, traces_scope, %{})
+        assert denied.status == 403
+        refute_received {:upstream_request, _}
+      end
+
+      status_conn = call_proxy(:post, "/api/horizon/v1/egress/status", events_scope, %{})
+      assert json_response(status_conn, 200) == %{"ok" => true}
+      assert_receive {:upstream_request, status_req}
+      assert status_req[:url] == "#{@upstream_base}/api/v1/egress/status"
+
+      assert Jason.decode!(status_req[:body]) == %{
+               "asns" => [64_500, 64_501],
+               "prefixes" => ["198.51.100.0/24"],
+               "addresses" => ["198.51.100.10"]
+             }
+
+      spof_conn =
+        call_proxy(:post, "/api/horizon/v1/egress/shared-fate", events_scope, %{
+          "min_targets" => 3,
+          "limit" => 25
+        })
+
+      assert json_response(spof_conn, 200) == %{"ok" => true}
+      assert_receive {:upstream_request, spof_req}
+      assert spof_req[:url] == "#{@upstream_base}/api/v1/egress/shared-fate"
+
+      assert Jason.decode!(spof_req[:body]) == %{
+               "asns" => [64_500, 64_501],
+               "min_targets" => 3
+             }
+
+      cone_conn =
+        call_proxy(:post, "/api/horizon/v1/egress/customer-cone", events_scope, %{
+          "seed" => "asn:64500",
+          "max_hops" => 3,
+          "limit" => 20
+        })
+
+      assert json_response(cone_conn, 200) == %{"ok" => true}
+      assert_receive {:upstream_request, cone_req}
+      assert cone_req[:url] == "#{@upstream_base}/api/v1/egress/customer-cone"
+
+      assert Jason.decode!(cone_req[:body]) == %{
+               "asns" => [64_500],
+               "max_depth" => 3,
+               "limit" => 20
+             }
+    end
+
+    test "rejects caller-supplied scope, customer targets, non-empty query strings, and out-of-bounds inputs",
+         %{events_scope: events_scope} do
+      for {path, body} <- [
+            {"/api/horizon/v1/egress/status", %{"asns" => [64_599]}},
+            {"/api/horizon/v1/egress/status", %{"prefixes" => ["198.51.100.0/24"]}},
+            {"/api/horizon/v1/egress/status", %{"addresses" => ["198.51.100.1"]}},
+            {"/api/horizon/v1/egress/shared-fate", %{"asns" => [64_599]}},
+            {"/api/horizon/v1/egress/shared-fate", %{"prefixes" => ["198.51.100.0/24"]}},
+            {"/api/horizon/v1/egress/shared-fate", %{"targets" => ["customer-app"]}},
+            {"/api/horizon/v1/egress/shared-fate", %{"min_targets" => 0}},
+            {"/api/horizon/v1/egress/shared-fate", %{"min_targets" => 201}},
+            {"/api/horizon/v1/egress/shared-fate", %{"limit" => 201}},
+            {"/api/horizon/v1/egress/customer-cone", %{"asns" => [64_599]}},
+            {"/api/horizon/v1/egress/customer-cone", %{"seed" => "asn:64500", "max_hops" => 9}},
+            {"/api/horizon/v1/egress/customer-cone", %{"seed" => "asn:64500", "max_hops" => 0}},
+            {"/api/horizon/v1/egress/customer-cone", %{"seed" => "asn:64500", "limit" => 201}},
+            {"/api/horizon/v1/egress/customer-cone", %{"seed" => "not-an-asn"}}
+          ] do
+        conn = call_proxy(:post, path, events_scope, body)
+        assert json_response(conn, 400) == %{"error" => "invalid_body"}
+        refute_received {:upstream_request, _}
+      end
+
+      for path <- [
+            "/api/horizon/v1/egress/status?asns=64500",
+            "/api/horizon/v1/egress/shared-fate?min_targets=3",
+            "/api/horizon/v1/egress/customer-cone?max_hops=3"
+          ] do
+        conn = call_proxy(:post, path, events_scope, %{})
+        assert json_response(conn, 400) == %{"error" => "invalid_query"}
+        refute_received {:upstream_request, _}
+      end
+    end
   end
 
   defp dispatch_router(method, full_path, scope, body_params \\ nil, accept \\ "application/json") do

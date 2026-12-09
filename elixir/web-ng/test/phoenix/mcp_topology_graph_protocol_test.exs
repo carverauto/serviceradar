@@ -156,16 +156,66 @@ defmodule ServiceRadarWebNGWeb.McpTopologyGraphProtocolTest do
   setup do
     prev_mcp = Application.get_env(:serviceradar_web_ng, :mcp_enabled)
     prev_graph = Application.get_env(:serviceradar_core, TopologyGraph)
+    prev_resolver = Application.get_env(:serviceradar_web_ng, :horizon_proxy_upstream_resolver)
+    prev_client = Application.get_env(:serviceradar_web_ng, :horizon_proxy_http_client)
+    prev_scope = Application.get_env(:serviceradar_web_ng, :horizon_egress_scope_loader)
 
     Application.put_env(:serviceradar_web_ng, :mcp_enabled, true)
     Application.put_env(:serviceradar_core, TopologyGraph, graph_store: StubGraphStore)
 
+    Application.put_env(:serviceradar_web_ng, :horizon_proxy_upstream_resolver, fn ->
+      {:ok, %{base_url: "https://api.horizon.serviceradar.cloud", api_key: "hrz_proto_test"}}
+    end)
+
+    Application.put_env(:serviceradar_web_ng, :horizon_egress_scope_loader, fn ->
+      %{
+        asns: [64_512],
+        prefixes: ["203.0.113.0/24"],
+        addresses: ["203.0.113.1"],
+        devices_by_asn: %{64_512 => ["sr:edge-01"]},
+        devices_by_prefix: %{}
+      }
+    end)
+
+    Application.put_env(:serviceradar_web_ng, :horizon_proxy_http_client, fn req_opts ->
+      body =
+        case req_opts[:url] do
+          "https://api.horizon.serviceradar.cloud/api/v1/egress/shared-fate" ->
+            Jason.encode!(%{
+              "coverage" => "complete",
+              "nodes_truncated" => false,
+              "nodes" => [
+                %{
+                  "id" => "ixp:64512",
+                  "kind" => "IXP",
+                  "targets" => ["t1", "t2", "t3"],
+                  "upstream_asns" => [64_512]
+                }
+              ],
+              "targets" => []
+            })
+
+          "https://api.horizon.serviceradar.cloud/api/v1/egress/customer-cone" ->
+            Jason.encode!(%{
+              "customer_asns" => [64_513],
+              "truncated" => false,
+              "asns" => [%{"asn" => 64_512, "coverage" => "complete"}]
+            })
+        end
+
+      {:ok,
+       %Req.Response{
+         status: 200,
+         headers: %{"content-type" => ["application/json"]},
+         body: body
+       }}
+    end)
+
     on_exit(fn ->
-      if is_nil(prev_mcp) do
-        Application.delete_env(:serviceradar_web_ng, :mcp_enabled)
-      else
-        Application.put_env(:serviceradar_web_ng, :mcp_enabled, prev_mcp)
-      end
+      restore_env(:mcp_enabled, prev_mcp)
+      restore_env(:horizon_proxy_upstream_resolver, prev_resolver)
+      restore_env(:horizon_proxy_http_client, prev_client)
+      restore_env(:horizon_egress_scope_loader, prev_scope)
 
       if is_nil(prev_graph) do
         Application.delete_env(:serviceradar_core, TopologyGraph)
@@ -245,4 +295,7 @@ defmodule ServiceRadarWebNGWeb.McpTopologyGraphProtocolTest do
       retry: false
     )
   end
+
+  defp restore_env(key, nil), do: Application.delete_env(:serviceradar_web_ng, key)
+  defp restore_env(key, value), do: Application.put_env(:serviceradar_web_ng, key, value)
 end
