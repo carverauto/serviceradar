@@ -7,8 +7,9 @@ defmodule ServiceRadarWebNGWeb.LogLive.NetflowRuntime do
   into empty success.
   """
 
-  # Must match the `:if={@view ...}` conditions in LogLive.Index. The talkers
-  # icicle is drawn from the Sankey edges, so `:sankey` covers both views.
+  # Must match the `:if={@view ...}` conditions in NetflowSummaryPanel (and its
+  # view modules) plus LogLive.Index for the explorer table. The talkers icicle
+  # is drawn from the Sankey edges, so `:sankey` covers both views.
   @panel_views %{
     summary: ["overview", "all"],
     timeseries: ["overview", "traffic", "all"],
