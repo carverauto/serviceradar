@@ -3,7 +3,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.NetflowChartRangeComponentsTest do
 
   import Phoenix.LiveViewTest
 
-  alias ServiceRadarWebNGWeb.LogLive.Index
+  alias ServiceRadarWebNGWeb.LogLive.Index.TrafficCharts
   alias ServiceRadarWebNGWeb.Netflow.RangeSelection
 
   @moduletag :db_free
@@ -214,7 +214,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.NetflowChartRangeComponentsTest do
     intervals = RangeSelection.canonical_intervals(points())
 
     document =
-      (&Index.netflow_timeseries_stacked_area_chart/1)
+      (&TrafficCharts.netflow_timeseries_stacked_area_chart/1)
       |> render_component(%{
         id: "netflow-top-stacked",
         points: stacked_points(),
@@ -260,7 +260,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.NetflowChartRangeComponentsTest do
 
   test "Stacked Traffic without a range opt-in retains the existing chart contract" do
     document =
-      (&Index.netflow_timeseries_stacked_area_chart/1)
+      (&TrafficCharts.netflow_timeseries_stacked_area_chart/1)
       |> render_component(%{
         id: "netflow-protocol-stacked",
         points: stacked_points(),
@@ -415,7 +415,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.NetflowChartRangeComponentsTest do
   end
 
   defp render_timeseries(mode, chart_points, timezone \\ "America/Chicago") do
-    (&Index.netflow_timeseries_chart/1)
+    (&TrafficCharts.netflow_timeseries_chart/1)
     |> render_component(%{
       points: chart_points,
       compare_points: [],
@@ -428,7 +428,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.NetflowChartRangeComponentsTest do
   end
 
   defp render_activity_cards(overrides) do
-    (&Index.netflow_activity_cards/1)
+    (&TrafficCharts.netflow_activity_cards/1)
     |> render_component(
       Map.merge(
         %{
