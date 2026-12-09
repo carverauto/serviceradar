@@ -1381,6 +1381,22 @@ fn egress_view() -> (TopologyView, dgraph_topology::EgressTopologyResult) {
                 if_name: Some("eth0".into()),
                 if_index: Some(2),
                 egress_source: Some("manual".into()),
+                egress_primary: Some(true),
+                last_seen: Some("2026-11-27T00:00:00Z".into()),
+            },
+            ExternalEdgeRef {
+                src_id: edge_rtr.into(),
+                dst_id: "asn:64512".into(),
+                kind: "EGRESSES_TO".into(),
+                border_asn: Some(64512),
+                as_boundary_confidence: None,
+                avg_rtt_us: None,
+                loss_pct: None,
+                port_speed_mbps: Some(10_000),
+                if_name: Some("eth1".into()),
+                if_index: Some(3),
+                egress_source: Some("bmp".into()),
+                egress_primary: Some(true),
                 last_seen: Some("2026-11-27T00:00:00Z".into()),
             },
             ExternalEdgeRef {
@@ -1394,7 +1410,8 @@ fn egress_view() -> (TopologyView, dgraph_topology::EgressTopologyResult) {
                 port_speed_mbps: None,
                 if_name: None,
                 if_index: None,
-                egress_source: Some("automagic".into()),
+                egress_source: Some("prefix_origin".into()),
+                egress_primary: None,
                 last_seen: Some("2026-11-27T00:00:00Z".into()),
             },
         ],
@@ -1431,7 +1448,8 @@ fn external_egress_reconciles_into_optional_layered_world_without_mutating_inter
         .all(|e| e.topology_class != TopologyClass::External));
     assert_eq!(internal_tile.device_count, 2);
 
-    // Layered tile includes TopologyClass::External edges and external glyphs.
+    // Layered tile includes TopologyClass::External edges for router -> interface -> upstream ASN,
+    // and excludes nodes beyond the upstream ASN (such as SaasTarget).
     let layered_tile = candidate
         .world
         .world_for_layers(true)
@@ -1441,7 +1459,7 @@ fn external_egress_reconciles_into_optional_layered_world_without_mutating_inter
         .edges
         .iter()
         .any(|e| e.topology_class == TopologyClass::External));
-    assert_eq!(layered_tile.device_count, 4);
+    assert_eq!(layered_tile.device_count, 3);
 
     // Health projection works cleanly against the layered selection.
     let mut health = HealthIndex::new(&candidate.world.geometry, 1).unwrap();
@@ -1471,6 +1489,7 @@ fn external_egress_reconciles_into_optional_layered_world_without_mutating_inter
     assert_eq!(cold_world.info.relation_count, 1);
     assert!(cold_world.external_geometry.is_some());
     assert!(cold_world.search("asn:64512").is_some());
+    assert!(cold_world.search("saas:example-api").is_none());
 }
 
 #[test]
@@ -1500,12 +1519,13 @@ fn persisted_counts_include_the_external_layer_a_publication_writes() {
     );
 
     // A relayout stages every candidate row; publication then counts the active ones.
+    // 2 internal + 1 upstream ASN = 3 nodes; 1 internal + 2 per-interface egress edges = 3 relations.
     let staged = (
         next.positions.iter().filter(|row| row.active).count() as u64,
         next.relations.iter().filter(|row| row.active).count() as u64,
     );
-    assert_eq!(staged, (4, 3));
-    assert_eq!(counts(&next), (4, 3));
+    assert_eq!(staged, (3, 3));
+    assert_eq!(counts(&next), (3, 3));
 
     // An incremental publication applies the deltas to the rows already persisted.
     let mut nodes: BTreeSet<String> = first

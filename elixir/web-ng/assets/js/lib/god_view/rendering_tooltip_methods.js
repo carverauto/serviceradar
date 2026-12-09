@@ -1,8 +1,11 @@
 import {detectThemeMode} from "./lifecycle_bootstrap_state_defaults_methods"
 import {
+  formatHorizonHealthSources,
   formatLossPct,
   formatPortSpeedMbps,
   formatRttUs,
+  horizonEdgeHealth,
+  horizonEdgePathLabel,
   horizonEntityBadges,
   horizonNodeDisplayLabel,
 } from "./horizon_egress_shared"
@@ -195,13 +198,17 @@ export const godViewRenderingTooltipMethods = {
     if (!object) return null
     const title = horizonNodeDisplayLabel(object)
     const badges = horizonEntityBadges(object)
+    const health = object.health ? horizonEdgeHealth(object) : ""
+    const healthSources = formatHorizonHealthSources(object)
     const location = [object.metro, object.iata, object.country_code].filter(Boolean).join(" · ")
     const speed = formatPortSpeedMbps(object.port_speed_mbps)
     return {
       html: [
         `<div class="font-semibold">${this.escapeHtml(title)}</div>`,
         object.kind ? `<div>Kind: ${this.escapeHtml(object.kind)}</div>` : "",
+        health ? `<div>Health: ${this.escapeHtml(health)}</div>` : "",
         badges.length > 0 ? `<div>Status: ${this.escapeHtml(badges.join(" "))}</div>` : "",
+        ...healthSources.map((line) => `<div>${this.escapeHtml(line)}</div>`),
         object.outage_state ? `<div>Outage: ${this.escapeHtml(object.outage_state)}</div>` : "",
         object.rpki_state ? `<div>RPKI: ${this.escapeHtml(object.rpki_state)}</div>` : "",
         object.rtbh_active === true ? `<div>RTBH: active</div>` : "",
@@ -216,14 +223,23 @@ export const godViewRenderingTooltipMethods = {
   },
   getHorizonEgressEdgeTooltip(object) {
     if (!object) return null
+    const pathLabel = horizonEdgePathLabel(object)
+    const health = object.health ? horizonEdgeHealth(object) : ""
+    const healthSources = formatHorizonHealthSources(object)
+    const roleLabel =
+      object.egress_primary === true ? "primary" : object.egress_primary === false ? "secondary" : ""
     const speed = formatPortSpeedMbps(object.port_speed_mbps)
     const rtt = formatRttUs(object.avg_rtt_us)
     const loss = formatLossPct(object.loss_pct)
     return {
       html: [
         `<div class="font-semibold">${this.escapeHtml(object.kind || "EGRESSES_TO")}</div>`,
-        `<div>${this.escapeHtml(object.src_id)} → ${this.escapeHtml(object.dst_id)}</div>`,
-        object.egress_source ? `<div>Source: ${this.escapeHtml(object.egress_source)}</div>` : "",
+        `<div>${this.escapeHtml(pathLabel)}</div>`,
+        health ? `<div>Health: ${this.escapeHtml(health)}</div>` : "",
+        ...healthSources.map((line) => `<div>${this.escapeHtml(line)}</div>`),
+        object.egress_source
+          ? `<div>Source: ${this.escapeHtml(roleLabel ? `${object.egress_source} (${roleLabel})` : object.egress_source)}</div>`
+          : "",
         object.if_name ? `<div>Interface: ${this.escapeHtml(object.if_name)}</div>` : "",
         speed ? `<div>Port Speed: ${this.escapeHtml(speed)}</div>` : "",
         rtt ? `<div>Avg RTT: ${this.escapeHtml(rtt)}</div>` : "",

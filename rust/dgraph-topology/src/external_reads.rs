@@ -40,7 +40,7 @@ pub(crate) const NODE_FIELDS: &str = "uid dgraph.type device.id device.hostname 
   ext.rtbh_active ext.outage_state ext.port_speed_mbps ext.metro ext.iata ext.country_code ext.stale";
 pub(crate) const EDGE_BODY: &str = "topo.kind topo.border_asn topo.as_boundary_confidence \
   topo.avg_rtt_us topo.loss_pct topo.port_speed_mbps topo.if_name_ab topo.if_index_ab \
-  topo.egress_source topo.last_seen";
+  topo.egress_source topo.egress_primary topo.last_seen";
 
 impl TopologyClient {
     /// Compute bounded inside-to-outside blast radius from `seed_id`
@@ -241,7 +241,7 @@ impl TopologyClient {
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .unwrap_or("automagic")
+                .unwrap_or("prefix_origin")
                 .to_string();
             insert_egress_device(
                 &mut egress_devs,
@@ -562,8 +562,8 @@ impl TopologyClient {
 fn egress_source_rank(source: &str) -> u8 {
     match source {
         "manual" => 3,
-        "automagic" => 2,
-        "prefix_origin" => 1,
+        "bmp" => 2,
+        "prefix_origin" | "automagic" => 1,
         _ => 0,
     }
 }

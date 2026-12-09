@@ -178,6 +178,8 @@ pub struct ExternalEdgeWrite {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub egress_source: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub egress_primary: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ingestor: Option<String>,
     pub last_seen: String,
     pub ttl_secs: Option<i64>,
@@ -185,10 +187,17 @@ pub struct ExternalEdgeWrite {
 }
 
 impl ExternalEdgeWrite {
-    /// Deterministic collapsed key `{KIND}|{src_id}|{dst_id}||` (never per-round).
+    /// Deterministic collapsed key `{KIND}|{src_id}|{dst_id}|{if_a}|` (never per-round).
+    /// `EGRESSES_TO` edges include `if_name` so one router with multiple egress
+    /// interfaces to the same upstream ASN retains one edge per `(interface, ASN)`.
     #[must_use]
     pub fn link_key(&self) -> String {
-        link_key(self.kind.as_str(), &self.src_id, &self.dst_id, "", "")
+        let if_a = if self.kind == ExternalEdgeKind::EgressesTo {
+            self.if_name.as_deref().map_or("", str::trim)
+        } else {
+            ""
+        };
+        link_key(self.kind.as_str(), &self.src_id, &self.dst_id, if_a, "")
     }
 }
 
@@ -346,6 +355,8 @@ pub struct ExternalEdgeRef {
     pub if_index: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub egress_source: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub egress_primary: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_seen: Option<String>,
 }

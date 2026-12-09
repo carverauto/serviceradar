@@ -800,6 +800,7 @@ fn external_edge_desired(edge: &ExternalEdgeWrite, snapshot_ttl_secs: i64) -> De
     );
     put(&mut content, "topo.if_index_ab", edge.if_index);
     put(&mut content, "topo.egress_source", egress_source);
+    put(&mut content, "topo.egress_primary", edge.egress_primary);
     put(&mut content, "topo.ttl_secs", edge.ttl_secs);
     DesiredEntity {
         content,
