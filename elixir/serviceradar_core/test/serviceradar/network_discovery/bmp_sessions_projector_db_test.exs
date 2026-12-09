@@ -269,12 +269,12 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessionsProjectorDbTest do
 
       # Soft-deleting the router device retires its BMP sessions.
       actor = SystemActor.system(:bmp_session_test)
-      {:ok, device} = Device.get_by_uid(device_uid, actor: actor)
+      {:ok, device} = Device.get_by_uid(device_uid, false, actor: actor)
 
       {:ok, _deleted} =
         device
         |> Ash.Changeset.for_update(:soft_delete, %{deleted_reason: "test_retired"}, actor: actor)
-        |> Ash.update()
+        |> Ash.update(actor: actor)
 
       assert sessions_for_router(router_ip) == []
     end
