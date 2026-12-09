@@ -368,7 +368,7 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Joiner do
       where:
         s.device_uid in ^uids or
           (s.interface_join_status == "router_ambiguous" and
-             fragment("? && ?", s.interface_join_candidates, type(^uids, {:array, :string})))
+             fragment("? && ?::text[]", s.interface_join_candidates, ^uids))
     )
   end
 
@@ -378,7 +378,7 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Joiner do
         s.device_uid in ^uids or
           s.router_ip in ^device_ips or
           (s.interface_join_status == "router_ambiguous" and
-             fragment("? && ?", s.interface_join_candidates, type(^uids, {:array, :string})))
+             fragment("? && ?::text[]", s.interface_join_candidates, ^uids))
     )
   end
 

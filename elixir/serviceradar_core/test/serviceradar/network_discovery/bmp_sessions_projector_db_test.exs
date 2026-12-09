@@ -615,10 +615,10 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessionsProjectorDbTest do
     test "records router_ambiguous for duplicate primary or interface router IPs and heals when cleared" do
       t0 = ~U[2026-12-08 10:00:00.000000Z]
 
-      # Primary IP ambiguity across two active devices.
+      # Primary IP ambiguity across two active devices in distinct partitions.
       primary_router_ip = "192.0.2.96"
-      dev_p1 = insert_device!(primary_router_ip)
-      dev_p2 = insert_device!(primary_router_ip)
+      dev_p1 = insert_device!(primary_router_ip, partition: "partition-a")
+      dev_p2 = insert_device!(primary_router_ip, partition: "partition-b")
       insert_interface!(dev_p1, primary_router_ip, "if:eth0", ["198.51.100.81/30"])
 
       assert {:ok, 1} =
@@ -758,18 +758,19 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessionsProjectorDbTest do
     end
   end
 
-  defp insert_device!(ip) do
+  defp insert_device!(ip, opts \\ []) do
     uid = "sr:bmp-router-#{Ecto.UUID.generate()}"
+    partition = Keyword.get(opts, :partition, "default")
     now = DateTime.utc_now()
 
     Repo.query!(
       """
       INSERT INTO platform.ocsf_devices (
-        uid, ip, hostname, type_id, is_available, created_time, modified_time, first_seen_time, last_seen_time
+        uid, ip, partition, hostname, type_id, is_available, created_time, modified_time, first_seen_time, last_seen_time
       )
-      VALUES ($1, $2, $3, 12, true, $4, $4, $4, $4)
+      VALUES ($1, $2, $3, $4, 12, true, $5, $5, $5, $5)
       """,
-      [uid, ip, "router-#{ip}", now]
+      [uid, ip, partition, "router-#{ip}", now]
     )
 
     uid
