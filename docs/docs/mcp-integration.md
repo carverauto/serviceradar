@@ -310,6 +310,18 @@ Use protocol revision `2025-03-26` if the client has not been updated for
 | `list_devices` | `GET /api/devices` |
 | `get_device` | `GET /api/devices/:uid` (`uid` is a bound identifier, not SRQL) |
 | `horizon_intel_lookup` | `GET /api/horizon/v1/intel/lookup` (`asn`, `prefix`, and `ip` are bound identifiers, not SRQL; requires `observability.events.view`) |
+| `topology_blast_radius` | Bounded topology reasoning (`blast_radius` and `multi_hop_trace` query Dgraph; `shared_fate_spofs` and `customer_cone` call Horizon via `POST /api/horizon/v1/egress/shared-fate` and `POST /api/horizon/v1/egress/customer-cone`; requires `observability.events.view`) |
+
+For `topology_blast_radius`, `shared_fate_spofs` and `customer_cone` require a
+configured Horizon upstream that exposes the egress analysis endpoints and
+return `horizon_not_configured` when Horizon is unconfigured or
+`horizon_endpoint_unavailable` when the configured Horizon lacks the endpoint
+(never an empty result). Both modes use server-assembled egress scope (for
+`customer_cone`, `seed` must belong to the deployment's egress ASN scope,
+otherwise `seed_outside_egress_scope` is returned) and map returned ASNs back
+to internal devices; `blast_radius` and `multi_hop_trace` remain local to
+Dgraph. See [Horizon control-plane proxy](./api-reference.md#horizon-control-plane-proxy)
+for the shared egress proxy rules.
 
 AshAi nests each tool's action arguments under `input`. Example `tools/call`:
 

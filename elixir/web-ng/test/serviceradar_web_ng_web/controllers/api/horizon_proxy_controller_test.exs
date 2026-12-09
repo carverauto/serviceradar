@@ -26,6 +26,7 @@ defmodule ServiceRadarWebNGWeb.Api.HorizonProxyControllerTest do
   setup_all do
     {:ok, _apps} = Application.ensure_all_started(:phoenix_pubsub)
     {:ok, _apps} = Application.ensure_all_started(:plug)
+    {:ok, _apps} = Application.ensure_all_started(:bandit)
     {:ok, _apps} = Application.ensure_all_started(:req)
     {:ok, _apps} = Application.ensure_all_started(:telemetry)
 
@@ -2181,6 +2182,203 @@ defmodule ServiceRadarWebNGWeb.Api.HorizonProxyControllerTest do
 
       assert_receive {:upstream_request, _}
     end
+
+    test "routes egress endpoints end-to-end through Router and real Req HTTP to a disposable Horizon server", %{
+      events_scope: events_scope
+    } do
+      test_pid = self()
+
+      {horizon_port, _server} =
+        start_disposable_horizon_server(test_pid, fn
+          {"POST", "/api/v1/egress/status", _body} ->
+            {200,
+             %{
+               "asns" => [%{"asn" => 64_500, "status" => "healthy"}],
+               "prefixes" => [%{"prefix" => "198.51.100.0/24", "rpki" => "valid"}]
+             }}
+
+          {"POST", "/api/v1/egress/shared-fate", _body} ->
+            {200,
+             %{
+               "coverage" => "complete",
+               "nodes_truncated" => false,
+               "nodes" => [
+                 %{"id" => "ixp:10", "kind" => "IXP", "upstream_asns" => [64_500], "targets" => ["t1", "t2"]},
+                 %{"id" => "ixp:11", "kind" => "IXP", "upstream_asns" => [64_501], "targets" => ["t1", "t2"]},
+                 %{"id" => "ixp:12", "kind" => "IXP", "upstream_asns" => [64_500], "targets" => ["t1", "t2"]}
+               ]
+             }}
+
+          {"POST", "/api/v1/egress/customer-cone", %{"asns" => asns}} ->
+            {200,
+             %{
+               "customer_asns" => [64_510],
+               "truncated" => false,
+               "asns" => Enum.map(asns, &%{"asn" => &1, "coverage" => "complete"})
+             }}
+        end)
+
+      forward_to_local_horizon(horizon_port)
+
+      # Unauthenticated requests are rejected at the router pipeline before touching Horizon.
+      unauth_conn =
+        build_conn()
+        |> put_req_header("accept", "application/json")
+        |> post("/api/horizon/v1/egress/status", %{})
+
+      assert json_response(unauth_conn, 401) == %{"error" => "authentication_required"}
+      refute_received {:horizon_wire_request, _}
+
+      # Disallowed methods, versions, extra segments, and traversal are rejected with 404.
+      for {method, path, body} <- [
+            {:get, "/api/horizon/v1/egress/status", nil},
+            {:delete, "/api/horizon/v1/egress/shared-fate", nil},
+            {:patch, "/api/horizon/v1/egress/customer-cone", %{}},
+            {:post, "/api/horizon/v2/egress/status", %{}},
+            {:post, "/api/horizon/v1/egress/status/extra", %{}},
+            {:post, "/api/horizon/v1/egress/..%2f..%2finternal", %{}}
+          ] do
+        conn = dispatch_router(method, path, events_scope, body)
+        assert conn.status == 404, "expected 404 for #{method} #{path}"
+        refute_received {:horizon_wire_request, _}
+      end
+
+      # JSON array body and query string smuggling through Endpoint/Plug.Parsers are rejected with 400.
+      array_conn =
+        build_conn()
+        |> put_req_header("accept", "application/json")
+        |> put_req_header("content-type", "application/json")
+        |> put_req_header("authorization", "Bearer test-router-dispatch")
+        |> assign(:current_scope, events_scope)
+        |> post("/api/horizon/v1/egress/status", Jason.encode!([64_500]))
+
+      assert json_response(array_conn, 400) == %{"error" => "invalid_body"}
+      refute_received {:horizon_wire_request, _}
+
+      # POST /api/horizon/v1/egress/status over real Router + real Req HTTP wire.
+      status_conn = dispatch_router(:post, "/api/horizon/v1/egress/status", events_scope, %{})
+
+      assert json_response(status_conn, 200) == %{
+               "asns" => [%{"asn" => 64_500, "status" => "healthy"}],
+               "prefixes" => [%{"prefix" => "198.51.100.0/24", "rpki" => "valid"}]
+             }
+
+      assert get_resp_header(status_conn, "cache-control") == ["no-store"]
+      refute status_conn.resp_body =~ @secret_api_key
+
+      assert_receive {:horizon_wire_request, status_wire}
+      assert status_wire.method == "POST"
+      assert status_wire.path == "/api/v1/egress/status"
+      assert status_wire.query_string == ""
+      assert status_wire.auth == "Bearer #{@secret_api_key}"
+      assert status_wire.content_type =~ "application/json"
+
+      assert status_wire.body == %{
+               "asns" => [64_500, 64_501],
+               "prefixes" => ["198.51.100.0/24"],
+               "addresses" => ["198.51.100.10"]
+             }
+
+      # POST /api/horizon/v1/egress/shared-fate over real HTTP wire truncates to caller limit.
+      spof_conn =
+        dispatch_router(:post, "/api/horizon/v1/egress/shared-fate", events_scope, %{
+          "min_targets" => 2,
+          "limit" => 2
+        })
+
+      spof_json = json_response(spof_conn, 200)
+      assert spof_json["nodes_truncated"] == true
+      assert Enum.map(spof_json["nodes"], & &1["id"]) == ["ixp:10", "ixp:11"]
+      assert get_resp_header(spof_conn, "cache-control") == ["no-store"]
+      refute spof_conn.resp_body =~ @secret_api_key
+
+      assert_receive {:horizon_wire_request, spof_wire}
+      assert spof_wire.path == "/api/v1/egress/shared-fate"
+      assert spof_wire.query_string == ""
+      assert spof_wire.body == %{"asns" => [64_500, 64_501], "min_targets" => 2}
+
+      # POST /api/horizon/v1/egress/customer-cone with explicit in-scope seed and without seed.
+      cone_seeded_conn =
+        dispatch_router(:post, "/api/horizon/v1/egress/customer-cone", events_scope, %{
+          "seed" => "asn:64500",
+          "max_hops" => 5,
+          "limit" => 15
+        })
+
+      assert json_response(cone_seeded_conn, 200)["asns"] == [%{"asn" => 64_500, "coverage" => "complete"}]
+      assert_receive {:horizon_wire_request, cone_seeded_wire}
+      assert cone_seeded_wire.path == "/api/v1/egress/customer-cone"
+      assert cone_seeded_wire.body == %{"asns" => [64_500], "max_depth" => 5, "limit" => 15}
+
+      cone_all_conn = dispatch_router(:post, "/api/horizon/v1/egress/customer-cone", events_scope, %{})
+
+      assert json_response(cone_all_conn, 200)["asns"] == [
+               %{"asn" => 64_500, "coverage" => "complete"},
+               %{"asn" => 64_501, "coverage" => "complete"}
+             ]
+
+      assert_receive {:horizon_wire_request, cone_all_wire}
+      assert cone_all_wire.body == %{"asns" => [64_500, 64_501], "max_depth" => 4, "limit" => 50}
+    end
+  end
+
+  defmodule DisposableHorizonPlug do
+    @moduledoc false
+    @behaviour Plug
+
+    import Plug.Conn
+
+    @impl true
+    def init(opts), do: opts
+
+    @impl true
+    def call(conn, opts) do
+      {:ok, raw_body, conn} = read_body(conn)
+      decoded = if raw_body == "", do: %{}, else: Jason.decode!(raw_body)
+      auth = conn |> get_req_header("authorization") |> List.first()
+      content_type = conn |> get_req_header("content-type") |> List.first()
+
+      send(opts[:test_pid], {
+        :horizon_wire_request,
+        %{
+          method: conn.method,
+          path: conn.request_path,
+          query_string: conn.query_string,
+          auth: auth,
+          content_type: content_type,
+          body: decoded
+        }
+      })
+
+      {status, resp_body} = opts[:handler].({conn.method, conn.request_path, decoded})
+
+      conn
+      |> put_resp_content_type("application/json")
+      |> send_resp(status, Jason.encode!(resp_body))
+    end
+  end
+
+  defp start_disposable_horizon_server(test_pid, handler) do
+    server =
+      start_supervised!(
+        {Bandit,
+         plug: {DisposableHorizonPlug, test_pid: test_pid, handler: handler},
+         ip: {127, 0, 0, 1},
+         port: 0,
+         startup_log: false},
+        id: {:disposable_horizon_egress_server, System.unique_integer([:positive])}
+      )
+
+    {:ok, {{127, 0, 0, 1}, port}} = ThousandIsland.listener_info(server)
+    {port, server}
+  end
+
+  defp forward_to_local_horizon(port) do
+    stub_http_client(fn req_opts ->
+      uri = URI.parse(req_opts[:url])
+      local_uri = %{uri | scheme: "http", host: "127.0.0.1", port: port}
+      Req.request(Keyword.put(req_opts, :url, URI.to_string(local_uri)))
+    end)
   end
 
   defp dispatch_router(method, full_path, scope, body_params \\ nil, accept \\ "application/json") do

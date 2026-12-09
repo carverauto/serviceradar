@@ -144,8 +144,11 @@ defmodule ServiceRadarWebNG.Api.Access do
   end
 
   @doc """
-  Single-query bounded multi-hop graph reasoning over `TopologyGraph.GraphStore`.
-  Requires `observability.events.view`.
+  Bounded topology reasoning requiring `observability.events.view`.
+
+  Runs `blast_radius` and `multi_hop_trace` against `TopologyGraph.GraphStore`,
+  and serves `shared_fate_spofs` and `customer_cone` from Horizon via
+  `ServiceRadarWebNG.HorizonProxy` scoped to this deployment's egress data.
   """
   @spec topology_blast_radius(term(), map()) :: {:ok, map()} | {:error, term()}
   def topology_blast_radius(scope, params) when is_map(params) do

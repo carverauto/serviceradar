@@ -161,8 +161,10 @@ defmodule ServiceRadarWebNG.HorizonProxy do
   - rejects any non-empty URL query string (`{:error, :invalid_query}`);
   - rejects caller-supplied scope fields (`asns`, `prefixes`, `addresses`, etc.),
     customer-target fields, or unknown keys (`{:error, :invalid_body}`);
-  - validates `seed`, `max_hops` (1..8, sent as `max_depth`), `limit` (1..200),
-    and `min_targets` (1..200) against their exact bounds;
+  - validates `seed` (must belong to the deployment's egress ASN scope,
+    returning `{:error, :seed_outside_egress_scope}` otherwise), `max_hops`
+    (1..8, sent as `max_depth`), `limit` (1..200), and `min_targets` (1..200)
+    against their exact bounds;
   - populates the ASN/prefix/address scope from the deployment's egress data.
   """
   @spec prepare_egress_request(route_match(), map(), String.t() | nil, keyword()) ::

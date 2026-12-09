@@ -1,8 +1,8 @@
 defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressScope do
   @moduledoc """
   Loads this deployment's Internet egress scope (upstream ASNs, global egress
-  interface prefixes/addresses, and ASN-to-device mappings) from CNPG and
-  stitched Dgraph `EGRESSES_TO` edges.
+  interface prefixes/addresses, and ASN/prefix-to-device mappings) from CNPG and
+  stitched Dgraph `EGRESSES_TO` and `INTERFACE_PREFIX` edges.
 
   Used server-side by `HorizonProxy` for scoped Horizon egress analyses and by
   the egress-only Horizon topology projector and prune sweep.
@@ -177,7 +177,12 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressScope do
         device_id = non_blank(get_field(iface, :device_id))
         interface_uid = non_blank(get_field(iface, :interface_uid))
 
-        if egress_interface?(device_id, interface_uid, state.egress_interfaces, state.egress_devices) do
+        if egress_interface?(
+             device_id,
+             interface_uid,
+             state.egress_interfaces,
+             state.egress_devices
+           ) do
           raw_ips = interface_ip_candidates(iface)
 
           Enum.reduce(raw_ips, state, fn raw, inner ->
@@ -298,7 +303,9 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressScope do
       egress_interface_pairs =
         (Enum.map(interface_settings, &{non_blank(&1.device_id), non_blank(&1.interface_uid)}) ++
            Enum.map(bmp_sessions, &{non_blank(&1.device_uid), non_blank(&1.interface_uid)}))
-        |> Enum.filter(fn {device_id, interface_uid} -> device_id != nil and interface_uid != nil end)
+        |> Enum.filter(fn {device_id, interface_uid} ->
+          device_id != nil and interface_uid != nil
+        end)
         |> Enum.uniq()
 
       interfaces = load_egress_interfaces(egress_device_ids, egress_interface_pairs)
@@ -453,7 +460,8 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressScope do
       (is_binary(interface_uid) and MapSet.member?(egress_interfaces, {device_id, interface_uid}))
   end
 
-  defp egress_interface?(_device_id, _interface_uid, _egress_interfaces, _egress_devices), do: false
+  defp egress_interface?(_device_id, _interface_uid, _egress_interfaces, _egress_devices),
+    do: false
 
   defp merge(a, b) do
     normalize(%{
