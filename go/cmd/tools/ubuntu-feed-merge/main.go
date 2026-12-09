@@ -13,14 +13,17 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"hash"
 	"io"
 	"math"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/klauspost/compress/zstd"
@@ -28,20 +31,22 @@ import (
 )
 
 const (
-	recordFrame                byte = 1
-	controlFrame               byte = 2
-	runVersion                      = 2
-	runHeaderBytes                  = 8 + sha256.Size
-	maxAuditControlBytes            = 64 << 10
-	maxRunDecoderWindowBytes        = 8 << 20
-	minRunDecoderResidentBytes      = 16 << 20
-	mergeWriterResidentBytes        = 16 << 20
-	runFileBufferBytes              = 32 << 10
-	runDecoderBufferBytes           = 32 << 10
-	runReaderBufferBytes            = runFileBufferBytes + runDecoderBufferBytes
-	osvKind                         = "osv"
-	vexKind                         = "vex"
-	legacyTarRegularType       byte = 0
+	recordFrame                  byte = 1
+	controlFrame                 byte = 2
+	runVersion                        = 2
+	runHeaderBytes                    = 8 + sha256.Size
+	maxAuditControlBytes              = 64 << 10
+	maxRunDecoderWindowBytes          = 8 << 20
+	minRunDecoderResidentBytes        = 16 << 20
+	mergeWriterResidentBytes          = 16 << 20
+	runFileBufferBytes                = 32 << 10
+	runDecoderBufferBytes             = 32 << 10
+	runWriterBufferBytes              = 256 << 10
+	runReaderBufferBytes              = runFileBufferBytes + runDecoderBufferBytes
+	parallelPrepareWorkThreshold      = 256 << 20
+	osvKind                           = "osv"
+	vexKind                           = "vex"
+	legacyTarRegularType         byte = 0
 )
 
 const (
@@ -132,8 +137,11 @@ type manifest struct {
 }
 
 type runRecord struct {
-	CVE string
-	Raw []byte
+	CVE       string
+	Raw       []byte
+	name      string
+	digest    [sha256.Size]byte
+	hasDigest bool
 }
 
 type runFile struct {
@@ -224,12 +232,15 @@ func projectedRecordWireByteBound(recordCount int64, configuredFrameLimit int) (
 }
 
 type workBudget struct {
+	mu    sync.Mutex
 	limit int64
 	used  int64
 	peak  int64
 }
 
 func (b *workBudget) reserve(n int64) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	if n < 0 || n > b.limit-b.used {
 		return errWorkCap
 	}
@@ -241,10 +252,18 @@ func (b *workBudget) reserve(n int64) error {
 }
 
 func (b *workBudget) release(n int64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	b.used -= n
 	if b.used < 0 {
 		panic("ubuntu feed helper work budget underflow")
 	}
+}
+
+func (b *workBudget) snapshot() (used, peak int64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.used, b.peak
 }
 
 type budgetWriter struct {
@@ -385,25 +404,185 @@ func openArchive(filename, kind string, lim limits) (*archiveInput, error) {
 }
 
 type archiveRunState struct {
-	chunk      []runRecord
-	chunkBytes int64
-	runs       []runFile
+	chunk         []runRecord
+	chunkBytes    int64
+	chunkLimit    int64
+	runs          []runFile
+	singleRunRefs []ref
+	async         bool
+	flushCh       chan flushJob
+	doneCh        chan struct{}
+	flushErrMu    sync.Mutex
+	flushErr      error
 }
 
-func (state *archiveRunState) flush(kind, outDir string, budget *workBudget) error {
-	if len(state.chunk) == 0 {
+type preparedArchive struct {
+	inv           inventory
+	runs          []runFile
+	singleRunRefs []ref
+}
+
+func prepareChunkLimit(lim limits, parallelKinds, asyncFlush bool) int64 {
+	slots := int64(1)
+	if parallelKinds {
+		slots *= 2
+	}
+	if asyncFlush {
+		slots *= 2
+	}
+	chunkLimit := lim.chunkBytes / slots
+	if chunkLimit < 1 {
+		return 1
+	}
+	return chunkLimit
+}
+
+type flushJob struct {
+	chunk          []runRecord
+	finalSingleRun bool
+}
+
+func (state *archiveRunState) startFlusher(kind, outDir string, lim limits, budget *workBudget) {
+	if lim.workBytes < parallelPrepareWorkThreshold {
+		return
+	}
+	state.async = true
+	state.flushCh = make(chan flushJob)
+	state.doneCh = make(chan struct{})
+	go func() {
+		defer close(state.doneCh)
+		for job := range state.flushCh {
+			if state.getFlushErr() == nil {
+				if err := state.flushChunk(job.chunk, kind, outDir, lim, budget, job.finalSingleRun); err != nil {
+					state.setFlushErr(err)
+				}
+			}
+			job.chunk = nil
+		}
+	}()
+}
+
+func (state *archiveRunState) setFlushErr(err error) {
+	state.flushErrMu.Lock()
+	if state.flushErr == nil {
+		state.flushErr = err
+	}
+	state.flushErrMu.Unlock()
+}
+
+func (state *archiveRunState) getFlushErr() error {
+	state.flushErrMu.Lock()
+	err := state.flushErr
+	state.flushErrMu.Unlock()
+	return err
+}
+
+func (state *archiveRunState) closeFlusher() error {
+	if !state.async {
 		return nil
 	}
-	sort.Slice(state.chunk, func(i, j int) bool { return state.chunk[i].CVE < state.chunk[j].CVE })
-	for i := 1; i < len(state.chunk); i++ {
-		if state.chunk[i-1].CVE == state.chunk[i].CVE {
-			return diagnosticf("duplicate CVE %s", state.chunk[i].CVE)
+	close(state.flushCh)
+	<-state.doneCh
+	state.async = false
+	return state.getFlushErr()
+}
+
+func boundedPrepareWorkers() int {
+	n := runtime.GOMAXPROCS(0)
+	if n > 2 {
+		return 2
+	}
+	if n < 1 {
+		return 1
+	}
+	return n
+}
+
+func validateAndHashChunk(kind string, chunk []runRecord, projectionLimits projectionLimits) error {
+	if len(chunk) == 0 {
+		return nil
+	}
+	workers := boundedPrepareWorkers()
+	if workers == 1 || len(chunk) < 4 {
+		for i := range chunk {
+			if err := validateIdentityWithLimits(kind, chunk[i].CVE, chunk[i].Raw, projectionLimits); err != nil {
+				return fmt.Errorf("%s: %w", chunk[i].name, err)
+			}
+			chunk[i].digest = sha256.Sum256(chunk[i].Raw)
+			chunk[i].hasDigest = true
+		}
+		return nil
+	}
+	errs := make([]error, len(chunk))
+	jobs := make(chan int, workers*4)
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for idx := range jobs {
+				if err := validateIdentityWithLimits(kind, chunk[idx].CVE, chunk[idx].Raw, projectionLimits); err != nil {
+					errs[idx] = fmt.Errorf("%s: %w", chunk[idx].name, err)
+					continue
+				}
+				chunk[idx].digest = sha256.Sum256(chunk[idx].Raw)
+				chunk[idx].hasDigest = true
+			}
+		}()
+	}
+	for i := range chunk {
+		jobs <- i
+	}
+	close(jobs)
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (state *archiveRunState) flush(kind, outDir string, lim limits, budget *workBudget, finalSingleRun bool) error {
+	if len(state.chunk) == 0 {
+		return state.getFlushErr()
+	}
+	chunk := state.chunk
+	state.chunk = make([]runRecord, 0, 1024)
+	state.chunkBytes = 0
+	if state.async {
+		if err := state.getFlushErr(); err != nil {
+			return err
+		}
+		state.flushCh <- flushJob{chunk: chunk, finalSingleRun: finalSingleRun}
+		return state.getFlushErr()
+	}
+	return state.flushChunk(chunk, kind, outDir, lim, budget, finalSingleRun)
+}
+
+func (state *archiveRunState) flushChunk(chunk []runRecord, kind, outDir string, lim limits, budget *workBudget, finalSingleRun bool) error {
+	if len(chunk) == 0 {
+		return nil
+	}
+	if err := validateAndHashChunk(kind, chunk, lim.projection); err != nil {
+		return err
+	}
+	sort.Slice(chunk, func(i, j int) bool { return chunk[i].CVE < chunk[j].CVE })
+	for i := 1; i < len(chunk); i++ {
+		if chunk[i-1].CVE == chunk[i].CVE {
+			return diagnosticf("duplicate CVE %s", chunk[i].CVE)
 		}
 	}
 	destination := filepath.Join(outDir, fmt.Sprintf(".%s-run-%06d.zst", kind, len(state.runs)))
-	size, err := writeRunAtomic(destination, budget, func(yield func(runRecord) error) error {
-		for i := range state.chunk {
-			if err := yield(state.chunk[i]); err != nil {
+	level := zstd.SpeedFastest
+	syncDisk := false
+	if finalSingleRun {
+		level = zstd.SpeedDefault
+		syncDisk = true
+	}
+	size, err := writeRunAtomicOptions(destination, budget, syncDisk, level, func(yield func(runRecord) error) error {
+		for i := range chunk {
+			if err := yield(chunk[i]); err != nil {
 				return err
 			}
 		}
@@ -412,9 +591,16 @@ func (state *archiveRunState) flush(kind, outDir string, budget *workBudget) err
 	if err != nil {
 		return err
 	}
+	if finalSingleRun {
+		refs := make([]ref, len(chunk))
+		for i := range chunk {
+			refs[i] = ref{CVE: chunk[i].CVE}
+		}
+		state.singleRunRefs = refs
+	} else {
+		state.singleRunRefs = nil
+	}
 	state.runs = append(state.runs, runFile{path: destination, size: size})
-	state.chunk = make([]runRecord, 0, 1024)
-	state.chunkBytes = 0
 	return nil
 }
 
@@ -422,7 +608,7 @@ func isRegularTarType(typeFlag byte) bool {
 	return typeFlag == tar.TypeReg || typeFlag == legacyTarRegularType
 }
 
-func consumeArchiveMember(tr *tar.Reader, header *tar.Header, kind, outDir string, lim limits, budget *workBudget, inv *inventory, state *archiveRunState) error {
+func consumeArchiveMember(tr *tar.Reader, header *tar.Header, kind, outDir string, lim limits, budget *workBudget, inv *inventory, state *archiveRunState, flushedEarlier *bool) error {
 	cve, matched, err := archiveCVE(kind, header.Name)
 	if err != nil {
 		if header.Typeflag == tar.TypeDir && strings.HasPrefix(header.Name, kind+"/cve/") {
@@ -441,26 +627,24 @@ func consumeArchiveMember(tr *tar.Reader, header *tar.Header, kind, outDir strin
 	if !isRegularTarType(header.Typeflag) {
 		return newDiagnostic("CVE member not regular")
 	}
-	raw, err := io.ReadAll(tr)
-	if err != nil || int64(len(raw)) != header.Size {
+	raw := make([]byte, int(header.Size))
+	if _, err := io.ReadFull(tr, raw); err != nil {
 		return newDiagnostic("truncated member")
 	}
-	if err := validateIdentityWithLimits(kind, cve, raw, lim.projection); err != nil {
-		return fmt.Errorf("%s: %w", header.Name, err)
-	}
 	cost := int64(runHeaderBytes + len(cve) + len(raw))
-	if len(state.chunk) > 0 && state.chunkBytes > lim.chunkBytes-cost {
-		if err := state.flush(kind, outDir, budget); err != nil {
+	if len(state.chunk) > 0 && state.chunkBytes > state.chunkLimit-cost {
+		*flushedEarlier = true
+		if err := state.flush(kind, outDir, lim, budget, false); err != nil {
 			return err
 		}
 	}
-	state.chunk = append(state.chunk, runRecord{CVE: cve, Raw: raw})
+	state.chunk = append(state.chunk, runRecord{CVE: cve, Raw: raw, name: header.Name})
 	state.chunkBytes += cost
 	inv.Count++
 	return nil
 }
 
-func readArchiveMembers(tr *tar.Reader, kind, outDir string, lim limits, budget *workBudget, inv *inventory, state *archiveRunState) error {
+func readArchiveMembers(tr *tar.Reader, kind, outDir string, lim limits, budget *workBudget, inv *inventory, state *archiveRunState, flushedEarlier *bool) error {
 	for {
 		header, err := tr.Next()
 		if errors.Is(err, io.EOF) {
@@ -480,16 +664,24 @@ func readArchiveMembers(tr *tar.Reader, kind, outDir string, lim limits, budget 
 			return newDiagnostic("total cap exceeded")
 		}
 		inv.Total += header.Size
-		if err := consumeArchiveMember(tr, header, kind, outDir, lim, budget, inv, state); err != nil {
+		if err := consumeArchiveMember(tr, header, kind, outDir, lim, budget, inv, state, flushedEarlier); err != nil {
 			return err
 		}
 	}
 }
 
 func prepareOne(input *archiveInput, kind, outDir string, lim limits, budget *workBudget) (inventory, error) {
+	prepared, err := prepareArchiveRuns(input, kind, outDir, lim, budget, false)
+	if err != nil {
+		return prepared.inv, err
+	}
+	return finalizePreparedRuns(prepared, outDir, lim, budget)
+}
+
+func prepareArchiveRuns(input *archiveInput, kind, outDir string, lim limits, budget *workBudget, parallelKinds bool) (preparedArchive, error) {
 	inv := inventory{Kind: kind, Spool: kind + ".spool", ArchiveBytes: input.size}
 	if _, err := input.file.Seek(0, io.SeekStart); err != nil {
-		return inv, err
+		return preparedArchive{inv: inv}, err
 	}
 	hasher := sha256.New()
 	limited := &io.LimitedReader{R: input.file, N: input.size}
@@ -497,35 +689,63 @@ func prepareOne(input *archiveInput, kind, outDir string, lim limits, budget *wo
 	buffered := bufio.NewReaderSize(hashed, runReaderBufferBytes)
 	xr, err := (xz.ReaderConfig{DictCap: lim.dictBytes}).NewReader(buffered)
 	if err != nil {
-		return inv, fmt.Errorf("open %s xz: %w", kind, err)
+		return preparedArchive{inv: inv}, fmt.Errorf("open %s xz: %w", kind, err)
 	}
 	expandedCap := lim.totalBytes + lim.members*2048 + 1<<20
 	capped := &hardLimitReader{r: xr, remaining: expandedCap}
 	state := archiveRunState{chunk: make([]runRecord, 0, 1024)}
-	if err := readArchiveMembers(tar.NewReader(capped), kind, outDir, lim, budget, &inv, &state); err != nil {
-		return inv, err
+	state.startFlusher(kind, outDir, lim, budget)
+	state.chunkLimit = prepareChunkLimit(lim, parallelKinds, state.async)
+	defer func() { _ = state.closeFlusher() }()
+	flushedEarlier := false
+	if err := readArchiveMembers(tar.NewReader(capped), kind, outDir, lim, budget, &inv, &state, &flushedEarlier); err != nil {
+		if fErr := state.closeFlusher(); fErr != nil {
+			return preparedArchive{inv: inv}, fErr
+		}
+		return preparedArchive{inv: inv}, err
 	}
 	if _, err := io.Copy(io.Discard, capped); err != nil {
-		return inv, fmt.Errorf("finish %s xz stream: %w", kind, err)
+		return preparedArchive{inv: inv}, fmt.Errorf("finish %s xz stream: %w", kind, err)
 	}
 	if _, err := io.Copy(io.Discard, buffered); err != nil || limited.N != 0 {
-		return inv, diagnosticf("%s archive changed during preparation", kind)
+		return preparedArchive{inv: inv}, diagnosticf("%s archive changed during preparation", kind)
 	}
 	consumedInfo, err := input.file.Stat()
 	if err != nil || !consumedInfo.Mode().IsRegular() || consumedInfo.Size() != input.size || !os.SameFile(input.info, consumedInfo) {
-		return inv, diagnosticf("%s archive changed during preparation", kind)
+		return preparedArchive{inv: inv}, diagnosticf("%s archive changed during preparation", kind)
 	}
 	inv.ArchiveSHA256 = hex.EncodeToString(hasher.Sum(nil))
-	if err := state.flush(kind, outDir, budget); err != nil {
-		return inv, err
+	if err := state.flush(kind, outDir, lim, budget, !flushedEarlier); err != nil {
+		return preparedArchive{inv: inv}, err
+	}
+	if err := state.closeFlusher(); err != nil {
+		return preparedArchive{inv: inv}, err
 	}
 	if inv.Count == 0 {
-		return inv, newDiagnostic("empty required CVE tree")
+		return preparedArchive{inv: inv}, newDiagnostic("empty required CVE tree")
 	}
-	inv.InitialRuns = len(state.runs)
-	final, passes, err := collapseRuns(kind, outDir, state.runs, lim, budget)
-	if err != nil {
-		return inv, err
+	return preparedArchive{
+		inv:           inv,
+		runs:          state.runs,
+		singleRunRefs: state.singleRunRefs,
+	}, nil
+}
+
+func finalizePreparedRuns(prepared preparedArchive, outDir string, lim limits, budget *workBudget) (inventory, error) {
+	inv := prepared.inv
+	inv.InitialRuns = len(prepared.runs)
+	var final runFile
+	var passes int
+	var refs []ref
+	var err error
+	if len(prepared.runs) == 1 {
+		final = prepared.runs[0]
+		refs = prepared.singleRunRefs
+	} else {
+		final, passes, refs, err = collapseRunsWithRefs(inv.Kind, outDir, prepared.runs, inv.Count, lim, budget)
+		if err != nil {
+			return inv, err
+		}
 	}
 	inv.MergePasses = passes
 	spoolPath := filepath.Join(outDir, inv.Spool)
@@ -536,24 +756,27 @@ func prepareOne(input *archiveInput, kind, outDir string, lim limits, budget *wo
 		return inv, err
 	}
 	inv.SpoolBytes = final.size
-	refs, err := scanRun(spoolPath, inv.Count, lim)
-	if err != nil {
-		return inv, err
+	if int64(len(refs)) != inv.Count {
+		return inv, diagnosticf("sort run count %d does not match expected %d", len(refs), inv.Count)
 	}
 	inv.Refs = refs
 	return inv, nil
 }
 
 func writeRunAtomic(destination string, budget *workBudget, produce func(func(runRecord) error) error) (int64, error) {
-	return writeRunStreamAtomic(destination, budget, func(zw io.Writer) error {
+	return writeRunAtomicOptions(destination, budget, true, zstd.SpeedDefault, produce)
+}
+
+func writeRunAtomicOptions(destination string, budget *workBudget, syncDisk bool, level zstd.EncoderLevel, produce func(func(runRecord) error) error) (int64, error) {
+	return writeRunStreamAtomicOptions(destination, budget, syncDisk, level, func(zw io.Writer) error {
 		return produce(func(record runRecord) error { return writeRunRecord(zw, record) })
 	})
 }
 
-func writeRunStreamAtomic(destination string, budget *workBudget, write func(io.Writer) error) (int64, error) {
-	return writeAtomic(destination, budget, func(w io.Writer) error {
+func writeRunStreamAtomicOptions(destination string, budget *workBudget, syncDisk bool, level zstd.EncoderLevel, write func(io.Writer) error) (int64, error) {
+	return writeAtomicOptions(destination, budget, syncDisk, func(w io.Writer) error {
 		zw, err := zstd.NewWriter(w,
-			zstd.WithEncoderLevel(zstd.SpeedDefault),
+			zstd.WithEncoderLevel(level),
 			zstd.WithEncoderConcurrency(1),
 			zstd.WithWindowSize(8<<20),
 			zstd.WithLowerEncoderMem(true),
@@ -571,13 +794,18 @@ func writeRunStreamAtomic(destination string, budget *workBudget, write func(io.
 	})
 }
 
-func writeAtomic(destination string, budget *workBudget, write func(io.Writer) error) (size int64, err error) {
+func writeAtomic(destination string, budget *workBudget, write func(io.Writer) error) (int64, error) {
+	return writeAtomicOptions(destination, budget, true, write)
+}
+
+func writeAtomicOptions(destination string, budget *workBudget, syncDisk bool, write func(io.Writer) error) (size int64, err error) {
 	temporary := destination + ".tmp"
 	f, err := os.OpenFile(temporary, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return 0, err
 	}
-	bw := &budgetWriter{w: f, budget: budget}
+	buf := bufio.NewWriterSize(f, runWriterBufferBytes)
+	bw := &budgetWriter{w: buf, budget: budget}
 	committed := false
 	defer func() {
 		if !committed {
@@ -589,8 +817,13 @@ func writeAtomic(destination string, budget *workBudget, write func(io.Writer) e
 	if err = write(bw); err != nil {
 		return 0, err
 	}
-	if err = f.Sync(); err != nil {
+	if err = buf.Flush(); err != nil {
 		return 0, err
+	}
+	if syncDisk {
+		if err = f.Sync(); err != nil {
+			return 0, err
+		}
 	}
 	if err = f.Close(); err != nil {
 		return 0, err
@@ -598,9 +831,11 @@ func writeAtomic(destination string, budget *workBudget, write func(io.Writer) e
 	if err = os.Rename(temporary, destination); err != nil {
 		return 0, err
 	}
-	if err = syncDirectory(filepath.Dir(destination)); err != nil {
-		_ = os.Remove(destination)
-		return 0, err
+	if syncDisk {
+		if err = syncDirectory(filepath.Dir(destination)); err != nil {
+			_ = os.Remove(destination)
+			return 0, err
+		}
 	}
 	committed = true
 	return bw.written, nil
@@ -625,7 +860,10 @@ func writeRunRecord(w io.Writer, record runRecord) error {
 	var header [runHeaderBytes]byte
 	binary.BigEndian.PutUint32(header[0:4], uint32(len(record.CVE)))
 	binary.BigEndian.PutUint32(header[4:8], uint32(len(record.Raw)))
-	digest := sha256.Sum256(record.Raw)
+	digest := record.digest
+	if !record.hasDigest {
+		digest = sha256.Sum256(record.Raw)
+	}
 	copy(header[8:], digest[:])
 	if err := writeAll(w, header[:]); err != nil {
 		return err
@@ -637,19 +875,26 @@ func writeRunRecord(w io.Writer, record runRecord) error {
 }
 
 func collapseRuns(kind, outDir string, runs []runFile, lim limits, budget *workBudget) (runFile, int, error) {
+	final, passes, _, err := collapseRunsWithRefs(kind, outDir, runs, 0, lim, budget)
+	return final, passes, err
+}
+
+func collapseRunsWithRefs(kind, outDir string, runs []runFile, expectedCount int64, lim limits, budget *workBudget) (runFile, int, []ref, error) {
 	if len(runs) == 0 {
-		return runFile{}, 0, newDiagnostic("no sort runs")
+		return runFile{}, 0, nil, newDiagnostic("no sort runs")
 	}
 	if len(runs) == 1 {
-		return runs[0], 0, nil
+		return runs[0], 0, nil, nil
 	}
 	mergeFanIn, err := boundedMergeFanIn(lim)
 	if err != nil {
-		return runFile{}, 0, err
+		return runFile{}, 0, nil, err
 	}
 	passes := 0
+	var finalRefs []ref
 	for len(runs) > 1 {
 		passes++
+		finalPass := len(runs) <= mergeFanIn
 		next := make([]runFile, 0, (len(runs)+mergeFanIn-1)/mergeFanIn)
 		for start := 0; start < len(runs); start += mergeFanIn {
 			end := start + mergeFanIn
@@ -662,15 +907,23 @@ func collapseRuns(kind, outDir string, runs []runFile, lim limits, budget *workB
 				continue
 			}
 			destination := filepath.Join(outDir, fmt.Sprintf(".%s-merge-%03d-%06d.zst", kind, passes, len(next)))
-			merged, err := mergeRunGroup(destination, group, lim, budget)
+			var collect *[]ref
+			if finalPass && expectedCount > 0 {
+				refs := make([]ref, 0, int(expectedCount))
+				collect = &refs
+			}
+			merged, err := mergeRunGroupOptions(destination, group, lim, budget, finalPass, collect)
 			if err != nil {
-				return runFile{}, passes, err
+				return runFile{}, passes, nil, err
+			}
+			if collect != nil {
+				finalRefs = *collect
 			}
 			next = append(next, merged)
 		}
 		runs = next
 	}
-	return runs[0], passes, nil
+	return runs[0], passes, finalRefs, nil
 }
 
 // mergeResidentCapacity returns the number of run readers that fit while
@@ -719,6 +972,10 @@ func requireMergeResidentCapacity(sourceCount int, lim limits) error {
 }
 
 func mergeRunGroup(destination string, sources []runFile, lim limits, budget *workBudget) (runFile, error) {
+	return mergeRunGroupOptions(destination, sources, lim, budget, true, nil)
+}
+
+func mergeRunGroupOptions(destination string, sources []runFile, lim limits, budget *workBudget, syncDisk bool, collectRefs *[]ref) (runFile, error) {
 	if err := requireMergeResidentCapacity(len(sources), lim); err != nil {
 		return runFile{}, err
 	}
@@ -732,7 +989,11 @@ func mergeRunGroup(destination string, sources []runFile, lim limits, budget *wo
 		readers = append(readers, r)
 	}
 	defer closeRunReaders(readers)
-	size, err := writeRunStreamAtomic(destination, budget, func(zw io.Writer) error {
+	level := zstd.SpeedFastest
+	if syncDisk {
+		level = zstd.SpeedDefault
+	}
+	size, err := writeRunStreamAtomicOptions(destination, budget, syncDisk, level, func(zw io.Writer) error {
 		queue := make(runHeap, 0, len(readers))
 		for i, reader := range readers {
 			record, err := reader.nextHeader(lim)
@@ -745,6 +1006,7 @@ func mergeRunGroup(destination string, sources []runFile, lim limits, budget *wo
 			heap.Push(&queue, runCursor{record: record, source: i})
 		}
 		scratch := make([]byte, runReaderBufferBytes)
+		hasher := sha256.New()
 		lastCVE := ""
 		for queue.Len() > 0 {
 			cursor := heap.Pop(&queue).(runCursor)
@@ -752,7 +1014,10 @@ func mergeRunGroup(destination string, sources []runFile, lim limits, budget *wo
 				return diagnosticf("duplicate CVE %s", cursor.record.CVE)
 			}
 			lastCVE = cursor.record.CVE
-			if err := readers[cursor.source].copyRecord(zw, cursor.record, scratch); err != nil {
+			if collectRefs != nil {
+				*collectRefs = append(*collectRefs, ref{CVE: cursor.record.CVE})
+			}
+			if err := readers[cursor.source].copyRecord(zw, cursor.record, scratch, hasher); err != nil {
 				return err
 			}
 			record, err := readers[cursor.source].nextHeader(lim)
@@ -773,8 +1038,10 @@ func mergeRunGroup(destination string, sources []runFile, lim limits, budget *wo
 		}
 		budget.release(source.size)
 	}
-	if err := syncDirectory(filepath.Dir(destination)); err != nil {
-		return runFile{}, err
+	if syncDisk {
+		if err := syncDirectory(filepath.Dir(destination)); err != nil {
+			return runFile{}, err
+		}
 	}
 	return runFile{path: destination, size: size}, nil
 }
@@ -920,18 +1187,18 @@ func (r *runReader) nextHeader(lim limits) (runRecordHeader, error) {
 	}, nil
 }
 
-func (r *runReader) copyRecord(w io.Writer, record runRecordHeader, scratch []byte) error {
+func (r *runReader) copyRecord(w io.Writer, record runRecordHeader, scratch []byte, hasher hash.Hash) error {
 	if err := writeAll(w, record.header[:]); err != nil {
 		return err
 	}
 	if err := writeAll(w, []byte(record.CVE)); err != nil {
 		return err
 	}
-	return r.copyPayload(w, record, scratch)
+	return r.copyPayload(w, record, scratch, hasher)
 }
 
-func (r *runReader) copyPayload(w io.Writer, record runRecordHeader, scratch []byte) error {
-	hasher := sha256.New()
+func (r *runReader) copyPayload(w io.Writer, record runRecordHeader, scratch []byte, hasher hash.Hash) error {
+	hasher.Reset()
 	remaining := record.rawLength
 	for remaining > 0 {
 		chunk := scratch
@@ -995,6 +1262,7 @@ func scanRun(filename string, expected int64, lim limits) ([]ref, error) {
 	defer r.close()
 	refs := make([]ref, 0, int(expected))
 	scratch := make([]byte, runReaderBufferBytes)
+	hasher := sha256.New()
 	lastCVE := ""
 	for {
 		record, err := r.nextHeader(lim)
@@ -1004,7 +1272,7 @@ func scanRun(filename string, expected int64, lim limits) ([]ref, error) {
 		if err != nil {
 			return nil, err
 		}
-		if err := r.copyPayload(nil, record, scratch); err != nil {
+		if err := r.copyPayload(nil, record, scratch, hasher); err != nil {
 			return nil, err
 		}
 		if record.CVE <= lastCVE {
@@ -1053,13 +1321,38 @@ func prepare(osv, vex, outDir string, lim limits) error {
 			_ = os.RemoveAll(outDir)
 		}
 	}()
-	o, err := prepareOne(osvInput, osvKind, outDir, lim, budget)
-	if err != nil {
-		return err
+	var o, v inventory
+	var oErr, vErr error
+	if lim.afterArchiveOpen == nil && lim.workBytes >= parallelPrepareWorkThreshold {
+		var oPrepared, vPrepared preparedArchive
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			oPrepared, oErr = prepareArchiveRuns(osvInput, osvKind, outDir, lim, budget, true)
+		}()
+		go func() {
+			defer wg.Done()
+			vPrepared, vErr = prepareArchiveRuns(vexInput, vexKind, outDir, lim, budget, true)
+		}()
+		wg.Wait()
+		if oErr == nil && vErr == nil {
+			o, oErr = finalizePreparedRuns(oPrepared, outDir, lim, budget)
+		}
+		if oErr == nil && vErr == nil {
+			v, vErr = finalizePreparedRuns(vPrepared, outDir, lim, budget)
+		}
+	} else {
+		o, oErr = prepareOne(osvInput, osvKind, outDir, lim, budget)
+		if oErr == nil {
+			v, vErr = prepareOne(vexInput, vexKind, outDir, lim, budget)
+		}
 	}
-	v, err := prepareOne(vexInput, vexKind, outDir, lim, budget)
-	if err != nil {
-		return err
+	if oErr != nil {
+		return oErr
+	}
+	if vErr != nil {
+		return vErr
 	}
 	m := manifest{
 		Version:           runVersion,
@@ -1083,13 +1376,14 @@ func prepare(osv, vex, outDir string, lim limits) error {
 }
 
 func encodeManifest(m *manifest, budget *workBudget) ([]byte, error) {
+	used, peak := budget.snapshot()
 	for i := 0; i < 12; i++ {
 		encoded, err := json.Marshal(m)
 		if err != nil {
 			return nil, err
 		}
-		workBytes := budget.used + int64(len(encoded))
-		peakBytes := budget.peak
+		workBytes := used + int64(len(encoded))
+		peakBytes := peak
 		if workBytes > peakBytes {
 			peakBytes = workBytes
 		}
@@ -1172,14 +1466,69 @@ func validateManifest(dir string, manifestBytes int64, m *manifest, lim limits) 
 	return nil
 }
 
+type frameCreditLimiter struct {
+	in        io.Reader
+	remaining int64
+}
+
+func newFrameCreditLimiter(in io.Reader, initialCredits int) (*frameCreditLimiter, error) {
+	if initialCredits < 0 {
+		return nil, newDiagnostic("invalid credit frame limit")
+	}
+	if initialCredits == 0 {
+		return nil, nil
+	}
+	if in == nil {
+		return nil, newDiagnostic("credit stream requires stdin reader")
+	}
+	return &frameCreditLimiter{in: in, remaining: int64(initialCredits)}, nil
+}
+
+func (c *frameCreditLimiter) consume() error {
+	if c == nil {
+		return nil
+	}
+	for c.remaining == 0 {
+		// Erlang Ports opened with {:packet, 4} frame both stdout and stdin with
+		// a 4-byte big-endian length prefix, so a 4-byte uint32 credit grant
+		// arrives as <<4::32-big, grant::32-big>>.
+		var frame [8]byte
+		if _, err := io.ReadFull(c.in, frame[:]); err != nil {
+			return fmt.Errorf("read stream credit grant: %w", err)
+		}
+		if binary.BigEndian.Uint32(frame[0:4]) != 4 {
+			return newDiagnostic("invalid stream credit frame length")
+		}
+		grant := int64(binary.BigEndian.Uint32(frame[4:8]))
+		if grant <= 0 {
+			return newDiagnostic("invalid zero stream credit grant")
+		}
+		c.remaining += grant
+	}
+	c.remaining--
+	return nil
+}
+
 func streamPrepared(dir string, out io.Writer, lim limits) error {
 	// The terminal frame plus a zero process exit is the stream's commit marker.
 	// Callers may receive complete record frames before a late error, but the
 	// loader keeps them inside one transaction and rolls back without a terminal.
-	return projectPrepared(dir, out, lim)
+	return streamPreparedWithCredits(dir, out, nil, 0, lim)
+}
+
+func streamPreparedWithCredits(dir string, out io.Writer, creditIn io.Reader, creditFrames int, lim limits) error {
+	credits, err := newFrameCreditLimiter(creditIn, creditFrames)
+	if err != nil {
+		return err
+	}
+	return projectPreparedWithCredits(dir, out, credits, lim)
 }
 
 func projectPrepared(dir string, out io.Writer, lim limits) error {
+	return projectPreparedWithCredits(dir, out, nil, lim)
+}
+
+func projectPreparedWithCredits(dir string, out io.Writer, credits *frameCreditLimiter, lim limits) error {
 	if err := validateLimits(lim); err != nil {
 		return err
 	}
@@ -1209,10 +1558,10 @@ func projectPrepared(dir string, out io.Writer, lim limits) error {
 		return err
 	}
 	defer vr.close()
-	return projectPreparedPass(or, vr, &m, out, lim)
+	return projectPreparedPass(or, vr, &m, out, credits, lim)
 }
 
-func projectPreparedPass(or, vr *runReader, m *manifest, out io.Writer, lim limits) error {
+func projectPreparedPass(or, vr *runReader, m *manifest, out io.Writer, credits *frameCreditLimiter, lim limits) error {
 	oRecord, oErr := or.next(lim)
 	vRecord, vErr := vr.next(lim)
 	oi, vi, records := 0, 0, int64(0)
@@ -1259,19 +1608,8 @@ func projectPreparedPass(or, vr *runReader, m *manifest, out io.Writer, lim limi
 			oRecord, oErr = or.next(lim)
 			vRecord, vErr = vr.next(lim)
 		}
-		projected, err := projectRecordWithLimits(cve, oraw, vraw, m.OSV.ArchiveSHA256, m.VEX.ArchiveSHA256, projection, lim.projection)
-		if err != nil {
+		if err := emitProjectedRecord(cve, oraw, vraw, m, projection, out, credits, lim, &wire); err != nil {
 			return err
-		}
-		encoded, err := json.Marshal(projected)
-		if err != nil {
-			return err
-		}
-		if err := writeCountedTypedFrame(out, recordFrame, encoded, lim.frameBytes, &wire); err != nil {
-			if errors.Is(err, errEncodedOutputCap) {
-				return err
-			}
-			return fmt.Errorf("%s projection frame: %w", cve, err)
 		}
 		records++
 	}
@@ -1307,6 +1645,27 @@ func projectPreparedPass(or, vr *runReader, m *manifest, out io.Writer, lim limi
 		return err
 	}
 	return writeCountedTypedFrame(out, controlFrame, encoded, lim.frameBytes, &wire)
+}
+
+func emitProjectedRecord(cve string, oraw, vraw []byte, m *manifest, projection *projectionState, out io.Writer, credits *frameCreditLimiter, lim limits, wire *wireCounters) error {
+	projected, err := projectRecordWithLimits(cve, oraw, vraw, m.OSV.ArchiveSHA256, m.VEX.ArchiveSHA256, projection, lim.projection)
+	if err != nil {
+		return err
+	}
+	encoded, err := json.Marshal(projected)
+	if err != nil {
+		return err
+	}
+	if err := credits.consume(); err != nil {
+		return err
+	}
+	if err := writeCountedTypedFrame(out, recordFrame, encoded, lim.frameBytes, wire); err != nil {
+		if errors.Is(err, errEncodedOutputCap) {
+			return err
+		}
+		return fmt.Errorf("%s projection frame: %w", cve, err)
+	}
+	return nil
 }
 
 type wireCounters struct {
@@ -1537,13 +1896,14 @@ func merge(osv, vex string, out io.Writer, lim limits) error {
 	return streamPrepared(prepared, out, lim)
 }
 
-func run(args []string, stdout, stderr io.Writer) int {
+func runWithInput(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		return 2
 	}
 	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	var osv, vex, dir string
+	var creditFrames int
 	switch args[0] {
 	case "prepare":
 		fs.StringVar(&osv, "osv", "", "OSV tar.xz")
@@ -1558,10 +1918,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 	case "stream":
 		fs.StringVar(&dir, "prepared-dir", "", "prepared input directory")
-		if fs.Parse(args[1:]) != nil || dir == "" {
+		fs.IntVar(&creditFrames, "credit-frames", 0, "optional frame credit window read from stdin")
+		if fs.Parse(args[1:]) != nil || dir == "" || creditFrames < 0 {
 			return 2
 		}
-		if err := streamPrepared(dir, stdout, defaultLimits()); err != nil {
+		if err := streamPreparedWithCredits(dir, stdout, stdin, creditFrames, defaultLimits()); err != nil {
 			_, _ = fmt.Fprintln(stderr, err)
 			return 1
 		}
@@ -1580,4 +1941,4 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
+func main() { os.Exit(runWithInput(os.Args[1:], os.Stdin, os.Stdout, os.Stderr)) }

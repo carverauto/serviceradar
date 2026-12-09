@@ -379,6 +379,26 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.UbuntuParserTest do
 
     assert {:error, {:invalid_ubuntu_projection, _reason}} =
              Ubuntu.parse_record(oversized_description)
+
+    oversized_bignum =
+      put_in(
+        projected,
+        ["advisory", "provenance", "osv_affected_count"],
+        Integer.pow(10, 8_200)
+      )
+
+    assert {:error, {:invalid_ubuntu_projection, :advisory_provenance}} =
+             Ubuntu.parse_record(oversized_bignum)
+
+    oversized_negative_bignum =
+      put_in(
+        projected,
+        ["advisory", "provenance", "osv_affected_count"],
+        -Integer.pow(10, 8_200)
+      )
+
+    assert {:error, {:invalid_ubuntu_projection, :advisory_provenance}} =
+             Ubuntu.parse_record(oversized_negative_bignum)
   end
 
   test "normalization version is the projection protocol version" do

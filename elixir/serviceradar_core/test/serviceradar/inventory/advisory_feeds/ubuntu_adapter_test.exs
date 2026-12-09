@@ -55,6 +55,45 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.UbuntuAdapterTest do
     assert owned_validation_tables() == []
   end
 
+  test "v2 packet replay negotiates credit-frames backpressure over stdin", %{tmp_dir: tmp_dir} do
+    acquired = acquired(tmp_dir)
+    manifest = manifest_fixture()
+    record = projected_fixture()
+    record_frame = record_payload(record)
+    terminal_frame = terminal_payload(record, manifest)
+
+    script = """
+    :io.setopts(:standard_io, encoding: :latin1)
+    args = System.argv()
+
+    if Enum.member?(args, "--credit-frames") and Enum.member?(args, "2") do
+      Base.decode64!("#{Base.encode64(packet(record_frame))}") |> IO.binwrite()
+      <<4::32-big, grant::32-big>> = IO.binread(:stdio, 8)
+
+      if grant != 1 do
+        System.halt(9)
+      end
+
+      Base.decode64!("#{Base.encode64(packet(terminal_frame))}") |> IO.binwrite()
+    else
+      System.halt(8)
+    end
+    """
+
+    {helper, helper_args_prefix} = script_helper!(tmp_dir, script, "credited")
+
+    assert {:ok, snapshot} =
+             UbuntuAdapter.prepare_pair(acquired,
+               helper: helper,
+               helper_args_prefix: helper_args_prefix,
+               runner: manifest_runner(manifest),
+               credit_frames: 2
+             )
+
+    assert [{:ok, %{advisory: %{cve_id: "CVE-2099-424242"}}}] = Enum.to_list(snapshot.records)
+    assert owned_validation_tables() == []
+  end
+
   test "packet replay releases ETS validation tables when stream aborts on error", %{
     tmp_dir: tmp_dir
   } do

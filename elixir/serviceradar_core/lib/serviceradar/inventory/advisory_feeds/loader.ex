@@ -85,6 +85,7 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Loader do
   @max_product_set_insert 100
   @max_product_set_insert_bytes 16 * 1_024 * 1_024
   @max_assertion_lock_batch 1_000
+  @max_lookup_batch 2_000
   @default_chunk_bytes 16 * 1_024 * 1_024
   # Per chunk transaction. A chunk is bounded by row count and bytes, so this is
   # headroom for a slow disk, not a budget for a whole run.
@@ -164,10 +165,10 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Loader do
   `source_objects_seen`. Otherwise nothing is promoted or withdrawn.
 
   Options: `:provider`, `:feed_key`, `:completeness` (required), `:generation`,
-  `:chunk_size`, `:chunk_bytes`, `:now`, `:existing_state`,
-  `:existing_comparison_state`, `:existing_modified`, `:normalization_version`,
-  `:transaction_timeout_ms` (each chunk transaction), and `:timeout_ms` (each
-  finalization statement).
+  `:chunk_size`, `:chunk_bytes`, `:chunk_pause_ms`, `:on_chunk_flushed`, `:now`,
+  `:existing_state`, `:existing_comparison_state`, `:existing_modified`,
+  `:normalization_version`, `:transaction_timeout_ms` (each chunk transaction),
+  and `:timeout_ms` (each finalization statement).
 
   Existing state precedence is `:existing_state`,
   `:existing_comparison_state`, `:existing_modified`, then the database.
@@ -262,6 +263,8 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Loader do
       existing_state: existing_state(opts, provider, feed_key),
       comparison: comparison_for_feed(feed_key),
       normalization_version: Keyword.get(opts, :normalization_version),
+      chunk_pause_ms: Keyword.get(opts, :chunk_pause_ms, 0),
+      on_chunk_flushed: Keyword.get(opts, :on_chunk_flushed),
       transaction_timeout_ms:
         Keyword.get(opts, :transaction_timeout_ms, @default_transaction_timeout_ms)
     }
@@ -279,12 +282,32 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Loader do
       generation: generation
     }
 
-    records
-    |> chunk_records(opts)
-    |> Enum.reduce({init, OrdinalSet.new()}, fn chunk, {acc, seen} ->
-      load_chunk(chunk, context, acc, seen)
-    end)
+    {result, seen, _chunks} =
+      records
+      |> chunk_records(opts)
+      |> Enum.reduce({init, OrdinalSet.new(), 0}, fn chunk, {acc, seen, chunks} ->
+        {acc, seen} = load_chunk(chunk, context, acc, seen)
+        chunks = chunks + 1
+        maybe_notify_chunk(context.on_chunk_flushed, chunks, acc)
+        maybe_pause_between_chunks(context.chunk_pause_ms)
+        {acc, seen, chunks}
+      end)
+
+    {result, seen}
   end
+
+  defp maybe_notify_chunk(fun, chunks, acc) when is_function(fun, 1) do
+    fun.(Map.put(acc, :chunks_flushed, chunks))
+    :ok
+  end
+
+  defp maybe_notify_chunk(_fun, _chunks, _acc), do: :ok
+
+  defp maybe_pause_between_chunks(pause_ms) when is_integer(pause_ms) and pause_ms > 0 do
+    Process.sleep(pause_ms)
+  end
+
+  defp maybe_pause_between_chunks(_pause_ms), do: :ok
 
   defp load_chunk(chunk, context, acc, seen) do
     Enum.each(chunk, &validate_record!/1)
@@ -1584,80 +1607,102 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Loader do
   defp immutable_kind_name(:product_set), do: "product set"
 
   defp stored_products(rows) do
-    ids = Enum.map(rows, &dump_uuid!(&1.id))
-    digests = Enum.map(rows, & &1.content_sha256)
+    rows
+    |> Enum.chunk_every(@max_lookup_batch)
+    |> Enum.flat_map(fn batch ->
+      ids = Enum.map(batch, &dump_uuid!(&1.id))
+      digests = Enum.map(batch, & &1.content_sha256)
 
-    Repo.all(
-      from(product in "advisory_products",
-        where: product.id in ^ids or product.content_sha256 in ^digests,
-        select: %{
-          id: type(product.id, :binary_id),
-          content_sha256: product.content_sha256,
-          lookup_key: type(product.lookup_key, :binary_id),
-          normalization_version: product.normalization_version,
-          package_type: product.package_type,
-          namespace: product.namespace,
-          package_name: product.package_name,
-          package_version: product.package_version,
-          release: product.release,
-          release_channel: product.release_channel,
-          architecture: product.architecture,
-          source_package: product.source_package,
-          source_version: product.source_version,
-          canonical_purl: product.canonical_purl,
-          product_scope: product.product_scope,
-          parent_product_id: type(product.parent_product_id, :binary_id),
-          qualifiers: product.qualifiers
-        }
-      ),
-      prefix: @schema
-    )
+      Repo.all(
+        from(product in "advisory_products",
+          where: product.id in ^ids or product.content_sha256 in ^digests,
+          select: %{
+            id: type(product.id, :binary_id),
+            content_sha256: product.content_sha256,
+            lookup_key: type(product.lookup_key, :binary_id),
+            normalization_version: product.normalization_version,
+            package_type: product.package_type,
+            namespace: product.namespace,
+            package_name: product.package_name,
+            package_version: product.package_version,
+            release: product.release,
+            release_channel: product.release_channel,
+            architecture: product.architecture,
+            source_package: product.source_package,
+            source_version: product.source_version,
+            canonical_purl: product.canonical_purl,
+            product_scope: product.product_scope,
+            parent_product_id: type(product.parent_product_id, :binary_id),
+            qualifiers: product.qualifiers
+          }
+        ),
+        prefix: @schema
+      )
+    end)
+    |> Enum.uniq_by(& &1.id)
   end
 
   defp stored_product_sets(rows) do
-    ids = Enum.map(rows, &dump_uuid!(&1.id))
-    digests = Enum.map(rows, & &1.content_sha256)
+    rows
+    |> Enum.chunk_every(@max_lookup_batch)
+    |> Enum.flat_map(fn batch ->
+      ids = Enum.map(batch, &dump_uuid!(&1.id))
+      digests = Enum.map(batch, & &1.content_sha256)
 
-    from(product_set in "advisory_product_sets",
-      where: product_set.id in ^ids or product_set.content_sha256 in ^digests,
-      select: %{
-        id: type(product_set.id, :binary_id),
-        content_sha256: product_set.content_sha256,
-        normalization_version: product_set.normalization_version,
-        product_ids: product_set.product_ids,
-        product_count: product_set.product_count,
-        canonical_size_bytes: product_set.canonical_size_bytes
-      }
-    )
-    |> Repo.all(prefix: @schema)
-    |> Enum.map(fn product_set ->
-      Map.update!(product_set, :product_ids, &Enum.map(&1, fn id -> load_uuid!(id) end))
+      from(product_set in "advisory_product_sets",
+        where: product_set.id in ^ids or product_set.content_sha256 in ^digests,
+        select: %{
+          id: type(product_set.id, :binary_id),
+          content_sha256: product_set.content_sha256,
+          normalization_version: product_set.normalization_version,
+          product_ids: product_set.product_ids,
+          product_count: product_set.product_count,
+          canonical_size_bytes: product_set.canonical_size_bytes
+        }
+      )
+      |> Repo.all(prefix: @schema)
+      |> Enum.map(fn product_set ->
+        Map.update!(product_set, :product_ids, &Enum.map(&1, fn id -> load_uuid!(id) end))
+      end)
     end)
+    |> Enum.uniq_by(& &1.id)
   end
 
   defp fetch_product_ids([]), do: MapSet.new()
 
   defp fetch_product_ids(ids) do
-    ids = Enum.map(ids, &dump_uuid!/1)
+    ids
+    |> Enum.chunk_every(@max_lookup_batch)
+    |> Enum.flat_map(fn batch ->
+      dumped = Enum.map(batch, &dump_uuid!/1)
 
-    from(product in "advisory_products",
-      where: product.id in ^ids,
-      select: type(product.id, :binary_id)
-    )
-    |> Repo.all(prefix: @schema)
+      Repo.all(
+        from(product in "advisory_products",
+          where: product.id in ^dumped,
+          select: type(product.id, :binary_id)
+        ),
+        prefix: @schema
+      )
+    end)
     |> MapSet.new()
   end
 
   defp fetch_product_set_ids([]), do: MapSet.new()
 
   defp fetch_product_set_ids(ids) do
-    ids = Enum.map(ids, &dump_uuid!/1)
+    ids
+    |> Enum.chunk_every(@max_lookup_batch)
+    |> Enum.flat_map(fn batch ->
+      dumped = Enum.map(batch, &dump_uuid!/1)
 
-    from(product_set in "advisory_product_sets",
-      where: product_set.id in ^ids,
-      select: type(product_set.id, :binary_id)
-    )
-    |> Repo.all(prefix: @schema)
+      Repo.all(
+        from(product_set in "advisory_product_sets",
+          where: product_set.id in ^dumped,
+          select: type(product_set.id, :binary_id)
+        ),
+        prefix: @schema
+      )
+    end)
     |> MapSet.new()
   end
 
@@ -1872,17 +1917,21 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Loader do
 
   defp ensure_assertion_ownership!(rows) do
     incoming = Map.new(rows, &{&1.assertion_key, load_uuid!(&1.advisory_ref)})
-    keys = Map.keys(incoming)
 
-    from(assertion in "advisory_package_assertions",
-      where: assertion.assertion_key in ^keys,
-      select: {assertion.assertion_key, type(assertion.advisory_ref, :binary_id)}
-    )
-    |> Repo.all(prefix: @schema)
-    |> Enum.each(fn {key, advisory_ref} ->
-      if Map.fetch!(incoming, key) != advisory_ref do
-        raise ArgumentError, "assertion_key #{key} belongs to a different advisory"
-      end
+    incoming
+    |> Map.keys()
+    |> Enum.chunk_every(@max_lookup_batch)
+    |> Enum.each(fn keys ->
+      from(assertion in "advisory_package_assertions",
+        where: assertion.assertion_key in ^keys,
+        select: {assertion.assertion_key, type(assertion.advisory_ref, :binary_id)}
+      )
+      |> Repo.all(prefix: @schema)
+      |> Enum.each(fn {key, advisory_ref} ->
+        if Map.fetch!(incoming, key) != advisory_ref do
+          raise ArgumentError, "assertion_key #{key} belongs to a different advisory"
+        end
+      end)
     end)
   end
 

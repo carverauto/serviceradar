@@ -1092,10 +1092,9 @@ func TestTokenPreflightStillCapsSimultaneouslyLiveObjectFields(t *testing.T) {
 }
 
 func TestFinishContainerClearsPoppedFieldStorage(t *testing.T) {
-	decoder := json.NewDecoder(strings.NewReader(`{}`))
 	preflight := &structuralPreflight{
-		decoder: decoder,
-		limits:  defaultProjectionLimits(),
+		raw:    []byte(`{}`),
+		limits: defaultProjectionLimits(),
 	}
 	opened, err := preflight.startContainer('{', false)
 	if err != nil || !opened {
@@ -2665,4 +2664,163 @@ func readFrames(t *testing.T, data []byte) [][]byte {
 		data = data[n:]
 	}
 	return frames
+}
+
+func TestStreamCreditFramesBackpressureAndEOF(t *testing.T) {
+	dir := t.TempDir()
+	cves := []string{"CVE-2099-9101", "CVE-2099-9102", "CVE-2099-9103"}
+	osvEntries := make([]entry, 0, len(cves))
+	vexEntries := make([]entry, 0, len(cves))
+	for _, cve := range cves {
+		osvEntries = append(osvEntries, entry{syntheticOSVPath(cve), validOSV(cve)})
+		vexEntries = append(vexEntries, entry{syntheticVEXPath(cve), validVEX(cve)})
+	}
+	osv := archive(t, dir, "osv.tar.xz", osvEntries)
+	vex := archive(t, dir, "vex.tar.xz", vexEntries)
+	prepared := filepath.Join(dir, "prepared")
+	if err := prepare(osv, vex, prepared, defaultLimits()); err != nil {
+		t.Fatal(err)
+	}
+
+	creditR, creditW := io.Pipe()
+	outR, outW := io.Pipe()
+
+	errCh := make(chan error, 1)
+	go func() {
+		err := streamPreparedWithCredits(prepared, outW, creditR, 1, defaultLimits())
+		_ = outW.Close()
+		errCh <- err
+	}()
+
+	readOneFrame := func() []byte {
+		var hdr [4]byte
+		if _, err := io.ReadFull(outR, hdr[:]); err != nil {
+			t.Fatalf("read frame header: %v", err)
+		}
+		n := binary.BigEndian.Uint32(hdr[:])
+		payload := make([]byte, n)
+		if _, err := io.ReadFull(outR, payload); err != nil {
+			t.Fatalf("read frame payload: %v", err)
+		}
+		return payload
+	}
+
+	// First record frame arrives with initial credit=1.
+	first := readOneFrame()
+	if first[0] != recordFrame {
+		t.Fatalf("first frame type = %d, want recordFrame", first[0])
+	}
+
+	// Grant two more credits using packet4 framing (<<4::32-big, 2::32-big>>);
+	// terminal emits without extra credit.
+	var grant [8]byte
+	binary.BigEndian.PutUint32(grant[0:4], 4)
+	binary.BigEndian.PutUint32(grant[4:8], 2)
+	if _, err := creditW.Write(grant[:]); err != nil {
+		t.Fatalf("write credit grant: %v", err)
+	}
+	for i := 0; i < 2; i++ {
+		f := readOneFrame()
+		if f[0] != recordFrame {
+			t.Fatalf("frame %d type = %d, want recordFrame", i+2, f[0])
+		}
+	}
+	terminal := readOneFrame()
+	if terminal[0] != controlFrame {
+		t.Fatalf("terminal frame type = %d, want controlFrame", terminal[0])
+	}
+	_ = creditW.Close()
+	if err := <-errCh; err != nil {
+		t.Fatalf("credited stream error = %v", err)
+	}
+
+	// Closing stdin before enough credits are granted fails cleanly.
+	var stderr bytes.Buffer
+	code := runWithInput(
+		[]string{"stream", "--prepared-dir", prepared, "--credit-frames", "1"},
+		bytes.NewReader(nil),
+		io.Discard,
+		&stderr,
+	)
+	if code != 1 || !strings.Contains(stderr.String(), "credit") {
+		t.Fatalf("EOF credit stream = code %d stderr %q, want code 1 credit error", code, stderr.String())
+	}
+}
+
+func TestPrepareScalesChunkLimitAcrossParallelAndAsyncSlots(t *testing.T) {
+	dir := t.TempDir()
+	var osvEntries, vexEntries []entry
+	for i := 8; i >= 1; i-- {
+		cve := fmt.Sprintf("CVE-2099-%04d", 9200+i)
+		osvEntries = append(osvEntries, entry{
+			syntheticOSVPath(cve),
+			withIgnoredPadding(validOSV(cve), strings.Repeat("a", 1800)),
+		})
+		vexEntries = append(vexEntries, entry{
+			syntheticVEXPath(cve),
+			withIgnoredPadding(validVEX(cve), strings.Repeat("b", 1800)),
+		})
+	}
+	osv := archive(t, dir, "osv.tar.xz", osvEntries)
+	vex := archive(t, dir, "vex.tar.xz", vexEntries)
+
+	cases := []struct {
+		name        string
+		configure   func(*limits)
+		wantMinRuns int
+		wantMaxRuns int
+	}{
+		{
+			name: "sequential sync uses full chunk limit",
+			configure: func(lim *limits) {
+				lim.workBytes = parallelPrepareWorkThreshold - 1
+			},
+			wantMinRuns: 1,
+			wantMaxRuns: 1,
+		},
+		{
+			name: "sequential async halves chunk limit",
+			configure: func(lim *limits) {
+				lim.afterArchiveOpen = func(string) error { return nil }
+			},
+			wantMinRuns: 2,
+			wantMaxRuns: 3,
+		},
+		{
+			name:        "parallel async quarters chunk limit",
+			configure:   func(*limits) {},
+			wantMinRuns: 3,
+			wantMaxRuns: 8,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			lim := defaultLimits()
+			lim.chunkBytes = 32 << 10
+			tc.configure(&lim)
+
+			out := filepath.Join(dir, strings.ReplaceAll(tc.name, " ", "-"))
+			if err := prepare(osv, vex, out, lim); err != nil {
+				t.Fatal(err)
+			}
+			m := readManifestMap(t, out)
+			for _, kind := range []string{osvKind, vexKind} {
+				inv := m[kind].(map[string]any)
+				gotRuns := int(inv["initial_runs"].(float64))
+				if gotRuns < tc.wantMinRuns || gotRuns > tc.wantMaxRuns {
+					t.Fatalf("%s initial_runs = %d, want in [%d, %d]", kind, gotRuns, tc.wantMinRuns, tc.wantMaxRuns)
+				}
+			}
+
+			var streamed bytes.Buffer
+			if err := streamPrepared(out, &streamed, lim); err != nil {
+				t.Fatal(err)
+			}
+			frames := readFrames(t, streamed.Bytes())
+			if len(frames) != 9 || frames[8][0] != controlFrame {
+				t.Fatalf("streamed frames = %d/types %v, want 8 records plus terminal", len(frames), frameTypes(frames))
+			}
+		})
+	}
 }
