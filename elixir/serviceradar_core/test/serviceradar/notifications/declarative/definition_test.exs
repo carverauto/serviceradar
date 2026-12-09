@@ -65,6 +65,50 @@ defmodule ServiceRadar.Notifications.Declarative.DefinitionTest do
       path: id
   """
 
+  # Map form of `@yaml` so rejection cases mutate a plain map instead of
+  # spawning a YAML decode subprocess on every test.
+  @base_document %{
+    "schema_version" => 1,
+    "key" => "mattermost",
+    "display_name" => "Mattermost",
+    "description" => "Post alerts into a Mattermost channel via an incoming webhook.",
+    "capabilities" => ["send", "test"],
+    "payload_formats" => ["markdown", "json"],
+    "routes" => ["control_plane"],
+    "config_schema" => %{
+      "type" => "object",
+      "properties" => %{
+        "webhook_url" => %{
+          "type" => "string",
+          "title" => "Webhook URL",
+          "secretRef" => true,
+          "credentialKind" => "api_token"
+        },
+        "username" => %{
+          "type" => "string",
+          "title" => "Override username"
+        }
+      },
+      "required" => ["webhook_url"]
+    },
+    "request" => %{
+      "method" => "POST",
+      "url" => "{{ secrets.webhook_url }}",
+      "headers" => %{"Content-Type" => "application/json"},
+      "body_format" => "json",
+      "body" => %{
+        "text" => "**{{ alert.severity | upper }}** {{ alert.title }}",
+        "username" => "{{ config.username | default: \"ServiceRadar\" }}"
+      }
+    },
+    "success" => %{"status" => [200, 204]},
+    "failure" => %{
+      "retryable_status" => [429, "500-599"],
+      "retry_after_header" => "Retry-After"
+    },
+    "response" => %{"external_correlation_id" => %{"from" => "body", "path" => "id"}}
+  }
+
   # Every rejection this format owes an operator, as data: a name, the mutations
   # that break the valid document, the path the error must be reported at, and a
   # fragment of the sentence the operator has to be able to act on.
@@ -265,6 +309,7 @@ defmodule ServiceRadar.Notifications.Declarative.DefinitionTest do
       assert definition.retryable_status == [{429, 429}, {500, 599}]
       assert definition.retry_after_header == "retry-after"
       assert definition.correlation == %Correlation{from: :body, path: ["id"], header: nil}
+      assert Definition.parse(@base_document) == {:ok, definition}
     end
 
     test "parses the same document supplied as JSON" do
@@ -700,27 +745,7 @@ defmodule ServiceRadar.Notifications.Declarative.DefinitionTest do
   end
 
   defp document(mutations) do
-    {:ok, definition} = Definition.parse(@yaml)
-
-    definition
-    |> Definition.to_map()
-    |> Map.put("description", "Post alerts into a Mattermost channel via an incoming webhook.")
-    |> Map.put("request", %{
-      "method" => "POST",
-      "url" => "{{ secrets.webhook_url }}",
-      "headers" => %{"Content-Type" => "application/json"},
-      "body_format" => "json",
-      "body" => %{
-        "text" => "**{{ alert.severity | upper }}** {{ alert.title }}",
-        "username" => "{{ config.username | default: \"ServiceRadar\" }}"
-      }
-    })
-    |> Map.put("failure", %{
-      "retryable_status" => [429, "500-599"],
-      "retry_after_header" => "Retry-After"
-    })
-    |> Map.put("response", %{"external_correlation_id" => %{"from" => "body", "path" => "id"}})
-    |> apply_mutations(mutations)
+    apply_mutations(@base_document, mutations)
   end
 
   defp apply_mutations(document, mutations) do

@@ -69,7 +69,10 @@ defmodule ServiceRadar.Notifications.StreamPublisher do
   ## Seams
 
   Every NATS call goes through an injectable seam (`:request`, `:connection`), so
-  the tests here are `async: true` with no broker and no connection process.
+  the tests run with no broker and no connection process. `StreamPublisherTest`
+  runs `async: false` because size reconciliation caches its per-node outcome in
+  a single node-global `:persistent_term` slot and the tests assert on
+  `capture_log/1`.
   """
 
   alias ServiceRadar.NATS.Connection
