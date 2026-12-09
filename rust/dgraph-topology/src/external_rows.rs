@@ -30,6 +30,29 @@ pub(crate) struct Subgraph {
     pub(crate) truncated: bool,
 }
 
+/// Insert `node` into `nodes` if not already present and `nodes.len() < limit`.
+/// Returns `true` when the node is present in `nodes` (already present or newly
+/// inserted), `false` when dropped due to empty UID or `limit` truncation.
+pub(crate) fn insert_node(
+    node: RawNode,
+    nodes: &mut BTreeMap<String, RawNode>,
+    limit: usize,
+    truncated: &mut bool,
+) -> bool {
+    if node.uid.is_empty() {
+        return false;
+    }
+    if nodes.contains_key(&node.uid) {
+        return true;
+    }
+    if nodes.len() >= limit {
+        *truncated = true;
+        return false;
+    }
+    nodes.insert(node.uid.clone(), node);
+    true
+}
+
 /// Insert `node` into `nodes` and `next_frontier` if not already present and
 /// `nodes.len() < limit`. Returns `true` when the node is present in `nodes`
 /// (already present or newly inserted), `false` when dropped due to empty

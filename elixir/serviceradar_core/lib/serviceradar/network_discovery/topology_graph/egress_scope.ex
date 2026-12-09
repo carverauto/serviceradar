@@ -46,24 +46,32 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressScope do
   Loads the current deployment egress scope from CNPG (`interface_settings`,
   matched `bmp_peer_sessions`, `discovered_interfaces`, `ocsf_devices` tags)
   and stitched Dgraph `EGRESSES_TO`/`BORDER_HANDOFF` upstream ASNs when available.
+
+  Options:
+  - `:scope_loader` - zero-arity override returning a raw scope map
+  - `:cap` - maximum entries per list (default `#{@max_scope_entries}`, or `:infinity`)
   """
   @spec load(keyword()) :: {:ok, t()} | {:error, :egress_scope_unavailable}
   def load(opts \\ []) when is_list(opts) do
     case Keyword.get(opts, :scope_loader) do
       loader when is_function(loader, 0) ->
-        run_scope_loader(loader)
+        run_scope_loader(loader, opts)
 
       _ ->
-        load_from_sources()
+        load_from_sources(opts)
     end
   end
 
   @doc """
   Normalizes an egress scope map (sorting, deduplicating, and bounding lists to
-  Horizon's 64-entry per-list limit).
+  `:cap`, which defaults to Horizon's 64-entry per-list limit or `:infinity`).
   """
-  @spec normalize(map()) :: t()
-  def normalize(scope) when is_map(scope) do
+  @spec normalize(map(), keyword()) :: t()
+  def normalize(scope, opts \\ [])
+
+  def normalize(scope, opts) when is_map(scope) and is_list(opts) do
+    cap = Keyword.get(opts, :cap, @max_scope_entries)
+
     devices_by_asn =
       scope
       |> get_field(:devices_by_asn, %{})
@@ -79,14 +87,14 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressScope do
       |> Enum.flat_map(&parse_pos_asn/1)
       |> Enum.uniq()
       |> Enum.sort()
-      |> Enum.take(@max_scope_entries)
+      |> apply_cap(cap)
 
     prefixes =
       (get_field(scope, :prefixes, []) ++ Map.keys(devices_by_prefix))
       |> Enum.flat_map(&normalize_global_cidr/1)
       |> Enum.uniq()
       |> Enum.sort()
-      |> Enum.take(@max_scope_entries)
+      |> apply_cap(cap)
 
     addresses =
       scope
@@ -94,7 +102,7 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressScope do
       |> Enum.flat_map(&normalize_global_ip/1)
       |> Enum.uniq()
       |> Enum.sort()
-      |> Enum.take(@max_scope_entries)
+      |> apply_cap(cap)
 
     %{
       asns: asns,
@@ -105,14 +113,16 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressScope do
     }
   end
 
-  def normalize(_), do: empty()
+  def normalize(_, _opts), do: empty()
 
   @doc """
   Builds an egress scope from raw candidate collections (used by CNPG loading
   and unit tests).
   """
-  @spec build_from_candidates(map()) :: t()
-  def build_from_candidates(candidates) when is_map(candidates) do
+  @spec build_from_candidates(map(), keyword()) :: t()
+  def build_from_candidates(candidates, opts \\ [])
+
+  def build_from_candidates(candidates, opts) when is_map(candidates) and is_list(opts) do
     devices = Map.get(candidates, :devices, [])
     interfaces = Map.get(candidates, :interfaces, [])
     settings = Map.get(candidates, :interface_settings, [])
@@ -201,13 +211,16 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressScope do
 
     acc = merge_graph_topology(acc, Map.get(candidates, :graph_topology))
 
-    normalize(%{
-      asns: MapSet.to_list(acc.asns),
-      prefixes: MapSet.to_list(acc.prefixes),
-      addresses: MapSet.to_list(acc.addresses),
-      devices_by_asn: acc.devices_by_asn,
-      devices_by_prefix: acc.devices_by_prefix
-    })
+    normalize(
+      %{
+        asns: MapSet.to_list(acc.asns),
+        prefixes: MapSet.to_list(acc.prefixes),
+        addresses: MapSet.to_list(acc.addresses),
+        devices_by_asn: acc.devices_by_asn,
+        devices_by_prefix: acc.devices_by_prefix
+      },
+      opts
+    )
   end
 
   defp merge_graph_topology(acc, raw) when is_map(raw) do
@@ -236,17 +249,17 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressScope do
 
   defp merge_graph_topology(acc, _), do: acc
 
-  defp run_scope_loader(loader) do
+  defp run_scope_loader(loader, opts) do
     case loader.() do
       {:ok, %{} = scope} ->
-        {:ok, normalize(scope)}
+        {:ok, normalize(scope, opts)}
 
       {:error, reason} ->
         Logger.warning("EgressScope loader failed: #{inspect(reason)}")
         {:error, :egress_scope_unavailable}
 
       %{} = scope ->
-        {:ok, normalize(scope)}
+        {:ok, normalize(scope, opts)}
 
       other ->
         Logger.warning("EgressScope loader returned unexpected value: #{inspect(other)}")
@@ -258,7 +271,7 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressScope do
       {:error, :egress_scope_unavailable}
   end
 
-  defp load_from_sources do
+  defp load_from_sources(opts) do
     case load_cnpg_candidates() do
       {:ok, cnpg_candidates} ->
         candidates =
@@ -267,12 +280,16 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressScope do
             {:error, _reason} -> cnpg_candidates
           end
 
-        {:ok, build_from_candidates(candidates)}
+        {:ok, build_from_candidates(candidates, opts)}
 
       {:error, _reason} ->
         {:error, :egress_scope_unavailable}
     end
   end
+
+  defp apply_cap(list, :infinity), do: list
+  defp apply_cap(list, cap) when is_integer(cap) and cap > 0, do: Enum.take(list, cap)
+  defp apply_cap(list, _cap), do: Enum.take(list, @max_scope_entries)
 
   defp load_cnpg_candidates do
     if Process.whereis(Repo) == nil do

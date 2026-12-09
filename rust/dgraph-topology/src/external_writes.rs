@@ -39,6 +39,8 @@ const AGE_PAGE_SIZE: usize = 4096;
 const MAX_PRUNE_SCAN_PAGE_SIZE: usize = 500;
 const EXTERNAL_EDGE_KINDS_DQL: &str = "\"EGRESSES_TO\", \"BORDER_HANDOFF\", \"TRACEROUTE_HOP\", \
     \"AS_REL_PROVIDER\", \"AS_REL_PEER\", \"IXP_MEMBER\", \"ANYCAST_SERVES\"";
+const EXTERNAL_PREFIX_FILTER_DQL: &str =
+    "has(prefix.last_seen) OR has(prefix.expires_at) OR gt(prefix.asn, 0)";
 /// Default TTL (15 minutes) used as a fallback against `last_seen` only when
 /// `expires_at` is absent on an external node or edge.
 pub const DEFAULT_EXTERNAL_TTL_SECS: i64 = 900;
@@ -281,7 +283,7 @@ impl TopologyClient {
             }
             ExternalPrunePhase::Prefixes => {
                 let query = format!(
-                    "{{\n  items(func: type(Prefix), first: {limit}{cursor}) {{\n    uid\n    prefix.cidr\n    prefix.asn\n    ~iface.prefixes {{ uid }}\n  }}\n}}"
+                    "{{\n  items(func: type(Prefix), first: {limit}{cursor}) @filter({EXTERNAL_PREFIX_FILTER_DQL}) {{\n    uid\n    prefix.cidr\n    prefix.asn\n    ~iface.prefixes {{ uid }}\n  }}\n}}"
                 );
                 let resp = txn
                     .query(&query)
@@ -415,7 +417,7 @@ impl TopologyClient {
                 ExternalPrunePhase::Prefixes => {
                     let uid_list = chunk.join(", ");
                     let query = format!(
-                        "{{\n  q(func: uid({uid_list})) @filter(type(Prefix)) {{\n    uid\n    ~iface.prefixes {{ uid }}\n  }}\n}}"
+                        "{{\n  q(func: uid({uid_list})) @filter(type(Prefix) AND ({EXTERNAL_PREFIX_FILTER_DQL})) {{\n    uid\n    ~iface.prefixes {{ uid }}\n  }}\n}}"
                     );
                     let mut txn = self.dgraph().new_txn();
                     let resp = txn

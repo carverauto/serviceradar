@@ -503,10 +503,17 @@ impl MockExternalDgraph {
             rows.truncate(first);
             Ok(ok_json(json!({ "items": rows })))
         } else if query.contains("func: type(Prefix)") {
+            let external_only = query.contains("has(prefix.last_seen)")
+                || query.contains("has(prefix.expires_at)")
+                || query.contains("gt(prefix.asn, 0)");
             let mut rows: Vec<Value> = self
                 .nodes
                 .iter()
-                .filter(|n| n.get("prefix.cidr").is_some() && parse_uid_hex(&n["uid"]) > after)
+                .filter(|n| {
+                    n.get("prefix.cidr").is_some()
+                        && parse_uid_hex(&n["uid"]) > after
+                        && (!external_only || is_external_prefix(n))
+                })
                 .map(|n| {
                     let mut row = n.clone();
                     if let Some(link) = self.prefix_links.iter().find(|p| p["uid"] == n["uid"])
@@ -553,7 +560,18 @@ impl MockExternalDgraph {
                     .filter(|s| !s.is_empty())
                     .collect()
             });
+        let prefix_delete_filter = query.contains("@filter(type(Prefix) AND (");
         for uid in uids {
+            if prefix_delete_filter {
+                let matches = self
+                    .nodes
+                    .iter()
+                    .find(|n| n["uid"].as_str() == Some(uid))
+                    .is_some_and(|n| n.get("prefix.cidr").is_some() && is_external_prefix(n));
+                if !matches {
+                    continue;
+                }
+            }
             let out_edges: Vec<Value> = self
                 .edges
                 .iter()
@@ -842,6 +860,15 @@ fn matches_prune(exp: Option<&str>, last_seen: Option<&str>, now: &str, fallback
         Some(e) => e < now,
         None => last_seen.is_some_and(|l| l < fallback),
     }
+}
+
+fn is_external_prefix(node: &Value) -> bool {
+    node.get("prefix.last_seen").is_some()
+        || node.get("prefix.expires_at").is_some()
+        || node
+            .get("prefix.asn")
+            .and_then(Value::as_i64)
+            .is_some_and(|asn| asn > 0)
 }
 
 fn edge_end_uid<'a>(edge: &'a Value, key: &str) -> Option<&'a str> {
@@ -1558,9 +1585,20 @@ async fn scan_and_delete_external_prune_items_paginates_and_detaches_prefixes() 
         "prefix.cidr": "198.51.100.0/24",
         "prefix.asn": 64_599
     });
+    let pfx_internal = json!({
+        "uid": "0x6",
+        "dgraph.type": ["Prefix"],
+        "prefix.cidr": "10.0.0.0/24",
+        "prefix.family": "ipv4"
+    });
     let pfx_link = json!({
         "uid": "0x5",
         "prefix.cidr": "198.51.100.0/24",
+        "~iface.prefixes": [{"uid": "0x20"}]
+    });
+    let pfx_internal_link = json!({
+        "uid": "0x6",
+        "prefix.cidr": "10.0.0.0/24",
         "~iface.prefixes": [{"uid": "0x20"}]
     });
     let edge_keep = topo_edge("0x10", "EGRESSES_TO", dev, asn_keep.clone());
@@ -1578,9 +1616,9 @@ async fn scan_and_delete_external_prune_items_paginates_and_detaches_prefixes() 
     );
 
     let (client, shared, task) = start_mock(MockExternalDgraph {
-        nodes: vec![asn_keep, asn_drop, vantage, pfx_drop],
+        nodes: vec![asn_keep, asn_drop, vantage, pfx_drop, pfx_internal],
         edges: vec![edge_keep, edge_drop, edge_canon],
-        prefix_links: vec![pfx_link],
+        prefix_links: vec![pfx_link, pfx_internal_link],
         ..Default::default()
     })
     .await;
@@ -1616,9 +1654,13 @@ async fn scan_and_delete_external_prune_items_paginates_and_detaches_prefixes() 
     );
     assert_eq!(pfx_page.items[0].attached_iface_uids, vec!["0x20"]);
 
-    // 3. Delete out-of-set prefix and verify iface.prefixes detach + prefix delete emitted together.
+    // 3. Delete out-of-set prefix and verify iface.prefixes detach + prefix delete emitted together,
+    // while a mapper-written internal prefix is ignored even if passed directly.
     let deleted_pfx = client
-        .delete_external_prune_items(ExternalPrunePhase::Prefixes, &["0x5".to_string()])
+        .delete_external_prune_items(
+            ExternalPrunePhase::Prefixes,
+            &["0x5".to_string(), "0x6".to_string()],
+        )
         .await
         .expect("delete prefix");
     assert_eq!(deleted_pfx, 1);
@@ -1655,6 +1697,14 @@ async fn scan_and_delete_external_prune_items_paginates_and_detaches_prefixes() 
     assert!(
         guard.edges.iter().any(|e| e["uid"] == "0x12"),
         "internal CANONICAL_TOPOLOGY edge must never be deleted"
+    );
+    assert!(
+        guard.nodes.iter().any(|n| n["uid"] == "0x6"),
+        "mapper-written internal prefix node must never be deleted"
+    );
+    assert!(
+        guard.prefix_links.iter().any(|p| p["uid"] == "0x6"),
+        "mapper-written internal prefix attachment must never be detached"
     );
 
     task.abort();

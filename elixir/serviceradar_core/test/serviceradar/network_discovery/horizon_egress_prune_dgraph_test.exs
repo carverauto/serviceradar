@@ -111,6 +111,8 @@ defmodule ServiceRadar.NetworkDiscovery.HorizonEgressPruneDgraphTest do
                ]
              })
 
+    assert :ok = Dgraph.upsert_prefix(%{cidr: "10.0.0.0/24", family: "ipv4"})
+    assert :ok = Dgraph.attach_prefix("sr:it-prune-rtr-1|eth0", "10.0.0.0/24")
     assert :ok = Dgraph.attach_prefix("sr:it-prune-rtr-1|eth0", "203.0.113.0/24")
     assert :ok = Dgraph.attach_prefix("sr:it-prune-rtr-1|eth0", "198.51.100.0/24")
 
@@ -142,6 +144,12 @@ defmodule ServiceRadar.NetworkDiscovery.HorizonEgressPruneDgraphTest do
     refute MapSet.member?(ext_ids, "vantage:probe-1")
     refute MapSet.member?(ext_ids, "ixp:100")
     refute MapSet.member?(ext_ids, "saas:app-1")
+
+    assert {:ok, internal_blast} =
+             ExternalTopology.blast_radius("10.0.0.0/24", max_hops: 1, limit: 10)
+
+    assert Enum.any?(internal_blast["prefixes"] || [], &(&1["id"] == "10.0.0.0/24"))
+    assert Enum.any?(internal_blast["internal_devices"] || [], &(&1["id"] == "sr:it-prune-rtr-1"))
 
     # Recreate an out-of-set entity after the pass completes (simulating an old replica).
     assert {:ok, _} =

@@ -295,4 +295,44 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.ExternalPruneSweepTest do
              {"external_nodes", "0x21"}
            ]
   end
+
+  test "keeps in-set router-to-prefix EGRESSES_TO edges, defers out-of-set when lookup is stale, and deletes when fresh" do
+    in_set_edge = %{
+      "phase" => "external_edges",
+      "kind" => "EGRESSES_TO",
+      "src_is_internal" => true,
+      "dst_kind" => "Prefix",
+      "dst_id" => "203.0.113.0/24"
+    }
+
+    out_of_set_edge = %{
+      "phase" => "external_edges",
+      "kind" => "EGRESSES_TO",
+      "src_is_internal" => true,
+      "dst_kind" => "Prefix",
+      "dst_id" => "198.51.100.0/24"
+    }
+
+    external_src_edge = %{
+      "phase" => "external_edges",
+      "kind" => "EGRESSES_TO",
+      "src_is_internal" => false,
+      "dst_kind" => "Prefix",
+      "dst_id" => "203.0.113.0/24"
+    }
+
+    fresh_set = %{
+      eligible_asns: MapSet.new([64_500]),
+      eligible_prefixes: MapSet.new(["203.0.113.0/24"]),
+      has_egress_addresses?: true,
+      lookup_fresh?: true
+    }
+
+    stale_set = %{fresh_set | lookup_fresh?: false}
+
+    assert ExternalPruneSweep.classify_item(in_set_edge, fresh_set) == :keep
+    assert ExternalPruneSweep.classify_item(out_of_set_edge, fresh_set) == :delete
+    assert ExternalPruneSweep.classify_item(out_of_set_edge, stale_set) == :defer
+    assert ExternalPruneSweep.classify_item(external_src_edge, fresh_set) == :delete
+  end
 end

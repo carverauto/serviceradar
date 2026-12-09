@@ -138,4 +138,73 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressRolloutGateTest do
     assert fail_status.prune_sweep_enabled? == false
     assert fail_status.blocking_nodes == [dead_web]
   end
+
+  test "caches partial and closed gate states for 2s, invalidates immediately on node membership change, and never creates ETS lazily from transient callers" do
+    core = :"serviceradar_core@10.0.0.1"
+    dead_web = :"serviceradar_web_ng@10.0.0.8"
+    calls = fn -> 0 end |> Agent.start_link() |> elem(1)
+    table = :ets.new(:egress_rollout_gate_test_cache, [:set, :public])
+
+    multicall = fn query_nodes, EgressRolloutGate, :node_capabilities, [], _timeout ->
+      Agent.update(calls, &(&1 + 1))
+
+      Enum.map(query_nodes, fn
+        ^core -> {:ok, %{role: :core, mcp_horizon_egress?: true, egress_only_projector?: true}}
+        ^dead_web -> {:error, {:erpc, :noconnection}}
+      end)
+    end
+
+    # Closed state is cached for the same sorted node list.
+    closed1 =
+      EgressRolloutGate.status(
+        nodes: [core, dead_web],
+        multicall: multicall,
+        cache?: true,
+        cache_table: table
+      )
+
+    assert closed1.projection_narrowing_enabled? == false
+    assert closed1.prune_sweep_enabled? == false
+    assert Agent.get(calls, & &1) == 1
+
+    closed2 =
+      EgressRolloutGate.status(
+        nodes: [dead_web, core],
+        multicall: multicall,
+        cache?: true,
+        cache_table: table
+      )
+
+    assert closed2 == closed1
+    assert Agent.get(calls, & &1) == 1
+
+    # Cluster membership change invalidates immediately.
+    open =
+      EgressRolloutGate.status(
+        nodes: [core],
+        multicall: multicall,
+        cache?: true,
+        cache_table: table
+      )
+
+    assert open.projection_narrowing_enabled? == true
+    assert open.prune_sweep_enabled? == true
+    assert Agent.get(calls, & &1) == 2
+
+    # A transient task calling status with an uncreated named table does not create it.
+    missing_table = :"egress_rollout_gate_missing_#{System.unique_integer([:positive])}"
+
+    {pid, ref} =
+      spawn_monitor(fn ->
+        EgressRolloutGate.status(
+          nodes: [core],
+          multicall: multicall,
+          cache?: true,
+          cache_table: missing_table
+        )
+      end)
+
+    assert_receive {:DOWN, ^ref, :process, ^pid, :normal}
+    assert :ets.whereis(missing_table) == :undefined
+  end
 end

@@ -326,31 +326,40 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.ExternalPruneSweep do
         :delete
 
       kind in ["EGRESSES_TO", "BORDER_HANDOFF"] ->
-        src_internal? = get_field(item, :src_is_internal) == true
-        dst_kind = get_str(item, :dst_kind)
+        classify_egress_edge(item, egress_set)
 
+      true ->
+        :keep
+    end
+  end
+
+  defp classify_egress_edge(item, egress_set) do
+    src_internal? = get_field(item, :src_is_internal) == true
+    dst_kind = get_str(item, :dst_kind)
+
+    cond do
+      not src_internal? ->
+        :delete
+
+      dst_kind == "ASN" ->
         target_asn =
           get_int(item, :dst_asn) || get_int(item, :asn) || parse_asn_id(get_str(item, :dst_id))
 
         cond do
-          not src_internal? ->
-            :delete
+          not (is_integer(target_asn) and target_asn > 0) -> :delete
+          MapSet.member?(eligible_asns(egress_set), target_asn) -> :keep
+          lookup_dependent_defer?(egress_set) -> :defer
+          true -> :delete
+        end
 
-          dst_kind != "ASN" or not (is_integer(target_asn) and target_asn > 0) ->
-            :delete
-
-          MapSet.member?(eligible_asns(egress_set), target_asn) ->
-            :keep
-
-          lookup_dependent_defer?(egress_set) ->
-            :defer
-
-          true ->
-            :delete
+      dst_kind == "Prefix" ->
+        case get_str(item, :dst_id) do
+          cidr when is_binary(cidr) -> classify_prefix(cidr, egress_set)
+          nil -> :delete
         end
 
       true ->
-        :keep
+        :delete
     end
   end
 

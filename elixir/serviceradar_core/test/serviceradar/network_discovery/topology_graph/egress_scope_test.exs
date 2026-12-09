@@ -242,16 +242,28 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressScopeTest do
              EgressScope.load(scope_loader: fn -> %{asns: [64_500]} end)
   end
 
-  test "normalize caps scope lists at 64 entries and deduplicates deterministically" do
-    scope =
-      EgressScope.normalize(%{
-        asns: Enum.to_list(64_500..64_600),
-        prefixes: Enum.map(1..80, &"198.51.100.#{&1}/32"),
-        addresses: Enum.map(1..80, &"198.51.100.#{&1}")
-      })
+  test "normalize caps scope lists at 64 entries by default and preserves all entries when cap: :infinity" do
+    raw = %{
+      asns: Enum.to_list(64_500..64_600),
+      prefixes: Enum.map(1..80, &"198.51.100.#{&1}/32"),
+      addresses: Enum.map(1..80, &"198.51.100.#{&1}")
+    }
+
+    scope = EgressScope.normalize(raw)
 
     assert length(scope.asns) == 64
     assert length(scope.prefixes) == 64
     assert length(scope.addresses) == 64
+
+    uncapped = EgressScope.normalize(raw, cap: :infinity)
+    assert length(uncapped.asns) == 101
+    assert length(uncapped.prefixes) == 80
+    assert length(uncapped.addresses) == 80
+
+    assert {:ok, loaded_uncapped} =
+             EgressScope.load(scope_loader: fn -> {:ok, raw} end, cap: :infinity)
+
+    assert length(loaded_uncapped.asns) == 101
+    assert length(loaded_uncapped.addresses) == 80
   end
 end

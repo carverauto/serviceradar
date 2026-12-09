@@ -693,4 +693,74 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.ExternalProjectionTest do
     assert_received {:status_patch, "203.0.113.0/24"}
     refute_received {:status_patch, _}
   end
+
+  test "status patches serve from cached egress set without reloading scope or calling Horizon after cold start" do
+    table = :"status_patch_cached_#{System.unique_integer([:positive])}"
+    scope_calls = fn -> 0 end |> Agent.start_link() |> elem(1)
+    http_calls = fn -> 0 end |> Agent.start_link() |> elem(1)
+    test_pid = self()
+
+    opts = [
+      now: ~U[2026-11-25 00:05:00Z],
+      projection_narrowing_enabled?: true,
+      cache_table: table,
+      scope_loader: fn ->
+        Agent.update(scope_calls, &(&1 + 1))
+        {:ok, %{asns: [64_500], prefixes: [], addresses: ["203.0.113.10"]}}
+      end,
+      upstream_resolver: fn ->
+        {:ok, %{base_url: "https://horizon.example.net", api_key: "test-key"}}
+      end,
+      http_post: fn _url, _body, _headers, _req_opts ->
+        Agent.update(http_calls, &(&1 + 1))
+
+        {:ok,
+         %{
+           status: 200,
+           body: %{
+             "asns" => [%{"asn" => 64_500, "outages" => []}],
+             "prefixes" => [],
+             "addresses" => [
+               %{
+                 "address" => "203.0.113.10",
+                 "status" => "covered",
+                 "covering_prefix" => %{"prefix" => "203.0.113.0/24"},
+                 "origin_asns" => [%{"asn" => 64_500}]
+               }
+             ]
+           }
+         }}
+      end,
+      upsert_external_status: fn patch, _opts ->
+        send(test_pid, {:cached_status_patch, patch.entity_id})
+        :ok
+      end
+    ]
+
+    patch_asn =
+      Jason.encode!(%{
+        "target_id" => "asn:64500",
+        "belief_state" => "confirmed_outage",
+        "timestamp" => "2026-11-25T00:04:00Z"
+      })
+
+    patch_prefix =
+      Jason.encode!(%{
+        "covering_prefix" => "203.0.113.0/24",
+        "rpki_status" => "invalid",
+        "timestamp" => "2026-11-25T00:04:00Z"
+      })
+
+    # Cold start loads scope + calls Horizon once.
+    assert :ok = HorizonTopology.process_message("serviceradar.horizon.outages.asn", patch_asn, opts)
+    assert_received {:cached_status_patch, "asn:64500"}
+    assert Agent.get(scope_calls, & &1) == 1
+    assert Agent.get(http_calls, & &1) == 1
+
+    # Subsequent status patches serve from the cached egress set with zero scope/HTTP calls.
+    assert :ok = HorizonTopology.process_message("serviceradar.horizon.bgp.rpki", patch_prefix, opts)
+    assert_received {:cached_status_patch, "203.0.113.0/24"}
+    assert Agent.get(scope_calls, & &1) == 1
+    assert Agent.get(http_calls, & &1) == 1
+  end
 end

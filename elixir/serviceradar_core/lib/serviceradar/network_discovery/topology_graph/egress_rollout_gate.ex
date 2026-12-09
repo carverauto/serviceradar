@@ -19,9 +19,13 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressRolloutGate do
      (`egress_only_projector?: true`).
 
   Any unreachable, timed-out, or unverified serving replica fails closed
-  (`false`). Passing results are cached briefly (2s) while cluster membership is
-  unchanged; failures are never cached.
+  (`false`). Results (open, partial, or closed) are cached briefly (2s) keyed
+  by sorted cluster node membership so membership changes invalidate
+  immediately. The cache ETS table is owned by this supervised GenServer;
+  transient callers never create it.
   """
+
+  use GenServer
 
   alias ServiceRadar.ProcessRegistry
 
@@ -42,6 +46,32 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressRolloutGate do
           prune_sweep_enabled?: boolean(),
           blocking_nodes: [node()]
         }
+
+  @spec start_link(keyword()) :: GenServer.on_start()
+  def start_link(opts \\ []) do
+    GenServer.start_link(__MODULE__, opts, name: __MODULE__)
+  end
+
+  @impl true
+  def init(_opts) do
+    init_cache_table()
+    {:ok, %{}}
+  end
+
+  @doc """
+  Creates the shared ETS cache table if it does not already exist. Must only be
+  called from a long-lived owner process.
+  """
+  @spec init_cache_table() :: :ok
+  def init_cache_table do
+    if :ets.whereis(@cache_table) == :undefined do
+      :ets.new(@cache_table, [:set, :public, :named_table, read_concurrency: true])
+    end
+
+    :ok
+  rescue
+    ArgumentError -> :ok
+  end
 
   @doc """
   Reports this node's rollout capabilities for peer `:erpc` checks.
@@ -64,12 +94,14 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressRolloutGate do
   - `:nodes` - explicit list of cluster nodes to inspect (defaults to `[node() | Node.list(:visible)]`)
   - `:multicall` - `:erpc.multicall/5`-shaped function for tests
   - `:timeout_ms` - per-call RPC timeout (default `#{@default_timeout_ms}`)
-  - `:cache?` - enable short ETS cache for passing results (default `true` when `:nodes` and `:multicall` are not overridden)
+  - `:cache?` - enable short ETS cache for gate status results (default `true` when `:nodes` and `:multicall` are not overridden)
+  - `:cache_table` - explicit ETS table name or tid (defaults to `#{@cache_table}`)
   """
   @spec status(keyword()) :: gate_status()
   def status(opts \\ []) when is_list(opts) do
     custom? = Keyword.has_key?(opts, :nodes) or Keyword.has_key?(opts, :multicall)
     use_cache? = Keyword.get(opts, :cache?, not custom?)
+    table = Keyword.get(opts, :cache_table, @cache_table)
 
     nodes =
       opts
@@ -79,9 +111,9 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressRolloutGate do
       |> Enum.sort()
 
     if use_cache? do
-      case cached_status(nodes) do
+      case cached_status(table, nodes) do
         {:ok, status} -> status
-        :miss -> evaluate_and_cache(nodes, opts)
+        :miss -> evaluate_and_cache(table, nodes, opts)
       end
     else
       evaluate(nodes, opts)
@@ -113,10 +145,10 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressRolloutGate do
   end
 
   @doc "Clears the short-lived ETS gate cache (primarily for tests)."
-  @spec invalidate_cache() :: :ok
-  def invalidate_cache do
-    if :ets.whereis(@cache_table) != :undefined do
-      :ets.delete_all_objects(@cache_table)
+  @spec invalidate_cache(atom() | :ets.tid()) :: :ok
+  def invalidate_cache(table \\ @cache_table) do
+    if cache_table_available?(table) do
+      :ets.delete_all_objects(table)
     end
 
     :ok
@@ -124,13 +156,9 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressRolloutGate do
     ArgumentError -> :ok
   end
 
-  defp evaluate_and_cache(nodes, opts) do
+  defp evaluate_and_cache(table, nodes, opts) do
     result = evaluate(nodes, opts)
-
-    if result.projection_narrowing_enabled? and result.prune_sweep_enabled? do
-      put_cache(nodes, result)
-    end
-
+    put_cache(table, nodes, result)
     result
   end
 
@@ -326,9 +354,9 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressRolloutGate do
     |> String.starts_with?(basename <> "@")
   end
 
-  defp cached_status(nodes) do
-    with tid when tid != :undefined <- :ets.whereis(@cache_table),
-         [{:status, ^nodes, expires_at, status}] <- :ets.lookup(tid, :status),
+  defp cached_status(table, nodes) do
+    with true <- cache_table_available?(table),
+         [{:status, ^nodes, expires_at, status}] <- :ets.lookup(table, :status),
          true <- expires_at > System.monotonic_time(:millisecond) do
       {:ok, status}
     else
@@ -338,28 +366,20 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressRolloutGate do
     ArgumentError -> :miss
   end
 
-  defp put_cache(nodes, status) do
-    tid = ensure_cache_table()
-
-    :ets.insert(
-      tid,
-      {:status, nodes, System.monotonic_time(:millisecond) + @cache_ttl_ms, status}
-    )
+  defp put_cache(table, nodes, status) do
+    if cache_table_available?(table) do
+      :ets.insert(
+        table,
+        {:status, nodes, System.monotonic_time(:millisecond) + @cache_ttl_ms, status}
+      )
+    end
 
     :ok
   rescue
     ArgumentError -> :ok
   end
 
-  defp ensure_cache_table do
-    case :ets.whereis(@cache_table) do
-      :undefined ->
-        :ets.new(@cache_table, [:set, :public, :named_table, read_concurrency: true])
-
-      tid ->
-        tid
-    end
-  rescue
-    ArgumentError -> :ets.whereis(@cache_table)
-  end
+  defp cache_table_available?(table) when is_reference(table), do: true
+  defp cache_table_available?(table) when is_atom(table), do: :ets.whereis(table) != :undefined
+  defp cache_table_available?(_), do: false
 end

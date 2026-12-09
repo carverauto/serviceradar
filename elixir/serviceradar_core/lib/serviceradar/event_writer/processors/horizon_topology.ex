@@ -186,7 +186,10 @@ defmodule ServiceRadar.EventWriter.Processors.HorizonTopology do
         {:ok, egress_set}
 
       :error ->
-        HorizonEgressLookup.current_egress_set(opts)
+        case HorizonEgressLookup.cached_egress_set(opts) do
+          {:ok, egress_set} -> {:ok, egress_set}
+          :miss -> HorizonEgressLookup.current_egress_set(opts)
+        end
     end
   end
 

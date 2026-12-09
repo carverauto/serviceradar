@@ -20,53 +20,22 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.HorizonEgressLookup do
     waiting for the next snapshot shard.
   """
 
-  import Bitwise
-
-  alias Palisade.NetworkAddressPolicy
-  alias ServiceRadar.Actors.SystemActor
-  alias ServiceRadar.Credentials.SecretBroker
   alias ServiceRadar.HTTP.EgressClient
-  alias ServiceRadar.Integrations.HorizonSettings
+  alias ServiceRadar.Integrations.HorizonUpstream
   alias ServiceRadar.NetworkDiscovery.TopologyGraph
   alias ServiceRadar.NetworkDiscovery.TopologyGraph.EgressScope
   alias ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitch
   alias ServiceRadar.NetworkDiscovery.TopologyGraph.ExternalProjection
-  alias ServiceRadar.Plugins.PluginAssignment
-  alias ServiceRadar.Plugins.PluginPackage
-  alias ServiceRadar.Plugins.SecretRefs
 
-  require Ash.Query
   require Logger
 
-  @cache_table :serviceradar_horizon_egress_lookup_cache
+  @persistent_term_key {__MODULE__, :egress_set_state}
   @cache_key :egress_set_state
   @max_scope_entries 64
   @default_timeout_ms 10_000
   @default_ttl_secs 900
-  @horizon_plugin_id "cloud.serviceradar.horizon-feed"
-
-  @horizon_secret_schema %{
-    "properties" => %{
-      "watchlist_api_key_secret_ref" => %{"secretRef" => true},
-      "api_key_secret_ref" => %{"secretRef" => true}
-    }
-  }
-
-  @forbidden_hosts MapSet.new([
-                     "localhost",
-                     "localhost.localdomain",
-                     "metadata.google.internal",
-                     "metadata.goog",
-                     "instance-data"
-                   ])
-
-  @forbidden_ipv4_cidrs [
-    {{0, 0, 0, 0}, 8},
-    {{127, 0, 0, 0}, 8},
-    {{169, 254, 0, 0}, 16},
-    {{224, 0, 0, 0}, 4},
-    {{240, 0, 0, 0}, 4}
-  ]
+  @max_backoff_ms 60_000
+  @env_resolver {:serviceradar_core, :horizon_egress_upstream_resolver}
 
   @type egress_set :: %{
           eligible_asns: MapSet.t(pos_integer()),
@@ -79,7 +48,9 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.HorizonEgressLookup do
           },
           input_fingerprint: String.t(),
           lookup_fresh?: boolean(),
-          snapshot_generation: String.t() | nil
+          snapshot_generation: String.t() | nil,
+          failure_count: non_neg_integer(),
+          next_retry_at_ms: integer() | nil
         }
 
   @type ensure_meta :: %{
@@ -117,16 +88,17 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.HorizonEgressLookup do
   - `:force_lookup` - force a Horizon lookup even if fingerprint and generation are unchanged
   - `:upstream_resolver` - zero-arity function returning `{:ok, %{base_url, api_key}} | {:error, term()}`
   - `:http_post` - `(url, body, headers, opts) -> {:ok, %{status: int, body: map | binary}} | {:error, term()}`
-  - `:cache_table` - ETS table name (defaults to `#{@cache_table}`)
-  - `:now` - `DateTime.t()` for deterministic timestamps
+  - `:cache_table` - optional ETS table name or tid for isolated test caching (defaults to `:persistent_term`)
+  - `:now` - `DateTime.t()` for deterministic timestamps and backoff timing
   """
   @spec ensure_egress_set(keyword()) ::
           {:ok, egress_set(), ensure_meta()} | {:error, :egress_scope_unavailable}
   def ensure_egress_set(opts \\ []) when is_list(opts) do
-    table = Keyword.get(opts, :cache_table, @cache_table)
+    table = Keyword.get(opts, :cache_table)
     snapshot_gen = non_blank(Keyword.get(opts, :snapshot_generation))
     force? = Keyword.get(opts, :force_lookup, false)
     now = Keyword.get(opts, :now, DateTime.utc_now())
+    now_ms = DateTime.to_unix(now, :millisecond)
 
     with {:ok, scope} <- load_scope(opts) do
       upstream_asns = scope.asns
@@ -134,12 +106,17 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.HorizonEgressLookup do
       fp = input_fingerprint(addresses, upstream_asns)
       cached = get_cached(table)
 
+      inputs_changed? = is_nil(cached) or cached.input_fingerprint != fp
+
+      gen_changed? =
+        is_binary(snapshot_gen) and not is_nil(cached) and
+          cached.snapshot_generation != snapshot_gen
+
+      stale_lookup? = not is_nil(cached) and not cached.lookup_fresh?
+      backoff_active? = not force? and not inputs_changed? and in_backoff?(cached, now_ms)
+
       should_lookup? =
-        force? or
-          is_nil(cached) or
-          cached.input_fingerprint != fp or
-          (is_binary(snapshot_gen) and cached.snapshot_generation != snapshot_gen) or
-          not cached.lookup_fresh?
+        not backoff_active? and (force? or inputs_changed? or gen_changed? or stale_lookup?)
 
       cond do
         addresses == [] and upstream_asns == [] ->
@@ -152,7 +129,9 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.HorizonEgressLookup do
             covering_by_address: %{},
             input_fingerprint: fp,
             lookup_fresh?: true,
-            snapshot_generation: snapshot_gen || (cached && cached.snapshot_generation)
+            snapshot_generation: snapshot_gen || (cached && cached.snapshot_generation),
+            failure_count: 0,
+            next_retry_at_ms: nil
           }
 
           covering_changed? = covering_changed?(cached, empty_set)
@@ -171,11 +150,12 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.HorizonEgressLookup do
           run_lookup_and_update(
             table,
             cached,
+            inputs_changed?,
             addresses,
             upstream_asns,
             fp,
             snapshot_gen,
-            now,
+            now_ms,
             opts
           )
 
@@ -183,12 +163,24 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.HorizonEgressLookup do
           {:ok, cached,
            %{
              lookup_ran?: false,
-             lookup_succeeded?: true,
+             lookup_succeeded?: cached.lookup_fresh?,
              changed?: false,
              covering_changed?: false,
              lookup_nodes: []
            }}
       end
+    end
+  end
+
+  @doc """
+  Returns the cached egress set without querying CNPG, Dgraph, or Horizon, or
+  `:miss` on cold start.
+  """
+  @spec cached_egress_set(keyword()) :: {:ok, egress_set()} | :miss
+  def cached_egress_set(opts \\ []) when is_list(opts) do
+    case get_cached(Keyword.get(opts, :cache_table)) do
+      %{} = egress_set -> {:ok, egress_set}
+      nil -> :miss
     end
   end
 
@@ -301,8 +293,22 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.HorizonEgressLookup do
   end
 
   @doc "Clears the cached egress set state (primarily for tests)."
-  @spec invalidate_cache(atom()) :: :ok
-  def invalidate_cache(table \\ @cache_table) do
+  @spec invalidate_cache(atom() | :ets.tid() | nil) :: :ok
+  def invalidate_cache(table \\ nil)
+
+  def invalidate_cache(nil) do
+    _ = :persistent_term.erase(@persistent_term_key)
+    :ok
+  end
+
+  def invalidate_cache(table) when is_reference(table) do
+    :ets.delete(table, @cache_key)
+    :ok
+  rescue
+    ArgumentError -> :ok
+  end
+
+  def invalidate_cache(table) when is_atom(table) do
     if :ets.whereis(table) != :undefined do
       :ets.delete(table, @cache_key)
     end
@@ -317,77 +323,24 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.HorizonEgressLookup do
           {:ok, %{base_url: String.t(), api_key: String.t()}}
           | {:error, :not_configured | :invalid_upstream_url}
   def resolve_upstream(opts \\ []) when is_list(opts) do
-    raw =
-      case Keyword.get(opts, :upstream_resolver) do
-        resolver when is_function(resolver, 0) ->
-          resolver.()
-
-        _ ->
-          case Application.get_env(:serviceradar_core, :horizon_egress_upstream_resolver) do
-            resolver when is_function(resolver, 0) -> resolver.()
-            _ -> fetch_configured_upstream()
-          end
-      end
-
-    case raw do
-      {:ok, %{base_url: base_url, api_key: api_key}}
-      when is_binary(base_url) and is_binary(api_key) ->
-        with {:ok, normalized_base} <- validate_base_url(base_url),
-             trimmed_key when is_binary(trimmed_key) <- non_blank(api_key) do
-          {:ok, %{base_url: normalized_base, api_key: trimmed_key}}
-        else
-          nil -> {:error, :not_configured}
-          {:error, _} = err -> err
-        end
-
-      {:error, reason} ->
-        {:error, reason}
-
-      _ ->
-        {:error, :not_configured}
-    end
+    opts
+    |> Keyword.put_new(:env_resolver, @env_resolver)
+    |> HorizonUpstream.resolve()
   end
 
   @doc "Validates an HTTPS Horizon base URL against SSRF targets."
   @spec validate_base_url(term()) :: {:ok, String.t()} | {:error, :invalid_upstream_url}
-  def validate_base_url(url) when is_binary(url) do
-    trimmed = String.trim(url)
-
-    if contains_control_chars?(url) do
-      {:error, :invalid_upstream_url}
-    else
-      case URI.new(trimmed) do
-        {:ok,
-         %URI{scheme: scheme, host: host, port: port, userinfo: nil, query: nil, fragment: nil} =
-             uri}
-        when is_binary(scheme) and is_binary(host) and host != "" ->
-          with "https" <- String.downcase(scheme),
-               :ok <- validate_port(port),
-               {:ok, normalized_host} <- validate_host(host) do
-            normalized_path = uri.path |> to_string() |> String.trim_trailing("/")
-
-            {:ok,
-             URI.to_string(%{uri | scheme: "https", host: normalized_host, path: normalized_path})}
-          else
-            _ -> {:error, :invalid_upstream_url}
-          end
-
-        _ ->
-          {:error, :invalid_upstream_url}
-      end
-    end
-  end
-
-  def validate_base_url(_), do: {:error, :invalid_upstream_url}
+  defdelegate validate_base_url(url), to: HorizonUpstream
 
   defp run_lookup_and_update(
          table,
          cached,
+         inputs_changed?,
          addresses,
          upstream_asns,
          fp,
          snapshot_gen,
-         _now,
+         now_ms,
          opts
        ) do
     case fetch_status(addresses, upstream_asns, opts) do
@@ -404,7 +357,9 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.HorizonEgressLookup do
           covering_by_address: parsed.covering_by_address,
           input_fingerprint: fp,
           lookup_fresh?: true,
-          snapshot_generation: snapshot_gen || (cached && cached.snapshot_generation)
+          snapshot_generation: snapshot_gen || (cached && cached.snapshot_generation),
+          failure_count: 0,
+          next_retry_at_ms: nil
         }
 
         covering_changed? = covering_changed?(cached, egress_set)
@@ -421,11 +376,31 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.HorizonEgressLookup do
          }}
 
       {:error, reason} ->
+        prev_failures =
+          if inputs_changed? or is_nil(cached) do
+            0
+          else
+            Map.get(cached, :failure_count, 0)
+          end
+
+        failure_count = prev_failures + 1
+        next_retry_at_ms = now_ms + backoff_delay_ms(failure_count)
+
         Logger.warning(
           "Horizon egress status lookup failed; keeping last successful result: #{inspect(reason)}"
         )
 
-        preserved = preserve_on_failure(cached, addresses, upstream_asns, fp, snapshot_gen)
+        preserved =
+          preserve_on_failure(
+            cached,
+            addresses,
+            upstream_asns,
+            fp,
+            snapshot_gen,
+            failure_count,
+            next_retry_at_ms
+          )
+
         put_cached(table, preserved)
 
         {:ok, preserved,
@@ -439,7 +414,15 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.HorizonEgressLookup do
     end
   end
 
-  defp preserve_on_failure(nil, addresses, upstream_asns, fp, snapshot_gen) do
+  defp preserve_on_failure(
+         nil,
+         addresses,
+         upstream_asns,
+         fp,
+         snapshot_gen,
+         failure_count,
+         next_retry_at_ms
+       ) do
     upstream_set = MapSet.new(upstream_asns)
 
     %{
@@ -451,11 +434,21 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.HorizonEgressLookup do
       covering_by_address: %{},
       input_fingerprint: fp,
       lookup_fresh?: false,
-      snapshot_generation: snapshot_gen
+      snapshot_generation: snapshot_gen,
+      failure_count: failure_count,
+      next_retry_at_ms: next_retry_at_ms
     }
   end
 
-  defp preserve_on_failure(cached, addresses, upstream_asns, fp, snapshot_gen) do
+  defp preserve_on_failure(
+         cached,
+         addresses,
+         upstream_asns,
+         fp,
+         snapshot_gen,
+         failure_count,
+         next_retry_at_ms
+       ) do
     upstream_set = MapSet.new(upstream_asns)
 
     prior_origin_asns =
@@ -472,9 +465,23 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.HorizonEgressLookup do
         has_egress_addresses?: addresses != [],
         input_fingerprint: fp,
         lookup_fresh?: false,
-        snapshot_generation: snapshot_gen || cached.snapshot_generation
+        snapshot_generation: snapshot_gen || cached.snapshot_generation,
+        failure_count: failure_count,
+        next_retry_at_ms: next_retry_at_ms
     }
   end
+
+  defp backoff_delay_ms(1), do: 5_000
+  defp backoff_delay_ms(2), do: 10_000
+  defp backoff_delay_ms(3), do: 30_000
+  defp backoff_delay_ms(_), do: @max_backoff_ms
+
+  defp in_backoff?(%{next_retry_at_ms: retry_at}, now_ms)
+       when is_integer(retry_at) and is_integer(now_ms) do
+    now_ms < retry_at and retry_at - now_ms <= @max_backoff_ms
+  end
+
+  defp in_backoff?(_cached, _now_ms), do: false
 
   defp maybe_write_lookup_nodes(%{lookup_succeeded?: true, lookup_nodes: [_ | _] = nodes}, opts) do
     now = opts |> Keyword.get(:now, DateTime.utc_now()) |> DateTime.truncate(:second)
@@ -534,10 +541,13 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.HorizonEgressLookup do
   defp load_scope(opts) do
     case Keyword.fetch(opts, :egress_scope) do
       {:ok, %{} = scope} ->
-        {:ok, EgressScope.normalize(scope)}
+        {:ok, EgressScope.normalize(scope, cap: :infinity)}
 
       :error ->
-        EgressScope.load(Keyword.take(opts, [:scope_loader]))
+        opts
+        |> Keyword.take([:scope_loader])
+        |> Keyword.put(:cap, :infinity)
+        |> EgressScope.load()
     end
   end
 
@@ -936,189 +946,20 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.HorizonEgressLookup do
     Enum.reject(for_result, fn {addrs, asns} -> addrs == [] and asns == [] end)
   end
 
-  defp fetch_configured_upstream do
-    resolve_from_horizon_settings() ||
-      resolve_from_plugin_assignment() ||
-      resolve_from_config_or_env() ||
-      {:error, :not_configured}
+  defp get_cached(nil) do
+    :persistent_term.get(@persistent_term_key, nil)
   end
 
-  defp resolve_from_horizon_settings do
-    actor = SystemActor.system(:horizon_egress_lookup)
-
-    case HorizonSettings.get_settings(actor: actor) do
-      {:ok, %HorizonSettings{enabled: true} = settings} ->
-        base_url = non_blank(settings.api_base_url)
-        api_key = resolve_settings_api_key(settings)
-
-        if base_url && api_key do
-          {:ok, %{base_url: base_url, api_key: api_key}}
-        end
-
-      _ ->
-        nil
-    end
-  rescue
-    error ->
-      Logger.debug("HorizonEgressLookup settings lookup skipped: #{inspect(error.__struct__)}")
-      nil
-  end
-
-  defp resolve_settings_api_key(%HorizonSettings{} = settings) do
-    non_blank(settings.watchlist_api_key) ||
-      resolve_credential_secret(settings.watchlist_api_key_secret_id) ||
-      non_blank(settings.api_key) ||
-      resolve_credential_secret(settings.api_key_secret_id)
-  end
-
-  defp resolve_credential_secret(secret_id) when is_binary(secret_id) and secret_id != "" do
-    case SecretBroker.resolve_network_credential_secret(secret_id,
-           actor: SystemActor.system(:horizon_egress_lookup_secret),
-           resolution_location: :control_plane
-         ) do
-      {:ok, %{value: value}} -> non_blank(value)
+  defp get_cached(table) when is_reference(table) do
+    case :ets.lookup(table, @cache_key) do
+      [{@cache_key, state}] -> state
       _ -> nil
     end
   rescue
-    _ -> nil
+    ArgumentError -> nil
   end
 
-  defp resolve_credential_secret(_), do: nil
-
-  defp resolve_from_plugin_assignment do
-    actor = SystemActor.system(:horizon_egress_lookup)
-
-    query =
-      PluginPackage
-      |> Ash.Query.for_read(:read)
-      |> Ash.Query.filter(plugin_id == @horizon_plugin_id)
-
-    with {:ok, packages} when packages != [] <- Ash.read(query, actor: actor),
-         package_ids = Enum.map(packages, & &1.id),
-         assignments_query =
-           PluginAssignment
-           |> Ash.Query.for_read(:read)
-           |> Ash.Query.filter(enabled == true and plugin_package_id in ^package_ids),
-         {:ok, assignments} <- Ash.read(assignments_query, actor: actor) do
-      Enum.find_value(assignments, &extract_assignment_config(&1, actor))
-    else
-      _ -> nil
-    end
-  rescue
-    _ -> nil
-  end
-
-  defp extract_assignment_config(assignment, actor) do
-    params = assignment.params || %{}
-    base_url = non_blank(params["api_base_url"] || params["base_url"] || params["horizon_url"])
-
-    if base_url do
-      case resolve_assignment_api_key(params, actor) do
-        api_key when is_binary(api_key) -> {:ok, %{base_url: base_url, api_key: api_key}}
-        _ -> nil
-      end
-    end
-  end
-
-  defp resolve_assignment_api_key(params, actor) do
-    case SecretRefs.resolve_runtime_params(params, @horizon_secret_schema, actor: actor) do
-      {:ok, resolved} ->
-        non_blank(
-          resolved["watchlist_api_key_secret_ref"] ||
-            resolved["api_key_secret_ref"] ||
-            resolved["watchlist_api_key"] ||
-            resolved["api_key"]
-        )
-
-      _ ->
-        non_blank(params["watchlist_api_key"] || params["api_key"])
-    end
-  end
-
-  defp resolve_from_config_or_env do
-    cfg =
-      Application.get_env(:serviceradar_core, :horizon_egress_lookup, []) ++
-        Application.get_env(:serviceradar_web_ng, :horizon_proxy, [])
-
-    base_url =
-      non_blank(Keyword.get(cfg, :base_url)) ||
-        non_blank(System.get_env("SERVICERADAR_HORIZON_API_URL"))
-
-    api_key =
-      non_blank(Keyword.get(cfg, :api_key)) ||
-        non_blank(System.get_env("SERVICERADAR_HORIZON_API_KEY"))
-
-    if base_url && api_key do
-      {:ok, %{base_url: base_url, api_key: api_key}}
-    end
-  end
-
-  defp validate_port(nil), do: :ok
-  defp validate_port(port) when is_integer(port) and port in 1..65_535, do: :ok
-  defp validate_port(_), do: {:error, :invalid_upstream_url}
-
-  defp validate_host(host) do
-    normalized = host |> String.trim() |> String.downcase() |> String.trim_trailing(".")
-
-    cond do
-      normalized == "" or MapSet.member?(@forbidden_hosts, normalized) ->
-        {:error, :invalid_upstream_url}
-
-      String.ends_with?(normalized, ".localhost") or String.ends_with?(normalized, ".local") ->
-        {:error, :invalid_upstream_url}
-
-      true ->
-        case :inet.parse_address(String.to_charlist(normalized)) do
-          {:ok, ip} ->
-            if forbidden_ip?(ip), do: {:error, :invalid_upstream_url}, else: {:ok, normalized}
-
-          {:error, _} ->
-            validate_hostname(normalized)
-        end
-    end
-  end
-
-  defp validate_hostname(host) do
-    if String.match?(
-         host,
-         ~r/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/
-       ) do
-      {:ok, host}
-    else
-      {:error, :invalid_upstream_url}
-    end
-  end
-
-  defp forbidden_ip?({_, _, _, _} = ip) do
-    Enum.any?(@forbidden_ipv4_cidrs, fn {base, bits} ->
-      NetworkAddressPolicy.cidr_contains?(ip, "#{:inet.ntoa(base)}/#{bits}")
-    end)
-  end
-
-  defp forbidden_ip?({0, 0, 0, 0, 0, 0, 0, 1}), do: true
-  defp forbidden_ip?({0, 0, 0, 0, 0, 0, 0, 0}), do: true
-  defp forbidden_ip?({0, 0, 0, 0, 0, 0, high, low}), do: embedded_ipv4_forbidden?(high, low)
-  defp forbidden_ip?({0, 0, 0, 0, 0, 0xFFFF, high, low}), do: embedded_ipv4_forbidden?(high, low)
-  defp forbidden_ip?({0, 0, 0, 0, 0xFFFF, 0, high, low}), do: embedded_ipv4_forbidden?(high, low)
-
-  defp forbidden_ip?({0x0064, 0xFF9B, 0, 0, 0, 0, high, low}),
-    do: embedded_ipv4_forbidden?(high, low)
-
-  defp forbidden_ip?({0x2002, high, low, _, _, _, _, _}), do: embedded_ipv4_forbidden?(high, low)
-  defp forbidden_ip?({w1, _, _, _, _, _, _, _}) when (w1 &&& 0xFFC0) == 0xFE80, do: true
-  defp forbidden_ip?({w1, _, _, _, _, _, _, _}) when (w1 &&& 0xFF00) == 0xFF00, do: true
-  defp forbidden_ip?({_, _, _, _, _, _, _, _}), do: false
-  defp forbidden_ip?(_), do: true
-
-  defp embedded_ipv4_forbidden?(high, low) do
-    forbidden_ip?({high >>> 8, high &&& 0xFF, low >>> 8, low &&& 0xFF})
-  end
-
-  defp contains_control_chars?(str) when is_binary(str) do
-    String.match?(str, ~r/[\x00-\x1f\x7f]/)
-  end
-
-  defp get_cached(table) do
+  defp get_cached(table) when is_atom(table) do
     case :ets.whereis(table) do
       :undefined ->
         nil
@@ -1133,15 +974,27 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.HorizonEgressLookup do
     ArgumentError -> nil
   end
 
-  defp put_cached(table, state) do
-    tid = ensure_cache_table(table)
+  defp put_cached(nil, state) do
+    :persistent_term.put(@persistent_term_key, state)
+    :ok
+  end
+
+  defp put_cached(table, state) when is_reference(table) do
+    :ets.insert(table, {@cache_key, state})
+    :ok
+  rescue
+    ArgumentError -> :ok
+  end
+
+  defp put_cached(table, state) when is_atom(table) do
+    tid = ensure_test_cache_table(table)
     :ets.insert(tid, {@cache_key, state})
     :ok
   rescue
     ArgumentError -> :ok
   end
 
-  defp ensure_cache_table(table) do
+  defp ensure_test_cache_table(table) do
     case :ets.whereis(table) do
       :undefined ->
         :ets.new(table, [:set, :public, :named_table, read_concurrency: true])

@@ -26,7 +26,7 @@ use crate::client::{TopologyClient, dql_string};
 use crate::errors::TopologyError;
 use crate::external_rows::{
     AsnsBlock, HopExpandBlock, PrefixConeBlock, PrefixesBlock, RawEdge, RawNode, Subgraph,
-    add_node, dedup_raw_nodes, record_edge, record_simple_edge, shortest_path_trace,
+    add_node, dedup_raw_nodes, insert_node, record_edge, record_simple_edge, shortest_path_trace,
 };
 use crate::types::{
     BlastRadiusResult, CustomerConeResult, DEFAULT_EGRESS_TARGETS_LIMIT, EgressDeviceRef,
@@ -215,7 +215,6 @@ impl TopologyClient {
         let mut ext_nodes: BTreeMap<String, RawNode> = BTreeMap::new();
         let mut seen_edges: BTreeSet<String> = BTreeSet::new();
         let mut edges: Vec<ExternalEdgeRef> = Vec::new();
-        let mut frontier: Vec<String> = Vec::new();
         let mut truncated = seed_block.direct.len() >= cap
             || seed_block.border_direct.len() >= cap
             || seed_block.dev_prefixes.len() >= cap;
@@ -259,13 +258,7 @@ impl TopologyClient {
                     port_speed_mbps: edge.port_speed_mbps,
                 },
             );
-            if add_node(
-                dst.clone(),
-                &mut ext_nodes,
-                &mut frontier,
-                cap,
-                &mut truncated,
-            ) {
+            if insert_node(dst.clone(), &mut ext_nodes, cap, &mut truncated) {
                 record_edge(
                     &src_id,
                     &dst_id,
@@ -333,7 +326,7 @@ impl TopologyClient {
             if linked_devices.is_empty() {
                 continue;
             }
-            if !add_node(pfx.node, &mut ext_nodes, &mut frontier, cap, &mut truncated) {
+            if !insert_node(pfx.node, &mut ext_nodes, cap, &mut truncated) {
                 continue;
             }
             for (dev, if_name, if_index) in linked_devices {
@@ -366,13 +359,7 @@ impl TopologyClient {
             }
             for asn_node in asn_nodes {
                 let asn_id = asn_node.canonical_id();
-                if add_node(
-                    asn_node.clone(),
-                    &mut ext_nodes,
-                    &mut frontier,
-                    cap,
-                    &mut truncated,
-                ) {
+                if insert_node(asn_node.clone(), &mut ext_nodes, cap, &mut truncated) {
                     record_simple_edge(
                         &asn_id,
                         &pfx_id,
@@ -390,8 +377,6 @@ impl TopologyClient {
         // edges plus interface-attached egress prefixes and their origin ASNs. Non-projected
         // kinds (Vantage, TransitRouter, IXP, Facility, AnycastPop, SaasTarget) and multi-hop
         // Internet edges (AS_REL_*, IXP_MEMBER, TRACEROUTE_HOP, ANYCAST_SERVES) are excluded.
-        let _ = frontier;
-
         let external_nodes: Vec<_> = ext_nodes.values().map(RawNode::to_ref).collect();
         let present_ids: HashSet<&str> = egress_devs
             .keys()

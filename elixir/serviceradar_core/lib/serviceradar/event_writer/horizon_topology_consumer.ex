@@ -69,6 +69,7 @@ defmodule ServiceRadar.EventWriter.HorizonTopologyConsumer do
   @impl true
   def init(opts) do
     Process.flag(:trap_exit, true)
+    EgressRolloutGate.init_cache_table()
     config = Config.load()
     prune_ms = Keyword.get(opts, :prune_interval_ms, @prune_interval_ms)
 
