@@ -5,10 +5,13 @@ import {LineLayer, ScatterplotLayer, TextLayer} from "@deck.gl/layers"
 import {bindApi, createStateBackedContext} from "./api_helpers"
 import {
   buildHorizonEgressGraphLayout,
+  formatHorizonHealthSources,
   formatLossPct,
   formatPortSpeedMbps,
   formatRttUs,
   horizonDeviceClusterKey,
+  horizonEdgeColor,
+  horizonEdgePathLabel,
   horizonEntityBadges,
   horizonInspectUrl,
   horizonTierClusterKey,
@@ -38,7 +41,7 @@ vi.mock("./topology_deck", () => ({
 
 function sampleEgressPayload() {
   return {
-    max_hops: 3,
+    max_hops: 1,
     truncated: false,
     egress_devices: [
       {
@@ -48,21 +51,11 @@ function sampleEgressPayload() {
         ip: "192.0.2.1",
         if_name: "et-0/0/0",
         if_index: 12,
-        egress_source: "manual",
+        egress_source: "bmp",
         port_speed_mbps: 10000,
       },
     ],
     external_nodes: [
-      {
-        id: "198.51.100.0/24",
-        kind: "Prefix",
-        label: "198.51.100.0/24",
-        asn: 64512,
-        rpki_state: "invalid",
-        rtbh_active: false,
-        outage_state: "degraded",
-        irr_status: "mismatch",
-      },
       {
         id: "asn:64512",
         kind: "ASN",
@@ -73,6 +66,43 @@ function sampleEgressPayload() {
         rtbh_active: true,
         outage_state: "outage",
         port_speed_mbps: 100000,
+        health: "down",
+        has_bmp_session_data: true,
+        last_transition_at: "2026-11-27T12:15:00Z",
+        health_sources: [
+          {
+            kind: "bmp",
+            state: "down",
+            live_count: 1,
+            up_count: 0,
+            down_count: 1,
+            total_count: 1,
+            last_transition_at: "2026-11-27T12:15:00Z",
+          },
+          {kind: "horizon_outage", state: "outage"},
+        ],
+      },
+      {
+        id: "asn:64513",
+        kind: "ASN",
+        label: "Backup Transit",
+        asn: 64513,
+        outage_state: "outage",
+        health: "degraded",
+        has_bmp_session_data: false,
+        health_sources: [{kind: "horizon_outage", state: "outage"}],
+      },
+      // Nodes beyond upstream ASN must never be drawn by Atlas
+      {
+        id: "198.51.100.0/24",
+        kind: "Prefix",
+        label: "198.51.100.0/24",
+        asn: 64512,
+      },
+      {
+        id: "ixp:iad-01",
+        kind: "IXP",
+        label: "Example IXP",
       },
       {
         id: "saas:cloud-app-east",
@@ -80,40 +110,97 @@ function sampleEgressPayload() {
         label: "Example SaaS East",
         outage_state: "healthy",
       },
+      {
+        id: "vantage:probe-01",
+        kind: "Vantage",
+        label: "Horizon Probe 1",
+      },
+      {
+        id: "asn:64599",
+        kind: "ASN",
+        label: "Second Hop Provider",
+        asn: 64599,
+      },
     ],
     edges: [
       {
         src_id: "sr:edge-rtr-01",
-        dst_id: "198.51.100.0/24",
+        dst_id: "asn:64512",
         kind: "EGRESSES_TO",
-        egress_source: "manual",
+        border_asn: 64512,
+        egress_source: "bmp",
+        egress_primary: true,
         if_name: "et-0/0/0",
         port_speed_mbps: 10000,
         avg_rtt_us: 4200,
         loss_pct: 0.0,
+        health: "down",
+        bmp_state: "down",
+        has_bmp_session_data: true,
+        last_transition_at: "2026-11-27T12:15:00Z",
+        health_sources: [
+          {
+            kind: "bmp",
+            state: "down",
+            live_count: 1,
+            up_count: 0,
+            down_count: 1,
+            total_count: 1,
+            last_transition_at: "2026-11-27T12:15:00Z",
+          },
+          {kind: "horizon_outage", state: "outage"},
+        ],
       },
       {
-        src_id: "asn:64512",
-        dst_id: "198.51.100.0/24",
-        kind: "ORIGIN_PREFIX",
+        src_id: "sr:edge-rtr-01",
+        dst_id: "asn:64512",
+        kind: "EGRESSES_TO",
         border_asn: 64512,
-        port_speed_mbps: 100000,
-        avg_rtt_us: 12500,
-        loss_pct: 1.0,
+        egress_source: "bmp",
+        egress_primary: true,
+        if_name: "et-0/0/1",
+        port_speed_mbps: 10000,
+        health: "degraded",
+        bmp_state: "partial",
+        has_bmp_session_data: true,
+        last_transition_at: "2026-11-27T12:10:00Z",
+        health_sources: [
+          {
+            kind: "bmp",
+            state: "partial",
+            live_count: 2,
+            up_count: 1,
+            down_count: 1,
+            total_count: 2,
+            last_transition_at: "2026-11-27T12:10:00Z",
+          },
+        ],
       },
       {
-        src_id: "asn:64512",
-        dst_id: "saas:cloud-app-east",
-        kind: "ANYCAST_SERVES",
-        avg_rtt_us: 24000,
-        loss_pct: 4.5,
+        src_id: "sr:edge-rtr-01",
+        dst_id: "asn:64513",
+        kind: "EGRESSES_TO",
+        border_asn: 64513,
+        egress_source: "manual",
+        egress_primary: false,
+        if_name: "et-0/0/2",
+        port_speed_mbps: 10000,
+        health: "degraded",
+        bmp_state: "none",
+        has_bmp_session_data: false,
+        health_sources: [{kind: "horizon_outage", state: "outage"}],
       },
+      // Beyond-upstream edges must not be drawn in Atlas
+      {src_id: "asn:64599", dst_id: "asn:64512", kind: "AS_REL_PROVIDER"},
+      {src_id: "asn:64512", dst_id: "ixp:iad-01", kind: "IXP_MEMBER"},
+      {src_id: "asn:64512", dst_id: "saas:cloud-app-east", kind: "ANYCAST_SERVES"},
+      {src_id: "sr:edge-rtr-01", dst_id: "198.51.100.0/24", kind: "INTERFACE_PREFIX"},
     ],
   }
 }
 
 describe("horizon_egress_shared & rendering_horizon_egress_methods", () => {
-  it("formats port speeds, severity badges, and /dashboards/horizon hash drill-down URLs", () => {
+  it("formats port speeds, health badges, health sources, and /dashboards/horizon drill-down URLs", () => {
     expect(formatPortSpeedMbps(10000)).toBe("10G")
     expect(formatPortSpeedMbps(100000)).toBe("100G")
     expect(formatPortSpeedMbps(2500)).toBe("2.5G")
@@ -121,12 +208,31 @@ describe("horizon_egress_shared & rendering_horizon_egress_methods", () => {
 
     expect(
       horizonEntityBadges({
+        health: "down",
         outage_state: "outage",
         rpki_state: "invalid",
         rtbh_active: true,
         port_speed_mbps: 100000,
       }),
-    ).toEqual(["[OUTAGE]", "[RPKI INVALID]", "[RTBH]", "100G"])
+    ).toEqual(["[DOWN]", "[OUTAGE]", "[RPKI INVALID]", "[RTBH]", "100G"])
+
+    expect(
+      horizonEdgePathLabel({
+        src_id: "sr:edge-rtr-01",
+        dst_id: "asn:64512",
+        if_name: "et-0/0/0",
+        srcNode: {label: "edge-rtr-01"},
+        dstNode: {kind: "ASN", asn: 64512, label: "Example Transit"},
+      }),
+    ).toBe("edge-rtr-01 → et-0/0/0 → AS64512 · Example Transit")
+
+    expect(
+      formatHorizonHealthSources({
+        health: "degraded",
+        has_bmp_session_data: false,
+        health_sources: [{kind: "horizon_outage", state: "outage"}],
+      }),
+    ).toEqual(["Horizon upstream outage: outage", "No BGP session data available"])
 
     expect(
       horizonInspectUrl({id: "asn:64512", kind: "ASN", asn: 64512}),
@@ -136,37 +242,10 @@ describe("horizon_egress_shared & rendering_horizon_egress_methods", () => {
       horizonInspectUrl({id: "198.51.100.0/24", kind: "Prefix", asn: 64512}),
     ).toBe("/dashboards/horizon#tab=bgp_sankey&origin_asn=64512&prefix=198.51.100.0%2F24")
 
-    expect(
-      horizonInspectUrl({id: "saas:cloud-app-east", kind: "SaasTarget"}),
-    ).toBe("/dashboards/horizon#tab=multipath_dag&target_id=cloud-app-east")
-
-    expect(
-      horizonInspectUrl({id: "target:checkout-api", kind: "SaasTarget"}),
-    ).toBe("/dashboards/horizon#tab=multipath_dag&target_id=checkout-api")
-
-    expect(
-      horizonInspectUrl({id: "ixp:iad-01", kind: "IXP"}),
-    ).toBe("/dashboards/horizon#tab=weather_map")
-
-    // Null/empty/zero ASNs on preceding connected nodes must not shadow valid positive ASNs
-    expect(
-      horizonInspectUrl(
-        {id: "198.51.100.0/24", kind: "Prefix", asn: null},
-        [
-          {id: "saas:cloud-app-east", kind: "SaasTarget", asn: null},
-          {id: "asn:0", kind: "ASN", asn: 0},
-          {id: "asn:64512", kind: "ASN", asn: 64512},
-        ],
-      ),
-    ).toBe("/dashboards/horizon#tab=bgp_sankey&origin_asn=64512&prefix=198.51.100.0%2F24")
-
-    expect(
-      horizonInspectUrl({id: "198.51.100.0/24", kind: "Prefix", asn: ""}, [{id: "asn:64512", asn: 64512}]),
-    ).toBe("/dashboards/horizon#tab=bgp_sankey&origin_asn=64512&prefix=198.51.100.0%2F24")
-
-    expect(
-      horizonInspectUrl({id: "198.51.100.0/24", kind: "Prefix", asn: 0}),
-    ).toBe("/dashboards/horizon#tab=bgp_sankey&prefix=198.51.100.0%2F24")
+    expect(horizonEdgeColor({health: "down"}).slice(0, 3)).toEqual([255, 42, 122])
+    expect(horizonEdgeColor({health: "degraded"}).slice(0, 3)).toEqual([255, 154, 0])
+    expect(horizonEdgeColor({health: "healthy"}).slice(0, 3)).toEqual([0, 230, 118])
+    expect(horizonEdgeColor({health: "unknown"}).slice(0, 3)).toEqual([148, 163, 184])
   })
 
   it("does not coerce null/undefined/empty avg_rtt_us or loss_pct to 0us / 0.0%", () => {
@@ -185,7 +264,7 @@ describe("horizon_egress_shared & rendering_horizon_egress_methods", () => {
     expect(formatLossPct(4.5)).toBe("4.5%")
   })
 
-  it("places external nodes in collision-free tiers outside internal node bounds and builds layers", () => {
+  it("renders only router -> egress interface -> upstream ASN (no nodes beyond upstream) with one edge per (interface, ASN)", () => {
     const internalNodes = [
       {id: "sr:edge-rtr-01", position: [120, 200, 0], details: {device_uid: "sr:edge-rtr-01"}},
       {id: "sr:core-sw-01", position: [280, 320, 0], details: {device_uid: "sr:core-sw-01"}},
@@ -195,24 +274,25 @@ describe("horizon_egress_shared & rendering_horizon_egress_methods", () => {
       mode: "cartesian",
     })
 
-    expect(layout.nodes).toHaveLength(3)
+    // Only the two directly connected upstream ASNs are drawn (no Prefix, IXP, SaaS, Vantage, or 2nd-hop ASN).
+    expect(layout.nodes.map((n) => n.id).sort()).toEqual(["asn:64512", "asn:64513"])
+    // All 3 per-interface edges render (et-0/0/0 -> 64512, et-0/0/1 -> 64512, et-0/0/2 -> 64513).
     expect(layout.edges).toHaveLength(3)
+    expect(layout.edges.map((e) => `${e.if_name}:${e.dst_id}:${e.health}`).sort()).toEqual([
+      "et-0/0/0:asn:64512:down",
+      "et-0/0/1:asn:64512:degraded",
+      "et-0/0/2:asn:64513:degraded",
+    ])
     expect(layout.pulseNodes.map((n) => n.id)).toEqual(["asn:64512"])
 
-    // External nodes must sit strictly above internal minY (200) and never collide.
     for (const node of layout.nodes) {
       expect(node.position[1]).toBeLessThan(200)
+      expect(node.hopDepth).toBe(1)
     }
-    const prefixNode = layout.nodes.find((n) => n.id === "198.51.100.0/24")
+
     const asnNode = layout.nodes.find((n) => n.id === "asn:64512")
-    const saasNode = layout.nodes.find((n) => n.id === "saas:cloud-app-east")
-    expect(prefixNode.hopDepth).toBe(1)
-    expect(asnNode.hopDepth).toBe(2)
-    expect(saasNode.hopDepth).toBe(3)
-    expect(asnNode.position[1]).toBeLessThan(prefixNode.position[1])
-    expect(saasNode.position[1]).toBeLessThan(asnNode.position[1])
+    expect(asnNode.labelText).toContain("[DOWN]")
     expect(asnNode.labelText).toContain("[OUTAGE]")
-    expect(asnNode.labelText).toContain("[RTBH]")
     expect(asnNode.labelText).toContain("100G")
 
     const state = {
@@ -247,7 +327,7 @@ describe("horizon_egress_shared & rendering_horizon_egress_methods", () => {
     expect(ctx.buildHorizonEgressLayers([{id: "sr:unrelated", position: [0, 0, 0]}])).toEqual([])
   })
 
-  it("renders inspector details and tooltips for external nodes, egress edges, and internal egress devices", () => {
+  it("renders BMP session down with transition time and Horizon-only 'No BGP session data available' in tooltips and inspector", () => {
     const details = {
       className: "hidden",
       innerHTML: "",
@@ -301,17 +381,37 @@ describe("horizon_egress_shared & rendering_horizon_egress_methods", () => {
       {id: "sr:edge-rtr-01", position: [100, 200, 0], details: {device_uid: "sr:edge-rtr-01"}},
     ])
     const asnNode = layout.nodes.find((n) => n.id === "asn:64512")
-    const egressEdge = layout.edges.find((e) => e.src_id === "sr:edge-rtr-01")
+    const downEdge = layout.edges.find((e) => e.if_name === "et-0/0/0")
+    const partialEdge = layout.edges.find((e) => e.if_name === "et-0/0/1")
+    const horizonOnlyEdge = layout.edges.find((e) => e.if_name === "et-0/0/2")
 
     const nodeTooltip = ctx.getNodeTooltip({layer: {id: "god-view-horizon-egress-nodes"}, object: asnNode})
     expect(nodeTooltip.html).toContain("AS64512 · Example Transit")
-    expect(nodeTooltip.html).toContain("[OUTAGE]")
-    expect(nodeTooltip.html).toContain("100G")
+    expect(nodeTooltip.html).toContain("Health: down")
+    expect(nodeTooltip.html).toContain("2026-11-27T12:15:00Z")
 
-    const edgeTooltip = ctx.getNodeTooltip({layer: {id: "god-view-horizon-egress-edges"}, object: egressEdge})
-    expect(edgeTooltip.html).toContain("EGRESSES_TO")
-    expect(edgeTooltip.html).toContain("10G")
-    expect(edgeTooltip.html).toContain("4.2ms")
+    // Scenario: Upstream session down -> edge renders as down, tooltip shows BMP source + last transition
+    const downTooltip = ctx.getNodeTooltip({layer: {id: "god-view-horizon-egress-edges"}, object: downEdge})
+    expect(downTooltip.html).toContain("edge-rtr-01 → et-0/0/0 → AS64512 · Example Transit")
+    expect(downTooltip.html).toContain("Health: down")
+    expect(downTooltip.html).toContain("BMP session: down")
+    expect(downTooltip.html).toContain("2026-11-27T12:15:00Z")
+    expect(downTooltip.html).toContain("10G")
+    expect(downTooltip.html).toContain("4.2ms")
+
+    // Scenario: One of two sessions down -> edge renders as degraded
+    const partialTooltip = ctx.getNodeTooltip({layer: {id: "god-view-horizon-egress-edges"}, object: partialEdge})
+    expect(partialTooltip.html).toContain("Health: degraded")
+    expect(partialTooltip.html).toContain("BMP session: partial (1/2 live up)")
+
+    // Scenario: Health from Horizon only -> degraded + explicitly states no BGP session data is available
+    const horizonOnlyTooltip = ctx.getNodeTooltip({
+      layer: {id: "god-view-horizon-egress-edges"},
+      object: horizonOnlyEdge,
+    })
+    expect(horizonOnlyTooltip.html).toContain("Health: degraded")
+    expect(horizonOnlyTooltip.html).toContain("Horizon upstream outage: outage")
+    expect(horizonOnlyTooltip.html).toContain("No BGP session data available")
 
     // Pick external node -> populates details with hash drill-down link
     state.lastGraph = null
@@ -319,12 +419,14 @@ describe("horizon_egress_shared & rendering_horizon_egress_methods", () => {
     expect(state.selectedHorizonEntity).toBe(asnNode)
     expect(details.classList.contains("hidden")).toBe(false)
     expect(details.innerHTML).toContain('data-horizon-href="/dashboards/horizon#tab=bgp_sankey&amp;origin_asn=64512"')
-    expect(details.innerHTML).toContain("[OUTAGE]")
-    expect(details.innerHTML).toContain("[RTBH]")
+    expect(details.innerHTML).toContain("[DOWN]")
 
     // handleDetailsPanelClick delegates [data-horizon-href] to navigateToHref
     ctx.navigateToHref = vi.fn()
-    const horizonLink = {getAttribute: (name) => (name === "data-horizon-href" ? "/dashboards/horizon#tab=bgp_sankey&origin_asn=64512" : null)}
+    const horizonLink = {
+      getAttribute: (name) =>
+        name === "data-horizon-href" ? "/dashboards/horizon#tab=bgp_sankey&origin_asn=64512" : null,
+    }
     ctx.handleDetailsPanelClick({
       target: {closest: (selector) => (selector === "[data-horizon-href]" ? horizonLink : null)},
       preventDefault: vi.fn(),
@@ -332,7 +434,7 @@ describe("horizon_egress_shared & rendering_horizon_egress_methods", () => {
     })
     expect(ctx.navigateToHref).toHaveBeenCalledWith("/dashboards/horizon#tab=bgp_sankey&origin_asn=64512")
 
-    // Internal Device inspector enrichment when device is an egress router
+    // Internal Device inspector enrichment shows router -> interface -> upstream ASN + health
     ctx.renderSelectionDetails({
       id: "sr:edge-rtr-01",
       label: "edge-rtr-01",
@@ -340,8 +442,8 @@ describe("horizon_egress_shared & rendering_horizon_egress_methods", () => {
       details: {id: "sr:edge-rtr-01", ip: "192.0.2.1", type: "router"},
     })
     expect(details.innerHTML).toContain("Internet Egress / Horizon")
-    expect(details.innerHTML).toContain("Egress Source: manual")
-    expect(details.innerHTML).toContain("Port Speed: 10G")
+    expect(details.innerHTML).toContain("et-0/0/0")
+    expect(details.innerHTML).toContain("No BGP session data available")
     expect(details.innerHTML).toContain("data-horizon-href")
   })
 
@@ -386,32 +488,36 @@ describe("horizon_egress_shared & rendering_horizon_egress_methods", () => {
     expect(renderer.horizonEgressPanel.hidden).toBe(false)
     expect(renderer.horizonEgressPanel.textContent).toContain("Internet Egress / Horizon")
     expect(renderer.horizonEgressPanel.textContent).toContain("edge-rtr-01")
-    expect(renderer.horizonEgressPanel.textContent).toContain("[OUTAGE]")
-    // Healthy saas:cloud-app-east must not inflate the alert count beyond the 2 unhealthy nodes.
-    expect(renderer.horizonEgressPanel.textContent).toContain("2 alerts")
+    expect(renderer.horizonEgressPanel.textContent).toContain("et-0/0/0 → AS64512 · Example Transit")
+    expect(renderer.horizonEgressPanel.textContent).toContain("et-0/0/1 → AS64512 · Example Transit")
+    expect(renderer.horizonEgressPanel.textContent).toContain("No BGP session data available")
     expect(renderer.horizonEgressPanel.innerHTML).toContain("/dashboards/horizon#tab=bgp_sankey")
 
-    // Native WorldTileLayer owns rendering — no parallel world-horizon-egress-* overlay layers.
     const lastCall = renderer.deck.setProps.mock.calls.at(-1)[0]
     expect(lastCall.layers).toHaveLength(1)
     expect(lastCall.layers[0].props.horizonSeverityById?.get("asn:64512")).toBe("outage")
+    expect(lastCall.layers[0].props.horizonSeverityById?.get("asn:64513")).toBe("degraded")
 
-    // Hovering and picking a native external device glyph resolves metadata & Horizon drill-down.
     const asnTip = renderer.worldTooltip({object: {id: "asn:64512", kind: "device", label: "Example Transit"}})
     expect(asnTip.text).toContain("AS64512 · Example Transit")
-    expect(asnTip.text).toContain("[OUTAGE]")
+    expect(asnTip.text).toContain("[DOWN]")
 
-    // Unmeasured edges must not display fake RTT 0us or loss 0.0% in selection panel.
+    // Unmeasured edge with no BMP session data omits fake 0us/0.0% and states no BGP session data
     const unmeasuredEdge = {
       horizonEntityType: "edge",
       src_id: "sr:edge-rtr-01",
-      dst_id: "198.51.100.0/24",
+      dst_id: "asn:64513",
+      if_name: "et-0/0/2",
       kind: "EGRESSES_TO",
+      health: "unknown",
+      has_bmp_session_data: false,
       avg_rtt_us: null,
       loss_pct: null,
     }
     renderer.showHorizonEgressSelection(unmeasuredEdge)
     expect(renderer.panel.hidden).toBe(false)
+    expect(renderer.panel.textContent).toContain("Health: unknown")
+    expect(renderer.panel.textContent).toContain("No BGP session data available")
     expect(renderer.panel.textContent).not.toContain("0us")
     expect(renderer.panel.textContent).not.toContain("0.0%")
 
@@ -420,72 +526,6 @@ describe("horizon_egress_shared & rendering_horizon_egress_methods", () => {
     expect(renderer.cache.externalLayer).toBe(false)
     expect(renderer.panel.hidden).toBe(true)
     expect(renderer.horizonEgressPanel.hidden).toBe(true)
-  })
-
-  it("traverses INTERFACE_PREFIX + ORIGIN_PREFIX + multi-hop chains without duplicate edges and preserves healthy 0-alert count", () => {
-    const internalNodes = [
-      {id: "sr:gw-1", position: [100, 300, 0], details: {device_uid: "sr:gw-1"}},
-    ]
-    const payload = {
-      max_hops: 4,
-      truncated: false,
-      egress_devices: [{id: "sr:gw-1", kind: "Device", label: "gw-1", egress_source: "prefix_origin"}],
-      external_nodes: [
-        {id: "198.51.100.0/24", kind: "Prefix", label: "198.51.100.0/24", asn: 64512, outage_state: "healthy"},
-        {id: "asn:64512", kind: "ASN", label: "Origin Transit", asn: 64512, outage_state: "healthy", rpki_state: "valid"},
-        {id: "asn:64513", kind: "ASN", label: "Upstream Provider", asn: 64513, outage_state: "healthy"},
-        {id: "saas:github", kind: "SaasTarget", label: "SaaS Target", outage_state: "healthy"},
-      ],
-      edges: [
-        {src_id: "sr:gw-1", dst_id: "198.51.100.0/24", kind: "INTERFACE_PREFIX", avg_rtt_us: null, loss_pct: null},
-        {src_id: "asn:64512", dst_id: "198.51.100.0/24", kind: "ORIGIN_PREFIX", avg_rtt_us: null, loss_pct: null},
-        // Duplicate ORIGIN_PREFIX edge should be deduplicated
-        {src_id: "asn:64512", dst_id: "198.51.100.0/24", kind: "ORIGIN_PREFIX", avg_rtt_us: null, loss_pct: null},
-        {src_id: "asn:64513", dst_id: "asn:64512", kind: "AS_REL_PROVIDER", avg_rtt_us: null, loss_pct: null},
-        {src_id: "asn:64513", dst_id: "saas:github", kind: "ANYCAST_SERVES", avg_rtt_us: null, loss_pct: null},
-      ],
-    }
-
-    const layout = buildHorizonEgressGraphLayout(payload, internalNodes, {mode: "cartesian"})
-    expect(layout.nodes.map((n) => n.id)).toEqual([
-      "198.51.100.0/24",
-      "asn:64512",
-      "asn:64513",
-      "saas:github",
-    ])
-    expect(layout.nodes.find((n) => n.id === "198.51.100.0/24").hopDepth).toBe(1)
-    expect(layout.nodes.find((n) => n.id === "asn:64512").hopDepth).toBe(2)
-    expect(layout.nodes.find((n) => n.id === "asn:64513").hopDepth).toBe(3)
-    expect(layout.nodes.find((n) => n.id === "saas:github").hopDepth).toBe(4)
-    expect(layout.edges).toHaveLength(4)
-
-    // Reverse/forward ORIGIN_PREFIX direction also continues to work
-    const forwardOriginLayout = buildHorizonEgressGraphLayout(
-      {
-        ...payload,
-        edges: [
-          {src_id: "sr:gw-1", dst_id: "198.51.100.0/24", kind: "INTERFACE_PREFIX"},
-          {src_id: "198.51.100.0/24", dst_id: "asn:64512", kind: "ORIGIN_PREFIX"},
-          {src_id: "asn:64512", dst_id: "saas:github", kind: "ANYCAST_SERVES"},
-        ],
-      },
-      internalNodes,
-    )
-    expect(forwardOriginLayout.nodes.map((n) => n.id)).toEqual([
-      "198.51.100.0/24",
-      "asn:64512",
-      "saas:github",
-    ])
-
-    // Healthy external nodes produce 0 alerts in WorldMapRenderer panel
-    const el = document.createElement("div")
-    const renderer = new WorldMapRenderer(el, vi.fn(), vi.fn())
-    renderer.horizonEgressPanel = document.createElement("section")
-    renderer.panel = document.createElement("div")
-    renderer.setSceneControl("god_view:set_topology_layers", {layers: {horizon_egress: true}})
-    renderer.setSceneControl("god_view:horizon_egress_data", payload)
-    expect(renderer.horizonEgressPanel.textContent).not.toContain("alerts")
-    expect(renderer.horizonEgressPanel.textContent).toContain("1 egress · 4 external · 5 links")
   })
 
   it("omits null avg_rtt_us/loss_pct from selection/tooltip and clears Horizon selection when horizon_egress toggles off", () => {
@@ -554,8 +594,11 @@ describe("horizon_egress_shared & rendering_horizon_egress_methods", () => {
     const unmeasuredEdge = {
       horizonEntityType: "edge",
       src_id: "sr:edge-rtr-01",
-      dst_id: "198.51.100.0/24",
+      dst_id: "asn:64513",
+      if_name: "et-0/0/2",
       kind: "EGRESSES_TO",
+      health: "unknown",
+      has_bmp_session_data: false,
       avg_rtt_us: null,
       loss_pct: null,
     }
@@ -570,7 +613,7 @@ describe("horizon_egress_shared & rendering_horizon_egress_methods", () => {
 
     ctx.registerLayerEvents()
     state.selectedHorizonEntity = unmeasuredEdge
-    state.hoveredHorizonKey = "horizon-edge:sr%3Aedge-rtr-01:198.51.100.0%2F24:EGRESSES_TO"
+    state.hoveredHorizonKey = "horizon-edge:sr%3Aedge-rtr-01:et-0%2F0%2F2:asn%3A64513:EGRESSES_TO"
 
     handlers["god_view:set_topology_layers"]({layers: {horizon_egress: false}})
     expect(state.topologyLayers.horizon_egress).toBe(false)
@@ -579,88 +622,41 @@ describe("horizon_egress_shared & rendering_horizon_egress_methods", () => {
     expect(details.classList.contains("hidden")).toBe(true)
   })
 
-  it("walks upstream AS_REL_PROVIDER (dst -> src) and shallow depth-1 AS_REL_PEER while blocking customer cones and transitive peers", () => {
+  it("consolidates zoomed-out upstream ASNs into expandable cluster bubbles and caps sibling fans at 6", () => {
     const internalNodes = [
-      {id: "sr:tonka-gw", position: [200, 300, 0], details: {device_uid: "sr:tonka-gw"}},
+      {id: "sr:edge-gw-01", position: [200, 300, 0], details: {device_uid: "sr:edge-gw-01"}},
     ]
-    const payload = {
-      max_hops: 4,
-      truncated: false,
-      egress_devices: [{id: "sr:tonka-gw", kind: "Device", label: "unifi.tonka.carverauto.dev", egress_source: "manual", port_speed_mbps: 1000}],
-      external_nodes: [
-        {id: "asn:10242", kind: "ASN", label: "US Internet Corp", asn: 10242, outage_state: "up"},
-        {id: "asn:64520", kind: "ASN", label: "Direct Peer", asn: 64520, outage_state: "up"},
-        {id: "asn:174", kind: "ASN", label: "Cogent Communications, Inc.", asn: 174, outage_state: "up"},
-        {id: "asn:3356", kind: "ASN", label: "Lumen", asn: 3356, outage_state: "up"},
-        {id: "asn:99001", kind: "ASN", label: "Downstream School District", asn: 99001, outage_state: "up"},
-        {id: "asn:15267", kind: "ASN", label: "702 Communications", asn: 15267, outage_state: "up"},
-        {id: "asn:209", kind: "ASN", label: "CenturyLink", asn: 209, outage_state: "up"},
-        {id: "ixp:14", kind: "IXP", label: "NYIIX", port_speed_mbps: 100000, outage_state: "up"},
-        {id: "saas:github", kind: "SaasTarget", label: "GitHub", outage_state: "up"},
-      ],
-      edges: [
-        {src_id: "sr:tonka-gw", dst_id: "asn:10242", kind: "EGRESSES_TO", egress_source: "manual", port_speed_mbps: 1000},
-        // provider -> customer orientation from Horizon (upstream)
-        {src_id: "asn:174", dst_id: "asn:10242", kind: "AS_REL_PROVIDER"},
-        {src_id: "asn:3356", dst_id: "asn:174", kind: "AS_REL_PROVIDER"},
-        // Direct ISP peer (depth 1 -> 2) is kept
-        {src_id: "asn:64520", dst_id: "asn:10242", kind: "AS_REL_PEER"},
-        // Downstream customer cone of asn:174 must NEVER be walked
-        {src_id: "asn:174", dst_id: "asn:99001", kind: "AS_REL_PROVIDER"},
-        // Transitive peers at depth >= 2 must NOT explode
-        {src_id: "asn:174", dst_id: "asn:15267", kind: "AS_REL_PEER"},
-        {src_id: "asn:209", dst_id: "asn:174", kind: "AS_REL_PEER"},
-        // IXP / SaaS off upstream transit stay reachable
-        {src_id: "asn:174", dst_id: "ixp:14", kind: "IXP_MEMBER"},
-        {src_id: "asn:174", dst_id: "saas:github", kind: "ANYCAST_SERVES"},
-      ],
-    }
-
-    const layout = buildHorizonEgressGraphLayout(payload, internalNodes, {mode: "cartesian"})
-    expect(layout.nodes.find((n) => n.id === "asn:10242")?.hopDepth).toBe(1)
-    expect(layout.nodes.find((n) => n.id === "asn:174")?.hopDepth).toBe(2)
-    expect(layout.nodes.find((n) => n.id === "asn:64520")?.hopDepth).toBe(2)
-    expect(layout.nodes.find((n) => n.id === "asn:3356")?.hopDepth).toBe(3)
-    expect(layout.nodes.find((n) => n.id === "ixp:14")?.hopDepth).toBe(3)
-    expect(layout.nodes.find((n) => n.id === "saas:github")?.hopDepth).toBe(3)
-    expect(layout.nodes.find((n) => n.id === "asn:99001")).toBeUndefined()
-    expect(layout.nodes.find((n) => n.id === "asn:15267")).toBeUndefined()
-    expect(layout.nodes.find((n) => n.id === "asn:209")).toBeUndefined()
-    expect(layout.edges).toHaveLength(6)
-  })
-
-  it("consolidates zoomed-out external topology into expandable numbered cluster bubbles and caps sibling fans at 6", () => {
-    const internalNodes = [
-      {id: "sr:tonka-gw", position: [200, 300, 0], details: {device_uid: "sr:tonka-gw"}},
-    ]
-    const externalNodes = [
-      {id: "asn:10242", kind: "ASN", label: "US Internet Corp", asn: 10242, outage_state: "up"},
-      {id: "asn:174", kind: "ASN", label: "Cogent", asn: 174, outage_state: "up"},
-    ]
-    const edges = [
-      {src_id: "sr:tonka-gw", dst_id: "asn:10242", kind: "EGRESSES_TO", egress_source: "manual", port_speed_mbps: 1000},
-      {src_id: "asn:174", dst_id: "asn:10242", kind: "AS_REL_PROVIDER"},
-    ]
+    const externalNodes = []
+    const edges = []
     for (let i = 0; i < 8; i += 1) {
-      const id = `asn:6460${i}`
+      const asn = 64600 + i
+      const id = `asn:${asn}`
       externalNodes.push({
         id,
         kind: "ASN",
-        label: `Peer ${i}`,
-        asn: 64600 + i,
-        outage_state: i === 7 ? "outage" : "up",
+        label: `Upstream ${i}`,
+        asn,
+        health: i === 7 ? "down" : "healthy",
+        outage_state: i === 7 ? "outage" : "healthy",
       })
-      edges.push({src_id: "asn:10242", dst_id: id, kind: "AS_REL_PEER"})
+      edges.push({
+        src_id: "sr:edge-gw-01",
+        dst_id: id,
+        kind: "EGRESSES_TO",
+        if_name: `et-0/0/${i}`,
+        egress_source: "bmp",
+        egress_primary: true,
+        health: i === 7 ? "down" : "healthy",
+      })
     }
     const payload = {
-      max_hops: 4,
+      max_hops: 1,
       truncated: false,
-      egress_devices: [{id: "sr:tonka-gw", kind: "Device", label: "unifi.tonka.carverauto.dev", egress_source: "manual", port_speed_mbps: 1000}],
+      egress_devices: [{id: "sr:edge-gw-01", kind: "Device", label: "edge-gw-01", egress_source: "bmp", port_speed_mbps: 10000}],
       external_nodes: externalNodes,
       edges,
     }
 
-    // 1) Zoomed-out global/regional tier consolidates the whole cone into a single numbered cluster bubble
     const globalLayout = buildHorizonEgressGraphLayout(payload, internalNodes, {
       mode: "world",
       zoomTier: "global",
@@ -668,13 +664,12 @@ describe("horizon_egress_shared & rendering_horizon_egress_methods", () => {
     })
     expect(globalLayout.nodes).toHaveLength(1)
     expect(globalLayout.nodes[0].isCluster).toBe(true)
-    expect(globalLayout.nodes[0].clusterCount).toBe(10)
+    expect(globalLayout.nodes[0].clusterCount).toBe(8)
     expect(globalLayout.nodes[0].severity).toBe("outage")
-    expect(globalLayout.nodes[0].labelText).toContain("Internet (AS10242 · +9)")
+    expect(globalLayout.nodes[0].labelText).toContain("Internet (AS64600 · +7)")
     expect(globalLayout.edges).toHaveLength(1)
 
-    // 2) Clicking the cluster expands it, while tier-2 sibling fan (9 nodes) caps at 6 + "+3 more" cluster bubble
-    const clusterKey = horizonDeviceClusterKey("sr:tonka-gw")
+    const clusterKey = horizonDeviceClusterKey("sr:edge-gw-01")
     const expandedLayout = buildHorizonEgressGraphLayout(payload, internalNodes, {
       mode: "world",
       zoomTier: "global",
@@ -682,31 +677,29 @@ describe("horizon_egress_shared & rendering_horizon_egress_methods", () => {
       expandedClusters: [clusterKey],
       maxNodesPerTier: 6,
     })
-    const tier2Nodes = expandedLayout.nodes.filter((n) => n.hopDepth === 2)
-    expect(tier2Nodes).toHaveLength(7) // 6 top prioritized + 1 "+3 more" cluster bubble
-    expect(tier2Nodes.some((n) => n.id === "asn:64607")).toBe(true) // outage peer prioritized into top 6
-    const overflowBubble = tier2Nodes.find((n) => n.id === horizonTierClusterKey(2))
+    expect(expandedLayout.nodes).toHaveLength(7) // 6 prioritized + "+2 more"
+    expect(expandedLayout.nodes.some((n) => n.id === "asn:64607")).toBe(true) // down ASN prioritized into top 6
+    const overflowBubble = expandedLayout.nodes.find((n) => n.id === horizonTierClusterKey(1))
     expect(overflowBubble?.isCluster).toBe(true)
-    expect(overflowBubble?.label).toBe("+3 more")
+    expect(overflowBubble?.label).toBe("+2 more")
 
-    // 3) Clicking the "+3 more" tier cluster reveals all siblings
     const fullyExpanded = buildHorizonEgressGraphLayout(payload, internalNodes, {
       mode: "world",
       zoomTier: "local",
       worldOffset: 42,
-      expandedClusters: [clusterKey, horizonTierClusterKey(2)],
+      expandedClusters: [clusterKey, horizonTierClusterKey(1)],
       maxNodesPerTier: 6,
     })
-    expect(fullyExpanded.nodes).toHaveLength(10)
+    expect(fullyExpanded.nodes).toHaveLength(8)
   })
 
-  it("culls overlapping labels cleanly (including negative zoom), respects auto zoomTier, handles smooth zoom, and mounts panel at bottom-left", async () => {
+  it("culls overlapping labels cleanly (including negative zoom) and mounts WorldMapRenderer panel at bottom-left", async () => {
     const overlappingNodes = [
-      {id: "asn:1", hopDepth: 1, position: [100, 100, 0], labelText: "AS1 · Primary ISP", severity: "healthy", interactionKey: "k1"},
-      {id: "asn:2", hopDepth: 2, position: [105, 102, 0], labelText: "AS2 · Overlapping Peer", severity: "neutral", interactionKey: "k2"},
-      {id: "asn:3", hopDepth: 2, position: [300, 100, 0], labelText: "AS3 · Outage Transit", severity: "outage", interactionKey: "k3"},
-      {id: "asn:5", hopDepth: 1, position: [305, 102, 0], labelText: "AS5 · Healthy Neighbor", severity: "healthy", interactionKey: "k5"},
-      {id: "asn:4", hopDepth: 3, position: [560, 100, 0], labelText: "AS4 · Far Transit", severity: "neutral", interactionKey: "k4"},
+      {id: "asn:64501", hopDepth: 1, position: [100, 100, 0], labelText: "AS64501 · Primary ISP", severity: "healthy", interactionKey: "k1"},
+      {id: "asn:64502", hopDepth: 1, position: [105, 102, 0], labelText: "AS64502 · Overlapping Peer", severity: "neutral", interactionKey: "k2"},
+      {id: "asn:64503", hopDepth: 1, position: [300, 100, 0], labelText: "AS64503 · Outage Transit", severity: "outage", interactionKey: "k3"},
+      {id: "asn:64505", hopDepth: 1, position: [305, 102, 0], labelText: "AS64505 · Healthy Neighbor", severity: "healthy", interactionKey: "k5"},
+      {id: "asn:64504", hopDepth: 1, position: [560, 100, 0], labelText: "AS64504 · Far Transit", severity: "neutral", interactionKey: "k4"},
     ]
 
     const visible = selectVisibleHorizonLabels(overlappingNodes, {
@@ -716,24 +709,21 @@ describe("horizon_egress_shared & rendering_horizon_egress_methods", () => {
       hoveredKey: "k2",
     })
     const visibleIds = visible.map((n) => n.id)
-    // Focused hovered node (k2) beats healthy hop-1 (k1); outage node (k3) beats healthy hop-1 (k5); distant node (k4) stays visible
-    expect(visibleIds).toContain("asn:2")
-    expect(visibleIds).toContain("asn:3")
-    expect(visibleIds).toContain("asn:4")
-    expect(visibleIds).not.toContain("asn:1")
-    expect(visibleIds).not.toContain("asn:5")
+    expect(visibleIds).toContain("asn:64502")
+    expect(visibleIds).toContain("asn:64503")
+    expect(visibleIds).toContain("asn:64504")
+    expect(visibleIds).not.toContain("asn:64501")
+    expect(visibleIds).not.toContain("asn:64505")
 
-    // Negative zoom (-2 => worldPerPx = 4) scales collision boxes in both cartesian and world modes
     const cartesianZoomOut = selectVisibleHorizonLabels(
       [
-        {id: "asn:a", hopDepth: 1, position: [0, 0, 0], labelText: "AS100 · Alpha", severity: "healthy", interactionKey: "ka"},
-        {id: "asn:b", hopDepth: 1, position: [250, 0, 0], labelText: "AS200 · Beta", severity: "neutral", interactionKey: "kb"},
+        {id: "asn:64510", hopDepth: 1, position: [0, 0, 0], labelText: "AS64510 · Alpha", severity: "healthy", interactionKey: "ka"},
+        {id: "asn:64511", hopDepth: 1, position: [250, 0, 0], labelText: "AS64511 · Beta", severity: "neutral", interactionKey: "kb"},
       ],
       {mode: "cartesian", zoomTier: "local", zoom: -2},
     )
-    expect(cartesianZoomOut.map((n) => n.id)).toEqual(["asn:a"])
+    expect(cartesianZoomOut.map((n) => n.id)).toEqual(["asn:64510"])
 
-    // GodViewRenderer auto zoomMode resolves state.zoomTier ("global") into cluster consolidation
     const autoState = {
       zoomMode: "auto",
       zoomTier: "global",
@@ -752,9 +742,8 @@ describe("horizon_egress_shared & rendering_horizon_egress_methods", () => {
     ])
     expect(autoData.nodes).toHaveLength(1)
     expect(autoData.nodes[0].isCluster).toBe(true)
-    expect(autoData.nodes[0].labelText).toContain("Internet (198.51.100.0/24 · +2)")
+    expect(autoData.nodes[0].labelText).toContain("Internet (AS64512 · +1)")
 
-    // Mount real WorldMapRenderer DOM and verify bottom-left panel placement + native external device pick
     vi.stubGlobal("ResizeObserver", class {
       observe() {}
       disconnect() {}
@@ -772,7 +761,6 @@ describe("horizon_egress_shared & rendering_horizon_egress_methods", () => {
       renderer.setSceneControl("god_view:set_topology_layers", {layers: {horizon_egress: true}})
       renderer.setSceneControl("god_view:horizon_egress_data", sampleEgressPayload())
 
-      // Picking a native external device glyph in WorldTileLayer opens Horizon inspection panel
       await renderer.pick({
         sourceTile: {content: {key: worldTileKey, generation: 1, revision: "a".repeat(64)}},
         object: {id: "asn:64512", kind: "device", label: "Example Transit"},

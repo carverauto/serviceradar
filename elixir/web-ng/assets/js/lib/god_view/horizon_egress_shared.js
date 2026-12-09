@@ -69,8 +69,80 @@ export function formatLossPct(rawLoss) {
   return `${loss.toFixed(1)}%`
 }
 
+const VALID_EGRESS_HEALTH = new Set(["healthy", "degraded", "down", "unknown"])
+
+export function horizonEdgeHealth(entity) {
+  if (!entity || typeof entity !== "object") return "unknown"
+  const raw = String(entity.health || "").trim().toLowerCase()
+  if (VALID_EGRESS_HEALTH.has(raw)) return raw
+  const outage = String(entity.outage_state || "").trim().toLowerCase()
+  if (OUTAGE_STATES.has(outage) || DEGRADED_STATES.has(outage)) return "degraded"
+  return "unknown"
+}
+
+export function formatHorizonHealthSources(entity) {
+  if (!entity || typeof entity !== "object") return []
+  const lines = []
+  const sources = Array.isArray(entity.health_sources) ? entity.health_sources : []
+  let hasLiveBmp = entity.has_bmp_session_data === true
+
+  for (const src of sources) {
+    if (!src || typeof src !== "object") continue
+    if (src.kind === "bmp") {
+      const liveCount = Number(src.live_count || 0)
+      const upCount = Number(src.up_count || 0)
+      const totalCount = Number(src.total_count || 0)
+      const transition = typeof src.last_transition_at === "string" && src.last_transition_at.trim() !== ""
+        ? ` (last transition ${src.last_transition_at.trim()})`
+        : ""
+      if (liveCount > 0) {
+        hasLiveBmp = true
+        lines.push(`BMP session: ${src.state || "unknown"} (${upCount}/${liveCount} live up)${transition}`)
+      } else if (totalCount > 0) {
+        lines.push(`BMP session: router BMP connection unavailable (${totalCount} known)${transition}`)
+      }
+    } else if (src.kind === "horizon_outage") {
+      lines.push(`Horizon upstream outage: ${src.state || "active"}`)
+    } else if (src.kind === "horizon_prefix") {
+      const flags = []
+      if (src.rtbh_active === true) flags.push("RTBH active")
+      if (src.rpki_invalid === true) flags.push("RPKI invalid")
+      const prefixes = Array.isArray(src.prefixes) && src.prefixes.length > 0
+        ? ` on ${src.prefixes.join(", ")}`
+        : ""
+      lines.push(`Horizon prefix: ${flags.join(", ") || "adverse"}${prefixes}`)
+    }
+  }
+
+  if (entity.has_bmp_session_data === false || (!hasLiveBmp && entity.health !== undefined)) {
+    lines.push("No BGP session data available")
+  }
+
+  return lines
+}
+
+export function horizonEdgePathLabel(edge, routerLabel = null, asnLabel = null) {
+  if (!edge || typeof edge !== "object") return ""
+  const src =
+    (typeof routerLabel === "string" && routerLabel.trim()) ||
+    (typeof edge.srcNode?.label === "string" && edge.srcNode.label.trim()) ||
+    String(edge.src_id || "")
+  const dst =
+    (typeof asnLabel === "string" && asnLabel.trim()) ||
+    (edge.dstNode ? horizonNodeDisplayLabel(edge.dstNode) : "") ||
+    String(edge.dst_id || "")
+  const iface = typeof edge.if_name === "string" ? edge.if_name.trim() : ""
+  return iface ? `${src} → ${iface} → ${dst}` : `${src} → ${dst}`
+}
+
 export function horizonSeverity(entity) {
   if (!entity || typeof entity !== "object") return "neutral"
+  const health = String(entity.health || "").trim().toLowerCase()
+  if (health === "down") return "outage"
+  if (health === "degraded") return "degraded"
+  if (health === "healthy") return "healthy"
+  if (health === "unknown") return "unknown"
+
   const outage = String(entity.outage_state || "").trim().toLowerCase()
   const rpki = String(entity.rpki_state || "").trim().toLowerCase()
   const rtbh = entity.rtbh_active === true
@@ -85,7 +157,7 @@ export function horizonSeverity(entity) {
 }
 
 export function horizonSeverityRank(severity) {
-  if (severity === "outage") return 3
+  if (severity === "outage" || severity === "down") return 3
   if (severity === "degraded") return 2
   if (severity === "healthy") return 1
   return 0
@@ -94,11 +166,17 @@ export function horizonSeverityRank(severity) {
 export function horizonEntityBadges(entity) {
   if (!entity || typeof entity !== "object") return []
   const badges = []
+  const health = String(entity.health || "").trim().toLowerCase()
+  if (health === "down") badges.push("[DOWN]")
+  else if (health === "degraded") badges.push("[DEGRADED]")
+  else if (health === "healthy") badges.push("[HEALTHY]")
+  else if (health === "unknown") badges.push("[UNKNOWN]")
+
   const outage = String(entity.outage_state || "").trim().toLowerCase()
   const rpki = String(entity.rpki_state || "").trim().toLowerCase()
 
-  if (OUTAGE_STATES.has(outage)) badges.push("[OUTAGE]")
-  else if (DEGRADED_STATES.has(outage)) badges.push("[DEGRADED]")
+  if (OUTAGE_STATES.has(outage) && !badges.includes("[OUTAGE]")) badges.push("[OUTAGE]")
+  else if (DEGRADED_STATES.has(outage) && !badges.includes("[DEGRADED]")) badges.push("[DEGRADED]")
 
   if (rpki === "invalid") badges.push("[RPKI INVALID]")
   if (entity.rtbh_active === true) badges.push("[RTBH]")
@@ -197,7 +275,7 @@ export function horizonInspectUrl(entity, connectedNodes = []) {
 }
 
 export function horizonSeverityColor(severity, visual = null, alpha = 235) {
-  if (severity === "outage") {
+  if (severity === "outage" || severity === "down") {
     const base = visual?.nodeRoot || [255, 42, 122]
     return [base[0], base[1], base[2], alpha]
   }
@@ -209,15 +287,25 @@ export function horizonSeverityColor(severity, visual = null, alpha = 235) {
     const base = visual?.nodeHealthy || [0, 230, 118]
     return [base[0], base[1], base[2], alpha]
   }
+  if (severity === "unknown") {
+    return [148, 163, 184, alpha]
+  }
   return [56, 189, 248, alpha]
 }
 
 export function horizonEdgeColor(edge, visual = null, selected = false) {
   const alpha = selected ? 255 : 210
+  const health = String(edge?.health || "").trim().toLowerCase()
+  if (health === "down") return horizonSeverityColor("down", visual, alpha)
+  if (health === "degraded") return horizonSeverityColor("degraded", visual, alpha)
+  if (health === "healthy") return horizonSeverityColor("healthy", visual, alpha)
+  if (health === "unknown") return horizonSeverityColor("unknown", visual, selected ? 255 : 190)
   if (edge?.severity === "outage") return horizonSeverityColor("outage", visual, alpha)
   if (edge?.severity === "degraded") return horizonSeverityColor("degraded", visual, alpha)
+  if (edge?.severity === "healthy") return horizonSeverityColor("healthy", visual, alpha)
   const source = String(edge?.egress_source || "").trim().toLowerCase()
   if (source === "manual") return [20, 184, 166, alpha]
+  if (source === "bmp") return [56, 189, 248, alpha]
   if (source === "automagic" || source === "prefix_origin") return [96, 165, 250, selected ? 255 : 195]
   return [100, 181, 246, selected ? 255 : 185]
 }
@@ -290,127 +378,56 @@ export function buildHorizonEgressGraphLayout(rawData, sceneNodes, options = {})
     return {nodes: [], edges: [], pulseNodes: [], deviceLookup}
   }
 
+  // Render only directly connected upstream ASN nodes (no probe sites, traceroute hops,
+  // IXPs, facilities, anycast PoPs, SaaS targets, prefixes, or multi-hop ASNs beyond upstream).
   const externalNodeById = new Map()
   for (const extNode of data.external_nodes) {
     const id = typeof extNode?.id === "string" ? extNode.id.trim() : ""
-    if (id) externalNodeById.set(id, extNode)
+    const kind = String(extNode?.kind || "").trim()
+    if (id && kind === "ASN") externalNodeById.set(id, extNode)
   }
 
-  const neighborsById = new Map()
-  const addNeighbor = (fromId, toId, kind) => {
-    if (!neighborsById.has(fromId)) neighborsById.set(fromId, [])
-    const list = neighborsById.get(fromId)
-    if (!list.some((entry) => entry.toId === toId && entry.kind === kind)) {
-      list.push({toId, kind})
-    }
-  }
-  for (const edge of data.edges) {
-    const src = typeof edge?.src_id === "string" ? edge.src_id.trim() : ""
-    const dst = typeof edge?.dst_id === "string" ? edge.dst_id.trim() : ""
-    if (!src || !dst) continue
-    const kind = String(edge?.kind || "").trim().toUpperCase()
-    if (kind === "AS_REL_PROVIDER") {
-      // Horizon writes AS_REL_PROVIDER as provider -> customer (src -> dst);
-      // walk ONLY upstream from customer (dst) to provider (src) — never down into customer cones.
-      addNeighbor(dst, src, kind)
-    } else if (kind === "AS_REL_PEER") {
-      addNeighbor(src, dst, kind)
-      addNeighbor(dst, src, kind)
-    } else {
-      addNeighbor(src, dst, kind)
-      // external_reads.rs emits ORIGIN_PREFIX as asn -> prefix, and non-anchor external
-      // edges may connect bidirectionally; traverse reverse edges without crossing anchors.
-      if (kind === "ORIGIN_PREFIX" || !matchedAnchors.has(src)) {
-        addNeighbor(dst, src, kind)
-      }
-    }
-  }
-
-  // BFS from matched egress devices to find reachable external nodes and hop depth.
-  const hopDepthById = new Map()
+  const directEgressEdges = []
   const parentAnchorsById = new Map()
   const anchorIdsById = new Map()
   const firstParentById = new Map()
-  const queue = []
 
-  for (const [devId, anchor] of matchedAnchors.entries()) {
-    hopDepthById.set(devId, 0)
-    parentAnchorsById.set(devId, [anchor.position])
-    anchorIdsById.set(devId, [devId])
-    queue.push(devId)
-  }
+  for (const edge of data.edges) {
+    const src = typeof edge?.src_id === "string" ? edge.src_id.trim() : ""
+    const dst = typeof edge?.dst_id === "string" ? edge.dst_id.trim() : ""
+    const kind = String(edge?.kind || "EGRESSES_TO").trim().toUpperCase()
+    if (!src || !dst || kind !== "EGRESSES_TO") continue
+    const anchor = matchedAnchors.get(src)
+    if (!anchor || !externalNodeById.has(dst)) continue
 
-  let head = 0
-  while (head < queue.length) {
-    const currentId = queue[head++]
-    const currentDepth = hopDepthById.get(currentId) ?? 0
-    const neighbors = neighborsById.get(currentId) || []
+    directEgressEdges.push(edge)
+    if (!parentAnchorsById.has(dst)) parentAnchorsById.set(dst, [])
+    const anchors = parentAnchorsById.get(dst)
+    if (!anchors.includes(anchor.position)) anchors.push(anchor.position)
 
-    for (const {toId: nextId, kind} of neighbors) {
-      if (!nextId || matchedAnchors.has(nextId) || !externalNodeById.has(nextId)) continue
-      // Only traverse direct ISP peers (depth 1 -> 2), never explode transitive peers at depth >= 2.
-      if (kind === "AS_REL_PEER" && currentDepth >= 2) continue
+    if (!anchorIdsById.has(dst)) anchorIdsById.set(dst, [])
+    const anchorIds = anchorIdsById.get(dst)
+    if (!anchorIds.includes(src)) anchorIds.push(src)
 
-      const nextDepth = currentDepth + 1
-      const existingDepth = hopDepthById.get(nextId)
-      if (existingDepth !== undefined && nextDepth > existingDepth) continue
-
-      const anchors = parentAnchorsById.get(currentId) || []
-      const anchorIds = anchorIdsById.get(currentId) || []
-      if (existingDepth === undefined || nextDepth < existingDepth) {
-        hopDepthById.set(nextId, nextDepth)
-        parentAnchorsById.set(nextId, [...anchors])
-        anchorIdsById.set(nextId, [...anchorIds])
-        firstParentById.set(nextId, currentId)
-        queue.push(nextId)
-      } else {
-        const existingAnchors = parentAnchorsById.get(nextId) || []
-        for (const anchorPos of anchors) {
-          if (!existingAnchors.includes(anchorPos)) existingAnchors.push(anchorPos)
-        }
-        const existingAnchorIds = anchorIdsById.get(nextId) || []
-        for (const aid of anchorIds) {
-          if (!existingAnchorIds.includes(aid)) existingAnchorIds.push(aid)
-        }
-      }
-    }
-  }
-
-  // Mark nodes that bridge to higher-tier nodes or non-ASN high-signal targets so they survive tier caps.
-  const bridgeParentIds = new Set()
-  for (const [childId, parentId] of firstParentById.entries()) {
-    if (externalNodeById.has(parentId)) {
-      bridgeParentIds.add(parentId)
-    }
-    const childNode = externalNodeById.get(childId)
-    if (childNode && childNode.kind !== "ASN" && externalNodeById.has(parentId)) {
-      bridgeParentIds.add(parentId)
-    }
+    if (!firstParentById.has(dst)) firstParentById.set(dst, src)
   }
 
   const reachableExternal = []
   for (const [id, extNode] of externalNodeById.entries()) {
-    const depth = hopDepthById.get(id)
-    if (depth === undefined || depth < 1) continue
-    const anchors = parentAnchorsById.get(id) || []
+    const anchors = parentAnchorsById.get(id)
+    if (!anchors || anchors.length === 0) continue
     const anchorIds = anchorIdsById.get(id) || []
-    const anchorX =
-      anchors.length > 0
-        ? anchors.reduce((sum, pos) => sum + pos[0], 0) / anchors.length
-        : 0
-    const anchorY =
-      anchors.length > 0
-        ? anchors.reduce((sum, pos) => sum + pos[1], 0) / anchors.length
-        : 0
+    const anchorX = anchors.reduce((sum, pos) => sum + pos[0], 0) / anchors.length
+    const anchorY = anchors.reduce((sum, pos) => sum + pos[1], 0) / anchors.length
     reachableExternal.push({
       extNode,
       id,
-      depth,
+      depth: 1,
       anchorX,
       anchorY,
       anchorId: anchorIds[0] || null,
       parentId: firstParentById.get(id) || null,
-      isBridge: bridgeParentIds.has(id),
+      isBridge: false,
     })
   }
 
@@ -648,7 +665,7 @@ export function buildHorizonEgressGraphLayout(rawData, sceneNodes, options = {})
     }
   }
 
-  for (const edge of [...data.edges, ...syntheticEdges]) {
+  for (const edge of [...directEgressEdges, ...syntheticEdges]) {
     const srcId = typeof edge?.src_id === "string" ? edge.src_id.trim() : ""
     const dstId = typeof edge?.dst_id === "string" ? edge.dst_id.trim() : ""
     if (!srcId || !dstId) continue
@@ -663,20 +680,31 @@ export function buildHorizonEgressGraphLayout(rawData, sceneNodes, options = {})
     if (!srcPos || !dstPos) continue
 
     const kind = String(edge.kind || "EGRESSES_TO").toUpperCase()
-    const interactionKey = [
-      "horizon-edge",
-      encodeURIComponent(srcId),
-      encodeURIComponent(dstId),
-      encodeURIComponent(kind),
-    ].join(":")
+    const ifName = typeof edge?.if_name === "string" ? edge.if_name.trim() : ""
+    const interactionKey = ifName
+      ? [
+          "horizon-edge",
+          encodeURIComponent(srcId),
+          encodeURIComponent(ifName),
+          encodeURIComponent(dstId),
+          encodeURIComponent(kind),
+        ].join(":")
+      : [
+          "horizon-edge",
+          encodeURIComponent(srcId),
+          encodeURIComponent(dstId),
+          encodeURIComponent(kind),
+        ].join(":")
     if (seenEdgeKeys.has(interactionKey)) continue
     seenEdgeKeys.add(interactionKey)
 
-    const edgeSeverity = pickWorstSeverity(
-      horizonSeverity(edge),
-      srcExt?.severity || "neutral",
-      dstExt?.severity || "neutral",
-    )
+    const edgeSeverity = edge?.health
+      ? horizonSeverity(edge)
+      : pickWorstSeverity(
+          horizonSeverity(edge),
+          srcExt?.severity || "neutral",
+          dstExt?.severity || "neutral",
+        )
 
     const edgeRecord = {
       ...edge,
@@ -702,7 +730,7 @@ export function buildHorizonEgressGraphLayout(rawData, sceneNodes, options = {})
       const info = deviceLookup.get(srcId)
       if (info) {
         info.edges.push(edgeRecord)
-        info.connectedNodes.push(dstExt)
+        if (!info.connectedNodes.includes(dstExt)) info.connectedNodes.push(dstExt)
       }
       addConnected(dstId, srcAnchor.device)
     }
@@ -710,7 +738,7 @@ export function buildHorizonEgressGraphLayout(rawData, sceneNodes, options = {})
       const info = deviceLookup.get(dstId)
       if (info) {
         info.edges.push(edgeRecord)
-        info.connectedNodes.push(srcExt)
+        if (!info.connectedNodes.includes(srcExt)) info.connectedNodes.push(srcExt)
       }
       addConnected(srcId, dstAnchor.device)
     }
@@ -846,59 +874,31 @@ export function selectVisibleHorizonLabels(nodes, options = {}) {
 
 export function horizonDeviceChains(rawData, maxItemsPerDevice = 6) {
   const data = normalizeHorizonEgressData(rawData)
-  const nodesById = new Map(data.external_nodes.map((node) => [node.id, node]))
-  const anchorIds = new Set(
-    data.egress_devices.map((d) => String(d?.id || "").trim()).filter(Boolean),
+  const nodesById = new Map(
+    data.external_nodes
+      .filter((node) => String(node?.kind || "").trim() === "ASN")
+      .map((node) => [node.id, node]),
   )
-
-  const neighborsById = new Map()
-  const addNeighbor = (fromId, toId, kind, edge) => {
-    if (!neighborsById.has(fromId)) neighborsById.set(fromId, [])
-    const list = neighborsById.get(fromId)
-    if (!list.some((entry) => entry.toId === toId && entry.kind === kind)) {
-      list.push({toId, kind, edge})
-    }
-  }
-
-  for (const edge of data.edges) {
-    const src = typeof edge?.src_id === "string" ? edge.src_id.trim() : ""
-    const dst = typeof edge?.dst_id === "string" ? edge.dst_id.trim() : ""
-    if (!src || !dst) continue
-    const kind = String(edge?.kind || "").trim().toUpperCase()
-    if (kind === "AS_REL_PROVIDER") {
-      addNeighbor(dst, src, kind, edge)
-    } else if (kind === "AS_REL_PEER") {
-      addNeighbor(src, dst, kind, edge)
-      addNeighbor(dst, src, kind, edge)
-    } else {
-      addNeighbor(src, dst, kind, edge)
-      if (kind === "ORIGIN_PREFIX" || !anchorIds.has(src)) {
-        addNeighbor(dst, src, kind, edge)
-      }
-    }
-  }
 
   const chains = new Map()
   for (const device of data.egress_devices) {
     const devId = String(device?.id || "").trim()
     if (!devId) continue
-    const visited = new Set([devId])
-    const queue = [{id: devId, depth: 0}]
+    const seen = new Set()
     const chain = []
-    let head = 0
-    while (head < queue.length && chain.length < maxItemsPerDevice) {
-      const current = queue[head++]
-      const neighbors = neighborsById.get(current.id) || []
-      for (const {toId, kind, edge} of neighbors) {
-        if (visited.has(toId) || anchorIds.has(toId)) continue
-        if (kind === "AS_REL_PEER" && current.depth >= 2) continue
-        const ext = nodesById.get(toId)
-        if (!ext) continue
-        visited.add(toId)
-        chain.push({ext, edge, depth: current.depth + 1})
-        queue.push({id: toId, depth: current.depth + 1})
-        if (chain.length >= maxItemsPerDevice) break
-      }
+    for (const edge of data.edges) {
+      if (chain.length >= maxItemsPerDevice) break
+      const src = typeof edge?.src_id === "string" ? edge.src_id.trim() : ""
+      const dst = typeof edge?.dst_id === "string" ? edge.dst_id.trim() : ""
+      const kind = String(edge?.kind || "EGRESSES_TO").trim().toUpperCase()
+      if (src !== devId || kind !== "EGRESSES_TO") continue
+      const ext = nodesById.get(dst)
+      if (!ext) continue
+      const iface = typeof edge?.if_name === "string" ? edge.if_name.trim() : ""
+      const key = `${src}|${iface}|${dst}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      chain.push({ext, edge, depth: 1})
     }
     chains.set(devId, chain)
   }

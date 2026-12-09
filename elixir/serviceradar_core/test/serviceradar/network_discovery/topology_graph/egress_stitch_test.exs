@@ -163,39 +163,217 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitchTest do
         Enum.find(plan.edges, &(&1.src_id == "sr:gw-manual" and &1.dst_id == "asn:64512"))
 
       assert manual_asn.egress_source == "manual"
+      assert manual_asn.egress_primary == true
       assert manual_asn.port_speed_mbps == 10_000
       assert manual_asn.if_name == "xe-0/0/0"
       assert manual_asn.if_index == 10
       assert manual_asn.ingestor == "egress_stitch_v1"
 
-      # Vantage matched both manually and by IP
-      assert Enum.any?(
-               plan.edges,
-               &(&1.src_id == "sr:gw-manual" and &1.dst_id == "vantage:van-1")
-             )
-
+      # Manual vantage target still resolves when configured, while IP vantage
+      # fallback does not override an explicit manual upstream ASN.
       assert Enum.any?(
                plan.edges,
                &(&1.src_id == "sr:gw-manual" and &1.dst_id == "vantage:van-missing")
              )
 
-      # Automagic router picked up both IPv6 interface -> asn:64514 (10G) and device/agent IPv4 -> asn:64512
+      # Prefix-origin router picked up both IPv6 interface -> asn:64514 (10G) and device/agent IPv4 -> asn:64512
       auto_v6 = Enum.find(plan.edges, &(&1.src_id == "sr:gw-auto" and &1.dst_id == "asn:64514"))
-      assert auto_v6.egress_source == "automagic"
+      assert auto_v6.egress_source == "prefix_origin"
+      assert auto_v6.egress_primary == true
       assert auto_v6.port_speed_mbps == 10_000
 
       auto_v4 = Enum.find(plan.edges, &(&1.src_id == "sr:gw-auto" and &1.dst_id == "asn:64512"))
-      assert auto_v4.egress_source == "automagic"
+      assert auto_v4.egress_source == "prefix_origin"
+      assert auto_v4.egress_primary == true
 
       # Firewall tags fallback resolved asn:64599 and normalized van-1 -> vantage:van-1
       fw_asn = Enum.find(plan.edges, &(&1.src_id == "sr:fw-tags" and &1.dst_id == "asn:64599"))
       assert fw_asn.egress_source == "manual"
+      assert fw_asn.egress_primary == true
       assert fw_asn.port_speed_mbps == 2500
 
       assert Enum.any?(plan.edges, &(&1.src_id == "sr:fw-tags" and &1.dst_id == "vantage:van-1"))
 
       # Internal RFC1918 switch must not produce any egress edges
       refute Enum.any?(plan.edges, &(&1.src_id == "sr:internal-switch"))
+    end
+
+    test "applies manual > bmp > prefix_origin precedence, aggregates sessions per (interface, ASN), and preserves down BMP edges" do
+      targets = %{
+        "prefixes" => [
+          %{"id" => "198.51.100.0/24", "asn" => 64_590},
+          %{"id" => "203.0.113.0/24", "asn" => 64_591}
+        ],
+        "asns" => [
+          %{"id" => "asn:64501", "asn" => 64_501}
+        ],
+        "vantages" => []
+      }
+
+      candidates = %{
+        devices: [
+          %{uid: "sr:rtr-1", ip: "192.0.2.1", type: "router", type_id: 12, tags: %{}},
+          %{uid: "sr:rtr-2", ip: "192.0.2.2", type: "router", type_id: 12, tags: %{}}
+        ],
+        interfaces: [
+          # Interface 1: manual ASN 64501 + BMP sessions to 64501 (same) and 64500 (other)
+          # + covering prefix (64590)
+          %{
+            device_id: "sr:rtr-1",
+            interface_uid: "if-1",
+            if_name: "et-0/0/0",
+            if_index: 1,
+            ip_addresses: ["198.51.100.10"],
+            classifications: ["wan"],
+            speed_bps: 10_000_000_000,
+            if_speed: nil,
+            metadata: %{}
+          },
+          # Interface 2 on same router: BMP only (no manual), IPv4 + IPv6 to ASN 64500
+          # and one down session to ASN 64502, plus covering prefix (64591) that must NOT
+          # produce a prefix_origin edge.
+          %{
+            device_id: "sr:rtr-1",
+            interface_uid: "if-2",
+            if_name: "et-0/0/1",
+            if_index: 2,
+            ip_addresses: ["203.0.113.10"],
+            classifications: ["wan"],
+            speed_bps: 10_000_000_000,
+            if_speed: nil,
+            metadata: %{}
+          },
+          # Interface on rtr-2: BMP only with NO covering Horizon prefix; unmatched/ambiguous session ignored.
+          %{
+            device_id: "sr:rtr-2",
+            interface_uid: "if-3",
+            if_name: "xe-0/0/0",
+            if_index: 3,
+            ip_addresses: ["10.0.1.1"],
+            classifications: ["wan"],
+            speed_bps: 1_000_000_000,
+            if_speed: nil,
+            metadata: %{}
+          }
+        ],
+        interface_settings: [
+          %{
+            device_id: "sr:rtr-1",
+            interface_uid: "if-1",
+            internet_egress: true,
+            egress_upstream_asn: 64_501,
+            egress_vantage_id: nil,
+            egress_port_speed_mbps: 25_000
+          }
+        ],
+        bmp_sessions: [
+          # Same ASN as manual on if-1 -> collapses onto single manual primary edge
+          %{
+            device_uid: "sr:rtr-1",
+            interface_uid: "if-1",
+            peer_asn: 64_501,
+            state: "up",
+            confidence: "live",
+            interface_join_status: "matched"
+          },
+          # Different ASN from manual on if-1 -> secondary bmp edge
+          %{
+            device_uid: "sr:rtr-1",
+            interface_uid: "if-1",
+            peer_asn: 64_500,
+            state: "up",
+            confidence: "live",
+            interface_join_status: "matched"
+          },
+          # Two sessions (e.g. IPv4 + IPv6) to ASN 64500 on if-2 -> single primary bmp edge
+          %{
+            device_uid: "sr:rtr-1",
+            interface_uid: "if-2",
+            peer_asn: 64_500,
+            state: "up",
+            confidence: "live",
+            interface_join_status: "matched"
+          },
+          %{
+            device_uid: "sr:rtr-1",
+            interface_uid: "if-2",
+            peer_asn: 64_500,
+            state: "down",
+            confidence: "live",
+            interface_join_status: "matched"
+          },
+          # Down/unknown session to ASN 64502 on if-2 -> still produces primary bmp edge until retired
+          %{
+            device_uid: "sr:rtr-1",
+            interface_uid: "if-2",
+            peer_asn: 64_502,
+            state: "down",
+            confidence: "unknown",
+            interface_join_status: "matched"
+          },
+          # BMP session without Horizon prefix coverage on rtr-2
+          %{
+            device_uid: "sr:rtr-2",
+            interface_uid: "if-3",
+            peer_asn: 64_505,
+            state: "up",
+            confidence: "live",
+            interface_join_status: "matched"
+          },
+          # Ambiguous join must not create an edge
+          %{
+            device_uid: "sr:rtr-2",
+            interface_uid: "if-3",
+            peer_asn: 64_506,
+            state: "up",
+            confidence: "live",
+            interface_join_status: "ambiguous"
+          }
+        ],
+        agents: []
+      }
+
+      plan =
+        EgressStitch.plan_egress_stitches(candidates, targets, now_iso: "2026-11-27T12:00:00Z")
+
+      # Missing ASN anchors created on demand for BMP upstreams
+      assert Enum.map(plan.nodes, & &1.id) == ["asn:64500", "asn:64502", "asn:64505"]
+
+      # Covering prefixes still attached for health/status evaluation
+      assert {"sr:rtr-1/et-0/0/0", "198.51.100.0/24"} in plan.prefix_attachments
+      assert {"sr:rtr-1/et-0/0/1", "203.0.113.0/24"} in plan.prefix_attachments
+
+      # Exact edge set: one edge per (interface, upstream ASN), no prefix_origin edges when manual/bmp applies
+      edge_summary =
+        Enum.map(plan.edges, fn e ->
+          {e.src_id, e.if_name, e.dst_id, e.egress_source, e.egress_primary}
+        end)
+
+      assert edge_summary == [
+               {"sr:rtr-1", "et-0/0/0", "asn:64500", "bmp", false},
+               {"sr:rtr-1", "et-0/0/0", "asn:64501", "manual", true},
+               {"sr:rtr-1", "et-0/0/1", "asn:64500", "bmp", true},
+               {"sr:rtr-1", "et-0/0/1", "asn:64502", "bmp", true},
+               {"sr:rtr-2", "xe-0/0/0", "asn:64505", "bmp", true}
+             ]
+
+      # Per-interface link keys keep both et-0/0/0 and et-0/0/1 edges to asn:64500 distinct
+      assert "EGRESSES_TO|sr:rtr-1|asn:64500|et-0/0/0|" in plan.keep_link_keys
+      assert "EGRESSES_TO|sr:rtr-1|asn:64500|et-0/0/1|" in plan.keep_link_keys
+      assert length(plan.keep_link_keys) == 5
+
+      # Retiring the last session behind (if-2, asn:64502) removes that edge
+      retired_plan =
+        EgressStitch.plan_egress_stitches(
+          %{
+            candidates
+            | bmp_sessions: Enum.reject(candidates.bmp_sessions, &(&1.peer_asn == 64_502))
+          },
+          targets,
+          now_iso: "2026-11-27T12:00:00Z"
+        )
+
+      refute Enum.any?(retired_plan.edges, &(&1.dst_id == "asn:64502"))
     end
   end
 

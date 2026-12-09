@@ -15,10 +15,13 @@ import {WORLD_EXTENT, WORLD_TILE_SIZE, MAX_TILE_BYTES} from "./world_tile_decode
 import {readBoundedBody, topologyTarget, worldExchange, worldJson, worldJsonParams} from "./world_http"
 import {clearPlanLocation, readPlanLocation, planLocationURL} from "../spatial_location"
 import {
+  formatHorizonHealthSources,
   formatLossPct,
   formatPortSpeedMbps,
   formatRttUs,
   horizonDeviceChains,
+  horizonEdgeHealth,
+  horizonEdgePathLabel,
   horizonEntityBadges,
   horizonInspectUrl,
   horizonNodeDisplayLabel,
@@ -747,14 +750,21 @@ export default class WorldMapRenderer {
         const chain = chains.get(devId) || []
         for (const {ext, edge} of chain) {
           const row = element("div", "flex items-center justify-between gap-2 text-[11px]")
-          const badges = horizonEntityBadges(ext)
+          const badges = horizonEntityBadges(edge?.health ? edge : ext)
           const edgeSpeed = formatPortSpeedMbps(edge?.port_speed_mbps)
           if (edgeSpeed && !badges.includes(edgeSpeed)) badges.push(edgeSpeed)
-          row.append(element("span", "truncate", [horizonNodeDisplayLabel(ext), ...badges].join(" ")))
+          const edgeLabel = edge?.if_name
+            ? `${edge.if_name} → ${horizonNodeDisplayLabel(ext)}`
+            : horizonNodeDisplayLabel(ext)
+          row.append(element("span", "truncate", [edgeLabel, ...badges].join(" ")))
           const inspect = element("a", "link link-primary shrink-0 font-semibold", "Inspect")
           inspect.href = horizonInspectUrl(ext)
           row.append(inspect)
           card.append(row)
+          const sources = formatHorizonHealthSources(edge || ext)
+          if (sources.length > 0) {
+            card.append(element("div", "text-[10px] text-sr-muted", sources.join(" · ")))
+          }
         }
         list.append(card)
       }
@@ -773,10 +783,20 @@ export default class WorldMapRenderer {
     const badges = horizonEntityBadges(object)
     if (badges.length > 0) content.push(element("p", "mt-1 font-mono text-xs", badges.join(" ")))
     if (isEdge) {
-      content.push(element("p", "mt-1 text-xs text-sr-muted", `${object.src_id} → ${object.dst_id}`))
+      content.push(element("p", "mt-1 text-xs text-sr-muted", horizonEdgePathLabel(object)))
+    }
+    if (object?.health) {
+      content.push(element("p", "mt-1 text-xs", `Health: ${horizonEdgeHealth(object)}`))
+    }
+    for (const sourceLine of formatHorizonHealthSources(object)) {
+      content.push(element("p", "mt-0.5 text-xs text-sr-muted", sourceLine))
     }
     const meta = []
-    if (object?.egress_source) meta.push(`source: ${object.egress_source}`)
+    if (object?.egress_source) {
+      const role =
+        object.egress_primary === true ? "primary" : object.egress_primary === false ? "secondary" : ""
+      meta.push(`source: ${role ? `${object.egress_source} (${role})` : object.egress_source}`)
+    }
     const speed = formatPortSpeedMbps(object?.port_speed_mbps)
     if (speed) meta.push(speed)
     const rtt = formatRttUs(object?.avg_rtt_us)

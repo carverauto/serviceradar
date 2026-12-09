@@ -256,6 +256,7 @@ defmodule ServiceRadar.Dgraph.ExternalTopology do
       if_name: get_str(edge, :if_name),
       if_index: get_int(edge, :if_index),
       egress_source: get_str(edge, :egress_source),
+      egress_primary: get_bool(edge, :egress_primary),
       ingestor: ingestor,
       last_seen: get_str(edge, :last_seen) || to_string(fallback_seen),
       ttl_secs: if(ingestor == "egress_stitch_v1", do: ttl_secs, else: ttl_secs || default_ttl),
