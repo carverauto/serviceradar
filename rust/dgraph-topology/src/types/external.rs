@@ -449,3 +449,71 @@ pub struct ExternalEgressTargetsResult {
     pub asns: Vec<ExternalNodeRef>,
     pub vantages: Vec<ExternalNodeRef>,
 }
+
+/// Phase of the online out-of-set external topology prune sweep.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExternalPrunePhase {
+    ExternalEdges,
+    Prefixes,
+    ExternalNodes,
+}
+
+impl ExternalPrunePhase {
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "external_edges" => Some(Self::ExternalEdges),
+            "prefixes" => Some(Self::Prefixes),
+            "external_nodes" => Some(Self::ExternalNodes),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ExternalEdges => "external_edges",
+            Self::Prefixes => "prefixes",
+            Self::ExternalNodes => "external_nodes",
+        }
+    }
+}
+
+/// One scanned external entity candidate returned to Elixir for delete-time
+/// egress-set membership verification.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExternalPruneItem {
+    pub uid: String,
+    pub uid_num: u64,
+    pub phase: ExternalPrunePhase,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub entity_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asn: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ingestor: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub src_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub src_is_internal: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dst_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dst_kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dst_asn: Option<i64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attached_iface_uids: Vec<String>,
+}
+
+/// Bounded UID-paginated scan page for the online out-of-set external prune sweep.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExternalPrunePage {
+    pub phase: ExternalPrunePhase,
+    pub items: Vec<ExternalPruneItem>,
+    pub next_after_uid: u64,
+    pub has_more: bool,
+}

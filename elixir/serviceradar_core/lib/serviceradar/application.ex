@@ -150,6 +150,10 @@ defmodule ServiceRadar.Application do
         # which admission runs once per ingest batch.
         alert_peer_readiness_child(),
 
+        # Long-lived ETS owners for Horizon upstream resolution and egress rollout gate caches.
+        ServiceRadar.Integrations.HorizonUpstream,
+        ServiceRadar.NetworkDiscovery.TopologyGraph.EgressRolloutGate,
+
         # Event batcher for high-frequency NATS events
         event_batcher_child(),
 

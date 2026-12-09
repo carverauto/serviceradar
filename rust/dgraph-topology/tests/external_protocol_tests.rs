@@ -3,7 +3,8 @@ use std::sync::{Arc, Mutex};
 
 use dgraph_topology::{
     EGRESS_STITCH_INGESTOR, ExternalEdgeKind, ExternalEdgeWrite, ExternalNodeKind,
-    ExternalNodeWrite, ExternalSnapshotWrite, ExternalStatusPatch, TopologyClient,
+    ExternalNodeWrite, ExternalPrunePhase, ExternalSnapshotWrite, ExternalStatusPatch,
+    TopologyClient,
 };
 use proto_dgraph::api;
 use proto_dgraph::api::dgraph_server::{Dgraph, DgraphServer};
@@ -21,6 +22,8 @@ struct MockExternalDgraph {
     queries: Vec<String>,
     /// Every committed `set_json` object, in commit order.
     sets: Vec<Value>,
+    /// Every committed `delete_json` object, in commit order.
+    deletes: Vec<Value>,
     next_uid: u64,
     next_ts: u64,
     /// Latency added to every request, to model a slow Alpha.
@@ -114,6 +117,9 @@ impl MockExternalDgraph {
         }
         if req.query.contains("edges(func: type(TopologyEdge)") {
             return self.handle_spof_edges(&req.query);
+        }
+        if req.query.contains("items(func: ") {
+            return self.handle_prune_scan(&req.query);
         }
         if req.query.contains("q(func: uid(") {
             return self.handle_hop_expand(&req.query);
@@ -450,8 +456,10 @@ impl MockExternalDgraph {
             if !m.delete_json.is_empty()
                 && let Ok(Value::Array(items)) = serde_json::from_slice::<Value>(&m.delete_json)
             {
-                let remove: HashSet<String> = items
+                self.deletes.extend(items.iter().cloned());
+                let remove_whole: HashSet<String> = items
                     .iter()
+                    .filter(|v| v.as_object().is_some_and(|m| m.len() == 1))
                     .filter_map(|v| {
                         v.get("uid")
                             .and_then(Value::as_str)
@@ -459,10 +467,77 @@ impl MockExternalDgraph {
                     })
                     .collect();
                 self.edges
-                    .retain(|e| !e["uid"].as_str().is_some_and(|u| remove.contains(u)));
+                    .retain(|e| !e["uid"].as_str().is_some_and(|u| remove_whole.contains(u)));
+                self.nodes
+                    .retain(|n| !n["uid"].as_str().is_some_and(|u| remove_whole.contains(u)));
+                self.prefix_links
+                    .retain(|p| !p["uid"].as_str().is_some_and(|u| remove_whole.contains(u)));
             }
         }
         Ok(ok_json(json!({})))
+    }
+
+    fn handle_prune_scan(&self, query: &str) -> Result<api::Response, Status> {
+        let first = parse_arg_usize(query, "first:").unwrap_or(500);
+        let after = parse_arg_hex(query, "after:").unwrap_or(0);
+        if query.contains("func: eq(topo.kind, [") {
+            let mut rows: Vec<Value> = self
+                .edges
+                .iter()
+                .filter(|e| {
+                    let kind = e.get("topo.kind").and_then(Value::as_str).unwrap_or("");
+                    matches!(
+                        kind,
+                        "EGRESSES_TO"
+                            | "BORDER_HANDOFF"
+                            | "TRACEROUTE_HOP"
+                            | "AS_REL_PROVIDER"
+                            | "AS_REL_PEER"
+                            | "IXP_MEMBER"
+                            | "ANYCAST_SERVES"
+                    ) && parse_uid_hex(&e["uid"]) > after
+                })
+                .cloned()
+                .collect();
+            rows.sort_by_key(|e| parse_uid_hex(&e["uid"]));
+            rows.truncate(first);
+            Ok(ok_json(json!({ "items": rows })))
+        } else if query.contains("func: type(Prefix)") {
+            let external_only = query.contains("has(prefix.last_seen)")
+                || query.contains("has(prefix.expires_at)")
+                || query.contains("gt(prefix.asn, 0)");
+            let mut rows: Vec<Value> = self
+                .nodes
+                .iter()
+                .filter(|n| {
+                    n.get("prefix.cidr").is_some()
+                        && parse_uid_hex(&n["uid"]) > after
+                        && (!external_only || is_external_prefix(n))
+                })
+                .map(|n| {
+                    let mut row = n.clone();
+                    if let Some(link) = self.prefix_links.iter().find(|p| p["uid"] == n["uid"])
+                        && let Some(rev) = link.get("~iface.prefixes")
+                    {
+                        row["~iface.prefixes"] = rev.clone();
+                    }
+                    row
+                })
+                .collect();
+            rows.sort_by_key(|n| parse_uid_hex(&n["uid"]));
+            rows.truncate(first);
+            Ok(ok_json(json!({ "items": rows })))
+        } else {
+            let mut rows: Vec<Value> = self
+                .nodes
+                .iter()
+                .filter(|n| n.get("ext.id").is_some() && parse_uid_hex(&n["uid"]) > after)
+                .cloned()
+                .collect();
+            rows.sort_by_key(|n| parse_uid_hex(&n["uid"]));
+            rows.truncate(first);
+            Ok(ok_json(json!({ "items": rows })))
+        }
     }
 
     fn handle_hop_expand(&self, query: &str) -> Result<api::Response, Status> {
@@ -485,7 +560,18 @@ impl MockExternalDgraph {
                     .filter(|s| !s.is_empty())
                     .collect()
             });
+        let prefix_delete_filter = query.contains("@filter(type(Prefix) AND (");
         for uid in uids {
+            if prefix_delete_filter {
+                let matches = self
+                    .nodes
+                    .iter()
+                    .find(|n| n["uid"].as_str() == Some(uid))
+                    .is_some_and(|n| n.get("prefix.cidr").is_some() && is_external_prefix(n));
+                if !matches {
+                    continue;
+                }
+            }
             let out_edges: Vec<Value> = self
                 .edges
                 .iter()
@@ -499,36 +585,30 @@ impl MockExternalDgraph {
                 })
                 .cloned()
                 .collect();
-            let in_egress_only = query.contains(
-                "~topo.dst @filter(NOT eq(topo.stale, true) AND eq(topo.kind, [\"EGRESSES_TO\", \"BORDER_HANDOFF\"]))",
-            );
-            let in_asn_rel_only = query.contains(
-                "~topo.dst @filter(NOT eq(topo.stale, true) AND eq(topo.kind, [\"AS_REL_PROVIDER\", \"AS_REL_PEER\"]))",
-            );
-            let in_provider_only = query.contains(
-                "~topo.dst @filter(NOT eq(topo.stale, true) AND eq(topo.kind, [\"AS_REL_PROVIDER\"]))",
-            );
+            let dst_clause = query
+                .split_once("~topo.dst")
+                .and_then(|(_, r)| r.split_once('{'))
+                .map_or("", |(head, _)| head);
+            let allowed_in_kinds: Option<Vec<String>> = dst_clause
+                .split_once("eq(topo.kind, [")
+                .and_then(|(_, r)| r.split_once(']'))
+                .map(|(list, _)| {
+                    list.split(',')
+                        .map(|part| part.trim().trim_matches('"').to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect()
+                });
             let has_in_clause = query.contains("~topo.dst");
             let in_edges: Vec<Value> = if has_in_clause {
                 self.edges
                     .iter()
                     .filter(|e| {
                         edge_end_uid(e, "topo.dst") == Some(uid)
-                            && (!in_egress_only
-                                || matches!(
-                                    e.get("topo.kind").and_then(Value::as_str),
-                                    Some("EGRESSES_TO" | "BORDER_HANDOFF")
-                                ))
-                            && (!in_asn_rel_only
-                                || matches!(
-                                    e.get("topo.kind").and_then(Value::as_str),
-                                    Some("AS_REL_PROVIDER" | "AS_REL_PEER")
-                                ))
-                            && (!in_provider_only
-                                || matches!(
-                                    e.get("topo.kind").and_then(Value::as_str),
-                                    Some("AS_REL_PROVIDER")
-                                ))
+                            && allowed_in_kinds.as_ref().is_none_or(|kinds| {
+                                e.get("topo.kind")
+                                    .and_then(Value::as_str)
+                                    .is_some_and(|k| kinds.iter().any(|allowed| allowed == k))
+                            })
                     })
                     .cloned()
                     .collect()
@@ -780,6 +860,15 @@ fn matches_prune(exp: Option<&str>, last_seen: Option<&str>, now: &str, fallback
         Some(e) => e < now,
         None => last_seen.is_some_and(|l| l < fallback),
     }
+}
+
+fn is_external_prefix(node: &Value) -> bool {
+    node.get("prefix.last_seen").is_some()
+        || node.get("prefix.expires_at").is_some()
+        || node
+            .get("prefix.asn")
+            .and_then(Value::as_i64)
+            .is_some_and(|asn| asn > 0)
 }
 
 fn edge_end_uid<'a>(edge: &'a Value, key: &str) -> Option<&'a str> {
@@ -1166,7 +1255,11 @@ async fn egress_stitch_traverses_all_four_modes_and_preserves_port_speed_mbps() 
     assert_eq!(egress.egress_devices[0].id, "sr:gw-01");
     assert_eq!(egress.egress_devices[0].egress_source, "manual");
     assert_eq!(egress.egress_devices[0].port_speed_mbps, Some(10_000));
-    assert!(egress.external_nodes.iter().any(|n| n.id == "saas:app-1"));
+    assert!(egress.external_nodes.iter().any(|n| n.id == "asn:64512"));
+    assert!(
+        !egress.external_nodes.iter().any(|n| n.id == "saas:app-1"),
+        "non-egress SaaS targets must not be expanded by query_egress_topology"
+    );
 
     let targets = client
         .query_external_egress_targets(100)
@@ -1432,33 +1525,35 @@ async fn egress_topology_ignores_external_border_handoffs_before_device_egresses
 }
 
 #[tokio::test]
-async fn egress_topology_traverses_upstream_provider_and_peer_edges_via_rev_dst() {
+async fn egress_topology_returns_only_direct_upstream_asns_and_excludes_non_projected_kinds() {
     let dev = json!({
         "uid": "0x1",
         "dgraph.type": ["Device"],
-        "device.id": "sr:tonka-gw",
-        "device.hostname": "unifi.tonka.carverauto.dev"
+        "device.id": "sr:edge-gw",
+        "device.hostname": "edge-gw.example.net"
     });
-    let asn10242 = ext_node("0x2", "asn:10242", "ASN", Some(10_242));
-    let asn174 = ext_node("0x3", "asn:174", "ASN", Some(174));
-    let asn3356 = ext_node("0x4", "asn:3356", "ASN", Some(3356));
+    let asn64501 = ext_node("0x2", "asn:64501", "ASN", Some(64_501));
+    let asn64502 = ext_node("0x3", "asn:64502", "ASN", Some(64_502));
+    let asn64503 = ext_node("0x4", "asn:64503", "ASN", Some(64_503));
     let asn64520 = ext_node("0x5", "asn:64520", "ASN", Some(64_520));
-    let asn64521 = ext_node("0x6", "asn:64521", "ASN", Some(64_521));
     let ixp = ext_node("0x7", "ixp:14", "IXP", None);
-    let saas = ext_node("0x8", "saas:github", "SaasTarget", None);
+    let saas = ext_node("0x8", "saas:app-1", "SaasTarget", None);
+    let vantage = ext_node("0x9", "vantage:probe-1", "Vantage", None);
 
     let (client, _shared, task) = start_mock(MockExternalDgraph {
         edges: vec![
-            topo_edge("0x10", "EGRESSES_TO", dev, asn10242.clone()),
-            // Horizon stores AS_REL_PROVIDER as provider -> customer (upstream -> downstream)
-            topo_edge("0x11", "AS_REL_PROVIDER", asn174.clone(), asn10242.clone()),
-            topo_edge("0x12", "AS_REL_PROVIDER", asn3356, asn174.clone()),
-            // Direct ISP (depth == 0) peers in both directions
-            topo_edge("0x13", "AS_REL_PEER", asn64520, asn10242.clone()),
-            topo_edge("0x14", "AS_REL_PEER", asn10242, asn64521),
-            // Upstream IXP & monitored SaaS targets stay reachable
-            topo_edge("0x15", "IXP_MEMBER", asn174.clone(), ixp),
-            topo_edge("0x16", "ANYCAST_SERVES", asn174, saas),
+            topo_edge("0x10", "EGRESSES_TO", dev.clone(), asn64501.clone()),
+            topo_edge("0x11", "EGRESSES_TO", dev, vantage),
+            topo_edge(
+                "0x12",
+                "AS_REL_PROVIDER",
+                asn64502.clone(),
+                asn64501.clone(),
+            ),
+            topo_edge("0x13", "AS_REL_PROVIDER", asn64503, asn64502.clone()),
+            topo_edge("0x14", "AS_REL_PEER", asn64520, asn64501),
+            topo_edge("0x15", "IXP_MEMBER", asn64502.clone(), ixp),
+            topo_edge("0x16", "ANYCAST_SERVES", asn64502, saas),
         ],
         ..Default::default()
     })
@@ -1470,104 +1565,147 @@ async fn egress_topology_traverses_upstream_provider_and_peer_edges_via_rev_dst(
         .expect("egress topology");
 
     let ext_ids: BTreeSet<&str> = res.external_nodes.iter().map(|n| n.id.as_str()).collect();
-    assert!(ext_ids.contains("asn:10242"));
-    assert!(ext_ids.contains("asn:174"));
-    assert!(ext_ids.contains("asn:3356"));
-    assert!(ext_ids.contains("asn:64520"));
-    assert!(ext_ids.contains("asn:64521"));
-    assert!(ext_ids.contains("ixp:14"));
-    assert!(ext_ids.contains("saas:github"));
-
-    assert!(res.edges.iter().any(|e| {
-        e.kind == "AS_REL_PROVIDER" && e.src_id == "asn:174" && e.dst_id == "asn:10242"
-    }));
-    assert!(res.edges.iter().any(|e| {
-        e.kind == "AS_REL_PROVIDER" && e.src_id == "asn:3356" && e.dst_id == "asn:174"
-    }));
-    assert!(res.edges.iter().any(|e| {
-        e.kind == "AS_REL_PEER" && e.src_id == "asn:64520" && e.dst_id == "asn:10242"
-    }));
+    assert_eq!(ext_ids, BTreeSet::from(["asn:64501"]));
+    assert_eq!(res.edges.len(), 1);
+    assert_eq!(res.edges[0].kind, "EGRESSES_TO");
+    assert_eq!(res.edges[0].dst_id, "asn:64501");
 
     task.abort();
 }
 
 #[tokio::test]
-async fn egress_topology_blocks_provider_customer_cones_and_caps_shallow_peers() {
-    let dev = json!({
-        "uid": "0x1",
-        "dgraph.type": ["Device"],
-        "device.id": "sr:tonka-gw",
-        "device.hostname": "unifi.tonka.carverauto.dev"
+async fn scan_and_delete_external_prune_items_paginates_and_detaches_prefixes() {
+    let dev = json!({"uid": "0x1", "dgraph.type": ["Device"], "device.id": "sr:edge-01"});
+    let asn_keep = ext_node("0x2", "asn:64500", "ASN", Some(64_500));
+    let asn_drop = ext_node("0x3", "asn:64599", "ASN", Some(64_599));
+    let vantage = ext_node("0x4", "vantage:probe-01", "Vantage", None);
+    let pfx_drop = json!({
+        "uid": "0x5",
+        "dgraph.type": ["Prefix"],
+        "prefix.cidr": "198.51.100.0/24",
+        "prefix.asn": 64_599
     });
-    let asn10242 = ext_node("0x2", "asn:10242", "ASN", Some(10_242));
-    let asn174 = ext_node("0x3", "asn:174", "ASN", Some(174));
-    let downstream_customer = ext_node("0x4", "asn:99001", "ASN", Some(99_001));
-    let upstream_transitive_peer = ext_node("0x5", "asn:15267", "ASN", Some(15_267));
-    let upstream_rev_peer = ext_node("0x6", "asn:209", "ASN", Some(209));
-    let saas = ext_node("0x7", "saas:github", "SaasTarget", None);
+    let pfx_internal = json!({
+        "uid": "0x6",
+        "dgraph.type": ["Prefix"],
+        "prefix.cidr": "10.0.0.0/24",
+        "prefix.family": "ipv4"
+    });
+    let pfx_link = json!({
+        "uid": "0x5",
+        "prefix.cidr": "198.51.100.0/24",
+        "~iface.prefixes": [{"uid": "0x20"}]
+    });
+    let pfx_internal_link = json!({
+        "uid": "0x6",
+        "prefix.cidr": "10.0.0.0/24",
+        "~iface.prefixes": [{"uid": "0x20"}]
+    });
+    let edge_keep = topo_edge("0x10", "EGRESSES_TO", dev, asn_keep.clone());
+    let edge_drop = topo_edge(
+        "0x11",
+        "AS_REL_PROVIDER",
+        asn_drop.clone(),
+        asn_keep.clone(),
+    );
+    let edge_canon = topo_edge(
+        "0x12",
+        "CANONICAL_TOPOLOGY",
+        asn_keep.clone(),
+        asn_drop.clone(),
+    );
 
-    let mut edges = vec![
-        topo_edge("0x10", "EGRESSES_TO", dev, asn10242.clone()),
-        topo_edge("0x11", "AS_REL_PROVIDER", asn174.clone(), asn10242.clone()),
-        // Downstream customer cone of asn:174 must NEVER be traversed
-        topo_edge(
-            "0x12",
-            "AS_REL_PROVIDER",
-            asn174.clone(),
-            downstream_customer,
-        ),
-        // Transitive peers of upstream asn:174 (depth >= 1) must NEVER explode
-        topo_edge(
-            "0x13",
-            "AS_REL_PEER",
-            asn174.clone(),
-            upstream_transitive_peer,
-        ),
-        topo_edge("0x14", "AS_REL_PEER", upstream_rev_peer, asn174.clone()),
-        topo_edge("0x15", "ANYCAST_SERVES", asn174, saas),
-    ];
-
-    // 10 shallow peers on asn:10242 (cap = 8), with one outage peer at the end of list
-    for idx in 0..9 {
-        let uid = format!("0x10{idx}");
-        let id = format!("asn:6460{idx}");
-        let peer = ext_node(&uid, &id, "ASN", Some(64_600 + i64::from(idx)));
-        let edge_uid = format!("0x20{idx}");
-        edges.push(topo_edge(&edge_uid, "AS_REL_PEER", asn10242.clone(), peer));
-    }
-    let mut outage_peer = ext_node("0x199", "asn:64699", "ASN", Some(64_699));
-    outage_peer["ext.outage_state"] = json!("outage");
-    edges.push(topo_edge("0x299", "AS_REL_PEER", asn10242, outage_peer));
-
-    let (client, _shared, task) = start_mock(MockExternalDgraph {
-        edges,
+    let (client, shared, task) = start_mock(MockExternalDgraph {
+        nodes: vec![asn_keep, asn_drop, vantage, pfx_drop, pfx_internal],
+        edges: vec![edge_keep, edge_drop, edge_canon],
+        prefix_links: vec![pfx_link, pfx_internal_link],
         ..Default::default()
     })
     .await;
 
-    let res = client
-        .query_egress_topology(4, 200)
+    // 1. Scan external edges with pagination (page_size = 1); internal CANONICAL_TOPOLOGY is skipped.
+    let page1 = client
+        .scan_external_prune_page(ExternalPrunePhase::ExternalEdges, 0, 1)
         .await
-        .expect("egress topology");
+        .expect("edge page 1");
+    assert_eq!(page1.items.len(), 1);
+    assert_eq!(page1.items[0].uid, "0x10");
+    assert_eq!(page1.items[0].src_is_internal, Some(true));
+    assert!(page1.has_more);
 
-    let ext_ids: BTreeSet<&str> = res.external_nodes.iter().map(|n| n.id.as_str()).collect();
-    assert!(ext_ids.contains("asn:10242"));
-    assert!(ext_ids.contains("asn:174"));
-    assert!(ext_ids.contains("saas:github"));
+    let page2 = client
+        .scan_external_prune_page(ExternalPrunePhase::ExternalEdges, page1.next_after_uid, 2)
+        .await
+        .expect("edge page 2");
+    assert_eq!(page2.items.len(), 1);
+    assert_eq!(page2.items[0].uid, "0x11");
+    assert_eq!(page2.items[0].kind.as_deref(), Some("AS_REL_PROVIDER"));
+    assert!(!page2.has_more);
+
+    // 2. Scan prefixes and verify attached interface UIDs are reported.
+    let pfx_page = client
+        .scan_external_prune_page(ExternalPrunePhase::Prefixes, 0, 10)
+        .await
+        .expect("prefix page");
+    assert_eq!(pfx_page.items.len(), 1);
+    assert_eq!(
+        pfx_page.items[0].entity_id.as_deref(),
+        Some("198.51.100.0/24")
+    );
+    assert_eq!(pfx_page.items[0].attached_iface_uids, vec!["0x20"]);
+
+    // 3. Delete out-of-set prefix and verify iface.prefixes detach + prefix delete emitted together,
+    // while a mapper-written internal prefix is ignored even if passed directly.
+    let deleted_pfx = client
+        .delete_external_prune_items(
+            ExternalPrunePhase::Prefixes,
+            &["0x5".to_string(), "0x6".to_string()],
+        )
+        .await
+        .expect("delete prefix");
+    assert_eq!(deleted_pfx, 1);
+
+    let deleted_nodes = client
+        .delete_external_prune_items(
+            ExternalPrunePhase::ExternalNodes,
+            &["0x3".to_string(), "0x4".to_string()],
+        )
+        .await
+        .expect("delete nodes");
+    assert_eq!(deleted_nodes, 2);
+
+    // 4. Reject invalid UIDs without mutating Dgraph.
     assert!(
-        !ext_ids.contains("asn:99001"),
-        "downstream customer cone leaked: {ext_ids:?}"
+        client
+            .delete_external_prune_items(
+                ExternalPrunePhase::ExternalNodes,
+                &["not-a-uid".to_string()]
+            )
+            .await
+            .is_err()
+    );
+
+    let guard = shared.lock().expect("lock");
+    assert!(
+        guard
+            .deletes
+            .iter()
+            .any(|d| d["uid"] == "0x20" && d["iface.prefixes"][0]["uid"] == "0x5"),
+        "prefix delete must detach iface.prefixes first: {:?}",
+        guard.deletes
     );
     assert!(
-        !ext_ids.contains("asn:15267") && !ext_ids.contains("asn:209"),
-        "transitive upstream peers leaked: {ext_ids:?}"
+        guard.edges.iter().any(|e| e["uid"] == "0x12"),
+        "internal CANONICAL_TOPOLOGY edge must never be deleted"
     );
     assert!(
-        ext_ids.contains("asn:64699"),
-        "outage peer must be prioritized under per-node peer cap: {ext_ids:?}"
+        guard.nodes.iter().any(|n| n["uid"] == "0x6"),
+        "mapper-written internal prefix node must never be deleted"
     );
-    let peer_count = res.edges.iter().filter(|e| e.kind == "AS_REL_PEER").count();
-    assert_eq!(peer_count, 8, "shallow peers must be capped at 8");
+    assert!(
+        guard.prefix_links.iter().any(|p| p["uid"] == "0x6"),
+        "mapper-written internal prefix attachment must never be detached"
+    );
 
     task.abort();
 }

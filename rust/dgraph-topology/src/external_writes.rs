@@ -30,12 +30,17 @@ use crate::errors::TopologyError;
 use crate::external_diff::{DesiredEntity, Row, uid_list_contains};
 use crate::schema::{EGRESS_STITCH_INGESTOR, HORIZON_INGESTOR};
 use crate::types::{
-    ExternalEdgeWrite, ExternalNodeKind, ExternalNodeWrite, ExternalSnapshotWrite,
-    ExternalStatusPatch, ExternalUpsertStats,
+    ExternalEdgeWrite, ExternalNodeKind, ExternalNodeWrite, ExternalPruneItem, ExternalPrunePage,
+    ExternalPrunePhase, ExternalSnapshotWrite, ExternalStatusPatch, ExternalUpsertStats,
 };
 
 const UPSERT_CHUNK_SIZE: usize = 500;
 const AGE_PAGE_SIZE: usize = 4096;
+const MAX_PRUNE_SCAN_PAGE_SIZE: usize = 500;
+const EXTERNAL_EDGE_KINDS_DQL: &str = "\"EGRESSES_TO\", \"BORDER_HANDOFF\", \"TRACEROUTE_HOP\", \
+    \"AS_REL_PROVIDER\", \"AS_REL_PEER\", \"IXP_MEMBER\", \"ANYCAST_SERVES\"";
+const EXTERNAL_PREFIX_FILTER_DQL: &str =
+    "has(prefix.last_seen) OR has(prefix.expires_at) OR gt(prefix.asn, 0)";
 /// Default TTL (15 minutes) used as a fallback against `last_seen` only when
 /// `expires_at` is absent on an external node or edge.
 pub const DEFAULT_EXTERNAL_TTL_SECS: i64 = 900;
@@ -201,6 +206,297 @@ impl TopologyClient {
                 .await
                 .map_err(|err| TopologyError::from_dgraph(&err))?;
             deleted += chunk.len();
+        }
+        Ok(deleted)
+    }
+
+    /// Scan one UID-paginated page of external entities for the online
+    /// out-of-set prune sweep. Never touches internal `Device`, `Interface`,
+    /// `HopNode`, `CANONICAL_TOPOLOGY`, or `MTR_PATH` records.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TopologyError`] if a Dgraph read fails or returns malformed JSON.
+    pub async fn scan_external_prune_page(
+        &self,
+        phase: ExternalPrunePhase,
+        after_uid: u64,
+        page_size: usize,
+    ) -> Result<ExternalPrunePage, TopologyError> {
+        let limit = page_size.clamp(1, MAX_PRUNE_SCAN_PAGE_SIZE);
+        let cursor = if after_uid == 0 {
+            String::new()
+        } else {
+            format!(", after: {after_uid:#x}")
+        };
+        let mut txn = self.dgraph().new_read_only_txn();
+        match phase {
+            ExternalPrunePhase::ExternalEdges => {
+                let query = format!(
+                    "{{\n  items(func: eq(topo.kind, [{EXTERNAL_EDGE_KINDS_DQL}]), first: {limit}{cursor}) {{\n    uid\n    topo.kind\n    topo.link_key\n    topo.ingestor\n    topo.border_asn\n    topo.src {{ uid device.id ext.id ext.kind prefix.cidr }}\n    topo.dst {{ uid device.id ext.id ext.kind ext.asn prefix.cidr }}\n  }}\n}}"
+                );
+                let resp = txn
+                    .query(&query)
+                    .await
+                    .map_err(|err| TopologyError::from_dgraph(&err))?;
+                let parsed: PruneEdgePageBlock = serde_json::from_slice(resp.json())
+                    .map_err(|err| TopologyError::Serde(err.to_string()))?;
+                let raw_count = parsed.items.len();
+                let mut next = after_uid;
+                let mut items = Vec::with_capacity(raw_count);
+                for row in parsed.items {
+                    next = next_uid(&row.uid, next)?;
+                    let src = row.src.first();
+                    let dst = row.dst.first();
+                    let src_is_internal = src.map(|n| n.device_id.is_some());
+                    let src_id = src.and_then(PruneEndpointRow::canonical_id);
+                    let dst_id = dst.and_then(PruneEndpointRow::canonical_id);
+                    let dst_kind = dst.and_then(|n| {
+                        n.ext_kind
+                            .clone()
+                            .or_else(|| n.prefix_cidr.as_ref().map(|_| "Prefix".to_string()))
+                            .or_else(|| n.device_id.as_ref().map(|_| "Device".to_string()))
+                    });
+                    let dst_asn = dst.and_then(|n| n.ext_asn);
+                    items.push(ExternalPruneItem {
+                        uid: row.uid,
+                        uid_num: next,
+                        phase,
+                        entity_id: row.link_key,
+                        kind: row.kind,
+                        asn: row.border_asn,
+                        ingestor: row.ingestor,
+                        src_id,
+                        src_is_internal,
+                        dst_id,
+                        dst_kind,
+                        dst_asn,
+                        attached_iface_uids: Vec::new(),
+                    });
+                }
+                Ok(ExternalPrunePage {
+                    phase,
+                    items,
+                    next_after_uid: next,
+                    has_more: raw_count >= limit,
+                })
+            }
+            ExternalPrunePhase::Prefixes => {
+                let query = format!(
+                    "{{\n  items(func: type(Prefix), first: {limit}{cursor}) @filter({EXTERNAL_PREFIX_FILTER_DQL}) {{\n    uid\n    prefix.cidr\n    prefix.asn\n    ~iface.prefixes {{ uid }}\n  }}\n}}"
+                );
+                let resp = txn
+                    .query(&query)
+                    .await
+                    .map_err(|err| TopologyError::from_dgraph(&err))?;
+                let parsed: PrunePrefixPageBlock = serde_json::from_slice(resp.json())
+                    .map_err(|err| TopologyError::Serde(err.to_string()))?;
+                let raw_count = parsed.items.len();
+                let mut next = after_uid;
+                let mut items = Vec::with_capacity(raw_count);
+                for row in parsed.items {
+                    next = next_uid(&row.uid, next)?;
+                    let attached_iface_uids = row
+                        .rev_ifaces
+                        .into_iter()
+                        .map(|iface| iface.uid)
+                        .filter(|uid| !uid.is_empty())
+                        .collect();
+                    items.push(ExternalPruneItem {
+                        uid: row.uid,
+                        uid_num: next,
+                        phase,
+                        entity_id: row.cidr,
+                        kind: Some("Prefix".to_string()),
+                        asn: row.asn,
+                        ingestor: None,
+                        src_id: None,
+                        src_is_internal: None,
+                        dst_id: None,
+                        dst_kind: None,
+                        dst_asn: None,
+                        attached_iface_uids,
+                    });
+                }
+                Ok(ExternalPrunePage {
+                    phase,
+                    items,
+                    next_after_uid: next,
+                    has_more: raw_count >= limit,
+                })
+            }
+            ExternalPrunePhase::ExternalNodes => {
+                let query = format!(
+                    "{{\n  items(func: has(ext.id), first: {limit}{cursor}) {{\n    uid\n    ext.id\n    ext.kind\n    ext.asn\n  }}\n}}"
+                );
+                let resp = txn
+                    .query(&query)
+                    .await
+                    .map_err(|err| TopologyError::from_dgraph(&err))?;
+                let parsed: PruneNodePageBlock = serde_json::from_slice(resp.json())
+                    .map_err(|err| TopologyError::Serde(err.to_string()))?;
+                let raw_count = parsed.items.len();
+                let mut next = after_uid;
+                let mut items = Vec::with_capacity(raw_count);
+                for row in parsed.items {
+                    next = next_uid(&row.uid, next)?;
+                    items.push(ExternalPruneItem {
+                        uid: row.uid,
+                        uid_num: next,
+                        phase,
+                        entity_id: row.ext_id,
+                        kind: row.ext_kind,
+                        asn: row.ext_asn,
+                        ingestor: None,
+                        src_id: None,
+                        src_is_internal: None,
+                        dst_id: None,
+                        dst_kind: None,
+                        dst_asn: None,
+                        attached_iface_uids: Vec::new(),
+                    });
+                }
+                Ok(ExternalPrunePage {
+                    phase,
+                    items,
+                    next_after_uid: next,
+                    has_more: raw_count >= limit,
+                })
+            }
+        }
+    }
+
+    /// Delete confirmed out-of-set external entity UIDs for `phase`.
+    ///
+    /// - `ExternalEdges`: deletes each edge node UID.
+    /// - `Prefixes`: detaches any `iface.prefixes` references pointing to each
+    ///   target prefix UID and deletes the `Prefix` node in the same transaction.
+    /// - `ExternalNodes`: deletes any remaining external `TopologyEdge` nodes
+    ///   referencing each target external node UID and deletes the node itself.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TopologyError`] if any UID is invalid or a Dgraph transaction fails.
+    pub async fn delete_external_prune_items(
+        &self,
+        phase: ExternalPrunePhase,
+        uids: &[String],
+    ) -> Result<usize, TopologyError> {
+        let mut valid_uids = BTreeSet::new();
+        for raw in uids {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if parse_valid_uid(trimmed).is_none() {
+                return Err(TopologyError::InvalidValue(format!(
+                    "invalid Dgraph uid for external prune delete: {trimmed}"
+                )));
+            }
+            valid_uids.insert(trimmed.to_string());
+        }
+        if valid_uids.is_empty() {
+            return Ok(0);
+        }
+
+        let ordered: Vec<String> = valid_uids.into_iter().collect();
+        let mut deleted = 0usize;
+        for chunk in ordered.chunks(UPSERT_CHUNK_SIZE) {
+            match phase {
+                ExternalPrunePhase::ExternalEdges => {
+                    let deletes: Vec<Value> =
+                        chunk.iter().map(|uid| json!({ "uid": uid })).collect();
+                    let payload = serde_json::to_vec(&deletes)
+                        .map_err(|err| TopologyError::Serde(err.to_string()))?;
+                    let mut txn = self.dgraph().new_txn();
+                    txn.mutate(Mutation::new().delete_json(payload).commit_now())
+                        .await
+                        .map_err(|err| TopologyError::from_dgraph(&err))?;
+                    deleted += chunk.len();
+                }
+                ExternalPrunePhase::Prefixes => {
+                    let uid_list = chunk.join(", ");
+                    let query = format!(
+                        "{{\n  q(func: uid({uid_list})) @filter(type(Prefix) AND ({EXTERNAL_PREFIX_FILTER_DQL})) {{\n    uid\n    ~iface.prefixes {{ uid }}\n  }}\n}}"
+                    );
+                    let mut txn = self.dgraph().new_txn();
+                    let resp = txn
+                        .query(&query)
+                        .await
+                        .map_err(|err| TopologyError::from_dgraph(&err))?;
+                    let block: PrefixDeleteRefsBlock = serde_json::from_slice(resp.json())
+                        .map_err(|err| TopologyError::Serde(err.to_string()))?;
+                    let mut deletes: Vec<Value> = Vec::new();
+                    let mut count = 0usize;
+                    for row in block.q {
+                        if row.uid.is_empty() {
+                            continue;
+                        }
+                        for iface in row.rev_ifaces {
+                            if !iface.uid.is_empty() {
+                                deletes.push(json!({
+                                    "uid": iface.uid,
+                                    "iface.prefixes": [{ "uid": row.uid }]
+                                }));
+                            }
+                        }
+                        deletes.push(json!({ "uid": row.uid }));
+                        count += 1;
+                    }
+                    if deletes.is_empty() {
+                        txn.discard()
+                            .await
+                            .map_err(|err| TopologyError::from_dgraph(&err))?;
+                    } else {
+                        let payload = serde_json::to_vec(&deletes)
+                            .map_err(|err| TopologyError::Serde(err.to_string()))?;
+                        txn.mutate(Mutation::new().delete_json(payload).commit_now())
+                            .await
+                            .map_err(|err| TopologyError::from_dgraph(&err))?;
+                        deleted += count;
+                    }
+                }
+                ExternalPrunePhase::ExternalNodes => {
+                    let uid_list = chunk.join(", ");
+                    let query = format!(
+                        "{{\n  q(func: uid({uid_list})) @filter(has(ext.id)) {{\n    uid\n    ~topo.src @filter(eq(topo.kind, [{EXTERNAL_EDGE_KINDS_DQL}])) {{ uid }}\n    ~topo.dst @filter(eq(topo.kind, [{EXTERNAL_EDGE_KINDS_DQL}])) {{ uid }}\n  }}\n}}"
+                    );
+                    let mut txn = self.dgraph().new_txn();
+                    let resp = txn
+                        .query(&query)
+                        .await
+                        .map_err(|err| TopologyError::from_dgraph(&err))?;
+                    let block: NodeDeleteRefsBlock = serde_json::from_slice(resp.json())
+                        .map_err(|err| TopologyError::Serde(err.to_string()))?;
+                    let mut deletes: Vec<Value> = Vec::new();
+                    let mut seen_edge_uids: BTreeSet<String> = BTreeSet::new();
+                    let mut count = 0usize;
+                    for row in block.q {
+                        if row.uid.is_empty() {
+                            continue;
+                        }
+                        for edge in row.out_edges.into_iter().chain(row.in_edges) {
+                            if !edge.uid.is_empty() && seen_edge_uids.insert(edge.uid.clone()) {
+                                deletes.push(json!({ "uid": edge.uid }));
+                            }
+                        }
+                        deletes.push(json!({ "uid": row.uid }));
+                        count += 1;
+                    }
+                    if deletes.is_empty() {
+                        txn.discard()
+                            .await
+                            .map_err(|err| TopologyError::from_dgraph(&err))?;
+                    } else {
+                        let payload = serde_json::to_vec(&deletes)
+                            .map_err(|err| TopologyError::Serde(err.to_string()))?;
+                        txn.mutate(Mutation::new().delete_json(payload).commit_now())
+                            .await
+                            .map_err(|err| TopologyError::from_dgraph(&err))?;
+                        deleted += count;
+                    }
+                }
+            }
         }
         Ok(deleted)
     }
@@ -539,6 +835,127 @@ struct EgressEdgesBlock {
 struct DeviceEgressRow {
     #[serde(default, rename = "~topo.src")]
     out_edges: Vec<EgressEdgeRow>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct PruneEndpointRow {
+    #[serde(default, rename = "device.id")]
+    device_id: Option<String>,
+    #[serde(default, rename = "ext.id")]
+    ext_id: Option<String>,
+    #[serde(default, rename = "ext.kind")]
+    ext_kind: Option<String>,
+    #[serde(default, rename = "ext.asn")]
+    ext_asn: Option<i64>,
+    #[serde(default, rename = "prefix.cidr")]
+    prefix_cidr: Option<String>,
+}
+
+impl PruneEndpointRow {
+    fn canonical_id(&self) -> Option<String> {
+        self.device_id
+            .clone()
+            .or_else(|| self.ext_id.clone())
+            .or_else(|| self.prefix_cidr.clone())
+    }
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct PruneEdgeRow {
+    #[serde(default)]
+    uid: String,
+    #[serde(default, rename = "topo.kind")]
+    kind: Option<String>,
+    #[serde(default, rename = "topo.link_key")]
+    link_key: Option<String>,
+    #[serde(default, rename = "topo.ingestor")]
+    ingestor: Option<String>,
+    #[serde(default, rename = "topo.border_asn")]
+    border_asn: Option<i64>,
+    #[serde(default, rename = "topo.src")]
+    src: Vec<PruneEndpointRow>,
+    #[serde(default, rename = "topo.dst")]
+    dst: Vec<PruneEndpointRow>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct PruneEdgePageBlock {
+    #[serde(default)]
+    items: Vec<PruneEdgeRow>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct PrunePrefixRow {
+    #[serde(default)]
+    uid: String,
+    #[serde(default, rename = "prefix.cidr")]
+    cidr: Option<String>,
+    #[serde(default, rename = "prefix.asn")]
+    asn: Option<i64>,
+    #[serde(default, rename = "~iface.prefixes")]
+    rev_ifaces: Vec<UidOnly>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct PrunePrefixPageBlock {
+    #[serde(default)]
+    items: Vec<PrunePrefixRow>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct PruneNodeRow {
+    #[serde(default)]
+    uid: String,
+    #[serde(default, rename = "ext.id")]
+    ext_id: Option<String>,
+    #[serde(default, rename = "ext.kind")]
+    ext_kind: Option<String>,
+    #[serde(default, rename = "ext.asn")]
+    ext_asn: Option<i64>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct PruneNodePageBlock {
+    #[serde(default)]
+    items: Vec<PruneNodeRow>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct PrefixDeleteRefRow {
+    #[serde(default)]
+    uid: String,
+    #[serde(default, rename = "~iface.prefixes")]
+    rev_ifaces: Vec<UidOnly>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct PrefixDeleteRefsBlock {
+    #[serde(default)]
+    q: Vec<PrefixDeleteRefRow>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct NodeDeleteRefRow {
+    #[serde(default)]
+    uid: String,
+    #[serde(default, rename = "~topo.src")]
+    out_edges: Vec<UidOnly>,
+    #[serde(default, rename = "~topo.dst")]
+    in_edges: Vec<UidOnly>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct NodeDeleteRefsBlock {
+    #[serde(default)]
+    q: Vec<NodeDeleteRefRow>,
+}
+
+fn parse_valid_uid(raw: &str) -> Option<u64> {
+    let hex = raw.strip_prefix("0x").or_else(|| raw.strip_prefix("0X"))?;
+    if hex.is_empty() {
+        return None;
+    }
+    u64::from_str_radix(hex, 16).ok().filter(|&v| v > 0)
 }
 
 fn ext_mutation(

@@ -166,6 +166,18 @@ and retries, with `duration_ms` and `queue_wait_ms`).
 
 ### Horizon projection lag
 
+Once the cluster-wide rollout gate (`EgressRolloutGate`) confirms every serving
+`core` and `web-ng` replica serves the Horizon-backed MCP modes, Horizon
+projection narrows to the deployment's egress set: upstream ASNs (from operator
+settings and BMP sessions) and the covering egress prefixes plus their origin
+ASNs resolved via Horizon's `POST /api/v1/egress/status` lookup (chunked to 64
+entries per list and cached by input fingerprint and snapshot generation,
+preserving the last successful result on failure without widening the
+projection). Newly eligible egress entities are written directly from lookup
+results; snapshot shards refresh only in-set `ASN` and `Prefix` nodes, while
+out-of-set snapshot rows, non-egress kinds, snapshot edges, and out-of-set
+status patches are acknowledged without a graph write.
+
 Horizon acknowledges snapshot shards without writing to the graph if they
 arrive after their generation time plus TTL. If a shard expires during
 processing, completed chunks remain in the graph and expired chunks are discarded.
@@ -175,10 +187,19 @@ still includes it. Stored expiries carry an extra TTL of slack and renew once
 the asserted expiry reaches the stored one, and stale external topology pruning
 runs every 15 minutes by default.
 
-Between lease refreshes, small external edge telemetry changes are suppressed
-(`avg_rtt_us` shifts below 1 ms or 10%, and `loss_pct` shifts below 0.5
-percentage points, except transitions to or from 0). Material changes write
-immediately, and due lease refreshes flush the exact latest values.
+Once every serving `core` replica also runs the egress-only projector, a
+recurring online prune sweep (`ExternalPruneSweep`) removes out-of-set external
+nodes, Horizon-written prefix records, and external edges in UID-paginated,
+delete-budgeted steps. Each delete re-checks egress-set membership at delete
+time, defers lookup-dependent deletes while lookup is stale or failing, and
+persists its watermark in CNPG (`runtime_topology_projection_meta`) so restarts
+resume without re-scanning deleted ranges.
+
+Before projection narrowing activates, small external edge telemetry changes
+between lease refreshes are suppressed (`avg_rtt_us` shifts below 1 ms or 10%,
+and `loss_pct` shifts below 0.5 percentage points, except transitions to or
+from 0). Material changes write immediately, and due lease refreshes flush the
+exact latest values.
 
 Full egress stitch reconciliation starts at least five minutes apart by
 default. Snapshot triggers received during the interval are combined into one

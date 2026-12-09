@@ -23,6 +23,8 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitch do
   alias ServiceRadar.Inventory.Interface
   alias ServiceRadar.Inventory.InterfaceSettings
   alias ServiceRadar.NetworkDiscovery.BmpSessions.PeerSession
+  alias ServiceRadar.NetworkDiscovery.TopologyGraph.EgressRolloutGate
+  alias ServiceRadar.NetworkDiscovery.TopologyGraph.HorizonEgressLookup
   alias ServiceRadar.NetworkDiscovery.TopologyGraph.Store
   alias ServiceRadar.NetworkDiscovery.TopologyGraph.Utils
   alias ServiceRadar.Repo
@@ -204,6 +206,8 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitch do
   @doc false
   def do_reconcile(candidates, scoped_device_ids, opts \\ [])
       when is_map(candidates) and is_list(scoped_device_ids) and is_list(opts) do
+    maybe_sync_horizon_egress_lookup(opts)
+
     targets_fun =
       Keyword.get(opts, :targets_loader, fn ->
         ExternalTopology.external_egress_targets(limit: 2000)
@@ -263,6 +267,24 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitch do
           {:error, reason}
       end
     end
+  end
+
+  defp maybe_sync_horizon_egress_lookup(opts) do
+    live_reconcile? = not Keyword.has_key?(opts, :targets_loader)
+
+    if Keyword.get(opts, :sync_horizon_lookup, live_reconcile?) and Store.writable?() and
+         EgressRolloutGate.projection_narrowing_enabled?(opts) do
+      _ =
+        HorizonEgressLookup.sync_egress_entities(
+          Keyword.put(opts, :reconcile_egress_fun, fn -> :ok end)
+        )
+    end
+
+    :ok
+  rescue
+    error ->
+      Logger.debug("EgressStitch horizon lookup sync skipped: #{Exception.message(error)}")
+      :ok
   end
 
   defp upsert_egress_devices(_candidates, [], _upsert_device_fun), do: :ok

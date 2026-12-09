@@ -13,12 +13,12 @@
 - [x] 2.2 `topology_blast_radius` modes `shared_fate_spofs` and `customer_cone` call the configured Horizon through that boundary with the existing inputs, bounds and `API.Access` normalization (clamp out-of-range, default invalid) applied before the boundary; map results to internal devices through egress edges; return `horizon_not_configured` / `horizon_endpoint_unavailable` instead of empty results
 
 ## 3. Egress-only projection and online prune
-- [ ] 3.1 Egress set from CNPG (interface addresses, operator and BMP upstream ASNs, primary and secondary) plus the Horizon egress status lookup by egress address (most specific covering prefix, its origin ASNs, prefix status, ASN attributes, or `not_covered`); lookup on address/upstream change and once per snapshot generation; keep the last successful result on failure
-- [ ] 3.2 Horizon projector writes newly eligible entities from the lookup result, refreshes in-set entities from snapshot rows, acknowledges the rest without a graph call, and creates the `asn:<n>` anchor on demand when a stitch is written; tests for both shard orders and for an address added between snapshots
-- [ ] 3.3 Horizon status patches apply to projected upstream ASNs and egress prefixes
-- [ ] 3.4 Remove reads of node kinds that are no longer projected from `query_egress_topology`; drop transit/IXP/facility/anycast/SaaS rendering paths from Atlas
-- [ ] 3.5 Implement the [online prune requirement](specs/horizon-egress-topology/spec.md#requirement-online-prune-of-out-of-set-external-entities) for `ext.*` nodes, `prefix.*` records and external `topo.*` edges. Reuse the existing all-replicas version gate for the filter and sweep. Log a summary after each pass.
-- [ ] 3.6 Live Dgraph test: mixed in-set/out-of-set fixture, entity becoming eligible mid-pass, interrupted and resumed pass, lookup failing after an egress address change (no delete), an out-of-set entity recreated after a pass and removed by the next, ingestion running concurrently
+- [x] 3.1 Egress set from CNPG (interface addresses, operator and BMP upstream ASNs, primary and secondary) plus the Horizon egress status lookup by egress address (most specific covering prefix, its origin ASNs, prefix status, ASN attributes, or `not_covered`); lookup on address/upstream change and once per snapshot generation; keep the last successful result on failure
+- [x] 3.2 Horizon projector writes newly eligible entities from the lookup result, refreshes in-set entities from snapshot rows, acknowledges the rest without a graph call, and creates the `asn:<n>` anchor on demand when a stitch is written; tests for both shard orders and for an address added between snapshots
+- [x] 3.3 Horizon status patches apply to projected upstream ASNs and egress prefixes
+- [x] 3.4 Remove reads of node kinds that are no longer projected from `query_egress_topology`; drop transit/IXP/facility/anycast/SaaS rendering paths from Atlas
+- [x] 3.5 Implement the [online prune requirement](specs/horizon-egress-topology/spec.md#requirement-online-prune-of-out-of-set-external-entities) for `ext.*` nodes, `prefix.*` records and external `topo.*` edges. Reuse the existing all-replicas version gate for the filter and sweep. Log a summary after each pass.
+- [x] 3.6 Live Dgraph test: mixed in-set/out-of-set fixture, entity becoming eligible mid-pass, interrupted and resumed pass, lookup failing after an egress address change (no delete), an out-of-set entity recreated after a pass and removed by the next, ingestion running concurrently
 
 ## 4. Remove the Dgraph analyses
 - [ ] 4.1 Delete `external_spof.rs`, `query_customer_cone` and their NIF wrappers

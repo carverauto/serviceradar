@@ -462,6 +462,11 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitchTest do
                  "serviceradar.horizon.topology.snapshot",
                  snapshot_json,
                  now: ~U[2026-11-27 12:01:00Z],
+                 projection_narrowing_enabled?: true,
+                 egress_set: %{
+                   eligible_asns: MapSet.new([64_512]),
+                   eligible_prefixes: MapSet.new()
+                 },
                  upsert_external_topology: fn _snap, _opts ->
                    {:ok, %{nodes_upserted: 1, edges_upserted: 0, edges_skipped: 0}}
                  end,

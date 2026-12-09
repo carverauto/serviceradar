@@ -106,11 +106,7 @@ impl RelationRow {
     pub(crate) fn topology_class(&self) -> TopologyClass {
         match (self.kind.as_str(), self.evidence_class.as_deref()) {
             (_, Some("external" | "external-egress")) => TopologyClass::External,
-            (
-                "EGRESSES_TO" | "BORDER_HANDOFF" | "TRACEROUTE_HOP" | "AS_REL_PROVIDER"
-                | "AS_REL_PEER" | "IXP_MEMBER" | "ANYCAST_SERVES" | "EXTERNAL_EGRESS",
-                _,
-            ) => TopologyClass::External,
+            ("EGRESSES_TO" | "BORDER_HANDOFF" | "EXTERNAL_EGRESS", _) => TopologyClass::External,
             // Dgraph retains raw evidence names. An inferred segment may be
             // stored as ATTACHED_TO; that does not establish a physical link.
             (_, Some("inferred" | "inferred-segment")) => TopologyClass::Inferred,

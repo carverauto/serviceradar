@@ -190,6 +190,40 @@ defmodule ServiceRadar.Dgraph.ExternalTopology do
     end
   end
 
+  @spec scan_external_prune_page(String.t(), non_neg_integer(), pos_integer()) ::
+          {:ok, map()} | {:error, term()}
+  def scan_external_prune_page(phase, after_uid \\ 0, page_size \\ 100)
+      when is_binary(phase) and is_integer(after_uid) and after_uid >= 0 and is_integer(page_size) and
+             page_size > 0 do
+    with {:ok, url} <- Dgraph.url(),
+         {:ok, json} <-
+           call(
+             :scan_external_prune_page,
+             :bulk,
+             false,
+             &Native.scan_external_prune_page(url, phase, after_uid, min(page_size, 500), &1)
+           ) do
+      decode_json(json)
+    end
+  end
+
+  @spec delete_external_prune_items(String.t(), [String.t()]) ::
+          {:ok, non_neg_integer()} | {:error, term()}
+  def delete_external_prune_items(phase, uids) when is_binary(phase) and is_list(uids) do
+    if uids == [] do
+      {:ok, 0}
+    else
+      with {:ok, url} <- Dgraph.url() do
+        call(
+          :delete_external_prune_items,
+          :bulk,
+          false,
+          &Native.delete_external_prune_items(url, phase, uids, &1)
+        )
+      end
+    end
+  end
+
   defp call(operation, class, retry?, submit) do
     Call.run(operation, submit, [cancel: &Native.cancel/1] ++ Dgraph.call_options(class, retry?))
   end

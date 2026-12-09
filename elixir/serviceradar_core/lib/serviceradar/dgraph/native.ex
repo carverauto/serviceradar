@@ -197,4 +197,20 @@ defmodule ServiceRadar.Dgraph.Native do
   @spec reconcile_egress_edges(url(), [String.t()], [String.t()], deadline_ms()) :: submission()
   def reconcile_egress_edges(_url, _device_ids, _keep_link_keys, _deadline_ms),
     do: :erlang.nif_error(:nif_not_loaded)
+
+  @spec scan_external_prune_page(
+          url(),
+          String.t(),
+          non_neg_integer(),
+          pos_integer(),
+          deadline_ms()
+        ) ::
+          submission()
+  def scan_external_prune_page(_url, _phase, _after_uid, _page_size, _deadline_ms),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  @spec delete_external_prune_items(url(), String.t(), [String.t()], deadline_ms()) ::
+          submission()
+  def delete_external_prune_items(_url, _phase, _uids, _deadline_ms),
+    do: :erlang.nif_error(:nif_not_loaded)
 end
