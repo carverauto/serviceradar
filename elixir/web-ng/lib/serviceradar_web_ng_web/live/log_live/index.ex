@@ -2,14 +2,8 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   @moduledoc false
   use ServiceRadarWebNGWeb, :live_view
 
-  import ServiceRadarWebNGWeb.LogLive.Index.ActivityCards,
-    only: [netflow_activity_cards: 1, netflow_timeseries_stacked_area_chart: 1]
-
-  import ServiceRadarWebNGWeb.LogLive.Index.TimeseriesChart, only: [netflow_timeseries_chart: 1]
-
-  import ServiceRadarWebNGWeb.LogLive.Index.TrafficLabels,
-    only: [format_bucket: 1, format_netflow_bps: 1, format_netflow_bytes: 1]
-
+  import ServiceRadarWebNGWeb.LogLive.Index.TrafficLabels, only: [format_netflow_bytes: 1]
+  import ServiceRadarWebNGWeb.LogLive.NetflowSummaryPanel, only: [netflow_summary: 1]
   import ServiceRadarWebNGWeb.MetricWindowComponents, only: [metric_window_controls: 1]
   import ServiceRadarWebNGWeb.NetflowLive.Visualize.FlowAccess, only: [flow_source_label: 1]
   import ServiceRadarWebNGWeb.UIComponents
@@ -76,6 +70,8 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   @default_netflow_limit 50
   @max_netflow_limit 100
   @default_netflow_stack_mode "ports"
+
+  def default_netflow_stack_mode, do: @default_netflow_stack_mode
   @multi_span_filter "span_count:>1"
   @default_trace_cards_window "last_24h"
   @default_traces_query_base "in:otel_trace_summaries time:#{@default_trace_cards_window}"
@@ -2206,1137 +2202,14 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     """
   end
 
-  attr(:summary, :map, required: true)
-  attr(:top_talkers, :list, default: [])
-  attr(:top_ports, :list, default: [])
-  attr(:rdns_map, :map, default: %{})
-  attr(:timeseries, :map, required: true)
-  attr(:timeseries_compare, :map, default: %{bucket_seconds: 300, points: []})
-  attr(:timeseries_stacked, :map, default: %{bucket_seconds: 300, points: []})
-
-  attr(:protocol_activity, :map, default: %{bucket_seconds: 300, keys: [], points: [], colors: %{}})
-
-  attr(:app_activity, :map, default: %{bucket_seconds: 300, keys: [], points: [], colors: %{}})
-  attr(:frequent_talkers_packets, :list, default: [])
-  attr(:frequent_talkers_bytes, :list, default: [])
-  attr(:compare_mode, :string, default: "off")
-  attr(:geo_heatmap, :list, default: [])
-  attr(:geo_side, :string, default: "dst")
-  attr(:sankey_prefix, :integer, default: 24)
-  attr(:sankey, :map, default: %{edges: [], sources: [], mids: [], dests: []})
-  attr(:netflow_sankey_edges_json, :string, default: "[]")
-  attr(:stack_mode, :string, default: @default_netflow_stack_mode)
-  attr(:graph_mode, :string, default: "stacked")
-  attr(:base_path, :string, required: true)
-  attr(:query, :string, required: true)
-  attr(:limit, :integer, required: true)
-  attr(:compact?, :boolean, default: false)
-  attr(:talker_cidr, :integer, default: nil)
-  attr(:view, :string, default: "overview")
-  attr(:timezone, :string, required: true)
-
-  defp netflow_summary(assigns) do
-    # This function is sometimes called directly (not as a component) with a
-    # manually-built assigns map. Guard against missing keys that would
-    # otherwise crash rendering (e.g. sankey JSON edges).
-    assigns =
-      assigns
-      |> assign_new(:netflow_sankey_edges_json, fn -> "[]" end)
-      |> assign_new(:sankey_prefix, fn -> 24 end)
-      |> assign_new(:stack_mode, fn -> @default_netflow_stack_mode end)
-
-    summary = assigns.summary
-
-    assigns =
-      assigns
-      |> assign(:total, Map.get(summary, :total, 0))
-      |> assign(:tcp, Map.get(summary, :tcp, 0))
-      |> assign(:udp, Map.get(summary, :udp, 0))
-      |> assign(:other, Map.get(summary, :other, 0))
-      |> assign(:total_bytes, Map.get(summary, :total_bytes, 0))
-
-    ~H"""
-    <div class="space-y-3">
-      <% patch_opts =
-        netflow_patch_opts(
-          @compact?,
-          @talker_cidr,
-          @compare_mode,
-          @geo_side,
-          @sankey_prefix,
-          @stack_mode,
-          @graph_mode,
-          @view
-        ) %>
-      <.ui_panel class="p-3">
-        <div class="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4">
-          <.link
-            patch={
-              netflow_talker_cidr_patch(
-                @base_path,
-                @query,
-                @limit,
-                Map.put(patch_opts, :view, "traffic")
-              )
-            }
-            class={[
-              "rounded-xl border bg-sr-surface p-3 transition hover:border-sr-brand/40 hover:bg-sr-subtle/30",
-              @view == "traffic" && "border-sr-brand/50 bg-sr-brand/5",
-              @view != "traffic" && "border-sr-line"
-            ]}
-          >
-            <div class="text-sm font-semibold">Traffic Analysis</div>
-            <div class="mt-1 text-xs text-sr-muted">
-              Rate trends, protocol/app activity, stacked series
-            </div>
-          </.link>
-          <.link
-            patch={
-              netflow_talker_cidr_patch(
-                @base_path,
-                @query,
-                @limit,
-                Map.put(patch_opts, :view, "talkers")
-              )
-            }
-            class={[
-              "rounded-xl border bg-sr-surface p-3 transition hover:border-sr-brand/40 hover:bg-sr-subtle/30",
-              @view == "talkers" && "border-sr-brand/50 bg-sr-brand/5",
-              @view != "talkers" && "border-sr-line"
-            ]}
-          >
-            <div class="text-sm font-semibold">Talkers & Ports</div>
-            <div class="mt-1 text-xs text-sr-muted">
-              Heavy hitters, frequent talkers, top destinations
-            </div>
-          </.link>
-          <.link
-            patch={
-              netflow_talker_cidr_patch(
-                @base_path,
-                @query,
-                @limit,
-                Map.put(patch_opts, :view, "topology")
-              )
-            }
-            class={[
-              "rounded-xl border bg-sr-surface p-3 transition hover:border-sr-brand/40 hover:bg-sr-subtle/30",
-              @view == "topology" && "border-sr-brand/50 bg-sr-brand/5",
-              @view != "topology" && "border-sr-line"
-            ]}
-          >
-            <div class="text-sm font-semibold">Topology</div>
-            <div class="mt-1 text-xs text-sr-muted">Sankey flow path and geo distribution</div>
-          </.link>
-          <.link
-            patch={
-              netflow_talker_cidr_patch(
-                @base_path,
-                @query,
-                @limit,
-                Map.put(patch_opts, :view, "explorer")
-              )
-            }
-            class={[
-              "rounded-xl border bg-sr-surface p-3 transition hover:border-sr-brand/40 hover:bg-sr-subtle/30",
-              @view == "explorer" && "border-sr-brand/50 bg-sr-brand/5",
-              @view != "explorer" && "border-sr-line"
-            ]}
-          >
-            <div class="text-sm font-semibold">Flow Explorer</div>
-            <div class="mt-1 text-xs text-sr-muted">
-              Raw records table with SRQL-driven filtering
-            </div>
-          </.link>
-        </div>
-      </.ui_panel>
-
-      <.ui_panel :if={@view in ["overview", "traffic"]} class="p-0" body_class="p-0">
-        <div class="p-3 border-b border-sr-line bg-sr-subtle/30 flex items-center justify-between">
-          <div class="text-xs uppercase tracking-wider text-sr-muted">Traffic Over Time</div>
-          <div class="flex flex-wrap items-center gap-1">
-            <.ui_button
-              size="xs"
-              variant="ghost"
-              active={@graph_mode == "lines"}
-              class="rounded-full"
-              patch={
-                netflow_talker_cidr_patch(
-                  @base_path,
-                  @query,
-                  @limit,
-                  Map.put(patch_opts, :graph_mode, "lines")
-                )
-              }
-            >
-              Lines
-            </.ui_button>
-            <.ui_button
-              size="xs"
-              variant="ghost"
-              active={@graph_mode == "grid"}
-              class="rounded-full"
-              patch={
-                netflow_talker_cidr_patch(
-                  @base_path,
-                  @query,
-                  @limit,
-                  Map.put(patch_opts, :graph_mode, "grid")
-                )
-              }
-            >
-              Grid
-            </.ui_button>
-            <.ui_button
-              size="xs"
-              variant="ghost"
-              active={@graph_mode == "stacked"}
-              class="rounded-full"
-              patch={
-                netflow_talker_cidr_patch(
-                  @base_path,
-                  @query,
-                  @limit,
-                  Map.put(patch_opts, :graph_mode, "stacked")
-                )
-              }
-            >
-              Stacked
-            </.ui_button>
-            <.ui_button
-              size="xs"
-              variant="ghost"
-              active={@graph_mode == "stacked100"}
-              class="rounded-full"
-              patch={
-                netflow_talker_cidr_patch(
-                  @base_path,
-                  @query,
-                  @limit,
-                  Map.put(patch_opts, :graph_mode, "stacked100")
-                )
-              }
-            >
-              100%
-            </.ui_button>
-            <.ui_button
-              size="xs"
-              variant="ghost"
-              active={@graph_mode == "sankey"}
-              class="rounded-full"
-              patch={
-                netflow_talker_cidr_patch(
-                  @base_path,
-                  @query,
-                  @limit,
-                  patch_opts
-                  |> Map.put(:graph_mode, "sankey")
-                  |> Map.put(:view, "topology")
-                )
-              }
-            >
-              Sankey
-            </.ui_button>
-            <span class="text-xs text-sr-muted font-mono">
-              bucket: {format_bucket(@timeseries.bucket_seconds)}
-            </span>
-          </div>
-        </div>
-        <div class="p-3">
-          <%= if @graph_mode in ["stacked", "stacked100"] do %>
-            <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
-              <div class="text-xs uppercase tracking-wider text-sr-muted">Series</div>
-              <div class="flex flex-wrap items-center gap-1">
-                <.ui_button
-                  size="xs"
-                  variant="ghost"
-                  active={@stack_mode == "ports"}
-                  class="rounded-full"
-                  patch={
-                    netflow_talker_cidr_patch(
-                      @base_path,
-                      @query,
-                      @limit,
-                      Map.put(patch_opts, :stack_mode, "ports")
-                    )
-                  }
-                >
-                  Ports
-                </.ui_button>
-                <.ui_button
-                  size="xs"
-                  variant="ghost"
-                  active={@stack_mode == "talkers"}
-                  class="rounded-full"
-                  patch={
-                    netflow_talker_cidr_patch(
-                      @base_path,
-                      @query,
-                      @limit,
-                      Map.put(patch_opts, :stack_mode, "talkers")
-                    )
-                  }
-                >
-                  Talkers
-                </.ui_button>
-              </div>
-            </div>
-            <.netflow_timeseries_stacked_area_chart
-              id="netflow-top-stacked"
-              timezone={@timezone}
-              points={
-                if(
-                  @graph_mode == "stacked100",
-                  do:
-                    netflow_stacked_percent_points(
-                      Map.get(@timeseries_stacked, :points, []),
-                      Map.get(@timeseries_stacked, :keys, [])
-                    ),
-                  else: Map.get(@timeseries_stacked, :points, [])
-                )
-              }
-              keys={Map.get(@timeseries_stacked, :keys, [])}
-              mode={@stack_mode}
-              range_intervals={RangeSelection.canonical_intervals(@timeseries.points)}
-              range_event="netflow_range_selected"
-            />
-          <% else %>
-            <.netflow_timeseries_chart
-              timezone={@timezone}
-              points={@timeseries.points}
-              compare_points={Map.get(@timeseries_compare, :points, [])}
-              bucket_seconds={@timeseries.bucket_seconds}
-              compare_mode={@compare_mode}
-              mode={@graph_mode}
-            />
-          <% end %>
-        </div>
-      </.ui_panel>
-
-      <.netflow_activity_cards
-        :if={@view == "traffic"}
-        timezone={@timezone}
-        timeseries={@timeseries}
-        protocol_activity={@protocol_activity}
-        app_activity={@app_activity}
-        graph_mode={@graph_mode}
-      />
-
-      <.ui_panel :if={@view == "talkers"} class="p-0" body_class="p-0">
-        <div class="p-3 border-b border-sr-line bg-sr-subtle/30 flex items-center justify-between gap-3">
-          <div class="text-xs uppercase tracking-wider text-sr-muted">
-            Frequent Talkers Icicle (src → dst → port)
-          </div>
-          <div class="text-[11px] text-sr-muted">
-            Click block to filter · click same depth to zoom out
-          </div>
-        </div>
-        <div class="p-3">
-          <div
-            id="netflow-talkers-icicle"
-            class="w-full h-72"
-            phx-hook="NetflowTalkersIcicle"
-            phx-update="ignore"
-            data-edges={@netflow_sankey_edges_json || "[]"}
-          >
-            <svg class="w-full h-full" role="img" aria-label="Frequent talkers icicle chart"></svg>
-          </div>
-        </div>
-      </.ui_panel>
-
-      <.ui_panel :if={@view == "traffic" and @graph_mode in ["lines", "grid"]} class="p-3">
-        <div>
-          <div class="text-xs uppercase tracking-wider text-sr-muted">Compare</div>
-          <div class="mt-2 flex flex-wrap items-center gap-2">
-            <.ui_button
-              size="xs"
-              variant="ghost"
-              active={@compare_mode == "off"}
-              class="rounded-full"
-              patch={
-                netflow_talker_cidr_patch(
-                  @base_path,
-                  @query,
-                  @limit,
-                  Map.put(patch_opts, :compare_mode, "off")
-                )
-              }
-            >
-              Off
-            </.ui_button>
-            <.ui_button
-              size="xs"
-              variant="ghost"
-              active={@compare_mode == "previous"}
-              class="rounded-full"
-              patch={
-                netflow_talker_cidr_patch(
-                  @base_path,
-                  @query,
-                  @limit,
-                  Map.put(patch_opts, :compare_mode, "previous")
-                )
-              }
-            >
-              Previous Window
-            </.ui_button>
-            <.ui_button
-              size="xs"
-              variant="ghost"
-              active={@compare_mode == "yesterday"}
-              class="rounded-full"
-              patch={
-                netflow_talker_cidr_patch(
-                  @base_path,
-                  @query,
-                  @limit,
-                  Map.put(patch_opts, :compare_mode, "yesterday")
-                )
-              }
-            >
-              Yesterday
-            </.ui_button>
-          </div>
-        </div>
-      </.ui_panel>
-
-      <.ui_panel :if={@view == "topology"} class="p-3">
-        <div class="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
-          <div>
-            <div class="text-xs uppercase tracking-wider text-sr-muted">Geo</div>
-            <div class="mt-2 flex flex-wrap items-center gap-2">
-              <.ui_button
-                size="xs"
-                variant="ghost"
-                active={@geo_side == "dst"}
-                class="rounded-full"
-                patch={
-                  netflow_talker_cidr_patch(
-                    @base_path,
-                    @query,
-                    @limit,
-                    Map.put(patch_opts, :geo_side, "dst")
-                  )
-                }
-              >
-                Destination
-              </.ui_button>
-              <.ui_button
-                size="xs"
-                variant="ghost"
-                active={@geo_side == "src"}
-                class="rounded-full"
-                patch={
-                  netflow_talker_cidr_patch(
-                    @base_path,
-                    @query,
-                    @limit,
-                    Map.put(patch_opts, :geo_side, "src")
-                  )
-                }
-              >
-                Source
-              </.ui_button>
-            </div>
-          </div>
-
-          <div>
-            <div class="text-xs uppercase tracking-wider text-sr-muted">Sankey</div>
-            <div class="mt-2 flex flex-wrap items-center gap-2">
-              <.ui_button
-                size="xs"
-                variant="ghost"
-                active={@sankey_prefix == 24}
-                class="rounded-full"
-                patch={
-                  netflow_talker_cidr_patch(
-                    @base_path,
-                    @query,
-                    @limit,
-                    Map.put(patch_opts, :sankey_prefix, 24)
-                  )
-                }
-              >
-                /24
-              </.ui_button>
-              <.ui_button
-                size="xs"
-                variant="ghost"
-                active={@sankey_prefix == 16}
-                class="rounded-full"
-                patch={
-                  netflow_talker_cidr_patch(
-                    @base_path,
-                    @query,
-                    @limit,
-                    Map.put(patch_opts, :sankey_prefix, 16)
-                  )
-                }
-              >
-                /16
-              </.ui_button>
-              <.ui_button
-                size="xs"
-                variant="ghost"
-                class="rounded-full"
-                patch={
-                  netflow_talker_cidr_patch(
-                    @base_path,
-                    @query
-                    |> strip_filter("src_cidr")
-                    |> strip_filter("dst_cidr")
-                    |> strip_filter("dst_port"),
-                    @limit,
-                    patch_opts
-                  )
-                }
-              >
-                Reset Edge Filter
-              </.ui_button>
-              <.ui_button
-                size="xs"
-                variant="ghost"
-                class="rounded-full"
-                patch={
-                  netflow_talker_cidr_patch(
-                    @base_path,
-                    @query
-                    |> strip_filter("src_cidr")
-                    |> strip_filter("dst_cidr")
-                    |> strip_filter("dst_port")
-                    |> strip_filter("src_country_iso2")
-                    |> strip_filter("dst_country_iso2"),
-                    @limit,
-                    patch_opts
-                  )
-                }
-              >
-                Reset Topology
-              </.ui_button>
-            </div>
-          </div>
-        </div>
-      </.ui_panel>
-
-      <div
-        :if={@view == "topology"}
-        class="grid grid-cols-1 gap-3 lg:grid-cols-3"
-      >
-        <.ui_panel class="p-3 lg:col-span-2">
-          <div class="flex items-center justify-between">
-            <div class="text-xs uppercase tracking-wider text-sr-muted">
-              Traffic Sankey (Top 40 Edges)
-            </div>
-            <div class="text-[10px] font-mono text-sr-muted">
-              src:/{@sankey_prefix} -> port -> dst:/{@sankey_prefix}
-            </div>
-          </div>
-          <div class="mt-3">
-            <div
-              id={"netflow-sankey-#{@sankey_prefix}"}
-              phx-hook="NetflowSankeyChart"
-              data-edges={@netflow_sankey_edges_json || "[]"}
-              class="w-full"
-            >
-              <svg class="w-full h-[34rem]"></svg>
-              <div
-                :if={Map.get(@sankey, :edges, []) == []}
-                class="py-8 text-center text-sm text-sr-muted"
-              >
-                No Sankey edges in this window.
-              </div>
-            </div>
-          </div>
-        </.ui_panel>
-
-        <.ui_panel class="p-3">
-          <div class="flex items-center justify-between">
-            <div class="text-xs uppercase tracking-wider text-sr-muted">
-              Geo Heatmap (Top Countries)
-            </div>
-            <div class="text-[10px] font-mono text-sr-muted">
-              {@geo_side}
-            </div>
-          </div>
-          <div class="mt-3">
-            <.netflow_geo_heatmap rows={@geo_heatmap} />
-          </div>
-        </.ui_panel>
-      </div>
-
-      <div :if={@view == "overview"} class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
-        <.ui_panel class="p-3">
-          <div class="flex items-center justify-between">
-            <div>
-              <p class="text-sm font-medium text-sr-muted">Total Flows</p>
-              <p class="text-2xl font-bold">{@total}</p>
-            </div>
-            <.icon name="hero-arrow-trending-up" class="h-8 w-8 text-sr-muted" />
-          </div>
-        </.ui_panel>
-
-        <.ui_panel class="p-3">
-          <div class="flex items-center justify-between">
-            <div>
-              <p class="text-sm font-medium text-sr-muted">TCP Flows</p>
-              <p class="text-2xl font-bold">{@tcp}</p>
-            </div>
-            <.ui_badge variant="success">TCP</.ui_badge>
-          </div>
-        </.ui_panel>
-
-        <.ui_panel class="p-3">
-          <div class="flex items-center justify-between">
-            <div>
-              <p class="text-sm font-medium text-sr-muted">UDP Flows</p>
-              <p class="text-2xl font-bold">{@udp}</p>
-            </div>
-            <.ui_badge variant="info">UDP</.ui_badge>
-          </div>
-        </.ui_panel>
-
-        <.ui_panel class="p-3">
-          <div class="flex items-center justify-between">
-            <div>
-              <p class="text-sm font-medium text-sr-muted">Other</p>
-              <p class="text-2xl font-bold">{@other}</p>
-            </div>
-            <.ui_badge variant="ghost">Other</.ui_badge>
-          </div>
-        </.ui_panel>
-
-        <.ui_panel class="p-3">
-          <div class="flex items-center justify-between">
-            <div>
-              <p class="text-sm font-medium text-sr-muted">Total Bytes</p>
-              <p class="text-2xl font-bold">{format_netflow_bytes(@total_bytes)}</p>
-            </div>
-            <.icon name="hero-circle-stack" class="h-8 w-8 text-sr-muted" />
-          </div>
-        </.ui_panel>
-      </div>
-
-      <.ui_panel :if={@view == "overview"} class="p-3">
-        <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div class="min-w-0">
-            <div class="text-xs uppercase tracking-wider text-sr-muted">
-              Protocol Distribution
-            </div>
-            <div class="mt-2 flex flex-wrap items-center gap-2">
-              <.ui_button
-                size="xs"
-                variant="ghost"
-                class="rounded-full"
-                patch={
-                  netflow_filter_patch(
-                    @base_path,
-                    @query,
-                    @limit,
-                    "proto",
-                    "",
-                    patch_opts
-                  )
-                }
-              >
-                All
-              </.ui_button>
-              <.ui_button
-                size="xs"
-                variant="ghost"
-                class="rounded-full"
-                patch={
-                  netflow_filter_patch(
-                    @base_path,
-                    @query,
-                    @limit,
-                    "proto",
-                    "6",
-                    patch_opts
-                  )
-                }
-              >
-                TCP
-              </.ui_button>
-              <.ui_button
-                size="xs"
-                variant="ghost"
-                class="rounded-full"
-                patch={
-                  netflow_filter_patch(
-                    @base_path,
-                    @query,
-                    @limit,
-                    "proto",
-                    "17",
-                    patch_opts
-                  )
-                }
-              >
-                UDP
-              </.ui_button>
-              <span class="text-xs text-sr-muted">
-                Other: {format_compact_int(@other)}
-              </span>
-            </div>
-
-            <div class="mt-3">
-              <div class="text-xs uppercase tracking-wider text-sr-muted">
-                Direction
-              </div>
-              <div class="mt-2 flex flex-wrap items-center gap-2">
-                <.ui_button
-                  size="xs"
-                  variant="ghost"
-                  class="rounded-full"
-                  patch={
-                    netflow_filter_patch(
-                      @base_path,
-                      @query,
-                      @limit,
-                      "direction",
-                      "",
-                      patch_opts
-                    )
-                  }
-                >
-                  All
-                </.ui_button>
-                <.ui_button
-                  size="xs"
-                  variant="ghost"
-                  class="rounded-full"
-                  patch={
-                    netflow_filter_patch(
-                      @base_path,
-                      @query,
-                      @limit,
-                      "direction",
-                      "internal",
-                      patch_opts
-                    )
-                  }
-                >
-                  Internal
-                </.ui_button>
-                <.ui_button
-                  size="xs"
-                  variant="ghost"
-                  class="rounded-full"
-                  patch={
-                    netflow_filter_patch(
-                      @base_path,
-                      @query,
-                      @limit,
-                      "direction",
-                      "outbound",
-                      patch_opts
-                    )
-                  }
-                >
-                  Outbound
-                </.ui_button>
-                <.ui_button
-                  size="xs"
-                  variant="ghost"
-                  class="rounded-full"
-                  patch={
-                    netflow_filter_patch(
-                      @base_path,
-                      @query,
-                      @limit,
-                      "direction",
-                      "inbound",
-                      patch_opts
-                    )
-                  }
-                >
-                  Inbound
-                </.ui_button>
-                <.ui_button
-                  size="xs"
-                  variant="ghost"
-                  class="rounded-full"
-                  patch={
-                    netflow_filter_patch(
-                      @base_path,
-                      @query,
-                      @limit,
-                      "direction",
-                      "external",
-                      patch_opts
-                    )
-                  }
-                >
-                  External
-                </.ui_button>
-              </div>
-            </div>
-          </div>
-
-          <div class="shrink-0">
-            <.netflow_protocol_donut tcp={@tcp} udp={@udp} other={@other} />
-          </div>
-        </div>
-      </.ui_panel>
-
-      <div :if={@view == "overview"} class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-        <.ui_panel class="p-3">
-          <div class="flex items-center justify-between">
-            <div>
-              <p class="text-sm font-medium text-sr-muted">Avg Bandwidth</p>
-              <p class="text-xl font-bold">
-                {format_netflow_bps(Map.get(@summary, :avg_bps, 0.0))}
-              </p>
-            </div>
-            <.icon name="hero-bolt" class="h-8 w-8 text-sr-muted" />
-          </div>
-        </.ui_panel>
-
-        <.ui_panel class="p-3">
-          <div class="flex items-center justify-between">
-            <div>
-              <p class="text-sm font-medium text-sr-muted">Avg PPS</p>
-              <p class="text-xl font-bold">
-                {format_netflow_pps(Map.get(@summary, :avg_pps, 0.0))}
-              </p>
-            </div>
-            <.icon name="hero-signal" class="h-8 w-8 text-sr-muted" />
-          </div>
-        </.ui_panel>
-
-        <.ui_panel class="p-3">
-          <div class="flex items-center justify-between">
-            <div>
-              <p class="text-sm font-medium text-sr-muted">Total Packets</p>
-              <p class="text-xl font-bold">
-                {format_compact_int(Map.get(@summary, :total_packets, 0))}
-              </p>
-            </div>
-            <.icon name="hero-inbox-stack" class="h-8 w-8 text-sr-muted" />
-          </div>
-        </.ui_panel>
-      </div>
-
-      <div :if={@view == "talkers"} class="grid grid-cols-1 gap-3 lg:grid-cols-2">
-        <.ui_panel class="p-0" body_class="p-0">
-          <div class="p-4 border-b border-sr-line bg-sr-subtle/30 flex items-center justify-between">
-            <div class="text-xs uppercase tracking-wider text-sr-muted">Top Talkers</div>
-            <div class="flex items-center gap-2">
-              <div class="flex items-center gap-1">
-                <.ui_button
-                  patch={
-                    netflow_talker_cidr_patch(
-                      @base_path,
-                      @query,
-                      @limit,
-                      Map.put(patch_opts, :talker_cidr, nil)
-                    )
-                  }
-                  size="xs"
-                  variant={if is_nil(@talker_cidr), do: "primary", else: "ghost"}
-                  class="font-mono"
-                >
-                  Host
-                </.ui_button>
-                <.ui_button
-                  patch={
-                    netflow_talker_cidr_patch(
-                      @base_path,
-                      @query,
-                      @limit,
-                      Map.put(patch_opts, :talker_cidr, 24)
-                    )
-                  }
-                  size="xs"
-                  variant={if @talker_cidr == 24, do: "primary", else: "ghost"}
-                  class="font-mono"
-                >
-                  /24
-                </.ui_button>
-                <.ui_button
-                  patch={
-                    netflow_talker_cidr_patch(
-                      @base_path,
-                      @query,
-                      @limit,
-                      Map.put(patch_opts, :talker_cidr, 16)
-                    )
-                  }
-                  size="xs"
-                  variant={if @talker_cidr == 16, do: "primary", else: "ghost"}
-                  class="font-mono"
-                >
-                  /16
-                </.ui_button>
-              </div>
-              <.ui_badge variant="ghost" size="xs">{length(@top_talkers)}</.ui_badge>
-            </div>
-          </div>
-          <div class="p-2">
-            <div :if={@top_talkers == []} class="px-2 py-6 text-center text-sm text-sr-muted">
-              No talker stats for this window.
-            </div>
-            <div :if={@top_talkers != []} class="space-y-1">
-              <%= for row <- @top_talkers do %>
-                <div class="flex items-center justify-between gap-3 rounded-lg px-3 py-2 hover:bg-sr-subtle/40">
-                  <div class="min-w-0">
-                    <% ip = Map.get(row, :ip) || "—" %>
-                    <.link
-                      patch={
-                        netflow_filter_patch(
-                          @base_path,
-                          @query,
-                          @limit,
-                          "src_ip",
-                          if(is_integer(@talker_cidr),
-                            do: cidr_to_like_prefix(Map.get(row, :ip), @talker_cidr),
-                            else: Map.get(row, :ip)
-                          ),
-                          patch_opts
-                        )
-                      }
-                      class="text-sm font-mono hover:underline"
-                    >
-                      {ip}
-                    </.link>
-                    <div
-                      :if={hostname = Map.get(@rdns_map, ip)}
-                      class="mt-0.5 text-[11px] text-sr-muted max-w-60 truncate font-mono"
-                      title={hostname}
-                    >
-                      {hostname}
-                    </div>
-                    <div class="text-[10px] uppercase tracking-wider text-sr-muted">
-                      Source
-                    </div>
-                  </div>
-                  <div class="shrink-0 text-right">
-                    <div class="text-sm font-mono">{format_netflow_bytes(Map.get(row, :bytes))}</div>
-                    <div class="text-[10px] uppercase tracking-wider text-sr-muted">Bytes</div>
-                  </div>
-                </div>
-              <% end %>
-            </div>
-          </div>
-        </.ui_panel>
-
-        <.ui_panel class="p-0" body_class="p-0">
-          <div class="p-4 border-b border-sr-line bg-sr-subtle/30 flex items-center justify-between">
-            <div class="text-xs uppercase tracking-wider text-sr-muted">Top Ports</div>
-            <.ui_badge variant="ghost" size="xs">{length(@top_ports)}</.ui_badge>
-          </div>
-          <div class="p-2">
-            <div :if={@top_ports == []} class="px-2 py-6 text-center text-sm text-sr-muted">
-              No port stats for this window.
-            </div>
-            <div :if={@top_ports != []} class="space-y-1">
-              <%= for row <- @top_ports do %>
-                <div class="flex items-center justify-between gap-3 rounded-lg px-3 py-2 hover:bg-sr-subtle/40">
-                  <div class="min-w-0">
-                    <div class="flex items-center gap-2">
-                      <% service = netflow_service_label(Map.get(row, :port)) %>
-                      <.link
-                        patch={
-                          netflow_filter_patch(
-                            @base_path,
-                            @query,
-                            @limit,
-                            "dst_port",
-                            to_string(Map.get(row, :port)),
-                            patch_opts
-                          )
-                        }
-                        class="text-sm font-mono hover:underline"
-                      >
-                        {Map.get(row, :port) || "—"}
-                      </.link>
-                      <.ui_badge
-                        :if={service}
-                        variant="ghost"
-                        size="xs"
-                        class="font-mono"
-                      >
-                        {service}
-                      </.ui_badge>
-                    </div>
-                    <div class="text-[10px] uppercase tracking-wider text-sr-muted">
-                      Destination port{if(service, do: " · #{service}", else: "")}
-                    </div>
-                  </div>
-                  <div class="shrink-0 text-right">
-                    <div class="text-sm font-mono">{format_netflow_bytes(Map.get(row, :bytes))}</div>
-                    <div class="text-[10px] uppercase tracking-wider text-sr-muted">Bytes</div>
-                  </div>
-                </div>
-              <% end %>
-            </div>
-          </div>
-        </.ui_panel>
-      </div>
-      <.ui_panel :if={@view == "explorer"} class="p-4">
-        <div class="text-sm font-medium">Flow Explorer</div>
-        <div class="text-xs text-sr-muted mt-1">
-          Detailed flow rows are shown below in the table. Use SRQL and presets to refine the dataset.
-        </div>
-      </.ui_panel>
-    </div>
-    """
-  end
-
-  attr(:rows, :list, default: [])
-
-  defp netflow_geo_heatmap(assigns) do
-    rows =
-      assigns.rows
-      |> Enum.filter(&is_map/1)
-      |> Enum.take(48)
-
-    max_bytes =
-      rows
-      |> Enum.map(&Map.get(&1, :bytes, 0))
-      |> Enum.max(fn -> 0 end)
-
-    assigns =
-      assigns
-      |> assign(:rows, rows)
-      |> assign(:max_bytes, max_bytes)
-
-    ~H"""
-    <div :if={@rows == []} class="py-6 text-center text-sm text-sr-muted">
-      No GeoIP samples in this window.
-    </div>
-
-    <div :if={@rows != []} class="grid grid-cols-4 sm:grid-cols-6 gap-2">
-      <%= for row <- @rows do %>
-        {alpha = netflow_heat_alpha(Map.get(row, :bytes, 0), @max_bytes)}
-        <button
-          type="button"
-          phx-click="netflow_geo_click"
-          phx-value-country={Map.get(row, :country)}
-          class="rounded-lg border border-sr-line p-2 text-left hover:border-sr-brand/50 transition-colors"
-          style={"background-color: rgba(59, 130, 246, #{alpha})"}
-        >
-          <div class="text-xs font-mono">{Map.get(row, :country)}</div>
-          <div class="text-[10px] text-sr-muted font-mono">
-            {format_netflow_bytes(Map.get(row, :bytes))}
-          </div>
-        </button>
-      <% end %>
-    </div>
-    """
-  end
-
-  defp netflow_heat_alpha(bytes, max_bytes) when is_integer(bytes) and is_integer(max_bytes) and max_bytes > 0 do
-    ratio = bytes / max_bytes
-    Float.round(0.08 + min(max(ratio, 0.0), 1.0) * 0.65, 3)
-  end
-
-  defp netflow_heat_alpha(_bytes, _max_bytes), do: 0.08
-
-  attr(:tcp, :integer, required: true)
-  attr(:udp, :integer, required: true)
-  attr(:other, :integer, required: true)
-
-  defp netflow_protocol_donut(assigns) do
-    total = max(assigns.tcp + assigns.udp + assigns.other, 1)
-    tcp = assigns.tcp * 1.0
-    udp = assigns.udp * 1.0
-    other = assigns.other * 1.0
-
-    # Simple donut chart using stroke dasharray. Keep it small and readable.
-    r = 14
-    c = 2 * :math.pi() * r
-
-    tcp_len = c * (tcp / total)
-    udp_len = c * (udp / total)
-    other_len = c * (other / total)
-
-    # Start at 12 o'clock.
-    tcp_off = 0.0
-    udp_off = tcp_off - tcp_len
-    other_off = udp_off - udp_len
-
-    assigns =
-      assigns
-      |> assign(:circumference, c)
-      |> assign(:tcp_len, tcp_len)
-      |> assign(:udp_len, udp_len)
-      |> assign(:other_len, other_len)
-      |> assign(:tcp_off, tcp_off)
-      |> assign(:udp_off, udp_off)
-      |> assign(:other_off, other_off)
-      |> assign(:total, total)
-
-    ~H"""
-    <div class="flex items-center gap-3">
-      <svg viewBox="0 0 40 40" class="h-12 w-12">
-        <g transform="rotate(-90 20 20)">
-          <circle
-            cx="20"
-            cy="20"
-            r="14"
-            fill="none"
-            stroke-width="6"
-            class="stroke-sr-line"
-          />
-          <circle
-            cx="20"
-            cy="20"
-            r="14"
-            fill="none"
-            stroke-width="6"
-            stroke-linecap="butt"
-            class="stroke-emerald-400"
-            stroke-dasharray={"#{@tcp_len} #{@circumference}"}
-            stroke-dashoffset={@tcp_off}
-          />
-          <circle
-            cx="20"
-            cy="20"
-            r="14"
-            fill="none"
-            stroke-width="6"
-            stroke-linecap="butt"
-            class="stroke-sky-400"
-            stroke-dasharray={"#{@udp_len} #{@circumference}"}
-            stroke-dashoffset={@udp_off}
-          />
-          <circle
-            cx="20"
-            cy="20"
-            r="14"
-            fill="none"
-            stroke-width="6"
-            stroke-linecap="butt"
-            class="stroke-sr-muted/30"
-            stroke-dasharray={"#{@other_len} #{@circumference}"}
-            stroke-dashoffset={@other_off}
-          />
-        </g>
-      </svg>
-
-      <div class="text-xs font-mono text-sr-muted leading-tight">
-        <div class="flex items-center gap-2">
-          <span class="inline-block size-2 rounded-full bg-emerald-400"></span>
-          <span>TCP {format_compact_int(@tcp)}</span>
-        </div>
-        <div class="flex items-center gap-2">
-          <span class="inline-block size-2 rounded-full bg-sky-400"></span>
-          <span>UDP {format_compact_int(@udp)}</span>
-        </div>
-      </div>
-    </div>
-    """
-  end
-
-  defp netflow_stacked_percent_points(points, keys) when is_list(points) and is_list(keys) do
+  def netflow_stacked_percent_points(points, keys) when is_list(points) and is_list(keys) do
     Enum.map(points, fn
       %{"t" => _} = point -> normalize_point_to_percent(point, keys)
       other -> other
     end)
   end
 
-  defp netflow_stacked_percent_points(points, _keys), do: points
+  def netflow_stacked_percent_points(points, _keys), do: points
 
   defp normalize_point_to_percent(point, keys) do
     total =
@@ -3858,10 +2731,10 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp strip_filter(nil, _field), do: ""
-  defp strip_filter("", _field), do: ""
+  def strip_filter(nil, _field), do: ""
+  def strip_filter("", _field), do: ""
 
-  defp strip_filter(query, field) when is_binary(query) and is_binary(field) do
+  def strip_filter(query, field) when is_binary(query) and is_binary(field) do
     pattern = ~r/(?:^|\s)#{Regex.escape(field)}:(?:"[^"]+"|\S+)/
 
     query
@@ -6903,11 +5776,11 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
 
   defp parse_netflow_view(_), do: "overview"
 
-  defp cidr_to_like_prefix(nil, _cidr), do: ""
-  defp cidr_to_like_prefix("", _cidr), do: ""
-  defp cidr_to_like_prefix("Unknown", _cidr), do: ""
+  def cidr_to_like_prefix(nil, _cidr), do: ""
+  def cidr_to_like_prefix("", _cidr), do: ""
+  def cidr_to_like_prefix("Unknown", _cidr), do: ""
 
-  defp cidr_to_like_prefix(value, cidr) when is_binary(value) and cidr in [16, 24] do
+  def cidr_to_like_prefix(value, cidr) when is_binary(value) and cidr in [16, 24] do
     # For /24 and /16, approximate the subnet as a string prefix match against src_endpoint_ip.
     # This relies on SRQL's '%' wildcard mapping to ILIKE.
     case String.split(value, "/") do
@@ -6925,9 +5798,9 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp cidr_to_like_prefix(value, _cidr) when is_binary(value), do: value
+  def cidr_to_like_prefix(value, _cidr) when is_binary(value), do: value
 
-  defp netflow_talker_cidr_patch(_base_path, query, limit, %{} = opts) do
+  def netflow_talker_cidr_patch(_base_path, query, limit, %{} = opts) do
     ObservabilityPaths.path("netflows", netflow_params(query, limit, opts))
   end
 
@@ -6979,7 +5852,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     )
   end
 
-  defp netflow_filter_patch(_base_path, query, limit, field, value, opts) do
+  def netflow_filter_patch(_base_path, query, limit, field, value, opts) do
     value = (value || "") |> to_string() |> String.trim()
     value = if value in ["—", "-"], do: "", else: value
 
@@ -7092,29 +5965,29 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp netflow_service_label(nil), do: nil
-  defp netflow_service_label(""), do: nil
+  def netflow_service_label(nil), do: nil
+  def netflow_service_label(""), do: nil
 
-  defp netflow_service_label(port) do
+  def netflow_service_label(port) do
     port
     |> to_int()
     |> ServicePorts.label()
   end
 
-  defp netflow_service_label(flow, port) do
+  def netflow_service_label(flow, port) do
     protocol_num = flow |> netflow_protocol_num() |> to_int()
     port = to_int(port)
 
     ServicePorts.label(protocol_num, port) || ServicePorts.label(port)
   end
 
-  defp format_netflow_pps(nil), do: "0 pps"
+  def format_netflow_pps(nil), do: "0 pps"
 
-  defp format_netflow_pps(value) when is_integer(value) do
+  def format_netflow_pps(value) when is_integer(value) do
     format_netflow_pps(value * 1.0)
   end
 
-  defp format_netflow_pps(value) when is_float(value) do
+  def format_netflow_pps(value) when is_float(value) do
     cond do
       value >= 1_000_000 -> "#{Float.round(value / 1_000_000, 2)} Mpps"
       value >= 1_000 -> "#{Float.round(value / 1_000, 1)} Kpps"
@@ -7126,7 +5999,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp format_netflow_pps(_), do: "—"
+  def format_netflow_pps(_), do: "—"
 
   defp format_netflow_number(num) when is_integer(num), do: Integer.to_string(num)
 
@@ -9912,7 +8785,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   defp duration_unit_multiplier("d"), do: 86_400
   defp duration_unit_multiplier(_), do: 0
 
-  defp netflow_patch_opts(compact?, talker_cidr, compare_mode, geo_side, sankey_prefix, stack_mode, graph_mode, view) do
+  def netflow_patch_opts(compact?, talker_cidr, compare_mode, geo_side, sankey_prefix, stack_mode, graph_mode, view) do
     %{
       compact?: compact?,
       talker_cidr: talker_cidr,
@@ -9989,7 +8862,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   defp format_pct(value) when is_integer(value), do: Integer.to_string(value)
   defp format_pct(_), do: "0.0"
 
-  defp format_compact_int(n) when is_integer(n) and n >= 1_000_000 do
+  def format_compact_int(n) when is_integer(n) and n >= 1_000_000 do
     (n / 1_000_000)
     |> :erlang.float_to_binary(decimals: 1)
     |> String.trim_trailing("0")
@@ -9997,7 +8870,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     |> Kernel.<>("M")
   end
 
-  defp format_compact_int(n) when is_integer(n) and n >= 1_000 do
+  def format_compact_int(n) when is_integer(n) and n >= 1_000 do
     (n / 1_000)
     |> :erlang.float_to_binary(decimals: 1)
     |> String.trim_trailing("0")
@@ -10005,8 +8878,8 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     |> Kernel.<>("k")
   end
 
-  defp format_compact_int(n) when is_integer(n), do: Integer.to_string(n)
-  defp format_compact_int(_), do: "0"
+  def format_compact_int(n) when is_integer(n), do: Integer.to_string(n)
+  def format_compact_int(_), do: "0"
 
   defp error_count_class(count) when is_integer(count) and count > 0, do: "text-rose-400 font-bold"
   defp error_count_class(_), do: "text-sr-muted"
