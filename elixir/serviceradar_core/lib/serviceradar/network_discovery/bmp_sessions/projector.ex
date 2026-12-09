@@ -256,7 +256,6 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
 
   def project_peer_events(events, opts) when is_list(events) and is_list(opts) do
     now = Keyword.get(opts, :now) || DateTime.utc_now()
-    custom_join_fun = Keyword.get(opts, :join_fun)
 
     result =
       Repo.transaction(fn ->
@@ -264,7 +263,7 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
 
         {applied, devices, _join_cache} =
           Enum.reduce(events, {0, MapSet.new(), %{}}, fn event, {applied, devices, join_cache} ->
-            case apply_peer_event_in_tx(event, now, custom_join_fun, join_cache) do
+            case apply_peer_event_in_tx(event, now, join_cache) do
               {:applied, reconciled_devices, next_cache} ->
                 next_devices = Enum.reduce(reconciled_devices, devices, &MapSet.put(&2, &1))
                 {applied + 1, next_devices, next_cache}
@@ -391,19 +390,15 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
   end
 
   @doc """
-  Retires BMP peer session records belonging to deleted router devices.
-
-  When `device_uids` is provided, retires all sessions joined to those UIDs.
-  When `device_uids` is `nil`, retires all sessions joined to a device whose
-  `ocsf_devices` row is soft-deleted (excluding merge tombstones) or missing.
+  Retires BMP peer session records whose joined `ocsf_devices` row is
+  soft-deleted (excluding merge tombstones) or missing.
   """
-  @spec retire_sessions_for_deleted_devices([String.t()] | nil, keyword()) ::
+  @spec retire_sessions_for_deleted_devices(keyword()) ::
           {:ok, non_neg_integer()} | {:error, term()}
-  def retire_sessions_for_deleted_devices(device_uids \\ nil, opts \\ [])
-      when (is_nil(device_uids) or is_list(device_uids)) and is_list(opts) do
+  def retire_sessions_for_deleted_devices(opts \\ []) when is_list(opts) do
     result =
       Repo.transaction(fn ->
-        deleted_rows = delete_sessions_for_devices(device_uids)
+        deleted_rows = delete_sessions_for_deleted_devices()
         devices = devices_with_retired_edges(deleted_rows)
         {length(deleted_rows), devices}
       end)
@@ -566,7 +561,7 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
     end
   end
 
-  defp apply_peer_event_in_tx(event, now, custom_join_fun, join_cache) do
+  defp apply_peer_event_in_tx(event, now, join_cache) do
     current = Repo.get(RouterConnection, event.router_ip)
     seen_at = event_seen_at(event, now)
 
@@ -576,7 +571,7 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
 
       :accept ->
         bump_connection_liveness(current, event, seen_at, now)
-        apply_peer_upsert(event, now, custom_join_fun, join_cache)
+        apply_peer_upsert(event, now, join_cache)
 
       :accept_and_resume_connection ->
         last_seen = max_datetime(current.last_seen_at, seen_at)
@@ -591,7 +586,7 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
         )
 
         restore_lapsed_sessions(event.router_ip, event.connection_id, now)
-        apply_peer_upsert(event, now, custom_join_fun, join_cache)
+        apply_peer_upsert(event, now, join_cache)
 
       :accept_and_seed_connection ->
         upsert_router_connection(
@@ -605,7 +600,7 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
           now
         )
 
-        apply_peer_upsert(event, now, custom_join_fun, join_cache)
+        apply_peer_upsert(event, now, join_cache)
 
       :accept_and_advance_connection ->
         upsert_router_connection(
@@ -620,13 +615,12 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
         )
 
         mark_router_sessions_unknown(event.router_ip, event.connection_id, event.timestamp, now)
-        apply_peer_upsert(event, now, custom_join_fun, join_cache)
+        apply_peer_upsert(event, now, join_cache)
     end
   end
 
-  defp apply_peer_upsert(event, now, custom_join_fun, join_cache) do
-    {join, next_cache} =
-      resolve_peer_join(event.router_ip, event.peer_ip, custom_join_fun, join_cache)
+  defp apply_peer_upsert(event, now, join_cache) do
+    {join, next_cache} = resolve_peer_join(event.router_ip, event.peer_ip, join_cache)
 
     case upsert_peer_session(event, join, now) do
       {:applied, devices} -> {:applied, devices, next_cache}
@@ -634,12 +628,7 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
     end
   end
 
-  defp resolve_peer_join(router_ip, peer_ip, custom_join_fun, join_cache)
-       when is_function(custom_join_fun, 2) do
-    {custom_join_fun.(router_ip, peer_ip), join_cache}
-  end
-
-  defp resolve_peer_join(router_ip, peer_ip, nil, join_cache) do
+  defp resolve_peer_join(router_ip, peer_ip, join_cache) do
     {context, next_cache} =
       case Map.fetch(join_cache, router_ip) do
         {:ok, cached} ->
@@ -908,48 +897,7 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
 
   defp edge_tuple(_, _, _), do: nil
 
-  defp delete_sessions_for_devices([]), do: []
-
-  defp delete_sessions_for_devices(device_uids) when is_list(device_uids) do
-    uids =
-      device_uids
-      |> Enum.filter(&is_binary/1)
-      |> Enum.map(&String.trim/1)
-      |> Enum.reject(&(&1 == ""))
-      |> Enum.uniq()
-
-    if uids == [] do
-      []
-    else
-      router_ips =
-        Repo.all(
-          from(s in PeerSession,
-            where: s.device_uid in ^uids,
-            distinct: true,
-            select: s.router_ip,
-            order_by: [asc: s.router_ip]
-          )
-        )
-
-      if router_ips == [] do
-        []
-      else
-        lock_routers(router_ips)
-
-        {_count, rows} =
-          Repo.delete_all(
-            from(s in PeerSession,
-              where: s.router_ip in ^router_ips and s.device_uid in ^uids,
-              select: {s.device_uid, s.interface_uid, s.peer_asn}
-            )
-          )
-
-        rows
-      end
-    end
-  end
-
-  defp delete_sessions_for_devices(nil) do
+  defp delete_sessions_for_deleted_devices do
     %{rows: router_rows} =
       Repo.query!(
         """

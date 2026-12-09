@@ -38,7 +38,6 @@ defmodule ServiceRadar.Inventory.Device do
   alias ServiceRadar.Inventory.Changes.BumpIdentityRevision
   alias ServiceRadar.Inventory.Changes.ForgetIpProvenance
   alias ServiceRadar.Inventory.Changes.ReleaseContestedAddress
-  alias ServiceRadar.Inventory.Changes.RetireBmpSessions
   alias ServiceRadar.Inventory.DevicePubSub
   alias ServiceRadar.Inventory.IdentityReconciler
   alias ServiceRadar.Inventory.SourceFacts.Reports, as: SourceFactReports
@@ -547,7 +546,6 @@ defmodule ServiceRadar.Inventory.Device do
       # thing. This is also what covers the merge source, since
       # MergeEngine.tombstone_merged_device/2 tombstones through this action.
       change BumpIdentityRevision
-      change RetireBmpSessions
     end
 
     update :restore do
@@ -642,11 +640,9 @@ defmodule ServiceRadar.Inventory.Device do
 
         case result do
           %Ash.BulkResult{status: :success} ->
-            RetireBmpSessions.handle_soft_deleted_devices(device_uids, deleted_reason)
             :ok
 
           %Ash.BulkResult{status: :partial_success, errors: errors} ->
-            RetireBmpSessions.handle_soft_deleted_devices(nil, deleted_reason)
             {:error, List.first(errors) || :partial_failure}
 
           %Ash.BulkResult{status: :error, errors: errors} ->

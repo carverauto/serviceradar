@@ -267,16 +267,31 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessionsProjectorDbTest do
       assert matched.interface_join_status == "matched"
       assert recorded(reconciled) == [device_uid]
 
-      # Soft-deleting the router device retires its BMP sessions.
+      # Soft-deleting the router device retires its BMP sessions on the maintenance pass.
       actor = SystemActor.system(:bmp_session_test)
       {:ok, device} = Device.get_by_uid(device_uid, false, actor: actor)
 
-      {:ok, _deleted} =
-        device
-        |> Ash.Changeset.for_update(:soft_delete, %{deleted_reason: "test_retired"}, actor: actor)
-        |> Ash.update(actor: actor)
+      delete_locks =
+        capture_advisory_lock_keys(fn ->
+          {:ok, _deleted} =
+            device
+            |> Ash.Changeset.for_update(:soft_delete, %{deleted_reason: "test_retired"},
+              actor: actor
+            )
+            |> Ash.update(actor: actor)
+        end)
+
+      refute "serviceradar:bmp-router:#{router_ip}" in delete_locks
+
+      reconciled_delete = start_recorder()
+
+      assert {:ok, 1} =
+               Projector.retire_sessions_for_deleted_devices(
+                 reconcile_device_fun: record_fun(reconciled_delete)
+               )
 
       assert sessions_for_router(router_ip) == []
+      assert recorded(reconciled_delete) == [device_uid]
     end
 
     test "measures liveness by receive time, lapses once, and restores same-connection sessions on resume" do
@@ -398,29 +413,33 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessionsProjectorDbTest do
 
       actor = SystemActor.system(:bmp_session_merge_test)
 
-      assert :ok =
-               MergeEngine.merge_devices(from_uid, to_uid,
-                 actor: actor,
-                 reason: "bmp_session_merge_test"
-               )
+      merge_locks =
+        capture_advisory_lock_keys(fn ->
+          assert :ok =
+                   MergeEngine.merge_devices(from_uid, to_uid,
+                     actor: actor,
+                     reason: "bmp_session_merge_test"
+                   )
+        end)
+
+      refute "serviceradar:bmp-router:#{router_ip}" in merge_locks
 
       [after_merge] = sessions_for_router(router_ip)
-      assert after_merge.device_uid == to_uid
-      assert after_merge.interface_uid == "if:wan0"
-      assert after_merge.interface_join_status == "matched"
+      assert after_merge.device_uid == from_uid
 
-      # Maintenance cron catch-all must also not delete sessions whose device_uid is a merged tombstone.
-      Repo.update_all(
-        from(s in PeerSession, where: s.id == ^after_merge.id),
-        set: [device_uid: from_uid]
-      )
-
-      assert {:ok, 0} = Projector.retire_sessions_for_deleted_devices(nil)
+      assert {:ok, 0} = Projector.retire_sessions_for_deleted_devices()
       assert length(sessions_for_router(router_ip)) == 1
 
-      assert {:ok, 1} = Joiner.reconcile_unmatched(reconcile_device_fun: fn _ -> :ok end)
+      reconciled_merge = start_recorder()
+
+      assert {:ok, 1} =
+               Joiner.reconcile_unmatched(reconcile_device_fun: record_fun(reconciled_merge))
+
       [healed] = sessions_for_router(router_ip)
       assert healed.device_uid == to_uid
+      assert healed.interface_uid == "if:wan0"
+      assert healed.interface_join_status == "matched"
+      assert Enum.sort(recorded(reconciled_merge)) == Enum.sort([from_uid, to_uid])
     end
 
     test "reconciles the retired device when a peer upsert moves or unmatches an existing edge" do
