@@ -1066,6 +1066,7 @@ async fn egress_stitch_traverses_all_four_modes_and_preserves_port_speed_mbps() 
     egress_edge["topo.if_name_ab"] = json!("xe-0/0/0");
     egress_edge["topo.if_index_ab"] = json!(101);
     egress_edge["topo.egress_source"] = json!("manual");
+    egress_edge["topo.egress_primary"] = json!(true);
 
     let mut ixp_edge = topo_edge("0x11", "IXP_MEMBER", asn.clone(), ixp.clone());
     ixp_edge["topo.port_speed_mbps"] = json!(100_000);
@@ -1122,6 +1123,7 @@ async fn egress_stitch_traverses_all_four_modes_and_preserves_port_speed_mbps() 
     assert_eq!(egress_ref.if_name.as_deref(), Some("xe-0/0/0"));
     assert_eq!(egress_ref.if_index, Some(101));
     assert_eq!(egress_ref.egress_source.as_deref(), Some("manual"));
+    assert_eq!(egress_ref.egress_primary, Some(true));
 
     // 2. Shared-fate SPOFs includes EGRESSES_TO, Vantage, and ASN edge bottleneck fallback
     let spofs = client.query_shared_fate_spofs(2, 10).await.expect("spofs");
@@ -1259,6 +1261,7 @@ async fn prune_stale_external_preserves_egress_stitch_and_reconcile_removes_stal
             if_name: Some("eth0".to_string()),
             if_index: Some(1),
             egress_source: Some("manual".to_string()),
+            egress_primary: Some(true),
             ingestor: Some(EGRESS_STITCH_INGESTOR.to_string()),
             last_seen: "2026-11-25T00:00:00Z".to_string(),
             ttl_secs: None,
@@ -1612,6 +1615,7 @@ fn horizon_shard(
         if_name: Some("eth0".to_string()),
         if_index: Some(3),
         egress_source: Some("manual".to_string()),
+        egress_primary: Some(true),
         ingestor: None,
         last_seen: generated_at.to_string(),
         ttl_secs: Some(900),

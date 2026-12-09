@@ -357,9 +357,10 @@ export default class WorldTileLayer extends TileLayer {
     const severityById = this.props.horizonSeverityById
     const healthColor = item => {
       const extSeverity = severityById?.get(item.id)
-      if (extSeverity === "outage") return [255, 42, 122, 240]
+      if (extSeverity === "outage" || extSeverity === "down") return [255, 42, 122, 240]
       if (extSeverity === "degraded") return [255, 154, 0, 240]
       if (extSeverity === "healthy") return [0, 230, 118, 240]
+      if (extSeverity === "unknown") return [148, 163, 184, 240]
       if (item.isExternal || severityById?.has(item.id)) return [56, 189, 248, 240]
       if (membership) return [[65, 195, 156, 240], [245, 117, 88, 240], [120, 132, 151, 230]][membership.availability[item.index]]
       const counts = health(item)

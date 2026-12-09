@@ -1,10 +1,15 @@
 defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitch do
   @moduledoc """
-  Discovers internal Internet egress devices/interfaces (Tier 1 manual operator
-  designations via `InterfaceSettings` / `Device.tags` + Tier 2 automagic WAN,
-  `:global` IP, router/firewall, and agent egress signals), matches them via LPM
-  and direct lookup against active Dgraph `Prefix` / `ext.ASN` / `ext.Vantage`
-  vertices, and persists `EGRESSES_TO` edges (`topo.ingestor = "egress_stitch_v1"`).
+  Discovers internal Internet egress devices/interfaces and persists
+  `EGRESSES_TO` edges (`topo.ingestor = "egress_stitch_v1"`).
+
+  Per-interface upstream ASN precedence is `manual` (`InterfaceSettings.egress_upstream_asn`)
+  over `bmp` (matched `platform.bmp_peer_sessions`, in any current state) over
+  `prefix_origin` (longest-prefix match against active Horizon `Prefix` vertices).
+  Edges from the winning source are flagged `egress_primary: true`; when `manual`
+  wins, BMP sessions to other ASNs on the same interface remain as secondary
+  `bmp` edges (`egress_primary: false`). `egress_vantage_id` is deprecated in
+  favor of `egress_upstream_asn`.
   """
 
   import Bitwise
@@ -17,6 +22,7 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitch do
   alias ServiceRadar.Inventory.Identity.Address
   alias ServiceRadar.Inventory.Interface
   alias ServiceRadar.Inventory.InterfaceSettings
+  alias ServiceRadar.NetworkDiscovery.BmpSessions.PeerSession
   alias ServiceRadar.NetworkDiscovery.TopologyGraph.Store
   alias ServiceRadar.NetworkDiscovery.TopologyGraph.Utils
   alias ServiceRadar.Repo
@@ -126,6 +132,7 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitch do
     devices = Map.get(candidates, :devices, [])
     interfaces = Map.get(candidates, :interfaces, [])
     settings = Map.get(candidates, :interface_settings, [])
+    bmp_sessions = Map.get(candidates, :bmp_sessions, [])
     agents = Map.get(candidates, :agents, [])
 
     interfaces_by_device = Enum.group_by(interfaces, &get_field(&1, :device_id))
@@ -136,6 +143,8 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitch do
       end)
 
     settings_by_device = Enum.group_by(settings, &get_field(&1, :device_id))
+    bmp_asns_by_iface = index_bmp_asns_by_interface(bmp_sessions)
+    bmp_ifaces_by_device = index_bmp_interfaces_by_device(bmp_asns_by_iface)
     agents_by_device = Enum.group_by(agents, &get_field(&1, :device_uid))
 
     acc = %{
@@ -151,6 +160,7 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitch do
         if is_binary(device_id) and device_id != "" do
           dev_ifaces = Map.get(interfaces_by_device, device_id, [])
           dev_settings = Map.get(settings_by_device, device_id, [])
+          dev_bmp_ifaces = Map.get(bmp_ifaces_by_device, device_id, [])
           dev_agents = Map.get(agents_by_device, device_id, [])
 
           state
@@ -158,13 +168,17 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitch do
             device_id,
             dev_ifaces,
             settings_by_key,
+            bmp_asns_by_iface,
             indexed_targets,
             now_iso
           )
-          |> plan_orphan_manual_settings(
+          |> plan_orphan_interface_stitches(
             device_id,
             dev_ifaces,
             dev_settings,
+            dev_bmp_ifaces,
+            settings_by_key,
+            bmp_asns_by_iface,
             indexed_targets,
             now_iso
           )
@@ -174,10 +188,10 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitch do
         end
       end)
 
-    edges = acc.edges |> Map.values() |> Enum.sort_by(&{&1.src_id, &1.dst_id})
+    edges = acc.edges |> Map.values() |> Enum.sort_by(&{&1.src_id, &1.if_name || "", &1.dst_id})
     nodes = acc.nodes |> Map.values() |> Enum.sort_by(& &1.id)
     attachments = acc.attachments |> MapSet.to_list() |> Enum.sort()
-    keep_link_keys = Enum.map(edges, &"EGRESSES_TO|#{&1.src_id}|#{&1.dst_id}||")
+    keep_link_keys = Enum.map(edges, &egress_link_key/1)
 
     %{
       nodes: nodes,
@@ -291,30 +305,53 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitch do
 
   defp check_edges_skipped(_stats), do: :ok
 
-  defp plan_interface_stitches(state, device_id, interfaces, settings_by_key, targets, now_iso) do
+  defp plan_interface_stitches(
+         state,
+         device_id,
+         interfaces,
+         settings_by_key,
+         bmp_asns_by_iface,
+         targets,
+         now_iso
+       ) do
     Enum.reduce(interfaces, state, fn iface, acc ->
       iface_uid = get_field(iface, :interface_uid)
       setting = Map.get(settings_by_key, {device_id, iface_uid})
-      manual? = setting != nil and get_field(setting, :internet_egress) == true
+      manual_enabled? = setting != nil and get_field(setting, :internet_egress) == true
+      manual_asn = if(manual_enabled?, do: pos_int(get_field(setting, :egress_upstream_asn)))
+      manual_vantage = if(manual_enabled?, do: non_blank(get_field(setting, :egress_vantage_id)))
+      bmp_asns = Map.get(bmp_asns_by_iface, {device_id, iface_uid}, [])
       wan? = wan_interface?(iface)
       global_ips = iface |> interface_ip_candidates() |> filter_global_ips()
 
-      if manual? or wan? or global_ips != [] do
-        egress_source = if(manual?, do: "manual", else: "automagic")
+      if manual_enabled? or bmp_asns != [] or wan? or global_ips != [] do
         if_name = non_blank(get_field(iface, :if_name)) || non_blank(iface_uid)
         if_index = int_or_nil(get_field(iface, :if_index))
         iface_key = Utils.interface_id(device_id, get_field(iface, :if_name), if_index)
 
         port_speed =
-          (manual? && pos_int(get_field(setting, :egress_port_speed_mbps))) ||
+          (manual_enabled? && pos_int(get_field(setting, :egress_port_speed_mbps))) ||
             speed_bps_to_mbps(get_field(iface, :speed_bps) || get_field(iface, :if_speed))
 
-        acc =
-          if manual? do
+        acc = add_prefix_attachments(acc, global_ips, iface_key, targets)
+
+        cond do
+          manual_asn != nil ->
             acc
-            |> add_manual_asn_target(
+            |> add_upstream_asn_target(
               device_id,
-              get_field(setting, :egress_upstream_asn),
+              manual_asn,
+              "manual",
+              true,
+              port_speed,
+              if_name,
+              if_index,
+              targets,
+              now_iso
+            )
+            |> add_secondary_bmp_targets(
+              device_id,
+              Enum.reject(bmp_asns, &(&1 == manual_asn)),
               port_speed,
               if_name,
               if_index,
@@ -323,66 +360,163 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitch do
             )
             |> add_manual_vantage_target(
               device_id,
-              get_field(setting, :egress_vantage_id),
+              manual_vantage,
               port_speed,
               if_name,
               if_index,
               targets,
               now_iso
             )
-          else
-            acc
-          end
 
-        add_ip_matches(acc, %{
-          device_id: device_id,
-          ips: global_ips,
-          iface_key: iface_key,
-          egress_source: egress_source,
-          port_speed_mbps: port_speed,
-          if_name: if_name,
-          if_index: if_index,
-          targets: targets,
-          now_iso: now_iso
-        })
+          bmp_asns != [] ->
+            acc
+            |> add_bmp_asn_targets(
+              device_id,
+              bmp_asns,
+              true,
+              port_speed,
+              if_name,
+              if_index,
+              targets,
+              now_iso
+            )
+            |> add_manual_vantage_target(
+              device_id,
+              manual_vantage,
+              port_speed,
+              if_name,
+              if_index,
+              targets,
+              now_iso
+            )
+
+          true ->
+            acc
+            |> add_manual_vantage_target(
+              device_id,
+              manual_vantage,
+              port_speed,
+              if_name,
+              if_index,
+              targets,
+              now_iso
+            )
+            |> add_ip_matches(%{
+              device_id: device_id,
+              ips: global_ips,
+              iface_key: iface_key,
+              egress_source: "prefix_origin",
+              egress_primary: true,
+              port_speed_mbps: port_speed,
+              if_name: if_name,
+              if_index: if_index,
+              targets: targets,
+              now_iso: now_iso
+            })
+        end
       else
         acc
       end
     end)
   end
 
-  defp plan_orphan_manual_settings(state, device_id, interfaces, settings, targets, now_iso) do
+  defp plan_orphan_interface_stitches(
+         state,
+         device_id,
+         interfaces,
+         settings,
+         bmp_ifaces,
+         settings_by_key,
+         bmp_asns_by_iface,
+         targets,
+         now_iso
+       ) do
     known_uids = MapSet.new(interfaces, &get_field(&1, :interface_uid))
 
-    Enum.reduce(settings, state, fn setting, acc ->
-      iface_uid = get_field(setting, :interface_uid)
+    orphan_uids =
+      settings
+      |> Enum.filter(&(get_field(&1, :internet_egress) == true))
+      |> Enum.map(&get_field(&1, :interface_uid))
+      |> Kernel.++(bmp_ifaces)
+      |> Enum.reject(&(is_nil(&1) or MapSet.member?(known_uids, &1)))
+      |> Enum.uniq()
+      |> Enum.sort()
 
-      if get_field(setting, :internet_egress) == true and
-           not MapSet.member?(known_uids, iface_uid) do
-        if_name = non_blank(iface_uid)
-        port_speed = pos_int(get_field(setting, :egress_port_speed_mbps))
+    Enum.reduce(orphan_uids, state, fn iface_uid, acc ->
+      setting = Map.get(settings_by_key, {device_id, iface_uid})
+      manual_enabled? = setting != nil and get_field(setting, :internet_egress) == true
+      manual_asn = if(manual_enabled?, do: pos_int(get_field(setting, :egress_upstream_asn)))
+      manual_vantage = if(manual_enabled?, do: non_blank(get_field(setting, :egress_vantage_id)))
+      bmp_asns = Map.get(bmp_asns_by_iface, {device_id, iface_uid}, [])
+      if_name = non_blank(iface_uid)
+      port_speed = if(manual_enabled?, do: pos_int(get_field(setting, :egress_port_speed_mbps)))
 
-        acc
-        |> add_manual_asn_target(
-          device_id,
-          get_field(setting, :egress_upstream_asn),
-          port_speed,
-          if_name,
-          nil,
-          targets,
-          now_iso
-        )
-        |> add_manual_vantage_target(
-          device_id,
-          get_field(setting, :egress_vantage_id),
-          port_speed,
-          if_name,
-          nil,
-          targets,
-          now_iso
-        )
-      else
-        acc
+      cond do
+        manual_asn != nil ->
+          acc
+          |> add_upstream_asn_target(
+            device_id,
+            manual_asn,
+            "manual",
+            true,
+            port_speed,
+            if_name,
+            nil,
+            targets,
+            now_iso
+          )
+          |> add_secondary_bmp_targets(
+            device_id,
+            Enum.reject(bmp_asns, &(&1 == manual_asn)),
+            port_speed,
+            if_name,
+            nil,
+            targets,
+            now_iso
+          )
+          |> add_manual_vantage_target(
+            device_id,
+            manual_vantage,
+            port_speed,
+            if_name,
+            nil,
+            targets,
+            now_iso
+          )
+
+        bmp_asns != [] ->
+          acc
+          |> add_bmp_asn_targets(
+            device_id,
+            bmp_asns,
+            true,
+            port_speed,
+            if_name,
+            nil,
+            targets,
+            now_iso
+          )
+          |> add_manual_vantage_target(
+            device_id,
+            manual_vantage,
+            port_speed,
+            if_name,
+            nil,
+            targets,
+            now_iso
+          )
+
+        true ->
+          add_manual_vantage_target(
+            acc,
+            device_id,
+            manual_vantage,
+            port_speed,
+            if_name,
+            nil,
+            targets,
+            now_iso
+          )
       end
     end)
   end
@@ -391,24 +525,42 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitch do
     device_id = get_field(device, :uid)
     tags = get_field(device, :tags) || %{}
     manual_tag? = truthy_tag?(map_field(tags, "internet_egress"))
+    manual_tag_asn = if(manual_tag?, do: pos_int(map_field(tags, "egress_upstream_asn")))
+    manual_tag_vantage = if(manual_tag?, do: non_blank(map_field(tags, "egress_vantage_id")))
     router_or_fw? = router_or_firewall?(device)
-    dev_global_ips = filter_global_ips([get_field(device, :ip)])
-    agent_global_ips = agents |> Enum.map(&get_field(&1, :ip)) |> filter_global_ips()
+
+    iface_global_ips =
+      interfaces
+      |> Enum.flat_map(&interface_ip_candidates/1)
+      |> filter_global_ips()
+      |> MapSet.new()
+
+    dev_global_ips =
+      [get_field(device, :ip)]
+      |> filter_global_ips()
+      |> Enum.reject(&MapSet.member?(iface_global_ips, &1))
+
+    agent_global_ips =
+      agents
+      |> Enum.map(&get_field(&1, :ip))
+      |> filter_global_ips()
+      |> Enum.reject(&MapSet.member?(iface_global_ips, &1))
 
     nat_wan? =
       router_or_fw? and Enum.any?(interfaces, &wan_interface?/1) and agent_global_ips != []
 
     if manual_tag? or (router_or_fw? and dev_global_ips != []) or agent_global_ips != [] or
          nat_wan? do
-      egress_source = if(manual_tag?, do: "manual", else: "automagic")
       tag_speed = if(manual_tag?, do: pos_int(map_field(tags, "egress_port_speed_mbps")))
 
       state =
         if manual_tag? do
           state
-          |> add_manual_asn_target(
+          |> add_upstream_asn_target(
             device_id,
-            map_field(tags, "egress_upstream_asn"),
+            manual_tag_asn,
+            "manual",
+            true,
             tag_speed,
             nil,
             nil,
@@ -417,7 +569,7 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitch do
           )
           |> add_manual_vantage_target(
             device_id,
-            map_field(tags, "egress_vantage_id"),
+            manual_tag_vantage,
             tag_speed,
             nil,
             nil,
@@ -428,26 +580,83 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitch do
           state
         end
 
-      add_ip_matches(state, %{
-        device_id: device_id,
-        ips: Enum.uniq(dev_global_ips ++ agent_global_ips),
-        iface_key: nil,
-        egress_source: egress_source,
-        port_speed_mbps: tag_speed,
-        if_name: nil,
-        if_index: nil,
-        targets: targets,
-        now_iso: now_iso
-      })
+      if manual_tag_asn == nil do
+        add_ip_matches(state, %{
+          device_id: device_id,
+          ips: Enum.uniq(dev_global_ips ++ agent_global_ips),
+          iface_key: nil,
+          egress_source: "prefix_origin",
+          egress_primary: true,
+          port_speed_mbps: tag_speed,
+          if_name: nil,
+          if_index: nil,
+          targets: targets,
+          now_iso: now_iso
+        })
+      else
+        state
+      end
     else
       state
     end
   end
 
-  defp add_manual_asn_target(
+  defp add_bmp_asn_targets(
+         state,
+         device_id,
+         asns,
+         primary?,
+         port_speed,
+         if_name,
+         if_index,
+         targets,
+         now_iso
+       ) do
+    Enum.reduce(asns, state, fn asn, acc ->
+      add_upstream_asn_target(
+        acc,
+        device_id,
+        asn,
+        "bmp",
+        primary?,
+        port_speed,
+        if_name,
+        if_index,
+        targets,
+        now_iso
+      )
+    end)
+  end
+
+  defp add_secondary_bmp_targets(
+         state,
+         device_id,
+         asns,
+         port_speed,
+         if_name,
+         if_index,
+         targets,
+         now_iso
+       ) do
+    add_bmp_asn_targets(
+      state,
+      device_id,
+      asns,
+      false,
+      port_speed,
+      if_name,
+      if_index,
+      targets,
+      now_iso
+    )
+  end
+
+  defp add_upstream_asn_target(
          state,
          device_id,
          raw_asn,
+         egress_source,
+         egress_primary,
          port_speed,
          if_name,
          if_index,
@@ -471,13 +680,16 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitch do
           port_speed_mbps: port_speed,
           if_name: if_name,
           if_index: if_index,
-          egress_source: "manual",
+          egress_source: egress_source,
+          egress_primary: egress_primary,
           ingestor: @egress_ingestor,
           last_seen: now_iso
         })
     end
   end
 
+  # Deprecated: `egress_vantage_id` is retained only for backward compatibility
+  # with pre-existing manual configurations; prefer `egress_upstream_asn`.
   defp add_manual_vantage_target(
          state,
          device_id,
@@ -506,10 +718,24 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitch do
           if_name: if_name,
           if_index: if_index,
           egress_source: "manual",
+          egress_primary: false,
           ingestor: @egress_ingestor,
           last_seen: now_iso
         })
     end
+  end
+
+  defp add_prefix_attachments(state, [], _iface_key, _targets), do: state
+  defp add_prefix_attachments(state, _ips, nil, _targets), do: state
+  defp add_prefix_attachments(state, _ips, "", _targets), do: state
+
+  defp add_prefix_attachments(state, ips, iface_key, targets) do
+    Enum.reduce(ips, state, fn ip, acc ->
+      case longest_prefix_match(ip, targets.prefixes) do
+        nil -> acc
+        covering -> %{acc | attachments: MapSet.put(acc.attachments, {iface_key, covering.cidr})}
+      end
+    end)
   end
 
   defp add_ip_matches(state, %{ips: []} = _ctx), do: state
@@ -543,6 +769,7 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitch do
                 if_name: ctx.if_name,
                 if_index: ctx.if_index,
                 egress_source: ctx.egress_source,
+                egress_primary: ctx.egress_primary,
                 ingestor: @egress_ingestor,
                 last_seen: ctx.now_iso
               })
@@ -556,6 +783,7 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitch do
                 if_name: ctx.if_name,
                 if_index: ctx.if_index,
                 egress_source: ctx.egress_source,
+                egress_primary: ctx.egress_primary,
                 ingestor: @egress_ingestor,
                 last_seen: ctx.now_iso
               })
@@ -576,6 +804,7 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitch do
             if_name: ctx.if_name,
             if_index: ctx.if_index,
             egress_source: ctx.egress_source,
+            egress_primary: false,
             ingestor: @egress_ingestor,
             last_seen: ctx.now_iso
           })
@@ -617,15 +846,23 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitch do
   end
 
   defp put_egress_edge(state, edge) do
-    key = {edge.src_id, edge.dst_id}
+    key = {edge.src_id, edge.if_name || "", edge.dst_id}
 
     updated =
       Map.update(state.edges, key, edge, fn prev ->
+        prev_rank = egress_source_rank(prev.egress_source)
+        next_rank = egress_source_rank(edge.egress_source)
+
         winner =
-          if egress_source_rank(edge.egress_source) >= egress_source_rank(prev.egress_source) do
-            edge
-          else
-            prev
+          cond do
+            next_rank > prev_rank ->
+              edge
+
+            prev_rank > next_rank ->
+              prev
+
+            true ->
+              %{edge | egress_primary: prev.egress_primary == true or edge.egress_primary == true}
           end
 
         %{
@@ -639,9 +876,47 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitch do
     %{state | edges: updated}
   end
 
-  defp egress_source_rank("manual"), do: 2
+  defp egress_link_key(edge) do
+    if_name = non_blank(edge.if_name) || ""
+    "EGRESSES_TO|#{edge.src_id}|#{edge.dst_id}|#{if_name}|"
+  end
+
+  defp egress_source_rank("manual"), do: 3
+  defp egress_source_rank("bmp"), do: 2
+  defp egress_source_rank("prefix_origin"), do: 1
   defp egress_source_rank("automagic"), do: 1
   defp egress_source_rank(_), do: 0
+
+  defp index_bmp_asns_by_interface(sessions) when is_list(sessions) do
+    sessions
+    |> Enum.reduce(%{}, fn session, acc ->
+      device_uid = non_blank(get_field(session, :device_uid))
+      interface_uid = non_blank(get_field(session, :interface_uid))
+      peer_asn = pos_int(get_field(session, :peer_asn))
+      join_status = non_blank(get_field(session, :interface_join_status))
+
+      if device_uid != nil and interface_uid != nil and peer_asn != nil and
+           (is_nil(join_status) or join_status == "matched") do
+        Map.update(
+          acc,
+          {device_uid, interface_uid},
+          MapSet.new([peer_asn]),
+          &MapSet.put(&1, peer_asn)
+        )
+      else
+        acc
+      end
+    end)
+    |> Map.new(fn {key, asns} -> {key, asns |> MapSet.to_list() |> Enum.sort()} end)
+  end
+
+  defp index_bmp_asns_by_interface(_), do: %{}
+
+  defp index_bmp_interfaces_by_device(bmp_asns_by_iface) do
+    bmp_asns_by_iface
+    |> Map.keys()
+    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+  end
 
   defp max_opt(nil, b), do: b
   defp max_opt(a, nil), do: a
@@ -842,6 +1117,23 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitch do
     )
   end
 
+  @doc false
+  def bmp_session_candidate_query(device_id) when is_binary(device_id) do
+    from(s in PeerSession,
+      where:
+        s.device_uid == ^device_id and not is_nil(s.interface_uid) and
+          s.interface_join_status == "matched",
+      select: %{
+        device_uid: s.device_uid,
+        interface_uid: s.interface_uid,
+        peer_asn: s.peer_asn,
+        state: s.state,
+        confidence: s.confidence,
+        interface_join_status: s.interface_join_status
+      }
+    )
+  end
+
   defp load_candidates_for_device(device_id) do
     devices = Repo.all(device_candidate_query(device_id))
 
@@ -878,6 +1170,8 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitch do
         )
       )
 
+    bmp_sessions = Repo.all(bmp_session_candidate_query(device_id))
+
     agents =
       Repo.all(
         from(a in Agent,
@@ -890,6 +1184,7 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitch do
       devices: devices,
       interfaces: interfaces,
       interface_settings: interface_settings,
+      bmp_sessions: bmp_sessions,
       agents: agents
     }
   end
@@ -906,6 +1201,23 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitch do
             egress_upstream_asn: s.egress_upstream_asn,
             egress_vantage_id: s.egress_vantage_id,
             egress_port_speed_mbps: s.egress_port_speed_mbps
+          }
+        )
+      )
+
+    bmp_sessions =
+      Repo.all(
+        from(s in PeerSession,
+          where:
+            not is_nil(s.device_uid) and not is_nil(s.interface_uid) and
+              s.interface_join_status == "matched",
+          select: %{
+            device_uid: s.device_uid,
+            interface_uid: s.interface_uid,
+            peer_asn: s.peer_asn,
+            state: s.state,
+            confidence: s.confidence,
+            interface_join_status: s.interface_join_status
           }
         )
       )
@@ -954,6 +1266,7 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitch do
       devices: devices,
       interfaces: interfaces,
       interface_settings: interface_settings,
+      bmp_sessions: bmp_sessions,
       agents: agents
     }
   end

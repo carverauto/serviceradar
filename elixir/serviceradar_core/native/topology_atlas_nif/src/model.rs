@@ -653,7 +653,10 @@ fn admit_external_egress(
 ) -> (BTreeMap<String, Device>, BTreeMap<String, RelationRow>) {
     let mut candidate_nodes = BTreeMap::new();
     for node in egress.external_nodes {
-        if node.id.trim().is_empty() || internal_devices.contains_key(&node.id) {
+        if node.kind != "ASN"
+            || node.id.trim().is_empty()
+            || internal_devices.contains_key(&node.id)
+        {
             continue;
         }
         let label = bounded_label(
@@ -663,43 +666,35 @@ fn admit_external_egress(
                 .or_else(|| node.ip.as_deref().filter(|v| !v.trim().is_empty()))
                 .unwrap_or(&node.id),
         );
-        let importance = match node.kind.as_str() {
-            "ASN" | "IXP" | "SaasTarget" => 1,
-            _ => 2,
-        };
         candidate_nodes
             .entry(node.id.clone())
             .or_insert_with(|| Device {
                 id: node.id,
                 label,
-                importance,
+                importance: 1,
             });
     }
     let mut external_relations = BTreeMap::new();
     let mut referenced_external = HashSet::new();
     for edge in egress.edges {
-        if edge.src_id.trim().is_empty()
+        if edge.kind != "EGRESSES_TO"
+            || edge.src_id.trim().is_empty()
             || edge.dst_id.trim().is_empty()
             || edge.src_id == edge.dst_id
         {
             continue;
         }
-        let src_internal = internal_devices.contains_key(&edge.src_id);
-        let dst_internal = internal_devices.contains_key(&edge.dst_id);
-        let src_external = candidate_nodes.contains_key(&edge.src_id);
-        let dst_external = candidate_nodes.contains_key(&edge.dst_id);
-        if !((src_internal || src_external) && (dst_internal || dst_external)) {
+        if !internal_devices.contains_key(&edge.src_id)
+            || !candidate_nodes.contains_key(&edge.dst_id)
+        {
             continue;
         }
-        if !src_external && !dst_external {
-            continue;
-        }
-        let kind = if edge.kind.trim().is_empty() {
-            "EXTERNAL_EGRESS".to_owned()
-        } else {
-            edge.kind
+        let kind = edge.kind;
+        let source_if_name = edge.if_name.as_deref().and_then(nonempty);
+        let relation_id = match source_if_name.as_deref() {
+            Some(if_name) => format!("ext:{kind}:{}[{if_name}]->{}", edge.src_id, edge.dst_id),
+            None => format!("ext:{kind}:{}->{}", edge.src_id, edge.dst_id),
         };
-        let relation_id = format!("ext:{kind}:{}->{}", edge.src_id, edge.dst_id);
         let row = RelationRow {
             relation_id: relation_id.clone(),
             source_id: edge.src_id.clone(),
@@ -710,7 +705,7 @@ fn admit_external_egress(
                 .if_index
                 .and_then(|v| i32::try_from(v).ok())
                 .and_then(positive),
-            source_if_name: edge.if_name.as_deref().and_then(nonempty),
+            source_if_name,
             target_if_index: None,
             target_if_name: None,
             telemetry_eligible: false,
@@ -720,12 +715,7 @@ fn admit_external_egress(
             last_seen: edge.last_seen.as_deref().and_then(nonempty),
         };
         if row.validate().is_ok() {
-            if src_external {
-                referenced_external.insert(edge.src_id);
-            }
-            if dst_external {
-                referenced_external.insert(edge.dst_id);
-            }
+            referenced_external.insert(edge.dst_id);
             external_relations.entry(relation_id).or_insert(row);
         }
     }

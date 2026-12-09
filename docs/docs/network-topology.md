@@ -48,7 +48,7 @@ overview projection, including real attachment fans; older detail payloads
 without that profile retain their layered layout.
 
 The overview's "devices" total counts all active nodes in the published world,
-including external autonomous systems and SaaS destinations when present.
+including external upstream autonomous systems when present.
 
 The tiled world reads Dgraph's admitted topology view, including fresh and
 last-known stale attachment, hosted and inferred evidence alongside the canonical
@@ -247,7 +247,7 @@ Primary controls in the Network Topology view:
 
 - Zoom mode (`auto`, `world`, `region`, or `detail`)
 - Health toggles (`unavailable`, `healthy`, `unknown`)
-- Layer toggles (links, traffic, and opt-in inferred relations)
+- Layer toggles (links, traffic, opt-in inferred relations, and Internet Egress / Horizon)
 
 Interpretation:
 
@@ -257,6 +257,51 @@ Interpretation:
 
 Health is availability only, independent of geometry and causality; it does not
 imply a causal `root_cause`/`affected` status.
+
+### Internet egress layer
+
+When enabled, the Internet Egress / Horizon layer renders direct
+`router -> egress interface -> upstream ASN` (`EGRESSES_TO`) connections, with
+one edge per `(interface, upstream ASN)`.
+
+Per egress interface, `EgressStitch` selects the primary upstream
+(`topo.egress_primary: true`) using the first source that applies:
+
+1. `manual`: operator-configured `egress_upstream_asn` on interface settings
+   (or device tags when `internet_egress` is enabled).
+2. `bmp`: matched eBGP peer ASNs from `platform.bmp_peer_sessions` in any
+   current state (see [BMP Ingest](./bgp-routing.md#bmp-ingest)).
+3. `prefix_origin`: origin ASN of the longest covering Horizon prefix for the
+   interface's global IP address.
+
+Each stitched edge records its source in `topo.egress_source` (`manual`, `bmp`,
+or `prefix_origin`). When `manual` wins, BMP sessions to other ASNs on the same
+interface remain as secondary `bmp` edges (`topo.egress_primary: false`). A
+`prefix_origin` edge is written only when neither `manual` nor `bmp` applies.
+BMP edges stay while their sessions are down and are removed only when the last
+session record behind them is retired. `egress_vantage_id` is deprecated in
+favor of `egress_upstream_asn` and is retained only as a non-primary legacy
+edge.
+
+Egress edge health (`healthy`, `degraded`, `down`, or `unknown`) is computed
+from live BMP sessions behind the edge and optional Horizon upstream ASN and
+egress prefix status:
+
+| Live BMP sessions | Horizon status | Edge health |
+|---|---|---|
+| `up` (all live sessions up) | No active outage and no adverse egress prefix state | `healthy` |
+| `up` (all live sessions up) | Active upstream outage, RTBH on an egress prefix, or RPKI-invalid egress prefix | `degraded` |
+| `partial` (some up, some down) | Any | `degraded` |
+| `down` (all live sessions down) | Any | `down` |
+| `none` (no sessions, or none live) | Active upstream outage | `degraded` |
+| `none` (no sessions, or none live) | No active upstream outage | `unknown` |
+
+Upstream ASN nodes aggregate their incident egress edges using
+`down > degraded > healthy > unknown`. Tooltips and detail panels show each
+contributing health source (`bmp` session state, counts, and last transition
+timestamp; `horizon_outage`; `horizon_prefix`) and explicitly display
+`No BGP session data available` when no live BMP session data exists for the
+edge.
 
 ## Known Limitations
 

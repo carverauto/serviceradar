@@ -713,6 +713,252 @@ test("HTTP bootstrap recovers and search, picking, detail return and invalidatio
   expect(errors).toEqual([])
 })
 
+test("horizon egress overlay renders router -> interface -> upstream ASN with health, sources, and Horizon-only absence of BGP data on WebGPU", async ({page}, testInfo) => {
+  await page.setViewportSize({width: 1280, height: 720})
+  const version = "00000000-0000-4000-8000-000000000478"
+  const revision = "a".repeat(64)
+  const errors = []
+  page.on("pageerror", error => errors.push(error.message))
+  await page.routeWebSocket("**/socket/websocket**", connection => {
+    connection.onMessage(raw => {
+      const [join, ref, topic, event] = JSON.parse(raw)
+      if (event === "phx_join") {
+        connection.send(JSON.stringify([join, ref, topic, "phx_reply", {status: "ok", response: {layout_version: version, generation: 1}}]))
+      } else if (event === "tiles:watch") {
+        connection.send(JSON.stringify([join, ref, topic, "phx_reply", {status: "ok", response: {watch_id: 1}}]))
+      } else if (event === "heartbeat") {
+        connection.send(JSON.stringify([join, ref, topic, "phx_reply", {status: "ok", response: {}}]))
+      }
+    })
+  })
+  await page.route("http://localhost:4774/**", async route => {
+    const url = new URL(route.request().url())
+    const headers = {"x-sr-topology-layout-version": version, "x-sr-topology-generation": "1"}
+    if (url.pathname === "/") return route.fulfill({path: html, contentType: "text/html"})
+    if (url.pathname === "/topology/tiles/manifest") {
+      return route.fulfill({json: {layout_version: version, generation: 1, zmax: 16, extent: 2 ** 24, node_count: 2, relation_count: 1, world_overlay_protocol: 1, bounds: [[192 * 32768, 192 * 32768], [208 * 32768, 216 * 32768]]}})
+    }
+    if (url.pathname === "/topology/tiles/search") {
+      return route.fulfill({json: {layout_version: version, generation: 1, device_id: "invented-device-a", x: 192 * 32768, y: 192 * 32768, zoom: 2}})
+    }
+    const tile = url.pathname.match(/\/topology\/tiles\/[^/]+\/(\d+)\/(\d+)\/(\d+)$/)
+    if (tile) {
+      const [, z, x, y] = tile.map(Number)
+      const bytes = transportTile({z, x, y})
+      return route.fulfill({body: Buffer.from(bytes), contentType: "application/vnd.apache.arrow.file", headers: {...headers, etag: `"${version}:${revision}"`}})
+    }
+    if (url.pathname.startsWith("/topology/overlays/")) {
+      const [z, x, y] = url.pathname.split("/").slice(-3).map(Number)
+      const bytes = transportOverlay({z, x, y}, version, revision)
+      return route.fulfill({body: Buffer.from(bytes), contentType: "application/vnd.serviceradar.world-overlay"})
+    }
+    if (url.pathname === "/topology/details") {
+      return route.fulfill({json: {details: {device: {id: "invented-device-a", label: "Synthetic access"}, scene: {kind: "neighborhood", id: "invented-device-a"}}}})
+    }
+    if (url.pathname === "/topology/snapshot/latest") {
+      const bytes = transportDetail()
+      return route.fulfill({body: Buffer.from(bytes), contentType: "application/vnd.apache.arrow.file", headers: {...headers,
+        "x-sr-god-view-schema": "3", "x-sr-god-view-revision": "1", "x-sr-god-view-generated-at": "2026-01-01T00:00:00Z"}})
+    }
+    return route.fulfill({status: 404})
+  })
+
+  const egressPayload = {
+    max_hops: 1,
+    truncated: false,
+    egress_devices: [
+      {
+        id: "invented-device-a",
+        kind: "Device",
+        label: "Synthetic access",
+        ip: "192.0.2.1",
+        if_name: "et-0/0/0",
+        if_index: 12,
+        egress_source: "bmp",
+        port_speed_mbps: 10000,
+      },
+    ],
+    external_nodes: [
+      {
+        id: "asn:64512",
+        kind: "ASN",
+        label: "Example Transit",
+        asn: 64512,
+        outage_state: "confirmed_outage",
+        port_speed_mbps: 100000,
+        health: "down",
+        has_bmp_session_data: true,
+        last_transition_at: "2026-11-27T12:15:00Z",
+        health_sources: [
+          {kind: "bmp", state: "down", live_count: 1, up_count: 0, down_count: 1, total_count: 1, last_transition_at: "2026-11-27T12:15:00Z"},
+          {kind: "horizon_outage", state: "confirmed_outage"},
+        ],
+      },
+      {
+        id: "asn:64513",
+        kind: "ASN",
+        label: "Backup Transit",
+        asn: 64513,
+        outage_state: "confirmed_outage",
+        health: "degraded",
+        has_bmp_session_data: false,
+        health_sources: [{kind: "horizon_outage", state: "confirmed_outage"}],
+      },
+      {id: "198.51.100.0/24", kind: "Prefix", label: "198.51.100.0/24", asn: 64512},
+      {id: "ixp:iad-01", kind: "IXP", label: "Example IXP"},
+      {id: "saas:example-api", kind: "SaasTarget", label: "Example SaaS"},
+      {id: "vantage:probe-01", kind: "Vantage", label: "Horizon Probe 1"},
+      {id: "asn:64599", kind: "ASN", label: "Second Hop Provider", asn: 64599},
+    ],
+    edges: [
+      {
+        src_id: "invented-device-a",
+        dst_id: "asn:64512",
+        kind: "EGRESSES_TO",
+        border_asn: 64512,
+        egress_source: "bmp",
+        egress_primary: true,
+        if_name: "et-0/0/0",
+        port_speed_mbps: 10000,
+        health: "down",
+        bmp_state: "down",
+        has_bmp_session_data: true,
+        last_transition_at: "2026-11-27T12:15:00Z",
+        health_sources: [
+          {kind: "bmp", state: "down", live_count: 1, up_count: 0, down_count: 1, total_count: 1, last_transition_at: "2026-11-27T12:15:00Z"},
+          {kind: "horizon_outage", state: "confirmed_outage"},
+        ],
+      },
+      {
+        src_id: "invented-device-a",
+        dst_id: "asn:64512",
+        kind: "EGRESSES_TO",
+        border_asn: 64512,
+        egress_source: "bmp",
+        egress_primary: true,
+        if_name: "et-0/0/1",
+        port_speed_mbps: 10000,
+        health: "degraded",
+        bmp_state: "partial",
+        has_bmp_session_data: true,
+        last_transition_at: "2026-11-27T12:10:00Z",
+        health_sources: [
+          {kind: "bmp", state: "partial", live_count: 2, up_count: 1, down_count: 1, total_count: 2, last_transition_at: "2026-11-27T12:10:00Z"},
+        ],
+      },
+      {
+        src_id: "invented-device-a",
+        dst_id: "asn:64513",
+        kind: "EGRESSES_TO",
+        border_asn: 64513,
+        egress_source: "manual",
+        egress_primary: false,
+        if_name: "et-0/0/2",
+        port_speed_mbps: 10000,
+        health: "degraded",
+        bmp_state: "none",
+        has_bmp_session_data: false,
+        health_sources: [{kind: "horizon_outage", state: "confirmed_outage"}],
+      },
+      {src_id: "asn:64599", dst_id: "asn:64512", kind: "AS_REL_PROVIDER"},
+      {src_id: "asn:64512", dst_id: "ixp:iad-01", kind: "IXP_MEMBER"},
+      {src_id: "asn:64512", dst_id: "saas:example-api", kind: "ANYCAST_SERVES"},
+      {src_id: "invented-device-a", dst_id: "198.51.100.0/24", kind: "INTERFACE_PREFIX"},
+    ],
+  }
+
+  await page.goto("http://localhost:4774/?transport=1")
+  await expect(page.getByRole("status")).toContainText("2 devices", {timeout: 15000})
+  await page.evaluate(payload => {
+    const {events} = window.__SR_WORLD_TRANSPORT__
+    events.get("god_view:set_topology_layers")({layers: {horizon_egress: true}})
+    events.get("god_view:horizon_egress_data")(payload)
+  }, egressPayload)
+
+  const panel = page.getByTestId("world-horizon-egress-panel")
+  await expect(panel).toBeVisible()
+  await expect(panel).toContainText("1 egress · 2 external · 3 links · 2 alerts")
+  await expect(panel).toContainText("et-0/0/0 → AS64512 · Example Transit")
+  await expect(panel).toContainText("[DOWN]")
+  await expect(panel).toContainText("BMP session: down")
+  await expect(panel).toContainText("2026-11-27T12:15:00Z")
+  await expect(panel).toContainText("et-0/0/1 → AS64512 · Example Transit")
+  await expect(panel).toContainText("BMP session: partial (1/2 live up)")
+  await expect(panel).toContainText("et-0/0/2 → AS64513 · Backup Transit")
+  await expect(panel).toContainText("Horizon upstream outage: confirmed_outage")
+  await expect(panel).toContainText("No BGP session data available")
+  for (const forbidden of ["Example IXP", "Example SaaS", "Horizon Probe 1", "198.51.100.0/24", "AS64599"]) {
+    await expect(panel).not.toContainText(forbidden)
+  }
+  await page.screenshot({path: testInfo.outputPath("horizon-egress-world-panel.png"), fullPage: false})
+
+  // Open neighborhood detail view (real WebGPU GodViewRenderer) and verify egress layer replay & rendering.
+  await page.getByRole("textbox", {name: "Find device by ID"}).fill("invented-device-a")
+  await page.getByRole("button", {name: "Find", exact: true}).click()
+  await expect(page.getByRole("button", {name: "Open neighborhood"})).toBeVisible()
+  await page.getByRole("button", {name: "Open neighborhood"}).click()
+  await expect(page.getByRole("button", {name: "Back to map"})).toBeVisible()
+
+  await expect.poll(() => page.evaluate(() => {
+    const layers = window.__SR_WORLD_TRANSPORT__.renderer.detailRenderer?.context.state.deck?.props.layers || []
+    const nodesLayer = layers.find(layer => layer.id === "god-view-horizon-egress-nodes")
+    const edgesLayer = layers.find(layer => layer.id === "god-view-horizon-egress-edges")
+    return {
+      rendererMode: window.__SR_WORLD_TRANSPORT__.renderer.detailRenderer?.context.state.rendererMode,
+      nodes: (nodesLayer?.props.data || []).map(node => node.id).sort(),
+      edges: (edgesLayer?.props.data || []).map(edge => `${edge.if_name}:${edge.dst_id}:${edge.health}`).sort(),
+    }
+  })).toEqual({
+    rendererMode: "webgpu",
+    nodes: ["asn:64512", "asn:64513"],
+    edges: [
+      "et-0/0/0:asn:64512:down",
+      "et-0/0/1:asn:64512:degraded",
+      "et-0/0/2:asn:64513:degraded",
+    ],
+  })
+
+  // Inspect both the Horizon-only edge (no BGP session data) and BMP-down edge tooltip on the live detail renderer.
+  const detailProbe = await page.evaluate(() => {
+    const ctx = window.__SR_WORLD_TRANSPORT__.renderer.detailRenderer.context
+    const layers = ctx.state.deck.props.layers || []
+    const edgesLayer = layers.find(layer => layer.id === "god-view-horizon-egress-edges")
+    const downEdge = edgesLayer.props.data.find(edge => edge.if_name === "et-0/0/0")
+    const horizonOnlyEdge = edgesLayer.props.data.find(edge => edge.if_name === "et-0/0/2")
+    const downTooltip = ctx.rendering.getNodeTooltip({layer: {id: "god-view-horizon-egress-edges"}, object: downEdge})
+    ctx.rendering.handlePick({layer: {id: "god-view-horizon-egress-edges"}, object: horizonOnlyEdge})
+    return {
+      downTooltipHtml: downTooltip?.html || "",
+      detailsText: ctx.state.details?.textContent || "",
+      detailsVisible: Boolean(ctx.state.details && !ctx.state.details.classList.contains("hidden")),
+    }
+  })
+  expect(detailProbe.downTooltipHtml).toContain("Synthetic access → et-0/0/0 → AS64512 · Example Transit")
+  expect(detailProbe.downTooltipHtml).toContain("Health: down")
+  expect(detailProbe.downTooltipHtml).toContain("BMP session: down")
+  expect(detailProbe.downTooltipHtml).toContain("2026-11-27T12:15:00Z")
+  expect(detailProbe.detailsVisible).toBe(true)
+  expect(detailProbe.detailsText).toContain("Synthetic access → et-0/0/2 → AS64513 · Backup Transit")
+  expect(detailProbe.detailsText).toContain("Health: degraded")
+  expect(detailProbe.detailsText).toContain("Horizon upstream outage: confirmed_outage")
+  expect(detailProbe.detailsText).toContain("No BGP session data available")
+
+  await page.screenshot({path: testInfo.outputPath("horizon-egress-detail-webgpu.png"), fullPage: false})
+
+  // Toggle horizon_egress off and verify the egress layers clear cleanly.
+  await page.evaluate(() => {
+    window.__SR_WORLD_TRANSPORT__.events.get("god_view:set_topology_layers")({layers: {horizon_egress: false}})
+  })
+  await expect.poll(() => page.evaluate(() => {
+    const layers = window.__SR_WORLD_TRANSPORT__.renderer.detailRenderer?.context.state.deck?.props.layers || []
+    return layers.some(layer => layer.id.startsWith("god-view-horizon-egress-"))
+  })).toBe(false)
+
+  await page.evaluate(() => window.__SR_WORLD_TRANSPORT__.renderer.destroy())
+  await page.unrouteAll({behavior: "wait"})
+  expect(errors).toEqual([])
+})
+
 // Real rendering/picking contract. RBE uses WebGPU on SwiftShader; the same
 // RBE-built page is also checked on a physical GPU for the performance contract.
 for (const deviceScaleFactor of [1, 2]) {
