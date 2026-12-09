@@ -74,7 +74,7 @@ COPY docker/compose/setup-nats-context.sh /etc/serviceradar/nats/setup-nats-cont
 RUN chmod +x /etc/serviceradar/nats/setup-nats-context.sh
 
 # Create helpful aliases and functions
-RUN cat > /home/serviceradar/.bashrc << 'EOF'
+RUN cat > /home/serviceradar/.bashrc <<'EOF'
 # Default bashrc content
 [ -z "$PS1" ] && return
 export PS1='\[\033[01;32m\]\u@serviceradar-tools\[\033[00m\]:\[\033[01;34m\]\w\[\033[00m\]\$ '
@@ -164,7 +164,7 @@ test-grpc() {
 EOF
 
 # Create MOTD with helpful information
-RUN cat > /etc/motd << 'EOF'
+RUN cat > /etc/motd <<'EOF'
 
 ╔══════════════════════════════════════════════════════════════════════════════╗
 ║                          ServiceRadar Debug Tools                           ║
@@ -208,7 +208,7 @@ RUN mkdir -p /home/serviceradar/.config/nats/context \
     && chown -R 10001:10001 /home/serviceradar
 
 # Create entrypoint script that sets up NATS context automatically
-RUN cat > /entrypoint.sh << 'EOF'
+RUN cat > /entrypoint.sh <<'EOF'
 #!/bin/bash
 
 # Display MOTD if it exists
