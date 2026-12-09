@@ -256,12 +256,31 @@ Allowlisted routes and required permissions:
 | `POST` | `/api/horizon/v2/reports/isp-accountability` | `/api/v2/reports/isp-accountability` | `settings.integrations.manage` |
 | `DELETE` | `/api/horizon/v2/reports/isp-accountability/{id}` | `/api/v2/reports/isp-accountability/{id}` | `settings.integrations.manage` |
 | `POST` | `/api/horizon/v2/agents/enrollment-tokens` | `/api/v2/agents/enrollment-tokens` | `settings.integrations.manage` |
+| `POST` | `/api/horizon/v1/egress/status` | `/api/v1/egress/status` | `observability.events.view` |
+| `POST` | `/api/horizon/v1/egress/shared-fate` | `/api/v1/egress/shared-fate` | `observability.events.view` |
+| `POST` | `/api/horizon/v1/egress/customer-cone` | `/api/v1/egress/customer-cone` | `observability.events.view` |
 
 Unlisted paths, unsupported methods, invalid IDs, and path-traversal or
 percent-encoded slash/dot sequences return `404`. Query strings must use valid
 RFC 3986 syntax without control characters and must not include a `token` query
 parameter (`400` with `{"error": "invalid_query"}`); invalid `POST` JSON bodies
 return `400` with `{"error": "invalid_body"}`.
+
+For the three `POST /api/horizon/v1/egress/*` endpoints, ServiceRadar builds
+the upstream `asns`, `prefixes`, and `addresses` scope server-side from this
+deployment's egress data. Any non-empty URL query string returns `400`
+(`invalid_query`), and any caller-supplied scope fields, customer-target
+fields, unknown keys, or out-of-bounds values return `400` (`invalid_body`).
+Allowed JSON body fields are: `{}` only for `/egress/status`; optional
+`min_targets` (`1..200`, default `2`) and `limit` (`1..200`, default `50`,
+truncating returned `nodes` with `nodes_truncated: true` when exceeded) for
+`/egress/shared-fate`; and optional `seed` (an ASN in the deployment's egress
+ASN scope), `max_hops` (`1..8`, default `4`, forwarded upstream as
+`max_depth`), and `limit` (`1..200`, default `50`) for `/egress/customer-cone`.
+These routes also return `422` (`empty_egress_scope` when no egress scope is
+configured, or `seed_outside_egress_scope` when `seed` is outside the
+deployment's egress ASNs) and `503` (`egress_scope_unavailable` when loading
+the egress scope fails).
 
 Upstream configuration is resolved server-side from an enabled
 `cloud.serviceradar.horizon-feed` plugin assignment first (`api_base_url` plus

@@ -1,6 +1,8 @@
 defmodule ServiceRadarWebNG.McpRunnerUnitTest do
   use ExUnit.Case, async: false
 
+  import ExUnit.CaptureLog
+
   alias Ash.Error.Action.InvalidArgument
   alias ServiceRadar.NetworkDiscovery.TopologyGraph
   alias ServiceRadar.NetworkDiscovery.TopologyGraph.GraphStore
@@ -70,6 +72,7 @@ defmodule ServiceRadarWebNG.McpRunnerUnitTest do
     previous = Application.get_env(:serviceradar_web_ng, :srql_module)
     prev_client = Application.get_env(:serviceradar_web_ng, :horizon_proxy_http_client)
     prev_resolver = Application.get_env(:serviceradar_web_ng, :horizon_proxy_upstream_resolver)
+    prev_scope_loader = Application.get_env(:serviceradar_web_ng, :horizon_egress_scope_loader)
     prev_graph = Application.get_env(:serviceradar_core, TopologyGraph)
     Application.put_env(:serviceradar_web_ng, :srql_module, McpSRQLTranslationProbe)
 
@@ -77,6 +80,7 @@ defmodule ServiceRadarWebNG.McpRunnerUnitTest do
       restore_env(:srql_module, previous)
       restore_env(:horizon_proxy_http_client, prev_client)
       restore_env(:horizon_proxy_upstream_resolver, prev_resolver)
+      restore_env(:horizon_egress_scope_loader, prev_scope_loader)
 
       if is_nil(prev_graph) do
         Application.delete_env(:serviceradar_core, TopologyGraph)
@@ -225,10 +229,175 @@ defmodule ServiceRadarWebNG.McpRunnerUnitTest do
     assert opts[:max_hops] == 8
     assert opts[:limit] == 200
 
-    assert {:ok, %{"mode" => "shared_fate_spofs", "count" => 1}} =
+    # Without Horizon configured, blast_radius and multi_hop_trace stay local while
+    # shared_fate_spofs and customer_cone return horizon_not_configured without loading scope.
+    Application.put_env(:serviceradar_web_ng, :horizon_proxy_upstream_resolver, fn ->
+      {:error, :not_configured}
+    end)
+
+    Application.put_env(:serviceradar_web_ng, :horizon_egress_scope_loader, fn ->
+      send(self(), :unexpected_scope_load)
+      %{asns: [64_500]}
+    end)
+
+    assert {:error, %InvalidArgument{message: "horizon_not_configured"}} =
              Runner.topology_blast_radius(%{arguments: %{mode: "shared_fate_spofs"}}, events_ctx)
 
-    assert_receive {:graph_shared_fate_spofs, _}
+    assert {:error, %InvalidArgument{message: "horizon_not_configured"}} =
+             Runner.topology_blast_radius(
+               %{arguments: %{mode: "customer_cone", seed: "asn:64500"}},
+               events_ctx
+             )
+
+    refute_received :unexpected_scope_load
+
+    assert {:ok, %{"mode" => "multi_hop_trace", "found" => true}} =
+             Runner.topology_blast_radius(
+               %{arguments: %{mode: "multi_hop_trace", seed: "sr:edge-01"}},
+               events_ctx
+             )
+
+    assert_receive {:graph_multi_hop_trace, _, _}
+
+    # With Horizon configured, shared_fate_spofs and customer_cone call Horizon through
+    # HorizonProxy, clamp out-of-range MCP inputs, and map results to internal devices.
+    Application.put_env(:serviceradar_web_ng, :horizon_proxy_upstream_resolver, fn ->
+      {:ok, %{base_url: "https://api.horizon.serviceradar.cloud", api_key: "hrz_test_key"}}
+    end)
+
+    Application.put_env(:serviceradar_web_ng, :horizon_egress_scope_loader, fn ->
+      %{
+        asns: [64_500, 64_501],
+        prefixes: ["198.51.100.0/24"],
+        addresses: ["198.51.100.10"],
+        devices_by_asn: %{64_500 => ["sr:edge-01"], 64_501 => ["sr:edge-02"]},
+        devices_by_prefix: %{}
+      }
+    end)
+
+    Application.put_env(:serviceradar_web_ng, :horizon_proxy_http_client, fn req_opts ->
+      send(self(), {:horizon_egress_req, req_opts})
+
+      case req_opts[:url] do
+        "https://api.horizon.serviceradar.cloud/api/v1/egress/shared-fate" ->
+          {:ok,
+           %Req.Response{
+             status: 200,
+             headers: %{"content-type" => ["application/json"]},
+             body:
+               Jason.encode!(%{
+                 "coverage" => "complete",
+                 "nodes_truncated" => false,
+                 "nodes" => [
+                   %{
+                     "id" => "ixp:14",
+                     "kind" => "IXP",
+                     "targets" => ["t1", "t2", "t3"],
+                     "upstream_asns" => [64_500]
+                   }
+                 ],
+                 "targets" => []
+               })
+           }}
+
+        "https://api.horizon.serviceradar.cloud/api/v1/egress/customer-cone" ->
+          {:ok,
+           %Req.Response{
+             status: 200,
+             headers: %{"content-type" => ["application/json"]},
+             body:
+               Jason.encode!(%{
+                 "customer_asns" => [64_501],
+                 "truncated" => false,
+                 "asns" => [%{"asn" => 64_500, "coverage" => "complete"}]
+               })
+           }}
+      end
+    end)
+
+    assert {:ok, %{"mode" => "shared_fate_spofs", "count" => 1, "spofs" => [spof]}} =
+             Runner.topology_blast_radius(
+               %{arguments: %{mode: "shared_fate_spofs", min_targets: 3, limit: 999}},
+               events_ctx
+             )
+
+    assert spof["id"] == "ixp:14"
+    assert spof["devices"] == ["sr:edge-01"]
+    assert spof["device_count"] == 1
+    assert spof["target_count"] == 3
+    assert_receive {:horizon_egress_req, spof_req}
+    assert Jason.decode!(spof_req[:body]) == %{"asns" => [64_500, 64_501], "min_targets" => 3}
+
+    assert {:ok,
+            %{
+              "mode" => "customer_cone",
+              "asn_id" => "asn:64500",
+              "max_hops" => 8,
+              "impacted_devices" => [%{"id" => "sr:edge-01"}, %{"id" => "sr:edge-02"}]
+            }} =
+             Runner.topology_blast_radius(
+               %{arguments: %{mode: "customer_cone", seed: "asn:64500", max_hops: 9, limit: 20}},
+               events_ctx
+             )
+
+    assert_receive {:horizon_egress_req, cone_req}
+
+    assert Jason.decode!(cone_req[:body]) == %{
+             "asns" => [64_500],
+             "max_depth" => 8,
+             "limit" => 20
+           }
+
+    # customer_cone rejects a seed outside the deployment's egress ASNs without calling Horizon.
+    assert {:error, %InvalidArgument{message: "seed_outside_egress_scope"}} =
+             Runner.topology_blast_radius(
+               %{arguments: %{mode: "customer_cone", seed: "asn:64599"}},
+               events_ctx
+             )
+
+    refute_received {:horizon_egress_req, _}
+
+    # Egress scope load failures return egress_scope_unavailable (never empty spofs: []).
+    Application.put_env(:serviceradar_web_ng, :horizon_egress_scope_loader, fn ->
+      {:error, :cnpg_unavailable}
+    end)
+
+    capture_log(fn ->
+      assert {:error, %InvalidArgument{message: "egress_scope_unavailable"}} =
+               Runner.topology_blast_radius(%{arguments: %{mode: "shared_fate_spofs"}}, events_ctx)
+
+      assert {:error, %InvalidArgument{message: "egress_scope_unavailable"}} =
+               Runner.topology_blast_radius(
+                 %{arguments: %{mode: "customer_cone", seed: "asn:64500"}},
+                 events_ctx
+               )
+    end)
+
+    refute_received {:horizon_egress_req, _}
+
+    Application.put_env(:serviceradar_web_ng, :horizon_egress_scope_loader, fn ->
+      %{
+        asns: [64_500, 64_501],
+        prefixes: ["198.51.100.0/24"],
+        addresses: ["198.51.100.10"],
+        devices_by_asn: %{64_500 => ["sr:edge-01"], 64_501 => ["sr:edge-02"]},
+        devices_by_prefix: %{}
+      }
+    end)
+
+    # Older Horizon lacking /api/v1/egress/* returns horizon_endpoint_unavailable (never empty).
+    Application.put_env(:serviceradar_web_ng, :horizon_proxy_http_client, fn _req_opts ->
+      {:ok, %Req.Response{status: 404, headers: %{}, body: "not found"}}
+    end)
+
+    assert {:error, %InvalidArgument{message: "horizon_endpoint_unavailable"}} =
+             Runner.topology_blast_radius(%{arguments: %{mode: "shared_fate_spofs"}}, events_ctx)
+
+    assert {:error, %InvalidArgument{message: "horizon_endpoint_unavailable"}} =
+             Runner.topology_blast_radius(
+               %{arguments: %{mode: "customer_cone", seed: "asn:64500"}},
+               events_ctx
+             )
 
     for valid_v6 <- ["::1", "::/0", "::ffff:192.0.2.1"] do
       assert {:ok, %{"mode" => "blast_radius", "seed_id" => ^valid_v6}} =

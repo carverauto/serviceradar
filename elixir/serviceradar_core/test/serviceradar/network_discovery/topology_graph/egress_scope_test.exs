@@ -1,0 +1,172 @@
+defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressScopeTest do
+  use ExUnit.Case, async: true
+
+  import ExUnit.CaptureLog
+
+  alias ServiceRadar.NetworkDiscovery.TopologyGraph.EgressScope
+
+  @moduletag :db_free
+
+  test "build_from_candidates collects manual, BMP, device-tag ASNs and global IPs/CIDRs only from egress interfaces" do
+    candidates = %{
+      devices: [
+        %{
+          uid: "sr:fw-1",
+          tags: %{"internet_egress" => "true", "egress_upstream_asn" => "64510"}
+        },
+        %{
+          uid: "sr:srv-1",
+          tags: %{"internet_egress" => "false", "egress_upstream_asn" => "64598"}
+        }
+      ],
+      interfaces: [
+        %{
+          device_id: "sr:rtr-1",
+          interface_uid: "if-1",
+          ip_addresses: ["198.51.100.10/24", "2001:db8:1::5/64", "10.0.0.1/24", "fe80::1/64"],
+          metadata: %{"ip_cidrs" => "203.0.113.7/30"}
+        },
+        %{
+          device_id: "sr:rtr-1",
+          interface_uid: "if-non-egress",
+          ip_addresses: ["192.0.2.10/24"],
+          metadata: %{"ip_cidrs" => "192.0.2.11/32"}
+        },
+        %{
+          device_id: "sr:rtr-2",
+          interface_uid: "if-bmp-only",
+          ip_addresses: ["203.0.113.17/30"],
+          metadata: %{}
+        },
+        %{
+          device_id: "sr:fw-1",
+          interface_uid: "wan0",
+          ip_addresses: ["198.51.100.42/30", "10.1.0.1/24"],
+          metadata: %{}
+        },
+        %{
+          device_id: "sr:srv-1",
+          interface_uid: "eth0",
+          ip_addresses: ["192.0.2.50/24"],
+          metadata: %{}
+        },
+        %{
+          device_id: "sr:rtr-3",
+          interface_uid: "if-ambiguous-bmp",
+          ip_addresses: ["192.0.2.99/24"],
+          metadata: %{}
+        }
+      ],
+      interface_settings: [
+        %{
+          device_id: "sr:rtr-1",
+          interface_uid: "if-1",
+          internet_egress: true,
+          egress_upstream_asn: 64_500
+        },
+        %{
+          device_id: "sr:rtr-1",
+          interface_uid: "if-non-egress",
+          internet_egress: false,
+          egress_upstream_asn: 64_597
+        }
+      ],
+      bmp_sessions: [
+        %{
+          device_uid: "sr:rtr-1",
+          interface_uid: "if-1",
+          peer_asn: 64_501,
+          interface_join_status: "matched"
+        },
+        %{
+          device_uid: "sr:rtr-2",
+          interface_uid: "if-bmp-only",
+          peer_asn: 64_502,
+          interface_join_status: "matched"
+        },
+        %{
+          device_uid: "sr:rtr-3",
+          interface_uid: "if-ambiguous-bmp",
+          peer_asn: 64_599,
+          interface_join_status: "ambiguous"
+        }
+      ]
+    }
+
+    scope = EgressScope.build_from_candidates(candidates)
+
+    assert scope.asns == [64_500, 64_501, 64_502, 64_510]
+
+    assert scope.prefixes == [
+             "198.51.100.0/24",
+             "198.51.100.40/30",
+             "2001:db8:1::/64",
+             "203.0.113.16/30",
+             "203.0.113.4/30"
+           ]
+
+    assert scope.addresses == [
+             "198.51.100.10",
+             "198.51.100.42",
+             "2001:db8:1::5",
+             "203.0.113.17",
+             "203.0.113.7"
+           ]
+
+    assert scope.devices_by_asn == %{
+             64_500 => ["sr:rtr-1"],
+             64_501 => ["sr:rtr-1"],
+             64_502 => ["sr:rtr-2"],
+             64_510 => ["sr:fw-1"]
+           }
+
+    assert scope.devices_by_prefix == %{
+             "198.51.100.0/24" => ["sr:rtr-1"],
+             "198.51.100.40/30" => ["sr:fw-1"],
+             "2001:db8:1::/64" => ["sr:rtr-1"],
+             "203.0.113.16/30" => ["sr:rtr-2"],
+             "203.0.113.4/30" => ["sr:rtr-1"]
+           }
+  end
+
+  test "load/1 logs and returns :egress_scope_unavailable when Repo is unavailable or loader fails" do
+    repo_log =
+      capture_log(fn ->
+        assert {:error, :egress_scope_unavailable} = EgressScope.load()
+      end)
+
+    assert repo_log =~ "EgressScope CNPG load failed"
+
+    error_log =
+      capture_log(fn ->
+        assert {:error, :egress_scope_unavailable} =
+                 EgressScope.load(scope_loader: fn -> {:error, :db_down} end)
+      end)
+
+    assert error_log =~ "EgressScope loader failed"
+
+    raise_log =
+      capture_log(fn ->
+        assert {:error, :egress_scope_unavailable} =
+                 EgressScope.load(scope_loader: fn -> raise "boom" end)
+      end)
+
+    assert raise_log =~ "EgressScope loader raised"
+
+    assert {:ok, %{asns: [64_500]}} =
+             EgressScope.load(scope_loader: fn -> %{asns: [64_500]} end)
+  end
+
+  test "normalize caps scope lists at 64 entries and deduplicates deterministically" do
+    scope =
+      EgressScope.normalize(%{
+        asns: Enum.to_list(64_500..64_600),
+        prefixes: Enum.map(1..80, &"198.51.100.#{&1}/32"),
+        addresses: Enum.map(1..80, &"198.51.100.#{&1}")
+      })
+
+    assert length(scope.asns) == 64
+    assert length(scope.prefixes) == 64
+    assert length(scope.addresses) == 64
+  end
+end
