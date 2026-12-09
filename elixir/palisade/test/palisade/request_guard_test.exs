@@ -28,6 +28,16 @@ defmodule Palisade.Plug.RequestGuardTest do
       refute (:get |> conn("/") |> put_req_header("content-length", "0") |> run()).halted
       refute (:post |> conn("/", "a=1") |> put_req_header("content-length", "3") |> run()).halted
     end
+
+    test "duplicate content-length headers on GET are rejected" do
+      conn =
+        conn(:get, "/")
+        |> Map.put(:req_headers, [{"content-length", "0"}, {"content-length", "0"}])
+        |> run()
+
+      assert conn.halted
+      assert conn.status == 400
+    end
   end
 
   test "an over-long query string is rejected with 414" do
@@ -59,6 +69,12 @@ defmodule Palisade.Plug.RequestGuardTest do
 
       refute run(conn(:get, "/search?q=a"), opts).halted
       assert run(conn(:get, "/search?q=a&x=1"), opts).status == 400
+      assert run(conn(:get, "/search/?q=a&x=1"), opts).status == 400
+
+      double_slash = Map.put(conn(:get, "/search?q=a&x=1"), :request_path, "//search")
+      assert run(double_slash, opts).status == 400
+
+      assert run(conn(:get, "/search///?q=a&x=1"), opts).status == 400
       refute run(conn(:get, "/other?x=1"), opts).halted
     end
 

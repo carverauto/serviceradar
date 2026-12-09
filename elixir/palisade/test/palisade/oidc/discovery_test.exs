@@ -73,6 +73,9 @@ defmodule Palisade.OIDC.DiscoveryTest do
                )
 
       assert_receive {:fetched, "https://1.1.1.1/.well-known/openid-configuration"}
+
+      assert Discovery.ensure_discovery_suffix("https://1.1.1.1/tenant?v=1") ==
+               "https://1.1.1.1/tenant/.well-known/openid-configuration?v=1"
     end
 
     test "requires issuer, authorization_endpoint, token_endpoint, and jwks_uri" do

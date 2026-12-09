@@ -8,7 +8,7 @@ defmodule Palisade.SessionCookie do
   `path: "/"`, no `:domain`).
   """
 
-  @control_chars_regex ~r/[\x00-\x1f\x7f;\s]/
+  @cookie_name_regex ~r/\A[!#$%&'*+\-.^_`|~0-9A-Za-z]+\z/
   @valid_same_site %{
     :lax => "Lax",
     "lax" => "Lax",
@@ -32,11 +32,11 @@ defmodule Palisade.SessionCookie do
   def cookie_options(name, opts) when is_binary(name) and is_list(opts) do
     validate_host_prefix!(name, opts)
 
-    if Keyword.get(opts, :http_only) == false do
+    if Keyword.get(opts, :http_only, true) != true do
       raise ArgumentError, "session cookie #{inspect(name)} cannot disable http_only"
     end
 
-    if Keyword.get(opts, :secure) == false do
+    if Keyword.get(opts, :secure, true) != true do
       raise ArgumentError, "session cookie #{inspect(name)} cannot disable secure"
     end
 
@@ -79,7 +79,7 @@ defmodule Palisade.SessionCookie do
   def validate_host_prefix!(name, opts \\ [])
 
   def validate_host_prefix!(name, opts) when is_binary(name) and is_list(opts) do
-    if name == "" or Regex.match?(@control_chars_regex, name) do
+    if not String.valid?(name) or not Regex.match?(@cookie_name_regex, name) do
       raise ArgumentError, "invalid cookie name #{inspect(name)}"
     end
 

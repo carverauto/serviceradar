@@ -30,7 +30,8 @@ defmodule Palisade.RedirectOriginTest do
             "javascript:alert(1)",
             "\n/dashboard",
             "/dashboard\r\nSet-Cookie: a=b",
-            "/dashboard\0"
+            "/dashboard\0",
+            "/" <> <<0xFF>>
           ] do
         assert RedirectOrigin.sanitize_relative_path(unsafe) == "/",
                "expected #{inspect(unsafe)} to fall back to /"
@@ -79,6 +80,8 @@ defmodule Palisade.RedirectOriginTest do
             "https://user@app.example.com",
             " https://app.example.com",
             "https://app.example.com\n",
+            "https://app.example.com\\evil",
+            "https://app.example.com" <> <<0xFF>>,
             nil,
             ""
           ] do
@@ -115,6 +118,8 @@ defmodule Palisade.RedirectOriginTest do
             "https://app.example.com:8443/auth/callback",
             "http://127.0.0.1:9999/cli/callback",
             "https://evil.example.com/auth/callback",
+            "https://app.example.com\\evil/auth/callback",
+            "https://app.example.com/auth/" <> <<0xFF>>,
             ""
           ] do
         assert {:error, :invalid_redirect_uri} =

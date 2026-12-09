@@ -30,6 +30,8 @@ defmodule Palisade.OIDC.Client do
   @logout_event "http://schemas.openid.net/event/backchannel-logout"
   @token_exchange_max_attempts 2
   @token_exchange_retry_delay_ms 150
+  @default_logout_max_age_seconds 600
+  @default_clock_skew_seconds 60
   @default_scopes ["openid", "profile", "email"]
   @default_claim_mappings %{"email" => "email", "name" => "name", "sub" => "sub"}
 
@@ -94,23 +96,17 @@ defmodule Palisade.OIDC.Client do
       scopes = config.scopes || @default_scopes
 
       base_params = %{
-        client_id: config.client_id,
-        redirect_uri: opts[:redirect_uri] || config.redirect_uri,
-        response_type: "code",
-        scope: Enum.join(scopes, " "),
-        state: state,
-        nonce: nonce
+        "client_id" => config.client_id,
+        "redirect_uri" => opts[:redirect_uri] || config.redirect_uri,
+        "response_type" => "code",
+        "scope" => Enum.join(scopes, " "),
+        "state" => state,
+        "nonce" => nonce
       }
 
       {params, session} = maybe_put_pkce(base_params, pkce_decision, state, nonce)
-
-      params =
-        case Keyword.get(opts, :extra_params) do
-          extra when is_map(extra) -> Map.merge(extra, params)
-          _ -> params
-        end
-
-      url = "#{authorization_endpoint}?#{URI.encode_query(params)}"
+      params = merge_extra_params(params, Keyword.get(opts, :extra_params))
+      url = append_query_params(authorization_endpoint, params)
       {:ok, url, session}
     end
   end
@@ -198,8 +194,12 @@ defmodule Palisade.OIDC.Client do
         |> Keyword.put_new(:audience, config.client_id)
         |> Keyword.put(:nonce, expected_nonce)
         |> Keyword.put_new(:allow_insecure_http_local, config.allow_insecure_http_local)
+        |> maybe_forbid_non_id_typ()
 
-      Verifier.verify(id_token, jwks_source, verifier_opts)
+      with {:ok, claims} <- Verifier.verify(id_token, jwks_source, verifier_opts),
+           :ok <- validate_id_token_azp(claims, Keyword.get(verifier_opts, :audience)) do
+        {:ok, claims}
+      end
     end
   end
 
@@ -231,7 +231,7 @@ defmodule Palisade.OIDC.Client do
            |> Keyword.put_new(:require_exp, false)
            |> Keyword.put_new(:allow_insecure_http_local, config.allow_insecure_http_local),
          {:ok, claims} <- Verifier.verify(logout_token, jwks_source, verifier_opts),
-         :ok <- validate_logout_claims(claims) do
+         :ok <- validate_logout_claims(claims, opts) do
       {:ok, claims}
     end
   end
@@ -365,7 +365,7 @@ defmodule Palisade.OIDC.Client do
   defp validate_endpoint(url, %Config{} = config, opts) when is_binary(url) do
     allow_local? = Keyword.get(opts, :allow_insecure_http_local, config.allow_insecure_http_local)
 
-    if allow_local? and loopback_http_url?(url) do
+    if allow_local? and match?({:ok, _}, OutboundURLPolicy.validate_loopback_http_url(url)) do
       {:ok, url}
     else
       policy_opts = Keyword.take(opts, [:allowed_ports])
@@ -379,13 +379,6 @@ defmodule Palisade.OIDC.Client do
 
   defp validate_endpoint(_url, _config, _opts), do: {:error, :invalid_url}
 
-  defp loopback_http_url?(url) when is_binary(url) do
-    case URI.parse(url) do
-      %URI{scheme: "http", host: host} when host in ["127.0.0.1", "localhost", "::1"] -> true
-      _ -> false
-    end
-  end
-
   defp exchange_tokens(token_endpoint, body, config, opts) do
     exchange_tokens(token_endpoint, body, config, opts, 1)
   end
@@ -397,7 +390,7 @@ defmodule Palisade.OIDC.Client do
 
       {:ok, %{status: status, body: response_body}} ->
         Logger.error(
-          "OIDC token exchange failed: status=#{status}, body=#{inspect(response_body)}"
+          "OIDC token exchange failed: status=#{status}#{format_safe_oauth_error(response_body)}"
         )
 
         {:error, :token_exchange_failed}
@@ -440,8 +433,8 @@ defmodule Palisade.OIDC.Client do
 
       _ ->
         if Keyword.get(opts, :allow_insecure_http_local, config.allow_insecure_http_local) and
-             loopback_http_url?(url) do
-          Req.post(url, Keyword.merge([redirect: false, retry: false], post_opts))
+             match?({:ok, _}, OutboundURLPolicy.validate_loopback_http_url(url)) do
+          OutboundFetch.local_request(:post, url, post_opts)
         else
           allowed_ports = Keyword.take(opts, [:allowed_ports])
           OutboundFetch.post(url, Keyword.merge(allowed_ports, post_opts))
@@ -449,7 +442,51 @@ defmodule Palisade.OIDC.Client do
     end
   end
 
-  defp validate_logout_claims(claims) do
+  defp format_safe_oauth_error(%{"error" => error} = body) when is_binary(error) do
+    code = String.slice(error, 0, 64)
+
+    case body["error_description"] do
+      desc when is_binary(desc) and desc != "" ->
+        ", error=#{inspect(code)}, error_description=#{inspect(String.slice(desc, 0, 160))}"
+
+      _ ->
+        ", error=#{inspect(code)}"
+    end
+  end
+
+  defp format_safe_oauth_error(_body), do: ""
+
+  defp maybe_forbid_non_id_typ(opts) do
+    if Keyword.has_key?(opts, :typ) do
+      opts
+    else
+      Keyword.put_new(opts, :forbid_typ, ["logout+jwt", "at+jwt"])
+    end
+  end
+
+  # OIDC Core 1.0 §3.1.3.7:
+  # - If the ID Token contains multiple audiences, it MUST contain an `azp` claim
+  #   matching the client_id.
+  # - If an `azp` claim is present, it MUST equal the client_id.
+  defp validate_id_token_azp(claims, expected_client_id) when is_binary(expected_client_id) do
+    aud = claims["aud"]
+    azp = claims["azp"]
+
+    cond do
+      is_list(aud) and length(aud) > 1 and azp != expected_client_id ->
+        {:error, :invalid_azp}
+
+      not is_nil(azp) and azp != expected_client_id ->
+        {:error, :invalid_azp}
+
+      true ->
+        :ok
+    end
+  end
+
+  defp validate_id_token_azp(_claims, _expected_client_id), do: :ok
+
+  defp validate_logout_claims(claims, opts) do
     cond do
       not logout_event?(claims["events"]) ->
         {:error, :invalid_events}
@@ -457,12 +494,33 @@ defmodule Palisade.OIDC.Client do
       blank?(claims["sid"]) and blank?(claims["sub"]) ->
         {:error, :missing_sid}
 
+      not is_number(claims["iat"]) ->
+        {:error, :missing_iat}
+
       true ->
-        :ok
+        validate_logout_freshness(claims, opts)
     end
   end
 
-  defp logout_event?(events) when is_map(events), do: Map.has_key?(events, @logout_event)
+  defp validate_logout_freshness(%{"exp" => exp}, _opts) when is_number(exp), do: :ok
+
+  defp validate_logout_freshness(%{"iat" => iat}, opts) when is_number(iat) do
+    case Keyword.get(opts, :max_age_seconds, @default_logout_max_age_seconds) do
+      :infinity ->
+        :ok
+
+      max_age when is_integer(max_age) and max_age >= 0 ->
+        now = Keyword.get(opts, :now, System.system_time(:second))
+        skew = Keyword.get(opts, :clock_skew_seconds, @default_clock_skew_seconds)
+
+        if now - iat > max_age + skew, do: {:error, :token_expired}, else: :ok
+
+      _invalid ->
+        {:error, :token_expired}
+    end
+  end
+
+  defp logout_event?(events) when is_map(events), do: is_map(Map.get(events, @logout_event))
   defp logout_event?(_events), do: false
 
   defp blank?(value) when is_binary(value), do: String.trim(value) == ""
@@ -510,8 +568,8 @@ defmodule Palisade.OIDC.Client do
 
     params =
       Map.merge(params, %{
-        code_challenge: PKCE.challenge_s256(verifier),
-        code_challenge_method: "S256"
+        "code_challenge" => PKCE.challenge_s256(verifier),
+        "code_challenge_method" => "S256"
       })
 
     {params, %{state: state, nonce: nonce, code_verifier: verifier, pkce?: true}}
@@ -519,6 +577,28 @@ defmodule Palisade.OIDC.Client do
 
   defp maybe_put_pkce(params, :omit, state, nonce) do
     {params, %{state: state, nonce: nonce, code_verifier: nil, pkce?: false}}
+  end
+
+  defp merge_extra_params(params, extra) when is_map(extra) do
+    extra
+    |> Map.new(fn {k, v} -> {to_string(k), v} end)
+    |> Map.merge(params)
+  end
+
+  defp merge_extra_params(params, _extra), do: params
+
+  defp append_query_params(endpoint, params) do
+    uri = URI.parse(endpoint)
+    encoded = URI.encode_query(params)
+
+    query =
+      case uri.query do
+        nil -> encoded
+        "" -> encoded
+        existing -> existing <> "&" <> encoded
+      end
+
+    URI.to_string(%{uri | query: query})
   end
 
   defp maybe_put_client_secret(body, secret) when is_binary(secret) and secret != "" do

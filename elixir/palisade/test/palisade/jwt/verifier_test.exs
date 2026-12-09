@@ -175,6 +175,20 @@ defmodule Palisade.JWT.VerifierTest do
 
       assert {:error, {:missing_claim, "missing_key"}} =
                Verifier.verify(token, jwks, required_claims: ["missing_key"], now: @now)
+
+      # Explicit falsy/empty issuer or audience fails closed instead of skipping checks
+      assert {:error, :invalid_issuer} = Verifier.verify(token, jwks, issuer: false, now: @now)
+      assert {:error, :invalid_issuer} = Verifier.verify(token, jwks, issuer: "", now: @now)
+
+      assert {:error, :invalid_audience} =
+               Verifier.verify(token, jwks, audience: false, now: @now)
+
+      assert {:error, :invalid_clock_skew} =
+               Verifier.verify(token, jwks, clock_skew_seconds: -1, now: @now)
+
+      # Oversized tokens are rejected before decoding/signature work
+      assert {:error, :token_too_large} =
+               Verifier.verify(token, jwks, max_token_bytes: 32, now: @now)
     end
   end
 

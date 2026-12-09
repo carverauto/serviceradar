@@ -9,12 +9,16 @@ defmodule Palisade.NetworkAddressPolicy do
       loopback, link-local / metadata service, unspecified,
       CGNAT, protocol-assignment, documentation, benchmarking,
       multicast, and reserved ranges.
-    * IPv6: `::1` (loopback), `::` (unspecified), `fc00::/7`
-      (unique-local), `fe80::/10` (link-local), `ff00::/8`
-      (multicast), and IPv4-mapped IPv6 addresses whose embedded
-      IPv4 address is disallowed.
-    * Hostnames: `localhost`, `localhost.localdomain`, any
-      `*.local` (mDNS).
+    * IPv6: `::/96` (unspecified `::`, loopback `::1`, and deprecated
+      IPv4-compatible addresses), `::ffff:0:0/96` (IPv4-mapped IPv6 whose
+      embedded IPv4 address is disallowed), `::ffff:0:0:0/96` (SIIT),
+      `64:ff9b::/96` and `64:ff9b:1::/48` (NAT64), `100::/64` (discard),
+      `2001::/23` (IETF protocol assignments including Teredo),
+      `2001:db8::/32` (documentation), `2002::/16` (6to4), `fc00::/7`
+      (unique-local), `fe80::/10` (link-local), `fec0::/10` (deprecated
+      site-local), and `ff00::/8` (multicast).
+    * Hostnames: `localhost`, `localhost.localdomain`, `*.localhost`, and any
+      `*.local` (mDNS), with or without a trailing dot.
     * DNS that resolves to ANY private/loopback address - even a
       single resolved address in the private range rejects the
       whole host. Closes the "DNS rebinding" attack where a
@@ -63,7 +67,7 @@ defmodule Palisade.NetworkAddressPolicy do
 
   @spec resolve_public_host(String.t()) :: {:ok, [tuple()]} | {:error, atom()}
   def resolve_public_host(host) when is_binary(host) do
-    host_down = String.downcase(String.trim(host))
+    host_down = host |> String.trim() |> String.downcase() |> String.trim_trailing(".")
 
     cond do
       host_down == "" ->
@@ -72,7 +76,7 @@ defmodule Palisade.NetworkAddressPolicy do
       host_down in ["localhost", "localhost.localdomain"] ->
         {:error, :disallowed_host}
 
-      String.ends_with?(host_down, ".local") ->
+      String.ends_with?(host_down, ".localhost") or String.ends_with?(host_down, ".local") ->
         {:error, :disallowed_host}
 
       true ->
@@ -84,10 +88,17 @@ defmodule Palisade.NetworkAddressPolicy do
 
   @spec private_or_loopback_ip?(tuple()) :: boolean()
   def private_or_loopback_ip?({_, _, _, _} = ip) do
-    Enum.any?(@private_ipv4_cidrs, fn {base, bits} -> in_cidr?(ip, base, bits) end)
+    if valid_ip?(ip) do
+      Enum.any?(@private_ipv4_cidrs, fn {base, bits} -> in_cidr?(ip, base, bits) end)
+    else
+      true
+    end
   end
 
-  def private_or_loopback_ip?({_, _, _, _, _, _, _, _} = ip), do: private_or_loopback_ipv6?(ip)
+  def private_or_loopback_ip?({_, _, _, _, _, _, _, _} = ip) do
+    if valid_ip?(ip), do: private_or_loopback_ipv6?(ip), else: true
+  end
+
   def private_or_loopback_ip?(_ip), do: true
 
   @doc """
@@ -165,9 +176,10 @@ defmodule Palisade.NetworkAddressPolicy do
     end
   end
 
-  defp private_or_loopback_ipv6?({0, 0, 0, 0, 0, 0, 0, 1}), do: true
-  defp private_or_loopback_ipv6?({0, 0, 0, 0, 0, 0, 0, 0}), do: true
+  # ::/96 — unspecified (::), loopback (::1), and deprecated IPv4-compatible addresses.
+  defp private_or_loopback_ipv6?({0, 0, 0, 0, 0, 0, _, _}), do: true
 
+  # ::ffff:0:0/96 — IPv4-mapped IPv6; defer to the embedded IPv4 check.
   defp private_or_loopback_ipv6?({0, 0, 0, 0, 0, 0xFFFF, high, low}) do
     high_a = high >>> 8
     high_b = high &&& 0xFF
@@ -177,15 +189,38 @@ defmodule Palisade.NetworkAddressPolicy do
     private_or_loopback_ip?({high_a, high_b, low_a, low_b})
   end
 
+  # ::ffff:0:0:0/96 (RFC 2765 SIIT IPv4-translated).
+  defp private_or_loopback_ipv6?({0, 0, 0, 0, 0xFFFF, 0, _, _}), do: true
+
+  # 64:ff9b::/96 (RFC 6052 NAT64 well-known prefix) and 64:ff9b:1::/48 (RFC 8215 local-use NAT64).
+  defp private_or_loopback_ipv6?({0x0064, 0xFF9B, 0, 0, 0, 0, _, _}), do: true
+  defp private_or_loopback_ipv6?({0x0064, 0xFF9B, 0x0001, _, _, _, _, _}), do: true
+
+  # 100::/64 (RFC 6666 discard-only).
+  defp private_or_loopback_ipv6?({0x0100, 0, 0, 0, _, _, _, _}), do: true
+
+  # 2001::/23 (RFC 2928 IETF protocol assignments: Teredo, benchmarking, ORCHID).
+  defp private_or_loopback_ipv6?({0x2001, w2, _, _, _, _, _, _}) when band(w2, 0xFE00) == 0,
+    do: true
+
+  # 2001:db8::/32 (RFC 3849 documentation).
+  defp private_or_loopback_ipv6?({0x2001, 0x0DB8, _, _, _, _, _, _}), do: true
+
+  # 2002::/16 (RFC 3056 6to4).
+  defp private_or_loopback_ipv6?({0x2002, _, _, _, _, _, _, _}), do: true
+
+  # fe80::/10 (link-local) and fec0::/10 (RFC 3879 deprecated site-local).
   defp private_or_loopback_ipv6?({w1, _, _, _, _, _, _, _}) when band(w1, 0xFFC0) == 0xFE80,
     do: true
 
-  defp private_or_loopback_ipv6?({0xFC00, _, _, _, _, _, _, _}), do: true
-  defp private_or_loopback_ipv6?({0xFD00, _, _, _, _, _, _, _}), do: true
+  defp private_or_loopback_ipv6?({w1, _, _, _, _, _, _, _}) when band(w1, 0xFFC0) == 0xFEC0,
+    do: true
 
+  # ff00::/8 (multicast).
   defp private_or_loopback_ipv6?({w1, _, _, _, _, _, _, _}) when band(w1, 0xFF00) == 0xFF00,
     do: true
 
+  # fc00::/7 (unique-local).
   defp private_or_loopback_ipv6?({w1, _, _, _, _, _, _, _}) when band(w1, 0xFE00) == 0xFC00,
     do: true
 
