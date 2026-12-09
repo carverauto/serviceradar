@@ -30,6 +30,8 @@ defmodule Palisade.OutboundURLPolicy do
   alias Palisade.NetworkAddressPolicy
 
   @default_allowed_ports [443]
+  @control_chars_regex ~r/[\x00-\x1f\x7f]/
+  @loopback_hosts ["127.0.0.1", "localhost", "::1"]
 
   @spec validate_https_public_url(String.t(), keyword()) :: {:ok, URI.t()} | {:error, atom()}
   def validate_https_public_url(url, opts \\ [])
@@ -67,15 +69,39 @@ defmodule Palisade.OutboundURLPolicy do
 
   def resolve_https_public_url(_url, _opts), do: {:error, :invalid_url}
 
+  @doc false
+  @spec validate_loopback_http_url(term()) :: {:ok, URI.t()} | {:error, atom()}
+  def validate_loopback_http_url(url) when is_binary(url) do
+    with {:ok, %URI{scheme: "http", host: host, port: port} = uri} <- parse_url(url),
+         true <- String.downcase(host) in @loopback_hosts,
+         true <- is_nil(port) or valid_port?(port) do
+      {:ok, uri}
+    else
+      {:ok, _non_loopback} -> {:error, :disallowed_host}
+      false -> {:error, :disallowed_host}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  def validate_loopback_http_url(_url), do: {:error, :invalid_url}
+
   defp parse_url(url) do
     trimmed = String.trim(url)
-    uri = URI.parse(trimmed)
 
-    cond do
-      trimmed == "" -> {:error, :invalid_url}
-      is_nil(uri.scheme) or is_nil(uri.host) -> {:error, :invalid_url}
-      true -> {:ok, uri}
+    with true <- safe_url_text?(trimmed),
+         %URI{scheme: scheme, host: host, userinfo: nil, fragment: nil} = uri
+         when is_binary(scheme) and is_binary(host) and host != "" <- URI.parse(trimmed) do
+      {:ok, uri}
+    else
+      _ -> {:error, :invalid_url}
     end
+  end
+
+  defp safe_url_text?(trimmed) do
+    trimmed != "" and
+      String.valid?(trimmed) and
+      not Regex.match?(@control_chars_regex, trimmed) and
+      not String.contains?(trimmed, "\\")
   end
 
   defp validate_scheme(%URI{scheme: scheme}) do
@@ -118,8 +144,6 @@ defmodule Palisade.OutboundURLPolicy do
     NetworkAddressPolicy.validate_public_host(host)
   end
 
-  defp validate_host(_uri), do: {:error, :invalid_url}
-
   defp resolve_host(%URI{host: host}) when is_binary(host) do
     case NetworkAddressPolicy.resolve_public_host(host) do
       {:ok, [address | _]} -> {:ok, address}
@@ -127,6 +151,4 @@ defmodule Palisade.OutboundURLPolicy do
       {:error, reason} -> {:error, reason}
     end
   end
-
-  defp resolve_host(_uri), do: {:error, :invalid_url}
 end

@@ -139,10 +139,17 @@ defmodule Palisade.RateLimit.ETS do
         if budget >= 0 do
           {:allow, div(budget, window_ms), window_ms - elapsed}
         else
-          :ets.update_counter(table, current_key, {2, -1})
+          decrement_counter(table, current_key)
           {:deny, retry_after(previous, count - 1, limit, window_ms, elapsed)}
         end
     end
+  end
+
+  defp decrement_counter(table, current_key) do
+    :ets.update_counter(table, current_key, {2, -1, 0, 0})
+    :ok
+  rescue
+    ArgumentError -> :ok
   end
 
   defp max_entries!(table) do

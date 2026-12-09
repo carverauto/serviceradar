@@ -172,5 +172,65 @@ defmodule Palisade.OIDC.JWKSTest do
 
     assert {:error, :key_not_found} =
              JWKS.select_jwk([ed_key, %{ed_key | "kid" => "ed-2"}], nil, "EdDSA")
+
+    # Unknown algorithm fails closed; keys with key_ops excluding "verify" are rejected
+    assert {:error, :key_not_found} = JWKS.select_jwk([ed_key], "ed-1", "HS256")
+    assert {:error, :key_not_found} = JWKS.select_jwk([ed_key], "ed-1", "UNKNOWN")
+
+    decrypt_only = %{"kty" => "RSA", "kid" => "rsa-dec", "key_ops" => ["decrypt"]}
+    verify_ok = %{"kty" => "RSA", "kid" => "rsa-ver", "key_ops" => ["verify"]}
+
+    assert {:error, :key_not_found} = JWKS.select_jwk([decrypt_only], "rsa-dec", "RS256")
+    assert {:ok, ^verify_ok} = JWKS.select_jwk([verify_ok], "rsa-ver", "RS256")
+  end
+
+  test "concurrent force_refresh calls execute at most one upstream fetch per throttle window" do
+    server = :"jwks_atomic_#{System.unique_integer([:positive])}"
+    start_supervised!({JWKS, name: server})
+
+    key = %{"kty" => "OKP", "crv" => "Ed25519", "kid" => "k1", "use" => "sig"}
+    calls = :atomics.new(1, signed: false)
+
+    fetcher = fn _url, _opts ->
+      :atomics.add(calls, 1, 1)
+      Process.sleep(10)
+      {:ok, %{status: 200, body: %{"keys" => [key]}}}
+    end
+
+    results =
+      1..10
+      |> Task.async_stream(fn _ ->
+        JWKS.get_or_fetch(@jwks_uri,
+          server: server,
+          fetcher: fetcher,
+          force_refresh: true,
+          now_ms: 5_000
+        )
+      end)
+      |> Enum.map(fn {:ok, res} -> res end)
+
+    assert :atomics.get(calls, 1) == 1
+    assert Enum.count(results, &match?({:ok, [^key]}, &1)) == 1
+    assert Enum.count(results, &(&1 == {:error, :jwks_refetch_throttled})) == 9
+  end
+
+  test "enforces max_entries bound on cached JWKS entries" do
+    server = :"jwks_cap_#{System.unique_integer([:positive])}"
+    start_supervised!({JWKS, name: server, max_entries: 2})
+
+    key = %{"kty" => "OKP", "crv" => "Ed25519", "kid" => "k1", "use" => "sig"}
+    fetcher = fn _url, _opts -> {:ok, %{status: 200, body: %{"keys" => [key]}}} end
+
+    for idx <- 1..5 do
+      assert {:ok, [^key]} =
+               JWKS.get_or_fetch("https://1.1.1.1/jwks/#{idx}",
+                 server: server,
+                 fetcher: fetcher,
+                 now_ms: 1_000
+               )
+    end
+
+    cached = :ets.select_count(server, [{{{:jwks, :_}, :_, :_}, [], [true]}])
+    assert cached <= 2
   end
 end

@@ -144,6 +144,7 @@ defmodule Palisade.OutboundFetchTest do
     test "returns conservative defaults" do
       opts = OutboundFetch.req_opts()
       assert Keyword.get(opts, :redirect) == false
+      assert Keyword.get(opts, :compressed) == false
       assert Keyword.get(opts, :receive_timeout) == 10_000
       assert get_in(opts, [:connect_options, :timeout]) == 5_000
     end
@@ -178,6 +179,42 @@ defmodule Palisade.OutboundFetchTest do
 
       assert is_function(Req.Request.get_option(request, :retry), 2)
       assert Req.Request.get_option(request, :retry_log_level) == false
+    end
+  end
+
+  describe "response body size capping" do
+    test "decodes JSON responses within max_body_bytes and halts oversized bodies" do
+      ok_plug = fn conn ->
+        conn
+        |> Plug.Conn.put_resp_content_type("application/json")
+        |> Plug.Conn.send_resp(200, ~s({"ok":true}))
+      end
+
+      assert {:ok, %Req.Response{status: 200, body: %{"ok" => true}}} =
+               OutboundFetch.get("https://1.1.1.1/meta",
+                 resolved_address: {1, 1, 1, 1},
+                 plug: ok_plug,
+                 max_body_bytes: 64
+               )
+
+      big_plug = fn conn ->
+        conn
+        |> Plug.Conn.put_resp_content_type("application/json")
+        |> Plug.Conn.send_resp(200, String.duplicate("a", 200))
+      end
+
+      assert {:error, :response_too_large} =
+               OutboundFetch.get("https://1.1.1.1/meta",
+                 resolved_address: {1, 1, 1, 1},
+                 plug: big_plug,
+                 max_body_bytes: 64
+               )
+
+      assert {:error, :invalid_max_body_bytes} =
+               OutboundFetch.build_request(:get, "https://1.1.1.1/meta",
+                 resolved_address: {1, 1, 1, 1},
+                 max_body_bytes: 0
+               )
     end
   end
 end

@@ -31,6 +31,7 @@ defmodule Palisade.OIDC.JWKS do
   @default_ttl_ms 3_600_000
   @jwks_refetch_min_interval_ms 60_000
   @default_sweep_interval_ms 60_000
+  @default_max_entries 1_000
 
   @alg_kty %{
     "EdDSA" => "OKP",
@@ -63,11 +64,13 @@ defmodule Palisade.OIDC.JWKS do
       Keyword.get(opts, :refetch_min_interval_ms, @jwks_refetch_min_interval_ms)
 
     sweep_interval_ms = Keyword.get(opts, :sweep_interval_ms, @default_sweep_interval_ms)
+    max_entries = Keyword.get(opts, :max_entries, @default_max_entries)
 
     for {key, val} <- [
           ttl_ms: ttl_ms,
           refetch_min_interval_ms: refetch_min_interval_ms,
-          sweep_interval_ms: sweep_interval_ms
+          sweep_interval_ms: sweep_interval_ms,
+          max_entries: max_entries
         ] do
       if not (is_integer(val) and val > 0) do
         raise ArgumentError, "invalid #{inspect(key)} for #{inspect(__MODULE__)}: #{inspect(val)}"
@@ -81,6 +84,7 @@ defmodule Palisade.OIDC.JWKS do
         ttl_ms: ttl_ms,
         refetch_min_interval_ms: refetch_min_interval_ms,
         sweep_interval_ms: sweep_interval_ms,
+        max_entries: max_entries,
         fetcher: Keyword.get(opts, :fetcher)
       },
       name: name
@@ -101,12 +105,30 @@ defmodule Palisade.OIDC.JWKS do
     config = %{
       ttl_ms: state.ttl_ms,
       refetch_min_interval_ms: state.refetch_min_interval_ms,
+      max_entries: state.max_entries,
       fetcher: state.fetcher
     }
 
     :ets.insert(table, {@config_key, config})
     schedule_sweep(state.sweep_interval_ms)
     {:ok, Map.put(state, :table, table)}
+  end
+
+  @impl GenServer
+  def handle_call({:claim_refetch_guard, jwks_uri, now, guard_interval}, _from, state) do
+    table = state.table
+
+    reply =
+      case :ets.lookup(table, {:refetch_guard, jwks_uri}) do
+        [{{:refetch_guard, ^jwks_uri}, true, guard_expires_at}] when now < guard_expires_at ->
+          :throttled
+
+        _miss_or_expired ->
+          :ets.insert(table, {{:refetch_guard, jwks_uri}, true, now + guard_interval})
+          :claimed
+      end
+
+    {:reply, reply, state}
   end
 
   @impl GenServer
@@ -230,15 +252,14 @@ defmodule Palisade.OIDC.JWKS do
   end
 
   defp force_refetch(server, jwks_uri, opts, config, now) do
-    case :ets.lookup(server, {:refetch_guard, jwks_uri}) do
-      [{{:refetch_guard, ^jwks_uri}, true, guard_expires_at}] when now < guard_expires_at ->
+    guard_interval =
+      Keyword.get(opts, :refetch_min_interval_ms, config.refetch_min_interval_ms)
+
+    case GenServer.call(server, {:claim_refetch_guard, jwks_uri, now, guard_interval}) do
+      :throttled ->
         {:error, :jwks_refetch_throttled}
 
-      _miss_or_expired ->
-        guard_interval =
-          Keyword.get(opts, :refetch_min_interval_ms, config.refetch_min_interval_ms)
-
-        :ets.insert(server, {{:refetch_guard, jwks_uri}, true, now + guard_interval})
+      :claimed ->
         fetch_uncached(jwks_uri, opts, {server, config, now})
     end
   end
@@ -274,7 +295,7 @@ defmodule Palisade.OIDC.JWKS do
     case cache_ctx do
       {server, config, now} ->
         ttl_ms = Keyword.get(opts, :ttl_ms, config.ttl_ms)
-        :ets.insert(server, {{:jwks, jwks_uri}, keys, now + ttl_ms})
+        cache_keys(server, jwks_uri, keys, now, ttl_ms, config.max_entries)
 
       nil ->
         :ok
@@ -304,42 +325,61 @@ defmodule Palisade.OIDC.JWKS do
     {:error, :jwks_fetch_failed}
   end
 
+  defp cache_keys(server, jwks_uri, keys, now, ttl_ms, max_entries) do
+    key = {:jwks, jwks_uri}
+
+    cond do
+      :ets.member(server, key) ->
+        :ets.insert(server, {key, keys, now + ttl_ms})
+
+      cached_jwks_count(server) < max_entries ->
+        :ets.insert(server, {key, keys, now + ttl_ms})
+
+      true ->
+        sweep(server, now)
+
+        if cached_jwks_count(server) < max_entries do
+          :ets.insert(server, {key, keys, now + ttl_ms})
+        end
+    end
+  end
+
+  defp cached_jwks_count(server) do
+    :ets.select_count(server, [{{{:jwks, :_}, :_, :_}, [], [true]}])
+  end
+
   defp do_fetch(url, fetch_opts, opts) do
-    if Keyword.get(opts, :allow_insecure_http_local, false) and loopback_http_url?(url) do
-      Req.get(url, Keyword.merge([redirect: false, retry: false], fetch_opts))
+    if Keyword.get(opts, :allow_insecure_http_local, false) and
+         match?({:ok, _}, OutboundURLPolicy.validate_loopback_http_url(url)) do
+      OutboundFetch.local_request(:get, url, fetch_opts)
     else
       OutboundFetch.get(url, fetch_opts)
     end
   end
 
   defp validate_jwks_url(url, opts) do
-    if Keyword.get(opts, :allow_insecure_http_local, false) and loopback_http_url?(url) do
-      {:ok, URI.parse(url)}
+    if Keyword.get(opts, :allow_insecure_http_local, false) and
+         match?({:ok, _}, OutboundURLPolicy.validate_loopback_http_url(url)) do
+      OutboundURLPolicy.validate_loopback_http_url(url)
     else
       policy_opts = Keyword.take(opts, [:allowed_ports])
       OutboundURLPolicy.validate_https_public_url(url, policy_opts)
     end
   end
 
-  defp loopback_http_url?(url) when is_binary(url) do
-    case URI.parse(url) do
-      %URI{scheme: "http", host: host} when host in ["127.0.0.1", "localhost", "::1"] -> true
-      _ -> false
-    end
-  end
-
   defp compatible_signing_key?(%{} = key, alg) do
     use_ok? = is_nil(key["use"]) or key["use"] == "sig"
+    ops_ok? = is_nil(key["key_ops"]) or (is_list(key["key_ops"]) and "verify" in key["key_ops"])
     alg_ok? = is_nil(key["alg"]) or key["alg"] == alg
     kty_ok? = kty_matches_alg?(key["kty"], alg)
-    use_ok? and alg_ok? and kty_ok?
+    use_ok? and ops_ok? and alg_ok? and kty_ok?
   end
 
   defp compatible_signing_key?(_key, _alg), do: false
 
   defp kty_matches_alg?(kty, alg) do
     case Map.get(@alg_kty, alg) do
-      nil -> true
+      nil -> false
       expected_kty -> kty == expected_kty
     end
   end
@@ -359,8 +399,7 @@ defmodule Palisade.OIDC.JWKS do
 
   defp schedule_sweep(interval), do: Process.send_after(self(), :sweep, interval)
 
-  defp sweep(table) do
-    now = System.monotonic_time(:millisecond)
+  defp sweep(table, now \\ System.monotonic_time(:millisecond)) do
     :ets.select_delete(table, [{{:_, :_, :"$1"}, [{:<, :"$1", now}], [true]}])
   end
 
