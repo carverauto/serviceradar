@@ -633,6 +633,10 @@ defmodule ServiceRadarWebNG.Topology.BitmapQueriesDBTest do
     send(socket.channel_pid, :tile_tick)
     refute_push "membership:frame", _skipped, 200
 
+    # Keep periodic ticks from rebuilding the published revision while the test
+    # saturates TileWatchTasks and then BitmapQueryAdmission.
+    suspend_idle(socket)
+
     {:ok, before} = BitmapIndex.snapshot()
 
     assert {:ok, _} =
@@ -650,8 +654,10 @@ defmodule ServiceRadarWebNG.Topology.BitmapQueriesDBTest do
     holders = occupy_watch_tasks()
 
     try do
+      :ok = :sys.resume(socket.channel_pid)
       send(socket.channel_pid, :tile_tick)
       refute_push "membership:frame", _reset, 200
+      :ok = :sys.suspend(socket.channel_pid)
     after
       Enum.each(holders, &Process.exit(&1, :kill))
     end
@@ -688,10 +694,17 @@ defmodule ServiceRadarWebNG.Topology.BitmapQueriesDBTest do
       end
 
     try do
+      :ok = :sys.resume(socket.channel_pid)
       send(socket.channel_pid, :tile_tick)
       refute_push "membership:frame", _expired_reset, 2_000
       assert stream_identity(socket).index_revision == built.progress.index_revision
     after
+      try do
+        :sys.resume(socket.channel_pid)
+      catch
+        :exit, _ -> :ok
+      end
+
       Enum.each(worker_pids, &send(&1, {:release_admission_slot, gate}))
     end
 
