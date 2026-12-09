@@ -1,0 +1,188 @@
+"""The base pin watch is run against stand-ins for Docker Hub, Debian and Discord.
+
+What is protected: a mirrored image whose Docker Hub tag has moved, a newer
+Debian OpenSSL and a pinned OpenSSL gone from deb.debian.org are each named in
+one message; current pins produce none; an undelivered report or an
+unreadable upstream fails the run; and the watch still finds the pins in this
+repository's MODULE.bazel.
+"""
+
+import contextlib
+import io
+import json
+import lzma
+import tempfile
+import unittest
+from pathlib import Path
+
+from build.ci import base_pin_watch as watch
+
+ROOT = Path(__file__).resolve().parents[2]
+PINNED = "sha256:" + "1" * 64
+MOVED = "sha256:" + "2" * 64
+OPENSSL = "3.5.10-1~deb13u1"
+
+MODULE = f'''
+oci_ext.pull(
+    name = "ubuntu_noble",
+    digest = "{PINNED}",
+    image = "registry.carverauto.dev/mirror/library/ubuntu:24.04",
+    platforms = ["linux/amd64"],
+)
+oci_ext.pull(
+    name = "actions_runner",
+    digest = "{PINNED}",
+    image = "registry.carverauto.dev/mirror/actions/actions-runner",
+)
+[
+    http_file(
+        name = "elixir_openssl_" + package + "_" + arch,
+        downloaded_file_path = "{{}}_{OPENSSL}_{{}}.deb".format(package, arch),
+    )
+    for package, arch in []
+]
+'''
+
+
+def packages_index(version):
+    stanzas = [f"Package: {p}\nVersion: {version}\nArchitecture: amd64\n" for p in watch.OPENSSL_PACKAGES]
+    return lzma.compress("\n".join(stanzas).encode())
+
+
+class Upstream:
+    """Docker Hub tags and Debian indexes, and which deb.debian.org files exist."""
+
+    def __init__(self, hub_digest=PINNED, security=OPENSSL, stable="3.5.9-1~deb13u1", on_mirror=True):
+        self.hub_digest, self.security, self.stable, self.on_mirror = hub_digest, security, stable, on_mirror
+        self.posted = []
+
+    def fetch(self, url):
+        if url.endswith("/ubuntu/tags/24.04"):
+            return json.dumps({"digest": self.hub_digest, "last_updated": "2030-01-02T07:04:12Z"}).encode()
+        if "/ubuntu/tags?" in url:
+            return json.dumps({"results": [{"name": "noble-20291230", "digest": self.hub_digest}]}).encode()
+        if url == watch.DEBIAN_INDEXES[0][1]:
+            return packages_index(self.security)
+        if url == watch.DEBIAN_INDEXES[1][1]:
+            return packages_index(self.stable)
+        raise AssertionError(f"unexpected fetch {url}")
+
+    def exists(self, url):
+        return self.on_mirror
+
+    def post(self, webhook, content):
+        self.posted.append((webhook, content))
+
+
+class BasePinWatchTest(unittest.TestCase):
+    def run_watch(self, upstream, environ=None, argv=None):
+        workspace = tempfile.TemporaryDirectory()
+        self.addCleanup(workspace.cleanup)
+        module = Path(workspace.name) / "MODULE.bazel"
+        module.write_text(MODULE)
+        environ = {"GITHUB_REPOSITORY": "o/r", watch.WEBHOOK_ENV: "https://discord.invalid/hook"} | (environ or {})
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            return watch.main(
+                argv or ["--module", str(module)],
+                environ,
+                fetch=upstream.fetch,
+                exists=upstream.exists,
+                post=upstream.post,
+            )
+
+    def test_current_pins_send_nothing(self):
+        upstream = Upstream()
+        self.assertEqual(self.run_watch(upstream), 0)
+        self.assertEqual(upstream.posted, [])
+
+    def test_moved_hub_tag_is_reported_with_the_copy_command(self):
+        upstream = Upstream(hub_digest=MOVED)
+        self.assertEqual(self.run_watch(upstream), 0)
+        [(_, content)] = upstream.posted
+        self.assertIn("ubuntu_noble", content)
+        self.assertIn("(noble-20291230)", content)
+        self.assertIn(
+            f"crane copy docker.io/library/ubuntu@{MOVED} registry.carverauto.dev/mirror/library/ubuntu:24.04-20300102",
+            content,
+        )
+        self.assertNotIn("actions_runner", content)
+
+    def test_newer_openssl_is_reported(self):
+        upstream = Upstream(security="3.5.11-1~deb13u1")
+        self.assertEqual(self.run_watch(upstream), 0)
+        [(_, content)] = upstream.posted
+        self.assertIn("Debian trixie-security has OpenSSL 3.5.11-1~deb13u1", content)
+        self.assertIn(f"pins {OPENSSL}", content)
+
+    def test_pinned_openssl_gone_from_the_mirror_is_reported(self):
+        upstream = Upstream(on_mirror=False)
+        self.run_watch(upstream)
+        [(_, content)] = upstream.posted
+        self.assertIn("no longer on deb.debian.org", content)
+
+    def test_one_message_names_every_problem(self):
+        upstream = Upstream(hub_digest=MOVED, security="3.5.11-1~deb13u1")
+        self.run_watch(upstream)
+        [(_, content)] = upstream.posted
+        self.assertEqual(content.count("\n- "), 2)
+
+    def test_undelivered_report_fails(self):
+        upstream = Upstream(hub_digest=MOVED)
+        self.assertEqual(self.run_watch(upstream, environ={watch.WEBHOOK_ENV: ""}), 1)
+
+    def test_unreadable_upstream_is_reported_and_fails(self):
+        upstream = Upstream()
+        upstream.fetch = lambda url: (_ for _ in ()).throw(OSError("unreachable"))
+        self.assertEqual(self.run_watch(upstream), 1)
+        [(_, content)] = upstream.posted
+        self.assertIn("Could not check the pins", content)
+
+    def test_self_test_posts_without_reading_upstream(self):
+        upstream = Upstream()
+        upstream.fetch = None
+        self.assertEqual(self.run_watch(upstream, argv=["--module", "unused", "--self-test"]), 0)
+        self.assertIn("test message", upstream.posted[0][1])
+
+
+class ParsingTest(unittest.TestCase):
+    def test_debian_version_order(self):
+        for older, newer in [
+            ("3.5.9-1~deb13u1", "3.5.10-1~deb13u1"),
+            ("3.5.10-1~deb13u1", "3.5.10-1~deb13u2"),
+            ("3.5.10-1~deb13u1", "3.5.10-1"),
+            ("3.5.10-1", "1:3.0.0-1"),
+        ]:
+            self.assertEqual(watch.compare_versions(older, newer), -1, (older, newer))
+            self.assertEqual(watch.compare_versions(newer, older), 1, (older, newer))
+        self.assertEqual(watch.compare_versions(OPENSSL, OPENSSL), 0)
+
+    def test_dated_mirror_tag_tracks_the_moving_tag(self):
+        module = '''oci.pull(
+    name = "debian_slim",
+    digest = "sha256:abc",
+    image = "registry.carverauto.dev/mirror/library/debian:bookworm-slim-20261123",
+)'''
+        self.assertEqual(watch.mirrored_images(module, {}), [("debian_slim", "sha256:abc", "debian", "bookworm-slim")])
+
+    def test_untagged_pull_needs_a_track(self):
+        module = '''oci.pull(
+    name = "ubuntu_noble",
+    digest = "sha256:abc",
+    image = "registry.carverauto.dev/mirror/library/ubuntu",
+)'''
+        with self.assertRaises(ValueError):
+            watch.mirrored_images(module, {})
+        self.assertEqual(
+            watch.mirrored_images(module, {"ubuntu_noble": "ubuntu:24.04"}),
+            [("ubuntu_noble", "sha256:abc", "ubuntu", "24.04")],
+        )
+
+    def test_this_repository_pins_are_found(self):
+        text = (ROOT / "MODULE.bazel").read_text()
+        names = {name for name, _, _, _ in watch.mirrored_images(text, {})}
+        self.assertIn("ubuntu_noble", names)
+        self.assertIsNotNone(watch.pinned_openssl(text))
+
+
+if __name__ == "__main__":
+    unittest.main()

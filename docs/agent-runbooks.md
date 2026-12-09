@@ -829,6 +829,15 @@ the channel is the pass. The watched jobs are listed in `build/ci/scheduled_job_
 and `//build/ci:scheduled_job_watch_test` fails when a scheduled action in `buildbuddy.yaml`
 is missing from that list.
 
+Base images and the Debian OpenSSL the BEAM loads are pinned, so rebuilding an image picks
+up no security fix. The `Base Pin Watch` workflow (`.github/workflows/base-pin-watch.yml`,
+daily at 12:30 UTC) sends the same Discord channel one message, each day until the pins move,
+naming every `oci_ext.pull` from Harbor's `mirror/library` project whose Docker Hub tag now
+points at another digest (with the `crane copy` command for the new one), a newer
+trixie-security or trixie OpenSSL than the `elixir_openssl_*` pin, and a pinned OpenSSL that
+has left deb.debian.org. `gh workflow run base-pin-watch.yml -f self_test=true` checks the
+webhook.
+
 **BazelCI runs the PR head's `buildbuddy.yaml` against the MERGED tree.** It merges
 `origin/staging` into the branch before building, but the workflow steps come from the
 branch's own `buildbuddy.yaml`. So a branch that predates a lifecycle change runs the OLD
