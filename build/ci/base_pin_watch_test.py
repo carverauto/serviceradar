@@ -13,6 +13,7 @@ import json
 import lzma
 import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
 
 from build.ci import base_pin_watch as watch
@@ -181,6 +182,21 @@ class BasePinWatchTest(unittest.TestCase):
         upstream = Upstream()
         self.run_watch(upstream, dockerfile=f"FROM nvcr.io/nvidia/cuda:12.9.0-runtime-ubuntu24.04@{PINNED}\n")
         self.assertEqual(upstream.posted, [])
+
+    def test_digest_without_a_tag_is_pinned_but_not_compared(self):
+        upstream = Upstream()
+        self.run_watch(upstream, dockerfile=f"FROM nvidia/cuda@{PINNED} AS build\nFROM ubuntu@{PINNED}\n")
+        self.assertEqual(upstream.posted, [])
+
+    def test_tag_missing_from_docker_hub_is_reported(self):
+        def fetch(url):
+            raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
+
+        found = watch.image_problems(
+            [{"label": "Dockerfile", "digest": PINNED, "repository": "debian", "tag": "gone", "mirror": False}],
+            fetch=fetch,
+        )
+        self.assertEqual(found, [f"Dockerfile pins debian:gone, a tag Docker Hub does not have."])
 
     def test_long_report_is_split_between_lines(self):
         lines = [f"finding {n} " + "x" * 300 for n in range(20)]

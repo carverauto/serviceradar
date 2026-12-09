@@ -28,8 +28,8 @@ each day until the pins move.
 The Docker Hub tag an image tracks is the tag in its `image`, without a
 trailing date (`bookworm-slim-20261123` tracks `bookworm-slim`). An image
 pulled without a tag needs `--track NAME=REPOSITORY:TAG`. Bases on other
-registries (ghcr.io, nvcr.io, ...) are checked for a digest pin but not
-compared with upstream.
+registries (ghcr.io, nvcr.io, ...), and a digest given without a tag, are
+checked for a pin but not compared with upstream.
 
 Environment:
   GITHUB_REPOSITORY                owner/name, named in the message
@@ -162,12 +162,13 @@ def dockerfile_findings(path, text):
         stale = [name for name in END_OF_LIFE.get(family, ()) if name in tag.split("-") or tag.startswith(name + ".")]
         if stale:
             found.append(f"{path}: {reference.split('@')[0]} is an end-of-life release ({stale[0]}).")
-        if digest and repository:
+        # A digest without a tag is pinned, but names no tag to compare with.
+        if digest and repository and tag:
             images.append({
                 "label": path,
                 "digest": digest,
                 "repository": repository,
-                "tag": DATED.sub("", tag or "latest"),
+                "tag": DATED.sub("", tag),
                 "mirror": mirror,
             })
     if final and final.lower() != "scratch" and "$" not in final and "@" not in final:
@@ -272,7 +273,13 @@ def image_problems(images, fetch=fetch):
     for image in images:
         repository, tag, pinned = image["repository"], image["tag"], image["digest"]
         path = hub_path(repository)
-        current = json.loads(fetch(HUB_API + f"{path}/tags/{urllib.parse.quote(tag)}"))
+        try:
+            current = json.loads(fetch(HUB_API + f"{path}/tags/{urllib.parse.quote(tag)}"))
+        except urllib.error.HTTPError as error:
+            if error.code != 404:
+                raise
+            found.append(f"{image['label']} pins {repository}:{tag}, a tag Docker Hub does not have.")
+            continue
         digest = current["digest"]
         if digest == pinned:
             continue
