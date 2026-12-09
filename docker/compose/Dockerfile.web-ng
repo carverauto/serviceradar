@@ -96,6 +96,7 @@ ENV MIX_ENV=prod \
     HEX_HOME=/opt/hex
 
 RUN mix local.hex --force && mix local.rebar --force \
+  && mkdir -p /opt/hex \
   && chown -R 10001:10001 /opt/mix /opt/hex
 
 # Copy compiled Elixir code and the Rust workspace manifests and sources
