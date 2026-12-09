@@ -1251,38 +1251,6 @@
     "path": "lib/serviceradar_web_ng_web/live/log_live/index.ex",
     "matcher": "datetime_iso8601",
     "occurrence": 1,
-    "fingerprint": "79b280d8880166efe9644aa882e7a52edf056805c9803f2a265753a3cdc5e923",
-    "classification": "canonical_machine",
-    "reason": null
-  },
-  {
-    "path": "lib/serviceradar_web_ng_web/live/log_live/index.ex",
-    "matcher": "datetime_iso8601",
-    "occurrence": 2,
-    "fingerprint": "b33e500834a953cbff31b69a61c32e7414aff9052b7ea3854e5ce8a228321da2",
-    "classification": "canonical_machine",
-    "reason": null
-  },
-  {
-    "path": "lib/serviceradar_web_ng_web/live/log_live/index.ex",
-    "matcher": "datetime_iso8601",
-    "occurrence": 3,
-    "fingerprint": "5522750d0d4d6807aa02df051d62cd39de1b4c25b292f3a9762441bdc09f6ea0",
-    "classification": "canonical_machine",
-    "reason": null
-  },
-  {
-    "path": "lib/serviceradar_web_ng_web/live/log_live/index.ex",
-    "matcher": "datetime_iso8601",
-    "occurrence": 4,
-    "fingerprint": "808a1769f8118deffe5546be9492523db3c854ceed4748e5744b3b8a46d5920e",
-    "classification": "canonical_machine",
-    "reason": null
-  },
-  {
-    "path": "lib/serviceradar_web_ng_web/live/log_live/index.ex",
-    "matcher": "datetime_iso8601",
-    "occurrence": 5,
     "fingerprint": "e80284d8241212b502433ab8fbec4cb0c8a773bd2213920a6828aea42e08dca5",
     "classification": "canonical_machine",
     "reason": null
@@ -1290,7 +1258,7 @@
   {
     "path": "lib/serviceradar_web_ng_web/live/log_live/index.ex",
     "matcher": "datetime_iso8601",
-    "occurrence": 6,
+    "occurrence": 2,
     "fingerprint": "b98088df03058cd7ac5d500fd2658068eb45adef10ae557448a491f0829ba4da",
     "classification": "canonical_machine",
     "reason": null
@@ -1298,7 +1266,7 @@
   {
     "path": "lib/serviceradar_web_ng_web/live/log_live/index.ex",
     "matcher": "datetime_iso8601",
-    "occurrence": 7,
+    "occurrence": 3,
     "fingerprint": "9a5f3dcdb72bb74756240ba4d47431d614d03dcec93229776b66cef2008239d8",
     "classification": "canonical_machine",
     "reason": null
@@ -1306,7 +1274,7 @@
   {
     "path": "lib/serviceradar_web_ng_web/live/log_live/index.ex",
     "matcher": "datetime_iso8601",
-    "occurrence": 8,
+    "occurrence": 4,
     "fingerprint": "36486d5206f2ccc8268da530a7b071022e34436bd3051364fd68a781a99cfed4",
     "classification": "canonical_machine",
     "reason": null
@@ -1314,7 +1282,7 @@
   {
     "path": "lib/serviceradar_web_ng_web/live/log_live/index.ex",
     "matcher": "datetime_iso8601",
-    "occurrence": 9,
+    "occurrence": 5,
     "fingerprint": "806fe1fe1562cecdc566bfac47b000f6ea2d43af775a8d99f612aabe3a3b8bfa",
     "classification": "canonical_machine",
     "reason": null
@@ -1322,7 +1290,7 @@
   {
     "path": "lib/serviceradar_web_ng_web/live/log_live/index.ex",
     "matcher": "datetime_iso8601",
-    "occurrence": 10,
+    "occurrence": 6,
     "fingerprint": "8c6987272afec6974134f9d9586b4ea3ab1766f044a736da39a9f89ee0e81b78",
     "classification": "canonical_machine",
     "reason": null
@@ -1330,8 +1298,40 @@
   {
     "path": "lib/serviceradar_web_ng_web/live/log_live/index.ex",
     "matcher": "datetime_iso8601",
-    "occurrence": 11,
+    "occurrence": 7,
     "fingerprint": "4b3230b524c3f84c53a3d9ada6d7926aa966bc6e04836e60ee2ddd051d4a822c",
+    "classification": "canonical_machine",
+    "reason": null
+  },
+  {
+    "path": "lib/serviceradar_web_ng_web/live/log_live/index/timeseries_chart.ex",
+    "matcher": "datetime_iso8601",
+    "occurrence": 1,
+    "fingerprint": "79b280d8880166efe9644aa882e7a52edf056805c9803f2a265753a3cdc5e923",
+    "classification": "canonical_machine",
+    "reason": null
+  },
+  {
+    "path": "lib/serviceradar_web_ng_web/live/log_live/index/timeseries_chart.ex",
+    "matcher": "datetime_iso8601",
+    "occurrence": 2,
+    "fingerprint": "b33e500834a953cbff31b69a61c32e7414aff9052b7ea3854e5ce8a228321da2",
+    "classification": "canonical_machine",
+    "reason": null
+  },
+  {
+    "path": "lib/serviceradar_web_ng_web/live/log_live/index/timeseries_chart.ex",
+    "matcher": "datetime_iso8601",
+    "occurrence": 3,
+    "fingerprint": "5522750d0d4d6807aa02df051d62cd39de1b4c25b292f3a9762441bdc09f6ea0",
+    "classification": "canonical_machine",
+    "reason": null
+  },
+  {
+    "path": "lib/serviceradar_web_ng_web/live/log_live/index/timeseries_chart.ex",
+    "matcher": "datetime_iso8601",
+    "occurrence": 4,
+    "fingerprint": "808a1769f8118deffe5546be9492523db3c854ceed4748e5744b3b8a46d5920e",
     "classification": "canonical_machine",
     "reason": null
   },
