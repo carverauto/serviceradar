@@ -1,5 +1,8 @@
 # Multi-stage build to include ServiceRadar CLI
-FROM golang:1.25-alpine AS builder
+#
+# Base images are pinned by the digest of their multi-arch index. A daily job reports when
+# Docker Hub's tag moves; bump the digest then (`crane digest docker.io/library/<image>:<tag>`).
+FROM golang:1.27.5-alpine3.24@sha256:b06f2e2c1335c73a9a528db388690cf5190e2d93d1352bfe962ddd2cfc21b968 AS builder
 
 WORKDIR /src
 COPY go.mod go.sum ./
@@ -9,10 +12,14 @@ COPY . .
 RUN CGO_ENABLED=0 GOOS=linux go build -o srctl ./go/cmd/cli
 
 # Runtime stage
-FROM alpine:3.24
+FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
 
 # Install runtime dependencies
 RUN apk add --no-cache jq openssl
+
+# Non-root user, uid/gid 10001 as in the Bazel-built images
+RUN addgroup -g 10001 -S serviceradar \
+    && adduser -S -D -H -u 10001 -G serviceradar serviceradar
 
 # Copy the CLI binary (plus deprecated serviceradar-cli symlink)
 COPY --from=builder /src/srctl /usr/local/bin/srctl
@@ -21,5 +28,11 @@ RUN chmod +x /usr/local/bin/srctl \
 
 COPY docker/compose/update-config.sh /update-config.sh
 RUN chmod +x /update-config.sh
+
+# The script writes generated secrets and config under /etc/serviceradar.
+RUN mkdir -p /etc/serviceradar/certs /etc/serviceradar/config \
+    && chown -R 10001:10001 /etc/serviceradar
+
+USER 10001:10001
 
 CMD ["/update-config.sh"]

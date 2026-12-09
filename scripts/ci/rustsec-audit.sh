@@ -88,9 +88,10 @@ ignores_for() {
       #   For 4.0.0..4.1.3 the advisory applies only when the crate is compiled with a
       #   nightly rustc (its build.rs then enables runtime AVX-512 selection). Every build
       #   of the crates that link it uses stable 1.98.0: Bazel's rules_rust toolchain
-      #   (MODULE.bazel RUST_DEFAULT_VERSION), rust-toolchain.toml for cargo, and the
-      #   flow-collector, bmp-collector and trapd Dockerfiles. A new Dockerfile or CI job
-      #   that builds a workspace crate on nightly invalidates this entry.
+      #   (MODULE.bazel RUST_DEFAULT_VERSION), rust-toolchain.toml for cargo, and every
+      #   Dockerfile that builds a workspace crate (rust:1.98.0 images, or rustup 1.98.0 in
+      #   the Elixir and RPM builders). A new Dockerfile or CI job that builds a workspace
+      #   crate on nightly invalidates this entry.
       #   The 5.x copy in this lock (via edge-onboarding) is already on 5.1.0.
       #   https://rustsec.org/advisories/RUSTSEC-2026-0620 . Accepted 2026-11-29; review
       #   by 2027-02-28, and remove when nkeys moves to ed25519-dalek 3.

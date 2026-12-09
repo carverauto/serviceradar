@@ -38,7 +38,7 @@ RUN RPM_VERSION=$(echo ${VERSION} | sed 's/-.*//') && \
     mkdir -p /output && \
     find RPMS -type f -name "*.rpm" -exec cp {} /output/ \;
 
-FROM rockylinux:9
+FROM rockylinux:9@sha256:03303863808e9cd79f0c58c833db3e5f9cde9f2abe16804a267b05dc54af86e4
 
 WORKDIR /rpms
 COPY --from=builder /output/*.rpm ./
