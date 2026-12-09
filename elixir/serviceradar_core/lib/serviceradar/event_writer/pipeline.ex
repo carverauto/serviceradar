@@ -47,6 +47,7 @@ defmodule ServiceRadar.EventWriter.Pipeline do
   alias ServiceRadar.EventWriter.JetStreamAck
   alias ServiceRadar.EventWriter.LogRateLimit
   alias ServiceRadar.EventWriter.Processors.AnalyticsSignals
+  alias ServiceRadar.EventWriter.Processors.BmpRouterState
   alias ServiceRadar.EventWriter.Processors.EdgeRecord
   alias ServiceRadar.EventWriter.Processors.Events
   alias ServiceRadar.EventWriter.Processors.Flows
@@ -707,6 +708,7 @@ defmodule ServiceRadar.EventWriter.Pipeline do
     :rum_beacons,
     :bmp_causal,
     :arancini_causal,
+    :arancini_peers,
     :siem_causal,
     :analytics_predictions
   ]
@@ -846,6 +848,8 @@ defmodule ServiceRadar.EventWriter.Pipeline do
       {:analytics_predictions, &analytics_predictions_subject?/1},
       {:bmp_causal, &bmp_or_analytics_subject?/1},
       {:arancini_causal, &arancini_causal_subject?/1},
+      {:arancini_peers, &arancini_peers_subject?/1},
+      {:arancini_routers, &arancini_routers_subject?/1},
       {:siem_causal, &siem_causal_subject?/1},
       {:pdns_ocsf, &pdns_ocsf_subject?/1},
       {:falco, &falco_subject?/1},
@@ -914,6 +918,12 @@ defmodule ServiceRadar.EventWriter.Pipeline do
   defp arancini_causal_subject?(subject),
     do: subject == "arancini.updates" or String.starts_with?(subject, "arancini.updates.")
 
+  defp arancini_peers_subject?(subject),
+    do: subject == "arancini.peers" or String.starts_with?(subject, "arancini.peers.")
+
+  defp arancini_routers_subject?(subject),
+    do: subject == "arancini.routers" or String.starts_with?(subject, "arancini.routers.")
+
   defp siem_causal_subject?(subject),
     do: subject == "siem.events" or String.starts_with?(subject, "siem.events.")
 
@@ -972,6 +982,8 @@ defmodule ServiceRadar.EventWriter.Pipeline do
   defp get_processor(:rum_beacons), do: ServiceRadar.EventWriter.Processors.RumBeacons
   defp get_processor(:bmp_causal), do: AnalyticsSignals
   defp get_processor(:arancini_causal), do: AnalyticsSignals
+  defp get_processor(:arancini_peers), do: AnalyticsSignals
+  defp get_processor(:arancini_routers), do: BmpRouterState
   defp get_processor(:siem_causal), do: AnalyticsSignals
   defp get_processor(:analytics_predictions), do: AnalyticsSignals
   defp get_processor(:causal_signals), do: AnalyticsSignals
