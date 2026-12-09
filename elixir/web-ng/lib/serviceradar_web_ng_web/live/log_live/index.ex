@@ -2,15 +2,13 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   @moduledoc false
   use ServiceRadarWebNGWeb, :live_view
 
-  import ServiceRadarWebNGWeb.LogLive.Index.TrafficCharts,
-    only: [
-      format_bucket: 1,
-      format_netflow_bps: 1,
-      format_netflow_bytes: 1,
-      netflow_activity_cards: 1,
-      netflow_timeseries_chart: 1,
-      netflow_timeseries_stacked_area_chart: 1
-    ]
+  import ServiceRadarWebNGWeb.LogLive.Index.ActivityCards,
+    only: [netflow_activity_cards: 1, netflow_timeseries_stacked_area_chart: 1]
+
+  import ServiceRadarWebNGWeb.LogLive.Index.TimeseriesChart, only: [netflow_timeseries_chart: 1]
+
+  import ServiceRadarWebNGWeb.LogLive.Index.TrafficLabels,
+    only: [format_bucket: 1, format_netflow_bps: 1, format_netflow_bytes: 1]
 
   import ServiceRadarWebNGWeb.MetricWindowComponents, only: [metric_window_controls: 1]
   import ServiceRadarWebNGWeb.NetflowLive.Visualize.FlowAccess, only: [flow_source_label: 1]

@@ -1304,7 +1304,7 @@
     "reason": null
   },
   {
-    "path": "lib/serviceradar_web_ng_web/live/log_live/index/traffic_charts.ex",
+    "path": "lib/serviceradar_web_ng_web/live/log_live/index/timeseries_chart.ex",
     "matcher": "datetime_iso8601",
     "occurrence": 1,
     "fingerprint": "79b280d8880166efe9644aa882e7a52edf056805c9803f2a265753a3cdc5e923",
@@ -1312,7 +1312,7 @@
     "reason": null
   },
   {
-    "path": "lib/serviceradar_web_ng_web/live/log_live/index/traffic_charts.ex",
+    "path": "lib/serviceradar_web_ng_web/live/log_live/index/timeseries_chart.ex",
     "matcher": "datetime_iso8601",
     "occurrence": 2,
     "fingerprint": "b33e500834a953cbff31b69a61c32e7414aff9052b7ea3854e5ce8a228321da2",
@@ -1320,7 +1320,7 @@
     "reason": null
   },
   {
-    "path": "lib/serviceradar_web_ng_web/live/log_live/index/traffic_charts.ex",
+    "path": "lib/serviceradar_web_ng_web/live/log_live/index/timeseries_chart.ex",
     "matcher": "datetime_iso8601",
     "occurrence": 3,
     "fingerprint": "5522750d0d4d6807aa02df051d62cd39de1b4c25b292f3a9762441bdc09f6ea0",
@@ -1328,7 +1328,7 @@
     "reason": null
   },
   {
-    "path": "lib/serviceradar_web_ng_web/live/log_live/index/traffic_charts.ex",
+    "path": "lib/serviceradar_web_ng_web/live/log_live/index/timeseries_chart.ex",
     "matcher": "datetime_iso8601",
     "occurrence": 4,
     "fingerprint": "808a1769f8118deffe5546be9492523db3c854ceed4748e5744b3b8a46d5920e",
