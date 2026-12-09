@@ -230,3 +230,57 @@ fn reconcile_egress_edges(
         },
     )
 }
+
+#[rustler::nif]
+fn scan_external_prune_page(
+    env: Env<'_>,
+    url: String,
+    phase: String,
+    after_uid: u64,
+    page_size: u64,
+    deadline_ms: u64,
+) -> Term<'_> {
+    let Some(parsed_phase) = dgraph_topology::ExternalPrunePhase::parse(&phase) else {
+        return rejected(env, format!("unknown external prune phase: {phase}"));
+    };
+    let page_size = usize::try_from(page_size).unwrap_or(usize::MAX);
+    json_call!(
+        env,
+        url,
+        Pool::Bulk,
+        deadline_ms,
+        move |client| async move {
+            client
+                .scan_external_prune_page(parsed_phase, after_uid, page_size)
+                .await
+        }
+    )
+}
+
+#[rustler::nif]
+fn delete_external_prune_items(
+    env: Env<'_>,
+    url: String,
+    phase: String,
+    uids: Vec<String>,
+    deadline_ms: u64,
+) -> Term<'_> {
+    let Some(parsed_phase) = dgraph_topology::ExternalPrunePhase::parse(&phase) else {
+        return rejected(env, format!("unknown external prune phase: {phase}"));
+    };
+    dgraph_call(
+        env,
+        url,
+        Pool::Bulk,
+        deadline_ms,
+        move |client| async move {
+            client
+                .delete_external_prune_items(parsed_phase, &uids)
+                .await
+        },
+        |result| match result {
+            Ok(count) => CountResult::Ok(count as u64),
+            Err(reason) => CountResult::Error(reason),
+        },
+    )
+}

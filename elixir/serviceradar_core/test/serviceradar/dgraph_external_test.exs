@@ -31,6 +31,8 @@ defmodule ServiceRadar.DgraphExternalTest do
     assert function_exported?(Native, :query_egress_topology, 4)
     assert function_exported?(Native, :query_external_egress_targets, 3)
     assert function_exported?(Native, :reconcile_egress_edges, 4)
+    assert function_exported?(Native, :scan_external_prune_page, 5)
+    assert function_exported?(Native, :delete_external_prune_items, 4)
   end
 
   test "rejects empty query seeds and non-map snapshots without contacting Dgraph" do
@@ -78,6 +80,14 @@ defmodule ServiceRadar.DgraphExternalTest do
 
     assert {:error, edge_reason} = ExternalTopology.upsert_external_topology(bad_edge_snapshot)
     assert edge_reason =~ "unknown external edge kind"
+
+    assert {:error, phase_reason} = ExternalTopology.scan_external_prune_page("bogus", 0, 10)
+    assert phase_reason =~ "unknown external prune phase"
+
+    assert {:error, delete_phase_reason} =
+             ExternalTopology.delete_external_prune_items("bogus", ["0x1"])
+
+    assert delete_phase_reason =~ "unknown external prune phase"
   end
 
   test "refused port returns TransientError for external queries and snapshots" do

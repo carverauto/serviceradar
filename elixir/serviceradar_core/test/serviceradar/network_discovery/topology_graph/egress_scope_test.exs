@@ -129,6 +129,91 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressScopeTest do
            }
   end
 
+  test "build_from_candidates collects Dgraph EGRESSES_TO/BORDER_HANDOFF ASNs and ignores Dgraph INTERFACE_PREFIX edges" do
+    candidates = %{
+      devices: [],
+      interfaces: [
+        %{
+          device_id: "sr:cnpg-egress",
+          interface_uid: "if-wan",
+          ip_addresses: ["203.0.113.10/30"],
+          metadata: %{}
+        },
+        %{
+          device_id: "sr:cnpg-egress",
+          interface_uid: "if-dmz",
+          ip_addresses: ["203.0.113.65/26"],
+          metadata: %{}
+        }
+      ],
+      interface_settings: [
+        %{
+          device_id: "sr:cnpg-egress",
+          interface_uid: "if-wan",
+          internet_egress: true,
+          egress_upstream_asn: nil
+        }
+      ],
+      bmp_sessions: [],
+      graph_topology: %{
+        "egress_devices" => [
+          %{"id" => "sr:srv-1"},
+          %{"id" => "sr:rtr-egress"},
+          %{"id" => "sr:rtr-border"},
+          %{"id" => "sr:cnpg-egress"}
+        ],
+        "external_nodes" => [
+          %{"id" => "asn:64505", "kind" => "ASN", "asn" => 64_505},
+          %{"id" => "asn:64599", "kind" => "ASN", "asn" => 64_599},
+          %{"id" => "transit:192.0.2.1", "kind" => "TransitRouter"},
+          %{"id" => "192.0.2.0/24", "kind" => "Prefix"},
+          %{"id" => "198.51.100.128/25", "kind" => "Prefix"},
+          %{"id" => "203.0.113.128/25", "kind" => "Prefix"},
+          %{"id" => "203.0.113.64/26", "kind" => "Prefix"}
+        ],
+        "edges" => [
+          %{"kind" => "INTERFACE_PREFIX", "src_id" => "sr:srv-1", "dst_id" => "192.0.2.0/24"},
+          %{
+            "kind" => "INTERFACE_PREFIX",
+            "src_id" => "sr:rtr-egress",
+            "dst_id" => "198.51.100.128/25"
+          },
+          %{"kind" => "EGRESSES_TO", "src_id" => "sr:rtr-egress", "dst_id" => "asn:64505"},
+          %{
+            "kind" => "BORDER_HANDOFF",
+            "src_id" => "sr:rtr-border",
+            "dst_id" => "transit:192.0.2.1",
+            "border_asn" => 64_506
+          },
+          %{"kind" => "BORDER_HANDOFF", "src_id" => "transit:192.0.2.1", "dst_id" => "asn:64599"},
+          %{
+            "kind" => "INTERFACE_PREFIX",
+            "src_id" => "sr:rtr-border",
+            "dst_id" => "203.0.113.128/25"
+          },
+          %{
+            "kind" => "INTERFACE_PREFIX",
+            "src_id" => "sr:cnpg-egress",
+            "dst_id" => "203.0.113.64/26"
+          }
+        ]
+      }
+    }
+
+    scope = EgressScope.build_from_candidates(candidates)
+
+    assert scope.asns == [64_505, 64_506]
+
+    assert scope.devices_by_asn == %{
+             64_505 => ["sr:rtr-egress"],
+             64_506 => ["sr:rtr-border"]
+           }
+
+    assert scope.prefixes == ["203.0.113.8/30"]
+    assert scope.addresses == ["203.0.113.10"]
+    assert scope.devices_by_prefix == %{"203.0.113.8/30" => ["sr:cnpg-egress"]}
+  end
+
   test "load/1 logs and returns :egress_scope_unavailable when Repo is unavailable or loader fails" do
     repo_log =
       capture_log(fn ->

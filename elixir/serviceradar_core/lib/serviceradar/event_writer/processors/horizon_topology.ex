@@ -7,8 +7,10 @@ defmodule ServiceRadar.EventWriter.Processors.HorizonTopology do
 
   alias ServiceRadar.Dgraph.TransientError
   alias ServiceRadar.NetworkDiscovery.TopologyGraph
+  alias ServiceRadar.NetworkDiscovery.TopologyGraph.EgressRolloutGate
   alias ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitch
   alias ServiceRadar.NetworkDiscovery.TopologyGraph.ExternalProjection
+  alias ServiceRadar.NetworkDiscovery.TopologyGraph.HorizonEgressLookup
 
   require Logger
 
@@ -74,11 +76,7 @@ defmodule ServiceRadar.EventWriter.Processors.HorizonTopology do
 
           :ok
         else
-          apply_store_call(
-            fn -> store_fun(opts, :upsert_external_topology).(snapshot, opts) end,
-            opts,
-            @snapshot_subject
-          )
+          project_snapshot(snapshot, opts)
         end
 
       {:ignore, :raw_per_round_hops} ->
@@ -97,15 +95,98 @@ defmodule ServiceRadar.EventWriter.Processors.HorizonTopology do
         if status_patch_expired?(patch, opts) do
           :ok
         else
-          apply_store_call(
-            fn -> store_fun(opts, :upsert_external_status).(patch, opts) end,
-            opts,
-            subject
-          )
+          project_status_patch(subject, patch, opts)
         end
 
       {:ignore, :unmatched_event} ->
         :ok
+    end
+  end
+
+  defp project_snapshot(snapshot, opts) do
+    if EgressRolloutGate.projection_narrowing_enabled?(opts) do
+      case resolve_egress_set_for_snapshot(snapshot, opts) do
+        {:ok, egress_set} ->
+          filtered = ExternalProjection.filter_snapshot_to_egress_set(snapshot, egress_set)
+
+          if filtered.nodes == [] and filtered.edges == [] do
+            :ok
+          else
+            apply_store_call(
+              fn -> store_fun(opts, :upsert_external_topology).(filtered, opts) end,
+              opts,
+              @snapshot_subject
+            )
+          end
+
+        {:error, reason} ->
+          Logger.warning(
+            "HorizonTopology skipped snapshot shard because egress scope failed: #{inspect(reason)}"
+          )
+
+          :ok
+      end
+    else
+      apply_store_call(
+        fn -> store_fun(opts, :upsert_external_topology).(snapshot, opts) end,
+        opts,
+        @snapshot_subject
+      )
+    end
+  end
+
+  defp project_status_patch(subject, patch, opts) do
+    if EgressRolloutGate.projection_narrowing_enabled?(opts) do
+      case resolve_egress_set_for_status(opts) do
+        {:ok, egress_set} ->
+          if ExternalProjection.status_patch_in_egress_set?(patch, egress_set) do
+            apply_store_call(
+              fn -> store_fun(opts, :upsert_external_status).(patch, opts) end,
+              opts,
+              subject
+            )
+          else
+            :ok
+          end
+
+        {:error, reason} ->
+          Logger.warning(
+            "HorizonTopology skipped status patch on #{subject} because egress scope failed: #{inspect(reason)}"
+          )
+
+          :ok
+      end
+    else
+      apply_store_call(
+        fn -> store_fun(opts, :upsert_external_status).(patch, opts) end,
+        opts,
+        subject
+      )
+    end
+  end
+
+  defp resolve_egress_set_for_snapshot(snapshot, opts) do
+    case Keyword.fetch(opts, :egress_set) do
+      {:ok, %{} = egress_set} ->
+        {:ok, egress_set}
+
+      :error ->
+        lookup_opts = Keyword.put(opts, :snapshot_generation, snapshot.generated_at)
+
+        case HorizonEgressLookup.sync_egress_entities(lookup_opts) do
+          {:ok, egress_set, _meta} -> {:ok, egress_set}
+          {:error, _} = err -> err
+        end
+    end
+  end
+
+  defp resolve_egress_set_for_status(opts) do
+    case Keyword.fetch(opts, :egress_set) do
+      {:ok, %{} = egress_set} ->
+        {:ok, egress_set}
+
+      :error ->
+        HorizonEgressLookup.current_egress_set(opts)
     end
   end
 

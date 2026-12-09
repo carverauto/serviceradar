@@ -12,13 +12,7 @@ const HEALTHY_STATES = new Set(["healthy", "ok", "up"])
 
 const KIND_PRIORITY = {
   Prefix: 1,
-  IXP: 2,
-  Vantage: 3,
-  Facility: 4,
-  TransitRouter: 5,
-  ASN: 6,
-  AnycastPop: 7,
-  SaasTarget: 8,
+  ASN: 2,
 }
 
 export function normalizeHorizonEgressData(raw) {
@@ -205,32 +199,11 @@ export function horizonNodeLabelWithBadges(node) {
   return badges.length > 0 ? `${base} ${badges.join(" ")}` : base
 }
 
-export function stripHorizonTargetId(rawId) {
-  if (typeof rawId !== "string") return ""
-  return rawId.trim().replace(/^(?:saas|target):/i, "")
-}
-
 export function horizonInspectUrl(entity, connectedNodes = []) {
   const base = "/dashboards/horizon"
   if (!entity || typeof entity !== "object") return `${base}#tab=weather_map`
 
   const kind = String(entity.kind || "").trim().toLowerCase()
-
-  if (kind === "saastarget") {
-    const targetId = stripHorizonTargetId(String(entity.target_id || entity.id || ""))
-    if (targetId) return `${base}#tab=multipath_dag&target_id=${encodeURIComponent(targetId)}`
-    return `${base}#tab=weather_map`
-  }
-
-  if (kind === "vantage") {
-    const directTarget = stripHorizonTargetId(String(entity.target_id || ""))
-    const connectedTarget = (connectedNodes || []).find(
-      (node) => String(node?.kind || "").trim().toLowerCase() === "saastarget",
-    )
-    const targetId = directTarget || stripHorizonTargetId(String(connectedTarget?.id || ""))
-    if (targetId) return `${base}#tab=multipath_dag&target_id=${encodeURIComponent(targetId)}`
-    return `${base}#tab=weather_map`
-  }
 
   if (kind === "asn" || kind === "prefix") {
     const connectedAsnNode = (connectedNodes || []).find((node) => validPositiveAsn(node?.asn) !== null)
@@ -252,11 +225,6 @@ export function horizonInspectUrl(entity, connectedNodes = []) {
 
   if (entity.horizonEntityType === "edge" || (entity.src_id && entity.dst_id)) {
     const endpoints = [entity.dstNode, entity.srcNode, ...(connectedNodes || [])].filter(Boolean)
-    const saasNode = endpoints.find((node) => String(node.kind || "").trim().toLowerCase() === "saastarget")
-    if (saasNode) {
-      const targetId = stripHorizonTargetId(String(saasNode.target_id || saasNode.id || ""))
-      if (targetId) return `${base}#tab=multipath_dag&target_id=${encodeURIComponent(targetId)}`
-    }
     const asnNode = endpoints.find((node) => validPositiveAsn(node?.asn) !== null)
     const prefixNode = endpoints.find((node) => String(node.kind || "").trim().toLowerCase() === "prefix")
     const asn = validPositiveAsn(entity.border_asn) ?? validPositiveAsn(asnNode?.asn)

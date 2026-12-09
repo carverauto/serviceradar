@@ -2,7 +2,7 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressScope do
   @moduledoc """
   Loads this deployment's Internet egress scope (upstream ASNs, global egress
   interface prefixes/addresses, and ASN/prefix-to-device mappings) from CNPG and
-  stitched Dgraph `EGRESSES_TO` and `INTERFACE_PREFIX` edges.
+  stitched Dgraph `EGRESSES_TO` and `BORDER_HANDOFF` upstream ASNs.
 
   Used server-side by `HorizonProxy` for scoped Horizon egress analyses and by
   the egress-only Horizon topology projector and prune sweep.
@@ -45,7 +45,7 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressScope do
   @doc """
   Loads the current deployment egress scope from CNPG (`interface_settings`,
   matched `bmp_peer_sessions`, `discovered_interfaces`, `ocsf_devices` tags)
-  and stitched Dgraph `EGRESSES_TO` edges when available.
+  and stitched Dgraph `EGRESSES_TO`/`BORDER_HANDOFF` upstream ASNs when available.
   """
   @spec load(keyword()) :: {:ok, t()} | {:error, :egress_scope_unavailable}
   def load(opts \\ []) when is_list(opts) do
@@ -192,20 +192,14 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressScope do
                 [] -> inner
               end
 
-            case normalize_global_cidr(raw) do
-              [cidr] ->
-                inner
-                |> Map.update!(:prefixes, &MapSet.put(&1, cidr))
-                |> put_device_prefix(device_id, cidr)
-
-              [] ->
-                inner
-            end
+            put_global_prefix(inner, device_id, raw)
           end)
         else
           state
         end
       end)
+
+    acc = merge_graph_topology(acc, Map.get(candidates, :graph_topology))
 
     normalize(%{
       asns: MapSet.to_list(acc.asns),
@@ -215,6 +209,32 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressScope do
       devices_by_prefix: acc.devices_by_prefix
     })
   end
+
+  defp merge_graph_topology(acc, raw) when is_map(raw) do
+    edges = raw |> get_field(:edges, []) |> List.wrap()
+    nodes = raw |> get_field(:external_nodes, []) |> List.wrap()
+    nodes_by_id = Map.new(nodes, fn n -> {non_blank(get_field(n, :id)), n} end)
+
+    Enum.reduce(edges, acc, fn edge, state ->
+      src_id = non_blank(get_field(edge, :src_id))
+      dst_id = non_blank(get_field(edge, :dst_id))
+      kind = non_blank(get_field(edge, :kind))
+
+      if kind in ["EGRESSES_TO", "BORDER_HANDOFF"] and src_id != nil and dst_id != nil and
+           not Map.has_key?(nodes_by_id, src_id) do
+        asn =
+          get_field(edge, :border_asn) ||
+            parse_asn_id(dst_id) ||
+            get_field(Map.get(nodes_by_id, dst_id, %{}), :asn)
+
+        put_device_asn(state, src_id, asn)
+      else
+        state
+      end
+    end)
+  end
+
+  defp merge_graph_topology(acc, _), do: acc
 
   defp run_scope_loader(loader) do
     case loader.() do
@@ -239,19 +259,22 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressScope do
   end
 
   defp load_from_sources do
-    case load_from_cnpg() do
-      {:ok, cnpg_scope} ->
-        case load_from_graph() do
-          {:ok, graph_scope} -> {:ok, merge(cnpg_scope, graph_scope)}
-          {:error, _reason} -> {:ok, cnpg_scope}
-        end
+    case load_cnpg_candidates() do
+      {:ok, cnpg_candidates} ->
+        candidates =
+          case load_graph_topology() do
+            {:ok, raw} -> Map.put(cnpg_candidates, :graph_topology, raw)
+            {:error, _reason} -> cnpg_candidates
+          end
+
+        {:ok, build_from_candidates(candidates)}
 
       {:error, _reason} ->
         {:error, :egress_scope_unavailable}
     end
   end
 
-  defp load_from_cnpg do
+  defp load_cnpg_candidates do
     if Process.whereis(Repo) == nil do
       Logger.warning("EgressScope CNPG load failed: Repo is not running")
       {:error, :repo_not_started}
@@ -311,12 +334,12 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressScope do
       interfaces = load_egress_interfaces(egress_device_ids, egress_interface_pairs)
 
       {:ok,
-       build_from_candidates(%{
+       %{
          devices: devices,
          interfaces: interfaces,
          interface_settings: interface_settings,
          bmp_sessions: bmp_sessions
-       })}
+       }}
     end
   rescue
     e ->
@@ -380,45 +403,10 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressScope do
     Repo.all(query)
   end
 
-  defp load_from_graph do
+  defp load_graph_topology do
     case TopologyGraph.egress_topology(max_hops: 1, limit: 200) do
       {:ok, raw} when is_map(raw) ->
-        edges = raw |> get_field(:edges, []) |> List.wrap()
-        nodes = raw |> get_field(:external_nodes, []) |> List.wrap()
-        nodes_by_id = Map.new(nodes, fn n -> {non_blank(get_field(n, :id)), n} end)
-
-        acc = %{
-          asns: [],
-          prefixes: [],
-          addresses: [],
-          devices_by_asn: %{},
-          devices_by_prefix: %{}
-        }
-
-        acc =
-          Enum.reduce(edges, acc, fn edge, state ->
-            src_id = non_blank(get_field(edge, :src_id))
-            dst_id = non_blank(get_field(edge, :dst_id))
-            kind = non_blank(get_field(edge, :kind))
-
-            cond do
-              kind == "EGRESSES_TO" and src_id != nil and dst_id != nil ->
-                asn =
-                  get_field(edge, :border_asn) ||
-                    parse_asn_id(dst_id) ||
-                    get_field(Map.get(nodes_by_id, dst_id, %{}), :asn)
-
-                put_device_asn_list(state, src_id, asn)
-
-              kind == "INTERFACE_PREFIX" and src_id != nil and dst_id != nil ->
-                put_device_prefix_list(state, src_id, dst_id)
-
-              true ->
-                state
-            end
-          end)
-
-        {:ok, normalize(acc)}
+        {:ok, raw}
 
       {:error, :graph_store_unavailable} ->
         {:error, :graph_store_unavailable}
@@ -463,18 +451,6 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressScope do
   defp egress_interface?(_device_id, _interface_uid, _egress_interfaces, _egress_devices),
     do: false
 
-  defp merge(a, b) do
-    normalize(%{
-      asns: a.asns ++ b.asns,
-      prefixes: a.prefixes ++ b.prefixes,
-      addresses: a.addresses ++ b.addresses,
-      devices_by_asn:
-        Map.merge(a.devices_by_asn, b.devices_by_asn, fn _k, v1, v2 -> v1 ++ v2 end),
-      devices_by_prefix:
-        Map.merge(a.devices_by_prefix, b.devices_by_prefix, fn _k, v1, v2 -> v1 ++ v2 end)
-    })
-  end
-
   defp put_device_asn(state, device_id, raw_asn) do
     case parse_pos_asn(raw_asn) do
       [asn] ->
@@ -495,14 +471,12 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressScope do
     end
   end
 
-  defp put_device_asn_list(state, device_id, raw_asn) do
-    case parse_pos_asn(raw_asn) do
-      [asn] ->
-        %{
-          state
-          | asns: [asn | state.asns],
-            devices_by_asn: Map.update(state.devices_by_asn, asn, [device_id], &[device_id | &1])
-        }
+  defp put_global_prefix(state, device_id, raw_cidr) do
+    case normalize_global_cidr(raw_cidr) do
+      [cidr] ->
+        state
+        |> Map.update!(:prefixes, &MapSet.put(&1, cidr))
+        |> put_device_prefix(device_id, cidr)
 
       [] ->
         state
@@ -518,21 +492,6 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressScope do
   end
 
   defp put_device_prefix(state, _device_id, _cidr), do: state
-
-  defp put_device_prefix_list(state, device_id, raw_cidr) do
-    case normalize_global_cidr(raw_cidr) do
-      [cidr] ->
-        %{
-          state
-          | prefixes: [cidr | state.prefixes],
-            devices_by_prefix:
-              Map.update(state.devices_by_prefix, cidr, [device_id], &[device_id | &1])
-        }
-
-      [] ->
-        state
-    end
-  end
 
   defp normalize_devices_by_asn(map) when is_map(map) do
     Enum.reduce(map, %{}, fn {k, vals}, acc ->

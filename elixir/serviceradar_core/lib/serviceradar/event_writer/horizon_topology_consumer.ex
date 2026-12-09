@@ -16,7 +16,10 @@ defmodule ServiceRadar.EventWriter.HorizonTopologyConsumer do
   alias ServiceRadar.EventWriter.Processors.HorizonTopology
   alias ServiceRadar.NATS.JetstreamConsumer
   alias ServiceRadar.NetworkDiscovery.TopologyGraph
+  alias ServiceRadar.NetworkDiscovery.TopologyGraph.EgressRolloutGate
   alias ServiceRadar.NetworkDiscovery.TopologyGraph.ExternalProjection
+  alias ServiceRadar.NetworkDiscovery.TopologyGraph.ExternalPruneSweep
+  alias ServiceRadar.NetworkDiscovery.TopologyGraph.HorizonEgressLookup
 
   require Logger
 
@@ -33,6 +36,10 @@ defmodule ServiceRadar.EventWriter.HorizonTopologyConsumer do
   @pull_expires_ns 2_000_000_000
   @idle_poll_ms 2_500
   @prune_interval_ms 900_000
+  @egress_prune_step_interval_ms 5_000
+  @egress_prune_pass_interval_ms 300_000
+  @egress_prune_gate_retry_ms 60_000
+  @egress_lookup_interval_ms 60_000
   @max_deliver 5
 
   defstruct [
@@ -42,6 +49,11 @@ defmodule ServiceRadar.EventWriter.HorizonTopologyConsumer do
     :pull_subject,
     :sub_sid,
     :prune_interval_ms,
+    :egress_prune_step_interval_ms,
+    :egress_prune_pass_interval_ms,
+    :egress_lookup_interval_ms,
+    :egress_prune_task_ref,
+    :egress_lookup_task_ref,
     connected: false,
     connect_failures: 0,
     pull_inflight: 0
@@ -60,13 +72,26 @@ defmodule ServiceRadar.EventWriter.HorizonTopologyConsumer do
     config = Config.load()
     prune_ms = Keyword.get(opts, :prune_interval_ms, @prune_interval_ms)
 
+    egress_prune_step_ms =
+      Keyword.get(opts, :egress_prune_step_interval_ms, @egress_prune_step_interval_ms)
+
+    egress_prune_pass_ms =
+      Keyword.get(opts, :egress_prune_pass_interval_ms, @egress_prune_pass_interval_ms)
+
+    egress_lookup_ms = Keyword.get(opts, :egress_lookup_interval_ms, @egress_lookup_interval_ms)
+
     state = %__MODULE__{
       nats: Keyword.get(opts, :nats, config.nats),
-      prune_interval_ms: prune_ms
+      prune_interval_ms: prune_ms,
+      egress_prune_step_interval_ms: egress_prune_step_ms,
+      egress_prune_pass_interval_ms: egress_prune_pass_ms,
+      egress_lookup_interval_ms: egress_lookup_ms
     }
 
     send(self(), :connect)
     schedule_prune(prune_ms)
+    schedule_egress_prune(egress_prune_step_ms)
+    schedule_egress_lookup(egress_lookup_ms)
     {:ok, state}
   end
 
@@ -140,6 +165,74 @@ defmodule ServiceRadar.EventWriter.HorizonTopologyConsumer do
     _ = prune_once()
     schedule_prune(state.prune_interval_ms)
     {:noreply, state}
+  end
+
+  def handle_info(:egress_prune_tick, %{egress_prune_task_ref: nil} = state) do
+    parent = self()
+
+    {_pid, ref} =
+      spawn_monitor(fn ->
+        result = safe_egress_prune_step()
+        send(parent, {:egress_prune_result, result})
+      end)
+
+    {:noreply, %{state | egress_prune_task_ref: ref}}
+  end
+
+  def handle_info(:egress_prune_tick, state), do: {:noreply, state}
+
+  def handle_info({:egress_prune_result, result}, state) do
+    if is_reference(state.egress_prune_task_ref) do
+      Process.demonitor(state.egress_prune_task_ref, [:flush])
+    end
+
+    delay =
+      case result do
+        {:in_progress, _wm} ->
+          state.egress_prune_step_interval_ms
+
+        {:skipped, :rollout_gate_closed} ->
+          min(@egress_prune_gate_retry_ms, state.egress_prune_pass_interval_ms)
+
+        _ ->
+          state.egress_prune_pass_interval_ms
+      end
+
+    schedule_egress_prune(delay)
+    {:noreply, %{state | egress_prune_task_ref: nil}}
+  end
+
+  def handle_info(:egress_lookup_sync, %{egress_lookup_task_ref: nil} = state) do
+    parent = self()
+
+    {_pid, ref} =
+      spawn_monitor(fn ->
+        _ = safe_egress_lookup_sync()
+        send(parent, :egress_lookup_done)
+      end)
+
+    {:noreply, %{state | egress_lookup_task_ref: ref}}
+  end
+
+  def handle_info(:egress_lookup_sync, state), do: {:noreply, state}
+
+  def handle_info(:egress_lookup_done, state) do
+    if is_reference(state.egress_lookup_task_ref) do
+      Process.demonitor(state.egress_lookup_task_ref, [:flush])
+    end
+
+    schedule_egress_lookup(state.egress_lookup_interval_ms)
+    {:noreply, %{state | egress_lookup_task_ref: nil}}
+  end
+
+  def handle_info({:DOWN, ref, :process, _pid, _reason}, %{egress_prune_task_ref: ref} = state) do
+    schedule_egress_prune(state.egress_prune_pass_interval_ms)
+    {:noreply, %{state | egress_prune_task_ref: nil}}
+  end
+
+  def handle_info({:DOWN, ref, :process, _pid, _reason}, %{egress_lookup_task_ref: ref} = state) do
+    schedule_egress_lookup(state.egress_lookup_interval_ms)
+    {:noreply, %{state | egress_lookup_task_ref: nil}}
   end
 
   def handle_info({:DOWN, monitor, :process, pid, reason}, %{monitor: monitor} = state) do
@@ -324,5 +417,37 @@ defmodule ServiceRadar.EventWriter.HorizonTopologyConsumer do
 
   defp schedule_prune(interval_ms) when is_integer(interval_ms) and interval_ms > 0 do
     Process.send_after(self(), :prune_stale, interval_ms)
+  end
+
+  defp schedule_egress_prune(interval_ms) when is_integer(interval_ms) and interval_ms > 0 do
+    Process.send_after(self(), :egress_prune_tick, interval_ms)
+  end
+
+  defp schedule_egress_prune(_), do: :ok
+
+  defp schedule_egress_lookup(interval_ms) when is_integer(interval_ms) and interval_ms > 0 do
+    Process.send_after(self(), :egress_lookup_sync, interval_ms)
+  end
+
+  defp schedule_egress_lookup(_), do: :ok
+
+  defp safe_egress_prune_step do
+    ExternalPruneSweep.run_step()
+  rescue
+    error ->
+      Logger.debug("Horizon egress online prune step raised: #{Exception.message(error)}")
+      {:error, :raised}
+  end
+
+  defp safe_egress_lookup_sync do
+    if EgressRolloutGate.projection_narrowing_enabled?() do
+      HorizonEgressLookup.sync_egress_entities()
+    else
+      :ok
+    end
+  rescue
+    error ->
+      Logger.debug("Horizon egress lookup sync raised: #{Exception.message(error)}")
+      :ok
   end
 end
