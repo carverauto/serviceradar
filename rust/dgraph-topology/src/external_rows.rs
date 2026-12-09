@@ -26,7 +26,6 @@ use crate::types::{ExternalEdgeRef, ExternalNodeRef};
 pub(crate) struct Subgraph {
     pub(crate) nodes: BTreeMap<String, RawNode>,
     pub(crate) edges: Vec<ExternalEdgeRef>,
-    pub(crate) peer_uids: HashSet<String>,
     pub(crate) truncated: bool,
 }
 
@@ -404,18 +403,4 @@ pub(crate) struct IfaceDevices {
     pub(crate) if_index: Option<i64>,
     #[serde(default, rename = "~device.interfaces")]
     pub(crate) devices: Vec<RawNode>,
-}
-
-#[derive(Debug, Deserialize, Default)]
-pub(crate) struct PrefixConeBlock {
-    #[serde(default)]
-    pub(crate) prefixes: Vec<PrefixConeRow>,
-}
-
-#[derive(Debug, Deserialize, Default)]
-pub(crate) struct PrefixConeRow {
-    #[serde(flatten)]
-    pub(crate) node: RawNode,
-    #[serde(default, rename = "~iface.prefixes")]
-    pub(crate) rev_ifaces: Vec<IfaceDevices>,
 }

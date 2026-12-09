@@ -164,16 +164,6 @@ defmodule ServiceRadar.Dgraph.Native do
   def query_blast_radius(_url, _seed_id, _max_hops, _limit, _deadline_ms),
     do: :erlang.nif_error(:nif_not_loaded)
 
-  @spec query_shared_fate_spofs(url(), pos_integer(), pos_integer(), deadline_ms()) ::
-          submission()
-  def query_shared_fate_spofs(_url, _min_targets, _limit, _deadline_ms),
-    do: :erlang.nif_error(:nif_not_loaded)
-
-  @spec query_customer_cone(url(), String.t(), non_neg_integer(), pos_integer(), deadline_ms()) ::
-          submission()
-  def query_customer_cone(_url, _asn_id, _max_hops, _limit, _deadline_ms),
-    do: :erlang.nif_error(:nif_not_loaded)
-
   @spec query_multi_hop_trace(
           url(),
           String.t(),

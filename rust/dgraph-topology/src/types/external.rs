@@ -372,39 +372,6 @@ pub struct BlastRadiusResult {
     pub edges: Vec<ExternalEdgeRef>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SharedFateSpof {
-    pub id: String,
-    pub kind: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub label: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub asn: Option<i64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub region: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub outage_state: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub port_speed_mbps: Option<i64>,
-    pub target_count: usize,
-    pub device_count: usize,
-    pub targets: Vec<String>,
-    pub devices: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct CustomerConeResult {
-    pub asn_id: String,
-    pub max_hops: usize,
-    pub truncated: bool,
-    pub customer_asns: Vec<ExternalNodeRef>,
-    pub peer_asns: Vec<ExternalNodeRef>,
-    pub prefixes: Vec<ExternalNodeRef>,
-    pub impacted_devices: Vec<ExternalNodeRef>,
-    pub saas_targets: Vec<ExternalNodeRef>,
-    pub edges: Vec<ExternalEdgeRef>,
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MultiHopTraceResult {
     pub src_id: String,

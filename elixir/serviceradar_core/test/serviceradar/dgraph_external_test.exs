@@ -25,8 +25,6 @@ defmodule ServiceRadar.DgraphExternalTest do
     assert function_exported?(Native, :upsert_external_status, 3)
     assert function_exported?(Native, :prune_stale_external, 3)
     assert function_exported?(Native, :query_blast_radius, 5)
-    assert function_exported?(Native, :query_shared_fate_spofs, 4)
-    assert function_exported?(Native, :query_customer_cone, 5)
     assert function_exported?(Native, :query_multi_hop_trace, 6)
     assert function_exported?(Native, :query_egress_topology, 4)
     assert function_exported?(Native, :query_external_egress_targets, 3)
@@ -40,7 +38,6 @@ defmodule ServiceRadar.DgraphExternalTest do
     Application.delete_env(:serviceradar_core, :dgraph_url)
 
     assert {:error, "seed_id must not be empty"} = ExternalTopology.blast_radius("   ")
-    assert {:error, "asn_id must not be empty"} = ExternalTopology.customer_cone_impact("")
     assert {:error, "src_id must not be empty"} = ExternalTopology.multi_hop_trace("  ")
     assert {:error, "timestamp must not be empty"} = ExternalTopology.prune_stale_external(" ")
     assert {:error, _} = ExternalTopology.upsert_external_topology(:invalid)

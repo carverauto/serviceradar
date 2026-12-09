@@ -1030,27 +1030,6 @@ async fn six_way_star_truncation_emits_zero_dangling_edges() {
 }
 
 #[tokio::test]
-async fn customer_cone_clamps_seeds_to_limit_without_dangling_edges() {
-    let nodes = vec![
-        ext_node("0x1", "asn:64512", "ASN", Some(64512)),
-        ext_node("0x2", "asn:64513", "ASN", Some(64512)),
-        ext_node("0x3", "asn:64514", "ASN", Some(64512)),
-    ];
-    let (client, _shared, task) = start_mock(MockExternalDgraph {
-        nodes,
-        ..Default::default()
-    })
-    .await;
-    let cone = client
-        .query_customer_cone("64512", 4, 2)
-        .await
-        .expect("cone");
-    assert!(cone.truncated);
-    assert!(cone.edges.is_empty());
-    task.abort();
-}
-
-#[tokio::test]
 async fn expand_subgraph_bridges_prefix_to_asn_via_prefix_asn() {
     let pfx = json!({"uid": "0x2", "dgraph.type": ["Prefix"], "prefix.cidr": "198.51.100.0/24", "prefix.asn": 64512});
     let dev = json!({
@@ -1084,60 +1063,7 @@ async fn expand_subgraph_bridges_prefix_to_asn_via_prefix_asn() {
 }
 
 #[tokio::test]
-async fn shared_fate_spofs_pages_past_2000_canonical_edges_and_includes_device_interface_prefix() {
-    let mut edges = Vec::new();
-    for i in 1..=2100usize {
-        let d1 = json!({"uid": format!("{:#x}", 10_000 + i), "dgraph.type": ["Device"], "device.id": format!("sr:d{i}")});
-        let d2 = json!({"uid": format!("{:#x}", 20_000 + i), "dgraph.type": ["Device"], "device.id": format!("sr:n{i}")});
-        edges.push(topo_edge(
-            &format!("{:#x}", i),
-            "CANONICAL_TOPOLOGY",
-            d1,
-            d2,
-        ));
-    }
-
-    let tr = ext_node("0x5001", "tr:spof", "TransitRouter", Some(64512));
-    let s1 = ext_node("0x5002", "saas:1", "SaasTarget", None);
-    let s2 = ext_node("0x5003", "saas:2", "SaasTarget", None);
-    let pfx1 = json!({"uid": "0x5004", "dgraph.type": ["Prefix"], "prefix.cidr": "203.0.113.0/24", "prefix.asn": 64513});
-    let dev1 = json!({"uid": "0x5005", "dgraph.type": ["Device"], "device.id": "sr:edge-01"});
-
-    edges.push(topo_edge(
-        "0x6001",
-        "TRACEROUTE_HOP",
-        pfx1.clone(),
-        tr.clone(),
-    ));
-    edges.push(topo_edge("0x6002", "TRACEROUTE_HOP", tr.clone(), s1));
-    edges.push(topo_edge("0x6003", "TRACEROUTE_HOP", tr, s2));
-
-    let prefix_links = vec![json!({
-        "uid": "0x5004",
-        "dgraph.type": ["Prefix"],
-        "prefix.cidr": "203.0.113.0/24",
-        "prefix.asn": 64513,
-        "~iface.prefixes": [{"~device.interfaces": [dev1]}]
-    })];
-
-    let (client, _shared, task) = start_mock(MockExternalDgraph {
-        edges,
-        prefix_links,
-        ..Default::default()
-    })
-    .await;
-
-    let spofs = client.query_shared_fate_spofs(2, 10).await.expect("spofs");
-    assert_eq!(spofs.len(), 1);
-    assert_eq!(spofs[0].id, "tr:spof");
-    assert_eq!(spofs[0].target_count, 2);
-    assert_eq!(spofs[0].device_count, 1);
-    assert_eq!(spofs[0].devices, vec!["sr:edge-01"]);
-    task.abort();
-}
-
-#[tokio::test]
-async fn egress_stitch_traverses_all_four_modes_and_preserves_port_speed_mbps() {
+async fn egress_stitch_traverses_blast_radius_trace_and_egress_topology() {
     let dev = json!({"uid": "0x1", "dgraph.type": ["Device"], "device.id": "sr:gw-01", "device.hostname": "edge-gw-01", "device.ip": "198.51.100.1"});
     let pfx = json!({"uid": "0x2", "dgraph.type": ["Prefix"], "prefix.cidr": "198.51.100.0/24", "prefix.asn": 64512});
     let mut asn = ext_node("0x3", "asn:64512", "ASN", Some(64512));
@@ -1214,32 +1140,7 @@ async fn egress_stitch_traverses_all_four_modes_and_preserves_port_speed_mbps() 
     assert_eq!(egress_ref.egress_source.as_deref(), Some("manual"));
     assert_eq!(egress_ref.egress_primary, Some(true));
 
-    // 2. Shared-fate SPOFs includes EGRESSES_TO, Vantage, and ASN edge bottleneck fallback
-    let spofs = client.query_shared_fate_spofs(2, 10).await.expect("spofs");
-    let asn_spof = spofs
-        .iter()
-        .find(|s| s.id == "asn:64512")
-        .expect("asn spof");
-    assert_eq!(asn_spof.port_speed_mbps, Some(10_000));
-    assert_eq!(asn_spof.devices, vec!["sr:gw-01"]);
-    let ixp_spof = spofs.iter().find(|s| s.id == "ixp:501").expect("ixp spof");
-    assert_eq!(ixp_spof.port_speed_mbps, Some(100_000));
-    assert_eq!(ixp_spof.devices, vec!["sr:gw-01"]);
-    let van_spof = spofs
-        .iter()
-        .find(|s| s.id == "vantage:van-1")
-        .expect("vantage spof");
-    assert_eq!(van_spof.devices, vec!["sr:gw-01"]);
-
-    // 3. Customer cone discovers inbound Device via ~topo.dst EGRESSES_TO
-    let cone = client
-        .query_customer_cone("64512", 4, 50)
-        .await
-        .expect("customer cone");
-    assert!(cone.impacted_devices.iter().any(|d| d.id == "sr:gw-01"));
-    assert!(cone.saas_targets.iter().any(|t| t.id == "saas:app-1"));
-
-    // 4. Multi-hop trace inside -> outside
+    // 2. Multi-hop trace inside -> outside
     let trace = client
         .query_multi_hop_trace("sr:gw-01", Some("saas:app-1"), 4, 50)
         .await
@@ -1361,120 +1262,6 @@ async fn prune_stale_external_preserves_egress_stitch_and_reconcile_removes_stal
             expires_at: None,
         }],
     };
-    task.abort();
-}
-
-#[tokio::test]
-async fn customer_cone_prefix_attached_multihomed_device_does_not_leak_secondary_isp() {
-    let asn174 = ext_node("0x1", "asn:174", "ASN", Some(174));
-    let asn64512 = ext_node("0x2", "asn:64512", "ASN", Some(64512));
-    let asn64599 = ext_node("0x3", "asn:64599", "ASN", Some(64599));
-    let saas_cust = ext_node("0x4", "saas:64512-cust", "SaasTarget", None);
-    let saas_other = ext_node("0x5", "saas:other-isp", "SaasTarget", None);
-    let pfx = json!({
-        "uid": "0x6",
-        "dgraph.type": ["Prefix"],
-        "prefix.cidr": "198.51.100.0/24",
-        "prefix.asn": 64512
-    });
-    let dev_prefix = json!({
-        "uid": "0x7",
-        "dgraph.type": ["Device"],
-        "device.id": "sr:gw-via-prefix"
-    });
-    let dev_egress = json!({
-        "uid": "0x8",
-        "dgraph.type": ["Device"],
-        "device.id": "sr:gw-via-egress"
-    });
-
-    let edges = vec![
-        topo_edge("0x10", "AS_REL_PROVIDER", asn174, asn64512.clone()),
-        topo_edge("0x11", "AS_REL_PROVIDER", asn64512.clone(), saas_cust),
-        topo_edge("0x12", "EGRESSES_TO", dev_egress.clone(), asn64512.clone()),
-        topo_edge("0x13", "EGRESSES_TO", dev_prefix.clone(), asn64599.clone()),
-        topo_edge("0x14", "EGRESSES_TO", dev_egress, asn64599.clone()),
-        topo_edge("0x15", "AS_REL_PROVIDER", asn64599.clone(), saas_other),
-    ];
-
-    let prefix_links = vec![json!({
-        "uid": "0x6",
-        "dgraph.type": ["Prefix"],
-        "prefix.cidr": "198.51.100.0/24",
-        "prefix.asn": 64512,
-        "~iface.prefixes": [{"~device.interfaces": [dev_prefix]}]
-    })];
-
-    let (client, _shared, task) = start_mock(MockExternalDgraph {
-        nodes: vec![asn64512, asn64599, pfx],
-        edges,
-        prefix_links,
-        ..Default::default()
-    })
-    .await;
-
-    let cone = client
-        .query_customer_cone("asn:64512", 4, 50)
-        .await
-        .expect("customer cone");
-
-    let dev_ids: Vec<&str> = cone
-        .impacted_devices
-        .iter()
-        .map(|d| d.id.as_str())
-        .collect();
-    assert!(dev_ids.contains(&"sr:gw-via-prefix"));
-    assert!(dev_ids.contains(&"sr:gw-via-egress"));
-
-    let saas_ids: Vec<&str> = cone.saas_targets.iter().map(|t| t.id.as_str()).collect();
-    assert_eq!(saas_ids, vec!["saas:64512-cust"]);
-
-    assert!(
-        cone.customer_asns.is_empty(),
-        "unexpected customer ASNs leaked: {:?}",
-        cone.customer_asns
-    );
-    assert!(
-        cone.edges.iter().all(|e| e.dst_id != "asn:64599"
-            && e.src_id != "asn:64599"
-            && e.dst_id != "saas:other-isp"),
-        "unexpected secondary ISP edges leaked: {:?}",
-        cone.edges
-    );
-
-    task.abort();
-}
-
-#[tokio::test]
-async fn shared_fate_spofs_asn_falls_back_to_min_incident_edge_port_speed_mbps() {
-    let dev = json!({"uid": "0x1", "dgraph.type": ["Device"], "device.id": "sr:gw-01"});
-    let asn = ext_node("0x2", "asn:64512", "ASN", Some(64512));
-    let saas1 = ext_node("0x3", "saas:1", "SaasTarget", None);
-    let saas2 = ext_node("0x4", "saas:2", "SaasTarget", None);
-
-    let mut egress_10g = topo_edge("0x10", "EGRESSES_TO", dev, asn.clone());
-    egress_10g["topo.port_speed_mbps"] = json!(10_000);
-
-    let mut provider_100g = topo_edge("0x11", "AS_REL_PROVIDER", asn.clone(), saas1);
-    provider_100g["topo.port_speed_mbps"] = json!(100_000);
-
-    let mut provider_25g = topo_edge("0x12", "AS_REL_PROVIDER", asn, saas2);
-    provider_25g["topo.port_speed_mbps"] = json!(25_000);
-
-    let (client, _shared, task) = start_mock(MockExternalDgraph {
-        edges: vec![egress_10g, provider_100g, provider_25g],
-        ..Default::default()
-    })
-    .await;
-
-    let spofs = client.query_shared_fate_spofs(2, 10).await.expect("spofs");
-    let asn_spof = spofs
-        .iter()
-        .find(|s| s.id == "asn:64512")
-        .expect("asn spof");
-    assert_eq!(asn_spof.port_speed_mbps, Some(10_000));
-    assert_eq!(asn_spof.devices, vec!["sr:gw-01"]);
-
     task.abort();
 }
 

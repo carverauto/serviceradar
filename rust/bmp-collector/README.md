@@ -42,7 +42,10 @@ stream subjects):
   and `timestamp`. A session emits `connected` on BMP Initiation, periodic
   liveness heartbeats (`state: "connected"`, `event: "heartbeat"`) every
   `router_heartbeat_interval_secs` (default `30`, integer `1..=3600`), and
-  `disconnected` on BMP Termination or connection loss after Initiation.
+  `disconnected` on BMP Termination or connection loss after Initiation. Keep
+  core's `BMP_ROUTER_LIVENESS_TIMEOUT_SECONDS >= 4 * router_heartbeat_interval_secs`
+  (default `120 >= 4 * 30`) so transient delivery jitter does not mark router
+  sessions `unknown`.
 
 Subject `<router_ip>` tokens encode IPv4 as `v4_<a>_<b>_<c>_<d>` (including
 IPv4-mapped IPv6 addresses) and IPv6 as `v6_<hex_segments>`.

@@ -104,47 +104,6 @@ fn query_blast_radius(
 }
 
 #[rustler::nif]
-fn query_shared_fate_spofs(
-    env: Env<'_>,
-    url: String,
-    min_targets: u64,
-    limit: u64,
-    deadline_ms: u64,
-) -> Term<'_> {
-    let min_targets = usize::try_from(min_targets).unwrap_or(1);
-    let limit = usize::try_from(limit).unwrap_or(usize::MAX);
-    json_call!(
-        env,
-        url,
-        Pool::Bulk,
-        deadline_ms,
-        move |client| async move { client.query_shared_fate_spofs(min_targets, limit).await }
-    )
-}
-
-#[rustler::nif]
-fn query_customer_cone(
-    env: Env<'_>,
-    url: String,
-    asn_id: String,
-    max_hops: u8,
-    limit: u64,
-    deadline_ms: u64,
-) -> Term<'_> {
-    if asn_id.trim().is_empty() {
-        return rejected(env, "asn_id must not be empty".to_string());
-    }
-    let limit = usize::try_from(limit).unwrap_or(usize::MAX);
-    json_call!(
-        env,
-        url,
-        Pool::Item,
-        deadline_ms,
-        move |client| async move { client.query_customer_cone(&asn_id, max_hops, limit).await }
-    )
-}
-
-#[rustler::nif]
 fn query_multi_hop_trace(
     env: Env<'_>,
     url: String,
