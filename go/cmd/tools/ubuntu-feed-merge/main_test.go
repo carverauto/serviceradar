@@ -2745,3 +2745,81 @@ func TestStreamCreditFramesBackpressureAndEOF(t *testing.T) {
 		t.Fatalf("EOF credit stream = code %d stderr %q, want code 1 credit error", code, stderr.String())
 	}
 }
+
+func TestPrepareScalesChunkLimitAcrossParallelAndAsyncSlots(t *testing.T) {
+	dir := t.TempDir()
+	var osvEntries, vexEntries []entry
+	for i := 8; i >= 1; i-- {
+		cve := fmt.Sprintf("CVE-2099-%04d", 9200+i)
+		osvEntries = append(osvEntries, entry{
+			syntheticOSVPath(cve),
+			withIgnoredPadding(validOSV(cve), strings.Repeat("a", 1800)),
+		})
+		vexEntries = append(vexEntries, entry{
+			syntheticVEXPath(cve),
+			withIgnoredPadding(validVEX(cve), strings.Repeat("b", 1800)),
+		})
+	}
+	osv := archive(t, dir, "osv.tar.xz", osvEntries)
+	vex := archive(t, dir, "vex.tar.xz", vexEntries)
+
+	cases := []struct {
+		name        string
+		configure   func(*limits)
+		wantMinRuns int
+		wantMaxRuns int
+	}{
+		{
+			name: "sequential sync uses full chunk limit",
+			configure: func(lim *limits) {
+				lim.workBytes = parallelPrepareWorkThreshold - 1
+			},
+			wantMinRuns: 1,
+			wantMaxRuns: 1,
+		},
+		{
+			name: "sequential async halves chunk limit",
+			configure: func(lim *limits) {
+				lim.afterArchiveOpen = func(string) error { return nil }
+			},
+			wantMinRuns: 2,
+			wantMaxRuns: 3,
+		},
+		{
+			name:        "parallel async quarters chunk limit",
+			configure:   func(*limits) {},
+			wantMinRuns: 3,
+			wantMaxRuns: 8,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			lim := defaultLimits()
+			lim.chunkBytes = 32 << 10
+			tc.configure(&lim)
+
+			out := filepath.Join(dir, strings.ReplaceAll(tc.name, " ", "-"))
+			if err := prepare(osv, vex, out, lim); err != nil {
+				t.Fatal(err)
+			}
+			m := readManifestMap(t, out)
+			for _, kind := range []string{osvKind, vexKind} {
+				inv := m[kind].(map[string]any)
+				gotRuns := int(inv["initial_runs"].(float64))
+				if gotRuns < tc.wantMinRuns || gotRuns > tc.wantMaxRuns {
+					t.Fatalf("%s initial_runs = %d, want in [%d, %d]", kind, gotRuns, tc.wantMinRuns, tc.wantMaxRuns)
+				}
+			}
+
+			var streamed bytes.Buffer
+			if err := streamPrepared(out, &streamed, lim); err != nil {
+				t.Fatal(err)
+			}
+			frames := readFrames(t, streamed.Bytes())
+			if len(frames) != 9 || frames[8][0] != controlFrame {
+				t.Fatalf("streamed frames = %d/types %v, want 8 records plus terminal", len(frames), frameTypes(frames))
+			}
+		})
+	}
+}

@@ -406,6 +406,7 @@ func openArchive(filename, kind string, lim limits) (*archiveInput, error) {
 type archiveRunState struct {
 	chunk         []runRecord
 	chunkBytes    int64
+	chunkLimit    int64
 	runs          []runFile
 	singleRunRefs []ref
 	async         bool
@@ -413,6 +414,27 @@ type archiveRunState struct {
 	doneCh        chan struct{}
 	flushErrMu    sync.Mutex
 	flushErr      error
+}
+
+type preparedArchive struct {
+	inv           inventory
+	runs          []runFile
+	singleRunRefs []ref
+}
+
+func prepareChunkLimit(lim limits, parallelKinds, asyncFlush bool) int64 {
+	slots := int64(1)
+	if parallelKinds {
+		slots *= 2
+	}
+	if asyncFlush {
+		slots *= 2
+	}
+	chunkLimit := lim.chunkBytes / slots
+	if chunkLimit < 1 {
+		return 1
+	}
+	return chunkLimit
 }
 
 type flushJob struct {
@@ -425,17 +447,17 @@ func (state *archiveRunState) startFlusher(kind, outDir string, lim limits, budg
 		return
 	}
 	state.async = true
-	state.flushCh = make(chan flushJob, 1)
+	state.flushCh = make(chan flushJob)
 	state.doneCh = make(chan struct{})
 	go func() {
 		defer close(state.doneCh)
 		for job := range state.flushCh {
-			if state.getFlushErr() != nil {
-				continue
+			if state.getFlushErr() == nil {
+				if err := state.flushChunk(job.chunk, kind, outDir, lim, budget, job.finalSingleRun); err != nil {
+					state.setFlushErr(err)
+				}
 			}
-			if err := state.flushChunk(job.chunk, kind, outDir, lim, budget, job.finalSingleRun); err != nil {
-				state.setFlushErr(err)
-			}
+			job.chunk = nil
 		}
 	}()
 }
@@ -610,7 +632,7 @@ func consumeArchiveMember(tr *tar.Reader, header *tar.Header, kind, outDir strin
 		return newDiagnostic("truncated member")
 	}
 	cost := int64(runHeaderBytes + len(cve) + len(raw))
-	if len(state.chunk) > 0 && state.chunkBytes > lim.chunkBytes-cost {
+	if len(state.chunk) > 0 && state.chunkBytes > state.chunkLimit-cost {
 		*flushedEarlier = true
 		if err := state.flush(kind, outDir, lim, budget, false); err != nil {
 			return err
@@ -649,9 +671,17 @@ func readArchiveMembers(tr *tar.Reader, kind, outDir string, lim limits, budget 
 }
 
 func prepareOne(input *archiveInput, kind, outDir string, lim limits, budget *workBudget) (inventory, error) {
+	prepared, err := prepareArchiveRuns(input, kind, outDir, lim, budget, false)
+	if err != nil {
+		return prepared.inv, err
+	}
+	return finalizePreparedRuns(prepared, outDir, lim, budget)
+}
+
+func prepareArchiveRuns(input *archiveInput, kind, outDir string, lim limits, budget *workBudget, parallelKinds bool) (preparedArchive, error) {
 	inv := inventory{Kind: kind, Spool: kind + ".spool", ArchiveBytes: input.size}
 	if _, err := input.file.Seek(0, io.SeekStart); err != nil {
-		return inv, err
+		return preparedArchive{inv: inv}, err
 	}
 	hasher := sha256.New()
 	limited := &io.LimitedReader{R: input.file, N: input.size}
@@ -659,49 +689,60 @@ func prepareOne(input *archiveInput, kind, outDir string, lim limits, budget *wo
 	buffered := bufio.NewReaderSize(hashed, runReaderBufferBytes)
 	xr, err := (xz.ReaderConfig{DictCap: lim.dictBytes}).NewReader(buffered)
 	if err != nil {
-		return inv, fmt.Errorf("open %s xz: %w", kind, err)
+		return preparedArchive{inv: inv}, fmt.Errorf("open %s xz: %w", kind, err)
 	}
 	expandedCap := lim.totalBytes + lim.members*2048 + 1<<20
 	capped := &hardLimitReader{r: xr, remaining: expandedCap}
 	state := archiveRunState{chunk: make([]runRecord, 0, 1024)}
 	state.startFlusher(kind, outDir, lim, budget)
+	state.chunkLimit = prepareChunkLimit(lim, parallelKinds, state.async)
 	defer func() { _ = state.closeFlusher() }()
 	flushedEarlier := false
 	if err := readArchiveMembers(tar.NewReader(capped), kind, outDir, lim, budget, &inv, &state, &flushedEarlier); err != nil {
 		if fErr := state.closeFlusher(); fErr != nil {
-			return inv, fErr
+			return preparedArchive{inv: inv}, fErr
 		}
-		return inv, err
+		return preparedArchive{inv: inv}, err
 	}
 	if _, err := io.Copy(io.Discard, capped); err != nil {
-		return inv, fmt.Errorf("finish %s xz stream: %w", kind, err)
+		return preparedArchive{inv: inv}, fmt.Errorf("finish %s xz stream: %w", kind, err)
 	}
 	if _, err := io.Copy(io.Discard, buffered); err != nil || limited.N != 0 {
-		return inv, diagnosticf("%s archive changed during preparation", kind)
+		return preparedArchive{inv: inv}, diagnosticf("%s archive changed during preparation", kind)
 	}
 	consumedInfo, err := input.file.Stat()
 	if err != nil || !consumedInfo.Mode().IsRegular() || consumedInfo.Size() != input.size || !os.SameFile(input.info, consumedInfo) {
-		return inv, diagnosticf("%s archive changed during preparation", kind)
+		return preparedArchive{inv: inv}, diagnosticf("%s archive changed during preparation", kind)
 	}
 	inv.ArchiveSHA256 = hex.EncodeToString(hasher.Sum(nil))
 	if err := state.flush(kind, outDir, lim, budget, !flushedEarlier); err != nil {
-		return inv, err
+		return preparedArchive{inv: inv}, err
 	}
 	if err := state.closeFlusher(); err != nil {
-		return inv, err
+		return preparedArchive{inv: inv}, err
 	}
 	if inv.Count == 0 {
-		return inv, newDiagnostic("empty required CVE tree")
+		return preparedArchive{inv: inv}, newDiagnostic("empty required CVE tree")
 	}
-	inv.InitialRuns = len(state.runs)
+	return preparedArchive{
+		inv:           inv,
+		runs:          state.runs,
+		singleRunRefs: state.singleRunRefs,
+	}, nil
+}
+
+func finalizePreparedRuns(prepared preparedArchive, outDir string, lim limits, budget *workBudget) (inventory, error) {
+	inv := prepared.inv
+	inv.InitialRuns = len(prepared.runs)
 	var final runFile
 	var passes int
 	var refs []ref
-	if len(state.runs) == 1 {
-		final = state.runs[0]
-		refs = state.singleRunRefs
+	var err error
+	if len(prepared.runs) == 1 {
+		final = prepared.runs[0]
+		refs = prepared.singleRunRefs
 	} else {
-		final, passes, refs, err = collapseRunsWithRefs(kind, outDir, state.runs, inv.Count, lim, budget)
+		final, passes, refs, err = collapseRunsWithRefs(inv.Kind, outDir, prepared.runs, inv.Count, lim, budget)
 		if err != nil {
 			return inv, err
 		}
@@ -1287,17 +1328,24 @@ func prepare(osv, vex, outDir string, lim limits) error {
 	var o, v inventory
 	var oErr, vErr error
 	if lim.afterArchiveOpen == nil && lim.workBytes >= parallelPrepareWorkThreshold {
+		var oPrepared, vPrepared preparedArchive
 		var wg sync.WaitGroup
 		wg.Add(2)
 		go func() {
 			defer wg.Done()
-			o, oErr = prepareOne(osvInput, osvKind, outDir, lim, budget)
+			oPrepared, oErr = prepareArchiveRuns(osvInput, osvKind, outDir, lim, budget, true)
 		}()
 		go func() {
 			defer wg.Done()
-			v, vErr = prepareOne(vexInput, vexKind, outDir, lim, budget)
+			vPrepared, vErr = prepareArchiveRuns(vexInput, vexKind, outDir, lim, budget, true)
 		}()
 		wg.Wait()
+		if oErr == nil && vErr == nil {
+			o, oErr = finalizePreparedRuns(oPrepared, outDir, lim, budget)
+		}
+		if oErr == nil && vErr == nil {
+			v, vErr = finalizePreparedRuns(vPrepared, outDir, lim, budget)
+		}
 	} else {
 		o, oErr = prepareOne(osvInput, osvKind, outDir, lim, budget)
 		if oErr == nil {

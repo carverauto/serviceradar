@@ -33,6 +33,8 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Parsers.Ubuntu do
   @max_references 8_192
   @max_qualifiers 64
   @max_projection_map_bytes 8_192
+  @min_int64 -9_223_372_036_854_775_808
+  @max_int64 9_223_372_036_854_775_807
   @max_product_set_members 65_536
   @max_product_set_canonical_bytes 16 * 1_024 * 1_024
   @max_product_depth 64
@@ -1514,8 +1516,8 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Parsers.Ubuntu do
       end
     end)
     |> case do
-      :check -> :check
-      _bound -> :ok
+      bound when is_integer(bound) and bound <= cap -> :ok
+      _ -> :check
     end
   end
 
@@ -1524,7 +1526,11 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Parsers.Ubuntu do
   end
 
   defp fast_scalar_json_bound(value) when is_boolean(value) or is_nil(value), do: {:ok, 5}
-  defp fast_scalar_json_bound(value) when is_integer(value), do: {:ok, 21}
+
+  defp fast_scalar_json_bound(value)
+       when is_integer(value) and value >= @min_int64 and value <= @max_int64,
+       do: {:ok, 21}
+
   defp fast_scalar_json_bound([]), do: {:ok, 2}
   defp fast_scalar_json_bound(value) when value == %{}, do: {:ok, 2}
   defp fast_scalar_json_bound(_), do: :check
