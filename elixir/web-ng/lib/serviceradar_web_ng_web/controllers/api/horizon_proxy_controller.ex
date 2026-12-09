@@ -25,13 +25,16 @@ defmodule ServiceRadarWebNGWeb.Api.HorizonProxyController do
          {:ok, route} <-
            HorizonProxy.resolve_route(conn.method, version, path_segments, conn.request_path),
          :ok <- require_permission(conn, route.required_permission),
-         {:ok, query_string, body} <- prepare_upstream_request(conn, route),
-         {:ok, upstream} <- HorizonProxy.resolve_upstream() do
+         {:ok, upstream} <- HorizonProxy.resolve_upstream(),
+         {:ok, query_string, body, egress_params} <- prepare_upstream_request(conn, route) do
       case HorizonProxy.forward(route, upstream, query_string: query_string, body: body, accept: accept) do
         {:ok, %{status: 204}} ->
           send_resp(conn, 204, "")
 
-        {:ok, %{status: status, content_type: content_type, body: resp_body}} ->
+        {:ok, response} ->
+          %{status: status, content_type: content_type, body: resp_body} =
+            HorizonProxy.shape_egress_response(route, egress_params, response)
+
           conn
           |> put_resp_header("content-type", content_type)
           |> put_resp_header("cache-control", "no-store")
@@ -73,6 +76,16 @@ defmodule ServiceRadarWebNGWeb.Api.HorizonProxyController do
         |> put_status(:unprocessable_entity)
         |> json(%{error: "empty_egress_scope"})
 
+      {:error, :seed_outside_egress_scope} ->
+        conn
+        |> put_status(:unprocessable_entity)
+        |> json(%{error: "seed_outside_egress_scope"})
+
+      {:error, :egress_scope_unavailable} ->
+        conn
+        |> put_status(:service_unavailable)
+        |> json(%{error: "egress_scope_unavailable"})
+
       {:error, reason} ->
         {:error, reason}
     end
@@ -89,14 +102,14 @@ defmodule ServiceRadarWebNGWeb.Api.HorizonProxyController do
 
   defp prepare_upstream_request(conn, route) do
     if HorizonProxy.egress_scoped_route?(route) do
-      with {:ok, %{body: body}} <-
+      with {:ok, %{body: body, params: params}} <-
              HorizonProxy.prepare_egress_request(route, conn.body_params, conn.query_string) do
-        {:ok, "", body}
+        {:ok, "", body, params}
       end
     else
       with {:ok, query_string} <- HorizonProxy.validate_query_string(conn.query_string),
            {:ok, body} <- encode_request_body(conn, route.method) do
-        {:ok, query_string, body}
+        {:ok, query_string, body, nil}
       end
     end
   end

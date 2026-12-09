@@ -167,24 +167,54 @@ defmodule ServiceRadarWebNG.HorizonProxy do
   """
   @spec prepare_egress_request(route_match(), map(), String.t() | nil, keyword()) ::
           {:ok, %{body: String.t(), payload: map(), scope: EgressScope.t(), params: map()}}
-          | {:error, :invalid_query | :invalid_body | :empty_egress_scope}
+          | {:error,
+             :invalid_query
+             | :invalid_body
+             | :empty_egress_scope
+             | :seed_outside_egress_scope
+             | :egress_scope_unavailable}
   def prepare_egress_request(route, params, query_string, opts \\ [])
 
   def prepare_egress_request(%{egress_endpoint: endpoint}, params, query_string, opts)
       when endpoint in [:status, :shared_fate, :customer_cone] and is_list(opts) do
     with :ok <- require_empty_query_string(query_string),
          {:ok, normalized_params} <- normalize_caller_params(params),
-         {:ok, validated} <- validate_egress_params(endpoint, normalized_params) do
-      scope = load_egress_scope(opts)
-
-      with {:ok, payload} <- build_egress_payload(endpoint, validated, scope),
-           {:ok, body} <- encode_egress_payload(payload) do
-        {:ok, %{body: body, payload: payload, scope: scope, params: validated}}
-      end
+         {:ok, validated} <- validate_egress_params(endpoint, normalized_params),
+         {:ok, scope} <- load_egress_scope(opts),
+         {:ok, payload} <- build_egress_payload(endpoint, validated, scope),
+         {:ok, body} <- encode_egress_payload(payload) do
+      {:ok, %{body: body, payload: payload, scope: scope, params: validated}}
     end
   end
 
   def prepare_egress_request(_route, _params, _query_string, _opts), do: {:error, :invalid_body}
+
+  @doc """
+  Applies egress-endpoint response shaping (such as `shared-fate` `limit`
+  truncation) to a forwarded Horizon response.
+  """
+  @spec shape_egress_response(route_match(), map() | nil, %{
+          status: pos_integer(),
+          content_type: String.t(),
+          body: binary()
+        }) :: %{status: pos_integer(), content_type: String.t(), body: binary()}
+  def shape_egress_response(
+        %{egress_endpoint: :shared_fate},
+        %{limit: limit} = params,
+        %{status: status, body: resp_body} = response
+      )
+      when status >= 200 and status < 300 and is_integer(limit) and is_binary(resp_body) do
+    with {:ok, %{"nodes" => nodes} = decoded} when is_list(nodes) <- Jason.decode(resp_body),
+         true <- length(nodes) > limit,
+         shaped = apply_egress_response_limit(:shared_fate, params, decoded),
+         {:ok, encoded} <- Jason.encode(shaped) do
+      %{response | body: encoded}
+    else
+      _ -> response
+    end
+  end
+
+  def shape_egress_response(_route, _params, response), do: response
 
   @doc """
   Executes one of the egress-scoped Horizon endpoints (`:status`, `:shared_fate`,
@@ -198,6 +228,8 @@ defmodule ServiceRadarWebNG.HorizonProxy do
              | :invalid_query
              | :invalid_body
              | :empty_egress_scope
+             | :seed_outside_egress_scope
+             | :egress_scope_unavailable
              | :endpoint_unavailable
              | :upstream_timeout
              | :upstream_unavailable
@@ -213,7 +245,7 @@ defmodule ServiceRadarWebNG.HorizonProxy do
          {:ok, prepared} <- prepare_egress_request(route, params, query_string, opts),
          {:ok, %{status: status, body: resp_body}} <-
            forward(route, upstream, query_string: "", body: prepared.body) do
-      decode_egress_response(status, resp_body, prepared)
+      decode_egress_response(endpoint, status, resp_body, prepared)
     end
   end
 
@@ -391,17 +423,18 @@ defmodule ServiceRadarWebNG.HorizonProxy do
   end
 
   defp build_egress_payload(:customer_cone, %{seed_asn: seed_asn, max_hops: max_hops, limit: limit}, scope) do
-    asns =
-      cond do
-        is_integer(seed_asn) -> [seed_asn]
-        scope.asns != [] -> scope.asns
-        true -> []
-      end
+    cond do
+      scope.asns == [] ->
+        {:error, :empty_egress_scope}
 
-    if asns == [] do
-      {:error, :empty_egress_scope}
-    else
-      {:ok, %{"asns" => asns, "max_depth" => max_hops, "limit" => limit}}
+      is_integer(seed_asn) and seed_asn in scope.asns ->
+        {:ok, %{"asns" => [seed_asn], "max_depth" => max_hops, "limit" => limit}}
+
+      is_integer(seed_asn) ->
+        {:error, :seed_outside_egress_scope}
+
+      true ->
+        {:ok, %{"asns" => scope.asns, "max_depth" => max_hops, "limit" => limit}}
     end
   end
 
@@ -412,23 +445,37 @@ defmodule ServiceRadarWebNG.HorizonProxy do
     end
   end
 
-  defp decode_egress_response(status, body, prepared) when status >= 200 and status < 300 do
+  defp decode_egress_response(endpoint, status, body, prepared) when status >= 200 and status < 300 do
     case Jason.decode(body) do
       {:ok, decoded} when is_map(decoded) ->
-        {:ok, %{data: decoded, scope: prepared.scope, params: prepared.params}}
+        shaped = apply_egress_response_limit(endpoint, prepared.params, decoded)
+        {:ok, %{data: shaped, scope: prepared.scope, params: prepared.params}}
 
       _ ->
         {:error, :upstream_unavailable}
     end
   end
 
-  defp decode_egress_response(status, _body, _prepared) when status in [404, 405, 501] do
+  defp decode_egress_response(_endpoint, status, _body, _prepared) when status in [404, 405, 501] do
     {:error, :endpoint_unavailable}
   end
 
-  defp decode_egress_response(status, _body, _prepared) when is_integer(status) do
+  defp decode_egress_response(_endpoint, status, _body, _prepared) when is_integer(status) do
     {:error, {:http_error, status}}
   end
+
+  defp apply_egress_response_limit(:shared_fate, %{limit: limit}, %{"nodes" => nodes} = report)
+       when is_integer(limit) and is_list(nodes) do
+    if length(nodes) > limit do
+      report
+      |> Map.put("nodes", Enum.take(nodes, limit))
+      |> Map.put("nodes_truncated", true)
+    else
+      report
+    end
+  end
+
+  defp apply_egress_response_limit(_endpoint, _params, report), do: report
 
   @doc """
   Forwards an allowlisted request to the resolved Horizon upstream with the

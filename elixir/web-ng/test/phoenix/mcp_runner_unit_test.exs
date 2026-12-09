@@ -1,6 +1,8 @@
 defmodule ServiceRadarWebNG.McpRunnerUnitTest do
   use ExUnit.Case, async: false
 
+  import ExUnit.CaptureLog
+
   alias Ash.Error.Action.InvalidArgument
   alias ServiceRadar.NetworkDiscovery.TopologyGraph
   alias ServiceRadar.NetworkDiscovery.TopologyGraph.GraphStore
@@ -228,9 +230,14 @@ defmodule ServiceRadarWebNG.McpRunnerUnitTest do
     assert opts[:limit] == 200
 
     # Without Horizon configured, blast_radius and multi_hop_trace stay local while
-    # shared_fate_spofs and customer_cone return horizon_not_configured (never empty).
+    # shared_fate_spofs and customer_cone return horizon_not_configured without loading scope.
     Application.put_env(:serviceradar_web_ng, :horizon_proxy_upstream_resolver, fn ->
       {:error, :not_configured}
+    end)
+
+    Application.put_env(:serviceradar_web_ng, :horizon_egress_scope_loader, fn ->
+      send(self(), :unexpected_scope_load)
+      %{asns: [64_500]}
     end)
 
     assert {:error, %InvalidArgument{message: "horizon_not_configured"}} =
@@ -241,6 +248,8 @@ defmodule ServiceRadarWebNG.McpRunnerUnitTest do
                %{arguments: %{mode: "customer_cone", seed: "asn:64500"}},
                events_ctx
              )
+
+    refute_received :unexpected_scope_load
 
     assert {:ok, %{"mode" => "multi_hop_trace", "found" => true}} =
              Runner.topology_blast_radius(
@@ -338,6 +347,43 @@ defmodule ServiceRadarWebNG.McpRunnerUnitTest do
              "max_depth" => 8,
              "limit" => 20
            }
+
+    # customer_cone rejects a seed outside the deployment's egress ASNs without calling Horizon.
+    assert {:error, %InvalidArgument{message: "seed_outside_egress_scope"}} =
+             Runner.topology_blast_radius(
+               %{arguments: %{mode: "customer_cone", seed: "asn:64599"}},
+               events_ctx
+             )
+
+    refute_received {:horizon_egress_req, _}
+
+    # Egress scope load failures return egress_scope_unavailable (never empty spofs: []).
+    Application.put_env(:serviceradar_web_ng, :horizon_egress_scope_loader, fn ->
+      {:error, :cnpg_unavailable}
+    end)
+
+    capture_log(fn ->
+      assert {:error, %InvalidArgument{message: "egress_scope_unavailable"}} =
+               Runner.topology_blast_radius(%{arguments: %{mode: "shared_fate_spofs"}}, events_ctx)
+
+      assert {:error, %InvalidArgument{message: "egress_scope_unavailable"}} =
+               Runner.topology_blast_radius(
+                 %{arguments: %{mode: "customer_cone", seed: "asn:64500"}},
+                 events_ctx
+               )
+    end)
+
+    refute_received {:horizon_egress_req, _}
+
+    Application.put_env(:serviceradar_web_ng, :horizon_egress_scope_loader, fn ->
+      %{
+        asns: [64_500, 64_501],
+        prefixes: ["198.51.100.0/24"],
+        addresses: ["198.51.100.10"],
+        devices_by_asn: %{64_500 => ["sr:edge-01"], 64_501 => ["sr:edge-02"]},
+        devices_by_prefix: %{}
+      }
+    end)
 
     # Older Horizon lacking /api/v1/egress/* returns horizon_endpoint_unavailable (never empty).
     Application.put_env(:serviceradar_web_ng, :horizon_proxy_http_client, fn _req_opts ->

@@ -19,6 +19,8 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressScope do
   alias ServiceRadar.NetworkDiscovery.TopologyGraph
   alias ServiceRadar.Repo
 
+  require Logger
+
   @max_scope_entries 64
 
   @type t :: %{
@@ -45,16 +47,14 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressScope do
   matched `bmp_peer_sessions`, `discovered_interfaces`, `ocsf_devices` tags)
   and stitched Dgraph `EGRESSES_TO` edges when available.
   """
-  @spec load(keyword()) :: t()
+  @spec load(keyword()) :: {:ok, t()} | {:error, :egress_scope_unavailable}
   def load(opts \\ []) when is_list(opts) do
     case Keyword.get(opts, :scope_loader) do
       loader when is_function(loader, 0) ->
-        normalize(loader.())
+        run_scope_loader(loader)
 
       _ ->
-        cnpg_scope = load_from_cnpg()
-        graph_scope = load_from_graph()
-        merge(cnpg_scope, graph_scope)
+        load_from_sources()
     end
   end
 
@@ -123,14 +123,20 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressScope do
       prefixes: MapSet.new(),
       addresses: MapSet.new(),
       devices_by_asn: %{},
-      devices_by_prefix: %{}
+      devices_by_prefix: %{},
+      egress_interfaces: MapSet.new(),
+      egress_devices: MapSet.new()
     }
 
     acc =
       Enum.reduce(settings, acc, fn setting, state ->
         if get_field(setting, :internet_egress) == true do
           device_id = non_blank(get_field(setting, :device_id))
-          put_device_asn(state, device_id, get_field(setting, :egress_upstream_asn))
+          interface_uid = non_blank(get_field(setting, :interface_uid))
+
+          state
+          |> put_egress_interface(device_id, interface_uid)
+          |> put_device_asn(device_id, get_field(setting, :egress_upstream_asn))
         else
           state
         end
@@ -144,7 +150,9 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressScope do
 
         if device_uid != nil and interface_uid != nil and
              (is_nil(join_status) or join_status == "matched") do
-          put_device_asn(state, device_uid, get_field(session, :peer_asn))
+          state
+          |> put_egress_interface(device_uid, interface_uid)
+          |> put_device_asn(device_uid, get_field(session, :peer_asn))
         else
           state
         end
@@ -156,7 +164,9 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressScope do
         tags = get_field(device, :tags) || %{}
 
         if truthy_tag?(map_field(tags, "internet_egress")) do
-          put_device_asn(state, device_id, map_field(tags, "egress_upstream_asn"))
+          state
+          |> put_egress_device(device_id)
+          |> put_device_asn(device_id, map_field(tags, "egress_upstream_asn"))
         else
           state
         end
@@ -165,25 +175,31 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressScope do
     acc =
       Enum.reduce(interfaces, acc, fn iface, state ->
         device_id = non_blank(get_field(iface, :device_id))
-        raw_ips = interface_ip_candidates(iface)
+        interface_uid = non_blank(get_field(iface, :interface_uid))
 
-        Enum.reduce(raw_ips, state, fn raw, inner ->
-          inner =
-            case normalize_global_ip(raw) do
-              [ip] -> %{inner | addresses: MapSet.put(inner.addresses, ip)}
-              [] -> inner
+        if egress_interface?(device_id, interface_uid, state.egress_interfaces, state.egress_devices) do
+          raw_ips = interface_ip_candidates(iface)
+
+          Enum.reduce(raw_ips, state, fn raw, inner ->
+            inner =
+              case normalize_global_ip(raw) do
+                [ip] -> %{inner | addresses: MapSet.put(inner.addresses, ip)}
+                [] -> inner
+              end
+
+            case normalize_global_cidr(raw) do
+              [cidr] ->
+                inner
+                |> Map.update!(:prefixes, &MapSet.put(&1, cidr))
+                |> put_device_prefix(device_id, cidr)
+
+              [] ->
+                inner
             end
-
-          case normalize_global_cidr(raw) do
-            [cidr] ->
-              inner
-              |> Map.update!(:prefixes, &MapSet.put(&1, cidr))
-              |> put_device_prefix(device_id, cidr)
-
-            [] ->
-              inner
-          end
-        end)
+          end)
+        else
+          state
+        end
       end)
 
     normalize(%{
@@ -195,9 +211,45 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressScope do
     })
   end
 
+  defp run_scope_loader(loader) do
+    case loader.() do
+      {:ok, %{} = scope} ->
+        {:ok, normalize(scope)}
+
+      {:error, reason} ->
+        Logger.warning("EgressScope loader failed: #{inspect(reason)}")
+        {:error, :egress_scope_unavailable}
+
+      %{} = scope ->
+        {:ok, normalize(scope)}
+
+      other ->
+        Logger.warning("EgressScope loader returned unexpected value: #{inspect(other)}")
+        {:error, :egress_scope_unavailable}
+    end
+  rescue
+    e ->
+      Logger.warning("EgressScope loader raised: #{Exception.message(e)}")
+      {:error, :egress_scope_unavailable}
+  end
+
+  defp load_from_sources do
+    case load_from_cnpg() do
+      {:ok, cnpg_scope} ->
+        case load_from_graph() do
+          {:ok, graph_scope} -> {:ok, merge(cnpg_scope, graph_scope)}
+          {:error, _reason} -> {:ok, cnpg_scope}
+        end
+
+      {:error, _reason} ->
+        {:error, :egress_scope_unavailable}
+    end
+  end
+
   defp load_from_cnpg do
     if Process.whereis(Repo) == nil do
-      empty()
+      Logger.warning("EgressScope CNPG load failed: Repo is not running")
+      {:error, :repo_not_started}
     else
       interface_settings =
         Repo.all(
@@ -227,35 +279,98 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressScope do
           )
         )
 
-      interfaces =
-        Repo.all(
-          from(i in Interface,
-            select: %{
-              device_id: i.device_id,
-              interface_uid: i.interface_uid,
-              ip_addresses: i.ip_addresses,
-              metadata: i.metadata
-            }
-          )
-        )
-
       devices =
         Repo.all(
           from(d in Device,
-            where: is_nil(d.deleted_at),
+            where:
+              is_nil(d.deleted_at) and
+                fragment("? ->> 'internet_egress' IN ('true', '1', 'yes', 'on')", d.tags),
             select: %{uid: d.uid, tags: d.tags}
           )
         )
 
-      build_from_candidates(%{
-        devices: devices,
-        interfaces: interfaces,
-        interface_settings: interface_settings,
-        bmp_sessions: bmp_sessions
-      })
+      egress_device_ids =
+        devices
+        |> Enum.map(&non_blank(&1.uid))
+        |> Enum.reject(&is_nil/1)
+        |> Enum.uniq()
+
+      egress_interface_pairs =
+        (Enum.map(interface_settings, &{non_blank(&1.device_id), non_blank(&1.interface_uid)}) ++
+           Enum.map(bmp_sessions, &{non_blank(&1.device_uid), non_blank(&1.interface_uid)}))
+        |> Enum.filter(fn {device_id, interface_uid} -> device_id != nil and interface_uid != nil end)
+        |> Enum.uniq()
+
+      interfaces = load_egress_interfaces(egress_device_ids, egress_interface_pairs)
+
+      {:ok,
+       build_from_candidates(%{
+         devices: devices,
+         interfaces: interfaces,
+         interface_settings: interface_settings,
+         bmp_sessions: bmp_sessions
+       })}
     end
   rescue
-    _ -> empty()
+    e ->
+      Logger.warning("EgressScope CNPG load failed: #{Exception.message(e)}")
+      {:error, :cnpg_unavailable}
+  catch
+    :exit, reason ->
+      Logger.warning("EgressScope CNPG load exited: #{inspect(reason)}")
+      {:error, :cnpg_unavailable}
+  end
+
+  defp load_egress_interfaces([], []), do: []
+
+  defp load_egress_interfaces(egress_device_ids, egress_interface_pairs) do
+    pair_device_ids = Enum.map(egress_interface_pairs, &elem(&1, 0))
+    pair_interface_uids = Enum.map(egress_interface_pairs, &elem(&1, 1))
+    all_device_ids = Enum.uniq(egress_device_ids ++ pair_device_ids)
+
+    base =
+      from(i in Interface,
+        where: i.device_id in ^all_device_ids,
+        select: %{
+          device_id: i.device_id,
+          interface_uid: i.interface_uid,
+          ip_addresses: i.ip_addresses,
+          metadata: i.metadata
+        }
+      )
+
+    query =
+      cond do
+        egress_device_ids != [] and egress_interface_pairs != [] ->
+          from(i in base,
+            where:
+              i.device_id in ^egress_device_ids or
+                fragment(
+                  "(?, ?) IN (SELECT * FROM unnest(?::text[], ?::text[]))",
+                  i.device_id,
+                  i.interface_uid,
+                  ^pair_device_ids,
+                  ^pair_interface_uids
+                )
+          )
+
+        egress_device_ids != [] ->
+          base
+
+        true ->
+          from(i in base,
+            where:
+              fragment(
+                "(?, ?) IN (SELECT * FROM unnest(?::text[], ?::text[]))",
+                i.device_id,
+                i.interface_uid,
+                ^pair_device_ids,
+                ^pair_interface_uids
+              )
+          )
+      end
+
+    Repo.all(query)
   end
 
   defp load_from_graph do
@@ -296,14 +411,49 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressScope do
             end
           end)
 
-        normalize(acc)
+        {:ok, normalize(acc)}
 
-      _ ->
-        empty()
+      {:error, :graph_store_unavailable} ->
+        {:error, :graph_store_unavailable}
+
+      {:error, reason} ->
+        Logger.warning("EgressScope graph load failed: #{inspect(reason)}")
+        {:error, reason}
+
+      other ->
+        Logger.warning("EgressScope graph load returned unexpected result: #{inspect(other)}")
+        {:error, :invalid_graph_response}
     end
   rescue
-    _ -> empty()
+    e ->
+      Logger.warning("EgressScope graph load raised: #{Exception.message(e)}")
+      {:error, :graph_unavailable}
+  catch
+    :exit, reason ->
+      Logger.warning("EgressScope graph load exited: #{inspect(reason)}")
+      {:error, :graph_unavailable}
   end
+
+  defp put_egress_interface(state, device_id, interface_uid)
+       when is_binary(device_id) and is_binary(interface_uid) do
+    %{state | egress_interfaces: MapSet.put(state.egress_interfaces, {device_id, interface_uid})}
+  end
+
+  defp put_egress_interface(state, _device_id, _interface_uid), do: state
+
+  defp put_egress_device(state, device_id) when is_binary(device_id) do
+    %{state | egress_devices: MapSet.put(state.egress_devices, device_id)}
+  end
+
+  defp put_egress_device(state, _device_id), do: state
+
+  defp egress_interface?(device_id, interface_uid, egress_interfaces, egress_devices)
+       when is_binary(device_id) do
+    MapSet.member?(egress_devices, device_id) or
+      (is_binary(interface_uid) and MapSet.member?(egress_interfaces, {device_id, interface_uid}))
+  end
+
+  defp egress_interface?(_device_id, _interface_uid, _egress_interfaces, _egress_devices), do: false
 
   defp merge(a, b) do
     normalize(%{

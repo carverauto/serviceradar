@@ -170,11 +170,10 @@ defmodule ServiceRadarWebNG.Api.Access do
            "limit" => limit
          }) do
       {:ok, %{data: report, scope: egress_scope}} ->
-        raw_nodes = report |> Map.get("nodes", []) |> List.wrap()
-
         spofs =
-          raw_nodes
-          |> Enum.take(limit)
+          report
+          |> Map.get("nodes", [])
+          |> List.wrap()
           |> Enum.map(&map_shared_fate_spof(&1, egress_scope))
 
         {:ok,
@@ -183,7 +182,7 @@ defmodule ServiceRadarWebNG.Api.Access do
            "spofs" => spofs,
            "count" => length(spofs),
            "coverage" => Map.get(report, "coverage"),
-           "truncated" => Map.get(report, "nodes_truncated") == true or length(raw_nodes) > limit
+           "truncated" => Map.get(report, "nodes_truncated") == true
          }}
 
       {:error, :empty_egress_scope} ->
@@ -296,6 +295,9 @@ defmodule ServiceRadarWebNG.Api.Access do
 
   defp map_horizon_egress_error(:not_configured), do: {:error, "horizon_not_configured"}
   defp map_horizon_egress_error(:endpoint_unavailable), do: {:error, "horizon_endpoint_unavailable"}
+  defp map_horizon_egress_error(:seed_outside_egress_scope), do: {:error, "seed_outside_egress_scope"}
+  defp map_horizon_egress_error(:empty_egress_scope), do: {:error, "empty_egress_scope"}
+  defp map_horizon_egress_error(:egress_scope_unavailable), do: {:error, "egress_scope_unavailable"}
   defp map_horizon_egress_error(:invalid_body), do: {:error, "invalid seed"}
   defp map_horizon_egress_error(:invalid_upstream_url), do: {:error, "horizon_endpoint_unavailable"}
   defp map_horizon_egress_error(:upstream_timeout), do: {:error, "horizon_endpoint_unavailable"}

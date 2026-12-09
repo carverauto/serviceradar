@@ -2084,6 +2084,103 @@ defmodule ServiceRadarWebNGWeb.Api.HorizonProxyControllerTest do
         refute_received {:upstream_request, _}
       end
     end
+
+    test "rejects customer-cone seed outside deployment egress scope with 422", %{
+      events_scope: events_scope
+    } do
+      conn =
+        call_proxy(:post, "/api/horizon/v1/egress/customer-cone", events_scope, %{
+          "seed" => "asn:64599",
+          "max_hops" => 3,
+          "limit" => 20
+        })
+
+      assert json_response(conn, 422) == %{"error" => "seed_outside_egress_scope"}
+      refute_received {:upstream_request, _}
+    end
+
+    test "returns 503 when Horizon is not configured without loading egress scope", %{
+      events_scope: events_scope
+    } do
+      stub_upstream({:error, :not_configured})
+
+      Application.put_env(:serviceradar_web_ng, :horizon_egress_scope_loader, fn ->
+        send(self(), :egress_scope_loaded)
+        %{asns: [64_500]}
+      end)
+
+      conn = call_proxy(:post, "/api/horizon/v1/egress/status", events_scope, %{})
+
+      assert json_response(conn, 503) == %{"error" => "horizon_not_configured"}
+      refute_received :egress_scope_loaded
+      refute_received {:upstream_request, _}
+    end
+
+    test "returns 503 when egress scope loading fails", %{events_scope: events_scope} do
+      Application.put_env(:serviceradar_web_ng, :horizon_egress_scope_loader, fn ->
+        {:error, :cnpg_unavailable}
+      end)
+
+      capture_log(fn ->
+        for path <- [
+              "/api/horizon/v1/egress/status",
+              "/api/horizon/v1/egress/shared-fate",
+              "/api/horizon/v1/egress/customer-cone"
+            ] do
+          conn = call_proxy(:post, path, events_scope, %{})
+          assert json_response(conn, 503) == %{"error" => "egress_scope_unavailable"}
+          refute_received {:upstream_request, _}
+        end
+      end)
+    end
+
+    test "applies caller limit to shared-fate response nodes and sets nodes_truncated", %{
+      events_scope: events_scope
+    } do
+      nodes = [
+        %{"id" => "ixp:1", "kind" => "IXP"},
+        %{"id" => "ixp:2", "kind" => "IXP"},
+        %{"id" => "ixp:3", "kind" => "IXP"}
+      ]
+
+      stub_http_client(fn req_opts ->
+        send(self(), {:upstream_request, req_opts})
+
+        {:ok,
+         %Req.Response{
+           status: 200,
+           headers: %{"content-type" => ["application/json"]},
+           body:
+             Jason.encode!(%{
+               "coverage" => "complete",
+               "nodes_truncated" => false,
+               "nodes" => nodes
+             })
+         }}
+      end)
+
+      truncated_conn =
+        call_proxy(:post, "/api/horizon/v1/egress/shared-fate", events_scope, %{"limit" => 2})
+
+      assert json_response(truncated_conn, 200) == %{
+               "coverage" => "complete",
+               "nodes_truncated" => true,
+               "nodes" => Enum.take(nodes, 2)
+             }
+
+      assert_receive {:upstream_request, _}
+
+      untruncated_conn =
+        call_proxy(:post, "/api/horizon/v1/egress/shared-fate", events_scope, %{"limit" => 5})
+
+      assert json_response(untruncated_conn, 200) == %{
+               "coverage" => "complete",
+               "nodes_truncated" => false,
+               "nodes" => nodes
+             }
+
+      assert_receive {:upstream_request, _}
+    end
   end
 
   defp dispatch_router(method, full_path, scope, body_params \\ nil, accept \\ "application/json") do
