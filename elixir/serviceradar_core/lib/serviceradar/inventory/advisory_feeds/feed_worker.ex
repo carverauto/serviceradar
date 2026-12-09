@@ -784,6 +784,7 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.FeedWorker do
         :helper_args_prefix,
         :runner,
         :port_timeout_ms,
+        :credit_frames,
         :provider,
         :feed_key
       ])
@@ -803,15 +804,38 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.FeedWorker do
       generation = Loader.next_generation(provider, feed_key)
 
       with_comparison_table(provider, feed_key, fn existing_state ->
-        load_prepared_ubuntu(snapshot, acquired, provider, feed_key, generation, existing_state)
+        load_prepared_ubuntu(
+          snapshot,
+          acquired,
+          provider,
+          feed_key,
+          generation,
+          existing_state,
+          opts
+        )
       end)
     end
   end
 
   def load_ubuntu_snapshot(_acquired, _opts), do: {:error, :invalid_ubuntu_acquired_pair}
 
-  defp load_prepared_ubuntu(snapshot, acquired, provider, feed_key, generation, existing_state) do
+  @ubuntu_default_chunk_size 200
+  @ubuntu_default_chunk_bytes 2 * 1_024 * 1_024
+  @ubuntu_default_chunk_pause_ms 20
+  @ubuntu_progress_every_chunks 25
+
+  defp load_prepared_ubuntu(
+         snapshot,
+         acquired,
+         provider,
+         feed_key,
+         generation,
+         existing_state,
+         opts
+       ) do
     normalization_version = Parsers.Ubuntu.normalization_version()
+    load_started = System.monotonic_time(:millisecond)
+    total_cves = snapshot.completeness.source_objects_seen
 
     existing_count =
       Loader.comparable_count(feed_key, existing_state,
@@ -828,7 +852,7 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.FeedWorker do
       Map.update!(snapshot.completeness, :validation, fn validation ->
         Map.put(validation, "publication", %{
           "complete" => true,
-          "count" => snapshot.completeness.source_objects_seen,
+          "count" => total_cves,
           "generation_provenance" => acquired.generation_provenance,
           "osv" => acquired.artifacts.osv,
           "vex" => acquired.artifacts.vex,
@@ -836,14 +860,31 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.FeedWorker do
         })
       end)
 
+    on_chunk_flushed = fn progress ->
+      if rem(progress.chunks_flushed, @ubuntu_progress_every_chunks) == 0 do
+        Logger.info(
+          "advisory_feeds: #{feed_key} load progress " <>
+            "(chunks=#{progress.chunks_flushed}, seen=#{progress.source_objects_seen}/#{total_cves}, " <>
+            "upserted=#{progress.advisories_upserted}, skipped=#{progress.advisories_skipped}, " <>
+            "products=#{progress.products_upserted}, sets=#{progress.product_sets_upserted}, " <>
+            "assertions=#{progress.assertions_upserted}, " <>
+            "elapsed_ms=#{System.monotonic_time(:millisecond) - load_started})"
+        )
+      end
+    end
+
     with {:ok, result} <-
            Loader.load_and_finalize(records,
              provider: provider,
              feed_key: feed_key,
              generation: generation,
              existing_state: existing_state,
-             normalization_version: Parsers.Ubuntu.normalization_version(),
-             completeness: completeness
+             normalization_version: normalization_version,
+             completeness: completeness,
+             chunk_size: Keyword.get(opts, :chunk_size, @ubuntu_default_chunk_size),
+             chunk_bytes: Keyword.get(opts, :chunk_bytes, @ubuntu_default_chunk_bytes),
+             chunk_pause_ms: Keyword.get(opts, :chunk_pause_ms, @ubuntu_default_chunk_pause_ms),
+             on_chunk_flushed: on_chunk_flushed
            ) do
       {:ok, warn_if_guard_inert(feed_key, existing_count, result)}
     end

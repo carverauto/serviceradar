@@ -7,6 +7,7 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.UbuntuAdapter do
   @cve ~r/^CVE-\d{4}-\d{4,}$/
   @sha256 ~r/^[0-9a-f]{64}$/
   @default_helper "/usr/local/bin/serviceradar-ubuntu-feed-merge"
+  @default_credit_frames 32
   @port_timeout 600_000
   @manifest_cap 32 * 1_024 * 1_024
   # Mirrors the Go protocol's explicit per-advisory projection bound.
@@ -225,6 +226,7 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.UbuntuAdapter do
 
   defp prepared_records(acquired, helper, manifest, opts) do
     timeout = Keyword.get(opts, :port_timeout_ms, @port_timeout)
+    credit_frames = Keyword.get(opts, :credit_frames, @default_credit_frames)
 
     parser_opts =
       opts
@@ -238,14 +240,30 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.UbuntuAdapter do
 
     Stream.resource(
       fn ->
-        initial_stream_state(acquired, helper, manifest, parser_opts, args_prefix, timeout)
+        initial_stream_state(
+          acquired,
+          helper,
+          manifest,
+          parser_opts,
+          args_prefix,
+          timeout,
+          credit_frames
+        )
       end,
       &next_port_record/1,
       &close_port/1
     )
   end
 
-  defp initial_stream_state(acquired, helper, manifest, parser_opts, args_prefix, timeout) do
+  defp initial_stream_state(
+         acquired,
+         helper,
+         manifest,
+         parser_opts,
+         args_prefix,
+         timeout,
+         credit_frames
+       ) do
     expected_cves =
       (Enum.map(manifest["osv"]["refs"], & &1["cve"]) ++
          Enum.map(manifest["vex"]["refs"], & &1["cve"]))
@@ -254,6 +272,7 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.UbuntuAdapter do
       |> List.to_tuple()
 
     validation_context = Ubuntu.new_validation_context()
+    stream_args = stream_args(acquired.prepared_dir, credit_frames)
 
     port =
       try do
@@ -262,7 +281,7 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.UbuntuAdapter do
           :exit_status,
           :use_stdio,
           {:packet, 4},
-          {:args, args_prefix ++ ["stream", "--prepared-dir", acquired.prepared_dir]}
+          {:args, args_prefix ++ stream_args}
         ])
       rescue
         error ->
@@ -278,12 +297,56 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.UbuntuAdapter do
       opts: parser_opts,
       expected_cves: expected_cves,
       record_count: 0,
+      credit_frames: credit_frames,
+      credit_batch: max(div(credit_frames, 2), 1),
+      ungranted_frames: 0,
       validation_context: validation_context,
       counters: Map.new(@counter_keys, &{&1, 0}),
       wire_bytes: 0,
       wire_frames: 0,
       max_frame_bytes: 0
     }
+  end
+
+  defp stream_args(prepared_dir, credit_frames)
+       when is_integer(credit_frames) and credit_frames > 0 do
+    [
+      "stream",
+      "--prepared-dir",
+      prepared_dir,
+      "--credit-frames",
+      Integer.to_string(credit_frames)
+    ]
+  end
+
+  defp stream_args(prepared_dir, _credit_frames) do
+    ["stream", "--prepared-dir", prepared_dir]
+  end
+
+  defp maybe_replenish_credits(%{credit_frames: credit_frames} = state)
+       when not is_integer(credit_frames) or credit_frames <= 0, do: state
+
+  defp maybe_replenish_credits(
+         %{port: port, credit_batch: batch, ungranted_frames: ungranted} = state
+       ) do
+    ungranted = ungranted + 1
+
+    if ungranted >= batch do
+      send_credit_grant(port, ungranted)
+      %{state | ungranted_frames: 0}
+    else
+      %{state | ungranted_frames: ungranted}
+    end
+  end
+
+  defp send_credit_grant(port, grant) when is_integer(grant) and grant > 0 do
+    if Port.info(port) do
+      Port.command(port, <<grant::32-big>>)
+    end
+
+    :ok
+  rescue
+    ArgumentError -> :ok
   end
 
   defp next_port_record(%{port: port, timeout: timeout} = state) do
@@ -303,6 +366,7 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.UbuntuAdapter do
               |> Map.put(:record_count, state.record_count + 1)
               |> Map.put(:validation_context, context)
               |> Map.put(:counters, add_counters(state.counters, counters))
+              |> maybe_replenish_credits()
 
             {[{:ok, record}], next}
 

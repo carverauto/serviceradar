@@ -3,8 +3,8 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"io"
+	"strconv"
 	"strings"
 )
 
@@ -19,6 +19,7 @@ const (
 	maxJSONObjectFields      = 4 << 10
 	maxJSONStoredFields      = 64 << 10
 	maxJSONStoredFieldBytes  = 8 << 20
+	inlineContainerFields    = 16
 	fieldSeparator           = "\x00"
 	osvDocumentFields        = "id\x00details\x00aliases\x00upstream\x00related\x00severity\x00published\x00modified\x00withdrawn\x00affected\x00references"
 	osvAffectedFields        = "package\x00ranges\x00versions\x00ecosystem_specific"
@@ -71,7 +72,8 @@ type vexMetadataFields struct {
 }
 
 type structuralPreflight struct {
-	decoder          *json.Decoder
+	raw              []byte
+	pos              int
 	limits           projectionLimits
 	tokens           int64
 	nesting          int
@@ -82,18 +84,23 @@ type structuralPreflight struct {
 }
 
 type jsonContainer struct {
-	delimiter  json.Delim
-	fields     map[string]struct{}
-	fieldBytes int64
+	delimiter    byte
+	hasElements  bool
+	inlineFields [inlineContainerFields][]byte
+	inlineCount  int
+	fields       map[string]struct{}
+	fieldBytes   int64
 }
 
 func preflightDocumentStructure(kind, cve string, raw []byte, limits projectionLimits) (documentStructure, error) {
 	if limits.logicalProducts <= 0 || limits.assertions <= 0 || limits.jsonTokens <= 0 || limits.jsonNesting <= 0 {
 		return documentStructure{}, newDiagnostic("invalid projection limits")
 	}
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-	preflight := &structuralPreflight{decoder: decoder, limits: limits}
+	preflight := structuralPreflight{
+		raw:        raw,
+		limits:     limits,
+		containers: make([]jsonContainer, 0, 16),
+	}
 	var structure documentStructure
 	var err error
 	switch kind {
@@ -116,41 +123,86 @@ func preflightDocumentStructure(kind, cve string, raw []byte, limits projectionL
 	return structure, nil
 }
 
-func (preflight *structuralPreflight) nextToken() (json.Token, error) {
-	if preflight.tokens >= preflight.limits.jsonTokens {
-		return nil, newDiagnostic("JSON token cap exceeded")
+func (preflight *structuralPreflight) skipWhitespace() {
+	raw := preflight.raw
+	i := preflight.pos
+	n := len(raw)
+	for i < n {
+		switch raw[i] {
+		case ' ', '\t', '\r', '\n':
+			i++
+		default:
+			preflight.pos = i
+			return
+		}
 	}
-	token, err := preflight.decoder.Token()
-	if err != nil {
-		return nil, err
+	preflight.pos = i
+}
+
+func (preflight *structuralPreflight) reserveToken() error {
+	if preflight.tokens >= preflight.limits.jsonTokens {
+		return newDiagnostic("JSON token cap exceeded")
 	}
 	preflight.tokens++
-	return token, nil
+	return nil
 }
 
 func (preflight *structuralPreflight) finish() error {
-	_, err := preflight.decoder.Token()
-	if errors.Is(err, io.EOF) {
+	preflight.skipWhitespace()
+	if preflight.pos == len(preflight.raw) {
 		return nil
-	}
-	if err != nil {
-		return err
 	}
 	return newDiagnostic("multiple JSON values")
 }
 
-func (preflight *structuralPreflight) startContainer(want json.Delim, allowNull bool) (bool, error) {
-	token, err := preflight.nextToken()
-	if err != nil {
-		return false, err
+// hasMore checks if the current container has another element/field, consuming
+// the separating comma when needed.
+func (preflight *structuralPreflight) hasMore(closeDelim byte) (bool, error) {
+	preflight.skipWhitespace()
+	if preflight.pos >= len(preflight.raw) {
+		return false, io.ErrUnexpectedEOF
 	}
-	if token == nil && allowNull {
+	c := preflight.raw[preflight.pos]
+	container := &preflight.containers[len(preflight.containers)-1]
+	if c == closeDelim {
 		return false, nil
 	}
-	delimiter, ok := token.(json.Delim)
-	if !ok || delimiter != want {
+	if container.hasElements {
+		if c != ',' {
+			return false, newDiagnostic("invalid JSON structure")
+		}
+		preflight.pos++
+		preflight.skipWhitespace()
+		if preflight.pos >= len(preflight.raw) {
+			return false, io.ErrUnexpectedEOF
+		}
+		if preflight.raw[preflight.pos] == closeDelim {
+			return false, newDiagnostic("invalid JSON structure")
+		}
+	}
+	container.hasElements = true
+	return true, nil
+}
+
+func (preflight *structuralPreflight) startContainer(want byte, allowNull bool) (bool, error) {
+	preflight.skipWhitespace()
+	if preflight.pos >= len(preflight.raw) {
+		return false, io.EOF
+	}
+	c := preflight.raw[preflight.pos]
+	if c == 'n' && allowNull {
+		if err := preflight.consumeNull(); err != nil {
+			return false, err
+		}
+		return false, nil
+	}
+	if c != want {
 		return false, newDiagnostic("invalid JSON structure")
 	}
+	if err := preflight.reserveToken(); err != nil {
+		return false, err
+	}
+	preflight.pos++
 	if preflight.nesting >= preflight.limits.jsonNesting {
 		return false, newDiagnostic("JSON nesting cap exceeded")
 	}
@@ -159,131 +211,327 @@ func (preflight *structuralPreflight) startContainer(want json.Delim, allowNull 
 	return true, nil
 }
 
-func (preflight *structuralPreflight) finishContainer(want json.Delim) error {
-	token, err := preflight.nextToken()
-	if err != nil {
-		return err
+func (preflight *structuralPreflight) finishContainer(want byte) error {
+	preflight.skipWhitespace()
+	if preflight.pos >= len(preflight.raw) {
+		return io.ErrUnexpectedEOF
 	}
-	delimiter, ok := token.(json.Delim)
-	if !ok || delimiter != want {
+	if preflight.raw[preflight.pos] != want {
 		return newDiagnostic("invalid JSON structure")
 	}
+	if err := preflight.reserveToken(); err != nil {
+		return err
+	}
+	preflight.pos++
 	if preflight.nesting <= 0 || len(preflight.containers) != preflight.nesting || preflight.containers[len(preflight.containers)-1].delimiter != matchingOpenDelimiter(want) {
 		return newDiagnostic("invalid JSON structure")
 	}
 	last := len(preflight.containers) - 1
-	container := preflight.containers[last]
-	fieldCount := int64(len(container.fields))
+	container := &preflight.containers[last]
+	fieldCount := int64(container.inlineCount + len(container.fields))
 	if preflight.storedFields < fieldCount || container.fieldBytes < 0 || preflight.storedFieldBytes < container.fieldBytes {
 		return newDiagnostic("invalid JSON field storage accounting")
 	}
 	preflight.storedFields -= fieldCount
 	preflight.storedFieldBytes -= container.fieldBytes
 	preflight.nesting--
-	preflight.containers[last] = jsonContainer{}
+	*container = jsonContainer{}
 	preflight.containers = preflight.containers[:last]
 	return nil
 }
 
-func matchingOpenDelimiter(close json.Delim) json.Delim {
+func matchingOpenDelimiter(close byte) byte {
 	if close == '}' {
 		return '{'
 	}
 	return '['
 }
 
-func (preflight *structuralPreflight) nextFieldName() (string, error) {
-	token, err := preflight.nextToken()
+// scanStringBytes scans a JSON string token starting at preflight.pos (which must
+// point to '"'). For unescaped ASCII strings (the overwhelmingly common case), it
+// returns a zero-copy slice into preflight.raw. For strings containing escapes or
+// non-ASCII bytes, it decodes via json.Unmarshal for exact encoding/json parity.
+func (preflight *structuralPreflight) scanStringBytes() ([]byte, error) {
+	if err := preflight.reserveToken(); err != nil {
+		return nil, err
+	}
+	raw := preflight.raw
+	start := preflight.pos
+	if start >= len(raw) || raw[start] != '"' {
+		return nil, newDiagnostic("invalid JSON string")
+	}
+	i := start + 1
+	n := len(raw)
+	needsDecode := false
+	for i < n {
+		c := raw[i]
+		if c == '"' {
+			preflight.pos = i + 1
+			if !needsDecode {
+				return raw[start+1 : i], nil
+			}
+			var decoded string
+			if err := json.Unmarshal(raw[start:i+1], &decoded); err != nil {
+				return nil, err
+			}
+			return []byte(decoded), nil
+		}
+		if c == '\\' {
+			needsDecode = true
+			i += 2
+			continue
+		}
+		if c < 0x20 {
+			return nil, newDiagnostic("invalid JSON string")
+		}
+		if c >= 0x80 {
+			needsDecode = true
+		}
+		i++
+	}
+	return nil, io.ErrUnexpectedEOF
+}
+
+func (preflight *structuralPreflight) consumeNull() error {
+	if err := preflight.reserveToken(); err != nil {
+		return err
+	}
+	if preflight.pos+4 > len(preflight.raw) ||
+		preflight.raw[preflight.pos] != 'n' ||
+		preflight.raw[preflight.pos+1] != 'u' ||
+		preflight.raw[preflight.pos+2] != 'l' ||
+		preflight.raw[preflight.pos+3] != 'l' {
+		return newDiagnostic("invalid JSON structure")
+	}
+	preflight.pos += 4
+	return nil
+}
+
+func (preflight *structuralPreflight) consumeBool() error {
+	if err := preflight.reserveToken(); err != nil {
+		return err
+	}
+	rem := preflight.raw[preflight.pos:]
+	if len(rem) >= 4 && rem[0] == 't' && rem[1] == 'r' && rem[2] == 'u' && rem[3] == 'e' {
+		preflight.pos += 4
+		return nil
+	}
+	if len(rem) >= 5 && rem[0] == 'f' && rem[1] == 'a' && rem[2] == 'l' && rem[3] == 's' && rem[4] == 'e' {
+		preflight.pos += 5
+		return nil
+	}
+	return newDiagnostic("invalid JSON structure")
+}
+
+func (preflight *structuralPreflight) scanNumberBytes() ([]byte, error) {
+	if err := preflight.reserveToken(); err != nil {
+		return nil, err
+	}
+	raw := preflight.raw
+	start := preflight.pos
+	i := start
+	n := len(raw)
+	if i < n && raw[i] == '-' {
+		i++
+	}
+	if i >= n {
+		return nil, newDiagnostic("invalid JSON number")
+	}
+	if raw[i] == '0' {
+		i++
+	} else if raw[i] >= '1' && raw[i] <= '9' {
+		i++
+		for i < n && raw[i] >= '0' && raw[i] <= '9' {
+			i++
+		}
+	} else {
+		return nil, newDiagnostic("invalid JSON number")
+	}
+	if i < n && raw[i] == '.' {
+		i++
+		if i >= n || raw[i] < '0' || raw[i] > '9' {
+			return nil, newDiagnostic("invalid JSON number")
+		}
+		for i < n && raw[i] >= '0' && raw[i] <= '9' {
+			i++
+		}
+	}
+	if i < n && (raw[i] == 'e' || raw[i] == 'E') {
+		i++
+		if i < n && (raw[i] == '+' || raw[i] == '-') {
+			i++
+		}
+		if i >= n || raw[i] < '0' || raw[i] > '9' {
+			return nil, newDiagnostic("invalid JSON number")
+		}
+		for i < n && raw[i] >= '0' && raw[i] <= '9' {
+			i++
+		}
+	}
+	preflight.pos = i
+	return raw[start:i], nil
+}
+
+func (preflight *structuralPreflight) nextFieldNameBytes() ([]byte, error) {
+	preflight.skipWhitespace()
+	if preflight.pos >= len(preflight.raw) {
+		return nil, io.ErrUnexpectedEOF
+	}
+	if preflight.raw[preflight.pos] != '"' {
+		return nil, newDiagnostic("invalid JSON object field")
+	}
+	field, err := preflight.scanStringBytes()
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	field, ok := token.(string)
-	if !ok {
-		return "", newDiagnostic("invalid JSON object field")
+	preflight.skipWhitespace()
+	if preflight.pos >= len(preflight.raw) || preflight.raw[preflight.pos] != ':' {
+		return nil, newDiagnostic("invalid JSON structure")
 	}
+	preflight.pos++
 	if len(field) > maxJSONFieldBytes {
-		return "", newDiagnostic("JSON object field cap exceeded")
+		return nil, newDiagnostic("JSON object field cap exceeded")
 	}
 	if preflight.nesting <= 0 || len(preflight.containers) != preflight.nesting {
-		return "", newDiagnostic("JSON object field outside object")
+		return nil, newDiagnostic("JSON object field outside object")
 	}
 	container := &preflight.containers[len(preflight.containers)-1]
 	if container.delimiter != '{' {
-		return "", newDiagnostic("JSON object field outside object")
-	}
-	if _, exists := container.fields[field]; exists {
-		return "", diagnosticf("duplicate JSON field %q", field)
-	}
-	if len(container.fields) >= maxJSONObjectFields || preflight.storedFields >= maxJSONStoredFields || int64(len(field)) > maxJSONStoredFieldBytes-preflight.storedFieldBytes {
-		return "", newDiagnostic("JSON object field storage cap exceeded")
+		return nil, newDiagnostic("JSON object field outside object")
 	}
 	if container.fields == nil {
-		container.fields = make(map[string]struct{})
+		for i := 0; i < container.inlineCount; i++ {
+			if bytes.Equal(container.inlineFields[i], field) {
+				return nil, diagnosticf("duplicate JSON field %q", string(field))
+			}
+		}
+		if container.inlineCount >= maxJSONObjectFields || preflight.storedFields >= maxJSONStoredFields || int64(len(field)) > maxJSONStoredFieldBytes-preflight.storedFieldBytes {
+			return nil, newDiagnostic("JSON object field storage cap exceeded")
+		}
+		if container.inlineCount < inlineContainerFields {
+			container.inlineFields[container.inlineCount] = field
+			container.inlineCount++
+		} else {
+			container.fields = make(map[string]struct{}, inlineContainerFields*2)
+			for i := 0; i < container.inlineCount; i++ {
+				container.fields[string(container.inlineFields[i])] = struct{}{}
+			}
+			container.inlineCount = 0
+			container.fields[string(field)] = struct{}{}
+		}
+	} else {
+		if _, exists := container.fields[string(field)]; exists {
+			return nil, diagnosticf("duplicate JSON field %q", string(field))
+		}
+		if len(container.fields) >= maxJSONObjectFields || preflight.storedFields >= maxJSONStoredFields || int64(len(field)) > maxJSONStoredFieldBytes-preflight.storedFieldBytes {
+			return nil, newDiagnostic("JSON object field storage cap exceeded")
+		}
+		container.fields[string(field)] = struct{}{}
 	}
-	container.fields[field] = struct{}{}
 	container.fieldBytes += int64(len(field))
 	preflight.storedFields++
 	preflight.storedFieldBytes += int64(len(field))
 	return field, nil
 }
 
-func canonicalField(field, known string) (string, error) {
-	noncanonical := false
+func canonicalFieldBytes(field []byte, known string) (string, error) {
+	rem := known
 	for {
-		candidate, remainder, found := strings.Cut(known, fieldSeparator)
-		if field == candidate {
+		candidate, next, found := strings.Cut(rem, fieldSeparator)
+		if len(field) == len(candidate) && bytesEqualString(field, candidate) {
 			return candidate, nil
 		}
-		noncanonical = noncanonical || strings.EqualFold(field, candidate)
 		if !found {
 			break
 		}
-		known = remainder
+		rem = next
 	}
-	if noncanonical {
-		return "", diagnosticf("noncanonical JSON field %q", field)
+	// Slow path: check case-insensitive match to reject noncanonical spellings.
+	fieldStr := string(field)
+	rem = known
+	for {
+		candidate, next, found := strings.Cut(rem, fieldSeparator)
+		if strings.EqualFold(fieldStr, candidate) {
+			return "", diagnosticf("noncanonical JSON field %q", fieldStr)
+		}
+		if !found {
+			break
+		}
+		rem = next
 	}
 	return "", nil
 }
 
-func (preflight *structuralPreflight) skipValue() error {
-	token, err := preflight.nextToken()
-	if err != nil {
-		return err
+func bytesEqualString(b []byte, s string) bool {
+	if len(b) != len(s) {
+		return false
 	}
-	return preflight.skipStartedValue(token)
+	for i := 0; i < len(b); i++ {
+		if b[i] != s[i] {
+			return false
+		}
+	}
+	return true
 }
 
-func (preflight *structuralPreflight) skipStartedValue(token json.Token) error {
-	delimiter, ok := token.(json.Delim)
-	if !ok {
-		return nil
+func (preflight *structuralPreflight) skipValue() error {
+	preflight.skipWhitespace()
+	if preflight.pos >= len(preflight.raw) {
+		return io.ErrUnexpectedEOF
 	}
-	var closeDelimiter json.Delim
-	switch delimiter {
+	switch preflight.raw[preflight.pos] {
 	case '{':
-		closeDelimiter = '}'
-	case '[':
-		closeDelimiter = ']'
-	default:
-		return newDiagnostic("invalid JSON structure")
-	}
-	if preflight.nesting >= preflight.limits.jsonNesting {
-		return newDiagnostic("JSON nesting cap exceeded")
-	}
-	preflight.nesting++
-	preflight.containers = append(preflight.containers, jsonContainer{delimiter: delimiter})
-	for preflight.decoder.More() {
-		if delimiter == '{' {
-			if _, err := preflight.nextFieldName(); err != nil {
+		started, err := preflight.startContainer('{', false)
+		if err != nil || !started {
+			return err
+		}
+		for {
+			more, err := preflight.hasMore('}')
+			if err != nil {
+				return err
+			}
+			if !more {
+				break
+			}
+			if _, err := preflight.nextFieldNameBytes(); err != nil {
+				return err
+			}
+			if err := preflight.skipValue(); err != nil {
 				return err
 			}
 		}
-		if err := preflight.skipValue(); err != nil {
+		return preflight.finishContainer('}')
+	case '[':
+		started, err := preflight.startContainer('[', false)
+		if err != nil || !started {
 			return err
 		}
+		for {
+			more, err := preflight.hasMore(']')
+			if err != nil {
+				return err
+			}
+			if !more {
+				break
+			}
+			if err := preflight.skipValue(); err != nil {
+				return err
+			}
+		}
+		return preflight.finishContainer(']')
+	case '"':
+		_, err := preflight.scanStringBytes()
+		return err
+	case 't', 'f':
+		return preflight.consumeBool()
+	case 'n':
+		return preflight.consumeNull()
+	case '-', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
+		_, err := preflight.scanNumberBytes()
+		return err
+	default:
+		return newDiagnostic("invalid JSON structure")
 	}
-	return preflight.finishContainer(closeDelimiter)
 }
 
 func (preflight *structuralPreflight) scanCappedArray(allowNull bool, limit int64, capError string, scanElement func() error) (int64, error) {
@@ -292,7 +540,14 @@ func (preflight *structuralPreflight) scanCappedArray(allowNull bool, limit int6
 		return 0, err
 	}
 	var count int64
-	for preflight.decoder.More() {
+	for {
+		more, err := preflight.hasMore(']')
+		if err != nil {
+			return 0, err
+		}
+		if !more {
+			break
+		}
 		if limit < 0 || count >= limit {
 			return 0, newDiagnostic(capError)
 		}
@@ -314,8 +569,7 @@ func (preflight *structuralPreflight) scanCappedArray(allowNull bool, limit int6
 
 func (preflight *structuralPreflight) scanBoundedStringArray(allowNull bool, countLimit int64, countError string, stringLimit int, stringError string) (int64, error) {
 	return preflight.scanCappedArray(allowNull, countLimit, countError, func() error {
-		_, err := preflight.readBoundedString(stringLimit, stringError)
-		return err
+		return preflight.checkBoundedString(stringLimit, stringError)
 	})
 }
 
@@ -333,12 +587,19 @@ func (preflight *structuralPreflight) scanOSVDocument() (string, error) {
 		return "", err
 	}
 	id := ""
-	for preflight.decoder.More() {
-		field, err := preflight.nextFieldName()
+	for {
+		more, err := preflight.hasMore('}')
 		if err != nil {
 			return "", err
 		}
-		field, err = canonicalField(field, osvDocumentFields)
+		if !more {
+			break
+		}
+		rawField, err := preflight.nextFieldNameBytes()
+		if err != nil {
+			return "", err
+		}
+		field, err := canonicalFieldBytes(rawField, osvDocumentFields)
 		if err != nil {
 			return "", err
 		}
@@ -346,7 +607,7 @@ func (preflight *structuralPreflight) scanOSVDocument() (string, error) {
 		case "id":
 			id, err = preflight.readBoundedString(maxEvidenceBytes, "OSV identity component cap exceeded")
 		case "details":
-			_, err = preflight.readBoundedString(maxDescriptionBytes, "OSV description cap exceeded")
+			err = preflight.checkBoundedString(maxDescriptionBytes, "OSV description cap exceeded")
 		case "aliases", "upstream", "related":
 			_, err = preflight.scanBoundedStringArray(true, maxReferences, "OSV identity-reference cap exceeded", maxEvidenceBytes, "OSV identity-reference component cap exceeded")
 		case "severity":
@@ -354,7 +615,7 @@ func (preflight *structuralPreflight) scanOSVDocument() (string, error) {
 		case "references":
 			_, err = preflight.scanCappedArray(true, maxReferences, "OSV reference cap exceeded", preflight.scanOSVReference)
 		case "published", "modified", "withdrawn":
-			_, err = preflight.readBoundedString(maxEvidenceBytes, "OSV timestamp component cap exceeded")
+			err = preflight.checkBoundedString(maxEvidenceBytes, "OSV timestamp component cap exceeded")
 		case "affected":
 			_, err = preflight.scanCappedArray(true, preflight.limits.assertions, "assertion cap exceeded", preflight.scanOSVAffected)
 		default:
@@ -375,12 +636,19 @@ func (preflight *structuralPreflight) scanOSVAffected() error {
 	if err != nil || !started {
 		return err
 	}
-	for preflight.decoder.More() {
-		field, err := preflight.nextFieldName()
+	for {
+		more, err := preflight.hasMore('}')
 		if err != nil {
 			return err
 		}
-		field, err = canonicalField(field, osvAffectedFields)
+		if !more {
+			break
+		}
+		rawField, err := preflight.nextFieldNameBytes()
+		if err != nil {
+			return err
+		}
+		field, err := canonicalFieldBytes(rawField, osvAffectedFields)
 		if err != nil {
 			return err
 		}
@@ -408,19 +676,26 @@ func (preflight *structuralPreflight) scanOSVPackage() error {
 	if err != nil || !started {
 		return err
 	}
-	for preflight.decoder.More() {
-		field, err := preflight.nextFieldName()
+	for {
+		more, err := preflight.hasMore('}')
 		if err != nil {
 			return err
 		}
-		field, err = canonicalField(field, osvPackageFields)
+		if !more {
+			break
+		}
+		rawField, err := preflight.nextFieldNameBytes()
+		if err != nil {
+			return err
+		}
+		field, err := canonicalFieldBytes(rawField, osvPackageFields)
 		if err != nil {
 			return err
 		}
 		if field == "" {
 			err = preflight.skipValue()
 		} else {
-			_, err = preflight.readBoundedString(maxPURLBytes, "OSV product component cap exceeded")
+			err = preflight.checkBoundedString(maxPURLBytes, "OSV product component cap exceeded")
 		}
 		if err != nil {
 			return err
@@ -434,12 +709,19 @@ func (preflight *structuralPreflight) scanOSVRange() error {
 	if err != nil || !started {
 		return err
 	}
-	for preflight.decoder.More() {
-		field, err := preflight.nextFieldName()
+	for {
+		more, err := preflight.hasMore('}')
 		if err != nil {
 			return err
 		}
-		field, err = canonicalField(field, osvRangeFields)
+		if !more {
+			break
+		}
+		rawField, err := preflight.nextFieldNameBytes()
+		if err != nil {
+			return err
+		}
+		field, err := canonicalFieldBytes(rawField, osvRangeFields)
 		if err != nil {
 			return err
 		}
@@ -447,7 +729,7 @@ func (preflight *structuralPreflight) scanOSVRange() error {
 		case "events":
 			_, err = preflight.scanCappedArray(true, maxOSVRangeEvents, "OSV range event cap exceeded", preflight.scanOSVEvent)
 		case "type":
-			_, err = preflight.readBoundedString(maxEvidenceBytes, "OSV range component cap exceeded")
+			err = preflight.checkBoundedString(maxEvidenceBytes, "OSV range component cap exceeded")
 		default:
 			err = preflight.skipValue()
 		}
@@ -464,15 +746,22 @@ func (preflight *structuralPreflight) scanOSVEvent() error {
 		return err
 	}
 	fields := 0
-	for preflight.decoder.More() {
+	for {
+		more, err := preflight.hasMore('}')
+		if err != nil {
+			return err
+		}
+		if !more {
+			break
+		}
 		if fields >= maxOSVEventFields {
 			return newDiagnostic("OSV range event field cap exceeded")
 		}
 		fields++
-		if _, err := preflight.nextFieldName(); err != nil {
+		if _, err := preflight.nextFieldNameBytes(); err != nil {
 			return err
 		}
-		if _, err := preflight.readBoundedString(maxPURLBytes, "OSV product component cap exceeded"); err != nil {
+		if err := preflight.checkBoundedString(maxPURLBytes, "OSV product component cap exceeded"); err != nil {
 			return err
 		}
 	}
@@ -484,12 +773,19 @@ func (preflight *structuralPreflight) scanOSVEcosystemSpecific() error {
 	if err != nil || !started {
 		return err
 	}
-	for preflight.decoder.More() {
-		field, err := preflight.nextFieldName()
+	for {
+		more, err := preflight.hasMore('}')
 		if err != nil {
 			return err
 		}
-		field, err = canonicalField(field, osvEcosystemFields)
+		if !more {
+			break
+		}
+		rawField, err := preflight.nextFieldNameBytes()
+		if err != nil {
+			return err
+		}
+		field, err := canonicalFieldBytes(rawField, osvEcosystemFields)
 		if err != nil {
 			return err
 		}
@@ -515,19 +811,26 @@ func (preflight *structuralPreflight) scanOSVBinary() error {
 	if err != nil || !started {
 		return err
 	}
-	for preflight.decoder.More() {
-		field, err := preflight.nextFieldName()
+	for {
+		more, err := preflight.hasMore('}')
 		if err != nil {
 			return err
 		}
-		field, err = canonicalField(field, osvBinaryFields)
+		if !more {
+			break
+		}
+		rawField, err := preflight.nextFieldNameBytes()
+		if err != nil {
+			return err
+		}
+		field, err := canonicalFieldBytes(rawField, osvBinaryFields)
 		if err != nil {
 			return err
 		}
 		if field == "" {
 			err = preflight.skipValue()
 		} else {
-			_, err = preflight.readBoundedString(maxPURLBytes, "OSV product component cap exceeded")
+			err = preflight.checkBoundedString(maxPURLBytes, "OSV product component cap exceeded")
 		}
 		if err != nil {
 			return err
@@ -549,19 +852,26 @@ func (preflight *structuralPreflight) scanBoundedStringObject(fields string, lim
 	if err != nil || !started {
 		return err
 	}
-	for preflight.decoder.More() {
-		field, err := preflight.nextFieldName()
+	for {
+		more, err := preflight.hasMore('}')
 		if err != nil {
 			return err
 		}
-		field, err = canonicalField(field, fields)
+		if !more {
+			break
+		}
+		rawField, err := preflight.nextFieldNameBytes()
+		if err != nil {
+			return err
+		}
+		field, err := canonicalFieldBytes(rawField, fields)
 		if err != nil {
 			return err
 		}
 		if field == "" {
 			err = preflight.skipValue()
 		} else {
-			_, err = preflight.readBoundedString(limit, capError)
+			err = preflight.checkBoundedString(limit, capError)
 		}
 		if err != nil {
 			return err
@@ -575,8 +885,7 @@ func (preflight *structuralPreflight) scanLogicalProductArray() (int64, error) {
 		if err := preflight.reserveLogicalProduct(); err != nil {
 			return err
 		}
-		_, err := preflight.readBoundedString(maxPURLBytes, "OSV product component cap exceeded")
-		return err
+		return preflight.checkBoundedString(maxPURLBytes, "OSV product component cap exceeded")
 	})
 }
 
@@ -586,12 +895,19 @@ func (preflight *structuralPreflight) scanVEXDocument(cve string) (vexStructure,
 	if err != nil || !started {
 		return structure, err
 	}
-	for preflight.decoder.More() {
-		field, err := preflight.nextFieldName()
+	for {
+		more, err := preflight.hasMore('}')
 		if err != nil {
 			return vexStructure{}, err
 		}
-		field, err = canonicalField(field, vexDocumentFields)
+		if !more {
+			break
+		}
+		rawField, err := preflight.nextFieldNameBytes()
+		if err != nil {
+			return vexStructure{}, err
+		}
+		field, err := canonicalFieldBytes(rawField, vexDocumentFields)
 		if err != nil {
 			return vexStructure{}, err
 		}
@@ -633,12 +949,19 @@ func (preflight *structuralPreflight) scanVEXStatement(cve string) error {
 		return err
 	}
 	vulnerabilityName := ""
-	for preflight.decoder.More() {
-		field, err := preflight.nextFieldName()
+	for {
+		more, err := preflight.hasMore('}')
 		if err != nil {
 			return err
 		}
-		field, err = canonicalField(field, vexStatementFields)
+		if !more {
+			break
+		}
+		rawField, err := preflight.nextFieldNameBytes()
+		if err != nil {
+			return err
+		}
+		field, err := canonicalFieldBytes(rawField, vexStatementFields)
 		if err != nil {
 			return err
 		}
@@ -650,7 +973,7 @@ func (preflight *structuralPreflight) scanVEXStatement(cve string) error {
 		case vexVersionField:
 			_, err = preflight.readNullableInt64()
 		case vexTimestampField, vexLastUpdatedField, "action_statement_timestamp", "status", "justification", "status_notes", "action_statement", "impact_statement":
-			_, err = preflight.readBoundedString(maxEvidenceBytes, "VEX statement component cap exceeded")
+			err = preflight.checkBoundedString(maxEvidenceBytes, "VEX statement component cap exceeded")
 		default:
 			err = preflight.skipValue()
 		}
@@ -673,12 +996,19 @@ func (preflight *structuralPreflight) scanVEXVulnerability() (string, error) {
 		return "", err
 	}
 	name := ""
-	for preflight.decoder.More() {
-		field, err := preflight.nextFieldName()
+	for {
+		more, err := preflight.hasMore('}')
 		if err != nil {
 			return "", err
 		}
-		field, err = canonicalField(field, vexVulnerabilityFields)
+		if !more {
+			break
+		}
+		rawField, err := preflight.nextFieldNameBytes()
+		if err != nil {
+			return "", err
+		}
+		field, err := canonicalFieldBytes(rawField, vexVulnerabilityFields)
 		if err != nil {
 			return "", err
 		}
@@ -686,9 +1016,9 @@ func (preflight *structuralPreflight) scanVEXVulnerability() (string, error) {
 		case "name":
 			name, err = preflight.readBoundedString(maxEvidenceBytes, "VEX vulnerability component cap exceeded")
 		case vexIDField:
-			_, err = preflight.readBoundedString(maxEvidenceBytes, "VEX vulnerability component cap exceeded")
+			err = preflight.checkBoundedString(maxEvidenceBytes, "VEX vulnerability component cap exceeded")
 		case "description":
-			_, err = preflight.readBoundedString(maxDescriptionBytes, "VEX vulnerability description cap exceeded")
+			err = preflight.checkBoundedString(maxDescriptionBytes, "VEX vulnerability description cap exceeded")
 		case "aliases":
 			_, err = preflight.scanBoundedStringArray(true, maxReferences, "too many vulnerability aliases", maxEvidenceBytes, "VEX vulnerability alias component cap exceeded")
 		default:
@@ -709,7 +1039,14 @@ func (preflight *structuralPreflight) scanVEXProducts(depth int) error {
 	if err != nil || !started {
 		return err
 	}
-	for preflight.decoder.More() {
+	for {
+		more, err := preflight.hasMore(']')
+		if err != nil {
+			return err
+		}
+		if !more {
+			break
+		}
 		if depth > maxProductDepth {
 			return newDiagnostic("VEX product nesting cap exceeded")
 		}
@@ -728,12 +1065,19 @@ func (preflight *structuralPreflight) scanVEXProduct(depth int) error {
 	if err != nil || !started {
 		return err
 	}
-	for preflight.decoder.More() {
-		field, err := preflight.nextFieldName()
+	for {
+		more, err := preflight.hasMore('}')
 		if err != nil {
 			return err
 		}
-		field, err = canonicalField(field, vexProductFields)
+		if !more {
+			break
+		}
+		rawField, err := preflight.nextFieldNameBytes()
+		if err != nil {
+			return err
+		}
+		field, err := canonicalFieldBytes(rawField, vexProductFields)
 		if err != nil {
 			return err
 		}
@@ -741,7 +1085,7 @@ func (preflight *structuralPreflight) scanVEXProduct(depth int) error {
 		case "subcomponents":
 			err = preflight.scanVEXProducts(depth + 1)
 		case vexIDField:
-			_, err = preflight.readBoundedString(maxEvidenceBytes, "VEX product component cap exceeded")
+			err = preflight.checkBoundedString(maxEvidenceBytes, "VEX product component cap exceeded")
 		case "identifiers":
 			err = preflight.scanVEXIdentifiers()
 		default:
@@ -759,17 +1103,24 @@ func (preflight *structuralPreflight) scanVEXIdentifiers() error {
 	if err != nil || !started {
 		return err
 	}
-	for preflight.decoder.More() {
-		field, err := preflight.nextFieldName()
+	for {
+		more, err := preflight.hasMore('}')
 		if err != nil {
 			return err
 		}
-		field, err = canonicalField(field, vexIdentifierFields)
+		if !more {
+			break
+		}
+		rawField, err := preflight.nextFieldNameBytes()
+		if err != nil {
+			return err
+		}
+		field, err := canonicalFieldBytes(rawField, vexIdentifierFields)
 		if err != nil {
 			return err
 		}
 		if field == "purl" {
-			_, err = preflight.readBoundedString(maxPURLBytes, "VEX product component cap exceeded")
+			err = preflight.checkBoundedString(maxPURLBytes, "VEX product component cap exceeded")
 		} else {
 			err = preflight.skipValue()
 		}
@@ -786,12 +1137,19 @@ func (preflight *structuralPreflight) scanVEXMetadata() (vexMetadataFields, erro
 	if err != nil || !started {
 		return fields, err
 	}
-	for preflight.decoder.More() {
-		field, err := preflight.nextFieldName()
+	for {
+		more, err := preflight.hasMore('}')
 		if err != nil {
 			return vexMetadataFields{}, err
 		}
-		field, err = canonicalField(field, vexMetadataFieldNames)
+		if !more {
+			break
+		}
+		rawField, err := preflight.nextFieldNameBytes()
+		if err != nil {
+			return vexMetadataFields{}, err
+		}
+		field, err := canonicalFieldBytes(rawField, vexMetadataFieldNames)
 		if err != nil {
 			return vexMetadataFields{}, err
 		}
@@ -839,40 +1197,67 @@ func (preflight *structuralPreflight) scanVEXMetadataField(fields *vexMetadataFi
 	return nil
 }
 
-func (preflight *structuralPreflight) readBoundedString(limit int, capError string) (string, error) {
-	token, err := preflight.nextToken()
+func (preflight *structuralPreflight) readBoundedStringBytes(limit int, capError string) ([]byte, error) {
+	preflight.skipWhitespace()
+	if preflight.pos >= len(preflight.raw) {
+		return nil, io.ErrUnexpectedEOF
+	}
+	c := preflight.raw[preflight.pos]
+	if c == 'n' {
+		if err := preflight.consumeNull(); err != nil {
+			return nil, err
+		}
+		return nil, nil
+	}
+	if c != '"' {
+		return nil, newDiagnostic("invalid JSON string")
+	}
+	value, err := preflight.scanStringBytes()
 	if err != nil {
-		return "", err
-	}
-	if token == nil {
-		return "", nil
-	}
-	value, ok := token.(string)
-	if !ok {
-		return "", newDiagnostic("invalid JSON string")
+		return nil, err
 	}
 	if limit < 0 || len(value) > limit {
-		return "", newDiagnostic(capError)
+		return nil, newDiagnostic(capError)
 	}
 	return value, nil
 }
 
+func (preflight *structuralPreflight) checkBoundedString(limit int, capError string) error {
+	_, err := preflight.readBoundedStringBytes(limit, capError)
+	return err
+}
+
+func (preflight *structuralPreflight) readBoundedString(limit int, capError string) (string, error) {
+	value, err := preflight.readBoundedStringBytes(limit, capError)
+	if err != nil || len(value) == 0 {
+		return "", err
+	}
+	return string(value), nil
+}
+
 func (preflight *structuralPreflight) readNullableInt64() (int64, error) {
-	token, err := preflight.nextToken()
+	preflight.skipWhitespace()
+	if preflight.pos >= len(preflight.raw) {
+		return 0, io.ErrUnexpectedEOF
+	}
+	c := preflight.raw[preflight.pos]
+	if c == 'n' {
+		if err := preflight.consumeNull(); err != nil {
+			return 0, err
+		}
+		return 0, nil
+	}
+	if c != '-' && (c < '0' || c > '9') {
+		return 0, newDiagnostic("invalid JSON integer")
+	}
+	number, err := preflight.scanNumberBytes()
 	if err != nil {
 		return 0, err
 	}
-	if token == nil {
-		return 0, nil
-	}
-	number, ok := token.(json.Number)
-	if !ok {
-		return 0, newDiagnostic("invalid JSON integer")
-	}
-	if len(number.String()) > maxJSONIntegerBytes {
+	if len(number) > maxJSONIntegerBytes {
 		return 0, newDiagnostic("JSON integer component cap exceeded")
 	}
-	value, err := number.Int64()
+	value, err := strconv.ParseInt(string(number), 10, 64)
 	if err != nil {
 		return 0, newDiagnostic("invalid JSON integer")
 	}

@@ -1092,10 +1092,9 @@ func TestTokenPreflightStillCapsSimultaneouslyLiveObjectFields(t *testing.T) {
 }
 
 func TestFinishContainerClearsPoppedFieldStorage(t *testing.T) {
-	decoder := json.NewDecoder(strings.NewReader(`{}`))
 	preflight := &structuralPreflight{
-		decoder: decoder,
-		limits:  defaultProjectionLimits(),
+		raw:    []byte(`{}`),
+		limits: defaultProjectionLimits(),
 	}
 	opened, err := preflight.startContainer('{', false)
 	if err != nil || !opened {
@@ -2665,4 +2664,84 @@ func readFrames(t *testing.T, data []byte) [][]byte {
 		data = data[n:]
 	}
 	return frames
+}
+
+func TestStreamCreditFramesBackpressureAndEOF(t *testing.T) {
+	dir := t.TempDir()
+	cves := []string{"CVE-2099-9101", "CVE-2099-9102", "CVE-2099-9103"}
+	var osvEntries, vexEntries []entry
+	for _, cve := range cves {
+		osvEntries = append(osvEntries, entry{syntheticOSVPath(cve), validOSV(cve)})
+		vexEntries = append(vexEntries, entry{syntheticVEXPath(cve), validVEX(cve)})
+	}
+	osv := archive(t, dir, "osv.tar.xz", osvEntries)
+	vex := archive(t, dir, "vex.tar.xz", vexEntries)
+	prepared := filepath.Join(dir, "prepared")
+	if err := prepare(osv, vex, prepared, defaultLimits()); err != nil {
+		t.Fatal(err)
+	}
+
+	creditR, creditW := io.Pipe()
+	outR, outW := io.Pipe()
+
+	errCh := make(chan error, 1)
+	go func() {
+		err := streamPreparedWithCredits(prepared, outW, creditR, 1, defaultLimits())
+		_ = outW.Close()
+		errCh <- err
+	}()
+
+	readOneFrame := func() []byte {
+		var hdr [4]byte
+		if _, err := io.ReadFull(outR, hdr[:]); err != nil {
+			t.Fatalf("read frame header: %v", err)
+		}
+		n := binary.BigEndian.Uint32(hdr[:])
+		payload := make([]byte, n)
+		if _, err := io.ReadFull(outR, payload); err != nil {
+			t.Fatalf("read frame payload: %v", err)
+		}
+		return payload
+	}
+
+	// First record frame arrives with initial credit=1.
+	first := readOneFrame()
+	if first[0] != recordFrame {
+		t.Fatalf("first frame type = %d, want recordFrame", first[0])
+	}
+
+	// Grant two more credits using packet4 framing (<<4::32-big, 2::32-big>>);
+	// terminal emits without extra credit.
+	var grant [8]byte
+	binary.BigEndian.PutUint32(grant[0:4], 4)
+	binary.BigEndian.PutUint32(grant[4:8], 2)
+	if _, err := creditW.Write(grant[:]); err != nil {
+		t.Fatalf("write credit grant: %v", err)
+	}
+	for i := 0; i < 2; i++ {
+		f := readOneFrame()
+		if f[0] != recordFrame {
+			t.Fatalf("frame %d type = %d, want recordFrame", i+2, f[0])
+		}
+	}
+	terminal := readOneFrame()
+	if terminal[0] != controlFrame {
+		t.Fatalf("terminal frame type = %d, want controlFrame", terminal[0])
+	}
+	_ = creditW.Close()
+	if err := <-errCh; err != nil {
+		t.Fatalf("credited stream error = %v", err)
+	}
+
+	// Closing stdin before enough credits are granted fails cleanly.
+	var stderr bytes.Buffer
+	code := runWithInput(
+		[]string{"stream", "--prepared-dir", prepared, "--credit-frames", "1"},
+		bytes.NewReader(nil),
+		io.Discard,
+		&stderr,
+	)
+	if code != 1 || !strings.Contains(stderr.String(), "credit") {
+		t.Fatalf("EOF credit stream = code %d stderr %q, want code 1 credit error", code, stderr.String())
+	}
 }
