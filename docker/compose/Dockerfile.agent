@@ -13,7 +13,10 @@
 # limitations under the License.
 
 # Multi-stage build for ServiceRadar Agent
-FROM golang:1.25-alpine AS builder
+#
+# Base images are pinned by the digest of their multi-arch index. A daily job reports when
+# Docker Hub's tag moves; bump the digest then (`crane digest docker.io/library/<image>:<tag>`).
+FROM golang:1.27.5-alpine3.24@sha256:b06f2e2c1335c73a9a528db388690cf5190e2d93d1352bfe962ddd2cfc21b968 AS builder
 
 WORKDIR /app
 
@@ -30,17 +33,17 @@ RUN go mod download
 COPY . .
 
 # Build the agent binary
-RUN CGO_ENABLED=0 GOOS=linux go build -ldflags "-w -s" -o bin/serviceradar-agent go/cmd/agent/main.go
+RUN CGO_ENABLED=0 GOOS=linux go build -ldflags "-w -s" -o bin/serviceradar-agent ./go/cmd/agent
 
 # Runtime stage
-FROM alpine:latest
+FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
 
 # Install runtime dependencies (needed for network operations and service checks)
 RUN apk add --no-cache ca-certificates curl iputils nmap netcat-openbsd
 
-# Create serviceradar user
-RUN addgroup -g 1001 -S serviceradar && \
-    adduser -S serviceradar -u 1001 -G serviceradar
+# Create serviceradar user (uid/gid 10001, as in the Bazel-built images)
+RUN addgroup -g 10001 -S serviceradar && \
+    adduser -S -D -H -u 10001 -G serviceradar serviceradar
 
 # Create directories
 RUN mkdir -p /etc/serviceradar /etc/serviceradar/checkers /etc/serviceradar/checkers/sweep /var/lib/serviceradar /var/log/serviceradar
@@ -54,11 +57,11 @@ COPY docker/compose/agent.docker.json /etc/serviceradar/agent.json
 # Copy sweep configuration for Docker environment
 COPY docker/compose/sweep.docker.json /etc/serviceradar/checkers/sweep/sweep.json
 
-# Set ownership (but keep root ownership for network operations)
-RUN chown -R serviceradar:serviceradar /etc/serviceradar /var/lib/serviceradar /var/log/serviceradar
+RUN chown -R 10001:10001 /etc/serviceradar /var/lib/serviceradar /var/log/serviceradar
 
-# Keep as root user for raw socket access (ICMP requires root privileges)
-# USER serviceradar
+# Runs as uid 10001 like the Bazel-built agent image. ICMP and MTR need raw sockets, so run
+# the container the way docker-compose.yml does: `--user 0:0 --cap-add NET_RAW`.
+USER 10001:10001
 
 # Expose agent port
 EXPOSE 50051

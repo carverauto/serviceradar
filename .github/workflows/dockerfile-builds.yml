@@ -1,0 +1,205 @@
+name: dockerfile-builds
+
+# Builds the Dockerfiles that are kept outside Bazel, so a change that breaks one fails on
+# the pull request instead of in someone's local build. Nothing is pushed. The production
+# images come from Bazel (docker/images); these Dockerfiles serve local docker compose
+# builds, `make -f Makefile.docker docker-build` (scripts/build-images.sh), .deb packaging
+# (build/packaging/components.json via scripts/setup-package.sh) and the faker README.
+#
+# The plan job picks the images whose inputs the pull request touched; the IMAGES table in
+# it lists each Dockerfile and the paths it copies. The workflow `paths:` filter below is
+# the union of those inputs, with the shared docs-only tail from
+# `python3 build/ci/detect_docs_only.py --print-github-paths <scope>`.
+#
+# The build job runs on GitHub's ubuntu-24.04 runner, not arc-runner-set: arc-runner-set
+# pods have no Docker daemon (containerMode kubernetes-novolume, and the gitops runner
+# values forbid dind for lint/check runners). publish-dockerfile-image.yml builds on
+# ubuntu-24.04 for the same reason.
+on:
+  pull_request:
+    branches: [staging, main]
+    paths:
+      - '.dockerignore'
+      - '.github/workflows/dockerfile-builds.yml'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'go.mod'
+      - 'go.sum'
+      - 'addons/**'
+      - 'build/packaging/trapd/config/trapd.json'
+      - 'config/**'
+      - 'demo/**/*.go'
+      - 'docker/compose/**'
+      - 'elixir/**'
+      - 'go/**'
+      - 'integration_tests/**'
+      - 'integrations/**'
+      - 'js/topology-layout/**'
+      - 'proto/**'
+      - 'rust/**'
+      - 'third_party/**/*.go'
+      - 'third_party/hex_vendored/**'
+      - 'third_party/rust_patches/**'
+      # Docs-only changes skip this workflow: Markdown is docs unless a build reads it.
+      # Derived from build/ci/detect_docs_only.py (--print-github-paths <these paths>) and
+      # checked by //build/contracts:docs_only_ci_contract_test.
+      - '!**/*.md'
+      - 'docs/sigstore/**/*.md'
+      - 'openspec/changes/parallelize-core-integration-tests/benchmark.md'
+      - 'third_party/**/*.md'
+      - '**/vendor/**/*.md'
+      - 'swift/FieldSurvey/LocalPackages/**/*.md'
+      - '**/priv/**/*.md'
+      - '**/testdata/**/*.md'
+      - 'js/cli/templates/**/*.md'
+      - 'go/cmd/wasm-plugins/axis/EXTRACTION_MANIFEST.md'
+      - 'go/cmd/wasm-plugins/opentext-nom/docs/configuration.md'
+      - 'demo/README.md'
+      - 'k8s/starrocks/README.md'
+  # Builds every image.
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    name: Select images
+    runs-on: arc-runner-set
+    outputs:
+      matrix: ${{ steps.select.outputs.matrix }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The pull_request ref is a merge commit; its first parent is the base branch.
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Select the images this change can affect
+        id: select
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          python3 - >> "${GITHUB_OUTPUT}" <<'PY'
+          import fnmatch, json, os, re, subprocess
+
+          # Go code outside go/ that the commands import.
+          GO = ["go.mod", "go.sum", "go/**", "config/**", "proto/**/*.go", "demo/**/*.go",
+                "third_party/**/*.go"]
+          WAIT_FOR_PORT = ["go.mod", "go.sum", "go/cmd/tools/waitforport/**"]
+          # The Cargo workspace: every member has to be present for Cargo to build any of them.
+          RUST = [
+              "Cargo.toml", "Cargo.lock", "config/**", "elixir/*/native/**",
+              "integration_tests/**", "js/topology-layout/**", "proto/**", "rust/**",
+              "third_party/rust_patches/**",
+          ]
+          ELIXIR = RUST + ["addons/**", "third_party/hex_vendored/**"]
+          CORE = [f"elixir/{app}/**" for app in (
+              "palisade", "serviceradar_core", "serviceradar_recording_control",
+              "serviceradar_recording_metadata", "serviceradar_srql",
+          )]
+
+          # name, Dockerfile, heavy (needs the runner's disk cleared), inputs
+          IMAGES = [
+              ("compose-agent", "docker/compose/Dockerfile.agent", False,
+               GO + ["docker/compose/agent.docker.json", "docker/compose/sweep.docker.json"]),
+              ("compose-config-updater", "docker/compose/Dockerfile.config-updater", False,
+               GO + ["docker/compose/update-config.sh"]),
+              ("compose-datasvc", "docker/compose/Dockerfile.datasvc", False,
+               GO + ["docker/compose/entrypoint-datasvc.sh"]),
+              ("compose-tools", "docker/compose/Dockerfile.tools", False,
+               GO + ["docker/compose/setup-nats-context.sh"]),
+              ("faker", "go/cmd/faker/Dockerfile", False, GO),
+              ("compose-trapd", "docker/compose/Dockerfile.trapd", False,
+               RUST + WAIT_FOR_PORT + ["docker/compose/entrypoint-trapd.sh"]),
+              ("compose-log-collector", "docker/compose/Dockerfile.log-collector", False,
+               RUST + WAIT_FOR_PORT + ["docker/compose/entrypoint-log-collector.sh"]),
+              ("flow-collector", "rust/flow-collector/Dockerfile", False, RUST),
+              ("trapd", "rust/trapd/Dockerfile", False,
+               RUST + ["build/packaging/trapd/config/trapd.json"]),
+              ("bmp-collector", "rust/bmp-collector/Dockerfile", False, RUST),
+              ("compose-agent-gateway", "docker/compose/Dockerfile.agent-gateway", True,
+               ELIXIR + CORE + ["elixir/serviceradar_agent_gateway/**"]),
+              ("compose-core-elx", "docker/compose/Dockerfile.core-elx", True,
+               ELIXIR + CORE + [f"elixir/{app}/**" for app in (
+                   "serviceradar_core_elx", "serviceradar_nvr_client",
+                   "serviceradar_object_storage", "serviceradar_recording",
+               )]),
+              ("compose-web-ng", "docker/compose/Dockerfile.web-ng", True,
+               ELIXIR + CORE + [
+                   "integrations/**", "go/cmd/wasm-plugins/*/display/**",
+                   "go/pkg/trivysidecar/display/**",
+               ] + [f"elixir/{app}/**" for app in (
+                   "web-ng", "datasvc", "serviceradar_nvr_client", "serviceradar_ui",
+               )]),
+          ]
+          ALWAYS = [".dockerignore", ".github/workflows/dockerfile-builds.yml"]
+
+
+          def pattern(glob):
+              """A path glob as a regex: ** crosses directories, * does not."""
+              out = ""
+              for part in re.split(r"(\*\*/|\*\*|\*)", glob):
+                  out += {"**/": "(?:.*/)?", "**": ".*", "*": "[^/]*"}.get(part, re.escape(part))
+              return re.compile(out + r"\Z")
+
+
+          changed = None
+          if os.environ["EVENT_NAME"] == "pull_request":
+              diff = subprocess.run(
+                  ["git", "diff", "--name-only", "HEAD^1", "HEAD"],
+                  capture_output=True, text=True, check=False,
+              )
+              if diff.returncode == 0:
+                  changed = [line for line in diff.stdout.splitlines() if line]
+
+          selected = []
+          for name, dockerfile, heavy, inputs in IMAGES:
+              patterns = [pattern(glob) for glob in [dockerfile, *ALWAYS, *inputs]]
+              if changed is None or any(p.match(path) for path in changed for p in patterns):
+                  selected.append({"name": name, "dockerfile": dockerfile, "heavy": heavy})
+
+          print("matrix=" + json.dumps(selected))
+          PY
+          cat "${GITHUB_OUTPUT}"
+
+  build:
+    name: ${{ matrix.name }}
+    needs: plan
+    if: ${{ needs.plan.outputs.matrix != '[]' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The Elixir images compile every Rust NIF and the Membrane native deps; their build
+      # cache does not fit in the hosted runner's free disk.
+      - name: Free runner disk
+        if: ${{ matrix.heavy }}
+        run: |
+          set -euo pipefail
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/swift
+          docker system prune --all --force
+          df -h /
+
+      - name: Build ${{ matrix.dockerfile }}
+        env:
+          DOCKERFILE: ${{ matrix.dockerfile }}
+          DOCKER_BUILDKIT: "1"
+        run: |
+          set -euo pipefail
+          docker build --platform linux/amd64 --progress plain --file "${DOCKERFILE}" .

@@ -12,8 +12,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# Base images are pinned by the digest of their multi-arch index. A daily job reports when
+# Docker Hub's tag moves; bump the digest then (`crane digest docker.io/library/<image>:<tag>`).
+
 # Build wait-for-port helper used by entrypoint scripts
-FROM golang:1.25-alpine AS waitforport-builder
+FROM golang:1.27.5-alpine3.24@sha256:b06f2e2c1335c73a9a528db388690cf5190e2d93d1352bfe962ddd2cfc21b968 AS waitforport-builder
 
 RUN apk add --no-cache git
 
@@ -26,7 +29,10 @@ COPY go/cmd/tools/waitforport ./go/cmd/tools/waitforport
 RUN CGO_ENABLED=0 GOOS=linux go build -o /wait-for-port ./go/cmd/tools/waitforport
 
 # Multi-stage build for ServiceRadar Log Collector (Rust)
-FROM rust:1.78-bullseye AS builder
+# The Rust build stays on bookworm (glibc 2.36) so the binary also runs on Ubuntu 24.04
+# (glibc 2.39). Toolchain matches rust-toolchain.toml; do not build on nightly (see
+# scripts/ci/rustsec-audit.sh).
+FROM rust:1.98.0-bookworm@sha256:82150a52ec202c1b14d7817e14516c392bb7f5cfebd88f1ed531cb37ebd39922 AS builder
 
 # Build from workspace root so workspace dependencies resolve
 WORKDIR /usr/src
@@ -36,32 +42,29 @@ RUN apt-get update && apt-get install -y \
     protobuf-compiler \
     && rm -rf /var/lib/apt/lists/*
 
-# Copy workspace manifests first
-COPY Cargo.toml ./
-COPY Cargo.lock ./
-
-# Copy workspace members needed for build (cargo resolves the full workspace)
-COPY rust/kvutil ./rust/kvutil
-COPY rust/config-bootstrap ./rust/config-bootstrap
-COPY rust/flowgger ./rust/flowgger
-COPY rust/otel ./rust/otel
-COPY rust/log-collector ./rust/log-collector
-COPY rust/trapd ./rust/trapd
-COPY rust/edge-onboarding ./rust/edge-onboarding
-COPY rust/bmp-collector ./rust/bmp-collector
-COPY rust/flow-collector ./rust/flow-collector
-COPY rust/srql ./rust/srql
+# Copy the Cargo workspace. Cargo loads every member's manifest before it builds one, so
+# all members have to be present, not only the crates this image ships.
+COPY Cargo.toml Cargo.lock ./
+COPY config ./config
+COPY elixir/serviceradar_core/native ./elixir/serviceradar_core/native
+COPY elixir/serviceradar_object_storage/native ./elixir/serviceradar_object_storage/native
+COPY elixir/serviceradar_srql/native ./elixir/serviceradar_srql/native
+COPY elixir/web-ng/native ./elixir/web-ng/native
+COPY integration_tests ./integration_tests
+COPY js/topology-layout ./js/topology-layout
 COPY proto ./proto
+COPY rust ./rust
+COPY third_party/rust_patches ./third_party/rust_patches
 
 # Build arguments for version info
 ARG VERSION=dev
 ARG BUILD_ID=docker
 
 # Build unified log collector with all features
-RUN cargo build -p serviceradar-log-collector --release
+RUN cargo build -p serviceradar-log-collector --locked --release
 
-# Runtime stage - use Ubuntu 24.04 for compatibility across architectures
-FROM ubuntu:24.04
+# Runtime stage
+FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
 
 ARG TARGETARCH
 
@@ -81,12 +84,12 @@ RUN apt-get update && \
         | tar -xz -C /usr/local/bin grpcurl \
     && chmod +x /usr/local/bin/grpcurl
 
-# Create non-root user
-RUN groupadd -r -g 1001 serviceradar && useradd -r -u 1001 -g serviceradar --create-home --home /var/lib/serviceradar serviceradar
+# Non-root user, uid/gid 10001 as in the Bazel-built images
+RUN groupadd -r -g 10001 serviceradar && useradd -r -u 10001 -g serviceradar --create-home --home /var/lib/serviceradar serviceradar
 
 # Create necessary directories with proper permissions
 RUN mkdir -p /etc/serviceradar /var/log/serviceradar && \
-    chown -R serviceradar:serviceradar /etc/serviceradar /var/log/serviceradar /var/lib/serviceradar
+    chown -R 10001:10001 /etc/serviceradar /var/log/serviceradar /var/lib/serviceradar
 
 # Copy binary from builder
 COPY --from=builder /usr/src/target/release/serviceradar-log-collector /usr/local/bin/serviceradar-log-collector
@@ -100,7 +103,7 @@ COPY docker/compose/entrypoint-log-collector.sh /usr/local/bin/entrypoint.sh
 RUN chmod +x /usr/local/bin/entrypoint.sh
 
 # Switch to non-root user
-USER serviceradar
+USER 10001:10001
 
 # Set working directory
 WORKDIR /var/lib/serviceradar

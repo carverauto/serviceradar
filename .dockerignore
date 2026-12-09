@@ -10,3 +10,6 @@ release-artifacts
 !rust/trapd/Cargo.lock
 !rust/otel/Cargo.lock
 demo-staging
+# Local Mix build output and fetched deps: the Elixir Dockerfiles fetch and compile their own.
+elixir/*/_build
+elixir/*/deps

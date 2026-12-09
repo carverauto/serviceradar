@@ -13,7 +13,7 @@
 # limitations under the License.
 
 # Stage 1: Build the Go binary
-FROM golang:1.27.1 AS builder
+FROM golang:1.27.1@sha256:162be5298a40ed317005c8339c6de4d10d3eef336d66dc8e9259b03ab9d3a6d2 AS builder
 
 # Set arguments
 ARG COMPONENT
@@ -63,7 +63,7 @@ RUN mkdir -p /build-out && \
     ls -la /build-out
 
 # Stage 2: Create RPM
-FROM rockylinux:9 AS rpm-builder
+FROM rockylinux:9@sha256:03303863808e9cd79f0c58c833db3e5f9cde9f2abe16804a267b05dc54af86e4 AS rpm-builder
 
 # Update and install RPM build tools
 RUN dnf clean all && \
@@ -130,7 +130,7 @@ RUN RPM_VERSION=$(echo ${VERSION} | sed 's/-/_/g') && \
     /root/rpmbuild/SPECS/serviceradar-${COMPONENT}.spec
 
 # Final stage
-FROM rockylinux:9
+FROM rockylinux:9@sha256:03303863808e9cd79f0c58c833db3e5f9cde9f2abe16804a267b05dc54af86e4
 WORKDIR /rpms
 COPY --from=rpm-builder /root/rpmbuild/RPMS/*/*.rpm .
 CMD ["/bin/bash"]

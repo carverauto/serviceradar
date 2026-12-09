@@ -660,18 +660,43 @@ defmodule ServiceRadarWebNG.Topology.BitmapQueriesDBTest do
 
     # Waiting out the whole build deadline in admission is equally transient.
     # The retained binding is rechecked within its own budget, not the spent one.
+    test_pid = self()
+    gate = make_ref()
+
     slots =
       for _ <- 1..8 do
         Task.async(fn ->
-          BitmapQueryAdmission.run(fn -> Process.sleep(3_000) end, System.monotonic_time(:millisecond) + 5_000)
+          BitmapQueryAdmission.run(
+            fn ->
+              send(test_pid, {:admission_slot_entered, gate, self()})
+
+              receive do
+                {:release_admission_slot, ^gate} -> :ok
+              after
+                15_000 -> :ok
+              end
+            end,
+            System.monotonic_time(:millisecond) + 15_000
+          )
         end)
       end
 
-    await(fn -> Task.Supervisor.children(BitmapQueryTasks) end, &(length(&1) == 8))
-    send(socket.channel_pid, :tile_tick)
-    refute_push "membership:frame", _expired_reset, 2_000
+    worker_pids =
+      for _ <- 1..8 do
+        assert_receive {:admission_slot_entered, ^gate, pid}, 5_000
+        pid
+      end
+
+    try do
+      send(socket.channel_pid, :tile_tick)
+      refute_push "membership:frame", _expired_reset, 2_000
+      assert stream_identity(socket).index_revision == built.progress.index_revision
+    after
+      Enum.each(worker_pids, &send(&1, {:release_admission_slot, gate}))
+    end
+
     Enum.each(slots, &assert({:ok, :ok} = Task.await(&1, 5_000)))
-    assert stream_identity(socket).index_revision == built.progress.index_revision
+    await(fn -> Task.Supervisor.children(BitmapQueryTasks) end, &(&1 == []))
     send(socket.channel_pid, :tile_tick)
     assert_push "membership:frame", {:binary, refreshed}, 5_000
     assert stream_identity(socket).index_revision == published.progress.index_revision

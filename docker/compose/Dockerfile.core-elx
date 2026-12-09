@@ -12,8 +12,13 @@
 #   docker run -e DATABASE_URL=ecto://user:pass@host/db \
 #              -e CLOAK_KEY=your-key \
 #              serviceradar-core-elx
+#
+# Base images are pinned by the digest of their multi-arch index. A daily job reports when
+# Docker Hub's tag moves; bump the digest then (`crane digest docker.io/<image>:<tag>`).
+# The build and runtime stages must stay on the same Debian release: the release bundles
+# ERTS and NIFs linked against the build stage's glibc and OpenSSL.
 
-FROM hexpm/elixir:1.20.5-erlang-29.1.3-debian-bookworm-20261123-slim AS build
+FROM hexpm/elixir:1.20.5-erlang-29.1.3-debian-trixie-20261123-slim@sha256:dd2f7f6045aeb22b7645270a32c32d531671cec4371cec13eb897f064240a176 AS build
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
@@ -25,40 +30,42 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libssl-dev \
   && rm -rf /var/lib/apt/lists/*
 
-RUN curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+# Rustler compiles the NIFs of serviceradar_core, serviceradar_srql and
+# serviceradar_object_storage during `mix compile`. Same toolchain as rust-toolchain.toml.
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+    | sh -s -- -y --profile minimal --default-toolchain 1.98.0
 
 ENV PATH="/root/.cargo/bin:${PATH}"
 
 WORKDIR /app
 
-# Copy Rust workspace manifests for path deps
+# The NIF crates are members of the root Cargo workspace, and Cargo loads every member's
+# manifest before it builds one, so the whole workspace has to be in the image.
 COPY Cargo.toml Cargo.lock ./
+COPY config ./config
+COPY integration_tests ./integration_tests
+# topology-atlas embeds the ELK layout bundle.
+COPY js/topology-layout ./js/topology-layout
+COPY proto ./proto
+COPY rust ./rust
+COPY third_party/rust_patches ./third_party/rust_patches
+COPY elixir/web-ng/native ./elixir/web-ng/native
 
-# Copy shared libraries first (path deps)
-COPY elixir/connection ./elixir/connection
-COPY elixir/serviceradar_srql ./elixir/serviceradar_srql
+# Mix path dependencies of core-elx
+COPY third_party/hex_vendored ./third_party/hex_vendored
+# serviceradar_core reads add-on manifests and config schemas at compile time.
+COPY addons ./addons
 COPY elixir/palisade ./elixir/palisade
 COPY elixir/serviceradar_core ./elixir/serviceradar_core
+COPY elixir/serviceradar_nvr_client ./elixir/serviceradar_nvr_client
+COPY elixir/serviceradar_object_storage ./elixir/serviceradar_object_storage
 COPY elixir/serviceradar_recording ./elixir/serviceradar_recording
 COPY elixir/serviceradar_recording_control ./elixir/serviceradar_recording_control
 COPY elixir/serviceradar_recording_metadata ./elixir/serviceradar_recording_metadata
-COPY elixir/vendor ./elixir/vendor
+COPY elixir/serviceradar_srql ./elixir/serviceradar_srql
 
 # Copy core-elx source
 COPY elixir/serviceradar_core_elx ./elixir/serviceradar_core_elx
-
-# Copy proto files for gRPC compilation
-COPY proto ./proto
-
-# Copy SRQL Rust crate for Rustler builds
-COPY rust/srql ./rust/srql
-COPY rust/kvutil ./rust/kvutil
-# Rustler builds the anomaly_disposition_nif cdylib during `mix compile`; it
-# path-deps rust/anomaly-disposition, which in turn path-deps rust/anomaly-core, so
-# both must be in the build context before `mix compile` or the release build fails
-# (OpenSpec add-core-causal-disposition-nif, task 6.1 / design D6 build-wiring footgun).
-COPY rust/anomaly-disposition ./rust/anomaly-disposition
-COPY rust/anomaly-core ./rust/anomaly-core
 
 WORKDIR /app/elixir/serviceradar_core_elx
 
@@ -83,11 +90,11 @@ RUN mix release serviceradar_core_elx
 # Runtime Stage
 # =============================================================================
 
-FROM debian:bookworm-slim AS runtime
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS runtime
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
-    libssl3 \
+    libssl3t64 \
     libncurses6 \
     locales \
     dnsutils \
@@ -102,19 +109,20 @@ ENV LANG=en_US.UTF-8
 ENV LANGUAGE=en_US:en
 ENV LC_ALL=en_US.UTF-8
 
-# Create non-root user
-RUN useradd -m -s /bin/bash serviceradar
+# Non-root user, uid/gid 10001 as in the Bazel-built images
+RUN groupadd --gid 10001 serviceradar \
+  && useradd --uid 10001 --gid 10001 --create-home --shell /bin/bash serviceradar
 
 WORKDIR /app
 
 # Copy release from build stage
-COPY --from=build --chown=serviceradar:serviceradar /app/elixir/serviceradar_core_elx/_build/prod/rel/serviceradar_core_elx ./
+COPY --from=build --chown=10001:10001 /app/elixir/serviceradar_core_elx/_build/prod/rel/serviceradar_core_elx ./
 
 # Create directories for certs and logs
 RUN mkdir -p /etc/serviceradar/certs /var/log/serviceradar \
-  && chown -R serviceradar:serviceradar /etc/serviceradar /var/log/serviceradar
+  && chown -R 10001:10001 /app /etc/serviceradar /var/log/serviceradar
 
-USER serviceradar
+USER 10001:10001
 
 # Environment variables with defaults
 ENV CLUSTER_ENABLED=true
