@@ -28,8 +28,10 @@ each day until the pins move.
 The Docker Hub tag an image tracks is the tag in its `image`, without a
 trailing date (`bookworm-slim-20261123` tracks `bookworm-slim`). An image
 pulled without a tag needs `--track NAME=REPOSITORY:TAG`. Bases on other
-registries (ghcr.io, nvcr.io, ...), and a digest given without a tag, are
-checked for a pin but not compared with upstream.
+registries (gcr.io, ghcr.io, nvcr.io, ...) are compared through the registry
+API. A Harbor mirror of a non-Docker Hub image is compared only when
+`--track NAME=HOST/REPOSITORY:TAG` names its source; a digest given without
+a tag is pinned but not compared.
 
 Environment:
   GITHUB_REPOSITORY                owner/name, named in the message
@@ -50,9 +52,18 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import datetime, timezone
 from http.client import HTTPException
 
-MIRROR = "registry.carverauto.dev/mirror/library/"
+MIRROR_ROOT = "registry.carverauto.dev/mirror/"
+MIRROR = MIRROR_ROOT + "library/"
+HUB = "docker.io"
+MANIFEST_TYPES = ", ".join((
+    "application/vnd.oci.image.index.v1+json",
+    "application/vnd.docker.distribution.manifest.list.v2+json",
+    "application/vnd.oci.image.manifest.v1+json",
+    "application/vnd.docker.distribution.manifest.v2+json",
+))
 HUB_API = "https://hub.docker.com/v2/repositories/"
 OPENSSL_PACKAGES = ("libssl3t64", "openssl", "openssl-provider-legacy")
 DEBIAN_INDEXES = (
@@ -92,49 +103,59 @@ OPENSSL_PIN = re.compile(
 
 
 def mirrored_images(module_text, tracks):
-    """[(name, digest, repository, tag)] for each pull from Harbor's Docker Hub mirror."""
+    """Images, as image_problems takes them, for each pull from Harbor's mirror project."""
     images = []
     for pull in PULL.finditer(module_text):
         attributes = {m["key"]: m["value"] for m in ATTRIBUTE.finditer(pull["body"])}
         image = attributes.get("image", "")
-        if not image.startswith(MIRROR) or "digest" not in attributes:
+        if not image.startswith(MIRROR_ROOT) or "digest" not in attributes:
             continue
-        repository, _, tag = image[len(MIRROR):].partition(":")
-        track = tracks.get(attributes["name"])
-        if track:
-            repository, _, tag = track.partition(":")
+        name = attributes["name"]
+        mirrored = image.partition("@")[0]
+        mirrored = mirrored.rsplit(":", 1)[0] if ":" in mirrored.rsplit("/", 1)[-1] else mirrored
+        if name in tracks:
+            source, repository, tag, _ = parse_reference(tracks[name])
+        else:
+            source, repository, tag, _ = parse_reference(image)
+            if source is None:
+                continue  # A mirror of another registry, with no --track naming its source.
         if not tag:
-            raise ValueError(
-                f"{attributes['name']} has no tag to track: pass --track {attributes['name']}=REPOSITORY:TAG"
-            )
+            raise ValueError(f"{name} has no tag to track: pass --track {name}=REPOSITORY:TAG")
         images.append({
-            "label": attributes["name"],
+            "label": name,
             "digest": attributes["digest"],
+            "source": source,
             "repository": repository,
             "tag": DATED.sub("", tag),
-            "mirror": True,
+            "copy_to": mirrored,
         })
     return images
 
 
 def parse_reference(reference):
-    """(Docker Hub repository or None, tag, digest, mirrored) for an image reference."""
+    """(source registry, repository, tag, digest) for an image reference.
+
+    The source is "docker.io" for Docker Hub and Harbor's mirror of it, the
+    registry host for other registries, and None for Harbor's mirror of a
+    registry it does not name.
+    """
     name, _, digest = reference.partition("@")
     last = name.rsplit("/", 1)[-1]
     tag = last.partition(":")[2] if ":" in last else ""
     if tag:
         name = name[: -len(tag) - 1]
-    first, _, rest = name.partition("/")
     if name.startswith(MIRROR):
-        return name[len(MIRROR):], tag, digest, True
+        return HUB, name[len(MIRROR):], tag, digest
+    if name.startswith(MIRROR_ROOT):
+        return None, name[len(MIRROR_ROOT):], tag, digest
+    first, _, rest = name.partition("/")
     if rest and ("." in first or ":" in first or first == "localhost"):
-        if first in ("docker.io", "index.docker.io"):
-            name = rest
-        else:
-            return None, tag, digest, False
+        if first not in ("docker.io", "index.docker.io"):
+            return first, rest, tag, digest
+        name = rest
     if name.startswith("library/"):
         name = name[len("library/"):]
-    return name, tag, digest, False
+    return HUB, name, tag, digest
 
 
 def dockerfile_findings(path, text):
@@ -157,19 +178,20 @@ def dockerfile_findings(path, text):
         final = reference
         if reference.lower() == "scratch" or "$" in reference:
             continue
-        repository, tag, digest, mirror = parse_reference(reference)
-        family = (repository or "").rsplit("/", 1)[-1]
+        source, repository, tag, digest = parse_reference(reference)
+        family = repository.rsplit("/", 1)[-1]
         stale = [name for name in END_OF_LIFE.get(family, ()) if name in tag.split("-") or tag.startswith(name + ".")]
         if stale:
             found.append(f"{path}: {reference.split('@')[0]} is an end-of-life release ({stale[0]}).")
         # A digest without a tag is pinned, but names no tag to compare with.
-        if digest and repository and tag:
+        if digest and source and tag:
             images.append({
                 "label": path,
                 "digest": digest,
+                "source": source,
                 "repository": repository,
                 "tag": DATED.sub("", tag),
-                "mirror": mirror,
+                "copy_to": reference.partition("@")[0].rsplit(":", 1)[0] if reference.startswith(MIRROR) else None,
             })
     if final and final.lower() != "scratch" and "$" not in final and "@" not in final:
         found.append(
@@ -268,41 +290,71 @@ def hub_path(repository):
     return repository if "/" in repository else "library/" + repository
 
 
-def image_problems(images, fetch=fetch):
+def head(url, headers):
+    """The Docker-Content-Digest a registry answers a manifest HEAD with."""
+    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, **headers}, method="HEAD")
+    with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
+        return response.headers["Docker-Content-Digest"]
+
+
+def registry_digest(host, repository, tag, fetch=fetch, head=head):
+    """The digest a registry's tag points at, with an anonymous token when the registry asks."""
+    url = f"https://{host}/v2/{repository}/manifests/{urllib.parse.quote(tag)}"
+    headers = {"Accept": MANIFEST_TYPES}
+    try:
+        return head(url, headers)
+    except urllib.error.HTTPError as error:
+        challenge = error.headers.get("WWW-Authenticate", "") if error.headers else ""
+        if error.code != 401 or not challenge.startswith("Bearer "):
+            raise
+    params = dict(re.findall(r'(\w+)="([^"]*)"', challenge))
+    query = urllib.parse.urlencode({k: params[k] for k in ("service", "scope") if k in params})
+    answer = json.loads(fetch(f"{params['realm']}?{query}"))
+    token = answer.get("token") or answer["access_token"]
+    return head(url, {**headers, "Authorization": f"Bearer {token}"})
+
+
+def image_problems(images, fetch=fetch, head=head, today=None):
     found = []
     for image in images:
-        repository, tag, pinned = image["repository"], image["tag"], image["digest"]
-        path = hub_path(repository)
+        source, repository, tag, pinned = image["source"], image["repository"], image["tag"], image["digest"]
         try:
-            current = json.loads(fetch(HUB_API + f"{path}/tags/{urllib.parse.quote(tag)}"))
+            if source == HUB:
+                path = hub_path(repository)
+                current = json.loads(fetch(HUB_API + f"{path}/tags/{urllib.parse.quote(tag)}"))
+                digest = current["digest"]
+            else:
+                digest = registry_digest(source, repository, tag, fetch=fetch, head=head)
         except urllib.error.HTTPError as error:
             if error.code != 404:
                 raise
-            found.append(f"{image['label']} pins {repository}:{tag}, a tag Docker Hub does not have.")
+            found.append(f"{image['label']} pins {repository}:{tag}, a tag {source} does not have.")
             continue
-        digest = current["digest"]
         if digest == pinned:
             continue
-        published = (current.get("last_updated") or "")[:10]
-        # A dated tag for the new digest, when Docker Hub has one, says which build it is.
-        listing = json.loads(fetch(HUB_API + f"{path}/tags?page_size=100&ordering=last_updated"))
-        dated = sorted(
-            r["name"]
-            for r in listing.get("results", [])
-            if r.get("digest") == digest and re.search(r"\d{8}", r["name"])
-        )
-        if image["mirror"]:
-            action = (
-                f"Mirror it with `crane copy docker.io/{path}@{digest} "
-                f"{MIRROR}{repository}:{tag}-{published.replace('-', '')}` and bump the digest."
+        upstream = f"{repository}:{tag}" if source == HUB else f"{source}/{repository}:{tag}"
+        if source == HUB:
+            published = (current.get("last_updated") or "")[:10]
+            # A dated tag for the new digest, when Docker Hub has one, says which build it is.
+            listing = json.loads(fetch(HUB_API + f"{path}/tags?page_size=100&ordering=last_updated"))
+            dated = sorted(
+                r["name"]
+                for r in listing.get("results", [])
+                if r.get("digest") == digest and re.search(r"\d{8}", r["name"])
             )
+            since = f" since {published}" + (f" ({dated[-1]})" if dated else "")
+            stamp = published.replace("-", "")
+            origin = f"docker.io/{path}"
+        else:
+            since = ""
+            stamp = (today or datetime.now(timezone.utc)).strftime("%Y%m%d")
+            origin = f"{source}/{repository}"
+        if image.get("copy_to"):
+            action = f"Mirror it with `crane copy {origin}@{digest} {image['copy_to']}:{tag}-{stamp}` and bump the digest."
         else:
             action = f"Bump the digest to {digest}."
         found.append(
-            f"{image['label']} pins {repository}:{tag} {short(pinned)}; Docker Hub's "
-            f"{repository}:{tag} is {short(digest)} since {published}"
-            + (f" ({dated[-1]})" if dated else "")
-            + f". {action}"
+            f"{image['label']} pins {upstream} {short(pinned)}; {upstream} is {short(digest)}{since}. {action}"
         )
     return found
 
@@ -364,7 +416,7 @@ def messages(header, lines):
     return chunks + [current]
 
 
-def check(module_paths, tracks, dockerfiles=(), fetch=fetch, exists=exists):
+def check(module_paths, tracks, dockerfiles=(), fetch=fetch, exists=exists, head=head):
     found = []
     for path in module_paths:
         with open(path, encoding="utf-8") as module:
@@ -372,18 +424,18 @@ def check(module_paths, tracks, dockerfiles=(), fetch=fetch, exists=exists):
         images = mirrored_images(text, tracks)
         for image in images:
             image["label"] = f"{image['label']} ({path})"
-        found += image_problems(images, fetch=fetch)
+        found += image_problems(images, fetch=fetch, head=head)
         openssl = pinned_openssl(text)
         if openssl:
             found += openssl_problems(path, openssl, fetch=fetch, exists=exists)
     for path in dockerfiles:
         with open(path, encoding="utf-8") as dockerfile:
             images, problems = dockerfile_findings(path, dockerfile.read())
-        found += problems + image_problems(images, fetch=fetch)
+        found += problems + image_problems(images, fetch=fetch, head=head)
     return found
 
 
-def main(argv, environ, fetch=fetch, exists=exists, post=post):
+def main(argv, environ, fetch=fetch, exists=exists, post=post, head=head):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
         "--module", action="append", required=True, help="a Bazel module file with pins (repeatable)"
@@ -392,8 +444,8 @@ def main(argv, environ, fetch=fetch, exists=exists, post=post):
         "--track",
         action="append",
         default=[],
-        metavar="NAME=REPOSITORY:TAG",
-        help="the Docker Hub tag a pull without a tag tracks (repeatable)",
+        metavar="NAME=[HOST/]REPOSITORY:TAG",
+        help="the upstream tag a pull tracks, when its image does not name one (repeatable)",
     )
     parser.add_argument(
         "--dockerfile", action="append", default=[], help="a Dockerfile to check (repeatable)"
@@ -416,7 +468,7 @@ def main(argv, environ, fetch=fetch, exists=exists, post=post):
         try:
             tracks = dict(track.split("=", 1) for track in args.track)
             dockerfiles = args.dockerfile + (tracked_dockerfiles() if args.all_dockerfiles else [])
-            found = check(args.module, tracks, dockerfiles, fetch=fetch, exists=exists)
+            found = check(args.module, tracks, dockerfiles, fetch=fetch, exists=exists, head=head)
         except (
             urllib.error.URLError, OSError, HTTPException, lzma.LZMAError, ValueError, KeyError,
             subprocess.CalledProcessError,

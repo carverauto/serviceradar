@@ -14,6 +14,7 @@ import lzma
 import tempfile
 import unittest
 import urllib.error
+from datetime import datetime, timezone
 from pathlib import Path
 
 from build.ci import base_pin_watch as watch
@@ -75,6 +76,9 @@ class Upstream:
     def exists(self, url):
         return self.on_mirror
 
+    def head(self, url, headers):
+        return self.hub_digest
+
     def post(self, webhook, content):
         self.posted.append((webhook, content))
 
@@ -97,6 +101,7 @@ class BasePinWatchTest(unittest.TestCase):
                 fetch=upstream.fetch,
                 exists=upstream.exists,
                 post=upstream.post,
+                head=upstream.head,
             )
 
     def test_current_pins_send_nothing(self):
@@ -178,7 +183,7 @@ class BasePinWatchTest(unittest.TestCase):
         self.assertIn("pins hexpm/elixir:1.20.5", content)
         self.assertNotIn("not pinned", content)
 
-    def test_other_registries_are_not_compared(self):
+    def test_current_base_on_another_registry_sends_nothing(self):
         upstream = Upstream()
         self.run_watch(upstream, dockerfile=f"FROM nvcr.io/nvidia/cuda:12.9.0-runtime-ubuntu24.04@{PINNED}\n")
         self.assertEqual(upstream.posted, [])
@@ -193,10 +198,50 @@ class BasePinWatchTest(unittest.TestCase):
             raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
 
         found = watch.image_problems(
-            [{"label": "Dockerfile", "digest": PINNED, "repository": "debian", "tag": "gone", "mirror": False}],
+            [{"label": "Dockerfile", "digest": PINNED, "source": "docker.io", "repository": "debian", "tag": "gone"}],
             fetch=fetch,
         )
-        self.assertEqual(found, [f"Dockerfile pins debian:gone, a tag Docker Hub does not have."])
+        self.assertEqual(found, ["Dockerfile pins debian:gone, a tag docker.io does not have."])
+
+    def test_other_registry_is_compared_with_an_anonymous_token(self):
+        asked = []
+
+        def head(url, headers):
+            asked.append(headers.get("Authorization"))
+            if "Authorization" not in headers:
+                raise urllib.error.HTTPError(
+                    url, 401, "Unauthorized",
+                    {"WWW-Authenticate": 'Bearer realm="https://ghcr.io/token",service="ghcr.io",scope="repository:o/r:pull"'},
+                    None,
+                )
+            return MOVED
+
+        def fetch(url):
+            self.assertEqual(url, "https://ghcr.io/token?service=ghcr.io&scope=repository%3Ao%2Fr%3Apull")
+            return json.dumps({"token": "t"}).encode()
+
+        image = {"label": "Dockerfile", "digest": PINNED, "source": "ghcr.io", "repository": "o/r", "tag": "1"}
+        [found] = watch.image_problems([image], fetch=fetch, head=head)
+        self.assertEqual(asked, [None, "Bearer t"])
+        self.assertIn(f"pins ghcr.io/o/r:1 {watch.short(PINNED)}; ghcr.io/o/r:1 is {watch.short(MOVED)}.", found)
+        self.assertIn(f"Bump the digest to {MOVED}.", found)
+
+    def test_tracked_mirror_of_another_registry_gets_a_copy_command(self):
+        module = f'''oci.pull(
+    name = "distroless_cc",
+    digest = "{PINNED}",
+    image = "registry.carverauto.dev/mirror/distroless/cc-debian13",
+)'''
+        self.assertEqual(watch.mirrored_images(module, {}), [])
+        images = watch.mirrored_images(module, {"distroless_cc": "gcr.io/distroless/cc-debian13:nonroot"})
+        [found] = watch.image_problems(
+            images, fetch=None, head=lambda url, headers: MOVED, today=datetime(2030, 1, 2, tzinfo=timezone.utc)
+        )
+        self.assertIn(
+            f"crane copy gcr.io/distroless/cc-debian13@{MOVED} "
+            "registry.carverauto.dev/mirror/distroless/cc-debian13:nonroot-20300102",
+            found,
+        )
 
     def test_long_report_is_split_between_lines(self):
         lines = [f"finding {n} " + "x" * 300 for n in range(20)]
@@ -264,12 +309,13 @@ class ParsingTest(unittest.TestCase):
 
     def test_references(self):
         cases = {
-            "debian:trixie-slim": ("debian", "trixie-slim", "", False),
-            "docker.io/library/alpine:3.24@sha256:ab": ("alpine", "3.24", "sha256:ab", False),
-            "hexpm/elixir:1.20.5": ("hexpm/elixir", "1.20.5", "", False),
-            "registry.carverauto.dev/mirror/library/ubuntu:24.04@sha256:ab": ("ubuntu", "24.04", "sha256:ab", True),
-            "ghcr.io/actions/actions-runner@sha256:ab": (None, "", "sha256:ab", False),
-            "localhost:5000/x:1": (None, "1", "", False),
+            "debian:trixie-slim": ("docker.io", "debian", "trixie-slim", ""),
+            "docker.io/library/alpine:3.24@sha256:ab": ("docker.io", "alpine", "3.24", "sha256:ab"),
+            "hexpm/elixir:1.20.5": ("docker.io", "hexpm/elixir", "1.20.5", ""),
+            "registry.carverauto.dev/mirror/library/ubuntu:24.04@sha256:ab": ("docker.io", "ubuntu", "24.04", "sha256:ab"),
+            "registry.carverauto.dev/mirror/distroless/cc-debian13": (None, "distroless/cc-debian13", "", ""),
+            "ghcr.io/actions/actions-runner@sha256:ab": ("ghcr.io", "actions/actions-runner", "", "sha256:ab"),
+            "localhost:5000/x:1": ("localhost:5000", "x", "1", ""),
         }
         for reference, expected in cases.items():
             self.assertEqual(watch.parse_reference(reference), expected, reference)
