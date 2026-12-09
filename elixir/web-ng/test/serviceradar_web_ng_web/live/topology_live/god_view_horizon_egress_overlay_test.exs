@@ -55,7 +55,7 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewHorizonEgressOverlayTest do
           "ip" => "198.51.100.1",
           "rpki_state" => "invalid",
           "rtbh_active" => true,
-          "outage_state" => "outage",
+          "outage_state" => "confirmed_outage",
           "port_speed_mbps" => 100_000,
           "metro" => "Ashburn",
           "iata" => "IAD",
@@ -106,7 +106,7 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewHorizonEgressOverlayTest do
     assert ext_node.asn == 64_512
     assert ext_node.rpki_state == "invalid"
     assert ext_node.rtbh_active == true
-    assert ext_node.outage_state == "outage"
+    assert ext_node.outage_state == "confirmed_outage"
     assert ext_node.port_speed_mbps == 100_000
     assert ext_node.metro == "Ashburn"
     assert ext_node.iata == "IAD"
@@ -149,14 +149,14 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewHorizonEgressOverlayTest do
           "kind" => "ASN",
           "label" => "Primary Transit",
           "asn" => 64_500,
-          "outage_state" => "healthy"
+          "outage_state" => "up"
         },
         %{
           "id" => "asn:64501",
           "kind" => "ASN",
           "label" => "Secondary Transit",
           "asn" => 64_501,
-          "outage_state" => "outage"
+          "outage_state" => "confirmed_outage"
         },
         %{
           "id" => "198.51.100.0/24",
@@ -260,7 +260,8 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewHorizonEgressOverlayTest do
     assert edge_horizon_only.health == "degraded"
     assert edge_horizon_only.has_bmp_session_data == false
     assert edge_horizon_only.egress_primary == false
-    assert [%{kind: "horizon_outage", state: "outage"}] = edge_horizon_only.health_sources
+    assert [%{kind: "horizon_outage", state: "confirmed_outage"}] =
+             edge_horizon_only.health_sources
 
     asn_64500 = Enum.find(payload.external_nodes, &(&1.id == "asn:64500"))
     assert asn_64500.health == "down"

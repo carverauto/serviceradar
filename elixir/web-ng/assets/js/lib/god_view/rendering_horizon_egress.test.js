@@ -11,9 +11,11 @@ import {
   formatRttUs,
   horizonDeviceClusterKey,
   horizonEdgeColor,
+  horizonEdgeHealth,
   horizonEdgePathLabel,
   horizonEntityBadges,
   horizonInspectUrl,
+  horizonSeverity,
   horizonTierClusterKey,
   selectVisibleHorizonLabels,
 } from "./horizon_egress_shared"
@@ -64,7 +66,7 @@ function sampleEgressPayload() {
         region: "us-east",
         rpki_state: "valid",
         rtbh_active: true,
-        outage_state: "outage",
+        outage_state: "confirmed_outage",
         port_speed_mbps: 100000,
         health: "down",
         has_bmp_session_data: true,
@@ -79,7 +81,7 @@ function sampleEgressPayload() {
             total_count: 1,
             last_transition_at: "2026-11-27T12:15:00Z",
           },
-          {kind: "horizon_outage", state: "outage"},
+          {kind: "horizon_outage", state: "confirmed_outage"},
         ],
       },
       {
@@ -87,10 +89,10 @@ function sampleEgressPayload() {
         kind: "ASN",
         label: "Backup Transit",
         asn: 64513,
-        outage_state: "outage",
+        outage_state: "confirmed_outage",
         health: "degraded",
         has_bmp_session_data: false,
-        health_sources: [{kind: "horizon_outage", state: "outage"}],
+        health_sources: [{kind: "horizon_outage", state: "confirmed_outage"}],
       },
       // Nodes beyond upstream ASN must never be drawn by Atlas
       {
@@ -108,7 +110,7 @@ function sampleEgressPayload() {
         id: "saas:cloud-app-east",
         kind: "SaasTarget",
         label: "Example SaaS East",
-        outage_state: "healthy",
+        outage_state: "up",
       },
       {
         id: "vantage:probe-01",
@@ -148,7 +150,7 @@ function sampleEgressPayload() {
             total_count: 1,
             last_transition_at: "2026-11-27T12:15:00Z",
           },
-          {kind: "horizon_outage", state: "outage"},
+          {kind: "horizon_outage", state: "confirmed_outage"},
         ],
       },
       {
@@ -188,7 +190,7 @@ function sampleEgressPayload() {
         health: "degraded",
         bmp_state: "none",
         has_bmp_session_data: false,
-        health_sources: [{kind: "horizon_outage", state: "outage"}],
+        health_sources: [{kind: "horizon_outage", state: "confirmed_outage"}],
       },
       // Beyond-upstream edges must not be drawn in Atlas
       {src_id: "asn:64599", dst_id: "asn:64512", kind: "AS_REL_PROVIDER"},
@@ -209,12 +211,23 @@ describe("horizon_egress_shared & rendering_horizon_egress_methods", () => {
     expect(
       horizonEntityBadges({
         health: "down",
-        outage_state: "outage",
+        outage_state: "confirmed_outage",
         rpki_state: "invalid",
         rtbh_active: true,
         port_speed_mbps: 100000,
       }),
     ).toEqual(["[DOWN]", "[OUTAGE]", "[RPKI INVALID]", "[RTBH]", "100G"])
+
+    expect(horizonEntityBadges({outage_state: "uncertain"})).toEqual([])
+    expect(horizonEntityBadges({outage_state: "up"})).toEqual([])
+
+    expect(horizonEdgeHealth({outage_state: "confirmed_outage"})).toBe("degraded")
+    expect(horizonEdgeHealth({outage_state: "up"})).toBe("unknown")
+    expect(horizonEdgeHealth({outage_state: "uncertain"})).toBe("unknown")
+
+    expect(horizonSeverity({outage_state: "confirmed_outage"})).toBe("outage")
+    expect(horizonSeverity({outage_state: "up"})).toBe("healthy")
+    expect(horizonSeverity({outage_state: "uncertain"})).toBe("neutral")
 
     expect(
       horizonEdgePathLabel({
@@ -230,9 +243,9 @@ describe("horizon_egress_shared & rendering_horizon_egress_methods", () => {
       formatHorizonHealthSources({
         health: "degraded",
         has_bmp_session_data: false,
-        health_sources: [{kind: "horizon_outage", state: "outage"}],
+        health_sources: [{kind: "horizon_outage", state: "confirmed_outage"}],
       }),
-    ).toEqual(["Horizon upstream outage: outage", "No BGP session data available"])
+    ).toEqual(["Horizon upstream outage: confirmed_outage", "No BGP session data available"])
 
     expect(
       horizonInspectUrl({id: "asn:64512", kind: "ASN", asn: 64512}),
@@ -410,7 +423,7 @@ describe("horizon_egress_shared & rendering_horizon_egress_methods", () => {
       object: horizonOnlyEdge,
     })
     expect(horizonOnlyTooltip.html).toContain("Health: degraded")
-    expect(horizonOnlyTooltip.html).toContain("Horizon upstream outage: outage")
+    expect(horizonOnlyTooltip.html).toContain("Horizon upstream outage: confirmed_outage")
     expect(horizonOnlyTooltip.html).toContain("No BGP session data available")
 
     // Pick external node -> populates details with hash drill-down link
@@ -637,7 +650,7 @@ describe("horizon_egress_shared & rendering_horizon_egress_methods", () => {
         label: `Upstream ${i}`,
         asn,
         health: i === 7 ? "down" : "healthy",
-        outage_state: i === 7 ? "outage" : "healthy",
+        outage_state: i === 7 ? "confirmed_outage" : "up",
       })
       edges.push({
         src_id: "sr:edge-gw-01",

@@ -6,7 +6,7 @@ export const EMPTY_HORIZON_EGRESS_DATA = Object.freeze({
   truncated: false,
 })
 
-const OUTAGE_STATES = new Set(["outage", "critical", "down", "major"])
+const OUTAGE_STATES = new Set(["confirmed_outage", "outage", "critical", "down", "major"])
 const DEGRADED_STATES = new Set(["degraded", "warning", "partial"])
 const HEALTHY_STATES = new Set(["healthy", "ok", "up"])
 

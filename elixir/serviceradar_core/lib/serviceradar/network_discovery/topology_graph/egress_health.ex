@@ -17,6 +17,7 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressHealth do
   """
 
   @active_outage_states MapSet.new([
+                          "confirmed_outage",
                           "active",
                           "outage",
                           "critical",

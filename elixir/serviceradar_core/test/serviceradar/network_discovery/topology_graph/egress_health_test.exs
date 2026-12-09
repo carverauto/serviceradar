@@ -17,45 +17,50 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressHealthTest do
     for {label, session_specs, horizon, expected_health, expected_bmp_state, expected_has_bmp} <-
           [
             {"live up + nil Horizon -> healthy", [{"up", "live"}], nil, "healthy", "up", true},
-            {"live up + healthy Horizon -> healthy", [{"up", "live"}, {"up", "live"}],
-             %{outage_state: "healthy", rtbh_active: false, rpki_state: "valid"}, "healthy", "up",
+            {"live up + up Horizon -> healthy", [{"up", "live"}, {"up", "live"}],
+             %{outage_state: "up", rtbh_active: false, rpki_state: "valid"}, "healthy", "up",
              true},
-            {"live up + active Horizon outage -> degraded", [{"up", "live"}],
-             %{outage_state: "outage"}, "degraded", "up", true},
+            {"live up + uncertain Horizon -> healthy", [{"up", "live"}],
+             %{outage_state: "uncertain", rtbh_active: false, rpki_state: "valid"}, "healthy",
+             "up", true},
+            {"live up + confirmed Horizon outage -> degraded", [{"up", "live"}],
+             %{outage_state: "confirmed_outage"}, "degraded", "up", true},
             {"live up + RTBH on egress prefix -> degraded", [{"up", "live"}],
              %{
-               outage_state: "healthy",
+               outage_state: "up",
                prefixes: [%{cidr: "198.51.100.0/24", rtbh_active: true, rpki_state: "valid"}]
              }, "degraded", "up", true},
             {"live up + RPKI-invalid on egress prefix -> degraded", [{"up", "live"}],
              %{
-               outage_state: "healthy",
+               outage_state: "up",
                prefixes: [%{cidr: "198.51.100.0/24", rtbh_active: false, rpki_state: "invalid"}]
              }, "degraded", "up", true},
-            {"partial live sessions (1 up, 1 down) + healthy Horizon -> degraded",
-             [{"up", "live"}, {"down", "live"}], %{outage_state: "healthy"}, "degraded",
-             "partial", true},
-            {"partial live sessions + active outage -> degraded",
-             [{"up", "live"}, {"down", "live"}], %{outage_state: "outage"}, "degraded", "partial",
+            {"partial live sessions (1 up, 1 down) + up Horizon -> degraded",
+             [{"up", "live"}, {"down", "live"}], %{outage_state: "up"}, "degraded", "partial",
              true},
-            {"all live sessions down + healthy Horizon -> down", [{"down", "live"}],
-             %{outage_state: "healthy"}, "down", "down", true},
+            {"partial live sessions + confirmed outage -> degraded",
+             [{"up", "live"}, {"down", "live"}], %{outage_state: "confirmed_outage"}, "degraded",
+             "partial", true},
+            {"all live sessions down + up Horizon -> down", [{"down", "live"}],
+             %{outage_state: "up"}, "down", "down", true},
             {"all live sessions down + nil Horizon -> down", [{"down", "live"}, {"down", "live"}],
              nil, "down", "down", true},
-            {"all live sessions down + active outage -> down", [{"down", "live"}],
-             %{outage_state: "outage"}, "down", "down", true},
-            {"no known sessions + active outage -> degraded", [], %{outage_state: "outage"},
-             "degraded", "none", false},
-            {"no known sessions + no outage -> unknown", [], %{outage_state: "healthy"},
+            {"all live sessions down + confirmed outage -> down", [{"down", "live"}],
+             %{outage_state: "confirmed_outage"}, "down", "down", true},
+            {"no known sessions + confirmed outage -> degraded", [],
+             %{outage_state: "confirmed_outage"}, "degraded", "none", false},
+            {"no known sessions + up Horizon -> unknown", [], %{outage_state: "up"}, "unknown",
+             "none", false},
+            {"no known sessions + uncertain Horizon -> unknown", [], %{outage_state: "uncertain"},
              "unknown", "none", false},
             {"no known sessions + nil Horizon -> unknown", [], nil, "unknown", "none", false},
             {"no known sessions + adverse prefix without outage -> unknown", [],
-             %{outage_state: "healthy", rtbh_active: true, rpki_state: "invalid"}, "unknown",
-             "none", false},
-            {"router disconnected (confidence unknown) + healthy Horizon -> unknown, not healthy",
-             [{"up", "unknown"}], %{outage_state: "healthy"}, "unknown", "none", false},
-            {"reconnect without replay (confidence unknown) + active outage -> degraded",
-             [{"up", "unknown"}], %{outage_state: "outage"}, "degraded", "none", false},
+             %{outage_state: "up", rtbh_active: true, rpki_state: "invalid"}, "unknown", "none",
+             false},
+            {"router disconnected (confidence unknown) + up Horizon -> unknown, not healthy",
+             [{"up", "unknown"}], %{outage_state: "up"}, "unknown", "none", false},
+            {"reconnect without replay (confidence unknown) + confirmed outage -> degraded",
+             [{"up", "unknown"}], %{outage_state: "confirmed_outage"}, "degraded", "none", false},
             {"mix of live down and stale unknown up -> down (only live sessions count)",
              [{"down", "live"}, {"up", "unknown"}], nil, "down", "down", true}
           ] do
@@ -81,7 +86,7 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressHealthTest do
       ]
 
       horizon = %{
-        "outage_state" => "outage",
+        "outage_state" => "confirmed_outage",
         "prefixes" => [
           %{"id" => "198.51.100.0/24", "rtbh_active" => true, "rpki_state" => "valid"},
           %{"id" => "203.0.113.0/24", "rtbh_active" => false, "rpki_state" => "invalid"}
@@ -107,7 +112,7 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressHealthTest do
                  total_count: 3,
                  last_transition_at: "2026-11-27T12:30:00Z"
                },
-               %{kind: "horizon_outage", state: "outage"},
+               %{kind: "horizon_outage", state: "confirmed_outage"},
                %{
                  kind: "horizon_prefix",
                  rtbh_active: true,
@@ -121,7 +126,7 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressHealthTest do
       result =
         EgressHealth.compute(
           [session("up", "unknown", ~U[2026-11-27 10:15:00Z])],
-          %{outage_state: "healthy"}
+          %{outage_state: "up"}
         )
 
       assert result.health == "unknown"

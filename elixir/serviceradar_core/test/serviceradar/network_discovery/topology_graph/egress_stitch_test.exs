@@ -169,12 +169,12 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitchTest do
       assert manual_asn.if_index == 10
       assert manual_asn.ingestor == "egress_stitch_v1"
 
-      # Manual vantage target still resolves when configured, while IP vantage
-      # fallback does not override an explicit manual upstream ASN.
-      assert Enum.any?(
-               plan.edges,
-               &(&1.src_id == "sr:gw-manual" and &1.dst_id == "vantage:van-missing")
-             )
+      manual_vantage =
+        Enum.find(plan.edges, &(&1.src_id == "sr:gw-manual" and &1.dst_id == "vantage:van-missing"))
+
+      assert manual_vantage != nil
+      assert manual_vantage.egress_source == "manual"
+      assert manual_vantage.egress_primary == false
 
       # Prefix-origin router picked up both IPv6 interface -> asn:64514 (10G) and device/agent IPv4 -> asn:64512
       auto_v6 = Enum.find(plan.edges, &(&1.src_id == "sr:gw-auto" and &1.dst_id == "asn:64514"))
@@ -192,7 +192,12 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitchTest do
       assert fw_asn.egress_primary == true
       assert fw_asn.port_speed_mbps == 2500
 
-      assert Enum.any?(plan.edges, &(&1.src_id == "sr:fw-tags" and &1.dst_id == "vantage:van-1"))
+      fw_vantage =
+        Enum.find(plan.edges, &(&1.src_id == "sr:fw-tags" and &1.dst_id == "vantage:van-1"))
+
+      assert fw_vantage != nil
+      assert fw_vantage.egress_source == "manual"
+      assert fw_vantage.egress_primary == false
 
       # Internal RFC1918 switch must not produce any egress edges
       refute Enum.any?(plan.edges, &(&1.src_id == "sr:internal-switch"))
@@ -374,6 +379,65 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitchTest do
         )
 
       refute Enum.any?(retired_plan.edges, &(&1.dst_id == "asn:64502"))
+    end
+
+    test "keeps deprecated vantage edges non-primary so prefix_origin remains the sole primary edge" do
+      targets = %{
+        "prefixes" => [
+          %{"id" => "203.0.113.0/24", "asn" => 64_513}
+        ],
+        "asns" => [
+          %{"id" => "asn:64513", "asn" => 64_513}
+        ],
+        "vantages" => [
+          %{"id" => "vantage:van-ip", "ip" => "203.0.113.10", "asn" => 64_513}
+        ]
+      }
+
+      candidates = %{
+        devices: [
+          %{uid: "sr:gw-vantage-only", ip: "10.0.0.10", type: "router", type_id: 12, tags: %{}}
+        ],
+        interfaces: [
+          %{
+            device_id: "sr:gw-vantage-only",
+            interface_uid: "if-wan0",
+            if_name: "et-0/0/0",
+            if_index: 1,
+            ip_addresses: ["203.0.113.10"],
+            classifications: ["wan"],
+            speed_bps: 10_000_000_000,
+            if_speed: nil,
+            metadata: %{}
+          }
+        ],
+        interface_settings: [
+          %{
+            device_id: "sr:gw-vantage-only",
+            interface_uid: "if-wan0",
+            internet_egress: true,
+            egress_upstream_asn: nil,
+            egress_vantage_id: "vantage:van-manual",
+            egress_port_speed_mbps: 10_000
+          }
+        ],
+        bmp_sessions: [],
+        agents: []
+      }
+
+      plan =
+        EgressStitch.plan_egress_stitches(candidates, targets, now_iso: "2026-11-27T12:00:00Z")
+
+      edge_summary =
+        Enum.map(plan.edges, fn e ->
+          {e.src_id, e.if_name, e.dst_id, e.egress_source, e.egress_primary}
+        end)
+
+      assert edge_summary == [
+               {"sr:gw-vantage-only", "et-0/0/0", "asn:64513", "prefix_origin", true},
+               {"sr:gw-vantage-only", "et-0/0/0", "vantage:van-ip", "prefix_origin", false},
+               {"sr:gw-vantage-only", "et-0/0/0", "vantage:van-manual", "manual", false}
+             ]
     end
   end
 

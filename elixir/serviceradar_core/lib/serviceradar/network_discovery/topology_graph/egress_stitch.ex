@@ -718,7 +718,7 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitch do
           if_name: if_name,
           if_index: if_index,
           egress_source: "manual",
-          egress_primary: true,
+          egress_primary: false,
           ingestor: @egress_ingestor,
           last_seen: now_iso
         })
@@ -804,7 +804,7 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.EgressStitch do
             if_name: ctx.if_name,
             if_index: ctx.if_index,
             egress_source: ctx.egress_source,
-            egress_primary: ctx.egress_primary,
+            egress_primary: false,
             ingestor: @egress_ingestor,
             last_seen: ctx.now_iso
           })
