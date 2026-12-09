@@ -965,6 +965,9 @@ async fn live_vrf_peers_sharing_ip_isolate_state_and_synthetic_withdraws_by_rd_a
     let rd_a = 0x0000_fc00_0000_0001u64;
     let rd_b = 0x0000_fc00_0000_0002u64;
     let rd_unknown = 0x0000_fc00_0000_0003u64;
+    let rd_a_str = rd_a.to_string();
+    let rd_b_str = rd_b.to_string();
+    let rd_unknown_str = rd_unknown.to_string();
 
     let sent_open = bgp_open_bytes(64_500, None, [192, 0, 2, 1]);
     let recv_open_shared = bgp_open_bytes(64_512, None, shared_peer_ip);
@@ -1082,7 +1085,7 @@ async fn live_vrf_peers_sharing_ip_isolate_state_and_synthetic_withdraws_by_rd_a
             r.iter().any(|m| {
                 m.subject == "arancini.peers.v4_127_0_0_1.64512"
                     && m.payload["state"] == "down"
-                    && m.payload["peer_distinguisher"] == rd_unknown.to_string()
+                    && m.payload["peer_distinguisher"] == rd_unknown_str
             })
         },
     )
@@ -1093,7 +1096,7 @@ async fn live_vrf_peers_sharing_ip_isolate_state_and_synthetic_withdraws_by_rd_a
         .find(|m| {
             m.subject == "arancini.peers.v4_127_0_0_1.64512"
                 && m.payload["state"] == "down"
-                && m.payload["peer_distinguisher"] == rd_a.to_string()
+                && m.payload["peer_distinguisher"] == rd_a_str
         })
         .expect("RD A Peer Down event");
     let down_unknown_peer = down_a_recs
@@ -1101,7 +1104,7 @@ async fn live_vrf_peers_sharing_ip_isolate_state_and_synthetic_withdraws_by_rd_a
         .find(|m| {
             m.subject == "arancini.peers.v4_127_0_0_1.64512"
                 && m.payload["state"] == "down"
-                && m.payload["peer_distinguisher"] == rd_unknown.to_string()
+                && m.payload["peer_distinguisher"] == rd_unknown_str
         })
         .expect("RD C Peer Down event");
     assert_eq!(down_a_peer.payload["peer_type"], "rd");
@@ -1297,10 +1300,7 @@ async fn live_vrf_peers_sharing_ip_isolate_state_and_synthetic_withdraws_by_rd_a
         "expected 5 Peer Down events in Phase 2 (RD B, Local, Global, RD A peer2, RD A re-entry): {p2_peer_downs:#?}"
     );
     assert_eq!(p2_peer_downs[0].payload["peer_type"], "rd");
-    assert_eq!(
-        p2_peer_downs[0].payload["peer_distinguisher"],
-        rd_b.to_string()
-    );
+    assert_eq!(p2_peer_downs[0].payload["peer_distinguisher"], rd_b_str);
     assert!(p2_peer_downs[0].seq < p2_updates[1].seq);
 
     assert_eq!(p2_peer_downs[1].payload["peer_type"], "local");
@@ -1312,18 +1312,12 @@ async fn live_vrf_peers_sharing_ip_isolate_state_and_synthetic_withdraws_by_rd_a
     assert!(p2_peer_downs[2].seq < p2_updates[3].seq);
 
     assert_eq!(p2_peer_downs[3].payload["peer_type"], "rd");
-    assert_eq!(
-        p2_peer_downs[3].payload["peer_distinguisher"],
-        rd_a.to_string()
-    );
+    assert_eq!(p2_peer_downs[3].payload["peer_distinguisher"], rd_a_str);
     assert_eq!(p2_peer_downs[3].payload["peer_addr"], "192.0.2.6");
     assert!(p2_peer_downs[3].seq < p2_updates[4].seq);
 
     assert_eq!(p2_peer_downs[4].payload["peer_type"], "rd");
-    assert_eq!(
-        p2_peer_downs[4].payload["peer_distinguisher"],
-        rd_a.to_string()
-    );
+    assert_eq!(p2_peer_downs[4].payload["peer_distinguisher"], rd_a_str);
     assert_eq!(p2_peer_downs[4].payload["peer_addr"], "192.0.2.5");
     assert!(p2_peer_downs[4].seq < p2_updates[6].seq);
 
