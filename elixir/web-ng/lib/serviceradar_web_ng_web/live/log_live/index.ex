@@ -7,9 +7,6 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   import ServiceRadarWebNGWeb.LogLive.NetflowDetailsEndpoints,
     only: [netflow_flow_source_badge: 1, netflow_protocol_badge: 1]
 
-  import ServiceRadarWebNGWeb.LogLive.NetflowDetailsModal, only: [netflow_details_modal: 1]
-  import ServiceRadarWebNGWeb.LogLive.NetflowSummaryPanel, only: [netflow_summary: 1]
-  import ServiceRadarWebNGWeb.MetricWindowComponents, only: [metric_window_controls: 1]
   import ServiceRadarWebNGWeb.NetflowLive.Visualize.FlowAccess, only: [flow_source_label: 1]
   import ServiceRadarWebNGWeb.UIComponents
 
@@ -1583,346 +1580,12 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   end
 
   @impl true
-  def render(assigns) do
-    pagination = get_in(assigns, [:srql, :pagination]) || %{}
-    assigns = assign(assigns, :pagination, pagination)
-
-    ~H"""
-    <Layouts.app flash={@flash} current_scope={@current_scope} srql={@srql}>
-      <div class="sr-observability-page mx-auto max-w-7xl p-6 font-sans">
-        <div class="space-y-4">
-          <.observability_chrome
-            active_pane={@active_tab}
-            tab_link_kind="patch"
-            tab_paths={ObservabilityPaths.service_carry_paths(@active_tab, Map.get(@srql, :query))}
-          />
-
-          <div
-            :if={
-              @service_filter_allowed? and @service_filter_notice? and
-                @active_tab in ServiceFilter.signal_tabs()
-            }
-            id="service-filter-not-carried"
-            role="status"
-            class={ui_alert_class("info")}
-          >
-            <.icon name="hero-information-circle" class="size-5" />
-            <div class="text-sm">
-              The previous pane's service filter was not carried over: this pane
-              cannot express it (trace summaries match exact service names, not
-              wildcard patterns).
-            </div>
-          </div>
-
-          <div :if={@active_tab == "traces" and trace_rollup_warning?(@trace_rollup_status)}>
-            <div role="alert" class={ui_alert_class("warning")}>
-              <.icon name="hero-exclamation-triangle" class="size-5" />
-              <div class="text-sm">
-                <div class="font-semibold">Trace rollups need attention</div>
-                <div>{trace_rollup_warning_text(@trace_rollup_status)}</div>
-              </div>
-            </div>
-          </div>
-
-          <div :if={@active_tab == "logs" and logs_rollup_warning?(@logs_rollup_status)}>
-            <div id="logs-rollup-warning" role="alert" class={ui_alert_class("warning")}>
-              <.icon name="hero-exclamation-triangle" class="size-5" />
-              <div class="text-sm">
-                <div class="font-semibold">Log level rollup unavailable</div>
-                <div>{logs_rollup_warning_text(@logs_rollup_status)}</div>
-              </div>
-            </div>
-          </div>
-
-          <ServicePicker.stat_scope_badge
-            :if={@service_filter_allowed? and @active_tab in ServiceFilter.signal_tabs()}
-            id="service-stats-scope"
-            scope={@service_stats_scope}
-          />
-          <div
-            :if={@tab_loading}
-            id="observability-tab-loading"
-            role="status"
-            class="space-y-3 py-6 text-xs text-sr-muted"
-          >
-            <div class="flex items-center gap-2">
-              <.ui_spinner size="sm" />
-              <span>Loading...</span>
-            </div>
-            <div aria-hidden="true" class="space-y-3 animate-pulse">
-              <div class="h-12 rounded-sr-control bg-sr-subtle"></div>
-              <div class="h-12 rounded-sr-control bg-sr-subtle"></div>
-              <div class="h-12 rounded-sr-control bg-sr-subtle"></div>
-            </div>
-          </div>
-          <div id="observability-tab-content" hidden={@tab_loading}>
-            <.log_summary
-              :if={@active_tab == "logs"}
-              summary={@summary}
-              service_scope={@service_stats_scope}
-            />
-            <.event_summary :if={@active_tab == "events"} summary={@event_summary} />
-            <.alert_summary :if={@active_tab == "alerts"} summary={@alert_summary} />
-            <.traces_summary
-              :if={@active_tab == "traces"}
-              stats={@trace_stats}
-              latency={@trace_latency}
-              service_scope={@service_stats_scope}
-              time_window={@trace_cards_window}
-            />
-            <.metrics_summary
-              :if={@active_tab == "metrics"}
-              stats={@metrics_stats}
-              service_scope={@service_stats_scope}
-            />
-            <.metric_window_controls
-              :if={@active_tab == "netflows"}
-              id="netflow-window"
-              range={extract_time_from_query(@srql[:query] || "") || "last_1h"}
-              event="netflow_set_range"
-              custom_event="netflow_custom_range"
-            />
-            <.netflow_summary
-              :if={@active_tab == "netflows"}
-              timezone={@current_scope.user.timezone}
-              summary={@netflow_summary}
-              top_talkers={@netflow_top_talkers}
-              top_ports={@netflow_top_ports}
-              rdns_map={@netflow_rdns_map}
-              timeseries={@netflow_timeseries}
-              timeseries_compare={@netflow_timeseries_compare}
-              timeseries_stacked={@netflow_timeseries_stacked}
-              protocol_activity={@netflow_protocol_activity}
-              app_activity={@netflow_app_activity}
-              frequent_talkers_packets={@netflow_frequent_talkers_packets}
-              frequent_talkers_bytes={@netflow_frequent_talkers_bytes}
-              geo_heatmap={@netflow_geo_heatmap}
-              geo_side={@netflow_geo_side}
-              compare_mode={@netflow_compare_mode}
-              sankey_prefix={@netflow_sankey_prefix}
-              sankey={@netflow_sankey}
-              netflow_sankey_edges_json={@netflow_sankey_edges_json}
-              stack_mode={@netflow_stack_mode}
-              graph_mode={@netflow_graph_mode}
-              base_path={Map.get(@srql, :page_path) || "/observability"}
-              query={Map.get(@srql, :query, "")}
-              limit={@limit}
-              compact?={@netflow_compact?}
-              talker_cidr={@netflow_talker_cidr}
-              view={@netflow_view}
-            />
-
-            <.ui_panel :if={@active_tab != "netflows" or @netflow_view in ["explorer", "all"]}>
-              <:header>
-                <div class="min-w-0">
-                  <div class="text-sm font-semibold tracking-tight text-sr-ink">
-                    {panel_title(@active_tab, panel_live?(@active_tab, assigns))}
-                  </div>
-                  <div class="text-xs leading-relaxed text-sr-muted">
-                    {panel_subtitle(@active_tab, panel_live?(@active_tab, assigns))}
-                  </div>
-                </div>
-
-                <.log_panel_controls
-                  :if={@active_tab == "logs"}
-                  srql={@srql}
-                  limit={@limit}
-                  live?={@logs_live?}
-                  service_filter?={@service_filter_allowed?}
-                />
-                <.traces_panel_controls
-                  :if={@active_tab == "traces"}
-                  srql={@srql}
-                  limit={@limit}
-                  live?={@traces_live?}
-                  service_filter?={@service_filter_allowed?}
-                />
-                <.metrics_panel_controls
-                  :if={@active_tab == "metrics"}
-                  view={@metrics_view}
-                  srql={@srql}
-                  limit={@limit}
-                  live?={@metrics_live?}
-                  service_filter?={@service_filter_allowed?}
-                />
-                <.events_panel_controls :if={@active_tab == "events"} live?={@events_live?} />
-                <.alerts_panel_controls :if={@active_tab == "alerts"} live?={@alerts_live?} />
-                <.netflow_presets
-                  :if={@active_tab == "netflows"}
-                  srql={@srql}
-                  limit={@limit}
-                  compact?={@netflow_compact?}
-                  talker_cidr={@netflow_talker_cidr}
-                  compare_mode={@netflow_compare_mode}
-                  geo_side={@netflow_geo_side}
-                  sankey_prefix={@netflow_sankey_prefix}
-                  stack_mode={@netflow_stack_mode}
-                  graph_mode={@netflow_graph_mode}
-                  view={@netflow_view}
-                  live?={@netflows_live?}
-                />
-              </:header>
-
-              <.logs_table
-                :if={@active_tab == "logs"}
-                id="logs"
-                logs={@streams.logs}
-                query={Map.get(@srql, :query) || ""}
-                timezone={@current_scope.user.timezone}
-              />
-              <.traces_table
-                :if={@active_tab == "traces"}
-                id="traces"
-                traces={@traces}
-                query={Map.get(@srql, :query) || ""}
-                limit={@limit}
-                timezone={@current_scope.user.timezone}
-              />
-              <div :if={@active_tab == "metrics" and @metrics_view == "samples"}>
-                <div
-                  id="metrics-pane-label-samples"
-                  class="mb-2 text-xs font-semibold uppercase tracking-wide text-sr-muted"
-                >
-                  Span samples (slow-span exemplars)
-                </div>
-                <.metrics_table
-                  id="metrics"
-                  metrics={@metrics}
-                  query={Map.get(@srql, :query) || ""}
-                  timezone={@current_scope.user.timezone}
-                />
-              </div>
-              <div :if={@active_tab == "metrics" and @metrics_view == "points"}>
-                <div
-                  id="metrics-pane-label-points"
-                  class="mb-2 text-xs font-semibold uppercase tracking-wide text-sr-muted"
-                >
-                  OTLP metrics
-                </div>
-                <.otlp_points_view
-                  names={@otlp_metric_names}
-                  selected={@otlp_selected_metric}
-                  series={@otlp_metric_series}
-                  srql={@srql}
-                  limit={@limit}
-                />
-              </div>
-              <.events_table
-                :if={@active_tab == "events"}
-                id="events"
-                events={@streams.events}
-                timezone={@current_scope.user.timezone}
-              />
-              <div
-                :if={@active_tab == "alerts" and @alert_evaluation_mode != :active}
-                data-testid="alerts-evaluation-not-activated"
-                class="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-sr-surface border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200"
-              >
-                <div class="flex items-center gap-2">
-                  <.icon name="hero-exclamation-triangle" class="size-4 shrink-0 text-amber-500" />
-                  <span>
-                    Alert evaluation is not activated (mode: <code class="font-mono">{@alert_evaluation_mode}</code>). Set
-                    <code class="font-mono">core.alertEvaluation.mode=active</code>
-                    to evaluate alert rules.
-                  </span>
-                </div>
-                <.link
-                  navigate={~p"/settings/rules?#{%{tab: "alerts"}}"}
-                  class="font-medium underline underline-offset-2"
-                >
-                  Alert Rules
-                </.link>
-              </div>
-              <.alert_bulk_bar
-                :if={@active_tab == "alerts" and @can_manage_alerts?}
-                selection={@alert_selection}
-                duration={@alert_bulk_duration}
-                result={@alert_bulk_result}
-                visible_count={length(@alerts)}
-              />
-              <.alerts_table
-                :if={@active_tab == "alerts"}
-                id="alerts"
-                alerts={@alerts}
-                alert_evaluation_mode={@alert_evaluation_mode}
-                selectable?={@can_manage_alerts?}
-                selection={@alert_selection}
-                timezone={@current_scope.user.timezone}
-              />
-              <.netflows_table
-                :if={@active_tab == "netflows" and @netflow_view in ["explorer", "all"]}
-                timezone={@current_scope.user.timezone}
-                flows={@netflows}
-                rdns_map={@netflow_rdns_map}
-                threat_map={@netflow_threat_map}
-                base_path={Map.get(@srql, :page_path) || "/observability"}
-                query={Map.get(@srql, :query, "")}
-                limit={@limit}
-                compact?={@netflow_compact?}
-                talker_cidr={@netflow_talker_cidr}
-                compare_mode={@netflow_compare_mode}
-                geo_side={@netflow_geo_side}
-                sankey_prefix={@netflow_sankey_prefix}
-                stack_mode={@netflow_stack_mode}
-                graph_mode={@netflow_graph_mode}
-                view={@netflow_view}
-              />
-
-              <div
-                :if={@active_tab != "metrics" or @metrics_view == "samples"}
-                class="mt-4 pt-4 border-t border-sr-line"
-              >
-                <.ui_pagination
-                  prev_cursor={Map.get(@pagination, "prev_cursor")}
-                  next_cursor={Map.get(@pagination, "next_cursor")}
-                  limit={@limit}
-                  current_page={Map.get(assigns, :pagination_page, 1)}
-                  result_count={
-                    panel_result_count(
-                      @active_tab,
-                      @logs,
-                      @traces,
-                      @metrics,
-                      @events,
-                      @alerts,
-                      @netflows
-                    )
-                  }
-                />
-              </div>
-            </.ui_panel>
-          </div>
-
-          <.netflow_details_modal
-            :if={@active_tab == "netflows" and is_map(@selected_netflow)}
-            timezone={@current_scope.user.timezone}
-            flow={@selected_netflow}
-            context={@netflow_context}
-            base_path={Map.get(@srql, :page_path) || "/observability"}
-            query={Map.get(@srql, :query, "")}
-            limit={@limit}
-            compact?={@netflow_compact?}
-            talker_cidr={@netflow_talker_cidr}
-            compare_mode={@netflow_compare_mode}
-            geo_side={@netflow_geo_side}
-            sankey_prefix={@netflow_sankey_prefix}
-            stack_mode={@netflow_stack_mode}
-            graph_mode={@netflow_graph_mode}
-            view={@netflow_view}
-            arin_lookup={@netflow_arin_lookup}
-          />
-
-          <ServicePicker.service_picker picker={@service_picker} />
-        </div>
-      </div>
-    </Layouts.app>
-    """
-  end
+  def render(assigns), do: ServiceRadarWebNGWeb.LogLive.Page.render(assigns)
 
   attr(:summary, :map, required: true)
   attr(:service_scope, :any, default: nil)
 
-  defp log_summary(assigns) do
+  def log_summary(assigns) do
     total = assigns.summary.total
     fatal = assigns.summary.fatal
     error = assigns.summary.error
@@ -2051,7 +1714,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
 
   attr(:summary, :map, required: true)
 
-  defp event_summary(assigns) do
+  def event_summary(assigns) do
     total = Map.get(assigns.summary, :total, 0)
     critical = Map.get(assigns.summary, :critical, 0)
     high = Map.get(assigns.summary, :high, 0)
@@ -2164,7 +1827,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
 
   attr(:summary, :map, required: true)
 
-  defp alert_summary(assigns) do
+  def alert_summary(assigns) do
     assigns =
       assigns
       |> assign(:total, Map.get(assigns.summary, :total, 0))
@@ -2329,7 +1992,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   attr(:live?, :boolean, default: false)
   attr(:service_filter?, :boolean, default: false)
 
-  defp log_panel_controls(assigns) do
+  def log_panel_controls(assigns) do
     assigns =
       assigns
       |> assign(:toggle_title, if(assigns.live?, do: "Pause live log streaming", else: "Start live log streaming"))
@@ -2399,7 +2062,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   # controls are just the live toggle, right-aligned like the logs pane.
   attr(:live?, :boolean, default: false)
 
-  defp events_panel_controls(assigns) do
+  def events_panel_controls(assigns) do
     ~H"""
     <div class="flex flex-wrap items-center justify-end gap-2">
       <.live_toggle_button
@@ -2415,7 +2078,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
 
   attr(:live?, :boolean, default: false)
 
-  defp alerts_panel_controls(assigns) do
+  def alerts_panel_controls(assigns) do
     ~H"""
     <div class="flex flex-wrap items-center justify-end gap-2">
       <.live_toggle_button
@@ -2441,7 +2104,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   attr(:view, :string, default: "overview")
   attr(:live?, :boolean, default: false)
 
-  defp netflow_presets(assigns) do
+  def netflow_presets(assigns) do
     query = Map.get(assigns.srql, :query) || ""
 
     presets = [
@@ -2787,7 +2450,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   attr(:service_scope, :any, default: nil)
   attr(:time_window, :string, required: true)
 
-  defp traces_summary(assigns) do
+  def traces_summary(assigns) do
     total = Map.get(assigns.stats, :total, 0)
     error_traces = Map.get(assigns.stats, :error_traces, 0)
     slow_traces = Map.get(assigns.stats, :slow_traces, 0)
@@ -2896,7 +2559,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   attr(:stats, :map, required: true)
   attr(:service_scope, :any, default: nil)
 
-  defp metrics_summary(assigns) do
+  def metrics_summary(assigns) do
     total = Map.get(assigns.stats, :total, 0)
     slow_spans = Map.get(assigns.stats, :slow_spans, 0)
     error_spans = Map.get(assigns.stats, :error_spans, 0)
@@ -3072,7 +2735,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   attr(:query, :string, default: "")
   attr(:timezone, :string, required: true)
 
-  defp logs_table(assigns) do
+  def logs_table(assigns) do
     ~H"""
     <div class="overflow-x-auto">
       <table id={@id} class={ui_table_class(size: "sm", zebra: true, class: "w-full")}>
@@ -3144,7 +2807,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   attr(:limit, :integer, default: @default_limit)
   attr(:timezone, :string, required: true)
 
-  defp traces_table(assigns) do
+  def traces_table(assigns) do
     {sort_field, sort_dir} = trace_sort_state(assigns.query)
 
     assigns =
@@ -3282,7 +2945,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   attr(:live?, :boolean, default: false)
   attr(:service_filter?, :boolean, default: false)
 
-  defp traces_panel_controls(assigns) do
+  def traces_panel_controls(assigns) do
     query = Map.get(assigns.srql, :query) || ""
 
     assigns =
@@ -3372,7 +3035,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   attr(:query, :string, default: "")
   attr(:timezone, :string, required: true)
 
-  defp metrics_table(assigns) do
+  def metrics_table(assigns) do
     values =
       assigns.metrics
       |> Enum.filter(&is_map/1)
@@ -3533,7 +3196,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   # Toggle between the legacy span-sample exemplars and real OTLP metric
   # points (in:otel_metric_points). Patch links keep the toggle URL-driven,
   # matching the rest of the pane's navigation.
-  defp metrics_panel_controls(assigns) do
+  def metrics_panel_controls(assigns) do
     ~H"""
     <div id="metrics-view-toggle" class="flex items-center gap-1">
       <.live_toggle_button
@@ -3572,7 +3235,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   attr(:srql, :map, required: true)
   attr(:limit, :integer, required: true)
 
-  defp otlp_points_view(assigns) do
+  def otlp_points_view(assigns) do
     ~H"""
     <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
       <div class="lg:col-span-1 overflow-x-auto">
@@ -3723,7 +3386,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   attr(:events, :any, required: true)
   attr(:timezone, :string, required: true)
 
-  defp events_table(assigns) do
+  def events_table(assigns) do
     ~H"""
     <div class="sr-ui-table-shell">
       <table id={@id} class={ui_table_class(size: "sm", zebra: true, class: "w-full")}>
@@ -3870,7 +3533,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   attr(:result, :map, default: nil)
   attr(:visible_count, :integer, default: 0)
 
-  defp alert_bulk_bar(assigns) do
+  def alert_bulk_bar(assigns) do
     assigns =
       assigns
       |> assign(:selected_count, MapSet.size(assigns.selection))
@@ -3962,7 +3625,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   attr(:selection, :any, default: nil)
   attr(:timezone, :string, required: true)
 
-  defp alerts_table(assigns) do
+  def alerts_table(assigns) do
     assigns =
       assigns
       |> assign(:colspan, if(assigns.selectable?, do: 5, else: 4))
@@ -4172,7 +3835,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   attr(:view, :string, default: "overview")
   attr(:timezone, :string, required: true)
 
-  defp netflows_table(assigns) do
+  def netflows_table(assigns) do
     ~H"""
     <div class="w-full">
       <% patch_opts =
@@ -6006,9 +5669,9 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   defp time_window_value("absolute_open_start", %{"end" => to}), do: "[,#{to}]"
   defp time_window_value(_type, _value), do: nil
 
-  defp extract_time_from_query(""), do: nil
+  def extract_time_from_query(""), do: nil
 
-  defp extract_time_from_query(query) when is_binary(query) do
+  def extract_time_from_query(query) when is_binary(query) do
     case Regex.run(~r/(?:^|\s)time:(\S+)/, query) do
       [_, time] -> time
       _ -> nil
@@ -6106,57 +5769,57 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     )
   end
 
-  defp panel_live?("logs", assigns), do: Map.get(assigns, :logs_live?, false)
-  defp panel_live?("netflows", assigns), do: Map.get(assigns, :netflows_live?, false)
-  defp panel_live?("events", assigns), do: Map.get(assigns, :events_live?, false)
-  defp panel_live?("traces", assigns), do: Map.get(assigns, :traces_live?, false)
-  defp panel_live?("metrics", assigns), do: Map.get(assigns, :metrics_live?, false)
-  defp panel_live?("alerts", assigns), do: Map.get(assigns, :alerts_live?, false)
-  defp panel_live?(_, _), do: false
+  def panel_live?("logs", assigns), do: Map.get(assigns, :logs_live?, false)
+  def panel_live?("netflows", assigns), do: Map.get(assigns, :netflows_live?, false)
+  def panel_live?("events", assigns), do: Map.get(assigns, :events_live?, false)
+  def panel_live?("traces", assigns), do: Map.get(assigns, :traces_live?, false)
+  def panel_live?("metrics", assigns), do: Map.get(assigns, :metrics_live?, false)
+  def panel_live?("alerts", assigns), do: Map.get(assigns, :alerts_live?, false)
+  def panel_live?(_, _), do: false
 
-  defp panel_title("logs", true), do: "Log Stream"
-  defp panel_title("logs", false), do: "Logs"
-  defp panel_title("traces", true), do: "Trace Stream"
-  defp panel_title("traces", false), do: "Traces"
-  defp panel_title("metrics", true), do: "Metric Stream"
-  defp panel_title("metrics", false), do: "Metrics"
-  defp panel_title("events", true), do: "Event Stream"
-  defp panel_title("events", false), do: "Events"
-  defp panel_title("alerts", true), do: "Alert Stream"
-  defp panel_title("alerts", false), do: "Alerts"
-  defp panel_title("netflows", true), do: "Flow Stream"
-  defp panel_title("netflows", false), do: "Flows"
-  defp panel_title(_, _), do: "Logs"
+  def panel_title("logs", true), do: "Log Stream"
+  def panel_title("logs", false), do: "Logs"
+  def panel_title("traces", true), do: "Trace Stream"
+  def panel_title("traces", false), do: "Traces"
+  def panel_title("metrics", true), do: "Metric Stream"
+  def panel_title("metrics", false), do: "Metrics"
+  def panel_title("events", true), do: "Event Stream"
+  def panel_title("events", false), do: "Events"
+  def panel_title("alerts", true), do: "Alert Stream"
+  def panel_title("alerts", false), do: "Alerts"
+  def panel_title("netflows", true), do: "Flow Stream"
+  def panel_title("netflows", false), do: "Flows"
+  def panel_title(_, _), do: "Logs"
 
-  defp panel_subtitle("logs", true), do: "Streaming newest log updates. Click any log entry to view full details."
-  defp panel_subtitle("logs", false), do: "Click any log entry to view full details."
-  defp panel_subtitle("traces", true), do: "Streaming newest trace updates. Click a trace to open the span waterfall."
-  defp panel_subtitle("traces", _), do: "Click a trace to open the span waterfall."
+  def panel_subtitle("logs", true), do: "Streaming newest log updates. Click any log entry to view full details."
+  def panel_subtitle("logs", false), do: "Click any log entry to view full details."
+  def panel_subtitle("traces", true), do: "Streaming newest trace updates. Click a trace to open the span waterfall."
+  def panel_subtitle("traces", _), do: "Click a trace to open the span waterfall."
 
-  defp panel_subtitle("metrics", true),
+  def panel_subtitle("metrics", true),
     do: "Streaming newest metric updates. Click a metric to jump to correlated logs (if trace_id is present)."
 
-  defp panel_subtitle("metrics", _), do: "Click a metric to jump to correlated logs (if trace_id is present)."
+  def panel_subtitle("metrics", _), do: "Click a metric to jump to correlated logs (if trace_id is present)."
 
-  defp panel_subtitle("events", true), do: "Streaming newest event updates. Click any event to view full details."
-  defp panel_subtitle("events", _), do: "Click any event to view full details."
-  defp panel_subtitle("alerts", true), do: "Streaming newest alert updates. Click any alert to view full details."
-  defp panel_subtitle("alerts", _), do: "Click any alert to view full details."
-  defp panel_subtitle("netflows", true), do: "Refreshing newest network flow data from NetFlow collectors."
-  defp panel_subtitle("netflows", false), do: "Network flow data from NetFlow collectors."
-  defp panel_subtitle(_, _), do: "Click any log entry to view full details."
+  def panel_subtitle("events", true), do: "Streaming newest event updates. Click any event to view full details."
+  def panel_subtitle("events", _), do: "Click any event to view full details."
+  def panel_subtitle("alerts", true), do: "Streaming newest alert updates. Click any alert to view full details."
+  def panel_subtitle("alerts", _), do: "Click any alert to view full details."
+  def panel_subtitle("netflows", true), do: "Refreshing newest network flow data from NetFlow collectors."
+  def panel_subtitle("netflows", false), do: "Network flow data from NetFlow collectors."
+  def panel_subtitle(_, _), do: "Click any log entry to view full details."
 
-  defp panel_result_count("traces", _logs, traces, _metrics, _events, _alerts, _netflows), do: length(traces)
+  def panel_result_count("traces", _logs, traces, _metrics, _events, _alerts, _netflows), do: length(traces)
 
-  defp panel_result_count("metrics", _logs, _traces, metrics, _events, _alerts, _netflows), do: length(metrics)
+  def panel_result_count("metrics", _logs, _traces, metrics, _events, _alerts, _netflows), do: length(metrics)
 
-  defp panel_result_count("events", _logs, _traces, _metrics, events, _alerts, _netflows), do: length(events)
+  def panel_result_count("events", _logs, _traces, _metrics, events, _alerts, _netflows), do: length(events)
 
-  defp panel_result_count("alerts", _logs, _traces, _metrics, _events, alerts, _netflows), do: length(alerts)
+  def panel_result_count("alerts", _logs, _traces, _metrics, _events, alerts, _netflows), do: length(alerts)
 
-  defp panel_result_count("netflows", _logs, _traces, _metrics, _events, _alerts, netflows), do: length(netflows)
+  def panel_result_count("netflows", _logs, _traces, _metrics, _events, _alerts, netflows), do: length(netflows)
 
-  defp panel_result_count(_, logs, _traces, _metrics, _events, _alerts, _netflows), do: length(logs)
+  def panel_result_count(_, logs, _traces, _metrics, _events, _alerts, _netflows), do: length(logs)
 
   defp default_tab_for_path(path) when is_binary(path) do
     ObservabilityPaths.tab_from_path(path) ||
@@ -8400,27 +8063,27 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp trace_rollup_warning?(%{healthy?: false}), do: true
-  defp trace_rollup_warning?(_), do: false
+  def trace_rollup_warning?(%{healthy?: false}), do: true
+  def trace_rollup_warning?(_), do: false
 
-  defp trace_rollup_warning_text(%{messages: messages}) when is_list(messages) do
+  def trace_rollup_warning_text(%{messages: messages}) when is_list(messages) do
     messages
     |> Enum.reject(&(&1 in [nil, ""]))
     |> Enum.join(" ")
   end
 
-  defp trace_rollup_warning_text(_), do: "Trace observability data may be stale."
+  def trace_rollup_warning_text(_), do: "Trace observability data may be stale."
 
-  defp logs_rollup_warning?(%{healthy?: false}), do: true
-  defp logs_rollup_warning?(_), do: false
+  def logs_rollup_warning?(%{healthy?: false}), do: true
+  def logs_rollup_warning?(_), do: false
 
-  defp logs_rollup_warning_text(%{messages: messages}) when is_list(messages) do
+  def logs_rollup_warning_text(%{messages: messages}) when is_list(messages) do
     messages
     |> Enum.reject(&(&1 in [nil, ""]))
     |> Enum.join(" ")
   end
 
-  defp logs_rollup_warning_text(_), do: "Log severity rollup data may be unavailable or stale."
+  def logs_rollup_warning_text(_), do: "Log severity rollup data may be unavailable or stale."
 
   defp unavailable_logs_rollup_status do
     Stats.empty_logs_rollup_status()
