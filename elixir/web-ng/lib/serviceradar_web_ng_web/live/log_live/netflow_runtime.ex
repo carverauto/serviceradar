@@ -8,7 +8,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.NetflowRuntime do
   """
 
   # Must match the `:if={@view ...}` conditions in NetflowSummaryPanel (and its
-  # view modules) plus LogLive.Index for the explorer table. The talkers icicle
+  # view modules) plus LogLive.Page for the explorer table. The talkers icicle
   # is drawn from the Sankey edges, so `:sankey` covers both views.
   @panel_views %{
     summary: ["overview", "all"],
