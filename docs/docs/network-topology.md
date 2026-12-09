@@ -348,7 +348,7 @@ scope fields, customer-target fields, and non-empty URL query strings, and
 enforces parameter bounds (`max_hops` `1..8` sent as `max_depth`, `limit`
 `1..200`, `min_targets` `1..200`; `customer_cone` requires `seed` to belong to
 the deployment's egress ASN scope). ServiceRadar maps Horizon's returned ASNs
-and prefixes back to internal devices using its own egress edges.
+back to internal devices using its own egress edges.
 
 Without Horizon configured, both modes return `horizon_not_configured`. If the
 configured Horizon does not serve the egress endpoints, both return
