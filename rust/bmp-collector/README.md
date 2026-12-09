@@ -51,13 +51,15 @@ Subject `<router_ip>` tokens encode IPv4 as `v4_<a>_<b>_<c>_<d>` (including
 IPv4-mapped IPv6 addresses) and IPv6 as `v6_<hex_segments>`.
 
 Each accepted TCP session maintains an in-memory per-session prefix table
-(`NormalizedMemoryStore`, wrapping arancini-lib's `MemoryStore` with IPv4
-address normalization). All route announcements pass through so re-announcements
-and path or attribute changes are never suppressed, while withdrawals publish
-only for prefixes currently tracked in that session's store. On Peer Down, the
-collector publishes the Peer Down event to `arancini.peers.>` first and then
-emits synthetic withdrawals (`synthetic: true`) to `arancini.updates.>` for each
-tracked prefix of that peer.
+(`PeerScopedState<NormalizedMemoryStore>`, partitioning arancini-lib's
+`MemoryStore` by `(peer_type, peer_distinguisher)` with IPv4 address
+normalization so VRF peers sharing an IP address do not collide). All route
+announcements pass through so re-announcements and path or attribute changes are
+never suppressed, while withdrawals publish only for prefixes currently tracked
+in that peer scope's store. On Peer Down, the collector publishes the Peer Down
+event to `arancini.peers.>` first and then emits synthetic withdrawals
+(`synthetic: true`) to `arancini.updates.>` for each tracked prefix of that
+`(peer_type, peer_distinguisher, peer_addr)` scope.
 
 All publisher clones share limits of 1,000 messages and 4 MiB of serialized
 payload per one-second window. Retries consume the same limits. Bursts wait
@@ -116,8 +118,9 @@ Set `max_connections`, `max_frame_size_bytes`, and `read_timeout_secs` for the
 available memory and router workload. Default frame storage is bounded by
 16 * 256 KiB = 4 MiB, leaving headroom under the chart's 512 MiB limit for
 prefix decoding, published updates, NATS, runtime overhead, and each session's
-in-memory `NormalizedMemoryStore` prefix table. Because each accepted session
-tracks announced prefixes per `(router, peer, pre/post-policy)` to emit
+in-memory `PeerScopedState<NormalizedMemoryStore>` prefix table. Because each
+accepted session tracks announced prefixes per
+`(router, peer_type, peer_distinguisher, peer, pre/post-policy)` to emit
 synthetic withdrawals on Peer Down, memory usage grows with active routing table
 sizes across concurrent sessions; size pod memory limits accordingly for
 full-table peers or higher `max_connections`. Configuring frames above 256 KiB

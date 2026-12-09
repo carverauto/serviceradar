@@ -4,12 +4,11 @@ mod metrics;
 mod model;
 mod publisher;
 
-use crate::bmp::{BmpMessageOutcome, NormalizedMemoryStore};
+use crate::bmp::{BmpMessageOutcome, NormalizedMemoryStore, PeerScopedState};
 use crate::config::Config;
 use crate::publisher::{BmpEventSender, Publisher};
 use anyhow::{Context, Result};
 use arancini_lib::sender::UpdateSender;
-use arancini_lib::state::new_state;
 use bytes::Bytes;
 use chrono::Utc;
 use clap::Parser;
@@ -156,7 +155,7 @@ where
     S: UpdateSender + BmpEventSender + Clone + 'static,
 {
     let connection_id = Arc::new(uuid::Uuid::new_v4().to_string());
-    let state = new_state(NormalizedMemoryStore::new());
+    let state = PeerScopedState::<NormalizedMemoryStore>::new();
     let initiated = Arc::new(AtomicBool::new(false));
     let terminated = Arc::new(AtomicBool::new(false));
     let heartbeat_task: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>> =

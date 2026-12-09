@@ -5,23 +5,26 @@ use crate::publisher::BmpEventSender;
 use anyhow::{Context, Result};
 use arancini_lib::processor::{peer_down_notification, peer_up_notification, route_monitoring};
 use arancini_lib::sender::UpdateSender;
-use arancini_lib::state::AsyncState;
+use arancini_lib::state::{AsyncState, new_state};
 use arancini_lib::state_store::memory::MemoryStore;
 use arancini_lib::state_store::store::StateStore;
 use arancini_lib::update::{Update, map_to_ipv6, new_metadata};
 use bgpkit_parser::bgp::messages::parse_bgp_message;
 use bgpkit_parser::bmp::messages::{
-    BmpMessage, BmpMessageBody, BmpMsgType, PeerUpNotification, PeerUpNotificationTlv,
-    PeerUpTlvType, RouteMonitoring, parse_bmp_common_header, parse_initiation_message,
-    parse_peer_down_notification, parse_per_peer_header, parse_route_mirroring, parse_stats_report,
-    parse_termination_message,
+    BmpMessage, BmpMessageBody, BmpMsgType, BmpPeerType, BmpPerPeerHeader, PeerUpNotification,
+    PeerUpNotificationTlv, PeerUpTlvType, RouteMonitoring, parse_bmp_common_header,
+    parse_initiation_message, parse_peer_down_notification, parse_per_peer_header,
+    parse_route_mirroring, parse_stats_report, parse_termination_message,
 };
 use bgpkit_parser::models::{Afi, Asn, AsnLength, AttributeValue, BgpMessage, BgpOpenMessage};
 use bytes::Bytes;
 use chrono::Utc;
 use log::debug;
+use std::collections::HashMap;
 use std::net::Ipv4Addr;
 use std::net::SocketAddr;
+use std::sync::Arc;
+use tokio::sync::Mutex;
 
 const MAX_PREFIXES_PER_ROUTE_MONITORING: usize = 8192;
 
@@ -39,14 +42,6 @@ pub enum BmpMessageOutcome {
 #[derive(Clone, Default)]
 pub struct NormalizedMemoryStore {
     inner: MemoryStore,
-}
-
-impl NormalizedMemoryStore {
-    pub fn new() -> Self {
-        Self {
-            inner: MemoryStore::new(),
-        }
-    }
 }
 
 impl StateStore for NormalizedMemoryStore {
@@ -89,8 +84,92 @@ impl StateStore for NormalizedMemoryStore {
     }
 }
 
-pub async fn process_bmp_message<T: StateStore, S: UpdateSender + BmpEventSender>(
-    state: Option<AsyncState<T>>,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct PeerScopeKey {
+    peer_type: u8,
+    peer_distinguisher: u64,
+}
+
+impl PeerScopeKey {
+    fn from_header(header: &BmpPerPeerHeader) -> Self {
+        let peer_type = match header.peer_type {
+            BmpPeerType::Global => 0,
+            BmpPeerType::RD => 1,
+            BmpPeerType::Local => 2,
+            BmpPeerType::LocalRib => 3,
+        };
+        Self {
+            peer_type,
+            peer_distinguisher: header.peer_distinguisher,
+        }
+    }
+}
+
+/// Partitions per-connection `arancini-lib` route state by BMP `(peer_type, peer_distinguisher)`.
+///
+/// `arancini-lib`'s `StateStore` keys peers solely by `(router_addr, peer_addr)`, which causes
+/// VRF peers sharing an IP address under distinct route distinguishers to collide on synthetic
+/// withdraws and peer removal. Giving each `(peer_type, peer_distinguisher)` its own
+/// `AsyncState<T>` isolates announcements, explicit withdraws, Peer Down synthetic withdraws,
+/// and `peer_up_withdraws_handler` sweeps across VRFs.
+pub struct PeerScopedState<T: StateStore> {
+    scopes: Arc<Mutex<HashMap<PeerScopeKey, AsyncState<T>>>>,
+}
+
+impl<T: StateStore> Clone for PeerScopedState<T> {
+    fn clone(&self) -> Self {
+        Self {
+            scopes: Arc::clone(&self.scopes),
+        }
+    }
+}
+
+impl<T: StateStore + Default + Send> Default for PeerScopedState<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<T: StateStore + Default + Send> PeerScopedState<T> {
+    pub fn new() -> Self {
+        Self {
+            scopes: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    async fn get_or_insert(&self, key: PeerScopeKey) -> AsyncState<T> {
+        let mut scopes = self.scopes.lock().await;
+        scopes
+            .entry(key)
+            .or_insert_with(|| new_state(T::default()))
+            .clone()
+    }
+
+    async fn get(&self, key: PeerScopeKey) -> Option<AsyncState<T>> {
+        self.scopes.lock().await.get(&key).cloned()
+    }
+
+    async fn prune_if_empty(&self, key: PeerScopeKey, scoped: &AsyncState<T>) {
+        let mut scopes = self.scopes.lock().await;
+        if let Some(current) = scopes.get(&key)
+            && Arc::ptr_eq(current, scoped)
+            && current.lock().await.store.get_peers().is_empty()
+        {
+            scopes.remove(&key);
+        }
+    }
+
+    #[cfg(test)]
+    async fn scope_count(&self) -> usize {
+        self.scopes.lock().await.len()
+    }
+}
+
+pub async fn process_bmp_message<
+    T: StateStore + Default + Send,
+    S: UpdateSender + BmpEventSender,
+>(
+    state: Option<PeerScopedState<T>>,
     tx: S,
     socket: SocketAddr,
     connection_id: &str,
@@ -148,7 +227,12 @@ pub async fn process_bmp_message<T: StateStore, S: UpdateSender + BmpEventSender
                         metadata.peer_addr
                     )
                 })?;
-            peer_up_notification(state, tx, metadata.clone(), body)
+            let scope_key = PeerScopeKey::from_header(&header);
+            let scoped_state = match &state {
+                Some(scoped) => Some(scoped.get_or_insert(scope_key).await),
+                None => None,
+            };
+            peer_up_notification(scoped_state, tx, metadata.clone(), body)
                 .await
                 .with_context(|| {
                     format!(
@@ -161,9 +245,16 @@ pub async fn process_bmp_message<T: StateStore, S: UpdateSender + BmpEventSender
             let metadata = metadata
                 .clone()
                 .ok_or_else(|| anyhow::anyhow!("{socket}: RouteMonitoring: no per-peer header"))?;
+            let header = per_peer_header
+                .ok_or_else(|| anyhow::anyhow!("{socket}: RouteMonitoring: no per-peer header"))?;
             validate_prefix_count(&body.bgp_message)?;
             if !metadata.peer_addr.is_unspecified() {
-                route_monitoring(state, tx, metadata.clone(), body)
+                let scope_key = PeerScopeKey::from_header(&header);
+                let scoped_state = match &state {
+                    Some(scoped) => Some(scoped.get_or_insert(scope_key).await),
+                    None => None,
+                };
+                route_monitoring(scoped_state, tx, metadata.clone(), body)
                     .await
                     .with_context(|| {
                         format!(
@@ -200,7 +291,12 @@ pub async fn process_bmp_message<T: StateStore, S: UpdateSender + BmpEventSender
                         metadata.peer_addr
                     )
                 })?;
-            peer_down_notification(state, tx, metadata.clone(), body)
+            let scope_key = PeerScopeKey::from_header(&header);
+            let scoped_state = match &state {
+                Some(scoped) => scoped.get(scope_key).await,
+                None => None,
+            };
+            peer_down_notification(scoped_state.clone(), tx, metadata.clone(), body)
                 .await
                 .with_context(|| {
                     format!(
@@ -208,6 +304,9 @@ pub async fn process_bmp_message<T: StateStore, S: UpdateSender + BmpEventSender
                         metadata.peer_addr
                     )
                 })?;
+            if let (Some(scoped), Some(peer_state)) = (&state, &scoped_state) {
+                scoped.prune_if_empty(scope_key, peer_state).await;
+            }
         }
         BmpMessageBody::TerminationMessage(_) => {
             debug!("{socket}: TerminationMessage");
@@ -565,7 +664,15 @@ mod tests {
     use super::*;
 
     // Invented frames assembled from BMP/BGP field layouts, never a capture.
-    fn route_frame(announced: &[u8], withdrawn: &[u8], attributes: &[u8]) -> Bytes {
+    fn route_frame_for_peer(
+        peer_type: u8,
+        distinguisher: u64,
+        peer_ip: [u8; 4],
+        peer_asn: u32,
+        announced: &[u8],
+        withdrawn: &[u8],
+        attributes: &[u8],
+    ) -> Bytes {
         let mut bgp = vec![255; 16];
         bgp.extend_from_slice(
             &((23 + announced.len() + withdrawn.len() + attributes.len()) as u16).to_be_bytes(),
@@ -576,17 +683,32 @@ mod tests {
         bgp.extend_from_slice(&(attributes.len() as u16).to_be_bytes());
         bgp.extend_from_slice(attributes);
         bgp.extend_from_slice(announced);
-        let mut peer = vec![0; 42];
-        peer[22..26].copy_from_slice(&[192, 0, 2, 2]);
-        peer[26..30].copy_from_slice(&64512u32.to_be_bytes());
-        peer[30..34].copy_from_slice(&[192, 0, 2, 2]);
-        peer[34..38].copy_from_slice(&1_893_456_000u32.to_be_bytes());
+        let peer = per_peer_header_bytes(
+            peer_type,
+            distinguisher,
+            peer_ip,
+            peer_asn,
+            peer_ip,
+            1_893_456_000,
+        );
         let mut frame = vec![3];
         frame.extend_from_slice(&((6 + peer.len() + bgp.len()) as u32).to_be_bytes());
         frame.push(0);
         frame.extend_from_slice(&peer);
         frame.extend_from_slice(&bgp);
         Bytes::from(frame)
+    }
+
+    fn route_frame(announced: &[u8], withdrawn: &[u8], attributes: &[u8]) -> Bytes {
+        route_frame_for_peer(
+            0,
+            0,
+            [192, 0, 2, 2],
+            64512,
+            announced,
+            withdrawn,
+            attributes,
+        )
     }
 
     fn mp_attribute(kind: u8, count: usize) -> Vec<u8> {
@@ -876,10 +998,8 @@ mod tests {
 
     #[tokio::test]
     async fn memory_store_tracks_peer_routes_and_emits_peer_up_down_and_synthetic_withdraws() {
-        use arancini_lib::state::new_state;
-
         let socket = "192.0.2.1:11019".parse().unwrap();
-        let state = Some(new_state(NormalizedMemoryStore::new()));
+        let state = Some(PeerScopedState::<NormalizedMemoryStore>::new());
         let (tx, mut rx_all) = test_sink(32);
 
         let mut init = Bytes::from(vec![3, 0, 0, 0, 6, 4]);
@@ -925,8 +1045,16 @@ mod tests {
         assert_eq!(up_event.reason_code, None);
         assert_eq!(up_event.connection_id, "conn-1");
 
-        // Announce one prefix while peer is up so MemoryStore tracks it.
-        let mut route = route_frame(&[24, 198, 51, 100], &[], &[]);
+        // Announce one prefix while peer is up so MemoryStore tracks it under the same RD.
+        let mut route = route_frame_for_peer(
+            1,
+            0x0000_fc00_0000_0064,
+            [192, 0, 2, 2],
+            64_512,
+            &[24, 198, 51, 100],
+            &[],
+            &[],
+        );
         process_bmp_message(state.clone(), tx.clone(), socket, "conn-1", &mut route)
             .await
             .unwrap();
@@ -978,10 +1106,8 @@ mod tests {
     #[tokio::test]
     async fn reannouncements_publish_path_changes_while_preserving_withdraw_filter_and_single_synthetic_withdraw()
      {
-        use arancini_lib::state::new_state;
-
         let socket = "192.0.2.1:11019".parse().unwrap();
-        let state = Some(new_state(NormalizedMemoryStore::new()));
+        let state = Some(PeerScopedState::<NormalizedMemoryStore>::new());
         let (tx, mut rx_all) = test_sink(32);
 
         let sent_open = bgp_open_bytes(64_500, None, [192, 0, 2, 1]);
@@ -1093,6 +1219,155 @@ mod tests {
         );
         assert_eq!(synthetic.prefix_len, 24);
         assert!(rx_all.updates.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn vrf_peers_sharing_ip_isolate_synthetic_withdraws_by_peer_distinguisher_and_type() {
+        let socket = "192.0.2.1:11019".parse().unwrap();
+        let state = PeerScopedState::<NormalizedMemoryStore>::new();
+        let (tx, mut rx_all) = test_sink(32);
+
+        let shared_peer_ip = [192, 0, 2, 5];
+        let rd_a = 0x0000_fc00_0000_0001u64;
+        let rd_b = 0x0000_fc00_0000_0002u64;
+        let sent_open = bgp_open_bytes(64_500, None, [192, 0, 2, 1]);
+        let recv_open = bgp_open_bytes(64_512, None, shared_peer_ip);
+
+        // Bring up three peers sharing the same peer IP: two RD VRFs and one Global instance.
+        for (peer_type, rd) in [(1, rd_a), (1, rd_b), (0, 0)] {
+            let mut up = peer_up_frame(
+                peer_type,
+                rd,
+                shared_peer_ip,
+                64_512,
+                &sent_open,
+                &recv_open,
+            );
+            process_bmp_message(Some(state.clone()), tx.clone(), socket, "conn-vrf", &mut up)
+                .await
+                .unwrap();
+            let _ = rx_all.peers.try_recv().unwrap();
+        }
+        assert_eq!(state.scope_count().await, 3);
+
+        // Announce overlapping and distinct prefixes across the three scopes.
+        let shared_prefix = [24, 198, 51, 100];
+        let rd_a_only = [24, 203, 0, 113];
+        let rd_b_only = [24, 192, 0, 2];
+        let global_only = [24, 198, 51, 101];
+
+        for (peer_type, rd, prefix) in [
+            (1, rd_a, shared_prefix),
+            (1, rd_a, rd_a_only),
+            (1, rd_b, shared_prefix),
+            (1, rd_b, rd_b_only),
+            (0, 0, global_only),
+        ] {
+            let mut route = route_frame_for_peer(
+                peer_type,
+                rd,
+                shared_peer_ip,
+                64_512,
+                &prefix,
+                &[],
+                &as_path_attr(&[64_512]),
+            );
+            process_bmp_message(
+                Some(state.clone()),
+                tx.clone(),
+                socket,
+                "conn-vrf",
+                &mut route,
+            )
+            .await
+            .unwrap();
+            assert!(rx_all.updates.try_recv().unwrap().announced);
+        }
+
+        // Peer Down on RD A must withdraw only RD A's prefixes and prune only RD A's scope.
+        let mut down_a = peer_down_frame(1, rd_a, shared_peer_ip, 64_512, 4);
+        process_bmp_message(
+            Some(state.clone()),
+            tx.clone(),
+            socket,
+            "conn-vrf",
+            &mut down_a,
+        )
+        .await
+        .unwrap();
+        let (_, down_event_a) = rx_all.peers.try_recv().unwrap();
+        assert_eq!(down_event_a.peer_distinguisher, rd_a.to_string());
+
+        let mut withdrawn_a = Vec::new();
+        while let Ok(u) = rx_all.updates.try_recv() {
+            assert!(!u.announced);
+            assert!(u.synthetic);
+            withdrawn_a.push(u.prefix_addr.to_string());
+        }
+        withdrawn_a.sort();
+        assert_eq!(
+            withdrawn_a,
+            vec!["::ffff:198.51.100.0", "::ffff:203.0.113.0"]
+        );
+        assert_eq!(state.scope_count().await, 2);
+
+        // RD B still tracks its overlapping prefix: explicit withdraw must still emit.
+        let mut explicit_b =
+            route_frame_for_peer(1, rd_b, shared_peer_ip, 64_512, &[], &shared_prefix, &[]);
+        process_bmp_message(
+            Some(state.clone()),
+            tx.clone(),
+            socket,
+            "conn-vrf",
+            &mut explicit_b,
+        )
+        .await
+        .unwrap();
+        let explicit_withdraw = rx_all.updates.try_recv().unwrap();
+        assert!(!explicit_withdraw.announced);
+        assert!(!explicit_withdraw.synthetic);
+        assert_eq!(
+            explicit_withdraw.prefix_addr.to_string(),
+            "::ffff:198.51.100.0"
+        );
+
+        // Peer Down on RD B withdraws only RD B's remaining prefix; Global scope stays intact.
+        let mut down_b = peer_down_frame(1, rd_b, shared_peer_ip, 64_512, 4);
+        process_bmp_message(
+            Some(state.clone()),
+            tx.clone(),
+            socket,
+            "conn-vrf",
+            &mut down_b,
+        )
+        .await
+        .unwrap();
+        let _ = rx_all.peers.try_recv().unwrap();
+        let synth_b = rx_all.updates.try_recv().unwrap();
+        assert!(!synth_b.announced);
+        assert!(synth_b.synthetic);
+        assert_eq!(synth_b.prefix_addr.to_string(), "::ffff:192.0.2.0");
+        assert!(rx_all.updates.try_recv().is_err());
+        assert_eq!(state.scope_count().await, 1);
+
+        // Peer Down on Global withdraws Global's prefix and empties all scopes.
+        let mut down_global = peer_down_frame(0, 0, shared_peer_ip, 64_512, 4);
+        process_bmp_message(
+            Some(state.clone()),
+            tx.clone(),
+            socket,
+            "conn-vrf",
+            &mut down_global,
+        )
+        .await
+        .unwrap();
+        let _ = rx_all.peers.try_recv().unwrap();
+        let synth_global = rx_all.updates.try_recv().unwrap();
+        assert!(!synth_global.announced);
+        assert!(synth_global.synthetic);
+        assert_eq!(synth_global.prefix_addr.to_string(), "::ffff:198.51.101.0");
+        assert!(rx_all.updates.try_recv().is_err());
+        assert_eq!(state.scope_count().await, 0);
     }
 
     #[test]
