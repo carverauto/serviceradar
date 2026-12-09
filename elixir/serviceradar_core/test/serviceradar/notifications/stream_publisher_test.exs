@@ -3,10 +3,12 @@ defmodule ServiceRadar.Notifications.StreamPublisherTest do
   The durable half of the firehose (task 4.1.1).
 
   Every NATS call is injected, so these run with no broker and no connection
-  process.
+  process. Runs `async: false` because `StreamPublisher` caches its per-node
+  stream reconciliation outcome in a single node-global `:persistent_term` slot
+  and these tests assert on `capture_log/1`.
   """
 
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: false
 
   import ExUnit.CaptureLog
 
@@ -16,6 +18,13 @@ defmodule ServiceRadar.Notifications.StreamPublisherTest do
 
   @envelope %{"schema" => "serviceradar.notification_envelope.v1", "alert_id" => "alert-1"}
   @pub_ack {:ok, %{"stream" => "NOTIFICATIONS", "seq" => 7}}
+  @reconciled_key {StreamPublisher, :reconciled_max_bytes}
+
+  setup do
+    :persistent_term.erase(@reconciled_key)
+    on_exit(fn -> :persistent_term.erase(@reconciled_key) end)
+    :ok
+  end
 
   defp recording_request(responses) do
     test = self()
@@ -140,7 +149,6 @@ defmodule ServiceRadar.Notifications.StreamPublisherTest do
     end
 
     test "reconciles the stream size once per node before its first publish" do
-      # A max_bytes no other test uses, so the once-per-node memo is this test's.
       max_bytes = 734_003_200
       stream = notifications_stream(1_073_741_824)
       test = self()
@@ -167,7 +175,6 @@ defmodule ServiceRadar.Notifications.StreamPublisherTest do
     end
 
     test "fails open on a reconcile failure and does not repeat it within the retry interval" do
-      # A max_bytes no other test uses, so the once-per-node memo is this test's.
       max_bytes = 314_159_265
       test = self()
       clock = :counters.new(1, [])
