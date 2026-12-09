@@ -4,7 +4,9 @@
 The images build on pins that never move on their own:
 
   * Docker Hub base images (ubuntu, debian, alpine, ...) mirrored into
-    Harbor's `mirror/library` project and pulled by digest, and
+    Harbor's `mirror/library` project and pulled by digest,
+  * Dockerfile FROM lines pinned by digest (`debian:trixie-slim@sha256:...`,
+    or an `ARG` default a FROM uses), and
   * the Debian 13 OpenSSL that the BEAM loads from the Elixir runtime layer,
     pinned by exact version and checksum. Moving the Ubuntu base does not
     change it.
@@ -12,7 +14,10 @@ The images build on pins that never move on their own:
 Rebuilding an image picks up no security fix from either. This program reads
 the pins from the Bazel module files and posts one Discord message naming
 
-  * each mirrored image whose Docker Hub tag now points at another digest,
+  * each mirrored image or Dockerfile base whose Docker Hub tag now points at
+    another digest,
+  * a Dockerfile whose final stage is not pinned by digest (nothing would
+    report it going stale), or any stage on an end-of-life release,
   * a newer Debian trixie-security or trixie build of the pinned OpenSSL, and
   * a pinned OpenSSL build that has left deb.debian.org (fetches then rely on
     the snapshot.debian.org fallback alone).
@@ -22,7 +27,9 @@ each day until the pins move.
 
 The Docker Hub tag an image tracks is the tag in its `image`, without a
 trailing date (`bookworm-slim-20261123` tracks `bookworm-slim`). An image
-pulled without a tag needs `--track NAME=REPOSITORY:TAG`.
+pulled without a tag needs `--track NAME=REPOSITORY:TAG`. Bases on other
+registries (ghcr.io, nvcr.io, ...) are checked for a digest pin but not
+compared with upstream.
 
 Environment:
   GITHUB_REPOSITORY                owner/name, named in the message
@@ -38,6 +45,7 @@ import json
 import lzma
 import os
 import re
+import subprocess
 import sys
 import urllib.error
 import urllib.parse
@@ -45,7 +53,7 @@ import urllib.request
 from http.client import HTTPException
 
 MIRROR = "registry.carverauto.dev/mirror/library/"
-HUB_API = "https://hub.docker.com/v2/repositories/library/"
+HUB_API = "https://hub.docker.com/v2/repositories/"
 OPENSSL_PACKAGES = ("libssl3t64", "openssl", "openssl-provider-legacy")
 DEBIAN_INDEXES = (
     ("trixie-security",
@@ -68,6 +76,16 @@ ATTRIBUTE = re.compile(r'^\s*(?P<key>name|digest|image)\s*=\s*"(?P<value>[^"]*)"
 DATED = re.compile(r"-\d{8}(?:\.\d+)?$")
 # A pinned OpenSSL download: "<package>_<version>_<arch>.deb", with {}
 # placeholders where the module formats the package or architecture in.
+FROM_LINE = re.compile(
+    r"^\s*FROM\s+(?:--platform=\S+\s+)?(?P<ref>\S+)(?:\s+AS\s+(?P<alias>\S+))?", re.I | re.M
+)
+ARG_LINE = re.compile(r"^\s*ARG\s+(?P<name>\w+)=(?P<value>\S+)", re.I)
+VARIABLE = re.compile(r"\$\{(\w+)\}|\$(\w+)")
+# Releases that no longer get security fixes, by tag or codename.
+END_OF_LIFE = {
+    "debian": ("jessie", "stretch", "buster", "bullseye"),
+    "ubuntu": ("14.04", "16.04", "18.04", "20.04", "trusty", "xenial", "bionic", "focal"),
+}
 OPENSSL_PIN = re.compile(
     r'downloaded_file_path\s*=\s*"[^"_]*_(?P<version>[0-9][^"_]*~deb13u[0-9]+)_[^"]*\.deb"'
 )
@@ -89,8 +107,74 @@ def mirrored_images(module_text, tracks):
             raise ValueError(
                 f"{attributes['name']} has no tag to track: pass --track {attributes['name']}=REPOSITORY:TAG"
             )
-        images.append((attributes["name"], attributes["digest"], repository, DATED.sub("", tag)))
+        images.append({
+            "label": attributes["name"],
+            "digest": attributes["digest"],
+            "repository": repository,
+            "tag": DATED.sub("", tag),
+            "mirror": True,
+        })
     return images
+
+
+def parse_reference(reference):
+    """(Docker Hub repository or None, tag, digest, mirrored) for an image reference."""
+    name, _, digest = reference.partition("@")
+    last = name.rsplit("/", 1)[-1]
+    tag = last.partition(":")[2] if ":" in last else ""
+    if tag:
+        name = name[: -len(tag) - 1]
+    first, _, rest = name.partition("/")
+    if name.startswith(MIRROR):
+        return name[len(MIRROR):], tag, digest, True
+    if rest and ("." in first or ":" in first or first == "localhost"):
+        if first in ("docker.io", "index.docker.io"):
+            name = rest
+        else:
+            return None, tag, digest, False
+    if name.startswith("library/"):
+        name = name[len("library/"):]
+    return name, tag, digest, False
+
+
+def dockerfile_findings(path, text):
+    """([images to compare with Docker Hub], [problems]) for one Dockerfile."""
+    arguments, stages, images, found = {}, {}, [], []
+    final = None
+    for line in text.splitlines():
+        argument = ARG_LINE.match(line)
+        if argument:
+            arguments[argument["name"]] = argument["value"].strip("\"'")
+            continue
+        match = FROM_LINE.match(line)
+        if not match:
+            continue
+        reference = VARIABLE.sub(lambda m: arguments.get(m[1] or m[2], m[0]), match["ref"])
+        # A stage built FROM an earlier stage has that stage's base.
+        reference = stages.get(reference, reference)
+        if match["alias"]:
+            stages[match["alias"]] = reference
+        final = reference
+        if reference.lower() == "scratch" or "$" in reference:
+            continue
+        repository, tag, digest, mirror = parse_reference(reference)
+        family = (repository or "").rsplit("/", 1)[-1]
+        stale = [name for name in END_OF_LIFE.get(family, ()) if name in tag.split("-") or tag.startswith(name + ".")]
+        if stale:
+            found.append(f"{path}: {reference.split('@')[0]} is an end-of-life release ({stale[0]}).")
+        if digest and repository:
+            images.append({
+                "label": path,
+                "digest": digest,
+                "repository": repository,
+                "tag": DATED.sub("", tag or "latest"),
+                "mirror": mirror,
+            })
+    if final and final.lower() != "scratch" and "$" not in final and "@" not in final:
+        found.append(
+            f"{path}: the final stage's base {final} is not pinned by digest, so nothing reports it going stale."
+        )
+    return images, found
 
 
 def pinned_openssl(module_text):
@@ -179,27 +263,39 @@ def short(digest):
     return digest[: len("sha256:") + 12]
 
 
-def image_problems(module_path, images, fetch=fetch):
+def hub_path(repository):
+    return repository if "/" in repository else "library/" + repository
+
+
+def image_problems(images, fetch=fetch):
     found = []
-    for name, pinned, repository, tag in images:
-        current = json.loads(fetch(HUB_API + f"{repository}/tags/{urllib.parse.quote(tag)}"))
+    for image in images:
+        repository, tag, pinned = image["repository"], image["tag"], image["digest"]
+        path = hub_path(repository)
+        current = json.loads(fetch(HUB_API + f"{path}/tags/{urllib.parse.quote(tag)}"))
         digest = current["digest"]
         if digest == pinned:
             continue
         published = (current.get("last_updated") or "")[:10]
         # A dated tag for the new digest, when Docker Hub has one, says which build it is.
-        listing = json.loads(fetch(HUB_API + f"{repository}/tags?page_size=100&ordering=last_updated"))
+        listing = json.loads(fetch(HUB_API + f"{path}/tags?page_size=100&ordering=last_updated"))
         dated = sorted(
             r["name"]
             for r in listing.get("results", [])
             if r.get("digest") == digest and re.search(r"\d{8}", r["name"])
         )
+        if image["mirror"]:
+            action = (
+                f"Mirror it with `crane copy docker.io/{path}@{digest} "
+                f"{MIRROR}{repository}:{tag}-{published.replace('-', '')}` and bump the digest."
+            )
+        else:
+            action = f"Bump the digest to {digest}."
         found.append(
-            f"{name} ({module_path}) pins {repository}:{tag} {short(pinned)}; Docker Hub's "
+            f"{image['label']} pins {repository}:{tag} {short(pinned)}; Docker Hub's "
             f"{repository}:{tag} is {short(digest)} since {published}"
             + (f" ({dated[-1]})" if dated else "")
-            + f". Mirror it with `crane copy docker.io/library/{repository}@{digest} "
-            f"{MIRROR}{repository}:{tag}-{published.replace('-', '')}` and bump the digest."
+            + f". {action}"
         )
     return found
 
@@ -234,7 +330,7 @@ def openssl_problems(module_path, pinned, fetch=fetch, exists=exists):
 def post(webhook, content):
     request = urllib.request.Request(
         webhook,
-        data=json.dumps({"content": content[:MESSAGE_LIMIT], "allowed_mentions": {"parse": []}}).encode(),
+        data=json.dumps({"content": content, "allowed_mentions": {"parse": []}}).encode(),
         # Discord's edge refuses urllib's default agent.
         headers={"Content-Type": "application/json", "User-Agent": USER_AGENT},
         method="POST",
@@ -243,15 +339,40 @@ def post(webhook, content):
         pass
 
 
-def check(module_paths, tracks, fetch=fetch, exists=exists):
+def tracked_dockerfiles():
+    """Every Dockerfile git tracks in the current checkout."""
+    listed = subprocess.run(["git", "ls-files", "-z"], check=True, capture_output=True, text=True).stdout
+    return sorted(path for path in listed.split("\0") if path and "Dockerfile" in path.rsplit("/", 1)[-1])
+
+
+def messages(header, lines):
+    """The report split into Discord messages, each within MESSAGE_LIMIT, breaking between lines."""
+    chunks, current = [], header
+    for line in lines:
+        line = f"- {line}"[: MESSAGE_LIMIT - len(header) - 1]
+        if len(current) + 1 + len(line) > MESSAGE_LIMIT:
+            chunks.append(current)
+            current = header + " (continued)"
+        current += "\n" + line
+    return chunks + [current]
+
+
+def check(module_paths, tracks, dockerfiles=(), fetch=fetch, exists=exists):
     found = []
     for path in module_paths:
         with open(path, encoding="utf-8") as module:
             text = module.read()
-        found += image_problems(path, mirrored_images(text, tracks), fetch=fetch)
+        images = mirrored_images(text, tracks)
+        for image in images:
+            image["label"] = f"{image['label']} ({path})"
+        found += image_problems(images, fetch=fetch)
         openssl = pinned_openssl(text)
         if openssl:
             found += openssl_problems(path, openssl, fetch=fetch, exists=exists)
+    for path in dockerfiles:
+        with open(path, encoding="utf-8") as dockerfile:
+            images, problems = dockerfile_findings(path, dockerfile.read())
+        found += problems + image_problems(images, fetch=fetch)
     return found
 
 
@@ -268,6 +389,12 @@ def main(argv, environ, fetch=fetch, exists=exists, post=post):
         help="the Docker Hub tag a pull without a tag tracks (repeatable)",
     )
     parser.add_argument(
+        "--dockerfile", action="append", default=[], help="a Dockerfile to check (repeatable)"
+    )
+    parser.add_argument(
+        "--all-dockerfiles", action="store_true", help="check every Dockerfile git tracks"
+    )
+    parser.add_argument(
         "--self-test",
         action="store_true",
         help="post a test message instead of reading upstream, to prove the webhook",
@@ -277,29 +404,32 @@ def main(argv, environ, fetch=fetch, exists=exists, post=post):
 
     read_failed = False
     if args.self_test:
-        content = f"Base pin watch ({repository}): test message. The webhook works."
+        contents = [f"Base pin watch ({repository}): test message. The webhook works."]
     else:
         try:
             tracks = dict(track.split("=", 1) for track in args.track)
-            found = check(args.module, tracks, fetch=fetch, exists=exists)
-        except (urllib.error.URLError, OSError, HTTPException, lzma.LZMAError, ValueError, KeyError) as error:
+            dockerfiles = args.dockerfile + (tracked_dockerfiles() if args.all_dockerfiles else [])
+            found = check(args.module, tracks, dockerfiles, fetch=fetch, exists=exists)
+        except (
+            urllib.error.URLError, OSError, HTTPException, lzma.LZMAError, ValueError, KeyError,
+            subprocess.CalledProcessError,
+        ) as error:
             print(f"could not check the pins: {type(error).__name__}: {error}", file=sys.stderr)
             found = [f"Could not check the pins ({type(error).__name__}: {error})."]
             read_failed = True
         if not found:
-            print("every base image and OpenSSL pin is current")
+            print("every base image, Dockerfile base and OpenSSL pin is current")
             return 0
-        content = f"Base pin watch ({repository}), pins upstream has replaced:\n" + "\n".join(
-            f"- {line}" for line in found
-        )
-        print(content)
+        contents = messages(f"Base pin watch ({repository}), base images and OpenSSL to update:", found)
+        print("\n".join(contents))
 
     webhook = environ.get(WEBHOOK_ENV, "")
     if not webhook:
         print(f"{WEBHOOK_ENV} is not set: nobody was notified", file=sys.stderr)
         return 1
     try:
-        post(webhook, content)
+        for content in contents:
+            post(webhook, content)
     except (urllib.error.URLError, OSError, HTTPException) as error:
         # The URL is a credential: report the kind of failure, never the URL.
         reason = getattr(error, "code", None) or type(error).__name__

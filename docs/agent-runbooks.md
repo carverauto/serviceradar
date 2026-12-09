@@ -833,7 +833,9 @@ Base images and the Debian OpenSSL the BEAM loads are pinned, so rebuilding an i
 up no security fix. The `Base Pin Watch` workflow (`.github/workflows/base-pin-watch.yml`,
 daily at 12:30 UTC) sends the same Discord channel one message, each day until the pins move,
 naming every `oci_ext.pull` from Harbor's `mirror/library` project whose Docker Hub tag now
-points at another digest (with the `crane copy` command for the new one), a newer
+points at another digest (with the `crane copy` command for the new one), every Dockerfile
+whose digest-pinned Docker Hub base has moved, whose final stage is not pinned by digest, or
+that uses an end-of-life Debian or Ubuntu release, a newer
 trixie-security or trixie OpenSSL than the `elixir_openssl_*` pin, and a pinned OpenSSL that
 has left deb.debian.org. `gh workflow run base-pin-watch.yml -f self_test=true` checks the
 webhook.

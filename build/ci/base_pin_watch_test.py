@@ -1,8 +1,8 @@
 """The base pin watch is run against stand-ins for Docker Hub, Debian and Discord.
 
-What is protected: a mirrored image whose Docker Hub tag has moved, a newer
-Debian OpenSSL and a pinned OpenSSL gone from deb.debian.org are each named in
-one message; current pins produce none; an undelivered report or an
+What is protected: a mirrored image or Dockerfile base whose Docker Hub tag
+has moved, an unpinned or end-of-life Dockerfile base, a newer Debian OpenSSL
+and a pinned OpenSSL gone from deb.debian.org are each named in one message; current pins produce none; an undelivered report or an
 unreadable upstream fails the run; and the watch still finds the pins in this
 repository's MODULE.bazel.
 """
@@ -61,6 +61,10 @@ class Upstream:
             return json.dumps({"digest": self.hub_digest, "last_updated": "2030-01-02T07:04:12Z"}).encode()
         if "/ubuntu/tags?" in url:
             return json.dumps({"results": [{"name": "noble-20291230", "digest": self.hub_digest}]}).encode()
+        if url.endswith("/library/debian/tags/trixie-slim") or url.endswith("/hexpm/elixir/tags/1.20.5"):
+            return json.dumps({"digest": self.hub_digest, "last_updated": "2030-01-02T07:04:12Z"}).encode()
+        if "/tags?" in url:
+            return json.dumps({"results": []}).encode()
         if url == watch.DEBIAN_INDEXES[0][1]:
             return packages_index(self.security)
         if url == watch.DEBIAN_INDEXES[1][1]:
@@ -75,11 +79,15 @@ class Upstream:
 
 
 class BasePinWatchTest(unittest.TestCase):
-    def run_watch(self, upstream, environ=None, argv=None):
+    def run_watch(self, upstream, environ=None, argv=None, dockerfile=None):
         workspace = tempfile.TemporaryDirectory()
         self.addCleanup(workspace.cleanup)
         module = Path(workspace.name) / "MODULE.bazel"
         module.write_text(MODULE)
+        if dockerfile is not None:
+            path = Path(workspace.name) / "Dockerfile"
+            path.write_text(dockerfile)
+            argv = ["--module", str(module), "--dockerfile", str(path)]
         environ = {"GITHUB_REPOSITORY": "o/r", watch.WEBHOOK_ENV: "https://discord.invalid/hook"} | (environ or {})
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             return watch.main(
@@ -126,6 +134,61 @@ class BasePinWatchTest(unittest.TestCase):
         [(_, content)] = upstream.posted
         self.assertEqual(content.count("\n- "), 2)
 
+    def test_moved_dockerfile_base_is_reported(self):
+        upstream = Upstream(hub_digest=MOVED)
+        dockerfile = f"FROM debian:trixie-slim@{PINNED}\nUSER 10001:10001\n"
+        self.run_watch(Upstream(), dockerfile=dockerfile)
+        self.run_watch(upstream, dockerfile=dockerfile)
+        [(_, content)] = upstream.posted
+        self.assertIn(f"pins debian:trixie-slim {watch.short(PINNED)}", content)
+        self.assertIn(f"Bump the digest to {MOVED}.", content)
+
+    def test_current_dockerfile_base_sends_nothing(self):
+        upstream = Upstream()
+        self.run_watch(upstream, dockerfile=f"FROM docker.io/library/debian:trixie-slim@{PINNED}\n")
+        self.assertEqual(upstream.posted, [])
+
+    def test_unpinned_final_stage_is_reported_but_not_a_builder(self):
+        upstream = Upstream()
+        self.run_watch(
+            upstream,
+            dockerfile=f"FROM rust:1.93 AS build\nFROM debian:trixie-slim\nCOPY --from=build /x /x\n",
+        )
+        [(_, content)] = upstream.posted
+        self.assertIn("final stage's base debian:trixie-slim is not pinned", content)
+        self.assertNotIn("rust", content)
+
+    def test_end_of_life_stage_is_reported(self):
+        upstream = Upstream()
+        self.run_watch(upstream, dockerfile=f"FROM debian:bullseye-slim AS build\nFROM scratch\n")
+        [(_, content)] = upstream.posted
+        self.assertIn("debian:bullseye-slim is an end-of-life release (bullseye)", content)
+        self.assertNotIn("not pinned", content)
+
+    def test_arg_default_and_stage_alias_are_followed(self):
+        upstream = Upstream(hub_digest=MOVED)
+        dockerfile = (
+            f"ARG ELIXIR=hexpm/elixir:1.20.5@{PINNED}\n"
+            "FROM ${ELIXIR} AS base\n"
+            "FROM base AS release\n"
+        )
+        self.run_watch(upstream, dockerfile=dockerfile)
+        [(_, content)] = upstream.posted
+        self.assertIn("pins hexpm/elixir:1.20.5", content)
+        self.assertNotIn("not pinned", content)
+
+    def test_other_registries_are_not_compared(self):
+        upstream = Upstream()
+        self.run_watch(upstream, dockerfile=f"FROM nvcr.io/nvidia/cuda:12.9.0-runtime-ubuntu24.04@{PINNED}\n")
+        self.assertEqual(upstream.posted, [])
+
+    def test_long_report_is_split_between_lines(self):
+        lines = [f"finding {n} " + "x" * 300 for n in range(20)]
+        chunks = watch.messages("Header:", lines)
+        self.assertGreater(len(chunks), 1)
+        self.assertTrue(all(len(chunk) <= watch.MESSAGE_LIMIT for chunk in chunks))
+        self.assertEqual(sum(chunk.count("\n- finding") for chunk in chunks), 20)
+
     def test_undelivered_report_fails(self):
         upstream = Upstream(hub_digest=MOVED)
         self.assertEqual(self.run_watch(upstream, environ={watch.WEBHOOK_ENV: ""}), 1)
@@ -162,7 +225,8 @@ class ParsingTest(unittest.TestCase):
     digest = "sha256:abc",
     image = "registry.carverauto.dev/mirror/library/debian:bookworm-slim-20261123",
 )'''
-        self.assertEqual(watch.mirrored_images(module, {}), [("debian_slim", "sha256:abc", "debian", "bookworm-slim")])
+        [image] = watch.mirrored_images(module, {})
+        self.assertEqual((image["repository"], image["tag"]), ("debian", "bookworm-slim"))
 
     def test_untagged_pull_needs_a_track(self):
         module = '''oci.pull(
@@ -172,16 +236,27 @@ class ParsingTest(unittest.TestCase):
 )'''
         with self.assertRaises(ValueError):
             watch.mirrored_images(module, {})
-        self.assertEqual(
-            watch.mirrored_images(module, {"ubuntu_noble": "ubuntu:24.04"}),
-            [("ubuntu_noble", "sha256:abc", "ubuntu", "24.04")],
-        )
+        [image] = watch.mirrored_images(module, {"ubuntu_noble": "ubuntu:24.04"})
+        self.assertEqual((image["repository"], image["tag"]), ("ubuntu", "24.04"))
 
     def test_this_repository_pins_are_found(self):
         text = (ROOT / "MODULE.bazel").read_text()
-        names = {name for name, _, _, _ in watch.mirrored_images(text, {})}
+        names = {image["label"] for image in watch.mirrored_images(text, {})}
         self.assertIn("ubuntu_noble", names)
         self.assertIsNotNone(watch.pinned_openssl(text))
+
+
+    def test_references(self):
+        cases = {
+            "debian:trixie-slim": ("debian", "trixie-slim", "", False),
+            "docker.io/library/alpine:3.24@sha256:ab": ("alpine", "3.24", "sha256:ab", False),
+            "hexpm/elixir:1.20.5": ("hexpm/elixir", "1.20.5", "", False),
+            "registry.carverauto.dev/mirror/library/ubuntu:24.04@sha256:ab": ("ubuntu", "24.04", "sha256:ab", True),
+            "ghcr.io/actions/actions-runner@sha256:ab": (None, "", "sha256:ab", False),
+            "localhost:5000/x:1": (None, "1", "", False),
+        }
+        for reference, expected in cases.items():
+            self.assertEqual(watch.parse_reference(reference), expected, reference)
 
 
 if __name__ == "__main__":

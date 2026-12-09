@@ -1,8 +1,9 @@
 name: Base Pin Watch
 
-# Base images (mirrored from Docker Hub, pulled by digest) and the Debian OpenSSL the BEAM loads
-# never move on their own, so rebuilding an image picks up no security fix. This reports to
-# Discord, once a day until the pins move, each one upstream has replaced.
+# Base images (mirrored from Docker Hub, pulled by digest), Dockerfile bases and the Debian
+# OpenSSL the BEAM loads never move on their own, so rebuilding an image picks up no security
+# fix. This reports to Discord, once a day until they move, each one upstream has replaced,
+# every Dockerfile whose final stage is not pinned by digest, and any end-of-life base.
 # See build/ci/base_pin_watch.py.
 on:
   schedule:
@@ -36,7 +37,7 @@ jobs:
           SELF_TEST: ${{ github.event_name == 'workflow_dispatch' && inputs.self_test || 'false' }}
         run: |
           set -euo pipefail
-          args=(--module MODULE.bazel)
+          args=(--module MODULE.bazel --all-dockerfiles)
           if [ "$SELF_TEST" = "true" ]; then
             args+=(--self-test)
           fi
