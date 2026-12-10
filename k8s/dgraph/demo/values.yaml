@@ -174,8 +174,7 @@ alpha:
   # Raise Raft snapshot thresholds above v25.4.0 defaults (snapshot-after-entries=10000;
   # snapshot-after-duration=30m) so the leader's Raft log outlives a ~15-20m follower
   # snapshot round with margin instead of truncating mid-stream and wedging followers in an
-  # `opSnapshot is already running` loop (#7182). Dgraph only takes a snapshot once both
-  # thresholds are crossed.
+  # `opSnapshot is already running` loop (#7182).
   extraFlags: >-
     --tls "ca-cert=/dgraph/tls/ca.crt; server-cert=/dgraph/tls/tls.crt;
     server-key=/dgraph/tls/tls.key; client-cert=/dgraph/tls/tls.crt;

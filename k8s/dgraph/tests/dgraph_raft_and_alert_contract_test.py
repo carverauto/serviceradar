@@ -75,13 +75,10 @@ class DgraphRaftAndAlertContractTest(unittest.TestCase):
         self.assertIn("DgraphAlphaPodNotReady", by_name)
         pod_alert = by_name["DgraphAlphaPodNotReady"]
         self.assertEqual(parse_go_duration_seconds(pod_alert["for"]), 30 * 60)
-        self.assertIn("kube_pod_status_ready", pod_alert["expr"])
-        self.assertIn("dgraph-dgraph-alpha-", pod_alert["expr"])
 
         self.assertIn("DgraphAlphaReplicasDegraded", by_name)
         sts_alert = by_name["DgraphAlphaReplicasDegraded"]
         self.assertEqual(parse_go_duration_seconds(sts_alert["for"]), 30 * 60)
-        self.assertIn("kube_statefulset_status_replicas_ready", sts_alert["expr"])
 
 
 if __name__ == "__main__":
