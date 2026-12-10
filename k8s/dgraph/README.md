@@ -269,8 +269,9 @@ readiness indefinitely, and `DgraphAlphaPodNotReady` fires after 30 minutes.
 
 To reduce recurrence, `demo/values.yaml` raises Alpha's `--raft` snapshot thresholds above
 v25.4.0 defaults (`snapshot-after-entries=50000; snapshot-after-duration=2h` vs the defaults
-`10000` / `30m`) so the leader's Raft log outlives a ~15-20 minute snapshot round with
-margin.
+`10000` / `30m`). Either threshold triggers a snapshot and truncates the Raft log, so
+`snapshot-after-entries` must cover writes across a full ~15-20 minute follower snapshot
+round while `snapshot-after-duration` outlives it with margin.
 
 ## Not covered here
 
