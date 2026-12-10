@@ -6904,9 +6904,6 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  # A StarRocks summary row carries its fixed partition `day`; the link carries
-  # it so trace detail can bound its summary lookup and open this exact row.
-
   # Stat-card click-through targets (same patch pattern as the logs cards).
   # Card drill-downs keep an exact service selection (a pattern is not carried:
   # trace summaries match service names exactly).

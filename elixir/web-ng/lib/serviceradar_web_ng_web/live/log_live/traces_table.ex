@@ -227,6 +227,8 @@ defmodule ServiceRadarWebNGWeb.LogLive.TracesTable do
     end
   end
 
+  # A StarRocks summary row carries its fixed partition `day`; the link carries
+  # it so trace detail can bound its summary lookup and open this exact row.
   defp trace_detail_path(trace) do
     case Show.normalize_trace_id(Map.get(trace, "trace_id")) do
       {:ok, trace_id} ->
