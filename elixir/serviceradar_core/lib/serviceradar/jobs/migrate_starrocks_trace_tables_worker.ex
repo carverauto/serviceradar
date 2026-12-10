@@ -33,8 +33,7 @@ defmodule ServiceRadar.Jobs.MigrateStarRocksTraceTablesWorker do
     "catch_up_threshold" => {:catch_up_threshold, 0},
     "max_catch_up_passes" => {:max_catch_up_passes, 0},
     "pause_bound_ms" => {:pause_bound_ms, 1},
-    "drain_timeout_ms" => {:drain_timeout_ms, 0},
-    "retention_days" => {:retention_days, 1}
+    "drain_timeout_ms" => {:drain_timeout_ms, 0}
   }
 
   @doc """
@@ -42,7 +41,7 @@ defmodule ServiceRadar.Jobs.MigrateStarRocksTraceTablesWorker do
 
   Optional `args` map accepts integer tuning overrides: `"throttle_ms"`,
   `"catch_up_threshold"`, `"max_catch_up_passes"`, `"pause_bound_ms"`,
-  `"drain_timeout_ms"`, and `"retention_days"`.
+  and `"drain_timeout_ms"`.
   """
   @spec enqueue(map()) :: {:ok, Oban.Job.t()} | {:error, term()}
   def enqueue(args \\ %{}) when is_map(args) do

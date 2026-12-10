@@ -256,7 +256,7 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
     day_end = midnight(Date.add(date, 1))
     selector = "`timestamp` >= #{literal(day_start)} AND `timestamp` < #{literal(day_end)}"
 
-    build(selector, date, retention_days, now, opts)
+    build(selector, date, retention_days, now, Keyword.put_new(opts, :check_bounds, false))
   end
 
   @doc """
@@ -361,6 +361,8 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
       opts: opts
     }
 
+    check_bounds? = Keyword.get(opts, :check_bounds, true)
+
     with {:ok, bounds} <- bounds(ctx) do
       case bounds do
         :none ->
@@ -368,7 +370,7 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
 
         bounds ->
           with {:ok, result} <- run(insert_sql(ctx, bounds), ctx.opts),
-               :ok <- covered(ctx, bounds),
+               :ok <- if(check_bounds?, do: covered(ctx, bounds), else: :ok),
                do: {:ok, result.num_rows || 0}
       end
     end

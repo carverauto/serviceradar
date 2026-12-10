@@ -24,7 +24,9 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableOnlineMigrationTest do
           events: [],
           watermark: nil,
           catch_up_counts: Keyword.get(opts, :catch_up_counts, [0]),
+          post_swap_catch_up_counts: Keyword.get(opts, :post_swap_catch_up_counts, [0]),
           on_sql: Keyword.get(opts, :on_sql),
+          fail_on_sql: Keyword.get(opts, :fail_on_sql),
           clock_ms: 1_000
         }
       end)
@@ -157,6 +159,21 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableOnlineMigrationTest do
   defp answer(state, sql) do
     state = maybe_run_hook(state, sql)
 
+    case maybe_fail_sql(state, sql) do
+      {:error, _} = err ->
+        {err, record_sent(state, sql)}
+
+      :ok ->
+        answer_sql(state, sql)
+    end
+  end
+
+  defp maybe_fail_sql(%{fail_on_sql: fun} = state, sql) when is_function(fun, 2),
+    do: fun.(state, sql)
+
+  defp maybe_fail_sql(_state, _sql), do: :ok
+
+  defp answer_sql(state, sql) do
     cond do
       String.starts_with?(sql, "SELECT TABLE_NAME, PARTITION_KEY, SORT_KEY, PRIMARY_KEY") ->
         rows =
@@ -268,6 +285,21 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableOnlineMigrationTest do
 
         {ok([], count), %{state | catch_up_counts: rest}}
 
+      sql =~ ~r/^INSERT INTO warehouse\.otel_traces .*LEFT ANTI JOIN/s ->
+        [_, hour] = Regex.run(~r/WHERE o\.`timestamp` >= '([^']+)'/, sql)
+        {count, rest} = pop_catch_up_count(state.post_swap_catch_up_counts)
+
+        state =
+          if count > 0 do
+            state
+            |> update_in([:tables, "otel_traces", :hours], &Enum.uniq([hour | &1]))
+            |> Map.update!(:events, &(&1 ++ [{:post_swap_catch_up, hour, count}]))
+          else
+            state
+          end
+
+        {ok([], count), %{state | post_swap_catch_up_counts: rest}}
+
       sql =~ ~r/^INSERT INTO warehouse\.otel_traces__migrate / ->
         [_, hour] = Regex.run(~r/WHERE `timestamp` >= '([^']+)'/, sql)
 
@@ -281,6 +313,11 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableOnlineMigrationTest do
         state = %{state | events: state.events ++ [{:derive_day, day_str}]}
         {ok([], 1), state}
 
+      sql =~ ~r/^\s*INSERT INTO warehouse\.otel_trace_summaries / ->
+        [_, day_str] = Regex.run(~r/`timestamp` >= '(\d{4}-\d{2}-\d{2}) 00:00:00/, sql)
+        state = %{state | events: state.events ++ [{:post_swap_derive_day, day_str}]}
+        {ok([], 1), state}
+
       match = Regex.run(~r/^ALTER TABLE warehouse\.(\w+) SWAP WITH (\w+)$/, sql) ->
         [_, a, b] = match
         tables = %{state.tables | a => state.tables[b], b => state.tables[a]}
@@ -289,7 +326,14 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableOnlineMigrationTest do
 
       match = Regex.run(~r/^DROP TABLE IF EXISTS warehouse\.(\w+) FORCE$/, sql) ->
         [_, name] = match
-        {ok(), %{state | tables: Map.delete(state.tables, name)}}
+
+        state = %{
+          state
+          | tables: Map.delete(state.tables, name),
+            events: state.events ++ [{:drop_table, name}]
+        }
+
+        {ok(), state}
 
       match = Regex.run(~r/^DROP MATERIALIZED VIEW IF EXISTS warehouse\.(\w+)$/, sql) ->
         [_, view_name] = match
@@ -501,6 +545,67 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableOnlineMigrationTest do
       refute Enum.any?(s.events, &match?({:pause, _}, &1))
       refute Enum.any?(s.events, &match?({:swap, _, _}, &1))
     end
+
+    test "catches up late spans from swapped-out otel_traces__migrate before dropping it on full migration and resume" do
+      agent =
+        start_warehouse(
+          %{
+            "otel_traces" => legacy_spans(["2026-06-15 10:00:00"]),
+            "otel_trace_summaries" => legacy_summaries(),
+            "traces_stats_5m" => view("ASYNC"),
+            "spans_red_1h" => view("ASYNC")
+          },
+          post_swap_catch_up_counts: [3]
+        )
+
+      assert {:ok, :migrated} = run_migration(agent)
+
+      s = state_of(agent)
+      refute Map.has_key?(s.tables, "otel_traces__migrate")
+
+      catch_up_idx = Enum.find_index(s.events, &(&1 == {:post_swap_catch_up, "2026-06-15 10:00:00", 3}))
+      derive_idx = Enum.find_index(s.events, &(&1 == {:post_swap_derive_day, "2026-06-15"}))
+      drop_idx = Enum.find_index(s.events, &(&1 == {:drop_table, "otel_traces__migrate"}))
+
+      assert is_integer(catch_up_idx)
+      assert is_integer(derive_idx)
+      assert is_integer(drop_idx)
+      assert catch_up_idx < derive_idx and derive_idx < drop_idx
+
+      resume_agent =
+        start_warehouse(
+          %{
+            "otel_traces" => partitioned_spans(["2026-06-15 10:00:00"]),
+            "otel_trace_summaries" => partitioned_summaries(7),
+            "otel_traces__migrate" => legacy_spans(["2026-06-15 10:00:00"]),
+            "otel_trace_summaries__migrate" => legacy_summaries()
+          },
+          post_swap_catch_up_counts: [2]
+        )
+
+      assert {:ok, :migrated} = run_migration(resume_agent)
+
+      rs = state_of(resume_agent)
+      assert {:post_swap_catch_up, "2026-06-15 10:00:00", 2} in rs.events
+      assert {:post_swap_derive_day, "2026-06-15"} in rs.events
+      refute Map.has_key?(rs.tables, "otel_traces__migrate")
+    end
+
+    test "resumes post-swap cleanup cleanly when otel_traces__migrate was already dropped" do
+      agent =
+        start_warehouse(%{
+          "otel_traces" => partitioned_spans(["2026-06-15 10:00:00"]),
+          "otel_trace_summaries" => partitioned_summaries(7),
+          "otel_trace_summaries__migrate" => legacy_summaries()
+        })
+
+      assert {:ok, :migrated} = run_migration(agent)
+
+      s = state_of(agent)
+      refute Map.has_key?(s.tables, "otel_trace_summaries__migrate")
+      assert s.tables["traces_stats_5m"].refresh == "ASYNC"
+      assert s.tables["spans_red_1h"].refresh == "ASYNC"
+    end
   end
 
   describe "pause bound abort" do
@@ -572,10 +677,70 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableOnlineMigrationTest do
       assert :summary_lock_rolled_back in s.events
       refute Enum.any?(s.events, &match?({:swap, _, _}, &1))
     end
+
+    test "re-checks pause deadline after dropping views, aborts without swapping, and restores rollups" do
+      agent =
+        start_warehouse(
+          %{
+            "otel_traces" => legacy_spans(["2026-06-15 10:00:00"]),
+            "otel_trace_summaries" => legacy_summaries(),
+            "traces_stats_5m" => view("ASYNC"),
+            "spans_red_1h" => view("ASYNC")
+          },
+          on_sql: fn state, sql ->
+            if sql == "DROP MATERIALIZED VIEW IF EXISTS warehouse.spans_red_1h" do
+              %{state | clock_ms: state.clock_ms + 20_000}
+            else
+              state
+            end
+          end
+        )
+
+      assert {:error, :pause_bound_exceeded} = run_migration(agent, pause_bound_ms: 15_000)
+
+      s = state_of(agent)
+      assert s.tables["otel_traces"].sort_key == "`trace_id`, `timestamp`"
+      assert s.tables["otel_trace_summaries"].primary_key == "`trace_id`"
+      assert s.tables["traces_stats_5m"].refresh == "ASYNC"
+      assert s.tables["spans_red_1h"].refresh == "ASYNC"
+      assert :resume in s.events
+      assert :summary_lock_rolled_back in s.events
+      refute Enum.any?(s.events, &match?({:swap, _, _}, &1))
+    end
+
+    test "restores rollups on legacy tables when swap 1 fails after drop_views" do
+      agent =
+        start_warehouse(
+          %{
+            "otel_traces" => legacy_spans(["2026-06-15 10:00:00"]),
+            "otel_trace_summaries" => legacy_summaries(),
+            "traces_stats_5m" => view("ASYNC"),
+            "spans_red_1h" => view("ASYNC")
+          },
+          fail_on_sql: fn _state, sql ->
+            if sql == "ALTER TABLE warehouse.otel_traces SWAP WITH otel_traces__migrate" do
+              {:error, {:starrocks_mysql, "swap rejected"}}
+            else
+              :ok
+            end
+          end
+        )
+
+      assert {:error, {:starrocks_mysql, "swap rejected"}} = run_migration(agent)
+
+      s = state_of(agent)
+      assert s.tables["otel_traces"].sort_key == "`trace_id`, `timestamp`"
+      assert s.tables["otel_trace_summaries"].primary_key == "`trace_id`"
+      assert s.tables["traces_stats_5m"].refresh == "ASYNC"
+      assert s.tables["spans_red_1h"].refresh == "ASYNC"
+      assert :resume in s.events
+      assert :summary_lock_rolled_back in s.events
+      refute Enum.any?(s.events, &match?({:swap, _, _}, &1))
+    end
   end
 
   describe "MigrateStarRocksTraceTablesWorker.parse_opts/1" do
-    test "parses valid integer tuning overrides and ignores invalid values" do
+    test "parses valid integer tuning overrides and ignores retention_days and invalid values" do
       opts =
         MigrateStarRocksTraceTablesWorker.parse_opts(%{
           "throttle_ms" => 0,
@@ -592,14 +757,14 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableOnlineMigrationTest do
       assert Keyword.get(opts, :max_catch_up_passes) == 5
       assert Keyword.get(opts, :pause_bound_ms) == 10_000
       assert Keyword.get(opts, :drain_timeout_ms) == 3_000
-      assert Keyword.get(opts, :retention_days) == 30
+      refute Keyword.has_key?(opts, :retention_days)
       refute Keyword.has_key?(opts, :unknown_key)
 
       rejected =
         MigrateStarRocksTraceTablesWorker.parse_opts(%{
           "throttle_ms" => -1,
           "pause_bound_ms" => 0,
-          "retention_days" => 0,
+          "retention_days" => 30,
           "drain_timeout_ms" => "5000"
         })
 

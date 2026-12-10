@@ -459,6 +459,9 @@ defmodule ServiceRadar.EventWriter.Pipeline do
       else: reason
   end
 
+  defp transient_reason(:trace_migration_paused = reason),
+    do: %TransientMessageError{reason: reason}
+
   defp transient_reason(reason), do: reason
 
   # Returns the level it logged at. A denied republish is logged once per subject by the broker

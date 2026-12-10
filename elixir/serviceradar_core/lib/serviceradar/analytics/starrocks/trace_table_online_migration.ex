@@ -49,13 +49,23 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableOnlineMigration do
   alias ServiceRadar.Analytics.StarRocks.TraceSummaries
   alias ServiceRadar.Analytics.StarRocks.TraceWriteGate
   alias ServiceRadar.Jobs.RefreshTraceSummariesWorker
+  alias ServiceRadar.Repo.DirectSession
 
   require Logger
 
   @conn __MODULE__.Conn
   # Distinct from SchemaMigrator (7_203_950_114) and RefreshTraceSummariesWorker.
   @lock_key 7_203_950_115
-  @lock_hold_ms 86_400_000
+  @lock_classid div(@lock_key, 4_294_967_296)
+  @lock_objid rem(@lock_key, 4_294_967_296)
+  @lock_held_sql """
+  SELECT EXISTS (
+    SELECT 1 FROM pg_locks
+    WHERE locktype = 'advisory' AND granted AND pid = pg_backend_pid()
+      AND classid::bigint = $1 AND objid::bigint = $2 AND objsubid = 1
+  )
+  """
+  @lock_timeout_ms 10_000
   @ddl_timeout_ms 14_400_000
   @scan_timeout_s 14_400
   @max_replication 3
@@ -131,7 +141,7 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableOnlineMigration do
 
     retention_days =
       Keyword.get_lazy(opts, :retention_days, fn ->
-        Retention.partitions(:traces, Retention.dataset_days(:traces))
+        Retention.dataset_days(:traces)
       end)
 
     %{
@@ -178,18 +188,18 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableOnlineMigration do
 
   defp execute(state) do
     case classify_warehouse(state) do
-      {:ok, :already_partitioned} ->
+      {:ok, :already_partitioned, _layouts} ->
         {:ok, :already_partitioned}
 
-      {:ok, :post_swap_cleanup} ->
+      {:ok, :post_swap_cleanup, layouts} ->
         Logger.info("Resuming StarRocks trace table online migration: post-swap cleanup")
-        post_swap_cleanup(state)
+        post_swap_cleanup(state, spans_staging?: Map.get(layouts, @spans_staging) == :legacy)
 
-      {:ok, :finish_swap} ->
+      {:ok, :finish_swap, layouts} ->
         Logger.info("Resuming StarRocks trace table online migration: completing summary swap")
-        finish_swap(state)
+        finish_swap(state, Map.get(layouts, @spans_staging) == :legacy)
 
-      {:ok, :migrate} ->
+      {:ok, :migrate, _layouts} ->
         Logger.info(
           "Starting StarRocks trace table online migration (#{state.retention_days} days kept)"
         )
@@ -217,12 +227,15 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableOnlineMigration do
           {name, table_layout(name, partition_key, sort_key, primary_key)}
         end)
 
-      classify_layouts(
-        Map.get(layouts, @spans),
-        Map.get(layouts, @summaries),
-        Map.get(layouts, @spans_staging),
-        Map.get(layouts, @summaries_staging)
-      )
+      case classify_layouts(
+             Map.get(layouts, @spans),
+             Map.get(layouts, @summaries),
+             Map.get(layouts, @spans_staging),
+             Map.get(layouts, @summaries_staging)
+           ) do
+        {:ok, phase} -> {:ok, phase, layouts}
+        {:error, reason} -> {:error, reason}
+      end
     end
   end
 
@@ -268,7 +281,7 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableOnlineMigration do
          :ok <- derive_all_summaries(state, @spans_staging, @summaries_staging),
          {:ok, anchor} <- pre_cutover_catch_up(state, columns, started_at),
          :ok <- cutover(state, columns, anchor) do
-      post_swap_cleanup(state)
+      post_swap_cleanup(state, spans_staging?: true, columns: columns, anchor: anchor)
     end
   end
 
@@ -400,7 +413,8 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableOnlineMigration do
       end
 
     with {:ok, hours} <- hours_result,
-         {:ok, %{copied: copied, affected_days: days}} <- catch_up_hours(state, columns, hours),
+         {:ok, %{copied: copied, affected_days: days}} <-
+           catch_up_hours(state, @spans, @spans_staging, columns, hours),
          :ok <- derive_days(state, days, @spans_staging, @summaries_staging) do
       cond do
         copied <= state.catch_up_threshold ->
@@ -420,10 +434,10 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableOnlineMigration do
     end
   end
 
-  defp catch_up_hours(state, columns, hours) do
+  defp catch_up_hours(state, from_table, to_table, columns, hours) do
     hours
     |> Enum.reduce_while({:ok, %{copied: 0, affected_days: MapSet.new()}}, fn hour, {:ok, acc} ->
-      case query(state, catch_up_hour_sql(state, columns, hour)) do
+      case query(state, catch_up_hour_sql(state, from_table, to_table, columns, hour)) do
         {:ok, %{num_rows: count}} when is_integer(count) and count > 0 ->
           {:cont,
            {:ok,
@@ -476,9 +490,7 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableOnlineMigration do
              {:ok, :migrate} <- recheck_layout_for_swap(state, :migrate),
              :ok <- final_catch_up(state, columns, anchor, pause_deadline),
              :ok <- ensure_swap_budget(state, pause_deadline),
-             :ok <- PartitionRebuild.drop_views(view_state(state), @trace_rollups),
-             :ok <- exec(state, swap_sql(state, @spans, @spans_staging)),
-             :ok <- exec(state, swap_sql(state, @summaries, @summaries_staging)),
+             :ok <- drop_views_and_swap(state, pause_deadline),
              :ok <- align_post_swap_state(state, set_watermark) do
           {:ok, :swapped}
         end
@@ -488,12 +500,55 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableOnlineMigration do
     end
   end
 
+  defp drop_views_and_swap(state, pause_deadline) do
+    case drop_views_and_swap_spans(state, pause_deadline) do
+      :ok ->
+        exec(state, swap_sql(state, @summaries, @summaries_staging))
+
+      {:error, reason} ->
+        restore_views_best_effort(state)
+        {:error, reason}
+    end
+  end
+
+  defp drop_views_and_swap_spans(state, pause_deadline) do
+    bounded_view_state = state |> with_pause_deadline(pause_deadline) |> view_state()
+
+    with :ok <- PartitionRebuild.drop_views(bounded_view_state, @trace_rollups),
+         :ok <- ensure_swap_budget(state, pause_deadline) do
+      exec(state, swap_sql(state, @spans, @spans_staging))
+    end
+  rescue
+    exception ->
+      restore_views_best_effort(state)
+      reraise exception, __STACKTRACE__
+  end
+
+  defp restore_views_best_effort(state) do
+    case PartitionRebuild.restore_views(view_state(state), @trace_rollups) do
+      :ok ->
+        :ok
+
+      {:error, reason} ->
+        Logger.warning("Failed to restore trace rollups after aborted swap: #{inspect(reason)}")
+        :ok
+    end
+  rescue
+    exception ->
+      Logger.warning(
+        "Failed to restore trace rollups after aborted swap: #{Exception.message(exception)}"
+      )
+
+      :ok
+  end
+
   defp final_catch_up(state, columns, anchor, pause_deadline) do
     bounded_state = with_pause_deadline(state, pause_deadline)
     since = DateTime.shift(anchor, second: -@catch_up_clock_overlap_seconds)
 
     with {:ok, hours} <- hours_modified_since(bounded_state, @spans, since),
-         {:ok, %{affected_days: days}} <- catch_up_hours(bounded_state, columns, hours) do
+         {:ok, %{affected_days: days}} <-
+           catch_up_hours(bounded_state, @spans, @spans_staging, columns, hours) do
       derive_days(bounded_state, days, @spans_staging, @summaries_staging)
     end
   end
@@ -505,12 +560,12 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableOnlineMigration do
   # the previous pause expired landed directly in partitioned `otel_traces`, so
   # derive summaries from `otel_traces` into `otel_trace_summaries__migrate`
   # before taking the bounded pause for the final gap and swap 2.
-  defp finish_swap(state) do
+  defp finish_swap(state, spans_staging?) do
     pre_sync_at = state.now_fn.()
 
     with :ok <- derive_all_summaries(state, @spans, @summaries_staging),
          :ok <- finish_swap_cutover(state, pre_sync_at) do
-      post_swap_cleanup(state)
+      post_swap_cleanup(state, spans_staging?: spans_staging?)
     end
   end
 
@@ -560,15 +615,45 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableOnlineMigration do
     end
   end
 
-  defp post_swap_cleanup(state) do
+  defp post_swap_cleanup(state, opts) do
     _ = state.forget_layout_cluster.()
 
-    with :ok <- PartitionRebuild.restore_views(view_state(state), @trace_rollups),
+    with :ok <- post_swap_catch_up(state, opts),
+         :ok <- PartitionRebuild.restore_views(view_state(state), @trace_rollups),
          :ok <- apply_summaries_retention(state),
          :ok <- exec(state, "DROP TABLE IF EXISTS #{qualified(state, @spans_staging)} FORCE"),
          :ok <- exec(state, "DROP TABLE IF EXISTS #{qualified(state, @summaries_staging)} FORCE") do
       Logger.info("StarRocks trace tables migrated to partitioned layout")
       {:ok, :migrated}
+    end
+  end
+
+  defp post_swap_catch_up(state, opts) do
+    if Keyword.get(opts, :spans_staging?, false) do
+      columns_result =
+        case Keyword.fetch(opts, :columns) do
+          {:ok, columns} -> {:ok, columns}
+          :error -> shared_columns(state, @spans_staging, @spans)
+        end
+
+      hours_result =
+        case Keyword.get(opts, :anchor) do
+          %DateTime{} = anchor ->
+            since = DateTime.shift(anchor, second: -@catch_up_clock_overlap_seconds)
+            hours_modified_since(state, @spans_staging, since)
+
+          nil ->
+            hours_in(state, @spans_staging, "timestamp", state.retention_days)
+        end
+
+      with {:ok, columns} <- columns_result,
+           {:ok, hours} <- hours_result,
+           {:ok, %{affected_days: days}} <-
+             catch_up_hours(state, @spans_staging, @spans, columns, hours) do
+        derive_days(state, days, @spans, @summaries)
+      end
+    else
+      :ok
     end
   end
 
@@ -621,8 +706,8 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableOnlineMigration do
 
   defp recheck_layout_for_swap(state, expected) do
     case classify_warehouse(state) do
-      {:ok, ^expected} -> {:ok, expected}
-      {:ok, other} -> {:error, {:unexpected_layout_before_swap, other}}
+      {:ok, ^expected, _layouts} -> {:ok, expected}
+      {:ok, other, _layouts} -> {:error, {:unexpected_layout_before_swap, other}}
       {:error, reason} -> {:error, reason}
     end
   end
@@ -637,12 +722,12 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableOnlineMigration do
       "WHERE #{in_hour("`timestamp`", hour)}"
   end
 
-  defp catch_up_hour_sql(state, columns, hour) do
+  defp catch_up_hour_sql(state, from_table, to_table, columns, hour) do
     on = Enum.map_join(@spans_keys, " AND ", &"o.`#{&1}` = n.`#{&1}`")
 
-    "INSERT INTO #{qualified(state, @spans_staging)} (#{column_list(columns)}) " <>
-      "SELECT #{column_list(columns, "o.")} FROM #{qualified(state, @spans)} o " <>
-      "LEFT ANTI JOIN #{qualified(state, @spans_staging)} n " <>
+    "INSERT INTO #{qualified(state, to_table)} (#{column_list(columns)}) " <>
+      "SELECT #{column_list(columns, "o.")} FROM #{qualified(state, from_table)} o " <>
+      "LEFT ANTI JOIN #{qualified(state, to_table)} n " <>
       "ON #{on} AND #{in_hour("n.`timestamp`", hour)} " <>
       "WHERE #{in_hour("o.`timestamp`", hour)}"
   end
@@ -828,30 +913,44 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableOnlineMigration do
   end
 
   defp try_advisory_lock(fun) do
-    result =
-      ServiceRadar.Repo.transaction(
-        fn ->
-          case ServiceRadar.Repo.query!("SELECT pg_try_advisory_xact_lock($1)", [@lock_key]) do
-            %{rows: [[true]]} ->
-              ServiceRadar.Repo.query!("SET LOCAL idle_in_transaction_session_timeout = 0")
-
-              fun.(fn ->
-                ServiceRadar.Repo.query!("SELECT 1")
-                :ok
-              end)
-
-            %{rows: [[false]]} ->
-              ServiceRadar.Repo.rollback(:busy)
+    DirectSession.run(fn session ->
+      case Postgrex.query!(session, "SELECT pg_try_advisory_lock($1)", [@lock_key],
+             timeout: @lock_timeout_ms
+           ) do
+        %{rows: [[true]]} ->
+          try do
+            fun.(fn -> ensure_lock_held!(session) end)
+          after
+            release_advisory_lock(session)
           end
-        end,
-        timeout: @lock_hold_ms
-      )
 
-    case result do
-      {:ok, value} -> value
-      {:error, :busy} -> :busy
-      {:error, reason} -> {:error, reason}
+        %{rows: [[false]]} ->
+          :busy
+      end
+    end)
+  end
+
+  defp ensure_lock_held!(session) do
+    case Postgrex.query!(session, @lock_held_sql, [@lock_classid, @lock_objid],
+           timeout: @lock_timeout_ms
+         ) do
+      %{rows: [[true]]} -> :ok
+      _ -> raise "lost StarRocks trace migration advisory lock"
     end
+  end
+
+  defp release_advisory_lock(session) do
+    try do
+      Postgrex.query(session, "SELECT pg_advisory_unlock($1)", [@lock_key],
+        timeout: @lock_timeout_ms
+      )
+    rescue
+      _ -> :ok
+    catch
+      _, _ -> :ok
+    end
+
+    :ok
   end
 
   defp forget_layout_cluster do

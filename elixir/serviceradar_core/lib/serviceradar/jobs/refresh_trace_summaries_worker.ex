@@ -624,10 +624,10 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorker do
 
   `fun` receives a 1-arity `set_watermark` callback that writes the
   `#{@watermark_key}` watermark inside the same transaction. Returning
-  `{:ok, value}` commits (or releases the savepoint when nested) and returns
-  `{:ok, value}`; returning `{:error, reason}` rolls back the lock scope and
-  returns `{:error, reason}`. Polls up to `:wait_ms` (default `30_000`) before
-  returning `{:error, :refresh_lock_busy}`.
+  `{:ok, value}` commits and returns `{:ok, value}`; returning `{:error, reason}`
+  rolls back the transaction and returns `{:error, reason}`. Callers must not
+  already be inside a `Repo.transaction`. Polls up to `:wait_ms` (default
+  `30_000`) before returning `{:error, :refresh_lock_busy}`.
   """
   @spec with_refresh_lock(
           ((DateTime.t() -> {:ok, DateTime.t()} | {:error, term()}) ->
