@@ -77,6 +77,54 @@ defmodule ServiceRadarWebNGWeb.Plugs.ConfineNarrowScopeTest do
       assert conn.status == 403
     end
 
+    test "a settings.restore token reaches the four Terraform declarative settings families only" do
+      id = Ecto.UUID.generate()
+
+      for {method, path} <- [
+            {"GET", "/api/admin/network-credential-secrets"},
+            {"POST", "/api/admin/network-credential-secrets"},
+            {"GET", "/api/admin/network-credential-secrets/#{id}"},
+            {"PATCH", "/api/admin/network-credential-secrets/#{id}"},
+            {"DELETE", "/api/admin/network-credential-secrets/#{id}"},
+            {"GET", "/api/admin/network-credential-rules"},
+            {"POST", "/api/admin/network-credential-rules"},
+            {"GET", "/api/admin/network-credential-rules/#{id}"},
+            {"PATCH", "/api/admin/network-credential-rules/#{id}"},
+            {"DELETE", "/api/admin/network-credential-rules/#{id}"},
+            {"POST", "/api/admin/network-credential-rules/#{id}/enable"},
+            {"POST", "/api/admin/network-credential-rules/#{id}/disable"},
+            {"GET", "/api/admin/ansible-controllers"},
+            {"POST", "/api/admin/ansible-controllers"},
+            {"GET", "/api/admin/ansible-controllers/#{id}"},
+            {"PATCH", "/api/admin/ansible-controllers/#{id}"},
+            {"DELETE", "/api/admin/ansible-controllers/#{id}"},
+            {"POST", "/api/admin/ansible-controllers/#{id}/enable"},
+            {"POST", "/api/admin/ansible-controllers/#{id}/disable"},
+            {"GET", "/api/admin/ansible-repositories"},
+            {"POST", "/api/admin/ansible-repositories"},
+            {"GET", "/api/admin/ansible-repositories/#{id}"},
+            {"PATCH", "/api/admin/ansible-repositories/#{id}"},
+            {"DELETE", "/api/admin/ansible-repositories/#{id}"}
+          ] do
+        conn = run(method, path, "settings.restore")
+
+        refute conn.halted, "expected #{method} #{path} to pass for settings.restore"
+      end
+
+      for {method, path} <- [
+            {"POST", "/api/admin/network-credential-secrets/#{id}/rotate"},
+            {"POST", "/api/admin/ansible-operations"},
+            {"POST", "/api/admin/plugin-packages"},
+            {"GET", "/api/admin/users"},
+            {"POST", "/api/v1/dashboard-packages"}
+          ] do
+        conn = run(method, path, "settings.restore")
+
+        assert conn.halted, "expected #{method} #{path} to be denied for settings.restore"
+        assert conn.status == 403
+      end
+    end
+
     test "an edge.manage token reaches edge packages, collectors, NATS, edge sites and agents" do
       id = Ecto.UUID.generate()
 

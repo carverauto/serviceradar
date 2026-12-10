@@ -11,13 +11,23 @@ defmodule ServiceRadarWebNGWeb.Plugs.ControlPlaneSettingsBackup do
 
   alias Ash.Error.Invalid
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Identity.User
   alias ServiceRadar.Jobs.SettingsBackupDestination
   alias ServiceRadar.JSONDocument
   alias ServiceRadar.Oban.Router, as: ObanRouter
+  alias ServiceRadarWebNG.Auth.Guardian
   alias ServiceRadarWebNGWeb.ControlPlaneJSON
+
+  require Ash.Query
+  require Logger
 
   @destination_body_limit 65_536
   @export_body_limit 16_384
+  @restore_token_body_limit 4_096
+  @restore_token_scope "settings.restore"
+  @restore_token_default_ttl_seconds 600
+  @restore_token_min_ttl_seconds 60
+  @restore_token_max_ttl_seconds 900
   @allowed_reasons ~w(scheduled pre_resize manual)
   @allowed_destination_keys ~w(
     bucket
@@ -31,6 +41,7 @@ defmodule ServiceRadarWebNGWeb.Plugs.ControlPlaneSettingsBackup do
     provider
   )
   @allowed_export_keys ~w(reason idempotency_key)
+  @allowed_restore_token_keys ~w(reason ttl_seconds)
 
   @impl Plug
   def init(opts), do: opts
@@ -41,6 +52,7 @@ defmodule ServiceRadarWebNGWeb.Plugs.ControlPlaneSettingsBackup do
       {"GET", ["v1", "settings-backup", "destination"]} -> get_destination(conn)
       {"PUT", ["v1", "settings-backup", "destination"]} -> put_destination(conn)
       {"POST", ["v1", "settings-backup", "export"]} -> post_export(conn)
+      {"POST", ["v1", "settings-backup", "restore-token"]} -> post_restore_token(conn)
       {_, ["v1", "settings-backup" | _]} -> respond(conn, 404, %{status: "not_found"})
       _ -> conn
     end
@@ -199,6 +211,116 @@ defmodule ServiceRadarWebNGWeb.Plugs.ControlPlaneSettingsBackup do
     |> ObanRouter.insert()
   end
 
+  defp post_restore_token(conn) do
+    with {:ok, document, conn} <- read_optional_json_object(conn, @restore_token_body_limit),
+         {:ok, params} <- validate_restore_token_params(document) do
+      handle_issue_restore_token(conn, params)
+    else
+      {:error, status, reason, conn} ->
+        respond(conn, status, %{status: reason})
+
+      {:error, :invalid_request} ->
+        respond(conn, 400, %{status: "invalid_request"})
+    end
+  rescue
+    _ in [DBConnection.ConnectionError, Postgrex.Error] ->
+      respond(conn, 503, %{status: "storage_unavailable"})
+  end
+
+  defp handle_issue_restore_token(conn, params) do
+    case restore_token_module().issue_restore_token(params) do
+      {:ok, %{token: token, expires_in: expires_in, expires_at: expires_at, scope: scope}} ->
+        respond(conn, 201, %{
+          data: %{
+            token: token,
+            token_type: "Bearer",
+            scope: scope,
+            expires_in: expires_in,
+            expires_at: format_datetime(expires_at)
+          }
+        })
+
+      {:error, :no_active_admin_user} ->
+        respond(conn, 409, %{status: "no_active_admin_user"})
+
+      {:error, :storage_unavailable} ->
+        respond(conn, 503, %{status: "storage_unavailable"})
+
+      {:error, _reason} ->
+        respond(conn, 503, %{status: "token_mint_failed"})
+    end
+  end
+
+  @doc false
+  def issue_restore_token(%{ttl_seconds: ttl_seconds, reason: reason}) do
+    with {:ok, user} <- fetch_active_admin_user(),
+         {:ok, token, claims} <-
+           Guardian.create_api_token(user,
+             scopes: [@restore_token_scope],
+             ttl: {ttl_seconds, :second}
+           ) do
+      expires_at =
+        case claims["exp"] do
+          exp when is_integer(exp) -> DateTime.from_unix!(exp)
+          _ -> DateTime.shift(DateTime.utc_now(), second: ttl_seconds)
+        end
+
+      Logger.info(
+        "Minted control-plane settings restore token user_id=#{user.id} jti=#{claims["jti"]} ttl_seconds=#{ttl_seconds} reason=#{reason}"
+      )
+
+      {:ok,
+       %{
+         token: token,
+         scope: @restore_token_scope,
+         expires_in: ttl_seconds,
+         expires_at: expires_at
+       }}
+    end
+  end
+
+  defp fetch_active_admin_user do
+    query =
+      User
+      |> Ash.Query.filter(role == :admin and status == :active)
+      |> Ash.Query.sort(inserted_at: :asc)
+      |> Ash.Query.limit(1)
+
+    case Ash.read(query, actor: actor()) do
+      {:ok, [user | _]} -> {:ok, user}
+      {:ok, []} -> {:error, :no_active_admin_user}
+      {:error, _reason} -> {:error, :storage_unavailable}
+    end
+  end
+
+  defp validate_restore_token_params(document) when is_map(document) do
+    unknown_keys = Map.keys(document) -- @allowed_restore_token_keys
+    ttl_seconds = Map.get(document, "ttl_seconds", @restore_token_default_ttl_seconds)
+    raw_reason = Map.get(document, "reason", "cluster_rebuild")
+
+    cond do
+      unknown_keys != [] ->
+        {:error, :invalid_request}
+
+      not (is_integer(ttl_seconds) and ttl_seconds >= @restore_token_min_ttl_seconds and
+               ttl_seconds <= @restore_token_max_ttl_seconds) ->
+        {:error, :invalid_request}
+
+      not valid_restore_reason?(raw_reason) ->
+        {:error, :invalid_request}
+
+      true ->
+        {:ok, %{ttl_seconds: ttl_seconds, reason: String.trim(raw_reason)}}
+    end
+  end
+
+  defp valid_restore_reason?(reason) when is_binary(reason) do
+    trimmed = String.trim(reason)
+    trimmed != "" and byte_size(trimmed) <= 128
+  end
+
+  defp valid_restore_reason?(_), do: false
+
   defp read_optional_json_object(conn, limit) do
     case read_body(conn, length: limit, read_length: limit, read_timeout: 5_000) do
       {:ok, "", conn} ->
@@ -352,6 +474,14 @@ defmodule ServiceRadarWebNGWeb.Plugs.ControlPlaneSettingsBackup do
     Application.get_env(
       :serviceradar_web_ng,
       :settings_backup_enqueuer_module,
+      __MODULE__
+    )
+  end
+
+  defp restore_token_module do
+    Application.get_env(
+      :serviceradar_web_ng,
+      :settings_backup_restore_token_module,
       __MODULE__
     )
   end
