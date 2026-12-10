@@ -5,7 +5,6 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   import ServiceRadarWebNGWeb.UIComponents
 
   alias Phoenix.LiveView.JS
-  alias ServiceRadar.Cluster.ClusterStatus
   alias ServiceRadar.Events.PubSub, as: EventsPubSub
   alias ServiceRadar.HTTP.EgressClient
   alias ServiceRadar.Integrations.MapboxSettings
@@ -33,6 +32,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   alias ServiceRadarWebNGWeb.LogLive.NetflowRuntime
   alias ServiceRadarWebNGWeb.LogLive.NetflowSankey
   alias ServiceRadarWebNGWeb.LogLive.NetflowSummary
+  alias ServiceRadarWebNGWeb.LogLive.TabAssigns
   alias ServiceRadarWebNGWeb.MetricSeries
   alias ServiceRadarWebNGWeb.MetricWindowComponents
   alias ServiceRadarWebNGWeb.NetFlow.EnrichmentExpiry
@@ -72,6 +72,8 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   @multi_span_filter "span_count:>1"
   @default_trace_cards_window "last_24h"
   @default_traces_query_base "in:otel_trace_summaries time:#{@default_trace_cards_window}"
+
+  def default_trace_cards_window, do: @default_trace_cards_window
 
   def default_traces_query_base, do: @default_traces_query_base
 
@@ -4677,7 +4679,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
 
   # The query's time window as SRQL itself reads it (`time:` or `timeframe:`,
   # absolute ranges included), as a `time:` value, or nil when it has none.
-  defp query_time_window(query) do
+  def query_time_window(query) do
     with {:ok, json} <- ServiceRadarWebNG.SRQL.Native.parse_ast(query),
          {:ok, %{"time_filter" => %{"type" => type} = spec}} <- Jason.decode(json) do
       time_window_value(type, Map.get(spec, "value"))
@@ -4871,61 +4873,6 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   def tab_limits("netflows"), do: {@default_netflow_limit, @max_netflow_limit}
   def tab_limits(_), do: {@default_limit, @max_limit}
 
-  defp apply_tab_assigns(socket, "traces", srql_module) do
-    scope = Map.get(socket.assigns, :current_scope)
-    query = socket.assigns |> Map.get(:srql, %{}) |> Map.get(:query) |> to_string()
-    service_scope = socket |> service_stats_scope() |> trace_cards_scope()
-    window = query_time_window(query) || @default_trace_cards_window
-    rollup_status = Task.async(fn -> Stats.trace_rollup_status() end)
-    {trace_stats, trace_latency} = load_trace_summary_cards(srql_module, scope, service_scope, window)
-
-    socket
-    |> assign(:service_stats_scope, service_scope)
-    |> assign(:trace_stats, trace_stats)
-    |> assign(:trace_cards_window, window)
-    |> assign(:trace_latency, trace_latency)
-    |> assign(:trace_rollup_status, Task.await(rollup_status, :infinity))
-    |> assign(:metrics_stats, empty_metrics_stats())
-  end
-
-  defp apply_tab_assigns(socket, "metrics", srql_module) do
-    scope = Map.get(socket.assigns, :current_scope)
-    service_scope = service_stats_scope(socket)
-    metrics_stats = build_metrics_stats(srql_module, scope, service_scope)
-
-    socket
-    |> assign(:service_stats_scope, service_scope)
-    |> assign(:metrics_stats, metrics_stats)
-    |> assign(:trace_stats, empty_trace_stats())
-    |> assign(:trace_latency, empty_trace_latency())
-    |> apply_otlp_points_assigns(srql_module, scope)
-  end
-
-  defp apply_tab_assigns(socket, "events", _srql_module) do
-    query = socket.assigns |> Map.get(:srql, %{}) |> Map.get(:query, "")
-
-    socket
-    |> assign(:event_summary, EventSummary.load(query))
-    |> assign(:alert_summary, empty_alert_summary())
-    |> assign(:netflow_summary, empty_netflow_summary())
-    |> assign(:trace_stats, empty_trace_stats())
-    |> assign(:trace_latency, empty_trace_latency())
-    |> assign(:metrics_stats, empty_metrics_stats())
-  end
-
-  defp apply_tab_assigns(socket, "alerts", _srql_module) do
-    summary = Stats.alerts_summary()
-
-    socket
-    |> assign(:alert_summary, summary)
-    |> assign(:alert_evaluation_mode, ClusterStatus.alert_evaluation_mode())
-    |> assign(:event_summary, empty_event_summary())
-    |> assign(:netflow_summary, empty_netflow_summary())
-    |> assign(:trace_stats, empty_trace_stats())
-    |> assign(:trace_latency, empty_trace_latency())
-    |> assign(:metrics_stats, empty_metrics_stats())
-  end
-
   @tab_secondary_assign_keys [
     :alert_evaluation_mode,
     :service_stats_scope,
@@ -4959,160 +4906,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     :_summary_service_scope
   ]
 
-  defp apply_tab_assigns(socket, "netflows", srql_module) do
-    scope = Map.get(socket.assigns, :current_scope)
-    query = Map.get(socket.assigns.srql, :query)
-    tab = socket.assigns.active_tab
-    view = Map.get(socket.assigns, :netflow_view, "overview")
-    compare_mode = Map.get(socket.assigns, :netflow_compare_mode, "off")
-    stack_mode = Map.get(socket.assigns, :netflow_stack_mode, @default_netflow_stack_mode)
-    geo_side = Map.get(socket.assigns, :netflow_geo_side, "dst")
-    sankey_prefix = Map.get(socket.assigns, :netflow_sankey_prefix, 24)
-    talker_cidr = Map.get(socket.assigns, :netflow_talker_cidr)
-    netflows = socket.assigns.netflows
-    default_timeseries = %{bucket_seconds: 300, points: []}
-
-    # Every loader below is one or more warehouse round trips. Active panels in
-    # the first wave run concurrently (bounded by NetflowRuntime) while panels
-    # inactive for the current view are skipped entirely.
-    first_wave_jobs =
-      List.flatten([
-        netflow_panel_job(tab, view, :summary, empty_netflow_summary(), fn ->
-          maybe_load_netflow_summary(socket, srql_module, scope)
-        end),
-        netflow_panel_job(tab, view, :top_talkers, [], fn ->
-          load_netflow_top_talkers(srql_module, query, scope, talker_cidr)
-        end),
-        netflow_panel_job(tab, view, :threat_map, %{}, fn ->
-          load_netflow_threat_map(netflows, scope)
-        end),
-        netflow_panel_job(tab, view, :top_ports, [], fn ->
-          load_netflow_top_ports(srql_module, query, scope)
-        end),
-        netflow_panel_job(tab, view, :timeseries, default_timeseries, fn ->
-          load_netflow_timeseries(srql_module, query, scope)
-        end),
-        netflow_panel_job(tab, view, :frequent_talkers_packets, [], fn ->
-          load_netflow_frequent_talkers_packets(srql_module, query, scope)
-        end),
-        netflow_panel_job(tab, view, :frequent_talkers_bytes, [], fn ->
-          load_netflow_frequent_talkers_bytes(srql_module, query, scope)
-        end),
-        netflow_panel_job(tab, view, :geo_heatmap, [], fn ->
-          load_netflow_geo_heatmap(srql_module, query, scope, geo_side)
-        end),
-        netflow_panel_job(tab, view, :sankey, empty_netflow_sankey(), fn ->
-          load_netflow_sankey(srql_module, query, scope, sankey_prefix)
-        end)
-      ])
-
-    first_wave = NetflowRuntime.run_concurrently(first_wave_jobs)
-
-    summary = Map.get(first_wave, :summary, empty_netflow_summary())
-    top_talkers = Map.get(first_wave, :top_talkers, [])
-    threat_map = Map.get(first_wave, :threat_map, %{})
-    top_ports = Map.get(first_wave, :top_ports, [])
-    timeseries = Map.get(first_wave, :timeseries, default_timeseries)
-    frequent_talkers_packets = Map.get(first_wave, :frequent_talkers_packets, [])
-    frequent_talkers_bytes = Map.get(first_wave, :frequent_talkers_bytes, [])
-    geo_heatmap = Map.get(first_wave, :geo_heatmap, [])
-    sankey = Map.get(first_wave, :sankey, empty_netflow_sankey())
-
-    bucket_seconds = Map.get(timeseries, :bucket_seconds, 300)
-    points = Map.get(timeseries, :points, [])
-    empty_series = %{bucket_seconds: bucket_seconds, keys: [], points: [], colors: %{}}
-    default_compare = %{bucket_seconds: bucket_seconds, points: []}
-
-    # These need the total series' bucket and points, or the top talkers.
-    second_wave_jobs =
-      List.flatten([
-        netflow_panel_job(tab, view, :rdns_map, %{}, fn ->
-          load_netflow_rdns_map(netflows, top_talkers, scope)
-        end),
-        if compare_mode in ["previous", "yesterday"] do
-          netflow_panel_job(tab, view, :timeseries_compare, default_compare, fn ->
-            load_netflow_timeseries_compare(srql_module, query, scope, compare_mode, bucket_seconds)
-          end)
-        else
-          []
-        end,
-        netflow_panel_job(tab, view, :stacked_timeseries, empty_series, fn ->
-          load_netflow_timeseries_stacked(
-            srql_module,
-            query,
-            scope,
-            bucket_seconds,
-            points,
-            stack_mode
-          )
-        end),
-        netflow_panel_job(tab, view, :protocol_activity, empty_series, fn ->
-          load_netflow_protocol_activity(srql_module, query, scope, bucket_seconds, points)
-        end),
-        netflow_panel_job(tab, view, :app_activity, empty_series, fn ->
-          load_netflow_app_activity(srql_module, query, scope, bucket_seconds, points)
-        end)
-      ])
-
-    second_wave = NetflowRuntime.run_concurrently(second_wave_jobs)
-
-    rdns_map = Map.get(second_wave, :rdns_map, %{})
-    timeseries_compare = Map.get(second_wave, :timeseries_compare, default_compare)
-    timeseries_stacked = Map.get(second_wave, :stacked_timeseries, %{empty_series | bucket_seconds: 300})
-    protocol_activity = Map.get(second_wave, :protocol_activity, empty_series)
-    app_activity = Map.get(second_wave, :app_activity, empty_series)
-
-    sankey_edges_json =
-      try do
-        Jason.encode!(Map.get(sankey, :edges, []))
-      rescue
-        _ -> "[]"
-      end
-
-    socket
-    |> assign(:netflow_summary, summary)
-    |> assign(:netflow_rdns_map, rdns_map)
-    |> assign(:netflow_threat_map, threat_map)
-    |> assign(:netflow_top_talkers, top_talkers)
-    |> assign(:netflow_top_ports, top_ports)
-    |> assign(:netflow_timeseries, timeseries)
-    |> assign(:netflow_timeseries_compare, timeseries_compare)
-    |> assign(:netflow_timeseries_stacked, timeseries_stacked)
-    |> assign(:netflow_protocol_activity, protocol_activity)
-    |> assign(:netflow_app_activity, app_activity)
-    |> assign(:netflow_frequent_talkers_packets, frequent_talkers_packets)
-    |> assign(:netflow_frequent_talkers_bytes, frequent_talkers_bytes)
-    |> assign(:netflow_geo_heatmap, geo_heatmap)
-    |> assign(:netflow_sankey, sankey)
-    |> assign(:netflow_sankey_edges_json, sankey_edges_json)
-    |> assign(:event_summary, empty_event_summary())
-    |> assign(:alert_summary, empty_alert_summary())
-    |> assign(:trace_stats, empty_trace_stats())
-    |> assign(:trace_latency, empty_trace_latency())
-    |> assign(:metrics_stats, empty_metrics_stats())
-    |> maybe_auto_open_netflow(scope)
-  end
-
-  defp apply_tab_assigns(socket, _tab, srql_module) do
-    scope = Map.get(socket.assigns, :current_scope)
-    service_scope = service_stats_scope(socket)
-    {summary, logs_rollup_status} = maybe_load_log_summary(socket, srql_module, scope, service_scope)
-
-    socket
-    |> assign(:summary, summary)
-    |> assign(:logs_rollup_status, logs_rollup_status)
-    |> assign(:_summary_loaded, true)
-    |> assign(:_summary_service_scope, service_scope)
-    |> assign(:service_stats_scope, service_scope)
-    |> assign(:event_summary, empty_event_summary())
-    |> assign(:alert_summary, empty_alert_summary())
-    |> assign(:netflow_summary, empty_netflow_summary())
-    |> assign(:trace_stats, empty_trace_stats())
-    |> assign(:trace_latency, empty_trace_latency())
-    |> assign(:metrics_stats, empty_metrics_stats())
-  end
-
-  defp netflow_panel_job(tab, view, panel, default, fun) when is_function(fun, 0) do
+  def netflow_panel_job(tab, view, panel, default, fun) when is_function(fun, 0) do
     if NetflowRuntime.should_load_panel?(tab, view, panel) do
       [
         {panel,
@@ -5131,7 +4925,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
 
   # The OTLP points view is loaded only when active: a metric-name rollup for
   # the list plus (when a metric is selected) its recent raw points.
-  defp apply_otlp_points_assigns(socket, srql_module, scope) do
+  def apply_otlp_points_assigns(socket, srql_module, scope) do
     if Map.get(socket.assigns, :metrics_view, "samples") == "points" do
       query = socket.assigns |> Map.get(:srql, %{}) |> Map.get(:query, "")
       names = load_otlp_metric_names(srql_module, scope, query)
@@ -5154,7 +4948,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp maybe_auto_open_netflow(socket, scope) do
+  def maybe_auto_open_netflow(socket, scope) do
     if Map.get(socket.assigns, :netflow_auto_open, false) do
       case List.first(Map.get(socket.assigns, :netflows, [])) do
         %{} = flow ->
@@ -5233,7 +5027,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     socket
     |> cancel_async(:tab_cards)
     |> start_async(:tab_cards, fn ->
-      cards = apply_tab_assigns(worker_socket, tab, srql_mod)
+      cards = TabAssigns.apply(worker_socket, tab, srql_mod)
       %{tab: tab, match_params: match_params, tab_assigns: Map.take(cards.assigns, @tab_secondary_assign_keys)}
     end)
   end
@@ -5246,7 +5040,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   defp list_tab_assigns(worker_socket, tab, _srql_mod) when tab in @independent_card_tabs, do: {worker_socket, %{}}
 
   defp list_tab_assigns(worker_socket, tab, srql_mod) do
-    worker_socket = apply_tab_assigns(worker_socket, tab, srql_mod)
+    worker_socket = TabAssigns.apply(worker_socket, tab, srql_mod)
     {worker_socket, Map.take(worker_socket.assigns, @tab_secondary_assign_keys)}
   end
 
@@ -5502,14 +5296,14 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
 
   defp stream_active_tab(socket, _tab), do: socket
 
-  defp build_metrics_stats(srql_module, scope, service_scope) do
+  def build_metrics_stats(srql_module, scope, service_scope) do
     # rollup_stats:red over spans_red_1h already includes error_rate (0-100).
     Stats.metrics_summary(srql_module: srql_module, scope: scope, service_name: card_service_filter(service_scope))
   end
 
   # What the active pane's service filter means for its stat cards; see
   # `ServiceFilter.stats_scope/1`.
-  defp service_stats_scope(socket) do
+  def service_stats_scope(socket) do
     socket.assigns |> Map.get(:srql, %{}) |> Map.get(:query) |> ServiceFilter.stats_scope()
   end
 
@@ -5656,7 +5450,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
 
   defp format_series_number(_), do: "—"
 
-  defp maybe_load_log_summary(socket, srql_module, scope, service_scope) do
+  def maybe_load_log_summary(socket, srql_module, scope, service_scope) do
     # If we already attempted to load the summary (even if still 0 while async
     # counts are pending), don't re-query on every handle_params/refresh call.
     # The summary shows the 24h breakdown for the pane's service filter only --
@@ -5681,7 +5475,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp maybe_load_netflow_summary(socket, srql_module, scope) do
+  def maybe_load_netflow_summary(socket, srql_module, scope) do
     summary = load_netflow_summary(srql_module, Map.get(socket.assigns.srql, :query), scope)
 
     case summary do
@@ -5703,25 +5497,25 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp empty_trace_stats do
+  def empty_trace_stats do
     %{total: 0, error_traces: 0, slow_traces: 0}
   end
 
-  defp empty_trace_latency do
+  def empty_trace_latency do
     %{avg_duration_ms: 0.0, p95_duration_ms: 0.0, service_count: 0, sample_size: 0}
   end
 
-  defp empty_metrics_stats do
+  def empty_metrics_stats do
     Stats.empty_metrics_summary()
   end
 
-  defp empty_event_summary, do: EventSummary.empty()
+  def empty_event_summary, do: EventSummary.empty()
 
-  defp empty_alert_summary do
+  def empty_alert_summary do
     %{total: 0, pending: 0, acknowledged: 0, resolved: 0, escalated: 0, suppressed: 0}
   end
 
-  defp empty_netflow_summary do
+  def empty_netflow_summary do
     %{
       total: 0,
       tcp: 0,
@@ -5752,9 +5546,9 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   # Trace summaries match a service anywhere in the trace and reject `%`
   # patterns, so only an exact selection can scope the trace cards; any other
   # service filter leaves them unscoped and labelled as covering all services.
-  defp trace_cards_scope(names) when is_list(names), do: names
-  defp trace_cards_scope(nil), do: nil
-  defp trace_cards_scope(_pattern_or_unsupported), do: :all_services
+  def trace_cards_scope(names) when is_list(names), do: names
+  def trace_cards_scope(nil), do: nil
+  def trace_cards_scope(_pattern_or_unsupported), do: :all_services
 
   # Unfiltered, every trace card comes from the pre-computed CAGG
   # (rollup_stats:summary) for the list's window, and the services count from the
@@ -5769,7 +5563,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   #
   # The rollup, the scoped counts and the service count are independent
   # queries, so they run side by side rather than one after another.
-  defp load_trace_summary_cards(srql_module, scope, names, window) when is_list(names) and names != [] do
+  def load_trace_summary_cards(srql_module, scope, names, window) when is_list(names) and names != [] do
     service_count = Task.async(fn -> trace_service_count(srql_module, scope, nil) end)
 
     counts =
@@ -5786,7 +5580,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     {trace_stats, trace_latency(rollup, Task.await(service_count, :infinity), true)}
   end
 
-  defp load_trace_summary_cards(srql_module, scope, _service_scope, window) do
+  def load_trace_summary_cards(srql_module, scope, _service_scope, window) do
     service_count = Task.async(fn -> trace_service_count(srql_module, scope, nil) end)
     summary = Stats.traces_summary(srql_module: srql_module, scope: scope, time: window)
 
@@ -5848,7 +5642,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
       empty_netflow_summary()
   end
 
-  defp load_netflow_top_talkers(srql_module, current_query, scope, talker_cidr, limit \\ 10) do
+  def load_netflow_top_talkers(srql_module, current_query, scope, talker_cidr, limit \\ 10) do
     base_query =
       current_query
       |> netflow_base_query()
@@ -5902,7 +5696,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end)
   end
 
-  defp load_netflow_top_ports(srql_module, current_query, scope, limit \\ 10) do
+  def load_netflow_top_ports(srql_module, current_query, scope, limit \\ 10) do
     base_query =
       current_query
       |> netflow_base_query()
@@ -5937,7 +5731,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
 
   defp netflow_base_query(query), do: NFQuery.flows_base_query(to_string(query || ""), @default_netflow_window)
 
-  defp load_netflow_rdns_map(flows, top_talkers, scope) when is_list(flows) do
+  def load_netflow_rdns_map(flows, top_talkers, scope) when is_list(flows) do
     user = scope && scope.user
 
     ips =
@@ -5949,7 +5743,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     rdns_map_for_ips(ips, user)
   end
 
-  defp load_netflow_rdns_map(_flows, _top_talkers, _scope), do: %{}
+  def load_netflow_rdns_map(_flows, _top_talkers, _scope), do: %{}
 
   defp netflow_rdns_ips(_flows, nil), do: []
   defp netflow_rdns_ips([], _user), do: []
@@ -6000,7 +5794,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp load_netflow_threat_map(flows, scope) when is_list(flows) do
+  def load_netflow_threat_map(flows, scope) when is_list(flows) do
     ips =
       flows
       |> Enum.flat_map(fn flow -> [netflow_addr(flow, :src), netflow_addr(flow, :dst)] end)
@@ -6018,11 +5812,11 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp load_netflow_threat_map(_flows, _scope), do: %{}
+  def load_netflow_threat_map(_flows, _scope), do: %{}
 
   defp sanitize_srql_for_stats(query), do: NFQuery.flows_sanitize_for_stats(to_string(query))
 
-  defp load_netflow_timeseries(srql_module, current_query, scope) do
+  def load_netflow_timeseries(srql_module, current_query, scope) do
     base_query =
       current_query
       |> netflow_base_query()
@@ -6081,8 +5875,8 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
       %{bucket_seconds: 300, points: []}
   end
 
-  defp load_netflow_timeseries_stacked(srql_module, current_query, scope, bucket_seconds, total_points, mode)
-       when is_integer(bucket_seconds) and is_list(total_points) and is_binary(mode) do
+  def load_netflow_timeseries_stacked(srql_module, current_query, scope, bucket_seconds, total_points, mode)
+      when is_integer(bucket_seconds) and is_list(total_points) and is_binary(mode) do
     base_query =
       current_query
       |> netflow_base_query()
@@ -6115,11 +5909,11 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
       %{bucket_seconds: bucket_seconds, keys: [], points: []}
   end
 
-  defp load_netflow_timeseries_stacked(_srql_module, _current_query, _scope, bucket_seconds, _points, _mode),
+  def load_netflow_timeseries_stacked(_srql_module, _current_query, _scope, bucket_seconds, _points, _mode),
     do: %{bucket_seconds: bucket_seconds, keys: [], points: []}
 
-  defp load_netflow_protocol_activity(srql_module, current_query, scope, bucket_seconds, total_points)
-       when is_integer(bucket_seconds) and is_list(total_points) do
+  def load_netflow_protocol_activity(srql_module, current_query, scope, bucket_seconds, total_points)
+      when is_integer(bucket_seconds) and is_list(total_points) do
     keys = ["tcp", "udp", "other"]
 
     colors =
@@ -6146,11 +5940,11 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
       %{bucket_seconds: bucket_seconds, keys: [], points: [], colors: %{}}
   end
 
-  defp load_netflow_protocol_activity(_srql_module, _current_query, _scope, bucket_seconds, _points),
+  def load_netflow_protocol_activity(_srql_module, _current_query, _scope, bucket_seconds, _points),
     do: %{bucket_seconds: bucket_seconds, keys: [], points: [], colors: %{}}
 
-  defp load_netflow_app_activity(srql_module, current_query, scope, bucket_seconds, total_points)
-       when is_integer(bucket_seconds) and is_list(total_points) do
+  def load_netflow_app_activity(srql_module, current_query, scope, bucket_seconds, total_points)
+      when is_integer(bucket_seconds) and is_list(total_points) do
     base_query =
       current_query
       |> netflow_base_query()
@@ -6187,10 +5981,10 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
       %{bucket_seconds: bucket_seconds, keys: [], points: [], colors: %{}}
   end
 
-  defp load_netflow_app_activity(_srql_module, _current_query, _scope, bucket_seconds, _points),
+  def load_netflow_app_activity(_srql_module, _current_query, _scope, bucket_seconds, _points),
     do: %{bucket_seconds: bucket_seconds, keys: [], points: [], colors: %{}}
 
-  defp load_netflow_frequent_talkers_packets(srql_module, current_query, scope, limit \\ 10) do
+  def load_netflow_frequent_talkers_packets(srql_module, current_query, scope, limit \\ 10) do
     base_query =
       current_query
       |> netflow_base_query()
@@ -6213,7 +6007,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
       []
   end
 
-  defp load_netflow_frequent_talkers_bytes(srql_module, current_query, scope, limit \\ 10) do
+  def load_netflow_frequent_talkers_bytes(srql_module, current_query, scope, limit \\ 10) do
     base_query =
       current_query
       |> netflow_base_query()
@@ -6474,13 +6268,13 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     _ -> %{}
   end
 
-  defp load_netflow_timeseries_compare(_srql_module, _current_query, _scope, mode, bucket_seconds)
-       when mode not in ["previous", "yesterday"] do
+  def load_netflow_timeseries_compare(_srql_module, _current_query, _scope, mode, bucket_seconds)
+      when mode not in ["previous", "yesterday"] do
     %{bucket_seconds: bucket_seconds, points: []}
   end
 
-  defp load_netflow_timeseries_compare(srql_module, current_query, scope, mode, bucket_seconds)
-       when mode in ["previous", "yesterday"] do
+  def load_netflow_timeseries_compare(srql_module, current_query, scope, mode, bucket_seconds)
+      when mode in ["previous", "yesterday"] do
     base_query =
       current_query
       |> netflow_base_query()
@@ -6549,7 +6343,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
       %{bucket_seconds: bucket_seconds, points: []}
   end
 
-  defp load_netflow_geo_heatmap(srql_module, current_query, scope, geo_side) do
+  def load_netflow_geo_heatmap(srql_module, current_query, scope, geo_side) do
     base_query =
       current_query
       |> netflow_base_query()
@@ -6579,7 +6373,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
       []
   end
 
-  defp load_netflow_sankey(srql_module, current_query, scope, prefix) when prefix in [16, 24] do
+  def load_netflow_sankey(srql_module, current_query, scope, prefix) when prefix in [16, 24] do
     base_query =
       current_query
       |> netflow_base_query()
@@ -6593,9 +6387,9 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
       empty_netflow_sankey()
   end
 
-  defp load_netflow_sankey(_srql_module, _current_query, _scope, _prefix), do: empty_netflow_sankey()
+  def load_netflow_sankey(_srql_module, _current_query, _scope, _prefix), do: empty_netflow_sankey()
 
-  defp empty_netflow_sankey, do: %{edges: [], sources: [], mids: [], dests: []}
+  def empty_netflow_sankey, do: %{edges: [], sources: [], mids: [], dests: []}
 
   defp build_netflow_sankey(srql_module, base_query, scope, prefix) do
     edges =
