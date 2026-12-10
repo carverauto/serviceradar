@@ -1691,8 +1691,11 @@ func TestManifestAccountsForInputsFinalFilesAndPeakWork(t *testing.T) {
 	if got := int64(m["work_bytes"].(float64)); got != wantWork {
 		t.Fatalf("work_bytes = %d, want exact final footprint %d", got, wantWork)
 	}
-	if peak := int64(m["peak_work_bytes"].(float64)); peak < wantWork || peak > 1<<30 {
-		t.Fatalf("peak_work_bytes = %d, want [%d, %d]", peak, wantWork, int64(1<<30))
+	if got := int64(m["work_limit_bytes"].(float64)); got != 4<<30 {
+		t.Fatalf("work_limit_bytes = %d, want default 4 GiB cap %d", got, int64(4<<30))
+	}
+	if peak := int64(m["peak_work_bytes"].(float64)); peak < wantWork || peak > 4<<30 {
+		t.Fatalf("peak_work_bytes = %d, want [%d, %d]", peak, wantWork, int64(4<<30))
 	}
 }
 

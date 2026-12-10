@@ -3,6 +3,8 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.UbuntuAdapter do
 
   alias ServiceRadar.Inventory.AdvisoryFeeds.Parsers.Ubuntu
 
+  require Logger
+
   @protocol_version 2
   @cve ~r/^CVE-\d{4}-\d{4,}$/
   @sha256 ~r/^[0-9a-f]{64}$/
@@ -15,7 +17,8 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.UbuntuAdapter do
   @member_cap 250_000
   @archive_cap 256 * 1_024 * 1_024
   @logical_cap 40 * 1_024 * 1_024 * 1_024
-  @work_cap 1_024 * 1_024 * 1_024
+  @work_cap 4 * 1_024 * 1_024 * 1_024
+  @max_error_output_bytes 512
 
   @manifest_required ~w(
     version projection_version osv vex input_bytes work_bytes peak_work_bytes work_limit_bytes
@@ -52,13 +55,50 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.UbuntuAdapter do
          manifest: manifest
        }}
     else
-      {:error, _} = error -> error
-      {_output, status} -> {:error, {:ubuntu_prepare_failed, status}}
-      other -> {:error, {:ubuntu_prepare_failed, other}}
+      {:error, _} = error ->
+        error
+
+      {output, status} ->
+        detail = bounded_helper_output(output)
+
+        Logger.warning("advisory_feeds: ubuntu-feed-merge prepare failed",
+          status: status,
+          reason: detail
+        )
+
+        {:error, format_prepare_failure(status, detail)}
+
+      other ->
+        {:error, {:ubuntu_prepare_failed, other}}
     end
   rescue
     error -> {:error, {:ubuntu_prepare_failed, error}}
   end
+
+  defp format_prepare_failure(status, ""), do: {:ubuntu_prepare_failed, status}
+  defp format_prepare_failure(status, detail), do: {:ubuntu_prepare_failed, status, detail}
+
+  defp bounded_helper_output(output) when is_binary(output) do
+    trimmed = String.trim(output)
+
+    cond do
+      trimmed == "" ->
+        ""
+
+      byte_size(trimmed) <= @max_error_output_bytes ->
+        trimmed
+
+      true ->
+        trimmed
+        |> binary_part(0, @max_error_output_bytes)
+        |> String.chunk(:valid)
+        |> Enum.take_while(&String.valid?/1)
+        |> IO.iodata_to_binary()
+        |> Kernel.<>("...")
+    end
+  end
+
+  defp bounded_helper_output(_output), do: ""
 
   defp prepare_args(acquired) do
     [

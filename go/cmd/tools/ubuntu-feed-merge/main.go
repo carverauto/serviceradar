@@ -94,7 +94,7 @@ func defaultLimits() limits {
 		fileBytes:     64 << 20,
 		totalBytes:    defaultTotalBytesCap,
 		archiveBytes:  256 << 20,
-		workBytes:     1 << 30,
+		workBytes:     4 << 30,
 		dictBytes:     64 << 20,
 		chunkBytes:    64 << 20,
 		decodedBytes:  defaultDecodedBytesCap,
