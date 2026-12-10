@@ -27,17 +27,20 @@ import (
 )
 
 const (
-	defaultManifestRunfile           = "build/release/package_manifest.txt"
-	defaultAgentRuntimeRunfile       = "build/packaging/agent/agent_release_runtime_archive.tar.gz"
-	arm64AgentRuntimeRunfile         = "build/packaging/agent/arm64/agent_release_runtime_linux_arm64_archive.tar.gz"
-	defaultAgentManifestAssetName    = "serviceradar-agent-release-manifest.json"
-	defaultAgentManifestSigAssetName = "serviceradar-agent-release-manifest.sig"
-	defaultAgentRuntimeOS            = "linux"
-	defaultAgentRuntimeArch          = "amd64"
-	defaultAgentRuntimeFormat        = "tar.gz"
-	defaultAgentRuntimeEntrypoint    = "serviceradar-agent"
-	releasePrivateKeyEnv             = "SERVICERADAR_AGENT_RELEASE_PRIVATE_KEY"
-	releasePrivateKeyFileEnv         = "SERVICERADAR_AGENT_RELEASE_PRIVATE_KEY_FILE"
+	defaultManifestRunfile             = "build/release/package_manifest.txt"
+	defaultAgentRuntimeRunfile         = "build/packaging/agent/agent_release_runtime_archive.tar.gz"
+	arm64AgentRuntimeRunfile           = "build/packaging/agent/arm64/agent_release_runtime_linux_arm64_archive.tar.gz"
+	terraformProviderLinuxAMD64Runfile = "build/packaging/terraform-provider/terraform_provider_linux_amd64_archive.tar.gz"
+	terraformProviderLinuxARM64Runfile = "build/packaging/terraform-provider/terraform_provider_linux_arm64_archive.tar.gz"
+	terraformProviderEntrypoint        = "terraform-provider-serviceradar"
+	defaultAgentManifestAssetName      = "serviceradar-agent-release-manifest.json"
+	defaultAgentManifestSigAssetName   = "serviceradar-agent-release-manifest.sig"
+	defaultAgentRuntimeOS              = "linux"
+	defaultAgentRuntimeArch            = "amd64"
+	defaultAgentRuntimeFormat          = "tar.gz"
+	defaultAgentRuntimeEntrypoint      = "serviceradar-agent"
+	releasePrivateKeyEnv               = "SERVICERADAR_AGENT_RELEASE_PRIVATE_KEY"
+	releasePrivateKeyFileEnv           = "SERVICERADAR_AGENT_RELEASE_PRIVATE_KEY_FILE"
 )
 
 var (
