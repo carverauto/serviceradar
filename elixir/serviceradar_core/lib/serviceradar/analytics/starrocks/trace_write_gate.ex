@@ -12,7 +12,8 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceWriteGate do
   If the current monotonic time is before `pause_until_ms`, `with_write/1`
   decrements the counter and immediately returns `{:error, :trace_migration_paused}`
   without invoking the load function, causing EventWriter to NAK the JetStream
-  batch so NATS retains and redelivers the spans once the swap completes.
+  batch with backoff so NATS retains and redelivers the spans once the swap
+  completes.
 
   Incrementing `in_flight` before reading `pause_until_ms` (and setting
   `pause_until_ms` via atomic exchange before polling `in_flight` to zero)

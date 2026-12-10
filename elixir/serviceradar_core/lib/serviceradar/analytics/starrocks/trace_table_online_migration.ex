@@ -22,21 +22,23 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableOnlineMigration do
     3. **Ascending day-by-day summary derivation:** populates
        `otel_trace_summaries__migrate` from `otel_traces__migrate` via
        `TraceSummaries.derive_day/3`, preserving creation-order ownership.
-    4. **Pre-cutover catch-up:** runs bounded hourly `LEFT ANTI JOIN` passes on
-       `(trace_id, span_id, timestamp)` and re-derives touched days until the
-       delta converges below `:catch_up_threshold`.
+    4. **Pre-cutover catch-up:** runs at least one bounded hourly
+       `LEFT ANTI JOIN` pass on `(trace_id, span_id, timestamp)` and re-derives
+       touched days until the delta converges below `:catch_up_threshold`.
     5. **Bounded-pause cutover:** acquires `RefreshTraceSummariesWorker`'s
        advisory lock, pauses warehouse span writers cluster-wide via
        `TraceWriteGate` for at most `:pause_bound_ms`, drains in-flight loads,
        runs a final catch-up and affected-day summary derivation, and aborts
-       cleanly without swapping (resuming writers immediately) if the pause
-       budget is exceeded.
+       cleanly without swapping (restoring any dropped rollups best-effort and
+       resuming writers immediately) if the pause budget is exceeded.
     6. **Atomic swap and cleanup:** drops `traces_stats_5m` and `spans_red_1h`,
-       swaps `otel_traces` and then `otel_trace_summaries`, invalidates
-       `TraceLayout` across cluster nodes, aligns the `trace_summaries`
-       watermark, resumes writers, restores rollups via `PartitionRebuild`,
-       applies `traces` retention to `otel_trace_summaries`, and drops the
-       swapped-out legacy staging tables.
+       re-checks the pause budget, swaps `otel_traces` and then
+       `otel_trace_summaries`, invalidates `TraceLayout` across cluster nodes,
+       aligns the `trace_summaries` watermark, resumes writers, runs a final
+       post-swap catch-up from swapped-out `otel_traces__migrate` (re-deriving
+       affected days), restores rollups via `PartitionRebuild`, applies
+       `traces` retention to `otel_trace_summaries`, and drops the swapped-out
+       legacy staging tables.
   """
 
   alias ServiceRadar.Analytics.StarRocks.Env

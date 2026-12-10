@@ -100,10 +100,11 @@ defmodule ServiceRadar.Analytics.StarRocks.PartitionRebuild do
 
   @suffix "__rebuild"
   # 0022 now creates otel_traces on the partitioned trace layout
-  # (`TraceLayout`), which only a new warehouse gets. An existing warehouse's
-  # span table is rebuilt, as before, onto the legacy layout 0022 shipped
-  # until then, never onto the partitioned one; a span table already on the
-  # partitioned layout is current.
+  # (`TraceLayout`), which a new warehouse gets directly (existing warehouses
+  # move via `TraceTableOnlineMigration`). An existing warehouse's span table
+  # is rebuilt here, as before, onto the legacy layout 0022 shipped until then,
+  # never onto the partitioned one; a span table already on the partitioned
+  # layout is current.
   @legacy_spans_create """
   CREATE TABLE IF NOT EXISTS serviceradar.otel_traces (
     trace_id VARCHAR(32) NOT NULL,

@@ -12,14 +12,16 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceLayout do
       partitions it on that fixed `day`; `otel_traces` is sorted by
       `(timestamp, trace_id)`. `priv/starrocks/0022` creates it on a new
       warehouse; a warehouse that applied 0022 before it shipped this layout
-      stays on `:legacy`.
+      stays on `:legacy` until migrated with
+      `ServiceRadar.Analytics.StarRocks.TraceTableOnlineMigration`.
 
   The layout is read from the tables themselves
   (`information_schema.tables_config`), not from a marker that could disagree
   with them: a warehouse is `:partitioned` exactly when `otel_trace_summaries`
   has the primary key `(trace_id, day)` and `otel_traces` is sorted by
-  `(timestamp, trace_id)`, and `:legacy` otherwise. A later step that moves
-  a warehouse with data onto the partitioned layout swaps both tables in, so
+  `(timestamp, trace_id)`, and `:legacy` otherwise.
+  `ServiceRadar.Analytics.StarRocks.TraceTableOnlineMigration` moves an
+  existing warehouse onto the partitioned layout by swapping both tables in, so
   the layout flips only when the second swap completes. Between the two swaps
   it is `:legacy`, and the legacy summary writer fails on the partitioned
   summary table (below) rather than write to it.
@@ -35,9 +37,10 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceLayout do
   does not have. A failed run holds the worker's watermark, so the next run
   writes those spans. A reader still on `:legacy` sends SQL that is valid
   on both layouts and can list a trace more than once until the minute
-  passes. The node that runs the swap forgets its cached value at once
-  (`forget/0`); a read already under way when it forgets does not publish
-  its result. An error is never cached.
+  passes. At cutover, `TraceTableOnlineMigration` broadcasts `forget/0` across
+  connected nodes (any node that misses the RPC expires its cache within a
+  minute); a read already under way when it forgets does not publish its
+  result. An error is never cached.
   """
 
   import Bitwise

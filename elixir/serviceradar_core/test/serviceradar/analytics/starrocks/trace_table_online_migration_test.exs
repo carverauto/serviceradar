@@ -595,7 +595,9 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableOnlineMigrationTest do
       s = state_of(agent)
       refute Map.has_key?(s.tables, "otel_traces__migrate")
 
-      catch_up_idx = Enum.find_index(s.events, &(&1 == {:post_swap_catch_up, "2026-06-15 10:00:00", 3}))
+      catch_up_idx =
+        Enum.find_index(s.events, &(&1 == {:post_swap_catch_up, "2026-06-15 10:00:00", 3}))
+
       derive_idx = Enum.find_index(s.events, &(&1 == {:post_swap_derive_day, "2026-06-15"}))
       drop_idx = Enum.find_index(s.events, &(&1 == {:drop_table, "otel_traces__migrate"}))
 

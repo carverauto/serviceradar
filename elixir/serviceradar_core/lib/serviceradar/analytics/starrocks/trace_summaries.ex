@@ -17,7 +17,8 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
 
   `otel_trace_summaries` is keyed by `trace_id` alone and not partitioned.
   Every warehouse that applied `priv/starrocks/0022` before it shipped the
-  partitioned layout stays on it.
+  partitioned layout stays on it until migrated with
+  `ServiceRadar.Analytics.StarRocks.TraceTableOnlineMigration`.
 
   `upsert_sql/4` is the CNPG worker's `upsert_sql` in StarRocks SQL, with the same
   meaning: the traces with a span ingested in the window, each summarized over

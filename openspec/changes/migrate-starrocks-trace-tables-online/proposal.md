@@ -22,8 +22,10 @@ Existing self-hosted StarRocks warehouses that applied `priv/starrocks/0022_otel
   - `elixir/serviceradar_core/lib/serviceradar/analytics/starrocks/trace_table_online_migration.ex`
   - `elixir/serviceradar_core/lib/serviceradar/analytics/starrocks/trace_summaries.ex`
   - `elixir/serviceradar_core/lib/serviceradar/analytics/starrocks/partition_rebuild.ex`
+  - `elixir/serviceradar_core/lib/serviceradar/event_writer/pipeline.ex`
   - `elixir/serviceradar_core/lib/serviceradar/event_writer/processors/otel_traces.ex`
   - `elixir/serviceradar_core/lib/serviceradar/jobs/migrate_starrocks_trace_tables_worker.ex`
   - `elixir/serviceradar_core/lib/serviceradar/jobs/refresh_trace_summaries_worker.ex`
   - `elixir/serviceradar_core/test/serviceradar/analytics/starrocks/`
+  - `elixir/serviceradar_core/test/serviceradar/event_writer/`
   - `elixir/serviceradar_core/test/external/trace_table_migration_live_test.exs`

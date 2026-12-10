@@ -27,13 +27,13 @@ Staging tables use the fixed suffix `__migrate`: `otel_traces__migrate` and `ote
 
 ### 3. Bounded cluster-wide writer pause (`TraceWriteGate`)
 During cutover (Decision 8 steps 4-5):
-- `RefreshTraceSummariesWorker` is paused by acquiring its existing CNPG transaction-scoped advisory lock (`RefreshTraceSummariesWorker.advisory_lock_key/0`), which prevents concurrent summary refreshes and lets cutover update the `trace_summaries` watermark atomically before releasing it.
-- Warehouse `:otel_traces` span writers (`OtelTraces.store/2`) check `TraceWriteGate.enter/0` / `TraceWriteGate.leave/0` around `Destination.persist_warehouse(:otel_traces, rows)`.
+- `RefreshTraceSummariesWorker` is paused by calling `RefreshTraceSummariesWorker.with_refresh_lock/2`, which acquires its existing CNPG transaction-scoped advisory lock (`"trace_summaries"`) and passes a `set_watermark` callback so cutover updates the `trace_summaries` watermark atomically before releasing the lock. The migrator's own advisory lock is session-scoped via `DirectSession.run/1`, keeping `with_refresh_lock/2` in a top-level transaction.
+- Warehouse `:otel_traces` span writers (`OtelTraces.store/2`) wrap `Destination.persist_warehouse(:otel_traces, rows)` in `TraceWriteGate.with_write/1`.
   - `TraceWriteGate` stores a single `:atomics` word per node for `pause_until_monotonic_ms` plus an in-flight counter (`in_flight`). Normal span batches execute two atomic ops with zero DB or network overhead.
   - Before final catch-up, the migrator calls `TraceWriteGate.pause_cluster(pause_bound_ms)` via `:erpc.multicall([node() | Node.list()], ...)` (failing closed if any connected node fails to acknowledge the pause), then waits up to `drain_timeout_ms` (within `pause_bound_ms`) for all nodes' `in_flight` counters to hit `0`.
-  - Any `OtelTraces.store/2` arriving while paused returns `{:error, :trace_migration_paused}`, causing EventWriter to NAK the JetStream batch so NATS JetStream retains and redelivers the spans once resumed.
+  - Any `OtelTraces.store/2` arriving while paused returns `{:error, :trace_migration_paused}`. `EventWriter.Pipeline` classifies `:trace_migration_paused` as transient (`%TransientMessageError{}`), so EventWriter NAKs the JetStream batch with backoff and NATS JetStream retains and redelivers the spans once resumed without exhausting `max_deliver`.
   - Because `pause_until` is a bounded monotonic deadline (`pause_bound_ms`, default `15_000ms`), even a migrator crash automatically unpauses every node within seconds.
-  - If draining, final catch-up, or final day re-derivation exceeds the remaining pause budget (leaving a safety margin before `pause_until`), the migrator aborts before any `SWAP`, calls `TraceWriteGate.resume_cluster()`, releases the summary lock, and returns `{:error, :pause_bound_exceeded}`.
+  - If draining, final catch-up, final day re-derivation, or pre-swap rollup drops exceed the remaining pause budget (leaving a safety margin before `pause_until`), the migrator aborts before any `SWAP`, restores dropped rollups best-effort, calls `TraceWriteGate.resume_cluster()`, releases the summary lock, and returns `{:error, :pause_bound_exceeded}`.
 
 ### 4. Atomic swap ordering and zero mixed-layout window
 1. Drop `traces_stats_5m` and `spans_red_1h` (so swapping `otel_traces` does not leave inactive MVs).
@@ -41,8 +41,8 @@ During cutover (Decision 8 steps 4-5):
 3. `ALTER TABLE otel_trace_summaries SWAP WITH otel_trace_summaries__migrate`.
 Between steps 2 and 3, `TraceLayout.current/0` still evaluates to `:legacy` (it returns `:partitioned` only when both tables match). Readers remain valid against both tables (`otel_traces` has identical columns on both layouts, and `otel_trace_summaries` is still `:legacy` until step 3). Immediately after step 3, the migrator broadcasts `TraceLayout.forget/0` across `[node() | Node.list()]`, advances the `trace_summaries` watermark to the cutover span ingest timestamp (minus replay overlap), resumes `TraceWriteGate` across all nodes, and releases the summary lock.
 
-### 5. Post-swap rollups, retention, and cleanup
-After writers resume, the migrator restores `traces_stats_5m` and `spans_red_1h` using the shipped `0022` / `0038` / `0040` DDL (shared with `PartitionRebuild`), applies `Retention` (`partition_live_number`) to `otel_trace_summaries`, and drops `otel_traces__migrate` and `otel_trace_summaries__migrate`. `RollupFreshness` serves reads from raw `otel_traces` until the new rollups complete their first refresh.
+### 5. Post-swap catch-up, rollups, retention, and cleanup
+After writers resume, the migrator runs a final post-swap anti-join catch-up from the swapped-out `otel_traces__migrate` into `otel_traces` (and re-derives affected summary days) so any span that reached the legacy table before swap 1 is preserved. It then restores `traces_stats_5m` and `spans_red_1h` using the shipped `0022` / `0038` / `0040` DDL (shared with `PartitionRebuild`), applies `Retention` (`partition_live_number`) to `otel_trace_summaries`, and drops `otel_traces__migrate` and `otel_trace_summaries__migrate`. `RollupFreshness` serves reads from raw `otel_traces` until the new rollups complete their first refresh.
 
 ## Risks / Trade-offs
 - **Disk headroom:** Peak warehouse storage for trace tables is ~2x in-retention trace size until legacy tables are dropped after swap.
