@@ -100,10 +100,11 @@ defmodule ServiceRadar.Analytics.StarRocks.PartitionRebuild do
 
   @suffix "__rebuild"
   # 0022 now creates otel_traces on the partitioned trace layout
-  # (`TraceLayout`), which only a new warehouse gets. An existing warehouse's
-  # span table is rebuilt, as before, onto the legacy layout 0022 shipped
-  # until then, never onto the partitioned one; a span table already on the
-  # partitioned layout is current.
+  # (`TraceLayout`), which a new warehouse gets directly (existing warehouses
+  # move via `TraceTableOnlineMigration`). An existing warehouse's span table
+  # is rebuilt here, as before, onto the legacy layout 0022 shipped until then,
+  # never onto the partitioned one; a span table already on the partitioned
+  # layout is current.
   @legacy_spans_create """
   CREATE TABLE IF NOT EXISTS serviceradar.otel_traces (
     trace_id VARCHAR(32) NOT NULL,
@@ -173,6 +174,14 @@ defmodule ServiceRadar.Analytics.StarRocks.PartitionRebuild do
           required(:sleep) => (non_neg_integer() -> term()),
           optional(:still_locked) => (-> :ok),
           optional(:retention_days) => [{String.t(), pos_integer()}]
+        }
+
+  @type view_state :: %{
+          required(:query) => (String.t() -> {:ok, map()} | {:error, term()}),
+          required(:database) => String.t(),
+          required(:replication_num) => pos_integer(),
+          required(:migrations) => [Schema.migration()],
+          optional(:still_locked) => (-> :ok)
         }
 
   @doc "Rebuilds every telemetry table whose layout is not the shipped one."
@@ -404,11 +413,60 @@ defmodule ServiceRadar.Analytics.StarRocks.PartitionRebuild do
     end
   end
 
-  # The newest CREATE of the rollup and every ALTER of it shipped after that
-  # one: a view created REFRESH DEFERRED MANUAL (0040) only gets its refresh
-  # schedule from the ALTER that follows, and without it would never refresh.
-  defp rollup_statements(state, table) do
-    view = "#{table}_hourly"
+  @doc """
+  Drops each named materialized view in `state.database` if present.
+  """
+  @spec drop_views(view_state(), [String.t()]) :: :ok | {:error, term()}
+  def drop_views(state, view_names) when is_list(view_names) do
+    exec_all(
+      state,
+      Enum.map(view_names, &"DROP MATERIALIZED VIEW IF EXISTS #{qualified(state, &1)}")
+    )
+  end
+
+  @doc """
+  Restores any missing or unscheduled materialized views in `view_names` from
+  their newest `CREATE MATERIALIZED VIEW` and subsequent `ALTER MATERIALIZED VIEW`
+  statements in `state.migrations`, retargeted to `state.database` and
+  `state.replication_num`.
+  """
+  @spec restore_views(view_state(), [String.t()]) :: :ok | {:error, term()}
+  def restore_views(state, view_names) when is_list(view_names) do
+    specs =
+      Enum.flat_map(view_names, fn view ->
+        case view_statements(state, view) do
+          nil -> []
+          statements -> [{view, statements}]
+        end
+      end)
+
+    case specs do
+      [] ->
+        :ok
+
+      specs ->
+        with {:ok, views} <- refresh_types(state) do
+          failures =
+            for {view, statements} <- specs,
+                pending = pending_rollup(statements, Map.get(views, view, :missing)),
+                pending != [],
+                {:error, reason} <- [exec_all(state, pending)] do
+              Logger.error("StarRocks view #{view} could not be restored: #{inspect(reason)}")
+              {view, {:rollup, reason}}
+            end
+
+          if failures == [], do: :ok, else: {:error, {:rollups, failures}}
+        end
+    end
+  end
+
+  @doc """
+  Returns `{create_sql, alter_sqls}` for the newest shipped definition of `view`
+  in `state.migrations`, retargeted to `state.database` and `state.replication_num`,
+  or `nil` when no migration creates it.
+  """
+  @spec view_statements(view_state(), String.t()) :: {String.t(), [String.t()]} | nil
+  def view_statements(state, view) when is_binary(view) do
     create = ~r/^CREATE\s+MATERIALIZED\s+VIEW\s+IF\s+NOT\s+EXISTS\s+\S+\.#{view}\b/i
     alter = ~r/^ALTER\s+MATERIALIZED\s+VIEW\s+\S+\.#{view}\s/i
     statements = Enum.flat_map(state.migrations, & &1.statements)
@@ -424,6 +482,11 @@ defmodule ServiceRadar.Analytics.StarRocks.PartitionRebuild do
         {retarget.(created), Enum.map(alters, retarget)}
     end
   end
+
+  # The newest CREATE of the rollup and every ALTER of it shipped after that
+  # one: a view created REFRESH DEFERRED MANUAL (0040) only gets its refresh
+  # schedule from the ALTER that follows, and without it would never refresh.
+  defp rollup_statements(state, table), do: view_statements(state, "#{table}_hourly")
 
   defp exec_all(state, statements) do
     Enum.reduce_while(statements, :ok, fn sql, :ok ->

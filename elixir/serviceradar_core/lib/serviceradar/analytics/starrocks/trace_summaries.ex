@@ -17,7 +17,8 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
 
   `otel_trace_summaries` is keyed by `trace_id` alone and not partitioned.
   Every warehouse that applied `priv/starrocks/0022` before it shipped the
-  partitioned layout stays on it.
+  partitioned layout stays on it until migrated with
+  `ServiceRadar.Analytics.StarRocks.TraceTableOnlineMigration`.
 
   `upsert_sql/4` is the CNPG worker's `upsert_sql` in StarRocks SQL, with the same
   meaning: the traces with a span ingested in the window, each summarized over
@@ -161,7 +162,7 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
           {:ok, boolean()} | {:error, term()}
   def any_ingested?(from, to, opts \\ []) do
     sql = """
-    SELECT 1 FROM #{spans()}
+    SELECT 1 FROM #{spans(opts)}
     WHERE #{ingested_in(from, to, opts)}
     LIMIT 1
     """
@@ -185,7 +186,7 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
           {:ok, boolean()} | {:error, term()}
   def ingested_after?(watermark, to, opts \\ []) do
     sql = """
-    SELECT 1 FROM #{spans()}
+    SELECT 1 FROM #{spans(opts)}
     WHERE created_at > #{literal(watermark)} AND `timestamp` >= #{literal(candidate_floor(to))}#{arrival_bound(opts)}
     LIMIT 1
     """
@@ -198,7 +199,7 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
           {:ok, DateTime.t() | nil} | {:error, term()}
   def max_ingested_at(from, to, opts \\ []) do
     sql = """
-    SELECT MAX(created_at) FROM #{spans()}
+    SELECT MAX(created_at) FROM #{spans(opts)}
     WHERE created_at > #{literal(from)} AND created_at <= #{literal(to)}
       AND `timestamp` >= #{literal(candidate_floor(to))}
     """
@@ -223,7 +224,7 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
 
     case layout(opts) do
       {:ok, :legacy} ->
-        with {:ok, result} <- run(upsert_sql(from, to, retention_days, now), opts) do
+        with {:ok, result} <- run(upsert_sql(from, to, retention_days, now, opts), opts) do
           {:ok, result.num_rows || 0}
         end
 
@@ -234,6 +235,29 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
       {:error, reason} ->
         {:error, reason}
     end
+  end
+
+  @doc """
+  Derives partitioned summary rows for every in-retention span whose event-time
+  `timestamp` lies on UTC `date` (`[date 00:00:00, date + 1 day 00:00:00)`).
+
+  Used by `ServiceRadar.Analytics.StarRocks.TraceTableOnlineMigration` to
+  populate staging summaries ascending by event-time day and to re-derive
+  days touched by catch-up spans, reusing the exact ownership and aggregation
+  SQL of `upsert/4`.
+
+  Options: `:spans_table`, `:summaries_table`, `:query`, `:timeout`, `:now`,
+  `:created_at`.
+  """
+  @spec derive_day(Date.t(), pos_integer(), keyword()) ::
+          {:ok, non_neg_integer()} | {:error, term()}
+  def derive_day(%Date{} = date, retention_days, opts \\ []) do
+    now = Keyword.get_lazy(opts, :now, &DateTime.utc_now/0)
+    day_start = midnight(date)
+    day_end = midnight(Date.add(date, 1))
+    selector = "`timestamp` >= #{literal(day_start)} AND `timestamp` < #{literal(day_end)}"
+
+    build(selector, date, retention_days, now, Keyword.put_new(opts, :check_bounds, false))
   end
 
   @doc """
@@ -256,19 +280,21 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
   def prune(retention_days, opts \\ []) do
     now = Keyword.get_lazy(opts, :now, &DateTime.utc_now/0)
     cutoff = DateTime.shift(now, day: -retention_days)
-    sql = "DELETE FROM #{summaries()} WHERE `timestamp` < #{literal(cutoff)}"
+    sql = "DELETE FROM #{summaries(opts)} WHERE `timestamp` < #{literal(cutoff)}"
 
     with {:ok, result} <- run(sql, opts), do: {:ok, result.num_rows || 0}
   end
 
   @doc false
-  @spec upsert_sql(DateTime.t(), DateTime.t(), pos_integer(), DateTime.t()) :: String.t()
-  def upsert_sql(from, to, retention_days, now) do
+  @spec upsert_sql(DateTime.t(), DateTime.t(), pos_integer(), DateTime.t(), keyword()) ::
+          String.t()
+  def upsert_sql(from, to, retention_days, now, opts \\ []) do
     candidate_floor = candidate_floor(to)
     retention_floor = DateTime.shift(now, day: -retention_days)
+    spans_table = spans(opts)
 
     """
-    INSERT INTO #{summaries()} (
+    INSERT INTO #{summaries(opts)} (
       trace_id, `timestamp`, root_span_id, root_span_name, root_service_name,
       root_service_namespace, deployment_environment, root_span_kind,
       start_time_unix_nano, end_time_unix_nano, duration_ms, status_code,
@@ -278,9 +304,9 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
       SELECT t.trace_id, t.span_id, t.parent_span_id, t.name, t.service_name,
              t.service_namespace, t.deployment_environment, t.kind, t.status_code,
              t.status_message, t.start_time_unix_nano, t.end_time_unix_nano, t.`timestamp`
-      FROM #{spans()} t
+      FROM #{spans_table} t
       WHERE t.trace_id IN (
-          SELECT trace_id FROM #{spans()}
+          SELECT trace_id FROM #{spans_table}
           WHERE created_at > #{literal(from)} AND created_at <= #{literal(to)}
             AND `timestamp` >= #{literal(candidate_floor)}
         )
@@ -336,6 +362,8 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
       opts: opts
     }
 
+    check_bounds? = Keyword.get(opts, :check_bounds, true)
+
     with {:ok, bounds} <- bounds(ctx) do
       case bounds do
         :none ->
@@ -343,7 +371,7 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
 
         bounds ->
           with {:ok, result} <- run(insert_sql(ctx, bounds), ctx.opts),
-               :ok <- covered(ctx, bounds),
+               :ok <- if(check_bounds?, do: covered(ctx, bounds), else: :ok),
                do: {:ok, result.num_rows || 0}
       end
     end
@@ -408,7 +436,7 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
 
   defp candidates_sql(ctx) do
     """
-    SELECT trace_id, span_id, `timestamp` FROM #{spans()}
+    SELECT trace_id, span_id, `timestamp` FROM #{spans(ctx.opts)}
     WHERE #{ctx.selector} AND `timestamp` >= #{literal(ctx.retention_floor)}
     """
   end
@@ -469,12 +497,14 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
 
   defp insert_sql(ctx, bounds) do
     created_at = literal(ctx.created_at)
+    spans_table = spans(ctx.opts)
+    summaries_table = summaries(ctx.opts)
 
     """
-    INSERT INTO #{summaries()} (#{Enum.map_join(@summary_columns, ", ", &"`#{&1}`")})
+    INSERT INTO #{summaries_table} (#{Enum.map_join(@summary_columns, ", ", &"`#{&1}`")})
     WITH cand AS (#{candidates_sql(ctx, bounds)}),
     existing AS (
-      SELECT s.trace_id, s.day, s.created_at FROM #{summaries()} s
+      SELECT s.trace_id, s.day, s.created_at FROM #{summaries_table} s
       WHERE #{on_dates("s.day", bounds.dates, 3)}
         AND s.trace_id IN (SELECT trace_id FROM cand)
     ),
@@ -515,7 +545,7 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
       SELECT t.trace_id, t.span_id, t.parent_span_id, t.name, t.service_name,
              t.service_namespace, t.deployment_environment, t.kind, t.status_code,
              t.status_message, t.start_time_unix_nano, t.end_time_unix_nano, t.`timestamp`
-      FROM #{spans()} t
+      FROM #{spans_table} t
       WHERE #{on_dates("t.`timestamp`", bounds.dates, 2)}
         AND t.`timestamp` >= #{literal(ctx.retention_floor)}
         AND t.trace_id IN (SELECT trace_id FROM written)
@@ -583,8 +613,10 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceSummaries do
 
   defp h, do: @horizon_seconds
 
-  defp spans, do: Env.table("otel_traces")
-  defp summaries, do: Env.table("otel_trace_summaries")
+  defp spans(opts), do: Keyword.get_lazy(opts, :spans_table, fn -> Env.table("otel_traces") end)
+
+  defp summaries(opts),
+    do: Keyword.get_lazy(opts, :summaries_table, fn -> Env.table("otel_trace_summaries") end)
 
   # The `:layout` given, else read through an injected transport, else this
   # node's cached value.

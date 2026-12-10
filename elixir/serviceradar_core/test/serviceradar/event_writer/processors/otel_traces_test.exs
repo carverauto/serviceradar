@@ -636,6 +636,20 @@ defmodule ServiceRadar.EventWriter.Processors.OtelTracesTest do
                  load: load
                )
     end
+
+    test "returns {:error, :trace_migration_paused} without calling load when write gate is paused" do
+      load = recording_load({:ok, %{dataset: :otel_traces, loaded: 1}})
+      paused_gate = fn _fun -> {:error, :trace_migration_paused} end
+
+      assert {:error, :trace_migration_paused} =
+               OtelTraces.store([%{trace_id: "a", span_id: "b"}],
+                 starrocks_enabled: true,
+                 load: load,
+                 write_gate: paused_gate
+               )
+
+      refute_received {:load, _, _}
+    end
   end
 
   # The warehouse encoder picks columns by name, so a field it does not know

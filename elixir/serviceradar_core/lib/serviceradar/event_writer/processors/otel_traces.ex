@@ -68,6 +68,7 @@ defmodule ServiceRadar.EventWriter.Processors.OtelTraces do
   alias Opentelemetry.Proto.Trace.V1.Status
   alias Opentelemetry.Proto.Trace.V1.Status.StatusCode
   alias ServiceRadar.Analytics.StarRocks.Destination
+  alias ServiceRadar.Analytics.StarRocks.TraceWriteGate
   alias ServiceRadar.EventWriter.BulkInsert
   alias ServiceRadar.EventWriter.FieldParser
   alias ServiceRadar.EventWriter.IngestAttribution
@@ -127,18 +128,22 @@ defmodule ServiceRadar.EventWriter.Processors.OtelTraces do
   A failed warehouse load fails the batch, JetStream redelivers it, and the
   primary-key table upserts the same keys; CNPG ignores the duplicates.
 
-  Options (tests): `:starrocks_enabled` (defaults to `Destination.enabled?/0`)
-  and `:load`, the warehouse loader `(dataset, rows -> {:ok, map} | {:error, term})`.
+  Options (tests): `:starrocks_enabled` (defaults to `Destination.enabled?/0`),
+  `:load`, the warehouse loader `(dataset, rows -> {:ok, map} | {:error, term})`,
+  and `:write_gate`, the cutover pause wrapper (defaults to `&TraceWriteGate.with_write/1`).
   """
   @spec store([map()], keyword()) :: {:ok, non_neg_integer()} | {:error, term()}
   def store(rows, opts \\ []) do
     if Keyword.get_lazy(opts, :starrocks_enabled, &Destination.enabled?/0) do
       load = Keyword.get(opts, :load, &Destination.persist_warehouse/2)
+      write_gate = Keyword.get(opts, :write_gate, &TraceWriteGate.with_write/1)
 
-      case load.(:otel_traces, rows) do
-        {:ok, _result} -> {:ok, length(rows)}
-        {:error, _reason} = error -> error
-      end
+      write_gate.(fn ->
+        case load.(:otel_traces, rows) do
+          {:ok, _result} -> {:ok, length(rows)}
+          {:error, _reason} = error -> error
+        end
+      end)
     else
       # DB connection's search_path determines the schema
       {count, _} =

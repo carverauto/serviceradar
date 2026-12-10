@@ -441,9 +441,11 @@ defmodule ServiceRadar.EventWriter.Pipeline do
   end
 
   # A warehouse load that failed because StarRocks was unreachable, restarting or saturated
-  # (`StreamLoad.transient?/1`) is not its records' fault. It is marked transient, so it is
-  # redelivered with backoff and logged as a rate-limited warning until the final delivery
-  # dead-letters it. A load the warehouse rejected for its data or schema stays an error.
+  # (`StreamLoad.transient?/1`), or because the trace write gate paused loads for an online
+  # migration cutover (`:trace_migration_paused`), is not its records' fault. It is marked
+  # transient, so it is redelivered with backoff and logged as a rate-limited warning until
+  # the final delivery dead-letters it. A load the warehouse rejected for its data or schema
+  # stays an error.
   defp mark_transient({:error, reason}), do: {:error, transient_reason(reason)}
 
   defp mark_transient({:incomplete, count, failures}),
@@ -458,6 +460,9 @@ defmodule ServiceRadar.EventWriter.Pipeline do
       do: %TransientMessageError{reason: reason},
       else: reason
   end
+
+  defp transient_reason(:trace_migration_paused = reason),
+    do: %TransientMessageError{reason: reason}
 
   defp transient_reason(reason), do: reason
 
