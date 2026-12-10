@@ -48,7 +48,6 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   alias ServiceRadarWebNGWeb.SRQL.Page, as: SRQLPage
   alias ServiceRadarWebNGWeb.Stats
   alias ServiceRadarWebNGWeb.Stats.Query, as: StatsQuery
-  alias ServiceRadarWebNGWeb.TraceLive.Show
 
   require Logger
 
@@ -69,9 +68,12 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   def default_netflow_stack_mode, do: @default_netflow_stack_mode
 
   def default_netflow_window, do: @default_netflow_window
+
   @multi_span_filter "span_count:>1"
   @default_trace_cards_window "last_24h"
   @default_traces_query_base "in:otel_trace_summaries time:#{@default_trace_cards_window}"
+
+  def default_traces_query_base, do: @default_traces_query_base
 
   @impl true
   def mount(_params, _session, socket) do
@@ -2087,9 +2089,9 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     |> String.trim()
   end
 
-  defp maybe_put_param(params, _key, nil), do: params
-  defp maybe_put_param(params, _key, ""), do: params
-  defp maybe_put_param(params, key, value), do: Map.put(params, key, value)
+  def maybe_put_param(params, _key, nil), do: params
+  def maybe_put_param(params, _key, ""), do: params
+  def maybe_put_param(params, key, value), do: Map.put(params, key, value)
 
   defp append_query_param(path, key, value) do
     joiner = if String.contains?(path, "?"), do: "&", else: "?"
@@ -2477,144 +2479,6 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     """
   end
 
-  attr(:id, :string, required: true)
-  attr(:traces, :list, default: [])
-  attr(:query, :string, default: "")
-  attr(:limit, :integer, default: @default_limit)
-  attr(:timezone, :string, required: true)
-
-  def traces_table(assigns) do
-    {sort_field, sort_dir} = trace_sort_state(assigns.query)
-
-    assigns =
-      assigns
-      |> assign(:sort_field, sort_field)
-      |> assign(:sort_dir, sort_dir)
-
-    ~H"""
-    <div class="sr-ui-table-shell">
-      <table id={@id} class={ui_table_class(size: "sm", zebra: true, class: "w-full")}>
-        <thead>
-          <tr>
-            <th class="whitespace-nowrap text-xs font-semibold text-sr-muted bg-sr-subtle/60 w-40">
-              Time
-            </th>
-            <th class="whitespace-nowrap text-xs font-semibold text-sr-muted bg-sr-subtle/60 w-40">
-              Service
-            </th>
-            <th class="whitespace-nowrap text-xs font-semibold text-sr-muted bg-sr-subtle/60">
-              Operation
-            </th>
-            <th class="whitespace-nowrap text-xs font-semibold text-sr-muted bg-sr-subtle/60 w-24 text-right">
-              <.link
-                id={"#{@id}-sort-duration"}
-                patch={traces_sort_href(@query, "duration_ms", @limit)}
-                class="inline-flex items-center gap-1 hover:text-sr-brand"
-                title="Sort by duration"
-              >
-                Duration
-                <.icon
-                  :if={@sort_field == "duration_ms"}
-                  name={if @sort_dir == "asc", do: "hero-chevron-up", else: "hero-chevron-down"}
-                  class="size-3"
-                />
-              </.link>
-            </th>
-            <th class="whitespace-nowrap text-xs font-semibold text-sr-muted bg-sr-subtle/60 w-20 text-right">
-              <.link
-                id={"#{@id}-sort-spans"}
-                patch={traces_sort_href(@query, "span_count", @limit)}
-                class="inline-flex items-center gap-1 hover:text-sr-brand"
-                title="Sort by span count"
-              >
-                Spans
-                <.icon
-                  :if={@sort_field == "span_count"}
-                  name={if @sort_dir == "asc", do: "hero-chevron-up", else: "hero-chevron-down"}
-                  class="size-3"
-                />
-              </.link>
-            </th>
-            <th class="whitespace-nowrap text-xs font-semibold text-sr-muted bg-sr-subtle/60 w-24 text-right">
-              Errors
-            </th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr :if={@traces == []}>
-            <td colspan="6" class="text-sm text-sr-muted py-8 text-center">
-              <%= if multi_span_active?(@query) do %>
-                No multi-span traces found. Single-span traces are excluded by this filter.
-              <% else %>
-                No traces found.
-              <% end %>
-            </td>
-          </tr>
-
-          <%= for {trace, idx} <- Enum.with_index(@traces) do %>
-            <% trace_path = trace_detail_path(trace) %>
-            <tr
-              id={"#{@id}-row-#{idx}"}
-              class={["hover:bg-sr-subtle/40 transition-colors", trace_path && "cursor-pointer"]}
-              phx-click={trace_path && JS.navigate(trace_path)}
-            >
-              <td class="whitespace-nowrap text-xs font-mono">
-                <% time = timestamp_meta(Map.get(trace, "timestamp")) %>
-                <.user_time
-                  id={
-                    "trace-time-#{@id}-row-#{signal_time_key(trace, ["trace_id", "span_id"], idx)}#{trace_day_key(trace)}"
-                  }
-                  value={time.value}
-                  timezone={@timezone}
-                  style={:full}
-                  fallback={time.fallback}
-                />
-              </td>
-              <td
-                class="whitespace-nowrap text-xs truncate max-w-[14rem]"
-                title={trace_service_name(trace)}
-              >
-                <ServicePicker.service_row_link
-                  id={"#{@id}-row-#{idx}-service"}
-                  name={trace_service_name(trace)}
-                  tab="traces"
-                  query={@query}
-                />
-              </td>
-              <td class="text-xs truncate max-w-[28rem]" title={trace_operation_name(trace)}>
-                {trace_operation_name(trace) || "—"}
-              </td>
-              <td class="whitespace-nowrap text-right">
-                <% dur_ms = trace_duration_ms(trace) %>
-                <span
-                  class={[
-                    "inline-flex min-w-[3.25rem] items-center justify-end rounded-md px-1.5 py-0.5 font-mono text-xs tabular-nums",
-                    duration_ms_class(dur_ms)
-                  ]}
-                  title={duration_ms_title(dur_ms)}
-                >
-                  {format_duration_ms(dur_ms)}
-                </span>
-              </td>
-              <td
-                id={"#{@id}-row-#{idx}-spans"}
-                class="whitespace-nowrap text-xs font-mono text-right"
-              >
-                {Map.get(trace, "span_count", 0) |> to_int()}
-              </td>
-              <td class="whitespace-nowrap text-xs font-mono text-right">
-                <span class={error_count_class(trace_error_count(trace))}>
-                  {trace_error_count(trace)}
-                </span>
-              </td>
-            </tr>
-          <% end %>
-        </tbody>
-      </table>
-    </div>
-    """
-  end
-
   attr(:srql, :map, required: true)
   attr(:limit, :integer, required: true)
 
@@ -2659,31 +2523,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     """
   end
 
-  defp trace_sort_state(query) do
-    case Regex.run(~r/(?:^|\s)sort:([A-Za-z0-9_]+)(?::(asc|desc))?(?=\s|$)/, to_string(query)) do
-      [_, field] -> {field, "desc"}
-      [_, field, dir] -> {field, dir}
-      _ -> {nil, nil}
-    end
-  end
-
-  defp traces_sort_href(query, field, _limit) do
-    {current_field, current_dir} = trace_sort_state(query)
-    dir = if current_field == field and current_dir == "desc", do: "asc", else: "desc"
-
-    base =
-      case strip_filter(to_string(query), "sort") do
-        "" -> @default_traces_query_base
-        cleaned -> cleaned
-      end
-
-    ObservabilityPaths.path(
-      "traces",
-      maybe_put_param(%{}, :q, base <> " sort:#{field}:#{dir}")
-    )
-  end
-
-  defp multi_span_active?(query) do
+  def multi_span_active?(query) do
     query |> to_string() |> String.split() |> Enum.member?(@multi_span_filter)
   end
 
@@ -4522,7 +4362,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
 
   defp extract_duration_value(metric), do: duration_ms_from_metric(metric)
 
-  defp format_duration_ms(ms) when is_number(ms) do
+  def format_duration_ms(ms) when is_number(ms) do
     cond do
       ms >= 60_000 -> "#{Float.round(ms / 60_000, 1)}m"
       ms >= 1000 -> "#{Float.round(ms / 1000, 2)}s"
@@ -4532,7 +4372,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp format_duration_ms(_ms), do: "—"
+  def format_duration_ms(_ms), do: "—"
 
   defp format_number(n) when n >= 1_000_000, do: "#{Float.round(n / 1_000_000 * 1.0, 1)}M"
   defp format_number(n) when n >= 1_000, do: "#{Float.round(n / 1_000 * 1.0, 1)}k"
@@ -4788,13 +4628,6 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     case identity do
       nil -> "i-#{index}"
       value -> signal_dom_token(value)
-    end
-  end
-
-  defp trace_day_key(trace) do
-    case Show.normalize_trace_day(Map.get(trace, "day")) do
-      {:ok, day} -> "-d-#{Date.to_iso8601(day)}"
-      :error -> ""
     end
   end
 
@@ -7006,9 +6839,6 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   def format_compact_int(n) when is_integer(n), do: Integer.to_string(n)
   def format_compact_int(_), do: "0"
 
-  defp error_count_class(count) when is_integer(count) and count > 0, do: "text-rose-400 font-bold"
-  defp error_count_class(_), do: "text-sr-muted"
-
   # Heat scale for trace duration cells (absolute thresholds; easy to scan).
   def duration_ms_class(ms) when is_number(ms) do
     cond do
@@ -7037,53 +6867,6 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   end
 
   def duration_ms_title(_), do: nil
-
-  defp trace_service_name(trace) do
-    normalize_string(Map.get(trace, "root_service_name")) ||
-      normalize_string(Map.get(trace, "service_name")) ||
-      first_service(Map.get(trace, "service_set"))
-  end
-
-  # Orphan traces (no exported root span) can have a NULL root_service_name in
-  # the summary, but service_set still records the services seen on the trace.
-  # Fall back to the first known service so the list never renders a blank.
-  defp first_service(services) when is_list(services) do
-    Enum.find_value(services, fn svc -> normalize_string(svc) end)
-  end
-
-  defp first_service(_), do: nil
-
-  defp trace_operation_name(trace) do
-    normalize_string(Map.get(trace, "root_span_name")) ||
-      normalize_string(Map.get(trace, "span_name")) ||
-      normalize_string(Map.get(trace, "name"))
-  end
-
-  defp trace_duration_ms(trace) do
-    cond do
-      is_number(Map.get(trace, "duration_ms")) ->
-        Map.get(trace, "duration_ms")
-
-      is_number(Map.get(trace, "end_time_unix_nano")) and is_number(Map.get(trace, "start_time_unix_nano")) ->
-        (Map.get(trace, "end_time_unix_nano") - Map.get(trace, "start_time_unix_nano")) / 1_000_000
-
-      true ->
-        nil
-    end
-  end
-
-  defp trace_error_count(trace) do
-    cond do
-      Map.has_key?(trace, "error_count") ->
-        trace |> Map.get("error_count", 0) |> to_int()
-
-      to_int(Map.get(trace, "status_code")) == 2 ->
-        1
-
-      true ->
-        0
-    end
-  end
 
   def metric_operation(metric) do
     grpc = grpc_operation(metric)
@@ -7123,18 +6906,6 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
 
   # A StarRocks summary row carries its fixed partition `day`; the link carries
   # it so trace detail can bound its summary lookup and open this exact row.
-  defp trace_detail_path(trace) do
-    case Show.normalize_trace_id(Map.get(trace, "trace_id")) do
-      {:ok, trace_id} ->
-        case Show.normalize_trace_day(Map.get(trace, "day")) do
-          {:ok, day} -> "/observability/traces/#{trace_id}?day=#{Date.to_iso8601(day)}"
-          :error -> "/observability/traces/#{trace_id}"
-        end
-
-      :error ->
-        nil
-    end
-  end
 
   # Stat-card click-through targets (same patch pattern as the logs cards).
   # Card drill-downs keep an exact service selection (a pattern is not carried:
