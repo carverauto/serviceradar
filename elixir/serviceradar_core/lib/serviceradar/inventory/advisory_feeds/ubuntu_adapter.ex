@@ -63,7 +63,7 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.UbuntuAdapter do
 
         Logger.warning("advisory_feeds: ubuntu-feed-merge prepare failed",
           status: status,
-          output: detail
+          reason: detail
         )
 
         {:error, format_prepare_failure(status, detail)}

@@ -1,8 +1,11 @@
 defmodule ServiceRadar.Inventory.AdvisoryFeeds.UbuntuAdapterTest do
   use ExUnit.Case, async: true
 
+  import ExUnit.CaptureLog
+
   alias ServiceRadar.Inventory.AdvisoryFeeds.Parsers.Ubuntu
   alias ServiceRadar.Inventory.AdvisoryFeeds.UbuntuAdapter
+  alias ServiceRadar.Logging.ConsoleFormatter
 
   @moduletag :tmp_dir
   @fixtures Path.expand("../../../support/fixtures/advisory_feeds/ubuntu", __DIR__)
@@ -253,6 +256,7 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.UbuntuAdapterTest do
     valid_max_manifest =
       manifest
       |> Map.put(:work_limit_bytes, max_work_limit)
+      |> Map.put(:peak_work_bytes, 2 * 1_024 * 1_024 * 1_024)
       |> converge_manifest()
 
     assert {:ok, _snapshot} =
@@ -287,13 +291,21 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.UbuntuAdapterTest do
     acquired = acquired(tmp_dir)
     {helper, _prefix} = helper!(tmp_dir, "", "failing-prepare")
 
-    assert {:error, {:ubuntu_prepare_failed, 1, "ubuntu-feed-merge: helper work cap exceeded"}} =
-             UbuntuAdapter.prepare_pair(acquired,
-               helper: helper,
-               runner: fn _cmd, _args, _opts ->
-                 {"ubuntu-feed-merge: helper work cap exceeded\n", 1}
-               end
-             )
+    log =
+      capture_log([metadata: ConsoleFormatter.printed_keys()], fn ->
+        assert {:error,
+                {:ubuntu_prepare_failed, 1, "ubuntu-feed-merge: helper work cap exceeded"}} =
+                 UbuntuAdapter.prepare_pair(acquired,
+                   helper: helper,
+                   runner: fn _cmd, _args, _opts ->
+                     {"ubuntu-feed-merge: helper work cap exceeded\n", 1}
+                   end
+                 )
+      end)
+
+    assert log =~ "advisory_feeds: ubuntu-feed-merge prepare failed"
+    assert log =~ "status=1"
+    assert log =~ "reason=ubuntu-feed-merge: helper work cap exceeded"
 
     assert {:error, {:ubuntu_prepare_failed, 2}} =
              UbuntuAdapter.prepare_pair(acquired,
@@ -311,6 +323,17 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.UbuntuAdapterTest do
 
     assert byte_size(truncated) == 515
     assert String.ends_with?(truncated, "...")
+
+    multibyte_boundary = String.duplicate("a", 511) <> "éé"
+
+    assert {:error, {:ubuntu_prepare_failed, 1, utf8_truncated}} =
+             UbuntuAdapter.prepare_pair(acquired,
+               helper: helper,
+               runner: fn _cmd, _args, _opts -> {multibyte_boundary, 1} end
+             )
+
+    assert String.valid?(utf8_truncated)
+    assert utf8_truncated == String.duplicate("a", 511) <> "..."
   end
 
   defp acquired(tmp_dir) do
@@ -372,7 +395,7 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.UbuntuAdapterTest do
     encoded = Jason.encode!(manifest)
     work_bytes = manifest.input_bytes + manifest.osv.spool_bytes + manifest.vex.spool_bytes
     next = %{manifest | work_bytes: work_bytes + byte_size(encoded)}
-    next = %{next | peak_work_bytes: next.work_bytes}
+    next = %{next | peak_work_bytes: max(next.work_bytes, manifest.peak_work_bytes)}
 
     if next == manifest, do: manifest, else: converge_manifest(next)
   end
