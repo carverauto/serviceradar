@@ -1,0 +1,48 @@
+# Alert when a Dgraph Alpha replica stays unready past the duration of a single
+# follower snapshot round (~15-20m), so a wedged follower in an
+# `opSnapshot is already running` loop is caught within 30 minutes instead of
+# sitting unready unnoticed (#7182). Applied by deploy-dgraph.sh alongside
+# servicemonitor.yaml.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: dgraph-alpha-alerts
+  namespace: demo
+  labels:
+    app: dgraph
+    component: alpha
+    app.kubernetes.io/managed-by: serviceradar
+    release: kube-prom
+spec:
+  groups:
+    - name: dgraph.alpha
+      rules:
+        - alert: DgraphAlphaPodNotReady
+          expr: kube_pod_status_ready{namespace="demo", pod=~"dgraph-dgraph-alpha-.*", condition="true"} == 0
+          for: 30m
+          labels:
+            severity: warning
+            component: dgraph-alpha
+          annotations:
+            summary: "Dgraph Alpha pod {{ $labels.pod }} has been unready for over 30m"
+            description: >-
+              Dgraph Alpha pod {{ $labels.pod }} in namespace {{ $labels.namespace }} has
+              been unready for more than 30 minutes. Check pod logs for a wedged
+              `opSnapshot is already running` loop and follow the recovery runbook in
+              k8s/dgraph/README.md (delete the stuck pod and wait for incremental snapshot
+              rounds; do not wipe the PVC first).
+        - alert: DgraphAlphaReplicasDegraded
+          expr: >-
+            kube_statefulset_status_replicas_ready{namespace="demo", statefulset="dgraph-dgraph-alpha"}
+            < kube_statefulset_replicas{namespace="demo", statefulset="dgraph-dgraph-alpha"}
+          for: 30m
+          labels:
+            severity: warning
+            component: dgraph-alpha
+          annotations:
+            summary: "Dgraph Alpha StatefulSet has fewer ready replicas than desired for over 30m"
+            description: >-
+              StatefulSet dgraph-dgraph-alpha in namespace {{ $labels.namespace }} has
+              {{ $value }} ready replicas (below desired count) for more than 30 minutes.
+              Inspect Alpha pod readiness and Zero /state membership before taking action;
+              see k8s/dgraph/README.md.

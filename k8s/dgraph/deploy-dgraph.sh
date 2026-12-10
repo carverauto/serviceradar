@@ -106,10 +106,11 @@ deploy() {
     --wait --timeout 15m
 
   # Monitoring. The ServiceMonitors scrape Dgraph's own
-  # /debug/prometheus_metrics over HTTPS (TLS is on everywhere here), and the
-  # dashboard ConfigMap is picked up by Grafana's sidecar from any namespace.
-  # Both are additive and safe to re-apply; neither touches the Dgraph pods.
-  for extra in servicemonitor.yaml dashboard-configmap.yaml; do
+  # /debug/prometheus_metrics over HTTPS (TLS is on everywhere here), the
+  # PrometheusRule alerts on Alphas unready for >30m (#7182), and the dashboard
+  # ConfigMap is picked up by Grafana's sidecar from any namespace.
+  # All three are additive and safe to re-apply; none touch the Dgraph pods.
+  for extra in servicemonitor.yaml prometheusrule.yaml dashboard-configmap.yaml; do
     if [[ -f "${here}/${env}/${extra}" ]]; then
       kubectl apply -n "$namespace" --server-side -f "${here}/${env}/${extra}"
     fi

@@ -239,6 +239,39 @@ kubectl get secret dgraph-dgraph-alpha-tls-secret -n demo -o jsonpath='{.data.tl
 Health is `/state` on Zero, not pod readiness: a group short of quorum has Running pods and
 serves nothing.
 
+## Recovery: wedged Alpha follower (`opSnapshot is already running`)
+
+If a follower's incoming Raft snapshot stream from the leader is canceled mid-stream (for
+example, because the leader truncated its Raft log past the follower's index before the
+stream completed), Dgraph v25 can wedge the follower in a local `opSnapshot is already
+running` loop logged once per second. The pod stays Running but fails `/probe/graphql`
+readiness indefinitely, and `DgraphAlphaPodNotReady` fires after 30 minutes.
+
+1. Confirm the other two Alphas in the group are Ready and healthy in Zero `/state`, and
+   check the unready pod's logs for repeated `opSnapshot is already running` lines:
+   ```bash
+   kubectl get pods -n demo -l app=dgraph
+   kubectl logs -n demo dgraph-dgraph-alpha-<N> --tail=50 | grep opSnapshot
+   ```
+2. **Do not wipe the PVC first.** Delete only the stuck pod so the StatefulSet recreates it
+   against its existing PVC:
+   ```bash
+   kubectl delete pod -n demo dgraph-dgraph-alpha-<N>
+   ```
+3. Expect `kubectl delete pod` to wait out the full `600s` `terminationGracePeriodSeconds`
+   because the wedged snapshot loop ignores `SIGTERM` until `SIGKILL`.
+4. Once the recreated pod starts, watch it catch up through incremental (`since_ts`)
+   snapshot rounds from the leader. Under sustained write load, catching up can take several
+   consecutive rounds (~15-20 minutes each) before `/probe/graphql` turns Ready.
+5. Verify the replica returns to Ready and Zero `/state` reports all three Alphas healthy in
+   group 1. Only consider wiping a PVC if the follower cannot recover on its existing disk
+   after a clean pod restart and the other two replicas remain healthy.
+
+To reduce recurrence, `demo/values.yaml` raises Alpha's `--raft` snapshot thresholds above
+v25.4.0 defaults (`snapshot-after-entries=50000; snapshot-after-duration=2h` vs the defaults
+`10000` / `30m`) so the leader's Raft log outlives a ~15-20 minute snapshot round with
+margin.
+
 ## Not covered here
 
 Backups (`backups.*` in both files, off), encryption-at-rest (enterprise), and Ratel. ACL is
@@ -254,10 +287,11 @@ Sources: [architecture](https://docs.dgraph.io/installation/dgraph-architecture)
 | File | What |
 |---|---|
 | `demo/servicemonitor.yaml` | scrapes alpha and zero |
+| `demo/prometheusrule.yaml` | alerts when an Alpha pod or StatefulSet stays unready for >30m |
 | `demo/gen_dashboard.py` | generates `demo/dashboard.json` |
 | `demo/render_configmap.py` | wraps that JSON into `demo/dashboard-configmap.yaml` |
 
-`deploy-dgraph.sh` applies both after the Helm upgrade. Grafana: **Dgraph ->
+`deploy-dgraph.sh` applies all three manifests after the Helm upgrade. Grafana: **Dgraph ->
 Dgraph (demo)**, uid `dgraph-demo`.
 
 To change the dashboard, edit the generator and re-render:
