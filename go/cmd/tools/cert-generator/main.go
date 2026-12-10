@@ -1,0 +1,365 @@
+package main
+
+import (
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"log"
+	"math/big"
+	"net"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const (
+	defaultCertDir   = "/certs"
+	defaultDaysValid = 3650
+	defaultRootBits  = 4096
+	defaultLeafBits  = 2048
+)
+
+var (
+	errInvalidRootCertPEM = errors.New("root.pem does not contain a CERTIFICATE PEM block")
+	errInvalidRootKeyPEM  = errors.New("root-key.pem does not contain a private key PEM block")
+)
+
+type certSpec struct {
+	Component string
+	CN        string
+	DNSNames  []string
+	IPAddrs   []string
+}
+
+var componentSpecs = []certSpec{
+	{
+		Component: "core",
+		CN:        "core.serviceradar",
+		DNSNames:  []string{"core", "core-elx", "serviceradar-core", "localhost"},
+		IPAddrs:   []string{"127.0.0.1", "172.28.0.3"},
+	},
+	{
+		Component: "nats",
+		CN:        "nats.serviceradar",
+		DNSNames:  []string{"nats", "serviceradar-nats", "localhost"},
+		IPAddrs:   []string{"127.0.0.1", "172.28.0.4"},
+	},
+	{
+		Component: "datasvc",
+		CN:        "datasvc.serviceradar",
+		DNSNames:  []string{"datasvc", "datasvc.serviceradar", "serviceradar-datasvc", "localhost"},
+		IPAddrs:   []string{"127.0.0.1", "172.28.0.5"},
+	},
+	{
+		Component: "log-collector",
+		CN:        "log-collector.serviceradar",
+		DNSNames:  []string{"log-collector", "serviceradar-log-collector", "localhost"},
+		IPAddrs:   []string{"127.0.0.1", "172.28.0.7"},
+	},
+	{
+		Component: "trapd",
+		CN:        "trapd.serviceradar",
+		DNSNames:  []string{"trapd", "serviceradar-trapd", "localhost"},
+		IPAddrs:   []string{"127.0.0.1", "172.28.0.9"},
+	},
+	{
+		Component: "agent",
+		CN:        "agent.serviceradar",
+		DNSNames:  []string{"agent", "agent-elx", "serviceradar-agent", "localhost"},
+		IPAddrs:   []string{"127.0.0.1"},
+	},
+	{
+		Component: "gateway",
+		CN:        "agent-gateway.serviceradar",
+		DNSNames:  []string{"gateway", "agent-gateway", "agent-gateway-t2", "serviceradar-agent-gateway", "localhost"},
+		IPAddrs:   []string{"127.0.0.1"},
+	},
+	{
+		Component: "web",
+		CN:        "web.serviceradar",
+		DNSNames:  []string{"web", "serviceradar-web-ng", "web-ng", "serviceradar-web", "localhost"},
+		IPAddrs:   []string{"127.0.0.1"},
+	},
+}
+
+type generatorOptions struct {
+	CertDir   string
+	DaysValid int
+	Force     bool
+	RootBits  int
+	LeafBits  int
+}
+
+func optionsFromEnv(lookup func(string) (string, bool)) generatorOptions {
+	certDir := defaultCertDir
+	if v, ok := lookup("CERT_DIR"); ok && strings.TrimSpace(v) != "" {
+		certDir = strings.TrimSpace(v)
+	}
+	days := defaultDaysValid
+	if v, ok := lookup("DAYS_VALID"); ok {
+		if parsed, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && parsed > 0 {
+			days = parsed
+		}
+	}
+	force := false
+	if v, ok := lookup("FORCE_CERT_REGEN"); ok {
+		force = strings.EqualFold(strings.TrimSpace(v), "true")
+	}
+	return generatorOptions{
+		CertDir:   certDir,
+		DaysValid: days,
+		Force:     force,
+		RootBits:  defaultRootBits,
+		LeafBits:  defaultLeafBits,
+	}
+}
+
+func main() {
+	opts := optionsFromEnv(os.LookupEnv)
+	if err := run(opts); err != nil {
+		log.Fatalf("cert-generator failed: %v", err)
+	}
+}
+
+func run(opts generatorOptions) error {
+	if opts.RootBits == 0 {
+		opts.RootBits = defaultRootBits
+	}
+	if opts.LeafBits == 0 {
+		opts.LeafBits = defaultLeafBits
+	}
+	if opts.DaysValid <= 0 {
+		opts.DaysValid = defaultDaysValid
+	}
+
+	if !opts.Force && allExpectedCertsExist(opts.CertDir) {
+		fmt.Println("All certificates already exist, nothing to generate")
+		return nil
+	}
+
+	if err := os.MkdirAll(opts.CertDir, 0o755); err != nil {
+		return fmt.Errorf("create cert dir %s: %w", opts.CertDir, err)
+	}
+
+	caCert, caKey, err := ensureRootCA(opts)
+	if err != nil {
+		return err
+	}
+
+	for _, spec := range componentSpecs {
+		if err := ensureComponentCert(opts, caCert, caKey, spec); err != nil {
+			return fmt.Errorf("generate cert for %s: %w", spec.Component, err)
+		}
+	}
+
+	fmt.Println("Certificates generated successfully!")
+	return nil
+}
+
+func allExpectedCertsExist(certDir string) bool {
+	required := []string{
+		"root.pem",
+		"core.pem",
+		"nats.pem",
+		"datasvc.pem",
+		"log-collector.pem",
+		"trapd.pem",
+		"agent.pem",
+		"gateway.pem",
+		"web.pem",
+	}
+	for _, name := range required {
+		if !fileExists(filepath.Join(certDir, name)) {
+			return false
+		}
+	}
+	return true
+}
+
+func fileExists(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir()
+}
+
+func randomSerial() (*big.Int, error) {
+	limit := new(big.Int).Lsh(big.NewInt(1), 128)
+	return rand.Int(rand.Reader, limit)
+}
+
+func serviceRadarSubject(cn string) pkix.Name {
+	return pkix.Name{
+		Country:            []string{"US"},
+		Province:           []string{"CA"},
+		Locality:           []string{"San Francisco"},
+		Organization:       []string{"ServiceRadar"},
+		OrganizationalUnit: []string{"Docker"},
+		CommonName:         cn,
+	}
+}
+
+func ensureRootCA(opts generatorOptions) (*x509.Certificate, *rsa.PrivateKey, error) {
+	certPath := filepath.Join(opts.CertDir, "root.pem")
+	keyPath := filepath.Join(opts.CertDir, "root-key.pem")
+
+	if fileExists(certPath) && fileExists(keyPath) {
+		fmt.Println("Root CA already exists, skipping")
+		return loadCA(certPath, keyPath)
+	}
+
+	fmt.Println("Generating Root CA...")
+	key, err := rsa.GenerateKey(rand.Reader, opts.RootBits)
+	if err != nil {
+		return nil, nil, fmt.Errorf("generate root CA key: %w", err)
+	}
+
+	serial, err := randomSerial()
+	if err != nil {
+		return nil, nil, fmt.Errorf("generate root CA serial: %w", err)
+	}
+
+	now := time.Now().UTC()
+	tmpl := &x509.Certificate{
+		SerialNumber:          serial,
+		Subject:               serviceRadarSubject("ServiceRadar Root CA"),
+		NotBefore:             now.Add(-5 * time.Minute),
+		NotAfter:              now.Add(time.Duration(opts.DaysValid) * 24 * time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		return nil, nil, fmt.Errorf("create root CA cert: %w", err)
+	}
+
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		return nil, nil, fmt.Errorf("parse root CA cert: %w", err)
+	}
+
+	if err := writePEMFile(keyPath, "RSA PRIVATE KEY", x509.MarshalPKCS1PrivateKey(key), 0o644); err != nil {
+		return nil, nil, err
+	}
+	if err := writePEMFile(certPath, "CERTIFICATE", der, 0o644); err != nil {
+		return nil, nil, err
+	}
+
+	fmt.Println("Root CA generated successfully!")
+	return cert, key, nil
+}
+
+func loadCA(certPath, keyPath string) (*x509.Certificate, *rsa.PrivateKey, error) {
+	certRaw, err := os.ReadFile(certPath)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read %s: %w", certPath, err)
+	}
+	certBlock, _ := pem.Decode(certRaw)
+	if certBlock == nil || certBlock.Type != "CERTIFICATE" {
+		return nil, nil, errInvalidRootCertPEM
+	}
+	cert, err := x509.ParseCertificate(certBlock.Bytes)
+	if err != nil {
+		return nil, nil, fmt.Errorf("parse %s: %w", certPath, err)
+	}
+
+	keyRaw, err := os.ReadFile(keyPath)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read %s: %w", keyPath, err)
+	}
+	keyBlock, _ := pem.Decode(keyRaw)
+	if keyBlock == nil {
+		return nil, nil, errInvalidRootKeyPEM
+	}
+	if key, err := x509.ParsePKCS1PrivateKey(keyBlock.Bytes); err == nil {
+		return cert, key, nil
+	}
+	parsed, err := x509.ParsePKCS8PrivateKey(keyBlock.Bytes)
+	if err != nil {
+		return nil, nil, fmt.Errorf("parse %s: %w", keyPath, err)
+	}
+	rsaKey, ok := parsed.(*rsa.PrivateKey)
+	if !ok {
+		return nil, nil, errInvalidRootKeyPEM
+	}
+	return cert, rsaKey, nil
+}
+
+func ensureComponentCert(
+	opts generatorOptions,
+	caCert *x509.Certificate,
+	caKey *rsa.PrivateKey,
+	spec certSpec,
+) error {
+	certPath := filepath.Join(opts.CertDir, spec.Component+".pem")
+	keyPath := filepath.Join(opts.CertDir, spec.Component+"-key.pem")
+
+	if fileExists(certPath) && !opts.Force {
+		fmt.Printf("Certificate for %s already exists, skipping\n", spec.Component)
+		return nil
+	}
+
+	fmt.Printf("Generating certificate for %s...\n", spec.Component)
+	key, err := rsa.GenerateKey(rand.Reader, opts.LeafBits)
+	if err != nil {
+		return fmt.Errorf("generate key: %w", err)
+	}
+
+	serial, err := randomSerial()
+	if err != nil {
+		return fmt.Errorf("generate serial: %w", err)
+	}
+
+	ips := make([]net.IP, 0, len(spec.IPAddrs))
+	for _, rawIP := range spec.IPAddrs {
+		if ip := net.ParseIP(rawIP); ip != nil {
+			ips = append(ips, ip)
+		}
+	}
+
+	now := time.Now().UTC()
+	tmpl := &x509.Certificate{
+		SerialNumber:          serial,
+		Subject:               serviceRadarSubject(spec.CN),
+		NotBefore:             now.Add(-5 * time.Minute),
+		NotAfter:              now.Add(time.Duration(opts.DaysValid) * 24 * time.Hour),
+		KeyUsage:              x509.KeyUsageKeyEncipherment | x509.KeyUsageDataEncipherment | x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
+		BasicConstraintsValid: true,
+		DNSNames:              spec.DNSNames,
+		IPAddresses:           ips,
+	}
+
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, caCert, &key.PublicKey, caKey)
+	if err != nil {
+		return fmt.Errorf("sign certificate: %w", err)
+	}
+
+	if err := writePEMFile(keyPath, "RSA PRIVATE KEY", x509.MarshalPKCS1PrivateKey(key), 0o644); err != nil {
+		return err
+	}
+	return writePEMFile(certPath, "CERTIFICATE", der, 0o644)
+}
+
+func writePEMFile(dest, blockType string, der []byte, mode os.FileMode) error {
+	encoded := pem.EncodeToMemory(&pem.Block{Type: blockType, Bytes: der})
+	tmp := dest + ".tmp"
+	if err := os.WriteFile(tmp, encoded, mode); err != nil {
+		return fmt.Errorf("write %s: %w", tmp, err)
+	}
+	if err := os.Chmod(tmp, mode); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("chmod %s: %w", tmp, err)
+	}
+	if err := os.Rename(tmp, dest); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("rename %s -> %s: %w", tmp, dest, err)
+	}
+	return nil
+}

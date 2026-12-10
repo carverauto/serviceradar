@@ -830,6 +830,7 @@ func ParseFlags() (*CmdConfig, error) {
 
 	// Define subcommands and their handlers
 	subcommands := map[string]SubcommandHandler{
+		"compose-update-config": ComposeUpdateConfigHandler{},
 		"update-config":         UpdateConfigHandler{},
 		"update-gateway":        UpdateGatewayHandler{},
 		"generate-tls":          GenerateTLSHandler{},
