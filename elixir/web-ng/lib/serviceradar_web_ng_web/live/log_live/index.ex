@@ -180,166 +180,8 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
         {:noreply, push_navigate(socket, to: to, replace: true)}
 
       nil ->
-        handle_params_resolved(params, uri, path, socket)
+        ServiceRadarWebNGWeb.LogLive.Params.resolve(params, uri, path, socket)
     end
-  end
-
-  defp handle_params_resolved(params, uri, path, socket) do
-    tab =
-      ObservabilityPaths.resolve_tab(
-        socket.assigns.live_action,
-        path,
-        params,
-        default_tab_for_path(path)
-      )
-
-    params = maybe_apply_netflow_nf_state(params, tab)
-    {entity, _list_key} = tab_entity(tab)
-    {default_limit, max_limit} = tab_limits(tab)
-    params = maybe_default_netflows_query(params, tab)
-    netflow_compact? = truthy_param?(Map.get(params, "compact"))
-    netflow_talker_cidr = parse_netflow_talker_cidr(Map.get(params, "talker_cidr"))
-    netflow_compare_mode = parse_netflow_compare_mode(Map.get(params, "compare"))
-    netflow_geo_side = parse_netflow_geo_side(Map.get(params, "geo"))
-    netflow_sankey_prefix = parse_netflow_sankey_prefix(Map.get(params, "sankey_prefix"))
-    netflow_stack_mode = parse_netflow_stack_mode(Map.get(params, "stack"))
-    netflow_view = parse_netflow_view(Map.get(params, "view"))
-    netflow_auto_open = tab == "netflows" and truthy_param?(Map.get(params, "open_flow"))
-    netflow_viz_state = extract_netflow_viz_state(params)
-
-    netflow_graph_mode =
-      parse_netflow_graph_mode(Map.get(params, "graph") || Map.get(netflow_viz_state, "graph"))
-
-    metrics_view = if tab == "metrics", do: parse_metrics_view(Map.get(params, "mview")), else: "samples"
-
-    otlp_selected_metric =
-      if tab == "metrics" and metrics_view == "points",
-        do: normalize_string(Map.get(params, "metric"))
-
-    same_tab_query_change =
-      socket.assigns[:_initial_load_done] && tab == socket.assigns[:_loaded_tab]
-
-    logs_live? = next_logs_live_state(socket, tab, params)
-    netflows_live? = next_netflows_live_state(socket, tab, params)
-    events_live? = next_tab_live_state(socket, tab, params, "events", :events_live?)
-    traces_live? = next_tab_live_state(socket, tab, params, "traces", :traces_live?)
-    metrics_live? = next_tab_live_state(socket, tab, params, "metrics", :metrics_live?)
-    alerts_live? = next_tab_live_state(socket, tab, params, "alerts", :alerts_live?)
-    log_view_params = if tab == "logs", do: tracked_log_view_params(params), else: %{}
-
-    # For same-tab query changes (stat card clicks), keep current data visible.
-    # For tab switches and initial loads, reset to empty defaults.
-    socket =
-      if same_tab_query_change do
-        socket
-        |> assign(:active_tab, tab)
-        |> assign(:logs_live?, logs_live?)
-        |> assign(:netflows_live?, netflows_live?)
-        |> assign(:events_live?, events_live?)
-        |> assign(:traces_live?, traces_live?)
-        |> assign(:metrics_live?, metrics_live?)
-        |> assign(:alerts_live?, alerts_live?)
-        |> assign(:current_params, params)
-        |> assign(:log_view_params, log_view_params)
-        |> assign(:netflow_compact?, netflow_compact?)
-        |> assign(:netflow_talker_cidr, netflow_talker_cidr)
-        |> assign(:netflow_compare_mode, netflow_compare_mode)
-        |> assign(:netflow_geo_side, netflow_geo_side)
-        |> assign(:netflow_sankey_prefix, netflow_sankey_prefix)
-        |> assign(:netflow_stack_mode, netflow_stack_mode)
-        |> assign(:netflow_graph_mode, netflow_graph_mode)
-        |> assign(:netflow_view, netflow_view)
-        |> assign(:netflow_auto_open, netflow_auto_open)
-        |> assign(:netflow_viz_state, netflow_viz_state)
-        |> assign(:metrics_view, metrics_view)
-        |> assign(:otlp_selected_metric, otlp_selected_metric)
-        |> ensure_srql_entity(entity, default_limit)
-        |> SRQLPage.sync_from_params(params, uri,
-          default_limit: default_limit,
-          max_limit: max_limit
-        )
-      else
-        socket
-        |> assign(:active_tab, tab)
-        |> assign(:logs_live?, logs_live?)
-        |> assign(:netflows_live?, netflows_live?)
-        |> assign(:events_live?, events_live?)
-        |> assign(:traces_live?, traces_live?)
-        |> assign(:metrics_live?, metrics_live?)
-        |> assign(:alerts_live?, alerts_live?)
-        |> assign(:current_params, params)
-        |> assign(:log_view_params, log_view_params)
-        |> assign(:logs, [])
-        |> assign(:traces, [])
-        |> assign(:metrics, [])
-        |> assign(:events, [])
-        |> assign(:alerts, [])
-        |> assign(:netflows, [])
-        |> assign(:selected_netflow, nil)
-        |> assign(:netflow_context, nil)
-        |> assign(:netflow_arin_lookup, %{})
-        |> assign(:netflow_top_talkers, [])
-        |> assign(:netflow_top_ports, [])
-        |> assign(:netflow_timeseries, %{bucket_seconds: 300, points: []})
-        |> assign(:netflow_timeseries_compare, %{bucket_seconds: 300, points: []})
-        |> assign(:netflow_timeseries_stacked, %{bucket_seconds: 300, points: []})
-        |> assign(:netflow_protocol_activity, %{
-          bucket_seconds: 300,
-          keys: [],
-          points: [],
-          colors: %{}
-        })
-        |> assign(:netflow_app_activity, %{
-          bucket_seconds: 300,
-          keys: [],
-          points: [],
-          colors: %{}
-        })
-        |> assign(:netflow_frequent_talkers_packets, [])
-        |> assign(:netflow_frequent_talkers_bytes, [])
-        |> assign(:netflow_rdns_map, %{})
-        |> assign(:netflow_threat_map, %{})
-        |> assign(:netflow_compact?, netflow_compact?)
-        |> assign(:netflow_talker_cidr, netflow_talker_cidr)
-        |> assign(:netflow_compare_mode, netflow_compare_mode)
-        |> assign(:netflow_geo_side, netflow_geo_side)
-        |> assign(:netflow_geo_heatmap, [])
-        |> assign(:netflow_sankey_prefix, netflow_sankey_prefix)
-        |> assign(:netflow_sankey, %{edges: [], sources: [], mids: [], dests: []})
-        |> assign(:netflow_stack_mode, netflow_stack_mode)
-        |> assign(:netflow_graph_mode, netflow_graph_mode)
-        |> assign(:netflow_view, netflow_view)
-        |> assign(:netflow_auto_open, netflow_auto_open)
-        |> assign(:netflow_viz_state, netflow_viz_state)
-        |> assign(:metrics_view, metrics_view)
-        |> assign(:otlp_selected_metric, otlp_selected_metric)
-        |> assign(:otlp_metric_names, [])
-        |> assign(:otlp_metric_series, [])
-        |> ensure_srql_entity(entity, default_limit)
-        |> SRQLPage.sync_from_params(params, uri,
-          default_limit: default_limit,
-          max_limit: max_limit
-        )
-      end
-
-    # A filter change invalidates the selection: the ids that were selected are
-    # no longer provably the ids this viewer can currently see.
-    socket =
-      socket
-      |> assign(:alert_selection, MapSet.new())
-      |> assign(:alert_bulk_result, nil)
-      |> assign(:service_filter_notice?, ObservabilityPaths.service_filter_not_carried?(params))
-      |> assign(:service_filter_allowed?, ServicePicker.authorized?(socket.assigns[:current_scope], tab))
-
-    socket =
-      if connected?(socket) do
-        dispatch_tab_load(socket, tab, params, uri)
-      else
-        # Disconnected mount — skip entirely (static HTML is replaced by WebSocket)
-        socket
-      end
-
-    {:noreply, socket}
   end
 
   @impl true
@@ -1204,7 +1046,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp maybe_default_netflows_query(params, tab) when is_map(params) do
+  def maybe_default_netflows_query(params, tab) when is_map(params) do
     if tab == "netflows" and Map.get(params, "q") in [nil, ""] do
       Map.put(params, "q", "in:flows time:#{@default_netflow_window} sort:time:desc")
     else
@@ -1212,15 +1054,15 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp maybe_default_netflows_query(params, _tab), do: params
+  def maybe_default_netflows_query(params, _tab), do: params
 
-  defp maybe_apply_netflow_nf_state(params, tab) when is_map(params) and tab == "netflows" do
+  def maybe_apply_netflow_nf_state(params, tab) when is_map(params) and tab == "netflows" do
     nf_raw = Map.get(params, "nf")
 
     maybe_apply_decoded_netflow_nf_state(params, nf_raw)
   end
 
-  defp maybe_apply_netflow_nf_state(params, _tab), do: params
+  def maybe_apply_netflow_nf_state(params, _tab), do: params
 
   # Without an explicit `nf` state param there is nothing to restore;
   # decoding `nil` yields the default state, which would clobber an explicit
@@ -1266,7 +1108,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp extract_netflow_viz_state(params) when is_map(params) do
+  def extract_netflow_viz_state(params) when is_map(params) do
     case NFState.decode_param(Map.get(params, "nf")) do
       {:ok, %{} = state} -> state
       _ -> NFState.default()
@@ -2247,7 +2089,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
 
   defp preset_active?(_, _), do: false
 
-  defp next_logs_live_state(socket, tab, params) do
+  def next_logs_live_state(socket, tab, params) do
     cond do
       tab != "logs" ->
         false
@@ -2260,7 +2102,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp next_netflows_live_state(socket, tab, params) do
+  def next_netflows_live_state(socket, tab, params) do
     cond do
       tab != "netflows" ->
         false
@@ -2280,7 +2122,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   # Generic live-tail state for the events/traces/metrics/alerts tabs, mirroring
   # the logs/netflows rules: live survives only on the head of the same result
   # set — same tab, same tracked query params, no cursor or paged position.
-  defp next_tab_live_state(socket, tab, params, expected_tab, flag) do
+  def next_tab_live_state(socket, tab, params, expected_tab, flag) do
     cond do
       tab != expected_tab ->
         false
@@ -2326,11 +2168,11 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
       tracked_log_view_params(params) != Map.get(socket.assigns, :log_view_params, %{})
   end
 
-  defp tracked_log_view_params(params) when is_map(params) do
+  def tracked_log_view_params(params) when is_map(params) do
     Map.take(params, ["q", "limit", "cursor", "page", "tab"])
   end
 
-  defp tracked_log_view_params(_), do: %{}
+  def tracked_log_view_params(_), do: %{}
 
   attr(:label, :string, required: true)
   attr(:value, :string, default: nil)
@@ -4122,22 +3964,22 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp parse_netflow_talker_cidr(nil), do: nil
-  defp parse_netflow_talker_cidr(""), do: nil
+  def parse_netflow_talker_cidr(nil), do: nil
+  def parse_netflow_talker_cidr(""), do: nil
 
-  defp parse_netflow_talker_cidr(value) when is_binary(value) do
+  def parse_netflow_talker_cidr(value) when is_binary(value) do
     case Integer.parse(value) do
       {n, ""} when n in [16, 24] -> n
       _ -> nil
     end
   end
 
-  defp parse_netflow_talker_cidr(_), do: nil
+  def parse_netflow_talker_cidr(_), do: nil
 
-  defp parse_netflow_compare_mode(nil), do: "off"
-  defp parse_netflow_compare_mode(""), do: "off"
+  def parse_netflow_compare_mode(nil), do: "off"
+  def parse_netflow_compare_mode(""), do: "off"
 
-  defp parse_netflow_compare_mode(value) when is_binary(value) do
+  def parse_netflow_compare_mode(value) when is_binary(value) do
     case String.trim(String.downcase(value)) do
       "off" -> "off"
       "previous" -> "previous"
@@ -4146,12 +3988,12 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp parse_netflow_compare_mode(_), do: "off"
+  def parse_netflow_compare_mode(_), do: "off"
 
-  defp parse_netflow_geo_side(nil), do: "dst"
-  defp parse_netflow_geo_side(""), do: "dst"
+  def parse_netflow_geo_side(nil), do: "dst"
+  def parse_netflow_geo_side(""), do: "dst"
 
-  defp parse_netflow_geo_side(value) when is_binary(value) do
+  def parse_netflow_geo_side(value) when is_binary(value) do
     case String.trim(String.downcase(value)) do
       "src" -> "src"
       "dst" -> "dst"
@@ -4159,24 +4001,24 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp parse_netflow_geo_side(_), do: "dst"
+  def parse_netflow_geo_side(_), do: "dst"
 
-  defp parse_netflow_sankey_prefix(nil), do: 24
-  defp parse_netflow_sankey_prefix(""), do: 24
+  def parse_netflow_sankey_prefix(nil), do: 24
+  def parse_netflow_sankey_prefix(""), do: 24
 
-  defp parse_netflow_sankey_prefix(value) when is_binary(value) do
+  def parse_netflow_sankey_prefix(value) when is_binary(value) do
     case Integer.parse(String.trim(value)) do
       {n, ""} when n in [16, 24] -> n
       _ -> 24
     end
   end
 
-  defp parse_netflow_sankey_prefix(_), do: 24
+  def parse_netflow_sankey_prefix(_), do: 24
 
-  defp parse_netflow_stack_mode(nil), do: @default_netflow_stack_mode
-  defp parse_netflow_stack_mode(""), do: @default_netflow_stack_mode
+  def parse_netflow_stack_mode(nil), do: @default_netflow_stack_mode
+  def parse_netflow_stack_mode(""), do: @default_netflow_stack_mode
 
-  defp parse_netflow_stack_mode(value) when is_binary(value) do
+  def parse_netflow_stack_mode(value) when is_binary(value) do
     case String.downcase(String.trim(value)) do
       "talkers" -> "talkers"
       "ports" -> "ports"
@@ -4184,12 +4026,12 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp parse_netflow_stack_mode(_), do: @default_netflow_stack_mode
+  def parse_netflow_stack_mode(_), do: @default_netflow_stack_mode
 
-  defp parse_netflow_graph_mode(nil), do: "stacked"
-  defp parse_netflow_graph_mode(""), do: "stacked"
+  def parse_netflow_graph_mode(nil), do: "stacked"
+  def parse_netflow_graph_mode(""), do: "stacked"
 
-  defp parse_netflow_graph_mode(value) when is_binary(value) do
+  def parse_netflow_graph_mode(value) when is_binary(value) do
     case String.downcase(String.trim(value)) do
       "stacked" -> "stacked"
       "stacked100" -> "stacked100"
@@ -4200,12 +4042,12 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp parse_netflow_graph_mode(_), do: "stacked"
+  def parse_netflow_graph_mode(_), do: "stacked"
 
-  defp parse_netflow_view(nil), do: "overview"
-  defp parse_netflow_view(""), do: "overview"
+  def parse_netflow_view(nil), do: "overview"
+  def parse_netflow_view(""), do: "overview"
 
-  defp parse_netflow_view(value) when is_binary(value) do
+  def parse_netflow_view(value) when is_binary(value) do
     case String.downcase(String.trim(value)) do
       "overview" -> "overview"
       "traffic" -> "traffic"
@@ -4217,7 +4059,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp parse_netflow_view(_), do: "overview"
+  def parse_netflow_view(_), do: "overview"
 
   def cidr_to_like_prefix(nil, _cidr), do: ""
   def cidr_to_like_prefix("", _cidr), do: ""
@@ -4864,10 +4706,10 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
       ""
   end
 
-  defp normalize_string(nil), do: nil
-  defp normalize_string(""), do: nil
-  defp normalize_string(s) when is_binary(s), do: String.trim(s)
-  defp normalize_string(_), do: nil
+  def normalize_string(nil), do: nil
+  def normalize_string(""), do: nil
+  def normalize_string(s) when is_binary(s), do: String.trim(s)
+  def normalize_string(_), do: nil
 
   defp bytes_metric?(nil), do: false
   defp bytes_metric?(""), do: false
@@ -5204,14 +5046,14 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp truthy_param?(value) when is_binary(value) do
+  def truthy_param?(value) when is_binary(value) do
     value = value |> String.trim() |> String.downcase()
     value in ["1", "true", "t", "yes", "y", "on"]
   end
 
-  defp truthy_param?(value) when is_integer(value), do: value != 0
-  defp truthy_param?(true), do: true
-  defp truthy_param?(_), do: false
+  def truthy_param?(value) when is_integer(value), do: value != 0
+  def truthy_param?(true), do: true
+  def truthy_param?(_), do: false
 
   def to_int(value) when is_integer(value), do: value
   def to_int(value) when is_float(value), do: trunc(value)
@@ -5333,7 +5175,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
 
   def panel_result_count(_, logs, _traces, _metrics, _events, _alerts, _netflows), do: length(logs)
 
-  defp default_tab_for_path(path) when is_binary(path) do
+  def default_tab_for_path(path) when is_binary(path) do
     ObservabilityPaths.tab_from_path(path) ||
       case path do
         "/observability" -> "logs"
@@ -5342,19 +5184,19 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
       end
   end
 
-  defp default_tab_for_path(_), do: "logs"
+  def default_tab_for_path(_), do: "logs"
 
-  defp tab_entity("traces"), do: {"otel_trace_summaries", :traces}
-  defp tab_entity("metrics"), do: {"otel_metrics", :metrics}
-  defp tab_entity("events"), do: {"events", :events}
-  defp tab_entity("alerts"), do: {"alerts", :alerts}
-  defp tab_entity("netflows"), do: {"flows", :netflows}
-  defp tab_entity(_), do: {"logs", :logs}
+  def tab_entity("traces"), do: {"otel_trace_summaries", :traces}
+  def tab_entity("metrics"), do: {"otel_metrics", :metrics}
+  def tab_entity("events"), do: {"events", :events}
+  def tab_entity("alerts"), do: {"alerts", :alerts}
+  def tab_entity("netflows"), do: {"flows", :netflows}
+  def tab_entity(_), do: {"logs", :logs}
 
-  defp tab_limits("events"), do: {@default_events_limit, @max_events_limit}
-  defp tab_limits("alerts"), do: {@default_alerts_limit, @max_alerts_limit}
-  defp tab_limits("netflows"), do: {@default_netflow_limit, @max_netflow_limit}
-  defp tab_limits(_), do: {@default_limit, @max_limit}
+  def tab_limits("events"), do: {@default_events_limit, @max_events_limit}
+  def tab_limits("alerts"), do: {@default_alerts_limit, @max_alerts_limit}
+  def tab_limits("netflows"), do: {@default_netflow_limit, @max_netflow_limit}
+  def tab_limits(_), do: {@default_limit, @max_limit}
 
   defp apply_tab_assigns(socket, "traces", srql_module) do
     scope = Map.get(socket.assigns, :current_scope)
@@ -5657,7 +5499,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp dispatch_tab_load(socket, tab, params, uri) do
+  def dispatch_tab_load(socket, tab, params, uri) do
     # Return the shell before querying. Same-tab filters retain their current
     # results; initial loads and tab switches display a loading state.
     loading? = !socket.assigns[:_initial_load_done] or tab != socket.assigns[:_loaded_tab]
@@ -5998,8 +5840,8 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     socket.assigns |> Map.get(:srql, %{}) |> Map.get(:query) |> ServiceFilter.stats_scope()
   end
 
-  defp parse_metrics_view("points"), do: "points"
-  defp parse_metrics_view(_), do: "samples"
+  def parse_metrics_view("points"), do: "points"
+  def parse_metrics_view(_), do: "samples"
 
   # Scope the OTLP points rollup to the pane's active window (time: token of
   # the current query) and service filter, mirroring how the stat cards
@@ -6220,7 +6062,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     }
   end
 
-  defp ensure_srql_entity(socket, entity, default_limit) when is_binary(entity) do
+  def ensure_srql_entity(socket, entity, default_limit) when is_binary(entity) do
     current = socket.assigns |> Map.get(:srql, %{}) |> Map.get(:entity)
 
     if current == entity do
