@@ -92,7 +92,7 @@ async fn main() {
 
     let spec = schema_spec();
     for attempt in 1..=opts.retry_attempts {
-        match run_from_env(spec.clone()).await {
+        match run_from_env(spec).await {
             Ok(outcome) => {
                 eprintln!("{outcome:?}");
                 std::process::exit(map_success_exit_code(
