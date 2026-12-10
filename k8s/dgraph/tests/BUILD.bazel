@@ -41,3 +41,14 @@ py_test(
     ],
     deps = ["@pyyaml//:yaml"],
 )
+
+py_test(
+    name = "dgraph_raft_and_alert_contract_test",
+    size = "small",
+    srcs = ["dgraph_raft_and_alert_contract_test.py"],
+    data = [
+        "//k8s/dgraph:demo/prometheusrule.yaml",
+        "//k8s/dgraph:demo/values.yaml",
+    ],
+    deps = ["@pyyaml//:yaml"],
+)
