@@ -3024,163 +3024,6 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     ObservabilityPaths.path("traces", maybe_put_param(%{}, :q, new_query))
   end
 
-  attr(:id, :string, required: true)
-  attr(:metrics, :list, default: [])
-  attr(:query, :string, default: "")
-  attr(:timezone, :string, required: true)
-
-  def metrics_table(assigns) do
-    values =
-      assigns.metrics
-      |> Enum.filter(&is_map/1)
-      |> Enum.map(&metric_value_ms/1)
-      |> Enum.filter(&is_number/1)
-
-    {min_v, max_v} =
-      case values do
-        [] -> {0.0, 0.0}
-        _ -> {Enum.min(values), Enum.max(values)}
-      end
-
-    assigns =
-      assigns
-      |> assign(:min_v, min_v)
-      |> assign(:max_v, max_v)
-
-    ~H"""
-    <div class="sr-ui-table-shell">
-      <table id={@id} class={ui_table_class(size: "sm", zebra: true, class: "w-full")}>
-        <thead>
-          <tr>
-            <th class="whitespace-nowrap text-xs font-semibold text-sr-muted bg-sr-subtle/60 w-40">
-              Time
-            </th>
-            <th class="whitespace-nowrap text-xs font-semibold text-sr-muted bg-sr-subtle/60 w-40">
-              Service
-            </th>
-            <th class="whitespace-nowrap text-xs font-semibold text-sr-muted bg-sr-subtle/60 w-36">
-              Type
-            </th>
-            <th class="whitespace-nowrap text-xs font-semibold text-sr-muted bg-sr-subtle/60">
-              Operation
-            </th>
-            <th class="whitespace-nowrap text-xs font-semibold text-sr-muted bg-sr-subtle/60 w-24 text-right">
-              Value
-            </th>
-            <th class="whitespace-nowrap text-xs font-semibold text-sr-muted bg-sr-subtle/60 w-32">
-              Trend
-            </th>
-            <th class="whitespace-nowrap text-xs font-semibold text-sr-muted bg-sr-subtle/60 w-20 text-right">
-              Logs
-            </th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr :if={@metrics == []}>
-            <td colspan="7" class="text-sm text-sr-muted py-8 text-center">
-              No metrics found.
-            </td>
-          </tr>
-
-          <%= for {metric, idx} <- Enum.with_index(@metrics) do %>
-            <tr id={"#{@id}-row-#{idx}"} class="hover:bg-sr-subtle/40 transition-colors">
-              <td class="whitespace-nowrap text-xs font-mono">
-                <% time = timestamp_meta(Map.get(metric, "timestamp")) %>
-                <.user_time
-                  id={
-                    "metric-time-#{@id}-row-#{signal_time_key(metric, ["span_id", "trace_id"], idx)}"
-                  }
-                  value={time.value}
-                  timezone={@timezone}
-                  style={:full}
-                  fallback={time.fallback}
-                />
-              </td>
-              <td
-                class="whitespace-nowrap text-xs truncate max-w-[14rem]"
-                title={Map.get(metric, "service_name")}
-              >
-                <ServicePicker.service_row_link
-                  id={"#{@id}-row-#{idx}-service"}
-                  name={Map.get(metric, "service_name")}
-                  tab="metrics"
-                  query={@query}
-                />
-              </td>
-              <td
-                class="whitespace-nowrap text-xs truncate max-w-[10rem]"
-                title={Map.get(metric, "metric_type")}
-              >
-                <span class="inline-flex items-center gap-2">
-                  <.ui_badge size="sm" variant={metric_type_badge_variant(metric)}>
-                    {metric_type_label(metric)}
-                  </.ui_badge>
-                </span>
-              </td>
-              <td class="text-xs truncate max-w-[28rem]" title={metric_operation(metric)}>
-                <.link
-                  :if={is_binary(Map.get(metric, "span_id")) and Map.get(metric, "span_id") != ""}
-                  navigate={~p"/observability/metrics/#{Map.get(metric, "span_id")}"}
-                  class="text-sr-brand hover:underline"
-                >
-                  {metric_operation(metric)}
-                </.link>
-                <span :if={
-                  not (is_binary(Map.get(metric, "span_id")) and Map.get(metric, "span_id") != "")
-                }>
-                  {metric_operation(metric)}
-                </span>
-              </td>
-              <td class="whitespace-nowrap text-right">
-                <% val_ms = metric_value_ms(metric) %>
-                <span
-                  class={[
-                    "inline-flex min-w-[3.25rem] items-center justify-end rounded-md px-1.5 py-0.5 font-mono text-xs tabular-nums",
-                    duration_ms_class(val_ms)
-                  ]}
-                  title={duration_ms_title(val_ms)}
-                >
-                  {format_metric_value(metric)}
-                </span>
-                <span
-                  :if={cumulative_metric?(metric)}
-                  class="ml-1 font-sans text-[10px] text-sr-muted"
-                  title="Raw cumulative counter value; rate rendering arrives with OTLP metric points"
-                >
-                  cumulative
-                </span>
-              </td>
-              <td class="whitespace-nowrap text-xs">
-                <.metric_viz metric={metric} />
-              </td>
-              <td class="whitespace-nowrap text-xs text-right">
-                <.ui_icon_button
-                  :if={is_binary(Map.get(metric, "trace_id")) and Map.get(metric, "trace_id") != ""}
-                  navigate={correlate_metric_href(metric)}
-                  size="xs"
-                  variant="ghost"
-                  title="View correlated logs"
-                  aria-label="View correlated logs"
-                >
-                  <.icon name="hero-arrow-top-right-on-square" class="size-4" />
-                </.ui_icon_button>
-                <span
-                  :if={
-                    not (is_binary(Map.get(metric, "trace_id")) and Map.get(metric, "trace_id") != "")
-                  }
-                  class="text-sr-muted"
-                >
-                  —
-                </span>
-              </td>
-            </tr>
-          <% end %>
-        </tbody>
-      </table>
-    </div>
-    """
-  end
-
   attr(:view, :string, required: true)
   attr(:srql, :map, required: true)
   attr(:limit, :integer, required: true)
@@ -4605,7 +4448,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
 
   attr(:metric, :map, required: true)
 
-  defp metric_viz(assigns) do
+  def metric_viz(assigns) do
     metric_type = normalize_string(Map.get(assigns.metric, "metric_type")) || ""
     assigns = assign(assigns, :metric_type, metric_type)
 
@@ -4762,7 +4605,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
 
   defp extract_duration_ms(metric), do: duration_ms_from_metric(metric)
 
-  defp metric_type_badge_variant(metric) do
+  def metric_type_badge_variant(metric) do
     case metric |> Map.get("metric_type") |> normalize_severity() do
       "histogram" -> "info"
       "gauge" -> "success"
@@ -4774,7 +4617,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
 
   # Span performance samples and OTLP metric points are distinct signals;
   # label them so the pane doesn't present slow-span samples as "metrics".
-  defp metric_type_label(metric) do
+  def metric_type_label(metric) do
     case metric |> Map.get("metric_type") |> normalize_severity() do
       "" -> "—"
       "span" -> "span sample"
@@ -4785,11 +4628,11 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
 
   # Falco/OTLP sums are raw cumulative counters today; rate rendering arrives
   # once otel_metric_points data flows.
-  defp cumulative_metric?(metric) do
+  def cumulative_metric?(metric) do
     normalize_severity(Map.get(metric, "metric_type")) == "sum"
   end
 
-  defp format_metric_value(metric) do
+  def format_metric_value(metric) do
     # Get metric name from multiple possible fields
     metric_name = get_metric_name(metric)
     metric_type = normalize_string(Map.get(metric, "metric_type"))
@@ -5145,7 +4988,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   end
 
   # Used for the visualization bar - extracts numeric value for comparison
-  defp metric_value_ms(metric) when is_map(metric) do
+  def metric_value_ms(metric) when is_map(metric) do
     case duration_ms_from_metric(metric) do
       value when is_number(value) ->
         value * 1.0
@@ -5158,7 +5001,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp metric_value_ms(_), do: nil
+  def metric_value_ms(_), do: nil
 
   attr(:value, :any, default: nil)
 
@@ -5242,7 +5085,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
 
   defp uuid_to_string(_), do: "unknown"
 
-  defp signal_time_key(row, identity_fields, index) when is_map(row) do
+  def signal_time_key(row, identity_fields, index) when is_map(row) do
     identity =
       Enum.find_value(identity_fields, fn field ->
         case Map.get(row, field) do
@@ -5283,16 +5126,16 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp timestamp_meta(%DateTime{} = value), do: timestamp_meta_value(value)
-  defp timestamp_meta(%NaiveDateTime{} = value), do: timestamp_meta_value(value)
+  def timestamp_meta(%DateTime{} = value), do: timestamp_meta_value(value)
+  def timestamp_meta(%NaiveDateTime{} = value), do: timestamp_meta_value(value)
 
-  defp timestamp_meta(%{} = log) do
+  def timestamp_meta(%{} = log) do
     log
     |> effective_log_timestamp()
     |> timestamp_meta_value()
   end
 
-  defp timestamp_meta(value), do: timestamp_meta_value(value)
+  def timestamp_meta(value), do: timestamp_meta_value(value)
 
   defp timestamp_meta_value(value) do
     case parse_timestamp(value) do
@@ -7485,7 +7328,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   defp error_count_class(_), do: "text-sr-muted"
 
   # Heat scale for trace duration cells (absolute thresholds; easy to scan).
-  defp duration_ms_class(ms) when is_number(ms) do
+  def duration_ms_class(ms) when is_number(ms) do
     cond do
       ms < 50 -> "text-sr-muted"
       ms < 100 -> "text-emerald-400/90"
@@ -7497,9 +7340,9 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp duration_ms_class(_), do: "text-sr-muted"
+  def duration_ms_class(_), do: "text-sr-muted"
 
-  defp duration_ms_title(ms) when is_number(ms) do
+  def duration_ms_title(ms) when is_number(ms) do
     cond do
       ms < 50 -> "Fast (<50ms)"
       ms < 100 -> "Fast"
@@ -7511,7 +7354,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp duration_ms_title(_), do: nil
+  def duration_ms_title(_), do: nil
 
   defp trace_service_name(trace) do
     normalize_string(Map.get(trace, "root_service_name")) ||
@@ -7560,7 +7403,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp metric_operation(metric) do
+  def metric_operation(metric) do
     grpc = grpc_operation(metric)
     http = http_operation(metric)
 
@@ -7631,7 +7474,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   defp card_service_filter(pattern) when is_binary(pattern), do: pattern
   defp card_service_filter(_service_scope), do: nil
 
-  defp correlate_metric_href(metric) do
+  def correlate_metric_href(metric) do
     trace_id = Map.get(metric, "trace_id")
 
     if is_binary(trace_id) and trace_id != "" do
