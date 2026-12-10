@@ -93,6 +93,29 @@ defmodule ServiceRadarWebNGWeb.ControlPlaneSettingsBackupTest do
     end
   end
 
+  defmodule FakeRestoreTokenIssuer do
+    @moduledoc false
+    def issue_restore_token(params) do
+      if pid = FakeState.get(:test_pid) do
+        send(pid, {:issued_restore_token, params})
+      end
+
+      case FakeState.get(:restore_token_result) do
+        nil ->
+          {:ok,
+           %{
+             token: "synthetic.restore.jwt",
+             scope: "settings.restore",
+             expires_in: params.ttl_seconds,
+             expires_at: ~U[2026-12-10 09:20:00Z]
+           }}
+
+        result ->
+          result
+      end
+    end
+  end
+
   setup do
     start_supervised!(FakeState)
     FakeState.put(:test_pid, self())
@@ -100,6 +123,7 @@ defmodule ServiceRadarWebNGWeb.ControlPlaneSettingsBackupTest do
     prev_runtime = Application.get_env(:serviceradar_web_ng, :control_plane_runtime)
     prev_dest_mod = Application.get_env(:serviceradar_web_ng, :settings_backup_destination_module)
     prev_enq_mod = Application.get_env(:serviceradar_web_ng, :settings_backup_enqueuer_module)
+    prev_tok_mod = Application.get_env(:serviceradar_web_ng, :settings_backup_restore_token_module)
 
     Application.put_env(:serviceradar_web_ng, :control_plane_runtime,
       token: @runtime_token,
@@ -110,10 +134,17 @@ defmodule ServiceRadarWebNGWeb.ControlPlaneSettingsBackupTest do
     Application.put_env(:serviceradar_web_ng, :settings_backup_destination_module, FakeDestination)
     Application.put_env(:serviceradar_web_ng, :settings_backup_enqueuer_module, FakeEnqueuer)
 
+    Application.put_env(
+      :serviceradar_web_ng,
+      :settings_backup_restore_token_module,
+      FakeRestoreTokenIssuer
+    )
+
     on_exit(fn ->
       restore_env(:control_plane_runtime, prev_runtime)
       restore_env(:settings_backup_destination_module, prev_dest_mod)
       restore_env(:settings_backup_enqueuer_module, prev_enq_mod)
+      restore_env(:settings_backup_restore_token_module, prev_tok_mod)
     end)
 
     :ok
@@ -420,6 +451,83 @@ defmodule ServiceRadarWebNGWeb.ControlPlaneSettingsBackupTest do
     refute Map.has_key?(cs_without_key.changes.args, :idempotency_key)
     refute Map.has_key?(cs_without_key.changes.args, "idempotency_key")
     assert cs_without_key.changes.unique.states == Oban.Job.unique_states(:incomplete)
+  end
+
+  describe "POST /v1/settings-backup/restore-token" do
+    test "mints a short-lived settings.restore bearer token with default or bounded TTL" do
+      conn = authed_conn(:post, "/v1/settings-backup/restore-token")
+
+      assert conn.status == 201
+      assert get_resp_header(conn, "cache-control") == ["no-store"]
+      assert get_resp_header(conn, "x-content-type-options") == ["nosniff"]
+
+      assert %{
+               "data" => %{
+                 "token" => "synthetic.restore.jwt",
+                 "token_type" => "Bearer",
+                 "scope" => "settings.restore",
+                 "expires_in" => 600,
+                 "expires_at" => "2026-12-10T09:20:00Z"
+               }
+             } = Jason.decode!(conn.resp_body)
+
+      assert_received {:issued_restore_token, %{ttl_seconds: 600, reason: "cluster_rebuild"}}
+
+      custom =
+        authed_json(:post, "/v1/settings-backup/restore-token", %{
+          "ttl_seconds" => 300,
+          "reason" => "hibernation_wake"
+        })
+
+      assert custom.status == 201
+      assert %{"data" => %{"expires_in" => 300}} = Jason.decode!(custom.resp_body)
+      assert_received {:issued_restore_token, %{ttl_seconds: 300, reason: "hibernation_wake"}}
+    end
+
+    test "rejects unauthenticated or media-scoped callers on restore-token" do
+      unauthed =
+        :post
+        |> conn("/v1/settings-backup/restore-token")
+        |> ControlPlaneRuntimeRouter.call(ControlPlaneRuntimeRouter.init([]))
+
+      assert unauthed.status == 401
+
+      media_conn =
+        :post
+        |> conn("/v1/settings-backup/restore-token")
+        |> put_req_header(@authorization_header, "Bearer " <> @media_token)
+        |> put_req_header("x-serviceradar-deployment-ref", @deployment_ref)
+        |> put_req_header("x-serviceradar-media-generation", "1")
+        |> ControlPlaneRuntimeRouter.call(ControlPlaneRuntimeRouter.init([]))
+
+      assert media_conn.status == 401
+    end
+
+    test "rejects out-of-range TTLs, invalid reason, and unknown keys" do
+      for payload <- [
+            %{"ttl_seconds" => 30},
+            %{"ttl_seconds" => 3600},
+            %{"ttl_seconds" => "600"},
+            %{"reason" => ""},
+            %{"unknown" => true}
+          ] do
+        conn = authed_json(:post, "/v1/settings-backup/restore-token", payload)
+        assert conn.status == 400
+        assert %{"status" => "invalid_request"} = Jason.decode!(conn.resp_body)
+      end
+    end
+
+    test "returns 409 when no active admin user exists and 503 on storage failure" do
+      FakeState.put(:restore_token_result, {:error, :no_active_admin_user})
+      conflict = authed_conn(:post, "/v1/settings-backup/restore-token")
+      assert conflict.status == 409
+      assert %{"status" => "no_active_admin_user"} = Jason.decode!(conflict.resp_body)
+
+      FakeState.put(:restore_token_result, {:error, :storage_unavailable})
+      unavailable = authed_conn(:post, "/v1/settings-backup/restore-token")
+      assert unavailable.status == 503
+      assert %{"status" => "storage_unavailable"} = Jason.decode!(unavailable.resp_body)
+    end
   end
 
   defp authed_conn(method, path) do
