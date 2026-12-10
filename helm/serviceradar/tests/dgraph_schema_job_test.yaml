@@ -18,9 +18,20 @@ tests:
       - equal:
           path: spec.activeDeadlineSeconds
           value: 600
-      - matchRegex:
-          path: spec.template.spec.containers[0].args[0]
-          pattern: dgraph-migrate
+      - equal:
+          path: spec.template.spec.containers[0].command
+          value:
+            - /usr/local/bin/dgraph-migrate
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DGRAPH_MIGRATE_EXIT_ZERO_ON_APPLY
+            value: "true"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DGRAPH_MIGRATE_RETRY_ATTEMPTS
+            value: "30"
 
   - it: is omitted when schema is explicitly disabled
     set:

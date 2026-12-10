@@ -624,6 +624,26 @@ oci_ext.pull(
         "linux/arm64/v8",
     ],
 )
+# Mirrored from gcr.io/distroless/{static,cc}-debian13:nonroot under retention tag
+# nonroot-20261210 (glibc 2.41 in cc-debian13 satisfies both Rust and OTP 29 GLIBC_2.38).
+oci_ext.pull(
+    name = "distroless_static_debian13",
+    digest = "sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5",
+    image = "registry.carverauto.dev/mirror/distroless/static-debian13",
+    platforms = [
+        "linux/amd64",
+        "linux/arm64/v8",
+    ],
+)
+oci_ext.pull(
+    name = "distroless_cc_debian13",
+    digest = "sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd",
+    image = "registry.carverauto.dev/mirror/distroless/cc-debian13",
+    platforms = [
+        "linux/amd64",
+        "linux/arm64/v8",
+    ],
+)
 oci_ext.pull(
     name = "serviceradar_tools",
     # v1.4.29. The previous pin (c9b4e23e...) no longer exists in Harbor -- the artifact was
@@ -668,6 +688,12 @@ use_repo(
     "debian_bookworm_slim",
     "debian_bookworm_slim_linux_amd64",
     "debian_bookworm_slim_linux_arm64_v8",
+    "distroless_cc_debian13",
+    "distroless_cc_debian13_linux_amd64",
+    "distroless_cc_debian13_linux_arm64_v8",
+    "distroless_static_debian13",
+    "distroless_static_debian13_linux_amd64",
+    "distroless_static_debian13_linux_arm64_v8",
     "serviceradar_tools",
     "serviceradar_tools_linux_amd64",
     "ubuntu_noble",

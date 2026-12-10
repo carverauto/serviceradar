@@ -64,11 +64,16 @@ func run(stop <-chan struct{}) error {
 	// Parse command line flags
 	configPath := flag.String("config", agent.DefaultConfigPath(), "Path to agent config file")
 	showVersion := flag.Bool("version", false, "Print agent version and exit")
+	runHealthcheck := flag.Bool("healthcheck", false, "Check that a live serviceradar-agent process is running in /proc and exit")
 	flag.Parse()
 
 	if *showVersion {
 		_, err := fmt.Fprintln(os.Stdout, Version)
 		return err
+	}
+
+	if *runHealthcheck {
+		return checkLiveAgentProcess("/proc", os.Getpid())
 	}
 
 	// Setup a context we can use for loading the config and running the server

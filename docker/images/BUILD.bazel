@@ -68,6 +68,12 @@ declare_common_tools_layer()
 
 declare_serviceradar_user_layer()
 
+declare_serviceradar_user_layer(
+    name = "serviceradar_distroless_user_layer",
+    include_nobody = True,
+    shell = "/sbin/nologin",
+)
+
 declare_apk_rootfs_targets([
     ("iputils_ping", "@alpine_iputils_ping_apk//file"),
     ("nmap", "@alpine_nmap_apk//file"),
@@ -387,7 +393,6 @@ declare_service_container_amd64(
     ],
     exposed_ports = ["50051/tcp"],
     files = {
-        "//build/packaging/agent:bin/serviceradar-agent": "usr/local/bin/serviceradar-agent",
         "//go/cmd/agent:agent": "usr/local/lib/serviceradar/agent/serviceradar-agent-seed",
         "//go/cmd/agent-updater:agent_updater": "usr/local/bin/serviceradar-agent-updater",
         ":agent_netprobe": "usr/local/lib/serviceradar/bin/serviceradar-netprobe",
@@ -396,7 +401,6 @@ declare_service_container_amd64(
     },
     image_title = "serviceradar-agent",
     modes = {
-        "usr/local/bin/serviceradar-agent": "0755",
         "usr/local/bin/serviceradar-agent-updater": "0755",
         "usr/local/lib/serviceradar/agent/serviceradar-agent-seed": "0755",
         "usr/local/lib/serviceradar/bin/serviceradar-netprobe": "0755",
@@ -404,7 +408,10 @@ declare_service_container_amd64(
         "etc/serviceradar/checkers/sweep/sweep.json": "0644",
     },
     repo_tags = ["registry.carverauto.dev/serviceradar/serviceradar-agent:local"],
-    runtime = "alpine",
+    runtime = "distroless_static",
+    symlinks = {
+        "usr/local/bin/serviceradar-agent": "/usr/local/lib/serviceradar/agent/serviceradar-agent-seed",
+    },
     workdir = "/var/lib/serviceradar",
 )
 
@@ -587,7 +594,7 @@ declare_service_container_amd64(
         "usr/local/bin/dgraph-migrate": "0755",
     },
     repo_tags = ["registry.carverauto.dev/serviceradar/serviceradar-dgraph-migrate:local"],
-    runtime = "ubuntu",
+    runtime = "distroless_cc",
     workdir = "/tmp",
 )
 
@@ -622,7 +629,7 @@ declare_service_container_amd64(
         "etc/serviceradar/flow-collector.json": "0644",
     },
     repo_tags = ["registry.carverauto.dev/serviceradar/serviceradar-flow-collector:local"],
-    runtime = "ubuntu",
+    runtime = "distroless_cc",
     workdir = "/var/lib/serviceradar",
 )
 
@@ -652,7 +659,7 @@ declare_service_container_amd64(
         "usr/local/bin/serviceradar-bmp-collector": "0755",
     },
     repo_tags = ["registry.carverauto.dev/serviceradar/arancini:local"],
-    runtime = "ubuntu",
+    runtime = "distroless_cc",
     workdir = "/var/lib/serviceradar",
 )
 
@@ -682,7 +689,7 @@ declare_service_container_amd64(
         "usr/local/bin/serviceradar-faker": "0755",
     },
     repo_tags = ["registry.carverauto.dev/serviceradar/serviceradar-faker:local"],
-    runtime = "alpine",
+    runtime = "distroless_static",
     workdir = "/var/lib/serviceradar",
 )
 
@@ -897,10 +904,61 @@ _MULTIARCH_INDEXES = [
     "web_ng_image_multiarch",
 ]
 
+_DISTROLESS_INDEXES = [
+    "agent_image_multiarch",
+    "bmp_collector_image_multiarch",
+    "dgraph_migrate_image_multiarch",
+    "faker_image_multiarch",
+    "flow_collector_image_multiarch",
+    "k8s_inventory_image_multiarch",
+    "trivy_sidecar_image_multiarch",
+]
+
+# Permanent shell-capable exception (operator debugging toolbox).
+_SHELL_EXCEPTION_INDEXES = [
+    "tools_image_multiarch",
+]
+
+# Remaining images scheduled for Phases 2 and 3 of #3459 (migrate-service-images-to-distroless).
+_PENDING_DISTROLESS_INDEXES = [
+    "agent_gateway_image_multiarch",
+    "cert_generator_image_multiarch",
+    "config_updater_image_multiarch",
+    "core_elx_image_multiarch",
+    "datasvc_image_multiarch",
+    "log_collector_image_multiarch",
+    "nvr_image_multiarch",
+    "trapd_image_multiarch",
+    "web_ng_image_multiarch",
+]
+
+go_test(
+    name = "distroless_contract_test",
+    size = "large",
+    srcs = [
+        "distroless_contract_test.go",
+        "oci_inspect_test.go",
+    ],
+    data = [":{}".format(idx) for idx in _DISTROLESS_INDEXES],
+    env = {
+        "ALL_MULTIARCH_INDEXES": ",".join(_MULTIARCH_INDEXES),
+        "DISTROLESS_INDEXES": ",".join(_DISTROLESS_INDEXES),
+        "PENDING_DISTROLESS_INDEXES": ",".join(_PENDING_DISTROLESS_INDEXES),
+        "SHELL_EXCEPTION_INDEXES": ",".join(_SHELL_EXCEPTION_INDEXES),
+    } | {
+        idx: "$(rootpath :{})".format(idx)
+        for idx in _DISTROLESS_INDEXES
+    },
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
 go_test(
     name = "multiarch_index_test",
     size = "enormous",
-    srcs = ["multiarch_index_test.go"],
+    srcs = [
+        "multiarch_index_test.go",
+        "oci_inspect_test.go",
+    ],
     data = [":{}".format(idx) for idx in _MULTIARCH_INDEXES],
     env = {
         "MULTIARCH_INDEXES": ",".join(_MULTIARCH_INDEXES),
