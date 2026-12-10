@@ -257,6 +257,10 @@ func prepareAgentTestArtifact(metadata agentTestArtifactMetadata, archivePath, o
 }
 
 func extractAgentTestRuntime(archivePath, binaryPath string) error {
+	return extractExecutableArchive(archivePath, binaryPath, defaultAgentRuntimeEntrypoint)
+}
+
+func extractExecutableArchive(archivePath, binaryPath, entrypoint string) error {
 	file, err := os.Open(archivePath)
 	if err != nil {
 		return err
@@ -287,7 +291,7 @@ func extractAgentTestRuntime(archivePath, binaryPath string) error {
 		if header.Typeflag == tar.TypeDir && (header.Name == "." || header.Name == "./" || header.Name == "/") {
 			continue
 		}
-		if found || (header.Name != defaultAgentRuntimeEntrypoint && header.Name != "./serviceradar-agent") || header.Typeflag != tar.TypeReg || header.Size <= 0 || header.Size > agentTestExecutableLimit || header.Mode&0o111 == 0 {
+		if found || (header.Name != entrypoint && header.Name != "./"+entrypoint) || header.Typeflag != tar.TypeReg || header.Size <= 0 || header.Size > agentTestExecutableLimit || header.Mode&0o111 == 0 {
 			return errAgentTestArchive
 		}
 		binary, err := os.OpenFile(binaryPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o700)

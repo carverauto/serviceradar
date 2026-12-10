@@ -1,0 +1,32 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_cross_binary")
+load("@rules_pkg//pkg:mappings.bzl", "pkg_attributes", "pkg_files")
+load("@rules_pkg//pkg:pkg.bzl", "pkg_tar")
+
+package(default_visibility = ["//visibility:public"])
+
+[
+    [
+        go_cross_binary(
+            name = "terraform_provider_linux_" + arch,
+            platform = "@io_bazel_rules_go//go/toolchain:linux_" + arch,
+            target = "//go/cmd/terraform-provider-serviceradar:terraform-provider-serviceradar",
+        ),
+        pkg_files(
+            name = "terraform_provider_linux_" + arch + "_files",
+            srcs = [":terraform_provider_linux_" + arch],
+            attributes = pkg_attributes(mode = "0755"),
+            prefix = "/",
+            renames = {":terraform_provider_linux_" + arch: "terraform-provider-serviceradar"},
+        ),
+        pkg_tar(
+            name = "terraform_provider_linux_" + arch + "_archive",
+            srcs = [":terraform_provider_linux_" + arch + "_files"],
+            extension = "tar.gz",
+            package_dir = "/",
+        ),
+    ]
+    for arch in [
+        "amd64",
+        "arm64",
+    ]
+]
