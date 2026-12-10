@@ -30,8 +30,8 @@ All 17 multi-arch service images in `docker/images/BUILD.bazel` already run as n
 
 ### 4. CI Contract Enforcement
 - **Decision:** Add `//docker/images:distroless_contract_test` inspecting all `_MULTIARCH_INDEXES` OCI tar layers and image configs across both `linux/amd64` and `linux/arm64`.
-- **Contract:** Every non-allowlisted image MUST contain zero shell binaries (`/bin/sh`, `/bin/bash`, `/bin/ash`, `/bin/dash`, `/usr/bin/sh`, `/usr/bin/bash`, `/bin/busybox`, `/usr/bin/busybox`) and declare a numeric non-root `Config.User`.
-- **Staged allowlist:** Permanent exception is `tools_image_multiarch` (`serviceradar-tools`). Phase 2 and Phase 3 images are listed in a clearly labeled pending-migration map that shrinks to empty as Phases 2 and 3 land.
+- **Contract:** Every non-allowlisted image MUST contain zero shell binaries (`/bin/sh`, `/bin/bash`, `/bin/ash`, `/bin/dash`, `/bin/busybox`, `/usr/bin/sh`, `/usr/bin/bash`, `/usr/bin/ash`, `/usr/bin/dash`, `/usr/bin/busybox`) and declare a numeric non-root `Config.User`.
+- **Staged allowlist:** Permanent exception is `tools_image_multiarch` (`serviceradar-tools`). Phase 2 and Phase 3 images are listed in a clearly labeled pending-migration list (`_PENDING_DISTROLESS_INDEXES`) that shrinks to empty as Phases 2 and 3 land.
 
 ## Risks / Trade-offs
 - **Debugging without a shell:** Operators can still run `kubectl debug --image=registry.carverauto.dev/serviceradar/serviceradar-tools` (ephemeral debug containers) or `kubectl exec ... -- /app/bin/serviceradar_core_elx rpc ...` for Elixir nodes.

@@ -33,14 +33,10 @@ def declare_serviceradar_user_layer(
     """Create a rootfs layer that adds the serviceradar user and group (10001)."""
 
     nobody_passwd = (
-        "echo 'nobody:x:65534:65534:nobody:/nonexistent:/sbin/nologin' >> $(location {name}_passwd)\n".format(name = name)
-        if include_nobody
-        else ""
+        "echo 'nobody:x:65534:65534:nobody:/nonexistent:/sbin/nologin' >> $(location {name}_passwd)\n".format(name = name) if include_nobody else ""
     )
     nobody_group = (
-        "echo 'nogroup:x:65534:' >> $(location {name}_group)\n".format(name = name)
-        if include_nobody
-        else ""
+        "echo 'nogroup:x:65534:' >> $(location {name}_group)\n".format(name = name) if include_nobody else ""
     )
 
     native.genrule(

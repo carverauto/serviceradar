@@ -6,7 +6,7 @@ First-party ServiceRadar service images SHALL build on shell-free `scratch` or D
 #### Scenario: Building a migrated service image without a shell
 - **GIVEN** a first-party service image is migrated to `scratch`, `distroless_static`, or `distroless_cc`
 - **WHEN** its multi-arch OCI image index is built for `linux/amd64` and `linux/arm64`
-- **THEN** the image layers SHALL NOT contain `/bin/sh`, `/bin/bash`, `/bin/ash`, `/bin/dash`, `/usr/bin/sh`, `/usr/bin/bash`, `/bin/busybox`, or `/usr/bin/busybox`
+- **THEN** the image layers SHALL NOT contain `/bin/sh`, `/bin/bash`, `/bin/ash`, `/bin/dash`, `/bin/busybox`, `/usr/bin/sh`, `/usr/bin/bash`, `/usr/bin/ash`, `/usr/bin/dash`, or `/usr/bin/busybox`
 - **AND** the image OCI config SHALL specify a numeric non-root `User` (`10001`)
 
 #### Scenario: Operator toolbox remains an explicit shell-capable exception

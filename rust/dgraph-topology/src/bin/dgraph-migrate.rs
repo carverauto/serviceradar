@@ -23,7 +23,7 @@
 //! | `DGRAPH_HOST` / `DGRAPH_PORT` | Assembled URL when `DGRAPH_URL` is unset. |
 //! | `DGRAPH_MIGRATION_MODE` | `MIGRATE` (default), `STATUS`, or `DEPROVISION`. |
 //! | `DGRAPH_MIGRATION_CONFIRM` | Required to deprovision CLUSTER. |
-//! | `DGRAPH_MIGRATE_EXIT_ZERO_ON_APPLY` | When `true`/`1`, maps `EXIT_MIGRATED` (10) to `0`. |
+//! | `DGRAPH_MIGRATE_EXIT_ZERO_ON_APPLY` | When `true`/`1`/`yes`, maps `EXIT_MIGRATED` (10) to `0`. |
 //! | `DGRAPH_MIGRATE_RETRY_ATTEMPTS` | Optional retry count (1..=120, default 1) for transient failures. |
 //! | `DGRAPH_MIGRATE_RETRY_DELAY_SECS` | Delay between retries in seconds (default 5). |
 

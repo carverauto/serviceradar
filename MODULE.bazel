@@ -624,6 +624,7 @@ oci_ext.pull(
         "linux/arm64/v8",
     ],
 )
+
 # Mirrored from gcr.io/distroless/{static,cc}-debian13:nonroot under retention tag
 # nonroot-20261210 (glibc 2.41 in cc-debian13 satisfies both Rust and OTP 29 GLIBC_2.38).
 oci_ext.pull(
