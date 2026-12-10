@@ -1863,16 +1863,28 @@ fn load_ownership_inventory(path: &Path) -> Result<Option<OwnershipInventory>> {
     Ok(Some(inv))
 }
 
-/// `pub(crate)`: also read by `main.rs` to hand the same path to
-/// `run_prometheus_server`'s `/readyz` handler, so the HTTP readiness probe
-/// checks exactly the file `mark_publisher_ready`/`clear_publisher_ready`
-/// write below -- one source of truth for "where is the ready marker".
-pub(crate) fn ready_marker_path(config: &Config) -> PathBuf {
+/// `pub(crate)`: also read by `main.rs` for `run_prometheus_server`'s `/readyz`
+/// handler and the `--check-ready` exec probe, so every readiness check uses
+/// the exact file `mark_publisher_ready`/`clear_publisher_ready` write below --
+/// one source of truth for "where is the ready marker".
+pub(crate) fn ready_marker_path(config: Option<&Config>) -> PathBuf {
+    resolve_ready_marker_path(
+        std::env::var("FLOW_COLLECTOR_READY_PATH").ok().as_deref(),
+        config,
+    )
+}
+
+fn resolve_ready_marker_path(env_override: Option<&str>, config: Option<&Config>) -> PathBuf {
     // Explicit env wins so operators/probes share one override knob.
-    if let Ok(path) = std::env::var("FLOW_COLLECTOR_READY_PATH") {
+    if let Some(path) = env_override
+        && !path.is_empty()
+    {
         return PathBuf::from(path);
     }
-    if let Some(path) = &config.ready_state_path {
+    if let Some(path) = config
+        .and_then(|c| c.ready_state_path.as_ref())
+        .filter(|p| !p.as_os_str().is_empty())
+    {
         return path.clone();
     }
     // Fixed default must match Helm readinessProbe path.
@@ -2061,7 +2073,7 @@ fn write_not_ready_reason(ready_path: &Path, reason: &str) -> Result<()> {
 }
 
 fn clear_publisher_ready(config: &Config, reason: &str) -> Result<()> {
-    let path = ready_marker_path(config);
+    let path = ready_marker_path(Some(config));
     // Record the reason before removing the marker so a probe that races
     // this function still sees why the publisher is not ready.
     write_not_ready_reason(&path, reason)?;
@@ -2077,7 +2089,7 @@ fn clear_publisher_ready(config: &Config, reason: &str) -> Result<()> {
 }
 
 fn mark_publisher_ready(config: &Config) -> Result<()> {
-    let path = ready_marker_path(config);
+    let path = ready_marker_path(Some(config));
     ensure_parent_dir(&path)?;
     fs::write(&path, b"ready\n").with_context(|| {
         format!(
@@ -2884,7 +2896,7 @@ mod tests {
             "listeners": []
         }))
         .unwrap();
-        let marker = ready_marker_path(&config);
+        let marker = ready_marker_path(Some(&config));
         let reason_path = crate::metrics::not_ready_reason_path(&marker);
         std::fs::write(&marker, b"ready\n").unwrap();
 
@@ -2907,6 +2919,48 @@ mod tests {
 
         let _ = std::fs::remove_file(&marker);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_ready_marker_path_precedence_and_empty_handling() {
+        let default_path = PathBuf::from("/var/lib/serviceradar/flow-collector.ready");
+        let cfg_with_path: Config = serde_json::from_value(serde_json::json!({
+            "nats_url": "nats://127.0.0.1:4222",
+            "stream_name": "flows",
+            "ready_state_path": "/custom/from-config.ready",
+            "listeners": []
+        }))
+        .unwrap();
+        let cfg_empty_path: Config = serde_json::from_value(serde_json::json!({
+            "nats_url": "nats://127.0.0.1:4222",
+            "stream_name": "flows",
+            "ready_state_path": "",
+            "listeners": []
+        }))
+        .unwrap();
+
+        assert_eq!(
+            resolve_ready_marker_path(Some("/custom/from-env.ready"), Some(&cfg_with_path)),
+            PathBuf::from("/custom/from-env.ready")
+        );
+        assert_eq!(
+            resolve_ready_marker_path(Some("/custom/from-env.ready"), None),
+            PathBuf::from("/custom/from-env.ready")
+        );
+        assert_eq!(
+            resolve_ready_marker_path(Some(""), Some(&cfg_with_path)),
+            PathBuf::from("/custom/from-config.ready")
+        );
+        assert_eq!(resolve_ready_marker_path(Some(""), None), default_path);
+        assert_eq!(
+            resolve_ready_marker_path(None, Some(&cfg_with_path)),
+            PathBuf::from("/custom/from-config.ready")
+        );
+        assert_eq!(
+            resolve_ready_marker_path(None, Some(&cfg_empty_path)),
+            default_path
+        );
+        assert_eq!(resolve_ready_marker_path(None, None), default_path);
     }
 
     #[test]

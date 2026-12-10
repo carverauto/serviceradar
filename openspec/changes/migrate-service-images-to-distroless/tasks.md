@@ -4,10 +4,10 @@
 - [x] 1.3 Add `//docker/images:distroless_contract_test` asserting zero shell binaries and non-root numeric `User` across all non-allowlisted multi-arch OCI image indexes.
 
 ## 2. Phase 1 Image Migrations (5 Images)
-- [x] 2.1 Migrate `serviceradar-faker` to `runtime = "distroless_static"`.
+- [x] 2.1 Migrate `serviceradar-faker` to `runtime = "distroless_static"` and remove its shell healthcheck from `docker-compose.dev.yml`.
 - [x] 2.2 Migrate `serviceradar-bmp-collector` to `runtime = "distroless_cc"`.
 - [x] 2.3 Add native `--check-ready` and `--check-live` probe flags to `rust/flow-collector`, update `helm/serviceradar/templates/flow-collector.yaml` probes, and migrate `serviceradar-flow-collector` to `runtime = "distroless_cc"`.
-- [x] 2.4 Add opt-in env-driven retry, `DGRAPH_SSL_ROOT_CERT`, and `DGRAPH_MIGRATE_EXIT_ZERO_ON_APPLY` support to `rust/dgraph-topology/src/bin/dgraph-migrate.rs`, update `helm/serviceradar/templates/dgraph-schema-job.yaml`, its Helm unit test, and `docker-compose.yml`, and migrate `serviceradar-dgraph-migrate` to `runtime = "distroless_cc"`.
+- [x] 2.4 Add opt-in env-driven retry (`DGRAPH_MIGRATE_RETRY_ATTEMPTS`, `DGRAPH_MIGRATE_RETRY_DELAY_SECS`) and `DGRAPH_MIGRATE_EXIT_ZERO_ON_APPLY` support to `rust/dgraph-topology/src/bin/dgraph-migrate.rs`, update `helm/serviceradar/templates/dgraph-schema-job.yaml` (embedding `sslrootcert=` directly in `DGRAPH_URL`), its Helm unit test, and `docker-compose.yml`, and migrate `serviceradar-dgraph-migrate` to `runtime = "distroless_cc"`.
 - [x] 2.5 Replace the packaged `#!/bin/sh` wrapper in `agent_image_amd64` with a symlink to `serviceradar-agent-seed`, add `-healthcheck` to `go/cmd/agent` for `docker-compose.yml`, and migrate `serviceradar-agent` to `runtime = "distroless_static"`.
 - [x] 2.6 Verify Phase 1 Rust/Go unit tests, Helm template tests, `multiarch_index_test`, and `distroless_contract_test` via Bazel RBE (`--config=remote`).
 

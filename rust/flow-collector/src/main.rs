@@ -62,7 +62,8 @@ async fn main() -> Result<()> {
     let args = Args::parse();
 
     if args.check_ready {
-        let marker = probe_ready_marker_path(&args.config);
+        let cfg = Config::from_file(&args.config).ok();
+        let marker = ready_marker_path(cfg.as_ref());
         if marker.is_file() {
             return Ok(());
         }
@@ -232,7 +233,7 @@ async fn main() -> Result<()> {
     // rather than just "the metrics HTTP server has bound its socket".
     if let Some(addr) = config.metrics_addr.clone() {
         let prom_metrics = all_metrics.clone();
-        let ready_path = ready_marker_path(&config);
+        let ready_path = ready_marker_path(Some(&config));
         tokio::spawn(async move {
             if let Err(e) = run_prometheus_server(addr, prom_metrics, ready_path).await {
                 log::error!("Prometheus metrics server error: {}", e);
@@ -349,18 +350,6 @@ fn ensure_rustls_provider_installed() {
     INIT.call_once(|| {
         let _ = rustls::crypto::ring::default_provider().install_default();
     });
-}
-
-fn probe_ready_marker_path(config_path: &str) -> std::path::PathBuf {
-    if let Ok(path) = std::env::var("FLOW_COLLECTOR_READY_PATH")
-        && !path.is_empty()
-    {
-        return std::path::PathBuf::from(path);
-    }
-    if let Ok(cfg) = Config::from_file(config_path) {
-        return ready_marker_path(&cfg);
-    }
-    std::path::PathBuf::from("/var/lib/serviceradar/flow-collector.ready")
 }
 
 fn is_collector_cmdline(cmdline: &[u8]) -> bool {

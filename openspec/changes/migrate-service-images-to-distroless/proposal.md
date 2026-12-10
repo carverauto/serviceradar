@@ -18,6 +18,6 @@ Most ServiceRadar first-party service images still layer onto full Alpine, Debia
 - Affected specs: `container-image-builds`
 - Affected code:
   - `MODULE.bazel`, `docker/images/service_images.bzl`, `docker/images/BUILD.bazel`, `docker/images/distroless_contract_test.go`
-  - Phase 1: `rust/flow-collector/`, `rust/dgraph-topology/`, `go/cmd/agent/`, `helm/serviceradar/templates/flow-collector.yaml`, `helm/serviceradar/templates/dgraph-schema-job.yaml`, `docker-compose.yml`
+  - Phase 1: `rust/flow-collector/`, `rust/dgraph-topology/`, `go/cmd/agent/`, `helm/serviceradar/templates/flow-collector.yaml`, `helm/serviceradar/templates/dgraph-schema-job.yaml`, `docker-compose.yml`, `docker-compose.dev.yml`
   - Phase 2: `go/cmd/data-services/`, `rust/log-collector/`, `rust/trapd/`, `go/cmd/cli/`, new Go cert-generator binary, `docker/compose/`
   - Phase 3: static Elixir release launcher, `docker/images/release_images.bzl`, Elixir Helm templates and Compose healthchecks
