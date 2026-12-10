@@ -31,7 +31,7 @@ defmodule ServiceRadar.Jobs.MigrateStarRocksTraceTablesWorker do
   @allowed_int_opts %{
     "throttle_ms" => {:throttle_ms, 0},
     "catch_up_threshold" => {:catch_up_threshold, 0},
-    "max_catch_up_passes" => {:max_catch_up_passes, 0},
+    "max_catch_up_passes" => {:max_catch_up_passes, 1},
     "pause_bound_ms" => {:pause_bound_ms, 1},
     "drain_timeout_ms" => {:drain_timeout_ms, 0}
   }

@@ -283,7 +283,14 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableOnlineMigrationTest do
             state
           end
 
-        {ok([], count), %{state | catch_up_counts: rest}}
+        state =
+          %{
+            state
+            | catch_up_counts: rest,
+              events: state.events ++ [{:catch_up, "otel_traces__migrate", hour, count}]
+          }
+
+        {ok([], count), state}
 
       sql =~ ~r/^INSERT INTO warehouse\.otel_traces .*LEFT ANTI JOIN/s ->
         [_, hour] = Regex.run(~r/WHERE o\.`timestamp` >= '([^']+)'/, sql)
@@ -499,6 +506,31 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableOnlineMigrationTest do
 
       assert length(backfill_inserts) == 1
       assert hd(backfill_inserts) =~ "2026-06-14 09:00:00"
+    end
+
+    test "runs pass-1 full-retention anti-join on resumed backfill even when max_catch_up_passes is 0" do
+      agent =
+        start_warehouse(
+          %{
+            "otel_traces" => legacy_spans(["2026-06-15 10:00:00", "2026-06-14 09:00:00"]),
+            "otel_trace_summaries" => legacy_summaries(),
+            "otel_traces__migrate" => partitioned_spans(["2026-06-15 10:00:00"]),
+            "otel_trace_summaries__migrate" => partitioned_summaries(7),
+            "traces_stats_5m" => view("ASYNC"),
+            "spans_red_1h" => view("ASYNC")
+          },
+          catch_up_counts: [5, 0]
+        )
+
+      assert {:ok, :migrated} = run_migration(agent, max_catch_up_passes: 0)
+
+      events = state_of(agent).events
+      pause_idx = Enum.find_index(events, &match?({:pause, _}, &1))
+      assert is_integer(pause_idx)
+      pre_pause = Enum.take(events, pause_idx)
+
+      assert {:catch_up, "otel_traces__migrate", "2026-06-15 10:00:00", 5} in pre_pause
+      assert {:catch_up, "otel_traces__migrate", "2026-06-14 09:00:00", 0} in pre_pause
     end
 
     test "resumes interrupted migration between swap 1 and swap 2 (:finish_swap)" do
@@ -763,6 +795,7 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableOnlineMigrationTest do
       rejected =
         MigrateStarRocksTraceTablesWorker.parse_opts(%{
           "throttle_ms" => -1,
+          "max_catch_up_passes" => 0,
           "pause_bound_ms" => 0,
           "retention_days" => 30,
           "drain_timeout_ms" => "5000"

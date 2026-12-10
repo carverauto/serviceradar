@@ -152,7 +152,8 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableOnlineMigration do
       retention_days: Retention.partitions(:traces, retention_days),
       throttle_ms: Keyword.get(opts, :throttle_ms, @default_throttle_ms),
       catch_up_threshold: Keyword.get(opts, :catch_up_threshold, @default_catch_up_threshold),
-      max_catch_up_passes: Keyword.get(opts, :max_catch_up_passes, @default_max_catch_up_passes),
+      max_catch_up_passes:
+        max(Keyword.get(opts, :max_catch_up_passes, @default_max_catch_up_passes), 1),
       pause_bound_ms: pause_bound_ms,
       pause_safety_margin_ms: pause_safety_margin_ms,
       drain_timeout_ms: Keyword.get(opts, :drain_timeout_ms, @default_drain_timeout_ms),
@@ -273,13 +274,11 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableOnlineMigration do
   # -- Full migration path ----------------------------------------------------
 
   defp migrate(state) do
-    started_at = state.now_fn.()
-
     with :ok <- ensure_staging_tables(state),
          {:ok, columns} <- shared_columns(state, @spans, @spans_staging),
          :ok <- backfill_spans(state, columns),
          :ok <- derive_all_summaries(state, @spans_staging, @summaries_staging),
-         {:ok, anchor} <- pre_cutover_catch_up(state, columns, started_at),
+         {:ok, anchor} <- pre_cutover_catch_up(state, columns),
          :ok <- cutover(state, columns, anchor) do
       post_swap_cleanup(state, spans_staging?: true, columns: columns, anchor: anchor)
     end
@@ -393,11 +392,7 @@ defmodule ServiceRadar.Analytics.StarRocks.TraceTableOnlineMigration do
 
   # -- Pre-cutover catch-up ---------------------------------------------------
 
-  defp pre_cutover_catch_up(state, _columns, started_at) when state.max_catch_up_passes <= 0 do
-    {:ok, started_at}
-  end
-
-  defp pre_cutover_catch_up(state, columns, _started_at) do
+  defp pre_cutover_catch_up(state, columns) do
     do_pre_cutover_catch_up(state, columns, 1, nil)
   end
 
