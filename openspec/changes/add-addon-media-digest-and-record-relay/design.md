@@ -52,21 +52,45 @@ subjects. With no entries, only core can read the stream.
 **Implementation details.** Where this design was silent
 (`helm/serviceradar/templates/_nats_addon_records.tpl`):
 - **Identity.** The chart defines no operator NATS users, so every entry names an `identity`: a
-  client certificate CN of lowercase letters, digits and hyphens. The chart renders its static user
-  with the subject template of its own identities, so the deployment's NATS CA issues the
-  certificate. With certificate authorization on, core adopts it like any other client. An
-  identity that is already a chart identity, or appears twice, fails the render.
+  client certificate CN of at most 64 lowercase letters, digits and hyphens. The chart renders its
+  static user with the subject template of its own identities, so the deployment's NATS CA issues
+  the certificate. With certificate authorization on, core adopts it like any other client. An
+  identity that is not a string, is already a chart identity, appears twice, or whose inbox
+  `_INBOX.<identity>` overlaps an inbox prefix a built-in identity uses (including core's
+  `_INBOX.serviceradar`) fails the render. `addons` must be a non-empty list of add-on ID strings
+  of at most 128 characters, and `returns`, when present, a boolean; anything else fails the
+  render. The bounds keep every rendered subject well under core's 512-byte subject limit.
 - **One consumer per add-on.** For each add-on ID an entry may create, inspect, pull from, ack and
-  delete one pull consumer named `<identity>_<addon_id>`, created through the filtered
-  `CONSUMER.CREATE` API subject so the broker binds the filter. Identities hold no underscore, so
-  no entry can name, and pull from, another entry's consumer. The legacy durable-create subject
-  carries no filter and is not granted. Replies use the entry's own inbox prefix,
-  `_INBOX.<identity>`.
-- **Everyone else is kept out.** Most built-in identities hold `$JS.API.>` for their own streams,
-  which would also reach `ADDON_RECORDS`. Every built-in identity except core whose publish grants
-  hold a wildcard that could reach them is denied the JetStream API and acks of `ADDON_RECORDS`
-  and `ADDON_RETURNS`, and publishing `addons.returns.>`. The operator tools pod and the legacy
-  organization-wide certificate stay unrestricted, as they are for every subject.
+  delete one pull consumer named `<identity>_<addon_id>`, created by stream name through the
+  filtered `CONSUMER.CREATE` API subject so the broker binds the filter, then bound with consumer
+  info. It holds no account or stream info grant. Identities hold no underscore, so no entry can
+  name, and pull from, another entry's consumer. The legacy durable-create subject carries no
+  filter and is not granted. Replies use the entry's own inbox prefix, `_INBOX.<identity>`.
+- **The guard.** It keeps built-in chart identities from operating on `ADDON_RECORDS` and
+  `ADDON_RETURNS` through the JetStream API (creating, deleting, pulling from or acking consumers,
+  purging, reading stored messages, managing either stream) and from publishing
+  `addons.returns.>`. The denies name each API shape that addresses one of the two streams: stream
+  operations, consumer operations with one-token and the two-token names (`MSG.NEXT`,
+  `DURABLE.CREATE`, `LEADER.STEPDOWN`), direct gets, and acks. A built-in identity is guarded only
+  when one of its publish allow patterns, literal or wildcard, intersects one of those denies
+  (NATS subject intersection); the others keep their permissions unchanged. The two-token consumer
+  operations are named rather than matched with `*`, because `*` there would also match the
+  stream token of a `CONSUMER.CREATE.<stream>.>` grant on an unrelated stream, as the log
+  collector holds on its rule bucket. Core, the operator tools pod and the legacy
+  organization-wide `O=ServiceRadar` certificate stay unrestricted, as they are for every subject.
+  These guarantees cover the chart's static users only.
+- **Known limitations.**
+  - The guard does not hide records from ServiceRadar's own services that already observe broad
+    subject spaces: the gateway's `>` subscription and `_INBOX.>` subscribers can observe record
+    publications and pull deliveries, and a built-in with stream-management rights could define
+    another stream sourcing these streams. Those are ServiceRadar's own components, and edge leaf
+    credentials hold the same breadth.
+  - The broker cannot restrict the body of a consumer-create request, so an entry could create a
+    push consumer that delivers its own add-ons' records to another subject. It gains no records it
+    may not already read.
+  - With `nats.certificateAuthorization` on, removing an entry does not revoke a certificate core
+    has already adopted with that entry's permissions; the operator must also revoke the adopted
+    certificate.
 - **Edge leaf credentials.** Leaf-server credentials and leaf default permissions, which core
   mints, grant `$JS.API.>` on every stream. Narrowing them is outside the chart's static users and
   this change.

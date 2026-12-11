@@ -47,7 +47,7 @@ class ConsumerEntryTest(unittest.TestCase):
     def test_an_entry_reads_its_add_on_and_returns_to_it(self):
         example = self.users[EXAMPLE]
         for subject in reads("example-consumer_ref-addon", "ref-addon") + (
-            "$JS.API.STREAM.INFO.ADDON_RECORDS",
+            "$JS.API.CONSUMER.DELETE.ADDON_RECORDS.example-consumer_ref-addon",
             "addons.returns.ref-addon.v1",
         ):
             with self.subTest(publish=subject):
@@ -65,6 +65,9 @@ class ConsumerEntryTest(unittest.TestCase):
             # The other entry's consumer, and reads no filter can bind.
             *reads("other-consumer_other-addon", "other-addon"),
             *ADDON_STREAM_ACCESS[:-1],
+            # Account and stream metadata it does not need to bind its consumer.
+            "$JS.API.INFO",
+            "$JS.API.STREAM.INFO.ADDON_RECORDS",
             "addons.returns.other-addon.v1",
             "addons.returns.ref-addon.v2",
             "addons.records.ref-addon.v1",
@@ -79,6 +82,14 @@ class ConsumerEntryTest(unittest.TestCase):
         other = self.users[OTHER]
         self.assertTrue(may_publish(other, reads("other-consumer_other-addon", "other-addon")[0]))
         self.assertFalse(may_publish(other, "addons.returns.other-addon.v1"))
+        declined = index_users_by_subject(
+            render_static_users(
+                {"addonRecords.consumers": [
+                    {"identity": "example-consumer", "addons": ["ref-addon"], "returns": False}
+                ]}
+            )
+        )[EXAMPLE]
+        self.assertFalse(may_publish(declined, "addons.returns.ref-addon.v1"))
 
     def test_only_the_returning_entry_and_the_open_identities_may_return(self):
         publishers = sorted(
@@ -107,9 +118,55 @@ class ConsumerEntryValidationTest(unittest.TestCase):
             ([{"identity": "example-consumer", "addons": []}], "at least one add-on"),
             ([{"identity": "example-consumer", "addons": ["ref.addon"]}], "not an add-on ID"),
             ([{"identity": "example-consumer", "addons": [">"]}], "not an add-on ID"),
+            # A quoted "false" is not a boolean, and must not grant returns.
+            ([{"identity": "example-consumer", "addons": ["ref-addon"], "returns": "false"}],
+             "returns must be true or false"),
+            ([{"identity": True, "addons": ["ref-addon"]}], "identity"),
+            ([{"identity": "example-consumer", "addons": {"a": "ref-addon"}}], "at least one add-on"),
+            ([{"identity": "example-consumer", "addons": "ref-addon"}], "at least one add-on"),
+            ([{"identity": "example-consumer", "addons": [1]}], "not an add-on ID"),
+            ([{"identity": "a" * 65, "addons": ["ref-addon"]}], "identity"),
+            ([{"identity": "example-consumer", "addons": ["a" * 129]}], "not an add-on ID"),
+            # Inboxes core's EventWriter and the media worker receive on.
+            ([{"identity": "serviceradar", "addons": ["ref-addon"]}], "inbox"),
+            ([{"identity": "media-worker", "addons": ["ref-addon"]}], "inbox"),
         ):
             with self.subTest(consumers=consumers):
                 self.assert_refused(consumers, message)
+
+
+    def test_the_longest_accepted_entry_renders(self):
+        users = index_users_by_subject(
+            render_static_users(
+                {"addonRecords.consumers": [{"identity": "a" * 64, "addons": ["b" * 128]}]}
+            )
+        )
+        self.assertIn(chart_subject("a" * 64), users)
+
+
+class GuardReachabilityTest(unittest.TestCase):
+    def test_a_literal_grant_on_a_return_subject_is_guarded(self):
+        users = index_users_by_subject(
+            render_static_users(
+                {
+                    "k8sInventory.enabled": True,
+                    "k8sInventory.nats.subject": "addons.returns.ref-addon.v1",
+                }
+            )
+        )
+        inventory = users[chart_subject("serviceradar-k8s-inventory")]
+        self.assertFalse(may_publish(inventory, "addons.returns.ref-addon.v1"))
+        # Its other grants still stand.
+        self.assertTrue(may_publish(inventory, "inventory.k8s.nodes"))
+
+    def test_an_identity_that_cannot_reach_the_streams_is_left_unchanged(self):
+        collector = index_users_by_subject(render_static_users())[
+            chart_subject("serviceradar-log-collector")
+        ]
+        self.assertNotIn("deny", collector["publish"])
+        self.assertTrue(
+            may_publish(collector, "$JS.API.DIRECT.GET.KV_serviceradar-zen-rules.$KV.x.y")
+        )
 
 
 if __name__ == "__main__":

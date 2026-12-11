@@ -92,13 +92,33 @@ record onto `otel.traces.raw`, `logs.otel`, `otel.metrics.raw`, and
 `ServiceRadar.Edge.Projectors.OtlpRelay`.
 
 Core publishes the records native add-ons relay (`record-relay:v1`) on
-`addons.records.<addon_id>.v1` in its `ADDON_RECORDS` stream. Only core reads
-that stream until the Helm value `addonRecords.consumers` names a consumer.
-Each entry gives a client certificate CN (`identity`) the records of the listed
-add-on IDs, through one pull consumer per add-on named `<identity>_<addon_id>`,
-with its client's inbox prefix set to `_INBOX.<identity>`. An entry with
-`returns: true` may also publish on `addons.returns.<addon_id>.v1` for those
-add-ons. The comments in the chart's `values.yaml` list the rules.
+`addons.records.<addon_id>.v1` in its `ADDON_RECORDS` stream. Among the chart's
+static NATS users, only core, the operator tools pod and the legacy
+organization-wide `O=ServiceRadar` certificate read that stream or publish a
+return until the Helm value `addonRecords.consumers` names a consumer; edge
+leaf credentials, which core mints, are outside this boundary.
+
+Each entry renders a static NATS user for a client certificate whose subject is
+`CN=<identity>,OU=Kubernetes,O=ServiceRadar,L=San Francisco,ST=CA,C=US`,
+issued by the deployment's NATS CA:
+
+- `identity`: the certificate CN, at most 64 lowercase letters, digits and
+  hyphens, and not one whose inbox a built-in identity uses (such as
+  `serviceradar` or `media-worker`).
+- `addons`: a list of the add-on IDs, at most 128 characters each, whose
+  records it reads. For each, it may create, inspect, pull from, ack and delete
+  one pull consumer named `<identity>_<addon_id>`, filtered to
+  `addons.records.<addon_id>.v1`. Its client creates the consumer by stream
+  name through the JetStream API's filtered create, then binds it with consumer
+  info; it is granted no account or stream info.
+- `returns`: a boolean, default false. `true` also lets it publish
+  `addons.returns.<addon_id>.v1` for those add-ons (`record-return:v1`).
+
+Its NATS client must use the inbox prefix `_INBOX.<identity>`. Any other value
+fails the render. With `nats.certificateAuthorization` on, core also has to
+adopt the certificate, like any other client, and removing an entry does not
+revoke a certificate core has already adopted with that entry's permissions:
+revoke the certificate as well.
 
 Plugin and native add-on telemetry use the `serviceradar.telemetry.batch`
 contract. The agent host stamps the producing assignment or add-on into each
