@@ -19,10 +19,13 @@ package addon
 import (
 	"bytes"
 	"context"
+	"io"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	addonpb "github.com/carverauto/serviceradar/proto/agent/addon/v1"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
@@ -302,90 +305,87 @@ func TestDataCapabilityStreamsAreUnimplementedWithoutCapability(t *testing.T) {
 	}
 }
 
-// finalAckAddon acks the first digest frame or return it receives and then ends
-// the stream, so the agent's later sends fail while that ack is still pending.
-type finalAckAddon struct{ baseAddon }
-
-func ackFirstThenFinish[F any, A any](frames <-chan F, ackOf func(F) A) <-chan A {
-	acks := make(chan A, 1)
-	go func() {
-		defer close(acks)
-		if frame, ok := <-frames; ok {
-			acks <- ackOf(frame)
-		}
-	}()
-	return acks
+// finalAckStream is a client stream whose peer has already answered with one
+// final ack and gone away: Recv yields that ack and then io.EOF, and every Send
+// fails with io.EOF.
+type finalAckStream[Req any, Resp any] struct {
+	grpc.ClientStream
+	ack  Resp
+	sent bool
 }
 
-func (finalAckAddon) StreamMediaDigests(
-	_ context.Context, frames <-chan *addonpb.MediaDigestFrame,
-) (<-chan uint64, error) {
-	return ackFirstThenFinish(frames, (*addonpb.MediaDigestFrame).GetFrameId), nil
-}
+func (s *finalAckStream[Req, Resp]) Send(Req) error { return io.EOF }
 
-func (finalAckAddon) StreamRecordReturns(
-	_ context.Context, frames <-chan *addonpb.RecordReturnFrame,
-) (<-chan string, error) {
-	return ackFirstThenFinish(frames, (*addonpb.RecordReturnFrame).GetReturnId), nil
-}
-
-// sendUntilSendFails keeps sending frame until the client reports a send-side
-// stream loss, without reading any ack in the meantime.
-func sendUntilSendFails[F any](t *testing.T, ctx context.Context, client *grpcClient, frames chan<- F, frame F) {
-	t.Helper()
-	for {
-		select {
-		case frames <- frame:
-		case event := <-client.StreamLossEvents():
-			if event.Operation == StreamOperationSend {
-				return
-			}
-		case <-ctx.Done():
-			t.Fatal("timed out waiting for the send to fail")
-		}
+func (s *finalAckStream[Req, Resp]) Recv() (Resp, error) {
+	if s.sent {
+		var zero Resp
+		return zero, io.EOF
 	}
+	s.sent = true
+	return s.ack, nil
 }
 
-func expectClosed[T any](t *testing.T, ctx context.Context, ch <-chan T, what string) {
+func (s *finalAckStream[Req, Resp]) CloseSend() error { return nil }
+
+// finalAckServiceClient hands out finalAckStreams for the digest and return
+// streams.
+type finalAckServiceClient struct {
+	addonpb.AddonServiceClient
+	digestAck *addonpb.MediaDigestAck
+	returnAck *addonpb.RecordReturnAck
+}
+
+func (c finalAckServiceClient) StreamMediaDigests(
+	context.Context, ...grpc.CallOption,
+) (addonpb.AddonService_StreamMediaDigestsClient, error) {
+	return &finalAckStream[*addonpb.MediaDigestFrame, *addonpb.MediaDigestAck]{ack: c.digestAck}, nil
+}
+
+func (c finalAckServiceClient) StreamRecordReturns(
+	context.Context, ...grpc.CallOption,
+) (addonpb.AddonService_StreamRecordReturnsClient, error) {
+	return &finalAckStream[*addonpb.RecordReturnFrame, *addonpb.RecordReturnAck]{ack: c.returnAck}, nil
+}
+
+// expectFinalAckAfterSendFails sends one frame that fails, waits until every
+// client goroutine has finished handling that failure, and only then reads the
+// acks: the pending final ack must still arrive, followed by the close.
+func expectFinalAckAfterSendFails[F any, A comparable](
+	t *testing.T, frames chan<- F, acks <-chan A, frame F, want A,
+) {
 	t.Helper()
-	select {
-	case v, ok := <-ch:
-		if ok {
-			t.Fatalf("%s: unexpected %v after the final ack", what, v)
-		}
-	case <-ctx.Done():
-		t.Fatalf("timed out waiting for %s to close", what)
+	frames <- frame
+	synctest.Wait()
+
+	got, ok := <-acks
+	if !ok || got != want {
+		t.Fatalf("first ack = %v (open %v), want %v", got, ok, want)
+	}
+	if extra, ok := <-acks; ok {
+		t.Fatalf("unexpected %v after the final ack", extra)
 	}
 }
 
 func TestStreamMediaDigestsDeliversFinalAckAfterSendFails(t *testing.T) {
-	client := dialRelayClient(t, finalAckAddon{})
-	ctx := testContext(t)
+	synctest.Test(t, func(t *testing.T) {
+		client := &grpcClient{client: finalAckServiceClient{digestAck: &addonpb.MediaDigestAck{AckedFrameId: 4}}}
 
-	frames, acks, err := client.StreamMediaDigests(ctx)
-	if err != nil {
-		t.Fatalf("StreamMediaDigests: %v", err)
-	}
-	sendUntilSendFails(t, ctx, client, frames, &addonpb.MediaDigestFrame{FrameId: 4})
-
-	if got := recvWithin(t, ctx, acks, "final digest ack"); got != 4 {
-		t.Fatalf("ack = %d, want 4", got)
-	}
-	expectClosed(t, ctx, acks, "digest acks")
+		frames, acks, err := client.StreamMediaDigests(t.Context())
+		if err != nil {
+			t.Fatalf("StreamMediaDigests: %v", err)
+		}
+		expectFinalAckAfterSendFails(t, frames, acks, &addonpb.MediaDigestFrame{FrameId: 5}, uint64(4))
+	})
 }
 
 func TestStreamRecordReturnsDeliversFinalAckAfterSendFails(t *testing.T) {
-	client := dialRelayClient(t, finalAckAddon{})
-	ctx := testContext(t)
+	synctest.Test(t, func(t *testing.T) {
+		client := &grpcClient{client: finalAckServiceClient{returnAck: &addonpb.RecordReturnAck{ReturnId: "consumer-msg-9"}}}
 
-	frames, acks, err := client.StreamRecordReturns(ctx)
-	if err != nil {
-		t.Fatalf("StreamRecordReturns: %v", err)
-	}
-	sendUntilSendFails(t, ctx, client, frames, &addonpb.RecordReturnFrame{ReturnId: "consumer-msg-9"})
-
-	if got := recvWithin(t, ctx, acks, "final return ack"); got != "consumer-msg-9" {
-		t.Fatalf("ack = %q, want consumer-msg-9", got)
-	}
-	expectClosed(t, ctx, acks, "return acks")
+		frames, acks, err := client.StreamRecordReturns(t.Context())
+		if err != nil {
+			t.Fatalf("StreamRecordReturns: %v", err)
+		}
+		expectFinalAckAfterSendFails(t, frames, acks, &addonpb.RecordReturnFrame{ReturnId: "consumer-msg-10"}, "consumer-msg-9")
+	})
 }

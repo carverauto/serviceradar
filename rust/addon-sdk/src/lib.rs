@@ -40,7 +40,7 @@
 //! [`tls`]).
 
 pub mod handshake;
-pub mod records;
+mod records;
 pub mod tls;
 
 mod server;
@@ -550,9 +550,10 @@ pub trait Addon: Send + Sync + 'static {
     /// `AddonRecordFrame`s from a durable spool with persistent monotonic `seq`
     /// values, release them as the cumulative watermarks on `acks` arrive, and
     /// re-send every unacked frame (original `seq`) on the next call. The server
-    /// adapter ends the stream with INVALID_ARGUMENT on a frame that fails
-    /// [`records::validate_record_frame`]. The default rejects the call with
-    /// UNIMPLEMENTED.
+    /// adapter ends the stream with INVALID_ARGUMENT on a frame with a zero
+    /// `seq`, an empty payload, a payload over
+    /// [`MAX_ADDON_RECORD_PAYLOAD_BYTES`], or a `seq` not above the previous
+    /// frame's. The default rejects the call with UNIMPLEMENTED.
     #[allow(clippy::result_large_err)]
     fn relay_records(
         &self,

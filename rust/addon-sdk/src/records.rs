@@ -77,7 +77,7 @@ pub type RecordReturnAckStream =
 /// `seq` and a non-empty payload of at most [`MAX_ADDON_RECORD_PAYLOAD_BYTES`].
 /// The server adapter applies it to every frame before it reaches the agent.
 #[allow(clippy::result_large_err)]
-pub fn validate_record_frame(frame: &pb::AddonRecordFrame) -> Result<(), tonic::Status> {
+pub(crate) fn validate_record_frame(frame: &pb::AddonRecordFrame) -> Result<(), tonic::Status> {
     if frame.seq == 0 {
         return Err(tonic::Status::invalid_argument(
             "record frame seq must be greater than zero",
