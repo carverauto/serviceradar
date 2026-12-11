@@ -34,6 +34,7 @@ def reads(consumer: str, addon: str) -> tuple[str, ...]:
         f"$JS.API.CONSUMER.INFO.ADDON_RECORDS.{consumer}",
         f"$JS.API.CONSUMER.MSG.NEXT.ADDON_RECORDS.{consumer}",
         f"$JS.ACK.ADDON_RECORDS.{consumer}.1.7.7.1700000000000000000.0",
+        f"$JS.ACK.hub.ACCHASH.ADDON_RECORDS.{consumer}.1.7.7.1700000000000000000.0.Rn4x2",
     )
 
 
@@ -103,6 +104,13 @@ class ConsumerEntryTest(unittest.TestCase):
 
 
 class ConsumerEntryValidationTest(unittest.TestCase):
+    def test_consumers_must_be_a_list(self):
+        with self.assertRaisesRegex(AssertionError, "must be a list"):
+            render_static_users(
+                {"addonRecords.consumers": {"worker": {"identity": "example-consumer",
+                                                       "addons": ["ref-addon"]}}}
+            )
+
     def assert_refused(self, consumers, message):
         with self.assertRaisesRegex(AssertionError, message):
             render_static_users({"addonRecords.consumers": consumers})
@@ -114,6 +122,8 @@ class ConsumerEntryValidationTest(unittest.TestCase):
             ([{"identity": "Example", "addons": ["ref-addon"]}], "identity"),
             ([{"addons": ["ref-addon"]}], "identity"),
             ([{"identity": "serviceradar-core", "addons": ["ref-addon"]}], "already a NATS identity"),
+            # The broker's own certificate, which the chart issues with clientAuth.
+            ([{"identity": "serviceradar-nats", "addons": ["ref-addon"]}], "already a NATS identity"),
             (CONSUMERS + [{"identity": "example-consumer", "addons": ["b"]}], "already a NATS identity"),
             ([{"identity": "example-consumer", "addons": []}], "at least one add-on"),
             ([{"identity": "example-consumer", "addons": ["ref.addon"]}], "not an add-on ID"),
@@ -160,14 +170,11 @@ class GuardReachabilityTest(unittest.TestCase):
         self.assertTrue(may_publish(inventory, "inventory.k8s.nodes"))
 
     def test_an_identity_that_cannot_reach_the_streams_is_left_unchanged(self):
-        collector = index_users_by_subject(render_static_users())[
-            chart_subject("serviceradar-log-collector")
+        inventory = index_users_by_subject(render_static_users({"k8sInventory.enabled": True}))[
+            chart_subject("serviceradar-k8s-inventory")
         ]
-        self.assertNotIn("deny", collector["publish"])
-        self.assertTrue(
-            may_publish(collector, "$JS.API.DIRECT.GET.KV_serviceradar-zen-rules.$KV.x.y")
-        )
-
+        self.assertNotIn("addons.returns.>", inventory["publish"].get("deny") or [])
+        self.assertTrue(may_publish(inventory, "$JS.API.STREAM.CREATE.k8s_inventory"))
 
 if __name__ == "__main__":
     unittest.main()

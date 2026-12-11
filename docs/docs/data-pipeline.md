@@ -103,8 +103,9 @@ Each entry renders a static NATS user for a client certificate whose subject is
 issued by the deployment's NATS CA:
 
 - `identity`: the certificate CN, at most 64 lowercase letters, digits and
-  hyphens, and not one whose inbox a built-in identity uses (such as
-  `serviceradar` or `media-worker`).
+  hyphens, not a CN the chart already issues (such as `serviceradar-nats`), and
+  not one whose inbox a built-in identity uses (such as `serviceradar` or
+  `media-worker`).
 - `addons`: a list of the add-on IDs, at most 128 characters each, whose
   records it reads. For each, it may create, inspect, pull from, ack and delete
   one pull consumer named `<identity>_<addon_id>`, filtered to
@@ -114,8 +115,11 @@ issued by the deployment's NATS CA:
 - `returns`: a boolean, default false. `true` also lets it publish
   `addons.returns.<addon_id>.v1` for those add-ons (`record-return:v1`).
 
-Its NATS client must use the inbox prefix `_INBOX.<identity>`. Any other value
-fails the render. With `nats.certificateAuthorization` on, core also has to
+`addonRecords.consumers` must be a list, and any other value above fails the
+render. The entry's NATS client must use the inbox prefix `_INBOX.<identity>`.
+The chart cannot see the client's setting: a client using another prefix is
+refused by the broker at runtime, because its reply subscription is denied, so
+its JetStream requests time out. With `nats.certificateAuthorization` on, core also has to
 adopt the certificate, like any other client, and removing an entry does not
 revoke a certificate core has already adopted with that entry's permissions:
 revoke the certificate as well.

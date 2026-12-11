@@ -83,12 +83,12 @@ both NATS patterns in the two-element list it is given: `>` matches the rest,
         (printf "$JS.API.STREAM.*.*.%s" $stream)
         (printf "$JS.API.CONSUMER.*.%s" $stream)
         (printf "$JS.API.CONSUMER.*.%s.>" $stream)
-        (printf "$JS.API.CONSUMER.MSG.NEXT.%s.>" $stream)
-        (printf "$JS.API.CONSUMER.DURABLE.CREATE.%s.>" $stream)
-        (printf "$JS.API.CONSUMER.LEADER.STEPDOWN.%s.>" $stream)
+        (printf "$JS.API.CONSUMER.*.*.%s" $stream)
+        (printf "$JS.API.CONSUMER.*.*.%s.>" $stream)
         (printf "$JS.API.DIRECT.GET.%s" $stream)
         (printf "$JS.API.DIRECT.GET.%s.>" $stream)
-        (printf "$JS.ACK.%s.>" $stream)) -}}
+        (printf "$JS.ACK.%s.>" $stream)
+        (printf "$JS.ACK.*.*.%s.>" $stream)) -}}
 {{- end -}}
 {{- $guard = append $guard "addons.returns.>" -}}
 {{- $reservedInboxes := list "_INBOX.serviceradar.>" (printf "%s.>" (include "serviceradar.mediaWorkerNatsInboxPrefix" .)) -}}
@@ -118,15 +118,22 @@ both NATS patterns in the two-element list it is given: `>` matches the rest,
 {{- range $user := $users -}}
   {{- $_ := set $taken $user.user true -}}
 {{- end -}}
+{{- range $cn := list "serviceradar-nats" "serviceradar-cnpg-client" -}}
+  {{- $_ := set $taken (printf "CN=%s%s" $cn $suffix) true -}}
+{{- end -}}
 {{- $records := default (dict) .Values.addonRecords -}}
-{{- range $i, $entry := default (list) $records.consumers -}}
+{{- $consumers := default (list) $records.consumers -}}
+{{- if not (kindIs "slice" $consumers) -}}
+  {{- fail "addonRecords.consumers must be a list" -}}
+{{- end -}}
+{{- range $i, $entry := $consumers -}}
   {{- $identity := $entry.identity -}}
   {{- if not (and (kindIs "string" $identity) (le (len $identity) 64) (regexMatch `^[a-z0-9][a-z0-9-]*$` $identity)) -}}
     {{- fail (printf "addonRecords.consumers[%d].identity %v must be a certificate CN of at most 64 lowercase letters, digits and hyphens" $i $identity) -}}
   {{- end -}}
   {{- $subject := printf "CN=%s%s" $identity $suffix -}}
   {{- if hasKey $taken $subject -}}
-    {{- fail (printf "addonRecords.consumers[%d].identity %q is already a NATS identity of this chart" $i $identity) -}}
+    {{- fail (printf "addonRecords.consumers[%d].identity %q is already a NATS identity or certificate of this chart" $i $identity) -}}
   {{- end -}}
   {{- $_ := set $taken $subject true -}}
   {{- $inbox := printf "_INBOX.%s" $identity -}}
@@ -157,7 +164,8 @@ both NATS patterns in the two-element list it is given: `>` matches the rest,
           (printf "$JS.API.CONSUMER.INFO.ADDON_RECORDS.%s" $consumer)
           (printf "$JS.API.CONSUMER.MSG.NEXT.ADDON_RECORDS.%s" $consumer)
           (printf "$JS.API.CONSUMER.DELETE.ADDON_RECORDS.%s" $consumer)
-          (printf "$JS.ACK.ADDON_RECORDS.%s.>" $consumer)) -}}
+          (printf "$JS.ACK.ADDON_RECORDS.%s.>" $consumer)
+          (printf "$JS.ACK.*.*.ADDON_RECORDS.%s.>" $consumer)) -}}
     {{- if $returns -}}
       {{- $publish = append $publish (printf "addons.returns.%s.v1" $addon) -}}
     {{- end -}}

@@ -55,11 +55,12 @@ subjects. With no entries, only core can read the stream.
   client certificate CN of at most 64 lowercase letters, digits and hyphens. The chart renders its
   static user with the subject template of its own identities, so the deployment's NATS CA issues
   the certificate. With certificate authorization on, core adopts it like any other client. An
-  identity that is not a string, is already a chart identity, appears twice, or whose inbox
+  identity that is not a string, is already a chart identity or another certificate CN the chart
+  issues (`serviceradar-nats`, `serviceradar-cnpg-client`), appears twice, or whose inbox
   `_INBOX.<identity>` overlaps an inbox prefix a built-in identity uses (including core's
   `_INBOX.serviceradar`) fails the render. `addons` must be a non-empty list of add-on ID strings
   of at most 128 characters, and `returns`, when present, a boolean; anything else fails the
-  render. The bounds keep every rendered subject well under core's 512-byte subject limit.
+  render, as does an `addonRecords.consumers` that is not a list. The bounds keep every rendered subject well under core's 512-byte subject limit.
 - **One consumer per add-on.** For each add-on ID an entry may create, inspect, pull from, ack and
   delete one pull consumer named `<identity>_<addon_id>`, created by stream name through the
   filtered `CONSUMER.CREATE` API subject so the broker binds the filter, then bound with consumer
@@ -69,14 +70,17 @@ subjects. With no entries, only core can read the stream.
 - **The guard.** It keeps built-in chart identities from operating on `ADDON_RECORDS` and
   `ADDON_RETURNS` through the JetStream API (creating, deleting, pulling from or acking consumers,
   purging, reading stored messages, managing either stream) and from publishing
-  `addons.returns.>`. The denies name each API shape that addresses one of the two streams: stream
-  operations, consumer operations with one-token and the two-token names (`MSG.NEXT`,
-  `DURABLE.CREATE`, `LEADER.STEPDOWN`), direct gets, and acks. A built-in identity is guarded only
-  when one of its publish allow patterns, literal or wildcard, intersects one of those denies
-  (NATS subject intersection); the others keep their permissions unchanged. The two-token consumer
-  operations are named rather than matched with `*`, because `*` there would also match the
-  stream token of a `CONSUMER.CREATE.<stream>.>` grant on an unrelated stream, as the log
-  collector holds on its rule bucket. Core, the operator tools pod and the legacy
+  `addons.returns.>`. The denies cover each API shape that addresses one of the two streams: stream
+  operations with one- and two-token names, consumer operations with one- and two-token names
+  (`*` and `*.*` before the stream, so `MSG.NEXT`, `DURABLE.CREATE`, `LEADER.STEPDOWN`,
+  `PEER.REMOVE`, `PEER.EVACUATE` and any later two-token operation), direct gets, and both
+  acknowledgement formats (`$JS.ACK.<stream>.>` and the domain- and account-qualified
+  `$JS.ACK.*.*.<stream>.>`). An entry is granted both formats for its own consumer. A built-in
+  identity is guarded only when one of its publish allow patterns, literal or wildcard,
+  intersects one of those denies (NATS subject intersection); the others keep their permissions
+  unchanged. The intersection is syntactic, so the log collector's
+  `CONSUMER.CREATE.<rule bucket stream>.>` grant and the media worker's own-consumer ack grant
+  are guarded too; neither loses an operation it performs. Core, the operator tools pod and the legacy
   organization-wide `O=ServiceRadar` certificate stay unrestricted, as they are for every subject.
   These guarantees cover the chart's static users only.
 - **Known limitations.**

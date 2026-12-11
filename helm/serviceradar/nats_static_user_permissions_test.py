@@ -383,12 +383,16 @@ def addon_stream_reads(stream: str, subject: str) -> tuple[str, ...]:
         f"$JS.API.CONSUMER.MSG.NEXT.{stream}.reader",
         f"$JS.API.CONSUMER.DELETE.{stream}.reader",
         f"$JS.API.CONSUMER.INFO.{stream}.reader",
+        f"$JS.API.CONSUMER.PEER.REMOVE.{stream}.reader",
+        f"$JS.API.CONSUMER.PEER.EVACUATE.{stream}.reader",
         f"$JS.API.DIRECT.GET.{stream}",
         f"$JS.API.DIRECT.GET.{stream}.{subject}",
         f"$JS.API.STREAM.MSG.GET.{stream}",
         f"$JS.API.STREAM.PURGE.{stream}",
         f"$JS.API.STREAM.DELETE.{stream}",
         f"$JS.ACK.{stream}.reader.1.7.7.1700000000000000000.0",
+        # The domain- and account-qualified acknowledgement format.
+        f"$JS.ACK.hub.ACCHASH.{stream}.reader.1.7.7.1700000000000000000.0.Rn4x2",
     )
 
 
