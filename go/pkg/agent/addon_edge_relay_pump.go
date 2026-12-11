@@ -26,7 +26,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/carverauto/serviceradar/go/pkg/edge/edgerecord"
 	"github.com/carverauto/serviceradar/go/pkg/edge/spool"
 	"github.com/carverauto/serviceradar/go/pkg/logger"
 	edgev1 "github.com/carverauto/serviceradar/proto/edge/v1"
@@ -353,15 +352,7 @@ func (p *edgeRelayPump) appendEdgeRelayParts(
 	}
 	for i, part := range parts {
 		rows := int(part.record.GetProjectedRowCount())
-		body, err := edgerecord.CanonicalRecordBytes(part.record)
-		if err != nil {
-			if p.holdRefused {
-				return parts[i:], errors.Join(errEdgeRelayRebuild, err)
-			}
-			p.recordEdgeDrop(edgeDropRefused, rows, err)
-			continue
-		}
-		if err := parts[i].prepared.append(spoolApp, part.record, body); err != nil {
+		if err := parts[i].prepared.append(spoolApp, part.record, nil); err != nil {
 			if err = p.holdRefusal(err, &parts[i]); errors.Is(err, errEdgeRelayRebuild) {
 				return parts[i:], err
 			}
