@@ -42,8 +42,9 @@ client and the producer, as with `StreamMetricFeed`.
   tell a stream ending from a stream being lost.
 - **Bounds.** Each add-on has a queue of 4,096 entries, frames carry at most 256 entries, and at
   most 16 frames are unacked (acks are cumulative; an ack lower than the highest seen, or above the
-  last frame sent, is ignored). Publishing never blocks: when the queue is full the entry is dropped
-  and counted against its stream. The count is queued as a `GAP` entry ahead of that stream's next
+  last frame sent, is ignored). Publishing never blocks: it never waits on an add-on, only for a
+  bounded in-memory update under the feed lock. When the queue is full the entry is dropped and
+  counted against its stream. The count is queued as a `GAP` entry ahead of that stream's next
   entry, or as soon as the queue has room, so it sits where the entries went missing. At most 256
   streams hold a pending drop count per add-on; drops for further streams add to one feed-wide
   overflow count, sent as a `GAP` entry with empty stream identifiers ahead of any later entry. Memory stays bounded and

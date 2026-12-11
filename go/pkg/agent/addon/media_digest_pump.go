@@ -114,7 +114,6 @@ func (f *mediaDigestFeed) runStream(ctx context.Context, stream mediaDigestStrea
 			sent = frame.GetFrameId()
 			inFlight = append(inFlight, newMediaDigestInFlight(sent, unsent))
 			unsent, unsentLossGaps = nil, 0
-			madeProgress = true
 		}
 	}
 }
