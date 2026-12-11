@@ -368,11 +368,15 @@ func (h systemHost) installUnits(ctx context.Context, req AddonSystemdInstallReq
 	if err != nil {
 		return err
 	}
-	privRoot, rollbackPrivCurrent, err := h.materializePrivilegedAddon(req, data, wantSHA)
+	privRoot, rollbackPrivCurrent, commitPrivVersion, err := h.materializePrivilegedAddon(req, data, wantSHA)
 	if err != nil {
 		return err
 	}
-	return h.installMaterializedAddonUnits(ctx, req, privRoot, deviceDropIn, rollbackPrivCurrent)
+	if err := h.installMaterializedAddonUnits(ctx, req, privRoot, deviceDropIn, rollbackPrivCurrent); err != nil {
+		return err
+	}
+	commitPrivVersion()
+	return nil
 }
 
 // validateAddonSystemdInstallRequest validates the request and returns its
@@ -440,30 +444,34 @@ func readVerifiedAddonArtifact(req AddonSystemdInstallRequest) ([]byte, string, 
 	return data, wantSHA, nil
 }
 
-func (h systemHost) materializePrivilegedAddon(req AddonSystemdInstallRequest, data []byte, wantSHA string) (string, func(), error) {
+// materializePrivilegedAddon publishes the verified artifact as the privileged
+// version directory and points current at it. A directory already installed
+// under the same version is kept aside: the returned rollback restores it and
+// the previous current target, and commit discards it once the install holds.
+func (h systemHost) materializePrivilegedAddon(req AddonSystemdInstallRequest, data []byte, wantSHA string) (string, func(), func(), error) {
 	privRoot, err := effectivePrivilegedAddonRoot(req.PrivilegedRoot, req.RuntimeRoot)
 	if err != nil {
-		return "", nil, err
+		return "", nil, nil, err
 	}
 	privAddonDir := filepath.Join(privRoot, req.AddonID)
 	privVersionsDir := filepath.Join(privAddonDir, addonVersionsDir)
 	if err := os.MkdirAll(privVersionsDir, 0o755); err != nil {
-		return "", nil, fmt.Errorf("create privileged addon versions dir: %w", err)
+		return "", nil, nil, fmt.Errorf("create privileged addon versions dir: %w", err)
 	}
 
 	privVersionDir := filepath.Join(privVersionsDir, req.Version)
 	tmpDir, err := os.MkdirTemp(privVersionsDir, ".tmp-extract-*")
 	if err != nil {
-		return "", nil, fmt.Errorf("create temporary extract dir: %w", err)
+		return "", nil, nil, fmt.Errorf("create temporary extract dir: %w", err)
 	}
 	defer func() { _ = os.RemoveAll(tmpDir) }()
 
 	if isGzipArtifact(data) {
 		if err := extractAddonTarball(tmpDir, data, req.BinaryName); err != nil {
-			return "", nil, err
+			return "", nil, nil, err
 		}
 	} else if err := writeAddonBinaryAtomic(filepath.Join(tmpDir, req.BinaryName), data); err != nil {
-		return "", nil, err
+		return "", nil, nil, err
 	}
 
 	if err := writeAddonStageMetadata(tmpDir, addonStageMetadata{
@@ -473,28 +481,72 @@ func (h systemHost) materializePrivilegedAddon(req AddonSystemdInstallRequest, d
 		ArtifactSHA256: wantSHA,
 		Signature:      strings.TrimSpace(req.Signature),
 	}); err != nil {
-		return "", nil, err
+		return "", nil, nil, err
 	}
 
-	_ = os.RemoveAll(privVersionDir)
+	setAside, restoreVersionDir, err := setAsideInstalledVersionDir(privVersionsDir, privVersionDir)
+	if err != nil {
+		return "", nil, nil, err
+	}
 	if err := os.Rename(tmpDir, privVersionDir); err != nil {
-		return "", nil, fmt.Errorf("publish privileged version dir: %w", err)
+		restoreVersionDir()
+		return "", nil, nil, fmt.Errorf("publish privileged version dir: %w", err)
 	}
 
 	prevPrivTarget, hasPrevPriv := readAddonCurrentTarget(privAddonDir)
 	targetRel := filepath.Join(addonVersionsDir, req.Version)
 	if err := switchAddonCurrentSymlink(privAddonDir, targetRel); err != nil {
-		return "", nil, err
+		restoreVersionDir()
+		return "", nil, nil, err
 	}
 	rollbackPrivCurrent := func() {
+		restoreVersionDir()
 		if hasPrevPriv {
 			_ = switchAddonCurrentSymlink(privAddonDir, prevPrivTarget)
 		} else {
 			_ = os.Remove(filepath.Join(privAddonDir, addonCurrentLink))
 		}
 	}
+	commitPrivVersion := func() {
+		if setAside != "" {
+			_ = os.RemoveAll(setAside)
+		}
+	}
 	h.relabelPrivilegedAddonExecutables(privRoot, req.AddonID)
-	return privRoot, rollbackPrivCurrent, nil
+	return privRoot, rollbackPrivCurrent, commitPrivVersion, nil
+}
+
+// setAsideInstalledVersionDir moves an installed version directory into a
+// temporary directory beside it, so a same-version replacement can be undone.
+// It returns that directory ("" when nothing was installed) and a restore
+// function that puts the installed directory back in place of the new one.
+func setAsideInstalledVersionDir(versionsDir, versionDir string) (string, func(), error) {
+	if _, err := os.Lstat(versionDir); errors.Is(err, os.ErrNotExist) {
+		return "", func() {}, nil
+	} else if err != nil {
+		return "", nil, fmt.Errorf("inspect privileged version dir: %w", err)
+	}
+	aside, err := os.MkdirTemp(versionsDir, ".prev-*")
+	if err != nil {
+		return "", nil, fmt.Errorf("create privileged version backup dir: %w", err)
+	}
+	kept := filepath.Join(aside, filepath.Base(versionDir))
+	if err := os.Rename(versionDir, kept); err != nil {
+		_ = os.RemoveAll(aside)
+		return "", nil, fmt.Errorf("set aside privileged version dir: %w", err)
+	}
+	restored := false
+	restore := func() {
+		if restored {
+			return
+		}
+		restored = true
+		_ = os.RemoveAll(versionDir)
+		if err := os.Rename(kept, versionDir); err == nil {
+			_ = os.RemoveAll(aside)
+		}
+	}
+	return aside, restore, nil
 }
 
 type privilegedUnitPayload struct {

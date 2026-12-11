@@ -447,46 +447,82 @@ func TestFailedSystemdInstallLeavesNoActivationRecord(t *testing.T) {
 	}
 }
 
-// A refused device grant leaves the installed artifact in place: a
-// same-version replacement declaring a device whose required group is missing
-// must not publish its binary where the running unit would execute it.
-func TestRefusedDeviceGrantKeepsTheInstalledArtifact(t *testing.T) {
-	fixture := newDeviceInstallFixture(t)
-	install := func(binary string, devices ...string) error {
-		units := map[string][]byte{testDeviceUnit: []byte("[Service]\nExecStart=/bin/true\n")}
-		artifact, sha, sig, key := createTestSignedAddonTarball(t, "serviceradar-ref", map[string][]byte{
-			testDeviceUnit:     units[testDeviceUnit],
-			"serviceradar-ref": []byte(binary),
-		})
-		return fixture.host.installUnits(context.Background(), AddonSystemdInstallRequest{
-			RuntimeRoot:      fixture.root,
-			PrivilegedRoot:   filepath.Join(fixture.root, "privileged"),
-			AddonID:          "ref",
-			Version:          "1.0.0",
-			BinaryName:       "serviceradar-ref",
-			ArtifactPath:     artifact,
-			ArtifactSHA256:   sha,
-			Signature:        sig,
-			SigningPublicKey: key,
-			Units:            []string{testDeviceUnit},
-			Enable:           testDeviceUnit,
-			Devices:          devices,
-		})
+// A refused same-version replacement leaves the installed artifact in place,
+// whether the device grant or the timer target is refused, so the running unit
+// never executes the refused binary.
+func TestRefusedSameVersionReplacementKeepsTheInstalledArtifact(t *testing.T) {
+	const timer = "serviceradar-ref.timer"
+	service := []byte("[Service]\nExecStart=/bin/true\n")
+	cases := map[string]struct {
+		installed   map[string][]byte
+		replacement map[string][]byte
+		enable      string
+		devices     []string
+		want        error
+	}{
+		"missing required group": {
+			installed:   map[string][]byte{testDeviceUnit: service},
+			replacement: map[string][]byte{testDeviceUnit: service},
+			enable:      testDeviceUnit,
+			devices:     []string{testTPMDevice},
+			want:        ErrAddonDeviceGroupMissing,
+		},
+		"unbundled timer target": {
+			installed: map[string][]byte{
+				timer:          []byte("[Timer]\nOnCalendar=hourly\n"),
+				testDeviceUnit: service,
+			},
+			replacement: map[string][]byte{
+				timer:          []byte("[Timer]\nOnCalendar=hourly\nUnit=serviceradar-ref-elsewhere.service\n"),
+				testDeviceUnit: service,
+			},
+			enable:  timer,
+			devices: []string{testPCSCSocket},
+			want:    ErrAddonSystemdEnableNotListed,
+		},
 	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			fixture := newDeviceInstallFixture(t)
+			install := func(units map[string][]byte, binary string, devices []string) error {
+				files := map[string][]byte{"serviceradar-ref": []byte(binary)}
+				names := make([]string, 0, len(units))
+				for unit, data := range units {
+					files[unit] = data
+					names = append(names, unit)
+				}
+				artifact, sha, sig, key := createTestSignedAddonTarball(t, "serviceradar-ref", files)
+				return fixture.host.installUnits(context.Background(), AddonSystemdInstallRequest{
+					RuntimeRoot:      fixture.root,
+					PrivilegedRoot:   filepath.Join(fixture.root, "privileged"),
+					AddonID:          "ref",
+					Version:          "1.0.0",
+					BinaryName:       "serviceradar-ref",
+					ArtifactPath:     artifact,
+					ArtifactSHA256:   sha,
+					Signature:        sig,
+					SigningPublicKey: key,
+					Units:            names,
+					Enable:           tc.enable,
+					Devices:          devices,
+				})
+			}
 
-	const installed = "#!/bin/sh\necho installed\n"
-	if err := install(installed); err != nil {
-		t.Fatalf("install: %v", err)
-	}
-	if err := install("#!/bin/sh\necho replacement\n", testTPMDevice); !errors.Is(err, ErrAddonDeviceGroupMissing) {
-		t.Fatalf("replacement = %v, want the missing tss group refused", err)
-	}
-	got, err := os.ReadFile(filepath.Join(fixture.root, "privileged", "ref", addonCurrentLink, "serviceradar-ref"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(got) != installed {
-		t.Fatalf("current binary = %q, want the installed one kept", got)
+			const installed = "#!/bin/sh\necho installed\n"
+			if err := install(tc.installed, installed, nil); err != nil {
+				t.Fatalf("install: %v", err)
+			}
+			if err := install(tc.replacement, "#!/bin/sh\necho replacement\n", tc.devices); !errors.Is(err, tc.want) {
+				t.Fatalf("replacement = %v, want %v", err, tc.want)
+			}
+			got, err := os.ReadFile(filepath.Join(fixture.root, "privileged", "ref", addonCurrentLink, "serviceradar-ref"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != installed {
+				t.Fatalf("current binary = %q, want the installed one kept", got)
+			}
+		})
 	}
 }
 

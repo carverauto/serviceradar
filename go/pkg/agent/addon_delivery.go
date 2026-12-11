@@ -518,7 +518,7 @@ func (p *PushLoop) addonApplyFailureSnapshot() map[string]addonApplyFailure {
 // addonDeliveryFailureStatuses synthesizes `addon:<id>` status entries (state=unhealthy,
 // last_error=<reason>) for add-ons whose apply/delivery failed when no status entry is
 // present in `existing`, and annotates any existing status entry (such as a still-running
-// previous version) with the failed candidate's desired_version, apply_error,
+// previous version, or the same version whose reinstall was refused) with the failed candidate's desired_version, apply_error,
 // apply_disposition, and apply_observed_at so rollout health gates see candidate install
 // failures without losing the running version's state.
 func (p *PushLoop) addonDeliveryFailureStatuses(existing []*proto.SidecarStatus) []*proto.SidecarStatus {
@@ -544,13 +544,11 @@ func (p *PushLoop) addonDeliveryFailureStatuses(existing []*proto.SidecarStatus)
 	for _, id := range ids {
 		failure := failures[id]
 		if current, ok := existingByName[strings.ToLower("addon:"+id)]; ok {
-			if current.GetVersion() != failure.version || !strings.EqualFold(current.GetState(), string(agentaddon.StateRunning)) {
-				current.DesiredVersion = failure.version
-				current.ApplyError = failure.reason
-				current.ApplyDisposition = failure.disposition
-				if !failure.at.IsZero() {
-					current.ApplyObservedAt = failure.at.UTC().UnixNano()
-				}
+			current.DesiredVersion = failure.version
+			current.ApplyError = failure.reason
+			current.ApplyDisposition = failure.disposition
+			if !failure.at.IsZero() {
+				current.ApplyObservedAt = failure.at.UTC().UnixNano()
 			}
 			continue
 		}

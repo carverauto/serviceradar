@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -174,6 +175,37 @@ func TestAddonDeliveryFailureStatusesEmitsUnhealthy(t *testing.T) {
 	}
 	if existing[0].GetDesiredVersion() != "1.0.0" || existing[0].GetApplyError() == "" || existing[0].GetApplyDisposition() != configSectionDispositionPermanent || existing[0].GetApplyObservedAt() == 0 {
 		t.Fatalf("existing entry was not annotated with candidate failure details: %+v", existing[0])
+	}
+}
+
+// A refused reinstall of the running version, such as a changed device grant,
+// keeps the running state and reports the outstanding failure until it clears.
+func TestAddonDeliveryFailureAnnotatesTheRunningSameVersion(t *testing.T) {
+	srv, _ := statusServer(t, http.StatusOK)
+	pl := newDeliveryTestPushLoop(t)
+	assignment := sidecar404Assignment("ref", srv.URL)
+	assignment.Devices = []string{testTPMDevice}
+	_, _ = pl.applyAddonAssignments(context.Background(), []*proto.AddonAssignmentConfig{assignment})
+
+	existing := []*proto.SidecarStatus{{Name: "addon:ref", State: string(agentaddon.StateRunning), Version: assignment.GetVersion()}}
+	if got := pl.addonDeliveryFailureStatuses(existing); len(got) != 0 {
+		t.Fatalf("expected no duplicate failure status, got %v", got)
+	}
+	if existing[0].GetState() != string(agentaddon.StateRunning) || existing[0].GetVersion() != assignment.GetVersion() {
+		t.Fatalf("running entry was overwritten: %+v", existing[0])
+	}
+	if existing[0].GetDesiredVersion() != assignment.GetVersion() ||
+		!strings.Contains(existing[0].GetApplyError(), ErrAddonDevicesNeedSystemd.Error()) ||
+		existing[0].GetApplyDisposition() != configSectionDispositionPermanent ||
+		existing[0].GetApplyObservedAt() == 0 {
+		t.Fatalf("running entry was not annotated with the refusal: %+v", existing[0])
+	}
+
+	pl.clearAddonDeliveryFailure("ref")
+	cleared := []*proto.SidecarStatus{{Name: "addon:ref", State: string(agentaddon.StateRunning), Version: assignment.GetVersion()}}
+	_ = pl.addonDeliveryFailureStatuses(cleared)
+	if cleared[0].GetApplyError() != "" || cleared[0].GetDesiredVersion() != "" {
+		t.Fatalf("cleared failure still reported: %+v", cleared[0])
 	}
 }
 
