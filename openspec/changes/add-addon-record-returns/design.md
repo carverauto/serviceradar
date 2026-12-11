@@ -1,0 +1,51 @@
+# Design: record returns and consumer identities for native add-ons
+
+## Decisions
+
+### D1. Returns are addressed to one instance
+Records reach NATS with headers naming the agent, the add-on, its version and the instance
+(`add-addon-media-digest-and-record-relay` D3). This change pins the two addressing header
+names, for records and returns alike: `Sr-Agent-Id` (the name core's other projectors already
+use) and `Sr-Addon-Instance`. A return MUST carry the `Sr-Agent-Id` and `Sr-Addon-Instance`
+values of the record it answers. Core refuses returns that lack them, or that name an
+instance that isn't assigned that add-on: it terminates the message and counts it. There is no
+broadcast, so a return never reaches an instance it wasn't meant for.
+
+### D2. Transport
+- **Stream.** `ADDON_RETURNS` is core-owned, file-backed, subjects `addons.returns.*.v1`, with a
+  24-hour default `max_age` and a finite `max_bytes` counted in the render-time budget.
+  `Nats-Msg-Id` set by the publisher deduplicates within the stream window.
+- **Core to agent.** Core consumes `ADDON_RETURNS` and sends each return to the addressed agent
+  as a control-channel message. It acks the stream message only after the agent confirms
+  delivery to the add-on. If the agent is offline, the return waits in the stream until the
+  agent reconnects or `max_age` expires.
+- **Agent to add-on.** `StreamRecordReturns(stream RecordReturnAck) returns (stream
+  RecordReturnFrame)`. The agent is the client and the producer, as with `StreamMetricFeed`. A
+  frame carries `return_id` (the `Nats-Msg-Id`), `addon_id`, `instance` and the payload bytes.
+  The add-on acks by `return_id`.
+- **Bounds.** A return payload is at most 64 KiB. The agent keeps at most a fixed number of
+  unacked returns per add-on instance; past that it stops pulling from core, which leaves the
+  backlog in the stream. Returns never share a queue with relayed records or media digests, so a
+  slow return consumer can't delay either.
+
+### D3. Ordering and duplicates
+Returns for one instance are delivered in stream order. Delivery is at least once: an add-on
+MUST tolerate a repeated `return_id`, for example after an agent restart between delivery and
+ack.
+
+### D4. Consumer identities and grants
+An `addonRecords.consumers` entry gains:
+- `identity`: an mTLS client certificate CN. The chart renders a static NATS user for it,
+  verified by the existing NATS TLS configuration.
+- `returns`: when `true`, the identity may publish on `addons.returns.<addon_id>.v1` for each
+  add-on ID in its entry, and nowhere else under `addons.returns.>`.
+
+Entries without `identity` keep today's meaning, an existing NATS user given consume grants.
+
+## Risks / Trade-offs
+
+- **A consumer can address any instance of its add-on.** The grant is scoped per add-on ID, not
+  per instance. Instances are expected to authenticate the payloads they act on, as they already
+  do for any input they trust.
+- **Return latency depends on the control channel.** Returns are meant for acknowledgements and
+  small exchanges, not bulk data; the 64 KiB cap reflects that.
