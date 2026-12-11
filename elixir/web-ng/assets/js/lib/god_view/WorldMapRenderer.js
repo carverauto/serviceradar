@@ -287,9 +287,11 @@ export default class WorldMapRenderer {
     this.pendingDetail?.handlers.get(name)?.(payload)
     if (name === "god_view:set_topology_layers") {
       this.inferred = payload.layers?.inferred === true
+      const wasOverview = !this.detailRenderer && this.atOverview()
       this.horizonEgressEnabled = payload.layers?.horizon_egress === true
       const layerToggled = this.cache.setExternalLayer(this.horizonEgressEnabled)
       if (layerToggled) {
+        if (wasOverview) this.setView(this.overviewView())
         this.watchSignature = null
         this.overlays.setVisible([])
         this.scheduleWatch()
@@ -344,8 +346,20 @@ export default class WorldMapRenderer {
     } finally {this.polling = false}
   }
 
+  atOverview() {
+    if (!this.cache.manifest || !this.viewState?.target) return false
+    const {target, zoom} = this.overviewView()
+    // Shared URLs round the zoom and center. Allow a pixel of projection drift.
+    return Math.abs(this.viewState.zoom - zoom) < 0.01 &&
+      target.slice(0, 2).every((value, axis) => Math.abs(value - this.viewState.target[axis]) * 2 ** zoom <= 1)
+  }
+
   overviewView() {
-    const bounds = this.cache.manifest?.bounds
+    // The manifest bounds only cover internal devices. External peers occupy
+    // separate cells anywhere in the world, including beyond those bounds.
+    const bounds = this.horizonEgressEnabled
+      ? [[0, 0], [WORLD_EXTENT, WORLD_EXTENT]]
+      : this.cache.manifest?.bounds
     if (!bounds) return {target: [256, 256, 0], zoom: Math.min(0, Math.max(-2, Math.log2(Math.max(128, Math.min(this.el.clientWidth, this.el.clientHeight) - 100) / WORLD_TILE_SIZE)))}
     const scale = WORLD_TILE_SIZE / WORLD_EXTENT
     const width = Math.max(2, (bounds[1][0] - bounds[0][0]) * scale)
