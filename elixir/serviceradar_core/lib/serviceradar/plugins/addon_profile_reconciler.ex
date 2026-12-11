@@ -12,6 +12,7 @@ defmodule ServiceRadar.Plugins.AddonProfileReconciler do
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.AgentConfig.WarningLedger
   alias ServiceRadar.Plugins.AddonAssignment
+  alias ServiceRadar.Plugins.AddonRequirements
   alias ServiceRadar.Plugins.AddonRolloutArtifact
   alias ServiceRadar.Plugins.MapUtils
   alias ServiceRadar.Plugins.SRQLInputResolver
@@ -767,16 +768,9 @@ defmodule ServiceRadar.Plugins.AddonProfileReconciler do
     actual = row |> target_agent_capabilities() |> MapSet.new()
 
     profile
-    |> required_agent_capabilities()
+    |> package_requires()
+    |> AddonRequirements.agent_capabilities()
     |> Enum.reject(&MapSet.member?(actual, &1))
-  end
-
-  defp required_agent_capabilities(profile) do
-    requires = package_requires(profile)
-
-    direct = ValueUtils.list_value(requires, [:agent_capabilities, "agent_capabilities"]) || []
-
-    Enum.map(direct, &to_string/1)
   end
 
   defp target_agent_capabilities(row) when is_map(row) do

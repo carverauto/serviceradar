@@ -22,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -50,13 +51,8 @@ func newDeviceInstallFixture(t *testing.T, groups ...string) deviceInstallFixtur
 	}
 	host := fixtureSystemHost(unitDir)
 	host.systemctlPath = installMockSystemctl(t, t.TempDir())
-	host.groupExists = func(name string) bool {
-		for _, group := range groups {
-			if group == name {
-				return true
-			}
-		}
-		return false
+	host.groupExists = func(name string) (bool, error) {
+		return slices.Contains(groups, name), nil
 	}
 	return deviceInstallFixture{root: root, unitDir: unitDir, host: host}
 }
@@ -372,5 +368,76 @@ func TestLocalAddonOverrideKeepsDownloadRequestForThePushedArtifact(t *testing.T
 				t.Fatalf("download request kept = %v, want %v", kept, tc.keep)
 			}
 		})
+	}
+}
+
+// An install that may change the device grant first drops the record of the
+// previous one, so a failed install cannot leave a record that matches a later
+// assignment while the host still carries a different grant.
+func TestFailedSystemdInstallLeavesNoActivationRecord(t *testing.T) {
+	const version = "1.1.0"
+	runtimeRoot := stageSystemdAddonFixture(t, map[string][]string{version: {netprobeTestUnit}})
+	versionDir := filepath.Join(resolveAddonArtifactRoot(runtimeRoot), netprobeTestAddonID, addonVersionsDir, version)
+	sha := sha256Hex([]byte("netprobe-1.1.0"))
+	if err := writeAddonSystemdActivationMetadata(versionDir, addonSystemdActivationMetadata{
+		AddonID: netprobeTestAddonID, Version: version, BinaryName: "serviceradar-netprobe",
+		ArtifactSHA256: sha, Units: []string{netprobeTestUnit}, Enable: netprobeTestUnit,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	failInstall := func(context.Context, AddonSystemdInstallRequest) error { return errTestUpdaterFailed }
+	err := newSystemdAddonPushLoop(t).reconcileStagedSystemdUnits(
+		context.Background(),
+		&proto.AddonAssignmentConfig{AddonId: netprobeTestAddonID, Version: version, ArtifactSha256: sha, Devices: []string{testTPMDevice}},
+		addonSupervisionSystemdService,
+		runtimeRoot,
+		filepath.Join(addonVersionsDir, version),
+		failInstall,
+	)
+	if err == nil {
+		t.Fatal("reconcile succeeded with a failing updater")
+	}
+	if systemdAddonActivationCurrent(versionDir, version, "serviceradar-netprobe", sha, "", "", []string{netprobeTestUnit}, nil) {
+		t.Fatal("the previous activation record survived a failed install that changed the grant")
+	}
+}
+
+var (
+	errGroupDatabaseUnavailable = errors.New("group database unavailable")
+	errTestUpdaterFailed        = errors.New("updater failed")
+)
+
+// A group lookup that fails, rather than reporting the group unknown, is
+// retried: it neither refuses the TPM permanently nor grants PC/SC without
+// the group.
+func TestDeviceGroupLookupFailureIsRetryable(t *testing.T) {
+	for _, device := range []string{testTPMDevice, testPCSCSocket} {
+		t.Run(device, func(t *testing.T) {
+			fixture := newDeviceInstallFixture(t)
+			fixture.host.groupExists = func(string) (bool, error) { return false, errGroupDatabaseUnavailable }
+			err := fixture.install(t, "1.0.0", device)
+			if !errors.Is(err, errGroupDatabaseUnavailable) || IsPermanentAddonInstallError(err) {
+				t.Fatalf("install = %v, want a retryable lookup failure", err)
+			}
+			if got := fixture.deviceDirectives(t); got != nil {
+				t.Fatalf("device drop-in written despite the failed lookup: %v", got)
+			}
+		})
+	}
+}
+
+// A timer that is neither started now nor granted devices is installed without
+// resolving its target, as before device grants existed.
+func TestTimerWithoutDevicesDoesNotNeedABundledTarget(t *testing.T) {
+	fixture := newDeviceInstallFixture(t)
+	units := map[string][]byte{
+		"serviceradar-ref.timer": []byte("[Timer]\nOnCalendar=hourly\nUnit=serviceradar-ref-elsewhere.service\n"),
+	}
+	if err := fixture.installBundle(t, "1.0.0", units, "serviceradar-ref.timer", nil); err != nil {
+		t.Fatalf("install: %v", err)
+	}
+	if err := fixture.installBundle(t, "1.0.1", units, "serviceradar-ref.timer", []string{testPCSCSocket}); !errors.Is(err, ErrAddonSystemdEnableNotListed) {
+		t.Fatalf("install with devices = %v, want the unbundled timer target refused", err)
 	}
 }

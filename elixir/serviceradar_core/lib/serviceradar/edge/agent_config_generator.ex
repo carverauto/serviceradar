@@ -72,6 +72,7 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
   alias ServiceRadar.Monitoring.ServiceCheck
   alias ServiceRadar.Plugins.AddonAssignment
   alias ServiceRadar.Plugins.AddonPackage
+  alias ServiceRadar.Plugins.AddonRequirements
   alias ServiceRadar.Plugins.AddonRolloutArtifact
   alias ServiceRadar.Plugins.AssignmentOwner
   alias ServiceRadar.Plugins.ConfigSchema
@@ -100,7 +101,6 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
   @delivered_instance_collector_key :agent_config_deferred_instance_deliveries
   @required_addons_config_key :required_agent_addons
   @default_required_addon_ids ["otel-collector"]
-  @addon_devices_capability "addon_devices"
   @controller_secret_schema %{
     "properties" => %{
       "api_token_secret_ref" => %{"secretRef" => true}
@@ -1073,7 +1073,7 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
       assignment_id: Keyword.get(opts, :assignment_id),
       capabilities: effective_addon_capabilities(package),
       os_capabilities: addon_os_capabilities(package),
-      devices: package |> addon_devices() |> elem(1),
+      devices: package.requires |> AddonRequirements.devices() |> elem(1),
       resources: normalize_map(package.resources),
       delivery: package.delivery,
       supervision: package.supervision,
@@ -1096,7 +1096,7 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
       missing_required_agent_capabilities(package, profile.capabilities)
 
     cond do
-      addon_devices(package) == :error ->
+      AddonRequirements.devices(package.requires) == :error ->
         Logger.warning(
           "Skipping addon assignment #{assignment.id}: package #{package.id} declares malformed requires.devices"
         )
@@ -1153,7 +1153,7 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
       missing_required_agent_capabilities(package, profile.capabilities)
 
     cond do
-      addon_devices(package) == :error ->
+      AddonRequirements.devices(package.requires) == :error ->
         Logger.warning(
           "Skipping required add-on #{package.addon_id}: package #{package.id} declares malformed requires.devices"
         )
@@ -1289,25 +1289,10 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
   defp missing_required_agent_capabilities(%AddonPackage{} = package, agent_capabilities) do
     actual = agent_capabilities |> normalize_string_list() |> MapSet.new()
 
-    package
-    |> required_agent_capabilities()
+    package.requires
+    |> AddonRequirements.agent_capabilities()
     |> Enum.reject(&MapSet.member?(actual, &1))
   end
-
-  defp required_agent_capabilities(%AddonPackage{requires: requires} = package)
-       when is_map(requires) do
-    declared =
-      requires
-      |> fetch_map_value(:agent_capabilities, [])
-      |> normalize_string_list()
-
-    case addon_devices(package) do
-      {:ok, [_ | _]} -> Enum.uniq(declared ++ [@addon_devices_capability])
-      _ -> declared
-    end
-  end
-
-  defp required_agent_capabilities(_package), do: []
 
   defp version_requirement_satisfied?(agent_version, requirement)
        when is_binary(agent_version) and is_binary(requirement) do
@@ -1371,30 +1356,6 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
   end
 
   defp addon_os_capabilities(_), do: []
-
-  # Host devices the manifest declares under `requires.devices`, which the agent
-  # grants to a systemd unit against its own allowlist. Wholly blank entries are
-  # dropped; every other path is kept verbatim so the agent matches it exactly.
-  # `:error` when the stored value is present but is not a list of absolute paths.
-  defp addon_devices(%AddonPackage{requires: requires}) when is_map(requires) do
-    if Map.has_key?(requires, :devices) or Map.has_key?(requires, "devices") do
-      requires |> fetch_map_value(:devices) |> stored_devices()
-    else
-      {:ok, []}
-    end
-  end
-
-  defp addon_devices(_package), do: {:ok, []}
-
-  defp stored_devices(list) when is_list(list) do
-    declared = Enum.reject(list, &(is_binary(&1) and String.trim(&1) == ""))
-
-    if Enum.all?(declared, &(is_binary(&1) and String.starts_with?(&1, "/"))),
-      do: {:ok, declared},
-      else: :error
-  end
-
-  defp stored_devices(_value), do: :error
 
   defp addon_binary_path(%AddonPackage{binary: binary, install_path: install_path})
        when is_binary(binary) and binary != "" do

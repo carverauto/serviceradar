@@ -1109,6 +1109,10 @@ func (p *PushLoop) reconcileStagedSystemdUnits(
 		RunTimerNow:       runTimerNow,
 		StateSnapshotPath: addonStateRollbackPath(runtimeRoot, a.GetAddonId()),
 	}
+	if err := os.Remove(filepath.Join(versionDir, addonSystemdActivationMetaFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		rollback("could not clear the previous activation record; not applied", err)
+		return fmt.Errorf("clear addon systemd activation metadata: %w", err)
+	}
 	if err := install(ctx, req); err != nil {
 		rollback("failed to install systemd add-on units; rolled back", err)
 		return err

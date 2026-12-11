@@ -57,9 +57,13 @@ Implementation details:
   paths; an explicit `null` is refused, unlike an omitted field. A stored package whose value is
   malformed anyway (null, a non-list, or a non-blank relative path) makes only that assignment
   undeliverable.
-- Agents advertise the `addon_devices` capability where they can host native add-ons. Core does
-  not deliver a package that declares devices to an agent without it, because an older agent
-  ignores field 19 and would run the add-on without the grant or the systemd requirement.
+- Agents advertise the `addon_devices` capability only when the installed agent-updater accepts
+  `--addon-devices`, probed separately from general systemd support: an updater that predates the
+  flag still installs add-ons that declare no devices, and a device-flag refusal does not mark it
+  unsupported. A package that declares devices implicitly requires `addon_devices`, and core reads
+  that requirement through one function at profile selection, rollout selection and config
+  generation, so an agent without it is never targeted. An older agent ignores field 19 and would
+  run the add-on without the grant or the systemd requirement.
 - The root-owned updater writes a drop-in for the unit whose processes open the devices: the
   enabled service, or for a timer add-on the bundled service the timer starts. It holds
   `DevicePolicy=closed`, one `DeviceAllow=<node> rw` per device node, and `SupplementaryGroups=`.
@@ -67,9 +71,11 @@ Implementation details:
   unit with `PrivateDevices=true` (as the add-on template sets); the device cgroup still confines
   access, and the leading `-` tolerates a host without the node.
   `tss` is required for the TPM, so a host without it refuses activation. The PC/SC group (`pcscd`) is added only when the
-  host has it, because pcsc-lite usually authorizes clients through polkit instead.
-- The timer's target service is resolved once from the signed timer unit and used both to start
-  it and to grant it devices.
+  host has it, because pcsc-lite usually authorizes clients through polkit instead. Only an
+  unknown-group result means a group is absent; any other lookup failure is a retryable install
+  error.
+- The timer's target service is resolved once from the signed timer unit, and only when the timer
+  is started immediately or granted devices; the same service is used for both.
 - The agent owns the drop-in filename across the whole bundle. Every install writes it on the unit
   that opens the devices and removes it from every other bundled unit, so withdrawing a device, or
   moving a timer to another service, withdraws the former grant. Each changed drop-in directory is
@@ -81,8 +87,11 @@ Implementation details:
   activation is current only when that list equals the assignment's. A same-version package
   replacement that changes devices is therefore reinstalled, adding or withdrawing the drop-in. A
   record written before the field existed reads as no devices, so existing installs without
-  devices are not reinstalled. The permanent-failure key also includes the normalized device list,
-  as it does `os_capabilities`.
+  devices are not reinstalled. The record is removed before the updater runs and rewritten only
+  after it succeeds, so a failed install or record write cannot leave a record that matches a
+  later assignment. The permanent-failure key and the delivery backoff key include the device list
+  JSON-encoded, so list boundaries are unambiguous, and the delivery key also includes supervision,
+  so a corrected sidecar assignment is retried at once.
 - An add-on that declares nothing gets no device drop-in. The agent does not impose
   `DevicePolicy=closed` on units that predate this field.
 - Only a systemd unit can be granted a device. An add-on with another supervision model that

@@ -66,7 +66,7 @@ type systemHost struct {
 	unitDir       string
 	// groupExists reports whether a group exists on the host; device grants
 	// name supplementary groups that systemd refuses to start without.
-	groupExists func(name string) bool
+	groupExists func(name string) (bool, error)
 }
 
 // trustedSystemHost is the production host: the fixed system tool paths and
@@ -505,8 +505,9 @@ func (h systemHost) installMaterializedAddonUnits(ctx context.Context, req Addon
 }
 
 // loadPrivilegedUnitPayloads reads the bundle's verified unit files and, for an
-// enabled timer, resolves the bundled service it starts. That one service is
-// both the timer's activation target and the unit granted the declared devices.
+// enabled timer that is started now or granted devices, resolves the bundled
+// service it starts. That one service is both the timer's activation target and
+// the unit granted the declared devices.
 func (h systemHost) loadPrivilegedUnitPayloads(ctx context.Context, req AddonSystemdInstallRequest, privRoot, enable string, rollbackPrivCurrent func()) ([]privilegedUnitPayload, string, error) {
 	type privUnit struct{ name, src string }
 	resolved := make([]privUnit, 0, len(req.Units))
@@ -524,6 +525,8 @@ func (h systemHost) loadPrivilegedUnitPayloads(ctx context.Context, req AddonSys
 		return nil, "", ErrAddonSystemdTimerRequiresTimer
 	}
 
+	resolveTimer := strings.HasSuffix(enable, ".timer") &&
+		(req.RunTimerNow || len(declaredAddonDevices(req.Devices)) > 0)
 	timerService := ""
 	staged := make([]privilegedUnitPayload, 0, len(resolved))
 	for _, u := range resolved {
@@ -536,7 +539,7 @@ func (h systemHost) loadPrivilegedUnitPayloads(ctx context.Context, req AddonSys
 			rollbackPrivCurrent()
 			return nil, "", err
 		}
-		if u.name == enable && strings.HasSuffix(enable, ".timer") {
+		if resolveTimer && u.name == enable {
 			if timerService, err = timerUnitService(data, enable, req.Units); err != nil {
 				rollbackPrivCurrent()
 				return nil, "", err

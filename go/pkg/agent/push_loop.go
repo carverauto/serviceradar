@@ -206,10 +206,9 @@ type PushLoop struct {
 	managedLocalNATSRunning atomic.Bool //nolint:unused,nolintlint // used on linux only
 
 	hostNetworkVisibilitySupported func() bool
-	systemdUpdaterSupportedFunc    func() (bool, bool)
+	systemdUpdaterSupportedFunc    func() systemdUpdaterSupport
 	systemdUpdaterProbeMu          sync.Mutex
-	systemdUpdaterSupported        bool
-	systemdUpdaterProbed           bool
+	systemdUpdaterProbe            systemdUpdaterSupport
 	uninstallSystemdAddonUnits     func(context.Context, []string) error
 	hostInventory                  func() []hostInterface
 	hostTLSFingerprints            func() []*proto.HostTlsFingerprint

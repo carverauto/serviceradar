@@ -20,6 +20,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -182,9 +183,9 @@ func gatewayArtifactStatusCode(err error) (int, bool) {
 
 // addonDeliveryAttemptKey identifies a single (addon, artifact, config) delivery target
 // so the backoff only suppresses re-attempts of the SAME broken artifact. Any change to
-// the assigned version, artifact sha256, object key, or config resets the key and the
-// next reconcile retries immediately — the operator re-pushing or re-building the add-on
-// must not be throttled.
+// the assigned version, artifact sha256, object key, config, supervision, or declared
+// devices resets the key and the next reconcile retries immediately — the operator
+// re-pushing, re-building, or correcting the add-on must not be throttled.
 func addonDeliveryAttemptKey(a *proto.AddonAssignmentConfig) string {
 	return strings.Join([]string{
 		strings.TrimSpace(a.GetAddonId()),
@@ -192,7 +193,17 @@ func addonDeliveryAttemptKey(a *proto.AddonAssignmentConfig) string {
 		strings.ToLower(strings.TrimSpace(a.GetArtifactSha256())),
 		strings.TrimSpace(a.GetArtifactObjectKey()),
 		addonAssignmentConfigSHA256(a.GetConfigJson()),
+		strings.TrimSpace(a.GetSupervision()),
+		addonDevicesKey(a.GetDevices()),
 	}, "|")
+}
+
+// addonDevicesKey encodes the declared devices with unambiguous element
+// boundaries, so a single path containing a separator never collides with the
+// list of paths it resembles.
+func addonDevicesKey(devices []string) string {
+	encoded, _ := json.Marshal(declaredAddonDevices(devices))
+	return string(encoded)
 }
 
 // addonDeliveryFailure records the last permanent delivery failure for an add-on so it
@@ -361,7 +372,7 @@ func (p *PushLoop) systemdInstallAttemptKey(a *proto.AddonAssignmentConfig, supe
 		strings.TrimSpace(supervision),
 		addonAssignmentConfigSHA256(a.GetConfigJson()),
 		strings.Join(caps, ","),
-		strings.Join(declaredAddonDevices(a.GetDevices()), ","),
+		addonDevicesKey(a.GetDevices()),
 		hex.EncodeToString(resSum[:]),
 		statFileIdentity(p.systemdUpdaterPath()),
 	}, "|")

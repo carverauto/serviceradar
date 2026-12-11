@@ -112,8 +112,9 @@ func normalizeAddonDevices(devices []string) ([]string, error) {
 // renderSystemdDeviceDropIn renders the [Service] drop-in granting exactly the
 // declared devices. groupExists reports whether a host group exists; optional
 // groups that do not exist are left out, since systemd refuses to start a unit
-// naming an unknown supplementary group.
-func renderSystemdDeviceDropIn(devices []string, groupExists func(string) bool) (string, error) {
+// naming an unknown supplementary group. A failed lookup is returned as is, so
+// the install is retried rather than refused or granted without the group.
+func renderSystemdDeviceDropIn(devices []string, groupExists func(string) (bool, error)) (string, error) {
 	normalized, err := normalizeAddonDevices(devices)
 	if err != nil {
 		return "", err
@@ -134,7 +135,11 @@ func renderSystemdDeviceDropIn(devices []string, groupExists func(string) bool) 
 		if grant.group == "" {
 			continue
 		}
-		if !groupExists(grant.group) {
+		exists, err := groupExists(grant.group)
+		if err != nil {
+			return "", fmt.Errorf("look up group %q for %s: %w", grant.group, device, err)
+		}
+		if !exists {
 			if grant.groupRequired {
 				return "", fmt.Errorf("%w: %s needs group %q", ErrAddonDeviceGroupMissing, device, grant.group)
 			}
@@ -148,9 +153,19 @@ func renderSystemdDeviceDropIn(devices []string, groupExists func(string) bool) 
 	return b.String(), nil
 }
 
-func hostGroupExists(name string) bool {
+// hostGroupExists reports whether a host group exists. Only an unknown-group
+// result means it does not; any other lookup failure is an error.
+func hostGroupExists(name string) (bool, error) {
 	_, err := user.LookupGroup(name)
-	return err == nil
+	var unknown user.UnknownGroupError
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.As(err, &unknown):
+		return false, nil
+	default:
+		return false, err
+	}
 }
 
 // syncSystemdDeviceDropIns makes deviceUnit the only unit in the bundle that

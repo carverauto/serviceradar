@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -369,8 +370,8 @@ func TestSystemdAddonUpdaterCapabilityAdvertisement(t *testing.T) {
 		30*time.Second,
 		logger.NewTestLogger(),
 	)
-	pl.systemdUpdaterSupportedFunc = func() (bool, bool) {
-		return true, false
+	pl.systemdUpdaterSupportedFunc = func() systemdUpdaterSupport {
+		return systemdUpdaterSupport{probed: true}
 	}
 
 	caps := pl.getAgentCapabilities(pl.server.config)
@@ -382,6 +383,32 @@ func TestSystemdAddonUpdaterCapabilityAdvertisement(t *testing.T) {
 	}
 	if !foundUnavailable {
 		t.Fatalf("expected %q in capabilities %v", capabilityAddonSystemdUpdaterUnavailable, caps)
+	}
+}
+
+// addon_devices is advertised only when the installed updater accepts
+// --addon-devices; an updater that predates it still installs other add-ons.
+func TestAddonDevicesCapabilityFollowsTheUpdater(t *testing.T) {
+	for name, tc := range map[string]struct {
+		support                  systemdUpdaterSupport
+		wantUpdater, wantDevices bool
+	}{
+		"updater with device support":    {systemdUpdaterSupport{probed: true, supported: true, devices: true}, true, true},
+		"updater without device support": {systemdUpdaterSupport{probed: true, supported: true}, true, false},
+		"no systemd updater":             {systemdUpdaterSupport{probed: true, devices: true}, false, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			pl := NewPushLoop(&Server{config: &ServerConfig{AgentID: "agent-devices-cap"}}, nil, 30*time.Second, logger.NewTestLogger())
+			pl.systemdUpdaterSupportedFunc = func() systemdUpdaterSupport { return tc.support }
+
+			caps := pl.getAgentCapabilities(pl.server.config)
+			if got := slices.Contains(caps, "addon.systemd.updater"); got != tc.wantUpdater {
+				t.Fatalf("systemd updater advertised = %v, want %v: %v", got, tc.wantUpdater, caps)
+			}
+			if got := slices.Contains(caps, "addon_devices"); got != tc.wantDevices {
+				t.Fatalf("addon_devices advertised = %v, want %v: %v", got, tc.wantDevices, caps)
+			}
+		})
 	}
 }
 

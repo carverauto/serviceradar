@@ -20,6 +20,7 @@ defmodule ServiceRadar.Plugins.AddonRolloutArtifact do
   alias ServiceRadar.Plugins.AddonPackage
   alias ServiceRadar.Plugins.AddonProfile
   alias ServiceRadar.Plugins.AddonProfileOps
+  alias ServiceRadar.Plugins.AddonRequirements
   alias ServiceRadar.Plugins.AddonRollout
   alias ServiceRadar.Plugins.AddonRolloutEligibility, as: Eligibility
   alias ServiceRadar.Plugins.AddonRolloutPolicy
@@ -887,8 +888,7 @@ defmodule ServiceRadar.Plugins.AddonRolloutArtifact do
     actual = agent |> value(:capabilities, []) |> normalize_strings() |> MapSet.new()
 
     package.requires
-    |> value(:agent_capabilities, [])
-    |> normalize_strings()
+    |> AddonRequirements.agent_capabilities()
     |> Enum.reject(&MapSet.member?(actual, &1))
   end
 

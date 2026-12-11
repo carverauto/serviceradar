@@ -195,13 +195,7 @@ func (p *PushLoop) buildAgentCapabilityGatewayStatus(
 		p.remoteAccessRDPAdapterPath(),
 		p.socketProbe(),
 	)
-	if probed, supported := p.probeSystemdAddonUpdater(); probed {
-		if supported {
-			capabilities = append(capabilities, capabilityAddonSystemdUpdater)
-		} else {
-			capabilities = append(capabilities, capabilityAddonSystemdUpdaterUnavailable)
-		}
-	}
+	capabilities = append(capabilities, p.probeSystemdAddonUpdater().capabilities()...)
 	capabilities = append(capabilities, addonCapabilities(addonStatuses)...)
 
 	resp := buildAgentCapabilityStatusResponseWithConfigSections(
@@ -372,39 +366,67 @@ func knownSidecarState(state string) bool {
 	}
 }
 
-func (p *PushLoop) probeSystemdAddonUpdater() (bool, bool) {
+// systemdUpdaterSupport is what the installed agent-updater can do for
+// systemd-supervised add-ons. devices is probed separately: an updater that
+// predates --addon-devices still installs add-ons that declare none.
+type systemdUpdaterSupport struct {
+	probed    bool
+	supported bool
+	devices   bool
+}
+
+// capabilities is the advertisement for this support: nothing until probed.
+func (s systemdUpdaterSupport) capabilities() []string {
+	switch {
+	case !s.probed:
+		return nil
+	case !s.supported:
+		return []string{capabilityAddonSystemdUpdaterUnavailable}
+	case s.devices:
+		return []string{capabilityAddonSystemdUpdater, capabilityAddonDevices}
+	default:
+		return []string{capabilityAddonSystemdUpdater}
+	}
+}
+
+func (p *PushLoop) probeSystemdAddonUpdater() systemdUpdaterSupport {
 	if p == nil {
-		return false, false
+		return systemdUpdaterSupport{}
 	}
 	if p.systemdUpdaterSupportedFunc != nil {
 		return p.systemdUpdaterSupportedFunc()
 	}
+	devicesRefused := false
 	for _, failure := range p.addonDeliveryFailureSnapshot() {
-		if strings.Contains(failure.reason, errReleaseUpdaterFlagUnsupported.Error()) {
-			return true, false
+		if !strings.Contains(failure.reason, errReleaseUpdaterFlagUnsupported.Error()) {
+			continue
 		}
+		if strings.Contains(failure.reason, "--"+updaterflags.AddonDevices) {
+			devicesRefused = true
+			continue
+		}
+		return systemdUpdaterSupport{probed: true}
 	}
 	if !runtimeSupportsNativeAddonHosting() {
-		return false, false
+		return systemdUpdaterSupport{}
 	}
 
 	p.systemdUpdaterProbeMu.Lock()
 	defer p.systemdUpdaterProbeMu.Unlock()
-	if p.systemdUpdaterProbed {
-		return true, p.systemdUpdaterSupported
+	if !p.systemdUpdaterProbe.probed {
+		_, err := ValidatedPrivilegedAgentUpdaterPath(updaterflags.AddonVersion, updaterflags.AddonBinary)
+		switch {
+		case err == nil:
+			_, devicesErr := ValidatedPrivilegedAgentUpdaterPath(updaterflags.AddonDevices)
+			p.systemdUpdaterProbe = systemdUpdaterSupport{probed: true, supported: true, devices: devicesErr == nil}
+		case errors.Is(err, errReleaseUpdaterFlagUnsupported):
+			p.systemdUpdaterProbe = systemdUpdaterSupport{probed: true}
+		}
 	}
 
-	_, err := ValidatedPrivilegedAgentUpdaterPath(updaterflags.AddonVersion, updaterflags.AddonBinary)
-	switch {
-	case err == nil:
-		p.systemdUpdaterProbed = true
-		p.systemdUpdaterSupported = true
-	case errors.Is(err, errReleaseUpdaterFlagUnsupported):
-		p.systemdUpdaterProbed = true
-		p.systemdUpdaterSupported = false
-	}
-
-	return p.systemdUpdaterProbed, p.systemdUpdaterSupported
+	support := p.systemdUpdaterProbe
+	support.devices = support.devices && !devicesRefused
+	return support
 }
 
 func sidecarStatusesForStatus(provider sidecarStatusProvider) []*proto.SidecarStatus {
@@ -440,13 +462,7 @@ func (p *PushLoop) getAgentCapabilities(cfg *ServerConfig) []string {
 	p.server.mu.RUnlock()
 
 	capabilities := getAgentCapabilitiesForSidecars(cfg, sidecarStatusesForStatus(sidecarStatus), false, p.socketProbe())
-	if probed, supported := p.probeSystemdAddonUpdater(); probed {
-		if supported {
-			capabilities = append(capabilities, capabilityAddonSystemdUpdater)
-		} else {
-			capabilities = append(capabilities, capabilityAddonSystemdUpdaterUnavailable)
-		}
-	}
+	capabilities = append(capabilities, p.probeSystemdAddonUpdater().capabilities()...)
 
 	return capabilities
 }
@@ -659,7 +675,7 @@ func agentCapabilities(options agentCapabilityOptions) []string {
 	// rollout target sets for systemd add-ons where it can never report health. It
 	// still runs agent-sidecar add-ons, which the control plane keeps targeting.
 	if options.nativeAddonHost {
-		capabilities = append(capabilities, capabilityAddonNativeHost, capabilityAddonDevices)
+		capabilities = append(capabilities, capabilityAddonNativeHost)
 	} else {
 		capabilities = append(capabilities, capabilityAddonNativeHostUnavailable)
 	}
