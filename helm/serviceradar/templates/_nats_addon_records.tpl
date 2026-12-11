@@ -122,7 +122,10 @@ both NATS patterns in the two-element list it is given: `>` matches the rest,
   {{- $_ := set $taken (printf "CN=%s%s" $cn $suffix) true -}}
 {{- end -}}
 {{- $records := default (dict) .Values.addonRecords -}}
-{{- $consumers := default (list) $records.consumers -}}
+{{- $consumers := $records.consumers -}}
+{{- if kindIs "invalid" $consumers -}}
+  {{- $consumers = list -}}
+{{- end -}}
 {{- if not (kindIs "slice" $consumers) -}}
   {{- fail "addonRecords.consumers must be a list" -}}
 {{- end -}}

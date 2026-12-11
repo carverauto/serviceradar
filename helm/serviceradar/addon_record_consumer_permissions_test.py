@@ -105,11 +105,22 @@ class ConsumerEntryTest(unittest.TestCase):
 
 class ConsumerEntryValidationTest(unittest.TestCase):
     def test_consumers_must_be_a_list(self):
-        with self.assertRaisesRegex(AssertionError, "must be a list"):
-            render_static_users(
-                {"addonRecords.consumers": {"worker": {"identity": "example-consumer",
-                                                       "addons": ["ref-addon"]}}}
-            )
+        for consumers in (
+            {"worker": {"identity": "example-consumer", "addons": ["ref-addon"]}},
+            {},
+            False,
+            0,
+            "",
+        ):
+            with self.subTest(consumers=consumers):
+                with self.assertRaisesRegex(AssertionError, "must be a list"):
+                    render_static_users({"addonRecords.consumers": consumers})
+
+    def test_null_or_empty_consumers_render_no_entries(self):
+        for consumers in (None, []):
+            with self.subTest(consumers=consumers):
+                users = render_static_users({"addonRecords.consumers": consumers})
+                self.assertNotIn(EXAMPLE, index_users_by_subject(users))
 
     def assert_refused(self, consumers, message):
         with self.assertRaisesRegex(AssertionError, message):
