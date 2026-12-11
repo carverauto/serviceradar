@@ -301,3 +301,91 @@ func TestDataCapabilityStreamsAreUnimplementedWithoutCapability(t *testing.T) {
 		}
 	}
 }
+
+// finalAckAddon acks the first digest frame or return it receives and then ends
+// the stream, so the agent's later sends fail while that ack is still pending.
+type finalAckAddon struct{ baseAddon }
+
+func ackFirstThenFinish[F any, A any](frames <-chan F, ackOf func(F) A) <-chan A {
+	acks := make(chan A, 1)
+	go func() {
+		defer close(acks)
+		if frame, ok := <-frames; ok {
+			acks <- ackOf(frame)
+		}
+	}()
+	return acks
+}
+
+func (finalAckAddon) StreamMediaDigests(
+	_ context.Context, frames <-chan *addonpb.MediaDigestFrame,
+) (<-chan uint64, error) {
+	return ackFirstThenFinish(frames, (*addonpb.MediaDigestFrame).GetFrameId), nil
+}
+
+func (finalAckAddon) StreamRecordReturns(
+	_ context.Context, frames <-chan *addonpb.RecordReturnFrame,
+) (<-chan string, error) {
+	return ackFirstThenFinish(frames, (*addonpb.RecordReturnFrame).GetReturnId), nil
+}
+
+// sendUntilSendFails keeps sending frame until the client reports a send-side
+// stream loss, without reading any ack in the meantime.
+func sendUntilSendFails[F any](t *testing.T, ctx context.Context, client *grpcClient, frames chan<- F, frame F) {
+	t.Helper()
+	for {
+		select {
+		case frames <- frame:
+		case event := <-client.StreamLossEvents():
+			if event.Operation == StreamOperationSend {
+				return
+			}
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for the send to fail")
+		}
+	}
+}
+
+func expectClosed[T any](t *testing.T, ctx context.Context, ch <-chan T, what string) {
+	t.Helper()
+	select {
+	case v, ok := <-ch:
+		if ok {
+			t.Fatalf("%s: unexpected %v after the final ack", what, v)
+		}
+	case <-ctx.Done():
+		t.Fatalf("timed out waiting for %s to close", what)
+	}
+}
+
+func TestStreamMediaDigestsDeliversFinalAckAfterSendFails(t *testing.T) {
+	client := dialRelayClient(t, finalAckAddon{})
+	ctx := testContext(t)
+
+	frames, acks, err := client.StreamMediaDigests(ctx)
+	if err != nil {
+		t.Fatalf("StreamMediaDigests: %v", err)
+	}
+	sendUntilSendFails(t, ctx, client, frames, &addonpb.MediaDigestFrame{FrameId: 4})
+
+	if got := recvWithin(t, ctx, acks, "final digest ack"); got != 4 {
+		t.Fatalf("ack = %d, want 4", got)
+	}
+	expectClosed(t, ctx, acks, "digest acks")
+}
+
+func TestStreamRecordReturnsDeliversFinalAckAfterSendFails(t *testing.T) {
+	client := dialRelayClient(t, finalAckAddon{})
+	ctx := testContext(t)
+
+	frames, acks, err := client.StreamRecordReturns(ctx)
+	if err != nil {
+		t.Fatalf("StreamRecordReturns: %v", err)
+	}
+	sendUntilSendFails(t, ctx, client, frames, &addonpb.RecordReturnFrame{ReturnId: "consumer-msg-9"})
+
+	if got := recvWithin(t, ctx, acks, "final return ack"); got != "consumer-msg-9" {
+		t.Fatalf("ack = %q, want consumer-msg-9", got)
+	}
+	expectClosed(t, ctx, acks, "return acks")
+}

@@ -66,7 +66,6 @@ const (
 // ErrAddonRecordFrame reports a record relay frame that violates the contract.
 var ErrAddonRecordFrame = errors.New("invalid add-on record frame")
 
-type MediaDigestEntryKind = addonpb.MediaDigestEntryKind
 type MediaDigestEntry = addonpb.MediaDigestEntry
 type MediaDigestFrame = addonpb.MediaDigestFrame
 type AddonRecordFrame = addonpb.AddonRecordFrame
