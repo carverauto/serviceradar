@@ -204,11 +204,15 @@ func (f *mediaDigestFeed) queueOverflowLocked() bool {
 
 // flushGaps queues the overflow GAP, then a GAP entry for every stream with
 // uncounted drops, as far as the queue has room. The pump calls it when the
-// queue is empty, so drops are reported even when their stream sends nothing
-// more.
+// queue is idle, and after every batch it takes, so drops are reported even
+// when their stream sends nothing more and other streams keep the queue full.
 func (f *mediaDigestFeed) flushGaps() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.flushGapsLocked()
+}
+
+func (f *mediaDigestFeed) flushGapsLocked() {
 	if !f.queueOverflowLocked() {
 		return
 	}
@@ -254,7 +258,7 @@ type mediaDigestStream struct {
 
 func (f *mediaDigestFeed) runStream(ctx context.Context, stream mediaDigestStream) bool {
 	var madeProgress atomic.Bool
-	var acked atomic.Uint64
+	var acked, sent atomic.Uint64
 	ackDone := make(chan struct{})
 	go func() {
 		defer close(ackDone)
@@ -266,7 +270,9 @@ func (f *mediaDigestFeed) runStream(ctx context.Context, stream mediaDigestStrea
 				if !ok {
 					return
 				}
-				acked.Store(ack)
+				if ack > acked.Load() && ack <= sent.Load() {
+					acked.Store(ack)
+				}
 				madeProgress.Store(true)
 			}
 		}
@@ -302,6 +308,7 @@ func (f *mediaDigestFeed) runStream(ctx context.Context, stream mediaDigestStrea
 		}
 
 		frame := &addonpb.MediaDigestFrame{FrameId: frameID + 1, Entries: f.unsent}
+		sent.Store(frame.GetFrameId())
 		select {
 		case <-ctx.Done():
 			return madeProgress.Load()
@@ -315,7 +322,13 @@ func (f *mediaDigestFeed) runStream(ctx context.Context, stream mediaDigestStrea
 	}
 }
 
+// drainBatch takes up to one frame of entries and, before publishers can
+// refill the capacity it freed, moves pending GAPs into it.
 func (f *mediaDigestFeed) drainBatch(first *addonpb.MediaDigestEntry) []*addonpb.MediaDigestEntry {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	defer f.flushGapsLocked()
+
 	entries := []*addonpb.MediaDigestEntry{first}
 	for len(entries) < mediaDigestMaxEntriesPerFrame {
 		select {

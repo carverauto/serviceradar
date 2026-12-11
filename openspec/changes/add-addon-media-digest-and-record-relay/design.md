@@ -41,7 +41,8 @@ client and the producer, as with `StreamMetricFeed`.
 - **Session events.** Relay session start and stop are sent as entries too, so a consumer can
   tell a stream ending from a stream being lost.
 - **Bounds.** Each add-on has a queue of 4,096 entries, frames carry at most 256 entries, and at
-  most 16 frames are unacked. Publishing never blocks: when the queue is full the entry is dropped
+  most 16 frames are unacked (acks are cumulative; an ack lower than the highest seen, or above the
+  last frame sent, is ignored). Publishing never blocks: when the queue is full the entry is dropped
   and counted against its stream. The count is queued as a `GAP` entry ahead of that stream's next
   entry, or as soon as the queue has room, so it sits where the entries went missing. At most 256
   streams hold a pending drop count per add-on; drops for further streams add to one feed-wide

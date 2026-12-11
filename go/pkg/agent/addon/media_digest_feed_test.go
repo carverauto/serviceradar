@@ -342,3 +342,104 @@ func takeQueued(t *testing.T, feed *mediaDigestFeed, what string) *addonpb.Media
 		return nil
 	}
 }
+
+// TestMediaDigestFeedReportsAStoppedStreamsLossWhileOthersKeepPublishing drops
+// camera A's SESSION_STOP into a full queue, so A has no later entry to carry
+// its GAP, while camera B publishes without pause. A's loss must still reach
+// the add-on once the add-on drains the queue ("or as soon as there is room").
+func TestMediaDigestFeedReportsAStoppedStreamsLossWhileOthersKeepPublishing(t *testing.T) {
+	const queueDepth = 4
+	client := &stallableDigestClient{frames: make(chan *addonpb.MediaDigestFrame), acks: make(chan uint64)}
+	feed := newMediaDigestFeed("example-addon", client, zerolog.Nop(), time.Millisecond, time.Millisecond, queueDepth)
+	for pts := int64(1); pts <= queueDepth; pts++ {
+		feed.publish(accessUnit("camera-b", pts))
+	}
+	stop := accessUnit("camera-a", 0)
+	stop.Kind = addonpb.MediaDigestEntryKind_MEDIA_DIGEST_ENTRY_KIND_SESSION_STOP
+	stop.Digest = nil
+	feed.publish(stop)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	publisherDone := make(chan struct{})
+	go func() {
+		defer close(publisherDone)
+		for pts := int64(queueDepth + 1); ctx.Err() == nil; pts++ {
+			feed.publish(accessUnit("camera-b", pts))
+		}
+	}()
+	go feed.run(ctx)
+
+	for {
+		var frame *addonpb.MediaDigestFrame
+		select {
+		case frame = <-client.frames:
+		case <-ctx.Done():
+			t.Fatal("camera-a's dropped SESSION_STOP never reached the add-on as a GAP")
+		}
+		for _, entry := range frame.GetEntries() {
+			if entry.GetKind() == addonpb.MediaDigestEntryKind_MEDIA_DIGEST_ENTRY_KIND_GAP &&
+				entry.GetCameraSourceId() == "camera-a" {
+				if entry.GetDroppedCount() != 1 {
+					t.Fatalf("camera-a GAP counts %d drops, want 1", entry.GetDroppedCount())
+				}
+				cancel()
+				<-publisherDone
+				return
+			}
+		}
+		select {
+		case client.acks <- frame.GetFrameId():
+		case <-ctx.Done():
+			t.Fatalf("ack of frame %d was never read", frame.GetFrameId())
+		}
+	}
+}
+
+// TestMediaDigestFeedIgnoresStaleAndUnsentAcks fills the 16-frame unacked
+// window, acks it, fills it again and acks that, then sends an ack for a frame
+// never sent and a stale lower ack. Acks are cumulative, so neither may shrink
+// the window: frame 33 must still be delivered.
+func TestMediaDigestFeedIgnoresStaleAndUnsentAcks(t *testing.T) {
+	client := &stallableDigestClient{frames: make(chan *addonpb.MediaDigestFrame), acks: make(chan uint64)}
+	feed := newMediaDigestFeed("example-addon", client, zerolog.Nop(), time.Millisecond, time.Millisecond, 64)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	go feed.run(ctx)
+
+	ack := func(id uint64) {
+		t.Helper()
+		select {
+		case client.acks <- id:
+		case <-ctx.Done():
+			t.Fatalf("ack %d was never read", id)
+		}
+	}
+	nextFrame := func(want uint64) {
+		t.Helper()
+		select {
+		case frame := <-client.frames:
+			if frame.GetFrameId() != want {
+				t.Fatalf("got frame %d, want %d", frame.GetFrameId(), want)
+			}
+		case <-ctx.Done():
+			t.Fatalf("frame %d was never sent", want)
+		}
+	}
+
+	pts := int64(0)
+	for _, through := range []uint64{16, 32} {
+		for id := through - 15; id <= through; id++ {
+			pts++
+			feed.publish(accessUnit("camera-01", pts))
+			nextFrame(id)
+		}
+		ack(through)
+	}
+	ack(1000)
+	ack(16)
+	ack(16)
+
+	feed.publish(accessUnit("camera-01", pts+1))
+	nextFrame(33)
+}
