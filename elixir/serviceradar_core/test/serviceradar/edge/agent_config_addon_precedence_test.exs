@@ -290,7 +290,7 @@ defmodule ServiceRadar.Edge.AgentConfigAddonPrecedenceTest do
       Enum.map(
         ["/dev/tpmrm0", nil, ["dev/tpmrm0"], [%{"path" => "/dev/tpmrm0"}]],
         &[devices: &1]
-      ) ++ [[agent_capabilities: "addon_devices"]]
+      ) ++ [[agent_capabilities: "addon_devices"], [agent_capabilities: nil]]
 
     for requirement <- malformed_requirements do
       malformed =

@@ -182,6 +182,12 @@ defmodule ServiceRadar.Plugins.AddonRolloutArtifact do
 
   @impl true
   def incompatibility(%AddonPackage{} = package, agent) do
+    missing_capabilities =
+      AddonRequirements.missing_agent_capabilities(
+        package.requires,
+        agent |> value(:capabilities, []) |> normalize_strings()
+      )
+
     cond do
       not platform_allowed?(package, agent) ->
         "unsupported_platform"
@@ -192,10 +198,10 @@ defmodule ServiceRadar.Plugins.AddonRolloutArtifact do
       not agent_version_allowed?(package, agent) ->
         "incompatible_base_agent_version"
 
-      AddonRequirements.agent_capabilities(package.requires) == :error ->
+      missing_capabilities == {:error, :invalid_requirements} ->
         "invalid_package_requirements"
 
-      missing_required_capabilities(package, agent) != [] ->
+      missing_capabilities != {:ok, []} ->
         "missing_required_agent_capability"
 
       not hostable_addon?(package.supervision, agent) ->
@@ -884,15 +890,6 @@ defmodule ServiceRadar.Plugins.AddonRolloutArtifact do
            value(labels, :deployment_type) do
       type when is_binary(type) -> type |> String.trim() |> String.downcase()
       _ -> nil
-    end
-  end
-
-  defp missing_required_capabilities(package, agent) do
-    actual = agent |> value(:capabilities, []) |> normalize_strings() |> MapSet.new()
-
-    case AddonRequirements.agent_capabilities(package.requires) do
-      {:ok, required} -> Enum.reject(required, &MapSet.member?(actual, &1))
-      :error -> []
     end
   end
 

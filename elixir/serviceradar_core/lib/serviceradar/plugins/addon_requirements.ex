@@ -8,15 +8,23 @@ defmodule ServiceRadar.Plugins.AddonRequirements do
   @addon_devices_capability "addon_devices"
 
   @doc """
-  Agent capabilities a package needs: the declared `agent_capabilities`, plus
-  `addon_devices` when it declares devices, because an agent without that
-  capability would run the add-on without the grant. `:error` when either
+  Agent capabilities a package needs that `actual_capabilities` lacks. A
+  package needs its declared `agent_capabilities`, plus `addon_devices` when it
+  declares devices, because an agent without that capability would run the
+  add-on without the grant. `{:error, :invalid_requirements}` when either
   requirement is malformed, so no agent is eligible for the package.
   """
-  @spec agent_capabilities(map() | nil) :: {:ok, [String.t()]} | :error
-  def agent_capabilities(requires) do
-    with {:ok, declared} <-
-           requires |> requires_value(:agent_capabilities) |> declared_capabilities(),
+  @spec missing_agent_capabilities(map() | nil, [String.t()]) ::
+          {:ok, [String.t()]} | {:error, :invalid_requirements}
+  def missing_agent_capabilities(requires, actual_capabilities) do
+    case agent_capabilities(requires) do
+      {:ok, required} -> {:ok, required -- actual_capabilities}
+      :error -> {:error, :invalid_requirements}
+    end
+  end
+
+  defp agent_capabilities(requires) do
+    with {:ok, declared} <- declared_capabilities(requires),
          {:ok, devices} <- devices(requires) do
       case devices do
         [] -> {:ok, declared}
@@ -29,7 +37,7 @@ defmodule ServiceRadar.Plugins.AddonRequirements do
   Host devices declared under `requires.devices`, which the agent grants to a
   systemd unit against its own allowlist. Wholly blank entries are dropped;
   every other path is kept verbatim so the agent matches it exactly. `:error`
-  when the value is present but is not a list of absolute paths.
+  when the value is present but is not a list of unique absolute paths.
   """
   @spec devices(map() | nil) :: {:ok, [String.t()]} | :error
   def devices(requires) when is_map(requires) do
@@ -45,16 +53,26 @@ defmodule ServiceRadar.Plugins.AddonRequirements do
   defp stored_devices(list) when is_list(list) do
     declared = Enum.reject(list, &(is_binary(&1) and String.trim(&1) == ""))
 
-    if Enum.all?(declared, &(is_binary(&1) and String.starts_with?(&1, "/"))),
-      do: {:ok, declared},
-      else: :error
+    if Enum.all?(declared, &(is_binary(&1) and String.starts_with?(&1, "/"))) and
+         Enum.uniq(declared) == declared,
+       do: {:ok, declared},
+       else: :error
   end
 
   defp stored_devices(_value), do: :error
 
-  defp declared_capabilities(nil), do: {:ok, []}
+  defp declared_capabilities(requires) when is_map(requires) do
+    if Map.has_key?(requires, :agent_capabilities) or
+         Map.has_key?(requires, "agent_capabilities") do
+      requires |> requires_value(:agent_capabilities) |> capability_list()
+    else
+      {:ok, []}
+    end
+  end
 
-  defp declared_capabilities(list) when is_list(list) do
+  defp declared_capabilities(_requires), do: {:ok, []}
+
+  defp capability_list(list) when is_list(list) do
     if Enum.all?(list, &is_binary/1) do
       {:ok, list |> Enum.map(&String.trim/1) |> Enum.reject(&(&1 == "")) |> Enum.uniq()}
     else
@@ -62,7 +80,7 @@ defmodule ServiceRadar.Plugins.AddonRequirements do
     end
   end
 
-  defp declared_capabilities(_value), do: :error
+  defp capability_list(_value), do: :error
 
   defp requires_value(requires, key) when is_map(requires) do
     case Map.fetch(requires, key) do
@@ -70,6 +88,4 @@ defmodule ServiceRadar.Plugins.AddonRequirements do
       :error -> Map.get(requires, Atom.to_string(key))
     end
   end
-
-  defp requires_value(_requires, _key), do: nil
 end

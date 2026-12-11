@@ -1093,10 +1093,13 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
          artifact
        ) do
     missing_agent_capabilities =
-      missing_required_agent_capabilities(package, profile.capabilities)
+      AddonRequirements.missing_agent_capabilities(
+        package.requires,
+        normalize_string_list(profile.capabilities)
+      )
 
     cond do
-      AddonRequirements.agent_capabilities(package.requires) == :error ->
+      missing_agent_capabilities == {:error, :invalid_requirements} ->
         Logger.warning(
           "Skipping addon assignment #{assignment.id}: package #{package.id} declares malformed host requirements"
         )
@@ -1117,9 +1120,9 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
 
         false
 
-      missing_agent_capabilities != [] ->
+      missing_agent_capabilities != {:ok, []} ->
         Logger.warning(
-          "Skipping addon assignment #{assignment.id}: package #{package.id} requires agent capabilities #{inspect(missing_agent_capabilities)}"
+          "Skipping addon assignment #{assignment.id}: package #{package.id} requires agent capabilities #{inspect(elem(missing_agent_capabilities, 1))}"
         )
 
         false
@@ -1150,10 +1153,13 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
 
   defp deliverable_required_addon_package?(%AddonPackage{} = package, profile, artifact) do
     missing_agent_capabilities =
-      missing_required_agent_capabilities(package, profile.capabilities)
+      AddonRequirements.missing_agent_capabilities(
+        package.requires,
+        normalize_string_list(profile.capabilities)
+      )
 
     cond do
-      AddonRequirements.agent_capabilities(package.requires) == :error ->
+      missing_agent_capabilities == {:error, :invalid_requirements} ->
         Logger.warning(
           "Skipping required add-on #{package.addon_id}: package #{package.id} declares malformed host requirements"
         )
@@ -1174,9 +1180,9 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
 
         false
 
-      missing_agent_capabilities != [] ->
+      missing_agent_capabilities != {:ok, []} ->
         Logger.warning(
-          "Skipping required add-on #{package.addon_id}: package #{package.id} requires agent capabilities #{inspect(missing_agent_capabilities)}"
+          "Skipping required add-on #{package.addon_id}: package #{package.id} requires agent capabilities #{inspect(elem(missing_agent_capabilities, 1))}"
         )
 
         false
@@ -1285,15 +1291,6 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
   end
 
   defp addon_base_agent_requirement(_package), do: nil
-
-  defp missing_required_agent_capabilities(%AddonPackage{} = package, agent_capabilities) do
-    actual = agent_capabilities |> normalize_string_list() |> MapSet.new()
-
-    case AddonRequirements.agent_capabilities(package.requires) do
-      {:ok, required} -> Enum.reject(required, &MapSet.member?(actual, &1))
-      :error -> []
-    end
-  end
 
   defp version_requirement_satisfied?(agent_version, requirement)
        when is_binary(agent_version) and is_binary(requirement) do

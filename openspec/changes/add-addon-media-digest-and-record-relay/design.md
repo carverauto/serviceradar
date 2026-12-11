@@ -55,8 +55,9 @@ Implementation details:
   rather than granted as `/dev/tpmrm0`.
 - Core rejects a package at import when `requires.devices` is not a list of unique absolute
   paths; an explicit `null` is refused, unlike an omitted field. A stored package whose
-  `requires.devices` or `requires.agent_capabilities` is malformed anyway (null, a non-list, a
-  non-string capability, or a non-blank relative path) is ineligible everywhere core selects
+  `requires.devices` or `requires.agent_capabilities` is malformed anyway (an explicit null, a
+  non-list, a non-string capability, a non-blank relative path, or a path repeated once blank
+  entries are dropped) is ineligible everywhere core selects
   agents: profile selection, rollout selection and config generation skip it, and only that
   assignment is withheld.
 - Agents advertise the `addon_devices` capability only when the installed agent-updater accepts
@@ -84,8 +85,11 @@ Implementation details:
 - The agent owns the drop-in filename across the whole bundle. Every install writes it on the unit
   that opens the devices and removes it from every other bundled unit, so withdrawing a device, or
   moving a timer to another service, withdraws the former grant. When a unit of the bundle still
-  carries the drop-in, the agent passes an empty `--addon-devices` even if nothing is declared, so
-  an updater that predates the flag fails the install instead of leaving the old grant in place. Each changed drop-in directory is
+  carries the drop-in, the agent passes an empty `--addon-devices` even if nothing is declared. A
+  drop-in the agent cannot look up (any error other than not-found) counts as present. An updater
+  that predates the flag fails that install with a retryable error instead of leaving the old
+  grant in place, so the same config version completes the withdrawal once the updater is
+  replaced. Each changed drop-in directory is
   snapshotted and rolled back with the unit when activation fails. A running invocation of the
   former timer target finishes with the grant it started with; withdrawal takes effect at that
   unit's next start, exactly as systemd applies any drop-in change. The agent does not stop a
@@ -99,6 +103,10 @@ Implementation details:
   later assignment. The permanent-failure key and the delivery backoff key include the device list
   JSON-encoded, so list boundaries are unambiguous, and the delivery key also includes supervision,
   so a corrected sidecar assignment is retried at once.
+- Known limitation: core stores an agent's capabilities when it enrolls or reconnects. After the
+  updater is replaced in place, core places device-bearing packages by the capabilities from the
+  agent's last enrollment or reconnection, even though the agent's own probe follows the new
+  updater at once.
 - An add-on that declares nothing gets no device drop-in. The agent does not impose
   `DevicePolicy=closed` on units that predate this field.
 - Only a systemd unit can be granted a device. An add-on with another supervision model that

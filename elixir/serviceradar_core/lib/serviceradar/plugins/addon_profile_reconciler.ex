@@ -536,7 +536,13 @@ defmodule ServiceRadar.Plugins.AddonProfileReconciler do
 
   defp target_skip(profile, target) do
     compatibility_row = target.compatibility_row
-    missing_agent_capabilities = missing_required_agent_capabilities(profile, compatibility_row)
+
+    missing_agent_capabilities =
+      profile
+      |> package_requires()
+      |> AddonRequirements.missing_agent_capabilities(
+        target_agent_capabilities(compatibility_row)
+      )
 
     cond do
       profile.enabled == false ->
@@ -558,12 +564,12 @@ defmodule ServiceRadar.Plugins.AddonProfileReconciler do
         {"incompatible_base_agent_version",
          "target base agent version does not satisfy package requirement"}
 
-      AddonRequirements.agent_capabilities(package_requires(profile)) == :error ->
+      missing_agent_capabilities == {:error, :invalid_requirements} ->
         {"invalid_package_requirements", "add-on package declares malformed host requirements"}
 
-      missing_agent_capabilities != [] ->
+      missing_agent_capabilities != {:ok, []} ->
         {"missing_required_capability",
-         "target is missing package-required agent capabilities: #{Enum.join(missing_agent_capabilities, ", ")}"}
+         "target is missing package-required agent capabilities: #{Enum.join(elem(missing_agent_capabilities, 1), ", ")}"}
 
       not AddonRolloutArtifact.hostable_addon?(package_supervision(profile), compatibility_row) ->
         {"cannot_host_native_addons",
@@ -764,15 +770,6 @@ defmodule ServiceRadar.Plugins.AddonProfileReconciler do
     |> case do
       {:ok, parsed} -> {:ok, parsed}
       :error -> :error
-    end
-  end
-
-  defp missing_required_agent_capabilities(profile, row) do
-    actual = row |> target_agent_capabilities() |> MapSet.new()
-
-    case profile |> package_requires() |> AddonRequirements.agent_capabilities() do
-      {:ok, required} -> Enum.reject(required, &MapSet.member?(actual, &1))
-      :error -> []
     end
   end
 

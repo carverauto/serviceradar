@@ -5,30 +5,45 @@ defmodule ServiceRadar.Plugins.AddonRequirementsTest do
   alias ServiceRadar.Plugins.AddonRequirements
   alias ServiceRadar.Plugins.AddonRolloutArtifact
 
-  describe "agent_capabilities/1" do
+  describe "missing_agent_capabilities/2" do
     test "a package that declares devices also needs the addon_devices capability" do
       requires = %{"agent_capabilities" => ["record-relay:v1"], "devices" => ["/dev/tpmrm0"]}
 
-      assert AddonRequirements.agent_capabilities(requires) ==
+      assert AddonRequirements.missing_agent_capabilities(requires, []) ==
                {:ok, ["record-relay:v1", "addon_devices"]}
+
+      assert AddonRequirements.missing_agent_capabilities(requires, ["record-relay:v1"]) ==
+               {:ok, ["addon_devices"]}
+
+      assert AddonRequirements.missing_agent_capabilities(requires, [
+               "addon_devices",
+               "record-relay:v1"
+             ]) == {:ok, []}
     end
 
     test "a package without devices needs only what it declares" do
-      assert AddonRequirements.agent_capabilities(%{"agent_capabilities" => ["x"]}) ==
+      assert AddonRequirements.missing_agent_capabilities(%{"agent_capabilities" => ["x"]}, []) ==
                {:ok, ["x"]}
 
-      assert AddonRequirements.agent_capabilities(%{"devices" => [" "]}) == {:ok, []}
-      assert AddonRequirements.agent_capabilities(nil) == {:ok, []}
+      assert AddonRequirements.missing_agent_capabilities(%{"devices" => [" "]}, []) == {:ok, []}
+      assert AddonRequirements.missing_agent_capabilities(%{}, []) == {:ok, []}
+      assert AddonRequirements.missing_agent_capabilities(nil, []) == {:ok, []}
     end
 
-    test "a malformed requirement makes the package unplaceable" do
+    test "a malformed requirement makes the package unplaceable on every agent" do
       for requires <- [
+            %{"agent_capabilities" => nil},
             %{"agent_capabilities" => "record-relay:v1"},
             %{"agent_capabilities" => [:record_relay]},
             %{"devices" => nil},
-            %{"devices" => ["dev/tpmrm0"]}
+            %{"devices" => ["dev/tpmrm0"]},
+            %{"devices" => ["/dev/tpmrm0", "", "/dev/tpmrm0"]}
           ] do
-        assert AddonRequirements.agent_capabilities(requires) == :error, inspect(requires)
+        assert AddonRequirements.missing_agent_capabilities(requires, [
+                 "addon_devices",
+                 "record-relay:v1"
+               ]) == {:error, :invalid_requirements},
+               inspect(requires)
       end
     end
   end
@@ -40,7 +55,13 @@ defmodule ServiceRadar.Plugins.AddonRequirementsTest do
       assert AddonRequirements.devices(%{"devices" => ["/dev/tpmrm0 ", ""]}) ==
                {:ok, ["/dev/tpmrm0 "]}
 
-      for value <- [nil, "/dev/tpmrm0", ["dev/tpmrm0"], [%{"path" => "/dev/tpmrm0"}]] do
+      for value <- [
+            nil,
+            "/dev/tpmrm0",
+            ["dev/tpmrm0"],
+            [%{"path" => "/dev/tpmrm0"}],
+            ["/dev/tpmrm0", " ", "/dev/tpmrm0"]
+          ] do
         assert AddonRequirements.devices(%{"devices" => value}) == :error, inspect(value)
       end
     end
@@ -73,7 +94,7 @@ defmodule ServiceRadar.Plugins.AddonRequirementsTest do
   test "rollout selection skips every agent for a package with malformed requirements" do
     agent = %{os: "linux", arch: "amd64", version: "1.5.0", capabilities: ["addon_devices", "x"]}
 
-    for requires <- [%{"devices" => nil}, %{"agent_capabilities" => "x"}] do
+    for requires <- [%{"devices" => nil}, %{"agent_capabilities" => nil}] do
       package = %AddonPackage{
         addon_id: "ref-device",
         version: "1.0.0",

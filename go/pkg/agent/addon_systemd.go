@@ -1210,11 +1210,12 @@ func installStagedAddonSystemdUnitsViaUpdater(ctx context.Context, req AddonSyst
 	if err != nil {
 		return err
 	}
-	requireDeviceWithdrawal(&cmd, req, defaultSystemdUnitDir)
-
 	updaterPath, err := ValidatedPrivilegedAgentUpdaterPath(cmd.flags...)
 	if err != nil {
 		return fmt.Errorf("locate agent updater for systemd install: %w", err)
+	}
+	if err := requireDeviceWithdrawal(&cmd, req, defaultSystemdUnitDir, updaterPath); err != nil {
+		return err
 	}
 
 	if err := runAgentUpdaterCommand(ctx, updaterPath, cmd.args...); err != nil {

@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -259,17 +260,19 @@ func TestDeviceWithdrawalNeedsADeviceAwareUpdater(t *testing.T) {
 		AddonID: "ref", Version: "2.0.0", BinaryName: "serviceradar-ref",
 		ArtifactSHA256: "ab", Signature: "sig", Units: []string{unit}, Enable: unit,
 	}
-	flagsFor := func() []string {
+	withdraw := func(updater string) ([]string, error) {
 		cmd, err := systemdInstallUpdaterArgs(req)
 		if err != nil {
 			t.Fatal(err)
 		}
-		requireDeviceWithdrawal(&cmd, req, unitDir)
-		return cmd.flags
+		if err := requireDeviceWithdrawal(&cmd, req, unitDir, updater); err != nil {
+			return nil, err
+		}
+		return cmd.args, nil
 	}
 
-	if err := validateAgentUpdaterSupportsFlags(legacyUpdater, flagsFor()...); err != nil {
-		t.Fatalf("a unit without a device grant must still install through a legacy updater: %v", err)
+	if args, err := withdraw(legacyUpdater); err != nil || slices.Contains(args, "--"+updaterflags.AddonDevices) {
+		t.Fatalf("a unit without a device grant must install through a legacy updater unchanged: %v %v", args, err)
 	}
 
 	dropInDir := filepath.Join(unitDir, unit+".d")
@@ -279,10 +282,53 @@ func TestDeviceWithdrawalNeedsADeviceAwareUpdater(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dropInDir, "51-serviceradar-devices.conf"), []byte("[Service]\nDevicePolicy=closed\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := validateAgentUpdaterSupportsFlags(legacyUpdater, flagsFor()...); !errors.Is(err, errReleaseUpdaterFlagUnsupported) {
-		t.Fatalf("legacy updater accepted a device withdrawal it cannot perform: %v", err)
+	_, err := withdraw(legacyUpdater)
+	if !errors.Is(err, ErrAddonDeviceWithdrawalNeedsUpdater) || IsPermanentAddonInstallError(err) {
+		t.Fatalf("legacy updater withdrawal = %v, want a retryable refusal", err)
 	}
-	if err := validateAgentUpdaterSupportsFlags(currentUpdater, flagsFor()...); err != nil {
+
+	args, err := withdraw(currentUpdater)
+	if err != nil {
 		t.Fatalf("device-aware updater refused the withdrawal: %v", err)
+	}
+	if i := slices.Index(args, "--"+updaterflags.AddonDevices); i < 0 || i+1 >= len(args) || args[i+1] != "" {
+		t.Fatalf("withdrawal args = %v, want an empty --%s", args, updaterflags.AddonDevices)
+	}
+}
+
+// A drop-in directory the agent cannot read hides whether a grant exists, so
+// the withdrawal is not assumed done and a legacy updater is not used.
+func TestUnreadableDeviceGrantIsNotTreatedAsAbsent(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads any directory")
+	}
+	var legacy strings.Builder
+	for _, line := range strings.Split(realUpdaterUsage(), "\n") {
+		if fields := strings.Fields(line); len(fields) > 0 && fields[0] == "-"+updaterflags.AddonDevices {
+			continue
+		}
+		legacy.WriteString(line + "\n")
+	}
+	legacyUpdater := writeUpdaterHelpScript(t, legacy.String())
+
+	unitDir := t.TempDir()
+	const unit = "serviceradar-ref.service"
+	dropInDir := filepath.Join(unitDir, unit+".d")
+	if err := os.MkdirAll(dropInDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dropInDir, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dropInDir, 0o755) })
+
+	req := AddonSystemdInstallRequest{AddonID: "ref", Units: []string{unit}, Enable: unit}
+	cmd, err := systemdInstallUpdaterArgs(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = requireDeviceWithdrawal(&cmd, req, unitDir, legacyUpdater)
+	if !errors.Is(err, ErrAddonDeviceWithdrawalNeedsUpdater) || IsPermanentAddonInstallError(err) {
+		t.Fatalf("withdrawal with an unreadable drop-in = %v, want a retryable refusal", err)
 	}
 }

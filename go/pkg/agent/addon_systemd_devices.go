@@ -29,6 +29,7 @@ package agent
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -83,6 +84,10 @@ var (
 	// ErrAddonDevicesNeedSystemd is returned when an add-on that is not
 	// systemd-supervised declares devices: the agent cannot grant them.
 	ErrAddonDevicesNeedSystemd = errors.New("addon device access requires systemd supervision")
+	// ErrAddonDeviceWithdrawalNeedsUpdater is returned when a unit still carries
+	// a device grant that the installed agent-updater cannot remove. It is
+	// retried, so the withdrawal completes once the updater is replaced.
+	ErrAddonDeviceWithdrawalNeedsUpdater = errors.New("withdrawing an addon device grant requires an agent-updater with device access")
 )
 
 // declaredAddonDevices returns the declared devices sorted and de-duplicated,
@@ -224,20 +229,33 @@ func (h systemHost) syncSystemdDeviceDropIns(
 }
 
 // requireDeviceWithdrawal passes an empty --addon-devices when the request
-// declares no devices but a bundled unit still carries a device drop-in. An
-// updater that predates device access then refuses the install instead of
-// restarting the unit with its former grant, and an updater that has it
-// removes the drop-in.
-func requireDeviceWithdrawal(cmd *agentUpdaterArgs, req AddonSystemdInstallRequest, unitDir string) {
+// declares no devices but a bundled unit still carries a device drop-in, so
+// the updater removes it. An updater that predates device access cannot, and
+// the install is retried rather than restarting the unit with its former
+// grant. A drop-in that cannot be looked up counts as present.
+func requireDeviceWithdrawal(cmd *agentUpdaterArgs, req AddonSystemdInstallRequest, unitDir, updaterPath string) error {
 	if len(declaredAddonDevices(req.Devices)) > 0 {
-		return
+		return nil
 	}
+	granted := false
 	for _, unit := range req.Units {
-		if _, err := os.Lstat(filepath.Join(unitDir, unit+".d", systemdDeviceDropInFileName)); err == nil {
-			cmd.set(updaterflags.AddonDevices, "")
-			return
+		_, err := os.Lstat(filepath.Join(unitDir, unit+".d", systemdDeviceDropInFileName))
+		if err == nil || !errors.Is(err, fs.ErrNotExist) {
+			granted = true
+			break
 		}
 	}
+	if !granted {
+		return nil
+	}
+	if err := validateAgentUpdaterSupportsFlags(updaterPath, updaterflags.AddonDevices); err != nil {
+		if errors.Is(err, errReleaseUpdaterFlagUnsupported) {
+			return fmt.Errorf("%w: %s", ErrAddonDeviceWithdrawalNeedsUpdater, err.Error())
+		}
+		return err
+	}
+	cmd.set(updaterflags.AddonDevices, "")
+	return nil
 }
 
 // deviceGrantUnit is the unit whose processes open the devices: the enabled
