@@ -46,7 +46,6 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   alias ServiceRadarWebNGWeb.ObservabilityPaths
   alias ServiceRadarWebNGWeb.SRQL.Page, as: SRQLPage
   alias ServiceRadarWebNGWeb.Stats
-  alias ServiceRadarWebNGWeb.Stats.Query, as: StatsQuery
 
   require Logger
 
@@ -1422,136 +1421,6 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   def render(assigns), do: ServiceRadarWebNGWeb.LogLive.Page.render(assigns)
 
   attr(:summary, :map, required: true)
-  attr(:service_scope, :any, default: nil)
-
-  def log_summary(assigns) do
-    total = assigns.summary.total
-    fatal = assigns.summary.fatal
-    error = assigns.summary.error
-    warning = assigns.summary.warning
-    info = assigns.summary.info
-    debug = assigns.summary.debug
-
-    assigns =
-      assigns
-      |> assign(:total, total)
-      |> assign(:fatal, fatal)
-      |> assign(:error, error)
-      |> assign(:warning, warning)
-      |> assign(:info, info)
-      |> assign(:debug, debug)
-
-    ~H"""
-    <div id="logs-level-summary" class="rounded-xl border border-sr-line bg-sr-surface p-4 font-sans">
-      <div class="mb-3 flex items-center justify-between">
-        <div class="flex items-center gap-3">
-          <div class="text-[11px] font-semibold uppercase tracking-wider text-sr-muted">
-            Log Level Breakdown
-          </div>
-          <div class="text-sm font-semibold tracking-tight tabular-nums text-sr-ink">
-            {format_compact_int(@total)}
-            <span class="text-xs font-normal text-sr-muted">total (24h)</span>
-          </div>
-        </div>
-        <div class="flex items-center gap-1">
-          <.ui_button patch={~p"/observability/logs"} size="xs" variant="ghost">
-            All Logs
-          </.ui_button>
-          <.ui_button
-            patch={
-              ~p"/observability/logs?#{%{q: StatsQuery.logs_severity_data_query([:fatal, :error], service_name: card_service_filter(@service_scope))}}"
-            }
-            size="xs"
-            variant="danger"
-          >
-            Errors Only
-          </.ui_button>
-        </div>
-      </div>
-      <div class="grid grid-cols-2 sm:grid-cols-5 gap-3">
-        <.level_stat
-          label="Fatal"
-          count={@fatal}
-          total={@total}
-          color="error"
-          level={:fatal}
-          service_scope={@service_scope}
-        />
-        <.level_stat
-          label="Error"
-          count={@error}
-          total={@total}
-          color="warning"
-          level={:error}
-          service_scope={@service_scope}
-        />
-        <.level_stat
-          label="Warning"
-          count={@warning}
-          total={@total}
-          color="info"
-          level={:warning}
-          service_scope={@service_scope}
-        />
-        <.level_stat
-          label="Info"
-          count={@info}
-          total={@total}
-          color="primary"
-          level={:info}
-          service_scope={@service_scope}
-        />
-        <.level_stat
-          label="Debug"
-          count={@debug}
-          total={@total}
-          color="success"
-          level={:debug}
-          service_scope={@service_scope}
-        />
-      </div>
-    </div>
-    """
-  end
-
-  attr(:label, :string, required: true)
-  attr(:count, :integer, required: true)
-  attr(:total, :integer, required: true)
-  attr(:color, :string, required: true)
-  attr(:level, :atom, required: true)
-  attr(:service_scope, :any, default: nil)
-
-  defp level_stat(assigns) do
-    pct = if assigns.total > 0, do: round(assigns.count / assigns.total * 100), else: 0
-
-    query =
-      StatsQuery.logs_severity_data_query(assigns.level, service_name: card_service_filter(assigns.service_scope))
-
-    assigns =
-      assigns
-      |> assign(:pct, pct)
-      |> assign(:query, query)
-
-    ~H"""
-    <.link
-      patch={~p"/observability/logs?#{%{q: @query}}"}
-      class="group cursor-pointer rounded-lg bg-sr-subtle/50 p-3 transition-colors hover:bg-sr-subtle"
-    >
-      <div class="mb-1 flex items-center justify-between">
-        <span class={["text-[11px] font-semibold tracking-wide", color_class(@color)]}>{@label}</span>
-        <span class="text-[11px] tabular-nums text-sr-muted">{@pct}%</span>
-      </div>
-      <div class="text-xl font-semibold tracking-tight tabular-nums group-hover:text-sr-brand">
-        {@count}
-      </div>
-      <div class="mt-2 h-1 overflow-hidden rounded-full bg-sr-control">
-        <div class={["h-full rounded-full", color_bg(@color)]} style={"width: #{@pct}%"} />
-      </div>
-    </.link>
-    """
-  end
-
-  attr(:summary, :map, required: true)
 
   def event_summary(assigns) do
     total = Map.get(assigns.summary, :total, 0)
@@ -2109,19 +1978,19 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp color_class("error"), do: "text-rose-400"
-  defp color_class("warning"), do: "text-amber-400"
-  defp color_class("info"), do: "text-sky-400"
-  defp color_class("primary"), do: "text-sr-brand"
-  defp color_class("success"), do: "text-emerald-400"
-  defp color_class(_), do: "text-sr-ink"
+  def color_class("error"), do: "text-rose-400"
+  def color_class("warning"), do: "text-amber-400"
+  def color_class("info"), do: "text-sky-400"
+  def color_class("primary"), do: "text-sr-brand"
+  def color_class("success"), do: "text-emerald-400"
+  def color_class(_), do: "text-sr-ink"
 
-  defp color_bg("error"), do: "bg-rose-500"
-  defp color_bg("warning"), do: "bg-amber-400"
-  defp color_bg("info"), do: "bg-sky-400"
-  defp color_bg("primary"), do: "bg-sr-brand"
-  defp color_bg("success"), do: "bg-emerald-400"
-  defp color_bg(_), do: "bg-sr-ink"
+  def color_bg("error"), do: "bg-rose-500"
+  def color_bg("warning"), do: "bg-amber-400"
+  def color_bg("info"), do: "bg-sky-400"
+  def color_bg("primary"), do: "bg-sr-brand"
+  def color_bg("success"), do: "bg-emerald-400"
+  def color_bg(_), do: "bg-sr-ink"
 
   attr(:stats, :map, required: true)
   attr(:service_scope, :any, default: nil)
@@ -6396,9 +6265,9 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
 
   # The service filter the stats layer takes for a card: exact names or a
   # pattern; nothing for an unfiltered pane or one the cards cannot scope.
-  defp card_service_filter(names) when is_list(names), do: names
-  defp card_service_filter(pattern) when is_binary(pattern), do: pattern
-  defp card_service_filter(_service_scope), do: nil
+  def card_service_filter(names) when is_list(names), do: names
+  def card_service_filter(pattern) when is_binary(pattern), do: pattern
+  def card_service_filter(_service_scope), do: nil
 
   def correlate_metric_href(metric) do
     trace_id = Map.get(metric, "trace_id")
