@@ -692,7 +692,6 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   # server rendered for the viewer's active filter and refuses anything else,
   # and it re-derives the caller's authority from persistence before it moves
   # a single alert.
-
   def handle_event("alert_select_toggle", %{"id" => id}, socket) when is_binary(id) do
     {:noreply, toggle_alert_selection(socket, id)}
   end
