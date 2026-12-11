@@ -29,6 +29,8 @@ import (
 	"github.com/carverauto/serviceradar/proto"
 )
 
+var errTestArtifactSignatureRejected = errors.New("artifact signature rejected")
+
 // When a new assignment's artifact cannot be delivered, the agent keeps the
 // last verified binary and configuration running. It does not keep a
 // record-relay:v1 approval the new assignment no longer grants, so a failed
@@ -65,7 +67,7 @@ func TestCachedSidecarSpecKeepsOnlyTheRecordRelayApprovalStillGranted(t *testing
 				Capabilities:      tc.approved,
 			}
 			now := time.Now()
-			pl.recordAddonDeliveryFailure(next, errors.New("artifact signature rejected"), now)
+			pl.recordAddonDeliveryFailure(next, errTestArtifactSignatureRejected, now)
 
 			spec, ok, _ := pl.buildSidecarAddonSpec(t.Context(), next, next.GetDelivery(), now)
 			require.True(t, ok)

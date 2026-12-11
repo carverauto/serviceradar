@@ -34,7 +34,7 @@ import (
 
 func otlpRelayCapability(t *testing.T, notBefore, expires time.Time, maxRows uint32) *edgev1.EdgeSignedCapabilityV1 {
 	t.Helper()
-	return addonRelayCapability(t, edgerecord.OtlpRelayContractID, edgerecord.OtlpRelayContractVersion,
+	return addonRelayCapability(t, edgerecord.OtlpRelayContractID,
 		"serviceradar.agent.otlp_relay", notBefore, expires, maxRows, uint64(edgerecord.MaxRecordBytes))
 }
 
@@ -43,7 +43,6 @@ func otlpRelayCapability(t *testing.T, notBefore, expires time.Time, maxRows uin
 func addonRelayCapability(
 	t *testing.T,
 	contractID string,
-	contractVersion uint32,
 	packageID string,
 	notBefore, expires time.Time,
 	maxRows uint32,
@@ -62,7 +61,7 @@ func addonRelayCapability(
 		ExpiresAtUnixNano: expires.UnixNano(),
 		Claims: &edgev1.EdgeSignedCapabilityV1_Production{Production: &edgev1.EdgeProductionClaimsV1{
 			ContractId:             contractID,
-			ContractVersion:        contractVersion,
+			ContractVersion:        1,
 			ContractBundleSha256:   digest[:],
 			RegistryEpoch:          1,
 			RegistrySnapshotSha256: digest[:],

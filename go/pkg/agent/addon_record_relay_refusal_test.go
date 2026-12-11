@@ -36,7 +36,11 @@ import (
 	edgev1 "github.com/carverauto/serviceradar/proto/edge/v1"
 )
 
-var refTestOrigin = agentaddon.RecordRelayOrigin{AddonID: "ref-addon", Version: "1.4.0", Instance: "ref-addon"}
+var errTestSupersededGrantRetried = errors.New("record built under the superseded grant was retried")
+
+func refTestOrigin() agentaddon.RecordRelayOrigin {
+	return agentaddon.RecordRelayOrigin{AddonID: "ref-addon", Version: "1.4.0", Instance: "ref-addon"}
+}
 
 // refusingAppender is the edge spool with injected refusals.
 type refusingAppender struct {
@@ -71,7 +75,7 @@ func (a *refusingAppender) AppendPrepared(flow string, prepared *spool.Attribute
 func addonRecordGrant(t *testing.T, sp *RecordSpool, maxWriteBytes uint64) *edgev1.EdgeSignedCapabilityV1 {
 	t.Helper()
 	now := time.Now()
-	capability := addonRelayCapability(t, edgerecord.AddonRecordContractID, edgerecord.AddonRecordContractVersion,
+	capability := addonRelayCapability(t, edgerecord.AddonRecordContractID,
 		"serviceradar.agent.addon_record", now.Add(-time.Hour), now.Add(24*time.Hour), 1, maxWriteBytes)
 	installTestCapability(t, sp, capability)
 	return capability
@@ -100,7 +104,7 @@ func TestAddonRecordRelayNeverAcksARecordTheSpoolRefused(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runEdgeRelay(t.Context(), pump, frames, acks, recordRelayStream(refTestOrigin, nil))
+		runEdgeRelay(t.Context(), pump, frames, acks, recordRelayStream(refTestOrigin(), nil))
 	}()
 
 	select {
@@ -143,7 +147,7 @@ func TestAddonRecordRelayRebuildsARecordRefusedUnderASupersededGrant(t *testing.
 						return refusal
 					}
 					if gproto.Equal(record.GetProductionCapability(), first) && superseded {
-						return errors.New("record built under the superseded grant was retried")
+						return errTestSupersededGrantRetried
 					}
 					return nil
 				}}
@@ -165,7 +169,7 @@ func TestAddonRecordRelayRebuildsARecordRefusedUnderASupersededGrant(t *testing.
 				done := make(chan struct{})
 				go func() {
 					defer close(done)
-					server.runAddonRecordRelay(ctx, refTestOrigin, client)
+					server.runAddonRecordRelay(ctx, refTestOrigin(), client)
 				}()
 
 				select {
@@ -238,7 +242,7 @@ func TestAddonRecordRelayClosesAnAbandonedStream(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		server.runAddonRecordRelay(ctx, refTestOrigin, client)
+		server.runAddonRecordRelay(ctx, refTestOrigin(), client)
 	}()
 	defer func() {
 		cancel()
@@ -288,7 +292,7 @@ func TestAddonRecordRelayNeverAdmitsASealedRecordWhoseGrantWasWithdrawnDuringBac
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runEdgeRelay(t.Context(), pump, frames, acks, recordRelayStream(refTestOrigin, nil))
+		runEdgeRelay(t.Context(), pump, frames, acks, recordRelayStream(refTestOrigin(), nil))
 	}()
 	select {
 	case <-done:
@@ -372,7 +376,7 @@ func TestAddonRecordRelayNeverAdmitsARecordSealedBelowANewFence(t *testing.T) {
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
-				runEdgeRelay(t.Context(), pump, frames, acks, recordRelayStream(refTestOrigin, nil))
+				runEdgeRelay(t.Context(), pump, frames, acks, recordRelayStream(refTestOrigin(), nil))
 			}()
 			select {
 			case <-done:
@@ -419,7 +423,7 @@ func TestAddonRecordRelayStopsAppendingOnceCancelled(t *testing.T) {
 	frames <- &addonpb.AddonRecordFrame{Seq: 1, Payload: []byte("first")}
 	frames <- &addonpb.AddonRecordFrame{Seq: 2, Payload: []byte("second")}
 	close(frames)
-	runEdgeRelay(ctx, pump, frames, acks, recordRelayStream(refTestOrigin, nil))
+	runEdgeRelay(ctx, pump, frames, acks, recordRelayStream(refTestOrigin(), nil))
 
 	require.Equal(t, int32(1), appends.Load())
 	require.Empty(t, acks)

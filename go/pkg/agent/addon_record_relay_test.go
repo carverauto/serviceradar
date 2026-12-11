@@ -64,7 +64,7 @@ func (c *fakeRecordRelayClient) RelayRecords(ctx context.Context) (<-chan *addon
 func TestAddonRecordRelaySpoolsRecordsUnderTheAgentsIdentityBeforeAcking(t *testing.T) {
 	sp := openTestEdgeSpool(t)
 	now := time.Now()
-	capability := addonRelayCapability(t, edgerecord.AddonRecordContractID, edgerecord.AddonRecordContractVersion,
+	capability := addonRelayCapability(t, edgerecord.AddonRecordContractID,
 		"serviceradar.agent.addon_record", now.Add(-time.Hour), now.Add(24*time.Hour), 1, uint64(edgerecord.MaxRecordBytes))
 	installTestCapability(t, sp, capability)
 
@@ -120,7 +120,7 @@ func TestAddonRecordRelayHoldsARecordTheGrantCannotCarry(t *testing.T) {
 	sp := openTestEdgeSpool(t)
 	now := time.Now()
 	grant := func(maxWriteBytes uint64) *edgev1.EdgeSignedCapabilityV1 {
-		capability := addonRelayCapability(t, edgerecord.AddonRecordContractID, edgerecord.AddonRecordContractVersion,
+		capability := addonRelayCapability(t, edgerecord.AddonRecordContractID,
 			"serviceradar.agent.addon_record", now.Add(-time.Hour), now.Add(24*time.Hour), 1, maxWriteBytes)
 		installTestCapability(t, sp, capability)
 		return capability
@@ -281,7 +281,7 @@ func TestAddonRecordRelaySpoolsTheRecordsPulledBeforeTheStreamEnded(t *testing.T
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		server.runAddonRecordRelay(ctx, refTestOrigin, client)
+		server.runAddonRecordRelay(ctx, refTestOrigin(), client)
 	}()
 	defer func() {
 		cancel()
@@ -317,7 +317,7 @@ func TestAddonRecordRelaySpoolsTheRecordsPulledBeforeTheStreamEnded(t *testing.T
 func TestAddonRecordRelayNeverSealsARecordWhoseGrantWasWithdrawn(t *testing.T) {
 	sp := openTestEdgeSpool(t)
 	now := time.Now()
-	capability := addonRelayCapability(t, edgerecord.AddonRecordContractID, edgerecord.AddonRecordContractVersion,
+	capability := addonRelayCapability(t, edgerecord.AddonRecordContractID,
 		"serviceradar.agent.addon_record", now.Add(-time.Hour), now.Add(24*time.Hour), 1, uint64(edgerecord.MaxRecordBytes))
 	installTestCapability(t, sp, capability)
 
@@ -353,7 +353,7 @@ func TestAddonRecordRelayNeverSealsARecordWhoseGrantWasWithdrawn(t *testing.T) {
 func TestAddonRecordRelayNeverAdmitsARecordWhoseGrantWasWithdrawnWhileSealing(t *testing.T) {
 	sp := openTestEdgeSpool(t)
 	now := time.Now()
-	capability := addonRelayCapability(t, edgerecord.AddonRecordContractID, edgerecord.AddonRecordContractVersion,
+	capability := addonRelayCapability(t, edgerecord.AddonRecordContractID,
 		"serviceradar.agent.addon_record", now.Add(-time.Hour), now.Add(24*time.Hour), 1, uint64(edgerecord.MaxRecordBytes))
 	installTestCapability(t, sp, capability)
 

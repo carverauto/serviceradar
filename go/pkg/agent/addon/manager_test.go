@@ -797,7 +797,7 @@ func TestManagerKeepsAnAddonWithoutRecordRelayRunningOnAssignmentChange(t *testi
 		t.Skip("go-plugin did not report a PID; cannot assert relaunch")
 	}
 
-	spec.RecordInstance = "0190f3b2-7c1e-7a5d-9b3e-000000000002"
+	spec.RecordInstance = testReplacementRecordInstance
 	if err := mgr.Apply(context.Background(), []Spec{spec}); err != nil {
 		t.Fatalf("apply with assignment: %v", err)
 	}
@@ -816,8 +816,8 @@ func TestRecordInstanceIsARestartBoundaryOnlyForRecordRelays(t *testing.T) {
 		capabilities []string
 		restart      bool
 	}{
-		"record relay": {approved: recordRelayApproved, capabilities: []string{coreaddon.CapabilityRecordRelayV1}, restart: true},
-		"otlp relay":   {approved: recordRelayApproved, capabilities: []string{coreaddon.CapabilityOtlpRelayV1}, restart: false},
+		"record relay": {approved: recordRelayApproval(), capabilities: []string{coreaddon.CapabilityRecordRelayV1}, restart: true},
+		"otlp relay":   {approved: recordRelayApproval(), capabilities: []string{coreaddon.CapabilityOtlpRelayV1}, restart: false},
 		"not approved": {capabilities: []string{coreaddon.CapabilityRecordRelayV1}, restart: false},
 	}
 	for name, tc := range cases {
@@ -827,7 +827,7 @@ func TestRecordInstanceIsARestartBoundaryOnlyForRecordRelays(t *testing.T) {
 			r := newRunner(spec, testConfig(t))
 			r.setRunning(4242, spec.Version, tc.capabilities, tc.capabilities)
 
-			spec.RecordInstance = "0190f3b2-7c1e-7a5d-9b3e-000000000002"
+			spec.RecordInstance = testReplacementRecordInstance
 			if got := r.update(spec); got != tc.restart {
 				t.Fatalf("update restart = %v, want %v", got, tc.restart)
 			}
@@ -845,10 +845,10 @@ func TestRecordRelayApprovalIsARestartBoundary(t *testing.T) {
 		capabilities  []string
 		restart       bool
 	}{
-		"approval withdrawn":        {before: recordRelayApproved, capabilities: recordRelayApproved, restart: true},
-		"approval added":            {after: recordRelayApproved, capabilities: recordRelayApproved, restart: true},
-		"approval kept":             {before: recordRelayApproved, after: recordRelayApproved, capabilities: recordRelayApproved},
-		"withdrawn, not advertised": {before: recordRelayApproved, capabilities: []string{coreaddon.CapabilityOtlpRelayV1}},
+		"approval withdrawn":        {before: recordRelayApproval(), capabilities: recordRelayApproval(), restart: true},
+		"approval added":            {after: recordRelayApproval(), capabilities: recordRelayApproval(), restart: true},
+		"approval kept":             {before: recordRelayApproval(), after: recordRelayApproval(), capabilities: recordRelayApproval()},
+		"withdrawn, not advertised": {before: recordRelayApproval(), capabilities: []string{coreaddon.CapabilityOtlpRelayV1}},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

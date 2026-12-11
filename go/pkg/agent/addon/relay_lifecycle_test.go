@@ -34,7 +34,9 @@ func (recordRelayingAddon) RelayRecords(ctx context.Context) (<-chan *coreaddon.
 	return nil, nil, ctx.Err()
 }
 
-var recordRelayApproved = []string{coreaddon.CapabilityRecordRelayV1}
+func recordRelayApproval() []string {
+	return []string{coreaddon.CapabilityRecordRelayV1}
+}
 
 // The record relay runs only for an add-on whose assignment approves
 // record-relay:v1 and whose process advertises it, and it carries the identity of the instance the agent runs: its assignment,
@@ -46,17 +48,17 @@ func TestRecordRelayRunsUnderTheAssignmentItServes(t *testing.T) {
 		want         *RecordRelayOrigin
 	}{
 		"assigned": {
-			spec:         Spec{ID: "ref-addon", Version: "1.4.0", RecordInstance: "asg-1", Capabilities: recordRelayApproved},
+			spec:         Spec{ID: "ref-addon", Version: "1.4.0", RecordInstance: "asg-1", Capabilities: recordRelayApproval()},
 			capabilities: []string{coreaddon.CapabilityRecordRelayV1},
 			want:         &RecordRelayOrigin{AddonID: "ref-addon", Version: "1.4.0", Instance: "asg-1"},
 		},
 		"no assignment": {
-			spec:         Spec{ID: "ref-addon", Version: "1.4.0", Capabilities: recordRelayApproved},
+			spec:         Spec{ID: "ref-addon", Version: "1.4.0", Capabilities: recordRelayApproval()},
 			capabilities: []string{coreaddon.CapabilityRecordRelayV1},
 			want:         &RecordRelayOrigin{AddonID: "ref-addon", Version: "1.4.0", Instance: "ref-addon"},
 		},
 		"capability not advertised": {
-			spec:         Spec{ID: "ref-addon", Version: "1.4.0", RecordInstance: "asg-1", Capabilities: recordRelayApproved},
+			spec:         Spec{ID: "ref-addon", Version: "1.4.0", RecordInstance: "asg-1", Capabilities: recordRelayApproval()},
 			capabilities: []string{coreaddon.CapabilityOtlpRelayV1},
 		},
 		"capability not approved": {
@@ -104,7 +106,7 @@ func TestRecordRelayIsNotStartedForAnIdentityNoRecordCanCarry(t *testing.T) {
 	cfg.RecordRelayRunner = func(context.Context, RecordRelayOrigin, coreaddon.RecordRelayClient) {
 		t.Error("record relay started for an invalid identity")
 	}
-	spec := Spec{ID: "ref-addon", BinaryPath: "/opt/ref-addon/bin/ref-addon", Capabilities: recordRelayApproved}
+	spec := Spec{ID: "ref-addon", BinaryPath: "/opt/ref-addon/bin/ref-addon", Capabilities: recordRelayApproval()}
 	r := newRunner(spec, cfg)
 
 	relays := r.relayLifecycles(t.Context(), spec, recordRelayingAddon{&probeScriptAddon{}}, []string{coreaddon.CapabilityRecordRelayV1}, []string{coreaddon.CapabilityRecordRelayV1})
@@ -132,7 +134,7 @@ func TestRecordRelayIsNotStartedForAnIdentityNoRecordCanCarry(t *testing.T) {
 func TestRecordRelayDiagnosticIsReportedAlongsideOtherErrors(t *testing.T) {
 	cfg := testConfig(t)
 	cfg.RecordRelayRunner = func(context.Context, RecordRelayOrigin, coreaddon.RecordRelayClient) {}
-	spec := Spec{ID: "ref-addon", BinaryPath: "/opt/ref-addon/bin/ref-addon", Capabilities: recordRelayApproved}
+	spec := Spec{ID: "ref-addon", BinaryPath: "/opt/ref-addon/bin/ref-addon", Capabilities: recordRelayApproval()}
 	r := newRunner(spec, cfg)
 	r.setResourceLimits("", "resource limits not enforced: cgroup unavailable")
 	r.relayLifecycles(t.Context(), spec, recordRelayingAddon{&probeScriptAddon{}}, []string{coreaddon.CapabilityRecordRelayV1}, []string{coreaddon.CapabilityRecordRelayV1})
@@ -151,7 +153,7 @@ func TestRecordRelayDiagnosticIsReportedAlongsideOtherErrors(t *testing.T) {
 func TestRecordRelayDiagnosticClearsWhenTheCapabilityIsGone(t *testing.T) {
 	cfg := testConfig(t)
 	cfg.RecordRelayRunner = func(context.Context, RecordRelayOrigin, coreaddon.RecordRelayClient) {}
-	spec := Spec{ID: "ref-addon", BinaryPath: "/opt/ref-addon/bin/ref-addon", Capabilities: recordRelayApproved}
+	spec := Spec{ID: "ref-addon", BinaryPath: "/opt/ref-addon/bin/ref-addon", Capabilities: recordRelayApproval()}
 	r := newRunner(spec, cfg)
 
 	r.relayLifecycles(t.Context(), spec, recordRelayingAddon{&probeScriptAddon{}}, []string{coreaddon.CapabilityRecordRelayV1}, []string{coreaddon.CapabilityRecordRelayV1})
@@ -170,9 +172,10 @@ func TestStoppingRelaysCancelsEveryRelayBeforeWaitingForAny(t *testing.T) {
 	releaseOnce := sync.OnceFunc(func() { close(release) })
 	t.Cleanup(releaseOnce)
 
-	var cancelled []<-chan struct{}
-	var relays relayLifecycles
-	for range 2 {
+	const relayCount = 2
+	cancelled := make([]<-chan struct{}, 0, relayCount)
+	relays := make(relayLifecycles, 0, relayCount)
+	for range relayCount {
 		started := make(chan (<-chan struct{}), 1)
 		relays = append(relays, newRelayLifecycle(context.Background(), func(ctx context.Context) {
 			started <- ctx.Done()
@@ -229,9 +232,9 @@ func TestApplyCancelsEveryRetiringRunnerBeforeWaitingForAny(t *testing.T) {
 		return ctx.Done()
 	}
 
-	relaySpec := Spec{ID: "ref-addon", Version: "1.4.0", BinaryPath: "/bin/false", Capabilities: recordRelayApproved}
+	relaySpec := Spec{ID: "ref-addon", Version: "1.4.0", BinaryPath: "/bin/false", Capabilities: recordRelayApproval()}
 	cancelled := map[string]<-chan struct{}{
-		"approval withdrawn": retiring(relaySpec, recordRelayApproved),
+		"approval withdrawn": retiring(relaySpec, recordRelayApproval()),
 		"removed":            retiring(Spec{ID: "other-addon", Version: "1.0.0", BinaryPath: "/bin/false"}, nil),
 	}
 

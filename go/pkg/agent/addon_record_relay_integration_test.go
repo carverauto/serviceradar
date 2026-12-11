@@ -137,7 +137,7 @@ func TestAddonRecordRelayWithReferenceProcess(t *testing.T) {
 	}
 	now := time.Now()
 	recordGrant := func(maxWriteBytes uint64) *proto.EdgeOutputGrant {
-		return grantEntry(addonRelayCapability(t, "serviceradar.addon.record", 1,
+		return grantEntry(addonRelayCapability(t, "serviceradar.addon.record",
 			"serviceradar.agent.addon_record", now.Add(-time.Hour), now.Add(24*time.Hour), 1, maxWriteBytes))
 	}
 	narrow := recordGrant(64)

@@ -29,9 +29,13 @@ import (
 	coreaddon "github.com/carverauto/serviceradar/go/pkg/addon"
 )
 
+var errHandshakeInfoUnavailable = errors.New("info unavailable")
+
 // handshakeAddonDirEnv turns the test binary into a record-relaying add-on
 // whose Info blocks until the test releases it, so the test can change the
 // add-on's assignment while the agent is still discovering capabilities.
+const testReplacementRecordInstance = "0190f3b2-7c1e-7a5d-9b3e-000000000002"
+
 const handshakeAddonDirEnv = "SERVICERADAR_TEST_HANDSHAKE_ADDON_DIR"
 
 // handshakeAddonInfoEnv makes the helper add-on answer Info at once, either
@@ -45,7 +49,7 @@ func (a handshakeAddon) Info(ctx context.Context) (coreaddon.Info, error) {
 	case "empty":
 		return coreaddon.Info{ID: "ref-addon", Version: "1.4.0"}, nil
 	case "fail":
-		return coreaddon.Info{}, errors.New("info unavailable")
+		return coreaddon.Info{}, errHandshakeInfoUnavailable
 	}
 	if err := os.WriteFile(filepath.Join(a.dir, "info-called"), nil, 0o600); err != nil {
 		return coreaddon.Info{}, err
@@ -111,14 +115,14 @@ func TestRecordInstanceChangedDuringTheHandshakeReachesTheRelay(t *testing.T) {
 	mgr := NewManager(cfg)
 	t.Cleanup(func() { stopManager(t, mgr) })
 
-	spec := Spec{ID: "ref-addon", Version: "1.4.0", BinaryPath: bin, ConfigJSON: []byte("{}"), Capabilities: recordRelayApproved,
+	spec := Spec{ID: "ref-addon", Version: "1.4.0", BinaryPath: bin, ConfigJSON: []byte("{}"), Capabilities: recordRelayApproval(),
 		RecordInstance: "0190f3b2-7c1e-7a5d-9b3e-000000000001"}
 	if err := mgr.Apply(context.Background(), []Spec{spec}); err != nil {
 		t.Fatalf("apply: %v", err)
 	}
 	waitForFile(t, filepath.Join(dir, "info-called"), 15*time.Second)
 
-	spec.RecordInstance = "0190f3b2-7c1e-7a5d-9b3e-000000000002"
+	spec.RecordInstance = testReplacementRecordInstance
 	if err := mgr.Apply(context.Background(), []Spec{spec}); err != nil {
 		t.Fatalf("apply reassignment: %v", err)
 	}
