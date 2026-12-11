@@ -236,6 +236,11 @@ addon media worker pods out of the namespace-wide egress policies (the addon
 ships their own). vantage.mediaWorker.allowNvrRead admits those pods to the NVR
 analysis-read listener for local read grants.
 */}}
+{{- define "serviceradar.cameraRecordingEventsEnabled" -}}
+{{- $recording := default (dict) .Values.cameraRecordingEvents -}}
+{{- include "serviceradar.strictBool" (dict "name" "cameraRecordingEvents.enabled" "value" $recording.enabled "default" (default false .Values.nvr.enabled)) -}}
+{{- end -}}
+
 {{- define "serviceradar.vantageEnabled" -}}
 {{- include "serviceradar.strictBool" (dict "name" "vantage.enabled" "value" (default (dict) .Values.vantage).enabled "default" false) -}}
 {{- end -}}
@@ -1738,6 +1743,10 @@ is about the disk, and nats.jetstream.allowOvercommit does not skip it.
 ) -}}
 {{- end -}}
 
+{{- if eq (include "serviceradar.cameraRecordingEventsEnabled" .) "true" -}}
+{{- $events := .Values.cameraRecordingEvents -}}
+{{- $entries = append $entries (dict "id" "cameraRecordingEvents" "stream" "CAMERA_RECORDING_EVENTS" "source" "cameraRecordingEvents.maxBytes" "value" $events.maxBytes "replicaSource" "cameraRecordingEvents.replicas" "replicaValue" $events.replicas "counted" true) -}}
+{{- end -}}
 {{- $sizes := dict -}}
 {{- $full := int64 0 -}}
 {{- $spread := int64 0 -}}

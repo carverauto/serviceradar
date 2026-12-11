@@ -704,6 +704,23 @@ config :serviceradar_core,
        ServiceRadar.Analytics.StarRocks,
        ServiceRadar.Analytics.StarRocks.Env.config()
 
+config :serviceradar_core, ServiceRadar.Camera.RecordingEventRelay,
+  enabled:
+    System.get_env(
+      "SERVICERADAR_CAMERA_RECORDING_EVENTS_ENABLED",
+      System.get_env("SERVICERADAR_CAMERA_RECORDING_ENABLED", "false")
+    ) == "true",
+  max_bytes:
+    StateBucketSizing.bytes_from_env!(
+      "SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_MAX_BYTES",
+      67_108_864
+    ),
+  replicas:
+    StateBucketSizing.replicas_from_env!(
+      "SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_REPLICAS",
+      1
+    )
+
 # Terminal agent_command pruning (platform.agent_commands has a documented
 # bloat history, so these are incident-response levers).
 config :serviceradar_core, ServiceRadar.Edge.AgentCommandCleanupWorker,

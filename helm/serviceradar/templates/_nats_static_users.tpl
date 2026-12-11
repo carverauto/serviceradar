@@ -230,6 +230,9 @@ _INBOX.media-worker
            dead-letters it. Either way the record is kept for an operator
            redrive. */}}
       - "addons.records.>"
+      {{- if eq (include "serviceradar.cameraRecordingEventsEnabled" .) "true" }}
+      - "camera.recording.blocks.v1"
+      {{- end }}
       {{- /* Exposure transitions and CVE/package dimensions, relayed from their
            outboxes into EXPOSURE_TRANSITIONS and EXPOSURE_DIMENSIONS, plus each
            relay's health metrics. Outbox publishes wait for a PubAck, so a

@@ -75,7 +75,7 @@ both NATS patterns in the two-element list it is given: `>` matches the rest,
 {{- $builtin := include "serviceradar.natsBuiltinUsers" . | fromYamlArray -}}
 {{- $unguarded := list (printf "CN=serviceradar-core%s" $suffix) (printf "CN=serviceradar-tools%s" $suffix) "O=ServiceRadar" -}}
 {{- $guard := list -}}
-{{- range $stream := list "ADDON_RECORDS" "ADDON_RETURNS" "VANTAGE_STREAM_METADATA" -}}
+{{- range $stream := list "ADDON_RECORDS" "ADDON_RETURNS" "VANTAGE_STREAM_METADATA" "CAMERA_RECORDING_EVENTS" -}}
   {{- $guard = concat $guard (list
         (printf "$JS.API.STREAM.*.%s" $stream)
         (printf "$JS.API.STREAM.*.*.%s" $stream)
@@ -185,6 +185,27 @@ both NATS patterns in the two-element list it is given: `>` matches the rest,
         "user" $subject
         "publish" (dict "allow" (uniq $publish))
         "subscribe" (dict "allow" (list (printf "%s.>" $inbox)))) -}}
+{{- end -}}
+{{- if eq (include "serviceradar.cameraRecordingEventsEnabled" .) "true" -}}
+  {{- /* Reuse the same mTLS identity when also enrolled for an add-on.
+       The forwarder reads by sequence with STREAM.MSG.GET, or uses a pull consumer. */ -}}
+  {{- $subject := printf "CN=serviceradar-integrity-forwarder%s" $suffix -}}
+  {{- $reader := dict "user" $subject "publish" (dict "allow" (list)) "subscribe" (dict "allow" (list "_INBOX.serviceradar-integrity-forwarder.>")) -}}
+  {{- if hasKey $taken $subject -}}
+    {{- range $user := $users -}}
+      {{- if eq $user.user $subject -}}{{- $reader = $user -}}{{- end -}}
+    {{- end -}}
+  {{- else -}}
+    {{- $users = append $users $reader -}}
+  {{- end -}}
+  {{- $_ := set $reader.publish "allow" (concat $reader.publish.allow (list
+    "$JS.API.STREAM.INFO.CAMERA_RECORDING_EVENTS"
+    "$JS.API.STREAM.MSG.GET.CAMERA_RECORDING_EVENTS"
+    "$JS.API.CONSUMER.CREATE.CAMERA_RECORDING_EVENTS.>"
+    "$JS.API.CONSUMER.INFO.CAMERA_RECORDING_EVENTS.>"
+    "$JS.API.CONSUMER.MSG.NEXT.CAMERA_RECORDING_EVENTS.>"
+    "$JS.ACK.CAMERA_RECORDING_EVENTS.>"
+    "$JS.ACK.*.*.CAMERA_RECORDING_EVENTS.>")) -}}
 {{- end -}}
 {{- toYaml $users -}}
 {{- end -}}

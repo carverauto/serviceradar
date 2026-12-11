@@ -15,6 +15,7 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
   alias ServiceRadar.Camera.RecordingBlocks
   alias ServiceRadar.Camera.RecordingCatalogEntry
   alias ServiceRadar.Camera.RecordingDisposition
+  alias ServiceRadar.Camera.RecordingEventRelay
   alias ServiceRadar.Camera.RecordingGap
   alias ServiceRadar.Camera.RecordingHealth
   alias ServiceRadar.Camera.RecordingHold
@@ -599,6 +600,84 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
     assert {:ok, persisted} = Ash.get(RecordingBlock, lease.id, ctx.opts)
     assert persisted.archive_binding_id == winner.archive_binding_id
     assert persisted.descriptor_sha256 == lease.descriptor_sha256
+  end
+
+  test "recording publication is transactional and retries the frozen event until acknowledged",
+       ctx do
+    attrs = %{
+      first_unit_pts: 90_000,
+      first_unit_received_at: ~U[2026-11-16 14:00:00.123456Z],
+      run_id: "run-synth-01",
+      anchor_id: "anchor-synth-01",
+      reanchored: true,
+      contiguous_with_previous: false
+    }
+
+    catalog = fn ->
+      RecordingBlocks.freeze_and_catalog(
+        ctx.owner,
+        ctx.claim,
+        ctx.block,
+        Fixtures.recording_descriptor(ctx.block),
+        attrs,
+        ctx.opts
+      )
+    end
+
+    enable = fn ->
+      Repo.query!("UPDATE platform.camera_recording_event_settings SET enabled = true")
+    end
+
+    assert {:error, :undo} =
+             Repo.transaction(fn ->
+               enable.()
+               assert {:ok, _} = catalog.()
+
+               assert %{rows: [[1]]} =
+                        Repo.query!("SELECT count(*) FROM platform.camera_recording_event_outbox")
+
+               Repo.rollback(:undo)
+             end)
+
+    assert {:ok, 0} = RecordingEventRelay.relay_once()
+
+    assert {:error, :undo} =
+             Repo.transaction(fn ->
+               enable.()
+               assert {:ok, entry} = catalog.()
+               assert {:ok, _} = catalog.()
+
+               reject = fn "camera.recording.blocks.v1", body, opts ->
+                 send(self(), {:published, body, opts[:headers]})
+                 {:ok, %{body: ~s({"stream":"OTHER","seq":1})}}
+               end
+
+               assert {:error, :unexpected_stream} =
+                        RecordingEventRelay.relay_once(request: reject)
+
+               assert_received {:published, body,
+                                [
+                                  {"Nats-Msg-Id", "camera_recording_event_outbox:" <> _},
+                                  {"Nats-Expected-Stream", "CAMERA_RECORDING_EVENTS"}
+                                ] = headers}
+
+               event = Jason.decode!(body)
+               assert event["event_type"] == "block.cataloged"
+               assert event["block_id"] == ctx.block.id
+               assert event["descriptor_sha256"] == entry.descriptor_sha256
+               assert event["clock_epoch"] == "invented-clock"
+               refute Map.has_key?(event, "block_key")
+               refute Map.has_key?(event, "descriptor")
+
+               accept = fn "camera.recording.blocks.v1", ^body, opts ->
+                 assert opts[:headers] == headers
+                 {:ok, %{body: ~s({"stream":"CAMERA_RECORDING_EVENTS","seq":1,"duplicate":true})}}
+               end
+
+               assert {:ok, 1} = RecordingEventRelay.relay_once(request: accept)
+               assert {:ok, 0} = RecordingEventRelay.relay_once()
+               Repo.rollback(:undo)
+             end)
   end
 
   test "freeze_and_catalog seals and catalogs in one transaction, retries idempotently, refuses conflicts and missing Core authority, and quarantines unattributable blocks",
@@ -2258,6 +2337,35 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
 
       Repo.query!("DELETE FROM platform.camera_nvr_archive_receipts WHERE id = $1", [receipt_bin])
     end)
+
+    # Exercise the actual verified transition with publication enabled, without
+    # changing the capture setting or leaving a queued event for other cases.
+    assert {:error, :undo} =
+             Repo.transaction(fn ->
+               Repo.query!("UPDATE platform.camera_recording_event_settings SET enabled = true")
+
+               assert {:ok, _} =
+                        RecordingHolds.mark_archive_verified_and_move_pin(
+                          entry_0.id,
+                          %{
+                            archive_binding_id: binding_main.id,
+                            nvr_archive_receipt_id: receipt_0.id
+                          },
+                          actor: hold_and_operate_actor
+                        )
+
+               assert %{rows: [[event]]} =
+                        Repo.query!(
+                          "SELECT payload FROM platform.camera_recording_event_outbox WHERE payload->>'catalog_entry_id' = $1",
+                          [entry_0.id]
+                        )
+
+               assert event["event_type"] == "block.archive_verified"
+               assert event["receipt_sha256"] == receipt_0.receipt_sha256
+               refute Jason.encode!(event) =~ "recordings/v1/"
+               refute Jason.encode!(event) =~ "stage-d-init-etag"
+               Repo.rollback(:undo)
+             end)
 
     assert {:ok, %{entry: entry_0}} =
              RecordingHolds.mark_archive_verified_and_move_pin(

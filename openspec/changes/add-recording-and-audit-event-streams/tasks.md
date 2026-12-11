@@ -1,5 +1,14 @@
 # Tasks: recording lifecycle and configurable audit event streams
 
+## Recording block delivery
+
+- [x] Capture catalog and archive transitions transactionally with an explicit field list.
+- [x] Reconcile the recording stream, relay with confirmed delivery and report backlog health.
+- [x] Budget the stream in Helm and scope forwarder reads to recording events.
+- [x] Document the recording contract and cover rollback, retries and reader permissions.
+
+The combined tasks below remain open for the audit stream and export work.
+
 ## 1. Outbox, registry and triggers
 - [ ] 1.1 Migration: `camera_recording_event_outbox`, `audit_event_outbox`, `audit_event_sources` (with its unconditional scope trigger)
 - [ ] 1.2 Base-table trigger functions for the seven `recording.*` sources and the catalog block events, with whitelisted projections

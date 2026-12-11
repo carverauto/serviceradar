@@ -45,6 +45,26 @@ class ConsumerEntryTest(unittest.TestCase):
             render_static_users({"addonRecords.consumers": CONSUMERS})
         )
 
+    def test_recording_reader_is_scoped_and_can_also_enroll_for_metadata(self):
+        name = "serviceradar-integrity-forwarder"
+        identity = chart_subject(name)
+        self.assertNotIn(identity, self.users)
+        for enrolled in (False, True):
+            values = {"cameraRecordingEvents.enabled": True}
+            if enrolled:
+                values["addonRecords.consumers"] = [
+                    dict(CONSUMERS[0], identity=name, streamMetadata=True)
+                ]
+            users = index_users_by_subject(render_static_users(values))
+            reader = users[identity]
+            for verb in ("INFO", "MSG.GET"):
+                self.assertTrue(may_publish(reader, f"$JS.API.STREAM.{verb}.CAMERA_RECORDING_EVENTS"))
+                self.assertEqual(enrolled, may_publish(reader, f"$JS.API.STREAM.{verb}.VANTAGE_STREAM_METADATA"))
+            self.assertTrue(may_publish(users[chart_subject("serviceradar-core")], "camera.recording.blocks.v1"))
+            for subject in ("camera.recording.blocks.v1", "$JS.API.STREAM.DELETE.CAMERA_RECORDING_EVENTS",
+                            "$JS.API.STREAM.MSG.GET.AUDIT_EVENTS"):
+                self.assertFalse(may_publish(reader, subject))
+
     def test_metadata_lookup_requires_explicit_opt_in(self):
         users = index_users_by_subject(render_static_users({
             "addonRecords.consumers": [dict(CONSUMERS[0], streamMetadata=True), CONSUMERS[1]]

@@ -817,3 +817,37 @@ for them.
 
 Storage references: [Longhorn replica placement](https://longhorn.io/docs/1.13.0/concepts/)
 and [StatefulSet storage semantics](https://kubernetes.io/docs/concepts/workloads/controllers/statefulset/).
+
+## Recording block events
+
+With `nvr.enabled`, core publishes new sealed catalog entries and verified archive
+transitions on `camera.recording.blocks.v1`. Set `cameraRecordingEvents.enabled`
+explicitly to override that default. Apply the database migration before starting
+core. The coordinator switches capture on at startup. It does not backfill earlier
+catalog entries. Disabling pauses delivery and capture, leaving queued rows intact.
+
+Each JSON message has `schema_version: 1`, `event_type`, `catalog_entry_id`,
+`block_id`, `camera_source_id`, `stream_profile_id`, `recorder_id`, `run_id` and
+a textual `clock_epoch`. Treat epochs as opaque. Match external metadata by camera,
+profile, block and `descriptor_sha256`. Use `timeline_start_us`, `timeline_end_us`,
+`time_basis` and `time_uncertainty_us` for timing. Null uncertainty means unknown.
+`media_bytes` is a count. Media, object keys and storage credentials stay out of the event.
+
+* `block.cataloged` freezes the descriptor and initialization digests, fragment count,
+  continuity flag and seal time (`occurred_at`).
+* `block.archive_verified` adds `verified_at` and the linked receipt's `receipt_sha256`.
+  A null digest means that no matching receipt accompanied the transition.
+
+The transactional outbox retries until JetStream acknowledges the expected stream.
+Deduplicate by `Nats-Msg-Id` across restarts. Delivery is at least once and the
+broker suppresses duplicates for two minutes. Monitor the
+`[:serviceradar, :camera, :recording_event_outbox]` telemetry event for depth and
+oldest age in seconds. A backlog older than ten minutes triggers degraded health.
+
+`CAMERA_RECORDING_EVENTS` retains up to seven days on disk, discarding oldest
+messages at `cameraRecordingEvents.maxBytes` (default 64 MiB, one replica).
+Size it for the block rate and the longest expected consumer outage. The chart
+budgets the configured replicas. The mTLS identity `serviceradar-integrity-forwarder`
+can read by sequence or pull consumer using replies under
+`_INBOX.serviceradar-integrity-forwarder.>`. Access to stream metadata requires
+separate enrollment under `addonRecords.consumers`.

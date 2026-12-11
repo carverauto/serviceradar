@@ -19,6 +19,7 @@ defmodule ServiceRadar.EventWriter.CoordinatorSupervisor do
   4. `FlowAttribution.Correlator` - the periodic flow correlation pass
   5. `Edge.AddonRecordsStream` - creates or reconciles the core-owned `ADDON_RECORDS` stream
      that add-on record projections publish to, then exits
+  6. `Camera.RecordingEventRelay` - publishes catalog and archive transitions
   """
 
   use Supervisor
@@ -43,7 +44,8 @@ defmodule ServiceRadar.EventWriter.CoordinatorSupervisor do
       |> Kernel.++([
         {ServiceRadar.EventWriter.ConsumerLagReporter, owned},
         ServiceRadar.FlowAttribution.Correlator,
-        ServiceRadar.Edge.AddonRecordsStream
+        ServiceRadar.Edge.AddonRecordsStream,
+        ServiceRadar.Camera.RecordingEventRelay
       ])
 
     Supervisor.init(children, strategy: :one_for_one)
