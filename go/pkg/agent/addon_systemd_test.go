@@ -1424,19 +1424,19 @@ func TestPickPrimarySystemdUnit(t *testing.T) {
 
 func TestSystemdAddonsToRemove(t *testing.T) {
 	installed := map[string]addonUnitInventory{
-		"netprobe":  {Owned: []string{"serviceradar-netprobe.service"}},
-		"bumblebee": {Owned: []string{"serviceradar-bumblebee.service", "serviceradar-bumblebee.timer"}},
-		"gone":      {Owned: []string{"gone.service"}, Tentative: []string{"gone.timer"}},
+		"alpha": {Owned: []string{"serviceradar-alpha.service"}},
+		"beta":  {Owned: []string{"serviceradar-beta.service", "serviceradar-beta.timer"}},
+		"gone":  {Owned: []string{"gone.service"}, Tentative: []string{"gone.timer"}},
 	}
 
-	// netprobe + bumblebee still desired; "gone" is no longer assigned.
-	toRemove := systemdAddonsToRemove(installed, map[string]bool{"netprobe": true, "bumblebee": true})
+	// alpha + beta still desired; "gone" is no longer assigned.
+	toRemove := systemdAddonsToRemove(installed, map[string]bool{"alpha": true, "beta": true})
 	if !reflect.DeepEqual(toRemove, map[string][]string{"gone": {"gone.service", "gone.timer"}}) {
 		t.Fatalf("toRemove = %v, want only 'gone'", toRemove)
 	}
 
 	// All desired -> nothing to remove.
-	if got := systemdAddonsToRemove(installed, map[string]bool{"netprobe": true, "bumblebee": true, "gone": true}); got != nil {
+	if got := systemdAddonsToRemove(installed, map[string]bool{"alpha": true, "beta": true, "gone": true}); got != nil {
 		t.Fatalf("expected nil when all desired, got %v", got)
 	}
 
@@ -1492,6 +1492,16 @@ func TestEstablishInstalledSystemdUnits(t *testing.T) {
 	if err := writeAddonSystemdActivationMetadata(filepath.Join(root, "done", addonVersionsDir, "1.0.0"),
 		addonSystemdActivationMetadata{AddonID: "done", Version: "1.0.0", Units: []string{"serviceradar-done.timer", "serviceradar-done.service"}}); err != nil {
 		t.Fatal(err)
+	}
+	for unit, content := range map[string]string{"serviceradar-done.service": "[Service]\n", "serviceradar-done.timer": "[Timer]\n"} {
+		path := filepath.Join(pushLoopSystemdUnitDir, unit)
+		if err := os.MkdirAll(pushLoopSystemdUnitDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Remove(path) })
 	}
 	// A sidecar-style add-on with no unit files must be excluded.
 	stageTestAddonFiles(t, root, "sidecaronly", map[string]string{

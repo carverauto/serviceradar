@@ -1207,6 +1207,7 @@ func (p *PushLoop) reconcileStagedSystemdUnits(
 	if err := writeAddonUnitInventory(root, a.GetAddonId(), confirmed); err != nil {
 		return err
 	}
+	p.rememberSystemdAddon(a.GetAddonId(), confirmed)
 	_ = os.Remove(req.StateSnapshotPath)
 
 	// If an update renamed or dropped unit files, uninstall the previously-installed
@@ -1227,8 +1228,8 @@ func (p *PushLoop) reconcileStagedSystemdUnits(
 		if err := writeAddonUnitInventory(root, a.GetAddonId(), tracked); err != nil {
 			return err
 		}
+		p.rememberSystemdAddon(a.GetAddonId(), tracked)
 	}
-	p.rememberSystemdAddon(a.GetAddonId(), tracked)
 
 	if wantSHA := strings.ToLower(strings.TrimSpace(a.GetArtifactSha256())); wantSHA != "" {
 		version := addonStagedVersion(a, wantSHA)
@@ -1330,14 +1331,6 @@ func (p *PushLoop) systemdAddonUnits(id string) []string {
 	defer p.systemdAddonsMu.Unlock()
 
 	return p.installedSystemdAddons[id].Owned
-}
-
-// systemdAddonTrackedUnits returns every unit teardown must account for.
-func (p *PushLoop) systemdAddonTrackedUnits(id string) []string {
-	p.systemdAddonsMu.Lock()
-	defer p.systemdAddonsMu.Unlock()
-
-	return p.installedSystemdAddons[id].all()
 }
 
 // rehydrateSystemdAddonsFromRoot repopulates the in-memory installed-systemd-units

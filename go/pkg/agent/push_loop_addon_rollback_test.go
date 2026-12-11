@@ -651,7 +651,8 @@ func stageRefInstallation(t *testing.T, units ...string) string {
 
 // stageCompletedRefInstallation stages the reference add-on as an agent that
 // predates the installed-unit record leaves a completed activation: the
-// staged units plus the activation record naming them.
+// staged units, the activation record naming them, and the same units
+// installed on the host.
 func stageCompletedRefInstallation(t *testing.T, units ...string) string {
 	t.Helper()
 	runtimeRoot := stageRefInstallation(t, units...)
@@ -661,7 +662,71 @@ func stageCompletedRefInstallation(t *testing.T, units ...string) string {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	for _, unit := range units {
+		installHostUnit(t, unit, "[Unit]\n")
+	}
 	return runtimeRoot
+}
+
+// A legacy activation record proves ownership only of a unit the host still
+// runs from the staged bundle: a unit since replaced on the host by a
+// different install stays tentative, and an unreadable record is retried
+// without recording anything.
+func TestLegacyActivationRecordNeedsMatchingHostUnit(t *testing.T) {
+	runtimeRoot := stageCompletedRefInstallation(t, refServiceUnit, refTimerUnit)
+	root := resolveAddonArtifactRoot(runtimeRoot)
+	installHostUnit(t, refTimerUnit, "[Timer]\nOnCalendar=hourly\n")
+
+	inv, err := establishAddonSystemdUnits(root, "ref")
+	if err != nil {
+		t.Fatalf("establish = %v", err)
+	}
+	if !slices.Equal(inv.Owned, []string{refServiceUnit}) || !slices.Equal(inv.Tentative, []string{refTimerUnit}) {
+		t.Fatalf("inventory = %+v, want %s owned and %s tentative", inv, refServiceUnit, refTimerUnit)
+	}
+
+	unreadable := stageRefInstallation(t, refServiceUnit)
+	unreadableRoot := resolveAddonArtifactRoot(unreadable)
+	versionDir := filepath.Join(unreadableRoot, "ref", addonVersionsDir, "1.0.0")
+	if err := os.WriteFile(filepath.Join(versionDir, addonSystemdActivationMetaFile), []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := establishAddonSystemdUnits(unreadableRoot, "ref"); err == nil {
+		t.Fatal("establish with a malformed activation record succeeded, want a retryable error")
+	}
+	if _, err := os.Stat(addonInstalledUnitsPath(unreadableRoot, "ref")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("inventory recorded from a malformed activation record: %v", err)
+	}
+}
+
+// A unit whose ownership marker names another add-on is left in place even
+// when this add-on's record owns it, and drops out of this add-on's record.
+func TestTeardownLeavesUnitMarkedByAnotherAddon(t *testing.T) {
+	runtimeRoot := stageRefInstallation(t, refServiceUnit)
+	root := resolveAddonArtifactRoot(runtimeRoot)
+	if err := writeAddonUnitInventory(root, "ref", addonUnitInventory{Owned: []string{refServiceUnit, refTimerUnit}}); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(pushLoopSystemdUnitDir, refServiceUnit+".d")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	if err := os.WriteFile(filepath.Join(dir, "serviceradar-addon-owner"), []byte("another-addon\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	installHostUnit(t, refServiceUnit, "[Service]\n")
+
+	pl := newSystemdAddonPushLoop(t)
+	if failures, err := pl.rehydrateSystemdAddonsFromRoot(root); failures != nil || err != nil {
+		t.Fatalf("rehydration = %v, %v", failures, err)
+	}
+	if got, want := disableAndRecordTeardown(pl, runtimeRoot), []string{refTimerUnit}; !slices.Equal(got, want) {
+		t.Fatalf("units uninstalled = %v, want %v", got, want)
+	}
+	if units := pl.systemdAddonTrackedUnits("ref"); len(units) != 0 {
+		t.Fatalf("units tracked after teardown = %v, want none", units)
+	}
 }
 
 // Units staged by an agent that predates the installed-unit record, with no
@@ -758,17 +823,18 @@ func TestRefusedInstallRetriesUnwrittenInventory(t *testing.T) {
 }
 
 // Teardown removes an owned unit, and a unit of unknown install outcome only
-// when the updater's ownership marker names this add-on. Any other such unit
-// still on the host is neither removed nor forgotten: the disable reports it
-// unresolved until its file and drop-ins are gone and systemd reports it
-// stopped, and a unit already gone that way is simply dropped.
+// when the updater's ownership marker names this add-on. A unit marked by
+// another add-on is left to it. Any other such unit still on the host is
+// neither removed nor forgotten: the disable reports it unresolved until its
+// file and drop-ins are gone and systemd reports it stopped, and a unit
+// already gone that way is simply dropped.
 func TestTeardownLeavesUnresolvedUnitsRecorded(t *testing.T) {
 	const (
 		otherUnit    = "serviceradar-ref-other.service"
 		unmarkedUnit = "serviceradar-ref-unmarked.service"
 		goneUnit     = "serviceradar-ref-gone.service"
 	)
-	states := map[string]string{goneUnit: "inactive", otherUnit: "active", unmarkedUnit: "inactive"}
+	states := map[string]string{goneUnit: "inactive", otherUnit: "active", unmarkedUnit: "active"}
 	previousState := systemdUnitActiveState
 	systemdUnitActiveState = func(unit string) (string, error) {
 		if state, ok := states[unit]; ok {
@@ -817,7 +883,10 @@ func TestTeardownLeavesUnresolvedUnitsRecorded(t *testing.T) {
 	if want := []string{refWorkerUnit, refTimerUnit}; !slices.Equal(uninstalled, want) {
 		t.Fatalf("units uninstalled = %v, want %v", uninstalled, want)
 	}
-	unresolved := []string{otherUnit, unmarkedUnit}
+	if _, err := os.Stat(filepath.Join(pushLoopSystemdUnitDir, otherUnit)); err != nil {
+		t.Fatalf("unit marked by another add-on was touched: %v", err)
+	}
+	unresolved := []string{unmarkedUnit}
 	for _, unit := range unresolved {
 		if !strings.Contains(failures["ref"], "unresolved unit "+unit+": remove it on the host or reinstall") {
 			t.Fatalf("disable status = %q, want %s reported unresolved", failures["ref"], unit)
@@ -839,6 +908,9 @@ func TestTeardownLeavesUnresolvedUnitsRecorded(t *testing.T) {
 				t.Fatalf("disable status = %q, want unresolved %v", failures["ref"], want)
 			}
 		}
+		if strings.Contains(failures["ref"], otherUnit) {
+			t.Fatalf("disable status = %q, want %s left to its owner", failures["ref"], otherUnit)
+		}
 		if units := pl.systemdAddonTrackedUnits("ref"); !slices.Equal(units, want) {
 			t.Fatalf("units tracked = %v, want %v", units, want)
 		}
@@ -854,8 +926,8 @@ func TestTeardownLeavesUnresolvedUnitsRecorded(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	disableReports(otherUnit)
-	states[otherUnit] = "inactive"
+	disableReports(unresolved...)
+	states[unmarkedUnit] = "inactive"
 	uninstalled = nil
 	if failures := pl.reconcileSystemdAddons(context.Background(), map[string]bool{}, runtimeRoot); failures["ref"] != "" {
 		t.Fatalf("disable status once the units are gone = %q, want none", failures["ref"])
@@ -1653,6 +1725,9 @@ func TestFailedStaleUnitCleanupKeepsTheUnitTracked(t *testing.T) {
 			if want := [][]string{{refServiceUnit}, {refServiceUnit}}; !reflect.DeepEqual(cleanups, want) {
 				t.Fatalf("stale-unit cleanups = %v, want %v", cleanups, want)
 			}
+			if got, want := pl.systemdAddonUnits("ref"), []string{refWorkerUnit, refServiceUnit, refTimerUnit}; !slices.Equal(got, want) {
+				t.Fatalf("units reported installed = %v, want %v", got, want)
+			}
 
 			if restart {
 				pl = newSystemdAddonPushLoop(t)
@@ -1801,4 +1876,23 @@ func TestFailedDisableIsNotAcknowledged(t *testing.T) {
 	if units := pl.systemdAddonTrackedUnits("ref"); !slices.Equal(units, []string{refServiceUnit}) {
 		t.Fatalf("tracked units after a failed disable = %v, want them kept", units)
 	}
+}
+
+// systemdAddonTrackedUnits returns every unit the push loop tracks for an
+// add-on's teardown, owned or tentative.
+func (p *PushLoop) systemdAddonTrackedUnits(id string) []string {
+	p.systemdAddonsMu.Lock()
+	defer p.systemdAddonsMu.Unlock()
+
+	return p.installedSystemdAddons[id].all()
+}
+
+// readAddonInstalledUnits returns every unit an add-on's installed-unit record
+// names, owned or tentative.
+func readAddonInstalledUnits(root, addonID string) ([]string, error) {
+	inv, err := readAddonUnitInventory(root, addonID)
+	if err != nil {
+		return nil, err
+	}
+	return inv.all(), nil
 }

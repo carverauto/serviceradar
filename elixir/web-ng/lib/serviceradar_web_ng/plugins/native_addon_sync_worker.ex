@@ -302,7 +302,7 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonSyncWorker do
       packages = imported_release_packages(release_tag)
 
       release_already_synced?(status, repo_url, release_tag, packages) and
-        not Enum.any?(packages, &staged_package_auto_approvable?(&1, auto_approve_addon_ids))
+        not Enum.any?(packages, &NativeAddonSync.staged_package_auto_approvable?(&1, auto_approve_addon_ids))
     else
       false
     end
@@ -327,13 +327,6 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonSyncWorker do
   rescue
     _ -> []
   end
-
-  defp staged_package_auto_approvable?(%AddonPackage{status: :staged} = package, auto_approve_addon_ids) do
-    (package.addon_id in auto_approve_addon_ids and NativeAddonSync.id_auto_approvable?(package)) or
-      NativeAddonSync.tracking_profile_auto_approves?(package)
-  end
-
-  defp staged_package_auto_approvable?(_package, _auto_approve_addon_ids), do: false
 
   defp valid_synced_package?(pkg, release_tag) when is_map(pkg) do
     addon_id = package_field(pkg, :addon_id)

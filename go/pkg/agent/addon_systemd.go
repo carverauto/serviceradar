@@ -28,6 +28,7 @@ package agent
 // not here.
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -903,25 +904,43 @@ func (h systemHost) uninstallUnits(ctx context.Context, units []string) error {
 // its unit file and drop-ins are gone. Teardown is only confirmed when every
 // unit passes; anything else, including an unanswered query, is an error.
 func (h systemHost) confirmUnitsRemoved(ctx context.Context, units []string) error {
+	activeState := func(unit string) (string, error) { return querySystemdUnitActiveState(ctx, h.systemctlPath, unit) }
 	for _, name := range units {
-		out, err := exec.CommandContext(ctx, h.systemctlPath, "show", "--property=ActiveState", name).Output()
-		if err != nil {
-			return fmt.Errorf("query unit %s: %w", name, err)
-		}
-		state := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(string(out)), "ActiveState="))
-		if state != "inactive" && state != "failed" {
-			return fmt.Errorf("%w: %s is %q", ErrAddonSystemdUnitStillActive, name, state)
-		}
-		for _, path := range []string{filepath.Join(h.unitDir, name), filepath.Join(h.unitDir, name+".d")} {
-			if _, err := os.Lstat(path); err == nil {
-				return fmt.Errorf("%w: %s remains", ErrAddonSystemdUnitStillActive, path)
-			} else if !errors.Is(err, os.ErrNotExist) {
-				return fmt.Errorf("inspect %s: %w", path, err)
-			}
+		if err := confirmSystemdUnitRemoved(h.unitDir, name, activeState); err != nil {
+			return err
 		}
 	}
 
 	return nil
+}
+
+// confirmSystemdUnitRemoved checks that systemd reports a unit stopped and that
+// neither its unit file nor its drop-in directory remains.
+func confirmSystemdUnitRemoved(unitDir, unit string, activeState func(unit string) (string, error)) error {
+	state, err := activeState(unit)
+	if err != nil {
+		return err
+	}
+	if state != "inactive" && state != "failed" {
+		return fmt.Errorf("%w: %s is %q", ErrAddonSystemdUnitStillActive, unit, state)
+	}
+	for _, path := range []string{filepath.Join(unitDir, unit), filepath.Join(unitDir, unit+".d")} {
+		if _, err := os.Lstat(path); err == nil {
+			return fmt.Errorf("%w: %s remains", ErrAddonSystemdUnitStillActive, path)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("inspect %s: %w", path, err)
+		}
+	}
+	return nil
+}
+
+// querySystemdUnitActiveState asks systemd for a unit's ActiveState.
+func querySystemdUnitActiveState(ctx context.Context, systemctlPath, unit string) (string, error) {
+	out, err := exec.CommandContext(ctx, systemctlPath, "show", "--property=ActiveState", unit).Output()
+	if err != nil {
+		return "", fmt.Errorf("query unit %s: %w", unit, err)
+	}
+	return strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(string(out)), "ActiveState=")), nil
 }
 
 // systemdOwnerMarkerFileName is the file the updater writes in the drop-in
@@ -943,55 +962,36 @@ func (h systemHost) writeSystemdOwnerMarker(unit, addonID string) error {
 }
 
 // resolveSystemdUnitTeardown splits units into those teardown may remove and
-// those it cannot resolve. A unit the inventory owns is removable, and so is
-// one whose ownership marker on the host names id. Any other unit that is still
-// on the host is unresolved: the add-on may have installed it before its outcome
-// was recorded, or it may belong to someone else, so it is neither removed nor
-// forgotten. A unit no longer on the host needs nothing.
+// those it cannot resolve. A unit whose ownership marker on the host names
+// another add-on is left in place and dropped from this add-on's record. One
+// whose marker names id, or that the inventory owns, is removable. Any other
+// unit is unresolved until systemd confirms it removed: the add-on may have
+// installed it before its outcome was recorded, or it may belong to someone
+// else, so it is neither removed nor forgotten.
 func resolveSystemdUnitTeardown(unitDir, id string, owned, units []string, activeState func(unit string) (string, error)) (remove, unresolved []string, err error) {
 	for _, unit := range units {
-		if slices.Contains(owned, unit) {
-			remove = append(remove, unit)
-			continue
-		}
 		data, readErr := os.ReadFile(filepath.Join(unitDir, unit+".d", systemdOwnerMarkerFileName))
-		if readErr == nil && string(data) == id+"\n" {
+		switch {
+		case readErr == nil && string(data) == id+"\n":
 			remove = append(remove, unit)
-			continue
-		}
-		if readErr != nil && !errors.Is(readErr, fs.ErrNotExist) {
+		case readErr == nil:
+		case !errors.Is(readErr, fs.ErrNotExist):
 			return nil, nil, fmt.Errorf("read ownership marker of %s: %w", unit, readErr)
-		}
-		if !systemdUnitGone(unitDir, unit, activeState) {
+		case slices.Contains(owned, unit):
+			remove = append(remove, unit)
+		case confirmSystemdUnitRemoved(unitDir, unit, activeState) != nil:
 			unresolved = append(unresolved, unit)
 		}
 	}
 	return remove, unresolved, nil
 }
 
-// systemdUnitGone reports whether neither the unit file nor its drop-in
-// directory remains and systemd reports the unit stopped. Anything it cannot
-// confirm counts as still present.
-func systemdUnitGone(unitDir, unit string, activeState func(unit string) (string, error)) bool {
-	for _, path := range []string{filepath.Join(unitDir, unit), filepath.Join(unitDir, unit+".d")} {
-		if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
-			return false
-		}
-	}
-	state, err := activeState(unit)
-	return err == nil && (state == "inactive" || state == "failed")
-}
-
-// readSystemdUnitActiveState asks systemd for a unit's ActiveState.
+// readSystemdUnitActiveState asks the trusted systemctl for a unit's ActiveState.
 func readSystemdUnitActiveState(unit string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
-	out, err := exec.CommandContext(ctx, trustedSystemctlPath, "show", "--property=ActiveState", "--value", unit).Output()
-	if err != nil {
-		return "", fmt.Errorf("query unit %s: %w", unit, err)
-	}
-	return strings.TrimSpace(string(out)), nil
+	return querySystemdUnitActiveState(ctx, trustedSystemctlPath, unit)
 }
 
 // unresolvedSystemdUnitsReason is the status an add-on reports for units its
@@ -1402,7 +1402,10 @@ func establishAddonSystemdUnits(addonsRoot, id string) (addonUnitInventory, erro
 	if err != nil || len(staged) == 0 {
 		return addonUnitInventory{}, err
 	}
-	inv := legacySystemdUnitInventory(current, staged)
+	inv, err := legacySystemdUnitInventory(pushLoopSystemdUnitDir, current, staged)
+	if err != nil {
+		return addonUnitInventory{}, err
+	}
 	if err := writeAddonUnitInventory(addonsRoot, id, inv); err != nil {
 		return addonUnitInventory{}, err
 	}
@@ -1410,24 +1413,46 @@ func establishAddonSystemdUnits(addonsRoot, id string) (addonUnitInventory, erro
 }
 
 // legacySystemdUnitInventory derives the record for an add-on staged before the
-// record existed. Only the activation record an earlier agent wrote after a
-// successful install proves which units were installed; every other staged unit
-// may be the remnant of a delivery interrupted before the updater ran, so it is
-// tentative.
-func legacySystemdUnitInventory(currentDir string, staged []string) addonUnitInventory {
+// record existed. A unit is owned only when the activation record an earlier
+// agent wrote after a successful install names it and the unit file installed
+// on the host is byte-identical to the staged one. Every other unit may be the
+// remnant of an interrupted delivery, or another add-on's later install, so it
+// is tentative. An activation record that cannot be read is an error, so the
+// derivation is retried rather than recorded.
+func legacySystemdUnitInventory(unitDir, currentDir string, staged []string) (addonUnitInventory, error) {
+	data, err := os.ReadFile(filepath.Join(currentDir, addonSystemdActivationMetaFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return addonUnitInventory{Tentative: staged}, nil
+	}
+	if err != nil {
+		return addonUnitInventory{}, fmt.Errorf("read activation record: %w", err)
+	}
+	var meta addonSystemdActivationMetadata
+	if err := json.Unmarshal(data, &meta); err != nil {
+		return addonUnitInventory{}, fmt.Errorf("decode activation record: %w", err)
+	}
 	var owned []string
-	if data, err := os.ReadFile(filepath.Join(currentDir, addonSystemdActivationMetaFile)); err == nil {
-		var meta addonSystemdActivationMetadata
-		if json.Unmarshal(data, &meta) == nil {
-			for _, unit := range meta.Units {
-				if validateAddonUnitName(unit) == nil && !slices.Contains(owned, unit) {
-					owned = append(owned, unit)
-				}
-			}
+	for _, unit := range meta.Units {
+		if validateAddonUnitName(unit) != nil || !slices.Contains(staged, unit) || slices.Contains(owned, unit) {
+			continue
+		}
+		installed, err := os.ReadFile(filepath.Join(unitDir, unit))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return addonUnitInventory{}, fmt.Errorf("read installed unit %s: %w", unit, err)
+		}
+		bundled, err := os.ReadFile(filepath.Join(currentDir, unit))
+		if err != nil {
+			return addonUnitInventory{}, fmt.Errorf("read staged unit %s: %w", unit, err)
+		}
+		if bytes.Equal(installed, bundled) {
+			owned = append(owned, unit)
 		}
 	}
 	sort.Strings(owned)
-	return addonUnitInventory{Owned: owned, Tentative: stringsNotIn(staged, owned)}
+	return addonUnitInventory{Owned: owned, Tentative: stringsNotIn(staged, owned)}, nil
 }
 
 // ensureAddonUnitInventory gives an add-on an installed-unit record before a

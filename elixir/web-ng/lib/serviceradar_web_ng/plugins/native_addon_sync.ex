@@ -357,20 +357,24 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonSync do
         normalize_source_digest(Map.get(addon, :bundle_digest))
   end
 
-  defp maybe_approve(%AddonPackage{addon_id: addon_id, status: :staged} = package, opts) do
-    cond do
-      addon_id in Keyword.get(opts, :auto_approve_addon_ids, []) and id_auto_approvable?(package) ->
-        approve_package(package)
-
-      tracking_profile_auto_approves?(package) ->
-        approve_package(package)
-
-      true ->
-        {:ok, package}
-    end
+  defp maybe_approve(%AddonPackage{} = package, opts) do
+    if staged_package_auto_approvable?(package, Keyword.get(opts, :auto_approve_addon_ids, [])),
+      do: approve_package(package),
+      else: {:ok, package}
   end
 
-  defp maybe_approve(%AddonPackage{} = package, _opts), do: {:ok, package}
+  @doc """
+  Whether a sync approves a staged package: its add-on ID is configured for
+  auto-approval and the build is ID-approvable, or an enabled tracking profile
+  covers it.
+  """
+  @spec staged_package_auto_approvable?(AddonPackage.t(), [String.t()]) :: boolean()
+  def staged_package_auto_approvable?(%AddonPackage{status: :staged} = package, auto_approve_addon_ids) do
+    (package.addon_id in auto_approve_addon_ids and id_auto_approvable?(package)) or
+      tracking_profile_auto_approves?(package)
+  end
+
+  def staged_package_auto_approvable?(_package, _auto_approve_addon_ids), do: false
 
   defp approve_package(package) do
     package
@@ -464,14 +468,11 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonSync do
     end
   end
 
-  @doc """
-  Whether approval by add-on ID may approve a staged build: it covers new
-  builds, not wider device access, so the build may declare only devices the
-  newest other approved package of the add-on declared, and none when there is
-  no such package. A rebuild flagged for device review is never approvable.
-  """
-  @spec id_auto_approvable?(AddonPackage.t()) :: boolean()
-  def id_auto_approvable?(%AddonPackage{} = package) do
+  # Approval by add-on ID covers new builds, not wider device access, so the
+  # build may declare only devices the newest other approved package of the
+  # add-on declared, and none when there is no such package. A rebuild flagged
+  # for device review is never approvable.
+  defp id_auto_approvable?(%AddonPackage{} = package) do
     not AddonRequirements.device_review_required?(package.source_metadata) and
       devices_within_latest_approved?(package)
   end

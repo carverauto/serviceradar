@@ -37,6 +37,7 @@ defmodule ServiceRadar.Plugins.AddonRolloutCoordinator do
   @active_rollout_states [:pending, :running, :paused, :rolling_back]
   @active_target_states [:waiting_health, :healthy_soak, :rollback_pending]
   @failed_rollout_states [:failed, :rolled_back]
+  @scope_blocked_reason "capability_ceiling_exceeded"
 
   # Partial unique index addon_rollout_targets_one_active_target_index covers
   # these states. A failed 1/2 canary leaves the healthy agent as :succeeded,
@@ -885,13 +886,22 @@ defmodule ServiceRadar.Plugins.AddonRolloutCoordinator do
     end
   end
 
+  # A candidate refused for its approved scope was never deployed, so its ID is
+  # not blocked: every reconcile re-checks its current requirements.
   defp blocked_candidate_ids(source_rollouts) do
     source_rollouts
     |> Enum.filter(fn rollout ->
-      rollout.state in @failed_rollout_states or
+      (rollout.state in @failed_rollout_states and rollout.blocked_reason != @scope_blocked_reason) or
         (rollout.state == :superseded and rollout.blocked_reason == "newer_candidate_approved")
     end)
     |> Enum.map(&candidate_package_id/1)
+  end
+
+  defp scope_block_recorded?(source_rollouts, candidate) do
+    Enum.any?(source_rollouts, fn rollout ->
+      rollout.blocked_reason == @scope_blocked_reason and
+        to_string(candidate_package_id(rollout)) == to_string(candidate.id)
+    end)
   end
 
   defp start_next_candidate(source, current, packages, source_rollouts, actor, now, stats) do
@@ -921,9 +931,13 @@ defmodule ServiceRadar.Plugins.AddonRolloutCoordinator do
         end
 
       {:blocked, reason, candidate} ->
-        case record_blocked_candidate(source, current, candidate, reason, actor, now) do
-          {:ok, _} -> increment(stats, :blocked)
-          {:error, _} -> increment(stats, :skipped)
+        if scope_block_recorded?(source_rollouts, candidate) do
+          increment(stats, :blocked)
+        else
+          case record_blocked_candidate(source, current, candidate, reason, actor, now) do
+            {:ok, _} -> increment(stats, :blocked)
+            {:error, _} -> increment(stats, :skipped)
+          end
         end
 
       :none ->

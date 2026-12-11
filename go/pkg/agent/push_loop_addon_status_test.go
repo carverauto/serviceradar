@@ -246,24 +246,21 @@ func TestSystemdAddonStatusesIncludesWorkloadIdentity(t *testing.T) {
 	}
 }
 
-func TestSystemdAddonStatusesRehydratesWorkloadIdentityFromDisk(t *testing.T) {
-	pl := NewPushLoop(
-		&Server{config: &ServerConfig{AgentID: "agent-workload-identity-rehydrate"}},
-		nil,
-		30*time.Second,
-		logger.NewTestLogger(),
-	)
-	root := stageAddonCurrentWithFiles(t, "workload-identity", "0.1.1", map[string]string{
-		"serviceradar-workload-identity.service": "[Service]\n",
-	})
-	if err := writeAddonSystemdActivationMetadata(filepath.Join(root, "workload-identity", "current"), addonSystemdActivationMetadata{
-		AddonID: "workload-identity", Version: "0.1.1", Units: []string{"serviceradar-workload-identity.service"},
+// An add-on a completed earlier install left on the host, whose installed unit
+// matches the staged one, is reported from disk after a restart.
+func TestSystemdAddonStatusesRehydratesFromDisk(t *testing.T) {
+	const unit = "serviceradar-sample-daemon.service"
+	pl := NewPushLoop(&Server{config: &ServerConfig{AgentID: "agent-rehydrate"}}, nil, 30*time.Second, logger.NewTestLogger())
+	root := stageAddonCurrentWithFiles(t, "sample-daemon", "0.1.1", map[string]string{unit: "[Service]\n"})
+	if err := writeAddonSystemdActivationMetadata(filepath.Join(root, "sample-daemon", "current"), addonSystemdActivationMetadata{
+		AddonID: "sample-daemon", Version: "0.1.1", Units: []string{unit},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	stubSystemdUnitStatus(t, pl, func(unit string) systemdUnitStatus {
-		if unit != "serviceradar-workload-identity.service" {
-			t.Fatalf("unexpected systemd unit %q", unit)
+	installHostUnit(t, unit, "[Service]\n")
+	stubSystemdUnitStatus(t, pl, func(got string) systemdUnitStatus {
+		if got != unit {
+			t.Fatalf("unexpected systemd unit %q", got)
 		}
 
 		return systemdUnitStatus{state: agentaddon.StateRunning, pid: 1357}
@@ -271,12 +268,12 @@ func TestSystemdAddonStatusesRehydratesWorkloadIdentityFromDisk(t *testing.T) {
 
 	statuses := pl.systemdAddonStatuses(root, nil)
 	if len(statuses) != 1 {
-		t.Fatalf("systemd addon statuses = %#v, want rehydrated workload-identity status", statuses)
+		t.Fatalf("systemd addon statuses = %#v, want the rehydrated status", statuses)
 	}
 
 	got := statuses[0]
-	if got.GetName() != "addon:workload-identity" {
-		t.Fatalf("name = %q, want addon:workload-identity", got.GetName())
+	if got.GetName() != "addon:sample-daemon" {
+		t.Fatalf("name = %q, want addon:sample-daemon", got.GetName())
 	}
 	if got.GetState() != string(agentaddon.StateRunning) {
 		t.Fatalf("state = %q, want %q", got.GetState(), agentaddon.StateRunning)
@@ -287,6 +284,19 @@ func TestSystemdAddonStatusesRehydratesWorkloadIdentityFromDisk(t *testing.T) {
 	if got.GetPid() != 1357 {
 		t.Fatalf("pid = %d, want 1357", got.GetPid())
 	}
+}
+
+// installHostUnit writes a unit file into the test's systemd unit directory.
+func installHostUnit(t *testing.T, unit, content string) {
+	t.Helper()
+	path := filepath.Join(pushLoopSystemdUnitDir, unit)
+	if err := os.MkdirAll(pushLoopSystemdUnitDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove(path) })
 }
 
 // Units staged without a record of a completed install are tracked for

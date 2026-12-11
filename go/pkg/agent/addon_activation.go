@@ -1163,14 +1163,6 @@ func readAddonUnitInventory(root, addonID string) (addonUnitInventory, error) {
 	return inv, nil
 }
 
-func readAddonInstalledUnits(root, addonID string) ([]string, error) {
-	inv, err := readAddonUnitInventory(root, addonID)
-	if err != nil {
-		return nil, err
-	}
-	return inv.all(), nil
-}
-
 func writeAddonUnitInventory(root, addonID string, inv addonUnitInventory) error {
 	if inv.Owned == nil {
 		inv.Owned = []string{}

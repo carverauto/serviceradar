@@ -181,15 +181,20 @@ Implementation details:
   successful install makes its units owned; a permanent refusal puts back the record read
   before that attempt. Ownership is never inferred from a unit file being present on the host.
   An add-on staged by an agent that predates the record is migrated from its activation record:
-  the units a completed activation recorded become owned, and any other staged unit is
-  tentative, since its staging may have been interrupted before the install. Only owned units
+  a unit that record names becomes owned only when the unit file installed on the host is
+  byte-identical to the staged one, and any other staged unit is tentative, since its staging
+  may have been interrupted before the install or another add-on may have installed the same
+  name since. An activation record that cannot be read or decoded fails the migration, which
+  is retried without recording anything. Only owned units
   are reported as an installed add-on and drive health, PID and circuit decisions; tentative
   units are tracked for teardown alone.
 - The updater writes a `serviceradar-addon-owner` file, holding the add-on ID, in the drop-in
   directory of every unit it installs. It has no `.conf` suffix, so systemd never loads it, and
   the add-on ID is refused unless it is a single path segment free of control characters.
-  Teardown, on disable or of units an update no longer ships, removes owned units as before,
-  and a tentative unit only when that marker names the add-on. A tentative unit is dropped
+  Teardown, on disable or of units an update no longer ships, leaves a unit whose marker names
+  another add-on in place and drops it from this add-on's record, even when the record owns it.
+  Otherwise it removes owned units as before, and a tentative unit only when that marker names
+  the add-on. A tentative unit is dropped
   from the record only once its unit file and drop-in directory are gone and systemd reports it
   inactive (or failed); a missing file alone does not show it stopped. Any other tentative unit is unresolved: it is
   neither removed nor forgotten, it stays in the record, and the add-on reports `unresolved
