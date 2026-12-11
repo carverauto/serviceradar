@@ -247,3 +247,52 @@ func TestAddonRecordRelayClosesAnAbandonedStream(t *testing.T) {
 	}
 	require.NoError(t, ctx.Err())
 }
+
+// A sealed record whose append is paused keeps its bytes for the retry, but the
+// grant is withdrawn while the relay backs off: the retry must not admit those
+// bytes, and the add-on hears no ack, so it re-delivers under the grant held.
+func TestAddonRecordRelayNeverAdmitsASealedRecordWhoseGrantWasWithdrawnDuringBackoff(t *testing.T) {
+	sp := openTestEdgeSpool(t)
+	capability := addonRecordGrant(t, sp, uint64(edgerecord.MaxRecordBytes))
+
+	var withdrawn atomic.Bool
+	app := &refusingAppender{RecordSpool: sp, append: func() error {
+		if withdrawn.CompareAndSwap(false, true) {
+			return spool.ErrAdmissionPaused
+		}
+		return nil
+	}}
+	pump := &edgeRelayPump{
+		addonID:             "ref-addon",
+		flushInterval:       time.Hour,
+		retryBackoffInitial: time.Millisecond,
+		retryBackoffMax:     time.Millisecond,
+		edgeTarget: func(time.Time) (edgeMetricsAppender, *edgev1.EdgeSignedCapabilityV1) {
+			if withdrawn.Load() {
+				return app, nil
+			}
+			return app, capability
+		},
+	}
+
+	frames := make(chan *addonpb.AddonRecordFrame, 1)
+	acks := make(chan uint64, 1)
+	frames <- &addonpb.AddonRecordFrame{Seq: 3, Payload: []byte("record")}
+	close(frames)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runEdgeRelay(t.Context(), pump, frames, acks, recordRelayStream(refTestOrigin, nil))
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the relay kept retrying a record whose grant was withdrawn")
+	}
+
+	require.True(t, withdrawn.Load())
+	require.Empty(t, acks)
+	stored, err := sp.Unresolved()
+	require.NoError(t, err)
+	require.Empty(t, stored)
+}

@@ -350,17 +350,16 @@ func (p *edgeRelayPump) appendEdgeRelayParts(
 	spoolApp edgeMetricsAppender,
 	parts []edgeMetricsBuilt,
 ) ([]edgeMetricsBuilt, error) {
-	firstSeal := p.holdRefused && parts[0].prepared.value == nil
-	if firstSeal && p.grantSuperseded(&parts[0]) {
+	if p.holdRefused && p.grantSuperseded(&parts[0]) {
 		return parts, errEdgeRelayGrantSuperseded
 	}
 	if err := prepareMetricParts(spoolApp, parts); err != nil {
 		return parts, p.holdRefusal(err)
 	}
-	if firstSeal && p.grantSuperseded(&parts[0]) {
-		return parts, errEdgeRelayGrantSuperseded
-	}
 	for i, part := range parts {
+		if p.holdRefused && p.grantSuperseded(&parts[i]) {
+			return parts[i:], errEdgeRelayGrantSuperseded
+		}
 		rows := int(part.record.GetProjectedRowCount())
 		if err := parts[i].prepared.append(spoolApp, part.record, nil); err != nil {
 			if err = p.holdRefusal(err); errors.Is(err, errEdgeRelayRebuild) {

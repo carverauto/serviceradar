@@ -821,9 +821,44 @@ func TestRecordInstanceIsARestartBoundaryOnlyForRecordRelays(t *testing.T) {
 			r.setRunning(4242, spec.Version, tc.capabilities)
 
 			spec.RecordInstance = "0190f3b2-7c1e-7a5d-9b3e-000000000002"
-			if got := r.needsRestart(spec); got != tc.restart {
-				t.Fatalf("needsRestart = %v, want %v", got, tc.restart)
+			if got := r.update(spec); got != tc.restart {
+				t.Fatalf("update restart = %v, want %v", got, tc.restart)
 			}
 		})
+	}
+}
+
+// An assignment that lands while the add-on is still starting, before it has
+// said it serves record-relay:v1, reaches the record relay that starts once it
+// has: the relay stamps the new instance, not the one the launch began with.
+func TestRecordInstanceChangedDuringTheHandshakeReachesTheRelay(t *testing.T) {
+	origins := make(chan RecordRelayOrigin, 1)
+	cfg := testConfig(t)
+	cfg.RecordRelayRunner = func(_ context.Context, origin RecordRelayOrigin, _ coreaddon.RecordRelayClient) {
+		origins <- origin
+	}
+	launched := Spec{ID: "ref-addon", Version: "1.4.0", BinaryPath: "/opt/ref-addon/bin/ref-addon",
+		RecordInstance: "0190f3b2-7c1e-7a5d-9b3e-000000000001"}
+	r := newRunner(launched, cfg)
+
+	reassigned := launched
+	reassigned.RecordInstance = "0190f3b2-7c1e-7a5d-9b3e-000000000002"
+	if r.update(reassigned) {
+		t.Fatal("restart requested before the add-on reported any capability")
+	}
+
+	capabilities := []string{coreaddon.CapabilityRecordRelayV1}
+	running := r.setRunning(4242, launched.Version, capabilities)
+	relays := r.relayLifecycles(t.Context(), running, recordRelayingAddon{&probeScriptAddon{}}, capabilities)
+	relays.start()
+	defer relays.stop()
+
+	select {
+	case origin := <-origins:
+		if origin.Instance != reassigned.RecordInstance {
+			t.Fatalf("relay stamps instance %q, want %q", origin.Instance, reassigned.RecordInstance)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("record relay never started")
 	}
 }

@@ -227,7 +227,11 @@ func (m *Manager) Apply(_ context.Context, specs []Spec) error {
 			delete(m.runners, id)
 			m.startRunnerLocked(spec)
 		default:
-			r.update(spec)
+			if r.update(spec) {
+				toStop = append(toStop, r)
+				delete(m.runners, id)
+				m.startRunnerLocked(spec)
+			}
 		}
 	}
 
@@ -401,19 +405,26 @@ func newRunner(spec Spec, cfg Config) *runner {
 
 // update applies a config-only spec change to a running add-on, signalling
 // reconfiguration when the delivered configuration changed. Binary/args changes
-// are restart boundaries handled by Apply (relaunch), not here.
-func (r *runner) update(spec Spec) {
+// are restart boundaries handled by Apply (relaunch), not here. It reports a
+// restart when the record instance changed for an add-on already known to
+// serve record-relay:v1, because its record relay stamps that instance on
+// every record. The check shares the lock setRunning publishes capabilities
+// under, so a change either reaches the relay at start or restarts it.
+func (r *runner) update(spec Spec) (restart bool) {
 	r.mu.Lock()
 	changed := !bytes.Equal(r.spec.ConfigJSON, spec.ConfigJSON)
+	restart = r.spec.RecordInstance != spec.RecordInstance &&
+		hasCapability(r.status.Capabilities, coreaddon.CapabilityRecordRelayV1)
 	r.spec = spec
 	r.mu.Unlock()
 
-	if changed {
+	if changed && !restart {
 		select {
 		case r.reconfigure <- struct{}{}:
 		default:
 		}
 	}
+	return restart
 }
 
 func (r *runner) setCredentialResolver(resolver coreaddon.CredentialResolver) {
@@ -443,14 +454,11 @@ func (r *runner) finished() bool {
 // version, assignment, binary path, or args), which requires relaunching the
 // subprocess rather than reconfiguring. Version is a restart boundary because
 // add-ons are launched through stable "current" symlinks whose string path does
-// not change when the symlink is retargeted to a new package directory. The
-// record instance is one only for an add-on that serves record-relay:v1,
-// because its record relay stamps it on every record.
+// not change when the symlink is retargeted to a new package directory.
 func (r *runner) needsRestart(spec Spec) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.spec.Version != spec.Version ||
-		(r.spec.RecordInstance != spec.RecordInstance && hasCapability(r.status.Capabilities, coreaddon.CapabilityRecordRelayV1)) ||
 		r.spec.BinaryPath != spec.BinaryPath ||
 		!equalStrings(r.spec.Args, spec.Args) ||
 		!equalStrings(metricFeedSourcesFromConfig(r.spec.ConfigJSON), metricFeedSourcesFromConfig(spec.ConfigJSON))
@@ -631,7 +639,7 @@ func (r *runner) runOnce(ctx context.Context) error {
 		}
 	}
 
-	r.setRunning(pid, version, capabilities)
+	spec = r.setRunning(pid, version, capabilities)
 	r.setCommandClient(ac)
 	defer r.clearCommandClient(ac)
 
@@ -1046,7 +1054,7 @@ func (r *runner) setState(state State, lastErr string) {
 	}
 }
 
-func (r *runner) setRunning(pid int, version string, capabilities []string) {
+func (r *runner) setRunning(pid int, version string, capabilities []string) Spec {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.status.State = StateRunning
@@ -1059,6 +1067,7 @@ func (r *runner) setRunning(pid int, version string, capabilities []string) {
 	r.status.LastError = ""
 	r.circuitUntil = time.Time{}
 	r.healthySince = time.Time{}
+	return r.spec
 }
 
 func (r *runner) setResourceLimits(cgroupPath, limitErr string) {
