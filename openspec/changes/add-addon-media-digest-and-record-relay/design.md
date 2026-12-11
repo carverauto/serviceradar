@@ -151,7 +151,8 @@ client and the producer, as with `StreamMetricFeed`.
   only when that field is empty (a required add-on with no assignment row, or an older core). The
   agent carries it only to the record relay; artifact uploads keep their existing add-on-scoped
   storage keys. The record relay starts only when the assignment's approved
-  capabilities include `record-relay:v1` and the running process advertises it; an operator-local
+  capabilities include `record-relay:v1` and the running process itself advertises it (an Info
+  that fails or reports no capabilities counts as not advertised); an operator-local
   override grants that approval by listing the capability. A change to that approval is a restart
   boundary for an add-on that advertises it, so a withdrawn approval stops its relay. For an
   add-on whose relay is permitted, a changed assignment ID is a restart boundary, so its relay never keeps the old instance; other add-ons are not restarted for it. A

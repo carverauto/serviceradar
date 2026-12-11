@@ -18,6 +18,7 @@ package addon
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -33,9 +34,19 @@ import (
 // add-on's assignment while the agent is still discovering capabilities.
 const handshakeAddonDirEnv = "SERVICERADAR_TEST_HANDSHAKE_ADDON_DIR"
 
+// handshakeAddonInfoEnv makes the helper add-on answer Info at once, either
+// with no capabilities ("empty") or with an error ("fail").
+const handshakeAddonInfoEnv = "SERVICERADAR_TEST_HANDSHAKE_ADDON_INFO"
+
 type handshakeAddon struct{ dir string }
 
 func (a handshakeAddon) Info(ctx context.Context) (coreaddon.Info, error) {
+	switch os.Getenv(handshakeAddonInfoEnv) {
+	case "empty":
+		return coreaddon.Info{ID: "ref-addon", Version: "1.4.0"}, nil
+	case "fail":
+		return coreaddon.Info{}, errors.New("info unavailable")
+	}
 	if err := os.WriteFile(filepath.Join(a.dir, "info-called"), nil, 0o600); err != nil {
 		return coreaddon.Info{}, err
 	}
@@ -122,5 +133,44 @@ func TestRecordInstanceChangedDuringTheHandshakeReachesTheRelay(t *testing.T) {
 		}
 	case <-time.After(15 * time.Second):
 		t.Fatal("record relay never started")
+	}
+}
+
+// The record relay starts only for a process that itself advertises
+// record-relay:v1. An approved add-on whose Info reports no capabilities, or
+// fails, keeps running, but the assignment's approval never stands in for the
+// process's advertisement, so no record relay is opened.
+func TestRecordRelayNeedsTheProcessToAdvertiseIt(t *testing.T) {
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatalf("test binary: %v", err)
+	}
+	for _, outcome := range []string{"empty", "fail"} {
+		t.Run(outcome, func(t *testing.T) {
+			t.Setenv(handshakeAddonDirEnv, t.TempDir())
+			t.Setenv(handshakeAddonInfoEnv, outcome)
+
+			started := make(chan RecordRelayOrigin, 1)
+			cfg := testConfig(t)
+			cfg.RecordRelayRunner = func(ctx context.Context, origin RecordRelayOrigin, _ coreaddon.RecordRelayClient) {
+				started <- origin
+				<-ctx.Done()
+			}
+			mgr := NewManager(cfg)
+			t.Cleanup(func() { stopManager(t, mgr) })
+
+			spec := Spec{ID: "ref-addon", Version: "1.4.0", BinaryPath: bin, ConfigJSON: []byte("{}"),
+				Capabilities: recordRelayApproved, RecordInstance: "0190f3b2-7c1e-7a5d-9b3e-000000000001"}
+			if err := mgr.Apply(context.Background(), []Spec{spec}); err != nil {
+				t.Fatalf("apply: %v", err)
+			}
+			waitForState(t, mgr, "ref-addon", 15*time.Second)
+
+			select {
+			case origin := <-started:
+				t.Fatalf("record relay started for %+v although the process never advertised it", origin)
+			case <-time.After(500 * time.Millisecond):
+			}
+		})
 	}
 }

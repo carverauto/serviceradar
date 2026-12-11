@@ -373,9 +373,12 @@ type runner struct {
 
 	reconfigure chan struct{}
 
-	mu            sync.Mutex
-	spec          Spec
-	status        Status
+	mu     sync.Mutex
+	spec   Spec
+	status Status
+	// advertised is what the running process itself reported from Info, with
+	// no fallback to the assignment's list. Guarded by mu.
+	advertised    []string
 	restartWindow []time.Time
 	circuitUntil  time.Time
 	healthySince  time.Time
@@ -414,8 +417,8 @@ func newRunner(spec Spec, cfg Config) *runner {
 func (r *runner) update(spec Spec) (restart bool) {
 	r.mu.Lock()
 	changed := !bytes.Equal(r.spec.ConfigJSON, spec.ConfigJSON)
-	wasPermitted := recordRelayPermitted(r.spec.Capabilities, r.status.Capabilities)
-	permitted := recordRelayPermitted(spec.Capabilities, r.status.Capabilities)
+	wasPermitted := recordRelayPermitted(r.spec.Capabilities, r.advertised)
+	permitted := recordRelayPermitted(spec.Capabilities, r.advertised)
 	restart = wasPermitted != permitted || (permitted && r.spec.RecordInstance != spec.RecordInstance)
 	r.spec = spec
 	r.mu.Unlock()
@@ -637,11 +640,12 @@ func (r *runner) runOnce(ctx context.Context) error {
 	if info, err := ac.Info(ctx); err == nil {
 		advertised = info.Capabilities
 		if len(info.Capabilities) > 0 {
-			capabilities = append([]string(nil), info.Capabilities...)
+			advertised = append([]string(nil), info.Capabilities...)
+			capabilities = advertised
 		}
 	}
 
-	spec = r.setRunning(pid, version, capabilities)
+	spec = r.setRunning(pid, version, capabilities, advertised)
 	r.setCommandClient(ac)
 	defer r.clearCommandClient(ac)
 
@@ -661,7 +665,7 @@ func (r *runner) runOnce(ctx context.Context) error {
 		}
 	}
 
-	relays := r.relayLifecycles(ctx, spec, ac, capabilities)
+	relays := r.relayLifecycles(ctx, spec, ac, capabilities, advertised)
 	relays.start()
 	defer relays.stop()
 
@@ -1056,13 +1060,14 @@ func (r *runner) setState(state State, lastErr string) {
 	}
 }
 
-func (r *runner) setRunning(pid int, version string, capabilities []string) Spec {
+func (r *runner) setRunning(pid int, version string, capabilities, advertised []string) Spec {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.status.State = StateRunning
 	r.status.PID = pid
 	r.status.Version = version
 	r.status.Capabilities = append([]string(nil), capabilities...)
+	r.advertised = append([]string(nil), advertised...)
 	r.status.DegradationReason = ""
 	r.status.LastStartedAt = time.Now().UTC()
 	r.status.LastExitedAt = time.Time{}

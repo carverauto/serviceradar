@@ -825,7 +825,7 @@ func TestRecordInstanceIsARestartBoundaryOnlyForRecordRelays(t *testing.T) {
 			spec := Spec{ID: "ref-addon", Version: "1.4.0", BinaryPath: "/opt/ref-addon/bin/ref-addon",
 				RecordInstance: "0190f3b2-7c1e-7a5d-9b3e-000000000001", Capabilities: tc.approved}
 			r := newRunner(spec, testConfig(t))
-			r.setRunning(4242, spec.Version, tc.capabilities)
+			r.setRunning(4242, spec.Version, tc.capabilities, tc.capabilities)
 
 			spec.RecordInstance = "0190f3b2-7c1e-7a5d-9b3e-000000000002"
 			if got := r.update(spec); got != tc.restart {
@@ -854,7 +854,7 @@ func TestRecordRelayApprovalIsARestartBoundary(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			spec := Spec{ID: "ref-addon", Version: "1.4.0", BinaryPath: "/opt/ref-addon/bin/ref-addon", Capabilities: tc.before}
 			r := newRunner(spec, testConfig(t))
-			r.setRunning(4242, spec.Version, tc.capabilities)
+			r.setRunning(4242, spec.Version, tc.capabilities, tc.capabilities)
 
 			spec.Capabilities = tc.after
 			if got := r.update(spec); got != tc.restart {

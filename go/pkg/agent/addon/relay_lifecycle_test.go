@@ -72,7 +72,7 @@ func TestRecordRelayRunsUnderTheAssignmentItServes(t *testing.T) {
 			}
 			r := newRunner(tc.spec, cfg)
 
-			relays := r.relayLifecycles(t.Context(), tc.spec, recordRelayingAddon{&probeScriptAddon{}}, tc.capabilities)
+			relays := r.relayLifecycles(t.Context(), tc.spec, recordRelayingAddon{&probeScriptAddon{}}, tc.capabilities, tc.capabilities)
 			relays.start()
 			defer relays.stop()
 
@@ -106,7 +106,7 @@ func TestRecordRelayIsNotStartedForAnIdentityNoRecordCanCarry(t *testing.T) {
 	spec := Spec{ID: "ref-addon", BinaryPath: "/opt/ref-addon/bin/ref-addon", Capabilities: recordRelayApproved}
 	r := newRunner(spec, cfg)
 
-	relays := r.relayLifecycles(t.Context(), spec, recordRelayingAddon{&probeScriptAddon{}}, []string{coreaddon.CapabilityRecordRelayV1})
+	relays := r.relayLifecycles(t.Context(), spec, recordRelayingAddon{&probeScriptAddon{}}, []string{coreaddon.CapabilityRecordRelayV1}, []string{coreaddon.CapabilityRecordRelayV1})
 	if len(relays) != 0 {
 		t.Fatalf("got %d relays for an add-on without a version", len(relays))
 	}
@@ -117,7 +117,7 @@ func TestRecordRelayIsNotStartedForAnIdentityNoRecordCanCarry(t *testing.T) {
 
 	spec.Version = "1.4.0"
 	r.update(spec)
-	if relays := r.relayLifecycles(t.Context(), spec, recordRelayingAddon{&probeScriptAddon{}}, []string{coreaddon.CapabilityRecordRelayV1}); len(relays) != 1 {
+	if relays := r.relayLifecycles(t.Context(), spec, recordRelayingAddon{&probeScriptAddon{}}, []string{coreaddon.CapabilityRecordRelayV1}, []string{coreaddon.CapabilityRecordRelayV1}); len(relays) != 1 {
 		t.Fatalf("got %d relays once the add-on has a version", len(relays))
 	}
 	if got := ToProtoStatuses([]Status{r.snapshot()})[0].GetLastError(); got != "" {
@@ -134,7 +134,7 @@ func TestRecordRelayDiagnosticIsReportedAlongsideOtherErrors(t *testing.T) {
 	spec := Spec{ID: "ref-addon", BinaryPath: "/opt/ref-addon/bin/ref-addon", Capabilities: recordRelayApproved}
 	r := newRunner(spec, cfg)
 	r.setResourceLimits("", "resource limits not enforced: cgroup unavailable")
-	r.relayLifecycles(t.Context(), spec, recordRelayingAddon{&probeScriptAddon{}}, []string{coreaddon.CapabilityRecordRelayV1})
+	r.relayLifecycles(t.Context(), spec, recordRelayingAddon{&probeScriptAddon{}}, []string{coreaddon.CapabilityRecordRelayV1}, []string{coreaddon.CapabilityRecordRelayV1})
 
 	got := ToProtoStatuses([]Status{r.snapshot()})[0].GetLastError()
 	for _, want := range []string{"resource limits not enforced", "record relay not started"} {
@@ -153,12 +153,12 @@ func TestRecordRelayDiagnosticClearsWhenTheCapabilityIsGone(t *testing.T) {
 	spec := Spec{ID: "ref-addon", BinaryPath: "/opt/ref-addon/bin/ref-addon", Capabilities: recordRelayApproved}
 	r := newRunner(spec, cfg)
 
-	r.relayLifecycles(t.Context(), spec, recordRelayingAddon{&probeScriptAddon{}}, []string{coreaddon.CapabilityRecordRelayV1})
+	r.relayLifecycles(t.Context(), spec, recordRelayingAddon{&probeScriptAddon{}}, []string{coreaddon.CapabilityRecordRelayV1}, []string{coreaddon.CapabilityRecordRelayV1})
 	if got := ToProtoStatuses([]Status{r.snapshot()})[0].GetLastError(); !strings.Contains(got, "record relay not started") {
 		t.Fatalf("last_error %q does not report the unstarted record relay", got)
 	}
 
-	r.relayLifecycles(t.Context(), spec, recordRelayingAddon{&probeScriptAddon{}}, []string{coreaddon.CapabilityOtlpRelayV1})
+	r.relayLifecycles(t.Context(), spec, recordRelayingAddon{&probeScriptAddon{}}, []string{coreaddon.CapabilityOtlpRelayV1}, []string{coreaddon.CapabilityOtlpRelayV1})
 	if got := ToProtoStatuses([]Status{r.snapshot()})[0].GetLastError(); got != "" {
 		t.Fatalf("last_error %q still reports a record relay the add-on no longer advertises", got)
 	}
