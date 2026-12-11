@@ -927,6 +927,7 @@ func (p *PushLoop) systemdAddonAssignmentCurrent(a *proto.AddonAssignmentConfig,
 			a.GetArtifactSignature(),
 			addonAssignmentConfigSHA256(a.GetConfigJson()),
 			units,
+			a.GetDevices(),
 		)
 }
 
@@ -1125,6 +1126,7 @@ func (p *PushLoop) reconcileStagedSystemdUnits(
 			ConfigSHA256:   addonAssignmentConfigSHA256(a.GetConfigJson()),
 			Units:          units,
 			Enable:         enable,
+			Devices:        a.GetDevices(),
 		}); err != nil {
 			p.rememberSystemdAddon(a.GetAddonId(), units)
 			p.logger.Warn().

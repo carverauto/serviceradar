@@ -90,16 +90,19 @@ func (f deviceInstallFixture) installBundle(t *testing.T, version string, units 
 	})
 }
 
-// deviceDirectives reads the device drop-in as systemd would: each directive's
-// assignments in order. A missing drop-in yields nil.
+// deviceDirectives reads the device drop-in as systemd would: each [Service]
+// directive's assignments in order. A missing drop-in yields nil.
 func (f deviceInstallFixture) deviceDirectives(t *testing.T) map[string][]string {
 	t.Helper()
 	return f.unitDeviceDirectives(t, testDeviceUnit)
 }
 
+// unitDeviceDirectives parses the drop-in at the contractual path
+// <unit>.d/51-serviceradar-devices.conf. A directive outside [Service] is a
+// failure: systemd would not apply it to the unit's processes.
 func (f deviceInstallFixture) unitDeviceDirectives(t *testing.T, unit string) map[string][]string {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join(f.unitDir, unit+".d", systemdDeviceDropInFileName))
+	raw, err := os.ReadFile(filepath.Join(f.unitDir, unit+".d", "51-serviceradar-devices.conf"))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -107,11 +110,21 @@ func (f deviceInstallFixture) unitDeviceDirectives(t *testing.T, unit string) ma
 		t.Fatal(err)
 	}
 	directives := map[string][]string{}
+	section := ""
 	for _, line := range strings.Split(string(raw), "\n") {
-		key, value, ok := strings.Cut(line, "=")
-		if ok && !strings.HasPrefix(line, "#") {
-			directives[key] = append(directives[key], value)
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
 		}
+		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
+			section = line
+			continue
+		}
+		key, value, ok := strings.Cut(line, "=")
+		if !ok || section != "[Service]" {
+			t.Fatalf("%s device drop-in line %q is not a [Service] directive", unit, line)
+		}
+		directives[key] = append(directives[key], value)
 	}
 	return directives
 }
@@ -287,5 +300,77 @@ func TestLocalAddonOverrideKeepsPushedDevices(t *testing.T) {
 	}
 	if len(got) != 1 || !got[0].GetEnabled() || !reflect.DeepEqual(got[0].GetDevices(), []string{testTPMDevice}) {
 		t.Fatalf("override result = %v, want the pushed devices kept and the add-on enabled", got)
+	}
+}
+
+// The activation record keeps the installed grant, so an assignment that
+// declares different devices for the same artifact is not current and is
+// reinstalled, adding or withdrawing the drop-in.
+func TestSystemdActivationIsCurrentOnlyForTheInstalledDevices(t *testing.T) {
+	cases := map[string]struct {
+		installed, declared []string
+		current             bool
+	}{
+		"withdrawn":           {installed: []string{testTPMDevice}, current: false},
+		"added":               {declared: []string{testTPMDevice}, current: false},
+		"unchanged":           {installed: []string{testTPMDevice}, declared: []string{testTPMDevice}, current: true},
+		"reordered":           {installed: []string{testTPMDevice, testPCSCSocket}, declared: []string{testPCSCSocket, testTPMDevice}, current: true},
+		"none on either side": {current: true},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := writeAddonSystemdActivationMetadata(dir, addonSystemdActivationMetadata{
+				AddonID: "ref", Version: "1.0.0", BinaryName: "serviceradar-ref", ArtifactSHA256: "ab",
+				Units: []string{testDeviceUnit}, Enable: testDeviceUnit, Devices: tc.installed,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			got := systemdAddonActivationCurrent(dir, "1.0.0", "serviceradar-ref", "ab", "", "", []string{testDeviceUnit}, tc.declared)
+			if got != tc.current {
+				t.Fatalf("activation current = %v, want %v", got, tc.current)
+			}
+		})
+	}
+}
+
+// A record written before devices were recorded has no grant, so an install
+// that declares none stays current and is not reinstalled.
+func TestSystemdActivationRecordWithoutDevicesFieldHasNoGrant(t *testing.T) {
+	dir := t.TempDir()
+	legacy := `{"addon_id":"ref","version":"1.0.0","binary_name":"serviceradar-ref","artifact_sha256":"ab","units":["` + testDeviceUnit + `"]}`
+	if err := os.WriteFile(filepath.Join(dir, addonSystemdActivationMetaFile), []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !systemdAddonActivationCurrent(dir, "1.0.0", "serviceradar-ref", "ab", "", "", []string{testDeviceUnit}, nil) {
+		t.Fatal("a legacy record must stay current for an add-on that declares no devices")
+	}
+	if systemdAddonActivationCurrent(dir, "1.0.0", "serviceradar-ref", "ab", "", "", []string{testDeviceUnit}, []string{testTPMDevice}) {
+		t.Fatal("a legacy record must not be current for an add-on that now declares a device")
+	}
+}
+
+// Pinning the pushed artifact reference keeps the gateway download request,
+// while pointing at another artifact drops it.
+func TestLocalAddonOverrideKeepsDownloadRequestForThePushedArtifact(t *testing.T) {
+	base := &proto.AddonAssignmentConfig{
+		AddonId: "ref", ArtifactObjectKey: "addons/ref/1.0.0.tar.gz", ArtifactSha256: "abcd",
+		DownloadUrl: "https://gateway.example.com/artifact", DownloadToken: "token",
+	}
+	cases := map[string]struct {
+		override localAddonAssignment
+		keep     bool
+	}{
+		"same reference":   {localAddonAssignment{AddonID: "ref", ArtifactObjectKey: "addons/ref/1.0.0.tar.gz", ArtifactSha256: "ABCD"}, true},
+		"other object key": {localAddonAssignment{AddonID: "ref", ArtifactObjectKey: "addons/ref/dev.tar.gz"}, false},
+		"other digest":     {localAddonAssignment{AddonID: "ref", ArtifactSha256: "ef01"}, false},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			got := tc.override.mergeOnto(base)
+			if kept := got.GetDownloadUrl() != "" && got.GetDownloadToken() != ""; kept != tc.keep {
+				t.Fatalf("download request kept = %v, want %v", kept, tc.keep)
+			}
+		})
 	}
 }

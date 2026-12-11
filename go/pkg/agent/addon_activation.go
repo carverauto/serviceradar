@@ -38,6 +38,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -86,6 +87,7 @@ type addonSystemdActivationMetadata struct {
 	ConfigSHA256   string   `json:"config_sha256,omitempty"`
 	Units          []string `json:"units"`
 	Enable         string   `json:"enable,omitempty"`
+	Devices        []string `json:"devices,omitempty"`
 }
 
 var (
@@ -330,6 +332,7 @@ func systemdAddonActivationCurrent(
 	versionDir, version, binName, wantSHA, signature string,
 	configSHA string,
 	units []string,
+	devices []string,
 ) bool {
 	data, err := os.ReadFile(filepath.Join(versionDir, addonSystemdActivationMetaFile))
 	if err != nil {
@@ -346,11 +349,13 @@ func systemdAddonActivationCurrent(
 		strings.ToLower(strings.TrimSpace(meta.ArtifactSHA256)) == wantSHA &&
 		strings.TrimSpace(meta.Signature) == strings.TrimSpace(signature) &&
 		strings.TrimSpace(meta.ConfigSHA256) == strings.TrimSpace(configSHA) &&
-		sameStringSet(meta.Units, units)
+		sameStringSet(meta.Units, units) &&
+		slices.Equal(declaredAddonDevices(meta.Devices), declaredAddonDevices(devices))
 }
 
 func writeAddonSystemdActivationMetadata(versionDir string, meta addonSystemdActivationMetadata) error {
 	meta.Units = sortedStrings(meta.Units)
+	meta.Devices = declaredAddonDevices(meta.Devices)
 
 	data, err := json.Marshal(meta)
 	if err != nil {
@@ -1125,13 +1130,9 @@ func (o localAddonAssignment) toProto() *proto.AddonAssignmentConfig {
 // intact, so an operator can pin a single field (e.g. binary_path to a dev build)
 // without silently blanking the pushed config, capabilities, devices, or artifact
 // reference. The gateway download request is minted for the pushed artifact, so it
-// is dropped when the override names a different one.
+// is dropped when the override changes the artifact's object key or digest.
 func (o localAddonAssignment) mergeOnto(base *proto.AddonAssignmentConfig) *proto.AddonAssignmentConfig {
 	merged, _ := gproto.Clone(base).(*proto.AddonAssignmentConfig)
-	if o.ArtifactObjectKey != "" || o.ArtifactSha256 != "" {
-		merged.DownloadUrl = ""
-		merged.DownloadToken = ""
-	}
 
 	if o.Enabled != nil {
 		merged.Enabled = *o.Enabled
@@ -1171,6 +1172,11 @@ func (o localAddonAssignment) mergeOnto(base *proto.AddonAssignmentConfig) *prot
 	}
 	if o.TargetArch != "" {
 		merged.TargetArch = o.TargetArch
+	}
+	if merged.GetArtifactObjectKey() != base.GetArtifactObjectKey() ||
+		!strings.EqualFold(strings.TrimSpace(merged.GetArtifactSha256()), strings.TrimSpace(base.GetArtifactSha256())) {
+		merged.DownloadUrl = ""
+		merged.DownloadToken = ""
 	}
 
 	return merged

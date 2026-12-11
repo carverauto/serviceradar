@@ -571,16 +571,17 @@ defmodule ServiceRadar.Plugins.NativeAddonImporter do
     end
   end
 
-  # `requires.devices`, as the manifest schema defines it: absolute paths only.
-  # The agent matches them against its allowlist verbatim.
-  defp validate_devices(%{"devices" => devices}) when is_list(devices) do
-    if Enum.all?(devices, &(is_binary(&1) and String.starts_with?(&1, "/"))),
-      do: :ok,
-      else: {:error, {:invalid_devices, devices}}
-  end
+  # `requires.devices`, as the manifest schema defines it: unique absolute paths.
+  # The agent matches them against its allowlist verbatim. An explicit null is
+  # not an omitted field and is refused.
+  defp validate_devices(%{"devices" => devices}) do
+    valid? =
+      is_list(devices) and
+        Enum.all?(devices, &(is_binary(&1) and String.starts_with?(&1, "/"))) and
+        Enum.uniq(devices) == devices
 
-  defp validate_devices(%{"devices" => devices}) when not is_nil(devices),
-    do: {:error, {:invalid_devices, devices}}
+    if valid?, do: :ok, else: {:error, {:invalid_devices, devices}}
+  end
 
   defp validate_devices(_requires), do: :ok
 

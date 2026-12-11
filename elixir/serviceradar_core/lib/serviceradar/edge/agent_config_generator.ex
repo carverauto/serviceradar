@@ -1375,23 +1375,26 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
   # Host devices the manifest declares under `requires.devices`, which the agent
   # grants to a systemd unit against its own allowlist. Wholly blank entries are
   # dropped; every other path is kept verbatim so the agent matches it exactly.
-  # `:error` when the stored value is not a list of strings.
+  # `:error` when the stored value is present but is not a list of absolute paths.
   defp addon_devices(%AddonPackage{requires: requires}) when is_map(requires) do
-    case fetch_map_value(requires, :devices) do
-      nil ->
-        {:ok, []}
-
-      list when is_list(list) ->
-        if Enum.all?(list, &is_binary/1),
-          do: {:ok, Enum.reject(list, &(String.trim(&1) == ""))},
-          else: :error
-
-      _ ->
-        :error
+    if Map.has_key?(requires, :devices) or Map.has_key?(requires, "devices") do
+      requires |> fetch_map_value(:devices) |> stored_devices()
+    else
+      {:ok, []}
     end
   end
 
   defp addon_devices(_package), do: {:ok, []}
+
+  defp stored_devices(list) when is_list(list) do
+    declared = Enum.reject(list, &(is_binary(&1) and String.trim(&1) == ""))
+
+    if Enum.all?(declared, &(is_binary(&1) and String.starts_with?(&1, "/"))),
+      do: {:ok, declared},
+      else: :error
+  end
+
+  defp stored_devices(_value), do: :error
 
   defp addon_binary_path(%AddonPackage{binary: binary, install_path: install_path})
        when is_binary(binary) and binary != "" do

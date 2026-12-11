@@ -662,6 +662,7 @@ func TestReconcileStagedSystemdUnitsSuccess(t *testing.T) {
 		"",
 		"",
 		[]string{netprobeTestUnit},
+		nil,
 	) {
 		t.Fatal("expected successful systemd install to record durable activation metadata")
 	}

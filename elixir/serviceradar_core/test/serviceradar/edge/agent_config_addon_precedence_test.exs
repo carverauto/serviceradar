@@ -286,7 +286,7 @@ defmodule ServiceRadar.Edge.AgentConfigAddonPrecedenceTest do
         updated_at: ~U[2026-07-10 00:00:00.000000Z]
       )
 
-    for devices <- ["/dev/tpmrm0", [%{"path" => "/dev/tpmrm0"}]] do
+    for devices <- ["/dev/tpmrm0", nil, ["dev/tpmrm0"], [%{"path" => "/dev/tpmrm0"}]] do
       malformed =
         assignment_with_package(
           source: :manual,
@@ -319,9 +319,9 @@ defmodule ServiceRadar.Edge.AgentConfigAddonPrecedenceTest do
       end
 
     requires =
-      case Keyword.get(opts, :devices) do
-        nil -> requires
-        devices -> Map.put(requires, "devices", devices)
+      case Keyword.fetch(opts, :devices) do
+        :error -> requires
+        {:ok, devices} -> Map.put(requires, "devices", devices)
       end
 
     pkg = %AddonPackage{

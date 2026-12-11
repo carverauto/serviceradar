@@ -328,8 +328,15 @@ defmodule ServiceRadar.Plugins.NativeAddonImporterTest do
       assert attrs.requires["devices"] == ["/dev/tpmrm0", "/run/pcscd/pcscd.comm"]
     end
 
-    test "refuses devices that are not a list of absolute paths" do
-      for devices <- ["/dev/tpmrm0", ["dev/tpmrm0"], [%{"path" => "/dev/tpmrm0"}], [""]] do
+    test "refuses devices that are not a list of unique absolute paths" do
+      for devices <- [
+            "/dev/tpmrm0",
+            nil,
+            ["dev/tpmrm0"],
+            [%{"path" => "/dev/tpmrm0"}],
+            [""],
+            ["/dev/tpmrm0", "/dev/tpmrm0"]
+          ] do
         m = put_in(manifest(), ["requires", "devices"], devices)
 
         assert {:error, {:invalid_devices, ^devices}} = Importer.package_attrs(m, %{}, %{}),
