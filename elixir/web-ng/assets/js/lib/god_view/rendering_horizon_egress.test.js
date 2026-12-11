@@ -27,7 +27,7 @@ import {godViewLifecycleDomSetupMethods} from "./lifecycle_dom_setup_methods"
 import {godViewLifecycleBootstrapEventLayerMethods} from "./lifecycle_bootstrap_event_layer_methods"
 import {visualForTheme} from "./lifecycle_bootstrap_state_defaults_methods"
 import WorldMapRenderer from "./WorldMapRenderer"
-import {decodeWorldTile} from "./world_tile_decode"
+import {decodeWorldTile, WORLD_EXTENT, WORLD_TILE_SIZE} from "./world_tile_decode"
 import {worldTileIpc, worldTileKey} from "./fixtures/world_tile_ipc"
 
 vi.mock("../GodViewRenderer", () => ({default: class {}}))
@@ -458,6 +458,45 @@ describe("horizon_egress_shared & rendering_horizon_egress_methods", () => {
     expect(details.innerHTML).toContain("et-0/0/0")
     expect(details.innerHTML).toContain("No BGP session data available")
     expect(details.innerHTML).toContain("data-horizon-href")
+  })
+
+  it("refits Horizon after resizing Home in either direction and preserves manual focus", async () => {
+    const el = document.createElement("div")
+    Object.defineProperties(el, {clientWidth: {value: 900, writable: true}, clientHeight: {value: 600, writable: true}})
+    const handlers = {}
+    const renderer = new WorldMapRenderer(el, vi.fn(), (name, fn) => {handlers[name] = fn})
+    renderer.poll = vi.fn()
+    renderer.scheduleLocationUpdate = vi.fn()
+    renderer.scheduleWatch = vi.fn()
+    vi.stubGlobal("ResizeObserver", class {
+      observe() {}
+      disconnect() {}
+    })
+    try {
+      await renderer.mount()
+      renderer.cache.manifest = {layout_version: worldTileKey.layout_version, zmax: 16,
+        bounds: [[0, 0], [WORLD_EXTENT / 4, WORLD_EXTENT / 4]]}
+      const toggle = enabled => handlers["god_view:set_topology_layers"]({layers: {horizon_egress: enabled}})
+      handlers["god_view:reset_view"]()
+      const local = renderer.viewState
+      renderer.setView({...local, zoom: Number(local.zoom.toFixed(3))})
+      el.clientHeight = 480
+      toggle(true)
+      const {target, zoom} = renderer.viewState
+      expect(Math.abs(WORLD_TILE_SIZE * 0.9 - target[0]) * 2 ** zoom).toBeLessThan(el.clientWidth / 2)
+      expect(Math.abs(WORLD_TILE_SIZE * 0.9 - target[1]) * 2 ** zoom).toBeLessThan(el.clientHeight / 2)
+      el.clientHeight = 600
+      el.clientWidth = 620
+      toggle(false)
+      expect(renderer.viewState).toEqual(local)
+      const focused = {target: [42, 64, 0], zoom: 5}
+      renderer.setView(focused)
+      toggle(true)
+      expect(renderer.viewState).toEqual(focused)
+    } finally {
+      renderer.destroy()
+      vi.unstubAllGlobals()
+    }
   })
 
   it("caches and replays god_view:horizon_egress_data in WorldMapRenderer and toggles native WorldTileLayer external layer", () => {

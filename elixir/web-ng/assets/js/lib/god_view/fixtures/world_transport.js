@@ -15,14 +15,22 @@ function tileNodes({z, x, y}) {
   return {width, members, clustered, selected: clustered ? [{id: "invented-cluster", label: "2 devices", x: 200, y: 204}] : members}
 }
 
-export function transportTile({z, x, y}) {
+export const syntheticUpstream = {id: "asn:64512", label: "Example Transit", x: 432, y: 420}
+
+export function transportTile({z, x, y, external = false}) {
   const {width, members, clustered, selected} = tileNodes({z, x, y})
+  const rootEgress = external && z === 0
+  const nodes = selected.map(node => ({...node, type: clustered ? "aggregate" : "device", count: clustered ? 2 : 1}))
+  if (rootEgress) nodes.push({...syntheticUpstream, type: "device", count: 1})
   return Array.from(worldTileIpc({
     metadata: {z, x, y, origin_x: x * width * 32768, origin_y: y * width * 32768,
-      coordinate_scale: width * 32768 / 65535, device_count: members.length},
-    nodes: selected.map(node => ({x: Math.round((node.x / width - x) * 65535), y: Math.round((node.y / width - y) * 65535),
-      label: node.label, details: {id: node.id, type: clustered ? "aggregate" : "device", cluster_member_count: clustered ? 2 : 1}})),
-    edges: selected.length === 2 ? [{source: 0, target: 1, details: {id: "invented-link", represented_count: 1, phase_start: 0, phase_end: 1}}] : [],
+      coordinate_scale: width * 32768 / 65535, device_count: members.length + Number(rootEgress)},
+    nodes: nodes.map(node => ({x: Math.round((node.x / width - x) * 65535), y: Math.round((node.y / width - y) * 65535),
+      label: node.label, details: {id: node.id, type: node.type, cluster_member_count: node.count}})),
+    edges: nodes.length === 2 ? [{
+      source: 0, target: 1, topologyClass: rootEgress ? "external" : "backbone",
+      details: {id: rootEgress ? "invented-egress" : "invented-link", represented_count: 1, phase_start: 0, phase_end: 1},
+    }] : [],
   }))
 }
 
