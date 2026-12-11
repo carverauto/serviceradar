@@ -406,15 +406,17 @@ func newRunner(spec Spec, cfg Config) *runner {
 // update applies a config-only spec change to a running add-on, signalling
 // reconfiguration when the delivered configuration changed. Binary/args changes
 // are restart boundaries handled by Apply (relaunch), not here. It reports a
-// restart when the record instance changed for an add-on already known to
-// serve record-relay:v1, because its record relay stamps that instance on
-// every record. The check shares the lock setRunning publishes capabilities
-// under, so a change either reaches the relay at start or restarts it.
+// restart when the assignment's approval of record-relay:v1 changed for an
+// add-on already known to serve it, or when the record instance changed while
+// that relay is permitted, because the relay stamps the instance on every
+// record. The check shares the lock setRunning publishes capabilities under,
+// so a change either reaches the relay at start or restarts it.
 func (r *runner) update(spec Spec) (restart bool) {
 	r.mu.Lock()
 	changed := !bytes.Equal(r.spec.ConfigJSON, spec.ConfigJSON)
-	restart = r.spec.RecordInstance != spec.RecordInstance &&
-		hasCapability(r.status.Capabilities, coreaddon.CapabilityRecordRelayV1)
+	wasPermitted := recordRelayPermitted(r.spec.Capabilities, r.status.Capabilities)
+	permitted := recordRelayPermitted(spec.Capabilities, r.status.Capabilities)
+	restart = wasPermitted != permitted || (permitted && r.spec.RecordInstance != spec.RecordInstance)
 	r.spec = spec
 	r.mu.Unlock()
 

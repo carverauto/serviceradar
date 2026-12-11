@@ -150,8 +150,11 @@ client and the producer, as with `StreamMetricFeed`.
   assignment ID, which core delivers in `AddonAssignmentConfig.assignment_id`; it is the add-on ID
   only when that field is empty (a required add-on with no assignment row, or an older core). The
   agent carries it only to the record relay; artifact uploads keep their existing add-on-scoped
-  storage keys. For an add-on that serves `record-relay:v1`, a changed assignment ID is a restart
-  boundary, so its relay never keeps the old instance; other add-ons are not restarted for it. A
+  storage keys. The record relay starts only when the assignment's approved
+  capabilities include `record-relay:v1` and the running process advertises it; an operator-local
+  override grants that approval by listing the capability. A change to that approval is a restart
+  boundary for an add-on that advertises it, so a withdrawn approval stops its relay. For an
+  add-on whose relay is permitted, a changed assignment ID is a restart boundary, so its relay never keeps the old instance; other add-ons are not restarted for it. A
   change that lands while the add-on is still starting reaches its relay when the relay starts.
   Records the old assignment had not had acked are then relayed under the new instance,
   so a consumer may see one record under both; delivery stays at-least-once and nothing is lost,
@@ -176,10 +179,12 @@ client and the producer, as with `StreamMetricFeed`.
   agent's last check is immediately before the spool append, on every attempt (first or retry):
   the record's grant and the trust snapshot it was sealed under must both still be the ones held,
   so a grant, fence, epoch or key change that lands while the record is sealed or while a retry
-  backs off is caught even when the grant bytes are unchanged. Any grant or fence change that
-  lands after that check (during the append itself) is not caught by the agent; core's grant
-  check in the ledger transaction refuses the record, which is dead-lettered and kept for redrive,
-  not lost. When the agent catches a change, the relay ends the stream unacked, and the add-on
+  backs off is caught even when the grant bytes are unchanged. A change that invalidates the
+  record's authority (the grant revoked, its scope or contract changed, or the authority epoch or
+  fence advanced) and lands after that check (during the append itself) is not caught by the
+  agent; core's grant check in the ledger transaction refuses the record, which is dead-lettered
+  and kept for redrive, not lost. A routine renewal of the same grant that lands then does not
+  invalidate it, and the record publishes normally. When the agent catches a change, the relay ends the stream unacked, and the add-on
   re-delivers the record, which is rebuilt under the grant then held. Any other refusal is
   retried with backoff, and a sealed record keeps its bytes across those retries. When the add-on ends the stream, the records already
   pulled are still appended before the relay reconnects, so a stream that always ends after the

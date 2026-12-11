@@ -412,7 +412,7 @@ func (p *edgeRelayPump) holdRefusal(err error) error {
 // one currently held (or none is held). A holdRefused pump checks it before
 // sealing a record, and checks it with the seal's trust snapshot immediately
 // before every append attempt, so a record is never admitted, spooled or acked
-// under authority the agent no longer holds.
+// under authority the agent had already stopped holding when that check ran.
 func (p *edgeRelayPump) grantSuperseded(part *edgeMetricsBuilt) bool {
 	_, current := p.currentEdgeTarget(time.Now())
 	return !gproto.Equal(current, part.record.GetProductionCapability())

@@ -808,23 +808,55 @@ func TestManagerKeepsAnAddonWithoutRecordRelayRunningOnAssignmentChange(t *testi
 
 // A running add-on that serves record-relay:v1 is relaunched when its record
 // instance changes, so its relay never keeps stamping the old one; the same
-// change leaves an add-on that serves only otlp-relay:v1 running.
+// change leaves an add-on that serves only otlp-relay:v1, or whose assignment
+// does not approve record-relay:v1, running.
 func TestRecordInstanceIsARestartBoundaryOnlyForRecordRelays(t *testing.T) {
 	cases := map[string]struct {
+		approved     []string
 		capabilities []string
 		restart      bool
 	}{
-		"record relay": {capabilities: []string{coreaddon.CapabilityRecordRelayV1}, restart: true},
-		"otlp relay":   {capabilities: []string{coreaddon.CapabilityOtlpRelayV1}, restart: false},
+		"record relay": {approved: recordRelayApproved, capabilities: []string{coreaddon.CapabilityRecordRelayV1}, restart: true},
+		"otlp relay":   {approved: recordRelayApproved, capabilities: []string{coreaddon.CapabilityOtlpRelayV1}, restart: false},
+		"not approved": {capabilities: []string{coreaddon.CapabilityRecordRelayV1}, restart: false},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			spec := Spec{ID: "ref-addon", Version: "1.4.0", BinaryPath: "/opt/ref-addon/bin/ref-addon",
-				RecordInstance: "0190f3b2-7c1e-7a5d-9b3e-000000000001"}
+				RecordInstance: "0190f3b2-7c1e-7a5d-9b3e-000000000001", Capabilities: tc.approved}
 			r := newRunner(spec, testConfig(t))
 			r.setRunning(4242, spec.Version, tc.capabilities)
 
 			spec.RecordInstance = "0190f3b2-7c1e-7a5d-9b3e-000000000002"
+			if got := r.update(spec); got != tc.restart {
+				t.Fatalf("update restart = %v, want %v", got, tc.restart)
+			}
+		})
+	}
+}
+
+// An add-on that serves record-relay:v1 is relaunched when its assignment
+// gains or loses approval for it, so a withdrawn approval stops its relay and
+// a new one starts it; approving or withdrawing a capability it does not
+// serve leaves it running.
+func TestRecordRelayApprovalIsARestartBoundary(t *testing.T) {
+	cases := map[string]struct {
+		before, after []string
+		capabilities  []string
+		restart       bool
+	}{
+		"approval withdrawn":        {before: recordRelayApproved, capabilities: recordRelayApproved, restart: true},
+		"approval added":            {after: recordRelayApproved, capabilities: recordRelayApproved, restart: true},
+		"approval kept":             {before: recordRelayApproved, after: recordRelayApproved, capabilities: recordRelayApproved},
+		"withdrawn, not advertised": {before: recordRelayApproved, capabilities: []string{coreaddon.CapabilityOtlpRelayV1}},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			spec := Spec{ID: "ref-addon", Version: "1.4.0", BinaryPath: "/opt/ref-addon/bin/ref-addon", Capabilities: tc.before}
+			r := newRunner(spec, testConfig(t))
+			r.setRunning(4242, spec.Version, tc.capabilities)
+
+			spec.Capabilities = tc.after
 			if got := r.update(spec); got != tc.restart {
 				t.Fatalf("update restart = %v, want %v", got, tc.restart)
 			}

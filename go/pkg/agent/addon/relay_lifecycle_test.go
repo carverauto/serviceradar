@@ -33,8 +33,10 @@ func (recordRelayingAddon) RelayRecords(ctx context.Context) (<-chan *coreaddon.
 	return nil, nil, ctx.Err()
 }
 
-// The record relay runs only for an add-on that advertises record-relay:v1,
-// and it carries the identity of the instance the agent runs: its assignment,
+var recordRelayApproved = []string{coreaddon.CapabilityRecordRelayV1}
+
+// The record relay runs only for an add-on whose assignment approves
+// record-relay:v1 and whose process advertises it, and it carries the identity of the instance the agent runs: its assignment,
 // or the add-on itself when there is no assignment.
 func TestRecordRelayRunsUnderTheAssignmentItServes(t *testing.T) {
 	cases := map[string]struct {
@@ -43,18 +45,22 @@ func TestRecordRelayRunsUnderTheAssignmentItServes(t *testing.T) {
 		want         *RecordRelayOrigin
 	}{
 		"assigned": {
-			spec:         Spec{ID: "ref-addon", Version: "1.4.0", RecordInstance: "asg-1"},
+			spec:         Spec{ID: "ref-addon", Version: "1.4.0", RecordInstance: "asg-1", Capabilities: recordRelayApproved},
 			capabilities: []string{coreaddon.CapabilityRecordRelayV1},
 			want:         &RecordRelayOrigin{AddonID: "ref-addon", Version: "1.4.0", Instance: "asg-1"},
 		},
 		"no assignment": {
-			spec:         Spec{ID: "ref-addon", Version: "1.4.0"},
+			spec:         Spec{ID: "ref-addon", Version: "1.4.0", Capabilities: recordRelayApproved},
 			capabilities: []string{coreaddon.CapabilityRecordRelayV1},
 			want:         &RecordRelayOrigin{AddonID: "ref-addon", Version: "1.4.0", Instance: "ref-addon"},
 		},
 		"capability not advertised": {
-			spec:         Spec{ID: "ref-addon", Version: "1.4.0", RecordInstance: "asg-1"},
+			spec:         Spec{ID: "ref-addon", Version: "1.4.0", RecordInstance: "asg-1", Capabilities: recordRelayApproved},
 			capabilities: []string{coreaddon.CapabilityOtlpRelayV1},
+		},
+		"capability not approved": {
+			spec:         Spec{ID: "ref-addon", Version: "1.4.0", RecordInstance: "asg-1", Capabilities: []string{coreaddon.CapabilityOtlpRelayV1}},
+			capabilities: []string{coreaddon.CapabilityRecordRelayV1},
 		},
 	}
 	for name, tc := range cases {
@@ -97,7 +103,7 @@ func TestRecordRelayIsNotStartedForAnIdentityNoRecordCanCarry(t *testing.T) {
 	cfg.RecordRelayRunner = func(context.Context, RecordRelayOrigin, coreaddon.RecordRelayClient) {
 		t.Error("record relay started for an invalid identity")
 	}
-	spec := Spec{ID: "ref-addon", BinaryPath: "/opt/ref-addon/bin/ref-addon"}
+	spec := Spec{ID: "ref-addon", BinaryPath: "/opt/ref-addon/bin/ref-addon", Capabilities: recordRelayApproved}
 	r := newRunner(spec, cfg)
 
 	relays := r.relayLifecycles(t.Context(), spec, recordRelayingAddon{&probeScriptAddon{}}, []string{coreaddon.CapabilityRecordRelayV1})
@@ -125,7 +131,7 @@ func TestRecordRelayIsNotStartedForAnIdentityNoRecordCanCarry(t *testing.T) {
 func TestRecordRelayDiagnosticIsReportedAlongsideOtherErrors(t *testing.T) {
 	cfg := testConfig(t)
 	cfg.RecordRelayRunner = func(context.Context, RecordRelayOrigin, coreaddon.RecordRelayClient) {}
-	spec := Spec{ID: "ref-addon", BinaryPath: "/opt/ref-addon/bin/ref-addon"}
+	spec := Spec{ID: "ref-addon", BinaryPath: "/opt/ref-addon/bin/ref-addon", Capabilities: recordRelayApproved}
 	r := newRunner(spec, cfg)
 	r.setResourceLimits("", "resource limits not enforced: cgroup unavailable")
 	r.relayLifecycles(t.Context(), spec, recordRelayingAddon{&probeScriptAddon{}}, []string{coreaddon.CapabilityRecordRelayV1})
@@ -144,7 +150,7 @@ func TestRecordRelayDiagnosticIsReportedAlongsideOtherErrors(t *testing.T) {
 func TestRecordRelayDiagnosticClearsWhenTheCapabilityIsGone(t *testing.T) {
 	cfg := testConfig(t)
 	cfg.RecordRelayRunner = func(context.Context, RecordRelayOrigin, coreaddon.RecordRelayClient) {}
-	spec := Spec{ID: "ref-addon", BinaryPath: "/opt/ref-addon/bin/ref-addon"}
+	spec := Spec{ID: "ref-addon", BinaryPath: "/opt/ref-addon/bin/ref-addon", Capabilities: recordRelayApproved}
 	r := newRunner(spec, cfg)
 
 	r.relayLifecycles(t.Context(), spec, recordRelayingAddon{&probeScriptAddon{}}, []string{coreaddon.CapabilityRecordRelayV1})

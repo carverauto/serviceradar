@@ -100,7 +100,7 @@ func TestRecordInstanceChangedDuringTheHandshakeReachesTheRelay(t *testing.T) {
 	mgr := NewManager(cfg)
 	t.Cleanup(func() { stopManager(t, mgr) })
 
-	spec := Spec{ID: "ref-addon", Version: "1.4.0", BinaryPath: bin, ConfigJSON: []byte("{}"),
+	spec := Spec{ID: "ref-addon", Version: "1.4.0", BinaryPath: bin, ConfigJSON: []byte("{}"), Capabilities: recordRelayApproved,
 		RecordInstance: "0190f3b2-7c1e-7a5d-9b3e-000000000001"}
 	if err := mgr.Apply(context.Background(), []Spec{spec}); err != nil {
 		t.Fatalf("apply: %v", err)

@@ -37,7 +37,8 @@ type RecordRelayOrigin struct {
 }
 
 // relayLifecycles returns the relays an add-on run gets: one per relay
-// capability the add-on advertises and the agent has a runner for.
+// capability the add-on advertises and the agent has a runner for. The record
+// relay also needs the assignment to approve record-relay:v1.
 func (r *runner) relayLifecycles(ctx context.Context, spec Spec, ac coreaddon.Addon, capabilities []string) relayLifecycles {
 	var relays relayLifecycles
 	if hasCapability(capabilities, coreaddon.CapabilityOtlpRelayV1) && r.cfg.OtlpRelayRunner != nil {
@@ -48,7 +49,7 @@ func (r *runner) relayLifecycles(ctx context.Context, spec Spec, ac coreaddon.Ad
 		}
 	}
 	var identityErr error
-	if hasCapability(capabilities, coreaddon.CapabilityRecordRelayV1) && r.cfg.RecordRelayRunner != nil {
+	if recordRelayPermitted(spec.Capabilities, capabilities) && r.cfg.RecordRelayRunner != nil {
 		if client, ok := ac.(coreaddon.RecordRelayClient); ok {
 			origin := RecordRelayOrigin{AddonID: r.id, Version: spec.Version, Instance: spec.RecordInstance}
 			if origin.Instance == "" {
@@ -64,6 +65,13 @@ func (r *runner) relayLifecycles(ctx context.Context, spec Spec, ac coreaddon.Ad
 	}
 	r.reportRecordRelayIdentity(identityErr)
 	return relays
+}
+
+// recordRelayPermitted reports whether an add-on may relay records: its
+// assignment approves record-relay:v1 and the running process advertises it.
+func recordRelayPermitted(approved, advertised []string) bool {
+	return hasCapability(approved, coreaddon.CapabilityRecordRelayV1) &&
+		hasCapability(advertised, coreaddon.CapabilityRecordRelayV1)
 }
 
 // reportRecordRelayIdentity records in the add-on's status (and logs once)
