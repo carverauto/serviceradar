@@ -288,6 +288,9 @@ func NewPushLoop(server *Server, gateway *agentgateway.GatewayClient, interval t
 
 		return pluginManager.OpenCameraRelayStream(ctx, spec.PluginAssignmentID, spec)
 	}
+	if server != nil && server.addonManager != nil {
+		cameraRelayManager.digests = server.addonManager
+	}
 	cameraRelayManager.sourceResolver = func(ctx context.Context, resolver cameraRelaySourceResolver) (string, error) {
 		server.mu.RLock()
 		pluginManager := server.pluginManager

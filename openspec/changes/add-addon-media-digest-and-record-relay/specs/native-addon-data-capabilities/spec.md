@@ -1,14 +1,14 @@
 ## ADDED Requirements
 
 ### Requirement: Media digest feed capability
-The agent SHALL compute a `sr-au-v1` digest of each access unit passing through the shared camera relay uploader. This covers sources from both native readers and Wasm streaming plugins. The agent SHALL stream the digests to every add-on that advertises `media-digest-feed:v1`, using `StreamMediaDigests`. Every entry MUST identify its camera source, stream profile and relay session. Access-unit entries MUST also carry the PTS, codec and digest. The feed MUST NOT include media bytes.
+The agent SHALL compute a `sr-au-v1` digest for each supported access unit passing through the shared camera relay uploader while a runner is subscribed. This covers sources from both native readers and Wasm streaming plugins. The agent SHALL stream the digests to subscribed add-ons using `StreamMediaDigests`. Entry fields are defined in the [add-on protobuf contract](../../../../../proto/agent/addon/v1/addon.proto). The [feed design](../../design.md#d2-feed-semantics) defines when a GAP has empty stream identifiers. The feed MUST NOT include media bytes.
 
 #### Scenario: Add-on subscribed
 - **WHEN** an add-on advertising `media-digest-feed:v1` is running while 50 streams are relayed
-- **THEN** it receives digest entries for every access unit of all 50 streams, and no frames
+- **THEN** it receives entries for digestible access units across all 50 streams, subject to the feed bounds, without receiving media bytes
 
 #### Scenario: No subscriber
-- **WHEN** no running add-on advertises the capability
+- **WHEN** no add-on runner is subscribed
 - **THEN** the agent computes no digests
 
 ### Requirement: Digest normalization and published vectors
@@ -19,11 +19,11 @@ Digests SHALL cover only VCL NAL units (H.264 types 1-5, H.265 types 0-31), hash
 - **THEN** digests computed from the recorded media equal the fed digests
 
 ### Requirement: Digest feed never blocks relaying
-The digest feed SHALL be bounded per add-on, and MUST NOT block, slow or alter relaying. When an add-on falls behind the bound, the agent MUST drop digest entries for it and send a `gap` entry per affected stream with the dropped count. It MUST also send relay session start and stop entries.
+The digest feed SHALL be bounded per add-on, and MUST NOT block, slow or alter relaying. When an add-on falls behind the bound, the agent MUST drop digest entries for it and report the losses as `GAP` entries as described in the [feed design](../../design.md#d2-feed-semantics). It MUST also send relay session start and stop entries.
 
 #### Scenario: Slow add-on
 - **WHEN** an add-on stops acknowledging feed frames
-- **THEN** relaying continues unaffected, and when the add-on resumes it receives a `gap` entry per stream with the dropped counts
+- **THEN** relaying continues unaffected, and when the add-on resumes it receives `GAP` entries with the dropped counts
 
 ### Requirement: Record relay capability
 For add-ons that advertise `record-relay:v1`, the agent SHALL pull frames through `RelayRecords` from the add-on's durable spool. It SHALL append them to the edge spool as `serviceradar.addon.record` v1 records of at most 256 KiB, and acknowledge cumulatively only after appending. Core SHALL publish each record's payload unmodified to `addons.records.<addon_id>.v1`, in the core-owned `ADDON_RECORDS` stream, with `Nats-Msg-Id` `<addon_id>:<agent_id>:<instance>:<seq>`.
