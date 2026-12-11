@@ -492,6 +492,9 @@ func extractPrivilegedCandidate(req AddonSystemdInstallRequest, data []byte, wan
 		_ = os.RemoveAll(tmpDir)
 		return "", "", err
 	}
+	if err := os.Chmod(tmpDir, 0o755); err != nil {
+		return fail(fmt.Errorf("set privileged version dir mode: %w", err))
+	}
 
 	if isGzipArtifact(data) {
 		if err := extractAddonTarball(tmpDir, data, req.BinaryName); err != nil {
@@ -1470,7 +1473,7 @@ func legacySystemdUnitInventory(unitDir, currentDir string, staged []string) (ad
 	}
 	var meta addonSystemdActivationMetadata
 	if err := json.Unmarshal(data, &meta); err != nil {
-		return addonUnitInventory{}, fmt.Errorf("decode activation record: %w", err)
+		return addonUnitInventory{}, fmt.Errorf("decode activation record: %v", err)
 	}
 	var owned []string
 	for _, unit := range meta.Units {

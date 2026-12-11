@@ -970,7 +970,7 @@ func (p *PushLoop) systemdAddonAssignmentCurrent(a *proto.AddonAssignmentConfig,
 	versionDir := filepath.Join(addonDir, addonVersionsDir, version)
 
 	binName := addonBinaryName(a)
-	return stagedAddonArtifactCurrent(addonDir, versionDir, version, binName, wantSHA, a.GetArtifactSignature()) &&
+	return stagedAddonArtifactCurrent(addonDir, versionDir, version, binName, wantSHA, a.GetArtifactSignature(), true) &&
 		systemdAddonActivationCurrent(
 			versionDir,
 			version,

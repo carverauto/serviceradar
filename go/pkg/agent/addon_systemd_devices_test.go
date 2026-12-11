@@ -241,6 +241,13 @@ func TestInstallAddonSystemdUnitsGrantsTimerDevicesToItsService(t *testing.T) {
 	if got := fixture.unitDeviceDirectives(t, "serviceradar-ref.timer"); got != nil {
 		t.Fatalf("timer got a device drop-in: %v", got)
 	}
+	info, err := os.Stat(filepath.Join(fixture.root, "privileged", "ref", addonVersionsDir, "1.0.0"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o755 {
+		t.Fatalf("installed bundle dir mode = %v, want 0755 so the service user can reach its binary", got)
+	}
 }
 
 // The grant follows the unit systemd actually starts: when a drop-in already
@@ -751,6 +758,62 @@ func TestSameVersionRestagingDropsRemovedUnits(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(current, auxiliary)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("dropped unit still staged: %v", err)
+	}
+}
+
+// A staging directory an earlier agent overlaid with a rebuild keeps the unit
+// the rebuild dropped beside a receipt for the new archive. Staging that
+// archive again replaces the directory rather than reusing it, so discovery
+// sees only the units the archive ships.
+func TestOverlaidLegacyStagingIsRestaged(t *testing.T) {
+	const obsolete = "serviceradar-ref-old.service"
+	payload := makeAddonTarGz(t, map[string][]byte{
+		"serviceradar-ref": []byte("#!/bin/sh\nexit 0\n"),
+		testDeviceUnit:     []byte("[Service]\nExecStart=/bin/true\n"),
+	})
+	fetches := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fetches++
+		_, _ = w.Write(payload)
+	}))
+	defer srv.Close()
+
+	root := t.TempDir()
+	a := &proto.AddonAssignmentConfig{
+		AddonId:           "ref",
+		Version:           "1.0.0",
+		ArtifactObjectKey: "addons/ref/linux-amd64.tar.gz",
+		ArtifactSha256:    sha256Hex(payload),
+		BinaryPath:        "/opt/serviceradar/addons/ref/serviceradar-ref",
+		DownloadUrl:       srv.URL,
+		Supervision:       addonSupervisionSystemdService,
+	}
+	stage := func() {
+		t.Helper()
+		if _, err := stageAddonArtifactWithClient(context.Background(), nil, srv.Client(), root, a, ""); err != nil {
+			t.Fatalf("stage: %v", err)
+		}
+	}
+	stage()
+	stage()
+	if fetches != 1 {
+		t.Fatalf("fetches for a consistent staging = %d, want 1", fetches)
+	}
+
+	current := filepath.Join(root, "ref", addonCurrentLink)
+	if err := os.WriteFile(filepath.Join(current, obsolete), []byte("[Service]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stage()
+	if fetches != 2 {
+		t.Fatalf("fetches after the overlay = %d, want the archive fetched again", fetches)
+	}
+	units, err := readStagedSystemdUnits(current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{testDeviceUnit}; !slices.Equal(units, want) {
+		t.Fatalf("staged units = %v, want %v", units, want)
 	}
 }
 

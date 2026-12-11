@@ -364,14 +364,15 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonSync do
   end
 
   @doc """
-  Whether a sync approves a staged package: its add-on ID is configured for
-  auto-approval and the build is ID-approvable, or an enabled tracking profile
-  covers it.
+  Whether a sync approves a staged package: never while it awaits device
+  review; otherwise when its add-on ID is configured for auto-approval and the
+  build is ID-approvable, or an enabled tracking profile covers it.
   """
   @spec staged_package_auto_approvable?(AddonPackage.t(), [String.t()]) :: boolean()
   def staged_package_auto_approvable?(%AddonPackage{status: :staged} = package, auto_approve_addon_ids) do
-    (package.addon_id in auto_approve_addon_ids and id_auto_approvable?(package)) or
-      tracking_profile_auto_approves?(package)
+    not AddonRequirements.device_review_required?(package.source_metadata) and
+      ((package.addon_id in auto_approve_addon_ids and devices_within_latest_approved?(package)) or
+         tracking_profile_auto_approves?(package))
   end
 
   def staged_package_auto_approvable?(_package, _auto_approve_addon_ids), do: false
@@ -409,14 +410,10 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonSync do
 
   # Fails closed: any lookup error means "do not auto-approve". Each profile
   # must independently cover the entire request; never union reviewed scopes.
-  @doc false
-  @spec tracking_profile_auto_approves?(AddonPackage.t()) :: boolean()
-  def tracking_profile_auto_approves?(%AddonPackage{source_type: :first_party, addon_id: addon_id} = package) do
-    not AddonRequirements.device_review_required?(package.source_metadata) and
-      tracking_profile_covers?(addon_id, package)
-  end
+  defp tracking_profile_auto_approves?(%AddonPackage{source_type: :first_party, addon_id: addon_id} = package),
+    do: tracking_profile_covers?(addon_id, package)
 
-  def tracking_profile_auto_approves?(_package), do: false
+  defp tracking_profile_auto_approves?(_package), do: false
 
   defp tracking_profile_covers?(addon_id, package) do
     AddonProfile
@@ -470,13 +467,7 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonSync do
 
   # Approval by add-on ID covers new builds, not wider device access, so the
   # build may declare only devices the newest other approved package of the
-  # add-on declared, and none when there is no such package. A rebuild flagged
-  # for device review is never approvable.
-  defp id_auto_approvable?(%AddonPackage{} = package) do
-    not AddonRequirements.device_review_required?(package.source_metadata) and
-      devices_within_latest_approved?(package)
-  end
-
+  # add-on declared, and none when there is no such package.
   defp devices_within_latest_approved?(%AddonPackage{id: id, addon_id: addon_id} = package) do
     approved_requires =
       AddonPackage

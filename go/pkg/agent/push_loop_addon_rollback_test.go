@@ -824,6 +824,40 @@ func TestInstallRefusesUnitOwnedByAnotherAddon(t *testing.T) {
 	}
 }
 
+// Another add-on's record that cannot be read leaves an unmarked unit's owner
+// unknown: the install is refused, and retried, until the record is readable.
+func TestUnreadableOwnershipRecordIsRetried(t *testing.T) {
+	runtimeRoot := stageRefInstallation(t, refServiceUnit)
+	root := resolveAddonArtifactRoot(runtimeRoot)
+	recordPath := addonInstalledUnitsPath(root, "another-addon")
+	if err := os.MkdirAll(filepath.Dir(recordPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(recordPath, []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pl := newSystemdAddonPushLoop(t)
+	installs := 0
+	install := func(context.Context, AddonSystemdInstallRequest) error {
+		installs++
+		return nil
+	}
+	err := pl.reconcileStagedSystemdUnits(context.Background(), &proto.AddonAssignmentConfig{AddonId: "ref", Version: "1.0.0"},
+		addonSupervisionSystemdService, runtimeRoot, "", install)
+	if err == nil || IsPermanentAddonInstallError(err) || installs != 0 {
+		t.Fatalf("reconcile = %v after %d updater runs, want a retryable refusal", err, installs)
+	}
+
+	writeTestUnitInventory(t, root, "another-addon", addonUnitInventory{})
+	if err := switchAddonCurrentSymlink(filepath.Join(root, "ref"), filepath.Join(addonVersionsDir, "1.0.0")); err != nil {
+		t.Fatalf("restage: %v", err)
+	}
+	if err := pl.reconcileStagedSystemdUnits(context.Background(), &proto.AddonAssignmentConfig{AddonId: "ref", Version: "1.0.0"},
+		addonSupervisionSystemdService, runtimeRoot, "", install); err != nil || installs != 1 {
+		t.Fatalf("reconcile once the record is readable = %v after %d updater runs, want one install", err, installs)
+	}
+}
+
 // A complete ownership marker naming the installing add-on decides the owner:
 // another add-on's record of the same unit, such as one left by interrupted
 // staging, does not veto the install.
@@ -1362,7 +1396,8 @@ func TestSystemdAddonAssignmentCurrentRequiresMatchingStageMetadataAndTrackedUni
 	if err := os.WriteFile(filepath.Join(versionDir, "serviceradar-netprobe"), payload, addonBinaryMode); err != nil {
 		t.Fatalf("write binary: %v", err)
 	}
-	if err := os.WriteFile(StagedAddonArtifactPath(versionDir), payload, 0o644); err != nil {
+	archive := makeAddonTarGz(t, map[string][]byte{"serviceradar-netprobe": payload, netprobeTestUnit: []byte("[Service]\n")})
+	if err := os.WriteFile(StagedAddonArtifactPath(versionDir), archive, 0o644); err != nil {
 		t.Fatalf("retain artifact: %v", err)
 	}
 	if err := writeAddonStageMetadata(versionDir, addonStageMetadata{
@@ -1479,7 +1514,8 @@ func stageCurrentNetprobeAssignment(t *testing.T) (string, string, *proto.AddonA
 	if err := os.WriteFile(filepath.Join(versionDir, "serviceradar-netprobe"), payload, addonBinaryMode); err != nil {
 		t.Fatalf("write binary: %v", err)
 	}
-	if err := os.WriteFile(StagedAddonArtifactPath(versionDir), payload, 0o644); err != nil {
+	archive := makeAddonTarGz(t, map[string][]byte{"serviceradar-netprobe": payload, netprobeTestUnit: []byte("[Service]\n")})
+	if err := os.WriteFile(StagedAddonArtifactPath(versionDir), archive, 0o644); err != nil {
 		t.Fatalf("retain artifact: %v", err)
 	}
 	if err := writeAddonStageMetadata(versionDir, addonStageMetadata{

@@ -215,7 +215,8 @@ func stageAddonArtifactWithClient(
 	addonDir := filepath.Join(root, addonID)
 	versionDir := filepath.Join(addonDir, addonVersionsDir, version)
 	resolvedBinary := filepath.Join(addonDir, addonCurrentLink, binName)
-	if stagedAddonArtifactCurrent(addonDir, versionDir, version, binName, wantSHA, a.GetArtifactSignature()) {
+	wholeDir := classifyAddonSupervision(a.GetSupervision()) == addonDispatchSystemd
+	if stagedAddonArtifactCurrent(addonDir, versionDir, version, binName, wantSHA, a.GetArtifactSignature(), wholeDir) {
 		return resolvedBinary, nil
 	}
 
@@ -243,7 +244,6 @@ func stageAddonArtifactWithClient(
 	// a replacement under the same version leaves nothing of the previous bundle
 	// for unit discovery to find. Other add-ons keep per-file atomic publication
 	// so a registered binary path never disappears.
-	wholeDir := classifyAddonSupervision(a.GetSupervision()) == addonDispatchSystemd
 	stageDir := versionDir
 	if wholeDir {
 		versionsDir := filepath.Dir(versionDir)
@@ -317,7 +317,7 @@ func stageAddonArtifactWithClient(
 	return resolvedBinary, nil
 }
 
-func stagedAddonArtifactCurrent(addonDir, versionDir, version, binName, wantSHA, signature string) bool {
+func stagedAddonArtifactCurrent(addonDir, versionDir, version, binName, wantSHA, signature string, systemd bool) bool {
 	target, ok := readAddonCurrentTarget(addonDir)
 	if !ok || target != filepath.Join(addonVersionsDir, version) {
 		return false
@@ -344,8 +344,50 @@ func stagedAddonArtifactCurrent(addonDir, versionDir, version, binName, wantSHA,
 	if err != nil || !info.Mode().IsRegular() {
 		return false
 	}
-	archive, err := os.Stat(StagedAddonArtifactPath(versionDir))
-	return err == nil && archive.Mode().IsRegular()
+	archivePath := StagedAddonArtifactPath(versionDir)
+	archive, err := os.Stat(archivePath)
+	if err != nil || !archive.Mode().IsRegular() {
+		return false
+	}
+	return !systemd || stagedSystemdUnitsMatchArchive(versionDir, archivePath)
+}
+
+// stagedSystemdUnitsMatchArchive reports whether the unit files staged in
+// versionDir are exactly those the retained archive ships. A staging directory
+// an earlier agent overlaid with a rebuild can keep units the archive dropped.
+func stagedSystemdUnitsMatchArchive(versionDir, archivePath string) bool {
+	staged, err := readStagedSystemdUnits(versionDir)
+	if err != nil {
+		return false
+	}
+	data, err := os.ReadFile(archivePath)
+	if err != nil {
+		return false
+	}
+	var shipped []string
+	if isGzipArtifact(data) {
+		gz, err := gzip.NewReader(bytes.NewReader(data))
+		if err != nil {
+			return false
+		}
+		defer func() { _ = gz.Close() }()
+		tr := tar.NewReader(gz)
+		for {
+			hdr, err := tr.Next()
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			if err != nil {
+				return false
+			}
+			name := hdr.Name
+			if (strings.HasSuffix(name, ".service") || strings.HasSuffix(name, ".timer")) && validateAddonUnitName(name) == nil {
+				shipped = append(shipped, name)
+			}
+		}
+	}
+	sort.Strings(shipped)
+	return slices.Equal(staged, shipped)
 }
 
 func writeAddonStageMetadata(versionDir string, meta addonStageMetadata) error {
@@ -1158,7 +1200,7 @@ func readAddonUnitInventory(root, addonID string) (addonUnitInventory, error) {
 	}
 	var inv addonUnitInventory
 	if err := json.Unmarshal(data, &inv); err != nil {
-		return addonUnitInventory{}, fmt.Errorf("decode installed systemd units: %w", err)
+		return addonUnitInventory{}, fmt.Errorf("decode installed systemd units: %v", err)
 	}
 	return inv, nil
 }
