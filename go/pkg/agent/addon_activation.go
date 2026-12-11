@@ -70,7 +70,12 @@ const (
 	maxAddonTarballBytes     = 1 << 30   // 1 GiB total extracted
 )
 
+// addonStageFormat versions the staging receipt. A receipt written by an
+// earlier format is not trusted as current, so its version is restaged whole.
+const addonStageFormat = 1
+
 type addonStageMetadata struct {
+	Format         int    `json:"format,omitempty"`
 	AddonID        string `json:"addon_id"`
 	Version        string `json:"version"`
 	BinaryName     string `json:"binary_name"`
@@ -215,8 +220,7 @@ func stageAddonArtifactWithClient(
 	addonDir := filepath.Join(root, addonID)
 	versionDir := filepath.Join(addonDir, addonVersionsDir, version)
 	resolvedBinary := filepath.Join(addonDir, addonCurrentLink, binName)
-	wholeDir := classifyAddonSupervision(a.GetSupervision()) == addonDispatchSystemd
-	if stagedAddonArtifactCurrent(addonDir, versionDir, version, binName, wantSHA, a.GetArtifactSignature(), wholeDir) {
+	if stagedAddonArtifactCurrent(addonDir, versionDir, version, binName, wantSHA, a.GetArtifactSignature()) {
 		return resolvedBinary, nil
 	}
 
@@ -245,6 +249,7 @@ func stageAddonArtifactWithClient(
 	// for unit discovery to find. Other add-ons keep per-file atomic publication
 	// so a registered binary path never disappears.
 	stageDir := versionDir
+	wholeDir := classifyAddonSupervision(a.GetSupervision()) == addonDispatchSystemd
 	if wholeDir {
 		versionsDir := filepath.Dir(versionDir)
 		if err := os.MkdirAll(versionsDir, 0o755); err != nil {
@@ -317,7 +322,7 @@ func stageAddonArtifactWithClient(
 	return resolvedBinary, nil
 }
 
-func stagedAddonArtifactCurrent(addonDir, versionDir, version, binName, wantSHA, signature string, systemd bool) bool {
+func stagedAddonArtifactCurrent(addonDir, versionDir, version, binName, wantSHA, signature string) bool {
 	target, ok := readAddonCurrentTarget(addonDir)
 	if !ok || target != filepath.Join(addonVersionsDir, version) {
 		return false
@@ -333,7 +338,8 @@ func stagedAddonArtifactCurrent(addonDir, versionDir, version, binName, wantSHA,
 		return false
 	}
 
-	if strings.TrimSpace(meta.Version) != version ||
+	if meta.Format != addonStageFormat ||
+		strings.TrimSpace(meta.Version) != version ||
 		strings.TrimSpace(meta.BinaryName) != binName ||
 		strings.ToLower(strings.TrimSpace(meta.ArtifactSHA256)) != wantSHA ||
 		strings.TrimSpace(meta.Signature) != strings.TrimSpace(signature) {
@@ -344,53 +350,12 @@ func stagedAddonArtifactCurrent(addonDir, versionDir, version, binName, wantSHA,
 	if err != nil || !info.Mode().IsRegular() {
 		return false
 	}
-	archivePath := StagedAddonArtifactPath(versionDir)
-	archive, err := os.Stat(archivePath)
-	if err != nil || !archive.Mode().IsRegular() {
-		return false
-	}
-	return !systemd || stagedSystemdUnitsMatchArchive(versionDir, archivePath)
-}
-
-// stagedSystemdUnitsMatchArchive reports whether the unit files staged in
-// versionDir are exactly those the retained archive ships. A staging directory
-// an earlier agent overlaid with a rebuild can keep units the archive dropped.
-func stagedSystemdUnitsMatchArchive(versionDir, archivePath string) bool {
-	staged, err := readStagedSystemdUnits(versionDir)
-	if err != nil {
-		return false
-	}
-	data, err := os.ReadFile(archivePath)
-	if err != nil {
-		return false
-	}
-	var shipped []string
-	if isGzipArtifact(data) {
-		gz, err := gzip.NewReader(bytes.NewReader(data))
-		if err != nil {
-			return false
-		}
-		defer func() { _ = gz.Close() }()
-		tr := tar.NewReader(gz)
-		for {
-			hdr, err := tr.Next()
-			if errors.Is(err, io.EOF) {
-				break
-			}
-			if err != nil {
-				return false
-			}
-			name := hdr.Name
-			if (strings.HasSuffix(name, ".service") || strings.HasSuffix(name, ".timer")) && validateAddonUnitName(name) == nil {
-				shipped = append(shipped, name)
-			}
-		}
-	}
-	sort.Strings(shipped)
-	return slices.Equal(staged, shipped)
+	archive, err := os.Stat(StagedAddonArtifactPath(versionDir))
+	return err == nil && archive.Mode().IsRegular()
 }
 
 func writeAddonStageMetadata(versionDir string, meta addonStageMetadata) error {
+	meta.Format = addonStageFormat
 	data, err := json.Marshal(meta)
 	if err != nil {
 		return fmt.Errorf("marshal addon stage metadata: %w", err)

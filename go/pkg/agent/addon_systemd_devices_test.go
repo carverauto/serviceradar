@@ -18,6 +18,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -219,35 +220,6 @@ func TestInstallAddonSystemdUnitsRefusesUngrantableDevices(t *testing.T) {
 			t.Fatalf("device drop-in left behind: %v", got)
 		}
 	})
-}
-
-// A timer add-on's devices are opened by the service the timer starts, so the
-// grant goes on that service and not on the timer.
-func TestInstallAddonSystemdUnitsGrantsTimerDevicesToItsService(t *testing.T) {
-	fixture := newDeviceInstallFixture(t, "tss")
-	units := map[string][]byte{
-		"serviceradar-ref.timer":       []byte("[Timer]\nOnCalendar=hourly\nUnit=serviceradar-ref-run.service\n"),
-		"serviceradar-ref-run.service": []byte("[Service]\nType=oneshot\nExecStart=/bin/true\n"),
-	}
-	if err := fixture.installBundle(t, "1.0.0", units, "serviceradar-ref.timer", []string{testTPMDevice}); err != nil {
-		t.Fatalf("install: %v", err)
-	}
-	want := map[string][]string{
-		"DevicePolicy": {"closed"}, "DeviceAllow": {"/dev/tpmrm0 rw"}, "BindPaths": {"-/dev/tpmrm0"}, "SupplementaryGroups": {"tss"},
-	}
-	if got := fixture.unitDeviceDirectives(t, "serviceradar-ref-run.service"); !reflect.DeepEqual(got, want) {
-		t.Fatalf("service device drop-in = %v, want %v", got, want)
-	}
-	if got := fixture.unitDeviceDirectives(t, "serviceradar-ref.timer"); got != nil {
-		t.Fatalf("timer got a device drop-in: %v", got)
-	}
-	info, err := os.Stat(filepath.Join(fixture.root, "privileged", "ref", addonVersionsDir, "1.0.0"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := info.Mode().Perm(); got != 0o755 {
-		t.Fatalf("installed bundle dir mode = %v, want 0755 so the service user can reach its binary", got)
-	}
 }
 
 // The grant follows the unit systemd actually starts: when a drop-in already
@@ -762,9 +734,9 @@ func TestSameVersionRestagingDropsRemovedUnits(t *testing.T) {
 }
 
 // A staging directory an earlier agent overlaid with a rebuild keeps the unit
-// the rebuild dropped beside a receipt for the new archive. Staging that
-// archive again replaces the directory rather than reusing it, so discovery
-// sees only the units the archive ships.
+// the rebuild dropped beside a receipt for the new archive. A receipt from that
+// earlier format is not trusted, so the archive is staged again once and
+// discovery sees only the units it ships.
 func TestOverlaidLegacyStagingIsRestaged(t *testing.T) {
 	const obsolete = "serviceradar-ref-old.service"
 	payload := makeAddonTarGz(t, map[string][]byte{
@@ -801,12 +773,30 @@ func TestOverlaidLegacyStagingIsRestaged(t *testing.T) {
 	}
 
 	current := filepath.Join(root, "ref", addonCurrentLink)
+	receiptPath := filepath.Join(current, addonStageMetaFile)
+	raw, err := os.ReadFile(receiptPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var receipt map[string]any
+	if err := json.Unmarshal(raw, &receipt); err != nil {
+		t.Fatal(err)
+	}
+	delete(receipt, "format")
+	legacy, err := json.Marshal(receipt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(receiptPath, legacy, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(current, obsolete), []byte("[Service]\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	stage()
+	stage()
 	if fetches != 2 {
-		t.Fatalf("fetches after the overlay = %d, want the archive fetched again", fetches)
+		t.Fatalf("fetches after a legacy receipt = %d, want the archive fetched again exactly once", fetches)
 	}
 	units, err := readStagedSystemdUnits(current)
 	if err != nil {

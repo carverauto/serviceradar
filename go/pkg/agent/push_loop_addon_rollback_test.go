@@ -1396,8 +1396,7 @@ func TestSystemdAddonAssignmentCurrentRequiresMatchingStageMetadataAndTrackedUni
 	if err := os.WriteFile(filepath.Join(versionDir, "serviceradar-netprobe"), payload, addonBinaryMode); err != nil {
 		t.Fatalf("write binary: %v", err)
 	}
-	archive := makeAddonTarGz(t, map[string][]byte{"serviceradar-netprobe": payload, netprobeTestUnit: []byte("[Service]\n")})
-	if err := os.WriteFile(StagedAddonArtifactPath(versionDir), archive, 0o644); err != nil {
+	if err := os.WriteFile(StagedAddonArtifactPath(versionDir), payload, 0o644); err != nil {
 		t.Fatalf("retain artifact: %v", err)
 	}
 	if err := writeAddonStageMetadata(versionDir, addonStageMetadata{
@@ -1514,8 +1513,7 @@ func stageCurrentNetprobeAssignment(t *testing.T) (string, string, *proto.AddonA
 	if err := os.WriteFile(filepath.Join(versionDir, "serviceradar-netprobe"), payload, addonBinaryMode); err != nil {
 		t.Fatalf("write binary: %v", err)
 	}
-	archive := makeAddonTarGz(t, map[string][]byte{"serviceradar-netprobe": payload, netprobeTestUnit: []byte("[Service]\n")})
-	if err := os.WriteFile(StagedAddonArtifactPath(versionDir), archive, 0o644); err != nil {
+	if err := os.WriteFile(StagedAddonArtifactPath(versionDir), payload, 0o644); err != nil {
 		t.Fatalf("retain artifact: %v", err)
 	}
 	if err := writeAddonStageMetadata(versionDir, addonStageMetadata{

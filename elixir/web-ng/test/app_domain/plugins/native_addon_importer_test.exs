@@ -1282,13 +1282,13 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonImporterTest do
     configure_sync_worker(auto_sync_enabled: true, release_tag: "v1.0.0", auto_approve_addon_ids: [])
 
     assert :ok = NativeAddonSyncWorker.perform(%Job{args: %{}})
-    assert [%AddonPackage{status: :staged}] = sample_packages()
+    assert [%AddonPackage{status: :staged, addon_id: addon_id}] = sample_packages()
 
     Process.put(:native_addon_release_requests, 0)
     assert :ok = NativeAddonSyncWorker.perform(%Job{args: %{}})
     assert Process.get(:native_addon_release_requests) == 0
 
-    configure_sync_worker(auto_sync_enabled: true, release_tag: "v1.0.0", auto_approve_addon_ids: ["sample-addon"])
+    configure_sync_worker(auto_sync_enabled: true, release_tag: "v1.0.0", auto_approve_addon_ids: [addon_id])
     assert :ok = NativeAddonSyncWorker.perform(%Job{args: %{}})
     assert Process.get(:native_addon_release_requests) == 1
   end
@@ -1923,7 +1923,7 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonImporterTest do
                    )
 
         :configured_id ->
-          configure_sync_worker(auto_approve_addon_ids: ["sample-addon"])
+          configure_sync_worker(auto_approve_addon_ids: [approved.addon_id])
           assert :ok = NativeAddonSyncWorker.perform(%Job{args: %{"force" => true, "limit" => 10}})
       end
 

@@ -37,9 +37,11 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -70,17 +72,21 @@ type systemHost struct {
 	// groupExists reports whether a group exists on the host; device grants
 	// name supplementary groups that systemd refuses to start without.
 	groupExists func(name string) (bool, error)
+	// serviceIdentity resolves a service's User= and Group= to the group it
+	// runs under, or reports that it runs as root.
+	serviceIdentity func(userName, groupName string) (gid int, asRoot bool, err error)
 }
 
 // trustedSystemHost is the production host: the fixed system tool paths and
 // the system unit directory.
 func trustedSystemHost() systemHost {
 	return systemHost{
-		systemctlPath: trustedSystemctlPath,
-		chconPath:     trustedChconPath,
-		setcapPath:    trustedSetcapPath,
-		unitDir:       defaultSystemdUnitDir,
-		groupExists:   hostGroupExists,
+		systemctlPath:   trustedSystemctlPath,
+		chconPath:       trustedChconPath,
+		setcapPath:      trustedSetcapPath,
+		unitDir:         defaultSystemdUnitDir,
+		groupExists:     hostGroupExists,
+		serviceIdentity: hostServiceIdentity,
 	}
 }
 
@@ -126,6 +132,10 @@ var (
 	// ErrAddonSystemdTimerRequiresTimer is returned when timer activation is
 	// requested without a timer primary unit.
 	ErrAddonSystemdTimerRequiresTimer = errors.New("timer activation requires a timer primary unit")
+	// ErrAddonSystemdServiceGroupsMixed is returned when a bundle's services run
+	// under different non-root groups, so no single group can be granted access
+	// to the installed bundle.
+	ErrAddonSystemdServiceGroupsMixed = errors.New("addon services run under different groups")
 	// ErrAddonSignatureRequired is returned when an unsigned artifact is requested
 	// for privileged systemd supervision.
 	ErrAddonSignatureRequired = errors.New("artifact signature is required for privileged systemd add-ons")
@@ -177,6 +187,7 @@ func IsPermanentAddonInstallError(err error) bool {
 		errors.Is(err, ErrAddonSystemdNoUnitsDiscovered),
 		errors.Is(err, ErrAddonSystemdEnableNotListed),
 		errors.Is(err, ErrAddonSystemdTimerTargetMismatch),
+		errors.Is(err, ErrAddonSystemdServiceGroupsMixed),
 		errors.Is(err, ErrAddonSystemdPrimaryAmbiguous),
 		errors.Is(err, ErrAddonSystemdSupervisionUnknown),
 		errors.Is(err, ErrAddonSystemdTimerRequiresTimer),
@@ -387,6 +398,9 @@ func (h systemHost) installUnits(ctx context.Context, req AddonSystemdInstallReq
 	if err != nil {
 		return err
 	}
+	if err := h.restrictCandidateToServiceGroup(candidateDir, staged); err != nil {
+		return err
+	}
 	rollbackPrivCurrent, commitPrivVersion, err := h.publishPrivilegedCandidate(req, privRoot, candidateDir)
 	if err != nil {
 		return err
@@ -492,9 +506,6 @@ func extractPrivilegedCandidate(req AddonSystemdInstallRequest, data []byte, wan
 		_ = os.RemoveAll(tmpDir)
 		return "", "", err
 	}
-	if err := os.Chmod(tmpDir, 0o755); err != nil {
-		return fail(fmt.Errorf("set privileged version dir mode: %w", err))
-	}
 
 	if isGzipArtifact(data) {
 		if err := extractAddonTarball(tmpDir, data, req.BinaryName); err != nil {
@@ -514,6 +525,110 @@ func extractPrivilegedCandidate(req AddonSystemdInstallRequest, data []byte, wan
 		return fail(err)
 	}
 	return privRoot, tmpDir, nil
+}
+
+// restrictCandidateToServiceGroup leaves the candidate root-owned and lets
+// only the bundle's service identity traverse it: its group becomes the group
+// the services run under (Group=, else the primary group of User=) with mode
+// 0750. Services that all run as root leave it at 0700.
+func (h systemHost) restrictCandidateToServiceGroup(candidateDir string, staged []privilegedUnitPayload) error {
+	resolve := h.serviceIdentity
+	if resolve == nil {
+		resolve = hostServiceIdentity
+	}
+	gid := -1
+	for _, u := range staged {
+		if !strings.HasSuffix(u.name, ".service") {
+			continue
+		}
+		serviceGID, asRoot, err := resolve(systemdServiceIdentity(u.data))
+		if err != nil {
+			return fmt.Errorf("resolve service group for %s: %w", u.name, err)
+		}
+		switch {
+		case asRoot || serviceGID == gid:
+		case gid == -1:
+			gid = serviceGID
+		default:
+			return fmt.Errorf("%w: %s", ErrAddonSystemdServiceGroupsMixed, u.name)
+		}
+	}
+	mode := os.FileMode(0o700)
+	if gid >= 0 {
+		if err := os.Chown(candidateDir, -1, gid); err != nil {
+			return fmt.Errorf("set privileged version dir group: %w", err)
+		}
+		mode = 0o750
+	}
+	if err := os.Chmod(candidateDir, mode); err != nil {
+		return fmt.Errorf("set privileged version dir mode: %w", err)
+	}
+	return nil
+}
+
+// systemdServiceIdentity returns the User= and Group= of a service unit.
+func systemdServiceIdentity(unit []byte) (userName, groupName string) {
+	section := ""
+	for _, raw := range strings.Split(joinSystemdContinuations(string(unit)), "\n") {
+		line := strings.TrimSpace(raw)
+		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
+			section = line
+			continue
+		}
+		if section != "[Service]" {
+			continue
+		}
+		key, value, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		switch strings.TrimSpace(key) {
+		case "User":
+			userName = strings.TrimSpace(value)
+		case "Group":
+			groupName = strings.TrimSpace(value)
+		}
+	}
+	return userName, groupName
+}
+
+// hostServiceIdentity returns the group id a service runs under: its Group=,
+// else the primary group of its User=. A service with neither, or running as
+// root without a Group=, reports asRoot.
+func hostServiceIdentity(userName, groupName string) (gid int, asRoot bool, err error) {
+	if groupName != "" {
+		lookup := user.LookupGroup
+		if isDecimalID(groupName) {
+			lookup = user.LookupGroupId
+		}
+		g, err := lookup(groupName)
+		if err != nil {
+			return 0, false, err
+		}
+		gid, err := strconv.Atoi(g.Gid)
+		return gid, false, err
+	}
+	if userName == "" {
+		return 0, true, nil
+	}
+	lookup := user.Lookup
+	if isDecimalID(userName) {
+		lookup = user.LookupId
+	}
+	u, err := lookup(userName)
+	if err != nil {
+		return 0, false, err
+	}
+	if u.Uid == "0" {
+		return 0, true, nil
+	}
+	gid, err = strconv.Atoi(u.Gid)
+	return gid, false, err
+}
+
+func isDecimalID(s string) bool {
+	_, err := strconv.ParseUint(s, 10, 32)
+	return err == nil
 }
 
 // publishPrivilegedCandidate moves the prepared candidate into place as the

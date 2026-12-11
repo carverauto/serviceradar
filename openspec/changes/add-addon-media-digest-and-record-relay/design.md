@@ -213,6 +213,15 @@ Implementation details:
   leaves an unresolved stale unit keeps it in the record and logs the same report. An updater
   that predates the marker needs no new flag: its units become owned once their install
   succeeds.
+- The installed bundle's version directory stays root-owned and only the bundle's service
+  identity may traverse it: its group is the group the bundled services run under (`Group=`,
+  else the primary group of `User=`) with mode 0750, and 0700 when every service runs as root.
+  A bundle whose services run under different non-root groups is refused permanently, since
+  one directory group cannot serve them.
+- A staging receipt carries a format version. A receipt without it, written by an agent that
+  overlaid a rebuild onto an existing staging directory and so could keep units the rebuild
+  dropped, is not trusted once: the archive is fetched again and the whole directory restaged.
+  The archive is not re-read on later checks.
 - An in-place rebuild under an existing package ID that declares a device the revision it
   replaces did not (or replaces a revision itself awaiting that review) is flagged for device
   review in the same update that stores its new requirements, and published only by an
