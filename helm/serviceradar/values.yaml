@@ -3433,6 +3433,8 @@ analytics:
 # Defaults to nvr.enabled. Set enabled explicitly for standalone recorders.
 cameraRecordingEvents:
   enabled: null
+  # Only set after removing the paused stream and its reservation from NATS.
+  decommissioned: false
   maxBytes: 64Mi
   replicas: 1
 

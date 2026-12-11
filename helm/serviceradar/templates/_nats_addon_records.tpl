@@ -11,6 +11,9 @@ identities (serviceradar.natsBuiltinUsers) and one user per
 addonRecords.consumers entry. Its guarantees cover these static users only;
 edge leaf credentials, which core mints, are outside it.
 
+  * Recording events and the recording reader's inbox are excluded from
+    wildcard built-in subscriptions, even when publication is paused.
+
   * The guard keeps built-in identities from operating on ADDON_RECORDS and
     ADDON_RETURNS through the JetStream API (creating, deleting, pulling from
     or acking consumers, purging, reading stored messages, managing either
@@ -92,6 +95,16 @@ both NATS patterns in the two-element list it is given: `>` matches the rest,
 {{- $reservedInboxes := list "_INBOX.serviceradar.>" (printf "%s.>" (include "serviceradar.mediaWorkerNatsInboxPrefix" .)) -}}
 {{- $users := list -}}
 {{- range $user := $builtin -}}
+  {{- /* Wildcard gateway and general reply subscriptions must not observe
+         live recordings or replies addressed to the scoped reader. */ -}}
+  {{- $sub := default (dict) $user.subscribe -}}
+  {{- range $allow := default (list) $sub.allow -}}
+    {{- range $subject := list "camera.recording.>" "_INBOX.serviceradar-integrity-forwarder.>" -}}
+      {{- if include "serviceradar.natsSubjectsIntersect" (list (toString $allow) $subject) -}}
+        {{- $_ := set $sub "deny" (uniq (append (default (list) $sub.deny) $subject)) -}}
+      {{- end -}}
+    {{- end -}}
+  {{- end -}}
   {{- $publish := default (dict) $user.publish -}}
   {{- $reaches := false -}}
   {{- range $allow := default (list) $publish.allow -}}

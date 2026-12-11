@@ -57,6 +57,10 @@ class ConsumerEntryTest(unittest.TestCase):
                 ]
             users = index_users_by_subject(render_static_users(values))
             reader = users[identity]
+            inbox = "_INBOX.serviceradar-integrity-forwarder.reply"
+            for subject, user in users.items():
+                self.assertEqual(subject == identity, may(user, "subscribe", inbox), subject)
+                self.assertFalse(may(user, "subscribe", "camera.recording.blocks.v1"), subject)
             for verb in ("INFO", "MSG.GET"):
                 self.assertTrue(may_publish(reader, f"$JS.API.STREAM.{verb}.CAMERA_RECORDING_EVENTS"))
                 self.assertEqual(enrolled, may_publish(reader, f"$JS.API.STREAM.{verb}.VANTAGE_STREAM_METADATA"))

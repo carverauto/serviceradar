@@ -1743,8 +1743,11 @@ is about the disk, and nats.jetstream.allowOvercommit does not skip it.
 ) -}}
 {{- end -}}
 
-{{- if eq (include "serviceradar.cameraRecordingEventsEnabled" .) "true" -}}
 {{- $events := .Values.cameraRecordingEvents -}}
+{{- $capture := eq (include "serviceradar.cameraRecordingEventsEnabled" .) "true" -}}
+{{- $removed := eq (include "serviceradar.strictBool" (dict "name" "cameraRecordingEvents.decommissioned" "value" $events.decommissioned "default" false)) "true" -}}
+{{- if and $capture $removed -}}{{ fail "cameraRecordingEvents cannot be enabled and decommissioned" }}{{- end -}}
+{{- if or $capture (and (not $removed) (or .Release.IsUpgrade (ne $events.enabled nil))) -}}
 {{- $entries = append $entries (dict "id" "cameraRecordingEvents" "stream" "CAMERA_RECORDING_EVENTS" "source" "cameraRecordingEvents.maxBytes" "value" $events.maxBytes "replicaSource" "cameraRecordingEvents.replicas" "replicaValue" $events.replicas "counted" true) -}}
 {{- end -}}
 {{- $sizes := dict -}}

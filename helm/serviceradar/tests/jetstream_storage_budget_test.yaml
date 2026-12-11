@@ -20,6 +20,26 @@ templates:
 release:
   namespace: serviceradar-test
 tests:
+  - it: keeps a paused recording stream in the budget
+    template: templates/nats.yaml
+    set:
+      cameraRecordingEvents.enabled: false
+      cameraRecordingEvents.maxBytes: 999Gi
+    asserts:
+      - failedTemplate:
+          errorPattern: 'JetStream storage budget exceeded'
+  - it: releases a paused recording reservation after explicit decommissioning
+    template: templates/nats.yaml
+    set:
+      cameraRecordingEvents.enabled: false
+      cameraRecordingEvents.decommissioned: true
+      cameraRecordingEvents.maxBytes: 999Gi
+    documentSelector:
+      path: kind
+      value: StatefulSet
+    asserts:
+      - isKind:
+          of: StatefulSet
   - it: refuses a recovery reservation that cannot hold the bounded control attempts
     set:
       core.eventWriter.streams.telemetry_edge_record_recovery_v1.maxBytes: 3Mi

@@ -46,10 +46,10 @@ defmodule ServiceRadar.Repo.Migrations.AddCameraRecordingEventOutbox do
       SELECT jsonb_build_object(
         'schema_version', 1, 'catalog_entry_id', NEW.id, 'block_id', NEW.recording_block_id,
         'camera_source_id', NEW.camera_source_id, 'stream_profile_id', NEW.stream_profile_id,
-        'camera_name', coalesce(c.display_name, ''), 'stream_name', coalesce(s.profile_name, ''),
+        'camera_name', left(coalesce(c.display_name, ''), 80), 'stream_name', left(coalesce(s.profile_name, ''), 80),
         'recorder_id', b.recorder_claim_id, 'policy_mode', p.mode,
-        'run_id', coalesce(NEW.run_id, NEW.clock_epoch, NEW.recording_block_id::text),
-        'clock_epoch', coalesce(NEW.clock_epoch, b.clock->>'clock_epoch', NEW.recording_block_id::text),
+        'run_id', NEW.run_id,
+        'clock_epoch', NEW.clock_epoch,
         'codec', CASE WHEN b.descriptor #>> '{format,codec}' LIKE 'avc1.%' THEN 'h264' ELSE 'other' END,
         'timeline_start_us', NEW.timeline_start_us, 'timeline_end_us', NEW.timeline_end_us,
         'time_basis', NEW.time_basis, 'time_uncertainty_us', NEW.time_uncertainty_us,
@@ -64,6 +64,11 @@ defmodule ServiceRadar.Repo.Migrations.AddCameraRecordingEventOutbox do
       LEFT JOIN platform.camera_recording_policies p ON p.id = NEW.policy_id
       WHERE b.id = NEW.recording_block_id;
 
+      -- Reserve room for the archive fields even when JSON escaping expands a label.
+      IF octet_length(event::text) > 3700 THEN
+        event := event || jsonb_build_object('camera_name', '', 'stream_name', '');
+      END IF;
+
       IF cataloged THEN
         INSERT INTO platform.camera_recording_event_outbox(payload)
         VALUES (event || jsonb_build_object('event_type', 'block.cataloged'));
@@ -73,11 +78,14 @@ defmodule ServiceRadar.Repo.Migrations.AddCameraRecordingEventOutbox do
         SELECT receipt_sha256, verified_at INTO receipt_digest, verified_time
         FROM platform.camera_nvr_archive_receipts
         WHERE id = NEW.nvr_archive_receipt_id AND storage_id = NEW.storage_id AND block_key = NEW.block_key
+          AND archive_binding_id = NEW.archive_binding_id
           AND (recording_block_id IS NULL OR recording_block_id = NEW.recording_block_id);
 
         INSERT INTO platform.camera_recording_event_outbox(payload)
         VALUES (event || jsonb_build_object(
           'event_type', 'block.archive_verified', 'receipt_sha256', receipt_digest,
+          'occurred_at', to_char(coalesce(NEW.archive_state_at, NEW.archived_at, verified_time),
+                                  'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
           'verified_at', to_char(coalesce(verified_time, NEW.archived_at, NEW.archive_state_at),
                                   'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
         ));

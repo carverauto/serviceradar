@@ -34,9 +34,7 @@ defmodule ServiceRadar.Camera.RecordingEventRelay do
   def handle_info(:configure, state) do
     enabled = Keyword.get(state.opts, :enabled, false)
 
-    case Repo.query("UPDATE platform.camera_recording_event_settings SET enabled=$1 WHERE id", [
-           enabled
-         ]) do
+    case configure(enabled) do
       {:ok, %{num_rows: 1}} when enabled ->
         send(self(), :report)
         send(self(), :relay)
@@ -73,6 +71,16 @@ defmodule ServiceRadar.Camera.RecordingEventRelay do
   def handle_info(:report, state) do
     Process.send_after(self(), :report, 60_000)
     {:noreply, %{state | ready: false, degraded: report(state.degraded)}}
+  end
+
+  defp configure(enabled) do
+    if Process.whereis(Repo) do
+      Repo.query("UPDATE platform.camera_recording_event_settings SET enabled=$1 WHERE id", [
+        enabled
+      ])
+    else
+      {:error, :repo_unavailable}
+    end
   end
 
   defp report(previous) do
@@ -113,23 +121,28 @@ defmodule ServiceRadar.Camera.RecordingEventRelay do
            Repo.query("SELECT id,payload::text FROM #{@table} ORDER BY id LIMIT $1", [@batch],
              log: false
            ) do
-      Enum.reduce_while(rows, {:ok, 0}, fn [id, body], {:ok, n} ->
-        options =
-          [
-            msg_id: "camera_recording_event_outbox:#{id}",
-            headers: [{"Nats-Expected-Stream", @stream}]
-          ] ++
-            Keyword.take(opts, [:request])
-
-        with {:ok, %{stream: @stream}} <- JetStreamPublish.publish_acked(@subject, body, options),
-             {:ok, _} <- Repo.query("DELETE FROM #{@table} WHERE id=$1", [id]) do
-          {:cont, {:ok, n + 1}}
-        else
-          {:error, reason} -> {:halt, {:error, reason}}
-          _ -> {:halt, {:error, :unexpected_stream}}
-        end
-      end)
+      deliver(rows, opts)
     end
+  end
+
+  @doc false
+  def deliver(rows, opts) do
+    Enum.reduce_while(rows, {:ok, 0}, fn [id, body], {:ok, n} ->
+      options =
+        [
+          msg_id: "camera_recording_event_outbox:#{id}",
+          headers: [{"Nats-Expected-Stream", @stream}]
+        ] ++
+          Keyword.take(opts, [:request])
+
+      with {:ok, %{stream: @stream}} <- JetStreamPublish.publish_acked(@subject, body, options),
+           {:ok, _} <- Repo.query("DELETE FROM #{@table} WHERE id=$1", [id]) do
+        {:cont, {:ok, n + 1}}
+      else
+        {:error, reason} -> {:halt, {:error, reason}}
+        _ -> {:halt, {:error, :unexpected_stream}}
+      end
+    end)
   end
 
   @doc "Creates the stream or reconciles its limits without taking over a foreign stream."

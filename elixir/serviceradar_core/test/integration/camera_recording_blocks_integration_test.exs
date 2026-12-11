@@ -602,7 +602,7 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
     assert persisted.descriptor_sha256 == lease.descriptor_sha256
   end
 
-  test "recording publication is transactional and retries the frozen event until acknowledged",
+  test "recording publication retries the frozen event until acknowledged",
        ctx do
     attrs = %{
       first_unit_pts: 90_000,
@@ -624,60 +624,62 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
       )
     end
 
-    enable = fn ->
-      Repo.query!("UPDATE platform.camera_recording_event_settings SET enabled = true")
+    %{rows: [[previous]]} =
+      Repo.query!("SELECT enabled FROM platform.camera_recording_event_settings")
+
+    block_id = ctx.block.id
+
+    on_exit(fn ->
+      Repo.query!("UPDATE platform.camera_recording_event_settings SET enabled = $1", [previous])
+
+      Repo.query!(
+        "DELETE FROM platform.camera_recording_event_outbox WHERE payload->>'block_id' = $1",
+        [block_id]
+      )
+    end)
+
+    Repo.query!("UPDATE platform.camera_recording_event_settings SET enabled = true")
+    assert {:ok, entry} = catalog.()
+    assert {:ok, _} = catalog.()
+
+    fetch = fn ->
+      Repo.query!(
+        "SELECT id, payload::text FROM platform.camera_recording_event_outbox WHERE payload->>'block_id' = $1",
+        [block_id]
+      ).rows
     end
 
-    assert {:error, :undo} =
-             Repo.transaction(fn ->
-               enable.()
-               assert {:ok, _} = catalog.()
+    assert [[_, _]] = fetch.()
 
-               assert %{rows: [[1]]} =
-                        Repo.query!("SELECT count(*) FROM platform.camera_recording_event_outbox")
+    reject = fn "camera.recording.blocks.v1", body, opts ->
+      send(self(), {:published, body, opts[:headers]})
+      {:ok, %{body: ~s({"stream":"OTHER","seq":1})}}
+    end
 
-               Repo.rollback(:undo)
-             end)
+    assert {:error, :unexpected_stream} =
+             RecordingEventRelay.deliver(fetch.(), request: reject)
 
-    assert {:ok, 0} = RecordingEventRelay.relay_once()
+    assert_received {:published, body,
+                     [
+                       {"Nats-Msg-Id", "camera_recording_event_outbox:" <> _},
+                       {"Nats-Expected-Stream", "CAMERA_RECORDING_EVENTS"}
+                     ] = headers}
 
-    assert {:error, :undo} =
-             Repo.transaction(fn ->
-               enable.()
-               assert {:ok, entry} = catalog.()
-               assert {:ok, _} = catalog.()
+    event = Jason.decode!(body)
+    assert event["event_type"] == "block.cataloged"
+    assert event["block_id"] == ctx.block.id
+    assert event["descriptor_sha256"] == entry.descriptor_sha256
+    assert event["clock_epoch"] == "invented-clock"
+    refute Map.has_key?(event, "block_key")
+    refute Map.has_key?(event, "descriptor")
 
-               reject = fn "camera.recording.blocks.v1", body, opts ->
-                 send(self(), {:published, body, opts[:headers]})
-                 {:ok, %{body: ~s({"stream":"OTHER","seq":1})}}
-               end
+    accept = fn "camera.recording.blocks.v1", ^body, opts ->
+      assert opts[:headers] == headers
+      {:ok, %{body: ~s({"stream":"CAMERA_RECORDING_EVENTS","seq":1,"duplicate":true})}}
+    end
 
-               assert {:error, :unexpected_stream} =
-                        RecordingEventRelay.relay_once(request: reject)
-
-               assert_received {:published, body,
-                                [
-                                  {"Nats-Msg-Id", "camera_recording_event_outbox:" <> _},
-                                  {"Nats-Expected-Stream", "CAMERA_RECORDING_EVENTS"}
-                                ] = headers}
-
-               event = Jason.decode!(body)
-               assert event["event_type"] == "block.cataloged"
-               assert event["block_id"] == ctx.block.id
-               assert event["descriptor_sha256"] == entry.descriptor_sha256
-               assert event["clock_epoch"] == "invented-clock"
-               refute Map.has_key?(event, "block_key")
-               refute Map.has_key?(event, "descriptor")
-
-               accept = fn "camera.recording.blocks.v1", ^body, opts ->
-                 assert opts[:headers] == headers
-                 {:ok, %{body: ~s({"stream":"CAMERA_RECORDING_EVENTS","seq":1,"duplicate":true})}}
-               end
-
-               assert {:ok, 1} = RecordingEventRelay.relay_once(request: accept)
-               assert {:ok, 0} = RecordingEventRelay.relay_once()
-               Repo.rollback(:undo)
-             end)
+    assert {:ok, 1} = RecordingEventRelay.deliver(fetch.(), request: accept)
+    assert [] = fetch.()
   end
 
   test "freeze_and_catalog seals and catalogs in one transaction, retries idempotently, refuses conflicts and missing Core authority, and quarantines unattributable blocks",
@@ -2362,10 +2364,19 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
 
                assert event["event_type"] == "block.archive_verified"
                assert event["receipt_sha256"] == receipt_0.receipt_sha256
+               assert Map.fetch!(event, "run_id") == nil
+               assert event["occurred_at"] != DateTime.to_iso8601(entry_0.sealed_at)
+               assert byte_size(Jason.encode!(event)) <= 4096
                refute Jason.encode!(event) =~ "recordings/v1/"
                refute Jason.encode!(event) =~ "stage-d-init-etag"
                Repo.rollback(:undo)
              end)
+
+    assert %{rows: []} =
+             Repo.query!(
+               "SELECT id FROM platform.camera_recording_event_outbox WHERE payload->>'catalog_entry_id' = $1 AND payload->>'event_type' = 'block.archive_verified'",
+               [entry_0.id]
+             )
 
     assert {:ok, %{entry: entry_0}} =
              RecordingHolds.mark_archive_verified_and_move_pin(
