@@ -25,7 +25,6 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"os/user"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -42,15 +41,6 @@ import (
 func fixtureSystemHost(unitDir string) systemHost {
 	host := trustedSystemHost()
 	host.unitDir = unitDir
-	host.serviceIdentity = func(userName, groupName string) (int, bool, error) {
-		gid, asRoot, err := hostServiceIdentity(userName, groupName)
-		var unknownUser user.UnknownUserError
-		var unknownGroup user.UnknownGroupError
-		if errors.As(err, &unknownUser) || errors.As(err, &unknownGroup) {
-			return os.Getegid(), false, nil
-		}
-		return gid, asRoot, err
-	}
 	return host
 }
 

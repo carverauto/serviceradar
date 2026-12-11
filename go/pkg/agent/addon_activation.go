@@ -264,8 +264,13 @@ func stageAddonArtifactWithClient(
 		if err := os.Chmod(stageDir, 0o755); err != nil {
 			return "", fmt.Errorf("set addon staging dir mode: %w", err)
 		}
-	} else if err := os.MkdirAll(versionDir, 0o755); err != nil {
-		return "", fmt.Errorf("create addon version dir: %w", err)
+	} else {
+		if err := os.MkdirAll(versionDir, 0o755); err != nil {
+			return "", fmt.Errorf("create addon version dir: %w", err)
+		}
+		if err := os.Remove(filepath.Join(versionDir, addonStageMetaFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return "", fmt.Errorf("invalidate addon stage metadata: %w", err)
+		}
 	}
 
 	// Retain the verified downloaded artifact as a bounded staging input (Task 1.1).

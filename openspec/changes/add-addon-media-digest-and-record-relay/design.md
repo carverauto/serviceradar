@@ -219,14 +219,18 @@ Implementation details:
   launched as root, with no `User=` or `User=root`, grants no group access whatever its
   `Group=`, so group members never gain execution rights to a root-launched binary outside
   the unit; a bundle with only such services stays 0700, and root services naming different
-  groups do not conflict. A bundle whose non-root services run under different groups is
-  refused permanently, since one directory group cannot serve them.
+  groups do not conflict. A bundle is refused permanently before it is published when its
+  non-root services run under different groups, since one directory group cannot serve them,
+  or when it pairs a root-launched service with a non-root one, since granting the non-root
+  group would expose the root-launched binary.
 - Whole-directory (systemd) staging marks its receipt with a format version, meaning the
   directory holds exactly what the archive ships. Only systemd unit discovery requires that
   marker: a receipt without it, from an agent that overlaid a rebuild onto an existing
   directory or from per-file staging, is not trusted once, so the archive is fetched again and
   the whole directory restaged. Per-file (sidecar and ephemeral) staging never writes the
-  marker and its cache ignores it. The archive is not re-read on later checks.
+  marker and its cache ignores it, and it removes the existing receipt before its first
+  in-place write and writes a new one only once staging succeeds, so an interrupted overlay
+  leaves no receipt to trust. The archive is not re-read on later checks.
 - An in-place rebuild under an existing package ID that declares a device the revision it
   replaces did not (or replaces a revision itself awaiting that review) is flagged for device
   review in the same update that stores its new requirements, and published only by an

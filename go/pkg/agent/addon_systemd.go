@@ -132,10 +132,10 @@ var (
 	// ErrAddonSystemdTimerRequiresTimer is returned when timer activation is
 	// requested without a timer primary unit.
 	ErrAddonSystemdTimerRequiresTimer = errors.New("timer activation requires a timer primary unit")
-	// ErrAddonSystemdServiceGroupsMixed is returned when a bundle's services run
-	// under different non-root groups, so no single group can be granted access
-	// to the installed bundle.
-	ErrAddonSystemdServiceGroupsMixed = errors.New("addon services run under different groups")
+	// ErrAddonSystemdServiceIdentitiesMixed is returned when a bundle's services
+	// need incompatible access to the installed bundle: non-root services in
+	// different groups, or a root-launched service beside a non-root one.
+	ErrAddonSystemdServiceIdentitiesMixed = errors.New("addon services run under incompatible identities")
 	// ErrAddonSignatureRequired is returned when an unsigned artifact is requested
 	// for privileged systemd supervision.
 	ErrAddonSignatureRequired = errors.New("artifact signature is required for privileged systemd add-ons")
@@ -187,7 +187,7 @@ func IsPermanentAddonInstallError(err error) bool {
 		errors.Is(err, ErrAddonSystemdNoUnitsDiscovered),
 		errors.Is(err, ErrAddonSystemdEnableNotListed),
 		errors.Is(err, ErrAddonSystemdTimerTargetMismatch),
-		errors.Is(err, ErrAddonSystemdServiceGroupsMixed),
+		errors.Is(err, ErrAddonSystemdServiceIdentitiesMixed),
 		errors.Is(err, ErrAddonSystemdPrimaryAmbiguous),
 		errors.Is(err, ErrAddonSystemdSupervisionUnknown),
 		errors.Is(err, ErrAddonSystemdTimerRequiresTimer),
@@ -532,32 +532,35 @@ func extractPrivilegedCandidate(req AddonSystemdInstallRequest, data []byte, wan
 // non-root User=, its group becomes the group they run under (Group=, else the
 // primary group of User=) with mode 0750. A service launched as root grants
 // no group access, whatever its Group=, so a root-launched binary is never
-// executable by group members outside the unit; such a bundle stays 0700.
+// executable by group members outside the unit; such a bundle stays 0700, and
+// a bundle pairing one with a non-root service is refused.
 func (h systemHost) restrictCandidateToServiceGroup(candidateDir string, staged []privilegedUnitPayload) error {
-	resolve := h.serviceIdentity
-	if resolve == nil {
-		resolve = hostServiceIdentity
-	}
 	gid := -1
+	rootService := ""
 	for _, u := range staged {
 		if !strings.HasSuffix(u.name, ".service") {
 			continue
 		}
 		userName, groupName := systemdServiceIdentity(u.data)
-		if userName == "" {
-			continue
-		}
-		serviceGID, asRoot, err := resolve(userName, groupName)
-		if err != nil {
-			return fmt.Errorf("resolve service group for %s: %w", u.name, err)
+		serviceGID, asRoot := 0, true
+		if userName != "" {
+			var err error
+			if serviceGID, asRoot, err = h.serviceIdentity(userName, groupName); err != nil {
+				return fmt.Errorf("resolve service group for %s: %w", u.name, err)
+			}
 		}
 		switch {
-		case asRoot || serviceGID == gid:
+		case asRoot:
+			rootService = u.name
+		case serviceGID == gid:
 		case gid == -1:
 			gid = serviceGID
 		default:
-			return fmt.Errorf("%w: %s", ErrAddonSystemdServiceGroupsMixed, u.name)
+			return fmt.Errorf("%w: %s", ErrAddonSystemdServiceIdentitiesMixed, u.name)
 		}
+	}
+	if rootService != "" && gid >= 0 {
+		return fmt.Errorf("%w: root service %s beside a non-root service", ErrAddonSystemdServiceIdentitiesMixed, rootService)
 	}
 	mode := os.FileMode(0o700)
 	if gid >= 0 {

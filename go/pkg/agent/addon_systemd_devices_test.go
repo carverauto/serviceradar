@@ -17,6 +17,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -861,6 +862,62 @@ func TestPerFileStagingIsRestagedForSystemd(t *testing.T) {
 	}
 	if want := []string{testDeviceUnit}; !slices.Equal(units, want) {
 		t.Fatalf("staged units = %v, want %v", units, want)
+	}
+}
+
+// A same-version per-file replacement that fails part way leaves no receipt
+// behind, so restoring the systemd assignment fetches its archive again rather
+// than trusting a directory the failed overlay already changed.
+func TestInterruptedOverlayInvalidatesSystemdReceipt(t *testing.T) {
+	original := makeAddonTarGz(t, map[string][]byte{
+		"serviceradar-ref": []byte("#!/bin/sh\nexit 0\n"),
+		testDeviceUnit:     []byte("[Service]\nExecStart=/bin/true\n"),
+	})
+	broken := makeAddonTarGz(t, map[string][]byte{"README": []byte("no executable\n")})
+	served := original
+	fetches := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fetches++
+		_, _ = w.Write(served)
+	}))
+	defer srv.Close()
+
+	root := t.TempDir()
+	a := &proto.AddonAssignmentConfig{
+		AddonId:           "ref",
+		Version:           "1.0.0",
+		ArtifactObjectKey: "addons/ref/linux-amd64.tar.gz",
+		ArtifactSha256:    sha256Hex(original),
+		BinaryPath:        "/opt/serviceradar/addons/ref/serviceradar-ref",
+		DownloadUrl:       srv.URL,
+		Supervision:       addonSupervisionSystemdService,
+	}
+	if _, err := stageAddonArtifactWithClient(context.Background(), nil, srv.Client(), root, a, ""); err != nil {
+		t.Fatalf("stage: %v", err)
+	}
+
+	served = broken
+	a.Supervision = addonSupervisionAgentSidecar
+	a.ArtifactSha256 = sha256Hex(broken)
+	if _, err := stageAddonArtifactWithClient(context.Background(), nil, srv.Client(), root, a, ""); !errors.Is(err, ErrAddonTarballBinaryMissing) {
+		t.Fatalf("stage broken replacement = %v, want a missing-binary failure", err)
+	}
+
+	served = original
+	a.Supervision = addonSupervisionSystemdService
+	a.ArtifactSha256 = sha256Hex(original)
+	if _, err := stageAddonArtifactWithClient(context.Background(), nil, srv.Client(), root, a, ""); err != nil {
+		t.Fatalf("restage original: %v", err)
+	}
+	if fetches != 3 {
+		t.Fatalf("fetches = %d, want the original archive fetched again after the failed overlay", fetches)
+	}
+	retained, err := os.ReadFile(StagedAddonArtifactPath(filepath.Join(root, "ref", addonCurrentLink)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(retained, original) {
+		t.Fatal("retained archive is not the original release")
 	}
 }
 

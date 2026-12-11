@@ -100,11 +100,44 @@ func TestBundleWithServicesInDifferentGroupsIsRefused(t *testing.T) {
 		"serviceradar-ref-other.service": []byte("[Service]\nUser=ref-b\nExecStart=/bin/true\n"),
 	}
 	err := fixture.installBundle(t, "1.0.0", units, testDeviceUnit, nil)
-	if !errors.Is(err, ErrAddonSystemdServiceGroupsMixed) || !IsPermanentAddonInstallError(err) {
+	if !errors.Is(err, ErrAddonSystemdServiceIdentitiesMixed) || !IsPermanentAddonInstallError(err) {
 		t.Fatalf("install = %v, want a permanent mixed-group refusal", err)
 	}
 	if _, err := os.Stat(filepath.Join(fixture.root, "privileged", "ref", addonVersionsDir, "1.0.0")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("refused bundle left installed: %v", err)
+	}
+}
+
+// A root-launched service cannot share its bundle with a non-root companion:
+// granting the companion's group would let its members run the root binary
+// outside the unit, so the bundle is refused before it is published.
+func TestBundleMixingRootAndNonRootServicesIsRefused(t *testing.T) {
+	cases := map[string][]byte{
+		"no user":   []byte("[Service]\nExecStart=/bin/true\n"),
+		"root user": []byte("[Service]\nUser=root\nExecStart=/bin/true\n"),
+	}
+	for name, rootUnit := range cases {
+		t.Run(name, func(t *testing.T) {
+			fixture := newDeviceInstallFixture(t)
+			resolveInvented := inventedServiceIdentities(map[string]int{"ref-svc": groupOtherThanDefault(t, fixture.root)})
+			fixture.host.serviceIdentity = func(userName, groupName string) (int, bool, error) {
+				if userName == "root" {
+					return hostServiceIdentity(userName, groupName)
+				}
+				return resolveInvented(userName, groupName)
+			}
+			units := map[string][]byte{
+				testDeviceUnit:                   rootUnit,
+				"serviceradar-ref-other.service": []byte("[Service]\nUser=ref-svc\nExecStart=/bin/true\n"),
+			}
+			err := fixture.installBundle(t, "1.0.0", units, testDeviceUnit, nil)
+			if !errors.Is(err, ErrAddonSystemdServiceIdentitiesMixed) || !IsPermanentAddonInstallError(err) {
+				t.Fatalf("install = %v, want a permanent mixed-identity refusal", err)
+			}
+			if _, err := os.Stat(filepath.Join(fixture.root, "privileged", "ref", addonVersionsDir, "1.0.0")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("refused bundle left installed: %v", err)
+			}
+		})
 	}
 }
 
