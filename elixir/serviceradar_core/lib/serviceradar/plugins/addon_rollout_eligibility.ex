@@ -65,13 +65,15 @@ defmodule ServiceRadar.Plugins.AddonRolloutEligibility do
   end
 
   # A candidate stays within the reviewed scope: its approved capabilities fit
-  # the source ceiling and it declares no device the current package did not.
+  # the source ceiling and it declares no device the current package declared
+  # under an approval still in force. A current package that is not approved,
+  # such as one restaged by a rebuild, approves no device.
   defp within_approved_scope?(artifact, candidate, current, source) do
+    approved_requires =
+      if artifact.trusted_approved?(current), do: Map.get(current, :requires), else: %{}
+
     artifact.within_capability_ceiling?(candidate, source) and
-      AddonRequirements.devices_within?(
-        Map.get(candidate, :requires),
-        Map.get(current, :requires)
-      )
+      AddonRequirements.devices_within?(Map.get(candidate, :requires), approved_requires)
   end
 
   @spec classify_target(RolloutArtifact.package(), map() | nil, DateTime.t(), keyword()) ::

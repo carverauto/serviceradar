@@ -26,20 +26,33 @@ defmodule ServiceRadar.Plugins.AddonRolloutEligibilityTest do
   end
 
   test "selects a candidate that declares the current devices or fewer" do
-    current = package(version: "1.0.0", requires: %{"devices" => ["/dev/tpmrm0"]})
-    same = package(version: "1.1.0", requires: %{"devices" => ["/dev/tpmrm0"]})
-    fewer = package(version: "1.2.0", requires: %{})
+    current = device_package(version: "1.0.0", requires: %{"devices" => ["/dev/tpmrm0"]})
+    same = device_package(version: "1.1.0", requires: %{"devices" => ["/dev/tpmrm0"]})
+    fewer = device_package(version: "1.2.0", requires: %{})
 
     assert {:ok, ^fewer} = Eligibility.latest_candidate(current, [same, fewer], source())
     assert {:ok, ^same} = Eligibility.latest_candidate(current, [same], source())
   end
 
   test "fails closed when the only newer candidate adds a device" do
-    current = package(version: "1.0.0")
-    expanded = package(version: "1.1.0", requires: %{"devices" => ["/dev/tpmrm0"]})
+    current = device_package(version: "1.0.0")
+    expanded = device_package(version: "1.1.0", requires: %{"devices" => ["/dev/tpmrm0"]})
 
     assert {:blocked, :capability_ceiling_exceeded, ^expanded} =
              Eligibility.latest_candidate(current, [expanded], source())
+  end
+
+  test "a current package restaged by a rebuild approves none of its devices" do
+    restaged =
+      device_package(version: "1.0.0", status: :staged, requires: %{"devices" => ["/dev/tpmrm0"]})
+
+    same = device_package(version: "1.1.0", requires: %{"devices" => ["/dev/tpmrm0"]})
+    none = device_package(version: "1.1.0", requires: %{})
+
+    assert {:blocked, :capability_ceiling_exceeded, ^same} =
+             Eligibility.latest_candidate(restaged, [same], source())
+
+    assert {:ok, ^none} = Eligibility.latest_candidate(restaged, [none], source())
   end
 
   test "does not select staged, unverified, mutable, or already blocked candidates" do
@@ -437,6 +450,20 @@ defmodule ServiceRadar.Plugins.AddonRolloutEligibilityTest do
       )
 
     struct!(AddonPackage, values)
+  end
+
+  defp device_package(overrides) do
+    package(
+      Keyword.merge(
+        [
+          addon_id: "ref",
+          name: "Reference",
+          source_oci_ref: "registry.example/ref:v1",
+          artifacts: %{"linux/amd64" => %{"object_key" => "addons/ref", "sha256" => "abc"}}
+        ],
+        overrides
+      )
+    )
   end
 
   defp agent(now, overrides \\ []) do

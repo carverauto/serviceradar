@@ -430,11 +430,13 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonSync do
   def tracking_profile_auto_approves?(_package), do: false
 
   # Tracking a profile authorizes newer builds, not wider device access: a
-  # build may declare only devices the profile's current package declared.
+  # build may declare only devices the profile's current package declared
+  # under an approval still in force. A rebuild restaged in place is no longer
+  # approved, so it cannot vouch for its own devices.
   defp devices_previously_approved?(%AddonPackage{} = package, approved_package_id) do
     approved_requires =
       with id when not is_nil(id) <- approved_package_id,
-           {:ok, %AddonPackage{} = approved} <-
+           {:ok, %AddonPackage{status: :approved} = approved} <-
              Ash.get(AddonPackage, id, actor: SystemActor.system(:native_addon_sync)) do
         approved.requires
       else

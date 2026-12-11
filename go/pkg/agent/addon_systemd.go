@@ -1224,13 +1224,6 @@ func filterSystemdUnitEntries(entries []os.DirEntry) []string {
 	return units
 }
 
-// listStagedSystemdUnits is the best-effort variant of discoverStagedAddonUnits for a
-// resolved directory (a missing/unreadable dir yields no units).
-func listStagedSystemdUnits(dir string) []string {
-	units, _ := readStagedSystemdUnits(dir)
-	return units
-}
-
 // readStagedSystemdUnits lists the unit files in a resolved directory; a missing
 // directory has none, an unreadable one is an error.
 func readStagedSystemdUnits(dir string) ([]string, error) {
@@ -1246,8 +1239,8 @@ func readStagedSystemdUnits(dir string) ([]string, error) {
 }
 
 // establishInstalledSystemdUnits scans the add-on staging root and returns, for
-// each add-on, every systemd unit that may be installed: its recorded units plus
-// those its current bundle ships. An add-on installed before the record existed
+// each add-on, every systemd unit that may be installed. A present record, even
+// an empty one, is authoritative. An add-on installed before the record existed
 // gets one from its current bundle, whatever it is supervised as now, before any
 // delivery can replace that bundle. An add-on whose units cannot be established
 // is reported in failures rather than treated as having none.
@@ -1300,13 +1293,7 @@ func establishAddonSystemdUnits(addonsRoot, id string) ([]string, error) {
 	} else if err != nil {
 		return nil, fmt.Errorf("inspect installed systemd units: %w", err)
 	}
-	recorded, err := readAddonInstalledUnits(addonsRoot, id)
-	if err != nil {
-		return nil, err
-	}
-	units := append(append([]string(nil), recorded...), stringsNotIn(staged, recorded)...)
-	sort.Strings(units)
-	return units, nil
+	return readAddonInstalledUnits(addonsRoot, id)
 }
 
 // pickPrimarySystemdUnit selects the unit to `enable --now` for a supervision model: the

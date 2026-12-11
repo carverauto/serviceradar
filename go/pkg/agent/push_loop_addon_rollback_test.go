@@ -609,8 +609,38 @@ func TestRefusedFirstInstallTracksNoUnits(t *testing.T) {
 	if units := pl.systemdAddonUnits("ref"); len(units) != 0 {
 		t.Fatalf("units tracked after a refused install = %v, want none", units)
 	}
-	if _, err := os.Stat(addonInstalledUnitsPath(resolveAddonArtifactRoot(runtimeRoot), "ref")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("installed-unit record after a refused install: %v", err)
+	restarted := newSystemdAddonPushLoop(t)
+	if failures, err := restarted.rehydrateSystemdAddonsFromRoot(resolveAddonArtifactRoot(runtimeRoot)); failures != nil || err != nil {
+		t.Fatalf("rehydration after restart = %v, %v", failures, err)
+	}
+	if units := restarted.systemdAddonUnits("ref"); len(units) != 0 {
+		t.Fatalf("units tracked after a refused install and a restart = %v, want none", units)
+	}
+}
+
+// A confirmed teardown stays recorded: neither a restarted agent nor a later
+// status read in the same process tracks the removed units again from the
+// bundle still staged.
+func TestConfirmedDisableIsNotRediscoveredFromStaging(t *testing.T) {
+	runtimeRoot := stageRefInstallation(t, refTimerUnit, refServiceUnit)
+	root := resolveAddonArtifactRoot(runtimeRoot)
+	pl := newSystemdAddonPushLoop(t)
+	if failures, err := pl.rehydrateSystemdAddonsFromRoot(root); failures != nil || err != nil {
+		t.Fatalf("startup rehydration = %v, %v", failures, err)
+	}
+	if got, want := disableAndRecordTeardown(pl, runtimeRoot), []string{refServiceUnit, refTimerUnit}; !slices.Equal(got, want) {
+		t.Fatalf("units uninstalled on disable = %v, want %v", got, want)
+	}
+	if statuses := pl.systemdAddonStatuses(root, nil); len(statuses) != 0 {
+		t.Fatalf("status after a confirmed disable = %v, want none", statuses)
+	}
+
+	restarted := newSystemdAddonPushLoop(t)
+	if failures, err := restarted.rehydrateSystemdAddonsFromRoot(root); failures != nil || err != nil {
+		t.Fatalf("rehydration after restart = %v, %v", failures, err)
+	}
+	if got := disableAndRecordTeardown(restarted, runtimeRoot); len(got) != 0 {
+		t.Fatalf("restarted agent tore down %v again after a confirmed disable", got)
 	}
 }
 
@@ -1170,7 +1200,7 @@ func TestRestartBeforeSameVersionInstallKeepsInstalledUnitsForTeardown(t *testin
 
 	restarted := newSystemdAddonPushLoop(t)
 	restarted.rehydrateSystemdAddonsFromRoot(root)
-	if got, want := disableAndRecordTeardown(restarted, runtimeRoot), []string{refWorkerUnit, refServiceUnit, refTimerUnit}; !slices.Equal(got, want) {
+	if got, want := disableAndRecordTeardown(restarted, runtimeRoot), []string{refServiceUnit, refTimerUnit}; !slices.Equal(got, want) {
 		t.Fatalf("units uninstalled after restart = %v, want %v", got, want)
 	}
 }
@@ -1271,7 +1301,7 @@ func TestUpgradeFromAgentWithoutUnitRecordKeepsInstalledUnits(t *testing.T) {
 
 	restarted := newSystemdAddonPushLoop(t)
 	restarted.rehydrateSystemdAddonsFromRoot(root)
-	if got, want := disableAndRecordTeardown(restarted, runtimeRoot), []string{refWorkerUnit, refServiceUnit, refTimerUnit}; !slices.Equal(got, want) {
+	if got, want := disableAndRecordTeardown(restarted, runtimeRoot), []string{refServiceUnit, refTimerUnit}; !slices.Equal(got, want) {
 		t.Fatalf("units uninstalled after restart = %v, want %v", got, want)
 	}
 }

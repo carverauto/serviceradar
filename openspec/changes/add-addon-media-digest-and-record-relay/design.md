@@ -126,9 +126,12 @@ Implementation details:
   disappears. The agent keeps a durable per-add-on record of every systemd unit that may be
   installed: a unit is added before the updater installs it and dropped only after the updater
   confirms its removal (a unit already gone counts as removed) or refuses the install outright.
-  An install of unknown outcome keeps the record. At startup, before any assignment is applied, an
-  add-on installed before the record existed gets one from its current bundle, whatever it is
-  supervised as now. Startup discovery, stale-unit cleanup and disable all read the record; an
+  An install of unknown outcome keeps the record. A confirmed removal, or a refused first
+  install, leaves an empty record rather than none, and a present record, even an empty one, is
+  authoritative. At startup, before any assignment is applied, an add-on with no record that was
+  installed before the record existed gets one from its current bundle, whatever it is
+  supervised as now. Startup discovery runs once per process under the same lock as the
+  in-memory unit tracking, whether a status report or an apply reaches it first. Startup discovery, stale-unit cleanup and disable all read the record; an
   add-on whose units cannot be established (an unreadable record or bundle) is held and retried,
   and blocks the configuration acknowledgement. Teardown is confirmed, after the updater runs, by
   asking systemd that each unit is inactive and checking that its unit file and drop-ins are
@@ -143,8 +146,11 @@ Implementation details:
 - Tracking the latest approved release does not authorize new device access. Automatic
   approval of a first-party build, rollout candidate selection and managed-policy recovery all
   require the release's devices to be a subset of the devices declared by the profile's current
-  (previously approved) package; a release that adds a device is treated like a capability
-  expansion and waits for explicit approval. Declaring the same devices or fewer stays automatic.
+  package, and only while that package is still approved. Approval is the record of the
+  approved device set: a rebuild restaged in place is no longer approved, so it approves none of
+  its own devices. A release that adds a device, or whose approved device set cannot be
+  established, is treated like a capability expansion and waits for explicit approval. Declaring
+  the same devices or fewer stays automatic.
 - Refusals are permanent install errors: the agent records them and does not retry until the
   assignment changes. A recorded refusal is cleared when the assignment is disabled or corrected
   to a compiled-in capability, so the agent stops reporting it.
