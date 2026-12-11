@@ -277,8 +277,10 @@ may size the stream from its 1 GiB default.
 5. Before enabling record relay on any agent, check that core's identity gets
    an acknowledgement from `ADDON_RECORDS`: with core's credentials,
    `nats request addons.records.ref-addon.v1 test` must return a PubAck naming
-   stream `ADDON_RECORDS`, not a permissions violation or a timeout. Then purge
-   that message (`nats stream purge ADDON_RECORDS --subject addons.records.ref-addon.v1`).
+   stream `ADDON_RECORDS`, not a permissions violation or a timeout. To remove
+   the probe, delete only the sequence that PubAck returned
+   (`nats stream rmm ADDON_RECORDS <seq>`); never purge the subject, which
+   would also delete relayed records that core will not publish again.
 
 ## Hosted tenant plans
 
