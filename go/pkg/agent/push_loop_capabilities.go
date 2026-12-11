@@ -810,7 +810,9 @@ func (p *PushLoop) systemdAddonStatuses(root string, sidecars []*proto.SidecarSt
 	}
 
 	p.systemdRehydrateOnce.Do(func() {
-		p.rehydrateSystemdAddonsFromRoot(root)
+		if _, err := p.rehydrateSystemdAddonsFromRoot(root); err != nil {
+			p.logger.Warn().Err(err).Msg("Cannot establish installed systemd add-on units for status")
+		}
 	})
 
 	installed := p.systemdAddonSnapshot()

@@ -25,6 +25,23 @@ defmodule ServiceRadar.Plugins.AddonRolloutEligibilityTest do
              Eligibility.latest_candidate(current, [privileged], source())
   end
 
+  test "selects a candidate that declares the current devices or fewer" do
+    current = package(version: "1.0.0", requires: %{"devices" => ["/dev/tpmrm0"]})
+    same = package(version: "1.1.0", requires: %{"devices" => ["/dev/tpmrm0"]})
+    fewer = package(version: "1.2.0", requires: %{})
+
+    assert {:ok, ^fewer} = Eligibility.latest_candidate(current, [same, fewer], source())
+    assert {:ok, ^same} = Eligibility.latest_candidate(current, [same], source())
+  end
+
+  test "fails closed when the only newer candidate adds a device" do
+    current = package(version: "1.0.0")
+    expanded = package(version: "1.1.0", requires: %{"devices" => ["/dev/tpmrm0"]})
+
+    assert {:blocked, :capability_ceiling_exceeded, ^expanded} =
+             Eligibility.latest_candidate(current, [expanded], source())
+  end
+
   test "does not select staged, unverified, mutable, or already blocked candidates" do
     current = package(version: "1.0.0")
     staged = package(version: "1.4.0", status: :staged)

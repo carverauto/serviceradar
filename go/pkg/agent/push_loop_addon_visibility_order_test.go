@@ -180,7 +180,7 @@ func TestApplyAddonAssignmentsUnsupportedHostRemovesNetprobeAndReconcilesOtherAd
 		addonManager: addons,
 	}, nil, 30*time.Second, logger.NewTestLogger())
 	setHostNetworkVisibilitySupportForTest(pl, false)
-	pl.systemdRehydrateOnce.Do(func() {})
+	pl.systemdUnitsEstablished = true
 	pl.installedSystemdAddons = map[string][]string{
 		agentnetprobe.DefaultSidecarName: {"serviceradar-netprobe.service"},
 	}

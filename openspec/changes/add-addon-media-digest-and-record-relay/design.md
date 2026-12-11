@@ -126,15 +126,25 @@ Implementation details:
   disappears. The agent keeps a durable per-add-on record of every systemd unit that may be
   installed: a unit is added before the updater installs it and dropped only after the updater
   confirms its removal (a unit already gone counts as removed) or refuses the install outright.
-  An install of unknown outcome keeps the record. An add-on installed before the record existed
-  gets one from its current bundle before any delivery replaces that bundle. Startup discovery,
-  stale-unit cleanup and disable all read the record; a record that cannot be read blocks
-  disable and replacement until it can. A failed stale-unit cleanup or teardown (a unit that
-  will not stop, a drop-in that cannot be removed) fails the operation, which is retried. Before
+  An install of unknown outcome keeps the record. At startup, before any assignment is applied, an
+  add-on installed before the record existed gets one from its current bundle, whatever it is
+  supervised as now. Startup discovery, stale-unit cleanup and disable all read the record; an
+  add-on whose units cannot be established (an unreadable record or bundle) is held and retried,
+  and blocks the configuration acknowledgement. Teardown is confirmed, after the updater runs, by
+  asking systemd that each unit is inactive and checking that its unit file and drop-ins are
+  gone; this also covers an older updater that ignores stop failures. A teardown that is not
+  confirmed fails stale-unit cleanup or disable; a failed disable or unassignment is reported as
+  a transient section failure naming the add-on, so the configuration is not acknowledged and
+  the teardown is retried. Before
   the updater runs, the agent drops the activation record of the new and the previous bundle, so a
   failed install is always reinstalled rather than trusted. A
   refused reinstall of the running version keeps its running status and reports the outstanding
   apply failure until reconciliation clears it.
+- Tracking the latest approved release does not authorize new device access. Automatic
+  approval of a first-party build, rollout candidate selection and managed-policy recovery all
+  require the release's devices to be a subset of the devices declared by the profile's current
+  (previously approved) package; a release that adds a device is treated like a capability
+  expansion and waits for explicit approval. Declaring the same devices or fewer stays automatic.
 - Refusals are permanent install errors: the agent records them and does not retry until the
   assignment changes. A recorded refusal is cleared when the assignment is disabled or corrected
   to a compiled-in capability, so the agent stops reporting it.

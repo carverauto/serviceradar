@@ -25,6 +25,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -568,25 +569,47 @@ func TestReconcileStagedSystemdUnitsRollsBackOnInstallFailure(t *testing.T) {
 	if got := currentAddonTarget(t, runtimeRoot, id); got != prior {
 		t.Fatalf("current = %q, want rollback to %q", got, prior)
 	}
-	if units := pl.systemdAddonUnits(id); !slices.Equal(units, []string{netprobeTestUnit}) {
-		t.Fatalf("units tracked after an install of unknown outcome = %v, want %v", units, []string{netprobeTestUnit})
+	if units := pl.systemdAddonUnits(id); len(units) == 0 {
+		t.Fatal("an install of unknown outcome dropped the units it may have installed")
 	}
+}
+
+// stageRefInstallation lays out version 1.0.0 of the "ref" add-on with the
+// given unit files as current, as an agent without an installed-unit record
+// left it, and returns the runtime root.
+func stageRefInstallation(t *testing.T, units ...string) string {
+	t.Helper()
+	runtimeRoot := t.TempDir()
+	addonDir := filepath.Join(resolveAddonArtifactRoot(runtimeRoot), "ref")
+	installedDir := filepath.Join(addonDir, addonVersionsDir, "1.0.0")
+	if err := os.MkdirAll(installedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, unit := range units {
+		if err := os.WriteFile(filepath.Join(installedDir, unit), []byte("[Unit]\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := switchAddonCurrentSymlink(addonDir, filepath.Join(addonVersionsDir, "1.0.0")); err != nil {
+		t.Fatal(err)
+	}
+	return runtimeRoot
 }
 
 // An install the updater refuses permanently changes nothing on the host, so
 // the add-on's units are not tracked as installed.
 func TestRefusedFirstInstallTracksNoUnits(t *testing.T) {
-	runtimeRoot := stageSystemdAddonFixture(t, map[string][]string{"1.1.0": {netprobeTestUnit}})
+	runtimeRoot := stageRefInstallation(t, refServiceUnit)
 	pl := newSystemdAddonPushLoop(t)
 	refuse := func(context.Context, AddonSystemdInstallRequest) error { return ErrAgentUpdaterPermanentRefusal }
-	if err := pl.reconcileStagedSystemdUnits(context.Background(), &proto.AddonAssignmentConfig{AddonId: netprobeTestAddonID},
+	if err := pl.reconcileStagedSystemdUnits(context.Background(), &proto.AddonAssignmentConfig{AddonId: "ref", Version: "1.0.0"},
 		addonSupervisionSystemdService, runtimeRoot, "", refuse); !errors.Is(err, ErrAgentUpdaterPermanentRefusal) {
 		t.Fatalf("reconcile = %v, want the refusal", err)
 	}
-	if units := pl.systemdAddonUnits(netprobeTestAddonID); len(units) != 0 {
+	if units := pl.systemdAddonUnits("ref"); len(units) != 0 {
 		t.Fatalf("units tracked after a refused install = %v, want none", units)
 	}
-	if _, err := os.Stat(addonInstalledUnitsPath(resolveAddonArtifactRoot(runtimeRoot), netprobeTestAddonID)); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(addonInstalledUnitsPath(resolveAddonArtifactRoot(runtimeRoot), "ref")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("installed-unit record after a refused install: %v", err)
 	}
 }
@@ -1204,20 +1227,11 @@ func TestFailedStaleUnitCleanupKeepsTheUnitTracked(t *testing.T) {
 // replacement is staged, but before it is installed, still tears down the
 // service the replacement renamed.
 func TestUpgradeFromAgentWithoutUnitRecordKeepsInstalledUnits(t *testing.T) {
-	runtimeRoot := t.TempDir()
+	runtimeRoot := stageRefInstallation(t, refTimerUnit, refServiceUnit)
 	root := resolveAddonArtifactRoot(runtimeRoot)
-	addonDir := filepath.Join(root, "ref")
-	installedDir := filepath.Join(addonDir, addonVersionsDir, "1.0.0")
-	if err := os.MkdirAll(installedDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	for _, unit := range []string{refTimerUnit, refServiceUnit} {
-		if err := os.WriteFile(filepath.Join(installedDir, unit), []byte("[Unit]\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := switchAddonCurrentSymlink(addonDir, filepath.Join(addonVersionsDir, "1.0.0")); err != nil {
-		t.Fatal(err)
+	upgraded := newSystemdAddonPushLoop(t)
+	if failures, err := upgraded.rehydrateSystemdAddonsFromRoot(root); failures != nil || err != nil {
+		t.Fatalf("startup rehydration = %v, %v", failures, err)
 	}
 
 	bundle := makeAddonTarGz(t, map[string][]byte{
@@ -1235,7 +1249,7 @@ func TestUpgradeFromAgentWithoutUnitRecordKeepsInstalledUnits(t *testing.T) {
 		Supervision:       addonSupervisionSystemdTimer,
 	}
 	store := &fakeObjectStore{data: map[string][]byte{a.GetArtifactObjectKey(): bundle}}
-	interrupted := newSystemdAddonPushLoop(t).applySystemdAddonAtRoot(
+	interrupted := upgraded.applySystemdAddonAtRoot(
 		context.Background(), a, addonDeliveryPushedArtifact, addonSupervisionSystemdTimer, time.Now(), runtimeRoot,
 		func(context.Context, *proto.AddonAssignmentConfig, string) bool { return false },
 		func(context.Context, *proto.AddonAssignmentConfig, string, time.Time) (string, addonDeliveryDisposition, error) {
@@ -1283,5 +1297,64 @@ func TestUnreadableUnitRecordBlocksDisable(t *testing.T) {
 	}
 	if got, err := os.ReadFile(recordPath); err != nil || string(got) != "not json" {
 		t.Fatalf("record after a blocked disable = %q (%v), want it kept", got, err)
+	}
+}
+
+// A systemd add-on reassigned as a sidecar keeps the units its earlier,
+// unrecorded installation left: once the sidecar bundle replaces current, a
+// restarted agent still tears those units down.
+func TestSupervisionChangeKeepsLegacySystemdUnits(t *testing.T) {
+	runtimeRoot := stageRefInstallation(t, refTimerUnit, refServiceUnit)
+	root := resolveAddonArtifactRoot(runtimeRoot)
+	if failures, err := newSystemdAddonPushLoop(t).rehydrateSystemdAddonsFromRoot(root); failures != nil || err != nil {
+		t.Fatalf("startup rehydration = %v, %v", failures, err)
+	}
+
+	bundle := makeAddonTarGz(t, map[string][]byte{"serviceradar-ref": refAddonBinary})
+	store := &fakeObjectStore{data: map[string][]byte{"addons/ref/2.0.0": bundle}}
+	if _, err := stageAddonArtifact(context.Background(), store, root, &proto.AddonAssignmentConfig{
+		AddonId:           "ref",
+		Version:           "2.0.0",
+		ArtifactObjectKey: "addons/ref/2.0.0",
+		ArtifactSha256:    sha256Hex(bundle),
+		BinaryPath:        "/usr/local/lib/serviceradar/bin/serviceradar-ref",
+		Supervision:       addonSupervisionAgentSidecar,
+	}, ""); err != nil {
+		t.Fatalf("stage sidecar: %v", err)
+	}
+
+	restarted := newSystemdAddonPushLoop(t)
+	if failures, err := restarted.rehydrateSystemdAddonsFromRoot(root); failures != nil || err != nil {
+		t.Fatalf("rehydration after restart = %v, %v", failures, err)
+	}
+	if got, want := disableAndRecordTeardown(restarted, runtimeRoot), []string{refServiceUnit, refTimerUnit}; !slices.Equal(got, want) {
+		t.Fatalf("units uninstalled after restart = %v, want %v", got, want)
+	}
+}
+
+// A disable whose teardown fails is not acknowledged: the configuration stays
+// unapplied, naming the add-on and why, so the teardown is retried.
+func TestFailedDisableIsNotAcknowledged(t *testing.T) {
+	pl := NewPushLoop(&Server{configDir: t.TempDir(), addonManager: &recordingAddonManager{}}, nil, 30*time.Second, logger.NewTestLogger())
+	pl.systemdUnitsEstablished = true
+	pl.rememberSystemdAddon("ref", []string{refServiceUnit})
+	pl.uninstallSystemdAddonUnits = func(context.Context, []string) error { return errTestUpdaterFailed }
+
+	disposition, err := pl.applyAddonAssignments(context.Background(), []*proto.AddonAssignmentConfig{{
+		AddonId:     "ref",
+		Version:     "1.0.0",
+		Enabled:     false,
+		Delivery:    addonDeliveryPushedArtifact,
+		Supervision: addonSupervisionSystemdService,
+	}})
+	if disposition != addonDeliveryTransientFailure {
+		t.Fatalf("disposition = %v (%v), want a transient failure that defers the acknowledgement", disposition, err)
+	}
+	var deferred *addonAssignmentsDeferredError
+	if !errors.As(err, &deferred) || !slices.Contains(deferred.addonIDs, "ref") || !strings.Contains(deferred.reasons["ref"], errTestUpdaterFailed.Error()) {
+		t.Fatalf("error = %#v, want the add-on named with its teardown failure", err)
+	}
+	if units := pl.systemdAddonUnits("ref"); !slices.Equal(units, []string{refServiceUnit}) {
+		t.Fatalf("tracked units after a failed disable = %v, want them kept", units)
 	}
 }

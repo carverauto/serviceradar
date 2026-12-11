@@ -58,6 +58,22 @@ defmodule ServiceRadar.Plugins.AddonRequirements do
   defp stored_devices(_value), do: :error
 
   @doc """
+  Whether a release's declared devices stay within those of a previously
+  approved package. Approving a release never implies approval of a device the
+  approved package did not declare, so an expansion needs explicit review.
+  Malformed requirements on either side are never within scope.
+  """
+  @spec devices_within?(map() | nil, map() | nil) :: boolean()
+  def devices_within?(requires, approved_requires) do
+    with {:ok, requested} <- devices(requires),
+         {:ok, approved} <- devices(approved_requires) do
+      MapSet.subset?(MapSet.new(requested), MapSet.new(approved))
+    else
+      :error -> false
+    end
+  end
+
+  @doc """
   Whether `value` is a valid `requires.devices` list, as the manifest schema
   defines it: unique absolute paths.
   """

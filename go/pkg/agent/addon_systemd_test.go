@@ -1461,7 +1461,7 @@ func stageTestAddonFiles(t *testing.T, addonsRoot, id string, files map[string]s
 	}
 }
 
-func TestDiscoverInstalledSystemdAddons(t *testing.T) {
+func TestEstablishInstalledSystemdUnits(t *testing.T) {
 	root := filepath.Join(t.TempDir(), addonsDirName)
 	stageTestAddonFiles(t, root, "np", map[string]string{
 		"serviceradar-np.service": "[Service]\n",
@@ -1472,14 +1472,23 @@ func TestDiscoverInstalledSystemdAddons(t *testing.T) {
 		"serviceradar-sidecaronly-addon": "bin",
 	})
 
-	got := discoverInstalledSystemdAddons(root)
+	got, failures, err := establishInstalledSystemdUnits(root)
+	if err != nil || failures != nil {
+		t.Fatalf("establish = %v, %v", failures, err)
+	}
 	want := map[string][]string{"np": {"serviceradar-np.service", "serviceradar-np.timer"}}
 	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("discoverInstalledSystemdAddons = %v, want %v", got, want)
+		t.Fatalf("establishInstalledSystemdUnits = %v, want %v", got, want)
+	}
+	if recorded, err := readAddonInstalledUnits(root, "np"); err != nil || !reflect.DeepEqual(recorded, want["np"]) {
+		t.Fatalf("recorded units = %v (%v), want the discovered ones persisted", recorded, err)
+	}
+	if _, err := os.Stat(addonInstalledUnitsPath(root, "sidecaronly")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("an add-on without units was recorded: %v", err)
 	}
 
-	if got := discoverInstalledSystemdAddons(filepath.Join(t.TempDir(), "absent")); got != nil {
-		t.Fatalf("expected nil for missing root, got %v", got)
+	if got, failures, err := establishInstalledSystemdUnits(filepath.Join(t.TempDir(), "absent")); got != nil || failures != nil || err != nil {
+		t.Fatalf("expected nothing for a missing root, got %v, %v, %v", got, failures, err)
 	}
 }
 
@@ -1706,7 +1715,7 @@ func TestUninstallReportsAUnitThatWouldNotStop(t *testing.T) {
 	unitDir := t.TempDir()
 	host := fixtureSystemHost(unitDir)
 	systemctl := filepath.Join(t.TempDir(), "systemctl")
-	if err := os.WriteFile(systemctl, []byte("#!/bin/sh\n[ \"$1\" = disable ] && { echo 'stop refused' >&2; exit 1; }\nexit 0\n"), 0o755); err != nil {
+	if err := os.WriteFile(systemctl, []byte("#!/bin/sh\n[ \"$1\" = disable ] && { echo 'stop refused' >&2; exit 1; }\n[ \"$1\" = show ] && echo ActiveState=inactive\nexit 0\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	host.systemctlPath = systemctl
@@ -1731,5 +1740,33 @@ func TestUninstallReportsAUnitThatWouldNotStop(t *testing.T) {
 		if _, err := os.Stat(path); err != nil {
 			t.Fatalf("%s removed although the unit did not stop: %v", path, err)
 		}
+	}
+}
+
+// Teardown is confirmed by systemd, not inferred from a missing unit file: a
+// unit that is still running after its file is gone is reported, and so is a
+// unit systemd cannot be asked about.
+func TestUninstallConfirmsTheUnitStopped(t *testing.T) {
+	const unit = "serviceradar-ref.service"
+	for name, show := range map[string]string{
+		"still active":   "echo ActiveState=active",
+		"query failure":  "exit 1",
+		"stopped":        "echo ActiveState=inactive",
+		"stopped failed": "echo ActiveState=failed",
+	} {
+		t.Run(name, func(t *testing.T) {
+			host := fixtureSystemHost(t.TempDir())
+			systemctl := filepath.Join(t.TempDir(), "systemctl")
+			script := "#!/bin/sh\nif [ \"$1\" = show ]; then " + show + "; exit 0; fi\nexit 0\n"
+			if err := os.WriteFile(systemctl, []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			host.systemctlPath = systemctl
+			err := host.uninstallUnits(context.Background(), []string{unit})
+			confirmed := name == "stopped" || name == "stopped failed"
+			if confirmed != (err == nil) {
+				t.Fatalf("uninstall = %v, want confirmed=%v", err, confirmed)
+			}
+		})
 	}
 }

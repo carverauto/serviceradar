@@ -91,6 +91,9 @@ var (
 	// ErrAddonSystemdNoUnits is returned when an install/uninstall is requested with no
 	// unit names.
 	ErrAddonSystemdNoUnits = errors.New("no systemd units specified")
+	// ErrAddonSystemdUnitStillActive reports a unit teardown that systemd or the
+	// unit directory does not confirm.
+	ErrAddonSystemdUnitStillActive = errors.New("systemd unit not removed")
 	// ErrAddonSystemdEnableNotListed is returned when the unit to enable is not part of
 	// the installed unit set.
 	ErrAddonSystemdEnableNotListed = errors.New("systemd enable unit is not in the installed unit set")
@@ -835,15 +838,17 @@ func (h systemHost) uninstallUnits(ctx context.Context, units []string) error {
 	}
 
 	for _, name := range units {
-		// A unit whose file is already gone counts as removed; an installed unit
-		// must stop and disable before its file and drop-ins are removed, so a
-		// failed teardown is reported and retried.
+		// An installed unit must stop and disable before its file and drop-ins
+		// are removed, so a failed teardown is reported and retried. A unit
+		// whose file is gone may still be running, so it is stopped too.
 		unitPath := filepath.Join(h.unitDir, name)
 		if _, err := os.Lstat(unitPath); err == nil {
 			if err := h.runSystemctl(ctx, "disable", "--now", name); err != nil {
 				return fmt.Errorf("stop unit %s: %w", name, err)
 			}
-		} else if !errors.Is(err, os.ErrNotExist) {
+		} else if errors.Is(err, os.ErrNotExist) {
+			_ = h.runSystemctl(ctx, "stop", name)
+		} else {
 			return fmt.Errorf("inspect unit %s: %w", name, err)
 		}
 		if err := os.Remove(unitPath); err != nil && !os.IsNotExist(err) {
@@ -854,7 +859,36 @@ func (h systemHost) uninstallUnits(ctx context.Context, units []string) error {
 		}
 	}
 
-	return h.runSystemctl(ctx, "daemon-reload")
+	if err := h.runSystemctl(ctx, "daemon-reload"); err != nil {
+		return err
+	}
+
+	return h.confirmUnitsRemoved(ctx, units)
+}
+
+// confirmUnitsRemoved asks systemd whether each unit is stopped and checks that
+// its unit file and drop-ins are gone. Teardown is only confirmed when every
+// unit passes; anything else, including an unanswered query, is an error.
+func (h systemHost) confirmUnitsRemoved(ctx context.Context, units []string) error {
+	for _, name := range units {
+		out, err := exec.CommandContext(ctx, h.systemctlPath, "show", "--property=ActiveState", name).Output()
+		if err != nil {
+			return fmt.Errorf("query unit %s: %w", name, err)
+		}
+		state := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(string(out)), "ActiveState="))
+		if state != "inactive" && state != "failed" {
+			return fmt.Errorf("%w: %s is %q", ErrAddonSystemdUnitStillActive, name, state)
+		}
+		for _, path := range []string{filepath.Join(h.unitDir, name), filepath.Join(h.unitDir, name+".d")} {
+			if _, err := os.Lstat(path); err == nil {
+				return fmt.Errorf("%w: %s remains", ErrAddonSystemdUnitStillActive, path)
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return fmt.Errorf("inspect %s: %w", path, err)
+			}
+		}
+	}
+
+	return nil
 }
 
 // systemdDropInFileName is the drop-in the agent owns for an add-on's resource
@@ -1191,37 +1225,54 @@ func filterSystemdUnitEntries(entries []os.DirEntry) []string {
 }
 
 // listStagedSystemdUnits is the best-effort variant of discoverStagedAddonUnits for a
-// resolved directory (a missing/unreadable dir yields no units), used by rehydration.
+// resolved directory (a missing/unreadable dir yields no units).
 func listStagedSystemdUnits(dir string) []string {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return nil
-	}
-
-	return filterSystemdUnitEntries(entries)
+	units, _ := readStagedSystemdUnits(dir)
+	return units
 }
 
-// discoverInstalledSystemdAddons scans the add-on staging root and returns, for each
-// add-on whose current/ dir ships systemd units or that has recorded installed units,
-// its id -> unit names. Used to rehydrate
-// the agent's installed-unit tracking after a restart so a later disable/unassign can
-// still uninstall the units. agent-sidecar add-ons ship no units and are skipped.
-func discoverInstalledSystemdAddons(addonsRoot string) map[string][]string {
-	entries, err := os.ReadDir(addonsRoot)
+// readStagedSystemdUnits lists the unit files in a resolved directory; a missing
+// directory has none, an unreadable one is an error.
+func readStagedSystemdUnits(dir string) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("read staged systemd units: %w", err)
+	}
+
+	return filterSystemdUnitEntries(entries), nil
+}
+
+// establishInstalledSystemdUnits scans the add-on staging root and returns, for
+// each add-on, every systemd unit that may be installed: its recorded units plus
+// those its current bundle ships. An add-on installed before the record existed
+// gets one from its current bundle, whatever it is supervised as now, before any
+// delivery can replace that bundle. An add-on whose units cannot be established
+// is reported in failures rather than treated as having none.
+func establishInstalledSystemdUnits(addonsRoot string) (map[string][]string, map[string]string, error) {
+	entries, err := os.ReadDir(addonsRoot)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil, nil
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("read add-on staging root: %w", err)
 	}
 
 	var out map[string][]string
+	var failures map[string]string
 	for _, e := range entries {
 		if !e.IsDir() || !safeAddonSegment(e.Name()) {
 			continue
 		}
-		addonDir := filepath.Join(addonsRoot, e.Name())
-		units := listStagedSystemdUnits(filepath.Join(addonDir, addonCurrentLink))
-		if recorded, err := readAddonInstalledUnits(addonsRoot, e.Name()); err == nil {
-			units = append(units, stringsNotIn(recorded, units)...)
-			sort.Strings(units)
+		units, err := establishAddonSystemdUnits(addonsRoot, e.Name())
+		if err != nil {
+			if failures == nil {
+				failures = make(map[string]string)
+			}
+			failures[e.Name()] = err.Error()
+			continue
 		}
 		if len(units) > 0 {
 			if out == nil {
@@ -1231,7 +1282,31 @@ func discoverInstalledSystemdAddons(addonsRoot string) map[string][]string {
 		}
 	}
 
-	return out
+	return out, failures, nil
+}
+
+func establishAddonSystemdUnits(addonsRoot, id string) ([]string, error) {
+	staged, err := readStagedSystemdUnits(filepath.Join(addonsRoot, id, addonCurrentLink))
+	if err != nil {
+		return nil, err
+	}
+	if _, err := os.Lstat(addonInstalledUnitsPath(addonsRoot, id)); errors.Is(err, os.ErrNotExist) {
+		if len(staged) > 0 {
+			if err := writeAddonInstalledUnits(addonsRoot, id, staged); err != nil {
+				return nil, err
+			}
+		}
+		return staged, nil
+	} else if err != nil {
+		return nil, fmt.Errorf("inspect installed systemd units: %w", err)
+	}
+	recorded, err := readAddonInstalledUnits(addonsRoot, id)
+	if err != nil {
+		return nil, err
+	}
+	units := append(append([]string(nil), recorded...), stringsNotIn(staged, recorded)...)
+	sort.Strings(units)
+	return units, nil
 }
 
 // pickPrimarySystemdUnit selects the unit to `enable --now` for a supervision model: the
@@ -1395,7 +1470,7 @@ func uninstallAddonSystemdUnitsViaUpdater(ctx context.Context, units []string) e
 		return fmt.Errorf("agent-updater systemd uninstall failed: %w", err)
 	}
 
-	return nil
+	return trustedSystemHost().confirmUnitsRemoved(ctx, units)
 }
 
 // systemdUninstallUpdaterArgs builds the agent-updater command line that disables

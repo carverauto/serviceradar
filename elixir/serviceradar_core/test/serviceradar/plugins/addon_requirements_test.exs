@@ -67,6 +67,28 @@ defmodule ServiceRadar.Plugins.AddonRequirementsTest do
     end
   end
 
+  describe "devices_within?/2" do
+    test "allows the approved devices or fewer and refuses any other device" do
+      approved = %{"devices" => ["/dev/tpmrm0", "/run/pcscd/pcscd.comm"]}
+
+      assert AddonRequirements.devices_within?(approved, approved)
+      assert AddonRequirements.devices_within?(%{"devices" => ["/dev/tpmrm0"]}, approved)
+      assert AddonRequirements.devices_within?(%{}, approved)
+      assert AddonRequirements.devices_within?(%{}, nil)
+
+      refute AddonRequirements.devices_within?(%{"devices" => ["/dev/tpmrm0"]}, %{})
+      refute AddonRequirements.devices_within?(%{"devices" => ["/dev/tpmrm0"]}, nil)
+
+      refute AddonRequirements.devices_within?(
+               %{"devices" => ["/dev/tpmrm0", "/dev/ttyS0"]},
+               approved
+             )
+
+      refute AddonRequirements.devices_within?(%{"devices" => "/dev/tpmrm0"}, approved)
+      refute AddonRequirements.devices_within?(%{}, %{"devices" => nil})
+    end
+  end
+
   test "rollout selection skips an agent that cannot receive a device grant" do
     package = %AddonPackage{
       addon_id: "ref-device",

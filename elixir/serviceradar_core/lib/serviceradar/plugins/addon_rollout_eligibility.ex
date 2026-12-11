@@ -4,7 +4,8 @@ defmodule ServiceRadar.Plugins.AddonRolloutEligibility do
 
   Approval remains the security boundary. This module only selects a newer
   package when its provenance is trusted, its approved capabilities stay inside
-  the source ceiling, and the target agent can run it. Semantic-version order,
+  the source ceiling, it declares no device the current package did not, and
+  the target agent can run it. Semantic-version order,
   release channels, blocked candidates and agent availability are decided here;
   what counts as the same artifact, as trusted, as within the ceiling and as
   compatible with an agent is the `ServiceRadar.Plugins.RolloutArtifact`
@@ -16,6 +17,7 @@ defmodule ServiceRadar.Plugins.AddonRolloutEligibility do
   therefore moves to the package that rule names among the eligible ones.
   """
 
+  alias ServiceRadar.Plugins.AddonRequirements
   alias ServiceRadar.Plugins.LatestApprovedPluginPackage
   alias ServiceRadar.Plugins.RolloutArtifact
 
@@ -55,11 +57,21 @@ defmodule ServiceRadar.Plugins.AddonRolloutEligibility do
         :none
 
       candidates ->
-        case Enum.find(candidates, &artifact.within_capability_ceiling?(&1, source)) do
+        case Enum.find(candidates, &within_approved_scope?(artifact, &1, current, source)) do
           nil -> {:blocked, :capability_ceiling_exceeded, hd(candidates)}
           candidate -> {:ok, candidate}
         end
     end
+  end
+
+  # A candidate stays within the reviewed scope: its approved capabilities fit
+  # the source ceiling and it declares no device the current package did not.
+  defp within_approved_scope?(artifact, candidate, current, source) do
+    artifact.within_capability_ceiling?(candidate, source) and
+      AddonRequirements.devices_within?(
+        Map.get(candidate, :requires),
+        Map.get(current, :requires)
+      )
   end
 
   @spec classify_target(RolloutArtifact.package(), map() | nil, DateTime.t(), keyword()) ::

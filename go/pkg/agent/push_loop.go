@@ -229,10 +229,11 @@ type PushLoop struct {
 	controlSender    *controlStreamSender
 	addonReconcileMu sync.Mutex
 
-	systemdAddonsMu        sync.Mutex
-	systemdRehydrateOnce   sync.Once
-	installedSystemdAddons map[string][]string // systemd-supervised addon id -> installed unit names
-	readSystemdUnitStatus  func(string) systemdUnitStatus
+	systemdAddonsMu         sync.Mutex
+	systemdRehydrateOnce    sync.Once
+	systemdUnitsEstablished bool
+	installedSystemdAddons  map[string][]string // systemd-supervised addon id -> installed unit names
+	readSystemdUnitStatus   func(string) systemdUnitStatus
 
 	ephemeralHelpersMu        sync.Mutex
 	availableEphemeralHelpers map[string]string // ephemeral-helper addon id -> resolved staged binary path

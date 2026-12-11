@@ -29,6 +29,7 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonSync do
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Plugins.AddonPackage
   alias ServiceRadar.Plugins.AddonProfile
+  alias ServiceRadar.Plugins.AddonRequirements
   alias ServiceRadar.Plugins.NativeAddonArtifactMirror
   alias ServiceRadar.Plugins.RetiredNativeAddons
   alias ServiceRadarWebNG.Plugins.AddonFleet
@@ -418,7 +419,7 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonSync do
           auto_approve_eligible?(
             package.capabilities,
             MapSet.new(profile.capability_ceiling || [])
-          )
+          ) and devices_previously_approved?(package, profile.addon_package_id)
         end)
 
       {:error, _reason} ->
@@ -427,6 +428,21 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonSync do
   end
 
   def tracking_profile_auto_approves?(_package), do: false
+
+  # Tracking a profile authorizes newer builds, not wider device access: a
+  # build may declare only devices the profile's current package declared.
+  defp devices_previously_approved?(%AddonPackage{} = package, approved_package_id) do
+    approved_requires =
+      with id when not is_nil(id) <- approved_package_id,
+           {:ok, %AddonPackage{} = approved} <-
+             Ash.get(AddonPackage, id, actor: SystemActor.system(:native_addon_sync)) do
+        approved.requires
+      else
+        _ -> %{}
+      end
+
+    AddonRequirements.devices_within?(package.requires, approved_requires)
+  end
 
   defp maybe_approve_repaired(%AddonPackage{} = package, opts) do
     case Keyword.get(opts, :existing_review_status) do
