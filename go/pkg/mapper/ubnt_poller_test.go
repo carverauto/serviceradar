@@ -20,16 +20,19 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/gosnmp/gosnmp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -705,10 +708,6 @@ func newUniFiInventoryUplinkServer(t *testing.T, deviceDetailPayload []byte) *ht
 				t.Fatalf("encode integration devices response: %v", err)
 			}
 		case "/sites/site1/devices/device1", "/sites/site1/devices/uplink-device":
-			if deviceDetailPayload == nil {
-				w.WriteHeader(http.StatusServiceUnavailable)
-				return
-			}
 			w.WriteHeader(http.StatusOK)
 			_, err := w.Write(deviceDetailPayload)
 			if err != nil {
@@ -2054,50 +2053,160 @@ func TestProcessPortTableRealControllerShapes(t *testing.T) {
 	})
 }
 
-func TestUniFiRetainsInventoryUplinkWhenDetailsUnavailable(t *testing.T) {
-	server := newUniFiInventoryUplinkServer(t, nil)
-	defer server.Close()
-	engine := &DiscoveryEngine{config: &Config{Timeout: 5 * time.Second}, logger: logger.NewTestLogger()}
-	links, err := engine.querySingleUniFiAPI(t.Context(), &DiscoveryJob{ID: "edge"}, "", UniFiAPIConfig{Name: "lab", BaseURL: server.URL, APIKey: "test"}, UniFiSite{ID: "site1"})
-	require.NoError(t, err)
-	require.Len(t, links, 1)
-	assert.Equal(t, "unifi-api-uplink", links[0].Metadata["source"])
-	assert.Equal(t, int32(26), links[0].LocalIfIndex)
+
+type uniFiJobPublisher struct {
+	recordingPublisher
+	devices []*DiscoveredDevice
 }
 
-func TestUniFiControllerOncePerInventoryPhase(t *testing.T) {
+func (p *uniFiJobPublisher) PublishDevice(_ context.Context, device *DiscoveredDevice) error {
+	p.devices = append(p.devices, device)
+	return nil
+}
+
+func runUniFiDiscoveryJob(t *testing.T, server *httptest.Server, publisher Publisher, params *DiscoveryParams) *DiscoveryResults {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	mapper, err := NewDiscoveryEngine(&Config{
+		Workers:       1,
+		MaxActiveJobs: 1,
+		Timeout:       time.Second,
+		UniFiAPIs:     []UniFiAPIConfig{{Name: "branch.example", BaseURL: server.URL, APIKey: "test"}},
+	}, publisher, logger.NewTestLogger())
+	require.NoError(t, err)
+	require.NoError(t, mapper.Start(ctx))
+	defer func() {
+		stopCtx, stop := context.WithTimeout(context.Background(), 5*time.Second)
+		defer stop()
+		assert.NoError(t, mapper.Stop(stopCtx))
+	}()
+
+	id, err := mapper.StartDiscovery(ctx, params)
+	require.NoError(t, err)
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		results, err := mapper.GetDiscoveryResults(ctx, id, false)
+		if err == nil {
+			require.Equal(t, DiscoveryStatusCompleted, results.Status.Status)
+			return results
+		}
+		require.ErrorIs(t, err, ErrDiscoveryJobStillActive)
+		select {
+		case <-ctx.Done():
+			t.Fatalf("discovery job did not complete: %v", ctx.Err())
+		case <-ticker.C:
+		}
+	}
+}
+
+func TestUniFiDiscoveryJobPublishesInventoryEvidence(t *testing.T) {
+	var inventories, detailFailures atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/sites":
+			fmt.Fprint(w, `{"data":[{"id":"branch"}]}`)
+		case "/sites/branch/devices":
+			inventories.Add(1)
+			fmt.Fprint(w, `{"data":[
+				{"id":"gw","name":"branch.example","ipAddress":"10.5.0.1","macAddress":"02:00:00:00:00:07"},
+				{"id":"gw","name":"branch.example","ipAddress":"198.51.100.7","macAddress":"02:00:00:00:00:07"},
+				{"id":"switch","name":"switch.example","ipAddress":"192.0.2.8","macAddress":"02:00:00:00:00:08","uplink":{"deviceId":"gw","localPortIdx":26,"localPortName":"Port 26"}},
+				{"id":"orphan","name":"orphan.example","ipAddress":"192.0.2.9","macAddress":"02:00:00:00:00:09","uplink":{"deviceId":"missing","localPortIdx":27}}
+			]}`)
+		case "/sites/branch/clients":
+			fmt.Fprint(w, `{"data":[]}`)
+		case "/sites/branch/devices/gw", "/sites/branch/devices/switch", "/sites/branch/devices/orphan":
+			detailFailures.Add(1)
+			w.WriteHeader(http.StatusServiceUnavailable)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	publisher := &uniFiJobPublisher{}
+	results := runUniFiDiscoveryJob(t, server, publisher, &DiscoveryParams{
+		Type:  DiscoveryTypeTopology,
+		Mode:  "api",
+		Seeds: []string{"192.0.2.10", "192.0.2.11"},
+	})
+
+	assert.Equal(t, int32(2), inventories.Load(), "one site inventory read per phase")
+	require.Positive(t, detailFailures.Load(), "individual detail requests must encounter the simulated outage")
+	t.Run("reported_uplink_only", func(t *testing.T) {
+		require.Len(t, results.TopologyLinks, 1, "the unresolved parent must not produce a link")
+		require.Len(t, publisher.topologyLinks, 1)
+		link := publisher.topologyLinks[0]
+		require.Equal(t, "unifi-api-uplink", link.Metadata["source"])
+		require.Equal(t, "198.51.100.7", link.LocalDeviceIP)
+		require.Equal(t, "192.0.2.8", link.NeighborMgmtAddr)
+		require.Equal(t, int32(26), link.LocalIfIndex)
+		t.Logf("Published %s: %s port %d -> %s. Links: %d. Site inventories: %d. HTTP 503 details: %d.",
+			link.Metadata["source"], link.LocalDeviceIP, link.LocalIfIndex, link.NeighborMgmtAddr,
+			len(publisher.topologyLinks), inventories.Load(), detailFailures.Load())
+	})
+	t.Run("public_gateway_with_alias", func(t *testing.T) {
+		require.Len(t, publisher.devices, 3)
+		gateway := deviceByIP(publisher.devices, "198.51.100.7")
+		require.NotNil(t, gateway)
+		require.Contains(t, gateway.Metadata, "ip_alias:10.5.0.1")
+		require.Nil(t, deviceByIP(publisher.devices, "10.5.0.1"))
+		t.Logf("Published gateway: %s with alias 10.5.0.1 and no separate private-IP device.", gateway.IP)
+	})
+}
+
+func TestUniFiDiscoveryJobUnauthorizedPreservesSNMPSeeds(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("requires two loopback SNMP addresses without adding a system interface alias")
+	}
+
+	seeds := []string{"127.0.0.1", "127.0.0.2"}
+	for _, seed := range seeds {
+		conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.ParseIP(seed), Port: 161})
+		require.NoError(t, err)
+		agent := &fakeSNMPAgent{
+			conn: conn,
+			mib: map[string]gosnmp.SnmpPDU{
+				oidSysName: {Name: oidSysName, Type: gosnmp.OctetString, Value: []byte("seed-" + seed)},
+			},
+			oids: []string{oidSysName},
+		}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			agent.serve()
+		}()
+		t.Cleanup(func() {
+			_ = conn.Close()
+			<-done
+		})
+	}
+
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		w.WriteHeader(http.StatusUnauthorized)
 	}))
 	defer server.Close()
-	engine := &DiscoveryEngine{config: &Config{Timeout: 5 * time.Second, UniFiAPIs: []UniFiAPIConfig{{Name: "lab", BaseURL: server.URL, APIKey: "test"}}}, logger: logger.NewTestLogger()}
-	job := &DiscoveryJob{ID: "inventory", ctx: t.Context(), Status: &DiscoveryStatus{}, Params: &DiscoveryParams{}}
-	targets := engine.handleUniFiDiscoveryPhase(t.Context(), job, []string{"192.0.2.10", "192.0.2.11"})
-	assert.Equal(t, map[string]bool{"192.0.2.10": true, "192.0.2.11": true}, targets)
-	assert.Equal(t, int32(1), calls.Load())
-	job.Params.Type = DiscoveryTypeFull
-	engine.triggerUniFiTopologyDiscovery(t.Context(), job)
-	assert.Equal(t, int32(2), calls.Load())
-}
+	results := runUniFiDiscoveryJob(t, server, nil, &DiscoveryParams{
+		Type:  DiscoveryTypeTopology,
+		Seeds: seeds,
+		Credentials: &SNMPCredentials{
+			Version:   SNMPVersion2c,
+			Community: "public",
+		},
+	})
 
-func TestUniFiInventoryAliases(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/sites":
-			fmt.Fprint(w, `{"data":[{"id":"branch"}]}`)
-		case "/sites/branch/devices":
-			fmt.Fprint(w, `{"data":[{"id":"gw","name":"branch","ipAddress":"10.5.0.1","macAddress":"02:00:00:00:00:07"},{"id":"gw","name":"branch","ipAddress":"198.51.100.7","macAddress":"02:00:00:00:00:07"}]}`)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer server.Close()
-	engine := &DiscoveryEngine{config: &Config{Timeout: 5 * time.Second, UniFiAPIs: []UniFiAPIConfig{{Name: "branch", BaseURL: server.URL, APIKey: "test"}}}, logger: logger.NewTestLogger()}
-	devices, _, err := engine.queryUniFiDevices(t.Context(), &DiscoveryJob{ID: "inventory", Params: &DiscoveryParams{}}, "")
-	require.NoError(t, err)
-	require.Len(t, devices, 1)
-	assert.Equal(t, "198.51.100.7", devices[0].IP)
-	assert.Contains(t, devices[0].Metadata, "ip_alias:10.5.0.1")
+	assert.Equal(t, int32(2), calls.Load(), "one controller request per phase despite HTTP 401")
+	require.Empty(t, results.TopologyLinks)
+	require.Len(t, results.Devices, len(seeds))
+	for _, seed := range seeds {
+		device := deviceByIP(results.Devices, seed)
+		require.NotNil(t, device)
+		require.Equal(t, "seed-"+seed, device.Hostname)
+	}
+	t.Logf("Completed discovery after %d controller HTTP 401 responses. SNMP discovered %v. No topology links.", calls.Load(), seeds)
 }
