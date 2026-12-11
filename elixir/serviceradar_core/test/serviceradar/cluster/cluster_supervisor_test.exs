@@ -7,7 +7,8 @@ defmodule ServiceRadar.ClusterSupervisorTest do
 
   test "DNS discovery requires two consecutive empty polls before disconnecting a peer" do
     ip = {192, 0, 2, 18}
-    answers = start_supervised!({Agent, fn -> [[ip], [], [ip], [], []] end})
+    response_sequence = [[ip], [], [ip], [], []]
+    answers = start_supervised!({Agent, fn -> response_sequence end})
 
     resolver = fn _query ->
       Agent.get_and_update(answers, fn [answer | rest] -> {answer, rest} end)
@@ -36,7 +37,15 @@ defmodule ServiceRadar.ClusterSupervisorTest do
 
     Application.put_env(:libcluster, :topologies, test_dns: topology)
     start_supervised!(ClusterSupervisor)
-    [{:test_dns, poller, _, _}] = Supervisor.which_children(ClusterSupervisor.Cluster)
+    assert_empty_poll_policy(:test_dns)
+
+    Agent.update(answers, fn _ -> response_sequence end)
+    assert {:ok, _} = ClusterSupervisor.update_topology(:replacement_dns, topology)
+    assert_empty_poll_policy(:replacement_dns)
+  end
+
+  defp assert_empty_poll_policy(topology_name) do
+    [{^topology_name, poller, _, _}] = Supervisor.which_children(ClusterSupervisor.Cluster)
 
     for _ <- 1..3 do
       send(poller, :poll)

@@ -57,7 +57,11 @@ defmodule ServiceRadar.ClusterSupervisor do
 
   defp cluster_child(topologies) do
     configured = Enum.map(topologies, fn {name, spec} -> {name, configure_discovery(spec)} end)
-    {Cluster.Supervisor, [configured, [name: ServiceRadar.ClusterSupervisor.Cluster]]}
+
+    Supervisor.child_spec(
+      {Cluster.Supervisor, [configured, [name: ServiceRadar.ClusterSupervisor.Cluster]]},
+      id: ServiceRadar.ClusterSupervisor.Cluster
+    )
   end
 
   defp configure_discovery(spec) do
@@ -71,9 +75,7 @@ defmodule ServiceRadar.ClusterSupervisor do
 
   defp lookup_ips(query), do: query |> String.to_charlist() |> DNSPoll.lookup_all_ips()
 
-  # DNSPoll runs each topology in its own process. Consume its previous answer
-  # once so a transient empty lookup cannot tear down every distribution link.
-  # A second empty poll removes the peers, and nonempty changes apply immediately.
+  # DNSPoll runs each topology in its own process, so this cache is topology-local.
   defp resolve_peers(query, resolver) do
     key = {__MODULE__, :last_dns_answer, query}
 
