@@ -72,8 +72,8 @@ type systemHost struct {
 	// groupExists reports whether a group exists on the host; device grants
 	// name supplementary groups that systemd refuses to start without.
 	groupExists func(name string) (bool, error)
-	// serviceIdentity resolves a service's User= and Group= to the group it
-	// runs under, or reports that it runs as root.
+	// serviceIdentity resolves a service's non-empty User= and its Group= to
+	// the group it runs under, or reports that the user is root.
 	serviceIdentity func(userName, groupName string) (gid int, asRoot bool, err error)
 }
 
@@ -528,9 +528,11 @@ func extractPrivilegedCandidate(req AddonSystemdInstallRequest, data []byte, wan
 }
 
 // restrictCandidateToServiceGroup leaves the candidate root-owned and lets
-// only the bundle's service identity traverse it: its group becomes the group
-// the services run under (Group=, else the primary group of User=) with mode
-// 0750. Services that all run as root leave it at 0700.
+// only the bundle's service identity traverse it. When the services run as a
+// non-root User=, its group becomes the group they run under (Group=, else the
+// primary group of User=) with mode 0750. A service launched as root grants
+// no group access, whatever its Group=, so a root-launched binary is never
+// executable by group members outside the unit; such a bundle stays 0700.
 func (h systemHost) restrictCandidateToServiceGroup(candidateDir string, staged []privilegedUnitPayload) error {
 	resolve := h.serviceIdentity
 	if resolve == nil {
@@ -541,7 +543,11 @@ func (h systemHost) restrictCandidateToServiceGroup(candidateDir string, staged 
 		if !strings.HasSuffix(u.name, ".service") {
 			continue
 		}
-		serviceGID, asRoot, err := resolve(systemdServiceIdentity(u.data))
+		userName, groupName := systemdServiceIdentity(u.data)
+		if userName == "" {
+			continue
+		}
+		serviceGID, asRoot, err := resolve(userName, groupName)
 		if err != nil {
 			return fmt.Errorf("resolve service group for %s: %w", u.name, err)
 		}
@@ -592,37 +598,34 @@ func systemdServiceIdentity(unit []byte) (userName, groupName string) {
 	return userName, groupName
 }
 
-// hostServiceIdentity returns the group id a service runs under: its Group=,
-// else the primary group of its User=. A service with neither, or running as
-// root without a Group=, reports asRoot.
+// hostServiceIdentity resolves a service's User= and reports asRoot when it
+// is root. Otherwise it returns the group the service runs under: its Group=,
+// else the primary group of its User=.
 func hostServiceIdentity(userName, groupName string) (gid int, asRoot bool, err error) {
-	if groupName != "" {
-		lookup := user.LookupGroup
-		if isDecimalID(groupName) {
-			lookup = user.LookupGroupId
-		}
-		g, err := lookup(groupName)
-		if err != nil {
-			return 0, false, err
-		}
-		gid, err := strconv.Atoi(g.Gid)
-		return gid, false, err
-	}
-	if userName == "" {
-		return 0, true, nil
-	}
-	lookup := user.Lookup
+	lookupUser := user.Lookup
 	if isDecimalID(userName) {
-		lookup = user.LookupId
+		lookupUser = user.LookupId
 	}
-	u, err := lookup(userName)
+	u, err := lookupUser(userName)
 	if err != nil {
 		return 0, false, err
 	}
 	if u.Uid == "0" {
 		return 0, true, nil
 	}
-	gid, err = strconv.Atoi(u.Gid)
+	if groupName == "" {
+		gid, err = strconv.Atoi(u.Gid)
+		return gid, false, err
+	}
+	lookupGroup := user.LookupGroup
+	if isDecimalID(groupName) {
+		lookupGroup = user.LookupGroupId
+	}
+	g, err := lookupGroup(groupName)
+	if err != nil {
+		return 0, false, err
+	}
+	gid, err = strconv.Atoi(g.Gid)
 	return gid, false, err
 }
 

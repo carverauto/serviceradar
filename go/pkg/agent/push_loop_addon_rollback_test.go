@@ -1405,6 +1405,7 @@ func TestSystemdAddonAssignmentCurrentRequiresMatchingStageMetadataAndTrackedUni
 		BinaryName:     "serviceradar-netprobe",
 		ArtifactObject: "native-addons/netprobe/1.1.0/linux/amd64/netprobe.tar.gz",
 		ArtifactSHA256: sha,
+		Format:         addonStageWholeDirFormat,
 	}); err != nil {
 		t.Fatalf("write stage metadata: %v", err)
 	}
@@ -1522,6 +1523,7 @@ func stageCurrentNetprobeAssignment(t *testing.T) (string, string, *proto.AddonA
 		BinaryName:     "serviceradar-netprobe",
 		ArtifactObject: "native-addons/netprobe/1.1.0/linux/amd64/netprobe.tar.gz",
 		ArtifactSHA256: sha,
+		Format:         addonStageWholeDirFormat,
 		Signature:      "test-signature",
 	}); err != nil {
 		t.Fatalf("write stage metadata: %v", err)

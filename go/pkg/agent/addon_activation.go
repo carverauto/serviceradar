@@ -70,9 +70,10 @@ const (
 	maxAddonTarballBytes     = 1 << 30   // 1 GiB total extracted
 )
 
-// addonStageFormat versions the staging receipt. A receipt written by an
-// earlier format is not trusted as current, so its version is restaged whole.
-const addonStageFormat = 1
+// addonStageWholeDirFormat marks a receipt written by whole-directory
+// staging, so the directory holds exactly what its archive ships. Systemd unit
+// discovery trusts only such a receipt; any other is restaged whole.
+const addonStageWholeDirFormat = 1
 
 type addonStageMetadata struct {
 	Format         int    `json:"format,omitempty"`
@@ -220,7 +221,8 @@ func stageAddonArtifactWithClient(
 	addonDir := filepath.Join(root, addonID)
 	versionDir := filepath.Join(addonDir, addonVersionsDir, version)
 	resolvedBinary := filepath.Join(addonDir, addonCurrentLink, binName)
-	if stagedAddonArtifactCurrent(addonDir, versionDir, version, binName, wantSHA, a.GetArtifactSignature()) {
+	wholeDir := classifyAddonSupervision(a.GetSupervision()) == addonDispatchSystemd
+	if stagedAddonArtifactCurrent(addonDir, versionDir, version, binName, wantSHA, a.GetArtifactSignature(), wholeDir) {
 		return resolvedBinary, nil
 	}
 
@@ -249,7 +251,6 @@ func stageAddonArtifactWithClient(
 	// for unit discovery to find. Other add-ons keep per-file atomic publication
 	// so a registered binary path never disappears.
 	stageDir := versionDir
-	wholeDir := classifyAddonSupervision(a.GetSupervision()) == addonDispatchSystemd
 	if wholeDir {
 		versionsDir := filepath.Dir(versionDir)
 		if err := os.MkdirAll(versionsDir, 0o755); err != nil {
@@ -289,14 +290,18 @@ func stageAddonArtifactWithClient(
 		return "", err
 	}
 
-	if err := writeAddonStageMetadata(stageDir, addonStageMetadata{
+	meta := addonStageMetadata{
 		AddonID:        addonID,
 		Version:        version,
 		BinaryName:     binName,
 		ArtifactObject: objectKey,
 		ArtifactSHA256: wantSHA,
 		Signature:      strings.TrimSpace(a.GetArtifactSignature()),
-	}); err != nil {
+	}
+	if wholeDir {
+		meta.Format = addonStageWholeDirFormat
+	}
+	if err := writeAddonStageMetadata(stageDir, meta); err != nil {
 		return "", err
 	}
 
@@ -322,7 +327,7 @@ func stageAddonArtifactWithClient(
 	return resolvedBinary, nil
 }
 
-func stagedAddonArtifactCurrent(addonDir, versionDir, version, binName, wantSHA, signature string) bool {
+func stagedAddonArtifactCurrent(addonDir, versionDir, version, binName, wantSHA, signature string, systemd bool) bool {
 	target, ok := readAddonCurrentTarget(addonDir)
 	if !ok || target != filepath.Join(addonVersionsDir, version) {
 		return false
@@ -338,7 +343,7 @@ func stagedAddonArtifactCurrent(addonDir, versionDir, version, binName, wantSHA,
 		return false
 	}
 
-	if meta.Format != addonStageFormat ||
+	if (systemd && meta.Format != addonStageWholeDirFormat) ||
 		strings.TrimSpace(meta.Version) != version ||
 		strings.TrimSpace(meta.BinaryName) != binName ||
 		strings.ToLower(strings.TrimSpace(meta.ArtifactSHA256)) != wantSHA ||
@@ -355,7 +360,6 @@ func stagedAddonArtifactCurrent(addonDir, versionDir, version, binName, wantSHA,
 }
 
 func writeAddonStageMetadata(versionDir string, meta addonStageMetadata) error {
-	meta.Format = addonStageFormat
 	data, err := json.Marshal(meta)
 	if err != nil {
 		return fmt.Errorf("marshal addon stage metadata: %w", err)

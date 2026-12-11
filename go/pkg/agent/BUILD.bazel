@@ -399,6 +399,7 @@ go_test(
         "addon_otlp_relay_edge_test.go",
         "addon_otlp_relay_test.go",
         "addon_privileged_root_unix_test.go",
+        "addon_systemd_bundle_access_test.go",
         "addon_systemd_devices_test.go",
         "addon_systemd_test.go",
         "adhoc_scan_test.go",

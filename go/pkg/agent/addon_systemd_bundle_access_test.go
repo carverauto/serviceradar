@@ -20,7 +20,6 @@ package agent
 
 import (
 	"errors"
-	"fmt"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -35,14 +34,11 @@ import (
 // may traverse the installed bundle.
 func TestInstallAddonSystemdUnitsGrantsTimerDevicesToItsService(t *testing.T) {
 	fixture := newDeviceInstallFixture(t, "tss")
-	serviceUser, serviceGroup := currentTestIdentity(t)
-	if other := groupOtherThanDefault(t, serviceUser, fixture.root); other != nil {
-		serviceGroup = other
-	}
-	service := fmt.Sprintf("[Service]\nType=oneshot\nUser=%s\nGroup=%s\nExecStart=/bin/true\n", serviceUser.Username, serviceGroup.Name)
+	serviceGID := groupOtherThanDefault(t, fixture.root)
+	fixture.host.serviceIdentity = inventedServiceIdentities(map[string]int{"ref-media": serviceGID})
 	units := map[string][]byte{
 		"serviceradar-ref.timer":       []byte("[Timer]\nOnCalendar=hourly\nUnit=serviceradar-ref-run.service\n"),
-		"serviceradar-ref-run.service": []byte(service),
+		"serviceradar-ref-run.service": []byte("[Service]\nType=oneshot\nUser=ref-svc\nGroup=ref-media\nExecStart=/bin/true\n"),
 	}
 	if err := fixture.installBundle(t, "1.0.0", units, "serviceradar-ref.timer", []string{testTPMDevice}); err != nil {
 		t.Fatalf("install: %v", err)
@@ -56,48 +52,52 @@ func TestInstallAddonSystemdUnitsGrantsTimerDevicesToItsService(t *testing.T) {
 	if got := fixture.unitDeviceDirectives(t, "serviceradar-ref.timer"); got != nil {
 		t.Fatalf("timer got a device drop-in: %v", got)
 	}
-	info, err := os.Stat(filepath.Join(fixture.root, "privileged", "ref", addonVersionsDir, "1.0.0"))
-	if err != nil {
-		t.Fatal(err)
+	mode, gid := installedBundleAccess(t, fixture)
+	if mode != 0o750 {
+		t.Fatalf("installed bundle dir mode = %v, want 0750: the service group may traverse it and others may not", mode)
 	}
-	if got := info.Mode().Perm(); got != 0o750 {
-		t.Fatalf("installed bundle dir mode = %v, want 0750: the service group may traverse it and others may not", got)
-	}
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	if !ok {
-		t.Fatalf("no ownership for the installed bundle dir")
-	}
-	if got := strconv.FormatUint(uint64(stat.Gid), 10); got != serviceGroup.Gid {
-		t.Fatalf("installed bundle dir group = %s, want the service group %s", got, serviceGroup.Gid)
+	if gid != serviceGID {
+		t.Fatalf("installed bundle dir group = %d, want the service group %d", gid, serviceGID)
 	}
 }
 
-// A bundle whose services run as root grants its directory to nobody else.
+// A service launched as root grants its bundle to nobody else, whatever its
+// Group=, so group members cannot run a root-launched binary outside the unit.
+// Root services naming different groups are therefore not a conflict.
 func TestRootServiceBundleIsOwnerOnly(t *testing.T) {
-	fixture := newDeviceInstallFixture(t)
-	if err := fixture.install(t, "1.0.0"); err != nil {
-		t.Fatalf("install: %v", err)
+	cases := map[string]map[string][]byte{
+		"no user": {
+			testDeviceUnit: []byte("[Service]\nExecStart=/bin/true\n"),
+		},
+		"root user with a group": {
+			testDeviceUnit: []byte("[Service]\nUser=root\nGroup=ref-media\nExecStart=/bin/true\n"),
+		},
+		"root services in different groups": {
+			testDeviceUnit:                   []byte("[Service]\nGroup=ref-a\nExecStart=/bin/true\n"),
+			"serviceradar-ref-other.service": []byte("[Service]\nGroup=ref-b\nExecStart=/bin/true\n"),
+		},
 	}
-	info, err := os.Stat(filepath.Join(fixture.root, "privileged", "ref", addonVersionsDir, "1.0.0"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := info.Mode().Perm(); got != 0o700 {
-		t.Fatalf("installed bundle dir mode = %v, want 0700 for a root service", got)
+	for name, units := range cases {
+		t.Run(name, func(t *testing.T) {
+			fixture := newDeviceInstallFixture(t)
+			if err := fixture.installBundle(t, "1.0.0", units, testDeviceUnit, nil); err != nil {
+				t.Fatalf("install: %v", err)
+			}
+			if mode, _ := installedBundleAccess(t, fixture); mode != 0o700 {
+				t.Fatalf("installed bundle dir mode = %v, want 0700 for a root service", mode)
+			}
+		})
 	}
 }
 
-// One directory group cannot serve services that run under different groups,
-// so such a bundle is refused and nothing of it is installed.
+// One directory group cannot serve non-root services that run under different
+// groups, so such a bundle is refused and nothing of it is installed.
 func TestBundleWithServicesInDifferentGroupsIsRefused(t *testing.T) {
 	fixture := newDeviceInstallFixture(t)
-	_, serviceGroup := currentTestIdentity(t)
-	if serviceGroup.Gid == "0" {
-		t.Skip("needs a non-root primary group")
-	}
+	fixture.host.serviceIdentity = inventedServiceIdentities(map[string]int{"ref-a": 60001, "ref-b": 60002})
 	units := map[string][]byte{
-		testDeviceUnit:                   []byte("[Service]\nGroup=" + serviceGroup.Gid + "\nExecStart=/bin/true\n"),
-		"serviceradar-ref-other.service": []byte("[Service]\nGroup=0\nExecStart=/bin/true\n"),
+		testDeviceUnit:                   []byte("[Service]\nUser=ref-a\nExecStart=/bin/true\n"),
+		"serviceradar-ref-other.service": []byte("[Service]\nUser=ref-b\nExecStart=/bin/true\n"),
 	}
 	err := fixture.installBundle(t, "1.0.0", units, testDeviceUnit, nil)
 	if !errors.Is(err, ErrAddonSystemdServiceGroupsMixed) || !IsPermanentAddonInstallError(err) {
@@ -108,22 +108,39 @@ func TestBundleWithServicesInDifferentGroupsIsRefused(t *testing.T) {
 	}
 }
 
-func currentTestIdentity(t *testing.T) (*user.User, *user.Group) {
-	t.Helper()
-	u, err := user.Current()
-	if err != nil {
-		t.Fatal(err)
+// inventedServiceIdentities resolves invented non-root service identities: a
+// service runs under its Group=, else a group named after its User=.
+func inventedServiceIdentities(gids map[string]int) func(string, string) (int, bool, error) {
+	return func(userName, groupName string) (int, bool, error) {
+		name := groupName
+		if name == "" {
+			name = userName
+		}
+		gid, ok := gids[name]
+		if !ok {
+			return 0, false, user.UnknownGroupError(name)
+		}
+		return gid, false, nil
 	}
-	g, err := user.LookupGroupId(u.Gid)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return u, g
 }
 
-// groupOtherThanDefault returns a group of u that a new directory under dir
-// would not get by default, so an assertion on the group can fail.
-func groupOtherThanDefault(t *testing.T, u *user.User, dir string) *user.Group {
+func installedBundleAccess(t *testing.T, fixture deviceInstallFixture) (os.FileMode, int) {
+	t.Helper()
+	info, err := os.Stat(filepath.Join(fixture.root, "privileged", "ref", addonVersionsDir, "1.0.0"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		t.Fatal("no ownership for the installed bundle dir")
+	}
+	return info.Mode().Perm(), int(stat.Gid)
+}
+
+// groupOtherThanDefault returns a group this process may assign that a new
+// directory under dir would not get by default, so an assertion on the group
+// can fail. Without one it returns the process group.
+func groupOtherThanDefault(t *testing.T, dir string) int {
 	t.Helper()
 	probe, err := os.MkdirTemp(dir, "probe-")
 	if err != nil {
@@ -136,19 +153,21 @@ func groupOtherThanDefault(t *testing.T, u *user.User, dir string) *user.Group {
 	_ = os.Remove(probe)
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	if !ok {
-		return nil
+		t.Fatal("no ownership for a new directory")
 	}
-	ids, err := u.GroupIds()
+	current, err := user.Current()
 	if err != nil {
-		return nil
+		t.Fatal(err)
+	}
+	ids, err := current.GroupIds()
+	if err != nil {
+		return os.Getegid()
 	}
 	for _, id := range ids {
-		if id == strconv.FormatUint(uint64(stat.Gid), 10) {
-			continue
-		}
-		if g, err := user.LookupGroupId(id); err == nil {
-			return g
+		gid, err := strconv.Atoi(id)
+		if err == nil && gid != int(stat.Gid) {
+			return gid
 		}
 	}
-	return nil
+	return os.Getegid()
 }

@@ -807,6 +807,63 @@ func TestOverlaidLegacyStagingIsRestaged(t *testing.T) {
 	}
 }
 
+// Per-file staging keeps its cache across the receipt change, but its directory
+// is not trusted for systemd unit discovery: switching the same artifact to
+// systemd stages it again whole, so a unit the archive does not ship is gone.
+func TestPerFileStagingIsRestagedForSystemd(t *testing.T) {
+	const obsolete = "serviceradar-ref-old.service"
+	payload := makeAddonTarGz(t, map[string][]byte{
+		"serviceradar-ref": []byte("#!/bin/sh\nexit 0\n"),
+		testDeviceUnit:     []byte("[Service]\nExecStart=/bin/true\n"),
+	})
+	fetches := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fetches++
+		_, _ = w.Write(payload)
+	}))
+	defer srv.Close()
+
+	root := t.TempDir()
+	a := &proto.AddonAssignmentConfig{
+		AddonId:           "ref",
+		Version:           "1.0.0",
+		ArtifactObjectKey: "addons/ref/linux-amd64.tar.gz",
+		ArtifactSha256:    sha256Hex(payload),
+		BinaryPath:        "/opt/serviceradar/addons/ref/serviceradar-ref",
+		DownloadUrl:       srv.URL,
+		Supervision:       addonSupervisionAgentSidecar,
+	}
+	stage := func() {
+		t.Helper()
+		if _, err := stageAddonArtifactWithClient(context.Background(), nil, srv.Client(), root, a, ""); err != nil {
+			t.Fatalf("stage: %v", err)
+		}
+	}
+	stage()
+	current := filepath.Join(root, "ref", addonCurrentLink)
+	if err := os.WriteFile(filepath.Join(current, obsolete), []byte("[Service]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stage()
+	if fetches != 1 {
+		t.Fatalf("fetches for an unchanged sidecar = %d, want 1", fetches)
+	}
+
+	a.Supervision = addonSupervisionSystemdService
+	stage()
+	stage()
+	if fetches != 2 {
+		t.Fatalf("fetches after switching to systemd = %d, want the archive fetched again exactly once", fetches)
+	}
+	units, err := readStagedSystemdUnits(current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{testDeviceUnit}; !slices.Equal(units, want) {
+		t.Fatalf("staged units = %v, want %v", units, want)
+	}
+}
+
 // A same-version replacement that fails after publication puts back both the
 // installed binary and its device grant.
 func TestFailedSameVersionActivationRestoresBinaryAndGrant(t *testing.T) {
