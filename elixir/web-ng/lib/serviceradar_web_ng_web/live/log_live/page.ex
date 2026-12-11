@@ -15,7 +15,6 @@ defmodule ServiceRadarWebNGWeb.LogLive.Page do
       events_table: 1,
       extract_time_from_query: 1,
       log_panel_controls: 1,
-      log_summary: 1,
       logs_rollup_warning?: 1,
       logs_rollup_warning_text: 1,
       logs_table: 1,
@@ -31,6 +30,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Page do
       traces_panel_controls: 1
     ]
 
+  import ServiceRadarWebNGWeb.LogLive.LogSummary, only: [log_summary: 1]
   import ServiceRadarWebNGWeb.LogLive.MetricsTable, only: [metrics_table: 1]
   import ServiceRadarWebNGWeb.LogLive.NetflowDetailsModal, only: [netflow_details_modal: 1]
   import ServiceRadarWebNGWeb.LogLive.NetflowPresets, only: [netflow_presets: 1]
