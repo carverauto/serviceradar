@@ -160,7 +160,7 @@ func TestMediaDigestFeedBoundsDropCountsAndKeepsTheTotalExact(t *testing.T) {
 	if got := len(feed.dropped); got > 256 {
 		t.Fatalf("feed holds %d per-stream drop counts, want at most 256", got)
 	}
-	<-feed.queue
+	takeQueued(t, feed, "camera-fill pts 1")
 
 	var total, overflow uint64
 	perStream := map[string]uint64{}
@@ -291,20 +291,54 @@ func TestMediaDigestFeedQueuesOverflowGapBeforeLaterEntries(t *testing.T) {
 		feed.publish(accessUnit(fmt.Sprintf("camera-%03d", i), 1))
 	}
 	feed.publish(accessUnit("camera-late", 1))
-	<-feed.queue
-	<-feed.queue
+	takeQueued(t, feed, "camera-fill pts 1")
+	takeQueued(t, feed, "camera-fill pts 2")
 
 	feed.publish(accessUnit("camera-late", 2))
 	if len(feed.queue) != 2 {
 		t.Fatalf("queued %d entries after room opened, want the GAP and the entry", len(feed.queue))
 	}
-	first := <-feed.queue
+	first := takeQueued(t, feed, "the overflow GAP")
 	if first.GetKind() != addonpb.MediaDigestEntryKind_MEDIA_DIGEST_ENTRY_KIND_GAP ||
 		first.GetCameraSourceId() != "" || first.GetDroppedCount() != 1 {
 		t.Fatalf("first entry after the overflow drop = %v, want an anonymous GAP of 1", first)
 	}
-	if next := <-feed.queue; next.GetKind() != addonpb.MediaDigestEntryKind_MEDIA_DIGEST_ENTRY_KIND_ACCESS_UNIT ||
+	if next := takeQueued(t, feed, "camera-late pts 2"); next.GetKind() != addonpb.MediaDigestEntryKind_MEDIA_DIGEST_ENTRY_KIND_ACCESS_UNIT ||
 		next.GetCameraSourceId() != "camera-late" || next.GetPts() != 2 {
 		t.Fatalf("entry after the GAP = %v, want camera-late pts 2", next)
+	}
+}
+
+// TestMediaDigestFeedFlushGivesTheOverflowGapTheFirstFreeSlot leaves 256
+// named drop counts and one overflow drop pending, frees a single queue slot,
+// and lets the idle flush fill it. The overflow GAP must take that slot: a
+// named GAP queued first would let later entries overtake the overflow loss.
+func TestMediaDigestFeedFlushGivesTheOverflowGapTheFirstFreeSlot(t *testing.T) {
+	feed := newMediaDigestFeed("example-addon", nil, zerolog.Nop(), time.Millisecond, time.Millisecond, 1)
+	feed.publish(accessUnit("camera-fill", 1))
+	for i := range 256 {
+		feed.publish(accessUnit(fmt.Sprintf("camera-%03d", i), 1))
+	}
+	feed.publish(accessUnit("camera-late", 1))
+	takeQueued(t, feed, "camera-fill pts 1")
+
+	feed.flushGaps()
+	gap := takeQueued(t, feed, "the GAP queued by the flush")
+	if gap.GetKind() != addonpb.MediaDigestEntryKind_MEDIA_DIGEST_ENTRY_KIND_GAP ||
+		gap.GetCameraSourceId() != "" || gap.GetDroppedCount() != 1 {
+		t.Fatalf("flush filled the free slot with %v, want the anonymous overflow GAP of 1", gap)
+	}
+}
+
+// takeQueued receives the next queued entry without blocking: publication is
+// synchronous, so a missing entry is a failure, not something to wait for.
+func takeQueued(t *testing.T, feed *mediaDigestFeed, what string) *addonpb.MediaDigestEntry {
+	t.Helper()
+	select {
+	case entry := <-feed.queue:
+		return entry
+	default:
+		t.Fatalf("queue is empty; expected %s", what)
+		return nil
 	}
 }

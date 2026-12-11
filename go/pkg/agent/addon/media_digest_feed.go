@@ -156,14 +156,9 @@ func (f *mediaDigestFeed) publish(entry *addonpb.MediaDigestEntry) {
 		f.dropLocked(key, entry.GetDroppedCount())
 		return
 	}
-	if f.overflow > 0 {
-		select {
-		case f.queue <- (mediaDigestStreamKey{}).gap(f.overflow):
-			f.overflow = 0
-		default:
-			f.dropLocked(key, 1)
-			return
-		}
+	if !f.queueOverflowLocked() {
+		f.dropLocked(key, 1)
+		return
 	}
 	if pending := f.dropped[key]; pending > 0 {
 		select {
@@ -183,7 +178,6 @@ func (f *mediaDigestFeed) publish(entry *addonpb.MediaDigestEntry) {
 
 // dropLocked counts n dropped entries against key, or against the feed-wide
 // overflow once mediaDigestMaxDropStreams other streams have pending drops.
-// A pending overflow GAP is queued ahead of any later entry.
 func (f *mediaDigestFeed) dropLocked(key mediaDigestStreamKey, n uint64) {
 	if _, ok := f.dropped[key]; ok || len(f.dropped) < mediaDigestMaxDropStreams {
 		f.dropped[key] += n
@@ -192,26 +186,38 @@ func (f *mediaDigestFeed) dropLocked(key mediaDigestStreamKey, n uint64) {
 	f.overflow += n
 }
 
-// flushGaps queues a GAP entry for every stream with uncounted drops, then one
-// for the overflow count, as far as the queue has room. The pump calls it when
-// the queue is empty, so drops are reported even when their stream sends
-// nothing more.
+// queueOverflowLocked queues the pending overflow GAP, if any, and reports
+// whether nothing overflowed is left pending. Every enqueue goes through it
+// first, so the overflow GAP is queued ahead of any later entry.
+func (f *mediaDigestFeed) queueOverflowLocked() bool {
+	if f.overflow == 0 {
+		return true
+	}
+	select {
+	case f.queue <- (mediaDigestStreamKey{}).gap(f.overflow):
+		f.overflow = 0
+		return true
+	default:
+		return false
+	}
+}
+
+// flushGaps queues the overflow GAP, then a GAP entry for every stream with
+// uncounted drops, as far as the queue has room. The pump calls it when the
+// queue is empty, so drops are reported even when their stream sends nothing
+// more.
 func (f *mediaDigestFeed) flushGaps() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if !f.queueOverflowLocked() {
+		return
+	}
 	for key, pending := range f.dropped {
 		select {
 		case f.queue <- key.gap(pending):
 			delete(f.dropped, key)
 		default:
 			return
-		}
-	}
-	if f.overflow > 0 {
-		select {
-		case f.queue <- (mediaDigestStreamKey{}).gap(f.overflow):
-			f.overflow = 0
-		default:
 		}
 	}
 }
