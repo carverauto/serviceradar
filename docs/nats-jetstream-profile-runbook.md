@@ -88,8 +88,10 @@ budget, but the single-server table is used for Compose compatibility. The
 When the chart deploys NATS itself, every stream replica count it renders is
 capped at `nats.replicas`: a standalone nats-server rejects any stream with
 more than one replica, so on one server the R3 values in `values.yaml` render
-as 1. The budget uses the same capped counts and its message marks each capped
-stream. Against an external NATS the configured replica counts are kept.
+as 1. The budget marks each capped stream in its output. For `ADDON_RECORDS`,
+see the replica floor under `core.eventWriter.streams.addon_records` in
+[`helm-configuration.md`](docs/helm-configuration.md). Against an external NATS
+the configured replica counts are kept.
 
 The per-stream sizes of each profile are chart data in
 `helm/serviceradar/files/jetstream-profiles.yaml`. Per-stream chart values
