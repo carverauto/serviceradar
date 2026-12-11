@@ -2107,17 +2107,23 @@ func TestUniFiDiscoveryJobPublishesInventoryEvidence(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/sites":
-			fmt.Fprint(w, `{"data":[{"id":"branch"}]}`)
+			if _, err := fmt.Fprint(w, `{"data":[{"id":"branch"}]}`); err != nil {
+				t.Errorf("write UniFi fixture response: %v", err)
+			}
 		case "/sites/branch/devices":
 			inventories.Add(1)
-			fmt.Fprint(w, `{"data":[
+			if _, err := fmt.Fprint(w, `{"data":[
 				{"id":"gw","name":"branch.example","ipAddress":"10.5.0.1","macAddress":"02:00:00:00:00:07"},
 				{"id":"gw","name":"branch.example","ipAddress":"198.51.100.7","macAddress":"02:00:00:00:00:07"},
 				{"id":"switch","name":"switch.example","ipAddress":"192.0.2.8","macAddress":"02:00:00:00:00:08","uplink":{"deviceId":"gw","localPortIdx":26,"localPortName":"Port 26"}},
 				{"id":"orphan","name":"orphan.example","ipAddress":"192.0.2.9","macAddress":"02:00:00:00:00:09","uplink":{"deviceId":"missing","localPortIdx":27}}
-			]}`)
+			]}`); err != nil {
+				t.Errorf("write UniFi fixture response: %v", err)
+			}
 		case "/sites/branch/clients":
-			fmt.Fprint(w, `{"data":[]}`)
+			if _, err := fmt.Fprint(w, `{"data":[]}`); err != nil {
+				t.Errorf("write UniFi fixture response: %v", err)
+			}
 		case "/sites/branch/devices/gw", "/sites/branch/devices/switch", "/sites/branch/devices/orphan":
 			detailFailures.Add(1)
 			w.WriteHeader(http.StatusServiceUnavailable)
