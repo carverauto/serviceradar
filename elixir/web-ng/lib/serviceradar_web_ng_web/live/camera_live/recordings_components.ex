@@ -1705,7 +1705,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
                     aria-pressed="true"
                     class="rounded border border-sr-line bg-sr-surface px-2 py-0.5 text-[11px] font-medium text-sr-ink hover:border-sr-brand"
                   >
-                    AI boxes: On
+                    Overlays: On
                   </button>
                   <button
                     type="button"
@@ -3035,7 +3035,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
                   aria-pressed="true"
                   class="rounded border border-sr-line bg-sr-surface px-2 py-0.5 text-[11px] font-medium text-sr-ink hover:border-sr-brand"
                 >
-                  AI boxes: On
+                  Overlays: On
                 </button>
                 <button
                   type="button"

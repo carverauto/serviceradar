@@ -1,6 +1,7 @@
 import {afterEach, describe, expect, it, vi} from "vitest"
 
 import CameraTimelinePlayer, {
+  buildTimedLabels,
   buildOverlaySvgMarkup,
   buildScrubberEventSegments,
   buildScrubberHoverMarkup,
@@ -108,7 +109,7 @@ function makeElement({
   const toggleListeners = new Map()
   const toggleAttrs = new Map([["aria-pressed", "true"]])
   const overlayToggle = {
-    textContent: "AI boxes: On",
+    textContent: "Overlays: On",
     addEventListener: vi.fn((event, handler) => {
       toggleListeners.set(event, handler)
     }),
@@ -410,7 +411,7 @@ describe("CameraTimelinePlayer hook", () => {
     expect(overlay.hidden).toBe(true)
     expect(overlay.innerHTML).toBe("")
     expect(overlayToggle.getAttribute("aria-pressed")).toBe("false")
-    expect(overlayToggle.textContent).toBe("AI boxes: Off")
+    expect(overlayToggle.textContent).toBe("Overlays: Off")
     expect(instances).toHaveLength(1)
 
     // Toggling back on restores boxes immediately
@@ -1141,4 +1142,13 @@ describe("CameraTimelinePlayer hook", () => {
     })
     expect(fallbackActive.map(d => d.visualFrameId)).toEqual(["pre-gap"])
   })
+})
+
+it("renders escaped timed labels independently of boxes within a half-open interval", () => {
+  const labels = []
+  const payload = JSON.stringify([{timed_label: "<entry>", timeline_ts_us: 500}])
+  expect(parseOverlayDetections(payload, {labels})).toEqual([])
+  expect(buildTimedLabels(labels, 499)).toBe("")
+  expect(buildTimedLabels(labels, 500)).toContain("&lt;entry&gt;")
+  expect(buildTimedLabels(labels, 2000500)).toBe("")
 })

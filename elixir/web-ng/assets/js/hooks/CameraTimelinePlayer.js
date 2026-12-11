@@ -199,7 +199,17 @@ export function resolveTimelineUsToPlaybackSeconds(targetUs, fragmentPdtRanges) 
   return last.endSec + (ts - last.endUs) / 1_000_000
 }
 
-export function parseOverlayDetections(rawJson, {windowStartUs = null} = {}) {
+export function buildTimedLabels(labels, timelineUs) {
+  if (!Number.isFinite(timelineUs)) return ""
+  return labels
+    .filter(item => timelineUs >= item.timeline_ts_us && timelineUs - item.timeline_ts_us < 2_000_000)
+    .slice(-3)
+    .map(({timed_label: label}, i) =>
+      `<text x="16" y="${28 + i * 24}" fill="white" stroke="black" stroke-width="3" paint-order="stroke" font-size="18">${escapeOverlayText(label.slice(0, 48))}</text>`
+    ).join("")
+}
+
+export function parseOverlayDetections(rawJson, {windowStartUs = null, labels = []} = {}) {
   if (!rawJson || typeof rawJson !== "string" || rawJson.trim() === "") return []
 
   let parsed
@@ -220,6 +230,10 @@ export function parseOverlayDetections(rawJson, {windowStartUs = null} = {}) {
 
   const pushEntry = (item, parent = {}) => {
     if (!item || typeof item !== "object") return
+    if (typeof item.timed_label === "string" && Number.isSafeInteger(item.timeline_ts_us)) {
+      labels.push(item)
+      return
+    }
     const bbox = normalizeBboxTuple(item.bbox ?? item.bbox_norm ?? parent.bbox ?? parent.bbox_norm)
     if (!bbox) return
 
@@ -1697,7 +1711,9 @@ export default {
 
   syncOverlayDataset() {
     const windowStartUs = this.el.dataset.windowStartUs || null
+    this.timedLabels = []
     this.detections = parseOverlayDetections(this.el.dataset.overlayDetections || "", {
+      labels: this.timedLabels,
       windowStartUs,
     })
     this.windowEvents = parseScrubberEvents(this.el.dataset.windowEvents || "", {
@@ -1711,7 +1727,7 @@ export default {
   syncOverlayToggleButton() {
     if (!this.overlayToggle) return
     this.overlayToggle.setAttribute?.("aria-pressed", String(this.overlayEnabled))
-    this.overlayToggle.textContent = this.overlayEnabled ? "AI boxes: On" : "AI boxes: Off"
+    this.overlayToggle.textContent = this.overlayEnabled ? "Overlays: On" : "Overlays: Off"
   },
 
   clearOverlay() {
@@ -1725,7 +1741,7 @@ export default {
   renderOverlay() {
     if (!this.overlay || !this.video) return
 
-    if (!this.overlayEnabled || this.detections.length === 0) {
+    if (!this.overlayEnabled || (this.detections.length === 0 && !this.timedLabels?.length)) {
       this.overlay.hidden = !this.overlayEnabled
       if (this.lastOverlayMarkup !== "") {
         this.lastOverlayMarkup = ""
@@ -1764,7 +1780,8 @@ export default {
       currentTimelineUs,
     })
 
-    const markup = buildOverlaySvgMarkup(active, contentRect)
+    const timelineUs = currentTimelineUs ?? (Number(this.el.dataset.windowStartUs) + this.video.currentTime * 1e6)
+    const markup = buildOverlaySvgMarkup(active, contentRect) + buildTimedLabels(this.timedLabels || [], timelineUs)
     if (markup !== this.lastOverlayMarkup) {
       this.lastOverlayMarkup = markup
       this.overlay.innerHTML = markup

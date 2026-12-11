@@ -75,7 +75,7 @@ both NATS patterns in the two-element list it is given: `>` matches the rest,
 {{- $builtin := include "serviceradar.natsBuiltinUsers" . | fromYamlArray -}}
 {{- $unguarded := list (printf "CN=serviceradar-core%s" $suffix) (printf "CN=serviceradar-tools%s" $suffix) "O=ServiceRadar" -}}
 {{- $guard := list -}}
-{{- range $stream := list "ADDON_RECORDS" "ADDON_RETURNS" -}}
+{{- range $stream := list "ADDON_RECORDS" "ADDON_RETURNS" "VANTAGE_STREAM_METADATA" -}}
   {{- $guard = concat $guard (list
         (printf "$JS.API.STREAM.*.%s" $stream)
         (printf "$JS.API.STREAM.*.*.%s" $stream)
@@ -155,6 +155,16 @@ both NATS patterns in the two-element list it is given: `>` matches the rest,
     {{- $returns = $entry.returns -}}
   {{- end -}}
   {{- $publish := list -}}
+  {{- if hasKey $entry "streamMetadata" -}}
+    {{- if not (kindIs "bool" $entry.streamMetadata) -}}
+      {{- fail (printf "addonRecords.consumers[%d].streamMetadata must be true or false" $i) -}}
+    {{- end -}}
+    {{- if $entry.streamMetadata -}}
+      {{- $publish = concat $publish (list
+            "$JS.API.STREAM.INFO.VANTAGE_STREAM_METADATA"
+            "$JS.API.STREAM.MSG.GET.VANTAGE_STREAM_METADATA") -}}
+    {{- end -}}
+  {{- end -}}
   {{- range $addon := $addons -}}
     {{- if not (and (kindIs "string" $addon) (le (len $addon) 128) (regexMatch `^[a-z0-9][a-z0-9_-]*$` $addon)) -}}
       {{- fail (printf "addonRecords.consumers[%d].addons entry %v is not an add-on ID of at most 128 characters" $i $addon) -}}

@@ -205,6 +205,7 @@ defmodule ServiceRadarWebNG.Vantage.Client do
 
       payload =
         %{"camera_source_id" => camera_source_id, "from_us" => from_us, "to_us" => to_us}
+        |> maybe_put_payload("authorized_camera_source_ids", fetch_val(params, :authorized_camera_source_ids))
         |> maybe_put_payload("stream_profile_id", fetch_val(params, :stream_profile_id))
         |> maybe_put_payload("limit", fetch_val(params, :limit))
 
@@ -373,7 +374,13 @@ defmodule ServiceRadarWebNG.Vantage.Client do
         true -> []
       end
 
-    {:ok, Enum.map(raw_detections, &normalize_overlay_detection/1)}
+    labels =
+      for %{"id" => id, "timeline_ts_us" => time, "label" => label} <- List.wrap(body["timed_labels"]),
+          is_binary(id) and is_integer(time) and is_binary(label) and byte_size(label) in 1..128 do
+        %{visual_frame_id: "label-" <> id, timeline_ts_us: time, timed_label: label}
+      end
+
+    {:ok, Enum.map(raw_detections, &normalize_overlay_detection/1) ++ labels}
   end
 
   defp parse_frame_overlay_response(%{"status" => "error"} = body) do
