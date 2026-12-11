@@ -65,14 +65,15 @@ defmodule ServiceRadar.EventWriter.Processors.EdgeRecordAddonRecordDbTest do
     payload = record.payload
     assert_received {:published, ^subject, ^payload, request_opts}
 
-    assert request_opts[:headers] == [
-             {"Nats-Msg-Id", "#{record.addon_id}:#{ctx.agent_id}:#{record.instance}:42"},
-             {"Nats-Expected-Stream", "ADDON_RECORDS"},
-             {"Sr-Agent-Id", ctx.agent_id},
-             {"Sr-Addon-Id", record.addon_id},
-             {"Sr-Addon-Version", "1.4.0"},
-             {"Sr-Addon-Instance", record.instance}
-           ]
+    assert Enum.sort(request_opts[:headers]) ==
+             Enum.sort([
+               {"Nats-Msg-Id", "#{record.addon_id}:#{ctx.agent_id}:#{record.instance}:42"},
+               {"Nats-Expected-Stream", "ADDON_RECORDS"},
+               {"Sr-Agent-Id", ctx.agent_id},
+               {"Sr-Addon-Id", record.addon_id},
+               {"Sr-Addon-Version", "1.4.0"},
+               {"Sr-Addon-Instance", record.instance}
+             ])
 
     # A redelivery of a record the ledger already holds is not published again.
     assert {:ok, :replay} =

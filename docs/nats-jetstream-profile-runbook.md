@@ -43,7 +43,18 @@ recovery work queue `TELEMETRY_EDGE_RECORD_RECOVERY_V1` (R3, 64 MiB except
 4 MiB on `tenant-2g`), and core's `ADDON_RECORDS` stream of relayed add-on
 records (R3, 64 MiB on `small` and `medium`, 1 GiB on `large`, 128 MiB on
 `compact` and 4 MiB on `tenant-2g`; `small`, `medium` and `tenant-2g` take it
-from their primary bulk reservation, so their totals are unchanged).
+from their primary bulk reservation, so their totals are unchanged once that
+smaller bulk cap applies).
+
+Upgrading `small`, `medium` or `tenant-2g` to the release that adds
+`ADDON_RECORDS`: core keeps a discard-new stream's old `max_bytes` while it
+stores more than the new cap, so the primary bulk stream can keep its old cap
+for a while. Until it drops, the new `ADDON_RECORDS` reservation is additional
+and the most loaded server can need more than the table below. Before the
+rollout, compare `TELEMETRY_EDGE_RECORD_V1_BULK`'s stored bytes
+(`nats stream info TELEMETRY_EDGE_RECORD_V1_BULK`, State: Bytes) with its new
+cap, and let EventWriter drain the backlog first if it is above it. After core
+reconciles the stream, check that its Maximum Bytes is the new cap.
 
 Per-server need with the camera semantic search worker disabled, using the
 chart's full/spread formula:
