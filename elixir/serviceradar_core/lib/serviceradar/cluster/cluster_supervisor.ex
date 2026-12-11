@@ -26,6 +26,8 @@ defmodule ServiceRadar.ClusterSupervisor do
 
   use Supervisor
 
+  alias Cluster.Strategy.DNSPoll
+
   require Logger
 
   def start_link(opts) do
@@ -46,11 +48,43 @@ defmodule ServiceRadar.ClusterSupervisor do
         )
 
         [
-          {Cluster.Supervisor, [topologies, [name: ServiceRadar.ClusterSupervisor.Cluster]]}
+          cluster_child(topologies)
         ]
       end
 
     Supervisor.init(children, strategy: :one_for_one)
+  end
+
+  defp cluster_child(topologies) do
+    configured = Enum.map(topologies, fn {name, spec} -> {name, configure_discovery(spec)} end)
+    {Cluster.Supervisor, [configured, [name: ServiceRadar.ClusterSupervisor.Cluster]]}
+  end
+
+  defp configure_discovery(spec) do
+    if spec[:strategy] == DNSPoll do
+      resolver = Keyword.get(spec[:config], :resolver, &lookup_ips/1)
+      put_in(spec, [:config, :resolver], fn query -> resolve_peers(query, resolver) end)
+    else
+      spec
+    end
+  end
+
+  defp lookup_ips(query), do: query |> String.to_charlist() |> DNSPoll.lookup_all_ips()
+
+  # DNSPoll runs each topology in its own process. Consume its previous answer
+  # once so a transient empty lookup cannot tear down every distribution link.
+  # A second empty poll removes the peers, and nonempty changes apply immediately.
+  defp resolve_peers(query, resolver) do
+    key = {__MODULE__, :last_dns_answer, query}
+
+    case resolver.(query) do
+      [] ->
+        Process.delete(key) || []
+
+      addresses ->
+        Process.put(key, addresses)
+        addresses
+    end
   end
 
   @doc """
@@ -82,7 +116,7 @@ defmodule ServiceRadar.ClusterSupervisor do
 
     Supervisor.start_child(
       __MODULE__,
-      {Cluster.Supervisor, [topologies, [name: ServiceRadar.ClusterSupervisor.Cluster]]}
+      cluster_child(topologies)
     )
   end
 
