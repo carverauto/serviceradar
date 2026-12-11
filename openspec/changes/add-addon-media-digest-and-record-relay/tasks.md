@@ -13,7 +13,7 @@
 ## 3. Core and Helm
 - [ ] 3.1 Edge contract catalog entry `serviceradar.addon.record` v1, and a projector publishing to `addons.records.<addon_id>.v1` with headers and `Nats-Msg-Id`
 - [ ] 3.2 Core-owned `ADDON_RECORDS` stream; sizing in the render-time budget
-- [ ] 3.3 `addonRecords.consumers` grants; extend `nats_static_user_permissions_test`
+- [x] 3.3 `addonRecords.consumers` grants; extend `nats_static_user_permissions_test`
 
 ## 4. Validation
 - [ ] 4.1 Tests: digest vectors, feed overflow gaps, relay unaffected under a stalled add-on, record relay through an outage, byte-identical publication, device allowlist

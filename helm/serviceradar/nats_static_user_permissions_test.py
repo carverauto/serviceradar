@@ -371,6 +371,66 @@ class VantagePermissionsTest(unittest.TestCase):
         self.assertFalse(may(vantage_on, "subscribe", "$SYS.REQ.SERVER.PING"))
 
 
+# What reading the add-on record streams, or sending a return, takes: every way
+# the JetStream API reads a stream's messages, and a return publish. The
+# synthetic consumer name stands for any name an identity might choose.
+def addon_stream_reads(stream: str, subject: str) -> tuple[str, ...]:
+    return (
+        f"$JS.API.CONSUMER.CREATE.{stream}.reader.{subject}",
+        f"$JS.API.CONSUMER.CREATE.{stream}",
+        f"$JS.API.CONSUMER.CREATE.{stream}.reader",
+        f"$JS.API.CONSUMER.DURABLE.CREATE.{stream}.reader",
+        f"$JS.API.CONSUMER.MSG.NEXT.{stream}.reader",
+        f"$JS.API.CONSUMER.DELETE.{stream}.reader",
+        f"$JS.API.CONSUMER.INFO.{stream}.reader",
+        f"$JS.API.CONSUMER.PEER.REMOVE.{stream}.reader",
+        f"$JS.API.CONSUMER.PEER.EVACUATE.{stream}.reader",
+        f"$JS.API.DIRECT.GET.{stream}",
+        f"$JS.API.DIRECT.GET.{stream}.{subject}",
+        f"$JS.API.STREAM.MSG.GET.{stream}",
+        f"$JS.API.STREAM.PURGE.{stream}",
+        f"$JS.API.STREAM.DELETE.{stream}",
+        f"$JS.ACK.{stream}.reader.1.7.7.1700000000000000000.0",
+        # The domain- and account-qualified acknowledgement format.
+        f"$JS.ACK.hub.ACCHASH.{stream}.reader.1.7.7.1700000000000000000.0.Rn4x2",
+    )
+
+
+ADDON_STREAM_ACCESS = (
+    addon_stream_reads("ADDON_RECORDS", "addons.records.ref-addon.v1")
+    + addon_stream_reads("ADDON_RETURNS", "addons.returns.ref-addon.v1")
+    + ("addons.returns.ref-addon.v1",)
+)
+
+
+class AddonRecordStreamsTest(unittest.TestCase):
+    """Without addonRecords.consumers, only core reaches ADDON_RECORDS and ADDON_RETURNS."""
+
+    def test_no_identity_but_core_reads_the_streams_or_sends_a_return(self):
+        for rendering, values in RENDERINGS.items():
+            users = render_static_users(values)
+            for user in users:
+                name = user["user"].split(",")[0]
+                if name == "CN=serviceradar-core" or (name, "publish") in OPEN:
+                    continue
+                for subject in ADDON_STREAM_ACCESS:
+                    with self.subTest(rendering=rendering, user=name, publish=subject):
+                        self.assertFalse(may_publish(user, subject))
+
+    def test_core_keeps_the_streams_and_the_others_keep_their_own(self):
+        users = index_users_by_subject(render_static_users())
+        core = users[CORE]
+        for subject in (
+            "$JS.API.STREAM.CREATE.ADDON_RECORDS",
+            "$JS.API.CONSUMER.CREATE.ADDON_RETURNS.router.addons.returns.ref-addon.v1",
+            "$JS.ACK.ADDON_RETURNS.router.1.7.7.1700000000000000000.0",
+        ):
+            with self.subTest(publish=subject):
+                self.assertTrue(may_publish(core, subject))
+        # The guard names the two streams only.
+        self.assertTrue(may_publish(users[WEB_NG], "$JS.API.STREAM.INFO.NOTIFICATIONS"))
+
+
 class HorizonTopologyPermissionsTest(unittest.TestCase):
     def test_core_may_publish_and_subscribe_horizon_topology_subjects(self):
         users = index_users_by_subject(render_static_users())

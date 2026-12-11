@@ -31,7 +31,7 @@ can't grant today.
   allowlist, initially `/dev/tpmrm0`, plus PC/SC access. Systemd-supervised add-ons get matching
   `DeviceAllow=` and supplementary groups. Undeclared or non-allowlisted devices are refused.
 - **Record consumers.** Chart values name which NATS identities may consume which add-on record
-  subjects (`addonRecords.consumers`). By default, nobody can.
+  subjects (`addonRecords.consumers`). See [Decision D5](design.md#d5-consumers) for the chart grants.
 
 ## Impact
 

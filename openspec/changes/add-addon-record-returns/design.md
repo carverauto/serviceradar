@@ -45,7 +45,15 @@ An `addonRecords.consumers` entry gains:
 - `returns`: when `true`, the identity may publish on `addons.returns.<addon_id>.v1` for each
   add-on ID in its entry, and nowhere else under `addons.returns.>`.
 
-Entries without `identity` keep today's meaning, an existing NATS user given consume grants.
+Every entry needs its own `identity`; an entry without one fails the render.
+
+**Implementation note.** The chart defines no operator NATS users, so there is no existing user an
+entry could extend: every entry names an `identity` (see `add-addon-media-digest-and-record-relay`
+D5 for the rendered grants). `returns` must be a boolean; only an entry with `returns: true` may
+publish under `addons.returns.>`, and only its own add-ons' subjects. Among the chart's static
+users, every built-in identity that could reach those subjects is denied them, except core, the
+operator tools pod and the legacy organization-wide `O=ServiceRadar` certificate, which stay
+unrestricted as they are for every subject. Edge leaf credentials are outside this boundary.
 
 ## Risks / Trade-offs
 
