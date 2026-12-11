@@ -223,27 +223,8 @@ profiles:
       threatIntel: 8Gi
       flowsFallback: 1Gi
       aranciniFallback: 1Gi
-  # Hosted tenant plan with a 2G JetStream disk entitlement (limit 85% of
-  # 2000000000 bytes = 1.58 GiB), sized for three NATS servers and the replica
-  # counts values-tenant.yaml sets: KV, objects, events, plugins,
-  # ARANCINI_CAUSAL, metrics, scan_results, NOTIFICATIONS,
-  # TELEMETRY_EDGE_RECORD_V1_BULK, its audit, security-quarantine and
-  # dead-letter streams, ADDON_RECORDS and EXPOSURE_RECOVERY at R3 (full on
-  # every server), flows and the remaining EventWriter streams at R1 (spread).
-  # Every fallback stays at or below its collector size.
-  #   full   = 32 + 384 + 256 + 128 + 128 + 64 + 32 + 32 + 24 + 4 + 4 + 8 + 8
-  #            + 4 + 64 MiB = 1172 MiB (KV, objects, events, plugins,
-  #            ARANCINI_CAUSAL, metrics, scan_results, NOTIFICATIONS,
-  #            TELEMETRY_EDGE_RECORD_V1_BULK 24 MiB plus recovery 4 MiB,
-  #            ADDON_RECORDS 4 MiB, its audit and security-quarantine streams
-  #            8 MiB each, its dead-letter stream 4 MiB, and the fixed 64 MiB
-  #            EXPOSURE_RECOVERY reservation)
-  #   spread = 256 + 32 + 32 + 32 + 32 + 32 + 32 + 64 + 64 + 3 MiB = 579 MiB,
-  #            largest 256 MiB (flows)
-  #   need   = 1172 MiB + ceil(579 MiB / 3) + 256 MiB = 1621 MiB
-  #            = 1699741696 bytes (1.58 GiB), under the 1700000000-byte limit
-  #   account = 1172 MiB * 3 + 579 MiB = 4095 MiB = 3.9990234375 GiB
-  #            (an un-tiered account limit counts max_bytes * replicas)
+  # Hosted tenant plan sized for the three-server topology in values-tenant.yaml.
+  # See docs/nats-jetstream-profile-runbook.md for per-server and account budgets.
   tenant-2g:
     maxFileStore: 2G
     persistenceSize: 3Gi

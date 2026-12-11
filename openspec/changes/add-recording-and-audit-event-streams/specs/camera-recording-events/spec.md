@@ -1,11 +1,11 @@
 ## ADDED Requirements
 
 ### Requirement: Block lifecycle events
-Core SHALL publish one `block.cataloged` message on `camera.recording.blocks.v1` for every sealed recording catalog entry, and one `block.archive_verified` message when an entry's archive copy becomes verified. Each message MUST carry the catalog entry identity, camera source and stream profile, run and clock epoch, timeline bounds, time basis and uncertainty, `contiguous_with_previous`, fragment count, media bytes, and the frozen `init_sha256` and `descriptor_sha256` (or `receipt_sha256` for archive verification). Messages MUST NOT contain media bytes, credentials, bucket names, endpoints or object keys.
+When recording capture is enabled, Core SHALL capture a `block.cataloged` event when a non-quarantined sealed block enters the catalog and a `block.archive_verified` event when its archive state becomes verified. Core MUST publish the events on `camera.recording.blocks.v1` with a stable message ID across publication retries. Each event MUST preserve the camera, stream, block and descriptor digest needed for correlation, follow the [recording block event contract](../../../../../docs/nvr-runtime.md#recording-block-events), and fit in 4 KiB of serialized JSON. Messages MUST exclude media content, credentials, bucket names, endpoints and object keys.
 
 #### Scenario: Block cataloged
 - **WHEN** a sealed block is cataloged
-- **THEN** exactly one `block.cataloged` message is stored in `CAMERA_RECORDING_EVENTS` whose `descriptor_sha256` equals the catalog row's value
+- **THEN** a `block.cataloged` message is stored in `CAMERA_RECORDING_EVENTS` whose `descriptor_sha256` equals the catalog row's value
 
 #### Scenario: Catalog transaction rolls back
 - **WHEN** the transaction that inserts a catalog row rolls back
@@ -13,10 +13,10 @@ Core SHALL publish one `block.cataloged` message on `camera.recording.blocks.v1`
 
 #### Scenario: Archive verified
 - **WHEN** a catalog entry's `archive_state` becomes `verified`
-- **THEN** a `block.archive_verified` message carries the entry ID and the receipt's `receipt_sha256`, and none of the receipt's object keys
+- **THEN** a `block.archive_verified` message carries the entry ID and the digest of the matching receipt, if present
 
 ### Requirement: Core-owned recording events stream
-Core SHALL create and reconcile `CAMERA_RECORDING_EVENTS` (subjects `camera.recording.>`, file storage, 7-day default `max_age`, finite `max_bytes` from chart values, metadata `serviceradar.owner` `core-elx`) when recording events are enabled, and the render-time JetStream budget MUST count it.
+Core SHALL create and reconcile `CAMERA_RECORDING_EVENTS` (subjects `camera.recording.>`, file storage, 7-day default `max_age`, finite `max_bytes` from chart values, metadata `serviceradar.owner` `core-elx`) when recording events are enabled, independently of EventWriter. The render-time JetStream budget MUST count the stream until it is explicitly decommissioned.
 
 #### Scenario: Fresh install with recording enabled
 - **WHEN** core starts with recording events enabled and the stream is absent

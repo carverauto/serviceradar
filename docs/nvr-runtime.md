@@ -820,39 +820,55 @@ and [StatefulSet storage semantics](https://kubernetes.io/docs/concepts/workload
 
 ## Recording block events
 
-With `nvr.enabled`, core publishes new sealed catalog entries and verified archive
-transitions on `camera.recording.blocks.v1`. Set `cameraRecordingEvents.enabled`
-explicitly to override that default. Apply the database migration before starting
-core. The coordinator switches capture on at startup. It does not backfill earlier
-catalog entries. Disabling pauses delivery and capture, leaving queued rows intact.
+In Helm, `cameraRecordingEvents.enabled` defaults to `nvr.enabled`. Apply the
+database migration before starting core. The core coordinator enables capture
+independently of EventWriter. Capture applies to new catalog and archive
+transitions, with no backfill. Disabling capture pauses delivery and preserves
+queued rows. Outside Helm, `SERVICERADAR_CAMERA_RECORDING_EVENTS_ENABLED`
+defaults to `SERVICERADAR_CAMERA_RECORDING_ENABLED` (off if unset).
+`SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_MAX_BYTES` and
+`SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_REPLICAS` configure the stream limits.
 
-Each JSON message has `schema_version: 1`, `event_type`, `catalog_entry_id`,
-`block_id`, `camera_source_id`, `stream_profile_id`, `recorder_id`, `run_id` and
-a textual `clock_epoch`. Treat epochs as opaque. Missing run IDs and epochs
-remain null. A run ID or epoch exceeding 128 bytes is also sent as null with
-`run_id_oversized` or `clock_epoch_oversized` set to true. Camera and stream names are limited to 80 characters each and can
-be empty to keep the escaped JSON within 4 KiB. Match external metadata by camera,
-profile, block and `descriptor_sha256`. Use `timeline_start_us`, `timeline_end_us`,
+Both JSON event types use `schema_version: 1` and publish on
+`camera.recording.blocks.v1`. Match external metadata by `camera_source_id`,
+`stream_profile_id`, `block_id` and `descriptor_sha256`. The payload also carries
+`catalog_entry_id`, `init_sha256`, `fragment_count`, `media_bytes` (a count),
+and `contiguous_with_previous`. Use `timeline_start_us`, `timeline_end_us`,
 `time_basis` and `time_uncertainty_us` for timing. Null uncertainty means unknown.
-`media_bytes` is a count. Media, object keys and storage credentials stay out of the event.
 
-* `block.cataloged` freezes the descriptor and initialization digests, fragment count,
-  continuity flag and seal time (`occurred_at`).
-* `block.archive_verified` adds `verified_at` and the linked receipt's `receipt_sha256`.
-  A null digest means that no matching receipt accompanied the transition.
+`recorder_id` is the recorder claim ID. The payload includes `policy_mode`
+and a `codec` label of `h264` or `other`. Treat `clock_epoch` as opaque text.
+Missing `run_id` and `clock_epoch` values remain null. Values exceeding 128 bytes
+are sent as null with the corresponding `run_id_oversized` or
+`clock_epoch_oversized` flag set. The publisher truncates `camera_name` and
+`stream_name` to 80 characters and may clear both to fit the 4 KiB JSON limit.
+Media content, object keys and storage credentials stay out of the event.
 
-The transactional outbox retries until JetStream acknowledges the expected stream.
-Deduplicate by `Nats-Msg-Id` across restarts. Delivery is at least once and the
-broker suppresses duplicates for two minutes. Monitor the
+- `block.cataloged` uses the block seal time as `occurred_at`.
+- `block.archive_verified` uses the archive transition time as `occurred_at`
+  and adds `verified_at` and `receipt_sha256`. A null digest means there was
+  no matching receipt for that block and archive binding.
+
+The transactional outbox retries with the same `Nats-Msg-Id` until JetStream
+acknowledges the expected stream. Delivery is at least once. Persist consumer
+deduplication state across restarts because the broker's deduplication window
+is two minutes. Monitor the
 `[:serviceradar, :camera, :recording_event_outbox]` telemetry event for depth and
 oldest age in seconds. A backlog older than ten minutes triggers degraded health.
 
-`CAMERA_RECORDING_EVENTS` retains up to seven days on disk, discarding oldest
-messages at `cameraRecordingEvents.maxBytes` (default 64 MiB, 32 MiB on medium, 3 MiB on tenant-2g, one replica).
-Size it for the block rate and the longest expected consumer outage. The chart
-budgets the configured replicas. The chart reserves capacity even when capture is off, including GitOps renders.
-Keep the previous size and replica count while paused. After an operator removes
-the stream, set `cameraRecordingEvents.decommissioned: true` to free that budget. The mTLS identity `serviceradar-integrity-forwarder`
-can read by sequence or pull consumer using replies under
-`_INBOX.serviceradar-integrity-forwarder.>`. Access to stream metadata requires
-separate enrollment under `addonRecords.consumers`.
+`CAMERA_RECORDING_EVENTS` retains up to seven days on disk, discarding the oldest
+messages at `cameraRecordingEvents.maxBytes`. Size it for the block rate and
+the longest expected consumer outage. See the
+[JetStream profile runbook](nats-jetstream-profile-runbook.md#recording-stream-reservation)
+for Helm defaults and decommissioning.
+
+With recording events enabled in Helm, the mTLS identity
+`serviceradar-integrity-forwarder` can read recording stream info, retrieve a
+message by stream sequence with `STREAM.MSG.GET` (for example,
+`get_raw_message(stream_seq)`), or read and acknowledge messages through a pull
+consumer. Configure the reader to receive replies under
+`_INBOX.serviceradar-integrity-forwarder.>`. Built-in and managed wildcard
+subscribers are excluded from recording traffic that their subscriptions
+would otherwise reach, including deliveries to the forwarder inbox. These
+subscription restrictions remain in force while capture is paused. Access to
+Vantage stream metadata requires separate enrollment under `addonRecords.consumers`.

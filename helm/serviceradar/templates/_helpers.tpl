@@ -227,6 +227,11 @@ Takes (dict "name" <value path> "value" <value> "default" <int>). Renders the nu
 {{- end -}}
 {{- end -}}
 
+{{- define "serviceradar.cameraRecordingEventsEnabled" -}}
+{{- $recording := default (dict) .Values.cameraRecordingEvents -}}
+{{- include "serviceradar.strictBool" (dict "name" "cameraRecordingEvents.enabled" "value" $recording.enabled "default" (default false .Values.nvr.enabled)) -}}
+{{- end -}}
+
 {{/*
 Hooks for the commercial ServiceRadar Vantage addon, which deploys its own
 services. vantage.enabled turns on the serviceradar-vantage and
@@ -236,11 +241,6 @@ addon media worker pods out of the namespace-wide egress policies (the addon
 ships their own). vantage.mediaWorker.allowNvrRead admits those pods to the NVR
 analysis-read listener for local read grants.
 */}}
-{{- define "serviceradar.cameraRecordingEventsEnabled" -}}
-{{- $recording := default (dict) .Values.cameraRecordingEvents -}}
-{{- include "serviceradar.strictBool" (dict "name" "cameraRecordingEvents.enabled" "value" $recording.enabled "default" (default false .Values.nvr.enabled)) -}}
-{{- end -}}
-
 {{- define "serviceradar.vantageEnabled" -}}
 {{- include "serviceradar.strictBool" (dict "name" "vantage.enabled" "value" (default (dict) .Values.vantage).enabled "default" false) -}}
 {{- end -}}

@@ -73,10 +73,9 @@ chart's full/spread formula:
 | `large` | 1 | 376.38 GiB (404129579008 bytes) | 395.81 GiB |
 | `tenant-2g` | 3 | 1.58 GiB (1699741696 bytes) | 1.58 GiB |
 
-These figures include one replica of the recording stream even when capture is
-paused. Its default reservation is 3 MiB on tenant-2g, 32 MiB on medium and
-64 MiB elsewhere. On three small servers the demo/farm01 30G store leaves
-9816490 bytes before the 85% limit of 25500000000 bytes.
+These figures include the [recording stream reservation](#recording-stream-reservation).
+For example, three small servers with a 30G store leave 9816490 bytes before
+the 85% limit of 25500000000 bytes.
 
 With `nats.replicas` of 1 or 2, `small`, `medium` and `large` use their
 single-server size table, the same sizes the Docker Compose presets ship (for
@@ -324,9 +323,9 @@ serviceradar-control repository):
 dead-letter stream at 4 MiB, the separate recovery stream at 4 MiB,
 `ADDON_RECORDS` at 4 MiB, and the fixed 64 MiB `EXPOSURE_RECOVERY`
 reservation at R3; `flows` and the remaining EventWriter and exposure streams
-at R1). Full reservations are 1172 MiB, spread includes the 3 MiB recording stream and totals 579 MiB, and the most loaded
-server needs 1172 + ceil(579 / 3) + 256 = 1621 MiB (1699741696 bytes, 1.58 GiB)
-against the 1700000000-byte (1.58 GiB) limit. The per-profile arithmetic is in
+at R1). Full reservations are 1172 MiB. Spread totals 579 MiB, including the
+recording stream, and the most loaded server needs 1172 + ceil(579 / 3) + 256 = 1621 MiB (1699741696 bytes, 1.58 GiB)
+against the 1700000000-byte (1.58 GiB) limit. Profile settings are in
 `helm/serviceradar/files/jetstream-profiles.yaml`.
 
 The chart checks the per-server limit only. If the control plane also enforces
@@ -337,6 +336,16 @@ account storage, not 2G. That sum includes `TELEMETRY_EDGE_RECORD_V1_BULK` and
 its audit, security-quarantine and dead-letter streams.
 An account limit for these plans must be at least that sum, or tiered per
 replica count.
+
+## Recording stream reservation
+
+The chart budgets one replica of `CAMERA_RECORDING_EVENTS` by default, even
+with capture disabled and when rendered by GitOps. The default
+`cameraRecordingEvents.maxBytes` is 3 MiB on `tenant-2g`, 32 MiB on `medium`
+and 64 MiB elsewhere. Keep the existing size and replica count while paused.
+After removing the stream from NATS, set
+`cameraRecordingEvents.decommissioned: true` with capture disabled to release
+the reservation.
 
 ## Reclaiming a stream after disabling a collector
 
