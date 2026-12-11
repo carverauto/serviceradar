@@ -25,7 +25,7 @@ can't grant today.
     add-on's durable spool into the agent edge spool, using cumulative acks.
   - A new edge-record contract, `serviceradar.addon.record` v1, is projected unmodified onto
     `addons.records.<addon_id>.v1` in a core-owned `ADDON_RECORDS` JetStream stream, with
-    `Nats-Msg-Id` set to `<addon_id>:<instance>:<seq>`.
+    `Nats-Msg-Id` set to `<addon_id>:<agent_id>:<instance>:<seq>`.
 - **Declared device access.** An add-on manifest may declare local device nodes from an
   allowlist, initially `/dev/tpmrm0`, plus PC/SC access. Systemd-supervised add-ons get matching
   `DeviceAllow=` and supplementary groups. Undeclared or non-allowlisted devices are refused.

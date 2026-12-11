@@ -411,7 +411,19 @@ type ArtifactChunkStream =
 fn validated_record_frames(
     frames: RecordRelayStream,
 ) -> impl Stream<Item = Result<AddonRecordFrame, Status>> + Send + 'static {
-    frames.map(|item| item.and_then(|frame| validate_record_frame(&frame).map(|()| frame)))
+    let mut last_seq = 0;
+    frames.map(move |item| {
+        let frame = item?;
+        validate_record_frame(&frame)?;
+        if frame.seq <= last_seq {
+            return Err(Status::invalid_argument(format!(
+                "record frame seq {} does not follow seq {last_seq}",
+                frame.seq
+            )));
+        }
+        last_seq = frame.seq;
+        Ok(frame)
+    })
 }
 
 #[cfg(test)]
@@ -424,17 +436,21 @@ mod tests {
             seq,
             payload: vec![0x5a; len],
         };
-        let frames: RecordRelayStream = Box::pin(tokio_stream::iter([
-            Ok(frame(1, crate::MAX_ADDON_RECORD_PAYLOAD_BYTES)),
-            Ok(frame(2, crate::MAX_ADDON_RECORD_PAYLOAD_BYTES + 1)),
-        ]));
+        for (accepted, refused) in [
+            (frame(1, 262_144), frame(2, 262_145)),
+            (frame(8, 1), frame(7, 1)),
+        ] {
+            let expected_seq = accepted.seq;
+            let frames: RecordRelayStream =
+                Box::pin(tokio_stream::iter([Ok(accepted), Ok(refused)]));
 
-        let items: Vec<_> = validated_record_frames(frames).collect().await;
+            let items: Vec<_> = validated_record_frames(frames).collect().await;
 
-        assert_eq!(items[0].as_ref().map(|f| f.seq).ok(), Some(1));
-        assert_eq!(
-            items[1].as_ref().err().map(Status::code),
-            Some(tonic::Code::InvalidArgument)
-        );
+            assert_eq!(items[0].as_ref().map(|f| f.seq).ok(), Some(expected_seq));
+            assert_eq!(
+                items[1].as_ref().err().map(Status::code),
+                Some(tonic::Code::InvalidArgument)
+            );
+        }
     }
 }

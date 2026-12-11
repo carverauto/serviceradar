@@ -109,10 +109,16 @@ func (s *grpcServer) RelayRecords(stream addonpb.AddonService_RelayRecordsServer
 	if err != nil {
 		return err
 	}
+	var lastSeq uint64
 	return sendFrom(ctx, frames, func(frame *addonpb.AddonRecordFrame) error {
 		if err := ValidateAddonRecordFrame(frame); err != nil {
 			return status.Error(codes.InvalidArgument, err.Error())
 		}
+		if frame.GetSeq() <= lastSeq {
+			return status.Errorf(codes.InvalidArgument, "%v: seq %d does not follow seq %d",
+				ErrAddonRecordFrame, frame.GetSeq(), lastSeq)
+		}
+		lastSeq = frame.GetSeq()
 		return stream.Send(frame)
 	}, nil)
 }
@@ -153,7 +159,6 @@ func (c *grpcClient) StreamMediaDigests(ctx context.Context) (chan<- *addonpb.Me
 	go func() {
 		if err := sendFrom(streamCtx, frames, stream.Send, stream.CloseSend); err != nil && streamCtx.Err() == nil {
 			c.emitStreamLoss(ctx, StreamNameMediaDigests, StreamOperationSend, err)
-			cancel()
 		}
 	}()
 
@@ -206,7 +211,6 @@ func (c *grpcClient) StreamRecordReturns(ctx context.Context) (chan<- *addonpb.R
 	go func() {
 		if err := sendFrom(streamCtx, frames, stream.Send, stream.CloseSend); err != nil && streamCtx.Err() == nil {
 			c.emitStreamLoss(ctx, StreamNameRecordReturns, StreamOperationSend, err)
-			cancel()
 		}
 	}()
 

@@ -69,11 +69,8 @@ var ErrAddonRecordFrame = errors.New("invalid add-on record frame")
 type MediaDigestEntryKind = addonpb.MediaDigestEntryKind
 type MediaDigestEntry = addonpb.MediaDigestEntry
 type MediaDigestFrame = addonpb.MediaDigestFrame
-type MediaDigestAck = addonpb.MediaDigestAck
 type AddonRecordFrame = addonpb.AddonRecordFrame
-type RecordRelayAck = addonpb.RecordRelayAck
 type RecordReturnFrame = addonpb.RecordReturnFrame
-type RecordReturnAck = addonpb.RecordReturnAck
 
 // MediaDigestSink is implemented by add-ons that consume the media digest feed.
 // The add-on reads frames and returns cumulative ack watermarks: a watermark n

@@ -479,7 +479,7 @@ message MediaDigestAck {
 message AddonRecordFrame {
   // seq is persistent and monotonically increasing per add-on instance,
   // assigned by the add-on's durable spool. It forms the published
-  // Nats-Msg-Id <addon_id>:<instance>:<seq>.
+  // Nats-Msg-Id <addon_id>:<agent_id>:<instance>:<seq>.
   uint64 seq = 1;
   // payload is the opaque record, at most 256 KiB. Core publishes it byte for
   // byte and never re-encodes it.

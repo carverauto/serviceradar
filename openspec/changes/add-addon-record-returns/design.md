@@ -12,8 +12,9 @@ instance that isn't assigned that add-on: it terminates the message and counts i
 broadcast, so a return never reaches an instance it wasn't meant for.
 
 The instance is the add-on assignment ID the agent received with the add-on (the add-on ID when
-the assignment has none). An agent runs at most one instance per assignment, so the pair of
-agent ID and instance names exactly one running add-on.
+the assignment has none). The instance is unique only within one agent, which is why records
+and returns always pair it with `Sr-Agent-Id`. An agent runs at most one instance per assignment,
+so the pair of agent ID and instance names exactly one running add-on.
 
 ### D2. Transport
 - **Stream.** `ADDON_RETURNS` is core-owned, file-backed, subjects `addons.returns.*.v1`, with a

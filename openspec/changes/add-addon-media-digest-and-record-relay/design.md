@@ -36,13 +36,17 @@ client and the producer, as with `StreamMetricFeed`.
   `serviceradar.addon.record` v1 records, and acks cumulatively only after appending.
 - **Size.** A record is at most 256 KiB.
 - **Wire shape.** An `AddonRecordFrame` is a `seq` (non-zero, persistent and monotonic per
-  instance) and the opaque `payload` (non-empty). `RecordRelayAck.acked_seq` acknowledges
-  cumulatively. Both SDK server adapters end the stream with `INVALID_ARGUMENT` on a frame that
-  breaks these rules, so it never reaches the agent.
+  instance) and the opaque `payload` (non-empty). `seq` must strictly increase within one call.
+  `RecordRelayAck.acked_seq` acknowledges cumulatively. Both SDK server adapters end the stream
+  with `INVALID_ARGUMENT` on a frame with a zero seq, an empty or oversized payload, or a seq not
+  greater than the previous frame's in the same call, so it never reaches the agent. Keeping seq
+  persistent and monotonic across calls is the add-on spool's job.
 - **Grant.** A standing grant for the `serviceradar.addon.record` package controls access.
 - **Projection.** Core's projector publishes the payload bytes unmodified to
   `addons.records.<addon_id>.v1`. It adds headers for agent ID, add-on ID, add-on version and
-  instance, and sets `Nats-Msg-Id`.
+  instance, and sets `Nats-Msg-Id` to `<addon_id>:<agent_id>:<instance>:<seq>`. The instance is
+  only unique per agent: sidecar add-ons use the add-on ID as their assignment ID on every agent,
+  so without the agent ID JetStream would deduplicate two agents' records with the same seq.
 - **Stream.** `ADDON_RECORDS` is core-owned, with file storage, a 7-day default `max_age`, and a
   finite `max_bytes` counted in the render-time budget.
 

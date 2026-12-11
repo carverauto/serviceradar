@@ -1770,7 +1770,7 @@ type AddonRecordFrame struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// seq is persistent and monotonically increasing per add-on instance,
 	// assigned by the add-on's durable spool. It forms the published
-	// Nats-Msg-Id <addon_id>:<instance>:<seq>.
+	// Nats-Msg-Id <addon_id>:<agent_id>:<instance>:<seq>.
 	Seq uint64 `protobuf:"varint,1,opt,name=seq,proto3" json:"seq,omitempty"`
 	// payload is the opaque record, at most 256 KiB. Core publishes it byte for
 	// byte and never re-encodes it.

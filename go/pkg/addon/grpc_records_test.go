@@ -180,7 +180,7 @@ func TestStreamMediaDigestsDeliversEveryEntryKindAndAcks(t *testing.T) {
 func TestRelayRecordsCarriesPayloadBytesAndAckWatermarks(t *testing.T) {
 	records := []*addonpb.AddonRecordFrame{
 		{Seq: 1, Payload: []byte{0x00, 0xff, 0x10}},
-		{Seq: 2, Payload: bytes.Repeat([]byte{0x5a}, MaxAddonRecordPayloadBytes)},
+		{Seq: 2, Payload: bytes.Repeat([]byte{0x5a}, 262144)},
 	}
 	impl := newReferenceDataAddon(records...)
 	client := dialRelayClient(t, impl)
@@ -204,19 +204,29 @@ func TestRelayRecordsCarriesPayloadBytesAndAckWatermarks(t *testing.T) {
 }
 
 func TestRelayRecordsRefusesFramesOutsideTheContract(t *testing.T) {
-	cases := map[string]*addonpb.AddonRecordFrame{
-		"zero seq":      {Seq: 0, Payload: []byte("x")},
-		"empty payload": {Seq: 1},
-		"oversized":     {Seq: 1, Payload: make([]byte, MaxAddonRecordPayloadBytes+1)},
+	cases := map[string][]*addonpb.AddonRecordFrame{
+		"zero seq":      {{Seq: 0, Payload: []byte("x")}},
+		"empty payload": {{Seq: 1}},
+		"oversized":     {{Seq: 1, Payload: make([]byte, 262145)}},
+		"seq not increasing": {
+			{Seq: 8, Payload: []byte("x")},
+			{Seq: 7, Payload: []byte("y")},
+		},
 	}
-	for name, frame := range cases {
+	for name, frames := range cases {
 		t.Run(name, func(t *testing.T) {
-			client := dialRelayClient(t, newReferenceDataAddon(frame))
+			client := dialRelayClient(t, newReferenceDataAddon(frames...))
 			ctx := testContext(t)
 
 			stream, err := client.client.RelayRecords(ctx)
 			if err != nil {
 				t.Fatalf("RelayRecords: %v", err)
+			}
+			for _, valid := range frames[:len(frames)-1] {
+				got, err := stream.Recv()
+				if err != nil || got.GetSeq() != valid.GetSeq() {
+					t.Fatalf("Recv = seq %d, %v; want seq %d", got.GetSeq(), err, valid.GetSeq())
+				}
 			}
 			if _, err := stream.Recv(); status.Code(err) != codes.InvalidArgument {
 				t.Fatalf("Recv error = %v, want InvalidArgument", err)
