@@ -117,14 +117,14 @@ func normalizeAddonDevices(devices []string) ([]string, error) {
 }
 
 // renderSystemdDeviceDropIn renders the [Service] drop-in granting exactly the
-// declared devices. groupExists reports whether a host group exists; optional
-// groups that do not exist are left out, since systemd refuses to start a unit
-// naming an unknown supplementary group. A failed lookup is returned as is, so
-// the install is retried rather than refused or granted without the group.
-func renderSystemdDeviceDropIn(devices []string, groupExists func(string) (bool, error)) (string, error) {
-	normalized, err := normalizeAddonDevices(devices)
-	if err != nil {
-		return "", err
+// devices normalizeAddonDevices returned, or "" when there are none.
+// groupExists reports whether a host group exists; optional groups that do not
+// exist are left out, since systemd refuses to start a unit naming an unknown
+// supplementary group. A failed lookup is returned as is, so the install is
+// retried rather than refused or granted without the group.
+func renderSystemdDeviceDropIn(normalized []string, groupExists func(string) (bool, error)) (string, error) {
+	if len(normalized) == 0 {
+		return "", nil
 	}
 
 	var b strings.Builder
@@ -176,28 +176,19 @@ func hostGroupExists(name string) (bool, error) {
 }
 
 // syncSystemdDeviceDropIns makes deviceUnit the only unit in the bundle that
-// carries the agent-owned device drop-in: it is written there when devices are
-// declared and removed from every other bundled unit, so withdrawing a device,
-// or moving a timer to another service, withdraws the former grant. snapshot is
-// called for each drop-in directory before it changes, for rollback.
+// carries the agent-owned device drop-in: the rendered content is written there
+// when it is not empty and the drop-in is removed from every other bundled
+// unit, so withdrawing a device, or moving a timer to another service,
+// withdraws the former grant. snapshot is called for each drop-in directory
+// before it changes, for rollback.
 func (h systemHost) syncSystemdDeviceDropIns(
 	deviceUnit string,
 	staged []privilegedUnitPayload,
-	devices []string,
+	content string,
 	snapshot func(unit string) error,
 ) error {
-	normalized, err := normalizeAddonDevices(devices)
-	if err != nil {
-		return err
-	}
-	content := ""
-	if len(normalized) > 0 {
-		if content, err = renderSystemdDeviceDropIn(normalized, h.groupExists); err != nil {
-			return err
-		}
-	}
 	for _, unit := range staged {
-		if unit.name == deviceUnit && len(normalized) > 0 {
+		if unit.name == deviceUnit && content != "" {
 			continue
 		}
 		path := filepath.Join(h.unitDir, unit.name+".d", systemdDeviceDropInFileName)

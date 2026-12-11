@@ -356,7 +356,12 @@ func InstallAddonSystemdUnits(ctx context.Context, req AddonSystemdInstallReques
 }
 
 func (h systemHost) installUnits(ctx context.Context, req AddonSystemdInstallRequest) error {
-	if err := validateAddonSystemdInstallRequest(req); err != nil {
+	devices, err := validateAddonSystemdInstallRequest(req)
+	if err != nil {
+		return err
+	}
+	deviceDropIn, err := renderSystemdDeviceDropIn(devices, h.groupExists)
+	if err != nil {
 		return err
 	}
 	data, wantSHA, err := readVerifiedAddonArtifact(req)
@@ -367,42 +372,44 @@ func (h systemHost) installUnits(ctx context.Context, req AddonSystemdInstallReq
 	if err != nil {
 		return err
 	}
-	return h.installMaterializedAddonUnits(ctx, req, privRoot, rollbackPrivCurrent)
+	return h.installMaterializedAddonUnits(ctx, req, privRoot, deviceDropIn, rollbackPrivCurrent)
 }
 
-func validateAddonSystemdInstallRequest(req AddonSystemdInstallRequest) error {
+// validateAddonSystemdInstallRequest validates the request and returns its
+// declared devices, sorted, de-duplicated and checked against the allowlist.
+func validateAddonSystemdInstallRequest(req AddonSystemdInstallRequest) ([]string, error) {
 	if len(req.Units) == 0 {
-		return ErrAddonSystemdNoUnits
+		return nil, ErrAddonSystemdNoUnits
 	}
 	if !safeAddonSegment(req.AddonID) {
-		return fmt.Errorf("%w: addon_id %q", ErrAddonUnsafePath, req.AddonID)
+		return nil, fmt.Errorf("%w: addon_id %q", ErrAddonUnsafePath, req.AddonID)
 	}
 	enable := strings.TrimSpace(req.Enable)
 	if enable != "" && !containsString(req.Units, enable) {
-		return fmt.Errorf("%w: %q", ErrAddonSystemdEnableNotListed, enable)
+		return nil, fmt.Errorf("%w: %q", ErrAddonSystemdEnableNotListed, enable)
 	}
 	for _, name := range req.Units {
 		if err := validateAddonUnitName(name); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if !safeAddonSegment(req.Version) {
-		return fmt.Errorf("%w: version %q", ErrAddonUnsafePath, req.Version)
+		return nil, fmt.Errorf("%w: version %q", ErrAddonUnsafePath, req.Version)
 	}
 	if !safeAddonSegment(req.BinaryName) {
-		return fmt.Errorf("%w: binary %q", ErrAddonUnsafePath, req.BinaryName)
+		return nil, fmt.Errorf("%w: binary %q", ErrAddonUnsafePath, req.BinaryName)
 	}
 	if strings.TrimSpace(req.Signature) == "" {
-		return ErrAddonSignatureRequired
+		return nil, ErrAddonSignatureRequired
 	}
 	devices, err := normalizeAddonDevices(req.Devices)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if len(devices) > 0 && enable == "" {
-		return fmt.Errorf("%w: no unit is enabled to receive them", ErrAddonDevicesNeedSystemd)
+		return nil, fmt.Errorf("%w: no unit is enabled to receive them", ErrAddonDevicesNeedSystemd)
 	}
-	return nil
+	return devices, nil
 }
 
 func readVerifiedAddonArtifact(req AddonSystemdInstallRequest) ([]byte, string, error) {
@@ -495,13 +502,13 @@ type privilegedUnitPayload struct {
 	data []byte
 }
 
-func (h systemHost) installMaterializedAddonUnits(ctx context.Context, req AddonSystemdInstallRequest, privRoot string, rollbackPrivCurrent func()) error {
+func (h systemHost) installMaterializedAddonUnits(ctx context.Context, req AddonSystemdInstallRequest, privRoot, deviceDropIn string, rollbackPrivCurrent func()) error {
 	enable := strings.TrimSpace(req.Enable)
 	staged, timerService, err := h.loadPrivilegedUnitPayloads(ctx, req, privRoot, enable, rollbackPrivCurrent)
 	if err != nil {
 		return err
 	}
-	return h.commitPrivilegedUnitInstall(ctx, req, enable, staged, timerService, rollbackPrivCurrent)
+	return h.commitPrivilegedUnitInstall(ctx, req, enable, staged, timerService, deviceDropIn, rollbackPrivCurrent)
 }
 
 // loadPrivilegedUnitPayloads reads the bundle's verified unit files and, for an
@@ -563,7 +570,7 @@ func (h systemHost) loadPrivilegedUnitPayloads(ctx context.Context, req AddonSys
 	return staged, timerService, nil
 }
 
-func (h systemHost) commitPrivilegedUnitInstall(ctx context.Context, req AddonSystemdInstallRequest, enable string, staged []privilegedUnitPayload, timerService string, rollbackPrivCurrent func()) error {
+func (h systemHost) commitPrivilegedUnitInstall(ctx context.Context, req AddonSystemdInstallRequest, enable string, staged []privilegedUnitPayload, timerService, deviceDropIn string, rollbackPrivCurrent func()) error {
 	type unitSnapshot struct {
 		name    string
 		existed bool
@@ -645,7 +652,7 @@ func (h systemHost) commitPrivilegedUnitInstall(ctx context.Context, req AddonSy
 			return err
 		}
 	}
-	if err := h.syncSystemdDeviceDropIns(deviceGrantUnit(enable, timerService), staged, req.Devices, snapshotUnitDropIns); err != nil {
+	if err := h.syncSystemdDeviceDropIns(deviceGrantUnit(enable, timerService), staged, deviceDropIn, snapshotUnitDropIns); err != nil {
 		cleanup()
 		return err
 	}
@@ -1206,16 +1213,26 @@ func installStagedAddonSystemdUnitsViaUpdater(ctx context.Context, req AddonSyst
 		return err
 	}
 
+	updaterPath, err := ValidatedPrivilegedAgentUpdaterPath()
+	if err != nil {
+		return fmt.Errorf("locate agent updater for systemd install: %w", err)
+	}
+	return runSystemdInstallViaUpdater(ctx, req, defaultSystemdUnitDir, updaterPath)
+}
+
+// runSystemdInstallViaUpdater checks for a pending device withdrawal before
+// the updater's general flag support, so a withdrawal an older updater cannot
+// perform is retried rather than refused permanently for another flag.
+func runSystemdInstallViaUpdater(ctx context.Context, req AddonSystemdInstallRequest, unitDir, updaterPath string) error {
 	cmd, err := systemdInstallUpdaterArgs(req)
 	if err != nil {
 		return err
 	}
-	updaterPath, err := ValidatedPrivilegedAgentUpdaterPath(cmd.flags...)
-	if err != nil {
-		return fmt.Errorf("locate agent updater for systemd install: %w", err)
-	}
-	if err := requireDeviceWithdrawal(&cmd, req, defaultSystemdUnitDir, updaterPath); err != nil {
+	if err := requireDeviceWithdrawal(&cmd, req, unitDir, updaterPath); err != nil {
 		return err
+	}
+	if err := validateAgentUpdaterSupportsFlags(updaterPath, cmd.flags...); err != nil {
+		return fmt.Errorf("locate agent updater for systemd install: %w", err)
 	}
 
 	if err := runAgentUpdaterCommand(ctx, updaterPath, cmd.args...); err != nil {

@@ -394,8 +394,12 @@ func TestLocalAddonOverrideKeepsDownloadRequestForThePushedArtifact(t *testing.T
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			got := tc.override.mergeOnto(base)
-			if kept := got.GetDownloadUrl() != "" && got.GetDownloadToken() != ""; kept != tc.keep {
-				t.Fatalf("download request kept = %v, want %v", kept, tc.keep)
+			wantURL, wantToken := "", ""
+			if tc.keep {
+				wantURL, wantToken = base.GetDownloadUrl(), base.GetDownloadToken()
+			}
+			if got.GetDownloadUrl() != wantURL || got.GetDownloadToken() != wantToken {
+				t.Fatalf("download request = (%q, %q), want (%q, %q)", got.GetDownloadUrl(), got.GetDownloadToken(), wantURL, wantToken)
 			}
 		})
 	}
@@ -440,6 +444,49 @@ func TestFailedSystemdInstallLeavesNoActivationRecord(t *testing.T) {
 	}
 	if systemdAddonActivationCurrent(versionDir, version, "serviceradar-ref", sha, "", "", []string{testDeviceUnit}, nil) {
 		t.Fatal("the previous activation record survived a failed install that changed the grant")
+	}
+}
+
+// A refused device grant leaves the installed artifact in place: a
+// same-version replacement declaring a device whose required group is missing
+// must not publish its binary where the running unit would execute it.
+func TestRefusedDeviceGrantKeepsTheInstalledArtifact(t *testing.T) {
+	fixture := newDeviceInstallFixture(t)
+	install := func(binary string, devices ...string) error {
+		units := map[string][]byte{testDeviceUnit: []byte("[Service]\nExecStart=/bin/true\n")}
+		artifact, sha, sig, key := createTestSignedAddonTarball(t, "serviceradar-ref", map[string][]byte{
+			testDeviceUnit:     units[testDeviceUnit],
+			"serviceradar-ref": []byte(binary),
+		})
+		return fixture.host.installUnits(context.Background(), AddonSystemdInstallRequest{
+			RuntimeRoot:      fixture.root,
+			PrivilegedRoot:   filepath.Join(fixture.root, "privileged"),
+			AddonID:          "ref",
+			Version:          "1.0.0",
+			BinaryName:       "serviceradar-ref",
+			ArtifactPath:     artifact,
+			ArtifactSHA256:   sha,
+			Signature:        sig,
+			SigningPublicKey: key,
+			Units:            []string{testDeviceUnit},
+			Enable:           testDeviceUnit,
+			Devices:          devices,
+		})
+	}
+
+	const installed = "#!/bin/sh\necho installed\n"
+	if err := install(installed); err != nil {
+		t.Fatalf("install: %v", err)
+	}
+	if err := install("#!/bin/sh\necho replacement\n", testTPMDevice); !errors.Is(err, ErrAddonDeviceGroupMissing) {
+		t.Fatalf("replacement = %v, want the missing tss group refused", err)
+	}
+	got, err := os.ReadFile(filepath.Join(fixture.root, "privileged", "ref", addonCurrentLink, "serviceradar-ref"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != installed {
+		t.Fatalf("current binary = %q, want the installed one kept", got)
 	}
 }
 

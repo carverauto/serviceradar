@@ -87,7 +87,7 @@ Implementation details:
   moving a timer to another service, withdraws the former grant. When a unit of the bundle still
   carries the drop-in, the agent passes an empty `--addon-devices` even if nothing is declared. A
   drop-in the agent cannot look up (any error other than not-found) counts as present. An updater
-  that predates the flag fails that install with a retryable error instead of leaving the old
+  that predates the flag, whatever other flags it lacks, fails that install with a retryable error instead of leaving the old
   grant in place, so the same config version completes the withdrawal once the updater is
   replaced. Each changed drop-in directory is
   snapshotted and rolled back with the unit when activation fails. A running invocation of the
@@ -111,6 +111,9 @@ Implementation details:
   `DevicePolicy=closed` on units that predate this field.
 - Only a systemd unit can be granted a device. An add-on with another supervision model that
   declares one is refused before its artifact is fetched.
+- The updater resolves the grant, including the group lookups, before it publishes the verified
+  artifact, so a refused or retried grant leaves the installed binary and units untouched, even
+  for a same-version replacement.
 - Refusals are permanent install errors: the agent records them and does not retry until the
   assignment changes. A recorded refusal is cleared when the assignment is disabled or corrected
   to a compiled-in capability, so the agent stops reporting it.

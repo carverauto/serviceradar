@@ -240,18 +240,13 @@ func writeExecutableScript(t *testing.T, body string) string {
 }
 
 // Withdrawing the last device from a unit that still carries a device drop-in
-// requires an updater that can remove it: one that predates --addon-devices
-// refuses the install, while a unit that never had a grant still installs
-// through it.
+// requires an updater that can remove it. An updater that predates
+// --addon-devices, even one missing other install flags too, gets a retryable
+// refusal, so the same config completes the withdrawal once the updater is
+// replaced; a unit that never had a grant still installs through it.
 func TestDeviceWithdrawalNeedsADeviceAwareUpdater(t *testing.T) {
-	var legacy strings.Builder
-	for _, line := range strings.Split(realUpdaterUsage(), "\n") {
-		if fields := strings.Fields(line); len(fields) > 0 && fields[0] == "-"+updaterflags.AddonDevices {
-			continue
-		}
-		legacy.WriteString(line + "\n")
-	}
-	legacyUpdater := writeUpdaterHelpScript(t, legacy.String())
+	legacyUpdater := writeUpdaterHelpScript(t, usageWithout(updaterflags.AddonDevices))
+	olderUpdater := writeUpdaterHelpScript(t, usageWithout(updaterflags.AddonDevices, updaterflags.AddonBinary))
 	currentUpdater := writeUpdaterHelpScript(t, realUpdaterUsage())
 
 	unitDir := t.TempDir()
@@ -260,19 +255,12 @@ func TestDeviceWithdrawalNeedsADeviceAwareUpdater(t *testing.T) {
 		AddonID: "ref", Version: "2.0.0", BinaryName: "serviceradar-ref",
 		ArtifactSHA256: "ab", Signature: "sig", Units: []string{unit}, Enable: unit,
 	}
-	withdraw := func(updater string) ([]string, error) {
-		cmd, err := systemdInstallUpdaterArgs(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := requireDeviceWithdrawal(&cmd, req, unitDir, updater); err != nil {
-			return nil, err
-		}
-		return cmd.args, nil
+	install := func(updater string) error {
+		return runSystemdInstallViaUpdater(context.Background(), req, unitDir, updater)
 	}
 
-	if args, err := withdraw(legacyUpdater); err != nil || slices.Contains(args, "--"+updaterflags.AddonDevices) {
-		t.Fatalf("a unit without a device grant must install through a legacy updater unchanged: %v %v", args, err)
+	if err := install(legacyUpdater); err != nil {
+		t.Fatalf("a unit without a device grant must install through a legacy updater: %v", err)
 	}
 
 	dropInDir := filepath.Join(unitDir, unit+".d")
@@ -282,18 +270,37 @@ func TestDeviceWithdrawalNeedsADeviceAwareUpdater(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dropInDir, "51-serviceradar-devices.conf"), []byte("[Service]\nDevicePolicy=closed\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	_, err := withdraw(legacyUpdater)
-	if !errors.Is(err, ErrAddonDeviceWithdrawalNeedsUpdater) || IsPermanentAddonInstallError(err) {
-		t.Fatalf("legacy updater withdrawal = %v, want a retryable refusal", err)
+	for name, updater := range map[string]string{"legacy": legacyUpdater, "older": olderUpdater} {
+		err := install(updater)
+		if !errors.Is(err, ErrAddonDeviceWithdrawalNeedsUpdater) || IsPermanentAddonInstallError(err) {
+			t.Fatalf("%s updater withdrawal = %v, want a retryable refusal", name, err)
+		}
 	}
 
-	args, err := withdraw(currentUpdater)
-	if err != nil {
+	if err := install(currentUpdater); err != nil {
 		t.Fatalf("device-aware updater refused the withdrawal: %v", err)
 	}
-	if i := slices.Index(args, "--"+updaterflags.AddonDevices); i < 0 || i+1 >= len(args) || args[i+1] != "" {
-		t.Fatalf("withdrawal args = %v, want an empty --%s", args, updaterflags.AddonDevices)
+	cmd, err := systemdInstallUpdaterArgs(req)
+	if err != nil {
+		t.Fatal(err)
 	}
+	if err := requireDeviceWithdrawal(&cmd, req, unitDir, currentUpdater); err != nil {
+		t.Fatal(err)
+	}
+	if i := slices.Index(cmd.args, "--"+updaterflags.AddonDevices); i < 0 || i+1 >= len(cmd.args) || cmd.args[i+1] != "" {
+		t.Fatalf("withdrawal args = %v, want an empty --%s", cmd.args, updaterflags.AddonDevices)
+	}
+}
+
+func usageWithout(flags ...string) string {
+	var usage strings.Builder
+	for _, line := range strings.Split(realUpdaterUsage(), "\n") {
+		if fields := strings.Fields(line); len(fields) > 0 && slices.Contains(flags, strings.TrimPrefix(fields[0], "-")) {
+			continue
+		}
+		usage.WriteString(line + "\n")
+	}
+	return usage.String()
 }
 
 // A drop-in directory the agent cannot read hides whether a grant exists, so
@@ -302,14 +309,7 @@ func TestUnreadableDeviceGrantIsNotTreatedAsAbsent(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root reads any directory")
 	}
-	var legacy strings.Builder
-	for _, line := range strings.Split(realUpdaterUsage(), "\n") {
-		if fields := strings.Fields(line); len(fields) > 0 && fields[0] == "-"+updaterflags.AddonDevices {
-			continue
-		}
-		legacy.WriteString(line + "\n")
-	}
-	legacyUpdater := writeUpdaterHelpScript(t, legacy.String())
+	legacyUpdater := writeUpdaterHelpScript(t, usageWithout(updaterflags.AddonDevices))
 
 	unitDir := t.TempDir()
 	const unit = "serviceradar-ref.service"
