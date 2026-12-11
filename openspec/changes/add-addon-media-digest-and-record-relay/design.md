@@ -18,17 +18,12 @@ and AVCC, B-frames) live in `go/pkg/agent/testdata/media_digest/`.
 ### D2. Feed semantics
 `StreamMediaDigests(stream MediaDigestFrame) returns (stream MediaDigestAck)`. The agent is the
 client and the producer, as with `StreamMetricFeed`.
-- **Frames.** Each frame carries a batch of entries: `camera_source_id`, `stream_profile_id`,
-  `relay_session_id`, `pts`, `codec` and `digest`.
+- **Frames.** Each frame batches entries defined in the
+  [add-on protobuf contract](../../../proto/agent/addon/v1/addon.proto).
 - **Flow control.** The agent bounds the unacked frames per add-on. On overflow it drops entries
   and sends a `gap` entry with the count per stream instead. It never blocks or slows the relay.
 - **Session events.** Relay session start and stop are sent as entries too, so a consumer can
   tell a stream ending from a stream being lost.
-- **Wire shape.** A `MediaDigestEntry` has a `kind`: `ACCESS_UNIT` (with `pts`, `codec` and the
-  32-byte `digest`), `GAP` (with `dropped_count`), `SESSION_START` or `SESSION_STOP`. Every kind
-  carries the stream identifiers. `pts` uses the units of the relay's `MediaChunk.pts`, and
-  `codec` is the relay codec name (`h264` or `h265`). Frames have a `frame_id` that increases
-  within one call, and `MediaDigestAck.acked_frame_id` acknowledges cumulatively.
 
 ### D3. Record relay semantics
 `RelayRecords(stream RecordRelayAck) returns (stream AddonRecordFrame)`, shaped like `RelayOtlp`.
@@ -44,9 +39,9 @@ client and the producer, as with `StreamMetricFeed`.
 - **Grant.** A standing grant for the `serviceradar.addon.record` package controls access.
 - **Projection.** Core's projector publishes the payload bytes unmodified to
   `addons.records.<addon_id>.v1`. It adds headers for agent ID, add-on ID, add-on version and
-  instance, and sets `Nats-Msg-Id` to `<addon_id>:<agent_id>:<instance>:<seq>`. The instance is
-  only unique per agent: sidecar add-ons use the add-on ID as their assignment ID on every agent,
-  so without the agent ID JetStream would deduplicate two agents' records with the same seq.
+  instance. The [record relay requirement](specs/native-addon-data-capabilities/spec.md#requirement-record-relay-capability)
+  defines the publication key. Sidecars can share an assignment ID across agents, so the key
+  includes the agent ID to keep JetStream from deduplicating distinct records with the same seq.
 - **Stream.** `ADDON_RECORDS` is core-owned, with file storage, a 7-day default `max_age`, and a
   finite `max_bytes` counted in the render-time budget.
 

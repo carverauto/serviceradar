@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Media digest feed capability
-The agent SHALL compute a `sr-au-v1` digest of each access unit passing through the shared camera relay uploader. This covers sources from both native readers and Wasm streaming plugins. The agent SHALL stream the digests to every add-on that advertises `media-digest-feed:v1`, using `StreamMediaDigests`. Each entry MUST carry the camera source, stream profile, relay session, PTS, codec and digest. The feed MUST NOT include media bytes.
+The agent SHALL compute a `sr-au-v1` digest of each access unit passing through the shared camera relay uploader. This covers sources from both native readers and Wasm streaming plugins. The agent SHALL stream the digests to every add-on that advertises `media-digest-feed:v1`, using `StreamMediaDigests`. Every entry MUST identify its camera source, stream profile and relay session. Access-unit entries MUST also carry the PTS, codec and digest. The feed MUST NOT include media bytes.
 
 #### Scenario: Add-on subscribed
 - **WHEN** an add-on advertising `media-digest-feed:v1` is running while 50 streams are relayed
