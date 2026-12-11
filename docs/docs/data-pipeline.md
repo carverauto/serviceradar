@@ -111,9 +111,7 @@ duplicate window. The stream retains records for up to seven days and evicts
 the oldest records when it reaches its size cap. See the
 [Helm configuration](./helm-configuration.md) for sizing.
 
-For deployments with the core-owned `ADDON_RECORDS` stream, native add-on
-records (`record-relay:v1`) are available on `addons.records.<addon_id>.v1`.
-The Helm chart grants external consumers access through
+The Helm chart grants external consumers access to `ADDON_RECORDS` through
 `addonRecords.consumers`. By default, the chart denies built-in static NATS
 users from publishing JetStream requests that directly address the add-on
 record streams or publishing returns. Core, the operator tools pod and the
