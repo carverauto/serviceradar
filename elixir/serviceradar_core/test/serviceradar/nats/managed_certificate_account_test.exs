@@ -221,13 +221,13 @@ defmodule ServiceRadar.NATS.ManagedCertificateAccountTest do
     assert Enum.sort(Map.keys(session)) == [:expires_at, :fingerprint]
   end
 
-  test "managed wildcard grants exclude only reachable recording subjects" do
+  test "managed wildcard grants protect live recordings and pull deliveries" do
     Application.put_env(:serviceradar, :nats_account_name, "EDGE")
     inbox = "_INBOX.serviceradar-integrity-forwarder.>"
 
     for {pattern, expected} <- [
           {">", ["camera.recording.>", inbox]},
-          {"_INBOX.>", [inbox]},
+          {"_INBOX.>", ["camera.recording.>", inbox]},
           {"*.recording.*.v1", ["camera.recording.>"]}
         ] do
       allowed = authorize_request("EDGE", subscription: pattern)

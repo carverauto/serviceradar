@@ -337,16 +337,19 @@ defmodule ServiceRadar.NATS.ManagedCertificateAuthorization do
   # Admission and the active-session scan both call decision/3. Changing the
   # effective deny list changes the grant digest and forces stale grants to refresh.
   defp restrict_recording_reads(permissions) do
+    recordings = "camera.recording.>"
+    forwarder_inbox = "_INBOX.serviceradar-integrity-forwarder.>"
+
     excluded =
-      Enum.filter(
-        ["camera.recording.>", "_INBOX.serviceradar-integrity-forwarder.>"],
-        fn subject ->
-          Enum.any?(
-            permissions.subscribe,
-            &ServiceRadar.EventWriter.Config.nats_filters_intersect?(&1, subject)
-          )
-        end
-      )
+      Enum.filter([recordings, forwarder_inbox], fn subject ->
+        Enum.any?(
+          permissions.subscribe,
+          &ServiceRadar.EventWriter.Config.nats_filters_intersect?(&1, subject)
+        )
+      end)
+
+    # Pull deliveries can carry the original subject to an inbox subscriber.
+    excluded = if excluded == [forwarder_inbox], do: [recordings, forwarder_inbox], else: excluded
 
     case excluded do
       [] -> permissions

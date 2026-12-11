@@ -98,11 +98,14 @@ both NATS patterns in the two-element list it is given: `>` matches the rest,
   {{- /* Wildcard gateway and general reply subscriptions must not observe
          live recordings or replies addressed to the scoped reader. */ -}}
   {{- $sub := default (dict) $user.subscribe -}}
+  {{- $recordings := "camera.recording.>" -}}
+  {{- $forwarderInbox := "_INBOX.serviceradar-integrity-forwarder.>" -}}
   {{- range $allow := default (list) $sub.allow -}}
-    {{- range $subject := list "camera.recording.>" "_INBOX.serviceradar-integrity-forwarder.>" -}}
-      {{- if include "serviceradar.natsSubjectsIntersect" (list (toString $allow) $subject) -}}
-        {{- $_ := set $sub "deny" (uniq (append (default (list) $sub.deny) $subject)) -}}
-      {{- end -}}
+    {{- /* Pull deliveries can carry the original subject to an inbox subscriber. */ -}}
+    {{- if include "serviceradar.natsSubjectsIntersect" (list (toString $allow) $forwarderInbox) -}}
+      {{- $_ := set $sub "deny" (uniq (concat (default (list) $sub.deny) (list $recordings $forwarderInbox))) -}}
+    {{- else if include "serviceradar.natsSubjectsIntersect" (list (toString $allow) $recordings) -}}
+      {{- $_ := set $sub "deny" (uniq (append (default (list) $sub.deny) $recordings)) -}}
     {{- end -}}
   {{- end -}}
   {{- $publish := default (dict) $user.publish -}}

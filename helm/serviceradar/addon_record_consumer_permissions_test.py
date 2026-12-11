@@ -13,6 +13,7 @@ import unittest
 from nats_static_user_permissions_test import (
     ADDON_STREAM_ACCESS,
     chart_subject,
+    covers,
     index_users_by_subject,
     may,
     may_publish,
@@ -62,6 +63,13 @@ class ConsumerEntryTest(unittest.TestCase):
             for denied in ("$SYS.example", "flow.attributed.example", "flow.host-slice.example"):
                 self.assertFalse(may(gateway, "subscribe", denied))
             inbox = "_INBOX.serviceradar-integrity-forwarder.reply"
+            collector = users[chart_subject("serviceradar-log-collector")]
+            self.assertTrue(may(collector, "subscribe", "_INBOX.example.reply"))
+            # A JetStream pull can deliver a recording subject to an inbox subscription.
+            self.assertTrue(any(
+                covers(pattern, "camera.recording.blocks.v1")
+                for pattern in collector["subscribe"]["deny"]
+            ))
             for subject, user in users.items():
                 self.assertEqual(subject == identity, may(user, "subscribe", inbox), subject)
                 self.assertFalse(may(user, "subscribe", "camera.recording.blocks.v1"), subject)
