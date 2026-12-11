@@ -92,6 +92,7 @@ func run(args []string) error {
 			Enable:            opts.AddonSystemdEnable,
 			Resources:         resources,
 			Capabilities:      splitCommaList(opts.AddonCapabilities),
+			Devices:           splitCommaList(opts.AddonDevices),
 			RunTimerNow:       opts.AddonSystemdRunTimerNow,
 			StateSnapshotPath: opts.AddonStateSnapshot,
 		})

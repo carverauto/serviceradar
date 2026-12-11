@@ -924,6 +924,7 @@ defmodule Monitoring.AddonAssignmentConfig do
   field :download_url, 16, type: :string, json_name: "downloadUrl"
   field :download_token, 17, type: :string, json_name: "downloadToken"
   field :resources, 18, type: Monitoring.AddonResources
+  field :devices, 19, repeated: true, type: :string
 end
 
 defmodule Monitoring.AddonResources do

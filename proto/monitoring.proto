@@ -663,6 +663,13 @@ message AddonAssignmentConfig {
   // systemd unit directives for systemd-service). Absent/zero means unbounded,
   // which is only acceptable for trivial control-only add-ons.
   AddonResources resources = 18;
+
+  // Host devices the manifest declares under `requires.devices`, e.g.
+  // ["/dev/tpmrm0"]. The agent grants only allowlisted devices, and only to a
+  // systemd-supervised add-on (DeviceAllow= and supplementary groups); it
+  // refuses to activate an add-on that declares any other device. Empty means
+  // the agent grants no device.
+  repeated string devices = 19;
 }
 
 // AddonResources are the per-add-on resource limits the agent supervisor applies

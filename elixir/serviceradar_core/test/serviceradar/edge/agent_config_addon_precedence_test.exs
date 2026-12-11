@@ -228,6 +228,42 @@ defmodule ServiceRadar.Edge.AgentConfigAddonPrecedenceTest do
     end)
   end
 
+  test "manifest-declared devices reach the agent's assignment" do
+    declared =
+      assignment_with_package(
+        source: :manual,
+        addon_id: "ref-device",
+        version: "1.0.0",
+        supervision: :systemd_service,
+        devices: ["/dev/tpmrm0", " ", "/run/pcscd/pcscd.comm"],
+        updated_at: ~U[2026-07-10 00:00:00.000000Z]
+      )
+
+    profile = %{os: "linux", arch: "amd64", version: "1.5.0", capabilities: []}
+
+    assert [%{addon_id: "ref-device"} = compiled] =
+             AgentConfigGenerator.compile_deliverable_addon_assignments([declared], profile)
+
+    response =
+      AgentConfigGenerator.to_proto_response(%{
+        config_version: "v-test",
+        config_timestamp: 1_700_000_000,
+        heartbeat_interval_sec: 30,
+        config_poll_interval_sec: 300,
+        checks: [],
+        plugins: [],
+        plugin_engine_limits: %{},
+        config_json: <<>>,
+        sysmon_config: nil,
+        snmp_config: nil,
+        visibility_config: nil,
+        addons: [compiled]
+      })
+
+    assert [%Monitoring.AddonAssignmentConfig{devices: ["/dev/tpmrm0", "/run/pcscd/pcscd.comm"]}] =
+             response.addons
+  end
+
   defp assignment_with_package(opts) do
     addon_id = Keyword.fetch!(opts, :addon_id)
     version = Keyword.fetch!(opts, :version)
@@ -237,6 +273,12 @@ defmodule ServiceRadar.Edge.AgentConfigAddonPrecedenceTest do
       case Keyword.get(opts, :base_agent) do
         nil -> %{"platforms" => ["linux"]}
         base_agent -> %{"platforms" => ["linux"], "base_agent" => base_agent}
+      end
+
+    requires =
+      case Keyword.get(opts, :devices) do
+        nil -> requires
+        devices -> Map.put(requires, "devices", devices)
       end
 
     pkg = %AddonPackage{

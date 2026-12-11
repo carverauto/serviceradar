@@ -1071,7 +1071,8 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
       # nil for required (config-declared) add-ons, which have no assignment row.
       assignment_id: Keyword.get(opts, :assignment_id),
       capabilities: effective_addon_capabilities(package),
-      os_capabilities: addon_os_capabilities(package),
+      os_capabilities: addon_requires_strings(package, :os_capabilities),
+      devices: addon_requires_strings(package, :devices),
       resources: normalize_map(package.resources),
       delivery: package.delivery,
       supervision: package.supervision,
@@ -1331,11 +1332,13 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
     end
   end
 
-  # Linux file capabilities the manifest declares under `requires.os_capabilities`.
-  # The agent applies these to the staged pushed-artifact binary via the root-owned
-  # agent-updater (setcap). Accepts string or atom keys and drops blanks.
-  defp addon_os_capabilities(%AddonPackage{requires: requires}) when is_map(requires) do
-    case requires["os_capabilities"] || requires[:os_capabilities] do
+  # A string list the manifest declares under `requires`: `os_capabilities`, the
+  # Linux file capabilities the root-owned agent-updater applies to the staged
+  # binary, or `devices`, the host devices it grants to a systemd unit. The agent
+  # enforces its own allowlists for both. Accepts string or atom keys and drops
+  # blanks.
+  defp addon_requires_strings(%AddonPackage{requires: requires}, key) when is_map(requires) do
+    case requires[Atom.to_string(key)] || requires[key] do
       list when is_list(list) ->
         list
         |> Enum.map(&to_string/1)
@@ -1347,7 +1350,7 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
     end
   end
 
-  defp addon_os_capabilities(_), do: []
+  defp addon_requires_strings(_package, _key), do: []
 
   defp addon_binary_path(%AddonPackage{binary: binary, install_path: install_path})
        when is_binary(binary) and binary != "" do
@@ -3551,6 +3554,7 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
           config_json: encode_json(params),
           capabilities: addon[:capabilities] || [],
           os_capabilities: addon[:os_capabilities] || [],
+          devices: addon[:devices] || [],
           delivery: assignment_enum_string(addon[:delivery]),
           supervision: assignment_enum_string(addon[:supervision]),
           artifact_object_key: assignment_string(addon[:artifact_object_key]),

@@ -4235,7 +4235,13 @@ type AddonAssignmentConfig struct {
 	// supervisor enforces on the add-on subprocess (cgroup v2 for agent-sidecar,
 	// systemd unit directives for systemd-service). Absent/zero means unbounded,
 	// which is only acceptable for trivial control-only add-ons.
-	Resources     *AddonResources `protobuf:"bytes,18,opt,name=resources,proto3" json:"resources,omitempty"`
+	Resources *AddonResources `protobuf:"bytes,18,opt,name=resources,proto3" json:"resources,omitempty"`
+	// Host devices the manifest declares under `requires.devices`, e.g.
+	// ["/dev/tpmrm0"]. The agent grants only allowlisted devices, and only to a
+	// systemd-supervised add-on (DeviceAllow= and supplementary groups); it
+	// refuses to activate an add-on that declares any other device. Empty means
+	// the agent grants no device.
+	Devices       []string `protobuf:"bytes,19,rep,name=devices,proto3" json:"devices,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -4392,6 +4398,13 @@ func (x *AddonAssignmentConfig) GetDownloadToken() string {
 func (x *AddonAssignmentConfig) GetResources() *AddonResources {
 	if x != nil {
 		return x.Resources
+	}
+	return nil
+}
+
+func (x *AddonAssignmentConfig) GetDevices() []string {
+	if x != nil {
+		return x.Devices
 	}
 	return nil
 }
@@ -10689,7 +10702,7 @@ const file_monitoring_proto_rawDesc = "" +
 	"\vcontract_id\x18\x01 \x01(\tR\n" +
 	"contractId\x12)\n" +
 	"\x10contract_version\x18\x02 \x01(\rR\x0fcontractVersion\x123\n" +
-	"\x15production_capability\x18\x03 \x01(\fR\x14productionCapability\"\x91\x05\n" +
+	"\x15production_capability\x18\x03 \x01(\fR\x14productionCapability\"\xab\x05\n" +
 	"\x15AddonAssignmentConfig\x12\x19\n" +
 	"\baddon_id\x18\x01 \x01(\tR\aaddonId\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\tR\aversion\x12\x18\n" +
@@ -10712,7 +10725,8 @@ const file_monitoring_proto_rawDesc = "" +
 	"\x0fos_capabilities\x18\x0f \x03(\tR\x0eosCapabilities\x12!\n" +
 	"\fdownload_url\x18\x10 \x01(\tR\vdownloadUrl\x12%\n" +
 	"\x0edownload_token\x18\x11 \x01(\tR\rdownloadToken\x128\n" +
-	"\tresources\x18\x12 \x01(\v2\x1a.monitoring.AddonResourcesR\tresources\"\xc1\x01\n" +
+	"\tresources\x18\x12 \x01(\v2\x1a.monitoring.AddonResourcesR\tresources\x12\x18\n" +
+	"\adevices\x18\x13 \x03(\tR\adevices\"\xc1\x01\n" +
 	"\x0eAddonResources\x12&\n" +
 	"\x0fcpu_max_percent\x18\x01 \x01(\x01R\rcpuMaxPercent\x12(\n" +
 	"\x10memory_max_bytes\x18\x02 \x01(\x03R\x0ememoryMaxBytes\x12*\n" +

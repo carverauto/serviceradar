@@ -64,6 +64,9 @@ type systemHost struct {
 	chconPath     string
 	setcapPath    string
 	unitDir       string
+	// groupExists reports whether a group exists on the host; device grants
+	// name supplementary groups that systemd refuses to start without.
+	groupExists func(name string) bool
 }
 
 // trustedSystemHost is the production host: the fixed system tool paths and
@@ -74,6 +77,7 @@ func trustedSystemHost() systemHost {
 		chconPath:     trustedChconPath,
 		setcapPath:    trustedSetcapPath,
 		unitDir:       defaultSystemdUnitDir,
+		groupExists:   hostGroupExists,
 	}
 }
 
@@ -165,6 +169,9 @@ func IsPermanentAddonInstallError(err error) bool {
 		errors.Is(err, ErrAddonSystemdSliceUnsafe),
 		errors.Is(err, ErrAddonPrivilegedRootUnsafe),
 		errors.Is(err, ErrAddonCapabilityUnsafe),
+		errors.Is(err, ErrAddonDeviceNotAllowed),
+		errors.Is(err, ErrAddonDeviceGroupMissing),
+		errors.Is(err, ErrAddonDevicesNeedSystemd),
 		errors.Is(err, ErrAddonCapabilityBinaryEscape),
 		errors.Is(err, ErrAddonBinaryNotRegular),
 		errors.Is(err, ErrAddonRuntimeConfigAmbiguous):
@@ -190,6 +197,7 @@ type AddonSystemdInstallRequest struct {
 	Enable            string               // the unit to `enable --now` (must be one of Units)
 	Resources         agentaddon.Resources // manifest CPU/memory/task limits applied to Enable via a drop-in
 	Capabilities      []string             // file capabilities applied to the verified privileged binary
+	Devices           []string             // allowlisted devices granted to Enable via a drop-in
 	RunTimerNow       bool                 // clear prior scan failure and queue the newly installed timer service
 	StateSnapshotPath string               // previous state config restored before re-enabling the prior unit
 }
@@ -387,6 +395,12 @@ func validateAddonSystemdInstallRequest(req AddonSystemdInstallRequest) error {
 	if strings.TrimSpace(req.Signature) == "" {
 		return ErrAddonSignatureRequired
 	}
+	if _, err := normalizeAddonDevices(req.Devices); err != nil {
+		return err
+	}
+	if len(req.Devices) > 0 && enable == "" {
+		return fmt.Errorf("%w: no unit is enabled to receive them", ErrAddonDevicesNeedSystemd)
+	}
 	return nil
 }
 
@@ -581,10 +595,10 @@ func (h systemHost) commitPrivilegedUnitInstall(ctx context.Context, req AddonSy
 		}
 	}
 
-	var dropIn *dropInSnapshot
+	var dropIns []dropInSnapshot
 	cleanup := func() {
-		if dropIn != nil {
-			dropIn.restore()
+		for _, snap := range dropIns {
+			snap.restore()
 		}
 		for _, snap := range snapshots {
 			dest := filepath.Join(h.unitDir, snap.name)
@@ -606,14 +620,31 @@ func (h systemHost) commitPrivilegedUnitInstall(ctx context.Context, req AddonSy
 		}
 	}
 
-	if enable != "" && !req.Resources.IsZero() {
-		snap, err := snapshotDropIn(filepath.Join(h.unitDir, enable+".d"))
+	if enable != "" {
+		deviceUnit, err := deviceGrantUnit(enable, staged, req.Units)
 		if err != nil {
 			cleanup()
 			return err
 		}
-		dropIn = &snap
-		if err := h.writeSystemdResourceDropIn(enable, req.Resources); err != nil {
+		dropInUnits := []string{enable}
+		if deviceUnit != enable {
+			dropInUnits = append(dropInUnits, deviceUnit)
+		}
+		for _, unit := range dropInUnits {
+			snap, err := snapshotDropIn(filepath.Join(h.unitDir, unit+".d"))
+			if err != nil {
+				cleanup()
+				return err
+			}
+			dropIns = append(dropIns, snap)
+		}
+		if !req.Resources.IsZero() {
+			if err := h.writeSystemdResourceDropIn(enable, req.Resources); err != nil {
+				cleanup()
+				return err
+			}
+		}
+		if err := h.syncSystemdDeviceDropIn(deviceUnit, req.Devices); err != nil {
 			cleanup()
 			return err
 		}
@@ -653,6 +684,12 @@ func stagedTimerService(path, timer string, units []string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("read staged timer: %w", err)
 	}
+	return timerUnitService(data, timer, units)
+}
+
+// timerUnitService resolves the bundled service a timer unit starts: its
+// Timer.Unit, or the service named after the timer.
+func timerUnitService(data []byte, timer string, units []string) (string, error) {
 	service := strings.TrimSuffix(timer, ".timer") + ".service"
 	section := ""
 	for _, raw := range strings.Split(string(data), "\n") {
@@ -1237,6 +1274,13 @@ func systemdInstallUpdaterArgs(req AddonSystemdInstallRequest) (agentUpdaterArgs
 			return agentUpdaterArgs{}, err
 		}
 		cmd.set(updaterflags.AddonCapabilities, strings.Join(normalized, ","))
+	}
+	if len(req.Devices) > 0 {
+		normalized, err := normalizeAddonDevices(req.Devices)
+		if err != nil {
+			return agentUpdaterArgs{}, err
+		}
+		cmd.set(updaterflags.AddonDevices, strings.Join(normalized, ","))
 	}
 	if req.PrivilegedRoot != "" {
 		cmd.set(updaterflags.PrivilegedRoot, req.PrivilegedRoot)

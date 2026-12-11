@@ -44,6 +44,27 @@ agent renders `DeviceAllow=` and supplementary groups (`tss`, plus the PC/SC gro
 that declares any other device is refused activation. An add-on that declares nothing gets no
 devices.
 
+Implementation details:
+- The field is `requires.devices`, beside `requires.os_capabilities`: both are host requirements,
+  both are stored in the package's existing `requires` map without a migration, and both reach the
+  agent on `AddonAssignmentConfig` (`devices`, field 19).
+- Devices are named by the path the add-on opens: `/dev/tpmrm0`, or `/run/pcscd/pcscd.comm` for
+  PC/SC, which is a socket rather than a device node. The manifest schema only requires absolute
+  paths; the agent owns the allowlist, so there is one copy of it.
+- The root-owned updater writes a drop-in for the unit whose processes open the devices: the
+  enabled service, or for a timer add-on the bundled service the timer starts. It holds
+  `DevicePolicy=closed`, one `DeviceAllow=<node> rw` per device node, and `SupplementaryGroups=`.
+  `tss` is required for the TPM, so a host without it refuses activation. The PC/SC group (`pcscd`) is added only when the
+  host has it, because pcsc-lite usually authorizes clients through polkit instead.
+- The drop-in is rewritten on every install and removed when the manifest stops declaring devices,
+  so withdrawing a device withdraws the grant. It is rolled back with the unit when activation fails.
+- An add-on that declares nothing gets no device drop-in. The agent does not impose
+  `DevicePolicy=closed` on units that predate this field.
+- Only a systemd unit can be granted a device. An add-on with another supervision model that
+  declares one is refused before its artifact is fetched.
+- Refusals are permanent install errors: the agent records them and does not retry until the
+  assignment changes.
+
 ### D5. Consumers
 `addonRecords.consumers` in chart values maps NATS identities to the add-on IDs whose subjects
 they may consume. The chart renders consumer-create grants on `ADDON_RECORDS`, filtered to those

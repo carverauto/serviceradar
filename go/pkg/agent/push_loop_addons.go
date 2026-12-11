@@ -393,6 +393,18 @@ func (p *PushLoop) applyEffectiveAddonAssignmentsWithActivationBlocks(
 			supervision = addonSupervisionAgentSidecar
 		}
 
+		// Only a systemd unit can be granted a device, so an add-on supervised any
+		// other way that declares one is refused rather than started without it.
+		if len(a.GetDevices()) > 0 && classifyAddonSupervision(supervision) != addonDispatchSystemd {
+			p.logger.Warn().
+				Str("addon", a.GetAddonId()).
+				Str("supervision", supervision).
+				Strs("devices", a.GetDevices()).
+				Msg("Add-on declares devices but is not systemd-supervised; assignment not applied")
+			p.recordAddonDeliveryFailure(a, ErrAddonDevicesNeedSystemd, now)
+			continue
+		}
+
 		switch classifyAddonSupervision(supervision) {
 		case addonDispatchSidecar:
 			spec, ok, disposition := p.buildSidecarAddonSpec(ctx, a, delivery, now)
@@ -1092,6 +1104,7 @@ func (p *PushLoop) reconcileStagedSystemdUnits(
 		Enable:            enable,
 		Resources:         addonResourcesFromProto(a.GetResources()),
 		Capabilities:      a.GetOsCapabilities(),
+		Devices:           a.GetDevices(),
 		RunTimerNow:       runTimerNow,
 		StateSnapshotPath: addonStateRollbackPath(runtimeRoot, a.GetAddonId()),
 	}

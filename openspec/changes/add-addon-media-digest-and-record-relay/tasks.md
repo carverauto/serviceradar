@@ -8,7 +8,7 @@
 - [ ] 2.1 `sr-au-v1` digest hook in the shared relay uploader, active only while a subscriber exists; golden vectors
 - [ ] 2.2 Digest feed pump: per-add-on bound, gap entries, session entries, never blocking relaying
 - [ ] 2.3 Record relay pump into the edge spool, with cumulative acks (following the `otlp-relay` pump)
-- [ ] 2.4 Manifest `devices` field with allowlist (`/dev/tpmrm0`, PC/SC); systemd `DeviceAllow=` and supplementary groups; refuse disallowed devices
+- [x] 2.4 Manifest `devices` field with allowlist (`/dev/tpmrm0`, PC/SC); systemd `DeviceAllow=` and supplementary groups; refuse disallowed devices
 
 ## 3. Core and Helm
 - [ ] 3.1 Edge contract catalog entry `serviceradar.addon.record` v1, and a projector publishing to `addons.records.<addon_id>.v1` with headers and `Nats-Msg-Id`
