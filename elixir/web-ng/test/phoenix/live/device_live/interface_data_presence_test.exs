@@ -11,8 +11,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceDataPresenceTest do
 
     @impl true
     def query("in:interfaces" <> _ = query, _opts) do
-      if String.contains?(query, "stats:count()") do
-        {:ok, %{"results" => [%{"interface_count" => 2}]}}
+      # Only a retained interface snapshot exists outside the recent metrics window.
+      if String.contains?(query, "time:") do
+        {:ok, %{"results" => []}}
       else
         {:ok, %{"results" => [%{"if_name" => "eth0", "if_index" => 1}]}}
       end
@@ -143,7 +144,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceDataPresenceTest do
              "No interface metrics available. Favorited interfaces may not have SNMP indices."
   end
 
-  test "inventory rows win over SNMP inference" do
+  test "retained inventory remains visible without recent snapshots or SNMP" do
     {interfaces, error} = InterfaceData.load_interfaces(InventorySRQL, "sr:u6-mesh", %{})
 
     assert is_nil(error)
