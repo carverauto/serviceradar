@@ -92,8 +92,10 @@ record onto `otel.traces.raw`, `logs.otel`, `otel.metrics.raw`, and
 `ServiceRadar.Edge.Projectors.OtlpRelay`.
 
 Core supports the `serviceradar.addon.record` contract. To enable delivery,
-approve `record-relay:v1` for the assignment and run an add-on that advertises
-it on an agent with relay support. Each record an
+approve `record-relay:v1` on the add-on package and run an add-on that
+advertises it on an agent with relay support. The approval belongs to the
+package, not to one assignment: every agent assigned that package receives it.
+Each record an
 add-on relays through `record-relay:v1` is sent as one `AddonRecordV1` record
 from `proto/edge/v1/addon_record.proto`, carrying the add-on ID, version and
 instance the agent ran, the add-on's seq, and the opaque payload. The add-on is
