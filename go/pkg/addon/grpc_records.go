@@ -172,11 +172,8 @@ func (c *grpcClient) StreamMediaDigests(ctx context.Context) (chan<- *addonpb.Me
 
 	frames := make(chan *addonpb.MediaDigestFrame)
 	go func() {
-		if err := sendFrom(streamCtx, frames, stream.Send, stream.CloseSend); err != nil {
-			if streamCtx.Err() == nil {
-				c.emitStreamLoss(ctx, StreamNameMediaDigests, StreamOperationSend, err)
-			}
-			discardUntilDone(ctx, frames)
+		if err := sendFrom(streamCtx, frames, stream.Send, stream.CloseSend); err != nil && streamCtx.Err() == nil {
+			c.emitStreamLoss(ctx, StreamNameMediaDigests, StreamOperationSend, err)
 		}
 	}()
 

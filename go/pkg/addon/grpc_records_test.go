@@ -374,19 +374,7 @@ func expectFinalAckAfterSendFails[F any, A comparable](
 	if extra, ok := <-acks; ok {
 		t.Fatalf("unexpected %v after the final ack", extra)
 	}
-
-	delivered := make(chan struct{})
-	go func() {
-		frames <- frame
-		close(delivered)
-	}()
 	synctest.Wait()
-	select {
-	case <-delivered:
-	default:
-		t.Fatal("send blocked after the stream ended")
-	}
-	close(frames)
 }
 
 func TestStreamMediaDigestsDeliversFinalAckAfterSendFails(t *testing.T) {
@@ -398,6 +386,12 @@ func TestStreamMediaDigestsDeliversFinalAckAfterSendFails(t *testing.T) {
 			t.Fatalf("StreamMediaDigests: %v", err)
 		}
 		expectFinalAckAfterSendFails(t, frames, acks, &addonpb.MediaDigestFrame{FrameId: 5}, uint64(4))
+
+		select {
+		case frames <- &addonpb.MediaDigestFrame{FrameId: 6}:
+			t.Fatal("digest frame handed to a stream that has ended")
+		default:
+		}
 	})
 }
 
@@ -410,6 +404,19 @@ func TestStreamRecordReturnsDeliversFinalAckAfterSendFails(t *testing.T) {
 			t.Fatalf("StreamRecordReturns: %v", err)
 		}
 		expectFinalAckAfterSendFails(t, frames, acks, &addonpb.RecordReturnFrame{ReturnId: "consumer-msg-10"}, "consumer-msg-9")
+
+		delivered := make(chan struct{})
+		go func() {
+			frames <- &addonpb.RecordReturnFrame{ReturnId: "consumer-msg-11"}
+			close(delivered)
+		}()
+		synctest.Wait()
+		select {
+		case <-delivered:
+		default:
+			t.Fatal("return send blocked after the stream ended")
+		}
+		close(frames)
 	})
 }
 
