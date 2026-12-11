@@ -3,12 +3,13 @@ defmodule ServiceRadarWebNGWeb.LogLive.Page do
 
   use ServiceRadarWebNGWeb, :html
 
+  import ServiceRadarWebNGWeb.LogLive.AlertsTable, only: [alerts_table: 1]
+
   import ServiceRadarWebNGWeb.LogLive.Index,
     only: [
       alert_bulk_bar: 1,
       alert_summary: 1,
       alerts_panel_controls: 1,
-      alerts_table: 1,
       event_summary: 1,
       events_panel_controls: 1,
       events_table: 1,
