@@ -91,13 +91,20 @@ record onto `otel.traces.raw`, `logs.otel`, `otel.metrics.raw`, and
 `ServiceRadar.Edge.Projectors.FlowAttribution` and
 `ServiceRadar.Edge.Projectors.OtlpRelay`.
 
-Core supports the `serviceradar.addon.record` contract. The end-to-end path
-requires an agent with the `record-relay:v1` producer. Each record an
-add-on relays through `record-relay:v1` is sent as one `AddonRecordV1` record
+### Native add-on record relay
+
+Core supports the `serviceradar.addon.record` contract. To enable delivery,
+approve `record-relay:v1` on the add-on package and run an add-on that
+advertises it on an agent with relay support. Every agent assigned that package
+receives the approval. A manifest declaration alone leaves the relay disabled.
+
+Each relayed record is sent as one `AddonRecordV1` record
 from `proto/edge/v1/addon_record.proto`, carrying the add-on ID, version and
-instance the agent ran, the add-on's seq, and the opaque payload. The add-on is
-acked only after the record is in the spool. A record the current grant cannot
-carry is held, not dropped: it stays unacked in the add-on's durable spool.
+instance the agent ran, the add-on's seq, and the opaque payload. The instance
+is the assignment ID, with the add-on ID as the fallback when no assignment ID
+is available. The agent acknowledges records cumulatively after appending
+them to its durable edge spool. A record the current grant cannot carry stays
+unacknowledged in the add-on's durable spool.
 Core publishes the payload unmodified on `addons.records.<addon_id>.v1` in the
 core-owned `ADDON_RECORDS` stream, with `Sr-Agent-Id`, `Sr-Addon-Id`,
 `Sr-Addon-Version` and `Sr-Addon-Instance` headers and `Nats-Msg-Id`

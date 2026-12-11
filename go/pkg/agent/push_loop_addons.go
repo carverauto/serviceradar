@@ -633,10 +633,9 @@ func (p *PushLoop) buildSidecarAddonSpec(
 
 	binaryPath, disposition, err := p.deliverAddonArtifact(ctx, a, delivery, now)
 	if err != nil {
-		// Delivery/verification/capability failed (or is in backoff). Reuse the cached
-		// last-known-good spec so a running add-on keeps running exactly as it was rather
-		// than pairing an old binary with new config; with no cached spec the add-on was
-		// not running here, so skip it until delivery succeeds.
+		// Delivery failed or is in backoff. Keep the last-known-good binary and
+		// config, subject to current record-relay
+		// approval. Without a cached spec, skip the add-on until delivery succeeds.
 		cached, hit := p.lastGoodAddonSpec(a.GetAddonId())
 		if !hit {
 			p.logSidecarDeliveryFailure(a, err, disposition,
@@ -648,6 +647,7 @@ func (p *PushLoop) buildSidecarAddonSpec(
 		p.logSidecarDeliveryFailure(a, err, disposition,
 			"Pushed-artifact add-on delivery failed; keeping last-known-good assignment")
 
+		cached.Capabilities = agentaddon.LimitRecordRelay(cached.Capabilities, a.GetCapabilities())
 		return cached, true, disposition
 	}
 
@@ -661,20 +661,21 @@ func (p *PushLoop) buildSidecarAddonSpec(
 	}
 
 	spec := agentaddon.Spec{
-		AssignmentID: a.GetAddonId(),
-		ID:           a.GetAddonId(),
-		Version:      a.GetVersion(),
-		BinaryPath:   binaryPath,
-		Args:         a.GetArgs(),
-		ConfigJSON:   a.GetConfigJson(),
-		Capabilities: a.GetCapabilities(),
-		DownloadURL:  a.GetDownloadUrl(),
-		Resources:    addonResourcesFromProto(a.GetResources()),
-		StateDir:     addonStateDir("", a.GetAddonId()),
+		AssignmentID:   a.GetAddonId(),
+		RecordInstance: a.GetAssignmentId(),
+		ID:             a.GetAddonId(),
+		Version:        a.GetVersion(),
+		BinaryPath:     binaryPath,
+		Args:           a.GetArgs(),
+		ConfigJSON:     a.GetConfigJson(),
+		Capabilities:   a.GetCapabilities(),
+		DownloadURL:    a.GetDownloadUrl(),
+		Resources:      addonResourcesFromProto(a.GetResources()),
+		StateDir:       addonStateDir("", a.GetAddonId()),
 	}
 
 	// Cache the fully verified, freshly staged spec as last-known-good so a later
-	// transient delivery failure can reuse it unchanged.
+	// transient delivery failure can reuse it.
 	if freshlyStaged {
 		p.rememberAddonSpec(spec)
 	}

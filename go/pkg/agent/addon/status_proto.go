@@ -26,7 +26,8 @@ import (
 // entries for the agent capability advertisement. Add-on names are prefixed with
 // "addon:" to distinguish supervised add-ons from native sidecars in the shared
 // status list, and a non-healthy add-on's degradation reason is surfaced through
-// LastError when no other error is present.
+// LastError when no other error is present. An unstarted record relay is
+// always reported, after any other error.
 func ToProtoStatuses(statuses []Status) []*proto.SidecarStatus {
 	if len(statuses) == 0 {
 		return nil
@@ -49,6 +50,12 @@ func ToProtoStatuses(statuses []Status) []*proto.SidecarStatus {
 		}
 		if lastError == "" {
 			lastError = status.ResourceLimitErr
+		}
+		if status.RecordRelayErr != "" {
+			if lastError != "" {
+				lastError += "; "
+			}
+			lastError += status.RecordRelayErr
 		}
 
 		out = append(out, &proto.SidecarStatus{

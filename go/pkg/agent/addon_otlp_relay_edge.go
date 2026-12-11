@@ -17,65 +17,16 @@
 package agent
 
 import (
-	"errors"
+	"cmp"
 	"fmt"
-	"time"
 
 	"github.com/carverauto/serviceradar/go/pkg/edge/edgerecord"
-	"github.com/carverauto/serviceradar/go/pkg/edge/spool"
 	addonpb "github.com/carverauto/serviceradar/proto/agent/addon/v1"
 	edgev1 "github.com/carverauto/serviceradar/proto/edge/v1"
 	gproto "google.golang.org/protobuf/proto"
 )
 
 const otlpRelayDefaultMaxRows = 1024
-
-func bindAddonOtlpRelayEdge(server *Server, p *PushLoop) {
-	if server == nil || p == nil {
-		return
-	}
-
-	server.mu.RLock()
-	deps := server.addonOtlpRelay
-	server.mu.RUnlock()
-
-	if deps == nil {
-		return
-	}
-
-	deps.bindEdge(
-		p.edgeOtlpRelayTarget,
-		func(reason edgeDropReason, count int, err error) {
-			p.dropEdgeMetrics(edgeProducerOtlpRelay, reason, count, err)
-		},
-		func() { p.holdForGrant(edgeProducerOtlpRelay) },
-	)
-}
-
-func (p *PushLoop) edgeOtlpRelayTarget(now time.Time) (edgeMetricsAppender, *edgev1.EdgeSignedCapabilityV1) {
-	if p == nil || p.edgeMetricsSpool == nil {
-		return nil, nil
-	}
-	cap := p.currentEdgeOutputGrant(edgerecord.OtlpRelayContractID, now)
-	if cap == nil {
-		return nil, nil
-	}
-	return p.edgeMetricsSpool, cap
-}
-
-func (p *otlpRelayPump) currentEdgeTarget(now time.Time) (edgeMetricsAppender, *edgev1.EdgeSignedCapabilityV1) {
-	if p == nil || p.edgeTarget == nil {
-		return nil, nil
-	}
-	return p.edgeTarget(now)
-}
-
-func (p *otlpRelayPump) recordEdgeDrop(reason edgeDropReason, count int, err error) {
-	if p == nil || p.recordDrop == nil || count <= 0 {
-		return
-	}
-	p.recordDrop(reason, count, err)
-}
 
 func otlpRelayCapabilityMaxRows(capability *edgev1.EdgeSignedCapabilityV1) int {
 	maxRows := otlpRelayDefaultMaxRows
@@ -139,17 +90,17 @@ func validOtlpRelayTelemetryRecord(rec *addonpb.TelemetryRecord) error {
 	return nil
 }
 
-func (p *otlpRelayPump) prepareEdgeRelayFrame(
+func (p *edgeRelayPump) prepareOtlpRelayFrame(
 	frame *addonpb.OtlpRelayFrame,
 	capability *edgev1.EdgeSignedCapabilityV1,
-) ([]edgeMetricsBuilt, int, bool) {
+) ([]edgeMetricsBuilt, int) {
 	if frame == nil || frame.GetRelayId() == 0 || frame.GetBatch() == nil || len(frame.GetBatch().GetRecords()) == 0 {
 		p.recordEdgeDrop(edgeDropInvalidRecord, 1, edgerecord.ErrOtlpRelayFrame)
 		p.logger.Warn().
 			Str("addon", p.addonID).
 			Uint64("relay_id", frame.GetRelayId()).
 			Msg("Skipping invalid OTLP relay frame for edge spool")
-		return nil, 0, false
+		return nil, 0
 	}
 
 	rawRecords := frame.GetBatch().GetRecords()
@@ -166,15 +117,15 @@ func (p *otlpRelayPump) prepareEdgeRelayFrame(
 		validRecords = append(validRecords, rec)
 	}
 	if len(validRecords) == 0 {
-		return nil, 0, false
+		return nil, 0
 	}
 
 	maxRows := otlpRelayCapabilityMaxRows(capability)
 	if maxRows <= 0 {
 		p.recordEdgeDrop(edgeDropInvalidRecord, len(validRecords), edgerecord.ErrProductionGrant)
-		return nil, 0, false
+		return nil, 0
 	}
-	maxWriteBytes := otlpRelayCapabilityMaxWriteBytes(capability, p.maxFrameBytes)
+	maxWriteBytes := otlpRelayCapabilityMaxWriteBytes(capability, cmp.Or(p.maxFrameBytes, otlpRelayMaxFrameMessageBytes))
 
 	var (
 		parts          []edgeMetricsBuilt
@@ -247,15 +198,15 @@ func (p *otlpRelayPump) prepareEdgeRelayFrame(
 	}
 
 	if len(parts) == 0 {
-		return nil, 0, false
+		return nil, 0
 	}
-	return parts, totalBytes, true
+	return parts, totalBytes
 }
 
 // skipUndeliverableRelayRecord counts a single relay record that no edge record
 // can hold. It can never become deliverable, so it is resolved (acked with its
 // frame) rather than wedging the stream.
-func (p *otlpRelayPump) skipUndeliverableRelayRecord(
+func (p *edgeRelayPump) skipUndeliverableRelayRecord(
 	frame *addonpb.OtlpRelayFrame,
 	rec *addonpb.TelemetryRecord,
 	maxWriteBytes int,
@@ -272,29 +223,4 @@ func (p *otlpRelayPump) skipUndeliverableRelayRecord(
 		Int("record_bytes", len(rec.GetPayload())).
 		Int("max_bytes", maxWriteBytes).
 		Msg("Skipping OTLP relay record that exceeds the edge record cap")
-}
-
-func (p *otlpRelayPump) appendEdgeRelayParts(
-	spoolApp edgeMetricsAppender,
-	parts []edgeMetricsBuilt,
-) ([]edgeMetricsBuilt, error) {
-	if err := prepareMetricParts(spoolApp, parts); err != nil {
-		return parts, err
-	}
-	for i, part := range parts {
-		rows := int(part.record.GetProjectedRowCount())
-		body, err := edgerecord.CanonicalRecordBytes(part.record)
-		if err != nil {
-			p.recordEdgeDrop(edgeDropRefused, rows, err)
-			continue
-		}
-		if err := parts[i].prepared.append(spoolApp, part.record, body); err != nil {
-			if permanentSpoolRefusal(err) || errors.Is(err, spool.ErrEventIDLength) {
-				p.recordEdgeDrop(sweepPermanentDropReason(err), rows, err)
-				continue
-			}
-			return parts[i:], err
-		}
-	}
-	return nil, nil
 }

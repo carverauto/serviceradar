@@ -1139,6 +1139,7 @@ func (o localAddonAssignment) mergeOnto(base *proto.AddonAssignmentConfig) *prot
 		ArtifactSignature: base.GetArtifactSignature(),
 		TargetOs:          base.GetTargetOs(),
 		TargetArch:        base.GetTargetArch(),
+		AssignmentId:      base.GetAssignmentId(),
 	}
 
 	if o.Enabled != nil {

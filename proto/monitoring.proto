@@ -663,6 +663,10 @@ message AddonAssignmentConfig {
   // systemd unit directives for systemd-service). Absent/zero means unbounded,
   // which is only acceptable for trivial control-only add-ons.
   AddonResources resources = 18;
+
+  // Control-plane add-on assignment ID this config was compiled from. Empty for
+  // required add-ons that have no assignment row; the agent then uses addon_id.
+  string assignment_id = 19;
 }
 
 // AddonResources are the per-add-on resource limits the agent supervisor applies

@@ -68,7 +68,8 @@ client and the producer, as with `StreamMetricFeed`.
 `RelayRecords(stream RecordRelayAck) returns (stream AddonRecordFrame)`, shaped like `RelayOtlp`.
 - **Durability.** The add-on owns a durable spool. The agent appends frames to its edge spool as
   `serviceradar.addon.record` v1 records, and acks cumulatively only after appending.
-- **Size.** A record is at most 256 KiB.
+- **Size.** The [record relay requirement](specs/native-addon-data-capabilities/spec.md#requirement-record-relay-capability)
+  limits the opaque payload. The encoded edge record also carries identity and sequence fields.
 - **Wire shape.** An `AddonRecordFrame` is a `seq` (non-zero, persistent and monotonic per
   instance) and the opaque `payload` (non-empty). `seq` must strictly increase within one call.
   `RecordRelayAck.acked_seq` acknowledges cumulatively. Both SDK server adapters end the stream
@@ -139,6 +140,69 @@ client and the producer, as with `StreamMetricFeed`.
   profile's replicas even when fewer are requested, because core never lowers an existing
   stream's replicas.
 - **ACL.** Core's static NATS user may publish `addons.records.>`.
+
+**Implementation details (agent side).** Where this design was silent:
+- **Edge payload.** Each relayed record becomes one `serviceradar.addon.record` v1 edge record whose
+  payload is `serviceradar.edge.v1.AddonRecordV1 { addon_id, addon_version, instance, seq, payload }`
+  (`proto/edge/v1/addon_record.proto`). The agent ID is not repeated in it: it is the edge record's
+  attested origin, which core reads for the `Sr-Agent-Id` header and the `Nats-Msg-Id`.
+- **Identity is the agent's.** The agent sets `addon_id`, `addon_version` and `instance` from the
+  assignment it runs; the add-on supplies only `seq` and `payload`. `instance` is the control-plane
+  assignment ID, which core delivers in `AddonAssignmentConfig.assignment_id`; it is the add-on ID
+  only when that field is empty (a required add-on with no assignment row). The
+  agent carries it only to the record relay; artifact uploads keep their existing add-on-scoped
+  storage keys. The record relay starts only when the assignment's approved
+  capabilities include `record-relay:v1` (core never fills an empty approval with it from the
+  manifest, as it does for other capabilities; the core change that issues the add-on record
+  standing grant (#7318) ships in the same release as that rule, so no released core both issues the
+  grant and fills an empty approval from the manifest, and an agent upgraded ahead of an older core
+  has no record grant and cannot publish) and the running process itself advertises it (an Info
+  that fails or reports no capabilities counts as not advertised, and the agent then does not report
+  `record-relay:v1` as one of the add-on's capabilities). When a new assignment's artifact cannot
+  be delivered and the last verified spec keeps running, that spec keeps `record-relay:v1` only if
+  the new assignment still approves it; an operator-local
+  override grants that approval by listing the capability. A change to that approval is a restart
+  boundary for an add-on that advertises it, so a withdrawn approval stops its relay. The manager
+  cancels each retiring runner before installing its replacement and waits for shutdown after
+  processing all retirements. On a health transition, the runner cancels all of its relays before
+  waiting for any of them to exit. For an
+  add-on whose relay is permitted, a changed assignment ID is a restart boundary, so its relay never keeps the old instance; other add-ons are not restarted for it. A
+  change that lands while the add-on is still starting reaches its relay when the relay starts.
+  Records the old assignment had not had acked are then relayed under the new instance,
+  so a consumer may see one record under both; delivery stays at-least-once and nothing is lost,
+  whereas keeping the old identity would need per-assignment spools and a drain protocol for a rare
+  operator action. An identity no record can carry (for example a local-only add-on with no
+  version) leaves the record relay unstarted and is reported in the add-on's status, so its records
+  stay in the add-on's own spool.
+- **Cost.** One projected row per record; projected write bytes equal the edge payload's size.
+- **Shared pump.** The record relay and the `otlp-relay` pump share one implementation
+  (`go/pkg/agent/addon_edge_relay.go`): the same window, flush cadence, retry backoff, reconnect
+  backoff and cumulative-ack rule. Drops and grant holds are counted under their own
+  `addon_record` producer.
+- **Hold, never drop.** A record the current grant cannot carry is neither spooled nor acked. The
+  pump holds it, pulls nothing further, and retries with backoff until a grant that can carry it is
+  held, so the record stays in the add-on's durable spool. This differs from `otlp-relay`, which
+  skips an OTLP frame no edge record can carry. The manifest's `id` and `version` patterns are
+  subsets of the edge payload's token rules, and core's grant for the contract allows a write of
+  up to the edge record ceiling (512 KiB), well above a 256 KiB payload plus its identity. A hold
+  therefore means a grant was issued below that bound, and the record is delivered once it is
+  corrected. The hold covers admission too: a record the spool permanently refuses, or one whose
+  grant is no longer the one held before it is sealed, is never skipped, spooled or acked. The
+  agent's last check is immediately before the spool append, on every attempt (first or retry):
+  the record's grant and the trust snapshot it was sealed under must both still be the ones held,
+  so a grant, fence, epoch or key change that lands while the record is sealed or while a retry
+  backs off is caught even when the grant bytes are unchanged. A relay the agent has stopped (for
+  example because the assignment withdrew `record-relay:v1`) starts no further append, and the
+  records it did not append stay unacknowledged in the add-on's spool. A change that invalidates the
+  record's authority (the grant revoked, its scope or contract changed, or the authority epoch or
+  fence advanced) and lands after that check (during the append itself) is not caught by the
+  agent; core's grant check in the ledger transaction refuses the record, which is dead-lettered
+  and kept for redrive, not lost. A routine renewal of the same grant that lands then does not
+  invalidate it, and the record publishes normally. When the agent catches a change, the relay ends the stream unacked, and the add-on
+  re-delivers the record, which is rebuilt under the grant then held. Any other refusal is
+  retried with backoff, and a sealed record keeps its bytes across those retries. When the add-on ends the stream, the records already
+  pulled are still appended before the relay reconnects, so a stream that always ends after the
+  same records (for example on a later frame the add-on refuses) cannot strand them.
 
 ### D4. Device access
 An add-on manifest field, `devices`, lists required device nodes. The agent checks each against

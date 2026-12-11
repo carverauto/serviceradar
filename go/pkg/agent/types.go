@@ -67,7 +67,8 @@ type Server struct {
 	netprobeSidecar    *agentnetprobe.Sidecar
 	addonManager       agentaddon.AddonManager
 	addonTelemetry     *addonTelemetryBuffer
-	addonOtlpRelay     *addonOtlpRelayDeps
+	addonOtlpRelay     *edgeRelayDeps
+	addonRecordRelay   *edgeRelayDeps
 	objectStore        ObjectStore
 	// sockets is the ICMP sweep and MTR socket probe taken when the server is
 	// built. The startup log and every capability report read it.

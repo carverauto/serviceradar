@@ -26,7 +26,7 @@ The digest feed SHALL be bounded per add-on, and MUST NOT block, slow or alter r
 - **THEN** relaying continues unaffected, and when the add-on resumes it receives `GAP` entries with the dropped counts
 
 ### Requirement: Record relay capability
-For add-ons that advertise `record-relay:v1`, the agent SHALL pull frames through `RelayRecords` from the add-on's durable spool. It SHALL append them to the edge spool as `serviceradar.addon.record` v1 records of at most 256 KiB, and acknowledge cumulatively only after appending. Core SHALL publish each record's payload unmodified to `addons.records.<addon_id>.v1`, in the core-owned `ADDON_RECORDS` stream, with `Nats-Msg-Id` `<addon_id>:<agent_id>:<instance>:<seq>`.
+When the assignment's capabilities include `record-relay:v1` and the running add-on advertises it, the agent SHALL pull frames through `RelayRecords` from the add-on's durable spool. It SHALL append them to the edge spool as `serviceradar.addon.record` v1 records carrying opaque payloads of at most 256 KiB, and acknowledge cumulatively only after appending. Core SHALL publish each record's payload unmodified to `addons.records.<addon_id>.v1`, in the core-owned `ADDON_RECORDS` stream, with `Nats-Msg-Id` `<addon_id>:<agent_id>:<instance>:<seq>`.
 
 #### Scenario: Uplink outage
 - **WHEN** the agent's uplink is down for 2 hours while an add-on produces records

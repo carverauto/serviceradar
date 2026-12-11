@@ -81,6 +81,11 @@ type Config struct {
 	// add-on is healthy again (the add-on resumes from its durable ack
 	// watermark, so stop/start is lossless).
 	OtlpRelayRunner func(ctx context.Context, addonID string, client coreaddon.OtlpRelayClient)
+	// RecordRelayRunner is the record-relay:v1 counterpart of OtlpRelayRunner,
+	// with the same lifecycle. It is invoked for every running add-on that
+	// advertises CapabilityRecordRelayV1, with the identity of the add-on
+	// instance whose records it relays.
+	RecordRelayRunner func(ctx context.Context, origin RecordRelayOrigin, client coreaddon.RecordRelayClient)
 	// LocalOtlpEndpoint is a static fallback OTLP endpoint for add-on
 	// self-telemetry (agent config knob), used only when the desired add-on
 	// set does not include a sidecar-supervised otel-collector to derive the
@@ -188,15 +193,20 @@ func (m *Manager) Apply(_ context.Context, specs []Spec) error {
 		m.localOtlpEndpoint = m.cfg.LocalOtlpEndpoint
 	}
 
-	// Collect runners to tear down and shut them down AFTER releasing the lock:
-	// shutdown blocks on the go-plugin client Kill (seconds), and Status()/Stop()
-	// take the same mutex.
+	// Cancel runners being torn down while holding the lock, so none keeps
+	// working once its replacement is visible, and wait for them to exit
+	// AFTER releasing it: shutdown blocks on the go-plugin client Kill
+	// (seconds), and Status()/Stop() take the same mutex.
 	var toStop []*runner
+	retire := func(id string, r *runner) {
+		r.cancelRun()
+		delete(m.runners, id)
+		toStop = append(toStop, r)
+	}
 
 	for id, r := range m.runners {
 		if _, ok := desired[id]; !ok {
-			toStop = append(toStop, r)
-			delete(m.runners, id)
+			retire(id, r)
 		}
 	}
 
@@ -208,8 +218,7 @@ func (m *Manager) Apply(_ context.Context, specs []Spec) error {
 		case r.needsRestart(spec):
 			// A restart-boundary field changed: replace the runner immediately
 			// so operator remediation is not held behind a circuit cooldown.
-			toStop = append(toStop, r)
-			delete(m.runners, id)
+			retire(id, r)
 			m.startRunnerLocked(spec)
 		case r.finished():
 			// Circuit-open runners stay visible until their cooldown expires,
@@ -218,18 +227,20 @@ func (m *Manager) Apply(_ context.Context, specs []Spec) error {
 			if r.circuitBreakerCoolingDown(time.Now().UTC()) || r.circuitOpenCoolingDown(time.Now().UTC()) {
 				continue
 			}
-			toStop = append(toStop, r)
-			delete(m.runners, id)
+			retire(id, r)
 			m.startRunnerLocked(spec)
 		default:
-			r.update(spec)
+			if r.update(spec) {
+				retire(id, r)
+				m.startRunnerLocked(spec)
+			}
 		}
 	}
 
 	m.mu.Unlock()
 
 	for _, r := range toStop {
-		r.shutdown()
+		<-r.done
 	}
 
 	return nil
@@ -364,9 +375,12 @@ type runner struct {
 
 	reconfigure chan struct{}
 
-	mu            sync.Mutex
-	spec          Spec
-	status        Status
+	mu     sync.Mutex
+	spec   Spec
+	status Status
+	// advertised is what the running process itself reported from Info, with
+	// no fallback to the assignment's list. Guarded by mu.
+	advertised    []string
 	restartWindow []time.Time
 	circuitUntil  time.Time
 	healthySince  time.Time
@@ -396,19 +410,28 @@ func newRunner(spec Spec, cfg Config) *runner {
 
 // update applies a config-only spec change to a running add-on, signalling
 // reconfiguration when the delivered configuration changed. Binary/args changes
-// are restart boundaries handled by Apply (relaunch), not here.
-func (r *runner) update(spec Spec) {
+// are restart boundaries handled by Apply (relaunch), not here. It reports a
+// restart when the assignment's approval of record-relay:v1 changed for an
+// add-on already known to serve it, or when the record instance changed while
+// that relay is permitted, because the relay stamps the instance on every
+// record. The check shares the lock setRunning publishes capabilities under,
+// so a change either reaches the relay at start or restarts it.
+func (r *runner) update(spec Spec) (restart bool) {
 	r.mu.Lock()
 	changed := !bytes.Equal(r.spec.ConfigJSON, spec.ConfigJSON)
+	wasPermitted := recordRelayPermitted(r.spec.Capabilities, r.advertised)
+	permitted := recordRelayPermitted(spec.Capabilities, r.advertised)
+	restart = wasPermitted != permitted || (permitted && r.spec.RecordInstance != spec.RecordInstance)
 	r.spec = spec
 	r.mu.Unlock()
 
-	if changed {
+	if changed && !restart {
 		select {
 		case r.reconfigure <- struct{}{}:
 		default:
 		}
 	}
+	return restart
 }
 
 func (r *runner) setCredentialResolver(resolver coreaddon.CredentialResolver) {
@@ -435,10 +458,10 @@ func (r *runner) finished() bool {
 }
 
 // needsRestart reports whether a restart-boundary field changed (the assigned
-// version, binary path, or args), which requires relaunching the subprocess
-// rather than reconfiguring. Version is a restart boundary because add-ons are
-// launched through stable "current" symlinks whose string path does not change
-// when the symlink is retargeted to a new package directory.
+// version, assignment, binary path, or args), which requires relaunching the
+// subprocess rather than reconfiguring. Version is a restart boundary because
+// add-ons are launched through stable "current" symlinks whose string path does
+// not change when the symlink is retargeted to a new package directory.
 func (r *runner) needsRestart(spec Spec) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -461,11 +484,10 @@ func equalStrings(a, b []string) bool {
 }
 
 // shutdown cancels the runner and waits for its supervisor loop to exit.
-func (r *runner) shutdown() {
+func (r *runner) cancelRun() {
 	if r.cancel != nil {
 		r.cancel()
 	}
-	<-r.done
 }
 
 func (r *runner) currentSpec() Spec {
@@ -614,16 +636,16 @@ func (r *runner) runOnce(ctx context.Context) error {
 	// Capabilities are different and still come from the running add-on: they describe
 	// what this process can actually do right now, which the manifest cannot know.
 	version := spec.Version
-	capabilities := append([]string(nil), spec.Capabilities...)
 	var advertised []string
-	if info, err := ac.Info(ctx); err == nil {
-		advertised = info.Capabilities
-		if len(info.Capabilities) > 0 {
-			capabilities = append([]string(nil), info.Capabilities...)
-		}
+	if info, err := ac.Info(ctx); err == nil && len(info.Capabilities) > 0 {
+		advertised = append([]string(nil), info.Capabilities...)
+	}
+	capabilities := advertised
+	if len(capabilities) == 0 {
+		capabilities = LimitRecordRelay(spec.Capabilities, nil)
 	}
 
-	r.setRunning(pid, version, capabilities)
+	spec = r.setRunning(pid, version, capabilities, advertised)
 	r.setCommandClient(ac)
 	defer r.clearCommandClient(ac)
 
@@ -643,13 +665,10 @@ func (r *runner) runOnce(ctx context.Context) error {
 		}
 	}
 
-	var relay *relayLifecycle
-	if hasCapability(capabilities, coreaddon.CapabilityOtlpRelayV1) && r.cfg.OtlpRelayRunner != nil {
-		if relayClient, ok := ac.(coreaddon.OtlpRelayClient); ok {
-			relay = newRelayLifecycle(ctx, r.id, relayClient, r.cfg.OtlpRelayRunner)
-			relay.start()
-			defer relay.stop()
-		}
+	if digestClient, ok := ac.(coreaddon.MediaDigestClient); ok && hasCapability(advertised, coreaddon.CapabilityMediaDigestFeedV1) {
+		defer r.pumpMediaDigestFeed(telemetryCtx, digestClient)()
+	} else {
+		r.discardMediaDigestFeed()
 	}
 
 	if hasCapability(capabilities, coreaddon.CapabilityMetricFeedV1) {
@@ -663,80 +682,11 @@ func (r *runner) runOnce(ctx context.Context) error {
 		}
 	}
 
-	if digestClient, ok := ac.(coreaddon.MediaDigestClient); ok && hasCapability(advertised, coreaddon.CapabilityMediaDigestFeedV1) {
-		defer r.pumpMediaDigestFeed(telemetryCtx, digestClient)()
-	} else {
-		r.discardMediaDigestFeed()
-	}
+	relays := r.relayLifecycles(ctx, spec, ac, capabilities, advertised)
+	relays.start()
+	defer relays.stop()
 
-	return r.supervise(ctx, client, ac, pid, relay)
-}
-
-// relayLifecycle ties the OTLP relay runner goroutine to the add-on's health
-// transitions: the pump runs while the add-on is running and healthy, stops
-// when it degrades or turns unhealthy, and restarts when it recovers. The
-// add-on resumes from its durable ack watermark on every restart, so the
-// stop/start cycle is lossless. A nil *relayLifecycle is a no-op.
-type relayLifecycle struct {
-	parent  context.Context
-	addonID string
-	client  coreaddon.OtlpRelayClient
-	runner  func(ctx context.Context, addonID string, client coreaddon.OtlpRelayClient)
-
-	mu     sync.Mutex
-	cancel context.CancelFunc
-	done   chan struct{}
-}
-
-func newRelayLifecycle(
-	parent context.Context,
-	addonID string,
-	client coreaddon.OtlpRelayClient,
-	runner func(ctx context.Context, addonID string, client coreaddon.OtlpRelayClient),
-) *relayLifecycle {
-	return &relayLifecycle{parent: parent, addonID: addonID, client: client, runner: runner}
-}
-
-// start launches the relay runner goroutine if it is not already running.
-func (l *relayLifecycle) start() {
-	if l == nil {
-		return
-	}
-
-	l.mu.Lock()
-	defer l.mu.Unlock()
-
-	if l.cancel != nil || l.parent.Err() != nil {
-		return
-	}
-
-	ctx, cancel := context.WithCancel(l.parent)
-	done := make(chan struct{})
-	l.cancel = cancel
-	l.done = done
-
-	go func() {
-		defer close(done)
-		l.runner(ctx, l.addonID, l.client)
-	}()
-}
-
-// stop cancels the relay runner and waits for it to return.
-func (l *relayLifecycle) stop() {
-	if l == nil {
-		return
-	}
-
-	l.mu.Lock()
-	cancel, done := l.cancel, l.done
-	l.cancel, l.done = nil, nil
-	l.mu.Unlock()
-
-	if cancel == nil {
-		return
-	}
-	cancel()
-	<-done
+	return r.supervise(ctx, client, ac, pid, relays)
 }
 
 func (r *runner) runCommand(parent context.Context, invocation CommandInvocation) (coreaddon.CommandResult, error) {
@@ -987,9 +937,9 @@ func readStreamDiagnostic(diagnostics <-chan coreaddon.StreamDiagnostic) coreadd
 }
 
 // supervise polls health and applies reconfiguration until the add-on exits or
-// the context is cancelled. relay (which may be nil) is stopped while the
+// the context is cancelled. The relays are stopped while the
 // add-on is degraded/unhealthy and restarted when it recovers.
-func (r *runner) supervise(ctx context.Context, client *goplugin.Client, ac coreaddon.Addon, pid int, relay *relayLifecycle) error {
+func (r *runner) supervise(ctx context.Context, client *goplugin.Client, ac coreaddon.Addon, pid int, relays relayLifecycles) error {
 	ticker := time.NewTicker(r.cfg.HealthInterval)
 	defer ticker.Stop()
 
@@ -1013,7 +963,7 @@ func (r *runner) supervise(ctx context.Context, client *goplugin.Client, ac core
 				failures++
 				if failures >= r.cfg.UnhealthyThreshold {
 					r.setUnhealthy(pid, errString(err))
-					relay.stop()
+					relays.stop()
 				}
 				if client.Exited() {
 					r.setExited(errString(err))
@@ -1035,9 +985,9 @@ func (r *runner) supervise(ctx context.Context, client *goplugin.Client, ac core
 			failures = 0
 			r.setHealthy(pid, h)
 			if h.Status == coreaddon.HealthDegraded || h.Status == coreaddon.HealthUnhealthy {
-				relay.stop()
+				relays.stop()
 			} else {
-				relay.start()
+				relays.start()
 			}
 		}
 	}
@@ -1085,7 +1035,7 @@ func (r *runner) snapshot() Status {
 	defer r.mu.Unlock()
 	status := r.status
 	if len(status.Capabilities) == 0 {
-		status.Capabilities = append([]string(nil), r.spec.Capabilities...)
+		status.Capabilities = LimitRecordRelay(r.spec.Capabilities, r.advertised)
 	} else {
 		status.Capabilities = append([]string(nil), status.Capabilities...)
 	}
@@ -1110,19 +1060,21 @@ func (r *runner) setState(state State, lastErr string) {
 	}
 }
 
-func (r *runner) setRunning(pid int, version string, capabilities []string) {
+func (r *runner) setRunning(pid int, version string, capabilities, advertised []string) Spec {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.status.State = StateRunning
 	r.status.PID = pid
 	r.status.Version = version
 	r.status.Capabilities = append([]string(nil), capabilities...)
+	r.advertised = append([]string(nil), advertised...)
 	r.status.DegradationReason = ""
 	r.status.LastStartedAt = time.Now().UTC()
 	r.status.LastExitedAt = time.Time{}
 	r.status.LastError = ""
 	r.circuitUntil = time.Time{}
 	r.healthySince = time.Time{}
+	return r.spec
 }
 
 func (r *runner) setResourceLimits(cgroupPath, limitErr string) {

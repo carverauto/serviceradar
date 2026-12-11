@@ -351,7 +351,7 @@ func NewPushLoop(server *Server, gateway *agentgateway.GatewayClient, interval t
 	// server construction, before the push loop exists; hand them the edge
 	// spool target now that it does.
 	if server != nil {
-		bindAddonOtlpRelayEdge(server, pushLoop)
+		bindAddonRelayEdges(server, pushLoop)
 		pushLoop.ensureNetperfService()
 	}
 
