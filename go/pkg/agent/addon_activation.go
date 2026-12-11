@@ -1177,10 +1177,6 @@ func writeAddonUnitInventory(root, addonID string, inv addonUnitInventory) error
 	return nil
 }
 
-func writeAddonInstalledUnits(root, addonID string, units []string) error {
-	return writeAddonUnitInventory(root, addonID, addonUnitInventory{Owned: units})
-}
-
 // addonLocalOverridePath returns the path to the local add-on override file within
 // the agent config directory.
 func addonLocalOverridePath(configDir string) string {

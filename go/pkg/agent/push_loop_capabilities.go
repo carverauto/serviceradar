@@ -859,13 +859,14 @@ func (p *PushLoop) systemdAddonSnapshot() map[string][]string {
 
 	var out map[string][]string
 	for id, inv := range p.installedSystemdAddons {
-		if len(inv.Owned) == 0 {
+		live := liveSystemdUnits(id, inv.Owned)
+		if len(live) == 0 {
 			continue
 		}
 		if out == nil {
 			out = make(map[string][]string)
 		}
-		out[id] = append([]string(nil), inv.Owned...)
+		out[id] = live
 	}
 
 	return out

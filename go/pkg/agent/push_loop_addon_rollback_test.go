@@ -721,11 +721,97 @@ func TestTeardownLeavesUnitMarkedByAnotherAddon(t *testing.T) {
 	if failures, err := pl.rehydrateSystemdAddonsFromRoot(root); failures != nil || err != nil {
 		t.Fatalf("rehydration = %v, %v", failures, err)
 	}
+	if units := pl.systemdAddonUnits("ref"); !slices.Equal(units, []string{refTimerUnit}) {
+		t.Fatalf("units reported installed = %v, want only %s", units, refTimerUnit)
+	}
+	if snapshot := pl.systemdAddonSnapshot(); !slices.Equal(snapshot["ref"], []string{refTimerUnit}) {
+		t.Fatalf("installed snapshot = %v, want only %s for ref", snapshot, refTimerUnit)
+	}
 	if got, want := disableAndRecordTeardown(pl, runtimeRoot), []string{refTimerUnit}; !slices.Equal(got, want) {
 		t.Fatalf("units uninstalled = %v, want %v", got, want)
 	}
 	if units := pl.systemdAddonTrackedUnits("ref"); len(units) != 0 {
 		t.Fatalf("units tracked after teardown = %v, want none", units)
+	}
+}
+
+// A unit whose ownership marker is incomplete, as an interrupted write leaves
+// it, names no owner: teardown neither removes it nor forgets it.
+func TestTeardownKeepsUnitWithIncompleteMarkerUnresolved(t *testing.T) {
+	runtimeRoot := stageRefInstallation(t, refServiceUnit)
+	root := resolveAddonArtifactRoot(runtimeRoot)
+	if err := writeAddonUnitInventory(root, "ref", addonUnitInventory{Owned: []string{refServiceUnit}}); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(pushLoopSystemdUnitDir, refServiceUnit+".d")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	if err := os.WriteFile(filepath.Join(dir, "serviceradar-addon-owner"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	installHostUnit(t, refServiceUnit, "[Service]\n")
+
+	pl := newSystemdAddonPushLoop(t)
+	if failures, err := pl.rehydrateSystemdAddonsFromRoot(root); failures != nil || err != nil {
+		t.Fatalf("rehydration = %v, %v", failures, err)
+	}
+	var uninstalled []string
+	pl.uninstallSystemdAddonUnits = func(_ context.Context, units []string) error {
+		uninstalled = append(uninstalled, units...)
+		return nil
+	}
+	failures := pl.reconcileSystemdAddons(context.Background(), map[string]bool{}, runtimeRoot)
+	if len(uninstalled) != 0 {
+		t.Fatalf("units uninstalled = %v, want none", uninstalled)
+	}
+	if !strings.Contains(failures["ref"], "unresolved unit "+refServiceUnit+":") {
+		t.Fatalf("disable status = %q, want %s reported unresolved", failures["ref"], refServiceUnit)
+	}
+	if units := pl.systemdAddonTrackedUnits("ref"); !slices.Equal(units, []string{refServiceUnit}) {
+		t.Fatalf("units tracked = %v, want %s kept", units, refServiceUnit)
+	}
+}
+
+// An install of a unit another add-on owns, by its ownership marker or by its
+// installed-unit record, is refused permanently before the updater runs.
+func TestInstallRefusesUnitOwnedByAnotherAddon(t *testing.T) {
+	for _, owned := range []string{"marker", "record"} {
+		t.Run(owned, func(t *testing.T) {
+			runtimeRoot := stageRefInstallation(t, refServiceUnit)
+			root := resolveAddonArtifactRoot(runtimeRoot)
+			if owned == "marker" {
+				dir := filepath.Join(pushLoopSystemdUnitDir, refServiceUnit+".d")
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.RemoveAll(dir) })
+				if err := os.WriteFile(filepath.Join(dir, "serviceradar-addon-owner"), []byte("another-addon\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if err := os.MkdirAll(filepath.Join(root, "another-addon"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := writeAddonUnitInventory(root, "another-addon", addonUnitInventory{Tentative: []string{refServiceUnit}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			pl := newSystemdAddonPushLoop(t)
+			install := func(context.Context, AddonSystemdInstallRequest) error {
+				t.Fatal("the updater ran for a unit another add-on owns")
+				return nil
+			}
+			err := pl.reconcileStagedSystemdUnits(context.Background(), &proto.AddonAssignmentConfig{AddonId: "ref", Version: "1.0.0"},
+				addonSupervisionSystemdService, runtimeRoot, "", install)
+			if !errors.Is(err, ErrAddonSystemdUnitOwnedElsewhere) || !IsPermanentAddonInstallError(err) {
+				t.Fatalf("reconcile = %v, want a permanent ownership refusal", err)
+			}
+			if units := pl.systemdAddonTrackedUnits("ref"); len(units) != 0 {
+				t.Fatalf("units tracked after the refusal = %v, want none", units)
+			}
+		})
 	}
 }
 
@@ -1070,7 +1156,7 @@ func TestDisableRetriesUnwrittenRemovalRecord(t *testing.T) {
 func TestRecordedUnitsDoNotDependOnStaging(t *testing.T) {
 	runtimeRoot := stageRefInstallation(t, refServiceUnit)
 	root := resolveAddonArtifactRoot(runtimeRoot)
-	if err := writeAddonInstalledUnits(root, "ref", []string{refServiceUnit, refTimerUnit}); err != nil {
+	if err := writeAddonUnitInventory(root, "ref", addonUnitInventory{Owned: []string{refServiceUnit, refTimerUnit}}); err != nil {
 		t.Fatal(err)
 	}
 	current := filepath.Join(root, "ref", addonCurrentLink)
@@ -1591,7 +1677,7 @@ func recordOwnedUnitsInRuntime(t *testing.T, id string, units ...string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(filepath.Join(root, id)) })
-	if err := writeAddonInstalledUnits(root, id, units); err != nil {
+	if err := writeAddonUnitInventory(root, id, addonUnitInventory{Owned: units}); err != nil {
 		t.Fatal(err)
 	}
 }

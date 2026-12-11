@@ -24,6 +24,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -1165,6 +1166,10 @@ func (p *PushLoop) reconcileStagedSystemdUnits(
 		rollback("could not read the installed systemd units; not applied", err)
 		return err
 	}
+	if err := refuseUnitsOwnedElsewhere(root, a.GetAddonId(), units); err != nil {
+		rollback("a systemd unit belongs to another add-on; not applied", err)
+		return err
+	}
 	pending := addonUnitInventory{
 		Owned:     recorded.Owned,
 		Tentative: append(append([]string(nil), recorded.Tentative...), stringsNotIn(units, recorded.all())...),
@@ -1330,7 +1335,55 @@ func (p *PushLoop) systemdAddonUnits(id string) []string {
 	p.systemdAddonsMu.Lock()
 	defer p.systemdAddonsMu.Unlock()
 
-	return p.installedSystemdAddons[id].Owned
+	return liveSystemdUnits(id, p.installedSystemdAddons[id].Owned)
+}
+
+// liveSystemdUnits drops from an add-on's owned units those whose ownership
+// marker names another add-on, which took the unit over.
+func liveSystemdUnits(id string, owned []string) []string {
+	var live []string
+	for _, unit := range owned {
+		if !systemdUnitOwnedElsewhere(pushLoopSystemdUnitDir, id, unit) {
+			live = append(live, unit)
+		}
+	}
+	return live
+}
+
+// refuseUnitsOwnedElsewhere refuses an install of a unit another add-on owns:
+// one whose complete ownership marker names that add-on, or that its
+// installed-unit record lists. An updater that cannot transfer ownership would
+// otherwise overwrite the other add-on's unit.
+func refuseUnitsOwnedElsewhere(root, id string, units []string) error {
+	for _, unit := range units {
+		owner, err := readSystemdUnitOwner(pushLoopSystemdUnitDir, unit)
+		if err != nil && !errors.Is(err, errSystemdOwnerMarkerIncomplete) {
+			return err
+		}
+		if owner != "" && owner != id {
+			return fmt.Errorf("%w: %s is owned by %s", ErrAddonSystemdUnitOwnedElsewhere, unit, owner)
+		}
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return fmt.Errorf("read add-on staging root: %w", err)
+	}
+	for _, e := range entries {
+		other := e.Name()
+		if !e.IsDir() || other == id || !safeAddonSegment(other) {
+			continue
+		}
+		inv, err := establishAddonSystemdUnits(root, other)
+		if err != nil {
+			return fmt.Errorf("establish installed systemd units of %s: %w", other, err)
+		}
+		for _, unit := range units {
+			if slices.Contains(inv.all(), unit) {
+				return fmt.Errorf("%w: %s is recorded for %s", ErrAddonSystemdUnitOwnedElsewhere, unit, other)
+			}
+		}
+	}
+	return nil
 }
 
 // rehydrateSystemdAddonsFromRoot repopulates the in-memory installed-systemd-units

@@ -97,6 +97,9 @@ var (
 	// ErrAddonSystemdUnitStillActive reports a unit teardown that systemd or the
 	// unit directory does not confirm.
 	ErrAddonSystemdUnitStillActive = errors.New("systemd unit not removed")
+	// ErrAddonSystemdUnitOwnedElsewhere is returned for a candidate unit another
+	// add-on owns, so no updater overwrites it.
+	ErrAddonSystemdUnitOwnedElsewhere = errors.New("systemd unit belongs to another add-on")
 	// ErrAddonSystemdEnableNotListed is returned when the unit to enable is not part of
 	// the installed unit set.
 	ErrAddonSystemdEnableNotListed = errors.New("systemd enable unit is not in the installed unit set")
@@ -156,6 +159,7 @@ func IsPermanentAddonInstallError(err error) bool {
 
 	switch {
 	case errors.Is(err, ErrAgentUpdaterPermanentRefusal),
+		errors.Is(err, ErrAddonSystemdUnitOwnedElsewhere),
 		errors.Is(err, errReleaseUpdaterFlagUnsupported),
 		errors.Is(err, ErrAddonUnitExecPathUnsafe),
 		errors.Is(err, ErrAddonSignatureRequired),
@@ -955,28 +959,64 @@ func (h systemHost) writeSystemdOwnerMarker(unit, addonID string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("create systemd drop-in dir for %s: %w", unit, err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, systemdOwnerMarkerFileName), []byte(addonID+"\n"), systemdUnitFileMode); err != nil {
+	tmp := filepath.Join(dir, "."+systemdOwnerMarkerFileName+".tmp")
+	if err := os.WriteFile(tmp, []byte(addonID+"\n"), systemdUnitFileMode); err != nil {
 		return fmt.Errorf("write ownership marker for %s: %w", unit, err)
+	}
+	if err := os.Rename(tmp, filepath.Join(dir, systemdOwnerMarkerFileName)); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("publish ownership marker for %s: %w", unit, err)
 	}
 	return nil
 }
 
+// errSystemdOwnerMarkerIncomplete reports an ownership marker that does not
+// name exactly one valid add-on ID, such as one an interrupted write left.
+var errSystemdOwnerMarkerIncomplete = errors.New("incomplete ownership marker")
+
+// readSystemdUnitOwner returns the add-on a unit's ownership marker names, or
+// "" when the unit has no marker.
+func readSystemdUnitOwner(unitDir, unit string) (string, error) {
+	data, err := os.ReadFile(filepath.Join(unitDir, unit+".d", systemdOwnerMarkerFileName))
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read ownership marker of %s: %w", unit, err)
+	}
+	owner, complete := strings.CutSuffix(string(data), "\n")
+	if !complete || !safeAddonSegment(owner) {
+		return "", fmt.Errorf("%w: %s", errSystemdOwnerMarkerIncomplete, unit)
+	}
+	return owner, nil
+}
+
+// systemdUnitOwnedElsewhere reports whether a complete ownership marker names
+// an add-on other than id.
+func systemdUnitOwnedElsewhere(unitDir, id, unit string) bool {
+	owner, err := readSystemdUnitOwner(unitDir, unit)
+	return err == nil && owner != "" && owner != id
+}
+
 // resolveSystemdUnitTeardown splits units into those teardown may remove and
 // those it cannot resolve. A unit whose ownership marker on the host names
-// another add-on is left in place and dropped from this add-on's record. One
-// whose marker names id, or that the inventory owns, is removable. Any other
+// another add-on is left in place and dropped from this add-on's record, and
+// one whose marker is incomplete is unresolved. One whose marker names id, or
+// that the inventory owns, is removable. Any other
 // unit is unresolved until systemd confirms it removed: the add-on may have
 // installed it before its outcome was recorded, or it may belong to someone
 // else, so it is neither removed nor forgotten.
 func resolveSystemdUnitTeardown(unitDir, id string, owned, units []string, activeState func(unit string) (string, error)) (remove, unresolved []string, err error) {
 	for _, unit := range units {
-		data, readErr := os.ReadFile(filepath.Join(unitDir, unit+".d", systemdOwnerMarkerFileName))
+		owner, markerErr := readSystemdUnitOwner(unitDir, unit)
 		switch {
-		case readErr == nil && string(data) == id+"\n":
+		case errors.Is(markerErr, errSystemdOwnerMarkerIncomplete):
+			unresolved = append(unresolved, unit)
+		case markerErr != nil:
+			return nil, nil, markerErr
+		case owner == id:
 			remove = append(remove, unit)
-		case readErr == nil:
-		case !errors.Is(readErr, fs.ErrNotExist):
-			return nil, nil, fmt.Errorf("read ownership marker of %s: %w", unit, readErr)
+		case owner != "":
 		case slices.Contains(owned, unit):
 			remove = append(remove, unit)
 		case confirmSystemdUnitRemoved(unitDir, unit, activeState) != nil:
@@ -1469,7 +1509,7 @@ func ensureAddonUnitInventory(addonsRoot, id string) error {
 	if err := os.MkdirAll(filepath.Join(addonsRoot, id), 0o755); err != nil {
 		return fmt.Errorf("create add-on staging directory: %w", err)
 	}
-	return writeAddonInstalledUnits(addonsRoot, id, []string{})
+	return writeAddonUnitInventory(addonsRoot, id, addonUnitInventory{})
 }
 
 // pickPrimarySystemdUnit selects the unit to `enable --now` for a supervision model: the
