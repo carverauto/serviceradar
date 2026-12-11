@@ -1072,3 +1072,58 @@ func TestFailedSameVersionReplacementKeepsInstalledUnitsForTeardown(t *testing.T
 		t.Fatalf("units uninstalled after restart = %v, want %v", uninstalled, want)
 	}
 }
+
+// An agent restarted after a same-version candidate is staged but before the
+// updater installs it still tears down the installed bundle's units when the
+// add-on is disabled, including a service the candidate renamed.
+func TestRestartBeforeSameVersionInstallKeepsInstalledUnitsForTeardown(t *testing.T) {
+	root := resolveAddonArtifactRoot(t.TempDir())
+	const (
+		timer      = "serviceradar-ref.timer"
+		installed  = "serviceradar-ref.service"
+		renamed    = "serviceradar-ref-worker.service"
+		objectPath = "addons/ref/1.0.0"
+	)
+	stage := func(files map[string][]byte) {
+		t.Helper()
+		bundle := makeAddonTarGz(t, files)
+		store := &fakeObjectStore{data: map[string][]byte{objectPath: bundle}}
+		if _, err := stageAddonArtifact(context.Background(), store, root, &proto.AddonAssignmentConfig{
+			AddonId:           "ref",
+			Version:           "1.0.0",
+			ArtifactObjectKey: objectPath,
+			ArtifactSha256:    sha256Hex(bundle),
+			BinaryPath:        "/usr/local/lib/serviceradar/bin/serviceradar-ref",
+			Supervision:       addonSupervisionSystemdTimer,
+		}, ""); err != nil {
+			t.Fatalf("stage: %v", err)
+		}
+	}
+	binary := []byte("#!/bin/sh\nexit 0\n")
+	stage(map[string][]byte{
+		"serviceradar-ref": binary,
+		timer:              []byte("[Timer]\nOnCalendar=hourly\n"),
+		installed:          []byte("[Service]\nExecStart=/bin/true\n"),
+	})
+	for range 2 {
+		stage(map[string][]byte{
+			"serviceradar-ref": binary,
+			timer:              []byte("[Timer]\nOnCalendar=daily\n"),
+			renamed:            []byte("[Service]\nExecStart=/bin/true\n"),
+		})
+	}
+
+	restarted := newSystemdAddonPushLoop(t)
+	restarted.rehydrateSystemdAddonsFromRoot(root)
+	var uninstalled []string
+	restarted.uninstallSystemdAddonUnits = func(_ context.Context, units []string) error {
+		uninstalled = append(uninstalled, units...)
+		return nil
+	}
+	restarted.reconcileSystemdAddons(context.Background(), map[string]bool{})
+
+	slices.Sort(uninstalled)
+	if want := []string{renamed, installed, timer}; !slices.Equal(uninstalled, want) {
+		t.Fatalf("units uninstalled after restart = %v, want %v", uninstalled, want)
+	}
+}

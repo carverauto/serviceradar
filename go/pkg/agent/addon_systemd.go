@@ -1208,7 +1208,13 @@ func discoverInstalledSystemdAddons(addonsRoot string) map[string][]string {
 		if !e.IsDir() || !safeAddonSegment(e.Name()) {
 			continue
 		}
-		units := listStagedSystemdUnits(filepath.Join(addonsRoot, e.Name(), addonCurrentLink))
+		addonDir := filepath.Join(addonsRoot, e.Name())
+		units := listStagedSystemdUnits(filepath.Join(addonDir, addonCurrentLink))
+		if target, ok := readAddonCurrentTarget(addonDir); ok {
+			committed := listStagedSystemdUnits(addonVersionBackupDir(filepath.Join(addonDir, target)))
+			units = append(units, stringsNotIn(committed, units)...)
+			sort.Strings(units)
+		}
 		if len(units) > 0 {
 			if out == nil {
 				out = make(map[string][]string)

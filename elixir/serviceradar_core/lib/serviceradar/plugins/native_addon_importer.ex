@@ -25,6 +25,7 @@ defmodule ServiceRadar.Plugins.NativeAddonImporter do
   """
 
   alias ServiceRadar.Plugins.AddonPackage
+  alias ServiceRadar.Plugins.AddonRequirements
   alias ServiceRadar.Plugins.ProducerScheduleCatalog
   alias ServiceRadar.Plugins.RetiredNativeAddons
 
@@ -575,12 +576,9 @@ defmodule ServiceRadar.Plugins.NativeAddonImporter do
   # The agent matches them against its allowlist verbatim. An explicit null is
   # not an omitted field and is refused.
   defp validate_devices(%{"devices" => devices}) do
-    valid? =
-      is_list(devices) and
-        Enum.all?(devices, &(is_binary(&1) and String.starts_with?(&1, "/"))) and
-        Enum.uniq(devices) == devices
-
-    if valid?, do: :ok, else: {:error, {:invalid_devices, devices}}
+    if AddonRequirements.device_paths?(devices),
+      do: :ok,
+      else: {:error, {:invalid_devices, devices}}
   end
 
   defp validate_devices(_requires), do: :ok

@@ -52,14 +52,20 @@ defmodule ServiceRadar.Plugins.AddonRequirements do
 
   defp stored_devices(list) when is_list(list) do
     declared = Enum.reject(list, &(is_binary(&1) and String.trim(&1) == ""))
-
-    if Enum.all?(declared, &(is_binary(&1) and String.starts_with?(&1, "/"))) and
-         Enum.uniq(declared) == declared,
-       do: {:ok, declared},
-       else: :error
+    if device_paths?(declared), do: {:ok, declared}, else: :error
   end
 
   defp stored_devices(_value), do: :error
+
+  @doc """
+  Whether `value` is a valid `requires.devices` list, as the manifest schema
+  defines it: unique absolute paths.
+  """
+  @spec device_paths?(term()) :: boolean()
+  def device_paths?(value) do
+    is_list(value) and Enum.all?(value, &(is_binary(&1) and String.starts_with?(&1, "/"))) and
+      Enum.uniq(value) == value
+  end
 
   defp declared_capabilities(requires) when is_map(requires) do
     if Map.has_key?(requires, :agent_capabilities) or

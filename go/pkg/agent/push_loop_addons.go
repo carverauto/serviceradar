@@ -1133,7 +1133,6 @@ func (p *PushLoop) reconcileStagedSystemdUnits(
 		rollback("failed to install systemd add-on units; rolled back", err)
 		return err
 	}
-	discardAddonVersionBackup(runtimeRoot, a)
 	_ = os.Remove(req.StateSnapshotPath)
 
 	if wantSHA := strings.ToLower(strings.TrimSpace(a.GetArtifactSha256())); wantSHA != "" {
@@ -1160,14 +1159,19 @@ func (p *PushLoop) reconcileStagedSystemdUnits(
 
 	// If an update renamed or dropped unit files, uninstall the previously-installed
 	// units the new bundle no longer ships so they do not leak on the host.
+	staleRemoved := true
 	if stale := stringsNotIn(p.systemdAddonUnits(a.GetAddonId()), units); len(stale) > 0 {
 		if err := uninstallAddonSystemdUnitsViaUpdater(ctx, stale); err != nil {
+			staleRemoved = false
 			p.logger.Warn().
 				Err(err).
 				Str("addon", a.GetAddonId()).
 				Strs("units", stale).
 				Msg("Failed to remove stale systemd units after add-on update")
 		}
+	}
+	if staleRemoved {
+		discardAddonVersionBackup(runtimeRoot, a)
 	}
 
 	p.rememberSystemdAddon(a.GetAddonId(), units)

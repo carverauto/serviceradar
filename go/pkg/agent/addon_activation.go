@@ -288,17 +288,26 @@ func stageAddonArtifactWithClient(
 
 	// A same-version systemd replacement keeps the running bundle beside it
 	// until the activation commits, so a failed activation can put it back.
+	// An existing backup is the last committed bundle and outlives any
+	// uncommitted candidate staged over it.
 	backupDir := addonVersionBackupDir(versionDir)
-	if err := os.RemoveAll(backupDir); err != nil {
-		return "", fmt.Errorf("clear addon version backup: %w", err)
-	}
 	currentTarget, _ := readAddonCurrentTarget(addonDir)
 	sameVersion := currentTarget == filepath.Join(addonVersionsDir, version)
-	if sameVersion && classifyAddonSupervision(a.GetSupervision()) == addonDispatchSystemd {
+	keepBackup := sameVersion && classifyAddonSupervision(a.GetSupervision()) == addonDispatchSystemd
+	_, backupErr := os.Lstat(backupDir)
+	switch {
+	case keepBackup && errors.Is(backupErr, os.ErrNotExist):
 		if err := os.Rename(versionDir, backupDir); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return "", fmt.Errorf("set aside addon version dir: %w", err)
 		}
-	} else if err := os.RemoveAll(versionDir); err != nil {
+	case keepBackup && backupErr != nil:
+		return "", fmt.Errorf("inspect addon version backup: %w", backupErr)
+	case !keepBackup:
+		if err := os.RemoveAll(backupDir); err != nil {
+			return "", fmt.Errorf("clear addon version backup: %w", err)
+		}
+	}
+	if err := os.RemoveAll(versionDir); err != nil {
 		return "", fmt.Errorf("replace addon version dir: %w", err)
 	}
 	if err := os.Rename(stageDir, versionDir); err != nil {
