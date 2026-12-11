@@ -665,9 +665,11 @@ func (r *runner) runOnce(ctx context.Context) error {
 		}
 	}
 
-	relays := r.relayLifecycles(ctx, spec, ac, capabilities, advertised)
-	relays.start()
-	defer relays.stop()
+	if digestClient, ok := ac.(coreaddon.MediaDigestClient); ok && hasCapability(advertised, coreaddon.CapabilityMediaDigestFeedV1) {
+		defer r.pumpMediaDigestFeed(telemetryCtx, digestClient)()
+	} else {
+		r.discardMediaDigestFeed()
+	}
 
 	if hasCapability(capabilities, coreaddon.CapabilityMetricFeedV1) {
 		if feedClient, ok := ac.(coreaddon.MetricFeedClient); ok {
@@ -680,11 +682,9 @@ func (r *runner) runOnce(ctx context.Context) error {
 		}
 	}
 
-	if digestClient, ok := ac.(coreaddon.MediaDigestClient); ok && hasCapability(advertised, coreaddon.CapabilityMediaDigestFeedV1) {
-		defer r.pumpMediaDigestFeed(telemetryCtx, digestClient)()
-	} else {
-		r.discardMediaDigestFeed()
-	}
+	relays := r.relayLifecycles(ctx, spec, ac, capabilities, advertised)
+	relays.start()
+	defer relays.stop()
 
 	return r.supervise(ctx, client, ac, pid, relays)
 }
