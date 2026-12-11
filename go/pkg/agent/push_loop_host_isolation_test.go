@@ -28,9 +28,8 @@ import (
 var errTestHostUpdaterUnavailable = errors.New("the privileged updater is not available to tests")
 
 // TestMain keeps every push loop in this package off the host: add-ons are
-// staged, discovered and recorded under a temporary runtime root, installed
-// units are looked up in a temporary unit directory, and the privileged
-// updater is never run.
+// staged, discovered and recorded under a temporary runtime root, and the
+// privileged updater is never run.
 func TestMain(m *testing.M) {
 	os.Exit(runIsolatedFromHost(m))
 }
@@ -44,7 +43,6 @@ func runIsolatedFromHost(m *testing.M) int {
 	defer func() { _ = os.RemoveAll(scratch) }()
 
 	pushLoopAddonRuntimeRoot = filepath.Join(scratch, "runtime")
-	pushLoopSystemdUnitDir = filepath.Join(scratch, "systemd")
 	systemdAddonInstaller = func(context.Context, AddonSystemdInstallRequest) error { return errTestHostUpdaterUnavailable }
 	systemdAddonUninstaller = func(context.Context, []string) error { return errTestHostUpdaterUnavailable }
 

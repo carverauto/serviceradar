@@ -1117,27 +1117,58 @@ func rollbackAddonCurrent(root, addonID, priorTarget string) error {
 // has removed them, so teardown never depends on what is currently staged.
 const addonInstalledUnitsFile = "installed-systemd-units.json"
 
+// addonUnitInventory is the installed-unit record. Owned units were installed
+// by the updater, or are left to remove; tentative units were recorded before
+// an install whose outcome is not yet known. A record written before the
+// distinction existed is a plain list of owned units.
+type addonUnitInventory struct {
+	Owned     []string `json:"owned"`
+	Tentative []string `json:"tentative,omitempty"`
+}
+
+// all lists every unit that may be installed.
+func (inv addonUnitInventory) all() []string {
+	units := append(append([]string(nil), inv.Owned...), stringsNotIn(inv.Tentative, inv.Owned)...)
+	sort.Strings(units)
+	return units
+}
+
 func addonInstalledUnitsPath(root, addonID string) string {
 	return filepath.Join(root, addonID, addonInstalledUnitsFile)
 }
 
-func readAddonInstalledUnits(root, addonID string) ([]string, error) {
+func readAddonUnitInventory(root, addonID string) (addonUnitInventory, error) {
 	data, err := os.ReadFile(addonInstalledUnitsPath(root, addonID))
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+		return addonUnitInventory{}, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("read installed systemd units: %w", err)
+		return addonUnitInventory{}, fmt.Errorf("read installed systemd units: %w", err)
 	}
-	var units []string
-	if err := json.Unmarshal(data, &units); err != nil {
-		return nil, fmt.Errorf("decode installed systemd units: %w", err)
+	var owned []string
+	if err := json.Unmarshal(data, &owned); err == nil {
+		return addonUnitInventory{Owned: owned}, nil
 	}
-	return units, nil
+	var inv addonUnitInventory
+	if err := json.Unmarshal(data, &inv); err != nil {
+		return addonUnitInventory{}, fmt.Errorf("decode installed systemd units: %w", err)
+	}
+	return inv, nil
 }
 
-func writeAddonInstalledUnits(root, addonID string, units []string) error {
-	data, err := json.Marshal(units)
+func readAddonInstalledUnits(root, addonID string) ([]string, error) {
+	inv, err := readAddonUnitInventory(root, addonID)
+	if err != nil {
+		return nil, err
+	}
+	return inv.all(), nil
+}
+
+func writeAddonUnitInventory(root, addonID string, inv addonUnitInventory) error {
+	if inv.Owned == nil {
+		inv.Owned = []string{}
+	}
+	data, err := json.Marshal(inv)
 	if err != nil {
 		return fmt.Errorf("encode installed systemd units: %w", err)
 	}
@@ -1145,6 +1176,10 @@ func writeAddonInstalledUnits(root, addonID string, units []string) error {
 		return fmt.Errorf("write installed systemd units: %w", err)
 	}
 	return nil
+}
+
+func writeAddonInstalledUnits(root, addonID string, units []string) error {
+	return writeAddonUnitInventory(root, addonID, addonUnitInventory{Owned: units})
 }
 
 // addonLocalOverridePath returns the path to the local add-on override file within

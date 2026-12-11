@@ -690,7 +690,7 @@ func (h systemHost) commitPrivilegedUnitInstall(ctx context.Context, req AddonSy
 		}
 	}
 
-	if timerService != "" {
+	if timerService != "" && deviceDropIn != "" {
 		if err := h.confirmTimerTarget(ctx, enable, timerService); err != nil {
 			cleanup()
 			return err
@@ -753,7 +753,7 @@ func (h systemHost) commitPrivilegedUnitInstall(ctx context.Context, req AddonSy
 
 // confirmTimerTarget asks systemd, after loading the installed timer with every
 // drop-in, which unit it starts, and refuses anything but the bundled service
-// that receives the timer's grants and immediate run.
+// that receives the timer's device grant.
 func (h systemHost) confirmTimerTarget(ctx context.Context, timer, service string) error {
 	if err := h.runSystemctl(ctx, "daemon-reload"); err != nil {
 		return err

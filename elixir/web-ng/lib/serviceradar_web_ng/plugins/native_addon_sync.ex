@@ -39,6 +39,8 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonSync do
 
   require Ash.Query
 
+  @device_review_key "device_review_required"
+
   @type sync_result ::
           {:imported, AddonPackage.t()}
           | {:skipped, AddonPackage.t()}
@@ -97,12 +99,13 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonSync do
               addon,
               opts
               |> Keyword.put(:existing_review_status, package.status)
-              |> Keyword.put(:replace_existing, true),
+              |> Keyword.put(:replace_existing, true)
+              |> Keyword.put(:replaced_package, package),
               package.source_release_tag
             )
 
           :import ->
-            sync_import(addon, opts, package.source_release_tag)
+            sync_import(addon, Keyword.put(opts, :replaced_package, package), package.source_release_tag)
 
           {:conflict, reason} ->
             {:error, source_conflict(package, addon, reason)}
@@ -359,8 +362,7 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonSync do
 
   defp maybe_approve(%AddonPackage{addon_id: addon_id, status: :staged} = package, opts) do
     cond do
-      addon_id in Keyword.get(opts, :auto_approve_addon_ids, []) and
-          devices_within_latest_approved?(package) ->
+      addon_id in Keyword.get(opts, :auto_approve_addon_ids, []) and id_auto_approvable?(package) ->
         approve_package(package)
 
       tracking_profile_auto_approves?(package) ->
@@ -409,6 +411,12 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonSync do
   @doc false
   @spec tracking_profile_auto_approves?(AddonPackage.t()) :: boolean()
   def tracking_profile_auto_approves?(%AddonPackage{source_type: :first_party, addon_id: addon_id} = package) do
+    not device_review_required?(package) and tracking_profile_covers?(addon_id, package)
+  end
+
+  def tracking_profile_auto_approves?(_package), do: false
+
+  defp tracking_profile_covers?(addon_id, package) do
     AddonProfile
     |> Ash.Query.for_read(:read)
     |> Ash.Query.filter(
@@ -430,8 +438,6 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonSync do
     end
   end
 
-  def tracking_profile_auto_approves?(_package), do: false
-
   # Tracking a profile authorizes newer builds, not wider device access: a
   # build may declare only devices the profile's current package declared
   # under an approval still in force. A rebuild restaged in place is no longer
@@ -449,12 +455,30 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonSync do
     AddonRequirements.devices_within?(package.requires, approved_requires)
   end
 
-  # Approval by add-on ID covers new builds, not wider device access: a build
-  # may declare only devices the newest other approved package of the add-on
-  # declared, and none when there is no such package.
-  @doc false
-  @spec devices_within_latest_approved?(AddonPackage.t()) :: boolean()
-  def devices_within_latest_approved?(%AddonPackage{id: id, addon_id: addon_id} = package) do
+  @doc """
+  Whether approval by add-on ID may approve a staged build: it covers new
+  builds, not wider device access, so the build may declare only devices the
+  newest other approved package of the add-on declared, and none when there is
+  no such package. A rebuild flagged for device review is never approvable.
+  """
+  @spec id_auto_approvable?(AddonPackage.t()) :: boolean()
+  def id_auto_approvable?(%AddonPackage{} = package) do
+    not device_review_required?(package) and devices_within_latest_approved?(package)
+  end
+
+  @doc """
+  Whether a rebuild published in place under an existing package ID added a
+  device to the revision it replaced, or to one that itself awaited such a
+  review. Such a rebuild is reachable by every assignment of that package, so
+  only an explicit approval may publish it.
+  """
+  @spec device_review_required?(AddonPackage.t()) :: boolean()
+  def device_review_required?(%AddonPackage{source_metadata: %{} = metadata}),
+    do: Map.get(metadata, @device_review_key) == true
+
+  def device_review_required?(_package), do: false
+
+  defp devices_within_latest_approved?(%AddonPackage{id: id, addon_id: addon_id} = package) do
     approved_requires =
       AddonPackage
       |> Ash.Query.for_read(:approved)
@@ -470,11 +494,35 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonSync do
 
   defp maybe_approve_repaired(%AddonPackage{} = package, opts) do
     case Keyword.get(opts, :existing_review_status) do
-      :denied -> restore_denied(package)
-      :revoked -> restore_revoked(package)
-      _status -> maybe_approve(package, opts)
+      :denied ->
+        restore_denied(package)
+
+      :revoked ->
+        restore_revoked(package)
+
+      _status ->
+        with {:ok, package} <- flag_in_place_device_expansion(package, Keyword.get(opts, :replaced_package)) do
+          maybe_approve(package, opts)
+        end
     end
   end
+
+  defp flag_in_place_device_expansion(%AddonPackage{} = package, %AddonPackage{} = replaced) do
+    if (replaced.status != :approved and device_review_required?(replaced)) or
+         not AddonRequirements.devices_within?(package.requires, replaced.requires) do
+      package
+      |> Ash.Changeset.for_update(
+        :update,
+        %{source_metadata: Map.put(package.source_metadata || %{}, @device_review_key, true)},
+        actor: SystemActor.system(:native_addon_sync)
+      )
+      |> Ash.update()
+    else
+      {:ok, package}
+    end
+  end
+
+  defp flag_in_place_device_expansion(package, _replaced), do: {:ok, package}
 
   defp restore_denied(%AddonPackage{} = package) do
     package

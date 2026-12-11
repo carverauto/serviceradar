@@ -254,6 +254,26 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonSyncDecisionTest do
     end
   end
 
+  describe "device review of an in-place rebuild" do
+    test "a rebuild flagged for device review is approvable by neither automatic path" do
+      flagged =
+        package(%{
+          status: :staged,
+          requires: %{"devices" => ["/dev/tpmrm0"]},
+          source_metadata: %{"device_review_required" => true}
+        })
+
+      assert NativeAddonSync.device_review_required?(flagged)
+      refute NativeAddonSync.id_auto_approvable?(flagged)
+      refute NativeAddonSync.tracking_profile_auto_approves?(flagged)
+    end
+
+    test "an unflagged package does not require device review" do
+      refute NativeAddonSync.device_review_required?(package(%{source_metadata: %{}}))
+      refute NativeAddonSync.device_review_required?(package(%{source_metadata: nil}))
+    end
+  end
+
   describe "summary/2" do
     test "counts imported, skipped, and failed results" do
       discovered = [addon(%{}), addon(%{version: "2.0.0"}), addon(%{version: "3.0.0"})]

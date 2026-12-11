@@ -256,6 +256,27 @@ func TestTimerRetargetedOnTheHostIsRefused(t *testing.T) {
 	}
 }
 
+// Only a device grant needs the timer's effective target: a timer that grants
+// nothing installs even when a host drop-in points it elsewhere.
+func TestDeviceFreeTimerIgnoresHostRetarget(t *testing.T) {
+	fixture := newDeviceInstallFixture(t)
+	override := filepath.Join(fixture.unitDir, "serviceradar-ref.timer.d")
+	if err := os.MkdirAll(override, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(override, "override.conf"), []byte("[Timer]\nUnit=serviceradar-ref-other.service\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	units := map[string][]byte{
+		"serviceradar-ref.timer":         []byte("[Timer]\nOnCalendar=hourly\n"),
+		"serviceradar-ref.service":       []byte("[Service]\nType=oneshot\nExecStart=/bin/true\n"),
+		"serviceradar-ref-other.service": []byte("[Service]\nType=oneshot\nExecStart=/bin/true\n"),
+	}
+	if err := fixture.installBundle(t, "1.0.0", units, "serviceradar-ref.timer", nil); err != nil {
+		t.Fatalf("install = %v, want success for a timer that grants no device", err)
+	}
+}
+
 // Withdrawing a device from the manifest withdraws the grant on the next install.
 func TestInstallAddonSystemdUnitsWithdrawsDevicesTheManifestDrops(t *testing.T) {
 	fixture := newDeviceInstallFixture(t, "tss")

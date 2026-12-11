@@ -2383,9 +2383,10 @@ defmodule ServiceRadarWebNGWeb.Admin.AddonPackageLive.Index do
 
   defp fetch_assignment_agent_uids(form, package, scope) do
     with {:ok, agent_uid} <- fetch_agent_uid(form) do
-      case list_agents_by_uid([agent_uid], scope) do
-        [agent] -> if addon_supports_agent?(package, agent), do: {:ok, [agent_uid]}, else: {:error, :incompatible_agent}
-        _ -> {:ok, [agent_uid]}
+      case build_assignment_preview(form, package, scope) do
+        %{compatible_agent_ids: [^agent_uid]} -> {:ok, [agent_uid]}
+        %{unknown_count: unknown} when unknown > 0 -> {:error, :missing_agent}
+        _preview -> {:error, :incompatible_agent}
       end
     end
   end
@@ -3006,11 +3007,9 @@ defmodule ServiceRadarWebNGWeb.Admin.AddonPackageLive.Index do
     preview.selected_count > 0 or preview.supported_platforms != [] or preview.unknown_agent_ids != []
   end
 
-  defp assignment_submit_disabled?(%{"target_mode" => "cohort"}, preview) do
+  defp assignment_submit_disabled?(_form, preview) do
     preview.compatible_count == 0 or preview.unknown_count > 0
   end
-
-  defp assignment_submit_disabled?(_form, _preview), do: false
 
   defp assignment_preview_scope_text(%{cohort: "custom"}), do: "Current custom cohort"
   defp assignment_preview_scope_text(%{cohort: "connected"}), do: "Current connected cohort"

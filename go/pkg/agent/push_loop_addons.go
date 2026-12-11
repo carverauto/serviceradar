@@ -39,7 +39,6 @@ var (
 	pushLoopAddonRuntimeRoot                = ""
 	systemdAddonInstaller    installUnitsFn = installStagedAddonSystemdUnitsViaUpdater
 	systemdAddonUninstaller                 = uninstallAddonSystemdUnitsViaUpdater
-	pushLoopSystemdUnitDir                  = defaultSystemdUnitDir
 )
 
 // addonCapabilities returns the capability identifiers advertised by add-ons that
@@ -1148,15 +1147,17 @@ func (p *PushLoop) reconcileStagedSystemdUnits(
 		RunTimerNow:       runTimerNow,
 		StateSnapshotPath: addonStateRollbackPath(runtimeRoot, a.GetAddonId()),
 	}
-	recorded, err := readAddonInstalledUnits(root, a.GetAddonId())
+	recorded, err := readAddonUnitInventory(root, a.GetAddonId())
 	if err != nil {
 		rollback("could not read the installed systemd units; not applied", err)
 		return err
 	}
-	before := append(append([]string(nil), recorded...), stringsNotIn(p.systemdAddonUnits(a.GetAddonId()), recorded)...)
-	sort.Strings(before)
-	inventory := append(append([]string(nil), before...), stringsNotIn(units, before)...)
-	sort.Strings(inventory)
+	pending := addonUnitInventory{
+		Owned:     recorded.Owned,
+		Tentative: append(append([]string(nil), recorded.Tentative...), stringsNotIn(units, recorded.all())...),
+	}
+	sort.Strings(pending.Tentative)
+	inventory := pending.all()
 
 	recordDirs := []string{versionDir}
 	if priorTarget != "" {
@@ -1168,7 +1169,7 @@ func (p *PushLoop) reconcileStagedSystemdUnits(
 			return fmt.Errorf("clear addon systemd activation metadata: %w", err)
 		}
 	}
-	if err := writeAddonInstalledUnits(root, a.GetAddonId(), inventory); err != nil {
+	if err := writeAddonUnitInventory(root, a.GetAddonId(), pending); err != nil {
 		rollback("could not record the systemd units to install; not applied", err)
 		return err
 	}
@@ -1177,10 +1178,18 @@ func (p *PushLoop) reconcileStagedSystemdUnits(
 	if err := install(ctx, req); err != nil {
 		rollback("failed to install systemd add-on units; rolled back", err)
 		if IsPermanentAddonInstallError(err) {
-			if restoreErr := p.restoreSystemdAddonInventory(root, a.GetAddonId(), unitsInstalledOnHost(inventory)); restoreErr != nil {
+			if restoreErr := p.restoreSystemdAddonInventory(root, a.GetAddonId(), recorded.Owned); restoreErr != nil {
 				return restoreErr
 			}
 		}
+		return err
+	}
+	confirmed := addonUnitInventory{
+		Owned:     append(append([]string(nil), recorded.Owned...), stringsNotIn(units, recorded.Owned)...),
+		Tentative: stringsNotIn(pending.Tentative, units),
+	}
+	sort.Strings(confirmed.Owned)
+	if err := writeAddonUnitInventory(root, a.GetAddonId(), confirmed); err != nil {
 		return err
 	}
 	_ = os.Remove(req.StateSnapshotPath)
@@ -1233,23 +1242,10 @@ func (p *PushLoop) reconcileStagedSystemdUnits(
 	return nil
 }
 
-// unitsInstalledOnHost keeps the units whose unit file is installed, or whose
-// absence cannot be established.
-func unitsInstalledOnHost(units []string) []string {
-	var installed []string
-	for _, unit := range units {
-		if _, err := os.Lstat(filepath.Join(pushLoopSystemdUnitDir, unit)); errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		installed = append(installed, unit)
-	}
-	return installed
-}
-
-// restoreSystemdAddonInventory returns the installed-unit record to the units
-// installed on the host after an install the updater refused without changing it.
-// Until the record is written the wider inventory stays tracked and the error
-// is returned, so the transition is retried.
+// restoreSystemdAddonInventory returns the installed-unit record to its owned
+// units after an install the updater refused without changing the host,
+// dropping the tentative ones. Until the record is written the wider inventory
+// stays tracked and the error is returned, so the transition is retried.
 func (p *PushLoop) restoreSystemdAddonInventory(root, id string, units []string) error {
 	if err := writeAddonInstalledUnits(root, id, units); err != nil {
 		p.logger.Warn().Err(err).Str("addon", id).Msg("Failed to restore the installed systemd units record")

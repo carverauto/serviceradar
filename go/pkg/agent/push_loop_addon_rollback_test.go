@@ -664,6 +664,30 @@ func TestRefusedInstallRetriesUnwrittenInventory(t *testing.T) {
 	}
 }
 
+// A refusal drops only the units recorded for the refused attempt: a unit the
+// updater installed earlier whose removal is still outstanding stays
+// recorded, and the candidate's unit is not adopted.
+func TestRefusalKeepsOwnedUnitsOnly(t *testing.T) {
+	runtimeRoot := stageRefInstallation(t, refServiceUnit)
+	root := resolveAddonArtifactRoot(runtimeRoot)
+	if err := writeAddonInstalledUnits(root, "ref", []string{refTimerUnit}); err != nil {
+		t.Fatal(err)
+	}
+	pl := newSystemdAddonPushLoop(t)
+	refuse := func(context.Context, AddonSystemdInstallRequest) error { return ErrAgentUpdaterPermanentRefusal }
+	if err := pl.reconcileStagedSystemdUnits(context.Background(), &proto.AddonAssignmentConfig{AddonId: "ref", Version: "1.0.0"},
+		addonSupervisionSystemdService, runtimeRoot, "", refuse); !errors.Is(err, ErrAgentUpdaterPermanentRefusal) {
+		t.Fatalf("reconcile = %v, want the refusal", err)
+	}
+	want := []string{refTimerUnit}
+	if recorded, err := readAddonInstalledUnits(root, "ref"); err != nil || !slices.Equal(recorded, want) {
+		t.Fatalf("recorded units = %v (%v), want %v", recorded, err, want)
+	}
+	if units := pl.systemdAddonUnits("ref"); !slices.Equal(units, want) {
+		t.Fatalf("tracked units = %v, want %v", units, want)
+	}
+}
+
 // A confirmed teardown whose empty record cannot be written keeps the add-on
 // tracked and reports it, so the disable is not acknowledged.
 func TestDisableRetriesUnwrittenRemovalRecord(t *testing.T) {

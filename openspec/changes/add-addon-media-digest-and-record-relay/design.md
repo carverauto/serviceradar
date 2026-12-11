@@ -168,12 +168,30 @@ Implementation details:
   reports the capabilities the package requires, including `addon_devices` for a package that
   declares devices.
 - A timer that names more than one `Unit=` is refused at preflight: systemd triggers only the
-  first, so a later one must never receive the add-on's grants. After installing the units the
-  updater also asks systemd which unit the timer starts, with every drop-in already on the host
-  loaded, and refuses the install permanently unless it is the bundled service it would grant.
-- An install the updater refuses permanently records as installed only the add-on's units whose
-  unit file is present on the host, so a candidate's units recorded before the refusal never
-  outlive it, even when an earlier attempt could not restore the record.
+  first, so a later one must never receive the add-on's grants. When a timer is granted devices,
+  the updater also asks systemd, after installing the units, which unit the timer starts with
+  every drop-in already on the host loaded, and refuses the install permanently unless it is the
+  bundled service it would grant. A timer that grants no device is not checked.
+- The installed-unit record marks each unit owned (installed by the updater, or still to be
+  removed) or tentative (recorded before an install whose outcome is not yet known). A record
+  written before the distinction existed is read as owned units. A successful install makes its
+  units owned; a permanent refusal drops the tentative units and keeps every owned unit,
+  including one whose removal is still outstanding. Ownership is never inferred from a unit
+  file being present on the host, so a refused install never adopts a host service.
+- An in-place rebuild under an existing package ID that declares a device the revision it
+  replaces did not (or replaces a revision itself awaiting that review) is flagged for device
+  review and published only by an explicit approval: every assignment of that package would
+  receive it without passing candidate selection again, so neither approval by add-on ID nor a
+  tracking profile may approve it.
+- A paused rollout whose only newer candidate is blocked, such as by a device expansion beyond
+  the stable baseline, is not replaced; its own recovery continues as if no candidate existed.
+- A manual single-agent assignment is accepted only for an agent the preview resolves and finds
+  compatible; an unresolved agent is refused like an empty selection, and the submit control is
+  disabled whenever the preview blocks the assignment.
+- Known limits: an approval click racing a background reimport of the same package, and a
+  concurrent catalog sync during a revoked or denied package's repair download, are not
+  serialized. Both need an operator action and a reimport within the same few seconds, and the
+  in-place rebuild rule above already forces review for any device expansion.
 - Refusals are permanent install errors: the agent records them and does not retry until the
   assignment changes. A recorded refusal is cleared when the assignment is disabled or corrected
   to a compiled-in capability, so the agent stops reporting it.

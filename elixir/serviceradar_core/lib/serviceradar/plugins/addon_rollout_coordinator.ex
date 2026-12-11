@@ -659,6 +659,9 @@ defmodule ServiceRadar.Plugins.AddonRolloutCoordinator do
       :none ->
         resume_past_host_failures(paused, previous_candidate, actor, now, stats)
 
+      {:blocked, _reason, _candidate} ->
+        resume_past_host_failures(paused, previous_candidate, actor, now, stats)
+
       {:error, reason} ->
         Logger.warning("Failed to replace paused fleet rollout",
           rollout_id: to_string(paused.id),
