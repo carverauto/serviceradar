@@ -31,8 +31,8 @@ budget does not prove that a downgrade will fit. Use `small` or larger for any
 install that has accumulated data beyond compact's stream caps.
 
 `TELEMETRY_EDGE_RECORD_V1_BULK` is reserved in every profile (R3, 512 MiB on
-`compact`, 960 MiB on `small`, 1 GiB on `medium` and `large`, and 28 MiB on
-`tenant-2g`), and so are its audit and security-quarantine streams
+`compact`, 896 MiB on `small`, 960 MiB on `medium`, 1 GiB on `large`, and
+24 MiB on `tenant-2g`), and so are its audit and security-quarantine streams
 `TELEMETRY_EDGE_RECORD_AUDIT_V1_BULK` and
 `TELEMETRY_EDGE_RECORD_SECURITY_QUARANTINE_V1_BULK` (R3, 64 MiB each except
 8 MiB each on `tenant-2g`), and EventWriter's dead-letter stream
@@ -40,21 +40,24 @@ install that has accumulated data beyond compact's stream caps.
 `small`, and 4 MiB on `tenant-2g`; see
 `docs/edge-record-dead-letter-runbook.md`), and the
 recovery work queue `TELEMETRY_EDGE_RECORD_RECOVERY_V1` (R3, 64 MiB except
-4 MiB on `tenant-2g`).
+4 MiB on `tenant-2g`), and core's `ADDON_RECORDS` stream of relayed add-on
+records (R3, 64 MiB on `small` and `medium`, 1 GiB on `large`, 128 MiB on
+`compact` and 4 MiB on `tenant-2g`; `small`, `medium` and `tenant-2g` take it
+from their primary bulk reservation, so their totals are unchanged).
 
 Per-server need with the camera semantic search worker disabled, using the
 chart's full/spread formula:
 
 | Profile | Servers | Need | Limit |
 | --- | --- | --- | --- |
-| `compact` | 3 | 3.46875 + 1.5/3 + 0.5 = 4.46875 GiB (4798283776 bytes) | 7.12 GiB |
-| `compact` | 1 | 4.96875 GiB (5335154688 bytes) | 7.12 GiB |
+| `compact` | 3 | 3.59375 + 1.5/3 + 0.5 = 4.59375 GiB (4932501504 bytes) | 7.12 GiB |
+| `compact` | 1 | 5.09375 GiB (5469372416 bytes) | 7.12 GiB |
 | `small` | 3 | 19.71875 + 6/3 + 2 = 23.72 GiB (25467813888 bytes) | 28.50 GiB |
 | `small` | 1 | 25.46875 GiB | 28.50 GiB |
 | `medium` | 3 | 57.8125 + 28/3 + 12 = 79.15 GiB | 79.16 GiB |
 | `medium` | 1 | 77.8125 GiB | 79.16 GiB |
-| `large` | 3 | 279.3125 + 128/3 + 64 = 385.98 GiB | 395.81 GiB |
-| `large` | 1 | 375.3125 GiB | 395.81 GiB |
+| `large` | 3 | 280.3125 + 128/3 + 64 = 386.98 GiB | 395.81 GiB |
+| `large` | 1 | 376.3125 GiB | 395.81 GiB |
 | `tenant-2g` | 3 | 1.14453125 + 0.1875 + 0.25 = 1.58 GiB (1698693120 bytes) | 1.58 GiB |
 
 `small` on three servers stays under a demo/farm01 `30G` store: 23.72 GiB is
@@ -263,8 +266,9 @@ serviceradar-control repository):
 `tenant-2g` is sized for three NATS servers and the replica counts
 `values-tenant.yaml` sets (KV, objects, `events`, plugins, `ARANCINI_CAUSAL`,
 `metrics`, `scan_results`, `NOTIFICATIONS`, `TELEMETRY_EDGE_RECORD_V1_BULK` at
-28 MiB, its audit and security-quarantine streams at 8 MiB each, its
-dead-letter stream at 4 MiB, the separate recovery stream at 4 MiB, and the fixed 64 MiB `EXPOSURE_RECOVERY`
+24 MiB, its audit and security-quarantine streams at 8 MiB each, its
+dead-letter stream at 4 MiB, the separate recovery stream at 4 MiB,
+`ADDON_RECORDS` at 4 MiB, and the fixed 64 MiB `EXPOSURE_RECOVERY`
 reservation at R3; `flows` and the remaining EventWriter and exposure streams
 at R1). Full reservations are 1172 MiB, spread is 576 MiB, and the most loaded
 server needs 1172 + ceil(576 / 3) + 256 = 1620 MiB (1698693120 bytes, 1.58 GiB)
