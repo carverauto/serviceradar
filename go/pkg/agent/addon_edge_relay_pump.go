@@ -350,11 +350,15 @@ func (p *edgeRelayPump) appendEdgeRelayParts(
 	spoolApp edgeMetricsAppender,
 	parts []edgeMetricsBuilt,
 ) ([]edgeMetricsBuilt, error) {
-	if p.holdRefused && p.grantSuperseded(&parts[0]) {
+	firstSeal := p.holdRefused && parts[0].prepared.value == nil
+	if firstSeal && p.grantSuperseded(&parts[0]) {
 		return parts, errEdgeRelayGrantSuperseded
 	}
 	if err := prepareMetricParts(spoolApp, parts); err != nil {
 		return parts, p.holdRefusal(err)
+	}
+	if firstSeal && p.grantSuperseded(&parts[0]) {
+		return parts, errEdgeRelayGrantSuperseded
 	}
 	for i, part := range parts {
 		rows := int(part.record.GetProjectedRowCount())
@@ -385,14 +389,12 @@ func (p *edgeRelayPump) holdRefusal(err error) error {
 	return err
 }
 
-// grantSuperseded reports whether part is unsealed and was built under a grant
-// other than the one currently held (or none is held). A holdRefused pump
-// checks it before every attempt to seal a record, so a record is never
-// sealed, spooled or acked under a grant the agent no longer holds.
+// grantSuperseded reports whether part was built under a grant other than the
+// one currently held (or none is held). A holdRefused pump checks it before and
+// after first sealing a record, so a record is never admitted, spooled or
+// acked under a grant the agent no longer holds; a sealed record keeps its
+// bytes across later storage retries.
 func (p *edgeRelayPump) grantSuperseded(part *edgeMetricsBuilt) bool {
-	if part.prepared.value != nil {
-		return false
-	}
 	_, current := p.currentEdgeTarget(time.Now())
 	return !gproto.Equal(current, part.record.GetProductionCapability())
 }

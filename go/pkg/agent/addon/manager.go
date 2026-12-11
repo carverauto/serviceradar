@@ -444,13 +444,13 @@ func (r *runner) finished() bool {
 // subprocess rather than reconfiguring. Version is a restart boundary because
 // add-ons are launched through stable "current" symlinks whose string path does
 // not change when the symlink is retargeted to a new package directory. The
-// assignment is one because the record relay stamps it on every record as the
-// add-on instance.
+// record instance is one only for an add-on that serves record-relay:v1,
+// because its record relay stamps it on every record.
 func (r *runner) needsRestart(spec Spec) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.spec.Version != spec.Version ||
-		r.spec.RecordInstance != spec.RecordInstance ||
+		(r.spec.RecordInstance != spec.RecordInstance && hasCapability(r.status.Capabilities, coreaddon.CapabilityRecordRelayV1)) ||
 		r.spec.BinaryPath != spec.BinaryPath ||
 		!equalStrings(r.spec.Args, spec.Args) ||
 		!equalStrings(metricFeedSourcesFromConfig(r.spec.ConfigJSON), metricFeedSourcesFromConfig(spec.ConfigJSON))

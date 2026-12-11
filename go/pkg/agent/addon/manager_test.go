@@ -769,24 +769,24 @@ func TestManagerReportsDeliveredVersionNotSelfReported(t *testing.T) {
 	}
 }
 
-// The record relay stamps the assignment on every record as the add-on
-// instance, so a running add-on that is handed a different assignment must be
-// relaunched rather than keep relaying under the old one.
-func TestManagerRestartsOnAssignmentChange(t *testing.T) {
+// The record instance is a restart boundary only for an add-on that serves
+// record-relay:v1, whose relay stamps it on every record. A running add-on
+// that does not (here the reference add-on, which advertises only "sample")
+// keeps running when core first supplies or changes its assignment ID.
+func TestManagerKeepsAnAddonWithoutRecordRelayRunningOnAssignmentChange(t *testing.T) {
 	requireSampleAddon(t)
 
 	mgr := NewManager(testConfig(t))
 	t.Cleanup(func() { stopManager(t, mgr) })
 
 	spec := Spec{
-		ID:             "sample",
-		RecordInstance: "0190f3b2-7c1e-7a5d-9b3e-000000000001",
-		Version:        "0.1.0",
-		BinaryPath:     sampleAddonBin(),
-		ConfigJSON:     []byte("{}"),
+		ID:         "sample",
+		Version:    "0.1.0",
+		BinaryPath: sampleAddonBin(),
+		ConfigJSON: []byte("{}"),
 	}
 	if err := mgr.Apply(context.Background(), []Spec{spec}); err != nil {
-		t.Fatalf("apply first assignment: %v", err)
+		t.Fatalf("apply without assignment: %v", err)
 	}
 	s1 := waitForState(t, mgr, "sample", 15*time.Second)
 	if s1.PID == 0 {
@@ -795,15 +795,35 @@ func TestManagerRestartsOnAssignmentChange(t *testing.T) {
 
 	spec.RecordInstance = "0190f3b2-7c1e-7a5d-9b3e-000000000002"
 	if err := mgr.Apply(context.Background(), []Spec{spec}); err != nil {
-		t.Fatalf("apply second assignment: %v", err)
+		t.Fatalf("apply with assignment: %v", err)
 	}
+	if s, ok := statusByID(mgr, "sample"); !ok || s.State != StateRunning || s.PID != s1.PID {
+		t.Fatalf("add-on without record relay was relaunched: old pid=%d, status=%+v", s1.PID, mgr.Status())
+	}
+}
 
-	deadline := time.Now().Add(15 * time.Second)
-	for time.Now().Before(deadline) {
-		if s, ok := statusByID(mgr, "sample"); ok && s.State == StateRunning && s.PID != 0 && s.PID != s1.PID {
-			return
-		}
-		time.Sleep(20 * time.Millisecond)
+// A running add-on that serves record-relay:v1 is relaunched when its record
+// instance changes, so its relay never keeps stamping the old one; the same
+// change leaves an add-on that serves only otlp-relay:v1 running.
+func TestRecordInstanceIsARestartBoundaryOnlyForRecordRelays(t *testing.T) {
+	cases := map[string]struct {
+		capabilities []string
+		restart      bool
+	}{
+		"record relay": {capabilities: []string{coreaddon.CapabilityRecordRelayV1}, restart: true},
+		"otlp relay":   {capabilities: []string{coreaddon.CapabilityOtlpRelayV1}, restart: false},
 	}
-	t.Fatalf("expected relaunch with a new PID after assignment change; old pid=%d, status=%+v", s1.PID, mgr.Status())
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			spec := Spec{ID: "ref-addon", Version: "1.4.0", BinaryPath: "/opt/ref-addon/bin/ref-addon",
+				RecordInstance: "0190f3b2-7c1e-7a5d-9b3e-000000000001"}
+			r := newRunner(spec, testConfig(t))
+			r.setRunning(4242, spec.Version, tc.capabilities)
+
+			spec.RecordInstance = "0190f3b2-7c1e-7a5d-9b3e-000000000002"
+			if got := r.needsRestart(spec); got != tc.restart {
+				t.Fatalf("needsRestart = %v, want %v", got, tc.restart)
+			}
+		})
+	}
 }

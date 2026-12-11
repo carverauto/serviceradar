@@ -299,3 +299,44 @@ func TestAddonRecordRelayNeverSealsARecordWhoseGrantWasWithdrawn(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, stored)
 }
+
+// A grant withdrawn while the record is being sealed (after the relay looked
+// the grant up, before the sealed record is admitted) still keeps the record
+// out of the spool and unacked, though the spool's trust would accept the
+// signature: the relay ends the stream so the add-on re-delivers it.
+func TestAddonRecordRelayNeverAdmitsARecordWhoseGrantWasWithdrawnWhileSealing(t *testing.T) {
+	sp := openTestEdgeSpool(t)
+	now := time.Now()
+	capability := addonRelayCapability(t, edgerecord.AddonRecordContractID, edgerecord.AddonRecordContractVersion,
+		"serviceradar.agent.addon_record", now.Add(-time.Hour), now.Add(24*time.Hour), 1, uint64(edgerecord.MaxRecordBytes))
+	installTestCapability(t, sp, capability)
+
+	var withdrawn atomic.Bool
+	app := &refusingAppender{RecordSpool: sp, prepare: func([]byte) error {
+		withdrawn.Store(true)
+		return nil
+	}}
+	pump := &edgeRelayPump{
+		addonID:       "ref-addon",
+		flushInterval: time.Hour,
+		edgeTarget: func(time.Time) (edgeMetricsAppender, *edgev1.EdgeSignedCapabilityV1) {
+			if withdrawn.Load() {
+				return app, nil
+			}
+			return app, capability
+		},
+	}
+	origin := agentaddon.RecordRelayOrigin{AddonID: "ref-addon", Version: "1.4.0", Instance: "ref-addon"}
+
+	frames := make(chan *addonpb.AddonRecordFrame, 1)
+	acks := make(chan uint64, 1)
+	frames <- &addonpb.AddonRecordFrame{Seq: 8, Payload: []byte("record")}
+	close(frames)
+	runEdgeRelay(t.Context(), pump, frames, acks, recordRelayStream(origin, nil))
+
+	require.True(t, withdrawn.Load())
+	require.Empty(t, acks)
+	stored, err := sp.Unresolved()
+	require.NoError(t, err)
+	require.Empty(t, stored)
+}
