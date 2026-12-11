@@ -52,16 +52,19 @@ client and the producer, as with `StreamMetricFeed`.
 - **What core refuses.** The projector (`ServiceRadar.Edge.Projectors.AddonRecord`) refuses a
   record whose `addon_id`, `addon_version` or `instance` breaks the edge payload's token rules,
   whose `seq` is zero, whose payload is empty or over 256 KiB, or that projects anything other
-  than one row of exactly the payload's size. The agent never produces these, so a refusal
+  than one row whose write bytes equal the edge record's uncompressed size: the whole encoded
+  `AddonRecordV1` (identity, `seq` and payload with their protobuf framing), not the payload
+  alone. The agent never produces these, so a refusal
   means a producer is not following the contract.
 - **Publish before commit.** The projector publishes before the edge-record ledger commits and
   waits for the JetStream acknowledgement from `ADDON_RECORDS` (the publish carries
   `Nats-Expected-Stream: ADDON_RECORDS`). An unacknowledged publish, or one acknowledged by any
-  other stream, fails the ingest, nothing is committed, and the edge record is redelivered until
-  the edge-record retry budget is spent. It is then dead-lettered with its bytes intact and
+  other stream, fails the ingest and nothing is committed. A missing stream or a publish timeout
+  redelivers the edge record until the edge-record retry budget is spent, then dead-letters it;
+  a publish the broker denies (core lacks permission on the subject) is terminal and is
+  dead-lettered on its first delivery. Either way the record is kept with its bytes intact and
   published by an operator redrive (`docs/edge-record-dead-letter-runbook.md`) once the stream
-  accepts it. A record the ledger already holds is a replay
-  and is not published again. The grant is re-checked before the publish: once it is revoked the
+  accepts it. A record the ledger already holds is a replay and is not published again. The grant is re-checked before the publish: once it is revoked the
   record is refused and nothing is published.
 - **Duplicates.** A publish acknowledged before the ledger commit failed is republished on
   redelivery with the same `Nats-Msg-Id`. JetStream discards it inside the stream's duplicate
@@ -79,7 +82,10 @@ client and the producer, as with `StreamMetricFeed`.
   lowering its replica count. It refuses, without changing it, a stream of that name whose
   subjects are not exactly `addons.records.>` or whose storage or retention (both immutable)
   differ. Until the stream exists a publish finds no stream and fails, and the record is
-  redelivered and, past the retry budget, dead-lettered as above.
+  redelivered and, past the retry budget, dead-lettered as above. Known limitation: a stream
+  of that name the coordinator reports as a conflict still exists, and core publishes into it
+  (the publish checks only the stream's name, not its configuration). The operator must remove
+  or correct it.
 - **Full stream.** Discard-old means a full stream drops its oldest records, like any other
   limits stream; the alternative, discard-new, would refuse publishes and stall delivery of
   every agent's edge records behind one slow consumer. `max_age` and `max_bytes` are therefore
