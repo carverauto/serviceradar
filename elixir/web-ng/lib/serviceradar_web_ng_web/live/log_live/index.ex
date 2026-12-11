@@ -2294,8 +2294,6 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     """
   end
 
-  # A trace count that could not be computed renders as unknown, never as 0.
-
   attr(:id, :string, required: true)
   attr(:logs, :any, required: true)
   attr(:query, :string, default: "")

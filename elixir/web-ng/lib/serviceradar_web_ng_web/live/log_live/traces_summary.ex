@@ -15,7 +15,6 @@ defmodule ServiceRadarWebNGWeb.LogLive.TracesSummary do
   def traces_summary(assigns) do
     total = Map.get(assigns.stats, :total, 0)
     error_traces = Map.get(assigns.stats, :error_traces, 0)
-    slow_traces = Map.get(assigns.stats, :slow_traces, 0)
     counted? = is_integer(total) and is_integer(error_traces)
     error_rate = if counted? and total > 0, do: Float.round(error_traces / total * 100.0, 1), else: 0.0
     successful = if counted?, do: max(total - error_traces, 0)
@@ -30,7 +29,6 @@ defmodule ServiceRadarWebNGWeb.LogLive.TracesSummary do
       |> assign(:total, total)
       |> assign(:successful, successful)
       |> assign(:error_traces, error_traces)
-      |> assign(:slow_traces, slow_traces)
       |> assign(:error_rate, error_rate)
       |> assign(:avg_duration_ms, avg_duration_ms)
       |> assign(:p95_duration_ms, p95_duration_ms)
@@ -118,6 +116,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.TracesSummary do
     """
   end
 
+  # A trace count that could not be computed renders as unknown, never as 0.
   defp trace_count_value(count) when is_integer(count), do: Panel.format_compact_int(count)
   defp trace_count_value(_count), do: "—"
 end
