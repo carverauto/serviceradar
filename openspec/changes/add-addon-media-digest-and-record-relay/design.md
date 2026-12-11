@@ -68,7 +68,8 @@ client and the producer, as with `StreamMetricFeed`.
 `RelayRecords(stream RecordRelayAck) returns (stream AddonRecordFrame)`, shaped like `RelayOtlp`.
 - **Durability.** The add-on owns a durable spool. The agent appends frames to its edge spool as
   `serviceradar.addon.record` v1 records, and acks cumulatively only after appending.
-- **Size.** A record is at most 256 KiB.
+- **Size.** The [record relay requirement](specs/native-addon-data-capabilities/spec.md#requirement-record-relay-capability)
+  limits the opaque payload. The encoded edge record also carries identity and sequence fields.
 - **Wire shape.** An `AddonRecordFrame` is a `seq` (non-zero, persistent and monotonic per
   instance) and the opaque `payload` (non-empty). `seq` must strictly increase within one call.
   `RecordRelayAck.acked_seq` acknowledges cumulatively. Both SDK server adapters end the stream
@@ -161,7 +162,10 @@ client and the producer, as with `StreamMetricFeed`.
   be delivered and the last verified spec keeps running, that spec keeps `record-relay:v1` only if
   the new assignment still approves it; an operator-local
   override grants that approval by listing the capability. A change to that approval is a restart
-  boundary for an add-on that advertises it, so a withdrawn approval stops its relay. For an
+  boundary for an add-on that advertises it, so a withdrawn approval stops its relay. The manager
+  cancels each retiring runner before installing its replacement and waits for shutdown after
+  processing all retirements. On a health transition, the runner cancels all of its relays before
+  waiting for any of them to exit. For an
   add-on whose relay is permitted, a changed assignment ID is a restart boundary, so its relay never keeps the old instance; other add-ons are not restarted for it. A
   change that lands while the add-on is still starting reaches its relay when the relay starts.
   Records the old assignment had not had acked are then relayed under the new instance,
