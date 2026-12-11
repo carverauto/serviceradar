@@ -377,6 +377,9 @@ type runner struct {
 	// digestHub is the manager's media digest hub (nil in tests that build
 	// runners directly, which then never open a digest feed).
 	digestHub *mediaDigestHub
+	// digestFeed is this runner's digest feed. It spans add-on process
+	// restarts and is owned by the run goroutine.
+	digestFeed *mediaDigestFeed
 }
 
 func newRunner(spec Spec, cfg Config) *runner {
@@ -473,6 +476,7 @@ func (r *runner) currentSpec() Spec {
 
 func (r *runner) run(ctx context.Context) {
 	defer close(r.done)
+	defer r.discardMediaDigestFeed()
 
 	backoff := r.cfg.RestartBackoffInitial
 	for {
@@ -659,10 +663,10 @@ func (r *runner) runOnce(ctx context.Context) error {
 		}
 	}
 
-	if hasCapability(advertised, coreaddon.CapabilityMediaDigestFeedV1) {
-		if digestClient, ok := ac.(coreaddon.MediaDigestClient); ok {
-			defer r.startMediaDigestFeed(telemetryCtx, digestClient)()
-		}
+	if digestClient, ok := ac.(coreaddon.MediaDigestClient); ok && hasCapability(advertised, coreaddon.CapabilityMediaDigestFeedV1) {
+		defer r.pumpMediaDigestFeed(telemetryCtx, digestClient)()
+	} else {
+		r.discardMediaDigestFeed()
 	}
 
 	return r.supervise(ctx, client, ac, pid, relay)

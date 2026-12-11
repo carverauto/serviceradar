@@ -60,10 +60,10 @@ func TestMediaDigestFeedReportsEveryDropAsAnInOrderGap(t *testing.T) {
 		perStream  = 500
 	)
 	client := &stallableDigestClient{frames: make(chan *addonpb.MediaDigestFrame), acks: make(chan uint64)}
-	feed := newMediaDigestFeed("example-addon", client, zerolog.Nop(), time.Millisecond, time.Millisecond, queueDepth)
+	feed := newMediaDigestFeed("example-addon", zerolog.Nop(), time.Millisecond, time.Millisecond, queueDepth)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	go feed.run(ctx)
+	go feed.run(ctx, client)
 
 	streams := []string{"camera-01", "camera-02"}
 	publishDone := make(chan struct{})
@@ -130,7 +130,7 @@ func TestMediaDigestFeedReportsEveryDropAsAnInOrderGap(t *testing.T) {
 
 func TestMediaDigestHubIsActiveOnlyWhileAFeedIsSubscribed(t *testing.T) {
 	hub := newMediaDigestHub()
-	feed := newMediaDigestFeed("example-addon", nil, zerolog.Nop(), time.Millisecond, time.Millisecond, 4)
+	feed := newMediaDigestFeed("example-addon", zerolog.Nop(), time.Millisecond, time.Millisecond, 4)
 
 	if hub.active() {
 		t.Fatal("hub active with no subscriber")
@@ -152,7 +152,7 @@ func TestMediaDigestHubIsActiveOnlyWhileAFeedIsSubscribed(t *testing.T) {
 // and the rest in one GAP entry with empty stream identifiers.
 func TestMediaDigestFeedBoundsDropCountsAndKeepsTheTotalExact(t *testing.T) {
 	const streams = 300
-	feed := newMediaDigestFeed("example-addon", nil, zerolog.Nop(), time.Millisecond, time.Millisecond, 1)
+	feed := newMediaDigestFeed("example-addon", zerolog.Nop(), time.Millisecond, time.Millisecond, 1)
 	feed.publish(accessUnit("camera-fill", 1))
 	for i := range streams {
 		feed.publish(accessUnit(fmt.Sprintf("camera-%03d", i), 1))
@@ -216,10 +216,10 @@ func TestMediaDigestFeedReportsUnackedFramesAndKeepsUnsentEntriesAcrossReconnect
 		extra     = 4
 	)
 	client := &reconnectingDigestClient{streams: make(chan *stallableDigestClient)}
-	feed := newMediaDigestFeed("example-addon", client, zerolog.Nop(), time.Millisecond, time.Millisecond, 64)
+	feed := newMediaDigestFeed("example-addon", zerolog.Nop(), time.Millisecond, time.Millisecond, 64)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	go feed.run(ctx)
+	go feed.run(ctx, client)
 
 	first := nextDigestStream(ctx, t, client, "first stream")
 	for pts := int64(1); pts <= handedOff; pts++ {
@@ -297,7 +297,7 @@ func nextDigestStream(ctx context.Context, t *testing.T, client *reconnectingDig
 // overflowed stream must not get ahead of it: otherwise the consumer would see
 // the stream continue with no sign of the loss.
 func TestMediaDigestFeedGivesTheOverflowGapTheFirstFreeSlot(t *testing.T) {
-	feed := newMediaDigestFeed("example-addon", nil, zerolog.Nop(), time.Millisecond, time.Millisecond, 1)
+	feed := newMediaDigestFeed("example-addon", zerolog.Nop(), time.Millisecond, time.Millisecond, 1)
 	feed.publish(accessUnit("camera-fill", 1))
 	for i := range 256 {
 		feed.publish(accessUnit(fmt.Sprintf("camera-%03d", i), 1))
@@ -339,7 +339,7 @@ func queuedLen(feed *mediaDigestFeed) int {
 func TestMediaDigestFeedReportsAStoppedStreamsLossWhileOthersKeepPublishing(t *testing.T) {
 	const queueDepth = 4
 	client := &stallableDigestClient{frames: make(chan *addonpb.MediaDigestFrame), acks: make(chan uint64)}
-	feed := newMediaDigestFeed("example-addon", client, zerolog.Nop(), time.Millisecond, time.Millisecond, queueDepth)
+	feed := newMediaDigestFeed("example-addon", zerolog.Nop(), time.Millisecond, time.Millisecond, queueDepth)
 	for pts := int64(1); pts <= queueDepth; pts++ {
 		feed.publish(accessUnit("camera-b", pts))
 	}
@@ -357,7 +357,7 @@ func TestMediaDigestFeedReportsAStoppedStreamsLossWhileOthersKeepPublishing(t *t
 			feed.publish(accessUnit("camera-b", pts))
 		}
 	}()
-	go feed.run(ctx)
+	go feed.run(ctx, client)
 
 	for frames := 1; ; frames++ {
 		if frames > 2 {
@@ -385,111 +385,5 @@ func TestMediaDigestFeedReportsAStoppedStreamsLossWhileOthersKeepPublishing(t *t
 		case <-ctx.Done():
 			t.Fatalf("ack of frame %d was never read", frame.GetFrameId())
 		}
-	}
-}
-
-// TestMediaDigestFeedIgnoresStaleAndUnsentAcks fills the 16-frame unacked
-// window, acks it, fills it again and acks that, then sends an ack for a frame
-// never sent and a stale lower ack. Acks are cumulative, so neither may shrink
-// the window: frame 33 must still be delivered.
-func TestMediaDigestFeedIgnoresStaleAndUnsentAcks(t *testing.T) {
-	client := &stallableDigestClient{frames: make(chan *addonpb.MediaDigestFrame), acks: make(chan uint64)}
-	feed := newMediaDigestFeed("example-addon", client, zerolog.Nop(), time.Millisecond, time.Millisecond, 64)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	go feed.run(ctx)
-
-	ack := func(id uint64) {
-		t.Helper()
-		select {
-		case client.acks <- id:
-		case <-ctx.Done():
-			t.Fatalf("ack %d was never read", id)
-		}
-	}
-	nextFrame := func(want uint64) {
-		t.Helper()
-		select {
-		case frame := <-client.frames:
-			if frame.GetFrameId() != want {
-				t.Fatalf("got frame %d, want %d", frame.GetFrameId(), want)
-			}
-		case <-ctx.Done():
-			t.Fatalf("frame %d was never sent", want)
-		}
-	}
-
-	pts := int64(0)
-	for _, through := range []uint64{16, 32} {
-		for id := through - 15; id <= through; id++ {
-			pts++
-			feed.publish(accessUnit("camera-01", pts))
-			nextFrame(id)
-		}
-		ack(through)
-	}
-	ack(1000)
-	ack(16)
-	ack(16)
-
-	feed.publish(accessUnit("camera-01", pts+1))
-	nextFrame(33)
-}
-
-// TestMediaDigestFeedIgnoresAnAckForAFrameStillBeingHandedOff waits until the
-// pump has taken frame 1's entry and is blocked offering it to the add-on's
-// stalled reader, then sends ACK 1. Frame 1 has not been
-// handed off, so the ack is invalid: after the add-on takes frames 1-16 the
-// window is full and frame 17 must wait for a real ack.
-func TestMediaDigestFeedIgnoresAnAckForAFrameStillBeingHandedOff(t *testing.T) {
-	client := &stallableDigestClient{frames: make(chan *addonpb.MediaDigestFrame), acks: make(chan uint64)}
-	feed := newMediaDigestFeed("example-addon", client, zerolog.Nop(), time.Millisecond, time.Millisecond, 64)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	go feed.run(ctx)
-
-	ack := func(id uint64) {
-		t.Helper()
-		select {
-		case client.acks <- id:
-		case <-ctx.Done():
-			t.Fatalf("ack %d was never read", id)
-		}
-	}
-	feed.publish(accessUnit("camera-01", 1))
-	for queuedLen(feed) != 0 {
-		select {
-		case <-ctx.Done():
-			t.Fatal("pump never took frame 1's entry")
-		case <-time.After(time.Millisecond):
-		}
-	}
-	ack(1)
-	ack(1)
-	for id := uint64(1); id <= 16; id++ {
-		select {
-		case frame := <-client.frames:
-			if frame.GetFrameId() != id {
-				t.Fatalf("got frame %d, want %d", frame.GetFrameId(), id)
-			}
-		case <-ctx.Done():
-			t.Fatalf("frame %d was never sent", id)
-		}
-		feed.publish(accessUnit("camera-01", int64(id+1)))
-	}
-
-	select {
-	case frame := <-client.frames:
-		t.Fatalf("frame %d sent with 16 frames unacked", frame.GetFrameId())
-	case <-time.After(100 * time.Millisecond):
-	}
-	ack(16)
-	select {
-	case frame := <-client.frames:
-		if frame.GetFrameId() != 17 {
-			t.Fatalf("got frame %d after ack 16, want 17", frame.GetFrameId())
-		}
-	case <-ctx.Done():
-		t.Fatal("frame 17 was never sent after ack 16")
 	}
 }

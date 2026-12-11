@@ -52,14 +52,20 @@ client and the producer, as with `StreamMetricFeed`.
   duplicate access units. When a stream ends, the entries of every frame not covered by the
   highest ack are counted as dropped per stream (under the same 256-stream bound) and sent as
   `GAP` entries first on the next stream, followed by the batch taken from the queue but not yet
-  handed to the add-on. A frame the add-on received but did not ack before the stream ended is
+  handed to the add-on. That batch is kept apart from the queue, so a feed holds at most 4,096
+  queued entries plus one unsent batch (at most 256 entries), plus loss counts under the same
+  256-stream bound. A frame the add-on received but did not ack before the stream ended is
   reported as a gap too, so a gap may over-count but never under-counts. A lost `SESSION_STOP` is
   reported the same way.
 - **Session boundaries.** `SESSION_START` and `SESSION_STOP` mark relay sessions whose camera
   source opened. A session whose source never opened carried no media, so it has no entries.
 - **Subscription.** An add-on subscribes only when its running process advertises
   `media-digest-feed:v1` in a successful `Info` reply; the manifest's capability list is not
-  enough. The relay checks one atomic subscriber count per access unit and hashes nothing while
+  enough. The feed belongs to the add-on runner, not to one process: when the process exits,
+  its unacked frames become loss counts as on a reconnect, and the feed stays subscribed (still
+  bounded, still counting drops) while the runner restarts the process. It resumes when the
+  replacement advertises `media-digest-feed:v1`; if the replacement does not, or the runner
+  stops, the feed is unsubscribed and discarded. The relay checks one atomic subscriber count per access unit and hashes nothing while
   it is zero.
 
 ### D3. Record relay semantics

@@ -17,12 +17,10 @@
 package addon
 
 import (
-	"context"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	coreaddon "github.com/carverauto/serviceradar/go/pkg/addon"
 	addonpb "github.com/carverauto/serviceradar/proto/agent/addon/v1"
 	"github.com/rs/zerolog"
 )
@@ -105,17 +103,20 @@ func (k mediaDigestStreamKey) gap(dropped uint64) *addonpb.MediaDigestEntry {
 	}
 }
 
-// mediaDigestFeed is one add-on's bounded digest queue and the pump that sends
-// it over StreamMediaDigests. A full queue drops entries and counts them per
-// stream; the count goes out as a GAP entry ahead of that stream's next entry,
-// or as soon as the pump frees room, so a drop is never silent. A GAP entry
-// published into the feed adds its count to the same pending drop count.
+// mediaDigestFeed is one add-on runner's bounded digest queue. A full queue
+// drops entries and counts them per stream; the count goes out as a GAP entry
+// ahead of that stream's next entry, or as soon as the pump frees room, so a
+// drop is never silent. A GAP entry published into the feed adds its count to
+// the same pending drop count.
 //
-// Publishing, GAP admission and the pump taking a batch each run as one
-// operation under mu, so no publisher can claim room owed to a pending GAP.
+// The feed outlives the pump: when a stream or the add-on process ends, the
+// entries of unacked frames become loss counts and the batch never handed off
+// becomes the prefix, both sent ahead of the queue on the next stream.
+//
+// Publishing, GAP admission, requeueing and the pump taking a batch each run
+// as one operation under mu, so no publisher can claim room owed to a GAP.
 type mediaDigestFeed struct {
 	addonID                 string
-	client                  coreaddon.MediaDigestClient
 	logger                  zerolog.Logger
 	initialReconnectBackoff time.Duration
 	maxReconnectBackoff     time.Duration
@@ -127,18 +128,22 @@ type mediaDigestFeed struct {
 	queue    []*addonpb.MediaDigestEntry
 	dropped  map[mediaDigestStreamKey]uint64
 	overflow uint64
+	// lost and lostOverflow count entries of frames a stream or process ended
+	// without acking; prefix is the batch it never handed off (at most one
+	// frame). Both are sent before the queue.
+	lost         map[mediaDigestStreamKey]uint64
+	lostOverflow uint64
+	prefix       []*addonpb.MediaDigestEntry
 }
 
 func newMediaDigestFeed(
 	addonID string,
-	client coreaddon.MediaDigestClient,
 	logger zerolog.Logger,
 	initialReconnectBackoff, maxReconnectBackoff time.Duration,
 	queueDepth int,
 ) *mediaDigestFeed {
 	return &mediaDigestFeed{
 		addonID:                 addonID,
-		client:                  client,
 		logger:                  logger,
 		initialReconnectBackoff: initialReconnectBackoff,
 		maxReconnectBackoff:     maxReconnectBackoff,
@@ -146,6 +151,7 @@ func newMediaDigestFeed(
 		wake:                    make(chan struct{}, 1),
 		queue:                   make([]*addonpb.MediaDigestEntry, 0, queueDepth),
 		dropped:                 make(map[mediaDigestStreamKey]uint64),
+		lost:                    make(map[mediaDigestStreamKey]uint64),
 	}
 }
 
@@ -156,12 +162,12 @@ func (f *mediaDigestFeed) publish(entry *addonpb.MediaDigestEntry) {
 	defer f.mu.Unlock()
 
 	if entry.GetKind() == addonpb.MediaDigestEntryKind_MEDIA_DIGEST_ENTRY_KIND_GAP {
-		f.dropLocked(key, entry.GetDroppedCount())
+		countDrop(f.dropped, &f.overflow, key, entry.GetDroppedCount())
 		f.flushGapsLocked()
 		return
 	}
 	if !f.enqueueLocked(entry) {
-		f.dropLocked(key, 1)
+		countDrop(f.dropped, &f.overflow, key, 1)
 	}
 }
 
@@ -177,19 +183,19 @@ func (f *mediaDigestFeed) enqueueLocked(entry *addonpb.MediaDigestEntry) bool {
 	return true
 }
 
-// dropLocked counts n dropped entries against key, or against the feed-wide
+// countDrop counts n dropped entries against key in counts, or against
 // overflow for the anonymous key or once mediaDigestMaxDropStreams other
-// streams have pending drops.
-func (f *mediaDigestFeed) dropLocked(key mediaDigestStreamKey, n uint64) {
+// streams have pending counts.
+func countDrop(counts map[mediaDigestStreamKey]uint64, overflow *uint64, key mediaDigestStreamKey, n uint64) {
 	if key == (mediaDigestStreamKey{}) {
-		f.overflow += n
+		*overflow += n
 		return
 	}
-	if _, ok := f.dropped[key]; ok || len(f.dropped) < mediaDigestMaxDropStreams {
-		f.dropped[key] += n
+	if _, ok := counts[key]; ok || len(counts) < mediaDigestMaxDropStreams {
+		counts[key] += n
 		return
 	}
-	f.overflow += n
+	*overflow += n
 }
 
 // flushGapsLocked queues the overflow GAP, then a GAP entry for every stream
@@ -212,17 +218,33 @@ func (f *mediaDigestFeed) flushGapsLocked() {
 	}
 }
 
-// takeBatch removes up to one frame of entries from the queue and moves
-// pending GAPs into the room it freed, or returns nil when the queue is empty.
+// takeBatch removes up to one frame of entries: loss GAPs first, then the
+// prefix, then the queue. It moves pending GAPs into the queue room it freed,
+// and returns nil when there is nothing to send.
 func (f *mediaDigestFeed) takeBatch() []*addonpb.MediaDigestEntry {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	n := min(len(f.queue), mediaDigestMaxEntriesPerFrame)
-	if n == 0 {
-		return nil
+	var batch []*addonpb.MediaDigestEntry
+	if f.lostOverflow > 0 {
+		batch = append(batch, (mediaDigestStreamKey{}).gap(f.lostOverflow))
+		f.lostOverflow = 0
 	}
-	batch := append([]*addonpb.MediaDigestEntry(nil), f.queue[:n]...)
+	for key, n := range f.lost {
+		if len(batch) >= mediaDigestMaxEntriesPerFrame {
+			return batch
+		}
+		batch = append(batch, key.gap(n))
+		delete(f.lost, key)
+	}
+
+	n := min(len(f.prefix), mediaDigestMaxEntriesPerFrame-len(batch))
+	batch = append(batch, f.prefix[:n]...)
+	clear(f.prefix[:n])
+	f.prefix = f.prefix[n:]
+
+	n = min(len(f.queue), mediaDigestMaxEntriesPerFrame-len(batch))
+	batch = append(batch, f.queue[:n]...)
 	rest := copy(f.queue, f.queue[n:])
 	clear(f.queue[rest:])
 	f.queue = f.queue[:rest]
@@ -230,175 +252,27 @@ func (f *mediaDigestFeed) takeBatch() []*addonpb.MediaDigestEntry {
 	return batch
 }
 
-func (f *mediaDigestFeed) run(ctx context.Context) {
-	reconnectStreamLoop(
-		ctx,
-		f.initialReconnectBackoff,
-		f.maxReconnectBackoff,
-		func(ctx context.Context) (mediaDigestStream, error) {
-			frames, acks, err := f.client.StreamMediaDigests(ctx)
-			return mediaDigestStream{frames: frames, acks: acks}, err
-		},
-		func(ctx context.Context, stream mediaDigestStream) bool {
-			madeProgress := f.runStream(ctx, stream)
-			close(stream.frames)
-			return madeProgress
-		},
-		func(err error, delay time.Duration) {
-			f.logger.Warn().Err(err).Str("addon", f.addonID).Dur("retry_after", delay).
-				Msg("addon media digest feed failed to open")
-		},
-		func(delay time.Duration) {
-			f.logger.Warn().Str("addon", f.addonID).Dur("retry_after", delay).
-				Msg("addon media digest feed closed; reconnecting")
-		},
-	)
-}
-
-type mediaDigestStream struct {
-	frames chan<- *addonpb.MediaDigestFrame
-	acks   <-chan uint64
-}
-
-// mediaDigestInFlight is a frame the add-on has taken but not acked, reduced
-// to the entries it carried per stream (a GAP counts as its dropped count).
-type mediaDigestInFlight struct {
-	frameID uint64
-	entries map[mediaDigestStreamKey]uint64
-}
-
-func newMediaDigestInFlight(frameID uint64, batch []*addonpb.MediaDigestEntry) mediaDigestInFlight {
-	entries := make(map[mediaDigestStreamKey]uint64)
-	for _, entry := range batch {
-		n := uint64(1)
-		if entry.GetKind() == addonpb.MediaDigestEntryKind_MEDIA_DIGEST_ENTRY_KIND_GAP {
-			n = entry.GetDroppedCount()
-		}
-		entries[mediaDigestKey(entry)] += n
-	}
-	return mediaDigestInFlight{frameID: frameID, entries: entries}
-}
-
-// runStream sends frames and receives acks in one loop. sent counts frames
-// the add-on has taken; acks are cumulative, so an ack is accepted only when
-// it is above the last accepted one and no higher than sent. When the stream
-// ends, requeue reports the unacked frames as GAPs and puts the batch not yet
-// taken back at the head of the queue.
-func (f *mediaDigestFeed) runStream(ctx context.Context, stream mediaDigestStream) bool {
-	var sent, acked uint64
-	var unsent []*addonpb.MediaDigestEntry
-	var inFlight []mediaDigestInFlight
-	madeProgress := false
-	defer func() { f.requeue(inFlight, unsent) }()
-	for {
-		if unsent == nil {
-			unsent = f.takeBatch()
-		}
-		var frames chan<- *addonpb.MediaDigestFrame
-		var frame *addonpb.MediaDigestFrame
-		if unsent != nil && sent-acked < mediaDigestMaxInFlightFrames {
-			frames = stream.frames
-			frame = &addonpb.MediaDigestFrame{FrameId: sent + 1, Entries: unsent}
-		}
-
-		select {
-		case <-ctx.Done():
-			return madeProgress
-		case ack, ok := <-stream.acks:
-			if !ok {
-				return madeProgress
-			}
-			if ack > acked && ack <= sent {
-				acked = ack
-				for len(inFlight) > 0 && inFlight[0].frameID <= acked {
-					inFlight = inFlight[1:]
-				}
-				madeProgress = true
-			}
-		case <-f.wake:
-		case frames <- frame:
-			sent = frame.GetFrameId()
-			inFlight = append(inFlight, newMediaDigestInFlight(sent, unsent))
-			unsent = nil
-			madeProgress = true
-		}
-	}
-}
-
-// requeue puts, at the head of the queue, one GAP per stream for the entries
-// of unacked frames, then the batch never handed off. A frame the add-on
-// received but did not ack before the stream ended is reported as lost, so a
-// GAP may over-count but never under-counts. Named GAPs follow the same
-// mediaDigestMaxDropStreams bound as queue drops; the rest share one
-// anonymous overflow GAP.
+// requeue records what a stream or process ended without delivering: the
+// entries of every unacked frame become loss counts, and so do the leading
+// GAPs of the batch never handed off, which takeBatch would send first anyway.
+// The rest of that batch goes back to the head of the prefix. A frame the
+// add-on received but did not ack is reported as lost, so a GAP may
+// over-count but never under-counts. Since the prefix only grows from a batch
+// that drained it, it never holds more than one frame.
 func (f *mediaDigestFeed) requeue(inFlight []mediaDigestInFlight, unsent []*addonpb.MediaDigestEntry) {
-	lost := make(map[mediaDigestStreamKey]uint64)
-	for _, frame := range inFlight {
-		for key, n := range frame.entries {
-			lost[key] += n
-		}
-	}
-	var head []*addonpb.MediaDigestEntry
-	var overflow uint64
-	for key, n := range lost {
-		if key == (mediaDigestStreamKey{}) || len(head) >= mediaDigestMaxDropStreams {
-			overflow += n
-			continue
-		}
-		head = append(head, key.gap(n))
-	}
-	if overflow > 0 {
-		head = append([]*addonpb.MediaDigestEntry{(mediaDigestStreamKey{}).gap(overflow)}, head...)
-	}
-	head = append(head, unsent...)
-	if len(head) == 0 {
-		return
-	}
-
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.queue = append(head, f.queue...)
-	select {
-	case f.wake <- struct{}{}:
-	default:
+
+	for _, frame := range inFlight {
+		for key, n := range frame.entries {
+			countDrop(f.lost, &f.lostOverflow, key, n)
+		}
 	}
-}
-
-// startMediaDigestFeed opens the digest feed for a media-digest-feed:v1 add-on
-// and subscribes it to the hub until the returned stop func runs.
-func (r *runner) startMediaDigestFeed(ctx context.Context, client coreaddon.MediaDigestClient) func() {
-	if r.digestHub == nil {
-		return func() {}
+	for len(unsent) > 0 && unsent[0].GetKind() == addonpb.MediaDigestEntryKind_MEDIA_DIGEST_ENTRY_KIND_GAP {
+		countDrop(f.lost, &f.lostOverflow, mediaDigestKey(unsent[0]), unsent[0].GetDroppedCount())
+		unsent = unsent[1:]
 	}
-	feed := newMediaDigestFeed(r.id, client, r.cfg.Logger,
-		r.cfg.RestartBackoffInitial, r.cfg.RestartBackoffMax, defaultMediaDigestQueueDepth)
-
-	feedCtx, cancel := context.WithCancel(ctx)
-	done := make(chan struct{})
-	r.digestHub.subscribe(feed)
-	go func() {
-		defer close(done)
-		feed.run(feedCtx)
-	}()
-
-	return func() {
-		r.digestHub.unsubscribe(feed)
-		cancel()
-		<-done
+	if len(unsent) > 0 {
+		f.prefix = append(append([]*addonpb.MediaDigestEntry(nil), unsent...), f.prefix...)
 	}
-}
-
-// MediaDigestSubscribed reports whether any running add-on consumes the media
-// digest feed. The camera relay computes digests only while it is true.
-func (m *Manager) MediaDigestSubscribed() bool {
-	return m != nil && m.digestHub.active()
-}
-
-// PublishMediaDigest offers one digest feed entry to every running
-// media-digest-feed:v1 add-on. It never blocks.
-func (m *Manager) PublishMediaDigest(entry *addonpb.MediaDigestEntry) {
-	if m == nil {
-		return
-	}
-	m.digestHub.publish(entry)
 }
