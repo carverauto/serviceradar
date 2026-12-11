@@ -530,7 +530,8 @@ defmodule ServiceRadar.Plugins.NativeAddonImporter do
     exec = Map.get(manifest, "exec", %{})
     now = Keyword.get(opts, :now) || DateTime.utc_now()
 
-    with {:ok, kind} <- map_enum(@valid_kinds, Map.get(manifest, "kind"), :kind),
+    with :ok <- validate_devices(requires),
+         {:ok, kind} <- map_enum(@valid_kinds, Map.get(manifest, "kind"), :kind),
          {:ok, delivery} <- map_enum(@valid_delivery, Map.get(manifest, "delivery"), :delivery),
          {:ok, supervision} <-
            map_enum(@valid_supervision, Map.get(manifest, "supervision"), :supervision) do
@@ -569,6 +570,19 @@ defmodule ServiceRadar.Plugins.NativeAddonImporter do
        }}
     end
   end
+
+  # `requires.devices`, as the manifest schema defines it: absolute paths only.
+  # The agent matches them against its allowlist verbatim.
+  defp validate_devices(%{"devices" => devices}) when is_list(devices) do
+    if Enum.all?(devices, &(is_binary(&1) and String.starts_with?(&1, "/"))),
+      do: :ok,
+      else: {:error, {:invalid_devices, devices}}
+  end
+
+  defp validate_devices(%{"devices" => devices}) when not is_nil(devices),
+    do: {:error, {:invalid_devices, devices}}
+
+  defp validate_devices(_requires), do: :ok
 
   defp map_enum(table, value, field) do
     key = value |> to_string() |> String.trim()

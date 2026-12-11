@@ -395,7 +395,7 @@ func (p *PushLoop) applyEffectiveAddonAssignmentsWithActivationBlocks(
 
 		// Only a systemd unit can be granted a device, so an add-on supervised any
 		// other way that declares one is refused rather than started without it.
-		if len(a.GetDevices()) > 0 && classifyAddonSupervision(supervision) != addonDispatchSystemd {
+		if len(declaredAddonDevices(a.GetDevices())) > 0 && classifyAddonSupervision(supervision) != addonDispatchSystemd {
 			p.logger.Warn().
 				Str("addon", a.GetAddonId()).
 				Str("supervision", supervision).

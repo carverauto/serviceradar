@@ -43,6 +43,7 @@ import (
 
 	"github.com/carverauto/serviceradar/go/pkg/hashutil"
 	"github.com/carverauto/serviceradar/proto"
+	gproto "google.golang.org/protobuf/proto"
 )
 
 const (
@@ -1122,23 +1123,14 @@ func (o localAddonAssignment) toProto() *proto.AddonAssignmentConfig {
 // mergeOnto returns base patched with the fields the override actually specifies. An
 // omitted field (empty string, nil pointer, or empty list) leaves the base value
 // intact, so an operator can pin a single field (e.g. binary_path to a dev build)
-// without silently blanking the pushed config, capabilities, or artifact reference.
+// without silently blanking the pushed config, capabilities, devices, or artifact
+// reference. The gateway download request is minted for the pushed artifact, so it
+// is dropped when the override names a different one.
 func (o localAddonAssignment) mergeOnto(base *proto.AddonAssignmentConfig) *proto.AddonAssignmentConfig {
-	merged := &proto.AddonAssignmentConfig{
-		AddonId:           base.GetAddonId(),
-		Version:           base.GetVersion(),
-		Enabled:           base.GetEnabled(),
-		BinaryPath:        base.GetBinaryPath(),
-		Args:              base.GetArgs(),
-		ConfigJson:        base.GetConfigJson(),
-		Capabilities:      base.GetCapabilities(),
-		Delivery:          base.GetDelivery(),
-		Supervision:       base.GetSupervision(),
-		ArtifactObjectKey: base.GetArtifactObjectKey(),
-		ArtifactSha256:    base.GetArtifactSha256(),
-		ArtifactSignature: base.GetArtifactSignature(),
-		TargetOs:          base.GetTargetOs(),
-		TargetArch:        base.GetTargetArch(),
+	merged, _ := gproto.Clone(base).(*proto.AddonAssignmentConfig)
+	if o.ArtifactObjectKey != "" || o.ArtifactSha256 != "" {
+		merged.DownloadUrl = ""
+		merged.DownloadToken = ""
 	}
 
 	if o.Enabled != nil {

@@ -395,10 +395,11 @@ func validateAddonSystemdInstallRequest(req AddonSystemdInstallRequest) error {
 	if strings.TrimSpace(req.Signature) == "" {
 		return ErrAddonSignatureRequired
 	}
-	if _, err := normalizeAddonDevices(req.Devices); err != nil {
+	devices, err := normalizeAddonDevices(req.Devices)
+	if err != nil {
 		return err
 	}
-	if len(req.Devices) > 0 && enable == "" {
+	if len(devices) > 0 && enable == "" {
 		return fmt.Errorf("%w: no unit is enabled to receive them", ErrAddonDevicesNeedSystemd)
 	}
 	return nil
@@ -503,6 +504,9 @@ func (h systemHost) installMaterializedAddonUnits(ctx context.Context, req Addon
 	return h.commitPrivilegedUnitInstall(ctx, req, enable, staged, timerService, rollbackPrivCurrent)
 }
 
+// loadPrivilegedUnitPayloads reads the bundle's verified unit files and, for an
+// enabled timer, resolves the bundled service it starts. That one service is
+// both the timer's activation target and the unit granted the declared devices.
 func (h systemHost) loadPrivilegedUnitPayloads(ctx context.Context, req AddonSystemdInstallRequest, privRoot, enable string, rollbackPrivCurrent func()) ([]privilegedUnitPayload, string, error) {
 	type privUnit struct{ name, src string }
 	resolved := make([]privUnit, 0, len(req.Units))
@@ -515,24 +519,12 @@ func (h systemHost) loadPrivilegedUnitPayloads(ctx context.Context, req AddonSys
 		resolved = append(resolved, privUnit{name: name, src: src})
 	}
 
-	timerService := ""
-	if req.RunTimerNow {
-		if !strings.HasSuffix(enable, ".timer") {
-			rollbackPrivCurrent()
-			return nil, "", ErrAddonSystemdTimerRequiresTimer
-		}
-		src, err := resolvePrivilegedAddonUnit(privRoot, req.AddonID, enable)
-		if err != nil {
-			rollbackPrivCurrent()
-			return nil, "", err
-		}
-		timerService, err = stagedTimerService(src, enable, req.Units)
-		if err != nil {
-			rollbackPrivCurrent()
-			return nil, "", err
-		}
+	if req.RunTimerNow && !strings.HasSuffix(enable, ".timer") {
+		rollbackPrivCurrent()
+		return nil, "", ErrAddonSystemdTimerRequiresTimer
 	}
 
+	timerService := ""
 	staged := make([]privilegedUnitPayload, 0, len(resolved))
 	for _, u := range resolved {
 		data, err := os.ReadFile(u.src)
@@ -543,6 +535,12 @@ func (h systemHost) loadPrivilegedUnitPayloads(ctx context.Context, req AddonSys
 		if err := rejectAgentWritableUnitExecPaths(data, req.RuntimeRoot); err != nil {
 			rollbackPrivCurrent()
 			return nil, "", err
+		}
+		if u.name == enable && strings.HasSuffix(enable, ".timer") {
+			if timerService, err = timerUnitService(data, enable, req.Units); err != nil {
+				rollbackPrivCurrent()
+				return nil, "", err
+			}
 		}
 		staged = append(staged, privilegedUnitPayload{name: u.name, data: data})
 	}
@@ -620,34 +618,33 @@ func (h systemHost) commitPrivilegedUnitInstall(ctx context.Context, req AddonSy
 		}
 	}
 
-	if enable != "" {
-		deviceUnit, err := deviceGrantUnit(enable, staged, req.Units)
+	snapshotted := map[string]bool{}
+	snapshotUnitDropIns := func(unit string) error {
+		if snapshotted[unit] {
+			return nil
+		}
+		snap, err := snapshotDropIn(filepath.Join(h.unitDir, unit+".d"))
 		if err != nil {
+			return err
+		}
+		snapshotted[unit] = true
+		dropIns = append(dropIns, snap)
+		return nil
+	}
+
+	if enable != "" && !req.Resources.IsZero() {
+		if err := snapshotUnitDropIns(enable); err != nil {
 			cleanup()
 			return err
 		}
-		dropInUnits := []string{enable}
-		if deviceUnit != enable {
-			dropInUnits = append(dropInUnits, deviceUnit)
-		}
-		for _, unit := range dropInUnits {
-			snap, err := snapshotDropIn(filepath.Join(h.unitDir, unit+".d"))
-			if err != nil {
-				cleanup()
-				return err
-			}
-			dropIns = append(dropIns, snap)
-		}
-		if !req.Resources.IsZero() {
-			if err := h.writeSystemdResourceDropIn(enable, req.Resources); err != nil {
-				cleanup()
-				return err
-			}
-		}
-		if err := h.syncSystemdDeviceDropIn(deviceUnit, req.Devices); err != nil {
+		if err := h.writeSystemdResourceDropIn(enable, req.Resources); err != nil {
 			cleanup()
 			return err
 		}
+	}
+	if err := h.syncSystemdDeviceDropIns(deviceGrantUnit(enable, timerService), staged, req.Devices, snapshotUnitDropIns); err != nil {
+		cleanup()
+		return err
 	}
 
 	if err := h.runSystemctl(ctx, "daemon-reload"); err != nil {
@@ -661,7 +658,11 @@ func (h systemHost) commitPrivilegedUnitInstall(ctx context.Context, req AddonSy
 		return err
 	}
 	if enable != "" {
-		if err := h.activateAddonSystemdUnits(ctx, enable, timerService); err != nil {
+		runService := ""
+		if req.RunTimerNow {
+			runService = timerService
+		}
+		if err := h.activateAddonSystemdUnits(ctx, enable, runService); err != nil {
 			_ = h.runSystemctl(ctx, "disable", "--now", enable)
 			cleanup()
 			if restoreErr := restoreState(); restoreErr != nil {
@@ -676,19 +677,10 @@ func (h systemHost) commitPrivilegedUnitInstall(ctx context.Context, req AddonSy
 	return nil
 }
 
-// stagedTimerService respects Timer.Unit while restricting activation to the
-// validated service files in this signed bundle. Unrelated host units cannot be
-// reset or restarted through an add-on timer reference.
-func stagedTimerService(path, timer string, units []string) (string, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return "", fmt.Errorf("read staged timer: %w", err)
-	}
-	return timerUnitService(data, timer, units)
-}
-
 // timerUnitService resolves the bundled service a timer unit starts: its
-// Timer.Unit, or the service named after the timer.
+// Timer.Unit, or the service named after the timer. It respects Timer.Unit while
+// restricting the target to the validated service files in this signed bundle,
+// so unrelated host units cannot be reset or restarted through a timer reference.
 func timerUnitService(data []byte, timer string, units []string) (string, error) {
 	service := strings.TrimSuffix(timer, ".timer") + ".service"
 	section := ""
@@ -1275,12 +1267,12 @@ func systemdInstallUpdaterArgs(req AddonSystemdInstallRequest) (agentUpdaterArgs
 		}
 		cmd.set(updaterflags.AddonCapabilities, strings.Join(normalized, ","))
 	}
-	if len(req.Devices) > 0 {
-		normalized, err := normalizeAddonDevices(req.Devices)
-		if err != nil {
-			return agentUpdaterArgs{}, err
-		}
-		cmd.set(updaterflags.AddonDevices, strings.Join(normalized, ","))
+	devices, err := normalizeAddonDevices(req.Devices)
+	if err != nil {
+		return agentUpdaterArgs{}, err
+	}
+	if len(devices) > 0 {
+		cmd.set(updaterflags.AddonDevices, strings.Join(devices, ","))
 	}
 	if req.PrivilegedRoot != "" {
 		cmd.set(updaterflags.PrivilegedRoot, req.PrivilegedRoot)

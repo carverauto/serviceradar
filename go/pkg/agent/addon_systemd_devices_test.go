@@ -129,7 +129,7 @@ func TestInstallAddonSystemdUnitsGrantsOnlyDeclaredDevices(t *testing.T) {
 			groups:  []string{"tss"},
 			devices: []string{testTPMDevice},
 			want: map[string][]string{
-				"DevicePolicy": {"closed"}, "DeviceAllow": {"/dev/tpmrm0 rw"}, "SupplementaryGroups": {"tss"},
+				"DevicePolicy": {"closed"}, "DeviceAllow": {"/dev/tpmrm0 rw"}, "BindPaths": {"-/dev/tpmrm0"}, "SupplementaryGroups": {"tss"},
 			},
 		},
 		"PC/SC on a host that does not gate the socket by group": {
@@ -140,7 +140,7 @@ func TestInstallAddonSystemdUnitsGrantsOnlyDeclaredDevices(t *testing.T) {
 			groups:  []string{"pcscd", "tss"},
 			devices: []string{testTPMDevice, testPCSCSocket, testTPMDevice},
 			want: map[string][]string{
-				"DevicePolicy": {"closed"}, "DeviceAllow": {"/dev/tpmrm0 rw"}, "SupplementaryGroups": {"tss pcscd"},
+				"DevicePolicy": {"closed"}, "DeviceAllow": {"/dev/tpmrm0 rw"}, "BindPaths": {"-/dev/tpmrm0"}, "SupplementaryGroups": {"tss pcscd"},
 			},
 		},
 		"nothing declared": {groups: []string{"tss"}},
@@ -159,16 +159,21 @@ func TestInstallAddonSystemdUnitsGrantsOnlyDeclaredDevices(t *testing.T) {
 }
 
 func TestInstallAddonSystemdUnitsRefusesUngrantableDevices(t *testing.T) {
-	t.Run("device outside the allowlist", func(t *testing.T) {
-		fixture := newDeviceInstallFixture(t, "tss")
-		err := fixture.install(t, "1.0.0", testTPMDevice, "/dev/mem")
-		if !errors.Is(err, ErrAddonDeviceNotAllowed) || !IsPermanentAddonInstallError(err) {
-			t.Fatalf("install = %v, want a permanent device-not-allowed refusal", err)
-		}
-		if _, statErr := os.Stat(filepath.Join(fixture.unitDir, testDeviceUnit)); !errors.Is(statErr, os.ErrNotExist) {
-			t.Fatalf("unit was installed despite the refusal: %v", statErr)
-		}
-	})
+	for name, device := range map[string]string{
+		"device outside the allowlist":           "/dev/mem",
+		"allowlisted path with a trailing space": testTPMDevice + " ",
+	} {
+		t.Run(name, func(t *testing.T) {
+			fixture := newDeviceInstallFixture(t, "tss")
+			err := fixture.install(t, "1.0.0", testTPMDevice, device)
+			if !errors.Is(err, ErrAddonDeviceNotAllowed) || !IsPermanentAddonInstallError(err) {
+				t.Fatalf("install = %v, want a permanent device-not-allowed refusal", err)
+			}
+			if _, statErr := os.Stat(filepath.Join(fixture.unitDir, testDeviceUnit)); !errors.Is(statErr, os.ErrNotExist) {
+				t.Fatalf("unit was installed despite the refusal: %v", statErr)
+			}
+		})
+	}
 
 	t.Run("device whose group the host lacks", func(t *testing.T) {
 		fixture := newDeviceInstallFixture(t)
@@ -197,7 +202,7 @@ func TestInstallAddonSystemdUnitsGrantsTimerDevicesToItsService(t *testing.T) {
 		t.Fatalf("install: %v", err)
 	}
 	want := map[string][]string{
-		"DevicePolicy": {"closed"}, "DeviceAllow": {"/dev/tpmrm0 rw"}, "SupplementaryGroups": {"tss"},
+		"DevicePolicy": {"closed"}, "DeviceAllow": {"/dev/tpmrm0 rw"}, "BindPaths": {"-/dev/tpmrm0"}, "SupplementaryGroups": {"tss"},
 	}
 	if got := fixture.unitDeviceDirectives(t, "serviceradar-ref-run.service"); !reflect.DeepEqual(got, want) {
 		t.Fatalf("service device drop-in = %v, want %v", got, want)
@@ -221,6 +226,33 @@ func TestInstallAddonSystemdUnitsWithdrawsDevicesTheManifestDrops(t *testing.T) 
 	}
 }
 
+// A timer that moves to another bundled service, and stops declaring devices,
+// leaves no grant on the service it used to start.
+func TestInstallAddonSystemdUnitsWithdrawsDevicesFromAFormerTimerTarget(t *testing.T) {
+	fixture := newDeviceInstallFixture(t, "tss")
+	bundle := func(target string) map[string][]byte {
+		return map[string][]byte{
+			"serviceradar-ref.timer":     []byte("[Timer]\nOnCalendar=hourly\nUnit=" + target + "\n"),
+			"serviceradar-ref-a.service": []byte("[Service]\nType=oneshot\nExecStart=/bin/true\n"),
+			"serviceradar-ref-b.service": []byte("[Service]\nType=oneshot\nExecStart=/bin/true\n"),
+		}
+	}
+	if err := fixture.installBundle(t, "1.0.0", bundle("serviceradar-ref-a.service"), "serviceradar-ref.timer", []string{testTPMDevice}); err != nil {
+		t.Fatalf("install 1.0.0: %v", err)
+	}
+	if fixture.unitDeviceDirectives(t, "serviceradar-ref-a.service") == nil {
+		t.Fatal("1.0.0 did not grant its timer's service")
+	}
+	if err := fixture.installBundle(t, "2.0.0", bundle("serviceradar-ref-b.service"), "serviceradar-ref.timer", nil); err != nil {
+		t.Fatalf("install 2.0.0: %v", err)
+	}
+	for _, unit := range []string{"serviceradar-ref-a.service", "serviceradar-ref-b.service"} {
+		if got := fixture.unitDeviceDirectives(t, unit); got != nil {
+			t.Fatalf("%s kept a device drop-in after the withdrawal: %v", unit, got)
+		}
+	}
+}
+
 // Only a systemd unit can be granted a device, so a sidecar add-on that
 // declares one is refused before its artifact is fetched.
 func TestSidecarAddonDeclaringDevicesIsRefused(t *testing.T) {
@@ -237,5 +269,23 @@ func TestSidecarAddonDeclaringDevicesIsRefused(t *testing.T) {
 	}
 	if n := atomic.LoadInt64(hits); n != 0 {
 		t.Fatalf("artifact was fetched %d times for a refused add-on", n)
+	}
+}
+
+// A local override that pins one field keeps the pushed device declaration, so
+// it cannot launch the add-on without the grant or its systemd requirement.
+func TestLocalAddonOverrideKeepsPushedDevices(t *testing.T) {
+	path := filepath.Join(t.TempDir(), addonLocalOverrideFile)
+	if err := os.WriteFile(path, []byte(`{"addons":[{"addon_id":"ref","enabled":true}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pushed := []*proto.AddonAssignmentConfig{{AddonId: "ref", Enabled: false, Devices: []string{testTPMDevice}}}
+
+	got, err := applyLocalAddonOverrides(pushed, path)
+	if err != nil {
+		t.Fatalf("apply overrides: %v", err)
+	}
+	if len(got) != 1 || !got[0].GetEnabled() || !reflect.DeepEqual(got[0].GetDevices(), []string{testTPMDevice}) {
+		t.Fatalf("override result = %v, want the pushed devices kept and the add-on enabled", got)
 	}
 }

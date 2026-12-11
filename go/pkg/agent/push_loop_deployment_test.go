@@ -226,6 +226,11 @@ func TestNativeAddonHostCapabilityEligibility(t *testing.T) {
 					capabilityAddonNativeHost, got, tt.supported, capabilities)
 			}
 
+			if got := slices.Contains(capabilities, capabilityAddonDevices); got != tt.supported {
+				t.Fatalf("%q capability present = %t, want %t: %#v",
+					capabilityAddonDevices, got, tt.supported, capabilities)
+			}
+
 			if got := slices.Contains(capabilities, capabilityAddonNativeHostUnavailable); got == tt.supported {
 				t.Fatalf("%q capability present = %t, want %t: %#v",
 					capabilityAddonNativeHostUnavailable, got, !tt.supported, capabilities)

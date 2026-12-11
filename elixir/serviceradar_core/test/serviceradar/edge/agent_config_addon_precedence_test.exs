@@ -239,7 +239,17 @@ defmodule ServiceRadar.Edge.AgentConfigAddonPrecedenceTest do
         updated_at: ~U[2026-07-10 00:00:00.000000Z]
       )
 
-    profile = %{os: "linux", arch: "amd64", version: "1.5.0", capabilities: []}
+    without_devices = %{os: "linux", arch: "amd64", version: "1.5.0", capabilities: []}
+
+    capture_log(fn ->
+      assert [] =
+               AgentConfigGenerator.compile_deliverable_addon_assignments(
+                 [declared],
+                 without_devices
+               )
+    end)
+
+    profile = %{without_devices | capabilities: ["addon_devices"]}
 
     assert [%{addon_id: "ref-device"} = compiled] =
              AgentConfigGenerator.compile_deliverable_addon_assignments([declared], profile)
@@ -262,6 +272,39 @@ defmodule ServiceRadar.Edge.AgentConfigAddonPrecedenceTest do
 
     assert [%Monitoring.AddonAssignmentConfig{devices: ["/dev/tpmrm0", "/run/pcscd/pcscd.comm"]}] =
              response.addons
+  end
+
+  test "a malformed stored device declaration withholds only its own assignment" do
+    profile = %{os: "linux", arch: "amd64", version: "1.5.0", capabilities: ["addon_devices"]}
+
+    healthy =
+      assignment_with_package(
+        source: :manual,
+        addon_id: "ref-plain",
+        version: "1.0.0",
+        supervision: :systemd_service,
+        updated_at: ~U[2026-07-10 00:00:00.000000Z]
+      )
+
+    for devices <- ["/dev/tpmrm0", [%{"path" => "/dev/tpmrm0"}]] do
+      malformed =
+        assignment_with_package(
+          source: :manual,
+          addon_id: "ref-device",
+          version: "1.0.0",
+          supervision: :agent_sidecar,
+          devices: devices,
+          updated_at: ~U[2026-07-10 00:00:00.000000Z]
+        )
+
+      capture_log(fn ->
+        assert [%{addon_id: "ref-plain"}] =
+                 AgentConfigGenerator.compile_deliverable_addon_assignments(
+                   [malformed, healthy],
+                   profile
+                 )
+      end)
+    end
   end
 
   defp assignment_with_package(opts) do

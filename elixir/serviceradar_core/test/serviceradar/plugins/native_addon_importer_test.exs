@@ -322,6 +322,21 @@ defmodule ServiceRadar.Plugins.NativeAddonImporterTest do
                Importer.package_attrs(bad, %{}, %{})
     end
 
+    test "keeps declared devices as absolute paths" do
+      m = put_in(manifest(), ["requires", "devices"], ["/dev/tpmrm0", "/run/pcscd/pcscd.comm"])
+      assert {:ok, attrs} = Importer.package_attrs(m, %{}, %{})
+      assert attrs.requires["devices"] == ["/dev/tpmrm0", "/run/pcscd/pcscd.comm"]
+    end
+
+    test "refuses devices that are not a list of absolute paths" do
+      for devices <- ["/dev/tpmrm0", ["dev/tpmrm0"], [%{"path" => "/dev/tpmrm0"}], [""]] do
+        m = put_in(manifest(), ["requires", "devices"], devices)
+
+        assert {:error, {:invalid_devices, ^devices}} = Importer.package_attrs(m, %{}, %{}),
+               "accepted devices #{inspect(devices)}"
+      end
+    end
+
     test "defaults install_path when the manifest omits it" do
       m = Map.put(manifest(), "exec", %{"binary" => "x"})
       assert {:ok, attrs} = Importer.package_attrs(m, %{}, %{})

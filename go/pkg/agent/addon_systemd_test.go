@@ -1163,12 +1163,8 @@ func TestTimerCandidateActivationReevaluatesBackingServiceHealth(t *testing.T) {
 				t.Fatal(err)
 			}
 			host := systemHost{systemctlPath: installTimerSystemctlFixture(t, root, state, run, tc.service)}
-			timerPath := filepath.Join(root, "serviceradar-np.timer")
-			if err := os.WriteFile(timerPath, []byte(tc.timerContent), 0o600); err != nil {
-				t.Fatal(err)
-			}
 			units := []string{"serviceradar-np.timer", tc.service}
-			service, err := stagedTimerService(timerPath, units[0], units)
+			service, err := timerUnitService([]byte(tc.timerContent), units[0], units)
 			if err != nil {
 				t.Fatal(err)
 			}

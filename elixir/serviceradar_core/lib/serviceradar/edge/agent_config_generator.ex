@@ -100,6 +100,7 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
   @delivered_instance_collector_key :agent_config_deferred_instance_deliveries
   @required_addons_config_key :required_agent_addons
   @default_required_addon_ids ["otel-collector"]
+  @addon_devices_capability "addon_devices"
   @controller_secret_schema %{
     "properties" => %{
       "api_token_secret_ref" => %{"secretRef" => true}
@@ -1071,8 +1072,8 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
       # nil for required (config-declared) add-ons, which have no assignment row.
       assignment_id: Keyword.get(opts, :assignment_id),
       capabilities: effective_addon_capabilities(package),
-      os_capabilities: addon_requires_strings(package, :os_capabilities),
-      devices: addon_requires_strings(package, :devices),
+      os_capabilities: addon_os_capabilities(package),
+      devices: package |> addon_devices() |> elem(1),
       resources: normalize_map(package.resources),
       delivery: package.delivery,
       supervision: package.supervision,
@@ -1095,6 +1096,13 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
       missing_required_agent_capabilities(package, profile.capabilities)
 
     cond do
+      addon_devices(package) == :error ->
+        Logger.warning(
+          "Skipping addon assignment #{assignment.id}: package #{package.id} declares malformed requires.devices"
+        )
+
+        false
+
       not agent_platform_allowed?(package, profile.os) ->
         Logger.warning(
           "Skipping addon assignment #{assignment.id}: package #{package.id} does not support agent platform #{inspect(profile.os)}"
@@ -1145,6 +1153,13 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
       missing_required_agent_capabilities(package, profile.capabilities)
 
     cond do
+      addon_devices(package) == :error ->
+        Logger.warning(
+          "Skipping required add-on #{package.addon_id}: package #{package.id} declares malformed requires.devices"
+        )
+
+        false
+
       not agent_platform_allowed?(package, profile.os) ->
         Logger.warning(
           "Skipping required add-on #{package.addon_id}: package #{package.id} does not support agent platform #{inspect(profile.os)}"
@@ -1279,10 +1294,17 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
     |> Enum.reject(&MapSet.member?(actual, &1))
   end
 
-  defp required_agent_capabilities(%AddonPackage{requires: requires}) when is_map(requires) do
-    requires
-    |> fetch_map_value(:agent_capabilities, [])
-    |> normalize_string_list()
+  defp required_agent_capabilities(%AddonPackage{requires: requires} = package)
+       when is_map(requires) do
+    declared =
+      requires
+      |> fetch_map_value(:agent_capabilities, [])
+      |> normalize_string_list()
+
+    case addon_devices(package) do
+      {:ok, [_ | _]} -> Enum.uniq(declared ++ [@addon_devices_capability])
+      _ -> declared
+    end
   end
 
   defp required_agent_capabilities(_package), do: []
@@ -1332,13 +1354,11 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
     end
   end
 
-  # A string list the manifest declares under `requires`: `os_capabilities`, the
-  # Linux file capabilities the root-owned agent-updater applies to the staged
-  # binary, or `devices`, the host devices it grants to a systemd unit. The agent
-  # enforces its own allowlists for both. Accepts string or atom keys and drops
-  # blanks.
-  defp addon_requires_strings(%AddonPackage{requires: requires}, key) when is_map(requires) do
-    case requires[Atom.to_string(key)] || requires[key] do
+  # Linux file capabilities the manifest declares under `requires.os_capabilities`.
+  # The agent applies these to the staged pushed-artifact binary via the root-owned
+  # agent-updater (setcap). Accepts string or atom keys and drops blanks.
+  defp addon_os_capabilities(%AddonPackage{requires: requires}) when is_map(requires) do
+    case requires["os_capabilities"] || requires[:os_capabilities] do
       list when is_list(list) ->
         list
         |> Enum.map(&to_string/1)
@@ -1350,7 +1370,28 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
     end
   end
 
-  defp addon_requires_strings(_package, _key), do: []
+  defp addon_os_capabilities(_), do: []
+
+  # Host devices the manifest declares under `requires.devices`, which the agent
+  # grants to a systemd unit against its own allowlist. Wholly blank entries are
+  # dropped; every other path is kept verbatim so the agent matches it exactly.
+  # `:error` when the stored value is not a list of strings.
+  defp addon_devices(%AddonPackage{requires: requires}) when is_map(requires) do
+    case fetch_map_value(requires, :devices) do
+      nil ->
+        {:ok, []}
+
+      list when is_list(list) ->
+        if Enum.all?(list, &is_binary/1),
+          do: {:ok, Enum.reject(list, &(String.trim(&1) == ""))},
+          else: :error
+
+      _ ->
+        :error
+    end
+  end
+
+  defp addon_devices(_package), do: {:ok, []}
 
   defp addon_binary_path(%AddonPackage{binary: binary, install_path: install_path})
        when is_binary(binary) and binary != "" do

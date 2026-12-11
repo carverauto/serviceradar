@@ -50,14 +50,32 @@ Implementation details:
   agent on `AddonAssignmentConfig` (`devices`, field 19).
 - Devices are named by the path the add-on opens: `/dev/tpmrm0`, or `/run/pcscd/pcscd.comm` for
   PC/SC, which is a socket rather than a device node. The manifest schema only requires absolute
-  paths; the agent owns the allowlist, so there is one copy of it.
+  paths; the agent owns the allowlist, so there is one copy of it. Paths are matched exactly:
+  only wholly blank entries are dropped, and nothing is trimmed, so `"/dev/tpmrm0 "` is refused
+  rather than granted as `/dev/tpmrm0`.
+- Core rejects a package at import when `requires.devices` is not a list of absolute paths. A
+  stored package whose value is malformed anyway makes only that assignment undeliverable.
+- Agents advertise the `addon_devices` capability where they can host native add-ons. Core does
+  not deliver a package that declares devices to an agent without it, because an older agent
+  ignores field 19 and would run the add-on without the grant or the systemd requirement.
 - The root-owned updater writes a drop-in for the unit whose processes open the devices: the
   enabled service, or for a timer add-on the bundled service the timer starts. It holds
   `DevicePolicy=closed`, one `DeviceAllow=<node> rw` per device node, and `SupplementaryGroups=`.
+  Each device node also gets `BindPaths=-<node>`, so it appears inside the private `/dev` of a
+  unit with `PrivateDevices=true` (as the add-on template sets); the device cgroup still confines
+  access, and the leading `-` tolerates a host without the node.
   `tss` is required for the TPM, so a host without it refuses activation. The PC/SC group (`pcscd`) is added only when the
   host has it, because pcsc-lite usually authorizes clients through polkit instead.
-- The drop-in is rewritten on every install and removed when the manifest stops declaring devices,
-  so withdrawing a device withdraws the grant. It is rolled back with the unit when activation fails.
+- The timer's target service is resolved once from the signed timer unit and used both to start
+  it and to grant it devices.
+- The agent owns the drop-in filename across the whole bundle. Every install writes it on the unit
+  that opens the devices and removes it from every other bundled unit, so withdrawing a device, or
+  moving a timer to another service, withdraws the former grant. Each changed drop-in directory is
+  snapshotted and rolled back with the unit when activation fails.
+- Devices are not added to the persisted activation record. Core identifies a package by
+  `(addon_id, version)`, so a manifest whose devices change arrives as a new version, which the
+  activation comparison and delivery keys already include. The permanent-failure key does include
+  the normalized device list, as it does `os_capabilities`.
 - An add-on that declares nothing gets no device drop-in. The agent does not impose
   `DevicePolicy=closed` on units that predate this field.
 - Only a systemd unit can be granted a device. An add-on with another supervision model that

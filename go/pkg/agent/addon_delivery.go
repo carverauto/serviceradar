@@ -361,6 +361,7 @@ func (p *PushLoop) systemdInstallAttemptKey(a *proto.AddonAssignmentConfig, supe
 		strings.TrimSpace(supervision),
 		addonAssignmentConfigSHA256(a.GetConfigJson()),
 		strings.Join(caps, ","),
+		strings.Join(declaredAddonDevices(a.GetDevices()), ","),
 		hex.EncodeToString(resSum[:]),
 		statFileIdentity(p.systemdUpdaterPath()),
 	}, "|")

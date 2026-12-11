@@ -49,6 +49,7 @@ const (
 	capabilityHostNetworkVisibilitySnapshotUnavailable    = "host-network-visibility.process_snapshot.unavailable"
 	capabilityAddonNativeHost                             = "addon.native.host"
 	capabilityAddonNativeHostUnavailable                  = "addon.native.host.unavailable"
+	capabilityAddonDevices                                = "addon_devices"
 	capabilityAddonSystemdUpdater                         = "addon.systemd.updater"
 	capabilityAddonSystemdUpdaterUnavailable              = "addon.systemd.updater.unavailable"
 	capabilitySweepBannerGrab                             = "sweep.banner_grab"
@@ -658,7 +659,7 @@ func agentCapabilities(options agentCapabilityOptions) []string {
 	// rollout target sets for systemd add-ons where it can never report health. It
 	// still runs agent-sidecar add-ons, which the control plane keeps targeting.
 	if options.nativeAddonHost {
-		capabilities = append(capabilities, capabilityAddonNativeHost)
+		capabilities = append(capabilities, capabilityAddonNativeHost, capabilityAddonDevices)
 	} else {
 		capabilities = append(capabilities, capabilityAddonNativeHostUnavailable)
 	}
