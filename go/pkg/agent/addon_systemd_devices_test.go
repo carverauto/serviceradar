@@ -272,6 +272,9 @@ func TestTimerRetargetedOnTheHostIsRefused(t *testing.T) {
 			t.Fatalf("%s left installed after the refusal: %v", unit, err)
 		}
 	}
+	if _, err := os.Stat(filepath.Join(fixture.root, "privileged", "ref", addonVersionsDir, "1.0.0")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("refused bundle left installed: %v", err)
+	}
 }
 
 // Only a device grant needs the timer's effective target: a timer that grants

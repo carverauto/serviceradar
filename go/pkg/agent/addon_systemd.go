@@ -98,7 +98,8 @@ var (
 	// unit directory does not confirm.
 	ErrAddonSystemdUnitStillActive = errors.New("systemd unit not removed")
 	// ErrAddonSystemdUnitOwnedElsewhere is returned for a candidate unit another
-	// add-on owns, so no updater overwrites it.
+	// add-on owns, so no updater overwrites it. It is retried: the install
+	// proceeds once that add-on releases the unit.
 	ErrAddonSystemdUnitOwnedElsewhere = errors.New("systemd unit belongs to another add-on")
 	// ErrAddonSystemdEnableNotListed is returned when the unit to enable is not part of
 	// the installed unit set.
@@ -159,7 +160,6 @@ func IsPermanentAddonInstallError(err error) bool {
 
 	switch {
 	case errors.Is(err, ErrAgentUpdaterPermanentRefusal),
-		errors.Is(err, ErrAddonSystemdUnitOwnedElsewhere),
 		errors.Is(err, errReleaseUpdaterFlagUnsupported),
 		errors.Is(err, ErrAddonUnitExecPathUnsafe),
 		errors.Is(err, ErrAddonSignatureRequired),
@@ -558,10 +558,11 @@ func (h systemHost) publishPrivilegedCandidate(req AddonSystemdInstallRequest, p
 // setAsideInstalledVersionDir moves an installed version directory into a
 // temporary directory beside it, so a same-version replacement can be undone.
 // It returns that directory ("" when nothing was installed) and a restore
-// function that puts the installed directory back in place of the new one.
+// function that puts the installed directory back in place of the new one, or
+// removes the new one when nothing was installed.
 func setAsideInstalledVersionDir(versionsDir, versionDir string) (string, func(), error) {
 	if _, err := os.Lstat(versionDir); errors.Is(err, os.ErrNotExist) {
-		return "", func() {}, nil
+		return "", func() { _ = os.RemoveAll(versionDir) }, nil
 	} else if err != nil {
 		return "", nil, fmt.Errorf("inspect privileged version dir: %w", err)
 	}

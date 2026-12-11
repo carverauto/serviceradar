@@ -1350,19 +1350,25 @@ func liveSystemdUnits(id string, owned []string) []string {
 	return live
 }
 
-// refuseUnitsOwnedElsewhere refuses an install of a unit another add-on owns:
-// one whose complete ownership marker names that add-on, or that its
-// installed-unit record lists. An updater that cannot transfer ownership would
-// otherwise overwrite the other add-on's unit.
+// refuseUnitsOwnedElsewhere refuses an install of a unit another add-on owns,
+// so an updater that cannot transfer ownership never overwrites it. A complete
+// ownership marker decides a unit's owner; only for a unit without one are the
+// other add-ons' installed-unit records consulted.
 func refuseUnitsOwnedElsewhere(root, id string, units []string) error {
+	var unmarked []string
 	for _, unit := range units {
 		owner, err := readSystemdUnitOwner(pushLoopSystemdUnitDir, unit)
-		if err != nil && !errors.Is(err, errSystemdOwnerMarkerIncomplete) {
+		switch {
+		case errors.Is(err, errSystemdOwnerMarkerIncomplete) || (err == nil && owner == ""):
+			unmarked = append(unmarked, unit)
+		case err != nil:
 			return err
-		}
-		if owner != "" && owner != id {
+		case owner != id:
 			return fmt.Errorf("%w: %s is owned by %s", ErrAddonSystemdUnitOwnedElsewhere, unit, owner)
 		}
+	}
+	if len(unmarked) == 0 {
+		return nil
 	}
 	entries, err := os.ReadDir(root)
 	if err != nil {
@@ -1377,7 +1383,7 @@ func refuseUnitsOwnedElsewhere(root, id string, units []string) error {
 		if err != nil {
 			return fmt.Errorf("establish installed systemd units of %s: %w", other, err)
 		}
-		for _, unit := range units {
+		for _, unit := range unmarked {
 			if slices.Contains(inv.all(), unit) {
 				return fmt.Errorf("%w: %s is recorded for %s", ErrAddonSystemdUnitOwnedElsewhere, unit, other)
 			}

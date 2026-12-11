@@ -193,9 +193,10 @@ Implementation details:
   the add-on ID is refused unless it is a single path segment free of control characters.
   The marker is published by an atomic rename. Only a complete marker naming a valid add-on ID
   establishes an owner; an incomplete one keeps the unit unresolved. Before any updater runs,
-  the agent refuses permanently an install of a unit whose marker names another add-on, or that
-  another add-on's installed-unit record lists, so an updater that cannot transfer ownership
-  never overwrites another add-on's unit. A unit whose marker names another add-on is excluded
+  the agent refuses an install of a unit whose marker names another add-on, or, for a unit with
+  no complete marker, that another add-on's installed-unit record lists, so an updater that
+  cannot transfer ownership never overwrites another add-on's unit. The refusal is retried, so a
+  unit handed from one add-on to another installs once the first releases it. A unit whose marker names another add-on is excluded
   from this add-on's health, PID and circuit view.
   Teardown, on disable or of units an update no longer ships, leaves a unit whose marker names
   another add-on in place and drops it from this add-on's record, even when the record owns it.
