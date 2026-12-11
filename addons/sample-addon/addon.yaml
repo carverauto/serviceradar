@@ -3,8 +3,10 @@
 # author declares. The control plane validates config against config.schema.json.
 id: sample
 name: Sample Add-on
-version: 0.1.0
-description: Reference native add-on that validates the go-plugin add-on contract.
+version: 0.2.0
+description: >-
+  Reference native add-on that validates the go-plugin add-on contract and the
+  record relay, media digest feed and record return data capabilities.
 
 kind: native
 delivery: pushed-artifact     # compiled-in | pushed-artifact | os-package
@@ -13,6 +15,13 @@ language: go                  # go | rust
 
 capabilities:
   - sample
+  # Relays JSON records (schema serviceradar.sample_addon_record.v1) that core
+  # publishes on addons.records.sample.v1.
+  - record-relay:v1
+  # Summarises each media digest feed frame in one record.
+  - media-digest-feed:v1
+  # Answers each record return with a record naming its return_id.
+  - record-return:v1
 
 requires:
   base_agent: ">=1.2.0"

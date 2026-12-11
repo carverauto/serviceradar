@@ -5,8 +5,9 @@ exists to prove the `go-plugin` add-on contract end to end — manifest →
 signed bundle → control-plane catalog → agent-side supervision — and to serve as
 the copy-me starting point for new first-party add-ons.
 
-It is intentionally trivial: it accepts a single `message` config field and
-reports healthy. The behavior is not the point; the wiring is.
+It is intentionally trivial: it accepts a `message` config field and reports
+healthy. The behavior is not the point; the wiring is. It is also the reference
+for the data capabilities; see [Data capabilities](#data-capabilities).
 
 ## `addons/<id>/` layout convention
 
@@ -33,12 +34,13 @@ compiled binary plus these manifest files.
 
 ```yaml
 id: sample                    # stable add-on id (matches AddonPackage.addon_id)
-version: 0.1.0
+version: 0.2.0
 kind: native
 delivery: pushed-artifact     # compiled-in | pushed-artifact | os-package
 supervision: agent-sidecar    # config-toggle | agent-sidecar | systemd-service | systemd-timer | ephemeral-helper
 language: go                  # go | rust
-capabilities: [sample]        # capability ids this add-on advertises
+capabilities:                 # capability ids this add-on advertises
+  [sample, record-relay:v1, media-digest-feed:v1, record-return:v1]
 requires:
   base_agent: ">=1.2.0"
   platforms: [linux]
@@ -81,6 +83,38 @@ this source manifest — they are populated by the signed-bundle build
    binary/args change.
 6. **Report** — per-add-on `installed/active/unhealthy` status is reported upward in
    the agent capability status and surfaced per agent.
+
+## Data capabilities
+
+The add-on's sources in `go/cmd/serviceradar-sample-addon/records.go` show the
+three data capabilities working together. Every record it relays is a JSON object
+with `"schema": "serviceradar.sample_addon_record.v1"` and a `kind`:
+
+| Capability | What the add-on does | Record `kind` |
+| --- | --- | --- |
+| `record-relay:v1` | Serves its spool over `RelayRecords`. Each call re-sends every record the agent has not acked, with its original `seq`; an ack releases every record up to it. | all of the below |
+| `media-digest-feed:v1` | Reads the agent's digest feed and relays one record per frame counting its access units, gaps, the entries those gaps report dropped (at most that many are missing) and session boundaries, then acks the frame. | `media_digests` |
+| `record-return:v1` | Answers each return with a record naming its `return_id`, and acks the return only once that record is in the spool. With the spool full it leaves the return unacked, so core keeps it and offers it again. | `return` |
+| (config) | With `record_interval_seconds` set, relays a record carrying `message` at that interval, so the relay can be seen working without cameras or consumers. | `heartbeat` |
+
+The full path, with the add-on assigned to an agent:
+
+1. The agent appends each relayed record to its edge spool as a
+   `serviceradar.addon.record` v1 record; core publishes the payload unchanged on
+   `addons.records.sample.v1` in `ADDON_RECORDS`, with the headers `Sr-Agent-Id`,
+   `Sr-Addon-Id`, `Sr-Addon-Version` and `Sr-Addon-Instance`.
+2. A consumer listed under `addonRecords.consumers` in the chart, with
+   `addons: [sample]`, reads those records through its own pull consumer.
+3. With `returns: true` on that entry, the consumer answers a record by
+   publishing on `addons.returns.sample.v1` with the record's `Sr-Agent-Id` and
+   `Sr-Addon-Instance` headers and its own `Nats-Msg-Id`.
+4. Core delivers the return to that instance on that agent; the add-on relays a
+   `return` record naming the `Nats-Msg-Id`, which the consumer sees on
+   `addons.records.sample.v1`.
+
+The spool here is in memory, and `seq` starts from the clock so it still
+increases across a restart. A real add-on keeps its spool and next `seq` on disk,
+so records it has not relayed survive a restart.
 
 ## Authoring a new add-on
 

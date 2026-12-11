@@ -9,6 +9,14 @@
       "title": "Message",
       "description": "An example string the sample add-on accepts.",
       "default": "hello"
+    },
+    "record_interval_seconds": {
+      "type": "integer",
+      "title": "Heartbeat record interval",
+      "description": "Seconds between heartbeat records carrying the message; 0 sends none.",
+      "minimum": 0,
+      "maximum": 3600,
+      "default": 0
     }
   }
 }
