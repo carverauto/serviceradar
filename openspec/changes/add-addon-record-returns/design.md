@@ -4,8 +4,10 @@
 
 ### D1. Returns are addressed to one instance
 Records reach NATS with headers naming the agent, the add-on, its version and the instance
-(`add-addon-media-digest-and-record-relay` D3). A return MUST carry the agent ID and instance
-headers of the instance it answers. Core refuses returns that lack them, or that name an
+(`add-addon-media-digest-and-record-relay` D3). This change pins the two addressing header
+names, for records and returns alike: `Sr-Agent-Id` (the name core's other projectors already
+use) and `Sr-Addon-Instance`. A return MUST carry the `Sr-Agent-Id` and `Sr-Addon-Instance`
+values of the record it answers. Core refuses returns that lack them, or that name an
 instance that isn't assigned that add-on: it terminates the message and counts it. There is no
 broadcast, so a return never reaches an instance it wasn't meant for.
 

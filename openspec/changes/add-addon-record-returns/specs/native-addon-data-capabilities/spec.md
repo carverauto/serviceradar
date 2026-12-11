@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Record return capability
-For add-ons that advertise `record-return:v1`, core SHALL deliver each message published on `addons.returns.<addon_id>.v1` in the core-owned `ADDON_RETURNS` stream to the single add-on instance named by its agent ID and instance headers. The agent SHALL hand the payload to that instance unmodified over `StreamRecordReturns`, and core SHALL acknowledge the stream message only after the add-on acknowledges it. A return payload MUST be at most 64 KiB.
+For add-ons that advertise `record-return:v1`, core SHALL deliver each message published on `addons.returns.<addon_id>.v1` in the core-owned `ADDON_RETURNS` stream to the single add-on instance named by its `Sr-Agent-Id` and `Sr-Addon-Instance` headers, the same headers core sets on that add-on's records. The agent SHALL hand the payload to that instance unmodified over `StreamRecordReturns`, and core SHALL acknowledge the stream message only after the add-on acknowledges it. A return payload MUST be at most 64 KiB.
 
 #### Scenario: Addressed return
 - **WHEN** a consumer publishes a return addressed to instance `i1` of add-on `a`
