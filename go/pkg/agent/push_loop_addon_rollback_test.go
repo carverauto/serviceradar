@@ -618,6 +618,83 @@ func TestRefusedFirstInstallTracksNoUnits(t *testing.T) {
 	}
 }
 
+// A refused install whose record cannot be restored is not reported as a
+// permanent refusal: the candidate's units stay tracked and the transition is
+// retried.
+func TestRefusedInstallRetriesUnwrittenInventory(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("directory permissions do not bind root")
+	}
+	runtimeRoot := stageRefInstallation(t, refServiceUnit)
+	addonDir := filepath.Join(resolveAddonArtifactRoot(runtimeRoot), "ref")
+	pl := newSystemdAddonPushLoop(t)
+	refuse := func(context.Context, AddonSystemdInstallRequest) error {
+		if err := os.Chmod(addonDir, 0o555); err != nil {
+			t.Fatal(err)
+		}
+		return ErrAgentUpdaterPermanentRefusal
+	}
+	t.Cleanup(func() { _ = os.Chmod(addonDir, 0o755) })
+	err := pl.reconcileStagedSystemdUnits(context.Background(), &proto.AddonAssignmentConfig{AddonId: "ref", Version: "1.0.0"},
+		addonSupervisionSystemdService, runtimeRoot, "", refuse)
+	if err == nil || IsPermanentAddonInstallError(err) {
+		t.Fatalf("reconcile = %v, want a retryable error", err)
+	}
+	if units := pl.systemdAddonUnits("ref"); !slices.Equal(units, []string{refServiceUnit}) {
+		t.Fatalf("units tracked = %v, want the candidate's kept until the record is restored", units)
+	}
+}
+
+// A confirmed teardown whose empty record cannot be written keeps the add-on
+// tracked and reports it, so the disable is not acknowledged.
+func TestDisableRetriesUnwrittenRemovalRecord(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("directory permissions do not bind root")
+	}
+	runtimeRoot := stageRefInstallation(t, refServiceUnit)
+	root := resolveAddonArtifactRoot(runtimeRoot)
+	pl := newSystemdAddonPushLoop(t)
+	if failures, err := pl.rehydrateSystemdAddonsFromRoot(root); failures != nil || err != nil {
+		t.Fatalf("startup rehydration = %v, %v", failures, err)
+	}
+	addonDir := filepath.Join(root, "ref")
+	if err := os.Chmod(addonDir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(addonDir, 0o755) })
+	pl.uninstallSystemdAddonUnits = func(context.Context, []string) error { return nil }
+	if failures := pl.reconcileSystemdAddons(context.Background(), map[string]bool{}, runtimeRoot); failures["ref"] == "" {
+		t.Fatalf("failures = %v, want the add-on reported", failures)
+	}
+	if units := pl.systemdAddonUnits("ref"); !slices.Equal(units, []string{refServiceUnit}) {
+		t.Fatalf("units tracked = %v, want them kept until the removal is recorded", units)
+	}
+}
+
+// A present record identifies the installed units even when the staged bundle
+// cannot be read, so a disable after a restart still tears them down.
+func TestRecordedUnitsDoNotDependOnStaging(t *testing.T) {
+	runtimeRoot := stageRefInstallation(t, refServiceUnit)
+	root := resolveAddonArtifactRoot(runtimeRoot)
+	if err := writeAddonInstalledUnits(root, "ref", []string{refServiceUnit, refTimerUnit}); err != nil {
+		t.Fatal(err)
+	}
+	current := filepath.Join(root, "ref", addonCurrentLink)
+	if err := os.Remove(current); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(current, []byte("not a directory"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	restarted := newSystemdAddonPushLoop(t)
+	if failures, err := restarted.rehydrateSystemdAddonsFromRoot(root); failures != nil || err != nil {
+		t.Fatalf("rehydration = %v, %v", failures, err)
+	}
+	if got, want := disableAndRecordTeardown(restarted, runtimeRoot), []string{refServiceUnit, refTimerUnit}; !slices.Equal(got, want) {
+		t.Fatalf("units uninstalled = %v, want %v", got, want)
+	}
+}
+
 // A confirmed teardown stays recorded: neither a restarted agent nor a later
 // status read in the same process tracks the removed units again from the
 // bundle still staged.

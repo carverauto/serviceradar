@@ -1148,6 +1148,16 @@ func TestInstallAddonSystemdUnitsValidation(t *testing.T) {
 	}
 }
 
+// systemd triggers only a timer's first Unit=, so a timer naming two bundled
+// services is refused rather than granting the second one.
+func TestTimerNamingTwoServicesIsRefused(t *testing.T) {
+	units := []string{"serviceradar-ref.timer", "serviceradar-ref-a.service", "serviceradar-ref-b.service"}
+	timer := "[Timer]\nUnit=serviceradar-ref-a.service\nUnit=serviceradar-ref-b.service\n"
+	if _, err := timerUnitService([]byte(timer), units[0], units); !errors.Is(err, ErrAddonSystemdEnableNotListed) || !IsPermanentAddonInstallError(err) {
+		t.Fatalf("timerUnitService = %v, want a permanent refusal", err)
+	}
+}
+
 func TestTimerCandidateActivationReevaluatesBackingServiceHealth(t *testing.T) {
 	for _, tc := range []struct {
 		name, timerContent, service string

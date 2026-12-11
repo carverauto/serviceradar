@@ -55,6 +55,37 @@ defmodule ServiceRadar.Plugins.AddonRolloutEligibilityTest do
     assert {:ok, ^none} = Eligibility.latest_candidate(restaged, [none], source())
   end
 
+  test "an operator's selection of an approved candidate approves its devices" do
+    current = device_package(version: "1.0.0")
+    expanded = device_package(version: "1.1.0", requires: %{"devices" => ["/dev/tpmrm0"]})
+
+    assert {:ok, ^expanded} =
+             Eligibility.latest_candidate(current, [expanded], source(),
+               selected: true,
+               device_baseline: :operator_selected
+             )
+
+    assert {:blocked, :capability_ceiling_exceeded, ^expanded} =
+             Eligibility.latest_candidate(current, [expanded], source(), selected: true)
+  end
+
+  test "a paused candidate sets the version floor and the stable package the device baseline" do
+    stable = device_package(version: "1.0.0", requires: %{"devices" => ["/dev/tpmrm0"]})
+    paused = device_package(version: "2.0.0", requires: %{})
+    restored = device_package(version: "3.0.0", requires: %{"devices" => ["/dev/tpmrm0"]})
+
+    assert {:ok, ^restored} =
+             Eligibility.latest_candidate(paused, [stable, restored], source(),
+               device_baseline: stable
+             )
+
+    assert {:blocked, :capability_ceiling_exceeded, ^restored} =
+             Eligibility.latest_candidate(paused, [restored], source())
+
+    assert {:blocked, :capability_ceiling_exceeded, ^restored} =
+             Eligibility.latest_candidate(paused, [restored], source(), device_baseline: nil)
+  end
+
   test "does not select staged, unverified, mutable, or already blocked candidates" do
     current = package(version: "1.0.0")
     staged = package(version: "1.4.0", status: :staged)

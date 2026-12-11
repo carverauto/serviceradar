@@ -744,9 +744,12 @@ func (h systemHost) commitPrivilegedUnitInstall(ctx context.Context, req AddonSy
 // Timer.Unit, or the service named after the timer. It respects Timer.Unit while
 // restricting the target to the validated service files in this signed bundle,
 // so unrelated host units cannot be reset or restarted through a timer reference.
+// A timer naming more than one Unit= is refused: systemd triggers only the
+// first, so a later one must not receive the add-on's grants.
 func timerUnitService(data []byte, timer string, units []string) (string, error) {
 	service := strings.TrimSuffix(timer, ".timer") + ".service"
 	section := ""
+	targets := 0
 	for _, raw := range strings.Split(string(data), "\n") {
 		line := strings.TrimSpace(raw)
 		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
@@ -758,6 +761,9 @@ func timerUnitService(data []byte, timer string, units []string) (string, error)
 		}
 		key, value, ok := strings.Cut(line, "=")
 		if ok && strings.TrimSpace(key) == "Unit" {
+			if targets++; targets > 1 {
+				return "", fmt.Errorf("%w: timer %q names more than one Unit=", ErrAddonSystemdEnableNotListed, timer)
+			}
 			value = strings.TrimSpace(value)
 			if value == "" {
 				service = strings.TrimSuffix(timer, ".timer") + ".service"
@@ -1279,21 +1285,21 @@ func establishInstalledSystemdUnits(addonsRoot string) (map[string][]string, map
 }
 
 func establishAddonSystemdUnits(addonsRoot, id string) ([]string, error) {
+	if _, err := os.Lstat(addonInstalledUnitsPath(addonsRoot, id)); err == nil {
+		return readAddonInstalledUnits(addonsRoot, id)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("inspect installed systemd units: %w", err)
+	}
 	staged, err := readStagedSystemdUnits(filepath.Join(addonsRoot, id, addonCurrentLink))
 	if err != nil {
 		return nil, err
 	}
-	if _, err := os.Lstat(addonInstalledUnitsPath(addonsRoot, id)); errors.Is(err, os.ErrNotExist) {
-		if len(staged) > 0 {
-			if err := writeAddonInstalledUnits(addonsRoot, id, staged); err != nil {
-				return nil, err
-			}
+	if len(staged) > 0 {
+		if err := writeAddonInstalledUnits(addonsRoot, id, staged); err != nil {
+			return nil, err
 		}
-		return staged, nil
-	} else if err != nil {
-		return nil, fmt.Errorf("inspect installed systemd units: %w", err)
 	}
-	return readAddonInstalledUnits(addonsRoot, id)
+	return staged, nil
 }
 
 // pickPrimarySystemdUnit selects the unit to `enable --now` for a supervision model: the

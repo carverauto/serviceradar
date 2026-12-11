@@ -639,7 +639,8 @@ defmodule ServiceRadar.Plugins.AddonRolloutCoordinator do
     with %{} <- previous_candidate,
          {:ok, candidate} <-
            Eligibility.latest_candidate(previous_candidate, packages, source,
-             blocked_candidate_ids: blocked_candidate_ids(source_rollouts)
+             blocked_candidate_ids: blocked_candidate_ids(source_rollouts),
+             device_baseline: Map.get(package_by_id, to_string(stable_package_id(source)))
            ),
          {:ok, superseded} <- supersede_failed_candidate(paused, candidate, actor, now),
          {:ok, refreshed_source} <-
@@ -931,7 +932,8 @@ defmodule ServiceRadar.Plugins.AddonRolloutCoordinator do
   # trigger names its candidate.
   defp validate_candidate(source, previous, candidate, trigger) do
     case Eligibility.latest_candidate(previous, [candidate], source,
-           selected: trigger != :track_latest
+           selected: trigger != :track_latest,
+           device_baseline: if(trigger == :manual, do: :operator_selected, else: previous)
          ) do
       {:ok, ^candidate} -> :ok
       {:blocked, reason, _} -> {:error, reason}

@@ -128,10 +128,13 @@ Implementation details:
   confirms its removal (a unit already gone counts as removed) or refuses the install outright.
   An install of unknown outcome keeps the record. A confirmed removal, or a refused first
   install, leaves an empty record rather than none, and a present record, even an empty one, is
-  authoritative. At startup, before any assignment is applied, an add-on with no record that was
-  installed before the record existed gets one from its current bundle, whatever it is
-  supervised as now. Startup discovery runs once per process under the same lock as the
-  in-memory unit tracking, whether a status report or an apply reaches it first. Startup discovery, stale-unit cleanup and disable all read the record; an
+  authoritative and read without consulting the staged bundle. Until that record is written,
+  the wider set stays tracked and the disable or refusal is retried, not acknowledged. At
+  startup, before any assignment is applied, an add-on with no record that was installed before
+  the record existed gets one from its current bundle, whatever it is supervised as now.
+  Startup discovery runs once per process under the same lock as the in-memory unit tracking,
+  whether a status report or an apply reaches it first. Startup discovery, stale-unit cleanup
+  and disable all read the record; an
   add-on whose units cannot be established (an unreadable record or bundle) is held and retried,
   and blocks the configuration acknowledgement. Teardown is confirmed, after the updater runs, by
   asking systemd that each unit is inactive and checking that its unit file and drop-ins are
@@ -150,7 +153,15 @@ Implementation details:
   approved device set: a rebuild restaged in place is no longer approved, so it approves none of
   its own devices. A release that adds a device, or whose approved device set cannot be
   established, is treated like a capability expansion and waits for explicit approval. Declaring
-  the same devices or fewer stays automatic.
+  the same devices or fewer stays automatic. When a paused rollout's failed candidate is
+  replaced, the failed candidate sets the version floor and the stable source package sets the
+  device baseline. An operator who approves a package and manually selects it for an assignment
+  has explicitly approved its devices, so manual selection is not bound by the baseline; a retry
+  of a failed rollout is. Approval by add-on ID (`autoApproveAddonIds`) does not cover device
+  expansion: a listed build is approved automatically only when its devices are within those of
+  the newest other approved package of that add-on, and stays pending otherwise.
+- A timer that names more than one `Unit=` is refused at preflight: systemd triggers only the
+  first, so a later one must never receive the add-on's grants.
 - Refusals are permanent install errors: the agent records them and does not retry until the
   assignment changes. A recorded refusal is cleared when the assignment is disabled or corrected
   to a compiled-in capability, so the agent stops reporting it.

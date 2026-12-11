@@ -30,6 +30,7 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonSync do
   alias ServiceRadar.Plugins.AddonPackage
   alias ServiceRadar.Plugins.AddonProfile
   alias ServiceRadar.Plugins.AddonRequirements
+  alias ServiceRadar.Plugins.LatestApprovedPluginPackage
   alias ServiceRadar.Plugins.NativeAddonArtifactMirror
   alias ServiceRadar.Plugins.RetiredNativeAddons
   alias ServiceRadarWebNG.Plugins.AddonFleet
@@ -357,7 +358,8 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonSync do
 
   defp maybe_approve(%AddonPackage{addon_id: addon_id, status: :staged} = package, opts) do
     cond do
-      addon_id in Keyword.get(opts, :auto_approve_addon_ids, []) ->
+      addon_id in Keyword.get(opts, :auto_approve_addon_ids, []) and
+          devices_within_latest_approved?(package) ->
         approve_package(package)
 
       tracking_profile_auto_approves?(package) ->
@@ -440,6 +442,23 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonSync do
              Ash.get(AddonPackage, id, actor: SystemActor.system(:native_addon_sync)) do
         approved.requires
       else
+        _ -> %{}
+      end
+
+    AddonRequirements.devices_within?(package.requires, approved_requires)
+  end
+
+  # Approval by add-on ID covers new builds, not wider device access: a build
+  # may declare only devices the newest other approved package of the add-on
+  # declared, and none when there is no such package.
+  defp devices_within_latest_approved?(%AddonPackage{id: id, addon_id: addon_id} = package) do
+    approved_requires =
+      AddonPackage
+      |> Ash.Query.for_read(:approved)
+      |> Ash.Query.filter(addon_id == ^addon_id and id != ^id)
+      |> Ash.read(actor: SystemActor.system(:native_addon_sync))
+      |> case do
+        {:ok, [_ | _] = approved} -> LatestApprovedPluginPackage.latest(approved).requires
         _ -> %{}
       end
 

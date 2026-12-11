@@ -1165,10 +1165,12 @@ func (p *PushLoop) reconcileStagedSystemdUnits(
 		}
 	}
 	if err := install(ctx, req); err != nil {
-		if IsPermanentAddonInstallError(err) {
-			p.restoreSystemdAddonInventory(root, a.GetAddonId(), before)
-		}
 		rollback("failed to install systemd add-on units; rolled back", err)
+		if IsPermanentAddonInstallError(err) {
+			if restoreErr := p.restoreSystemdAddonInventory(root, a.GetAddonId(), before); restoreErr != nil {
+				return restoreErr
+			}
+		}
 		return err
 	}
 	_ = os.Remove(req.StateSnapshotPath)
@@ -1223,15 +1225,19 @@ func (p *PushLoop) reconcileStagedSystemdUnits(
 
 // restoreSystemdAddonInventory returns the installed-unit record to what it was
 // before an install the updater refused without changing the host.
-func (p *PushLoop) restoreSystemdAddonInventory(root, id string, units []string) {
+// Until the record is written the wider inventory stays tracked and the error
+// is returned, so the transition is retried.
+func (p *PushLoop) restoreSystemdAddonInventory(root, id string, units []string) error {
 	if err := writeAddonInstalledUnits(root, id, units); err != nil {
 		p.logger.Warn().Err(err).Str("addon", id).Msg("Failed to restore the installed systemd units record")
+		return err
 	}
 	if len(units) == 0 {
 		p.forgetSystemdAddon(id)
-		return
+		return nil
 	}
 	p.rememberSystemdAddon(id, units)
+	return nil
 }
 
 // forgetSystemdAddon stops tracking an add-on whose units are recorded as none.
@@ -1333,8 +1339,10 @@ func (p *PushLoop) reconcileSystemdAddons(ctx context.Context, desired map[strin
 			continue
 		}
 
-		if err := writeAddonInstalledUnits(root, id, []string{}); err != nil {
-			p.logger.Warn().Err(err).Str("addon", id).Msg("Failed to record the removal of the installed systemd units")
+		if err := writeAddonInstalledUnits(root, id, []string{}); err != nil && !errors.Is(err, os.ErrNotExist) {
+			p.logger.Error().Err(err).Str("addon", id).Msg("Failed to record the removal of the installed systemd units; keeping the add-on for retry")
+			failures = addAddonFailureReason(failures, id, err.Error())
+			continue
 		}
 		p.forgetSystemdAddon(id)
 
