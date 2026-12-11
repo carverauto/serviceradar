@@ -484,7 +484,7 @@ func (p *PushLoop) applyEffectiveAddonAssignmentsWithActivationBlocks(
 	p.pruneAddonDeliveryFailures(present)
 
 	// Uninstall systemd units for add-ons that are no longer desired (disabled/removed).
-	p.reconcileSystemdAddons(ctx, desiredSystemd)
+	p.reconcileSystemdAddons(ctx, desiredSystemd, "")
 
 	// Deregister ephemeral helpers that are no longer desired so consumers stop using
 	// them (the staged binary stays on disk; there is nothing system-level to tear down).
@@ -1119,7 +1119,22 @@ func (p *PushLoop) reconcileStagedSystemdUnits(
 		RunTimerNow:       runTimerNow,
 		StateSnapshotPath: addonStateRollbackPath(runtimeRoot, a.GetAddonId()),
 	}
-	recordDirs := []string{versionDir, addonVersionBackupDir(versionDir)}
+	recorded, err := readAddonInstalledUnits(root, a.GetAddonId())
+	if err != nil {
+		rollback("could not read the installed systemd units; not applied", err)
+		return err
+	}
+	before := append(append([]string(nil), recorded...), stringsNotIn(p.systemdAddonUnits(a.GetAddonId()), recorded)...)
+	sort.Strings(before)
+	inventory := append(append([]string(nil), before...), stringsNotIn(units, before)...)
+	sort.Strings(inventory)
+	if err := writeAddonInstalledUnits(root, a.GetAddonId(), inventory); err != nil {
+		rollback("could not record the systemd units to install; not applied", err)
+		return err
+	}
+	p.rememberSystemdAddon(a.GetAddonId(), inventory)
+
+	recordDirs := []string{versionDir}
 	if priorTarget != "" {
 		recordDirs = append(recordDirs, filepath.Join(root, a.GetAddonId(), priorTarget))
 	}
@@ -1130,10 +1145,29 @@ func (p *PushLoop) reconcileStagedSystemdUnits(
 		}
 	}
 	if err := install(ctx, req); err != nil {
+		p.restoreSystemdAddonInventory(root, a.GetAddonId(), before)
 		rollback("failed to install systemd add-on units; rolled back", err)
 		return err
 	}
 	_ = os.Remove(req.StateSnapshotPath)
+
+	// If an update renamed or dropped unit files, uninstall the previously-installed
+	// units the new bundle no longer ships so they do not leak on the host. Until
+	// that succeeds they stay recorded and the activation is retried.
+	if stale := stringsNotIn(inventory, units); len(stale) > 0 {
+		if err := p.uninstallSystemdUnits(ctx, stale); err != nil {
+			p.logger.Warn().
+				Err(err).
+				Str("addon", a.GetAddonId()).
+				Strs("units", stale).
+				Msg("Failed to remove stale systemd units after add-on update; will retry activation")
+			return fmt.Errorf("remove stale systemd units: %w", err)
+		}
+	}
+	if err := writeAddonInstalledUnits(root, a.GetAddonId(), units); err != nil {
+		return err
+	}
+	p.rememberSystemdAddon(a.GetAddonId(), units)
 
 	if wantSHA := strings.ToLower(strings.TrimSpace(a.GetArtifactSha256())); wantSHA != "" {
 		version := addonStagedVersion(a, wantSHA)
@@ -1148,7 +1182,6 @@ func (p *PushLoop) reconcileStagedSystemdUnits(
 			Enable:         enable,
 			Devices:        a.GetDevices(),
 		}); err != nil {
-			p.rememberSystemdAddon(a.GetAddonId(), units)
 			p.logger.Warn().
 				Err(err).
 				Str("addon", a.GetAddonId()).
@@ -1157,24 +1190,6 @@ func (p *PushLoop) reconcileStagedSystemdUnits(
 		}
 	}
 
-	// If an update renamed or dropped unit files, uninstall the previously-installed
-	// units the new bundle no longer ships so they do not leak on the host.
-	staleRemoved := true
-	if stale := stringsNotIn(p.systemdAddonUnits(a.GetAddonId()), units); len(stale) > 0 {
-		if err := uninstallAddonSystemdUnitsViaUpdater(ctx, stale); err != nil {
-			staleRemoved = false
-			p.logger.Warn().
-				Err(err).
-				Str("addon", a.GetAddonId()).
-				Strs("units", stale).
-				Msg("Failed to remove stale systemd units after add-on update")
-		}
-	}
-	if staleRemoved {
-		discardAddonVersionBackup(runtimeRoot, a)
-	}
-
-	p.rememberSystemdAddon(a.GetAddonId(), units)
 	p.logger.Info().
 		Str("addon", a.GetAddonId()).
 		Str("enable", enable).
@@ -1182,6 +1197,32 @@ func (p *PushLoop) reconcileStagedSystemdUnits(
 		Msg("Installed systemd add-on")
 
 	return nil
+}
+
+// restoreSystemdAddonInventory returns the installed-unit record to what it was
+// before an install the updater reported as failed and rolled back.
+func (p *PushLoop) restoreSystemdAddonInventory(root, id string, units []string) {
+	if len(units) == 0 {
+		if err := os.Remove(addonInstalledUnitsPath(root, id)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			p.logger.Warn().Err(err).Str("addon", id).Msg("Failed to clear the installed systemd units record")
+		}
+		p.systemdAddonsMu.Lock()
+		delete(p.installedSystemdAddons, id)
+		p.systemdAddonsMu.Unlock()
+		return
+	}
+	if err := writeAddonInstalledUnits(root, id, units); err != nil {
+		p.logger.Warn().Err(err).Str("addon", id).Msg("Failed to restore the installed systemd units record")
+	}
+	p.rememberSystemdAddon(id, units)
+}
+
+// uninstallSystemdUnits removes systemd units through the root-owned updater.
+func (p *PushLoop) uninstallSystemdUnits(ctx context.Context, units []string) error {
+	if p.uninstallSystemdAddonUnits != nil {
+		return p.uninstallSystemdAddonUnits(ctx, units)
+	}
+	return uninstallAddonSystemdUnitsViaUpdater(ctx, units)
 }
 
 // systemdAddonUnits returns the unit names currently tracked as installed for an add-on.
@@ -1233,17 +1274,14 @@ func (p *PushLoop) rememberSystemdAddon(id string, units []string) {
 
 // reconcileSystemdAddons uninstalls the units of systemd add-ons that are no longer
 // desired (disabled or unassigned), via the root-owned agent-updater.
-func (p *PushLoop) reconcileSystemdAddons(ctx context.Context, desired map[string]bool) {
+func (p *PushLoop) reconcileSystemdAddons(ctx context.Context, desired map[string]bool, runtimeRoot string) {
 	p.systemdAddonsMu.Lock()
 	toRemove := systemdAddonsToRemove(p.installedSystemdAddons, desired)
 	p.systemdAddonsMu.Unlock()
 
+	root := resolveAddonArtifactRoot(runtimeRoot)
 	for id, units := range toRemove {
-		uninstall := p.uninstallSystemdAddonUnits
-		if uninstall == nil {
-			uninstall = uninstallAddonSystemdUnitsViaUpdater
-		}
-		if err := uninstall(ctx, units); err != nil {
+		if err := p.uninstallSystemdUnits(ctx, units); err != nil {
 			p.logger.Error().Err(err).Str("addon", id).Msg("Failed to uninstall systemd add-on units")
 			continue
 		}
@@ -1251,6 +1289,9 @@ func (p *PushLoop) reconcileSystemdAddons(ctx context.Context, desired map[strin
 		p.systemdAddonsMu.Lock()
 		delete(p.installedSystemdAddons, id)
 		p.systemdAddonsMu.Unlock()
+		if err := os.Remove(addonInstalledUnitsPath(root, id)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			p.logger.Warn().Err(err).Str("addon", id).Msg("Failed to clear the installed systemd units record")
+		}
 
 		p.logger.Info().Str("addon", id).Int("units", len(units)).Msg("Uninstalled systemd add-on (no longer assigned)")
 	}

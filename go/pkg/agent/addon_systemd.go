@@ -1194,7 +1194,8 @@ func listStagedSystemdUnits(dir string) []string {
 }
 
 // discoverInstalledSystemdAddons scans the add-on staging root and returns, for each
-// add-on whose current/ dir ships systemd units, its id -> unit names. Used to rehydrate
+// add-on whose current/ dir ships systemd units or that has recorded installed units,
+// its id -> unit names. Used to rehydrate
 // the agent's installed-unit tracking after a restart so a later disable/unassign can
 // still uninstall the units. agent-sidecar add-ons ship no units and are skipped.
 func discoverInstalledSystemdAddons(addonsRoot string) map[string][]string {
@@ -1210,9 +1211,8 @@ func discoverInstalledSystemdAddons(addonsRoot string) map[string][]string {
 		}
 		addonDir := filepath.Join(addonsRoot, e.Name())
 		units := listStagedSystemdUnits(filepath.Join(addonDir, addonCurrentLink))
-		if target, ok := readAddonCurrentTarget(addonDir); ok {
-			committed := listStagedSystemdUnits(addonVersionBackupDir(filepath.Join(addonDir, target)))
-			units = append(units, stringsNotIn(committed, units)...)
+		if recorded, err := readAddonInstalledUnits(addonsRoot, e.Name()); err == nil {
+			units = append(units, stringsNotIn(recorded, units)...)
 			sort.Strings(units)
 		}
 		if len(units) > 0 {

@@ -122,13 +122,14 @@ Implementation details:
   during installs, which is not done here. A same-version replacement keeps the installed version directory aside until the install commits
   and restores it on any later failure (drop-in, reload, activation). The agent likewise stages
   every artifact into a fresh directory, so a same-version bundle that drops a unit is not
-  offered that unit again. For a systemd add-on, the running version's staged directory is kept
-  beside it until the install commits and its stale units are removed, and put back when
-  activation fails. A restarted agent discovers the units of both that copy and the staged
-  candidate, so a later disable still removes every unit that may be installed, and restaging the
-  candidate keeps the committed copy rather than replacing it. Before the
-  updater runs, the agent drops the activation record of the new and the previous bundle (including
-  that set-aside copy), so a failed install is always reinstalled rather than trusted. A
+  offered that unit again. The agent keeps a durable per-add-on record of every systemd unit
+  that may be installed: a unit is added before the updater installs it and dropped only after
+  the updater has removed it, or the updater reports the install failed and rolled back. Startup
+  discovery, stale-unit cleanup and disable all read that
+  record, so a restart, a failed install or a failed cleanup never loses a unit that is still on
+  the host. A failed stale-unit cleanup fails the activation, which is retried. Before the
+  updater runs, the agent drops the activation record of the new and the previous bundle, so a
+  failed install is always reinstalled rather than trusted. A
   refused reinstall of the running version keeps its running status and reports the outstanding
   apply failure until reconciliation clears it.
 - Refusals are permanent install errors: the agent records them and does not retry until the

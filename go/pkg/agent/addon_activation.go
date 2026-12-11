@@ -286,32 +286,12 @@ func stageAddonArtifactWithClient(
 		return "", err
 	}
 
-	// A same-version systemd replacement keeps the running bundle beside it
-	// until the activation commits, so a failed activation can put it back.
-	// An existing backup is the last committed bundle and outlives any
-	// uncommitted candidate staged over it.
-	backupDir := addonVersionBackupDir(versionDir)
 	currentTarget, _ := readAddonCurrentTarget(addonDir)
 	sameVersion := currentTarget == filepath.Join(addonVersionsDir, version)
-	keepBackup := sameVersion && classifyAddonSupervision(a.GetSupervision()) == addonDispatchSystemd
-	_, backupErr := os.Lstat(backupDir)
-	switch {
-	case keepBackup && errors.Is(backupErr, os.ErrNotExist):
-		if err := os.Rename(versionDir, backupDir); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return "", fmt.Errorf("set aside addon version dir: %w", err)
-		}
-	case keepBackup && backupErr != nil:
-		return "", fmt.Errorf("inspect addon version backup: %w", backupErr)
-	case !keepBackup:
-		if err := os.RemoveAll(backupDir); err != nil {
-			return "", fmt.Errorf("clear addon version backup: %w", err)
-		}
-	}
 	if err := os.RemoveAll(versionDir); err != nil {
 		return "", fmt.Errorf("replace addon version dir: %w", err)
 	}
 	if err := os.Rename(stageDir, versionDir); err != nil {
-		_ = os.Rename(backupDir, versionDir)
 		return "", fmt.Errorf("publish addon version dir: %w", err)
 	}
 	if sameVersion {
@@ -1109,10 +1089,6 @@ func rollbackAddonCurrent(root, addonID, priorTarget string) error {
 		return nil
 	}
 
-	if err := restoreAddonVersionBackup(addonDir, priorTarget); err != nil {
-		return err
-	}
-
 	// Refuse to restore a symlink to a version directory that is gone, which would
 	// leave `current` dangling. priorTarget is a trusted value previously read from
 	// our own symlink, but verify the directory is still present before re-pointing.
@@ -1127,46 +1103,40 @@ func rollbackAddonCurrent(root, addonID, priorTarget string) error {
 	return nil
 }
 
-func addonVersionBackupDir(versionDir string) string {
-	return filepath.Join(filepath.Dir(versionDir), ".rollback-"+filepath.Base(versionDir))
+// addonInstalledUnitsFile records, per add-on and outside any version
+// directory, every systemd unit that may be installed on the host. Units are
+// added before the updater installs them and dropped only after the updater
+// has removed them, so teardown never depends on what is currently staged.
+const addonInstalledUnitsFile = "installed-systemd-units.json"
+
+func addonInstalledUnitsPath(root, addonID string) string {
+	return filepath.Join(root, addonID, addonInstalledUnitsFile)
 }
 
-// restoreAddonVersionBackup puts back the bundle a same-version replacement set
-// aside. A backup left by a replacement under another version is discarded.
-func restoreAddonVersionBackup(addonDir, priorTarget string) error {
-	priorDir := filepath.Join(addonDir, priorTarget)
-	backupDir := addonVersionBackupDir(priorDir)
-	if _, err := os.Lstat(backupDir); errors.Is(err, os.ErrNotExist) {
-		return nil
-	} else if err != nil {
-		return fmt.Errorf("inspect addon version backup: %w", err)
+func readAddonInstalledUnits(root, addonID string) ([]string, error) {
+	data, err := os.ReadFile(addonInstalledUnitsPath(root, addonID))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
 	}
-	if target, _ := readAddonCurrentTarget(addonDir); target != priorTarget {
-		if err := os.RemoveAll(backupDir); err != nil {
-			return fmt.Errorf("discard addon version backup: %w", err)
-		}
-		return nil
+	if err != nil {
+		return nil, fmt.Errorf("read installed systemd units: %w", err)
 	}
-	if err := os.RemoveAll(priorDir); err != nil {
-		return fmt.Errorf("remove replacement addon version dir: %w", err)
+	var units []string
+	if err := json.Unmarshal(data, &units); err != nil {
+		return nil, fmt.Errorf("decode installed systemd units: %w", err)
 	}
-	if err := os.Rename(backupDir, priorDir); err != nil {
-		return fmt.Errorf("restore addon version backup: %w", err)
+	return units, nil
+}
+
+func writeAddonInstalledUnits(root, addonID string, units []string) error {
+	data, err := json.Marshal(units)
+	if err != nil {
+		return fmt.Errorf("encode installed systemd units: %w", err)
+	}
+	if err := writeAddonFileAtomic(addonInstalledUnitsPath(root, addonID), data, addonManifestMode); err != nil {
+		return fmt.Errorf("write installed systemd units: %w", err)
 	}
 	return nil
-}
-
-// discardAddonVersionBackup drops the bundle a same-version replacement set
-// aside once the replacement is committed.
-func discardAddonVersionBackup(runtimeRoot string, a *proto.AddonAssignmentConfig) {
-	addonID := strings.TrimSpace(a.GetAddonId())
-	wantSHA := strings.ToLower(strings.TrimSpace(a.GetArtifactSha256()))
-	version := addonStagedVersion(a, wantSHA)
-	if wantSHA == "" || !safeAddonSegment(addonID) || !safeAddonSegment(version) {
-		return
-	}
-	versionDir := filepath.Join(resolveAddonArtifactRoot(runtimeRoot), addonID, addonVersionsDir, version)
-	_ = os.RemoveAll(addonVersionBackupDir(versionDir))
 }
 
 // addonLocalOverridePath returns the path to the local add-on override file within
