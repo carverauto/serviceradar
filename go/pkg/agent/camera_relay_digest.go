@@ -26,20 +26,12 @@ import (
 	addonpb "github.com/carverauto/serviceradar/proto/agent/addon/v1"
 )
 
-// sr-au-v1 is the access-unit digest the media digest feed carries:
-//
-//	digest = SHA-256("sr-au-v1" || codec || n || len_1 || nal_1 || ...)
-//
-// codec is the four ASCII bytes "h264" or "h265"; n and every len_i are 32-bit
-// big-endian; nal_i are the access unit's VCL NAL units in payload order, as
-// received (emulation-prevention bytes kept), without start codes or length
-// prefixes. Parameter sets, SEI, AUD and filler data are excluded because
-// recorders may rewrite them. The published golden vectors live in
-// testdata/media_digest.
+// The sr-au-v1 byte layout is defined in D1 of
+// openspec/changes/add-addon-media-digest-and-record-relay/design.md.
 const mediaDigestDomain = "sr-au-v1"
 
 // cameraRelayDigestSink is the media digest feed as the relay sees it: one
-// atomic check per access unit, and a publish that never blocks.
+// subscription check per access unit and publication without transport backpressure.
 type cameraRelayDigestSink interface {
 	MediaDigestSubscribed() bool
 	PublishMediaDigest(entry *addonpb.MediaDigestEntry)
@@ -51,7 +43,7 @@ func (m *cameraRelayManager) digestSubscribed() bool {
 
 // publishAccessUnitDigest hashes chunk and feeds the digest to subscribed
 // add-ons. With no subscriber it returns before computing anything; the chunk
-// itself is never modified or delayed beyond the hash. A covered access unit
+// itself is never modified. A covered access unit
 // whose payload cannot be split is fed as one dropped entry, so it surfaces as
 // a GAP.
 func (m *cameraRelayManager) publishAccessUnitDigest(spec cameraRelaySessionSpec, chunk *proto.MediaChunk) {

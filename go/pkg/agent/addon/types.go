@@ -182,12 +182,12 @@ type AddonManager interface {
 	// call must be non-blocking for the agent collection/push path; it returns the
 	// number of add-on queues that accepted the frame.
 	PublishMetricFeed(source string, payload []byte) int
-	// MediaDigestSubscribed reports whether any running add-on consumes the media
-	// digest feed (media-digest-feed:v1). The camera relay computes no digest
+	// MediaDigestSubscribed reports whether any add-on runner subscribes to the
+	// media digest feed (media-digest-feed:v1). The camera relay computes no digest
 	// while it is false.
 	MediaDigestSubscribed() bool
-	// PublishMediaDigest offers one digest feed entry to every running
-	// media-digest-feed:v1 add-on. It must never block the relay.
+	// PublishMediaDigest offers one digest feed entry to every subscribed
+	// media-digest-feed:v1 runner without waiting for queue space or an ack.
 	PublishMediaDigest(entry *coreaddon.MediaDigestEntry)
 	// Stop terminates all add-ons and waits for their supervisors to exit.
 	Stop(ctx context.Context) error

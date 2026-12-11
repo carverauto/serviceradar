@@ -40,7 +40,7 @@ const (
 )
 
 // mediaDigestHub fans relay digest entries out to the media-digest-feed:v1
-// add-ons that are running. The relay checks active() on every access unit, so
+// add-on runners with active subscriptions. The relay checks active() on every access unit, so
 // it computes no digest while no add-on subscribes.
 type mediaDigestHub struct {
 	count atomic.Int32
@@ -70,7 +70,7 @@ func (h *mediaDigestHub) unsubscribe(feed *mediaDigestFeed) {
 	h.mu.Unlock()
 }
 
-// publish offers entry to every subscribed feed without blocking.
+// publish offers entry to every subscribed feed without waiting for consumers.
 func (h *mediaDigestHub) publish(entry *addonpb.MediaDigestEntry) {
 	h.mu.RLock()
 	defer h.mu.RUnlock()

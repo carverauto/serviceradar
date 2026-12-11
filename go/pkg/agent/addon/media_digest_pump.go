@@ -54,7 +54,7 @@ type mediaDigestStream struct {
 	acks   <-chan uint64
 }
 
-// mediaDigestInFlight is a frame the add-on has taken but not acked, reduced
+// mediaDigestInFlight is a frame handed to the SDK transport but not acked, reduced
 // to the entries it carried per stream (a GAP counts as its dropped count).
 type mediaDigestInFlight struct {
 	frameID uint64
@@ -74,7 +74,7 @@ func newMediaDigestInFlight(frameID uint64, batch []*addonpb.MediaDigestEntry) m
 }
 
 // runStream sends frames and receives acks in one loop. sent counts frames
-// the add-on has taken; acks are cumulative, so an ack is accepted only when
+// handed to the SDK transport. Acks are cumulative, so an ack is accepted only when
 // it is above the last accepted one and no higher than sent. When the stream
 // ends, requeue records the unacked frames and the batch not yet taken.
 func (f *mediaDigestFeed) runStream(ctx context.Context, stream mediaDigestStream) bool {
@@ -164,7 +164,7 @@ func (m *Manager) MediaDigestSubscribed() bool {
 }
 
 // PublishMediaDigest offers one digest feed entry to every subscribed
-// media-digest-feed:v1 feed. It never blocks.
+// media-digest-feed:v1 feed without waiting for queue space or an ack.
 func (m *Manager) PublishMediaDigest(entry *addonpb.MediaDigestEntry) {
 	if m == nil {
 		return
