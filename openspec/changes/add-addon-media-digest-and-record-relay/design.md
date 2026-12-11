@@ -180,12 +180,21 @@ Implementation details:
   runs; an install that fails before then, or whose updater never starts, records nothing. A
   successful install makes its units owned; a permanent refusal puts back the record read
   before that attempt. Ownership is never inferred from a unit file being present on the host.
-- The updater writes `49-serviceradar-owner.conf`, naming the add-on, as a drop-in on every
-  unit it installs. Teardown, on disable or of units an update no longer ships, removes owned
-  units as before, but removes a tentative unit only when that drop-in names the add-on. Any
-  other tentative unit is left on the host, reported, and dropped from the record, so an
-  ambiguous install outcome never removes a unit the add-on did not install. An updater that
-  predates the drop-in needs no new flag: its units become owned once their install succeeds.
+- The updater writes a `serviceradar-addon-owner` file, holding the add-on ID, in the drop-in
+  directory of every unit it installs. It has no `.conf` suffix, so systemd never loads it, and
+  the add-on ID is refused unless it is a single path segment free of control characters.
+  Teardown, on disable or of units an update no longer ships, removes owned units as before,
+  and a tentative unit only when that marker names the add-on. A tentative unit that is no
+  longer on the host is dropped from the record. Any other tentative unit is unresolved: it is
+  neither removed nor forgotten, it stays in the record, and the add-on reports `unresolved
+  unit <name>: remove it on the host or reinstall`. A disable with an unresolved unit is not
+  acknowledged; every reconcile checks again and clears the record once the unit is gone. The
+  operator resolves it by removing the unit on the host if the add-on installed it (stop and
+  disable it, delete the unit file and its drop-in directory, then `systemctl daemon-reload`),
+  or by assigning the add-on again so a successful install takes ownership. An update that
+  leaves an unresolved stale unit keeps it in the record and logs the same report. An updater
+  that predates the marker needs no new flag: its units become owned once their install
+  succeeds.
 - An in-place rebuild under an existing package ID that declares a device the revision it
   replaces did not (or replaces a revision itself awaiting that review) is flagged for device
   review in the same update that stores its new requirements, and published only by an

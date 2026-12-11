@@ -424,11 +424,17 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonSync do
     |> Ash.read(actor: SystemActor.system(:native_addon_sync))
     |> case do
       {:ok, profiles} ->
+        approved_requires = approved_requires_by_id(profiles)
+
         Enum.any?(profiles, fn profile ->
           auto_approve_eligible?(
             package.capabilities,
             MapSet.new(profile.capability_ceiling || [])
-          ) and devices_previously_approved?(package, profile.addon_package_id)
+          ) and
+            AddonRequirements.devices_within?(
+              package.requires,
+              Map.get(approved_requires, profile.addon_package_id, %{})
+            )
         end)
 
       {:error, _reason} ->
@@ -439,18 +445,23 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonSync do
   # Tracking a profile authorizes newer builds, not wider device access: a
   # build may declare only devices the profile's current package declared
   # under an approval still in force. A rebuild restaged in place is no longer
-  # approved, so it cannot vouch for its own devices.
-  defp devices_previously_approved?(%AddonPackage{} = package, approved_package_id) do
-    approved_requires =
-      with id when not is_nil(id) <- approved_package_id,
-           {:ok, %AddonPackage{status: :approved} = approved} <-
-             Ash.get(AddonPackage, id, actor: SystemActor.system(:native_addon_sync)) do
-        approved.requires
-      else
-        _ -> %{}
-      end
+  # approved, so it cannot vouch for its own devices. Each distinct baseline is
+  # read once for all profiles.
+  defp approved_requires_by_id(profiles) do
+    case profiles |> Enum.map(& &1.addon_package_id) |> Enum.reject(&is_nil/1) |> Enum.uniq() do
+      [] ->
+        %{}
 
-    AddonRequirements.devices_within?(package.requires, approved_requires)
+      ids ->
+        AddonPackage
+        |> Ash.Query.for_read(:approved)
+        |> Ash.Query.filter(id in ^ids)
+        |> Ash.read(actor: SystemActor.system(:native_addon_sync))
+        |> case do
+          {:ok, approved} -> Map.new(approved, &{&1.id, &1.requires})
+          {:error, _reason} -> %{}
+        end
+    end
   end
 
   @doc """

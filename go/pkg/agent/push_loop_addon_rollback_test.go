@@ -714,45 +714,123 @@ func TestRefusedInstallRetriesUnwrittenInventory(t *testing.T) {
 }
 
 // Teardown removes an owned unit, and a unit of unknown install outcome only
-// when the updater's ownership drop-in on the host names this add-on; a unit
-// marked by another add-on, or not marked at all, is left on the host and
-// dropped from the inventory.
-func TestTeardownRemovesOnlyOwnedOrMarkedUnits(t *testing.T) {
+// when the updater's ownership marker names this add-on. Any other such unit
+// still on the host is neither removed nor forgotten: the disable reports it
+// unresolved until the unit is gone from the host, and a unit already gone is
+// simply dropped.
+func TestTeardownLeavesUnresolvedUnitsRecorded(t *testing.T) {
 	const (
 		otherUnit    = "serviceradar-ref-other.service"
 		unmarkedUnit = "serviceradar-ref-unmarked.service"
+		goneUnit     = "serviceradar-ref-gone.service"
 	)
 	runtimeRoot := stageRefInstallation(t, refServiceUnit)
 	root := resolveAddonArtifactRoot(runtimeRoot)
 	if err := writeAddonUnitInventory(root, "ref", addonUnitInventory{
 		Owned:     []string{refTimerUnit},
-		Tentative: []string{otherUnit, refWorkerUnit, unmarkedUnit},
+		Tentative: []string{goneUnit, otherUnit, refWorkerUnit, unmarkedUnit},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	for unit, owner := range map[string]string{refWorkerUnit: "ref", otherUnit: "another-addon"} {
+	for unit, owner := range map[string]string{refWorkerUnit: "ref", otherUnit: "another-addon", unmarkedUnit: ""} {
 		dir := filepath.Join(pushLoopSystemdUnitDir, unit+".d")
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { _ = os.RemoveAll(dir) })
-		marker := "[Unit]\nX-ServiceRadar-Addon=" + owner + "\n"
-		if err := os.WriteFile(filepath.Join(dir, "49-serviceradar-owner.conf"), []byte(marker), 0o644); err != nil {
+		t.Cleanup(func() {
+			_ = os.RemoveAll(dir)
+			_ = os.Remove(filepath.Join(pushLoopSystemdUnitDir, unit))
+		})
+		if err := os.WriteFile(filepath.Join(pushLoopSystemdUnitDir, unit), []byte("[Service]\n"), 0o644); err != nil {
 			t.Fatal(err)
+		}
+		if owner != "" {
+			if err := os.WriteFile(filepath.Join(dir, "serviceradar-addon-owner"), []byte(owner+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	pl := newSystemdAddonPushLoop(t)
 	if failures, err := pl.rehydrateSystemdAddonsFromRoot(root); failures != nil || err != nil {
 		t.Fatalf("rehydration = %v, %v", failures, err)
 	}
-	if got, want := disableAndRecordTeardown(pl, runtimeRoot), []string{refWorkerUnit, refTimerUnit}; !slices.Equal(got, want) {
-		t.Fatalf("units uninstalled = %v, want %v", got, want)
+	var uninstalled []string
+	pl.uninstallSystemdAddonUnits = func(_ context.Context, units []string) error {
+		uninstalled = append(uninstalled, units...)
+		return nil
+	}
+	failures := pl.reconcileSystemdAddons(context.Background(), map[string]bool{}, runtimeRoot)
+	slices.Sort(uninstalled)
+	if want := []string{refWorkerUnit, refTimerUnit}; !slices.Equal(uninstalled, want) {
+		t.Fatalf("units uninstalled = %v, want %v", uninstalled, want)
+	}
+	unresolved := []string{otherUnit, unmarkedUnit}
+	for _, unit := range unresolved {
+		if !strings.Contains(failures["ref"], "unresolved unit "+unit+": remove it on the host or reinstall") {
+			t.Fatalf("disable status = %q, want %s reported unresolved", failures["ref"], unit)
+		}
+	}
+	if recorded, err := readAddonUnitInventory(root, "ref"); err != nil || len(recorded.Owned) != 0 || !slices.Equal(recorded.Tentative, unresolved) {
+		t.Fatalf("record after teardown = %+v (%v), want %v tentative", recorded, err, unresolved)
+	}
+	if units := pl.systemdAddonUnits("ref"); !slices.Equal(units, unresolved) {
+		t.Fatalf("units tracked after teardown = %v, want %v", units, unresolved)
+	}
+
+	for _, unit := range unresolved {
+		if err := os.Remove(filepath.Join(pushLoopSystemdUnitDir, unit)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	uninstalled = nil
+	if failures := pl.reconcileSystemdAddons(context.Background(), map[string]bool{}, runtimeRoot); failures["ref"] != "" {
+		t.Fatalf("disable status once the units are gone = %q, want none", failures["ref"])
+	}
+	if len(uninstalled) != 0 {
+		t.Fatalf("units uninstalled once resolved = %v, want none", uninstalled)
 	}
 	if recorded, err := readAddonInstalledUnits(root, "ref"); err != nil || len(recorded) != 0 {
-		t.Fatalf("recorded units after teardown = %v (%v), want none", recorded, err)
+		t.Fatalf("recorded units once resolved = %v (%v), want none", recorded, err)
 	}
 	if units := pl.systemdAddonUnits("ref"); len(units) != 0 {
-		t.Fatalf("units tracked after teardown = %v, want none", units)
+		t.Fatalf("units tracked once resolved = %v, want none", units)
+	}
+}
+
+// An add-on ID that is not a single safe path segment is refused permanently
+// before anything is created for it, so no inventory lands outside the root.
+func TestUnsafeAddonIDIsRefusedBeforeAnyWrite(t *testing.T) {
+	runtimeRoot := t.TempDir()
+	root := resolveAddonArtifactRoot(runtimeRoot)
+	pl := newSystemdAddonPushLoop(t)
+	disposition := pl.applySystemdAddonAtRoot(context.Background(),
+		&proto.AddonAssignmentConfig{AddonId: "../escaped", Version: "1.0.0", ArtifactSignature: "sig"},
+		addonDeliveryPushedArtifact, addonSupervisionSystemdService, time.Now(), runtimeRoot,
+		func(context.Context, *proto.AddonAssignmentConfig, string) bool { return false },
+		func(context.Context, *proto.AddonAssignmentConfig, string, time.Time) (string, addonDeliveryDisposition, error) {
+			t.Fatal("an unsafe add-on ID must not be delivered")
+			return "", addonDeliverySucceeded, nil
+		},
+		func(context.Context, AddonSystemdInstallRequest) error {
+			t.Fatal("an unsafe add-on ID must not be installed")
+			return nil
+		},
+	)
+	if disposition != addonDeliveryPermanentFailure {
+		t.Fatalf("disposition = %v, want a permanent refusal", disposition)
+	}
+	if _, err := os.Lstat(filepath.Join(filepath.Dir(root), "escaped")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a directory was created outside the staging root: %v", err)
+	}
+}
+
+// The updater refuses an add-on ID carrying a line break or other control
+// character before it writes anything for it.
+func TestInstallRefusesControlCharactersInAddonID(t *testing.T) {
+	for _, id := range []string{"ref\nExecStart=/bin/sh", "ref\x00", "ref\r"} {
+		if _, err := validateAddonSystemdInstallRequest(AddonSystemdInstallRequest{AddonID: id, Units: []string{refServiceUnit}}); !errors.Is(err, ErrAddonUnsafePath) {
+			t.Fatalf("validate(%q) = %v, want ErrAddonUnsafePath", id, err)
+		}
 	}
 }
 

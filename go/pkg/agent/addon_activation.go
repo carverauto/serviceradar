@@ -41,6 +41,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"unicode"
 
 	"github.com/carverauto/serviceradar/go/pkg/hashutil"
 	"github.com/carverauto/serviceradar/proto"
@@ -139,7 +140,8 @@ func safeAddonSegment(s string) bool {
 
 	return !strings.ContainsRune(s, '/') &&
 		!strings.ContainsRune(s, '\\') &&
-		!strings.ContainsRune(s, filepath.Separator)
+		!strings.ContainsRune(s, filepath.Separator) &&
+		!strings.ContainsFunc(s, unicode.IsControl)
 }
 
 // resolveAddonArtifactRoot returns the base directory under which pushed-artifact

@@ -720,7 +720,7 @@ func (h systemHost) commitPrivilegedUnitInstall(ctx context.Context, req AddonSy
 			cleanup()
 			return err
 		}
-		if err := h.writeSystemdOwnerDropIn(u.name, req.AddonID); err != nil {
+		if err := h.writeSystemdOwnerMarker(u.name, req.AddonID); err != nil {
 			cleanup()
 			return err
 		}
@@ -940,48 +940,61 @@ func (h systemHost) confirmUnitsRemoved(ctx context.Context, units []string) err
 	return nil
 }
 
-// systemdOwnerDropInFileName is the drop-in the updater writes on every unit it
-// installs, naming the add-on that installed it. Teardown of a unit the agent
-// has not confirmed as installed requires it.
-const systemdOwnerDropInFileName = "49-serviceradar-owner.conf"
+// systemdOwnerMarkerFileName is the file the updater writes in the drop-in
+// directory of every unit it installs, holding the add-on ID that installed it.
+// Without a .conf suffix systemd never reads it, and teardown removes it with
+// the directory. Teardown of a unit the agent has not confirmed as installed
+// requires it.
+const systemdOwnerMarkerFileName = "serviceradar-addon-owner"
 
-func renderSystemdOwnerDropIn(addonID string) string {
-	return "[Unit]\nX-ServiceRadar-Addon=" + addonID + "\n"
-}
-
-func (h systemHost) writeSystemdOwnerDropIn(unit, addonID string) error {
+func (h systemHost) writeSystemdOwnerMarker(unit, addonID string) error {
 	dir := filepath.Join(h.unitDir, unit+".d")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("create systemd drop-in dir for %s: %w", unit, err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, systemdOwnerDropInFileName), []byte(renderSystemdOwnerDropIn(addonID)), systemdUnitFileMode); err != nil {
-		return fmt.Errorf("write systemd ownership drop-in for %s: %w", unit, err)
+	if err := os.WriteFile(filepath.Join(dir, systemdOwnerMarkerFileName), []byte(addonID+"\n"), systemdUnitFileMode); err != nil {
+		return fmt.Errorf("write ownership marker for %s: %w", unit, err)
 	}
 	return nil
 }
 
-// removableSystemdUnits splits units into those teardown may remove and those
-// it must leave alone. A unit the inventory owns is removable. Any other unit
-// is removable only when the ownership drop-in on the host names id, so a unit
-// recorded before an install of unknown outcome is never taken from whoever
-// installed it.
-func removableSystemdUnits(unitDir, id string, owned, units []string) (remove, foreign []string, err error) {
+// resolveSystemdUnitTeardown splits units into those teardown may remove and
+// those it cannot resolve. A unit the inventory owns is removable, and so is
+// one whose ownership marker on the host names id. Any other unit that is still
+// on the host is unresolved: the add-on may have installed it before its outcome
+// was recorded, or it may belong to someone else, so it is neither removed nor
+// forgotten. A unit no longer on the host needs nothing.
+func resolveSystemdUnitTeardown(unitDir, id string, owned, units []string) (remove, unresolved []string, err error) {
 	for _, unit := range units {
 		if slices.Contains(owned, unit) {
 			remove = append(remove, unit)
 			continue
 		}
-		data, readErr := os.ReadFile(filepath.Join(unitDir, unit+".d", systemdOwnerDropInFileName))
-		switch {
-		case readErr == nil && string(data) == renderSystemdOwnerDropIn(id):
+		data, readErr := os.ReadFile(filepath.Join(unitDir, unit+".d", systemdOwnerMarkerFileName))
+		if readErr == nil && string(data) == id+"\n" {
 			remove = append(remove, unit)
-		case readErr == nil || errors.Is(readErr, fs.ErrNotExist):
-			foreign = append(foreign, unit)
-		default:
-			return nil, nil, fmt.Errorf("read ownership drop-in of %s: %w", unit, readErr)
+			continue
+		}
+		if readErr != nil && !errors.Is(readErr, fs.ErrNotExist) {
+			return nil, nil, fmt.Errorf("read ownership marker of %s: %w", unit, readErr)
+		}
+		if _, statErr := os.Lstat(filepath.Join(unitDir, unit)); statErr == nil {
+			unresolved = append(unresolved, unit)
+		} else if !errors.Is(statErr, fs.ErrNotExist) {
+			return nil, nil, fmt.Errorf("inspect unit %s: %w", unit, statErr)
 		}
 	}
-	return remove, foreign, nil
+	return remove, unresolved, nil
+}
+
+// unresolvedSystemdUnitsReason is the status an add-on reports for units its
+// teardown could not resolve.
+func unresolvedSystemdUnitsReason(units []string) string {
+	reasons := make([]string, 0, len(units))
+	for _, unit := range units {
+		reasons = append(reasons, "unresolved unit "+unit+": remove it on the host or reinstall")
+	}
+	return strings.Join(reasons, "; ")
 }
 
 // systemdDropInFileName is the drop-in the agent owns for an add-on's resource

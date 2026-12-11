@@ -171,17 +171,21 @@ func TestInstallAddonSystemdUnitsGrantsOnlyDeclaredDevices(t *testing.T) {
 	}
 }
 
-// Every unit the updater installs carries a drop-in naming the add-on that
-// installed it.
+// Every unit the updater installs carries a marker naming the add-on that
+// installed it, in a file systemd does not load as configuration.
 func TestInstalledUnitsCarryTheirOwner(t *testing.T) {
 	fixture := newDeviceInstallFixture(t)
 	if err := fixture.install(t, "1.0.0"); err != nil {
 		t.Fatalf("install: %v", err)
 	}
-	marker := filepath.Join(fixture.unitDir, testDeviceUnit+".d", "49-serviceradar-owner.conf")
-	got, err := os.ReadFile(marker)
-	if err != nil || string(got) != "[Unit]\nX-ServiceRadar-Addon=ref\n" {
-		t.Fatalf("ownership drop-in = %q (%v), want it to name the add-on", got, err)
+	dropIns := filepath.Join(fixture.unitDir, testDeviceUnit+".d")
+	got, err := os.ReadFile(filepath.Join(dropIns, "serviceradar-addon-owner"))
+	if err != nil || string(got) != "ref\n" {
+		t.Fatalf("ownership marker = %q (%v), want it to name the add-on", got, err)
+	}
+	confs, err := filepath.Glob(filepath.Join(dropIns, "*.conf"))
+	if err != nil || len(confs) != 0 {
+		t.Fatalf("drop-ins systemd loads = %v (%v), want the marker not among them", confs, err)
 	}
 }
 
