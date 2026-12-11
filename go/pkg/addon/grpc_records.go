@@ -68,6 +68,21 @@ func sendFrom[T any](ctx context.Context, in <-chan T, send func(T) error, close
 	}
 }
 
+// discardUntilDone consumes in until it is closed or ctx is done, so a caller
+// still writing after the stream failed is not blocked.
+func discardUntilDone[T any](ctx context.Context, in <-chan T) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case _, ok := <-in:
+			if !ok {
+				return
+			}
+		}
+	}
+}
+
 func identity[T any](value T) T { return value }
 
 // StreamMediaDigests bridges the generated bidi stream to the optional
@@ -111,12 +126,12 @@ func (s *grpcServer) RelayRecords(stream addonpb.AddonService_RelayRecordsServer
 	}
 	var lastSeq uint64
 	return sendFrom(ctx, frames, func(frame *addonpb.AddonRecordFrame) error {
-		if err := ValidateAddonRecordFrame(frame); err != nil {
+		if err := validateAddonRecordFrame(frame); err != nil {
 			return status.Error(codes.InvalidArgument, err.Error())
 		}
 		if frame.GetSeq() <= lastSeq {
 			return status.Errorf(codes.InvalidArgument, "%v: seq %d does not follow seq %d",
-				ErrAddonRecordFrame, frame.GetSeq(), lastSeq)
+				errAddonRecordFrame, frame.GetSeq(), lastSeq)
 		}
 		lastSeq = frame.GetSeq()
 		return stream.Send(frame)
@@ -159,6 +174,7 @@ func (c *grpcClient) StreamMediaDigests(ctx context.Context) (chan<- *addonpb.Me
 	go func() {
 		if err := sendFrom(streamCtx, frames, stream.Send, stream.CloseSend); err != nil && streamCtx.Err() == nil {
 			c.emitStreamLoss(ctx, StreamNameMediaDigests, StreamOperationSend, err)
+			discardUntilDone(streamCtx, frames)
 		}
 	}()
 
@@ -191,6 +207,7 @@ func (c *grpcClient) RelayRecords(ctx context.Context) (<-chan *addonpb.AddonRec
 		}
 		if err := sendFrom(ctx, acks, send, stream.CloseSend); err != nil && ctx.Err() == nil {
 			c.emitStreamLoss(ctx, StreamNameRecordRelay, StreamOperationSend, err)
+			discardUntilDone(ctx, acks)
 		}
 	}()
 
@@ -211,6 +228,7 @@ func (c *grpcClient) StreamRecordReturns(ctx context.Context) (chan<- *addonpb.R
 	go func() {
 		if err := sendFrom(streamCtx, frames, stream.Send, stream.CloseSend); err != nil && streamCtx.Err() == nil {
 			c.emitStreamLoss(ctx, StreamNameRecordReturns, StreamOperationSend, err)
+			discardUntilDone(streamCtx, frames)
 		}
 	}()
 

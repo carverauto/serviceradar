@@ -305,46 +305,56 @@ func TestDataCapabilityStreamsAreUnimplementedWithoutCapability(t *testing.T) {
 	}
 }
 
-// finalAckStream is a client stream whose peer has already answered with one
-// final ack and gone away: Recv yields that ack and then io.EOF, and every Send
-// fails with io.EOF.
-type finalAckStream[Req any, Resp any] struct {
+// departedPeerStream is a client stream whose peer has already sent its last
+// messages and gone away: Recv yields those messages and then io.EOF, and every
+// Send fails with io.EOF.
+type departedPeerStream[Req any, Resp any] struct {
 	grpc.ClientStream
-	ack  Resp
-	sent bool
+	pending []Resp
 }
 
-func (s *finalAckStream[Req, Resp]) Send(Req) error { return io.EOF }
+func (s *departedPeerStream[Req, Resp]) Send(Req) error { return io.EOF }
 
-func (s *finalAckStream[Req, Resp]) Recv() (Resp, error) {
-	if s.sent {
+func (s *departedPeerStream[Req, Resp]) Recv() (Resp, error) {
+	if len(s.pending) == 0 {
 		var zero Resp
 		return zero, io.EOF
 	}
-	s.sent = true
-	return s.ack, nil
+	msg := s.pending[0]
+	s.pending = s.pending[1:]
+	return msg, nil
 }
 
-func (s *finalAckStream[Req, Resp]) CloseSend() error { return nil }
+func (s *departedPeerStream[Req, Resp]) CloseSend() error { return nil }
 
-// finalAckServiceClient hands out finalAckStreams for the digest and return
-// streams.
-type finalAckServiceClient struct {
+// departedPeerClient hands out departedPeerStreams for the data streams.
+type departedPeerClient struct {
 	addonpb.AddonServiceClient
 	digestAck *addonpb.MediaDigestAck
 	returnAck *addonpb.RecordReturnAck
+	records   []*addonpb.AddonRecordFrame
 }
 
-func (c finalAckServiceClient) StreamMediaDigests(
+func (c departedPeerClient) StreamMediaDigests(
 	context.Context, ...grpc.CallOption,
 ) (addonpb.AddonService_StreamMediaDigestsClient, error) {
-	return &finalAckStream[*addonpb.MediaDigestFrame, *addonpb.MediaDigestAck]{ack: c.digestAck}, nil
+	return &departedPeerStream[*addonpb.MediaDigestFrame, *addonpb.MediaDigestAck]{
+		pending: []*addonpb.MediaDigestAck{c.digestAck},
+	}, nil
 }
 
-func (c finalAckServiceClient) StreamRecordReturns(
+func (c departedPeerClient) StreamRecordReturns(
 	context.Context, ...grpc.CallOption,
 ) (addonpb.AddonService_StreamRecordReturnsClient, error) {
-	return &finalAckStream[*addonpb.RecordReturnFrame, *addonpb.RecordReturnAck]{ack: c.returnAck}, nil
+	return &departedPeerStream[*addonpb.RecordReturnFrame, *addonpb.RecordReturnAck]{
+		pending: []*addonpb.RecordReturnAck{c.returnAck},
+	}, nil
+}
+
+func (c departedPeerClient) RelayRecords(
+	context.Context, ...grpc.CallOption,
+) (addonpb.AddonService_RelayRecordsClient, error) {
+	return &departedPeerStream[*addonpb.RecordRelayAck, *addonpb.AddonRecordFrame]{pending: c.records}, nil
 }
 
 // expectFinalAckAfterSendFails sends one frame that fails, waits until every
@@ -368,7 +378,7 @@ func expectFinalAckAfterSendFails[F any, A comparable](
 
 func TestStreamMediaDigestsDeliversFinalAckAfterSendFails(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		client := &grpcClient{client: finalAckServiceClient{digestAck: &addonpb.MediaDigestAck{AckedFrameId: 4}}}
+		client := &grpcClient{client: departedPeerClient{digestAck: &addonpb.MediaDigestAck{AckedFrameId: 4}}}
 
 		frames, acks, err := client.StreamMediaDigests(t.Context())
 		if err != nil {
@@ -380,12 +390,47 @@ func TestStreamMediaDigestsDeliversFinalAckAfterSendFails(t *testing.T) {
 
 func TestStreamRecordReturnsDeliversFinalAckAfterSendFails(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		client := &grpcClient{client: finalAckServiceClient{returnAck: &addonpb.RecordReturnAck{ReturnId: "consumer-msg-9"}}}
+		client := &grpcClient{client: departedPeerClient{returnAck: &addonpb.RecordReturnAck{ReturnId: "consumer-msg-9"}}}
 
 		frames, acks, err := client.StreamRecordReturns(t.Context())
 		if err != nil {
 			t.Fatalf("StreamRecordReturns: %v", err)
 		}
 		expectFinalAckAfterSendFails(t, frames, acks, &addonpb.RecordReturnFrame{ReturnId: "consumer-msg-10"}, "consumer-msg-9")
+	})
+}
+
+func TestRelayRecordsKeepsTakingWatermarksAfterSendFails(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client := &grpcClient{client: departedPeerClient{records: []*addonpb.AddonRecordFrame{
+			{Seq: 1, Payload: []byte("a")},
+			{Seq: 2, Payload: []byte("b")},
+		}}}
+
+		frames, acks, err := client.RelayRecords(t.Context())
+		if err != nil {
+			t.Fatalf("RelayRecords: %v", err)
+		}
+		for _, want := range []uint64{1, 2} {
+			got, ok := <-frames
+			if !ok || got.GetSeq() != want {
+				t.Fatalf("record = %v (open %v), want seq %d", got, ok, want)
+			}
+			delivered := make(chan struct{})
+			go func() {
+				acks <- want
+				close(delivered)
+			}()
+			synctest.Wait()
+			select {
+			case <-delivered:
+			default:
+				t.Fatalf("watermark %d blocked after the send failed", want)
+			}
+		}
+		if extra, ok := <-frames; ok {
+			t.Fatalf("unexpected record %v after the peer left", extra)
+		}
+		close(acks)
 	})
 }

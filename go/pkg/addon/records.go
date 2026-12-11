@@ -63,8 +63,8 @@ const (
 	StreamNameRecordReturnAcks = "record_return_ack"
 )
 
-// ErrAddonRecordFrame reports a record relay frame that violates the contract.
-var ErrAddonRecordFrame = errors.New("invalid add-on record frame")
+// errAddonRecordFrame reports a record relay frame that violates the contract.
+var errAddonRecordFrame = errors.New("invalid add-on record frame")
 
 type MediaDigestEntry = addonpb.MediaDigestEntry
 type MediaDigestFrame = addonpb.MediaDigestFrame
@@ -119,22 +119,22 @@ type RecordReturnClient interface {
 	StreamRecordReturns(ctx context.Context) (frames chan<- *addonpb.RecordReturnFrame, acks <-chan string, err error)
 }
 
-// ValidateAddonRecordFrame checks a relay frame against the record-relay:v1
+// validateAddonRecordFrame checks a relay frame against the record-relay:v1
 // contract: a non-zero seq and a non-empty payload of at most
 // MaxAddonRecordPayloadBytes.
-func ValidateAddonRecordFrame(frame *addonpb.AddonRecordFrame) error {
+func validateAddonRecordFrame(frame *addonpb.AddonRecordFrame) error {
 	if frame == nil {
-		return fmt.Errorf("%w: nil frame", ErrAddonRecordFrame)
+		return fmt.Errorf("%w: nil frame", errAddonRecordFrame)
 	}
 	if frame.GetSeq() == 0 {
-		return fmt.Errorf("%w: seq must be greater than zero", ErrAddonRecordFrame)
+		return fmt.Errorf("%w: seq must be greater than zero", errAddonRecordFrame)
 	}
 	size := len(frame.GetPayload())
 	if size == 0 {
-		return fmt.Errorf("%w: empty payload", ErrAddonRecordFrame)
+		return fmt.Errorf("%w: empty payload", errAddonRecordFrame)
 	}
 	if size > MaxAddonRecordPayloadBytes {
-		return fmt.Errorf("%w: payload %d bytes exceeds %d", ErrAddonRecordFrame, size, MaxAddonRecordPayloadBytes)
+		return fmt.Errorf("%w: payload %d bytes exceeds %d", errAddonRecordFrame, size, MaxAddonRecordPayloadBytes)
 	}
 	return nil
 }
