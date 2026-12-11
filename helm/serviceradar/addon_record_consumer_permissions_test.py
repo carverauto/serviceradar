@@ -45,6 +45,18 @@ class ConsumerEntryTest(unittest.TestCase):
             render_static_users({"addonRecords.consumers": CONSUMERS})
         )
 
+    def test_metadata_lookup_requires_explicit_opt_in(self):
+        users = index_users_by_subject(render_static_users({
+            "addonRecords.consumers": [dict(CONSUMERS[0], streamMetadata=True), CONSUMERS[1]]
+        }))
+        for verb in ("INFO", "MSG.GET"):
+            subject = f"$JS.API.STREAM.{verb}.VANTAGE_STREAM_METADATA"
+            self.assertTrue(may_publish(users[EXAMPLE], subject))
+            self.assertFalse(may_publish(self.users[EXAMPLE], subject))
+            self.assertFalse(may_publish(users[OTHER], subject))
+        self.assertFalse(may_publish(users[EXAMPLE], "vantage.events.stream_metadata.v1"))
+        self.assertFalse(may_publish(users[EXAMPLE], "$JS.API.STREAM.DELETE.VANTAGE_STREAM_METADATA"))
+
     def test_an_entry_reads_its_add_on_and_returns_to_it(self):
         example = self.users[EXAMPLE]
         for subject in reads("example-consumer_ref-addon", "ref-addon") + (

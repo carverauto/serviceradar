@@ -252,6 +252,8 @@ partitionId: ""
 #             add-ons (record-return:v1). Default false.
 # Its NATS client must use the inbox prefix _INBOX.<identity>.
 addonRecords:
+  # Set streamMetadata: true on a consumer to allow read-only JetStream
+  # lookups on the dedicated VANTAGE_STREAM_METADATA stream.
   consumers: []
   # - identity: example-consumer
   #   addons: [example-addon]
