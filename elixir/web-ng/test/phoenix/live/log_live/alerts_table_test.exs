@@ -61,7 +61,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.AlertsTableTest do
     assert html =~ "Acknowledged"
 
     title_cell = LazyHTML.query(doc, "#alerts-row-0 td[title]")
-    assert LazyHTML.text(title_cell) |> String.trim() == "Packet loss on the edge link"
+    assert title_cell |> LazyHTML.text() |> String.trim() == "Packet loss on the edge link"
 
     row_checkbox = LazyHTML.query(doc, ~s(#alerts-select-0[aria-label="Select alert alert-01"]))
     assert Enum.count(row_checkbox) == 1
