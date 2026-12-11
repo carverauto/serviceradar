@@ -228,6 +228,37 @@ defmodule ServiceRadar.Edge.AgentConfigAddonPrecedenceTest do
     end)
   end
 
+  test "a package's manifest stands in for an empty approval, except for record-relay:v1" do
+    profile = %{os: "linux", arch: "amd64", version: "1.5.0", capabilities: []}
+
+    unapproved =
+      assignment_with_package(
+        source: :manual,
+        addon_id: "ref-addon",
+        version: "1.4.0",
+        supervision: :agent_sidecar,
+        capabilities: ["record-relay:v1", "otlp-relay:v1"]
+      )
+
+    approved =
+      assignment_with_package(
+        source: :manual,
+        addon_id: "ref-addon",
+        version: "1.4.0",
+        supervision: :agent_sidecar,
+        capabilities: ["record-relay:v1", "otlp-relay:v1"],
+        approved_capabilities: ["record-relay:v1"]
+      )
+
+    capture_log(fn ->
+      assert [%{capabilities: ["otlp-relay:v1"]}] =
+               AgentConfigGenerator.compile_deliverable_addon_assignments([unapproved], profile)
+
+      assert [%{capabilities: ["record-relay:v1"]}] =
+               AgentConfigGenerator.compile_deliverable_addon_assignments([approved], profile)
+    end)
+  end
+
   defp assignment_with_package(opts) do
     addon_id = Keyword.fetch!(opts, :addon_id)
     version = Keyword.fetch!(opts, :version)
@@ -256,7 +287,9 @@ defmodule ServiceRadar.Edge.AgentConfigAddonPrecedenceTest do
         }
       },
       config_schema: %{},
-      resources: %{}
+      resources: %{},
+      capabilities: Keyword.get(opts, :capabilities, []),
+      approved_capabilities: Keyword.get(opts, :approved_capabilities, [])
     }
 
     base = assignment(opts)

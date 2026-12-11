@@ -151,7 +151,8 @@ client and the producer, as with `StreamMetricFeed`.
   only when that field is empty (a required add-on with no assignment row, or an older core). The
   agent carries it only to the record relay; artifact uploads keep their existing add-on-scoped
   storage keys. The record relay starts only when the assignment's approved
-  capabilities include `record-relay:v1` and the running process itself advertises it (an Info
+  capabilities include `record-relay:v1` (core never fills an empty approval with it from the
+  manifest, as it does for other capabilities) and the running process itself advertises it (an Info
   that fails or reports no capabilities counts as not advertised, and the agent then does not report
   `record-relay:v1` as one of the add-on's capabilities). When a new assignment's artifact cannot
   be delivered and the last verified spec keeps running, that spec keeps `record-relay:v1` only if
@@ -184,8 +185,8 @@ client and the producer, as with `StreamMetricFeed`.
   the record's grant and the trust snapshot it was sealed under must both still be the ones held,
   so a grant, fence, epoch or key change that lands while the record is sealed or while a retry
   backs off is caught even when the grant bytes are unchanged. A relay the agent has stopped (for
-  example because the assignment withdrew `record-relay:v1`) starts no further append and acks
-  nothing, so the rest of its window stays in the add-on's spool. A change that invalidates the
+  example because the assignment withdrew `record-relay:v1`) starts no further append, and the
+  records it did not append stay unacknowledged in the add-on's spool. A change that invalidates the
   record's authority (the grant revoked, its scope or contract changed, or the authority epoch or
   fence advanced) and lands after that check (during the append itself) is not caught by the
   agent; core's grant check in the ledger transaction refuses the record, which is dead-lettered
