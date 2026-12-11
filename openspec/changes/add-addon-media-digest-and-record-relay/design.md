@@ -148,11 +148,14 @@ client and the producer, as with `StreamMetricFeed`.
 - **Identity is the agent's.** The agent sets `addon_id`, `addon_version` and `instance` from the
   assignment it runs; the add-on supplies only `seq` and `payload`. `instance` is the control-plane
   assignment ID, which core delivers in `AddonAssignmentConfig.assignment_id`; it is the add-on ID
-  only when that field is empty (a required add-on with no assignment row, or an older core). The
+  only when that field is empty (a required add-on with no assignment row). The
   agent carries it only to the record relay; artifact uploads keep their existing add-on-scoped
   storage keys. The record relay starts only when the assignment's approved
   capabilities include `record-relay:v1` (core never fills an empty approval with it from the
-  manifest, as it does for other capabilities) and the running process itself advertises it (an Info
+  manifest, as it does for other capabilities; the core change that issues the add-on record
+  standing grant (#7318) ships in the same release as that rule, so no released core both issues the
+  grant and fills an empty approval from the manifest, and an agent upgraded ahead of an older core
+  has no record grant and cannot publish) and the running process itself advertises it (an Info
   that fails or reports no capabilities counts as not advertised, and the agent then does not report
   `record-relay:v1` as one of the add-on's capabilities). When a new assignment's artifact cannot
   be delivered and the last verified spec keeps running, that spec keeps `record-relay:v1` only if

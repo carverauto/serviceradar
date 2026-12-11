@@ -237,7 +237,7 @@ defmodule ServiceRadar.Edge.AgentConfigAddonPrecedenceTest do
         addon_id: "ref-addon",
         version: "1.4.0",
         supervision: :agent_sidecar,
-        capabilities: ["record-relay:v1", "otlp-relay:v1"]
+        capabilities: ["record-relay:v1", "otlp-relay:v1", "record-relay:v1"]
       )
 
     approved =

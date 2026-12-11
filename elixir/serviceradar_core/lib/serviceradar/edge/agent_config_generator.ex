@@ -1327,7 +1327,7 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
   # except record-relay:v1, which only an explicit approval grants.
   defp effective_addon_capabilities(%AddonPackage{} = package) do
     case package.approved_capabilities || [] do
-      [] -> List.delete(package.capabilities || [], "record-relay:v1")
+      [] -> Enum.reject(package.capabilities || [], &(&1 == "record-relay:v1"))
       approved -> approved
     end
   end
