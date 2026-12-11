@@ -404,7 +404,11 @@ ADDON_STREAM_ACCESS = (
 
 
 class AddonRecordStreamsTest(unittest.TestCase):
-    """Without addonRecords.consumers, only core reaches ADDON_RECORDS and ADDON_RETURNS."""
+    """Check the default add-on stream guard for built-in static users.
+
+    Core, the operator tools pod and the legacy organization-wide certificate
+    retain their existing grants. See docs/docs/data-pipeline.md for the access rules.
+    """
 
     def test_no_identity_but_core_reads_the_streams_or_sends_a_return(self):
         for rendering, values in RENDERINGS.items():

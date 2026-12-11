@@ -235,8 +235,10 @@ natsCreds:
 partitionId: ""
 
 # Consumers of the records native add-ons relay (record-relay:v1). Core
-# publishes them on addons.records.<addon_id>.v1 in its ADDON_RECORDS stream;
-# with no entries only core reads that stream and nobody may publish a return.
+# publishes them on addons.records.<addon_id>.v1 in its ADDON_RECORDS stream.
+# With no entries, no consumer identity can read it or publish a return; core,
+# the operator tools pod and the legacy organization-wide certificate keep
+# their existing grants (see docs/docs/data-pipeline.md).
 # Each entry renders a static NATS user for a client certificate whose subject
 # is CN=<identity>,OU=Kubernetes,O=ServiceRadar,L=San Francisco,ST=CA,C=US,
 # issued by the deployment's NATS CA. With nats.certificateAuthorization on,
