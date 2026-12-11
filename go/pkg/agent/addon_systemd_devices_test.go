@@ -526,6 +526,58 @@ func TestRefusedSameVersionReplacementKeepsTheInstalledArtifact(t *testing.T) {
 	}
 }
 
+// The replacement is checked while it is still unpublished: when its last
+// check refuses it, the installed tree at that moment still serves the
+// installed binary, so a timer firing then cannot run the refused one.
+func TestRefusedReplacementIsNeverPublished(t *testing.T) {
+	fixture := newDeviceInstallFixture(t)
+	privRoot := filepath.Join(fixture.root, "privileged")
+	observed := filepath.Join(t.TempDir(), "observed")
+	setcap := filepath.Join(t.TempDir(), "setcap")
+	script := "#!/bin/sh\ncat '" + filepath.Join(privRoot, "ref", addonCurrentLink, "serviceradar-ref") + "' > '" + observed + "'\nexit 1\n"
+	if err := os.WriteFile(setcap, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fixture.host.setcapPath = setcap
+
+	install := func(binary string, capabilities []string) error {
+		unit := []byte("[Service]\nExecStart=/bin/true\n")
+		artifact, sha, sig, key := createTestSignedAddonTarball(t, "serviceradar-ref", map[string][]byte{
+			testDeviceUnit:     unit,
+			"serviceradar-ref": []byte(binary),
+		})
+		return fixture.host.installUnits(context.Background(), AddonSystemdInstallRequest{
+			RuntimeRoot:      fixture.root,
+			PrivilegedRoot:   privRoot,
+			AddonID:          "ref",
+			Version:          "1.0.0",
+			BinaryName:       "serviceradar-ref",
+			ArtifactPath:     artifact,
+			ArtifactSHA256:   sha,
+			Signature:        sig,
+			SigningPublicKey: key,
+			Units:            []string{testDeviceUnit},
+			Enable:           testDeviceUnit,
+			Capabilities:     capabilities,
+		})
+	}
+
+	const installed = "#!/bin/sh\necho installed\n"
+	if err := install(installed, nil); err != nil {
+		t.Fatalf("install: %v", err)
+	}
+	if err := install("#!/bin/sh\necho replacement\n", []string{"cap_net_raw"}); err == nil {
+		t.Fatal("replacement installed despite a failing setcap")
+	}
+	got, err := os.ReadFile(observed)
+	if err != nil {
+		t.Fatalf("setcap did not run: %v", err)
+	}
+	if string(got) != installed {
+		t.Fatalf("current binary while the replacement was refused = %q, want the installed one", got)
+	}
+}
+
 var (
 	errGroupDatabaseUnavailable = errors.New("group database unavailable")
 	errTestUpdaterFailed        = errors.New("updater failed")

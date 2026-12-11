@@ -131,6 +131,12 @@ func setcapCapabilityString(caps []string) string {
 // A missing privileged binary fails closed: file capabilities are never applied to
 // the agent-writable staging tree.
 func resolveStagedAddonBinaryForCapabilities(req AddonCapabilityRequest) (string, error) {
+	return resolveAddonBinaryForCapabilities(req, addonCurrentLink)
+}
+
+// resolveAddonBinaryForCapabilities resolves the binary in binDir, a path
+// relative to the add-on's privileged directory, under the same confinement.
+func resolveAddonBinaryForCapabilities(req AddonCapabilityRequest, binDir string) (string, error) {
 	if !safeAddonSegment(req.AddonID) {
 		return "", fmt.Errorf("%w: addon_id %q", ErrAddonUnsafePath, req.AddonID)
 	}
@@ -144,7 +150,7 @@ func resolveStagedAddonBinaryForCapabilities(req AddonCapabilityRequest) (string
 	}
 
 	privAddonDir := filepath.Join(privRoot, req.AddonID)
-	privCurrentBin := filepath.Join(privAddonDir, addonCurrentLink, req.BinaryName)
+	privCurrentBin := filepath.Join(privAddonDir, binDir, req.BinaryName)
 	if _, err := os.Stat(privCurrentBin); err != nil {
 		return "", fmt.Errorf("resolve privileged addon binary: %w", err)
 	}
@@ -209,12 +215,18 @@ func capabilityRootOverlapsWritable(privRoot, runtimeRoot string) bool {
 // setcap. It is Linux-only in practice (setcap); on a host without libcap it returns
 // ErrSetcapUnavailable.
 func (h systemHost) applyAddonCapabilities(ctx context.Context, req AddonCapabilityRequest) error {
+	return h.applyAddonCapabilitiesIn(ctx, req, addonCurrentLink)
+}
+
+// applyAddonCapabilitiesIn applies the capabilities to the binary in binDir,
+// relative to the add-on's privileged directory.
+func (h systemHost) applyAddonCapabilitiesIn(ctx context.Context, req AddonCapabilityRequest, binDir string) error {
 	caps, err := normalizeAddonCapabilities(req.Capabilities)
 	if err != nil {
 		return err
 	}
 
-	binary, err := resolveStagedAddonBinaryForCapabilities(req)
+	binary, err := resolveAddonBinaryForCapabilities(req, binDir)
 	if err != nil {
 		return err
 	}

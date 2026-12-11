@@ -112,9 +112,11 @@ Implementation details:
 - Only a systemd unit can be granted a device. An add-on with another supervision model that
   declares one is refused before its artifact is fetched.
 - The updater resolves the grant, including the group lookups, before it publishes the verified
-  artifact, so a refused or retried grant leaves the installed binary and units untouched. A
-  same-version replacement keeps the installed version directory aside until the install commits
-  and restores it on any later refusal or failure (timer target, drop-in, reload, activation). A
+  artifact, so a refused or retried grant leaves the installed binary and units untouched. Every
+  other check that can refuse the candidate (bundled units, timer target, exec paths, file
+  capabilities) runs on it in its extraction directory, before it is published, so the installed
+  units never run a refused binary. A same-version replacement keeps the installed version directory aside until the install commits
+  and restores it on any later failure (drop-in, reload, activation). A
   refused reinstall of the running version keeps its running status and reports the outstanding
   apply failure until reconciliation clears it.
 - Refusals are permanent install errors: the agent records them and does not retry until the

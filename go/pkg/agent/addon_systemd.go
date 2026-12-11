@@ -280,30 +280,22 @@ func resolvePrivilegedAddonRoot(privilegedRoot, runtimeRoot string) string {
 	return defaultPrivilegedAddonRoot
 }
 
-// resolvePrivilegedAddonUnit resolves a unit file under the add-on's privileged
-// current/ dir, validating the name and confirming the resolved real path stays inside
-// the add-on's own directory before the updater copies it into the system unit dir.
-func resolvePrivilegedAddonUnit(privRoot, addonID, unitName string) (string, error) {
-	if !safeAddonSegment(addonID) {
-		return "", fmt.Errorf("%w: addon_id %q", ErrAddonUnsafePath, addonID)
-	}
+// resolveCandidateAddonUnit resolves a unit file in the verified candidate
+// directory, refusing a symlink that escapes it or anything but a regular file.
+func resolveCandidateAddonUnit(candidateDir, unitName string) (string, error) {
 	if err := validateAddonUnitName(unitName); err != nil {
 		return "", err
 	}
 
-	addonDir := filepath.Join(privRoot, addonID)
-	staged := filepath.Join(addonDir, addonCurrentLink, unitName)
-
-	real, err := filepath.EvalSymlinks(staged)
+	real, err := filepath.EvalSymlinks(filepath.Join(candidateDir, unitName))
 	if err != nil {
 		return "", fmt.Errorf("resolve privileged addon unit: %w", err)
 	}
-
-	addonDirReal, err := filepath.EvalSymlinks(addonDir)
+	dirReal, err := filepath.EvalSymlinks(candidateDir)
 	if err != nil {
 		return "", fmt.Errorf("resolve privileged addon dir: %w", err)
 	}
-	if real != addonDirReal && !strings.HasPrefix(real, addonDirReal+string(os.PathSeparator)) {
+	if !strings.HasPrefix(real, dirReal+string(os.PathSeparator)) {
 		return "", fmt.Errorf("%w: %s", ErrAddonUnitEscape, real)
 	}
 
@@ -368,11 +360,22 @@ func (h systemHost) installUnits(ctx context.Context, req AddonSystemdInstallReq
 	if err != nil {
 		return err
 	}
-	privRoot, rollbackPrivCurrent, commitPrivVersion, err := h.materializePrivilegedAddon(req, data, wantSHA)
+	privRoot, candidateDir, err := extractPrivilegedCandidate(req, data, wantSHA)
 	if err != nil {
 		return err
 	}
-	if err := h.installMaterializedAddonUnits(ctx, req, privRoot, deviceDropIn, rollbackPrivCurrent); err != nil {
+	defer func() { _ = os.RemoveAll(candidateDir) }()
+
+	enable := strings.TrimSpace(req.Enable)
+	staged, timerService, err := h.prepareCandidateUnits(ctx, req, privRoot, candidateDir, enable)
+	if err != nil {
+		return err
+	}
+	rollbackPrivCurrent, commitPrivVersion, err := h.publishPrivilegedCandidate(req, privRoot, candidateDir)
+	if err != nil {
+		return err
+	}
+	if err := h.commitPrivilegedUnitInstall(ctx, req, enable, staged, timerService, deviceDropIn, rollbackPrivCurrent); err != nil {
 		return err
 	}
 	commitPrivVersion()
@@ -444,34 +447,34 @@ func readVerifiedAddonArtifact(req AddonSystemdInstallRequest) ([]byte, string, 
 	return data, wantSHA, nil
 }
 
-// materializePrivilegedAddon publishes the verified artifact as the privileged
-// version directory and points current at it. A directory already installed
-// under the same version is kept aside: the returned rollback restores it and
-// the previous current target, and commit discards it once the install holds.
-func (h systemHost) materializePrivilegedAddon(req AddonSystemdInstallRequest, data []byte, wantSHA string) (string, func(), func(), error) {
+// extractPrivilegedCandidate extracts the verified artifact into a temporary
+// directory beside the privileged version directories. Nothing under the
+// add-on's versions or current link refers to it until it is published.
+func extractPrivilegedCandidate(req AddonSystemdInstallRequest, data []byte, wantSHA string) (string, string, error) {
 	privRoot, err := effectivePrivilegedAddonRoot(req.PrivilegedRoot, req.RuntimeRoot)
 	if err != nil {
-		return "", nil, nil, err
+		return "", "", err
 	}
-	privAddonDir := filepath.Join(privRoot, req.AddonID)
-	privVersionsDir := filepath.Join(privAddonDir, addonVersionsDir)
+	privVersionsDir := filepath.Join(privRoot, req.AddonID, addonVersionsDir)
 	if err := os.MkdirAll(privVersionsDir, 0o755); err != nil {
-		return "", nil, nil, fmt.Errorf("create privileged addon versions dir: %w", err)
+		return "", "", fmt.Errorf("create privileged addon versions dir: %w", err)
 	}
 
-	privVersionDir := filepath.Join(privVersionsDir, req.Version)
 	tmpDir, err := os.MkdirTemp(privVersionsDir, ".tmp-extract-*")
 	if err != nil {
-		return "", nil, nil, fmt.Errorf("create temporary extract dir: %w", err)
+		return "", "", fmt.Errorf("create temporary extract dir: %w", err)
 	}
-	defer func() { _ = os.RemoveAll(tmpDir) }()
+	fail := func(err error) (string, string, error) {
+		_ = os.RemoveAll(tmpDir)
+		return "", "", err
+	}
 
 	if isGzipArtifact(data) {
 		if err := extractAddonTarball(tmpDir, data, req.BinaryName); err != nil {
-			return "", nil, nil, err
+			return fail(err)
 		}
 	} else if err := writeAddonBinaryAtomic(filepath.Join(tmpDir, req.BinaryName), data); err != nil {
-		return "", nil, nil, err
+		return fail(err)
 	}
 
 	if err := writeAddonStageMetadata(tmpDir, addonStageMetadata{
@@ -481,23 +484,35 @@ func (h systemHost) materializePrivilegedAddon(req AddonSystemdInstallRequest, d
 		ArtifactSHA256: wantSHA,
 		Signature:      strings.TrimSpace(req.Signature),
 	}); err != nil {
-		return "", nil, nil, err
+		return fail(err)
 	}
+	return privRoot, tmpDir, nil
+}
+
+// publishPrivilegedCandidate moves the prepared candidate into place as the
+// privileged version directory and points current at it. A directory already
+// installed under the same version is kept aside: the returned rollback
+// restores it and the previous current target, and commit discards it once
+// the install holds.
+func (h systemHost) publishPrivilegedCandidate(req AddonSystemdInstallRequest, privRoot, candidateDir string) (func(), func(), error) {
+	privAddonDir := filepath.Join(privRoot, req.AddonID)
+	privVersionsDir := filepath.Join(privAddonDir, addonVersionsDir)
+	privVersionDir := filepath.Join(privVersionsDir, req.Version)
 
 	setAside, restoreVersionDir, err := setAsideInstalledVersionDir(privVersionsDir, privVersionDir)
 	if err != nil {
-		return "", nil, nil, err
+		return nil, nil, err
 	}
-	if err := os.Rename(tmpDir, privVersionDir); err != nil {
+	if err := os.Rename(candidateDir, privVersionDir); err != nil {
 		restoreVersionDir()
-		return "", nil, nil, fmt.Errorf("publish privileged version dir: %w", err)
+		return nil, nil, fmt.Errorf("publish privileged version dir: %w", err)
 	}
 
 	prevPrivTarget, hasPrevPriv := readAddonCurrentTarget(privAddonDir)
 	targetRel := filepath.Join(addonVersionsDir, req.Version)
 	if err := switchAddonCurrentSymlink(privAddonDir, targetRel); err != nil {
 		restoreVersionDir()
-		return "", nil, nil, err
+		return nil, nil, err
 	}
 	rollbackPrivCurrent := func() {
 		restoreVersionDir()
@@ -513,7 +528,7 @@ func (h systemHost) materializePrivilegedAddon(req AddonSystemdInstallRequest, d
 		}
 	}
 	h.relabelPrivilegedAddonExecutables(privRoot, req.AddonID)
-	return privRoot, rollbackPrivCurrent, commitPrivVersion, nil
+	return rollbackPrivCurrent, commitPrivVersion, nil
 }
 
 // setAsideInstalledVersionDir moves an installed version directory into a
@@ -554,33 +569,24 @@ type privilegedUnitPayload struct {
 	data []byte
 }
 
-func (h systemHost) installMaterializedAddonUnits(ctx context.Context, req AddonSystemdInstallRequest, privRoot, deviceDropIn string, rollbackPrivCurrent func()) error {
-	enable := strings.TrimSpace(req.Enable)
-	staged, timerService, err := h.loadPrivilegedUnitPayloads(ctx, req, privRoot, enable, rollbackPrivCurrent)
-	if err != nil {
-		return err
-	}
-	return h.commitPrivilegedUnitInstall(ctx, req, enable, staged, timerService, deviceDropIn, rollbackPrivCurrent)
-}
-
-// loadPrivilegedUnitPayloads reads the bundle's verified unit files and, for an
-// enabled timer that is started now or granted devices, resolves the bundled
-// service it starts. That one service is both the timer's activation target and
-// the unit granted the declared devices.
-func (h systemHost) loadPrivilegedUnitPayloads(ctx context.Context, req AddonSystemdInstallRequest, privRoot, enable string, rollbackPrivCurrent func()) ([]privilegedUnitPayload, string, error) {
+// prepareCandidateUnits runs every check that can refuse the candidate while it
+// is still unpublished: it reads the bundle's verified unit files, rejects exec
+// paths in agent-writable trees, applies file capabilities to the candidate's
+// binary, and, for an enabled timer that is started now or granted devices,
+// resolves the bundled service it starts. That one service is both the timer's
+// activation target and the unit granted the declared devices.
+func (h systemHost) prepareCandidateUnits(ctx context.Context, req AddonSystemdInstallRequest, privRoot, candidateDir, enable string) ([]privilegedUnitPayload, string, error) {
 	type privUnit struct{ name, src string }
 	resolved := make([]privUnit, 0, len(req.Units))
 	for _, name := range req.Units {
-		src, err := resolvePrivilegedAddonUnit(privRoot, req.AddonID, name)
+		src, err := resolveCandidateAddonUnit(candidateDir, name)
 		if err != nil {
-			rollbackPrivCurrent()
 			return nil, "", err
 		}
 		resolved = append(resolved, privUnit{name: name, src: src})
 	}
 
 	if req.RunTimerNow && !strings.HasSuffix(enable, ".timer") {
-		rollbackPrivCurrent()
 		return nil, "", ErrAddonSystemdTimerRequiresTimer
 	}
 
@@ -591,16 +597,13 @@ func (h systemHost) loadPrivilegedUnitPayloads(ctx context.Context, req AddonSys
 	for _, u := range resolved {
 		data, err := os.ReadFile(u.src)
 		if err != nil {
-			rollbackPrivCurrent()
 			return nil, "", fmt.Errorf("read privileged unit %s: %w", u.name, err)
 		}
 		if err := rejectAgentWritableUnitExecPaths(data, req.RuntimeRoot); err != nil {
-			rollbackPrivCurrent()
 			return nil, "", err
 		}
 		if resolveTimer && u.name == enable {
 			if timerService, err = timerUnitService(data, enable, req.Units); err != nil {
-				rollbackPrivCurrent()
 				return nil, "", err
 			}
 		}
@@ -608,14 +611,13 @@ func (h systemHost) loadPrivilegedUnitPayloads(ctx context.Context, req AddonSys
 	}
 
 	if len(req.Capabilities) > 0 {
-		if err := h.applyAddonCapabilities(ctx, AddonCapabilityRequest{
+		if err := h.applyAddonCapabilitiesIn(ctx, AddonCapabilityRequest{
 			RuntimeRoot:    req.RuntimeRoot,
 			PrivilegedRoot: privRoot,
 			AddonID:        req.AddonID,
 			BinaryName:     req.BinaryName,
 			Capabilities:   req.Capabilities,
-		}); err != nil {
-			rollbackPrivCurrent()
+		}, filepath.Join(addonVersionsDir, filepath.Base(candidateDir))); err != nil {
 			return nil, "", err
 		}
 	}
