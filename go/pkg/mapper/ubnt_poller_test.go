@@ -26,6 +26,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -704,6 +705,10 @@ func newUniFiInventoryUplinkServer(t *testing.T, deviceDetailPayload []byte) *ht
 				t.Fatalf("encode integration devices response: %v", err)
 			}
 		case "/sites/site1/devices/device1", "/sites/site1/devices/uplink-device":
+			if deviceDetailPayload == nil {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
 			w.WriteHeader(http.StatusOK)
 			_, err := w.Write(deviceDetailPayload)
 			if err != nil {
@@ -2047,4 +2052,52 @@ func TestProcessPortTableRealControllerShapes(t *testing.T) {
 		links := engine.processPortTable(job, device, "device-id-1", &details, deviceCache, apiConfig, site)
 		assert.Empty(t, links)
 	})
+}
+
+func TestUniFiRetainsInventoryUplinkWhenDetailsUnavailable(t *testing.T) {
+	server := newUniFiInventoryUplinkServer(t, nil)
+	defer server.Close()
+	engine := &DiscoveryEngine{config: &Config{Timeout: 5 * time.Second}, logger: logger.NewTestLogger()}
+	links, err := engine.querySingleUniFiAPI(t.Context(), &DiscoveryJob{ID: "edge"}, "", UniFiAPIConfig{Name: "lab", BaseURL: server.URL, APIKey: "test"}, UniFiSite{ID: "site1"})
+	require.NoError(t, err)
+	require.Len(t, links, 1)
+	assert.Equal(t, "unifi-api-uplink", links[0].Metadata["source"])
+	assert.Equal(t, int32(26), links[0].LocalIfIndex)
+}
+
+func TestUniFiControllerOncePerInventoryPhase(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer server.Close()
+	engine := &DiscoveryEngine{config: &Config{Timeout: 5 * time.Second, UniFiAPIs: []UniFiAPIConfig{{Name: "lab", BaseURL: server.URL, APIKey: "test"}}}, logger: logger.NewTestLogger()}
+	job := &DiscoveryJob{ID: "inventory", ctx: t.Context(), Status: &DiscoveryStatus{}, Params: &DiscoveryParams{}}
+	targets := engine.handleUniFiDiscoveryPhase(t.Context(), job, []string{"192.0.2.10", "192.0.2.11"})
+	assert.Equal(t, map[string]bool{"192.0.2.10": true, "192.0.2.11": true}, targets)
+	assert.Equal(t, int32(1), calls.Load())
+	job.Params.Type = DiscoveryTypeFull
+	engine.triggerUniFiTopologyDiscovery(t.Context(), job)
+	assert.Equal(t, int32(2), calls.Load())
+}
+
+func TestUniFiInventoryAliases(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/sites":
+			fmt.Fprint(w, `{"data":[{"id":"branch"}]}`)
+		case "/sites/branch/devices":
+			fmt.Fprint(w, `{"data":[{"id":"gw","name":"branch","ipAddress":"10.5.0.1","macAddress":"02:00:00:00:00:07"},{"id":"gw","name":"branch","ipAddress":"198.51.100.7","macAddress":"02:00:00:00:00:07"}]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	engine := &DiscoveryEngine{config: &Config{Timeout: 5 * time.Second, UniFiAPIs: []UniFiAPIConfig{{Name: "branch", BaseURL: server.URL, APIKey: "test"}}}, logger: logger.NewTestLogger()}
+	devices, _, err := engine.queryUniFiDevices(t.Context(), &DiscoveryJob{ID: "inventory", Params: &DiscoveryParams{}}, "")
+	require.NoError(t, err)
+	require.Len(t, devices, 1)
+	assert.Equal(t, "198.51.100.7", devices[0].IP)
+	assert.Contains(t, devices[0].Metadata, "ip_alias:10.5.0.1")
 }

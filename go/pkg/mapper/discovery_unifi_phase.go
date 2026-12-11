@@ -16,46 +16,23 @@
 
 package mapper
 
-import (
-	"context"
-	"strings"
-)
+import "context"
 
-func (e *DiscoveryEngine) triggerUniFiTopologyDiscovery(ctx context.Context, job *DiscoveryJob, initialSeeds []string) {
-	if len(e.config.UniFiAPIs) == 0 || (job.Params.Type != DiscoveryTypeFull && job.Params.Type != DiscoveryTypeTopology) {
+func (e *DiscoveryEngine) triggerUniFiTopologyDiscovery(ctx context.Context, job *DiscoveryJob) {
+	if len(e.config.UniFiAPIs) == 0 {
 		return
 	}
 
-	seen := make(map[string]struct{})
-	candidates := make([]string, 0, len(initialSeeds)+1)
-
-	for _, seed := range initialSeeds {
-		seed = strings.TrimSpace(seed)
-		if seed == "" {
-			continue
-		}
-		if _, ok := seen[seed]; ok {
-			continue
-		}
-		seen[seed] = struct{}{}
-		candidates = append(candidates, seed)
+	// Controller topology covers the whole site, independently of the SNMP seeds.
+	apiCtx, cancel := context.WithTimeout(ctx, defaultUniFiPhaseTimeout)
+	defer cancel()
+	links, err := e.queryUniFiAPI(apiCtx, job, "")
+	if err != nil {
+		e.logger.Warn().Str("job_id", job.ID).Err(err).Msg("UniFi topology query returned no links or failed")
+		return
 	}
-
-	// Final fallback contextless attempt (build from full controller inventory).
-	candidates = append(candidates, "")
-
-	for _, candidate := range candidates {
-		attemptCtx, cancel := context.WithTimeout(ctx, defaultUniFiPhaseTimeout)
-		e.checkUniFiAPI(attemptCtx, job, candidate)
-		cancel()
-
-		job.mu.RLock()
-		polled := job.uniFiTopologyPolled
-		job.mu.RUnlock()
-		if polled {
-			return
-		}
-	}
+	e.logger.Info().Str("job_id", job.ID).Int("links", len(links)).Msg("UniFi topology links discovered")
+	e.publishTopologyLinks(job, links, "", "UniFi-API")
 }
 
 // handleUniFiDiscoveryPhase performs the UniFi discovery phase and collects potential SNMP targets
@@ -81,26 +58,17 @@ func (e *DiscoveryEngine) handleUniFiDiscoveryPhase(
 	devicesFound := 0
 	interfacesFound := 0
 
-	for _, seedIP := range initialSeeds {
-		if seedIP == "" {
-			continue
-		}
+	if e.checkPhaseJobCancellation(job, "", "UniFi discovery") {
+		return nil
+	}
 
-		if e.checkPhaseJobCancellation(job, seedIP, "UniFi discovery") {
-			return nil
-		}
-
-		if len(e.config.UniFiAPIs) > 0 {
-			seedCtx, cancel := context.WithTimeout(ctx, defaultUniFiPhaseTimeout)
-			devices, interfaces, err := e.queryUniFiDevices(seedCtx, job, seedIP)
-			cancel()
-			if err != nil {
-				e.logger.Error().Str("job_id", job.ID).
-					Str("seed_ip", seedIP).Err(err).Msg("UniFi discovery for seed failed")
-
-				continue
-			}
-
+	if len(e.config.UniFiAPIs) > 0 {
+		apiCtx, cancel := context.WithTimeout(ctx, defaultUniFiPhaseTimeout)
+		devices, interfaces, err := e.queryUniFiDevices(apiCtx, job, "")
+		cancel()
+		if err != nil {
+			e.logger.Error().Str("job_id", job.ID).Err(err).Msg("UniFi inventory discovery failed")
+		} else {
 			devicesFound += len(devices)
 			interfacesFound += len(interfaces)
 

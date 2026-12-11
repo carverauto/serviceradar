@@ -150,7 +150,6 @@ type DiscoveryJob struct {
 	scanQueue                []string
 	mu                       sync.RWMutex
 	uniFiSiteCache           map[string][]UniFiSite         // Key: baseURL, Value: list of sites
-	uniFiTopologyPolled      bool                           // Guard UniFi topology collection to once per job
 	deviceMap                map[string]*DeviceInterfaceMap // DeviceID -> DeviceInterfaceMap
 	interfaceMap             map[string]*DiscoveredInterface
 	observedNeighborIPsByMAC map[string]map[string]observedNeighborIPState
