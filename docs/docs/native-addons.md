@@ -403,8 +403,10 @@ for the worked example.
 
 Like Wasm plugins, add-ons declare `capabilities` in the manifest, and an operator
 approves a package before it can be assigned. On approval the operator may narrow the
-granted set via `approved_capabilities`; the control plane sends that narrowed subset
-(not the full manifest list) to the agent. Confirm the capabilities and the
+granted set via `approved_capabilities`. The control plane sends the approved
+subset when the list is nonempty. An empty list falls back to manifest capabilities
+subject to the [record relay approval rule](./data-pipeline.md#native-add-on-record-relay).
+Confirm the capabilities and the
 delivery/supervision model during review, especially for add-ons that run as a
 privileged sidecar or apply OS capabilities.
 
