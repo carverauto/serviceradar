@@ -47,14 +47,16 @@ from their primary bulk reservation, so their totals are unchanged once that
 smaller bulk cap applies).
 
 Upgrading `small`, `medium` or `tenant-2g` to the release that adds
-`ADDON_RECORDS`: core keeps a discard-new stream's old `max_bytes` while it
-stores more than the new cap, so the primary bulk stream can keep its old cap
-for a while. Until it drops, the new `ADDON_RECORDS` reservation is additional
+`ADDON_RECORDS`: core lowers a discard-new stream's `max_bytes` only when it
+stores strictly less than the new cap, so the primary bulk stream can keep its
+old cap for a while. Until it drops, the new `ADDON_RECORDS` reservation is additional
 and the most loaded server can need more than the table below. Before the
 rollout, compare `TELEMETRY_EDGE_RECORD_V1_BULK`'s stored bytes
 (`nats stream info TELEMETRY_EDGE_RECORD_V1_BULK`, State: Bytes) with its new
-cap, and let EventWriter drain the backlog first if it is above it. After core
-reconciles the stream, check that its Maximum Bytes is the new cap.
+cap, and let EventWriter drain the backlog until it is below that cap (equal is
+not enough). After core reconciles the stream, check that its Maximum Bytes is
+the new cap. Packaged (deb/rpm) installs have further steps: see
+[Packaged upgrades that add ADDON_RECORDS](#packaged-upgrades-that-add-addon_records).
 
 Per-server need with the camera semantic search worker disabled, using the
 chart's full/spread formula:
@@ -242,6 +244,41 @@ place. It needs a new install (or a new NATS StatefulSet on larger volumes)
 followed by a data migration of the streams you need to keep. The chart does
 not automate this. Until then, stay on the current profile and keep sizes
 within its budget.
+
+## Packaged upgrades that add ADDON_RECORDS
+
+A deb/rpm upgrade keeps an edited `/etc/nats/nats-server.conf` and
+`/etc/serviceradar/jetstream-sizes.env`. The NATS postinstall renders the
+partition into `nats-server.conf`, so that file is normally preserved and keeps
+the old core publish allowlist. Until the steps below are done, core can create
+`ADDON_RECORDS` but the broker denies every add-on record publish, and core
+may size the stream from its 1 GiB default.
+
+1. Add `"addons.records.>"` to the publish `allow` list of the core user
+   (`CN=core.serviceradar,O=ServiceRadar`) in the active NATS configuration,
+   next to `"config.>"`. The packaged templates show the result:
+   `build/packaging/nats/config/nats-server.conf`, or
+   `build/packaging/nats/config/nats-cloud.conf` for deployments using the cloud
+   template. Reload the broker (`systemctl reload serviceradar-nats`, or restart
+   it if reload is not available).
+2. In `/etc/serviceradar/jetstream-sizes.env`, add
+   `SERVICERADAR_JS_ADDON_RECORDS_MAX_BYTES` and
+   `SERVICERADAR_JS_ADDON_RECORDS_REPLICAS=1`, and set
+   `SERVICERADAR_JS_TELEMETRY_EDGE_RECORD_V1_BULK_MAX_BYTES`, using the values of
+   the profile the file was built from (`docker/compose/profiles/small.env`,
+   `medium.env` or `large.env`; the shipped file is the small profile).
+3. Drain the primary bulk stream below its new cap as described under
+   "What the chart enforces", then restart core-elx
+   (`systemctl restart serviceradar-core-elx`).
+4. Verify the effective limits: `nats stream info ADDON_RECORDS` reports the
+   configured Maximum Bytes and one replica, and
+   `nats stream info TELEMETRY_EDGE_RECORD_V1_BULK` reports its new Maximum
+   Bytes.
+5. Before enabling record relay on any agent, check that core's identity gets
+   an acknowledgement from `ADDON_RECORDS`: with core's credentials,
+   `nats request addons.records.ref-addon.v1 test` must return a PubAck naming
+   stream `ADDON_RECORDS`, not a permissions violation or a timeout. Then purge
+   that message (`nats stream purge ADDON_RECORDS --subject addons.records.ref-addon.v1`).
 
 ## Hosted tenant plans
 

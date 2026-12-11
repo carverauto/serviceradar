@@ -27,8 +27,6 @@ defmodule ServiceRadar.Edge.Projectors.AddonRecord do
   alias ServiceRadar.Edge.WireDecode
   alias ServiceRadar.NATS.JetStreamPublish
 
-  require Logger
-
   @max_payload_bytes 262_144
   @token ~r/\A[A-Za-z0-9][A-Za-z0-9_-]*\z/
   @version ~r/\A[0-9A-Za-z][0-9A-Za-z.+_-]*\z/
@@ -102,12 +100,6 @@ defmodule ServiceRadar.Edge.Projectors.AddonRecord do
         {:refused, reason}
 
       {:error, reason} ->
-        Logger.warning("AddonRecord projector: failed to publish add-on record",
-          addon_id: addon_record.addon_id,
-          agent_id: agent_id,
-          reason: inspect(reason)
-        )
-
         {:error, {:addon_record_publish_failed, reason}}
     end
   end

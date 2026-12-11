@@ -54,8 +54,8 @@
 # max_file_store override), medium and tenant-2g are at their limit, so they
 # take it from their primary bulk reservation and keep the same total: small
 # 64 MiB (960 -> 896 MiB), medium 64 MiB (1 GiB -> 960 MiB), tenant-2g 4 MiB
-# (28 -> 24 MiB). On upgrade, core keeps the bulk stream's old max_bytes while
-# it stores more than the new cap; until that cap applies, ADDON_RECORDS is
+# (28 -> 24 MiB). On upgrade, core keeps the bulk stream's old max_bytes until
+# it stores strictly less than the new cap; until that cap applies, ADDON_RECORDS is
 # additional (see docs/nats-jetstream-profile-runbook.md).
 profiles:
   small:

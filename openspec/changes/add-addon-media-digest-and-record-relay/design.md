@@ -95,7 +95,7 @@ client and the producer, as with `StreamMetricFeed`.
   the consumer's catch-up window, sized per profile in `helm/serviceradar/files/jetstream-profiles.yaml`
   (4 MiB to 1 GiB at R3). Small, medium and tenant-2g take it from their primary edge-record
   reservation to stay inside their budgets. On upgrade, core keeps that discard-new stream's old
-  `max_bytes` while it stores more than the new cap, so until the smaller cap applies the new
+  `max_bytes` until it stores strictly less than the new cap, so until the smaller cap applies the new
   reservation is additional; the profile runbook has the operator's before-and-after check. The chart budgets the stream at no fewer than the
   profile's replicas even when fewer are requested, because core never lowers an existing
   stream's replicas.
