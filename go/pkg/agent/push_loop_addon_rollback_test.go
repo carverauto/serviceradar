@@ -989,9 +989,11 @@ func TestApplySystemdAddonHoldsACircuitOpenUnitUntilTheAssignmentChanges(t *test
 	}
 }
 
-// A failed same-version replacement puts the installed bundle back, so a
-// restarted agent still discovers every installed unit and a later disable
-// uninstalls all of them.
+// A failed same-version replacement puts the installed bundle back without its
+// activation record: a restarted agent still discovers every installed unit and
+// a later disable uninstalls all of them, and reapplying the original
+// assignment reinstalls it rather than trusting a grant the replacement may
+// have changed.
 func TestFailedSameVersionReplacementKeepsInstalledUnitsForTeardown(t *testing.T) {
 	runtimeRoot := t.TempDir()
 	root := resolveAddonArtifactRoot(runtimeRoot)
@@ -999,7 +1001,7 @@ func TestFailedSameVersionReplacementKeepsInstalledUnitsForTeardown(t *testing.T
 		mainUnit = "serviceradar-ref.timer"
 		auxUnit  = "serviceradar-ref.service"
 	)
-	activate := func(pl *PushLoop, files map[string][]byte, install installUnitsFn) addonDeliveryDisposition {
+	activate := func(pl *PushLoop, files map[string][]byte, devices []string, install installUnitsFn) (*proto.AddonAssignmentConfig, addonDeliveryDisposition) {
 		t.Helper()
 		bundle := makeAddonTarGz(t, files)
 		a := &proto.AddonAssignmentConfig{
@@ -1009,9 +1011,11 @@ func TestFailedSameVersionReplacementKeepsInstalledUnitsForTeardown(t *testing.T
 			ArtifactObjectKey: "addons/ref/1.0.0",
 			ArtifactSha256:    sha256Hex(bundle),
 			BinaryPath:        "/usr/local/lib/serviceradar/bin/serviceradar-ref",
+			Supervision:       addonSupervisionSystemdTimer,
+			Devices:           devices,
 		}
 		store := &fakeObjectStore{data: map[string][]byte{a.GetArtifactObjectKey(): bundle}}
-		return pl.applySystemdAddonAtRoot(
+		return a, pl.applySystemdAddonAtRoot(
 			context.Background(), a, addonDeliveryPushedArtifact, addonSupervisionSystemdTimer, time.Now(), runtimeRoot,
 			func(context.Context, *proto.AddonAssignmentConfig, string) bool { return false },
 			func(context.Context, *proto.AddonAssignmentConfig, string, time.Time) (string, addonDeliveryDisposition, error) {
@@ -1028,18 +1032,30 @@ func TestFailedSameVersionReplacementKeepsInstalledUnitsForTeardown(t *testing.T
 	binary := []byte("#!/bin/sh\nexit 0\n")
 
 	first := newSystemdAddonPushLoop(t)
-	if got := activate(first, map[string][]byte{
+	original, got := activate(first, map[string][]byte{
 		"serviceradar-ref": binary,
 		mainUnit:           []byte("[Timer]\nOnCalendar=hourly\n"),
 		auxUnit:            []byte("[Service]\nExecStart=/bin/true\n"),
-	}, func(context.Context, AddonSystemdInstallRequest) error { return nil }); got != addonDeliverySucceeded {
+	}, nil, func(context.Context, AddonSystemdInstallRequest) error { return nil })
+	if got != addonDeliverySucceeded {
 		t.Fatalf("first activation = %v, want success", got)
 	}
-	if got := activate(first, map[string][]byte{
+	versionDir := filepath.Join(root, "ref", addonVersionsDir, "1.0.0")
+	recorded := func() bool {
+		return systemdAddonActivationCurrent(versionDir, "1.0.0", "serviceradar-ref", original.GetArtifactSha256(),
+			original.GetArtifactSignature(), addonAssignmentConfigSHA256(nil), first.systemdAddonUnits("ref"), nil)
+	}
+	if !recorded() {
+		t.Fatal("the first activation was not recorded")
+	}
+	if _, got := activate(first, map[string][]byte{
 		"serviceradar-ref": binary,
 		mainUnit:           []byte("[Timer]\nOnCalendar=daily\n"),
-	}, func(context.Context, AddonSystemdInstallRequest) error { return errTestUpdaterFailed }); got == addonDeliverySucceeded {
+	}, []string{"/dev/tpmrm0"}, func(context.Context, AddonSystemdInstallRequest) error { return errTestUpdaterFailed }); got == addonDeliverySucceeded {
 		t.Fatal("replacement activation succeeded despite the failed install")
+	}
+	if recorded() {
+		t.Fatal("the restored bundle kept an activation record the failed replacement may have invalidated")
 	}
 
 	restarted := newSystemdAddonPushLoop(t)

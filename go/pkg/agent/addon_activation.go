@@ -286,13 +286,15 @@ func stageAddonArtifactWithClient(
 		return "", err
 	}
 
-	// A same-version replacement keeps the running bundle beside it until the
-	// activation commits, so a failed activation can put it back.
+	// A same-version systemd replacement keeps the running bundle beside it
+	// until the activation commits, so a failed activation can put it back.
 	backupDir := addonVersionBackupDir(versionDir)
 	if err := os.RemoveAll(backupDir); err != nil {
 		return "", fmt.Errorf("clear addon version backup: %w", err)
 	}
-	if target, ok := readAddonCurrentTarget(addonDir); ok && target == filepath.Join(addonVersionsDir, version) {
+	currentTarget, _ := readAddonCurrentTarget(addonDir)
+	sameVersion := currentTarget == filepath.Join(addonVersionsDir, version)
+	if sameVersion && classifyAddonSupervision(a.GetSupervision()) == addonDispatchSystemd {
 		if err := os.Rename(versionDir, backupDir); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return "", fmt.Errorf("set aside addon version dir: %w", err)
 		}
@@ -302,6 +304,9 @@ func stageAddonArtifactWithClient(
 	if err := os.Rename(stageDir, versionDir); err != nil {
 		_ = os.Rename(backupDir, versionDir)
 		return "", fmt.Errorf("publish addon version dir: %w", err)
+	}
+	if sameVersion {
+		return resolvedBinary, nil
 	}
 
 	// Publish current -> versions/<version> atomically so a concurrent reader never

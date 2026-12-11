@@ -672,7 +672,6 @@ func (p *PushLoop) buildSidecarAddonSpec(
 
 		return cached, true, disposition
 	}
-	discardAddonVersionBackup("", a)
 
 	if binaryPath == "" {
 		p.logger.Warn().
@@ -1120,9 +1119,15 @@ func (p *PushLoop) reconcileStagedSystemdUnits(
 		RunTimerNow:       runTimerNow,
 		StateSnapshotPath: addonStateRollbackPath(runtimeRoot, a.GetAddonId()),
 	}
-	if err := os.Remove(filepath.Join(versionDir, addonSystemdActivationMetaFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
-		rollback("could not clear the previous activation record; not applied", err)
-		return fmt.Errorf("clear addon systemd activation metadata: %w", err)
+	recordDirs := []string{versionDir, addonVersionBackupDir(versionDir)}
+	if priorTarget != "" {
+		recordDirs = append(recordDirs, filepath.Join(root, a.GetAddonId(), priorTarget))
+	}
+	for _, dir := range recordDirs {
+		if err := os.Remove(filepath.Join(dir, addonSystemdActivationMetaFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			rollback("could not clear the previous activation record; not applied", err)
+			return fmt.Errorf("clear addon systemd activation metadata: %w", err)
+		}
 	}
 	if err := install(ctx, req); err != nil {
 		rollback("failed to install systemd add-on units; rolled back", err)
@@ -1265,7 +1270,6 @@ func (p *PushLoop) applyEphemeralAddon(
 
 		return disposition
 	}
-	discardAddonVersionBackup("", a)
 
 	if resolved == "" {
 		p.logger.Warn().
