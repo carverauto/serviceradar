@@ -11,6 +11,10 @@
 {{- $tlsMode := "verify-ca" -}}
 {{- if not $d.enabled -}}
 {{- $tlsMode = default "disable" (default (dict) $d.external).tlsMode -}}
+{{- end -}}
+{{- $tlsQuery := printf "sslmode=%s" $tlsMode -}}
+{{- if eq $tlsMode "verify-ca" -}}
+{{- $tlsQuery = printf "%s&sslrootcert=/etc/dgraph-ca/ca.crt" $tlsQuery -}}
 {{- end }}
 apiVersion: batch/v1
 kind: Job
@@ -53,6 +57,12 @@ spec:
           value: {{ $port | quote }}
         - name: DGRAPH_MIGRATION_MODE
           value: MIGRATE
+        - name: DGRAPH_MIGRATE_EXIT_ZERO_ON_APPLY
+          value: "true"
+        - name: DGRAPH_MIGRATE_RETRY_ATTEMPTS
+          value: "30"
+        - name: DGRAPH_MIGRATE_RETRY_DELAY_SECS
+          value: "5"
         {{- if $d.enabled }}
         - name: DGRAPH_PASSWORD
           valueFrom:
@@ -60,7 +70,7 @@ spec:
               name: {{ include "serviceradar.dgraph.aclSecretName" . | quote }}
               key: groot_password
         - name: DGRAPH_URL
-          value: {{ printf "dgraph://groot:$(DGRAPH_PASSWORD)@%s:%s?sslmode=%s" $host $port $tlsMode | quote }}
+          value: {{ printf "dgraph://groot:$(DGRAPH_PASSWORD)@%s:%s?%s" $host $port $tlsQuery | quote }}
         {{- else }}
         {{- $ext := default (dict) $d.external }}
         {{- if ne (default "" $ext.credentialsSecret) "" }}
@@ -71,7 +81,7 @@ spec:
               key: {{ default "password" $ext.credentialsKey | quote }}
         {{- end }}
         - name: DGRAPH_URL
-          value: {{ printf "dgraph://%s%s:%s?sslmode=%s" (include "serviceradar.dgraph.externalUserinfo" .) $host $port $tlsMode | quote }}
+          value: {{ printf "dgraph://%s%s:%s?%s" (include "serviceradar.dgraph.externalUserinfo" .) $host $port $tlsQuery | quote }}
         {{- end }}
         {{- if eq $tlsMode "verify-ca" }}
         volumeMounts:
@@ -79,38 +89,7 @@ spec:
           mountPath: /etc/dgraph-ca
           readOnly: true
         {{- end }}
-        command: ["/bin/sh", "-c"]
-        args:
-        - |
-          # /bin/sh on this image is dash, which has no `pipefail`; asking for it
-          # is a fatal `set: Illegal option` before the first command runs. These
-          # scripts contain no pipelines, so errexit and nounset are the whole
-          # contract.
-          set -eu
-          URL="${DGRAPH_URL}"
-          if [ -f /etc/dgraph-ca/ca.crt ]; then
-            URL="${URL}&sslrootcert=/etc/dgraph-ca/ca.crt"
-          fi
-          export DGRAPH_URL="${URL}"
-          # dgraph-migrate exits 0 ("already current") and 10 ("schema applied").
-          # Both are success; treating 10 as a failure logs "not ready" right
-          # after a successful apply and costs a redundant alter.
-          migrate_once() {
-            /usr/local/bin/dgraph-migrate
-            code=$?
-            [ "${code}" -eq 0 ] || [ "${code}" -eq 10 ]
-          }
-
-          i=0
-          until migrate_once; do
-            i=$((i + 1))
-            if [ "${i}" -ge 30 ]; then
-              echo "dgraph schema migrate did not succeed after ${i} attempts"
-              exit 1
-            fi
-            echo "dgraph not ready, retry ${i}/30"
-            sleep 5
-          done
+        command: ["/usr/local/bin/dgraph-migrate"]
       {{- if eq $tlsMode "verify-ca" }}
       volumes:
       - name: dgraph-ca

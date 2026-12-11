@@ -101,12 +101,6 @@ services:
       - ./logs:/var/log/serviceradar
     environment:
       - LOG_LEVEL=${LOG_LEVEL:-info}
-    healthcheck:
-      test: ["CMD-SHELL", "nc -z localhost 8080 || exit 1"]
-      interval: 30s
-      timeout: 5s
-      retries: 5
-      start_period: 10s
     networks:
       serviceradar-net:
         aliases:

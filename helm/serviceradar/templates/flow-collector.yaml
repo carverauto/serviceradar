@@ -146,9 +146,8 @@ spec:
         livenessProbe:
           exec:
             command:
-            - /bin/sh
-            - -c
-            - "pgrep -f flow-collector > /dev/null"
+            - /usr/local/bin/serviceradar-flow-collector
+            - --check-live
           initialDelaySeconds: 30
           periodSeconds: 30
           timeoutSeconds: 5
@@ -159,9 +158,8 @@ spec:
           # path is completely isolated from network socket saturation.
           exec:
             command:
-            - test
-            - -f
-            - {{ .Values.flowCollector.readyPath | default "/var/lib/serviceradar/flow-collector.ready" | quote }}
+            - /usr/local/bin/serviceradar-flow-collector
+            - --check-ready
           initialDelaySeconds: 5
           periodSeconds: 5
           timeoutSeconds: 3
