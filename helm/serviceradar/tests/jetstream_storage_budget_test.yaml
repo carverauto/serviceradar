@@ -256,9 +256,26 @@ tests:
       - failedTemplate:
           errorPattern: 'NOTIFICATIONS: 268435456 bytes \(0\.25 GiB\) x R3, full'
       - failedTemplate:
-          errorPattern: 'TELEMETRY_EDGE_RECORD_V1_BULK: 1006632960 bytes \(0\.94 GiB\) x R3, full'
+          errorPattern: 'TELEMETRY_EDGE_RECORD_V1_BULK: 939524096 bytes \(0\.88 GiB\) x R3, full'
       - failedTemplate:
           errorPattern: 'nats\.jetstream\.allowOvercommit=true'
+
+  # Core never lowers an existing ADDON_RECORDS stream's replicas, so a request
+  # for fewer than the profile's R3 is still reserved at R3. On small with a 31G
+  # store (limit 26350000000), 1 GiB counted at R1 would be spread and fit
+  # (need 25758618966); counted at R3 it is full and does not:
+  # 21105737728 + 1073741824 full + 2147483648 + 2147483648 = 26474446848.
+  - it: budgets ADDON_RECORDS at the profile's R3 even when fewer replicas are requested
+    set:
+      nats.jetstream.maxFileStore: 31G
+      core.eventWriter.streams.addon_records.maxBytes: 1Gi
+      core.eventWriter.streams.addon_records.replicas: 1
+    template: templates/nats.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: 'reserve 26474446848 bytes'
+      - failedTemplate:
+          errorPattern: 'ADDON_RECORDS: 1073741824 bytes \(1\.00 GiB\) x R3 \(budgeted at the profile''s R3: an existing stream''s replicas are never lowered\), full \[core\.eventWriter\.streams\.addon_records\.maxBytes\]'
 
   - it: allowOvercommit accepts the same override
     set:
@@ -470,7 +487,7 @@ tests:
       - failedTemplate:
           errorPattern: 'flows: 268435456 bytes \(0\.25 GiB\) x R1, spread \[nats\.jetstream\.profile=tenant-2g\]'
       - failedTemplate:
-          errorPattern: 'TELEMETRY_EDGE_RECORD_V1_BULK: 29360128 bytes \(0\.03 GiB\) x R3, full \[nats\.jetstream\.profile=tenant-2g\]'
+          errorPattern: 'TELEMETRY_EDGE_RECORD_V1_BULK: 25165824 bytes \(0\.02 GiB\) x R3, full \[nats\.jetstream\.profile=tenant-2g\]'
       - failedTemplate:
           errorPattern: 'TELEMETRY_EDGE_RECORD_DLQ_V1_BULK: 4194304 bytes \(0\.00 GiB\) x R3, full \[nats\.jetstream\.profile=tenant-2g\]'
 

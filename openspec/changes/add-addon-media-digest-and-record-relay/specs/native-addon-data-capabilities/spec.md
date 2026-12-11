@@ -30,7 +30,7 @@ For add-ons that advertise `record-relay:v1`, the agent SHALL pull frames throug
 
 #### Scenario: Uplink outage
 - **WHEN** the agent's uplink is down for 2 hours while an add-on produces records
-- **THEN** the records remain in the add-on spool or the agent edge spool, and are published in order without duplicates once the uplink returns
+- **THEN** the records remain in the add-on spool or the agent edge spool, and every record is published once the uplink returns, each carrying its `seq` so consumers can restore per-instance order and discard duplicates
 
 #### Scenario: Payload passthrough
 - **WHEN** a record is published

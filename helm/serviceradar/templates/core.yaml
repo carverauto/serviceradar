@@ -561,6 +561,10 @@ spec:
           value: {{ $coreJs.notifications.maxBytes | quote }}
         - name: {{ include "serviceradar.jetstreamEnvName" (dict "stream" $coreJs.notifications.stream "suffix" "REPLICAS") }}
           value: {{ $coreJs.notifications.replicas | quote }}
+        - name: {{ include "serviceradar.jetstreamEnvName" (dict "stream" $coreJs.addonRecords.stream "suffix" "MAX_BYTES") }}
+          value: {{ $coreJs.addonRecords.maxBytes | quote }}
+        - name: {{ include "serviceradar.jetstreamEnvName" (dict "stream" $coreJs.addonRecords.stream "suffix" "REPLICAS") }}
+          value: {{ $coreJs.addonRecords.replicas | quote }}
         - name: {{ include "serviceradar.jetstreamEnvName" (dict "stream" $coreJs.exposureRecovery.stream "suffix" "REPLICAS") }}
           value: {{ $coreJs.exposureRecovery.replicas | quote }}
         - name: {{ include "serviceradar.jetstreamEnvName" (dict "stream" $coreJs.exposureTransitions.stream "suffix" "MAX_BYTES") }}

@@ -33,11 +33,11 @@
 #   small     1        25.46875                            28.50
 #   medium    3        57.8125 + 28/3 + 12 = 79.15         79.16
 #   medium    1        77.8125                             79.16
-#   large     3        279.3125 + 128/3 + 64 = 385.98      395.81
-#   large     1        375.3125                            395.81
+#   large     3        280.3125 + 128/3 + 64 = 386.98      395.81
+#   large     1        376.3125                            395.81
 #   tenant-2g 3        1.14453125 + 0.1875 + 0.25 = 1.58   1.58
-#   compact   3        3.46875 + 1.5/3 + 0.5 = 4.46875     7.12
-#   compact   1        4.96875                              7.12
+#   compact   3        3.59375 + 1.5/3 + 0.5 = 4.59375     7.12
+#   compact   1        5.09375                              7.12
 #
 # The edge-record audit and security-quarantine streams are reserved at R3 in
 # every profile (64 MiB each; 8 MiB in tenant-2g), like the primary
@@ -49,6 +49,14 @@
 # from primary bulk so the tenant profile keeps the same total reservation.
 # Small also moves 64 MiB from its primary bulk reservation (1 GiB -> 960 MiB)
 # to retain support for the existing 30G max_file_store override.
+# ADDON_RECORDS, core's stream of records native add-ons relay, is reserved at
+# R3. Large and compact add it (1 GiB, 128 MiB). Small (with its 30G
+# max_file_store override), medium and tenant-2g are at their limit, so they
+# take it from their primary bulk reservation and keep the same total: small
+# 64 MiB (960 -> 896 MiB), medium 64 MiB (1 GiB -> 960 MiB), tenant-2g 4 MiB
+# (28 -> 24 MiB). On upgrade, core keeps the bulk stream's old max_bytes until
+# it stores strictly less than the new cap; until that cap applies, ADDON_RECORDS is
+# additional (see docs/nats-jetstream-profile-runbook.md).
 profiles:
   small:
     maxFileStore: 36G
@@ -61,7 +69,7 @@ profiles:
       plugins: 2Gi
       arancini: 2Gi
       metrics: 1Gi
-      telemetry_edge_record_v1_bulk: 960Mi
+      telemetry_edge_record_v1_bulk: 896Mi
       telemetry_edge_record_audit_v1_bulk: 64Mi
       telemetry_edge_record_security_quarantine_v1_bulk: 64Mi
       telemetry_edge_record_dlq_v1_bulk: 32Mi
@@ -73,6 +81,7 @@ profiles:
       notifications: 256Mi
       exposureTransitions: 512Mi
       exposureDimensions: 512Mi
+      addonRecords: 64Mi
       trivy_reports: 512Mi
       fieldsurvey: 512Mi
       threatIntel: 512Mi
@@ -86,7 +95,7 @@ profiles:
       plugins: 2Gi
       arancini: 2Gi
       metrics: 1Gi
-      telemetry_edge_record_v1_bulk: 960Mi
+      telemetry_edge_record_v1_bulk: 896Mi
       telemetry_edge_record_audit_v1_bulk: 64Mi
       telemetry_edge_record_security_quarantine_v1_bulk: 64Mi
       telemetry_edge_record_dlq_v1_bulk: 32Mi
@@ -98,6 +107,7 @@ profiles:
       notifications: 1Gi
       exposureTransitions: 1Gi
       exposureDimensions: 1Gi
+      addonRecords: 64Mi
       trivy_reports: 1Gi
       fieldsurvey: 1Gi
       threatIntel: 1Gi
@@ -114,7 +124,7 @@ profiles:
       plugins: 4Gi
       arancini: 12Gi
       metrics: 2Gi
-      telemetry_edge_record_v1_bulk: 1Gi
+      telemetry_edge_record_v1_bulk: 960Mi
       telemetry_edge_record_audit_v1_bulk: 64Mi
       telemetry_edge_record_security_quarantine_v1_bulk: 64Mi
       telemetry_edge_record_dlq_v1_bulk: 64Mi
@@ -126,6 +136,7 @@ profiles:
       notifications: 1Gi
       exposureTransitions: 2Gi
       exposureDimensions: 2Gi
+      addonRecords: 64Mi
       trivy_reports: 2Gi
       fieldsurvey: 2Gi
       threatIntel: 2Gi
@@ -139,7 +150,7 @@ profiles:
       plugins: 4Gi
       arancini: 12Gi
       metrics: 2Gi
-      telemetry_edge_record_v1_bulk: 1Gi
+      telemetry_edge_record_v1_bulk: 960Mi
       telemetry_edge_record_audit_v1_bulk: 64Mi
       telemetry_edge_record_security_quarantine_v1_bulk: 64Mi
       telemetry_edge_record_dlq_v1_bulk: 64Mi
@@ -151,6 +162,7 @@ profiles:
       notifications: 1Gi
       exposureTransitions: 2Gi
       exposureDimensions: 2Gi
+      addonRecords: 64Mi
       trivy_reports: 2Gi
       fieldsurvey: 2Gi
       threatIntel: 2Gi
@@ -179,6 +191,7 @@ profiles:
       notifications: 2Gi
       exposureTransitions: 8Gi
       exposureDimensions: 8Gi
+      addonRecords: 1Gi
       trivy_reports: 8Gi
       fieldsurvey: 8Gi
       threatIntel: 8Gi
@@ -204,6 +217,7 @@ profiles:
       notifications: 2Gi
       exposureTransitions: 8Gi
       exposureDimensions: 8Gi
+      addonRecords: 1Gi
       trivy_reports: 8Gi
       fieldsurvey: 8Gi
       threatIntel: 8Gi
@@ -214,15 +228,16 @@ profiles:
   # counts values-tenant.yaml sets: KV, objects, events, plugins,
   # ARANCINI_CAUSAL, metrics, scan_results, NOTIFICATIONS,
   # TELEMETRY_EDGE_RECORD_V1_BULK, its audit, security-quarantine and
-  # dead-letter streams and EXPOSURE_RECOVERY at R3 (full on every server),
-  # flows and the remaining EventWriter streams at R1 (spread). Every fallback
-  # stays at or below its collector size.
-  #   full   = 32 + 384 + 256 + 128 + 128 + 64 + 32 + 32 + 28 + 4 + 8 + 8 + 4
-  #            + 64 MiB = 1172 MiB (KV, objects, events, plugins,
+  # dead-letter streams, ADDON_RECORDS and EXPOSURE_RECOVERY at R3 (full on
+  # every server), flows and the remaining EventWriter streams at R1 (spread).
+  # Every fallback stays at or below its collector size.
+  #   full   = 32 + 384 + 256 + 128 + 128 + 64 + 32 + 32 + 24 + 4 + 4 + 8 + 8
+  #            + 4 + 64 MiB = 1172 MiB (KV, objects, events, plugins,
   #            ARANCINI_CAUSAL, metrics, scan_results, NOTIFICATIONS,
-  #            TELEMETRY_EDGE_RECORD_V1_BULK 28 MiB plus recovery 4 MiB, its audit and
-  #            security-quarantine streams 8 MiB each, its dead-letter stream
-  #            4 MiB, and the fixed 64 MiB EXPOSURE_RECOVERY reservation)
+  #            TELEMETRY_EDGE_RECORD_V1_BULK 24 MiB plus recovery 4 MiB,
+  #            ADDON_RECORDS 4 MiB, its audit and security-quarantine streams
+  #            8 MiB each, its dead-letter stream 4 MiB, and the fixed 64 MiB
+  #            EXPOSURE_RECOVERY reservation)
   #   spread = 256 + 32 + 32 + 32 + 32 + 32 + 32 + 64 + 64 MiB = 576 MiB,
   #            largest 256 MiB (flows)
   #   need   = 1172 MiB + ceil(576 MiB / 3) + 256 MiB = 1620 MiB
@@ -240,7 +255,7 @@ profiles:
       plugins: 128Mi
       arancini: 128Mi
       metrics: 64Mi
-      telemetry_edge_record_v1_bulk: 28Mi
+      telemetry_edge_record_v1_bulk: 24Mi
       telemetry_edge_record_audit_v1_bulk: 8Mi
       telemetry_edge_record_security_quarantine_v1_bulk: 8Mi
       telemetry_edge_record_dlq_v1_bulk: 4Mi
@@ -252,6 +267,7 @@ profiles:
       notifications: 32Mi
       exposureTransitions: 32Mi
       exposureDimensions: 32Mi
+      addonRecords: 4Mi
       trivy_reports: 32Mi
       fieldsurvey: 64Mi
       threatIntel: 64Mi
@@ -285,6 +301,7 @@ profiles:
       notifications: 256Mi
       exposureTransitions: 128Mi
       exposureDimensions: 128Mi
+      addonRecords: 128Mi
       trivy_reports: 128Mi
       fieldsurvey: 128Mi
       threatIntel: 128Mi
@@ -313,6 +330,7 @@ replicas:
   notifications: 3
   exposureTransitions: 1
   exposureDimensions: 1
+  addonRecords: 3
   trivy_reports: 1
   fieldsurvey: 1
   threatIntel: 1

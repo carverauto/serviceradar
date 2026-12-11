@@ -397,6 +397,15 @@ defmodule ServiceRadar.Edge.WireDecode do
     do: run(Serviceradar.Agent.Addon.V1.OtlpRelayFrame, @max_extracted_body_bytes, bytes)
 
   @doc """
+  Decodes the ALREADY-EXTRACTED body of a `serviceradar.addon.record` record as a
+  `Serviceradar.Edge.V1.AddonRecordV1`, under the same extracted-body work ceiling as
+  `decode_sweep_batch/1`.
+  """
+  @spec decode_addon_record(term()) :: outcome()
+  def decode_addon_record(bytes),
+    do: run(Serviceradar.Edge.V1.AddonRecordV1, @max_extracted_body_bytes, bytes)
+
+  @doc """
   Decodes the ALREADY-EXTRACTED body of a `serviceradar.plugin_results.batch` record as a
   `WasmPluginResultBatchV1`, under the same extracted-body work ceiling as `decode_sweep_batch/1`.
   """

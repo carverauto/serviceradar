@@ -11,8 +11,8 @@
 - [ ] 2.4 Manifest `devices` field with allowlist (`/dev/tpmrm0`, PC/SC); systemd `DeviceAllow=` and supplementary groups; refuse disallowed devices
 
 ## 3. Core and Helm
-- [ ] 3.1 Edge contract catalog entry `serviceradar.addon.record` v1, and a projector publishing to `addons.records.<addon_id>.v1` with headers and `Nats-Msg-Id`
-- [ ] 3.2 Core-owned `ADDON_RECORDS` stream; sizing in the render-time budget
+- [x] 3.1 Edge contract catalog entry `serviceradar.addon.record` v1, and a projector publishing to `addons.records.<addon_id>.v1` with headers and `Nats-Msg-Id`
+- [x] 3.2 Core-owned `ADDON_RECORDS` stream; sizing in the render-time budget
 - [x] 3.3 `addonRecords.consumers` grants; extend `nats_static_user_permissions_test`
 
 ## 4. Validation

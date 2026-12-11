@@ -221,6 +221,15 @@ _INBOX.media-worker
       - "otel.traces.raw"
       - "otel.metrics.raw"
       - "otel.metrics.derived"
+      {{- /* Add-on records republished from edge records
+           (Edge.Projectors.AddonRecord) into ADDON_RECORDS, one subject per
+           add-on: addons.records.<addon_id>.v1. The publish waits for a
+           PubAck. A missing entry is a publish denial, which dead-letters
+           the record on its first delivery; a missing stream or a timeout
+           redelivers it until the edge-record retry budget is spent, then
+           dead-letters it. Either way the record is kept for an operator
+           redrive. */}}
+      - "addons.records.>"
       {{- /* Exposure transitions and CVE/package dimensions, relayed from their
            outboxes into EXPOSURE_TRANSITIONS and EXPOSURE_DIMENSIONS, plus each
            relay's health metrics. Outbox publishes wait for a PubAck, so a

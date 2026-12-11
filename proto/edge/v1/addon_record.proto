@@ -1,0 +1,50 @@
+/*
+ * Copyright 2026 Carver Automation Corporation.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+syntax = "proto3";
+
+// Native add-on record relay output contract (`serviceradar.addon.record`,
+// version 1).
+//
+// An add-on advertising `record-relay:v1` hands the agent opaque records over
+// `RelayRecords`. The agent wraps each one in an `AddonRecordV1` with the
+// identity of the add-on instance that produced it and appends it to its edge
+// spool. Core publishes `payload` byte for byte to
+// `addons.records.<addon_id>.v1`; the other fields become NATS headers and the
+// `Nats-Msg-Id` `<addon_id>:<agent_id>:<instance>:<seq>`. The agent ID is
+// taken from the edge record's attested origin, never from this message.
+package serviceradar.edge.v1;
+
+option go_package = "github.com/carverauto/serviceradar/proto/edge/v1;edgev1";
+
+// AddonRecordV1 is the payload of an EdgeRecordV1 record for the
+// `serviceradar.addon.record` output contract, version 1. The agent sets
+// `addon_id`, `addon_version` and `instance` from its assignment state;
+// `seq` and `payload` come from the add-on's frame unchanged.
+message AddonRecordV1 {
+  // Add-on ID from the manifest; the subject token in
+  // `addons.records.<addon_id>.v1`.
+  string addon_id = 1;
+  // Add-on version the agent is running.
+  string addon_version = 2;
+  // Add-on assignment ID on the agent, or the add-on ID when the add-on has
+  // no assignment.
+  string instance = 3;
+  // The add-on's persistent, monotonic record sequence for this instance.
+  uint64 seq = 4;
+  // The add-on's record, at most 256 KiB, relayed without modification.
+  bytes payload = 5;
+}
