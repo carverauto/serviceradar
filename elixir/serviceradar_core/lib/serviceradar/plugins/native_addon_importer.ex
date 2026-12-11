@@ -137,9 +137,9 @@ defmodule ServiceRadar.Plugins.NativeAddonImporter do
 
     with :ok <- ensure_entry_identity(manifest, entry),
          :ok <- ensure_not_retired_native_addon(manifest, entry),
-         {:ok, mirrored} <- verify_and_mirror(artifacts, public_key, mirror),
-         {:ok, attrs} <- package_attrs(manifest, entry, mirrored, opts) do
-      upsert_package(attrs, actor, opts)
+         {:ok, attrs} <- package_attrs(manifest, entry, %{}, opts),
+         {:ok, mirrored} <- verify_and_mirror(artifacts, public_key, mirror) do
+      upsert_package(%{attrs | artifacts: mirrored}, actor, opts)
     end
   end
 

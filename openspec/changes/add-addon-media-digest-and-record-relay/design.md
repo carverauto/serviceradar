@@ -53,8 +53,8 @@ Implementation details:
   paths; the agent owns the allowlist, so there is one copy of it. Paths are matched exactly:
   only wholly blank entries are dropped, and nothing is trimmed, so `"/dev/tpmrm0 "` is refused
   rather than granted as `/dev/tpmrm0`.
-- Core rejects a package at import when `requires.devices` is not a list of unique absolute
-  paths; an explicit `null` is refused, unlike an omitted field. A stored package whose
+- Core rejects a package at import, before mirroring any artifact, when `requires.devices` is not
+  a list of unique absolute paths; an explicit `null` is refused, unlike an omitted field. A stored package whose
   `requires.devices` or `requires.agent_capabilities` is malformed anyway (an explicit null, a
   non-list, a non-string capability, a non-blank relative path, or a path repeated once blank
   entries are dropped) is ineligible everywhere core selects
@@ -120,7 +120,9 @@ Implementation details:
   publication and the following daemon-reload runs that one invocation under the previous device
   policy; the next invocation gets the new one. Closing it would mean suspending timer starts
   during installs, which is not done here. A same-version replacement keeps the installed version directory aside until the install commits
-  and restores it on any later failure (drop-in, reload, activation). A
+  and restores it on any later failure (drop-in, reload, activation). The agent likewise stages
+  every artifact into a fresh directory, so a same-version bundle that drops a unit is not
+  offered that unit again. A
   refused reinstall of the running version keeps its running status and reports the outstanding
   apply failure until reconciliation clears it.
 - Refusals are permanent install errors: the agent records them and does not retry until the

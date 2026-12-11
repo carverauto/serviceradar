@@ -237,8 +237,20 @@ func stageAddonArtifactWithClient(
 		}
 	}
 
-	if err := os.MkdirAll(versionDir, 0o755); err != nil {
-		return "", fmt.Errorf("create addon version dir: %w", err)
+	// The bundle is staged into a fresh directory and swapped in whole, so a
+	// replacement under the same version leaves nothing of the previous bundle
+	// for unit discovery to find.
+	versionsDir := filepath.Dir(versionDir)
+	if err := os.MkdirAll(versionsDir, 0o755); err != nil {
+		return "", fmt.Errorf("create addon versions dir: %w", err)
+	}
+	stageDir, err := os.MkdirTemp(versionsDir, ".tmp-stage-*")
+	if err != nil {
+		return "", fmt.Errorf("create addon staging dir: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(stageDir) }()
+	if err := os.Chmod(stageDir, 0o755); err != nil {
+		return "", fmt.Errorf("set addon staging dir mode: %w", err)
 	}
 
 	// Retain the verified downloaded artifact as a bounded staging input (Task 1.1).
@@ -246,7 +258,7 @@ func stageAddonArtifactWithClient(
 	if !isGzipArtifact(data) {
 		artifactName = "artifact.bin"
 	}
-	if err := writeAddonFileAtomic(filepath.Join(versionDir, artifactName), data, addonManifestMode); err != nil {
+	if err := writeAddonFileAtomic(filepath.Join(stageDir, artifactName), data, addonManifestMode); err != nil {
 		return "", fmt.Errorf("retain addon artifact: %w", err)
 	}
 
@@ -256,14 +268,14 @@ func stageAddonArtifactWithClient(
 	// is extracted into the version dir so the agent (discovery) and updater (setcap /
 	// systemd install) see the binary and units side by side under `current`.
 	if isGzipArtifact(data) {
-		if err := extractAddonTarball(versionDir, data, binName); err != nil {
+		if err := extractAddonTarball(stageDir, data, binName); err != nil {
 			return "", err
 		}
-	} else if err := writeAddonBinaryAtomic(filepath.Join(versionDir, binName), data); err != nil {
+	} else if err := writeAddonBinaryAtomic(filepath.Join(stageDir, binName), data); err != nil {
 		return "", err
 	}
 
-	if err := writeAddonStageMetadata(versionDir, addonStageMetadata{
+	if err := writeAddonStageMetadata(stageDir, addonStageMetadata{
 		AddonID:        addonID,
 		Version:        version,
 		BinaryName:     binName,
@@ -272,6 +284,13 @@ func stageAddonArtifactWithClient(
 		Signature:      strings.TrimSpace(a.GetArtifactSignature()),
 	}); err != nil {
 		return "", err
+	}
+
+	if err := os.RemoveAll(versionDir); err != nil {
+		return "", fmt.Errorf("replace addon version dir: %w", err)
+	}
+	if err := os.Rename(stageDir, versionDir); err != nil {
+		return "", fmt.Errorf("publish addon version dir: %w", err)
 	}
 
 	// Publish current -> versions/<version> atomically so a concurrent reader never
@@ -640,15 +659,6 @@ func loadAddonStateRollback(path string) (addonStateSnapshot, error) {
 		persisted.Files = map[string][]byte{}
 	}
 	return addonStateSnapshot{dir: persisted.Dir, existed: persisted.Existed, files: persisted.Files}, nil
-}
-
-func loadAddonStateRestore(runtimeRoot, addonID, snapshotPath string) (func() error, error) {
-	if err := checkAddonStateRollbackPath(runtimeRoot, addonID, snapshotPath); err != nil {
-		return nil, err
-	}
-	return func() error {
-		return restoreAddonStateForCaller(runtimeRoot, addonID, snapshotPath)
-	}, nil
 }
 
 func checkAddonStateRollbackPath(runtimeRoot, addonID, snapshotPath string) error {

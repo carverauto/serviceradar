@@ -1516,19 +1516,21 @@ func TestRenderSystemdResourceDropIn(t *testing.T) {
 	}
 }
 
-func TestWriteSystemdResourceDropInRejectsSliceInjection(t *testing.T) {
-	root := t.TempDir()
-	host := fixtureSystemHost(root)
-
-	err := host.writeSystemdResourceDropIn("serviceradar-np.service", agentaddon.Resources{
-		MemoryMaxBytes: 1024,
-		Slice:          "x\nExecStartPre=/tmp/pwn",
+func TestInstallRequestRejectsSliceInjection(t *testing.T) {
+	_, err := validateAddonSystemdInstallRequest(AddonSystemdInstallRequest{
+		AddonID:    "np",
+		Version:    "1.0.0",
+		BinaryName: "serviceradar-np",
+		Signature:  "sig",
+		Units:      []string{"serviceradar-np.service"},
+		Enable:     "serviceradar-np.service",
+		Resources: agentaddon.Resources{
+			MemoryMaxBytes: 1024,
+			Slice:          "x\nExecStartPre=/tmp/pwn",
+		},
 	})
 	if !errors.Is(err, ErrAddonSystemdSliceUnsafe) {
 		t.Fatalf("want ErrAddonSystemdSliceUnsafe, got %v", err)
-	}
-	if _, statErr := os.Stat(filepath.Join(root, "serviceradar-np.service.d")); !os.IsNotExist(statErr) {
-		t.Fatalf("injected drop-in was written: %v", statErr)
 	}
 }
 

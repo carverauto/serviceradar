@@ -19,6 +19,8 @@ package agent
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -634,6 +636,108 @@ func TestInvalidInstallRequestIsRefusedBeforePreparation(t *testing.T) {
 				t.Fatalf("the candidate was published: %v", err)
 			}
 		})
+	}
+}
+
+// Restaging the same version stages exactly the new bundle: a unit the
+// replacement dropped is gone, so discovery does not offer the updater a unit
+// the verified bundle no longer contains.
+func TestSameVersionRestagingDropsRemovedUnits(t *testing.T) {
+	var payload []byte
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(payload)
+	}))
+	defer srv.Close()
+
+	root := t.TempDir()
+	stage := func(files map[string][]byte) {
+		t.Helper()
+		payload = makeAddonTarGz(t, files)
+		a := &proto.AddonAssignmentConfig{
+			AddonId:           "ref",
+			Version:           "1.0.0",
+			ArtifactObjectKey: "addons/ref/linux-amd64.tar.gz",
+			ArtifactSha256:    sha256Hex(payload),
+			BinaryPath:        "/opt/serviceradar/addons/ref/serviceradar-ref",
+			DownloadUrl:       srv.URL,
+		}
+		if _, err := stageAddonArtifactWithClient(context.Background(), nil, srv.Client(), root, a, ""); err != nil {
+			t.Fatalf("stage: %v", err)
+		}
+	}
+	const auxiliary = "serviceradar-ref-aux.service"
+	binary := []byte("#!/bin/sh\nexit 0\n")
+	stage(map[string][]byte{"serviceradar-ref": binary, testDeviceUnit: []byte("[Service]\n"), auxiliary: []byte("[Service]\n")})
+	stage(map[string][]byte{"serviceradar-ref": binary, testDeviceUnit: []byte("[Service]\nExecStart=/bin/true\n")})
+
+	current := filepath.Join(root, "ref", addonCurrentLink)
+	if _, err := os.Stat(filepath.Join(current, testDeviceUnit)); err != nil {
+		t.Fatalf("kept unit missing: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(current, auxiliary)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("dropped unit still staged: %v", err)
+	}
+}
+
+// A same-version replacement that fails after publication puts back both the
+// installed binary and its device grant.
+func TestFailedSameVersionActivationRestoresBinaryAndGrant(t *testing.T) {
+	fixture := newDeviceInstallFixture(t, "tss")
+	failRestart := filepath.Join(t.TempDir(), "fail-restart")
+	systemctl := filepath.Join(t.TempDir(), "systemctl")
+	script := "#!/bin/sh\ncase \"$1\" in\n  restart) [ -e '" + failRestart + "' ] && exit 1 ;;\n  show) printf 'ActiveState=active\\nSubState=running\\nResult=success\\n' ;;\nesac\nexit 0\n"
+	if err := os.WriteFile(systemctl, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fixture.host.systemctlPath = systemctl
+
+	install := func(binary string, devices ...string) error {
+		artifact, sha, sig, key := createTestSignedAddonTarball(t, "serviceradar-ref", map[string][]byte{
+			testDeviceUnit:     []byte("[Service]\nExecStart=/bin/true\n"),
+			"serviceradar-ref": []byte(binary),
+		})
+		return fixture.host.installUnits(context.Background(), AddonSystemdInstallRequest{
+			RuntimeRoot:      fixture.root,
+			PrivilegedRoot:   filepath.Join(fixture.root, "privileged"),
+			AddonID:          "ref",
+			Version:          "1.0.0",
+			BinaryName:       "serviceradar-ref",
+			ArtifactPath:     artifact,
+			ArtifactSHA256:   sha,
+			Signature:        sig,
+			SigningPublicKey: key,
+			Units:            []string{testDeviceUnit},
+			Enable:           testDeviceUnit,
+			Devices:          devices,
+		})
+	}
+
+	const installed = "#!/bin/sh\necho installed\n"
+	if err := install(installed, testTPMDevice); err != nil {
+		t.Fatalf("install: %v", err)
+	}
+	if err := os.WriteFile(failRestart, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := install("#!/bin/sh\necho replacement\n"); err == nil {
+		t.Fatal("replacement succeeded despite a failing restart")
+	}
+
+	got, err := os.ReadFile(filepath.Join(fixture.root, "privileged", "ref", addonCurrentLink, "serviceradar-ref"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != installed {
+		t.Fatalf("current binary = %q, want the installed one restored", got)
+	}
+	want := map[string][]string{
+		"DevicePolicy":        {"closed"},
+		"DeviceAllow":         {testTPMDevice + " rw"},
+		"BindPaths":           {"-" + testTPMDevice},
+		"SupplementaryGroups": {"tss"},
+	}
+	if got := fixture.deviceDirectives(t); !reflect.DeepEqual(got, want) {
+		t.Fatalf("device grant after rollback = %v, want %v", got, want)
 	}
 }
 

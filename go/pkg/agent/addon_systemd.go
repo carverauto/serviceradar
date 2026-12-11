@@ -367,7 +367,7 @@ func (h systemHost) installUnits(ctx context.Context, req AddonSystemdInstallReq
 	defer func() { _ = os.RemoveAll(candidateDir) }()
 
 	enable := strings.TrimSpace(req.Enable)
-	staged, timerService, err := h.prepareCandidateUnits(ctx, req, privRoot, candidateDir, enable)
+	staged, timerService, err := h.prepareCandidateUnits(ctx, req, privRoot, candidateDir, enable, len(devices) > 0)
 	if err != nil {
 		return err
 	}
@@ -583,39 +583,32 @@ type privilegedUnitPayload struct {
 // binary, and, for an enabled timer that is started now or granted devices,
 // resolves the bundled service it starts. That one service is both the timer's
 // activation target and the unit granted the declared devices.
-func (h systemHost) prepareCandidateUnits(ctx context.Context, req AddonSystemdInstallRequest, privRoot, candidateDir, enable string) ([]privilegedUnitPayload, string, error) {
-	type privUnit struct{ name, src string }
-	resolved := make([]privUnit, 0, len(req.Units))
+func (h systemHost) prepareCandidateUnits(ctx context.Context, req AddonSystemdInstallRequest, privRoot, candidateDir, enable string, grantsDevices bool) ([]privilegedUnitPayload, string, error) {
+	if req.RunTimerNow && !strings.HasSuffix(enable, ".timer") {
+		return nil, "", ErrAddonSystemdTimerRequiresTimer
+	}
+
+	resolveTimer := strings.HasSuffix(enable, ".timer") && (req.RunTimerNow || grantsDevices)
+	timerService := ""
+	staged := make([]privilegedUnitPayload, 0, len(req.Units))
 	for _, name := range req.Units {
 		src, err := resolveCandidateAddonUnit(candidateDir, name)
 		if err != nil {
 			return nil, "", err
 		}
-		resolved = append(resolved, privUnit{name: name, src: src})
-	}
-
-	if req.RunTimerNow && !strings.HasSuffix(enable, ".timer") {
-		return nil, "", ErrAddonSystemdTimerRequiresTimer
-	}
-
-	resolveTimer := strings.HasSuffix(enable, ".timer") &&
-		(req.RunTimerNow || len(declaredAddonDevices(req.Devices)) > 0)
-	timerService := ""
-	staged := make([]privilegedUnitPayload, 0, len(resolved))
-	for _, u := range resolved {
-		data, err := os.ReadFile(u.src)
+		data, err := os.ReadFile(src)
 		if err != nil {
-			return nil, "", fmt.Errorf("read privileged unit %s: %w", u.name, err)
+			return nil, "", fmt.Errorf("read privileged unit %s: %w", name, err)
 		}
 		if err := rejectAgentWritableUnitExecPaths(data, req.RuntimeRoot); err != nil {
 			return nil, "", err
 		}
-		if resolveTimer && u.name == enable {
+		if resolveTimer && name == enable {
 			if timerService, err = timerUnitService(data, enable, req.Units); err != nil {
 				return nil, "", err
 			}
 		}
-		staged = append(staged, privilegedUnitPayload{name: u.name, data: data})
+		staged = append(staged, privilegedUnitPayload{name: name, data: data})
 	}
 
 	if len(req.Capabilities) > 0 {
@@ -724,11 +717,6 @@ func (h systemHost) commitPrivilegedUnitInstall(ctx context.Context, req AddonSy
 		return err
 	}
 
-	restoreState, err := loadAddonStateRestore(req.RuntimeRoot, req.AddonID, req.StateSnapshotPath)
-	if err != nil {
-		cleanup()
-		return err
-	}
 	if enable != "" {
 		runService := ""
 		if req.RunTimerNow {
@@ -737,7 +725,7 @@ func (h systemHost) commitPrivilegedUnitInstall(ctx context.Context, req AddonSy
 		if err := h.activateAddonSystemdUnits(ctx, enable, runService); err != nil {
 			_ = h.runSystemctl(ctx, "disable", "--now", enable)
 			cleanup()
-			if restoreErr := restoreState(); restoreErr != nil {
+			if restoreErr := restoreAddonStateForCaller(req.RuntimeRoot, req.AddonID, req.StateSnapshotPath); restoreErr != nil {
 				return restoreErr
 			}
 			if priorEnabled {
@@ -870,9 +858,6 @@ const systemdDropInFileName = "50-serviceradar-resources.conf"
 // <unit>.d applying the manifest resource limits to the enabled unit, creating
 // the drop-in dir as needed. The unit name is already validated by the caller.
 func (h systemHost) writeSystemdResourceDropIn(unit string, res agentaddon.Resources) error {
-	if err := validateAddonResourceSlice(res.Slice); err != nil {
-		return err
-	}
 	dir := filepath.Join(h.unitDir, unit+".d")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("create systemd drop-in dir for %s: %w", unit, err)
