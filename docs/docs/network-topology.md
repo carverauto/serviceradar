@@ -41,7 +41,12 @@ The client fetches only the tiles in the viewport, keyed by
 tiles stay cached. Zoom reveals aggregates first, then backbone, infrastructure
 and endpoints, subject to density limits. Large populations remain navigable
 as groups rather than requiring every device or label on screen at once.
-Reset view fits the active devices. Searching for a device resolves its world
+On the map, Reset view fits the active devices when Internet Egress / Horizon
+is off. With the layer on, Reset view fits the full topology world so upstream
+peers beyond the active-device bounds are visible. Toggling the layer from
+Home refits the map to the corresponding bounds, even after a resize. Toggling
+from a manually positioned map or an open detail scene preserves that view.
+Searching for a device resolves its world
 coordinates and flies to them; opening a device or attachment group enters a bounded ELK detail scene
 and returns to the tile map on exit. These bounded map pages reuse the radial
 overview projection, including real attachment fans; older detail payloads

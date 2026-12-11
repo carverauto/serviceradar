@@ -123,6 +123,7 @@ Initial placement SHALL use authoritative sites when available, otherwise stable
 
 #### Scenario: Radial layout remains visible through the tile engine
 - **GIVEN** an invented root with endpoint attachments whose count fits a standard tile
+- **AND** the Internet Egress / Horizon layer is off
 - **WHEN** the background worker computes and publishes a fresh world
 - **THEN** the endpoints SHALL occupy the ELK radial level and the tile SHALL retain their names, coordinates and connections
 - **AND** the Home view SHALL fit the accepted active-device bounds
