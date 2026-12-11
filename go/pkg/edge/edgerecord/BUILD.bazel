@@ -5,6 +5,7 @@ go_library(
     name = "edgerecord",
     srcs = [
         "ack_receipt.go",
+        "addon_record.go",
         "assignment.go",
         "bumblebee.go",
         "canonical.go",
@@ -59,6 +60,7 @@ go_test(
     name = "edgerecord_test",
     srcs = [
         "ack_receipt_test.go",
+        "addon_record_test.go",
         "asn_corpus_test.go",
         "assignment_test.go",
         "bounds_precedence_test.go",

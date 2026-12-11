@@ -1,0 +1,88 @@
+/*
+ * Copyright 2026 Carver Automation Corporation.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package addon
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	coreaddon "github.com/carverauto/serviceradar/go/pkg/addon"
+)
+
+type recordRelayingAddon struct {
+	*probeScriptAddon
+}
+
+func (recordRelayingAddon) RelayRecords(ctx context.Context) (<-chan *coreaddon.AddonRecordFrame, chan<- uint64, error) {
+	return nil, nil, ctx.Err()
+}
+
+// The record relay runs only for an add-on that advertises record-relay:v1,
+// and it carries the identity of the instance the agent runs: its assignment,
+// or the add-on itself when there is no assignment.
+func TestRecordRelayRunsUnderTheAssignmentItServes(t *testing.T) {
+	cases := map[string]struct {
+		spec         Spec
+		capabilities []string
+		want         *RecordRelayOrigin
+	}{
+		"assigned": {
+			spec:         Spec{ID: "ref-addon", Version: "1.4.0", AssignmentID: "asg-1"},
+			capabilities: []string{coreaddon.CapabilityRecordRelayV1},
+			want:         &RecordRelayOrigin{AddonID: "ref-addon", Version: "1.4.0", Instance: "asg-1"},
+		},
+		"no assignment": {
+			spec:         Spec{ID: "ref-addon", Version: "1.4.0"},
+			capabilities: []string{coreaddon.CapabilityRecordRelayV1},
+			want:         &RecordRelayOrigin{AddonID: "ref-addon", Version: "1.4.0", Instance: "ref-addon"},
+		},
+		"capability not advertised": {
+			spec:         Spec{ID: "ref-addon", Version: "1.4.0", AssignmentID: "asg-1"},
+			capabilities: []string{coreaddon.CapabilityOtlpRelayV1},
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			origins := make(chan RecordRelayOrigin, 1)
+			cfg := testConfig(t)
+			cfg.RecordRelayRunner = func(_ context.Context, origin RecordRelayOrigin, _ coreaddon.RecordRelayClient) {
+				origins <- origin
+			}
+			r := newRunner(tc.spec, cfg)
+
+			relays := r.relayLifecycles(t.Context(), tc.spec, recordRelayingAddon{&probeScriptAddon{}}, tc.capabilities)
+			relays.start()
+			defer relays.stop()
+
+			if tc.want == nil {
+				if len(relays) != 0 {
+					t.Fatalf("got %d relays for an add-on without record-relay:v1", len(relays))
+				}
+				return
+			}
+			select {
+			case got := <-origins:
+				if got != *tc.want {
+					t.Fatalf("origin = %+v, want %+v", got, *tc.want)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("record relay runner never ran")
+			}
+		})
+	}
+}

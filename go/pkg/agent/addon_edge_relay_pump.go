@@ -1,0 +1,378 @@
+/*
+ * Copyright 2026 Carver Automation Corporation.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+// addon_edge_relay_pump.go drains one open add-on relay stream into the edge
+// spool: the in-flight window, the flush cadence, the retrying append, and the
+// cumulative ack watermark sent back to the add-on only after the append.
+
+package agent
+
+import (
+	"context"
+	"errors"
+	"sync/atomic"
+	"time"
+
+	"github.com/carverauto/serviceradar/go/pkg/edge/edgerecord"
+	"github.com/carverauto/serviceradar/go/pkg/edge/spool"
+	"github.com/carverauto/serviceradar/go/pkg/logger"
+	edgev1 "github.com/carverauto/serviceradar/proto/edge/v1"
+)
+
+// edgeRelayPending is one frame pulled from the add-on and built into durable
+// edge records, awaiting their append.
+type edgeRelayPending struct {
+	edgeSpool edgeMetricsAppender
+	edgeParts []edgeMetricsBuilt
+}
+
+// edgeRelayPump drains one open relay stream into the edge spool.
+// Zero-valued tuning fields fall back to the package defaults (test seams).
+type edgeRelayPump struct {
+	addonID    string
+	kind       string
+	edgeTarget edgeRelayTarget
+	recordDrop func(reason edgeDropReason, count int, err error)
+	recordHold func()
+	logger     logger.Logger
+
+	windowMaxFrames     int
+	windowMaxBytes      int
+	maxFrameBytes       int
+	flushInterval       time.Duration
+	retryBackoffInitial time.Duration
+	retryBackoffMax     time.Duration
+	ackSendTimeout      time.Duration
+
+	stats edgeRelayPumpStats
+}
+
+// edgeRelayPumpStats counts frames through one relay pump.
+type edgeRelayPumpStats struct {
+	// forwarded counts frames whose records were appended to the edge spool.
+	forwarded atomic.Uint64
+	// acked counts frames resolved by a cumulative ack watermark sent to the
+	// add-on: delivered frames plus skipped undeliverable frames.
+	acked atomic.Uint64
+	// retried counts frame deliveries retried after a failed flush.
+	retried atomic.Uint64
+	// skippedOversize counts relay records skipped (and acked) because no edge
+	// record can hold them.
+	skippedOversize atomic.Uint64
+}
+
+func (p *edgeRelayPump) normalize() {
+	if p.windowMaxFrames <= 0 {
+		p.windowMaxFrames = edgeRelayWindowMaxFrames
+	}
+	if p.windowMaxBytes <= 0 {
+		p.windowMaxBytes = edgeRelayWindowMaxBytes
+	}
+	if p.flushInterval <= 0 {
+		p.flushInterval = edgeRelayFlushInterval
+	}
+	if p.retryBackoffInitial <= 0 {
+		p.retryBackoffInitial = edgeRelayRetryBackoffInitial
+	}
+	if p.retryBackoffMax <= 0 {
+		p.retryBackoffMax = edgeRelayRetryBackoffMax
+	}
+	if p.ackSendTimeout <= 0 {
+		p.ackSendTimeout = edgeRelayAckSendTimeout
+	}
+	if p.logger == nil {
+		p.logger = logger.NewTestLogger()
+	}
+}
+
+// runEdgeRelay pumps relay frames to the edge spool until ctx is cancelled or
+// the frames channel closes (stream end). On return any still-pending frames
+// are simply abandoned unacked — the add-on's durable spool re-sends them with
+// the same IDs on the next stream.
+func runEdgeRelay[F comparable](
+	ctx context.Context,
+	p *edgeRelayPump,
+	frames <-chan F,
+	acks chan<- uint64,
+	stream edgeRelayStream[F],
+) {
+	p.normalize()
+	r := &edgeRelayRun[F]{pump: p, acks: acks, stream: stream}
+	defer r.stopTimer()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-r.flushC():
+			if !r.flush(ctx) {
+				return
+			}
+		case frame, ok := <-frames:
+			// A closed channel is the stream's end; the caller reconnects and
+			// the add-on re-sends the frames still pending here.
+			if !ok || !r.accept(ctx, frame) {
+				return
+			}
+		}
+	}
+}
+
+// edgeRelayRun is the state of one runEdgeRelay call: the in-flight window
+// and the cumulative ack watermark.
+type edgeRelayRun[F comparable] struct {
+	pump   *edgeRelayPump
+	acks   chan<- uint64
+	stream edgeRelayStream[F]
+
+	pending          []edgeRelayPending
+	pendingBytes     int
+	lastPulled       uint64
+	havePulled       bool
+	resolvedSinceAck uint64
+	flushTimer       *time.Timer
+}
+
+func (r *edgeRelayRun[F]) flushC() <-chan time.Time {
+	if r.flushTimer == nil {
+		return nil
+	}
+	return r.flushTimer.C
+}
+
+func (r *edgeRelayRun[F]) stopTimer() {
+	if r.flushTimer != nil {
+		r.flushTimer.Stop()
+		r.flushTimer = nil
+	}
+}
+
+// accept takes one pulled frame into the window and flushes when the window
+// is full. It returns false when the pump must stop.
+func (r *edgeRelayRun[F]) accept(ctx context.Context, frame F) bool {
+	var zero F
+	if frame == zero {
+		return true
+	}
+
+	spoolApp, parts, edgeBytes, ok := r.prepare(ctx, frame)
+	if !ok {
+		return false
+	}
+	r.lastPulled = r.stream.frameID(frame)
+	r.havePulled = true
+
+	if len(parts) == 0 {
+		r.resolvedSinceAck++
+	} else {
+		r.pending = append(r.pending, edgeRelayPending{edgeSpool: spoolApp, edgeParts: parts})
+		r.pendingBytes += edgeBytes
+	}
+
+	switch {
+	case len(r.pending) >= r.pump.windowMaxFrames || r.pendingBytes >= r.pump.windowMaxBytes:
+		// Window full: stop pulling and flush now.
+		return r.flush(ctx)
+	case len(r.pending) == 0 && r.resolvedSinceAck > 0:
+		// Only resolved frames outstanding — nothing to deliver, so the
+		// watermark can advance immediately.
+		return r.flush(ctx)
+	case len(r.pending) > 0 && r.flushTimer == nil:
+		r.flushTimer = time.NewTimer(r.pump.flushInterval)
+	}
+	return true
+}
+
+// prepare builds a frame's edge records against the current grant. Without a
+// grant or spool, or with a grant that cannot carry the frame, it resolves
+// what is already pending, then holds the frame (pulling nothing further) and
+// checks again with exponential backoff until a grant that can carry it is
+// held. The add-on's durable spool keeps the rest. It returns false when ctx
+// ends or the ack channel broke first.
+func (r *edgeRelayRun[F]) prepare(ctx context.Context, frame F) (edgeMetricsAppender, []edgeMetricsBuilt, int, bool) {
+	p := r.pump
+	backoff := p.retryBackoffInitial
+	for {
+		spoolApp, capability := p.currentEdgeTarget(time.Now())
+		if spoolApp != nil && capability != nil {
+			parts, edgeBytes, hold := r.stream.prepare(p, frame, capability)
+			if !hold {
+				return spoolApp, parts, edgeBytes, true
+			}
+		}
+
+		if !r.flush(ctx) {
+			return nil, nil, 0, false
+		}
+		if p.recordHold != nil {
+			p.recordHold()
+		}
+		if !edgeRelaySleep(ctx, backoff) {
+			return nil, nil, 0, false
+		}
+		backoff = min(backoff*2, p.retryBackoffMax)
+	}
+}
+
+// flush appends pending edge records (retrying until they are admitted),
+// then advances the cumulative ack watermark: at this point every frame
+// pulled so far is resolved (spooled or skipped), so the watermark is the
+// highest pulled frame ID. It returns false when the pump must stop (ctx done
+// or broken ack channel).
+func (r *edgeRelayRun[F]) flush(ctx context.Context) bool {
+	r.stopTimer()
+	p := r.pump
+
+	if len(r.pending) > 0 {
+		if !p.flushWithRetry(ctx, r.pending) {
+			return false
+		}
+
+		p.stats.forwarded.Add(uint64(len(r.pending)))
+		r.resolvedSinceAck += uint64(len(r.pending))
+		r.pending = nil
+		r.pendingBytes = 0
+	}
+
+	if r.resolvedSinceAck > 0 && r.havePulled {
+		if !p.sendAck(ctx, r.acks, r.lastPulled) {
+			return false
+		}
+		p.stats.acked.Add(r.resolvedSinceAck)
+		r.resolvedSinceAck = 0
+	}
+
+	return true
+}
+
+func (p *edgeRelayPump) currentEdgeTarget(now time.Time) (edgeMetricsAppender, *edgev1.EdgeSignedCapabilityV1) {
+	if p == nil || p.edgeTarget == nil {
+		return nil, nil
+	}
+	return p.edgeTarget(now)
+}
+
+func (p *edgeRelayPump) recordEdgeDrop(reason edgeDropReason, count int, err error) {
+	if p == nil || p.recordDrop == nil || count <= 0 {
+		return
+	}
+	p.recordDrop(reason, count, err)
+}
+
+// flushWithRetry appends pending edge records, retrying with exponential
+// backoff until they are admitted or ctx ends. Frames are never dropped here:
+// on persistent refusal they stay pending and unacked, so the add-on's durable
+// spool retains them.
+func (p *edgeRelayPump) flushWithRetry(ctx context.Context, pending []edgeRelayPending) bool {
+	backoff := p.retryBackoffInitial
+	for {
+		err := p.flushOnce(pending)
+		if err == nil {
+			return true
+		}
+		if ctx.Err() != nil {
+			return false
+		}
+
+		p.stats.retried.Add(uint64(len(pending)))
+		p.logger.Warn().Err(err).
+			Str("addon", p.addonID).
+			Str("relay", p.kind).
+			Int("frame_count", len(pending)).
+			Dur("backoff", backoff).
+			Msg("Edge spool refused add-on relay records; retrying")
+
+		if !edgeRelaySleep(ctx, backoff) {
+			return false
+		}
+		backoff = min(backoff*2, p.retryBackoffMax)
+	}
+}
+
+func (p *edgeRelayPump) flushOnce(pending []edgeRelayPending) error {
+	for i := range pending {
+		if len(pending[i].edgeParts) == 0 {
+			continue
+		}
+		rest, err := p.appendEdgeRelayParts(pending[i].edgeSpool, pending[i].edgeParts)
+		pending[i].edgeParts = rest
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (p *edgeRelayPump) appendEdgeRelayParts(
+	spoolApp edgeMetricsAppender,
+	parts []edgeMetricsBuilt,
+) ([]edgeMetricsBuilt, error) {
+	if err := prepareMetricParts(spoolApp, parts); err != nil {
+		return parts, err
+	}
+	for i, part := range parts {
+		rows := int(part.record.GetProjectedRowCount())
+		body, err := edgerecord.CanonicalRecordBytes(part.record)
+		if err != nil {
+			p.recordEdgeDrop(edgeDropRefused, rows, err)
+			continue
+		}
+		if err := parts[i].prepared.append(spoolApp, part.record, body); err != nil {
+			if permanentSpoolRefusal(err) || errors.Is(err, spool.ErrEventIDLength) {
+				p.recordEdgeDrop(sweepPermanentDropReason(err), rows, err)
+				continue
+			}
+			return parts[i:], err
+		}
+	}
+	return nil, nil
+}
+
+// sendAck sends the cumulative watermark to the add-on. A stalled ack channel
+// (broken stream adapter) is bounded by ackSendTimeout: the pump abandons the
+// stream and the caller reconnects — the frames whose ack was lost are simply
+// re-sent by the add-on (at-least-once).
+func (p *edgeRelayPump) sendAck(ctx context.Context, acks chan<- uint64, watermark uint64) bool {
+	timer := time.NewTimer(p.ackSendTimeout)
+	defer timer.Stop()
+
+	select {
+	case acks <- watermark:
+		return true
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		p.logger.Warn().
+			Str("addon", p.addonID).
+			Str("relay", p.kind).
+			Uint64("watermark", watermark).
+			Msg("Timed out sending add-on relay ack watermark; reconnecting stream")
+		return false
+	}
+}
+
+// edgeRelaySleep waits d, returning false if ctx ended first.
+func edgeRelaySleep(ctx context.Context, d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
+}

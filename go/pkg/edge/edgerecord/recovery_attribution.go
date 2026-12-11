@@ -117,6 +117,8 @@ func standingAttributionValidator(contract string) func(*edgev1.EdgeRecordV1) er
 		return ValidateFlowAttributionRecord
 	case OtlpRelayContractID:
 		return ValidateOtlpRelayRecord
+	case AddonRecordContractID:
+		return ValidateAddonRecordRecord
 	case PluginResultsContractID:
 		return ValidatePluginResultRecord
 	case MapperDevicesContractID:

@@ -140,6 +140,28 @@ client and the producer, as with `StreamMetricFeed`.
   stream's replicas.
 - **ACL.** Core's static NATS user may publish `addons.records.>`.
 
+**Implementation details (agent side).** Where this design was silent:
+- **Edge payload.** Each relayed record becomes one `serviceradar.addon.record` v1 edge record whose
+  payload is `serviceradar.edge.v1.AddonRecordV1 { addon_id, addon_version, instance, seq, payload }`
+  (`proto/edge/v1/addon_record.proto`). The agent ID is not repeated in it: it is the edge record's
+  attested origin, which core reads for the `Sr-Agent-Id` header and the `Nats-Msg-Id`.
+- **Identity is the agent's.** The agent sets `addon_id`, `addon_version` and `instance` from the
+  assignment it runs; the add-on supplies only `seq` and `payload`. `instance` is the assignment ID,
+  or the add-on ID when the add-on runs without an assignment.
+- **Cost.** One projected row per record; projected write bytes equal the edge payload's size.
+- **Shared pump.** The record relay and the `otlp-relay` pump share one implementation
+  (`go/pkg/agent/addon_edge_relay.go`): the same window, flush cadence, retry backoff, reconnect
+  backoff and cumulative-ack rule. Drops and grant holds are counted under their own
+  `addon_record` producer.
+- **Hold, never drop.** A record the current grant cannot carry is neither spooled nor acked. The
+  pump holds it, pulls nothing further, and retries with backoff until a grant that can carry it is
+  held, so the record stays in the add-on's durable spool. This differs from `otlp-relay`, which
+  skips an OTLP frame no edge record can carry. The manifest's `id` and `version` patterns are
+  subsets of the edge payload's token rules, and core's grant for the contract allows a write of
+  up to the edge record ceiling (512 KiB), well above a 256 KiB payload plus its identity. A hold
+  therefore means a grant was issued below that bound, and the record is delivered once it is
+  corrected.
+
 ### D4. Device access
 An add-on manifest field, `devices`, lists required device nodes. The agent checks each against
 an allowlist: `/dev/tpmrm0` and the PC/SC socket to start. For systemd-supervised add-ons, the

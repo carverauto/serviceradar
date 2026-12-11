@@ -34,9 +34,25 @@ import (
 
 func otlpRelayCapability(t *testing.T, notBefore, expires time.Time, maxRows uint32) *edgev1.EdgeSignedCapabilityV1 {
 	t.Helper()
+	return addonRelayCapability(t, edgerecord.OtlpRelayContractID, edgerecord.OtlpRelayContractVersion,
+		"serviceradar.agent.otlp_relay", notBefore, expires, maxRows, uint64(edgerecord.MaxRecordBytes))
+}
+
+// addonRelayCapability signs a standing production grant for an add-on relay
+// contract.
+func addonRelayCapability(
+	t *testing.T,
+	contractID string,
+	contractVersion uint32,
+	packageID string,
+	notBefore, expires time.Time,
+	maxRows uint32,
+	maxWriteBytes uint64,
+) *edgev1.EdgeSignedCapabilityV1 {
+	t.Helper()
 	_, key, err := ed25519.GenerateKey(nil)
 	require.NoError(t, err)
-	digest := sha256.Sum256([]byte("synthetic-otlp-relay-contract"))
+	digest := sha256.Sum256([]byte("synthetic-" + contractID))
 	capability := &edgev1.EdgeSignedCapabilityV1{
 		CapabilityVersion: 1,
 		IssuerId:          []byte("test-issuer"),
@@ -45,8 +61,8 @@ func otlpRelayCapability(t *testing.T, notBefore, expires time.Time, maxRows uin
 		NotBeforeUnixNano: notBefore.UnixNano(),
 		ExpiresAtUnixNano: expires.UnixNano(),
 		Claims: &edgev1.EdgeSignedCapabilityV1_Production{Production: &edgev1.EdgeProductionClaimsV1{
-			ContractId:             edgerecord.OtlpRelayContractID,
-			ContractVersion:        edgerecord.OtlpRelayContractVersion,
+			ContractId:             contractID,
+			ContractVersion:        contractVersion,
 			ContractBundleSha256:   digest[:],
 			RegistryEpoch:          1,
 			RegistrySnapshotSha256: digest[:],
@@ -62,11 +78,11 @@ func otlpRelayCapability(t *testing.T, notBefore, expires time.Time, maxRows uin
 			ProducerInstanceId:     []byte(sysmonEdgeAgentID),
 			RouteProfile:           edgev1.EdgeRecordRouteProfile_EDGE_RECORD_ROUTE_PROFILE_DURABLE_RECORDS_V1,
 			TrafficClass:           edgev1.EdgeRecordTrafficClass_EDGE_RECORD_TRAFFIC_CLASS_BULK,
-			PackageId:              "serviceradar.agent.otlp_relay",
+			PackageId:              packageID,
 			PackageSha256:          digest[:],
 			CostModelVersion:       1,
 			MaxProjectedRowCount:   maxRows,
-			MaxProjectedWriteBytes: uint64(edgerecord.MaxRecordBytes),
+			MaxProjectedWriteBytes: maxWriteBytes,
 		}},
 	}
 	edgerecord.SignCapability(capability, key)
@@ -86,7 +102,7 @@ func TestOtlpRelayPumpWithGrantSpoolsEdgeRecordsAndAcksAfterAppend(t *testing.T)
 	cap := otlpRelayCapability(t, now.Add(-time.Hour), now.Add(8*24*time.Hour), 1024)
 	installTestCapability(t, sp, cap)
 
-	pump := &otlpRelayPump{
+	pump := &edgeRelayPump{
 		addonID:         "otel-collector",
 		windowMaxFrames: 1,
 		flushInterval:   5 * time.Millisecond,
@@ -118,7 +134,7 @@ func TestOtlpRelayPumpWithGrantSpoolsEdgeRecordsAndAcksAfterAppend(t *testing.T)
 	}
 	close(frames)
 
-	pump.run(context.Background(), frames, acks)
+	runEdgeRelay(context.Background(), pump, frames, acks, otlpRelayStream("", nil))
 
 	require.Equal(t, uint64(42), <-acks)
 	records, decodedFrames := spooledOtlpRelayRecords(t, sp)
@@ -136,7 +152,7 @@ func TestOtlpRelayPumpSplitsMultiRecordFrameAndPreservesCountersOnFirstPart(t *t
 	cap := otlpRelayCapability(t, now.Add(-time.Hour), now.Add(8*24*time.Hour), 2)
 	installTestCapability(t, sp, cap)
 
-	pump := &otlpRelayPump{
+	pump := &edgeRelayPump{
 		addonID:         "otel-collector",
 		windowMaxFrames: 1,
 		flushInterval:   5 * time.Millisecond,
@@ -162,7 +178,7 @@ func TestOtlpRelayPumpSplitsMultiRecordFrameAndPreservesCountersOnFirstPart(t *t
 	}
 	close(frames)
 
-	pump.run(context.Background(), frames, acks)
+	runEdgeRelay(context.Background(), pump, frames, acks, otlpRelayStream("", nil))
 
 	require.Equal(t, uint64(99), <-acks)
 	records, decodedFrames := spooledOtlpRelayRecords(t, sp)
@@ -182,7 +198,7 @@ func TestOtlpRelayPumpRetryableSpoolRefusalRetainsBuiltEventIDBeforeAck(t *testi
 	cap := otlpRelayCapability(t, now.Add(-time.Hour), now.Add(8*24*time.Hour), 1024)
 	installTestCapability(t, sp, cap)
 
-	pump := &otlpRelayPump{
+	pump := &edgeRelayPump{
 		addonID:             "otel-collector",
 		windowMaxFrames:     1,
 		flushInterval:       5 * time.Millisecond,
@@ -206,7 +222,7 @@ func TestOtlpRelayPumpRetryableSpoolRefusalRetainsBuiltEventIDBeforeAck(t *testi
 	}
 	close(frames)
 
-	pump.run(context.Background(), frames, acks)
+	runEdgeRelay(context.Background(), pump, frames, acks, otlpRelayStream("", nil))
 
 	require.Equal(t, uint64(7), <-acks)
 	require.Equal(t, uint64(1), pump.stats.retried.Load())
@@ -226,7 +242,7 @@ func TestOtlpRelayPumpCountsAndAcksRecordNoEdgeRecordHolds(t *testing.T) {
 	installTestCapability(t, sp, cap)
 	dropped := 0
 
-	pump := &otlpRelayPump{
+	pump := &edgeRelayPump{
 		addonID:         "otel-collector",
 		windowMaxFrames: 1,
 		flushInterval:   5 * time.Millisecond,
@@ -257,7 +273,7 @@ func TestOtlpRelayPumpCountsAndAcksRecordNoEdgeRecordHolds(t *testing.T) {
 	}
 	close(frames)
 
-	pump.run(context.Background(), frames, acks)
+	runEdgeRelay(context.Background(), pump, frames, acks, otlpRelayStream("", nil))
 
 	require.Equal(t, uint64(12), <-acks)
 	require.Equal(t, uint64(1), pump.stats.skippedOversize.Load())
@@ -273,7 +289,7 @@ func TestOtlpRelayPumpSpoolsFittingRecordAndCountsOversizedSibling(t *testing.T)
 	installTestCapability(t, sp, cap)
 	dropped := 0
 
-	pump := &otlpRelayPump{
+	pump := &edgeRelayPump{
 		addonID:         "otel-collector",
 		windowMaxFrames: 1,
 		flushInterval:   5 * time.Millisecond,
@@ -310,7 +326,7 @@ func TestOtlpRelayPumpSpoolsFittingRecordAndCountsOversizedSibling(t *testing.T)
 	}
 	close(frames)
 
-	pump.run(context.Background(), frames, acks)
+	runEdgeRelay(context.Background(), pump, frames, acks, otlpRelayStream("", nil))
 
 	require.Equal(t, uint64(18), <-acks)
 	require.Equal(t, uint64(1), pump.stats.skippedOversize.Load())

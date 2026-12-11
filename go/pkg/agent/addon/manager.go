@@ -81,6 +81,11 @@ type Config struct {
 	// add-on is healthy again (the add-on resumes from its durable ack
 	// watermark, so stop/start is lossless).
 	OtlpRelayRunner func(ctx context.Context, addonID string, client coreaddon.OtlpRelayClient)
+	// RecordRelayRunner is the record-relay:v1 counterpart of OtlpRelayRunner,
+	// with the same lifecycle. It is invoked for every running add-on that
+	// advertises CapabilityRecordRelayV1, with the identity of the add-on
+	// instance whose records it relays.
+	RecordRelayRunner func(ctx context.Context, origin RecordRelayOrigin, client coreaddon.RecordRelayClient)
 	// LocalOtlpEndpoint is a static fallback OTLP endpoint for add-on
 	// self-telemetry (agent config knob), used only when the desired add-on
 	// set does not include a sidecar-supervised otel-collector to derive the
@@ -643,14 +648,9 @@ func (r *runner) runOnce(ctx context.Context) error {
 		}
 	}
 
-	var relay *relayLifecycle
-	if hasCapability(capabilities, coreaddon.CapabilityOtlpRelayV1) && r.cfg.OtlpRelayRunner != nil {
-		if relayClient, ok := ac.(coreaddon.OtlpRelayClient); ok {
-			relay = newRelayLifecycle(ctx, r.id, relayClient, r.cfg.OtlpRelayRunner)
-			relay.start()
-			defer relay.stop()
-		}
-	}
+	relays := r.relayLifecycles(ctx, spec, ac, capabilities)
+	relays.start()
+	defer relays.stop()
 
 	if hasCapability(capabilities, coreaddon.CapabilityMetricFeedV1) {
 		if feedClient, ok := ac.(coreaddon.MetricFeedClient); ok {
@@ -669,74 +669,7 @@ func (r *runner) runOnce(ctx context.Context) error {
 		r.discardMediaDigestFeed()
 	}
 
-	return r.supervise(ctx, client, ac, pid, relay)
-}
-
-// relayLifecycle ties the OTLP relay runner goroutine to the add-on's health
-// transitions: the pump runs while the add-on is running and healthy, stops
-// when it degrades or turns unhealthy, and restarts when it recovers. The
-// add-on resumes from its durable ack watermark on every restart, so the
-// stop/start cycle is lossless. A nil *relayLifecycle is a no-op.
-type relayLifecycle struct {
-	parent  context.Context
-	addonID string
-	client  coreaddon.OtlpRelayClient
-	runner  func(ctx context.Context, addonID string, client coreaddon.OtlpRelayClient)
-
-	mu     sync.Mutex
-	cancel context.CancelFunc
-	done   chan struct{}
-}
-
-func newRelayLifecycle(
-	parent context.Context,
-	addonID string,
-	client coreaddon.OtlpRelayClient,
-	runner func(ctx context.Context, addonID string, client coreaddon.OtlpRelayClient),
-) *relayLifecycle {
-	return &relayLifecycle{parent: parent, addonID: addonID, client: client, runner: runner}
-}
-
-// start launches the relay runner goroutine if it is not already running.
-func (l *relayLifecycle) start() {
-	if l == nil {
-		return
-	}
-
-	l.mu.Lock()
-	defer l.mu.Unlock()
-
-	if l.cancel != nil || l.parent.Err() != nil {
-		return
-	}
-
-	ctx, cancel := context.WithCancel(l.parent)
-	done := make(chan struct{})
-	l.cancel = cancel
-	l.done = done
-
-	go func() {
-		defer close(done)
-		l.runner(ctx, l.addonID, l.client)
-	}()
-}
-
-// stop cancels the relay runner and waits for it to return.
-func (l *relayLifecycle) stop() {
-	if l == nil {
-		return
-	}
-
-	l.mu.Lock()
-	cancel, done := l.cancel, l.done
-	l.cancel, l.done = nil, nil
-	l.mu.Unlock()
-
-	if cancel == nil {
-		return
-	}
-	cancel()
-	<-done
+	return r.supervise(ctx, client, ac, pid, relays)
 }
 
 func (r *runner) runCommand(parent context.Context, invocation CommandInvocation) (coreaddon.CommandResult, error) {
@@ -987,9 +920,9 @@ func readStreamDiagnostic(diagnostics <-chan coreaddon.StreamDiagnostic) coreadd
 }
 
 // supervise polls health and applies reconfiguration until the add-on exits or
-// the context is cancelled. relay (which may be nil) is stopped while the
+// the context is cancelled. The relays are stopped while the
 // add-on is degraded/unhealthy and restarted when it recovers.
-func (r *runner) supervise(ctx context.Context, client *goplugin.Client, ac coreaddon.Addon, pid int, relay *relayLifecycle) error {
+func (r *runner) supervise(ctx context.Context, client *goplugin.Client, ac coreaddon.Addon, pid int, relays relayLifecycles) error {
 	ticker := time.NewTicker(r.cfg.HealthInterval)
 	defer ticker.Stop()
 
@@ -1013,7 +946,7 @@ func (r *runner) supervise(ctx context.Context, client *goplugin.Client, ac core
 				failures++
 				if failures >= r.cfg.UnhealthyThreshold {
 					r.setUnhealthy(pid, errString(err))
-					relay.stop()
+					relays.stop()
 				}
 				if client.Exited() {
 					r.setExited(errString(err))
@@ -1035,9 +968,9 @@ func (r *runner) supervise(ctx context.Context, client *goplugin.Client, ac core
 			failures = 0
 			r.setHealthy(pid, h)
 			if h.Status == coreaddon.HealthDegraded || h.Status == coreaddon.HealthUnhealthy {
-				relay.stop()
+				relays.stop()
 			} else {
-				relay.start()
+				relays.start()
 			}
 		}
 	}
