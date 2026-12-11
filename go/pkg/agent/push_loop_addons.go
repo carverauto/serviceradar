@@ -648,6 +648,7 @@ func (p *PushLoop) buildSidecarAddonSpec(
 		p.logSidecarDeliveryFailure(a, err, disposition,
 			"Pushed-artifact add-on delivery failed; keeping last-known-good assignment")
 
+		cached.Capabilities = agentaddon.LimitRecordRelay(cached.Capabilities, a.GetCapabilities())
 		return cached, true, disposition
 	}
 

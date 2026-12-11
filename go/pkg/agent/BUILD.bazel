@@ -401,6 +401,7 @@ go_test(
         "addon_delivery_test.go",
         "addon_otlp_relay_edge_test.go",
         "addon_otlp_relay_test.go",
+        "addon_record_relay_approval_test.go",
         "addon_record_relay_refusal_test.go",
         "addon_record_relay_test.go",
         "addon_privileged_root_unix_test.go",

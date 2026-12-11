@@ -635,14 +635,13 @@ func (r *runner) runOnce(ctx context.Context) error {
 	// Capabilities are different and still come from the running add-on: they describe
 	// what this process can actually do right now, which the manifest cannot know.
 	version := spec.Version
-	capabilities := append([]string(nil), spec.Capabilities...)
 	var advertised []string
-	if info, err := ac.Info(ctx); err == nil {
-		advertised = info.Capabilities
-		if len(info.Capabilities) > 0 {
-			advertised = append([]string(nil), info.Capabilities...)
-			capabilities = advertised
-		}
+	if info, err := ac.Info(ctx); err == nil && len(info.Capabilities) > 0 {
+		advertised = append([]string(nil), info.Capabilities...)
+	}
+	capabilities := advertised
+	if len(capabilities) == 0 {
+		capabilities = LimitRecordRelay(spec.Capabilities, nil)
 	}
 
 	spec = r.setRunning(pid, version, capabilities, advertised)
@@ -1035,7 +1034,7 @@ func (r *runner) snapshot() Status {
 	defer r.mu.Unlock()
 	status := r.status
 	if len(status.Capabilities) == 0 {
-		status.Capabilities = append([]string(nil), r.spec.Capabilities...)
+		status.Capabilities = LimitRecordRelay(r.spec.Capabilities, r.advertised)
 	} else {
 		status.Capabilities = append([]string(nil), status.Capabilities...)
 	}

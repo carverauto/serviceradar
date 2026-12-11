@@ -139,7 +139,9 @@ func TestRecordInstanceChangedDuringTheHandshakeReachesTheRelay(t *testing.T) {
 // The record relay starts only for a process that itself advertises
 // record-relay:v1. An approved add-on whose Info reports no capabilities, or
 // fails, keeps running, but the assignment's approval never stands in for the
-// process's advertisement, so no record relay is opened.
+// process's advertisement: no record relay is opened, and record-relay:v1 is
+// not reported as a capability, while the assignment's other capabilities
+// still stand in for the advertisement as before.
 func TestRecordRelayNeedsTheProcessToAdvertiseIt(t *testing.T) {
 	bin, err := os.Executable()
 	if err != nil {
@@ -160,11 +162,17 @@ func TestRecordRelayNeedsTheProcessToAdvertiseIt(t *testing.T) {
 			t.Cleanup(func() { stopManager(t, mgr) })
 
 			spec := Spec{ID: "ref-addon", Version: "1.4.0", BinaryPath: bin, ConfigJSON: []byte("{}"),
-				Capabilities: recordRelayApproved, RecordInstance: "0190f3b2-7c1e-7a5d-9b3e-000000000001"}
+				Capabilities:   []string{coreaddon.CapabilityRecordRelayV1, coreaddon.CapabilityOtlpRelayV1},
+				RecordInstance: "0190f3b2-7c1e-7a5d-9b3e-000000000001"}
 			if err := mgr.Apply(context.Background(), []Spec{spec}); err != nil {
 				t.Fatalf("apply: %v", err)
 			}
-			waitForState(t, mgr, "ref-addon", 15*time.Second)
+			status := waitForState(t, mgr, "ref-addon", 15*time.Second)
+			if statusHasCapability(status, coreaddon.CapabilityRecordRelayV1) ||
+				!statusHasCapability(status, coreaddon.CapabilityOtlpRelayV1) {
+				t.Fatalf("reported capabilities %v, want the assignment's list without %s",
+					status.Capabilities, coreaddon.CapabilityRecordRelayV1)
+			}
 
 			select {
 			case origin := <-started:

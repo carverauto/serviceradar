@@ -19,6 +19,7 @@ package addon
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 
 	coreaddon "github.com/carverauto/serviceradar/go/pkg/addon"
@@ -74,6 +75,20 @@ func (r *runner) relayLifecycles(ctx context.Context, spec Spec, ac coreaddon.Ad
 func recordRelayPermitted(approved, advertised []string) bool {
 	return hasCapability(approved, coreaddon.CapabilityRecordRelayV1) &&
 		hasCapability(advertised, coreaddon.CapabilityRecordRelayV1)
+}
+
+// LimitRecordRelay returns a copy of capabilities without record-relay:v1
+// unless allowed also lists it. A list that stands in for what a process
+// advertised, or for what an assignment approves, never grants the record
+// relay on its own.
+func LimitRecordRelay(capabilities, allowed []string) []string {
+	limited := slices.Clone(capabilities)
+	if hasCapability(allowed, coreaddon.CapabilityRecordRelayV1) {
+		return limited
+	}
+	return slices.DeleteFunc(limited, func(capability string) bool {
+		return capability == coreaddon.CapabilityRecordRelayV1
+	})
 }
 
 // reportRecordRelayIdentity records in the add-on's status (and logs once)
