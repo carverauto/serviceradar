@@ -19,6 +19,7 @@ package addon
 import (
 	"context"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -161,5 +162,99 @@ func TestRecordRelayDiagnosticClearsWhenTheCapabilityIsGone(t *testing.T) {
 	r.relayLifecycles(t.Context(), spec, recordRelayingAddon{&probeScriptAddon{}}, []string{coreaddon.CapabilityOtlpRelayV1}, []string{coreaddon.CapabilityOtlpRelayV1})
 	if got := ToProtoStatuses([]Status{r.snapshot()})[0].GetLastError(); got != "" {
 		t.Fatalf("last_error %q still reports a record relay the add-on no longer advertises", got)
+	}
+}
+
+func TestStoppingRelaysCancelsEveryRelayBeforeWaitingForAny(t *testing.T) {
+	release := make(chan struct{})
+	releaseOnce := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(releaseOnce)
+
+	var cancelled []<-chan struct{}
+	var relays relayLifecycles
+	for range 2 {
+		started := make(chan (<-chan struct{}), 1)
+		relays = append(relays, newRelayLifecycle(context.Background(), func(ctx context.Context) {
+			started <- ctx.Done()
+			<-release
+		}))
+		relays[len(relays)-1].start()
+		cancelled = append(cancelled, <-started)
+	}
+
+	stopped := make(chan struct{})
+	go func() {
+		relays.stop()
+		close(stopped)
+	}()
+
+	for i, done := range cancelled {
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("relay %d was not cancelled while another relay had not yet returned", i)
+		}
+	}
+	select {
+	case <-stopped:
+		t.Fatal("stop returned before its relays did")
+	default:
+	}
+
+	releaseOnce()
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("stop did not return after its relays did")
+	}
+}
+
+func TestApplyCancelsEveryRetiringRunnerBeforeWaitingForAny(t *testing.T) {
+	mgr := NewManager(testConfig(t))
+	t.Cleanup(func() { stopManager(t, mgr) })
+	release := make(chan struct{})
+	releaseOnce := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(releaseOnce)
+
+	retiring := func(spec Spec, advertised []string) <-chan struct{} {
+		r := newRunner(spec, mgr.cfg)
+		r.setRunning(4242, spec.Version, advertised, advertised)
+		ctx, cancel := context.WithCancel(context.Background())
+		r.cancel = cancel
+		go func() {
+			<-release
+			close(r.done)
+		}()
+		mgr.runners[spec.ID] = r
+		return ctx.Done()
+	}
+
+	relaySpec := Spec{ID: "ref-addon", Version: "1.4.0", BinaryPath: "/bin/false", Capabilities: recordRelayApproved}
+	cancelled := map[string]<-chan struct{}{
+		"approval withdrawn": retiring(relaySpec, recordRelayApproved),
+		"removed":            retiring(Spec{ID: "other-addon", Version: "1.0.0", BinaryPath: "/bin/false"}, nil),
+	}
+
+	withdrawn := relaySpec
+	withdrawn.Capabilities = nil
+	applied := make(chan error, 1)
+	go func() { applied <- mgr.Apply(context.Background(), []Spec{withdrawn}) }()
+
+	for name, done := range cancelled {
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s runner was not cancelled while another retiring runner had not yet exited", name)
+		}
+	}
+
+	releaseOnce()
+	select {
+	case err := <-applied:
+		if err != nil {
+			t.Fatalf("apply: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("apply did not return after its retiring runners exited")
 	}
 }

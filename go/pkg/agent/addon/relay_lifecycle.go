@@ -127,8 +127,14 @@ func (ls relayLifecycles) start() {
 }
 
 func (ls relayLifecycles) stop() {
+	var running []<-chan struct{}
 	for _, l := range ls {
-		l.stop()
+		if done := l.cancelRun(); done != nil {
+			running = append(running, done)
+		}
+	}
+	for _, done := range running {
+		<-done
 	}
 }
 
@@ -166,16 +172,17 @@ func (l *relayLifecycle) start() {
 	}()
 }
 
-// stop cancels the relay runner and waits for it to return.
-func (l *relayLifecycle) stop() {
+// cancelRun cancels the relay runner and returns the channel closed when it
+// returns, or nil when none is running.
+func (l *relayLifecycle) cancelRun() <-chan struct{} {
 	l.mu.Lock()
 	cancel, done := l.cancel, l.done
 	l.cancel, l.done = nil, nil
 	l.mu.Unlock()
 
 	if cancel == nil {
-		return
+		return nil
 	}
 	cancel()
-	<-done
+	return done
 }

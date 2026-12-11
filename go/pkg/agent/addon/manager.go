@@ -193,15 +193,20 @@ func (m *Manager) Apply(_ context.Context, specs []Spec) error {
 		m.localOtlpEndpoint = m.cfg.LocalOtlpEndpoint
 	}
 
-	// Collect runners to tear down and shut them down AFTER releasing the lock:
-	// shutdown blocks on the go-plugin client Kill (seconds), and Status()/Stop()
-	// take the same mutex.
+	// Cancel runners being torn down while holding the lock, so none keeps
+	// working once its replacement is visible, and wait for them to exit
+	// AFTER releasing it: shutdown blocks on the go-plugin client Kill
+	// (seconds), and Status()/Stop() take the same mutex.
 	var toStop []*runner
+	retire := func(id string, r *runner) {
+		r.cancelRun()
+		delete(m.runners, id)
+		toStop = append(toStop, r)
+	}
 
 	for id, r := range m.runners {
 		if _, ok := desired[id]; !ok {
-			toStop = append(toStop, r)
-			delete(m.runners, id)
+			retire(id, r)
 		}
 	}
 
@@ -213,8 +218,7 @@ func (m *Manager) Apply(_ context.Context, specs []Spec) error {
 		case r.needsRestart(spec):
 			// A restart-boundary field changed: replace the runner immediately
 			// so operator remediation is not held behind a circuit cooldown.
-			toStop = append(toStop, r)
-			delete(m.runners, id)
+			retire(id, r)
 			m.startRunnerLocked(spec)
 		case r.finished():
 			// Circuit-open runners stay visible until their cooldown expires,
@@ -223,13 +227,11 @@ func (m *Manager) Apply(_ context.Context, specs []Spec) error {
 			if r.circuitBreakerCoolingDown(time.Now().UTC()) || r.circuitOpenCoolingDown(time.Now().UTC()) {
 				continue
 			}
-			toStop = append(toStop, r)
-			delete(m.runners, id)
+			retire(id, r)
 			m.startRunnerLocked(spec)
 		default:
 			if r.update(spec) {
-				toStop = append(toStop, r)
-				delete(m.runners, id)
+				retire(id, r)
 				m.startRunnerLocked(spec)
 			}
 		}
@@ -238,7 +240,7 @@ func (m *Manager) Apply(_ context.Context, specs []Spec) error {
 	m.mu.Unlock()
 
 	for _, r := range toStop {
-		r.shutdown()
+		<-r.done
 	}
 
 	return nil
@@ -482,11 +484,10 @@ func equalStrings(a, b []string) bool {
 }
 
 // shutdown cancels the runner and waits for its supervisor loop to exit.
-func (r *runner) shutdown() {
+func (r *runner) cancelRun() {
 	if r.cancel != nil {
 		r.cancel()
 	}
-	<-r.done
 }
 
 func (r *runner) currentSpec() Spec {
