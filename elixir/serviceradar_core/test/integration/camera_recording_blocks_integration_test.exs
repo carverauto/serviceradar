@@ -2346,6 +2346,13 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
              Repo.transaction(fn ->
                Repo.query!("UPDATE platform.camera_recording_event_settings SET enabled = true")
 
+               Repo.query!(
+                 "UPDATE platform.camera_recording_catalog SET clock_epoch = repeat('x',4096) WHERE id = $1",
+                 [
+                   Ecto.UUID.dump!(entry_0.id)
+                 ]
+               )
+
                assert {:ok, _} =
                         RecordingHolds.mark_archive_verified_and_move_pin(
                           entry_0.id,
@@ -2356,9 +2363,9 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
                           actor: hold_and_operate_actor
                         )
 
-               assert %{rows: [[event]]} =
+               assert %{rows: [[event, wire_bytes]]} =
                         Repo.query!(
-                          "SELECT payload FROM platform.camera_recording_event_outbox WHERE payload->>'catalog_entry_id' = $1",
+                          "SELECT payload,octet_length(payload::text) FROM platform.camera_recording_event_outbox WHERE payload->>'catalog_entry_id' = $1",
                           [entry_0.id]
                         )
 
@@ -2366,7 +2373,10 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
                assert event["receipt_sha256"] == receipt_0.receipt_sha256
                assert Map.fetch!(event, "run_id") == nil
                assert event["occurred_at"] != DateTime.to_iso8601(entry_0.sealed_at)
-               assert byte_size(Jason.encode!(event)) <= 4096
+               assert wire_bytes <= 4096
+               refute event["run_id_oversized"]
+               assert event["clock_epoch_oversized"]
+               assert is_nil(Map.fetch!(event, "clock_epoch"))
                refute Jason.encode!(event) =~ "recordings/v1/"
                refute Jason.encode!(event) =~ "stage-d-init-etag"
                Repo.rollback(:undo)

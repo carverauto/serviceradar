@@ -1747,8 +1747,12 @@ is about the disk, and nats.jetstream.allowOvercommit does not skip it.
 {{- $capture := eq (include "serviceradar.cameraRecordingEventsEnabled" .) "true" -}}
 {{- $removed := eq (include "serviceradar.strictBool" (dict "name" "cameraRecordingEvents.decommissioned" "value" $events.decommissioned "default" false)) "true" -}}
 {{- if and $capture $removed -}}{{ fail "cameraRecordingEvents cannot be enabled and decommissioned" }}{{- end -}}
-{{- if or $capture (and (not $removed) (or .Release.IsUpgrade (ne $events.enabled nil))) -}}
-{{- $entries = append $entries (dict "id" "cameraRecordingEvents" "stream" "CAMERA_RECORDING_EVENTS" "source" "cameraRecordingEvents.maxBytes" "value" $events.maxBytes "replicaSource" "cameraRecordingEvents.replicas" "replicaValue" $events.replicas "counted" true) -}}
+{{- if not $removed -}}
+{{- $recordingBytes := $events.maxBytes -}}
+{{- if kindIs "invalid" $recordingBytes -}}
+{{- $recordingBytes = (get (dict "tenant-2g" "3Mi" "medium" "32Mi") $profileName | default "64Mi") -}}
+{{- end -}}
+{{- $entries = append $entries (dict "id" "cameraRecordingEvents" "stream" "CAMERA_RECORDING_EVENTS" "source" "cameraRecordingEvents.maxBytes" "value" $recordingBytes "replicaSource" "cameraRecordingEvents.replicas" "replicaValue" $events.replicas "counted" true) -}}
 {{- end -}}
 {{- $sizes := dict -}}
 {{- $full := int64 0 -}}

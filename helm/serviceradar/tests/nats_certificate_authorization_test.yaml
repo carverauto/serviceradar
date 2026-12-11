@@ -15,9 +15,6 @@ tests:
       - notMatchRegex:
           path: spec.template.spec.containers[0].args[0]
           pattern: 'auth_callout|nats-callout-'
-      - matchRegex:
-          path: spec.template.spec.containers[0].args[0]
-          pattern: '(?s)user: "CN=serviceradar-agent-gateway,[^"]+"\s+permissions: \{.*?subscribe: \{\s+allow: \[">"\]\s+deny: \["\\\$SYS\.>", "flow\.attributed\.>", "flow\.host-slice\.>", "camera\.recording\.>", "_INBOX\.serviceradar-integrity-forwarder\.>"\]'
       - equal:
           path: spec.template.spec.volumes[?(@.name == "cert-data")].secret.items
           value:

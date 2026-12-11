@@ -3435,7 +3435,8 @@ cameraRecordingEvents:
   enabled: null
   # Only set after removing the paused stream and its reservation from NATS.
   decommissioned: false
-  maxBytes: 64Mi
+  # 3Mi on tenant-2g, 32Mi on medium, 64Mi elsewhere. Reserved until decommissioned.
+  maxBytes: null
   replicas: 1
 
 nvr:

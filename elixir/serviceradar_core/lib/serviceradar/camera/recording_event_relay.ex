@@ -99,16 +99,19 @@ defmodule ServiceRadar.Camera.RecordingEventRelay do
 
         degraded = age > 600
 
-        if degraded != previous do
-          HealthTracker.record_state_change(:custom, "camera_recording_event_outbox",
-            old_state: if(previous, do: :degraded, else: :healthy),
-            new_state: if(degraded, do: :degraded, else: :healthy),
-            reason: if(degraded, do: :outbox_relay_lagging, else: :outbox_relay_caught_up),
-            metadata: %{"oldest_age_seconds" => age, "depth" => depth}
-          )
-        end
+        if degraded == previous do
+          previous
+        else
+          result =
+            HealthTracker.record_state_change(:custom, "camera_recording_event_outbox",
+              old_state: if(previous, do: :degraded, else: :healthy),
+              new_state: if(degraded, do: :degraded, else: :healthy),
+              reason: if(degraded, do: :outbox_relay_lagging, else: :outbox_relay_caught_up),
+              metadata: %{"oldest_age_seconds" => age, "depth" => depth}
+            )
 
-        degraded
+          if match?({:ok, _}, result), do: degraded, else: previous
+        end
 
       _ ->
         previous

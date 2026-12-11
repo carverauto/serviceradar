@@ -21,6 +21,11 @@ defmodule ServiceRadar.Repo.Migrations.AddCameraRecordingEventOutbox do
     end
 
     execute("""
+    ALTER TABLE platform.camera_recording_event_outbox
+      ADD CONSTRAINT recording_event_wire_limit CHECK (octet_length(payload::text) <= 4096)
+    """)
+
+    execute("""
     CREATE FUNCTION platform.capture_camera_recording_event() RETURNS trigger
     LANGUAGE plpgsql SET search_path = pg_catalog AS $$
     DECLARE
@@ -48,8 +53,10 @@ defmodule ServiceRadar.Repo.Migrations.AddCameraRecordingEventOutbox do
         'camera_source_id', NEW.camera_source_id, 'stream_profile_id', NEW.stream_profile_id,
         'camera_name', left(coalesce(c.display_name, ''), 80), 'stream_name', left(coalesce(s.profile_name, ''), 80),
         'recorder_id', b.recorder_claim_id, 'policy_mode', p.mode,
-        'run_id', NEW.run_id,
-        'clock_epoch', NEW.clock_epoch,
+        'run_id', CASE WHEN octet_length(NEW.run_id) <= 128 THEN NEW.run_id END,
+        'run_id_oversized', coalesce(octet_length(NEW.run_id) > 128, false),
+        'clock_epoch', CASE WHEN octet_length(NEW.clock_epoch) <= 128 THEN NEW.clock_epoch END,
+        'clock_epoch_oversized', coalesce(octet_length(NEW.clock_epoch) > 128, false),
         'codec', CASE WHEN b.descriptor #>> '{format,codec}' LIKE 'avc1.%' THEN 'h264' ELSE 'other' END,
         'timeline_start_us', NEW.timeline_start_us, 'timeline_end_us', NEW.timeline_end_us,
         'time_basis', NEW.time_basis, 'time_uncertainty_us', NEW.time_uncertainty_us,

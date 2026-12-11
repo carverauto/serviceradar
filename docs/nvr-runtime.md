@@ -829,7 +829,8 @@ catalog entries. Disabling pauses delivery and capture, leaving queued rows inta
 Each JSON message has `schema_version: 1`, `event_type`, `catalog_entry_id`,
 `block_id`, `camera_source_id`, `stream_profile_id`, `recorder_id`, `run_id` and
 a textual `clock_epoch`. Treat epochs as opaque. Missing run IDs and epochs
-remain null. Camera and stream names are limited to 80 characters each and can
+remain null. A run ID or epoch exceeding 128 bytes is also sent as null with
+`run_id_oversized` or `clock_epoch_oversized` set to true. Camera and stream names are limited to 80 characters each and can
 be empty to keep the escaped JSON within 4 KiB. Match external metadata by camera,
 profile, block and `descriptor_sha256`. Use `timeline_start_us`, `timeline_end_us`,
 `time_basis` and `time_uncertainty_us` for timing. Null uncertainty means unknown.
@@ -847,9 +848,9 @@ broker suppresses duplicates for two minutes. Monitor the
 oldest age in seconds. A backlog older than ten minutes triggers degraded health.
 
 `CAMERA_RECORDING_EVENTS` retains up to seven days on disk, discarding oldest
-messages at `cameraRecordingEvents.maxBytes` (default 64 MiB, one replica).
+messages at `cameraRecordingEvents.maxBytes` (default 64 MiB, 32 MiB on medium, 3 MiB on tenant-2g, one replica).
 Size it for the block rate and the longest expected consumer outage. The chart
-budgets the configured replicas. Upgrades and explicit pauses keep the reservation.
+budgets the configured replicas. The chart reserves capacity even when capture is off, including GitOps renders.
 Keep the previous size and replica count while paused. After an operator removes
 the stream, set `cameraRecordingEvents.decommissioned: true` to free that budget. The mTLS identity `serviceradar-integrity-forwarder`
 can read by sequence or pull consumer using replies under

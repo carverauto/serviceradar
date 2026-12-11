@@ -57,6 +57,10 @@ class ConsumerEntryTest(unittest.TestCase):
                 ]
             users = index_users_by_subject(render_static_users(values))
             reader = users[identity]
+            gateway = users[chart_subject("serviceradar-agent-gateway")]
+            self.assertTrue(may(gateway, "subscribe", "events.example"))
+            for denied in ("$SYS.example", "flow.attributed.example", "flow.host-slice.example"):
+                self.assertFalse(may(gateway, "subscribe", denied))
             inbox = "_INBOX.serviceradar-integrity-forwarder.reply"
             for subject, user in users.items():
                 self.assertEqual(subject == identity, may(user, "subscribe", inbox), subject)
