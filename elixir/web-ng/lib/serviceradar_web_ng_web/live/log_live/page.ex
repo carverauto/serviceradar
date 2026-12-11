@@ -20,7 +20,6 @@ defmodule ServiceRadarWebNGWeb.LogLive.Page do
       logs_table: 1,
       metrics_panel_controls: 1,
       metrics_summary: 1,
-      otlp_points_view: 1,
       panel_live?: 2,
       panel_result_count: 7,
       panel_subtitle: 2,
@@ -36,6 +35,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Page do
   import ServiceRadarWebNGWeb.LogLive.NetflowPresets, only: [netflow_presets: 1]
   import ServiceRadarWebNGWeb.LogLive.NetflowsTable, only: [netflows_table: 1]
   import ServiceRadarWebNGWeb.LogLive.NetflowSummaryPanel, only: [netflow_summary: 1]
+  import ServiceRadarWebNGWeb.LogLive.OtlpPointsView, only: [otlp_points_view: 1]
   import ServiceRadarWebNGWeb.LogLive.TracesSummary, only: [traces_summary: 1]
   import ServiceRadarWebNGWeb.LogLive.TracesTable, only: [traces_table: 1]
   import ServiceRadarWebNGWeb.MetricWindowComponents, only: [metric_window_controls: 1]
