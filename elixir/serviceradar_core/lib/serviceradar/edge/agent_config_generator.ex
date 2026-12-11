@@ -3561,7 +3561,7 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
           download_url: assignment_string(addon[:download_url]),
           download_token: assignment_string(addon[:download_token]),
           resources: to_proto_addon_resources(addon[:resources]),
-          assignment_id: proto_addon_assignment_id(addon[:assignment_id])
+          assignment_id: assignment_string(addon[:assignment_id])
         }
 
       {:error, errors} ->
@@ -3825,9 +3825,6 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
   defp assignment_capabilities(assignment), do: assignment.capabilities || []
 
   defp assignment_string(nil), do: ""
-
-  defp proto_addon_assignment_id(nil), do: ""
-  defp proto_addon_assignment_id(id), do: to_string(id)
   defp assignment_string(value), do: value
 
   defp proto_assignment_config_schema(assignment) do

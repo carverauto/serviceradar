@@ -197,7 +197,8 @@ func superviseEdgeRelay[F comparable](
 
 	backoff := edgeRelayReconnectBackoffInitial
 	for ctx.Err() == nil {
-		frames, acks, err := stream.open(ctx)
+		streamCtx, cancelStream := context.WithCancel(ctx)
+		frames, acks, err := stream.open(streamCtx)
 		if err != nil {
 			log.Warn().Err(err).Str("addon", stream.addonID).Str("relay", stream.kind).
 				Msg("Failed to open add-on relay stream")
@@ -213,6 +214,7 @@ func superviseEdgeRelay[F comparable](
 				backoff = edgeRelayReconnectBackoffInitial
 			}
 		}
+		cancelStream()
 
 		if !edgeRelaySleep(ctx, backoff) {
 			return

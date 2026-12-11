@@ -22,6 +22,7 @@ go_library(
     visibility = ["//visibility:public"],
     deps = [
         "//go/pkg/addon",
+        "//go/pkg/edge/edgerecord",
         "//go/pkg/logger",
         "//proto",
         "//proto/agent/addon/v1:addonpb",

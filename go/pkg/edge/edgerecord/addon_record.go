@@ -51,21 +51,33 @@ var (
 // ValidateAddonRecord enforces the AddonRecordV1 rules: a well-formed add-on
 // ID, version and instance, a non-zero seq, and a payload of 1 byte to 256 KiB.
 func ValidateAddonRecord(rec *edgev1.AddonRecordV1) error {
-	switch {
-	case rec == nil:
+	if rec == nil {
 		return fmt.Errorf("%w: nil record", ErrAddonRecord)
-	case !addonRecordToken.MatchString(rec.GetAddonId()):
-		return fmt.Errorf("%w: addon_id %q", ErrAddonRecord, rec.GetAddonId())
-	case !addonRecordVersion.MatchString(rec.GetAddonVersion()):
-		return fmt.Errorf("%w: addon_version %q", ErrAddonRecord, rec.GetAddonVersion())
-	case !addonRecordToken.MatchString(rec.GetInstance()):
-		return fmt.Errorf("%w: instance %q", ErrAddonRecord, rec.GetInstance())
+	}
+	if err := ValidateAddonRecordIdentity(rec.GetAddonId(), rec.GetAddonVersion(), rec.GetInstance()); err != nil {
+		return err
+	}
+	switch {
 	case rec.GetSeq() == 0:
 		return fmt.Errorf("%w: seq must be > 0", ErrAddonRecord)
 	case len(rec.GetPayload()) == 0:
 		return fmt.Errorf("%w: payload required", ErrAddonRecord)
 	case len(rec.GetPayload()) > MaxAddonRecordPayloadBytes:
 		return fmt.Errorf("%w: payload %d bytes exceeds %d", ErrAddonRecord, len(rec.GetPayload()), MaxAddonRecordPayloadBytes)
+	}
+	return nil
+}
+
+// ValidateAddonRecordIdentity checks the add-on identity the agent stamps on
+// every record it relays for one add-on instance.
+func ValidateAddonRecordIdentity(addonID, version, instance string) error {
+	switch {
+	case !addonRecordToken.MatchString(addonID):
+		return fmt.Errorf("%w: addon_id %q", ErrAddonRecord, addonID)
+	case !addonRecordVersion.MatchString(version):
+		return fmt.Errorf("%w: addon_version %q", ErrAddonRecord, version)
+	case !addonRecordToken.MatchString(instance):
+		return fmt.Errorf("%w: instance %q", ErrAddonRecord, instance)
 	}
 	return nil
 }

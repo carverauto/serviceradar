@@ -30,6 +30,7 @@ import (
 	"github.com/carverauto/serviceradar/go/pkg/edge/spool"
 	"github.com/carverauto/serviceradar/go/pkg/logger"
 	edgev1 "github.com/carverauto/serviceradar/proto/edge/v1"
+	gproto "google.golang.org/protobuf/proto"
 )
 
 // edgeRelayPending is one frame pulled from the add-on and built into durable
@@ -339,7 +340,7 @@ func (p *edgeRelayPump) appendEdgeRelayParts(
 	parts []edgeMetricsBuilt,
 ) ([]edgeMetricsBuilt, error) {
 	if err := prepareMetricParts(spoolApp, parts); err != nil {
-		return parts, p.holdRefusal(err)
+		return parts, p.holdRefusal(err, firstUnsealedPart(parts))
 	}
 	for i, part := range parts {
 		rows := int(part.record.GetProjectedRowCount())
@@ -352,7 +353,7 @@ func (p *edgeRelayPump) appendEdgeRelayParts(
 			continue
 		}
 		if err := parts[i].prepared.append(spoolApp, part.record, body); err != nil {
-			if err = p.holdRefusal(err); errors.Is(err, errEdgeRelayRebuild) {
+			if err = p.holdRefusal(err, &parts[i]); errors.Is(err, errEdgeRelayRebuild) {
 				return parts[i:], err
 			}
 			if permanentSpoolRefusal(err) || errors.Is(err, spool.ErrEventIDLength) {
@@ -366,18 +367,36 @@ func (p *edgeRelayPump) appendEdgeRelayParts(
 }
 
 // holdRefusal marks, for a holdRefused pump, a refusal no retry of the same
-// record can fix: a permanent refusal, or authority that was superseded before
-// the record was sealed.
-func (p *edgeRelayPump) holdRefusal(err error) error {
+// record can fix: a permanent refusal, or any refusal of a record not yet
+// sealed whose grant is no longer the one currently held. A sealed record
+// keeps its bytes across ordinary storage retries.
+func (p *edgeRelayPump) holdRefusal(err error, refused *edgeMetricsBuilt) error {
 	if !p.holdRefused {
 		return err
 	}
-	if permanentSpoolRefusal(err) || errors.Is(err, spool.ErrEventIDLength) ||
-		errors.Is(err, edgerecord.ErrFenceStale) || errors.Is(err, edgerecord.ErrAuthorityExpired) ||
-		errors.Is(err, edgerecord.ErrKeyHistoricallyRevoked) {
+	if permanentSpoolRefusal(err) || errors.Is(err, spool.ErrEventIDLength) || p.grantSuperseded(refused) {
 		return errors.Join(errEdgeRelayRebuild, err)
 	}
 	return err
+}
+
+// grantSuperseded reports whether part is unsealed and was built under a grant
+// other than the one currently held.
+func (p *edgeRelayPump) grantSuperseded(part *edgeMetricsBuilt) bool {
+	if part == nil || part.prepared.value != nil {
+		return false
+	}
+	_, current := p.currentEdgeTarget(time.Now())
+	return !gproto.Equal(current, part.record.GetProductionCapability())
+}
+
+func firstUnsealedPart(parts []edgeMetricsBuilt) *edgeMetricsBuilt {
+	for i := range parts {
+		if parts[i].prepared.value == nil {
+			return &parts[i]
+		}
+	}
+	return nil
 }
 
 // sendAck sends the cumulative watermark to the add-on. A stalled ack channel

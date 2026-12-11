@@ -50,6 +50,9 @@ func ToProtoStatuses(statuses []Status) []*proto.SidecarStatus {
 		if lastError == "" {
 			lastError = status.ResourceLimitErr
 		}
+		if lastError == "" {
+			lastError = status.RecordRelayErr
+		}
 
 		out = append(out, &proto.SidecarStatus{
 			Name:             "addon:" + status.ID,

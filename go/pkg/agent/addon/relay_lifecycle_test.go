@@ -18,6 +18,7 @@ package addon
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -84,5 +85,36 @@ func TestRecordRelayRunsUnderTheAssignmentItServes(t *testing.T) {
 				t.Fatal("record relay runner never ran")
 			}
 		})
+	}
+}
+
+// A record relay whose identity no record can carry, such as a local-only
+// add-on delivered without a version, is not started: its records stay in the
+// add-on's own spool instead of being held as if the grant were too small, and
+// the reason is reported in the add-on's status.
+func TestRecordRelayIsNotStartedForAnIdentityNoRecordCanCarry(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.RecordRelayRunner = func(context.Context, RecordRelayOrigin, coreaddon.RecordRelayClient) {
+		t.Error("record relay started for an invalid identity")
+	}
+	spec := Spec{ID: "ref-addon", BinaryPath: "/opt/ref-addon/bin/ref-addon"}
+	r := newRunner(spec, cfg)
+
+	relays := r.relayLifecycles(t.Context(), spec, recordRelayingAddon{&probeScriptAddon{}}, []string{coreaddon.CapabilityRecordRelayV1})
+	if len(relays) != 0 {
+		t.Fatalf("got %d relays for an add-on without a version", len(relays))
+	}
+	statuses := ToProtoStatuses([]Status{r.snapshot()})
+	if len(statuses) != 1 || !strings.Contains(statuses[0].GetLastError(), "record relay not started") {
+		t.Fatalf("status does not report the unstarted record relay: %+v", statuses)
+	}
+
+	spec.Version = "1.4.0"
+	r.update(spec)
+	if relays := r.relayLifecycles(t.Context(), spec, recordRelayingAddon{&probeScriptAddon{}}, []string{coreaddon.CapabilityRecordRelayV1}); len(relays) != 1 {
+		t.Fatalf("got %d relays once the add-on has a version", len(relays))
+	}
+	if got := ToProtoStatuses([]Status{r.snapshot()})[0].GetLastError(); got != "" {
+		t.Fatalf("status still reports %q after the identity became valid", got)
 	}
 }

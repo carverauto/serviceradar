@@ -71,9 +71,9 @@ func recordRelayStream(
 // prepareAddonRecordFrame builds the one edge record that carries a relayed
 // record. A record the current grant cannot carry is held, never dropped: it
 // stays unacked in the add-on's durable spool until a grant that can carry it
-// is held. The SDK adapters refuse malformed frames, and the agent sets the
-// add-on identity from a validated manifest, so a hold means the grant's write
-// bound is below the record's size.
+// is held. The SDK adapters refuse malformed frames, and the add-on manager
+// starts the relay only for an identity a record can carry, so a hold means the
+// grant's write bound is below the record's size.
 func (p *edgeRelayPump) prepareAddonRecordFrame(
 	origin agentaddon.RecordRelayOrigin,
 	frame *addonpb.AddonRecordFrame,

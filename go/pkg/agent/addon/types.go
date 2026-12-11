@@ -138,6 +138,7 @@ type Status struct {
 	ConfigHash        string    `json:"config_hash,omitempty"`
 	ResourceCgroup    string    `json:"resource_cgroup,omitempty"`
 	ResourceLimitErr  string    `json:"resource_limit_error,omitempty"`
+	RecordRelayErr    string    `json:"record_relay_error,omitempty"`
 	PID               int       `json:"pid,omitempty"`
 	RestartCount      int       `json:"restart_count"`
 	LastError         string    `json:"last_error,omitempty"`

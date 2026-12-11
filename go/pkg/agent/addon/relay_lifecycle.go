@@ -18,9 +18,11 @@ package addon
 
 import (
 	"context"
+	"fmt"
 	"sync"
 
 	coreaddon "github.com/carverauto/serviceradar/go/pkg/addon"
+	"github.com/carverauto/serviceradar/go/pkg/edge/edgerecord"
 )
 
 // RecordRelayOrigin identifies the add-on instance whose records a record
@@ -51,12 +53,38 @@ func (r *runner) relayLifecycles(ctx context.Context, spec Spec, ac coreaddon.Ad
 			if origin.Instance == "" {
 				origin.Instance = r.id
 			}
-			relays = append(relays, newRelayLifecycle(ctx, func(ctx context.Context) {
-				r.cfg.RecordRelayRunner(ctx, origin, client)
-			}))
+			if r.setRecordRelayIdentity(origin) {
+				relays = append(relays, newRelayLifecycle(ctx, func(ctx context.Context) {
+					r.cfg.RecordRelayRunner(ctx, origin, client)
+				}))
+			}
 		}
 	}
 	return relays
+}
+
+// setRecordRelayIdentity reports whether origin can stamp the records the
+// add-on relays. An identity no record can carry leaves the record relay
+// unstarted, so the records stay in the add-on's own spool, and is surfaced in
+// the add-on's status (and logged once) rather than held as if the grant were
+// too small.
+func (r *runner) setRecordRelayIdentity(origin RecordRelayOrigin) bool {
+	err := edgerecord.ValidateAddonRecordIdentity(origin.AddonID, origin.Version, origin.Instance)
+	relayErr := ""
+	if err != nil {
+		relayErr = fmt.Sprintf("record relay not started: %v", err)
+	}
+
+	r.mu.Lock()
+	changed := r.status.RecordRelayErr != relayErr
+	r.status.RecordRelayErr = relayErr
+	r.mu.Unlock()
+
+	if err != nil && changed {
+		r.cfg.Logger.Warn().Err(err).Str("addon", r.id).
+			Msg("Add-on record relay identity is invalid; not relaying its records")
+	}
+	return err == nil
 }
 
 // relayLifecycles ties an add-on's relay runner goroutines to its health

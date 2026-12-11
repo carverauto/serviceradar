@@ -150,7 +150,12 @@ client and the producer, as with `StreamMetricFeed`.
   assignment ID, which core delivers in `AddonAssignmentConfig.assignment_id`; it is the add-on ID
   only when that field is empty (a required add-on with no assignment row, or an older core). A
   changed assignment ID is a restart boundary for the add-on, so its relay never keeps the old
-  instance.
+  instance. Records the old assignment had not had acked are then relayed under the new instance,
+  so a consumer may see one record under both; delivery stays at-least-once and nothing is lost,
+  whereas keeping the old identity would need per-assignment spools and a drain protocol for a rare
+  operator action. An identity no record can carry (for example a local-only add-on with no
+  version) leaves the record relay unstarted and is reported in the add-on's status, so its records
+  stay in the add-on's own spool.
 - **Cost.** One projected row per record; projected write bytes equal the edge payload's size.
 - **Shared pump.** The record relay and the `otlp-relay` pump share one implementation
   (`go/pkg/agent/addon_edge_relay.go`): the same window, flush cadence, retry backoff, reconnect
@@ -163,9 +168,11 @@ client and the producer, as with `StreamMetricFeed`.
   subsets of the edge payload's token rules, and core's grant for the contract allows a write of
   up to the edge record ceiling (512 KiB), well above a 256 KiB payload plus its identity. A hold
   therefore means a grant was issued below that bound, and the record is delivered once it is
-  corrected. The hold covers admission too: a record the spool refuses, or one whose grant was
-  superseded before the spool sealed it, is never skipped or acked. The relay ends the stream
-  unacked, and the add-on re-delivers the record, which is rebuilt under the grant then held.
+  corrected. The hold covers admission too: a record the spool permanently refuses, or one refused
+  before the spool sealed it while the grant it was built under is no longer the one held, is never
+  skipped or acked. The relay ends the stream unacked, and the add-on re-delivers the record, which
+  is rebuilt under the grant then held. Any other refusal is retried with backoff, and a sealed
+  record keeps its bytes across those retries.
 
 ### D4. Device access
 An add-on manifest field, `devices`, lists required device nodes. The agent checks each against
