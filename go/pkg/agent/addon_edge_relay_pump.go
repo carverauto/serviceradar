@@ -50,7 +50,7 @@ type edgeRelayPump struct {
 	recordHold func()
 	logger     logger.Logger
 	// holdRefused makes a record the spool refuses, or one whose authority was
-	// superseded before it was sealed, end the stream unacked instead of being
+	// superseded before it was appended, end the stream unacked instead of being
 	// skipped, so the add-on re-delivers it and it is rebuilt under the
 	// current grant. It also appends the frames already accepted when the
 	// stream ends.
@@ -350,8 +350,13 @@ func (p *edgeRelayPump) appendEdgeRelayParts(
 	spoolApp edgeMetricsAppender,
 	parts []edgeMetricsBuilt,
 ) ([]edgeMetricsBuilt, error) {
-	if p.holdRefused && p.grantSuperseded(&parts[0]) {
-		return parts, errEdgeRelayGrantSuperseded
+	if p.holdRefused {
+		for i := range parts {
+			parts[i].prepared = edgePreparedRecord{}
+		}
+		if p.grantSuperseded(&parts[0]) {
+			return parts, errEdgeRelayGrantSuperseded
+		}
 	}
 	if err := prepareMetricParts(spoolApp, parts); err != nil {
 		return parts, p.holdRefusal(err)
@@ -376,8 +381,7 @@ func (p *edgeRelayPump) appendEdgeRelayParts(
 }
 
 // holdRefusal marks, for a holdRefused pump, a permanent refusal: no retry of
-// the same record can fix it. A sealed record keeps its bytes across ordinary
-// storage retries.
+// the same record can fix it.
 func (p *edgeRelayPump) holdRefusal(err error) error {
 	if !p.holdRefused {
 		return err
@@ -389,10 +393,10 @@ func (p *edgeRelayPump) holdRefusal(err error) error {
 }
 
 // grantSuperseded reports whether part was built under a grant other than the
-// one currently held (or none is held). A holdRefused pump checks it before and
-// after first sealing a record, so a record is never admitted, spooled or
-// acked under a grant the agent no longer holds; a sealed record keeps its
-// bytes across later storage retries.
+// one currently held (or none is held). A holdRefused pump reseals a record
+// under the current trust snapshot on every append attempt and checks the
+// grant before sealing and before appending, so a record is never admitted,
+// spooled or acked under authority the agent no longer holds.
 func (p *edgeRelayPump) grantSuperseded(part *edgeMetricsBuilt) bool {
 	_, current := p.currentEdgeTarget(time.Now())
 	return !gproto.Equal(current, part.record.GetProductionCapability())

@@ -42,6 +42,7 @@ go_test(
         "media_digest_feed_test.go",
         "media_digest_pump_test.go",
         "metric_feed_test.go",
+        "record_instance_handshake_test.go",
         "relay_lifecycle_test.go",
         "state_env_test.go",
         "resource_limits_linux_test.go",

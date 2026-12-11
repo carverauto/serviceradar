@@ -173,12 +173,12 @@ client and the producer, as with `StreamMetricFeed`.
   therefore means a grant was issued below that bound, and the record is delivered once it is
   corrected. The hold covers admission too: a record the spool permanently refuses, or one whose
   grant is no longer the one held before it is sealed or before any append attempt (first or
-  retry), is never skipped,
-  spooled or acked. A withdrawal that lands during the append itself is not caught by the agent;
+  retry), is never skipped, spooled or acked. Every append attempt reseals the record under the
+  trust snapshot then held, so a fence, epoch or key change that lands during a retry backoff is
+  caught even when the grant bytes are unchanged. A withdrawal that lands during the append itself is not caught by the agent;
   core re-checks the grant in the ledger transaction and refuses the record, which is dead-lettered
   and kept for redrive, not lost. The relay ends the stream unacked, and the add-on re-delivers the record, which
-  is rebuilt under the grant then held. Any other refusal is retried with backoff, and a sealed
-  record keeps its bytes across those retries. When the add-on ends the stream, the records already
+  is rebuilt under the grant then held. Any other refusal is retried with backoff. When the add-on ends the stream, the records already
   pulled are still appended before the relay reconnects, so a stream that always ends after the
   same records (for example on a later frame the add-on refuses) cannot strand them.
 

@@ -225,43 +225,89 @@ func TestSidecarSpecCarriesTheDeliveredAssignment(t *testing.T) {
 	}
 }
 
+// replayingRecordRelayClient plays an add-on that keeps every record it has
+// not heard acked. Its first stream ends right after one valid record and
+// the ack sent on it is lost; on the next stream it re-sends that record,
+// reporting how many records the agent's spool held when it reconnected.
+type replayingRecordRelayClient struct {
+	spool           *RecordSpool
+	frame           *addonpb.AddonRecordFrame
+	opens           atomic.Int32
+	spooledAtReopen chan int
+	acked           chan uint64
+}
+
+func (c *replayingRecordRelayClient) RelayRecords(ctx context.Context) (<-chan *addonpb.AddonRecordFrame, chan<- uint64, error) {
+	frames := make(chan *addonpb.AddonRecordFrame, 1)
+	frames <- c.frame
+	if c.opens.Add(1) == 1 {
+		close(frames)
+		return frames, make(chan uint64, 1), nil
+	}
+	stored, err := c.spool.Unresolved()
+	if err != nil {
+		return nil, nil, err
+	}
+	c.spooledAtReopen <- len(stored)
+	acks := make(chan uint64)
+	go func() {
+		for watermark := range acks {
+			c.acked <- watermark
+		}
+	}()
+	return frames, acks, nil
+}
+
 // An add-on stream can end right after valid records, for example when the
-// add-on refuses the frame after them. Those records are still spooled and
-// acked before the relay reconnects; otherwise a stream that always ends the
-// same way would never deliver them.
+// add-on refuses the frame after them. Those records are already in the spool
+// when the relay reconnects, so a stream that always ends the same way still
+// delivers them; an ack lost with the stream only makes the add-on re-send
+// them, and the re-sent record is acked on the new stream.
 func TestAddonRecordRelaySpoolsTheRecordsPulledBeforeTheStreamEnded(t *testing.T) {
 	sp := openTestEdgeSpool(t)
-	now := time.Now()
-	capability := addonRelayCapability(t, edgerecord.AddonRecordContractID, edgerecord.AddonRecordContractVersion,
-		"serviceradar.agent.addon_record", now.Add(-time.Hour), now.Add(24*time.Hour), 1, uint64(edgerecord.MaxRecordBytes))
-	installTestCapability(t, sp, capability)
+	capability := addonRecordGrant(t, sp, uint64(edgerecord.MaxRecordBytes))
 
-	pump := &edgeRelayPump{
-		addonID:       "ref-addon",
-		flushInterval: time.Hour,
-		edgeTarget: func(time.Time) (edgeMetricsAppender, *edgev1.EdgeSignedCapabilityV1) {
-			return sp, capability
-		},
+	deps := newEdgeRelayDeps()
+	deps.bindEdge(func(time.Time) (edgeMetricsAppender, *edgev1.EdgeSignedCapabilityV1) { return sp, capability }, nil, nil)
+	server := &Server{addonRecordRelay: deps, logger: logger.NewTestLogger()}
+	client := &replayingRecordRelayClient{
+		spool:           sp,
+		frame:           &addonpb.AddonRecordFrame{Seq: 4, Payload: []byte("record")},
+		spooledAtReopen: make(chan int, 1),
+		acked:           make(chan uint64, 4),
 	}
-	origin := agentaddon.RecordRelayOrigin{AddonID: "ref-addon", Version: "1.4.0", Instance: "ref-addon"}
 
-	frames := make(chan *addonpb.AddonRecordFrame, 1)
-	acks := make(chan uint64, 1)
-	frames <- &addonpb.AddonRecordFrame{Seq: 4, Payload: []byte("record")}
-	close(frames)
-	runEdgeRelay(t.Context(), pump, frames, acks, recordRelayStream(origin, nil))
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		server.runAddonRecordRelay(ctx, refTestOrigin, client)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
 
 	select {
-	case watermark := <-acks:
+	case spooled := <-client.spooledAtReopen:
+		require.Equal(t, 1, spooled, "the record pulled before the stream ended was not spooled before the relay reconnected")
+	case <-time.After(10 * time.Second):
+		t.Fatal("the relay never reconnected after the stream ended")
+	}
+	select {
+	case watermark := <-client.acked:
 		require.Equal(t, uint64(4), watermark)
-	default:
-		t.Fatal("the record pulled before the stream ended was never acked")
+	case <-time.After(10 * time.Second):
+		t.Fatal("the re-sent record was never acked")
 	}
 	_, bodies := spooledEdgeRecordsWithBody(t, sp, edgerecord.ValidateAddonRecordRecord, func() *edgev1.AddonRecordV1 {
 		return &edgev1.AddonRecordV1{}
 	})
-	require.Len(t, bodies, 1)
-	require.Equal(t, uint64(4), bodies[0].GetSeq())
+	require.NotEmpty(t, bodies)
+	for _, body := range bodies {
+		require.Equal(t, uint64(4), body.GetSeq())
+		require.Equal(t, []byte("record"), body.GetPayload())
+	}
 }
 
 // A record pulled under a grant the agent stops holding before the record is

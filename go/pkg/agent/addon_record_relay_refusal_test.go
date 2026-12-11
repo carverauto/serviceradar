@@ -31,6 +31,7 @@ import (
 	"github.com/carverauto/serviceradar/go/pkg/edge/edgerecord"
 	"github.com/carverauto/serviceradar/go/pkg/edge/spool"
 	"github.com/carverauto/serviceradar/go/pkg/logger"
+	"github.com/carverauto/serviceradar/proto"
 	addonpb "github.com/carverauto/serviceradar/proto/agent/addon/v1"
 	edgev1 "github.com/carverauto/serviceradar/proto/edge/v1"
 )
@@ -291,6 +292,83 @@ func TestAddonRecordRelayNeverAdmitsASealedRecordWhoseGrantWasWithdrawnDuringBac
 	}
 
 	require.True(t, withdrawn.Load())
+	require.Empty(t, acks)
+	stored, err := sp.Unresolved()
+	require.NoError(t, err)
+	require.Empty(t, stored)
+}
+
+// trustFencedAt returns the trust snapshot the agent installs when core raises
+// the authority fence for capability's assignment to epoch, leaving the grant
+// itself unchanged.
+func trustFencedAt(t *testing.T, capability *edgev1.EdgeSignedCapabilityV1, epoch uint64) *edgerecord.TrustSnapshot {
+	t.Helper()
+	fenced := gproto.CloneOf(capability)
+	fenced.GetProduction().AuthorityEpoch = epoch
+	raw, err := gproto.Marshal(fenced)
+	require.NoError(t, err)
+	claims := fenced.GetProduction()
+	loop := &PushLoop{}
+	installTestEdgeGrants(t, loop, string(claims.GetOriginPrincipalId()), []*proto.EdgeOutputGrant{
+		{ContractId: claims.GetContractId(), ContractVersion: claims.GetContractVersion(), ProductionCapability: raw},
+	}, time.Now())
+	return loop.EdgeRecordTrustSnapshot()
+}
+
+// A sealed record whose append is paused is checked again against the trust
+// the agent holds when it retries. Here core raises the authority fence during
+// the backoff while the grant bytes stay the same: the record built under the
+// old epoch is neither spooled nor acked, and stays held for re-delivery.
+func TestAddonRecordRelayNeverAdmitsASealedRecordBelowANewFence(t *testing.T) {
+	sp := openTestEdgeSpool(t)
+	capability := addonRecordGrant(t, sp, uint64(edgerecord.MaxRecordBytes))
+	var trust atomic.Pointer[edgerecord.TrustSnapshot]
+	trust.Store(trustFencedAt(t, capability, capability.GetProduction().GetAuthorityEpoch()))
+	sp.SetTrustProvider(trust.Load)
+	raised := trustFencedAt(t, capability, capability.GetProduction().GetAuthorityEpoch()+1)
+
+	var paused atomic.Bool
+	var prepares atomic.Int32
+	app := &refusingAppender{
+		RecordSpool: sp,
+		prepare: func([]byte) error {
+			prepares.Add(1)
+			return nil
+		},
+		append: func() error {
+			if paused.CompareAndSwap(false, true) {
+				trust.Store(raised)
+				return spool.ErrAdmissionPaused
+			}
+			return nil
+		},
+	}
+	pump := &edgeRelayPump{
+		addonID:             "ref-addon",
+		flushInterval:       time.Hour,
+		retryBackoffInitial: time.Millisecond,
+		retryBackoffMax:     time.Millisecond,
+		edgeTarget: func(time.Time) (edgeMetricsAppender, *edgev1.EdgeSignedCapabilityV1) {
+			return app, capability
+		},
+	}
+
+	frames := make(chan *addonpb.AddonRecordFrame, 1)
+	acks := make(chan uint64, 1)
+	frames <- &addonpb.AddonRecordFrame{Seq: 6, Payload: []byte("record")}
+	close(frames)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runEdgeRelay(ctx, pump, frames, acks, recordRelayStream(refTestOrigin, nil))
+	}()
+	require.Eventually(t, func() bool { return prepares.Load() >= 3 }, 5*time.Second, time.Millisecond,
+		"the relay stopped retrying the held record")
+	cancel()
+	<-done
+
+	require.True(t, paused.Load())
 	require.Empty(t, acks)
 	stored, err := sp.Unresolved()
 	require.NoError(t, err)
