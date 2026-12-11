@@ -42,6 +42,7 @@ var refTestOrigin = agentaddon.RecordRelayOrigin{AddonID: "ref-addon", Version: 
 type refusingAppender struct {
 	*RecordSpool
 	prepare func(raw []byte) error
+	sealed  func()
 	append  func() error
 }
 
@@ -51,7 +52,11 @@ func (a *refusingAppender) PrepareRecord(raw []byte) (*spool.AttributedAppend, e
 			return nil, err
 		}
 	}
-	return a.RecordSpool.PrepareRecord(raw)
+	prepared, err := a.RecordSpool.PrepareRecord(raw)
+	if err == nil && a.sealed != nil {
+		a.sealed()
+	}
+	return prepared, err
 }
 
 func (a *refusingAppender) AppendPrepared(flow string, prepared *spool.AttributedAppend) (spool.Receipt, error) {
@@ -315,62 +320,71 @@ func trustFencedAt(t *testing.T, capability *edgev1.EdgeSignedCapabilityV1, epoc
 	return loop.EdgeRecordTrustSnapshot()
 }
 
-// A sealed record whose append is paused is checked again against the trust
-// the agent holds when it retries. Here core raises the authority fence during
-// the backoff while the grant bytes stay the same: the record built under the
-// old epoch is neither spooled nor acked, and stays held for re-delivery.
-func TestAddonRecordRelayNeverAdmitsASealedRecordBelowANewFence(t *testing.T) {
-	sp := openTestEdgeSpool(t)
-	capability := addonRecordGrant(t, sp, uint64(edgerecord.MaxRecordBytes))
-	var trust atomic.Pointer[edgerecord.TrustSnapshot]
-	trust.Store(trustFencedAt(t, capability, capability.GetProduction().GetAuthorityEpoch()))
-	sp.SetTrustProvider(trust.Load)
-	raised := trustFencedAt(t, capability, capability.GetProduction().GetAuthorityEpoch()+1)
+// A record sealed under one trust snapshot is appended only while that
+// snapshot is still the one held. Here core raises the authority fence while
+// the grant bytes stay the same, either while the record is being sealed or
+// while a paused append backs off: the record sealed under the old epoch is
+// neither spooled nor acked, and the relay ends the stream so the add-on
+// re-delivers it.
+func TestAddonRecordRelayNeverAdmitsARecordSealedBelowANewFence(t *testing.T) {
+	for _, moment := range []string{"while sealing", "during backoff"} {
+		t.Run(moment, func(t *testing.T) {
+			sp := openTestEdgeSpool(t)
+			capability := addonRecordGrant(t, sp, uint64(edgerecord.MaxRecordBytes))
+			var trust atomic.Pointer[edgerecord.TrustSnapshot]
+			trust.Store(trustFencedAt(t, capability, capability.GetProduction().GetAuthorityEpoch()))
+			sp.SetTrustProvider(trust.Load)
+			raised := trustFencedAt(t, capability, capability.GetProduction().GetAuthorityEpoch()+1)
 
-	var paused atomic.Bool
-	var prepares atomic.Int32
-	app := &refusingAppender{
-		RecordSpool: sp,
-		prepare: func([]byte) error {
-			prepares.Add(1)
-			return nil
-		},
-		append: func() error {
-			if paused.CompareAndSwap(false, true) {
-				trust.Store(raised)
-				return spool.ErrAdmissionPaused
+			var fenced atomic.Bool
+			raise := func() bool {
+				if fenced.CompareAndSwap(false, true) {
+					trust.Store(raised)
+					return true
+				}
+				return false
 			}
-			return nil
-		},
-	}
-	pump := &edgeRelayPump{
-		addonID:             "ref-addon",
-		flushInterval:       time.Hour,
-		retryBackoffInitial: time.Millisecond,
-		retryBackoffMax:     time.Millisecond,
-		edgeTarget: func(time.Time) (edgeMetricsAppender, *edgev1.EdgeSignedCapabilityV1) {
-			return app, capability
-		},
-	}
+			app := &refusingAppender{RecordSpool: sp}
+			if moment == "while sealing" {
+				app.sealed = func() { raise() }
+			} else {
+				app.append = func() error {
+					if raise() {
+						return spool.ErrAdmissionPaused
+					}
+					return nil
+				}
+			}
+			pump := &edgeRelayPump{
+				addonID:             "ref-addon",
+				flushInterval:       time.Hour,
+				retryBackoffInitial: time.Millisecond,
+				retryBackoffMax:     time.Millisecond,
+				edgeTarget: func(time.Time) (edgeMetricsAppender, *edgev1.EdgeSignedCapabilityV1) {
+					return app, capability
+				},
+			}
 
-	frames := make(chan *addonpb.AddonRecordFrame, 1)
-	acks := make(chan uint64, 1)
-	frames <- &addonpb.AddonRecordFrame{Seq: 6, Payload: []byte("record")}
-	close(frames)
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		runEdgeRelay(ctx, pump, frames, acks, recordRelayStream(refTestOrigin, nil))
-	}()
-	require.Eventually(t, func() bool { return prepares.Load() >= 3 }, 5*time.Second, time.Millisecond,
-		"the relay stopped retrying the held record")
-	cancel()
-	<-done
+			frames := make(chan *addonpb.AddonRecordFrame, 1)
+			acks := make(chan uint64, 1)
+			frames <- &addonpb.AddonRecordFrame{Seq: 6, Payload: []byte("record")}
+			close(frames)
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				runEdgeRelay(t.Context(), pump, frames, acks, recordRelayStream(refTestOrigin, nil))
+			}()
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the relay kept the stream open for a record sealed below the fence")
+			}
 
-	require.True(t, paused.Load())
-	require.Empty(t, acks)
-	stored, err := sp.Unresolved()
-	require.NoError(t, err)
-	require.Empty(t, stored)
+			require.True(t, fenced.Load())
+			require.Empty(t, acks)
+			stored, err := sp.Unresolved()
+			require.NoError(t, err)
+			require.Empty(t, stored)
+		})
+	}
 }
