@@ -286,10 +286,21 @@ func stageAddonArtifactWithClient(
 		return "", err
 	}
 
-	if err := os.RemoveAll(versionDir); err != nil {
+	// A same-version replacement keeps the running bundle beside it until the
+	// activation commits, so a failed activation can put it back.
+	backupDir := addonVersionBackupDir(versionDir)
+	if err := os.RemoveAll(backupDir); err != nil {
+		return "", fmt.Errorf("clear addon version backup: %w", err)
+	}
+	if target, ok := readAddonCurrentTarget(addonDir); ok && target == filepath.Join(addonVersionsDir, version) {
+		if err := os.Rename(versionDir, backupDir); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return "", fmt.Errorf("set aside addon version dir: %w", err)
+		}
+	} else if err := os.RemoveAll(versionDir); err != nil {
 		return "", fmt.Errorf("replace addon version dir: %w", err)
 	}
 	if err := os.Rename(stageDir, versionDir); err != nil {
+		_ = os.Rename(backupDir, versionDir)
 		return "", fmt.Errorf("publish addon version dir: %w", err)
 	}
 
@@ -1084,6 +1095,10 @@ func rollbackAddonCurrent(root, addonID, priorTarget string) error {
 		return nil
 	}
 
+	if err := restoreAddonVersionBackup(addonDir, priorTarget); err != nil {
+		return err
+	}
+
 	// Refuse to restore a symlink to a version directory that is gone, which would
 	// leave `current` dangling. priorTarget is a trusted value previously read from
 	// our own symlink, but verify the directory is still present before re-pointing.
@@ -1096,6 +1111,48 @@ func rollbackAddonCurrent(root, addonID, priorTarget string) error {
 	}
 
 	return nil
+}
+
+func addonVersionBackupDir(versionDir string) string {
+	return filepath.Join(filepath.Dir(versionDir), ".rollback-"+filepath.Base(versionDir))
+}
+
+// restoreAddonVersionBackup puts back the bundle a same-version replacement set
+// aside. A backup left by a replacement under another version is discarded.
+func restoreAddonVersionBackup(addonDir, priorTarget string) error {
+	priorDir := filepath.Join(addonDir, priorTarget)
+	backupDir := addonVersionBackupDir(priorDir)
+	if _, err := os.Lstat(backupDir); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return fmt.Errorf("inspect addon version backup: %w", err)
+	}
+	if target, _ := readAddonCurrentTarget(addonDir); target != priorTarget {
+		if err := os.RemoveAll(backupDir); err != nil {
+			return fmt.Errorf("discard addon version backup: %w", err)
+		}
+		return nil
+	}
+	if err := os.RemoveAll(priorDir); err != nil {
+		return fmt.Errorf("remove replacement addon version dir: %w", err)
+	}
+	if err := os.Rename(backupDir, priorDir); err != nil {
+		return fmt.Errorf("restore addon version backup: %w", err)
+	}
+	return nil
+}
+
+// discardAddonVersionBackup drops the bundle a same-version replacement set
+// aside once the replacement is committed.
+func discardAddonVersionBackup(runtimeRoot string, a *proto.AddonAssignmentConfig) {
+	addonID := strings.TrimSpace(a.GetAddonId())
+	wantSHA := strings.ToLower(strings.TrimSpace(a.GetArtifactSha256()))
+	version := addonStagedVersion(a, wantSHA)
+	if wantSHA == "" || !safeAddonSegment(addonID) || !safeAddonSegment(version) {
+		return
+	}
+	versionDir := filepath.Join(resolveAddonArtifactRoot(runtimeRoot), addonID, addonVersionsDir, version)
+	_ = os.RemoveAll(addonVersionBackupDir(versionDir))
 }
 
 // addonLocalOverridePath returns the path to the local add-on override file within

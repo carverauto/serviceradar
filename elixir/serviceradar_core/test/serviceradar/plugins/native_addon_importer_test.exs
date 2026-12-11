@@ -231,12 +231,10 @@ defmodule ServiceRadar.Plugins.NativeAddonImporterTest do
       signature_digest: signature_digest(signature)
     }
 
-    manifest = put_in(manifest(), ["requires", "devices"], nil)
-
     assert {:error, {:invalid_devices, nil}} =
              Importer.import_entry(
-               manifest,
-               %{"addon_id" => "netprobe", "version" => "0.1.0"},
+               device_manifest(nil),
+               %{"addon_id" => "ref-addon", "version" => "0.1.0"},
                [artifact],
                public_key: pub,
                mirror: fn _os, _arch, _bytes ->
@@ -244,6 +242,28 @@ defmodule ServiceRadar.Plugins.NativeAddonImporterTest do
                end,
                actor: %{}
              )
+  end
+
+  defp device_manifest(devices) do
+    %{
+      "id" => "ref-addon",
+      "name" => "Reference add-on",
+      "version" => "0.1.0",
+      "kind" => "native",
+      "delivery" => "pushed-artifact",
+      "supervision" => "systemd-service",
+      "requires" => %{"platforms" => ["linux"], "devices" => devices},
+      "exec" => %{"binary" => "ref-addon"},
+      "signal_schemas" => [
+        %{
+          "id" => "example.ref-addon.sample",
+          "version" => "1.0.0",
+          "signal_type" => "event",
+          "payload_kind" => "ocsf_event",
+          "payload_schema" => "schemas/sample.schema.json"
+        }
+      ]
+    }
   end
 
   describe "package_attrs/4" do
@@ -352,8 +372,9 @@ defmodule ServiceRadar.Plugins.NativeAddonImporterTest do
     end
 
     test "keeps declared devices as absolute paths" do
-      m = put_in(manifest(), ["requires", "devices"], ["/dev/tpmrm0", "/run/pcscd/pcscd.comm"])
-      assert {:ok, attrs} = Importer.package_attrs(m, %{}, %{})
+      m = device_manifest(["/dev/tpmrm0", "/run/pcscd/pcscd.comm"])
+      entry = %{"addon_id" => "ref-addon", "version" => "0.1.0"}
+      assert {:ok, attrs} = Importer.package_attrs(m, entry, %{})
       assert attrs.requires["devices"] == ["/dev/tpmrm0", "/run/pcscd/pcscd.comm"]
     end
 
@@ -366,9 +387,10 @@ defmodule ServiceRadar.Plugins.NativeAddonImporterTest do
             [""],
             ["/dev/tpmrm0", "/dev/tpmrm0"]
           ] do
-        m = put_in(manifest(), ["requires", "devices"], devices)
+        entry = %{"addon_id" => "ref-addon", "version" => "0.1.0"}
 
-        assert {:error, {:invalid_devices, ^devices}} = Importer.package_attrs(m, %{}, %{}),
+        assert {:error, {:invalid_devices, ^devices}} =
+                 Importer.package_attrs(device_manifest(devices), entry, %{}),
                "accepted devices #{inspect(devices)}"
       end
     end

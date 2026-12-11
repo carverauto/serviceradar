@@ -23,6 +23,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -985,5 +986,73 @@ func TestApplySystemdAddonHoldsACircuitOpenUnitUntilTheAssignmentChanges(t *test
 	}
 	if deliveries != 1 || installs != 1 {
 		t.Fatalf("deliveries = %d, installs = %d; a changed assignment must reinstall the unit", deliveries, installs)
+	}
+}
+
+// A failed same-version replacement puts the installed bundle back, so a
+// restarted agent still discovers every installed unit and a later disable
+// uninstalls all of them.
+func TestFailedSameVersionReplacementKeepsInstalledUnitsForTeardown(t *testing.T) {
+	runtimeRoot := t.TempDir()
+	root := resolveAddonArtifactRoot(runtimeRoot)
+	const (
+		mainUnit = "serviceradar-ref.timer"
+		auxUnit  = "serviceradar-ref.service"
+	)
+	activate := func(pl *PushLoop, files map[string][]byte, install installUnitsFn) addonDeliveryDisposition {
+		t.Helper()
+		bundle := makeAddonTarGz(t, files)
+		a := &proto.AddonAssignmentConfig{
+			AddonId:           "ref",
+			Version:           "1.0.0",
+			ArtifactSignature: "sig",
+			ArtifactObjectKey: "addons/ref/1.0.0",
+			ArtifactSha256:    sha256Hex(bundle),
+			BinaryPath:        "/usr/local/lib/serviceradar/bin/serviceradar-ref",
+		}
+		store := &fakeObjectStore{data: map[string][]byte{a.GetArtifactObjectKey(): bundle}}
+		return pl.applySystemdAddonAtRoot(
+			context.Background(), a, addonDeliveryPushedArtifact, addonSupervisionSystemdTimer, time.Now(), runtimeRoot,
+			func(context.Context, *proto.AddonAssignmentConfig, string) bool { return false },
+			func(context.Context, *proto.AddonAssignmentConfig, string, time.Time) (string, addonDeliveryDisposition, error) {
+				unsigned := gproto.Clone(a).(*proto.AddonAssignmentConfig)
+				unsigned.ArtifactSignature = ""
+				if _, err := stageAddonArtifact(context.Background(), store, root, unsigned, ""); err != nil {
+					return "", addonDeliveryPermanentFailure, err
+				}
+				return "", addonDeliverySucceeded, nil
+			},
+			install,
+		)
+	}
+	binary := []byte("#!/bin/sh\nexit 0\n")
+
+	first := newSystemdAddonPushLoop(t)
+	if got := activate(first, map[string][]byte{
+		"serviceradar-ref": binary,
+		mainUnit:           []byte("[Timer]\nOnCalendar=hourly\n"),
+		auxUnit:            []byte("[Service]\nExecStart=/bin/true\n"),
+	}, func(context.Context, AddonSystemdInstallRequest) error { return nil }); got != addonDeliverySucceeded {
+		t.Fatalf("first activation = %v, want success", got)
+	}
+	if got := activate(first, map[string][]byte{
+		"serviceradar-ref": binary,
+		mainUnit:           []byte("[Timer]\nOnCalendar=daily\n"),
+	}, func(context.Context, AddonSystemdInstallRequest) error { return errTestUpdaterFailed }); got == addonDeliverySucceeded {
+		t.Fatal("replacement activation succeeded despite the failed install")
+	}
+
+	restarted := newSystemdAddonPushLoop(t)
+	restarted.rehydrateSystemdAddonsFromRoot(root)
+	var uninstalled []string
+	restarted.uninstallSystemdAddonUnits = func(_ context.Context, units []string) error {
+		uninstalled = append(uninstalled, units...)
+		return nil
+	}
+	restarted.reconcileSystemdAddons(context.Background(), map[string]bool{})
+
+	slices.Sort(uninstalled)
+	if want := []string{auxUnit, mainUnit}; !slices.Equal(uninstalled, want) {
+		t.Fatalf("units uninstalled after restart = %v, want %v", uninstalled, want)
 	}
 }

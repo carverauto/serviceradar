@@ -683,9 +683,20 @@ func TestSameVersionRestagingDropsRemovedUnits(t *testing.T) {
 // installed binary and its device grant.
 func TestFailedSameVersionActivationRestoresBinaryAndGrant(t *testing.T) {
 	fixture := newDeviceInstallFixture(t, "tss")
-	failRestart := filepath.Join(t.TempDir(), "fail-restart")
-	systemctl := filepath.Join(t.TempDir(), "systemctl")
-	script := "#!/bin/sh\ncase \"$1\" in\n  restart) [ -e '" + failRestart + "' ] && exit 1 ;;\n  show) printf 'ActiveState=active\\nSubState=running\\nResult=success\\n' ;;\nesac\nexit 0\n"
+	scratch := t.TempDir()
+	failRestart := filepath.Join(scratch, "fail-restart")
+	observedBinary := filepath.Join(scratch, "observed-binary")
+	observedGrant := filepath.Join(scratch, "observed-grant")
+	currentBinary := filepath.Join(fixture.root, "privileged", "ref", addonCurrentLink, "serviceradar-ref")
+	dropIn := filepath.Join(fixture.unitDir, testDeviceUnit+".d", systemdDeviceDropInFileName)
+	systemctl := filepath.Join(scratch, "systemctl")
+	script := "#!/bin/sh\ncase \"$1\" in\n" +
+		"  restart) if [ -e '" + failRestart + "' ]; then\n" +
+		"    cp '" + currentBinary + "' '" + observedBinary + "'\n" +
+		"    if [ -e '" + dropIn + "' ]; then echo present; else echo absent; fi > '" + observedGrant + "'\n" +
+		"    echo 'fixture refused restart' >&2; exit 42\n" +
+		"  fi ;;\n" +
+		"  show) printf 'ActiveState=active\\nSubState=running\\nResult=success\\n' ;;\nesac\nexit 0\n"
 	if err := os.WriteFile(systemctl, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -719,11 +730,18 @@ func TestFailedSameVersionActivationRestoresBinaryAndGrant(t *testing.T) {
 	if err := os.WriteFile(failRestart, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := install("#!/bin/sh\necho replacement\n"); err == nil {
-		t.Fatal("replacement succeeded despite a failing restart")
+	const replacement = "#!/bin/sh\necho replacement\n"
+	if err := install(replacement); err == nil || !strings.Contains(err.Error(), "fixture refused restart") {
+		t.Fatalf("replacement = %v, want the restart refusal", err)
+	}
+	if got, err := os.ReadFile(observedBinary); err != nil || string(got) != replacement {
+		t.Fatalf("binary at restart = %q (%v), want the replacement", got, err)
+	}
+	if got, err := os.ReadFile(observedGrant); err != nil || strings.TrimSpace(string(got)) != "absent" {
+		t.Fatalf("device grant at restart = %q (%v), want it withdrawn", got, err)
 	}
 
-	got, err := os.ReadFile(filepath.Join(fixture.root, "privileged", "ref", addonCurrentLink, "serviceradar-ref"))
+	got, err := os.ReadFile(currentBinary)
 	if err != nil {
 		t.Fatal(err)
 	}

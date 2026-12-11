@@ -122,7 +122,9 @@ Implementation details:
   during installs, which is not done here. A same-version replacement keeps the installed version directory aside until the install commits
   and restores it on any later failure (drop-in, reload, activation). The agent likewise stages
   every artifact into a fresh directory, so a same-version bundle that drops a unit is not
-  offered that unit again. A
+  offered that unit again. The running version's staged directory is kept beside it until the
+  install commits and put back when activation fails, so a restarted agent still discovers, and a
+  later disable still removes, every unit that remains installed. A
   refused reinstall of the running version keeps its running status and reports the outstanding
   apply failure until reconciliation clears it.
 - Refusals are permanent install errors: the agent records them and does not retry until the

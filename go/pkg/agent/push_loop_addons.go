@@ -672,6 +672,7 @@ func (p *PushLoop) buildSidecarAddonSpec(
 
 		return cached, true, disposition
 	}
+	discardAddonVersionBackup("", a)
 
 	if binaryPath == "" {
 		p.logger.Warn().
@@ -1127,6 +1128,7 @@ func (p *PushLoop) reconcileStagedSystemdUnits(
 		rollback("failed to install systemd add-on units; rolled back", err)
 		return err
 	}
+	discardAddonVersionBackup(runtimeRoot, a)
 	_ = os.Remove(req.StateSnapshotPath)
 
 	if wantSHA := strings.ToLower(strings.TrimSpace(a.GetArtifactSha256())); wantSHA != "" {
@@ -1263,6 +1265,7 @@ func (p *PushLoop) applyEphemeralAddon(
 
 		return disposition
 	}
+	discardAddonVersionBackup("", a)
 
 	if resolved == "" {
 		p.logger.Warn().
