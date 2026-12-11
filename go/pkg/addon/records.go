@@ -99,7 +99,9 @@ type RecordRelaySource interface {
 
 // RecordRelayClient is implemented by client-side adapters that drive a remote
 // add-on's record relay. The caller acks a watermark only after every record up
-// to it is in the edge spool, and closes acks when it stops acking.
+// to it is in the edge spool, and closes acks when it stops acking. After a
+// transport send failure, the adapter discards local watermarks while the caller
+// finishes consuming frames.
 type RecordRelayClient interface {
 	RelayRecords(ctx context.Context) (frames <-chan *addonpb.AddonRecordFrame, acks chan<- uint64, err error)
 }
@@ -115,6 +117,9 @@ type RecordReturnSink interface {
 // RecordReturnClient is implemented by client-side adapters that deliver returns
 // to a remote add-on. The caller sends frames and reads the acked return_ids; it
 // confirms a return upstream only after its return_id is acked.
+// Ack channel closure signals the end of delivery. The adapter can still consume
+// and discard frames after disconnect until the caller closes frames or cancels
+// ctx.
 type RecordReturnClient interface {
 	StreamRecordReturns(ctx context.Context) (frames chan<- *addonpb.RecordReturnFrame, acks <-chan string, err error)
 }

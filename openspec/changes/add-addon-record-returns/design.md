@@ -24,12 +24,10 @@ so the pair of agent ID and instance names exactly one running add-on.
   as a control-channel message. It acks the stream message only after the agent confirms
   delivery to the add-on. If the agent is offline, the return waits in the stream until the
   agent reconnects or `max_age` expires.
-- **Agent to add-on.** `StreamRecordReturns(stream RecordReturnFrame) returns (stream
-  RecordReturnAck)`. The agent is the client and the producer, as with `StreamMetricFeed`, so
-  frames travel on the request stream. (An earlier draft of this decision had the two message
-  types the other way round, which would have made the add-on the producer.) A frame carries
-  `return_id` (the `Nats-Msg-Id`), `addon_id`, `instance` and the payload bytes. The add-on acks
-  by `return_id`.
+- **Agent to add-on.** The agent is the client and the producer, as with `StreamMetricFeed`, so
+  frames travel on the request stream. The
+  [add-on protobuf contract](../../../proto/agent/addon/v1/addon.proto) defines the
+  `StreamRecordReturns` frames and acknowledgements.
 - **Bounds.** A return payload is at most 64 KiB. The agent keeps at most a fixed number of
   unacked returns per add-on instance; past that it stops pulling from core, which leaves the
   backlog in the stream. Returns never share a queue with relayed records or media digests, so a
