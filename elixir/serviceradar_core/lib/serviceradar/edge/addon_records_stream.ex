@@ -126,8 +126,7 @@ defmodule ServiceRadar.Edge.AddonRecordsStream do
   end
 
   # A single-node server refuses replicas; the stream is created with one instead.
-  defp create_failed(request, %{"num_replicas" => replicas} = shape, error)
-       when replicas > 1 do
+  defp create_failed(request, %{"num_replicas" => replicas} = shape, error) when replicas > 1 do
     if JetstreamConsumer.non_clustered_replicas_error?(error),
       do: create(request, Map.put(shape, "num_replicas", 1)),
       else: {:error, error}
