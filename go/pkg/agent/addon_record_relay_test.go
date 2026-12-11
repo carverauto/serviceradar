@@ -190,24 +190,22 @@ func TestAddonRecordRelayHoldsARecordTheGrantCannotCarry(t *testing.T) {
 	require.Equal(t, uint64(3), bodies[0].GetSeq())
 }
 
-// An assigned sidecar's records carry the control-plane assignment ID core
-// delivered as their instance, also when a local override pins only its
-// binary; only an add-on core sent none for (a required add-on, or an older
-// core) falls back to its add-on ID.
+// An assigned sidecar's record relay gets the control-plane assignment ID core
+// delivered, also when a local override pins only its binary; with none (a
+// required add-on, or an older core) it is empty and the relay falls back to
+// the add-on ID. Artifact uploads keep the add-on ID as their scope either
+// way, so their storage keys do not move.
 func TestSidecarSpecCarriesTheDeliveredAssignment(t *testing.T) {
 	const assignmentID = "0190f3b2-7c1e-7a5d-9b3e-2f6a8c4d1e0f"
-	cases := map[string]struct{ delivered, want string }{
-		"assigned":   {delivered: assignmentID, want: assignmentID},
-		"unassigned": {delivered: "", want: "ref-addon"},
-	}
-	for name, tc := range cases {
+	cases := map[string]string{"assigned": assignmentID, "unassigned": ""}
+	for name, deliveredID := range cases {
 		t.Run(name, func(t *testing.T) {
 			delivered := &proto.AddonAssignmentConfig{
 				AddonId:      "ref-addon",
 				Version:      "1.4.0",
 				BinaryPath:   "/opt/ref-addon/bin/ref-addon",
 				Delivery:     "os_package",
-				AssignmentId: tc.delivered,
+				AssignmentId: deliveredID,
 			}
 			override := filepath.Join(t.TempDir(), addonLocalOverrideFile)
 			require.NoError(t, os.WriteFile(override,
@@ -220,7 +218,8 @@ func TestSidecarSpecCarriesTheDeliveredAssignment(t *testing.T) {
 				pl := &PushLoop{logger: logger.NewTestLogger()}
 				spec, ok, _ := pl.buildSidecarAddonSpec(t.Context(), a, a.GetDelivery(), time.Now())
 				require.True(t, ok, via)
-				require.Equal(t, tc.want, spec.AssignmentID, via)
+				require.Equal(t, deliveredID, spec.RecordInstance, via)
+				require.Equal(t, "ref-addon", spec.AssignmentID, via)
 			}
 		})
 	}
@@ -263,4 +262,40 @@ func TestAddonRecordRelaySpoolsTheRecordsPulledBeforeTheStreamEnded(t *testing.T
 	})
 	require.Len(t, bodies, 1)
 	require.Equal(t, uint64(4), bodies[0].GetSeq())
+}
+
+// A record pulled under a grant the agent stops holding before the record is
+// sealed is neither spooled nor acked, even though the spool would still
+// accept the grant's signature: the relay ends the stream so the add-on
+// re-delivers it under whatever grant is held then.
+func TestAddonRecordRelayNeverSealsARecordWhoseGrantWasWithdrawn(t *testing.T) {
+	sp := openTestEdgeSpool(t)
+	now := time.Now()
+	capability := addonRelayCapability(t, edgerecord.AddonRecordContractID, edgerecord.AddonRecordContractVersion,
+		"serviceradar.agent.addon_record", now.Add(-time.Hour), now.Add(24*time.Hour), 1, uint64(edgerecord.MaxRecordBytes))
+	installTestCapability(t, sp, capability)
+
+	var lookups atomic.Int32
+	pump := &edgeRelayPump{
+		addonID:       "ref-addon",
+		flushInterval: time.Hour,
+		edgeTarget: func(time.Time) (edgeMetricsAppender, *edgev1.EdgeSignedCapabilityV1) {
+			if lookups.Add(1) == 1 {
+				return sp, capability
+			}
+			return sp, nil
+		},
+	}
+	origin := agentaddon.RecordRelayOrigin{AddonID: "ref-addon", Version: "1.4.0", Instance: "ref-addon"}
+
+	frames := make(chan *addonpb.AddonRecordFrame, 1)
+	acks := make(chan uint64, 1)
+	frames <- &addonpb.AddonRecordFrame{Seq: 7, Payload: []byte("record")}
+	close(frames)
+	runEdgeRelay(t.Context(), pump, frames, acks, recordRelayStream(origin, nil))
+
+	require.Empty(t, acks)
+	stored, err := sp.Unresolved()
+	require.NoError(t, err)
+	require.Empty(t, stored)
 }

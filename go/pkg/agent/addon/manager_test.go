@@ -779,11 +779,11 @@ func TestManagerRestartsOnAssignmentChange(t *testing.T) {
 	t.Cleanup(func() { stopManager(t, mgr) })
 
 	spec := Spec{
-		ID:           "sample",
-		AssignmentID: "0190f3b2-7c1e-7a5d-9b3e-000000000001",
-		Version:      "0.1.0",
-		BinaryPath:   sampleAddonBin(),
-		ConfigJSON:   []byte("{}"),
+		ID:             "sample",
+		RecordInstance: "0190f3b2-7c1e-7a5d-9b3e-000000000001",
+		Version:        "0.1.0",
+		BinaryPath:     sampleAddonBin(),
+		ConfigJSON:     []byte("{}"),
 	}
 	if err := mgr.Apply(context.Background(), []Spec{spec}); err != nil {
 		t.Fatalf("apply first assignment: %v", err)
@@ -793,7 +793,7 @@ func TestManagerRestartsOnAssignmentChange(t *testing.T) {
 		t.Skip("go-plugin did not report a PID; cannot assert relaunch")
 	}
 
-	spec.AssignmentID = "0190f3b2-7c1e-7a5d-9b3e-000000000002"
+	spec.RecordInstance = "0190f3b2-7c1e-7a5d-9b3e-000000000002"
 	if err := mgr.Apply(context.Background(), []Spec{spec}); err != nil {
 		t.Fatalf("apply second assignment: %v", err)
 	}

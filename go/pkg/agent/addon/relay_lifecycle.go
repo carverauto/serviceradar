@@ -31,8 +31,8 @@ import (
 type RecordRelayOrigin struct {
 	AddonID string
 	Version string
-	// Instance is the add-on assignment ID on this agent, or AddonID when the
-	// add-on has no assignment.
+	// Instance is the add-on assignment ID on this agent (Spec.RecordInstance),
+	// or AddonID when the add-on has no assignment.
 	Instance string
 }
 
@@ -47,29 +47,31 @@ func (r *runner) relayLifecycles(ctx context.Context, spec Spec, ac coreaddon.Ad
 			}))
 		}
 	}
+	var identityErr error
 	if hasCapability(capabilities, coreaddon.CapabilityRecordRelayV1) && r.cfg.RecordRelayRunner != nil {
 		if client, ok := ac.(coreaddon.RecordRelayClient); ok {
-			origin := RecordRelayOrigin{AddonID: r.id, Version: spec.Version, Instance: spec.AssignmentID}
+			origin := RecordRelayOrigin{AddonID: r.id, Version: spec.Version, Instance: spec.RecordInstance}
 			if origin.Instance == "" {
 				origin.Instance = r.id
 			}
-			if r.setRecordRelayIdentity(origin) {
+			identityErr = edgerecord.ValidateAddonRecordIdentity(origin.AddonID, origin.Version, origin.Instance)
+			if identityErr == nil {
 				relays = append(relays, newRelayLifecycle(ctx, func(ctx context.Context) {
 					r.cfg.RecordRelayRunner(ctx, origin, client)
 				}))
 			}
 		}
 	}
+	r.reportRecordRelayIdentity(identityErr)
 	return relays
 }
 
-// setRecordRelayIdentity reports whether origin can stamp the records the
-// add-on relays. An identity no record can carry leaves the record relay
-// unstarted, so the records stay in the add-on's own spool, and is surfaced in
-// the add-on's status (and logged once) rather than held as if the grant were
-// too small.
-func (r *runner) setRecordRelayIdentity(origin RecordRelayOrigin) bool {
-	err := edgerecord.ValidateAddonRecordIdentity(origin.AddonID, origin.Version, origin.Instance)
+// reportRecordRelayIdentity records in the add-on's status (and logs once)
+// why this run's record relay was not started: an identity no record can
+// carry leaves the relay unstarted, so the records stay in the add-on's own
+// spool rather than being held as if the grant were too small. A run without
+// that refusal clears it.
+func (r *runner) reportRecordRelayIdentity(err error) {
 	relayErr := ""
 	if err != nil {
 		relayErr = fmt.Sprintf("record relay not started: %v", err)
@@ -84,7 +86,6 @@ func (r *runner) setRecordRelayIdentity(origin RecordRelayOrigin) bool {
 		r.cfg.Logger.Warn().Err(err).Str("addon", r.id).
 			Msg("Add-on record relay identity is invalid; not relaying its records")
 	}
-	return err == nil
 }
 
 // relayLifecycles ties an add-on's relay runner goroutines to its health

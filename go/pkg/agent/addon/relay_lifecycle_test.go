@@ -43,7 +43,7 @@ func TestRecordRelayRunsUnderTheAssignmentItServes(t *testing.T) {
 		want         *RecordRelayOrigin
 	}{
 		"assigned": {
-			spec:         Spec{ID: "ref-addon", Version: "1.4.0", AssignmentID: "asg-1"},
+			spec:         Spec{ID: "ref-addon", Version: "1.4.0", RecordInstance: "asg-1"},
 			capabilities: []string{coreaddon.CapabilityRecordRelayV1},
 			want:         &RecordRelayOrigin{AddonID: "ref-addon", Version: "1.4.0", Instance: "asg-1"},
 		},
@@ -53,7 +53,7 @@ func TestRecordRelayRunsUnderTheAssignmentItServes(t *testing.T) {
 			want:         &RecordRelayOrigin{AddonID: "ref-addon", Version: "1.4.0", Instance: "ref-addon"},
 		},
 		"capability not advertised": {
-			spec:         Spec{ID: "ref-addon", Version: "1.4.0", AssignmentID: "asg-1"},
+			spec:         Spec{ID: "ref-addon", Version: "1.4.0", RecordInstance: "asg-1"},
 			capabilities: []string{coreaddon.CapabilityOtlpRelayV1},
 		},
 	}
@@ -135,5 +135,25 @@ func TestRecordRelayDiagnosticIsReportedAlongsideOtherErrors(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Fatalf("last_error %q does not report %q", got, want)
 		}
+	}
+}
+
+// The unstarted-relay diagnostic describes the current run only: once the
+// add-on no longer advertises record-relay:v1, nothing reports a relay it
+// would not start.
+func TestRecordRelayDiagnosticClearsWhenTheCapabilityIsGone(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.RecordRelayRunner = func(context.Context, RecordRelayOrigin, coreaddon.RecordRelayClient) {}
+	spec := Spec{ID: "ref-addon", BinaryPath: "/opt/ref-addon/bin/ref-addon"}
+	r := newRunner(spec, cfg)
+
+	r.relayLifecycles(t.Context(), spec, recordRelayingAddon{&probeScriptAddon{}}, []string{coreaddon.CapabilityRecordRelayV1})
+	if got := ToProtoStatuses([]Status{r.snapshot()})[0].GetLastError(); !strings.Contains(got, "record relay not started") {
+		t.Fatalf("last_error %q does not report the unstarted record relay", got)
+	}
+
+	r.relayLifecycles(t.Context(), spec, recordRelayingAddon{&probeScriptAddon{}}, []string{coreaddon.CapabilityOtlpRelayV1})
+	if got := ToProtoStatuses([]Status{r.snapshot()})[0].GetLastError(); got != "" {
+		t.Fatalf("last_error %q still reports a record relay the add-on no longer advertises", got)
 	}
 }

@@ -23,6 +23,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync/atomic"
 	"time"
 
@@ -291,6 +292,8 @@ func (p *edgeRelayPump) recordEdgeDrop(reason edgeDropReason, count int, err err
 // cannot fix; a holdRefused pump abandons the stream unacked instead.
 var errEdgeRelayRebuild = errors.New("add-on relay record must be rebuilt")
 
+var errEdgeRelayGrantSuperseded = fmt.Errorf("%w: the grant it was built under is no longer held", errEdgeRelayRebuild)
+
 // flushWithRetry appends pending edge records, retrying with exponential
 // backoff until they are admitted or ctx ends. Frames are never dropped here:
 // on persistent refusal they stay pending and unacked, so the add-on's durable
@@ -347,13 +350,16 @@ func (p *edgeRelayPump) appendEdgeRelayParts(
 	spoolApp edgeMetricsAppender,
 	parts []edgeMetricsBuilt,
 ) ([]edgeMetricsBuilt, error) {
+	if p.holdRefused && p.grantSuperseded(&parts[0]) {
+		return parts, errEdgeRelayGrantSuperseded
+	}
 	if err := prepareMetricParts(spoolApp, parts); err != nil {
-		return parts, p.holdRefusal(err, &parts[0])
+		return parts, p.holdRefusal(err)
 	}
 	for i, part := range parts {
 		rows := int(part.record.GetProjectedRowCount())
 		if err := parts[i].prepared.append(spoolApp, part.record, nil); err != nil {
-			if err = p.holdRefusal(err, &parts[i]); errors.Is(err, errEdgeRelayRebuild) {
+			if err = p.holdRefusal(err); errors.Is(err, errEdgeRelayRebuild) {
 				return parts[i:], err
 			}
 			if permanentSpoolRefusal(err) || errors.Is(err, spool.ErrEventIDLength) {
@@ -366,22 +372,23 @@ func (p *edgeRelayPump) appendEdgeRelayParts(
 	return nil, nil
 }
 
-// holdRefusal marks, for a holdRefused pump, a refusal no retry of the same
-// record can fix: a permanent refusal, or any refusal of a record not yet
-// sealed whose grant is no longer the one currently held. A sealed record
-// keeps its bytes across ordinary storage retries.
-func (p *edgeRelayPump) holdRefusal(err error, refused *edgeMetricsBuilt) error {
+// holdRefusal marks, for a holdRefused pump, a permanent refusal: no retry of
+// the same record can fix it. A sealed record keeps its bytes across ordinary
+// storage retries.
+func (p *edgeRelayPump) holdRefusal(err error) error {
 	if !p.holdRefused {
 		return err
 	}
-	if permanentSpoolRefusal(err) || errors.Is(err, spool.ErrEventIDLength) || p.grantSuperseded(refused) {
+	if permanentSpoolRefusal(err) || errors.Is(err, spool.ErrEventIDLength) {
 		return errors.Join(errEdgeRelayRebuild, err)
 	}
 	return err
 }
 
 // grantSuperseded reports whether part is unsealed and was built under a grant
-// other than the one currently held.
+// other than the one currently held (or none is held). A holdRefused pump
+// checks it before every attempt to seal a record, so a record is never
+// sealed, spooled or acked under a grant the agent no longer holds.
 func (p *edgeRelayPump) grantSuperseded(part *edgeMetricsBuilt) bool {
 	if part.prepared.value != nil {
 		return false

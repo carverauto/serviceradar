@@ -84,6 +84,9 @@ type Spec struct {
 	// AssignmentID is the control-plane assignment identifier used to scope
 	// gateway-staged artifacts. When empty, ID is used as the assignment scope.
 	AssignmentID string
+	// RecordInstance is the control-plane assignment ID the record relay
+	// stamps on every record as the add-on instance. When empty, ID is used.
+	RecordInstance string
 	// ID is the stable add-on identifier (matches addon.yaml id).
 	ID string
 	// Version is the assigned add-on version (informational).

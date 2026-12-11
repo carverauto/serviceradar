@@ -148,7 +148,9 @@ client and the producer, as with `StreamMetricFeed`.
 - **Identity is the agent's.** The agent sets `addon_id`, `addon_version` and `instance` from the
   assignment it runs; the add-on supplies only `seq` and `payload`. `instance` is the control-plane
   assignment ID, which core delivers in `AddonAssignmentConfig.assignment_id`; it is the add-on ID
-  only when that field is empty (a required add-on with no assignment row, or an older core). A
+  only when that field is empty (a required add-on with no assignment row, or an older core). The
+  agent carries it only to the record relay; artifact uploads keep their existing add-on-scoped
+  storage keys. A
   changed assignment ID is a restart boundary for the add-on, so its relay never keeps the old
   instance. Records the old assignment had not had acked are then relayed under the new instance,
   so a consumer may see one record under both; delivery stays at-least-once and nothing is lost,
@@ -168,9 +170,9 @@ client and the producer, as with `StreamMetricFeed`.
   subsets of the edge payload's token rules, and core's grant for the contract allows a write of
   up to the edge record ceiling (512 KiB), well above a 256 KiB payload plus its identity. A hold
   therefore means a grant was issued below that bound, and the record is delivered once it is
-  corrected. The hold covers admission too: a record the spool permanently refuses, or one refused
-  before the spool sealed it while the grant it was built under is no longer the one held, is never
-  skipped or acked. The relay ends the stream unacked, and the add-on re-delivers the record, which
+  corrected. The hold covers admission too: a record the spool permanently refuses, or one whose
+  grant is no longer the one held when the relay is about to seal it, is never skipped, spooled or
+  acked. The relay ends the stream unacked, and the add-on re-delivers the record, which
   is rebuilt under the grant then held. Any other refusal is retried with backoff, and a sealed
   record keeps its bytes across those retries. When the add-on ends the stream, the records already
   pulled are still appended before the relay reconnects, so a stream that always ends after the

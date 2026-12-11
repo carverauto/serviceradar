@@ -660,22 +660,18 @@ func (p *PushLoop) buildSidecarAddonSpec(
 		return agentaddon.Spec{}, false, addonDeliverySucceeded
 	}
 
-	assignmentID := a.GetAssignmentId()
-	if assignmentID == "" {
-		assignmentID = a.GetAddonId()
-	}
-
 	spec := agentaddon.Spec{
-		AssignmentID: assignmentID,
-		ID:           a.GetAddonId(),
-		Version:      a.GetVersion(),
-		BinaryPath:   binaryPath,
-		Args:         a.GetArgs(),
-		ConfigJSON:   a.GetConfigJson(),
-		Capabilities: a.GetCapabilities(),
-		DownloadURL:  a.GetDownloadUrl(),
-		Resources:    addonResourcesFromProto(a.GetResources()),
-		StateDir:     addonStateDir("", a.GetAddonId()),
+		AssignmentID:   a.GetAddonId(),
+		RecordInstance: a.GetAssignmentId(),
+		ID:             a.GetAddonId(),
+		Version:        a.GetVersion(),
+		BinaryPath:     binaryPath,
+		Args:           a.GetArgs(),
+		ConfigJSON:     a.GetConfigJson(),
+		Capabilities:   a.GetCapabilities(),
+		DownloadURL:    a.GetDownloadUrl(),
+		Resources:      addonResourcesFromProto(a.GetResources()),
+		StateDir:       addonStateDir("", a.GetAddonId()),
 	}
 
 	// Cache the fully verified, freshly staged spec as last-known-good so a later

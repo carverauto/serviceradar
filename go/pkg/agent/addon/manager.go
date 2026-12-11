@@ -450,7 +450,7 @@ func (r *runner) needsRestart(spec Spec) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.spec.Version != spec.Version ||
-		r.spec.AssignmentID != spec.AssignmentID ||
+		r.spec.RecordInstance != spec.RecordInstance ||
 		r.spec.BinaryPath != spec.BinaryPath ||
 		!equalStrings(r.spec.Args, spec.Args) ||
 		!equalStrings(metricFeedSourcesFromConfig(r.spec.ConfigJSON), metricFeedSourcesFromConfig(spec.ConfigJSON))
