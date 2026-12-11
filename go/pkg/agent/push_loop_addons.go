@@ -1169,16 +1169,18 @@ func (p *PushLoop) reconcileStagedSystemdUnits(
 			return fmt.Errorf("clear addon systemd activation metadata: %w", err)
 		}
 	}
-	if err := writeAddonUnitInventory(root, a.GetAddonId(), pending); err != nil {
-		rollback("could not record the systemd units to install; not applied", err)
-		return err
+	req.beforeInvoke = func() error {
+		if err := writeAddonUnitInventory(root, a.GetAddonId(), pending); err != nil {
+			return err
+		}
+		p.rememberSystemdAddon(a.GetAddonId(), inventory)
+		return nil
 	}
-	p.rememberSystemdAddon(a.GetAddonId(), inventory)
 
 	if err := install(ctx, req); err != nil {
 		rollback("failed to install systemd add-on units; rolled back", err)
 		if IsPermanentAddonInstallError(err) {
-			if restoreErr := p.restoreSystemdAddonInventory(root, a.GetAddonId(), recorded.Owned); restoreErr != nil {
+			if restoreErr := p.restoreSystemdAddonInventory(root, a.GetAddonId(), recorded); restoreErr != nil {
 				return restoreErr
 			}
 		}
@@ -1242,15 +1244,17 @@ func (p *PushLoop) reconcileStagedSystemdUnits(
 	return nil
 }
 
-// restoreSystemdAddonInventory returns the installed-unit record to its owned
-// units after an install the updater refused without changing the host,
-// dropping the tentative ones. Until the record is written the wider inventory
-// stays tracked and the error is returned, so the transition is retried.
-func (p *PushLoop) restoreSystemdAddonInventory(root, id string, units []string) error {
-	if err := writeAddonInstalledUnits(root, id, units); err != nil {
+// restoreSystemdAddonInventory puts back the installed-unit record read before
+// an install the updater refused without changing the host, so only the
+// refused candidate's own tentative units are dropped. Until the record is
+// written the wider inventory stays tracked and the error is returned, so the
+// transition is retried.
+func (p *PushLoop) restoreSystemdAddonInventory(root, id string, recorded addonUnitInventory) error {
+	if err := writeAddonUnitInventory(root, id, recorded); err != nil {
 		p.logger.Warn().Err(err).Str("addon", id).Msg("Failed to restore the installed systemd units record")
 		return err
 	}
+	units := recorded.all()
 	if len(units) == 0 {
 		p.forgetSystemdAddon(id)
 		return nil

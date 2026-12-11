@@ -6,6 +6,7 @@ defmodule ServiceRadar.Plugins.AddonRequirements do
   """
 
   @addon_devices_capability "addon_devices"
+  @device_review_key "device_review_required"
 
   @doc """
   Agent capabilities a package needs that `actual_capabilities` lacks. A
@@ -72,6 +73,36 @@ defmodule ServiceRadar.Plugins.AddonRequirements do
       :error -> false
     end
   end
+
+  @doc """
+  Source metadata for a rebuild that replaces `replaced` in place under the same
+  package ID. Every assignment of that package receives the rebuild without
+  passing candidate selection again, so it is flagged for device review when it
+  declares a device the replaced revision did not, or when the replaced
+  revision was itself flagged and never approved. Otherwise the flag is absent.
+  """
+  @spec mark_in_place_device_review(map() | nil, map() | nil, map()) :: map()
+  def mark_in_place_device_review(metadata, requires, %{} = replaced) do
+    metadata = Map.delete(metadata || %{}, @device_review_key)
+
+    carried? =
+      Map.get(replaced, :status) != :approved and
+        device_review_required?(Map.get(replaced, :source_metadata))
+
+    if carried? or not devices_within?(requires, Map.get(replaced, :requires)) do
+      Map.put(metadata, @device_review_key, true)
+    else
+      metadata
+    end
+  end
+
+  @doc """
+  Whether package source metadata flags an in-place rebuild for device review,
+  which only an explicit approval may publish.
+  """
+  @spec device_review_required?(map() | nil) :: boolean()
+  def device_review_required?(%{} = metadata), do: Map.get(metadata, @device_review_key) == true
+  def device_review_required?(_metadata), do: false
 
   @doc """
   Whether `value` is a valid `requires.devices` list, as the manifest schema

@@ -1119,8 +1119,7 @@ const addonInstalledUnitsFile = "installed-systemd-units.json"
 
 // addonUnitInventory is the installed-unit record. Owned units were installed
 // by the updater, or are left to remove; tentative units were recorded before
-// an install whose outcome is not yet known. A record written before the
-// distinction existed is a plain list of owned units.
+// an install whose outcome is not yet known.
 type addonUnitInventory struct {
 	Owned     []string `json:"owned"`
 	Tentative []string `json:"tentative,omitempty"`
@@ -1144,10 +1143,6 @@ func readAddonUnitInventory(root, addonID string) (addonUnitInventory, error) {
 	}
 	if err != nil {
 		return addonUnitInventory{}, fmt.Errorf("read installed systemd units: %w", err)
-	}
-	var owned []string
-	if err := json.Unmarshal(data, &owned); err == nil {
-		return addonUnitInventory{Owned: owned}, nil
 	}
 	var inv addonUnitInventory
 	if err := json.Unmarshal(data, &inv); err != nil {

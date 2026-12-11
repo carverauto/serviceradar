@@ -19,6 +19,7 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonSyncDecisionTest do
   use ExUnit.Case, async: true
 
   alias ServiceRadar.Plugins.AddonPackage
+  alias ServiceRadar.Plugins.AddonRequirements
   alias ServiceRadar.Plugins.NativeAddonArtifactMirror
   alias ServiceRadarWebNG.Plugins.NativeAddonSync
 
@@ -260,17 +261,15 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonSyncDecisionTest do
         package(%{
           status: :staged,
           requires: %{"devices" => ["/dev/tpmrm0"]},
-          source_metadata: %{"device_review_required" => true}
+          source_metadata:
+            AddonRequirements.mark_in_place_device_review(%{}, %{"devices" => ["/dev/tpmrm0"]}, %{
+              status: :approved,
+              requires: %{}
+            })
         })
 
-      assert NativeAddonSync.device_review_required?(flagged)
       refute NativeAddonSync.id_auto_approvable?(flagged)
       refute NativeAddonSync.tracking_profile_auto_approves?(flagged)
-    end
-
-    test "an unflagged package does not require device review" do
-      refute NativeAddonSync.device_review_required?(package(%{source_metadata: %{}}))
-      refute NativeAddonSync.device_review_required?(package(%{source_metadata: nil}))
     end
   end
 

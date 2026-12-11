@@ -89,6 +89,62 @@ defmodule ServiceRadar.Plugins.AddonRequirementsTest do
     end
   end
 
+  describe "mark_in_place_device_review/3" do
+    @tpm %{"devices" => ["/dev/tpmrm0"]}
+    @source %{"bundle_digest" => "sha256:" <> String.duplicate("a", 64)}
+
+    test "a rebuild declaring a device its approved predecessor did not is flagged" do
+      marked =
+        AddonRequirements.mark_in_place_device_review(@source, @tpm, %{
+          status: :approved,
+          requires: %{}
+        })
+
+      assert AddonRequirements.device_review_required?(marked)
+      assert marked["bundle_digest"] == @source["bundle_digest"]
+    end
+
+    test "a rebuild within its approved predecessor's devices is not flagged" do
+      marked =
+        AddonRequirements.mark_in_place_device_review(@source, @tpm, %{
+          status: :approved,
+          requires: @tpm
+        })
+
+      refute AddonRequirements.device_review_required?(marked)
+      assert marked == @source
+    end
+
+    test "a flag on an unapproved predecessor carries to its rebuild" do
+      replaced = %{
+        status: :staged,
+        requires: @tpm,
+        source_metadata: %{"device_review_required" => true}
+      }
+
+      assert AddonRequirements.device_review_required?(
+               AddonRequirements.mark_in_place_device_review(@source, @tpm, replaced)
+             )
+    end
+
+    test "an explicitly approved flagged predecessor does not flag an unchanged rebuild" do
+      replaced = %{
+        status: :approved,
+        requires: @tpm,
+        source_metadata: %{"device_review_required" => true}
+      }
+
+      refute AddonRequirements.device_review_required?(
+               AddonRequirements.mark_in_place_device_review(@source, @tpm, replaced)
+             )
+    end
+
+    test "metadata without the flag does not require review" do
+      refute AddonRequirements.device_review_required?(%{})
+      refute AddonRequirements.device_review_required?(nil)
+    end
+  end
+
   test "rollout selection skips an agent that cannot receive a device grant" do
     package = %AddonPackage{
       addon_id: "ref-device",

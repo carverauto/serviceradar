@@ -207,6 +207,8 @@ type AddonSystemdInstallRequest struct {
 	Devices           []string             // allowlisted devices granted to Enable via a drop-in
 	RunTimerNow       bool                 // clear prior scan failure and queue the newly installed timer service
 	StateSnapshotPath string               // previous state config restored before re-enabling the prior unit
+
+	beforeInvoke func() error // runs after preflight, immediately before the updater is invoked
 }
 
 // validateAddonUnitName reports whether name is a safe single path segment naming a
@@ -1390,6 +1392,11 @@ func runSystemdInstallViaUpdater(ctx context.Context, req AddonSystemdInstallReq
 	}
 	if err := validateAgentUpdaterSupportsFlags(updaterPath, cmd.flags...); err != nil {
 		return fmt.Errorf("locate agent updater for systemd install: %w", err)
+	}
+	if req.beforeInvoke != nil {
+		if err := req.beforeInvoke(); err != nil {
+			return err
+		}
 	}
 
 	if err := runAgentUpdaterCommand(ctx, updaterPath, cmd.args...); err != nil {

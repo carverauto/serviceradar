@@ -546,8 +546,11 @@ func TestReconcileStagedSystemdUnitsRollsBackOnInstallFailure(t *testing.T) {
 
 	pl := newSystemdAddonPushLoop(t)
 	installAttempted := false
-	failingInstall := func(_ context.Context, _ AddonSystemdInstallRequest) error {
+	failingInstall := func(_ context.Context, req AddonSystemdInstallRequest) error {
 		installAttempted = true
+		if err := req.beforeInvoke(); err != nil {
+			return err
+		}
 		return errAgentUpdaterUnavailable
 	}
 
@@ -620,8 +623,8 @@ func TestRefusedFirstInstallTracksNoUnits(t *testing.T) {
 
 // A refused install whose record cannot be restored is not reported as a
 // permanent refusal: the candidate's units stay tracked and the transition is
-// retried. Once the record can be written, a second refusal records only the
-// units installed on the host, not the candidate's.
+// retried. The retried refusal cannot tell the earlier attempt's outcome from
+// the record, so it keeps those units recorded rather than forgetting them.
 func TestRefusedInstallRetriesUnwrittenInventory(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("directory permissions do not bind root")
@@ -631,7 +634,10 @@ func TestRefusedInstallRetriesUnwrittenInventory(t *testing.T) {
 	addonDir := filepath.Join(root, "ref")
 	pl := newSystemdAddonPushLoop(t)
 	readOnly := true
-	refuse := func(context.Context, AddonSystemdInstallRequest) error {
+	refuse := func(_ context.Context, req AddonSystemdInstallRequest) error {
+		if err := req.beforeInvoke(); err != nil {
+			return err
+		}
 		if readOnly {
 			if err := os.Chmod(addonDir, 0o555); err != nil {
 				t.Fatal(err)
@@ -656,35 +662,71 @@ func TestRefusedInstallRetriesUnwrittenInventory(t *testing.T) {
 	if err := pl.reconcileStagedSystemdUnits(context.Background(), assignment, addonSupervisionSystemdService, runtimeRoot, "", refuse); !errors.Is(err, ErrAgentUpdaterPermanentRefusal) {
 		t.Fatalf("retried reconcile = %v, want the refusal", err)
 	}
-	if units := pl.systemdAddonUnits("ref"); len(units) != 0 {
-		t.Fatalf("units tracked after the retried refusal = %v, want none", units)
+	want := []string{refServiceUnit}
+	if units := pl.systemdAddonUnits("ref"); !slices.Equal(units, want) {
+		t.Fatalf("units tracked after the retried refusal = %v, want %v", units, want)
 	}
-	if recorded, err := readAddonInstalledUnits(root, "ref"); err != nil || len(recorded) != 0 {
-		t.Fatalf("recorded units after the retried refusal = %v (%v), want none", recorded, err)
+	if recorded, err := readAddonUnitInventory(root, "ref"); err != nil || len(recorded.Owned) != 0 || !slices.Equal(recorded.Tentative, want) {
+		t.Fatalf("record after the retried refusal = %+v (%v), want %v tentative only", recorded, err, want)
 	}
 }
 
-// A refusal drops only the units recorded for the refused attempt: a unit the
-// updater installed earlier whose removal is still outstanding stays
-// recorded, and the candidate's unit is not adopted.
-func TestRefusalKeepsOwnedUnitsOnly(t *testing.T) {
+// A refusal drops only the refused candidate's own units: a unit the updater
+// installed earlier and one from an earlier attempt of unknown outcome stay
+// recorded across a restart, and the candidate's unit is not adopted.
+func TestRefusalKeepsEarlierUnits(t *testing.T) {
 	runtimeRoot := stageRefInstallation(t, refServiceUnit)
 	root := resolveAddonArtifactRoot(runtimeRoot)
-	if err := writeAddonInstalledUnits(root, "ref", []string{refTimerUnit}); err != nil {
+	if err := writeAddonUnitInventory(root, "ref", addonUnitInventory{
+		Owned: []string{refTimerUnit}, Tentative: []string{refWorkerUnit},
+	}); err != nil {
 		t.Fatal(err)
 	}
 	pl := newSystemdAddonPushLoop(t)
-	refuse := func(context.Context, AddonSystemdInstallRequest) error { return ErrAgentUpdaterPermanentRefusal }
+	refuse := func(_ context.Context, req AddonSystemdInstallRequest) error {
+		if err := req.beforeInvoke(); err != nil {
+			return err
+		}
+		return ErrAgentUpdaterPermanentRefusal
+	}
 	if err := pl.reconcileStagedSystemdUnits(context.Background(), &proto.AddonAssignmentConfig{AddonId: "ref", Version: "1.0.0"},
 		addonSupervisionSystemdService, runtimeRoot, "", refuse); !errors.Is(err, ErrAgentUpdaterPermanentRefusal) {
 		t.Fatalf("reconcile = %v, want the refusal", err)
 	}
-	want := []string{refTimerUnit}
-	if recorded, err := readAddonInstalledUnits(root, "ref"); err != nil || !slices.Equal(recorded, want) {
-		t.Fatalf("recorded units = %v (%v), want %v", recorded, err, want)
-	}
+	want := []string{refWorkerUnit, refTimerUnit}
 	if units := pl.systemdAddonUnits("ref"); !slices.Equal(units, want) {
 		t.Fatalf("tracked units = %v, want %v", units, want)
+	}
+	restarted := newSystemdAddonPushLoop(t)
+	if failures, err := restarted.rehydrateSystemdAddonsFromRoot(root); failures != nil || err != nil {
+		t.Fatalf("rehydration after restart = %v, %v", failures, err)
+	}
+	if units := restarted.systemdAddonUnits("ref"); !slices.Equal(units, want) {
+		t.Fatalf("units tracked after a restart = %v, want %v", units, want)
+	}
+}
+
+// An install that fails before the updater is invoked changed nothing on the
+// host, so the candidate's units are neither recorded nor tracked and a later
+// disable cannot tear down a same-named unit the add-on never installed.
+func TestPreflightFailureRecordsNoUnits(t *testing.T) {
+	runtimeRoot := stageRefInstallation(t, refServiceUnit)
+	root := resolveAddonArtifactRoot(runtimeRoot)
+	unitDir := t.TempDir()
+	missingUpdater := filepath.Join(t.TempDir(), "agent-updater")
+	install := func(ctx context.Context, req AddonSystemdInstallRequest) error {
+		return runSystemdInstallViaUpdater(ctx, req, unitDir, missingUpdater)
+	}
+	pl := newSystemdAddonPushLoop(t)
+	if err := pl.reconcileStagedSystemdUnits(context.Background(), &proto.AddonAssignmentConfig{AddonId: "ref", Version: "1.0.0"},
+		addonSupervisionSystemdService, runtimeRoot, "", install); err == nil {
+		t.Fatal("reconcile succeeded without an updater")
+	}
+	if units := pl.systemdAddonUnits("ref"); len(units) != 0 {
+		t.Fatalf("units tracked after a preflight failure = %v, want none", units)
+	}
+	if recorded, err := readAddonInstalledUnits(root, "ref"); err != nil || len(recorded) != 0 {
+		t.Fatalf("recorded units after a preflight failure = %v (%v), want none", recorded, err)
 	}
 }
 

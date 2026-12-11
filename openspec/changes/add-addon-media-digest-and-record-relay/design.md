@@ -173,16 +173,19 @@ Implementation details:
   every drop-in already on the host loaded, and refuses the install permanently unless it is the
   bundled service it would grant. A timer that grants no device is not checked.
 - The installed-unit record marks each unit owned (installed by the updater, or still to be
-  removed) or tentative (recorded before an install whose outcome is not yet known). A record
-  written before the distinction existed is read as owned units. A successful install makes its
-  units owned; a permanent refusal drops the tentative units and keeps every owned unit,
-  including one whose removal is still outstanding. Ownership is never inferred from a unit
-  file being present on the host, so a refused install never adopts a host service.
+  removed) or tentative (an install of unknown outcome). A candidate's units are recorded
+  tentative only after the updater preflight succeeds, immediately before the updater runs, so
+  an install that fails before then records nothing. A successful install makes its units
+  owned; a permanent refusal puts back the record read before that attempt, dropping only the
+  refused candidate's own new entries and keeping owned units and tentative units of earlier
+  attempts, across restarts, until a successful install or a teardown resolves them. Ownership
+  is never inferred from a unit file being present on the host.
 - An in-place rebuild under an existing package ID that declares a device the revision it
   replaces did not (or replaces a revision itself awaiting that review) is flagged for device
-  review and published only by an explicit approval: every assignment of that package would
-  receive it without passing candidate selection again, so neither approval by add-on ID nor a
-  tracking profile may approve it.
+  review in the same update that stores its new requirements, and published only by an
+  explicit approval: every assignment of that package would receive it without passing
+  candidate selection again, so neither approval by add-on ID nor a tracking profile may
+  approve it.
 - A paused rollout whose only newer candidate is blocked, such as by a device expansion beyond
   the stable baseline, is not replaced; its own recovery continues as if no candidate existed.
 - A manual single-agent assignment is accepted only for an agent the preview resolves and finds

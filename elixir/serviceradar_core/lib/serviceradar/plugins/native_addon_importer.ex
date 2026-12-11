@@ -201,6 +201,17 @@ defmodule ServiceRadar.Plugins.NativeAddonImporter do
         {:error, source_conflict(package, attrs, :oci_source_mismatch)}
 
       true ->
+        attrs =
+          Map.put(
+            attrs,
+            :source_metadata,
+            AddonRequirements.mark_in_place_device_review(
+              attrs[:source_metadata],
+              attrs[:requires],
+              package
+            )
+          )
+
         with {:ok, updated} <-
                package
                |> Ash.Changeset.for_update(:reimport, Map.drop(attrs, [:addon_id, :version]),
