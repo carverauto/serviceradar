@@ -660,6 +660,7 @@ func TestSameVersionRestagingDropsRemovedUnits(t *testing.T) {
 			ArtifactSha256:    sha256Hex(payload),
 			BinaryPath:        "/opt/serviceradar/addons/ref/serviceradar-ref",
 			DownloadUrl:       srv.URL,
+			Supervision:       addonSupervisionSystemdService,
 		}
 		if _, err := stageAddonArtifactWithClient(context.Background(), nil, srv.Client(), root, a, ""); err != nil {
 			t.Fatalf("stage: %v", err)

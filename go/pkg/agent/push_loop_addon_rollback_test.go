@@ -568,8 +568,26 @@ func TestReconcileStagedSystemdUnitsRollsBackOnInstallFailure(t *testing.T) {
 	if got := currentAddonTarget(t, runtimeRoot, id); got != prior {
 		t.Fatalf("current = %q, want rollback to %q", got, prior)
 	}
-	if units := pl.systemdAddonUnits(id); len(units) != 0 {
-		t.Fatalf("expected no remembered units after a rolled-back install, got %v", units)
+	if units := pl.systemdAddonUnits(id); !slices.Equal(units, []string{netprobeTestUnit}) {
+		t.Fatalf("units tracked after an install of unknown outcome = %v, want %v", units, []string{netprobeTestUnit})
+	}
+}
+
+// An install the updater refuses permanently changes nothing on the host, so
+// the add-on's units are not tracked as installed.
+func TestRefusedFirstInstallTracksNoUnits(t *testing.T) {
+	runtimeRoot := stageSystemdAddonFixture(t, map[string][]string{"1.1.0": {netprobeTestUnit}})
+	pl := newSystemdAddonPushLoop(t)
+	refuse := func(context.Context, AddonSystemdInstallRequest) error { return ErrAgentUpdaterPermanentRefusal }
+	if err := pl.reconcileStagedSystemdUnits(context.Background(), &proto.AddonAssignmentConfig{AddonId: netprobeTestAddonID},
+		addonSupervisionSystemdService, runtimeRoot, "", refuse); !errors.Is(err, ErrAgentUpdaterPermanentRefusal) {
+		t.Fatalf("reconcile = %v, want the refusal", err)
+	}
+	if units := pl.systemdAddonUnits(netprobeTestAddonID); len(units) != 0 {
+		t.Fatalf("units tracked after a refused install = %v, want none", units)
+	}
+	if _, err := os.Stat(addonInstalledUnitsPath(resolveAddonArtifactRoot(runtimeRoot), netprobeTestAddonID)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("installed-unit record after a refused install: %v", err)
 	}
 }
 
@@ -1178,5 +1196,92 @@ func TestFailedStaleUnitCleanupKeepsTheUnitTracked(t *testing.T) {
 				t.Fatalf("units uninstalled on disable = %v, want %v", got, want)
 			}
 		})
+	}
+}
+
+// An add-on installed by an agent that predates the installed-unit record
+// keeps its units tracked across an upgrade: a restart after the first
+// replacement is staged, but before it is installed, still tears down the
+// service the replacement renamed.
+func TestUpgradeFromAgentWithoutUnitRecordKeepsInstalledUnits(t *testing.T) {
+	runtimeRoot := t.TempDir()
+	root := resolveAddonArtifactRoot(runtimeRoot)
+	addonDir := filepath.Join(root, "ref")
+	installedDir := filepath.Join(addonDir, addonVersionsDir, "1.0.0")
+	if err := os.MkdirAll(installedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, unit := range []string{refTimerUnit, refServiceUnit} {
+		if err := os.WriteFile(filepath.Join(installedDir, unit), []byte("[Unit]\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := switchAddonCurrentSymlink(addonDir, filepath.Join(addonVersionsDir, "1.0.0")); err != nil {
+		t.Fatal(err)
+	}
+
+	bundle := makeAddonTarGz(t, map[string][]byte{
+		"serviceradar-ref": refAddonBinary,
+		refTimerUnit:       []byte("[Timer]\nOnCalendar=daily\n"),
+		refWorkerUnit:      []byte("[Service]\nExecStart=/bin/true\n"),
+	})
+	a := &proto.AddonAssignmentConfig{
+		AddonId:           "ref",
+		Version:           "1.0.0",
+		ArtifactSignature: "sig",
+		ArtifactObjectKey: "addons/ref/1.0.0",
+		ArtifactSha256:    sha256Hex(bundle),
+		BinaryPath:        "/usr/local/lib/serviceradar/bin/serviceradar-ref",
+		Supervision:       addonSupervisionSystemdTimer,
+	}
+	store := &fakeObjectStore{data: map[string][]byte{a.GetArtifactObjectKey(): bundle}}
+	interrupted := newSystemdAddonPushLoop(t).applySystemdAddonAtRoot(
+		context.Background(), a, addonDeliveryPushedArtifact, addonSupervisionSystemdTimer, time.Now(), runtimeRoot,
+		func(context.Context, *proto.AddonAssignmentConfig, string) bool { return false },
+		func(context.Context, *proto.AddonAssignmentConfig, string, time.Time) (string, addonDeliveryDisposition, error) {
+			unsigned := gproto.Clone(a).(*proto.AddonAssignmentConfig)
+			unsigned.ArtifactSignature = ""
+			if _, err := stageAddonArtifact(context.Background(), store, root, unsigned, ""); err != nil {
+				return "", addonDeliveryPermanentFailure, err
+			}
+			return "", addonDeliveryTransientFailure, errTestUpdaterFailed
+		},
+		func(context.Context, AddonSystemdInstallRequest) error {
+			t.Fatal("the interrupted activation reached the updater")
+			return nil
+		},
+	)
+	if interrupted == addonDeliverySucceeded {
+		t.Fatal("interrupted activation reported success")
+	}
+
+	restarted := newSystemdAddonPushLoop(t)
+	restarted.rehydrateSystemdAddonsFromRoot(root)
+	if got, want := disableAndRecordTeardown(restarted, runtimeRoot), []string{refWorkerUnit, refServiceUnit, refTimerUnit}; !slices.Equal(got, want) {
+		t.Fatalf("units uninstalled after restart = %v, want %v", got, want)
+	}
+}
+
+// When the installed-unit record cannot be read, the complete unit set is
+// unknown, so disable removes nothing and keeps the record for a retry.
+func TestUnreadableUnitRecordBlocksDisable(t *testing.T) {
+	runtimeRoot := t.TempDir()
+	recordPath := addonInstalledUnitsPath(resolveAddonArtifactRoot(runtimeRoot), "ref")
+	if err := os.MkdirAll(filepath.Dir(recordPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(recordPath, []byte("not json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pl := newSystemdAddonPushLoop(t)
+	pl.rememberSystemdAddon("ref", []string{refWorkerUnit})
+	if got := disableAndRecordTeardown(pl, runtimeRoot); len(got) != 0 {
+		t.Fatalf("disable removed %v without the complete unit set", got)
+	}
+	if units := pl.systemdAddonUnits("ref"); !slices.Equal(units, []string{refWorkerUnit}) {
+		t.Fatalf("tracked units after a blocked disable = %v, want them kept", units)
+	}
+	if got, err := os.ReadFile(recordPath); err != nil || string(got) != "not json" {
+		t.Fatalf("record after a blocked disable = %q (%v), want it kept", got, err)
 	}
 }

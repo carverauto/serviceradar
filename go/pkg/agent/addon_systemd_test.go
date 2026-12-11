@@ -1698,3 +1698,38 @@ esac
 
 	return path
 }
+
+// Uninstall reports a unit it could not stop instead of removing its file and
+// drop-ins, so the caller keeps tracking it; a unit already gone counts as
+// removed.
+func TestUninstallReportsAUnitThatWouldNotStop(t *testing.T) {
+	unitDir := t.TempDir()
+	host := fixtureSystemHost(unitDir)
+	systemctl := filepath.Join(t.TempDir(), "systemctl")
+	if err := os.WriteFile(systemctl, []byte("#!/bin/sh\n[ \"$1\" = disable ] && { echo 'stop refused' >&2; exit 1; }\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	host.systemctlPath = systemctl
+
+	const absent, installed = "serviceradar-ref-gone.service", "serviceradar-ref.service"
+	if err := host.uninstallUnits(context.Background(), []string{absent}); err != nil {
+		t.Fatalf("uninstall of an absent unit = %v, want success", err)
+	}
+	dropIn := filepath.Join(unitDir, installed+".d", systemdDeviceDropInFileName)
+	if err := os.MkdirAll(filepath.Dir(dropIn), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{filepath.Join(unitDir, installed), dropIn} {
+		if err := os.WriteFile(path, []byte("[Service]\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := host.uninstallUnits(context.Background(), []string{installed}); err == nil || !strings.Contains(err.Error(), "stop refused") {
+		t.Fatalf("uninstall = %v, want the stop failure", err)
+	}
+	for _, path := range []string{filepath.Join(unitDir, installed), dropIn} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("%s removed although the unit did not stop: %v", path, err)
+		}
+	}
+}

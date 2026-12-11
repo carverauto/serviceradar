@@ -237,20 +237,27 @@ func stageAddonArtifactWithClient(
 		}
 	}
 
-	// The bundle is staged into a fresh directory and swapped in whole, so a
-	// replacement under the same version leaves nothing of the previous bundle
-	// for unit discovery to find.
-	versionsDir := filepath.Dir(versionDir)
-	if err := os.MkdirAll(versionsDir, 0o755); err != nil {
-		return "", fmt.Errorf("create addon versions dir: %w", err)
-	}
-	stageDir, err := os.MkdirTemp(versionsDir, ".tmp-stage-*")
-	if err != nil {
-		return "", fmt.Errorf("create addon staging dir: %w", err)
-	}
-	defer func() { _ = os.RemoveAll(stageDir) }()
-	if err := os.Chmod(stageDir, 0o755); err != nil {
-		return "", fmt.Errorf("set addon staging dir mode: %w", err)
+	// A systemd bundle is staged into a fresh directory and swapped in whole, so
+	// a replacement under the same version leaves nothing of the previous bundle
+	// for unit discovery to find. Other add-ons keep per-file atomic publication
+	// so a registered binary path never disappears.
+	wholeDir := classifyAddonSupervision(a.GetSupervision()) == addonDispatchSystemd
+	stageDir := versionDir
+	if wholeDir {
+		versionsDir := filepath.Dir(versionDir)
+		if err := os.MkdirAll(versionsDir, 0o755); err != nil {
+			return "", fmt.Errorf("create addon versions dir: %w", err)
+		}
+		stageDir, err = os.MkdirTemp(versionsDir, ".tmp-stage-*")
+		if err != nil {
+			return "", fmt.Errorf("create addon staging dir: %w", err)
+		}
+		defer func() { _ = os.RemoveAll(stageDir) }()
+		if err := os.Chmod(stageDir, 0o755); err != nil {
+			return "", fmt.Errorf("set addon staging dir mode: %w", err)
+		}
+	} else if err := os.MkdirAll(versionDir, 0o755); err != nil {
+		return "", fmt.Errorf("create addon version dir: %w", err)
 	}
 
 	// Retain the verified downloaded artifact as a bounded staging input (Task 1.1).
@@ -286,16 +293,17 @@ func stageAddonArtifactWithClient(
 		return "", err
 	}
 
-	currentTarget, _ := readAddonCurrentTarget(addonDir)
-	sameVersion := currentTarget == filepath.Join(addonVersionsDir, version)
-	if err := os.RemoveAll(versionDir); err != nil {
-		return "", fmt.Errorf("replace addon version dir: %w", err)
-	}
-	if err := os.Rename(stageDir, versionDir); err != nil {
-		return "", fmt.Errorf("publish addon version dir: %w", err)
-	}
-	if sameVersion {
-		return resolvedBinary, nil
+	if wholeDir {
+		currentTarget, _ := readAddonCurrentTarget(addonDir)
+		if err := os.RemoveAll(versionDir); err != nil {
+			return "", fmt.Errorf("replace addon version dir: %w", err)
+		}
+		if err := os.Rename(stageDir, versionDir); err != nil {
+			return "", fmt.Errorf("publish addon version dir: %w", err)
+		}
+		if currentTarget == filepath.Join(addonVersionsDir, version) {
+			return resolvedBinary, nil
+		}
 	}
 
 	// Publish current -> versions/<version> atomically so a concurrent reader never

@@ -121,14 +121,17 @@ Implementation details:
   policy; the next invocation gets the new one. Closing it would mean suspending timer starts
   during installs, which is not done here. A same-version replacement keeps the installed version directory aside until the install commits
   and restores it on any later failure (drop-in, reload, activation). The agent likewise stages
-  every artifact into a fresh directory, so a same-version bundle that drops a unit is not
-  offered that unit again. The agent keeps a durable per-add-on record of every systemd unit
-  that may be installed: a unit is added before the updater installs it and dropped only after
-  the updater has removed it, or the updater reports the install failed and rolled back. Startup
-  discovery, stale-unit cleanup and disable all read that
-  record, so a restart, a failed install or a failed cleanup never loses a unit that is still on
-  the host. A failed stale-unit cleanup fails the activation, which is retried. Before the
-  updater runs, the agent drops the activation record of the new and the previous bundle, so a
+  every systemd bundle into a fresh directory, so a same-version bundle that drops a unit is not
+  offered that unit again; other add-ons keep per-file publication so a registered binary never
+  disappears. The agent keeps a durable per-add-on record of every systemd unit that may be
+  installed: a unit is added before the updater installs it and dropped only after the updater
+  confirms its removal (a unit already gone counts as removed) or refuses the install outright.
+  An install of unknown outcome keeps the record. An add-on installed before the record existed
+  gets one from its current bundle before any delivery replaces that bundle. Startup discovery,
+  stale-unit cleanup and disable all read the record; a record that cannot be read blocks
+  disable and replacement until it can. A failed stale-unit cleanup or teardown (a unit that
+  will not stop, a drop-in that cannot be removed) fails the operation, which is retried. Before
+  the updater runs, the agent drops the activation record of the new and the previous bundle, so a
   failed install is always reinstalled rather than trusted. A
   refused reinstall of the running version keeps its running status and reports the outstanding
   apply failure until reconciliation clears it.

@@ -830,6 +830,12 @@ func (p *PushLoop) applySystemdAddonAtRoot(
 	}
 
 	root := resolveAddonArtifactRoot(runtimeRoot)
+	if err := p.seedSystemdAddonInventory(root, a.GetAddonId()); err != nil {
+		p.recordTransientAddonApplyFailure(a, err, now)
+		p.logSidecarDeliveryFailure(a, err, addonDeliveryTransientFailure,
+			"Cannot establish the installed systemd units; leaving current state unchanged")
+		return addonDeliveryTransientFailure
+	}
 	priorTarget, _ := readAddonCurrentTarget(filepath.Join(root, a.GetAddonId()))
 
 	if _, disposition, err := deliver(ctx, a, delivery, now); err != nil {
@@ -1145,7 +1151,9 @@ func (p *PushLoop) reconcileStagedSystemdUnits(
 		}
 	}
 	if err := install(ctx, req); err != nil {
-		p.restoreSystemdAddonInventory(root, a.GetAddonId(), before)
+		if IsPermanentAddonInstallError(err) {
+			p.restoreSystemdAddonInventory(root, a.GetAddonId(), before)
+		}
 		rollback("failed to install systemd add-on units; rolled back", err)
 		return err
 	}
@@ -1199,8 +1207,30 @@ func (p *PushLoop) reconcileStagedSystemdUnits(
 	return nil
 }
 
+// seedSystemdAddonInventory records the units of an add-on installed before
+// the installed-unit record existed, read from its current bundle, before a
+// delivery can replace that bundle. An existing record must be readable.
+func (p *PushLoop) seedSystemdAddonInventory(root, id string) error {
+	if !safeAddonSegment(id) {
+		return fmt.Errorf("%w: addon_id %q", ErrAddonUnsafePath, id)
+	}
+	if _, err := os.Lstat(addonInstalledUnitsPath(root, id)); err == nil {
+		_, err := readAddonInstalledUnits(root, id)
+		return err
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("inspect installed systemd units: %w", err)
+	}
+	legacy := listStagedSystemdUnits(filepath.Join(root, id, addonCurrentLink))
+	legacy = append(legacy, stringsNotIn(p.systemdAddonUnits(id), legacy)...)
+	if len(legacy) == 0 {
+		return nil
+	}
+	sort.Strings(legacy)
+	return writeAddonInstalledUnits(root, id, legacy)
+}
+
 // restoreSystemdAddonInventory returns the installed-unit record to what it was
-// before an install the updater reported as failed and rolled back.
+// before an install the updater refused without changing the host.
 func (p *PushLoop) restoreSystemdAddonInventory(root, id string, units []string) {
 	if len(units) == 0 {
 		if err := os.Remove(addonInstalledUnitsPath(root, id)); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -1281,6 +1311,12 @@ func (p *PushLoop) reconcileSystemdAddons(ctx context.Context, desired map[strin
 
 	root := resolveAddonArtifactRoot(runtimeRoot)
 	for id, units := range toRemove {
+		recorded, err := readAddonInstalledUnits(root, id)
+		if err != nil {
+			p.logger.Error().Err(err).Str("addon", id).Msg("Cannot establish the installed systemd units; keeping the add-on for retry")
+			continue
+		}
+		units = append(append([]string(nil), units...), stringsNotIn(recorded, units)...)
 		if err := p.uninstallSystemdUnits(ctx, units); err != nil {
 			p.logger.Error().Err(err).Str("addon", id).Msg("Failed to uninstall systemd add-on units")
 			continue

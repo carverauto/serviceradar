@@ -835,15 +835,23 @@ func (h systemHost) uninstallUnits(ctx context.Context, units []string) error {
 	}
 
 	for _, name := range units {
-		// Disable is best-effort: a unit that was never enabled (or already removed)
-		// must not fail teardown.
-		_ = h.runSystemctl(ctx, "disable", "--now", name)
-		if err := os.Remove(filepath.Join(h.unitDir, name)); err != nil && !os.IsNotExist(err) {
+		// A unit whose file is already gone counts as removed; an installed unit
+		// must stop and disable before its file and drop-ins are removed, so a
+		// failed teardown is reported and retried.
+		unitPath := filepath.Join(h.unitDir, name)
+		if _, err := os.Lstat(unitPath); err == nil {
+			if err := h.runSystemctl(ctx, "disable", "--now", name); err != nil {
+				return fmt.Errorf("stop unit %s: %w", name, err)
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("inspect unit %s: %w", name, err)
+		}
+		if err := os.Remove(unitPath); err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("remove unit %s: %w", name, err)
 		}
-		// Remove the agent-owned resource drop-in dir alongside the unit it modifies
-		// (best-effort; the unit is going away, so its drop-in must not linger).
-		_ = os.RemoveAll(filepath.Join(h.unitDir, name+".d"))
+		if err := os.RemoveAll(filepath.Join(h.unitDir, name+".d")); err != nil {
+			return fmt.Errorf("remove drop-ins of unit %s: %w", name, err)
+		}
 	}
 
 	return h.runSystemctl(ctx, "daemon-reload")
