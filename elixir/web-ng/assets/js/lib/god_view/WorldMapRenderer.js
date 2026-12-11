@@ -172,7 +172,7 @@ export default class WorldMapRenderer {
     this.el.addEventListener("pointerdown", event => {
       if (this.detailRenderer && event.target.tagName === "CANVAS") this.dismissPanel()
     }, {signal: this.lifetime.signal})
-    this.viewState = this.overviewView()
+    this.setOverview()
     this.deck = new TopologyDeck({
       canvas: this.canvas, width: this.el.clientWidth, height: this.el.clientHeight,
       views: new OrthographicView({id: "god-view-world"}),
@@ -213,7 +213,7 @@ export default class WorldMapRenderer {
     this.onLocationHistory = () => {
       if (this.destroyed || !this.cache.manifest || window.location.pathname !== this.locationPath) return
       this.returnToMap()
-      this.setView(this.overviewView())
+      this.setOverview()
       this.restoreLocation()
     }
     window.addEventListener("popstate", this.onLocationHistory)
@@ -221,7 +221,7 @@ export default class WorldMapRenderer {
       // The mounted detail renderer fits its own coordinate space. Fitting
       // must not also discard that scene or move the retained map camera.
       if (this.detailRenderer) this.detailHandlers.get("god_view:reset_view")?.({})
-      else {this.returnToMap(); this.setView(this.overviewView())}
+      else {this.returnToMap(); this.setOverview()}
     })
     this.handleEvent("god_view:set_layers", ({layers}) => {
       this.setSceneControl("god_view:set_layers", {layers})
@@ -291,7 +291,7 @@ export default class WorldMapRenderer {
       this.horizonEgressEnabled = payload.layers?.horizon_egress === true
       const layerToggled = this.cache.setExternalLayer(this.horizonEgressEnabled)
       if (layerToggled) {
-        if (wasOverview) this.setView(this.overviewView())
+        if (wasOverview) this.setOverview()
         this.watchSignature = null
         this.overlays.setVisible([])
         this.scheduleWatch()
@@ -346,9 +346,14 @@ export default class WorldMapRenderer {
     } finally {this.polling = false}
   }
 
+  setOverview() {
+    this.homeView = this.overviewView()
+    this.setView(this.homeView)
+  }
+
   atOverview() {
-    if (!this.cache.manifest || !this.viewState?.target) return false
-    const {target, zoom} = this.overviewView()
+    if (!this.cache.manifest || !this.homeView || !this.viewState?.target) return false
+    const {target, zoom} = this.homeView
     // Shared URLs round the zoom and center. Allow a pixel of projection drift.
     return Math.abs(this.viewState.zoom - zoom) < 0.01 &&
       target.slice(0, 2).every((value, axis) => Math.abs(value - this.viewState.target[axis]) * 2 ** zoom <= 1)
@@ -400,7 +405,7 @@ export default class WorldMapRenderer {
       if (!location) return
       this.setView({target: [...location.center.map(value => value * WORLD_TILE_SIZE / WORLD_EXTENT), 0], zoom: location.zoom})
     } catch (error) {
-      this.setView(this.overviewView())
+      this.setOverview()
       this.locationNotice(`${error.message}. Showing the current Home view.`)
     }
   }
@@ -519,9 +524,9 @@ export default class WorldMapRenderer {
       this.sceneCache.clear()
       this.overlays.setVisible([])
       this.returnToMap()
-      if (!previous) {this.setView(this.overviewView()); this.restoreLocation()}
+      if (!previous) {this.setOverview(); this.restoreLocation()}
       else if (previous.layout_version !== accepted.layout_version) {
-        this.setView(this.overviewView())
+        this.setOverview()
         this.locationNotice("The topology layout changed. Showing the current Home view.")
       }
       this.render()
