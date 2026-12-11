@@ -91,6 +91,18 @@ record onto `otel.traces.raw`, `logs.otel`, `otel.metrics.raw`, and
 `ServiceRadar.Edge.Projectors.FlowAttribution` and
 `ServiceRadar.Edge.Projectors.OtlpRelay`.
 
+Add-on records use the `serviceradar.addon.record` contract. Each record an
+add-on relays through `record-relay:v1` is sent as one `AddonRecordV1` record
+from `proto/edge/v1/addon_record.proto`, carrying the add-on ID, version and
+instance the agent ran, the add-on's seq, and the opaque payload. The add-on is
+acked only after the record is in the spool. A record the current grant cannot
+carry is held, not dropped: it stays unacked in the add-on's durable spool.
+Core publishes the payload unmodified on `addons.records.<addon_id>.v1` in the
+core-owned `ADDON_RECORDS` stream, with `Sr-Agent-Id`, `Sr-Addon-Id`,
+`Sr-Addon-Version` and `Sr-Addon-Instance` headers and `Nats-Msg-Id`
+`<addon_id>:<agent_id>:<instance>:<seq>`. The publish rules are
+`ServiceRadar.Edge.Projectors.AddonRecord`.
+
 For deployments with the core-owned `ADDON_RECORDS` stream, native add-on
 records (`record-relay:v1`) are available on `addons.records.<addon_id>.v1`.
 The Helm chart grants external consumers access through

@@ -1710,6 +1710,7 @@ is about the disk, and nats.jetstream.allowOvercommit does not skip it.
 {{- $ewEdgeRecordRecovery := default (dict) (index $ewStreams "telemetry_edge_record_recovery_v1") -}}
 {{- $ewExposureTransitions := default (dict) (index $ewStreams "exposure_transitions") -}}
 {{- $ewExposureDimensions := default (dict) (index $ewStreams "exposure_dimensions") -}}
+{{- $ewAddonRecords := default (dict) (index $ewStreams "addon_records") -}}
 {{- $entries = concat $entries (list
   (dict "id" "notifications" "stream" "NOTIFICATIONS" "source" "core.eventWriter.streams.notifications.maxBytes" "value" $ewNotifications.maxBytes "replicaSource" "core.eventWriter.streams.notifications.replicas" "replicaValue" $ewNotifications.replicas "counted" true)
   (dict "id" "telemetry_edge_record_v1_bulk" "stream" "TELEMETRY_EDGE_RECORD_V1_BULK" "source" "core.eventWriter.streams.telemetry_edge_record_v1_bulk.maxBytes" "value" $ewEdgeRecord.maxBytes "replicaSource" "core.eventWriter.streams.telemetry_edge_record_v1_bulk.replicas" "replicaValue" $ewEdgeRecord.replicas "counted" true)
@@ -1719,6 +1720,7 @@ is about the disk, and nats.jetstream.allowOvercommit does not skip it.
   (dict "id" "telemetry_edge_record_recovery_v1" "stream" "TELEMETRY_EDGE_RECORD_RECOVERY_V1" "source" "core.eventWriter.streams.telemetry_edge_record_recovery_v1.maxBytes" "value" $ewEdgeRecordRecovery.maxBytes "replicaSource" "core.eventWriter.streams.telemetry_edge_record_recovery_v1.replicas" "replicaValue" $ewEdgeRecordRecovery.replicas "counted" true)
   (dict "id" "exposureTransitions" "stream" "EXPOSURE_TRANSITIONS" "source" "core.eventWriter.streams.exposure_transitions.maxBytes" "value" $ewExposureTransitions.maxBytes "replicaSource" "core.eventWriter.streams.exposure_transitions.replicas" "replicaValue" $ewExposureTransitions.replicas "counted" true)
   (dict "id" "exposureDimensions" "stream" "EXPOSURE_DIMENSIONS" "source" "core.eventWriter.streams.exposure_dimensions.maxBytes" "value" $ewExposureDimensions.maxBytes "replicaSource" "core.eventWriter.streams.exposure_dimensions.replicas" "replicaValue" $ewExposureDimensions.replicas "counted" true)
+  (dict "id" "addonRecords" "stream" "ADDON_RECORDS" "source" "core.eventWriter.streams.addon_records.maxBytes" "value" $ewAddonRecords.maxBytes "replicaSource" "core.eventWriter.streams.addon_records.replicas" "replicaValue" $ewAddonRecords.replicas "counted" true)
   (dict "id" "exposureRecovery" "stream" "EXPOSURE_RECOVERY" "source" "fixed exposure recovery reservation" "value" "64Mi" "replicaSource" "fixed exposure recovery replicas" "replicaValue" 3 "counted" true)
   (dict "id" "fieldsurvey" "stream" (printf "OBJ_%s" (default "serviceradar_fieldsurvey" $fieldSurvey.jetstreamBucket)) "source" "webNg.fieldSurveyArtifactStore.jetstreamMaxBucketBytes" "value" $fieldSurvey.jetstreamMaxBucketBytes "replicaSource" "" "replicaValue" nil "counted" true)
   (dict "id" "threatIntel" "stream" "OBJ_serviceradar_threat_intel" "source" "core.threatIntelRawPayloadStore.jetstreamMaxBucketBytes" "value" $threatIntel.jetstreamMaxBucketBytes "replicaSource" "" "replicaValue" nil "counted" true)

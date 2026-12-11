@@ -17,6 +17,7 @@ load("//build:go_test_inventory_test.bzl", "go_test_inventory_test")
 proto_library(
     name = "edgev1_proto",
     srcs = [
+        "addon_record.proto",
         "bumblebee.proto",
         "endpoint_inventory.proto",
         "json_producer_batches.proto",
@@ -38,6 +39,7 @@ proto_library(
 filegroup(
     name = "edge_proto_src",
     srcs = [
+        "addon_record.proto",
         "bumblebee.proto",
         "endpoint_inventory.proto",
         "json_producer_batches.proto",
@@ -55,6 +57,7 @@ filegroup(
 go_library(
     name = "edgev1",
     srcs = [
+        "addon_record.pb.go",
         "bumblebee.pb.go",
         "endpoint_inventory.pb.go",
         "json_producer_batches.pb.go",

@@ -402,6 +402,7 @@ Core issues standing grants for these contracts (all version 1):
 | `serviceradar.mtr.scheduled_trace` | full MTR traces, from agent-scheduled checks and sweep groups with `mtr` mode |
 | `serviceradar.netprobe.flow_attribution` | netprobe flow-attribution windows |
 | `serviceradar.otlp.relay` | OTLP traces, logs and metrics relayed by add-ons |
+| `serviceradar.addon.record` | opaque records relayed by add-ons through `record-relay:v1` |
 | `serviceradar.plugin_results.batch` | Wasm plugin results |
 | `serviceradar.mapper.devices.batch` | mapper device discovery |
 | `serviceradar.mapper.interfaces.batch` | mapper interface discovery |

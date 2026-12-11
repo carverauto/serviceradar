@@ -17,6 +17,8 @@ defmodule ServiceRadar.EventWriter.CoordinatorSupervisor do
   3. `EventWriter.ConsumerLagReporter` - server-side backlog of every durable,
      reported once rather than once per replica
   4. `FlowAttribution.Correlator` - the periodic flow correlation pass
+  5. `Edge.AddonRecordsStream` - creates or reconciles the core-owned `ADDON_RECORDS` stream
+     that add-on record projections publish to, then exits
   """
 
   use Supervisor
@@ -40,7 +42,8 @@ defmodule ServiceRadar.EventWriter.CoordinatorSupervisor do
       )
       |> Kernel.++([
         {ServiceRadar.EventWriter.ConsumerLagReporter, owned},
-        ServiceRadar.FlowAttribution.Correlator
+        ServiceRadar.FlowAttribution.Correlator,
+        ServiceRadar.Edge.AddonRecordsStream
       ])
 
     Supervisor.init(children, strategy: :one_for_one)

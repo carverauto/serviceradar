@@ -824,6 +824,10 @@ core:
     # SERVICERADAR_JS_EXPOSURE_TRANSITIONS_MAX_BYTES.
     # exposure_dimensions is the corresponding CVE/package dictionary stream,
     # rendered as SERVICERADAR_JS_EXPOSURE_DIMENSIONS_MAX_BYTES.
+    #
+    # addon_records is the ADDON_RECORDS stream core creates for records native
+    # add-ons relay (three replicas, 7 days), rendered as
+    # SERVICERADAR_JS_ADDON_RECORDS_MAX_BYTES / _REPLICAS.
     streams:
       metrics: {}
       k8s_inventory: {}
@@ -836,6 +840,7 @@ core:
       telemetry_edge_record_recovery_v1: {}
       exposure_transitions: {}
       exposure_dimensions: {}
+      addon_records: {}
       flows: {}
       ARANCINI_CAUSAL: {}
   # Core's threat-intel raw payload object store (OBJ_serviceradar_threat_intel,

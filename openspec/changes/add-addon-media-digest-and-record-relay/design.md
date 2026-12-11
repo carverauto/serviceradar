@@ -45,6 +45,39 @@ client and the producer, as with `StreamMetricFeed`.
 - **Stream.** `ADDON_RECORDS` is core-owned, with file storage, a 7-day default `max_age`, and a
   finite `max_bytes` counted in the render-time budget.
 
+**Implementation details (core side).** Where this design was silent:
+- **Contract.** The catalog entry is `serviceradar.addon.record` v1 under the
+  `serviceradar.agent.addon_record` package, a standing grant with one projected row per record
+  and up to 512 KiB of projected write bytes, so every agent holds it with no migration.
+- **What core refuses.** The projector (`ServiceRadar.Edge.Projectors.AddonRecord`) refuses a
+  record whose `addon_id`, `addon_version` or `instance` breaks the edge payload's token rules,
+  whose `seq` is zero, whose payload is empty or over 256 KiB, or that projects anything other
+  than one row of exactly the payload's size. The agent never produces these, so a refusal
+  means a producer is not following the contract.
+- **Publish before commit.** The projector publishes before the edge-record ledger commits and
+  waits for the JetStream acknowledgement. An unacknowledged publish fails the ingest, nothing is
+  committed, and the edge record is redelivered. A record the ledger already holds is a replay
+  and is not published again. The grant is re-checked before the publish: once it is revoked the
+  record is refused and nothing is published.
+- **Duplicates.** A publish acknowledged before the ledger commit failed is republished on
+  redelivery with the same `Nats-Msg-Id`. JetStream discards it inside the stream's duplicate
+  window (its default); outside that window a consumer sees the record twice and recognises it
+  by `Sr-Agent-Id`, `Sr-Addon-Instance` and the `seq` in `Nats-Msg-Id`.
+- **Stream ownership.** Core's EventWriter coordinator ensures `ADDON_RECORDS` at boot
+  (`ServiceRadar.Edge.AddonRecordsStream`): limits retention, file storage, discard-old,
+  subjects `addons.records.>`, `max_age` 7 days, and `max_bytes` and replicas from the chart
+  (`core.eventWriter.streams.addon_records`). It creates the stream with one replica on a
+  single-server NATS, reconciles size and age on an existing stream without lowering its replica
+  count, and refuses a stream of that name with other subjects. Until the stream exists a
+  publish finds no stream, fails, and the record is redelivered.
+- **Full stream.** Discard-old means a full stream drops its oldest records, like any other
+  limits stream; the alternative, discard-new, would refuse publishes and stall delivery of
+  every agent's edge records behind one slow consumer. `max_age` and `max_bytes` are therefore
+  the consumer's catch-up window, sized per profile in `helm/serviceradar/files/jetstream-profiles.yaml`
+  (64 MiB to 1 GiB at R3). Small, medium and tenant-2g take it from their primary edge-record
+  reservation to stay inside their budgets.
+- **ACL.** Core's static NATS user may publish `addons.records.>`.
+
 ### D4. Device access
 An add-on manifest field, `devices`, lists required device nodes. The agent checks each against
 an allowlist: `/dev/tpmrm0` and the PC/SC socket to start. For systemd-supervised add-ons, the
