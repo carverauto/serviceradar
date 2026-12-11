@@ -234,6 +234,27 @@ natsCreds:
 # Kubernetes cluster.
 partitionId: ""
 
+# Consumers of the records native add-ons relay (record-relay:v1). Core
+# publishes them on addons.records.<addon_id>.v1 in its ADDON_RECORDS stream;
+# with no entries only core reads that stream and nobody may publish a return.
+# Each entry renders a static NATS user for a client certificate whose subject
+# is CN=<identity>,OU=Kubernetes,O=ServiceRadar,L=San Francisco,ST=CA,C=US,
+# issued by the deployment's NATS CA. With nats.certificateAuthorization on,
+# core also has to adopt that certificate, like any other client.
+#   identity: the certificate CN; lowercase letters, digits and hyphens.
+#   addons:   the add-on IDs whose records it reads. For each, it may create
+#             and use one pull consumer, named <identity>_<addon_id> and
+#             filtered to addons.records.<addon_id>.v1 (the JetStream API's
+#             filtered create, which current NATS clients use).
+#   returns:  true also lets it publish addons.returns.<addon_id>.v1 for those
+#             add-ons (record-return:v1). Default false.
+# Its NATS client must use the inbox prefix _INBOX.<identity>.
+addonRecords:
+  consumers: []
+  # - identity: example-consumer
+  #   addons: [example-addon]
+  #   returns: false
+
 nats:
   replicas: 3
   clusterName: "serviceradar"

@@ -42,6 +42,12 @@ An `addonRecords.consumers` entry gains:
 
 Entries without `identity` keep today's meaning, an existing NATS user given consume grants.
 
+**Implementation note.** The chart defines no operator NATS users, so there is no existing user an
+entry could extend: every entry names an `identity` (see `add-addon-media-digest-and-record-relay`
+D5 for the rendered grants). Only an entry with `returns: true` may publish under
+`addons.returns.>`, and only its own add-ons' subjects; every built-in identity but core is denied
+it.
+
 ## Risks / Trade-offs
 
 - **A consumer can address any instance of its add-on.** The grant is scoped per add-on ID, not

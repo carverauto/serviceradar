@@ -1,5 +1,5 @@
 {{- /*
-serviceradar.natsStaticUsers is the one definition of every built-in NATS client
+serviceradar.natsBuiltinUsers is the one definition of every built-in NATS client
 identity and its permissions. It renders a YAML list; each entry names the
 certificate subject the broker maps (`user`) and its `publish` and `subscribe`
 blocks with `allow` and optional `deny` lists, using static NATS semantics: an
@@ -8,7 +8,10 @@ relies on that. An identity that may use every subject says `allow: [">"]`, and
 an identity whose feature is off denies `>` in both directions;
 templates/nats.yaml refuses to render any other empty allow list.
 
-Two consumers read it, so they cannot drift apart:
+serviceradar.natsStaticUsers (templates/_nats_addon_records.tpl) completes it:
+it keeps every identity but core and the two open ones away from the add-on
+record streams, and appends the operator's add-on record consumer identities.
+Two consumers read that complete list, so they cannot drift apart:
 
   * templates/nats.yaml renders these users into the broker's static
     configuration (verify_and_map).
@@ -30,7 +33,7 @@ Add or change a built-in identity's subjects only here.
 _INBOX.media-worker
 {{- end -}}
 
-{{- define "serviceradar.natsStaticUsers" -}}
+{{- define "serviceradar.natsBuiltinUsers" -}}
 {{- $kvBucket := default "serviceradar-datasvc" .Values.kv.bucket -}}
 {{- /* ServiceRadar.Observability.Zen.RuleBucket.bucket/0 and the collector's
      default [rules.nats] bucket. */ -}}

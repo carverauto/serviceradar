@@ -91,6 +91,15 @@ record onto `otel.traces.raw`, `logs.otel`, `otel.metrics.raw`, and
 `ServiceRadar.Edge.Projectors.FlowAttribution` and
 `ServiceRadar.Edge.Projectors.OtlpRelay`.
 
+Core publishes the records native add-ons relay (`record-relay:v1`) on
+`addons.records.<addon_id>.v1` in its `ADDON_RECORDS` stream. Only core reads
+that stream until the Helm value `addonRecords.consumers` names a consumer.
+Each entry gives a client certificate CN (`identity`) the records of the listed
+add-on IDs, through one pull consumer per add-on named `<identity>_<addon_id>`,
+with its client's inbox prefix set to `_INBOX.<identity>`. An entry with
+`returns: true` may also publish on `addons.returns.<addon_id>.v1` for those
+add-ons. The comments in the chart's `values.yaml` list the rules.
+
 Plugin and native add-on telemetry use the `serviceradar.telemetry.batch`
 contract. The agent host stamps the producing assignment or add-on into each
 batch; plugins and add-ons never hold a contract of their own. Core attests and

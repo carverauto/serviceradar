@@ -11,7 +11,7 @@
 ## 3. Core and Helm
 - [ ] 3.1 Core-owned `ADDON_RETURNS` stream; sizing in the render-time budget
 - [ ] 3.2 Return router: validates addressing headers and payload size, routes to the addressed agent, acks after confirmed delivery
-- [ ] 3.3 `addonRecords.consumers[].identity` renders a static NATS user; `returns: true` renders the publish grant; extend `nats_static_user_permissions_test`
+- [x] 3.3 `addonRecords.consumers[].identity` renders a static NATS user; `returns: true` renders the publish grant; extend `nats_static_user_permissions_test`
 
 ## 4. Validation
 - [ ] 4.1 Tests: addressed delivery, refusal of unaddressed and oversized returns, offline agent catch-up, duplicate `return_id` after restart, a stalled return consumer not delaying records or digests, default chart grants nobody return publish

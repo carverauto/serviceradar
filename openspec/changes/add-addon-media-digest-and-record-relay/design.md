@@ -49,6 +49,28 @@ devices.
 they may consume. The chart renders consumer-create grants on `ADDON_RECORDS`, filtered to those
 subjects. With no entries, only core can read the stream.
 
+**Implementation details.** Where this design was silent
+(`helm/serviceradar/templates/_nats_addon_records.tpl`):
+- **Identity.** The chart defines no operator NATS users, so every entry names an `identity`: a
+  client certificate CN of lowercase letters, digits and hyphens. The chart renders its static user
+  with the subject template of its own identities, so the deployment's NATS CA issues the
+  certificate. With certificate authorization on, core adopts it like any other client. An
+  identity that is already a chart identity, or appears twice, fails the render.
+- **One consumer per add-on.** For each add-on ID an entry may create, inspect, pull from, ack and
+  delete one pull consumer named `<identity>_<addon_id>`, created through the filtered
+  `CONSUMER.CREATE` API subject so the broker binds the filter. Identities hold no underscore, so
+  no entry can name, and pull from, another entry's consumer. The legacy durable-create subject
+  carries no filter and is not granted. Replies use the entry's own inbox prefix,
+  `_INBOX.<identity>`.
+- **Everyone else is kept out.** Most built-in identities hold `$JS.API.>` for their own streams,
+  which would also reach `ADDON_RECORDS`. Every built-in identity except core whose publish grants
+  hold a wildcard that could reach them is denied the JetStream API and acks of `ADDON_RECORDS`
+  and `ADDON_RETURNS`, and publishing `addons.returns.>`. The operator tools pod and the legacy
+  organization-wide certificate stay unrestricted, as they are for every subject.
+- **Edge leaf credentials.** Leaf-server credentials and leaf default permissions, which core
+  mints, grant `$JS.API.>` on every stream. Narrowing them is outside the chart's static users and
+  this change.
+
 ## Risks / Trade-offs
 
 - **Normalization mismatch with recorders.** Golden vectors pin the agent's behavior, and

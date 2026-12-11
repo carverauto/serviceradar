@@ -107,6 +107,26 @@ py_test(
 )
 
 py_test(
+    name = "addon_record_consumer_permissions_test",
+    srcs = [
+        "addon_record_consumer_permissions_test.py",
+        "nats_static_user_permissions_test.py",
+    ],
+    data = [
+        ":chart_files",
+        ":helm_unittest_binary",
+    ],
+    env = {
+        "SERVICERADAR_HELM_UNITTEST_BINARY": "$(rootpath :helm_unittest_binary)",
+    },
+    main = "addon_record_consumer_permissions_test.py",
+    deps = [
+        ":chart_render",
+        "@pyyaml//:yaml",
+    ],
+)
+
+py_test(
     name = "bmp_collector_config_test",
     srcs = ["bmp_collector_config_test.py"],
     data = [
