@@ -28,8 +28,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Page do
       panel_title: 2,
       trace_rollup_warning?: 1,
       trace_rollup_warning_text: 1,
-      traces_panel_controls: 1,
-      traces_summary: 1
+      traces_panel_controls: 1
     ]
 
   import ServiceRadarWebNGWeb.LogLive.MetricsTable, only: [metrics_table: 1]
@@ -37,6 +36,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Page do
   import ServiceRadarWebNGWeb.LogLive.NetflowPresets, only: [netflow_presets: 1]
   import ServiceRadarWebNGWeb.LogLive.NetflowsTable, only: [netflows_table: 1]
   import ServiceRadarWebNGWeb.LogLive.NetflowSummaryPanel, only: [netflow_summary: 1]
+  import ServiceRadarWebNGWeb.LogLive.TracesSummary, only: [traces_summary: 1]
   import ServiceRadarWebNGWeb.LogLive.TracesTable, only: [traces_table: 1]
   import ServiceRadarWebNGWeb.MetricWindowComponents, only: [metric_window_controls: 1]
 

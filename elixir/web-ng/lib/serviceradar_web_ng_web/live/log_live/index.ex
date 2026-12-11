@@ -2125,117 +2125,6 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   defp color_bg(_), do: "bg-sr-ink"
 
   attr(:stats, :map, required: true)
-  attr(:latency, :map, required: true)
-  attr(:service_scope, :any, default: nil)
-  attr(:time_window, :string, required: true)
-
-  def traces_summary(assigns) do
-    total = Map.get(assigns.stats, :total, 0)
-    error_traces = Map.get(assigns.stats, :error_traces, 0)
-    slow_traces = Map.get(assigns.stats, :slow_traces, 0)
-    counted? = is_integer(total) and is_integer(error_traces)
-    error_rate = if counted? and total > 0, do: Float.round(error_traces / total * 100.0, 1), else: 0.0
-    successful = if counted?, do: max(total - error_traces, 0)
-
-    avg_duration_ms = Map.get(assigns.latency, :avg_duration_ms, 0.0)
-    p95_duration_ms = Map.get(assigns.latency, :p95_duration_ms, 0.0)
-    services_count = Map.get(assigns.latency, :service_count, 0)
-    sample_size = Map.get(assigns.latency, :sample_size, 0)
-
-    assigns =
-      assigns
-      |> assign(:total, total)
-      |> assign(:successful, successful)
-      |> assign(:error_traces, error_traces)
-      |> assign(:slow_traces, slow_traces)
-      |> assign(:error_rate, error_rate)
-      |> assign(:avg_duration_ms, avg_duration_ms)
-      |> assign(:p95_duration_ms, p95_duration_ms)
-      |> assign(:services_count, services_count)
-      |> assign(:sample_size, sample_size)
-      |> assign(:counted?, counted?)
-      |> assign(:latency_all_services?, Map.get(assigns.latency, :all_services?, false))
-
-    ~H"""
-    <div id="traces-summary-cards" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
-      <.obs_stat
-        id="traces-card-total"
-        title="Total Traces"
-        value={trace_count_value(@total)}
-        icon="hero-clock"
-        href={
-          traces_card_href(
-            @service_scope,
-            @time_window,
-            "in:otel_trace_summaries sort:timestamp:desc"
-          )
-        }
-      />
-      <.obs_stat
-        id="traces-card-successful"
-        title="Successful"
-        value={trace_count_value(@successful)}
-        icon="hero-check-circle"
-        tone="success"
-        href={
-          traces_card_href(
-            @service_scope,
-            @time_window,
-            "in:otel_trace_summaries error_count:0 sort:timestamp:desc"
-          )
-        }
-      />
-      <.obs_stat
-        id="traces-card-errors"
-        title="Errors"
-        value={trace_count_value(@error_traces)}
-        icon="hero-x-circle"
-        tone={if @counted? and @error_traces > 0, do: "error", else: "success"}
-        href={
-          traces_card_href(
-            @service_scope,
-            @time_window,
-            "in:otel_trace_summaries error_count:>0 sort:timestamp:desc"
-          )
-        }
-      />
-      <.obs_stat
-        id="traces-card-error-rate"
-        title="Error Rate"
-        value={if @counted?, do: "#{format_pct(@error_rate)}%", else: "—"}
-        icon="hero-trending-up"
-        tone={if @error_rate > 1.0, do: "error", else: "success"}
-        href={
-          traces_card_href(
-            @service_scope,
-            @time_window,
-            "in:otel_trace_summaries error_count:>0 sort:timestamp:desc"
-          )
-        }
-      />
-      <.obs_stat
-        id="traces-card-avg-duration"
-        title="Avg Duration"
-        value={format_duration_ms(@avg_duration_ms)}
-        subtitle={if @sample_size > 0, do: "sample (#{@sample_size})", else: "sample"}
-        icon="hero-chart-bar"
-        tone="info"
-        all_services?={@latency_all_services?}
-      />
-      <.obs_stat
-        id="traces-card-p95-duration"
-        title="P95 Duration"
-        value={format_duration_ms(@p95_duration_ms)}
-        subtitle={if @services_count > 0, do: "#{@services_count} services", else: "sample"}
-        icon="hero-bolt"
-        tone="warning"
-        all_services?={@latency_all_services?}
-      />
-    </div>
-    """
-  end
-
-  attr(:stats, :map, required: true)
   attr(:service_scope, :any, default: nil)
 
   def metrics_summary(assigns) do
@@ -2324,7 +2213,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   # The card's number is NOT narrowed by the pane's service filter.
   attr(:all_services?, :boolean, default: false)
 
-  defp obs_stat(assigns) do
+  def obs_stat(assigns) do
     {bg, fg} =
       case assigns.tone do
         "success" -> {"bg-emerald-400/10", "text-emerald-400"}
@@ -2406,8 +2295,6 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   end
 
   # A trace count that could not be computed renders as unknown, never as 0.
-  defp trace_count_value(count) when is_integer(count), do: format_compact_int(count)
-  defp trace_count_value(_count), do: "—"
 
   attr(:id, :string, required: true)
   attr(:logs, :any, required: true)
@@ -6408,9 +6295,9 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
 
   defp to_number(_), do: 0.0
 
-  defp format_pct(value) when is_float(value), do: :erlang.float_to_binary(value, decimals: 1)
-  defp format_pct(value) when is_integer(value), do: Integer.to_string(value)
-  defp format_pct(_), do: "0.0"
+  def format_pct(value) when is_float(value), do: :erlang.float_to_binary(value, decimals: 1)
+  def format_pct(value) when is_integer(value), do: Integer.to_string(value)
+  def format_pct(_), do: "0.0"
 
   def format_compact_int(n) when is_integer(n) and n >= 1_000_000 do
     (n / 1_000_000)
@@ -6500,9 +6387,9 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   # Card drill-downs keep an exact service selection (a pattern is not carried:
   # trace summaries match service names exactly).
   # A traces card's drill-down lists the window the card counted.
-  defp traces_card_href(service_scope, window, q), do: traces_card_href(service_scope, "#{q} time:#{window}")
+  def traces_card_href(service_scope, window, q), do: traces_card_href(service_scope, "#{q} time:#{window}")
 
-  defp traces_card_href(service_scope, q), do: ObservabilityPaths.path("traces", %{q: scope_card_query(q, service_scope)})
+  def traces_card_href(service_scope, q), do: ObservabilityPaths.path("traces", %{q: scope_card_query(q, service_scope)})
 
   defp metrics_card_href(service_scope, q),
     do: ObservabilityPaths.path("metrics", %{q: scope_card_query(q, service_scope)})
