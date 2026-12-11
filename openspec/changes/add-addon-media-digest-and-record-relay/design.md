@@ -64,8 +64,11 @@ client and the producer, as with `StreamMetricFeed`.
   a publish the broker denies (core lacks permission on the subject) is terminal and is
   dead-lettered on its first delivery. Either way the record is kept with its bytes intact and
   published by an operator redrive (`docs/edge-record-dead-letter-runbook.md`) once the stream
-  accepts it. A record the ledger already holds is a replay and is not published again. The grant is re-checked before the publish: once it is revoked the
-  record is refused and nothing is published.
+  accepts it. A record the ledger already holds is a replay and is not published again. The
+  grant is checked before the publish and again inside the ledger transaction. A record whose
+  grant is revoked before core publishes it is refused and not published; a revocation that
+  lands while a publish is in flight can leave that one record on the stream while core reports
+  it refused and does not commit it.
 - **Duplicates.** A publish acknowledged before the ledger commit failed is republished on
   redelivery with the same `Nats-Msg-Id`. JetStream discards it inside the stream's duplicate
   window (its default); outside that window a consumer sees the record twice and discards the
@@ -91,7 +94,9 @@ client and the producer, as with `StreamMetricFeed`.
   every agent's edge records behind one slow consumer. `max_age` and `max_bytes` are therefore
   the consumer's catch-up window, sized per profile in `helm/serviceradar/files/jetstream-profiles.yaml`
   (4 MiB to 1 GiB at R3). Small, medium and tenant-2g take it from their primary edge-record
-  reservation to stay inside their budgets.
+  reservation to stay inside their budgets. The chart budgets the stream at no fewer than the
+  profile's replicas even when fewer are requested, because core never lowers an existing
+  stream's replicas.
 - **ACL.** Core's static NATS user may publish `addons.records.>`.
 
 ### D4. Device access

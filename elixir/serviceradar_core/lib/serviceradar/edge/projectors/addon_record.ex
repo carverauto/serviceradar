@@ -70,6 +70,10 @@ defmodule ServiceRadar.Edge.Projectors.AddonRecord do
   Re-checks the standing output grant, then publishes the payload of a fresh primary delivery
   and waits for its PubAck. A duplicate PubAck counts as published; a PubAck from any stream
   other than `ADDON_RECORDS` does not.
+
+  A record whose grant is revoked before core publishes it is refused and not published; a
+  revocation that lands while a publish is in flight can leave that one record on the stream
+  while core reports it refused and does not commit it.
   """
   @impl true
   def publish(%EdgeRecordV1{} = record, %AddonRecordV1{} = addon_record, opts) do

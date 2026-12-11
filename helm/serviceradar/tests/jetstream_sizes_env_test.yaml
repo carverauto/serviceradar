@@ -192,6 +192,18 @@ tests:
           path: spec.template.spec.containers[0].env
           content: {name: SERVICERADAR_JS_NOTIFICATIONS_MAX_BYTES, value: "536870912"}
 
+  - it: renders the requested ADDON_RECORDS replicas into core, not the budget's floor
+    set:
+      core.eventWriter.streams.addon_records.replicas: 1
+    template: templates/core.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: SERVICERADAR_JS_ADDON_RECORDS_REPLICAS, value: "1"}
+
   - it: gives a single-server install the single-server flows size
     set:
       nats.replicas: 1
