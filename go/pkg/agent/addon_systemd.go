@@ -701,25 +701,13 @@ func (h systemHost) commitPrivilegedUnitInstall(ctx context.Context, req AddonSy
 		}
 	}
 
-	snapshotted := map[string]bool{}
-	snapshotUnitDropIns := func(unit string) error {
-		if snapshotted[unit] {
-			return nil
-		}
-		snap, err := snapshotDropIn(filepath.Join(h.unitDir, unit+".d"))
-		if err != nil {
-			return err
-		}
-		snapshotted[unit] = true
-		dropIns = append(dropIns, snap)
-		return nil
-	}
-
 	for _, u := range staged {
-		if err := snapshotUnitDropIns(u.name); err != nil {
+		snap, err := snapshotDropIn(filepath.Join(h.unitDir, u.name+".d"))
+		if err != nil {
 			cleanup()
 			return err
 		}
+		dropIns = append(dropIns, snap)
 		if err := h.writeSystemdOwnerMarker(u.name, req.AddonID); err != nil {
 			cleanup()
 			return err
@@ -727,16 +715,12 @@ func (h systemHost) commitPrivilegedUnitInstall(ctx context.Context, req AddonSy
 	}
 
 	if enable != "" && !req.Resources.IsZero() {
-		if err := snapshotUnitDropIns(enable); err != nil {
-			cleanup()
-			return err
-		}
 		if err := h.writeSystemdResourceDropIn(enable, req.Resources); err != nil {
 			cleanup()
 			return err
 		}
 	}
-	if err := h.syncSystemdDeviceDropIns(deviceGrantUnit(enable, timerService), staged, deviceDropIn, snapshotUnitDropIns); err != nil {
+	if err := h.syncSystemdDeviceDropIns(deviceGrantUnit(enable, timerService), staged, deviceDropIn); err != nil {
 		cleanup()
 		return err
 	}
@@ -964,7 +948,7 @@ func (h systemHost) writeSystemdOwnerMarker(unit, addonID string) error {
 // on the host is unresolved: the add-on may have installed it before its outcome
 // was recorded, or it may belong to someone else, so it is neither removed nor
 // forgotten. A unit no longer on the host needs nothing.
-func resolveSystemdUnitTeardown(unitDir, id string, owned, units []string) (remove, unresolved []string, err error) {
+func resolveSystemdUnitTeardown(unitDir, id string, owned, units []string, activeState func(unit string) (string, error)) (remove, unresolved []string, err error) {
 	for _, unit := range units {
 		if slices.Contains(owned, unit) {
 			remove = append(remove, unit)
@@ -978,13 +962,36 @@ func resolveSystemdUnitTeardown(unitDir, id string, owned, units []string) (remo
 		if readErr != nil && !errors.Is(readErr, fs.ErrNotExist) {
 			return nil, nil, fmt.Errorf("read ownership marker of %s: %w", unit, readErr)
 		}
-		if _, statErr := os.Lstat(filepath.Join(unitDir, unit)); statErr == nil {
+		if !systemdUnitGone(unitDir, unit, activeState) {
 			unresolved = append(unresolved, unit)
-		} else if !errors.Is(statErr, fs.ErrNotExist) {
-			return nil, nil, fmt.Errorf("inspect unit %s: %w", unit, statErr)
 		}
 	}
 	return remove, unresolved, nil
+}
+
+// systemdUnitGone reports whether neither the unit file nor its drop-in
+// directory remains and systemd reports the unit stopped. Anything it cannot
+// confirm counts as still present.
+func systemdUnitGone(unitDir, unit string, activeState func(unit string) (string, error)) bool {
+	for _, path := range []string{filepath.Join(unitDir, unit), filepath.Join(unitDir, unit+".d")} {
+		if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
+			return false
+		}
+	}
+	state, err := activeState(unit)
+	return err == nil && (state == "inactive" || state == "failed")
+}
+
+// readSystemdUnitActiveState asks systemd for a unit's ActiveState.
+func readSystemdUnitActiveState(unit string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	out, err := exec.CommandContext(ctx, trustedSystemctlPath, "show", "--property=ActiveState", "--value", unit).Output()
+	if err != nil {
+		return "", fmt.Errorf("query unit %s: %w", unit, err)
+	}
+	return strings.TrimSpace(string(out)), nil
 }
 
 // unresolvedSystemdUnitsReason is the status an add-on reports for units its
@@ -1350,7 +1357,7 @@ func readStagedSystemdUnits(dir string) ([]string, error) {
 // gets one from its current bundle, whatever it is supervised as now, before any
 // delivery can replace that bundle. An add-on whose units cannot be established
 // is reported in failures rather than treated as having none.
-func establishInstalledSystemdUnits(addonsRoot string) (map[string][]string, map[string]string, error) {
+func establishInstalledSystemdUnits(addonsRoot string) (map[string]addonUnitInventory, map[string]string, error) {
 	entries, err := os.ReadDir(addonsRoot)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil, nil
@@ -1359,13 +1366,13 @@ func establishInstalledSystemdUnits(addonsRoot string) (map[string][]string, map
 		return nil, nil, fmt.Errorf("read add-on staging root: %w", err)
 	}
 
-	var out map[string][]string
+	var out map[string]addonUnitInventory
 	var failures map[string]string
 	for _, e := range entries {
 		if !e.IsDir() || !safeAddonSegment(e.Name()) {
 			continue
 		}
-		units, err := establishAddonSystemdUnits(addonsRoot, e.Name())
+		inv, err := establishAddonSystemdUnits(addonsRoot, e.Name())
 		if err != nil {
 			if failures == nil {
 				failures = make(map[string]string)
@@ -1373,41 +1380,62 @@ func establishInstalledSystemdUnits(addonsRoot string) (map[string][]string, map
 			failures[e.Name()] = err.Error()
 			continue
 		}
-		if len(units) > 0 {
+		if len(inv.all()) > 0 {
 			if out == nil {
-				out = make(map[string][]string)
+				out = make(map[string]addonUnitInventory)
 			}
-			out[e.Name()] = units
+			out[e.Name()] = inv
 		}
 	}
 
 	return out, failures, nil
 }
 
-func establishAddonSystemdUnits(addonsRoot, id string) ([]string, error) {
+func establishAddonSystemdUnits(addonsRoot, id string) (addonUnitInventory, error) {
 	if _, err := os.Lstat(addonInstalledUnitsPath(addonsRoot, id)); err == nil {
-		return readAddonInstalledUnits(addonsRoot, id)
+		return readAddonUnitInventory(addonsRoot, id)
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("inspect installed systemd units: %w", err)
+		return addonUnitInventory{}, fmt.Errorf("inspect installed systemd units: %w", err)
 	}
-	staged, err := readStagedSystemdUnits(filepath.Join(addonsRoot, id, addonCurrentLink))
-	if err != nil {
-		return nil, err
+	current := filepath.Join(addonsRoot, id, addonCurrentLink)
+	staged, err := readStagedSystemdUnits(current)
+	if err != nil || len(staged) == 0 {
+		return addonUnitInventory{}, err
 	}
-	if len(staged) > 0 {
-		if err := writeAddonInstalledUnits(addonsRoot, id, staged); err != nil {
-			return nil, err
+	inv := legacySystemdUnitInventory(current, staged)
+	if err := writeAddonUnitInventory(addonsRoot, id, inv); err != nil {
+		return addonUnitInventory{}, err
+	}
+	return inv, nil
+}
+
+// legacySystemdUnitInventory derives the record for an add-on staged before the
+// record existed. Only the activation record an earlier agent wrote after a
+// successful install proves which units were installed; every other staged unit
+// may be the remnant of a delivery interrupted before the updater ran, so it is
+// tentative.
+func legacySystemdUnitInventory(currentDir string, staged []string) addonUnitInventory {
+	var owned []string
+	if data, err := os.ReadFile(filepath.Join(currentDir, addonSystemdActivationMetaFile)); err == nil {
+		var meta addonSystemdActivationMetadata
+		if json.Unmarshal(data, &meta) == nil {
+			for _, unit := range meta.Units {
+				if validateAddonUnitName(unit) == nil && !slices.Contains(owned, unit) {
+					owned = append(owned, unit)
+				}
+			}
 		}
 	}
-	return staged, nil
+	sort.Strings(owned)
+	return addonUnitInventory{Owned: owned, Tentative: stringsNotIn(staged, owned)}
 }
 
 // ensureAddonUnitInventory gives an add-on an installed-unit record before a
 // systemd delivery stages anything, so a bundle staged afterwards is never
 // taken for an install that predates the record.
 func ensureAddonUnitInventory(addonsRoot, id string) error {
-	units, err := establishAddonSystemdUnits(addonsRoot, id)
-	if err != nil || len(units) > 0 {
+	inv, err := establishAddonSystemdUnits(addonsRoot, id)
+	if err != nil || len(inv.all()) > 0 {
 		return err
 	}
 	if _, err := os.Lstat(addonInstalledUnitsPath(addonsRoot, id)); !errors.Is(err, os.ErrNotExist) {
@@ -1618,16 +1646,16 @@ func stringsNotIn(a, b []string) []string {
 
 // systemdAddonsToRemove returns the installed systemd add-ons (id -> unit names) that are
 // no longer desired (disabled or unassigned), so the caller can uninstall their units.
-func systemdAddonsToRemove(installed map[string][]string, desired map[string]bool) map[string][]string {
+func systemdAddonsToRemove(installed map[string]addonUnitInventory, desired map[string]bool) map[string][]string {
 	var toRemove map[string][]string
-	for id, units := range installed {
+	for id, inv := range installed {
 		if desired[id] {
 			continue
 		}
 		if toRemove == nil {
 			toRemove = make(map[string][]string)
 		}
-		toRemove[id] = units
+		toRemove[id] = inv.all()
 	}
 
 	return toRemove

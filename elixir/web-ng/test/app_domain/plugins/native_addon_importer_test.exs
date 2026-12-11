@@ -1276,6 +1276,23 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonImporterTest do
     assert [%AddonPackage{status: :approved}] = sample_packages()
   end
 
+  test "periodic sync worker re-syncs a cleanly synced release once a staged package's id is configured for auto-approval",
+       %{private_key: private_key} do
+    install_fixtures(private_key)
+    configure_sync_worker(auto_sync_enabled: true, release_tag: "v1.0.0", auto_approve_addon_ids: [])
+
+    assert :ok = NativeAddonSyncWorker.perform(%Job{args: %{}})
+    assert [%AddonPackage{status: :staged}] = sample_packages()
+
+    Process.put(:native_addon_release_requests, 0)
+    assert :ok = NativeAddonSyncWorker.perform(%Job{args: %{}})
+    assert Process.get(:native_addon_release_requests) == 0
+
+    configure_sync_worker(auto_sync_enabled: true, release_tag: "v1.0.0", auto_approve_addon_ids: ["sample-addon"])
+    assert :ok = NativeAddonSyncWorker.perform(%Job{args: %{}})
+    assert Process.get(:native_addon_release_requests) == 1
+  end
+
   test "enqueue_if_version_changed enqueues a forced sync only when the deployed release is not yet synced",
        %{
          private_key: private_key

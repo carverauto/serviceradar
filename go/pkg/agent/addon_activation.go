@@ -1134,6 +1134,16 @@ func (inv addonUnitInventory) all() []string {
 	return units
 }
 
+// merge combines two records of the same add-on: a unit owned in either is
+// owned, and the remaining units are tentative.
+func (inv addonUnitInventory) merge(other addonUnitInventory) addonUnitInventory {
+	owned := append(append([]string(nil), inv.Owned...), stringsNotIn(other.Owned, inv.Owned)...)
+	sort.Strings(owned)
+	tentative := stringsNotIn(append(append([]string(nil), inv.Tentative...), other.Tentative...), owned)
+	sort.Strings(tentative)
+	return addonUnitInventory{Owned: owned, Tentative: slices.Compact(tentative)}
+}
+
 func addonInstalledUnitsPath(root, addonID string) string {
 	return filepath.Join(root, addonID, addonInstalledUnitsFile)
 }

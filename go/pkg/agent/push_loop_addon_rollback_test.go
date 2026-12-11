@@ -462,7 +462,7 @@ func TestInterruptedFirstStagingTracksNoUnits(t *testing.T) {
 	if failures, err := restarted.rehydrateSystemdAddonsFromRoot(root); failures != nil || err != nil {
 		t.Fatalf("rehydration after restart = %v, %v", failures, err)
 	}
-	if units := restarted.systemdAddonUnits("ref"); len(units) != 0 {
+	if units := restarted.systemdAddonTrackedUnits("ref"); len(units) != 0 {
 		t.Fatalf("units tracked after an interrupted first staging = %v, want none", units)
 	}
 }
@@ -622,7 +622,7 @@ func TestReconcileStagedSystemdUnitsRollsBackOnInstallFailure(t *testing.T) {
 	if got := currentAddonTarget(t, runtimeRoot, id); got != prior {
 		t.Fatalf("current = %q, want rollback to %q", got, prior)
 	}
-	if units := pl.systemdAddonUnits(id); len(units) == 0 {
+	if units := pl.systemdAddonTrackedUnits(id); len(units) == 0 {
 		t.Fatal("an install of unknown outcome dropped the units it may have installed")
 	}
 }
@@ -649,6 +649,50 @@ func stageRefInstallation(t *testing.T, units ...string) string {
 	return runtimeRoot
 }
 
+// stageCompletedRefInstallation stages the reference add-on as an agent that
+// predates the installed-unit record leaves a completed activation: the
+// staged units plus the activation record naming them.
+func stageCompletedRefInstallation(t *testing.T, units ...string) string {
+	t.Helper()
+	runtimeRoot := stageRefInstallation(t, units...)
+	versionDir := filepath.Join(resolveAddonArtifactRoot(runtimeRoot), "ref", addonVersionsDir, "1.0.0")
+	if err := writeAddonSystemdActivationMetadata(versionDir, addonSystemdActivationMetadata{
+		AddonID: "ref", Version: "1.0.0", Units: units,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return runtimeRoot
+}
+
+// Units staged by an agent that predates the installed-unit record, with no
+// activation record showing the install completed, may never have reached
+// the host: disable removes none of them and reports each unresolved until
+// systemd confirms it gone.
+func TestInterruptedLegacyStagingIsNotOwned(t *testing.T) {
+	runtimeRoot := stageRefInstallation(t, refTimerUnit, refServiceUnit)
+	pl := newSystemdAddonPushLoop(t)
+	if failures, err := pl.rehydrateSystemdAddonsFromRoot(resolveAddonArtifactRoot(runtimeRoot)); failures != nil || err != nil {
+		t.Fatalf("startup rehydration = %v, %v", failures, err)
+	}
+	if units := pl.systemdAddonUnits("ref"); len(units) != 0 {
+		t.Fatalf("installed units = %v, want none confirmed", units)
+	}
+	var uninstalled []string
+	pl.uninstallSystemdAddonUnits = func(_ context.Context, units []string) error {
+		uninstalled = append(uninstalled, units...)
+		return nil
+	}
+	failures := pl.reconcileSystemdAddons(context.Background(), map[string]bool{}, runtimeRoot)
+	if len(uninstalled) != 0 {
+		t.Fatalf("units uninstalled = %v, want none", uninstalled)
+	}
+	for _, unit := range []string{refServiceUnit, refTimerUnit} {
+		if !strings.Contains(failures["ref"], "unresolved unit "+unit+":") {
+			t.Fatalf("disable status = %q, want %s reported unresolved", failures["ref"], unit)
+		}
+	}
+}
+
 // An install the updater refuses permanently changes nothing on the host, so
 // the add-on's units are not tracked as installed.
 func TestRefusedFirstInstallTracksNoUnits(t *testing.T) {
@@ -659,14 +703,14 @@ func TestRefusedFirstInstallTracksNoUnits(t *testing.T) {
 		addonSupervisionSystemdService, runtimeRoot, "", refuse); !errors.Is(err, ErrAgentUpdaterPermanentRefusal) {
 		t.Fatalf("reconcile = %v, want the refusal", err)
 	}
-	if units := pl.systemdAddonUnits("ref"); len(units) != 0 {
+	if units := pl.systemdAddonTrackedUnits("ref"); len(units) != 0 {
 		t.Fatalf("units tracked after a refused install = %v, want none", units)
 	}
 	restarted := newSystemdAddonPushLoop(t)
 	if failures, err := restarted.rehydrateSystemdAddonsFromRoot(resolveAddonArtifactRoot(runtimeRoot)); failures != nil || err != nil {
 		t.Fatalf("rehydration after restart = %v, %v", failures, err)
 	}
-	if units := restarted.systemdAddonUnits("ref"); len(units) != 0 {
+	if units := restarted.systemdAddonTrackedUnits("ref"); len(units) != 0 {
 		t.Fatalf("units tracked after a refused install and a restart = %v, want none", units)
 	}
 }
@@ -700,7 +744,7 @@ func TestRefusedInstallRetriesUnwrittenInventory(t *testing.T) {
 	if err == nil || IsPermanentAddonInstallError(err) {
 		t.Fatalf("reconcile = %v, want a retryable error", err)
 	}
-	if units := pl.systemdAddonUnits("ref"); !slices.Equal(units, []string{refServiceUnit}) {
+	if units := pl.systemdAddonTrackedUnits("ref"); !slices.Equal(units, []string{refServiceUnit}) {
 		t.Fatalf("units tracked = %v, want the candidate's kept until the record is restored", units)
 	}
 
@@ -716,14 +760,23 @@ func TestRefusedInstallRetriesUnwrittenInventory(t *testing.T) {
 // Teardown removes an owned unit, and a unit of unknown install outcome only
 // when the updater's ownership marker names this add-on. Any other such unit
 // still on the host is neither removed nor forgotten: the disable reports it
-// unresolved until the unit is gone from the host, and a unit already gone is
-// simply dropped.
+// unresolved until its file and drop-ins are gone and systemd reports it
+// stopped, and a unit already gone that way is simply dropped.
 func TestTeardownLeavesUnresolvedUnitsRecorded(t *testing.T) {
 	const (
 		otherUnit    = "serviceradar-ref-other.service"
 		unmarkedUnit = "serviceradar-ref-unmarked.service"
 		goneUnit     = "serviceradar-ref-gone.service"
 	)
+	states := map[string]string{goneUnit: "inactive", otherUnit: "active", unmarkedUnit: "inactive"}
+	previousState := systemdUnitActiveState
+	systemdUnitActiveState = func(unit string) (string, error) {
+		if state, ok := states[unit]; ok {
+			return state, nil
+		}
+		return "", errors.New("unknown unit")
+	}
+	t.Cleanup(func() { systemdUnitActiveState = previousState })
 	runtimeRoot := stageRefInstallation(t, refServiceUnit)
 	root := resolveAddonArtifactRoot(runtimeRoot)
 	if err := writeAddonUnitInventory(root, "ref", addonUnitInventory{
@@ -773,15 +826,36 @@ func TestTeardownLeavesUnresolvedUnitsRecorded(t *testing.T) {
 	if recorded, err := readAddonUnitInventory(root, "ref"); err != nil || len(recorded.Owned) != 0 || !slices.Equal(recorded.Tentative, unresolved) {
 		t.Fatalf("record after teardown = %+v (%v), want %v tentative", recorded, err, unresolved)
 	}
-	if units := pl.systemdAddonUnits("ref"); !slices.Equal(units, unresolved) {
+	if units := pl.systemdAddonTrackedUnits("ref"); !slices.Equal(units, unresolved) {
 		t.Fatalf("units tracked after teardown = %v, want %v", units, unresolved)
 	}
 
+	disableReports := func(want ...string) {
+		t.Helper()
+		failures := pl.reconcileSystemdAddons(context.Background(), map[string]bool{}, runtimeRoot)
+		for _, unit := range unresolved {
+			reported := strings.Contains(failures["ref"], "unresolved unit "+unit+":")
+			if reported != slices.Contains(want, unit) {
+				t.Fatalf("disable status = %q, want unresolved %v", failures["ref"], want)
+			}
+		}
+		if units := pl.systemdAddonTrackedUnits("ref"); !slices.Equal(units, want) {
+			t.Fatalf("units tracked = %v, want %v", units, want)
+		}
+	}
 	for _, unit := range unresolved {
 		if err := os.Remove(filepath.Join(pushLoopSystemdUnitDir, unit)); err != nil {
 			t.Fatal(err)
 		}
 	}
+	disableReports(unresolved...)
+	for _, unit := range unresolved {
+		if err := os.RemoveAll(filepath.Join(pushLoopSystemdUnitDir, unit+".d")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	disableReports(otherUnit)
+	states[otherUnit] = "inactive"
 	uninstalled = nil
 	if failures := pl.reconcileSystemdAddons(context.Background(), map[string]bool{}, runtimeRoot); failures["ref"] != "" {
 		t.Fatalf("disable status once the units are gone = %q, want none", failures["ref"])
@@ -792,7 +866,7 @@ func TestTeardownLeavesUnresolvedUnitsRecorded(t *testing.T) {
 	if recorded, err := readAddonInstalledUnits(root, "ref"); err != nil || len(recorded) != 0 {
 		t.Fatalf("recorded units once resolved = %v (%v), want none", recorded, err)
 	}
-	if units := pl.systemdAddonUnits("ref"); len(units) != 0 {
+	if units := pl.systemdAddonTrackedUnits("ref"); len(units) != 0 {
 		t.Fatalf("units tracked once resolved = %v, want none", units)
 	}
 }
@@ -857,14 +931,14 @@ func TestRefusalKeepsEarlierUnits(t *testing.T) {
 		t.Fatalf("reconcile = %v, want the refusal", err)
 	}
 	want := []string{refWorkerUnit, refTimerUnit}
-	if units := pl.systemdAddonUnits("ref"); !slices.Equal(units, want) {
+	if units := pl.systemdAddonTrackedUnits("ref"); !slices.Equal(units, want) {
 		t.Fatalf("tracked units = %v, want %v", units, want)
 	}
 	restarted := newSystemdAddonPushLoop(t)
 	if failures, err := restarted.rehydrateSystemdAddonsFromRoot(root); failures != nil || err != nil {
 		t.Fatalf("rehydration after restart = %v, %v", failures, err)
 	}
-	if units := restarted.systemdAddonUnits("ref"); !slices.Equal(units, want) {
+	if units := restarted.systemdAddonTrackedUnits("ref"); !slices.Equal(units, want) {
 		t.Fatalf("units tracked after a restart = %v, want %v", units, want)
 	}
 }
@@ -885,7 +959,7 @@ func TestPreflightFailureRecordsNoUnits(t *testing.T) {
 		addonSupervisionSystemdService, runtimeRoot, "", install); err == nil {
 		t.Fatal("reconcile succeeded without an updater")
 	}
-	if units := pl.systemdAddonUnits("ref"); len(units) != 0 {
+	if units := pl.systemdAddonTrackedUnits("ref"); len(units) != 0 {
 		t.Fatalf("units tracked after a preflight failure = %v, want none", units)
 	}
 	if recorded, err := readAddonInstalledUnits(root, "ref"); err != nil || len(recorded) != 0 {
@@ -914,7 +988,7 @@ func TestDisableRetriesUnwrittenRemovalRecord(t *testing.T) {
 	if failures := pl.reconcileSystemdAddons(context.Background(), map[string]bool{}, runtimeRoot); failures["ref"] == "" {
 		t.Fatalf("failures = %v, want the add-on reported", failures)
 	}
-	if units := pl.systemdAddonUnits("ref"); !slices.Equal(units, []string{refServiceUnit}) {
+	if units := pl.systemdAddonTrackedUnits("ref"); !slices.Equal(units, []string{refServiceUnit}) {
 		t.Fatalf("units tracked = %v, want them kept until the removal is recorded", units)
 	}
 }
@@ -947,7 +1021,7 @@ func TestRecordedUnitsDoNotDependOnStaging(t *testing.T) {
 // status read in the same process tracks the removed units again from the
 // bundle still staged.
 func TestConfirmedDisableIsNotRediscoveredFromStaging(t *testing.T) {
-	runtimeRoot := stageRefInstallation(t, refTimerUnit, refServiceUnit)
+	runtimeRoot := stageCompletedRefInstallation(t, refTimerUnit, refServiceUnit)
 	root := resolveAddonArtifactRoot(runtimeRoot)
 	pl := newSystemdAddonPushLoop(t)
 	if failures, err := pl.rehydrateSystemdAddonsFromRoot(root); failures != nil || err != nil {
@@ -1049,7 +1123,7 @@ func TestReconcileStagedSystemdUnitsSuccess(t *testing.T) {
 	if cur := currentAddonTarget(t, runtimeRoot, id); cur != newTarget {
 		t.Fatalf("current = %q, want it to stay on %q (no rollback)", cur, newTarget)
 	}
-	if units := pl.systemdAddonUnits(id); len(units) != 1 || units[0] != netprobeTestUnit {
+	if units := pl.systemdAddonTrackedUnits(id); len(units) != 1 || units[0] != netprobeTestUnit {
 		t.Fatalf("remembered units = %v, want [%s]", units, netprobeTestUnit)
 	}
 	if !systemdAddonActivationCurrent(
@@ -1104,7 +1178,7 @@ func TestSystemdAddonAssignmentCurrentRequiresMatchingStageMetadataAndTrackedUni
 		t.Fatal("assignment should not be current until systemd units are tracked")
 	}
 
-	pl.rememberSystemdAddon(id, []string{netprobeTestUnit})
+	pl.rememberSystemdAddon(id, addonUnitInventory{Owned: []string{netprobeTestUnit}})
 	if pl.systemdAddonAssignmentCurrent(assignment, runtimeRoot) {
 		t.Fatal("assignment should not be current until systemd activation metadata is recorded")
 	}
@@ -1235,7 +1309,7 @@ func stageCurrentNetprobeAssignment(t *testing.T) (string, string, *proto.AddonA
 func TestApplySystemdAddonReconcilesCurrentNetprobeWhenIPCSocketMissing(t *testing.T) {
 	runtimeRoot, versionDir, assignment := stageCurrentNetprobeAssignment(t)
 	pl := newSystemdAddonPushLoop(t)
-	pl.rememberSystemdAddon(netprobeTestAddonID, []string{netprobeTestUnit})
+	pl.rememberSystemdAddon(netprobeTestAddonID, addonUnitInventory{Owned: []string{netprobeTestUnit}})
 	if !pl.systemdAddonAssignmentCurrent(assignment, runtimeRoot) {
 		t.Fatal("test fixture must be a current systemd assignment")
 	}
@@ -1332,7 +1406,7 @@ func TestReconcileStagedSystemdUnitsPassesArtifactMetadataToUpdater(t *testing.T
 func TestApplySystemdAddonHoldsACircuitOpenUnitUntilTheAssignmentChanges(t *testing.T) {
 	runtimeRoot, versionDir, assignment := stageCurrentNetprobeAssignment(t)
 	pl := newSystemdAddonPushLoop(t)
-	pl.rememberSystemdAddon(netprobeTestAddonID, []string{netprobeTestUnit})
+	pl.rememberSystemdAddon(netprobeTestAddonID, addonUnitInventory{Owned: []string{netprobeTestUnit}})
 	stubSystemdUnitStatus(t, pl, func(string) systemdUnitStatus {
 		return systemdUnitStatus{state: agentaddon.StateCircuitOpen, lastError: "systemd start limit hit"}
 	})
@@ -1596,7 +1670,7 @@ func TestFailedStaleUnitCleanupKeepsTheUnitTracked(t *testing.T) {
 // replacement is staged, but before it is installed, still tears down the
 // service the replacement renamed.
 func TestUpgradeFromAgentWithoutUnitRecordKeepsInstalledUnits(t *testing.T) {
-	runtimeRoot := stageRefInstallation(t, refTimerUnit, refServiceUnit)
+	runtimeRoot := stageCompletedRefInstallation(t, refTimerUnit, refServiceUnit)
 	root := resolveAddonArtifactRoot(runtimeRoot)
 	upgraded := newSystemdAddonPushLoop(t)
 	if failures, err := upgraded.rehydrateSystemdAddonsFromRoot(root); failures != nil || err != nil {
@@ -1657,11 +1731,11 @@ func TestUnreadableUnitRecordBlocksDisable(t *testing.T) {
 		t.Fatal(err)
 	}
 	pl := newSystemdAddonPushLoop(t)
-	pl.rememberSystemdAddon("ref", []string{refWorkerUnit})
+	pl.rememberSystemdAddon("ref", addonUnitInventory{Owned: []string{refWorkerUnit}})
 	if got := disableAndRecordTeardown(pl, runtimeRoot); len(got) != 0 {
 		t.Fatalf("disable removed %v without the complete unit set", got)
 	}
-	if units := pl.systemdAddonUnits("ref"); !slices.Equal(units, []string{refWorkerUnit}) {
+	if units := pl.systemdAddonTrackedUnits("ref"); !slices.Equal(units, []string{refWorkerUnit}) {
 		t.Fatalf("tracked units after a blocked disable = %v, want them kept", units)
 	}
 	if got, err := os.ReadFile(recordPath); err != nil || string(got) != "not json" {
@@ -1673,7 +1747,7 @@ func TestUnreadableUnitRecordBlocksDisable(t *testing.T) {
 // unrecorded installation left: once the sidecar bundle replaces current, a
 // restarted agent still tears those units down.
 func TestSupervisionChangeKeepsLegacySystemdUnits(t *testing.T) {
-	runtimeRoot := stageRefInstallation(t, refTimerUnit, refServiceUnit)
+	runtimeRoot := stageCompletedRefInstallation(t, refTimerUnit, refServiceUnit)
 	root := resolveAddonArtifactRoot(runtimeRoot)
 	if failures, err := newSystemdAddonPushLoop(t).rehydrateSystemdAddonsFromRoot(root); failures != nil || err != nil {
 		t.Fatalf("startup rehydration = %v, %v", failures, err)
@@ -1707,7 +1781,7 @@ func TestFailedDisableIsNotAcknowledged(t *testing.T) {
 	pl := NewPushLoop(&Server{configDir: t.TempDir(), addonManager: &recordingAddonManager{}}, nil, 30*time.Second, logger.NewTestLogger())
 	pl.systemdUnitsEstablished = true
 	recordOwnedUnitsInRuntime(t, "ref", refServiceUnit)
-	pl.rememberSystemdAddon("ref", []string{refServiceUnit})
+	pl.rememberSystemdAddon("ref", addonUnitInventory{Owned: []string{refServiceUnit}})
 	pl.uninstallSystemdAddonUnits = func(context.Context, []string) error { return errTestUpdaterFailed }
 
 	disposition, err := pl.applyAddonAssignments(context.Background(), []*proto.AddonAssignmentConfig{{
@@ -1724,7 +1798,7 @@ func TestFailedDisableIsNotAcknowledged(t *testing.T) {
 	if !errors.As(err, &deferred) || !slices.Contains(deferred.addonIDs, "ref") || !strings.Contains(deferred.reasons["ref"], errTestUpdaterFailed.Error()) {
 		t.Fatalf("error = %#v, want the add-on named with its teardown failure", err)
 	}
-	if units := pl.systemdAddonUnits("ref"); !slices.Equal(units, []string{refServiceUnit}) {
+	if units := pl.systemdAddonTrackedUnits("ref"); !slices.Equal(units, []string{refServiceUnit}) {
 		t.Fatalf("tracked units after a failed disable = %v, want them kept", units)
 	}
 }

@@ -27,6 +27,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -1422,15 +1423,15 @@ func TestPickPrimarySystemdUnit(t *testing.T) {
 }
 
 func TestSystemdAddonsToRemove(t *testing.T) {
-	installed := map[string][]string{
-		"netprobe":  {"serviceradar-netprobe.service"},
-		"bumblebee": {"serviceradar-bumblebee.service", "serviceradar-bumblebee.timer"},
-		"gone":      {"gone.service"},
+	installed := map[string]addonUnitInventory{
+		"netprobe":  {Owned: []string{"serviceradar-netprobe.service"}},
+		"bumblebee": {Owned: []string{"serviceradar-bumblebee.service", "serviceradar-bumblebee.timer"}},
+		"gone":      {Owned: []string{"gone.service"}, Tentative: []string{"gone.timer"}},
 	}
 
 	// netprobe + bumblebee still desired; "gone" is no longer assigned.
 	toRemove := systemdAddonsToRemove(installed, map[string]bool{"netprobe": true, "bumblebee": true})
-	if !reflect.DeepEqual(toRemove, map[string][]string{"gone": {"gone.service"}}) {
+	if !reflect.DeepEqual(toRemove, map[string][]string{"gone": {"gone.service", "gone.timer"}}) {
 		t.Fatalf("toRemove = %v, want only 'gone'", toRemove)
 	}
 
@@ -1483,6 +1484,15 @@ func TestEstablishInstalledSystemdUnits(t *testing.T) {
 		"serviceradar-np.service": "[Service]\n",
 		"serviceradar-np.timer":   "[Timer]\n",
 	})
+	// A completed legacy activation records the units it installed.
+	stageTestAddonFiles(t, root, "done", map[string]string{
+		"serviceradar-done.service": "[Service]\n",
+		"serviceradar-done.timer":   "[Timer]\n",
+	})
+	if err := writeAddonSystemdActivationMetadata(filepath.Join(root, "done", addonVersionsDir, "1.0.0"),
+		addonSystemdActivationMetadata{AddonID: "done", Version: "1.0.0", Units: []string{"serviceradar-done.timer", "serviceradar-done.service"}}); err != nil {
+		t.Fatal(err)
+	}
 	// A sidecar-style add-on with no unit files must be excluded.
 	stageTestAddonFiles(t, root, "sidecaronly", map[string]string{
 		"serviceradar-sidecaronly-addon": "bin",
@@ -1492,12 +1502,17 @@ func TestEstablishInstalledSystemdUnits(t *testing.T) {
 	if err != nil || failures != nil {
 		t.Fatalf("establish = %v, %v", failures, err)
 	}
-	want := map[string][]string{"np": {"serviceradar-np.service", "serviceradar-np.timer"}}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("establishInstalledSystemdUnits = %v, want %v", got, want)
+	want := map[string]addonUnitInventory{
+		"np":   {Tentative: []string{"serviceradar-np.service", "serviceradar-np.timer"}},
+		"done": {Owned: []string{"serviceradar-done.service", "serviceradar-done.timer"}},
 	}
-	if recorded, err := readAddonInstalledUnits(root, "np"); err != nil || !reflect.DeepEqual(recorded, want["np"]) {
-		t.Fatalf("recorded units = %v (%v), want the discovered ones persisted", recorded, err)
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("establishInstalledSystemdUnits = %+v, want %+v", got, want)
+	}
+	for id, inv := range want {
+		if recorded, err := readAddonUnitInventory(root, id); err != nil || !slices.Equal(recorded.Owned, inv.Owned) || !slices.Equal(recorded.Tentative, inv.Tentative) {
+			t.Fatalf("recorded inventory for %s = %+v (%v), want %+v persisted", id, recorded, err, inv)
+		}
 	}
 	if _, err := os.Stat(addonInstalledUnitsPath(root, "sidecaronly")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("an add-on without units was recorded: %v", err)

@@ -179,13 +179,12 @@ func hostGroupExists(name string) (bool, error) {
 // carries the agent-owned device drop-in: the rendered content is written there
 // when it is not empty and the drop-in is removed from every other bundled
 // unit, so withdrawing a device, or moving a timer to another service,
-// withdraws the former grant. snapshot is called for each drop-in directory
-// before it changes, for rollback.
+// withdraws the former grant. The caller snapshots every bundled unit's
+// drop-in directory beforehand, for rollback.
 func (h systemHost) syncSystemdDeviceDropIns(
 	deviceUnit string,
 	staged []privilegedUnitPayload,
 	content string,
-	snapshot func(unit string) error,
 ) error {
 	for _, unit := range staged {
 		if unit.name == deviceUnit && content != "" {
@@ -195,9 +194,6 @@ func (h systemHost) syncSystemdDeviceDropIns(
 		if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
 			continue
 		}
-		if err := snapshot(unit.name); err != nil {
-			return err
-		}
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("remove systemd device drop-in for %s: %w", unit.name, err)
 		}
@@ -206,9 +202,6 @@ func (h systemHost) syncSystemdDeviceDropIns(
 		return nil
 	}
 
-	if err := snapshot(deviceUnit); err != nil {
-		return err
-	}
 	path := filepath.Join(h.unitDir, deviceUnit+".d", systemdDeviceDropInFileName)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return fmt.Errorf("create systemd drop-in dir for %s: %w", deviceUnit, err)

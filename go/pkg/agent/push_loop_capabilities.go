@@ -857,13 +857,15 @@ func (p *PushLoop) systemdAddonSnapshot() map[string][]string {
 	p.systemdAddonsMu.Lock()
 	defer p.systemdAddonsMu.Unlock()
 
-	if len(p.installedSystemdAddons) == 0 {
-		return nil
-	}
-
-	out := make(map[string][]string, len(p.installedSystemdAddons))
-	for id, units := range p.installedSystemdAddons {
-		out[id] = append([]string(nil), units...)
+	var out map[string][]string
+	for id, inv := range p.installedSystemdAddons {
+		if len(inv.Owned) == 0 {
+			continue
+		}
+		if out == nil {
+			out = make(map[string][]string)
+		}
+		out[id] = append([]string(nil), inv.Owned...)
 	}
 
 	return out

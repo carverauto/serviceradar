@@ -180,12 +180,18 @@ Implementation details:
   runs; an install that fails before then, or whose updater never starts, records nothing. A
   successful install makes its units owned; a permanent refusal puts back the record read
   before that attempt. Ownership is never inferred from a unit file being present on the host.
+  An add-on staged by an agent that predates the record is migrated from its activation record:
+  the units a completed activation recorded become owned, and any other staged unit is
+  tentative, since its staging may have been interrupted before the install. Only owned units
+  are reported as an installed add-on and drive health, PID and circuit decisions; tentative
+  units are tracked for teardown alone.
 - The updater writes a `serviceradar-addon-owner` file, holding the add-on ID, in the drop-in
   directory of every unit it installs. It has no `.conf` suffix, so systemd never loads it, and
   the add-on ID is refused unless it is a single path segment free of control characters.
   Teardown, on disable or of units an update no longer ships, removes owned units as before,
-  and a tentative unit only when that marker names the add-on. A tentative unit that is no
-  longer on the host is dropped from the record. Any other tentative unit is unresolved: it is
+  and a tentative unit only when that marker names the add-on. A tentative unit is dropped
+  from the record only once its unit file and drop-in directory are gone and systemd reports it
+  inactive (or failed); a missing file alone does not show it stopped. Any other tentative unit is unresolved: it is
   neither removed nor forgotten, it stays in the record, and the add-on reports `unresolved
   unit <name>: remove it on the host or reinstall`. A disable with an unresolved unit is not
   acknowledged; every reconcile checks again and clears the record once the unit is gone. The

@@ -44,8 +44,8 @@ func newNetprobeStatusPushLoop(t *testing.T, installed bool) *PushLoop {
 		logger.NewTestLogger(),
 	)
 	if installed {
-		pl.installedSystemdAddons = map[string][]string{
-			"netprobe": {"serviceradar-netprobe.service"},
+		pl.installedSystemdAddons = map[string]addonUnitInventory{
+			"netprobe": {Owned: []string{"serviceradar-netprobe.service"}},
 		}
 	}
 
@@ -211,8 +211,8 @@ func TestSystemdAddonStatusesIncludesWorkloadIdentity(t *testing.T) {
 		30*time.Second,
 		logger.NewTestLogger(),
 	)
-	pl.installedSystemdAddons = map[string][]string{
-		"workload-identity": {"serviceradar-workload-identity.service"},
+	pl.installedSystemdAddons = map[string]addonUnitInventory{
+		"workload-identity": {Owned: []string{"serviceradar-workload-identity.service"}},
 	}
 	root := stageAddonCurrent(t, "workload-identity", "0.1.0")
 	stubSystemdUnitStatus(t, pl, func(unit string) systemdUnitStatus {
@@ -256,6 +256,11 @@ func TestSystemdAddonStatusesRehydratesWorkloadIdentityFromDisk(t *testing.T) {
 	root := stageAddonCurrentWithFiles(t, "workload-identity", "0.1.1", map[string]string{
 		"serviceradar-workload-identity.service": "[Service]\n",
 	})
+	if err := writeAddonSystemdActivationMetadata(filepath.Join(root, "workload-identity", "current"), addonSystemdActivationMetadata{
+		AddonID: "workload-identity", Version: "0.1.1", Units: []string{"serviceradar-workload-identity.service"},
+	}); err != nil {
+		t.Fatal(err)
+	}
 	stubSystemdUnitStatus(t, pl, func(unit string) systemdUnitStatus {
 		if unit != "serviceradar-workload-identity.service" {
 			t.Fatalf("unexpected systemd unit %q", unit)
@@ -281,6 +286,29 @@ func TestSystemdAddonStatusesRehydratesWorkloadIdentityFromDisk(t *testing.T) {
 	}
 	if got.GetPid() != 1357 {
 		t.Fatalf("pid = %d, want 1357", got.GetPid())
+	}
+}
+
+// Units staged without a record of a completed install are tracked for
+// teardown only: they are not reported as an installed add-on.
+func TestTentativeSystemdUnitsAreNotReportedInstalled(t *testing.T) {
+	pl := NewPushLoop(&Server{config: &ServerConfig{AgentID: "agent-tentative"}}, nil, 30*time.Second, logger.NewTestLogger())
+	root := stageAddonCurrentWithFiles(t, "example", "1.0.0", map[string]string{
+		"serviceradar-example.service": "[Service]\n",
+	})
+	stubSystemdUnitStatus(t, pl, func(unit string) systemdUnitStatus {
+		t.Fatalf("health read for tentative unit %q", unit)
+		return systemdUnitStatus{}
+	})
+
+	if statuses := pl.systemdAddonStatuses(root, nil); len(statuses) != 0 {
+		t.Fatalf("systemd addon statuses = %#v, want none", statuses)
+	}
+	if snapshot := pl.systemdAddonSnapshot(); len(snapshot) != 0 {
+		t.Fatalf("installed systemd add-ons = %v, want none", snapshot)
+	}
+	if units := pl.systemdAddonTrackedUnits("example"); !slices.Equal(units, []string{"serviceradar-example.service"}) {
+		t.Fatalf("units tracked for teardown = %v, want the staged unit", units)
 	}
 }
 
@@ -525,8 +553,8 @@ func TestSystemdAddonRuntimeReadyRequiresScheduledTimer(t *testing.T) {
 		30*time.Second,
 		logger.NewTestLogger(),
 	)
-	pl.installedSystemdAddons = map[string][]string{
-		addonID: {"serviceradar-scalibr-endpoint-inventory.service", timer},
+	pl.installedSystemdAddons = map[string]addonUnitInventory{
+		addonID: {Owned: []string{"serviceradar-scalibr-endpoint-inventory.service", timer}},
 	}
 	assignment := &proto.AddonAssignmentConfig{AddonId: addonID}
 
@@ -589,8 +617,8 @@ func TestSystemdAddonRuntimeReadyRejectsFailedOneshot(t *testing.T) {
 		30*time.Second,
 		logger.NewTestLogger(),
 	)
-	pl.installedSystemdAddons = map[string][]string{
-		addonID: {service, timer},
+	pl.installedSystemdAddons = map[string]addonUnitInventory{
+		addonID: {Owned: []string{service, timer}},
 	}
 	assignment := &proto.AddonAssignmentConfig{AddonId: addonID}
 
