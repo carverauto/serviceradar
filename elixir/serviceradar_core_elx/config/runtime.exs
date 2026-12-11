@@ -4,6 +4,7 @@ alias Geolix.Adapter.MMDB2
 alias Oban.Plugins.Cron
 alias ServiceRadar.Automation.Ansible.FileCallbackResponsePolicyProvider
 alias ServiceRadar.Automation.CallbackGrants.RuntimeConfig
+alias ServiceRadar.Edge.AddonRecordsStream
 alias ServiceRadar.EventWriter.Config
 alias ServiceRadar.EventWriter.Processors.AnalyticsSignals
 alias ServiceRadar.Inventory.ExposureDimensionRelay
@@ -621,6 +622,21 @@ root_span_ratio_threshold =
     {value, ""} when value > 0.0 and value <= 1.0 -> value
     _ -> 0.85
   end
+
+# ADDON_RECORDS, the core-owned stream of records native add-ons relay (a discard-old buffer
+# the coordinator creates or reconciles at start; its max_age is a fixed 7 days). Unset or
+# blank means 1 GiB / R3; an invalid size or replica count fails boot naming the variable.
+config :serviceradar_core, AddonRecordsStream,
+  max_bytes:
+    StateBucketSizing.bytes_from_env!(
+      "SERVICERADAR_JS_ADDON_RECORDS_MAX_BYTES",
+      AddonRecordsStream.default_max_bytes()
+    ),
+  replicas:
+    StateBucketSizing.replicas_from_env!(
+      "SERVICERADAR_JS_ADDON_RECORDS_REPLICAS",
+      AddonRecordsStream.default_replicas()
+    )
 
 config :serviceradar_core, ExposureDimensionRelay,
   max_bytes:

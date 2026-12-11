@@ -5,13 +5,15 @@ defmodule ServiceRadar.Edge.AddonRecordsStream do
   unmodified, on `addons.records.<addon_id>.v1`, and consumers that hold a grant for that
   subject read it from here.
 
-  The stream keeps file storage, limits retention and discard-old, with a 7-day default
-  `max_age` and a finite `max_bytes` that the Helm chart counts in its JetStream storage budget.
+  The stream keeps file storage, limits retention and discard-old, with a fixed 7-day `max_age`
+  and a finite `max_bytes` that the Helm chart counts in its JetStream storage budget.
 
   The coordinator runs this process once per deployment. It creates the stream, or reconciles
-  the size, age and replica count of an existing one, and then exits. A failure is retried with
-  backoff; until the stream exists a projection finds no stream to acknowledge its publish,
-  fails, and the edge record is redelivered, so nothing is lost while it is missing.
+  the size, age, discard policy and replica count of an existing one, and then exits. A failure
+  is retried with backoff. Until the stream exists a projection finds no stream to acknowledge
+  its publish and fails; the edge record is redelivered until the edge-record retry budget is
+  spent, then dead-lettered with its bytes intact and published by an operator redrive once the
+  stream accepts it.
   """
 
   use GenServer, restart: :transient
@@ -25,7 +27,7 @@ defmodule ServiceRadar.Edge.AddonRecordsStream do
   @subject_root "addons.records"
   @subject_wildcard "addons.records.>"
 
-  @default_max_age_seconds 7 * 24 * 60 * 60
+  @max_age_ns 7 * 24 * 60 * 60 * 1_000_000_000
   @default_max_bytes 1_073_741_824
   @default_replicas 3
 
@@ -36,9 +38,8 @@ defmodule ServiceRadar.Edge.AddonRecordsStream do
   @typedoc """
   * `:api_request` - `fun(subject, payload)` performing one JetStream API request and returning
     `{:ok, decoded_reply}` or `{:error, reason}`. Defaults to a request on the shared connection.
-  * `:max_bytes`, `:max_age_seconds`, `:replicas` - the stream shape; defaults come from the
-    application environment, then the module defaults.
-  * `:domain` - the JetStream domain.
+  * `:max_bytes`, `:replicas` - the stream size; defaults come from the application
+    environment, then the module defaults.
   """
   @type opts :: keyword()
 
@@ -57,10 +58,6 @@ defmodule ServiceRadar.Edge.AddonRecordsStream do
   @doc "The `num_replicas` used when none is configured (3)."
   @spec default_replicas() :: pos_integer()
   def default_replicas, do: @default_replicas
-
-  @doc "The `max_age` used when none is configured (7 days), in seconds."
-  @spec default_max_age_seconds() :: pos_integer()
-  def default_max_age_seconds, do: @default_max_age_seconds
 
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
 
@@ -90,76 +87,86 @@ defmodule ServiceRadar.Edge.AddonRecordsStream do
   end
 
   @doc """
-  Creates `ADDON_RECORDS`, or reconciles an existing one to the configured shape. Replicas are
-  never lowered. A stream of this name that does not capture `addons.records.>` is reported as
-  `{:error, {:stream_config_conflict, _}}`.
+  Creates `ADDON_RECORDS`, or reconciles an existing one to the configured size, the 7-day age
+  and discard-old. Replicas are never lowered. A stream of this name whose subjects are not
+  exactly `addons.records.>`, or whose storage or retention (both immutable) differ from file
+  and limits, is reported as `{:error, {:stream_config_conflict, _}}` and left unchanged.
   """
   @spec ensure(opts()) :: :ok | {:error, term()}
   def ensure(opts \\ []) do
     request = fn subject, payload -> api_request(opts, subject, payload) end
-    domain = Keyword.get(opts, :domain)
 
-    case JetstreamConsumer.stream_info(request, @stream_name, domain) do
-      {:ok, config, stored} -> reconcile(request, config, stored, shape(opts), domain)
-      :absent -> create(request, shape(opts), domain)
+    case JetstreamConsumer.stream_info(request, @stream_name) do
+      {:ok, config, stored} -> reconcile(request, config, stored, shape(opts))
+      :absent -> create(request, shape(opts))
       {:error, _reason} = error -> error
     end
   end
 
-  defp create(request, shape, domain) do
+  defp create(request, shape) do
     payload =
       Map.merge(
         %{
           "name" => @stream_name,
           "subjects" => [@subject_wildcard],
           "retention" => "limits",
-          "storage" => "file",
-          "discard" => "old"
+          "storage" => "file"
         },
         shape
       )
 
     case request.(
-           "#{JetstreamConsumer.js_api(domain)}.STREAM.CREATE.#{@stream_name}",
+           "#{JetstreamConsumer.js_api(nil)}.STREAM.CREATE.#{@stream_name}",
            Jason.encode!(payload)
          ) do
-      {:ok, %{"error" => error}} -> create_failed(request, shape, domain, error)
+      {:ok, %{"error" => error}} -> create_failed(request, shape, error)
       {:ok, _created} -> :ok
-      {:error, error} -> create_failed(request, shape, domain, error)
+      {:error, error} -> create_failed(request, shape, error)
     end
   end
 
   # A single-node server refuses replicas; the stream is created with one instead.
-  defp create_failed(request, %{"num_replicas" => replicas} = shape, domain, error)
+  defp create_failed(request, %{"num_replicas" => replicas} = shape, error)
        when replicas > 1 do
     if JetstreamConsumer.non_clustered_replicas_error?(error),
-      do: create(request, Map.put(shape, "num_replicas", 1), domain),
+      do: create(request, Map.put(shape, "num_replicas", 1)),
       else: {:error, error}
   end
 
-  defp create_failed(_request, _shape, _domain, error), do: {:error, error}
+  defp create_failed(_request, _shape, error), do: {:error, error}
 
-  defp reconcile(request, config, stored, shape, domain) do
-    if @subject_wildcard in List.wrap(Map.get(config, "subjects")) do
-      replicas = max(Map.get(config, "num_replicas", 1), shape["num_replicas"])
-      configured = config |> Map.merge(shape) |> Map.put("num_replicas", replicas)
+  defp reconcile(request, config, stored, shape) do
+    case conflict(config) do
+      nil ->
+        replicas = max(Map.get(config, "num_replicas", 1), shape["num_replicas"])
+        payload = config |> Map.merge(shape) |> Map.put("num_replicas", replicas)
 
-      payload =
-        JetstreamConsumer.hold_discard_new_max_bytes(@stream_name, config, configured, stored)
+        JetstreamConsumer.update_stream_if_changed(
+          request,
+          @stream_name,
+          config,
+          payload,
+          stored
+        )
 
-      JetstreamConsumer.update_stream_if_changed(
-        request,
-        @stream_name,
-        config,
-        payload,
-        stored,
-        domain
-      )
-    else
-      {:error,
-       {:stream_config_conflict,
-        "stream #{@stream_name} does not capture #{@subject_wildcard}: " <>
-          inspect(Map.get(config, "subjects"))}}
+      description ->
+        {:error, {:stream_config_conflict, "stream #{@stream_name} #{description}"}}
+    end
+  end
+
+  defp conflict(config) do
+    cond do
+      Map.get(config, "subjects") != [@subject_wildcard] ->
+        "does not capture exactly #{@subject_wildcard}: " <> inspect(Map.get(config, "subjects"))
+
+      Map.get(config, "storage") != "file" ->
+        "has storage #{inspect(Map.get(config, "storage"))}, not file"
+
+      Map.get(config, "retention") != "limits" ->
+        "has retention #{inspect(Map.get(config, "retention"))}, not limits"
+
+      true ->
+        nil
     end
   end
 
@@ -172,7 +179,8 @@ defmodule ServiceRadar.Edge.AddonRecordsStream do
 
     %{
       "max_bytes" => setting.(:max_bytes, @default_max_bytes),
-      "max_age" => setting.(:max_age_seconds, @default_max_age_seconds) * 1_000_000_000,
+      "max_age" => @max_age_ns,
+      "discard" => "old",
       "num_replicas" => setting.(:replicas, @default_replicas)
     }
   end

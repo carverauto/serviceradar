@@ -224,7 +224,9 @@ _INBOX.media-worker
       {{- /* Add-on records republished from edge records
            (Edge.Projectors.AddonRecord) into ADDON_RECORDS, one subject per
            add-on: addons.records.<addon_id>.v1. The publish waits for a
-           PubAck, so a missing entry redelivers the record forever. */}}
+           PubAck, so a missing entry redelivers the record until the
+           edge-record retry budget is spent, then dead-letters it for an
+           operator redrive. */}}
       - "addons.records.>"
       {{- /* Exposure transitions and CVE/package dimensions, relayed from their
            outboxes into EXPOSURE_TRANSITIONS and EXPOSURE_DIMENSIONS, plus each

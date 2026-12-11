@@ -12,6 +12,7 @@ defmodule ServiceRadar.Edge.Projectors.AddonRecord do
     * `Sr-Addon-Id`, `Sr-Addon-Version`, `Sr-Addon-Instance` - the add-on instance the agent ran
     * `Nats-Msg-Id` - `<addon_id>:<agent_id>:<instance>:<seq>`, so a redelivered record inside
       the stream's duplicate window is stored once
+    * `Nats-Expected-Stream` - `ADDON_RECORDS`, so no other stream capturing the subject stores it
 
   A record whose standing grant is no longer current is refused.
   """
@@ -67,7 +68,8 @@ defmodule ServiceRadar.Edge.Projectors.AddonRecord do
 
   @doc """
   Re-checks the standing output grant, then publishes the payload of a fresh primary delivery
-  and waits for its PubAck. A duplicate PubAck counts as published.
+  and waits for its PubAck. A duplicate PubAck counts as published; a PubAck from any stream
+  other than `ADDON_RECORDS` does not.
   """
   @impl true
   def publish(%EdgeRecordV1{} = record, %AddonRecordV1{} = addon_record, opts) do
@@ -82,13 +84,14 @@ defmodule ServiceRadar.Edge.Projectors.AddonRecord do
              Ecto.UUID.load!(record.network_scope_id),
              context.authority_epoch
            ),
-         {:ok, _ack} <-
+         {:ok, ack} <-
            JetStreamPublish.publish_acked(
              AddonRecordsStream.subject(addon_record.addon_id),
              addon_record.payload,
              [msg_id: msg_id(addon_record, agent_id), headers: headers(addon_record, agent_id)] ++
                Keyword.take(opts, [:request])
-           ) do
+           ),
+         :ok <- stored_in_addon_records(ack) do
       :ok
     else
       {:error, :output_grant_not_current = reason} ->
@@ -133,8 +136,15 @@ defmodule ServiceRadar.Edge.Projectors.AddonRecord do
     )
   end
 
+  defp stored_in_addon_records(%{stream: stream}) do
+    if stream == AddonRecordsStream.stream_name(),
+      do: :ok,
+      else: {:error, {:unexpected_stream, stream}}
+  end
+
   defp headers(%AddonRecordV1{} = addon_record, agent_id) do
     [
+      {"Nats-Expected-Stream", AddonRecordsStream.stream_name()},
       {"Sr-Agent-Id", agent_id},
       {"Sr-Addon-Id", addon_record.addon_id},
       {"Sr-Addon-Version", addon_record.addon_version},

@@ -67,6 +67,7 @@ defmodule ServiceRadar.EventWriter.Processors.EdgeRecordAddonRecordDbTest do
 
     assert request_opts[:headers] == [
              {"Nats-Msg-Id", "#{record.addon_id}:#{ctx.agent_id}:#{record.instance}:42"},
+             {"Nats-Expected-Stream", "ADDON_RECORDS"},
              {"Sr-Agent-Id", ctx.agent_id},
              {"Sr-Addon-Id", record.addon_id},
              {"Sr-Addon-Version", "1.4.0"},
@@ -103,6 +104,16 @@ defmodule ServiceRadar.EventWriter.Processors.EdgeRecordAddonRecordDbTest do
     assert ledger_count(frame.record) == 1
   end
 
+  test "a record acknowledged by another stream stays out of the ledger for redelivery", ctx do
+    frame = standing_grant_frame(ctx.agent_id, ctx.partition, ctx.addon_record)
+
+    assert_raise RuntimeError, ~r/unexpected_stream/, fn ->
+      EdgeRecord.ingest(frame.record_bytes, frame.headers, Repo, request: stored_ack("OTHER"))
+    end
+
+    assert ledger_count(frame.record) == 0
+  end
+
   test "a record is refused, and nothing published, once its standing grant is revoked", ctx do
     frame = standing_grant_frame(ctx.agent_id, ctx.partition, ctx.addon_record)
     assert {:ok, 1} = OutputGrants.revoke_agent(ctx.agent_id, :identity_superseded)
@@ -114,12 +125,12 @@ defmodule ServiceRadar.EventWriter.Processors.EdgeRecordAddonRecordDbTest do
     assert ledger_count(frame.record) == 0
   end
 
-  defp stored_ack do
+  defp stored_ack(stream \\ "ADDON_RECORDS") do
     test = self()
 
     fn subject, body, request_opts ->
       send(test, {:published, subject, body, request_opts})
-      {:ok, %{body: ~s({"stream":"ADDON_RECORDS","seq":1})}}
+      {:ok, %{body: Jason.encode!(%{"stream" => stream, "seq" => 1})}}
     end
   end
 

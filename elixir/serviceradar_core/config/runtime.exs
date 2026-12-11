@@ -1253,8 +1253,8 @@ if config_env() == :prod do
     end
 
   # ADDON_RECORDS, the core-owned stream of records native add-ons relay (a discard-old buffer
-  # the coordinator creates or reconciles at start). Unset or blank means 1 GiB / R3 / 7 days;
-  # an invalid size or replica count fails boot naming the variable.
+  # the coordinator creates or reconciles at start; its max_age is a fixed 7 days). Unset or
+  # blank means 1 GiB / R3; an invalid size or replica count fails boot naming the variable.
   config :serviceradar_core, AddonRecordsStream,
     max_bytes:
       StateBucketSizing.bytes_from_env!(
@@ -1265,11 +1265,6 @@ if config_env() == :prod do
       StateBucketSizing.replicas_from_env!(
         "SERVICERADAR_JS_ADDON_RECORDS_REPLICAS",
         AddonRecordsStream.default_replicas()
-      ),
-    max_age_seconds:
-      parse_int_env.(
-        "SERVICERADAR_JS_ADDON_RECORDS_MAX_AGE_SECONDS",
-        AddonRecordsStream.default_max_age_seconds()
       )
 
   config :serviceradar_core, ExposureDimensionRelay,

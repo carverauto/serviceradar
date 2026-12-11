@@ -49,8 +49,8 @@ const (
 
 // AddonRecordV1 is the payload of an EdgeRecordV1 record for the
 // `serviceradar.addon.record` output contract, version 1. The agent sets
-// every field except `payload` from its own assignment state, not from the
-// add-on.
+// `addon_id`, `addon_version` and `instance` from its assignment state;
+// `seq` and `payload` come from the add-on's frame unchanged.
 type AddonRecordV1 struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Add-on ID from the manifest; the subject token in

@@ -55,26 +55,36 @@ client and the producer, as with `StreamMetricFeed`.
   than one row of exactly the payload's size. The agent never produces these, so a refusal
   means a producer is not following the contract.
 - **Publish before commit.** The projector publishes before the edge-record ledger commits and
-  waits for the JetStream acknowledgement. An unacknowledged publish fails the ingest, nothing is
-  committed, and the edge record is redelivered. A record the ledger already holds is a replay
+  waits for the JetStream acknowledgement from `ADDON_RECORDS` (the publish carries
+  `Nats-Expected-Stream: ADDON_RECORDS`). An unacknowledged publish, or one acknowledged by any
+  other stream, fails the ingest, nothing is committed, and the edge record is redelivered until
+  the edge-record retry budget is spent. It is then dead-lettered with its bytes intact and
+  published by an operator redrive (`docs/edge-record-dead-letter-runbook.md`) once the stream
+  accepts it. A record the ledger already holds is a replay
   and is not published again. The grant is re-checked before the publish: once it is revoked the
   record is refused and nothing is published.
 - **Duplicates.** A publish acknowledged before the ledger commit failed is republished on
   redelivery with the same `Nats-Msg-Id`. JetStream discards it inside the stream's duplicate
-  window (its default); outside that window a consumer sees the record twice and recognises it
-  by `Sr-Agent-Id`, `Sr-Addon-Instance` and the `seq` in `Nats-Msg-Id`.
+  window (its default); outside that window a consumer sees the record twice and discards the
+  copy by `Sr-Agent-Id`, `Sr-Addon-Instance` and the `seq` in `Nats-Msg-Id`.
+- **Order.** Core does not guarantee publication order. EventWriter workers across core replicas,
+  and redelivery after a failed publish, can publish a later record of an instance before an
+  earlier one; enforcing per-instance order would need sequencing state in core. Consumers
+  restore order per (`Sr-Agent-Id`, `Sr-Addon-Instance`) by the `seq` in `Nats-Msg-Id`.
 - **Stream ownership.** Core's EventWriter coordinator ensures `ADDON_RECORDS` at boot
   (`ServiceRadar.Edge.AddonRecordsStream`): limits retention, file storage, discard-old,
   subjects `addons.records.>`, `max_age` 7 days, and `max_bytes` and replicas from the chart
   (`core.eventWriter.streams.addon_records`). It creates the stream with one replica on a
-  single-server NATS, reconciles size and age on an existing stream without lowering its replica
-  count, and refuses a stream of that name with other subjects. Until the stream exists a
-  publish finds no stream, fails, and the record is redelivered.
+  single-server NATS, and reconciles size, age and discard-old on an existing stream without
+  lowering its replica count. It refuses, without changing it, a stream of that name whose
+  subjects are not exactly `addons.records.>` or whose storage or retention (both immutable)
+  differ. Until the stream exists a publish finds no stream and fails, and the record is
+  redelivered and, past the retry budget, dead-lettered as above.
 - **Full stream.** Discard-old means a full stream drops its oldest records, like any other
   limits stream; the alternative, discard-new, would refuse publishes and stall delivery of
   every agent's edge records behind one slow consumer. `max_age` and `max_bytes` are therefore
   the consumer's catch-up window, sized per profile in `helm/serviceradar/files/jetstream-profiles.yaml`
-  (64 MiB to 1 GiB at R3). Small, medium and tenant-2g take it from their primary edge-record
+  (4 MiB to 1 GiB at R3). Small, medium and tenant-2g take it from their primary edge-record
   reservation to stay inside their budgets.
 - **ACL.** Core's static NATS user may publish `addons.records.>`.
 

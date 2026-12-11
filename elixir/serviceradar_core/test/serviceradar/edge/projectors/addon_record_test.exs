@@ -90,5 +90,6 @@ defmodule ServiceRadar.Edge.Projectors.AddonRecordTest do
     assert {:ok, contract} = OutputContract.from_epoch(epoch, {"serviceradar.addon.record", 1})
     assert contract.max_projected_row_count == 1
     assert contract.max_projected_write_bytes >= byte_size(largest)
+    assert contract.max_projected_write_bytes == 524_288
   end
 end
