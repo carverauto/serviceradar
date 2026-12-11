@@ -33,9 +33,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -713,6 +715,17 @@ func (h systemHost) commitPrivilegedUnitInstall(ctx context.Context, req AddonSy
 		return nil
 	}
 
+	for _, u := range staged {
+		if err := snapshotUnitDropIns(u.name); err != nil {
+			cleanup()
+			return err
+		}
+		if err := h.writeSystemdOwnerDropIn(u.name, req.AddonID); err != nil {
+			cleanup()
+			return err
+		}
+	}
+
 	if enable != "" && !req.Resources.IsZero() {
 		if err := snapshotUnitDropIns(enable); err != nil {
 			cleanup()
@@ -925,6 +938,50 @@ func (h systemHost) confirmUnitsRemoved(ctx context.Context, units []string) err
 	}
 
 	return nil
+}
+
+// systemdOwnerDropInFileName is the drop-in the updater writes on every unit it
+// installs, naming the add-on that installed it. Teardown of a unit the agent
+// has not confirmed as installed requires it.
+const systemdOwnerDropInFileName = "49-serviceradar-owner.conf"
+
+func renderSystemdOwnerDropIn(addonID string) string {
+	return "[Unit]\nX-ServiceRadar-Addon=" + addonID + "\n"
+}
+
+func (h systemHost) writeSystemdOwnerDropIn(unit, addonID string) error {
+	dir := filepath.Join(h.unitDir, unit+".d")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("create systemd drop-in dir for %s: %w", unit, err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, systemdOwnerDropInFileName), []byte(renderSystemdOwnerDropIn(addonID)), systemdUnitFileMode); err != nil {
+		return fmt.Errorf("write systemd ownership drop-in for %s: %w", unit, err)
+	}
+	return nil
+}
+
+// removableSystemdUnits splits units into those teardown may remove and those
+// it must leave alone. A unit the inventory owns is removable. Any other unit
+// is removable only when the ownership drop-in on the host names id, so a unit
+// recorded before an install of unknown outcome is never taken from whoever
+// installed it.
+func removableSystemdUnits(unitDir, id string, owned, units []string) (remove, foreign []string, err error) {
+	for _, unit := range units {
+		if slices.Contains(owned, unit) {
+			remove = append(remove, unit)
+			continue
+		}
+		data, readErr := os.ReadFile(filepath.Join(unitDir, unit+".d", systemdOwnerDropInFileName))
+		switch {
+		case readErr == nil && string(data) == renderSystemdOwnerDropIn(id):
+			remove = append(remove, unit)
+		case readErr == nil || errors.Is(readErr, fs.ErrNotExist):
+			foreign = append(foreign, unit)
+		default:
+			return nil, nil, fmt.Errorf("read ownership drop-in of %s: %w", unit, readErr)
+		}
+	}
+	return remove, foreign, nil
 }
 
 // systemdDropInFileName is the drop-in the agent owns for an add-on's resource
@@ -1330,6 +1387,23 @@ func establishAddonSystemdUnits(addonsRoot, id string) ([]string, error) {
 		}
 	}
 	return staged, nil
+}
+
+// ensureAddonUnitInventory gives an add-on an installed-unit record before a
+// systemd delivery stages anything, so a bundle staged afterwards is never
+// taken for an install that predates the record.
+func ensureAddonUnitInventory(addonsRoot, id string) error {
+	units, err := establishAddonSystemdUnits(addonsRoot, id)
+	if err != nil || len(units) > 0 {
+		return err
+	}
+	if _, err := os.Lstat(addonInstalledUnitsPath(addonsRoot, id)); !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Join(addonsRoot, id), 0o755); err != nil {
+		return fmt.Errorf("create add-on staging directory: %w", err)
+	}
+	return writeAddonInstalledUnits(addonsRoot, id, []string{})
 }
 
 // pickPrimarySystemdUnit selects the unit to `enable --now` for a supervision model: the

@@ -33,6 +33,10 @@ const maxAgentUpdaterOutputBytes = 65_536
 // deterministic refusal across the subprocess boundary without matching stderr text.
 var ErrAgentUpdaterPermanentRefusal = errors.New("agent-updater permanent install refusal")
 
+// errAgentUpdaterNotStarted reports that the updater process never ran, so it
+// changed nothing on the host.
+var errAgentUpdaterNotStarted = errors.New("agent-updater did not start")
+
 // agentUpdaterArgs is an agent-updater command line together with the names of
 // the flags it passes, so the flags probed on the installed updater are exactly
 // the flags the command uses.
@@ -60,7 +64,10 @@ func runAgentUpdaterCommand(ctx context.Context, updaterPath string, args ...str
 	}
 
 	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) && exitErr.ExitCode() == updaterflags.ExitPermanentRefusal {
+	switch {
+	case !errors.As(err, &exitErr):
+		err = fmt.Errorf("%w: %w", errAgentUpdaterNotStarted, err)
+	case exitErr.ExitCode() == updaterflags.ExitPermanentRefusal:
 		err = fmt.Errorf("%w: %w", ErrAgentUpdaterPermanentRefusal, err)
 	}
 

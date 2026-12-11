@@ -1840,6 +1840,83 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonImporterTest do
     assert "raw_exec" in persisted.capabilities
   end
 
+  @tpm_requires "requires:\n  devices:\n    - /dev/tpmrm0"
+
+  # An in-place rebuild reaches every assignment of its package without passing
+  # candidate selection again, so neither automatic approval path may publish
+  # one that declares a device the approved revision did not. Each path has a
+  # qualifying baseline here: another approved release granting the same device.
+  for path <- [:tracking_profile, :configured_id],
+      {case_label, initially_declared?, want_status} <- [
+        {"keeps the device it already declared", true, :approved},
+        {"adds a device", false, :staged}
+      ] do
+    test "a rebuild approved by #{path} that #{case_label} is #{want_status}", %{
+      private_key: private_key
+    } do
+      path = unquote(path)
+      device_manifest = String.replace(@manifest_yaml, "requires: {}", @tpm_requires)
+
+      if unquote(initially_declared?) do
+        Process.put(:native_addon_bundle, bundle_with_manifest(device_manifest))
+      end
+
+      install_fixtures(private_key)
+
+      assert {:ok, %{imported: 1}} =
+               AddonPackages.sync_first_party_addons(
+                 repo_url: @repo_url,
+                 release_tag: "v1.0.0",
+                 limit: 10
+               )
+
+      [package] = sample_packages()
+      approved = move_package_to_status!(package, :approved)
+      sibling = create_approved_sibling!(approved, "1.1.0", %{"devices" => ["/dev/tpmrm0"]})
+
+      if path == :tracking_profile, do: create_tracking_profile!(sibling.id)
+
+      rebuilt_bundle =
+        bundle_with_manifest(String.replace(device_manifest, "name: Sample Addon", "name: Changed Addon"))
+
+      later_ref = "registry.carverauto.dev/#{@oci_repository}:v1.0.1"
+      later_digest = "sha256:" <> String.duplicate("e", 64)
+
+      Process.put(:native_addon_bundle, rebuilt_bundle)
+      Process.put(:native_addon_manifest, oci_manifest())
+      Process.put(:native_addon_oci_digest, later_digest)
+
+      Process.put(
+        :native_addon_blobs,
+        Map.put(Process.get(:native_addon_blobs), digest(rebuilt_bundle), rebuilt_bundle)
+      )
+
+      Process.put(
+        :native_addon_index_body,
+        Jason.encode!(index_map(oci_ref: later_ref, oci_digest: later_digest))
+      )
+
+      case path do
+        :tracking_profile ->
+          assert {:ok, %{imported: 1, failed: []}} =
+                   AddonPackages.sync_first_party_addons(
+                     repo_url: @repo_url,
+                     release_tag: "v1.0.0",
+                     limit: 10
+                   )
+
+        :configured_id ->
+          configure_sync_worker(auto_approve_addon_ids: ["sample-addon"])
+          assert :ok = NativeAddonSyncWorker.perform(%Job{args: %{"force" => true, "limit" => 10}})
+      end
+
+      [persisted] = sample_packages()
+      assert persisted.id == approved.id
+      assert persisted.name == "Changed Addon"
+      assert persisted.status == unquote(want_status)
+    end
+  end
+
   test "historical raw_exec approval cannot widen a narrow tracking profile ceiling", %{
     private_key: private_key
   } do
@@ -2439,6 +2516,32 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonImporterTest do
       actor: SystemActor.system(:native_addon_sync_test)
     )
     |> Ash.update!()
+  end
+
+  defp create_approved_sibling!(package, version, requires) do
+    attrs =
+      package
+      |> Map.from_struct()
+      |> Map.take([
+        :addon_id,
+        :name,
+        :kind,
+        :delivery,
+        :supervision,
+        :binary,
+        :install_path,
+        :capabilities,
+        :config_schema,
+        :artifacts,
+        :source_type,
+        :verification_status
+      ])
+      |> Map.merge(%{version: version, requires: requires})
+
+    AddonPackage
+    |> Ash.Changeset.for_create(:create, attrs, actor: SystemActor.system(:native_addon_sync_test))
+    |> Ash.create!()
+    |> move_package_to_status!(:approved)
   end
 
   defp create_tracking_profile!(package_id) do

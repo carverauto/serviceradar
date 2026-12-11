@@ -171,6 +171,20 @@ func TestInstallAddonSystemdUnitsGrantsOnlyDeclaredDevices(t *testing.T) {
 	}
 }
 
+// Every unit the updater installs carries a drop-in naming the add-on that
+// installed it.
+func TestInstalledUnitsCarryTheirOwner(t *testing.T) {
+	fixture := newDeviceInstallFixture(t)
+	if err := fixture.install(t, "1.0.0"); err != nil {
+		t.Fatalf("install: %v", err)
+	}
+	marker := filepath.Join(fixture.unitDir, testDeviceUnit+".d", "49-serviceradar-owner.conf")
+	got, err := os.ReadFile(marker)
+	if err != nil || string(got) != "[Unit]\nX-ServiceRadar-Addon=ref\n" {
+		t.Fatalf("ownership drop-in = %q (%v), want it to name the add-on", got, err)
+	}
+}
+
 func TestInstallAddonSystemdUnitsRefusesUngrantableDevices(t *testing.T) {
 	for name, device := range map[string]string{
 		"device outside the allowlist":           "/dev/mem",

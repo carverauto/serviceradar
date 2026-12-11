@@ -173,13 +173,19 @@ Implementation details:
   every drop-in already on the host loaded, and refuses the install permanently unless it is the
   bundled service it would grant. A timer that grants no device is not checked.
 - The installed-unit record marks each unit owned (installed by the updater, or still to be
-  removed) or tentative (an install of unknown outcome). A candidate's units are recorded
-  tentative only after the updater preflight succeeds, immediately before the updater runs, so
-  an install that fails before then records nothing. A successful install makes its units
-  owned; a permanent refusal puts back the record read before that attempt, dropping only the
-  refused candidate's own new entries and keeping owned units and tentative units of earlier
-  attempts, across restarts, until a successful install or a teardown resolves them. Ownership
-  is never inferred from a unit file being present on the host.
+  removed) or tentative (an install of unknown outcome). The record is created, empty when
+  nothing is installed, before a systemd delivery stages anything, so a bundle staged and then
+  interrupted is never taken for an install that predates the record. A candidate's units are
+  recorded tentative only after the updater preflight succeeds, immediately before the updater
+  runs; an install that fails before then, or whose updater never starts, records nothing. A
+  successful install makes its units owned; a permanent refusal puts back the record read
+  before that attempt. Ownership is never inferred from a unit file being present on the host.
+- The updater writes `49-serviceradar-owner.conf`, naming the add-on, as a drop-in on every
+  unit it installs. Teardown, on disable or of units an update no longer ships, removes owned
+  units as before, but removes a tentative unit only when that drop-in names the add-on. Any
+  other tentative unit is left on the host, reported, and dropped from the record, so an
+  ambiguous install outcome never removes a unit the add-on did not install. An updater that
+  predates the drop-in needs no new flag: its units become owned once their install succeeds.
 - An in-place rebuild under an existing package ID that declares a device the revision it
   replaces did not (or replaces a revision itself awaiting that review) is flagged for device
   review in the same update that stores its new requirements, and published only by an

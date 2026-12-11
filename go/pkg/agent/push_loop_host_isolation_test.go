@@ -45,6 +45,7 @@ func runIsolatedFromHost(m *testing.M) int {
 	pushLoopAddonRuntimeRoot = filepath.Join(scratch, "runtime")
 	systemdAddonInstaller = func(context.Context, AddonSystemdInstallRequest) error { return errTestHostUpdaterUnavailable }
 	systemdAddonUninstaller = func(context.Context, []string) error { return errTestHostUpdaterUnavailable }
+	pushLoopSystemdUnitDir = filepath.Join(scratch, "units")
 
 	return m.Run()
 }

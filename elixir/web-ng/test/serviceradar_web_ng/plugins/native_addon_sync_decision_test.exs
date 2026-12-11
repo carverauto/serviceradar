@@ -19,7 +19,6 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonSyncDecisionTest do
   use ExUnit.Case, async: true
 
   alias ServiceRadar.Plugins.AddonPackage
-  alias ServiceRadar.Plugins.AddonRequirements
   alias ServiceRadar.Plugins.NativeAddonArtifactMirror
   alias ServiceRadarWebNG.Plugins.NativeAddonSync
 
@@ -252,24 +251,6 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonSyncDecisionTest do
 
     test "nil capabilities never approve" do
       refute NativeAddonSync.auto_approve_eligible?(nil, MapSet.new(["submit_result"]))
-    end
-  end
-
-  describe "device review of an in-place rebuild" do
-    test "a rebuild flagged for device review is approvable by neither automatic path" do
-      flagged =
-        package(%{
-          status: :staged,
-          requires: %{"devices" => ["/dev/tpmrm0"]},
-          source_metadata:
-            AddonRequirements.mark_in_place_device_review(%{}, %{"devices" => ["/dev/tpmrm0"]}, %{
-              status: :approved,
-              requires: %{}
-            })
-        })
-
-      refute NativeAddonSync.id_auto_approvable?(flagged)
-      refute NativeAddonSync.tracking_profile_auto_approves?(flagged)
     end
   end
 

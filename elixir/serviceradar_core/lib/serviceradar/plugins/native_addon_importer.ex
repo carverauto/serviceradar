@@ -29,6 +29,7 @@ defmodule ServiceRadar.Plugins.NativeAddonImporter do
   alias ServiceRadar.Plugins.ProducerScheduleCatalog
   alias ServiceRadar.Plugins.RetiredNativeAddons
 
+  require Ash.Expr
   require Ash.Query
 
   @artifact_media_type "application/vnd.serviceradar.native-addon.artifact.v1+gzip"
@@ -229,12 +230,15 @@ defmodule ServiceRadar.Plugins.NativeAddonImporter do
     receipt = get_in(attrs, [:source_metadata, "transparency_receipt"])
 
     if is_map(receipt) and receipt != Map.get(stored, "transparency_receipt") do
+      verified_revision = package.updated_at
+
       package
       |> Ash.Changeset.for_update(
         :update,
         %{source_metadata: Map.put(stored, "transparency_receipt", receipt)},
         actor: actor
       )
+      |> Ash.Changeset.filter(Ash.Expr.expr(updated_at == ^verified_revision))
       |> Ash.update()
     else
       {:ok, package}

@@ -181,6 +181,7 @@ func TestApplyAddonAssignmentsUnsupportedHostRemovesNetprobeAndReconcilesOtherAd
 	}, nil, 30*time.Second, logger.NewTestLogger())
 	setHostNetworkVisibilitySupportForTest(pl, false)
 	pl.systemdUnitsEstablished = true
+	recordOwnedUnitsInRuntime(t, agentnetprobe.DefaultSidecarName, "serviceradar-netprobe.service")
 	pl.installedSystemdAddons = map[string][]string{
 		agentnetprobe.DefaultSidecarName: {"serviceradar-netprobe.service"},
 	}
