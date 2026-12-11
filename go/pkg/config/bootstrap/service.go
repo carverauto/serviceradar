@@ -26,6 +26,9 @@ type ServiceOptions struct {
 	InstanceID   string
 	KeyContext   config.KeyContext
 	KeyContextFn func(cfg interface{}) config.KeyContext
+	// Overrides adjusts the file configuration before validation and before the
+	// pinned overlay, so pinned values still take precedence.
+	Overrides func(cfg interface{})
 }
 
 // Result contains helpers returned from Service.
@@ -82,7 +85,7 @@ func Service(ctx context.Context, desc config.ServiceDescriptor, cfg interface{}
 	cfgLoader := config.NewConfig(opts.Logger)
 	pinnedPath := strings.TrimSpace(os.Getenv("PINNED_CONFIG_PATH"))
 
-	if err := cfgLoader.LoadAndValidate(ctx, opts.ConfigPath, cfg); err != nil {
+	if err := cfgLoader.LoadOverrideAndValidate(ctx, opts.ConfigPath, cfg, opts.Overrides); err != nil {
 		return nil, err
 	}
 

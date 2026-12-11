@@ -10,6 +10,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/carverauto/serviceradar/go/pkg/config"
+	cfgbootstrap "github.com/carverauto/serviceradar/go/pkg/config/bootstrap"
 	"github.com/carverauto/serviceradar/go/pkg/datasvc"
 	"github.com/carverauto/serviceradar/go/pkg/models"
 )
@@ -74,8 +76,62 @@ func TestResolveNATSWaitTargetAndTCPWait(t *testing.T) {
 	defer func() { _ = ln.Close() }()
 
 	require.NoError(t, waitForTCPPort(context.Background(), ln.Addr().String(), 3, 10*time.Millisecond, time.Second))
+}
 
-	cfgFile := filepath.Join(t.TempDir(), "datasvc.json")
-	require.NoError(t, os.WriteFile(cfgFile, []byte(`{"listen_addr":"0.0.0.0:50057"}`), 0o600))
-	require.Equal(t, "127.0.0.1:50057", healthcheckTargetAddr(cfgFile, mapLookup(nil)))
+func TestConfigLoadAppliesEnvBeforeValidationAndPinnedLast(t *testing.T) {
+	dir := t.TempDir()
+	baseFile := filepath.Join(dir, "datasvc.json")
+	require.NoError(t, os.WriteFile(baseFile, defaultConfig, 0o600))
+	t.Setenv("PINNED_CONFIG_PATH", "")
+
+	desc, ok := config.ServiceDescriptorFor("datasvc")
+	require.True(t, ok)
+
+	var withoutCreds datasvc.Config
+	_, err := cfgbootstrap.Service(context.Background(), desc, &withoutCreds, serviceOptions(baseFile, mapLookup(nil)))
+	require.Error(t, err)
+
+	var withCreds datasvc.Config
+	_, err = cfgbootstrap.Service(context.Background(), desc, &withCreds, serviceOptions(baseFile, mapLookup(map[string]string{
+		"NATS_CREDS_FILE": "/etc/serviceradar/creds/datasvc.creds",
+	})))
+	require.NoError(t, err)
+	require.Equal(t, "/etc/serviceradar/creds/datasvc.creds", withCreds.NATSCredsFile)
+
+	domainFile := filepath.Join(dir, "datasvc-domain.json")
+	require.NoError(t, os.WriteFile(domainFile, []byte(`{
+		"listen_addr": ":50057",
+		"nats_url": "nats://127.0.0.1:4222",
+		"nats_creds_file": "/etc/serviceradar/creds/datasvc.creds",
+		"domain": "hub",
+		"security": {"mode": "none"}
+	}`), 0o600))
+	var unsetDomain datasvc.Config
+	_, err = cfgbootstrap.Service(context.Background(), desc, &unsetDomain, serviceOptions(domainFile, mapLookup(nil)))
+	require.NoError(t, err)
+	require.Empty(t, unsetDomain.Domain)
+
+	pinnedFile := filepath.Join(dir, "pinned.json")
+	require.NoError(t, os.WriteFile(pinnedFile, []byte(`{"listen_addr": ":55057", "domain": "edge", "security": {"mode": "none"}}`), 0o600))
+	t.Setenv("PINNED_CONFIG_PATH", pinnedFile)
+
+	env := mapLookup(map[string]string{
+		"NATS_CREDS_FILE":       "/etc/serviceradar/creds/datasvc.creds",
+		"DATASVC_LISTEN_ADDR":   ":56000",
+		"DATASVC_DOMAIN":        "hub",
+		"DATASVC_SECURITY_MODE": "mtls",
+	})
+	var pinned datasvc.Config
+	_, err = cfgbootstrap.Service(context.Background(), desc, &pinned, serviceOptions(baseFile, env))
+	require.NoError(t, err)
+	require.Equal(t, ":55057", pinned.ListenAddr)
+	require.Equal(t, "edge", pinned.Domain)
+	require.Equal(t, models.SecurityMode("none"), pinned.Security.Mode)
+
+	target, err := healthcheckTargetAddr(context.Background(), baseFile, env)
+	require.NoError(t, err)
+	require.Equal(t, "127.0.0.1:55057", target)
+
+	_, err = healthcheckTargetAddr(context.Background(), filepath.Join(dir, "missing.json"), env)
+	require.Error(t, err)
 }

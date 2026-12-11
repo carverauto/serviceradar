@@ -13,8 +13,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"strconv"
-	"strings"
 	"time"
 )
 
@@ -26,8 +24,10 @@ const (
 )
 
 var (
-	errInvalidRootCertPEM = errors.New("root.pem does not contain a CERTIFICATE PEM block")
-	errInvalidRootKeyPEM  = errors.New("root-key.pem does not contain a private key PEM block")
+	errInvalidCertPEM   = errors.New("file does not contain a CERTIFICATE PEM block")
+	errInvalidKeyPEM    = errors.New("file does not contain an RSA private key PEM block")
+	errIncompleteRootCA = errors.New("incomplete Root CA: root.pem and root-key.pem must both be present or both be absent")
+	errRootKeyMismatch  = errors.New("root-key.pem does not match root.pem")
 )
 
 type certSpec struct {
@@ -97,24 +97,11 @@ type generatorOptions struct {
 }
 
 func optionsFromEnv(lookup func(string) (string, bool)) generatorOptions {
-	certDir := defaultCertDir
-	if v, ok := lookup("CERT_DIR"); ok && strings.TrimSpace(v) != "" {
-		certDir = strings.TrimSpace(v)
-	}
-	days := defaultDaysValid
-	if v, ok := lookup("DAYS_VALID"); ok {
-		if parsed, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && parsed > 0 {
-			days = parsed
-		}
-	}
-	force := false
-	if v, ok := lookup("FORCE_CERT_REGEN"); ok {
-		force = strings.EqualFold(strings.TrimSpace(v), "true")
-	}
+	force, _ := lookup("FORCE_CERT_REGEN")
 	return generatorOptions{
-		CertDir:   certDir,
-		DaysValid: days,
-		Force:     force,
+		CertDir:   defaultCertDir,
+		DaysValid: defaultDaysValid,
+		Force:     force == "true",
 		RootBits:  defaultRootBits,
 		LeafBits:  defaultLeafBits,
 	}
@@ -128,58 +115,29 @@ func main() {
 }
 
 func run(opts generatorOptions) error {
-	if opts.RootBits == 0 {
-		opts.RootBits = defaultRootBits
-	}
-	if opts.LeafBits == 0 {
-		opts.LeafBits = defaultLeafBits
-	}
-	if opts.DaysValid <= 0 {
-		opts.DaysValid = defaultDaysValid
-	}
-
-	if !opts.Force && allExpectedCertsExist(opts.CertDir) {
-		fmt.Println("All certificates already exist, nothing to generate")
-		return nil
-	}
-
 	if err := os.MkdirAll(opts.CertDir, 0o755); err != nil {
 		return fmt.Errorf("create cert dir %s: %w", opts.CertDir, err)
 	}
 
-	caCert, caKey, err := ensureRootCA(opts)
+	caCert, caKey, generated, err := ensureRootCA(opts)
 	if err != nil {
 		return err
 	}
 
 	for _, spec := range componentSpecs {
-		if err := ensureComponentCert(opts, caCert, caKey, spec); err != nil {
+		leafGenerated, err := ensureComponentCert(opts, caCert, caKey, spec)
+		if err != nil {
 			return fmt.Errorf("generate cert for %s: %w", spec.Component, err)
 		}
+		generated = generated || leafGenerated
 	}
 
+	if !generated {
+		fmt.Println("All certificates already exist, nothing to generate")
+		return nil
+	}
 	fmt.Println("Certificates generated successfully!")
 	return nil
-}
-
-func allExpectedCertsExist(certDir string) bool {
-	required := []string{
-		"root.pem",
-		"core.pem",
-		"nats.pem",
-		"datasvc.pem",
-		"log-collector.pem",
-		"trapd.pem",
-		"agent.pem",
-		"gateway.pem",
-		"web.pem",
-	}
-	for _, name := range required {
-		if !fileExists(filepath.Join(certDir, name)) {
-			return false
-		}
-	}
-	return true
 }
 
 func fileExists(path string) bool {
@@ -203,24 +161,35 @@ func serviceRadarSubject(cn string) pkix.Name {
 	}
 }
 
-func ensureRootCA(opts generatorOptions) (*x509.Certificate, *rsa.PrivateKey, error) {
+func ensureRootCA(opts generatorOptions) (*x509.Certificate, *rsa.PrivateKey, bool, error) {
 	certPath := filepath.Join(opts.CertDir, "root.pem")
 	keyPath := filepath.Join(opts.CertDir, "root-key.pem")
 
-	if fileExists(certPath) && fileExists(keyPath) {
+	certExists, keyExists := fileExists(certPath), fileExists(keyPath)
+	if certExists != keyExists {
+		return nil, nil, false, errIncompleteRootCA
+	}
+	if certExists {
 		fmt.Println("Root CA already exists, skipping")
-		return loadCA(certPath, keyPath)
+		cert, key, err := loadCertAndKey(certPath, keyPath)
+		if err != nil {
+			return nil, nil, false, err
+		}
+		if !key.PublicKey.Equal(cert.PublicKey) {
+			return nil, nil, false, errRootKeyMismatch
+		}
+		return cert, key, false, nil
 	}
 
 	fmt.Println("Generating Root CA...")
 	key, err := rsa.GenerateKey(rand.Reader, opts.RootBits)
 	if err != nil {
-		return nil, nil, fmt.Errorf("generate root CA key: %w", err)
+		return nil, nil, false, fmt.Errorf("generate root CA key: %w", err)
 	}
 
 	serial, err := randomSerial()
 	if err != nil {
-		return nil, nil, fmt.Errorf("generate root CA serial: %w", err)
+		return nil, nil, false, fmt.Errorf("generate root CA serial: %w", err)
 	}
 
 	now := time.Now().UTC()
@@ -236,33 +205,33 @@ func ensureRootCA(opts generatorOptions) (*x509.Certificate, *rsa.PrivateKey, er
 
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
 	if err != nil {
-		return nil, nil, fmt.Errorf("create root CA cert: %w", err)
+		return nil, nil, false, fmt.Errorf("create root CA cert: %w", err)
 	}
 
 	cert, err := x509.ParseCertificate(der)
 	if err != nil {
-		return nil, nil, fmt.Errorf("parse root CA cert: %w", err)
+		return nil, nil, false, fmt.Errorf("parse root CA cert: %w", err)
 	}
 
 	if err := writePEMFile(keyPath, "RSA PRIVATE KEY", x509.MarshalPKCS1PrivateKey(key), 0o644); err != nil {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
 	if err := writePEMFile(certPath, "CERTIFICATE", der, 0o644); err != nil {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
 
 	fmt.Println("Root CA generated successfully!")
-	return cert, key, nil
+	return cert, key, true, nil
 }
 
-func loadCA(certPath, keyPath string) (*x509.Certificate, *rsa.PrivateKey, error) {
+func loadCertAndKey(certPath, keyPath string) (*x509.Certificate, *rsa.PrivateKey, error) {
 	certRaw, err := os.ReadFile(certPath)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read %s: %w", certPath, err)
 	}
 	certBlock, _ := pem.Decode(certRaw)
 	if certBlock == nil || certBlock.Type != "CERTIFICATE" {
-		return nil, nil, errInvalidRootCertPEM
+		return nil, nil, fmt.Errorf("%s: %w", certPath, errInvalidCertPEM)
 	}
 	cert, err := x509.ParseCertificate(certBlock.Bytes)
 	if err != nil {
@@ -275,7 +244,7 @@ func loadCA(certPath, keyPath string) (*x509.Certificate, *rsa.PrivateKey, error
 	}
 	keyBlock, _ := pem.Decode(keyRaw)
 	if keyBlock == nil {
-		return nil, nil, errInvalidRootKeyPEM
+		return nil, nil, fmt.Errorf("%s: %w", keyPath, errInvalidKeyPEM)
 	}
 	if key, err := x509.ParsePKCS1PrivateKey(keyBlock.Bytes); err == nil {
 		return cert, key, nil
@@ -286,9 +255,17 @@ func loadCA(certPath, keyPath string) (*x509.Certificate, *rsa.PrivateKey, error
 	}
 	rsaKey, ok := parsed.(*rsa.PrivateKey)
 	if !ok {
-		return nil, nil, errInvalidRootKeyPEM
+		return nil, nil, fmt.Errorf("%s: %w", keyPath, errInvalidKeyPEM)
 	}
 	return cert, rsaKey, nil
+}
+
+func leafIsValid(certPath, keyPath string, caCert *x509.Certificate) bool {
+	cert, key, err := loadCertAndKey(certPath, keyPath)
+	if err != nil {
+		return false
+	}
+	return key.PublicKey.Equal(cert.PublicKey) && cert.CheckSignatureFrom(caCert) == nil
 }
 
 func ensureComponentCert(
@@ -296,24 +273,24 @@ func ensureComponentCert(
 	caCert *x509.Certificate,
 	caKey *rsa.PrivateKey,
 	spec certSpec,
-) error {
+) (bool, error) {
 	certPath := filepath.Join(opts.CertDir, spec.Component+".pem")
 	keyPath := filepath.Join(opts.CertDir, spec.Component+"-key.pem")
 
-	if fileExists(certPath) && !opts.Force {
+	if !opts.Force && leafIsValid(certPath, keyPath, caCert) {
 		fmt.Printf("Certificate for %s already exists, skipping\n", spec.Component)
-		return nil
+		return false, nil
 	}
 
 	fmt.Printf("Generating certificate for %s...\n", spec.Component)
 	key, err := rsa.GenerateKey(rand.Reader, opts.LeafBits)
 	if err != nil {
-		return fmt.Errorf("generate key: %w", err)
+		return false, fmt.Errorf("generate key: %w", err)
 	}
 
 	serial, err := randomSerial()
 	if err != nil {
-		return fmt.Errorf("generate serial: %w", err)
+		return false, fmt.Errorf("generate serial: %w", err)
 	}
 
 	ips := make([]net.IP, 0, len(spec.IPAddrs))
@@ -338,13 +315,13 @@ func ensureComponentCert(
 
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, caCert, &key.PublicKey, caKey)
 	if err != nil {
-		return fmt.Errorf("sign certificate: %w", err)
+		return false, fmt.Errorf("sign certificate: %w", err)
 	}
 
 	if err := writePEMFile(keyPath, "RSA PRIVATE KEY", x509.MarshalPKCS1PrivateKey(key), 0o644); err != nil {
-		return err
+		return false, err
 	}
-	return writePEMFile(certPath, "CERTIFICATE", der, 0o644)
+	return true, writePEMFile(certPath, "CERTIFICATE", der, 0o644)
 }
 
 func writePEMFile(dest, blockType string, der []byte, mode os.FileMode) error {

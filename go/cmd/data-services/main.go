@@ -100,16 +100,11 @@ func run(configPath string) error {
 	if !ok {
 		return errDatasvcDescriptorMissing
 	}
-	bootstrapResult, err := cfgbootstrap.ServiceWithTemplateRegistration(ctx, desc, &cfg, defaultConfig, cfgbootstrap.ServiceOptions{
-		ConfigPath:   configPath,
-		DisableWatch: true,
-	})
+	bootstrapResult, err := cfgbootstrap.ServiceWithTemplateRegistration(ctx, desc, &cfg, defaultConfig, serviceOptions(configPath, os.LookupEnv))
 	if err != nil {
 		return fmt.Errorf("failed to load config: %w", err)
 	}
 	defer func() { _ = bootstrapResult.Close() }()
-
-	applyEnvOverrides(&cfg, os.LookupEnv)
 
 	server, err := datasvc.NewServer(ctx, &cfg)
 	if err != nil {

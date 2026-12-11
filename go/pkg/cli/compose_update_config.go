@@ -12,8 +12,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-
-	"golang.org/x/crypto/bcrypt"
 )
 
 const (
@@ -59,19 +57,35 @@ func envOrDefault(lookup func(string) (string, bool), key, fallback string) stri
 	if lookup == nil {
 		return fallback
 	}
-	if val, ok := lookup(key); ok && strings.TrimSpace(val) != "" {
-		return strings.TrimSpace(val)
+	if val, ok := lookup(key); ok && val != "" {
+		return val
 	}
 	return fallback
 }
 
 func isTruthyEnv(val string) bool {
-	switch strings.ToLower(strings.TrimSpace(val)) {
-	case "1", "true", "yes", "y", "on":
+	switch val {
+	case "1", "true", "TRUE", "yes", "YES", "y", "Y", "on", "ON":
 		return true
 	default:
 		return false
 	}
+}
+
+func fileMissing(path string) (bool, error) {
+	_, err := os.Stat(path)
+	if err == nil {
+		return false, nil
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return true, nil
+	}
+	return false, err
+}
+
+func jqAbsent(m map[string]any, key string) bool {
+	v, ok := m[key]
+	return !ok || v == nil || v == false
 }
 
 func randomHexBytes(n int) (string, error) {
@@ -91,11 +105,11 @@ func randomBase64Bytes(n int) (string, error) {
 }
 
 func moveLegacySecret(src, dest string) error {
-	if _, err := os.Stat(src); err != nil {
-		return nil
+	if srcMissing, err := fileMissing(src); err != nil || srcMissing {
+		return err
 	}
-	if _, err := os.Stat(dest); err == nil {
-		return nil
+	if destMissing, err := fileMissing(dest); err != nil || !destMissing {
+		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
 		return err
@@ -114,8 +128,11 @@ func moveLegacySecret(src, dest string) error {
 	return os.Remove(src)
 }
 
-func removeFileIfExists(path string) {
-	_ = os.Remove(path)
+func removeFileIfExists(path string) error {
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 func composeCopyFile(src, dest string, mode os.FileMode) error {
@@ -127,11 +144,25 @@ func composeCopyFile(src, dest string, mode os.FileMode) error {
 }
 
 func composeWriteFileAtomic(dest string, data []byte, mode os.FileMode) error {
-	tmp := dest + ".tmp"
-	if err := os.WriteFile(tmp, data, mode); err != nil {
+	if info, err := os.Stat(dest); err == nil {
+		mode = info.Mode().Perm()
+	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if err := os.Chmod(tmp, mode); err != nil {
+	tmp := dest + ".tmp"
+	if err := removeFileIfExists(tmp); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
 		_ = os.Remove(tmp)
 		return err
 	}
@@ -176,8 +207,12 @@ func runComposeUpdateConfig(opts ComposeUpdateOptions) error {
 	cnpgSSLMode := envOrDefault(lookup, "CNPG_SSL_MODE", "verify-full")
 
 	if pwdFile := envOrDefault(lookup, "CNPG_PASSWORD_FILE", ""); pwdFile != "" {
-		if raw, readErr := os.ReadFile(pwdFile); readErr == nil {
-			cnpgPassword = strings.TrimRight(string(raw), "\r\n")
+		raw, readErr := os.ReadFile(pwdFile)
+		switch {
+		case readErr == nil:
+			cnpgPassword = strings.NewReplacer("\r", "", "\n", "").Replace(string(raw))
+		case !errors.Is(readErr, os.ErrNotExist):
+			return fmt.Errorf("read CNPG_PASSWORD_FILE %s: %w", pwdFile, readErr)
 		}
 	}
 
@@ -195,7 +230,11 @@ func runComposeUpdateConfig(opts ComposeUpdateOptions) error {
 		}
 	}
 
-	if _, statErr := os.Stat(coreConfigPath); errors.Is(statErr, os.ErrNotExist) || forceRegen {
+	coreMissing, err := fileMissing(coreConfigPath)
+	if err != nil {
+		return fmt.Errorf("stat core.json: %w", err)
+	}
+	if coreMissing || forceRegen {
 		if err := composeCopyFile(opts.TemplatePath, coreConfigPath, 0o644); err != nil {
 			return fmt.Errorf("seed core.json from %s: %w", opts.TemplatePath, err)
 		}
@@ -215,7 +254,9 @@ func runComposeUpdateConfig(opts ComposeUpdateOptions) error {
 		}
 	}
 
-	if _, err := os.Stat(jwtSecretFile); errors.Is(err, os.ErrNotExist) {
+	if missing, err := fileMissing(jwtSecretFile); err != nil {
+		return fmt.Errorf("stat jwt secret: %w", err)
+	} else if missing {
 		secret, genErr := randomHexBytes(32)
 		if genErr != nil {
 			return fmt.Errorf("generate jwt secret: %w", genErr)
@@ -225,7 +266,9 @@ func runComposeUpdateConfig(opts ComposeUpdateOptions) error {
 		}
 	}
 
-	if _, err := os.Stat(apiKeyFile); errors.Is(err, os.ErrNotExist) {
+	if missing, err := fileMissing(apiKeyFile); err != nil {
+		return fmt.Errorf("stat api key: %w", err)
+	} else if missing {
 		key, genErr := randomHexBytes(32)
 		if genErr != nil {
 			return fmt.Errorf("generate api key: %w", genErr)
@@ -235,7 +278,9 @@ func runComposeUpdateConfig(opts ComposeUpdateOptions) error {
 		}
 	}
 
-	if _, err := os.Stat(adminPasswordFile); errors.Is(err, os.ErrNotExist) {
+	if missing, err := fileMissing(adminPasswordFile); err != nil {
+		return fmt.Errorf("stat admin password: %w", err)
+	} else if missing {
 		pwd, genErr := randomBase64Bytes(12)
 		if genErr != nil {
 			return fmt.Errorf("generate admin password: %w", genErr)
@@ -245,25 +290,33 @@ func runComposeUpdateConfig(opts ComposeUpdateOptions) error {
 		}
 	}
 
-	if _, err := os.Stat(adminPasswordHashFile); errors.Is(err, os.ErrNotExist) {
+	if missing, err := fileMissing(adminPasswordHashFile); err != nil {
+		return fmt.Errorf("stat admin password hash: %w", err)
+	} else if missing {
 		rawPwd, readErr := os.ReadFile(adminPasswordFile)
 		if readErr != nil {
 			return fmt.Errorf("read admin password: %w", readErr)
 		}
-		hash, hashErr := bcrypt.GenerateFromPassword([]byte(strings.TrimRight(string(rawPwd), "\r\n")), bcrypt.DefaultCost)
+		hash, hashErr := generateBcryptNonInteractive(strings.TrimSpace(string(rawPwd)), defaultCost)
 		if hashErr != nil {
 			return fmt.Errorf("hash admin password: %w", hashErr)
 		}
-		if err := composeWriteFileAtomic(adminPasswordHashFile, hash, 0o600); err != nil {
+		if err := composeWriteFileAtomic(adminPasswordHashFile, []byte(hash), 0o600); err != nil {
 			return fmt.Errorf("write admin password hash: %w", err)
 		}
 	}
 
 	for _, pair := range legacyPairs {
-		removeFileIfExists(pair[0])
+		if err := removeFileIfExists(pair[0]); err != nil {
+			return fmt.Errorf("remove legacy secret %s: %w", pair[0], err)
+		}
 	}
 
-	if info, err := os.Stat(edgeKeyFile); err != nil || info.Size() == 0 {
+	edgeInfo, err := os.Stat(edgeKeyFile)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("stat edge onboarding key: %w", err)
+	}
+	if err != nil || edgeInfo.Size() == 0 {
 		key, genErr := randomBase64Bytes(32)
 		if genErr != nil {
 			return fmt.Errorf("generate edge onboarding key: %w", genErr)
@@ -282,14 +335,18 @@ func runComposeUpdateConfig(opts ComposeUpdateOptions) error {
 		return fmt.Errorf("parse core.json: %w", err)
 	}
 
+	rawJWT, err := os.ReadFile(jwtSecretFile)
+	if err != nil {
+		return fmt.Errorf("read jwt secret: %w", err)
+	}
+	rawHash, err := os.ReadFile(adminPasswordHashFile)
+	if err != nil {
+		return fmt.Errorf("read admin password hash: %w", err)
+	}
 	authMap := ensureMapField(doc, "auth")
-	if rawJWT, err := os.ReadFile(jwtSecretFile); err == nil {
-		authMap["jwt_secret"] = strings.TrimRight(string(rawJWT), "\r\n")
-	}
-	if rawHash, err := os.ReadFile(adminPasswordHashFile); err == nil {
-		localUsers := ensureMapField(authMap, "local_users")
-		localUsers["admin"] = strings.TrimRight(string(rawHash), "\r\n")
-	}
+	authMap["jwt_secret"] = strings.TrimRight(string(rawJWT), "\r\n")
+	localUsers := ensureMapField(authMap, "local_users")
+	localUsers["admin"] = strings.TrimRight(string(rawHash), "\r\n")
 
 	delete(doc, "srql")
 
@@ -344,13 +401,13 @@ func runComposeUpdateConfig(opts ComposeUpdateOptions) error {
 	}
 
 	natsMap := ensureMapField(doc, "nats")
-	if _, exists := natsMap["url"]; !exists {
+	if jqAbsent(natsMap, "url") {
 		natsMap["url"] = "nats://nats:4222"
 	}
-	if _, exists := natsMap["domain"]; !exists {
+	if jqAbsent(natsMap, "domain") {
 		natsMap["domain"] = ""
 	}
-	if _, exists := natsMap["security"]; !exists {
+	if jqAbsent(natsMap, "security") {
 		natsMap["security"] = map[string]any{
 			"mode":        "mtls",
 			"cert_dir":    opts.CertDir,
@@ -372,7 +429,7 @@ func runComposeUpdateConfig(opts ComposeUpdateOptions) error {
 	edgeMap := ensureMapField(doc, "edge_onboarding")
 	edgeMap["enabled"] = true
 	edgeMap["encryption_key"] = strings.TrimRight(string(rawEdgeKey), "\r\n")
-	if _, exists := edgeMap["default_selectors"]; !exists {
+	if jqAbsent(edgeMap, "default_selectors") {
 		edgeMap["default_selectors"] = []string{"unix:uid:0", "unix:gid:0", "unix:user:root", "unix:group:root"}
 	}
 	defaultMeta := ensureMapField(edgeMap, "default_metadata")
@@ -384,13 +441,13 @@ func runComposeUpdateConfig(opts ComposeUpdateOptions) error {
 			"core_address":     "core:50052",
 			"kv_address":       "datasvc:50057",
 		}
-	} else if _, exists := defaultMeta["checker"]; !exists {
+	} else if jqAbsent(defaultMeta, "checker") {
 		defaultMeta["checker"] = map[string]any{}
 	}
-	if _, exists := edgeMap["join_token_ttl"]; !exists {
+	if jqAbsent(edgeMap, "join_token_ttl") {
 		edgeMap["join_token_ttl"] = "15m"
 	}
-	if _, exists := edgeMap["download_token_ttl"]; !exists {
+	if jqAbsent(edgeMap, "download_token_ttl") {
 		edgeMap["download_token_ttl"] = "10m"
 	}
 

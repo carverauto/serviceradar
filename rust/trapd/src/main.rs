@@ -655,14 +655,17 @@ async fn wait_for_tcp_target(
         let connected = tokio::task::spawn_blocking(move || {
             use std::net::{TcpStream, ToSocketAddrs};
             let timeout = std::time::Duration::from_secs(2);
-            let mut addrs = addr.to_socket_addrs()?;
-            let Some(first) = addrs.next() else {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::AddrNotAvailable,
-                    "no addresses resolved",
-                ));
-            };
-            TcpStream::connect_timeout(&first, timeout).map(|_| ())
+            let mut last_err = std::io::Error::new(
+                std::io::ErrorKind::AddrNotAvailable,
+                "no addresses resolved",
+            );
+            for candidate in addr.to_socket_addrs()? {
+                match TcpStream::connect_timeout(&candidate, timeout) {
+                    Ok(_) => return Ok(()),
+                    Err(err) => last_err = err,
+                }
+            }
+            Err(last_err)
         })
         .await
         .context("NATS port wait task failed")?;

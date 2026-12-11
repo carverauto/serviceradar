@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -10,13 +9,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/carverauto/serviceradar/go/pkg/config"
+	cfgbootstrap "github.com/carverauto/serviceradar/go/pkg/config/bootstrap"
 	"github.com/carverauto/serviceradar/go/pkg/datasvc"
 	"github.com/carverauto/serviceradar/go/pkg/models"
 )
 
 const (
 	defaultDatasvcConfigPath = "/etc/serviceradar/datasvc.json"
-	defaultDatasvcListenAddr = "127.0.0.1:50057"
 	waitForNATSAttempts      = 30
 	waitForNATSInterval      = 2 * time.Second
 	waitForNATSDialTimeout   = 2 * time.Second
@@ -50,9 +50,7 @@ func applyEnvOverrides(cfg *datasvc.Config, lookup func(string) (string, bool)) 
 	if v, ok := lookup("DATASVC_BUCKET"); ok && v != "" {
 		cfg.Bucket = v
 	}
-	if v, ok := lookup("DATASVC_DOMAIN"); ok {
-		cfg.Domain = v
-	}
+	cfg.Domain, _ = lookup("DATASVC_DOMAIN")
 	if v, ok := lookup("DATASVC_SECURITY_MODE"); ok && v != "" {
 		if cfg.Security == nil {
 			cfg.Security = &models.SecurityConfig{}
@@ -123,34 +121,44 @@ func waitForTCPPort(ctx context.Context, target string, attempts int, interval, 
 	return fmt.Errorf("%w at %s: %w", errWaitForNATSTimeout, target, lastErr)
 }
 
-func healthcheckTargetAddr(configPath string, lookup func(string) (string, bool)) string {
-	addr := ""
-	if raw, err := os.ReadFile(configPath); err == nil {
-		var partial struct {
-			ListenAddr string `json:"listen_addr"`
-		}
-		if json.Unmarshal(raw, &partial) == nil {
-			addr = partial.ListenAddr
-		}
+func serviceOptions(configPath string, lookup func(string) (string, bool)) cfgbootstrap.ServiceOptions {
+	return cfgbootstrap.ServiceOptions{
+		ConfigPath:   configPath,
+		DisableWatch: true,
+		Overrides: func(cfg interface{}) {
+			if c, ok := cfg.(*datasvc.Config); ok {
+				applyEnvOverrides(c, lookup)
+			}
+		},
 	}
-	if v, ok := lookup("DATASVC_LISTEN_ADDR"); ok && strings.TrimSpace(v) != "" {
-		addr = strings.TrimSpace(v)
+}
+
+func healthcheckTargetAddr(ctx context.Context, configPath string, lookup func(string) (string, bool)) (string, error) {
+	desc, ok := config.ServiceDescriptorFor("datasvc")
+	if !ok {
+		return "", errDatasvcDescriptorMissing
 	}
-	if addr == "" {
-		return defaultDatasvcListenAddr
+
+	var cfg datasvc.Config
+	if _, err := cfgbootstrap.Service(ctx, desc, &cfg, serviceOptions(configPath, lookup)); err != nil {
+		return "", fmt.Errorf("failed to load config: %w", err)
 	}
-	host, port, err := net.SplitHostPort(addr)
+
+	host, port, err := net.SplitHostPort(cfg.ListenAddr)
 	if err != nil {
-		return defaultDatasvcListenAddr
+		return "", fmt.Errorf("invalid listen_addr %q: %w", cfg.ListenAddr, err)
 	}
 	if host == "" || host == "0.0.0.0" || host == "::" {
 		host = "127.0.0.1"
 	}
-	return net.JoinHostPort(host, port)
+	return net.JoinHostPort(host, port), nil
 }
 
 func runHealthcheck(ctx context.Context, configPath string) error {
-	target := healthcheckTargetAddr(configPath, os.LookupEnv)
+	target, err := healthcheckTargetAddr(ctx, configPath, os.LookupEnv)
+	if err != nil {
+		return fmt.Errorf("datasvc healthcheck: %w", err)
+	}
 	dialer := &net.Dialer{Timeout: 2 * time.Second}
 	conn, err := dialer.DialContext(ctx, "tcp", target)
 	if err != nil {

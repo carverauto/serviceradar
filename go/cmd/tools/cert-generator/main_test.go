@@ -1,12 +1,37 @@
 package main
 
 import (
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
+
+// legacyIdentities is the leaf set emitted by docker/compose/entrypoint-certs.sh,
+// the openssl script this generator replaces; services pin these CNs and SANs.
+var legacyIdentities = []struct {
+	component string
+	cn        string
+	dns       []string
+	ips       []string
+}{
+	{"core", "core.serviceradar", []string{"core", "core-elx", "serviceradar-core", "localhost"}, []string{"127.0.0.1", "172.28.0.3"}},
+	{"nats", "nats.serviceradar", []string{"nats", "serviceradar-nats", "localhost"}, []string{"127.0.0.1", "172.28.0.4"}},
+	{"datasvc", "datasvc.serviceradar", []string{"datasvc", "datasvc.serviceradar", "serviceradar-datasvc", "localhost"}, []string{"127.0.0.1", "172.28.0.5"}},
+	{"log-collector", "log-collector.serviceradar", []string{"log-collector", "serviceradar-log-collector", "localhost"}, []string{"127.0.0.1", "172.28.0.7"}},
+	{"trapd", "trapd.serviceradar", []string{"trapd", "serviceradar-trapd", "localhost"}, []string{"127.0.0.1", "172.28.0.9"}},
+	{"agent", "agent.serviceradar", []string{"agent", "agent-elx", "serviceradar-agent", "localhost"}, []string{"127.0.0.1"}},
+	{"gateway", "agent-gateway.serviceradar", []string{"gateway", "agent-gateway", "agent-gateway-t2", "serviceradar-agent-gateway", "localhost"}, []string{"127.0.0.1"}},
+	{"web", "web.serviceradar", []string{"web", "serviceradar-web-ng", "web-ng", "serviceradar-web", "localhost"}, []string{"127.0.0.1"}},
+}
+
+func testOptions(dir string) generatorOptions {
+	return generatorOptions{CertDir: dir, DaysValid: 365, RootBits: 2048, LeafBits: 2048}
+}
 
 func readCert(t *testing.T, path string) *x509.Certificate {
 	t.Helper()
@@ -29,13 +54,7 @@ func TestCertGeneratorCreatesValidChainedCertificatesIdempotently(t *testing.T) 
 	t.Parallel()
 
 	dir := t.TempDir()
-	opts := generatorOptions{
-		CertDir:   dir,
-		DaysValid: 365,
-		Force:     false,
-		RootBits:  2048,
-		LeafBits:  2048,
-	}
+	opts := testOptions(dir)
 
 	if err := run(opts); err != nil {
 		t.Fatalf("first run failed: %v", err)
@@ -49,31 +68,41 @@ func TestCertGeneratorCreatesValidChainedCertificatesIdempotently(t *testing.T) 
 	pool.AddCert(rootCert)
 
 	serials := map[string]string{}
-	for _, spec := range componentSpecs {
-		cert := readCert(t, filepath.Join(dir, spec.Component+".pem"))
-		if cert.Subject.CommonName != spec.CN {
-			t.Fatalf("%s: expected CN %q, got %q", spec.Component, spec.CN, cert.Subject.CommonName)
+	for _, want := range legacyIdentities {
+		cert := readCert(t, filepath.Join(dir, want.component+".pem"))
+		if cert.Subject.CommonName != want.cn {
+			t.Fatalf("%s: expected CN %q, got %q", want.component, want.cn, cert.Subject.CommonName)
+		}
+		if !slices.Equal(cert.DNSNames, want.dns) {
+			t.Fatalf("%s: expected DNS SANs %v, got %v", want.component, want.dns, cert.DNSNames)
+		}
+		gotIPs := make([]string, 0, len(cert.IPAddresses))
+		for _, ip := range cert.IPAddresses {
+			gotIPs = append(gotIPs, ip.String())
+		}
+		if !slices.Equal(gotIPs, want.ips) {
+			t.Fatalf("%s: expected IP SANs %v, got %v", want.component, want.ips, gotIPs)
 		}
 		for _, usage := range []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth} {
 			if _, err := cert.Verify(x509.VerifyOptions{
 				Roots:     pool,
-				DNSName:   spec.DNSNames[0],
+				DNSName:   want.dns[0],
 				KeyUsages: []x509.ExtKeyUsage{usage},
 			}); err != nil {
-				t.Fatalf("%s failed verification for usage %v: %v", spec.Component, usage, err)
+				t.Fatalf("%s failed verification for usage %v: %v", want.component, usage, err)
 			}
 		}
-		serials[spec.Component] = cert.SerialNumber.String()
+		serials[want.component] = cert.SerialNumber.String()
 	}
 
 	// Second run without FORCE_CERT_REGEN must leave existing certificates untouched.
 	if err := run(opts); err != nil {
 		t.Fatalf("second run failed: %v", err)
 	}
-	for _, spec := range componentSpecs {
-		cert := readCert(t, filepath.Join(dir, spec.Component+".pem"))
-		if cert.SerialNumber.String() != serials[spec.Component] {
-			t.Fatalf("%s was regenerated unexpectedly without FORCE_CERT_REGEN", spec.Component)
+	for _, want := range legacyIdentities {
+		cert := readCert(t, filepath.Join(dir, want.component+".pem"))
+		if cert.SerialNumber.String() != serials[want.component] {
+			t.Fatalf("%s was regenerated unexpectedly without FORCE_CERT_REGEN", want.component)
 		}
 	}
 
@@ -89,5 +118,90 @@ func TestCertGeneratorCreatesValidChainedCertificatesIdempotently(t *testing.T) 
 	coreAfter := readCert(t, filepath.Join(dir, "core.pem"))
 	if coreAfter.SerialNumber.String() == serials["core"] {
 		t.Fatal("expected core.pem to be regenerated when Force=true")
+	}
+}
+
+func TestCertGeneratorRefusesIncompleteRootCA(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	if err := run(testOptions(dir)); err != nil {
+		t.Fatalf("first run failed: %v", err)
+	}
+	rootBefore, err := os.ReadFile(filepath.Join(dir, "root.pem"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, "root-key.pem")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, "web.pem")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := run(testOptions(dir)); !errors.Is(err, errIncompleteRootCA) {
+		t.Fatalf("expected errIncompleteRootCA, got %v", err)
+	}
+	rootAfter, err := os.ReadFile(filepath.Join(dir, "root.pem"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(rootAfter) != string(rootBefore) {
+		t.Fatal("root.pem must not be replaced when root-key.pem is missing")
+	}
+}
+
+func TestCertGeneratorReplacesLeafWithMissingOrMismatchedKey(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	if err := run(testOptions(dir)); err != nil {
+		t.Fatalf("first run failed: %v", err)
+	}
+	coreBefore := readCert(t, filepath.Join(dir, "core.pem"))
+	natsBefore := readCert(t, filepath.Join(dir, "nats.pem"))
+
+	if err := os.Remove(filepath.Join(dir, "core-key.pem")); err != nil {
+		t.Fatal(err)
+	}
+	trapdKey, err := os.ReadFile(filepath.Join(dir, "trapd-key.pem"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "nats-key.pem"), trapdKey, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := run(testOptions(dir)); err != nil {
+		t.Fatalf("repair run failed: %v", err)
+	}
+
+	for name, before := range map[string]*x509.Certificate{"core": coreBefore, "nats": natsBefore} {
+		after := readCert(t, filepath.Join(dir, name+".pem"))
+		if after.SerialNumber.Cmp(before.SerialNumber) == 0 {
+			t.Fatalf("%s.pem must be regenerated when its key is missing or mismatched", name)
+		}
+		if _, err := tls.LoadX509KeyPair(filepath.Join(dir, name+".pem"), filepath.Join(dir, name+"-key.pem")); err != nil {
+			t.Fatalf("%s certificate and key do not form a pair: %v", name, err)
+		}
+	}
+}
+
+func TestOptionsFromEnvRequiresExactTrue(t *testing.T) {
+	t.Parallel()
+
+	for value, want := range map[string]bool{"true": true, "TRUE": false, "True": false, " true": false, "1": false} {
+		got := optionsFromEnv(func(key string) (string, bool) {
+			if key == "FORCE_CERT_REGEN" {
+				return value, true
+			}
+			return "", false
+		})
+		if got.Force != want {
+			t.Fatalf("FORCE_CERT_REGEN=%q: expected Force=%v, got %v", value, want, got.Force)
+		}
+		if got.CertDir != "/certs" || got.DaysValid != 3650 {
+			t.Fatalf("unexpected fixed options: %+v", got)
+		}
 	}
 }

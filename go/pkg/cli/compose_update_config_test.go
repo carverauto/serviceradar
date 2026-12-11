@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -74,6 +75,9 @@ func TestRunComposeUpdateConfigGeneratesSecretsAndPatchesCoreJSON(t *testing.T) 
 	if err := bcrypt.CompareHashAndPassword(rawHash, rawPwd); err != nil {
 		t.Fatalf("bcrypt hash does not match generated admin password: %v", err)
 	}
+	if cost, err := bcrypt.Cost(rawHash); err != nil || cost != 12 {
+		t.Fatalf("expected srctl bcrypt cost 12, got %d (%v)", cost, err)
+	}
 
 	// Second run must preserve generated secrets idempotently.
 	firstJWT, err := os.ReadFile(filepath.Join(authDir, "jwt-secret"))
@@ -89,5 +93,187 @@ func TestRunComposeUpdateConfigGeneratesSecretsAndPatchesCoreJSON(t *testing.T) 
 	}
 	if string(firstJWT) != string(secondJWT) {
 		t.Fatalf("expected idempotent jwt secret, got %q != %q", firstJWT, secondJWT)
+	}
+}
+
+type composeFixture struct {
+	opts      ComposeUpdateOptions
+	env       map[string]string
+	configDir string
+	adminDir  string
+	authDir   string
+}
+
+func newComposeFixture(t *testing.T, template string) *composeFixture {
+	t.Helper()
+	root := t.TempDir()
+	f := &composeFixture{
+		env:       map[string]string{"CNPG_HOST": "cnpg-test"},
+		configDir: filepath.Join(root, "config"),
+		adminDir:  filepath.Join(root, "admin"),
+		authDir:   filepath.Join(root, "auth"),
+	}
+	templatePath := filepath.Join(root, "core.docker.json")
+	if err := os.WriteFile(templatePath, []byte(template), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f.opts = ComposeUpdateOptions{
+		CertDir:      filepath.Join(root, "certs"),
+		AuthDir:      f.authDir,
+		AdminDir:     f.adminDir,
+		ConfigDir:    f.configDir,
+		TemplatePath: templatePath,
+		LookupEnv: func(k string) (string, bool) {
+			v, ok := f.env[k]
+			return v, ok
+		},
+	}
+	return f
+}
+
+func (f *composeFixture) readCore(t *testing.T) map[string]any {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(f.configDir, "core.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := map[string]any{}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	return doc
+}
+
+func TestComposeUpdateConfigRejectsEmptyRestoredAdminPassword(t *testing.T) {
+	t.Parallel()
+
+	f := newComposeFixture(t, `{}`)
+	if err := os.MkdirAll(f.adminDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.adminDir, "admin-password"), []byte("\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := runComposeUpdateConfig(f.opts); err == nil {
+		t.Fatal("expected an empty admin password to be rejected")
+	}
+	if _, err := os.Stat(filepath.Join(f.authDir, "admin-password-hash")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("no hash may be written for an empty password, stat err=%v", err)
+	}
+}
+
+func TestComposeUpdateConfigFailsOnUnreadableCNPGPasswordFile(t *testing.T) {
+	t.Parallel()
+
+	f := newComposeFixture(t, `{}`)
+	f.env["CNPG_PASSWORD_FILE"] = t.TempDir()
+
+	if err := runComposeUpdateConfig(f.opts); err == nil {
+		t.Fatal("expected an unreadable CNPG_PASSWORD_FILE to fail the bootstrap")
+	}
+}
+
+func TestComposeUpdateConfigKeepsCNPGPasswordVerbatim(t *testing.T) {
+	t.Parallel()
+
+	f := newComposeFixture(t, `{}`)
+	f.env["CNPG_PASSWORD"] = "  padded secret  "
+	if err := runComposeUpdateConfig(f.opts); err != nil {
+		t.Fatal(err)
+	}
+
+	doc := f.readCore(t)
+	if got := doc["cnpg"].(map[string]any)["password"]; got != "  padded secret  " {
+		t.Fatalf("cnpg.password = %q", got)
+	}
+	if got := doc["database"].(map[string]any)["password"]; got != "  padded secret  " {
+		t.Fatalf("database.password = %q", got)
+	}
+}
+
+func TestComposeUpdateConfigPreservesRestrictiveCoreJSONMode(t *testing.T) {
+	t.Parallel()
+
+	f := newComposeFixture(t, `{}`)
+	if err := os.MkdirAll(f.configDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	corePath := filepath.Join(f.configDir, "core.json")
+	if err := os.WriteFile(corePath, []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(corePath, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	f.env["FORCE_REGENERATE_CONFIG"] = "true"
+	if err := runComposeUpdateConfig(f.opts); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(corePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("core.json mode = %v, want 0600", info.Mode().Perm())
+	}
+}
+
+func TestComposeUpdateConfigTreatsNullLikeJQDefaults(t *testing.T) {
+	t.Parallel()
+
+	f := newComposeFixture(t, `{
+		"nats": {"url": null, "domain": null, "security": null},
+		"edge_onboarding": {
+			"default_selectors": null,
+			"default_metadata": {"checker": null},
+			"join_token_ttl": null,
+			"download_token_ttl": null
+		}
+	}`)
+	if err := runComposeUpdateConfig(f.opts); err != nil {
+		t.Fatal(err)
+	}
+
+	doc := f.readCore(t)
+	nats := doc["nats"].(map[string]any)
+	if nats["url"] != "nats://nats:4222" || nats["domain"] != "" {
+		t.Fatalf("nats defaults not applied: %v", nats)
+	}
+	if sec, ok := nats["security"].(map[string]any); !ok || sec["mode"] != "mtls" {
+		t.Fatalf("nats.security default not applied: %v", nats["security"])
+	}
+	edge := doc["edge_onboarding"].(map[string]any)
+	if edge["default_selectors"] == nil || edge["join_token_ttl"] != "15m" || edge["download_token_ttl"] != "10m" {
+		t.Fatalf("edge_onboarding defaults not applied: %v", edge)
+	}
+	if checker, ok := edge["default_metadata"].(map[string]any)["checker"].(map[string]any); !ok || len(checker) != 0 {
+		t.Fatalf("default_metadata.checker default not applied: %v", edge["default_metadata"])
+	}
+}
+
+func TestComposeUpdateConfigForceRegenerateAcceptsOnlyLegacySpellings(t *testing.T) {
+	t.Parallel()
+
+	for value, reseed := range map[string]bool{"true": true, "TRUE": true, "1": true, "ON": true, "True": false, " true": false, "On": false} {
+		f := newComposeFixture(t, `{"marker": "template"}`)
+		if err := os.MkdirAll(f.configDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(f.configDir, "core.json"), []byte(`{"marker": "custom"}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		f.env["FORCE_REGENERATE_CONFIG"] = value
+		if err := runComposeUpdateConfig(f.opts); err != nil {
+			t.Fatal(err)
+		}
+		want := "custom"
+		if reseed {
+			want = "template"
+		}
+		if got := f.readCore(t)["marker"]; got != want {
+			t.Fatalf("FORCE_REGENERATE_CONFIG=%q: marker = %v, want %q", value, got, want)
+		}
 	}
 }

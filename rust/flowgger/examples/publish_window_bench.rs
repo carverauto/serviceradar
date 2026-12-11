@@ -90,7 +90,7 @@ nats_max_inflight = {window}
         ),
     )
     .unwrap();
-    let pipeline_config = config.to_str().unwrap().to_owned();
+    let pipeline_config = std::fs::read_to_string(&config).unwrap();
     std::thread::spawn(move || flowgger::start_pipeline(&pipeline_config));
 
     let runtime = tokio::runtime::Builder::new_current_thread()

@@ -63,6 +63,12 @@ async fn run() -> Result<()> {
         env_config_path.as_deref(),
     );
 
+    let health_listen_addr = non_empty_env("LOG_COLLECTOR_HEALTH_LISTEN_ADDR");
+    #[cfg(feature = "syslog")]
+    let flowgger_overrides = FlowggerEnvOverrides::from_env();
+    #[cfg(feature = "otel")]
+    let otel_overrides = OtelEnvOverrides::from_env(non_empty_env)?;
+
     wait_for_nats_if_configured().await?;
 
     let pinned_path = config_bootstrap::pinned_path_from_env();
@@ -74,18 +80,36 @@ async fn run() -> Result<()> {
     })
     .await?;
 
-    let mut cfg: config::Config = bootstrap.load().await?;
-    apply_log_collector_env_overrides(&mut cfg)?;
+    let cfg: config::Config = bootstrap
+        .load_with(|cfg: &mut config::Config| {
+            if let Some(addr) = health_listen_addr {
+                cfg.health.listen_addr = addr;
+            }
+        })
+        .await?;
 
     info!(
         "serviceradar-log-collector v{VERSION} starting (flowgger={}, otel={})",
         cfg.flowgger.enabled, cfg.otel.enabled
     );
 
+    #[cfg(feature = "syslog")]
+    let flowgger_config = if cfg.flowgger.enabled {
+        let raw = std::fs::read_to_string(&cfg.flowgger.config_file).map_err(|e| {
+            anyhow::anyhow!(
+                "failed to read flowgger config {}: {e}",
+                cfg.flowgger.config_file
+            )
+        })?;
+        Some(patch_flowgger_toml(&raw, &flowgger_overrides)?)
+    } else {
+        None
+    };
+
     let mut health_server = tonic::transport::Server::builder();
     #[cfg(feature = "syslog")]
-    if cfg.flowgger.enabled
-        && let Some(tls) = flowgger::health_tls_config(&cfg.flowgger.config_file)?
+    if let Some(flowgger_config) = flowgger_config.as_deref()
+        && let Some(tls) = flowgger::health_tls_config(flowgger_config)?
     {
         health_server = health_server.tls_config(tls)?;
     }
@@ -125,9 +149,11 @@ async fn run() -> Result<()> {
 
     // --- Flowgger (syslog/GELF) pipeline ---
     #[cfg(feature = "syslog")]
-    if cfg.flowgger.enabled {
-        let flowgger_config = cfg.flowgger.config_file.clone();
-        info!("Starting Flowgger pipeline with config: {flowgger_config}");
+    if let Some(flowgger_config) = flowgger_config {
+        info!(
+            "Starting Flowgger pipeline with config: {}",
+            cfg.flowgger.config_file
+        );
         // Syslog is taken from the first moment either way: until the ruleset
         // arrives, records go to EventWriter as JSON for it to normalize.
         let normalization = rules
@@ -159,7 +185,7 @@ async fn run() -> Result<()> {
         pipelines.spawn(async move {
             let mut backoff_secs: u64 = 1;
             loop {
-                if let Err(e) = start_otel(&otel_config_path).await {
+                if let Err(e) = start_otel(&otel_config_path, &otel_overrides).await {
                     error!("OTEL collector error: {e}");
                 } else {
                     error!("OTEL collector exited unexpectedly; restarting");
@@ -230,7 +256,7 @@ fn unexpected_pipeline_exit(
 
 /// Boot the OTEL collector from its own config file.
 #[cfg(feature = "otel")]
-async fn start_otel(config_path: &str) -> Result<()> {
+async fn start_otel(config_path: &str, overrides: &OtelEnvOverrides) -> Result<()> {
     use otel::config::Config as OtelConfig;
     use otel::server::{create_collector, start_metrics_server, start_server};
     use otel::tls::setup_grpc_tls;
@@ -244,7 +270,9 @@ async fn start_otel(config_path: &str) -> Result<()> {
     })
     .await?;
 
-    let otel_cfg: OtelConfig = bootstrap.load().await?;
+    let otel_cfg: OtelConfig = bootstrap
+        .load_with(|cfg: &mut OtelConfig| overrides.apply(cfg))
+        .await?;
     let addr = otel_cfg.bind_address().parse()?;
     // nats_config() returns Result since it materializes [nats.tls] material to disk, so a
     // broken TLS section now fails startup here instead of silently yielding no NATS output.
@@ -373,14 +401,17 @@ async fn wait_for_nats_if_configured() -> Result<()> {
         let connected = tokio::task::spawn_blocking(move || {
             use std::net::{TcpStream, ToSocketAddrs};
             let timeout = std::time::Duration::from_secs(2);
-            let mut addrs = addr.to_socket_addrs()?;
-            let Some(first) = addrs.next() else {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::AddrNotAvailable,
-                    "no addresses resolved",
-                ));
-            };
-            TcpStream::connect_timeout(&first, timeout).map(|_| ())
+            let mut last_err = std::io::Error::new(
+                std::io::ErrorKind::AddrNotAvailable,
+                "no addresses resolved",
+            );
+            for candidate in addr.to_socket_addrs()? {
+                match TcpStream::connect_timeout(&candidate, timeout) {
+                    Ok(_) => return Ok(()),
+                    Err(err) => last_err = err,
+                }
+            }
+            Err(last_err)
         })
         .await?;
         match connected {
@@ -404,6 +435,7 @@ async fn wait_for_nats_if_configured() -> Result<()> {
     );
 }
 
+#[cfg(feature = "syslog")]
 fn set_toml_string(table: &mut toml::Table, section: &str, key: &str, value: &str) {
     let entry = table
         .entry(section.to_string())
@@ -413,15 +445,7 @@ fn set_toml_string(table: &mut toml::Table, section: &str, key: &str, value: &st
     }
 }
 
-fn set_toml_integer(table: &mut toml::Table, section: &str, key: &str, value: i64) {
-    let entry = table
-        .entry(section.to_string())
-        .or_insert_with(|| toml::Value::Table(toml::Table::new()));
-    if let toml::Value::Table(sec) = entry {
-        sec.insert(key.to_string(), toml::Value::Integer(value));
-    }
-}
-
+#[cfg(feature = "syslog")]
 struct FlowggerEnvOverrides {
     listen: Option<String>,
     nats_url: Option<String>,
@@ -430,6 +454,7 @@ struct FlowggerEnvOverrides {
     nats_stream: Option<String>,
 }
 
+#[cfg(feature = "syslog")]
 impl FlowggerEnvOverrides {
     fn from_env() -> Self {
         Self {
@@ -440,19 +465,12 @@ impl FlowggerEnvOverrides {
             nats_stream: non_empty_env("FLOWGGER_NATS_STREAM"),
         }
     }
-
-    fn is_any_set(&self) -> bool {
-        self.listen.is_some()
-            || self.nats_url.is_some()
-            || self.nats_creds_file.is_some()
-            || self.nats_subject.is_some()
-            || self.nats_stream.is_some()
-    }
 }
 
+#[cfg(feature = "otel")]
 struct OtelEnvOverrides {
     bind_address: Option<String>,
-    port: Option<String>,
+    port: Option<u16>,
     nats_url: Option<String>,
     nats_creds_file: Option<String>,
     subject: Option<String>,
@@ -460,30 +478,56 @@ struct OtelEnvOverrides {
     stream: Option<String>,
 }
 
+#[cfg(feature = "otel")]
 impl OtelEnvOverrides {
-    fn from_env() -> Self {
-        Self {
-            bind_address: non_empty_env("OTEL_BIND_ADDRESS"),
-            port: non_empty_env("OTEL_PORT"),
-            nats_url: non_empty_env("OTEL_NATS_URL"),
-            nats_creds_file: non_empty_env("OTEL_NATS_CREDS_FILE"),
-            subject: non_empty_env("OTEL_SUBJECT"),
-            logs_subject: non_empty_env("OTEL_LOGS_SUBJECT"),
-            stream: non_empty_env("OTEL_STREAM"),
-        }
+    fn from_env(get: impl Fn(&str) -> Option<String>) -> Result<Self> {
+        let port = get("OTEL_PORT")
+            .map(|v| {
+                v.parse::<u16>().map_err(|_| {
+                    anyhow::anyhow!("OTEL_PORT must be a port number (0-65535), got {v:?}")
+                })
+            })
+            .transpose()?;
+        Ok(Self {
+            bind_address: get("OTEL_BIND_ADDRESS"),
+            port,
+            nats_url: get("OTEL_NATS_URL"),
+            nats_creds_file: get("OTEL_NATS_CREDS_FILE"),
+            subject: get("OTEL_SUBJECT"),
+            logs_subject: get("OTEL_LOGS_SUBJECT"),
+            stream: get("OTEL_STREAM"),
+        })
     }
 
-    fn is_any_set(&self) -> bool {
-        self.bind_address.is_some()
-            || self.port.is_some()
-            || self.nats_url.is_some()
-            || self.nats_creds_file.is_some()
-            || self.subject.is_some()
-            || self.logs_subject.is_some()
-            || self.stream.is_some()
+    fn apply(&self, cfg: &mut otel::config::Config) {
+        if let Some(v) = &self.bind_address {
+            cfg.server.bind_address = v.clone();
+        }
+        if let Some(v) = self.port {
+            cfg.server.port = v;
+        }
+        let Some(nats) = cfg.nats.as_mut() else {
+            return;
+        };
+        if let Some(v) = &self.nats_url {
+            nats.url = v.clone();
+        }
+        if let Some(v) = &self.nats_creds_file {
+            nats.creds_file = Some(v.clone());
+        }
+        if let Some(v) = &self.subject {
+            nats.subject = v.clone();
+        }
+        if let Some(v) = &self.logs_subject {
+            nats.logs_subject = Some(v.clone());
+        }
+        if let Some(v) = &self.stream {
+            nats.stream = v.clone();
+        }
     }
 }
 
+#[cfg(feature = "syslog")]
 fn patch_flowgger_toml(raw: &str, overrides: &FlowggerEnvOverrides) -> Result<String> {
     let mut table: toml::Table = toml::from_str(raw)?;
     if let Some(v) = overrides.listen.as_deref() {
@@ -502,69 +546,6 @@ fn patch_flowgger_toml(raw: &str, overrides: &FlowggerEnvOverrides) -> Result<St
         set_toml_string(&mut table, "output", "nats_stream", v);
     }
     Ok(toml::to_string(&table)?)
-}
-
-fn patch_otel_toml(raw: &str, overrides: &OtelEnvOverrides) -> Result<String> {
-    let mut table: toml::Table = toml::from_str(raw)?;
-    if let Some(v) = overrides.bind_address.as_deref() {
-        set_toml_string(&mut table, "server", "bind_address", v);
-    }
-    if let Some(v) = overrides.port.as_deref() {
-        let parsed: i64 = v
-            .parse()
-            .map_err(|_| anyhow::anyhow!("OTEL_PORT must be an integer, got {v:?}"))?;
-        set_toml_integer(&mut table, "server", "port", parsed);
-    }
-    if let Some(v) = overrides.nats_url.as_deref() {
-        set_toml_string(&mut table, "nats", "url", v);
-    }
-    if let Some(v) = overrides.nats_creds_file.as_deref() {
-        set_toml_string(&mut table, "nats", "creds_file", v);
-    }
-    if let Some(v) = overrides.subject.as_deref() {
-        set_toml_string(&mut table, "nats", "subject", v);
-    }
-    if let Some(v) = overrides.logs_subject.as_deref() {
-        set_toml_string(&mut table, "nats", "logs_subject", v);
-    }
-    if let Some(v) = overrides.stream.as_deref() {
-        set_toml_string(&mut table, "nats", "stream", v);
-    }
-    Ok(toml::to_string(&table)?)
-}
-
-fn apply_log_collector_env_overrides(cfg: &mut config::Config) -> Result<()> {
-    if let Some(addr) = non_empty_env("LOG_COLLECTOR_HEALTH_LISTEN_ADDR") {
-        cfg.health.listen_addr = addr;
-    }
-    if let Some(path) = non_empty_env("FLOWGGER_CONFIG_PATH") {
-        cfg.flowgger.config_file = path;
-    }
-    if let Some(path) = non_empty_env("OTEL_CONFIG_PATH") {
-        cfg.otel.config_file = path;
-    }
-
-    let fg_overrides = FlowggerEnvOverrides::from_env();
-    if cfg.flowgger.enabled && fg_overrides.is_any_set() {
-        let raw = std::fs::read_to_string(&cfg.flowgger.config_file)?;
-        let patched = patch_flowgger_toml(&raw, &fg_overrides)?;
-        let out_path =
-            std::env::temp_dir().join(format!("serviceradar-flowgger-{}.toml", std::process::id()));
-        std::fs::write(&out_path, patched)?;
-        cfg.flowgger.config_file = out_path.to_string_lossy().into_owned();
-    }
-
-    let otel_overrides = OtelEnvOverrides::from_env();
-    if cfg.otel.enabled && otel_overrides.is_any_set() {
-        let raw = std::fs::read_to_string(&cfg.otel.config_file)?;
-        let patched = patch_otel_toml(&raw, &otel_overrides)?;
-        let out_path =
-            std::env::temp_dir().join(format!("serviceradar-otel-{}.toml", std::process::id()));
-        std::fs::write(&out_path, patched)?;
-        cfg.otel.config_file = out_path.to_string_lossy().into_owned();
-    }
-
-    Ok(())
 }
 
 #[cfg(test)]
@@ -590,8 +571,9 @@ mod tests {
         assert!(err.to_string().contains("panicked"));
     }
 
+    #[cfg(feature = "syslog")]
     #[test]
-    fn patches_flowgger_and_otel_toml_overrides() {
+    fn patches_flowgger_toml_overrides() {
         let fg = patch_flowgger_toml(
             "[input]\nlisten = \"0.0.0.0:514\"\n[output]\nnats_url = \"nats://old:4222\"\n",
             &FlowggerEnvOverrides {
@@ -621,39 +603,95 @@ mod tests {
             fg_tbl["output"]["nats_stream"].as_str(),
             Some("custom-events")
         );
+    }
 
-        let otel = patch_otel_toml(
+    #[cfg(feature = "otel")]
+    fn otel_env(vars: &[(&str, &str)]) -> Result<OtelEnvOverrides> {
+        let vars: std::collections::HashMap<String, String> = vars
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        OtelEnvOverrides::from_env(|key| vars.get(key).cloned())
+    }
+
+    #[cfg(feature = "otel")]
+    #[test]
+    fn otel_env_overrides_apply_to_typed_config() {
+        let overrides = otel_env(&[
+            ("OTEL_BIND_ADDRESS", "127.0.0.1"),
+            ("OTEL_PORT", "14317"),
+            ("OTEL_NATS_URL", "tls://nats.example.com:4222"),
+            ("OTEL_NATS_CREDS_FILE", "/creds/otel.creds"),
+            ("OTEL_SUBJECT", "otel.custom"),
+            ("OTEL_LOGS_SUBJECT", "logs.otel.custom"),
+            ("OTEL_STREAM", "otel-events"),
+        ])
+        .unwrap();
+        let mut cfg: otel::config::Config = toml::from_str(
             "[server]\nbind_address = \"0.0.0.0\"\nport = 4317\n[nats]\nurl = \"nats://old:4222\"\n",
-            &OtelEnvOverrides {
-                bind_address: Some("127.0.0.1".to_string()),
-                port: Some("14317".to_string()),
-                nats_url: Some("tls://nats.demo:4222".to_string()),
-                nats_creds_file: Some("/creds/otel.creds".to_string()),
-                subject: Some("otel.custom".to_string()),
-                logs_subject: Some("logs.otel.custom".to_string()),
-                stream: Some("otel-events".to_string()),
-            },
         )
         .unwrap();
-        let otel_tbl: toml::Table = toml::from_str(&otel).unwrap();
+        overrides.apply(&mut cfg);
+
+        assert_eq!(cfg.server.bind_address, "127.0.0.1");
+        assert_eq!(cfg.server.port, 14317);
+        let nats = cfg.nats.unwrap();
+        assert_eq!(nats.url, "tls://nats.example.com:4222");
+        assert_eq!(nats.creds_file.as_deref(), Some("/creds/otel.creds"));
+        assert_eq!(nats.subject, "otel.custom");
+        assert_eq!(nats.logs_subject.as_deref(), Some("logs.otel.custom"));
+        assert_eq!(nats.stream, "otel-events");
+    }
+
+    #[cfg(feature = "otel")]
+    #[test]
+    fn otel_port_outside_u16_is_rejected() {
+        assert!(otel_env(&[("OTEL_PORT", "65536")]).is_err());
+        assert!(otel_env(&[("OTEL_PORT", "-1")]).is_err());
         assert_eq!(
-            otel_tbl["server"]["bind_address"].as_str(),
-            Some("127.0.0.1")
+            otel_env(&[("OTEL_PORT", "65535")]).unwrap().port,
+            Some(65535)
         );
-        assert_eq!(otel_tbl["server"]["port"].as_integer(), Some(14317));
-        assert_eq!(
-            otel_tbl["nats"]["url"].as_str(),
-            Some("tls://nats.demo:4222")
-        );
-        assert_eq!(
-            otel_tbl["nats"]["creds_file"].as_str(),
-            Some("/creds/otel.creds")
-        );
-        assert_eq!(otel_tbl["nats"]["subject"].as_str(), Some("otel.custom"));
-        assert_eq!(
-            otel_tbl["nats"]["logs_subject"].as_str(),
-            Some("logs.otel.custom")
-        );
-        assert_eq!(otel_tbl["nats"]["stream"].as_str(), Some("otel-events"));
+    }
+
+    #[cfg(feature = "otel")]
+    #[tokio::test]
+    async fn pinned_overlay_wins_over_env_overrides() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("otel.toml");
+        let pinned = dir.path().join("pinned.toml");
+        std::fs::write(
+            &base,
+            "[server]\nbind_address = \"0.0.0.0\"\nport = 4317\n[nats]\nurl = \"nats://old:4222\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &pinned,
+            "[server]\nbind_address = \"192.0.2.10\"\nport = 24317\n",
+        )
+        .unwrap();
+
+        let overrides = otel_env(&[
+            ("OTEL_PORT", "14317"),
+            ("OTEL_BIND_ADDRESS", "127.0.0.1"),
+            ("OTEL_NATS_URL", "tls://nats.example.com:4222"),
+        ])
+        .unwrap();
+        let mut bootstrap = Bootstrap::new(BootstrapOptions {
+            service_name: "otel".to_string(),
+            config_path: base.to_string_lossy().into_owned(),
+            format: ConfigFormat::Toml,
+            pinned_path: Some(pinned.to_string_lossy().into_owned()),
+        })
+        .await
+        .unwrap();
+        let cfg: otel::config::Config = bootstrap
+            .load_with(|cfg: &mut otel::config::Config| overrides.apply(cfg))
+            .await
+            .unwrap();
+
+        assert_eq!(cfg.server.port, 24317);
+        assert_eq!(cfg.server.bind_address, "192.0.2.10");
+        assert_eq!(cfg.nats.unwrap().url, "tls://nats.example.com:4222");
     }
 }

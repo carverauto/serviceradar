@@ -127,8 +127,19 @@ impl Bootstrap {
     where
         T: Serialize + for<'de> Deserialize<'de>,
     {
+        self.load_with(|_: &mut T| {}).await
+    }
+
+    /// Load config like [`Bootstrap::load`], applying `overrides` to the on-disk
+    /// config before the pinned overlay so pinned values still win.
+    pub async fn load_with<T, F>(&mut self, overrides: F) -> Result<T>
+    where
+        T: Serialize + for<'de> Deserialize<'de>,
+        F: FnOnce(&mut T),
+    {
         // Step 1: Load from disk
         let mut config = self.load_from_disk::<T>().await?;
+        overrides(&mut config);
 
         // Step 2: Overlay pinned file last so it wins over defaults.
         if let Some(ref pinned) = self.opts.pinned_path

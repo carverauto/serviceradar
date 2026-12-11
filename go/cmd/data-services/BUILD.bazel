@@ -36,6 +36,8 @@ go_test(
     ],
     embed = [":data_services_lib"],
     deps = [
+        "//go/pkg/config",
+        "//go/pkg/config/bootstrap",
         "//go/pkg/datasvc",
         "//go/pkg/lifecycle",
         "//go/pkg/models",
