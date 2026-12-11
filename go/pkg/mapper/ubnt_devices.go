@@ -19,6 +19,7 @@ package mapper
 import (
 	"context"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"strings"
 )
@@ -34,7 +35,7 @@ func (e *DiscoveryEngine) queryUniFiDevices(
 
 	var allInterfaces []*DiscoveredInterface
 
-	seenMACs := make(map[string]string) // MAC -> primary IP
+	seenMACs := make(map[string]*DiscoveredDevice)
 	errorsEncountered := 0
 	selectedAPIs := e.unifiAPIsForJob(job)
 
@@ -72,17 +73,13 @@ func (e *DiscoveryEngine) queryUniFiDevices(
 					continue
 				}
 
-				if primaryIP, seen := seenMACs[device.MAC]; seen {
-					e.logger.Debug().Str("job_id", job.ID).Str("mac", device.MAC).
-						Str("primary_ip", primaryIP).Str("skipped_ip", device.IP).
-						Msg("Device with MAC already seen, skipping IP")
-
-					device.Metadata = addAlternateIP(device.Metadata, device.IP)
-
-					continue
+				if mac := NormalizeMAC(device.MAC); mac != "" {
+					if primary := seenMACs[mac]; primary != nil {
+						mergeUniFiAddress(primary, device, apiConfig)
+						continue
+					}
+					seenMACs[mac] = device
 				}
-
-				seenMACs[device.MAC] = device.IP
 				allDevices = append(allDevices, device)
 			}
 
@@ -104,6 +101,32 @@ func (e *DiscoveryEngine) queryUniFiDevices(
 	}
 
 	return allDevices, allInterfaces, nil
+}
+
+// Keep alternate addresses on the device that actually leaves the mapper.
+func mergeUniFiAddress(primary, candidate *DiscoveredDevice, apiConfig UniFiAPIConfig) {
+	if primary.IP == candidate.IP {
+		return
+	}
+
+	alternate := candidate.IP
+	if primary.Metadata["controller_url"] == apiConfig.BaseURL &&
+		primary.Metadata["unifi_device_id"] == candidate.Metadata["unifi_device_id"] &&
+		unifiDeviceIsController(primary.Hostname, apiConfig) &&
+		preferGatewayAddress(primary.IP, candidate.IP) {
+		alternate, primary.IP = primary.IP, candidate.IP
+	}
+	primary.Metadata = addAlternateIP(primary.Metadata, alternate)
+}
+
+func preferGatewayAddress(current, candidate string) bool {
+	old, err := netip.ParseAddr(current)
+	if err != nil || !old.IsPrivate() {
+		return false
+	}
+	ip, err := netip.ParseAddr(candidate)
+	return err == nil && ip.Is4() && ip.IsGlobalUnicast() && !ip.IsPrivate() &&
+		!netip.MustParsePrefix("100.64.0.0/10").Contains(ip)
 }
 
 func (e *DiscoveryEngine) fetchUniFiDevices(
@@ -174,7 +197,7 @@ func (e *DiscoveryEngine) createDiscoveredDevice(
 	// while the controller URL (and mapper seed) is a LAN address on the
 	// same box. Stamp that host as an alternate IP so a later SNMP poll of
 	// the seed attaches to this device instead of minting a sibling.
-	if unifiDeviceIsController(device, apiConfig) {
+	if unifiDeviceIsController(device.Name, apiConfig) {
 		if host := unifiControllerHost(apiConfig.BaseURL); host != "" && host != device.IPAddress {
 			discovered.Metadata = addAlternateIP(discovered.Metadata, host)
 		}
@@ -183,12 +206,8 @@ func (e *DiscoveryEngine) createDiscoveredDevice(
 	return discovered
 }
 
-func unifiDeviceIsController(device *UniFiDevice, apiConfig UniFiAPIConfig) bool {
-	if device == nil {
-		return false
-	}
-
-	name := strings.TrimSpace(device.Name)
+func unifiDeviceIsController(deviceName string, apiConfig UniFiAPIConfig) bool {
+	name := strings.TrimSpace(deviceName)
 	controller := strings.TrimSpace(apiConfig.Name)
 	return name != "" && controller != "" && strings.EqualFold(name, controller)
 }

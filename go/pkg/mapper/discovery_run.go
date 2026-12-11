@@ -87,7 +87,7 @@ func (e *DiscoveryEngine) runDiscoveryJob(ctx context.Context, job *DiscoveryJob
 	recordStageTransition(job, DiscoveryStageTopology, DiscoveryStageStatusStarted, "topology discovery started")
 	if job.Params.Type == DiscoveryTypeFull || job.Params.Type == DiscoveryTypeTopology {
 		if shouldRunUniFiDiscovery(job) {
-			e.triggerUniFiTopologyDiscovery(ctx, job, initialSeeds)
+			e.triggerUniFiTopologyDiscovery(ctx, job)
 		}
 
 		if shouldRunSNMPDiscovery(job) {

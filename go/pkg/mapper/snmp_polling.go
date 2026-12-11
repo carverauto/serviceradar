@@ -44,52 +44,6 @@ func (e *DiscoveryEngine) setupSNMPClient(job *DiscoveryJob, target string) (*go
 	return client, nil
 }
 
-func (e *DiscoveryEngine) checkUniFiAPI(ctx context.Context, job *DiscoveryJob, snmpTargetIP string) {
-	if len(e.config.UniFiAPIs) == 0 || (job.Params.Type != DiscoveryTypeFull && job.Params.Type != DiscoveryTypeTopology) {
-		return
-	}
-
-	job.mu.Lock()
-	if job.uniFiTopologyPolled {
-		job.mu.Unlock()
-		return
-	}
-	job.uniFiTopologyPolled = true
-	job.mu.Unlock()
-
-	links, err := e.queryUniFiAPI(ctx, job, snmpTargetIP)
-	if err != nil {
-		e.logger.Warn().
-			Str("job_id", job.ID).
-			Str("target_ip", snmpTargetIP).
-			Err(err).
-			Msg("UniFi topology query returned no links or failed")
-		job.mu.Lock()
-		job.uniFiTopologyPolled = false
-		job.mu.Unlock()
-		return
-	}
-
-	if len(links) == 0 {
-		// Allow subsequent attempts (other seeds/contextless) when this target produced no links.
-		e.logger.Info().
-			Str("job_id", job.ID).
-			Str("target_ip", snmpTargetIP).
-			Msg("UniFi topology query returned zero links")
-		job.mu.Lock()
-		job.uniFiTopologyPolled = false
-		job.mu.Unlock()
-		return
-	}
-
-	e.logger.Info().
-		Str("job_id", job.ID).
-		Str("target_ip", snmpTargetIP).
-		Int("links", len(links)).
-		Msg("UniFi topology links discovered")
-	e.publishTopologyLinks(job, links, snmpTargetIP, "UniFi-API")
-}
-
 // connectSNMPClient attempts to connect to the SNMP client with a timeout
 func (e *DiscoveryEngine) connectSNMPClient(
 	ctx context.Context, client *gosnmp.GoSNMP, job *DiscoveryJob, snmpTargetIP string) error {

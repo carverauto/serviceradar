@@ -49,6 +49,21 @@ Need enriched API discovery for a platform that is not listed? Open a request on
 the [ServiceRadar repository](https://github.com/carverauto/serviceradar/issues)
 so it can be prioritized.
 
+## UniFi API Discovery
+
+The mapper queries each selected controller for site-wide inventory once per
+applicable discovery phase, regardless of the number of SNMP seeds. An API
+authentication failure does not trigger retries for individual seeds. When SNMP
+discovery is enabled, it still polls its configured seeds independently.
+
+When LLDP is unavailable or a device detail request fails, the mapper can still
+publish an uplink reported in the site inventory if that inventory identifies the
+upstream device.
+
+When the same controller reports a gateway more than once with the same MAC and
+device ID, the mapper can promote a reported public IPv4 address over a private
+primary. The published gateway retains the private address as an alias.
+
 ## MikroTik RouterOS API Discovery
 
 ServiceRadar can query MikroTik RouterOS directly from the edge agent by using the RouterOS REST API over HTTP(S). The current implementation is read-only and is intended to improve device identity, interface coverage, and topology evidence without replacing SNMP where SNMP remains stronger.
