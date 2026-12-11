@@ -611,7 +611,9 @@ func (r *runner) runOnce(ctx context.Context) error {
 	// what this process can actually do right now, which the manifest cannot know.
 	version := spec.Version
 	capabilities := append([]string(nil), spec.Capabilities...)
+	var advertised []string
 	if info, err := ac.Info(ctx); err == nil {
+		advertised = info.Capabilities
 		if len(info.Capabilities) > 0 {
 			capabilities = append([]string(nil), info.Capabilities...)
 		}
@@ -657,7 +659,7 @@ func (r *runner) runOnce(ctx context.Context) error {
 		}
 	}
 
-	if hasCapability(capabilities, coreaddon.CapabilityMediaDigestFeedV1) {
+	if hasCapability(advertised, coreaddon.CapabilityMediaDigestFeedV1) {
 		if digestClient, ok := ac.(coreaddon.MediaDigestClient); ok {
 			defer r.startMediaDigestFeed(telemetryCtx, digestClient)()
 		}

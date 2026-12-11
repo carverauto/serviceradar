@@ -18,6 +18,7 @@ package addon
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -127,15 +128,133 @@ func TestMediaDigestHubIsActiveOnlyWhileAFeedIsSubscribed(t *testing.T) {
 	hub := newMediaDigestHub()
 	feed := newMediaDigestFeed("example-addon", nil, zerolog.Nop(), time.Millisecond, time.Millisecond, 4)
 
-	if hub.active() || hub.publish(accessUnit("camera-01", 1)) != 0 {
-		t.Fatal("hub accepted entries with no subscriber")
+	if hub.active() {
+		t.Fatal("hub active with no subscriber")
 	}
 	hub.subscribe(feed)
-	if !hub.active() || hub.publish(accessUnit("camera-01", 1)) != 1 {
-		t.Fatal("hub did not deliver to its subscriber")
+	hub.publish(accessUnit("camera-01", 1))
+	if !hub.active() || len(feed.queue) != 1 {
+		t.Fatalf("hub did not deliver to its subscriber (active %v, queued %d)", hub.active(), len(feed.queue))
 	}
 	hub.unsubscribe(feed)
 	if hub.active() {
 		t.Fatalf("hub still active after the last feed left (count %d)", hub.count.Load())
+	}
+}
+
+// TestMediaDigestFeedBoundsDropCountsAndKeepsTheTotalExact drops one entry for
+// each of more streams than the feed keeps per-stream counts for. Every drop
+// must still be reported: per stream up to the documented 256-stream bound,
+// and the rest in one GAP entry with empty stream identifiers.
+func TestMediaDigestFeedBoundsDropCountsAndKeepsTheTotalExact(t *testing.T) {
+	const streams = 300
+	feed := newMediaDigestFeed("example-addon", nil, zerolog.Nop(), time.Millisecond, time.Millisecond, 1)
+	feed.publish(accessUnit("camera-fill", 1))
+	for i := range streams {
+		feed.publish(accessUnit(fmt.Sprintf("camera-%03d", i), 1))
+	}
+	if got := len(feed.dropped); got > 256 {
+		t.Fatalf("feed holds %d per-stream drop counts, want at most 256", got)
+	}
+	<-feed.queue
+
+	var total, overflow uint64
+	perStream := map[string]uint64{}
+	for {
+		feed.flushGaps()
+		var entry *addonpb.MediaDigestEntry
+		select {
+		case entry = <-feed.queue:
+		default:
+		}
+		if entry == nil {
+			break
+		}
+		if entry.GetKind() != addonpb.MediaDigestEntryKind_MEDIA_DIGEST_ENTRY_KIND_GAP {
+			t.Fatalf("unexpected entry kind %v", entry.GetKind())
+		}
+		total += entry.GetDroppedCount()
+		if entry.GetCameraSourceId() == "" && entry.GetRelaySessionId() == "" && entry.GetStreamProfileId() == "" {
+			overflow += entry.GetDroppedCount()
+			continue
+		}
+		perStream[entry.GetCameraSourceId()] += entry.GetDroppedCount()
+	}
+	if total != streams {
+		t.Fatalf("GAP entries account for %d drops, want %d", total, streams)
+	}
+	if len(perStream) != 256 || overflow != streams-256 {
+		t.Fatalf("got %d per-stream GAPs and overflow %d, want 256 and %d", len(perStream), overflow, streams-256)
+	}
+}
+
+// reconnectingDigestClient hands out a new stream on every StreamMediaDigests
+// call, so a test can close one stream's acks and watch the feed reconnect.
+type reconnectingDigestClient struct {
+	streams chan *stallableDigestClient
+}
+
+func (c *reconnectingDigestClient) StreamMediaDigests(ctx context.Context) (chan<- *addonpb.MediaDigestFrame, <-chan uint64, error) {
+	stream := &stallableDigestClient{frames: make(chan *addonpb.MediaDigestFrame), acks: make(chan uint64)}
+	select {
+	case c.streams <- stream:
+	case <-ctx.Done():
+		return nil, nil, ctx.Err()
+	}
+	return stream.frames, stream.acks, nil
+}
+
+// TestMediaDigestFeedKeepsUnsentEntriesAcrossReconnect fills the unacked window,
+// lets the pump take more entries from its queue, then drops the stream. The
+// entries the add-on never received must arrive first on the next stream, in
+// order, since none was dropped and so no GAP may cover them.
+func TestMediaDigestFeedKeepsUnsentEntriesAcrossReconnect(t *testing.T) {
+	const (
+		window = 16
+		extra  = 4
+	)
+	client := &reconnectingDigestClient{streams: make(chan *stallableDigestClient)}
+	feed := newMediaDigestFeed("example-addon", client, zerolog.Nop(), time.Millisecond, time.Millisecond, 64)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	go feed.run(ctx)
+
+	first := <-client.streams
+	for pts := int64(1); pts <= window; pts++ {
+		feed.publish(accessUnit("camera-01", pts))
+		select {
+		case <-first.frames:
+		case <-ctx.Done():
+			t.Fatalf("frame %d never sent", pts)
+		}
+	}
+	for pts := int64(window + 1); pts <= window+extra; pts++ {
+		feed.publish(accessUnit("camera-01", pts))
+	}
+	for len(feed.queue) == extra {
+		select {
+		case <-ctx.Done():
+			t.Fatal("pump never took entries past the full window")
+		case <-time.After(time.Millisecond):
+		}
+	}
+	close(first.acks)
+
+	second := <-client.streams
+	want := int64(window + 1)
+	for want <= window+extra {
+		var frame *addonpb.MediaDigestFrame
+		select {
+		case frame = <-second.frames:
+		case <-ctx.Done():
+			t.Fatalf("pts %d never arrived after reconnect", want)
+		}
+		for _, entry := range frame.GetEntries() {
+			if entry.GetKind() != addonpb.MediaDigestEntryKind_MEDIA_DIGEST_ENTRY_KIND_ACCESS_UNIT || entry.GetPts() != want {
+				t.Fatalf("got %v pts %d after reconnect, want access unit pts %d", entry.GetKind(), entry.GetPts(), want)
+			}
+			want++
+		}
+		second.acks <- frame.GetFrameId()
 	}
 }

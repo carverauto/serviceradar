@@ -432,8 +432,9 @@ func (m *cameraRelayManager) runSession(
 		chunk, err := stream.Recv(ctx)
 		switch {
 		case err == nil:
-			m.publishAccessUnitDigest(spec, chunk)
-			batch = append(batch, buildMediaChunk(spec, chunk))
+			mediaChunk := buildMediaChunk(spec, chunk)
+			m.publishAccessUnitDigest(spec, mediaChunk)
+			batch = append(batch, mediaChunk)
 			if chunk.IsFinal || len(batch) >= m.batchSize() {
 				if err := flush(); err != nil {
 					if errors.Is(err, errCameraRelayDrainRequested) {

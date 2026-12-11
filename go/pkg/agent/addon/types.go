@@ -187,9 +187,8 @@ type AddonManager interface {
 	// while it is false.
 	MediaDigestSubscribed() bool
 	// PublishMediaDigest offers one digest feed entry to every running
-	// media-digest-feed:v1 add-on. It must never block the relay; it returns the
-	// number of add-on queues that accepted the entry.
-	PublishMediaDigest(entry *coreaddon.MediaDigestEntry) int
+	// media-digest-feed:v1 add-on. It must never block the relay.
+	PublishMediaDigest(entry *coreaddon.MediaDigestEntry)
 	// Stop terminates all add-ons and waits for their supervisors to exit.
 	Stop(ctx context.Context) error
 }

@@ -20,8 +20,9 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
-	"strings"
+	"errors"
 
+	"github.com/carverauto/serviceradar/proto"
 	addonpb "github.com/carverauto/serviceradar/proto/agent/addon/v1"
 )
 
@@ -41,7 +42,7 @@ const mediaDigestDomain = "sr-au-v1"
 // atomic check per access unit, and a publish that never blocks.
 type cameraRelayDigestSink interface {
 	MediaDigestSubscribed() bool
-	PublishMediaDigest(entry *addonpb.MediaDigestEntry) int
+	PublishMediaDigest(entry *addonpb.MediaDigestEntry)
 }
 
 func (m *cameraRelayManager) digestSubscribed() bool {
@@ -50,28 +51,32 @@ func (m *cameraRelayManager) digestSubscribed() bool {
 
 // publishAccessUnitDigest hashes chunk and feeds the digest to subscribed
 // add-ons. With no subscriber it returns before computing anything; the chunk
-// itself is never modified or delayed beyond the hash.
-func (m *cameraRelayManager) publishAccessUnitDigest(spec cameraRelaySessionSpec, chunk *cameraRelayChunk) {
-	if !m.digestSubscribed() || chunk == nil {
+// itself is never modified or delayed beyond the hash. A covered access unit
+// whose payload cannot be split is fed as one dropped entry, so it surfaces as
+// a GAP.
+func (m *cameraRelayManager) publishAccessUnitDigest(spec cameraRelaySessionSpec, chunk *proto.MediaChunk) {
+	if !m.digestSubscribed() {
 		return
 	}
-	codec := chunk.Codec
-	if strings.TrimSpace(codec) == "" {
-		codec = spec.CodecHint
-	}
-	digest, digestCodec, ok := mediaAccessUnitDigest(codec, chunk.PayloadFormat, chunk.Payload)
-	if !ok {
-		return
-	}
-	m.digests.PublishMediaDigest(&addonpb.MediaDigestEntry{
+	entry := &addonpb.MediaDigestEntry{
 		Kind:            addonpb.MediaDigestEntryKind_MEDIA_DIGEST_ENTRY_KIND_ACCESS_UNIT,
 		CameraSourceId:  spec.CameraSourceID,
 		StreamProfileId: spec.StreamProfileID,
 		RelaySessionId:  spec.RelaySessionID,
-		Pts:             chunk.PTS,
-		Codec:           digestCodec,
-		Digest:          digest[:],
-	})
+	}
+	digest, ok, err := mediaAccessUnitDigest(chunk.GetCodec(), chunk.GetPayloadFormat(), chunk.GetPayload())
+	switch {
+	case err != nil:
+		entry.Kind = addonpb.MediaDigestEntryKind_MEDIA_DIGEST_ENTRY_KIND_GAP
+		entry.DroppedCount = 1
+	case ok:
+		entry.Pts = chunk.GetPts()
+		entry.Codec = chunk.GetCodec()
+		entry.Digest = digest[:]
+	default:
+		return
+	}
+	m.digests.PublishMediaDigest(entry)
 }
 
 func (m *cameraRelayManager) publishRelaySessionDigest(spec cameraRelaySessionSpec, kind addonpb.MediaDigestEntryKind) {
@@ -93,18 +98,7 @@ const (
 	lengthPrefixBytes = 4
 )
 
-// mediaDigestCodec maps a relay codec name to its sr-au-v1 name, or "" when
-// the codec carries no NAL units the digest covers.
-func mediaDigestCodec(codec string) string {
-	switch strings.ToLower(strings.TrimSpace(codec)) {
-	case "h264", "avc", "avc1":
-		return mediaDigestCodecH264
-	case "h265", "hevc", "hvc1", "hev1":
-		return mediaDigestCodecH265
-	default:
-		return ""
-	}
-}
+var errMediaDigestUnsplittable = errors.New("access unit payload cannot be split into NAL units")
 
 // isVCLNALUnit reports whether nal is a video coding layer NAL unit: H.264
 // types 1-5 or H.265 types 0-31.
@@ -124,34 +118,35 @@ func isVCLNALUnit(codec string, nal []byte) bool {
 }
 
 // mediaAccessUnitDigest computes the sr-au-v1 digest of one relayed access
-// unit. It returns ok=false when the codec is not covered, the payload cannot
-// be split, or the access unit has no VCL NAL unit; such chunks produce no
-// digest entry. It hashes slices of payload and never copies media bytes.
-func mediaAccessUnitDigest(codec, payloadFormat string, payload []byte) (digest [32]byte, digestCodec string, ok bool) {
-	digestCodec = mediaDigestCodec(codec)
-	if digestCodec == "" || len(payload) == 0 {
-		return digest, "", false
+// unit. It returns ok=false and no error when the codec is not h264 or h265,
+// the payload is empty, or the access unit has no VCL NAL unit; such chunks
+// owe no digest entry. It returns errMediaDigestUnsplittable when a covered
+// payload's format is not annexb, avcc or hvcc, or its framing is malformed.
+// It hashes slices of payload and never copies media bytes.
+func mediaAccessUnitDigest(codec, payloadFormat string, payload []byte) (digest [32]byte, ok bool, err error) {
+	if (codec != mediaDigestCodecH264 && codec != mediaDigestCodecH265) || len(payload) == 0 {
+		return digest, false, nil
 	}
 
-	nals, ok := splitNALUnits(payloadFormat, payload)
-	if !ok {
-		return digest, "", false
+	nals, split := splitNALUnits(payloadFormat, payload)
+	if !split {
+		return digest, false, errMediaDigestUnsplittable
 	}
 
 	vcl := nals[:0]
 	for _, nal := range nals {
-		if isVCLNALUnit(digestCodec, nal) {
+		if isVCLNALUnit(codec, nal) {
 			vcl = append(vcl, nal)
 		}
 	}
 	if len(vcl) == 0 {
-		return digest, "", false
+		return digest, false, nil
 	}
 
 	hash := sha256.New()
 	var word [4]byte
 	hash.Write([]byte(mediaDigestDomain))
-	hash.Write([]byte(digestCodec))
+	hash.Write([]byte(codec))
 	binary.BigEndian.PutUint32(word[:], uint32(len(vcl)))
 	hash.Write(word[:])
 	for _, nal := range vcl {
@@ -160,21 +155,16 @@ func mediaAccessUnitDigest(codec, payloadFormat string, payload []byte) (digest 
 		hash.Write(nal)
 	}
 	copy(digest[:], hash.Sum(nil))
-	return digest, digestCodec, true
+	return digest, true, nil
 }
 
-// splitNALUnits splits an Annex B or 4-byte length-prefixed payload into NAL
-// units. An empty payload format is detected from a leading start code.
+// splitNALUnits splits an Annex B or 4-byte length-prefixed (avcc, hvcc)
+// payload into NAL units. Any other payload format cannot be split.
 func splitNALUnits(payloadFormat string, payload []byte) ([][]byte, bool) {
-	switch strings.ToLower(strings.TrimSpace(payloadFormat)) {
-	case "annexb", "annex-b", "annex_b":
+	switch payloadFormat {
+	case "annexb":
 		return splitAnnexB(payload)
-	case "avcc", "hvcc", "length-prefixed", "length_prefixed":
-		return splitLengthPrefixed(payload)
-	case "":
-		if bytes.HasPrefix(payload, []byte{0, 0, 1}) || bytes.HasPrefix(payload, []byte{0, 0, 0, 1}) {
-			return splitAnnexB(payload)
-		}
+	case "avcc", "hvcc":
 		return splitLengthPrefixed(payload)
 	default:
 		return nil, false

@@ -77,7 +77,10 @@ func (v mediaDigestVector) payload(t *testing.T) []byte {
 func TestMediaAccessUnitDigestMatchesPublishedVectors(t *testing.T) {
 	for _, vector := range loadMediaDigestVectors(t) {
 		t.Run(vector.Name, func(t *testing.T) {
-			digest, codec, ok := mediaAccessUnitDigest(vector.Codec, vector.PayloadFormat, vector.payload(t))
+			digest, ok, err := mediaAccessUnitDigest(vector.Codec, vector.PayloadFormat, vector.payload(t))
+			if err != nil {
+				t.Fatalf("digest: %v", err)
+			}
 			if vector.DigestHex == nil {
 				if ok {
 					t.Fatalf("got digest %x for an access unit with no VCL NAL unit", digest)
@@ -86,9 +89,6 @@ func TestMediaAccessUnitDigestMatchesPublishedVectors(t *testing.T) {
 			}
 			if !ok {
 				t.Fatal("no digest computed")
-			}
-			if codec != vector.Codec {
-				t.Fatalf("codec = %q, want %q", codec, vector.Codec)
 			}
 			if got := hex.EncodeToString(digest[:]); got != *vector.DigestHex {
 				t.Fatalf("digest = %s, want %s", got, *vector.DigestHex)
@@ -102,15 +102,18 @@ func TestMediaAccessUnitDigestRefusesUnsplittablePayloads(t *testing.T) {
 		codec, format string
 		payload       []byte
 	}{
-		"codec without NAL units": {"mjpeg", "annexb", []byte{0, 0, 1, 0x65, 0x88}},
 		"truncated length prefix": {"h264", "avcc", []byte{0, 0, 0, 9, 0x65, 0x88}},
 		"annexb without start":    {"h264", "annexb", []byte{0x65, 0x88, 0x84}},
 		"unknown payload format":  {"h264", "rtp", []byte{0, 0, 1, 0x65, 0x88}},
+		"no payload format":       {"h265", "", []byte{0, 0, 1, 0x26, 0x01, 0xaf}},
 	}
 	for name, tc := range cases {
-		if digest, _, ok := mediaAccessUnitDigest(tc.codec, tc.format, tc.payload); ok {
-			t.Errorf("%s: got digest %x, want none", name, digest)
+		if digest, ok, err := mediaAccessUnitDigest(tc.codec, tc.format, tc.payload); ok || err == nil {
+			t.Errorf("%s: got digest %x (ok=%v, err=%v), want an unsplittable error", name, digest, ok, err)
 		}
+	}
+	if digest, ok, err := mediaAccessUnitDigest("mjpeg", "annexb", []byte{0, 0, 1, 0x65, 0x88}); ok || err != nil {
+		t.Errorf("codec without NAL units: got digest %x (ok=%v, err=%v), want no entry owed", digest, ok, err)
 	}
 }
 
@@ -122,11 +125,10 @@ type recordingDigestSink struct {
 
 func (s *recordingDigestSink) MediaDigestSubscribed() bool { return s.subscribed }
 
-func (s *recordingDigestSink) PublishMediaDigest(entry *addonpb.MediaDigestEntry) int {
+func (s *recordingDigestSink) PublishMediaDigest(entry *addonpb.MediaDigestEntry) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.entries = append(s.entries, entry)
-	return 1
 }
 
 // TestCameraRelaySessionFeedsDigestsOnlyToSubscribers runs a relay session
@@ -219,5 +221,32 @@ func TestCameraRelaySessionFeedsDigestsOnlyToSubscribers(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestCameraRelayFeedsUnsplittableAccessUnitsAsGaps relays an H.264 chunk whose
+// payload format the digest does not define. It owes a digest it cannot
+// compute, so the feed must receive it as one dropped entry for its stream.
+func TestCameraRelayFeedsUnsplittableAccessUnitsAsGaps(t *testing.T) {
+	sink := &recordingDigestSink{subscribed: true}
+	manager := newCameraRelayManager(newFakeCameraRelayGateway(), createTestLogger())
+	manager.digests = sink
+	spec := cameraRelaySessionSpec{
+		RelaySessionID: "relay-digest-2", CameraSourceID: "camera-synthetic-2", StreamProfileID: "main",
+	}
+	manager.publishAccessUnitDigest(spec, buildMediaChunk(spec, &cameraRelayChunk{
+		Payload: []byte{0, 0, 1, 0x65, 0x88}, PTS: 3000, Codec: "h264", PayloadFormat: "rtp",
+	}))
+
+	sink.mu.Lock()
+	defer sink.mu.Unlock()
+	if len(sink.entries) != 1 {
+		t.Fatalf("fed %d entries, want one GAP", len(sink.entries))
+	}
+	entry := sink.entries[0]
+	if entry.GetKind() != addonpb.MediaDigestEntryKind_MEDIA_DIGEST_ENTRY_KIND_GAP || entry.GetDroppedCount() != 1 ||
+		entry.GetRelaySessionId() != "relay-digest-2" || entry.GetCameraSourceId() != "camera-synthetic-2" ||
+		len(entry.GetDigest()) != 0 {
+		t.Fatalf("got %v, want a GAP of 1 for the relay's stream", entry)
 	}
 }
