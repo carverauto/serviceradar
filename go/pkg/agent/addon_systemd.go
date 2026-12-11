@@ -416,6 +416,14 @@ func validateAddonSystemdInstallRequest(req AddonSystemdInstallRequest) ([]strin
 	if len(devices) > 0 && enable == "" {
 		return nil, fmt.Errorf("%w: no unit is enabled to receive them", ErrAddonDevicesNeedSystemd)
 	}
+	if enable != "" && !req.Resources.IsZero() {
+		if err := validateAddonResourceSlice(req.Resources.Slice); err != nil {
+			return nil, err
+		}
+	}
+	if err := checkAddonStateRollbackPath(req.RuntimeRoot, req.AddonID, req.StateSnapshotPath); err != nil {
+		return nil, err
+	}
 	return devices, nil
 }
 

@@ -27,6 +27,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	agentaddon "github.com/carverauto/serviceradar/go/pkg/agent/addon"
 	"github.com/carverauto/serviceradar/proto"
 )
 
@@ -575,6 +576,64 @@ func TestRefusedReplacementIsNeverPublished(t *testing.T) {
 	}
 	if string(got) != installed {
 		t.Fatalf("current binary while the replacement was refused = %q, want the installed one", got)
+	}
+}
+
+// A request the updater refuses on its own terms is refused before the
+// candidate is prepared, so its binary is never extracted, granted file
+// capabilities, or published.
+func TestInvalidInstallRequestIsRefusedBeforePreparation(t *testing.T) {
+	cases := map[string]struct {
+		edit func(*AddonSystemdInstallRequest)
+		want error
+	}{
+		"resource slice": {
+			edit: func(r *AddonSystemdInstallRequest) { r.Resources = agentaddon.Resources{Slice: "workers"} },
+			want: ErrAddonSystemdSliceUnsafe,
+		},
+		"state snapshot path": {
+			edit: func(r *AddonSystemdInstallRequest) { r.StateSnapshotPath = filepath.Join(t.TempDir(), "state.json") },
+			want: ErrAddonUnsafePath,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			fixture := newDeviceInstallFixture(t)
+			invoked := filepath.Join(t.TempDir(), "invoked")
+			setcap := filepath.Join(t.TempDir(), "setcap")
+			if err := os.WriteFile(setcap, []byte("#!/bin/sh\ntouch '"+invoked+"'\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			fixture.host.setcapPath = setcap
+
+			artifact, sha, sig, key := createTestSignedAddonTarball(t, "serviceradar-ref", map[string][]byte{
+				testDeviceUnit: []byte("[Service]\nExecStart=/bin/true\n"),
+			})
+			req := AddonSystemdInstallRequest{
+				RuntimeRoot:      fixture.root,
+				PrivilegedRoot:   filepath.Join(fixture.root, "privileged"),
+				AddonID:          "ref",
+				Version:          "1.0.0",
+				BinaryName:       "serviceradar-ref",
+				ArtifactPath:     artifact,
+				ArtifactSHA256:   sha,
+				Signature:        sig,
+				SigningPublicKey: key,
+				Units:            []string{testDeviceUnit},
+				Enable:           testDeviceUnit,
+				Capabilities:     []string{"cap_net_raw"},
+			}
+			tc.edit(&req)
+			if err := fixture.host.installUnits(context.Background(), req); !errors.Is(err, tc.want) {
+				t.Fatalf("install = %v, want %v", err, tc.want)
+			}
+			if _, err := os.Stat(invoked); err == nil {
+				t.Fatal("the candidate was prepared before the request was refused")
+			}
+			if _, err := os.Lstat(filepath.Join(fixture.root, "privileged", "ref", addonVersionsDir, "1.0.0")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("the candidate was published: %v", err)
+			}
+		})
 	}
 }
 

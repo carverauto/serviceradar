@@ -126,16 +126,10 @@ func setcapCapabilityString(caps []string) string {
 	return strings.Join(caps, ",") + addonCapabilityActionSuffix
 }
 
-// resolveStagedAddonBinaryForCapabilities resolves the absolute path of an add-on
-// binary (via its `current` symlink) under the root-owned privileged runtime only.
-// A missing privileged binary fails closed: file capabilities are never applied to
-// the agent-writable staging tree.
-func resolveStagedAddonBinaryForCapabilities(req AddonCapabilityRequest) (string, error) {
-	return resolveAddonBinaryForCapabilities(req, addonCurrentLink)
-}
-
-// resolveAddonBinaryForCapabilities resolves the binary in binDir, a path
-// relative to the add-on's privileged directory, under the same confinement.
+// resolveAddonBinaryForCapabilities resolves the absolute path of an add-on
+// binary in binDir, a path relative to the add-on's privileged directory, under
+// the root-owned privileged runtime only. A missing privileged binary fails
+// closed: file capabilities are never applied to the agent-writable staging tree.
 func resolveAddonBinaryForCapabilities(req AddonCapabilityRequest, binDir string) (string, error) {
 	if !safeAddonSegment(req.AddonID) {
 		return "", fmt.Errorf("%w: addon_id %q", ErrAddonUnsafePath, req.AddonID)
@@ -209,17 +203,12 @@ func capabilityRootOverlapsWritable(privRoot, runtimeRoot string) bool {
 	return false
 }
 
-// applyAddonCapabilities is the privileged operation invoked inside the root-owned
-// serviceradar-agent-updater: it validates the requested capabilities, re-resolves the
-// staged binary under the controlled add-on root, and applies the capabilities with
-// setcap. It is Linux-only in practice (setcap); on a host without libcap it returns
-// ErrSetcapUnavailable.
-func (h systemHost) applyAddonCapabilities(ctx context.Context, req AddonCapabilityRequest) error {
-	return h.applyAddonCapabilitiesIn(ctx, req, addonCurrentLink)
-}
-
-// applyAddonCapabilitiesIn applies the capabilities to the binary in binDir,
-// relative to the add-on's privileged directory.
+// applyAddonCapabilitiesIn is the privileged operation invoked inside the
+// root-owned serviceradar-agent-updater: it validates the requested
+// capabilities, re-resolves the binary in binDir (relative to the add-on's
+// privileged directory) under the controlled add-on root, and applies the
+// capabilities with setcap. It is Linux-only in practice (setcap); on a host
+// without libcap it returns ErrSetcapUnavailable.
 func (h systemHost) applyAddonCapabilitiesIn(ctx context.Context, req AddonCapabilityRequest, binDir string) error {
 	caps, err := normalizeAddonCapabilities(req.Capabilities)
 	if err != nil {

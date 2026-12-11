@@ -114,8 +114,12 @@ Implementation details:
 - The updater resolves the grant, including the group lookups, before it publishes the verified
   artifact, so a refused or retried grant leaves the installed binary and units untouched. Every
   other check that can refuse the candidate (bundled units, timer target, exec paths, file
-  capabilities) runs on it in its extraction directory, before it is published, so the installed
-  units never run a refused binary. A same-version replacement keeps the installed version directory aside until the install commits
+  capabilities) runs on it in its extraction directory, before it is published, and the request
+  itself (resource slice, state snapshot path) is validated before the candidate is extracted, so
+  the installed units never run a refused binary. Known window: a timer that fires between
+  publication and the following daemon-reload runs that one invocation under the previous device
+  policy; the next invocation gets the new one. Closing it would mean suspending timer starts
+  during installs, which is not done here. A same-version replacement keeps the installed version directory aside until the install commits
   and restores it on any later failure (drop-in, reload, activation). A
   refused reinstall of the running version keeps its running status and reports the outstanding
   apply failure until reconciliation clears it.
