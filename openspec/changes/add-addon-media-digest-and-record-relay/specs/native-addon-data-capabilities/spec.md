@@ -48,7 +48,7 @@ An add-on manifest MAY declare device nodes from an allowlist, initially `/dev/t
 - **THEN** activation fails with a device-not-allowed error
 
 ### Requirement: Add-on record consumers are explicit
-The chart SHALL let operators map NATS identities to the add-on IDs whose record subjects they may consume (`addonRecords.consumers`), and SHALL render consumer grants on `ADDON_RECORDS` limited to those subjects. Without an entry, no identity other than core MUST be able to consume the stream.
+The chart SHALL let operators map NATS identities to the add-on IDs whose record subjects they may consume (`addonRecords.consumers`), and SHALL render consumer grants on `ADDON_RECORDS` limited to those subjects. Without an entry, the chart MUST grant no external consumer access to the stream.
 
 #### Scenario: Default chart
 - **WHEN** the chart is rendered without `addonRecords.consumers`

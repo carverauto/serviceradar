@@ -14,5 +14,5 @@
 - [x] 3.3 `addonRecords.consumers[].identity` renders a static NATS user; `returns: true` renders the publish grant; extend `nats_static_user_permissions_test`
 
 ## 4. Validation
-- [ ] 4.1 Tests: addressed delivery, refusal of unaddressed and oversized returns, offline agent catch-up, duplicate `return_id` after restart, a stalled return consumer not delaying records or digests, default chart grants nobody return publish
+- [ ] 4.1 Tests: addressed delivery, refusal of unaddressed and oversized returns, offline agent catch-up, duplicate `return_id` after restart, a stalled return consumer not delaying records or digests, default chart grants no external identity return publish
 - [ ] 4.2 `openspec validate add-addon-record-returns --strict`

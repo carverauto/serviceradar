@@ -22,10 +22,9 @@ also have no NATS identity in the chart unless an operator adds the static user 
     shaped like `StreamMetricFeed`.
   - Delivery is at least once, in order per instance, and bounded. A return is acknowledged
     upstream only after the add-on acknowledges it. Unaddressed or oversized returns are refused.
-- **Consumer identities.** An `addonRecords.consumers` entry may name an mTLS client identity
-  (certificate CN). The chart renders the matching static NATS user, and may grant it publish on
-  `addons.returns.<addon_id>.v1` for its add-on IDs (`returns: true`). By default nobody can
-  publish returns.
+- **Consumer identities.** An `addonRecords.consumers` entry names an mTLS client identity
+  (certificate CN). See [the return publisher requirement](specs/native-addon-data-capabilities/spec.md#requirement-return-publishers-are-explicit)
+  for the publish grants.
 
 ## Impact
 

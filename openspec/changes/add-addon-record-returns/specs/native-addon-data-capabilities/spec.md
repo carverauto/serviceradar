@@ -30,7 +30,7 @@ A slow or stalled return consumer in an add-on MUST NOT delay record relay or th
 - **THEN** its records keep relaying, and returns wait in `ADDON_RETURNS`
 
 ### Requirement: Return publishers are explicit
-The chart SHALL let an `addonRecords.consumers` entry name an mTLS client identity, render a static NATS user for it, and grant publish on `addons.returns.<addon_id>.v1` for that entry's add-on IDs only when the entry sets `returns: true`. Without such an entry, no identity other than core MUST be able to publish under `addons.returns.>`.
+The chart SHALL require each `addonRecords.consumers` entry to name an mTLS client identity, render a static NATS user for it, and grant publish on `addons.returns.<addon_id>.v1` for that entry's add-on IDs only when the entry sets `returns: true`. Without such an entry, the chart MUST grant no external consumer permission to publish under `addons.returns.>`.
 
 #### Scenario: Default chart
 - **WHEN** the chart is rendered without consumer entries that set `returns: true`

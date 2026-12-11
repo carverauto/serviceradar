@@ -33,8 +33,6 @@ edge leaf credentials, which core mints, are outside it.
     _INBOX.<identity>, which the consumer's NATS client must use and which no
     built-in identity's inbox may overlap.
 
-With no entries, of the static users only core, the tools pod and the
-organization-wide certificate can consume either stream or publish a return.
 */ -}}
 {{- define "serviceradar.natsSubjectSuffix" -}}
 ,OU=Kubernetes,O=ServiceRadar,L=San Francisco,ST=CA,C=US

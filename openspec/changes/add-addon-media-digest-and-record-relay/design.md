@@ -47,21 +47,15 @@ devices.
 ### D5. Consumers
 `addonRecords.consumers` in chart values maps NATS identities to the add-on IDs whose subjects
 they may consume. The chart renders consumer-create grants on `ADDON_RECORDS`, filtered to those
-subjects. With no entries, only core can read the stream.
+subjects. The guard below describes the default grants.
 
 **Implementation details.** Where this design was silent
 (`helm/serviceradar/templates/_nats_addon_records.tpl`):
 - **Identity.** The chart defines no operator NATS users, so every entry names an `identity`: a
   client certificate CN of at most 64 lowercase letters, digits and hyphens. The chart renders its
-  static user with the subject template of its own identities, so the deployment's NATS CA issues
-  the certificate. With certificate authorization on, core adopts it like any other client. An
-  identity that is not a string, is already a chart identity or another certificate CN the chart
-  issues (`serviceradar-nats`, `serviceradar-cnpg-client`), appears twice, or whose inbox
-  `_INBOX.<identity>` overlaps an inbox prefix a built-in identity uses (including core's
-  `_INBOX.serviceradar`) fails the render. `addons` must be a non-empty list of add-on ID strings
-  of at most 128 characters, and `returns`, when present, a boolean; anything else fails the
-  render. An omitted `addonRecords.consumers`, `null` or an empty list means no consumers; any
-  other value that is not a list fails the render. The bounds keep every rendered subject well under core's 512-byte subject limit.
+  static user with the subject template of its own identities. See the
+  [data pipeline guide](../../../docs/docs/data-pipeline.md) for certificate setup and accepted
+  values. The name bounds keep every rendered subject within core's 512-byte subject limit.
 - **One consumer per add-on.** For each add-on ID an entry may create, inspect, pull from, ack and
   delete one pull consumer named `<identity>_<addon_id>`, created by stream name through the
   filtered `CONSUMER.CREATE` API subject so the broker binds the filter, then bound with consumer

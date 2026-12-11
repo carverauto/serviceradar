@@ -9,8 +9,8 @@ an identity whose feature is off denies `>` in both directions;
 templates/nats.yaml refuses to render any other empty allow list.
 
 serviceradar.natsStaticUsers (templates/_nats_addon_records.tpl) completes it:
-it keeps every identity but core and the two open ones away from the add-on
-record streams, and appends the operator's add-on record consumer identities.
+it applies the add-on record publish guard and appends the operator's
+add-on record consumer identities.
 Two consumers read that complete list, so they cannot drift apart:
 
   * templates/nats.yaml renders these users into the broker's static
