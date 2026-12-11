@@ -47,8 +47,14 @@ client and the producer, as with `StreamMetricFeed`.
   entry, or as soon as the queue has room, so it sits where the entries went missing. At most 256
   streams hold a pending drop count per add-on; drops for further streams add to one feed-wide
   overflow count, sent as a `GAP` entry with empty stream identifiers ahead of any later entry. Memory stays bounded and
-  the total dropped count stays exact. A batch taken from the queue but not yet handed to the
-  add-on is kept across reconnects and sent first on the new stream.
+  the total dropped count stays exact.
+- **Delivery is acknowledged-or-reported.** Frames are never replayed, since a replay could
+  duplicate access units. When a stream ends, the entries of every frame not covered by the
+  highest ack are counted as dropped per stream (under the same 256-stream bound) and sent as
+  `GAP` entries first on the next stream, followed by the batch taken from the queue but not yet
+  handed to the add-on. A frame the add-on received but did not ack before the stream ended is
+  reported as a gap too, so a gap may over-count but never under-counts. A lost `SESSION_STOP` is
+  reported the same way.
 - **Session boundaries.** `SESSION_START` and `SESSION_STOP` mark relay sessions whose camera
   source opened. A session whose source never opened carried no media, so it has no entries.
 - **Subscription.** An add-on subscribes only when its running process advertises

@@ -122,9 +122,6 @@ type mediaDigestFeed struct {
 	depth                   int
 	// wake tells the pump the queue has entries; it holds at most one signal.
 	wake chan struct{}
-	// unsent is the batch taken from queue but not yet handed to the add-on.
-	// It survives reconnects and is owned by the run goroutine.
-	unsent []*addonpb.MediaDigestEntry
 
 	mu       sync.Mutex
 	queue    []*addonpb.MediaDigestEntry
@@ -163,13 +160,6 @@ func (f *mediaDigestFeed) publish(entry *addonpb.MediaDigestEntry) {
 		f.flushGapsLocked()
 		return
 	}
-	if pending := f.dropped[key]; pending > 0 {
-		if !f.enqueueLocked(key.gap(pending)) {
-			f.dropLocked(key, 1)
-			return
-		}
-		delete(f.dropped, key)
-	}
 	if !f.enqueueLocked(entry) {
 		f.dropLocked(key, 1)
 	}
@@ -188,8 +178,13 @@ func (f *mediaDigestFeed) enqueueLocked(entry *addonpb.MediaDigestEntry) bool {
 }
 
 // dropLocked counts n dropped entries against key, or against the feed-wide
-// overflow once mediaDigestMaxDropStreams other streams have pending drops.
+// overflow for the anonymous key or once mediaDigestMaxDropStreams other
+// streams have pending drops.
 func (f *mediaDigestFeed) dropLocked(key mediaDigestStreamKey, n uint64) {
+	if key == (mediaDigestStreamKey{}) {
+		f.overflow += n
+		return
+	}
 	if _, ok := f.dropped[key]; ok || len(f.dropped) < mediaDigestMaxDropStreams {
 		f.dropped[key] += n
 		return
@@ -200,7 +195,8 @@ func (f *mediaDigestFeed) dropLocked(key mediaDigestStreamKey, n uint64) {
 // flushGapsLocked queues the overflow GAP, then a GAP entry for every stream
 // with uncounted drops, as far as the queue has room. Drops happen only while
 // the queue is full, and every batch the pump takes refills the room it frees
-// here first, so a pending overflow GAP is always queued before anything else.
+// here first, so a pending GAP is always queued before that stream's next
+// entry.
 func (f *mediaDigestFeed) flushGapsLocked() {
 	if f.overflow > 0 {
 		if !f.enqueueLocked((mediaDigestStreamKey{}).gap(f.overflow)) {
@@ -227,7 +223,9 @@ func (f *mediaDigestFeed) takeBatch() []*addonpb.MediaDigestEntry {
 		return nil
 	}
 	batch := append([]*addonpb.MediaDigestEntry(nil), f.queue[:n]...)
-	f.queue = append(f.queue[:0], f.queue[n:]...)
+	rest := copy(f.queue, f.queue[n:])
+	clear(f.queue[rest:])
+	f.queue = f.queue[:rest]
 	f.flushGapsLocked()
 	return batch
 }
@@ -262,21 +260,45 @@ type mediaDigestStream struct {
 	acks   <-chan uint64
 }
 
+// mediaDigestInFlight is a frame the add-on has taken but not acked, reduced
+// to the entries it carried per stream (a GAP counts as its dropped count).
+type mediaDigestInFlight struct {
+	frameID uint64
+	entries map[mediaDigestStreamKey]uint64
+}
+
+func newMediaDigestInFlight(frameID uint64, batch []*addonpb.MediaDigestEntry) mediaDigestInFlight {
+	entries := make(map[mediaDigestStreamKey]uint64)
+	for _, entry := range batch {
+		n := uint64(1)
+		if entry.GetKind() == addonpb.MediaDigestEntryKind_MEDIA_DIGEST_ENTRY_KIND_GAP {
+			n = entry.GetDroppedCount()
+		}
+		entries[mediaDigestKey(entry)] += n
+	}
+	return mediaDigestInFlight{frameID: frameID, entries: entries}
+}
+
 // runStream sends frames and receives acks in one loop. sent counts frames
 // the add-on has taken; acks are cumulative, so an ack is accepted only when
-// it is above the last accepted one and no higher than sent.
+// it is above the last accepted one and no higher than sent. When the stream
+// ends, requeue reports the unacked frames as GAPs and puts the batch not yet
+// taken back at the head of the queue.
 func (f *mediaDigestFeed) runStream(ctx context.Context, stream mediaDigestStream) bool {
 	var sent, acked uint64
+	var unsent []*addonpb.MediaDigestEntry
+	var inFlight []mediaDigestInFlight
 	madeProgress := false
+	defer func() { f.requeue(inFlight, unsent) }()
 	for {
-		if f.unsent == nil {
-			f.unsent = f.takeBatch()
+		if unsent == nil {
+			unsent = f.takeBatch()
 		}
 		var frames chan<- *addonpb.MediaDigestFrame
 		var frame *addonpb.MediaDigestFrame
-		if f.unsent != nil && sent-acked < mediaDigestMaxInFlightFrames {
+		if unsent != nil && sent-acked < mediaDigestMaxInFlightFrames {
 			frames = stream.frames
-			frame = &addonpb.MediaDigestFrame{FrameId: sent + 1, Entries: f.unsent}
+			frame = &addonpb.MediaDigestFrame{FrameId: sent + 1, Entries: unsent}
 		}
 
 		select {
@@ -288,14 +310,57 @@ func (f *mediaDigestFeed) runStream(ctx context.Context, stream mediaDigestStrea
 			}
 			if ack > acked && ack <= sent {
 				acked = ack
+				for len(inFlight) > 0 && inFlight[0].frameID <= acked {
+					inFlight = inFlight[1:]
+				}
 				madeProgress = true
 			}
 		case <-f.wake:
 		case frames <- frame:
 			sent = frame.GetFrameId()
-			f.unsent = nil
+			inFlight = append(inFlight, newMediaDigestInFlight(sent, unsent))
+			unsent = nil
 			madeProgress = true
 		}
+	}
+}
+
+// requeue puts, at the head of the queue, one GAP per stream for the entries
+// of unacked frames, then the batch never handed off. A frame the add-on
+// received but did not ack before the stream ended is reported as lost, so a
+// GAP may over-count but never under-counts. Named GAPs follow the same
+// mediaDigestMaxDropStreams bound as queue drops; the rest share one
+// anonymous overflow GAP.
+func (f *mediaDigestFeed) requeue(inFlight []mediaDigestInFlight, unsent []*addonpb.MediaDigestEntry) {
+	lost := make(map[mediaDigestStreamKey]uint64)
+	for _, frame := range inFlight {
+		for key, n := range frame.entries {
+			lost[key] += n
+		}
+	}
+	var head []*addonpb.MediaDigestEntry
+	var overflow uint64
+	for key, n := range lost {
+		if key == (mediaDigestStreamKey{}) || len(head) >= mediaDigestMaxDropStreams {
+			overflow += n
+			continue
+		}
+		head = append(head, key.gap(n))
+	}
+	if overflow > 0 {
+		head = append([]*addonpb.MediaDigestEntry{(mediaDigestStreamKey{}).gap(overflow)}, head...)
+	}
+	head = append(head, unsent...)
+	if len(head) == 0 {
+		return
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.queue = append(head, f.queue...)
+	select {
+	case f.wake <- struct{}{}:
+	default:
 	}
 }
 

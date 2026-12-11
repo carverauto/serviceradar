@@ -203,14 +203,17 @@ func (c *reconnectingDigestClient) StreamMediaDigests(ctx context.Context) (chan
 	return stream.frames, stream.acks, nil
 }
 
-// TestMediaDigestFeedKeepsUnsentEntriesAcrossReconnect fills the unacked window,
-// lets the pump take more entries from its queue, then drops the stream. The
-// entries the add-on never received must arrive first on the next stream, in
-// order, since none was dropped and so no GAP may cover them.
-func TestMediaDigestFeedKeepsUnsentEntriesAcrossReconnect(t *testing.T) {
+// TestMediaDigestFeedReportsUnackedFramesAndKeepsUnsentEntriesAcrossReconnect
+// hands the add-on 26 one-entry frames, acks the first 10, lets the pump take
+// four more entries it cannot send past the full 16-frame window, then breaks
+// the stream. Frames 11-26 were handed off but never acked, so the next stream
+// must start with a GAP of exactly 16 for that camera (not 26: acked frames
+// are delivered), followed by the four entries never handed off, in order.
+func TestMediaDigestFeedReportsUnackedFramesAndKeepsUnsentEntriesAcrossReconnect(t *testing.T) {
 	const (
-		window = 16
-		extra  = 4
+		handedOff = 26
+		ackedUpTo = 10
+		extra     = 4
 	)
 	client := &reconnectingDigestClient{streams: make(chan *stallableDigestClient)}
 	feed := newMediaDigestFeed("example-addon", client, zerolog.Nop(), time.Millisecond, time.Millisecond, 64)
@@ -219,15 +222,22 @@ func TestMediaDigestFeedKeepsUnsentEntriesAcrossReconnect(t *testing.T) {
 	go feed.run(ctx)
 
 	first := nextDigestStream(ctx, t, client, "first stream")
-	for pts := int64(1); pts <= window; pts++ {
+	for pts := int64(1); pts <= handedOff; pts++ {
 		feed.publish(accessUnit("camera-01", pts))
 		select {
 		case <-first.frames:
 		case <-ctx.Done():
 			t.Fatalf("frame %d never sent", pts)
 		}
+		if pts == ackedUpTo {
+			select {
+			case first.acks <- ackedUpTo:
+			case <-ctx.Done():
+				t.Fatalf("ack %d was never read", ackedUpTo)
+			}
+		}
 	}
-	for pts := int64(window + 1); pts <= window+extra; pts++ {
+	for pts := int64(handedOff + 1); pts <= handedOff+extra; pts++ {
 		feed.publish(accessUnit("camera-01", pts))
 	}
 	for queuedLen(feed) == extra {
@@ -240,19 +250,27 @@ func TestMediaDigestFeedKeepsUnsentEntriesAcrossReconnect(t *testing.T) {
 	close(first.acks)
 
 	second := nextDigestStream(ctx, t, client, "stream after reconnect")
-	want := int64(window + 1)
-	for want <= window+extra {
+	want := int64(ackedUpTo + 1)
+	for want <= handedOff+extra {
 		var frame *addonpb.MediaDigestFrame
 		select {
 		case frame = <-second.frames:
 		case <-ctx.Done():
-			t.Fatalf("pts %d never arrived after reconnect", want)
+			t.Fatalf("pts %d never accounted for after reconnect", want)
 		}
 		for _, entry := range frame.GetEntries() {
-			if entry.GetKind() != addonpb.MediaDigestEntryKind_MEDIA_DIGEST_ENTRY_KIND_ACCESS_UNIT || entry.GetPts() != want {
+			switch {
+			case want == ackedUpTo+1:
+				if entry.GetKind() != addonpb.MediaDigestEntryKind_MEDIA_DIGEST_ENTRY_KIND_GAP ||
+					entry.GetCameraSourceId() != "camera-01" || entry.GetDroppedCount() != handedOff-ackedUpTo {
+					t.Fatalf("first entry after reconnect = %v, want a camera-01 GAP of %d", entry, handedOff-ackedUpTo)
+				}
+				want += int64(entry.GetDroppedCount())
+			case entry.GetKind() != addonpb.MediaDigestEntryKind_MEDIA_DIGEST_ENTRY_KIND_ACCESS_UNIT || entry.GetPts() != want:
 				t.Fatalf("got %v pts %d after reconnect, want access unit pts %d", entry.GetKind(), entry.GetPts(), want)
+			default:
+				want++
 			}
-			want++
 		}
 		select {
 		case second.acks <- frame.GetFrameId():
@@ -418,8 +436,9 @@ func TestMediaDigestFeedIgnoresStaleAndUnsentAcks(t *testing.T) {
 	nextFrame(33)
 }
 
-// TestMediaDigestFeedIgnoresAnAckForAFrameStillBeingHandedOff sends ACK 1
-// while frame 1 is still waiting for the add-on's reader. Frame 1 has not been
+// TestMediaDigestFeedIgnoresAnAckForAFrameStillBeingHandedOff waits until the
+// pump has taken frame 1's entry and is blocked offering it to the add-on's
+// stalled reader, then sends ACK 1. Frame 1 has not been
 // handed off, so the ack is invalid: after the add-on takes frames 1-16 the
 // window is full and frame 17 must wait for a real ack.
 func TestMediaDigestFeedIgnoresAnAckForAFrameStillBeingHandedOff(t *testing.T) {
@@ -438,6 +457,13 @@ func TestMediaDigestFeedIgnoresAnAckForAFrameStillBeingHandedOff(t *testing.T) {
 		}
 	}
 	feed.publish(accessUnit("camera-01", 1))
+	for queuedLen(feed) != 0 {
+		select {
+		case <-ctx.Done():
+			t.Fatal("pump never took frame 1's entry")
+		case <-time.After(time.Millisecond):
+		}
+	}
 	ack(1)
 	ack(1)
 	for id := uint64(1); id <= 16; id++ {
