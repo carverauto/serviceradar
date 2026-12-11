@@ -192,6 +192,9 @@ defmodule ServiceRadar.Plugins.AddonRolloutArtifact do
       not agent_version_allowed?(package, agent) ->
         "incompatible_base_agent_version"
 
+      AddonRequirements.agent_capabilities(package.requires) == :error ->
+        "invalid_package_requirements"
+
       missing_required_capabilities(package, agent) != [] ->
         "missing_required_agent_capability"
 
@@ -887,9 +890,10 @@ defmodule ServiceRadar.Plugins.AddonRolloutArtifact do
   defp missing_required_capabilities(package, agent) do
     actual = agent |> value(:capabilities, []) |> normalize_strings() |> MapSet.new()
 
-    package.requires
-    |> AddonRequirements.agent_capabilities()
-    |> Enum.reject(&MapSet.member?(actual, &1))
+    case AddonRequirements.agent_capabilities(package.requires) do
+      {:ok, required} -> Enum.reject(required, &MapSet.member?(actual, &1))
+      :error -> []
+    end
   end
 
   defp agent_component(agent, component) do

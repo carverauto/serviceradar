@@ -237,3 +237,52 @@ func writeExecutableScript(t *testing.T, body string) string {
 
 	return updaterPath
 }
+
+// Withdrawing the last device from a unit that still carries a device drop-in
+// requires an updater that can remove it: one that predates --addon-devices
+// refuses the install, while a unit that never had a grant still installs
+// through it.
+func TestDeviceWithdrawalNeedsADeviceAwareUpdater(t *testing.T) {
+	var legacy strings.Builder
+	for _, line := range strings.Split(realUpdaterUsage(), "\n") {
+		if fields := strings.Fields(line); len(fields) > 0 && fields[0] == "-"+updaterflags.AddonDevices {
+			continue
+		}
+		legacy.WriteString(line + "\n")
+	}
+	legacyUpdater := writeUpdaterHelpScript(t, legacy.String())
+	currentUpdater := writeUpdaterHelpScript(t, realUpdaterUsage())
+
+	unitDir := t.TempDir()
+	const unit = "serviceradar-ref.service"
+	req := AddonSystemdInstallRequest{
+		AddonID: "ref", Version: "2.0.0", BinaryName: "serviceradar-ref",
+		ArtifactSHA256: "ab", Signature: "sig", Units: []string{unit}, Enable: unit,
+	}
+	flagsFor := func() []string {
+		cmd, err := systemdInstallUpdaterArgs(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		requireDeviceWithdrawal(&cmd, req, unitDir)
+		return cmd.flags
+	}
+
+	if err := validateAgentUpdaterSupportsFlags(legacyUpdater, flagsFor()...); err != nil {
+		t.Fatalf("a unit without a device grant must still install through a legacy updater: %v", err)
+	}
+
+	dropInDir := filepath.Join(unitDir, unit+".d")
+	if err := os.MkdirAll(dropInDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dropInDir, "51-serviceradar-devices.conf"), []byte("[Service]\nDevicePolicy=closed\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateAgentUpdaterSupportsFlags(legacyUpdater, flagsFor()...); !errors.Is(err, errReleaseUpdaterFlagUnsupported) {
+		t.Fatalf("legacy updater accepted a device withdrawal it cannot perform: %v", err)
+	}
+	if err := validateAgentUpdaterSupportsFlags(currentUpdater, flagsFor()...); err != nil {
+		t.Fatalf("device-aware updater refused the withdrawal: %v", err)
+	}
+}

@@ -1096,9 +1096,9 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
       missing_required_agent_capabilities(package, profile.capabilities)
 
     cond do
-      AddonRequirements.devices(package.requires) == :error ->
+      AddonRequirements.agent_capabilities(package.requires) == :error ->
         Logger.warning(
-          "Skipping addon assignment #{assignment.id}: package #{package.id} declares malformed requires.devices"
+          "Skipping addon assignment #{assignment.id}: package #{package.id} declares malformed host requirements"
         )
 
         false
@@ -1153,9 +1153,9 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
       missing_required_agent_capabilities(package, profile.capabilities)
 
     cond do
-      AddonRequirements.devices(package.requires) == :error ->
+      AddonRequirements.agent_capabilities(package.requires) == :error ->
         Logger.warning(
-          "Skipping required add-on #{package.addon_id}: package #{package.id} declares malformed requires.devices"
+          "Skipping required add-on #{package.addon_id}: package #{package.id} declares malformed host requirements"
         )
 
         false
@@ -1289,9 +1289,10 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
   defp missing_required_agent_capabilities(%AddonPackage{} = package, agent_capabilities) do
     actual = agent_capabilities |> normalize_string_list() |> MapSet.new()
 
-    package.requires
-    |> AddonRequirements.agent_capabilities()
-    |> Enum.reject(&MapSet.member?(actual, &1))
+    case AddonRequirements.agent_capabilities(package.requires) do
+      {:ok, required} -> Enum.reject(required, &MapSet.member?(actual, &1))
+      :error -> []
+    end
   end
 
   defp version_requirement_satisfied?(agent_version, requirement)

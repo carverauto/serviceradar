@@ -10,20 +10,18 @@ defmodule ServiceRadar.Plugins.AddonRequirements do
   @doc """
   Agent capabilities a package needs: the declared `agent_capabilities`, plus
   `addon_devices` when it declares devices, because an agent without that
-  capability would run the add-on without the grant.
+  capability would run the add-on without the grant. `:error` when either
+  requirement is malformed, so no agent is eligible for the package.
   """
-  @spec agent_capabilities(map() | nil) :: [String.t()]
+  @spec agent_capabilities(map() | nil) :: {:ok, [String.t()]} | :error
   def agent_capabilities(requires) do
-    declared =
-      requires
-      |> requires_value(:agent_capabilities)
-      |> List.wrap()
-      |> Enum.flat_map(&capability_name/1)
-      |> Enum.uniq()
-
-    case devices(requires) do
-      {:ok, [_ | _]} -> Enum.uniq(declared ++ [@addon_devices_capability])
-      _ -> declared
+    with {:ok, declared} <-
+           requires |> requires_value(:agent_capabilities) |> declared_capabilities(),
+         {:ok, devices} <- devices(requires) do
+      case devices do
+        [] -> {:ok, declared}
+        _ -> {:ok, Enum.uniq(declared ++ [@addon_devices_capability])}
+      end
     end
   end
 
@@ -54,14 +52,17 @@ defmodule ServiceRadar.Plugins.AddonRequirements do
 
   defp stored_devices(_value), do: :error
 
-  defp capability_name(value) when is_binary(value) or (is_atom(value) and not is_nil(value)) do
-    case value |> to_string() |> String.trim() do
-      "" -> []
-      name -> [name]
+  defp declared_capabilities(nil), do: {:ok, []}
+
+  defp declared_capabilities(list) when is_list(list) do
+    if Enum.all?(list, &is_binary/1) do
+      {:ok, list |> Enum.map(&String.trim/1) |> Enum.reject(&(&1 == "")) |> Enum.uniq()}
+    else
+      :error
     end
   end
 
-  defp capability_name(_value), do: []
+  defp declared_capabilities(_value), do: :error
 
   defp requires_value(requires, key) when is_map(requires) do
     case Map.fetch(requires, key) do

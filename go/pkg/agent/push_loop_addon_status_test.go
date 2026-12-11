@@ -18,6 +18,7 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -28,6 +29,7 @@ import (
 
 	agentaddon "github.com/carverauto/serviceradar/go/pkg/agent/addon"
 	"github.com/carverauto/serviceradar/go/pkg/agent/sidecar"
+	"github.com/carverauto/serviceradar/go/pkg/agent/updaterflags"
 	"github.com/carverauto/serviceradar/go/pkg/logger"
 	"github.com/carverauto/serviceradar/proto"
 )
@@ -409,6 +411,65 @@ func TestAddonDevicesCapabilityFollowsTheUpdater(t *testing.T) {
 				t.Fatalf("addon_devices advertised = %v, want %v: %v", got, tc.wantDevices, caps)
 			}
 		})
+	}
+}
+
+// fakeUpdaterFlags answers a flag probe like an updater whose --help lists
+// flags; probeErr, when set, is what the probe of --addon-devices fails with.
+type fakeUpdaterFlags struct {
+	flags    []string
+	probeErr error
+	calls    int
+}
+
+func (f *fakeUpdaterFlags) check(flags ...string) error {
+	f.calls++
+	for _, flag := range flags {
+		if flag == updaterflags.AddonDevices && f.probeErr != nil {
+			return f.probeErr
+		}
+		if !slices.Contains(f.flags, flag) {
+			return fmt.Errorf("%w: --%s", errReleaseUpdaterFlagUnsupported, flag)
+		}
+	}
+	return nil
+}
+
+// A device probe that times out is not cached as "unsupported": the next
+// cycle probes again and advertises device support once it answers.
+func TestUpdaterDeviceProbeRetriesAfterATransientFailure(t *testing.T) {
+	updater := &fakeUpdaterFlags{
+		flags:    []string{updaterflags.AddonVersion, updaterflags.AddonBinary, updaterflags.AddonDevices},
+		probeErr: context.DeadlineExceeded,
+	}
+	var cache systemdUpdaterProbeCache
+
+	if got := cache.probe("updater-a", updater.check); !got.supported || got.devices {
+		t.Fatalf("probe during the timeout = %+v, want systemd support without devices", got)
+	}
+	updater.probeErr = nil
+	if got := cache.probe("updater-a", updater.check); !got.devices {
+		t.Fatalf("probe after the timeout = %+v, want device support", got)
+	}
+}
+
+// A conclusive answer is reused for the same updater binary and probed again
+// when the binary is replaced.
+func TestUpdaterDeviceProbeFollowsTheInstalledBinary(t *testing.T) {
+	legacy := &fakeUpdaterFlags{flags: []string{updaterflags.AddonVersion, updaterflags.AddonBinary}}
+	var cache systemdUpdaterProbeCache
+
+	if got := cache.probe("updater-a", legacy.check); !got.supported || got.devices {
+		t.Fatalf("legacy updater probe = %+v, want systemd support without devices", got)
+	}
+	calls := legacy.calls
+	if got := cache.probe("updater-a", legacy.check); got.devices || legacy.calls != calls {
+		t.Fatalf("unchanged updater was probed again or changed answer: %+v after %d calls", got, legacy.calls)
+	}
+
+	replaced := &fakeUpdaterFlags{flags: []string{updaterflags.AddonVersion, updaterflags.AddonBinary, updaterflags.AddonDevices}}
+	if got := cache.probe("updater-b", replaced.check); !got.devices {
+		t.Fatalf("replaced updater probe = %+v, want device support", got)
 	}
 }
 

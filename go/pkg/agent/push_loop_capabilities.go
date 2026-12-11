@@ -396,16 +396,11 @@ func (p *PushLoop) probeSystemdAddonUpdater() systemdUpdaterSupport {
 	if p.systemdUpdaterSupportedFunc != nil {
 		return p.systemdUpdaterSupportedFunc()
 	}
-	devicesRefused := false
 	for _, failure := range p.addonDeliveryFailureSnapshot() {
-		if !strings.Contains(failure.reason, errReleaseUpdaterFlagUnsupported.Error()) {
-			continue
+		if strings.Contains(failure.reason, errReleaseUpdaterFlagUnsupported.Error()) &&
+			!strings.Contains(failure.reason, "--"+updaterflags.AddonDevices) {
+			return systemdUpdaterSupport{probed: true}
 		}
-		if strings.Contains(failure.reason, "--"+updaterflags.AddonDevices) {
-			devicesRefused = true
-			continue
-		}
-		return systemdUpdaterSupport{probed: true}
 	}
 	if !runtimeSupportsNativeAddonHosting() {
 		return systemdUpdaterSupport{}
@@ -413,20 +408,46 @@ func (p *PushLoop) probeSystemdAddonUpdater() systemdUpdaterSupport {
 
 	p.systemdUpdaterProbeMu.Lock()
 	defer p.systemdUpdaterProbeMu.Unlock()
-	if !p.systemdUpdaterProbe.probed {
-		_, err := ValidatedPrivilegedAgentUpdaterPath(updaterflags.AddonVersion, updaterflags.AddonBinary)
-		switch {
-		case err == nil:
-			_, devicesErr := ValidatedPrivilegedAgentUpdaterPath(updaterflags.AddonDevices)
-			p.systemdUpdaterProbe = systemdUpdaterSupport{probed: true, supported: true, devices: devicesErr == nil}
-		case errors.Is(err, errReleaseUpdaterFlagUnsupported):
-			p.systemdUpdaterProbe = systemdUpdaterSupport{probed: true}
-		}
+	return p.systemdUpdaterProbe.probe(statFileIdentity(p.systemdUpdaterPath()), func(flags ...string) error {
+		_, err := ValidatedPrivilegedAgentUpdaterPath(flags...)
+		return err
+	})
+}
+
+// systemdUpdaterProbeCache holds the last conclusive probe of the installed
+// agent-updater, bound to that binary's identity so a replaced updater is
+// probed again.
+type systemdUpdaterProbeCache struct {
+	identity string
+	support  systemdUpdaterSupport
+}
+
+// probe reports what the updater with this identity supports. check validates
+// that the updater accepts the given flags. Only a conclusive answer is cached:
+// a probe that fails for any reason other than an unsupported flag (a timeout,
+// an exec failure) is retried on the next call.
+func (c *systemdUpdaterProbeCache) probe(identity string, check func(flags ...string) error) systemdUpdaterSupport {
+	if c.support.probed && c.identity == identity {
+		return c.support
 	}
 
-	support := p.systemdUpdaterProbe
-	support.devices = support.devices && !devicesRefused
-	return support
+	err := check(updaterflags.AddonVersion, updaterflags.AddonBinary)
+	switch {
+	case errors.Is(err, errReleaseUpdaterFlagUnsupported):
+		*c = systemdUpdaterProbeCache{identity: identity, support: systemdUpdaterSupport{probed: true}}
+	case err != nil:
+		return systemdUpdaterSupport{}
+	default:
+		devicesErr := check(updaterflags.AddonDevices)
+		if devicesErr != nil && !errors.Is(devicesErr, errReleaseUpdaterFlagUnsupported) {
+			return systemdUpdaterSupport{probed: true, supported: true}
+		}
+		*c = systemdUpdaterProbeCache{
+			identity: identity,
+			support:  systemdUpdaterSupport{probed: true, supported: true, devices: devicesErr == nil},
+		}
+	}
+	return c.support
 }
 
 func sidecarStatusesForStatus(provider sidecarStatusProvider) []*proto.SidecarStatus {

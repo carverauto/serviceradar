@@ -71,6 +71,7 @@ defmodule ServiceRadarWebNG.Plugins.AddonRolloutView do
     "unsupported_agent_version" => "this agent is too old to install systemd add-ons; upgrade the agent",
     "agent_updater_unreported" =>
       "this agent is too old to report its add-on updater, so it cannot install systemd add-ons; upgrade the agent",
+    "invalid_package_requirements" => "the add-on package declares malformed host requirements",
     "operator_canceled" => "canceled by an operator"
   }
 

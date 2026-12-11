@@ -281,6 +281,36 @@ func TestSidecarAddonDeclaringDevicesIsRefused(t *testing.T) {
 	}
 }
 
+// A device refusal stops being reported once the assignment no longer asks for
+// it: when the add-on is disabled, or corrected to a compiled-in capability.
+func TestDeviceRefusalClearsWhenTheAssignmentChanges(t *testing.T) {
+	corrections := map[string]func(*proto.AddonAssignmentConfig){
+		"disabled": func(a *proto.AddonAssignmentConfig) { a.Enabled = false },
+		"config toggle": func(a *proto.AddonAssignmentConfig) {
+			a.Supervision = addonSupervisionConfigToggle
+			a.Devices = nil
+		},
+	}
+	for name, correct := range corrections {
+		t.Run(name, func(t *testing.T) {
+			srv, _ := statusServer(t, 200)
+			pl := newDeliveryTestPushLoop(t)
+			assignment := sidecar404Assignment("ref", srv.URL)
+			assignment.Devices = []string{testTPMDevice}
+			_, _ = pl.applyAddonAssignments(context.Background(), []*proto.AddonAssignmentConfig{assignment})
+			if _, ok := pl.addonDeliveryFailureSnapshot()["ref"]; !ok {
+				t.Fatal("the device refusal was not recorded")
+			}
+
+			correct(assignment)
+			_, _ = pl.applyAddonAssignments(context.Background(), []*proto.AddonAssignmentConfig{assignment})
+			if failure, ok := pl.addonDeliveryFailureSnapshot()["ref"]; ok {
+				t.Fatalf("obsolete refusal still reported: %+v", failure)
+			}
+		})
+	}
+}
+
 // A local override that pins one field keeps the pushed device declaration, so
 // it cannot launch the add-on without the grant or its systemd requirement.
 func TestLocalAddonOverrideKeepsPushedDevices(t *testing.T) {
@@ -376,12 +406,22 @@ func TestLocalAddonOverrideKeepsDownloadRequestForThePushedArtifact(t *testing.T
 // assignment while the host still carries a different grant.
 func TestFailedSystemdInstallLeavesNoActivationRecord(t *testing.T) {
 	const version = "1.1.0"
-	runtimeRoot := stageSystemdAddonFixture(t, map[string][]string{version: {netprobeTestUnit}})
-	versionDir := filepath.Join(resolveAddonArtifactRoot(runtimeRoot), netprobeTestAddonID, addonVersionsDir, version)
-	sha := sha256Hex([]byte("netprobe-1.1.0"))
+	runtimeRoot := t.TempDir()
+	addonDir := filepath.Join(resolveAddonArtifactRoot(runtimeRoot), "ref")
+	versionDir := filepath.Join(addonDir, addonVersionsDir, version)
+	if err := os.MkdirAll(versionDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(versionDir, testDeviceUnit), []byte("[Unit]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := switchAddonCurrentSymlink(addonDir, filepath.Join(addonVersionsDir, version)); err != nil {
+		t.Fatal(err)
+	}
+	sha := sha256Hex([]byte("ref-1.1.0"))
 	if err := writeAddonSystemdActivationMetadata(versionDir, addonSystemdActivationMetadata{
-		AddonID: netprobeTestAddonID, Version: version, BinaryName: "serviceradar-netprobe",
-		ArtifactSHA256: sha, Units: []string{netprobeTestUnit}, Enable: netprobeTestUnit,
+		AddonID: "ref", Version: version, BinaryName: "serviceradar-ref",
+		ArtifactSHA256: sha, Units: []string{testDeviceUnit}, Enable: testDeviceUnit,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -389,7 +429,7 @@ func TestFailedSystemdInstallLeavesNoActivationRecord(t *testing.T) {
 	failInstall := func(context.Context, AddonSystemdInstallRequest) error { return errTestUpdaterFailed }
 	err := newSystemdAddonPushLoop(t).reconcileStagedSystemdUnits(
 		context.Background(),
-		&proto.AddonAssignmentConfig{AddonId: netprobeTestAddonID, Version: version, ArtifactSha256: sha, Devices: []string{testTPMDevice}},
+		&proto.AddonAssignmentConfig{AddonId: "ref", Version: version, ArtifactSha256: sha, Devices: []string{testTPMDevice}},
 		addonSupervisionSystemdService,
 		runtimeRoot,
 		filepath.Join(addonVersionsDir, version),
@@ -398,7 +438,7 @@ func TestFailedSystemdInstallLeavesNoActivationRecord(t *testing.T) {
 	if err == nil {
 		t.Fatal("reconcile succeeded with a failing updater")
 	}
-	if systemdAddonActivationCurrent(versionDir, version, "serviceradar-netprobe", sha, "", "", []string{netprobeTestUnit}, nil) {
+	if systemdAddonActivationCurrent(versionDir, version, "serviceradar-ref", sha, "", "", []string{testDeviceUnit}, nil) {
 		t.Fatal("the previous activation record survived a failed install that changed the grant")
 	}
 }

@@ -208,7 +208,7 @@ type PushLoop struct {
 	hostNetworkVisibilitySupported func() bool
 	systemdUpdaterSupportedFunc    func() systemdUpdaterSupport
 	systemdUpdaterProbeMu          sync.Mutex
-	systemdUpdaterProbe            systemdUpdaterSupport
+	systemdUpdaterProbe            systemdUpdaterProbeCache
 	uninstallSystemdAddonUnits     func(context.Context, []string) error
 	hostInventory                  func() []hostInterface
 	hostTLSFingerprints            func() []*proto.HostTlsFingerprint

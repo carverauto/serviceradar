@@ -54,13 +54,18 @@ Implementation details:
   only wholly blank entries are dropped, and nothing is trimmed, so `"/dev/tpmrm0 "` is refused
   rather than granted as `/dev/tpmrm0`.
 - Core rejects a package at import when `requires.devices` is not a list of unique absolute
-  paths; an explicit `null` is refused, unlike an omitted field. A stored package whose value is
-  malformed anyway (null, a non-list, or a non-blank relative path) makes only that assignment
-  undeliverable.
+  paths; an explicit `null` is refused, unlike an omitted field. A stored package whose
+  `requires.devices` or `requires.agent_capabilities` is malformed anyway (null, a non-list, a
+  non-string capability, or a non-blank relative path) is ineligible everywhere core selects
+  agents: profile selection, rollout selection and config generation skip it, and only that
+  assignment is withheld.
 - Agents advertise the `addon_devices` capability only when the installed agent-updater accepts
   `--addon-devices`, probed separately from general systemd support: an updater that predates the
   flag still installs add-ons that declare no devices, and a device-flag refusal does not mark it
-  unsupported. A package that declares devices implicitly requires `addon_devices`, and core reads
+  unsupported. The probe result is cached per updater binary identity, so replacing the updater
+  re-probes it, and a transient probe failure is retried rather than cached. An `addon_devices`
+  capability reported by an add-on is ignored; only the probe advertises it. A package that
+  declares devices implicitly requires `addon_devices`, and core reads
   that requirement through one function at profile selection, rollout selection and config
   generation, so an agent without it is never targeted. An older agent ignores field 19 and would
   run the add-on without the grant or the systemd requirement.
@@ -78,7 +83,9 @@ Implementation details:
   is started immediately or granted devices; the same service is used for both.
 - The agent owns the drop-in filename across the whole bundle. Every install writes it on the unit
   that opens the devices and removes it from every other bundled unit, so withdrawing a device, or
-  moving a timer to another service, withdraws the former grant. Each changed drop-in directory is
+  moving a timer to another service, withdraws the former grant. When a unit of the bundle still
+  carries the drop-in, the agent passes an empty `--addon-devices` even if nothing is declared, so
+  an updater that predates the flag fails the install instead of leaving the old grant in place. Each changed drop-in directory is
   snapshotted and rolled back with the unit when activation fails. A running invocation of the
   former timer target finishes with the grant it started with; withdrawal takes effect at that
   unit's next start, exactly as systemd applies any drop-in change. The agent does not stop a
@@ -97,7 +104,8 @@ Implementation details:
 - Only a systemd unit can be granted a device. An add-on with another supervision model that
   declares one is refused before its artifact is fetched.
 - Refusals are permanent install errors: the agent records them and does not retry until the
-  assignment changes.
+  assignment changes. A recorded refusal is cleared when the assignment is disabled or corrected
+  to a compiled-in capability, so the agent stops reporting it.
 
 ### D5. Consumers
 `addonRecords.consumers` in chart values maps NATS identities to the add-on IDs whose subjects

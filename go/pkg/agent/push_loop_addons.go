@@ -34,14 +34,19 @@ import (
 )
 
 // addonCapabilities returns the capability identifiers advertised by add-ons that
-// are currently running, so the control plane can reconcile active add-ons.
+// are currently running, so the control plane can reconcile active add-ons. It
+// never includes addon_devices: only the agent-updater probe reports that.
 func addonCapabilities(statuses []agentaddon.Status) []string {
 	var capabilities []string
 	for _, status := range statuses {
 		if status.State != agentaddon.StateRunning {
 			continue
 		}
-		capabilities = append(capabilities, status.Capabilities...)
+		for _, capability := range status.Capabilities {
+			if capability != capabilityAddonDevices {
+				capabilities = append(capabilities, capability)
+			}
+		}
 	}
 	return capabilities
 }
@@ -379,7 +384,11 @@ func (p *PushLoop) applyEffectiveAddonAssignmentsWithActivationBlocks(
 	now := time.Now()
 
 	for _, a := range assignments {
-		if a == nil || !a.GetEnabled() {
+		if a == nil {
+			continue
+		}
+		if !a.GetEnabled() {
+			p.clearAddonDeliveryFailure(a.GetAddonId())
 			continue
 		}
 
@@ -417,6 +426,7 @@ func (p *PushLoop) applyEffectiveAddonAssignmentsWithActivationBlocks(
 		case addonDispatchConfigToggle:
 			// Compiled-in capability selected by this assignment; it self-configures
 			// from agent config, so there is nothing for the supervisor to launch.
+			p.clearAddonDeliveryFailure(a.GetAddonId())
 			p.logger.Info().
 				Str("addon", a.GetAddonId()).
 				Msg("Config-toggle add-on acknowledged; capability is compiled into the agent")

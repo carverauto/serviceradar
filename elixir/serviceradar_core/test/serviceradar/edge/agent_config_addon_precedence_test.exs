@@ -274,7 +274,7 @@ defmodule ServiceRadar.Edge.AgentConfigAddonPrecedenceTest do
              response.addons
   end
 
-  test "a malformed stored device declaration withholds only its own assignment" do
+  test "a malformed stored host requirement withholds only its own assignment" do
     profile = %{os: "linux", arch: "amd64", version: "1.5.0", capabilities: ["addon_devices"]}
 
     healthy =
@@ -286,15 +286,22 @@ defmodule ServiceRadar.Edge.AgentConfigAddonPrecedenceTest do
         updated_at: ~U[2026-07-10 00:00:00.000000Z]
       )
 
-    for devices <- ["/dev/tpmrm0", nil, ["dev/tpmrm0"], [%{"path" => "/dev/tpmrm0"}]] do
+    malformed_requirements =
+      Enum.map(
+        ["/dev/tpmrm0", nil, ["dev/tpmrm0"], [%{"path" => "/dev/tpmrm0"}]],
+        &[devices: &1]
+      ) ++ [[agent_capabilities: "addon_devices"]]
+
+    for requirement <- malformed_requirements do
       malformed =
         assignment_with_package(
-          source: :manual,
-          addon_id: "ref-device",
-          version: "1.0.0",
-          supervision: :agent_sidecar,
-          devices: devices,
-          updated_at: ~U[2026-07-10 00:00:00.000000Z]
+          [
+            source: :manual,
+            addon_id: "ref-device",
+            version: "1.0.0",
+            supervision: :agent_sidecar,
+            updated_at: ~U[2026-07-10 00:00:00.000000Z]
+          ] ++ requirement
         )
 
       capture_log(fn ->
@@ -322,6 +329,12 @@ defmodule ServiceRadar.Edge.AgentConfigAddonPrecedenceTest do
       case Keyword.fetch(opts, :devices) do
         :error -> requires
         {:ok, devices} -> Map.put(requires, "devices", devices)
+      end
+
+    requires =
+      case Keyword.fetch(opts, :agent_capabilities) do
+        :error -> requires
+        {:ok, capabilities} -> Map.put(requires, "agent_capabilities", capabilities)
       end
 
     pkg = %AddonPackage{

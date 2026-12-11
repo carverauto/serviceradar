@@ -35,6 +35,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
+
+	"github.com/carverauto/serviceradar/go/pkg/agent/updaterflags"
 )
 
 // systemdDeviceDropInFileName sorts after the resource drop-in so both apply.
@@ -219,6 +221,23 @@ func (h systemHost) syncSystemdDeviceDropIns(
 		return fmt.Errorf("write systemd device drop-in for %s: %w", deviceUnit, err)
 	}
 	return nil
+}
+
+// requireDeviceWithdrawal passes an empty --addon-devices when the request
+// declares no devices but a bundled unit still carries a device drop-in. An
+// updater that predates device access then refuses the install instead of
+// restarting the unit with its former grant, and an updater that has it
+// removes the drop-in.
+func requireDeviceWithdrawal(cmd *agentUpdaterArgs, req AddonSystemdInstallRequest, unitDir string) {
+	if len(declaredAddonDevices(req.Devices)) > 0 {
+		return
+	}
+	for _, unit := range req.Units {
+		if _, err := os.Lstat(filepath.Join(unitDir, unit+".d", systemdDeviceDropInFileName)); err == nil {
+			cmd.set(updaterflags.AddonDevices, "")
+			return
+		}
+	}
 }
 
 // deviceGrantUnit is the unit whose processes open the devices: the enabled
