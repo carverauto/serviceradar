@@ -9,7 +9,8 @@ defmodule ServiceRadarWebNGWeb.LogLive.TracesSummaryTest do
 
   test "counted traces show totals, the error rate, and drill-down queries" do
     document =
-      render_component(&TracesSummary.traces_summary/1,
+      (&TracesSummary.traces_summary/1)
+      |> render_component(
         stats: %{total: 10, error_traces: 2},
         latency: %{
           avg_duration_ms: 12.5,
@@ -45,7 +46,8 @@ defmodule ServiceRadarWebNGWeb.LogLive.TracesSummaryTest do
 
   test "uncounted stats leave the count cards blank" do
     document =
-      render_component(&TracesSummary.traces_summary/1,
+      (&TracesSummary.traces_summary/1)
+      |> render_component(
         stats: %{total: nil, error_traces: nil},
         latency: %{},
         service_scope: nil,
