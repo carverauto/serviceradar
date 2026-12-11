@@ -102,10 +102,15 @@ func TestMediaAccessUnitDigestRefusesUnsplittablePayloads(t *testing.T) {
 		codec, format string
 		payload       []byte
 	}{
-		"truncated length prefix": {"h264", "avcc", []byte{0, 0, 0, 9, 0x65, 0x88}},
-		"annexb without start":    {"h264", "annexb", []byte{0x65, 0x88, 0x84}},
-		"unknown payload format":  {"h264", "rtp", []byte{0, 0, 1, 0x65, 0x88}},
-		"no payload format":       {"h265", "", []byte{0, 0, 1, 0x26, 0x01, 0xaf}},
+		"truncated length prefix":  {"h264", "avcc", []byte{0, 0, 0, 9, 0x65, 0x88}},
+		"annexb without start":     {"h264", "annexb", []byte{0x65, 0x88, 0x84}},
+		"unknown payload format":   {"h264", "rtp", []byte{0, 0, 1, 0x65, 0x88}},
+		"bytes before first start": {"h264", "annexb", []byte{0x41, 0, 0, 1, 0x65, 0x88}},
+		"adjacent start codes":     {"h264", "annexb", []byte{0, 0, 1, 0, 0, 1, 0x65, 0x88}},
+		"terminal start code":      {"h264", "annexb", []byte{0, 0, 1, 0x65, 0x88, 0, 0, 1}},
+		"zero-length unit":         {"h264", "avcc", []byte{0, 0, 0, 2, 0x65, 0x88, 0, 0, 0, 0}},
+		"truncated unit":           {"h265", "hvcc", []byte{0, 0, 0, 2, 0x26, 0x01, 0, 0, 0, 5, 0x26}},
+		"no payload format":        {"h265", "", []byte{0, 0, 1, 0x26, 0x01, 0xaf}},
 	}
 	for name, tc := range cases {
 		if digest, ok, err := mediaAccessUnitDigest(tc.codec, tc.format, tc.payload); ok || err == nil {

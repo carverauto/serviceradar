@@ -156,6 +156,15 @@ func (f *mediaDigestFeed) publish(entry *addonpb.MediaDigestEntry) {
 		f.dropLocked(key, entry.GetDroppedCount())
 		return
 	}
+	if f.overflow > 0 {
+		select {
+		case f.queue <- (mediaDigestStreamKey{}).gap(f.overflow):
+			f.overflow = 0
+		default:
+			f.dropLocked(key, 1)
+			return
+		}
+	}
 	if pending := f.dropped[key]; pending > 0 {
 		select {
 		case f.queue <- key.gap(pending):
@@ -174,6 +183,7 @@ func (f *mediaDigestFeed) publish(entry *addonpb.MediaDigestEntry) {
 
 // dropLocked counts n dropped entries against key, or against the feed-wide
 // overflow once mediaDigestMaxDropStreams other streams have pending drops.
+// A pending overflow GAP is queued ahead of any later entry.
 func (f *mediaDigestFeed) dropLocked(key mediaDigestStreamKey, n uint64) {
 	if _, ok := f.dropped[key]; ok || len(f.dropped) < mediaDigestMaxDropStreams {
 		f.dropped[key] += n

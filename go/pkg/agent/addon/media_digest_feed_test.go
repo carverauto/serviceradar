@@ -112,7 +112,11 @@ func TestMediaDigestFeedReportsEveryDropAsAnInOrderGap(t *testing.T) {
 				t.Fatalf("unexpected entry kind %v", entry.GetKind())
 			}
 		}
-		client.acks <- frame.GetFrameId()
+		select {
+		case client.acks <- frame.GetFrameId():
+		case <-ctx.Done():
+			t.Fatalf("ack of frame %d was never read", frame.GetFrameId())
+		}
 	}
 	if gaps == 0 {
 		t.Fatal("no GAP entry although the stalled feed dropped entries")
@@ -219,7 +223,7 @@ func TestMediaDigestFeedKeepsUnsentEntriesAcrossReconnect(t *testing.T) {
 	defer cancel()
 	go feed.run(ctx)
 
-	first := <-client.streams
+	first := nextDigestStream(ctx, t, client, "first stream")
 	for pts := int64(1); pts <= window; pts++ {
 		feed.publish(accessUnit("camera-01", pts))
 		select {
@@ -240,7 +244,7 @@ func TestMediaDigestFeedKeepsUnsentEntriesAcrossReconnect(t *testing.T) {
 	}
 	close(first.acks)
 
-	second := <-client.streams
+	second := nextDigestStream(ctx, t, client, "stream after reconnect")
 	want := int64(window + 1)
 	for want <= window+extra {
 		var frame *addonpb.MediaDigestFrame
@@ -255,6 +259,52 @@ func TestMediaDigestFeedKeepsUnsentEntriesAcrossReconnect(t *testing.T) {
 			}
 			want++
 		}
-		second.acks <- frame.GetFrameId()
+		select {
+		case second.acks <- frame.GetFrameId():
+		case <-ctx.Done():
+			t.Fatalf("ack of frame %d after reconnect was never read", frame.GetFrameId())
+		}
+	}
+}
+
+func nextDigestStream(ctx context.Context, t *testing.T, client *reconnectingDigestClient, what string) *stallableDigestClient {
+	t.Helper()
+	select {
+	case stream := <-client.streams:
+		return stream
+	case <-ctx.Done():
+		t.Fatalf("%s was never opened", what)
+		return nil
+	}
+}
+
+// TestMediaDigestFeedQueuesOverflowGapBeforeLaterEntries drops an entry for a
+// stream past the 256-stream bound, then publishes that stream's next entry
+// once the queue has room. The drop sits in the anonymous overflow count, and
+// its GAP must reach the add-on before the later entry, or the consumer would
+// see the stream continue with no sign of the loss.
+func TestMediaDigestFeedQueuesOverflowGapBeforeLaterEntries(t *testing.T) {
+	feed := newMediaDigestFeed("example-addon", nil, zerolog.Nop(), time.Millisecond, time.Millisecond, 2)
+	feed.publish(accessUnit("camera-fill", 1))
+	feed.publish(accessUnit("camera-fill", 2))
+	for i := range 256 {
+		feed.publish(accessUnit(fmt.Sprintf("camera-%03d", i), 1))
+	}
+	feed.publish(accessUnit("camera-late", 1))
+	<-feed.queue
+	<-feed.queue
+
+	feed.publish(accessUnit("camera-late", 2))
+	if len(feed.queue) != 2 {
+		t.Fatalf("queued %d entries after room opened, want the GAP and the entry", len(feed.queue))
+	}
+	first := <-feed.queue
+	if first.GetKind() != addonpb.MediaDigestEntryKind_MEDIA_DIGEST_ENTRY_KIND_GAP ||
+		first.GetCameraSourceId() != "" || first.GetDroppedCount() != 1 {
+		t.Fatalf("first entry after the overflow drop = %v, want an anonymous GAP of 1", first)
+	}
+	if next := <-feed.queue; next.GetKind() != addonpb.MediaDigestEntryKind_MEDIA_DIGEST_ENTRY_KIND_ACCESS_UNIT ||
+		next.GetCameraSourceId() != "camera-late" || next.GetPts() != 2 {
+		t.Fatalf("entry after the GAP = %v, want camera-late pts 2", next)
 	}
 }

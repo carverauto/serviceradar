@@ -173,11 +173,13 @@ func splitNALUnits(payloadFormat string, payload []byte) ([][]byte, bool) {
 
 // splitAnnexB returns the NAL units between 0x000001 start codes. Zero bytes
 // that end a unit are trailing_zero_8bits or the leading byte of a 4-byte start
-// code, never NAL unit data: a NAL unit's last byte is never 0x00.
+// code, never NAL unit data: a NAL unit's last byte is never 0x00. Non-zero
+// bytes before the first start code, or a unit left empty, are malformed
+// framing and fail the split.
 func splitAnnexB(payload []byte) ([][]byte, bool) {
 	startCode := []byte{0, 0, 1}
 	first := bytes.Index(payload, startCode)
-	if first < 0 {
+	if first < 0 || len(bytes.TrimLeft(payload[:first], "\x00")) > 0 {
 		return nil, false
 	}
 
@@ -189,9 +191,10 @@ func splitAnnexB(payload []byte) ([][]byte, bool) {
 		if end >= 0 {
 			unit = rest[:end]
 		}
-		if unit = bytes.TrimRight(unit, "\x00"); len(unit) > 0 {
-			nals = append(nals, unit)
+		if unit = bytes.TrimRight(unit, "\x00"); len(unit) == 0 {
+			return nil, false
 		}
+		nals = append(nals, unit)
 		if end < 0 {
 			return nals, true
 		}
@@ -207,12 +210,10 @@ func splitLengthPrefixed(payload []byte) ([][]byte, bool) {
 		}
 		size := int(binary.BigEndian.Uint32(payload))
 		payload = payload[lengthPrefixBytes:]
-		if size > len(payload) {
+		if size == 0 || size > len(payload) {
 			return nil, false
 		}
-		if size > 0 {
-			nals = append(nals, payload[:size])
-		}
+		nals = append(nals, payload[:size])
 		payload = payload[size:]
 	}
 	return nals, true
