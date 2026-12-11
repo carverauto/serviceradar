@@ -1,0 +1,123 @@
+{
+  "algorithm": "sr-au-v1",
+  "vectors": [
+    {
+      "name": "h264-annexb-idr",
+      "codec": "h264",
+      "payload_format": "annexb",
+      "payload_hex": "0000000109f00000016764001facd9405000000168ebe3cb22c00000010605041122334480000001658884000003017f3c910000010cffffff80",
+      "digest_hex": "a098bc4893eac6f642a506f41c1b5694b9aed3aadad59bd4e2626c49b34292d9",
+      "pts": 0,
+      "note": "AUD, SPS, PPS, SEI and filler are excluded; 3-byte start codes after the first."
+    },
+    {
+      "name": "h264-annexb-idr-rewritten-parameter-sets",
+      "codec": "h264",
+      "payload_format": "annexb",
+      "payload_hex": "000000016742c01e95a014016c0000000168ce3c8000000001658884000003017f3c91",
+      "digest_hex": "a098bc4893eac6f642a506f41c1b5694b9aed3aadad59bd4e2626c49b34292d9",
+      "pts": 0,
+      "note": "Different SPS/PPS, no AUD or SEI: same digest as h264-annexb-idr."
+    },
+    {
+      "name": "h264-avcc-idr",
+      "codec": "h264",
+      "payload_format": "avcc",
+      "payload_hex": "000000086764001facd940500000000668ebe3cb22c00000000a658884000003017f3c91",
+      "digest_hex": "a098bc4893eac6f642a506f41c1b5694b9aed3aadad59bd4e2626c49b34292d9",
+      "pts": 0,
+      "note": "4-byte length prefixes: same digest as h264-annexb-idr."
+    },
+    {
+      "name": "h264-annexb-trailing-zero-bytes",
+      "codec": "h264",
+      "payload_format": "annexb",
+      "payload_hex": "000000016764001facd94050000000000001658884000003017f3c910000",
+      "digest_hex": "a098bc4893eac6f642a506f41c1b5694b9aed3aadad59bd4e2626c49b34292d9",
+      "pts": 0,
+      "note": "trailing_zero_8bits between and after NAL units are not part of any NAL unit."
+    },
+    {
+      "name": "h264-annexb-two-slices",
+      "codec": "h264",
+      "payload_format": "annexb",
+      "payload_hex": "0000000109f000000001658884000003017f3c910000000165088421a05e",
+      "digest_hex": "dea9173021ee4047ed861a4d010ae736c42a29af899cb46f30d72fc7b25a160b",
+      "pts": 3000
+    },
+    {
+      "name": "h264-bframes-decode-order-1-I",
+      "codec": "h264",
+      "payload_format": "annexb",
+      "payload_hex": "0000000109f000000001658884000003017f3c91",
+      "digest_hex": "a098bc4893eac6f642a506f41c1b5694b9aed3aadad59bd4e2626c49b34292d9",
+      "pts": 0
+    },
+    {
+      "name": "h264-bframes-decode-order-2-P",
+      "codec": "h264",
+      "payload_format": "annexb",
+      "payload_hex": "0000000109f000000001419a246c410f",
+      "digest_hex": "2d727b1b91d76b014c1257de7920c4c2814d9018fab56327ea66a0cfd09534e3",
+      "pts": 6000
+    },
+    {
+      "name": "h264-bframes-decode-order-3-B",
+      "codec": "h264",
+      "payload_format": "annexb",
+      "payload_hex": "0000000109f000000001019e42790d58",
+      "digest_hex": "6986c2a00224c44054f573b94fe7e61fba962a2adee3cece001ea562d3fa9056",
+      "pts": 3000
+    },
+    {
+      "name": "h264-parameter-sets-only",
+      "codec": "h264",
+      "payload_format": "annexb",
+      "payload_hex": "000000016764001facd940500000000168ebe3cb22c0000000010605041122334480",
+      "digest_hex": null,
+      "note": "No VCL NAL unit: no digest entry."
+    },
+    {
+      "name": "h265-annexb-idr",
+      "codec": "h265",
+      "payload_format": "annexb",
+      "payload_hex": "000000014601500000000140010c01ffff0000000142010101600000000000014401c172b4000000014e010502abcd80000000012601af0800000302409c",
+      "digest_hex": "1b63932c681b3f55276242fa4d22fb653681948000c0824516ee4edf80104ab3",
+      "pts": 0,
+      "note": "VPS, SPS, PPS, AUD and SEI are excluded."
+    },
+    {
+      "name": "h265-hvcc-idr",
+      "codec": "h265",
+      "payload_format": "hvcc",
+      "payload_hex": "0000000640010c01ffff0000000742010101600000000000054401c172b40000000a2601af0800000302409c",
+      "digest_hex": "1b63932c681b3f55276242fa4d22fb653681948000c0824516ee4edf80104ab3",
+      "pts": 0,
+      "note": "4-byte length prefixes: same digest as h265-annexb-idr."
+    },
+    {
+      "name": "h265-bframes-decode-order-1-I",
+      "codec": "h265",
+      "payload_format": "annexb",
+      "payload_hex": "000000012601af0800000302409c",
+      "digest_hex": "1b63932c681b3f55276242fa4d22fb653681948000c0824516ee4edf80104ab3",
+      "pts": 0
+    },
+    {
+      "name": "h265-bframes-decode-order-2-P",
+      "codec": "h265",
+      "payload_format": "annexb",
+      "payload_hex": "000000010201d00a6318",
+      "digest_hex": "009f526697e1f293a5101fb56b9e42dd1e711a429f0c0fe377ff90181c5191f1",
+      "pts": 6000
+    },
+    {
+      "name": "h265-bframes-decode-order-3-B",
+      "codec": "h265",
+      "payload_format": "annexb",
+      "payload_hex": "00000001460150000000010001c411072e",
+      "digest_hex": "01b64360e0bec4eecfe812eb3efd30c3255d34113835ea27f011c5685c60f8ea",
+      "pts": 3000
+    }
+  ]
+}

@@ -147,6 +147,8 @@ type Manager struct {
 	// delivered config on every Apply (falling back to cfg.LocalOtlpEndpoint,
 	// then ""). Read at spawn time so restarts pick up the current value.
 	localOtlpEndpoint string
+	// digestHub fans camera relay digests out to media-digest-feed:v1 add-ons.
+	digestHub *mediaDigestHub
 }
 
 var _ AddonManager = (*Manager)(nil)
@@ -154,8 +156,9 @@ var _ AddonManager = (*Manager)(nil)
 // NewManager creates an add-on manager with the provided configuration.
 func NewManager(cfg Config) *Manager {
 	return &Manager{
-		cfg:     applyDefaults(cfg),
-		runners: make(map[string]*runner),
+		cfg:       applyDefaults(cfg),
+		runners:   make(map[string]*runner),
+		digestHub: newMediaDigestHub(),
 	}
 }
 
@@ -251,6 +254,7 @@ func (m *Manager) SetCredentialResolver(resolver coreaddon.CredentialResolver) {
 func (m *Manager) startRunnerLocked(spec Spec) {
 	r := newRunner(spec, m.cfg)
 	r.localOtlpEndpoint = m.currentLocalOtlpEndpoint
+	r.digestHub = m.digestHub
 	m.runners[spec.ID] = r
 	ctx, cancel := context.WithCancel(context.Background())
 	r.cancel = cancel
@@ -370,6 +374,9 @@ type runner struct {
 	// metricFeed is the source-aware local metric feed opened by a metric-feed:v1
 	// add-on, or nil when no subscribed feed is active. Guarded by mu.
 	metricFeed *metricFeedLifecycle
+	// digestHub is the manager's media digest hub (nil in tests that build
+	// runners directly, which then never open a digest feed).
+	digestHub *mediaDigestHub
 }
 
 func newRunner(spec Spec, cfg Config) *runner {
@@ -647,6 +654,12 @@ func (r *runner) runOnce(ctx context.Context) error {
 					r.clearMetricFeed(lifecycle)
 				}()
 			}
+		}
+	}
+
+	if hasCapability(capabilities, coreaddon.CapabilityMediaDigestFeedV1) {
+		if digestClient, ok := ac.(coreaddon.MediaDigestClient); ok {
+			defer r.startMediaDigestFeed(telemetryCtx, digestClient)()
 		}
 	}
 

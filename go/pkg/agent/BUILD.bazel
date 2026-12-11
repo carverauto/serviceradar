@@ -116,6 +116,7 @@ go_library(
         "bumblebee_convert.go",
         "bumblebee_spool_service.go",
         "camera_relay.go",
+        "camera_relay_digest.go",
         "camera_relay_control.go",
         "camera_relay_failure.go",
         "camera_relay_rtsp.go",
@@ -405,6 +406,7 @@ go_test(
         "banner_grab_handler_test.go",
         "bumblebee_config_test.go",
         "bumblebee_spool_service_test.go",
+        "camera_relay_digest_test.go",
         "camera_relay_rtsp_test.go",
         "camera_relay_source_failure_test.go",
         "camera_relay_source_resolver_test.go",
@@ -521,6 +523,7 @@ go_test(
     ],
     data = [
         "testdata/camera_stream_plugin.wasm",
+        "testdata/media_digest/vectors.json",
         ":addonconfig_contract_fixtures",
         "//addons/bumblebee-scan:bumblebee_scan_runtime_config",
         "//addons/bumblebee-scan:bumblebee_scan_systemd_units",

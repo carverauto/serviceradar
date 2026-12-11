@@ -28,6 +28,7 @@ import (
 
 	"github.com/carverauto/serviceradar/go/pkg/logger"
 	"github.com/carverauto/serviceradar/proto"
+	addonpb "github.com/carverauto/serviceradar/proto/agent/addon/v1"
 	"github.com/google/uuid"
 )
 
@@ -176,6 +177,9 @@ type cameraRelayManager struct {
 	sourceResolver      func(context.Context, cameraRelaySourceResolver) (string, error)
 	logger              logger.Logger
 	uploadBatchSize     int
+	// digests receives the sr-au-v1 digest of every relayed access unit while
+	// an add-on subscribes to the media digest feed. Nil disables the hook.
+	digests cameraRelayDigestSink
 }
 
 func newCameraRelayManager(gateway cameraRelayGateway, log logger.Logger) *cameraRelayManager {
@@ -367,6 +371,9 @@ func (m *cameraRelayManager) runSession(
 		m.closeUpstream(spec, handle, closeReason, sourceFailure)
 	}()
 
+	m.publishRelaySessionDigest(spec, addonpb.MediaDigestEntryKind_MEDIA_DIGEST_ENTRY_KIND_SESSION_START)
+	defer m.publishRelaySessionDigest(spec, addonpb.MediaDigestEntryKind_MEDIA_DIGEST_ENTRY_KIND_SESSION_STOP)
+
 	batch := make([]*proto.MediaChunk, 0, m.batchSize())
 	var (
 		lastSequence uint64
@@ -425,6 +432,7 @@ func (m *cameraRelayManager) runSession(
 		chunk, err := stream.Recv(ctx)
 		switch {
 		case err == nil:
+			m.publishAccessUnitDigest(spec, chunk)
 			batch = append(batch, buildMediaChunk(spec, chunk))
 			if chunk.IsFinal || len(batch) >= m.batchSize() {
 				if err := flush(); err != nil {
