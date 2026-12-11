@@ -814,6 +814,12 @@ case "$cmd" in
     exit 0
     ;;
   show)
+    if [ "${2:-}" = "--property=Unit" ]; then
+      timer="${4:-}"
+      target=$(cat "${SYSTEMCTL_UNIT_DIR:-/nonexistent}/$timer" "${SYSTEMCTL_UNIT_DIR:-/nonexistent}/$timer.d/"*.conf 2>/dev/null | sed -n 's/^Unit=//p' | head -n 1)
+      printf '%s\n' "${target:-${timer%.timer}.service}"
+      exit 0
+    fi
     printf 'ActiveState=active\nSubState=running\nResult=success\n'
     exit 0
     ;;

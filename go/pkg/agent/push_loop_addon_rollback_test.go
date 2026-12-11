@@ -620,28 +620,47 @@ func TestRefusedFirstInstallTracksNoUnits(t *testing.T) {
 
 // A refused install whose record cannot be restored is not reported as a
 // permanent refusal: the candidate's units stay tracked and the transition is
-// retried.
+// retried. Once the record can be written, a second refusal records only the
+// units installed on the host, not the candidate's.
 func TestRefusedInstallRetriesUnwrittenInventory(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("directory permissions do not bind root")
 	}
 	runtimeRoot := stageRefInstallation(t, refServiceUnit)
-	addonDir := filepath.Join(resolveAddonArtifactRoot(runtimeRoot), "ref")
+	root := resolveAddonArtifactRoot(runtimeRoot)
+	addonDir := filepath.Join(root, "ref")
 	pl := newSystemdAddonPushLoop(t)
+	readOnly := true
 	refuse := func(context.Context, AddonSystemdInstallRequest) error {
-		if err := os.Chmod(addonDir, 0o555); err != nil {
-			t.Fatal(err)
+		if readOnly {
+			if err := os.Chmod(addonDir, 0o555); err != nil {
+				t.Fatal(err)
+			}
 		}
 		return ErrAgentUpdaterPermanentRefusal
 	}
 	t.Cleanup(func() { _ = os.Chmod(addonDir, 0o755) })
-	err := pl.reconcileStagedSystemdUnits(context.Background(), &proto.AddonAssignmentConfig{AddonId: "ref", Version: "1.0.0"},
-		addonSupervisionSystemdService, runtimeRoot, "", refuse)
+	assignment := &proto.AddonAssignmentConfig{AddonId: "ref", Version: "1.0.0"}
+	err := pl.reconcileStagedSystemdUnits(context.Background(), assignment, addonSupervisionSystemdService, runtimeRoot, "", refuse)
 	if err == nil || IsPermanentAddonInstallError(err) {
 		t.Fatalf("reconcile = %v, want a retryable error", err)
 	}
 	if units := pl.systemdAddonUnits("ref"); !slices.Equal(units, []string{refServiceUnit}) {
 		t.Fatalf("units tracked = %v, want the candidate's kept until the record is restored", units)
+	}
+
+	if err := os.Chmod(addonDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	readOnly = false
+	if err := pl.reconcileStagedSystemdUnits(context.Background(), assignment, addonSupervisionSystemdService, runtimeRoot, "", refuse); !errors.Is(err, ErrAgentUpdaterPermanentRefusal) {
+		t.Fatalf("retried reconcile = %v, want the refusal", err)
+	}
+	if units := pl.systemdAddonUnits("ref"); len(units) != 0 {
+		t.Fatalf("units tracked after the retried refusal = %v, want none", units)
+	}
+	if recorded, err := readAddonInstalledUnits(root, "ref"); err != nil || len(recorded) != 0 {
+		t.Fatalf("recorded units after the retried refusal = %v (%v), want none", recorded, err)
 	}
 }
 

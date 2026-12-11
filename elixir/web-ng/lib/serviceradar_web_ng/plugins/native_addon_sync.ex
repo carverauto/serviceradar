@@ -33,6 +33,7 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonSync do
   alias ServiceRadar.Plugins.LatestApprovedPluginPackage
   alias ServiceRadar.Plugins.NativeAddonArtifactMirror
   alias ServiceRadar.Plugins.RetiredNativeAddons
+  alias ServiceRadar.Repo
   alias ServiceRadarWebNG.Plugins.AddonFleet
   alias ServiceRadarWebNG.Plugins.NativeAddonImporter
 
@@ -451,7 +452,9 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonSync do
   # Approval by add-on ID covers new builds, not wider device access: a build
   # may declare only devices the newest other approved package of the add-on
   # declared, and none when there is no such package.
-  defp devices_within_latest_approved?(%AddonPackage{id: id, addon_id: addon_id} = package) do
+  @doc false
+  @spec devices_within_latest_approved?(AddonPackage.t()) :: boolean()
+  def devices_within_latest_approved?(%AddonPackage{id: id, addon_id: addon_id} = package) do
     approved_requires =
       AddonPackage
       |> Ash.Query.for_read(:approved)
@@ -483,28 +486,36 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonSync do
     |> Ash.update()
   end
 
+  # Approval and revocation commit together, so no reader sees the repaired
+  # package approved.
   defp restore_revoked(%AddonPackage{} = package) do
     actor = SystemActor.system(:native_addon_sync)
 
-    with {:ok, approved} <-
-           package
-           |> Ash.Changeset.for_update(
-             :approve,
-             %{
-               approved_capabilities: package.capabilities || [],
-               approved_by: "system:native_addon_sync_review_restore"
-             },
-             actor: actor
-           )
-           |> Ash.update() do
-      approved
-      |> Ash.Changeset.for_update(
-        :revoke,
-        %{denied_reason: "Preserved after verified first-party package repair"},
-        actor: actor
-      )
-      |> Ash.update()
-    end
+    Repo.transaction(fn ->
+      with {:ok, approved} <-
+             package
+             |> Ash.Changeset.for_update(
+               :approve,
+               %{
+                 approved_capabilities: package.capabilities || [],
+                 approved_by: "system:native_addon_sync_review_restore"
+               },
+               actor: actor
+             )
+             |> Ash.update(),
+           {:ok, revoked} <-
+             approved
+             |> Ash.Changeset.for_update(
+               :revoke,
+               %{denied_reason: "Preserved after verified first-party package repair"},
+               actor: actor
+             )
+             |> Ash.update() do
+        revoked
+      else
+        {:error, error} -> Repo.rollback(error)
+      end
+    end)
   end
 
   defp reusable_package?(%AddonPackage{} = package, addon) do

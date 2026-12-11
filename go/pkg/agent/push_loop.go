@@ -337,7 +337,7 @@ func NewPushLoop(server *Server, gateway *agentgateway.GatewayClient, interval t
 		remoteConsoleManager:           remoteConsoleManager,
 		readSystemdUnitStatus:          readSystemdUnitStatusDefault,
 		hostNetworkVisibilitySupported: runtimeSupportsHostNetworkVisibility,
-		uninstallSystemdAddonUnits:     uninstallAddonSystemdUnitsViaUpdater,
+		uninstallSystemdAddonUnits:     systemdAddonUninstaller,
 		hostInventory:                  defaultHostInventory,
 		hostTLSFingerprints:            defaultHostTLSFingerprints,
 	}

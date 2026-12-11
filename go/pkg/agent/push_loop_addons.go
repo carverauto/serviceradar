@@ -33,6 +33,15 @@ import (
 	"github.com/carverauto/serviceradar/proto"
 )
 
+// The push loop stages add-ons under the default runtime root and changes
+// systemd units only through the root-owned updater.
+var (
+	pushLoopAddonRuntimeRoot                = ""
+	systemdAddonInstaller    installUnitsFn = installStagedAddonSystemdUnitsViaUpdater
+	systemdAddonUninstaller                 = uninstallAddonSystemdUnitsViaUpdater
+	pushLoopSystemdUnitDir                  = defaultSystemdUnitDir
+)
+
 // addonCapabilities returns the capability identifiers advertised by add-ons that
 // are currently running, so the control plane can reconcile active add-ons. It
 // never includes addon_devices: only the agent-updater probe reports that.
@@ -160,7 +169,7 @@ func (p *PushLoop) stageAndCapability(ctx context.Context, a *proto.AddonAssignm
 	// signature) is applied to the fetched bytes regardless of which path produced them.
 	httpClient := p.gatewayAddonHTTPClient(a)
 
-	root := resolveAddonArtifactRoot("")
+	root := resolveAddonArtifactRoot(pushLoopAddonRuntimeRoot)
 	resolved, err := stageAddonArtifactWithClient(ctx, store, httpClient, root, a, embeddedReleaseSigningPublicKey())
 	if err != nil {
 		return "", err
@@ -368,7 +377,7 @@ func (p *PushLoop) applyEffectiveAddonAssignmentsWithActivationBlocks(
 	// restart can still uninstall the units of an add-on that is later disabled/removed
 	// (the in-memory map is otherwise empty after a restart). An add-on whose units
 	// cannot be established is held, and the rehydration retried, until they can.
-	unitFailures, err := p.rehydrateSystemdAddonsFromRoot(resolveAddonArtifactRoot(""))
+	unitFailures, err := p.rehydrateSystemdAddonsFromRoot(resolveAddonArtifactRoot(pushLoopAddonRuntimeRoot))
 	if err != nil {
 		return addonDeliveryTransientFailure, fmt.Errorf("establish installed systemd add-on units: %w", err)
 	}
@@ -494,7 +503,7 @@ func (p *PushLoop) applyEffectiveAddonAssignmentsWithActivationBlocks(
 	// Uninstall systemd units for add-ons that are no longer desired (disabled/removed).
 	// A teardown that is not confirmed, like units that cannot be established, keeps
 	// the configuration unacknowledged so it is retried.
-	teardownFailures := p.reconcileSystemdAddons(ctx, desiredSystemd, "")
+	teardownFailures := p.reconcileSystemdAddons(ctx, desiredSystemd, pushLoopAddonRuntimeRoot)
 	for id, reason := range unitFailures {
 		teardownFailures = addAddonFailureReason(teardownFailures, id, reason)
 	}
@@ -782,10 +791,10 @@ func (p *PushLoop) applySystemdAddon(
 		delivery,
 		supervision,
 		now,
-		"",
+		pushLoopAddonRuntimeRoot,
 		p.systemdAddonRuntimeReady,
 		p.deliverAddonArtifact,
-		installStagedAddonSystemdUnitsViaUpdater,
+		systemdAddonInstaller,
 	)
 }
 
@@ -1148,11 +1157,6 @@ func (p *PushLoop) reconcileStagedSystemdUnits(
 	sort.Strings(before)
 	inventory := append(append([]string(nil), before...), stringsNotIn(units, before)...)
 	sort.Strings(inventory)
-	if err := writeAddonInstalledUnits(root, a.GetAddonId(), inventory); err != nil {
-		rollback("could not record the systemd units to install; not applied", err)
-		return err
-	}
-	p.rememberSystemdAddon(a.GetAddonId(), inventory)
 
 	recordDirs := []string{versionDir}
 	if priorTarget != "" {
@@ -1164,10 +1168,16 @@ func (p *PushLoop) reconcileStagedSystemdUnits(
 			return fmt.Errorf("clear addon systemd activation metadata: %w", err)
 		}
 	}
+	if err := writeAddonInstalledUnits(root, a.GetAddonId(), inventory); err != nil {
+		rollback("could not record the systemd units to install; not applied", err)
+		return err
+	}
+	p.rememberSystemdAddon(a.GetAddonId(), inventory)
+
 	if err := install(ctx, req); err != nil {
 		rollback("failed to install systemd add-on units; rolled back", err)
 		if IsPermanentAddonInstallError(err) {
-			if restoreErr := p.restoreSystemdAddonInventory(root, a.GetAddonId(), before); restoreErr != nil {
+			if restoreErr := p.restoreSystemdAddonInventory(root, a.GetAddonId(), unitsInstalledOnHost(inventory)); restoreErr != nil {
 				return restoreErr
 			}
 		}
@@ -1223,8 +1233,21 @@ func (p *PushLoop) reconcileStagedSystemdUnits(
 	return nil
 }
 
-// restoreSystemdAddonInventory returns the installed-unit record to what it was
-// before an install the updater refused without changing the host.
+// unitsInstalledOnHost keeps the units whose unit file is installed, or whose
+// absence cannot be established.
+func unitsInstalledOnHost(units []string) []string {
+	var installed []string
+	for _, unit := range units {
+		if _, err := os.Lstat(filepath.Join(pushLoopSystemdUnitDir, unit)); errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		installed = append(installed, unit)
+	}
+	return installed
+}
+
+// restoreSystemdAddonInventory returns the installed-unit record to the units
+// installed on the host after an install the updater refused without changing it.
 // Until the record is written the wider inventory stays tracked and the error
 // is returned, so the transition is retried.
 func (p *PushLoop) restoreSystemdAddonInventory(root, id string, units []string) error {
@@ -1261,7 +1284,7 @@ func (p *PushLoop) uninstallSystemdUnits(ctx context.Context, units []string) er
 	if p.uninstallSystemdAddonUnits != nil {
 		return p.uninstallSystemdAddonUnits(ctx, units)
 	}
-	return uninstallAddonSystemdUnitsViaUpdater(ctx, units)
+	return systemdAddonUninstaller(ctx, units)
 }
 
 // systemdAddonUnits returns the unit names currently tracked as installed for an add-on.

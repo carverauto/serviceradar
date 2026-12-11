@@ -159,9 +159,21 @@ Implementation details:
   has explicitly approved its devices, so manual selection is not bound by the baseline; a retry
   of a failed rollout is. Approval by add-on ID (`autoApproveAddonIds`) does not cover device
   expansion: a listed build is approved automatically only when its devices are within those of
-  the newest other approved package of that add-on, and stays pending otherwise.
+  the newest other approved package of that add-on, and stays pending otherwise; such a pending
+  build does not make the release sync again until that baseline would approve it. The review
+  screen shows the requested devices beside the approval controls, and an approval applies only
+  to the revision the reviewer saw: a package changed since it was displayed is refused. A
+  revoked package repaired in place is approved and revoked again in one transaction, so no
+  reader ever sees it approved. A manual assignment counts an agent as compatible only when it
+  reports the capabilities the package requires, including `addon_devices` for a package that
+  declares devices.
 - A timer that names more than one `Unit=` is refused at preflight: systemd triggers only the
-  first, so a later one must never receive the add-on's grants.
+  first, so a later one must never receive the add-on's grants. After installing the units the
+  updater also asks systemd which unit the timer starts, with every drop-in already on the host
+  loaded, and refuses the install permanently unless it is the bundled service it would grant.
+- An install the updater refuses permanently records as installed only the add-on's units whose
+  unit file is present on the host, so a candidate's units recorded before the refusal never
+  outlive it, even when an earlier attempt could not restore the record.
 - Refusals are permanent install errors: the agent records them and does not retry until the
   assignment changes. A recorded refusal is cleared when the assignment is disabled or corrected
   to a compiled-in capability, so the agent stops reporting it.

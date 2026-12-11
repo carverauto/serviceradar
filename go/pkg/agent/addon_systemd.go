@@ -97,6 +97,9 @@ var (
 	// ErrAddonSystemdEnableNotListed is returned when the unit to enable is not part of
 	// the installed unit set.
 	ErrAddonSystemdEnableNotListed = errors.New("systemd enable unit is not in the installed unit set")
+	// ErrAddonSystemdTimerTargetMismatch is returned when systemd would start a
+	// different unit from a timer than the bundled service it is granted for.
+	ErrAddonSystemdTimerTargetMismatch = errors.New("systemd timer starts a different unit than its bundled service")
 	// ErrAddonUnitNameUnsafe is returned when a unit file name is not a safe single path
 	// segment ending in .service or .timer.
 	ErrAddonUnitNameUnsafe = errors.New("addon systemd unit name is invalid")
@@ -166,6 +169,7 @@ func IsPermanentAddonInstallError(err error) bool {
 		errors.Is(err, ErrAddonSystemdNoUnits),
 		errors.Is(err, ErrAddonSystemdNoUnitsDiscovered),
 		errors.Is(err, ErrAddonSystemdEnableNotListed),
+		errors.Is(err, ErrAddonSystemdTimerTargetMismatch),
 		errors.Is(err, ErrAddonSystemdPrimaryAmbiguous),
 		errors.Is(err, ErrAddonSystemdSupervisionUnknown),
 		errors.Is(err, ErrAddonSystemdTimerRequiresTimer),
@@ -686,6 +690,13 @@ func (h systemHost) commitPrivilegedUnitInstall(ctx context.Context, req AddonSy
 		}
 	}
 
+	if timerService != "" {
+		if err := h.confirmTimerTarget(ctx, enable, timerService); err != nil {
+			cleanup()
+			return err
+		}
+	}
+
 	snapshotted := map[string]bool{}
 	snapshotUnitDropIns := func(unit string) error {
 		if snapshotted[unit] {
@@ -736,6 +747,23 @@ func (h systemHost) commitPrivilegedUnitInstall(ctx context.Context, req AddonSy
 			}
 			return err
 		}
+	}
+	return nil
+}
+
+// confirmTimerTarget asks systemd, after loading the installed timer with every
+// drop-in, which unit it starts, and refuses anything but the bundled service
+// that receives the timer's grants and immediate run.
+func (h systemHost) confirmTimerTarget(ctx context.Context, timer, service string) error {
+	if err := h.runSystemctl(ctx, "daemon-reload"); err != nil {
+		return err
+	}
+	out, err := exec.CommandContext(ctx, h.systemctlPath, "show", "--property=Unit", "--value", timer).Output()
+	if err != nil {
+		return fmt.Errorf("query timer %s target: %w", timer, err)
+	}
+	if got := strings.TrimSpace(string(out)); got != service {
+		return fmt.Errorf("%w: %s starts %q, not %q", ErrAddonSystemdTimerTargetMismatch, timer, got, service)
 	}
 	return nil
 }

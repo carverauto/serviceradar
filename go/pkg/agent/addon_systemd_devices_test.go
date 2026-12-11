@@ -54,6 +54,7 @@ func newDeviceInstallFixture(t *testing.T, groups ...string) deviceInstallFixtur
 	}
 	host := fixtureSystemHost(unitDir)
 	host.systemctlPath = installMockSystemctl(t, t.TempDir())
+	t.Setenv("SYSTEMCTL_UNIT_DIR", unitDir)
 	host.groupExists = func(name string) (bool, error) {
 		return slices.Contains(groups, name), nil
 	}
@@ -221,6 +222,37 @@ func TestInstallAddonSystemdUnitsGrantsTimerDevicesToItsService(t *testing.T) {
 	}
 	if got := fixture.unitDeviceDirectives(t, "serviceradar-ref.timer"); got != nil {
 		t.Fatalf("timer got a device drop-in: %v", got)
+	}
+}
+
+// The grant follows the unit systemd actually starts: when a drop-in already
+// on the host points the timer at another bundled service, the install is
+// refused rather than granting the service the bundle names.
+func TestTimerRetargetedOnTheHostIsRefused(t *testing.T) {
+	fixture := newDeviceInstallFixture(t, "tss")
+	override := filepath.Join(fixture.unitDir, "serviceradar-ref.timer.d")
+	if err := os.MkdirAll(override, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(override, "override.conf"), []byte("[Timer]\nUnit=serviceradar-ref-other.service\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	units := map[string][]byte{
+		"serviceradar-ref.timer":         []byte("[Timer]\nOnCalendar=hourly\n"),
+		"serviceradar-ref.service":       []byte("[Service]\nType=oneshot\nExecStart=/bin/true\n"),
+		"serviceradar-ref-other.service": []byte("[Service]\nType=oneshot\nExecStart=/bin/true\n"),
+	}
+	err := fixture.installBundle(t, "1.0.0", units, "serviceradar-ref.timer", []string{testTPMDevice})
+	if !errors.Is(err, ErrAddonSystemdTimerTargetMismatch) || !IsPermanentAddonInstallError(err) {
+		t.Fatalf("install = %v, want a permanent timer-target refusal", err)
+	}
+	for unit := range units {
+		if got := fixture.unitDeviceDirectives(t, unit); got != nil {
+			t.Fatalf("%s was granted devices: %v", unit, got)
+		}
+		if _, err := os.Stat(filepath.Join(fixture.unitDir, unit)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s left installed after the refusal: %v", unit, err)
+		}
 	}
 }
 
