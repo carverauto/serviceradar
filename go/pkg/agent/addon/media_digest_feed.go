@@ -220,23 +220,24 @@ func (f *mediaDigestFeed) flushGapsLocked() {
 
 // takeBatch removes up to one frame of entries: loss GAPs first, then the
 // prefix, then the queue. It moves pending GAPs into the queue room it freed,
-// and returns nil when there is nothing to send.
-func (f *mediaDigestFeed) takeBatch() []*addonpb.MediaDigestEntry {
+// and returns nil when there is nothing to send. lossGaps is how many leading
+// entries of the batch were drawn from the loss counters.
+func (f *mediaDigestFeed) takeBatch() (batch []*addonpb.MediaDigestEntry, lossGaps int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	var batch []*addonpb.MediaDigestEntry
 	if f.lostOverflow > 0 {
 		batch = append(batch, (mediaDigestStreamKey{}).gap(f.lostOverflow))
 		f.lostOverflow = 0
 	}
 	for key, n := range f.lost {
 		if len(batch) >= mediaDigestMaxEntriesPerFrame {
-			return batch
+			return batch, len(batch)
 		}
 		batch = append(batch, key.gap(n))
 		delete(f.lost, key)
 	}
+	lossGaps = len(batch)
 
 	n := min(len(f.prefix), mediaDigestMaxEntriesPerFrame-len(batch))
 	batch = append(batch, f.prefix[:n]...)
@@ -249,28 +250,28 @@ func (f *mediaDigestFeed) takeBatch() []*addonpb.MediaDigestEntry {
 	clear(f.queue[rest:])
 	f.queue = f.queue[:rest]
 	f.flushGapsLocked()
-	return batch
+	return batch, lossGaps
 }
 
-// requeue records what a stream or process ended without delivering: the
-// entries of every unacked frame become loss counts, and so do the leading
-// GAPs of the batch never handed off, which takeBatch would send first anyway.
-// The rest of that batch goes back to the head of the prefix. A frame the
-// add-on received but did not ack is reported as lost, so a GAP may
-// over-count but never under-counts. Since the prefix only grows from a batch
-// that drained it, it never holds more than one frame.
-func (f *mediaDigestFeed) requeue(inFlight []mediaDigestInFlight, unsent []*addonpb.MediaDigestEntry) {
+// requeue records what a stream or process ended without delivering. The
+// first lossGaps entries of the batch never handed off were drawn from the
+// loss counters and return to them; the entries of every unacked frame become
+// loss counts too. The rest of that batch keeps its entries and order at the
+// head of the prefix. A frame the add-on received but did not ack is reported
+// as lost, so a GAP may over-count but never under-counts. Since the prefix
+// only grows from a batch that drained it, it never holds more than one frame.
+func (f *mediaDigestFeed) requeue(inFlight []mediaDigestInFlight, unsent []*addonpb.MediaDigestEntry, lossGaps int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
+	for _, gap := range unsent[:lossGaps] {
+		countDrop(f.lost, &f.lostOverflow, mediaDigestKey(gap), gap.GetDroppedCount())
+	}
+	unsent = unsent[lossGaps:]
 	for _, frame := range inFlight {
 		for key, n := range frame.entries {
 			countDrop(f.lost, &f.lostOverflow, key, n)
 		}
-	}
-	for len(unsent) > 0 && unsent[0].GetKind() == addonpb.MediaDigestEntryKind_MEDIA_DIGEST_ENTRY_KIND_GAP {
-		countDrop(f.lost, &f.lostOverflow, mediaDigestKey(unsent[0]), unsent[0].GetDroppedCount())
-		unsent = unsent[1:]
 	}
 	if len(unsent) > 0 {
 		f.prefix = append(append([]*addonpb.MediaDigestEntry(nil), unsent...), f.prefix...)

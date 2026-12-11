@@ -18,6 +18,7 @@ package addon
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -134,21 +135,23 @@ func TestMediaDigestFeedIgnoresAnAckForAFrameStillBeingHandedOff(t *testing.T) {
 // TestMediaDigestFeedReconnectWithAFullQueueKeepsTheQueueBound fills the
 // unacked window with one-entry frames, lets the pump hold one more entry it
 // cannot send, fills the 4-entry queue and drops one entry beyond it, then
-// breaks the stream. The queue must still hold at most its 4 entries, and the
-// next stream must carry, in order: a GAP of 16 for the unacked frames, the
+// breaks the stream. While the replacement stream is held open, before the
+// pump can drain anything, the queue must hold at most its 4 entries and the
+// retained batch at most one frame. The next stream must then carry, in order: a GAP of 16 for the unacked frames, the
 // held entry, the 4 queued entries, then a GAP of 1 for the queue drop.
 func TestMediaDigestFeedReconnectWithAFullQueueKeepsTheQueueBound(t *testing.T) {
 	const (
 		window = 16
 		depth  = 4
 	)
-	client := &reconnectingDigestClient{streams: make(chan *stallableDigestClient)}
+	client := &reconnectingDigestClient{streams: make(chan *stallableDigestClient), release: make(chan struct{}, 1)}
 	feed := newMediaDigestFeed("example-addon", zerolog.Nop(), time.Millisecond, time.Millisecond, depth)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	go feed.run(ctx, client)
 
 	first := nextDigestStream(ctx, t, client, "first stream")
+	client.release <- struct{}{}
 	for pts := int64(1); pts <= window; pts++ {
 		feed.publish(accessUnit("camera-01", pts))
 		select {
@@ -171,9 +174,14 @@ func TestMediaDigestFeedReconnectWithAFullQueueKeepsTheQueueBound(t *testing.T) 
 	close(first.acks)
 
 	second := nextDigestStream(ctx, t, client, "stream after reconnect")
-	if got := queuedLen(feed); got > depth {
-		t.Fatalf("queue holds %d entries after reconnect, bound is %d", got, depth)
+	feed.mu.Lock()
+	queued, retained := len(feed.queue), len(feed.prefix)
+	feed.mu.Unlock()
+	if queued > depth || retained > mediaDigestMaxEntriesPerFrame {
+		t.Fatalf("after reconnect the queue holds %d entries (bound %d) and the retained batch %d (bound %d)",
+			queued, depth, retained, mediaDigestMaxEntriesPerFrame)
 	}
+	client.release <- struct{}{}
 	type want struct {
 		gap     uint64
 		pts     int64
@@ -268,5 +276,72 @@ func TestMediaDigestFeedReportsAPreviousProcessesLostSessionStop(t *testing.T) {
 	r.discardMediaDigestFeed()
 	if hub.active() {
 		t.Fatal("feed still subscribed after the runner discarded it")
+	}
+}
+
+// TestMediaDigestFeedReconnectKeepsTheIdentityOfAnUnsentGap hands the add-on
+// one frame covering 256 cameras, with a 257th camera's drop queued behind it
+// as a named GAP that the pump takes but cannot hand off, then breaks the
+// stream. The 256 unacked cameras fill the loss counters, yet the unsent GAP
+// was never part of them: the next stream must deliver it after the 256 loss
+// GAPs, still naming its camera, with no anonymous GAP anywhere.
+func TestMediaDigestFeedReconnectKeepsTheIdentityOfAnUnsentGap(t *testing.T) {
+	const cameras = 256
+	client := &reconnectingDigestClient{streams: make(chan *stallableDigestClient)}
+	feed := newMediaDigestFeed("example-addon", zerolog.Nop(), time.Millisecond, time.Millisecond, cameras)
+	for i := range cameras {
+		feed.publish(accessUnit(fmt.Sprintf("camera-%03d", i), 1))
+	}
+	feed.publish(accessUnit("camera-late", 1))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	go feed.run(ctx, client)
+
+	first := nextDigestStream(ctx, t, client, "first stream")
+	select {
+	case frame := <-first.frames:
+		if len(frame.GetEntries()) != cameras {
+			t.Fatalf("first frame carries %d entries, want %d", len(frame.GetEntries()), cameras)
+		}
+	case <-ctx.Done():
+		t.Fatal("first frame never sent")
+	}
+	for queuedLen(feed) != 0 {
+		select {
+		case <-ctx.Done():
+			t.Fatal("pump never took camera-late's GAP")
+		case <-time.After(time.Millisecond):
+		}
+	}
+	close(first.acks)
+
+	second := nextDigestStream(ctx, t, client, "stream after reconnect")
+	lossGaps := 0
+	for {
+		var frame *addonpb.MediaDigestFrame
+		select {
+		case frame = <-second.frames:
+		case <-ctx.Done():
+			t.Fatalf("camera-late's GAP never arrived (%d loss GAPs seen)", lossGaps)
+		}
+		for _, entry := range frame.GetEntries() {
+			if entry.GetKind() != addonpb.MediaDigestEntryKind_MEDIA_DIGEST_ENTRY_KIND_GAP ||
+				entry.GetCameraSourceId() == "" || entry.GetDroppedCount() != 1 {
+				t.Fatalf("got %v, want only named GAPs of 1", entry)
+			}
+			if entry.GetCameraSourceId() == "camera-late" {
+				if lossGaps != cameras {
+					t.Fatalf("camera-late's GAP arrived after %d loss GAPs, want %d", lossGaps, cameras)
+				}
+				return
+			}
+			lossGaps++
+		}
+		select {
+		case second.acks <- frame.GetFrameId():
+		case <-ctx.Done():
+			t.Fatalf("ack of frame %d after reconnect was never read", frame.GetFrameId())
+		}
 	}
 }

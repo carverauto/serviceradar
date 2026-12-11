@@ -166,7 +166,7 @@ func TestMediaDigestFeedBoundsDropCountsAndKeepsTheTotalExact(t *testing.T) {
 
 	var total, overflow uint64
 	perStream := map[string]uint64{}
-	for batch := feed.takeBatch(); batch != nil; batch = feed.takeBatch() {
+	for batch, _ := feed.takeBatch(); batch != nil; batch, _ = feed.takeBatch() {
 		for _, entry := range batch {
 			if entry.GetKind() != addonpb.MediaDigestEntryKind_MEDIA_DIGEST_ENTRY_KIND_GAP {
 				t.Fatalf("unexpected entry kind %v", entry.GetKind())
@@ -191,6 +191,9 @@ func TestMediaDigestFeedBoundsDropCountsAndKeepsTheTotalExact(t *testing.T) {
 // call, so a test can close one stream's acks and watch the feed reconnect.
 type reconnectingDigestClient struct {
 	streams chan *stallableDigestClient
+	// release, when set, holds each StreamMediaDigests call open after the
+	// stream is handed to the test, until the test closes it.
+	release chan struct{}
 }
 
 func (c *reconnectingDigestClient) StreamMediaDigests(ctx context.Context) (chan<- *addonpb.MediaDigestFrame, <-chan uint64, error) {
@@ -199,6 +202,13 @@ func (c *reconnectingDigestClient) StreamMediaDigests(ctx context.Context) (chan
 	case c.streams <- stream:
 	case <-ctx.Done():
 		return nil, nil, ctx.Err()
+	}
+	if c.release != nil {
+		select {
+		case <-c.release:
+		case <-ctx.Done():
+			return nil, nil, ctx.Err()
+		}
 	}
 	return stream.frames, stream.acks, nil
 }
@@ -318,7 +328,7 @@ func TestMediaDigestFeedGivesTheOverflowGapTheFirstFreeSlot(t *testing.T) {
 // of depth 1, so anything else is a failure, not something to wait for.
 func takeOne(t *testing.T, feed *mediaDigestFeed, what string) *addonpb.MediaDigestEntry {
 	t.Helper()
-	batch := feed.takeBatch()
+	batch, _ := feed.takeBatch()
 	if len(batch) != 1 {
 		t.Fatalf("took %d entries; expected only %s", len(batch), what)
 	}

@@ -80,12 +80,13 @@ func newMediaDigestInFlight(frameID uint64, batch []*addonpb.MediaDigestEntry) m
 func (f *mediaDigestFeed) runStream(ctx context.Context, stream mediaDigestStream) bool {
 	var sent, acked uint64
 	var unsent []*addonpb.MediaDigestEntry
+	var unsentLossGaps int
 	var inFlight []mediaDigestInFlight
 	madeProgress := false
-	defer func() { f.requeue(inFlight, unsent) }()
+	defer func() { f.requeue(inFlight, unsent, unsentLossGaps) }()
 	for {
 		if unsent == nil {
-			unsent = f.takeBatch()
+			unsent, unsentLossGaps = f.takeBatch()
 		}
 		var frames chan<- *addonpb.MediaDigestFrame
 		var frame *addonpb.MediaDigestFrame
@@ -112,7 +113,7 @@ func (f *mediaDigestFeed) runStream(ctx context.Context, stream mediaDigestStrea
 		case frames <- frame:
 			sent = frame.GetFrameId()
 			inFlight = append(inFlight, newMediaDigestInFlight(sent, unsent))
-			unsent = nil
+			unsent, unsentLossGaps = nil, 0
 			madeProgress = true
 		}
 	}
