@@ -136,6 +136,68 @@ func (TelemetryPayloadKind) EnumDescriptor() ([]byte, []int) {
 	return file_agent_addon_v1_addon_proto_rawDescGZIP(), []int{0}
 }
 
+// MediaDigestEntryKind distinguishes the entries of a media digest feed frame.
+type MediaDigestEntryKind int32
+
+const (
+	MediaDigestEntryKind_MEDIA_DIGEST_ENTRY_KIND_UNSPECIFIED MediaDigestEntryKind = 0
+	// ACCESS_UNIT carries the sr-au-v1 digest of one relayed access unit in pts,
+	// codec and digest.
+	MediaDigestEntryKind_MEDIA_DIGEST_ENTRY_KIND_ACCESS_UNIT MediaDigestEntryKind = 1
+	// GAP reports dropped_count digest entries the agent dropped for this stream
+	// because the add-on fell behind the feed bound.
+	MediaDigestEntryKind_MEDIA_DIGEST_ENTRY_KIND_GAP MediaDigestEntryKind = 2
+	// SESSION_START and SESSION_STOP mark relay session boundaries, so a consumer
+	// can tell a stream ending from a stream being lost.
+	MediaDigestEntryKind_MEDIA_DIGEST_ENTRY_KIND_SESSION_START MediaDigestEntryKind = 3
+	MediaDigestEntryKind_MEDIA_DIGEST_ENTRY_KIND_SESSION_STOP  MediaDigestEntryKind = 4
+)
+
+// Enum value maps for MediaDigestEntryKind.
+var (
+	MediaDigestEntryKind_name = map[int32]string{
+		0: "MEDIA_DIGEST_ENTRY_KIND_UNSPECIFIED",
+		1: "MEDIA_DIGEST_ENTRY_KIND_ACCESS_UNIT",
+		2: "MEDIA_DIGEST_ENTRY_KIND_GAP",
+		3: "MEDIA_DIGEST_ENTRY_KIND_SESSION_START",
+		4: "MEDIA_DIGEST_ENTRY_KIND_SESSION_STOP",
+	}
+	MediaDigestEntryKind_value = map[string]int32{
+		"MEDIA_DIGEST_ENTRY_KIND_UNSPECIFIED":   0,
+		"MEDIA_DIGEST_ENTRY_KIND_ACCESS_UNIT":   1,
+		"MEDIA_DIGEST_ENTRY_KIND_GAP":           2,
+		"MEDIA_DIGEST_ENTRY_KIND_SESSION_START": 3,
+		"MEDIA_DIGEST_ENTRY_KIND_SESSION_STOP":  4,
+	}
+)
+
+func (x MediaDigestEntryKind) Enum() *MediaDigestEntryKind {
+	p := new(MediaDigestEntryKind)
+	*p = x
+	return p
+}
+
+func (x MediaDigestEntryKind) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (MediaDigestEntryKind) Descriptor() protoreflect.EnumDescriptor {
+	return file_agent_addon_v1_addon_proto_enumTypes[1].Descriptor()
+}
+
+func (MediaDigestEntryKind) Type() protoreflect.EnumType {
+	return &file_agent_addon_v1_addon_proto_enumTypes[1]
+}
+
+func (x MediaDigestEntryKind) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use MediaDigestEntryKind.Descriptor instead.
+func (MediaDigestEntryKind) EnumDescriptor() ([]byte, []int) {
+	return file_agent_addon_v1_addon_proto_rawDescGZIP(), []int{1}
+}
+
 type HealthResponse_Status int32
 
 const (
@@ -172,11 +234,11 @@ func (x HealthResponse_Status) String() string {
 }
 
 func (HealthResponse_Status) Descriptor() protoreflect.EnumDescriptor {
-	return file_agent_addon_v1_addon_proto_enumTypes[1].Descriptor()
+	return file_agent_addon_v1_addon_proto_enumTypes[2].Descriptor()
 }
 
 func (HealthResponse_Status) Type() protoreflect.EnumType {
-	return &file_agent_addon_v1_addon_proto_enumTypes[1]
+	return &file_agent_addon_v1_addon_proto_enumTypes[2]
 }
 
 func (x HealthResponse_Status) Number() protoreflect.EnumNumber {
@@ -1270,9 +1332,9 @@ func (x *TelemetryBatch) GetCounters() *TelemetryCounters {
 //     TelemetryRecord's event_id so a retried primary delivery does not store a second
 //     copy of the chunk. The republish waits for a JetStream PubAck and only then
 //     returns so the ledger can commit. It emits [:serviceradar, :event_writer, :signal]
-//     with measurement count: 1 and metadata outcome: :relayed and signal :traces,
-//     :logs, :metric_points, or :metrics for traces, logs, OTLP metrics, and derived
-//     metrics only when that PubAck is not a duplicate.
+//     with measurement count: 1 and metadata outcome: :relayed and
+//     signal :traces, :logs, :metric_points, or :metrics for traces, logs, OTLP
+//     metrics, and derived metrics only when that PubAck is not a duplicate.
 //     Replays and late-fenced deliveries skip publish/3.
 //     [:serviceradar, :otlp_relay, :spool] is emitted from committed/3 only after that
 //     ledger commit, with measurements received, filtered, emitted, dropped, and
@@ -1500,6 +1562,431 @@ func (x *MetricFeedAck) GetAckedFeedId() uint64 {
 	return 0
 }
 
+type MediaDigestEntry struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	Kind            MediaDigestEntryKind   `protobuf:"varint,1,opt,name=kind,proto3,enum=serviceradar.agent.addon.v1.MediaDigestEntryKind" json:"kind,omitempty"`
+	CameraSourceId  string                 `protobuf:"bytes,2,opt,name=camera_source_id,json=cameraSourceId,proto3" json:"camera_source_id,omitempty"`
+	StreamProfileId string                 `protobuf:"bytes,3,opt,name=stream_profile_id,json=streamProfileId,proto3" json:"stream_profile_id,omitempty"`
+	RelaySessionId  string                 `protobuf:"bytes,4,opt,name=relay_session_id,json=relaySessionId,proto3" json:"relay_session_id,omitempty"`
+	// pts is the access unit's presentation timestamp, in the units of the relay's
+	// MediaChunk.pts. Set on ACCESS_UNIT entries.
+	Pts int64 `protobuf:"varint,5,opt,name=pts,proto3" json:"pts,omitempty"`
+	// codec is the relay codec name, "h264" or "h265". Set on ACCESS_UNIT entries.
+	Codec string `protobuf:"bytes,6,opt,name=codec,proto3" json:"codec,omitempty"`
+	// digest is the 32-byte sr-au-v1 SHA-256 digest. Set on ACCESS_UNIT entries.
+	Digest []byte `protobuf:"bytes,7,opt,name=digest,proto3" json:"digest,omitempty"`
+	// dropped_count is the number of entries dropped for this stream since the
+	// previous frame the add-on received. Set on GAP entries.
+	DroppedCount  uint64 `protobuf:"varint,8,opt,name=dropped_count,json=droppedCount,proto3" json:"dropped_count,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MediaDigestEntry) Reset() {
+	*x = MediaDigestEntry{}
+	mi := &file_agent_addon_v1_addon_proto_msgTypes[20]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MediaDigestEntry) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MediaDigestEntry) ProtoMessage() {}
+
+func (x *MediaDigestEntry) ProtoReflect() protoreflect.Message {
+	mi := &file_agent_addon_v1_addon_proto_msgTypes[20]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MediaDigestEntry.ProtoReflect.Descriptor instead.
+func (*MediaDigestEntry) Descriptor() ([]byte, []int) {
+	return file_agent_addon_v1_addon_proto_rawDescGZIP(), []int{20}
+}
+
+func (x *MediaDigestEntry) GetKind() MediaDigestEntryKind {
+	if x != nil {
+		return x.Kind
+	}
+	return MediaDigestEntryKind_MEDIA_DIGEST_ENTRY_KIND_UNSPECIFIED
+}
+
+func (x *MediaDigestEntry) GetCameraSourceId() string {
+	if x != nil {
+		return x.CameraSourceId
+	}
+	return ""
+}
+
+func (x *MediaDigestEntry) GetStreamProfileId() string {
+	if x != nil {
+		return x.StreamProfileId
+	}
+	return ""
+}
+
+func (x *MediaDigestEntry) GetRelaySessionId() string {
+	if x != nil {
+		return x.RelaySessionId
+	}
+	return ""
+}
+
+func (x *MediaDigestEntry) GetPts() int64 {
+	if x != nil {
+		return x.Pts
+	}
+	return 0
+}
+
+func (x *MediaDigestEntry) GetCodec() string {
+	if x != nil {
+		return x.Codec
+	}
+	return ""
+}
+
+func (x *MediaDigestEntry) GetDigest() []byte {
+	if x != nil {
+		return x.Digest
+	}
+	return nil
+}
+
+func (x *MediaDigestEntry) GetDroppedCount() uint64 {
+	if x != nil {
+		return x.DroppedCount
+	}
+	return 0
+}
+
+type MediaDigestFrame struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// frame_id increases monotonically within one StreamMediaDigests call.
+	FrameId       uint64              `protobuf:"varint,1,opt,name=frame_id,json=frameId,proto3" json:"frame_id,omitempty"`
+	Entries       []*MediaDigestEntry `protobuf:"bytes,2,rep,name=entries,proto3" json:"entries,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MediaDigestFrame) Reset() {
+	*x = MediaDigestFrame{}
+	mi := &file_agent_addon_v1_addon_proto_msgTypes[21]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MediaDigestFrame) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MediaDigestFrame) ProtoMessage() {}
+
+func (x *MediaDigestFrame) ProtoReflect() protoreflect.Message {
+	mi := &file_agent_addon_v1_addon_proto_msgTypes[21]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MediaDigestFrame.ProtoReflect.Descriptor instead.
+func (*MediaDigestFrame) Descriptor() ([]byte, []int) {
+	return file_agent_addon_v1_addon_proto_rawDescGZIP(), []int{21}
+}
+
+func (x *MediaDigestFrame) GetFrameId() uint64 {
+	if x != nil {
+		return x.FrameId
+	}
+	return 0
+}
+
+func (x *MediaDigestFrame) GetEntries() []*MediaDigestEntry {
+	if x != nil {
+		return x.Entries
+	}
+	return nil
+}
+
+type MediaDigestAck struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// acked_frame_id confirms every frame with frame_id <= this value.
+	AckedFrameId  uint64 `protobuf:"varint,1,opt,name=acked_frame_id,json=ackedFrameId,proto3" json:"acked_frame_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MediaDigestAck) Reset() {
+	*x = MediaDigestAck{}
+	mi := &file_agent_addon_v1_addon_proto_msgTypes[22]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MediaDigestAck) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MediaDigestAck) ProtoMessage() {}
+
+func (x *MediaDigestAck) ProtoReflect() protoreflect.Message {
+	mi := &file_agent_addon_v1_addon_proto_msgTypes[22]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MediaDigestAck.ProtoReflect.Descriptor instead.
+func (*MediaDigestAck) Descriptor() ([]byte, []int) {
+	return file_agent_addon_v1_addon_proto_rawDescGZIP(), []int{22}
+}
+
+func (x *MediaDigestAck) GetAckedFrameId() uint64 {
+	if x != nil {
+		return x.AckedFrameId
+	}
+	return 0
+}
+
+type AddonRecordFrame struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// seq is persistent and monotonically increasing per add-on instance,
+	// assigned by the add-on's durable spool. It forms the published
+	// Nats-Msg-Id <addon_id>:<instance>:<seq>.
+	Seq uint64 `protobuf:"varint,1,opt,name=seq,proto3" json:"seq,omitempty"`
+	// payload is the opaque record, at most 256 KiB. Core publishes it byte for
+	// byte and never re-encodes it.
+	Payload       []byte `protobuf:"bytes,2,opt,name=payload,proto3" json:"payload,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AddonRecordFrame) Reset() {
+	*x = AddonRecordFrame{}
+	mi := &file_agent_addon_v1_addon_proto_msgTypes[23]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AddonRecordFrame) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AddonRecordFrame) ProtoMessage() {}
+
+func (x *AddonRecordFrame) ProtoReflect() protoreflect.Message {
+	mi := &file_agent_addon_v1_addon_proto_msgTypes[23]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AddonRecordFrame.ProtoReflect.Descriptor instead.
+func (*AddonRecordFrame) Descriptor() ([]byte, []int) {
+	return file_agent_addon_v1_addon_proto_rawDescGZIP(), []int{23}
+}
+
+func (x *AddonRecordFrame) GetSeq() uint64 {
+	if x != nil {
+		return x.Seq
+	}
+	return 0
+}
+
+func (x *AddonRecordFrame) GetPayload() []byte {
+	if x != nil {
+		return x.Payload
+	}
+	return nil
+}
+
+type RecordRelayAck struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// acked_seq confirms every frame with seq <= this value was appended to the
+	// agent's edge spool, so the add-on may release it from its own spool.
+	AckedSeq      uint64 `protobuf:"varint,1,opt,name=acked_seq,json=ackedSeq,proto3" json:"acked_seq,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RecordRelayAck) Reset() {
+	*x = RecordRelayAck{}
+	mi := &file_agent_addon_v1_addon_proto_msgTypes[24]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RecordRelayAck) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RecordRelayAck) ProtoMessage() {}
+
+func (x *RecordRelayAck) ProtoReflect() protoreflect.Message {
+	mi := &file_agent_addon_v1_addon_proto_msgTypes[24]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RecordRelayAck.ProtoReflect.Descriptor instead.
+func (*RecordRelayAck) Descriptor() ([]byte, []int) {
+	return file_agent_addon_v1_addon_proto_rawDescGZIP(), []int{24}
+}
+
+func (x *RecordRelayAck) GetAckedSeq() uint64 {
+	if x != nil {
+		return x.AckedSeq
+	}
+	return 0
+}
+
+type RecordReturnFrame struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// return_id is the consumer's Nats-Msg-Id for this return. It is stable
+	// across redeliveries.
+	ReturnId string `protobuf:"bytes,1,opt,name=return_id,json=returnId,proto3" json:"return_id,omitempty"`
+	AddonId  string `protobuf:"bytes,2,opt,name=addon_id,json=addonId,proto3" json:"addon_id,omitempty"`
+	// instance is the addressed add-on instance, the Sr-Addon-Instance value core
+	// set on the record being answered.
+	Instance string `protobuf:"bytes,3,opt,name=instance,proto3" json:"instance,omitempty"`
+	// payload is the consumer's message, byte for byte, at most 64 KiB.
+	Payload       []byte `protobuf:"bytes,4,opt,name=payload,proto3" json:"payload,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RecordReturnFrame) Reset() {
+	*x = RecordReturnFrame{}
+	mi := &file_agent_addon_v1_addon_proto_msgTypes[25]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RecordReturnFrame) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RecordReturnFrame) ProtoMessage() {}
+
+func (x *RecordReturnFrame) ProtoReflect() protoreflect.Message {
+	mi := &file_agent_addon_v1_addon_proto_msgTypes[25]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RecordReturnFrame.ProtoReflect.Descriptor instead.
+func (*RecordReturnFrame) Descriptor() ([]byte, []int) {
+	return file_agent_addon_v1_addon_proto_rawDescGZIP(), []int{25}
+}
+
+func (x *RecordReturnFrame) GetReturnId() string {
+	if x != nil {
+		return x.ReturnId
+	}
+	return ""
+}
+
+func (x *RecordReturnFrame) GetAddonId() string {
+	if x != nil {
+		return x.AddonId
+	}
+	return ""
+}
+
+func (x *RecordReturnFrame) GetInstance() string {
+	if x != nil {
+		return x.Instance
+	}
+	return ""
+}
+
+func (x *RecordReturnFrame) GetPayload() []byte {
+	if x != nil {
+		return x.Payload
+	}
+	return nil
+}
+
+type RecordReturnAck struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// return_id names the return the add-on accepted.
+	ReturnId      string `protobuf:"bytes,1,opt,name=return_id,json=returnId,proto3" json:"return_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RecordReturnAck) Reset() {
+	*x = RecordReturnAck{}
+	mi := &file_agent_addon_v1_addon_proto_msgTypes[26]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RecordReturnAck) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RecordReturnAck) ProtoMessage() {}
+
+func (x *RecordReturnAck) ProtoReflect() protoreflect.Message {
+	mi := &file_agent_addon_v1_addon_proto_msgTypes[26]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RecordReturnAck.ProtoReflect.Descriptor instead.
+func (*RecordReturnAck) Descriptor() ([]byte, []int) {
+	return file_agent_addon_v1_addon_proto_rawDescGZIP(), []int{26}
+}
+
+func (x *RecordReturnAck) GetReturnId() string {
+	if x != nil {
+		return x.ReturnId
+	}
+	return ""
+}
+
 var File_agent_addon_v1_addon_proto protoreflect.FileDescriptor
 
 const file_agent_addon_v1_addon_proto_rawDesc = "" +
@@ -1618,7 +2105,33 @@ const file_agent_addon_v1_addon_proto_rawDesc = "" +
 	"\x06source\x18\x02 \x01(\v2,.serviceradar.agent.addon.v1.TelemetrySourceR\x06source\x12\x18\n" +
 	"\apayload\x18\x03 \x01(\fR\apayload\"3\n" +
 	"\rMetricFeedAck\x12\"\n" +
-	"\racked_feed_id\x18\x01 \x01(\x04R\vackedFeedId*\xbc\x03\n" +
+	"\racked_feed_id\x18\x01 \x01(\x04R\vackedFeedId\"\xbe\x02\n" +
+	"\x10MediaDigestEntry\x12E\n" +
+	"\x04kind\x18\x01 \x01(\x0e21.serviceradar.agent.addon.v1.MediaDigestEntryKindR\x04kind\x12(\n" +
+	"\x10camera_source_id\x18\x02 \x01(\tR\x0ecameraSourceId\x12*\n" +
+	"\x11stream_profile_id\x18\x03 \x01(\tR\x0fstreamProfileId\x12(\n" +
+	"\x10relay_session_id\x18\x04 \x01(\tR\x0erelaySessionId\x12\x10\n" +
+	"\x03pts\x18\x05 \x01(\x03R\x03pts\x12\x14\n" +
+	"\x05codec\x18\x06 \x01(\tR\x05codec\x12\x16\n" +
+	"\x06digest\x18\a \x01(\fR\x06digest\x12#\n" +
+	"\rdropped_count\x18\b \x01(\x04R\fdroppedCount\"v\n" +
+	"\x10MediaDigestFrame\x12\x19\n" +
+	"\bframe_id\x18\x01 \x01(\x04R\aframeId\x12G\n" +
+	"\aentries\x18\x02 \x03(\v2-.serviceradar.agent.addon.v1.MediaDigestEntryR\aentries\"6\n" +
+	"\x0eMediaDigestAck\x12$\n" +
+	"\x0eacked_frame_id\x18\x01 \x01(\x04R\fackedFrameId\">\n" +
+	"\x10AddonRecordFrame\x12\x10\n" +
+	"\x03seq\x18\x01 \x01(\x04R\x03seq\x12\x18\n" +
+	"\apayload\x18\x02 \x01(\fR\apayload\"-\n" +
+	"\x0eRecordRelayAck\x12\x1b\n" +
+	"\tacked_seq\x18\x01 \x01(\x04R\backedSeq\"\x81\x01\n" +
+	"\x11RecordReturnFrame\x12\x1b\n" +
+	"\treturn_id\x18\x01 \x01(\tR\breturnId\x12\x19\n" +
+	"\baddon_id\x18\x02 \x01(\tR\aaddonId\x12\x1a\n" +
+	"\binstance\x18\x03 \x01(\tR\binstance\x12\x18\n" +
+	"\apayload\x18\x04 \x01(\fR\apayload\".\n" +
+	"\x0fRecordReturnAck\x12\x1b\n" +
+	"\treturn_id\x18\x01 \x01(\tR\breturnId*\xbc\x03\n" +
 	"\x14TelemetryPayloadKind\x12&\n" +
 	"\"TELEMETRY_PAYLOAD_KIND_UNSPECIFIED\x10\x00\x12%\n" +
 	"!TELEMETRY_PAYLOAD_KIND_OCSF_EVENT\x10\x01\x12#\n" +
@@ -1629,7 +2142,13 @@ const file_agent_addon_v1_addon_proto_rawDesc = "" +
 	"*TELEMETRY_PAYLOAD_KIND_OTLP_DERIVED_METRIC\x10\x06\x12/\n" +
 	"+TELEMETRY_PAYLOAD_KIND_SERVICERADAR_METRICS\x10\a\x12'\n" +
 	"#TELEMETRY_PAYLOAD_KIND_DISCOVERY_V1\x10\b\x12/\n" +
-	"+TELEMETRY_PAYLOAD_KIND_EXTERNAL_TOPOLOGY_V1\x10\t2\xf7\x06\n" +
+	"+TELEMETRY_PAYLOAD_KIND_EXTERNAL_TOPOLOGY_V1\x10\t*\xde\x01\n" +
+	"\x14MediaDigestEntryKind\x12'\n" +
+	"#MEDIA_DIGEST_ENTRY_KIND_UNSPECIFIED\x10\x00\x12'\n" +
+	"#MEDIA_DIGEST_ENTRY_KIND_ACCESS_UNIT\x10\x01\x12\x1f\n" +
+	"\x1bMEDIA_DIGEST_ENTRY_KIND_GAP\x10\x02\x12)\n" +
+	"%MEDIA_DIGEST_ENTRY_KIND_SESSION_START\x10\x03\x12(\n" +
+	"$MEDIA_DIGEST_ENTRY_KIND_SESSION_STOP\x10\x042\xd6\t\n" +
 	"\fAddonService\x12[\n" +
 	"\x04Info\x12(.serviceradar.agent.addon.v1.InfoRequest\x1a).serviceradar.agent.addon.v1.InfoResponse\x12j\n" +
 	"\tConfigure\x12-.serviceradar.agent.addon.v1.ConfigureRequest\x1a..serviceradar.agent.addon.v1.ConfigureResponse\x12a\n" +
@@ -1637,7 +2156,10 @@ const file_agent_addon_v1_addon_proto_rawDesc = "" +
 	"\x0fStreamTelemetry\x123.serviceradar.agent.addon.v1.StreamTelemetryRequest\x1a+.serviceradar.agent.addon.v1.TelemetryBatch0\x01\x12z\n" +
 	"\x0fStreamArtifacts\x123.serviceradar.agent.addon.v1.StreamArtifactsRequest\x1a0.serviceradar.agent.addon.v1.ArtifactUploadChunk0\x01\x12g\n" +
 	"\tRelayOtlp\x12).serviceradar.agent.addon.v1.OtlpRelayAck\x1a+.serviceradar.agent.addon.v1.OtlpRelayFrame(\x010\x01\x12p\n" +
-	"\x10StreamMetricFeed\x12,.serviceradar.agent.addon.v1.MetricFeedFrame\x1a*.serviceradar.agent.addon.v1.MetricFeedAck(\x010\x01\x12m\n" +
+	"\x10StreamMetricFeed\x12,.serviceradar.agent.addon.v1.MetricFeedFrame\x1a*.serviceradar.agent.addon.v1.MetricFeedAck(\x010\x01\x12t\n" +
+	"\x12StreamMediaDigests\x12-.serviceradar.agent.addon.v1.MediaDigestFrame\x1a+.serviceradar.agent.addon.v1.MediaDigestAck(\x010\x01\x12n\n" +
+	"\fRelayRecords\x12+.serviceradar.agent.addon.v1.RecordRelayAck\x1a-.serviceradar.agent.addon.v1.AddonRecordFrame(\x010\x01\x12w\n" +
+	"\x13StreamRecordReturns\x12..serviceradar.agent.addon.v1.RecordReturnFrame\x1a,.serviceradar.agent.addon.v1.RecordReturnAck(\x010\x01\x12m\n" +
 	"\n" +
 	"RunCommand\x12..serviceradar.agent.addon.v1.RunCommandRequest\x1a/.serviceradar.agent.addon.v1.RunCommandResponseBAZ?github.com/carverauto/serviceradar/proto/agent/addon/v1;addonpbb\x06proto3"
 
@@ -1653,74 +2175,90 @@ func file_agent_addon_v1_addon_proto_rawDescGZIP() []byte {
 	return file_agent_addon_v1_addon_proto_rawDescData
 }
 
-var file_agent_addon_v1_addon_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_agent_addon_v1_addon_proto_msgTypes = make([]protoimpl.MessageInfo, 26)
+var file_agent_addon_v1_addon_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
+var file_agent_addon_v1_addon_proto_msgTypes = make([]protoimpl.MessageInfo, 33)
 var file_agent_addon_v1_addon_proto_goTypes = []any{
 	(TelemetryPayloadKind)(0),      // 0: serviceradar.agent.addon.v1.TelemetryPayloadKind
-	(HealthResponse_Status)(0),     // 1: serviceradar.agent.addon.v1.HealthResponse.Status
-	(*InfoRequest)(nil),            // 2: serviceradar.agent.addon.v1.InfoRequest
-	(*InfoResponse)(nil),           // 3: serviceradar.agent.addon.v1.InfoResponse
-	(*ConfigureRequest)(nil),       // 4: serviceradar.agent.addon.v1.ConfigureRequest
-	(*ConfigureResponse)(nil),      // 5: serviceradar.agent.addon.v1.ConfigureResponse
-	(*HealthRequest)(nil),          // 6: serviceradar.agent.addon.v1.HealthRequest
-	(*HealthResponse)(nil),         // 7: serviceradar.agent.addon.v1.HealthResponse
-	(*StreamTelemetryRequest)(nil), // 8: serviceradar.agent.addon.v1.StreamTelemetryRequest
-	(*StreamArtifactsRequest)(nil), // 9: serviceradar.agent.addon.v1.StreamArtifactsRequest
-	(*RunCommandRequest)(nil),      // 10: serviceradar.agent.addon.v1.RunCommandRequest
-	(*RunCommandResponse)(nil),     // 11: serviceradar.agent.addon.v1.RunCommandResponse
-	(*ArtifactMetadata)(nil),       // 12: serviceradar.agent.addon.v1.ArtifactMetadata
-	(*ArtifactUploadChunk)(nil),    // 13: serviceradar.agent.addon.v1.ArtifactUploadChunk
-	(*TelemetrySource)(nil),        // 14: serviceradar.agent.addon.v1.TelemetrySource
-	(*TelemetryCounters)(nil),      // 15: serviceradar.agent.addon.v1.TelemetryCounters
-	(*TelemetryRecord)(nil),        // 16: serviceradar.agent.addon.v1.TelemetryRecord
-	(*TelemetryBatch)(nil),         // 17: serviceradar.agent.addon.v1.TelemetryBatch
-	(*OtlpRelayFrame)(nil),         // 18: serviceradar.agent.addon.v1.OtlpRelayFrame
-	(*OtlpRelayAck)(nil),           // 19: serviceradar.agent.addon.v1.OtlpRelayAck
-	(*MetricFeedFrame)(nil),        // 20: serviceradar.agent.addon.v1.MetricFeedFrame
-	(*MetricFeedAck)(nil),          // 21: serviceradar.agent.addon.v1.MetricFeedAck
-	nil,                            // 22: serviceradar.agent.addon.v1.HealthResponse.DetailsEntry
-	nil,                            // 23: serviceradar.agent.addon.v1.RunCommandRequest.MetadataEntry
-	nil,                            // 24: serviceradar.agent.addon.v1.RunCommandResponse.MetadataEntry
-	nil,                            // 25: serviceradar.agent.addon.v1.ArtifactMetadata.AttributesEntry
-	nil,                            // 26: serviceradar.agent.addon.v1.TelemetrySource.MetadataEntry
-	nil,                            // 27: serviceradar.agent.addon.v1.TelemetryRecord.MetadataEntry
+	(MediaDigestEntryKind)(0),      // 1: serviceradar.agent.addon.v1.MediaDigestEntryKind
+	(HealthResponse_Status)(0),     // 2: serviceradar.agent.addon.v1.HealthResponse.Status
+	(*InfoRequest)(nil),            // 3: serviceradar.agent.addon.v1.InfoRequest
+	(*InfoResponse)(nil),           // 4: serviceradar.agent.addon.v1.InfoResponse
+	(*ConfigureRequest)(nil),       // 5: serviceradar.agent.addon.v1.ConfigureRequest
+	(*ConfigureResponse)(nil),      // 6: serviceradar.agent.addon.v1.ConfigureResponse
+	(*HealthRequest)(nil),          // 7: serviceradar.agent.addon.v1.HealthRequest
+	(*HealthResponse)(nil),         // 8: serviceradar.agent.addon.v1.HealthResponse
+	(*StreamTelemetryRequest)(nil), // 9: serviceradar.agent.addon.v1.StreamTelemetryRequest
+	(*StreamArtifactsRequest)(nil), // 10: serviceradar.agent.addon.v1.StreamArtifactsRequest
+	(*RunCommandRequest)(nil),      // 11: serviceradar.agent.addon.v1.RunCommandRequest
+	(*RunCommandResponse)(nil),     // 12: serviceradar.agent.addon.v1.RunCommandResponse
+	(*ArtifactMetadata)(nil),       // 13: serviceradar.agent.addon.v1.ArtifactMetadata
+	(*ArtifactUploadChunk)(nil),    // 14: serviceradar.agent.addon.v1.ArtifactUploadChunk
+	(*TelemetrySource)(nil),        // 15: serviceradar.agent.addon.v1.TelemetrySource
+	(*TelemetryCounters)(nil),      // 16: serviceradar.agent.addon.v1.TelemetryCounters
+	(*TelemetryRecord)(nil),        // 17: serviceradar.agent.addon.v1.TelemetryRecord
+	(*TelemetryBatch)(nil),         // 18: serviceradar.agent.addon.v1.TelemetryBatch
+	(*OtlpRelayFrame)(nil),         // 19: serviceradar.agent.addon.v1.OtlpRelayFrame
+	(*OtlpRelayAck)(nil),           // 20: serviceradar.agent.addon.v1.OtlpRelayAck
+	(*MetricFeedFrame)(nil),        // 21: serviceradar.agent.addon.v1.MetricFeedFrame
+	(*MetricFeedAck)(nil),          // 22: serviceradar.agent.addon.v1.MetricFeedAck
+	(*MediaDigestEntry)(nil),       // 23: serviceradar.agent.addon.v1.MediaDigestEntry
+	(*MediaDigestFrame)(nil),       // 24: serviceradar.agent.addon.v1.MediaDigestFrame
+	(*MediaDigestAck)(nil),         // 25: serviceradar.agent.addon.v1.MediaDigestAck
+	(*AddonRecordFrame)(nil),       // 26: serviceradar.agent.addon.v1.AddonRecordFrame
+	(*RecordRelayAck)(nil),         // 27: serviceradar.agent.addon.v1.RecordRelayAck
+	(*RecordReturnFrame)(nil),      // 28: serviceradar.agent.addon.v1.RecordReturnFrame
+	(*RecordReturnAck)(nil),        // 29: serviceradar.agent.addon.v1.RecordReturnAck
+	nil,                            // 30: serviceradar.agent.addon.v1.HealthResponse.DetailsEntry
+	nil,                            // 31: serviceradar.agent.addon.v1.RunCommandRequest.MetadataEntry
+	nil,                            // 32: serviceradar.agent.addon.v1.RunCommandResponse.MetadataEntry
+	nil,                            // 33: serviceradar.agent.addon.v1.ArtifactMetadata.AttributesEntry
+	nil,                            // 34: serviceradar.agent.addon.v1.TelemetrySource.MetadataEntry
+	nil,                            // 35: serviceradar.agent.addon.v1.TelemetryRecord.MetadataEntry
 }
 var file_agent_addon_v1_addon_proto_depIdxs = []int32{
-	1,  // 0: serviceradar.agent.addon.v1.HealthResponse.status:type_name -> serviceradar.agent.addon.v1.HealthResponse.Status
-	22, // 1: serviceradar.agent.addon.v1.HealthResponse.details:type_name -> serviceradar.agent.addon.v1.HealthResponse.DetailsEntry
-	23, // 2: serviceradar.agent.addon.v1.RunCommandRequest.metadata:type_name -> serviceradar.agent.addon.v1.RunCommandRequest.MetadataEntry
-	24, // 3: serviceradar.agent.addon.v1.RunCommandResponse.metadata:type_name -> serviceradar.agent.addon.v1.RunCommandResponse.MetadataEntry
-	25, // 4: serviceradar.agent.addon.v1.ArtifactMetadata.attributes:type_name -> serviceradar.agent.addon.v1.ArtifactMetadata.AttributesEntry
-	12, // 5: serviceradar.agent.addon.v1.ArtifactUploadChunk.metadata:type_name -> serviceradar.agent.addon.v1.ArtifactMetadata
-	26, // 6: serviceradar.agent.addon.v1.TelemetrySource.metadata:type_name -> serviceradar.agent.addon.v1.TelemetrySource.MetadataEntry
+	2,  // 0: serviceradar.agent.addon.v1.HealthResponse.status:type_name -> serviceradar.agent.addon.v1.HealthResponse.Status
+	30, // 1: serviceradar.agent.addon.v1.HealthResponse.details:type_name -> serviceradar.agent.addon.v1.HealthResponse.DetailsEntry
+	31, // 2: serviceradar.agent.addon.v1.RunCommandRequest.metadata:type_name -> serviceradar.agent.addon.v1.RunCommandRequest.MetadataEntry
+	32, // 3: serviceradar.agent.addon.v1.RunCommandResponse.metadata:type_name -> serviceradar.agent.addon.v1.RunCommandResponse.MetadataEntry
+	33, // 4: serviceradar.agent.addon.v1.ArtifactMetadata.attributes:type_name -> serviceradar.agent.addon.v1.ArtifactMetadata.AttributesEntry
+	13, // 5: serviceradar.agent.addon.v1.ArtifactUploadChunk.metadata:type_name -> serviceradar.agent.addon.v1.ArtifactMetadata
+	34, // 6: serviceradar.agent.addon.v1.TelemetrySource.metadata:type_name -> serviceradar.agent.addon.v1.TelemetrySource.MetadataEntry
 	0,  // 7: serviceradar.agent.addon.v1.TelemetryRecord.payload_kind:type_name -> serviceradar.agent.addon.v1.TelemetryPayloadKind
-	27, // 8: serviceradar.agent.addon.v1.TelemetryRecord.metadata:type_name -> serviceradar.agent.addon.v1.TelemetryRecord.MetadataEntry
-	14, // 9: serviceradar.agent.addon.v1.TelemetryBatch.source:type_name -> serviceradar.agent.addon.v1.TelemetrySource
-	16, // 10: serviceradar.agent.addon.v1.TelemetryBatch.records:type_name -> serviceradar.agent.addon.v1.TelemetryRecord
-	15, // 11: serviceradar.agent.addon.v1.TelemetryBatch.counters:type_name -> serviceradar.agent.addon.v1.TelemetryCounters
-	17, // 12: serviceradar.agent.addon.v1.OtlpRelayFrame.batch:type_name -> serviceradar.agent.addon.v1.TelemetryBatch
-	14, // 13: serviceradar.agent.addon.v1.MetricFeedFrame.source:type_name -> serviceradar.agent.addon.v1.TelemetrySource
-	2,  // 14: serviceradar.agent.addon.v1.AddonService.Info:input_type -> serviceradar.agent.addon.v1.InfoRequest
-	4,  // 15: serviceradar.agent.addon.v1.AddonService.Configure:input_type -> serviceradar.agent.addon.v1.ConfigureRequest
-	6,  // 16: serviceradar.agent.addon.v1.AddonService.Health:input_type -> serviceradar.agent.addon.v1.HealthRequest
-	8,  // 17: serviceradar.agent.addon.v1.AddonService.StreamTelemetry:input_type -> serviceradar.agent.addon.v1.StreamTelemetryRequest
-	9,  // 18: serviceradar.agent.addon.v1.AddonService.StreamArtifacts:input_type -> serviceradar.agent.addon.v1.StreamArtifactsRequest
-	19, // 19: serviceradar.agent.addon.v1.AddonService.RelayOtlp:input_type -> serviceradar.agent.addon.v1.OtlpRelayAck
-	20, // 20: serviceradar.agent.addon.v1.AddonService.StreamMetricFeed:input_type -> serviceradar.agent.addon.v1.MetricFeedFrame
-	10, // 21: serviceradar.agent.addon.v1.AddonService.RunCommand:input_type -> serviceradar.agent.addon.v1.RunCommandRequest
-	3,  // 22: serviceradar.agent.addon.v1.AddonService.Info:output_type -> serviceradar.agent.addon.v1.InfoResponse
-	5,  // 23: serviceradar.agent.addon.v1.AddonService.Configure:output_type -> serviceradar.agent.addon.v1.ConfigureResponse
-	7,  // 24: serviceradar.agent.addon.v1.AddonService.Health:output_type -> serviceradar.agent.addon.v1.HealthResponse
-	17, // 25: serviceradar.agent.addon.v1.AddonService.StreamTelemetry:output_type -> serviceradar.agent.addon.v1.TelemetryBatch
-	13, // 26: serviceradar.agent.addon.v1.AddonService.StreamArtifacts:output_type -> serviceradar.agent.addon.v1.ArtifactUploadChunk
-	18, // 27: serviceradar.agent.addon.v1.AddonService.RelayOtlp:output_type -> serviceradar.agent.addon.v1.OtlpRelayFrame
-	21, // 28: serviceradar.agent.addon.v1.AddonService.StreamMetricFeed:output_type -> serviceradar.agent.addon.v1.MetricFeedAck
-	11, // 29: serviceradar.agent.addon.v1.AddonService.RunCommand:output_type -> serviceradar.agent.addon.v1.RunCommandResponse
-	22, // [22:30] is the sub-list for method output_type
-	14, // [14:22] is the sub-list for method input_type
-	14, // [14:14] is the sub-list for extension type_name
-	14, // [14:14] is the sub-list for extension extendee
-	0,  // [0:14] is the sub-list for field type_name
+	35, // 8: serviceradar.agent.addon.v1.TelemetryRecord.metadata:type_name -> serviceradar.agent.addon.v1.TelemetryRecord.MetadataEntry
+	15, // 9: serviceradar.agent.addon.v1.TelemetryBatch.source:type_name -> serviceradar.agent.addon.v1.TelemetrySource
+	17, // 10: serviceradar.agent.addon.v1.TelemetryBatch.records:type_name -> serviceradar.agent.addon.v1.TelemetryRecord
+	16, // 11: serviceradar.agent.addon.v1.TelemetryBatch.counters:type_name -> serviceradar.agent.addon.v1.TelemetryCounters
+	18, // 12: serviceradar.agent.addon.v1.OtlpRelayFrame.batch:type_name -> serviceradar.agent.addon.v1.TelemetryBatch
+	15, // 13: serviceradar.agent.addon.v1.MetricFeedFrame.source:type_name -> serviceradar.agent.addon.v1.TelemetrySource
+	1,  // 14: serviceradar.agent.addon.v1.MediaDigestEntry.kind:type_name -> serviceradar.agent.addon.v1.MediaDigestEntryKind
+	23, // 15: serviceradar.agent.addon.v1.MediaDigestFrame.entries:type_name -> serviceradar.agent.addon.v1.MediaDigestEntry
+	3,  // 16: serviceradar.agent.addon.v1.AddonService.Info:input_type -> serviceradar.agent.addon.v1.InfoRequest
+	5,  // 17: serviceradar.agent.addon.v1.AddonService.Configure:input_type -> serviceradar.agent.addon.v1.ConfigureRequest
+	7,  // 18: serviceradar.agent.addon.v1.AddonService.Health:input_type -> serviceradar.agent.addon.v1.HealthRequest
+	9,  // 19: serviceradar.agent.addon.v1.AddonService.StreamTelemetry:input_type -> serviceradar.agent.addon.v1.StreamTelemetryRequest
+	10, // 20: serviceradar.agent.addon.v1.AddonService.StreamArtifacts:input_type -> serviceradar.agent.addon.v1.StreamArtifactsRequest
+	20, // 21: serviceradar.agent.addon.v1.AddonService.RelayOtlp:input_type -> serviceradar.agent.addon.v1.OtlpRelayAck
+	21, // 22: serviceradar.agent.addon.v1.AddonService.StreamMetricFeed:input_type -> serviceradar.agent.addon.v1.MetricFeedFrame
+	24, // 23: serviceradar.agent.addon.v1.AddonService.StreamMediaDigests:input_type -> serviceradar.agent.addon.v1.MediaDigestFrame
+	27, // 24: serviceradar.agent.addon.v1.AddonService.RelayRecords:input_type -> serviceradar.agent.addon.v1.RecordRelayAck
+	28, // 25: serviceradar.agent.addon.v1.AddonService.StreamRecordReturns:input_type -> serviceradar.agent.addon.v1.RecordReturnFrame
+	11, // 26: serviceradar.agent.addon.v1.AddonService.RunCommand:input_type -> serviceradar.agent.addon.v1.RunCommandRequest
+	4,  // 27: serviceradar.agent.addon.v1.AddonService.Info:output_type -> serviceradar.agent.addon.v1.InfoResponse
+	6,  // 28: serviceradar.agent.addon.v1.AddonService.Configure:output_type -> serviceradar.agent.addon.v1.ConfigureResponse
+	8,  // 29: serviceradar.agent.addon.v1.AddonService.Health:output_type -> serviceradar.agent.addon.v1.HealthResponse
+	18, // 30: serviceradar.agent.addon.v1.AddonService.StreamTelemetry:output_type -> serviceradar.agent.addon.v1.TelemetryBatch
+	14, // 31: serviceradar.agent.addon.v1.AddonService.StreamArtifacts:output_type -> serviceradar.agent.addon.v1.ArtifactUploadChunk
+	19, // 32: serviceradar.agent.addon.v1.AddonService.RelayOtlp:output_type -> serviceradar.agent.addon.v1.OtlpRelayFrame
+	22, // 33: serviceradar.agent.addon.v1.AddonService.StreamMetricFeed:output_type -> serviceradar.agent.addon.v1.MetricFeedAck
+	25, // 34: serviceradar.agent.addon.v1.AddonService.StreamMediaDigests:output_type -> serviceradar.agent.addon.v1.MediaDigestAck
+	26, // 35: serviceradar.agent.addon.v1.AddonService.RelayRecords:output_type -> serviceradar.agent.addon.v1.AddonRecordFrame
+	29, // 36: serviceradar.agent.addon.v1.AddonService.StreamRecordReturns:output_type -> serviceradar.agent.addon.v1.RecordReturnAck
+	12, // 37: serviceradar.agent.addon.v1.AddonService.RunCommand:output_type -> serviceradar.agent.addon.v1.RunCommandResponse
+	27, // [27:38] is the sub-list for method output_type
+	16, // [16:27] is the sub-list for method input_type
+	16, // [16:16] is the sub-list for extension type_name
+	16, // [16:16] is the sub-list for extension extendee
+	0,  // [0:16] is the sub-list for field type_name
 }
 
 func init() { file_agent_addon_v1_addon_proto_init() }
@@ -1733,8 +2271,8 @@ func file_agent_addon_v1_addon_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_agent_addon_v1_addon_proto_rawDesc), len(file_agent_addon_v1_addon_proto_rawDesc)),
-			NumEnums:      2,
-			NumMessages:   26,
+			NumEnums:      3,
+			NumMessages:   33,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

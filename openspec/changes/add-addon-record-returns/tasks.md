@@ -1,8 +1,8 @@
 # Tasks: record returns and consumer identities for native add-ons
 
 ## 1. Protocol and SDKs
-- [ ] 1.1 `addon.proto`: `StreamRecordReturns` with `RecordReturnFrame` and `RecordReturnAck`
-- [ ] 1.2 Go SDK (`go/pkg/addon`) and Rust add-on SDK helpers for `record-return:v1`; reference add-on tests
+- [x] 1.1 `addon.proto`: `StreamRecordReturns` with `RecordReturnFrame` and `RecordReturnAck`
+- [x] 1.2 Go SDK (`go/pkg/addon`) and Rust add-on SDK helpers for `record-return:v1`; reference add-on tests
 
 ## 2. Agent
 - [ ] 2.1 Return pump: receives control-channel returns, delivers over `StreamRecordReturns`, confirms delivery to core only after the add-on acks

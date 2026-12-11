@@ -24,12 +24,21 @@ client and the producer, as with `StreamMetricFeed`.
   and sends a `gap` entry with the count per stream instead. It never blocks or slows the relay.
 - **Session events.** Relay session start and stop are sent as entries too, so a consumer can
   tell a stream ending from a stream being lost.
+- **Wire shape.** A `MediaDigestEntry` has a `kind`: `ACCESS_UNIT` (with `pts`, `codec` and the
+  32-byte `digest`), `GAP` (with `dropped_count`), `SESSION_START` or `SESSION_STOP`. Every kind
+  carries the stream identifiers. `pts` uses the units of the relay's `MediaChunk.pts`, and
+  `codec` is the relay codec name (`h264` or `h265`). Frames have a `frame_id` that increases
+  within one call, and `MediaDigestAck.acked_frame_id` acknowledges cumulatively.
 
 ### D3. Record relay semantics
 `RelayRecords(stream RecordRelayAck) returns (stream AddonRecordFrame)`, shaped like `RelayOtlp`.
 - **Durability.** The add-on owns a durable spool. The agent appends frames to its edge spool as
   `serviceradar.addon.record` v1 records, and acks cumulatively only after appending.
 - **Size.** A record is at most 256 KiB.
+- **Wire shape.** An `AddonRecordFrame` is a `seq` (non-zero, persistent and monotonic per
+  instance) and the opaque `payload` (non-empty). `RecordRelayAck.acked_seq` acknowledges
+  cumulatively. Both SDK server adapters end the stream with `INVALID_ARGUMENT` on a frame that
+  breaks these rules, so it never reaches the agent.
 - **Grant.** A standing grant for the `serviceradar.addon.record` package controls access.
 - **Projection.** Core's projector publishes the payload bytes unmodified to
   `addons.records.<addon_id>.v1`. It adds headers for agent ID, add-on ID, add-on version and

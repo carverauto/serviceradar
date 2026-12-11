@@ -40,6 +40,7 @@
 //! [`tls`]).
 
 pub mod handshake;
+pub mod records;
 pub mod tls;
 
 mod server;
@@ -77,6 +78,13 @@ use tokio_stream::Stream;
 pub use server::ServeError;
 pub use server::serve;
 pub use server::serve_on_listener;
+
+pub use records::{
+    CAPABILITY_MEDIA_DIGEST_FEED_V1, CAPABILITY_RECORD_RELAY_V1, CAPABILITY_RECORD_RETURN_V1,
+    MAX_ADDON_RECORD_PAYLOAD_BYTES, MAX_RECORD_RETURN_PAYLOAD_BYTES, MEDIA_DIGEST_BYTES,
+    MediaDigestAckStream, MediaDigestStream, RecordRelayAckStream, RecordRelayStream,
+    RecordReturnAckStream, RecordReturnStream,
+};
 
 /// Capability advertised by add-ons that support native telemetry streaming.
 pub const CAPABILITY_NATIVE_TELEMETRY_V1: &str = "native-telemetry:v1";
@@ -520,6 +528,56 @@ pub trait Addon: Send + Sync + 'static {
             "add-on does not implement metric-feed:v1",
         ))
     }
+
+    /// Optional media digest feed (`AddonService.StreamMediaDigests`). Add-ons
+    /// that advertise [`CAPABILITY_MEDIA_DIGEST_FEED_V1`] should override this:
+    /// consume `MediaDigestFrame`s (sr-au-v1 digests plus `GAP` and session
+    /// entries, never media bytes) and return cumulative
+    /// [`pb::MediaDigestAck`] watermarks. The default rejects the call with
+    /// UNIMPLEMENTED.
+    #[allow(clippy::result_large_err)]
+    fn stream_media_digests(
+        &self,
+        _frames: MediaDigestStream,
+    ) -> Result<MediaDigestAckStream, tonic::Status> {
+        Err(tonic::Status::unimplemented(
+            "add-on does not implement media-digest-feed:v1",
+        ))
+    }
+
+    /// Optional record relay (`AddonService.RelayRecords`). Add-ons that
+    /// advertise [`CAPABILITY_RECORD_RELAY_V1`] should override this: emit
+    /// `AddonRecordFrame`s from a durable spool with persistent monotonic `seq`
+    /// values, release them as the cumulative watermarks on `acks` arrive, and
+    /// re-send every unacked frame (original `seq`) on the next call. The server
+    /// adapter ends the stream with INVALID_ARGUMENT on a frame that fails
+    /// [`records::validate_record_frame`]. The default rejects the call with
+    /// UNIMPLEMENTED.
+    #[allow(clippy::result_large_err)]
+    fn relay_records(
+        &self,
+        _acks: RecordRelayAckStream,
+    ) -> Result<RecordRelayStream, tonic::Status> {
+        Err(tonic::Status::unimplemented(
+            "add-on does not implement record-relay:v1",
+        ))
+    }
+
+    /// Optional record returns (`AddonService.StreamRecordReturns`). Add-ons
+    /// that advertise [`CAPABILITY_RECORD_RETURN_V1`] should override this:
+    /// consume `RecordReturnFrame`s addressed to this instance and emit one
+    /// [`pb::RecordReturnAck`] per `return_id` once the return is durably
+    /// accepted. Delivery is at least once, so a repeated `return_id` must be
+    /// tolerated. The default rejects the call with UNIMPLEMENTED.
+    #[allow(clippy::result_large_err)]
+    fn stream_record_returns(
+        &self,
+        _frames: RecordReturnStream,
+    ) -> Result<RecordReturnAckStream, tonic::Status> {
+        Err(tonic::Status::unimplemented(
+            "add-on does not implement record-return:v1",
+        ))
+    }
 }
 
 #[cfg(test)]
@@ -579,6 +637,25 @@ mod tests {
             .err()
             .expect("default relay_otlp must reject the call");
         assert_eq!(err.code(), tonic::Code::Unimplemented);
+    }
+
+    #[test]
+    fn data_capability_streams_default_to_unimplemented() {
+        let codes = [
+            RelaylessAddon
+                .stream_media_digests(Box::pin(tokio_stream::empty()))
+                .err()
+                .map(|status| status.code()),
+            RelaylessAddon
+                .relay_records(Box::pin(tokio_stream::empty()))
+                .err()
+                .map(|status| status.code()),
+            RelaylessAddon
+                .stream_record_returns(Box::pin(tokio_stream::empty()))
+                .err()
+                .map(|status| status.code()),
+        ];
+        assert_eq!(codes, [Some(tonic::Code::Unimplemented); 3]);
     }
 
     #[test]

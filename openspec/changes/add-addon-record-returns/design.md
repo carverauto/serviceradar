@@ -11,6 +11,10 @@ values of the record it answers. Core refuses returns that lack them, or that na
 instance that isn't assigned that add-on: it terminates the message and counts it. There is no
 broadcast, so a return never reaches an instance it wasn't meant for.
 
+The instance is the add-on assignment ID the agent received with the add-on (the add-on ID when
+the assignment has none). An agent runs at most one instance per assignment, so the pair of
+agent ID and instance names exactly one running add-on.
+
 ### D2. Transport
 - **Stream.** `ADDON_RETURNS` is core-owned, file-backed, subjects `addons.returns.*.v1`, with a
   24-hour default `max_age` and a finite `max_bytes` counted in the render-time budget.
@@ -19,10 +23,12 @@ broadcast, so a return never reaches an instance it wasn't meant for.
   as a control-channel message. It acks the stream message only after the agent confirms
   delivery to the add-on. If the agent is offline, the return waits in the stream until the
   agent reconnects or `max_age` expires.
-- **Agent to add-on.** `StreamRecordReturns(stream RecordReturnAck) returns (stream
-  RecordReturnFrame)`. The agent is the client and the producer, as with `StreamMetricFeed`. A
-  frame carries `return_id` (the `Nats-Msg-Id`), `addon_id`, `instance` and the payload bytes.
-  The add-on acks by `return_id`.
+- **Agent to add-on.** `StreamRecordReturns(stream RecordReturnFrame) returns (stream
+  RecordReturnAck)`. The agent is the client and the producer, as with `StreamMetricFeed`, so
+  frames travel on the request stream. (An earlier draft of this decision had the two message
+  types the other way round, which would have made the add-on the producer.) A frame carries
+  `return_id` (the `Nats-Msg-Id`), `addon_id`, `instance` and the payload bytes. The add-on acks
+  by `return_id`.
 - **Bounds.** A return payload is at most 64 KiB. The agent keeps at most a fixed number of
   unacked returns per add-on instance; past that it stops pulling from core, which leaves the
   backlog in the stream. Returns never share a queue with relayed records or media digests, so a

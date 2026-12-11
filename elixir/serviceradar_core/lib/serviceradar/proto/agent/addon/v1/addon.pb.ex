@@ -19,6 +19,22 @@ defmodule Serviceradar.Agent.Addon.V1.TelemetryPayloadKind do
   field :TELEMETRY_PAYLOAD_KIND_EXTERNAL_TOPOLOGY_V1, 9
 end
 
+defmodule Serviceradar.Agent.Addon.V1.MediaDigestEntryKind do
+  @moduledoc false
+
+  use Protobuf,
+    enum: true,
+    full_name: "serviceradar.agent.addon.v1.MediaDigestEntryKind",
+    protoc_gen_elixir_version: "0.16.0",
+    syntax: :proto3
+
+  field :MEDIA_DIGEST_ENTRY_KIND_UNSPECIFIED, 0
+  field :MEDIA_DIGEST_ENTRY_KIND_ACCESS_UNIT, 1
+  field :MEDIA_DIGEST_ENTRY_KIND_GAP, 2
+  field :MEDIA_DIGEST_ENTRY_KIND_SESSION_START, 3
+  field :MEDIA_DIGEST_ENTRY_KIND_SESSION_STOP, 4
+end
+
 defmodule Serviceradar.Agent.Addon.V1.HealthResponse.Status do
   @moduledoc false
 
@@ -396,6 +412,95 @@ defmodule Serviceradar.Agent.Addon.V1.MetricFeedAck do
   field :acked_feed_id, 1, type: :uint64, json_name: "ackedFeedId"
 end
 
+defmodule Serviceradar.Agent.Addon.V1.MediaDigestEntry do
+  @moduledoc false
+
+  use Protobuf,
+    full_name: "serviceradar.agent.addon.v1.MediaDigestEntry",
+    protoc_gen_elixir_version: "0.16.0",
+    syntax: :proto3
+
+  field :kind, 1, type: Serviceradar.Agent.Addon.V1.MediaDigestEntryKind, enum: true
+  field :camera_source_id, 2, type: :string, json_name: "cameraSourceId"
+  field :stream_profile_id, 3, type: :string, json_name: "streamProfileId"
+  field :relay_session_id, 4, type: :string, json_name: "relaySessionId"
+  field :pts, 5, type: :int64
+  field :codec, 6, type: :string
+  field :digest, 7, type: :bytes
+  field :dropped_count, 8, type: :uint64, json_name: "droppedCount"
+end
+
+defmodule Serviceradar.Agent.Addon.V1.MediaDigestFrame do
+  @moduledoc false
+
+  use Protobuf,
+    full_name: "serviceradar.agent.addon.v1.MediaDigestFrame",
+    protoc_gen_elixir_version: "0.16.0",
+    syntax: :proto3
+
+  field :frame_id, 1, type: :uint64, json_name: "frameId"
+  field :entries, 2, repeated: true, type: Serviceradar.Agent.Addon.V1.MediaDigestEntry
+end
+
+defmodule Serviceradar.Agent.Addon.V1.MediaDigestAck do
+  @moduledoc false
+
+  use Protobuf,
+    full_name: "serviceradar.agent.addon.v1.MediaDigestAck",
+    protoc_gen_elixir_version: "0.16.0",
+    syntax: :proto3
+
+  field :acked_frame_id, 1, type: :uint64, json_name: "ackedFrameId"
+end
+
+defmodule Serviceradar.Agent.Addon.V1.AddonRecordFrame do
+  @moduledoc false
+
+  use Protobuf,
+    full_name: "serviceradar.agent.addon.v1.AddonRecordFrame",
+    protoc_gen_elixir_version: "0.16.0",
+    syntax: :proto3
+
+  field :seq, 1, type: :uint64
+  field :payload, 2, type: :bytes
+end
+
+defmodule Serviceradar.Agent.Addon.V1.RecordRelayAck do
+  @moduledoc false
+
+  use Protobuf,
+    full_name: "serviceradar.agent.addon.v1.RecordRelayAck",
+    protoc_gen_elixir_version: "0.16.0",
+    syntax: :proto3
+
+  field :acked_seq, 1, type: :uint64, json_name: "ackedSeq"
+end
+
+defmodule Serviceradar.Agent.Addon.V1.RecordReturnFrame do
+  @moduledoc false
+
+  use Protobuf,
+    full_name: "serviceradar.agent.addon.v1.RecordReturnFrame",
+    protoc_gen_elixir_version: "0.16.0",
+    syntax: :proto3
+
+  field :return_id, 1, type: :string, json_name: "returnId"
+  field :addon_id, 2, type: :string, json_name: "addonId"
+  field :instance, 3, type: :string
+  field :payload, 4, type: :bytes
+end
+
+defmodule Serviceradar.Agent.Addon.V1.RecordReturnAck do
+  @moduledoc false
+
+  use Protobuf,
+    full_name: "serviceradar.agent.addon.v1.RecordReturnAck",
+    protoc_gen_elixir_version: "0.16.0",
+    syntax: :proto3
+
+  field :return_id, 1, type: :string, json_name: "returnId"
+end
+
 defmodule Serviceradar.Agent.Addon.V1.AddonService.Service do
   @moduledoc false
 
@@ -439,6 +544,24 @@ defmodule Serviceradar.Agent.Addon.V1.AddonService.Service do
     :StreamMetricFeed,
     stream(Serviceradar.Agent.Addon.V1.MetricFeedFrame),
     stream(Serviceradar.Agent.Addon.V1.MetricFeedAck)
+  )
+
+  rpc(
+    :StreamMediaDigests,
+    stream(Serviceradar.Agent.Addon.V1.MediaDigestFrame),
+    stream(Serviceradar.Agent.Addon.V1.MediaDigestAck)
+  )
+
+  rpc(
+    :RelayRecords,
+    stream(Serviceradar.Agent.Addon.V1.RecordRelayAck),
+    stream(Serviceradar.Agent.Addon.V1.AddonRecordFrame)
+  )
+
+  rpc(
+    :StreamRecordReturns,
+    stream(Serviceradar.Agent.Addon.V1.RecordReturnFrame),
+    stream(Serviceradar.Agent.Addon.V1.RecordReturnAck)
   )
 
   rpc(

@@ -91,6 +91,39 @@ service AddonService {
   // add-on and records the drop rather than blocking.
   rpc StreamMetricFeed(stream MetricFeedFrame) returns (stream MetricFeedAck);
 
+  // StreamMediaDigests is the agent-to-add-on media digest feed
+  // (media-digest-feed:v1). The agent only calls this RPC for add-ons that
+  // advertise the capability. As with StreamMetricFeed, the add-on is the gRPC
+  // server but the AGENT is the RPC client and the DATA PRODUCER: it writes
+  // MediaDigestFrame messages on the request stream and reads cumulative
+  // MediaDigestAck watermarks on the response stream.
+  //
+  // Frames carry sr-au-v1 digests of the access units the agent's shared camera
+  // relay uploader relays, never media bytes. The feed is bounded per add-on and
+  // never blocks or slows relaying: when an add-on falls behind, the agent drops
+  // digest entries for it and later sends one GAP entry per affected stream with
+  // the dropped count.
+  rpc StreamMediaDigests(stream MediaDigestFrame) returns (stream MediaDigestAck);
+
+  // RelayRecords is the acked add-on-to-agent record relay (record-relay:v1),
+  // shaped like RelayOtlp: the add-on serves AddonRecordFrame messages from its
+  // durable spool, each with a persistent monotonic seq, and the agent (the RPC
+  // client) writes cumulative RecordRelayAck watermarks only after appending the
+  // records to its edge spool. Core publishes each record payload unmodified to
+  // addons.records.<addon_id>.v1. After a reconnect the add-on re-sends every
+  // unacked frame with its original seq.
+  rpc RelayRecords(stream RecordRelayAck) returns (stream AddonRecordFrame);
+
+  // StreamRecordReturns is the agent-to-add-on return stream (record-return:v1).
+  // As with StreamMetricFeed, the AGENT is the RPC client and the DATA
+  // PRODUCER: it writes RecordReturnFrame messages, each a message a downstream
+  // consumer published on addons.returns.<addon_id>.v1 and addressed to this
+  // instance, and reads RecordReturnAck messages naming the return_id the
+  // add-on accepted. The agent confirms delivery upstream only after that ack.
+  // Delivery is at least once and in order per instance: an add-on MUST
+  // tolerate a repeated return_id.
+  rpc StreamRecordReturns(stream RecordReturnFrame) returns (stream RecordReturnAck);
+
   // RunCommand executes a bounded, platform-scheduled command against a local
   // add-on instance. The control plane records an addon.run_command command,
   // agent-gateway streams it to the agent, and the agent invokes this RPC on the
@@ -351,9 +384,9 @@ message TelemetryBatch {
 //     TelemetryRecord's event_id so a retried primary delivery does not store a second
 //     copy of the chunk. The republish waits for a JetStream PubAck and only then
 //     returns so the ledger can commit. It emits [:serviceradar, :event_writer, :signal]
-//     with measurement count: 1 and metadata outcome: :relayed and signal :traces,
-//     :logs, :metric_points, or :metrics for traces, logs, OTLP metrics, and derived
-//     metrics only when that PubAck is not a duplicate.
+//     with measurement count: 1 and metadata outcome: :relayed and
+//     signal :traces, :logs, :metric_points, or :metrics for traces, logs, OTLP
+//     metrics, and derived metrics only when that PubAck is not a duplicate.
 //     Replays and late-fenced deliveries skip publish/3.
 //     [:serviceradar, :otlp_relay, :spool] is emitted from committed/3 only after that
 //     ledger commit, with measurements received, filtered, emitted, dropped, and
@@ -398,4 +431,80 @@ message MetricFeedFrame {
 // add-on may coalesce them.
 message MetricFeedAck {
   uint64 acked_feed_id = 1;
+}
+
+// MediaDigestEntryKind distinguishes the entries of a media digest feed frame.
+enum MediaDigestEntryKind {
+  MEDIA_DIGEST_ENTRY_KIND_UNSPECIFIED = 0;
+  // ACCESS_UNIT carries the sr-au-v1 digest of one relayed access unit in pts,
+  // codec and digest.
+  MEDIA_DIGEST_ENTRY_KIND_ACCESS_UNIT = 1;
+  // GAP reports dropped_count digest entries the agent dropped for this stream
+  // because the add-on fell behind the feed bound.
+  MEDIA_DIGEST_ENTRY_KIND_GAP = 2;
+  // SESSION_START and SESSION_STOP mark relay session boundaries, so a consumer
+  // can tell a stream ending from a stream being lost.
+  MEDIA_DIGEST_ENTRY_KIND_SESSION_START = 3;
+  MEDIA_DIGEST_ENTRY_KIND_SESSION_STOP = 4;
+}
+
+message MediaDigestEntry {
+  MediaDigestEntryKind kind = 1;
+  string camera_source_id = 2;
+  string stream_profile_id = 3;
+  string relay_session_id = 4;
+  // pts is the access unit's presentation timestamp, in the units of the relay's
+  // MediaChunk.pts. Set on ACCESS_UNIT entries.
+  int64 pts = 5;
+  // codec is the relay codec name, "h264" or "h265". Set on ACCESS_UNIT entries.
+  string codec = 6;
+  // digest is the 32-byte sr-au-v1 SHA-256 digest. Set on ACCESS_UNIT entries.
+  bytes digest = 7;
+  // dropped_count is the number of entries dropped for this stream since the
+  // previous frame the add-on received. Set on GAP entries.
+  uint64 dropped_count = 8;
+}
+
+message MediaDigestFrame {
+  // frame_id increases monotonically within one StreamMediaDigests call.
+  uint64 frame_id = 1;
+  repeated MediaDigestEntry entries = 2;
+}
+
+message MediaDigestAck {
+  // acked_frame_id confirms every frame with frame_id <= this value.
+  uint64 acked_frame_id = 1;
+}
+
+message AddonRecordFrame {
+  // seq is persistent and monotonically increasing per add-on instance,
+  // assigned by the add-on's durable spool. It forms the published
+  // Nats-Msg-Id <addon_id>:<instance>:<seq>.
+  uint64 seq = 1;
+  // payload is the opaque record, at most 256 KiB. Core publishes it byte for
+  // byte and never re-encodes it.
+  bytes payload = 2;
+}
+
+message RecordRelayAck {
+  // acked_seq confirms every frame with seq <= this value was appended to the
+  // agent's edge spool, so the add-on may release it from its own spool.
+  uint64 acked_seq = 1;
+}
+
+message RecordReturnFrame {
+  // return_id is the consumer's Nats-Msg-Id for this return. It is stable
+  // across redeliveries.
+  string return_id = 1;
+  string addon_id = 2;
+  // instance is the addressed add-on instance, the Sr-Addon-Instance value core
+  // set on the record being answered.
+  string instance = 3;
+  // payload is the consumer's message, byte for byte, at most 64 KiB.
+  bytes payload = 4;
+}
+
+message RecordReturnAck {
+  // return_id names the return the add-on accepted.
+  string return_id = 1;
 }
