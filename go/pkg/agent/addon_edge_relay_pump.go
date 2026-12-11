@@ -311,7 +311,7 @@ type edgeTrustedAppender interface {
 func (p *edgeRelayPump) flushWithRetry(ctx context.Context, pending []edgeRelayPending) bool {
 	backoff := p.retryBackoffInitial
 	for {
-		err := p.flushOnce(pending)
+		err := p.flushOnce(ctx, pending)
 		if err == nil {
 			return true
 		}
@@ -341,12 +341,12 @@ func (p *edgeRelayPump) flushWithRetry(ctx context.Context, pending []edgeRelayP
 	}
 }
 
-func (p *edgeRelayPump) flushOnce(pending []edgeRelayPending) error {
+func (p *edgeRelayPump) flushOnce(ctx context.Context, pending []edgeRelayPending) error {
 	for i := range pending {
 		if len(pending[i].edgeParts) == 0 {
 			continue
 		}
-		rest, err := p.appendEdgeRelayParts(pending[i].edgeSpool, pending[i].edgeParts)
+		rest, err := p.appendEdgeRelayParts(ctx, pending[i].edgeSpool, pending[i].edgeParts)
 		pending[i].edgeParts = rest
 		if err != nil {
 			return err
@@ -356,6 +356,7 @@ func (p *edgeRelayPump) flushOnce(pending []edgeRelayPending) error {
 }
 
 func (p *edgeRelayPump) appendEdgeRelayParts(
+	ctx context.Context,
 	spoolApp edgeMetricsAppender,
 	parts []edgeMetricsBuilt,
 ) ([]edgeMetricsBuilt, error) {
@@ -378,6 +379,9 @@ func (p *edgeRelayPump) appendEdgeRelayParts(
 		return parts, p.holdRefusal(err)
 	}
 	for i, part := range parts {
+		if p.holdRefused && ctx.Err() != nil {
+			return parts[i:], ctx.Err()
+		}
 		if p.holdRefused && (p.grantSuperseded(&parts[i]) || trusted.TrustSnapshot() != parts[i].prepared.trust) {
 			return parts[i:], errEdgeRelayAuthoritySuperseded
 		}

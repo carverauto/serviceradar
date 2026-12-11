@@ -183,7 +183,9 @@ client and the producer, as with `StreamMetricFeed`.
   agent's last check is immediately before the spool append, on every attempt (first or retry):
   the record's grant and the trust snapshot it was sealed under must both still be the ones held,
   so a grant, fence, epoch or key change that lands while the record is sealed or while a retry
-  backs off is caught even when the grant bytes are unchanged. A change that invalidates the
+  backs off is caught even when the grant bytes are unchanged. A relay the agent has stopped (for
+  example because the assignment withdrew `record-relay:v1`) starts no further append and acks
+  nothing, so the rest of its window stays in the add-on's spool. A change that invalidates the
   record's authority (the grant revoked, its scope or contract changed, or the authority epoch or
   fence advanced) and lands after that check (during the append itself) is not caught by the
   agent; core's grant check in the ledger transaction refuses the record, which is dead-lettered

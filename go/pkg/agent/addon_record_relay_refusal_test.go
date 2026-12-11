@@ -388,3 +388,44 @@ func TestAddonRecordRelayNeverAdmitsARecordSealedBelowANewFence(t *testing.T) {
 		})
 	}
 }
+
+// A record relay cancelled while it appends one record of a window, as when
+// the manager stops it because the assignment withdrew record-relay:v1,
+// appends nothing further and acks nothing: the rest of the window stays in
+// the add-on's spool.
+func TestAddonRecordRelayStopsAppendingOnceCancelled(t *testing.T) {
+	sp := openTestEdgeSpool(t)
+	capability := addonRecordGrant(t, sp, uint64(edgerecord.MaxRecordBytes))
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	var appends atomic.Int32
+	app := &refusingAppender{RecordSpool: sp, append: func() error {
+		if appends.Add(1) == 1 {
+			cancel()
+		}
+		return nil
+	}}
+	pump := &edgeRelayPump{
+		addonID:       "ref-addon",
+		flushInterval: time.Hour,
+		edgeTarget: func(time.Time) (edgeMetricsAppender, *edgev1.EdgeSignedCapabilityV1) {
+			return app, capability
+		},
+	}
+
+	frames := make(chan *addonpb.AddonRecordFrame, 2)
+	acks := make(chan uint64, 1)
+	frames <- &addonpb.AddonRecordFrame{Seq: 1, Payload: []byte("first")}
+	frames <- &addonpb.AddonRecordFrame{Seq: 2, Payload: []byte("second")}
+	close(frames)
+	runEdgeRelay(ctx, pump, frames, acks, recordRelayStream(refTestOrigin, nil))
+
+	require.Equal(t, int32(1), appends.Load())
+	require.Empty(t, acks)
+	_, bodies := spooledEdgeRecordsWithBody(t, sp, edgerecord.ValidateAddonRecordRecord, func() *edgev1.AddonRecordV1 {
+		return &edgev1.AddonRecordV1{}
+	})
+	require.Len(t, bodies, 1)
+	require.Equal(t, uint64(1), bodies[0].GetSeq())
+}
