@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Media digest feed capability
-The agent SHALL compute a `sr-au-v1` digest of each access unit passing through the shared camera relay uploader. This covers sources from both native readers and Wasm streaming plugins. The agent SHALL stream the digests to every add-on that advertises `media-digest-feed:v1`, using `StreamMediaDigests`. Each entry MUST carry the camera source, stream profile, relay session, PTS, codec and digest. The feed MUST NOT include media bytes.
+The agent SHALL compute a `sr-au-v1` digest of each access unit passing through the shared camera relay uploader. This covers sources from both native readers and Wasm streaming plugins. The agent SHALL stream the digests to every add-on that advertises `media-digest-feed:v1`, using `StreamMediaDigests`. Every entry MUST identify its camera source, stream profile and relay session. Access-unit entries MUST also carry the PTS, codec and digest. The feed MUST NOT include media bytes.
 
 #### Scenario: Add-on subscribed
 - **WHEN** an add-on advertising `media-digest-feed:v1` is running while 50 streams are relayed
@@ -26,7 +26,7 @@ The digest feed SHALL be bounded per add-on, and MUST NOT block, slow or alter r
 - **THEN** relaying continues unaffected, and when the add-on resumes it receives a `gap` entry per stream with the dropped counts
 
 ### Requirement: Record relay capability
-For add-ons that advertise `record-relay:v1`, the agent SHALL pull frames through `RelayRecords` from the add-on's durable spool. It SHALL append them to the edge spool as `serviceradar.addon.record` v1 records of at most 256 KiB, and acknowledge cumulatively only after appending. Core SHALL publish each record's payload unmodified to `addons.records.<addon_id>.v1`, in the core-owned `ADDON_RECORDS` stream, with `Nats-Msg-Id` `<addon_id>:<instance>:<seq>`.
+For add-ons that advertise `record-relay:v1`, the agent SHALL pull frames through `RelayRecords` from the add-on's durable spool. It SHALL append them to the edge spool as `serviceradar.addon.record` v1 records of at most 256 KiB, and acknowledge cumulatively only after appending. Core SHALL publish each record's payload unmodified to `addons.records.<addon_id>.v1`, in the core-owned `ADDON_RECORDS` stream, with `Nats-Msg-Id` `<addon_id>:<agent_id>:<instance>:<seq>`.
 
 #### Scenario: Uplink outage
 - **WHEN** the agent's uplink is down for 2 hours while an add-on produces records

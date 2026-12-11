@@ -47,6 +47,12 @@ service AddonService {
   // telemetry may leave the stream empty.
   rpc StreamTelemetry(StreamTelemetryRequest) returns (stream TelemetryBatch);
 
+  // StreamArtifacts is an optional add-on-to-agent artifact staging stream. The
+  // agent only calls this RPC for add-ons that advertise artifact-staging:v1 in
+  // InfoResponse.capabilities. Add-ons send bounded chunks; the agent stages the
+  // bytes through agent-gateway and never exposes object-store credentials.
+  rpc StreamArtifacts(StreamArtifactsRequest) returns (stream ArtifactUploadChunk);
+
   // RelayOtlp is the acked add-on-to-agent OTLP relay stream. The agent only
   // calls this RPC for add-ons that advertise the otlp-relay:v1 capability in
   // InfoResponse.capabilities. The add-on is the gRPC server (go-plugin
@@ -84,6 +90,39 @@ service AddonService {
   // falls past the agent's in-flight bound, the agent drops feed frames for that
   // add-on and records the drop rather than blocking.
   rpc StreamMetricFeed(stream MetricFeedFrame) returns (stream MetricFeedAck);
+
+  // StreamMediaDigests is the agent-to-add-on media digest feed
+  // (media-digest-feed:v1). The agent only calls this RPC for add-ons that
+  // advertise the capability. As with StreamMetricFeed, the add-on is the gRPC
+  // server but the AGENT is the RPC client and the DATA PRODUCER: it writes
+  // MediaDigestFrame messages on the request stream and reads cumulative
+  // MediaDigestAck watermarks on the response stream.
+  //
+  // Frames carry sr-au-v1 digests of the access units the agent's shared camera
+  // relay uploader relays, never media bytes. The feed is bounded per add-on and
+  // never blocks or slows relaying: when an add-on falls behind, the agent drops
+  // digest entries for it and later sends one GAP entry per affected stream with
+  // the dropped count.
+  rpc StreamMediaDigests(stream MediaDigestFrame) returns (stream MediaDigestAck);
+
+  // RelayRecords is the acked add-on-to-agent record relay (record-relay:v1),
+  // shaped like RelayOtlp: the add-on serves AddonRecordFrame messages from its
+  // durable spool, each with a persistent monotonic seq, and the agent (the RPC
+  // client) writes cumulative RecordRelayAck watermarks only after appending the
+  // records to its edge spool. Core publishes each record payload unmodified to
+  // addons.records.<addon_id>.v1. After a reconnect the add-on re-sends every
+  // unacked frame with its original seq.
+  rpc RelayRecords(stream RecordRelayAck) returns (stream AddonRecordFrame);
+
+  // StreamRecordReturns is the agent-to-add-on return stream (record-return:v1).
+  // As with StreamMetricFeed, the AGENT is the RPC client and the DATA
+  // PRODUCER: it writes RecordReturnFrame messages, each a message a downstream
+  // consumer published on addons.returns.<addon_id>.v1 and addressed to this
+  // instance, and reads RecordReturnAck messages naming the return_id the
+  // add-on accepted. The agent confirms delivery upstream only after that ack.
+  // Delivery is at least once and in order per instance: an add-on MUST
+  // tolerate a repeated return_id.
+  rpc StreamRecordReturns(stream RecordReturnFrame) returns (stream RecordReturnAck);
 
   // RunCommand executes a bounded, platform-scheduled command against a local
   // add-on instance. The control plane records an addon.run_command command,
@@ -152,6 +191,12 @@ message StreamTelemetryRequest {
   string capability = 1;
 }
 
+message StreamArtifactsRequest {
+  // capability is the artifact staging capability version requested by the
+  // agent, for example "artifact-staging:v1".
+  string capability = 1;
+}
+
 message RunCommandRequest {
   // command_id is the platform command identifier assigned by the commandbus.
   string command_id = 1;
@@ -177,6 +222,25 @@ message RunCommandResponse {
   string message = 2;
   bytes payload_json = 3;
   map<string, string> metadata = 4;
+}
+
+message ArtifactMetadata {
+  // object_key is a producer-local relative path. The agent-gateway scopes it
+  // below the authenticated agent and add-on assignment before writing storage.
+  string object_key = 1;
+  string content_type = 2;
+  string sha256 = 3;
+  int64 size_bytes = 4;
+  map<string, string> attributes = 5;
+}
+
+message ArtifactUploadChunk {
+  // metadata is required on the first chunk of each artifact and omitted on
+  // continuation chunks.
+  ArtifactMetadata metadata = 1;
+  bytes data = 2;
+  uint32 chunk_index = 3;
+  bool is_final = 4;
 }
 
 enum TelemetryPayloadKind {
@@ -215,6 +279,11 @@ enum TelemetryPayloadKind {
   // string, a new observation type is one registry entry in core and nothing
   // else. Add a schema, never a kind.
   TELEMETRY_PAYLOAD_KIND_DISCOVERY_V1 = 8;
+  // External topology snapshots/shards emitted by WASI plugins or add-ons.
+  // TelemetryRecord.payload is a UTF-8 JSON object conforming to
+  // schema_version 1 of the external topology snapshot contract, routed
+  // directly to JetStream external topology ingestion rather than OCSF events.
+  TELEMETRY_PAYLOAD_KIND_EXTERNAL_TOPOLOGY_V1 = 9;
 }
 
 message TelemetrySource {
@@ -262,6 +331,69 @@ message TelemetryBatch {
 // one pre-chunked Export*ServiceRequest, so the agent can forward a frame
 // verbatim as the GatewayServiceStatus.message bytes for source ==
 // "otlp-relay" without re-chunking.
+//
+// Edge-record contract and payload rules (move-agent-telemetry-to-edge-records, task 4.1):
+//   * Contract ref: {"serviceradar.otlp.relay", 1}, authority: :standing_grant,
+//     package_id: "serviceradar.agent.otlp_relay", payload family:
+//     EDGE_RECORD_PAYLOAD_FAMILY_RECORD_BATCH_V1, route profile:
+//     EDGE_RECORD_ROUTE_PROFILE_DURABLE_RECORDS_V1, traffic class:
+//     EDGE_RECORD_TRAFFIC_CLASS_BULK.
+//   * EdgeRecordV1.source_authorization MUST be unset (nil).
+//   * Uncompressed inner payload is a single canonical protobuf-encoded OtlpRelayFrame.
+//     966,656 bytes (900 * 1024 + 64 * 1024, otlpRelayMaxFrameMessageBytes) is an
+//     uncompressed ceiling only. The encoded payload must be small enough that the
+//     canonical EdgeRecordV1 is at most MaxRecordBytes (512 KiB). That bound is
+//     stricter than payload length <= MaxPayloadBytes, and a payload at
+//     MaxPayloadBytes does not fit. The producer splits further when it does not.
+//   * relay_id MUST be > 0; batch MUST be present with non-empty records;
+//     length(batch.records) MUST equal EdgeRecordV1.projected_row_count.
+//     projected_write_bytes equals that record's actual uncompressed payload size,
+//     a true upper bound because the projector never writes more than the record
+//     carries. max_projected_write_bytes is the 512 KiB record payload cap.
+//   * Every TelemetryRecord in batch.records MUST have a routable OTLP payload_kind in
+//     {TELEMETRY_PAYLOAD_KIND_OTLP_TRACES (3), TELEMETRY_PAYLOAD_KIND_OTLP_LOGS (4),
+//     TELEMETRY_PAYLOAD_KIND_OTLP_METRICS (5),
+//     TELEMETRY_PAYLOAD_KIND_OTLP_DERIVED_METRIC (6)} and non-empty pre-chunked payload
+//     bytes. An unroutable payload_kind is not a retryable edge-record failure: drop
+//     that record and emit [:serviceradar, :otlp_relay, :record_rejected] with
+//     measurement count: 1 and metadata agent_id (origin_principal_id).
+//   * Agent identity comes from the attested EdgeRecordV1.origin_principal_id (the
+//     agent component id). network_scope_id is the partition row's 16-byte UUID, not
+//     the warehouse partition or Sr-Partition. Resolve that row with
+//     ServiceRadar.Infrastructure.Partition.get_by_id/2 and
+//     actor: SystemActor.system/1, and use its slug. Refuse publish/3 only when that
+//     read finds no row. Do not pass the raw scope bytes or substitute "default".
+//     Never take either value from batch.source.metadata or TelemetryRecord.metadata.
+//   * The agent commits each fitting OtlpRelayFrame record to its durable edge spool
+//     under the standing grant; a single record that exceeds the 512 KiB edge-record
+//     cap falls back to the source=otlp-relay gateway status path when it fits the
+//     gateway frame, and a record that fits neither cap is skipped. OtlpRelayAck.acked_relay_id
+//     advances only after every fitting record is spooled and every fallback status
+//     is accepted.
+//   * On a fresh primary delivery, the projector's publish/3 (before the EdgeRecord
+//     ledger transaction) re-checks OutputGrants.check_current/5 and republishes each
+//     TelemetryRecord.payload verbatim to the JetStream subject
+//     OtlpRelayPublisher.subjects/1 uses for that payload kind. Defaults, overridable
+//     by AGENT_GATEWAY_OTLP_RELAY_TRACES_SUBJECT, AGENT_GATEWAY_OTLP_RELAY_LOGS_SUBJECT,
+//     AGENT_GATEWAY_OTLP_RELAY_METRICS_SUBJECT, and
+//     AGENT_GATEWAY_OTLP_RELAY_DERIVED_METRICS_SUBJECT, are traces otel.traces.raw,
+//     logs logs.otel, metrics otel.metrics.raw, and derived metrics
+//     otel.metrics.derived. Headers are Sr-Agent-Id (origin_principal_id), Sr-Partition
+//     (the resolved slug), Sr-Ingest-Identity ("agent:" <> origin_principal_id),
+//     Sr-Ingress-Id, Sr-Ingress-Time-Unix-Nano, and Nats-Msg-Id set to that
+//     TelemetryRecord's event_id so a retried primary delivery does not store a second
+//     copy of the chunk. The republish waits for a JetStream PubAck and only then
+//     returns so the ledger can commit. It emits [:serviceradar, :event_writer, :signal]
+//     with measurement count: 1 and metadata outcome: :relayed and
+//     signal :traces, :logs, :metric_points, or :metrics for traces, logs, OTLP
+//     metrics, and derived metrics only when that PubAck is not a duplicate.
+//     Replays and late-fenced deliveries skip publish/3.
+//     [:serviceradar, :otlp_relay, :spool] is emitted from committed/3 only after that
+//     ledger commit, with measurements received, filtered, emitted, dropped, and
+//     queue_depth from batch.counters and metadata agent_id (origin_principal_id) and
+//     partition_id (the resolved slug). A failed attempt does not emit it. A partition
+//     read failure in committed/3 misses that sample and returns :ok. The same read in
+//     publish/3 still raises when it is not a not-found.
 message OtlpRelayFrame {
   uint64 relay_id = 1;
   TelemetryBatch batch = 2;
@@ -299,4 +431,80 @@ message MetricFeedFrame {
 // add-on may coalesce them.
 message MetricFeedAck {
   uint64 acked_feed_id = 1;
+}
+
+// MediaDigestEntryKind distinguishes the entries of a media digest feed frame.
+enum MediaDigestEntryKind {
+  MEDIA_DIGEST_ENTRY_KIND_UNSPECIFIED = 0;
+  // ACCESS_UNIT carries the sr-au-v1 digest of one relayed access unit in pts,
+  // codec and digest.
+  MEDIA_DIGEST_ENTRY_KIND_ACCESS_UNIT = 1;
+  // GAP reports dropped_count digest entries the agent dropped for this stream
+  // because the add-on fell behind the feed bound.
+  MEDIA_DIGEST_ENTRY_KIND_GAP = 2;
+  // SESSION_START and SESSION_STOP mark relay session boundaries, so a consumer
+  // can tell a stream ending from a stream being lost.
+  MEDIA_DIGEST_ENTRY_KIND_SESSION_START = 3;
+  MEDIA_DIGEST_ENTRY_KIND_SESSION_STOP = 4;
+}
+
+message MediaDigestEntry {
+  MediaDigestEntryKind kind = 1;
+  string camera_source_id = 2;
+  string stream_profile_id = 3;
+  string relay_session_id = 4;
+  // pts is the access unit's presentation timestamp, in the units of the relay's
+  // MediaChunk.pts. Set on ACCESS_UNIT entries.
+  int64 pts = 5;
+  // codec is the relay codec name, "h264" or "h265". Set on ACCESS_UNIT entries.
+  string codec = 6;
+  // digest is the 32-byte sr-au-v1 SHA-256 digest. Set on ACCESS_UNIT entries.
+  bytes digest = 7;
+  // dropped_count is the number of entries dropped for this stream since the
+  // previous frame the add-on received. Set on GAP entries.
+  uint64 dropped_count = 8;
+}
+
+message MediaDigestFrame {
+  // frame_id increases monotonically within one StreamMediaDigests call.
+  uint64 frame_id = 1;
+  repeated MediaDigestEntry entries = 2;
+}
+
+message MediaDigestAck {
+  // acked_frame_id confirms every frame with frame_id <= this value.
+  uint64 acked_frame_id = 1;
+}
+
+message AddonRecordFrame {
+  // seq is persistent and monotonically increasing per add-on instance,
+  // assigned by the add-on's durable spool. It forms the published
+  // Nats-Msg-Id <addon_id>:<agent_id>:<instance>:<seq>.
+  uint64 seq = 1;
+  // payload is the opaque record, at most 256 KiB. Core publishes it byte for
+  // byte and never re-encodes it.
+  bytes payload = 2;
+}
+
+message RecordRelayAck {
+  // acked_seq confirms every frame with seq <= this value was appended to the
+  // agent's edge spool, so the add-on may release it from its own spool.
+  uint64 acked_seq = 1;
+}
+
+message RecordReturnFrame {
+  // return_id is the consumer's Nats-Msg-Id for this return. It is stable
+  // across redeliveries.
+  string return_id = 1;
+  string addon_id = 2;
+  // instance is the addressed add-on instance, the Sr-Addon-Instance value core
+  // set on the record being answered.
+  string instance = 3;
+  // payload is the consumer's message, byte for byte, at most 64 KiB.
+  bytes payload = 4;
+}
+
+message RecordReturnAck {
+  // return_id names the return the add-on accepted.
+  string return_id = 1;
 }

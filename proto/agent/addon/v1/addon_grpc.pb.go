@@ -34,14 +34,17 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	AddonService_Info_FullMethodName             = "/serviceradar.agent.addon.v1.AddonService/Info"
-	AddonService_Configure_FullMethodName        = "/serviceradar.agent.addon.v1.AddonService/Configure"
-	AddonService_Health_FullMethodName           = "/serviceradar.agent.addon.v1.AddonService/Health"
-	AddonService_StreamTelemetry_FullMethodName  = "/serviceradar.agent.addon.v1.AddonService/StreamTelemetry"
-	AddonService_StreamArtifacts_FullMethodName  = "/serviceradar.agent.addon.v1.AddonService/StreamArtifacts"
-	AddonService_RelayOtlp_FullMethodName        = "/serviceradar.agent.addon.v1.AddonService/RelayOtlp"
-	AddonService_StreamMetricFeed_FullMethodName = "/serviceradar.agent.addon.v1.AddonService/StreamMetricFeed"
-	AddonService_RunCommand_FullMethodName       = "/serviceradar.agent.addon.v1.AddonService/RunCommand"
+	AddonService_Info_FullMethodName                = "/serviceradar.agent.addon.v1.AddonService/Info"
+	AddonService_Configure_FullMethodName           = "/serviceradar.agent.addon.v1.AddonService/Configure"
+	AddonService_Health_FullMethodName              = "/serviceradar.agent.addon.v1.AddonService/Health"
+	AddonService_StreamTelemetry_FullMethodName     = "/serviceradar.agent.addon.v1.AddonService/StreamTelemetry"
+	AddonService_StreamArtifacts_FullMethodName     = "/serviceradar.agent.addon.v1.AddonService/StreamArtifacts"
+	AddonService_RelayOtlp_FullMethodName           = "/serviceradar.agent.addon.v1.AddonService/RelayOtlp"
+	AddonService_StreamMetricFeed_FullMethodName    = "/serviceradar.agent.addon.v1.AddonService/StreamMetricFeed"
+	AddonService_StreamMediaDigests_FullMethodName  = "/serviceradar.agent.addon.v1.AddonService/StreamMediaDigests"
+	AddonService_RelayRecords_FullMethodName        = "/serviceradar.agent.addon.v1.AddonService/RelayRecords"
+	AddonService_StreamRecordReturns_FullMethodName = "/serviceradar.agent.addon.v1.AddonService/StreamRecordReturns"
+	AddonService_RunCommand_FullMethodName          = "/serviceradar.agent.addon.v1.AddonService/RunCommand"
 )
 
 // AddonServiceClient is the client API for AddonService service.
@@ -112,6 +115,36 @@ type AddonServiceClient interface {
 	// falls past the agent's in-flight bound, the agent drops feed frames for that
 	// add-on and records the drop rather than blocking.
 	StreamMetricFeed(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[MetricFeedFrame, MetricFeedAck], error)
+	// StreamMediaDigests is the agent-to-add-on media digest feed
+	// (media-digest-feed:v1). The agent only calls this RPC for add-ons that
+	// advertise the capability. As with StreamMetricFeed, the add-on is the gRPC
+	// server but the AGENT is the RPC client and the DATA PRODUCER: it writes
+	// MediaDigestFrame messages on the request stream and reads cumulative
+	// MediaDigestAck watermarks on the response stream.
+	//
+	// Frames carry sr-au-v1 digests of the access units the agent's shared camera
+	// relay uploader relays, never media bytes. The feed is bounded per add-on and
+	// never blocks or slows relaying: when an add-on falls behind, the agent drops
+	// digest entries for it and later sends one GAP entry per affected stream with
+	// the dropped count.
+	StreamMediaDigests(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[MediaDigestFrame, MediaDigestAck], error)
+	// RelayRecords is the acked add-on-to-agent record relay (record-relay:v1),
+	// shaped like RelayOtlp: the add-on serves AddonRecordFrame messages from its
+	// durable spool, each with a persistent monotonic seq, and the agent (the RPC
+	// client) writes cumulative RecordRelayAck watermarks only after appending the
+	// records to its edge spool. Core publishes each record payload unmodified to
+	// addons.records.<addon_id>.v1. After a reconnect the add-on re-sends every
+	// unacked frame with its original seq.
+	RelayRecords(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[RecordRelayAck, AddonRecordFrame], error)
+	// StreamRecordReturns is the agent-to-add-on return stream (record-return:v1).
+	// As with StreamMetricFeed, the AGENT is the RPC client and the DATA
+	// PRODUCER: it writes RecordReturnFrame messages, each a message a downstream
+	// consumer published on addons.returns.<addon_id>.v1 and addressed to this
+	// instance, and reads RecordReturnAck messages naming the return_id the
+	// add-on accepted. The agent confirms delivery upstream only after that ack.
+	// Delivery is at least once and in order per instance: an add-on MUST
+	// tolerate a repeated return_id.
+	StreamRecordReturns(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[RecordReturnFrame, RecordReturnAck], error)
 	// RunCommand executes a bounded, platform-scheduled command against a local
 	// add-on instance. The control plane records an addon.run_command command,
 	// agent-gateway streams it to the agent, and the agent invokes this RPC on the
@@ -222,6 +255,45 @@ func (c *addonServiceClient) StreamMetricFeed(ctx context.Context, opts ...grpc.
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type AddonService_StreamMetricFeedClient = grpc.BidiStreamingClient[MetricFeedFrame, MetricFeedAck]
 
+func (c *addonServiceClient) StreamMediaDigests(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[MediaDigestFrame, MediaDigestAck], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &AddonService_ServiceDesc.Streams[4], AddonService_StreamMediaDigests_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[MediaDigestFrame, MediaDigestAck]{ClientStream: stream}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type AddonService_StreamMediaDigestsClient = grpc.BidiStreamingClient[MediaDigestFrame, MediaDigestAck]
+
+func (c *addonServiceClient) RelayRecords(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[RecordRelayAck, AddonRecordFrame], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &AddonService_ServiceDesc.Streams[5], AddonService_RelayRecords_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[RecordRelayAck, AddonRecordFrame]{ClientStream: stream}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type AddonService_RelayRecordsClient = grpc.BidiStreamingClient[RecordRelayAck, AddonRecordFrame]
+
+func (c *addonServiceClient) StreamRecordReturns(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[RecordReturnFrame, RecordReturnAck], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &AddonService_ServiceDesc.Streams[6], AddonService_StreamRecordReturns_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[RecordReturnFrame, RecordReturnAck]{ClientStream: stream}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type AddonService_StreamRecordReturnsClient = grpc.BidiStreamingClient[RecordReturnFrame, RecordReturnAck]
+
 func (c *addonServiceClient) RunCommand(ctx context.Context, in *RunCommandRequest, opts ...grpc.CallOption) (*RunCommandResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(RunCommandResponse)
@@ -300,6 +372,36 @@ type AddonServiceServer interface {
 	// falls past the agent's in-flight bound, the agent drops feed frames for that
 	// add-on and records the drop rather than blocking.
 	StreamMetricFeed(grpc.BidiStreamingServer[MetricFeedFrame, MetricFeedAck]) error
+	// StreamMediaDigests is the agent-to-add-on media digest feed
+	// (media-digest-feed:v1). The agent only calls this RPC for add-ons that
+	// advertise the capability. As with StreamMetricFeed, the add-on is the gRPC
+	// server but the AGENT is the RPC client and the DATA PRODUCER: it writes
+	// MediaDigestFrame messages on the request stream and reads cumulative
+	// MediaDigestAck watermarks on the response stream.
+	//
+	// Frames carry sr-au-v1 digests of the access units the agent's shared camera
+	// relay uploader relays, never media bytes. The feed is bounded per add-on and
+	// never blocks or slows relaying: when an add-on falls behind, the agent drops
+	// digest entries for it and later sends one GAP entry per affected stream with
+	// the dropped count.
+	StreamMediaDigests(grpc.BidiStreamingServer[MediaDigestFrame, MediaDigestAck]) error
+	// RelayRecords is the acked add-on-to-agent record relay (record-relay:v1),
+	// shaped like RelayOtlp: the add-on serves AddonRecordFrame messages from its
+	// durable spool, each with a persistent monotonic seq, and the agent (the RPC
+	// client) writes cumulative RecordRelayAck watermarks only after appending the
+	// records to its edge spool. Core publishes each record payload unmodified to
+	// addons.records.<addon_id>.v1. After a reconnect the add-on re-sends every
+	// unacked frame with its original seq.
+	RelayRecords(grpc.BidiStreamingServer[RecordRelayAck, AddonRecordFrame]) error
+	// StreamRecordReturns is the agent-to-add-on return stream (record-return:v1).
+	// As with StreamMetricFeed, the AGENT is the RPC client and the DATA
+	// PRODUCER: it writes RecordReturnFrame messages, each a message a downstream
+	// consumer published on addons.returns.<addon_id>.v1 and addressed to this
+	// instance, and reads RecordReturnAck messages naming the return_id the
+	// add-on accepted. The agent confirms delivery upstream only after that ack.
+	// Delivery is at least once and in order per instance: an add-on MUST
+	// tolerate a repeated return_id.
+	StreamRecordReturns(grpc.BidiStreamingServer[RecordReturnFrame, RecordReturnAck]) error
 	// RunCommand executes a bounded, platform-scheduled command against a local
 	// add-on instance. The control plane records an addon.run_command command,
 	// agent-gateway streams it to the agent, and the agent invokes this RPC on the
@@ -336,6 +438,15 @@ func (UnimplementedAddonServiceServer) RelayOtlp(grpc.BidiStreamingServer[OtlpRe
 }
 func (UnimplementedAddonServiceServer) StreamMetricFeed(grpc.BidiStreamingServer[MetricFeedFrame, MetricFeedAck]) error {
 	return status.Errorf(codes.Unimplemented, "method StreamMetricFeed not implemented")
+}
+func (UnimplementedAddonServiceServer) StreamMediaDigests(grpc.BidiStreamingServer[MediaDigestFrame, MediaDigestAck]) error {
+	return status.Errorf(codes.Unimplemented, "method StreamMediaDigests not implemented")
+}
+func (UnimplementedAddonServiceServer) RelayRecords(grpc.BidiStreamingServer[RecordRelayAck, AddonRecordFrame]) error {
+	return status.Errorf(codes.Unimplemented, "method RelayRecords not implemented")
+}
+func (UnimplementedAddonServiceServer) StreamRecordReturns(grpc.BidiStreamingServer[RecordReturnFrame, RecordReturnAck]) error {
+	return status.Errorf(codes.Unimplemented, "method StreamRecordReturns not implemented")
 }
 func (UnimplementedAddonServiceServer) RunCommand(context.Context, *RunCommandRequest) (*RunCommandResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method RunCommand not implemented")
@@ -451,6 +562,27 @@ func _AddonService_StreamMetricFeed_Handler(srv interface{}, stream grpc.ServerS
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type AddonService_StreamMetricFeedServer = grpc.BidiStreamingServer[MetricFeedFrame, MetricFeedAck]
 
+func _AddonService_StreamMediaDigests_Handler(srv interface{}, stream grpc.ServerStream) error {
+	return srv.(AddonServiceServer).StreamMediaDigests(&grpc.GenericServerStream[MediaDigestFrame, MediaDigestAck]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type AddonService_StreamMediaDigestsServer = grpc.BidiStreamingServer[MediaDigestFrame, MediaDigestAck]
+
+func _AddonService_RelayRecords_Handler(srv interface{}, stream grpc.ServerStream) error {
+	return srv.(AddonServiceServer).RelayRecords(&grpc.GenericServerStream[RecordRelayAck, AddonRecordFrame]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type AddonService_RelayRecordsServer = grpc.BidiStreamingServer[RecordRelayAck, AddonRecordFrame]
+
+func _AddonService_StreamRecordReturns_Handler(srv interface{}, stream grpc.ServerStream) error {
+	return srv.(AddonServiceServer).StreamRecordReturns(&grpc.GenericServerStream[RecordReturnFrame, RecordReturnAck]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type AddonService_StreamRecordReturnsServer = grpc.BidiStreamingServer[RecordReturnFrame, RecordReturnAck]
+
 func _AddonService_RunCommand_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(RunCommandRequest)
 	if err := dec(in); err != nil {
@@ -513,6 +645,24 @@ var AddonService_ServiceDesc = grpc.ServiceDesc{
 		{
 			StreamName:    "StreamMetricFeed",
 			Handler:       _AddonService_StreamMetricFeed_Handler,
+			ServerStreams: true,
+			ClientStreams: true,
+		},
+		{
+			StreamName:    "StreamMediaDigests",
+			Handler:       _AddonService_StreamMediaDigests_Handler,
+			ServerStreams: true,
+			ClientStreams: true,
+		},
+		{
+			StreamName:    "RelayRecords",
+			Handler:       _AddonService_RelayRecords_Handler,
+			ServerStreams: true,
+			ClientStreams: true,
+		},
+		{
+			StreamName:    "StreamRecordReturns",
+			Handler:       _AddonService_StreamRecordReturns_Handler,
 			ServerStreams: true,
 			ClientStreams: true,
 		},

@@ -1,8 +1,8 @@
 # Tasks: media digest feed, record relay, and device access for native add-ons
 
 ## 1. Protocol and SDKs
-- [ ] 1.1 `addon.proto`: `StreamMediaDigests` (MediaDigestFrame/Ack with gap and session entries) and `RelayRecords` (AddonRecordFrame/RecordRelayAck)
-- [ ] 1.2 Go SDK (`go/pkg/addon`) and Rust add-on SDK helpers for both capabilities; reference add-on tests
+- [x] 1.1 `addon.proto`: `StreamMediaDigests` (MediaDigestFrame/Ack with gap and session entries) and `RelayRecords` (AddonRecordFrame/RecordRelayAck)
+- [x] 1.2 Go SDK (`go/pkg/addon`) and Rust add-on SDK helpers for both capabilities; reference add-on tests
 
 ## 2. Agent
 - [ ] 2.1 `sr-au-v1` digest hook in the shared relay uploader, active only while a subscriber exists; golden vectors
