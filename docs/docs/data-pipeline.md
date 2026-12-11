@@ -115,8 +115,9 @@ issued by the deployment's NATS CA:
 - `returns`: a boolean, default false. `true` also lets it publish
   `addons.returns.<addon_id>.v1` for those add-ons (`record-return:v1`).
 
-`addonRecords.consumers` must be a list, and any other value above fails the
-render. The entry's NATS client must use the inbox prefix `_INBOX.<identity>`.
+An omitted `addonRecords.consumers`, `null` or an empty list means no
+consumers; any other value that is not a list, and any other value above, fails
+the render. The entry's NATS client must use the inbox prefix `_INBOX.<identity>`.
 The chart cannot see the client's setting: a client using another prefix is
 refused by the broker at runtime, because its reply subscription is denied, so
 its JetStream requests time out. With `nats.certificateAuthorization` on, core also has to

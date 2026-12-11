@@ -60,7 +60,8 @@ subjects. With no entries, only core can read the stream.
   `_INBOX.<identity>` overlaps an inbox prefix a built-in identity uses (including core's
   `_INBOX.serviceradar`) fails the render. `addons` must be a non-empty list of add-on ID strings
   of at most 128 characters, and `returns`, when present, a boolean; anything else fails the
-  render, as does an `addonRecords.consumers` that is not a list. The bounds keep every rendered subject well under core's 512-byte subject limit.
+  render. An omitted `addonRecords.consumers`, `null` or an empty list means no consumers; any
+  other value that is not a list fails the render. The bounds keep every rendered subject well under core's 512-byte subject limit.
 - **One consumer per add-on.** For each add-on ID an entry may create, inspect, pull from, ack and
   delete one pull consumer named `<identity>_<addon_id>`, created by stream name through the
   filtered `CONSUMER.CREATE` API subject so the broker binds the filter, then bound with consumer
