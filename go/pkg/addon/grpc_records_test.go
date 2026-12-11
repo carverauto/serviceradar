@@ -374,6 +374,19 @@ func expectFinalAckAfterSendFails[F any, A comparable](
 	if extra, ok := <-acks; ok {
 		t.Fatalf("unexpected %v after the final ack", extra)
 	}
+
+	delivered := make(chan struct{})
+	go func() {
+		frames <- frame
+		close(delivered)
+	}()
+	synctest.Wait()
+	select {
+	case <-delivered:
+	default:
+		t.Fatal("send blocked after the stream ended")
+	}
+	close(frames)
 }
 
 func TestStreamMediaDigestsDeliversFinalAckAfterSendFails(t *testing.T) {
