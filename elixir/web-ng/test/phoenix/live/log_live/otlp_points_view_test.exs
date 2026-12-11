@@ -49,11 +49,33 @@ defmodule ServiceRadarWebNGWeb.LogLive.OtlpPointsViewTest do
         ]
       )
 
-    assert html =~
-             ~r/id="otlp-metric-name-0"[\s\S]*href="\/observability\/metrics\?metric=requests&amp;mview=points&amp;q=in%3Ametrics"[\s\S]*requests/
+    doc = LazyHTML.from_fragment(html)
 
-    assert html =~
-             ~r/id="otlp-series-0"[\s\S]*service=edge[\s\S]*gauge[\s\S]*cumulative[\s\S]*4 pts[\s\S]*42 ms/
+    [link] = doc |> LazyHTML.query("#otlp-metric-name-0 a") |> Enum.to_list()
+    assert squish(LazyHTML.text(link)) == "requests"
+
+    [href] = LazyHTML.attribute(link, "href")
+    uri = URI.parse(href)
+    assert uri.path == "/observability/metrics"
+
+    assert URI.decode_query(uri.query) == %{
+             "metric" => "requests",
+             "mview" => "points",
+             "q" => "in:metrics"
+           }
+
+    card = LazyHTML.query(doc, "#otlp-series-0")
+    assert Enum.count(card) == 1
+
+    labels =
+      card
+      |> LazyHTML.query("div.mt-1 > span:not(.sr-ui-badge)")
+      |> Enum.map(&squish(LazyHTML.text(&1)))
+
+    assert labels == ["gauge", "temporality: cumulative", "4 pts"]
+
+    assert squish(LazyHTML.text(card)) =~ "service=edge"
+    assert squish(LazyHTML.text(card)) =~ "last value 42 ms"
   end
 
   defp render_view(opts) do
@@ -65,6 +87,8 @@ defmodule ServiceRadarWebNGWeb.LogLive.OtlpPointsViewTest do
       limit: 20
     )
   end
+
+  defp squish(text), do: text |> String.split() |> Enum.join(" ")
 
   defp metric(name, type, unit, points) do
     %{name: name, type: type, unit: unit, points: points}
