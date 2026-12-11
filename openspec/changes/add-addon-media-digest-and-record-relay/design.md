@@ -172,7 +172,9 @@ client and the producer, as with `StreamMetricFeed`.
   before the spool sealed it while the grant it was built under is no longer the one held, is never
   skipped or acked. The relay ends the stream unacked, and the add-on re-delivers the record, which
   is rebuilt under the grant then held. Any other refusal is retried with backoff, and a sealed
-  record keeps its bytes across those retries.
+  record keeps its bytes across those retries. When the add-on ends the stream, the records already
+  pulled are still appended before the relay reconnects, so a stream that always ends after the
+  same records (for example on a later frame the add-on refuses) cannot strand them.
 
 ### D4. Device access
 An add-on manifest field, `devices`, lists required device nodes. The agent checks each against

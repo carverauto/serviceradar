@@ -118,3 +118,22 @@ func TestRecordRelayIsNotStartedForAnIdentityNoRecordCanCarry(t *testing.T) {
 		t.Fatalf("status still reports %q after the identity became valid", got)
 	}
 }
+
+// The unstarted record relay is reported even when the add-on already has
+// another error to report, such as limits the host would not enforce, so
+// neither diagnostic hides the other.
+func TestRecordRelayDiagnosticIsReportedAlongsideOtherErrors(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.RecordRelayRunner = func(context.Context, RecordRelayOrigin, coreaddon.RecordRelayClient) {}
+	spec := Spec{ID: "ref-addon", BinaryPath: "/opt/ref-addon/bin/ref-addon"}
+	r := newRunner(spec, cfg)
+	r.setResourceLimits("", "resource limits not enforced: cgroup unavailable")
+	r.relayLifecycles(t.Context(), spec, recordRelayingAddon{&probeScriptAddon{}}, []string{coreaddon.CapabilityRecordRelayV1})
+
+	got := ToProtoStatuses([]Status{r.snapshot()})[0].GetLastError()
+	for _, want := range []string{"resource limits not enforced", "record relay not started"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("last_error %q does not report %q", got, want)
+		}
+	}
+}

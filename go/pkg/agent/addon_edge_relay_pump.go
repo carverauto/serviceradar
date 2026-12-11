@@ -52,7 +52,8 @@ type edgeRelayPump struct {
 	// holdRefused makes a record the spool refuses, or one whose authority was
 	// superseded before it was sealed, end the stream unacked instead of being
 	// skipped, so the add-on re-delivers it and it is rebuilt under the
-	// current grant.
+	// current grant. It also appends the frames already accepted when the
+	// stream ends.
 	holdRefused bool
 
 	windowMaxFrames     int
@@ -130,8 +131,16 @@ func runEdgeRelay[F comparable](
 			}
 		case frame, ok := <-frames:
 			// A closed channel is the stream's end; the caller reconnects and
-			// the add-on re-sends the frames still pending here.
-			if !ok || !r.accept(ctx, frame) {
+			// the add-on re-sends the frames still pending here. A holdRefused
+			// pump first appends the frames it already accepted, so a stream
+			// that always ends after them cannot strand them.
+			if !ok {
+				if p.holdRefused {
+					r.flush(ctx)
+				}
+				return
+			}
+			if !r.accept(ctx, frame) {
 				return
 			}
 		}
@@ -340,7 +349,7 @@ func (p *edgeRelayPump) appendEdgeRelayParts(
 	parts []edgeMetricsBuilt,
 ) ([]edgeMetricsBuilt, error) {
 	if err := prepareMetricParts(spoolApp, parts); err != nil {
-		return parts, p.holdRefusal(err, firstUnsealedPart(parts))
+		return parts, p.holdRefusal(err, &parts[0])
 	}
 	for i, part := range parts {
 		rows := int(part.record.GetProjectedRowCount())
@@ -383,20 +392,11 @@ func (p *edgeRelayPump) holdRefusal(err error, refused *edgeMetricsBuilt) error 
 // grantSuperseded reports whether part is unsealed and was built under a grant
 // other than the one currently held.
 func (p *edgeRelayPump) grantSuperseded(part *edgeMetricsBuilt) bool {
-	if part == nil || part.prepared.value != nil {
+	if part.prepared.value != nil {
 		return false
 	}
 	_, current := p.currentEdgeTarget(time.Now())
 	return !gproto.Equal(current, part.record.GetProductionCapability())
-}
-
-func firstUnsealedPart(parts []edgeMetricsBuilt) *edgeMetricsBuilt {
-	for i := range parts {
-		if parts[i].prepared.value == nil {
-			return &parts[i]
-		}
-	}
-	return nil
 }
 
 // sendAck sends the cumulative watermark to the add-on. A stalled ack channel

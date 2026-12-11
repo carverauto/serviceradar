@@ -225,3 +225,42 @@ func TestSidecarSpecCarriesTheDeliveredAssignment(t *testing.T) {
 		})
 	}
 }
+
+// An add-on stream can end right after valid records, for example when the
+// add-on refuses the frame after them. Those records are still spooled and
+// acked before the relay reconnects; otherwise a stream that always ends the
+// same way would never deliver them.
+func TestAddonRecordRelaySpoolsTheRecordsPulledBeforeTheStreamEnded(t *testing.T) {
+	sp := openTestEdgeSpool(t)
+	now := time.Now()
+	capability := addonRelayCapability(t, edgerecord.AddonRecordContractID, edgerecord.AddonRecordContractVersion,
+		"serviceradar.agent.addon_record", now.Add(-time.Hour), now.Add(24*time.Hour), 1, uint64(edgerecord.MaxRecordBytes))
+	installTestCapability(t, sp, capability)
+
+	pump := &edgeRelayPump{
+		addonID:       "ref-addon",
+		flushInterval: time.Hour,
+		edgeTarget: func(time.Time) (edgeMetricsAppender, *edgev1.EdgeSignedCapabilityV1) {
+			return sp, capability
+		},
+	}
+	origin := agentaddon.RecordRelayOrigin{AddonID: "ref-addon", Version: "1.4.0", Instance: "ref-addon"}
+
+	frames := make(chan *addonpb.AddonRecordFrame, 1)
+	acks := make(chan uint64, 1)
+	frames <- &addonpb.AddonRecordFrame{Seq: 4, Payload: []byte("record")}
+	close(frames)
+	runEdgeRelay(t.Context(), pump, frames, acks, recordRelayStream(origin, nil))
+
+	select {
+	case watermark := <-acks:
+		require.Equal(t, uint64(4), watermark)
+	default:
+		t.Fatal("the record pulled before the stream ended was never acked")
+	}
+	_, bodies := spooledEdgeRecordsWithBody(t, sp, edgerecord.ValidateAddonRecordRecord, func() *edgev1.AddonRecordV1 {
+		return &edgev1.AddonRecordV1{}
+	})
+	require.Len(t, bodies, 1)
+	require.Equal(t, uint64(4), bodies[0].GetSeq())
+}
