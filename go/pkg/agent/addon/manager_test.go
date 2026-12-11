@@ -768,3 +768,42 @@ func TestManagerReportsDeliveredVersionNotSelfReported(t *testing.T) {
 		t.Fatalf("status version after health cycles = %q, want %q", after.Version, delivered)
 	}
 }
+
+// The record relay stamps the assignment on every record as the add-on
+// instance, so a running add-on that is handed a different assignment must be
+// relaunched rather than keep relaying under the old one.
+func TestManagerRestartsOnAssignmentChange(t *testing.T) {
+	requireSampleAddon(t)
+
+	mgr := NewManager(testConfig(t))
+	t.Cleanup(func() { stopManager(t, mgr) })
+
+	spec := Spec{
+		ID:           "sample",
+		AssignmentID: "0190f3b2-7c1e-7a5d-9b3e-000000000001",
+		Version:      "0.1.0",
+		BinaryPath:   sampleAddonBin(),
+		ConfigJSON:   []byte("{}"),
+	}
+	if err := mgr.Apply(context.Background(), []Spec{spec}); err != nil {
+		t.Fatalf("apply first assignment: %v", err)
+	}
+	s1 := waitForState(t, mgr, "sample", 15*time.Second)
+	if s1.PID == 0 {
+		t.Skip("go-plugin did not report a PID; cannot assert relaunch")
+	}
+
+	spec.AssignmentID = "0190f3b2-7c1e-7a5d-9b3e-000000000002"
+	if err := mgr.Apply(context.Background(), []Spec{spec}); err != nil {
+		t.Fatalf("apply second assignment: %v", err)
+	}
+
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		if s, ok := statusByID(mgr, "sample"); ok && s.State == StateRunning && s.PID != 0 && s.PID != s1.PID {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("expected relaunch with a new PID after assignment change; old pid=%d, status=%+v", s1.PID, mgr.Status())
+}

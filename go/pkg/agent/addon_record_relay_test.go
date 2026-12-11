@@ -23,10 +23,13 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	gproto "google.golang.org/protobuf/proto"
 
 	agentaddon "github.com/carverauto/serviceradar/go/pkg/agent/addon"
 	"github.com/carverauto/serviceradar/go/pkg/edge/edgerecord"
+	"github.com/carverauto/serviceradar/go/pkg/edge/spool"
 	"github.com/carverauto/serviceradar/go/pkg/logger"
+	"github.com/carverauto/serviceradar/proto"
 	addonpb "github.com/carverauto/serviceradar/proto/agent/addon/v1"
 	edgev1 "github.com/carverauto/serviceradar/proto/edge/v1"
 )
@@ -183,4 +186,159 @@ func TestAddonRecordRelayHoldsARecordTheGrantCannotCarry(t *testing.T) {
 	})
 	require.Len(t, bodies, 1)
 	require.Equal(t, uint64(3), bodies[0].GetSeq())
+}
+
+// An assigned sidecar's records carry the control-plane assignment ID core
+// delivered as their instance; only an add-on core sent none for (a required
+// add-on, or an older core) falls back to its add-on ID.
+func TestSidecarSpecCarriesTheDeliveredAssignment(t *testing.T) {
+	const assignmentID = "0190f3b2-7c1e-7a5d-9b3e-2f6a8c4d1e0f"
+	cases := map[string]struct{ delivered, want string }{
+		"assigned":   {delivered: assignmentID, want: assignmentID},
+		"unassigned": {delivered: "", want: "ref-addon"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			pl := &PushLoop{logger: logger.NewTestLogger()}
+			spec, ok, _ := pl.buildSidecarAddonSpec(t.Context(), &proto.AddonAssignmentConfig{
+				AddonId:      "ref-addon",
+				Version:      "1.4.0",
+				BinaryPath:   "/opt/ref-addon/bin/ref-addon",
+				Delivery:     "os_package",
+				AssignmentId: tc.delivered,
+			}, "os_package", time.Now())
+			require.True(t, ok)
+			require.Equal(t, tc.want, spec.AssignmentID)
+		})
+	}
+}
+
+// refusingAppender is the edge spool with injected refusals.
+type refusingAppender struct {
+	*RecordSpool
+	prepare func(raw []byte) error
+	append  func() error
+}
+
+func (a *refusingAppender) PrepareRecord(raw []byte) (*spool.AttributedAppend, error) {
+	if a.prepare != nil {
+		if err := a.prepare(raw); err != nil {
+			return nil, err
+		}
+	}
+	return a.RecordSpool.PrepareRecord(raw)
+}
+
+func (a *refusingAppender) AppendPrepared(flow string, prepared *spool.AttributedAppend) (spool.Receipt, error) {
+	if a.append != nil {
+		if err := a.append(); err != nil {
+			return spool.Receipt{}, err
+		}
+	}
+	return a.RecordSpool.AppendPrepared(flow, prepared)
+}
+
+// A record the spool permanently refuses at admission is held, not skipped:
+// the add-on hears no ack for it, and the relay ends the stream so the record
+// is re-delivered and rebuilt rather than deleted from the add-on's spool.
+func TestAddonRecordRelayNeverAcksARecordTheSpoolRefused(t *testing.T) {
+	sp := openTestEdgeSpool(t)
+	now := time.Now()
+	capability := addonRelayCapability(t, edgerecord.AddonRecordContractID, edgerecord.AddonRecordContractVersion,
+		"serviceradar.agent.addon_record", now.Add(-time.Hour), now.Add(24*time.Hour), 1, uint64(edgerecord.MaxRecordBytes))
+	installTestCapability(t, sp, capability)
+	app := &refusingAppender{RecordSpool: sp, append: func() error { return spool.ErrScopeUnauthorized }}
+
+	pump := &edgeRelayPump{
+		addonID:             "ref-addon",
+		retryBackoffInitial: time.Millisecond,
+		retryBackoffMax:     time.Millisecond,
+		edgeTarget: func(time.Time) (edgeMetricsAppender, *edgev1.EdgeSignedCapabilityV1) {
+			return app, capability
+		},
+	}
+	origin := agentaddon.RecordRelayOrigin{AddonID: "ref-addon", Version: "1.4.0", Instance: "ref-addon"}
+
+	frames := make(chan *addonpb.AddonRecordFrame, 1)
+	acks := make(chan uint64, 1)
+	frames <- &addonpb.AddonRecordFrame{Seq: 5, Payload: []byte("record")}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runEdgeRelay(t.Context(), pump, frames, acks, recordRelayStream(origin, nil))
+	}()
+
+	select {
+	case <-done:
+	case watermark := <-acks:
+		t.Fatalf("acked seq %d that the spool refused", watermark)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the relay neither ended the stream nor acked")
+	}
+	require.Empty(t, acks)
+}
+
+// A record built under a grant that is superseded before the spool seals it
+// is not retried under the stale authority forever: the relay reconnects
+// without acking it, and the add-on's re-delivery is rebuilt under the grant
+// now held.
+func TestAddonRecordRelayRebuildsARecordWhoseGrantWasSuperseded(t *testing.T) {
+	sp := openTestEdgeSpool(t)
+	now := time.Now()
+	grant := func(maxWriteBytes uint64) *edgev1.EdgeSignedCapabilityV1 {
+		capability := addonRelayCapability(t, edgerecord.AddonRecordContractID, edgerecord.AddonRecordContractVersion,
+			"serviceradar.agent.addon_record", now.Add(-time.Hour), now.Add(24*time.Hour), 1, maxWriteBytes)
+		installTestCapability(t, sp, capability)
+		return capability
+	}
+	superseded, current := grant(uint64(edgerecord.MaxRecordBytes)-1), grant(uint64(edgerecord.MaxRecordBytes))
+
+	var replaced atomic.Bool
+	app := &refusingAppender{RecordSpool: sp, prepare: func(raw []byte) error {
+		record, err := edgerecord.DecodeRecord(raw)
+		if err != nil {
+			return err
+		}
+		if gproto.Equal(record.GetProductionCapability(), superseded) {
+			replaced.Store(true)
+			return edgerecord.ErrFenceStale
+		}
+		return nil
+	}}
+
+	deps := newEdgeRelayDeps()
+	deps.bindEdge(func(time.Time) (edgeMetricsAppender, *edgev1.EdgeSignedCapabilityV1) {
+		if replaced.Load() {
+			return app, current
+		}
+		return app, superseded
+	}, nil, nil)
+	server := &Server{addonRecordRelay: deps, logger: logger.NewTestLogger()}
+	client := &fakeRecordRelayClient{
+		frames: []*addonpb.AddonRecordFrame{{Seq: 9, Payload: []byte("record")}},
+		acked:  make(chan uint64, 4),
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		server.runAddonRecordRelay(ctx, agentaddon.RecordRelayOrigin{AddonID: "ref-addon", Version: "1.4.0", Instance: "ref-addon"}, client)
+	}()
+
+	select {
+	case watermark := <-client.acked:
+		require.Equal(t, uint64(9), watermark)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the record built under the superseded grant was never rebuilt and acked")
+	}
+	records, _ := spooledEdgeRecordsWithBody(t, sp, edgerecord.ValidateAddonRecordRecord, func() *edgev1.AddonRecordV1 {
+		return &edgev1.AddonRecordV1{}
+	})
+	cancel()
+	<-done
+
+	require.True(t, replaced.Load())
+	require.Len(t, records, 1)
+	require.True(t, gproto.Equal(current, records[0].GetProductionCapability()))
 }

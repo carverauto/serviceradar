@@ -117,6 +117,7 @@ go_test(
     ],
     embed = [":edgerecord"],
     deps = [
+        "//go/pkg/addon",
         "//go/pkg/edge/projection",
         "//proto",
         "//proto/agent/addon/v1:addonpb",

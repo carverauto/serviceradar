@@ -57,10 +57,11 @@ func recordRelayStream(
 	open func(ctx context.Context) (<-chan *addonpb.AddonRecordFrame, chan<- uint64, error),
 ) edgeRelayStream[*addonpb.AddonRecordFrame] {
 	return edgeRelayStream[*addonpb.AddonRecordFrame]{
-		addonID: origin.AddonID,
-		kind:    "record",
-		open:    open,
-		frameID: (*addonpb.AddonRecordFrame).GetSeq,
+		addonID:     origin.AddonID,
+		kind:        "record",
+		holdRefused: true,
+		open:        open,
+		frameID:     (*addonpb.AddonRecordFrame).GetSeq,
 		prepare: func(p *edgeRelayPump, frame *addonpb.AddonRecordFrame, capability *edgev1.EdgeSignedCapabilityV1) ([]edgeMetricsBuilt, int, bool) {
 			return p.prepareAddonRecordFrame(origin, frame, capability)
 		},

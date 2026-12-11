@@ -660,8 +660,13 @@ func (p *PushLoop) buildSidecarAddonSpec(
 		return agentaddon.Spec{}, false, addonDeliverySucceeded
 	}
 
+	assignmentID := a.GetAssignmentId()
+	if assignmentID == "" {
+		assignmentID = a.GetAddonId()
+	}
+
 	spec := agentaddon.Spec{
-		AssignmentID: a.GetAddonId(),
+		AssignmentID: assignmentID,
 		ID:           a.GetAddonId(),
 		Version:      a.GetVersion(),
 		BinaryPath:   binaryPath,

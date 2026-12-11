@@ -24,6 +24,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
+	"github.com/carverauto/serviceradar/go/pkg/addon"
 	edgev1 "github.com/carverauto/serviceradar/proto/edge/v1"
 )
 
@@ -119,5 +120,13 @@ func TestValidateAddonRecordRecordRejectsSourceAuthorization(t *testing.T) {
 	reseal(r)
 	if err := ValidateAddonRecordRecord(r); !errors.Is(err, ErrAddonRecordSourceAuthorization) {
 		t.Fatalf("got %v, want ErrAddonRecordSourceAuthorization", err)
+	}
+}
+
+// The SDK relays records up to its published limit, so the edge contract must
+// carry exactly that limit: a smaller one would hold SDK-valid records forever.
+func TestAddonRecordPayloadLimitMatchesSDK(t *testing.T) {
+	if MaxAddonRecordPayloadBytes != addon.MaxAddonRecordPayloadBytes {
+		t.Fatalf("edge contract limit %d != SDK limit %d", MaxAddonRecordPayloadBytes, addon.MaxAddonRecordPayloadBytes)
 	}
 }

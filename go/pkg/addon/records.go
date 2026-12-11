@@ -21,7 +21,6 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/carverauto/serviceradar/go/pkg/edge/edgerecord"
 	addonpb "github.com/carverauto/serviceradar/proto/agent/addon/v1"
 )
 
@@ -48,9 +47,8 @@ const (
 	// one instance, over AddonService.StreamRecordReturns.
 	CapabilityRecordReturnV1 = "record-return:v1"
 
-	// MaxAddonRecordPayloadBytes is the largest record payload the relay
-	// carries: the serviceradar.addon.record edge contract's limit.
-	MaxAddonRecordPayloadBytes = edgerecord.MaxAddonRecordPayloadBytes
+	// MaxAddonRecordPayloadBytes is the largest record payload the relay carries.
+	MaxAddonRecordPayloadBytes = 256 * 1024
 
 	// MaxRecordReturnPayloadBytes is the largest return payload core delivers.
 	MaxRecordReturnPayloadBytes = 64 * 1024

@@ -440,14 +440,17 @@ func (r *runner) finished() bool {
 }
 
 // needsRestart reports whether a restart-boundary field changed (the assigned
-// version, binary path, or args), which requires relaunching the subprocess
-// rather than reconfiguring. Version is a restart boundary because add-ons are
-// launched through stable "current" symlinks whose string path does not change
-// when the symlink is retargeted to a new package directory.
+// version, assignment, binary path, or args), which requires relaunching the
+// subprocess rather than reconfiguring. Version is a restart boundary because
+// add-ons are launched through stable "current" symlinks whose string path does
+// not change when the symlink is retargeted to a new package directory. The
+// assignment is one because the record relay stamps it on every record as the
+// add-on instance.
 func (r *runner) needsRestart(spec Spec) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.spec.Version != spec.Version ||
+		r.spec.AssignmentID != spec.AssignmentID ||
 		r.spec.BinaryPath != spec.BinaryPath ||
 		!equalStrings(r.spec.Args, spec.Args) ||
 		!equalStrings(metricFeedSourcesFromConfig(r.spec.ConfigJSON), metricFeedSourcesFromConfig(spec.ConfigJSON))

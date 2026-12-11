@@ -48,6 +48,11 @@ type edgeRelayPump struct {
 	recordDrop func(reason edgeDropReason, count int, err error)
 	recordHold func()
 	logger     logger.Logger
+	// holdRefused makes a record the spool refuses, or one whose authority was
+	// superseded before it was sealed, end the stream unacked instead of being
+	// skipped, so the add-on re-delivers it and it is rebuilt under the
+	// current grant.
+	holdRefused bool
 
 	windowMaxFrames     int
 	windowMaxBytes      int
@@ -110,6 +115,7 @@ func runEdgeRelay[F comparable](
 	stream edgeRelayStream[F],
 ) {
 	p.normalize()
+	p.holdRefused = stream.holdRefused
 	r := &edgeRelayRun[F]{pump: p, acks: acks, stream: stream}
 	defer r.stopTimer()
 
@@ -272,10 +278,15 @@ func (p *edgeRelayPump) recordEdgeDrop(reason edgeDropReason, count int, err err
 	p.recordDrop(reason, count, err)
 }
 
+// errEdgeRelayRebuild marks a refusal that retrying the same edge record
+// cannot fix; a holdRefused pump abandons the stream unacked instead.
+var errEdgeRelayRebuild = errors.New("add-on relay record must be rebuilt")
+
 // flushWithRetry appends pending edge records, retrying with exponential
 // backoff until they are admitted or ctx ends. Frames are never dropped here:
 // on persistent refusal they stay pending and unacked, so the add-on's durable
-// spool retains them.
+// spool retains them. A holdRefused pump stops on a refusal that needs the
+// record rebuilt, so the caller reconnects and the add-on re-delivers it.
 func (p *edgeRelayPump) flushWithRetry(ctx context.Context, pending []edgeRelayPending) bool {
 	backoff := p.retryBackoffInitial
 	for {
@@ -284,6 +295,13 @@ func (p *edgeRelayPump) flushWithRetry(ctx context.Context, pending []edgeRelayP
 			return true
 		}
 		if ctx.Err() != nil {
+			return false
+		}
+		if errors.Is(err, errEdgeRelayRebuild) {
+			p.logger.Warn().Err(err).
+				Str("addon", p.addonID).
+				Str("relay", p.kind).
+				Msg("Edge spool refused an add-on relay record; reconnecting to rebuild it unacked")
 			return false
 		}
 
@@ -321,16 +339,22 @@ func (p *edgeRelayPump) appendEdgeRelayParts(
 	parts []edgeMetricsBuilt,
 ) ([]edgeMetricsBuilt, error) {
 	if err := prepareMetricParts(spoolApp, parts); err != nil {
-		return parts, err
+		return parts, p.holdRefusal(err)
 	}
 	for i, part := range parts {
 		rows := int(part.record.GetProjectedRowCount())
 		body, err := edgerecord.CanonicalRecordBytes(part.record)
 		if err != nil {
+			if p.holdRefused {
+				return parts[i:], errors.Join(errEdgeRelayRebuild, err)
+			}
 			p.recordEdgeDrop(edgeDropRefused, rows, err)
 			continue
 		}
 		if err := parts[i].prepared.append(spoolApp, part.record, body); err != nil {
+			if err = p.holdRefusal(err); errors.Is(err, errEdgeRelayRebuild) {
+				return parts[i:], err
+			}
 			if permanentSpoolRefusal(err) || errors.Is(err, spool.ErrEventIDLength) {
 				p.recordEdgeDrop(sweepPermanentDropReason(err), rows, err)
 				continue
@@ -339,6 +363,21 @@ func (p *edgeRelayPump) appendEdgeRelayParts(
 		}
 	}
 	return nil, nil
+}
+
+// holdRefusal marks, for a holdRefused pump, a refusal no retry of the same
+// record can fix: a permanent refusal, or authority that was superseded before
+// the record was sealed.
+func (p *edgeRelayPump) holdRefusal(err error) error {
+	if !p.holdRefused {
+		return err
+	}
+	if permanentSpoolRefusal(err) || errors.Is(err, spool.ErrEventIDLength) ||
+		errors.Is(err, edgerecord.ErrFenceStale) || errors.Is(err, edgerecord.ErrAuthorityExpired) ||
+		errors.Is(err, edgerecord.ErrKeyHistoricallyRevoked) {
+		return errors.Join(errEdgeRelayRebuild, err)
+	}
+	return err
 }
 
 // sendAck sends the cumulative watermark to the add-on. A stalled ack channel

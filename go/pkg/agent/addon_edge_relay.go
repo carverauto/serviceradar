@@ -162,13 +162,16 @@ func (d *edgeRelayDeps) snapshot() (edgeRelayTarget, func(reason edgeDropReason,
 // records is resolved: it is acked without being spooled. hold reports that
 // the current grant cannot carry the frame; the pump then neither spools nor
 // acks it, and pulls nothing further until a grant that can carry it is held,
-// so the frame stays in the add-on's durable spool.
+// so the frame stays in the add-on's durable spool. holdRefused extends that
+// to admission: a record the spool refuses ends the stream unacked instead of
+// being skipped (see edgeRelayPump.holdRefused).
 type edgeRelayStream[F comparable] struct {
-	addonID string
-	kind    string
-	open    func(ctx context.Context) (<-chan F, chan<- uint64, error)
-	frameID func(F) uint64
-	prepare func(p *edgeRelayPump, frame F, capability *edgev1.EdgeSignedCapabilityV1) (parts []edgeMetricsBuilt, edgeBytes int, hold bool)
+	addonID     string
+	kind        string
+	holdRefused bool
+	open        func(ctx context.Context) (<-chan F, chan<- uint64, error)
+	frameID     func(F) uint64
+	prepare     func(p *edgeRelayPump, frame F, capability *edgev1.EdgeSignedCapabilityV1) (parts []edgeMetricsBuilt, edgeBytes int, hold bool)
 }
 
 // superviseEdgeRelay owns one add-on instance's relay for as long as ctx

@@ -146,8 +146,11 @@ client and the producer, as with `StreamMetricFeed`.
   (`proto/edge/v1/addon_record.proto`). The agent ID is not repeated in it: it is the edge record's
   attested origin, which core reads for the `Sr-Agent-Id` header and the `Nats-Msg-Id`.
 - **Identity is the agent's.** The agent sets `addon_id`, `addon_version` and `instance` from the
-  assignment it runs; the add-on supplies only `seq` and `payload`. `instance` is the assignment ID,
-  or the add-on ID when the add-on runs without an assignment.
+  assignment it runs; the add-on supplies only `seq` and `payload`. `instance` is the control-plane
+  assignment ID, which core delivers in `AddonAssignmentConfig.assignment_id`; it is the add-on ID
+  only when that field is empty (a required add-on with no assignment row, or an older core). A
+  changed assignment ID is a restart boundary for the add-on, so its relay never keeps the old
+  instance.
 - **Cost.** One projected row per record; projected write bytes equal the edge payload's size.
 - **Shared pump.** The record relay and the `otlp-relay` pump share one implementation
   (`go/pkg/agent/addon_edge_relay.go`): the same window, flush cadence, retry backoff, reconnect
@@ -160,7 +163,9 @@ client and the producer, as with `StreamMetricFeed`.
   subsets of the edge payload's token rules, and core's grant for the contract allows a write of
   up to the edge record ceiling (512 KiB), well above a 256 KiB payload plus its identity. A hold
   therefore means a grant was issued below that bound, and the record is delivered once it is
-  corrected.
+  corrected. The hold covers admission too: a record the spool refuses, or one whose grant was
+  superseded before the spool sealed it, is never skipped or acked. The relay ends the stream
+  unacked, and the add-on re-delivers the record, which is rebuilt under the grant then held.
 
 ### D4. Device access
 An add-on manifest field, `devices`, lists required device nodes. The agent checks each against
