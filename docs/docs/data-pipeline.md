@@ -121,7 +121,9 @@ the oldest records when it reaches its size cap. See the
 The Helm chart grants external consumers access to `ADDON_RECORDS` through
 `addonRecords.consumers`. By default, the chart denies built-in static NATS
 users from publishing JetStream requests that directly address the add-on
-record streams or publishing returns. Core, the operator tools pod and the
+record streams or publishing returns. It also restricts subscriptions to
+return deliveries, including the coordinator's pull inbox and the stored
+return subject. Core, the operator tools pod and the
 legacy organization-wide `O=ServiceRadar` certificate retain their existing
 grants. Core-managed edge leaf credentials are outside the chart's static
 user configuration.
@@ -144,6 +146,7 @@ issued by the deployment's NATS CA:
   info; it is granted no account or stream info.
 - `returns`: a boolean, default false. `true` also lets it publish
   `addons.returns.<addon_id>.v1` for those add-ons (`record-return:v1`).
+  Check the JetStream publish acknowledgment for errors such as a full stream.
 
 Omitting `addonRecords.consumers`, setting it to `null` or using an empty list
 configures no consumers. Helm rejects any other non-list value or entry that

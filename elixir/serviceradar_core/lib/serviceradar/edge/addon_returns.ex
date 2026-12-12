@@ -1,7 +1,11 @@
 defmodule ServiceRadar.Edge.AddonReturns do
   @moduledoc """
   Coordinator-owned pull consumer. Only the head of each instance queue can
-  run. JetStream retains all unconfirmed bytes, including during disconnects.
+  run. JetStream retains unconfirmed returns across disconnects until they expire.
+
+  The durable is recreated on every connection. The work queue still holds every
+  unconfirmed return, so a new durable hands them out in stream order; an old one
+  would deliver newer returns before those its last owner left unconfirmed.
   """
 
   use GenServer
@@ -15,7 +19,9 @@ defmodule ServiceRadar.Edge.AddonReturns do
   @stream "ADDON_RETURNS"
   @durable "addon-returns-v1"
   @day 86_400_000_000_000
-  @bound 128
+  # A shared window with room to pull past typical offline backlogs.
+  @bound 20_000
+  @batch 256
 
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
 
@@ -46,8 +52,8 @@ defmodule ServiceRadar.Edge.AddonReturns do
       allow_stream_fallback: false,
       stream_max_age: @day,
       stream_storage: "file",
-      stream_retention: "limits",
-      stream_discard: "old",
+      stream_retention: "workqueue",
+      stream_discard: "new",
       stream_max_bytes: Keyword.get(config, :max_bytes, 67_108_864),
       stream_replicas: Keyword.get(config, :replicas, 3),
       max_ack_pending: @bound,
@@ -62,6 +68,7 @@ defmodule ServiceRadar.Edge.AddonReturns do
     inbox = "_INBOX.addon_returns." <> Ecto.UUID.generate()
 
     with {:ok, conn} <- Connection.get(),
+         {:ok, _} <- JetstreamConsumer.delete_durable(conn, @stream, @durable),
          {:ok, _} <- JetstreamConsumer.ensure_durable(conn, options()),
          {:ok, _} <- Gnat.sub(conn, self(), inbox) do
       Process.monitor(conn)
@@ -80,7 +87,7 @@ defmodule ServiceRadar.Edge.AddonReturns do
 
     if room > 0 do
       Consumer.request_next_message(state.conn, @stream, @durable, state.inbox, nil,
-        batch: min(room, 32),
+        batch: min(room, @batch),
         expires: 900_000_000
       )
     end
