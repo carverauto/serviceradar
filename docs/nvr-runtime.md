@@ -876,18 +876,11 @@ Vantage stream metadata requires separate enrollment under `addonRecords.consume
 ## Signed receipt status on the recording timeline
 
 Enable `webNg.recordingEvidence.enabled` with `cameraRecordingEvents.enabled`
-when a compatible receipt provider is running. For standalone web-ng the
-corresponding setting is `SERVICERADAR_RECORDING_EVIDENCE_ENABLED=true`. Install
-the broker grants with the chart before enabling the web setting. Leave it off
-to skip all lookups. No additional camera session or media read is required.
-
-The camera heading summarizes recorded blocks in the visible range. Other
-cameras show "Latest available block secured" only for a signed receipt on
-their newest non-quarantined block with positive duration and a present local
-copy or verified archive. An older receipt cannot secure that block. A thin
-line marks confirmed intervals beside the recording track. Open **Manage Holds
-& Catalog** for individual receipts. Gaps and live frames are outside the
-claim. A hold preserves footage
-independently of signing. An unavailable check can mean a timeout, a provider
-that does not support receipt lookup, or a missing grant. Shorten the range
-if it exceeds 8192 blocks. Use the offline verifier to check exported bytes.
+when a compatible receipt provider is running. Helm configures both the broker
+grants and the web setting. For standalone web-ng, configure the broker grants
+before setting `SERVICERADAR_RECORDING_EVIDENCE_ENABLED=true`. The lookup
+is off by default and uses catalog metadata without opening a camera session
+or reading media. An unavailable check can mean a timeout, an incompatible
+provider, or a missing grant. See the
+[camera recording guide](docs/camera-recording.md#signed-recording-receipts)
+for how to read the status.

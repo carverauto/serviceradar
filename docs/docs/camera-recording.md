@@ -665,6 +665,26 @@ camera, stream profile, `[window_start_us, window_end_us)`, `source_mode`,
 `DELETE` on audit rows. Individual fragment fetches are covered by their issued
 playlist window rather than writing per-fragment rows.
 
+### Signed recording receipts
+
+When the optional Integrity lookup is enabled, the badge beneath the camera
+name summarizes catalog blocks in the visible timeline window. **Secured by
+Integrity** means every block in that nonempty window selection has a matching
+signed receipt. Partial coverage shows the number of confirmed blocks out of
+the total. Shorten the window if it contains more than 8,192 catalog blocks.
+
+For other cameras, **Latest available block secured** applies only to the
+newest eligible catalog block for that camera. The block must have a recording
+ID, positive duration, and either a present local copy or a verified archive,
+and it must be free of quarantine. An older receipt cannot secure that block.
+
+The receipt line beside the recording track marks confirmed intervals and
+excludes gaps and overlaps with unconfirmed blocks. Open **Manage Holds &
+Catalog** to see which individual blocks have matching receipts. Holds preserve
+footage independently of signing. Live video and unrecorded intervals fall
+outside receipt coverage. Playback remains available if the receipt lookup
+fails. Use the offline verifier to check exported bytes.
+
 ### Placing and releasing investigation and export holds
 
 Users with `devices.cameras.recordings.hold` (along with `devices.view` and

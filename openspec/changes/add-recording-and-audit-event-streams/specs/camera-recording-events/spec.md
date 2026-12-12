@@ -38,7 +38,7 @@ When enabled, web-ng SHALL use a bounded, request-bound provider lookup for the 
 
 #### Scenario: Latest available block in the camera switcher
 - **WHEN** a newer block has no playable copy or has zero duration
-- **THEN** the switcher checks the newest non-quarantined block with positive duration and a present local copy or verified archive
+- **THEN** the switcher checks the newest non-quarantined block with a recording ID, positive duration and a present local copy or verified archive
 - **AND** an invalid identity, invalid descriptor or missing receipt for that block leaves the badge absent even if an older block has a receipt
 
 #### Scenario: Gaps or partial receipts
