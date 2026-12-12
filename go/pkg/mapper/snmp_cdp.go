@@ -64,29 +64,15 @@ func (e *DiscoveryEngine) processCDPPDU(
 }
 
 // ensureCDPLinkExists creates a new topology link if it doesn't exist in the map
-func (*DiscoveryEngine) ensureCDPLinkExists(
+func (e *DiscoveryEngine) ensureCDPLinkExists(
 	linkMap map[string]*TopologyLink, key, ifIndex, targetIP string, job *DiscoveryJob) {
 	if _, exists := linkMap[key]; !exists {
-		// Get the actual device ID
-		var localDeviceID string
-
-		job.mu.RLock()
-
-		for _, device := range job.Results.Devices {
-			if device.IP == targetIP {
-				localDeviceID = device.DeviceID
-				break
-			}
-		}
-
-		job.mu.RUnlock()
-
 		ifIdx, _ := strconv.Atoi(ifIndex)
 
 		linkMap[key] = &TopologyLink{
 			Protocol:      "CDP",
 			LocalDeviceIP: targetIP,
-			LocalDeviceID: localDeviceID,
+			LocalDeviceID: e.lookupLocalDeviceID(job, targetIP),
 			LocalIfIndex:  safeInt32(ifIdx),
 			Metadata:      make(map[string]string),
 		}

@@ -382,7 +382,7 @@ defmodule ServiceRadarWebNGWeb.AgentLive.Index do
             <div class="grid gap-4 xl:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
               <.ui_panel class="border border-sr-line/70 bg-sr-surface shadow-none">
                 <:header>
-                  <div class="text-sm font-semibold">Version Distribution</div>
+                  <div class="text-sm font-semibold">Reported version distribution</div>
                 </:header>
                 <div class="p-4">
                   <div :if={@version_distribution == []} class="text-sm text-sr-muted">
@@ -628,7 +628,7 @@ defmodule ServiceRadarWebNGWeb.AgentLive.Index do
             <th class="w-32">Name</th>
             <th class="w-24">Type</th>
             <th class="w-40">Gateway</th>
-            <th class="w-36">Version</th>
+            <th class="w-36">Reported version</th>
             <th class="w-32">Release</th>
             <th class="w-72">Capabilities</th>
             <th class="w-20">Host Health</th>
@@ -943,7 +943,10 @@ defmodule ServiceRadarWebNGWeb.AgentLive.Index do
   defp parse_timestamp(_), do: :error
 
   defp agent_version(agent) do
-    Map.get(agent, "version") || "—"
+    case Map.get(agent, "version") do
+      value when is_binary(value) and value != "" -> value
+      _ -> "—"
+    end
   end
 
   defp agent_desired_version(agent) do

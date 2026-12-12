@@ -26,6 +26,9 @@ func (e *DiscoveryEngine) runDiscoveryJob(ctx context.Context, job *DiscoveryJob
 	e.logger.Info().Str("job_id", job.ID).Strs("seeds", job.Params.Seeds).
 		Str("type", string(job.Params.Type)).Str("mode", job.Params.Mode).Msg("Running discovery for job")
 
+	if e.checkPhaseJobCancellation(job, "prepare") {
+		return
+	}
 	recordStageTransition(job, DiscoveryStagePrepare, DiscoveryStageStatusStarted, "expanding seeds")
 	initialSeeds := e.expandSeeds(job.Params.Seeds)
 	if len(initialSeeds) == 0 {
@@ -35,6 +38,9 @@ func (e *DiscoveryEngine) runDiscoveryJob(ctx context.Context, job *DiscoveryJob
 	}
 	recordStageTransition(job, DiscoveryStagePrepare, DiscoveryStageStatusCompleted, "targets prepared")
 
+	if e.checkPhaseJobCancellation(job, "identity") {
+		return
+	}
 	recordStageTransition(job, DiscoveryStageIdentity, DiscoveryStageStatusStarted, "identity collection started")
 	allPotentialSNMPTargets := make(map[string]bool)
 	for _, seed := range initialSeeds {
@@ -56,6 +62,9 @@ func (e *DiscoveryEngine) runDiscoveryJob(ctx context.Context, job *DiscoveryJob
 	}
 	recordStageTransition(job, DiscoveryStageIdentity, DiscoveryStageStatusCompleted, "identity collection complete")
 
+	if e.checkPhaseJobCancellation(job, "enrich") {
+		return
+	}
 	recordStageTransition(job, DiscoveryStageEnrich, DiscoveryStageStatusStarted, "enrichment started")
 	if shouldRunSNMPDiscovery(job) {
 		if job.Params.Type == DiscoveryTypeFull || job.Params.Type == DiscoveryTypeInterfaces {
@@ -73,6 +82,9 @@ func (e *DiscoveryEngine) runDiscoveryJob(ctx context.Context, job *DiscoveryJob
 	}
 	recordStageTransition(job, DiscoveryStageEnrich, DiscoveryStageStatusCompleted, "enrichment complete")
 
+	if e.checkPhaseJobCancellation(job, "reconciliation") {
+		return
+	}
 	// Hard invariant: topology resolution starts only after identity reconciliation completes.
 	e.reconcileIdentity(job)
 	job.mu.RLock()
@@ -84,6 +96,9 @@ func (e *DiscoveryEngine) runDiscoveryJob(ctx context.Context, job *DiscoveryJob
 		return
 	}
 
+	if e.checkPhaseJobCancellation(job, "topology") {
+		return
+	}
 	recordStageTransition(job, DiscoveryStageTopology, DiscoveryStageStatusStarted, "topology discovery started")
 	if job.Params.Type == DiscoveryTypeFull || job.Params.Type == DiscoveryTypeTopology {
 		if shouldRunUniFiDiscovery(job) {
@@ -119,6 +134,9 @@ func (e *DiscoveryEngine) runDiscoveryJob(ctx context.Context, job *DiscoveryJob
 	}
 	recordStageTransition(job, DiscoveryStageTopology, DiscoveryStageStatusCompleted, "topology complete")
 
+	if e.checkPhaseJobCancellation(job, "finalize") {
+		return
+	}
 	recordStageTransition(job, DiscoveryStageFinalize, DiscoveryStageStatusStarted, "finalizing job")
 	e.finalizeJobStatus(job)
 	recordStageTransition(job, DiscoveryStageFinalize, DiscoveryStageStatusCompleted, "job finalized")
@@ -170,6 +188,9 @@ func (e *DiscoveryEngine) pollRecursiveSNMPTargets(
 	job *DiscoveryJob, knownTargets map[string]bool, initialSeeds []string,
 ) (bool, snmpPollingMode) {
 	for round := 1; round <= maxRecursiveSNMPRounds; round++ {
+		if e.checkPhaseJobCancellation(job, "recursion") {
+			return false, snmpPollingModeTopology
+		}
 		recursiveTargets := e.collectRecursiveSNMPTargets(job, knownTargets)
 		if len(recursiveTargets) == 0 {
 			return true, ""

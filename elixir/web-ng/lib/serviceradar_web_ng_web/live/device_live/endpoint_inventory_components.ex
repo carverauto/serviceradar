@@ -576,6 +576,23 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponents do
           </.ui_button>
         </div>
 
+        <p
+          :if={
+            field(@package, :name) == "serviceradar-agent" and
+              field(@package, :package_manager) in ["dpkg", "deb", "rpm"] and
+              field(@package, :agent_id) not in [nil, ""]
+          }
+          class="mb-3 text-sm text-sr-muted"
+        >
+          The OS package can differ from the binary installed by the agent updater.
+          <.link
+            navigate={~p"/agents/#{field(@package, :agent_id)}"}
+            class="font-medium text-sr-brand underline"
+          >
+            View reported agent version
+          </.link>
+        </p>
+
         <div class="sr-ui-table-shell">
           <table class={ui_table_class(size: "sm")}>
             <tbody>

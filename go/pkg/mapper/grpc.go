@@ -96,8 +96,12 @@ func (s *GRPCDiscoveryService) StartDiscovery(ctx context.Context, req *proto.Di
 		GatewayID:   req.GatewayId,
 	}
 
-	// Start discovery
-	discoveryID, err := s.engine.StartDiscovery(ctx, params)
+	// The asynchronous job outlives the unary request. The engine still
+	// owns cancellation on explicit cancel or shutdown.
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	discoveryID, err := s.engine.StartDiscovery(context.WithoutCancel(ctx), params)
 	if err != nil {
 		return nil, err
 	}

@@ -123,6 +123,11 @@ type NetworkMetric struct {
 	// IfIndex is the kernel interface index, or zero when unresolved.
 	IfIndex int32 `json:"if_index,omitempty"`
 
+	// Host inventory accompanies the counter but never changes its series key.
+	Kind      string `json:"interface_kind,omitempty"`
+	OperState string `json:"oper_state,omitempty"`
+	MAC       string `json:"interface_mac,omitempty"`
+
 	// BytesSent is the total bytes transmitted.
 	BytesSent uint64 `json:"bytes_sent"`
 

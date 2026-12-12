@@ -830,7 +830,7 @@ func TestStartWorkersUsesSharedHostProber(t *testing.T) {
 	close(targetChan)
 
 	var wg sync.WaitGroup
-	engine.startWorkers(job, &wg, targetChan, resultChan, 2, func(_ *DiscoveryJob, _ string) {})
+	engine.startWorkers(job, &wg, targetChan, resultChan, 2, func(_ context.Context, _ *DiscoveryJob, _ string) {})
 	wg.Wait()
 	close(resultChan)
 
@@ -856,7 +856,7 @@ func TestStartWorkersDoesNotDropResultsWhenResultChannelIsFull(t *testing.T) {
 
 	resultChan := make(chan bool, 1)
 	var wg sync.WaitGroup
-	engine.startWorkers(job, &wg, targetChan, resultChan, 1, func(_ *DiscoveryJob, _ string) {})
+	engine.startWorkers(job, &wg, targetChan, resultChan, 1, func(_ context.Context, _ *DiscoveryJob, _ string) {})
 
 	// Let the first buffered send fill resultChan. Older code used a default
 	// case here and silently dropped later completions instead of waiting.
@@ -908,7 +908,7 @@ func BenchmarkStartWorkersProbeComparison(b *testing.B) {
 				close(targetChan)
 
 				var wg sync.WaitGroup
-				engine.startWorkers(job, &wg, targetChan, resultChan, 10, func(_ *DiscoveryJob, _ string) {})
+				engine.startWorkers(job, &wg, targetChan, resultChan, 10, func(_ context.Context, _ *DiscoveryJob, _ string) {})
 				wg.Wait()
 				close(resultChan)
 			}

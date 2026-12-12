@@ -5723,14 +5723,26 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     "ifindex:#{if_index}"
   end
 
-  defp classify_if_type(nil, if_name) do
+  # IF-MIB reports a guest TAP or veth as Ethernet. Keep that media
+  # type but never promote the guest port to a physical NIC.
+  defp classify_if_type(if_type, if_name) do
+    case interface_media(if_type, if_name) do
+      {media, kind} when kind in [nil, "physical"] ->
+        if Interface.guest_port_name?(if_name), do: {media, "virtual"}, else: {media, kind}
+
+      other ->
+        other
+    end
+  end
+
+  defp interface_media(nil, if_name) do
     case classify_if_name(if_name) do
       nil -> {nil, nil}
       kind -> {nil, kind}
     end
   end
 
-  defp classify_if_type(if_type, if_name) when is_integer(if_type) do
+  defp interface_media(if_type, if_name) when is_integer(if_type) do
     case interface_type_map(if_type) do
       {name, kind} -> {name, kind}
       nil -> {nil, classify_if_name(if_name)}

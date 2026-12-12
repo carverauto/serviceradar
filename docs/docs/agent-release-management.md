@@ -200,7 +200,7 @@ Recommended operator workflow:
 3. Use `batch_size: 1` or another small batch for the first rollout.
 4. Leave a non-zero `batch_delay_seconds` when validating a new train in production.
 5. Use the rollout compatibility preview on `/settings/agents/releases` to confirm the selected cohort resolves to known agents and matches the published platform set before starting the rollout. The page disables rollout submission for unresolved agent IDs, empty cohorts, or unsupported platforms, and the control plane also rejects those invalid cohorts at submit time.
-6. Watch `/agents` for version distribution, rollout-state counts, and per-agent target version drift.
+6. Monitor fleet and per-agent progress using the [diagnostics](#diagnostics) below.
 7. Pause the rollout immediately if agents begin failing verification, restart, or health checks.
 8. Resume only after the failure mode is understood.
 
@@ -238,9 +238,19 @@ The control plane records terminal per-agent states such as:
 Use these surfaces first during rollout triage:
 
 - `/settings/agents/releases`: published releases, supported platform badges, rollout compatibility preview, disabled invalid rollout submission, rollout-creation validation, recent rollouts, pause/resume/cancel actions, and per-target diagnostics.
-- `/agents`: version distribution, rollout-state counts, target-version filtering, per-agent last update error.
-- `/agents/:uid`: current version, desired version, rollout state, last update error, and recent rollout targets.
+- `/agents`: reported version distribution, rollout-state counts, target-version filtering, per-agent last update error.
+- `/agents/:uid`: reported version, desired version, rollout state, last update error, and recent rollout targets.
 - `/settings/agents/edge-pipeline` (also `GET /api/admin/agents/edge-pipeline-readiness`): read-only list of agents that would be off the durable edge-record pipeline, with the reason. Rollout-related reasons are `agent_upgrade_blocked` (`rollout_paused`, `no_published_release`, or `no_release_artifact` for the agent's platform) and `agent_upgrade_pending` (the agent runs a build from before the default-on edge-record sender). Agents running from a container image are upgraded with the image and are never reported as upgrade-blocked. Every condition, including the spool conditions, is described in [Durable Edge Records](./durable-edge-records.md#readiness-report). The same conditions appear on `/agents/:uid` and in `GET /api/admin/agents`.
+
+**Reported version** comes from the agent's latest report. If the report has no
+version, the fleet list shows a dash and the agent details show **Unknown**.
+Rollout status tracks download and staging progress separately.
+
+The agent details show **OS package** separately when authorized host inventory
+contains a single current `serviceradar-agent` DEB or RPM record with a version.
+The updater can replace the running binary independently, so the package
+version can differ. In endpoint inventory, details for a `serviceradar-agent`
+DEB or RPM link to the reporting agent when the record identifies one.
 
 Common failure patterns:
 

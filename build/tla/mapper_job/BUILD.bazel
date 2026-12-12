@@ -1,0 +1,18 @@
+load("//build/tla:tlc.bzl", "tlc_test")
+
+[
+    tlc_test(
+        name = name,
+        cfg = name + ".cfg",
+        expect = expect,
+        spec = "MapperJob.tla",
+    )
+    for name, expect in [
+        ("job_safe", "pass"),
+        ("job_restart", "violation:CanceledStaysCanceled"),
+        ("job_early", "violation:DrainedBeforePublish"),
+        ("job_success", "violation:FailedStaysFailed"),
+        ("job_witness_completion", "violation:NeverCompleted"),
+        ("job_witness_cancel", "violation:NeverCanceledDuringRound"),
+    ]
+]
