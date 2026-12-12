@@ -39,3 +39,10 @@ counter freshness still applies between reconciliations.
 A multi-NIC guest cannot be represented as a single unambiguous tap on a
 single-index relationship. Leave it unmeasured until a complete mapping
 can be represented. Do not sum a shared uplink or choose an arbitrary NIC.
+
+Controller observations can identify which of several unregistered MAC
+claims matches a client. Resolve a unique primary address and MAC pair
+within the observation partition. Preserve explicit identifiers and
+registered MAC owners. Never promote ambiguous pairs or use an observed
+address on its own to merge identities. Persist the evidence so later
+reconciliation can receive a better observation.
