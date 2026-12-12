@@ -346,3 +346,23 @@ describe("admitTopologyLabels", () => {
     expect(result.admitted.map((item) => item.anchor)).toEqual(["top", "right"])
   })
 })
+
+it("finds room beside a switch when its links block all immediate anchors", () => {
+  const point = [160, 140]
+  const routeCorridors = [[120, 20], [220, 20], [60, 240], [210, 260]].map(end => ({
+    sourceId: "hub", points: [point, end], strokeWidth: 2,
+  }))
+  const options = {
+    candidates: [{nodeId: "hub", role: "infrastructure", point, text: "Edge switch", fontSize: 11}],
+    glyphBoxes: [{nodeId: "hub", left: 156, right: 164, top: 136, bottom: 144}],
+    routeCorridors,
+    safeRect: {left: 0, right: 320, top: 0, bottom: 280},
+  }
+  const {admitted} = admitTopologyLabels(options)
+  expect(admitted).toHaveLength(1)
+  expect(admitted[0].box.left).toBeGreaterThan(166)
+  expect(admitted[0].box.right).toBeLessThan(320)
+  const blocked = {...options, glyphBoxes: [...options.glyphBoxes,
+    {nodeId: "other", left: 176, top: 120, right: 310, bottom: 160}]}
+  expect(admitTopologyLabels(blocked).admitted.some(item => intersects(item.box, blocked.glyphBoxes[1]))).toBe(false)
+})
