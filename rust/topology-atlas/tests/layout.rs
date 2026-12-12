@@ -612,3 +612,47 @@ fn invented_million_device_hierarchy_and_one_percent_growth() {
             .glyphs
     );
 }
+
+#[test]
+fn reconcile_layer_avoids_drawing_egress_through_internal_devices() {
+    use serviceradar_topology_atlas::{Position, reconcile_layer};
+    let component = Cell::new(1, 0, 0).unwrap();
+    let unit = component.width() / 8;
+    let base = |id: &str, x, y| Position {
+        id: id.into(),
+        label: id.into(),
+        x,
+        y,
+        min_zoom: 0,
+        parent_id: None,
+        component_id: "example".into(),
+        component,
+        placement_depth: 4,
+    };
+    let gateway = "sr:gateway.example.test";
+    let upstream = "asn:64502";
+    let link = relation(gateway, upstream);
+    for (x, y) in [(7, 2), (2, 7)] {
+        let internal = [base(gateway, x * unit, y * unit)];
+        let place = |nodes: &[Position]| {
+            reconcile_layer(
+                nodes,
+                vec![device(upstream, 1)],
+                std::slice::from_ref(&link),
+                &[],
+            )
+            .unwrap()
+            .remove(0)
+        };
+        let first = place(&internal);
+        assert!(first.x.abs_diff(internal[0].x) + first.y.abs_diff(internal[0].y) <= 4 * unit);
+        let obstacle = base(
+            "sr:leaf.example.test",
+            (first.x + 3 * internal[0].x) / 4,
+            (first.y + 3 * internal[0].y) / 4,
+        );
+        let moved = place(&[internal[0].clone(), obstacle]);
+        assert_ne!((first.x, first.y), (moved.x, moved.y));
+        assert!(!component.contains(moved.x, moved.y));
+    }
+}
