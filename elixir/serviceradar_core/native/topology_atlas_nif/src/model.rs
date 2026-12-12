@@ -900,8 +900,10 @@ fn layout_forest(rows: &[RelationRow]) -> Vec<Relation> {
         .filter(|row| !row.stale && row.topology_class() == TopologyClass::Hosted)
         .map(|row| row.source_id.as_str())
         .collect();
-    let guest_attachment =
-        |row: &RelationRow| row.kind == "ATTACHED_TO" && guests.contains(row.target_id.as_str());
+    let guest_attachment = |row: &RelationRow| {
+        matches!(row.kind.as_str(), "ATTACHED_TO" | "INFERRED_TO")
+            && guests.contains(row.target_id.as_str())
+    };
     let mut candidates: Vec<_> = rows.iter().collect();
     candidates.sort_unstable_by(|left, right| {
         (
