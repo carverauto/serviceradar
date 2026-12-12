@@ -53,6 +53,11 @@ client and the producer, as with `StreamMetricFeed`.
   batched but never handed to the SDK, preserving their order and stream identifiers.
   This retained batch holds at most 256 entries separately from the 4,096-entry queue.
   Any ack that advances the watermark counts as progress for reconnect backoff.
+- **Gap counts are upper bounds.** A consumer reads a `GAP` as "at most N entries missing". It
+  must not treat a smaller observed loss as an error or as evidence of altered media. A `GAP`
+  with empty stream identifiers may cover any stream, on top of that stream's own counts.
+- **Counts are not durable.** They live in agent memory while the add-on stays subscribed.
+  Losses not yet reported when the agent restarts or the subscription ends are never reported.
 - **Session boundaries.** `SESSION_START` and `SESSION_STOP` mark relay sessions whose camera
   source opened. A session whose source never opened carried no media, so it has no entries.
 - **Subscription.** An add-on subscribes only when its running process advertises

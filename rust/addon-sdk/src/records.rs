@@ -24,7 +24,8 @@ use crate::pb;
 
 /// Capability advertised by add-ons that consume sr-au-v1 digests of relayed
 /// camera media (`AddonService.StreamMediaDigests`). The feed carries digests
-/// only, never media bytes, and reports dropped entries as `GAP` entries.
+/// only, never media bytes, and reports dropped entries as `GAP` entries. A
+/// `GAP` count is an upper bound: read it as "at most N entries missing".
 pub const CAPABILITY_MEDIA_DIGEST_FEED_V1: &str = "media-digest-feed:v1";
 
 /// Capability advertised by add-ons that relay opaque records from a durable

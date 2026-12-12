@@ -25,6 +25,17 @@ The digest feed SHALL be bounded per add-on, and MUST NOT block, slow or alter r
 - **WHEN** an add-on stops acknowledging feed frames
 - **THEN** relaying continues unaffected, and when the add-on resumes it receives `GAP` entries with the dropped counts
 
+### Requirement: Digest gap counts are upper bounds
+While an add-on stays subscribed, the `GAP` counts it receives SHALL together be at least the number of entries missing from the feed, and MAY exceed it. The add-on protobuf contract MUST tell consumers to read a `GAP` as at most that many entries missing.
+
+#### Scenario: Ack lost on disconnect
+- **WHEN** an add-on receives a frame but the feed ends before its ack reaches the agent
+- **THEN** the next feed call starts with `GAP` entries that count that frame's entries, even though the add-on received them
+
+#### Scenario: Too many streams with losses
+- **WHEN** more than 256 streams have unreported losses
+- **THEN** losses on further streams are reported in one `GAP` with empty stream identifiers
+
 ### Requirement: Record relay capability
 When the assignment's capabilities include `record-relay:v1` and the running add-on advertises it, the agent SHALL pull frames through `RelayRecords` from the add-on's durable spool. It SHALL append them to the edge spool as `serviceradar.addon.record` v1 records carrying opaque payloads of at most 256 KiB, and acknowledge cumulatively only after appending. Core SHALL publish each record's payload unmodified to `addons.records.<addon_id>.v1`, in the core-owned `ADDON_RECORDS` stream, with `Nats-Msg-Id` `<addon_id>:<agent_id>:<instance>:<seq>`.
 
