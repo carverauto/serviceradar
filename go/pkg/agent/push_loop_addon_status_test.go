@@ -62,35 +62,42 @@ func stubSystemdUnitStatus(t *testing.T, pl *PushLoop, fn func(string) systemdUn
 	})
 }
 
-// stageAddonCurrent builds <root>/<addonID>/versions/<version> with a `current`
-// symlink pointing at it, mirroring the activation runtime's staging layout.
+// stageAddonCurrent builds an add-on's versions/<version> directory, with a
+// `current` symlink pointing at it, in both the staging tree and the privileged
+// install tree of a new runtime root, as a completed install leaves them.
 func stageAddonCurrent(t *testing.T, addonID string, version string) string {
 	t.Helper()
 
-	root := t.TempDir()
-	addonDir := filepath.Join(root, addonID)
+	runtimeRoot := t.TempDir()
+	publishAddonVersion(t, filepath.Join(resolveAddonArtifactRoot(runtimeRoot), addonID), version)
+	publishAddonVersion(t, filepath.Join(resolvePrivilegedAddonRoot("", runtimeRoot), addonID), version)
+
+	return runtimeRoot
+}
+
+func publishAddonVersion(t *testing.T, addonDir, version string) {
+	t.Helper()
+
 	if err := os.MkdirAll(filepath.Join(addonDir, "versions", version), 0o755); err != nil {
 		t.Fatalf("mkdir version dir: %v", err)
 	}
 	if err := os.Symlink(filepath.Join("versions", version), filepath.Join(addonDir, "current")); err != nil {
 		t.Fatalf("symlink current: %v", err)
 	}
-
-	return root
 }
 
 func stageAddonCurrentWithFiles(t *testing.T, addonID string, version string, files map[string]string) string {
 	t.Helper()
 
-	root := stageAddonCurrent(t, addonID, version)
-	current := filepath.Join(root, addonID, "current")
+	runtimeRoot := stageAddonCurrent(t, addonID, version)
+	current := filepath.Join(resolveAddonArtifactRoot(runtimeRoot), addonID, "current")
 	for name, contents := range files {
 		if err := os.WriteFile(filepath.Join(current, name), []byte(contents), 0o644); err != nil {
 			t.Fatalf("write staged addon file %s: %v", name, err)
 		}
 	}
 
-	return root
+	return runtimeRoot
 }
 
 func stageNetprobeCurrent(t *testing.T, version string) string {
@@ -113,7 +120,7 @@ func TestNetprobeAddonStatusNotInstalled(t *testing.T) {
 // installed version, host arch, and the sidecar's live pid/health folded in.
 func TestNetprobeAddonStatusRunning(t *testing.T) {
 	pl := newNetprobeStatusPushLoop(t, true)
-	root := stageNetprobeCurrent(t, "1.2.3")
+	runtimeRoot := stageNetprobeCurrent(t, "1.2.3")
 	sidecars := []*proto.SidecarStatus{
 		{
 			Name:         "netprobe",
@@ -123,7 +130,7 @@ func TestNetprobeAddonStatusRunning(t *testing.T) {
 		},
 	}
 
-	got := pl.netprobeAddonStatus(root, sidecars)
+	got := pl.netprobeAddonStatus(runtimeRoot, sidecars)
 	if got == nil {
 		t.Fatal("expected addon:netprobe status")
 	}
@@ -152,7 +159,7 @@ func TestNetprobeAddonStatusRunning(t *testing.T) {
 // own the process handle, but Edge Ops still needs process-level accounting.
 func TestNetprobeAddonStatusRunningFillsMissingSidecarPIDFromSystemd(t *testing.T) {
 	pl := newNetprobeStatusPushLoop(t, true)
-	root := stageNetprobeCurrent(t, "1.2.4")
+	runtimeRoot := stageNetprobeCurrent(t, "1.2.4")
 	sidecars := []*proto.SidecarStatus{
 		{
 			Name:         "netprobe",
@@ -168,7 +175,7 @@ func TestNetprobeAddonStatusRunningFillsMissingSidecarPIDFromSystemd(t *testing.
 		return systemdUnitStatus{state: agentaddon.StateRunning, pid: 9876}
 	})
 
-	got := pl.netprobeAddonStatus(root, sidecars)
+	got := pl.netprobeAddonStatus(runtimeRoot, sidecars)
 	if got == nil {
 		t.Fatal("expected addon:netprobe status")
 	}
@@ -187,12 +194,12 @@ func TestNetprobeAddonStatusRunningFillsMissingSidecarPIDFromSystemd(t *testing.
 // version but a stopped state (installed, not active).
 func TestNetprobeAddonStatusInstalledNotRunning(t *testing.T) {
 	pl := newNetprobeStatusPushLoop(t, true)
-	root := stageNetprobeCurrent(t, "0.9.0")
+	runtimeRoot := stageNetprobeCurrent(t, "0.9.0")
 	stubSystemdUnitStatus(t, pl, func(string) systemdUnitStatus {
 		return systemdUnitStatus{state: agentaddon.StateStopped}
 	})
 
-	got := pl.netprobeAddonStatus(root, nil)
+	got := pl.netprobeAddonStatus(runtimeRoot, nil)
 	if got == nil {
 		t.Fatal("expected addon:netprobe status when installed")
 	}
@@ -214,7 +221,7 @@ func TestSystemdAddonStatusesIncludesWorkloadIdentity(t *testing.T) {
 	pl.installedSystemdAddons = map[string]addonUnitInventory{
 		"workload-identity": {Owned: []string{"serviceradar-workload-identity.service"}},
 	}
-	root := stageAddonCurrent(t, "workload-identity", "0.1.0")
+	runtimeRoot := stageAddonCurrent(t, "workload-identity", "0.1.0")
 	stubSystemdUnitStatus(t, pl, func(unit string) systemdUnitStatus {
 		if unit != "serviceradar-workload-identity.service" {
 			t.Fatalf("unexpected systemd unit %q", unit)
@@ -223,7 +230,7 @@ func TestSystemdAddonStatusesIncludesWorkloadIdentity(t *testing.T) {
 		return systemdUnitStatus{state: agentaddon.StateRunning, pid: 2468}
 	})
 
-	statuses := pl.systemdAddonStatuses(root, nil)
+	statuses := pl.systemdAddonStatuses(runtimeRoot, nil)
 	if len(statuses) != 1 {
 		t.Fatalf("systemd addon statuses = %#v, want one workload-identity status", statuses)
 	}
@@ -251,8 +258,8 @@ func TestSystemdAddonStatusesIncludesWorkloadIdentity(t *testing.T) {
 func TestSystemdAddonStatusesRehydratesFromDisk(t *testing.T) {
 	const unit = "serviceradar-sample-daemon.service"
 	pl := NewPushLoop(&Server{config: &ServerConfig{AgentID: "agent-rehydrate"}}, nil, 30*time.Second, logger.NewTestLogger())
-	root := stageAddonCurrentWithFiles(t, "sample-daemon", "0.1.1", map[string]string{unit: "[Service]\n"})
-	if err := writeAddonSystemdActivationMetadata(filepath.Join(root, "sample-daemon", "current"), addonSystemdActivationMetadata{
+	runtimeRoot := stageAddonCurrentWithFiles(t, "sample-daemon", "0.1.1", map[string]string{unit: "[Service]\n"})
+	if err := writeAddonSystemdActivationMetadata(filepath.Join(resolveAddonArtifactRoot(runtimeRoot), "sample-daemon", "current"), addonSystemdActivationMetadata{
 		AddonID: "sample-daemon", Version: "0.1.1", Units: []string{unit},
 	}); err != nil {
 		t.Fatal(err)
@@ -266,7 +273,7 @@ func TestSystemdAddonStatusesRehydratesFromDisk(t *testing.T) {
 		return systemdUnitStatus{state: agentaddon.StateRunning, pid: 1357}
 	})
 
-	statuses := pl.systemdAddonStatuses(root, nil)
+	statuses := pl.systemdAddonStatuses(runtimeRoot, nil)
 	if len(statuses) != 1 {
 		t.Fatalf("systemd addon statuses = %#v, want the rehydrated status", statuses)
 	}
@@ -303,7 +310,7 @@ func installHostUnit(t *testing.T, unit, content string) {
 // teardown only: they are not reported as an installed add-on.
 func TestTentativeSystemdUnitsAreNotReportedInstalled(t *testing.T) {
 	pl := NewPushLoop(&Server{config: &ServerConfig{AgentID: "agent-tentative"}}, nil, 30*time.Second, logger.NewTestLogger())
-	root := stageAddonCurrentWithFiles(t, "example", "1.0.0", map[string]string{
+	runtimeRoot := stageAddonCurrentWithFiles(t, "example", "1.0.0", map[string]string{
 		"serviceradar-example.service": "[Service]\n",
 	})
 	stubSystemdUnitStatus(t, pl, func(unit string) systemdUnitStatus {
@@ -311,7 +318,7 @@ func TestTentativeSystemdUnitsAreNotReportedInstalled(t *testing.T) {
 		return systemdUnitStatus{}
 	})
 
-	if statuses := pl.systemdAddonStatuses(root, nil); len(statuses) != 0 {
+	if statuses := pl.systemdAddonStatuses(runtimeRoot, nil); len(statuses) != 0 {
 		t.Fatalf("systemd addon statuses = %#v, want none", statuses)
 	}
 	if snapshot := pl.systemdAddonSnapshot(); len(snapshot) != 0 {
@@ -721,7 +728,7 @@ func TestParseSystemdUnitStatusOutputReportsStartLimitAsCircuitOpen(t *testing.T
 // The unit state says why, and is what the operator needs to see.
 func TestNetprobeAddonStatusReportsTheUnitWhenTheProcessIsDown(t *testing.T) {
 	pl := newNetprobeStatusPushLoop(t, true)
-	root := stageNetprobeCurrent(t, "1.2.5")
+	runtimeRoot := stageNetprobeCurrent(t, "1.2.5")
 	sidecars := []*proto.SidecarStatus{{
 		Name:      "netprobe",
 		State:     string(sidecar.StateUnhealthy),
@@ -735,7 +742,7 @@ func TestNetprobeAddonStatusReportsTheUnitWhenTheProcessIsDown(t *testing.T) {
 		}
 	})
 
-	got := pl.netprobeAddonStatus(root, sidecars)
+	got := pl.netprobeAddonStatus(runtimeRoot, sidecars)
 	if got.GetState() != string(agentaddon.StateCircuitOpen) {
 		t.Fatalf("state = %q, want %q", got.GetState(), agentaddon.StateCircuitOpen)
 	}
@@ -748,7 +755,7 @@ func TestNetprobeAddonStatusReportsTheUnitWhenTheProcessIsDown(t *testing.T) {
 // unit that is merely active.
 func TestNetprobeAddonStatusCarriesDegradation(t *testing.T) {
 	pl := newNetprobeStatusPushLoop(t, true)
-	root := stageNetprobeCurrent(t, "1.2.6")
+	runtimeRoot := stageNetprobeCurrent(t, "1.2.6")
 	const reason = "capture interface eth-test0 not present on this host (available: br-test0)"
 	sidecars := []*proto.SidecarStatus{{
 		Name:      "netprobe",
@@ -759,7 +766,7 @@ func TestNetprobeAddonStatusCarriesDegradation(t *testing.T) {
 		return systemdUnitStatus{state: agentaddon.StateRunning, pid: 2468}
 	})
 
-	got := pl.netprobeAddonStatus(root, sidecars)
+	got := pl.netprobeAddonStatus(runtimeRoot, sidecars)
 	if got.GetState() != string(agentaddon.StateDegraded) || got.GetLastError() != reason {
 		t.Fatalf("status = %q / %q, want degraded with the netprobe reason", got.GetState(), got.GetLastError())
 	}

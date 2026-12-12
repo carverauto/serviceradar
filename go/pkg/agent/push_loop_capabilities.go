@@ -174,7 +174,7 @@ func (p *PushLoop) buildAgentCapabilityGatewayStatus(
 		addonStatuses = addonManager.Status()
 	}
 	sidecars = append(sidecars, agentaddon.ToProtoStatuses(addonStatuses)...)
-	sidecars = append(sidecars, p.systemdAddonStatuses(resolveAddonArtifactRoot(pushLoopAddonRuntimeRoot), sidecars)...)
+	sidecars = append(sidecars, p.systemdAddonStatuses(pushLoopAddonRuntimeRoot, sidecars)...)
 	// Surface add-ons whose pushed-artifact delivery failed permanently (404, sha
 	// mismatch, bad signature, …) so the control plane shows the failure instead of the
 	// add-on silently vanishing. Skip any add-on that already has a real status entry
@@ -800,16 +800,13 @@ type systemdUnitStatus struct {
 // systemdAddonStatuses synthesizes `addon:<id>` entries so systemd-managed native
 // add-ons land in the control-plane AddonStatus read model. These add-ons are not
 // supervised by the go-plugin add-on manager, so they otherwise have no `addon:` status.
-// The installed version comes from the activation `current` symlink (target
-// `versions/<version>`). For add-ons that also expose a sidecar/IPC status such as
+// The version comes from the installed privileged bundle's `current` symlink (target
+// `versions/<version>`), never from the staging tree, whose link names a candidate
+// before it is installed; it is empty when the installed link cannot be read. For add-ons that also expose a sidecar/IPC status such as
 // netprobe, the richer sidecar state is folded in; standalone services such as
 // workload-identity use systemd active state and MainPID.
-func (p *PushLoop) systemdAddonStatuses(root string, sidecars []*proto.SidecarStatus) []*proto.SidecarStatus {
-	if root == "" {
-		root = resolveAddonArtifactRoot(pushLoopAddonRuntimeRoot)
-	}
-
-	if _, err := p.rehydrateSystemdAddonsFromRoot(root); err != nil {
+func (p *PushLoop) systemdAddonStatuses(runtimeRoot string, sidecars []*proto.SidecarStatus) []*proto.SidecarStatus {
+	if _, err := p.rehydrateSystemdAddonsFromRoot(resolveAddonArtifactRoot(runtimeRoot)); err != nil {
 		p.logger.Warn().Err(err).Msg("Cannot establish installed systemd add-on units for status")
 	}
 
@@ -826,7 +823,7 @@ func (p *PushLoop) systemdAddonStatuses(root string, sidecars []*proto.SidecarSt
 
 	statuses := make([]agentaddon.Status, 0, len(ids))
 	for _, id := range ids {
-		st := p.systemdAddonStatus(root, id, installed[id], sidecars)
+		st := p.systemdAddonStatus(runtimeRoot, id, installed[id], sidecars)
 		if st.ID != "" {
 			statuses = append(statuses, st)
 		}
@@ -837,14 +834,14 @@ func (p *PushLoop) systemdAddonStatuses(root string, sidecars []*proto.SidecarSt
 
 // netprobeAddonStatus is retained for focused tests and legacy call sites; the
 // production path uses systemdAddonStatuses for every installed systemd add-on.
-func (p *PushLoop) netprobeAddonStatus(root string, sidecars []*proto.SidecarStatus) *proto.SidecarStatus {
+func (p *PushLoop) netprobeAddonStatus(runtimeRoot string, sidecars []*proto.SidecarStatus) *proto.SidecarStatus {
 	id := agentnetprobe.DefaultSidecarName
 	units := p.systemdAddonUnits(id)
 	if len(units) == 0 {
 		return nil
 	}
 
-	st := p.systemdAddonStatus(root, id, units, sidecars)
+	st := p.systemdAddonStatus(runtimeRoot, id, units, sidecars)
 	out := agentaddon.ToProtoStatuses([]agentaddon.Status{st})
 	if len(out) == 0 {
 		return nil
@@ -872,13 +869,13 @@ func (p *PushLoop) systemdAddonSnapshot() map[string][]string {
 	return out
 }
 
-func (p *PushLoop) systemdAddonStatus(root, id string, units []string, sidecars []*proto.SidecarStatus) agentaddon.Status {
+func (p *PushLoop) systemdAddonStatus(runtimeRoot, id string, units []string, sidecars []*proto.SidecarStatus) agentaddon.Status {
 	st := agentaddon.Status{
 		ID:    id,
 		State: agentaddon.StateStopped,
 		Arch:  runtime.GOARCH,
 	}
-	if target, ok := readAddonCurrentTarget(filepath.Join(root, id)); ok {
+	if target, ok := readAddonCurrentTarget(filepath.Join(resolvePrivilegedAddonRoot("", runtimeRoot), id)); ok {
 		st.Version = filepath.Base(target)
 	}
 

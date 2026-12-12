@@ -358,7 +358,9 @@ Implementation details:
   name since. An activation record that cannot be read or decoded fails the migration, which
   is retried without recording anything. Only owned units
   are reported as an installed add-on and drive health, PID and circuit decisions; tentative
-  units are tracked for teardown alone.
+  units are tracked for teardown alone. The reported version is the one the updater published in
+  the privileged tree, not the staged one, so a candidate staged but not yet installed is never
+  reported as running; when it cannot be read, no version is reported.
 - The updater writes a `serviceradar-addon-owner` file, holding the add-on ID, in the drop-in
   directory of every unit it installs. It has no `.conf` suffix, so systemd never loads it, and
   the add-on ID is refused unless it is a single path segment free of control characters.

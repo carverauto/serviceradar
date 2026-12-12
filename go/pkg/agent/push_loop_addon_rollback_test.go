@@ -1361,7 +1361,7 @@ func TestConfirmedDisableIsNotRediscoveredFromStaging(t *testing.T) {
 	if got, want := disableAndRecordTeardown(pl, runtimeRoot), []string{refServiceUnit, refTimerUnit}; !slices.Equal(got, want) {
 		t.Fatalf("units uninstalled on disable = %v, want %v", got, want)
 	}
-	if statuses := pl.systemdAddonStatuses(root, nil); len(statuses) != 0 {
+	if statuses := pl.systemdAddonStatuses(runtimeRoot, nil); len(statuses) != 0 {
 		t.Fatalf("status after a confirmed disable = %v, want none", statuses)
 	}
 
@@ -2004,10 +2004,12 @@ func TestFailedStaleUnitCleanupKeepsTheUnitTracked(t *testing.T) {
 // An add-on installed by an agent that predates the installed-unit record
 // keeps its units tracked across an upgrade: a restart after the first
 // replacement is staged, but before it is installed, still tears down the
-// service the replacement renamed.
+// service the replacement renamed and reports the version still installed.
 func TestUpgradeFromAgentWithoutUnitRecordKeepsInstalledUnits(t *testing.T) {
 	runtimeRoot := stageCompletedRefInstallation(t, refTimerUnit, refServiceUnit)
 	root := resolveAddonArtifactRoot(runtimeRoot)
+	installedDir := filepath.Join(resolvePrivilegedAddonRoot("", runtimeRoot), "ref")
+	publishAddonVersion(t, installedDir, "1.0.0")
 	upgraded := newSystemdAddonPushLoop(t)
 	if failures, err := upgraded.rehydrateSystemdAddonsFromRoot(root); failures != nil || err != nil {
 		t.Fatalf("startup rehydration = %v, %v", failures, err)
@@ -2020,9 +2022,9 @@ func TestUpgradeFromAgentWithoutUnitRecordKeepsInstalledUnits(t *testing.T) {
 	})
 	a := &proto.AddonAssignmentConfig{
 		AddonId:           "ref",
-		Version:           "1.0.0",
+		Version:           "2.0.0",
 		ArtifactSignature: "sig",
-		ArtifactObjectKey: "addons/ref/1.0.0",
+		ArtifactObjectKey: "addons/ref/2.0.0",
 		ArtifactSha256:    sha256Hex(bundle),
 		BinaryPath:        "/usr/local/lib/serviceradar/bin/serviceradar-ref",
 		Supervision:       addonSupervisionSystemdTimer,
@@ -2052,7 +2054,19 @@ func TestUpgradeFromAgentWithoutUnitRecordKeepsInstalledUnits(t *testing.T) {
 	}
 
 	restarted := newSystemdAddonPushLoop(t)
-	restarted.rehydrateSystemdAddonsFromRoot(root)
+	stubSystemdUnitStatus(t, restarted, func(string) systemdUnitStatus {
+		return systemdUnitStatus{state: agentaddon.StateRunning, pid: 1357}
+	})
+	statuses := restarted.systemdAddonStatuses(runtimeRoot, nil)
+	if len(statuses) != 1 || statuses[0].GetState() != string(agentaddon.StateRunning) || statuses[0].GetVersion() != "1.0.0" {
+		t.Fatalf("status after restart = %v, want the installed 1.0.0 running", statuses)
+	}
+	if err := os.Remove(filepath.Join(installedDir, addonCurrentLink)); err != nil {
+		t.Fatal(err)
+	}
+	if statuses := restarted.systemdAddonStatuses(runtimeRoot, nil); len(statuses) != 1 || statuses[0].GetVersion() != "" {
+		t.Fatalf("status without an installed version link = %v, want no version", statuses)
+	}
 	if got, want := disableAndRecordTeardown(restarted, runtimeRoot), []string{refServiceUnit, refTimerUnit}; !slices.Equal(got, want) {
 		t.Fatalf("units uninstalled after restart = %v, want %v", got, want)
 	}
