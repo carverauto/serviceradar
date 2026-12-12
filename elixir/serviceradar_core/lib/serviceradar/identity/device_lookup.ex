@@ -185,6 +185,7 @@ defmodule ServiceRadar.Identity.DeviceLookup do
   - `:actor` - Actor for authorization context
   - `:include_deleted` - Fall back to a soft-deleted holder when no live device
     holds the address (default: false)
+  - `:live_in_partition_only` - Require a live device in the requested partition
   - `:confirmed_aliases_only` - Leave detected aliases out (default: false); see
     the moduledoc
   - `:partition` - Partition to resolve in (default: "default")
@@ -228,7 +229,8 @@ defmodule ServiceRadar.Identity.DeviceLookup do
   @spec batch_resolve_by_ip([String.t()], keyword()) ::
           %{String.t() => {canonical_record(), DeviceAliasState.t() | nil}}
   def batch_resolve_by_ip(ips, opts \\ []) when is_list(ips) do
-    use_cache = Keyword.get(opts, :use_cache, false)
+    live_only = Keyword.get(opts, :live_in_partition_only, false)
+    use_cache = not live_only and Keyword.get(opts, :use_cache, false)
     actor = Keyword.get(opts, :actor)
     include_deleted = Keyword.get(opts, :include_deleted, false)
     include_detected = include_detected?(opts)
@@ -261,7 +263,14 @@ defmodule ServiceRadar.Identity.DeviceLookup do
           candidates =
             Map.get(alias_candidates, ip, []) ++ List.wrap(Map.get(primary_candidates, ip))
 
-          case select_holder(candidates) do
+          eligible =
+            if live_only do
+              Enum.filter(candidates, &(&1.live? and &1.record.partition == partition))
+            else
+              candidates
+            end
+
+          case select_holder(eligible) do
             nil -> acc
             winner -> Map.put(acc, ip, {winner.record, confirmable_alias(winner)})
           end

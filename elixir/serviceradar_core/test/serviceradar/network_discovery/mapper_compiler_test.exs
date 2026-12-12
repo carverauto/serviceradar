@@ -35,7 +35,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
     agent_hostname = "collector-#{suffix}.example.com"
     switch_vendor = "Example Switch Vendor #{suffix}"
 
-    [agent_device, switch | _] =
+    [agent_device, switch, _, legacy] =
       Enum.map(
         [
           {agent_hostname, "192.0.2.10", "Example Collector"},
@@ -49,6 +49,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
             :create,
             %{
               uid: "sr:" <> Ash.UUID.generate(),
+              partition: partition,
               hostname: hostname,
               ip: ip,
               vendor_name: vendor,
@@ -125,25 +126,54 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
       )
       |> Ash.create!(actor: actor)
 
-    {:ok, detected} =
-      DeviceAliasState.create_detected(
-        %{
-          device_id: switch.uid,
-          partition: partition,
-          alias_type: :ip,
-          alias_value: "198.51.100.17",
-          metadata: %{}
-        },
-        actor: actor
-      )
+    for {device, ip} <- [
+          {switch, "198.51.100.17"},
+          {legacy, "198.51.100.17"},
+          {legacy, switch.ip}
+        ] do
+      {:ok, detected} =
+        DeviceAliasState.create_detected(
+          %{
+            device_id: device.uid,
+            partition: partition,
+            alias_type: :ip,
+            alias_value: ip,
+            metadata: %{}
+          },
+          actor: actor
+        )
 
-    {:ok, _} = DeviceAliasState.record_sighting(detected, %{confirm_threshold: 1}, actor: actor)
+      {:ok, confirmed} =
+        DeviceAliasState.record_sighting(detected, %{confirm_threshold: 1}, actor: actor)
+
+      if device.uid == legacy.uid do
+        {:ok, _} =
+          DeviceAliasState.record_sighting(confirmed, %{confirm_threshold: 1}, actor: actor)
+      end
+    end
+
+    DeviceSNMPCredential
+    |> Ash.Changeset.for_create(
+      :create,
+      %{device_id: legacy.uid, version: :v2c, credential_secret_id: job_secret.id},
+      actor: actor
+    )
+    |> Ash.create!(actor: actor)
 
     for ip <- ["192.0.2.40", "192.0.2.42", "198.51.100.17"] do
       MapperSeed
       |> Ash.Changeset.for_create(:create, %{mapper_job_id: job.id, seed: ip}, actor: actor)
       |> Ash.create!(actor: actor)
     end
+
+    assert {:ok, before_delete} = MapperCompiler.compile(partition, agent_id, actor: actor)
+    targets = compiled_job(before_delete, job.name)["credentials"]["target_specific"]
+    assert targets[switch.ip]["community"] == "example-job"
+    assert targets["198.51.100.17"]["community"] == "example-job"
+
+    legacy
+    |> Ash.Changeset.for_update(:soft_delete, %{deleted_reason: "merged"}, actor: actor)
+    |> Ash.update!(actor: actor)
 
     {:ok, config} =
       MapperCompiler.compile(partition, agent_id, actor: actor, device_uid: agent_device.uid)
@@ -565,7 +595,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
         secret_payload: "example-central"
       })
 
-    create.(NetworkCredentialRule, %{
+    rule = %{
       name: "Example rule #{suffix}",
       provider: "unifi",
       auth_method: "api_token",
@@ -574,6 +604,17 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
       scope_type: :agent,
       scope_value: agent,
       secret_id: secret.id
+    }
+
+    create.(NetworkCredentialRule, rule)
+
+    {:ok, direct} = create_mapper_secret("unifi", "Direct #{suffix}", "example-direct", actor)
+
+    create.(MapperUnifiController, %{
+      mapper_job_id: job.id,
+      name: "bound",
+      base_url: "https://bound-#{suffix}.example.test",
+      credential_secret_id: direct.id
     })
 
     keys = fn agent_id ->
@@ -583,6 +624,26 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
 
     assert %{^host => "example-central", ^other => "example-legacy"} = keys.(agent)
     assert %{^host => "example-legacy", ^other => "example-legacy"} = keys.("other-#{suffix}")
+
+    assert %{num_rows: 1} =
+             Repo.query!(
+               "UPDATE platform.mapper_unifi_controllers SET base_url = '/' WHERE name = $1",
+               [other]
+             )
+
+    assert %{^host => "example-central", ^other => "example-legacy", "bound" => "example-direct"} =
+             keys.(agent)
+
+    first =
+      create.(NetworkCredentialRule, Map.merge(rule, %{name: "First #{suffix}", priority: 1}))
+
+    assert %{num_rows: 1} =
+             Repo.query!(
+               "UPDATE platform.network_credential_rules SET target_query = '' WHERE id = $1",
+               [Ecto.UUID.dump!(first.id)]
+             )
+
+    assert %{^host => "example-legacy", "bound" => "example-direct"} = keys.(agent)
   end
 
   @tag :integration
@@ -768,6 +829,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
             :create,
             %{
               uid: "sr:" <> Ash.UUID.generate(),
+              partition: partition,
               hostname: hostname,
               ip: ip,
               vendor_name: vendor,
@@ -865,7 +927,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
   end
 
   @tag :integration
-  test "suppresses SNMP when one seed matches devices with conflicting profile credentials" do
+  test "an explicit IP resolves a shared address that conflicts across hostname seeds" do
     actor = SystemActor.system(:test)
     suffix = System.unique_integer([:positive])
     partition = "example-partition-#{suffix}"
@@ -911,7 +973,6 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
       )
       |> Ash.create!(actor: actor)
 
-    # Profile-only credentials keep discovery dependent on every seed match.
     for {vendor, community} <- [
           {vendor_a, "example-conflict-a"},
           {vendor_b, "example-conflict-b"}
@@ -944,6 +1005,17 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
       )
       |> Ash.create!(actor: actor)
 
+    for seed <- ["conflict-a-#{suffix}.example.com", "conflict-b-#{suffix}.example.com"] do
+      MapperSeed
+      |> Ash.Changeset.for_create(:create, %{mapper_job_id: job.id, seed: seed}, actor: actor)
+      |> Ash.create!(actor: actor)
+    end
+
+    assert {:ok, config} =
+             MapperCompiler.compile(partition, agent_id, actor: actor, device_uid: collector.uid)
+
+    assert compiled_job(config, job.name)["credentials"]["target_specific"][shared_ip] == %{}
+
     MapperSeed
     |> Ash.Changeset.for_create(:create, %{mapper_job_id: job.id, seed: shared_ip}, actor: actor)
     |> Ash.create!(actor: actor)
@@ -951,8 +1023,8 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
     assert {:ok, config} =
              MapperCompiler.compile(partition, agent_id, actor: actor, device_uid: collector.uid)
 
-    compiled = compiled_job(config, job.name)
-    assert compiled["credentials"]["target_specific"][shared_ip] == %{}
+    target = compiled_job(config, job.name)["credentials"]["target_specific"][shared_ip]
+    assert target["community"] == "example-conflict-a"
   end
 
   @tag :integration
@@ -1229,6 +1301,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
           uid: "sr:" <> Ash.UUID.generate(),
           hostname: "seed-#{unique}.example.com",
           ip: seed_ip,
+          partition: partition,
           type_id: 10,
           created_time: DateTime.utc_now(),
           modified_time: DateTime.utc_now()
