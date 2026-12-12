@@ -876,7 +876,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
                       <div>
                         <h3 class="text-sm font-medium">Composite Charts</h3>
                         <p class="text-xs text-sr-muted">
-                          Group metrics together to display on a single chart.
+                          Show metrics with the same units on one chart.
                         </p>
                       </div>
                       <.ui_button
@@ -1217,7 +1217,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
           {if @is_editing, do: "Edit Chart Group", else: "Create Chart Group"}
         </h3>
         <p class="text-sm text-sr-muted mt-1">
-          Select metrics to display together on a single chart.
+          Select metrics to group. Bytes and packets use separate charts.
         </p>
 
         <.form
@@ -1856,107 +1856,38 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
     }
   end
 
-  # Build panels for interface metrics with speed scaling and combined chart mode
-  # Takes the full SRQL response (including viz) to properly handle series grouping
-  # If metric_groups is provided and non-empty, group panels according to user configuration
-  defp build_metrics_panels(srql_response, max_speed_bytes_per_sec, metric_groups, reference_lines_by_metric)
+  # Use the same SRQL decoder for grouped and individual charts. The renderer
+  # needs the original counter names to distinguish packet rates from bytes.
+  defp build_metrics_panels(response, speed, groups, reference_lines) do
+    rows = Map.get(response, "results", [])
+    opts = [max_speed_bytes_per_sec: speed]
 
-  defp build_metrics_panels(srql_response, max_speed_bytes_per_sec, [], reference_lines_by_metric) do
-    panels = MetricsPanels.from_srql(srql_response, max_speed_bytes_per_sec: max_speed_bytes_per_sec)
+    grouped =
+      Enum.flat_map(groups, fn group ->
+        names = group["metrics"] || []
+        selected = Enum.filter(rows, &SnmpMetricNames.selected?(metric_result_name(&1), names))
+        title = group["name"] || "Combined Chart"
 
-    Enum.map(panels, fn panel ->
-      assigns = maybe_put_reference_lines(panel.assigns, reference_lines_for_panel(panel, reference_lines_by_metric))
+        response
+        |> Map.put("results", selected)
+        |> MetricsPanels.from_srql(Keyword.merge(opts, id: "group-#{group["id"]}", title: title))
+        |> Enum.map(fn panel ->
+          assigns = Map.merge(panel.assigns, %{combine_all_series: true, combined_title: title, group_id: group["id"]})
+          %{panel | assigns: assigns}
+        end)
+      end)
 
-      %{panel | assigns: assigns}
+    grouped_names = Enum.flat_map(groups, &(&1["metrics"] || []))
+    remaining = Enum.reject(rows, &SnmpMetricNames.selected?(metric_result_name(&1), grouped_names))
+    individual = MetricsPanels.from_srql(Map.put(response, "results", remaining), opts)
+
+    Enum.map(grouped ++ individual, fn panel ->
+      lines = reference_lines_for_panel(panel, reference_lines)
+      %{panel | assigns: Map.put(panel.assigns, :reference_lines, lines)}
     end)
   end
 
-  defp build_metrics_panels(srql_response, max_speed_bytes_per_sec, metric_groups, reference_lines_by_metric) do
-    results = Map.get(srql_response, "results", [])
-
-    if results == [] do
-      []
-    else
-      # Build panels for each user-defined group
-      grouped_panels =
-        metric_groups
-        |> Enum.filter(fn group ->
-          metrics = group["metrics"] || []
-          metrics != []
-        end)
-        |> Enum.map(fn group ->
-          build_grouped_panel(group, results, max_speed_bytes_per_sec, reference_lines_by_metric)
-        end)
-        |> Enum.filter(&(&1 != nil))
-
-      # Get all metrics that are in groups
-      grouped_metric_names =
-        metric_groups
-        |> Enum.flat_map(fn g -> g["metrics"] || [] end)
-        |> MapSet.new()
-
-      # Build panels for ungrouped metrics
-      ungrouped_results =
-        Enum.filter(results, fn result ->
-          not SnmpMetricNames.selected?(metric_result_name(result), MapSet.to_list(grouped_metric_names))
-        end)
-
-      ungrouped_panels =
-        build_ungrouped_panels(srql_response, ungrouped_results, max_speed_bytes_per_sec, reference_lines_by_metric)
-
-      grouped_panels ++ ungrouped_panels
-    end
-  end
-
-  defp build_ungrouped_panels(_srql_response, [], _max_speed_bytes_per_sec, _reference_lines_by_metric), do: []
-
-  defp build_ungrouped_panels(srql_response, ungrouped_results, max_speed_bytes_per_sec, reference_lines_by_metric) do
-    ungrouped_response = Map.put(srql_response, "results", ungrouped_results)
-
-    ungrouped_response
-    |> MetricsPanels.from_srql(max_speed_bytes_per_sec: max_speed_bytes_per_sec)
-    |> Enum.map(&add_panel_assigns(&1, max_speed_bytes_per_sec, reference_lines_by_metric))
-  end
-
-  defp add_panel_assigns(panel, max_speed_bytes_per_sec, reference_lines_by_metric) do
-    assigns =
-      panel.assigns
-      |> Map.put(:max_speed_bytes_per_sec, max_speed_bytes_per_sec)
-      |> Map.put(:chart_mode, :combined)
-      |> Map.put(:rate_mode, :rate)
-      |> maybe_put_reference_lines(reference_lines_for_panel(panel, reference_lines_by_metric))
-
-    %{panel | assigns: assigns}
-  end
-
-  # Build a single panel for a group of metrics
-  defp build_grouped_panel(group, results, max_speed_bytes_per_sec, reference_lines_by_metric) do
-    group_name = group["name"] || "Combined Chart"
-    group_metrics = group["metrics"] || []
-
-    # Filter results to only include metrics in this group
-    group_results = filter_results_by_metrics(results, group_metrics)
-
-    if group_results == [] do
-      nil
-    else
-      series = build_series_from_results(group_results)
-
-      %{
-        id: "group-#{group["id"]}",
-        plugin: Timeseries,
-        title: group_name,
-        assigns: %{
-          series: series,
-          max_speed_bytes_per_sec: max_speed_bytes_per_sec,
-          chart_mode: :combined,
-          group_id: group["id"],
-          rate_mode: :rate,
-          reference_lines: reference_lines_for_group(group_metrics, reference_lines_by_metric)
-        }
-      }
-    end
-  end
+  defp metric_result_name(row), do: row["metric_name"] || row[:metric_name] || row["series"] || row[:series]
 
   defp metric_threshold_reference_lines(settings, max_speed_bytes_per_sec) do
     settings
@@ -2030,117 +1961,15 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
   defp comparison_symbol("eq"), do: "="
   defp comparison_symbol(_), do: "threshold"
 
-  defp maybe_put_reference_lines(assigns, []), do: assigns
-  defp maybe_put_reference_lines(assigns, reference_lines), do: Map.put(assigns, :reference_lines, reference_lines)
-
-  defp reference_lines_for_panel(panel, reference_lines_by_metric) when is_map(reference_lines_by_metric) do
-    panel
-    |> panel_series_names()
-    |> Enum.flat_map(fn series_name ->
-      [series_name]
+  defp reference_lines_for_panel(panel, reference_lines_by_metric) do
+    panel.assigns.series_points
+    |> Enum.flat_map(fn {name, _points} ->
+      [name]
       |> SnmpMetricNames.expand()
       |> Enum.flat_map(&Map.get(reference_lines_by_metric, &1, []))
+      |> Enum.map(&Map.put(&1, :series, name))
     end)
     |> Enum.uniq_by(&{&1.value, &1.label, &1.severity, &1.series})
-  end
-
-  defp reference_lines_for_panel(_panel, _reference_lines_by_metric), do: []
-
-  defp panel_series_names(panel) do
-    assigns = Map.get(panel, :assigns, %{})
-
-    series_point_names =
-      assigns
-      |> Map.get(:series_points, [])
-      |> Enum.map(fn
-        {series, _points} -> to_string(series)
-        _ -> nil
-      end)
-
-    series_names =
-      assigns
-      |> Map.get(:series, [])
-      |> Enum.map(fn
-        %{name: name} -> to_string(name)
-        %{"name" => name} -> to_string(name)
-        _ -> nil
-      end)
-
-    (series_point_names ++ series_names)
-    |> Enum.reject(&is_nil/1)
-    |> Enum.uniq()
-  end
-
-  defp reference_lines_for_group(group_metrics, reference_lines_by_metric) do
-    group_metrics
-    |> Enum.flat_map(fn metric_name ->
-      metric_name = to_string(metric_name)
-
-      reference_lines_by_metric
-      |> Map.get(metric_name, [])
-      |> Enum.map(&Map.put(&1, :series, format_metric_series_name(metric_name)))
-    end)
-    |> Enum.uniq_by(&{&1.value, &1.label, &1.severity, &1.series})
-  end
-
-  defp filter_results_by_metrics(results, group_metrics) do
-    Enum.filter(results, fn result ->
-      SnmpMetricNames.selected?(metric_result_name(result), group_metrics)
-    end)
-  end
-
-  defp build_series_from_results(group_results) do
-    group_results
-    |> Enum.map(&extract_metric_point/1)
-    |> Enum.group_by(& &1.name)
-    |> Enum.map(&format_series/1)
-  end
-
-  defp extract_metric_point(result) do
-    %{
-      name: metric_result_name(result),
-      time: metric_result_time(result),
-      value: first_key(result, [:value]),
-      metadata: Map.get(result, "metadata") || Map.get(result, :metadata) || %{}
-    }
-  end
-
-  defp metric_result_name(result) when is_map(result), do: first_key(result, [:metric_name, :series])
-
-  defp metric_result_name(_), do: nil
-
-  defp metric_result_time(result) when is_map(result), do: first_key(result, [:time, :timestamp])
-
-  defp metric_result_time(_), do: nil
-
-  defp first_key(map, keys) when is_map(map) and is_list(keys) do
-    Enum.find_value(keys, fn key ->
-      Map.get(map, to_string(key)) || Map.get(map, key)
-    end)
-  end
-
-  defp format_series({name, points}) do
-    data =
-      points
-      |> Enum.map(fn p -> %{time: p.time, value: p.value} end)
-      |> Enum.sort_by(& &1.time)
-
-    # Keep native Sysmon names until the chart has determined rate units.
-    series = %{name: format_metric_series_name(name), data: data}
-    metadata = merge_point_metadata(points)
-
-    if metadata == %{} do
-      series
-    else
-      Map.put(series, :metadata, metadata)
-    end
-  end
-
-  defp merge_point_metadata(points) do
-    Enum.reduce(points, %{}, fn
-      %{metadata: metadata}, acc when is_map(metadata) -> Map.merge(metadata, acc)
-      _point, acc -> acc
-    end)
   end
 
   # Format metric name for display in chart legend
