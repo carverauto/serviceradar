@@ -46,7 +46,7 @@ func (m *cameraRelayManager) digestSubscribed() bool {
 // itself is never modified. A covered access unit
 // whose payload cannot be split is fed as one dropped entry, so it surfaces as
 // a GAP.
-func (m *cameraRelayManager) publishAccessUnitDigest(spec cameraRelaySessionSpec, chunk *proto.MediaChunk) {
+func (m *cameraRelayManager) publishAccessUnitDigest(spec cameraRelaySessionSpec, chunk *proto.MediaChunk, clockRate uint32) {
 	if !m.digestSubscribed() {
 		return
 	}
@@ -56,15 +56,18 @@ func (m *cameraRelayManager) publishAccessUnitDigest(spec cameraRelaySessionSpec
 		StreamProfileId: spec.StreamProfileID,
 		RelaySessionId:  spec.RelaySessionID,
 	}
-	digest, ok, err := mediaAccessUnitDigest(chunk.GetCodec(), chunk.GetPayloadFormat(), chunk.GetPayload())
+	digest, binaryDigest, ok, err := mediaAccessUnitDigest(chunk.GetCodec(), chunk.GetPayloadFormat(), chunk.GetPayload())
 	switch {
 	case err != nil:
 		entry.Kind = addonpb.MediaDigestEntryKind_MEDIA_DIGEST_ENTRY_KIND_GAP
 		entry.DroppedCount = 1
 	case ok:
 		entry.Pts = chunk.GetPts()
+		entry.Keyframe = chunk.GetKeyframe()
+		entry.PtsClockRate = clockRate
 		entry.Codec = chunk.GetCodec()
 		entry.Digest = digest[:]
+		entry.BinaryCodecDigest = binaryDigest[:]
 	default:
 		return
 	}
@@ -115,14 +118,14 @@ func isVCLNALUnit(codec string, nal []byte) bool {
 // owe no digest entry. It returns errMediaDigestUnsplittable when a covered
 // payload's format is not annexb, avcc or hvcc, or its framing is malformed.
 // It hashes slices of payload and never copies media bytes.
-func mediaAccessUnitDigest(codec, payloadFormat string, payload []byte) (digest [32]byte, ok bool, err error) {
+func mediaAccessUnitDigest(codec, payloadFormat string, payload []byte) (digest, binaryDigest [32]byte, ok bool, err error) {
 	if (codec != mediaDigestCodecH264 && codec != mediaDigestCodecH265) || len(payload) == 0 {
-		return digest, false, nil
+		return digest, binaryDigest, false, nil
 	}
 
 	nals, split := splitNALUnits(payloadFormat, payload)
 	if !split {
-		return digest, false, errMediaDigestUnsplittable
+		return digest, binaryDigest, false, errMediaDigestUnsplittable
 	}
 
 	vcl := nals[:0]
@@ -132,13 +135,21 @@ func mediaAccessUnitDigest(codec, payloadFormat string, payload []byte) (digest 
 		}
 	}
 	if len(vcl) == 0 {
-		return digest, false, nil
+		return digest, binaryDigest, false, nil
 	}
 
+	tag := byte(1)
+	if codec == mediaDigestCodecH265 {
+		tag = 2
+	}
+	return hashVCL([]byte(codec), vcl), hashVCL([]byte{tag}, vcl), true, nil
+}
+
+func hashVCL(codec []byte, vcl [][]byte) (digest [32]byte) {
 	hash := sha256.New()
 	var word [4]byte
 	hash.Write([]byte(mediaDigestDomain))
-	hash.Write([]byte(codec))
+	hash.Write(codec)
 	binary.BigEndian.PutUint32(word[:], uint32(len(vcl)))
 	hash.Write(word[:])
 	for _, nal := range vcl {
@@ -147,7 +158,7 @@ func mediaAccessUnitDigest(codec, payloadFormat string, payload []byte) (digest 
 		hash.Write(nal)
 	}
 	copy(digest[:], hash.Sum(nil))
-	return digest, true, nil
+	return digest
 }
 
 // splitNALUnits splits an Annex B or 4-byte length-prefixed (avcc, hvcc)

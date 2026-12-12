@@ -18,3 +18,5 @@
 ## 4. Validation
 - [ ] 4.1 Tests: digest vectors, feed overflow gaps, relay unaffected under a stalled add-on, record relay through an outage, byte-identical publication, device allowlist
 - [ ] 4.2 `openspec validate add-addon-media-digest-and-record-relay --strict`
+
+- [x] Forward clock rate and keyframe metadata from the shared relay and check source open count with and without subscribers.

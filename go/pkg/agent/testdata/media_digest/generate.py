@@ -65,7 +65,7 @@ H265_TRAIL_N = h265(0, [0xC4, 0x11, 0x07, 0x2E])  # non-reference (B-picture)
 def digest(codec, vcl_units):
     h = hashlib.sha256()
     h.update(b"sr-au-v1")
-    h.update(codec.encode("ascii"))
+    h.update(codec)
     h.update(struct.pack(">I", len(vcl_units)))
     for nal in vcl_units:
         h.update(struct.pack(">I", len(nal)))
@@ -90,7 +90,8 @@ def vector(name, codec, payload_format, payload, vcl, pts=None, note=""):
         "codec": codec,
         "payload_format": payload_format,
         "payload_hex": payload.hex(),
-        "digest_hex": digest(codec, vcl) if vcl else None,
+        "digest_hex": digest(codec.encode("ascii"), vcl) if vcl else None,
+        "binary_codec_digest_hex": digest({"h264": b"\x01", "h265": b"\x02"}[codec], vcl) if vcl else None,
     }
     if pts is not None:
         v["pts"] = pts
