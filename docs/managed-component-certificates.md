@@ -204,6 +204,34 @@ the runtime certificate Secret lists the files it carries in
 By default the list is empty and core mounts an empty directory. Each listed
 file must exist in the Secret for the volume to mount.
 
+When certificate authorization is enabled, an add-on can supply its own public
+client certificate for first adoption. Enable the corresponding recording or
+add-on grant, then list the leaf in the chart values.
+
+```yaml
+cameraRecordingEvents:
+  enabled: true
+nats:
+  certificateAuthorization:
+    enabled: true
+    addonCertificates:
+      - identity: serviceradar-integrity-forwarder
+        secretName: integrity-forwarder-tls
+        certificateKey: integrity-forwarder.pem
+```
+
+Use the consumer identity without a leading `serviceradar-` as the base of
+both names. The Secret must be named `<base>-tls` and its public leaf
+`<base>.pem`. The chart projects only that file. Supply the Secret separately
+in the same namespace. Core can start while the Secret is absent. A missing
+certificate gives the consumer no access. First adoption requires the exact
+chart subject and a chain to the configured tenant root. For a replacement
+certificate, use the successor operation below before changing the client.
+
+The `addon-certificates` field in `serviceradar-addon-capabilities` describes
+the configured projections. Check `chart_identities` on the hub and verify the
+consumer can connect before treating the identity as active.
+
 For installations without the Helm chart, configure the static users file
 described above and supply all three inventory paths to core.
 

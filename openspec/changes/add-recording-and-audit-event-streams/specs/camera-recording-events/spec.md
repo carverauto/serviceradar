@@ -61,3 +61,20 @@ When enabled, web-ng SHALL use a bounded provider lookup for the viewer's catalo
 #### Scenario: Drawer in the application shell
 - **WHEN** the viewer opens the catalog or detection zones drawer under fixed navigation
 - **THEN** the title and close control remain visible above the navigation while the contents scroll independently
+
+### Requirement: Public certificate inventory for recording consumers
+With certificate authorization enabled, the chart SHALL accept an explicit
+public leaf for an enabled recording reader or add-on consumer. Core SHALL
+receive only the named public certificate alongside the existing inventory.
+The capability declaration SHALL identify the configured projection separately
+from the broker's actual adoption and connection status.
+
+#### Scenario: The recording reader joins after Core starts
+- **GIVEN** recording events are enabled and the chart lists the reader's public certificate
+- **WHEN** Core starts before the dedicated client Secret exists
+- **THEN** the missing optional leaf does not block startup
+- **AND** when the leaf arrives, normal first-adoption rules apply to its exact subject and issuing CA
+
+#### Scenario: A projection has no grant or names a private file
+- **WHEN** the requested identity has no enabled route, names a different Secret, selects a private key or duplicates a projection
+- **THEN** the chart rejects the configuration before installation

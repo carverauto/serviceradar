@@ -355,6 +355,10 @@ nats:
   # it on, check that every chart identity is adopted.
   certificateAuthorization:
     enabled: false
+    # Optional public leaves for first adoption by Core. Use the consumer name
+    # without a leading serviceradar- for the Secret and PEM filenames.
+    # - {identity: example-reader, secretName: example-reader-tls, certificateKey: example-reader.pem}
+    addonCertificates: []
   # Do not set resources.limits.cpu by default: a CFS quota on nats-server can
   # freeze JetStream RAFT heartbeats and readloops across multiple periods after
   # a brief host/hypervisor vCPU pause (#5635).
