@@ -129,9 +129,11 @@ both NATS patterns in the two-element list it is given: `>` matches the rest,
   {{- end -}}
   {{- if not (has $user.user $unguarded) -}}
     {{- $returnsInbox := "_INBOX.addon_returns.>" -}}
+    {{- $returnsSubject := "addons.returns.>" -}}
     {{- range $allow := default (list) $sub.allow -}}
-      {{- if include "serviceradar.natsSubjectsIntersect" (list (toString $allow) $returnsInbox) -}}
-        {{- $_ := set $sub "deny" (uniq (append (default (list) $sub.deny) $returnsInbox)) -}}
+      {{- /* JetStream pull deliveries can carry the stored subject on the wire. */ -}}
+      {{- if or (include "serviceradar.natsSubjectsIntersect" (list (toString $allow) $returnsInbox)) (include "serviceradar.natsSubjectsIntersect" (list (toString $allow) $returnsSubject)) -}}
+        {{- $_ := set $sub "deny" (uniq (concat (default (list) $sub.deny) (list $returnsInbox $returnsSubject))) -}}
       {{- end -}}
     {{- end -}}
   {{- end -}}

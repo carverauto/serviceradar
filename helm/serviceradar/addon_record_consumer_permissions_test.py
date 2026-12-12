@@ -150,9 +150,7 @@ class ConsumerEntryTest(unittest.TestCase):
             publishers, ["CN=example-consumer", "CN=serviceradar-tools", "O=ServiceRadar"]
         )
 
-
     def test_only_core_and_the_open_identities_see_return_deliveries(self):
-        # Core pulls returns into this inbox, so a subscriber would read payloads.
         inbox = "_INBOX.addon_returns.Zk3x9"
         subscribers = sorted(
             subject.split(",")[0]
@@ -162,6 +160,21 @@ class ConsumerEntryTest(unittest.TestCase):
         self.assertEqual(
             subscribers, ["CN=serviceradar-core", "CN=serviceradar-tools", "O=ServiceRadar"]
         )
+        # JetStream pull deliveries can carry the stored subject on the wire.
+        # An inbox subscriber therefore needs a deny for that subject too.
+        wire_subject = "addons.returns.ref-addon.v1"
+        for subject, user in self.users.items():
+            if subject.split(",")[0] in subscribers:
+                continue
+            permissions = user.get("subscribe") or {}
+            if any(covers(pattern, inbox) for pattern in permissions.get("allow") or []):
+                with self.subTest(identity=subject):
+                    self.assertTrue(
+                        any(
+                            covers(pattern, wire_subject)
+                            for pattern in permissions.get("deny") or []
+                        )
+                    )
         collector = self.users[chart_subject("serviceradar-log-collector")]
         self.assertTrue(may(collector, "subscribe", "_INBOX.Qa71c.4"))
 
