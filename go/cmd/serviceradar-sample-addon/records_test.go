@@ -54,8 +54,9 @@ func decode(t *testing.T, frame *addon.AddonRecordFrame) map[string]any {
 	if err := json.Unmarshal(frame.GetPayload(), &record); err != nil {
 		t.Fatalf("record payload is not JSON: %v", err)
 	}
-	if record["schema"] != recordSchema {
-		t.Fatalf("schema = %v, want %s", record["schema"], recordSchema)
+	const wantSchema = "serviceradar.sample_addon_record.v1"
+	if record["schema"] != wantSchema {
+		t.Fatalf("schema = %v, want %s", record["schema"], wantSchema)
 	}
 	return record
 }
@@ -67,6 +68,7 @@ func TestRelayResendsUnackedRecordsWithTheirSeqOnANewCall(t *testing.T) {
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	acks := make(chan uint64)
 	frames, err := sample.RelayRecords(ctx, acks)
 	if err != nil {
@@ -78,11 +80,23 @@ func TestRelayResendsUnackedRecordsWithTheirSeqOnANewCall(t *testing.T) {
 		}
 	}
 	acks <- 100
+	deadline := time.After(waitFor)
+	for {
+		pending, _ := sample.records.after(0)
+		if len(pending) == 0 || pending[0].GetSeq() > 100 {
+			break
+		}
+		select {
+		case <-deadline:
+			t.Fatal("seq 100 still pending after acknowledgment")
+		case <-time.After(time.Millisecond):
+		}
+	}
 	// The stream drops before 101 and 102 are acked.
 	cancel()
 
 	acks = make(chan uint64)
-	frames, err = sample.RelayRecords(context.Background(), acks)
+	frames, err = sample.RelayRecords(t.Context(), acks)
 	if err != nil {
 		t.Fatal(err)
 	}
