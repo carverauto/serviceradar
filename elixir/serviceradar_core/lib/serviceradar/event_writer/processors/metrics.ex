@@ -17,6 +17,7 @@ defmodule ServiceRadar.EventWriter.Processors.Metrics do
   alias ServiceRadar.Identity.DeviceLookup
   alias ServiceRadar.Infrastructure.Agent
   alias ServiceRadar.Inventory.DeviceSNMPFactWriter
+  alias ServiceRadar.Inventory.HostInterfaceWriter
   alias ServiceRadar.Inventory.Interface
   alias ServiceRadar.Observability.MetricEnvelope
   alias ServiceRadar.Observability.TimeseriesSeriesKey
@@ -34,8 +35,8 @@ defmodule ServiceRadar.EventWriter.Processors.Metrics do
   def process_batch(messages) do
     SignalTelemetry.emit(:metrics, :received, length(messages))
 
-    {rows, rejected} = decode_batch(messages)
-    rows = attribute_device_ids(rows)
+    {decoded, rejected} = decode_batch(messages)
+    {rows, devices} = resolve_devices(decoded)
     SignalTelemetry.emit(:metrics, :rejected, rejected)
 
     if rejected > 0 do
@@ -56,6 +57,7 @@ defmodule ServiceRadar.EventWriter.Processors.Metrics do
     # next poll rewrites. It runs whatever the insert returned; a batch that is
     # redelivered rewrites the same facts, which is an idempotent upsert.
     DeviceSNMPFactWriter.write_rows(rows)
+    HostInterfaceWriter.write_rows(decoded, devices)
 
     with {:ok, count} <- result do
       SignalTelemetry.emit(:metrics, :written, count)
@@ -149,10 +151,15 @@ defmodule ServiceRadar.EventWriter.Processors.Metrics do
   """
   @spec attribute_device_ids([map()]) :: [map()]
   def attribute_device_ids(rows) do
-    rows
-    |> PluginDeviceAttribution.attribute_metric_rows()
-    |> attribute_agent_host_rows()
-    |> backfill_device_ids()
+    {resolved, _devices} = resolve_devices(rows)
+    resolved
+  end
+
+  defp resolve_devices(rows) do
+    rows = PluginDeviceAttribution.attribute_metric_rows(rows)
+    devices = linked_devices(rows)
+    resolved = rows |> attribute_agent_host_rows(devices) |> backfill_device_ids()
+    {resolved, devices}
   end
 
   # A host reading describes the machine the attested agent runs on, so the
@@ -161,14 +168,17 @@ defmodule ServiceRadar.EventWriter.Processors.Metrics do
   # confirmed alias (multi-homed hypervisors, dual-stack nodes, an alias aged to
   # stale), and matching it either loses the reading or lands it on whichever
   # device holds that address. Never follow a tombstoned link.
-  defp attribute_agent_host_rows(rows) do
+  defp linked_devices(rows) do
     agent_ids =
       for %{agent_host_metric: true, agent_id: agent_id} <- rows,
           is_binary(agent_id),
           uniq: true,
           do: agent_id
 
-    devices = if agent_ids == [], do: %{}, else: agent_device_uids(agent_ids)
+    if agent_ids == [], do: %{}, else: agent_device_uids(agent_ids)
+  end
+
+  defp attribute_agent_host_rows(rows, devices) do
     indexes = host_interface_indexes(rows, devices)
 
     Enum.map(rows, fn

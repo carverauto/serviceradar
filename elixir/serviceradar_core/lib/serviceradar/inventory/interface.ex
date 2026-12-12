@@ -89,6 +89,7 @@ defmodule ServiceRadar.Inventory.Interface do
     defaults [:read]
 
     create :create do
+      primary? true
       accept @interface_fields
 
       change fn changeset, _context ->
@@ -104,6 +105,41 @@ defmodule ServiceRadar.Inventory.Interface do
             changeset
         end
       end
+    end
+
+    create :observe_host do
+      description "Refresh an indexed host observation without replacing another source's MAC"
+
+      accept [
+        :timestamp,
+        :created_at,
+        :agent_id,
+        :gateway_id,
+        :partition,
+        :device_id,
+        :interface_uid,
+        :if_index,
+        :if_name,
+        :if_oper_status,
+        :interface_kind,
+        :if_phys_address,
+        :metadata
+      ]
+
+      upsert? true
+      upsert_identity :unique_interface
+      upsert_fields [:timestamp, :if_name, :if_index, :if_oper_status, :interface_kind]
+
+      change atomic_update(
+               :if_phys_address,
+               expr(
+                 if get_path(metadata, ["source"]) == "sysmon" or is_nil(if_phys_address) do
+                   upsert_conflict(:if_phys_address)
+                 else
+                   if_phys_address
+                 end
+               )
+             )
     end
 
     update :reassign_device do
@@ -446,6 +482,12 @@ defmodule ServiceRadar.Inventory.Interface do
   end
 
   def canonical_ip_addresses(_addresses), do: []
+
+  @doc "Whether a host port name encodes a dedicated guest and NIC slot."
+  def guest_port_name?(name) when is_binary(name),
+    do: Regex.match?(~r/\A(?:tap|veth)[1-9][0-9]*i[0-9]+\z/, name)
+
+  def guest_port_name?(_), do: false
 
   identities do
     # Current-state identity. :timestamp is last-observed, not part of the key

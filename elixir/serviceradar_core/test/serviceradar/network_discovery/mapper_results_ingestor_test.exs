@@ -5,6 +5,27 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestorTest do
 
   alias ServiceRadar.NetworkDiscovery.MapperResultsIngestor
 
+  test "guest ports keep the SNMP media type without claiming a physical link" do
+    for {name, kind} <- [
+          {"tap831i2", "virtual"},
+          {"veth832i13", "virtual"},
+          {"taproom", "physical"},
+          {"port-r", "physical"}
+        ] do
+      row =
+        MapperResultsIngestor.normalize_interface(%{
+          device_id: "synthetic-host",
+          if_index: 15,
+          if_type: 6,
+          if_name: name
+        })
+
+      assert row.if_type == 6
+      assert row.if_type_name == "ethernetCsmacd"
+      assert row.interface_kind == kind
+    end
+  end
+
   describe "normalize_interface/1 with available_metrics" do
     test "normalizes available_metrics from string-keyed map" do
       update = %{
