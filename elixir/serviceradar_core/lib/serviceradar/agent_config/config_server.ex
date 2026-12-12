@@ -25,6 +25,7 @@ defmodule ServiceRadar.AgentConfig.ConfigServer do
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.AgentConfig.Compiler
   alias ServiceRadar.AgentConfig.ConfigCache
+  alias ServiceRadar.AgentConfig.DependencyResolvers
   alias ServiceRadar.AgentConfig.ConfigInstance
   alias ServiceRadar.AgentConfig.ConfigInvalidator
   alias ServiceRadar.Edge.AgentCommandBus
@@ -123,8 +124,21 @@ defmodule ServiceRadar.AgentConfig.ConfigServer do
   consumers in the worker; a list of agent IDs is used when pollers are already known.
   """
   @spec invalidate(atom()) :: :ok
-  @spec invalidate(atom(), :all_online | {:device, String.t()} | [String.t()]) :: :ok
-  def invalidate(config_type, scope \\ :all_online) when is_atom(config_type) do
+  @spec invalidate(
+          atom(),
+          :all_online
+          | {:device, String.t()}
+          | {:partition, String.t(), DependencyResolvers.agent_selection()}
+          | [String.t()]
+        ) :: :ok
+  def invalidate(config_type, scope \\ :all_online)
+
+  def invalidate(config_type, {:partition, partition, agents}) do
+    ConfigCache.invalidate(config_type, partition, agents)
+    AgentCommandBus.push_config_for_type(config_type, {:partition, partition, agents})
+  end
+
+  def invalidate(config_type, scope) when is_atom(config_type) do
     ConfigCache.invalidate(config_type)
     Logger.debug("ConfigServer: invalidated cache for type=#{config_type}")
     deliver_push(config_type, scope)

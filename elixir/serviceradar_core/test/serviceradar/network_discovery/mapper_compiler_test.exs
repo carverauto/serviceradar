@@ -7,6 +7,8 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
 
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.AgentConfig.Compilers.MapperCompiler
+  alias ServiceRadar.AgentConfig.ConfigCache
+  alias ServiceRadar.AgentConfig.DependencyDispatcher
   alias ServiceRadar.Credentials.NetworkCredentialRule
   alias ServiceRadar.Credentials.NetworkCredentialSecret
   alias ServiceRadar.Identity.DeviceAliasState
@@ -1564,6 +1566,116 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
     assert {:ok, after_config} = MapperCompiler.compile(partition, agent_id, actor: actor)
     after_job = compiled_job(after_config, job_name)
     assert after_job["options"]["proxmox_candidate_probe_enabled"] == "true"
+  end
+
+  @tag :integration
+  test "mapper cache follows material changes to an explicit seed alias" do
+    actor = SystemActor.system(:test)
+    partition = "alias-cache-#{System.unique_integer([:positive])}"
+    other_partition = partition <> "-other"
+    address = "192.0.2.52"
+    opts = [actor: actor, return_notifications?: true]
+
+    [old_holder, new_holder] =
+      for ip <- ["192.0.2.53", "192.0.2.54"] do
+        {:ok, device, _notifications} =
+          Device
+          |> Ash.Changeset.for_create(:create, %{
+            uid: "sr:" <> Ash.UUID.generate(),
+            ip: ip,
+            partition: partition,
+            type_id: 10,
+            created_time: DateTime.utc_now(),
+            modified_time: DateTime.utc_now()
+          })
+          |> Ash.create(opts)
+
+        device
+      end
+
+    {:ok, job, _notifications} =
+      MapperJob
+      |> Ash.Changeset.for_create(:create, %{
+        name: partition,
+        partition: partition,
+        discovery_mode: :snmp,
+        discovery_type: :basic
+      })
+      |> Ash.create(opts)
+
+    assert {:ok, _, _} =
+             MapperSeed
+             |> Ash.Changeset.for_create(:create, %{mapper_job_id: job.id, seed: address})
+             |> Ash.create(opts)
+
+    on_exit(fn ->
+      ConfigCache.invalidate_key(:mapper, partition, nil)
+      ConfigCache.invalidate_key(:mapper, other_partition, nil)
+    end)
+
+    ConfigCache.put(:mapper, other_partition, nil, %{hash: "other-partition"})
+
+    create_alias = fn type, value ->
+      DeviceAliasState.create_detected(
+        %{device_id: old_holder.uid, partition: partition, alias_type: type, alias_value: value},
+        opts
+      )
+    end
+
+    assert {:ok, detected, notifications} = create_alias.(:ip, address)
+    assert_mapper_cache_effect(partition, notifications, {:ok, %{hash: "original"}})
+
+    for {type, value} <- [ip: "192.0.2.55", interface_ip: address] do
+      assert {:ok, unrelated, _} = create_alias.(type, value)
+
+      assert {:ok, _, notifications} =
+               DeviceAliasState.record_sighting(unrelated, %{confirm_threshold: 1}, opts)
+
+      assert_mapper_cache_effect(partition, notifications, {:ok, %{hash: "original"}})
+    end
+
+    assert {:ok, confirmed, notifications} =
+             DeviceAliasState.record_sighting(detected, %{confirm_threshold: 1}, opts)
+
+    assert_mapper_cache_effect(partition, notifications, :miss)
+
+    assert {:ok, refreshed, notifications} =
+             DeviceAliasState.record_sighting(confirmed, %{confirm_threshold: 1}, opts)
+
+    assert_mapper_cache_effect(partition, notifications, {:ok, %{hash: "original"}})
+
+    assert %Ash.BulkResult{status: :success, records: [reassigned], notifications: notifications} =
+             Ash.bulk_update([refreshed], :reassign_device, %{device_id: new_holder.uid},
+               actor: actor,
+               notify?: true,
+               return_records?: true,
+               return_notifications?: true
+             )
+
+    assert_mapper_cache_effect(partition, notifications, :miss)
+
+    assert {:ok, stale, notifications} = DeviceAliasState.mark_stale(reassigned, opts)
+    assert_mapper_cache_effect(partition, notifications, :miss)
+
+    assert {:ok, reactivated, notifications} =
+             stale |> Ash.Changeset.for_update(:reactivate, %{}) |> Ash.update(opts)
+
+    assert_mapper_cache_effect(partition, notifications, :miss)
+
+    assert {:ok, notifications} = Ash.destroy(reactivated, [authorize?: false] ++ opts)
+    assert_mapper_cache_effect(partition, notifications, :miss)
+
+    assert {:ok, %{hash: "other-partition"}} = ConfigCache.get(:mapper, other_partition)
+  end
+
+  defp assert_mapper_cache_effect(partition, notifications, expected) do
+    ConfigCache.put(:mapper, partition, nil, %{hash: "original"})
+
+    for notification <- notifications do
+      assert {:ok, _} = DependencyDispatcher.dispatch(notification)
+    end
+
+    assert ConfigCache.get(:mapper, partition) == expected
   end
 
   defp confirm_ip_alias(device, ip, actor) do

@@ -9,12 +9,14 @@ defmodule ServiceRadar.AgentConfig.DependencyResolvers do
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.AgentConfig.Compilers.SNMPCompiler
   alias ServiceRadar.DeclarativeChecks.DeclarativeCheck
+  alias ServiceRadar.NetworkDiscovery.MapperJob
   alias ServiceRadar.SNMPProfiles.SNMPProfile
   alias ServiceRadar.SNMPProfiles.SNMPTarget
 
   @edge_probe_kinds ~w(http_request http_journey tcp_connect tls_handshake dns_lookup)
 
-  @type affected_agents :: [String.t()] | :all_online
+  @type agent_selection :: [String.t()] | :all_online
+  @type affected_agents :: agent_selection() | {:partition, String.t(), agent_selection()}
 
   @doc "Resolves a coalesced invalidation scope, falling back to the fleet on uncertainty."
   def invalidation_agents(_type, :all_online), do: :all_online
@@ -34,6 +36,47 @@ defmodule ServiceRadar.AgentConfig.DependencyResolvers do
         end
     end)
   end
+
+  @doc "Resolves mapper consumers of a changed seed or unbound UniFi controller address."
+  def mapper_alias_agents(%{partition: partition, alias_value: address})
+      when is_binary(partition) and partition != "" do
+    actor = SystemActor.system(:mapper_alias_config_invalidation)
+
+    jobs =
+      MapperJob
+      |> Ash.Query.for_read(:enabled_by_partition, %{partition: partition}, actor: actor)
+      |> Ash.Query.load([:seeds, :unifi_controllers])
+      |> Ash.read!(actor: actor)
+
+    snmp_jobs = Enum.filter(jobs, &(&1.discovery_mode in [:snmp, :snmp_api]))
+    seed_jobs = Enum.filter(jobs, &Enum.any?(&1.seeds, fn seed -> seed.seed == address end))
+
+    # Seeds are pooled across the jobs visible to a compiler invocation.
+    seed_assignments =
+      for seed_job <- seed_jobs,
+          snmp_job <- snmp_jobs,
+          seed_job.agent_id == snmp_job.agent_id or
+            is_nil(seed_job.agent_id) or is_nil(snmp_job.agent_id),
+          do: seed_job.agent_id || snmp_job.agent_id
+
+    controller_assignments =
+      for job <- jobs,
+          Enum.any?(job.unifi_controllers, fn controller ->
+            is_nil(controller.credential_secret_id) and
+              URI.parse(controller.base_url).host == address
+          end),
+          do: job.agent_id
+
+    case Enum.uniq(seed_assignments ++ controller_assignments) do
+      [] when seed_jobs == [] or snmp_jobs == [] ->
+        []
+
+      assignments ->
+        {:partition, partition, if(nil in assignments, do: :all_online, else: assignments)}
+    end
+  end
+
+  def mapper_alias_agents(_record), do: []
 
   @doc "Resolves every poller of a changed explicit SNMP target."
   def snmp_target_agents(record) do
