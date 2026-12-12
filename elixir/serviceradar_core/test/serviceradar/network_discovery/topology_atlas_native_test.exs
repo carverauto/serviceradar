@@ -5,6 +5,47 @@ defmodule ServiceRadar.TopologyAtlasNativeTest do
 
   @moduletag :db_free
 
+  test "binding pages cross the native boundary and dedicated sides survive a cold read" do
+    assert {:ok, builder} = TopologyAtlas.new_builder("fixture-world", 16)
+
+    bindings = [
+      {:guest, "host", 37, "tap121i0", "guest"},
+      {:physical, "host", 9, "uplink", nil},
+      {:tunnel, "host", 11, "wg-blue"}
+    ]
+
+    assert :ok = TopologyAtlas.add_bindings(builder, bindings)
+    assert {:error, _} = TopologyAtlas.add_bindings(builder, List.duplicate(hd(bindings), 501))
+    assert {:error, _} = TopologyAtlas.add_bindings(builder, [{:tunnel, "host", 0, "wg-test"}])
+
+    assert :ok =
+             TopologyAtlas.add_positions(builder, [
+               position("guest", 1_000_000, true),
+               position("host", 7_000_000, true)
+             ])
+
+    edge = %{
+      relation_id: "synthetic-owner",
+      kind: "HOSTED_ON",
+      evidence_class: "hosted-virtual",
+      source_id: "guest",
+      target_id: "host",
+      target_if_index: 37,
+      target_if_name: "tap121i0",
+      telemetry_eligible: true
+    }
+
+    assert :ok = TopologyAtlas.add_relations(builder, [edge])
+    assert {:ok, world} = TopologyAtlas.finish_world(builder)
+    assert {:error, _} = TopologyAtlas.add_bindings(builder, bindings)
+    assert {:ok, tile} = TopologyAtlas.tile(world, 0, 0, 0)
+    assert {:ok, %{relations: [relation]}} = TopologyAtlas.tile_relations(world, tile.selection)
+    assert relation.dedicated_endpoint == :target
+    assert relation.target_interface_degree == 1
+    assert relation.target_if_index == 37
+    assert relation.source_interface_degree == 0
+  end
+
   test "canonical mapping lifetime admission survives publication and releases after owner exit" do
     world = cold_world([position("sr:bounded-mapping.example.com", 1, true)])
     assert :ok = await_two_mapping_permits(world, System.monotonic_time(:millisecond) + 1_000)

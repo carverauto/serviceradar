@@ -59,24 +59,23 @@ defmodule ServiceRadar.NetworkDiscovery.WorldInventory do
       cond do
         non_ip_label?(name) -> name
         non_ip_label?(hostname) -> hostname
-        name != nil -> name
-        hostname != nil -> hostname
-        true -> address_label(device) || trim_non_empty(id) || to_string(id)
+        true -> address_label(device, name, hostname) || trim_non_empty(id) || to_string(id)
       end
 
     bounded_label(preferred)
   end
 
-  defp address_label(device) do
+  defp address_label(device, name, hostname) do
+    # Discovery can leave the first observed IP in the name after a better
+    # primary arrives. Apply inventory's address preference and tie breaker.
     ip = trim_non_empty(Map.get(device, :ip))
+    Address.best([ip, name, hostname], ip) || mac_label(Map.get(device, :mac))
+  end
 
-    if Address.rank(ip) > 0 do
-      ip
-    else
-      case Mac.normalize_mac(Map.get(device, :mac)) do
-        nil -> nil
-        mac -> Enum.join(for(<<octet::binary-size(2) <- mac>>, do: octet), ":")
-      end
+  defp mac_label(address) do
+    case Mac.normalize_mac(address) do
+      nil -> nil
+      mac -> Enum.join(for(<<octet::binary-size(2) <- mac>>, do: octet), ":")
     end
   end
 
