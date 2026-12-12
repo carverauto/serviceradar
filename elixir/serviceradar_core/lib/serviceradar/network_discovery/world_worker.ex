@@ -63,7 +63,18 @@ defmodule ServiceRadar.NetworkDiscovery.WorldWorker do
 
     %{"mode" => "reconcile", "layout_version" => Ash.UUID.generate()}
     |> new(opts)
+    |> ensure_reconcile_time()
     |> ObanSupport.safe_insert()
+  end
+
+  # Oban replaces only fields present in the changeset. An immediate insert
+  # normally relies on the database default, which leaves a pending timer intact.
+  defp ensure_reconcile_time(changeset) do
+    if Ecto.Changeset.get_field(changeset, :scheduled_at) do
+      changeset
+    else
+      Ecto.Changeset.put_change(changeset, :scheduled_at, DateTime.utc_now())
+    end
   end
 
   defp enqueue_hosted_repair do
