@@ -125,8 +125,8 @@ type AddonServiceClient interface {
 	// Frames carry sr-au-v1 digests of the access units the agent's shared camera
 	// relay uploader relays, never media bytes. The feed is bounded per add-on and
 	// never blocks or slows relaying: when an add-on falls behind, the agent drops
-	// digest entries for it and later sends one GAP entry per affected stream with
-	// the dropped count.
+	// digest entries for it and later reports them in GAP entries. GAP counts are
+	// upper bounds, not exact: see MEDIA_DIGEST_ENTRY_KIND_GAP.
 	StreamMediaDigests(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[MediaDigestFrame, MediaDigestAck], error)
 	// RelayRecords is the acked add-on-to-agent record relay (record-relay:v1),
 	// shaped like RelayOtlp: the add-on serves AddonRecordFrame messages from its
@@ -382,8 +382,8 @@ type AddonServiceServer interface {
 	// Frames carry sr-au-v1 digests of the access units the agent's shared camera
 	// relay uploader relays, never media bytes. The feed is bounded per add-on and
 	// never blocks or slows relaying: when an add-on falls behind, the agent drops
-	// digest entries for it and later sends one GAP entry per affected stream with
-	// the dropped count.
+	// digest entries for it and later reports them in GAP entries. GAP counts are
+	// upper bounds, not exact: see MEDIA_DIGEST_ENTRY_KIND_GAP.
 	StreamMediaDigests(grpc.BidiStreamingServer[MediaDigestFrame, MediaDigestAck]) error
 	// RelayRecords is the acked add-on-to-agent record relay (record-relay:v1),
 	// shaped like RelayOtlp: the add-on serves AddonRecordFrame messages from its
