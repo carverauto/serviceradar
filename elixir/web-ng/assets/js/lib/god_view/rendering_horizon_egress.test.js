@@ -510,6 +510,7 @@ describe("horizon_egress_shared & rendering_horizon_egress_methods", () => {
     renderer.deck = {device: {submit() {}}, setProps: vi.fn()}
     renderer.horizonEgressPanel = document.createElement("section")
     renderer.panel = document.createElement("div")
+    renderer.toolbar = document.createElement("form")
     renderer.detailHandlers = detailHandlers
 
     const geometry = decodeWorldTile(
