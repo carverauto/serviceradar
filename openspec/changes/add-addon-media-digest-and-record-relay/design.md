@@ -214,7 +214,7 @@ devices.
 Implementation details:
 - The field is `requires.devices`, beside `requires.os_capabilities`: both are host requirements,
   both are stored in the package's existing `requires` map without a migration, and both reach the
-  agent on `AddonAssignmentConfig` (`devices`, field 19).
+  agent on `AddonAssignmentConfig` (`devices`, field 20).
 - Devices are named by the path the add-on opens: `/dev/tpmrm0`, or `/run/pcscd/pcscd.comm` for
   PC/SC, which is a socket rather than a device node. The manifest schema only requires absolute
   paths; the agent owns the allowlist, so there is one copy of it. Paths are matched exactly:
@@ -235,7 +235,7 @@ Implementation details:
   capability reported by an add-on is ignored; only the probe advertises it. A package that
   declares devices implicitly requires `addon_devices`, and core reads
   that requirement through one function at profile selection, rollout selection and config
-  generation, so an agent without it is never targeted. An older agent ignores field 19 and would
+  generation, so an agent without it is never targeted. An older agent ignores field 20 and would
   run the add-on without the grant or the systemd requirement.
 - The root-owned updater writes a drop-in for the unit whose processes open the devices: the
   enabled service, or for a timer add-on the bundled service the timer starts. It holds

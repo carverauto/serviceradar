@@ -585,12 +585,19 @@ func (h systemHost) candidateServiceIdentity(candidateDir, unit string) (gid int
 	if err != nil {
 		return 0, false, err
 	}
-	dropIns, err := filepath.Glob(filepath.Join(h.unitDir, unit+".d", "*.conf"))
-	if err != nil {
+	dir := filepath.Join(h.unitDir, unit+".d")
+	entries, err := os.ReadDir(dir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return 0, false, fmt.Errorf("list drop-ins of %s: %w", unit, err)
 	}
-	files := make([][]byte, 0, len(dropIns)+1)
-	for _, path := range append([]string{src}, dropIns...) {
+	paths := []string{src}
+	for _, entry := range entries {
+		if strings.HasSuffix(entry.Name(), ".conf") {
+			paths = append(paths, filepath.Join(dir, entry.Name()))
+		}
+	}
+	files := make([][]byte, 0, len(paths))
+	for _, path := range paths {
 		data, err := os.ReadFile(path)
 		if err != nil {
 			return 0, false, fmt.Errorf("read identity of %s: %w", unit, err)
