@@ -15,6 +15,17 @@ For add-ons that advertise `record-return:v1`, core SHALL deliver each message p
 - **WHEN** the agent restarts after handing a return to the add-on but before the add-on acks it
 - **THEN** the return is delivered again with the same `return_id`
 
+#### Scenario: Core restarts with returns waiting
+- **WHEN** core restarts while returns wait for an offline instance and newer returns for it are published
+- **THEN** the instance receives all of them in publish order once its agent reconnects
+
+### Requirement: Waiting returns are not evicted
+When `ADDON_RETURNS` reaches its byte limit, it SHALL refuse new returns so that their publisher sees the failure, and MUST NOT drop a return that is still waiting for delivery. A return SHALL leave the stream when its add-on acknowledges it.
+
+#### Scenario: Full stream
+- **WHEN** returns waiting for an offline agent fill the stream and a consumer publishes another
+- **THEN** the publish is refused, and the waiting returns are delivered after the agent reconnects
+
 ### Requirement: Unaddressed and oversized returns are refused
 Core MUST NOT deliver a return that lacks agent ID and instance headers, names an instance not assigned that add-on, or exceeds 64 KiB. It SHALL terminate such messages and count the refusal.
 
@@ -28,6 +39,10 @@ A slow or stalled return consumer in an add-on MUST NOT delay record relay or th
 #### Scenario: Stalled add-on
 - **WHEN** an add-on stops acknowledging returns while it is relaying records
 - **THEN** its records keep relaying, and returns wait in `ADDON_RETURNS`
+
+#### Scenario: Backlog for an offline agent
+- **WHEN** hundreds of returns wait for an offline agent and a return is published for an instance on a connected agent
+- **THEN** the connected instance receives its return without waiting for the offline one
 
 ### Requirement: Return publishers are explicit
 The chart SHALL require each `addonRecords.consumers` entry to name an mTLS client identity, render a static NATS user for it, and grant publish on `addons.returns.<addon_id>.v1` for that entry's add-on IDs only when the entry sets `returns: true`. Without such an entry, the chart MUST grant no external consumer permission to publish under `addons.returns.>`.

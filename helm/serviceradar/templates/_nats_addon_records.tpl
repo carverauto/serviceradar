@@ -35,6 +35,9 @@ edge leaf credentials, which core mints, are outside it.
     add-ons. Its replies arrive under its own inbox prefix,
     _INBOX.<identity>, which the consumer's NATS client must use and which no
     built-in identity's inbox may overlap.
+  * Core pulls returns into _INBOX.addon_returns, which only core, the operator
+    tools pod and the legacy certificate may subscribe to: a return's payload is
+    for one add-on instance, not for every "_INBOX.>" subscriber.
 
 */ -}}
 {{- define "serviceradar.natsSubjectSuffix" -}}
@@ -122,6 +125,14 @@ both NATS patterns in the two-element list it is given: `>` matches the rest,
       {{- $_ := set $sub "deny" (uniq (concat (default (list) $sub.deny) (list $recordings $forwarderInbox))) -}}
     {{- else if include "serviceradar.natsSubjectsIntersect" (list (toString $allow) $recordings) -}}
       {{- $_ := set $sub "deny" (uniq (append (default (list) $sub.deny) $recordings)) -}}
+    {{- end -}}
+  {{- end -}}
+  {{- if not (has $user.user $unguarded) -}}
+    {{- $returnsInbox := "_INBOX.addon_returns.>" -}}
+    {{- range $allow := default (list) $sub.allow -}}
+      {{- if include "serviceradar.natsSubjectsIntersect" (list (toString $allow) $returnsInbox) -}}
+        {{- $_ := set $sub "deny" (uniq (append (default (list) $sub.deny) $returnsInbox)) -}}
+      {{- end -}}
     {{- end -}}
   {{- end -}}
   {{- $publish := default (dict) $user.publish -}}

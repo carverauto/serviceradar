@@ -49,8 +49,10 @@ smaller bulk cap applies).
 Every profile reserves R3 space for `ADDON_RETURNS` from primary bulk storage.
 The cap is 16 MiB on compact, small and medium, 64 MiB on large and 1 MiB on
 tenant-2g. Allow that much extra headroom per replica during upgrades until
-the lower bulk cap takes effect. Replies expire after 24 hours or sooner if
-the byte limit evicts older messages. Check `nats consumer info ADDON_RETURNS
+the lower bulk cap takes effect. The stream is a work queue: a reply leaves it
+once its add-on acknowledges it, or after 24 hours. A full stream refuses new
+replies, so their publisher sees the error, and never evicts a waiting one.
+Check `nats consumer info ADDON_RETURNS
 addon-returns-v1` for pending deliveries and redeliveries. Packaged single-node
 installs should set `SERVICERADAR_JS_ADDON_RETURNS_REPLICAS=1` and budget
 `SERVICERADAR_JS_ADDON_RETURNS_MAX_BYTES` alongside the records stream.

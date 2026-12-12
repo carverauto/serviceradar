@@ -151,6 +151,21 @@ class ConsumerEntryTest(unittest.TestCase):
         )
 
 
+    def test_only_core_and_the_open_identities_see_return_deliveries(self):
+        # Core pulls returns into this inbox, so a subscriber would read payloads.
+        inbox = "_INBOX.addon_returns.Zk3x9"
+        subscribers = sorted(
+            subject.split(",")[0]
+            for subject, user in self.users.items()
+            if may(user, "subscribe", inbox)
+        )
+        self.assertEqual(
+            subscribers, ["CN=serviceradar-core", "CN=serviceradar-tools", "O=ServiceRadar"]
+        )
+        collector = self.users[chart_subject("serviceradar-log-collector")]
+        self.assertTrue(may(collector, "subscribe", "_INBOX.Qa71c.4"))
+
+
 class ConsumerEntryValidationTest(unittest.TestCase):
     def test_consumers_must_be_a_list(self):
         for consumers in (
