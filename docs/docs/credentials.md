@@ -132,13 +132,12 @@ To count resolutions rather than rows, sum `resolution_count` and count a row
 without it as one. To check whether a device was in a compile, recompute the
 digest from the devices the profile or rule selected at the time.
 
-## Providers come from packages, not from the UI
+## Provider descriptors
 
 The provider list, the auth methods, the credential fields, the purposes, and the
-form's defaults are all read from approved, signed plugin package manifests
-(`integrations.credential_profiles`), merged with native descriptors the platform
-owns because they have no package, including SNMP, VulnCheck, and S3-Compatible
-Object Storage (`s3_compatible`).
+form's defaults come from provider descriptors. ServiceRadar combines approved,
+signed plugin package manifests (`integrations.credential_profiles`) with
+native descriptors owned by the platform.
 
 Nothing is hardcoded in the web UI. If a provider is missing from the **New Rule**
 dropdown, either its package is not imported and approved yet -- see
@@ -171,8 +170,8 @@ usage data, no consumers, and no active grants. Deletion checks usage again.
 
 ## Create a rule
 
-**New Rule** -> pick the provider. The form is prefilled from the manifest's
-`rule_defaults`, and only the controls the manifest declares in `rule_controls`
+**New Rule** -> pick the provider. The form is prefilled from the descriptor's
+`rule_defaults`, and only the controls it declares in `rule_controls`
 are shown -- a provider that does not let you set allowed ports has no allowed
 ports box.
 
@@ -205,14 +204,13 @@ depends on the node certificate's SAN list -- see
 
 ### Purposes
 
-A purpose is what the credential is allowed to be used *for*. Purposes are
-declared per provider by the package, not chosen from a global list:
+A purpose defines what the credential can be used for. Each provider's
+descriptor declares the available purposes. Common examples follow.
 
 | Provider | Purposes |
 | --- | --- |
 | `proxmox` | `inventory_enrichment`, `console_access` |
 | `unifi-protect` | `camera_inventory`, `camera_stream` |
-| `unifi` | `mapper_discovery` |
 | `axis` | `camera_inventory`, `camera_stream` |
 | `opentext-nom` | `device_inventory` |
 | `netbox` | `inventory_sync` (from `<first-release>`; see [NetBox](#netbox)) |
@@ -588,17 +586,20 @@ Console access is a separate rule with a separate credential -- see
 
 Create an API key on the UniFi Network controller and save it under
 **New Credential** -> **UniFi Network - API key**. In the Mapper discovery
-job, enter the controller URL and select
-the reusable credential or leave the selection unset to use credential rules.
-The UniFi Network provider is separate from UniFi Protect.
+job, enter the controller URL and select the reusable credential in
+**UniFi Network credential**. To use rules, leave the field unset. The UniFi
+Network provider is separate from UniFi Protect.
 
 For rule-based selection, create a UniFi Network rule for `mapper_discovery`,
 scope it to the agent running the job, and set a target query that selects the
-controller's inventory device. Mapper resolves the URL host to a live device
-in its partition. A direct binding takes precedence. Otherwise, Mapper uses
-the first enabled matching rule in priority order. An existing inline key
-remains usable when no rule matches. If the matched credential fails to
-resolve, config compilation fails without falling back to the inline key.
+controller's inventory device. A direct binding takes precedence. Otherwise,
+Mapper uses the first enabled matching rule in priority order and skips rules
+whose target queries fail to evaluate. For an IP host, rules match the live
+device that holds the IP in the Mapper's partition. For other hosts, a rule
+can match any live device in that partition whose hostname or display name
+matches the URL host, ignoring case. An existing inline key remains usable
+when no rule matches. A controller identity read failure or failure to resolve
+a matched rule's credential stops config compilation.
 
 ### UniFi Protect
 
@@ -1063,8 +1064,9 @@ seeds (IP, hostname, or device UID) and known devices matching enabled SNMP rule
 in the compiling agent's agent or partition scope. For an explicit seed IP,
 Mapper resolves one live device in its partition, preferring a current
 confirmed or updated alias holder over the primary-IP match. It applies the
-resolved credential to the seed IP. The resolver also covers known neighbors
-that discovery may encounter later. Every other address, including seeds and
+resolved credential to the seed IP. An identity read failure stops config
+compilation. The resolver also covers known neighbors that discovery may
+encounter later. Every other address, including seeds and
 newly found neighbours without a device credential, uses the job's own **SNMP
 Credential**, a reusable SNMP credential selected on the discovery job form. A
 job can therefore keep a v2c credential while matching switches use scoped v3
@@ -1274,7 +1276,7 @@ policy instead, and fail with `proxmox_ssh_host_key_verification_required`.
 
 ### A rule saves but nothing happens
 
-Work through Preview first:
+For rules that provision plugin assignments, work through Preview first:
 
 | Preview says | Meaning |
 | --- | --- |
