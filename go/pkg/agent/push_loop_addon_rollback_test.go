@@ -1022,6 +1022,25 @@ func TestTentativeClaimYieldsOnceUnitIsConfirmedAbsent(t *testing.T) {
 	}
 }
 
+// Checking a unit against another add-on's record asks systemd only about that
+// unit, not about the record's unrelated tentative units.
+func TestOwnershipCheckProbesOnlyRequestedUnits(t *testing.T) {
+	root := resolveAddonArtifactRoot(stageRefInstallation(t))
+	writeTestUnitInventory(t, root, "ref", addonUnitInventory{Tentative: []string{refServiceUnit, refWorkerUnit}})
+	stubSystemdUnitState(t, "inactive")
+	var probed []string
+	systemdUnitActiveState = func(unit string) (string, error) {
+		probed = append(probed, unit)
+		return "inactive", nil
+	}
+	if err := refuseUnitsOwnedElsewhere(root, "other-addon", []string{refServiceUnit, refTimerUnit}); err != nil {
+		t.Fatalf("claim on absent units = %v, want none", err)
+	}
+	if !slices.Equal(probed, []string{refServiceUnit}) {
+		t.Fatalf("units probed = %v, want only %s", probed, refServiceUnit)
+	}
+}
+
 // stubSystemdUnitState makes systemd report one ActiveState for every unit.
 func stubSystemdUnitState(t *testing.T, state string) {
 	t.Helper()

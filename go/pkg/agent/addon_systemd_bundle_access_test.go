@@ -29,19 +29,10 @@ import (
 )
 
 // A timer add-on's devices are opened by the service the timer starts, so the
-// grant goes on that service and not on the timer. Only that service's group
-// may traverse the installed bundle.
+// grant goes on that service and not on the timer.
 func TestInstallAddonSystemdUnitsGrantsTimerDevicesToItsService(t *testing.T) {
 	fixture := newDeviceInstallFixture(t, "tss")
-	serviceGID := groupOtherThanDefault(t, fixture.root)
-	fixture.host.serviceIdentity = inventedServiceIdentities(map[string]int{"ref-media": serviceGID})
-	units := map[string][]byte{
-		"serviceradar-ref.timer":       []byte("[Timer]\nOnCalendar=hourly\nUnit=serviceradar-ref-run.service\n"),
-		"serviceradar-ref-run.service": []byte("[Service]\nType=oneshot\nUser=ref-svc\nGroup=ref-media\nExecStart=/bin/true\n"),
-	}
-	if err := fixture.installBundle(t, "1.0.0", units, "serviceradar-ref.timer", []string{testTPMDevice}); err != nil {
-		t.Fatalf("install: %v", err)
-	}
+	installTimerBundle(t, fixture, os.Getgid())
 	want := map[string][]string{
 		"DevicePolicy": {"closed"}, "DeviceAllow": {"/dev/tpmrm0 rw"}, "BindPaths": {"-/dev/tpmrm0"}, "SupplementaryGroups": {"tss"},
 	}
@@ -51,12 +42,34 @@ func TestInstallAddonSystemdUnitsGrantsTimerDevicesToItsService(t *testing.T) {
 	if got := fixture.unitDeviceDirectives(t, "serviceradar-ref.timer"); got != nil {
 		t.Fatalf("timer got a device drop-in: %v", got)
 	}
+}
+
+// Only the group of the service a timer starts may traverse the installed
+// bundle.
+func TestTimerBundleBelongsToItsServiceGroup(t *testing.T) {
+	fixture := newDeviceInstallFixture(t, "tss")
+	serviceGID := groupOtherThanDefault(t, fixture.root)
+	installTimerBundle(t, fixture, serviceGID)
 	mode, gid := installedBundleAccess(t, fixture)
 	if mode != 0o750 {
 		t.Fatalf("installed bundle dir mode = %v, want 0750: the service group may traverse it and others may not", mode)
 	}
 	if gid != serviceGID {
 		t.Fatalf("installed bundle dir group = %d, want the service group %d", gid, serviceGID)
+	}
+}
+
+// installTimerBundle installs a timer add-on that declares the TPM and whose
+// non-root service runs under serviceGID.
+func installTimerBundle(t *testing.T, fixture deviceInstallFixture, serviceGID int) {
+	t.Helper()
+	fixture.host.serviceIdentity = inventedServiceIdentities(map[string]int{"ref-media": serviceGID})
+	units := map[string][]byte{
+		"serviceradar-ref.timer":       []byte("[Timer]\nOnCalendar=hourly\nUnit=serviceradar-ref-run.service\n"),
+		"serviceradar-ref-run.service": []byte("[Service]\nType=oneshot\nUser=ref-svc\nGroup=ref-media\nExecStart=/bin/true\n"),
+	}
+	if err := fixture.installBundle(t, "1.0.0", units, "serviceradar-ref.timer", []string{testTPMDevice}); err != nil {
+		t.Fatalf("install: %v", err)
 	}
 }
 

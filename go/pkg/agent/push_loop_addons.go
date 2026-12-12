@@ -1401,7 +1401,8 @@ func refuseUnitsOwnedElsewhere(root, id string, units []string) error {
 			return fmt.Errorf("establish installed systemd units of %s: %w", other, err)
 		}
 		for _, unit := range unmarked {
-			if slices.Contains(append(unconfirmedSystemdUnits(inv.Tentative), inv.Owned...), unit) {
+			if slices.Contains(inv.Owned, unit) ||
+				(slices.Contains(inv.Tentative, unit) && len(unconfirmedSystemdUnits([]string{unit})) > 0) {
 				return fmt.Errorf("%w: %s is recorded for %s", ErrAddonSystemdUnitOwnedElsewhere, unit, other)
 			}
 		}
