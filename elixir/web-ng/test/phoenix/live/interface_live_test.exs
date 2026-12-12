@@ -4,6 +4,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
 
   import Phoenix.LiveViewTest
 
+  alias ServiceRadar.Inventory.InterfaceSettings
   alias ServiceRadarWebNG.AshTestHelpers
   alias ServiceRadarWebNG.Repo
 
@@ -115,6 +116,137 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
       assert html =~ "Collecting" or html =~ "Enabled"
     end
 
+    test "host interfaces can select, persist and clear agent charts without SNMP discovery", %{
+      conn: conn,
+      scope: scope,
+      device_uid: device_uid
+    } do
+      uid = "ifindex:38"
+
+      Repo.insert_all("discovered_interfaces", [
+        %{
+          timestamp: ~U[2100-01-02 00:00:00Z],
+          device_id: device_uid,
+          interface_uid: uid,
+          if_name: "testnic",
+          if_index: 38,
+          metadata: %{"source" => "sysmon"},
+          available_metrics: []
+        }
+      ])
+
+      path = ~p"/devices/#{device_uid}/interfaces/#{uid}"
+      {:ok, view, html} = live(conn, path)
+
+      assert html =~ "Sysmon"
+      refute html =~ "Available metrics unknown"
+      refute html =~ "Run a discovery scan"
+      refute has_element?(view, "[phx-click=open_metric_modal]")
+
+      for name <- ~w(network.bytes_recv network.bytes_sent network.packets_recv network.packets_sent) do
+        assert has_element?(view, "button[phx-click=toggle_metric][phx-value-metric='#{name}'][aria-pressed=false]")
+      end
+
+      {:ok, _settings} =
+        InterfaceSettings.upsert(device_uid, uid, %{metrics_enabled: true}, scope: scope)
+
+      {:ok, view, _html} = live(conn, path)
+
+      for metric <- ~w(network.bytes_recv network.bytes_sent) do
+        selector = "button[phx-click=toggle_metric][phx-value-metric='#{metric}']"
+        assert has_element?(view, selector <> "[aria-pressed=true]")
+        view |> element(selector) |> render_click()
+        assert has_element?(view, selector <> "[aria-pressed=false]")
+      end
+
+      toggle = "button[phx-click=toggle_metric][phx-value-metric='network.packets_recv']"
+      view |> element(toggle) |> render_click()
+      assert has_element?(view, toggle <> "[aria-pressed=true]")
+      {:ok, reloaded, _html} = live(conn, path)
+      assert has_element?(reloaded, toggle <> "[aria-pressed=true]")
+      reloaded |> element("[phx-click=open_group_modal]") |> render_click()
+      assert has_element?(reloaded, "input[name='group[metrics][network.packets_recv]']")
+
+      reloaded
+      |> element("#chart-group-form")
+      |> render_submit(%{
+        "group" => %{
+          "id" => "",
+          "name" => "Packet rates",
+          "metrics" => %{"network.packets_recv" => "true", "network.packets_sent" => "true"}
+        }
+      })
+
+      assert has_element?(reloaded, "[phx-click=delete_group]")
+      reloaded |> element("[phx-click=toggle_favorite]") |> render_click()
+      {:ok, grouped, html} = live(conn, path)
+      assert html =~ "Packet rates"
+      sent = "button[phx-click=toggle_metric][phx-value-metric='network.packets_sent']"
+      assert has_element?(grouped, toggle <> "[aria-pressed=true]")
+      assert has_element?(grouped, sent <> "[aria-pressed=true]")
+
+      viewer_conn = log_in_user(build_conn(), AshTestHelpers.viewer_user_fixture())
+      {:ok, viewer, _} = live(viewer_conn, path)
+      assert has_element?(viewer, toggle <> "[disabled]")
+      refute has_element?(viewer, "[phx-click=delete_group]:not([disabled])")
+
+      grouped |> element("[phx-click=delete_group]") |> render_click()
+      refute has_element?(grouped, "[phx-click=delete_group]")
+
+      for selector <- [toggle, sent] do
+        assert has_element?(grouped, selector <> "[aria-pressed=true]")
+        grouped |> element(selector) |> render_click()
+        assert has_element?(grouped, selector <> "[aria-pressed=false]")
+      end
+    end
+
+    test "clearing host charts leaves a separately configured polling target intact", %{
+      scope: scope,
+      device_uid: id
+    } do
+      uid = "ifindex:47"
+      host = "#{id}.example.test"
+
+      Repo.insert_all("discovered_interfaces", [
+        %{
+          timestamp: ~U[2100-02-01 00:00:00Z],
+          device_id: id,
+          interface_uid: uid,
+          if_index: 47,
+          if_name: "testport",
+          device_ip: host,
+          metadata: %{"source" => "host_inventory"}
+        }
+      ])
+
+      # An empty target would be pruned by syncing an empty SNMP selection.
+      %{rows: [[profile]]} =
+        Repo.query!(
+          """
+          WITH created AS (
+            INSERT INTO platform.snmp_profiles (name, is_default)
+            SELECT $1, true WHERE NOT EXISTS (SELECT 1 FROM platform.snmp_profiles WHERE is_default)
+            RETURNING id
+          )
+          SELECT id FROM created UNION ALL SELECT id FROM platform.snmp_profiles WHERE is_default
+          """,
+          [id]
+        )
+
+      %{rows: [[target]]} =
+        Repo.query!(
+          "INSERT INTO platform.snmp_targets (name, host, snmp_profile_id) VALUES ($1, $2, $3) RETURNING id",
+          [id, host, profile]
+        )
+
+      for enabled <- [true, false] do
+        assert {:ok, _} = InterfaceSettings.upsert(id, uid, %{metrics_enabled: enabled}, scope: scope)
+
+        assert %{rows: [[true]]} =
+                 Repo.query!("SELECT EXISTS(SELECT 1 FROM platform.snmp_targets WHERE id = $1)", [target])
+      end
+    end
+
     test "allows saving manual Internet egress designation and enforces viewer RBAC", %{
       conn: conn,
       scope: scope,
@@ -142,7 +274,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
       assert html =~ "10 Gbps"
 
       {:ok, saved} =
-        ServiceRadar.Inventory.InterfaceSettings.get_by_interface(device_uid, interface_uid, scope: scope)
+        InterfaceSettings.get_by_interface(device_uid, interface_uid, scope: scope)
 
       assert saved.internet_egress == true
       assert saved.egress_upstream_asn == 174

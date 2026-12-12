@@ -1,6 +1,7 @@
 defmodule ServiceRadarWebNGWeb.InterfaceLive.MetricsQuery do
   @moduledoc false
 
+  alias ServiceRadar.Inventory.InterfaceMetrics
   alias ServiceRadarWebNGWeb.DeviceLive.SysmonMetrics.Query
   alias ServiceRadarWebNGWeb.InterfaceLive.SnmpMetricNames
 
@@ -11,8 +12,59 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.MetricsQuery do
   @buckets_per_window 24 * 60
   @minimum_limit 3_600
 
+  @host_metrics [
+    %{"name" => "network.bytes_recv", "category" => "traffic"},
+    %{"name" => "network.bytes_sent", "category" => "traffic"},
+    %{"name" => "network.packets_recv", "category" => "packets"},
+    %{"name" => "network.packets_sent", "category" => "packets"}
+  ]
+  @host_names Enum.map(@host_metrics, & &1["name"])
+
+  def source(interface), do: if(InterfaceMetrics.sysmon?(interface), do: :sysmon, else: :snmp)
+
+  def available_metrics(_interface, :sysmon), do: @host_metrics
+
+  def available_metrics(interface, :snmp) do
+    interface |> Map.get("available_metrics") |> List.wrap() |> Enum.filter(&is_map/1)
+  end
+
+  # Enabling from the device table saves the historical octet defaults. Total
+  # packets are different from IF-MIB unicast, so keep the native packet names.
+  def selected_metrics(names, :sysmon) do
+    names
+    |> Enum.map(fn
+      name when name in ["ifInOctets", "ifHCInOctets"] -> "network.bytes_recv"
+      name when name in ["ifOutOctets", "ifHCOutOctets"] -> "network.bytes_sent"
+      name -> name
+    end)
+    |> Enum.filter(&(&1 in @host_names))
+    |> Enum.uniq()
+  end
+
+  def selected_metrics(names, :snmp), do: names
+
+  def build_counter_query(device_uid, if_index, metric_names, source, opts \\ [])
+
+  def build_counter_query(device_uid, if_index, metric_names, :sysmon, opts) do
+    names = if metric_names == [], do: InterfaceMetrics.default_selected(), else: metric_names
+
+    case selected_metrics(names, :sysmon) do
+      [] ->
+        nil
+
+      counters ->
+        counter_query("in:timeseries_metrics metric_type:sysmon.network", device_uid, if_index, Enum.sort(counters), opts)
+    end
+  end
+
+  def build_counter_query(device_uid, if_index, metric_names, :snmp, opts),
+    do: build_snmp_counter_query(device_uid, if_index, metric_names, opts)
+
   def build_snmp_counter_query(device_uid, if_index, metric_names, opts \\ []) do
-    names = normalize_metric_names(metric_names)
+    counter_query("in:snmp_metrics", device_uid, if_index, normalize_metric_names(metric_names), opts)
+  end
+
+  defp counter_query(dataset, device_uid, if_index, names, opts) do
     time_range = Keyword.get(opts, :time_range, @counter_window)
     # A chart a few hundred pixels wide cannot draw a day of 1m buckets: that is
     # 1,440 points a series, most of them landing on a pixel already taken. The
@@ -22,7 +74,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.MetricsQuery do
     limit = Keyword.get(opts, :limit, row_limit(names))
 
     [
-      "in:snmp_metrics",
+      dataset,
       ~s(device_id:"#{escape_value(device_uid)}"),
       "if_index:#{if_index}",
       metric_filter(names),
