@@ -115,7 +115,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.QueryData do
   end
 
   def default_interfaces_query(device_uid, limit \\ @default_interfaces_limit) do
-    "in:interfaces device_id:\"#{escape_value(device_uid)}\" latest:true time:last_3d " <>
+    "in:interfaces device_id:\"#{escape_value(device_uid)}\" latest:true " <>
       "sort:if_name:asc limit:#{limit}"
   end
 

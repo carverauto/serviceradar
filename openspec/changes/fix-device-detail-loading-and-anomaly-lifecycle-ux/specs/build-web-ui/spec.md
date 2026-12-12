@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Device Interface Tab
-The device details UI SHALL fetch interfaces via SRQL `in:interfaces`. The Interfaces tab SHALL be visible when SRQL returns interface rows OR when the device has at least one network discovery job targeting it. An in-progress or inconclusive availability check MUST NOT be presented as a definitive absence. Interface inventory and favorited-interface metrics SHALL load without blocking LiveView navigation. When SRQL returns no interface rows and the tab is visible, the UI SHALL present an empty-state that includes discovery diagnostics and a link to the relevant discovery job settings.
+The [Device details interface tab uses SRQL requirement](../../../../specs/build-web-ui/spec.md#requirement-device-details-interface-tab-uses-srql) defines inventory, fallback, and discovery empty-state behavior. An in-progress or inconclusive availability check MUST NOT be presented as a definitive absence. Interface inventory and favorited-interface metrics SHALL load without blocking LiveView navigation.
 
 #### Scenario: Interface availability check is pending
 - **GIVEN** the device details shell is rendered

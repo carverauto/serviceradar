@@ -37,10 +37,10 @@
      would classify rows as colliding that today do not collide, and destroy rows that today are
      legitimately moved. The probe key must equal the identity at all times, so the two move
      together.
-  4. `timestamp` must keep meaning "last observed" and be bumped on every poll. Three readers
-     depend on it: `mapper_results_ingestor.ex:2193` (`ago(6, "hour")` liveness -- stable tunnels
-     would age out and derived topology edges silently stop) and `interface_data.ex:661/:720`
-     (`time:last_3d` -- the device Interfaces tab renders empty).
+  4. `timestamp` must keep meaning "last observed" and be bumped on every poll.
+     Mapper-result ingestion uses it for six-hour liveness. An outdated timestamp
+     can age out stable tunnels and stop derived topology edges. See also the
+     [Interfaces tab](../../../docs/docs/device-configuration.md#interfaces).
 
   **The only user-visible count** is `web-ng .../snmp_profiles_live/index/targeting.ex:144/158`
   ("N targets"). Its `distinct(:device_id)` hides the 98x today; keep it, or a device count becomes
