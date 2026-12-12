@@ -12,6 +12,33 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestSysmonNetworkPointIdentity(t *testing.T) {
+	t.Parallel()
+
+	for _, index := range []int32{0, 19} {
+		sample := &sysmon.MetricSample{Network: []sysmon.NetworkMetric{{
+			Interface: "uplink0", IfIndex: index, BytesSent: 811, BytesRecv: 940, PacketsSent: 8, PacketsRecv: 4,
+		}}}
+		points := sysmonNetworkMetrics(sample, 123)
+		require.Len(t, points, 4)
+		metrics := map[string]float64{}
+		for _, m := range points {
+			require.Len(t, m.Points, 1)
+			point := m.Points[0]
+			require.Equal(t, index, point.IfIndex)
+			require.Equal(t, "uplink0", entry(point.Attributes, "interface"))
+			require.Equal(t, "sysmon.network", m.MetricType)
+			require.Equal(t, uint32(64), m.CounterWidth)
+			require.True(t, m.IsMonotonic)
+			metrics[m.Name] = point.Value
+		}
+		require.Equal(t, map[string]float64{
+			"network.bytes_sent": 811, "network.bytes_recv": 940,
+			"network.packets_sent": 8, "network.packets_recv": 4,
+		}, metrics)
+	}
+}
+
 func TestBuildSysmonMetricBatch(t *testing.T) {
 	t.Parallel()
 

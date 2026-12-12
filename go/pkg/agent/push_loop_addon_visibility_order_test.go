@@ -70,6 +70,12 @@ func (m *recordingAddonManager) PublishMetricFeed(string, []byte) int {
 	return 0
 }
 
+func (m *recordingAddonManager) MediaDigestSubscribed() bool {
+	return false
+}
+
+func (m *recordingAddonManager) PublishMediaDigest(*coreaddon.MediaDigestEntry) {}
+
 func (m *recordingAddonManager) Stop(context.Context) error {
 	return nil
 }

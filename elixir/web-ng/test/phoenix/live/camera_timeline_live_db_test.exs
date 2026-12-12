@@ -26,6 +26,8 @@ defmodule ServiceRadarWebNGWeb.CameraTimelineLiveDBTest do
   alias ServiceRadar.Repo
   alias ServiceRadarRecordingControl.RecoveryGate
   alias ServiceRadarRecordingMetadata.Descriptor
+  alias ServiceRadarWebNG.Accounts.Scope
+  alias ServiceRadarWebNG.CameraRecordingEvidence
 
   require Ash.Query
 
@@ -59,6 +61,42 @@ defmodule ServiceRadarWebNGWeb.CameraTimelineLiveDBTest do
       hold_profile: hold_profile,
       actor: actor
     }
+  end
+
+  test "the switcher queries only the latest available authorized block after reclamation",
+       %{viewer: viewer, actor: actor} do
+    ctx = seed_rich_timeline_camera(actor, DateTime.utc_now())
+
+    ctx.latest_entry
+    |> Ash.Changeset.for_update(
+      :transition_local_state,
+      %{local_state: :reclaimed, local_state_at: DateTime.utc_now()},
+      actor: actor
+    )
+    |> Ash.update!(actor: actor)
+
+    request = fn body ->
+      assert %{"schema" => schema, "blocks" => [block]} = Jason.decode!(body)
+      assert block["camera_source_id"] == ctx.source.id
+      assert block["recording_block_id"] == ctx.local_after_archive_entry.recording_block_id
+      assert block["descriptor_sha256"] == ctx.local_after_archive_entry.descriptor_sha256
+      digest = :sha256 |> :crypto.hash(body) |> Base.encode16(case: :lower)
+      {:ok, Jason.encode!(%{schema: schema, request_sha256: digest, covered: [0]})}
+    end
+
+    empty = %{from_us: 0, to_us: 1, blocks: []}
+    result = CameraRecordingEvidence.fetch(empty, [ctx.source.id], Scope.for_user(viewer), request: request)
+    assert result.state == :empty
+    assert result.latest == MapSet.new([ctx.source.id])
+
+    denied = Scope.for_user(viewer, permissions: MapSet.new(["devices.view"]))
+
+    no_access =
+      CameraRecordingEvidence.fetch(empty, [ctx.source.id], denied,
+        request: fn _ -> flunk("No catalog identities may be sent without recording access") end
+      )
+
+    assert MapSet.size(no_access.latest) == 0
   end
 
   test "disconnected mount performs zero camera/recording DB queries and loading state renders cleanly",
@@ -109,12 +147,13 @@ defmodule ServiceRadarWebNGWeb.CameraTimelineLiveDBTest do
     conn = authed_conn(viewer)
 
     # Omitting ?mode= opens directly into Timeline because catalog/policy/gap data exists
-    {:ok, view, html} = live(conn, ~p"/cameras/#{ctx.source.id}/recordings")
+    {:ok, view, _html} = live(conn, ~p"/cameras/#{ctx.source.id}/recordings")
 
     assert has_element?(view, "#camera-timeline-view")
     assert has_element?(view, "#camera-timeline-time-basis", "Time basis: received (uncertainty: unmeasured)")
     assert has_element?(view, "#camera-timeline-provisional-badge", "provisional")
     assert has_element?(view, "#camera-timeline-reanchor-badge")
+    html = view |> element("#camera-timeline-manage-drawer-toggle") |> render_click()
     assert has_element?(view, "#camera-timeline-reanchors")
     assert has_element?(view, "#camera-timeline-local-only-after-archive-note")
     assert html =~ "never counted as unarchived"
@@ -135,6 +174,9 @@ defmodule ServiceRadarWebNGWeb.CameraTimelineLiveDBTest do
     assert has_element?(view, "#camera-timeline-gaps [data-gap-reason='handover_overflow']")
     assert has_element?(view, "#camera-timeline-gaps [data-gap-reason='quarantined']")
     refute html =~ ctx.quarantined_entry.id
+
+    view |> element("#camera-timeline-manage-drawer-close") |> render_click()
+    refute has_element?(view, "#camera-timeline-manage-drawer")
 
     # Mode switcher toggles cleanly to Published and back to Timeline
     view |> element("#camera-recordings-mode-published") |> render_click()
@@ -196,6 +238,7 @@ defmodule ServiceRadarWebNGWeb.CameraTimelineLiveDBTest do
 
     # 1. Read-only viewer cannot see hold form and direct event is rejected
     {:ok, viewer_lv, _} = live(authed_conn(viewer), ~p"/cameras/#{ctx.source.id}/recordings?mode=timeline")
+    viewer_lv |> element("#camera-timeline-manage-drawer-toggle") |> render_click()
     refute has_element?(viewer_lv, "#place-timeline-hold-form")
 
     render_hook(viewer_lv, "place_timeline_hold", %{
@@ -213,6 +256,7 @@ defmodule ServiceRadarWebNGWeb.CameraTimelineLiveDBTest do
     {:ok, op_lv, _} =
       live(authed_conn(hold_operator), ~p"/cameras/#{ctx.source.id}/recordings?mode=timeline")
 
+    op_lv |> element("#camera-timeline-manage-drawer-toggle") |> render_click()
     assert has_element?(op_lv, "#place-timeline-hold-form")
 
     hold_start = ctx.local_and_archived_entry.timeline_start_us - 500_000
@@ -323,6 +367,7 @@ defmodule ServiceRadarWebNGWeb.CameraTimelineLiveDBTest do
     # #261: datetime-local inputs & presets, zero raw microsecond prompts
     refute html =~ "Start (us UTC)"
     refute html =~ "End (us UTC)"
+    lv |> element("#camera-timeline-manage-drawer-toggle") |> render_click()
     assert has_element?(lv, "#timeline-hold-start-at[type='datetime-local']")
     assert has_element?(lv, "#timeline-hold-end-at[type='datetime-local']")
     assert has_element?(lv, "#camera-timeline-jump-at[type='datetime-local']")
@@ -386,6 +431,7 @@ defmodule ServiceRadarWebNGWeb.CameraTimelineLiveDBTest do
 
     {:ok, view, _html} = live(authed_conn(viewer), ~p"/cameras/#{ctx.source.id}/recordings?mode=timeline")
 
+    view |> element("#camera-timeline-manage-drawer-toggle") |> render_click()
     assert has_element?(view, "#camera-timeline-blocks [data-copy-state='archive_only']")
     assert has_element?(view, "#camera-timeline-blocks [data-copy-state='local_and_archived']")
 
@@ -710,7 +756,7 @@ defmodule ServiceRadarWebNGWeb.CameraTimelineLiveDBTest do
     # 4. local_only_after_archive (local present, archive deleted by object_retention, t0 + 9m)
     {_b_loaa, e_loaa} = freeze_block(live_reg, 3, DateTime.shift(t0, minute: 9), false, opts)
 
-    _e_loaa =
+    e_loaa =
       e_loaa
       |> Ash.Changeset.for_update(
         :transition_archive_state,
@@ -753,7 +799,7 @@ defmodule ServiceRadarWebNGWeb.CameraTimelineLiveDBTest do
         opts
       )
 
-    {_b_lo, _e_lo} = freeze_block(live_reg, 5, DateTime.shift(t0, minute: 15), false, opts)
+    {_b_lo, e_lo} = freeze_block(live_reg, 5, DateTime.shift(t0, minute: 15), false, opts)
 
     # 7. Recorded gap (handover_overflow at t0 + 18m) + quarantined entry & quarantined gap (t0 + 21m)
     gap_start_us = DateTime.to_unix(DateTime.shift(t0, minute: 18), :microsecond)
@@ -810,6 +856,8 @@ defmodule ServiceRadarWebNGWeb.CameraTimelineLiveDBTest do
     %{
       source: source,
       profile: profile,
+      latest_entry: e_lo,
+      local_after_archive_entry: e_loaa,
       local_and_archived_entry: e_la,
       archived_entry: e_ao,
       quarantined_entry: q_entry

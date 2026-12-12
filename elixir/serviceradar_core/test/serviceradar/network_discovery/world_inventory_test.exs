@@ -35,6 +35,21 @@ defmodule ServiceRadar.NetworkDiscovery.WorldInventoryTest do
     end
   end
 
+  test "unnamed devices show a usable address before falling back to the inventory ID" do
+    id = "sr:fixture"
+    device = %{uid: id, name: "  ", hostname: nil, ip: "192.0.2.81", mac: "021a.2b3c.4d5e"}
+
+    assert %{id: ^id, label: "192.0.2.81"} = WorldInventory.project(device)
+
+    assert %{label: "printer.example.org"} =
+             WorldInventory.project(%{device | hostname: "printer.example.org"})
+
+    assert %{label: "02:1A:2B:3C:4D:5E"} = WorldInventory.project(%{device | ip: nil})
+
+    assert %{label: ^id} =
+             WorldInventory.project(%{device | ip: "invalid", mac: "00:00:00:00:00:00"})
+  end
+
   test "display labels stay valid bounded UTF-8 without truncating identity" do
     id = "sr:" <> String.duplicate("x", 270)
 

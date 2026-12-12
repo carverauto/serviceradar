@@ -1172,11 +1172,12 @@ func sysmonNetworkMetrics(sample *sysmon.MetricSample, observedAt uint64) []*met
 	metrics := make([]*metricpb.Metric, 0, len(sample.Network)*4)
 
 	for _, network := range sample.Network {
-		attrs := map[string]string{"interface": network.Interface}
-		metrics = append(metrics, cumulativeMetric("network.bytes_sent", "By", network.BytesSent, observedAt, attrs))
-		metrics = append(metrics, cumulativeMetric("network.bytes_recv", "By", network.BytesRecv, observedAt, attrs))
-		metrics = append(metrics, cumulativeMetric("network.packets_sent", "{packet}", network.PacketsSent, observedAt, attrs))
-		metrics = append(metrics, cumulativeMetric("network.packets_recv", "{packet}", network.PacketsRecv, observedAt, attrs))
+		metrics = append(metrics,
+			networkCounter(network, "network.bytes_sent", "By", network.BytesSent, observedAt),
+			networkCounter(network, "network.bytes_recv", "By", network.BytesRecv, observedAt),
+			networkCounter(network, "network.packets_sent", "{packet}", network.PacketsSent, observedAt),
+			networkCounter(network, "network.packets_recv", "{packet}", network.PacketsRecv, observedAt),
+		)
 	}
 
 	return metrics
@@ -1274,7 +1275,7 @@ func gaugeMetric(name, metricType, unit string, value float64, observedAt uint64
 	}
 }
 
-func cumulativeMetric(name, unit string, value uint64, observedAt uint64, attrs map[string]string) *metricpb.Metric {
+func networkCounter(network sysmon.NetworkMetric, name, unit string, value, observedAt uint64) *metricpb.Metric {
 	return &metricpb.Metric{
 		Name:         metricUTF8(name),
 		MetricType:   metricUTF8(sysmonNetworkMetricType),
@@ -1288,7 +1289,8 @@ func cumulativeMetric(name, unit string, value uint64, observedAt uint64, attrs 
 			RawValue:           metricUTF8(strconv.FormatUint(value, 10)),
 			RawValueType:       metricpb.MetricValueType_METRIC_VALUE_TYPE_UINT64,
 			ObservedAtUnixNano: observedAt,
-			Attributes:         entries(attrs),
+			IfIndex:            network.IfIndex,
+			Attributes:         entries(map[string]string{"interface": network.Interface}),
 		}},
 	}
 }

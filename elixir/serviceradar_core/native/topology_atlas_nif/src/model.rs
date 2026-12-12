@@ -879,8 +879,39 @@ fn validate_parent_tree(
     Ok(())
 }
 
+// Filter before union-find so historical associations cannot join AP components
+// through an endpoint, including clients associated on multiple radios.
+fn association_candidates(rows: &[RelationRow]) -> Vec<&RelationRow> {
+    let mut candidates = Vec::with_capacity(rows.len());
+    let mut clients = HashMap::new();
+    for row in rows {
+        if row.kind != "ATTACHED_TO"
+            || row.evidence_class.as_deref() != Some("endpoint-attachment")
+            || row.source_if_name.as_deref() != Some("wireless")
+        {
+            candidates.push(row);
+            continue;
+        }
+        if row.stale {
+            continue;
+        }
+        let key = &row.target_id;
+        let seen = row
+            .last_seen
+            .as_deref()
+            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok());
+        let priority = (seen, std::cmp::Reverse(&row.relation_id));
+        let best = clients.entry(key).or_insert((priority, row));
+        if priority > best.0 {
+            *best = (priority, row);
+        }
+    }
+    candidates.extend(clients.into_values().map(|(_, row)| row));
+    candidates
+}
+
 // Select a trusted spanning forest before ELK, using stable identities to
-// break equal-trust ties. Observation refreshes must not change the tree.
+// break equal-trust ties among eligible relations.
 // Cross-links stay in WorldState; only the parent forest is reduced, so tile
 // zoom never authors new network bindings.
 fn layout_forest(rows: &[RelationRow]) -> Vec<Relation> {
@@ -892,17 +923,31 @@ fn layout_forest(rows: &[RelationRow]) -> Vec<Relation> {
         .enumerate()
         .map(|(i, id)| (id, i))
         .collect();
-    let mut candidates: Vec<_> = rows.iter().collect();
+    // A bridge learns guest MACs through the hypervisor uplink. Prefer
+    // the host attachment over a parallel guest observation before the
+    // stable ID tie-break. Retain the observation in the detail index.
+    let guests: HashSet<_> = rows
+        .iter()
+        .filter(|row| !row.stale && row.topology_class() == TopologyClass::Hosted)
+        .map(|row| row.source_id.as_str())
+        .collect();
+    let guest_attachment = |row: &RelationRow| {
+        matches!(row.kind.as_str(), "ATTACHED_TO" | "INFERRED_TO")
+            && guests.contains(row.target_id.as_str())
+    };
+    let mut candidates = association_candidates(rows);
     candidates.sort_unstable_by(|left, right| {
         (
             u8::from(left.stale),
             trust_rank(left),
+            guest_attachment(left),
             device_pair(&left.source_id, &left.target_id),
             &left.relation_id,
         )
             .cmp(&(
                 u8::from(right.stale),
                 trust_rank(right),
+                guest_attachment(right),
                 device_pair(&right.source_id, &right.target_id),
                 &right.relation_id,
             ))

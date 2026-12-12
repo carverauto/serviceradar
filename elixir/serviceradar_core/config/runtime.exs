@@ -8,6 +8,7 @@ alias Cluster.Strategy.Kubernetes.DNS
 alias Geolix.Adapter.MMDB2
 alias ServiceRadar.Automation.Ansible.FileCallbackResponsePolicyProvider
 alias ServiceRadar.Automation.CallbackGrants.RuntimeConfig
+alias ServiceRadar.Edge.AddonRecordsStream
 alias ServiceRadar.Edge.RemoteAccessSSHCACommandSigner
 alias ServiceRadar.EventWriter.Config
 alias ServiceRadar.EventWriter.Processors.AnalyticsSignals
@@ -1251,6 +1252,21 @@ if config_env() == :prod do
       _ -> :file
     end
 
+  # ADDON_RECORDS, the core-owned stream of records native add-ons relay (a discard-old buffer
+  # the coordinator creates or reconciles at start; its max_age is a fixed 7 days). Unset or
+  # blank means 1 GiB / R3; an invalid size or replica count fails boot naming the variable.
+  config :serviceradar_core, AddonRecordsStream,
+    max_bytes:
+      StateBucketSizing.bytes_from_env!(
+        "SERVICERADAR_JS_ADDON_RECORDS_MAX_BYTES",
+        AddonRecordsStream.default_max_bytes()
+      ),
+    replicas:
+      StateBucketSizing.replicas_from_env!(
+        "SERVICERADAR_JS_ADDON_RECORDS_REPLICAS",
+        AddonRecordsStream.default_replicas()
+      )
+
   config :serviceradar_core, ExposureDimensionRelay,
     max_bytes:
       StateBucketSizing.bytes_from_env!(
@@ -1281,6 +1297,35 @@ if config_env() == :prod do
       StateBucketSizing.replicas_from_env!(
         "SERVICERADAR_JS_KV_SERVICERADAR_ZEN_RULES_REPLICAS",
         RuleBucket.default_replicas()
+      )
+
+  config :serviceradar_core, ServiceRadar.Camera.RecordingEventRelay,
+    enabled:
+      System.get_env(
+        "SERVICERADAR_CAMERA_RECORDING_EVENTS_ENABLED",
+        System.get_env("SERVICERADAR_CAMERA_RECORDING_ENABLED", "false")
+      ) == "true",
+    max_bytes:
+      StateBucketSizing.bytes_from_env!(
+        "SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_MAX_BYTES",
+        67_108_864
+      ),
+    replicas:
+      StateBucketSizing.replicas_from_env!(
+        "SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_REPLICAS",
+        1
+      )
+
+  config :serviceradar_core, ServiceRadar.Edge.AddonReturns,
+    max_bytes:
+      StateBucketSizing.bytes_from_env!(
+        "SERVICERADAR_JS_ADDON_RETURNS_MAX_BYTES",
+        67_108_864
+      ),
+    replicas:
+      StateBucketSizing.replicas_from_env!(
+        "SERVICERADAR_JS_ADDON_RETURNS_REPLICAS",
+        3
       )
 
   config :serviceradar_core, ServiceRadar.Repo, repo_opts

@@ -185,6 +185,7 @@ defmodule ServiceRadarWebNGWeb.CameraSemanticSearch do
         VantageClient.frame_overlay_window(
           %{
             camera_source_id: cam_uuid,
+            authorized_camera_source_ids: [cam_uuid],
             from_us: from_us,
             to_us: to_us,
             stream_profile_id: normalize_optional_id(stream_profile_id),

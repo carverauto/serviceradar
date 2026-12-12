@@ -514,6 +514,27 @@ defmodule ServiceRadarWebNG.Vantage.ClientTest do
       refute_received :unexpected_vantage_rpc
     end
 
+    test "window labels are scoped to an authorized camera" do
+      scope = synthetic_scope(["devices.view", "devices.cameras.recordings.view"])
+
+      request = fn "vantage.rpc.frame_overlay.v1", body, _ ->
+        assert %{"authorized_camera_source_ids" => [@camera_a], "stream_profile_id" => @entry_id} = Jason.decode!(body)
+        {:ok, %{body: Jason.encode!(%{status: "ok", timed_labels: [%{id: "a", timeline_ts_us: 10, label: "Entry"}]})}}
+      end
+
+      opts = [
+        vantage_rpc_enabled: true,
+        authorize_fn: fn s -> {:ok, s} end,
+        source_reader: fn _ -> {:ok, [%{id: @camera_a, display_name: "Gate", device_uid: "synthetic"}]} end,
+        vantage_opts: [request_fn: request]
+      ]
+
+      assert {:error, _} = CameraSemanticSearch.list_window_overlays(scope, @camera_b, 0, 20, @entry_id, opts)
+
+      assert {:ok, [%{timed_label: "Entry", timeline_ts_us: 10}]} =
+               CameraSemanticSearch.list_window_overlays(scope, @camera_a, 0, 20, @entry_id, opts)
+    end
+
     test "get_frame_overlay/4 enforces RBAC and camera scope before calling Vantage RPC" do
       scope = synthetic_scope(["devices.view", "devices.cameras.recordings.view"])
       test_pid = self()

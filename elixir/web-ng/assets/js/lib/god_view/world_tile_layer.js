@@ -133,7 +133,8 @@ function flowFrame(geometry, overlay, membership) {
   const key = membership || overlay
   if (overlayFrames.has(key)) return overlayFrames.get(key)
   const edges = geometry.edges.flatMap(edge => {
-    if (edge.stale || (membership && matchingRelations(geometry, membership, edge) !== edge.count)) return []
+    if (edge.stale || edgeTopologyClassValue(edge) === "inferred") return []
+    if (membership && matchingRelations(geometry, membership, edge) !== edge.count) return []
     const flow = overlay.flowAt(edge.index)
     if (!flow || flow.total_relations !== edge.count || flow.selected_relations !== edge.count) return []
     const ab = packetRate(flow.forward)
@@ -229,6 +230,8 @@ export default class WorldTileLayer extends TileLayer {
   }
 
   relationShown(geometry, edge) {
+    if (edge.stale && !this.props.lastKnown) return false
+    if (!this.props.inferred && edgeTopologyClassValue(edge) === "inferred") return false
     if (!this.props.membershipEnabled) return true
     const membership = this.tileMembership(geometry)
     return !this.props.membershipPending && membership && matchingRelations(geometry, membership, edge) > 0
@@ -271,8 +274,7 @@ export default class WorldTileLayer extends TileLayer {
       }
       if (this.props.links === false) continue
       for (const edge of geometry.edges) {
-        if (!this.relationShown(geometry, edge) ||
-            (edgeTopologyClassValue(edge) === "inferred" && this.props.inferred !== true)) continue
+        if (!this.relationShown(geometry, edge)) continue
         routeCorridors.push({
           sourceId: geometry.nodes[edge.source].id, targetId: geometry.nodes[edge.target].id,
           points: [edge.source, edge.target].map(index => viewport.project([
@@ -348,7 +350,8 @@ export default class WorldTileLayer extends TileLayer {
     const edgeClass = index => edgeTopologyClassValue(geometry.edges[index])
     const edgeStyle = index => edgeTopologyVisualStyleValue({topologyClass: edgeClass(index)})
     const membership = this.tileMembership(geometry)
-    const shownEdge = index => this.relationShown(geometry, geometry.edges[index]) && (edgeClass(index) !== "inferred" || this.props.inferred === true)
+    const shownEdge = index => this.relationShown(geometry, geometry.edges[index])
+    const edgeTriggers = [this.props.inferred, this.props.lastKnown, membership, this.props.membershipPending, this.props.membershipEnabled]
     const health = healthLookup(overlay)
     const filters = this.props.filters || {}
     const shown = item => this.memberShown(geometry, item.index) && this.nodeShown(health(item), membership, item.index)
@@ -389,14 +392,14 @@ export default class WorldTileLayer extends TileLayer {
         visible: this.props.links !== false,
         getColor: (_, {index}) => !shownEdge(index) ? [0, 0, 0, 0] : edgeColor(index, mantleColor(index)),
         getWidth: (_, {index}) => shownEdge(index) ? 6 * edgeStyle(index).mantleWidthScale : 0,
-        widthUnits: "pixels", updateTriggers: {getWidth: [this.props.inferred, membership, this.props.membershipPending, this.props.membershipEnabled], getColor: [this.props.inferred, membership, this.props.membershipPending, this.props.membershipEnabled]},
+        widthUnits: "pixels", updateTriggers: {getWidth: edgeTriggers, getColor: edgeTriggers},
       }),
       frame.lines.length > 0 && new LineLayer(props, common, {
         id: `${props.id}-edges`, data: frame.lines, pickable: true,
         visible: this.props.links !== false,
         getColor: (_, {index}) => !shownEdge(index) ? [0, 0, 0, 0] : edgeColor(index, crustColor(index)),
         getWidth: (_, {index}) => shownEdge(index) ? 1.5 * edgeStyle(index).crustWidthScale : 0, widthUnits: "pixels",
-        updateTriggers: {getWidth: [this.props.inferred, membership, this.props.membershipPending, this.props.membershipEnabled], getColor: [this.props.inferred, membership, this.props.membershipPending, this.props.membershipEnabled]},
+        updateTriggers: {getWidth: edgeTriggers, getColor: edgeTriggers},
       }),
       flow && flow.length > 0 && new PacketFlowLayer(props, common, {
         id: `${props.id}-packets`, data: flow, animate: true, pickable: false,
@@ -449,7 +452,8 @@ WorldTileLayer.defaultProps = {
   measureText: {type: "function", value: null, compare: false},
   packetFlow: true,
   links: true,
-  inferred: false,
+  inferred: true,
+  lastKnown: false,
   filters: {type: "object", value: null, compare: false},
   membership: {type: "object", value: null, compare: false},
   membershipEnabled: false,

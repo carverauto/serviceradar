@@ -363,7 +363,7 @@ enrollment and the subsequent mTLS gRPC session are separate network paths.
 
 1. Import a signed repository release (or publish when your workflow requires it).
 2. Create a **canary rollout** to a small explicit cohort (`batch_size: 1` is fine).
-3. Watch version distribution and health; **pause** on verification or restart failures.
+3. Monitor [rollout diagnostics](./agent-release-management.md#diagnostics) and **pause** on verification or restart failures.
 4. Expand only after the canary is healthy.
 
 Package-managed agents verify signed manifests and stage artifacts through the

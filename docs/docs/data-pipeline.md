@@ -91,6 +91,70 @@ record onto `otel.traces.raw`, `logs.otel`, `otel.metrics.raw`, and
 `ServiceRadar.Edge.Projectors.FlowAttribution` and
 `ServiceRadar.Edge.Projectors.OtlpRelay`.
 
+### Native add-on record relay
+
+Core supports the `serviceradar.addon.record` contract. To enable delivery,
+approve `record-relay:v1` on the add-on package and run an add-on that
+advertises it on an agent with relay support. Every agent assigned that package
+receives the approval. A manifest declaration alone leaves the relay disabled.
+
+Each relayed record is sent as one `AddonRecordV1` record
+from `proto/edge/v1/addon_record.proto`, carrying the add-on ID, version and
+instance the agent ran, the add-on's seq, and the opaque payload. The instance
+is the assignment ID, with the add-on ID as the fallback when no assignment ID
+is available. The agent acknowledges records cumulatively after appending
+them to its durable edge spool. A record the current grant cannot carry stays
+unacknowledged in the add-on's durable spool.
+Core publishes the payload unmodified on `addons.records.<addon_id>.v1` in the
+core-owned `ADDON_RECORDS` stream, with `Sr-Agent-Id`, `Sr-Addon-Id`,
+`Sr-Addon-Version` and `Sr-Addon-Instance` headers and `Nats-Msg-Id`
+`<addon_id>:<agent_id>:<instance>:<seq>`. Core requires a PubAck from
+`ADDON_RECORDS` before committing the record to the ledger and skips
+publication on replays already in the ledger.
+
+Consumers should use `seq` to restore order within each add-on instance on
+each agent and deduplicate publications that recur outside JetStream's
+duplicate window. The stream retains records for up to seven days and evicts
+the oldest records when it reaches its size cap. See the
+[Helm configuration](./helm-configuration.md) for sizing.
+
+The Helm chart grants external consumers access to `ADDON_RECORDS` through
+`addonRecords.consumers`. By default, the chart denies built-in static NATS
+users from publishing JetStream requests that directly address the add-on
+record streams or publishing returns. Core, the operator tools pod and the
+legacy organization-wide `O=ServiceRadar` certificate retain their existing
+grants. Core-managed edge leaf credentials are outside the chart's static
+user configuration.
+
+Each entry renders a static NATS user for a client certificate whose subject is
+`CN=<identity>,OU=Kubernetes,O=ServiceRadar,L=San Francisco,ST=CA,C=US`,
+issued by the deployment's NATS CA:
+
+- `identity` is a unique certificate CN of up to 64 lowercase letters, digits
+  and hyphens, beginning with a letter or digit. The chart reserves its own
+  certificate CNs (such as `serviceradar-nats`) and identities whose inboxes
+  overlap built-in inboxes (such as `serviceradar` or `media-worker`).
+- `addons` is a non-empty list of add-on IDs whose records the identity reads.
+  Each ID is a string of up to 128 lowercase letters, digits, hyphens and
+  underscores, beginning with a letter or digit. For each add-on, the client
+  may create, inspect, pull from, acknowledge and delete one pull consumer
+  named `<identity>_<addon_id>`, filtered to
+  `addons.records.<addon_id>.v1`. Its client creates the consumer by stream
+  name through the JetStream API's filtered create, then binds it with consumer
+  info; it is granted no account or stream info.
+- `returns`: a boolean, default false. `true` also lets it publish
+  `addons.returns.<addon_id>.v1` for those add-ons (`record-return:v1`).
+
+Omitting `addonRecords.consumers`, setting it to `null` or using an empty list
+configures no consumers. Helm rejects any other non-list value or entry that
+violates the rules above. The NATS client must use the inbox prefix
+`_INBOX.<identity>`. If it uses another prefix, the broker denies the reply
+subscription and JetStream requests time out. With
+`nats.certificateAuthorization` on, core also has to
+adopt the certificate, like any other client, and removing an entry does not
+revoke a certificate core has already adopted with that entry's permissions:
+revoke the certificate as well.
+
 Plugin and native add-on telemetry use the `serviceradar.telemetry.batch`
 contract. The agent host stamps the producing assignment or add-on into each
 batch; plugins and add-ons never hold a contract of their own. Core attests and

@@ -4,12 +4,66 @@ defmodule ServiceRadarWebNGWeb.CameraRecordingsEventClipsTest do
   import Phoenix.LiveViewTest
 
   alias ServiceRadar.Camera.RecordingEventClips
+  alias ServiceRadarWebNG.CameraRecordingEvidence
   alias ServiceRadarWebNGWeb.CameraLive.RecordingsComponents
 
   @moduletag :db_free
 
   @source_id "11111111-1111-4111-8111-111111111111"
   @base_us 1_760_000_000_000_000
+
+  test "receipt status is scoped to recorded footage and the drawer appears only when open" do
+    secured = %CameraRecordingEvidence{
+      state: :secured,
+      covered: 1,
+      total: 1,
+      entries: MapSet.new(["block-1"]),
+      latest: MapSet.new(["second"]),
+      bands: [%{top: 10.0, height: 20.0}]
+    }
+
+    camera = %{
+      id: "second",
+      display_name: "Side door",
+      vendor: "synthetic",
+      vendor_camera_id: "cam-other",
+      availability_status: "online",
+      metadata: %{}
+    }
+
+    assigns = base_assigns(%{recording_evidence: secured, switcher_cameras: [camera]})
+    doc = render_recordings_doc(assigns)
+    assert text_of(doc, "#camera-recordings-evidence") =~ "Secured by Integrity"
+    assert text_of(doc, "#camera-switcher-active") =~ "Secured by Integrity"
+    assert text_of(doc, "#camera-switcher-item-second") =~ "Latest available block secured"
+    assert has_selector?(doc, "#camera-timeline-receipt-track span")
+    refute has_selector?(doc, "#camera-timeline-manage-drawer")
+    holds = assigns |> Map.put(:timeline_manage_drawer_open?, true) |> render_recordings_doc()
+    assert text_of(holds, "#camera-timeline-holds-coverage") =~ "Gaps and live video are excluded"
+    live = assigns |> Map.put(:live_mode?, true) |> render_recordings_doc()
+    refute has_selector?(live, "#camera-recordings-evidence")
+    refute has_selector?(live, "#camera-switcher-evidence")
+  end
+
+  test "partial or unknown coverage never earns the full-coverage badge" do
+    for {state, label} <- [
+          checking: "Checking Integrity",
+          partial: "1 of 2 secured",
+          none: "No confirmed Integrity receipts",
+          unavailable: "Integrity unavailable",
+          too_large: "shorter range"
+        ] do
+      result = %CameraRecordingEvidence{state: state, covered: if(state == :partial, do: 1, else: 0), total: 2}
+      doc = %{recording_evidence: result} |> base_assigns() |> render_recordings_doc()
+      assert text_of(doc, "#camera-recordings-evidence") =~ label
+      refute text_of(doc, "#camera-switcher-active") =~ "Secured by Integrity"
+      refute has_selector?(doc, "#camera-timeline-receipt-track")
+    end
+
+    doc = %{} |> base_assigns() |> render_recordings_doc()
+    refute has_selector?(doc, "#camera-recordings-evidence")
+    refute has_selector?(doc, "#camera-switcher-evidence")
+  end
 
   test "renders empty clip state when no clips exist in coverage window" do
     doc =
@@ -225,7 +279,13 @@ defmodule ServiceRadarWebNGWeb.CameraRecordingsEventClipsTest do
     assert has_selector?(doc, "#camera-timeline-mute[data-role='transport-mute']")
     assert has_selector?(doc, "#camera-timeline-fullscreen[data-role='transport-fullscreen']")
     assert has_selector?(doc, "#camera-timeline-manage-drawer-toggle")
-    assert attr_of(doc, "#camera-timeline-manage-drawer", "aria-hidden") == ["false"]
+
+    assert has_selector?(
+             doc,
+             "dialog#camera-timeline-manage-drawer[phx-hook='DialogTopLayer'][data-cancel='close_manage_drawer']"
+           )
+
+    assert has_selector?(doc, "#camera-timeline-manage-drawer-close[aria-label]")
   end
 
   test "clears clip card highlight when selected clip id is cleared and playback window moves elsewhere" do
@@ -334,7 +394,12 @@ defmodule ServiceRadarWebNGWeb.CameraRecordingsEventClipsTest do
     assert text_of(live_doc, "#camera-clips-confidence-value") == "65%"
 
     # Non-PTZ Detection Zones interactive 12x8 grid
-    assert attr_of(live_doc, "#camera-timeline-roi-drawer", "aria-hidden") == ["false"]
+    assert has_selector?(
+             live_doc,
+             "dialog#camera-timeline-roi-drawer[phx-hook='DialogTopLayer'][data-cancel='close_roi_drawer']"
+           )
+
+    assert has_selector?(live_doc, "#camera-timeline-roi-drawer-close[aria-label]")
     refute has_selector?(live_doc, "#camera-roi-ptz-notice")
     assert Enum.count(LazyHTML.query(live_doc, "#camera-roi-grid button")) == 96
     assert attr_of(live_doc, "#camera-roi-cell-0", "data-roi-state") == ["focus"]

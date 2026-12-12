@@ -270,9 +270,8 @@ func (e *DiscoveryEngine) querySingleUniFiAPI(
 					}
 				}
 			} else {
-				e.logger.Error().Str("job_id", job.ID).Err(err).Msg("UniFi device processing error")
-
-				continue
+				e.logger.Warn().Str("job_id", job.ID).Err(err).Msg("UniFi details unavailable, using site inventory uplink")
+				details = nil
 			}
 		}
 

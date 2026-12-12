@@ -51,6 +51,8 @@ have separate proposals and are not dependencies of this workstream.
 
 - [x] 3.14 Share and restore versioned map locations and stable device links; reject incompatible layouts explicitly and reuse a renderer-independent location contract for future SDK integration. Remote million-world browser proof: `1494fd57-1471-4b3e-9bf7-394fc1582f79`.
 
+- [x] 3.15 Show current inferred links in overview and detail, gate historical links separately, preserve layer choices and label unnamed vertices by available addresses.
+
 ## 4. Status and Diagnostics
 - [ ] 4.1 Replace heuristic three-hop Affected propagation with evidence-backed impact semantics. Outside #4774.
 - [ ] 4.2 Expose quality counters for unresolved identities, duplicate identity collisions, attachment drops, and bootstrap failures. Outside #4774.

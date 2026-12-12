@@ -221,6 +221,22 @@ defmodule ServiceRadar.NATS.ManagedCertificateAccountTest do
     assert Enum.sort(Map.keys(session)) == [:expires_at, :fingerprint]
   end
 
+  test "managed wildcard grants protect live recordings and pull deliveries" do
+    Application.put_env(:serviceradar, :nats_account_name, "EDGE")
+    inbox = "_INBOX.serviceradar-integrity-forwarder.>"
+
+    for {pattern, expected} <- [
+          {">", ["camera.recording.>", inbox]},
+          {"_INBOX.>", ["camera.recording.>", inbox]},
+          {"*.recording.*.v1", ["camera.recording.>"]}
+        ] do
+      allowed = authorize_request("EDGE", subscription: pattern)
+      user = verify_response(allowed.claims["nats"]["jwt"], allowed.issuer_nkey)
+      assert user["nats"]["sub"]["allow"] == [pattern]
+      assert Enum.sort(user["nats"]["sub"]["deny"]) == Enum.sort(expected)
+    end
+  end
+
   test "grant names match the Go local-leaf callout golden vectors" do
     fingerprint = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
 
@@ -713,7 +729,7 @@ defmodule ServiceRadar.NATS.ManagedCertificateAccountTest do
       nats_permissions: %{
         fingerprint => %{
           publish: ["metrics.example.>"],
-          subscribe: ["events.example.>"]
+          subscribe: [Keyword.get(opts, :subscription, "events.example.>")]
         }
       }
     }

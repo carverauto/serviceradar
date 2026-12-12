@@ -30,9 +30,10 @@ defmodule ServiceRadarWebNGWeb.AgentLive.IndexTest do
   end
 
   test "renders release distribution and filters on the agents index", %{conn: conn} do
-    {:ok, _lv, html} = live(conn, ~p"/agents")
+    {:ok, view, html} = live(conn, ~p"/agents")
 
-    assert html =~ "Version Distribution"
+    assert html =~ "Reported version distribution"
+    assert has_element?(view, "th", "Reported version")
     assert html =~ "Rollout States"
     assert html =~ "Target Version"
     assert html =~ "1.2.3"

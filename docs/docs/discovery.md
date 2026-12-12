@@ -17,6 +17,18 @@ Each job's discovery mode is delivered to the agent: SNMP (`snmp`), API (`api`),
 or both (`snmp_api`). For target selection, scoped SNMP credentials, and handling
 credential failures, see [Mapper target credentials](./credentials.md#mapper-target-credentials).
 
+### Polling a Mapper job
+
+The gRPC `StartDiscovery` call returns a discovery ID when the Mapper accepts
+the job. The job continues after the call ends. Use that ID with `GetStatus`
+to track the job and with `GetDiscoveryResults` to retrieve its results.
+
+If a queued job is canceled, its canceled result is available immediately.
+For a running job, the status reports cancellation immediately, but the
+results call reports that the job is still active until outstanding work
+finishes. Retry the results call to retrieve the canceled job's partial
+observations.
+
 ## Discovery Types
 
 - **Mapper SNMP Discovery** – populates inventory, interfaces, and topology.
@@ -48,6 +60,24 @@ they provide stronger interface attribution than vendor-API data.
 Need enriched API discovery for a platform that is not listed? Open a request on
 the [ServiceRadar repository](https://github.com/carverauto/serviceradar/issues)
 so it can be prioritized.
+
+## UniFi API Discovery
+
+See [UniFi Network credentials](./credentials.md#unifi-network) for setting up
+a controller key or an agent-scoped rule for a Mapper discovery job.
+
+The mapper queries each selected controller for site-wide inventory once per
+applicable discovery phase, regardless of the number of SNMP seeds. An API
+authentication failure does not trigger retries for individual seeds. When SNMP
+discovery is enabled, it still polls its configured seeds independently.
+
+When LLDP is unavailable or a device detail request fails, the mapper can still
+publish an uplink reported in the site inventory if that inventory identifies the
+upstream device.
+
+When the same controller reports a gateway more than once with the same MAC and
+device ID, the mapper can promote a reported public IPv4 address over a private
+primary. The published gateway retains the private address as an alias.
 
 ## MikroTik RouterOS API Discovery
 

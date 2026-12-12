@@ -1,6 +1,6 @@
 import {expect, test} from "@playwright/test"
 import {resolve} from "node:path"
-import {transportTile, transportDetail, transportOverlay} from "./js/lib/god_view/fixtures/world_transport.js"
+import {syntheticUpstream, transportTile, transportDetail, transportOverlay} from "./js/lib/god_view/fixtures/world_transport.js"
 
 const html = resolve(process.env.TEST_SRCDIR, process.env.TEST_WORKSPACE, process.env.GOD_VIEW_WORLD_GPU_PAGE)
 
@@ -744,7 +744,7 @@ test("horizon egress overlay renders router -> interface -> upstream ASN with he
     const tile = url.pathname.match(/\/topology\/tiles\/[^/]+\/(\d+)\/(\d+)\/(\d+)$/)
     if (tile) {
       const [, z, x, y] = tile.map(Number)
-      const bytes = transportTile({z, x, y})
+      const bytes = transportTile({z, x, y, external: url.searchParams.get("layers") === "external"})
       return route.fulfill({body: Buffer.from(bytes), contentType: "application/vnd.apache.arrow.file", headers: {...headers, etag: `"${version}:${revision}"`}})
     }
     if (url.pathname.startsWith("/topology/overlays/")) {
@@ -869,11 +869,57 @@ test("horizon egress overlay renders router -> interface -> upstream ASN with he
 
   await page.goto("http://localhost:4774/?transport=1")
   await expect(page.getByRole("status")).toContainText("2 devices", {timeout: 15000})
-  await page.evaluate(payload => {
-    const {events} = window.__SR_WORLD_TRANSPORT__
-    events.get("god_view:set_topology_layers")({layers: {horizon_egress: true}})
-    events.get("god_view:horizon_egress_data")(payload)
-  }, egressPayload)
+  const upstream = [syntheticUpstream.x, syntheticUpstream.y, 0]
+  const upstreamInFrame = () => page.evaluate(world => {
+    const [viewport] = window.__SR_WORLD_TRANSPORT__.renderer.deck.getViewports()
+    const [x, y] = viewport.project(world)
+    return x >= 0 && x < viewport.width && y >= 0 && y < viewport.height
+  }, upstream)
+  const mapCamera = () => page.evaluate(() => {
+    const [{target, zoom}] = window.__SR_WORLD_TRANSPORT__.renderer.deck.getViewports()
+    return {target, zoom}
+  })
+  const focusedCamera = {target: [192, 192, 0], zoom: 2}
+  const send = (name, payload = {}) => page.evaluate(({name, payload}) => {
+    window.__SR_WORLD_TRANSPORT__.events.get(name)(payload)
+  }, {name, payload})
+  const horizon = enabled => send("god_view:set_topology_layers", {layers: {horizon_egress: enabled}})
+  const reset = () => send("god_view:reset_view")
+
+  const pickAt = world => page.evaluate(async world => {
+    const {deck} = window.__SR_WORLD_TRANSPORT__.renderer
+    const [x, y] = deck.getViewports()[0].project(world)
+    const hit = await deck.pickObjectAsync({x, y, radius: 5})
+    const source = hit?.sourceLayer || hit?.layer
+    return (hit?.object || (hit?.picked && source?.props.data.resolve?.(hit.index)))?.id ?? null
+  }, world)
+
+  await test.step("Horizon reveals a remote peer from Home after resizing", async () => {
+    await expect.poll(upstreamInFrame).toBe(false)
+    await page.setViewportSize({width: 1100, height: 600})
+    await page.waitForFunction(() => window.__SR_WORLD_TRANSPORT__.renderer.deck.getViewports()[0].width < 1200)
+    await horizon(true)
+    await expect.poll(upstreamInFrame).toBe(true)
+    await send("god_view:horizon_egress_data", egressPayload)
+    await expect.poll(() => pickAt(upstream)).toBe(syntheticUpstream.id)
+    // Halfway between the fixture's internal aggregate (200, 204) and peer (432, 420).
+    await expect.poll(() => pickAt([316, 312, 0])).toBe("invented-egress")
+    await page.screenshot({path: testInfo.outputPath("horizon-upstream-after-resize.png")})
+  })
+
+  await test.step("Horizon preserves a manually positioned map and Reset reveals the peer", async () => {
+    await horizon(false)
+    await page.getByRole("textbox", {name: "Find device by ID"}).fill("invented-device-a")
+    await page.getByRole("button", {name: "Find", exact: true}).click()
+    await expect(page.getByRole("button", {name: "Open neighborhood"})).toBeVisible()
+    await expect.poll(mapCamera).toEqual(focusedCamera)
+    await expect.poll(upstreamInFrame).toBe(false)
+    await horizon(true)
+    await expect.poll(mapCamera).toEqual(focusedCamera)
+    await reset()
+    await expect.poll(upstreamInFrame).toBe(true)
+    await expect.poll(() => pickAt([316, 312, 0])).toBe("invented-egress")
+  })
 
   const panel = page.getByTestId("world-horizon-egress-panel")
   await expect(panel).toBeVisible()
@@ -896,6 +942,7 @@ test("horizon egress overlay renders router -> interface -> upstream ASN with he
   await page.getByRole("textbox", {name: "Find device by ID"}).fill("invented-device-a")
   await page.getByRole("button", {name: "Find", exact: true}).click()
   await expect(page.getByRole("button", {name: "Open neighborhood"})).toBeVisible()
+  await expect.poll(mapCamera).toEqual(focusedCamera)
   await page.getByRole("button", {name: "Open neighborhood"}).click()
   await expect(page.getByRole("button", {name: "Back to map"})).toBeVisible()
 
@@ -945,14 +992,20 @@ test("horizon egress overlay renders router -> interface -> upstream ASN with he
 
   await page.screenshot({path: testInfo.outputPath("horizon-egress-detail-webgpu.png"), fullPage: false})
 
-  // Toggle horizon_egress off and verify the egress layers clear cleanly.
-  await page.evaluate(() => {
-    window.__SR_WORLD_TRANSPORT__.events.get("god_view:set_topology_layers")({layers: {horizon_egress: false}})
+  await test.step("Toggling Horizon in a neighborhood preserves the scene and its return camera", async () => {
+    const retainedMap = await mapCamera()
+    await horizon(false)
+    await expect.poll(() => page.evaluate(() => {
+      const layers = window.__SR_WORLD_TRANSPORT__.renderer.detailRenderer?.context.state.deck?.props.layers || []
+      return layers.some(layer => layer.id.startsWith("god-view-horizon-egress-"))
+    })).toBe(false)
+
+    const back = page.getByRole("button", {name: "Back to map"})
+    await expect(back).toBeVisible()
+    await back.click()
+    await expect(back).toBeHidden()
+    await expect.poll(mapCamera).toEqual(retainedMap)
   })
-  await expect.poll(() => page.evaluate(() => {
-    const layers = window.__SR_WORLD_TRANSPORT__.renderer.detailRenderer?.context.state.deck?.props.layers || []
-    return layers.some(layer => layer.id.startsWith("god-view-horizon-egress-"))
-  })).toBe(false)
 
   await page.evaluate(() => window.__SR_WORLD_TRANSPORT__.renderer.destroy())
   await page.unrouteAll({behavior: "wait"})

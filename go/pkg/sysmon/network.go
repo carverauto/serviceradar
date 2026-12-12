@@ -18,6 +18,7 @@ package sysmon
 
 import (
 	"context"
+	"math"
 
 	"github.com/carverauto/serviceradar/go/pkg/hostinventory"
 	"github.com/shirou/gopsutil/v3/net"
@@ -54,8 +55,13 @@ func filterNetworkCounters(
 			continue
 		}
 
+		var index int32
+		if ok && iface.Index > 0 && iface.Index <= math.MaxInt32 {
+			index = int32(iface.Index)
+		}
 		metrics = append(metrics, NetworkMetric{
 			Interface:   counter.Name,
+			IfIndex:     index,
 			BytesSent:   counter.BytesSent,
 			BytesRecv:   counter.BytesRecv,
 			PacketsSent: counter.PacketsSent,

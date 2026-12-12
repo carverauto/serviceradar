@@ -17,10 +17,15 @@ defmodule ServiceRadar.EventWriter.Processors.Metrics do
   alias ServiceRadar.Identity.DeviceLookup
   alias ServiceRadar.Infrastructure.Agent
   alias ServiceRadar.Inventory.DeviceSNMPFactWriter
+  alias ServiceRadar.Inventory.Interface
   alias ServiceRadar.Observability.MetricEnvelope
+  alias ServiceRadar.Observability.TimeseriesSeriesKey
 
   require Ash.Query
   require Logger
+
+  @network_counters ~w(network.bytes_recv network.bytes_sent network.packets_recv network.packets_sent)
+  @inventory_age_seconds 86_400
 
   @impl true
   def table_name, do: "metrics"
@@ -134,8 +139,9 @@ defmodule ServiceRadar.EventWriter.Processors.Metrics do
   the canonical uid through `PluginDeviceAttribution`, and is otherwise kept as
   emitted -- it is never replaced by an IP match. A reading of the reporting
   agent's own host (sysmon) is attributed to the live device that agent is linked
-  to. Rows still without a `device_id` are then backfilled by target IP. `sr:`
-  uids pass through untouched.
+  to. Host interface counters require this link because an index belongs to
+  exactly one host. Other unresolved rows can still use the target IP.
+  `sr:` uids pass through untouched.
 
   Lookups run once per batch and are best-effort: a miss or a lookup failure
   keeps the row, and `device_id` stays nil when nothing resolves it. The anomaly
@@ -154,8 +160,7 @@ defmodule ServiceRadar.EventWriter.Processors.Metrics do
   # a host's management address is often neither the device's primary IP nor a
   # confirmed alias (multi-homed hypervisors, dual-stack nodes, an alias aged to
   # stale), and matching it either loses the reading or lands it on whichever
-  # device holds that address. A tombstoned link is not followed; those rows fall
-  # through to the IP backfill until the agent link is repaired.
+  # device holds that address. Never follow a tombstoned link.
   defp attribute_agent_host_rows(rows) do
     agent_ids =
       for %{agent_host_metric: true, agent_id: agent_id} <- rows,
@@ -164,19 +169,76 @@ defmodule ServiceRadar.EventWriter.Processors.Metrics do
           do: agent_id
 
     devices = if agent_ids == [], do: %{}, else: agent_device_uids(agent_ids)
+    indexes = host_interface_indexes(rows, devices)
 
     Enum.map(rows, fn
       %{agent_host_metric: true} = row ->
-        row = Map.delete(row, :agent_host_metric)
-
         case Map.get(devices, row.agent_id) do
-          uid when is_binary(uid) -> %{row | device_id: uid}
+          uid when is_binary(uid) -> bind_interface(row, uid, indexes)
           nil -> row
         end
 
       row ->
         row
     end)
+  end
+
+  # Older agents sent the kernel name only. Resolve once per batch, before
+  # IP backfill, so a reused management address can never bind another host.
+  defp host_interface_indexes(rows, devices) do
+    pairs =
+      for %{agent_host_metric: true, agent_id: id} = row <- rows,
+          name = counter_name(row),
+          uid = Map.get(devices, id),
+          uniq: true,
+          do: {uid, name}
+
+    load_interface_indexes(pairs)
+  end
+
+  defp counter_name(%{
+         metric_type: "sysmon.network",
+         metric_name: metric,
+         if_index: nil,
+         tags: %{"interface" => name}
+       })
+       when metric in @network_counters and is_binary(name) and name != "", do: name
+
+  defp counter_name(_row), do: nil
+
+  defp load_interface_indexes([]), do: %{}
+
+  defp load_interface_indexes(pairs) do
+    {ids, names} = Enum.unzip(pairs)
+    now = DateTime.utc_now()
+    since = DateTime.shift(now, second: -@inventory_age_seconds)
+    actor = SystemActor.system(:metric_envelope_ingestor)
+
+    Interface
+    |> Ash.Query.filter(
+      device_id in ^ids and if_name in ^names and if_index > 0 and
+        timestamp >= ^since and timestamp <= ^now
+    )
+    |> Ash.Query.select([:device_id, :if_name, :if_index])
+    |> Ash.read(actor: actor, page: false)
+    |> case do
+      {:ok, records} ->
+        Enum.group_by(records, &{&1.device_id, &1.if_name}, & &1.if_index)
+
+      {:error, error} ->
+        Logger.warning("Host interface attribution failed", error: inspect(error))
+        %{}
+    end
+  end
+
+  defp bind_interface(row, uid, indexes) do
+    with name when is_binary(name) <- counter_name(row),
+         [index] <- Enum.uniq(Map.get(indexes, {uid, name}, [])) do
+      indexed = %{row | if_index: index}
+      %{indexed | device_id: uid, series_key: TimeseriesSeriesKey.build(indexed)}
+    else
+      _ -> %{row | device_id: uid}
+    end
   end
 
   defp agent_device_uids(agent_ids) do
@@ -199,34 +261,30 @@ defmodule ServiceRadar.EventWriter.Processors.Metrics do
   end
 
   defp backfill_device_ids(rows) do
-    ips =
-      rows
-      |> Enum.filter(fn row ->
-        is_nil(row[:device_id]) and is_binary(row[:target_device_ip]) and
-          not web_property_metric?(row)
-      end)
-      |> Enum.map(& &1[:target_device_ip])
-      |> Enum.uniq()
+    ips = for row <- rows, backfill_by_ip?(row), uniq: true, do: row.target_device_ip
+    resolved = if ips == [], do: %{}, else: resolve_device_ids(ips)
 
-    case ips do
-      [] ->
-        rows
-
-      ips ->
-        resolved = resolve_device_ids(ips)
-
-        Enum.map(rows, fn row ->
-          if web_property_metric?(row) do
-            row
-          else
-            case {row[:device_id], Map.get(resolved, row[:target_device_ip])} do
-              {nil, device_id} when is_binary(device_id) -> %{row | device_id: device_id}
-              _ -> row
-            end
-          end
-        end)
-    end
+    Enum.map(rows, fn row ->
+      # The same address can appear in a poll and an unlinked host sample in
+      # one batch. Check eligibility again before applying any lookup result.
+      row
+      |> apply_ip_backfill(resolved)
+      |> Map.delete(:agent_host_metric)
+    end)
   end
+
+  defp apply_ip_backfill(row, resolved) do
+    if backfill_by_ip?(row),
+      do: %{row | device_id: Map.get(resolved, row.target_device_ip)},
+      else: row
+  end
+
+  defp backfill_by_ip?(%{agent_host_metric: true, metric_type: "sysmon.network"}), do: false
+
+  defp backfill_by_ip?(%{device_id: nil, target_device_ip: ip} = row) when is_binary(ip),
+    do: not web_property_metric?(row)
+
+  defp backfill_by_ip?(_row), do: false
 
   defp web_property_metric?(row) do
     tags = row[:tags]

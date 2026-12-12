@@ -291,10 +291,12 @@ defmodule ServiceRadar.Plugins.AddonRolloutDbTest do
 
     assert {:ok, %{blocked: 1, started: 0}} = AddonRolloutCoordinator.reconcile(actor: actor)
     assert {:ok, %{blocked: 1, started: 0}} = AddonRolloutCoordinator.reconcile(actor: actor)
-    assert [%{state: :failed}] = candidate_rollouts(candidate.id, actor)
+
+    assert [%{state: :failed, blocked_reason: "device_review_required"}] =
+             candidate_rollouts(candidate.id, actor)
 
     Repo.query!(
-      "UPDATE platform.addon_packages SET requires = '{\"platforms\": [\"linux\"]}'::jsonb WHERE id = ($1::text)::uuid",
+      ~s|UPDATE platform.addon_packages SET requires = '{"platforms": ["linux"]}'::jsonb WHERE id = ($1::text)::uuid|,
       [candidate.id]
     )
 

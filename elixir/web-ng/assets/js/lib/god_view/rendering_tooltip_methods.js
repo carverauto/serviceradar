@@ -1,3 +1,4 @@
+import {inferredOnly} from "./rendering_style_edge_topology_methods"
 import {detectThemeMode} from "./lifecycle_bootstrap_state_defaults_methods"
 import {
   formatHorizonHealthSources,
@@ -88,7 +89,8 @@ export const godViewRenderingTooltipMethods = {
       const connection = object.connectionLabel || "LINK"
       const details = object.details && typeof object.details === "object" ? object.details : {}
       const interfaces = [details.source_interface, details.target_interface].filter(Boolean).join(" -> ")
-      const sparkline = sparklineSvg(
+      const showTraffic = !object.stale && !inferredOnly(object.topologyClassCounts)
+      const sparkline = showTraffic && sparklineSvg(
         details.interface_sparkline,
         details.interface_sparkline_label,
         this.escapeHtml.bind(this),
@@ -97,10 +99,10 @@ export const godViewRenderingTooltipMethods = {
       return {
         html: [
           `<div class="font-semibold">${this.escapeHtml(connection)}</div>`,
-          `<div>${this.escapeHtml(this.formatPps(object.flowPps || 0))}</div>`,
+          showTraffic && `<div>${this.escapeHtml(this.formatPps(object.flowPps || 0))}</div>`,
           `<div>${this.escapeHtml(this.formatCapacity(object.capacityBps || 0))}</div>`,
           interfaces ? `<div>Interfaces: ${this.escapeHtml(interfaces)}</div>` : "",
-          details.telemetry_source ? `<div>Telemetry: ${this.escapeHtml(details.telemetry_source)}</div>` : "",
+          showTraffic && details.telemetry_source ? `<div>Telemetry: ${this.escapeHtml(details.telemetry_source)}</div>` : "",
           sparkline,
         ].filter(Boolean).join(""),
         style: tooltipStyle(),

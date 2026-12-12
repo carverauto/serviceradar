@@ -11,6 +11,11 @@ values of the record it answers. Core refuses returns that lack them, or that na
 instance that isn't assigned that add-on: it terminates the message and counts it. There is no
 broadcast, so a return never reaches an instance it wasn't meant for.
 
+The instance is the add-on assignment ID the agent received with the add-on (the add-on ID when
+the assignment has none). The instance is unique only within one agent, which is why records
+and returns always pair it with `Sr-Agent-Id`. An agent runs at most one instance per assignment,
+so the pair of agent ID and instance names exactly one running add-on.
+
 ### D2. Transport
 - **Stream.** `ADDON_RETURNS` is core-owned, file-backed, subjects `addons.returns.*.v1`, with a
   24-hour default `max_age` and a finite `max_bytes` counted in the render-time budget.
@@ -19,10 +24,10 @@ broadcast, so a return never reaches an instance it wasn't meant for.
   as a control-channel message. It acks the stream message only after the agent confirms
   delivery to the add-on. If the agent is offline, the return waits in the stream until the
   agent reconnects or `max_age` expires.
-- **Agent to add-on.** `StreamRecordReturns(stream RecordReturnAck) returns (stream
-  RecordReturnFrame)`. The agent is the client and the producer, as with `StreamMetricFeed`. A
-  frame carries `return_id` (the `Nats-Msg-Id`), `addon_id`, `instance` and the payload bytes.
-  The add-on acks by `return_id`.
+- **Agent to add-on.** The agent is the client and the producer, as with `StreamMetricFeed`, so
+  frames travel on the request stream. The
+  [add-on protobuf contract](../../../proto/agent/addon/v1/addon.proto) defines the
+  `StreamRecordReturns` frames and acknowledgements.
 - **Bounds.** A return payload is at most 64 KiB. The agent keeps at most a fixed number of
   unacked returns per add-on instance; past that it stops pulling from core, which leaves the
   backlog in the stream. Returns never share a queue with relayed records or media digests, so a
@@ -40,7 +45,15 @@ An `addonRecords.consumers` entry gains:
 - `returns`: when `true`, the identity may publish on `addons.returns.<addon_id>.v1` for each
   add-on ID in its entry, and nowhere else under `addons.returns.>`.
 
-Entries without `identity` keep today's meaning, an existing NATS user given consume grants.
+Every entry needs its own `identity`; an entry without one fails the render.
+
+**Implementation note.** The chart defines no operator NATS users, so there is no existing user an
+entry could extend: every entry names an `identity` (see `add-addon-media-digest-and-record-relay`
+D5 for the rendered grants). `returns` must be a boolean; only an entry with `returns: true` may
+publish under `addons.returns.>`, and only its own add-ons' subjects. Among the chart's static
+users, every built-in identity that could reach those subjects is denied them, except core, the
+operator tools pod and the legacy organization-wide `O=ServiceRadar` certificate, which stay
+unrestricted as they are for every subject. Edge leaf credentials are outside this boundary.
 
 ## Risks / Trade-offs
 
@@ -49,3 +62,18 @@ Entries without `identity` keep today's meaning, an existing NATS user given con
   do for any input they trust.
 - **Return latency depends on the control channel.** Returns are meant for acknowledgements and
   small exchanges, not bulk data; the 64 KiB cap reflects that.
+
+### D5. Delivery and resource limits
+
+The coordinator pulls up to 32 messages per request and holds at most 128
+unconfirmed messages across all instances. It processes one head per instance
+and sends progress acknowledgments while waiting. Offline heads retry every
+five seconds. A full window pauses new pulls across instances. Stream age and
+byte limits bound retention even during an outage.
+
+The publisher supplies a stable `Nats-Msg-Id` as the return ID. Core sends
+`addon.record_return` with base64 payload bytes only on the live control
+channel. The command audit row contains routing metadata. Only successful
+command completion acknowledges JetStream. The agent requires explicit
+approval and advertisement of both relay and return capabilities, and waits
+up to eight seconds for the matching ID before releasing its slot.

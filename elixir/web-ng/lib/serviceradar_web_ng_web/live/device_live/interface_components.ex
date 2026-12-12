@@ -96,7 +96,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceComponents do
       :if={!@loading && inferred_metrics_interfaces?(@interfaces)}
       class="mb-4 rounded-xl border border-sr-line bg-sr-surface px-4 py-3 text-xs text-sr-muted"
     >
-      Interfaces listed from SNMP metrics in the last 24 hours. No recent inventory snapshot was found.
+      Interfaces listed from SNMP metrics in the last 24 hours. No inventory snapshot was found.
     </div>
 
     <%= if !@loading && @interfaces == [] and is_nil(@error) do %>
@@ -226,6 +226,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceComponents do
                   <th class="text-xs">Type</th>
                   <th class="text-xs">Speed</th>
                   <th class="text-xs">Status</th>
+                  <th class="text-xs">Last observed</th>
                 </tr>
               </thead>
               <tbody>
@@ -343,6 +344,15 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceComponents do
                     <td class="text-xs font-mono">{format_bps(interface_speed(iface))}</td>
                     <td class="text-xs">
                       <.interface_status_badges iface={iface} />
+                    </td>
+                    <td class="text-xs text-sr-muted">
+                      <.user_time
+                        :if={iface_uid && iface["timestamp"]}
+                        id={"device-interface-observed-#{iface_uid}"}
+                        value={iface["timestamp"]}
+                        timezone={@timezone}
+                        style={:compact}
+                      />
                     </td>
                   </tr>
                 <% end %>

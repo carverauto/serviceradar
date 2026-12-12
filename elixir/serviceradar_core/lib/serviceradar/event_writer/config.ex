@@ -1032,8 +1032,8 @@ defmodule ServiceRadar.EventWriter.Config do
   backlog fills `MaxBytes`. `MaxAge` is disabled: a record that is never
   acknowledged comes from a stuck consumer and raises the backlog alert, it
   does not expire silently. `MaxBytes` is sized from the worst
-  outage-plus-catch-up backlog (6h EventWriter outage at burst rate on the
-  small profile), not from total traffic. 20 deliveries with the 80-second
+  outage-plus-catch-up backlog (a 5.6h EventWriter outage at the ~160 MiB/h
+  burst rate on the small profile's 896 MiB), not from total traffic. 20 deliveries with the 80-second
   backoff cap keep retrying a record for about 25 minutes.
   """
   @spec edge_record_stream() :: stream_config()

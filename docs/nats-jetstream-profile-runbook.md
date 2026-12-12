@@ -30,9 +30,9 @@ limits when their stored data exceeds a compact cap, so the desired profile
 budget does not prove that a downgrade will fit. Use `small` or larger for any
 install that has accumulated data beyond compact's stream caps.
 
-`TELEMETRY_EDGE_RECORD_V1_BULK` is reserved in every profile (R3, 512 MiB on
-`compact`, 960 MiB on `small`, 1 GiB on `medium` and `large`, and 28 MiB on
-`tenant-2g`), and so are its audit and security-quarantine streams
+`TELEMETRY_EDGE_RECORD_V1_BULK` is reserved in every profile (R3, 496 MiB on
+`compact`, 880 MiB on `small`, 944 MiB on `medium`, 960 MiB on `large`, and
+23 MiB on `tenant-2g`), and so are its audit and security-quarantine streams
 `TELEMETRY_EDGE_RECORD_AUDIT_V1_BULK` and
 `TELEMETRY_EDGE_RECORD_SECURITY_QUARANTINE_V1_BULK` (R3, 64 MiB each except
 8 MiB each on `tenant-2g`), and EventWriter's dead-letter stream
@@ -40,25 +40,51 @@ install that has accumulated data beyond compact's stream caps.
 `small`, and 4 MiB on `tenant-2g`; see
 `docs/edge-record-dead-letter-runbook.md`), and the
 recovery work queue `TELEMETRY_EDGE_RECORD_RECOVERY_V1` (R3, 64 MiB except
-4 MiB on `tenant-2g`).
+4 MiB on `tenant-2g`), and core's `ADDON_RECORDS` stream of relayed add-on
+records (R3, 64 MiB on `small` and `medium`, 1 GiB on `large`, 128 MiB on
+`compact` and 4 MiB on `tenant-2g`; `small`, `medium` and `tenant-2g` take it
+from their primary bulk reservation, so their totals are unchanged once that
+smaller bulk cap applies).
+
+Every profile reserves R3 space for `ADDON_RETURNS` from primary bulk storage.
+The cap is 16 MiB on compact, small and medium, 64 MiB on large and 1 MiB on
+tenant-2g. Allow that much extra headroom per replica during upgrades until
+the lower bulk cap takes effect. Replies expire after 24 hours or sooner if
+the byte limit evicts older messages. Check `nats consumer info ADDON_RETURNS
+addon-returns-v1` for pending deliveries and redeliveries. Packaged single-node
+installs should set `SERVICERADAR_JS_ADDON_RETURNS_REPLICAS=1` and budget
+`SERVICERADAR_JS_ADDON_RETURNS_MAX_BYTES` alongside the records stream.
+
+Upgrading `small`, `medium` or `tenant-2g` to the release that adds
+`ADDON_RECORDS`: core lowers a discard-new stream's `max_bytes` only when it
+stores strictly less than the new cap, so the primary bulk stream can keep its
+old cap for a while. Until it drops, the new `ADDON_RECORDS` reservation is additional
+and the most loaded server can need more than the table below. Before the
+rollout, compare `TELEMETRY_EDGE_RECORD_V1_BULK`'s stored bytes
+(`nats stream info TELEMETRY_EDGE_RECORD_V1_BULK`, State: Bytes) with its new
+cap, and let EventWriter drain the backlog until it is below that cap (equal is
+not enough). After core reconciles the stream, check that its Maximum Bytes is
+the new cap. Packaged (deb/rpm) installs have further steps: see
+[Packaged upgrades that add ADDON_RECORDS](#packaged-upgrades-that-add-addon_records).
 
 Per-server need with the camera semantic search worker disabled, using the
 chart's full/spread formula:
 
 | Profile | Servers | Need | Limit |
 | --- | --- | --- | --- |
-| `compact` | 3 | 3.46875 + 1.5/3 + 0.5 = 4.46875 GiB (4798283776 bytes) | 7.12 GiB |
-| `compact` | 1 | 4.96875 GiB (5335154688 bytes) | 7.12 GiB |
-| `small` | 3 | 19.71875 + 6/3 + 2 = 23.72 GiB (25467813888 bytes) | 28.50 GiB |
-| `small` | 1 | 25.46875 GiB | 28.50 GiB |
-| `medium` | 3 | 57.8125 + 28/3 + 12 = 79.15 GiB | 79.16 GiB |
-| `medium` | 1 | 77.8125 GiB | 79.16 GiB |
-| `large` | 3 | 279.3125 + 128/3 + 64 = 385.98 GiB | 395.81 GiB |
-| `large` | 1 | 375.3125 GiB | 395.81 GiB |
-| `tenant-2g` | 3 | 1.14453125 + 0.1875 + 0.25 = 1.58 GiB (1698693120 bytes) | 1.58 GiB |
+| `compact` | 3 | 4.61 GiB (4954871126 bytes) | 7.12 GiB |
+| `compact` | 1 | 5.16 GiB (5536481280 bytes) | 7.12 GiB |
+| `small` | 3 | 23.74 GiB (25490183510 bytes) | 28.50 GiB |
+| `small` | 1 | 25.53 GiB (27413970944 bytes) | 28.50 GiB |
+| `medium` | 3 | 79.16 GiB (84993376256 bytes) | 79.16 GiB |
+| `medium` | 1 | 77.84 GiB (83584090112 bytes) | 79.16 GiB |
+| `large` | 3 | 387.00 GiB (415538085888 bytes) | 395.81 GiB |
+| `large` | 1 | 376.38 GiB (404129579008 bytes) | 395.81 GiB |
+| `tenant-2g` | 3 | 1.58 GiB (1699741696 bytes) | 1.58 GiB |
 
-`small` on three servers stays under a demo/farm01 `30G` store: 23.72 GiB is
-25467813888 bytes, and 85% of 30000000000 bytes is 25500000000 bytes (23.75 GiB).
+These figures include the [recording stream reservation](#recording-stream-reservation).
+For example, three small servers with a 30G store leave 9816490 bytes before
+the 85% limit of 25500000000 bytes.
 
 With `nats.replicas` of 1 or 2, `small`, `medium` and `large` use their
 single-server size table, the same sizes the Docker Compose presets ship (for
@@ -72,8 +98,10 @@ budget, but the single-server table is used for Compose compatibility. The
 When the chart deploys NATS itself, every stream replica count it renders is
 capped at `nats.replicas`: a standalone nats-server rejects any stream with
 more than one replica, so on one server the R3 values in `values.yaml` render
-as 1. The budget uses the same capped counts and its message marks each capped
-stream. Against an external NATS the configured replica counts are kept.
+as 1. The budget marks each capped stream in its output. For `ADDON_RECORDS`,
+see the replica floor under `core.eventWriter.streams.addon_records` in
+[`helm-configuration.md`](docs/helm-configuration.md). Against an external NATS
+the configured replica counts are kept.
 
 The per-stream sizes of each profile are chart data in
 `helm/serviceradar/files/jetstream-profiles.yaml`. Per-stream chart values
@@ -229,6 +257,43 @@ followed by a data migration of the streams you need to keep. The chart does
 not automate this. Until then, stay on the current profile and keep sizes
 within its budget.
 
+## Packaged upgrades that add ADDON_RECORDS
+
+A deb/rpm upgrade keeps an edited `/etc/nats/nats-server.conf` and
+`/etc/serviceradar/jetstream-sizes.env`. The NATS postinstall renders the
+partition into `nats-server.conf`, so that file is normally preserved and keeps
+the old core publish allowlist. Until the steps below are done, core can create
+`ADDON_RECORDS` but the broker denies every add-on record publish, and core
+may size the stream from its 1 GiB default.
+
+1. Add `"addons.records.>"` to the publish `allow` list of the core user
+   (`CN=core.serviceradar,O=ServiceRadar`) in the active NATS configuration,
+   next to `"config.>"`. The packaged templates show the result:
+   `build/packaging/nats/config/nats-server.conf`, or
+   `build/packaging/nats/config/nats-cloud.conf` for deployments using the cloud
+   template. Reload the broker (`systemctl reload serviceradar-nats`, or restart
+   it if reload is not available).
+2. In `/etc/serviceradar/jetstream-sizes.env`, add
+   `SERVICERADAR_JS_ADDON_RECORDS_MAX_BYTES` and
+   `SERVICERADAR_JS_ADDON_RECORDS_REPLICAS=1`, and set
+   `SERVICERADAR_JS_TELEMETRY_EDGE_RECORD_V1_BULK_MAX_BYTES`, using the values of
+   the profile the file was built from (`docker/compose/profiles/small.env`,
+   `medium.env` or `large.env`; the shipped file is the small profile).
+3. Drain the primary bulk stream below its new cap as described under
+   "What the chart enforces", then restart core-elx
+   (`systemctl restart serviceradar-core-elx`).
+4. Verify the effective limits: `nats stream info ADDON_RECORDS` reports the
+   configured Maximum Bytes and one replica, and
+   `nats stream info TELEMETRY_EDGE_RECORD_V1_BULK` reports its new Maximum
+   Bytes.
+5. Before enabling record relay on any agent, check that core's identity gets
+   an acknowledgement from `ADDON_RECORDS`: with core's credentials,
+   `nats request addons.records.ref-addon.v1 test` must return a PubAck naming
+   stream `ADDON_RECORDS`, not a permissions violation or a timeout. To remove
+   the probe, delete only the sequence that PubAck returned
+   (`nats stream rmm ADDON_RECORDS <seq>`); never purge the subject, which
+   would also delete relayed records that core will not publish again.
+
 ## Hosted tenant plans
 
 A hosted tenant runtime (`helm/serviceradar/values-tenant.yaml`) is sized by its
@@ -263,22 +328,33 @@ serviceradar-control repository):
 `tenant-2g` is sized for three NATS servers and the replica counts
 `values-tenant.yaml` sets (KV, objects, `events`, plugins, `ARANCINI_CAUSAL`,
 `metrics`, `scan_results`, `NOTIFICATIONS`, `TELEMETRY_EDGE_RECORD_V1_BULK` at
-28 MiB, its audit and security-quarantine streams at 8 MiB each, its
-dead-letter stream at 4 MiB, the separate recovery stream at 4 MiB, and the fixed 64 MiB `EXPOSURE_RECOVERY`
+23 MiB, its audit and security-quarantine streams at 8 MiB each, its
+dead-letter stream at 4 MiB, the separate recovery stream at 4 MiB,
+`ADDON_RECORDS` at 4 MiB, `ADDON_RETURNS` at 1 MiB, and the fixed 64 MiB `EXPOSURE_RECOVERY`
 reservation at R3; `flows` and the remaining EventWriter and exposure streams
-at R1). Full reservations are 1172 MiB, spread is 576 MiB, and the most loaded
-server needs 1172 + ceil(576 / 3) + 256 = 1620 MiB (1698693120 bytes, 1.58 GiB)
-against the 1700000000-byte (1.58 GiB) limit. The per-profile arithmetic is in
+at R1). Full reservations are 1172 MiB. Spread totals 579 MiB, including the
+recording stream, and the most loaded server needs 1172 + ceil(579 / 3) + 256 = 1621 MiB (1699741696 bytes, 1.58 GiB)
+against the 1700000000-byte (1.58 GiB) limit. Profile settings are in
 `helm/serviceradar/files/jetstream-profiles.yaml`.
 
 The chart checks the per-server limit only. If the control plane also enforces
 `js_disk_storage` as a JetStream account limit, NATS counts a stream with more
 than one replica at `max_bytes * replicas` against an un-tiered account limit,
-so the same streams need 1172 MiB * 3 + 576 MiB = 4092 MiB (3.99609375 GiB) of
+so the same streams need 1172 MiB * 3 + 579 MiB = 4095 MiB (3.9990234375 GiB) of
 account storage, not 2G. That sum includes `TELEMETRY_EDGE_RECORD_V1_BULK` and
 its audit, security-quarantine and dead-letter streams.
 An account limit for these plans must be at least that sum, or tiered per
 replica count.
+
+## Recording stream reservation
+
+The chart budgets one replica of `CAMERA_RECORDING_EVENTS` by default, even
+with capture disabled and when rendered by GitOps. The default
+`cameraRecordingEvents.maxBytes` is 3 MiB on `tenant-2g`, 32 MiB on `medium`
+and 64 MiB elsewhere. Keep the existing size and replica count while paused.
+After removing the stream from NATS, set
+`cameraRecordingEvents.decommissioned: true` with capture disabled to release
+the reservation.
 
 ## Reclaiming a stream after disabling a collector
 

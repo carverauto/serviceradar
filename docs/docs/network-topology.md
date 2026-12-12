@@ -28,9 +28,19 @@ coordinates; individual tiles never run their own layout. Additions that leave
 the trusted parent tree unchanged preserve existing positions. A change to that
 tree, including deletion of a connected endpoint, stages a fresh layout under a
 new layout version and keeps the accepted world until that replacement
-activates. Timestamp-only observation refreshes do not swap an equally trusted
-forest or move unchanged geometry. An operator relayout or a staged layout
-upgrade can also replace the coordinate space. Arrow tiles stay bounded; the
+activates. After wireless association selection, stable identifiers break ties
+between equally trusted eligible edges regardless of observation time. A refresh
+that makes a stale attachment current can still change the parent tree.
+
+A successful canonical graph rebuild requests immediate Atlas reconciliation.
+If a reconciliation is scheduled for later, Atlas advances that same job so it
+is due immediately. If no job is pending, Atlas queues one for immediate
+execution. Rebuilds during execution are coalesced into a follow-up if the
+running job has already recorded its request. Without a newer request, the next
+reconciliation is due 15 minutes after the last successful one.
+
+An operator relayout or a staged layout upgrade can also replace the coordinate
+space. Arrow tiles stay bounded; the
 [binary path audit](https://github.com/carverauto/serviceradar/blob/staging/docs/topology-binary-path-audit.md) records the remaining
 producer and browser copies and the scale evidence still missing.
 The optional [bitmap membership protocol](https://github.com/carverauto/serviceradar/blob/staging/docs/topology-bitmap-protocol.md) uses
@@ -41,7 +51,12 @@ The client fetches only the tiles in the viewport, keyed by
 tiles stay cached. Zoom reveals aggregates first, then backbone, infrastructure
 and endpoints, subject to density limits. Large populations remain navigable
 as groups rather than requiring every device or label on screen at once.
-Reset view fits the active devices. Searching for a device resolves its world
+On the map, Reset view fits the active devices when Internet Egress / Horizon
+is off. With the layer on, Reset view fits the full topology world so upstream
+peers beyond the active-device bounds are visible. Toggling the layer from
+Home refits the map to the corresponding bounds, even after a resize. Toggling
+from a manually positioned map or an open detail scene preserves that view.
+Searching for a device resolves its world
 coordinates and flies to them; opening a device or attachment group enters a bounded ELK detail scene
 and returns to the tile map on exit. These bounded map pages reuse the radial
 overview projection, including real attachment fans; older detail payloads
@@ -52,10 +67,19 @@ including external upstream autonomous systems when present.
 
 The tiled world reads Dgraph's admitted topology view, including fresh and
 last-known stale attachment, hosted and inferred evidence alongside the canonical
-backbone. Stale links remain visible and marked stale, but never supply current
-traffic or packet animation. The separate canonical traversal API remains
-backbone-only. Overview routes follow the preferred physical-first forest;
-retained cross-links remain available in bounded details. Zoom changes grouping and label admission, not device coordinates.
+backbone. Unnamed devices show a usable inventory IP or normalized MAC address
+before falling back to their inventory ID. The separate canonical traversal API
+remains backbone-only. Overview routes follow the preferred physical-first forest.
+When a switch learns both a hypervisor and its guest through the same uplink,
+Atlas prefers the host uplink over the guest observation when freshness and
+topology rank are equal and the guest has current placement evidence.
+
+Each wireless client gets at most one wireless parent across all its radios.
+Atlas selects the most recent non-stale association. If all associations are
+stale, none qualifies. This prevents a client from joining two access points.
+Mesh and physical bridge links remain eligible. Retained cross-links, including
+guest observations and older wireless associations, remain available in bounded
+details. Zoom changes grouping and label admission without moving devices.
 
 ## Rollout Guidance
 
@@ -268,7 +292,11 @@ Primary controls in the Network Topology view:
 
 - Zoom mode (`auto`, `world`, `region`, or `detail`)
 - Health toggles (`unavailable`, `healthy`, `unknown`)
-- Layer toggles (links, traffic, opt-in inferred relations, and Internet Egress / Horizon)
+- **Links** and **Traffic** control link geometry and the traffic overlay.
+- **Inferred** shows current inferred connections by default in overview and detail.
+- **Last known** is off by default. Turn it on to inspect retained stale links
+  in gray. Stale inferred links require both **Inferred** and **Last known**.
+- **Internet Egress / Horizon** controls the Internet egress layer.
 
 Interpretation:
 
@@ -284,6 +312,12 @@ imply a causal `root_cause`/`affected` status.
 When enabled, the Internet Egress / Horizon layer renders direct
 `router -> egress interface -> upstream ASN` (`EGRESSES_TO`) connections, with
 one edge per `(interface, upstream ASN)`.
+
+When Atlas places new external nodes linked to a single internal gateway, it
+prefers a nearby cell outside the LAN component where each new link from that
+gateway clears the internal device positions. Atlas uses its usual disjoint
+external placement when no nearby cell qualifies or when the layer links to
+multiple internal gateways. Existing external nodes keep their positions.
 
 Per egress interface, `EgressStitch` selects the primary upstream
 (`topo.egress_primary: true`) using the first source that applies:
@@ -379,7 +413,9 @@ for request and error details.
 World-tile traffic uses the shared telemetry reader: StarRocks while enabled,
 CNPG otherwise. It does not read the frozen CNPG history when warehouse writes
 are enabled. Only fresh, unambiguous physical interface measurements can drive
-packets. Attachment, inferred and hosted evidence does not supply traffic.
+packets. Attachment, inferred and hosted evidence does not supply world-tile
+traffic. Inferred and stale relations contribute no measured traffic or packet
+animation in either overview or detail.
 
 A fully selected bundle can animate its measured contribution even when some
 selected bindings have no telemetry. Complete totals remain unknown and observed

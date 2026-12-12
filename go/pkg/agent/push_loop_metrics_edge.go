@@ -76,6 +76,7 @@ const (
 	edgeProducerK8sPublicEndpoints
 	edgeProducerEndpointInventory
 	edgeProducerBumblebee
+	edgeProducerAddonRecord
 	edgeProducerCount
 )
 
@@ -104,6 +105,7 @@ func (p edgeProducer) label() string {
 		edgeProducerK8sPublicEndpoints:  "k8s_public_endpoints",
 		edgeProducerEndpointInventory:   "endpoint_inventory",
 		edgeProducerBumblebee:           "bumblebee",
+		edgeProducerAddonRecord:         "addon_record",
 	}[p]
 }
 

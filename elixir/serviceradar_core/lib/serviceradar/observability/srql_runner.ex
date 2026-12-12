@@ -32,7 +32,9 @@ defmodule ServiceRadar.Observability.SRQLRunner do
   Read current rates for at most 512 exact `{device_id, if_index}` pairs.
 
   Requires `:fresh_after` within the requested window (at most one hour).
-  Each pair returns eight directional IF-MIB families. `status` distinguishes
+  Each pair returns ten rows for octets, total packets, and three packet
+  classes in both directions. Do not add packet classes to a total.
+  `status` distinguishes
   a measured rate, including zero, from unknown or ambiguous producers. Sample
   timestamps remain actual observations. This internal read expects its serving
   caller to authorize device and analytics access before returning the rows.
@@ -42,14 +44,14 @@ defmodule ServiceRadar.Observability.SRQLRunner do
   def interface_rates(pairs, %DateTime{} = since, %DateTime{} = until, opts)
       when is_list(pairs) do
     with {:ok, request} <- interface_rate_request(pairs, since, until, opts),
-         {:ok, mode} <- backend_mode("in:snmp_metrics"),
+         {:ok, mode} <- backend_mode("in:timeseries_metrics"),
          {:ok, json} <- ServiceRadarSRQL.Native.translate_interface_rates(request, mode),
          {:ok, translation} <- Jason.decode(json),
          {:ok, sql} <- fetch_sql(translation),
          :ok <- assert_executable(sql, mode),
          {:ok, params} <- decode_params(Map.get(translation, "params", []), opts),
          {:ok, %Postgrex.Result{columns: columns, rows: rows}} <- run_sql(sql, params, mode, opts) do
-      if length(rows) == length(pairs) * 8,
+      if length(rows) == length(pairs) * 10,
         do: normalize_interface_rate_rows(rows_to_maps(columns, rows)),
         else: {:error, :incomplete_interface_rate_result}
     end

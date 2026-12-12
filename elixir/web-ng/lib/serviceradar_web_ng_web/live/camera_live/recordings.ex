@@ -15,6 +15,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
   alias ServiceRadar.Repo
   alias ServiceRadar.TimeZone
   alias ServiceRadarWebNG.CameraArchiveWindow
+  alias ServiceRadarWebNG.CameraRecordingEvidence
   alias ServiceRadarWebNG.CameraRecordingSettings
   alias ServiceRadarWebNG.CameraRelayWebRTC
   alias ServiceRadarWebNG.CameraTimelineReader
@@ -97,6 +98,8 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
         timeline_custom_from_us: nil,
         timeline_anchor_to_us: nil,
         timeline_coverage: nil,
+        recording_evidence: nil,
+        recording_evidence_token: nil,
         timeline_playlist_path: nil,
         timeline_play_from_us: nil,
         timeline_play_to_us: nil,
@@ -231,6 +234,8 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
       current_path: path,
       srql: %{enabled: false, page_path: path},
       requested_mode: inferred_mode,
+      recording_evidence: nil,
+      recording_evidence_token: nil,
       mode: inferred_mode || socket.assigns.mode,
       timeline_span: span,
       timeline_source: source_mode,
@@ -265,6 +270,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
       if camera_changed? do
         [
           switcher_open_mobile?: false,
+          timeline_manage_drawer_open?: false,
           live_mode?: enter_live_from_param?,
           live_tile: nil,
           timeline_clips_mode: "smart",
@@ -333,6 +339,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
           is_nil(@timeline_anchor_to_us) and is_nil(@timeline_custom_from_us)
         }
         timeline_coverage={@timeline_coverage}
+        recording_evidence={@recording_evidence}
         archive_playback_available={CameraTimelineReader.archive_reader_installed?()}
         timeline_playlist_path={@timeline_playlist_path}
         timeline_play_from_us={@timeline_play_from_us}
@@ -660,6 +667,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
       socket
       |> assign(switcher_search: search, switcher_page: 1)
       |> load_camera_switcher()
+      |> load_recording_evidence()
 
     {:noreply, socket}
   end
@@ -674,6 +682,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
       socket
       |> assign(switcher_page: page)
       |> load_camera_switcher()
+      |> load_recording_evidence()
 
     {:noreply, socket}
   end
@@ -1331,6 +1340,22 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
   end
 
   @impl true
+  def handle_async(:recording_evidence, {:ok, {token, result}}, socket) do
+    if socket.assigns[:recording_evidence_token] == token and socket.assigns.mode == :timeline do
+      {:noreply, assign(socket, recording_evidence: result, recording_evidence_token: nil)}
+    else
+      {:noreply, socket}
+    end
+  end
+
+  def handle_async(:recording_evidence, {:exit, _reason}, socket) do
+    if socket.assigns[:recording_evidence_token] do
+      {:noreply, assign(socket, recording_evidence: %CameraRecordingEvidence{}, recording_evidence_token: nil)}
+    else
+      {:noreply, socket}
+    end
+  end
+
   def handle_async(:camera_live_open, {:ok, {tile, preloaded_webrtc}}, socket) do
     handle_camera_live_open_ok(socket, tile, preloaded_webrtc)
   end
@@ -1367,6 +1392,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
             socket
             |> maybe_rearm_live_refresh(source_id)
             |> assign(timeline_assigns)
+            |> load_recording_evidence()
 
           {:error, reason} ->
             Logger.warning("Deferred camera timeline load failed: #{inspect(reason)}")
@@ -1635,6 +1661,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
           loading: false
         )
         |> assign(timeline_assigns)
+        |> load_recording_evidence()
 
       {:error, reason} ->
         unavailable(socket, reason)
@@ -2260,6 +2287,8 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
       next_cursor: nil,
       selected: nil,
       timeline_coverage: nil,
+      recording_evidence: nil,
+      recording_evidence_token: nil,
       timeline_playlist_path: nil,
       timeline_playlist_origin_us: nil,
       timeline_seek_offset_seconds: 0.0,
@@ -2465,24 +2494,27 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
           scope
         )
 
-      if preserve_playback_window?(socket) do
-        assign_live_refresh_preserving_window(socket, scope, source, %{
-          profiles: profiles,
-          coverage: coverage,
-          cov_to_us: cov_to_us,
-          all_holds: all_holds,
-          clips_page: clips_page
-        })
-      else
-        assign_live_refresh_without_active_playback(socket, scope, source, %{
-          profiles: profiles,
-          coverage: coverage,
-          cov_from_us: cov_from_us,
-          cov_to_us: cov_to_us,
-          all_holds: all_holds,
-          clips_page: clips_page
-        })
-      end
+      refreshed =
+        if preserve_playback_window?(socket) do
+          assign_live_refresh_preserving_window(socket, scope, source, %{
+            profiles: profiles,
+            coverage: coverage,
+            cov_to_us: cov_to_us,
+            all_holds: all_holds,
+            clips_page: clips_page
+          })
+        else
+          assign_live_refresh_without_active_playback(socket, scope, source, %{
+            profiles: profiles,
+            coverage: coverage,
+            cov_from_us: cov_from_us,
+            cov_to_us: cov_to_us,
+            all_holds: all_holds,
+            clips_page: clips_page
+          })
+        end
+
+      load_recording_evidence(refreshed)
     else
       {:error, reason} -> handle_live_refresh_error(socket, reason)
     end
@@ -2693,6 +2725,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
   defp default_deps do
     %{
       authorize_timeline_view: &default_authorize_timeline_view/1,
+      recording_evidence: if(CameraRecordingEvidence.enabled?(), do: &CameraRecordingEvidence.fetch/3),
       has_timeline_data?: fn source_id, scope ->
         RecordingTimeline.has_timeline_data?(source_id, scope: scope)
       end,
@@ -3316,6 +3349,29 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
       motion: 0,
       recording: 0
     }
+  end
+
+  # Never hold up the playlist or the camera switcher for an optional receipt lookup.
+  # Patches invalidate the token even when the next page has no catalog.
+  defp load_recording_evidence(socket) do
+    with fetch when is_function(fetch, 3) <- deps(socket).recording_evidence,
+         true <- connected?(socket),
+         :timeline <- socket.assigns.mode,
+         %{blocks: _} = coverage <- socket.assigns.timeline_coverage do
+      scope = socket.assigns.current_scope
+      active = current_source_id(socket)
+      others = socket.assigns.switcher_cameras |> Enum.map(& &1.id) |> List.delete(active)
+      window = CameraRecordingEvidence.window(coverage)
+      pending = if window.blocks != [], do: %CameraRecordingEvidence{state: :checking}
+      token = make_ref()
+
+      socket
+      |> cancel_async(:recording_evidence)
+      |> assign(recording_evidence: pending, recording_evidence_token: token)
+      |> start_async(:recording_evidence, fn -> {token, fetch.(window, others, scope)} end)
+    else
+      _ -> socket
+    end
   end
 
   defp load_camera_switcher(socket) do

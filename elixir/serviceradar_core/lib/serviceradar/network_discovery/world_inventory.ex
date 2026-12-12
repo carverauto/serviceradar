@@ -5,6 +5,7 @@ defmodule ServiceRadar.NetworkDiscovery.WorldInventory do
   alias ServiceRadar.Ash.Page
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.Identity.Address
+  alias ServiceRadar.Inventory.Identity.Mac
 
   require Ash.Query
 
@@ -16,7 +17,7 @@ defmodule ServiceRadar.NetworkDiscovery.WorldInventory do
     Device
     |> Ash.Query.for_read(:read)
     |> Ash.Query.filter(is_nil(deleted_at))
-    |> Ash.Query.select([:uid, :type_id, :type, :name, :hostname])
+    |> Ash.Query.select([:uid, :type_id, :type, :name, :hostname, :ip, :mac])
     |> Page.stream!(actor: SystemActor.system(:topology_world), batch_size: @batch_size)
     |> Stream.map(&project/1)
     |> Stream.chunk_every(@batch_size)
@@ -60,10 +61,23 @@ defmodule ServiceRadar.NetworkDiscovery.WorldInventory do
         non_ip_label?(hostname) -> hostname
         name != nil -> name
         hostname != nil -> hostname
-        true -> trim_non_empty(id) || to_string(id)
+        true -> address_label(device) || trim_non_empty(id) || to_string(id)
       end
 
     bounded_label(preferred)
+  end
+
+  defp address_label(device) do
+    ip = trim_non_empty(Map.get(device, :ip))
+
+    if Address.rank(ip) > 0 do
+      ip
+    else
+      case Mac.normalize_mac(Map.get(device, :mac)) do
+        nil -> nil
+        mac -> Enum.join(for(<<octet::binary-size(2) <- mac>>, do: octet), ":")
+      end
+    end
   end
 
   defp trim_non_empty(value) when is_binary(value) do

@@ -167,6 +167,14 @@ config :serviceradar_web_ng, :control_plane_runtime,
   ]
 
 config :serviceradar_web_ng,
+       :recording_evidence_enabled,
+       "SERVICERADAR_RECORDING_EVIDENCE_ENABLED"
+       |> System.get_env("false")
+       |> String.trim()
+       |> String.downcase()
+       |> Kernel.in(["1", "true", "yes", "on"])
+
+config :serviceradar_web_ng,
        :vantage_rpc_enabled,
        "SERVICERADAR_VANTAGE_RPC_ENABLED"
        |> System.get_env("false")

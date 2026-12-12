@@ -354,6 +354,21 @@ function glyphIntersects(glyphs, candidateId, box) {
   return false
 }
 
+// A hub's incident links can fill all eight near anchors while leaving
+// space between the same links a few pixels farther from the glyph.
+function* labelPlacements(candidate, glyph, metrics, routes) {
+  for (const anchor of ANCHORS) yield anchorPlacement(candidate, glyph, metrics, anchor)
+  if (!routes.some(route => route.sourceId === candidate.nodeId || route.targetId === candidate.nodeId)) return
+
+  for (const gap of [8, 16]) {
+    const outer = {
+      left: glyph.left - gap, right: glyph.right + gap,
+      top: glyph.top - gap, bottom: glyph.bottom + gap,
+    }
+    for (const anchor of ANCHORS) yield anchorPlacement(candidate, outer, metrics, anchor)
+  }
+}
+
 function fixedObstacleFree(placement, candidate, glyphs, routeCorridors, safeRect) {
   if (!boxInside(placement.box, safeRect)) return false
   if (glyphIntersects(glyphs, candidate.nodeId, placement.box)) return false
@@ -448,8 +463,7 @@ export function admitTopologyLabels({
       continue
     }
 
-    for (const anchor of ANCHORS) {
-      const placement = anchorPlacement(candidate, ownerGlyph, metrics, anchor)
+    for (const placement of labelPlacements(candidate, ownerGlyph, metrics, routeCorridors)) {
       if (!fixedObstacleFree(placement, candidate, glyphs, routeCorridors, normalizedSafeRect)) continue
 
       const conflicts = admitted.filter((item) => boxesIntersect(placement.box, item.box))

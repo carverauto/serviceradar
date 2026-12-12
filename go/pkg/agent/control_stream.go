@@ -727,6 +727,8 @@ func (p *PushLoop) handleCommand(ctx context.Context, cmd *proto.CommandRequest,
 			p.handleSysmonDebugSpike(cmd, sender)
 		case commandTypePluginRunAction:
 			p.handlePluginRunAction(ctx, cmd, sender)
+		case "addon.record_return":
+			p.handleRecordReturn(ctx, cmd, sender)
 		case commandTypeAddonRunCommand:
 			p.handleAddonRunCommand(ctx, cmd, sender)
 		case commandTypeEndpointInventoryCacheQuery:

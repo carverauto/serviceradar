@@ -1,7 +1,39 @@
-alias ServiceRadarWebNGWeb.CameraLive.RecordingsComponents
 alias ServiceRadarWebNGWeb.Endpoint
 
-# Verified routes read Endpoint configuration; no HTTP server or ServiceRadar app is started.
+defmodule CameraTimelineWorkspaceFixture do
+  @moduledoc false
+  use Phoenix.Component
+
+  alias ServiceRadarWebNG.CameraRecordingEvidence
+  alias ServiceRadarWebNGWeb.CameraLive.RecordingsComponents
+  alias ServiceRadarWebNGWeb.Layouts
+
+  def receipts(coverage, latest_camera) do
+    # Keep the client and its gap clipping in the browser test. Only the provider
+    # reply and the separate camera lookup are synthetic.
+    respond = fn body ->
+      %{"schema" => schema, "blocks" => blocks} = Jason.decode!(body)
+      digest = :sha256 |> :crypto.hash(body) |> Base.encode16(case: :lower)
+      indices = Enum.with_index(blocks, fn _, index -> index end)
+      {:ok, Jason.encode!(%{schema: schema, request_sha256: digest, covered: indices})}
+    end
+
+    window = CameraRecordingEvidence.window(coverage)
+    result = CameraRecordingEvidence.fetch(window, [], nil, request: respond)
+    %{result | latest: MapSet.new([latest_camera.id])}
+  end
+
+  def workspace(assigns) do
+    ~H"""
+    <Layouts.app flash={%{}} current_scope={@scope} current_path={@path}>
+      {RecordingsComponents.recordings(@workspace)}
+    </Layouts.app>
+    """
+
+    # Verified routes read Endpoint configuration; no HTTP server or ServiceRadar app is started.
+  end
+end
+
 Application.put_env(:serviceradar_web_ng, Endpoint,
   server: false,
   secret_key_base: String.duplicate("synthetic-component-key-", 4),
@@ -10,6 +42,7 @@ Application.put_env(:serviceradar_web_ng, Endpoint,
 )
 
 {:ok, _} = Application.ensure_all_started(:phoenix)
+{:ok, _} = Application.ensure_all_started(:gettext)
 {:ok, endpoint} = Endpoint.start_link()
 
 source_id = "11111111-1111-4111-8111-111111111111"
@@ -99,6 +132,15 @@ blocks = [
     reanchored?: false
   }
 ]
+
+blocks =
+  Enum.map(blocks, fn block ->
+    Map.merge(block, %{
+      camera_source_id: source_id,
+      recording_block_id: block.id,
+      descriptor_sha256: :sha256 |> :crypto.hash(block.id) |> Base.encode16(case: :lower)
+    })
+  end)
 
 clip_specs = [
   {"evt-person-1", :person, :smart, "Person", 0.94, frame_1_id, 12, to_us - 180_000_000, :verified, :local_and_archived},
@@ -262,9 +304,23 @@ gaps =
       reason: reason,
       detail_class: detail_class,
       start_us: g_start,
-      end_us: g_end
+      end_us: g_end,
+      effective_end_us: g_end || to_us
     }
   end
+
+coverage = %{
+  from_us: from_us,
+  to_us: to_us,
+  time_basis: "received",
+  time_uncertainty: "unmeasured",
+  scheduled_continuous?: true,
+  continuous_recording_active?: true,
+  buckets: buckets,
+  blocks: blocks,
+  gaps: gaps,
+  reanchors: [%{at_us: from_us + 1_500_000_000, entry_id: "33333333-3333-4333-8333-333333333302"}]
+}
 
 assigns = %{
   __changed__: nil,
@@ -289,18 +345,7 @@ assigns = %{
   timeline_profile_id: "",
   timeline_span: "1h",
   timeline_source: "auto",
-  timeline_coverage: %{
-    from_us: from_us,
-    to_us: to_us,
-    time_basis: "received",
-    time_uncertainty: "unmeasured",
-    scheduled_continuous?: true,
-    continuous_recording_active?: true,
-    buckets: buckets,
-    blocks: blocks,
-    gaps: gaps,
-    reanchors: [%{at_us: from_us + 1_500_000_000, entry_id: "33333333-3333-4333-8333-333333333302"}]
-  },
+  timeline_coverage: coverage,
   archive_playback_available: false,
   timeline_playlist_path: "/api/cameras/#{source_id}/timeline/playlist.m3u8?from=#{from_us}&to=#{to_us}&source=local",
   timeline_play_from_us: from_us + 1_800_000_000,
@@ -349,7 +394,9 @@ assigns = %{
   timeline_selected_clip_id: "evt-person-1",
   gaps_page: 1,
   gaps_per_page: 10,
-  timeline_manage_drawer_open?: false,
+  # The harness mounts the dialog on demand, as a connected LiveView would.
+  timeline_manage_drawer_open?: true,
+  recording_evidence: CameraTimelineWorkspaceFixture.receipts(coverage, Enum.at(switcher_cameras, 1)),
   switcher_cameras: switcher_cameras,
   switcher_search: "",
   switcher_page: 1,
@@ -359,7 +406,10 @@ assigns = %{
   hold_form: hold_form
 }
 
-html = assigns |> RecordingsComponents.recordings() |> Phoenix.HTML.Safe.to_iodata()
+html =
+  %{workspace: assigns, scope: %{user: %{email: "viewer@example.test"}}, path: "/cameras/#{source_id}/recordings"}
+  |> CameraTimelineWorkspaceFixture.workspace()
+  |> Phoenix.HTML.Safe.to_iodata()
 
 File.write!(hd(System.argv()), [
   ~s(<!doctype html><html lang="en" data-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/app.css"><title>Camera timeline workspace</title></head><body class="bg-sr-canvas text-sr-ink antialiased">),

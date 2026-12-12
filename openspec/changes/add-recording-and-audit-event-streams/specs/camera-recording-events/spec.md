@@ -1,11 +1,11 @@
 ## ADDED Requirements
 
 ### Requirement: Block lifecycle events
-Core SHALL publish one `block.cataloged` message on `camera.recording.blocks.v1` for every sealed recording catalog entry, and one `block.archive_verified` message when an entry's archive copy becomes verified. Each message MUST carry the catalog entry identity, camera source and stream profile, run and clock epoch, timeline bounds, time basis and uncertainty, `contiguous_with_previous`, fragment count, media bytes, and the frozen `init_sha256` and `descriptor_sha256` (or `receipt_sha256` for archive verification). Messages MUST NOT contain media bytes, credentials, bucket names, endpoints or object keys.
+When recording capture is enabled, Core SHALL capture a `block.cataloged` event when a non-quarantined sealed block enters the catalog and a `block.archive_verified` event when its archive state becomes verified. Core MUST publish the events on `camera.recording.blocks.v1` with a stable message ID across publication retries. Each event MUST preserve the camera, stream, block and descriptor digest needed for correlation, follow the [recording block event contract](../../../../../docs/nvr-runtime.md#recording-block-events), and fit in 4 KiB of serialized JSON. Messages MUST exclude media content, credentials, bucket names, endpoints and object keys.
 
 #### Scenario: Block cataloged
 - **WHEN** a sealed block is cataloged
-- **THEN** exactly one `block.cataloged` message is stored in `CAMERA_RECORDING_EVENTS` whose `descriptor_sha256` equals the catalog row's value
+- **THEN** a `block.cataloged` message is stored in `CAMERA_RECORDING_EVENTS` whose `descriptor_sha256` equals the catalog row's value
 
 #### Scenario: Catalog transaction rolls back
 - **WHEN** the transaction that inserts a catalog row rolls back
@@ -13,10 +13,10 @@ Core SHALL publish one `block.cataloged` message on `camera.recording.blocks.v1`
 
 #### Scenario: Archive verified
 - **WHEN** a catalog entry's `archive_state` becomes `verified`
-- **THEN** a `block.archive_verified` message carries the entry ID and the receipt's `receipt_sha256`, and none of the receipt's object keys
+- **THEN** a `block.archive_verified` message carries the entry ID and the digest of the matching receipt, if present
 
 ### Requirement: Core-owned recording events stream
-Core SHALL create and reconcile `CAMERA_RECORDING_EVENTS` (subjects `camera.recording.>`, file storage, 7-day default `max_age`, finite `max_bytes` from chart values, metadata `serviceradar.owner` `core-elx`) when recording events are enabled, and the render-time JetStream budget MUST count it.
+Core SHALL create and reconcile `CAMERA_RECORDING_EVENTS` (subjects `camera.recording.>`, file storage, 7-day default `max_age`, finite `max_bytes` from chart values, metadata `serviceradar.owner` `core-elx`) when recording events are enabled, independently of EventWriter. The render-time JetStream budget MUST count the stream until it is explicitly decommissioned.
 
 #### Scenario: Fresh install with recording enabled
 - **WHEN** core starts with recording events enabled and the stream is absent
@@ -32,3 +32,24 @@ web-ng SHALL show an "Export evidence bundle" action on accepted holds only when
 #### Scenario: Authorized export
 - **WHEN** a permitted user exports an accepted hold and the provider is connected
 - **THEN** an `evidence_exported` access-audit row exists and the user receives the provider's download link
+
+### Requirement: Receipt status for authorized recordings
+When enabled, web-ng SHALL use a bounded, request-bound provider lookup for the viewer's catalog. The full "Secured by Integrity" badge SHALL require a matching receipt for every block in a nonempty selection. The camera switcher SHALL scope other cameras to the latest available block. A receipt SHALL NOT imply continuous capture, trusted wall time, current media verification or successful retention.
+
+#### Scenario: Latest available block in the camera switcher
+- **WHEN** a newer block has no playable copy or has zero duration
+- **THEN** the switcher checks the newest non-quarantined block with a recording ID, positive duration and a present local copy or verified archive
+- **AND** an invalid identity, invalid descriptor or missing receipt for that block leaves the badge absent even if an older block has a receipt
+
+#### Scenario: Gaps or partial receipts
+- **WHEN** a time range includes gaps or blocks without a confirmed receipt
+- **THEN** the rail excludes gaps and unconfirmed intervals and the holds drawer identifies only matching blocks
+- **AND** a partially covered selection shows the covered count without the full badge
+
+#### Scenario: Disabled, unavailable or stale
+- **WHEN** the feature is disabled, a provider fails or a response belongs to a previous camera or range
+- **THEN** web-ng makes no positive claim from that response and playback and holds remain available
+
+#### Scenario: Drawer in the application shell
+- **WHEN** the viewer opens the catalog or detection zones drawer under fixed navigation
+- **THEN** the title and close control remain visible above the navigation while the contents scroll independently

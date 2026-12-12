@@ -612,3 +612,136 @@ fn invented_million_device_hierarchy_and_one_percent_growth() {
             .glyphs
     );
 }
+
+const GATEWAY: &str = "sr:gateway.example.test";
+const UPSTREAM: &str = "asn:64502";
+const PEER: &str = "asn:64503";
+
+#[test]
+fn reconcile_layer_avoids_drawing_egress_through_internal_devices() {
+    assert_clear_egress(&[UPSTREAM], &[relation(GATEWAY, UPSTREAM)], 1);
+}
+
+#[test]
+fn reconcile_layer_clears_both_gateway_edges_in_a_forest() {
+    assert_clear_egress(
+        &[UPSTREAM, PEER],
+        &[relation(GATEWAY, UPSTREAM), relation(PEER, GATEWAY)],
+        2,
+    );
+}
+
+#[test]
+fn reconcile_layer_clears_the_offset_root_of_an_asymmetric_tree() {
+    assert_clear_egress(
+        &[UPSTREAM, PEER],
+        &[relation(UPSTREAM, GATEWAY), relation(UPSTREAM, PEER)],
+        1,
+    );
+}
+
+#[test]
+fn reconcile_layer_keeps_the_disjoint_allocator_for_blocked_or_shared_egress() {
+    use serviceradar_topology_atlas::{Position, reconcile_layer};
+
+    let node = |id: &str, x, y| {
+        let component = Cell::new(1, x, y).unwrap();
+        let (left, top) = component.origin();
+        Position {
+            id: id.into(),
+            label: id.into(),
+            x: left + component.width() / 2,
+            y: top + component.width() / 2,
+            min_zoom: 0,
+            parent_id: None,
+            component_id: id.into(),
+            component,
+            placement_depth: 4,
+        }
+    };
+    let gateway = node(GATEWAY, 0, 0);
+    let other = node("sr:secondary.example.test", 1, 0);
+    let bottom = node("sr:access.example.test", 0, 1);
+    let shared = [relation(GATEWAY, UPSTREAM), relation(&other.id, UPSTREAM)];
+    let blocked = [relation(GATEWAY, UPSTREAM)];
+    // The other two world quadrants touching the corner gateway cover its external
+    // ring. In the shared case the bottom quadrant is free, so a shortcut exists
+    // for a single gateway and would be observable if incorrectly applied.
+    let shared_base = [gateway.clone(), other.clone()];
+    let blocked_base = [gateway, other, bottom];
+    for (base, links) in [
+        (&shared_base[..], &shared[..]),
+        (&blocked_base[..], &blocked[..]),
+    ] {
+        let place = |links: &[Relation]| {
+            reconcile_layer(base, vec![device(UPSTREAM, 0)], links, &[])
+                .unwrap()
+                .remove(0)
+        };
+        let legacy = place(&[]);
+        let actual = place(links);
+        assert_eq!(actual.component, legacy.component);
+        assert_eq!((actual.x, actual.y), (legacy.x, legacy.y));
+        for occupied in base {
+            let depth = occupied.component.z.min(actual.component.z);
+            assert_ne!(
+                occupied.component.ancestor(depth),
+                actual.component.ancestor(depth)
+            );
+        }
+    }
+}
+
+fn assert_clear_egress(ids: &[&str], links: &[Relation], direct: usize) {
+    use serviceradar_topology_atlas::{Position, reconcile_layer};
+    let component = Cell::new(1, 0, 0).unwrap();
+    let unit = component.width() / 8;
+    let base = |id: &str, x, y| Position {
+        id: id.into(),
+        label: id.into(),
+        x,
+        y,
+        min_zoom: 0,
+        parent_id: None,
+        component_id: "example".into(),
+        component,
+        placement_depth: 4,
+    };
+    for (x, y) in [(14, 5), (5, 14)] {
+        let router = base(GATEWAY, x * unit / 2, y * unit / 2);
+        let place = |nodes: &[Position]| {
+            reconcile_layer(
+                nodes,
+                ids.iter().map(|id| device(id, 1)).collect(),
+                links,
+                &[],
+            )
+            .unwrap()
+        };
+        let first = place(std::slice::from_ref(&router));
+        for target in &first[..direct] {
+            assert!(target.x.abs_diff(router.x) + target.y.abs_diff(router.y) <= 4 * unit);
+            let obstacle = base(
+                "sr:leaf.example.test",
+                (target.x + 2 * router.x) / 3,
+                (target.y + 2 * router.y) / 3,
+            );
+            assert!(component.contains(obstacle.x, obstacle.y));
+            let moved = place(&[router.clone(), obstacle.clone()]);
+            for endpoint in &moved[..direct] {
+                assert!(!component.contains(endpoint.x, endpoint.y));
+                assert_eq!(endpoint.component.z, 3);
+                let dx = f64::from(endpoint.x) - f64::from(router.x);
+                let dy = f64::from(endpoint.y) - f64::from(router.y);
+                let ox = f64::from(obstacle.x) - f64::from(router.x);
+                let oy = f64::from(obstacle.y) - f64::from(router.y);
+                let t = ((ox * dx + oy * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+                let distance = (ox - t * dx).hypot(oy - t * dy);
+                assert!(
+                    distance > f64::from(unit) / 32.0,
+                    "{links:?} crosses LAN at {obstacle:?}"
+                );
+            }
+        }
+    }
+}

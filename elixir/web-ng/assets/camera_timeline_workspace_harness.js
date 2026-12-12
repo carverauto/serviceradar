@@ -1,6 +1,7 @@
 import CameraTimelinePlayer from "./js/hooks/CameraTimelinePlayer"
 import CameraVerticalTimeline from "./js/hooks/CameraVerticalTimeline"
 import DetailsState from "./js/hooks/DetailsState"
+import DialogTopLayer from "./js/hooks/DialogTopLayer"
 
 // Mount shipped timeline hooks onto the rendered production HEEx component and
 // record pushed LiveView events + delegated phx-click dispatches for verification.
@@ -48,7 +49,23 @@ if (playerEl) {
   window.timelinePlayerHook = playerHook
 }
 
-// Mirror LiveView's delegated phx-click dispatch and drive drawer toggle DOM state.
+// Mount the real top-layer hook only when the server would render the drawer.
+const drawer = document.getElementById("camera-timeline-manage-drawer")
+const drawerParent = drawer.parentElement
+drawer.remove()
+const drawerHook = Object.assign(Object.create(DialogTopLayer), {
+  el: drawer,
+  js: () => ({ignoreAttributes: () => {}}),
+  pushEvent: action => {
+    if (action === "close_manage_drawer") closeDrawer()
+  },
+})
+function closeDrawer() {
+  drawerHook.destroyed()
+  drawer.remove()
+}
+
+// Mirror LiveView's delegated phx-click dispatch.
 document.addEventListener("click", event => {
   const target = event.target?.closest?.("[phx-click]")
   if (!target) return
@@ -62,15 +79,10 @@ document.addEventListener("click", event => {
   }
   phxClicks.push({action, id: target.id || null, values})
 
-  const drawer = document.getElementById("camera-timeline-manage-drawer")
-  if (drawer) {
-    if (action === "toggle_manage_drawer") {
-      const opening = drawer.classList.contains("hidden")
-      drawer.classList.toggle("hidden", !opening)
-      drawer.setAttribute("aria-hidden", String(!opening))
-    } else if (action === "close_manage_drawer") {
-      drawer.classList.add("hidden")
-      drawer.setAttribute("aria-hidden", "true")
-    }
+  if (action === "toggle_manage_drawer") {
+    drawerParent.append(drawer)
+    drawerHook.mounted()
+  } else if (action === "close_manage_drawer") {
+    closeDrawer()
   }
 })

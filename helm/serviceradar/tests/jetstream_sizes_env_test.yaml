@@ -23,6 +23,25 @@ set:
       catalog:
         fePasswordSecretName: sr-fe-password
 tests:
+  - it: passes the budgeted recording stream limits to core
+    template: templates/core.yaml
+    set:
+      cameraRecordingEvents.enabled: true
+      cameraRecordingEvents.maxBytes: 32Mi
+      cameraRecordingEvents.replicas: 2
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: SERVICERADAR_CAMERA_RECORDING_EVENTS_ENABLED, value: "true"}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_MAX_BYTES, value: "33554432"}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_REPLICAS, value: "2"}
   - it: renders every EventWriter stream, fallback and the threat-intel size into core
     template: templates/core.yaml
     documentSelector:
@@ -82,13 +101,25 @@ tests:
           content: {name: SERVICERADAR_JS_NOTIFICATIONS_REPLICAS, value: "3"}
       - contains:
           path: spec.template.spec.containers[0].env
+          content: {name: SERVICERADAR_JS_ADDON_RECORDS_MAX_BYTES, value: "67108864"}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: SERVICERADAR_JS_ADDON_RECORDS_REPLICAS, value: "3"}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: SERVICERADAR_JS_ADDON_RETURNS_MAX_BYTES, value: "16777216"}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: SERVICERADAR_JS_ADDON_RETURNS_REPLICAS, value: "3"}
+      - contains:
+          path: spec.template.spec.containers[0].env
           content: {name: SERVICERADAR_JS_METRICS_REPLICAS, value: "3"}
       - contains:
           path: spec.template.spec.containers[0].env
           content: {name: SERVICERADAR_JS_SCAN_RESULTS_REPLICAS, value: "3"}
       - contains:
           path: spec.template.spec.containers[0].env
-          content: {name: SERVICERADAR_JS_TELEMETRY_EDGE_RECORD_V1_BULK_MAX_BYTES, value: "1006632960"}
+          content: {name: SERVICERADAR_JS_TELEMETRY_EDGE_RECORD_V1_BULK_MAX_BYTES, value: "922746880"}
       - contains:
           path: spec.template.spec.containers[0].env
           content: {name: SERVICERADAR_JS_TELEMETRY_EDGE_RECORD_V1_BULK_REPLICAS, value: "3"}
@@ -185,6 +216,18 @@ tests:
       - contains:
           path: spec.template.spec.containers[0].env
           content: {name: SERVICERADAR_JS_NOTIFICATIONS_MAX_BYTES, value: "536870912"}
+
+  - it: renders the requested ADDON_RECORDS replicas into core, not the budget's floor
+    set:
+      core.eventWriter.streams.addon_records.replicas: 1
+    template: templates/core.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: SERVICERADAR_JS_ADDON_RECORDS_REPLICAS, value: "1"}
 
   - it: gives a single-server install the single-server flows size
     set:

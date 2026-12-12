@@ -4,6 +4,7 @@ alias Geolix.Adapter.MMDB2
 alias Oban.Plugins.Cron
 alias ServiceRadar.Automation.Ansible.FileCallbackResponsePolicyProvider
 alias ServiceRadar.Automation.CallbackGrants.RuntimeConfig
+alias ServiceRadar.Edge.AddonRecordsStream
 alias ServiceRadar.EventWriter.Config
 alias ServiceRadar.EventWriter.Processors.AnalyticsSignals
 alias ServiceRadar.Inventory.ExposureDimensionRelay
@@ -622,6 +623,21 @@ root_span_ratio_threshold =
     _ -> 0.85
   end
 
+# ADDON_RECORDS, the core-owned stream of records native add-ons relay (a discard-old buffer
+# the coordinator creates or reconciles at start; its max_age is a fixed 7 days). Unset or
+# blank means 1 GiB / R3; an invalid size or replica count fails boot naming the variable.
+config :serviceradar_core, AddonRecordsStream,
+  max_bytes:
+    StateBucketSizing.bytes_from_env!(
+      "SERVICERADAR_JS_ADDON_RECORDS_MAX_BYTES",
+      AddonRecordsStream.default_max_bytes()
+    ),
+  replicas:
+    StateBucketSizing.replicas_from_env!(
+      "SERVICERADAR_JS_ADDON_RECORDS_REPLICAS",
+      AddonRecordsStream.default_replicas()
+    )
+
 config :serviceradar_core, ExposureDimensionRelay,
   max_bytes:
     StateBucketSizing.bytes_from_env!(
@@ -687,6 +703,35 @@ config :serviceradar_core, RuleBucket,
 config :serviceradar_core,
        ServiceRadar.Analytics.StarRocks,
        ServiceRadar.Analytics.StarRocks.Env.config()
+
+config :serviceradar_core, ServiceRadar.Camera.RecordingEventRelay,
+  enabled:
+    System.get_env(
+      "SERVICERADAR_CAMERA_RECORDING_EVENTS_ENABLED",
+      System.get_env("SERVICERADAR_CAMERA_RECORDING_ENABLED", "false")
+    ) == "true",
+  max_bytes:
+    StateBucketSizing.bytes_from_env!(
+      "SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_MAX_BYTES",
+      67_108_864
+    ),
+  replicas:
+    StateBucketSizing.replicas_from_env!(
+      "SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_REPLICAS",
+      1
+    )
+
+config :serviceradar_core, ServiceRadar.Edge.AddonReturns,
+  max_bytes:
+    StateBucketSizing.bytes_from_env!(
+      "SERVICERADAR_JS_ADDON_RETURNS_MAX_BYTES",
+      67_108_864
+    ),
+  replicas:
+    StateBucketSizing.replicas_from_env!(
+      "SERVICERADAR_JS_ADDON_RETURNS_REPLICAS",
+      3
+    )
 
 # Terminal agent_command pruning (platform.agent_commands has a documented
 # bloat history, so these are incident-response levers).

@@ -29,8 +29,12 @@ var errTestHostUpdaterUnavailable = errors.New("the privileged updater is not av
 
 // TestMain keeps every push loop in this package off the host: add-ons are
 // staged, discovered and recorded under a temporary runtime root, and the
-// privileged updater is never run.
+// privileged updater is never run. A test that starts this binary as an add-on
+// process gets that add-on instead of the tests.
 func TestMain(m *testing.M) {
+	if serveRelayReferenceAddon() {
+		return
+	}
 	os.Exit(runIsolatedFromHost(m))
 }
 

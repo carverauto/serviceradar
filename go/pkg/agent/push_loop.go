@@ -287,6 +287,9 @@ func NewPushLoop(server *Server, gateway *agentgateway.GatewayClient, interval t
 
 		return pluginManager.OpenCameraRelayStream(ctx, spec.PluginAssignmentID, spec)
 	}
+	if server != nil && server.addonManager != nil {
+		cameraRelayManager.digests = server.addonManager
+	}
 	cameraRelayManager.sourceResolver = func(ctx context.Context, resolver cameraRelaySourceResolver) (string, error) {
 		server.mu.RLock()
 		pluginManager := server.pluginManager
@@ -347,7 +350,7 @@ func NewPushLoop(server *Server, gateway *agentgateway.GatewayClient, interval t
 	// server construction, before the push loop exists; hand them the edge
 	// spool target now that it does.
 	if server != nil {
-		bindAddonOtlpRelayEdge(server, pushLoop)
+		bindAddonRelayEdges(server, pushLoop)
 		pushLoop.ensureNetperfService()
 	}
 

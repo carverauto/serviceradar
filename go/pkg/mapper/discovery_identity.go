@@ -26,38 +26,35 @@ func (e *DiscoveryEngine) reconcileIdentity(job *DiscoveryJob) {
 	}
 
 	job.mu.Lock()
-	e.deduplicateDevices(job)
-	e.deduplicateInterfaces(job)
-	job.identityReconciled = true
+	e.reconcileIdentityLocked(job)
 	job.mu.Unlock()
 }
 
-// finalizeJobStatus updates the job status after completion
-func (e *DiscoveryEngine) reconcileIdentityAndPublishInterfaces(job *DiscoveryJob) {
-	if job == nil {
-		return
+func (e *DiscoveryEngine) reconcileIdentityLocked(job *DiscoveryJob) {
+	e.deduplicateDevices(job)
+	e.deduplicateInterfaces(job)
+	job.identityReconciled = true
+}
+
+// Only a successful run can supply a new interface inventory. Keep the
+// partial observations on canceled and failed jobs for result inspection.
+func (job *DiscoveryJob) readyToFinalizeLocked() bool {
+	if job.Status.Status != DiscoveryStatusRunning {
+		return false
 	}
-
-	var interfaces []*DiscoveredInterface
-	jobID := ""
-	jobCtx := context.Background()
-
-	e.reconcileIdentity(job)
-
-	job.mu.Lock()
-	if !job.interfacesPublished && len(job.Results.Interfaces) > 0 {
-		interfaces = append(interfaces, job.Results.Interfaces...)
-		job.interfacesPublished = true
-		jobID = job.ID
-		if job.ctx != nil {
-			jobCtx = job.ctx
+	if job.ctx != nil && job.ctx.Err() != nil {
+		job.markCanceledLocked("Job canceled during discovery")
+		return false
+	}
+	for _, step := range job.Results.Contract.StageTransitions {
+		if step.Status == DiscoveryStageStatusFailed {
+			job.Status.Status = DiscoveryStatusFailed
+			job.Status.Error = step.Message
+			job.Status.Progress = progressCompleted
+			return false
 		}
 	}
-	job.mu.Unlock()
-
-	if len(interfaces) > 0 {
-		e.publishInterfaces(jobCtx, jobID, interfaces)
-	}
+	return true
 }
 
 func recursivePollingModes(discoveryType DiscoveryType) []snmpPollingMode {
@@ -74,15 +71,28 @@ func recursivePollingModes(discoveryType DiscoveryType) []snmpPollingMode {
 }
 
 func (e *DiscoveryEngine) finalizeJobStatus(job *DiscoveryJob) {
-	e.reconcileIdentityAndPublishInterfaces(job)
-
 	job.mu.Lock()
-	defer job.mu.Unlock()
-
-	if job.Status.Status != DiscoveryStatusRunning {
+	if !job.readyToFinalizeLocked() {
+		job.mu.Unlock()
 		return
 	}
-
+	e.reconcileIdentityLocked(job)
+	if !job.interfacesPublished && len(job.Results.Interfaces) > 0 {
+		interfaces := append([]*DiscoveredInterface(nil), job.Results.Interfaces...)
+		job.interfacesPublished = true
+		ctx := job.ctx
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		// The publisher can block. Allow an operator to cancel while it runs.
+		job.mu.Unlock()
+		e.publishInterfaces(ctx, job.ID, interfaces)
+		job.mu.Lock()
+	}
+	defer job.mu.Unlock()
+	if !job.readyToFinalizeLocked() {
+		return
+	}
 	job.Status.Status = DiscoveryStatusCompleted
 	job.Status.Progress = progressCompleted
 

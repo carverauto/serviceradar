@@ -81,7 +81,9 @@ server. The contract is intentionally language-neutral.
 
 ### gRPC services the plugin serves
 
-- `serviceradar.agent.addon.v1.AddonService` (Info / Configure / Health).
+- `serviceradar.agent.addon.v1.AddonService`. See the [`Addon` trait](src/lib.rs)
+  for the methods the SDK exposes to add-ons. The Rust server returns
+  `UNIMPLEMENTED` for `StreamArtifacts`.
 - `grpc.health.v1.Health` reporting `SERVING` for the service named **`plugin`**
   (go-plugin's `GRPCServiceName`); the host pings this before dispensing.
 

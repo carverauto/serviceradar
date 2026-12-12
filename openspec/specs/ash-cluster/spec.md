@@ -50,6 +50,13 @@ The system SHALL support Cluster.Strategy.Epmd for development and bare metal de
 - **THEN** nodes SHALL be discovered via DNS polling
 - **AND** new nodes added to DNS SHALL join the cluster
 
+#### Scenario: Empty DNSPoll responses
+- **GIVEN** a DNSPoll topology has received a nonempty DNS answer
+- **WHEN** its next DNS poll returns no addresses
+- **THEN** discovery SHALL reuse the previous answer for that poll
+- **AND** a second consecutive empty answer SHALL be processed as an empty peer list
+- **AND** any nonempty answer SHALL take effect immediately and reset the empty-poll allowance
+
 ### Requirement: Dynamic Cluster Membership
 The system SHALL support adding and removing nodes without application restart.
 

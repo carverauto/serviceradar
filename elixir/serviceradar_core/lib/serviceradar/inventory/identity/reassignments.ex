@@ -181,7 +181,7 @@ defmodule ServiceRadar.Inventory.Identity.Reassignments do
           )
         end)
 
-        reassign_records(to_move, %{device_uid: to_id}, actor)
+        reassign_records(to_move, %{device_uid: to_id}, actor: actor)
 
       {:error, _} = error ->
         error
@@ -279,7 +279,7 @@ defmodule ServiceRadar.Inventory.Identity.Reassignments do
         Enum.split_with(from_rows, &Map.has_key?(held, {&1.alias_type, &1.alias_value}))
 
       with :ok <- fold_alias_rows(colliding, held, actor) do
-        reassign_records(moving, %{device_id: to_id}, actor)
+        reassign_records(moving, %{device_id: to_id}, actor: actor, notify?: true)
       end
     end
   end
@@ -406,11 +406,11 @@ defmodule ServiceRadar.Inventory.Identity.Reassignments do
 
   # Bulk-reassign an already-loaded list of records (used by the anchor-aware
   # agent reassignment, which must filter records before updating).
-  defp reassign_records([], _attrs, _actor), do: :ok
+  defp reassign_records([], _attrs, _opts), do: :ok
 
-  defp reassign_records(records, attrs, actor) do
+  defp reassign_records(records, attrs, opts) do
     records
-    |> Ash.bulk_update(:reassign_device, attrs, actor: actor)
+    |> Ash.bulk_update(:reassign_device, attrs, opts)
     |> normalize_bulk_result()
   end
 
