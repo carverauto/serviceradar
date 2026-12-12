@@ -17,6 +17,18 @@ Each job's discovery mode is delivered to the agent: SNMP (`snmp`), API (`api`),
 or both (`snmp_api`). For target selection, scoped SNMP credentials, and handling
 credential failures, see [Mapper target credentials](./credentials.md#mapper-target-credentials).
 
+### Polling a Mapper job
+
+The gRPC `StartDiscovery` call returns a discovery ID when the Mapper accepts
+the job. The job continues after the call ends. Use that ID with `GetStatus`
+to track the job and with `GetDiscoveryResults` to retrieve its results.
+
+If a queued job is canceled, its canceled result is available immediately.
+For a running job, the status reports cancellation immediately, but the
+results call reports that the job is still active until outstanding work
+finishes. Retry the results call to retrieve the canceled job's partial
+observations.
+
 ## Discovery Types
 
 - **Mapper SNMP Discovery** – populates inventory, interfaces, and topology.

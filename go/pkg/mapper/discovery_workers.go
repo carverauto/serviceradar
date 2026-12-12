@@ -159,8 +159,8 @@ func (e *DiscoveryEngine) feedTargetsToWorkers(job *DiscoveryJob, targetChan cha
 	return false
 }
 
-// checkJobCancellation checks if the job was canceled or the engine is shutting down
-// Returns true if the job was canceled
+// checkPhaseJobCancellation stops phase progression when the job context ends
+// or the engine shuts down.
 func (e *DiscoveryEngine) checkPhaseJobCancellation(job *DiscoveryJob, phaseName string) bool {
 	select {
 	case <-job.ctx.Done():

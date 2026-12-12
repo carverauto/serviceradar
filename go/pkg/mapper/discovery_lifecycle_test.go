@@ -3,6 +3,7 @@ package mapper
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -99,6 +100,29 @@ func TestLifecycleFailedStageIsTerminal(t *testing.T) {
 	}
 }
 
+func TestLifecycleInvalidTargetsFailBeforeFinalization(t *testing.T) {
+	engine := exampleEngine()
+	id, err := engine.StartDiscovery(t.Context(), &DiscoveryParams{
+		Type: DiscoveryTypeBasic, Mode: "api_only", Seeds: []string{"192.0.2.0/99"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	drainExample(t, engine)
+	result, err := engine.GetDiscoveryResults(t.Context(), id, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Status.Status != DiscoveryStatusFailed || result.Status.EndTime.IsZero() {
+		t.Fatalf("invalid target job did not end in failure: %v", result.Status)
+	}
+	for _, transition := range result.Contract.StageTransitions {
+		if transition.Stage == DiscoveryStageFinalize {
+			t.Fatalf("invalid target job entered finalization: %+v", transition)
+		}
+	}
+}
+
 func TestLifecycleLateProgressIsIgnored(t *testing.T) {
 	engine, id := queuedExample(t)
 	job := engine.activeJobs[id]
@@ -143,12 +167,13 @@ func TestLifecycleDrainTimedOutPhase(t *testing.T) {
 }
 
 type lifecycleProbe struct {
+	once    sync.Once
 	started chan struct{}
 	release chan struct{}
 }
 
 func (p *lifecycleProbe) Probe(ctx context.Context, _ string) error {
-	close(p.started)
+	p.once.Do(func() { close(p.started) })
 	<-ctx.Done()
 	<-p.release
 	return ctx.Err()
@@ -223,29 +248,107 @@ func TestLifecycleGRPCJobOutlivesAcceptedRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	job := engine.activeJobs[response.DiscoveryId]
-	if job == nil || job.ctx.Err() != nil {
-		t.Fatal("accepted job lost when the RPC ended")
+	if !response.Success || response.DiscoveryId == "" {
+		t.Fatalf("discovery was not accepted: %v", response)
 	}
 	if _, err := service.StartDiscovery(ctx, request); !errors.Is(err, context.Canceled) {
 		t.Fatalf("already-canceled request: %v", err)
 	}
-	if err := engine.CancelDiscovery(t.Context(), response.DiscoveryId); err != nil || !errors.Is(job.ctx.Err(), context.Canceled) {
-		t.Fatalf("explicit cancellation did not reach job: %v", err)
+	// Use the offline discovery mode before the worker consumes the request.
+	engine.activeJobs[response.DiscoveryId].Params.Mode = "api_only"
+	drainExample(t, engine)
+	result, err := service.GetDiscoveryResults(t.Context(), &proto.ResultsRequest{
+		DiscoveryId: response.DiscoveryId,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.DiscoveryId != response.DiscoveryId || result.Status != proto.DiscoveryStatus_COMPLETED {
+		t.Fatalf("accepted job did not complete after its RPC ended: %v", result)
 	}
 }
 
 func TestLifecycleClaimAtMostOnce(t *testing.T) {
-	engine, id := queuedExample(t)
-	job := engine.activeJobs[id]
-	if !engine.claimJob(job) || engine.claimJob(job) {
-		t.Fatal("expected exactly one successful claim")
-	}
-	if err := engine.CancelDiscovery(t.Context(), id); err != nil {
-		t.Fatal(err)
-	}
-	engine.finishJob(job)
-	if engine.claimJob(job) {
-		t.Fatal("reclaimed retired job")
+	synctest.Test(t, func(t *testing.T) {
+		engine, id := queuedExample(t)
+		job := engine.activeJobs[id]
+		job.Params.Mode = "snmp_only"
+		probe := &lifecycleProbe{started: make(chan struct{}), release: make(chan struct{})}
+		engine.hostProber = probe
+		engine.wg.Add(1)
+		go engine.worker(t.Context(), 0)
+		<-probe.started
+
+		// Deliver the same entry to another worker while the first owns it.
+		engine.jobChan <- job
+		close(engine.jobChan)
+		engine.wg.Add(1)
+		go engine.worker(t.Context(), 1)
+		synctest.Wait()
+		if err := engine.CancelDiscovery(t.Context(), id); err != nil {
+			t.Error(err)
+		}
+		close(probe.release)
+		engine.wg.Wait()
+
+		result, err := engine.GetDiscoveryResults(t.Context(), id, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result.Contract.ProbeSummary.Attempts != 1 || result.Status.Status != DiscoverStatusCanceled {
+			t.Fatalf("duplicate queue entry changed the result: %v, probes %+v", result.Status, result.Contract.ProbeSummary)
+		}
+	})
+}
+
+type recordingLifecycleProbe struct {
+	targets []string
+}
+
+func (p *recordingLifecycleProbe) Probe(_ context.Context, target string) error {
+	p.targets = append(p.targets, target)
+	return nil
+}
+
+func (*recordingLifecycleProbe) Close() error { return nil }
+
+func TestLifecycleScopedRecursiveDiscovery(t *testing.T) {
+	const seed, neighbor = "192.0.2.10", "192.0.2.11"
+	for _, enabled := range []string{"true", "false"} {
+		t.Run("recursion="+enabled, func(t *testing.T) {
+			engine := exampleEngine()
+			probe := &recordingLifecycleProbe{}
+			engine.hostProber = probe
+			id, err := engine.StartDiscovery(t.Context(), &DiscoveryParams{
+				Type: DiscoveryTypeTopology, Mode: "snmp_only", Seeds: []string{seed},
+				// An unsupported SNMP version stops each target before dialing.
+				Credentials: &SNMPCredentials{}, Concurrency: 1,
+				AgentID: "example-agent", GatewayID: "example-gateway",
+				Options: map[string]string{"recursive_snmp_targets_enabled": enabled},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			engine.activeJobs[id].Results.TopologyLinks = []*TopologyLink{
+				{Protocol: "LLDP", NeighborMgmtAddr: neighbor, Metadata: map[string]string{"source": "lldp"}},
+				{Protocol: "LLDP", NeighborMgmtAddr: seed, Metadata: map[string]string{"source": "lldp"}},
+			}
+			drainExample(t, engine)
+			result, err := engine.GetDiscoveryResults(t.Context(), id, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.Status.Status != DiscoveryStatusCompleted ||
+				result.Contract.AgentID != "example-agent" || result.Contract.GatewayID != "example-gateway" {
+				t.Fatalf("unexpected result status or scope: %v, %q/%q", result.Status, result.Contract.AgentID, result.Contract.GatewayID)
+			}
+			want := []string{seed, seed}
+			if enabled == "true" {
+				want = append(want, neighbor)
+			}
+			if !slices.Equal(probe.targets, want) {
+				t.Fatalf("polled %v, want %v", probe.targets, want)
+			}
+		})
 	}
 }
