@@ -42,17 +42,16 @@ client and the producer, as with `StreamMetricFeed`.
   in-memory work under the hub and feed locks. It never waits for queue space, transport, or an
   add-on ack. When the queue is full, drops are counted against their stream and queued as
   `GAP` entries as space opens, before that stream's next entry can enter the queue. The
-  pending queue-loss map and the reconnect-loss map can each track up to 256 streams. Each
-  map has a feed-wide overflow count for additional streams. Its next `GAP` carries that
-  count with empty stream identifiers.
+  pending queue-loss map and the reconnect-loss map each apply the stream limit independently.
 - **Reconnect ordering.** A handoff to the SDK transport can precede a failed gRPC send.
-  On reconnect under the same subscription, the agent sends reconnect `GAP` entries first, then the ordinary entries already
-  batched but never handed to the SDK, preserving their order and stream identifiers.
+  On reconnect under the same subscription, the agent sends reconnect `GAP` entries first,
+  then the ordinary entries already batched but never handed to the SDK, preserving their
+  order and stream identifiers.
   This retained batch holds at most 256 entries separately from the 4,096-entry queue.
   Any ack that advances the watermark counts as progress for reconnect backoff.
 - **Gap counts.** See `MEDIA_DIGEST_ENTRY_KIND_GAP` in the
   [add-on protobuf contract](../../../proto/agent/addon/v1/addon.proto) for interpretation and
-  subscription limits.
+  reporting limits.
 - **Session boundaries.** `SESSION_START` and `SESSION_STOP` mark relay sessions whose camera
   source opened. A session whose source never opened carried no media, so it has no entries.
 - **Subscription.** An add-on subscribes only when its running process advertises
