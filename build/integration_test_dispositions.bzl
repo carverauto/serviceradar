@@ -157,6 +157,7 @@ ASYNC_INTEGRATION_SRCS = [
     "test/serviceradar/network_discovery/bmp_sessions_projector_db_test.exs",
     "test/serviceradar/network_discovery/mapper_device_creation_test.exs",
     "test/serviceradar/network_discovery/topology_graph/telemetry_metrics_test.exs",
+    "test/serviceradar/network_discovery/world_bindings_test.exs",
     "test/serviceradar/notifications/action_redemption_test.exs",
     "test/serviceradar/notifications/delivery_retention_test.exs",
     "test/serviceradar/notifications/dispatcher_delivery_test.exs",
