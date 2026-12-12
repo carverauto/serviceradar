@@ -721,6 +721,18 @@ config :serviceradar_core, ServiceRadar.Camera.RecordingEventRelay,
       1
     )
 
+config :serviceradar_core, ServiceRadar.Edge.AddonReturns,
+  max_bytes:
+    StateBucketSizing.bytes_from_env!(
+      "SERVICERADAR_JS_ADDON_RETURNS_MAX_BYTES",
+      67_108_864
+    ),
+  replicas:
+    StateBucketSizing.replicas_from_env!(
+      "SERVICERADAR_JS_ADDON_RETURNS_REPLICAS",
+      3
+    )
+
 # Terminal agent_command pruning (platform.agent_commands has a documented
 # bloat history, so these are incident-response levers).
 config :serviceradar_core, ServiceRadar.Edge.AgentCommandCleanupWorker,

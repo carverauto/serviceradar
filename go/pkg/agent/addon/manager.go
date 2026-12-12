@@ -385,6 +385,8 @@ type runner struct {
 	circuitUntil  time.Time
 	healthySince  time.Time
 	commandClient coreaddon.CommandClient
+	returnClient  coreaddon.RecordReturnClient
+	returning     bool
 	// metricFeed is the source-aware local metric feed opened by a metric-feed:v1
 	// add-on, or nil when no subscribed feed is active. Guarded by mu.
 	metricFeed *metricFeedLifecycle
@@ -647,6 +649,16 @@ func (r *runner) runOnce(ctx context.Context) error {
 
 	spec = r.setRunning(pid, version, capabilities, advertised)
 	r.setCommandClient(ac)
+	if client, ok := ac.(coreaddon.RecordReturnClient); ok {
+		r.mu.Lock()
+		r.returnClient = client
+		r.mu.Unlock()
+		defer func() {
+			r.mu.Lock()
+			r.returnClient = nil
+			r.mu.Unlock()
+		}()
+	}
 	defer r.clearCommandClient(ac)
 
 	telemetryCtx, telemetryCancel := context.WithCancel(ctx)

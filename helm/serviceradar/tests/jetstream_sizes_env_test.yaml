@@ -107,13 +107,19 @@ tests:
           content: {name: SERVICERADAR_JS_ADDON_RECORDS_REPLICAS, value: "3"}
       - contains:
           path: spec.template.spec.containers[0].env
+          content: {name: SERVICERADAR_JS_ADDON_RETURNS_MAX_BYTES, value: "16777216"}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: SERVICERADAR_JS_ADDON_RETURNS_REPLICAS, value: "3"}
+      - contains:
+          path: spec.template.spec.containers[0].env
           content: {name: SERVICERADAR_JS_METRICS_REPLICAS, value: "3"}
       - contains:
           path: spec.template.spec.containers[0].env
           content: {name: SERVICERADAR_JS_SCAN_RESULTS_REPLICAS, value: "3"}
       - contains:
           path: spec.template.spec.containers[0].env
-          content: {name: SERVICERADAR_JS_TELEMETRY_EDGE_RECORD_V1_BULK_MAX_BYTES, value: "939524096"}
+          content: {name: SERVICERADAR_JS_TELEMETRY_EDGE_RECORD_V1_BULK_MAX_BYTES, value: "922746880"}
       - contains:
           path: spec.template.spec.containers[0].env
           content: {name: SERVICERADAR_JS_TELEMETRY_EDGE_RECORD_V1_BULK_REPLICAS, value: "3"}

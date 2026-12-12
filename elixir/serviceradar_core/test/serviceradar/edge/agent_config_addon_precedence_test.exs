@@ -228,7 +228,7 @@ defmodule ServiceRadar.Edge.AgentConfigAddonPrecedenceTest do
     end)
   end
 
-  test "a package's manifest stands in for an empty approval, except for record-relay:v1" do
+  test "a package's manifest stands in for an empty approval, except for record relay and returns" do
     profile = %{os: "linux", arch: "amd64", version: "1.5.0", capabilities: []}
 
     unapproved =
@@ -237,7 +237,7 @@ defmodule ServiceRadar.Edge.AgentConfigAddonPrecedenceTest do
         addon_id: "ref-addon",
         version: "1.4.0",
         supervision: :agent_sidecar,
-        capabilities: ["record-relay:v1", "otlp-relay:v1", "record-relay:v1"]
+        capabilities: ["record-relay:v1", "otlp-relay:v1", "record-return:v1"]
       )
 
     approved =

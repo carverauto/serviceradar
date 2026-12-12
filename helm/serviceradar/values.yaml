@@ -845,6 +845,7 @@ core:
       exposure_transitions: {}
       exposure_dimensions: {}
       addon_records: {}
+      addon_returns: {}
       flows: {}
       ARANCINI_CAUSAL: {}
   # Core's threat-intel raw payload object store (OBJ_serviceradar_threat_intel,

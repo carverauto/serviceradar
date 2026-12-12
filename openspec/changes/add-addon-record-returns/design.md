@@ -62,3 +62,18 @@ unrestricted as they are for every subject. Edge leaf credentials are outside th
   do for any input they trust.
 - **Return latency depends on the control channel.** Returns are meant for acknowledgements and
   small exchanges, not bulk data; the 64 KiB cap reflects that.
+
+### D5. Delivery and resource limits
+
+The coordinator pulls up to 32 messages per request and holds at most 128
+unconfirmed messages across all instances. It processes one head per instance
+and sends progress acknowledgments while waiting. Offline heads retry every
+five seconds. A full window pauses new pulls across instances. Stream age and
+byte limits bound retention even during an outage.
+
+The publisher supplies a stable `Nats-Msg-Id` as the return ID. Core sends
+`addon.record_return` with base64 payload bytes only on the live control
+channel. The command audit row contains routing metadata. Only successful
+command completion acknowledges JetStream. The agent requires explicit
+approval and advertisement of both relay and return capabilities, and waits
+up to eight seconds for the matching ID before releasing its slot.
