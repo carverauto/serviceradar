@@ -33,6 +33,38 @@ defmodule ServiceRadarWebNG.Topology.WorldFlowTest do
     assert reversed.reverse.packets_per_second == 0
   end
 
+  test "a directional total stands alone and never adds packet classes or the opposite endpoint" do
+    link = relation("total", "edge")
+    request = WorldFlow.request([link], @now, @settings)
+    classes = packets(link.source_id, "out", [10, 20, 30])
+    other = rate(link.target_id, "in", "packets", 500)
+    total = rate(link.source_id, "out", "packets", 72)
+    reverse = rate(link.source_id, "in", "packets", 11)
+
+    edge = fn rows ->
+      [edge] = summary([link], [%{id: "edge", count: 1}], rows, request).edges
+      edge
+    end
+
+    measured = edge.([total, other, reverse | classes])
+    assert measured.forward.packets_per_second == 72
+    assert measured.forward.observed_packets_per_second == 72
+    assert measured.forward.status == :measured
+    assert measured.reverse.packets_per_second == 11
+    assert measured.reverse.animate
+
+    zero = edge.([%{total | "rate" => 0} | classes])
+    assert zero.forward.packets_per_second == 0
+    refute zero.forward.animate
+
+    stale = edge.([%{total | "observed_at" => DateTime.shift(@now, minute: -3)} | classes])
+    assert stale.forward.packets_per_second == 60
+
+    ambiguous = edge.([%{total | "status" => "ambiguous"}, other | classes])
+    assert ambiguous.forward.status == :unknown
+    refute ambiguous.forward.animate
+  end
+
   test "bundle membership and wholly unselected edges never extrapolate sampled traffic" do
     first = relation("first", "bundle")
     second = relation("second", "bundle")

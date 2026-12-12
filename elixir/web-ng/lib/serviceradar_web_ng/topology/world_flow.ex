@@ -81,7 +81,7 @@ defmodule ServiceRadarWebNG.Topology.WorldFlow do
 
   defp directional_rates(source, target, rates, request) do
     %{
-      packets: choose(source, target, rates, @packet_families, request),
+      packets: choose(source, target, rates, :packets, request),
       octets: choose(source, target, rates, ["octets"], request)
     }
   end
@@ -97,6 +97,14 @@ defmodule ServiceRadarWebNG.Topology.WorldFlow do
   end
 
   defp endpoint(nil, _direction, _rates, _families, _request), do: :unknown
+
+  # A directional total already includes every packet class.
+  defp endpoint(pair, direction, rates, :packets, request) do
+    case endpoint(pair, direction, rates, ["packets"], request) do
+      :unknown -> endpoint(pair, direction, rates, @packet_families, request)
+      result -> result
+    end
+  end
 
   defp endpoint({id, index}, direction, rates, families, request) do
     rows = Enum.map(families, &Map.get(rates, {id, index, direction, &1}))

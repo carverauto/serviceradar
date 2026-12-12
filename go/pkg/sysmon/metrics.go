@@ -120,6 +120,9 @@ type NetworkMetric struct {
 	// Interface is the network interface name.
 	Interface string `json:"interface"`
 
+	// IfIndex is the kernel interface index, or zero when unresolved.
+	IfIndex int32 `json:"if_index,omitempty"`
+
 	// BytesSent is the total bytes transmitted.
 	BytesSent uint64 `json:"bytes_sent"`
 
