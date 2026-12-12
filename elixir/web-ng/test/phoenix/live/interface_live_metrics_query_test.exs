@@ -6,6 +6,29 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.MetricsQueryTest do
   @moduletag :unit
   @moduletag :db_free
 
+  test "agent charts select only the requested host counters at the exact interface" do
+    query =
+      MetricsQuery.build_counter_query(
+        "node-a",
+        38,
+        ["ifHCInOctets", "ifInOctets", "network.packets_sent", "ifInErrors"],
+        :sysmon,
+        time_range: "last_1h"
+      )
+
+    assert query =~ ~s(in:timeseries_metrics metric_type:sysmon.network device_id:"node-a" if_index:38 )
+    assert query =~ ~s(metric_name:["network.bytes_recv","network.packets_sent"])
+    assert query =~ "time:last_1h bucket:15s agg:rate series:metric_name"
+    refute query =~ "ifInErrors"
+    refute query =~ "Ucast"
+  end
+
+  test "a host defaults to bytes, but a binding to unavailable fields never requests every counter" do
+    defaults = MetricsQuery.build_counter_query("node-d", 41, [], :sysmon)
+    assert defaults =~ ~s(metric_name:["network.bytes_recv","network.bytes_sent"])
+    assert is_nil(MetricsQuery.build_counter_query("node-d", 41, ["ifInUcastPkts"], :sysmon))
+  end
+
   test "sizes the bucket to the window so a chart is not sent points it cannot draw" do
     query =
       MetricsQuery.build_snmp_counter_query("device-1", 7, [

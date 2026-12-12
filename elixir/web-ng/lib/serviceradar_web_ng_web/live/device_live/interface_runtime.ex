@@ -265,9 +265,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceRuntime do
     assign(socket, :network_interfaces, interfaces)
   end
 
-  defp metrics_saved_message([{_uid, true}], _count), do: "SNMP collection enabled for this interface"
+  defp metrics_saved_message([{_uid, true}], _count), do: "Interface metrics enabled"
 
-  defp metrics_saved_message([{_uid, false}], _count), do: "SNMP collection disabled for this interface"
+  defp metrics_saved_message([{_uid, false}], _count), do: "Interface metrics disabled"
 
   defp metrics_saved_message(_rows, count), do: "#{count} interface metric change(s) saved"
 
@@ -287,7 +287,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceRuntime do
 
       socket
       |> reload_settings_and_metrics(srql_module)
-      |> put_flash(:info, "#{count} favorited interface(s) enabled for SNMP collection")
+      |> put_flash(:info, "#{count} favorited interface(s) enabled for metrics")
     end
   end
 

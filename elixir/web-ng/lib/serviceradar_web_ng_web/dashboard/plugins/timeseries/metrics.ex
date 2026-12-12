@@ -44,6 +44,9 @@ defmodule ServiceRadarWebNGWeb.Dashboard.Plugins.Timeseries.Metrics do
       rate_mode == :rate and traffic_series?(series) ->
         :bytes_per_sec
 
+      rate_mode == :rate and series in ["network.packets_recv", "network.packets_sent"] ->
+        :count_per_sec
+
       explicit_unit != nil ->
         explicit_unit
 
@@ -106,7 +109,7 @@ defmodule ServiceRadarWebNGWeb.Dashboard.Plugins.Timeseries.Metrics do
   def humanize_series_name(name), do: name
 
   def traffic_series?(name) when is_binary(name) do
-    series_base_name(name) in ["ifInOctets", "ifOutOctets", "ifHCInOctets", "ifHCOutOctets"]
+    series_base_name(name) in ~w(ifInOctets ifOutOctets ifHCInOctets ifHCOutOctets network.bytes_recv network.bytes_sent)
   end
 
   def traffic_series?(_), do: false
@@ -123,6 +126,10 @@ defmodule ServiceRadarWebNGWeb.Dashboard.Plugins.Timeseries.Metrics do
   def utilization_badge_variant(pct) when pct >= 50, do: "info"
   def utilization_badge_variant(_), do: "success"
 
+  defp humanize_base_series_name("network.bytes_recv"), do: "Inbound Traffic"
+  defp humanize_base_series_name("network.bytes_sent"), do: "Outbound Traffic"
+  defp humanize_base_series_name("network.packets_recv"), do: "Inbound Packets"
+  defp humanize_base_series_name("network.packets_sent"), do: "Outbound Packets"
   defp humanize_base_series_name("ifInOctets"), do: "Inbound Traffic"
   defp humanize_base_series_name("ifOutOctets"), do: "Outbound Traffic"
   defp humanize_base_series_name("ifInErrors"), do: "Inbound Errors"

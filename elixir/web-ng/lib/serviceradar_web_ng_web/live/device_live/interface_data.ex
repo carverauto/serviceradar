@@ -372,6 +372,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
         selected = Map.get(iface, "metrics_selected") || []
 
         %{
+          source: MetricsQuery.source(iface),
+          hidden: Map.get(iface, "metrics_enabled") == false,
           if_index: Map.get(iface, "if_index"),
           name:
             Map.get(iface, "if_name") || Map.get(iface, "if_descr") ||
@@ -389,7 +391,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
         error: nil,
         favorited_count: total_favorited,
         action: nil,
-        message: "No interface metrics available. Favorited interfaces may not have SNMP indices."
+        message: "No interface metrics available. Check that the favorited interfaces have an interface index."
       }
     else
       {all_panels, errors} =
@@ -416,6 +418,26 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
             action: nil
           }
 
+        Enum.all?(favorited_interfaces, &(&1.source == :sysmon and &1.hidden)) ->
+          %{
+            has_favorited: true,
+            panels: [],
+            error: nil,
+            favorited_count: total_favorited,
+            action: :sysmon,
+            message: "Sysmon charts are hidden. Select counters on a favorite interface to show its rates."
+          }
+
+        Enum.any?(favorited_interfaces, &(&1.source == :sysmon and not &1.hidden)) ->
+          %{
+            has_favorited: true,
+            panels: [],
+            error: nil,
+            favorited_count: total_favorited,
+            action: :sysmon,
+            message: "No samples yet. Check that the agent is reporting Sysmon network counters for these interfaces."
+          }
+
         MapSet.size(enabled_favorited) == 0 ->
           %{
             has_favorited: total_favorited > 0,
@@ -439,6 +461,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
     end
   end
 
+  defp query_interface_metrics(_srql_module, _device_uid, %{source: :sysmon, hidden: true}, _scope, panels, errs),
+    do: {panels, errs}
+
   defp query_interface_metrics(srql_module, device_uid, fav_iface, scope, panels_acc, errs) do
     case query_interface_metric_panels(srql_module, device_uid, fav_iface, scope, []) do
       {:ok, panels} -> {panels_acc ++ panels, errs}
@@ -450,6 +475,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
   defp query_interface_metric_panels(srql_module, device_uid, fav_iface, scope, opts) do
     %{
       if_index: if_index,
+      source: source,
       name: iface_name,
       max_speed_bytes_per_sec: _max_speed,
       reference_lines: reference_lines,
@@ -457,8 +483,14 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
     } = normalize_metric_interface(fav_iface)
 
     query_opts = Keyword.take(opts, [:time_range, :bucket, :limit])
-    query = MetricsQuery.build_snmp_counter_query(device_uid, if_index, metrics_selected, query_opts)
+    query = MetricsQuery.build_counter_query(device_uid, if_index, metrics_selected, source, query_opts)
 
+    fetch_metric_panels(srql_module, query, scope, iface_name, if_index, reference_lines)
+  end
+
+  defp fetch_metric_panels(_, nil, _, _, _, _), do: {:empty, nil}
+
+  defp fetch_metric_panels(srql_module, query, scope, iface_name, if_index, reference_lines) do
     case srql_module.query(query, %{scope: scope}) do
       {:ok, %{"results" => results} = response} when is_list(results) and results != [] ->
         interface_panels = build_interface_panels(response, iface_name, if_index, reference_lines)
@@ -478,6 +510,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
   defp normalize_metric_interface(%{if_index: _if_index} = iface) do
     Map.merge(
       %{
+        source: :snmp,
         name: "Interface #{iface.if_index}",
         max_speed_bytes_per_sec: nil,
         reference_lines: [],
@@ -494,6 +527,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
 
     %{
       if_index: if_index,
+      source: MetricsQuery.source(iface),
       name: Map.get(iface, "if_name") || Map.get(iface, "if_descr") || "Interface #{if_index}",
       max_speed_bytes_per_sec: if_speed_bytes_per_sec,
       reference_lines: interface_reference_lines(iface, if_speed_bytes_per_sec),
@@ -504,6 +538,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
   defp normalize_metric_interface(if_index) when is_integer(if_index) do
     %{
       if_index: if_index,
+      source: :snmp,
       name: "Interface #{if_index}",
       max_speed_bytes_per_sec: nil,
       reference_lines: [],

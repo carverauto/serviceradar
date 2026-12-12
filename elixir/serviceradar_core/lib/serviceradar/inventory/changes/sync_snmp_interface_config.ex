@@ -9,6 +9,7 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
   alias ServiceRadar.AgentConfig.ConfigServer
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.Interface
+  alias ServiceRadar.Inventory.InterfaceMetrics
   alias ServiceRadar.Inventory.InterfaceSettings
   alias ServiceRadar.SNMPProfiles.CredentialResolver
   alias ServiceRadar.SNMPProfiles.ProtocolFormatter
@@ -42,37 +43,37 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
   defp sync(%InterfaceSettings{} = settings, skip_invalidation?) do
     actor = SystemActor.system(:snmp_interface_config_sync)
     opts = [actor: actor]
-    selected = normalize_selected(settings.metrics_selected, settings.metrics_enabled)
 
-    result =
-      if selected == [] do
-        cleanup_target(settings, opts)
-      else
-        with {:ok, interface} <- load_interface(settings, opts),
-             {:ok, profile} <- load_polling_profile(settings, opts),
-             {:ok, target} <- get_or_create_target(settings, interface, profile, opts) do
-          sync_target_oids(settings, interface, target, opts)
-          prune_empty_target(target, opts)
-        else
-          {:error, reason} ->
-            Logger.warning(
-              "SNMP interface config sync skipped for #{settings.device_id}/#{settings.interface_uid}: #{inspect(reason)}"
-            )
-
-            {:error, reason}
-        end
-      end
-
-    if match?({:error, _}, result) or skip_invalidation? do
-      :ok
+    with {:ok, interface} <- load_interface(settings, opts),
+         false <- InterfaceMetrics.sysmon?(interface),
+         :ok <- sync_polling(settings, interface, opts) do
+      if !skip_invalidation?, do: ConfigServer.invalidate(:snmp, {:device, settings.device_id})
     else
-      ConfigServer.invalidate(:snmp, {:device, settings.device_id})
-      :ok
+      true ->
+        # Chart choices for host counters must never create or prune SNMP targets.
+        :ok
+
+      {:error, reason} ->
+        Logger.warning(
+          "SNMP interface config sync skipped for #{settings.device_id}/#{settings.interface_uid}: #{inspect(reason)}"
+        )
     end
   rescue
     error ->
       Logger.warning("SNMP interface config sync failed: #{inspect(error)}")
       :ok
+  end
+
+  defp sync_polling(settings, interface, opts) do
+    if normalize_selected(settings.metrics_selected, settings.metrics_enabled) == [] do
+      cleanup_target(settings, interface, opts)
+    else
+      with {:ok, profile} <- load_polling_profile(settings, opts),
+           {:ok, target} <- get_or_create_target(settings, interface, profile, opts) do
+        sync_target_oids(settings, interface, target, opts)
+        prune_empty_target(target, opts)
+      end
+    end
   end
 
   defp load_interface(settings, opts) do
@@ -133,9 +134,8 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
     end
   end
 
-  defp cleanup_target(settings, opts) do
-    with {:ok, interface} <- load_interface(settings, opts),
-         {:ok, profile} <- load_polling_profile(settings, opts),
+  defp cleanup_target(settings, interface, opts) do
+    with {:ok, profile} <- load_polling_profile(settings, opts),
          host when is_binary(host) and host != "" <-
            resolve_target_host(settings, interface, opts),
          {:ok, target} <- find_target(profile.id, host, opts) do

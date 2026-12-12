@@ -10,6 +10,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
   alias ServiceRadar.Inventory.InterfaceSettings
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.Dashboard.Plugins.Timeseries
+  alias ServiceRadarWebNGWeb.Dashboard.Plugins.Timeseries.Metrics
   alias ServiceRadarWebNGWeb.Helpers.InterfaceTypes
   alias ServiceRadarWebNGWeb.InterfaceLive.MetricsPanels
   alias ServiceRadarWebNGWeb.InterfaceLive.MetricsQuery
@@ -39,6 +40,8 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
      socket
      |> assign(:page_title, "Interface Details")
      |> assign(:interface, nil)
+     |> assign(:metric_source, :snmp)
+     |> assign(:available_metrics, [])
      |> assign(:device, nil)
      |> assign(:settings, nil)
      |> assign(:srql, srql)
@@ -73,6 +76,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
     settings = load_interface_settings(scope, device_uid, interface_uid)
 
     # Load metrics for this interface
+    metric_source = MetricsQuery.source(interface)
     metrics = load_interface_metrics(srql_module, device_uid, interface, settings, scope)
     can_view_northbound_history = RBAC.can?(scope, "northbound.actions.view")
     can_update_devices = RBAC.can?(scope, "devices.update")
@@ -125,6 +129,8 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
      |> assign(:device_uid, device_uid)
      |> assign(:interface_uid, interface_uid)
      |> assign(:interface, interface)
+     |> assign(:metric_source, metric_source)
+     |> assign(:available_metrics, MetricsQuery.available_metrics(interface || %{}, metric_source))
      |> assign(:device, device)
      |> assign(:settings, settings)
      |> assign(:egress_form, to_form(egress_form_values(settings), as: :egress))
@@ -182,9 +188,9 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
     interface_uid = socket.assigns.interface_uid
     scope = socket.assigns.current_scope
     current_settings = socket.assigns.settings
-    selected_metrics = settings_list_value(current_settings, :metrics_selected)
+    selected_metrics = selected_metrics(current_settings, socket.assigns.metric_source)
 
-    if metric_name == "Unknown" do
+    if metric_name == "Unknown" or not Enum.any?(socket.assigns.available_metrics, &(metric_raw_name(&1) == metric_name)) do
       {:noreply, socket}
     else
       updated_metrics =
@@ -194,33 +200,11 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
           Enum.uniq([metric_name | selected_metrics])
         end
 
-      updated_metrics = Enum.sort(updated_metrics)
-
-      attrs =
-        if updated_metrics == [] do
-          %{metrics_selected: updated_metrics, metrics_enabled: false}
-        else
-          %{metrics_selected: updated_metrics, metrics_enabled: true}
-        end
+      attrs = %{metrics_selected: Enum.sort(updated_metrics), metrics_enabled: updated_metrics != []}
 
       case upsert_interface_setting(scope, device_uid, interface_uid, attrs) do
         {:ok, updated_settings} ->
-          srql_module =
-            Application.get_env(:serviceradar_web_ng, :srql_module, ServiceRadarWebNG.SRQL)
-
-          metrics =
-            load_interface_metrics(
-              srql_module,
-              device_uid,
-              socket.assigns.interface,
-              updated_settings,
-              scope
-            )
-
-          {:noreply,
-           socket
-           |> assign(:settings, updated_settings)
-           |> assign(:metrics, metrics)}
+          {:noreply, refresh_interface_metrics(socket, updated_settings)}
 
         {:error, _reason} ->
           {:noreply, put_flash(socket, :error, "Failed to update metric selection")}
@@ -263,7 +247,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
   end
 
   def handle_event("open_metric_modal", %{"metric" => metric_name}, socket) do
-    if metric_name == "Unknown" do
+    if metric_name == "Unknown" or socket.assigns.metric_source == :sysmon do
       {:noreply, socket}
     else
       config = metric_threshold_config(socket.assigns.settings, metric_name)
@@ -290,6 +274,9 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
     form = to_form(params, as: :metric)
     {:noreply, assign(socket, :metric_form, form)}
   end
+
+  def handle_event("save_metric_settings", _params, %{assigns: %{metric_source: :sysmon}} = socket),
+    do: {:noreply, socket}
 
   def handle_event("save_metric_settings", %{"metric" => params}, socket) do
     device_uid = socket.assigns.device_uid
@@ -416,7 +403,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
       {:ok, updated_settings} ->
         {:noreply,
          socket
-         |> assign(:settings, updated_settings)
+         |> refresh_interface_metrics(updated_settings)
          |> put_flash(:info, "Chart group deleted")}
 
       {:error, _reason} ->
@@ -435,20 +422,41 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
     metrics = parse_metrics_from_params(params["metrics"])
     updated_groups = update_or_create_group(groups, group_id, group_name, metrics)
 
-    attrs = %{metric_groups: updated_groups}
-
-    case upsert_interface_setting(scope, device_uid, interface_uid, attrs) do
-      {:ok, updated_settings} ->
-        {:noreply,
-         socket
-         |> assign(:settings, updated_settings)
-         |> assign(:group_modal_open, false)
-         |> assign(:group_modal_group, nil)
-         |> put_flash(:info, "Chart group saved")}
+    with {:ok, attrs} <- group_settings(socket.assigns.metric_source, current_settings, updated_groups, metrics),
+         {:ok, updated_settings} <- upsert_interface_setting(scope, device_uid, interface_uid, attrs) do
+      {:noreply,
+       socket
+       |> refresh_interface_metrics(updated_settings)
+       |> assign(:group_modal_open, false)
+       |> assign(:group_modal_group, nil)
+       |> put_flash(:info, "Chart group saved")}
+    else
+      {:error, :invalid_metrics} ->
+        {:noreply, put_flash(socket, :error, "Choose at least one available counter.")}
 
       {:error, _reason} ->
         {:noreply, put_flash(socket, :error, "Failed to save chart group")}
     end
+  end
+
+  defp group_settings(:snmp, _settings, groups, _metrics), do: {:ok, %{metric_groups: groups}}
+
+  defp group_settings(:sysmon, settings, groups, metrics) do
+    if metrics != [] and metrics == MetricsQuery.selected_metrics(metrics, :sysmon) do
+      selected = Enum.uniq(selected_metrics(settings, :sysmon) ++ metrics)
+      {:ok, %{metric_groups: groups, metrics_selected: selected, metrics_enabled: true}}
+    else
+      {:error, :invalid_metrics}
+    end
+  end
+
+  defp refresh_interface_metrics(socket, settings) do
+    srql = Application.get_env(:serviceradar_web_ng, :srql_module, ServiceRadarWebNG.SRQL)
+    %{device_uid: uid, interface: interface, current_scope: scope} = socket.assigns
+
+    socket
+    |> assign(:settings, settings)
+    |> assign(:metrics, load_interface_metrics(srql, uid, interface, settings, scope))
   end
 
   defp parse_metrics_from_params(metrics) when is_map(metrics) do
@@ -802,40 +810,40 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
             <div class="sr-ui-card bg-sr-surface border border-sr-line lg:col-span-2">
               <div class="sr-ui-card-body">
                 <h2 class="sr-ui-card-title text-lg">
-                  <.icon name="hero-chart-bar" class="size-5 text-sr-brand" /> Metrics Collection
+                  <.icon name="hero-chart-bar" class="size-5 text-sr-brand" />
+                  {if @metric_source == :sysmon, do: "Interface Charts", else: "Metrics Collection"}
                 </h2>
                 <div class="divide-y divide-sr-line">
-                  <% selected_metrics = settings_list_value(@settings, :metrics_selected) %>
-                  <% metrics_enabled =
-                    settings_value(@settings, :metrics_enabled) and selected_metrics != [] %>
-                  <% available_metrics = Map.get(@interface, "available_metrics") %>
-                  <div class="py-3">
+                  <% selected_metrics = selected_metrics(@settings, @metric_source) %>
+                  <.sysmon_metrics
+                    :if={@metric_source == :sysmon}
+                    metrics={@available_metrics}
+                    selected={selected_metrics}
+                    can_edit={@can_update_devices}
+                  />
+                  <div :if={@metric_source == :snmp && @available_metrics != []} class="py-3">
                     <div class="flex items-start justify-between gap-4">
-                      <div>
-                        <span class="text-sm font-medium">Metrics Collection</span>
-                        <p class="text-xs text-sr-muted mt-0.5">
-                          Enable collection per metric and configure event/alert settings.
-                        </p>
-                      </div>
-                      <.ui_badge
-                        size="sm"
-                        variant={if(metrics_enabled, do: "success", else: "ghost")}
-                      >
-                        {if metrics_enabled, do: "Enabled", else: "Disabled"}
+                      <p class="text-xs text-sr-muted">
+                        Enable SNMP collection per metric and configure events and alerts.
+                      </p>
+                      <% enabled =
+                        settings_value(@settings, :metrics_enabled) and selected_metrics != [] %>
+                      <.ui_badge size="sm" variant={if(enabled, do: "success", else: "ghost")}>
+                        {if enabled, do: "Enabled", else: "Disabled"}
                       </.ui_badge>
                     </div>
                     <p :if={selected_metrics == []} class="text-xs text-warning mt-2">
                       Select at least one metric to enable collection.
                     </p>
                   </div>
-                  <% normalized_metrics =
-                    if available_metrics, do: Enum.filter(available_metrics, &is_map/1), else: [] %>
-                  <%!-- Available Metrics Section --%>
-                  <div :if={normalized_metrics != []} class="py-3 space-y-3">
+                  <div
+                    :if={@metric_source == :snmp && @available_metrics != []}
+                    class="py-3 space-y-3"
+                  >
                     <h3 class="text-sm font-medium">Available Metrics</h3>
                     <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       <.available_metric_card
-                        :for={metric <- normalized_metrics}
+                        :for={metric <- @available_metrics}
                         metric={metric}
                         enabled={metric_selected?(metric, selected_metrics)}
                         event_enabled={
@@ -847,21 +855,24 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
                       />
                     </div>
                   </div>
-                  <div :if={normalized_metrics == []} class="py-3">
+                  <div :if={@available_metrics == []} class="py-3">
                     <div class="flex items-start gap-2 text-sr-muted">
                       <.icon name="hero-question-mark-circle" class="size-4 mt-0.5" />
                       <div>
                         <span class="text-sm">Available metrics unknown</span>
                         <p class="text-xs mt-0.5">
-                          Metric discovery not yet performed. Run a discovery scan to detect available metrics.
+                          No SNMP counters were reported for this interface. Check SNMP access and run interface discovery.
                         </p>
                       </div>
                     </div>
                   </div>
                   <%!-- Chart Groups Section --%>
                   <% metric_groups = settings_list_value(@settings, :metric_groups) %>
-                  <div class="py-3 space-y-3 border-t border-sr-line">
-                    <div class="flex items-center justify-between">
+                  <div
+                    :if={@available_metrics != [] || metric_groups != []}
+                    class="py-3 space-y-3 border-t border-sr-line"
+                  >
+                    <div class="flex flex-wrap items-center justify-between gap-2">
                       <div>
                         <h3 class="text-sm font-medium">Composite Charts</h3>
                         <p class="text-xs text-sr-muted">
@@ -873,6 +884,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
                         size="xs"
                         variant="primary"
                         phx-click="open_group_modal"
+                        disabled={not @can_update_devices or @available_metrics == []}
                       >
                         <.icon name="hero-plus-mini" class="size-3" /> New Group
                       </.ui_button>
@@ -881,7 +893,8 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
                       <.chart_group_card
                         :for={group <- metric_groups}
                         group={group}
-                        available_metrics={normalized_metrics}
+                        can_edit={@can_update_devices}
+                        available_metrics={@available_metrics}
                       />
                     </div>
                     <div :if={metric_groups == []} class="text-xs text-sr-muted">
@@ -904,8 +917,8 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
             :if={@group_modal_open}
             form={@group_form}
             group={@group_modal_group}
-            available_metrics={Map.get(@interface, "available_metrics") || []}
-            selected_metrics={settings_list_value(@settings, :metrics_selected)}
+            available_metrics={@available_metrics}
+            selected_metrics={selected_metrics(@settings, @metric_source)}
           />
         </div>
 
@@ -948,6 +961,54 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
       >
         {format_value(@value)}
       </span>
+    </div>
+    """
+  end
+
+  attr :metrics, :list, required: true
+  attr :selected, :list, required: true
+  attr :can_edit, :boolean, required: true
+
+  defp sysmon_metrics(assigns) do
+    ~H"""
+    <div id="sysmon-interface-metrics" class="space-y-3 py-3">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <span class="text-sm font-medium">Sysmon agent</span>
+        <.ui_badge size="sm" variant="ghost">
+          {length(@selected)} of {length(@metrics)} selected
+        </.ui_badge>
+      </div>
+      <p class="text-sm text-sr-muted">
+        Select the rates to chart. The agent keeps collecting when you hide a rate.
+      </p>
+      <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+        <%= for metric <- @metrics do %>
+          <% selected = metric_selected?(metric, @selected) %>
+          <button
+            type="button"
+            aria-pressed={to_string(selected)}
+            disabled={not @can_edit}
+            phx-click="toggle_metric"
+            phx-value-metric={metric_raw_name(metric)}
+            class={[
+              "flex min-w-0 items-center gap-3 rounded-lg border p-3 text-left text-sm transition disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-sr-brand",
+              if(selected,
+                do: "border-sr-brand bg-sr-brand/5",
+                else: "border-sr-line bg-sr-subtle/50 enabled:hover:border-sr-brand/50"
+              )
+            ]}
+          >
+            <.icon
+              name={if selected, do: "hero-check-circle-solid", else: "hero-plus-circle"}
+              class={["size-5 shrink-0", if(selected, do: "text-sr-brand", else: "text-sr-muted")]}
+            />
+            <span class="min-w-0 flex-1 font-medium">{metric_display_name(metric)}</span>
+            <span class="shrink-0 text-xs text-sr-muted">
+              {if metric["category"] == "traffic", do: "B/s", else: "packets/s"}
+            </span>
+          </button>
+        <% end %>
+      </div>
     </div>
     """
   end
@@ -1022,6 +1083,8 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
   attr :group, :map, required: true
   attr :available_metrics, :list, default: []
 
+  attr :can_edit, :boolean, required: true
+
   defp chart_group_card(assigns) do
     metrics = assigns.group["metrics"] || []
     metric_count = length(metrics)
@@ -1060,7 +1123,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
           No metrics selected
         </div>
       </div>
-      <div class="flex items-center gap-1">
+      <div :if={@can_edit} class="flex items-center gap-1">
         <.ui_icon_button
           type="button"
           size="xs"
@@ -1663,7 +1726,12 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
   end
 
   defp load_interface_metrics(srql_module, device_uid, interface, settings, scope) do
+    source = MetricsQuery.source(interface)
+
     cond do
+      source == :sysmon and selected_metrics(settings, source) == [] ->
+        %{panels: [], error: nil, message: "Select a Sysmon counter under Interface Charts to see its history."}
+
       not settings_value(settings, :metrics_enabled) or
           settings_list_value(settings, :metrics_selected) == [] ->
         %{
@@ -1701,7 +1769,9 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
 
     # SRQL agg:rate returns per-second rates; Timeseries uses rate_mode :rate
     # below only for units/labels, never for a second client-side delta.
-    query = MetricsQuery.build_snmp_counter_query(device_uid, if_index, metric_query_names(settings))
+    source = MetricsQuery.source(interface)
+    names = if source == :sysmon, do: selected_metrics(settings, source), else: metric_query_names(settings)
+    query = MetricsQuery.build_counter_query(device_uid, if_index, names, source)
 
     # Get interface speed for proper graph scaling (bps -> bytes per second)
     if_speed_bps = Map.get(interface, "speed_bps") || Map.get(interface, "if_speed")
@@ -1717,6 +1787,13 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
       {:ok, %{"results" => results} = response} when is_list(results) and results != [] ->
         panels = build_metrics_panels(response, if_speed_bytes_per_sec, metric_groups, reference_lines_by_metric)
         %{panels: panels, error: nil, message: nil}
+
+      {:ok, %{"results" => []}} when source == :sysmon ->
+        %{
+          panels: [],
+          error: nil,
+          message: "No Sysmon rates for this interface in the last 24 hours. Check the agent’s network metrics."
+        }
 
       {:ok, %{"results" => []}} ->
         %{
@@ -1738,17 +1815,21 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
           reason: inspect(reason)
         )
 
-        %{
-          panels: [
-            interface_metrics_empty_panel(
-              :query_error,
-              "Metrics query failed",
-              "SNMP metric samples could not be loaded for this interface. Check logs and SNMP settings."
-            )
-          ],
-          error: nil,
-          message: nil
-        }
+        if source == :sysmon do
+          %{panels: [], error: "Could not load Sysmon rates for this interface.", message: nil}
+        else
+          %{
+            panels: [
+              interface_metrics_empty_panel(
+                :query_error,
+                "Metrics query failed",
+                "SNMP metric samples could not be loaded for this interface. Check logs and SNMP settings."
+              )
+            ],
+            error: nil,
+            message: nil
+          }
+        end
 
       _ ->
         %{panels: [], error: nil, message: nil}
@@ -2044,6 +2125,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
       |> Enum.map(fn p -> %{time: p.time, value: p.value} end)
       |> Enum.sort_by(& &1.time)
 
+    # Keep native Sysmon names until the chart has determined rate units.
     series = %{name: format_metric_series_name(name), data: data}
     metadata = merge_point_metadata(points)
 
@@ -2081,6 +2163,10 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
   end
 
   defp format_metric_series_name(name), do: to_string(name)
+
+  defp selected_metrics(settings, source) do
+    settings |> settings_list_value(:metrics_selected) |> MetricsQuery.selected_metrics(source)
+  end
 
   defp metric_query_names(settings) do
     selected_metrics = settings_list_value(settings, :metrics_selected)
@@ -2536,22 +2622,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
   # Available metrics helpers
   defp metric_display_name(metric) when is_map(metric) do
     name = Map.get(metric, "name") || Map.get(metric, :name) || "Unknown"
-    # Convert OID names to human-readable format
-    case SnmpMetricNames.base_name(name) do
-      "ifInOctets" -> "Inbound Traffic"
-      "ifOutOctets" -> "Outbound Traffic"
-      "ifHCInOctets" -> "Inbound Traffic"
-      "ifHCOutOctets" -> "Outbound Traffic"
-      "ifInErrors" -> "Inbound Errors"
-      "ifOutErrors" -> "Outbound Errors"
-      "ifInDiscards" -> "Inbound Discards"
-      "ifOutDiscards" -> "Outbound Discards"
-      "ifInUcastPkts" -> "Inbound Packets"
-      "ifOutUcastPkts" -> "Outbound Packets"
-      "ifHCInUcastPkts" -> "Inbound Packets"
-      "ifHCOutUcastPkts" -> "Outbound Packets"
-      other -> other
-    end
+    name |> SnmpMetricNames.base_name() |> Metrics.humanize_series_name()
   end
 
   defp metric_display_name(_), do: "Unknown"

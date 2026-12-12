@@ -9,7 +9,21 @@ defmodule ServiceRadar.Inventory.Changes.NormalizeInterfaceMetricsConfig do
   alias ServiceRadar.Inventory.InterfaceMetrics
 
   @impl true
-  def change(changeset, _opts, _context) do
+  def change(%{action: %{name: :upsert}} = changeset, _opts, _context) do
+    # An upsert for a favorite or a chart group has create defaults, not the
+    # existing row. Forcing those defaults here would clear live selections.
+    if Enum.any?([:metrics_enabled, :metrics_selected], fn key ->
+         Ash.Changeset.changing_attribute?(changeset, key) and key not in changeset.defaults
+       end) do
+      normalize_changes(changeset)
+    else
+      changeset
+    end
+  end
+
+  def change(changeset, _opts, _context), do: normalize_changes(changeset)
+
+  defp normalize_changes(changeset) do
     metrics_enabled = Ash.Changeset.get_attribute(changeset, :metrics_enabled)
     metrics_selected = Ash.Changeset.get_attribute(changeset, :metrics_selected)
 
