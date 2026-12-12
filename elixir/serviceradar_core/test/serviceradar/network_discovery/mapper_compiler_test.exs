@@ -631,7 +631,11 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
       Map.new(config["unifi_apis"], &{&1["name"], &1["api_key"]})
     end
 
-    assert %{^host => "example-central", ^display => "example-central", ^other => "example-legacy"} =
+    assert %{
+             ^host => "example-central",
+             ^display => "example-central",
+             ^other => "example-legacy"
+           } =
              keys.(agent)
 
     assert %{^host => "example-legacy", ^other => "example-legacy"} = keys.("other-#{suffix}")

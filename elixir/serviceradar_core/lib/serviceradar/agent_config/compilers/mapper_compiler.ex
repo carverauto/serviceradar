@@ -264,7 +264,13 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
     end
   end
 
-  defp resolve_mapper_controller_secret(controller, secret_id, actor, payload_keys, on_failure \\ :empty_key) do
+  defp resolve_mapper_controller_secret(
+         controller,
+         secret_id,
+         actor,
+         payload_keys,
+         on_failure \\ :empty_key
+       ) do
     broker_opts =
       [
         actor: actor,
