@@ -146,8 +146,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
         {:ok, rules} ->
           rules
           |> Enum.filter(&(&1.purpose == "mapper_discovery" and &1.auth_method == "api_token"))
-          |> Enum.reduce_while([], &preview_unifi_rule/2)
-          |> Enum.reverse()
+          |> Enum.flat_map(&preview_unifi_rule/1)
 
         {:error, reason} ->
           Logger.warning("MapperCompiler: failed to list UniFi rules - #{inspect(reason)}")
@@ -158,17 +157,17 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
     end
   end
 
-  defp preview_unifi_rule(rule, acc) do
+  defp preview_unifi_rule(rule) do
     case NetworkCredentialRulePreview.preview_rule(rule, sample_limit: 0) do
       {:ok, preview} ->
-        {:cont, [{rule.secret_id, preview.scoped_device_uids} | acc]}
+        [{rule.secret_id, preview.scoped_device_uids}]
 
       {:error, reason} ->
         Logger.warning(
           "MapperCompiler: failed to preview UniFi rule #{rule.id} - #{inspect(reason)}"
         )
 
-        {:halt, acc}
+        []
     end
   end
 
@@ -185,11 +184,10 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
       {:error, :device_not_found} ->
         unifi_key(controller, [], actor)
 
-      error ->
-        Logger.warning(
-          "MapperCompiler: UniFi controller #{controller.id} lookup failed - #{inspect(error)}"
-        )
+      {:error, _} = error ->
+        error
 
+      host when host in [nil, ""] ->
         unifi_key(controller, [], actor)
     end
   end
@@ -478,18 +476,24 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
     {ips, names} =
       Enum.split_with(seeds, &match?({:ok, _}, :inet.parse_strict_address(to_charlist(&1))))
 
-    seed_ips = MapSet.new(ips)
+    with {:ok, holders} <- DeviceLookup.batch_live_holders(ips, partition, actor) do
+      devices =
+        names
+        |> additional_targets(MapSet.new(ips), partition, agent_id, actor)
+        |> Enum.concat(Enum.map(holders, fn {ip, uid} -> %{uid: uid, ip: ip} end))
 
-    holders =
-      ips
-      |> DeviceLookup.batch_lookup_by_ip(
-        actor: actor,
-        partition: partition,
-        confirmed_aliases_only: true,
-        live_in_partition_only: true
+      # One compile is one resolution pass: a brokered credential is audited
+      # once for the pass, not once per target.
+      CredentialResolver.with_bulk_audit(
+        [agent_id: agent_id, partition: partition],
+        fn bulk_audit ->
+          resolve_target_credentials(devices, agent_id, partition, actor, bulk_audit)
+        end
       )
-      |> Enum.map(fn {ip, holder} -> %{uid: holder.canonical_device_id, ip: ip} end)
+    end
+  end
 
+  defp additional_targets(names, seed_ips, partition, agent_id, actor) do
     named_devices =
       Device
       |> Ash.Query.for_read(:read, %{}, actor: actor)
@@ -507,20 +511,9 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
       |> Enum.filter(&(&1.purpose in [nil, "", "snmp_monitoring"]))
       |> Enum.flat_map(&credential_rule_devices(&1, actor))
 
-    devices =
-      (named_devices ++ rule_devices)
-      |> Enum.reject(&(is_nil(&1.ip) or &1.ip == "" or MapSet.member?(seed_ips, &1.ip)))
-      |> Enum.uniq_by(&{&1.uid, &1.ip})
-      |> Enum.concat(holders)
-
-    # One compile is one resolution pass: a brokered credential is audited
-    # once for the pass, not once per target.
-    CredentialResolver.with_bulk_audit(
-      [agent_id: agent_id, partition: partition],
-      fn bulk_audit ->
-        resolve_target_credentials(devices, agent_id, partition, actor, bulk_audit)
-      end
-    )
+    (named_devices ++ rule_devices)
+    |> Enum.reject(&(is_nil(&1.ip) or &1.ip == "" or MapSet.member?(seed_ips, &1.ip)))
+    |> Enum.uniq_by(&{&1.uid, &1.ip})
   end
 
   defp resolve_target_credentials(devices, agent_id, partition, actor, bulk_audit) do

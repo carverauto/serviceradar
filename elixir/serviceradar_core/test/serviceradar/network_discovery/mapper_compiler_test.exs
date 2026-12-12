@@ -643,7 +643,20 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
                [Ecto.UUID.dump!(first.id)]
              )
 
-    assert %{^host => "example-legacy", "bound" => "example-direct"} = keys.(agent)
+    assert %{^host => "example-central", "bound" => "example-direct"} = keys.(agent)
+
+    create.(MapperUnifiController, %{
+      mapper_job_id: job.id,
+      name: "by-ip",
+      base_url: "https://192.0.2.121",
+      api_key: "example-legacy"
+    })
+
+    assert %{"by-ip" => "example-central"} = keys.(agent)
+
+    with_hidden_table("device_alias_states", fn ->
+      assert {:error, _} = MapperCompiler.compile(partition, agent, actor: actor)
+    end)
   end
 
   @tag :integration
@@ -1285,7 +1298,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
   end
 
   @tag :integration
-  test "a failed seed credential read fails the compile instead of suppressing that address" do
+  test "a failed seed identity or credential read fails the compile" do
     actor = SystemActor.system(:test)
     unique = System.unique_integer([:positive])
     partition = "seed-read-#{unique}"
@@ -1339,21 +1352,19 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
     |> Ash.Changeset.for_create(:create, %{mapper_job_id: job.id, seed: seed_ip}, actor: actor)
     |> Ash.create!(actor: actor)
 
-    Repo.query!(
-      "ALTER TABLE platform.network_credential_secrets RENAME TO _network_credential_secrets_hidden"
-    )
+    for table <- ["device_alias_states", "ocsf_devices"] do
+      with_hidden_table(table, fn ->
+        assert {:error, _} = MapperCompiler.compile(partition, agent_id, actor: actor)
+      end)
+    end
 
-    try do
+    with_hidden_table("network_credential_secrets", fn ->
       assert {:error, {:credential_resolution_failed, _}} =
                MapperCompiler.compile(partition, agent_id,
                  actor: actor,
                  device_uid: collector.uid
                )
-    after
-      Repo.query!(
-        "ALTER TABLE platform._network_credential_secrets_hidden RENAME TO network_credential_secrets"
-      )
-    end
+    end)
 
     assert {:ok, config} =
              MapperCompiler.compile(partition, agent_id, actor: actor, device_uid: collector.uid)
@@ -1490,6 +1501,16 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
     assert {:ok, after_config} = MapperCompiler.compile(partition, agent_id, actor: actor)
     after_job = compiled_job(after_config, job_name)
     assert after_job["options"]["proxmox_candidate_probe_enabled"] == "true"
+  end
+
+  defp with_hidden_table(table, fun) do
+    Repo.query!("ALTER TABLE platform.#{table} RENAME TO _#{table}_hidden")
+
+    try do
+      fun.()
+    after
+      Repo.query!("ALTER TABLE platform._#{table}_hidden RENAME TO #{table}")
+    end
   end
 
   defp create_mapper_collector(suffix, actor) do

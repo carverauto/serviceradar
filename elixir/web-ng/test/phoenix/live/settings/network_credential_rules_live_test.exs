@@ -368,6 +368,19 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLiveTest do
   end
 
   @tag :web_ng_shared_fixture_db
+  test "a credential without a provider profile stays visible but cannot start a rule", %{conn: conn, scope: scope} do
+    secret = username_password_secret_fixture(scope, "example-retired")
+    {:ok, lv, _} = live(conn, ~p"/settings/networks/credentials")
+
+    assert has_element?(lv, "#credential-secret-#{secret.id}", secret.name)
+    refute has_element?(lv, "#new-rule-for-#{secret.id}")
+
+    render_patch(lv, ~p"/settings/networks/credentials/new?credential_id=#{secret.id}")
+    assert_patch(lv, ~p"/settings/networks/credentials")
+    refute has_element?(lv, "#credential-rule-form")
+  end
+
+  @tag :web_ng_shared_fixture_db
   test "starting from a credential selects its method and rejects an incompatible binding", %{conn: conn, scope: scope} do
     secret = snmp_secret_fixture(scope)
     {:ok, lv, _} = live(conn, ~p"/settings/networks/credentials")

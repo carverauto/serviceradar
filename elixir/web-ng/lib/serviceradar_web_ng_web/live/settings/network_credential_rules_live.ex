@@ -1729,7 +1729,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
   # Only preselect an unambiguous method for a credential the operator can read.
   defp rule_methods(secrets, profiles) do
     for secret <- secrets,
-        profile = Map.get(profiles, secret.provider),
+        %{} = profile <- [Map.get(profiles, secret.provider)],
         Map.get(profile, "supports_rules", true),
         [method] <- [
           Enum.filter(profile["auth_methods"] || [], fn method ->

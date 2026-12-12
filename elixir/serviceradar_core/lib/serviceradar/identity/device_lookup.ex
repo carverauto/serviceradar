@@ -185,7 +185,6 @@ defmodule ServiceRadar.Identity.DeviceLookup do
   - `:actor` - Actor for authorization context
   - `:include_deleted` - Fall back to a soft-deleted holder when no live device
     holds the address (default: false)
-  - `:live_in_partition_only` - Require a live device in the requested partition
   - `:confirmed_aliases_only` - Leave detected aliases out (default: false); see
     the moduledoc
   - `:partition` - Partition to resolve in (default: "default")
@@ -229,8 +228,7 @@ defmodule ServiceRadar.Identity.DeviceLookup do
   @spec batch_resolve_by_ip([String.t()], keyword()) ::
           %{String.t() => {canonical_record(), DeviceAliasState.t() | nil}}
   def batch_resolve_by_ip(ips, opts \\ []) when is_list(ips) do
-    live_only = Keyword.get(opts, :live_in_partition_only, false)
-    use_cache = not live_only and Keyword.get(opts, :use_cache, false)
+    use_cache = Keyword.get(opts, :use_cache, false)
     actor = Keyword.get(opts, :actor)
     include_deleted = Keyword.get(opts, :include_deleted, false)
     include_detected = include_detected?(opts)
@@ -263,14 +261,7 @@ defmodule ServiceRadar.Identity.DeviceLookup do
           candidates =
             Map.get(alias_candidates, ip, []) ++ List.wrap(Map.get(primary_candidates, ip))
 
-          eligible =
-            if live_only do
-              Enum.filter(candidates, &(&1.live? and &1.record.partition == partition))
-            else
-              candidates
-            end
-
-          case select_holder(eligible) do
+          case select_holder(candidates) do
             nil -> acc
             winner -> Map.put(acc, ip, {winner.record, confirmable_alias(winner)})
           end
@@ -281,6 +272,29 @@ defmodule ServiceRadar.Identity.DeviceLookup do
       |> cache_resolved(use_cache)
 
       resolved
+    end
+  end
+
+  @doc "Resolve live device UIDs by primary IP or confirmed alias, propagating read failures."
+  @spec batch_live_holders([String.t()], String.t(), map()) ::
+          {:ok, %{String.t() => String.t()}} | {:error, term()}
+  def batch_live_holders([], _partition, _actor), do: {:ok, %{}}
+
+  def batch_live_holders(ips, partition, actor) do
+    ips = Enum.uniq(ips)
+    partition = lookup_partition(partition: partition)
+
+    with {:ok, aliases} <- read_alias_candidates(ips, actor, false, false, partition),
+         {:ok, primaries} <- read_primary_candidates(ips, actor, false, partition) do
+      holders =
+        for ip <- ips,
+            candidates = Map.get(aliases, ip, []) ++ List.wrap(Map.get(primaries, ip)),
+            live = Enum.filter(candidates, &(&1.live? and &1.record.partition == partition)),
+            %{record: record} <- [select_holder(live)],
+            into: %{},
+            do: {ip, record.canonical_device_id}
+
+      {:ok, holders}
     end
   end
 
@@ -580,28 +594,32 @@ defmodule ServiceRadar.Identity.DeviceLookup do
   defp device_record({:ok, device}), do: {:ok, build_record_from_device(device)}
   defp device_record(error), do: error
 
-  defp lookup_devices_by_ips([], _actor, _include_deleted, _partition), do: %{}
-
-  defp lookup_devices_by_ips(ips, actor, include_deleted, partition) do
+  defp read_primary_candidates(ips, actor, include_deleted, partition) do
     # Batch query for all IPs in one partition. The live unique index is
     # (partition, ip); looking up by IP alone would pick the isolation copy
     # when a monitoring partition also has the address.
-    Device
-    |> Ash.Query.for_read(:read, %{include_deleted: include_deleted})
-    |> Ash.Query.filter(ip in ^ips and partition == ^partition)
-    |> read_stream_with_actor(actor)
-    |> case do
-      {:ok, devices} ->
-        ash_results =
-          devices
-          |> Enum.group_by(& &1.ip)
-          |> Map.new(fn {ip, grouped_devices} ->
-            {ip,
-             grouped_devices
-             |> select_canonical_device(include_deleted)
-             |> device_candidate(:primary)}
-          end)
+    query =
+      Device
+      |> Ash.Query.for_read(:read, %{include_deleted: include_deleted})
+      |> Ash.Query.filter(ip in ^ips and partition == ^partition)
 
+    with {:ok, devices} <- read_stream_with_actor(query, actor) do
+      candidates =
+        devices
+        |> Enum.group_by(& &1.ip)
+        |> Map.new(fn {ip, group} ->
+          {ip, group |> select_canonical_device(include_deleted) |> device_candidate(:primary)}
+        end)
+
+      {:ok, candidates}
+    end
+  end
+
+  defp lookup_devices_by_ips([], _actor, _include_deleted, _partition), do: %{}
+
+  defp lookup_devices_by_ips(ips, actor, include_deleted, partition) do
+    case read_primary_candidates(ips, actor, include_deleted, partition) do
+      {:ok, ash_results} ->
         missing_ips = ips -- Map.keys(ash_results)
 
         Map.merge(
