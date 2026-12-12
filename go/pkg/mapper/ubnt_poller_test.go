@@ -26,6 +26,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -2064,17 +2065,20 @@ func (p *uniFiJobPublisher) PublishDevice(_ context.Context, device *DiscoveredD
 	return nil
 }
 
-func runUniFiDiscoveryJob(t *testing.T, server *httptest.Server, publisher Publisher, params *DiscoveryParams) *DiscoveryResults {
+func runSyntheticDiscoveryJob(t *testing.T, controller *httptest.Server, publisher Publisher, params *DiscoveryParams) (*DiscoveryResults, string) {
 	t.Helper()
 
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	mapper, err := NewDiscoveryEngine(&Config{
+	config := &Config{
 		Workers:       1,
 		MaxActiveJobs: 1,
 		Timeout:       time.Second,
-		UniFiAPIs:     []UniFiAPIConfig{{Name: "branch.example", BaseURL: server.URL, APIKey: "test"}},
-	}, publisher, logger.NewTestLogger())
+	}
+	if controller != nil {
+		config.UniFiAPIs = []UniFiAPIConfig{{Name: "branch.example", BaseURL: controller.URL, APIKey: "test"}}
+	}
+	mapper, err := NewDiscoveryEngine(config, publisher, logger.NewTestLogger())
 	require.NoError(t, err)
 	require.NoError(t, mapper.Start(ctx))
 	defer func() {
@@ -2091,7 +2095,7 @@ func runUniFiDiscoveryJob(t *testing.T, server *httptest.Server, publisher Publi
 		results, err := mapper.GetDiscoveryResults(ctx, id, false)
 		if err == nil {
 			require.Equal(t, DiscoveryStatusCompleted, results.Status.Status)
-			return results
+			return results, id
 		}
 		require.ErrorIs(t, err, ErrDiscoveryJobStillActive)
 		select {
@@ -2115,13 +2119,16 @@ func TestUniFiDiscoveryJobPublishesInventoryEvidence(t *testing.T) {
 			if _, err := fmt.Fprint(w, `{"data":[
 				{"id":"gw","name":"branch.example","ipAddress":"10.5.0.1","macAddress":"02:00:00:00:00:07"},
 				{"id":"gw","name":"branch.example","ipAddress":"198.51.100.7","macAddress":"02:00:00:00:00:07"},
-				{"id":"switch","name":"switch.example","ipAddress":"192.0.2.8","macAddress":"02:00:00:00:00:08","uplink":{"deviceId":"gw","localPortIdx":26,"localPortName":"Port 26"}},
+				{"id":"switch","name":"switch.example","ipAddress":"192.0.2.8","macAddress":"02:00:00:00:00:08","uplink":{"deviceId":"gw","localPortIdx":26,"localPortName":"Port 26"},"interfaces":{"ports":[{"idx":37}]}},
 				{"id":"orphan","name":"orphan.example","ipAddress":"192.0.2.9","macAddress":"02:00:00:00:00:09","uplink":{"deviceId":"missing","localPortIdx":27}}
 			]}`); err != nil {
 				t.Errorf("write UniFi fixture response: %v", err)
 			}
 		case "/sites/branch/clients":
-			if _, err := fmt.Fprint(w, `{"data":[]}`); err != nil {
+			if _, err := fmt.Fprint(w, `{"data":[
+				{"id":"client-a","type":"WIRED","ipAddress":"203.0.113.41","macAddress":"02:00:00:00:00:41","uplinkDeviceId":"switch","uplinkPortIdx":37},
+				{"id":"client-b","type":"WIRED","ipAddress":"203.0.113.42","macAddress":"02:00:00:00:00:42","uplinkDeviceId":"orphan","uplinkPortIdx":37}
+			]}`); err != nil {
 				t.Errorf("write UniFi fixture response: %v", err)
 			}
 		case "/sites/branch/devices/gw", "/sites/branch/devices/switch", "/sites/branch/devices/orphan":
@@ -2134,7 +2141,7 @@ func TestUniFiDiscoveryJobPublishesInventoryEvidence(t *testing.T) {
 	defer server.Close()
 
 	publisher := &uniFiJobPublisher{}
-	results := runUniFiDiscoveryJob(t, server, publisher, &DiscoveryParams{
+	results, jobID := runSyntheticDiscoveryJob(t, server, publisher, &DiscoveryParams{
 		Type:  DiscoveryTypeTopology,
 		Mode:  "api",
 		Seeds: []string{"192.0.2.10", "192.0.2.11"},
@@ -2143,16 +2150,56 @@ func TestUniFiDiscoveryJobPublishesInventoryEvidence(t *testing.T) {
 	assert.Equal(t, int32(2), inventories.Load(), "one site inventory read per phase")
 	require.Positive(t, detailFailures.Load(), "individual detail requests must encounter the simulated outage")
 	t.Run("reported_uplink_only", func(t *testing.T) {
-		require.Len(t, results.TopologyLinks, 1, "the unresolved parent must not produce a link")
-		require.Len(t, publisher.topologyLinks, 1)
-		link := publisher.topologyLinks[0]
-		require.Equal(t, "unifi-api-uplink", link.Metadata["source"])
+		var uplinks []*TopologyLink
+		for _, link := range publisher.topologyLinks {
+			if link.Metadata["source"] == "unifi-api-uplink" {
+				uplinks = append(uplinks, link)
+			}
+		}
+		require.Len(t, uplinks, 1, "the unresolved parent must not produce an uplink")
+		link := uplinks[0]
 		require.Equal(t, "198.51.100.7", link.LocalDeviceIP)
 		require.Equal(t, "192.0.2.8", link.NeighborMgmtAddr)
 		require.Equal(t, int32(26), link.LocalIfIndex)
+		require.Equal(t, "Port 26", link.LocalIfName)
+		var wire TopologyObservationV2
+		require.NoError(t, json.Unmarshal([]byte(link.Metadata["observation_v2_json"]), &wire))
+		for _, observation := range []*TopologyObservationV2{link.Observation, &wire} {
+			require.NotNil(t, observation)
+			require.Equal(t, jobID, observation.DiscoveryID)
+			require.Equal(t, "198.51.100.7", observation.SourceEndpoint.IP)
+			require.Equal(t, int32(26), observation.SourceEndpoint.IfIndex)
+			require.Equal(t, "Port 26", observation.SourceEndpoint.IfName)
+			require.Equal(t, "192.0.2.8", observation.TargetEndpoint.IP)
+		}
+		t.Logf("Published explicit port %q with matching job, source port, and neighbor in the typed and JSON observations.", link.LocalIfName)
 		t.Logf("Published %s: %s port %d -> %s. Links: %d. Site inventories: %d. HTTP 503 details: %d.",
 			link.Metadata["source"], link.LocalDeviceIP, link.LocalIfIndex, link.NeighborMgmtAddr,
 			len(publisher.topologyLinks), inventories.Load(), detailFailures.Load())
+	})
+	t.Run("indexed_clients_use_only_their_switch_inventory", func(t *testing.T) {
+		for _, links := range [][]*TopologyLink{results.TopologyLinks, publisher.topologyLinks} {
+			byNeighbor := make(map[string]*TopologyLink)
+			for _, link := range links {
+				if link.Metadata["source"] == "unifi-api-wired-client" {
+					byNeighbor[link.NeighborMgmtAddr] = link
+				}
+			}
+			require.Len(t, byNeighbor, 2)
+			for _, want := range []struct{ neighbor, owner, name string }{
+				{"203.0.113.41", "192.0.2.8", "Port-37"},
+				{"203.0.113.42", "192.0.2.9", ""},
+			} {
+				link := byNeighbor[want.neighbor]
+				require.NotNil(t, link)
+				require.Equal(t, want.owner, link.LocalDeviceIP)
+				require.Equal(t, int32(37), link.LocalIfIndex)
+				require.Equal(t, want.name, link.LocalIfName)
+				require.NotNil(t, link.Observation)
+				require.Equal(t, want.name, link.Observation.SourceEndpoint.IfName)
+			}
+		}
+		t.Log("Stored and published owner 192.0.2.8 port 37 as Port-37. Owner 192.0.2.9 retained index 37 with no label.")
 	})
 	t.Run("public_gateway_with_alias", func(t *testing.T) {
 		require.Len(t, publisher.devices, 3)
@@ -2197,7 +2244,7 @@ func TestUniFiDiscoveryJobUnauthorizedPreservesSNMPSeeds(t *testing.T) {
 		w.WriteHeader(http.StatusUnauthorized)
 	}))
 	defer server.Close()
-	results := runUniFiDiscoveryJob(t, server, nil, &DiscoveryParams{
+	results, _ := runSyntheticDiscoveryJob(t, server, nil, &DiscoveryParams{
 		Type:  DiscoveryTypeTopology,
 		Seeds: seeds,
 		Credentials: &SNMPCredentials{
@@ -2215,4 +2262,114 @@ func TestUniFiDiscoveryJobUnauthorizedPreservesSNMPSeeds(t *testing.T) {
 		require.Equal(t, "seed-"+seed, device.Hostname)
 	}
 	t.Logf("Completed discovery after %d controller HTTP 401 responses. SNMP discovered %v. No topology links.", calls.Load(), seeds)
+}
+
+func TestDiscoveryJobCandidateOnlyRecursion(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("requires two loopback SNMP addresses without adding a system interface alias")
+	}
+
+	const seed, neighbor = "127.0.0.11", "127.0.0.12"
+	for _, ip := range []string{seed, neighbor} {
+		rows := []gosnmp.SnmpPDU{
+			{Name: oidSysName, Type: gosnmp.OctetString, Value: "switch-" + ip},
+		}
+		if ip == seed {
+			rows = append(rows, gosnmp.SnmpPDU{
+				Name: oidIPToMediaPhys + ".37.127.0.0.12", Type: gosnmp.OctetString, Value: []byte{2, 0, 0, 0, 0, 12},
+			})
+		}
+		serveDiscoverySNMP(t, ip, rows)
+	}
+
+	for _, enabled := range []string{"false", "true"} {
+		t.Run("recursive_"+enabled, func(t *testing.T) {
+			publisher := &uniFiJobPublisher{}
+			results, jobID := runSyntheticDiscoveryJob(t, nil, publisher, &DiscoveryParams{
+				Type:        DiscoveryTypeTopology,
+				Mode:        "snmp",
+				Seeds:       []string{seed},
+				Options:     map[string]string{"recursive_snmp_targets_enabled": enabled},
+				Credentials: &SNMPCredentials{Version: SNMPVersion2c, Community: "test"},
+			})
+			require.NotNil(t, deviceByIP(results.Devices, seed))
+			require.Len(t, results.TopologyLinks, 1)
+			require.Equal(t, neighbor, results.TopologyLinks[0].NeighborMgmtAddr)
+			require.Equal(t, "true", results.TopologyLinks[0].Metadata["candidate_only"])
+			require.Equal(t, enabled == "true", deviceByIP(results.Devices, neighbor) != nil)
+			exported, err := convertResultsToProto(results, jobID, false)
+			require.NoError(t, err)
+			require.Empty(t, exported.Topology)
+			require.Empty(t, publisher.topologyLinks)
+			t.Logf("Recursion %s: discovered neighbor %t, retained the ARP candidate and emitted no topology edges.", enabled, enabled == "true")
+		})
+	}
+}
+
+func serveDiscoverySNMP(t *testing.T, ip string, rows []gosnmp.SnmpPDU) {
+	t.Helper()
+	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.ParseIP(ip), Port: 161})
+	require.NoError(t, err)
+	agent := &fakeSNMPAgent{conn: conn, mib: make(map[string]gosnmp.SnmpPDU, len(rows))}
+	for _, row := range rows {
+		agent.mib[row.Name] = row
+		agent.oids = append(agent.oids, row.Name)
+	}
+	slices.SortFunc(agent.oids, compareOIDs)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		agent.serve()
+	}()
+	t.Cleanup(func() {
+		_ = conn.Close()
+		<-done
+	})
+}
+
+func TestDiscoveryJobReconcilesRepeatedPortClaims(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("requires multiple loopback SNMP addresses without adding system interface aliases")
+	}
+	const port = int32(37)
+	for _, scenario := range []struct{ name, competingName, want string }{
+		{"prefer_native_name", "", "jack-37"},
+		{"keep_replayed_conflict_unresolved", "other-37", ""},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			seeds := []string{"127.0.0.21", "127.0.0.22", "127.0.0.23"}
+			for i, name := range []string{"jack-37", scenario.competingName, "jack-37"} {
+				rows := []gosnmp.SnmpPDU{
+					{Name: oidSysName, Type: gosnmp.OctetString, Value: "same-switch.example.test"},
+					{Name: oidIfPhysAddress + ".1", Type: gosnmp.OctetString, Value: []byte{2, 0, 0, 0, 0, 21}},
+					{Name: oidIfName + ".1", Type: gosnmp.OctetString, Value: "management"},
+					{Name: oidIfType + ".37", Type: gosnmp.Integer, Value: 6},
+					{Name: oidCDPCacheTable + ".6.37.1", Type: gosnmp.OctetString, Value: "peer.example.test"},
+				}
+				if name != "" {
+					rows = append(rows, gosnmp.SnmpPDU{Name: oidIfName + ".37", Type: gosnmp.OctetString, Value: name})
+				}
+				serveDiscoverySNMP(t, seeds[i], rows)
+			}
+			publisher := &uniFiJobPublisher{}
+			results, _ := runSyntheticDiscoveryJob(t, nil, publisher, &DiscoveryParams{
+				Type:        DiscoveryTypeFull,
+				Mode:        "snmp",
+				Seeds:       seeds,
+				Concurrency: 1,
+				Options:     map[string]string{"recursive_snmp_targets_enabled": "false"},
+				Credentials: &SNMPCredentials{Version: SNMPVersion2c, Community: "test"},
+			})
+			require.Len(t, results.Devices, 1)
+			for _, links := range [][]*TopologyLink{results.TopologyLinks, publisher.topologyLinks} {
+				require.Len(t, links, len(seeds))
+				for _, link := range links {
+					require.Equal(t, port, link.LocalIfIndex)
+					require.Equal(t, "peer.example.test", link.NeighborSystemName)
+					require.Equal(t, scenario.want, link.LocalIfName)
+				}
+			}
+			t.Logf("Stored and published CDP links for three reports of the same device and index %d with label %q.", port, scenario.want)
+		})
+	}
 }
