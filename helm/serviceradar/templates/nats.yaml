@@ -393,4 +393,7 @@ data:
 {{- range (include "serviceradar.natsChartIdentities" . | fromYamlArray) }}
     - {{ printf "CN=%s,OU=Kubernetes,O=ServiceRadar,L=San Francisco,ST=CA,C=US" .cn | quote }}
 {{- end }}
+{{- range (include "serviceradar.addonCertificates" . | fromJsonArray) }}
+    - {{ printf "CN=%s,OU=Kubernetes,O=ServiceRadar,L=San Francisco,ST=CA,C=US" .identity | quote }}
+{{- end }}
 {{- end }}

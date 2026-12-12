@@ -1,18 +1,12 @@
 {{- /* Declare only capabilities this release actually configures. Consumers
      also check the running web image against the digest before provisioning. */ -}}
+{{- $certs := include "serviceradar.addonCertificates" . | fromJsonArray -}}
 {{- $core := default (dict) .Values.core -}}
 {{- $web := default (dict) .Values.webNg -}}
 {{- $nats := default (dict) .Values.nats -}}
 {{- $events := eq (include "serviceradar.cameraRecordingEventsEnabled" .) "true" -}}
 {{- $consumers := default (list) (default (dict) .Values.addonRecords).consumers -}}
 {{- if and (or $events $consumers) (or (not (hasKey $nats "enabled")) $nats.enabled) (or (not (hasKey $core "enabled")) $core.enabled) -}}
-{{- $identities := list -}}
-{{- range $consumers -}}
-  {{- $identities = append $identities .identity -}}
-{{- end -}}
-{{- if $events -}}
-  {{- $identities = append $identities "serviceradar-integrity-forwarder" -}}
-{{- end -}}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -21,7 +15,10 @@ metadata:
     app.kubernetes.io/part-of: serviceradar
 data:
   chart-version: {{ .Chart.Version | quote }}
-  consumer-identities: {{ $identities | uniq | sortAlpha | toJson | quote }}
+  consumer-identities: {{ include "serviceradar.addonConsumerIdentities" . | quote }}
+  {{- if $certs }}
+  addon-certificates: {{ $certs | toJson | quote }}
+  {{- end }}
   {{- if $consumers }}
   addon-records: "v1"
   {{- end }}

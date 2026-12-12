@@ -512,8 +512,26 @@ every key of the Secret, private keys included.
 */}}
 {{- define "serviceradar.natsInventoryVolume" -}}
 {{- $files := include "serviceradar.natsInventoryCertificateFiles" . | fromJsonArray -}}
+{{- $certs := include "serviceradar.addonCertificates" . | fromJsonArray -}}
 - name: nats-infrastructure-certs
-{{- if $files }}
+{{- if $certs }}
+  projected:
+    sources:
+      {{- if $files }}
+      - secret:
+          name: {{ include "serviceradar.runtimeCertsSecretName" . | quote }}
+          items:
+{{ include "serviceradar.runtimeCertItems" $files | indent 12 }}
+      {{- end }}
+      {{- range $certs }}
+      - secret:
+          name: {{ .secretName | quote }}
+          optional: true
+          items:
+            - key: {{ .certificateKey | quote }}
+              path: {{ printf "addon-%s.pem" .identity | quote }}
+      {{- end }}
+{{- else if $files }}
   secret:
     secretName: {{ include "serviceradar.runtimeCertsSecretName" . | quote }}
     items:

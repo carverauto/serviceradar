@@ -112,6 +112,8 @@ record consumers. It declares enabled capabilities without credentials.
 `chart-version` identifies the chart and `consumer-identities` lists the
 configured NATS consumer identities as a JSON array. Check the consumer's
 subject grants as well as its identity before provisioning.
+See [managed component certificates](../../docs/managed-component-certificates.md#infrastructure-adoption)
+for optional add-on certificate enrollment and the projection metadata.
 
 The enabled capabilities are advertised as `addon-records: "v1"`,
 `camera-recording-events: "v1"`, and `recording-evidence: "v1"`.
