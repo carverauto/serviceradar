@@ -58,9 +58,9 @@ func (e *DiscoveryEngine) publishTopologyLinks(job *DiscoveryJob, links []*Topol
 	}
 }
 
-// resolveLocalInterfaceName fills link.LocalIfName from the discovered interface
-// table (matched by device and ifindex) when the topology source — LLDP/CDP — only provided
-// a local ifindex and no name. Without this, core's interface_id/3 falls back to
+// resolveLocalInterfaceName fills link.LocalIfName from the owning device's
+// discovered interface table when a topology source provides only a local
+// ifIndex. Without this, core's interface_id/3 falls back to
 // keying the local endpoint as "<device_id>/ifindex:N", which duplicates the
 // named "<device_id>/<port-name>" Interface vertex that the SNMP interface scan
 // creates for the same physical port. Resolving the name at the source keeps one
@@ -107,8 +107,8 @@ func resolveLocalInterfaceName(job *DiscoveryJob, link *TopologyLink) {
 	}
 }
 
-// ifIndex is local to an SNMP agent. A partial interface walk may only
-// supply the target address, but conflicting device IDs are never a match.
+// ifIndex is local to an SNMP agent. Both device IDs must agree when present.
+// If either ID is missing, require a matching nonempty device IP.
 func sameInterfaceOwner(link *TopologyLink, iface *DiscoveredInterface) bool {
 	id := strings.TrimSpace(link.LocalDeviceID)
 	owner := strings.TrimSpace(iface.DeviceID)
