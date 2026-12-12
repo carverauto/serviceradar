@@ -157,6 +157,8 @@ dashes). Bound collectors address that domain; their exact stream API permission
 cover both the addressed and broker-mapped subject forms. Unbound collectors use
 the hub's default domain.
 
+## Infrastructure adoption
+
 Infrastructure adoption is separate from host registration. Existing cluster
 collectors and other static NATS clients use component type `nats-client` with
 their current explicit broker permissions. This records their public certificate
@@ -195,18 +197,23 @@ When core and the chart's NATS are enabled, Helm mounts the public certificate
 inventory on core and sets the three paths below. Core can adopt eligible
 certificates even with broker authorization callout disabled. On a non-hosted
 installation with `certs.generator.enabled` set to `true`, the chart owns the
-runtime certificate Secret and projects every chart NATS client certificate.
+runtime certificate Secret and projects the built-in chart NATS client
+certificates.
 
 On a hosted installation or one with the generator disabled, the supplier of
 the runtime certificate Secret lists the files it carries in
 `certs.inventoryCertificates`. The accepted filenames are the `file` entries in
 [`serviceradar.natsChartIdentities`](../helm/serviceradar/templates/_helpers.tpl).
-By default the list is empty and core mounts an empty directory. Each listed
-file must exist in the Secret for the volume to mount.
+The list defaults to empty. Each listed file must exist in the Secret for the
+volume to mount. Configured add-on leaves use their own projections even when
+this list is empty. Core mounts an empty directory when both lists are empty.
 
 When certificate authorization is enabled, an add-on can supply its own public
 client certificate for first adoption. Enable the corresponding recording or
-add-on grant, then list the leaf in the chart values.
+add-on grant, then list the leaf in the chart values. The default list is empty.
+A nonempty list requires chart-managed Core and NATS. Each entry must contain
+exactly the three string fields shown below. The chart rejects duplicate sources
+and identities without an enabled grant.
 
 ```yaml
 cameraRecordingEvents:
@@ -222,15 +229,18 @@ nats:
 
 Use the consumer identity without a leading `serviceradar-` as the base of
 both names. The Secret must be named `<base>-tls` and its public leaf
-`<base>.pem`. The chart projects only that file. Supply the Secret separately
-in the same namespace. Core can start while the Secret is absent. A missing
-certificate gives the consumer no access. First adoption requires the exact
-chart subject and a chain to the configured tenant root. For a replacement
+`<base>.pem`. The chart projects only that key into the inventory as
+`addon-<identity>.pem`. Supply the Secret separately in the release namespace.
+Core can start while the Secret is absent. A missing leaf cannot be adopted.
+First adoption requires the exact subject rendered in `chart-identities.yaml`
+in the `serviceradar-nats-static-users` ConfigMap and a chain to the configured
+deployment root. Adoption uses the existing subject grant. For a replacement
 certificate, use the successor operation below before changing the client.
 
-The `addon-certificates` field in `serviceradar-addon-capabilities` describes
-the configured projections. Check `chart_identities` on the hub and verify the
-consumer can connect before treating the identity as active.
+The `addon-certificates` field in `serviceradar-addon-capabilities` contains
+the configured entries as a JSON array and is omitted for an empty list. Check
+`chart_identities` on the hub and verify the consumer can connect before
+treating the identity as active.
 
 For installations without the Helm chart, configure the static users file
 described above and supply all three inventory paths to core.
@@ -497,8 +507,9 @@ Common failure modes and checks:
 
 ### 5. Disable enforcement
 
-To turn enforcement back off, set `nats.certificateAuthorization.enabled: false`
-and upgrade. The chart omits the `auth_callout` and `AUTH` includes from
+To turn enforcement back off, set `nats.certificateAuthorization.enabled: false`,
+clear `nats.certificateAuthorization.addonCertificates`, and upgrade. The chart
+omits the `auth_callout` and `AUTH` includes from
 `nats-server.conf` (restoring static certificate mapping and disabling the
 leafnodes listener) and omits the signing projections from core and NATS.
 Existing adopted components, recorded certificates, and
