@@ -45,6 +45,11 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.EventHandlers.Mapper 
     updated_form_data = Map.merge(current_form_data, job_params)
     updated_form = to_form(updated_form_data, as: :mapper_job)
 
+    unifi =
+      socket.assigns.mapper_unifi_form.source
+      |> Map.merge(normalize_unifi_params(Map.get(params, "unifi", %{})))
+      |> to_form(as: :unifi)
+
     mikrotik =
       build_mikrotik_fields_from_params(
         Map.get(socket.assigns, :mapper_mikrotik, empty_mikrotik_fields()),
@@ -54,6 +59,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.EventHandlers.Mapper 
     {:noreply,
      socket
      |> assign(:mapper_form, updated_form)
+     |> assign(:mapper_unifi_form, unifi)
      |> assign(:mapper_seeds_text, seeds_text)
      |> assign(:mapper_mikrotik, mikrotik)}
   end

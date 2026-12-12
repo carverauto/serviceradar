@@ -127,22 +127,36 @@ defmodule ServiceRadar.AgentConfig.ConfigCache do
   """
   @spec invalidate(atom()) :: :ok
   def invalidate(config_type) do
-    invalidate_local(config_type)
+    invalidate_local(config_type, :_, :all_online)
     broadcast({:config_cache_invalidate, config_type, node()})
+  end
+
+  @doc "Invalidates matching configs in a partition, including its agentless config."
+  @spec invalidate(
+          atom(),
+          String.t(),
+          ServiceRadar.AgentConfig.DependencyResolvers.agent_selection()
+        ) ::
+          :ok
+  def invalidate(config_type, partition, agents) do
+    invalidate_local(config_type, partition, agents)
+    broadcast({:config_cache_invalidate, config_type, partition, agents, node()})
   end
 
   @doc "The PubSub topic invalidations are broadcast on."
   @spec invalidation_topic() :: String.t()
   def invalidation_topic, do: @invalidation_topic
 
-  defp invalidate_local(config_type) do
+  defp invalidate_local(config_type, partition, agents) do
     if :ets.whereis(@table_name) == :undefined do
       :ok
     else
-      # Match all keys for this config type
-      match_spec = [
-        {{{config_type, :_, :_, :_}, :_, :_}, [], [true]}
-      ]
+      agent_keys = if agents == :all_online, do: [:_], else: [nil | agents]
+
+      match_spec =
+        for agent <- agent_keys do
+          {{{config_type, partition, agent, :_}, :_, :_}, [], [true]}
+        end
 
       :ets.select_delete(@table_name, match_spec)
       :ok
@@ -240,11 +254,16 @@ defmodule ServiceRadar.AgentConfig.ConfigCache do
   end
 
   # This node already dropped its entries when it sent the broadcast.
-  def handle_info({:config_cache_invalidate, _config_type, origin}, state) when origin == node(),
-    do: {:noreply, state}
+  def handle_info({:config_cache_invalidate, config_type, origin}, state) do
+    handle_info({:config_cache_invalidate, config_type, :_, :all_online, origin}, state)
+  end
 
-  def handle_info({:config_cache_invalidate, config_type, _origin}, state) do
-    invalidate_local(config_type)
+  def handle_info({:config_cache_invalidate, _config_type, _partition, _agents, origin}, state)
+      when origin == node(),
+      do: {:noreply, state}
+
+  def handle_info({:config_cache_invalidate, config_type, partition, agents, _origin}, state) do
+    invalidate_local(config_type, partition, agents)
     {:noreply, state}
   end
 
