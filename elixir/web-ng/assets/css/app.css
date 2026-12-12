@@ -8576,6 +8576,16 @@ table:has(.sr-ui-dropdown) td:has(.sr-ui-dropdown) {
     border-bottom: 0;
   }
 
+  .sr-credential-list table table {
+    width: 100%;
+    table-layout: fixed;
+  }
+
+  .sr-credential-list table table :is(th, td) {
+    padding-inline: 0.25rem;
+    white-space: normal;
+  }
+
   .sr-credential-list td[data-label]::before {
     content: attr(data-label);
     display: block;
