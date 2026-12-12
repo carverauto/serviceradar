@@ -34,8 +34,8 @@ const spoolLimit = 1024
 
 // spool holds the records the agent has not acked yet, in seq order. A real
 // add-on keeps it, and its next seq, on disk so that records survive a restart;
-// this one keeps them in memory and starts seq from the clock, so seq still
-// increases across restarts and a new record never reuses an old Nats-Msg-Id.
+// this sample keeps them in memory and seeds seq from the clock. See
+// addons/sample-addon/README.md for the restart trade-off.
 type spool struct {
 	mu      sync.Mutex
 	nextSeq uint64
