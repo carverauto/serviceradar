@@ -13,6 +13,8 @@ defmodule ServiceRadar.AgentConfig.DependencyResolvers do
   alias ServiceRadar.SNMPProfiles.SNMPProfile
   alias ServiceRadar.SNMPProfiles.SNMPTarget
 
+  require Logger
+
   @edge_probe_kinds ~w(http_request http_journey tcp_connect tls_handshake dns_lookup)
 
   @type agent_selection :: [String.t()] | :all_online
@@ -74,6 +76,11 @@ defmodule ServiceRadar.AgentConfig.DependencyResolvers do
       assignments ->
         {:partition, partition, if(nil in assignments, do: :all_online, else: assignments)}
     end
+  rescue
+    _ ->
+      Logger.warning("Mapper alias lookup failed, invalidating the affected partition")
+
+      {:partition, partition, :all_online}
   end
 
   def mapper_alias_agents(_record), do: []
