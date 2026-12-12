@@ -17,6 +17,7 @@
 package mapper
 
 import (
+	"context"
 	"fmt"
 	"sync"
 	"time"
@@ -63,8 +64,8 @@ func (e *DiscoveryEngine) setupAndExecuteSNMPPolling(
 	resultChanSNMP := make(chan bool, totalSNMPTargets)
 
 	// Create a wrapper function that matches the targetProcessorFunc type
-	snmpWrapper := func(job *DiscoveryJob, targetIP string) {
-		e.scanTargetForSNMP(job.ctx, job, targetIP, mode)
+	snmpWrapper := func(ctx context.Context, job *DiscoveryJob, targetIP string) {
+		e.scanTargetForSNMP(ctx, job, targetIP, mode)
 	}
 
 	// Start workers and progress tracking
@@ -73,16 +74,23 @@ func (e *DiscoveryEngine) setupAndExecuteSNMPPolling(
 	baseSNMPProgress := progressInitial / 3
 	rangeSNMPProgress := progressScanning - baseSNMPProgress
 
-	go e.trackJobProgress(job, resultChanSNMP, totalSNMPTargets, baseSNMPProgress, rangeSNMPProgress)
-
 	job.mu.Lock()
-	job.Status.Progress = baseSNMPProgress
+	if job.Status.Status == DiscoveryStatusRunning {
+		job.Status.Progress = baseSNMPProgress
+	}
 	job.mu.Unlock()
+	progressDone := make(chan struct{})
+	go func() {
+		defer close(progressDone)
+		e.trackJobProgress(job, resultChanSNMP, totalSNMPTargets, baseSNMPProgress, rangeSNMPProgress)
+	}()
 
 	e.logger.Debug().Str("job_id", job.ID).Strs("scan_queue", job.scanQueue).Msg("Scan queue for SNMP")
 
 	// Execute SNMP polling
-	return e.executeSNMPPolling(job, targetChanSNMP, resultChanSNMP, &wgSNMP)
+	ok := e.executeSNMPPolling(job, targetChanSNMP, resultChanSNMP, &wgSNMP)
+	<-progressDone
+	return ok
 }
 
 // executeSNMPPolling executes the SNMP polling phase
@@ -95,10 +103,8 @@ func (e *DiscoveryEngine) executeSNMPPolling(
 
 		job.mu.Lock()
 
-		if job.Status.Status != DiscoverStatusCanceled && job.Status.Status != DiscoveryStatusFailed {
-			job.Status.Status = DiscoverStatusCanceled
-			job.Status.Error = "Job canceled during SNMP polling phase"
-			job.Status.EndTime = time.Now()
+		if job.Status.Status == DiscoveryStatusRunning {
+			job.markCanceledLocked("Job canceled during SNMP polling phase")
 		}
 
 		job.mu.Unlock()
@@ -111,8 +117,7 @@ func (e *DiscoveryEngine) executeSNMPPolling(
 
 	close(resultChanSNMP)
 
-	// Corrected method name: checkPhaseJobCancellation instead of checkJobCancellation
-	return !e.checkPhaseJobCancellation(job, "", "SNMP polling")
+	return !e.checkPhaseJobCancellation(job, "SNMP polling")
 }
 
 // trackJobProgress starts a goroutine to track job progress for a specific phase
@@ -131,6 +136,10 @@ func (e *DiscoveryEngine) trackJobProgress(
 
 		job.mu.Lock()
 
+		if job.Status.Status != DiscoveryStatusRunning {
+			job.mu.Unlock()
+			return
+		}
 		currentProgress := baseProgress
 
 		if totalTargets > 0 {

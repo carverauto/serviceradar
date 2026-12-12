@@ -107,7 +107,7 @@ func TestGRPCStartDiscovery(t *testing.T) {
 	}
 
 	// Set up expectation for StartDiscovery
-	mockMapper.EXPECT().StartDiscovery(ctx, gomock.Any()).DoAndReturn(
+	mockMapper.EXPECT().StartDiscovery(context.WithoutCancel(ctx), gomock.Any()).DoAndReturn(
 		func(_ context.Context, params *DiscoveryParams) (string, error) {
 			// Verify params were converted correctly
 			assert.Equal(t, req.Seeds, params.Seeds)
@@ -131,7 +131,7 @@ func TestGRPCStartDiscovery(t *testing.T) {
 	assert.NotZero(t, resp.EstimatedDuration)
 
 	// Test with error from mapper
-	mockMapper.EXPECT().StartDiscovery(ctx, gomock.Any()).Return("", assert.AnError)
+	mockMapper.EXPECT().StartDiscovery(context.WithoutCancel(ctx), gomock.Any()).Return("", assert.AnError)
 
 	resp, err = service.StartDiscovery(ctx, req)
 

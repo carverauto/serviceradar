@@ -250,27 +250,14 @@ func normalizeOverrideSeeds(seeds []string) []string {
 func (e *DiscoveryEngine) startScheduledJob(ctx context.Context, name string, params *DiscoveryParams) (string, error) {
 	e.logger.Info().Str("job", name).Msg("Starting scheduled job")
 
-	discoveryID, err := e.StartDiscovery(ctx, params)
+	discoveryID, err := e.enqueueDiscovery(ctx, params, name)
 	if err != nil {
 		e.logger.Error().Str("job", name).Err(err).Msg("Failed to start scheduled job")
 		return "", err
 	}
-
-	// Add job name to job metadata
-	e.mu.RLock()
-
-	if job, exists := e.activeJobs[discoveryID]; exists {
-		job.Results.Contract.ScheduledJobName = name
-		job.Results.Contract.AgentID = params.AgentID
-		job.Results.Contract.GatewayID = params.GatewayID
-	}
-
-	e.mu.RUnlock()
 
 	e.logger.Info().Str("job", name).Str("discovery_id", discoveryID).
 		Msg("Scheduled job started with discovery ID")
 
 	return discoveryID, nil
 }
-
-// StartDiscovery initiates a discovery operation with the given parameters.

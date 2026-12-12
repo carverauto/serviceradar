@@ -24,6 +24,7 @@ var (
 	ErrDiscoveryAtCapacity      = errors.New("discovery engine at capacity, please try again later")
 	ErrDiscoveryShuttingDown    = errors.New("discovery engine is shutting down")
 	ErrDiscoveryWorkersBusy     = errors.New("discovery engine at capacity (workers busy), please try again later")
+	ErrDiscoveryEngineStopped   = errors.New("discovery engine stopped")
 	ErrDiscoveryJobNotFound     = errors.New("discovery job not found")
 	ErrDiscoveryJobStillActive  = errors.New("discovery job is still active")
 	ErrDiscoveryJobNotCompleted = errors.New("discovery job not found or not completed")

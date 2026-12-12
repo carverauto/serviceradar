@@ -50,37 +50,18 @@ func (e *DiscoveryEngine) connectSNMPClient(
 	connectCtx, connectCancel := context.WithTimeout(ctx, 10*time.Second)
 	defer connectCancel()
 
-	connectDone := make(chan error, 1)
-
-	go func() {
-		connectDone <- client.Connect()
-	}()
-
-	hostname := e.lookupKnownDeviceName(job, snmpTargetIP)
-	target := describeSNMPTarget(snmpTargetIP, hostname)
-
-	select {
-	case err := <-connectDone:
-		if err != nil {
-			e.logger.Error().
-				Str("job_id", job.ID).
-				Str("target_ip", snmpTargetIP).
-				Str("hostname", hostname).
-				Err(err).
-				Msgf("Failed to connect SNMP for %s", target)
-
-			return err
+	// The client uses DialContext and the request deadline for reads.
+	// Never return a client whose connect goroutine is still running.
+	client.Context = connectCtx
+	err := client.Connect()
+	client.Context = ctx
+	if err != nil {
+		e.logger.Error().Str("job_id", job.ID).Str("target_ip", snmpTargetIP).Err(err).Msg("SNMP connection failed")
+		if connectCtx.Err() != nil {
+			return ErrConnectionTimeout
 		}
-	case <-connectCtx.Done():
-		e.logger.Warn().
-			Str("job_id", job.ID).
-			Str("target_ip", snmpTargetIP).
-			Str("hostname", hostname).
-			Msgf("SNMP connect timeout for %s, skipping", target)
-
-		return ErrConnectionTimeout
+		return err
 	}
-
 	return nil
 }
 
@@ -95,21 +76,14 @@ func (e *DiscoveryEngine) performDiscoveryWithTimeout(
 	handlerFunc func(*DiscoveryJob, *gosnmp.GoSNMP, string),
 ) {
 	if job.Params.Type == DiscoveryTypeFull || job.Params.Type == requiredType {
-		done := make(chan struct{})
-
-		go func() {
-			handlerFunc(job, client, snmpTargetIP)
-			close(done)
-		}()
-
-		select {
-		case <-done:
-		case <-time.After(30 * time.Second):
-			e.logger.Warn().Str("job_id", job.ID).Str("discovery_type", discoveryTypeName).
-				Str("target_ip", snmpTargetIP).Msg("Discovery timeout")
-		case <-ctx.Done():
-			e.logger.Info().Str("job_id", job.ID).Str("discovery_type", discoveryTypeName).
-				Str("target_ip", snmpTargetIP).Msg("Discovery canceled")
+		phase, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		client.Context = phase
+		handlerFunc(job, client, snmpTargetIP)
+		client.Context = ctx
+		if err := phase.Err(); err != nil {
+			e.logger.Warn().Err(err).Str("job_id", job.ID).Str("discovery_type", discoveryTypeName).
+				Str("target_ip", snmpTargetIP).Msg("Discovery phase interrupted")
 		}
 	}
 }
@@ -185,17 +159,20 @@ func (e *DiscoveryEngine) scanTargetForSNMP(
 		return
 	}
 
+	// Closing the owned connection interrupts a blocked read on cancel.
+	conn := client.Conn
+	stopClose := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer func() {
-		go func() {
-			if cErr := client.Conn.Close(); cErr != nil {
-				e.logger.Warn().Str("job_id", job.ID).Str("target_ip", snmpTargetIP).Err(cErr).
-					Msg("Error closing SNMP connection")
-			}
-		}()
+		if stopClose() {
+			_ = conn.Close()
+		}
 	}()
 
 	// Query system information
 	deviceSNMP, err := e.querySysInfoWithTimeout(client, job, snmpTargetIP, 15*time.Second)
+	if ctx.Err() != nil {
+		return
+	}
 	if err != nil {
 		e.reportSysInfoFailure(job, snmpTargetIP, hostname, err)
 
