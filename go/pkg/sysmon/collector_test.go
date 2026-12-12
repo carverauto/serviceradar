@@ -260,7 +260,7 @@ func TestCollectNetwork(t *testing.T) {
 func TestFilterNetworkCountersUsesHostInventory(t *testing.T) {
 	inventory := []hostinventory.Interface{
 		{Interface: net.Interface{Name: "lo", Flags: net.FlagLoopback}, Kind: hostinventory.KindLoopback},
-		{Interface: net.Interface{Name: "eno1"}, Kind: hostinventory.KindPhysical},
+		{Interface: net.Interface{Name: "eno1", Index: 17}, Kind: hostinventory.KindPhysical},
 		{Interface: net.Interface{Name: "bond0"}, Kind: hostinventory.KindBond},
 		{Interface: net.Interface{Name: "eno1.20"}, Kind: hostinventory.KindVLAN},
 		{Interface: net.Interface{Name: "vmbr0"}, Kind: hostinventory.KindBridge},
@@ -305,6 +305,9 @@ func TestFilterNetworkCountersUsesHostInventory(t *testing.T) {
 	want := []string{"eno1", "bond0", "eno1.20", "vmbr0", "br0", "wg0", "en0"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("filterNetworkCounters interfaces = %v, want %v", got, want)
+	}
+	if metrics[0].IfIndex != 17 || metrics[len(metrics)-1].IfIndex != 0 {
+		t.Fatalf("expected inventory index 17 and unresolved index 0, got %v", metrics)
 	}
 }
 
