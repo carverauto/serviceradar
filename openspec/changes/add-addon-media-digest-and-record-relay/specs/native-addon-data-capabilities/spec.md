@@ -53,3 +53,14 @@ The chart SHALL let operators map NATS identities to the add-on IDs whose record
 #### Scenario: Default chart
 - **WHEN** the chart is rendered without `addonRecords.consumers`
 - **THEN** the static user permissions test confirms that no external identity can consume `ADDON_RECORDS`
+
+### Requirement: Access unit timing on the existing relay
+For a subscribed add-on the agent SHALL forward the access unit's original PTS, clock rate in ticks per second and random access marker alongside the sr-au-v1 digest. Subscription SHALL NOT open a source or change the media uploaded to core.
+
+#### Scenario: A subscriber follows an active relay
+- **WHEN** the relay publishes a keyframe at 90000 ticks on a 90000 Hz track
+- **THEN** the digest carries that PTS, clock rate and marker and the camera has one source session
+
+#### Scenario: An older publisher omits the clock rate
+- **WHEN** an access unit has a zero clock rate
+- **THEN** consumers requiring precise timing treat timing and random access metadata as unavailable

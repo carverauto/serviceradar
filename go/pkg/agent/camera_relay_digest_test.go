@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"os"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -150,11 +151,13 @@ func TestCameraRelaySessionFeedsDigestsOnlyToSubscribers(t *testing.T) {
 			sink := &recordingDigestSink{subscribed: subscribed}
 			manager := newCameraRelayManager(gateway, createTestLogger())
 			manager.digests = sink
+			var opens atomic.Int32
 			manager.sourceFactory = func(cameraRelaySessionSpec) (cameraRelayChunkStream, error) {
+				opens.Add(1)
 				chunks := make([]*cameraRelayChunk, 0, len(frames))
 				for i, frame := range frames {
 					chunks = append(chunks, &cameraRelayChunk{
-						TrackID: "video", Payload: frame.payload(t), Sequence: uint64(i + 1), PTS: frame.PTS,
+						TrackID: "video", Payload: frame.payload(t), Sequence: uint64(i + 1), PTS: frame.PTS, PTSClockRate: 90000, Keyframe: i == 0,
 						Codec: frame.Codec, PayloadFormat: frame.PayloadFormat, IsFinal: i == len(frames)-1,
 					})
 				}
@@ -175,6 +178,9 @@ func TestCameraRelaySessionFeedsDigestsOnlyToSubscribers(t *testing.T) {
 				t.Fatal("relay session did not finish")
 			}
 
+			if opens.Load() != 1 {
+				t.Fatalf("opened %d camera sources, want one", opens.Load())
+			}
 			gateway.mu.Lock()
 			var uploaded [][]byte
 			for _, batch := range gateway.uploadBatches {
@@ -219,6 +225,9 @@ func TestCameraRelaySessionFeedsDigestsOnlyToSubscribers(t *testing.T) {
 			}
 			for i, frame := range frames {
 				entry := sink.entries[i+1]
+				if entry.GetKeyframe() != (i == 0) || entry.GetPtsClockRate() != 90000 {
+					t.Fatalf("access unit %d lost timing or random access marker: %v", i, entry)
+				}
 				if hex.EncodeToString(entry.GetDigest()) != *frame.DigestHex || entry.GetPts() != frame.PTS ||
 					entry.GetCodec() != frame.Codec {
 					t.Fatalf("access unit %d: got digest %x pts %d codec %q, want %s pts %d codec %q", i,
@@ -241,7 +250,7 @@ func TestCameraRelayFeedsUnsplittableAccessUnitsAsGaps(t *testing.T) {
 	}
 	manager.publishAccessUnitDigest(spec, buildMediaChunk(spec, &cameraRelayChunk{
 		Payload: []byte{0, 0, 1, 0x65, 0x88}, PTS: 3000, Codec: "h264", PayloadFormat: "rtp",
-	}))
+	}), 90000)
 
 	sink.mu.Lock()
 	defer sink.mu.Unlock()

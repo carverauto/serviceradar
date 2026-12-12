@@ -46,7 +46,7 @@ func (m *cameraRelayManager) digestSubscribed() bool {
 // itself is never modified. A covered access unit
 // whose payload cannot be split is fed as one dropped entry, so it surfaces as
 // a GAP.
-func (m *cameraRelayManager) publishAccessUnitDigest(spec cameraRelaySessionSpec, chunk *proto.MediaChunk) {
+func (m *cameraRelayManager) publishAccessUnitDigest(spec cameraRelaySessionSpec, chunk *proto.MediaChunk, clockRate uint32) {
 	if !m.digestSubscribed() {
 		return
 	}
@@ -63,6 +63,8 @@ func (m *cameraRelayManager) publishAccessUnitDigest(spec cameraRelaySessionSpec
 		entry.DroppedCount = 1
 	case ok:
 		entry.Pts = chunk.GetPts()
+		entry.Keyframe = chunk.GetKeyframe()
+		entry.PtsClockRate = clockRate
 		entry.Codec = chunk.GetCodec()
 		entry.Digest = digest[:]
 	default:
