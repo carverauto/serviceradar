@@ -17,6 +17,8 @@
 package mapper
 
 import (
+	"maps"
+	"slices"
 	"strings"
 )
 
@@ -99,7 +101,13 @@ func alternateIPsFromMetadata(metadata map[string]string) []string {
 func (e *DiscoveryEngine) buildDeviceGroups(job *DiscoveryJob) map[string]*deviceGroup {
 	deviceGroups := make(map[string]*deviceGroup) // Primary DeviceID -> group
 
-	for deviceID, deviceEntry := range job.deviceMap {
+	ids := slices.Sorted(maps.Keys(job.deviceMap))
+	// Settle hardware identities before attaching address-only aliases.
+	slices.SortStableFunc(ids, func(a, b string) int {
+		return len(job.deviceMap[b].MACs) - len(job.deviceMap[a].MACs)
+	})
+	for _, deviceID := range ids {
+		deviceEntry := job.deviceMap[deviceID]
 		matchedGroupID := e.findMatchingGroup(deviceGroups, deviceEntry)
 
 		if matchedGroupID == "" {
@@ -114,37 +122,54 @@ func (e *DiscoveryEngine) buildDeviceGroups(job *DiscoveryJob) map[string]*devic
 	return deviceGroups
 }
 
-// findMatchingGroup finds a matching device group based on shared attributes
-func (*DiscoveryEngine) findMatchingGroup(deviceGroups map[string]*deviceGroup, deviceEntry *DeviceInterfaceMap) string {
-	for groupID, group := range deviceGroups {
-		// Match by shared IP only when it does not collide two distinct
-		// hardware MACs. A stale ARP/alias IP shared by a MikroTik CHR and a
-		// vJunos chassis is adjacency noise, not proof they are one device.
-		for ip := range deviceEntry.IPs {
-			if ip == "" {
-				continue
-			}
-			if _, exists := group.IPs[ip]; exists {
-				if distinctHardwareMACSets(group.MACs, deviceEntry.MACs) {
-					continue
-				}
+// Duplicates corroborate a claim. Disagreement is sticky across replay.
+type uniqueClaim struct {
+	value     string
+	ambiguous bool
+}
 
-				return groupID
+func (c *uniqueClaim) add(value string) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return
+	}
+	if c.value != "" && c.value != value {
+		c.ambiguous = true
+	}
+	c.value = value
+}
+
+func (c uniqueClaim) unique() string {
+	if c.ambiguous {
+		return ""
+	}
+	return c.value
+}
+
+// Prefer matching hardware to a shared address. A weak observation
+// spanning two distinct hardware owners must not choose one by map order.
+func (*DiscoveryEngine) findMatchingGroup(groups map[string]*deviceGroup, device *DeviceInterfaceMap) string {
+	var addresses, hardware uniqueClaim
+	for id, group := range groups {
+		for mac := range device.MACs {
+			if _, found := group.MACs[mac]; mac != "" && found {
+				hardware.add(id)
+				break
 			}
 		}
-
-		// Match by shared MAC
-		for mac := range deviceEntry.MACs {
-			if mac == "" {
-				continue
-			}
-			if _, exists := group.MACs[mac]; exists {
-				return groupID
+		for ip := range device.IPs {
+			if _, found := group.IPs[ip]; ip != "" && found {
+				if !distinctHardwareMACSets(group.MACs, device.MACs) {
+					addresses.add(id)
+				}
+				break
 			}
 		}
 	}
-
-	return ""
+	if hardware.value != "" {
+		return hardware.unique()
+	}
+	return addresses.unique()
 }
 
 // createNewDeviceGroup creates a new device group for a device
@@ -200,7 +225,8 @@ func (*DiscoveryEngine) mergeIntoExistingGroup(group *deviceGroup, deviceID stri
 func (e *DiscoveryEngine) rebuildDeviceList(job *DiscoveryJob, deviceGroups map[string]*deviceGroup) []*DiscoveredDevice {
 	newDevices := make([]*DiscoveredDevice, 0)
 
-	for primaryDeviceID, group := range deviceGroups {
+	for _, primaryDeviceID := range slices.Sorted(maps.Keys(deviceGroups)) {
+		group := deviceGroups[primaryDeviceID]
 		primaryDevice := e.findPrimaryDevice(job, primaryDeviceID)
 
 		if primaryDevice == nil {
@@ -265,12 +291,28 @@ func (*DiscoveryEngine) addAlternateIPs(device *DiscoveredDevice, ips map[string
 
 // updateInterfaceDeviceIDs updates interfaces to point to the primary DeviceID
 func (*DiscoveryEngine) updateInterfaceDeviceIDs(job *DiscoveryJob, deviceGroups map[string]*deviceGroup) {
-	for _, iface := range job.Results.Interfaces {
-		for groupID, group := range deviceGroups {
-			if _, exists := group.IPs[iface.DeviceIP]; exists {
-				iface.DeviceID = groupID
-				break
-			}
+	primaryByID := make(map[string]string)
+	primaryByIP := make(map[string]string)
+	for groupID, group := range deviceGroups {
+		for id := range group.DeviceIDs {
+			recordUnique(primaryByID, id, groupID)
+		}
+		for ip := range group.IPs {
+			recordUnique(primaryByIP, ip, groupID)
 		}
 	}
+	for _, iface := range job.Results.Interfaces {
+		if iface == nil {
+			continue
+		}
+		if id, known := primaryByID[strings.TrimSpace(iface.DeviceID)]; known {
+			if id != "" {
+				iface.DeviceID = id
+			}
+		} else if id := primaryByIP[strings.TrimSpace(iface.DeviceIP)]; id != "" {
+			// Alternate addresses can identify an otherwise ungrouped interface.
+			iface.DeviceID = id
+		}
+	}
+	job.portNames = nil
 }

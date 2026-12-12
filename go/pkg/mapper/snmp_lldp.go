@@ -50,27 +50,13 @@ func (e *DiscoveryEngine) processLLDPRemoteTableEntry(
 
 	key := fmt.Sprintf("%s.%s.%s", timeMark, localPort, index)
 
-	// Get the actual device ID from the discovered device
-	job.mu.RLock()
-
-	var localDeviceID string
-
-	for _, device := range job.Results.Devices {
-		if device.IP == targetIP {
-			localDeviceID = device.DeviceID
-			break
-		}
-	}
-
-	job.mu.RUnlock()
-
 	// Create topology link if not exists
 	if _, exists := linkMap[key]; !exists {
 		localPortIdx, _ := strconv.Atoi(localPort)
 		linkMap[key] = &TopologyLink{
 			Protocol:      "LLDP",
 			LocalDeviceIP: targetIP,
-			LocalDeviceID: localDeviceID,
+			LocalDeviceID: e.lookupLocalDeviceID(job, targetIP),
 			LocalIfIndex:  safeInt32(localPortIdx),
 			Metadata:      make(map[string]string),
 		}

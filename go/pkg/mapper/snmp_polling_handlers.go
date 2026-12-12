@@ -36,16 +36,7 @@ func (e *DiscoveryEngine) handleInterfaceDiscoverySNMP(
 		return
 	}
 
-	job.mu.RLock()
-	var deviceID string
-	for _, device := range job.Results.Devices {
-		if device.IP == target {
-			deviceID = device.DeviceID
-			break
-		}
-	}
-	job.mu.RUnlock()
-
+	deviceID := e.lookupLocalDeviceID(job, target)
 	job.mu.Lock()
 	if deviceEntry, exists := job.deviceMap[deviceID]; exists {
 		for _, iface := range interfaces {

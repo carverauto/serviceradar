@@ -17,7 +17,6 @@
 package mapper
 
 import (
-	"fmt"
 	"sync"
 	"time"
 )
@@ -73,16 +72,24 @@ func (e *DiscoveryEngine) setupAndExecuteSNMPPolling(
 	baseSNMPProgress := progressInitial / 3
 	rangeSNMPProgress := progressScanning - baseSNMPProgress
 
-	go e.trackJobProgress(job, resultChanSNMP, totalSNMPTargets, baseSNMPProgress, rangeSNMPProgress)
-
 	job.mu.Lock()
-	job.Status.Progress = baseSNMPProgress
+	if job.Status.Status == DiscoveryStatusRunning {
+		job.Status.Progress = baseSNMPProgress
+	}
 	job.mu.Unlock()
+
+	progressDone := make(chan struct{})
+	go func() {
+		defer close(progressDone)
+		e.trackJobProgress(job, resultChanSNMP, totalSNMPTargets, baseSNMPProgress, rangeSNMPProgress)
+	}()
 
 	e.logger.Debug().Str("job_id", job.ID).Strs("scan_queue", job.scanQueue).Msg("Scan queue for SNMP")
 
 	// Execute SNMP polling
-	return e.executeSNMPPolling(job, targetChanSNMP, resultChanSNMP, &wgSNMP)
+	ok := e.executeSNMPPolling(job, targetChanSNMP, resultChanSNMP, &wgSNMP)
+	<-progressDone
+	return ok
 }
 
 // executeSNMPPolling executes the SNMP polling phase
@@ -130,6 +137,11 @@ func (e *DiscoveryEngine) trackJobProgress(
 		}
 
 		job.mu.Lock()
+
+		if job.Status.Status != DiscoveryStatusRunning {
+			job.mu.Unlock()
+			return
+		}
 
 		currentProgress := baseProgress
 
@@ -188,26 +200,11 @@ func (*DiscoveryEngine) finalizeInterfaces(
 	job *DiscoveryJob, ifMap map[int]*DiscoveredInterface, jobID string) []*DiscoveredInterface {
 	interfaces := make([]*DiscoveredInterface, 0, len(ifMap))
 
-	// Cache devices by IP for lookup
-	job.mu.RLock()
-
-	deviceMap := make(map[string]*DiscoveredDevice)
-
-	for _, device := range job.Results.Devices {
-		deviceMap[device.IP] = device
-	}
-
-	job.mu.RUnlock()
-
 	for _, iface := range ifMap {
-		if iface.IfName == "" {
-			if iface.IfDescr != "" {
-				iface.IfName = iface.IfDescr
-			} else {
-				iface.IfName = fmt.Sprintf("Interface-%d", iface.IfIndex)
-			}
+		iface.setPortName(iface.portName())
+		if iface.Metadata == nil {
+			iface.Metadata = make(map[string]string)
 		}
-
 		iface.Metadata["discovery_id"] = jobID
 		iface.Metadata["discovery_time"] = time.Now().Format(time.RFC3339)
 		applyJobOptionsMetadata(job, iface.Metadata)

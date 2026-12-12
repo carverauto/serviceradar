@@ -32,6 +32,7 @@ func (e *DiscoveryEngine) upsertInterface(job *DiscoveryJob, iface *DiscoveredIn
 	job.mu.Lock()
 	defer job.mu.Unlock()
 
+	job.portNames = nil
 	if job.interfaceMap == nil {
 		job.interfaceMap = make(map[string]*DiscoveredInterface)
 	}
@@ -121,6 +122,7 @@ func (e *DiscoveryEngine) deduplicateInterfaces(job *DiscoveryJob) {
 
 	job.Results.Interfaces = deduped
 	job.interfaceMap = dedupedMap
+	job.portNames = nil
 }
 
 func interfaceIdentifier(iface *DiscoveredInterface) string {
@@ -155,9 +157,7 @@ func mergeInterface(dst, src *DiscoveredInterface) {
 	if src.IfIndex != 0 {
 		dst.IfIndex = src.IfIndex
 	}
-	if src.IfName != "" {
-		dst.IfName = src.IfName
-	}
+	dst.setPortName(dst.portName().merge(src.portName()))
 	if src.IfDescr != "" {
 		dst.IfDescr = src.IfDescr
 	}

@@ -172,6 +172,7 @@ func (e *DiscoveryEngine) CancelDiscovery(_ context.Context, discoveryID string)
 	// Job is active, proceed to cancel under lock
 	job.cancelFunc() // Signal the job's context to cancel
 
+	job.mu.Lock()
 	job.Status.Status = DiscoverStatusCanceled
 	job.Status.EndTime = time.Now()
 	job.Status.Error = "Job canceled by user"
@@ -180,6 +181,7 @@ func (e *DiscoveryEngine) CancelDiscovery(_ context.Context, discoveryID string)
 	// Move to completed jobs
 	e.completedJobs[discoveryID] = job.Results       // Store the partial/final results
 	e.completedJobs[discoveryID].Status = job.Status // Ensure status in completedJobs is also updated
+	job.mu.Unlock()
 
 	delete(e.activeJobs, discoveryID)
 	e.mu.Unlock()
