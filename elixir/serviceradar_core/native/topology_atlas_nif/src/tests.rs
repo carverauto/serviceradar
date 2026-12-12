@@ -1573,3 +1573,50 @@ fn persisted_counts_include_the_external_layer_a_publication_writes() {
         .any(|row| !row.active && row.device_id.starts_with("asn:")));
     assert_eq!(counts(&removed), (2, 1));
 }
+
+#[test]
+fn learned_guest_does_not_become_the_path_to_its_host() {
+    let [guest, host, switch] = ["sr:a-guest", "sr:b-host", "sr:c-switch"];
+    for (client_kind, uplink_kind, evidence) in [
+        ("ATTACHED_TO", "ATTACHED_TO", "direct-physical"),
+        ("INFERRED_TO", "INFERRED_TO", "inferred"),
+        ("ATTACHED_TO", "INFERRED_TO", "inferred-segment"),
+        ("INFERRED_TO", "ATTACHED_TO", "inferred-segment"),
+    ] {
+        let attachment = |kind, id, target| {
+            view_edge(kind, id, (switch, 0, ""), (target, 0, ""), evidence, false)
+        };
+        let view = TopologyView::new(
+            [guest, host, switch]
+                .iter()
+                .map(|id| canonical_device(id, id))
+                .collect(),
+            vec![
+                attachment(client_kind, "client", guest),
+                attachment(uplink_kind, "uplink", host),
+                view_edge(
+                    "HOSTED_ON",
+                    "placement",
+                    (guest, 0, ""),
+                    (host, 0, ""),
+                    "hosted-virtual",
+                    false,
+                ),
+            ],
+        );
+        let candidate = Builder::new("synthetic-hosted".into(), 16)
+            .unwrap()
+            .reconcile(SourceGraph::from_view(view).unwrap())
+            .unwrap();
+        assert_eq!(candidate.relations.len(), 3);
+        let adjacent = |a: &str, b: &str| {
+            candidate.positions.iter().any(|p| {
+                (p.device_id == a && p.parent_id.as_deref() == Some(b))
+                    || (p.device_id == b && p.parent_id.as_deref() == Some(a))
+            })
+        };
+        assert!(adjacent(switch, host));
+        assert!(adjacent(host, guest));
+        assert!(!adjacent(switch, guest));
+    }
+}

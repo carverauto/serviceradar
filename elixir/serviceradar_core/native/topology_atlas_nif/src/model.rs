@@ -892,17 +892,31 @@ fn layout_forest(rows: &[RelationRow]) -> Vec<Relation> {
         .enumerate()
         .map(|(i, id)| (id, i))
         .collect();
+    // A bridge learns guest MACs through the hypervisor uplink. Prefer
+    // the host attachment over a parallel guest observation before the
+    // stable ID tie-break. Retain the observation in the detail index.
+    let guests: HashSet<_> = rows
+        .iter()
+        .filter(|row| !row.stale && row.topology_class() == TopologyClass::Hosted)
+        .map(|row| row.source_id.as_str())
+        .collect();
+    let guest_attachment = |row: &RelationRow| {
+        matches!(row.kind.as_str(), "ATTACHED_TO" | "INFERRED_TO")
+            && guests.contains(row.target_id.as_str())
+    };
     let mut candidates: Vec<_> = rows.iter().collect();
     candidates.sort_unstable_by(|left, right| {
         (
             u8::from(left.stale),
             trust_rank(left),
+            guest_attachment(left),
             device_pair(&left.source_id, &left.target_id),
             &left.relation_id,
         )
             .cmp(&(
                 u8::from(right.stale),
                 trust_rank(right),
+                guest_attachment(right),
                 device_pair(&right.source_id, &right.target_id),
                 &right.relation_id,
             ))

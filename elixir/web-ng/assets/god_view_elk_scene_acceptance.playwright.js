@@ -289,7 +289,7 @@ function assertConcurrentScene(snapshot) {
   ])
   assertScene(snapshot, {
     semanticNodes: 58, semanticEdges: 60, attachmentEdges: 0, renderedRoutes: 57,
-    physicalRoutes: 57, renderedPhysicalRoutes: 57, manifolds: 0, renderedGlyphs: 58, admittedLabels: 49,
+    physicalRoutes: 57, renderedPhysicalRoutes: 57, manifolds: 0, renderedGlyphs: 58, admittedLabels: 51,
   })
 }
 
@@ -338,8 +338,8 @@ async function renderFixture(page, measure, fixture, step = `render ${fixture}`)
   )
 }
 
-async function capturePhase(page, measure, name) {
-  await runStep(measure, `capture ${name} screenshot`, () => page.screenshot({
+async function capturePhase(surface, measure, name) {
+  await runStep(measure, `capture ${name} screenshot`, () => surface.screenshot({
     path: resolve(OUTPUT_DIR, `${name}.png`),
     animations: "disabled",
   }))
@@ -429,7 +429,7 @@ test("gates collapsed, expanded, fit, focus, and concurrent roundtrip geometry",
     expect(stableGeometry(reexpanded.snapshot)).toEqual(concurrentGeometry)
     assertScene(reexpanded.snapshot, {
       semanticNodes: 58, semanticEdges: 60, attachmentEdges: 0, renderedRoutes: 57,
-      physicalRoutes: 57, renderedPhysicalRoutes: 57, manifolds: 0, renderedGlyphs: 58, admittedLabels: 49,
+      physicalRoutes: 57, renderedPhysicalRoutes: 57, manifolds: 0, renderedGlyphs: 58, admittedLabels: 51,
     })
   })
 })
@@ -567,13 +567,14 @@ test("gates concurrent portrait geometry", async ({page}) => {
     // laid out in full, and the narrower viewport admits no more labels than the wide one did.
     expect(portrait.counts.semanticNodes).toEqual(concurrentResult.snapshot.counts.semanticNodes)
     expect(portrait.counts.admittedLabels).toBeLessThanOrEqual(concurrentResult.snapshot.counts.admittedLabels)
-    // admittedLabels rose from 17 to 28 when resizeCanvas started adopting the new size into
-    // Deck's own viewport. Before that, a resized surface projected glyphs through the PREVIOUS
+    // Before outer anchors were added, admission rose from 17 to 28 when resizeCanvas adopted
+    // the new size into Deck's viewport. Before that, it projected glyphs through the previous
     // viewport while clipping labels to the new safe rect, so labels were rejected for leaving a
-    // rect their glyph had never actually left. 28 of 58 admitted, against 49 at 1920x1080.
+    // rect their glyph had never left. Outer anchors now admit 32 in portrait and 51 at 1920x1080.
     assertScene(portrait, {
       semanticNodes: 58, semanticEdges: 60, attachmentEdges: 0, renderedRoutes: 57,
-      physicalRoutes: 57, renderedPhysicalRoutes: 57, manifolds: 0, renderedGlyphs: 58, admittedLabels: 28,
+      physicalRoutes: 57, renderedPhysicalRoutes: 57, manifolds: 0, renderedGlyphs: 58, admittedLabels: 32,
     })
   })
+  await capturePhase(page.locator("#god-view-fixture"), measure, "concurrent-portrait")
 })

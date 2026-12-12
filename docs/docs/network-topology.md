@@ -60,7 +60,12 @@ last-known stale attachment, hosted and inferred evidence alongside the canonica
 backbone. Stale links remain visible and marked stale, but never supply current
 traffic or packet animation. The separate canonical traversal API remains
 backbone-only. Overview routes follow the preferred physical-first forest;
-retained cross-links remain available in bounded details. Zoom changes grouping and label admission, not device coordinates.
+retained cross-links remain available in bounded details. When a switch learns
+both a hypervisor and its guest through the same uplink, Atlas prefers the host
+uplink over the guest observation when freshness and topology rank are equal
+and the guest has current placement evidence. The guest observation remains
+available in bounded details. Zoom changes grouping and label admission, not
+device coordinates.
 
 ## Rollout Guidance
 
