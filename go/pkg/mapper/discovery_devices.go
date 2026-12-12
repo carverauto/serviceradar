@@ -33,6 +33,7 @@ func (*DiscoveryEngine) initializeDevice(target string) *DiscoveredDevice {
 
 // addOrUpdateDeviceToResults adds or updates a device in the job's results.
 func (e *DiscoveryEngine) addOrUpdateDeviceToResults(job *DiscoveryJob, newDevice *DiscoveredDevice) {
+	job.portNames = nil
 	e.applyCanonicalIdentityFromIP(job, newDevice)
 	e.ensureDeviceID(newDevice)
 
@@ -164,56 +165,44 @@ func (e *DiscoveryEngine) resolveExistingDeviceIdentityByIP(job *DiscoveryJob, i
 }
 
 func (*DiscoveryEngine) resolveExistingDeviceIdentityByIPUnlocked(job *DiscoveryJob, ip string) (string, string) {
-	if job == nil {
+	ip = strings.TrimSpace(ip)
+	if job == nil || job.Results == nil || ip == "" {
 		return "", ""
 	}
 
-	targetIP := strings.TrimSpace(ip)
-	if targetIP == "" {
+	// The device list has the primary MAC. The map also contains port MACs,
+	// which are not interchangeable with that identity.
+	var owner, mac uniqueClaim
+	for _, device := range job.Results.Devices {
+		if device == nil || (strings.TrimSpace(device.IP) != ip && !deviceHasAlternateIP(device, ip)) {
+			continue
+		}
+		owner.add(device.DeviceID)
+		mac.add(canonicalMACLabel(device.MAC))
+	}
+	if owner.ambiguous {
 		return "", ""
 	}
-
-	for _, existing := range job.Results.Devices {
-		if existing == nil {
-			continue
-		}
-
-		if strings.TrimSpace(existing.IP) == targetIP {
-			return existing.DeviceID, existing.MAC
-		}
+	if owner.value != "" {
+		return owner.value, mac.unique()
 	}
 
-	for _, existing := range job.Results.Devices {
-		if existing == nil {
-			continue
-		}
-
-		if _, ok := existing.Metadata["alt_ip:"+targetIP]; ok {
-			return existing.DeviceID, existing.MAC
-		}
-		if _, ok := existing.Metadata["ip_alias:"+targetIP]; ok {
-			return existing.DeviceID, existing.MAC
-		}
-	}
-
-	for deviceID, entry := range job.deviceMap {
+	for id, entry := range job.deviceMap {
 		if entry == nil {
 			continue
 		}
-		if _, ok := entry.IPs[targetIP]; !ok {
+		if _, ok := entry.IPs[ip]; !ok {
 			continue
 		}
-
-		for mac := range entry.MACs {
-			if norm := NormalizeMAC(mac); norm != "" {
-				return deviceID, mac
-			}
+		owner.add(id)
+		for address := range entry.MACs {
+			mac.add(canonicalMACLabel(address))
 		}
-
-		return deviceID, ""
 	}
-
-	return "", ""
+	if owner.ambiguous {
+		return "", ""
+	}
+	return owner.value, mac.unique()
 }
 
 func (*DiscoveryEngine) isDeviceMatch(existingDevice, newDevice *DiscoveredDevice) bool {

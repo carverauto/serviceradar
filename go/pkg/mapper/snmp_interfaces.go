@@ -31,19 +31,7 @@ func (e *DiscoveryEngine) queryInterfaces(
 	// Map to store interfaces by index
 	ifMap := make(map[int]*DiscoveredInterface)
 
-	// Get the device ID for this target
-	var deviceID string
-
-	job.mu.RLock()
-
-	for _, device := range job.Results.Devices {
-		if device.IP == target {
-			deviceID = device.DeviceID
-			break
-		}
-	}
-
-	job.mu.RUnlock()
+	deviceID := e.lookupLocalDeviceID(job, target)
 
 	// Walk ifTable to get basic interface information
 	if err := e.walkIfTable(client, target, ifMap, deviceID); err != nil {
