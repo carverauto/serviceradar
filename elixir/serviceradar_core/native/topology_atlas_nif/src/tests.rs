@@ -1656,6 +1656,69 @@ fn persisted_counts_include_the_external_layer_a_publication_writes() {
 }
 
 #[test]
+fn dual_radio_endpoint_is_a_leaf_but_mesh_transit_survives() {
+    let ids = ["root", "relay", "other", "client"];
+    let edges = vec![
+        view_edge(
+            "CONNECTS_TO",
+            "mesh",
+            ("root", 1, "wireless"),
+            ("relay", 1, "uplink"),
+            "direct-physical",
+            false,
+        ),
+        view_edge(
+            "ATTACHED_TO",
+            "first",
+            ("other", 0, "wireless"),
+            ("client", 1, "radio-one"),
+            "endpoint-attachment",
+            false,
+        )
+        .with_last_seen("2025-03-01T01:00:00Z"),
+        view_edge(
+            "ATTACHED_TO",
+            "second",
+            ("relay", 0, "wireless"),
+            ("client", 2, "radio-two"),
+            "endpoint-attachment",
+            false,
+        )
+        .with_last_seen("2025-03-01T01:01:00Z"),
+    ];
+    let view = TopologyView::new(
+        ids.iter().map(|id| canonical_device(id, id)).collect(),
+        edges,
+    );
+    let mut builder = Builder::new("synthetic-radios".into(), 16).unwrap();
+    builder
+        .add_inventory(
+            ids.iter()
+                .enumerate()
+                .map(|(i, id)| InventoryRow {
+                    id: (*id).into(),
+                    label: (*id).into(),
+                    importance: if i == 0 { 0 } else { 1 },
+                })
+                .collect(),
+        )
+        .unwrap();
+    let candidate = builder
+        .reconcile(SourceGraph::from_view(view).unwrap())
+        .unwrap();
+    let adjacent = |a: &str, b: &str| {
+        candidate.positions.iter().any(|p| {
+            (p.device_id == a && p.parent_id.as_deref() == Some(b))
+                || (p.device_id == b && p.parent_id.as_deref() == Some(a))
+        })
+    };
+    assert!(adjacent("root", "relay"));
+    assert!(adjacent("relay", "client"));
+    assert!(!adjacent("other", "client"));
+    assert_eq!(candidate.world.relations.len(), 3);
+}
+
+#[test]
 fn learned_guest_does_not_become_the_path_to_its_host() {
     let [guest, host, switch] = ["sr:a-guest", "sr:b-host", "sr:c-switch"];
     for (client_kind, uplink_kind, evidence) in [

@@ -880,10 +880,10 @@ fn validate_parent_tree(
 }
 
 // Filter before union-find so historical associations cannot join AP components
-// through a roaming radio.
+// through an endpoint, including clients associated on multiple radios.
 fn association_candidates(rows: &[RelationRow]) -> Vec<&RelationRow> {
     let mut candidates = Vec::with_capacity(rows.len());
-    let mut radios = HashMap::new();
+    let mut clients = HashMap::new();
     for row in rows {
         if row.kind != "ATTACHED_TO"
             || row.evidence_class.as_deref() != Some("endpoint-attachment")
@@ -895,18 +895,18 @@ fn association_candidates(rows: &[RelationRow]) -> Vec<&RelationRow> {
         if row.stale {
             continue;
         }
-        let key = (&row.target_id, &row.target_if_name);
+        let key = &row.target_id;
         let seen = row
             .last_seen
             .as_deref()
             .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok());
         let priority = (seen, std::cmp::Reverse(&row.relation_id));
-        let best = radios.entry(key).or_insert((priority, row));
+        let best = clients.entry(key).or_insert((priority, row));
         if priority > best.0 {
             *best = (priority, row);
         }
     }
-    candidates.extend(radios.into_values().map(|(_, row)| row));
+    candidates.extend(clients.into_values().map(|(_, row)| row));
     candidates
 }
 

@@ -66,10 +66,10 @@ When a switch learns both a hypervisor and its guest through the same uplink,
 Atlas prefers the host uplink over the guest observation when freshness and
 topology rank are equal and the guest has current placement evidence.
 
-For each wireless client radio, only its most recently observed non-stale
-association is eligible for the layout. A radio with only stale associations
-has no eligible wireless link. This keeps a roaming radio's older associations
-from joining access points through the client. Retained cross-links, including
+Each wireless client gets at most one wireless parent across all its radios.
+Atlas selects the most recent non-stale association. If all associations are
+stale, none qualifies. This prevents a client from joining two access points.
+Mesh and physical bridge links remain eligible. Retained cross-links, including
 guest observations and older wireless associations, remain available in bounded
 details. Zoom changes grouping and label admission without moving devices.
 
