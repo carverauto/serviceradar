@@ -26,6 +26,7 @@ defmodule ServiceRadar.EventWriter.PluginDeviceAttributionDbTest do
   alias Serviceradar.Metric.V1.MetricBatch
   alias Serviceradar.Metric.V1.MetricPoint
   alias Serviceradar.Metric.V1.MetricResource
+  alias Serviceradar.Metric.V1.StringMapEntry
   alias ServiceRadar.Observability.PluginResultRepairAssignmentSupport
   alias ServiceRadar.Observability.StatefulAlertEngine.AlertLifecycle
   alias ServiceRadar.Plugins.Plugin
@@ -273,7 +274,8 @@ defmodule ServiceRadar.EventWriter.PluginDeviceAttributionDbTest do
           {ctx.terminal.uid, "port-a", 49, 30},
           {ctx.agent_device.uid, "duplicate", 45, 10},
           {ctx.agent_device.uid, "duplicate", 46, 10},
-          {ctx.agent_device.uid, "old", 47, 90_000}
+          {ctx.agent_device.uid, "old", 47, 90_000},
+          {ctx.agent_device.uid, "future", 48, -3600}
         ] do
       Interface
       |> Ash.Changeset.for_create(:create, %{
@@ -286,32 +288,37 @@ defmodule ServiceRadar.EventWriter.PluginDeviceAttributionDbTest do
       |> Ash.create!(actor: ctx.actor)
     end
 
-    host = %{
-      agent_host_metric: true,
-      agent_id: ctx.agent_id,
-      timestamp: now,
-      device_id: nil,
-      if_index: nil,
-      metric_type: "sysmon.network",
-      metric_name: "network.bytes_recv",
-      tags: %{"interface" => "port-a"}
-    }
+    observed = DateTime.to_unix(now, :nanosecond) - 60_000_000_000
+    counters = ~w(network.bytes_recv network.bytes_sent network.packets_recv network.packets_sent)
+
+    for counter <- counters do
+      {[legacy, native], 0} = Metrics.decode_batch([network_message(ctx, counter, observed)])
+      refute legacy.series_key == native.series_key
+      [bound, indexed] = Metrics.attribute_device_ids([legacy, native])
+      assert bound.if_index == 44
+      assert bound.device_id == ctx.agent_device.uid
+      assert bound.series_key == native.series_key
+      assert indexed.series_key == native.series_key
+      assert bound.metadata == legacy.metadata
+      assert bound.tags == legacy.tags
+    end
+
+    {[host, _native], 0} = Metrics.decode_batch([network_message(ctx, hd(counters), observed)])
 
     inputs = [
-      host,
       %{host | if_index: 82},
       %{host | tags: %{"interface" => "duplicate"}},
       %{host | tags: %{"interface" => "PORT-A"}},
       %{host | tags: %{"interface" => "old"}},
+      %{host | tags: %{"interface" => "future"}},
       %{host | metric_type: "sysmon.memory"},
       %{host | agent_id: "missing-#{ctx.unique}"},
       Map.delete(%{host | device_id: ctx.agent_device.uid}, :agent_host_metric)
     ]
 
     rows = Metrics.attribute_device_ids(inputs)
-    assert Enum.map(rows, & &1.if_index) == [44, 82, nil, nil, nil, nil, nil, nil]
-    assert hd(rows).device_id == ctx.agent_device.uid
-    assert hd(rows).tags == host.tags
+    assert Enum.map(rows, & &1.if_index) == [82, nil, nil, nil, nil, nil, nil, nil]
+    assert Enum.all?(rows, &(&1.series_key == host.series_key))
     refute Enum.any?(rows, &Map.has_key?(&1, :agent_host_metric))
   end
 
@@ -340,6 +347,43 @@ defmodule ServiceRadar.EventWriter.PluginDeviceAttributionDbTest do
     assert is_nil(unbound.device_id)
     assert unbound.if_index == 9
     refute Map.has_key?(unbound, :agent_host_metric)
+  end
+
+  defp network_message(ctx, counter, observed) do
+    point = %MetricPoint{
+      value: 100.0,
+      observed_at_unix_nano: observed,
+      attributes: [%StringMapEntry{key: "interface", value: "port-a"}]
+    }
+
+    batch = %MetricBatch{
+      schema_version: "serviceradar.metric.v1",
+      resource: %MetricResource{
+        agent_id: ctx.agent_id,
+        gateway_id: "gateway-attr",
+        partition: ctx.partition
+      },
+      ingest_identity: %IngestIdentity{
+        source: "sysmon-metrics",
+        payload_kind: "serviceradar.metric.v1",
+        producer_id: ctx.agent_id,
+        producer_kind: "agent",
+        attested_by: "gateway-attr"
+      },
+      metrics: [
+        %Metric{
+          name: counter,
+          metric_type: "sysmon.network",
+          kind: :METRIC_KIND_SUM,
+          temporality: :METRIC_TEMPORALITY_CUMULATIVE,
+          is_monotonic: true,
+          counter_width: 64,
+          points: [point, %{point | if_index: 44}]
+        }
+      ]
+    }
+
+    %{data: MetricBatch.encode(batch), metadata: %{subject: "metrics.timeseries.sysmon"}}
   end
 
   defp metric_rows(ctx, device_id) do

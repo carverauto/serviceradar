@@ -19,6 +19,7 @@ defmodule ServiceRadar.EventWriter.Processors.Metrics do
   alias ServiceRadar.Inventory.DeviceSNMPFactWriter
   alias ServiceRadar.Inventory.Interface
   alias ServiceRadar.Observability.MetricEnvelope
+  alias ServiceRadar.Observability.TimeseriesSeriesKey
 
   require Ash.Query
   require Logger
@@ -173,7 +174,7 @@ defmodule ServiceRadar.EventWriter.Processors.Metrics do
     Enum.map(rows, fn
       %{agent_host_metric: true} = row ->
         case Map.get(devices, row.agent_id) do
-          uid when is_binary(uid) -> bind_interface(%{row | device_id: uid}, indexes)
+          uid when is_binary(uid) -> bind_interface(row, uid, indexes)
           nil -> row
         end
 
@@ -209,18 +210,20 @@ defmodule ServiceRadar.EventWriter.Processors.Metrics do
 
   defp load_interface_indexes(pairs) do
     {ids, names} = Enum.unzip(pairs)
-    since = DateTime.shift(DateTime.utc_now(), second: -@inventory_age_seconds)
+    now = DateTime.utc_now()
+    since = DateTime.shift(now, second: -@inventory_age_seconds)
     actor = SystemActor.system(:metric_envelope_ingestor)
 
     Interface
     |> Ash.Query.filter(
-      device_id in ^ids and if_name in ^names and if_index > 0 and timestamp >= ^since
+      device_id in ^ids and if_name in ^names and if_index > 0 and
+        timestamp >= ^since and timestamp <= ^now
     )
-    |> Ash.Query.select([:device_id, :if_name, :if_index, :timestamp])
+    |> Ash.Query.select([:device_id, :if_name, :if_index])
     |> Ash.read(actor: actor, page: false)
     |> case do
       {:ok, records} ->
-        Enum.group_by(records, &{&1.device_id, &1.if_name}, &{&1.if_index, &1.timestamp})
+        Enum.group_by(records, &{&1.device_id, &1.if_name}, & &1.if_index)
 
       {:error, error} ->
         Logger.warning("Host interface attribution failed", error: inspect(error))
@@ -228,14 +231,13 @@ defmodule ServiceRadar.EventWriter.Processors.Metrics do
     end
   end
 
-  defp bind_interface(row, indexes) do
+  defp bind_interface(row, uid, indexes) do
     with name when is_binary(name) <- counter_name(row),
-         [{index, seen}] <- Map.get(indexes, {row.device_id, name}),
-         %DateTime{} = observed <- row.timestamp,
-         true <- DateTime.compare(seen, observed) != :gt do
-      %{row | if_index: index}
+         [index] <- Enum.uniq(Map.get(indexes, {uid, name}, [])) do
+      indexed = %{row | if_index: index}
+      %{indexed | device_id: uid, series_key: TimeseriesSeriesKey.build(indexed)}
     else
-      _ -> row
+      _ -> %{row | device_id: uid}
     end
   end
 
