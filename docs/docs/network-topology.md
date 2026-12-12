@@ -28,9 +28,11 @@ coordinates; individual tiles never run their own layout. Additions that leave
 the trusted parent tree unchanged preserve existing positions. A change to that
 tree, including deletion of a connected endpoint, stages a fresh layout under a
 new layout version and keeps the accepted world until that replacement
-activates. Outside wireless association selection, timestamp-only observation
-refreshes leave the forest and geometry stable. An operator relayout or a staged
-layout upgrade can also replace the coordinate space. Arrow tiles stay bounded; the
+activates. After wireless association selection, stable identifiers break ties
+between equally trusted eligible edges regardless of observation time. A refresh
+that makes a stale attachment current can still change the parent tree.
+An operator relayout or a staged layout upgrade can also replace the coordinate
+space. Arrow tiles stay bounded; the
 [binary path audit](https://github.com/carverauto/serviceradar/blob/staging/docs/topology-binary-path-audit.md) records the remaining
 producer and browser copies and the scale evidence still missing.
 The optional [bitmap membership protocol](https://github.com/carverauto/serviceradar/blob/staging/docs/topology-bitmap-protocol.md) uses
