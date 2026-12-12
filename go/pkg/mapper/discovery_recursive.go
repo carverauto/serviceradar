@@ -17,6 +17,7 @@
 package mapper
 
 import (
+	"maps"
 	"strings"
 )
 
@@ -30,23 +31,24 @@ func (e *DiscoveryEngine) collectRecursiveSNMPTargets(
 	defer job.mu.RUnlock()
 
 	targets := make(map[string]bool)
+	if job.Results == nil {
+		return targets
+	}
 	identityToIP := recursiveNeighborIdentityIndex(job.Results)
 
 	for _, link := range job.Results.TopologyLinks {
 		if link == nil {
 			continue
 		}
-		if !recursiveTopologyLinkEligible(link) {
+		// Classification and normalization mutate the input. Do not change
+		// a published observation while holding only the job read lock.
+		candidate := *link
+		candidate.Metadata = maps.Clone(link.Metadata)
+		if !recursiveTopologyLinkEligible(&candidate) {
 			continue
 		}
-
-		neighborCandidates := recursiveNeighborCandidates(link, identityToIP)
-		for _, neighborIP := range neighborCandidates {
-			if knownTargets[neighborIP] {
-				continue
-			}
-
-			targets[neighborIP] = true
+		if ip := recursiveNeighborAddress(&candidate, identityToIP); ip != "" && !knownTargets[ip] {
+			targets[ip] = true
 		}
 	}
 
@@ -136,81 +138,60 @@ func recursiveNeighborIdentityIndex(results *DiscoveryResults) map[string]string
 			continue
 		}
 
-		mac := NormalizeMAC(device.MAC)
-		if mac != "" {
-			index["mac:"+mac] = ip
+		if mac := NormalizeMAC(strings.TrimSpace(device.MAC)); mac != "" {
+			recordUnique(index, "mac:"+mac, ip)
 		}
-
-		for _, name := range []string{device.Hostname, device.SysName, device.DeviceID} {
-			normalized := normalizeRecursiveNeighborName(name)
-			if normalized != "" {
-				index["name:"+normalized] = ip
+		if id := strings.TrimSpace(device.DeviceID); id != "" {
+			recordUnique(index, "id:"+id, ip)
+		}
+		for _, name := range []string{device.Hostname, device.SysName} {
+			full, short := recursiveNames(name)
+			if full != "" {
+				recordUnique(index, "name:"+full, ip)
+				recordUnique(index, "name:"+short, ip)
 			}
 		}
 	}
-
 	return index
 }
 
-func recursiveNeighborCandidates(link *TopologyLink, identityToIP map[string]string) []string {
-	candidates := make([]string, 0, 2)
-	seen := make(map[string]struct{}, 2)
-
-	add := func(value string) {
-		ip := strings.TrimSpace(value)
-		if ip == "" || !isIPv4(ip) {
-			return
-		}
-		if _, exists := seen[ip]; exists {
-			return
-		}
-		seen[ip] = struct{}{}
-		candidates = append(candidates, ip)
+// An explicit address supersedes aliases. Prefer unique strong identities
+// to hostnames. Conflicting strong hints cannot be resolved by a name.
+func recursiveNeighborAddress(link *TopologyLink, index map[string]string) string {
+	if ip := strings.TrimSpace(link.NeighborMgmtAddr); isIPv4(ip) {
+		return ip
 	}
-
-	add(link.NeighborMgmtAddr)
-
 	identity := link.NeighborIdentity
 	if identity == nil {
 		identity = NormalizeTopologyLinkNeighborIdentity(link)
 	}
-
 	if identity == nil {
-		return candidates
-	}
-
-	add(identity.ManagementIP)
-
-	if ip, ok := identityToIP["mac:"+NormalizeMAC(identity.ChassisID)]; ok {
-		add(ip)
-	}
-
-	if key := normalizeRecursiveNeighborName(identity.SystemName); key != "" {
-		if ip, ok := identityToIP["name:"+key]; ok {
-			add(ip)
-		}
-	}
-
-	if key := normalizeRecursiveNeighborName(identity.DeviceID); key != "" {
-		if ip, ok := identityToIP["name:"+key]; ok {
-			add(ip)
-		}
-	}
-
-	return candidates
-}
-
-func normalizeRecursiveNeighborName(value string) string {
-	normalized := strings.TrimSpace(strings.ToLower(value))
-	if normalized == "" {
 		return ""
 	}
-
-	if idx := strings.Index(normalized, "."); idx > 0 {
-		return normalized[:idx]
+	if ip := strings.TrimSpace(identity.ManagementIP); isIPv4(ip) {
+		return ip
 	}
+	id, hasID := index["id:"+strings.TrimSpace(identity.DeviceID)]
+	mac, hasMAC := index["mac:"+NormalizeMAC(strings.TrimSpace(identity.ChassisID))]
+	switch {
+	case id != "" && mac != "" && id != mac:
+		return ""
+	case id != "":
+		return id
+	case hasID || hasMAC:
+		return mac
+	}
+	full, short := recursiveNames(identity.SystemName)
+	if ip, known := index["name:"+full]; known {
+		return ip
+	}
+	return index["name:"+short]
+}
 
-	return normalized
+func recursiveNames(value string) (string, string) {
+	name := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(value)), ".")
+	short, _, _ := strings.Cut(name, ".")
+	return name, short
 }
 
 // processDevicesForSNMPTargets processes devices for SNMP targets with MAC-based deduplication

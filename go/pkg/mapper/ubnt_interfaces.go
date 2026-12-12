@@ -134,6 +134,7 @@ func (e *DiscoveryEngine) processSwitchInterfaces(
 			DeviceID:      deviceID,
 			IfIndex:       ifIndex,
 			IfName:        ifName,
+			nameRank:      portController,
 			IfDescr:       ifDescr,
 			IfSpeed:       ifSpeed,
 			IfAdminStatus: ifAdminStatus,

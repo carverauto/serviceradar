@@ -25,6 +25,7 @@ go_library(
         "grpc.go",
         "host_probe.go",
         "interface_dedup.go",
+        "interface_name.go",
         "interfaces.go",
         "mapper_agent_service.go",
         "mikrotik_poller.go",
@@ -87,6 +88,7 @@ go_library(
 go_test(
     name = "mapper_test",
     srcs = [
+        "discovery_property_test.go",
         "discovery_recursive_enrichment_test.go",
         "discovery_recursive_targets_test.go",
         "discovery_test.go",
@@ -120,6 +122,7 @@ go_test(
         "@com_github_rs_zerolog//:zerolog",
         "@com_github_stretchr_testify//assert",
         "@com_github_stretchr_testify//require",
+        "@net_pgregory_rapid//:rapid",
         "@org_golang_google_grpc//codes",
         "@org_golang_google_grpc//status",
         "@org_uber_go_mock//gomock",

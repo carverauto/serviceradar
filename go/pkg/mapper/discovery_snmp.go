@@ -17,7 +17,6 @@
 package mapper
 
 import (
-	"fmt"
 	"sync"
 	"time"
 )
@@ -188,26 +187,11 @@ func (*DiscoveryEngine) finalizeInterfaces(
 	job *DiscoveryJob, ifMap map[int]*DiscoveredInterface, jobID string) []*DiscoveredInterface {
 	interfaces := make([]*DiscoveredInterface, 0, len(ifMap))
 
-	// Cache devices by IP for lookup
-	job.mu.RLock()
-
-	deviceMap := make(map[string]*DiscoveredDevice)
-
-	for _, device := range job.Results.Devices {
-		deviceMap[device.IP] = device
-	}
-
-	job.mu.RUnlock()
-
 	for _, iface := range ifMap {
-		if iface.IfName == "" {
-			if iface.IfDescr != "" {
-				iface.IfName = iface.IfDescr
-			} else {
-				iface.IfName = fmt.Sprintf("Interface-%d", iface.IfIndex)
-			}
+		iface.setPortName(iface.portName())
+		if iface.Metadata == nil {
+			iface.Metadata = make(map[string]string)
 		}
-
 		iface.Metadata["discovery_id"] = jobID
 		iface.Metadata["discovery_time"] = time.Now().Format(time.RFC3339)
 		applyJobOptionsMetadata(job, iface.Metadata)
