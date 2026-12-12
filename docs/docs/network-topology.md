@@ -67,13 +67,9 @@ including external upstream autonomous systems when present.
 
 The tiled world reads Dgraph's admitted topology view, including fresh and
 last-known stale attachment, hosted and inferred evidence alongside the canonical
-backbone. The map shows current inferred connections by default. Turn off
-**Inferred** to hide them. Turn on **Last known** to inspect retained stale
-links in gray. A stale inferred link requires both controls. Stale links never
-supply current traffic or packet animation. Unnamed devices show an available
-IP or MAC address before falling back to their inventory ID.
-The separate canonical traversal API remains
-backbone-only. Overview routes follow the preferred physical-first forest.
+backbone. Unnamed devices show a usable inventory IP or normalized MAC address
+before falling back to their inventory ID. The separate canonical traversal API
+remains backbone-only. Overview routes follow the preferred physical-first forest.
 When a switch learns both a hypervisor and its guest through the same uplink,
 Atlas prefers the host uplink over the guest observation when freshness and
 topology rank are equal and the guest has current placement evidence.
@@ -296,7 +292,11 @@ Primary controls in the Network Topology view:
 
 - Zoom mode (`auto`, `world`, `region`, or `detail`)
 - Health toggles (`unavailable`, `healthy`, `unknown`)
-- Layer toggles (Links, Traffic, Inferred, Last known, and Internet Egress / Horizon)
+- **Links** and **Traffic** control link geometry and the traffic overlay.
+- **Inferred** shows current inferred connections by default in overview and detail.
+- **Last known** is off by default. Turn it on to inspect retained stale links
+  in gray. Stale inferred links require both **Inferred** and **Last known**.
+- **Internet Egress / Horizon** controls the Internet egress layer.
 
 Interpretation:
 
@@ -413,7 +413,9 @@ for request and error details.
 World-tile traffic uses the shared telemetry reader: StarRocks while enabled,
 CNPG otherwise. It does not read the frozen CNPG history when warehouse writes
 are enabled. Only fresh, unambiguous physical interface measurements can drive
-packets. Attachment, inferred and hosted evidence does not supply traffic.
+packets. Attachment, inferred and hosted evidence does not supply world-tile
+traffic. Inferred and stale relations contribute no measured traffic or packet
+animation in either overview or detail.
 
 A fully selected bundle can animate its measured contribution even when some
 selected bindings have no telemetry. Complete totals remain unknown and observed

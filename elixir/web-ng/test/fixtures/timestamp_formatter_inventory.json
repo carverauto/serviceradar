@@ -139,7 +139,7 @@
     "path": "assets/js/lib/god_view/WorldMapRenderer.js",
     "matcher": "js_to_locale_time",
     "occurrence": 1,
-    "fingerprint": "8b27343716a8dc1bb07d48a94860c9a6a59af5bc60269cd1334e70dd3c3e6b39",
+    "fingerprint": "9632af8af8b8686948fe4cb45b4a5d352f21752b3dc03df29538c435ef542fb8",
     "classification": "infrastructure",
     "reason": "Numeric device, aggregate, and relation counts; not timestamps."
   },
@@ -147,7 +147,7 @@
     "path": "assets/js/lib/god_view/WorldMapRenderer.js",
     "matcher": "js_to_locale_time",
     "occurrence": 2,
-    "fingerprint": "d1b90bef87b9acef8f49bdcda9444b9ad8307ec879da239adb8aae6da211d950",
+    "fingerprint": "bc05139ae20f7469c5951f1f2faa71a14cf4f4a4e231637fca11a38117c04c43",
     "classification": "infrastructure",
     "reason": "Numeric device, aggregate, and relation counts; not timestamps."
   },
