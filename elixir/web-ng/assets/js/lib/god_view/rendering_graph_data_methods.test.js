@@ -396,7 +396,12 @@ describe("rendering_graph_data_methods", () => {
     const input = prepareTopologySceneInput(graph)
     const scene = await layoutTopologyScene(input, {engine: new ELK(), profile: LANDSCAPE_PROFILE})
     const effective = {shape: "local", ...applyTopologySceneToGraph(graph, scene)}
-    const out = baseContext().buildVisibleGraphData(effective)
+    const ctx = topologyAwareContext({backbone: true, endpoints: true, last_known: false})
+    const live = ctx.buildVisibleGraphData(effective)
+    expect(live.edgeData).toHaveLength(includeCurrent ? 1 : 0)
+    expect(live.edgeData.every(edge => !edge.stale)).toBe(true)
+    ctx.state.topologyLayers.last_known = true
+    const out = ctx.buildVisibleGraphData(effective)
 
     expect(scene.physicalRoutes).toHaveLength(1)
     expect(out.edgeData).toHaveLength(expectedEdges)
@@ -423,7 +428,7 @@ describe("rendering_graph_data_methods", () => {
     {name: "stale-only", current: false, stale: true, expectedEdges: 1},
     {name: "mixed current and stale", current: true, stale: true, expectedEdges: 2},
   ])("keeps $name raw pair routes separate", ({current, stale, expectedEdges}) => {
-    const ctx = baseContext()
+    const ctx = topologyAwareContext({backbone: true, endpoints: true, last_known: true})
     const edges = []
     if (current) edges.push({id: "current", source: 0, target: 1, topologyClass: "backbone", flowPps: 5})
     if (stale) edges.push({id: "stale", source: 0, target: 1, topologyClass: "endpoints", stale: true, flowPps: 300})
@@ -1157,7 +1162,7 @@ describe("rendering_graph_data_methods", () => {
   it("buildVisibleGraphData preserves every member link from an expanded cluster", () => {
     const ctx = baseContext({
       state: {
-        topologyLayers: {backbone: true, inferred: false, endpoints: true},
+        topologyLayers: {backbone: true, inferred: false, endpoints: true, last_known: true},
       },
     })
 
@@ -1261,6 +1266,12 @@ describe("rendering_graph_data_methods", () => {
     ].sort())
     expect(out.edgeData.filter((edge) => edge.sourceId === "client-near" || edge.targetId === "client-near")).toHaveLength(2)
     expect(out.edgeData.some((edge) => edge.stale === true && edge.flowPps === 0 && edge.telemetryEligible === false)).toBe(true)
+
+    ctx.state.topologyLayers.last_known = false
+    const current = ctx.buildVisibleGraphData(effective)
+    expect(current.edgeData).toHaveLength(3)
+    expect(current.edgeData.every(edge => !edge.stale)).toBe(true)
+    expect(current.nodeData.map(node => node.id).sort()).toEqual(out.nodeData.map(node => node.id).sort())
   })
 
   it("buildVisibleGraphData keeps endpoint nodes visible when the endpoint layer is enabled", () => {

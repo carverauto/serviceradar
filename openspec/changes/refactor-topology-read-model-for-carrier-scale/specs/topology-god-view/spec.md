@@ -223,6 +223,15 @@ The tile engine SHALL bundle low-zoom relations by their visible endpoint or agg
 - **AND** an unowned tangential corner contact SHALL NOT create a segment
 - **AND** a genuine self-loop SHALL contribute to the owning representation's internal-relation count
 
+#### Scenario: Distinguish current attachments from historical evidence
+- **GIVEN** the published forest contains current inferred and stale relations
+- **WHEN** an operator opens the map or enters a bounded detail scene
+- **THEN** current inferred relations SHALL be visible by default and individually identified as inferred at inspection
+- **AND** stale relations SHALL require Last known and stale inferred relations SHALL also require Inferred
+- **AND** a partial layer update SHALL preserve omitted settings across detail transitions
+- **AND** hiding historical links SHALL preserve inventory identity and device search
+- **AND** unnamed devices SHALL prefer a usable IP or normalized MAC address over an opaque inventory identifier
+
 #### Scenario: Low-zoom bundles remain explainable
 - **GIVEN** many admitted relations connect the same visible aggregate pair
 - **WHEN** the overview uses a bundled edge

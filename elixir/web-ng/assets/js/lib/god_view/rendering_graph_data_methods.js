@@ -323,8 +323,10 @@ export const godViewRenderingGraphDataMethods = {
       return sceneNode?.render === false && Boolean(group)
     }
 
+    const showRelation = edge => topologyLayers.last_known === true || !relationIsStale(edge)
     const rawEdgeData = effective.edges
-      .filter((edge) => this.edgeEnabledByTopologyLayer(edge) || attachmentCensusEdge(edge) || expandedMemberEdge(edge))
+      .filter((edge) => showRelation(edge) &&
+        (this.edgeEnabledByTopologyLayer(edge) || attachmentCensusEdge(edge) || expandedMemberEdge(edge)))
       .map((edge, edgeIndex) => {
         const src =
           effective.shape === "local"
@@ -385,7 +387,7 @@ export const godViewRenderingGraphDataMethods = {
       ? this.buildTopologySceneEdgeData(
         effective,
         edgeTopologyClass,
-        (edge) => this.edgeEnabledByTopologyLayer(edge) || attachmentCensusEdge(edge),
+        (edge) => showRelation(edge) && (this.edgeEnabledByTopologyLayer(edge) || attachmentCensusEdge(edge)),
         (route) => (
           managedRouteEndpointVisible(route?.sourceId, route?.targetId) &&
           managedRouteEndpointVisible(route?.targetId, route?.sourceId)

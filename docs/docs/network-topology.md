@@ -67,8 +67,12 @@ including external upstream autonomous systems when present.
 
 The tiled world reads Dgraph's admitted topology view, including fresh and
 last-known stale attachment, hosted and inferred evidence alongside the canonical
-backbone. Stale links remain visible and marked stale, but never supply current
-traffic or packet animation. The separate canonical traversal API remains
+backbone. The map shows current inferred connections by default. Turn off
+**Inferred** to hide them. Turn on **Last known** to inspect retained stale
+links in gray. A stale inferred link requires both controls. Stale links never
+supply current traffic or packet animation. Unnamed devices show an available
+IP or MAC address before falling back to their inventory ID.
+The separate canonical traversal API remains
 backbone-only. Overview routes follow the preferred physical-first forest.
 When a switch learns both a hypervisor and its guest through the same uplink,
 Atlas prefers the host uplink over the guest observation when freshness and
@@ -292,7 +296,7 @@ Primary controls in the Network Topology view:
 
 - Zoom mode (`auto`, `world`, `region`, or `detail`)
 - Health toggles (`unavailable`, `healthy`, `unknown`)
-- Layer toggles (links, traffic, opt-in inferred relations, and Internet Egress / Horizon)
+- Layer toggles (Links, Traffic, Inferred, Last known, and Internet Egress / Horizon)
 
 Interpretation:
 
