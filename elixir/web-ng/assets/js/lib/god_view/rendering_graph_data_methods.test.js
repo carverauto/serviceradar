@@ -11,6 +11,7 @@ import {godViewLifecycleStreamDecodeMethods} from "./lifecycle_stream_decode_met
 import {godViewRenderingGraphDataMethods, hasManagedTopologySceneRoutes} from "./rendering_graph_data_methods"
 import {godViewRenderingSelectionMethods} from "./rendering_selection_methods"
 import {godViewRenderingStyleEdgeTopologyMethods} from "./rendering_style_edge_topology_methods"
+import {godViewRenderingTooltipMethods} from "./rendering_tooltip_methods"
 import {snapshotIpcBytes} from "./fixtures/snapshot_ipc"
 import {prepareTopologyOverviewInput} from "./topology_overview_projection"
 import {prepareTopologySceneInput} from "./topology_scene_graph"
@@ -616,7 +617,7 @@ describe("rendering_graph_data_methods", () => {
       ],
       edges: [
         {id: "forward", source: 0, target: 1, flowPps: 80, flowPpsAb: 60, flowPpsBa: 20, topologyClass: "backbone"},
-        {id: "reverse", source: 1, target: 0, flowPps: 50, flowPpsAb: 35, flowPpsBa: 15, topologyClass: "inferred"},
+        {id: "reverse", source: 1, target: 0, flowPps: 50, flowPpsAb: 35, flowPpsBa: 15, topologyClass: "logical"},
       ],
     }
 
@@ -805,16 +806,24 @@ describe("rendering_graph_data_methods", () => {
     expect(ctx.state.layoutEngine.layout).not.toHaveBeenCalled()
   })
 
-  it("filters only disabled constituents from a mixed-class managed route", () => {
+  it.each(["raw", "managed"])("keeps inferred evidence visible without adding traffic to a %s pair", (mode) => {
     const ctx = topologyAwareContext({backbone: false, inferred: true, endpoints: false})
-    const graph = managedRouteGraph({
+    const scene = managedRouteGraph({
       nodes: [
         {id: "a", x: 0, y: 0, state: 0, label: "A", operUp: 1, details: {}},
         {id: "b", x: 100, y: 0, state: 1, label: "B", operUp: 1, details: {}},
       ],
       edges: [
-        {id: "backbone", source: 0, target: 1, topologyClass: "backbone", flowPps: 100},
-        {id: "inferred", source: 0, target: 1, topologyClass: "inferred", flowPps: 7},
+        {
+          id: "inferred", source: 0, target: 1, topologyClass: "inferred", protocol: "ARP",
+          flowPps: 7, flowPpsAb: 5, flowPpsBa: 2, flowBps: 70, flowBpsAb: 50, flowBpsBa: 20,
+          details: {source_interface: "port-a", telemetry_source: "excluded"},
+        },
+        {
+          id: "backbone", source: 1, target: 0, topologyClass: "backbone", label: "LLDP link", protocol: "LLDP",
+          flowPps: 100, flowPpsAb: 60, flowPpsBa: 40, flowBps: 900, flowBpsAb: 700, flowBpsBa: 200,
+          details: {telemetry_source: "counters"},
+        },
       ],
       route: {
         id: "mixed-route",
@@ -825,20 +834,48 @@ describe("rendering_graph_data_methods", () => {
       },
     })
 
+    const graph = mode === "managed" ? scene : {shape: "local", nodes: scene.nodes, edges: scene.edges}
     const inferredOnly = ctx.buildVisibleGraphData(graph)
 
     expect(inferredOnly.edgeData).toHaveLength(1)
     expect(inferredOnly.edgeData[0]).toMatchObject({
-      relationIds: ["inferred"],
-      flowPps: 7,
+      telemetryEligible: false,
+      flowPps: 0, flowPpsAb: 0, flowPpsBa: 0, flowBps: 0, flowBpsAb: 0, flowBpsBa: 0,
       topologyClass: "inferred",
       topologyClassCounts: expect.objectContaining({backbone: 0, inferred: 1}),
     })
 
-    ctx.state.topologyLayers = {backbone: true, inferred: false, endpoints: false}
+    const edge = inferredOnly.edgeData[0]
+    if (mode === "managed") expect(edge.relationIds).toEqual(["inferred"])
+    ctx.state.hoveredEdgeKey = edge.interactionKey
+    const [label] = godViewRenderingSelectionMethods.selectEdgeLabels.call(ctx, [edge], "local")
+    expect(label.connectionLabel).toContain("Inferred")
+    expect(label.connectionLabel).toContain("ARP")
+    const tooltip = godViewRenderingTooltipMethods.getNodeTooltip.call(
+      {escapeHtml: String, formatCapacity: String, formatPps: value => `${value} pps`},
+      {object: edge, layer: {id: "god-view-edges-crust"}},
+    )
+    expect(tooltip.html).toContain("Inferred")
+    expect(tooltip.html).toContain("ARP")
+    expect(tooltip.html).toContain("port-a")
+    expect(tooltip.html).not.toMatch(/pps|excluded/)
+
+    ctx.state.topologyLayers.backbone = true
+    const mixed = ctx.buildVisibleGraphData(graph)
+    expect(mixed.edgeData).toHaveLength(1)
+    expect(mixed.edgeData[0]).toMatchObject({
+      telemetryEligible: true, flowPps: 100, flowPpsAb: 40, flowPpsBa: 60,
+      flowBps: 900, flowBpsAb: 200, flowBpsBa: 700,
+      details: {telemetry_source: "counters"},
+      connectionLabel: expect.stringContaining("Inferred"),
+      topologyClassCounts: expect.objectContaining({backbone: 1, inferred: 1}),
+    })
+
+    ctx.state.topologyLayers.inferred = false
     const backboneOnly = ctx.buildVisibleGraphData(graph)
+    if (mode === "managed") expect(backboneOnly.edgeData[0].relationIds).toEqual(["backbone"])
     expect(backboneOnly.edgeData[0]).toMatchObject({
-      relationIds: ["backbone"],
+      connectionLabel: "LLDP",
       flowPps: 100,
       topologyClass: "backbone",
       topologyClassCounts: expect.objectContaining({backbone: 1, inferred: 0}),
@@ -1037,7 +1074,7 @@ describe("rendering_graph_data_methods", () => {
           flowBpsBa: 150,
           capacityBps: 10_000,
           telemetryEligible: true,
-          topologyClass: "inferred",
+          topologyClass: "logical",
         },
       ],
     }
@@ -1052,7 +1089,7 @@ describe("rendering_graph_data_methods", () => {
     expect(out.edgeData[0].flowBpsAb).toEqual(750)
     expect(out.edgeData[0].flowBpsBa).toEqual(550)
     expect(out.edgeData[0].topologyClassCounts.backbone).toEqual(1)
-    expect(out.edgeData[0].topologyClassCounts.inferred).toEqual(1)
+    expect(out.edgeData[0].topologyClassCounts.logical).toEqual(1)
     expect(out.edgeData[0].topologyClass).toEqual("")
   })
 

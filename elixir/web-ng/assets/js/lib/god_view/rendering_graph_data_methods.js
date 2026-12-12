@@ -1,3 +1,4 @@
+import {inferredOnly, relationIsStale} from "./rendering_style_edge_topology_methods"
 import {topologyRelationId} from "./topology_relation_identity"
 import {hasManagedTopologyScene, isOverviewScene} from "./topology_layout_mode"
 import {nodeRenderFrame} from "./rendering_node_frame"
@@ -7,10 +8,10 @@ import {copyDetails, detailsHaveSparkline, isLazySnapshotDetails, snapshotDetail
 // orders identically and is what makes pairing tens of thousands of edges affordable.
 const compareText = new Intl.Collator().compare
 
-function relationIsStale(relation) {
-  if (relation?.stale === true) return true
-  if (relation?.stale === false) return false
-  return relation?.details?.stale === true
+function connectionLabelFor(renderer, label, protocols, counts) {
+  if (!counts.inferred) return renderer.connectionKindFromLabel(label)
+  const kind = protocols.join("/") || renderer.connectionKindFromLabel(label)
+  return inferredOnly(counts) ? `Inferred · ${kind}` : `${kind} + Inferred`
 }
 
 function relationLastSeen(relation) {
@@ -342,15 +343,11 @@ export const godViewRenderingGraphDataMethods = {
           effective.shape === "local"
             ? String(edge.label || `${src.label || src.id || "node"} -> ${dst.label || dst.id || "node"}`)
             : `${this.formatPps(edge.flowPps || 0)} / ${this.formatCapacity(edge.capacityBps || 0)}`
-        const connectionLabel = this.connectionKindFromLabel(label)
         const sourceId = effective.shape === "local" ? src.id : src.id || edge.sourceCluster || "src"
         const targetId = effective.shape === "local" ? dst.id : dst.id || edge.targetCluster || "dst"
         const rawEdgeId = edge.id || edge.edge_id || edge.label || edge.type || `${sourceId}:${targetId}:${edgeIndex}`
         const stale = relationIsStale(edge)
         const seen = relationLastSeen(edge)
-        const telemetryEligible = stale || edge.telemetryEligible === false || edge.telemetry_eligible === false
-          ? false
-          : true
         const topologyClass = edgeTopologyClass(edge)
         return {
           sourceId,
@@ -367,12 +364,10 @@ export const godViewRenderingGraphDataMethods = {
           capacityBps: Number(edge.capacityBps || 0),
           midpoint: [(src.x + dst.x) / 2, (src.y + dst.y) / 2, 0],
           label: label.length > 56 ? `${label.slice(0, 56)}...` : label,
-          connectionLabel,
-          telemetryEligible,
+          telemetryEligible: edge.telemetryEligible !== false && edge.telemetry_eligible !== false,
           ...(stale ? {stale: true} : {}),
           ...(seen ? {lastSeen: seen} : {}),
           topologyClass,
-          topologyClassCounts: edge.topologyClassCounts || null,
           protocol: String(edge.protocol || ""),
           evidenceClass: String(edge.evidenceClass || ""),
           details: edge.details && typeof edge.details === "object" ? edge.details : {},
@@ -503,8 +498,7 @@ export const godViewRenderingGraphDataMethods = {
           const freshnessSuffix = freshnessGroups.length > 1
             ? (relationIsStale(relations[0]) ? ":stale" : ":current")
             : ""
-          const metadata = route?.metadata && typeof route.metadata === "object" ? route.metadata : {}
-          const useRouteMetadata = false
+          const measured = []
           const topologyClassCounts = emptyClassCounts()
           const directional = {
             flowPpsAb: 0,
@@ -516,7 +510,8 @@ export const godViewRenderingGraphDataMethods = {
           for (const relation of relations) {
             const bucket = classBucketForEdge(relation)
             topologyClassCounts[bucket] += 1
-            if (relationIsStale(relation)) continue
+            if (relationIsStale(relation) || bucket === "inferred") continue
+            measured.push(relation)
             const sourceId = String(nodeByIndex[Number(relation?.source)]?.id || "")
             const targetId = String(nodeByIndex[Number(relation?.target)]?.id || "")
             const reversed = sourceId === route.targetId && targetId === route.sourceId
@@ -526,26 +521,12 @@ export const godViewRenderingGraphDataMethods = {
             directional.flowBpsBa += Number(reversed ? relation.flowBpsAb : relation.flowBpsBa) || 0
           }
           const allStale = relationIsStale(relations[0])
-          const measured = allStale ? [] : relations
           const seenValues = relations.map(relationLastSeen)
           const sharedSeen = seenValues.length > 0 && seenValues.every((seen) => seen !== "" && seen === seenValues[0])
             ? seenValues[0]
             : ""
 
-          const metadataNumber = (field) => {
-            if (!useRouteMetadata) return null
-            if (!Object.hasOwn(metadata, field)) return null
-            const value = Number(metadata[field])
-            return Number.isFinite(value) ? value : null
-          }
-          const numeric = (field, fallback = 0) => {
-            const metadataValue = metadataNumber(field)
-            if (metadataValue !== null) return metadataValue
-            return measured.length > 0
-              ? measured.reduce((total, relation) => total + (Number(relation?.[field]) || 0), 0)
-              : fallback
-          }
-          const directionalNumeric = (field, fallback) => metadataNumber(field) ?? fallback
+          const numeric = field => measured.reduce((total, relation) => total + (Number(relation[field]) || 0), 0)
           const relationWeight = relations.reduce(
             (total, relation) => total + Math.max(1, Number(relation?.weight || 1)),
             0,
@@ -553,17 +534,12 @@ export const godViewRenderingGraphDataMethods = {
           const relationCapacityBps = relations.length > 0
             ? Math.max(0, ...relations.map((relation) => Number(relation?.capacityBps) || 0))
             : 0
-          const presentation = deterministicRelationPresentation(relations)
+          const presentation = deterministicRelationPresentation(measured.length ? measured : relations)
           const label = auxiliary
             ? ""
-            : String((useRouteMetadata && metadata.label) || presentation.label || `${route.sourceId} -> ${route.targetId}`)
-          const telemetryEligible = allStale
-            ? false
-            : useRouteMetadata && (Object.hasOwn(metadata, "telemetryEligible") || Object.hasOwn(metadata, "telemetry_eligible"))
-              ? metadata.telemetryEligible !== false && metadata.telemetry_eligible !== false
-              : measured.length > 0
-                ? measured.some((relation) => relation?.telemetryEligible !== false && relation?.telemetry_eligible !== false)
-                : true
+            : String(presentation.label || `${route.sourceId} -> ${route.targetId}`)
+          const telemetryEligible = measured.some(relation =>
+            relation.telemetryEligible !== false && relation.telemetry_eligible !== false)
           const protocols = Array.from(new Set(relations.map((relation) => String(relation?.protocol || "")).filter(Boolean))).sort()
           const evidenceClasses = Array.from(new Set(relations.map((relation) => String(relation?.evidenceClass || "")).filter(Boolean))).sort()
 
@@ -575,17 +551,14 @@ export const godViewRenderingGraphDataMethods = {
             targetPosition: [...path[path.length - 1]],
             path,
             relationIds,
-            weight: metadataNumber("weight") ?? relationWeight,
+            weight: relationWeight,
             flowPps: numeric("flowPps"),
-            flowPpsAb: directionalNumeric("flowPpsAb", directional.flowPpsAb),
-            flowPpsBa: directionalNumeric("flowPpsBa", directional.flowPpsBa),
             flowBps: numeric("flowBps"),
-            flowBpsAb: directionalNumeric("flowBpsAb", directional.flowBpsAb),
-            flowBpsBa: directionalNumeric("flowBpsBa", directional.flowBpsBa),
-            capacityBps: metadataNumber("capacityBps") ?? relationCapacityBps,
+            ...directional,
+            capacityBps: relationCapacityBps,
             midpoint: midpointOnPath(path),
             label: label.length > 56 ? `${label.slice(0, 56)}...` : label,
-            connectionLabel: this.connectionKindFromLabel(label),
+            connectionLabel: auxiliary ? "" : connectionLabelFor(this, label, protocols, topologyClassCounts),
             telemetryEligible: auxiliary ? false : telemetryEligible,
             ...(allStale ? {stale: true} : {}),
             ...(sharedSeen ? {lastSeen: sharedSeen} : {}),
@@ -595,9 +568,7 @@ export const godViewRenderingGraphDataMethods = {
             evidenceClass: evidenceClasses.length === 1 ? evidenceClasses[0] : "",
             auxiliary,
             semanticRouteIds: [...(route?.semanticRouteIds || [])],
-            details: useRouteMetadata && metadata.details && typeof metadata.details === "object"
-              ? metadata.details
-              : presentation.details,
+            details: presentation.details,
             edgeCount: Math.max(1, relations.length),
             interactionKey: auxiliary ? null : `local:${route.id}${freshnessSuffix}`,
           }
@@ -622,23 +593,6 @@ export const godViewRenderingGraphDataMethods = {
     })
 
     const classBucketForEdge = (edge) => {
-      const classCounts = edge?.topologyClassCounts
-      if (classCounts && typeof classCounts === "object") {
-        const buckets = ["backbone", "logical", "hosted", "inferred", "observed", "endpoints", "unknown"]
-        let bestBucket = "unknown"
-        let bestCount = 0
-
-        for (const bucket of buckets) {
-          const count = Number(classCounts[bucket] || 0)
-          if (count > bestCount) {
-            bestBucket = bucket
-            bestCount = count
-          }
-        }
-
-        if (bestCount > 0) return bestBucket
-      }
-
       const topologyClass = String(edge?.topologyClass || "").trim().toLowerCase()
       if (topologyClass === "backbone") return "backbone"
       if (topologyClass === "logical") return "logical"
@@ -686,7 +640,6 @@ export const godViewRenderingGraphDataMethods = {
         capacityBps: 0,
         midpoint: pair.forward ? edge.midpoint : edge.midpoint,
         label: edge.label,
-        connectionLabel: edge.connectionLabel,
         telemetryEligible: false,
         memberCount: 0,
         sharedSeen: "",
@@ -709,7 +662,7 @@ export const godViewRenderingGraphDataMethods = {
       current.sharedSeen = current.memberCount === 1 ? seen : (current.sharedSeen === seen ? seen : "")
       current.weight += edgeWeight
       current.capacityBps = Math.max(current.capacityBps, Number(edge.capacityBps || 0))
-      if (!relationIsStale(edge)) {
+      if (!stale && classBucket !== "inferred") {
         const flowPpsAb = Number(edge.flowPpsAb || 0)
         const flowPpsBa = Number(edge.flowPpsBa || 0)
         const flowBpsAb = Number(edge.flowBpsAb || 0)
@@ -747,7 +700,10 @@ export const godViewRenderingGraphDataMethods = {
         .filter(([, count]) => Number(count || 0) > 0)
         .sort((left, right) => Number(right[1] || 0) - Number(left[1] || 0))
       const dominantClass = classBuckets.length === 1 ? classBuckets[0][0] : ""
-      const presentation = deterministicRelationPresentation(edge.presentationRelations)
+      const measured = classBuckets.length > 1 && edge.topologyClassCounts.inferred && !edge.stale
+        ? edge.presentationRelations.filter(relation => classBucketForEdge(relation) !== "inferred")
+        : edge.presentationRelations
+      const presentation = deterministicRelationPresentation(measured)
       const memberDetails = edge.presentationRelations.map((relation) => relation?.details)
       const {signatures: _signatures, labels: _labels, protocols: _protocols, evidenceClasses: _evidenceClasses, presentationRelations: _presentationRelations, memberCount: _memberCount, sharedSeen: _sharedSeen, pairKey: _pairKey, stale: _stale, ...plainEdge} = edge
       const freshnessSuffix = pairVariants.get(edge.pairKey)?.size > 1
@@ -758,6 +714,7 @@ export const godViewRenderingGraphDataMethods = {
         ...plainEdge,
         details: presentation.details,
         label: presentation.label || labels[0] || edge.label,
+        connectionLabel: connectionLabelFor(this, presentation.label || edge.label, protocols, edge.topologyClassCounts),
         topologyClass: dominantClass,
         protocol: protocols.length === 1 ? protocols[0] : "",
         evidenceClass: evidenceClasses.length === 1 ? evidenceClasses[0] : "",
