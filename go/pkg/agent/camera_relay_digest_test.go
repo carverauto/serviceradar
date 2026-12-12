@@ -122,7 +122,7 @@ func TestMediaAccessUnitDigestRefusesUnsplittablePayloads(t *testing.T) {
 			t.Errorf("%s: got digest %x (ok=%v, err=%v), want an unsplittable error", name, digest, ok, err)
 		}
 	}
-	if digest, ok, err := mediaAccessUnitDigest("mjpeg", "annexb", []byte{0, 0, 1, 0x65, 0x88}); ok || err != nil {
+	if digest, _, ok, err := mediaAccessUnitDigest("mjpeg", "annexb", []byte{0, 0, 1, 0x65, 0x88}); ok || err != nil {
 		t.Errorf("codec without NAL units: got digest %x (ok=%v, err=%v), want no entry owed", digest, ok, err)
 	}
 }
