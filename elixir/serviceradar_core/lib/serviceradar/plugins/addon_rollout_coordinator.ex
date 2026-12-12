@@ -37,7 +37,7 @@ defmodule ServiceRadar.Plugins.AddonRolloutCoordinator do
   @active_rollout_states [:pending, :running, :paused, :rolling_back]
   @active_target_states [:waiting_health, :healthy_soak, :rollback_pending]
   @failed_rollout_states [:failed, :rolled_back]
-  @scope_blocked_reason "capability_ceiling_exceeded"
+  @scope_blocked_reasons ["capability_ceiling_exceeded", "device_review_required"]
 
   # Partial unique index addon_rollout_targets_one_active_target_index covers
   # these states. A failed 1/2 canary leaves the healthy agent as :succeeded,
@@ -891,15 +891,16 @@ defmodule ServiceRadar.Plugins.AddonRolloutCoordinator do
   defp blocked_candidate_ids(source_rollouts) do
     source_rollouts
     |> Enum.filter(fn rollout ->
-      (rollout.state in @failed_rollout_states and rollout.blocked_reason != @scope_blocked_reason) or
+      (rollout.state in @failed_rollout_states and
+         rollout.blocked_reason not in @scope_blocked_reasons) or
         (rollout.state == :superseded and rollout.blocked_reason == "newer_candidate_approved")
     end)
     |> Enum.map(&candidate_package_id/1)
   end
 
-  defp scope_block_recorded?(source_rollouts, candidate) do
+  defp scope_block_recorded?(source_rollouts, candidate, reason) do
     Enum.any?(source_rollouts, fn rollout ->
-      rollout.blocked_reason == @scope_blocked_reason and
+      rollout.blocked_reason == to_string(reason) and
         to_string(candidate_package_id(rollout)) == to_string(candidate.id)
     end)
   end
@@ -931,7 +932,7 @@ defmodule ServiceRadar.Plugins.AddonRolloutCoordinator do
         end
 
       {:blocked, reason, candidate} ->
-        if scope_block_recorded?(source_rollouts, candidate) do
+        if scope_block_recorded?(source_rollouts, candidate, reason) do
           increment(stats, :blocked)
         else
           case record_blocked_candidate(source, current, candidate, reason, actor, now) do

@@ -71,11 +71,17 @@ func (f deviceInstallFixture) install(t *testing.T, version string, devices ...s
 
 func (f deviceInstallFixture) installBundle(t *testing.T, version string, units map[string][]byte, enable string, devices []string) error {
 	t.Helper()
-	artifact, sha, sig, key := createTestSignedAddonTarball(t, "serviceradar-ref", units)
 	names := make([]string, 0, len(units))
 	for name := range units {
 		names = append(names, name)
 	}
+	return f.installRequestedUnits(t, version, units, names, enable, devices)
+}
+
+// installRequestedUnits installs only the named units of a bundle.
+func (f deviceInstallFixture) installRequestedUnits(t *testing.T, version string, units map[string][]byte, names []string, enable string, devices []string) error {
+	t.Helper()
+	artifact, sha, sig, key := createTestSignedAddonTarball(t, "serviceradar-ref", units)
 	return f.host.installUnits(context.Background(), AddonSystemdInstallRequest{
 		RuntimeRoot:      f.root,
 		PrivilegedRoot:   filepath.Join(f.root, "privileged"),

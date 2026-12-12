@@ -24,7 +24,6 @@ import (
 	"os/user"
 	"path/filepath"
 	"reflect"
-	"strconv"
 	"syscall"
 	"testing"
 )
@@ -119,7 +118,7 @@ func TestBundleMixingRootAndNonRootServicesIsRefused(t *testing.T) {
 	for name, rootUnit := range cases {
 		t.Run(name, func(t *testing.T) {
 			fixture := newDeviceInstallFixture(t)
-			resolveInvented := inventedServiceIdentities(map[string]int{"ref-svc": groupOtherThanDefault(t, fixture.root)})
+			resolveInvented := inventedServiceIdentities(map[string]int{"ref-svc": 60001})
 			fixture.host.serviceIdentity = func(userName, groupName string) (int, bool, error) {
 				if userName == "root" {
 					return hostServiceIdentity(userName, groupName)
@@ -136,6 +135,74 @@ func TestBundleMixingRootAndNonRootServicesIsRefused(t *testing.T) {
 			}
 			if _, err := os.Stat(filepath.Join(fixture.root, "privileged", "ref", addonVersionsDir, "1.0.0")); !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("refused bundle left installed: %v", err)
+			}
+		})
+	}
+}
+
+// The bundle's group follows the identity each service runs under on this
+// host: a drop-in the host keeps for a unit overrides the unit file's User=,
+// and a service the request does not install still counts, since the group
+// would reach its binary too.
+func TestBundleAccessFollowsEffectiveServiceIdentities(t *testing.T) {
+	const otherUnit = "serviceradar-ref-other.service"
+	rootUnit := []byte("[Service]\nExecStart=/bin/true\n")
+	nonRootUnit := []byte("[Service]\nUser=ref-a\nExecStart=/bin/true\n")
+	cases := map[string]struct {
+		units     map[string][]byte
+		dropIns   map[string]string
+		wantMixed bool
+	}{
+		"a drop-in makes the only service root": {
+			units:   map[string][]byte{testDeviceUnit: nonRootUnit},
+			dropIns: map[string]string{testDeviceUnit: "[Service]\nUser=\n"},
+		},
+		"a drop-in makes one of two services root": {
+			units:     map[string][]byte{testDeviceUnit: nonRootUnit, otherUnit: nonRootUnit},
+			dropIns:   map[string]string{otherUnit: "[Service]\nUser=root\n"},
+			wantMixed: true,
+		},
+		"a drop-in moves one of two services to another group": {
+			units:     map[string][]byte{testDeviceUnit: nonRootUnit, otherUnit: nonRootUnit},
+			dropIns:   map[string]string{otherUnit: "[Service]\nGroup=ref-b\n"},
+			wantMixed: true,
+		},
+		"an unrequested bundled service is root": {
+			units:     map[string][]byte{testDeviceUnit: nonRootUnit, otherUnit: rootUnit},
+			wantMixed: true,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			fixture := newDeviceInstallFixture(t)
+			resolveInvented := inventedServiceIdentities(map[string]int{"ref-a": 60001, "ref-b": 60002})
+			fixture.host.serviceIdentity = func(userName, groupName string) (int, bool, error) {
+				if userName == "root" {
+					return 0, true, nil
+				}
+				return resolveInvented(userName, groupName)
+			}
+			for unit, dropIn := range tc.dropIns {
+				dir := filepath.Join(fixture.unitDir, unit+".d")
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "90-site.conf"), []byte(dropIn), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := fixture.installRequestedUnits(t, "1.0.0", tc.units, []string{testDeviceUnit}, testDeviceUnit, nil)
+			if tc.wantMixed {
+				if !errors.Is(err, ErrAddonSystemdServiceIdentitiesMixed) || !IsPermanentAddonInstallError(err) {
+					t.Fatalf("install = %v, want a permanent mixed-identity refusal", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("install: %v", err)
+			}
+			if mode, _ := installedBundleAccess(t, fixture); mode != 0o700 {
+				t.Fatalf("installed bundle dir mode = %v, want 0700 for a service the host runs as root", mode)
 			}
 		})
 	}
@@ -172,7 +239,7 @@ func installedBundleAccess(t *testing.T, fixture deviceInstallFixture) (os.FileM
 
 // groupOtherThanDefault returns a group this process may assign that a new
 // directory under dir would not get by default, so an assertion on the group
-// can fail. Without one it returns the process group.
+// can fail. It skips the test when the process has none.
 func groupOtherThanDefault(t *testing.T, dir string) int {
 	t.Helper()
 	probe, err := os.MkdirTemp(dir, "probe-")
@@ -188,19 +255,18 @@ func groupOtherThanDefault(t *testing.T, dir string) int {
 	if !ok {
 		t.Fatal("no ownership for a new directory")
 	}
-	current, err := user.Current()
+	if os.Geteuid() == 0 {
+		return int(stat.Gid) + 1
+	}
+	gids, err := os.Getgroups()
 	if err != nil {
 		t.Fatal(err)
 	}
-	ids, err := current.GroupIds()
-	if err != nil {
-		return os.Getegid()
-	}
-	for _, id := range ids {
-		gid, err := strconv.Atoi(id)
-		if err == nil && gid != int(stat.Gid) {
+	for _, gid := range gids {
+		if gid != int(stat.Gid) {
 			return gid
 		}
 	}
-	return os.Getegid()
+	t.Skip("this process may assign no group other than a new directory's default")
+	return 0
 }

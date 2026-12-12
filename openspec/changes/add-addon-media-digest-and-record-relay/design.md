@@ -319,7 +319,8 @@ Implementation details:
   package, and only while that package is still approved. Approval is the record of the
   approved device set: a rebuild restaged in place is no longer approved, so it approves none of
   its own devices. A release that adds a device, or whose approved device set cannot be
-  established, is treated like a capability expansion and waits for explicit approval. Declaring
+  established, is treated like a capability expansion and waits for explicit approval, but is
+  reported as needing device review rather than as exceeding the capability ceiling. Declaring
   the same devices or fewer stays automatic. When a paused rollout's failed candidate is
   replaced, the failed candidate sets the version floor and the stable source package sets the
   device baseline. An operator who approves a package and manually selects it for an assignment
@@ -389,7 +390,13 @@ Implementation details:
   groups do not conflict. A bundle is refused permanently before it is published when its
   non-root services run under different groups, since one directory group cannot serve them,
   or when it pairs a root-launched service with a non-root one, since granting the non-root
-  group would expose the root-launched binary.
+  group would expose the root-launched binary. The decision covers every service in the verified
+  archive, requested or not, because the group reaches all of its binaries, and uses the
+  identity each runs under on this host: a drop-in the host keeps in the unit's drop-in
+  directory overrides the unit file, because an install preserves it.
+- A tentative unit that the host confirms absent is dropped before the record is used, both as
+  the baseline the next install restores and as a claim against another add-on. Otherwise a
+  refused install whose record could not be restored once would hold the unit name forever.
 - Whole-directory (systemd) staging marks its receipt with a format version, meaning the
   directory holds exactly what the archive ships. Only systemd unit discovery requires that
   marker: a receipt without it, from an agent that overlaid a rebuild onto an existing

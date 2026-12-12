@@ -38,6 +38,20 @@ defmodule ServiceRadar.Plugins.AddonRolloutEligibilityTest do
     current = device_package(version: "1.0.0")
     expanded = device_package(version: "1.1.0", requires: %{"devices" => ["/dev/tpmrm0"]})
 
+    assert {:blocked, :device_review_required, ^expanded} =
+             Eligibility.latest_candidate(current, [expanded], source())
+  end
+
+  test "reports the capability ceiling when a candidate exceeds it and adds a device" do
+    current = device_package(version: "1.0.0")
+
+    expanded =
+      device_package(
+        version: "1.1.0",
+        approved_capabilities: ["network", "root"],
+        requires: %{"devices" => ["/dev/tpmrm0"]}
+      )
+
     assert {:blocked, :capability_ceiling_exceeded, ^expanded} =
              Eligibility.latest_candidate(current, [expanded], source())
   end
@@ -49,7 +63,7 @@ defmodule ServiceRadar.Plugins.AddonRolloutEligibilityTest do
     same = device_package(version: "1.1.0", requires: %{"devices" => ["/dev/tpmrm0"]})
     none = device_package(version: "1.1.0", requires: %{})
 
-    assert {:blocked, :capability_ceiling_exceeded, ^same} =
+    assert {:blocked, :device_review_required, ^same} =
              Eligibility.latest_candidate(restaged, [same], source())
 
     assert {:ok, ^none} = Eligibility.latest_candidate(restaged, [none], source())
@@ -65,7 +79,7 @@ defmodule ServiceRadar.Plugins.AddonRolloutEligibilityTest do
                device_baseline: :operator_selected
              )
 
-    assert {:blocked, :capability_ceiling_exceeded, ^expanded} =
+    assert {:blocked, :device_review_required, ^expanded} =
              Eligibility.latest_candidate(current, [expanded], source(), selected: true)
   end
 
@@ -79,10 +93,10 @@ defmodule ServiceRadar.Plugins.AddonRolloutEligibilityTest do
                device_baseline: stable
              )
 
-    assert {:blocked, :capability_ceiling_exceeded, ^restored} =
+    assert {:blocked, :device_review_required, ^restored} =
              Eligibility.latest_candidate(paused, [restored], source())
 
-    assert {:blocked, :capability_ceiling_exceeded, ^restored} =
+    assert {:blocked, :device_review_required, ^restored} =
              Eligibility.latest_candidate(paused, [restored], source(), device_baseline: nil)
   end
 

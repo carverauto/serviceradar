@@ -1167,6 +1167,7 @@ func (p *PushLoop) reconcileStagedSystemdUnits(
 		rollback("could not read the installed systemd units; not applied", err)
 		return err
 	}
+	recorded.Tentative = unconfirmedSystemdUnits(recorded.Tentative)
 	if err := refuseUnitsOwnedElsewhere(root, a.GetAddonId(), units); err != nil {
 		rollback("a systemd unit belongs to another add-on; not applied", err)
 		return err
@@ -1351,6 +1352,20 @@ func liveSystemdUnits(id string, owned []string) []string {
 	return live
 }
 
+// unconfirmedSystemdUnits drops from tentative units those the host confirms
+// removed. An install that was refused, or never ran, left nothing behind, so
+// its units are neither a baseline for the next attempt nor a claim that keeps
+// another add-on from using them.
+func unconfirmedSystemdUnits(tentative []string) []string {
+	var remaining []string
+	for _, unit := range tentative {
+		if confirmSystemdUnitRemoved(pushLoopSystemdUnitDir, unit, systemdUnitActiveState) != nil {
+			remaining = append(remaining, unit)
+		}
+	}
+	return remaining
+}
+
 // refuseUnitsOwnedElsewhere refuses an install of a unit another add-on owns,
 // so an updater that cannot transfer ownership never overwrites it. A complete
 // ownership marker decides a unit's owner; only for a unit without one are the
@@ -1385,7 +1400,7 @@ func refuseUnitsOwnedElsewhere(root, id string, units []string) error {
 			return fmt.Errorf("establish installed systemd units of %s: %w", other, err)
 		}
 		for _, unit := range unmarked {
-			if slices.Contains(inv.all(), unit) {
+			if slices.Contains(append(unconfirmedSystemdUnits(inv.Tentative), inv.Owned...), unit) {
 				return fmt.Errorf("%w: %s is recorded for %s", ErrAddonSystemdUnitOwnedElsewhere, unit, other)
 			}
 		}

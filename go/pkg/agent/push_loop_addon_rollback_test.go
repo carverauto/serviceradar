@@ -954,11 +954,13 @@ func TestRefusedFirstInstallTracksNoUnits(t *testing.T) {
 
 // A refused install whose record cannot be restored is not reported as a
 // permanent refusal: the candidate's units stay tracked and the transition is
-// retried until the refusal can be reported.
+// retried until the refusal can be reported. The retry then leaves no claim on
+// a unit the host confirms absent, so another add-on can take it.
 func TestRefusedInstallRetriesUnwrittenInventory(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("directory permissions do not bind root")
 	}
+	stubSystemdUnitState(t, "inactive")
 	runtimeRoot := stageRefInstallation(t, refServiceUnit)
 	root := resolveAddonArtifactRoot(runtimeRoot)
 	addonDir := filepath.Join(root, "ref")
@@ -992,6 +994,40 @@ func TestRefusedInstallRetriesUnwrittenInventory(t *testing.T) {
 	if err := pl.reconcileStagedSystemdUnits(context.Background(), assignment, addonSupervisionSystemdService, runtimeRoot, "", refuse); !errors.Is(err, ErrAgentUpdaterPermanentRefusal) {
 		t.Fatalf("retried reconcile = %v, want the refusal", err)
 	}
+	if units := pl.systemdAddonTrackedUnits("ref"); len(units) != 0 {
+		t.Fatalf("units tracked after the reported refusal = %v, want none", units)
+	}
+	if recorded, err := readAddonInstalledUnits(root, "ref"); err != nil || len(recorded) != 0 {
+		t.Fatalf("recorded units after the reported refusal = %v (%v), want none", recorded, err)
+	}
+}
+
+// A tentative unit in another add-on's record blocks an install only while the
+// host cannot confirm the unit absent.
+func TestTentativeClaimYieldsOnceUnitIsConfirmedAbsent(t *testing.T) {
+	root := resolveAddonArtifactRoot(stageRefInstallation(t))
+	if err := writeAddonUnitInventory(root, "ref", addonUnitInventory{Tentative: []string{refServiceUnit}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := refuseUnitsOwnedElsewhere(root, "other-addon", []string{refServiceUnit}); !errors.Is(err, ErrAddonSystemdUnitOwnedElsewhere) {
+		t.Fatalf("claim with an unknown unit state = %v, want a refusal", err)
+	}
+	stubSystemdUnitState(t, "inactive")
+	if err := refuseUnitsOwnedElsewhere(root, "other-addon", []string{refServiceUnit}); err != nil {
+		t.Fatalf("claim on an absent unit = %v, want none", err)
+	}
+	installHostUnit(t, refServiceUnit, "[Unit]\n")
+	if err := refuseUnitsOwnedElsewhere(root, "other-addon", []string{refServiceUnit}); !errors.Is(err, ErrAddonSystemdUnitOwnedElsewhere) {
+		t.Fatalf("claim on an installed unit = %v, want a refusal", err)
+	}
+}
+
+// stubSystemdUnitState makes systemd report one ActiveState for every unit.
+func stubSystemdUnitState(t *testing.T, state string) {
+	t.Helper()
+	previous := systemdUnitActiveState
+	systemdUnitActiveState = func(string) (string, error) { return state, nil }
+	t.Cleanup(func() { systemdUnitActiveState = previous })
 }
 
 // Teardown removes an owned unit, and a unit of unknown install outcome only
@@ -1219,6 +1255,9 @@ func TestDisableRetriesUnwrittenRemovalRecord(t *testing.T) {
 	}
 	runtimeRoot := stageRefInstallation(t, refServiceUnit)
 	root := resolveAddonArtifactRoot(runtimeRoot)
+	if err := writeAddonUnitInventory(root, "ref", addonUnitInventory{Owned: []string{refServiceUnit}}); err != nil {
+		t.Fatal(err)
+	}
 	pl := newSystemdAddonPushLoop(t)
 	if failures, err := pl.rehydrateSystemdAddonsFromRoot(root); failures != nil || err != nil {
 		t.Fatalf("startup rehydration = %v, %v", failures, err)
@@ -1228,12 +1267,32 @@ func TestDisableRetriesUnwrittenRemovalRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(addonDir, 0o755) })
-	pl.uninstallSystemdAddonUnits = func(context.Context, []string) error { return nil }
+	var removed []string
+	pl.uninstallSystemdAddonUnits = func(_ context.Context, units []string) error {
+		removed = append(removed, units...)
+		return nil
+	}
 	if failures := pl.reconcileSystemdAddons(context.Background(), map[string]bool{}, runtimeRoot); failures["ref"] == "" {
 		t.Fatalf("failures = %v, want the add-on reported", failures)
 	}
+	if !slices.Equal(removed, []string{refServiceUnit}) {
+		t.Fatalf("units torn down = %v, want the installed unit before its record is written", removed)
+	}
 	if units := pl.systemdAddonTrackedUnits("ref"); !slices.Equal(units, []string{refServiceUnit}) {
 		t.Fatalf("units tracked = %v, want them kept until the removal is recorded", units)
+	}
+
+	if err := os.Chmod(addonDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if failures := pl.reconcileSystemdAddons(context.Background(), map[string]bool{}, runtimeRoot); len(failures) != 0 {
+		t.Fatalf("failures once the record is writable = %v, want none", failures)
+	}
+	if units := pl.systemdAddonTrackedUnits("ref"); len(units) != 0 {
+		t.Fatalf("units tracked after the recorded removal = %v, want none", units)
+	}
+	if recorded, err := readAddonInstalledUnits(root, "ref"); err != nil || len(recorded) != 0 {
+		t.Fatalf("recorded units after the removal = %v (%v), want none", recorded, err)
 	}
 }
 

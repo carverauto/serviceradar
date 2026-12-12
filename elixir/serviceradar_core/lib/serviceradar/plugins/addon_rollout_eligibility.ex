@@ -64,7 +64,7 @@ defmodule ServiceRadar.Plugins.AddonRolloutEligibility do
 
       candidates ->
         case Enum.find(candidates, &within_approved_scope?(artifact, &1, device_baseline, source)) do
-          nil -> {:blocked, :capability_ceiling_exceeded, hd(candidates)}
+          nil -> {:blocked, scope_block_reason(artifact, hd(candidates), source), hd(candidates)}
           candidate -> {:ok, candidate}
         end
     end
@@ -78,6 +78,13 @@ defmodule ServiceRadar.Plugins.AddonRolloutEligibility do
   defp within_approved_scope?(artifact, candidate, device_baseline, source) do
     artifact.within_capability_ceiling?(candidate, source) and
       devices_approved?(artifact, candidate, device_baseline)
+  end
+
+  # Within the ceiling, only its devices can have refused the candidate.
+  defp scope_block_reason(artifact, candidate, source) do
+    if artifact.within_capability_ceiling?(candidate, source),
+      do: :device_review_required,
+      else: :capability_ceiling_exceeded
   end
 
   defp devices_approved?(_artifact, _candidate, :operator_selected), do: true

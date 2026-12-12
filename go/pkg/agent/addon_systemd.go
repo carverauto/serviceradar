@@ -398,7 +398,7 @@ func (h systemHost) installUnits(ctx context.Context, req AddonSystemdInstallReq
 	if err != nil {
 		return err
 	}
-	if err := h.restrictCandidateToServiceGroup(candidateDir, staged); err != nil {
+	if err := h.restrictCandidateToServiceGroup(candidateDir); err != nil {
 		return err
 	}
 	rollbackPrivCurrent, commitPrivVersion, err := h.publishPrivilegedCandidate(req, privRoot, candidateDir)
@@ -533,30 +533,32 @@ func extractPrivilegedCandidate(req AddonSystemdInstallRequest, data []byte, wan
 // primary group of User=) with mode 0750. A service launched as root grants
 // no group access, whatever its Group=, so a root-launched binary is never
 // executable by group members outside the unit; such a bundle stays 0700, and
-// a bundle pairing one with a non-root service is refused.
-func (h systemHost) restrictCandidateToServiceGroup(candidateDir string, staged []privilegedUnitPayload) error {
+// a bundle pairing one with a non-root service is refused. Every service in
+// the verified archive counts, requested or not, because the group reaches
+// all of its binaries.
+func (h systemHost) restrictCandidateToServiceGroup(candidateDir string) error {
+	units, err := readStagedSystemdUnits(candidateDir)
+	if err != nil {
+		return err
+	}
 	gid := -1
 	rootService := ""
-	for _, u := range staged {
-		if !strings.HasSuffix(u.name, ".service") {
+	for _, unit := range units {
+		if !strings.HasSuffix(unit, ".service") {
 			continue
 		}
-		userName, groupName := systemdServiceIdentity(u.data)
-		serviceGID, asRoot := 0, true
-		if userName != "" {
-			var err error
-			if serviceGID, asRoot, err = h.serviceIdentity(userName, groupName); err != nil {
-				return fmt.Errorf("resolve service group for %s: %w", u.name, err)
-			}
+		serviceGID, asRoot, err := h.candidateServiceIdentity(candidateDir, unit)
+		if err != nil {
+			return err
 		}
 		switch {
 		case asRoot:
-			rootService = u.name
+			rootService = unit
 		case serviceGID == gid:
 		case gid == -1:
 			gid = serviceGID
 		default:
-			return fmt.Errorf("%w: %s", ErrAddonSystemdServiceIdentitiesMixed, u.name)
+			return fmt.Errorf("%w: %s", ErrAddonSystemdServiceIdentitiesMixed, unit)
 		}
 	}
 	if rootService != "" && gid >= 0 {
@@ -575,27 +577,60 @@ func (h systemHost) restrictCandidateToServiceGroup(candidateDir string, staged 
 	return nil
 }
 
-// systemdServiceIdentity returns the User= and Group= of a service unit.
-func systemdServiceIdentity(unit []byte) (userName, groupName string) {
-	section := ""
-	for _, raw := range strings.Split(joinSystemdContinuations(string(unit)), "\n") {
-		line := strings.TrimSpace(raw)
-		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
-			section = line
-			continue
+// candidateServiceIdentity resolves the identity a bundled service will run
+// under: the one its unit file names, as overridden by the drop-ins the host
+// keeps for that unit, which an install preserves.
+func (h systemHost) candidateServiceIdentity(candidateDir, unit string) (gid int, asRoot bool, err error) {
+	src, err := resolveCandidateAddonUnit(candidateDir, unit)
+	if err != nil {
+		return 0, false, err
+	}
+	dropIns, err := filepath.Glob(filepath.Join(h.unitDir, unit+".d", "*.conf"))
+	if err != nil {
+		return 0, false, fmt.Errorf("list drop-ins of %s: %w", unit, err)
+	}
+	files := make([][]byte, 0, len(dropIns)+1)
+	for _, path := range append([]string{src}, dropIns...) {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return 0, false, fmt.Errorf("read identity of %s: %w", unit, err)
 		}
-		if section != "[Service]" {
-			continue
-		}
-		key, value, ok := strings.Cut(line, "=")
-		if !ok {
-			continue
-		}
-		switch strings.TrimSpace(key) {
-		case "User":
-			userName = strings.TrimSpace(value)
-		case "Group":
-			groupName = strings.TrimSpace(value)
+		files = append(files, data)
+	}
+	userName, groupName := systemdServiceIdentity(files...)
+	if userName == "" {
+		return 0, true, nil
+	}
+	if gid, asRoot, err = h.serviceIdentity(userName, groupName); err != nil {
+		return 0, false, fmt.Errorf("resolve service group for %s: %w", unit, err)
+	}
+	return gid, asRoot, nil
+}
+
+// systemdServiceIdentity returns the User= and Group= of a service from its
+// unit file and drop-ins in load order: the last assignment wins.
+func systemdServiceIdentity(files ...[]byte) (userName, groupName string) {
+	for _, file := range files {
+		section := ""
+		for _, raw := range strings.Split(joinSystemdContinuations(string(file)), "\n") {
+			line := strings.TrimSpace(raw)
+			if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
+				section = line
+				continue
+			}
+			if section != "[Service]" {
+				continue
+			}
+			key, value, ok := strings.Cut(line, "=")
+			if !ok {
+				continue
+			}
+			switch strings.TrimSpace(key) {
+			case "User":
+				userName = strings.TrimSpace(value)
+			case "Group":
+				groupName = strings.TrimSpace(value)
+			}
 		}
 	}
 	return userName, groupName
