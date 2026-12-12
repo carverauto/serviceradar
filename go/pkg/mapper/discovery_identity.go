@@ -28,6 +28,7 @@ func (e *DiscoveryEngine) reconcileIdentity(job *DiscoveryJob) {
 	job.mu.Lock()
 	e.deduplicateDevices(job)
 	e.deduplicateInterfaces(job)
+	job.reconcileLocalInterfaceNamesLocked()
 	job.identityReconciled = true
 	job.mu.Unlock()
 }

@@ -116,17 +116,21 @@ func indexPortNames(results *DiscoveryResults) portNames {
 	return names
 }
 
-func (names portNames) resolve(link *TopologyLink) {
-	if link == nil || strings.TrimSpace(link.LocalIfName) != "" || link.LocalIfIndex <= 0 {
-		return
+func (job *DiscoveryJob) portNamesLocked() *portNames {
+	if job.portNames == nil {
+		names := indexPortNames(job.Results)
+		job.portNames = &names
 	}
+	return job.portNames
+}
+
+func (names portNames) lookup(link *TopologyLink) string {
 	id, ip := strings.TrimSpace(link.LocalDeviceID), strings.TrimSpace(link.LocalDeviceIP)
 	if name, found := names.byID[portKey{id, link.LocalIfIndex}]; found {
-		link.LocalIfName = name.name
-		return
+		return name.name
 	}
 	if owner, known := names.owners[ip]; known && (owner == "" || id != "" && owner != id) {
-		return
+		return ""
 	}
-	link.LocalIfName = names.byIP[portKey{ip, link.LocalIfIndex}].name
+	return names.byIP[portKey{ip, link.LocalIfIndex}].name
 }

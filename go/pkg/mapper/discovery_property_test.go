@@ -8,7 +8,10 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/stretchr/testify/require"
 	"pgregory.net/rapid"
+
+	"github.com/carverauto/serviceradar/go/pkg/logger"
 )
 
 func TestMapperEvidence(t *testing.T) {
@@ -70,7 +73,11 @@ func checkMapperReplay(t *rapid.T) {
 	for range 2 {
 		e := &DiscoveryEngine{}
 		job := &DiscoveryJob{ID: "replay", Results: &DiscoveryResults{}}
-		for _, update := range updates {
+		for i, update := range updates {
+			if i == 1 {
+				link := &TopologyLink{LocalDeviceID: "unit", LocalIfIndex: index}
+				e.publishTopologyLinks(job, []*TopologyLink{link}, "", "LLDP")
+			}
 			row := &DiscoveredInterface{DeviceID: "unit", IfIndex: index, Metadata: map[string]string{}}
 			switch update {
 			case "native":
@@ -95,8 +102,7 @@ func checkMapperReplay(t *rapid.T) {
 			e.upsertInterface(job, row)
 		}
 		e.reconcileIdentity(job)
-		link := &TopologyLink{LocalDeviceID: "unit", LocalIfIndex: index}
-		resolveLocalInterfaceName(job, link)
+		link := job.Results.TopologyLinks[0]
 		if len(job.Results.Interfaces) != 1 || link.LocalIfName != want || job.Results.Interfaces[0].IfName != want {
 			t.Fatalf("updates %v produced %d port(s), link label %q, want one port with label %q", updates, len(job.Results.Interfaces), link.LocalIfName, want)
 		}
@@ -230,5 +236,61 @@ func TestMapperInventoryChangesInvalidateResolution(t *testing.T) {
 		if link.LocalIfName != tc.want {
 			t.Fatalf("update %d got %q, want %q", i, link.LocalIfName, tc.want)
 		}
+	}
+}
+
+func TestMapperEvidenceRecursivePortConflict(t *testing.T) {
+	const seed, next = "192.0.2.18", "192.0.2.19"
+	for _, names := range [][2]string{{"eth0", "Gi0/5"}, {"Gi0/5", "eth0"}} {
+		t.Run(names[0], func(t *testing.T) {
+			publisher := &recordingPublisher{}
+			e := &DiscoveryEngine{publisher: publisher, logger: logger.NewTestLogger()}
+			job := &DiscoveryJob{
+				ID: "recursive", ctx: t.Context(), Params: &DiscoveryParams{Type: DiscoveryTypeFull},
+				Status: &DiscoveryStatus{Status: DiscoveryStatusRunning}, Results: &DiscoveryResults{},
+				deviceMap: make(map[string]*DeviceInterfaceMap),
+			}
+			enrich := func(ip, name string) string {
+				device := e.initializeDevice(ip)
+				device.MAC = "02:19:23:45:67:89"
+				e.generateDeviceID(job, device, ip)
+				e.addOrUpdateDeviceToResults(job, device)
+				e.upsertInterface(job, &DiscoveredInterface{DeviceID: device.DeviceID, DeviceIP: ip, IfIndex: 5, IfName: name})
+				return device.DeviceID
+			}
+			id := enrich(seed, names[0])
+			e.reconcileIdentity(job)
+			link := TopologyLink{Protocol: "LLDP", LocalDeviceID: id, LocalDeviceIP: seed, LocalIfIndex: 5, NeighborMgmtAddr: next}
+			explicit, candidate := link, link
+			explicit.LocalIfName = names[0]
+			candidate.Metadata = map[string]string{"candidate_only": "true"}
+			e.publishTopologyLinks(job, []*TopologyLink{&link, &explicit, &candidate}, seed, "LLDP")
+			require.True(t, recursiveSNMPTargetsEnabled(job))
+			targets := e.collectRecursiveSNMPTargets(job, map[string]bool{seed: true})
+			require.Equal(t, map[string]bool{next: true}, targets)
+			for ip := range targets {
+				require.Equal(t, id, enrich(ip, names[1]))
+			}
+			e.finalizeJobStatus(job)
+			require.Equal(t, DiscoveryStatusCompleted, job.Status.Status)
+			require.Len(t, job.Results.Interfaces, 1)
+			require.Empty(t, job.Results.Interfaces[0].IfName)
+			require.Len(t, publisher.topologyLinks, 2)
+			require.Len(t, job.Results.TopologyLinks, 3)
+			check := func(got *TopologyLink, want string) {
+				t.Helper()
+				require.Equal(t, want, got.LocalIfName)
+				require.Equal(t, want, got.Observation.SourceEndpoint.IfName)
+				require.Equal(t, id, got.Observation.SourceEndpoint.DeviceID)
+				require.Equal(t, next, got.Observation.TargetEndpoint.IP)
+				var wire TopologyObservationV2
+				require.NoError(t, json.Unmarshal([]byte(got.Metadata["observation_v2_json"]), &wire))
+				require.Equal(t, *got.Observation, wire)
+			}
+			check(publisher.topologyLinks[0], names[0])
+			check(job.Results.TopologyLinks[0], "")
+			check(job.Results.TopologyLinks[1], names[0])
+			check(job.Results.TopologyLinks[2], "")
+		})
 	}
 }
