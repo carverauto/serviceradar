@@ -276,7 +276,7 @@ defmodule ServiceRadar.Plugins.AddonPackage do
       public? true
       default %{}
 
-      description "Manifest requirements: base_agent floor, platforms, agent_capabilities, os_capabilities, run_as"
+      description "Manifest requirements: base_agent floor, platforms, agent_capabilities, os_capabilities, devices, run_as"
     end
 
     attribute :resources, :map do

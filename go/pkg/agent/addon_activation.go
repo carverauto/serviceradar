@@ -38,11 +38,14 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
+	"unicode"
 
 	"github.com/carverauto/serviceradar/go/pkg/hashutil"
 	"github.com/carverauto/serviceradar/proto"
+	gproto "google.golang.org/protobuf/proto"
 )
 
 const (
@@ -67,7 +70,13 @@ const (
 	maxAddonTarballBytes     = 1 << 30   // 1 GiB total extracted
 )
 
+// addonStageWholeDirFormat marks a receipt written by whole-directory
+// staging, so the directory holds exactly what its archive ships. Systemd unit
+// discovery trusts only such a receipt; any other is restaged whole.
+const addonStageWholeDirFormat = 1
+
 type addonStageMetadata struct {
+	Format         int    `json:"format,omitempty"`
 	AddonID        string `json:"addon_id"`
 	Version        string `json:"version"`
 	BinaryName     string `json:"binary_name"`
@@ -85,6 +94,7 @@ type addonSystemdActivationMetadata struct {
 	ConfigSHA256   string   `json:"config_sha256,omitempty"`
 	Units          []string `json:"units"`
 	Enable         string   `json:"enable,omitempty"`
+	Devices        []string `json:"devices,omitempty"`
 }
 
 var (
@@ -136,7 +146,8 @@ func safeAddonSegment(s string) bool {
 
 	return !strings.ContainsRune(s, '/') &&
 		!strings.ContainsRune(s, '\\') &&
-		!strings.ContainsRune(s, filepath.Separator)
+		!strings.ContainsRune(s, filepath.Separator) &&
+		!strings.ContainsFunc(s, unicode.IsControl)
 }
 
 // resolveAddonArtifactRoot returns the base directory under which pushed-artifact
@@ -210,7 +221,8 @@ func stageAddonArtifactWithClient(
 	addonDir := filepath.Join(root, addonID)
 	versionDir := filepath.Join(addonDir, addonVersionsDir, version)
 	resolvedBinary := filepath.Join(addonDir, addonCurrentLink, binName)
-	if stagedAddonArtifactCurrent(addonDir, versionDir, version, binName, wantSHA, a.GetArtifactSignature()) {
+	wholeDir := classifyAddonSupervision(a.GetSupervision()) == addonDispatchSystemd
+	if stagedAddonArtifactCurrent(addonDir, versionDir, version, binName, wantSHA, a.GetArtifactSignature(), wholeDir) {
 		return resolvedBinary, nil
 	}
 
@@ -234,8 +246,31 @@ func stageAddonArtifactWithClient(
 		}
 	}
 
-	if err := os.MkdirAll(versionDir, 0o755); err != nil {
-		return "", fmt.Errorf("create addon version dir: %w", err)
+	// A systemd bundle is staged into a fresh directory and swapped in whole, so
+	// a replacement under the same version leaves nothing of the previous bundle
+	// for unit discovery to find. Other add-ons keep per-file atomic publication
+	// so a registered binary path never disappears.
+	stageDir := versionDir
+	if wholeDir {
+		versionsDir := filepath.Dir(versionDir)
+		if err := os.MkdirAll(versionsDir, 0o755); err != nil {
+			return "", fmt.Errorf("create addon versions dir: %w", err)
+		}
+		stageDir, err = os.MkdirTemp(versionsDir, ".tmp-stage-*")
+		if err != nil {
+			return "", fmt.Errorf("create addon staging dir: %w", err)
+		}
+		defer func() { _ = os.RemoveAll(stageDir) }()
+		if err := os.Chmod(stageDir, 0o755); err != nil {
+			return "", fmt.Errorf("set addon staging dir mode: %w", err)
+		}
+	} else {
+		if err := os.MkdirAll(versionDir, 0o755); err != nil {
+			return "", fmt.Errorf("create addon version dir: %w", err)
+		}
+		if err := os.Remove(filepath.Join(versionDir, addonStageMetaFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return "", fmt.Errorf("invalidate addon stage metadata: %w", err)
+		}
 	}
 
 	// Retain the verified downloaded artifact as a bounded staging input (Task 1.1).
@@ -243,7 +278,7 @@ func stageAddonArtifactWithClient(
 	if !isGzipArtifact(data) {
 		artifactName = "artifact.bin"
 	}
-	if err := writeAddonFileAtomic(filepath.Join(versionDir, artifactName), data, addonManifestMode); err != nil {
+	if err := writeAddonFileAtomic(filepath.Join(stageDir, artifactName), data, addonManifestMode); err != nil {
 		return "", fmt.Errorf("retain addon artifact: %w", err)
 	}
 
@@ -253,22 +288,39 @@ func stageAddonArtifactWithClient(
 	// is extracted into the version dir so the agent (discovery) and updater (setcap /
 	// systemd install) see the binary and units side by side under `current`.
 	if isGzipArtifact(data) {
-		if err := extractAddonTarball(versionDir, data, binName); err != nil {
+		if err := extractAddonTarball(stageDir, data, binName); err != nil {
 			return "", err
 		}
-	} else if err := writeAddonBinaryAtomic(filepath.Join(versionDir, binName), data); err != nil {
+	} else if err := writeAddonBinaryAtomic(filepath.Join(stageDir, binName), data); err != nil {
 		return "", err
 	}
 
-	if err := writeAddonStageMetadata(versionDir, addonStageMetadata{
+	meta := addonStageMetadata{
 		AddonID:        addonID,
 		Version:        version,
 		BinaryName:     binName,
 		ArtifactObject: objectKey,
 		ArtifactSHA256: wantSHA,
 		Signature:      strings.TrimSpace(a.GetArtifactSignature()),
-	}); err != nil {
+	}
+	if wholeDir {
+		meta.Format = addonStageWholeDirFormat
+	}
+	if err := writeAddonStageMetadata(stageDir, meta); err != nil {
 		return "", err
+	}
+
+	if wholeDir {
+		currentTarget, _ := readAddonCurrentTarget(addonDir)
+		if err := os.RemoveAll(versionDir); err != nil {
+			return "", fmt.Errorf("replace addon version dir: %w", err)
+		}
+		if err := os.Rename(stageDir, versionDir); err != nil {
+			return "", fmt.Errorf("publish addon version dir: %w", err)
+		}
+		if currentTarget == filepath.Join(addonVersionsDir, version) {
+			return resolvedBinary, nil
+		}
 	}
 
 	// Publish current -> versions/<version> atomically so a concurrent reader never
@@ -280,7 +332,7 @@ func stageAddonArtifactWithClient(
 	return resolvedBinary, nil
 }
 
-func stagedAddonArtifactCurrent(addonDir, versionDir, version, binName, wantSHA, signature string) bool {
+func stagedAddonArtifactCurrent(addonDir, versionDir, version, binName, wantSHA, signature string, systemd bool) bool {
 	target, ok := readAddonCurrentTarget(addonDir)
 	if !ok || target != filepath.Join(addonVersionsDir, version) {
 		return false
@@ -296,7 +348,8 @@ func stagedAddonArtifactCurrent(addonDir, versionDir, version, binName, wantSHA,
 		return false
 	}
 
-	if strings.TrimSpace(meta.Version) != version ||
+	if (systemd && meta.Format != addonStageWholeDirFormat) ||
+		strings.TrimSpace(meta.Version) != version ||
 		strings.TrimSpace(meta.BinaryName) != binName ||
 		strings.ToLower(strings.TrimSpace(meta.ArtifactSHA256)) != wantSHA ||
 		strings.TrimSpace(meta.Signature) != strings.TrimSpace(signature) {
@@ -329,6 +382,7 @@ func systemdAddonActivationCurrent(
 	versionDir, version, binName, wantSHA, signature string,
 	configSHA string,
 	units []string,
+	devices []string,
 ) bool {
 	data, err := os.ReadFile(filepath.Join(versionDir, addonSystemdActivationMetaFile))
 	if err != nil {
@@ -345,11 +399,13 @@ func systemdAddonActivationCurrent(
 		strings.ToLower(strings.TrimSpace(meta.ArtifactSHA256)) == wantSHA &&
 		strings.TrimSpace(meta.Signature) == strings.TrimSpace(signature) &&
 		strings.TrimSpace(meta.ConfigSHA256) == strings.TrimSpace(configSHA) &&
-		sameStringSet(meta.Units, units)
+		sameStringSet(meta.Units, units) &&
+		slices.Equal(declaredAddonDevices(meta.Devices), declaredAddonDevices(devices))
 }
 
 func writeAddonSystemdActivationMetadata(versionDir string, meta addonSystemdActivationMetadata) error {
 	meta.Units = sortedStrings(meta.Units)
+	meta.Devices = declaredAddonDevices(meta.Devices)
 
 	data, err := json.Marshal(meta)
 	if err != nil {
@@ -634,15 +690,6 @@ func loadAddonStateRollback(path string) (addonStateSnapshot, error) {
 		persisted.Files = map[string][]byte{}
 	}
 	return addonStateSnapshot{dir: persisted.Dir, existed: persisted.Existed, files: persisted.Files}, nil
-}
-
-func loadAddonStateRestore(runtimeRoot, addonID, snapshotPath string) (func() error, error) {
-	if err := checkAddonStateRollbackPath(runtimeRoot, addonID, snapshotPath); err != nil {
-		return nil, err
-	}
-	return func() error {
-		return restoreAddonStateForCaller(runtimeRoot, addonID, snapshotPath)
-	}, nil
 }
 
 func checkAddonStateRollbackPath(runtimeRoot, addonID, snapshotPath string) error {
@@ -1082,6 +1129,70 @@ func rollbackAddonCurrent(root, addonID, priorTarget string) error {
 	return nil
 }
 
+// addonInstalledUnitsFile records, per add-on and outside any version
+// directory, every systemd unit that may be installed on the host. Units are
+// added before the updater installs them and dropped only after the updater
+// has removed them, so teardown never depends on what is currently staged.
+const addonInstalledUnitsFile = "installed-systemd-units.json"
+
+// addonUnitInventory is the installed-unit record. Owned units were installed
+// by the updater, or are left to remove; tentative units were recorded before
+// an install whose outcome is not yet known.
+type addonUnitInventory struct {
+	Owned     []string `json:"owned"`
+	Tentative []string `json:"tentative,omitempty"`
+}
+
+// all lists every unit that may be installed.
+func (inv addonUnitInventory) all() []string {
+	units := append(append([]string(nil), inv.Owned...), stringsNotIn(inv.Tentative, inv.Owned)...)
+	sort.Strings(units)
+	return units
+}
+
+// merge combines two records of the same add-on: a unit owned in either is
+// owned, and the remaining units are tentative.
+func (inv addonUnitInventory) merge(other addonUnitInventory) addonUnitInventory {
+	owned := append(append([]string(nil), inv.Owned...), stringsNotIn(other.Owned, inv.Owned)...)
+	sort.Strings(owned)
+	tentative := stringsNotIn(append(append([]string(nil), inv.Tentative...), other.Tentative...), owned)
+	sort.Strings(tentative)
+	return addonUnitInventory{Owned: owned, Tentative: slices.Compact(tentative)}
+}
+
+func addonInstalledUnitsPath(root, addonID string) string {
+	return filepath.Join(root, addonID, addonInstalledUnitsFile)
+}
+
+func readAddonUnitInventory(root, addonID string) (addonUnitInventory, error) {
+	data, err := os.ReadFile(addonInstalledUnitsPath(root, addonID))
+	if errors.Is(err, os.ErrNotExist) {
+		return addonUnitInventory{}, nil
+	}
+	if err != nil {
+		return addonUnitInventory{}, fmt.Errorf("read installed systemd units: %w", err)
+	}
+	var inv addonUnitInventory
+	if err := json.Unmarshal(data, &inv); err != nil {
+		return addonUnitInventory{}, fmt.Errorf("decode installed systemd units: %v", err)
+	}
+	return inv, nil
+}
+
+func writeAddonUnitInventory(root, addonID string, inv addonUnitInventory) error {
+	if inv.Owned == nil {
+		inv.Owned = []string{}
+	}
+	data, err := json.Marshal(inv)
+	if err != nil {
+		return fmt.Errorf("encode installed systemd units: %w", err)
+	}
+	if err := writeAddonFileAtomic(addonInstalledUnitsPath(root, addonID), data, addonManifestMode); err != nil {
+		return fmt.Errorf("write installed systemd units: %w", err)
+	}
+	return nil
+}
+
 // addonLocalOverridePath returns the path to the local add-on override file within
 // the agent config directory.
 func addonLocalOverridePath(configDir string) string {
@@ -1122,25 +1233,11 @@ func (o localAddonAssignment) toProto() *proto.AddonAssignmentConfig {
 // mergeOnto returns base patched with the fields the override actually specifies. An
 // omitted field (empty string, nil pointer, or empty list) leaves the base value
 // intact, so an operator can pin a single field (e.g. binary_path to a dev build)
-// without silently blanking the pushed config, capabilities, or artifact reference.
+// without silently blanking the pushed config, capabilities, devices, or artifact
+// reference. The gateway download request is minted for the pushed artifact, so it
+// is dropped when the override changes the artifact's object key or digest.
 func (o localAddonAssignment) mergeOnto(base *proto.AddonAssignmentConfig) *proto.AddonAssignmentConfig {
-	merged := &proto.AddonAssignmentConfig{
-		AddonId:           base.GetAddonId(),
-		Version:           base.GetVersion(),
-		Enabled:           base.GetEnabled(),
-		BinaryPath:        base.GetBinaryPath(),
-		Args:              base.GetArgs(),
-		ConfigJson:        base.GetConfigJson(),
-		Capabilities:      base.GetCapabilities(),
-		Delivery:          base.GetDelivery(),
-		Supervision:       base.GetSupervision(),
-		ArtifactObjectKey: base.GetArtifactObjectKey(),
-		ArtifactSha256:    base.GetArtifactSha256(),
-		ArtifactSignature: base.GetArtifactSignature(),
-		TargetOs:          base.GetTargetOs(),
-		TargetArch:        base.GetTargetArch(),
-		AssignmentId:      base.GetAssignmentId(),
-	}
+	merged, _ := gproto.Clone(base).(*proto.AddonAssignmentConfig)
 
 	if o.Enabled != nil {
 		merged.Enabled = *o.Enabled
@@ -1180,6 +1277,11 @@ func (o localAddonAssignment) mergeOnto(base *proto.AddonAssignmentConfig) *prot
 	}
 	if o.TargetArch != "" {
 		merged.TargetArch = o.TargetArch
+	}
+	if merged.GetArtifactObjectKey() != base.GetArtifactObjectKey() ||
+		!strings.EqualFold(strings.TrimSpace(merged.GetArtifactSha256()), strings.TrimSpace(base.GetArtifactSha256())) {
+		merged.DownloadUrl = ""
+		merged.DownloadToken = ""
 	}
 
 	return merged

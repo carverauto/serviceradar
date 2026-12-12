@@ -71,6 +71,8 @@ defmodule ServiceRadarWebNG.Plugins.AddonRolloutView do
     "unsupported_agent_version" => "this agent is too old to install systemd add-ons; upgrade the agent",
     "agent_updater_unreported" =>
       "this agent is too old to report its add-on updater, so it cannot install systemd add-ons; upgrade the agent",
+    "invalid_package_requirements" => "the add-on package declares malformed host requirements",
+    "device_review_required" => "the candidate needs device access review",
     "operator_canceled" => "canceled by an operator"
   }
 
@@ -445,6 +447,9 @@ defmodule ServiceRadarWebNG.Plugins.AddonRolloutView do
 
       ctx.blocked_reason == "operator_canceled" ->
         "An operator canceled this rollout."
+
+      ctx.blocked_reason == "device_review_required" ->
+        "#{candidate} requests host devices beyond those approved for #{previous}. Agents stay on #{previous} until an operator reviews the devices and selects #{candidate}."
 
       ctx.blocked_reason == "desired_package_not_approved" ->
         "The candidate package is not approved, so this rollout cannot continue."

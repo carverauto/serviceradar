@@ -154,6 +154,23 @@ defmodule ServiceRadarWebNG.Plugins.AddonRolloutViewTest do
     refute view.summary =~ "paused so"
   end
 
+  test "an update blocked for device review says what the operator has to decide" do
+    view =
+      AddonRolloutView.present(%{
+        addon_id: "example-addon",
+        source_type: :profile,
+        trigger: :track_latest,
+        state: :failed,
+        blocked_reason: "device_review_required",
+        previous_package: %{version: "1.0.0"},
+        candidate_package: %{version: "1.1.0"},
+        targets: []
+      })
+
+    assert view.reason_label =~ "device access review"
+    assert view.summary =~ "1.1.0 requests host devices beyond those approved for 1.0.0"
+  end
+
   test "operator pause without a blocked reason is explained" do
     view =
       AddonRolloutView.present(%{

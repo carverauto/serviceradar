@@ -25,6 +25,81 @@ defmodule ServiceRadar.Plugins.AddonRolloutEligibilityTest do
              Eligibility.latest_candidate(current, [privileged], source())
   end
 
+  test "selects a candidate that declares the current devices or fewer" do
+    current = device_package(version: "1.0.0", requires: %{"devices" => ["/dev/tpmrm0"]})
+    same = device_package(version: "1.1.0", requires: %{"devices" => ["/dev/tpmrm0"]})
+    fewer = device_package(version: "1.2.0", requires: %{})
+
+    assert {:ok, ^fewer} = Eligibility.latest_candidate(current, [same, fewer], source())
+    assert {:ok, ^same} = Eligibility.latest_candidate(current, [same], source())
+  end
+
+  test "fails closed when the only newer candidate adds a device" do
+    current = device_package(version: "1.0.0")
+    expanded = device_package(version: "1.1.0", requires: %{"devices" => ["/dev/tpmrm0"]})
+
+    assert {:blocked, :device_review_required, ^expanded} =
+             Eligibility.latest_candidate(current, [expanded], source())
+  end
+
+  test "reports the capability ceiling when a candidate exceeds it and adds a device" do
+    current = device_package(version: "1.0.0")
+
+    expanded =
+      device_package(
+        version: "1.1.0",
+        approved_capabilities: ["network", "root"],
+        requires: %{"devices" => ["/dev/tpmrm0"]}
+      )
+
+    assert {:blocked, :capability_ceiling_exceeded, ^expanded} =
+             Eligibility.latest_candidate(current, [expanded], source())
+  end
+
+  test "a current package restaged by a rebuild approves none of its devices" do
+    restaged =
+      device_package(version: "1.0.0", status: :staged, requires: %{"devices" => ["/dev/tpmrm0"]})
+
+    same = device_package(version: "1.1.0", requires: %{"devices" => ["/dev/tpmrm0"]})
+    none = device_package(version: "1.1.0", requires: %{})
+
+    assert {:blocked, :device_review_required, ^same} =
+             Eligibility.latest_candidate(restaged, [same], source())
+
+    assert {:ok, ^none} = Eligibility.latest_candidate(restaged, [none], source())
+  end
+
+  test "an operator's selection of an approved candidate approves its devices" do
+    current = device_package(version: "1.0.0")
+    expanded = device_package(version: "1.1.0", requires: %{"devices" => ["/dev/tpmrm0"]})
+
+    assert {:ok, ^expanded} =
+             Eligibility.latest_candidate(current, [expanded], source(),
+               selected: true,
+               device_baseline: :operator_selected
+             )
+
+    assert {:blocked, :device_review_required, ^expanded} =
+             Eligibility.latest_candidate(current, [expanded], source(), selected: true)
+  end
+
+  test "a paused candidate sets the version floor and the stable package the device baseline" do
+    stable = device_package(version: "1.0.0", requires: %{"devices" => ["/dev/tpmrm0"]})
+    paused = device_package(version: "2.0.0", requires: %{})
+    restored = device_package(version: "3.0.0", requires: %{"devices" => ["/dev/tpmrm0"]})
+
+    assert {:ok, ^restored} =
+             Eligibility.latest_candidate(paused, [stable, restored], source(),
+               device_baseline: stable
+             )
+
+    assert {:blocked, :device_review_required, ^restored} =
+             Eligibility.latest_candidate(paused, [restored], source())
+
+    assert {:blocked, :device_review_required, ^restored} =
+             Eligibility.latest_candidate(paused, [restored], source(), device_baseline: nil)
+  end
+
   test "does not select staged, unverified, mutable, or already blocked candidates" do
     current = package(version: "1.0.0")
     staged = package(version: "1.4.0", status: :staged)
@@ -420,6 +495,20 @@ defmodule ServiceRadar.Plugins.AddonRolloutEligibilityTest do
       )
 
     struct!(AddonPackage, values)
+  end
+
+  defp device_package(overrides) do
+    package(
+      Keyword.merge(
+        [
+          addon_id: "ref",
+          name: "Reference",
+          source_oci_ref: "registry.example/ref:v1",
+          artifacts: %{"linux/amd64" => %{"object_key" => "addons/ref", "sha256" => "abc"}}
+        ],
+        overrides
+      )
+    )
   end
 
   defp agent(now, overrides \\ []) do

@@ -217,6 +217,55 @@ defmodule ServiceRadar.Plugins.NativeAddonImporterTest do
     assert mismatch.manifest_addon_id == "different-addon"
   end
 
+  test "rejects a malformed manifest before mirroring its artifacts" do
+    {pub, priv} = keypair()
+    tarball = "tarball-amd64"
+    signature = priv |> sign(tarball) |> Base.encode16(case: :lower)
+
+    artifact = %{
+      os: "linux",
+      arch: "amd64",
+      tarball: tarball,
+      sha256: :sha256 |> :crypto.hash(tarball) |> Base.encode16(case: :lower),
+      signature: signature,
+      signature_digest: signature_digest(signature)
+    }
+
+    assert {:error, {:invalid_devices, nil}} =
+             Importer.import_entry(
+               device_manifest(nil),
+               %{"addon_id" => "ref-addon", "version" => "0.1.0"},
+               [artifact],
+               public_key: pub,
+               mirror: fn _os, _arch, _bytes ->
+                 flunk("a malformed manifest must fail before mirroring")
+               end,
+               actor: %{}
+             )
+  end
+
+  defp device_manifest(devices) do
+    %{
+      "id" => "ref-addon",
+      "name" => "Reference add-on",
+      "version" => "0.1.0",
+      "kind" => "native",
+      "delivery" => "pushed-artifact",
+      "supervision" => "systemd-service",
+      "requires" => %{"platforms" => ["linux"], "devices" => devices},
+      "exec" => %{"binary" => "ref-addon"},
+      "signal_schemas" => [
+        %{
+          "id" => "example.ref-addon.sample",
+          "version" => "1.0.0",
+          "signal_type" => "event",
+          "payload_kind" => "ocsf_event",
+          "payload_schema" => "schemas/sample.schema.json"
+        }
+      ]
+    }
+  end
+
   describe "package_attrs/4" do
     defp manifest do
       %{
@@ -320,6 +369,30 @@ defmodule ServiceRadar.Plugins.NativeAddonImporterTest do
 
       assert {:error, {:invalid_enum, :delivery, "carrier-pigeon"}} =
                Importer.package_attrs(bad, %{}, %{})
+    end
+
+    test "keeps declared devices as absolute paths" do
+      m = device_manifest(["/dev/tpmrm0", "/run/pcscd/pcscd.comm"])
+      entry = %{"addon_id" => "ref-addon", "version" => "0.1.0"}
+      assert {:ok, attrs} = Importer.package_attrs(m, entry, %{})
+      assert attrs.requires["devices"] == ["/dev/tpmrm0", "/run/pcscd/pcscd.comm"]
+    end
+
+    test "refuses devices that are not a list of unique absolute paths" do
+      for devices <- [
+            "/dev/tpmrm0",
+            nil,
+            ["dev/tpmrm0"],
+            [%{"path" => "/dev/tpmrm0"}],
+            [""],
+            ["/dev/tpmrm0", "/dev/tpmrm0"]
+          ] do
+        entry = %{"addon_id" => "ref-addon", "version" => "0.1.0"}
+
+        assert {:error, {:invalid_devices, ^devices}} =
+                 Importer.package_attrs(device_manifest(devices), entry, %{}),
+               "accepted devices #{inspect(devices)}"
+      end
     end
 
     test "defaults install_path when the manifest omits it" do

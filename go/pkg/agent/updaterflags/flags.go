@@ -39,6 +39,7 @@ const (
 	AddonID           = "addon-id"
 	AddonBinary       = "addon-binary"
 	AddonCapabilities = "addon-capabilities"
+	AddonDevices      = "addon-devices"
 
 	AddonSystemdInstall     = "addon-systemd-install"
 	AddonSystemdEnable      = "addon-systemd-enable"
@@ -78,6 +79,7 @@ type Options struct {
 	AddonID           string
 	AddonBinary       string
 	AddonCapabilities string
+	AddonDevices      string
 
 	AddonSystemdInstall     string
 	AddonSystemdEnable      string
@@ -110,6 +112,7 @@ func Register(fs *flag.FlagSet) *Options {
 	fs.StringVar(&o.AddonID, AddonID, "", "Add-on id (systemd install mode)")
 	fs.StringVar(&o.AddonBinary, AddonBinary, "", "Add-on binary filename inside the verified artifact")
 	fs.StringVar(&o.AddonCapabilities, AddonCapabilities, "", "Comma-separated Linux file capabilities to apply to the verified privileged binary (e.g. cap_net_raw,cap_bpf)")
+	fs.StringVar(&o.AddonDevices, AddonDevices, "", "Comma-separated allowlisted devices granted to the enabled unit through a drop-in (e.g. /dev/tpmrm0)")
 
 	// Add-on systemd supervision mode (delivery-models task 3.1 & harden-native-addon-privilege-boundary):
 	// install/enable or uninstall the add-on's bundled systemd units.
