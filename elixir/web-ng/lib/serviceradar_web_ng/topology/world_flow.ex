@@ -69,8 +69,7 @@ defmodule ServiceRadarWebNG.Topology.WorldFlow do
   end
 
   defp relation_rates(relation, rates, request) do
-    source = if eligibility(relation) == :physical, do: endpoint_pair(relation, :source)
-    target = if eligibility(relation) == :physical, do: endpoint_pair(relation, :target)
+    {source, target} = endpoints(relation)
     forward = directional_rates(source, target, rates, request)
     reverse = directional_rates(target, source, rates, request)
 
@@ -212,16 +211,39 @@ defmodule ServiceRadarWebNG.Topology.WorldFlow do
   end
 
   defp pairs(relation) do
-    if eligibility(relation) == :physical do
-      Enum.reject([endpoint_pair(relation, :source), endpoint_pair(relation, :target)], &is_nil/1)
-    else
-      []
+    {source, target} = endpoints(relation)
+    Enum.reject([source, target], &is_nil/1)
+  end
+
+  defp endpoints(relation) do
+    case eligibility(relation) do
+      :physical -> {endpoint_pair(relation, :source), endpoint_pair(relation, :target)}
+      _excluded -> {nil, nil}
     end
   end
 
-  # The canonical writer normalizes legacy "direct" to "direct-physical".
-  # Interface counters on hosted, inferred or attachment edges describe shared
-  # ports and cannot be attributed to those individual relationships.
+  # The SRTO v1 physical count represents admitted interface measurements.
+  # A dedicated port qualifies only on the side verified by the publisher.
+  defp eligibility(
+         %{
+           kind: "CANONICAL_TOPOLOGY",
+           evidence_class: "direct-logical",
+           role: "wireguard",
+           telemetry_eligible: true,
+           dedicated_endpoint: :both
+         } = relation
+       ) do
+    if endpoint_pair(relation, :source) && endpoint_pair(relation, :target), do: :physical, else: :shared_interface
+  end
+
+  defp eligibility(%{telemetry_eligible: true, dedicated_endpoint: side} = relation) when side in [:source, :target] do
+    cond do
+      not dedicated?(relation) -> :ineligible
+      is_nil(endpoint_pair(relation, side)) -> :shared_interface
+      true -> :physical
+    end
+  end
+
   defp eligibility(relation) do
     cond do
       Map.get(relation, :telemetry_eligible) != true ->
@@ -247,6 +269,14 @@ defmodule ServiceRadarWebNG.Topology.WorldFlow do
         :physical
     end
   end
+
+  defp dedicated?(%{kind: "ATTACHED_TO", evidence_class: "direct-physical", dedicated_endpoint: :target}), do: true
+  defp dedicated?(%{kind: "HOSTED_ON", evidence_class: "hosted-virtual", dedicated_endpoint: :target}), do: true
+  defp dedicated?(%{kind: "EGRESSES_TO", evidence_class: "external-egress", dedicated_endpoint: :source}), do: true
+  defp dedicated?(_relation), do: false
+
+  defp endpoint_pair(%{dedicated_endpoint: :target}, :source), do: nil
+  defp endpoint_pair(%{dedicated_endpoint: :source}, :target), do: nil
 
   # Degree is computed across the complete immutable world by the native
   # metadata index. A page-local duplicate check cannot prove exclusivity.

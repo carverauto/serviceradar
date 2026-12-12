@@ -12,6 +12,7 @@ defmodule ServiceRadar.NetworkDiscovery.WorldWorker do
   alias ServiceRadar.Dgraph
   alias ServiceRadar.Inventory.HypervisorEnrichmentIngestor
   alias ServiceRadar.NetworkDiscovery.World
+  alias ServiceRadar.NetworkDiscovery.WorldBindings
   alias ServiceRadar.NetworkDiscovery.WorldInventory
   alias ServiceRadar.Repo
   alias ServiceRadar.SweepJobs.ObanSupport
@@ -138,6 +139,7 @@ defmodule ServiceRadar.NetworkDiscovery.WorldWorker do
            WorldInventory.stream(state.builder, fn rows, builder ->
              with :ok <- TopologyAtlas.add_inventory(builder, rows), do: {:ok, builder}
            end),
+         :ok <- WorldBindings.stream(&TopologyAtlas.add_bindings(builder, &1)),
          {:ok, candidate} <- TopologyAtlas.reconcile(builder, graph),
          {:ok, info} <- TopologyAtlas.candidate_info(candidate) do
       publish(state, candidate, info)

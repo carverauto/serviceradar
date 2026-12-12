@@ -258,6 +258,68 @@ defmodule ServiceRadarWebNG.Topology.WorldFlowTest do
     refute edge.forward.animate
   end
 
+  test "a verified endpoint supplies only its dedicated side, including reversed bundles" do
+    for {kind, evidence, side} <- [
+          {"ATTACHED_TO", "direct-physical", :target},
+          {"HOSTED_ON", "hosted-virtual", :target},
+          {"EGRESSES_TO", "external-egress", :source}
+        ] do
+      base = relation("dedicated", "edge")
+      link = Map.put(%{base | kind: kind, evidence_class: evidence}, :dedicated_endpoint, side)
+      owner = if side == :source, do: link.source_id, else: link.target_id
+      request = WorldFlow.request([link], @now, @settings)
+      assert request.pairs == [{owner, 7}]
+
+      rows =
+        packets(link.target_id, "in", [1, 2, 3]) ++
+          packets(link.target_id, "out", [4, 5, 6]) ++
+          packets(link.source_id, "out", [8, 9, 10]) ++ packets(link.source_id, "in", [11, 12, 13])
+
+      edges = [%{id: "edge", count: 1}]
+      [edge] = summary([link], edges, rows, request).edges
+      assert edge.forward.animate
+      assert edge.forward.packets_per_second == if(side == :source, do: 27, else: 6)
+      assert edge.reverse.packets_per_second == if(side == :source, do: 36, else: 15)
+      [flipped] = summary([%{link | reversed: true}], edges, rows, request).edges
+      assert flipped.forward == edge.reverse
+
+      for invalid <- [
+            %{link | telemetry_eligible: false},
+            %{link | source_interface_degree: 2, target_interface_degree: 2},
+            %{link | evidence_class: "inferred-segment"},
+            Map.delete(link, :dedicated_endpoint)
+          ] do
+        assert WorldFlow.request([invalid], @now, @settings).pairs == []
+        [excluded] = summary([invalid], edges, rows, request).edges
+        refute excluded.forward.animate
+        refute excluded.reverse.animate
+      end
+    end
+  end
+
+  test "a verified WireGuard pair uses its two tunnel counters and never a shared port" do
+    base = relation("vpn", "edge")
+    link = Map.put(%{base | evidence_class: "direct-logical", role: "wireguard"}, :dedicated_endpoint, :both)
+    request = WorldFlow.request([link], @now, @settings)
+    assert Enum.sort(request.pairs) == Enum.sort([{base.source_id, 7}, {base.target_id, 7}])
+    rows = packets(link.source_id, "out", [3, 4, 5]) ++ packets(link.target_id, "out", [8, 9, 10])
+    [edge] = summary([link], [%{id: "edge", count: 1}], rows, request).edges
+    assert edge.forward.animate and edge.reverse.animate
+    assert edge.forward.packets_per_second == 12
+    assert edge.reverse.packets_per_second == 27
+
+    for invalid <- [
+          %{link | role: "ospf"},
+          %{link | role: nil},
+          %{link | telemetry_eligible: false},
+          %{link | source_interface_degree: 2},
+          %{link | target_interface_degree: 2},
+          Map.delete(link, :dedicated_endpoint)
+        ] do
+      assert WorldFlow.request([invalid], @now, @settings).pairs == []
+    end
+  end
+
   defp summary(relations, edges, rows, request) do
     WorldFlow.summarize(
       edges,

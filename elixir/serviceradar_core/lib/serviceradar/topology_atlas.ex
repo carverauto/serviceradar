@@ -60,6 +60,9 @@ defmodule ServiceRadar.TopologyAtlas do
   def add_inventory(builder, rows) when is_list(rows), do: Native.add_inventory(builder, rows)
   def add_inventory(_builder, _rows), do: {:error, :invalid_rows}
 
+  def add_bindings(builder, rows) when is_list(rows), do: Native.add_bindings(builder, rows)
+  def add_bindings(_builder, _rows), do: {:error, :invalid_rows}
+
   def add_relations(builder, rows) when is_list(rows) do
     # Bound the walk before normalizing optional fields on Ash resource rows.
     if length(Enum.take(rows, 501)) <= 500 and Enum.all?(rows, &is_map/1) do
@@ -204,9 +207,9 @@ defmodule ServiceRadar.TopologyAtlas do
 
   @doc """
   Reads at most 256 bindings with explicit total rendered coverage.
-  Interface degrees count normalized canonical physical bindings of each
-  interface across the whole world, including bindings without telemetry.
-  Attachments, inferred edges, and relation roles do not add a binding.
+  Interface degrees count canonical physical links and verified dedicated
+  endpoints across the whole world, including links outside this selection.
+  A wireless association or inferred relation cannot claim a port.
   A missing interface index has degree zero.
   """
   def tile_relations(world, selection, cursor \\ nil, limit \\ 256)

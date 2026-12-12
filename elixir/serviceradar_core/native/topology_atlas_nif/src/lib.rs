@@ -6,6 +6,7 @@ compile_error!("topology_atlas_nif requires panic=unwind to contain native panic
 
 mod admission;
 mod async_read;
+mod bindings;
 mod details;
 mod health;
 mod model;
@@ -217,6 +218,29 @@ fn add_inventory<'a>(
                     .as_mut()
                     .ok_or("resource already consumed")?
                     .add_inventory(rows)
+            }),
+        )
+    })
+}
+
+#[rustler::nif(schedule = "DirtyCpu")]
+fn add_bindings<'a>(
+    env: Env<'a>,
+    builder: ResourceArc<BuilderResource>,
+    input: Term<'a>,
+) -> Term<'a> {
+    crate::admission::call(env, &crate::admission::BOUNDED_READ, || {
+        ack(
+            env,
+            isolate(|| {
+                let rows = rows::<bindings::Binding>(input)?;
+                builder
+                    .0
+                    .lock()
+                    .map_err(|_| "resource unavailable")?
+                    .as_mut()
+                    .ok_or("resource already consumed")?
+                    .add_bindings(rows)
             }),
         )
     })
