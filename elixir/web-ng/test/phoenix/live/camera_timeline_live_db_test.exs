@@ -86,6 +86,7 @@ defmodule ServiceRadarWebNGWeb.CameraTimelineLiveDBTest do
     end
 
     empty = %{from_us: 0, to_us: 1, blocks: []}
+
     result =
       CameraRecordingEvidence.fetch(empty, [ctx.source.id], Scope.for_user(viewer),
         profile: "test",
