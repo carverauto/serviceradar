@@ -289,19 +289,34 @@ defmodule ServiceRadar.Plugins.AddonRolloutDbTest do
       [profile.id]
     )
 
-    assert {:ok, %{blocked: 1, started: 0}} = AddonRolloutCoordinator.reconcile(actor: actor)
-    assert {:ok, %{blocked: 1, started: 0}} = AddonRolloutCoordinator.reconcile(actor: actor)
+    profile_id = profile.id
 
-    assert [%{state: :failed, blocked_reason: "device_review_required"}] =
-             candidate_rollouts(candidate.id, actor)
+    assert {:ok, _stats} = AddonRolloutCoordinator.reconcile(actor: actor)
+
+    assert [
+             %{
+               id: blocked_id,
+               source_id: ^profile_id,
+               state: :failed,
+               blocked_reason: "device_review_required"
+             }
+           ] = candidate_rollouts(candidate.id, actor)
+
+    assert {:ok, _stats} = AddonRolloutCoordinator.reconcile(actor: actor)
+    assert [%{id: ^blocked_id}] = candidate_rollouts(candidate.id, actor)
+    assert get_profile(profile_id, actor).addon_package_id == previous.id
 
     Repo.query!(
       ~s|UPDATE platform.addon_packages SET requires = '{"platforms": ["linux"]}'::jsonb WHERE id = ($1::text)::uuid|,
       [candidate.id]
     )
 
-    assert {:ok, %{started: 1}} = AddonRolloutCoordinator.reconcile(actor: actor)
-    assert get_profile(profile.id, actor).addon_package_id == candidate.id
+    assert {:ok, _stats} = AddonRolloutCoordinator.reconcile(actor: actor)
+
+    assert [%{source_id: ^profile_id, state: :completed, blocked_reason: nil}] =
+             candidate.id |> candidate_rollouts(actor) |> Enum.reject(&(&1.id == blocked_id))
+
+    assert get_profile(profile_id, actor).addon_package_id == candidate.id
   end
 
   test "pause, resume, and cancel preserve the stable package and clear the candidate override" do
