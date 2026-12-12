@@ -33,7 +33,7 @@ const (
 	// the camera media the agent relays, over AddonService.StreamMediaDigests.
 	// The feed carries digests only, never media bytes, and is lossy by contract:
 	// entries an add-on cannot keep up with are dropped and reported as GAP
-	// entries, whose counts are upper bounds (see MediaDigestEntryKind_GAP in
+	// entries, whose counts are upper bounds (see MEDIA_DIGEST_ENTRY_KIND_GAP in
 	// addon.proto).
 	CapabilityMediaDigestFeedV1 = "media-digest-feed:v1"
 

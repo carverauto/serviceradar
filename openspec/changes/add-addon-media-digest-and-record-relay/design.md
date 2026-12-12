@@ -45,19 +45,14 @@ client and the producer, as with `StreamMetricFeed`.
   pending queue-loss map and the reconnect-loss map can each track up to 256 streams. Each
   map has a feed-wide overflow count for additional streams. Its next `GAP` carries that
   count with empty stream identifiers.
-- **Delivery is acknowledged-or-reported.** A handoff to the SDK transport can precede a
-  failed gRPC send. When a stream ends, every handed-off frame above the ack watermark
-  contributes to reconnect loss, including any `SESSION_STOP` and the counts carried by
-  any `GAP` entries. This can count entries the add-on received before the ack was lost.
-  The next stream sends reconnect `GAP` entries first, then the ordinary entries already
+- **Reconnect ordering.** A handoff to the SDK transport can precede a failed gRPC send.
+  On reconnect under the same subscription, the agent sends reconnect `GAP` entries first, then the ordinary entries already
   batched but never handed to the SDK, preserving their order and stream identifiers.
   This retained batch holds at most 256 entries separately from the 4,096-entry queue.
   Any ack that advances the watermark counts as progress for reconnect backoff.
-- **Gap counts are upper bounds.** A consumer reads a `GAP` as "at most N entries missing". It
-  must not treat a smaller observed loss as an error or as evidence of altered media. A `GAP`
-  with empty stream identifiers may cover any stream, on top of that stream's own counts.
-- **Counts are not durable.** They live in agent memory while the add-on stays subscribed.
-  Losses not yet reported when the agent restarts or the subscription ends are never reported.
+- **Gap counts.** See `MEDIA_DIGEST_ENTRY_KIND_GAP` in the
+  [add-on protobuf contract](../../../proto/agent/addon/v1/addon.proto) for interpretation and
+  subscription limits.
 - **Session boundaries.** `SESSION_START` and `SESSION_STOP` mark relay sessions whose camera
   source opened. A session whose source never opened carried no media, so it has no entries.
 - **Subscription.** An add-on subscribes only when its running process advertises
