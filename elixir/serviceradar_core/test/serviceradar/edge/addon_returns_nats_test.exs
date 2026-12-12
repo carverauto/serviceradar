@@ -53,6 +53,8 @@ defmodule ServiceRadar.Edge.AddonReturnsNatsTest do
     Enum.each(waiting, &assert(:stored = publish("agent-offline", &1, "payload")))
     assert :stored = publish("agent-online", "online-1", "payload")
     assert_receive {:delivered, "agent-online", "online-1"}, 15_000
+    assert %{"config" => %{"max_ack_pending" => 20_000}} =
+             js("$JS.API.CONSUMER.INFO.ADDON_RETURNS.addon-returns-v1")
 
     # The agent comes back after core restarts, with newer returns waiting too.
     stop_supervised!(coordinator)

@@ -17,14 +17,14 @@ For add-ons that advertise `record-return:v1`, core SHALL deliver each message p
 
 #### Scenario: Core restarts with returns waiting
 - **WHEN** core restarts while returns wait for an offline instance and newer returns for it are published
-- **THEN** the instance receives all of them in publish order once its agent reconnects
+- **THEN** the instance receives the retained returns in publish order once its agent reconnects
 
 ### Requirement: Waiting returns are not evicted
-When `ADDON_RETURNS` reaches its byte limit, it SHALL refuse new returns so that their publisher sees the failure, and MUST NOT drop a return that is still waiting for delivery. A return SHALL leave the stream when its add-on acknowledges it.
+When `ADDON_RETURNS` reaches its byte limit, it SHALL refuse new returns so that their publisher sees the failure. The stream MUST NOT evict an existing return to admit a new one. A return SHALL leave the stream when its add-on acknowledges it.
 
 #### Scenario: Full stream
 - **WHEN** returns waiting for an offline agent fill the stream and a consumer publishes another
-- **THEN** the publish is refused, and the waiting returns are delivered after the agent reconnects
+- **THEN** the publish is refused, and the waiting returns are delivered if the agent reconnects before they expire
 
 ### Requirement: Unaddressed and oversized returns are refused
 Core MUST NOT deliver a return that lacks agent ID and instance headers, names an instance not assigned that add-on, or exceeds 64 KiB. It SHALL terminate such messages and count the refusal.

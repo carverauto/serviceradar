@@ -1,12 +1,7 @@
 defmodule ServiceRadar.Edge.AddonReturns do
   @moduledoc """
   Coordinator-owned pull consumer. Only the head of each instance queue can
-  run. JetStream retains all unconfirmed bytes, including during disconnects.
-
-  `ADDON_RETURNS` is a work queue that refuses new messages once full: a settled
-  return frees its space, and a waiting one is never evicted to make room, so
-  the publisher learns that the stream is full. Unconfirmed returns are held in
-  memory, which the stream's byte limit therefore bounds.
+  run. JetStream retains unconfirmed returns across disconnects until they expire.
 
   The durable is recreated on every connection. The work queue still holds every
   unconfirmed return, so a new durable hands them out in stream order; an old one
@@ -24,8 +19,7 @@ defmodule ServiceRadar.Edge.AddonReturns do
   @stream "ADDON_RETURNS"
   @durable "addon-returns-v1"
   @day 86_400_000_000_000
-  # Wide enough that returns waiting for offline agents leave room for every
-  # other instance.
+  # A shared window with room to pull past typical offline backlogs.
   @bound 20_000
   @batch 256
 

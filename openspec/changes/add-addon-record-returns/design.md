@@ -19,9 +19,9 @@ so the pair of agent ID and instance names exactly one running add-on.
 ### D2. Transport
 - **Stream.** `ADDON_RETURNS` is core-owned, file-backed, subjects `addons.returns.*.v1`, with a
   24-hour default `max_age` and a finite `max_bytes` counted in the render-time budget. It is a
-  work queue that discards new messages when full: a delivered return frees its space, and a full
-  stream refuses the publisher's next return instead of silently evicting one that is waiting for
-  an offline agent.
+  work queue with the discard-new policy. See the
+  [JetStream profile runbook](../../../docs/nats-jetstream-profile-runbook.md#what-the-chart-enforces)
+  for capacity and upgrade guidance.
   `Nats-Msg-Id` set by the publisher deduplicates within the stream window.
 - **Core to agent.** Core consumes `ADDON_RETURNS` and sends each return to the addressed agent
   as a control-channel message. It acks the stream message only after the agent confirms
@@ -74,18 +74,18 @@ waiting for offline agents do not stop delivery to the others; only a full
 window pauses new pulls across instances. Every held message is still in the
 stream, so the stream's byte limit also bounds the memory they use. The
 coordinator processes one head per instance and sends progress acknowledgments
-while waiting. Offline heads retry every five seconds. Stream age and byte
-limits bound retention even during an outage.
+while waiting. Offline heads and agent refusals retry every five seconds until
+expiry. Stream age and byte limits bound retention even during an outage.
 
 The coordinator recreates its durable consumer each time it connects. The work
 queue keeps every unconfirmed return, so the new consumer delivers them in
 stream order. A kept consumer would hand out newer returns before the ones its
 previous owner left unconfirmed, which breaks the order D3 promises.
 
-The coordinator pulls into `_INBOX.addon_returns`. The chart denies that inbox
-to every static user except core, the operator tools pod and the legacy
-certificate, because many built-in identities may subscribe to `_INBOX.>` and a
-return's payload is meant for one add-on instance.
+Core pulls into `_INBOX.addon_returns.<uuid>`. JetStream can carry the stored
+return subject on the wire, so the chart's subscription guard covers both
+subject spaces. See the [data pipeline guide](../../../docs/docs/data-pipeline.md#native-add-on-record-relay)
+for the static-user grants.
 
 The publisher supplies a stable `Nats-Msg-Id` as the return ID. Core sends
 `addon.record_return` with base64 payload bytes only on the live control
