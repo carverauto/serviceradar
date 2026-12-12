@@ -94,6 +94,14 @@ func (s *spool) after(sent uint64) ([]*addon.AddonRecordFrame, <-chan struct{}) 
 	return frames, s.wake
 }
 
+// The SDK detects these optional capabilities by type assertion, so a signature
+// that drifted would silently turn one off.
+var (
+	_ addon.RecordRelaySource = (*sampleAddon)(nil)
+	_ addon.MediaDigestSink   = (*sampleAddon)(nil)
+	_ addon.RecordReturnSink  = (*sampleAddon)(nil)
+)
+
 // RelayRecords implements addon.RecordRelaySource. Each call starts by
 // re-sending every record the agent has not acked, with its original seq.
 func (a *sampleAddon) RelayRecords(ctx context.Context, acks <-chan uint64) (<-chan *addon.AddonRecordFrame, error) {
