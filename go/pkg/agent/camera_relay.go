@@ -125,6 +125,7 @@ type cameraRelayChunk struct {
 	Payload       []byte
 	Sequence      uint64
 	PTS           int64
+	PTSClockRate  uint32
 	DTS           int64
 	Keyframe      bool
 	IsFinal       bool
@@ -433,7 +434,7 @@ func (m *cameraRelayManager) runSession(
 		switch {
 		case err == nil:
 			mediaChunk := buildMediaChunk(spec, chunk)
-			m.publishAccessUnitDigest(spec, mediaChunk)
+			m.publishAccessUnitDigest(spec, mediaChunk, chunk.PTSClockRate)
 			batch = append(batch, mediaChunk)
 			if chunk.IsFinal || len(batch) >= m.batchSize() {
 				if err := flush(); err != nil {

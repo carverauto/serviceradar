@@ -7,6 +7,7 @@
       "payload_format": "annexb",
       "payload_hex": "0000000109f00000016764001facd9405000000168ebe3cb22c00000010605041122334480000001658884000003017f3c910000010cffffff80",
       "digest_hex": "a098bc4893eac6f642a506f41c1b5694b9aed3aadad59bd4e2626c49b34292d9",
+      "binary_codec_digest_hex": "ce41db085023ef022d7f4653a96b828a652707e4096969d31eb9ae627a66f989",
       "pts": 0,
       "note": "AUD, SPS, PPS, SEI and filler are excluded; 3-byte start codes after the first."
     },
@@ -16,6 +17,7 @@
       "payload_format": "annexb",
       "payload_hex": "000000016742c01e95a014016c0000000168ce3c8000000001658884000003017f3c91",
       "digest_hex": "a098bc4893eac6f642a506f41c1b5694b9aed3aadad59bd4e2626c49b34292d9",
+      "binary_codec_digest_hex": "ce41db085023ef022d7f4653a96b828a652707e4096969d31eb9ae627a66f989",
       "pts": 0,
       "note": "Different SPS/PPS, no AUD or SEI: same digest as h264-annexb-idr."
     },
@@ -25,6 +27,7 @@
       "payload_format": "avcc",
       "payload_hex": "000000086764001facd940500000000668ebe3cb22c00000000a658884000003017f3c91",
       "digest_hex": "a098bc4893eac6f642a506f41c1b5694b9aed3aadad59bd4e2626c49b34292d9",
+      "binary_codec_digest_hex": "ce41db085023ef022d7f4653a96b828a652707e4096969d31eb9ae627a66f989",
       "pts": 0,
       "note": "4-byte length prefixes: same digest as h264-annexb-idr."
     },
@@ -34,6 +37,7 @@
       "payload_format": "annexb",
       "payload_hex": "000000016764001facd94050000000000001658884000003017f3c910000",
       "digest_hex": "a098bc4893eac6f642a506f41c1b5694b9aed3aadad59bd4e2626c49b34292d9",
+      "binary_codec_digest_hex": "ce41db085023ef022d7f4653a96b828a652707e4096969d31eb9ae627a66f989",
       "pts": 0,
       "note": "trailing_zero_8bits between and after NAL units are not part of any NAL unit."
     },
@@ -43,6 +47,7 @@
       "payload_format": "annexb",
       "payload_hex": "0000000109f000000001658884000003017f3c910000000165088421a05e",
       "digest_hex": "dea9173021ee4047ed861a4d010ae736c42a29af899cb46f30d72fc7b25a160b",
+      "binary_codec_digest_hex": "361ac05d4ac301da93facb398a8507dee03808747eb3cd068d0371b0240211ec",
       "pts": 3000
     },
     {
@@ -51,6 +56,7 @@
       "payload_format": "annexb",
       "payload_hex": "0000000109f000000001658884000003017f3c91",
       "digest_hex": "a098bc4893eac6f642a506f41c1b5694b9aed3aadad59bd4e2626c49b34292d9",
+      "binary_codec_digest_hex": "ce41db085023ef022d7f4653a96b828a652707e4096969d31eb9ae627a66f989",
       "pts": 0
     },
     {
@@ -59,6 +65,7 @@
       "payload_format": "annexb",
       "payload_hex": "0000000109f000000001419a246c410f",
       "digest_hex": "2d727b1b91d76b014c1257de7920c4c2814d9018fab56327ea66a0cfd09534e3",
+      "binary_codec_digest_hex": "7057ca415a7bc2f850ecb213eaa136057b4fb8123503b65593bee333f6fc948d",
       "pts": 6000
     },
     {
@@ -67,6 +74,7 @@
       "payload_format": "annexb",
       "payload_hex": "0000000109f000000001019e42790d58",
       "digest_hex": "6986c2a00224c44054f573b94fe7e61fba962a2adee3cece001ea562d3fa9056",
+      "binary_codec_digest_hex": "219d6aa8c634f931d9dc6211d7f82af226761bb3fbe7b9971d3be9ea435d8eb9",
       "pts": 3000
     },
     {
@@ -75,6 +83,7 @@
       "payload_format": "annexb",
       "payload_hex": "000000016764001facd940500000000168ebe3cb22c0000000010605041122334480",
       "digest_hex": null,
+      "binary_codec_digest_hex": null,
       "note": "No VCL NAL unit: no digest entry."
     },
     {
@@ -83,6 +92,7 @@
       "payload_format": "annexb",
       "payload_hex": "000000014601500000000140010c01ffff0000000142010101600000000000014401c172b4000000014e010502abcd80000000012601af0800000302409c",
       "digest_hex": "1b63932c681b3f55276242fa4d22fb653681948000c0824516ee4edf80104ab3",
+      "binary_codec_digest_hex": "d26db15262981854d054f83fa53133428666c143b7c8f222aff918185f4f9385",
       "pts": 0,
       "note": "VPS, SPS, PPS, AUD and SEI are excluded."
     },
@@ -92,6 +102,7 @@
       "payload_format": "hvcc",
       "payload_hex": "0000000640010c01ffff0000000742010101600000000000054401c172b40000000a2601af0800000302409c",
       "digest_hex": "1b63932c681b3f55276242fa4d22fb653681948000c0824516ee4edf80104ab3",
+      "binary_codec_digest_hex": "d26db15262981854d054f83fa53133428666c143b7c8f222aff918185f4f9385",
       "pts": 0,
       "note": "4-byte length prefixes: same digest as h265-annexb-idr."
     },
@@ -101,6 +112,7 @@
       "payload_format": "annexb",
       "payload_hex": "000000012601af0800000302409c",
       "digest_hex": "1b63932c681b3f55276242fa4d22fb653681948000c0824516ee4edf80104ab3",
+      "binary_codec_digest_hex": "d26db15262981854d054f83fa53133428666c143b7c8f222aff918185f4f9385",
       "pts": 0
     },
     {
@@ -109,6 +121,7 @@
       "payload_format": "annexb",
       "payload_hex": "000000010201d00a6318",
       "digest_hex": "009f526697e1f293a5101fb56b9e42dd1e711a429f0c0fe377ff90181c5191f1",
+      "binary_codec_digest_hex": "c8a40f933f5fd2c12115b2672342dc63f3ea8de2c735278ddce939dbaa4b7f83",
       "pts": 6000
     },
     {
@@ -117,6 +130,7 @@
       "payload_format": "annexb",
       "payload_hex": "00000001460150000000010001c411072e",
       "digest_hex": "01b64360e0bec4eecfe812eb3efd30c3255d34113835ea27f011c5685c60f8ea",
+      "binary_codec_digest_hex": "fe7dde6b6e1071fa01565e0fc021e951f3ed685badd546a90bae3adc3b9847cf",
       "pts": 3000
     }
   ]

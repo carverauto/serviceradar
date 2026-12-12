@@ -267,3 +267,11 @@ subjects. The guard below describes the default grants.
   consumers validate the recorded media against them.
 - **Device access widens the add-on surface.** This is limited to an allowlist and to explicit
   manifest declarations. Add-on artifacts are already signed, so the declarations can be audited.
+
+### Offline digest interoperability
+
+The original digest field keeps the ASCII codec for deployed consumers. A second
+field, `binary_codec_digest`, hashes the same VCL list with the codec encoded as
+one byte (0x01 for H.264, 0x02 for H.265). Both use the same split and ordering.
+This costs a second SHA-256 pass only on subscribed relays. Consumers requiring
+the binary profile must reject absent values because the two hashes cannot be converted.
