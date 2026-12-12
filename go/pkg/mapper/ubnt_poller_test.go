@@ -2054,6 +2054,7 @@ func TestProcessPortTableRealControllerShapes(t *testing.T) {
 	})
 }
 
+const darwinGOOS = "darwin"
 
 type uniFiJobPublisher struct {
 	recordingPublisher
@@ -2212,7 +2213,7 @@ func TestUniFiDiscoveryJobPublishesInventoryEvidence(t *testing.T) {
 }
 
 func TestUniFiDiscoveryJobUnauthorizedPreservesSNMPSeeds(t *testing.T) {
-	if runtime.GOOS == "darwin" {
+	if runtime.GOOS == darwinGOOS {
 		t.Skip("requires two loopback SNMP addresses without adding a system interface alias")
 	}
 
@@ -2265,7 +2266,7 @@ func TestUniFiDiscoveryJobUnauthorizedPreservesSNMPSeeds(t *testing.T) {
 }
 
 func TestDiscoveryJobCandidateOnlyRecursion(t *testing.T) {
-	if runtime.GOOS == "darwin" {
+	if runtime.GOOS == darwinGOOS {
 		t.Skip("requires two loopback SNMP addresses without adding a system interface alias")
 	}
 
@@ -2307,7 +2308,7 @@ func TestDiscoveryJobCandidateOnlyRecursion(t *testing.T) {
 }
 
 func TestRecursivePollingUsesOnlyExplicitAddressWithConflictingInventory(t *testing.T) {
-	if runtime.GOOS == "darwin" {
+	if runtime.GOOS == darwinGOOS {
 		t.Skip("requires alternate loopback SNMP addresses without adding a system interface alias")
 	}
 
@@ -2413,7 +2414,7 @@ func serveDiscoverySNMP(t *testing.T, ip string, rows []gosnmp.SnmpPDU) {
 }
 
 func TestDiscoveryJobReconcilesRepeatedPortClaims(t *testing.T) {
-	if runtime.GOOS == "darwin" {
+	if runtime.GOOS == darwinGOOS {
 		t.Skip("requires multiple loopback SNMP addresses without adding system interface aliases")
 	}
 	const port = int32(37)
