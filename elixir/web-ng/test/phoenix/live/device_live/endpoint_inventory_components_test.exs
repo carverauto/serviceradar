@@ -163,6 +163,25 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryComponentsTest do
              "nvd / nist-nvd2</span>\n          </div>\n          <div>\n            <span class=\"text-sr-muted\">Authority"
   end
 
+  test "the agent package points to the reporting agent for its binary version" do
+    html =
+      render_component(&EndpointInventoryComponents.endpoint_inventory_package_modal/1,
+        show: true,
+        package: %{
+          id: "package-2",
+          name: "serviceradar-agent",
+          version: "0.5.6-1",
+          package_manager: "dpkg",
+          agent_id: "agent-blue"
+        },
+        assessment_details: %{}
+      )
+
+    assert html =~ "0.5.6-1"
+    assert html =~ "OS package"
+    assert html =~ ~s(href="/agents/agent-blue")
+  end
+
   test "hides the assessment modal when it is not shown" do
     html =
       render_component(&EndpointInventoryComponents.endpoint_inventory_match_modal/1,

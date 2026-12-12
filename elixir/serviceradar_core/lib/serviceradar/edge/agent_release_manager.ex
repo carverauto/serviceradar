@@ -835,10 +835,11 @@ defmodule ServiceRadar.Edge.AgentReleaseManager do
     end)
   end
 
-  defp release_result_update_attrs({:staged, staged_version}, target, message) do
+  # Staging identifies the downloaded artifact. Only activation or an agent
+  # report establishes which binary is running.
+  defp release_result_update_attrs(:staged, _target, message) do
     {:staged,
      %{
-       current_version: staged_version || target.current_version,
        progress_percent: 100,
        last_status_message: message,
        last_error: nil
@@ -1284,13 +1285,8 @@ defmodule ServiceRadar.Edge.AgentReleaseManager do
     payload = normalize_keys(payload)
 
     case map_get_any(payload, [:status, "status"], nil) do
-      "staged" ->
-        {:staged,
-         map_get_any(payload, [:current_version, "current_version", :version, "version"], nil)}
-
-      :staged ->
-        {:staged,
-         map_get_any(payload, [:current_version, "current_version", :version, "version"], nil)}
+      status when status in ["staged", :staged] ->
+        :staged
 
       "rolled_back" ->
         {:rolled_back, map_get_any(payload, [:reason, "reason"], nil)}

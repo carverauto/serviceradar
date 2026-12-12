@@ -12,6 +12,7 @@ defmodule ServiceRadarWebNGWeb.AgentLive.Show do
 
   alias ServiceRadar.Edge.AgentReleaseTarget
   alias ServiceRadar.Infrastructure.Agent, as: InfrastructureAgent
+  alias ServiceRadar.Inventory.EndpointInventoryPackage
   alias ServiceRadar.Monitoring.ServiceCheck
   alias ServiceRadar.Plugins.AddonAssignment
   alias ServiceRadar.Plugins.AddonPackage
@@ -43,6 +44,7 @@ defmodule ServiceRadarWebNGWeb.AgentLive.Show do
      |> assign(:page_title, "Agent Details")
      |> assign(:agent_uid, nil)
      |> assign(:agent, nil)
+     |> assign(:agent_package, nil)
      |> assign(:error, nil)
      |> assign(:srql, %{enabled: false, page_path: "/agents"})
      |> assign(:checks, [])
@@ -138,12 +140,19 @@ defmodule ServiceRadarWebNGWeb.AgentLive.Show do
     config_status = load_config_status_for_agent(uid, scope)
     edge_pipeline_conditions = if connected?(socket), do: load_edge_pipeline_conditions(uid, scope)
     agent = hydrate_agent_release_fields(agent, release_targets)
+
+    agent_package =
+      if connected?(socket) and is_map(agent) and RBAC.can?(scope, "devices.view") do
+        load_agent_package(uid, scope)
+      end
+
     addon_reconciliation = build_addon_reconciliation(addon_assignments, addon_statuses, agent)
 
     {:noreply,
      socket
      |> assign(:agent_uid, uid)
      |> assign(:agent, agent)
+     |> assign(:agent_package, agent_package)
      |> assign(:error, error)
      |> assign(:checks, checks)
      |> assign(:plugin_assignments, plugin_assignments)
@@ -385,6 +394,22 @@ defmodule ServiceRadarWebNGWeb.AgentLive.Show do
     end
   end
 
+  defp load_agent_package(uid, scope) do
+    EndpointInventoryPackage
+    |> Ash.Query.for_read(:current_by_agent, %{agent_id: uid})
+    |> Ash.Query.filter(
+      name == "serviceradar-agent" and package_manager in ["dpkg", "deb", "rpm"] and
+        package.source_scope == "host" and scan.current and scan.agent_id == ^uid
+    )
+    |> Ash.Query.select([:version, :package_manager])
+    |> Ash.Query.limit(2)
+    |> Ash.read(scope: scope)
+    |> case do
+      {:ok, [%{version: version} = package]} when is_binary(version) and version != "" -> package
+      _ -> nil
+    end
+  end
+
   defp load_release_targets_for_agent(agent_uid, scope) do
     AgentReleaseTarget
     |> Ash.Query.for_read(:by_agent, %{agent_id: agent_uid})
@@ -453,7 +478,6 @@ defmodule ServiceRadarWebNGWeb.AgentLive.Show do
     agent
     |> maybe_put_release_field("release_rollout_state", latest.status)
     |> maybe_put_release_field("desired_version", latest.desired_version)
-    |> put_if_blank("version", latest.current_version)
     |> maybe_put_release_field(
       "last_update_at",
       latest.updated_at || latest.completed_at || latest.dispatched_at || latest.inserted_at
@@ -558,7 +582,7 @@ defmodule ServiceRadarWebNGWeb.AgentLive.Show do
             form={@details_form}
             agent_uid={@agent_uid}
           />
-          <.agent_summary agent={@agent} live_agent={@live_agent} />
+          <.agent_summary agent={@agent} live_agent={@live_agent} agent_package={@agent_package} />
           <.edge_pipeline_card
             :if={@edge_pipeline_conditions}
             conditions={@edge_pipeline_conditions}
@@ -606,6 +630,7 @@ defmodule ServiceRadarWebNGWeb.AgentLive.Show do
 
   attr :agent, :map, required: true
   attr :live_agent, :map, default: nil
+  attr :agent_package, :map, default: nil
 
   defp agent_summary(assigns) do
     type_id = Map.get(assigns.agent, "type_id") || 0
@@ -642,9 +667,23 @@ defmodule ServiceRadarWebNGWeb.AgentLive.Show do
           <span class="text-sm font-mono">{Map.get(@agent, "host")}</span>
         </div>
 
-        <div :if={has_value?(@agent, "version")} class="flex flex-col gap-1">
-          <span class="text-xs text-sr-muted uppercase tracking-wider">Version</span>
-          <span class="text-sm font-mono">{Map.get(@agent, "version")}</span>
+        <div id="agent-reported-version" class="flex flex-col gap-1">
+          <span class="text-xs text-sr-muted uppercase tracking-wider">Reported version</span>
+          <span class="text-sm font-mono">{reported_version(@agent)}</span>
+        </div>
+
+        <div
+          :if={@agent_package}
+          id="agent-package-version"
+          class="flex min-w-0 max-w-xs flex-col gap-1"
+        >
+          <span class="text-xs text-sr-muted uppercase tracking-wider">
+            OS package ({@agent_package.package_manager})
+          </span>
+          <span class="break-all text-sm font-mono">{@agent_package.version}</span>
+          <span class="text-xs text-sr-muted">
+            The updater can change the agent binary independently of the OS package.
+          </span>
         </div>
 
         <div :if={has_value?(@agent, "desired_version")} class="flex flex-col gap-1">
@@ -748,8 +787,8 @@ defmodule ServiceRadarWebNGWeb.AgentLive.Show do
       <div class="p-4 space-y-4">
         <div class="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4">
           <.release_stat
-            label="Current Version"
-            value={Map.get(@agent, "version") || "—"}
+            label="Reported version"
+            value={reported_version(@agent)}
             mono
           />
           <.release_stat
@@ -2292,6 +2331,10 @@ defmodule ServiceRadarWebNGWeb.AgentLive.Show do
     do: "#{progress}% · #{message}"
 
   defp format_progress(_progress, message), do: message || "—"
+
+  defp reported_version(agent) do
+    if has_value?(agent, "version"), do: agent["version"], else: "Unknown"
+  end
 
   defp has_value?(map, key) do
     case Map.get(map, key) do

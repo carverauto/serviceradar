@@ -5,6 +5,9 @@ defmodule ServiceRadarWebNGWeb.AgentLive.ShowTest do
   import Phoenix.LiveViewTest
 
   alias ServiceRadar.Infrastructure.Agent
+  alias ServiceRadar.Inventory.EndpointInventoryPackage
+  alias ServiceRadar.Inventory.EndpointInventoryScan
+  alias ServiceRadar.Inventory.EndpointPackage
   alias ServiceRadar.Plugins.AddonAssignment
   alias ServiceRadar.Plugins.AddonPackage
   alias ServiceRadar.Plugins.AddonStatus
@@ -35,11 +38,45 @@ defmodule ServiceRadarWebNGWeb.AgentLive.ShowTest do
     {:ok, _lv, html} = live(conn, ~p"/agents/agent-1")
 
     assert html =~ "Release Management"
+    assert html =~ "Reported version"
+    refute html =~ "OS package"
     assert html =~ "Roll Out This Agent"
     assert html =~ "Manage Releases"
     assert html =~ "cohort=custom"
     assert html =~ "agent_ids=agent-1"
     assert html =~ "version=2.0.0"
+  end
+
+  test "an OS package never supplies a missing binary version", %{conn: conn} do
+    conn = log_in_user(conn, AccountsFixtures.user_fixture(%{role: :admin}))
+    agent = agent_fixture(gateway_fixture(), %{uid: "unreported"})
+    host_package(agent, "dpkg", "0.9.5", true)
+
+    {:ok, view, _html} = live(conn, ~p"/agents/unreported")
+
+    assert has_element?(view, "#agent-reported-version", "Unknown")
+    assert has_element?(view, "#agent-package-version", "0.9.5")
+    refute has_element?(view, "#agent-reported-version", "0.9.5")
+  end
+
+  test "the binary version is separate from current host package inventory", %{conn: conn} do
+    conn = log_in_user(conn, AccountsFixtures.user_fixture(%{role: :admin}))
+    gateway = gateway_fixture()
+    agent = agent_fixture(gateway, %{uid: "agent-1"})
+    other = agent_fixture(gateway)
+    host_package(agent, "dpkg", "0.9.4", false)
+    host_package(other, "dpkg", "0.8.4", true)
+    host_package(agent, "rpm", "0.9.6-2", true)
+
+    {:ok, view, _html} = live(conn, ~p"/agents/agent-1")
+
+    assert has_element?(view, "#agent-reported-version", "1.2.3")
+    assert has_element?(view, "#agent-package-version", "rpm")
+    assert has_element?(view, "#agent-package-version", "0.9.6-2")
+    refute has_element?(view, "#agent-package-version", "0.9.4")
+    refute has_element?(view, "#agent-package-version", "0.8.4")
+    assert has_element?(view, "#agent-package-version", "updater")
+    assert has_element?(view, ~s(a[href*="version=2.0.0"]))
   end
 
   test "viewer can inspect agent detail but does not see rollout actions", %{conn: conn} do
@@ -341,31 +378,63 @@ defmodule ServiceRadarWebNGWeb.AgentLive.ShowTest do
     def query_request(_payload), do: {:error, :invalid_request}
 
     defp sample_agents(query) do
-      if String.contains?(query, ~s(uid:"agent-1")) do
-        [
-          %{
-            "uid" => "agent-1",
-            "name" => "Alpha",
-            "gateway_id" => "gw-1",
-            "version" => "1.2.3",
-            "desired_version" => "2.0.0",
-            "release_rollout_state" => "failed",
-            "last_update_error" => "digest mismatch",
-            "last_update_at" => "2026-03-27T18:02:00Z",
-            "last_seen_time" => "2026-03-27T18:03:00Z",
-            "metadata" => %{"os" => "linux", "arch" => "arm64"},
-            "capabilities" => [
-              "agent",
-              "host-network-visibility",
-              "host-network-visibility.dpi.unavailable",
-              "icmp.unavailable"
-            ]
-          }
-        ]
-      else
-        []
+      cond do
+        String.contains?(query, ~s(uid:"unreported")) ->
+          [%{"uid" => "unreported", "name" => "Beta", "version" => ""}]
+
+        String.contains?(query, ~s(uid:"agent-1")) ->
+          [
+            %{
+              "uid" => "agent-1",
+              "name" => "Alpha",
+              "gateway_id" => "gw-1",
+              "version" => "1.2.3",
+              "desired_version" => "2.0.0",
+              "release_rollout_state" => "failed",
+              "last_update_error" => "digest mismatch",
+              "last_update_at" => "2026-03-27T18:02:00Z",
+              "last_seen_time" => "2026-03-27T18:03:00Z",
+              "metadata" => %{"os" => "linux", "arch" => "arm64"},
+              "capabilities" => [
+                "agent",
+                "host-network-visibility",
+                "host-network-visibility.dpi.unavailable",
+                "icmp.unavailable"
+              ]
+            }
+          ]
+
+        true ->
+          []
       end
     end
+  end
+
+  defp host_package(agent, manager, version, current) do
+    actor = system_actor()
+
+    scan =
+      Ash.create!(
+        EndpointInventoryScan,
+        %{agent_id: agent.uid, scan_id: Ecto.UUID.generate(), current: current, state: "complete"},
+        actor: actor
+      )
+
+    type = if manager == "dpkg", do: "deb", else: "rpm"
+    purl = "pkg:#{type}/serviceradar-agent@#{version}"
+    attrs = %{name: "serviceradar-agent", version: version, package_manager: manager, purl_canonical: purl}
+    package = Ash.create!(EndpointPackage, Map.put(attrs, :coordinate_key, purl), actor: actor)
+
+    Ash.create!(
+      EndpointInventoryPackage,
+      Map.merge(attrs, %{
+        scan_ref: scan.id,
+        agent_id: agent.uid,
+        endpoint_package_ref: package.id,
+        current: current
+      }),
+      actor: actor
+    )
   end
 
   defp create_approved_addon_package!(attrs) do
