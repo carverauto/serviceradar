@@ -7,10 +7,10 @@ helm:
     value: registry.carverauto.dev/serviceradar/serviceradar-web-ng
     forcestring: true
   - name: image.digests.core
-    value: sha256:b89fe208c3994d9f63b54fe7d9ddc81cee42495051903cdadde68ef5bb48dbd2
+    value: sha256:a1fe32276ab11731298a881a9bee81359507fdf0c91b698934099f2e463fa242
     forcestring: true
   - name: image.digests.webNg
-    value: sha256:0b2b29740b0fca5f928097dbecd6e224e3cdb1c40cb0e66e1d6e92da03825035
+    value: sha256:8f59be3cd1330d36b0b9af8e85efd4a29490eb2bcb3e8ba1c0d87e09f5711956
     forcestring: true
   - name: image.digests.dgraphMigrate
     value: sha256:b3ffd46cd17eb220131d7a38dfebce906a6c122cbf417069f1e2ce04fba346f4
@@ -22,7 +22,7 @@ helm:
     value: sha256:1e17e811db29c5d1f972c2182f29d1ebfe72e62a808ab22611fcd70577d61638
     forcestring: true
   - name: image.digests.agent
-    value: sha256:1492086824967051b61cf04d362381cab5623be08dbc3b6bb5c7e6f7016feb7c
+    value: sha256:e3e1c5b0974e0e680f51c9e59f1fb074ba8fbad1640f16f7a282163c86b325a8
     forcestring: true
   - name: core.migrations.expectedVersion
     value: "20261211160000"
