@@ -444,8 +444,8 @@ export default class WorldMapRenderer {
     header.append(heading, close)
     this.panel.replaceChildren(header, ...content)
     this.positionPanel()
-    this.panel.scrollTop = 0
     this.panel.hidden = false
+    this.panel.scrollTop = 0
   }
 
   scheduleLocationUpdate() {
