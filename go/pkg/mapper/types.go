@@ -353,6 +353,7 @@ type TopologyLink struct {
 	LocalDeviceID      string
 	LocalIfIndex       int32
 	LocalIfName        string
+	inferredIfName     bool
 	NeighborChassisID  string
 	NeighborPortID     string
 	NeighborPortDescr  string

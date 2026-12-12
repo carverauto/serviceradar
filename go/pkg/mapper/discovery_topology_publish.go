@@ -17,6 +17,7 @@
 package mapper
 
 import (
+	"maps"
 	"strings"
 	"time"
 )
@@ -72,14 +73,32 @@ func resolveLocalInterfaceName(job *DiscoveryJob, link *TopologyLink) {
 		return
 	}
 	job.mu.Lock()
-	if job.Results != nil && job.portNames == nil {
-		names := indexPortNames(job.Results)
-		job.portNames = &names
+	defer job.mu.Unlock()
+	if job.Results != nil {
+		link.inferredIfName = true
+		link.LocalIfName = job.portNamesLocked().lookup(link)
 	}
-	names := job.portNames
-	job.mu.Unlock()
-	if names != nil {
-		names.resolve(link)
+}
+
+func (job *DiscoveryJob) reconcileLocalInterfaceNamesLocked() {
+	for i, link := range job.Results.TopologyLinks {
+		if link == nil || !link.inferredIfName {
+			continue
+		}
+		name := job.portNamesLocked().lookup(link)
+		if name == link.LocalIfName {
+			continue
+		}
+		updated := *link
+		updated.LocalIfName = name
+		updated.Metadata = maps.Clone(link.Metadata)
+		if link.Observation != nil {
+			obs := *link.Observation
+			obs.SourceEndpoint.IfName = name
+			updated.Observation = &obs
+		}
+		attachTopologyObservationV2(&updated)
+		job.Results.TopologyLinks[i] = &updated
 	}
 }
 

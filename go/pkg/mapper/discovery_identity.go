@@ -33,6 +33,7 @@ func (e *DiscoveryEngine) reconcileIdentity(job *DiscoveryJob) {
 func (e *DiscoveryEngine) reconcileIdentityLocked(job *DiscoveryJob) {
 	e.deduplicateDevices(job)
 	e.deduplicateInterfaces(job)
+	job.reconcileLocalInterfaceNamesLocked()
 	job.identityReconciled = true
 }
 
