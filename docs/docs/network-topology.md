@@ -28,9 +28,11 @@ coordinates; individual tiles never run their own layout. Additions that leave
 the trusted parent tree unchanged preserve existing positions. A change to that
 tree, including deletion of a connected endpoint, stages a fresh layout under a
 new layout version and keeps the accepted world until that replacement
-activates. Timestamp-only observation refreshes do not swap an equally trusted
-forest or move unchanged geometry. An operator relayout or a staged layout
-upgrade can also replace the coordinate space. Arrow tiles stay bounded; the
+activates. After wireless association selection, stable identifiers break ties
+between equally trusted eligible edges regardless of observation time. A refresh
+that makes a stale attachment current can still change the parent tree.
+An operator relayout or a staged layout upgrade can also replace the coordinate
+space. Arrow tiles stay bounded; the
 [binary path audit](https://github.com/carverauto/serviceradar/blob/staging/docs/topology-binary-path-audit.md) records the remaining
 producer and browser copies and the scale evidence still missing.
 The optional [bitmap membership protocol](https://github.com/carverauto/serviceradar/blob/staging/docs/topology-bitmap-protocol.md) uses
@@ -59,13 +61,17 @@ The tiled world reads Dgraph's admitted topology view, including fresh and
 last-known stale attachment, hosted and inferred evidence alongside the canonical
 backbone. Stale links remain visible and marked stale, but never supply current
 traffic or packet animation. The separate canonical traversal API remains
-backbone-only. Overview routes follow the preferred physical-first forest;
-retained cross-links remain available in bounded details. When a switch learns
-both a hypervisor and its guest through the same uplink, Atlas prefers the host
-uplink over the guest observation when freshness and topology rank are equal
-and the guest has current placement evidence. The guest observation remains
-available in bounded details. Zoom changes grouping and label admission, not
-device coordinates.
+backbone-only. Overview routes follow the preferred physical-first forest.
+When a switch learns both a hypervisor and its guest through the same uplink,
+Atlas prefers the host uplink over the guest observation when freshness and
+topology rank are equal and the guest has current placement evidence.
+
+For each wireless client radio, only its most recently observed non-stale
+association is eligible for the layout. A radio with only stale associations
+has no eligible wireless link. This keeps a roaming radio's older associations
+from joining access points through the client. Retained cross-links, including
+guest observations and older wireless associations, remain available in bounded
+details. Zoom changes grouping and label admission without moving devices.
 
 ## Rollout Guidance
 

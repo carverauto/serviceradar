@@ -8,6 +8,7 @@ name = "topology_atlas_nif"
 crate-type = ["cdylib"]
 
 [dependencies]
+chrono = { workspace = true }
 dgraph-topology = { path = "../../../../rust/dgraph-topology" }
 rustler = { workspace = true, features = ["nif_version_2_15"] }
 serviceradar-topology-atlas = { path = "../../../../rust/topology-atlas" }

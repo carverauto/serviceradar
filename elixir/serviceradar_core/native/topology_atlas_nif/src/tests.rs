@@ -620,6 +620,87 @@ fn physical(
 }
 
 #[test]
+fn roaming_client_does_not_bridge_access_points() {
+    let ids = [
+        "sr:alpha.example.test",
+        "sr:beta.example.test",
+        "sr:tablet.example.test",
+    ];
+    let association = |ap, id| {
+        view_edge(
+            "ATTACHED_TO",
+            id,
+            (ap, 0, "wireless"),
+            (ids[2], 0, "radio-a"),
+            "endpoint-attachment",
+            false,
+        )
+    };
+    let edges = vec![
+        association(ids[0], "prior").with_last_seen("2025-02-01T12:00:00Z"),
+        association(ids[1], "current").with_last_seen("2025-02-01T12:01:00Z"),
+    ];
+    let view = TopologyView::new(
+        ids.iter().map(|id| canonical_device(id, id)).collect(),
+        edges,
+    );
+    let mut builder = Builder::new("synthetic-forest".into(), 16).unwrap();
+    builder
+        .add_inventory(
+            ids.iter()
+                .enumerate()
+                .map(|(i, id)| InventoryRow {
+                    id: (*id).into(),
+                    label: (*id).into(),
+                    importance: if i == 0 { 0 } else { 1 },
+                })
+                .collect(),
+        )
+        .unwrap();
+    let candidate = builder
+        .reconcile(SourceGraph::from_view(view).unwrap())
+        .unwrap();
+    let adjacent = |a: &str, b: &str| {
+        candidate.positions.iter().any(|p| {
+            (p.device_id == a && p.parent_id.as_deref() == Some(b))
+                || (p.device_id == b && p.parent_id.as_deref() == Some(a))
+        })
+    };
+    assert!(!adjacent(ids[0], ids[2]));
+    assert!(adjacent(ids[1], ids[2]));
+    assert_eq!(candidate.world.relations.len(), 2);
+}
+
+#[test]
+fn roaming_client_with_only_stale_evidence_is_not_attached() {
+    let ap = "sr:ap.example.test";
+    let client = "sr:tablet.example.test";
+    let stale = view_edge(
+        "ATTACHED_TO",
+        "expired-association",
+        (ap, 0, "wireless"),
+        (client, 0, "radio-a"),
+        "endpoint-attachment",
+        false,
+    )
+    .with_stale(true)
+    .with_last_seen("2025-02-01T12:00:00Z");
+    let view = TopologyView::new(
+        vec![canonical_device(ap, ap), canonical_device(client, client)],
+        vec![stale],
+    );
+    let candidate = Builder::new("synthetic-expired-association".into(), 16)
+        .unwrap()
+        .reconcile(SourceGraph::from_view(view).unwrap())
+        .unwrap();
+
+    assert_eq!(candidate.positions.len(), 2);
+    assert!(candidate.positions.iter().all(|p| p.parent_id.is_none()));
+    assert_eq!(candidate.world.relations.len(), 1);
+    assert!(candidate.world.relations[0].stale);
+}
+
+#[test]
 fn physical_forest_wins_over_an_inferred_shortcut() {
     let ids = [
         "sr:router.example.test",
