@@ -1,0 +1,50 @@
+## ADDED Requirements
+
+### Requirement: Dedicated interface attribution
+
+The publisher SHALL support an exclusive dedicated interface in addition
+to ordinary direct physical evidence. The publisher SHALL verify ownership
+from fresh inventory before making that endpoint eligible. The overlay SHALL
+use only that side of a dedicated binding in the shared interface rate query.
+Stale, inferred and shared interfaces SHALL NOT supply measurements. Metric
+changes SHALL NOT require a new layout.
+
+#### Scenario: A wired host has an exact NIC match
+- **GIVEN** a direct attachment reports a target MAC matching one active physical NIC on that target
+- **WHEN** the link is selected
+- **THEN** the overlay SHALL request the target index and exclude switch-side counters
+- **AND** a second active match or competing relationship SHALL suppress attribution
+
+#### Scenario: One running guest has a dedicated host port
+- **GIVEN** a running guest and host have current inventory and one configured guest NIC
+- **WHEN** exactly one active virtual interface on the owning host matches that NIC
+- **THEN** the overlay SHALL use receives on that port for the guest-to-host direction
+- **AND** stopping or moving the guest, losing the port or adding a second NIC SHALL remove the binding on reconciliation
+
+#### Scenario: An egress link has an exclusive router interface
+- **GIVEN** a current egress names an active physical interface on its router
+- **WHEN** the name and supplied index agree with current inventory
+- **THEN** the overlay SHALL use only that router interface
+- **AND** multiple upstream links sharing the interface SHALL remain unmeasured
+
+#### Scenario: A restart reloads the published world
+- **WHEN** the accepted world is reloaded without a topology read
+- **THEN** selected interface identities, relationship kinds and global exclusivity SHALL match the published world
+
+#### Scenario: Learned evidence corroborates a physical uplink
+- **GIVEN** exactly one current direct cable lacks interface indices but identifies the switch chassis
+- **WHEN** one learned switch port has a unique peer with a verified active NIC on that device
+- **THEN** the publisher SHALL bind the existing cable in its original direction
+- **AND** a conflicting peer, competing port or missing cable SHALL NOT grant a measurement
+
+#### Scenario: A WireGuard peer owns both tunnel interfaces
+- **GIVEN** a direct logical WireGuard relationship names two current tunnel interfaces
+- **WHEN** each name matches its device and index and each interface belongs to just this relationship
+- **THEN** the relationship SHALL remain logical and MAY use measured interface traffic
+- **AND** an additional peer sharing an interface SHALL prevent attribution even when its remote inventory is incomplete
+
+#### Scenario: An old address is stored as the device name
+- **GIVEN** a device has no human-readable name or hostname
+- **WHEN** an IP literal in the name or hostname competes with its primary IP
+- **THEN** the published label SHALL prefer the strongest usable address under inventory policy with the current primary winning ties
+- **AND** a local IPv6 address SHALL remain available in the absence of a better address

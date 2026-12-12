@@ -50,6 +50,29 @@ defmodule ServiceRadar.NetworkDiscovery.WorldInventoryTest do
              WorldInventory.project(%{device | ip: "invalid", mac: "00:00:00:00:00:00"})
   end
 
+  test "IP-shaped names cannot hide a better current address or a real host name" do
+    device = %{uid: "sr:example", name: nil, hostname: nil, ip: "192.0.2.96"}
+
+    for address <- ["fe80::d%eth1", "febf::45", "fdaf:1::3", "fc00::8", "192.0.2.50"] do
+      assert %{label: "192.0.2.96"} = WorldInventory.project(%{device | name: address})
+      assert %{label: "192.0.2.96"} = WorldInventory.project(%{device | hostname: address})
+
+      assert %{label: "sensor.example.test"} =
+               WorldInventory.project(%{device | name: address, hostname: "sensor.example.test"})
+
+      assert %{label: ^address} = WorldInventory.project(%{device | name: address, ip: nil})
+    end
+
+    assert %{label: "2001:db8::91"} =
+             WorldInventory.project(%{device | name: "fdab::9", ip: "2001:db8::91"})
+
+    assert %{label: "fdab::9"} =
+             WorldInventory.project(%{device | name: "fe80::b", ip: "fdab::9"})
+
+    assert %{label: "sr:example"} =
+             WorldInventory.project(%{device | name: "::1", hostname: "0.0.0.0", ip: nil})
+  end
+
   test "display labels stay valid bounded UTF-8 without truncating identity" do
     id = "sr:" <> String.duplicate("x", 270)
 
