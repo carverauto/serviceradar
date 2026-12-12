@@ -111,6 +111,13 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: "addonCertificates requires nats.enabled"
+  - it: rejects enrollment when chart-managed Core is disabled
+    template: templates/addon-capabilities.yaml
+    set:
+      core.enabled: false
+    asserts:
+      - failedTemplate:
+          errorPattern: "addonCertificates requires core.enabled"
   - it: rejects non-list configuration even when it is false
     template: templates/nats.yaml
     set:

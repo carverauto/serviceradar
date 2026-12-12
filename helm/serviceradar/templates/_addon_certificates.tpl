@@ -28,6 +28,10 @@ additional fields. Certificate issuance and successor enrollment stay external.
 {{- if and $entries (hasKey $nats "enabled") (not $nats.enabled) -}}
   {{- fail "addonCertificates requires nats.enabled" -}}
 {{- end -}}
+{{- $core := default dict .Values.core -}}
+{{- if and $entries (hasKey $core "enabled") (not $core.enabled) -}}
+  {{- fail "addonCertificates requires core.enabled" -}}
+{{- end -}}
 {{- if and $entries (ne (include "serviceradar.natsCertificateAuthorizationEnabled" .) "true") -}}
   {{- fail "addonCertificates requires nats.certificateAuthorization.enabled" -}}
 {{- end -}}
