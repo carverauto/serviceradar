@@ -18,13 +18,9 @@ package mapper
 
 import (
 	"fmt"
-
 	"net"
-
 	"strconv"
-
 	"strings"
-
 	"time"
 
 	"github.com/gosnmp/gosnmp"
@@ -32,11 +28,24 @@ import (
 
 const (
 	defaultLLDPPartsCount = 11
+	// LLDP-MIB assigns different macAddress values to the two subtype enums.
+	lldpChassisMAC = 4
+	lldpPortMAC    = 3
 )
+
+// The walk visits whole columns at a time. Keep subtype evidence on the
+// exact (timeMark, localPort, remIndex) row until all columns have arrived.
+type lldpRemoteRow struct {
+	TopologyLink
+	chassisSubtype int32
+	portSubtype    int32
+}
+
+type lldpRemoteTable map[string]*lldpRemoteRow
 
 // processLLDPRemoteTableEntry processes a single LLDP remote table entry
 func (e *DiscoveryEngine) processLLDPRemoteTableEntry(
-	pdu gosnmp.SnmpPDU, linkMap map[string]*TopologyLink, targetIP string, job *DiscoveryJob) error {
+	pdu gosnmp.SnmpPDU, linkMap lldpRemoteTable, targetIP string, job *DiscoveryJob) error {
 	parts := strings.Split(pdu.Name, ".")
 	if len(parts) < defaultLLDPPartsCount {
 		return nil
@@ -67,46 +76,33 @@ func (e *DiscoveryEngine) processLLDPRemoteTableEntry(
 	// Create topology link if not exists
 	if _, exists := linkMap[key]; !exists {
 		localPortIdx, _ := strconv.Atoi(localPort)
-		linkMap[key] = &TopologyLink{
+		linkMap[key] = &lldpRemoteRow{TopologyLink: TopologyLink{
 			Protocol:      "LLDP",
 			LocalDeviceIP: targetIP,
 			LocalDeviceID: localDeviceID,
 			LocalIfIndex:  safeInt32(localPortIdx),
 			Metadata:      make(map[string]string),
-		}
+		}}
 	}
 
-	link := linkMap[key]
-
-	// Extract OID suffix for comparison
-	oidSuffix := parts[len(parts)-4]
-
-	// Process the PDU based on OID suffix
-	e.processLLDPOIDSuffix(oidSuffix, pdu, link)
-
+	e.processLLDPOIDSuffix(parts[len(parts)-4], pdu, linkMap[key])
 	return nil
 }
 
-// processLLDPOIDSuffix processes a PDU based on its OID suffix
-func (*DiscoveryEngine) processLLDPOIDSuffix(oidSuffix string, pdu gosnmp.SnmpPDU, link *TopologyLink) {
-	// Parse based on the OID suffix
-	switch oidSuffix {
-	case "5": // oidLldpRemChassisId
-		if pdu.Type == gosnmp.OctetString {
-			link.NeighborChassisID = formatLLDPID(pdu.Value.([]byte))
-		}
-	case "7": // oidLldpRemPortId
-		if pdu.Type == gosnmp.OctetString {
-			link.NeighborPortID = formatLLDPID(pdu.Value.([]byte))
-		}
-	case "8": // oidLldpRemPortDesc
-		if pdu.Type == gosnmp.OctetString {
-			link.NeighborPortDescr = string(pdu.Value.([]byte))
-		}
-	case "9": // oidLldpRemSysName
-		if pdu.Type == gosnmp.OctetString {
-			link.NeighborSystemName = string(pdu.Value.([]byte))
-		}
+func (e *DiscoveryEngine) processLLDPOIDSuffix(column string, pdu gosnmp.SnmpPDU, row *lldpRemoteRow) {
+	switch column {
+	case "4":
+		row.chassisSubtype, _ = e.getInt32FromPDU(pdu, "lldpRemChassisIdSubtype")
+	case "5":
+		row.NeighborChassisID, _ = snmpStringValue(pdu)
+	case "6":
+		row.portSubtype, _ = e.getInt32FromPDU(pdu, "lldpRemPortIdSubtype")
+	case "7":
+		row.NeighborPortID, _ = snmpStringValue(pdu)
+	case "8":
+		row.NeighborPortDescr, _ = snmpStringValue(pdu)
+	case "9":
+		row.NeighborSystemName, _ = snmpStringValue(pdu)
 	}
 }
 
@@ -120,21 +116,18 @@ const (
 // octets after AddressFamilyNumbers). lldpd/AgentX exposes that as INTEGER
 // lldpRemManAddrIfSubtype rows. Cisco-ish agents still send a typed
 // OctetString value; accept both.
-func (*DiscoveryEngine) processLLDPManagementAddress(pdu gosnmp.SnmpPDU, linkMap map[string]*TopologyLink) error {
-	key := lldpManagementAddressLinkKey(pdu.Name)
-	if key == "" {
-		key = lldpManagementAddressLinkKey(strings.TrimPrefix(pdu.Name, "."))
-	}
-
-	ip := lldpManagementIPv4FromOID(pdu.Name)
-	if ip == "" {
-		ip = lldpManagementIPv4FromPDUValue(pdu)
-	}
-	if ip == "" {
+func (*DiscoveryEngine) processLLDPManagementAddress(pdu gosnmp.SnmpPDU, linkMap lldpRemoteTable) error {
+	// A neighbor may have several management addresses, and the two walks
+	// can observe different neighbors. Never lend an address to another row.
+	row := linkMap[lldpManagementAddressLinkKey(pdu.Name)]
+	if row == nil || row.NeighborMgmtAddr != "" {
 		return nil
 	}
 
-	assignLLDPManagementIP(linkMap, key, ip)
+	row.NeighborMgmtAddr = lldpManagementIPv4FromOID(pdu.Name)
+	if row.NeighborMgmtAddr == "" {
+		row.NeighborMgmtAddr = lldpManagementIPv4FromPDUValue(pdu)
+	}
 
 	return nil
 }
@@ -158,22 +151,6 @@ func lldpManagementIPv4FromPDUValue(pdu gosnmp.SnmpPDU) string {
 	}
 
 	return ""
-}
-
-func assignLLDPManagementIP(linkMap map[string]*TopologyLink, key, ip string) {
-	if key != "" {
-		if link, ok := linkMap[key]; ok && link.NeighborMgmtAddr == "" {
-			link.NeighborMgmtAddr = ip
-			return
-		}
-	}
-
-	for _, link := range linkMap {
-		if link != nil && link.NeighborMgmtAddr == "" {
-			link.NeighborMgmtAddr = ip
-			return
-		}
-	}
 }
 
 func lldpManagementAddressLinkKey(oid string) string {
@@ -269,11 +246,14 @@ func (*DiscoveryEngine) addLLDPMetadata(link *TopologyLink, jobID string) {
 
 // finalizeLLDPLinks validates and finalizes LLDP links
 func (e *DiscoveryEngine) finalizeLLDPLinks(
-	linkMap map[string]*TopologyLink, job *DiscoveryJob) ([]*TopologyLink, error) {
+	linkMap lldpRemoteTable, job *DiscoveryJob) ([]*TopologyLink, error) {
 	links := make([]*TopologyLink, 0, len(linkMap))
 
-	for _, link := range linkMap {
-		// Skip invalid links
+	for _, row := range linkMap {
+		link := &row.TopologyLink
+		link.NeighborChassisID = formatLLDPID(link.NeighborChassisID, row.chassisSubtype, lldpChassisMAC)
+		link.NeighborPortID = formatLLDPID(link.NeighborPortID, row.portSubtype, lldpPortMAC)
+
 		if !e.isValidLLDPLink(link) {
 			continue
 		}
@@ -291,7 +271,7 @@ func (e *DiscoveryEngine) finalizeLLDPLinks(
 
 // queryLLDP queries LLDP topology information
 func (e *DiscoveryEngine) queryLLDP(client *gosnmp.GoSNMP, targetIP string, job *DiscoveryJob) ([]*TopologyLink, error) {
-	linkMap := make(map[string]*TopologyLink) // Key is "timeMark.localPort.index"
+	linkMap := make(lldpRemoteTable)
 
 	// Walk LLDP remote table
 	err := client.BulkWalk(oidLLDPRemTable, func(pdu gosnmp.SnmpPDU) error {
