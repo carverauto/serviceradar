@@ -674,6 +674,8 @@ js_run_binary(
         "js/hooks/CameraTimelinePlayer.js",
         "js/hooks/CameraVerticalTimeline.js",
         "js/hooks/DetailsState.js",
+        "js/hooks/DialogTopLayer.js",
+        "js/lib/dialog.js",
         "js/utils/user_time.js",
         ":node_modules/hls.js",
     ],

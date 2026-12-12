@@ -1081,6 +1081,7 @@ defmodule ServiceRadarWebNGWeb.CameraRecordingsLiveUnitTest do
       socket = mount_connected(@camera_id, deps, refresh_interval_ms: 15_000, debounce_ms: 0)
       on_exit(fn -> cancel_timers(socket) end)
 
+      {:noreply, socket} = Recordings.handle_event("toggle_manage_drawer", %{}, socket)
       before_doc = LazyHTML.from_fragment(render_component(&Recordings.render/1, socket.assigns))
 
       [orig_playlist_path] =

@@ -3801,6 +3801,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
           timezone: "America/Chicago",
           can_view_recording_settings: true,
           can_manage_holds: true,
+          timeline_manage_drawer_open?: true,
           timeline_coverage: %{
             blocks: [],
             buckets: [],
@@ -3834,6 +3835,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
           timezone: "America/Chicago",
           can_view_recording_settings: true,
           can_manage_holds: true,
+          timeline_manage_drawer_open?: true,
           timeline_source: timeline_source,
           timeline_coverage: Map.merge(%{blocks: [], buckets: [], gaps: [], scheduled_continuous?: true}, coverage),
           archive_playback_available: archive_playback_available,

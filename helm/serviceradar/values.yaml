@@ -1538,6 +1538,10 @@ geoipMmdb:
   storageClassName: ""
 webNg:
   replicas: 3
+  # Show signed receipt status for the recording catalog. Requires recording
+  # events and a configured receipt provider. This grants no export access.
+  recordingEvidence:
+    enabled: false
   # Optional Deployment update strategy override (e.g. RollingUpdate with
   # rollingUpdate: {maxSurge: 0, maxUnavailable: 1} on tightly-packed clusters
   # with hard hostname topologySpread).

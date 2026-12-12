@@ -122,6 +122,9 @@ _INBOX.media-worker
            capabilities, semantic_search, and frame_overlay request/reply calls.
            Replies arrive on _INBOX.>. */}}
       - "vantage.rpc.>"
+      {{- if eq (include "serviceradar.recordingEvidenceEnabled" .) "true" }}
+      - "integrity.rpc.evidence.capabilities.v1"
+      {{- end }}
       {{- /* Zen rule bundles (Zen.RuleBucket). Saving a rule in web-ng writes
            its subject's bundle from web-ng, as core's reconcile does. */}}
       - "$KV.{{ $zenRuleBucket }}.>"
@@ -137,6 +140,9 @@ _INBOX.media-worker
            durable cursor so a reconnecting subscriber replays what it missed.
            Subscribe only - web-ng is not a firehose publisher. */}}
       - "notifications.>"
+      {{- if eq (include "serviceradar.recordingEvidenceEnabled" .) "true" }}
+      - "integrity.replies.coverage.v1.*"
+      {{- end }}
       - "$JS.API.>"
       - "$JS.ACK.>"
       - "_INBOX.>"

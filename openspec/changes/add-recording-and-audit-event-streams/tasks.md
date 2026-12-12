@@ -7,6 +7,12 @@
 - [x] Budget the stream in Helm and scope forwarder reads to recording events.
 - [x] Document the recording contract and cover rollback, retries and reader permissions.
 
+## Optional receipt status
+
+- [x] Request signed receipt coverage only for authorized recording descriptors.
+- [x] Show status for the window, each other camera's latest available block and individual blocks with gaps excluded. Keep the holds and zones panels above the app shell.
+- [x] Check malformed and stale responses, opt-in broker permissions, keyboard dismissal, and desktop and mobile scrolling.
+
 The combined tasks below remain open for the audit stream and export work.
 
 ## 1. Outbox, registry and triggers

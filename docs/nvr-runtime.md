@@ -872,3 +872,15 @@ subscribers are excluded from recording traffic that their subscriptions
 would otherwise reach, including deliveries to the forwarder inbox. These
 subscription restrictions remain in force while capture is paused. Access to
 Vantage stream metadata requires separate enrollment under `addonRecords.consumers`.
+
+## Signed receipt status on the recording timeline
+
+Enable `webNg.recordingEvidence.enabled` with `cameraRecordingEvents.enabled`
+when a compatible receipt provider is running. Helm configures both the broker
+grants and the web setting. For standalone web-ng, configure the broker grants
+before setting `SERVICERADAR_RECORDING_EVIDENCE_ENABLED=true`. The lookup
+is off by default and uses catalog metadata without opening a camera session
+or reading media. An unavailable check can mean a timeout, an incompatible
+provider, or a missing grant. See the
+[camera recording guide](docs/camera-recording.md#signed-recording-receipts)
+for how to read the status.

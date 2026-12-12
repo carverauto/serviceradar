@@ -65,6 +65,10 @@ misses out-of-band changes.
     then forwards the request over `integrity.rpc.evidence.bundle.v1`.
   - **No provider:** without that answer, nothing is shown.
 
+- **Recording receipt status.** Optionally show which recorded blocks have signed
+  provider receipts on the camera timeline, switcher and holds panel. Keep playback
+  usable if the provider is offline. The status lookup has no export privileges.
+
 ## Impact
 
 - **Affected specs:** new `camera-recording-events` and `audit-event-stream`.

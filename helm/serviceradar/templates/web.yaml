@@ -501,6 +501,10 @@ spec:
         - name: SERVICERADAR_VANTAGE_RPC_ENABLED
           value: "true"
         {{- end }}
+        {{- if eq (include "serviceradar.recordingEvidenceEnabled" .) "true" }}
+        - name: SERVICERADAR_RECORDING_EVIDENCE_ENABLED
+          value: "true"
+        {{- end }}
         {{- if $agentReleasePublicKey }}
         - name: SERVICERADAR_AGENT_RELEASE_PUBLIC_KEY
           value: {{ $agentReleasePublicKey | quote }}

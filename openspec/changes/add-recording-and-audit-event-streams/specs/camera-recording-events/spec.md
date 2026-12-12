@@ -32,3 +32,24 @@ web-ng SHALL show an "Export evidence bundle" action on accepted holds only when
 #### Scenario: Authorized export
 - **WHEN** a permitted user exports an accepted hold and the provider is connected
 - **THEN** an `evidence_exported` access-audit row exists and the user receives the provider's download link
+
+### Requirement: Receipt status for authorized recordings
+When enabled, web-ng SHALL use a bounded, request-bound provider lookup for the viewer's catalog. The full "Secured by Integrity" badge SHALL require a matching receipt for every block in a nonempty selection. The camera switcher SHALL scope other cameras to the latest available block. A receipt SHALL NOT imply continuous capture, trusted wall time, current media verification or successful retention.
+
+#### Scenario: Latest available block in the camera switcher
+- **WHEN** a newer block has no playable copy or has zero duration
+- **THEN** the switcher checks the newest non-quarantined block with a recording ID, positive duration and a present local copy or verified archive
+- **AND** an invalid identity, invalid descriptor or missing receipt for that block leaves the badge absent even if an older block has a receipt
+
+#### Scenario: Gaps or partial receipts
+- **WHEN** a time range includes gaps or blocks without a confirmed receipt
+- **THEN** the rail excludes gaps and unconfirmed intervals and the holds drawer identifies only matching blocks
+- **AND** a partially covered selection shows the covered count without the full badge
+
+#### Scenario: Disabled, unavailable or stale
+- **WHEN** the feature is disabled, a provider fails or a response belongs to a previous camera or range
+- **THEN** web-ng makes no positive claim from that response and playback and holds remain available
+
+#### Scenario: Drawer in the application shell
+- **WHEN** the viewer opens the catalog or detection zones drawer under fixed navigation
+- **THEN** the title and close control remain visible above the navigation while the contents scroll independently
