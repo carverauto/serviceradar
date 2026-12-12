@@ -1,13 +1,17 @@
-load("@io_bazel_rules_go//go:def.bzl", "go_binary", "go_library")
+load("@io_bazel_rules_go//go:def.bzl", "go_binary", "go_library", "go_test")
 
 go_library(
     name = "serviceradar-sample-addon_lib",
-    srcs = ["main.go"],
+    srcs = [
+        "main.go",
+        "records.go",
+    ],
     importpath = "github.com/carverauto/serviceradar/go/cmd/serviceradar-sample-addon",
     visibility = ["//visibility:private"],
     deps = [
         "//go/pkg/addon",
         "//go/pkg/addon/sdk",
+        "//proto/agent/addon/v1:addonpb",
     ],
 )
 
@@ -15,4 +19,14 @@ go_binary(
     name = "serviceradar-sample-addon",
     embed = [":serviceradar-sample-addon_lib"],
     visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "serviceradar-sample-addon_test",
+    srcs = ["records_test.go"],
+    embed = [":serviceradar-sample-addon_lib"],
+    deps = [
+        "//go/pkg/addon",
+        "//proto/agent/addon/v1:addonpb",
+    ],
 )
