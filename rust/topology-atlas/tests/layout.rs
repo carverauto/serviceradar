@@ -613,8 +613,34 @@ fn invented_million_device_hierarchy_and_one_percent_growth() {
     );
 }
 
+const GATEWAY: &str = "sr:gateway.example.test";
+const UPSTREAM: &str = "asn:64502";
+const PEER: &str = "asn:64503";
+
 #[test]
 fn reconcile_layer_avoids_drawing_egress_through_internal_devices() {
+    assert_clear_egress(&[UPSTREAM], &[relation(GATEWAY, UPSTREAM)], 1);
+}
+
+#[test]
+fn reconcile_layer_clears_both_gateway_edges_in_a_forest() {
+    assert_clear_egress(
+        &[UPSTREAM, PEER],
+        &[relation(GATEWAY, UPSTREAM), relation(PEER, GATEWAY)],
+        2,
+    );
+}
+
+#[test]
+fn reconcile_layer_clears_the_offset_root_of_an_asymmetric_tree() {
+    assert_clear_egress(
+        &[UPSTREAM, PEER],
+        &[relation(UPSTREAM, GATEWAY), relation(UPSTREAM, PEER)],
+        1,
+    );
+}
+
+fn assert_clear_egress(ids: &[&str], links: &[Relation], direct: usize) {
     use serviceradar_topology_atlas::{Position, reconcile_layer};
     let component = Cell::new(1, 0, 0).unwrap();
     let unit = component.width() / 8;
@@ -629,30 +655,41 @@ fn reconcile_layer_avoids_drawing_egress_through_internal_devices() {
         component,
         placement_depth: 4,
     };
-    let gateway = "sr:gateway.example.test";
-    let upstream = "asn:64502";
-    let link = relation(gateway, upstream);
-    for (x, y) in [(7, 2), (2, 7)] {
-        let internal = [base(gateway, x * unit, y * unit)];
+    for (x, y) in [(14, 5), (5, 14)] {
+        let router = base(GATEWAY, x * unit / 2, y * unit / 2);
         let place = |nodes: &[Position]| {
             reconcile_layer(
                 nodes,
-                vec![device(upstream, 1)],
-                std::slice::from_ref(&link),
+                ids.iter().map(|id| device(id, 1)).collect(),
+                links,
                 &[],
             )
             .unwrap()
-            .remove(0)
         };
-        let first = place(&internal);
-        assert!(first.x.abs_diff(internal[0].x) + first.y.abs_diff(internal[0].y) <= 4 * unit);
-        let obstacle = base(
-            "sr:leaf.example.test",
-            (first.x + 3 * internal[0].x) / 4,
-            (first.y + 3 * internal[0].y) / 4,
-        );
-        let moved = place(&[internal[0].clone(), obstacle]);
-        assert_ne!((first.x, first.y), (moved.x, moved.y));
-        assert!(!component.contains(moved.x, moved.y));
+        let first = place(std::slice::from_ref(&router));
+        for target in &first[..direct] {
+            assert!(target.x.abs_diff(router.x) + target.y.abs_diff(router.y) <= 4 * unit);
+            let obstacle = base(
+                "sr:leaf.example.test",
+                (target.x + 2 * router.x) / 3,
+                (target.y + 2 * router.y) / 3,
+            );
+            assert!(component.contains(obstacle.x, obstacle.y));
+            let moved = place(&[router.clone(), obstacle.clone()]);
+            for endpoint in &moved[..direct] {
+                assert!(!component.contains(endpoint.x, endpoint.y));
+                assert_eq!(endpoint.component.z, 3);
+                let dx = f64::from(endpoint.x) - f64::from(router.x);
+                let dy = f64::from(endpoint.y) - f64::from(router.y);
+                let ox = f64::from(obstacle.x) - f64::from(router.x);
+                let oy = f64::from(obstacle.y) - f64::from(router.y);
+                let t = ((ox * dx + oy * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+                let distance = (ox - t * dx).hypot(oy - t * dy);
+                assert!(
+                    distance > f64::from(unit) / 32.0,
+                    "{links:?} crosses LAN at {obstacle:?}"
+                );
+            }
+        }
     }
 }
