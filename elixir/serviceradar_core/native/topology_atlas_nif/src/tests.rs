@@ -2122,9 +2122,16 @@ fn active_wireguard_pair_requires_two_unique_current_tunnel_interfaces() {
     }
 }
 
-fn learned_edge(key: &str, from: &str, index: i32, to: &str, address: &str) -> NeighbourhoodEdge {
+fn learned_edge(
+    kind: &str,
+    key: &str,
+    from: &str,
+    index: i32,
+    to: &str,
+    address: &str,
+) -> NeighbourhoodEdge {
     NeighbourhoodEdge::new(
-        "ATTACHED_TO",
+        kind,
         CanonicalEdge::new(
             from.into(),
             to.into(),
@@ -2163,7 +2170,8 @@ fn only_an_unambiguous_learned_peer_can_fill_an_existing_unindexed_cable() {
             false,
         )
     };
-    let learned = |index, id: &str, address: &str| learned_edge(id, a, index, b, address);
+    let learned =
+        |index, id: &str, address: &str| learned_edge("ATTACHED_TO", id, a, index, b, address);
     let ports = || {
         vec![
             Binding::Physical(a.into(), 16, "port16".into(), Some(chassis.into())),
@@ -2201,15 +2209,20 @@ fn only_an_unambiguous_learned_peer_can_fill_an_existing_unindexed_cable() {
         "lan2".into(),
         Some(nic.into()),
     ));
-    let mut shared = graph_pair(a, b, vec![direct(), observed()]);
-    let other = "camera.example.test";
-    let mut second = shared.relations["learned"].clone();
-    second.target_id = other.into();
-    second.relation_id = "other".into();
-    shared.devices.insert(other.into(), device(other));
-    shared.learned_ports.insert(second.relation_id.clone());
-    shared.relations.insert(second.relation_id.clone(), second);
-    shared.raw_links += 1;
+    let other = "switch.example.test";
+    let shared = SourceGraph::from_view(TopologyView::new(
+        vec![
+            canonical_device(a, a),
+            canonical_device(b, b),
+            canonical_device(other, other),
+        ],
+        vec![
+            direct(),
+            observed(),
+            learned_edge("INFERRED_TO", "other", a, 16, other, "02:ab:cd:ef:77:88"),
+        ],
+    ))
+    .unwrap();
     let mut shared_builder = Builder::new("synthetic-layout".into(), 16).unwrap();
     shared_builder.add_bindings(ports()).unwrap();
     let mut stale = graph_pair(a, b, vec![direct(), observed()]);
@@ -2277,9 +2290,9 @@ fn reciprocal_switch_ports_bind_only_the_existing_cable() {
                     "direct-physical",
                     false,
                 ),
-                learned_edge("to-jade", left, 32, right, b),
-                learned_edge("to-ochre", right, 41, left, a),
-                learned_edge("transit", left, 32, leaf, c),
+                learned_edge("INFERRED_TO", "to-jade", left, 32, right, b),
+                learned_edge("INFERRED_TO", "to-ochre", right, 41, left, a),
+                learned_edge("ATTACHED_TO", "transit", left, 32, leaf, c),
             ],
         ))
         .unwrap()

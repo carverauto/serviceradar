@@ -650,7 +650,7 @@ impl SourceGraph {
         let mut learned_ports = HashSet::new();
         for edge in edges {
             if !edge.stale()
-                && edge.kind() == "ATTACHED_TO"
+                && matches!(edge.kind(), "ATTACHED_TO" | "INFERRED_TO")
                 && edge.edge().evidence_class() == "inferred-segment"
                 && edge.edge().protocol().eq_ignore_ascii_case("snmp-l2")
             {
