@@ -24,8 +24,8 @@ function overlay(geometry, {health = [[70000, 0, 0, 70000, 70000]], flows = [{fo
   return decodeWorldOverlay(telemetryFrame(geometry, {complete: true, health, flows}), geometry)
 }
 
-function layers(geometry, telemetry) {
-  const layer = new WorldTileLayer({id: "synthetic-world", overlays: new Map([["1/1/0", telemetry]])})
+function layers(geometry, telemetry, controls = {}) {
+  const layer = new WorldTileLayer({id: "synthetic-world", ...controls, overlays: new Map([["1/1/0", telemetry]])})
   return layer.renderSubLayers({id: "synthetic-tile", data: geometry}).filter(Boolean)
 }
 
@@ -482,7 +482,7 @@ describe("world tile rendering contract", () => {
     }
   })
 
-  it("toggles both inferred edge passes through the map topology control", () => {
+  it("shows current inferred connections on first paint and lets the operator hide both strokes", () => {
     const renderer = new WorldMapRenderer({}, vi.fn(), vi.fn())
     renderer.cache.manifest = {layout_version: worldTileKey.layout_version, zmax: 16}
     renderer.deck = {setProps: vi.fn()}
@@ -490,8 +490,10 @@ describe("world tile rendering contract", () => {
     renderer.detailHandlers = new Map([["god_view:set_topology_layers", detailControl]])
     const geometry = tile()
     geometry.edges[0].topologyClass = "inferred"
+    const measured = overlay(geometry)
+    expect(layers(geometry, measured, {inferred: true}).some(item => item.id.endsWith("-packets"))).toBe(false)
     renderer.render()
-    for (const enabled of [null, true, false]) {
+    for (const enabled of [null, false, true]) {
       if (enabled !== null) {
         renderer.setSceneControl("god_view:set_topology_layers", {layers: {inferred: enabled}})
         expect(detailControl).toHaveBeenLastCalledWith({layers: {inferred: enabled}})
@@ -501,8 +503,8 @@ describe("world tile rendering contract", () => {
       const edges = passes.filter(item => /-edges$|-edge-mantle$/.test(item.id))
       expect(edges).toHaveLength(2)
       for (const edge of edges) {
-        expect(edge.props.getWidth(null, {index: 0}) > 0).toBe(enabled === true)
-        expect(edge.props.getColor(null, {index: 0})[3] > 0).toBe(enabled === true)
+        expect(edge.props.getWidth(null, {index: 0}) > 0).toBe(enabled !== false)
+        expect(edge.props.getColor(null, {index: 0})[3] > 0).toBe(enabled !== false)
       }
       expect(passes.some(item => item.id.endsWith("-packets"))).toBe(false)
     }
@@ -547,17 +549,41 @@ describe("world tile rendering contract", () => {
     expect(layers(geometry, {...firstOverlay, generation: 2}).some(layer => layer.id.endsWith("-packets"))).toBe(false)
   })
 
-  it("draws a last-known link without packet flow", () => {
+  it("requires Last known for retained links and never animates them", () => {
     const geometry = tile()
     geometry.edges[0].stale = true
-    const drawn = layers(geometry, overlay(geometry))
-    expect(drawn.some(layer => layer.id.endsWith("-packets"))).toBe(false)
-    const color = drawn.find(layer => layer.id.endsWith("-edges")).props.getColor(null, {index: 0})
-    expect(color.slice(0, 3)).toEqual([148, 163, 184])
-    expect(color[3]).toBeGreaterThan(0)
+    const telemetry = overlay(geometry)
+    const renderer = new WorldMapRenderer({}, vi.fn(), vi.fn())
+    renderer.cache.manifest = {layout_version: worldTileKey.layout_version, zmax: 16}
+    renderer.deck = {setProps: vi.fn()}
+    renderer.render()
+    const check = (visible) => {
+      const layer = renderer.deck.setProps.mock.lastCall[0].layers[0]
+      const drawn = layers(geometry, telemetry, {inferred: layer.props.inferred, lastKnown: layer.props.lastKnown})
+      expect(drawn.some(item => item.id.endsWith("-packets"))).toBe(false)
+      const strokes = drawn.filter(item => /-edges$|-edge-mantle$/.test(item.id))
+      expect(strokes).toHaveLength(2)
+      for (const stroke of strokes) {
+        const color = stroke.props.getColor(null, {index: 0})
+        expect(color[3] > 0).toBe(visible)
+        expect(stroke.props.getWidth(null, {index: 0}) > 0).toBe(visible)
+        if (visible) expect(color.slice(0, 3)).toEqual([148, 163, 184])
+      }
+    }
+    check(false)
+    renderer.setSceneControl("god_view:set_topology_layers", {layers: {horizon_egress: true}})
+    renderer.setSceneControl("god_view:set_topology_layers", {layers: {last_known: true, inferred: false}})
+    expect(renderer.horizonEgressEnabled).toBe(true)
+    expect(renderer.sceneControls.get("god_view:set_topology_layers").layers).toEqual({
+      horizon_egress: true, last_known: true, inferred: false,
+    })
+    check(true)
     geometry.edges[0].topologyClass = "inferred"
-    const hidden = layers(geometry, overlay(geometry)).filter(item => /-edges$|-edge-mantle$/.test(item.id))
-    for (const layer of hidden) expect(layer.props.getColor(null, {index: 0})[3]).toBe(0)
+    check(false)
+    renderer.setSceneControl("god_view:set_topology_layers", {layers: {inferred: true}})
+    check(true)
+    renderer.setSceneControl("god_view:set_topology_layers", {layers: {last_known: false}})
+    check(false)
   })
 
   it("forwards publication time, camera tier, and source counts", async () => {
@@ -643,8 +669,8 @@ describe("world tile rendering contract", () => {
       expect(titleNodes.at(-1).textContent).toBe("2 relations · last known")
       expect(notes).toEqual(["Selected topology connection", "last known", "Show members"])
       responseBody = bundle("bundle:one", {relation_count: 1, last_seen: "2024-06-01T00:00:00Z"})
-      await renderer.showSelection({kind: "bundle", count: 1, id: "bundle:one"}, {layout_version: "layout", generation: "1", kind: "bundle", id: "bundle:one"})
-      expect(titleNodes.at(-1).textContent).toBe("1 relations · 2024-06-01T00:00:00Z")
+      await renderer.showSelection({kind: "bundle", count: 1, topologyClass: "inferred", id: "bundle:one"}, {layout_version: "layout", generation: "1", kind: "bundle", id: "bundle:one"})
+      expect(titleNodes.at(-1).textContent).toBe("1 relation · inferred · 2024-06-01T00:00:00Z")
       expect(notes).toEqual(["Selected topology connection", "2024-06-01T00:00:00Z", "Show members"])
       responseBody = json({details: {relation: {stale: true, last_seen: "2020-01-01T00:00:00Z"}, device: {label: "access"}}})
       await renderer.showSelection({kind: "device", label: "access", id: "sr:access"}, {layout_version: "layout", generation: "1", kind: "device", id: "sr:access"})
@@ -666,18 +692,18 @@ describe("world tile rendering contract", () => {
   it("keeps graph classification stable when telemetry pages change or disappear", () => {
     const geometry = tile()
     let telemetry = overlay(geometry)
-    const edgeLayer = () => layers(geometry, telemetry).find(layer => layer.id.endsWith("-edges"))
+    const edgeLayer = () => layers(geometry, telemetry, {inferred: false}).find(layer => layer.id.endsWith("-edges"))
     expect(edgeLayer().props.getWidth(null, {index: 0})).toBe(1.5)
     geometry.edges[0].topologyClass = "endpoints"
     expect(edgeLayer().props.getWidth(null, {index: 0})).toBe(1.5 * 0.74)
     geometry.edges[0].topologyClass = "inferred"
     expect(edgeLayer().props.getWidth(null, {index: 0})).toBe(0)
-    for (const layer of layers(geometry, telemetry).filter(item => /-edges$|-edge-mantle$/.test(item.id))) {
+    for (const layer of layers(geometry, telemetry, {inferred: false}).filter(item => /-edges$|-edge-mantle$/.test(item.id))) {
       expect(layer.props.getColor(null, {index: 0})[3]).toBe(0)
     }
     telemetry = overlay(geometry, {flows: [{selected: 1, forward: measuredForward}]})
     expect(edgeLayer().props.getWidth(null, {index: 0})).toBe(0)
-    const unavailable = layers(geometry, null).find(layer => layer.id.endsWith("-edges"))
+    const unavailable = layers(geometry, null, {inferred: false}).find(layer => layer.id.endsWith("-edges"))
     expect(unavailable.props.getWidth(null, {index: 0})).toBe(0)
   })
 

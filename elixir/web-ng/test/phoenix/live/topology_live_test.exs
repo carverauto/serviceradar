@@ -102,15 +102,34 @@ defmodule ServiceRadarWebNGWeb.TopologyLiveTest do
     view |> element(~s(button[phx-click="toggle_visual_layer"][phx-value-layer="mantle"])) |> render_click()
     assert_push_event(view, "god_view:set_layers", %{layers: %{"mantle" => false, "atmosphere" => true}})
     refute has_element?(view, ~s(button[phx-value-state="root_cause"]))
-    # Only Inferred and Internet Egress / Horizon topology layers have world controls;
+    # Only Inferred, Last known, and Internet Egress / Horizon have world controls;
     # backbone, endpoints and MTR paths stay without toggles.
-    assert has_element?(view, ~s(button[phx-click="toggle_topology_layer"][phx-value-layer="inferred"]))
+    inferred = ~s(button[phx-click="toggle_topology_layer"][phx-value-layer="inferred"])
+    last_known = ~s(button[phx-click="toggle_topology_layer"][phx-value-layer="last_known"])
+
+    assert has_element?(view, inferred <> ~s([aria-pressed="true"]))
+    assert has_element?(view, last_known <> ~s([aria-pressed="false"]))
     assert has_element?(view, ~s(button[phx-click="toggle_topology_layer"][phx-value-layer="horizon_egress"]))
 
     refute has_element?(
              view,
-             ~s{button[phx-click="toggle_topology_layer"]:not([phx-value-layer="inferred"]):not([phx-value-layer="horizon_egress"])}
+             ~s{button[phx-click="toggle_topology_layer"]:not([phx-value-layer="inferred"]):not([phx-value-layer="last_known"]):not([phx-value-layer="horizon_egress"])}
            )
+
+    view |> element(inferred) |> render_click()
+
+    assert_push_event(view, "god_view:set_topology_layers", %{
+      layers: %{"inferred" => false, "last_known" => false}
+    })
+
+    view |> element(last_known) |> render_click()
+
+    assert_push_event(view, "god_view:set_topology_layers", %{
+      layers: %{"inferred" => false, "last_known" => true}
+    })
+
+    assert has_element?(view, inferred <> ~s([aria-pressed="false"]))
+    assert has_element?(view, last_known <> ~s([aria-pressed="true"]))
 
     view |> element(~s([data-testid="toggle-horizon-egress-layer"])) |> render_click()
 
