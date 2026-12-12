@@ -8546,3 +8546,41 @@ table:has(.sr-ui-dropdown) td:has(.sr-ui-dropdown) {
     grid-template-columns: 1fr;
   }
 }
+
+/* The settings rail can leave a narrow content area even on a desktop. */
+.sr-credential-list {
+  container-type: inline-size;
+  overflow-wrap: anywhere;
+}
+
+@container (width < 48rem) {
+  .sr-credential-list > table > thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .sr-credential-list > table > tbody > tr {
+    display: grid;
+    padding: 0.5rem;
+  }
+
+  .sr-credential-list > table > tbody > tr + tr {
+    border-top: 1px solid var(--sr-color-line);
+  }
+
+  .sr-credential-list > table > tbody > tr > td {
+    min-width: 0;
+    border-bottom: 0;
+  }
+
+  .sr-credential-list td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    color: var(--sr-color-muted);
+    font-size: 0.75rem;
+    font-weight: 600;
+  }
+}
