@@ -1629,16 +1629,14 @@ defmodule ServiceRadar.Edge.AgentGatewaySync do
         :cert_renewed_at
       ])
       |> compact_attrs()
+      # An upsert is a hello report. An omitted version clears the prior report.
+      |> Map.put_new(:version, nil)
 
     # DB connection's search_path determines the schema
     result =
-      if map_size(update_attrs) > 0 do
-        agent
-        |> Ash.Changeset.for_update(:gateway_sync, update_attrs)
-        |> Ash.update(actor: actor)
-      else
-        {:ok, agent}
-      end
+      agent
+      |> Ash.Changeset.for_update(:gateway_sync, update_attrs)
+      |> Ash.update(actor: actor)
 
     case result do
       {:ok, updated} -> heartbeat_agent_record(updated, attrs, actor)

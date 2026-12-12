@@ -2064,6 +2064,16 @@ defmodule ServiceRadar.Edge.AgentGatewaySyncTest do
       assert "sysmon" in agent.capabilities
     end
 
+    test "only a new report can clear the reported version", %{agent_id: agent_id, actor: actor} do
+      assert :ok = AgentGatewaySync.upsert_agent(agent_id, %{version: "1.2.3"})
+
+      assert :ok = AgentGatewaySync.heartbeat_agent(agent_id, %{is_healthy: true})
+      assert {:ok, %Agent{version: "1.2.3"}} = Agent.get_by_uid(agent_id, actor: actor)
+
+      assert :ok = AgentGatewaySync.upsert_agent(agent_id, %{name: "Reporting Agent"})
+      assert {:ok, %Agent{version: nil}} = Agent.get_by_uid(agent_id, actor: actor)
+    end
+
     test "version-bearing upsert reconciles active release target", %{
       agent_id: agent_id,
       actor: actor,
