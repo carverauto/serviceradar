@@ -460,9 +460,9 @@ func TestProcessLLDPManagementAddressAssignsMatchingLink(t *testing.T) {
 	t.Parallel()
 
 	engine := &DiscoveryEngine{}
-	linkMap := map[string]*TopologyLink{
-		"100.25.7": {Metadata: map[string]string{}},
-		"100.25.8": {Metadata: map[string]string{}},
+	linkMap := lldpRemoteTable{
+		"100.25.7": {},
+		"100.25.8": {},
 	}
 
 	pdu := gosnmp.SnmpPDU{
@@ -480,9 +480,9 @@ func TestProcessLLDPManagementAddressReadsIPv4FromOIDIndex(t *testing.T) {
 	t.Parallel()
 
 	engine := &DiscoveryEngine{}
-	linkMap := map[string]*TopologyLink{
-		"100.78.2": {Metadata: map[string]string{}},
-		"100.79.1": {Metadata: map[string]string{}},
+	linkMap := lldpRemoteTable{
+		"100.78.2": {},
+		"100.79.1": {},
 	}
 
 	// lldpd AgentX: INTEGER ifSubtype, IPv4 lives in the INDEX.

@@ -47,13 +47,11 @@ const (
 	defaultByteLength = 6
 )
 
-// formatLLDPID formats LLDP identifiers which may be MAC addresses or other formats
-func formatLLDPID(bytes []byte) string {
-	// Check if it looks like a MAC address (common for chassis ID)
-	if len(bytes) == defaultByteLength {
-		return formatMACAddress(bytes)
+// Preserve the legacy six-byte MAC fallback for agents omitting subtypes.
+// An explicit interface name or locally assigned ID always stays literal.
+func formatLLDPID(raw string, subtype, macSubtype int32) string {
+	if len(raw) == defaultByteLength && (subtype == macSubtype || subtype == 0) {
+		return formatMACAddress([]byte(raw))
 	}
-
-	// If it's a printable string, return as is
-	return string(bytes)
+	return raw
 }
