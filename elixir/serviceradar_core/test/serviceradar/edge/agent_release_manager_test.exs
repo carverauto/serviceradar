@@ -260,6 +260,8 @@ defmodule ServiceRadar.Edge.AgentReleaseManagerTest do
     updated_agent = Agent.get_by_uid!(agent_id, actor: actor)
     assert updated_agent.release_rollout_state == :healthy
     assert updated_agent.desired_version == "1.1.0"
+    assert updated_agent.version == "1.1.0"
+    assert target.current_version == "1.1.0"
 
     rollout = AgentReleaseRollout.get_by_id!(rollout.id, actor: actor)
     assert rollout.status == :completed
@@ -299,6 +301,9 @@ defmodule ServiceRadar.Edge.AgentReleaseManagerTest do
 
     updated_agent = Agent.get_by_uid!(agent_id, actor: actor)
     assert updated_agent.release_rollout_state == :staged
+    assert updated_agent.desired_version == "1.1.0"
+    assert updated_agent.version == "1.0.0"
+    assert target.current_version == "1.0.0"
 
     rollout = AgentReleaseRollout.get_by_id!(rollout.id, actor: actor)
     assert rollout.status == :active
@@ -510,14 +515,6 @@ defmodule ServiceRadar.Edge.AgentReleaseManagerTest do
 
     target = read_release_target(actor, agent_id, rollout.id)
     assert target.status == :staged
-
-    # The staged binary is not running yet: the agent's heartbeat still reports the
-    # old version, so version-match promotion cannot complete the target.
-    {:ok, _agent} =
-      agent_id
-      |> Agent.get_by_uid!(actor: actor)
-      |> Ash.Changeset.for_update(:update_release_status, %{version: "1.0.0"})
-      |> Ash.update(actor: actor)
 
     assert Agent.get_by_uid!(agent_id, actor: actor).version == "1.0.0"
 
