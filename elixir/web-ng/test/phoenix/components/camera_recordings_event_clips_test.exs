@@ -35,7 +35,7 @@ defmodule ServiceRadarWebNGWeb.CameraRecordingsEventClipsTest do
     doc = render_recordings_doc(assigns)
     assert text_of(doc, "#camera-recordings-evidence") =~ "Secured by Integrity"
     assert text_of(doc, "#camera-switcher-active") =~ "Secured by Integrity"
-    assert text_of(doc, "#camera-switcher-item-second") =~ "Latest block secured"
+    assert text_of(doc, "#camera-switcher-item-second") =~ "Latest available block secured"
     assert has_selector?(doc, "#camera-timeline-receipt-track span")
     refute has_selector?(doc, "#camera-timeline-manage-drawer")
     holds = assigns |> Map.put(:timeline_manage_drawer_open?, true) |> render_recordings_doc()

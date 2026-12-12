@@ -40,14 +40,14 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingEvidenceComponents do
       data-role="recording-receipt"
       title={
         if(@latest,
-          do: "Integrity has a signed receipt for the latest recorded block.",
+          do: "Integrity has a signed receipt for the latest available block.",
           else: "Integrity has a signed receipt for this block."
         )
       }
       class="inline-flex items-center gap-1 text-[10px] font-medium leading-4 text-sr-ink"
     >
       <.icon name="hero-shield-check" class="size-3.5 shrink-0 text-sr-brand" />
-      {if @latest, do: "Integrity · Latest block secured", else: "Secured by Integrity"}
+      {if @latest, do: "Integrity · Latest available block secured", else: "Secured by Integrity"}
     </span>
     """
   end

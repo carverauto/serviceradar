@@ -70,14 +70,14 @@ defmodule ServiceRadarWebNG.CameraRecordingEvidence do
     |> Ash.Query.filter(
       camera_source_id in ^ids and not is_nil(recording_block_id) and
         is_nil(quarantine_reason) and local_state != :quarantined and
-        not is_nil(timeline_start_us) and not is_nil(timeline_end_us)
+        (local_state == :present or archive_state == :verified) and timeline_start_us < timeline_end_us
     )
-    |> Ash.Query.select([:id, :local_state, :archive_state | @fields])
+    |> Ash.Query.select([:id | @fields])
     |> Ash.Query.distinct(:camera_source_id)
     |> Ash.Query.distinct_sort(timeline_end_us: :desc, id: :desc)
     |> Ash.read(scope: scope)
     |> case do
-      {:ok, rows} -> Enum.filter(rows, &(&1.local_state == :present or &1.archive_state == :verified))
+      {:ok, rows} -> rows
       {:error, _} -> []
     end
   end

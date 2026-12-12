@@ -882,9 +882,12 @@ the broker grants with the chart before enabling the web setting. Leave it off
 to skip all lookups. No additional camera session or media read is required.
 
 The camera heading summarizes recorded blocks in the visible range. Other
-cameras show only their latest block. A thin line marks confirmed intervals
-beside the recording track. Open **Manage Holds & Catalog** for individual
-receipts. Gaps and live frames are outside the claim. A hold preserves footage
+cameras show "Latest available block secured" only for a signed receipt on
+their newest non-quarantined block with positive duration and a present local
+copy or verified archive. An older receipt cannot secure that block. A thin
+line marks confirmed intervals beside the recording track. Open **Manage Holds
+& Catalog** for individual receipts. Gaps and live frames are outside the
+claim. A hold preserves footage
 independently of signing. An unavailable check can mean a timeout, a provider
 that does not support receipt lookup, or a missing grant. Shorten the range
 if it exceeds 8192 blocks. Use the offline verifier to check exported bytes.

@@ -63,15 +63,23 @@ defmodule ServiceRadarWebNGWeb.CameraTimelineLiveDBTest do
     }
   end
 
-  test "only the newest authorized, non-quarantined block is queried for the switcher",
+  test "the switcher queries only the latest available authorized block after reclamation",
        %{viewer: viewer, actor: actor} do
     ctx = seed_rich_timeline_camera(actor, DateTime.utc_now())
+
+    ctx.latest_entry
+    |> Ash.Changeset.for_update(
+      :transition_local_state,
+      %{local_state: :reclaimed, local_state_at: DateTime.utc_now()},
+      actor: actor
+    )
+    |> Ash.update!(actor: actor)
 
     request = fn body ->
       assert %{"schema" => schema, "blocks" => [block]} = Jason.decode!(body)
       assert block["camera_source_id"] == ctx.source.id
-      assert block["recording_block_id"] == ctx.latest_entry.recording_block_id
-      assert block["descriptor_sha256"] == ctx.latest_entry.descriptor_sha256
+      assert block["recording_block_id"] == ctx.local_after_archive_entry.recording_block_id
+      assert block["descriptor_sha256"] == ctx.local_after_archive_entry.descriptor_sha256
       digest = :sha256 |> :crypto.hash(body) |> Base.encode16(case: :lower)
       {:ok, Jason.encode!(%{schema: schema, request_sha256: digest, covered: [0]})}
     end
@@ -748,7 +756,7 @@ defmodule ServiceRadarWebNGWeb.CameraTimelineLiveDBTest do
     # 4. local_only_after_archive (local present, archive deleted by object_retention, t0 + 9m)
     {_b_loaa, e_loaa} = freeze_block(live_reg, 3, DateTime.shift(t0, minute: 9), false, opts)
 
-    _e_loaa =
+    e_loaa =
       e_loaa
       |> Ash.Changeset.for_update(
         :transition_archive_state,
@@ -849,6 +857,7 @@ defmodule ServiceRadarWebNGWeb.CameraTimelineLiveDBTest do
       source: source,
       profile: profile,
       latest_entry: e_lo,
+      local_after_archive_entry: e_loaa,
       local_and_archived_entry: e_la,
       archived_entry: e_ao,
       quarantined_entry: q_entry

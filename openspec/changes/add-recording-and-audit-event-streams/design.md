@@ -182,8 +182,11 @@ unique zero-based positions in `covered`. An empty list means no matching receip
 Any failed batch, incompatible provider, invalid position or mismatched digest
 makes the entire check unavailable.
 
-Only query an authorized timeline and the latest block of each other camera on
-the current switcher page. Cap the window at 8192 catalog entries. Perform the
+Only query an authorized timeline and the latest available block of each other
+camera on the current switcher page. Select the newest positive-duration,
+non-quarantined block with a present local copy or verified archive before
+checking its identity, descriptor and receipt. Never substitute an older receipt.
+Cap the window at 8192 catalog entries. Perform the
 lookup asynchronously and discard superseded responses. Group touching intervals
 after excluding gaps and overlaps with unconfirmed profiles. Keep hold state,
 archive availability and clock uncertainty visible independently.
