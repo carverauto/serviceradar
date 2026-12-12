@@ -2459,3 +2459,53 @@ func TestDiscoveryJobReconcilesRepeatedPortClaims(t *testing.T) {
 		})
 	}
 }
+
+func TestDiscoveryJobClearsPortNameAfterRecursiveConflict(t *testing.T) {
+	if runtime.GOOS == darwinGOOS {
+		t.Skip("requires alternate loopback SNMP addresses without adding a system interface alias")
+	}
+
+	const seed, recursive = "127.0.0.51", "127.0.0.52"
+	for _, device := range []struct{ ip, name string }{{seed, "eth0"}, {recursive, "Gi0/5"}} {
+		rows := []gosnmp.SnmpPDU{
+			{Name: oidSysName, Type: gosnmp.OctetString, Value: "same-switch.example.test"},
+			{Name: oidIfPhysAddress + ".1", Type: gosnmp.OctetString, Value: []byte{2, 0, 0, 0, 0, 51}},
+			{Name: oidIfName + ".1", Type: gosnmp.OctetString, Value: "management"},
+			{Name: oidIfName + ".5", Type: gosnmp.OctetString, Value: device.name},
+			{Name: oidIfType + ".5", Type: gosnmp.Integer, Value: 6},
+		}
+		if device.ip == seed {
+			rows = append(rows,
+				gosnmp.SnmpPDU{Name: oidCDPCacheTable + ".6.5.1", Type: gosnmp.OctetString, Value: "peer.example.test"},
+				gosnmp.SnmpPDU{Name: oidCDPCacheTable + ".4.5.1", Type: gosnmp.OctetString, Value: []byte{1, 4, 127, 0, 0, 52}},
+			)
+		}
+		serveDiscoverySNMP(t, device.ip, rows)
+	}
+
+	publisher := &uniFiJobPublisher{}
+	results, jobID := runSyntheticDiscoveryJob(t, nil, publisher, &DiscoveryParams{
+		Type:        DiscoveryTypeFull,
+		Mode:        "snmp",
+		Seeds:       []string{seed},
+		Credentials: &SNMPCredentials{Version: SNMPVersion2c, Community: "test"},
+	})
+	require.Len(t, publisher.topologyLinks, 1)
+	require.Equal(t, "eth0", publisher.topologyLinks[0].LocalIfName, "initial seed must resolve its port before recursion")
+	require.Len(t, results.TopologyLinks, 1)
+	link := results.TopologyLinks[0]
+	require.Equal(t, int32(5), link.LocalIfIndex)
+	require.Equal(t, recursive, link.NeighborMgmtAddr)
+	require.Empty(t, link.LocalIfName, "recursive enrichment supplied a conflicting name for the same port")
+
+	var wire TopologyObservationV2
+	require.NoError(t, json.Unmarshal([]byte(link.Metadata["observation_v2_json"]), &wire))
+	for _, observation := range []*TopologyObservationV2{link.Observation, &wire} {
+		require.NotNil(t, observation)
+		require.Equal(t, jobID, observation.DiscoveryID)
+		require.Equal(t, int32(5), observation.SourceEndpoint.IfIndex)
+		require.Empty(t, observation.SourceEndpoint.IfName)
+		require.Equal(t, recursive, observation.TargetEndpoint.IP)
+	}
+	t.Logf("Seed port 5 initially published as %q. The completed job cleared the conflicting label in the link, typed observation, and JSON while retaining neighbor %s.", publisher.topologyLinks[0].LocalIfName, recursive)
+}

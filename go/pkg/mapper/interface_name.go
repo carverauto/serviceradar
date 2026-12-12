@@ -65,9 +65,8 @@ func recordUnique(index map[string]string, key, value string) {
 	index[key] = value
 }
 
-// Resolve all unnamed endpoints from the same inventory snapshot. An ifIndex
-// belongs to a device. A shared IP is insufficient even if the two devices
-// happen to use the same name for a port.
+// An ifIndex belongs to a device. A shared IP is insufficient even if the
+// two devices happen to use the same name for a port.
 type portKey struct {
 	owner string
 	index int32
