@@ -113,6 +113,8 @@ record consumers. It declares enabled capabilities without credentials.
 configured NATS consumer identities as a JSON array, including the built-in
 recording-event forwarder when recording events are enabled. Check the consumer's
 subject grants as well as its identity before provisioning.
+See [managed component certificates](../../docs/managed-component-certificates.md#infrastructure-adoption)
+for optional add-on certificate enrollment and the projection metadata.
 
 The enabled capabilities are advertised as `addon-records: "v1"`,
 `camera-recording-events: "v1"`, and `recording-evidence: "v1"`.

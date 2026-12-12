@@ -1,0 +1,147 @@
+suite: optional public NATS certificates for granted consumers
+templates:
+  - templates/core.yaml
+  - templates/nats.yaml
+  - templates/addon-capabilities.yaml
+release:
+  namespace: sr-inventory
+set:
+  nats.certificateAuthorization.enabled: true
+  cameraRecordingEvents.enabled: true
+  nats.certificateAuthorization.addonCertificates:
+    - &leaf
+      identity: serviceradar-integrity-forwarder
+      secretName: integrity-forwarder-tls
+      certificateKey: integrity-forwarder.pem
+tests:
+  - it: projects only the optional public leaf alongside the existing runtime inventory
+    template: templates/core.yaml
+    documentSelector: {path: kind, value: Deployment}
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes[?(@.name=="nats-infrastructure-certs")].projected.sources
+          content: &onlyLeaf
+            secret:
+              name: integrity-forwarder-tls
+              optional: true
+              items:
+                - {key: integrity-forwarder.pem, path: addon-serviceradar-integrity-forwarder.pem}
+      - equal:
+          path: spec.template.spec.volumes[?(@.name=="nats-infrastructure-certs")].projected.sources[0].secret.name
+          value: serviceradar-runtime-certs
+      - contains:
+          path: spec.template.spec.volumes[?(@.name=="nats-infrastructure-certs")].projected.sources[0].secret.items
+          content: {key: core.pem, path: core.pem}
+  - it: never projects the whole runtime Secret when the supplier lists no built-ins
+    template: templates/core.yaml
+    set:
+      certs.generator.enabled: false
+      certs.inventoryCertificates: []
+    documentSelector: {path: kind, value: Deployment}
+    asserts:
+      - equal:
+          path: spec.template.spec.volumes[?(@.name=="nats-infrastructure-certs")].projected.sources
+          value: [*onlyLeaf]
+  - it: tells core the exact subject for the forwarder
+    template: templates/nats.yaml
+    documentSelector: {path: metadata.name, value: serviceradar-nats-static-users}
+    asserts:
+      - matchRegex:
+          path: data["chart-identities.yaml"]
+          pattern: "CN=serviceradar-integrity-forwarder,OU=Kubernetes,O=ServiceRadar,L=San Francisco,ST=CA,C=US"
+  - it: describes the public certificate without claiming successful adoption
+    template: templates/addon-capabilities.yaml
+    asserts:
+      - equal:
+          path: data.addon-certificates
+          value: '[{"certificateKey":"integrity-forwarder.pem","identity":"serviceradar-integrity-forwarder","secretName":"integrity-forwarder-tls"}]'
+  - it: accepts a separately authorized record reader when recording events are off
+    template: templates/addon-capabilities.yaml
+    set:
+      cameraRecordingEvents.enabled: false
+      addonRecords.consumers:
+        - {identity: example-reader, addons: [example]}
+      nats.certificateAuthorization.addonCertificates:
+        - {identity: example-reader, secretName: example-reader-tls, certificateKey: example-reader.pem}
+    asserts:
+      - equal:
+          path: data.addon-certificates
+          value: '[{"certificateKey":"example-reader.pem","identity":"example-reader","secretName":"example-reader-tls"}]'
+  - it: refuses a leaf with no active grant
+    template: templates/nats.yaml
+    set:
+      cameraRecordingEvents.enabled: false
+    asserts:
+      - failedTemplate:
+          errorPattern: "must name an enabled consumer"
+  - it: refuses to project private key files
+    template: templates/nats.yaml
+    set:
+      nats.certificateAuthorization.addonCertificates:
+        - {identity: serviceradar-integrity-forwarder, secretName: integrity-forwarder-tls, certificateKey: integrity-forwarder-key.pem}
+    asserts:
+      - failedTemplate:
+          errorPattern: "public certificate"
+  - it: refuses unrelated Secret names
+    template: templates/nats.yaml
+    set:
+      nats.certificateAuthorization.addonCertificates:
+        - {identity: serviceradar-integrity-forwarder, secretName: unrelated, certificateKey: integrity-forwarder.pem}
+    asserts:
+      - failedTemplate:
+          errorPattern: "dedicated Secret"
+  - it: rejects duplicates
+    template: templates/nats.yaml
+    set:
+      nats.certificateAuthorization.addonCertificates: [*leaf, *leaf]
+    asserts:
+      - failedTemplate:
+          errorPattern: "duplicate"
+  - it: cannot claim automatic adoption when the callout is disabled
+    template: templates/nats.yaml
+    set:
+      nats.certificateAuthorization.enabled: false
+    asserts:
+      - failedTemplate:
+          errorPattern: "requires nats.certificateAuthorization.enabled"
+  - it: rejects enrollment when the chart broker is disabled
+    template: templates/addon-capabilities.yaml
+    set:
+      nats.enabled: false
+    asserts:
+      - failedTemplate:
+          errorPattern: "addonCertificates requires nats.enabled"
+  - it: rejects enrollment when chart-managed Core is disabled
+    template: templates/addon-capabilities.yaml
+    set:
+      core.enabled: false
+    asserts:
+      - failedTemplate:
+          errorPattern: "addonCertificates requires core.enabled"
+  - it: rejects non-list configuration even when it is false
+    template: templates/nats.yaml
+    set:
+      nats.certificateAuthorization.addonCertificates: false
+    asserts:
+      - failedTemplate:
+          errorPattern: "must be a list"
+  - it: refuses an entry without a string certificate key
+    template: templates/nats.yaml
+    set:
+      nats.certificateAuthorization.addonCertificates:
+        - {identity: serviceradar-integrity-forwarder, secretName: integrity-forwarder-tls, certificateKey: 42}
+    asserts:
+      - failedTemplate:
+          errorPattern: "requires identity, secretName and certificateKey"
+  - it: accepts a valid single-character reader name
+    template: templates/addon-capabilities.yaml
+    set:
+      cameraRecordingEvents.enabled: false
+      addonRecords.consumers:
+        - {identity: x, addons: [example]}
+      nats.certificateAuthorization.addonCertificates:
+        - {identity: x, secretName: x-tls, certificateKey: x.pem}
+    asserts:
+      - equal:
+          path: data.addon-certificates
+          value: '[{"certificateKey":"x.pem","identity":"x","secretName":"x-tls"}]'
