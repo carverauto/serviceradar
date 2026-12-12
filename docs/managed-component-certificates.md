@@ -205,7 +205,8 @@ the runtime certificate Secret lists the files it carries in
 `certs.inventoryCertificates`. The accepted filenames are the `file` entries in
 [`serviceradar.natsChartIdentities`](../helm/serviceradar/templates/_helpers.tpl).
 The list defaults to empty. Each listed file must exist in the Secret for the
-volume to mount. Configured add-on leaves use their own projections even when
+volume to mount. List only public certificates. Configured add-on leaves use
+their own projections even when
 this list is empty. Core mounts an empty directory when both lists are empty.
 
 When certificate authorization is enabled, an add-on can supply its own public
@@ -229,7 +230,9 @@ nats:
 
 Use the consumer identity without a leading `serviceradar-` as the base of
 both names. The Secret must be named `<base>-tls` and its public leaf
-`<base>.pem`. The chart projects only that key into the inventory as
+`<base>.pem`. The base may contain lowercase ASCII letters, digits and
+internal hyphens. The chart reserves `root` and names ending in `-key`.
+It projects only the named key into the inventory as
 `addon-<identity>.pem`. Supply the Secret separately in the release namespace.
 Core can start while the Secret is absent. A missing leaf cannot be adopted.
 First adoption requires the exact subject rendered in `chart-identities.yaml`
@@ -363,7 +366,8 @@ generator details.
 
 Upgrade with `nats.certificateAuthorization.enabled: false` first so core can
 reconcile its chart identity inventory before the broker requires callout
-admission:
+admission. Leave add-on enrollment empty during this step and follow
+[Infrastructure adoption](#infrastructure-adoption) once enforcement is enabled.
 
 - **Generator-owned runtime Secret** (`certs.generator.enabled: true` on a
   non-hosted install): the chart projects the fixed public certificate
@@ -374,16 +378,12 @@ admission:
   writes `runtime-cert-rotation.json` before core starts; a complete, valid
   Secret is preserved.
 - **Supplier-owned runtime Secret** (hosted installs or
-  `certs.generator.enabled: false`): core projects only the filenames listed in
-  `certs.inventoryCertificates`, which defaults to `[]` (mounting an empty
-  directory). Core starts, adopts nothing, and reports each chart identity as
-  not adopted (`no_inventory_certificate`). To enable automatic adoption, place
-  the public client certificates in the runtime Secret and list their filenames
-  in `certs.inventoryCertificates`. Every listed key must exist in the Secret
-  for core to mount its volume and start; never list a private key. When
-  `certs.generator.enabled: true` with a distinct `certs.issuerSecretName`, the
-  inventory stays fixed and generator-owned while the Secret supplier owns the
-  callout signing keys.
+  `certs.generator.enabled: false`): use the runtime Secret projection in
+  [Infrastructure adoption](#infrastructure-adoption) to stage the built-in
+  leaves. Core reports identities without a leaf as `no_inventory_certificate`.
+  With `certs.generator.enabled: true` and a distinct `certs.issuerSecretName`,
+  the inventory stays fixed and generator-owned while the Secret supplier owns
+  the callout signing keys.
 - **Legacy certificate rows without a subject**: if any recorded `nats-client`
   infrastructure certificate lacks a stored subject (from a release before
   subject storage was added), first adoption pauses and reports

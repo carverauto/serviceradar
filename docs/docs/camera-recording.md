@@ -677,7 +677,7 @@ catalog blocks.
 In a test installation, neutral timeline marks and per-block labels identify
 test receipts. For multi-block selections with matches, the timeline and holds
 drawer show the covered count out of the total, including for partial coverage.
-A successful lookup with zero matches shows **No test receipts**.
+A successful lookup with zero matches for a nonempty window shows **No test receipts**.
 **Integrity unavailable** means the lookup could not be completed.
 Test receipts never earn a secured badge.
 
@@ -685,8 +685,8 @@ For other cameras, the switcher checks only the newest eligible catalog block
 for that camera. A match shows **Latest available block secured** in production
 or **Test receipt for latest block** in a test installation. The block must
 have a recording ID, positive duration, and either a present local copy or a
-verified archive, and it must be free of quarantine. An older receipt cannot
-secure that block.
+verified archive, and it must be free of quarantine. Each badge applies only
+to the block that matched.
 
 The receipt line beside the recording track marks confirmed intervals and
 excludes gaps and overlaps with unconfirmed blocks. Open **Manage Holds &

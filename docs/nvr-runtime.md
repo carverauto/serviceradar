@@ -882,10 +882,11 @@ to `test` for test receipts. Standalone web-ng uses
 `production` and `test` are the supported profiles. Upgrade the provider
 before the viewer so it supports the
 [profile-bound reply contract](../openspec/changes/add-recording-and-audit-event-streams/design.md#d10-optional-block-receipt-status-in-web-ng).
-Helm configures the broker grants and manages both receipt environment
-variables through `webNg.recordingEvidence`. For standalone web-ng, configure
-the broker grants before setting `SERVICERADAR_RECORDING_EVIDENCE_ENABLED=true`. The lookup
-is off by default and uses catalog metadata without opening a camera session
+Helm configures the broker grants and takes both receipt environment variables
+from `webNg.recordingEvidence`, ignoring entries for them in `webNg.extraEnv`
+and `webNg.extraEnvValueFrom`. For standalone web-ng, configure the broker
+grants before setting `SERVICERADAR_RECORDING_EVIDENCE_ENABLED=true`. The
+lookup is off by default and uses catalog metadata without opening a camera session
 or reading media. An unavailable check can mean a timeout, an incompatible
 provider, or a missing grant. See the
 [camera recording guide](docs/camera-recording.md#signed-recording-receipts)

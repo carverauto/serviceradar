@@ -195,7 +195,7 @@ rules in the [receipt status requirement](specs/camera-recording-events/spec.md#
 before validating the selected block's identity and descriptor.
 Cap the window at 8192 catalog entries. Perform the
 lookup asynchronously and discard superseded responses. Group touching intervals
-after excluding gaps and overlaps with unconfirmed profiles. Keep hold state,
+after excluding gaps and overlaps with unconfirmed blocks. Keep hold state,
 archive availability and clock uncertainty visible independently.
 
 ## Risks / Trade-offs
