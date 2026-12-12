@@ -119,6 +119,12 @@ for optional add-on certificate enrollment and the projection metadata.
 The enabled capabilities are advertised as `addon-records: "v1"`,
 `camera-recording-events: "v1"`, and `recording-evidence: "v1"`.
 
+Set `enabled`, `maxBytes` and `replicas` under
+`cameraRecordingEvents` to configure the publisher and its JetStream reservation.
+Core ignores overrides for those three settings in `core.extraEnv` and
+`core.extraEnvValueFrom`. Pausing publication keeps the storage reservation
+until you decommission the stream.
+
 For enabled Web NG, `web-ng-image` contains the `sha256:...` digest when the
 image is pinned by digest. Verify the running workload against that digest before
 provisioning. When the receipt lookup is enabled, `recording-evidence-profile`
