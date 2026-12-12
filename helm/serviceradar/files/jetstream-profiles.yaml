@@ -57,6 +57,7 @@
 # (28 -> 24 MiB). On upgrade, core keeps the bulk stream's old max_bytes until
 # it stores strictly less than the new cap; until that cap applies, ADDON_RECORDS is
 # additional (see docs/nats-jetstream-profile-runbook.md).
+# ADDON_RETURNS reserves 24 hours of replies at R3 from the same primary bulk budget.
 profiles:
   small:
     maxFileStore: 36G
@@ -69,7 +70,7 @@ profiles:
       plugins: 2Gi
       arancini: 2Gi
       metrics: 1Gi
-      telemetry_edge_record_v1_bulk: 896Mi
+      telemetry_edge_record_v1_bulk: 880Mi
       telemetry_edge_record_audit_v1_bulk: 64Mi
       telemetry_edge_record_security_quarantine_v1_bulk: 64Mi
       telemetry_edge_record_dlq_v1_bulk: 32Mi
@@ -82,6 +83,7 @@ profiles:
       exposureTransitions: 512Mi
       exposureDimensions: 512Mi
       addonRecords: 64Mi
+      addonReturns: 16Mi
       trivy_reports: 512Mi
       fieldsurvey: 512Mi
       threatIntel: 512Mi
@@ -95,7 +97,7 @@ profiles:
       plugins: 2Gi
       arancini: 2Gi
       metrics: 1Gi
-      telemetry_edge_record_v1_bulk: 896Mi
+      telemetry_edge_record_v1_bulk: 880Mi
       telemetry_edge_record_audit_v1_bulk: 64Mi
       telemetry_edge_record_security_quarantine_v1_bulk: 64Mi
       telemetry_edge_record_dlq_v1_bulk: 32Mi
@@ -108,6 +110,7 @@ profiles:
       exposureTransitions: 1Gi
       exposureDimensions: 1Gi
       addonRecords: 64Mi
+      addonReturns: 16Mi
       trivy_reports: 1Gi
       fieldsurvey: 1Gi
       threatIntel: 1Gi
@@ -124,7 +127,7 @@ profiles:
       plugins: 4Gi
       arancini: 12Gi
       metrics: 2Gi
-      telemetry_edge_record_v1_bulk: 960Mi
+      telemetry_edge_record_v1_bulk: 944Mi
       telemetry_edge_record_audit_v1_bulk: 64Mi
       telemetry_edge_record_security_quarantine_v1_bulk: 64Mi
       telemetry_edge_record_dlq_v1_bulk: 64Mi
@@ -137,6 +140,7 @@ profiles:
       exposureTransitions: 2Gi
       exposureDimensions: 2Gi
       addonRecords: 64Mi
+      addonReturns: 16Mi
       trivy_reports: 2Gi
       fieldsurvey: 2Gi
       threatIntel: 2Gi
@@ -150,7 +154,7 @@ profiles:
       plugins: 4Gi
       arancini: 12Gi
       metrics: 2Gi
-      telemetry_edge_record_v1_bulk: 960Mi
+      telemetry_edge_record_v1_bulk: 944Mi
       telemetry_edge_record_audit_v1_bulk: 64Mi
       telemetry_edge_record_security_quarantine_v1_bulk: 64Mi
       telemetry_edge_record_dlq_v1_bulk: 64Mi
@@ -163,6 +167,7 @@ profiles:
       exposureTransitions: 2Gi
       exposureDimensions: 2Gi
       addonRecords: 64Mi
+      addonReturns: 16Mi
       trivy_reports: 2Gi
       fieldsurvey: 2Gi
       threatIntel: 2Gi
@@ -179,7 +184,7 @@ profiles:
       plugins: 8Gi
       arancini: 64Gi
       metrics: 8Gi
-      telemetry_edge_record_v1_bulk: 1Gi
+      telemetry_edge_record_v1_bulk: 960Mi
       telemetry_edge_record_audit_v1_bulk: 64Mi
       telemetry_edge_record_security_quarantine_v1_bulk: 64Mi
       telemetry_edge_record_dlq_v1_bulk: 64Mi
@@ -192,6 +197,7 @@ profiles:
       exposureTransitions: 8Gi
       exposureDimensions: 8Gi
       addonRecords: 1Gi
+      addonReturns: 64Mi
       trivy_reports: 8Gi
       fieldsurvey: 8Gi
       threatIntel: 8Gi
@@ -205,7 +211,7 @@ profiles:
       plugins: 8Gi
       arancini: 64Gi
       metrics: 8Gi
-      telemetry_edge_record_v1_bulk: 1Gi
+      telemetry_edge_record_v1_bulk: 960Mi
       telemetry_edge_record_audit_v1_bulk: 64Mi
       telemetry_edge_record_security_quarantine_v1_bulk: 64Mi
       telemetry_edge_record_dlq_v1_bulk: 64Mi
@@ -218,6 +224,7 @@ profiles:
       exposureTransitions: 8Gi
       exposureDimensions: 8Gi
       addonRecords: 1Gi
+      addonReturns: 64Mi
       trivy_reports: 8Gi
       fieldsurvey: 8Gi
       threatIntel: 8Gi
@@ -236,7 +243,7 @@ profiles:
       plugins: 128Mi
       arancini: 128Mi
       metrics: 64Mi
-      telemetry_edge_record_v1_bulk: 24Mi
+      telemetry_edge_record_v1_bulk: 23Mi
       telemetry_edge_record_audit_v1_bulk: 8Mi
       telemetry_edge_record_security_quarantine_v1_bulk: 8Mi
       telemetry_edge_record_dlq_v1_bulk: 4Mi
@@ -249,6 +256,7 @@ profiles:
       exposureTransitions: 32Mi
       exposureDimensions: 32Mi
       addonRecords: 4Mi
+      addonReturns: 1Mi
       trivy_reports: 32Mi
       fieldsurvey: 64Mi
       threatIntel: 64Mi
@@ -270,7 +278,7 @@ profiles:
       plugins: 256Mi
       arancini: 512Mi
       metrics: 256Mi
-      telemetry_edge_record_v1_bulk: 512Mi
+      telemetry_edge_record_v1_bulk: 496Mi
       telemetry_edge_record_audit_v1_bulk: 64Mi
       telemetry_edge_record_security_quarantine_v1_bulk: 64Mi
       telemetry_edge_record_dlq_v1_bulk: 32Mi
@@ -283,6 +291,7 @@ profiles:
       exposureTransitions: 128Mi
       exposureDimensions: 128Mi
       addonRecords: 128Mi
+      addonReturns: 16Mi
       trivy_reports: 128Mi
       fieldsurvey: 128Mi
       threatIntel: 128Mi
@@ -312,6 +321,7 @@ replicas:
   exposureTransitions: 1
   exposureDimensions: 1
   addonRecords: 3
+  addonReturns: 3
   trivy_reports: 1
   fieldsurvey: 1
   threatIntel: 1
