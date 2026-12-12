@@ -2306,6 +2306,91 @@ func TestDiscoveryJobCandidateOnlyRecursion(t *testing.T) {
 	}
 }
 
+func TestRecursivePollingUsesOnlyExplicitAddressWithConflictingInventory(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("requires alternate loopback SNMP addresses without adding a system interface alias")
+	}
+
+	const (
+		seed     = "127.0.0.31"
+		first    = "127.0.0.32"
+		second   = "127.0.0.33"
+		explicit = "127.0.0.34"
+		chassis  = "02:00:00:00:00:32"
+		deviceID = "switch-32"
+	)
+	for _, ip := range []string{first, second, explicit} {
+		serveDiscoverySNMP(t, ip, []gosnmp.SnmpPDU{
+			{Name: oidSysName, Type: gosnmp.OctetString, Value: "polled-" + ip},
+		})
+	}
+
+	for _, order := range []struct {
+		name    string
+		reverse bool
+	}{
+		{"east_first", false},
+		{"west_first", true},
+	} {
+		t.Run(order.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			mapper, err := NewDiscoveryEngine(&Config{Workers: 1, MaxActiveJobs: 1, Timeout: time.Second}, nil, logger.NewTestLogger())
+			require.NoError(t, err)
+			engine := mapper.(*DiscoveryEngine)
+
+			left := &DiscoveredDevice{IP: first, Hostname: "relay.east.example.test", MAC: chassis, DeviceID: deviceID}
+			right := &DiscoveredDevice{IP: second, Hostname: "relay.west.example.test", MAC: chassis, DeviceID: deviceID}
+			devices := []*DiscoveredDevice{left, right, left}
+			if order.reverse {
+				devices = []*DiscoveredDevice{right, left, left}
+			}
+			status := &DiscoveryStatus{Status: DiscoveryStatusRunning}
+			job := &DiscoveryJob{
+				ID: "synthetic-recursion",
+				Params: &DiscoveryParams{
+					Type:        DiscoveryTypeTopology,
+					Seeds:       []string{seed},
+					Credentials: &SNMPCredentials{Version: SNMPVersion2c, Community: "test"},
+				},
+				Status:    status,
+				ctx:       ctx,
+				deviceMap: make(map[string]*DeviceInterfaceMap),
+				Results: &DiscoveryResults{
+					Status:  status,
+					Devices: devices,
+					TopologyLinks: []*TopologyLink{
+						{Protocol: "LLDP", NeighborSystemName: "relay"},
+						{Protocol: "LLDP", NeighborChassisID: chassis},
+						{Protocol: "LLDP", Metadata: map[string]string{"neighbor_device_id": deviceID}},
+						{
+							Protocol:           "LLDP",
+							NeighborSystemName: "relay",
+							NeighborChassisID:  chassis,
+							NeighborMgmtAddr:   explicit,
+							Metadata:           map[string]string{"neighbor_device_id": deviceID},
+						},
+					},
+				},
+			}
+			// Inject inventory at the recursive stage boundary. Neither
+			// competing address has been polled, so a wrong selection
+			// cannot be hidden by the already-polled target set.
+			knownTargets := map[string]bool{seed: true}
+			ok, failedMode := engine.pollRecursiveSNMPTargets(job, knownTargets, []string{seed})
+			require.True(t, ok, "recursive polling failed during %s", failedMode)
+			require.Equal(t, map[string]bool{seed: true, explicit: true}, knownTargets)
+
+			job.mu.RLock()
+			defer job.mu.RUnlock()
+			neighbor := deviceByIP(job.Results.Devices, explicit)
+			require.NotNil(t, neighbor)
+			require.Equal(t, "polled-"+explicit, neighbor.Hostname)
+			t.Logf("Recursive polling discovered %s via its explicit address and skipped competing inventory addresses %s and %s.", neighbor.Hostname, first, second)
+		})
+	}
+}
+
 func serveDiscoverySNMP(t *testing.T, ip string, rows []gosnmp.SnmpPDU) {
 	t.Helper()
 	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.ParseIP(ip), Port: 161})

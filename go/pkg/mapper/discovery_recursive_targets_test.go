@@ -273,45 +273,6 @@ func TestCollectRecursiveSNMPTargetsSkipsKnownTargets(t *testing.T) {
 	}
 }
 
-func TestCollectRecursiveSNMPTargetsKeepsOnlyExplicitAddressWithConflictingInventory(t *testing.T) {
-	const (
-		seed     = "192.0.2.10"
-		first    = "192.0.2.20"
-		second   = "192.0.2.30"
-		explicit = "192.0.2.40"
-		chassis  = "02:00:00:00:00:20"
-		deviceID = "switch-20"
-	)
-	left := &DiscoveredDevice{IP: first, Hostname: "relay.east.example.com", MAC: chassis, DeviceID: deviceID}
-	right := &DiscoveredDevice{IP: second, Hostname: "relay.west.example.com", MAC: chassis, DeviceID: deviceID}
-	job := &DiscoveryJob{Results: &DiscoveryResults{
-		TopologyLinks: []*TopologyLink{
-			{Protocol: "LLDP", NeighborSystemName: "relay"},
-			{Protocol: "LLDP", NeighborChassisID: chassis},
-			{Protocol: "LLDP", Metadata: map[string]string{"neighbor_device_id": deviceID}},
-			{
-				Protocol:           "LLDP",
-				NeighborSystemName: "relay",
-				NeighborChassisID:  chassis,
-				NeighborMgmtAddr:   explicit,
-				Metadata:           map[string]string{"neighbor_device_id": deviceID},
-			},
-		},
-	}}
-
-	engine := &DiscoveryEngine{}
-	// Only the seed has been polled. Returning either inventory IP would
-	// schedule a walk, so the known-target filter cannot hide a bad guess.
-	knownTargets := map[string]bool{seed: true}
-	for _, devices := range [][]*DiscoveredDevice{{left, right, left}, {right, left, right}} {
-		job.Results.Devices = devices
-		targets := engine.collectRecursiveSNMPTargets(job, knownTargets)
-		if len(targets) != 1 || !targets[explicit] {
-			t.Fatalf("inventory starting with %s yielded %v, want only %s", devices[0].IP, targets, explicit)
-		}
-	}
-}
-
 func TestCollectRecursiveSNMPTargetsSkipsWeakInferredLinks(t *testing.T) {
 	engine := &DiscoveryEngine{}
 	job := &DiscoveryJob{
