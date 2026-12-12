@@ -57,6 +57,20 @@ detail beyond what SNMP alone provides.
 SNMP, LLDP, and CDP remain the universal baseline and are authoritative wherever
 they provide stronger interface attribution than vendor-API data.
 
+When a topology link reports a local interface index without a name, Mapper
+uses interface observations from that device in the same discovery job. It
+prefers an exact device ID. Address fallback requires unambiguous ownership
+and respects any known device ID. A native interface name takes precedence
+over generated names.
+Completed job results reflect interface observations collected during
+recursion as well as the initial scan. If equally strong names disagree,
+the completed link retains the index without an inferred name. Mapper
+preserves any explicit name on the link.
+
+For neighbors eligible for recursive discovery, Mapper uses an explicit
+management IPv4 address when available. When Mapper must infer the address,
+ambiguous aliases cannot select a target.
+
 Need enriched API discovery for a platform that is not listed? Open a request on
 the [ServiceRadar repository](https://github.com/carverauto/serviceradar/issues)
 so it can be prioritized.
