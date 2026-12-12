@@ -37,6 +37,14 @@ changes SHALL NOT require a new layout.
 - **THEN** the publisher SHALL bind the existing cable in its original direction
 - **AND** a conflicting peer, competing port or missing cable SHALL NOT grant a measurement
 
+#### Scenario: Switches reuse a chassis address across ports
+- **GIVEN** one current direct cable identifies one switch by chassis address and lacks both port indices
+- **WHEN** each switch learns the other address on one local index and both active physical ports match their own device inventory
+- **THEN** the publisher SHALL bind both ports to the existing cable in its original direction even with other stations learned through the trunk
+- **AND** the publisher SHALL leave the learned relations unmeasured
+- **AND** conflicting reports, a competing physical neighbor, a second candidate cable or missing port inventory SHALL prevent this match
+- **AND** a stale report SHALL NOT supply a port or break a tie
+
 #### Scenario: A WireGuard peer owns both tunnel interfaces
 - **GIVEN** a direct logical WireGuard relationship names two current tunnel interfaces
 - **WHEN** each name matches its device and index and each interface belongs to just this relationship

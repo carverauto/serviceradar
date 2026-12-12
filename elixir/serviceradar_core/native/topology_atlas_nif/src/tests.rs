@@ -2122,6 +2122,31 @@ fn active_wireguard_pair_requires_two_unique_current_tunnel_interfaces() {
     }
 }
 
+fn learned_edge(key: &str, from: &str, index: i32, to: &str, address: &str) -> NeighbourhoodEdge {
+    NeighbourhoodEdge::new(
+        "ATTACHED_TO",
+        CanonicalEdge::new(
+            from.into(),
+            to.into(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            false,
+            "SNMP-L2".into(),
+            "inferred-segment".into(),
+            "high".into(),
+            index,
+            "ignored".into(),
+            0,
+            address.into(),
+            key.into(),
+            "synthetic".into(),
+        ),
+    )
+}
+
 #[test]
 fn only_an_unambiguous_learned_peer_can_fill_an_existing_unindexed_cable() {
     let a = "bridge.example.test";
@@ -2138,30 +2163,7 @@ fn only_an_unambiguous_learned_peer_can_fill_an_existing_unindexed_cable() {
             false,
         )
     };
-    let learned = |index, id: &str, address: &str| {
-        NeighbourhoodEdge::new(
-            "ATTACHED_TO",
-            CanonicalEdge::new(
-                a.into(),
-                b.into(),
-                0,
-                0,
-                0,
-                0,
-                0,
-                false,
-                "SNMP-L2".into(),
-                "inferred-segment".into(),
-                "high".into(),
-                index,
-                "untrusted".into(),
-                0,
-                String::from(address),
-                String::from(id),
-                "synthetic".into(),
-            ),
-        )
-    };
+    let learned = |index, id: &str, address: &str| learned_edge(id, a, index, b, address);
     let ports = || {
         vec![
             Binding::Physical(a.into(), 16, "port16".into(), Some(chassis.into())),
@@ -2235,4 +2237,142 @@ fn only_an_unambiguous_learned_peer_can_fill_an_existing_unindexed_cable() {
             .iter()
             .all(|row| !row.telemetry_eligible));
     }
+}
+
+// Multiple physical ports can carry the same chassis MAC. A distinct,
+// current forwarding entry in each direction identifies the actual ports.
+#[test]
+fn reciprocal_switch_ports_bind_only_the_existing_cable() {
+    let left = "ochre.example.test";
+    let right = "jade.example.test";
+    let leaf = "workstation.example.test";
+    let a = "02:00:00:00:80:12";
+    let b = "02:00:00:00:80:45";
+    let c = "02:00:00:00:80:90";
+    let ports = || {
+        vec![
+            Binding::Physical(left.into(), 31, "west".into(), Some(a.into())),
+            Binding::Physical(left.into(), 32, "east".into(), Some(a.into())),
+            Binding::Physical(right.into(), 41, "north".into(), Some(b.into())),
+            Binding::Physical(right.into(), 42, "south".into(), Some(b.into())),
+        ]
+    };
+    let graph = |reversed| {
+        let mut ends = [(left, 0, a), (right, 0, "")];
+        if reversed {
+            ends.reverse();
+        }
+        SourceGraph::from_view(TopologyView::new(
+            vec![
+                canonical_device(left, left),
+                canonical_device(right, right),
+                canonical_device(leaf, leaf),
+            ],
+            vec![
+                view_edge(
+                    "CANONICAL_TOPOLOGY",
+                    "cable",
+                    ends[0],
+                    ends[1],
+                    "direct-physical",
+                    false,
+                ),
+                learned_edge("to-jade", left, 32, right, b),
+                learned_edge("to-ochre", right, 41, left, a),
+                learned_edge("transit", left, 32, leaf, c),
+            ],
+        ))
+        .unwrap()
+    };
+    let publish = |g, ports: Vec<Binding>| {
+        let mut builder = Builder::new("synthetic-layout".into(), 16).unwrap();
+        for port in ports {
+            builder.add_bindings(vec![port]).unwrap();
+        }
+        builder.reconcile(g).unwrap()
+    };
+    for reversed in [false, true] {
+        let published = publish(graph(reversed), ports());
+        let active = published
+            .relations
+            .iter()
+            .filter(|r| r.telemetry_eligible)
+            .collect::<Vec<_>>();
+        assert_eq!(active.len(), 1);
+        let cable = active[0];
+        assert_eq!(cable.relation_id, "cable");
+        let mut expected = [(Some(32), Some("east")), (Some(41), Some("north"))];
+        if reversed {
+            expected.reverse();
+        }
+        assert_eq!(
+            [
+                (cable.source_if_index, cable.source_if_name.as_deref()),
+                (cable.target_if_index, cable.target_if_name.as_deref())
+            ],
+            expected
+        );
+        assert_eq!(published.world.interface_degrees[0], [1, 1]);
+        assert_eq!(
+            imported(&published).finish().unwrap().interface_degrees[0],
+            [1, 1]
+        );
+    }
+    let rejects = |scenario, g: SourceGraph, ports| {
+        let mut bindings = crate::bindings::Bindings::default();
+        bindings.add(ports).unwrap();
+        let mut rows = g.relations.into_values().collect::<Vec<_>>();
+        bindings.apply_internal(&mut rows, &g.learned_ports);
+        let cable = rows.iter().find(|r| r.relation_id == "cable").unwrap();
+        assert!(!cable.telemetry_eligible, "{scenario}: {cable:?}");
+        assert_eq!(
+            (cable.source_if_index, cable.target_if_index),
+            (None, None),
+            "{scenario}"
+        );
+    };
+    let mut missing = graph(false);
+    missing.learned_ports.remove("to-jade");
+    rejects("missing", missing, ports());
+    let mut stale = graph(false);
+    stale.relations.get_mut("to-ochre").unwrap().stale = true;
+    rejects("stale", stale, ports());
+    let mut wrong = graph(false);
+    wrong.relations.get_mut("to-jade").unwrap().target_if_name = Some(c.into());
+    rejects("wrong", wrong, ports());
+    let mut conflict = graph(false);
+    let mut second = conflict.relations["to-ochre"].clone();
+    second.source_if_index = Some(42);
+    second.relation_id = "other-port".into();
+    conflict.learned_ports.insert(second.relation_id.clone());
+    conflict
+        .relations
+        .insert(second.relation_id.clone(), second);
+    conflict.raw_links += 1;
+    rejects("conflict", conflict, ports());
+    let mut competing = graph(false);
+    let mut cable = competing.relations["cable"].clone();
+    cable.relation_id = "other-cable".into();
+    cable.target_id = leaf.into();
+    competing.relations.insert(cable.relation_id.clone(), cable);
+    competing.raw_links += 1;
+    rejects("competing", competing, ports());
+    let mut parallel = graph(false);
+    let mut second = parallel.relations["cable"].clone();
+    second.relation_id = "parallel".into();
+    parallel
+        .relations
+        .insert(second.relation_id.clone(), second);
+    rejects("parallel", parallel, ports());
+    let mut indexed = graph(false);
+    let mut other = indexed.relations["cable"].clone();
+    other.relation_id = "indexed".into();
+    other.source_id = leaf.into();
+    other.target_id = right.into();
+    other.target_if_index = Some(41);
+    indexed.relations.insert(other.relation_id.clone(), other);
+    rejects("indexed", indexed, ports());
+    let mut incomplete = ports();
+    incomplete.remove(1);
+    rejects("incomplete", graph(false), incomplete);
 }

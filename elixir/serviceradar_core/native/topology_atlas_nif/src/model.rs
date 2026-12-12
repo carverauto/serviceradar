@@ -367,12 +367,10 @@ impl Builder {
         }
         drop(inventory);
         let raw_links = graph.raw_links;
-        let mut internal_relations = normalize(graph.relations.into_values().map(|mut row| {
-            bindings.apply(&mut row);
-            row
-        }));
-        bindings.corroborate(&mut internal_relations, &graph.learned_ports);
+        let mut internal_relations = graph.relations.into_values().collect::<Vec<_>>();
+        bindings.apply_internal(&mut internal_relations, &graph.learned_ports);
         drop(graph.learned_ports);
+        let internal_relations = normalize(internal_relations);
         let pipeline_stats = publication_stats(raw_links, &internal_relations);
         let external_devices = graph.external_devices;
         let mut external_relations: Vec<RelationRow> =
@@ -1019,7 +1017,7 @@ fn trust_rank(row: &RelationRow) -> u8 {
     }
 }
 
-fn device_pair<'a>(source: &'a str, target: &'a str) -> (&'a str, &'a str) {
+pub(super) fn device_pair<'a>(source: &'a str, target: &'a str) -> (&'a str, &'a str) {
     if source <= target {
         (source, target)
     } else {

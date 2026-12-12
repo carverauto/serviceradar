@@ -10,9 +10,18 @@ on that host. A host-side TAP or veth receives traffic sent by the guest.
 An external edge uses only the router's matching WAN interface. Verify both
 the configured name and interface index when both are present.
 
-A learned forwarding entry can complete a missing port pair on a single
-existing direct cable only when the switch chassis, exclusive learned
-port and peer NIC all agree. It cannot create a cable. Direct WireGuard
+A forwarding entry can fill missing indices on one existing direct cable.
+A single report requires an exclusive learned peer on the reporting port,
+a matching chassis address and a unique active physical NIC on the peer.
+When switches reuse a chassis address across ports, each switch must report
+the other address on one local index. Match both indices and addresses
+against active physical inventory on their respective devices before
+normalizing the relations. Keep the cable orientation. Other stations
+learned through the trunk do not compete with a reciprocal match. A second
+physical neighbor claiming either port, conflicting reports or missing
+inventory prevents attribution. Forwarding entries never create cables.
+
+Direct WireGuard
 peers require matching names and indices at both ends. Count competing
 peer bindings even when a far endpoint cannot be measured. Preserve
 logical evidence through publication and restart.

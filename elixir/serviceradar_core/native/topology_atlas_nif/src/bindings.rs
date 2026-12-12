@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use rustler::{NifTaggedEnum, NifUnitEnum};
 
-use crate::model::{RelationRow, Result, PAGE_LIMIT};
+use crate::model::{device_pair, RelationRow, Result, PAGE_LIMIT};
 
 #[derive(NifTaggedEnum)]
 pub enum Binding {
@@ -71,6 +71,150 @@ fn mac(value: &str) -> Option<u64> {
     (result != 0 && result & (1 << 40) == 0).then_some(result)
 }
 
+type BoundPorts = [(i32, String); 2];
+type Pair<'a> = (&'a str, &'a str);
+type SwitchPort<'a> = (&'a str, i32);
+
+#[derive(Default)]
+struct Forwarding<'a> {
+    cables: HashMap<Pair<'a>, Option<usize>>,
+    reports: HashMap<Pair<'a>, Option<(i32, Option<u64>)>>,
+    occupants: HashMap<SwitchPort<'a>, Option<&'a str>>,
+    neighbors: HashMap<SwitchPort<'a>, Option<&'a str>>,
+}
+
+impl<'a> Forwarding<'a> {
+    fn collect(rows: &'a [RelationRow], learned: &HashSet<String>) -> Self {
+        let mut table = Self::default();
+        for (i, row) in rows.iter().enumerate() {
+            if row.stale || !row.active || !row.is_cable() {
+                continue;
+            }
+            let (a, b) = (row.source_id.as_str(), row.target_id.as_str());
+            record(&mut table.cables, device_pair(a, b), i);
+            for (device, index, peer) in [(a, row.source_if_index, b), (b, row.target_if_index, a)]
+            {
+                if let Some(index) = index {
+                    record(&mut table.neighbors, (device, index), peer);
+                }
+            }
+        }
+        for row in rows {
+            if row.stale || !row.active || !learned.contains(&row.relation_id) {
+                continue;
+            }
+            let Some(index) = row.source_if_index else {
+                continue;
+            };
+            let (a, b) = (row.source_id.as_str(), row.target_id.as_str());
+            record(&mut table.occupants, (a, index), b);
+            // Trunks can learn many downstream stations. Only an existing
+            // physical neighbor competes for the cable on this port.
+            if table.cables.contains_key(&device_pair(a, b)) {
+                record(&mut table.neighbors, (a, index), b);
+                record(
+                    &mut table.reports,
+                    (a, b),
+                    (index, row.target_if_name.as_deref().and_then(mac)),
+                );
+            }
+        }
+        table
+    }
+
+    // A learned address never creates a cable. Each numeric port belongs
+    // to its reporting device. Never use a learned interface label.
+    fn resolve(
+        &self,
+        inventory: &Bindings,
+        switch: &str,
+        peer: &str,
+        chassis: &str,
+    ) -> Option<BoundPorts> {
+        let (local, Some(peer_mac)) = (*self.reports.get(&(switch, peer))?)? else {
+            return None;
+        };
+        let (switch_port, Some(address)) = inventory.port(switch, local)? else {
+            return None;
+        };
+        if mac(chassis)? != *address
+            || peer_mac == *address
+            || self.neighbors.get(&(switch, local)) != Some(&Some(peer))
+        {
+            return None;
+        }
+        let remote = match self.reports.get(&(peer, switch)) {
+            // Reciprocal reports can disambiguate ports sharing a chassis
+            // address. Conflicting reports must not fall back to one side.
+            Some(&Some((index, Some(seen))))
+                if seen == *address
+                    && self.neighbors.get(&(peer, index)) == Some(&Some(switch)) =>
+            {
+                index
+            }
+            None if self.occupants.get(&(switch, local)) == Some(&Some(peer)) => {
+                let index = (*inventory.0.get(peer)?.by_mac.get(&peer_mac)?)?;
+                if self
+                    .neighbors
+                    .get(&(peer, index))
+                    .is_some_and(|other| *other != Some(switch))
+                {
+                    return None;
+                }
+                index
+            }
+            _ => return None,
+        };
+        let (nic, address) = inventory.port(peer, remote)?;
+        (*address == Some(peer_mac)).then(|| [(local, switch_port.clone()), (remote, nic.clone())])
+    }
+
+    fn matches(
+        &self,
+        rows: &[RelationRow],
+        inventory: &Bindings,
+    ) -> HashMap<usize, Option<BoundPorts>> {
+        let mut matches = HashMap::new();
+        for (i, row) in rows.iter().enumerate() {
+            if !row.is_cable()
+                || row.stale
+                || !row.active
+                || row.source_if_index.is_some()
+                || row.target_if_index.is_some()
+            {
+                continue;
+            }
+            let (a, b) = (row.source_id.as_str(), row.target_id.as_str());
+            let (switch, peer, chassis) = match (&row.source_if_name, &row.target_if_name) {
+                (Some(name), None) => (a, b, name),
+                (None, Some(name)) => (b, a, name),
+                _ => continue,
+            };
+            if !self.reports.contains_key(&(switch, peer)) {
+                continue;
+            }
+            // Even an unresolved report rules out falling back to the last
+            // active port for a chassis MAC when inventory is incomplete.
+            let ports = match self.cables.get(&device_pair(a, b)) {
+                Some(&Some(unique)) if unique == i => {
+                    self.resolve(inventory, switch, peer, chassis)
+                }
+                _ => None,
+            };
+            matches.insert(
+                i,
+                ports.map(|mut ports| {
+                    if switch == b {
+                        ports.reverse();
+                    }
+                    ports
+                }),
+            );
+        }
+        matches
+    }
+}
+
 impl Bindings {
     pub fn add(&mut self, rows: Vec<Binding>) -> Result<()> {
         if rows.len() > PAGE_LIMIT {
@@ -132,81 +276,24 @@ impl Bindings {
         self.0.get(device).and_then(|ports| ports.tunnels.get(name)) == Some(&Some(index))
     }
 
-    // A learned address alone never creates a cable. Fill only an existing
-    // direct relation whose switch MAC and peer NIC both match inventory.
-    // A numeric port belongs to the reporting switch. Ignore learned labels.
-    pub fn corroborate(&self, rows: &mut [RelationRow], learned: &HashSet<String>) {
-        if learned.is_empty() {
-            return;
-        }
-        let mut pairs = HashMap::new();
-        let mut occupants = HashMap::new();
-        for row in rows.iter() {
-            if row.stale || !row.active || !learned.contains(&row.relation_id) {
-                continue;
+    pub fn apply_internal(&self, rows: &mut [RelationRow], learned: &HashSet<String>) {
+        let mut matches = if learned.is_empty() {
+            HashMap::new()
+        } else {
+            Forwarding::collect(rows, learned).matches(rows, self)
+        };
+        for (i, row) in rows.iter_mut().enumerate() {
+            match matches.remove(&i) {
+                Some(Some([(source, source_name), (target, target_name)])) => {
+                    row.source_if_index = Some(source);
+                    row.source_if_name = Some(source_name);
+                    row.target_if_index = Some(target);
+                    row.target_if_name = Some(target_name);
+                    row.telemetry_eligible = true;
+                }
+                Some(None) => row.telemetry_eligible = false,
+                None => self.apply(row),
             }
-            let Some(index) = row.source_if_index else {
-                continue;
-            };
-            record(&mut occupants, (&row.source_id, index), &row.target_id);
-            record(
-                &mut pairs,
-                (&row.source_id, &row.target_id),
-                (
-                    index,
-                    self.physical(&row.target_id, row.target_if_name.as_deref()),
-                ),
-            );
-        }
-        let mut candidates = HashMap::new();
-        for (i, row) in rows.iter().enumerate() {
-            if row.stale || !row.active || !row.is_cable() {
-                continue;
-            }
-            let mut endpoints = [&row.source_id, &row.target_id];
-            endpoints.sort_unstable();
-            record(&mut candidates, endpoints, i);
-        }
-        let mut matches = Vec::new();
-        for i in candidates.into_values().flatten() {
-            let row = &rows[i];
-            if row.source_if_index.is_some() || row.target_if_index.is_some() {
-                continue;
-            }
-            let (switch, peer, chassis, reverse) = match (&row.source_if_name, &row.target_if_name)
-            {
-                (Some(name), None) => (&row.source_id, &row.target_id, name, false),
-                (None, Some(name)) => (&row.target_id, &row.source_id, name, true),
-                _ => continue,
-            };
-            let Some(&Some((local, Some(remote)))) = pairs.get(&(switch, peer)) else {
-                continue;
-            };
-            if occupants.get(&(switch, local)) != Some(&Some(peer)) {
-                continue;
-            }
-            let Some((switch_port, Some(address))) = self.port(switch, local) else {
-                continue;
-            };
-            if mac(chassis) != Some(*address) {
-                continue;
-            }
-            let Some((nic, _)) = self.port(peer, remote) else {
-                continue;
-            };
-            let mut ports = [(local, switch_port.clone()), (remote, nic.clone())];
-            if reverse {
-                ports.reverse();
-            }
-            matches.push((i, ports));
-        }
-        for (i, [(source, source_name), (target, target_name)]) in matches {
-            let row = &mut rows[i];
-            row.source_if_index = Some(source);
-            row.source_if_name = Some(source_name);
-            row.target_if_index = Some(target);
-            row.target_if_name = Some(target_name);
-            row.telemetry_eligible = true;
         }
     }
 
