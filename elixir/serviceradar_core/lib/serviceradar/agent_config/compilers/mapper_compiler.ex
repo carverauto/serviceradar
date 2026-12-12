@@ -71,7 +71,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
          {:ok, target_specific} <-
            target_specific_credentials(jobs, partition, agent_id, actor),
          {:ok, mikrotik_controllers} <- load_mikrotik_controllers(jobs, actor),
-         {:ok, unifi_controllers} <- load_unifi_controllers(jobs, agent_id, actor),
+         {:ok, unifi_controllers} <- load_unifi_controllers(jobs, partition, agent_id, actor),
          {:ok, proxmox_candidate_probe?} <-
            proxmox_candidate_probe_enabled?(partition, agent_id, actor) do
       config = %{
@@ -132,11 +132,39 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
     end
   end
 
-  defp load_unifi_controllers(jobs, agent_id, actor) do
+  defp load_unifi_controllers(jobs, partition, agent_id, actor) do
     controllers = Enum.flat_map(jobs, &(&1.unifi_controllers || []))
 
     rules = unifi_rules(controllers, agent_id, actor)
-    reduce_compiled(controllers, &compile_unifi_controller(&1, rules, actor))
+
+    with {:ok, bindings} <- unifi_rule_bindings(controllers, rules, partition, actor) do
+      reduce_compiled(controllers, &compile_unifi_controller(&1, bindings, actor))
+    end
+  end
+
+  defp unifi_rule_bindings(_controllers, [], _partition, _actor), do: {:ok, %{}}
+
+  defp unifi_rule_bindings(controllers, rules, partition, actor) do
+    hosts =
+      for %{credential_secret_id: nil} = controller <- controllers,
+          host when host not in [nil, ""] <- [URI.parse(controller.base_url).host],
+          do: {controller.id, host}
+
+    {ips, names} = hosts |> Enum.map(&elem(&1, 1)) |> split_hosts()
+
+    with {:ok, by_ip} <- DeviceLookup.batch_live_holders(ips, partition, actor),
+         {:ok, by_name} <- DeviceLookup.batch_live_names(names, partition, actor) do
+      holders = Map.merge(by_ip, by_name)
+
+      bindings =
+        for {controller_id, host} <- hosts,
+            {:ok, uid} <- [Map.fetch(holders, host)],
+            {secret_id, _} <- [Enum.find(rules, fn {_, uids} -> MapSet.member?(uids, uid) end)],
+            into: %{},
+            do: {controller_id, secret_id}
+
+      {:ok, bindings}
+    end
   end
 
   defp unifi_rules(controllers, agent_id, actor) do
@@ -174,28 +202,10 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
   defp unifi_key(%{credential_secret_id: id} = controller, _, actor) when is_binary(id),
     do: unifi_secret(controller, id, [:api_token, :opaque], actor)
 
-  defp unifi_key(controller, [], _actor), do: {:ok, string_or_empty(controller.api_key)}
-
-  defp unifi_key(controller, rules, actor) do
-    with host when host not in [nil, ""] <- URI.parse(controller.base_url).host,
-         {:ok, uid} <- CredentialResolver.device_uid_for_host(host, actor) do
-      match_unifi_rule(controller, rules, uid, actor)
-    else
-      {:error, :device_not_found} ->
-        unifi_key(controller, [], actor)
-
-      {:error, _} = error ->
-        error
-
-      host when host in [nil, ""] ->
-        unifi_key(controller, [], actor)
-    end
-  end
-
-  defp match_unifi_rule(controller, rules, uid, actor) do
-    case Enum.find(rules, fn {_id, targets} -> MapSet.member?(targets, uid) end) do
-      nil -> unifi_key(controller, [], actor)
-      {id, _} -> unifi_secret(controller, id, [:api_token], actor)
+  defp unifi_key(controller, bindings, actor) do
+    case Map.fetch(bindings, controller.id) do
+      {:ok, id} -> unifi_secret(controller, id, [:api_token], actor)
+      :error -> {:ok, string_or_empty(controller.api_key)}
     end
   end
 
@@ -217,8 +227,8 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
     end
   end
 
-  defp compile_unifi_controller(controller, rules, actor) do
-    with {:ok, api_key} <- unifi_key(controller, rules, actor) do
+  defp compile_unifi_controller(controller, bindings, actor) do
+    with {:ok, api_key} <- unifi_key(controller, bindings, actor) do
       {:ok,
        %{
          "base_url" => controller.base_url,
@@ -466,6 +476,10 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
     end
   end
 
+  defp split_hosts(hosts) do
+    Enum.split_with(hosts, &match?({:ok, _}, :inet.parse_strict_address(to_charlist(&1))))
+  end
+
   # Rules describe monitored devices, not the device hosting the mapper. Include
   # known matching targets so API/LLDP-discovered neighbours get the same scoped
   # credentials as explicitly configured seeds; addresses no rule or device
@@ -473,8 +487,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
   defp target_credentials(jobs, partition, agent_id, actor) do
     seeds = Enum.flat_map(jobs, fn job -> Enum.map(job.seeds || [], & &1.seed) end)
 
-    {ips, names} =
-      Enum.split_with(seeds, &match?({:ok, _}, :inet.parse_strict_address(to_charlist(&1))))
+    {ips, names} = split_hosts(seeds)
 
     with {:ok, holders} <- DeviceLookup.batch_live_holders(ips, partition, actor) do
       devices =

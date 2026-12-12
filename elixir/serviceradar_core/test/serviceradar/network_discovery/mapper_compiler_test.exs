@@ -131,20 +131,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
           {legacy, "198.51.100.17"},
           {legacy, switch.ip}
         ] do
-      {:ok, detected} =
-        DeviceAliasState.create_detected(
-          %{
-            device_id: device.uid,
-            partition: partition,
-            alias_type: :ip,
-            alias_value: ip,
-            metadata: %{}
-          },
-          actor: actor
-        )
-
-      {:ok, confirmed} =
-        DeviceAliasState.record_sighting(detected, %{confirm_threshold: 1}, actor: actor)
+      confirmed = confirm_ip_alias(device, ip, actor)
 
       if device.uid == legacy.uid do
         {:ok, _} =
@@ -569,16 +556,38 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
         discovery_type: :basic
       })
 
-    for {name, ip} <- [{host, "192.0.2.121"}, {other, "192.0.2.122"}] do
-      create.(Device, %{
+    display = "console-#{suffix}.example.test"
+
+    device = fn hostname, ip, attrs ->
+      defaults = %{
         uid: "sr:" <> Ash.UUID.generate(),
-        hostname: name,
+        partition: partition,
+        hostname: hostname,
         ip: ip,
         type_id: 10,
         created_time: DateTime.utc_now(),
         modified_time: DateTime.utc_now()
-      })
+      }
 
+      create.(Device, Map.merge(defaults, attrs))
+    end
+
+    local = device.(host, "192.0.2.121", %{name: display})
+    device.(other, "192.0.2.122", %{})
+
+    foreign = device.(display, "192.0.2.123", %{partition: "other-#{partition}"})
+
+    confirm_ip_alias(foreign, local.ip, actor)
+    retired = device.(display, "192.0.2.124", %{})
+    confirm_ip_alias(retired, local.ip, actor)
+
+    retired
+    |> Ash.Changeset.for_update(:soft_delete, %{deleted_reason: "merged"}, actor: actor)
+    |> Ash.update!(actor: actor)
+
+    device.(display, "192.0.2.125", %{metadata: %{"_merged_into" => local.uid}})
+
+    for name <- [host, other, display] do
       create.(MapperUnifiController, %{
         mapper_job_id: job.id,
         name: name,
@@ -613,7 +622,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
     create.(MapperUnifiController, %{
       mapper_job_id: job.id,
       name: "bound",
-      base_url: "https://bound-#{suffix}.example.test",
+      base_url: "https://#{host}:8443",
       credential_secret_id: direct.id
     })
 
@@ -622,7 +631,9 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
       Map.new(config["unifi_apis"], &{&1["name"], &1["api_key"]})
     end
 
-    assert %{^host => "example-central", ^other => "example-legacy"} = keys.(agent)
+    assert %{^host => "example-central", ^display => "example-central", ^other => "example-legacy"} =
+             keys.(agent)
+
     assert %{^host => "example-legacy", ^other => "example-legacy"} = keys.("other-#{suffix}")
 
     assert %{num_rows: 1} =
@@ -1501,6 +1512,25 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
     assert {:ok, after_config} = MapperCompiler.compile(partition, agent_id, actor: actor)
     after_job = compiled_job(after_config, job_name)
     assert after_job["options"]["proxmox_candidate_probe_enabled"] == "true"
+  end
+
+  defp confirm_ip_alias(device, ip, actor) do
+    {:ok, detected} =
+      DeviceAliasState.create_detected(
+        %{
+          device_id: device.uid,
+          partition: device.partition,
+          alias_type: :ip,
+          alias_value: ip,
+          metadata: %{}
+        },
+        actor: actor
+      )
+
+    {:ok, confirmed} =
+      DeviceAliasState.record_sighting(detected, %{confirm_threshold: 1}, actor: actor)
+
+    confirmed
   end
 
   defp with_hidden_table(table, fun) do

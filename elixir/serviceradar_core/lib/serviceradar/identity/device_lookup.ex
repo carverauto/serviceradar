@@ -298,6 +298,38 @@ defmodule ServiceRadar.Identity.DeviceLookup do
     end
   end
 
+  @doc "Resolve live hostnames before display names in one partition, breaking ties by UID."
+  @spec batch_live_names([String.t()], String.t(), map()) ::
+          {:ok, %{String.t() => String.t()}} | {:error, term()}
+  def batch_live_names([], _partition, _actor), do: {:ok, %{}}
+
+  def batch_live_names(names, partition, actor) do
+    partition = lookup_partition(partition: partition)
+
+    query =
+      Device
+      |> Ash.Query.for_read(:read, %{})
+      |> Ash.Query.filter(partition == ^partition and (hostname in ^names or name in ^names))
+      |> Ash.Query.select([:uid, :hostname, :name, :metadata, :deleted_at])
+      |> Ash.Query.sort(uid: :asc)
+
+    with {:ok, devices} <- read_stream_with_actor(query, actor) do
+      live = Enum.filter(devices, &live_canonical_candidate?/1)
+      requested = MapSet.new(names)
+
+      holders =
+        for field <- [:hostname, :name],
+            device <- live,
+            host = Map.fetch!(device, field),
+            MapSet.member?(requested, host),
+            reduce: %{} do
+          acc -> Map.put_new(acc, host, device.uid)
+        end
+
+      {:ok, holders}
+    end
+  end
+
   defp include_detected?(opts), do: not Keyword.get(opts, :confirmed_aliases_only, false)
 
   # A batch resolves what it can read: an alias read error leaves the primary IP to decide.
