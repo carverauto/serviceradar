@@ -472,7 +472,8 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
         records
       else
         Enum.map(records, fn record ->
-          if canonical_topology_uid?(normalize_string(record.neighbor_device_id)) do
+          if ambiguous_client?(record) or
+               canonical_topology_uid?(normalize_string(record.neighbor_device_id)) do
             record
           else
             ip = normalize_alias_ip(record.neighbor_mgmt_addr)
@@ -503,6 +504,9 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   @doc false
   def partition_topology_sighting_candidates(records, endpoint_promotion_enabled?)
       when is_list(records) do
+    # Neither promotion path can disambiguate clients using a shared MAC.
+    records = Enum.reject(records, &ambiguous_client?/1)
+
     {endpoint_candidates, remaining} =
       if endpoint_promotion_enabled? do
         Enum.split_with(records, &endpoint_identity_candidate?/1)
@@ -3796,6 +3800,15 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
 
   defp strong_topology_evidence_record?(_record), do: false
 
+  defp ambiguous_client?(record),
+    do: Map.get(topology_record_metadata(record), "ambiguous_client_mac") == true
+
+  defp maybe_put_neighbor_id(record, :ambiguous) do
+    record
+    |> Map.put(:neighbor_device_id, nil)
+    |> put_in([:metadata, "ambiguous_client_mac"], true)
+  end
+
   defp maybe_put_neighbor_id(record, uid) when is_binary(uid),
     do: Map.put(record, :neighbor_device_id, uid)
 
@@ -4381,15 +4394,46 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     alias_ip_uid =
       resolve_topology_uid_match(Map.get(index, :alias_ip_to_uid, %{}), normalized_ip)
 
-    Enum.find(
-      [
-        resolve_topology_uid_match(index.uid_to_uid, uid),
-        canonical_topology_uid_or_nil(uid),
-        neighbor_mac_or_ip_uid(chassis, mac_uid, ip_uid, alias_ip_uid, record),
-        resolve_topology_name_match(candidate_name, index)
-      ],
-      &is_binary/1
-    )
+    resolve_topology_uid_match(index.uid_to_uid, uid) ||
+      canonical_topology_uid_or_nil(uid) ||
+      client_owner(index, record, chassis, normalized_ip) ||
+      neighbor_mac_or_ip_uid(chassis, mac_uid, ip_uid, alias_ip_uid, record) ||
+      resolve_topology_name_match(candidate_name, index)
+  end
+
+  # An attachment identifies a client within a partition. When a MAC has
+  # multiple owners, trust only a unique pair supplied by the controller.
+  # Do not break ties by device ID, hostname, or a separately learned alias.
+  defp client_owner(%{client_owners: owners}, record, mac, ip)
+       when is_binary(mac) and is_map(record) do
+    metadata = topology_record_metadata(record)
+
+    with %{} = claims <- Map.get(owners, mac),
+         true <-
+           metadata_value(metadata, "source") in [
+             "unifi-api-wireless-client",
+             "unifi-api-wired-client"
+           ] do
+      partition = normalize_partition(topology_record_partition(record))
+
+      case Map.get(claims, partition) do
+        nil -> :ambiguous
+        :ambiguous -> client_pair(claims, partition, ip, metadata)
+        uid -> uid
+      end
+    else
+      _ -> nil
+    end
+  end
+
+  defp client_owner(_index, _record, _mac, _ip), do: nil
+
+  defp client_pair(claims, partition, ip, metadata) do
+    if valid_alias_ip?(ip) and not weak_l2_neighbor_identity?(metadata) do
+      Map.get(claims, {partition, ip}, :ambiguous)
+    else
+      :ambiguous
+    end
   end
 
   # Chassis MAC is L2 identity. When it names a different device than the
@@ -4550,6 +4594,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
               ) in ^macs,
           select: %{
             uid: d.uid,
+            partition: d.partition,
             ip: d.ip,
             name: d.name,
             hostname: d.hostname,
@@ -4650,10 +4695,37 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
         |> put_topology_index_entry(:uid_to_uid, uid)
         |> put_topology_index_entry(:ip_to_uid, ip, uid)
         |> put_topology_index_entry(:mac_to_uid, mac, uid)
+        |> index_client_owner(base_index.mac_to_uid, row, mac, ip, uid)
         |> put_topology_name_entries(name_candidates, uid)
       else
         acc
       end
+    end)
+  end
+
+  # Registered identifiers stay authoritative. Track only unregistered
+  # column claims, with conflicts remaining ambiguous across duplicate rows.
+  defp index_client_owner(index, registered, _row, mac, _ip, _uid)
+       when is_nil(mac) or is_map_key(registered, mac),
+       do: index
+
+  defp index_client_owner(index, _registered, row, mac, ip, uid) do
+    partition = normalize_partition(Map.get(row, :partition))
+    owners = Map.get(index, :client_owners, %{})
+    claims = Map.get(owners, mac, %{})
+
+    claims =
+      claims
+      |> put_client_claim(partition, uid)
+      |> put_client_claim({partition, ip}, uid)
+
+    Map.put(index, :client_owners, Map.put(owners, mac, claims))
+  end
+
+  defp put_client_claim(claims, key, uid) do
+    Map.update(claims, key, uid, fn
+      ^uid -> uid
+      _conflict -> :ambiguous
     end)
   end
 

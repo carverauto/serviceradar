@@ -93,6 +93,39 @@ defmodule ServiceRadar.NetworkDiscovery.EndpointAttachmentBindingE2ETest do
     {:ok, actor: SystemActor.system(:mapper_topology_ingestor)}
   end
 
+  test "controller association is stored against the matching IP and MAC without merging owners",
+       %{actor: actor} do
+    mac = "02:7d:46:a1:1b:54"
+    older = create_device!(actor, %{uid: "sr:binding-first", ip: "fdac:8::67", mac: mac})
+    current = create_device!(actor, %{uid: "sr:binding-second", ip: "192.0.2.28", mac: mac})
+
+    payload = %{
+      "timestamp" => DateTime.utc_now(),
+      "protocol" => "UniFi-API",
+      "agent_id" => "agent-example",
+      "gateway_id" => "agent-example",
+      "partition" => "default",
+      "local_device_id" => "sr:binding-radio",
+      "local_device_ip" => "192.0.2.29",
+      "local_if_name" => "wireless",
+      "neighbor_chassis_id" => mac,
+      "neighbor_mgmt_addr" => current.ip,
+      "metadata" => %{
+        "source" => "unifi-api-wireless-client",
+        "evidence_class" => "endpoint-attachment",
+        "relation_family" => "ATTACHED_TO",
+        "confidence_reason" => "controller_client_association"
+      }
+    }
+
+    assert :ok = MapperResultsIngestor.ingest_topology(Jason.encode!([payload]), %{})
+    assert [row] = topology_rows(payload["local_device_id"])
+    assert row["neighbor_device_id"] == current.uid
+    assert device_count(older.uid) == 1
+    assert device_count(current.uid) == 1
+    assert device_count(deterministic_uid(mac)) == 0
+  end
+
   test "sighting on a registered secondary MAC binds to the owning device", %{actor: actor} do
     create_device!(actor, %{uid: @owner_uid, ip: @owner_ip, mac: @owner_primary_mac})
     register_mac_identifier!(actor, @owner_uid, @secondary_mac)
