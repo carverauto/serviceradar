@@ -31,7 +31,11 @@ Sysmon Profiles let you control:
 ## Network Interface Filtering
 
 Network metrics exclude loopback and interfaces with host-internal
-container, guest, bridge, or overlay names, including `tun*` and `tap*`.
+container, bridge, or overlay names, as well as generic `tun*` and `tap*`
+interfaces. On Linux, Sysmon retains the counters of indexed virtual guest
+ports attached to a bridge when the name identifies a guest and NIC slot,
+such as `tap100i0` or `veth100i0`. These ports remain excluded from host
+address and identity selection.
 Routed tunnels such as WireGuard, GRE, SIT, IPIP, and Geneve remain eligible.
 Physical and virtual uplinks
 (including container `eth0` and SR-IOV VFs), bonds, VLANs, and external bridges
@@ -176,7 +180,8 @@ When an agent requests its sysmon configuration, ServiceRadar resolves it in thi
    - Disable process collection if you don't need it (reduces payload size)
    - Keep `process_limit` bounded unless you are intentionally debugging every process
    - Do not use process collection as a capacity-planning signal; it is meant for diagnostics
-   - Disable network metrics if you're using dedicated network monitoring
+   - Enable network metrics on hypervisors when you need host and guest-port
+     counters for [topology link traffic](./network-topology.md#link-traffic)
 
 5. **Use local override sparingly** - Local config files:
    - Are harder to audit and manage at scale

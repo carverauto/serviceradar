@@ -13,13 +13,12 @@ separately.
   exclusion from agent identity. A Linux port with unknown operational
   state needs both the UP and RUNNING flags to count as up.
 - Attach kind, state and physical MAC to the receive-byte point once per
-  sample. Keep these out of tags and the series key. Only a Sysmon source
-  linked to a live device can refresh the existing interface inventory.
-  Use the original explicit index. Host lookups cannot refresh themselves.
-  The inventory carries no counter values and does not replace mapper facts
-  such as link speed, aliases or SNMP metric definitions. A guest TAP or
-  veth can report Ethernet framing. Preserve the reported IF-MIB type and MAC
-  while excluding the virtual port from physical host identity.
+  sample. Keep these out of tags and the series key. Apply the
+  [inventory refresh requirements](specs/sysmon-library/spec.md) to these
+  original points. Accept observations up to 15 minutes old and reject
+  future samples. Conflicting observations for the same device and index
+  at the newest timestamp leave that slot unchanged. Throttle refreshes of
+  unchanged facts to once every five minutes.
 - Bind older, unindexed host readings in one batch lookup on control-plane
   interface inventory. Accept only an exact name and a unique positive index
   observed within the preceding day. Preserve unbound telemetry on a miss.

@@ -417,6 +417,11 @@ packets. Attachment, inferred and hosted evidence does not supply world-tile
 traffic. Inferred and stale relations contribute no measured traffic or packet
 animation in either overview or detail.
 
+Eligible existing link bindings can use measured counters from
+[Sysmon network collection](./sysmon-profiles.md#network-interface-filtering),
+including host-side guest-port counters, through the same shared reader.
+Counter samples alone do not establish guest adjacency.
+
 A fully selected bundle can animate its measured contribution even when some
 selected bindings have no telemetry. Complete totals remain unknown and observed
 coverage is reported separately. Bundles with unselected membership do not
