@@ -12,41 +12,28 @@ defmodule ServiceRadarWebNGWeb.Topology.AtlasControlTest do
 
   @moduletag :db_free
 
-  test "rendered Inferred control defaults off and dispatches its layer toggle" do
+  test "the mounted map shows inferred links and toggles history independently" do
     alias ServiceRadarWebNGWeb.TopologyLive.GodView
     alias ServiceRadarWebNGWeb.TopologyLive.GodViewTemplateComponents
 
-    assigns = %{
-      snapshot_url: "/topology/snapshot/latest",
-      stream_state: :ok,
-      last_node_count: 0,
-      last_edge_count: 0,
-      pipeline_stats: %{},
-      controls_collapsed: false,
-      visual_layers: %{mantle: true, atmosphere: true},
-      zoom_mode: "auto",
-      causal_filters: %{healthy: true, unavailable: true, unknown: true},
-      topology_layers: %{backbone: true, inferred: false, endpoints: true, mtr_paths: false, horizon_egress: false},
-      timezone: "Etc/UTC"
-    }
+    {:ok, mounted} = GodView.mount(%{}, %{}, %Socket{})
+    socket = Phoenix.Component.assign(mounted, controls_collapsed: false, timezone: "Etc/UTC")
 
-    socket = Phoenix.Component.assign(%Socket{}, assigns)
+    for {key, label, default} <- [{:inferred, "Inferred", true}, {:last_known, "Last known", false}] do
+      Enum.reduce([default, !default, default], socket, fn enabled, socket ->
+        html = render_component(&GodViewTemplateComponents.surface/1, socket.assigns)
+        control = html |> LazyHTML.from_fragment() |> LazyHTML.query("button[phx-value-layer='#{key}']")
 
-    Enum.reduce([false, true, false], socket, fn enabled, socket ->
-      html = render_component(&GodViewTemplateComponents.surface/1, socket.assigns)
-
-      control =
-        html |> LazyHTML.from_fragment() |> LazyHTML.query("button[phx-value-layer='inferred']")
-
-      assert control |> LazyHTML.text() |> String.trim() == "Inferred"
-      assert LazyHTML.attribute(control, "aria-pressed") == [to_string(enabled)]
-      [event] = LazyHTML.attribute(control, "phx-click")
-      [layer] = LazyHTML.attribute(control, "phx-value-layer")
-      {:noreply, next} = GodView.handle_event(event, %{"layer" => layer}, socket)
-      assert next.assigns.topology_layers.inferred == !enabled
-      assert next.assigns.topology_layers.backbone
-      next
-    end)
+        assert control |> LazyHTML.text() |> String.trim() == label
+        assert LazyHTML.attribute(control, "aria-pressed") == [to_string(enabled)]
+        [event] = LazyHTML.attribute(control, "phx-click")
+        [layer] = LazyHTML.attribute(control, "phx-value-layer")
+        {:noreply, next} = GodView.handle_event(event, %{"layer" => layer}, socket)
+        assert next.assigns.topology_layers == Map.put(socket.assigns.topology_layers, key, !enabled)
+        assert next.assigns.topology_layers.endpoints
+        next
+      end)
+    end
   end
 
   test "rendered Internet Egress / Horizon control defaults off and dispatches its layer toggle" do

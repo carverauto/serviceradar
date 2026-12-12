@@ -14,6 +14,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.View.Discovery do
   attr :unifi_form, :any, default: nil
   attr :unifi_present, :boolean, default: false
   attr :mikrotik, :map, default: %{}
+  attr :unifi_credential_options, :list, default: []
   attr :snmp_credential_options, :list, default: []
   attr :mapper_command_statuses, :map, default: %{}
   attr :can_manage_networks, :boolean, default: false
@@ -49,6 +50,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.View.Discovery do
           form={@form}
           seeds_text={@seeds_text}
           agents={@mapper_agents}
+          unifi_credential_options={@unifi_credential_options}
           unifi_form={@unifi_form}
           unifi_present={@unifi_present}
           mikrotik={@mikrotik}

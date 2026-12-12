@@ -34,6 +34,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.MapperForms do
 
   def mapper_unifi_form([controller | _]) do
     form = %{
+      "credential_secret_id" => controller.credential_secret_id || "",
       "name" => controller.name || "",
       "base_url" => controller.base_url || "",
       "insecure_skip_verify" => controller.insecure_skip_verify || false
@@ -79,7 +80,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.MapperForms do
       %{
         "name" => "",
         "base_url" => "",
-        "api_key" => "",
+        "credential_secret_id" => "",
         "insecure_skip_verify" => false
       },
       as: :unifi

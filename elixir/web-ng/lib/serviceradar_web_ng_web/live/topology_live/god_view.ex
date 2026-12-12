@@ -48,8 +48,9 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodView do
         })
         |> assign(:topology_layers, %{
           backbone: true,
-          inferred: false,
-          endpoints: false,
+          inferred: true,
+          last_known: false,
+          endpoints: true,
           mtr_paths: true,
           horizon_egress: false
         })

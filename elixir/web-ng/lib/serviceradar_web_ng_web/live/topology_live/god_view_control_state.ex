@@ -65,6 +65,7 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewControlState do
       case layer do
         "backbone" -> :backbone
         "inferred" -> :inferred
+        "last_known" -> :last_known
         "mtr_paths" -> :mtr_paths
         "horizon_egress" -> :horizon_egress
         _ -> :endpoints

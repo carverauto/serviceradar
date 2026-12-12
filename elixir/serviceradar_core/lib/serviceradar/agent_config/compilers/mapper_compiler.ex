@@ -12,8 +12,11 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
   alias ServiceRadar.AgentConfig.Compilers.SNMPCompiler
   alias ServiceRadar.Ash.Page
   alias ServiceRadar.Credentials.NetworkCredentialRule
+  alias ServiceRadar.Credentials.NetworkCredentialRulePreview
   alias ServiceRadar.Credentials.NetworkCredentialSecret
   alias ServiceRadar.Credentials.SecretBroker
+  alias ServiceRadar.Identity.DeviceAliasState
+  alias ServiceRadar.Identity.DeviceLookup
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.NetworkDiscovery.MapperJob
   alias ServiceRadar.NetworkDiscovery.MapperMikrotikController
@@ -49,6 +52,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
       MapperUnifiController,
       MapperMikrotikController,
       Device,
+      DeviceAliasState,
       SNMPProfile,
       NetworkCredentialRule,
       NetworkCredentialSecret
@@ -67,7 +71,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
          {:ok, target_specific} <-
            target_specific_credentials(jobs, partition, agent_id, actor),
          {:ok, mikrotik_controllers} <- load_mikrotik_controllers(jobs, actor),
-         {:ok, unifi_controllers} <- load_unifi_controllers(jobs, actor),
+         {:ok, unifi_controllers} <- load_unifi_controllers(jobs, partition, agent_id, actor),
          {:ok, proxmox_candidate_probe?} <-
            proxmox_candidate_probe_enabled?(partition, agent_id, actor) do
       config = %{
@@ -128,22 +132,108 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
     end
   end
 
-  defp load_unifi_controllers(jobs, actor) do
-    jobs
-    |> Enum.flat_map(fn job ->
-      job.unifi_controllers || []
-    end)
-    |> reduce_compiled(&compile_unifi_controller(&1, actor))
+  defp load_unifi_controllers(jobs, partition, agent_id, actor) do
+    controllers = Enum.flat_map(jobs, &(&1.unifi_controllers || []))
+
+    rules = unifi_rules(controllers, agent_id, actor)
+
+    with {:ok, bindings} <- unifi_rule_bindings(controllers, rules, partition, actor) do
+      reduce_compiled(controllers, &compile_unifi_controller(&1, bindings, actor))
+    end
   end
 
-  defp compile_unifi_controller(controller, actor) do
-    with {:ok, api_key} <-
-           mapper_controller_secret(controller, :api_key, actor, [
-             "api_key",
-             "token",
-             "value",
-             "secret"
-           ]) do
+  defp unifi_rule_bindings(_controllers, [], _partition, _actor), do: {:ok, %{}}
+
+  defp unifi_rule_bindings(controllers, rules, partition, actor) do
+    hosts =
+      for %{credential_secret_id: nil} = controller <- controllers,
+          host when host not in [nil, ""] <- [URI.parse(controller.base_url).host],
+          do: {controller.id, host}
+
+    {ips, names} = hosts |> Enum.map(&elem(&1, 1)) |> split_hosts()
+
+    with {:ok, by_ip} <- DeviceLookup.batch_live_holders(ips, partition, actor),
+         {:ok, by_name} <- DeviceLookup.batch_live_names(names, partition, actor) do
+      bindings =
+        for {controller_id, host} <- hosts,
+            candidates = List.wrap(by_ip[host] || by_name[String.downcase(host)]),
+            {secret_id, _} <- [matching_unifi_rule(rules, candidates)],
+            into: %{},
+            do: {controller_id, secret_id}
+
+      {:ok, bindings}
+    end
+  end
+
+  defp matching_unifi_rule(rules, candidates) do
+    Enum.find(rules, fn {_id, targets} ->
+      Enum.any?(candidates, &MapSet.member?(targets, &1))
+    end)
+  end
+
+  defp unifi_rules(controllers, agent_id, actor) do
+    if is_binary(agent_id) and agent_id != "" and
+         Enum.any?(controllers, &is_nil(&1.credential_secret_id)) do
+      case NetworkCredentialRule.list_enabled_for_scope("unifi", :agent, agent_id, actor: actor) do
+        {:ok, rules} ->
+          rules
+          |> Enum.filter(&(&1.purpose == "mapper_discovery" and &1.auth_method == "api_token"))
+          |> Enum.flat_map(&preview_unifi_rule/1)
+
+        {:error, reason} ->
+          Logger.warning("MapperCompiler: failed to list UniFi rules - #{inspect(reason)}")
+          []
+      end
+    else
+      []
+    end
+  end
+
+  defp preview_unifi_rule(rule) do
+    case NetworkCredentialRulePreview.preview_rule(rule, sample_limit: 0) do
+      {:ok, preview} ->
+        [{rule.secret_id, preview.scoped_device_uids}]
+
+      {:error, reason} ->
+        Logger.warning(
+          "MapperCompiler: failed to preview UniFi rule #{rule.id} - #{inspect(reason)}"
+        )
+
+        []
+    end
+  end
+
+  defp unifi_key(%{credential_secret_id: id} = controller, _, actor) when is_binary(id),
+    do: unifi_secret(controller, id, [:api_token, :opaque], actor, :empty_key)
+
+  defp unifi_key(controller, bindings, actor) do
+    case Map.fetch(bindings, controller.id) do
+      {:ok, id} -> unifi_secret(controller, id, [:api_token], actor, :error)
+      :error -> {:ok, string_or_empty(controller.api_key)}
+    end
+  end
+
+  defp unifi_secret(controller, id, kinds, actor, on_failure) do
+    with {:ok, %{provider: "unifi", credential_kind: kind}} <-
+           NetworkCredentialSecret.get_by_id(id, actor: actor),
+         true <- kind in kinds,
+         {:ok, key} <-
+           resolve_mapper_controller_secret(
+             controller,
+             id,
+             actor,
+             ["api_key", "token", "value", "secret"],
+             on_failure
+           ) do
+      {:ok, key}
+    else
+      {:error, _} = error -> error
+      _ -> {:error, :invalid_unifi_credential}
+    end
+  end
+
+  defp compile_unifi_controller(controller, bindings, actor) do
+    with {:ok, api_key} <- unifi_key(controller, bindings, actor) do
       {:ok,
        %{
          "base_url" => controller.base_url,
@@ -178,7 +268,13 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
     end
   end
 
-  defp resolve_mapper_controller_secret(controller, secret_id, actor, payload_keys) do
+  defp resolve_mapper_controller_secret(
+         controller,
+         secret_id,
+         actor,
+         payload_keys,
+         on_failure \\ :empty_key
+       ) do
     broker_opts =
       [
         actor: actor,
@@ -196,9 +292,9 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
         {:ok, payload_secret_value(payload, payload_keys)}
 
       {:error, reason} ->
-        if CredentialResolver.credential_read_failure?(reason) do
+        if on_failure == :error or CredentialResolver.credential_read_failure?(reason) do
           Logger.error(
-            "MapperCompiler: mapper controller credential read failed for #{secret_id} - #{inspect(reason)}"
+            "MapperCompiler: mapper controller credential resolution failed for #{secret_id} - #{inspect(reason)}"
           )
 
           {:error, {:credential_resolution_failed, reason}}
@@ -391,6 +487,10 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
     end
   end
 
+  defp split_hosts(hosts) do
+    Enum.split_with(hosts, &match?({:ok, _}, :inet.parse_strict_address(to_charlist(&1))))
+  end
+
   # Rules describe monitored devices, not the device hosting the mapper. Include
   # known matching targets so API/LLDP-discovered neighbours get the same scoped
   # credentials as explicitly configured seeds; addresses no rule or device
@@ -398,12 +498,30 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
   defp target_credentials(jobs, partition, agent_id, actor) do
     seeds = Enum.flat_map(jobs, fn job -> Enum.map(job.seeds || [], & &1.seed) end)
 
-    # Only the uid and the address are used below, so neither read loads a
-    # whole device record: a rule's target query can match the inventory.
-    seed_devices =
+    {ips, names} = split_hosts(seeds)
+
+    with {:ok, holders} <- DeviceLookup.batch_live_holders(ips, partition, actor) do
+      devices =
+        names
+        |> additional_targets(MapSet.new(ips), partition, agent_id, actor)
+        |> Enum.concat(Enum.map(holders, fn {ip, uid} -> %{uid: uid, ip: ip} end))
+
+      # One compile is one resolution pass: a brokered credential is audited
+      # once for the pass, not once per target.
+      CredentialResolver.with_bulk_audit(
+        [agent_id: agent_id, partition: partition],
+        fn bulk_audit ->
+          resolve_target_credentials(devices, agent_id, partition, actor, bulk_audit)
+        end
+      )
+    end
+  end
+
+  defp additional_targets(names, seed_ips, partition, agent_id, actor) do
+    named_devices =
       Device
       |> Ash.Query.for_read(:read, %{}, actor: actor)
-      |> Ash.Query.filter(ip in ^seeds or hostname in ^seeds or uid in ^seeds)
+      |> Ash.Query.filter(hostname in ^names or uid in ^names)
       |> Ash.Query.select([:uid, :ip])
       |> Page.stream!()
       |> Enum.map(&%{uid: &1.uid, ip: &1.ip})
@@ -417,19 +535,9 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
       |> Enum.filter(&(&1.purpose in [nil, "", "snmp_monitoring"]))
       |> Enum.flat_map(&credential_rule_devices(&1, actor))
 
-    devices =
-      (seed_devices ++ rule_devices)
-      |> Enum.uniq_by(& &1.uid)
-      |> Enum.reject(&(is_nil(&1.ip) or &1.ip == ""))
-
-    # One compile is one resolution pass: a brokered credential is audited
-    # once for the pass, not once per target.
-    CredentialResolver.with_bulk_audit(
-      [agent_id: agent_id, partition: partition],
-      fn bulk_audit ->
-        resolve_target_credentials(devices, agent_id, partition, actor, bulk_audit)
-      end
-    )
+    (named_devices ++ rule_devices)
+    |> Enum.reject(&(is_nil(&1.ip) or &1.ip == "" or MapSet.member?(seed_ips, &1.ip)))
+    |> Enum.uniq_by(&{&1.uid, &1.ip})
   end
 
   defp resolve_target_credentials(devices, agent_id, partition, actor, bulk_audit) do

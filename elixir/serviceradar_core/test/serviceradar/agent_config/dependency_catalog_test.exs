@@ -10,6 +10,7 @@ defmodule ServiceRadar.AgentConfig.DependencyCatalogTest do
   alias ServiceRadar.AgentConfig.DependencyDispatcher
   alias ServiceRadar.DeclarativeChecks.DeclarativeCheck
   alias ServiceRadar.DeclarativeChecks.DeclarativeCheckCredentialBinding
+  alias ServiceRadar.Identity.DeviceAliasState
   alias ServiceRadar.Infrastructure.Agent
   alias ServiceRadar.Integrations.IntegrationSource
   alias ServiceRadar.Integrations.SyncConfigGenerator
@@ -17,6 +18,7 @@ defmodule ServiceRadar.AgentConfig.DependencyCatalogTest do
   alias ServiceRadar.NetworkDiscovery.MapperJob
   alias ServiceRadar.Plugins.PluginAssignment
   alias ServiceRadar.Plugins.PluginPackage
+  alias ServiceRadar.Repo
   alias ServiceRadar.SNMPProfiles.SNMPProfile
   alias ServiceRadar.SweepJobs.SweepGroup
   alias ServiceRadar.SweepJobs.SweepProfile
@@ -125,6 +127,35 @@ defmodule ServiceRadar.AgentConfig.DependencyCatalogTest do
       assert diagnostics.secrets["api_secret"] == true
       refute inspect(diagnostics) =~ "do-not-log"
       refute inspect(diagnostics) =~ "visible-in-config-but-not-diagnostics"
+    end
+
+    test "a failed mapper job read invalidates only the changed alias partition" do
+      notification = %Notification{
+        resource: DeviceAliasState,
+        action: %{type: :destroy, name: :destroy},
+        data: %DeviceAliasState{
+          partition: "example-partition",
+          alias_type: :ip,
+          alias_value: "192.0.2.52",
+          state: :confirmed,
+          device_id: "sr:" <> Ash.UUID.generate()
+        }
+      }
+
+      previous = Repo.put_dynamic_repo(:unavailable_mapper_repo)
+
+      try do
+        assert {:ok, [_]} =
+                 DependencyDispatcher.dispatch(notification,
+                   config_server: ConfigServer,
+                   diagnostics: Diagnostics
+                 )
+
+        assert_received {:invalidate, :mapper, {:partition, "example-partition", :all_online}}
+        refute_received {:invalidate, :mapper}
+      after
+        Repo.put_dynamic_repo(previous)
+      end
     end
 
     test "dispatcher pushes only the affected assigned agent for IntegrationSource updates" do

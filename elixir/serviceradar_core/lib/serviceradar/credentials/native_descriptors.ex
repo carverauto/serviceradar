@@ -46,9 +46,43 @@ defmodule ServiceRadar.Credentials.NativeDescriptors do
     do: %{
       @s3_compatible_provider => s3_compatible(),
       @snmp_provider => snmp(),
+      "unifi" => unifi(),
       @vulncheck_provider => vulncheck(),
       "alienvault-otx-core" => otx()
     }
+
+  def unifi do
+    %{
+      "provider" => "unifi",
+      "label" => "UniFi Network",
+      "description" => "Network controller API key for mapper discovery.",
+      "plugin_id" => "unifi",
+      "plugin_version" => "native",
+      "supports_rules" => true,
+      "purposes" => ["mapper_discovery"],
+      "scope_types" => ["agent"],
+      "rule_controls" => %{"target_query" => true},
+      "auth_methods" => [
+        %{
+          "id" => "api_token",
+          "label" => "API key",
+          "credential_kind" => "api_token",
+          "fields" => [
+            %{
+              "id" => "api_key",
+              "label" => "API key",
+              "control" => "password",
+              "required" => true,
+              "secret" => true,
+              "public" => false
+            }
+          ],
+          "payload" => %{"format" => "scalar", "field" => "api_key"}
+        }
+      ],
+      "provisioning" => %{"mode" => "credential_only"}
+    }
+  end
 
   @doc "Fetch a native descriptor by provider, if one exists."
   @spec fetch(String.t() | nil) :: {:ok, map()} | :error

@@ -360,6 +360,7 @@ describe("lifecycle_bootstrap_event_methods", () => {
     expect(state.topologyLayers).toEqual({
       backbone: true,
       inferred: true,
+      last_known: false,
       endpoints: false,
       mtr_paths: true,
       horizon_egress: false,
@@ -376,6 +377,7 @@ describe("lifecycle_bootstrap_event_methods", () => {
       topologyLayers: {
         backbone: true,
         inferred: false,
+        last_known: true,
         endpoints: true,
         mtr_paths: true,
         horizon_egress: true,
@@ -391,10 +393,12 @@ describe("lifecycle_bootstrap_event_methods", () => {
 
     ctx.registerLayerEvents()
     handlers["god_view:set_topology_layers"]({layers: {backbone: false, inferred: true, endpoints: false}})
+    handlers["god_view:set_topology_layers"]({layers: {last_known: true}})
 
     expect(state.topologyLayers).toEqual({
       backbone: false,
       inferred: true,
+      last_known: true,
       endpoints: false,
       mtr_paths: true,
       horizon_egress: true,

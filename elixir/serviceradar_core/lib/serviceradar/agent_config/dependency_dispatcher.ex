@@ -52,7 +52,14 @@ defmodule ServiceRadar.AgentConfig.DependencyDispatcher do
     diagnostics = Keyword.get(opts, :diagnostics, DependencyDiagnostics)
     affected_agents = affected_agents(entry, notification)
     config_type = DependencyCatalog.effective_config_type(entry, notification.data)
-    base_diagnostic = build_diagnostic(entry, notification, affected_agents)
+
+    reported_agents =
+      case affected_agents do
+        {:partition, _partition, agents} -> agents
+        agents -> agents
+      end
+
+    base_diagnostic = build_diagnostic(entry, notification, reported_agents)
 
     result =
       case entry.dispatch do
@@ -71,6 +78,7 @@ defmodule ServiceRadar.AgentConfig.DependencyDispatcher do
     diagnostic
   end
 
+  defp invalidate(_config_server, :mapper, []), do: :ok
   defp invalidate(config_server, type, :all_online), do: config_server.invalidate(type)
   defp invalidate(config_server, type, agents), do: config_server.invalidate(type, agents)
 

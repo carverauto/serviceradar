@@ -11,6 +11,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive.CredentialInv
   attr :secrets, :list, required: true
   attr :focused_credential_id, :any, default: nil
   attr :integration_profiles, :map, required: true
+  attr :rule_methods, :map, default: %{}
   attr :usage_by_id, :any, required: true
 
   def credential_inventory_table(assigns) do
@@ -19,7 +20,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive.CredentialInv
       <div>
         <h2 class="text-base font-semibold">Reusable Credentials</h2>
         <p class="mt-1 text-sm text-sr-muted">
-          Shared credential metadata and live consumer links. Secret values are never shown.
+          Expand usage to see assignments. Profiles and jobs can use credentials directly.
         </p>
       </div>
 
@@ -101,6 +102,16 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive.CredentialInv
                     <div class="mt-1 text-xs text-sr-muted">{source_label(secret)}</div>
                   </td>
                   <td data-label="Usage">
+                    <.link
+                      :if={
+                        Map.has_key?(@rule_methods, secret.id) and not control_plane_managed?(secret)
+                      }
+                      id={"new-rule-for-#{secret.id}"}
+                      class="link block mb-1 text-xs"
+                      patch={~p"/settings/networks/credentials/new?credential_id=#{secret.id}"}
+                    >
+                      Create rule
+                    </.link>
                     <.credential_usage_summary
                       id={"credential-usage-#{secret.id}"}
                       usage={usage_for(@usage_by_id, secret.id)}
@@ -421,6 +432,11 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive.CredentialInv
       <% end %>
     </.ui_modal>
     """
+  end
+
+  def unused?(secret, usage_by_id) do
+    not control_plane_managed?(secret) and
+      match?(%Result{status: :available, consumers: [], live_grants: []}, usage_for(usage_by_id, secret.id))
   end
 
   defp usage_for(:unavailable, _secret_id), do: :unavailable
