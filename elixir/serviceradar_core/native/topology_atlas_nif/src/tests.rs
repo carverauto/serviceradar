@@ -672,6 +672,35 @@ fn roaming_client_does_not_bridge_access_points() {
 }
 
 #[test]
+fn roaming_client_with_only_stale_evidence_is_not_attached() {
+    let ap = "sr:ap.example.test";
+    let client = "sr:tablet.example.test";
+    let stale = view_edge(
+        "ATTACHED_TO",
+        "expired-association",
+        (ap, 0, "wireless"),
+        (client, 0, "radio-a"),
+        "endpoint-attachment",
+        false,
+    )
+    .with_stale(true)
+    .with_last_seen("2025-02-01T12:00:00Z");
+    let view = TopologyView::new(
+        vec![canonical_device(ap, ap), canonical_device(client, client)],
+        vec![stale],
+    );
+    let candidate = Builder::new("synthetic-expired-association".into(), 16)
+        .unwrap()
+        .reconcile(SourceGraph::from_view(view).unwrap())
+        .unwrap();
+
+    assert_eq!(candidate.positions.len(), 2);
+    assert!(candidate.positions.iter().all(|p| p.parent_id.is_none()));
+    assert_eq!(candidate.world.relations.len(), 1);
+    assert!(candidate.world.relations[0].stale);
+}
+
+#[test]
 fn physical_forest_wins_over_an_inferred_shortcut() {
     let ids = [
         "sr:router.example.test",

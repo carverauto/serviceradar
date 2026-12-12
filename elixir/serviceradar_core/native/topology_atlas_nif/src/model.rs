@@ -879,8 +879,8 @@ fn validate_parent_tree(
     Ok(())
 }
 
-// A radio can roam between APs. Historical associations remain in detail,
-// but must never join two infrastructure components through a client.
+// Filter before union-find so historical associations cannot join AP components
+// through a roaming radio.
 fn association_candidates(rows: &[RelationRow]) -> Vec<&RelationRow> {
     let mut candidates = Vec::with_capacity(rows.len());
     let mut radios = HashMap::new();
@@ -892,12 +892,15 @@ fn association_candidates(rows: &[RelationRow]) -> Vec<&RelationRow> {
             candidates.push(row);
             continue;
         }
+        if row.stale {
+            continue;
+        }
         let key = (&row.target_id, &row.target_if_name);
         let seen = row
             .last_seen
             .as_deref()
             .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok());
-        let priority = (!row.stale, seen, std::cmp::Reverse(&row.relation_id));
+        let priority = (seen, std::cmp::Reverse(&row.relation_id));
         let best = radios.entry(key).or_insert((priority, row));
         if priority > best.0 {
             *best = (priority, row);
@@ -908,7 +911,7 @@ fn association_candidates(rows: &[RelationRow]) -> Vec<&RelationRow> {
 }
 
 // Select a trusted spanning forest before ELK, using stable identities to
-// break equal-trust ties. Observation refreshes must not change the tree.
+// break equal-trust ties among eligible relations.
 // Cross-links stay in WorldState; only the parent forest is reduced, so tile
 // zoom never authors new network bindings.
 fn layout_forest(rows: &[RelationRow]) -> Vec<Relation> {

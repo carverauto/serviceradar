@@ -112,7 +112,7 @@ God-View SHALL support an invented topology of 1,000,000 devices and at least 2,
 
 Fresh world placement SHALL reuse the existing pinned ELK radial engine through bounded hierarchy batches of at most 512 nodes, with validated subtree envelopes composed into persisted coordinates before tile generation. Tiles SHALL NOT run independent layout passes. The layout worker SHALL retain the prior accepted publication when ELK execution or geometry validation fails. An incompatible placement algorithm SHALL trigger a staged new layout version on reconciliation and SHALL NOT relabel old Morton coordinates as ELK output.
 
-Initial placement SHALL use authoritative sites when available, otherwise stable transport components, then infrastructure and attachment groups. Stable identifiers SHALL break ties independently of input row order and observation timestamps. Label, telemetry and interface-metadata changes SHALL NOT alone trigger a relayout. Deleted slots SHALL NOT cause surviving positions to be renumbered within an unchanged parent tree.
+Initial placement SHALL use authoritative sites when available, otherwise stable transport components, then infrastructure and attachment groups. After [wireless association selection](../../../../../docs/docs/network-topology.md#serving-model), stable identifiers SHALL break placement ties independently of input row order and observation timestamps. Label, telemetry and interface-metadata changes SHALL NOT alone trigger a relayout. Deleted slots SHALL NOT cause surviving positions to be renumbered within an unchanged parent tree.
 
 #### Scenario: Parent changes rebuild the drawing atomically
 - **GIVEN** an accepted layout whose persisted parent bindings differ from the current trusted forest
