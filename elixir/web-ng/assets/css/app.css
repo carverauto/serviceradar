@@ -8547,6 +8547,11 @@ table:has(.sr-ui-dropdown) td:has(.sr-ui-dropdown) {
   }
 }
 
+/* Anchor both creation menus to the full button group, including on mobile. */
+.sr-credential-creation > .sr-ui-dropdown {
+  position: static;
+}
+
 /* The settings rail can leave a narrow content area even on a desktop. */
 .sr-credential-list {
   container-type: inline-size;

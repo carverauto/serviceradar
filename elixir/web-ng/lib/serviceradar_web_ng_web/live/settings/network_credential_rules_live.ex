@@ -432,7 +432,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
                 credential rule.
               </p>
             </div>
-            <div class="flex flex-wrap gap-2">
+            <div class="sr-credential-creation relative flex flex-wrap gap-2">
               <.ui_dropdown align="end" menu_class="w-60 max-w-60 max-h-[45dvh] overflow-y-auto">
                 <:trigger>
                   <.ui_button type="button" size="sm" variant="ghost">New Credential</.ui_button>
