@@ -18,11 +18,15 @@ source names from the identity. Do not accept arbitrary Secret keys, paths or
 additional fields. Certificate issuance and successor enrollment stay external.
 */}}
 {{- define "serviceradar.addonCertificates" -}}
-{{- $auth := default dict (get (default dict .Values.nats) "certificateAuthorization") -}}
+{{- $nats := default dict .Values.nats -}}
+{{- $auth := default dict (get $nats "certificateAuthorization") -}}
 {{- $entries := list -}}
 {{- if hasKey $auth "addonCertificates" -}}{{- $entries = $auth.addonCertificates -}}{{- end -}}
 {{- if not (kindIs "slice" $entries) -}}
   {{- fail "nats.certificateAuthorization.addonCertificates must be a list" -}}
+{{- end -}}
+{{- if and $entries (hasKey $nats "enabled") (not $nats.enabled) -}}
+  {{- fail "addonCertificates requires nats.enabled" -}}
 {{- end -}}
 {{- if and $entries (ne (include "serviceradar.natsCertificateAuthorizationEnabled" .) "true") -}}
   {{- fail "addonCertificates requires nats.certificateAuthorization.enabled" -}}
