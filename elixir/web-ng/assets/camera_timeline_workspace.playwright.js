@@ -40,6 +40,7 @@ test.beforeAll(async () => {
   bundle = await readFile(fixturePath("CAMERA_TIMELINE_BUNDLE"))
   component = await readFile(fixturePath("CAMERA_TIMELINE_COMPONENT"), "utf8")
   styles = await readFile(fixturePath("CAMERA_TIMELINE_STYLES"))
+  const shellLogo = await readFile(fixturePath("CAMERA_SHELL_LOGO"))
   const logo = await readFile(fixturePath("CAMERA_TIMELINE_LOGO"))
 
   server = createServer((req, res) => {
@@ -53,6 +54,7 @@ test.beforeAll(async () => {
     }
     if (req.url === "/workspace.js") return send(res, bundle, "text/javascript")
     if (req.url === "/app.css") return send(res, styles, "text/css")
+    if (req.url === "/images/logo-animated.svg") return send(res, shellLogo, "image/svg+xml")
     if (req.url === "/images/vantage-mark.png") return send(res, logo, "image/png")
 
     const path = new URL(req.url, "http://example.test").pathname
@@ -152,17 +154,22 @@ test("3-pane workspace renders cleanly across viewports, plays HLS with transpor
   await page.screenshot({path: testInfo.outputPath("timeline-workspace-desktop.png"), fullPage: true})
 
   await expect(page.locator("#camera-recordings-evidence")).toContainText("Secured by Integrity")
-  await expect(page.locator("#camera-switcher-list [data-role='recording-receipt']")).toHaveCount(1)
-  await expect(page.locator("#camera-timeline-receipt-track span")).toHaveCount(3)
+  await expect(page.locator("#camera-switcher-list [data-role='recording-receipt']")).toContainText("Latest available block secured")
 
-  // Reproduce the sticky shell over an isolated content pane.
-  await page.evaluate(() => {
-    document.getElementById("camera-recordings").style.isolation = "isolate"
-    const nav = document.createElement("nav")
-    nav.id = "test-topbar"
-    nav.style.cssText = "position:fixed;inset:0 0 auto;height:64px;z-index:1000;background:#162127"
-    document.body.append(nav)
+  // The last block spans a closed gap at 46:00–46:20 and an open one from 50:00.
+  const marks = await page.locator("#camera-timeline-receipt-track").evaluate(track => {
+    const {bottom, height} = track.getBoundingClientRect()
+    const bands = Array.from(track.children, node => node.getBoundingClientRect())
+    return [46 * 60 + 10, 47 * 60, 55 * 60].map(seconds => {
+      const y = bottom - height * seconds / 3600
+      return bands.some(band => band.top <= y && y < band.bottom)
+    })
   })
+  expect(marks).toEqual([false, true, false])
+
+  const topbar = page.locator("#ops-topbar")
+  await expect(topbar).toBeVisible()
+  await expect(topbar).toHaveCSS("position", "sticky")
   // Open Manage/Holds slide-over drawer, verify contents, capture screenshot, then close
   await expect(page.locator("#camera-timeline-manage-drawer")).toHaveCount(0)
   await page.locator("#camera-timeline-manage-drawer-toggle").click()
@@ -185,10 +192,10 @@ test("3-pane workspace renders cleanly across viewports, plays HLS with transpor
   await page.locator("#camera-timeline-manage-drawer-toggle").click()
   await page.keyboard.press("Escape")
   await expect(page.locator("#camera-timeline-manage-drawer")).toHaveCount(0)
-  await page.evaluate(() => document.getElementById("test-topbar").remove())
 
   // Mobile viewport responsiveness check + screenshot
   await page.setViewportSize({width: 390, height: 900})
+  await expect(topbar).toBeVisible()
   await expect(page.locator("#camera-switcher-mobile-toggle")).toBeVisible()
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
   await page.screenshot({path: testInfo.outputPath("timeline-workspace-mobile.png"), fullPage: true})

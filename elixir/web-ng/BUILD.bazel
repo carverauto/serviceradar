@@ -96,6 +96,11 @@ write_source_files(
 exports_files(["config/config.exs"])
 
 copy_to_bin(
+    name = "camera_shell_logo",
+    srcs = ["priv/static/images/logo-animated.svg"],
+)
+
+copy_to_bin(
     name = "camera_timeline_logo",
     srcs = ["priv/static/images/vantage-mark.png"],
 )
