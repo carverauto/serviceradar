@@ -17,7 +17,6 @@
 package mapper
 
 import (
-	"fmt"
 	"strings"
 	"time"
 )
@@ -28,96 +27,60 @@ func (e *DiscoveryEngine) publishTopologyLinks(job *DiscoveryJob, links []*Topol
 		return
 	}
 
-	job.mu.Lock()
-	job.Results.TopologyLinks = append(job.Results.TopologyLinks, links...)
-	job.mu.Unlock()
-
-	// Publish links
-	if e.publisher != nil {
-		for _, link := range links {
-			if link.Metadata == nil {
-				link.Metadata = make(map[string]string)
-			}
-			applySourceAdapterVersion(link)
-			applyTopologyEvidenceClass(link)
-			resolveLocalInterfaceName(job, link)
-			attachTopologyObservationV2(link)
-			NormalizeTopologyLinkNeighborIdentity(link)
-			link.Metadata["discovery_id"] = job.ID
-			link.Metadata["discovery_time"] = time.Now().Format(time.RFC3339)
-			applyJobOptionsMetadata(job, link.Metadata)
-			if strings.EqualFold(strings.TrimSpace(link.Metadata["candidate_only"]), "true") {
-				continue
-			}
-			if err := e.publisher.PublishTopologyLink(job.ctx, link); err != nil {
-				e.logger.Error().Str("job_id", job.ID).Str("protocol", protocol).
-					Str("target", target).Int32("if_index", link.LocalIfIndex).
-					Err(err).Msg("Failed to publish link")
-			}
-		}
-	}
-}
-
-// resolveLocalInterfaceName fills link.LocalIfName from the owning device's
-// discovered interface table when a topology source provides only a local
-// ifIndex. Without this, core's interface_id/3 falls back to
-// keying the local endpoint as "<device_id>/ifindex:N", which duplicates the
-// named "<device_id>/<port-name>" Interface vertex that the SNMP interface scan
-// creates for the same physical port. Resolving the name at the source keeps one
-// vertex per port. No-op when a name is already present, the ifindex is unknown
-// (<= 0), or no matching interface was discovered.
-func resolveLocalInterfaceName(job *DiscoveryJob, link *TopologyLink) {
-	if job == nil || link == nil {
-		return
-	}
-
-	if strings.TrimSpace(link.LocalIfName) != "" || link.LocalIfIndex <= 0 {
-		return
-	}
-
-	job.mu.RLock()
-	defer job.mu.RUnlock()
-
-	if job.Results == nil {
-		return
-	}
-
-	for _, iface := range job.Results.Interfaces {
-		if iface == nil || iface.IfIndex != link.LocalIfIndex || !sameInterfaceOwner(link, iface) {
+	prepared := make([]*TopologyLink, 0, len(links))
+	for _, link := range links {
+		if link == nil {
 			continue
 		}
-
-		// Mirror discovery_snmp.go's interface naming precedence EXACTLY
-		// (IfName -> IfDescr -> "Interface-<ifindex>", never IfAlias) so the
-		// resolved link name equals the id the interface-table scan keys the
-		// vertex by. Diverging here (e.g. falling back to IfAlias) would resolve
-		// to a different label than the scan's vertex and re-introduce a phantom.
-		name := strings.TrimSpace(iface.IfName)
-		if name == "" {
-			name = strings.TrimSpace(iface.IfDescr)
+		if link.Metadata == nil {
+			link.Metadata = make(map[string]string)
 		}
+		applySourceAdapterVersion(link)
+		applyTopologyEvidenceClass(link)
+		resolveLocalInterfaceName(job, link)
+		NormalizeTopologyLinkNeighborIdentity(link)
+		applyJobOptionsMetadata(job, link.Metadata)
+		link.Metadata["discovery_id"] = job.ID
+		link.Metadata["discovery_time"] = time.Now().Format(time.RFC3339)
+		attachTopologyObservationV2(link)
+		prepared = append(prepared, link)
+	}
 
-		if name == "" {
-			name = fmt.Sprintf("Interface-%d", iface.IfIndex)
-		}
-
-		link.LocalIfName = name
-
+	job.mu.Lock()
+	job.Results.TopologyLinks = append(job.Results.TopologyLinks, prepared...)
+	job.mu.Unlock()
+	if e.publisher == nil {
 		return
+	}
+	for _, link := range prepared {
+		if strings.EqualFold(strings.TrimSpace(link.Metadata["candidate_only"]), "true") {
+			continue
+		}
+		// A publisher may normalize its argument again while a recursive
+		// round is reading the completed observation.
+		published := *link
+		if err := e.publisher.PublishTopologyLink(job.ctx, &published); err != nil {
+			e.logger.Error().Str("job_id", job.ID).Str("protocol", protocol).
+				Str("target", target).Int32("if_index", link.LocalIfIndex).
+				Err(err).Msg("Failed to publish link")
+		}
 	}
 }
 
-// ifIndex is local to an SNMP agent. Both device IDs must agree when present.
-// If either ID is missing, require a matching nonempty device IP.
-func sameInterfaceOwner(link *TopologyLink, iface *DiscoveredInterface) bool {
-	id := strings.TrimSpace(link.LocalDeviceID)
-	owner := strings.TrimSpace(iface.DeviceID)
-	if id != "" && owner != "" {
-		return id == owner
+func resolveLocalInterfaceName(job *DiscoveryJob, link *TopologyLink) {
+	if job == nil || link == nil || link.LocalIfIndex <= 0 || strings.TrimSpace(link.LocalIfName) != "" {
+		return
 	}
-
-	ip := strings.TrimSpace(link.LocalDeviceIP)
-	return ip != "" && ip == strings.TrimSpace(iface.DeviceIP)
+	job.mu.Lock()
+	if job.Results != nil && job.portNames == nil {
+		names := indexPortNames(job.Results)
+		job.portNames = &names
+	}
+	names := job.portNames
+	job.mu.Unlock()
+	if names != nil {
+		names.resolve(link)
+	}
 }
 
 func applySourceAdapterVersion(link *TopologyLink) {

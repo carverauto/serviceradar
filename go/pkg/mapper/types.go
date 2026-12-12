@@ -152,6 +152,7 @@ type DiscoveryJob struct {
 	uniFiSiteCache           map[string][]UniFiSite         // Key: baseURL, Value: list of sites
 	deviceMap                map[string]*DeviceInterfaceMap // DeviceID -> DeviceInterfaceMap
 	interfaceMap             map[string]*DiscoveredInterface
+	portNames                *portNames // Immutable until the next interface update.
 	observedNeighborIPsByMAC map[string]map[string]observedNeighborIPState
 	observedJoinContexts     map[string]*observedJoinContext // Key: targetIP; inputs for the end-of-stage join reconcile
 	identityReconciled       bool
@@ -328,6 +329,7 @@ type InterfaceMetric struct {
 
 // DiscoveredInterface represents a discovered network interface.
 type DiscoveredInterface struct {
+	nameRank         portNameRank
 	DeviceIP         string
 	DeviceID         string
 	IfIndex          int32
