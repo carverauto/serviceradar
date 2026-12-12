@@ -25,9 +25,9 @@ defmodule ServiceRadar.AgentConfig.ConfigServer do
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.AgentConfig.Compiler
   alias ServiceRadar.AgentConfig.ConfigCache
-  alias ServiceRadar.AgentConfig.DependencyResolvers
   alias ServiceRadar.AgentConfig.ConfigInstance
   alias ServiceRadar.AgentConfig.ConfigInvalidator
+  alias ServiceRadar.AgentConfig.DependencyResolvers
   alias ServiceRadar.Edge.AgentCommandBus
 
   require Logger

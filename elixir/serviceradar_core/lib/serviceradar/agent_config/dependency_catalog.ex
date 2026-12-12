@@ -380,9 +380,9 @@ defmodule ServiceRadar.AgentConfig.DependencyCatalog do
 
     current = if type == :destroy, do: nil, else: notice.data
 
-    if mapper_alias(previous) != mapper_alias(current),
-      do: for_resource(DeviceAliasState),
-      else: []
+    if mapper_alias(previous) == mapper_alias(current),
+      do: [],
+      else: for_resource(DeviceAliasState)
   end
 
   def for_notification(%Notification{resource: resource, action: action}) do
