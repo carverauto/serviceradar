@@ -17,6 +17,7 @@
 package mapper
 
 import (
+	"context"
 	"fmt"
 	"time"
 
@@ -25,24 +26,14 @@ import (
 
 func (e *DiscoveryEngine) querySysInfoWithTimeout(
 	client *gosnmp.GoSNMP, job *DiscoveryJob, target string, timeout time.Duration) (*DiscoveredDevice, error) {
-	done := make(chan struct {
-		device *DiscoveredDevice
-		err    error
-	}, 1)
-
-	go func() {
-		device, err := e.querySysInfo(client, target, job)
-
-		done <- struct {
-			device *DiscoveredDevice
-			err    error
-		}{device, err}
-	}()
-
-	select {
-	case result := <-done:
-		return result.device, result.err
-	case <-time.After(timeout):
+	parent := client.Context
+	ctx, cancel := context.WithTimeout(parent, timeout)
+	defer cancel()
+	client.Context = ctx
+	device, err := e.querySysInfo(client, target, job)
+	client.Context = parent
+	if ctx.Err() != nil {
 		return nil, fmt.Errorf("%w for %s", ErrSNMPQueryTimeout, target)
 	}
+	return device, err
 }

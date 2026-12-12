@@ -49,7 +49,9 @@ func (e *DiscoveryEngine) handleUniFiDiscoveryPhase(
 	}
 
 	job.mu.Lock()
-	job.Status.Progress = progressInitial / 3
+	if job.Status.Status == DiscoveryStatusRunning {
+		job.Status.Progress = progressInitial / 3
+	}
 	job.mu.Unlock()
 
 	e.logger.Info().Str("job_id", job.ID).Int("initial_seeds_count", len(initialSeeds)).
@@ -58,7 +60,7 @@ func (e *DiscoveryEngine) handleUniFiDiscoveryPhase(
 	devicesFound := 0
 	interfacesFound := 0
 
-	if e.checkPhaseJobCancellation(job, "", "UniFi discovery") {
+	if e.checkPhaseJobCancellation(job, "UniFi discovery") {
 		return nil
 	}
 

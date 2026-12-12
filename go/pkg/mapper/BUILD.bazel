@@ -87,6 +87,7 @@ go_library(
 go_test(
     name = "mapper_test",
     srcs = [
+        "discovery_lifecycle_test.go",
         "discovery_recursive_enrichment_test.go",
         "discovery_recursive_targets_test.go",
         "discovery_test.go",
