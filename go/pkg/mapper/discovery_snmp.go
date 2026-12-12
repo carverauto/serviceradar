@@ -72,16 +72,24 @@ func (e *DiscoveryEngine) setupAndExecuteSNMPPolling(
 	baseSNMPProgress := progressInitial / 3
 	rangeSNMPProgress := progressScanning - baseSNMPProgress
 
-	go e.trackJobProgress(job, resultChanSNMP, totalSNMPTargets, baseSNMPProgress, rangeSNMPProgress)
-
 	job.mu.Lock()
-	job.Status.Progress = baseSNMPProgress
+	if job.Status.Status == DiscoveryStatusRunning {
+		job.Status.Progress = baseSNMPProgress
+	}
 	job.mu.Unlock()
+
+	progressDone := make(chan struct{})
+	go func() {
+		defer close(progressDone)
+		e.trackJobProgress(job, resultChanSNMP, totalSNMPTargets, baseSNMPProgress, rangeSNMPProgress)
+	}()
 
 	e.logger.Debug().Str("job_id", job.ID).Strs("scan_queue", job.scanQueue).Msg("Scan queue for SNMP")
 
 	// Execute SNMP polling
-	return e.executeSNMPPolling(job, targetChanSNMP, resultChanSNMP, &wgSNMP)
+	ok := e.executeSNMPPolling(job, targetChanSNMP, resultChanSNMP, &wgSNMP)
+	<-progressDone
+	return ok
 }
 
 // executeSNMPPolling executes the SNMP polling phase
@@ -129,6 +137,11 @@ func (e *DiscoveryEngine) trackJobProgress(
 		}
 
 		job.mu.Lock()
+
+		if job.Status.Status != DiscoveryStatusRunning {
+			job.mu.Unlock()
+			return
+		}
 
 		currentProgress := baseProgress
 
