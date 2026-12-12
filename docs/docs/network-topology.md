@@ -301,6 +301,12 @@ When enabled, the Internet Egress / Horizon layer renders direct
 `router -> egress interface -> upstream ASN` (`EGRESSES_TO`) connections, with
 one edge per `(interface, upstream ASN)`.
 
+When Atlas places new external nodes linked to a single internal gateway, it
+prefers a nearby cell outside the LAN component where each new link from that
+gateway clears the internal device positions. Atlas uses its usual disjoint
+external placement when no nearby cell qualifies or when the layer links to
+multiple internal gateways. Existing external nodes keep their positions.
+
 Per egress interface, `EgressStitch` selects the primary upstream
 (`topo.egress_primary: true`) using the first source that applies:
 

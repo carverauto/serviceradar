@@ -640,6 +640,58 @@ fn reconcile_layer_clears_the_offset_root_of_an_asymmetric_tree() {
     );
 }
 
+#[test]
+fn reconcile_layer_keeps_the_disjoint_allocator_for_blocked_or_shared_egress() {
+    use serviceradar_topology_atlas::{Position, reconcile_layer};
+
+    let node = |id: &str, x, y| {
+        let component = Cell::new(1, x, y).unwrap();
+        let (left, top) = component.origin();
+        Position {
+            id: id.into(),
+            label: id.into(),
+            x: left + component.width() / 2,
+            y: top + component.width() / 2,
+            min_zoom: 0,
+            parent_id: None,
+            component_id: id.into(),
+            component,
+            placement_depth: 4,
+        }
+    };
+    let gateway = node(GATEWAY, 0, 0);
+    let other = node("sr:secondary.example.test", 1, 0);
+    let bottom = node("sr:access.example.test", 0, 1);
+    let shared = [relation(GATEWAY, UPSTREAM), relation(&other.id, UPSTREAM)];
+    let blocked = [relation(GATEWAY, UPSTREAM)];
+    // The other two world quadrants touching the corner gateway cover its external
+    // ring. In the shared case the bottom quadrant is free, so a shortcut exists
+    // for a single gateway and would be observable if incorrectly applied.
+    let shared_base = [gateway.clone(), other.clone()];
+    let blocked_base = [gateway, other, bottom];
+    for (base, links) in [
+        (&shared_base[..], &shared[..]),
+        (&blocked_base[..], &blocked[..]),
+    ] {
+        let place = |links: &[Relation]| {
+            reconcile_layer(base, vec![device(UPSTREAM, 0)], links, &[])
+                .unwrap()
+                .remove(0)
+        };
+        let legacy = place(&[]);
+        let actual = place(links);
+        assert_eq!(actual.component, legacy.component);
+        assert_eq!((actual.x, actual.y), (legacy.x, legacy.y));
+        for occupied in base {
+            let depth = occupied.component.z.min(actual.component.z);
+            assert_ne!(
+                occupied.component.ancestor(depth),
+                actual.component.ancestor(depth)
+            );
+        }
+    }
+}
+
 fn assert_clear_egress(ids: &[&str], links: &[Relation], direct: usize) {
     use serviceradar_topology_atlas::{Position, reconcile_layer};
     let component = Cell::new(1, 0, 0).unwrap();
