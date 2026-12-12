@@ -256,10 +256,22 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.Data do
   the form never clears a credential the viewer was not shown.
   """
   def mapper_snmp_credential_options(scope, current_id \\ nil) do
+    NetworkCredentialSecret
+    |> Ash.Query.for_read(:read, %{}, scope: scope)
+    |> Ash.Query.filter(credential_kind == :snmp or provider == "snmp")
+    |> credential_options(scope, current_id)
+  end
+
+  def mapper_unifi_credential_options(scope, current_id) do
+    NetworkCredentialSecret
+    |> Ash.Query.for_read(:read, %{}, scope: scope)
+    |> Ash.Query.filter(provider == "unifi" and credential_kind == :api_token)
+    |> credential_options(scope, current_id)
+  end
+
+  defp credential_options(query, scope, current_id) do
     secrets =
-      NetworkCredentialSecret
-      |> Ash.Query.for_read(:read, %{}, scope: scope)
-      |> Ash.Query.filter(credential_kind == :snmp or provider == "snmp")
+      query
       |> Ash.Query.sort(name: :asc)
       |> Ash.read(scope: scope)
       |> case do
@@ -268,7 +280,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.Data do
       end
 
     options = Enum.map(secrets, &{&1.name, to_string(&1.id)})
-    current_id = current_id && to_string(current_id)
+    current_id = if current_id not in [nil, ""], do: to_string(current_id)
 
     if is_nil(current_id) or Enum.any?(options, fn {_label, id} -> id == current_id end) do
       options

@@ -40,6 +40,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
        socket
        |> assign(:page_title, "Credentials and Rules")
        |> assign(:current_path, @current_path)
+       |> assign(:inventory_query, "")
+       |> assign(:unused_only, false)
        |> assign(:rules, [])
        |> assign(:secrets, [])
        |> assign(:focused_credential_id, nil)
@@ -105,10 +107,27 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
   def handle_info(_msg, socket), do: {:noreply, socket}
 
   @impl true
+  def handle_event("filter_inventory", %{"query" => query} = params, socket) do
+    {:noreply, assign(socket, inventory_query: query, unused_only: params["unused"] == "true")}
+  end
+
+  def handle_event("clear_inventory", _, socket) do
+    {:noreply, assign(socket, inventory_query: "", unused_only: false)}
+  end
+
   def handle_event("save_rule", %{"credential_rule" => params}, socket) do
     case normalize_rule_params(params, socket.assigns.integration_profiles) do
       {:ok, attrs} ->
-        save_rule(socket, attrs)
+        descriptor = credential_method(socket.assigns.integration_profiles, attrs.provider, attrs.auth_method)
+        secret = Enum.find(socket.assigns.secrets, &(&1.id == attrs.secret_id))
+
+        if secret &&
+             (secret_matches_rule?(secret, attrs.provider, descriptor) or
+                current_binding?(socket.assigns.editing_rule, attrs.provider, attrs.auth_method, attrs.secret_id)) do
+          save_rule(socket, attrs)
+        else
+          {:noreply, put_flash(socket, :error, "Choose a credential matching the provider and authentication method.")}
+        end
 
       {:error, message} ->
         {:noreply,
@@ -120,7 +139,22 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
 
   def handle_event("change_rule", %{"credential_rule" => params}, socket) do
     normalized = normalize_rule_form_params(params, socket.assigns.integration_profiles)
-    {:noreply, assign(socket, :rule_form, rule_form(normalized))}
+
+    compatible =
+      secret_options_for(
+        socket.assigns.secrets,
+        normalized["provider"],
+        normalized["auth_method"],
+        socket.assigns.editing_rule,
+        socket.assigns.integration_profiles
+      )
+
+    params =
+      if Enum.any?(compatible, fn {_label, id} -> id == normalized["secret_id"] end),
+        do: normalized,
+        else: Map.put(normalized, "secret_id", "")
+
+    {:noreply, assign(socket, :rule_form, rule_form(params))}
   end
 
   def handle_event("disable_rule", %{"id" => id}, socket) do
@@ -401,8 +435,35 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
     end
   end
 
+  defp inventory_matches?(values, query) do
+    Enum.any?(values, fn value -> value |> to_string() |> String.downcase() |> String.contains?(query) end)
+  end
+
   @impl true
   def render(assigns) do
+    query = assigns.inventory_query |> String.trim() |> String.downcase()
+    unused = Enum.filter(assigns.secrets, &CredentialInventoryComponents.unused?(&1, assigns.credential_usage_by_id))
+
+    credentials =
+      for secret <- if(assigns.unused_only, do: unused, else: assigns.secrets),
+          inventory_matches?(
+            [
+              secret.name,
+              secret.provider,
+              secret.username,
+              get_in(assigns.integration_profiles, [secret.provider, "label"])
+            ],
+            query
+          ),
+          do: secret
+
+    rules =
+      for rule <- assigns.rules,
+          inventory_matches?([rule.name, rule.provider, format_scope(rule), assigns.secret_names[rule.secret_id]], query),
+          do: rule
+
+    assigns = assign(assigns, results: credentials, matching_rules: rules, unused_count: length(unused))
+
     assigns =
       assigns
       |> assign(:provider_options, provider_options(assigns.integration_profiles))
@@ -421,18 +482,15 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
         palette={@settings_palette}
         stats={@settings_stats}
       >
-        <section class="space-y-4">
-          <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <section class="min-w-0 space-y-4 [overflow-wrap:anywhere]">
+          <div class="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h1 class="text-xl font-semibold">Credentials and Rules</h1>
               <p class="mt-1 text-sm text-sr-muted">
-                Reusable credentials hold encrypted authentication material. Credential rules
-                decide where that material may be applied. Profiles such as SNMP can reference a
-                reusable credential directly, so a credential may be in use even when it has no
-                credential rule.
+                Each rule connects one credential to a set of targets.
               </p>
             </div>
-            <div class="sr-credential-creation relative flex flex-wrap gap-2">
+            <div class="sr-credential-creation relative flex flex-wrap gap-2 ml-auto justify-end">
               <.ui_dropdown align="end" menu_class="w-60 max-w-60 max-h-[45dvh] overflow-y-auto">
                 <:trigger>
                   <.ui_button type="button" size="sm" variant="ghost">New Credential</.ui_button>
@@ -473,159 +531,211 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
             </div>
           </div>
 
+          <form
+            id="credential-filter"
+            phx-change="filter_inventory"
+            phx-submit="filter_inventory"
+            class="flex flex-wrap items-center gap-3 text-sm"
+          >
+            <input
+              type="search"
+              name="query"
+              value={@inventory_query}
+              phx-debounce="200"
+              class="input input-sm min-w-0 max-w-full flex-1 basis-60"
+              aria-label="Search credentials and rules"
+              placeholder="Search credentials and rules"
+            />
+            <label class="flex items-center gap-2">
+              <input
+                type="checkbox"
+                name="unused"
+                value="true"
+                class="checkbox checkbox-sm"
+                checked={@unused_only}
+                disabled={@credential_usage_by_id == :unavailable}
+              />
+              No consumers ({if @credential_usage_by_id == :unavailable,
+                do: "unknown",
+                else: @unused_count})
+            </label>
+            <button
+              :if={@unused_only or @inventory_query != ""}
+              type="button"
+              class="link"
+              phx-click="clear_inventory"
+            >Reset</button>
+            <a :if={!@unused_only} href="#credential-rules" class="link">Rules ({length(
+              @matching_rules
+            )})</a>
+          </form>
+          <p :if={@unused_only} class="text-sm text-sr-muted">
+            Review these credentials before deletion. ServiceRadar checks assignments and active grants again when you delete.
+          </p>
           <CredentialInventoryComponents.credential_inventory_table
+            rule_methods={rule_methods(@secrets, @integration_profiles)}
             loading?={@loading?}
-            secrets={@secrets}
+            secrets={@results}
             focused_credential_id={@focused_credential_id}
             integration_profiles={@integration_profiles}
             usage_by_id={@credential_usage_by_id}
           />
 
-          <div id="credential-rules" class="space-y-1 pt-2 scroll-mt-24">
-            <h2 class="text-base font-semibold">Credential Rules</h2>
-            <p class="text-sm text-sr-muted">
-              Scoped rules bind a reusable credential to eligible targets and consumers.
-            </p>
-          </div>
+          <div :if={!@unused_only}>
+            <div id="credential-rules" class="space-y-1 pt-2 scroll-mt-24">
+              <h2 class="text-base font-semibold">Credential Rules</h2>
+              <p class="text-sm text-sr-muted">
+                Scoped rules bind a reusable credential to eligible targets and consumers.
+              </p>
+            </div>
 
-          <div class="rounded-lg border border-sr-line bg-sr-surface">
-            <div class="sr-credential-list">
-              <table class={ui_table_class(size: "sm", fixed: true)}>
-                <thead>
-                  <tr>
-                    <th>Rule</th>
-                    <th>Scope</th>
-                    <th>Runtime</th>
-                    <th class="text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr :if={@loading?}>
-                    <td colspan="4" class="py-8 text-center text-sm text-sr-muted">
-                      Loading credential rules.
-                    </td>
-                  </tr>
-                  <tr :if={!@loading? and @rules == []}>
-                    <td colspan="4" class="py-8 text-center text-sm text-sr-muted">
-                      No credential rules found.
-                    </td>
-                  </tr>
-                  <%= for rule <- @rules do %>
+            <div class="rounded-lg border border-sr-line bg-sr-surface">
+              <div class="sr-credential-list">
+                <table class={ui_table_class(size: "sm", fixed: true)}>
+                  <thead>
                     <tr>
-                      <td>
-                        <div class="font-medium">{rule.name}</div>
-                        <div class="text-xs text-sr-muted">
-                          {rule.provider} · {format_purposes(rule)}
-                        </div>
-                        <div class="mt-1 text-xs">
-                          Credential · {Map.get(@secret_names, rule.secret_id, "Unknown")}
-                        </div>
+                      <th>Rule</th>
+                      <th>Scope</th>
+                      <th>Runtime</th>
+                      <th class="text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr :if={@loading?}>
+                      <td colspan="4" class="py-8 text-center text-sm text-sr-muted">
+                        Loading credential rules.
                       </td>
-                      <td data-label="Scope">
-                        {format_scope(rule)}
-                        <div class="text-xs text-sr-muted">Priority {rule.priority}</div>
-                        <span class={[
-                          "badge badge-sm",
-                          if(rule.enabled, do: "badge-success", else: "badge-ghost")
-                        ]}>
-                          {if rule.enabled, do: "Enabled", else: "Disabled"}
-                        </span>
+                    </tr>
+                    <tr :if={!@loading? and @matching_rules == []}>
+                      <td colspan="4" class="py-8 text-center text-sm text-sr-muted">
+                        No credential rules found.
                       </td>
-                      <td data-label="Runtime">
-                        <span class={[
-                          "inline-flex rounded-full px-2 py-0.5 text-xs font-semibold",
-                          runtime_badge_class(rule, @integration_profiles, @integration_schedules)
-                        ]}>
-                          {runtime_label(rule, @integration_profiles, @integration_schedules)}
-                        </span>
-                        <div class="mt-1 text-xs text-sr-muted">
-                          <span class="sr-only">Last activity</span>
-                          <.runtime_status
-                            rule={rule}
-                            profiles={@integration_profiles}
-                            schedules={@integration_schedules}
+                    </tr>
+                    <%= for rule <- @matching_rules do %>
+                      <tr>
+                        <td>
+                          <div class="font-medium">{rule.name}</div>
+                          <div class="text-xs text-sr-muted">
+                            {rule.provider} · {format_purposes(rule)}
+                          </div>
+                          <div class="mt-1 text-xs">
+                            Credential ·
+                            <.link
+                              class="link"
+                              navigate={
+                                ~p"/settings/networks/credentials?credential_id=#{rule.secret_id}"
+                              }
+                            >
+                              {Map.get(@secret_names, rule.secret_id, "Credential unavailable")}
+                            </.link>
+                          </div>
+                        </td>
+                        <td data-label="Scope">
+                          {format_scope(rule)}
+                          <div class="text-xs text-sr-muted">Priority {rule.priority}</div>
+                          <span class={[
+                            "badge badge-sm",
+                            if(rule.enabled, do: "badge-success", else: "badge-ghost")
+                          ]}>
+                            {if rule.enabled, do: "Enabled", else: "Disabled"}
+                          </span>
+                        </td>
+                        <td data-label="Runtime">
+                          <span class={[
+                            "inline-flex rounded-full px-2 py-0.5 text-xs font-semibold",
+                            runtime_badge_class(rule, @integration_profiles, @integration_schedules)
+                          ]}>
+                            {runtime_label(rule, @integration_profiles, @integration_schedules)}
+                          </span>
+                          <div class="mt-1 text-xs text-sr-muted">
+                            <span class="sr-only">Last activity</span>
+                            <.runtime_status
+                              rule={rule}
+                              profiles={@integration_profiles}
+                              schedules={@integration_schedules}
+                              timezone={@current_scope.user.timezone || "Etc/UTC"}
+                            />
+                          </div>
+                        </td>
+                        <td>
+                          <div class="flex flex-wrap justify-end gap-1">
+                            <.ui_button
+                              :if={
+                                scheduled_integration_provider?(rule.provider, @integration_profiles)
+                              }
+                              type="button"
+                              size="xs"
+                              variant="ghost"
+                              phx-click="run_integration_now"
+                              phx-value-id={rule.id}
+                              disabled={!Map.has_key?(@integration_schedules, to_string(rule.id))}
+                            >
+                              Run Now
+                            </.ui_button>
+                            <.ui_button
+                              :if={
+                                !scheduled_integration_provider?(rule.provider, @integration_profiles)
+                              }
+                              type="button"
+                              size="xs"
+                              variant="ghost"
+                              phx-click="preview_rule"
+                              phx-value-id={rule.id}
+                            >
+                              Preview
+                            </.ui_button>
+                            <.ui_button
+                              type="button"
+                              size="xs"
+                              variant="ghost"
+                              phx-click="toggle_consumers"
+                              phx-value-id={rule.id}
+                            >
+                              Consumers
+                            </.ui_button>
+                            <.ui_button
+                              navigate={~p"/settings/networks/credentials/#{rule.id}/edit"}
+                              size="xs"
+                              variant="ghost"
+                            >
+                              Edit
+                            </.ui_button>
+                            <.ui_button
+                              :if={rule.enabled}
+                              type="button"
+                              size="xs"
+                              variant="ghost"
+                              phx-click="disable_rule"
+                              phx-value-id={rule.id}
+                            >
+                              Disable
+                            </.ui_button>
+                            <.ui_button
+                              :if={!rule.enabled}
+                              type="button"
+                              size="xs"
+                              variant="ghost"
+                              phx-click="enable_rule"
+                              phx-value-id={rule.id}
+                            >
+                              Enable
+                            </.ui_button>
+                          </div>
+                        </td>
+                      </tr>
+                      <tr :if={@expanded_rule_id == to_string(rule.id)} class="bg-sr-subtle/40">
+                        <td colspan="4">
+                          <.rule_consumers_panel
+                            consumers={@rule_consumers}
+                            rule_id={rule.id}
                             timezone={@current_scope.user.timezone || "Etc/UTC"}
                           />
-                        </div>
-                      </td>
-                      <td>
-                        <div class="flex flex-wrap justify-end gap-1">
-                          <.ui_button
-                            :if={
-                              scheduled_integration_provider?(rule.provider, @integration_profiles)
-                            }
-                            type="button"
-                            size="xs"
-                            variant="ghost"
-                            phx-click="run_integration_now"
-                            phx-value-id={rule.id}
-                            disabled={!Map.has_key?(@integration_schedules, to_string(rule.id))}
-                          >
-                            Run Now
-                          </.ui_button>
-                          <.ui_button
-                            :if={
-                              !scheduled_integration_provider?(rule.provider, @integration_profiles)
-                            }
-                            type="button"
-                            size="xs"
-                            variant="ghost"
-                            phx-click="preview_rule"
-                            phx-value-id={rule.id}
-                          >
-                            Preview
-                          </.ui_button>
-                          <.ui_button
-                            type="button"
-                            size="xs"
-                            variant="ghost"
-                            phx-click="toggle_consumers"
-                            phx-value-id={rule.id}
-                          >
-                            Consumers
-                          </.ui_button>
-                          <.ui_button
-                            navigate={~p"/settings/networks/credentials/#{rule.id}/edit"}
-                            size="xs"
-                            variant="ghost"
-                          >
-                            Edit
-                          </.ui_button>
-                          <.ui_button
-                            :if={rule.enabled}
-                            type="button"
-                            size="xs"
-                            variant="ghost"
-                            phx-click="disable_rule"
-                            phx-value-id={rule.id}
-                          >
-                            Disable
-                          </.ui_button>
-                          <.ui_button
-                            :if={!rule.enabled}
-                            type="button"
-                            size="xs"
-                            variant="ghost"
-                            phx-click="enable_rule"
-                            phx-value-id={rule.id}
-                          >
-                            Enable
-                          </.ui_button>
-                        </div>
-                      </td>
-                    </tr>
-                    <tr :if={@expanded_rule_id == to_string(rule.id)} class="bg-sr-subtle/40">
-                      <td colspan="4">
-                        <.rule_consumers_panel
-                          consumers={@rule_consumers}
-                          rule_id={rule.id}
-                          timezone={@current_scope.user.timezone || "Etc/UTC"}
-                        />
-                      </td>
-                    </tr>
-                  <% end %>
-                </tbody>
-              </table>
+                        </td>
+                      </tr>
+                    <% end %>
+                  </tbody>
+                </table>
+              </div>
             </div>
           </div>
         </section>
@@ -769,8 +879,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
               fallback="never"
             />.
           </p>
-          <div class="overflow-hidden rounded-lg border border-sr-line bg-sr-surface">
-            <table class="table table-xs">
+          <div class="sr-credential-list rounded-lg border border-sr-line bg-sr-surface">
+            <table class="table table-xs table-fixed w-full">
               <thead>
                 <tr>
                   <th>Agent</th>
@@ -782,15 +892,15 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
               </thead>
               <tbody>
                 <tr :for={consumer <- @consumers.consumers}>
-                  <td class="font-mono">{consumer.agent_uid}</td>
-                  <td class="font-mono">
+                  <td data-label="Agent" class="font-mono">{consumer.agent_uid}</td>
+                  <td data-label="Plugin" class="font-mono">
                     {consumer.plugin_id}
                     <%= if consumer.plugin_version do %>
                       <span class="badge badge-sm badge-ghost ml-1">v{consumer.plugin_version}</span>
                     <% end %>
                   </td>
-                  <td>{consumer.purpose}</td>
-                  <td>
+                  <td data-label="Purpose">{consumer.purpose}</td>
+                  <td data-label="Status">
                     <span class={[
                       "badge badge-sm",
                       if(consumer.enabled, do: "badge-success", else: "badge-ghost")
@@ -798,7 +908,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
                       {if consumer.enabled, do: "enabled", else: "disabled"}
                     </span>
                   </td>
-                  <td>
+                  <td data-label="Last Materialized">
                     <.user_time
                       id={
                         "settings-network-credential-rule-#{dom_id_segment(@rule_id)}-consumer-#{dom_id_segment(consumer.agent_uid)}-#{dom_id_segment(consumer.plugin_id)}-#{dom_id_segment(consumer.purpose)}-last-materialized-at"
@@ -858,8 +968,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
           <div class="grid gap-4 lg:grid-cols-2">
             <section class="space-y-2">
               <h3 class="text-sm font-semibold">Agent Distribution</h3>
-              <div class="overflow-hidden rounded-lg border border-sr-line">
-                <table class={ui_table_class(size: "sm")}>
+              <div class="sr-credential-list rounded-lg border border-sr-line">
+                <table class={ui_table_class(size: "sm", fixed: true)}>
                   <thead>
                     <tr>
                       <th>Agent</th>
@@ -873,8 +983,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
                       </td>
                     </tr>
                     <tr :for={agent <- @rule_preview.preview.agents}>
-                      <td>{agent.agent_id}</td>
-                      <td class="text-right">{agent.device_count}</td>
+                      <td data-label="Agent">{agent.agent_id}</td>
+                      <td data-label="Devices" class="text-right">{agent.device_count}</td>
                     </tr>
                   </tbody>
                 </table>
@@ -883,8 +993,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
 
             <section class="space-y-2">
               <h3 class="text-sm font-semibold">Sample Devices</h3>
-              <div class="overflow-hidden rounded-lg border border-sr-line">
-                <table class={ui_table_class(size: "sm")}>
+              <div class="sr-credential-list rounded-lg border border-sr-line">
+                <table class={ui_table_class(size: "sm", fixed: true)}>
                   <thead>
                     <tr>
                       <th>Device</th>
@@ -899,9 +1009,9 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
                       </td>
                     </tr>
                     <tr :for={device <- @rule_preview.preview.sample_devices}>
-                      <td>{device_label(device)}</td>
-                      <td>{device_address(device)}</td>
-                      <td>{device_agent(device)}</td>
+                      <td data-label="Device">{device_label(device)}</td>
+                      <td data-label="Address">{device_address(device)}</td>
+                      <td data-label="Agent">{device_agent(device)}</td>
                     </tr>
                   </tbody>
                 </table>
@@ -911,8 +1021,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
 
           <section :if={@rule_preview.preview.conflicts != []} class="space-y-2">
             <h3 class="text-sm font-semibold text-error">Credential Conflicts</h3>
-            <div class="overflow-hidden rounded-lg border border-error/30">
-              <table class={ui_table_class(size: "sm")}>
+            <div class="sr-credential-list rounded-lg border border-error/30">
+              <table class={ui_table_class(size: "sm", fixed: true)}>
                 <thead>
                   <tr>
                     <th>Rule</th>
@@ -922,9 +1032,11 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
                 </thead>
                 <tbody>
                   <tr :for={conflict <- @rule_preview.preview.conflicts}>
-                    <td>{conflict.rule_id}</td>
-                    <td>{conflict.priority}</td>
-                    <td class="text-right">{conflict.overlapping_devices}</td>
+                    <td data-label="Rule">{conflict.rule_id}</td>
+                    <td data-label="Priority">{conflict.priority}</td>
+                    <td data-label="Overlapping Devices" class="text-right">
+                      {conflict.overlapping_devices}
+                    </td>
                   </tr>
                 </tbody>
               </table>
@@ -957,13 +1069,13 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
                       every {entry.interval_seconds}s, timeout {entry.timeout_seconds}s
                     </span>
                   </div>
-                  <pre class="max-h-64 overflow-auto rounded bg-sr-subtle/60 p-2 text-[11px] font-mono"><%= encode_json(entry.params_template) %></pre>
+                  <pre class="max-h-64 whitespace-pre-wrap overflow-y-auto [overflow-wrap:anywhere] rounded bg-sr-subtle/60 p-2 text-[11px] font-mono"><%= encode_json(entry.params_template) %></pre>
                 </div>
                 <div
                   :if={effective.targets.sample != []}
-                  class="overflow-hidden rounded-lg border border-sr-line"
+                  class="sr-credential-list rounded-lg border border-sr-line"
                 >
-                  <table class="table table-xs">
+                  <table class="table table-xs table-fixed w-full">
                     <thead>
                       <tr>
                         <th>Target</th>
@@ -973,9 +1085,9 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
                     </thead>
                     <tbody>
                       <tr :for={device <- effective.targets.sample}>
-                        <td>{device_label(device)}</td>
-                        <td>{device_address(device)}</td>
-                        <td>{device_agent(device)}</td>
+                        <td data-label="Target">{device_label(device)}</td>
+                        <td data-label="Address">{device_address(device)}</td>
+                        <td data-label="Agent">{device_agent(device)}</td>
                       </tr>
                     </tbody>
                   </table>
@@ -1048,7 +1160,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
           assigns.secrets,
           assigns.provider_value,
           assigns.auth_method_value,
-          form_string(assigns.form, :secret_id),
+          assigns.editing_rule,
           assigns.integration_profiles
         )
       )
@@ -1122,13 +1234,21 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
               required
             />
             <.input field={@form[:priority]} type="number" label="Priority" min="0" required />
+            <.input
+              field={@form[:auth_method]}
+              type="select"
+              label="Auth Method"
+              options={enum_options(@provider_auth_methods)}
+              required
+            />
+
             <div class="space-y-2">
               <.input
                 field={@form[:secret_id]}
                 type="select"
-                label="Secret"
+                label="Credential"
                 options={@secret_options_for_rule}
-                prompt="Select a secret"
+                prompt="Select a compatible credential"
                 required
               />
               <button
@@ -1138,16 +1258,9 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
                 variant="ghost"
                 phx-click="new_rule_secret"
               >
-                New secret for this rule
+                Create a credential for this rule
               </button>
             </div>
-            <.input
-              field={@form[:auth_method]}
-              type="select"
-              label="Auth Method"
-              options={enum_options(@provider_auth_methods)}
-              required
-            />
             <fieldset class="rounded-lg border border-base-300 p-3 md:col-span-2">
               <legend class="px-1 text-sm font-medium">Purpose</legend>
               <input type="hidden" name="credential_rule[purposes][]" value="" />
@@ -1562,7 +1675,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
   defp credential_open_error(:credential_rotation_not_supported), do: "This credential cannot be rotated"
 
   defp credential_open_error(:credential_descriptor_unavailable),
-    do: "The approved credential descriptor is no longer available"
+    do:
+      "Authentication method unavailable. Create a replacement credential and update its consumers before retiring this one."
 
   defp credential_open_error(_reason), do: "Credential action could not be opened"
 
@@ -1585,7 +1699,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
     do: "Managed by ServiceRadar Cloud — credential is read-only"
 
   defp credential_rotation_error(:credential_descriptor_unavailable),
-    do: "The approved credential descriptor is no longer available"
+    do:
+      "Authentication method unavailable. Create a replacement credential and update its consumers before retiring this one."
 
   defp credential_rotation_error(:credential_rotation_not_supported), do: "This credential cannot be rotated"
 
@@ -1599,8 +1714,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
 
     case socket.assigns.form_mode do
       :new ->
-        defaults = default_rule_params(params, socket.assigns.integration_profiles)
-        assign(socket, :rule_form, rule_form(defaults))
+        new_rule_form(assign(socket, :editing_rule, nil), params)
 
       :edit ->
         assign_edit_form(socket, params["id"], socket.assigns.rules)
@@ -1610,6 +1724,40 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
         |> assign(:editing_rule, nil)
         |> assign(:rule_form, rule_form(default_rule_params()))
     end
+  end
+
+  # Only preselect an unambiguous method for a credential the operator can read.
+  defp rule_methods(secrets, profiles) do
+    for secret <- secrets,
+        profile = Map.get(profiles, secret.provider),
+        Map.get(profile, "supports_rules", true),
+        [method] <- [
+          Enum.filter(profile["auth_methods"] || [], fn method ->
+            secret_matches_rule?(secret, secret.provider, %{profile: profile, method: method})
+          end)
+        ],
+        into: %{},
+        do: {secret.id, method["id"]}
+  end
+
+  defp new_rule_form(socket, %{"credential_id" => id}) do
+    %{secrets: secrets, integration_profiles: profiles} = socket.assigns
+
+    with %{provider: provider} = secret <- Enum.find(secrets, &(&1.id == id)),
+         method when is_binary(method) <- rule_methods([secret], profiles)[id] do
+      defaults = default_rule_params(%{"provider" => provider}, profiles)
+      assign(socket, :rule_form, rule_form(%{defaults | "secret_id" => id, "auth_method" => method}))
+    else
+      _ ->
+        socket
+        |> put_flash(:error, "This credential is unavailable for a new rule.")
+        |> push_patch(to: ~p"/settings/networks/credentials")
+    end
+  end
+
+  defp new_rule_form(socket, params) do
+    defaults = default_rule_params(params, socket.assigns.integration_profiles)
+    assign(socket, :rule_form, rule_form(defaults))
   end
 
   defp reload_page_data(socket) do
@@ -1768,7 +1916,9 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
     end
   end
 
-  defp maybe_select_rule_secret(socket, _secret), do: socket
+  defp maybe_select_rule_secret(socket, secret) do
+    assign(socket, focused_credential_id: secret.id, inventory_query: "", unused_only: false)
+  end
 
   defp rule_form_params(form) do
     %{
@@ -1969,7 +2119,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
     "name" => "Name",
     "target_query" => "Target query",
     "scope_value" => "Scope value",
-    "secret_id" => "Secret"
+    "secret_id" => "Credential"
   }
 
   defp missing_rule_field_message(key) do
@@ -2861,16 +3011,21 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
 
   defp form_plugin_config(_form), do: %{}
 
-  defp secret_options_for(secrets, provider, auth_method, selected_secret_id, integration_profiles) do
+  defp secret_options_for(secrets, provider, auth_method, editing_rule, integration_profiles) do
     descriptor = credential_method(integration_profiles, provider, auth_method)
 
     secrets
     |> Enum.filter(fn secret ->
       secret_matches_rule?(secret, provider, descriptor) or
-        to_string(secret.id) == to_string(selected_secret_id)
+        current_binding?(editing_rule, provider, auth_method, secret.id)
     end)
     |> Enum.map(&{secret_label(&1), &1.id})
   end
+
+  defp current_binding?(%{provider: provider, auth_method: method, secret_id: id}, provider, auth_method, id),
+    do: to_string(method) == to_string(auth_method)
+
+  defp current_binding?(_, _, _, _), do: false
 
   defp secret_matches_rule?(secret, provider, %{profile: profile, method: method}) do
     to_string(secret.provider) == to_string(provider) and

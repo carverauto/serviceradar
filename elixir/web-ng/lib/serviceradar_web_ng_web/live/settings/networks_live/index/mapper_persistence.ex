@@ -3,19 +3,36 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.MapperPersistence do
 
   import ServiceRadarWebNGWeb.Settings.NetworksLive.Index.Data, only: [load_mapper_job: 2]
 
+  alias ServiceRadar.Credentials.NetworkCredentialSecret
   alias ServiceRadar.NetworkDiscovery.MapperJob
   alias ServiceRadar.NetworkDiscovery.MapperMikrotikController
   alias ServiceRadar.NetworkDiscovery.MapperSeed
   alias ServiceRadar.NetworkDiscovery.MapperUnifiController
 
   def save_mapper_job(job, job_params, seeds, unifi_params, mikrotik_params, scope) do
-    with {:ok, job} <- upsert_mapper_job(job, job_params, scope),
+    with :ok <- validate_unifi_credential(job, unifi_params, scope),
+         {:ok, job} <- upsert_mapper_job(job, job_params, scope),
          :ok <- replace_mapper_seeds(job, seeds, scope),
          :ok <- upsert_unifi_controller(job, unifi_params, scope),
          :ok <- upsert_mikrotik_controller(job, mikrotik_params, scope) do
       {:ok, job}
     end
   end
+
+  defp validate_unifi_credential(
+         %{unifi_controllers: [%{credential_secret_id: id} | _]},
+         %{"credential_secret_id" => id},
+         _scope
+       ), do: :ok
+
+  defp validate_unifi_credential(_, %{"credential_secret_id" => id}, scope) when is_binary(id) do
+    case NetworkCredentialSecret.get_by_id(id, scope: scope) do
+      {:ok, %{provider: "unifi", credential_kind: :api_token}} -> :ok
+      _ -> {:error, "Choose an available UniFi Network API credential."}
+    end
+  end
+
+  defp validate_unifi_credential(_, _, _), do: :ok
 
   def upsert_mapper_job(nil, params, scope) do
     MapperJob

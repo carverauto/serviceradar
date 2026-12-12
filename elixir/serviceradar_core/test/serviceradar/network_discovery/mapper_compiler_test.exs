@@ -9,6 +9,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
   alias ServiceRadar.AgentConfig.Compilers.MapperCompiler
   alias ServiceRadar.Credentials.NetworkCredentialRule
   alias ServiceRadar.Credentials.NetworkCredentialSecret
+  alias ServiceRadar.Identity.DeviceAliasState
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.DeviceSNMPCredential
   alias ServiceRadar.NetworkDiscovery.MapperJob
@@ -34,7 +35,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
     agent_hostname = "collector-#{suffix}.example.com"
     switch_vendor = "Example Switch Vendor #{suffix}"
 
-    [agent_device | _] =
+    [agent_device, switch | _] =
       Enum.map(
         [
           {agent_hostname, "192.0.2.10", "Example Collector"},
@@ -124,7 +125,21 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
       )
       |> Ash.create!(actor: actor)
 
-    for ip <- ["192.0.2.40", "192.0.2.42"] do
+    {:ok, detected} =
+      DeviceAliasState.create_detected(
+        %{
+          device_id: switch.uid,
+          partition: partition,
+          alias_type: :ip,
+          alias_value: "198.51.100.17",
+          metadata: %{}
+        },
+        actor: actor
+      )
+
+    {:ok, _} = DeviceAliasState.record_sighting(detected, %{confirm_threshold: 1}, actor: actor)
+
+    for ip <- ["192.0.2.40", "192.0.2.42", "198.51.100.17"] do
       MapperSeed
       |> Ash.Changeset.for_create(:create, %{mapper_job_id: job.id, seed: ip}, actor: actor)
       |> Ash.create!(actor: actor)
@@ -141,7 +156,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
     assert compiled["credentials"]["community"] == "example-job"
 
     # Both the seed and a known neighbour discovered later need the scoped rule.
-    for ip <- ["192.0.2.40", "192.0.2.41"] do
+    for ip <- ["192.0.2.40", "192.0.2.41", "198.51.100.17"] do
       target = compiled["credentials"]["target_specific"][ip]
       assert target["version"] == "v3"
       assert target["username"] == "example-reader"
@@ -158,6 +173,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
 
     other_targets = compiled_job(other_config, job.name)["credentials"]["target_specific"]
     refute get_in(other_targets, ["192.0.2.40", "version"]) == "v3"
+    refute get_in(other_targets, ["198.51.100.17", "version"]) == "v3"
     refute Map.has_key?(other_targets, "192.0.2.41")
   end
 
@@ -498,6 +514,75 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
     assert Enum.any?(config["unifi_apis"], fn controller ->
              controller["name"] == "unifi-demo-#{unique_id}" and controller["api_key"] == ""
            end)
+  end
+
+  @tag :integration
+  test "UniFi rule selects only the controller in its device query and agent scope" do
+    actor = SystemActor.system(:test)
+    suffix = System.unique_integer([:positive])
+    partition = "example-site-#{suffix}"
+    agent = "example-collector-#{suffix}"
+    host = "controller-#{suffix}.example.test"
+    other = "spare-#{suffix}.example.test"
+
+    create = fn resource, attrs ->
+      resource
+      |> Ash.Changeset.for_create(:create, attrs, actor: actor)
+      |> Ash.create!(actor: actor)
+    end
+
+    job =
+      create.(MapperJob, %{
+        name: partition,
+        partition: partition,
+        discovery_mode: :api,
+        discovery_type: :basic
+      })
+
+    for {name, ip} <- [{host, "192.0.2.121"}, {other, "192.0.2.122"}] do
+      create.(Device, %{
+        uid: "sr:" <> Ash.UUID.generate(),
+        hostname: name,
+        ip: ip,
+        type_id: 10,
+        created_time: DateTime.utc_now(),
+        modified_time: DateTime.utc_now()
+      })
+
+      create.(MapperUnifiController, %{
+        mapper_job_id: job.id,
+        name: name,
+        base_url: "https://#{name}",
+        api_key: "example-legacy"
+      })
+    end
+
+    secret =
+      create.(NetworkCredentialSecret, %{
+        name: "Example token #{suffix}",
+        provider: "unifi",
+        credential_kind: :api_token,
+        secret_payload: "example-central"
+      })
+
+    create.(NetworkCredentialRule, %{
+      name: "Example rule #{suffix}",
+      provider: "unifi",
+      auth_method: "api_token",
+      purpose: "mapper_discovery",
+      target_query: "in:devices hostname:#{host}",
+      scope_type: :agent,
+      scope_value: agent,
+      secret_id: secret.id
+    })
+
+    keys = fn agent_id ->
+      assert {:ok, config} = MapperCompiler.compile(partition, agent_id, actor: actor)
+      Map.new(config["unifi_apis"], &{&1["name"], &1["api_key"]})
+    end
+
+    assert %{^host => "example-central", ^other => "example-legacy"} = keys.(agent)
+    assert %{^host => "example-legacy", ^other => "example-legacy"} = keys.("other-#{suffix}")
   end
 
   @tag :integration

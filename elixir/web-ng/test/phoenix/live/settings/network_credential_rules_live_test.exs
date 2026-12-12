@@ -367,6 +367,51 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLiveTest do
     assert to == ~p"/settings/profile"
   end
 
+  @tag :web_ng_shared_fixture_db
+  test "starting from a credential selects its method and rejects an incompatible binding", %{conn: conn, scope: scope} do
+    secret = snmp_secret_fixture(scope)
+    {:ok, lv, _} = live(conn, ~p"/settings/networks/credentials")
+    lv |> element("#new-rule-for-#{secret.id}") |> render_click()
+
+    assert has_element?(lv, "select[name='credential_rule[auth_method]'] option[value='v3'][selected]")
+    assert has_element?(lv, "select[name='credential_rule[secret_id]'] option[value='#{secret.id}'][selected]")
+
+    lv |> form("#credential-rule-form", credential_rule: %{"auth_method" => "community"}) |> render_change()
+    refute has_element?(lv, "select[name='credential_rule[secret_id]'] option[value='#{secret.id}']")
+
+    html =
+      render_submit(lv, "save_rule", %{
+        "credential_rule" => %{
+          "name" => "Example mismatched rule",
+          "provider" => "snmp",
+          "auth_method" => "community",
+          "purposes" => ["snmp_monitoring"],
+          "scope_type" => "agent",
+          "scope_value" => "agent-a",
+          "secret_id" => secret.id,
+          "priority" => "100",
+          "target_query" => "in:devices"
+        }
+      })
+
+    assert html =~ "Choose a credential matching"
+  end
+
+  @tag :web_ng_shared_fixture_db
+  test "no consumers excludes direct profile bindings and reset restores the inventory", %{conn: conn, scope: scope} do
+    unused = snmp_secret_fixture(scope)
+    linked = snmp_secret_fixture(scope)
+    snmp_profile_fixture(scope, linked, "Example direct binding")
+    {:ok, lv, _} = live(conn, ~p"/settings/networks/credentials")
+    lv |> form("#credential-filter", query: "SNMP", unused: "true") |> render_change()
+    assert has_element?(lv, "#credential-secret-#{unused.id}")
+    refute has_element?(lv, "#credential-secret-#{linked.id}")
+    refute has_element?(lv, "#credential-rules")
+    lv |> element("#credential-filter button", "Reset") |> render_click()
+    assert has_element?(lv, "#credential-secret-#{linked.id}")
+    assert has_element?(lv, "#credential-rules")
+  end
+
   # The SNMP rule form used to hide Target Query and supply no default, so every
   # SNMP rule submitted a blank query and failed with a generic error.
   @tag :web_ng_shared_fixture_db

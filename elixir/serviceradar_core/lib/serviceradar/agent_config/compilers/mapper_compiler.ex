@@ -12,8 +12,10 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
   alias ServiceRadar.AgentConfig.Compilers.SNMPCompiler
   alias ServiceRadar.Ash.Page
   alias ServiceRadar.Credentials.NetworkCredentialRule
+  alias ServiceRadar.Credentials.NetworkCredentialRulePreview
   alias ServiceRadar.Credentials.NetworkCredentialSecret
   alias ServiceRadar.Credentials.SecretBroker
+  alias ServiceRadar.Identity.DeviceAliasState
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.NetworkDiscovery.MapperJob
   alias ServiceRadar.NetworkDiscovery.MapperMikrotikController
@@ -49,6 +51,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
       MapperUnifiController,
       MapperMikrotikController,
       Device,
+      DeviceAliasState,
       SNMPProfile,
       NetworkCredentialRule,
       NetworkCredentialSecret
@@ -67,7 +70,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
          {:ok, target_specific} <-
            target_specific_credentials(jobs, partition, agent_id, actor),
          {:ok, mikrotik_controllers} <- load_mikrotik_controllers(jobs, actor),
-         {:ok, unifi_controllers} <- load_unifi_controllers(jobs, actor),
+         {:ok, unifi_controllers} <- load_unifi_controllers(jobs, agent_id, actor),
          {:ok, proxmox_candidate_probe?} <-
            proxmox_candidate_probe_enabled?(partition, agent_id, actor) do
       config = %{
@@ -128,22 +131,78 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
     end
   end
 
-  defp load_unifi_controllers(jobs, actor) do
-    jobs
-    |> Enum.flat_map(fn job ->
-      job.unifi_controllers || []
-    end)
-    |> reduce_compiled(&compile_unifi_controller(&1, actor))
+  defp load_unifi_controllers(jobs, agent_id, actor) do
+    controllers = Enum.flat_map(jobs, &(&1.unifi_controllers || []))
+
+    with {:ok, rules} <- unifi_rules(controllers, agent_id, actor) do
+      reduce_compiled(controllers, &compile_unifi_controller(&1, rules, actor))
+    end
   end
 
-  defp compile_unifi_controller(controller, actor) do
-    with {:ok, api_key} <-
-           mapper_controller_secret(controller, :api_key, actor, [
+  defp unifi_rules(controllers, agent_id, actor) do
+    if is_binary(agent_id) and agent_id != "" and
+         Enum.any?(controllers, &is_nil(&1.credential_secret_id)) do
+      with {:ok, rules} <-
+             NetworkCredentialRule.list_enabled_for_scope("unifi", :agent, agent_id, actor: actor) do
+        rules
+        |> Enum.filter(&(&1.purpose == "mapper_discovery" and &1.auth_method == "api_token"))
+        |> reduce_compiled(fn rule ->
+          with {:ok, preview} <- NetworkCredentialRulePreview.preview_rule(rule, sample_limit: 0) do
+            {:ok, {rule.secret_id, preview.scoped_device_uids}}
+          end
+        end)
+      end
+    else
+      {:ok, []}
+    end
+  end
+
+  defp unifi_key(%{credential_secret_id: id} = controller, _, actor) when is_binary(id),
+    do: unifi_secret(controller, id, [:api_token, :opaque], actor)
+
+  defp unifi_key(controller, [], _actor), do: {:ok, string_or_empty(controller.api_key)}
+
+  defp unifi_key(controller, rules, actor) do
+    case URI.parse(controller.base_url).host do
+      nil ->
+        {:error, :invalid_controller_url}
+
+      host ->
+        case CredentialResolver.device_uid_for_host(host, actor) do
+          {:ok, uid} -> match_unifi_rule(controller, rules, uid, actor)
+          {:error, :device_not_found} -> unifi_key(controller, [], actor)
+          error -> error
+        end
+    end
+  end
+
+  defp match_unifi_rule(controller, rules, uid, actor) do
+    case Enum.find(rules, fn {_id, targets} -> MapSet.member?(targets, uid) end) do
+      nil -> unifi_key(controller, [], actor)
+      {id, _} -> unifi_secret(controller, id, [:api_token], actor)
+    end
+  end
+
+  defp unifi_secret(controller, id, kinds, actor) do
+    with {:ok, %{provider: "unifi", credential_kind: kind}} <-
+           NetworkCredentialSecret.get_by_id(id, actor: actor),
+         true <- kind in kinds,
+         {:ok, key} <-
+           resolve_mapper_controller_secret(controller, id, actor, [
              "api_key",
              "token",
              "value",
              "secret"
            ]) do
+      {:ok, key}
+    else
+      {:error, _} = error -> error
+      _ -> {:error, :invalid_unifi_credential}
+    end
+  end
+
+  defp compile_unifi_controller(controller, rules, actor) do
+    with {:ok, api_key} <- unifi_key(controller, rules, actor) do
       {:ok,
        %{
          "base_url" => controller.base_url,
@@ -417,9 +476,23 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
       |> Enum.filter(&(&1.purpose in [nil, "", "snmp_monitoring"]))
       |> Enum.flat_map(&credential_rule_devices(&1, actor))
 
+    # A router can have a different primary IP from the address polled by
+    # discovery. Only expand explicit seeds within this mapper partition.
+    aliases =
+      DeviceAliasState
+      |> Ash.Query.for_read(:read, %{}, actor: actor)
+      |> Ash.Query.filter(
+        partition == ^partition and alias_type == :ip and alias_value in ^seeds and
+          state in [:confirmed, :updated]
+      )
+      |> Ash.Query.sort(DeviceAliasState.holder_sort())
+      |> Page.stream!()
+      |> Enum.uniq_by(& &1.alias_value)
+      |> Enum.map(&%{uid: &1.device_id, ip: &1.alias_value})
+
     devices =
-      (seed_devices ++ rule_devices)
-      |> Enum.uniq_by(& &1.uid)
+      (seed_devices ++ rule_devices ++ aliases)
+      |> Enum.uniq_by(&{&1.uid, &1.ip})
       |> Enum.reject(&(is_nil(&1.ip) or &1.ip == ""))
 
     # One compile is one resolution pass: a brokered credential is audited
