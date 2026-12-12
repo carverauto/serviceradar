@@ -434,10 +434,11 @@ func TestInterruptedFirstStagingTracksNoUnits(t *testing.T) {
 		ArtifactObjectKey: "addons/ref/1.0.0",
 		ArtifactSha256:    sha256Hex(tgz),
 		ArtifactSignature: "sig",
+		Supervision:       addonSupervisionSystemdService,
 	}
 	interrupted := errors.New("agent stopped after staging")
 	pl := newSystemdAddonPushLoop(t)
-	pl.applySystemdAddonAtRoot(context.Background(), a, addonDeliveryPushedArtifact, addonSupervisionSystemdService, time.Now(), runtimeRoot,
+	disposition := pl.applySystemdAddonAtRoot(context.Background(), a, addonDeliveryPushedArtifact, addonSupervisionSystemdService, time.Now(), runtimeRoot,
 		func(context.Context, *proto.AddonAssignmentConfig, string) bool { return false },
 		func(context.Context, *proto.AddonAssignmentConfig, string, time.Time) (string, addonDeliveryDisposition, error) {
 			store := &fakeObjectStore{data: map[string][]byte{a.GetArtifactObjectKey(): tgz}}
@@ -447,6 +448,7 @@ func TestInterruptedFirstStagingTracksNoUnits(t *testing.T) {
 				BinaryPath:        a.GetBinaryPath(),
 				ArtifactObjectKey: a.GetArtifactObjectKey(),
 				ArtifactSha256:    a.GetArtifactSha256(),
+				Supervision:       a.GetSupervision(),
 			}
 			if _, err := stageAddonArtifact(context.Background(), store, root, unsigned, ""); err != nil {
 				t.Fatalf("stage: %v", err)
@@ -458,6 +460,13 @@ func TestInterruptedFirstStagingTracksNoUnits(t *testing.T) {
 			return nil
 		},
 	)
+	if disposition != addonDeliveryTransientFailure {
+		t.Fatalf("interrupted activation = %v, want a transient failure", disposition)
+	}
+	if _, err := os.Stat(filepath.Join(root, "ref", addonCurrentLink, refServiceUnit)); err != nil {
+		t.Fatalf("candidate unit not staged before the interruption: %v", err)
+	}
+
 	restarted := newSystemdAddonPushLoop(t)
 	if failures, err := restarted.rehydrateSystemdAddonsFromRoot(root); failures != nil || err != nil {
 		t.Fatalf("rehydration after restart = %v, %v", failures, err)
@@ -2035,8 +2044,11 @@ func TestUpgradeFromAgentWithoutUnitRecordKeepsInstalledUnits(t *testing.T) {
 			return nil
 		},
 	)
-	if interrupted == addonDeliverySucceeded {
-		t.Fatal("interrupted activation reported success")
+	if interrupted != addonDeliveryTransientFailure {
+		t.Fatalf("interrupted activation = %v, want a transient failure", interrupted)
+	}
+	if _, err := os.Stat(filepath.Join(root, "ref", addonCurrentLink, refWorkerUnit)); err != nil {
+		t.Fatalf("candidate unit not staged before the interruption: %v", err)
 	}
 
 	restarted := newSystemdAddonPushLoop(t)
