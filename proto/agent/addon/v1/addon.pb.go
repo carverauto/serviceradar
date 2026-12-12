@@ -1577,9 +1577,16 @@ type MediaDigestEntry struct {
 	Digest []byte `protobuf:"bytes,7,opt,name=digest,proto3" json:"digest,omitempty"`
 	// dropped_count is the number of entries dropped for this stream since the
 	// previous frame the add-on received. Set on GAP entries.
-	DroppedCount  uint64 `protobuf:"varint,8,opt,name=dropped_count,json=droppedCount,proto3" json:"dropped_count,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	DroppedCount uint64 `protobuf:"varint,8,opt,name=dropped_count,json=droppedCount,proto3" json:"dropped_count,omitempty"`
+	// ACCESS_UNIT carries the original random-access marker and PTS ticks per
+	// second. A zero rate means timing and keyframe metadata are unavailable.
+	Keyframe     bool   `protobuf:"varint,9,opt,name=keyframe,proto3" json:"keyframe,omitempty"`
+	PtsClockRate uint32 `protobuf:"varint,10,opt,name=pts_clock_rate,json=ptsClockRate,proto3" json:"pts_clock_rate,omitempty"`
+	// Alternate SHA-256 for offline verification. Same framing as digest,
+	// with one codec byte (H.264 = 1, H.265 = 2) replacing the ASCII name.
+	BinaryCodecDigest []byte `protobuf:"bytes,11,opt,name=binary_codec_digest,json=binaryCodecDigest,proto3" json:"binary_codec_digest,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *MediaDigestEntry) Reset() {
@@ -1666,6 +1673,27 @@ func (x *MediaDigestEntry) GetDroppedCount() uint64 {
 		return x.DroppedCount
 	}
 	return 0
+}
+
+func (x *MediaDigestEntry) GetKeyframe() bool {
+	if x != nil {
+		return x.Keyframe
+	}
+	return false
+}
+
+func (x *MediaDigestEntry) GetPtsClockRate() uint32 {
+	if x != nil {
+		return x.PtsClockRate
+	}
+	return 0
+}
+
+func (x *MediaDigestEntry) GetBinaryCodecDigest() []byte {
+	if x != nil {
+		return x.BinaryCodecDigest
+	}
+	return nil
 }
 
 type MediaDigestFrame struct {
@@ -2105,7 +2133,7 @@ const file_agent_addon_v1_addon_proto_rawDesc = "" +
 	"\x06source\x18\x02 \x01(\v2,.serviceradar.agent.addon.v1.TelemetrySourceR\x06source\x12\x18\n" +
 	"\apayload\x18\x03 \x01(\fR\apayload\"3\n" +
 	"\rMetricFeedAck\x12\"\n" +
-	"\racked_feed_id\x18\x01 \x01(\x04R\vackedFeedId\"\xbe\x02\n" +
+	"\racked_feed_id\x18\x01 \x01(\x04R\vackedFeedId\"\xb0\x03\n" +
 	"\x10MediaDigestEntry\x12E\n" +
 	"\x04kind\x18\x01 \x01(\x0e21.serviceradar.agent.addon.v1.MediaDigestEntryKindR\x04kind\x12(\n" +
 	"\x10camera_source_id\x18\x02 \x01(\tR\x0ecameraSourceId\x12*\n" +
@@ -2114,7 +2142,11 @@ const file_agent_addon_v1_addon_proto_rawDesc = "" +
 	"\x03pts\x18\x05 \x01(\x03R\x03pts\x12\x14\n" +
 	"\x05codec\x18\x06 \x01(\tR\x05codec\x12\x16\n" +
 	"\x06digest\x18\a \x01(\fR\x06digest\x12#\n" +
-	"\rdropped_count\x18\b \x01(\x04R\fdroppedCount\"v\n" +
+	"\rdropped_count\x18\b \x01(\x04R\fdroppedCount\x12\x1a\n" +
+	"\bkeyframe\x18\t \x01(\bR\bkeyframe\x12$\n" +
+	"\x0epts_clock_rate\x18\n" +
+	" \x01(\rR\fptsClockRate\x12.\n" +
+	"\x13binary_codec_digest\x18\v \x01(\fR\x11binaryCodecDigest\"v\n" +
 	"\x10MediaDigestFrame\x12\x19\n" +
 	"\bframe_id\x18\x01 \x01(\x04R\aframeId\x12G\n" +
 	"\aentries\x18\x02 \x03(\v2-.serviceradar.agent.addon.v1.MediaDigestEntryR\aentries\"6\n" +

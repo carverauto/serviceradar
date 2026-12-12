@@ -620,6 +620,87 @@ fn physical(
 }
 
 #[test]
+fn roaming_client_does_not_bridge_access_points() {
+    let ids = [
+        "sr:alpha.example.test",
+        "sr:beta.example.test",
+        "sr:tablet.example.test",
+    ];
+    let association = |ap, id| {
+        view_edge(
+            "ATTACHED_TO",
+            id,
+            (ap, 0, "wireless"),
+            (ids[2], 0, "radio-a"),
+            "endpoint-attachment",
+            false,
+        )
+    };
+    let edges = vec![
+        association(ids[0], "prior").with_last_seen("2025-02-01T12:00:00Z"),
+        association(ids[1], "current").with_last_seen("2025-02-01T12:01:00Z"),
+    ];
+    let view = TopologyView::new(
+        ids.iter().map(|id| canonical_device(id, id)).collect(),
+        edges,
+    );
+    let mut builder = Builder::new("synthetic-forest".into(), 16).unwrap();
+    builder
+        .add_inventory(
+            ids.iter()
+                .enumerate()
+                .map(|(i, id)| InventoryRow {
+                    id: (*id).into(),
+                    label: (*id).into(),
+                    importance: if i == 0 { 0 } else { 1 },
+                })
+                .collect(),
+        )
+        .unwrap();
+    let candidate = builder
+        .reconcile(SourceGraph::from_view(view).unwrap())
+        .unwrap();
+    let adjacent = |a: &str, b: &str| {
+        candidate.positions.iter().any(|p| {
+            (p.device_id == a && p.parent_id.as_deref() == Some(b))
+                || (p.device_id == b && p.parent_id.as_deref() == Some(a))
+        })
+    };
+    assert!(!adjacent(ids[0], ids[2]));
+    assert!(adjacent(ids[1], ids[2]));
+    assert_eq!(candidate.world.relations.len(), 2);
+}
+
+#[test]
+fn roaming_client_with_only_stale_evidence_is_not_attached() {
+    let ap = "sr:ap.example.test";
+    let client = "sr:tablet.example.test";
+    let stale = view_edge(
+        "ATTACHED_TO",
+        "expired-association",
+        (ap, 0, "wireless"),
+        (client, 0, "radio-a"),
+        "endpoint-attachment",
+        false,
+    )
+    .with_stale(true)
+    .with_last_seen("2025-02-01T12:00:00Z");
+    let view = TopologyView::new(
+        vec![canonical_device(ap, ap), canonical_device(client, client)],
+        vec![stale],
+    );
+    let candidate = Builder::new("synthetic-expired-association".into(), 16)
+        .unwrap()
+        .reconcile(SourceGraph::from_view(view).unwrap())
+        .unwrap();
+
+    assert_eq!(candidate.positions.len(), 2);
+    assert!(candidate.positions.iter().all(|p| p.parent_id.is_none()));
+    assert_eq!(candidate.world.relations.len(), 1);
+    assert!(candidate.world.relations[0].stale);
+}
+
+#[test]
 fn physical_forest_wins_over_an_inferred_shortcut() {
     let ids = [
         "sr:router.example.test",
@@ -1572,4 +1653,114 @@ fn persisted_counts_include_the_external_layer_a_publication_writes() {
         .iter()
         .any(|row| !row.active && row.device_id.starts_with("asn:")));
     assert_eq!(counts(&removed), (2, 1));
+}
+
+#[test]
+fn dual_radio_endpoint_is_a_leaf_but_mesh_transit_survives() {
+    let ids = ["root", "relay", "other", "client"];
+    let edges = vec![
+        view_edge(
+            "CONNECTS_TO",
+            "mesh",
+            ("root", 1, "wireless"),
+            ("relay", 1, "uplink"),
+            "direct-physical",
+            false,
+        ),
+        view_edge(
+            "ATTACHED_TO",
+            "first",
+            ("other", 0, "wireless"),
+            ("client", 1, "radio-one"),
+            "endpoint-attachment",
+            false,
+        )
+        .with_last_seen("2025-03-01T01:00:00Z"),
+        view_edge(
+            "ATTACHED_TO",
+            "second",
+            ("relay", 0, "wireless"),
+            ("client", 2, "radio-two"),
+            "endpoint-attachment",
+            false,
+        )
+        .with_last_seen("2025-03-01T01:01:00Z"),
+    ];
+    let view = TopologyView::new(
+        ids.iter().map(|id| canonical_device(id, id)).collect(),
+        edges,
+    );
+    let mut builder = Builder::new("synthetic-radios".into(), 16).unwrap();
+    builder
+        .add_inventory(
+            ids.iter()
+                .enumerate()
+                .map(|(i, id)| InventoryRow {
+                    id: (*id).into(),
+                    label: (*id).into(),
+                    importance: if i == 0 { 0 } else { 1 },
+                })
+                .collect(),
+        )
+        .unwrap();
+    let candidate = builder
+        .reconcile(SourceGraph::from_view(view).unwrap())
+        .unwrap();
+    let adjacent = |a: &str, b: &str| {
+        candidate.positions.iter().any(|p| {
+            (p.device_id == a && p.parent_id.as_deref() == Some(b))
+                || (p.device_id == b && p.parent_id.as_deref() == Some(a))
+        })
+    };
+    assert!(adjacent("root", "relay"));
+    assert!(adjacent("relay", "client"));
+    assert!(!adjacent("other", "client"));
+    assert_eq!(candidate.world.relations.len(), 3);
+}
+
+#[test]
+fn learned_guest_does_not_become_the_path_to_its_host() {
+    let [guest, host, switch] = ["sr:a-guest", "sr:b-host", "sr:c-switch"];
+    for (client_kind, uplink_kind, evidence) in [
+        ("ATTACHED_TO", "ATTACHED_TO", "direct-physical"),
+        ("INFERRED_TO", "INFERRED_TO", "inferred"),
+        ("ATTACHED_TO", "INFERRED_TO", "inferred-segment"),
+        ("INFERRED_TO", "ATTACHED_TO", "inferred-segment"),
+    ] {
+        let attachment = |kind, id, target| {
+            view_edge(kind, id, (switch, 0, ""), (target, 0, ""), evidence, false)
+        };
+        let view = TopologyView::new(
+            [guest, host, switch]
+                .iter()
+                .map(|id| canonical_device(id, id))
+                .collect(),
+            vec![
+                attachment(client_kind, "client", guest),
+                attachment(uplink_kind, "uplink", host),
+                view_edge(
+                    "HOSTED_ON",
+                    "placement",
+                    (guest, 0, ""),
+                    (host, 0, ""),
+                    "hosted-virtual",
+                    false,
+                ),
+            ],
+        );
+        let candidate = Builder::new("synthetic-hosted".into(), 16)
+            .unwrap()
+            .reconcile(SourceGraph::from_view(view).unwrap())
+            .unwrap();
+        assert_eq!(candidate.relations.len(), 3);
+        let adjacent = |a: &str, b: &str| {
+            candidate.positions.iter().any(|p| {
+                (p.device_id == a && p.parent_id.as_deref() == Some(b))
+                    || (p.device_id == b && p.parent_id.as_deref() == Some(a))
+            })
+        };
+        assert!(adjacent(switch, host));
+        assert!(adjacent(host, guest));
+        assert!(!adjacent(switch, guest));
+    }
 }

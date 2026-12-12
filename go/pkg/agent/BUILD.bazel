@@ -107,6 +107,7 @@ go_library(
         "addon_privileged_root_unix.go",
         "addon_privileged_root_windows.go",
         "addon_record_relay.go",
+        "record_return.go",
         "addon_systemd.go",
         "addon_telemetry.go",
         "adhoc_scan.go",

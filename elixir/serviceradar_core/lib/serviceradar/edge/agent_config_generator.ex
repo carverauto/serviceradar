@@ -1324,11 +1324,14 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
 
   # Prefer the operator-approved capability subset when set (mirrors plugin
   # effective_capabilities); fall back to the package's full manifest list,
-  # except record-relay:v1, which only an explicit approval grants.
+  # except record relay and returns, which require explicit approval.
   defp effective_addon_capabilities(%AddonPackage{} = package) do
     case package.approved_capabilities || [] do
-      [] -> Enum.reject(package.capabilities || [], &(&1 == "record-relay:v1"))
-      approved -> approved
+      [] ->
+        Enum.reject(package.capabilities || [], &(&1 in ["record-relay:v1", "record-return:v1"]))
+
+      approved ->
+        approved
     end
   end
 

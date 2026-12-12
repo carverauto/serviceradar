@@ -30,9 +30,9 @@ limits when their stored data exceeds a compact cap, so the desired profile
 budget does not prove that a downgrade will fit. Use `small` or larger for any
 install that has accumulated data beyond compact's stream caps.
 
-`TELEMETRY_EDGE_RECORD_V1_BULK` is reserved in every profile (R3, 512 MiB on
-`compact`, 896 MiB on `small`, 960 MiB on `medium`, 1 GiB on `large`, and
-24 MiB on `tenant-2g`), and so are its audit and security-quarantine streams
+`TELEMETRY_EDGE_RECORD_V1_BULK` is reserved in every profile (R3, 496 MiB on
+`compact`, 880 MiB on `small`, 944 MiB on `medium`, 960 MiB on `large`, and
+23 MiB on `tenant-2g`), and so are its audit and security-quarantine streams
 `TELEMETRY_EDGE_RECORD_AUDIT_V1_BULK` and
 `TELEMETRY_EDGE_RECORD_SECURITY_QUARANTINE_V1_BULK` (R3, 64 MiB each except
 8 MiB each on `tenant-2g`), and EventWriter's dead-letter stream
@@ -45,6 +45,15 @@ records (R3, 64 MiB on `small` and `medium`, 1 GiB on `large`, 128 MiB on
 `compact` and 4 MiB on `tenant-2g`; `small`, `medium` and `tenant-2g` take it
 from their primary bulk reservation, so their totals are unchanged once that
 smaller bulk cap applies).
+
+Every profile reserves R3 space for `ADDON_RETURNS` from primary bulk storage.
+The cap is 16 MiB on compact, small and medium, 64 MiB on large and 1 MiB on
+tenant-2g. Allow that much extra headroom per replica during upgrades until
+the lower bulk cap takes effect. Replies expire after 24 hours or sooner if
+the byte limit evicts older messages. Check `nats consumer info ADDON_RETURNS
+addon-returns-v1` for pending deliveries and redeliveries. Packaged single-node
+installs should set `SERVICERADAR_JS_ADDON_RETURNS_REPLICAS=1` and budget
+`SERVICERADAR_JS_ADDON_RETURNS_MAX_BYTES` alongside the records stream.
 
 Upgrading `small`, `medium` or `tenant-2g` to the release that adds
 `ADDON_RECORDS`: core lowers a discard-new stream's `max_bytes` only when it
@@ -319,9 +328,9 @@ serviceradar-control repository):
 `tenant-2g` is sized for three NATS servers and the replica counts
 `values-tenant.yaml` sets (KV, objects, `events`, plugins, `ARANCINI_CAUSAL`,
 `metrics`, `scan_results`, `NOTIFICATIONS`, `TELEMETRY_EDGE_RECORD_V1_BULK` at
-24 MiB, its audit and security-quarantine streams at 8 MiB each, its
+23 MiB, its audit and security-quarantine streams at 8 MiB each, its
 dead-letter stream at 4 MiB, the separate recovery stream at 4 MiB,
-`ADDON_RECORDS` at 4 MiB, and the fixed 64 MiB `EXPOSURE_RECOVERY`
+`ADDON_RECORDS` at 4 MiB, `ADDON_RETURNS` at 1 MiB, and the fixed 64 MiB `EXPOSURE_RECOVERY`
 reservation at R3; `flows` and the remaining EventWriter and exposure streams
 at R1). Full reservations are 1172 MiB. Spread totals 579 MiB, including the
 recording stream, and the most loaded server needs 1172 + ceil(579 / 3) + 256 = 1621 MiB (1699741696 bytes, 1.58 GiB)

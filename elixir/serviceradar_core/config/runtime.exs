@@ -1316,6 +1316,18 @@ if config_env() == :prod do
         1
       )
 
+  config :serviceradar_core, ServiceRadar.Edge.AddonReturns,
+    max_bytes:
+      StateBucketSizing.bytes_from_env!(
+        "SERVICERADAR_JS_ADDON_RETURNS_MAX_BYTES",
+        67_108_864
+      ),
+    replicas:
+      StateBucketSizing.replicas_from_env!(
+        "SERVICERADAR_JS_ADDON_RETURNS_REPLICAS",
+        3
+      )
+
   config :serviceradar_core, ServiceRadar.Repo, repo_opts
 
   # Notification firehose stream size and replica count (a discard-old buffer,

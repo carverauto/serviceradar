@@ -43,7 +43,8 @@ defmodule ServiceRadar.EventWriter.CoordinatorSupervisor do
       |> Kernel.++([
         {ServiceRadar.EventWriter.ConsumerLagReporter, owned},
         ServiceRadar.FlowAttribution.Correlator,
-        ServiceRadar.Edge.AddonRecordsStream
+        ServiceRadar.Edge.AddonRecordsStream,
+        ServiceRadar.Edge.AddonReturns
       ])
 
     Supervisor.init(children, strategy: :one_for_one)
