@@ -15,6 +15,7 @@ defmodule ServiceRadar.TopologyAtlas.Native do
   def new_builder(_layout_version, _zmax), do: :erlang.nif_error(:nif_not_loaded)
   def add_positions(_builder, _rows), do: :erlang.nif_error(:nif_not_loaded)
   def add_relations(_builder, _rows), do: :erlang.nif_error(:nif_not_loaded)
+  def add_bindings(_builder, _rows), do: :erlang.nif_error(:nif_not_loaded)
   def add_inventory(_builder, _rows), do: :erlang.nif_error(:nif_not_loaded)
   def finish_world(_builder), do: :erlang.nif_error(:nif_not_loaded)
   # Asynchronous: `{:ok, ref, handle}` now, the graph later as a

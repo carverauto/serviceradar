@@ -12,6 +12,8 @@ use serviceradar_topology_atlas::{
 };
 use sha2::{Digest, Sha256};
 
+use crate::bindings::{Binding, Bindings, Side};
+
 pub const PAGE_LIMIT: usize = 500;
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -121,6 +123,16 @@ impl RelationRow {
         }
     }
 
+    pub(crate) fn is_cable(&self) -> bool {
+        physical_binding(self)
+    }
+
+    pub(crate) fn is_wireguard_peer(&self) -> bool {
+        self.kind == "CANONICAL_TOPOLOGY"
+            && self.evidence_class.as_deref() == Some("direct-logical")
+            && self.role.as_deref() == Some("wireguard")
+    }
+
     pub fn geometry(&self) -> Relation {
         Relation {
             id: self.relation_id.clone(),
@@ -137,7 +149,9 @@ impl RelationRow {
             source_id: edge.source().to_owned(),
             target_id: edge.target().to_owned(),
             evidence_class: nonempty(edge.evidence_class()),
-            role: None,
+            role: (edge.evidence_class() == "direct-logical"
+                && edge.protocol().eq_ignore_ascii_case("wireguard-derived"))
+            .then(|| "wireguard".into()),
             source_if_index: positive(edge.local_if_index_ab()),
             source_if_name: nonempty(edge.local_if_name_ab()),
             target_if_index: positive(edge.local_if_index_ba()),
@@ -252,6 +266,7 @@ pub struct Builder {
     positions: BTreeMap<String, PositionRow>,
     relations: BTreeMap<String, RelationRow>,
     inventory: HashMap<String, InventoryRow>,
+    bindings: Bindings,
 }
 
 impl Builder {
@@ -265,6 +280,7 @@ impl Builder {
             positions: BTreeMap::new(),
             relations: BTreeMap::new(),
             inventory: HashMap::new(),
+            bindings: Bindings::default(),
         })
     }
 
@@ -294,6 +310,10 @@ impl Builder {
         self.relations
             .extend(rows.into_iter().map(|r| (r.relation_id.clone(), r)));
         Ok(())
+    }
+
+    pub fn add_bindings(&mut self, rows: Vec<Binding>) -> Result<()> {
+        self.bindings.add(rows)
     }
 
     pub fn add_inventory(&mut self, rows: Vec<InventoryRow>) -> Result<()> {
@@ -336,6 +356,7 @@ impl Builder {
             positions: old_positions,
             relations: old_relations,
             mut inventory,
+            bindings,
         } = self;
         let mut devices = graph.devices;
         for device in devices.values_mut() {
@@ -346,10 +367,20 @@ impl Builder {
         }
         drop(inventory);
         let raw_links = graph.raw_links;
-        let internal_relations = normalize(graph.relations.into_values());
+        let mut internal_relations = normalize(graph.relations.into_values().map(|mut row| {
+            bindings.apply(&mut row);
+            row
+        }));
+        bindings.corroborate(&mut internal_relations, &graph.learned_ports);
+        drop(graph.learned_ports);
         let pipeline_stats = publication_stats(raw_links, &internal_relations);
         let external_devices = graph.external_devices;
-        let external_relations: Vec<RelationRow> = graph.external_relations.into_values().collect();
+        let mut external_relations: Vec<RelationRow> =
+            graph.external_relations.into_values().collect();
+        for row in &mut external_relations {
+            bindings.apply(row);
+        }
+        drop(bindings);
         let digest = source_digest(
             &devices,
             &internal_relations,
@@ -552,21 +583,22 @@ fn build_world<'a>(
 
 fn interface_degrees(relations: &[RelationRow]) -> Vec<[u32; 2]> {
     let mut bindings = HashMap::<(&str, i32), HashSet<&str>>::new();
-    for row in relations.iter().filter(|row| physical_binding(row)) {
-        if let Some(index) = row.source_if_index {
-            bindings
-                .entry((row.source_id.as_str(), index))
-                .or_default()
-                .insert(row.relation_id.as_str());
-        }
-        if let Some(index) = row.target_if_index {
-            let binding = (row.target_id.as_str(), index);
-            let source = row
-                .source_if_index
-                .map(|index| (row.source_id.as_str(), index));
-            if source != Some(binding) {
+    for row in relations {
+        let interfaces = match row.dedicated_endpoint() {
+            Some(Side::Both) => [row.source_if_index, row.target_if_index],
+            Some(Side::Source) => [row.source_if_index, None],
+            Some(Side::Target) => [None, row.target_if_index],
+            // A second peer still shares the local counter when its remote
+            // interface is missing from inventory and cannot itself be measured.
+            None if row.is_cable() || row.is_wireguard_peer() => {
+                [row.source_if_index, row.target_if_index]
+            }
+            None => continue,
+        };
+        for (id, index) in [&row.source_id, &row.target_id].into_iter().zip(interfaces) {
+            if let Some(index) = index {
                 bindings
-                    .entry(binding)
+                    .entry((id.as_str(), index))
                     .or_default()
                     .insert(row.relation_id.as_str());
             }
@@ -600,6 +632,7 @@ pub struct SourceGraph {
     pub external_relations: BTreeMap<String, RelationRow>,
     /// Admitted view edges before duplicate evidence is collapsed.
     pub raw_links: u64,
+    pub learned_ports: HashSet<String>,
 }
 
 impl SourceGraph {
@@ -616,7 +649,15 @@ impl SourceGraph {
         let raw_links = edges.len() as u64;
         let mut devices = admit_devices(nodes)?;
         let mut relations = BTreeMap::new();
+        let mut learned_ports = HashSet::new();
         for edge in edges {
+            if !edge.stale()
+                && edge.kind() == "ATTACHED_TO"
+                && edge.edge().evidence_class() == "inferred-segment"
+                && edge.edge().protocol().eq_ignore_ascii_case("snmp-l2")
+            {
+                learned_ports.insert(edge.edge().link_key().to_owned());
+            }
             let stale = edge.stale();
             let seen = edge.last_seen().map(str::to_owned);
             let kind = edge.kind().to_owned();
@@ -639,6 +680,7 @@ impl SourceGraph {
             external_devices,
             external_relations,
             raw_links,
+            learned_ports,
         })
     }
 }
