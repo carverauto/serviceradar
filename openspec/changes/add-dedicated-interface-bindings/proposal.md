@@ -14,6 +14,8 @@ counter cannot stand in for every device behind it.
 - Read only the existing interface rates for verified, exclusive endpoints.
   Keep historical, inferred and ambiguous relationships unmeasured.
 - Verify unindexed uplinks and dedicated WireGuard pairs against inventory.
+- Use reciprocal forwarding observations to identify existing switch cables
+  even when several ports share a chassis address.
 - Prefer the current primary address over weaker IP-shaped display names.
 - Resolve competing client MAC claims using exact controller address pairs.
 - Preserve the current overlay size, query limits and geometry contract.
