@@ -51,6 +51,9 @@ so it can be prioritized.
 
 ## UniFi API Discovery
 
+See [UniFi Network credentials](./credentials.md#unifi-network) for setting up
+a controller key or an agent-scoped rule for a Mapper discovery job.
+
 The mapper queries each selected controller for site-wide inventory once per
 applicable discovery phase, regardless of the number of SNMP seeds. An API
 authentication failure does not trigger retries for individual seeds. When SNMP

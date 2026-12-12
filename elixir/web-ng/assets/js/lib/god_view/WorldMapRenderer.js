@@ -41,9 +41,10 @@ function element(tag, className, text) {
 }
 
 function selectionTitle(object) {
-  const title = object.label || `${object.count.toLocaleString()} relations`
+  const title = object.label || `${object.count.toLocaleString()} ${object.count === 1 ? "relation" : "relations"}`
   const seen = typeof object.lastSeen === "string" && object.lastSeen !== "" ? object.lastSeen : ""
   const parts = [title]
+  if (object.topologyClass === "inferred") parts.push("inferred")
   if (object.stale) parts.push("last known")
   if (seen) parts.push(seen)
   return parts.join(" · ")
@@ -75,7 +76,8 @@ export default class WorldMapRenderer {
     this.membershipProtocolPinned = false
     this.packetFlow = true
     this.links = true
-    this.inferred = false
+    this.inferred = true
+    this.lastKnown = false
     this.horizonEgressEnabled = false
     this.horizonEgressData = null
     this.horizonMetadataById = new Map()
@@ -282,13 +284,19 @@ export default class WorldMapRenderer {
   }
 
   setSceneControl(name, payload) {
-    this.sceneControls.set(name, payload)
+    if (name === "god_view:set_topology_layers") {
+      const previous = this.sceneControls.get(name)?.layers
+      this.sceneControls.set(name, {...payload, layers: {...previous, ...payload.layers}})
+    } else {
+      this.sceneControls.set(name, payload)
+    }
     this.detailHandlers?.get(name)?.(payload)
     this.pendingDetail?.handlers.get(name)?.(payload)
     if (name === "god_view:set_topology_layers") {
-      this.inferred = payload.layers?.inferred === true
+      if (typeof payload.layers?.inferred === "boolean") this.inferred = payload.layers.inferred
+      if (typeof payload.layers?.last_known === "boolean") this.lastKnown = payload.layers.last_known
       const wasOverview = !this.detailRenderer && this.atOverview()
-      this.horizonEgressEnabled = payload.layers?.horizon_egress === true
+      if (typeof payload.layers?.horizon_egress === "boolean") this.horizonEgressEnabled = payload.layers.horizon_egress
       const layerToggled = this.cache.setExternalLayer(this.horizonEgressEnabled)
       if (layerToggled) {
         if (wasOverview) this.setOverview()
@@ -871,7 +879,8 @@ export default class WorldMapRenderer {
       membership: membershipApplied ? this.membership.entries : null, membershipRevision: this.membershipRevision,
       membershipEnabled: membershipApplied || membershipBlocked,
       membershipPending: (membershipApplied && this.membership.pending && this.membership.entries.size === 0) || membershipBlocked,
-      links: this.links, inferred: this.inferred, filters: this.filters, visibleTileCount: this.visibleTileCount ?? 64,
+      links: this.links, inferred: this.inferred, lastKnown: this.lastKnown,
+      filters: this.filters, visibleTileCount: this.visibleTileCount ?? 64,
       horizonSeverityById: this.horizonEgressEnabled ? this.horizonSeverityById : null,
       onViewportLoad: this.onViewportLoad, onTileSelection: this.onTileSelection, onTileError: this.onTileError, measureText: this.measureText,
     })], _animate: !this.detailRenderer && this.packetFlow})
@@ -950,7 +959,7 @@ export default class WorldMapRenderer {
       const details = result.details
       const seen = storedObservation(details)
       const stale = object?.stale === true || details?.relation?.stale === true
-      title.textContent = selectionTitle({label: object.label, count: object.count, stale, lastSeen: seen})
+      title.textContent = selectionTitle({...object, stale, lastSeen: seen})
       const text = details.members ? `${details.members.toLocaleString()} devices` : details.device?.label || details.device?.id || "Selected topology connection"
       this.panel.append(element("p", "mt-2 text-sr-muted", text))
       const observation = []

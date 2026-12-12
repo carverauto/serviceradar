@@ -20,6 +20,8 @@ defmodule ServiceRadar.AgentConfig.DependencyCatalog do
   alias ServiceRadar.DeclarativeChecks.DeclarativeCheck
   alias ServiceRadar.DeclarativeChecks.DeclarativeCheckCredentialBinding
   alias ServiceRadar.Edge.AgentConfigGenerator
+  alias ServiceRadar.Identity.AliasPolicy
+  alias ServiceRadar.Identity.DeviceAliasState
   alias ServiceRadar.Integrations.IntegrationSource
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.VisibilityProfile
@@ -238,6 +240,13 @@ defmodule ServiceRadar.AgentConfig.DependencyCatalog do
         MapperCompiler
       ),
       config_server_entry(
+        :mapper_device_alias_state_config,
+        DeviceAliasState,
+        :mapper,
+        MapperCompiler,
+        affected_agents: {DependencyResolvers, :mapper_alias_agents, []}
+      ),
+      config_server_entry(
         :mapper_snmp_profile_config,
         SNMPProfile,
         :mapper,
@@ -360,6 +369,22 @@ defmodule ServiceRadar.AgentConfig.DependencyCatalog do
 
   @doc "Returns entries matching an Ash notification resource and action."
   @spec for_notification(Notification.t()) :: [entry()]
+  def for_notification(%Notification{resource: DeviceAliasState, action: %{type: type}} = notice)
+      when type in [:create, :update, :destroy] do
+    previous =
+      case type do
+        :create -> nil
+        :update -> notice.changeset && notice.changeset.data
+        :destroy -> notice.data
+      end
+
+    current = if type == :destroy, do: nil, else: notice.data
+
+    if mapper_alias(previous) == mapper_alias(current),
+      do: [],
+      else: for_resource(DeviceAliasState)
+  end
+
   def for_notification(%Notification{resource: resource, action: action}) do
     resource
     |> for_resource()
@@ -367,6 +392,15 @@ defmodule ServiceRadar.AgentConfig.DependencyCatalog do
   end
 
   def for_notification(_notification), do: []
+
+  defp mapper_alias(%DeviceAliasState{alias_type: :ip, state: state} = record)
+       when state in [:confirmed, :updated] do
+    if AliasPolicy.valid_alias_ip?(record.alias_value) do
+      {record.partition, record.alias_value, record.device_id}
+    end
+  end
+
+  defp mapper_alias(_record), do: nil
 
   defp matches_action?(%Entry{} = entry, action) do
     action_type = Map.get(action, :type)

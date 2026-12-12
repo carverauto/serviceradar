@@ -275,6 +275,64 @@ defmodule ServiceRadar.Identity.DeviceLookup do
     end
   end
 
+  @doc "Resolve live device UIDs by primary IP or confirmed alias, propagating read failures."
+  @spec batch_live_holders([String.t()], String.t(), map()) ::
+          {:ok, %{String.t() => String.t()}} | {:error, term()}
+  def batch_live_holders([], _partition, _actor), do: {:ok, %{}}
+
+  def batch_live_holders(ips, partition, actor) do
+    ips = Enum.uniq(ips)
+    partition = lookup_partition(partition: partition)
+
+    with {:ok, aliases} <- read_alias_candidates(ips, actor, false, false, partition),
+         {:ok, primaries} <- read_primary_candidates(ips, actor, false, partition) do
+      holders =
+        for ip <- ips,
+            candidates = Map.get(aliases, ip, []) ++ List.wrap(Map.get(primaries, ip)),
+            live = Enum.filter(candidates, &(&1.live? and &1.record.partition == partition)),
+            %{record: record} <- [select_holder(live)],
+            into: %{},
+            do: {ip, record.canonical_device_id}
+
+      {:ok, holders}
+    end
+  end
+
+  @doc "Group live device UIDs by case-insensitive hostname or display name in one partition."
+  @spec batch_live_names([String.t()], String.t(), map()) ::
+          {:ok, %{String.t() => [String.t()]}} | {:error, term()}
+  def batch_live_names([], _partition, _actor), do: {:ok, %{}}
+
+  def batch_live_names(names, partition, actor) do
+    partition = lookup_partition(partition: partition)
+    names = Enum.map(names, &String.downcase/1)
+
+    query =
+      Device
+      |> Ash.Query.for_read(:read, %{})
+      |> Ash.Query.filter(
+        partition == ^partition and
+          (string_downcase(hostname) in ^names or string_downcase(name) in ^names)
+      )
+      |> Ash.Query.select([:uid, :hostname, :name, :metadata, :deleted_at])
+      |> Ash.Query.sort(uid: :asc)
+
+    with {:ok, devices} <- read_stream_with_actor(query, actor) do
+      requested = MapSet.new(names)
+
+      matches =
+        for device <- devices,
+            live_canonical_candidate?(device),
+            value when is_binary(value) <- [device.hostname, device.name],
+            host = String.downcase(value),
+            MapSet.member?(requested, host),
+            uniq: true,
+            do: {host, device.uid}
+
+      {:ok, Enum.group_by(matches, &elem(&1, 0), &elem(&1, 1))}
+    end
+  end
+
   defp include_detected?(opts), do: not Keyword.get(opts, :confirmed_aliases_only, false)
 
   # A batch resolves what it can read: an alias read error leaves the primary IP to decide.
@@ -571,28 +629,32 @@ defmodule ServiceRadar.Identity.DeviceLookup do
   defp device_record({:ok, device}), do: {:ok, build_record_from_device(device)}
   defp device_record(error), do: error
 
-  defp lookup_devices_by_ips([], _actor, _include_deleted, _partition), do: %{}
-
-  defp lookup_devices_by_ips(ips, actor, include_deleted, partition) do
+  defp read_primary_candidates(ips, actor, include_deleted, partition) do
     # Batch query for all IPs in one partition. The live unique index is
     # (partition, ip); looking up by IP alone would pick the isolation copy
     # when a monitoring partition also has the address.
-    Device
-    |> Ash.Query.for_read(:read, %{include_deleted: include_deleted})
-    |> Ash.Query.filter(ip in ^ips and partition == ^partition)
-    |> read_stream_with_actor(actor)
-    |> case do
-      {:ok, devices} ->
-        ash_results =
-          devices
-          |> Enum.group_by(& &1.ip)
-          |> Map.new(fn {ip, grouped_devices} ->
-            {ip,
-             grouped_devices
-             |> select_canonical_device(include_deleted)
-             |> device_candidate(:primary)}
-          end)
+    query =
+      Device
+      |> Ash.Query.for_read(:read, %{include_deleted: include_deleted})
+      |> Ash.Query.filter(ip in ^ips and partition == ^partition)
 
+    with {:ok, devices} <- read_stream_with_actor(query, actor) do
+      candidates =
+        devices
+        |> Enum.group_by(& &1.ip)
+        |> Map.new(fn {ip, group} ->
+          {ip, group |> select_canonical_device(include_deleted) |> device_candidate(:primary)}
+        end)
+
+      {:ok, candidates}
+    end
+  end
+
+  defp lookup_devices_by_ips([], _actor, _include_deleted, _partition), do: %{}
+
+  defp lookup_devices_by_ips(ips, actor, include_deleted, partition) do
+    case read_primary_candidates(ips, actor, include_deleted, partition) do
+      {:ok, ash_results} ->
         missing_ips = ips -- Map.keys(ash_results)
 
         Map.merge(

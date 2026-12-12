@@ -7,8 +7,11 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
 
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.AgentConfig.Compilers.MapperCompiler
+  alias ServiceRadar.AgentConfig.ConfigCache
+  alias ServiceRadar.AgentConfig.DependencyDispatcher
   alias ServiceRadar.Credentials.NetworkCredentialRule
   alias ServiceRadar.Credentials.NetworkCredentialSecret
+  alias ServiceRadar.Identity.DeviceAliasState
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.DeviceSNMPCredential
   alias ServiceRadar.NetworkDiscovery.MapperJob
@@ -34,7 +37,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
     agent_hostname = "collector-#{suffix}.example.com"
     switch_vendor = "Example Switch Vendor #{suffix}"
 
-    [agent_device | _] =
+    [agent_device, switch, _, legacy] =
       Enum.map(
         [
           {agent_hostname, "192.0.2.10", "Example Collector"},
@@ -48,6 +51,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
             :create,
             %{
               uid: "sr:" <> Ash.UUID.generate(),
+              partition: partition,
               hostname: hostname,
               ip: ip,
               vendor_name: vendor,
@@ -124,11 +128,41 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
       )
       |> Ash.create!(actor: actor)
 
-    for ip <- ["192.0.2.40", "192.0.2.42"] do
+    for {device, ip} <- [
+          {switch, "198.51.100.17"},
+          {legacy, "198.51.100.17"},
+          {legacy, switch.ip}
+        ] do
+      confirmed = confirm_ip_alias(device, ip, actor)
+
+      if device.uid == legacy.uid do
+        {:ok, _} =
+          DeviceAliasState.record_sighting(confirmed, %{confirm_threshold: 1}, actor: actor)
+      end
+    end
+
+    DeviceSNMPCredential
+    |> Ash.Changeset.for_create(
+      :create,
+      %{device_id: legacy.uid, version: :v2c, credential_secret_id: job_secret.id},
+      actor: actor
+    )
+    |> Ash.create!(actor: actor)
+
+    for ip <- ["192.0.2.40", "192.0.2.42", "198.51.100.17"] do
       MapperSeed
       |> Ash.Changeset.for_create(:create, %{mapper_job_id: job.id, seed: ip}, actor: actor)
       |> Ash.create!(actor: actor)
     end
+
+    assert {:ok, before_delete} = MapperCompiler.compile(partition, agent_id, actor: actor)
+    targets = compiled_job(before_delete, job.name)["credentials"]["target_specific"]
+    assert targets[switch.ip]["community"] == "example-job"
+    assert targets["198.51.100.17"]["community"] == "example-job"
+
+    legacy
+    |> Ash.Changeset.for_update(:soft_delete, %{deleted_reason: "merged"}, actor: actor)
+    |> Ash.update!(actor: actor)
 
     {:ok, config} =
       MapperCompiler.compile(partition, agent_id, actor: actor, device_uid: agent_device.uid)
@@ -141,7 +175,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
     assert compiled["credentials"]["community"] == "example-job"
 
     # Both the seed and a known neighbour discovered later need the scoped rule.
-    for ip <- ["192.0.2.40", "192.0.2.41"] do
+    for ip <- ["192.0.2.40", "192.0.2.41", "198.51.100.17"] do
       target = compiled["credentials"]["target_specific"][ip]
       assert target["version"] == "v3"
       assert target["username"] == "example-reader"
@@ -158,6 +192,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
 
     other_targets = compiled_job(other_config, job.name)["credentials"]["target_specific"]
     refute get_in(other_targets, ["192.0.2.40", "version"]) == "v3"
+    refute get_in(other_targets, ["198.51.100.17", "version"]) == "v3"
     refute Map.has_key?(other_targets, "192.0.2.41")
   end
 
@@ -501,6 +536,195 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
   end
 
   @tag :integration
+  test "UniFi rule selects only the controller in its device query and agent scope" do
+    actor = SystemActor.system(:test)
+    suffix = System.unique_integer([:positive])
+    partition = "example-site-#{suffix}"
+    agent = "example-collector-#{suffix}"
+    host = "controller-#{suffix}.example.test"
+    other = "spare-#{suffix}.example.test"
+
+    create = fn resource, attrs ->
+      resource
+      |> Ash.Changeset.for_create(:create, attrs, actor: actor)
+      |> Ash.create!(actor: actor)
+    end
+
+    job =
+      create.(MapperJob, %{
+        name: partition,
+        partition: partition,
+        discovery_mode: :api,
+        discovery_type: :basic
+      })
+
+    display = "console-#{suffix}.example.test"
+
+    device = fn hostname, ip, attrs ->
+      defaults = %{
+        uid: "sr:" <> Ash.UUID.generate(),
+        partition: partition,
+        hostname: hostname,
+        ip: ip,
+        type_id: 10,
+        created_time: DateTime.utc_now(),
+        modified_time: DateTime.utc_now()
+      }
+
+      create.(Device, Map.merge(defaults, attrs))
+    end
+
+    [lower, higher] = Enum.sort(["sr:" <> Ash.UUID.generate(), "sr:" <> Ash.UUID.generate()])
+    vendor = "Example Network #{suffix}"
+    alternate = "Example Alternate #{suffix}"
+
+    local =
+      device.(host, "192.0.2.121", %{
+        uid: higher,
+        name: String.capitalize(display),
+        vendor_name: vendor
+      })
+
+    device.(host, "192.0.2.126", %{uid: lower, vendor_name: alternate})
+    device.(other, "192.0.2.122", %{})
+
+    foreign =
+      device.(display, "192.0.2.123", %{partition: "other-#{partition}", vendor_name: alternate})
+
+    confirm_ip_alias(foreign, local.ip, actor)
+    retired = device.(display, "192.0.2.124", %{vendor_name: alternate})
+    confirm_ip_alias(retired, local.ip, actor)
+
+    retired
+    |> Ash.Changeset.for_update(:soft_delete, %{deleted_reason: "merged"}, actor: actor)
+    |> Ash.update!(actor: actor)
+
+    device.(display, "192.0.2.125", %{
+      metadata: %{"_merged_into" => local.uid},
+      vendor_name: alternate
+    })
+
+    for name <- [host, other, display] do
+      create.(MapperUnifiController, %{
+        mapper_job_id: job.id,
+        name: name,
+        base_url: "https://#{String.upcase(name)}",
+        api_key: "example-legacy"
+      })
+    end
+
+    secret =
+      create.(NetworkCredentialSecret, %{
+        name: "Example token #{suffix}",
+        provider: "unifi",
+        credential_kind: :api_token,
+        secret_payload: "example-central"
+      })
+
+    rule = %{
+      name: "Example rule #{suffix}",
+      provider: "unifi",
+      auth_method: "api_token",
+      purpose: "mapper_discovery",
+      target_query: ~s(in:devices vendor_name:"#{vendor}"),
+      scope_type: :agent,
+      scope_value: agent,
+      secret_id: secret.id
+    }
+
+    create.(NetworkCredentialRule, rule)
+
+    {:ok, direct} = create_mapper_secret("unifi", "Direct #{suffix}", "example-direct", actor)
+
+    create.(MapperUnifiController, %{
+      mapper_job_id: job.id,
+      name: "bound",
+      base_url: "https://#{host}:8443",
+      credential_secret_id: direct.id
+    })
+
+    keys = fn agent_id ->
+      assert {:ok, config} = MapperCompiler.compile(partition, agent_id, actor: actor)
+      Map.new(config["unifi_apis"], &{&1["name"], &1["api_key"]})
+    end
+
+    assert %{
+             ^host => "example-central",
+             ^display => "example-central",
+             ^other => "example-legacy"
+           } =
+             keys.(agent)
+
+    assert %{^host => "example-legacy", ^other => "example-legacy"} = keys.("other-#{suffix}")
+
+    assert %{num_rows: 1} =
+             Repo.query!(
+               "UPDATE platform.mapper_unifi_controllers SET base_url = '/' WHERE name = $1",
+               [other]
+             )
+
+    assert %{^host => "example-central", ^other => "example-legacy", "bound" => "example-direct"} =
+             keys.(agent)
+
+    alternate_secret =
+      create.(NetworkCredentialSecret, %{
+        name: "Alternate token #{suffix}",
+        provider: "unifi",
+        credential_kind: :api_token,
+        secret_payload: "example-alternate"
+      })
+
+    alternate_rule = %{
+      rule
+      | name: "Alternate #{suffix}",
+        target_query: ~s(in:devices vendor_name:"#{alternate}"),
+        secret_id: alternate_secret.id
+    }
+
+    create.(NetworkCredentialRule, Map.put(alternate_rule, :priority, 200))
+    assert %{^host => "example-central"} = keys.(agent)
+
+    first_rule = Map.merge(alternate_rule, %{name: "First #{suffix}", priority: 1})
+    first = create.(NetworkCredentialRule, first_rule)
+
+    assert %{
+             ^host => "example-alternate",
+             ^display => "example-central",
+             "bound" => "example-direct"
+           } = keys.(agent)
+
+    assert %{num_rows: 1} =
+             Repo.query!(
+               "UPDATE platform.network_credential_rules SET target_query = '' WHERE id = $1",
+               [Ecto.UUID.dump!(first.id)]
+             )
+
+    assert %{^host => "example-central", "bound" => "example-direct"} = keys.(agent)
+
+    create.(MapperUnifiController, %{
+      mapper_job_id: job.id,
+      name: "by-ip",
+      base_url: "https://192.0.2.121",
+      api_key: "example-legacy"
+    })
+
+    assert %{"by-ip" => "example-central"} = keys.(agent)
+
+    with_hidden_table("device_alias_states", fn ->
+      assert {:error, _} = MapperCompiler.compile(partition, agent, actor: actor)
+    end)
+
+    assert %{num_rows: 1} =
+             Repo.query!(
+               "UPDATE platform.network_credential_secrets SET encrypted_secret_payload = NULL WHERE id = $1",
+               [Ecto.UUID.dump!(secret.id)]
+             )
+
+    assert {:error, {:credential_resolution_failed, :missing_internal_secret_payload}} =
+             MapperCompiler.compile(partition, agent, actor: actor)
+  end
+
+  @tag :integration
   test "resolves mapper API controller secrets through credential broker references" do
     actor = SystemActor.system(:test)
     unique_id = System.unique_integer([:positive])
@@ -683,6 +907,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
             :create,
             %{
               uid: "sr:" <> Ash.UUID.generate(),
+              partition: partition,
               hostname: hostname,
               ip: ip,
               vendor_name: vendor,
@@ -780,7 +1005,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
   end
 
   @tag :integration
-  test "suppresses SNMP when one seed matches devices with conflicting profile credentials" do
+  test "an explicit IP resolves a shared address that conflicts across hostname seeds" do
     actor = SystemActor.system(:test)
     suffix = System.unique_integer([:positive])
     partition = "example-partition-#{suffix}"
@@ -826,7 +1051,6 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
       )
       |> Ash.create!(actor: actor)
 
-    # Profile-only credentials keep discovery dependent on every seed match.
     for {vendor, community} <- [
           {vendor_a, "example-conflict-a"},
           {vendor_b, "example-conflict-b"}
@@ -859,6 +1083,17 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
       )
       |> Ash.create!(actor: actor)
 
+    for seed <- ["conflict-a-#{suffix}.example.com", "conflict-b-#{suffix}.example.com"] do
+      MapperSeed
+      |> Ash.Changeset.for_create(:create, %{mapper_job_id: job.id, seed: seed}, actor: actor)
+      |> Ash.create!(actor: actor)
+    end
+
+    assert {:ok, config} =
+             MapperCompiler.compile(partition, agent_id, actor: actor, device_uid: collector.uid)
+
+    assert compiled_job(config, job.name)["credentials"]["target_specific"][shared_ip] == %{}
+
     MapperSeed
     |> Ash.Changeset.for_create(:create, %{mapper_job_id: job.id, seed: shared_ip}, actor: actor)
     |> Ash.create!(actor: actor)
@@ -866,8 +1101,8 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
     assert {:ok, config} =
              MapperCompiler.compile(partition, agent_id, actor: actor, device_uid: collector.uid)
 
-    compiled = compiled_job(config, job.name)
-    assert compiled["credentials"]["target_specific"][shared_ip] == %{}
+    target = compiled_job(config, job.name)["credentials"]["target_specific"][shared_ip]
+    assert target["community"] == "example-conflict-a"
   end
 
   @tag :integration
@@ -1128,7 +1363,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
   end
 
   @tag :integration
-  test "a failed seed credential read fails the compile instead of suppressing that address" do
+  test "a failed seed identity or credential read fails the compile" do
     actor = SystemActor.system(:test)
     unique = System.unique_integer([:positive])
     partition = "seed-read-#{unique}"
@@ -1144,6 +1379,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
           uid: "sr:" <> Ash.UUID.generate(),
           hostname: "seed-#{unique}.example.com",
           ip: seed_ip,
+          partition: partition,
           type_id: 10,
           created_time: DateTime.utc_now(),
           modified_time: DateTime.utc_now()
@@ -1181,21 +1417,19 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
     |> Ash.Changeset.for_create(:create, %{mapper_job_id: job.id, seed: seed_ip}, actor: actor)
     |> Ash.create!(actor: actor)
 
-    Repo.query!(
-      "ALTER TABLE platform.network_credential_secrets RENAME TO _network_credential_secrets_hidden"
-    )
+    for table <- ["device_alias_states", "ocsf_devices"] do
+      with_hidden_table(table, fn ->
+        assert {:error, _} = MapperCompiler.compile(partition, agent_id, actor: actor)
+      end)
+    end
 
-    try do
+    with_hidden_table("network_credential_secrets", fn ->
       assert {:error, {:credential_resolution_failed, _}} =
                MapperCompiler.compile(partition, agent_id,
                  actor: actor,
                  device_uid: collector.uid
                )
-    after
-      Repo.query!(
-        "ALTER TABLE platform._network_credential_secrets_hidden RENAME TO network_credential_secrets"
-      )
-    end
+    end)
 
     assert {:ok, config} =
              MapperCompiler.compile(partition, agent_id, actor: actor, device_uid: collector.uid)
@@ -1332,6 +1566,145 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
     assert {:ok, after_config} = MapperCompiler.compile(partition, agent_id, actor: actor)
     after_job = compiled_job(after_config, job_name)
     assert after_job["options"]["proxmox_candidate_probe_enabled"] == "true"
+  end
+
+  @tag :integration
+  test "mapper cache follows material changes to an explicit seed alias" do
+    actor = SystemActor.system(:test)
+    partition = "alias-cache-#{System.unique_integer([:positive])}"
+    other_partition = partition <> "-other"
+    address = "192.0.2.52"
+    opts = [actor: actor, return_notifications?: true]
+
+    [old_holder, new_holder] =
+      for ip <- ["192.0.2.53", "192.0.2.54"] do
+        {:ok, device, _notifications} =
+          Device
+          |> Ash.Changeset.for_create(:create, %{
+            uid: "sr:" <> Ash.UUID.generate(),
+            ip: ip,
+            partition: partition,
+            type_id: 10,
+            created_time: DateTime.utc_now(),
+            modified_time: DateTime.utc_now()
+          })
+          |> Ash.create(opts)
+
+        device
+      end
+
+    {:ok, job, _notifications} =
+      MapperJob
+      |> Ash.Changeset.for_create(:create, %{
+        name: partition,
+        partition: partition,
+        discovery_mode: :snmp,
+        discovery_type: :basic
+      })
+      |> Ash.create(opts)
+
+    assert {:ok, _, _} =
+             MapperSeed
+             |> Ash.Changeset.for_create(:create, %{mapper_job_id: job.id, seed: address})
+             |> Ash.create(opts)
+
+    on_exit(fn ->
+      ConfigCache.invalidate_key(:mapper, partition, nil)
+      ConfigCache.invalidate_key(:mapper, other_partition, nil)
+    end)
+
+    ConfigCache.put(:mapper, other_partition, nil, %{hash: "other-partition"})
+
+    create_alias = fn type, value ->
+      DeviceAliasState.create_detected(
+        %{device_id: old_holder.uid, partition: partition, alias_type: type, alias_value: value},
+        opts
+      )
+    end
+
+    assert {:ok, detected, notifications} = create_alias.(:ip, address)
+    assert_mapper_cache_effect(partition, notifications, {:ok, %{hash: "original"}})
+
+    for {type, value} <- [ip: "192.0.2.55", interface_ip: address] do
+      assert {:ok, unrelated, _} = create_alias.(type, value)
+
+      assert {:ok, _, notifications} =
+               DeviceAliasState.record_sighting(unrelated, %{confirm_threshold: 1}, opts)
+
+      assert_mapper_cache_effect(partition, notifications, {:ok, %{hash: "original"}})
+    end
+
+    assert {:ok, confirmed, notifications} =
+             DeviceAliasState.record_sighting(detected, %{confirm_threshold: 1}, opts)
+
+    assert_mapper_cache_effect(partition, notifications, :miss)
+
+    assert {:ok, refreshed, notifications} =
+             DeviceAliasState.record_sighting(confirmed, %{confirm_threshold: 1}, opts)
+
+    assert_mapper_cache_effect(partition, notifications, {:ok, %{hash: "original"}})
+
+    assert %Ash.BulkResult{status: :success, records: [reassigned], notifications: notifications} =
+             Ash.bulk_update([refreshed], :reassign_device, %{device_id: new_holder.uid},
+               actor: actor,
+               notify?: true,
+               return_records?: true,
+               return_notifications?: true
+             )
+
+    assert_mapper_cache_effect(partition, notifications, :miss)
+
+    assert {:ok, stale, notifications} = DeviceAliasState.mark_stale(reassigned, opts)
+    assert_mapper_cache_effect(partition, notifications, :miss)
+
+    assert {:ok, reactivated, notifications} =
+             stale |> Ash.Changeset.for_update(:reactivate, %{}) |> Ash.update(opts)
+
+    assert_mapper_cache_effect(partition, notifications, :miss)
+
+    assert {:ok, notifications} = Ash.destroy(reactivated, [authorize?: false] ++ opts)
+    assert_mapper_cache_effect(partition, notifications, :miss)
+
+    assert {:ok, %{hash: "other-partition"}} = ConfigCache.get(:mapper, other_partition)
+  end
+
+  defp assert_mapper_cache_effect(partition, notifications, expected) do
+    ConfigCache.put(:mapper, partition, nil, %{hash: "original"})
+
+    for notification <- notifications do
+      assert {:ok, _} = DependencyDispatcher.dispatch(notification)
+    end
+
+    assert ConfigCache.get(:mapper, partition) == expected
+  end
+
+  defp confirm_ip_alias(device, ip, actor) do
+    {:ok, detected} =
+      DeviceAliasState.create_detected(
+        %{
+          device_id: device.uid,
+          partition: device.partition,
+          alias_type: :ip,
+          alias_value: ip,
+          metadata: %{}
+        },
+        actor: actor
+      )
+
+    {:ok, confirmed} =
+      DeviceAliasState.record_sighting(detected, %{confirm_threshold: 1}, actor: actor)
+
+    confirmed
+  end
+
+  defp with_hidden_table(table, fun) do
+    Repo.query!("ALTER TABLE platform.#{table} RENAME TO _#{table}_hidden")
+
+    try do
+      fun.()
+    after
+      Repo.query!("ALTER TABLE platform._#{table}_hidden RENAME TO #{table}")
+    end
   end
 
   defp create_mapper_collector(suffix, actor) do

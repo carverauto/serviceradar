@@ -8599,3 +8599,19 @@ table:has(.sr-ui-dropdown) td:has(.sr-ui-dropdown) {
     font-weight: 600;
   }
 }
+
+.sr-credential-creation {
+  container-type: inline-size;
+  width: min(100%, 16rem);
+}
+
+.sr-credential-creation .sr-ui-dropdown-menu {
+  min-width: 0;
+  max-width: 100cqi;
+}
+
+.sr-credential-creation .sr-ui-dropdown-menu :is(a, button),
+.sr-credential-list :is(th, td, summary, a, .badge) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
