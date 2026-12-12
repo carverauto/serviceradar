@@ -154,17 +154,21 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
 
     with {:ok, by_ip} <- DeviceLookup.batch_live_holders(ips, partition, actor),
          {:ok, by_name} <- DeviceLookup.batch_live_names(names, partition, actor) do
-      holders = Map.merge(by_ip, by_name)
-
       bindings =
         for {controller_id, host} <- hosts,
-            {:ok, uid} <- [Map.fetch(holders, host)],
-            {secret_id, _} <- [Enum.find(rules, fn {_, uids} -> MapSet.member?(uids, uid) end)],
+            candidates = List.wrap(by_ip[host] || by_name[String.downcase(host)]),
+            {secret_id, _} <- [matching_unifi_rule(rules, candidates)],
             into: %{},
             do: {controller_id, secret_id}
 
       {:ok, bindings}
     end
+  end
+
+  defp matching_unifi_rule(rules, candidates) do
+    Enum.find(rules, fn {_id, targets} ->
+      Enum.any?(candidates, &MapSet.member?(targets, &1))
+    end)
   end
 
   defp unifi_rules(controllers, agent_id, actor) do

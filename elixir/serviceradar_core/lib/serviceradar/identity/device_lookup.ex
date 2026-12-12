@@ -298,35 +298,38 @@ defmodule ServiceRadar.Identity.DeviceLookup do
     end
   end
 
-  @doc "Resolve live hostnames before display names in one partition, breaking ties by UID."
+  @doc "Group live device UIDs by case-insensitive hostname or display name in one partition."
   @spec batch_live_names([String.t()], String.t(), map()) ::
-          {:ok, %{String.t() => String.t()}} | {:error, term()}
+          {:ok, %{String.t() => [String.t()]}} | {:error, term()}
   def batch_live_names([], _partition, _actor), do: {:ok, %{}}
 
   def batch_live_names(names, partition, actor) do
     partition = lookup_partition(partition: partition)
+    names = Enum.map(names, &String.downcase/1)
 
     query =
       Device
       |> Ash.Query.for_read(:read, %{})
-      |> Ash.Query.filter(partition == ^partition and (hostname in ^names or name in ^names))
+      |> Ash.Query.filter(
+        partition == ^partition and
+          (string_downcase(hostname) in ^names or string_downcase(name) in ^names)
+      )
       |> Ash.Query.select([:uid, :hostname, :name, :metadata, :deleted_at])
       |> Ash.Query.sort(uid: :asc)
 
     with {:ok, devices} <- read_stream_with_actor(query, actor) do
-      live = Enum.filter(devices, &live_canonical_candidate?/1)
       requested = MapSet.new(names)
 
-      holders =
-        for field <- [:hostname, :name],
-            device <- live,
-            host = Map.fetch!(device, field),
+      matches =
+        for device <- devices,
+            live_canonical_candidate?(device),
+            value when is_binary(value) <- [device.hostname, device.name],
+            host = String.downcase(value),
             MapSet.member?(requested, host),
-            reduce: %{} do
-          acc -> Map.put_new(acc, host, device.uid)
-        end
+            uniq: true,
+            do: {host, device.uid}
 
-      {:ok, holders}
+      {:ok, Enum.group_by(matches, &elem(&1, 0), &elem(&1, 1))}
     end
   end
 

@@ -572,26 +572,41 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
       create.(Device, Map.merge(defaults, attrs))
     end
 
-    local = device.(host, "192.0.2.121", %{name: display})
+    [lower, higher] = Enum.sort(["sr:" <> Ash.UUID.generate(), "sr:" <> Ash.UUID.generate()])
+    vendor = "Example Network #{suffix}"
+    alternate = "Example Alternate #{suffix}"
+
+    local =
+      device.(host, "192.0.2.121", %{
+        uid: higher,
+        name: String.capitalize(display),
+        vendor_name: vendor
+      })
+
+    device.(host, "192.0.2.126", %{uid: lower, vendor_name: alternate})
     device.(other, "192.0.2.122", %{})
 
-    foreign = device.(display, "192.0.2.123", %{partition: "other-#{partition}"})
+    foreign =
+      device.(display, "192.0.2.123", %{partition: "other-#{partition}", vendor_name: alternate})
 
     confirm_ip_alias(foreign, local.ip, actor)
-    retired = device.(display, "192.0.2.124", %{})
+    retired = device.(display, "192.0.2.124", %{vendor_name: alternate})
     confirm_ip_alias(retired, local.ip, actor)
 
     retired
     |> Ash.Changeset.for_update(:soft_delete, %{deleted_reason: "merged"}, actor: actor)
     |> Ash.update!(actor: actor)
 
-    device.(display, "192.0.2.125", %{metadata: %{"_merged_into" => local.uid}})
+    device.(display, "192.0.2.125", %{
+      metadata: %{"_merged_into" => local.uid},
+      vendor_name: alternate
+    })
 
     for name <- [host, other, display] do
       create.(MapperUnifiController, %{
         mapper_job_id: job.id,
         name: name,
-        base_url: "https://#{name}",
+        base_url: "https://#{String.upcase(name)}",
         api_key: "example-legacy"
       })
     end
@@ -609,7 +624,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
       provider: "unifi",
       auth_method: "api_token",
       purpose: "mapper_discovery",
-      target_query: "in:devices hostname:#{host}",
+      target_query: ~s(in:devices vendor_name:"#{vendor}"),
       scope_type: :agent,
       scope_value: agent,
       secret_id: secret.id
@@ -649,8 +664,32 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
     assert %{^host => "example-central", ^other => "example-legacy", "bound" => "example-direct"} =
              keys.(agent)
 
-    first =
-      create.(NetworkCredentialRule, Map.merge(rule, %{name: "First #{suffix}", priority: 1}))
+    alternate_secret =
+      create.(NetworkCredentialSecret, %{
+        name: "Alternate token #{suffix}",
+        provider: "unifi",
+        credential_kind: :api_token,
+        secret_payload: "example-alternate"
+      })
+
+    alternate_rule = %{
+      rule
+      | name: "Alternate #{suffix}",
+        target_query: ~s(in:devices vendor_name:"#{alternate}"),
+        secret_id: alternate_secret.id
+    }
+
+    create.(NetworkCredentialRule, Map.put(alternate_rule, :priority, 200))
+    assert %{^host => "example-central"} = keys.(agent)
+
+    first_rule = Map.merge(alternate_rule, %{name: "First #{suffix}", priority: 1})
+    first = create.(NetworkCredentialRule, first_rule)
+
+    assert %{
+             ^host => "example-alternate",
+             ^display => "example-central",
+             "bound" => "example-direct"
+           } = keys.(agent)
 
     assert %{num_rows: 1} =
              Repo.query!(
