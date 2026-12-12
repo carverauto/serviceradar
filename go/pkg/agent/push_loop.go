@@ -232,6 +232,7 @@ type PushLoop struct {
 	systemdAddonsMu         sync.Mutex
 	systemdUnitsEstablished bool
 	installedSystemdAddons  map[string]addonUnitInventory // systemd-supervised addon id -> installed unit record
+	installingSystemdAddons map[string]struct{}           // systemd-supervised addon ids with an install in progress
 	readSystemdUnitStatus   func(string) systemdUnitStatus
 
 	ephemeralHelpersMu        sync.Mutex

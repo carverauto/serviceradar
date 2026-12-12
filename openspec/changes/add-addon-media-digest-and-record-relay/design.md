@@ -360,7 +360,9 @@ Implementation details:
   are reported as an installed add-on and drive health, PID and circuit decisions; tentative
   units are tracked for teardown alone. The reported version is the one the updater published in
   the privileged tree, not the staged one, so a candidate staged but not yet installed is never
-  reported as running; when it cannot be read, no version is reported.
+  reported as running; when it cannot be read, no version is reported. No version is reported
+  while an install is in progress either, because the updater publishes a candidate before
+  activating it and may still roll it back.
 - The updater writes a `serviceradar-addon-owner` file, holding the add-on ID, in the drop-in
   directory of every unit it installs. It has no `.conf` suffix, so systemd never loads it, and
   the add-on ID is refused unless it is a single path segment free of control characters.

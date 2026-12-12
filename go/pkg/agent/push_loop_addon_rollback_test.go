@@ -2061,6 +2061,30 @@ func TestUpgradeFromAgentWithoutUnitRecordKeepsInstalledUnits(t *testing.T) {
 	if len(statuses) != 1 || statuses[0].GetState() != string(agentaddon.StateRunning) || statuses[0].GetVersion() != "1.0.0" {
 		t.Fatalf("status after restart = %v, want the installed 1.0.0 running", statuses)
 	}
+
+	installs := 0
+	err := restarted.reconcileStagedSystemdUnits(context.Background(), a, addonSupervisionSystemdTimer, runtimeRoot,
+		filepath.Join(addonVersionsDir, "1.0.0"), func(context.Context, AddonSystemdInstallRequest) error {
+			installs++
+			if err := switchAddonCurrentSymlink(installedDir, filepath.Join(addonVersionsDir, "2.0.0")); err != nil {
+				t.Fatal(err)
+			}
+			statuses := restarted.systemdAddonStatuses(runtimeRoot, nil)
+			if len(statuses) != 1 || statuses[0].GetState() != string(agentaddon.StateRunning) || statuses[0].GetVersion() != "" {
+				t.Errorf("status during an install = %v, want running with no version", statuses)
+			}
+			if err := switchAddonCurrentSymlink(installedDir, filepath.Join(addonVersionsDir, "1.0.0")); err != nil {
+				t.Fatal(err)
+			}
+			return errTestUpdaterFailed
+		})
+	if !errors.Is(err, errTestUpdaterFailed) || installs != 1 {
+		t.Fatalf("failing install = %v after %d updater runs, want one failed run", err, installs)
+	}
+	if statuses := restarted.systemdAddonStatuses(runtimeRoot, nil); len(statuses) != 1 || statuses[0].GetVersion() != "1.0.0" {
+		t.Fatalf("status after a rolled back install = %v, want 1.0.0", statuses)
+	}
+
 	if err := os.Remove(filepath.Join(installedDir, addonCurrentLink)); err != nil {
 		t.Fatal(err)
 	}

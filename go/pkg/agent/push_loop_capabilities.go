@@ -22,7 +22,6 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
-	"path/filepath"
 	"runtime"
 	"sort"
 	"strconv"
@@ -802,7 +801,8 @@ type systemdUnitStatus struct {
 // supervised by the go-plugin add-on manager, so they otherwise have no `addon:` status.
 // The version comes from the installed privileged bundle's `current` symlink (target
 // `versions/<version>`), never from the staging tree, whose link names a candidate
-// before it is installed; it is empty when the installed link cannot be read. For add-ons that also expose a sidecar/IPC status such as
+// before it is installed; it is empty when the installed link cannot be read or
+// an install is in progress. For add-ons that also expose a sidecar/IPC status such as
 // netprobe, the richer sidecar state is folded in; standalone services such as
 // workload-identity use systemd active state and MainPID.
 func (p *PushLoop) systemdAddonStatuses(runtimeRoot string, sidecars []*proto.SidecarStatus) []*proto.SidecarStatus {
@@ -871,12 +871,10 @@ func (p *PushLoop) systemdAddonSnapshot() map[string][]string {
 
 func (p *PushLoop) systemdAddonStatus(runtimeRoot, id string, units []string, sidecars []*proto.SidecarStatus) agentaddon.Status {
 	st := agentaddon.Status{
-		ID:    id,
-		State: agentaddon.StateStopped,
-		Arch:  runtime.GOARCH,
-	}
-	if target, ok := readAddonCurrentTarget(filepath.Join(resolvePrivilegedAddonRoot("", runtimeRoot), id)); ok {
-		st.Version = filepath.Base(target)
+		ID:      id,
+		State:   agentaddon.StateStopped,
+		Version: p.installedSystemdAddonVersion(runtimeRoot, id),
+		Arch:    runtime.GOARCH,
 	}
 
 	foldedSidecar := foldSidecarStatus(&st, id, sidecars)

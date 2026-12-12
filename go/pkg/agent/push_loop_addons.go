@@ -1198,7 +1198,7 @@ func (p *PushLoop) reconcileStagedSystemdUnits(
 		return nil
 	}
 
-	if err := install(ctx, req); err != nil {
+	if err := p.runSystemdAddonInstall(ctx, req, install); err != nil {
 		rollback("failed to install systemd add-on units; rolled back", err)
 		if IsPermanentAddonInstallError(err) || errors.Is(err, errAgentUpdaterNotStarted) {
 			if restoreErr := p.restoreSystemdAddonInventory(root, a.GetAddonId(), recorded); restoreErr != nil {
@@ -1437,6 +1437,41 @@ func (p *PushLoop) rehydrateSystemdAddonsFromRoot(addonsRoot string) (map[string
 	}
 
 	return failures, nil
+}
+
+// runSystemdAddonInstall marks the add-on as installing while the updater runs:
+// the updater publishes the candidate's version before activating it and may
+// still roll it back.
+func (p *PushLoop) runSystemdAddonInstall(ctx context.Context, req AddonSystemdInstallRequest, install installUnitsFn) error {
+	p.systemdAddonsMu.Lock()
+	if p.installingSystemdAddons == nil {
+		p.installingSystemdAddons = make(map[string]struct{})
+	}
+	p.installingSystemdAddons[req.AddonID] = struct{}{}
+	p.systemdAddonsMu.Unlock()
+
+	defer func() {
+		p.systemdAddonsMu.Lock()
+		defer p.systemdAddonsMu.Unlock()
+		delete(p.installingSystemdAddons, req.AddonID)
+	}()
+
+	return install(ctx, req)
+}
+
+// installedSystemdAddonVersion returns the version published in the privileged
+// tree, or "" when it cannot be read or an install in progress has not
+// confirmed it. The link is read under the lock that guards the in-progress
+// set, so no install can start or finish between the two checks.
+func (p *PushLoop) installedSystemdAddonVersion(runtimeRoot, id string) string {
+	p.systemdAddonsMu.Lock()
+	defer p.systemdAddonsMu.Unlock()
+
+	target, ok := readAddonCurrentTarget(filepath.Join(resolvePrivilegedAddonRoot("", runtimeRoot), id))
+	if _, installing := p.installingSystemdAddons[id]; installing || !ok {
+		return ""
+	}
+	return filepath.Base(target)
 }
 
 // rememberSystemdAddon records the units installed for a systemd-supervised add-on so
