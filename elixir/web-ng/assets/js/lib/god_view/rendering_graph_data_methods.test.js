@@ -388,7 +388,7 @@ describe("rendering_graph_data_methods", () => {
         topologyClass: "endpoints",
         evidenceClass: "endpoint-attachment",
         stale: true,
-        flowPps: 400,
+        flowPps: 400, weight: 8, capacityBps: 100_000_000_000,
         metadata: {relation_type: "ATTACHED_TO", topology_plane: "attachment"},
       })
     }
@@ -412,12 +412,12 @@ describe("rendering_graph_data_methods", () => {
       const stale = out.edgeData.find((edge) => edge.relationIds.includes("stale-attachment"))
       expect(current).toMatchObject({flowPps: 9, telemetryEligible: true})
       expect(current.stale).toBeUndefined()
-      expect(stale).toMatchObject({stale: true, flowPps: 0, telemetryEligible: false})
+      expect(stale).toMatchObject({stale: true, flowPps: 0, telemetryEligible: false, weight: 1, capacityBps: 0})
       expect(current.path).toEqual(scene.physicalRoutes[0].points.map((point) => [point.x, point.y, 0]))
       expect(stale.path).toEqual(current.path)
       expect(current.interactionKey).not.toEqual(stale.interactionKey)
     } else if (includeStale) {
-      expect(out.edgeData[0]).toMatchObject({stale: true, flowPps: 0, telemetryEligible: false})
+      expect(out.edgeData[0]).toMatchObject({stale: true, flowPps: 0, telemetryEligible: false, weight: 1, capacityBps: 0})
     } else {
       expect(out.edgeData[0]).toMatchObject({flowPps: 9, telemetryEligible: true})
       expect(out.edgeData[0].stale).toBeUndefined()
@@ -432,7 +432,7 @@ describe("rendering_graph_data_methods", () => {
     const ctx = topologyAwareContext({backbone: true, endpoints: true, last_known: true})
     const edges = []
     if (current) edges.push({id: "current", source: 0, target: 1, topologyClass: "backbone", flowPps: 5})
-    if (stale) edges.push({id: "stale", source: 0, target: 1, topologyClass: "endpoints", stale: true, flowPps: 300})
+    if (stale) edges.push({id: "stale", source: 0, target: 1, topologyClass: "endpoints", stale: true, flowPps: 300, weight: 8, capacityBps: 100_000_000_000})
     const out = ctx.buildVisibleGraphData({
       shape: "local",
       nodes: [
@@ -446,9 +446,9 @@ describe("rendering_graph_data_methods", () => {
     if (current && stale) {
       expect(new Set(out.edgeData.map((edge) => edge.interactionKey)).size).toBe(2)
       expect(out.edgeData.find((edge) => !edge.stale)).toMatchObject({flowPps: 5})
-      expect(out.edgeData.find((edge) => edge.stale)).toMatchObject({stale: true, flowPps: 0, telemetryEligible: false})
+      expect(out.edgeData.find((edge) => edge.stale)).toMatchObject({stale: true, flowPps: 0, telemetryEligible: false, weight: 1, capacityBps: 0})
     } else if (stale) {
-      expect(out.edgeData[0]).toMatchObject({stale: true, flowPps: 0, telemetryEligible: false})
+      expect(out.edgeData[0]).toMatchObject({stale: true, flowPps: 0, telemetryEligible: false, weight: 1, capacityBps: 0})
     } else {
       expect(out.edgeData[0]).toMatchObject({flowPps: 5})
       expect(out.edgeData[0].stale).toBeUndefined()
@@ -806,7 +806,10 @@ describe("rendering_graph_data_methods", () => {
     expect(ctx.state.layoutEngine.layout).not.toHaveBeenCalled()
   })
 
-  it.each(["raw", "managed"])("keeps inferred evidence visible without adding traffic to a %s pair", (mode) => {
+  it.each([
+    ["raw", "first"], ["raw", "last"], ["managed", "first"], ["managed", "last"],
+  ])("keeps measured traffic and sizing on a %s pair with inferred evidence %s", (mode, order) => {
+    const inferredId = order === "first" ? "a-inferred" : "z-inferred"
     const ctx = topologyAwareContext({backbone: false, inferred: true, endpoints: false})
     const scene = managedRouteGraph({
       nodes: [
@@ -815,12 +818,14 @@ describe("rendering_graph_data_methods", () => {
       ],
       edges: [
         {
-          id: "inferred", source: 0, target: 1, topologyClass: "inferred", protocol: "ARP",
+          id: inferredId, source: 0, target: 1, topologyClass: "inferred", protocol: "ARP",
+          weight: 9, capacityBps: 100_000_000_000,
           flowPps: 7, flowPpsAb: 5, flowPpsBa: 2, flowBps: 70, flowBpsAb: 50, flowBpsBa: 20,
           details: {source_interface: "port-a", telemetry_source: "excluded"},
         },
         {
           id: "backbone", source: 1, target: 0, topologyClass: "backbone", label: "LLDP link", protocol: "LLDP",
+          weight: 3, capacityBps: 1_000_000_000,
           flowPps: 100, flowPpsAb: 60, flowPpsBa: 40, flowBps: 900, flowBpsAb: 700, flowBpsBa: 200,
           details: {telemetry_source: "counters"},
         },
@@ -829,24 +834,25 @@ describe("rendering_graph_data_methods", () => {
         id: "mixed-route",
         sourceId: "a",
         targetId: "b",
-        relationIds: ["backbone", "inferred"],
+        relationIds: ["backbone", inferredId],
         metadata: {flowPps: 107},
       },
     })
 
+    if (order === "last") scene.edges.reverse()
     const graph = mode === "managed" ? scene : {shape: "local", nodes: scene.nodes, edges: scene.edges}
     const inferredOnly = ctx.buildVisibleGraphData(graph)
 
     expect(inferredOnly.edgeData).toHaveLength(1)
     expect(inferredOnly.edgeData[0]).toMatchObject({
-      telemetryEligible: false,
+      telemetryEligible: false, capacityBps: 0, weight: 1,
       flowPps: 0, flowPpsAb: 0, flowPpsBa: 0, flowBps: 0, flowBpsAb: 0, flowBpsBa: 0,
       topologyClass: "inferred",
       topologyClassCounts: expect.objectContaining({backbone: 0, inferred: 1}),
     })
 
     const edge = inferredOnly.edgeData[0]
-    if (mode === "managed") expect(edge.relationIds).toEqual(["inferred"])
+    if (mode === "managed") expect(edge.relationIds).toEqual([inferredId])
     ctx.state.hoveredEdgeKey = edge.interactionKey
     const [label] = godViewRenderingSelectionMethods.selectEdgeLabels.call(ctx, [edge], "local")
     expect(label.connectionLabel).toContain("Inferred")
@@ -864,6 +870,7 @@ describe("rendering_graph_data_methods", () => {
     const mixed = ctx.buildVisibleGraphData(graph)
     expect(mixed.edgeData).toHaveLength(1)
     expect(mixed.edgeData[0]).toMatchObject({
+      weight: 3, capacityBps: 1_000_000_000, edgeCount: mode === "raw" ? 12 : 2,
       telemetryEligible: true, flowPps: 100, flowPpsAb: 40, flowPpsBa: 60,
       flowBps: 900, flowBpsAb: 200, flowBpsBa: 700,
       details: {telemetry_source: "counters"},
@@ -871,6 +878,7 @@ describe("rendering_graph_data_methods", () => {
       topologyClassCounts: expect.objectContaining({backbone: 1, inferred: 1}),
     })
 
+    if (mode === "managed") expect(mixed.edgeData[0].relationIds).toEqual(["backbone", inferredId].sort())
     ctx.state.topologyLayers.inferred = false
     const backboneOnly = ctx.buildVisibleGraphData(graph)
     if (mode === "managed") expect(backboneOnly.edgeData[0].relationIds).toEqual(["backbone"])

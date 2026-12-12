@@ -204,10 +204,10 @@ export const godViewLayoutClusterMethods = {
           ? topologyClass
           : "unknown"
       current.weight += 1
-      current.capacityBps += Number(edge.capacityBps || 0)
       current.topologyClassCounts[classBucket] = Number(current.topologyClassCounts[classBucket] || 0) + 1
       acc.set(key, current)
       if (stale || inferred) return
+      current.capacityBps += Number(edge.capacityBps || 0)
       current.telemetryEligible ||= edge.telemetryEligible !== false && edge.telemetry_eligible !== false
       const canonicalForward = a < b
       const edgePpsAb = Number(edge.flowPpsAb || 0)

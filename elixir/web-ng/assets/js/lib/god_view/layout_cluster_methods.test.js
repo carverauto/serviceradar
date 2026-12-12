@@ -68,7 +68,7 @@ describe("layout_cluster_methods", () => {
     expect(out.edges).toEqual(expect.arrayContaining([
       expect.objectContaining({weight: 1, flowPps: 10, flowBps: 100, capacityBps: 1000, telemetryEligible: true,
         topologyClassCounts: expect.objectContaining({backbone: 1})}),
-      expect.objectContaining({flowPps: 0, flowBps: 0, capacityBps: 2000, telemetryEligible: false,
+      expect.objectContaining({flowPps: 0, flowBps: 0, capacityBps: 0, telemetryEligible: false,
         topologyClassCounts: expect.objectContaining({inferred: 1})}),
       expect.objectContaining({flowPps: 0, flowBps: 0, stale: true, telemetryEligible: false}),
     ]))

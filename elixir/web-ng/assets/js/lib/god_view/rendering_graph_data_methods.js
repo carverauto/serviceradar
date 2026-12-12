@@ -527,13 +527,14 @@ export const godViewRenderingGraphDataMethods = {
             : ""
 
           const numeric = field => measured.reduce((total, relation) => total + (Number(relation[field]) || 0), 0)
-          const relationWeight = relations.reduce(
+          const relationWeight = measured.reduce(
             (total, relation) => total + Math.max(1, Number(relation?.weight || 1)),
             0,
           ) || 1
-          const relationCapacityBps = relations.length > 0
-            ? Math.max(0, ...relations.map((relation) => Number(relation?.capacityBps) || 0))
-            : 0
+          const relationCapacityBps = measured.reduce(
+            (capacity, relation) => Math.max(capacity, Number(relation.capacityBps) || 0),
+            0,
+          )
           const presentation = deterministicRelationPresentation(measured.length ? measured : relations)
           const label = auxiliary
             ? ""
@@ -656,13 +657,12 @@ export const godViewRenderingGraphDataMethods = {
         presentationRelations: [],
       }
 
-      const edgeWeight = Math.max(1, Number(edge.weight || edge.edgeCount || 1))
       const seen = relationLastSeen(edge)
       current.memberCount += 1
       current.sharedSeen = current.memberCount === 1 ? seen : (current.sharedSeen === seen ? seen : "")
-      current.weight += edgeWeight
-      current.capacityBps = Math.max(current.capacityBps, Number(edge.capacityBps || 0))
       if (!stale && classBucket !== "inferred") {
+        current.weight += Math.max(1, Number(edge.weight || 1))
+        current.capacityBps = Math.max(current.capacityBps, Number(edge.capacityBps || 0))
         const flowPpsAb = Number(edge.flowPpsAb || 0)
         const flowPpsBa = Number(edge.flowPpsBa || 0)
         const flowBpsAb = Number(edge.flowBpsAb || 0)
@@ -712,6 +712,7 @@ export const godViewRenderingGraphDataMethods = {
 
       const built = {
         ...plainEdge,
+        weight: edge.weight || 1,
         details: presentation.details,
         label: presentation.label || labels[0] || edge.label,
         connectionLabel: connectionLabelFor(this, presentation.label || edge.label, protocols, edge.topologyClassCounts),
