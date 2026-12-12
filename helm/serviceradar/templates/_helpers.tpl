@@ -232,6 +232,15 @@ Takes (dict "name" <value path> "value" <value> "default" <int>). Renders the nu
 {{- include "serviceradar.strictBool" (dict "name" "cameraRecordingEvents.enabled" "value" $recording.enabled "default" (default false .Values.nvr.enabled)) -}}
 {{- end -}}
 
+{{- define "serviceradar.recordingEvidenceEnabled" -}}
+{{- $config := default (dict) (default (dict) .Values.webNg).recordingEvidence -}}
+{{- $enabled := eq (include "serviceradar.strictBool" (dict "name" "webNg.recordingEvidence.enabled" "value" $config.enabled "default" false)) "true" -}}
+{{- if and $enabled (ne (include "serviceradar.cameraRecordingEventsEnabled" .) "true") -}}
+  {{- fail "webNg.recordingEvidence.enabled requires cameraRecordingEvents.enabled" -}}
+{{- end -}}
+{{- $enabled -}}
+{{- end -}}
+
 {{/*
 Hooks for the commercial ServiceRadar Vantage addon, which deploys its own
 services. vantage.enabled turns on the serviceradar-vantage and

@@ -40,6 +40,7 @@ test.beforeAll(async () => {
   bundle = await readFile(fixturePath("CAMERA_TIMELINE_BUNDLE"))
   component = await readFile(fixturePath("CAMERA_TIMELINE_COMPONENT"), "utf8")
   styles = await readFile(fixturePath("CAMERA_TIMELINE_STYLES"))
+  const logo = await readFile(fixturePath("CAMERA_TIMELINE_LOGO"))
 
   server = createServer((req, res) => {
     if (req.url === "/") {
@@ -52,6 +53,7 @@ test.beforeAll(async () => {
     }
     if (req.url === "/workspace.js") return send(res, bundle, "text/javascript")
     if (req.url === "/app.css") return send(res, styles, "text/css")
+    if (req.url === "/images/vantage-mark.png") return send(res, logo, "image/png")
 
     const path = new URL(req.url, "http://example.test").pathname
     if (path.endsWith("/playlist.m3u8")) {
@@ -149,24 +151,53 @@ test("3-pane workspace renders cleanly across viewports, plays HLS with transpor
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
   await page.screenshot({path: testInfo.outputPath("timeline-workspace-desktop.png"), fullPage: true})
 
+  await expect(page.locator("#camera-recordings-evidence")).toContainText("Secured by Integrity")
+  await expect(page.locator("#camera-switcher-list [data-role='recording-receipt']")).toHaveCount(1)
+  await expect(page.locator("#camera-timeline-receipt-track span")).toHaveCount(3)
+
+  // Reproduce the sticky shell over an isolated content pane.
+  await page.evaluate(() => {
+    document.getElementById("camera-recordings").style.isolation = "isolate"
+    const nav = document.createElement("nav")
+    nav.id = "test-topbar"
+    nav.style.cssText = "position:fixed;inset:0 0 auto;height:64px;z-index:1000;background:#162127"
+    document.body.append(nav)
+  })
   // Open Manage/Holds slide-over drawer, verify contents, capture screenshot, then close
-  await expect(page.locator("#camera-timeline-manage-drawer")).toHaveAttribute("aria-hidden", "true")
+  await expect(page.locator("#camera-timeline-manage-drawer")).toHaveCount(0)
   await page.locator("#camera-timeline-manage-drawer-toggle").click()
-  await expect(page.locator("#camera-timeline-manage-drawer")).toHaveAttribute("aria-hidden", "false")
+  // Hit testing catches a covered header even when its bounding box is in the viewport.
+  await page.locator("#camera-timeline-manage-drawer-close").click({trial: true, timeout: 3000})
+  await expect(page.locator("#camera-timeline-manage-drawer:modal")).toHaveCount(1)
   await expect(page.locator("#camera-timeline-manage-drawer")).toBeVisible()
+  await expect(page.locator("#camera-timeline-manage-drawer-title")).toBeInViewport({ratio: 1})
+  await expect(page.locator("#camera-timeline-holds-coverage")).toContainText("3 of 3 blocks")
+  await expect(page.locator("#camera-timeline-blocks [data-role='recording-receipt']")).toHaveCount(3)
   await expect(page.locator("#place-timeline-hold-form")).toBeVisible()
   await expect(page.locator("#camera-timeline-blocks")).toBeVisible()
   await expect(page.locator("#camera-timeline-reanchors")).toBeVisible()
   await page.screenshot({path: testInfo.outputPath("timeline-workspace-drawer-open.png"), fullPage: false})
 
   await page.locator("#camera-timeline-manage-drawer-close").click()
-  await expect(page.locator("#camera-timeline-manage-drawer")).toHaveAttribute("aria-hidden", "true")
+  await expect(page.locator("#camera-timeline-manage-drawer")).toHaveCount(0)
+
+  await expect(page.locator("#camera-timeline-manage-drawer-toggle")).toBeFocused()
+  await page.locator("#camera-timeline-manage-drawer-toggle").click()
+  await page.keyboard.press("Escape")
+  await expect(page.locator("#camera-timeline-manage-drawer")).toHaveCount(0)
+  await page.evaluate(() => document.getElementById("test-topbar").remove())
 
   // Mobile viewport responsiveness check + screenshot
   await page.setViewportSize({width: 390, height: 900})
   await expect(page.locator("#camera-switcher-mobile-toggle")).toBeVisible()
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
   await page.screenshot({path: testInfo.outputPath("timeline-workspace-mobile.png"), fullPage: true})
+  await page.locator("#camera-timeline-manage-drawer-toggle").click()
+  await page.screenshot({path: testInfo.outputPath("timeline-workspace-mobile-drawer.png")})
+  await page.locator("#camera-timeline-blocks").scrollIntoViewIfNeeded()
+  await expect(page.locator("#camera-timeline-manage-drawer-title")).toBeInViewport({ratio: 1})
+  await page.locator("#camera-timeline-manage-drawer-close").click()
+  await expect(page.locator("#camera-timeline-manage-drawer")).toHaveCount(0)
 })
 
 test("vertical timeline rail click-to-seek fires single seek_timeline_fraction event, tracks hover, and does not interfere with detection markers", async ({

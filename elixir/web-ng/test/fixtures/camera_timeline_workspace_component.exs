@@ -349,7 +349,22 @@ assigns = %{
   timeline_selected_clip_id: "evt-person-1",
   gaps_page: 1,
   gaps_per_page: 10,
-  timeline_manage_drawer_open?: false,
+  # The harness mounts the dialog on demand, as a connected LiveView would.
+  timeline_manage_drawer_open?: true,
+  recording_evidence: %ServiceRadarWebNG.CameraRecordingEvidence{
+    state: :secured,
+    total: length(blocks),
+    covered: length(blocks),
+    entries: MapSet.new(blocks, & &1.id),
+    latest: MapSet.new([Enum.at(switcher_cameras, 1).id]),
+    bands:
+      Enum.map(blocks, fn b ->
+        %{
+          top: 100 * (to_us - b.timeline_end_us) / (to_us - from_us),
+          height: 100 * (b.timeline_end_us - b.timeline_start_us) / (to_us - from_us)
+        }
+      end)
+  },
   switcher_cameras: switcher_cameras,
   switcher_search: "",
   switcher_page: 1,

@@ -3,6 +3,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
   use ServiceRadarWebNGWeb, :html
 
   alias ServiceRadar.Camera.Thumbnail
+  alias ServiceRadarWebNGWeb.CameraLive.RecordingEvidenceComponents, as: Evidence
   alias ServiceRadarWebNGWeb.CameraLive.Recordings
   alias ServiceRadarWebNGWeb.CameraRelayComponents
 
@@ -35,6 +36,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
   attr :timeline_source, :string, default: "auto"
   attr :timeline_anchored_latest?, :boolean, default: true
   attr :timeline_coverage, :map, default: nil
+  attr :recording_evidence, :map, default: nil
   attr :archive_playback_available, :boolean, default: false
   attr :timeline_playlist_path, :string, default: nil
   attr :timeline_play_from_us, :integer, default: nil
@@ -114,6 +116,11 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
                 {if(@mode == :timeline, do: "Timeline", else: "Archive")}
               </span>
             </div>
+            <Evidence.status
+              :if={@mode == :timeline && !@live_mode?}
+              evidence={@recording_evidence}
+              id="camera-recordings-evidence"
+            />
             <p
               :if={@mode == :published}
               id="camera-recordings-source-label"
@@ -211,6 +218,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
         timeline_source={@timeline_source}
         timeline_anchored_latest?={@timeline_anchored_latest?}
         timeline_coverage={@timeline_coverage}
+        recording_evidence={@recording_evidence}
         archive_playback_available={@archive_playback_available}
         timeline_playlist_path={@timeline_playlist_path}
         timeline_play_from_us={@timeline_play_from_us}
@@ -426,6 +434,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
   attr :timeline_source, :string, required: true
   attr :timeline_anchored_latest?, :boolean, default: true
   attr :timeline_coverage, :map, default: nil
+  attr :recording_evidence, :map, default: nil
   attr :archive_playback_available, :boolean, default: false
   attr :timeline_playlist_path, :string, default: nil
   attr :timeline_play_from_us, :integer, default: nil
@@ -675,6 +684,12 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
             <p class="mt-0.5 truncate text-[10px] text-sr-muted">
               {camera_subtitle(@source)}
             </p>
+            <Evidence.status
+              :if={!@live_mode?}
+              evidence={@recording_evidence}
+              id="camera-switcher-evidence"
+              compact
+            />
           </div>
 
           <%!-- Bounded Paginated Camera List (<= 20 items) --%>
@@ -696,6 +711,10 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
                     <span class="block truncate text-[10px] text-sr-muted">
                       {camera_subtitle(cam)}
                     </span>
+                    <Evidence.receipt
+                      :if={@recording_evidence && MapSet.member?(@recording_evidence.latest, cam.id)}
+                      latest
+                    />
                   </div>
                   <span
                     class={[
@@ -1053,6 +1072,8 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
                 <% end %>
               </div>
 
+              <Evidence.rail evidence={@recording_evidence} anchored={@timeline_anchored_latest?} />
+
               <%!-- Active Playback Window Indicator --%>
               <div
                 :if={@play_window_band}
@@ -1246,6 +1267,13 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
             <details id="camera-timeline-legend-details" class="text-sr-muted">
               <summary class="cursor-pointer font-medium hover:text-sr-ink">Legend</summary>
               <div id="camera-timeline-legend" class="mt-1.5 max-h-36 space-y-1 overflow-y-auto">
+                <div
+                  :if={@recording_evidence && @recording_evidence.bands != []}
+                  class="flex items-center gap-1.5"
+                >
+                  <span class="mx-0.5 h-3 w-[3px] shrink-0 bg-sr-brand"></span>
+                  <span>Block with an Integrity receipt</span>
+                </div>
                 <div
                   :for={{state, label} <- legend_entries()}
                   data-legend-state={state}
@@ -1739,6 +1767,8 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
             <div class="flex items-center gap-2">
               <.ui_button
                 id="camera-timeline-roi-drawer-toggle"
+                aria-haspopup="dialog"
+                aria-expanded={to_string(@roi_drawer_open?)}
                 type="button"
                 phx-click="toggle_roi_drawer"
                 variant="outline"
@@ -1761,6 +1791,8 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
               </.ui_button>
               <.ui_button
                 id="camera-timeline-manage-drawer-toggle"
+                aria-haspopup="dialog"
+                aria-expanded={to_string(@timeline_manage_drawer_open?)}
                 type="button"
                 phx-click="toggle_manage_drawer"
                 variant="outline"
@@ -2225,34 +2257,27 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
       </section>
 
       <%!-- Slide-Over Drawer: Recording Holds, Catalog Blocks & Clock Re-anchors --%>
-      <div
+      <dialog
+        :if={@timeline_manage_drawer_open?}
         id="camera-timeline-manage-drawer"
-        aria-hidden={to_string(not @timeline_manage_drawer_open?)}
-        class={[
-          "fixed inset-0 z-[80] flex justify-end",
-          if(@timeline_manage_drawer_open?, do: "", else: "hidden")
-        ]}
+        aria-labelledby="camera-timeline-manage-drawer-title"
+        class="sr-ui-modal sr-ui-modal-open grid-rows-[minmax(0,1fr)]"
+        phx-hook="DialogTopLayer"
+        data-cancel="close_manage_drawer"
       >
-        <div
-          id="camera-timeline-manage-drawer-backdrop"
-          phx-click="close_manage_drawer"
-          class="fixed inset-0 bg-black/50 backdrop-blur-xs"
-        >
-        </div>
-
-        <aside
-          aria-label="Manage holds and catalog blocks"
-          class="relative z-10 flex h-full w-full max-w-md flex-col overflow-y-auto border-l border-sr-line bg-sr-surface p-4 shadow-xl"
-        >
-          <div class="flex items-center justify-between gap-2 border-b border-sr-line pb-3">
+        <aside class="flex h-full min-h-0 w-full max-w-md flex-col justify-self-end border-l border-sr-line bg-sr-surface text-sr-ink shadow-xl">
+          <div class="flex shrink-0 items-center justify-between gap-2 border-b border-sr-line p-4">
             <div>
-              <h2 class="text-sm font-semibold text-sr-ink">Manage Holds &amp; Catalog</h2>
+              <h2 id="camera-timeline-manage-drawer-title" class="text-sm font-semibold text-sr-ink">
+                Manage Holds &amp; Catalog
+              </h2>
               <p class="text-xs text-sr-muted">
                 Recording holds, catalog blocks in span, and clock re-anchor markers.
               </p>
             </div>
             <.ui_button
               id="camera-timeline-manage-drawer-close"
+              aria-label="Close holds and catalog"
               type="button"
               phx-click="close_manage_drawer"
               variant="ghost"
@@ -2262,7 +2287,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
             </.ui_button>
           </div>
 
-          <div class="mt-4 space-y-5">
+          <div class="min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain p-4">
             <%!-- Recording Holds --%>
             <section
               id="camera-timeline-holds-section"
@@ -2275,6 +2300,8 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
                 </h3>
                 <.ui_badge variant="ghost" size="xs">{length(@timeline_holds)}</.ui_badge>
               </div>
+
+              <Evidence.holds_summary evidence={@recording_evidence} />
 
               <%= if @can_manage_holds && @hold_form do %>
                 <.form
@@ -2496,6 +2523,10 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
                     >
                       {copy_state_label(block_copy_state_name(block))}
                     </.ui_badge>
+                    <Evidence.receipt :if={
+                      @recording_evidence &&
+                        MapSet.member?(@recording_evidence.entries, coverage_field(block, :id))
+                    } />
                     <.ui_badge
                       :if={block_provisional?(block)}
                       data-role="block-provisional-badge"
@@ -2521,37 +2552,30 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
             </div>
           </div>
         </aside>
-      </div>
+      </dialog>
 
       <%!-- Slide-Over Drawer: Non-PTZ Interactive Camera Scene Detection Zones (ROI Focus/Ignore Grid) --%>
-      <div
+      <dialog
+        :if={@roi_drawer_open?}
         id="camera-timeline-roi-drawer"
-        aria-hidden={to_string(not @roi_drawer_open?)}
-        class={[
-          "fixed inset-0 z-[80] flex justify-end",
-          if(@roi_drawer_open?, do: "", else: "hidden")
-        ]}
+        aria-labelledby="camera-timeline-roi-drawer-title"
+        class="sr-ui-modal sr-ui-modal-open grid-rows-[minmax(0,1fr)]"
+        phx-hook="DialogTopLayer"
+        data-cancel="close_roi_drawer"
       >
-        <div
-          id="camera-timeline-roi-drawer-backdrop"
-          phx-click="close_roi_drawer"
-          class="fixed inset-0 bg-black/50 backdrop-blur-xs"
-        >
-        </div>
-
-        <aside
-          aria-label="Detection zones"
-          class="relative z-10 flex h-full w-full max-w-xl flex-col overflow-y-auto border-l border-sr-line bg-sr-surface p-4 shadow-xl"
-        >
-          <div class="flex items-center justify-between gap-2 border-b border-sr-line pb-3">
+        <aside class="flex h-full min-h-0 w-full max-w-xl flex-col justify-self-end border-l border-sr-line bg-sr-surface text-sr-ink shadow-xl">
+          <div class="flex shrink-0 items-center justify-between gap-2 border-b border-sr-line p-4">
             <div>
-              <h2 class="text-sm font-semibold text-sr-ink">Detection Zones</h2>
+              <h2 id="camera-timeline-roi-drawer-title" class="text-sm font-semibold text-sr-ink">
+                Detection Zones
+              </h2>
               <p class="text-xs text-sr-muted">
                 Mark scene cells to prioritize (Focus) or suppress (Ignore) smart detections.
               </p>
             </div>
             <.ui_button
               id="camera-timeline-roi-drawer-close"
+              aria-label="Close detection zones"
               type="button"
               phx-click="close_roi_drawer"
               variant="ghost"
@@ -2561,7 +2585,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
             </.ui_button>
           </div>
 
-          <div class="mt-4 space-y-4">
+          <div class="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain p-4">
             <%= if @is_ptz? do %>
               <div
                 id="camera-roi-ptz-notice"
@@ -2720,7 +2744,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
             <% end %>
           </div>
         </aside>
-      </div>
+      </dialog>
 
       <.clip_playback_modal
         :if={@clip_modal}

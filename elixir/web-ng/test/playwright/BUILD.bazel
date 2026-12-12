@@ -72,6 +72,7 @@ playwright_bin.playwright_test(
         "camera_recording.config.js",
         "//elixir/serviceradar_core_elx:recording_browser_fixture",
         "//elixir/web-ng:camera_timeline_workspace_browser_fixture",
+        "//elixir/web-ng:camera_timeline_logo",
         "//elixir/web-ng/assets:css_bundle",
         "//elixir/web-ng/assets:camera_timeline_workspace_bundle",
         "//elixir/web-ng/assets:camera_timeline_workspace_test_lib",
@@ -80,6 +81,7 @@ playwright_bin.playwright_test(
     env = {
         "CAMERA_BROWSER_FIXTURE": "$(rootpath //elixir/serviceradar_core_elx:recording_browser_fixture)",
         "CAMERA_TIMELINE_COMPONENT": "$(rootpath //elixir/web-ng:camera_timeline_workspace_browser_fixture)",
+        "CAMERA_TIMELINE_LOGO": "$(rootpath //elixir/web-ng:camera_timeline_logo)",
         "CAMERA_TIMELINE_STYLES": "$(rootpath //elixir/web-ng/assets:css_bundle)",
         "CAMERA_TIMELINE_BUNDLE": "$(rootpath //elixir/web-ng/assets:camera_timeline_workspace_bundle)",
         "CI": "1",

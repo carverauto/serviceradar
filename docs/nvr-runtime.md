@@ -872,3 +872,19 @@ subscribers are excluded from recording traffic that their subscriptions
 would otherwise reach, including deliveries to the forwarder inbox. These
 subscription restrictions remain in force while capture is paused. Access to
 Vantage stream metadata requires separate enrollment under `addonRecords.consumers`.
+
+## Signed receipt status on the recording timeline
+
+Enable `webNg.recordingEvidence.enabled` with `cameraRecordingEvents.enabled`
+when a compatible receipt provider is running. For standalone web-ng the
+corresponding setting is `SERVICERADAR_RECORDING_EVIDENCE_ENABLED=true`. Install
+the broker grants with the chart before enabling the web setting. Leave it off
+to skip all lookups. No additional camera session or media read is required.
+
+The camera heading summarizes recorded blocks in the visible range. Other
+cameras show only their latest block. A thin line marks confirmed intervals
+beside the recording track. Open **Manage Holds & Catalog** for individual
+receipts. Gaps and live frames are outside the claim. A hold preserves footage
+independently of signing. An unavailable check can mean a timeout, a provider
+that does not support receipt lookup, or a missing grant. Shorten the range
+if it exceeds 8192 blocks. Use the offline verifier to check exported bytes.

@@ -95,6 +95,11 @@ write_source_files(
 # filegroup membership would break the test the moment one of those globs is reorganised.
 exports_files(["config/config.exs"])
 
+copy_to_bin(
+    name = "camera_timeline_logo",
+    srcs = ["priv/static/images/vantage-mark.png"],
+)
+
 js_library(
     name = "network_performance_sample_fixtures",
     srcs = [

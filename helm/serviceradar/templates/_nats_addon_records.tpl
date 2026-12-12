@@ -94,7 +94,23 @@ both NATS patterns in the two-element list it is given: `>` matches the rest,
 {{- $guard = append $guard "addons.returns.>" -}}
 {{- $reservedInboxes := list "_INBOX.serviceradar.>" (printf "%s.>" (include "serviceradar.mediaWorkerNatsInboxPrefix" .)) -}}
 {{- $users := list -}}
+{{- $evidence := eq (include "serviceradar.recordingEvidenceEnabled" .) "true" -}}
+{{- $request := "integrity.rpc.evidence.capabilities.v1" -}}
+{{- $response := "integrity.replies.coverage.v1.*" -}}
 {{- range $user := $builtin -}}
+  {{- /* Only web-ng and the scoped reader participate in receipt queries.
+         Exclude broad built-in grants in both directions. */ -}}
+  {{- if and $evidence (ne $user.user (printf "CN=serviceradar-web-ng%s" $suffix)) -}}
+    {{- range $grant := list $user.publish $user.subscribe -}}
+      {{- range $allow := default (list) $grant.allow -}}
+        {{- range $subject := list $request $response -}}
+          {{- if include "serviceradar.natsSubjectsIntersect" (list (toString $allow) $subject) -}}
+            {{- $_ := set $grant "deny" (uniq (append (default (list) $grant.deny) $subject)) -}}
+          {{- end -}}
+        {{- end -}}
+      {{- end -}}
+    {{- end -}}
+  {{- end -}}
   {{- /* Wildcard gateway and general reply subscriptions must not observe
          live recordings or replies addressed to the scoped reader. */ -}}
   {{- $sub := default (dict) $user.subscribe -}}
@@ -213,6 +229,10 @@ both NATS patterns in the two-element list it is given: `>` matches the rest,
     {{- end -}}
   {{- else -}}
     {{- $users = append $users $reader -}}
+  {{- end -}}
+  {{- if $evidence -}}
+    {{- $_ := set $reader.subscribe "allow" (append $reader.subscribe.allow $request) -}}
+    {{- $_ := set $reader.publish "allow" (append $reader.publish.allow $response) -}}
   {{- end -}}
   {{- $_ := set $reader.publish "allow" (concat $reader.publish.allow (list
     "$JS.API.STREAM.INFO.CAMERA_RECORDING_EVENTS"

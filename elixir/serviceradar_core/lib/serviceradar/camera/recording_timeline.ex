@@ -785,6 +785,7 @@ defmodule ServiceRadar.Camera.RecordingTimeline do
           id: fetch_val(entry, :id),
           entry_id: fetch_val(entry, :id),
           recording_block_id: fetch_val(entry, :recording_block_id),
+          descriptor_sha256: fetch_val(entry, :descriptor_sha256),
           camera_source_id: fetch_val(entry, :camera_source_id),
           stream_profile_id: fetch_val(entry, :stream_profile_id),
           storage_id: fetch_val(entry, :storage_id),
