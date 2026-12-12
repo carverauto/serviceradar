@@ -119,11 +119,17 @@ for optional add-on certificate enrollment and the projection metadata.
 The enabled capabilities are advertised as `addon-records: "v1"`,
 `camera-recording-events: "v1"`, and `recording-evidence: "v1"`.
 
-Set `enabled`, `maxBytes` and `replicas` under
-`cameraRecordingEvents` to configure the publisher and its JetStream reservation.
-Core ignores overrides for those three settings in `core.extraEnv` and
-`core.extraEnvValueFrom`. Pausing publication keeps the storage reservation
-until you decommission the stream.
+Set `cameraRecordingEvents.enabled`, `cameraRecordingEvents.maxBytes`, and
+`cameraRecordingEvents.replicas` to configure the publisher and its JetStream
+reservation. The chart ignores these environment variables in both
+`core.extraEnv` and `core.extraEnvValueFrom`:
+
+- `SERVICERADAR_CAMERA_RECORDING_EVENTS_ENABLED`
+- `SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_MAX_BYTES`
+- `SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_REPLICAS`
+
+See the [JetStream profile runbook](../../docs/nats-jetstream-profile-runbook.md#recording-stream-reservation)
+for reservation defaults and decommissioning instructions.
 
 For enabled Web NG, `web-ng-image` contains the `sha256:...` digest when the
 image is pinned by digest. Verify the running workload against that digest before
