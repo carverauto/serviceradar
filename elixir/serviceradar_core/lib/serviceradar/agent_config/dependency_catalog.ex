@@ -238,6 +238,12 @@ defmodule ServiceRadar.AgentConfig.DependencyCatalog do
         MapperCompiler
       ),
       config_server_entry(
+        :mapper_device_alias_state_config,
+        ServiceRadar.Identity.DeviceAliasState,
+        :mapper,
+        MapperCompiler
+      ),
+      config_server_entry(
         :mapper_snmp_profile_config,
         SNMPProfile,
         :mapper,
