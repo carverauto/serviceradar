@@ -173,26 +173,21 @@ recording reader the inverse routes. The last token is 18 random bytes encoded a
 unpadded base64url. Reserve these routes from wildcard clients. The broader export
 access described in D8 and D9 remains a separate operation.
 
-Send a JSON object with `schema`, `profile` (`production` or `test`) and an ordered `blocks` array of 1 to 512 identities.
+Send a JSON object with `schema`, `profile` (`production` or `test`) and an ordered
+`blocks` array of 1 to 512 identities.
 Each identity contains only `camera_source_id`, `stream_profile_id`, `recording_block_id`,
 `descriptor_sha256`, `timeline_start_us` and `timeline_end_us`. Send exact stored
 bounds even when only part of the block is visible. The three IDs use 1 to 128
 ASCII letters, digits, underscores or hyphens. The descriptor digest is 64
 lowercase hexadecimal characters. A reply of at most 8192 bytes must echo the
-schema, the requested profile and the lowercase SHA-256 of the exact request bytes in `request_sha256` and list
-unique zero-based positions in `covered`. An empty list means no matching receipts.
-Any failed batch, incompatible provider, invalid position or mismatched digest
-makes the entire check unavailable. The provider matches the receipt origin
-and enrollment to the requested profile. The viewer requires the same profile
-on every batch and uses distinct neutral text and marks for test results.
+schema, the requested profile and the lowercase SHA-256 of the exact request
+bytes in `request_sha256`. It lists unique zero-based positions in `covered`.
+An empty list means no matching receipts. Any failed batch, incompatible
+provider or invalid position makes the entire check unavailable. The provider
+matches the receipt origin and enrollment to the requested profile.
 
-The optional `serviceradar-addon-capabilities` ConfigMap describes the enabled
-routes, consumer identities and chart version when core and NATS are enabled.
-A pinned web image contributes its exact SHA-256 digest. A tag alone cannot
-identify the running viewer. Provisioners check the live workload as well as
-the declaration. A workload labeled `serviceradar.io/dedicated-network-policy=true`
-must provide its own ingress and egress policies. The ordinary Kubernetes
-and Calico policies exclude it even when their base selector matches all pods.
+See the [chart's add-on provisioning guidance](../../../helm/serviceradar/README.md#add-on-provisioning)
+for capability discovery and dedicated network policies.
 
 Only query an authorized timeline and the latest available block of each other
 camera on the current switcher page. Apply the latest-available eligibility

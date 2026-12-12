@@ -1272,13 +1272,18 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
                   :if={@recording_evidence && @recording_evidence.bands != []}
                   class="flex items-center gap-1.5"
                 >
-                  <span class={[
-                    "mx-0.5 h-3 w-[3px] shrink-0",
-                    if(@recording_evidence.profile == "test", do: "bg-sr-muted", else: "bg-sr-brand")
-                  ]}></span>
-                  <span>{if @recording_evidence.profile == "test",
-                    do: "Test receipt from Integrity",
-                    else: "Block with an Integrity receipt"}</span>
+                  <span
+                    class={[
+                      "mx-0.5 h-3 w-[3px] shrink-0",
+                      if(@recording_evidence.profile == "test", do: "bg-sr-muted", else: "bg-sr-brand")
+                    ]}
+                  ></span>
+                  <span>
+                    {if(@recording_evidence.profile == "test",
+                      do: "Test receipt from Integrity",
+                      else: "Block with an Integrity receipt"
+                    )}
+                  </span>
                 </div>
                 <div
                   :for={{state, label} <- legend_entries()}

@@ -668,19 +668,24 @@ playlist window rather than writing per-fragment rows.
 ### Signed recording receipts
 
 When the optional Integrity lookup is enabled, the badge beneath the camera
-name summarizes catalog blocks in the visible timeline window. **Secured by
-Integrity** means every block in that nonempty window selection has a matching
-signed receipt. Partial coverage shows the number of confirmed blocks out of
-the total. Shorten the window if it contains more than 8,192 catalog blocks.
+name summarizes catalog blocks in the visible timeline window. In production,
+**Secured by Integrity** means every block in that nonempty window selection
+has a matching signed receipt. Partial coverage shows the number of confirmed
+blocks out of the total. Shorten the window if it contains more than 8,192
+catalog blocks.
 
-**Integrity · Test receipts** identifies a test environment. Its neutral
-timeline marks and per-block labels show which checks succeeded. Test receipts
-cannot earn a secured badge. Check the holds drawer for the count and scope.
+In a test installation, neutral timeline marks and per-block labels identify
+test receipts. The timeline and holds drawer show the covered block count for
+multi-block selections and **No test receipts** when a successful lookup finds
+zero matches. **Integrity unavailable** means the lookup could not be completed.
+Test receipts never earn a secured badge.
 
-For other cameras, **Latest available block secured** applies only to the
-newest eligible catalog block for that camera. The block must have a recording
-ID, positive duration, and either a present local copy or a verified archive,
-and it must be free of quarantine. An older receipt cannot secure that block.
+For other cameras, the switcher checks only the newest eligible catalog block
+for that camera. A match shows **Latest available block secured** in production
+or **Test receipt for latest block** in a test installation. The block must
+have a recording ID, positive duration, and either a present local copy or a
+verified archive, and it must be free of quarantine. An older receipt cannot
+secure that block.
 
 The receipt line beside the recording track marks confirmed intervals and
 excludes gaps and overlaps with unconfirmed blocks. Open **Manage Holds &

@@ -34,12 +34,15 @@ web-ng SHALL show an "Export evidence bundle" action on accepted holds only when
 - **THEN** an `evidence_exported` access-audit row exists and the user receives the provider's download link
 
 ### Requirement: Receipt status for authorized recordings
-When enabled, web-ng SHALL use a bounded, request-bound provider lookup for the viewer's catalog. The full "Secured by Integrity" badge SHALL require a matching receipt for every block in a nonempty selection. The camera switcher SHALL scope other cameras to the latest available block. A receipt SHALL NOT imply continuous capture, trusted wall time, current media verification or successful retention.
+When enabled, web-ng SHALL use a bounded provider lookup for the viewer's catalog. Each reply SHALL echo the configured profile and the request digest. The full "Secured by Integrity" badge SHALL require the production profile and a matching receipt for every block in a nonempty selection. The camera switcher SHALL scope other cameras to the latest available block. A receipt SHALL NOT imply continuous capture, trusted wall time, current media verification or successful retention.
 
 #### Scenario: Test receipts are distinct from production coverage
 - **WHEN** a viewer configured for test receives matching test receipts
 - **THEN** the switcher, timeline, holds and catalog SHALL label them as test receipts without a secured badge
-- **AND** an absent or mismatched profile on any batch SHALL make the whole lookup unavailable
+
+#### Scenario: Missing or mismatched reply binding
+- **WHEN** any batch reply omits or mismatches the configured profile or request digest
+- **THEN** the entire lookup SHALL be unavailable
 
 #### Scenario: Latest available block in the camera switcher
 - **WHEN** a newer block has no playable copy or has zero duration
