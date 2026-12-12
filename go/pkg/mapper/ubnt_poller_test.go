@@ -2297,12 +2297,12 @@ func TestDiscoveryJobCandidateOnlyRecursion(t *testing.T) {
 			require.Len(t, results.TopologyLinks, 1)
 			require.Equal(t, neighbor, results.TopologyLinks[0].NeighborMgmtAddr)
 			require.Equal(t, "true", results.TopologyLinks[0].Metadata["candidate_only"])
-			require.Equal(t, enabled == "true", deviceByIP(results.Devices, neighbor) != nil)
+			require.Equal(t, enabled == stringTrueValue, deviceByIP(results.Devices, neighbor) != nil)
 			exported, err := convertResultsToProto(results, jobID, false)
 			require.NoError(t, err)
 			require.Empty(t, exported.Topology)
 			require.Empty(t, publisher.topologyLinks)
-			t.Logf("Recursion %s: discovered neighbor %t, retained the ARP candidate and emitted no topology edges.", enabled, enabled == "true")
+			t.Logf("Recursion %s: discovered neighbor %t, retained the ARP candidate and emitted no topology edges.", enabled, enabled == stringTrueValue)
 		})
 	}
 }
