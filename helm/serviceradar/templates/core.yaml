@@ -536,6 +536,14 @@ spec:
              collector-owned events, flows and ARANCINI_CAUSAL streams (used until a
              collector claims the stream), and core's threat-intel object store. */}}
         {{- $coreJs := (include "serviceradar.jetstreamBudget" . | fromJson).sizes }}
+        - name: SERVICERADAR_CAMERA_RECORDING_EVENTS_ENABLED
+          value: {{ include "serviceradar.cameraRecordingEventsEnabled" . | quote }}
+        {{- with $coreJs.cameraRecordingEvents }}
+        - name: SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_MAX_BYTES
+          value: {{ .maxBytes | quote }}
+        - name: SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_REPLICAS
+          value: {{ .replicas | quote }}
+        {{- end }}
         {{- range $id := list "metrics" "k8s_inventory" "analytics_predictions" "mtr_results" "scan_results" "trivy_reports" }}
         {{- $js := index $coreJs $id }}
         - name: {{ include "serviceradar.jetstreamEnvName" (dict "stream" $js.stream "suffix" "MAX_BYTES") }}

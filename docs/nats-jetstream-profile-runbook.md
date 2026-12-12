@@ -63,18 +63,19 @@ chart's full/spread formula:
 
 | Profile | Servers | Need | Limit |
 | --- | --- | --- | --- |
-| `compact` | 3 | 3.59375 + 1.5/3 + 0.5 = 4.59375 GiB (4932501504 bytes) | 7.12 GiB |
-| `compact` | 1 | 5.09375 GiB (5469372416 bytes) | 7.12 GiB |
-| `small` | 3 | 19.71875 + 6/3 + 2 = 23.72 GiB (25467813888 bytes) | 28.50 GiB |
-| `small` | 1 | 25.46875 GiB | 28.50 GiB |
-| `medium` | 3 | 57.8125 + 28/3 + 12 = 79.15 GiB | 79.16 GiB |
-| `medium` | 1 | 77.8125 GiB | 79.16 GiB |
-| `large` | 3 | 280.3125 + 128/3 + 64 = 386.98 GiB | 395.81 GiB |
-| `large` | 1 | 376.3125 GiB | 395.81 GiB |
-| `tenant-2g` | 3 | 1.14453125 + 0.1875 + 0.25 = 1.58 GiB (1698693120 bytes) | 1.58 GiB |
+| `compact` | 3 | 4.61 GiB (4954871126 bytes) | 7.12 GiB |
+| `compact` | 1 | 5.16 GiB (5536481280 bytes) | 7.12 GiB |
+| `small` | 3 | 23.74 GiB (25490183510 bytes) | 28.50 GiB |
+| `small` | 1 | 25.53 GiB (27413970944 bytes) | 28.50 GiB |
+| `medium` | 3 | 79.16 GiB (84993376256 bytes) | 79.16 GiB |
+| `medium` | 1 | 77.84 GiB (83584090112 bytes) | 79.16 GiB |
+| `large` | 3 | 387.00 GiB (415538085888 bytes) | 395.81 GiB |
+| `large` | 1 | 376.38 GiB (404129579008 bytes) | 395.81 GiB |
+| `tenant-2g` | 3 | 1.58 GiB (1699741696 bytes) | 1.58 GiB |
 
-`small` on three servers stays under a demo/farm01 `30G` store: 23.72 GiB is
-25467813888 bytes, and 85% of 30000000000 bytes is 25500000000 bytes (23.75 GiB).
+These figures include the [recording stream reservation](#recording-stream-reservation).
+For example, three small servers with a 30G store leave 9816490 bytes before
+the 85% limit of 25500000000 bytes.
 
 With `nats.replicas` of 1 or 2, `small`, `medium` and `large` use their
 single-server size table, the same sizes the Docker Compose presets ship (for
@@ -322,19 +323,29 @@ serviceradar-control repository):
 dead-letter stream at 4 MiB, the separate recovery stream at 4 MiB,
 `ADDON_RECORDS` at 4 MiB, and the fixed 64 MiB `EXPOSURE_RECOVERY`
 reservation at R3; `flows` and the remaining EventWriter and exposure streams
-at R1). Full reservations are 1172 MiB, spread is 576 MiB, and the most loaded
-server needs 1172 + ceil(576 / 3) + 256 = 1620 MiB (1698693120 bytes, 1.58 GiB)
-against the 1700000000-byte (1.58 GiB) limit. The per-profile arithmetic is in
+at R1). Full reservations are 1172 MiB. Spread totals 579 MiB, including the
+recording stream, and the most loaded server needs 1172 + ceil(579 / 3) + 256 = 1621 MiB (1699741696 bytes, 1.58 GiB)
+against the 1700000000-byte (1.58 GiB) limit. Profile settings are in
 `helm/serviceradar/files/jetstream-profiles.yaml`.
 
 The chart checks the per-server limit only. If the control plane also enforces
 `js_disk_storage` as a JetStream account limit, NATS counts a stream with more
 than one replica at `max_bytes * replicas` against an un-tiered account limit,
-so the same streams need 1172 MiB * 3 + 576 MiB = 4092 MiB (3.99609375 GiB) of
+so the same streams need 1172 MiB * 3 + 579 MiB = 4095 MiB (3.9990234375 GiB) of
 account storage, not 2G. That sum includes `TELEMETRY_EDGE_RECORD_V1_BULK` and
 its audit, security-quarantine and dead-letter streams.
 An account limit for these plans must be at least that sum, or tiered per
 replica count.
+
+## Recording stream reservation
+
+The chart budgets one replica of `CAMERA_RECORDING_EVENTS` by default, even
+with capture disabled and when rendered by GitOps. The default
+`cameraRecordingEvents.maxBytes` is 3 MiB on `tenant-2g`, 32 MiB on `medium`
+and 64 MiB elsewhere. Keep the existing size and replica count while paused.
+After removing the stream from NATS, set
+`cameraRecordingEvents.decommissioned: true` with capture disabled to release
+the reservation.
 
 ## Reclaiming a stream after disabling a collector
 

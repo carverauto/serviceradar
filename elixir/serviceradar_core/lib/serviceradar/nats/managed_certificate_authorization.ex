@@ -326,11 +326,34 @@ defmodule ServiceRadar.NATS.ManagedCertificateAuthorization do
           {:deny, "static identity grants unavailable"}
 
         static_permissions ->
-          permissions = static_permissions || stored
+          permissions = static_permissions || restrict_recording_reads(stored)
           {:allow, Map.put(permissions, :expires_at, Token.grant_expiry(not_after))}
       end
     else
       _ -> {:deny, "certificate not authorized"}
+    end
+  end
+
+  # Admission and the active-session scan both call decision/3. Changing the
+  # effective deny list changes the grant digest and forces stale grants to refresh.
+  defp restrict_recording_reads(permissions) do
+    recordings = "camera.recording.>"
+    forwarder_inbox = "_INBOX.serviceradar-integrity-forwarder.>"
+
+    excluded =
+      Enum.filter([recordings, forwarder_inbox], fn subject ->
+        Enum.any?(
+          permissions.subscribe,
+          &ServiceRadar.EventWriter.Config.nats_filters_intersect?(&1, subject)
+        )
+      end)
+
+    # Pull deliveries can carry the original subject to an inbox subscriber.
+    excluded = if excluded == [forwarder_inbox], do: [recordings, forwarder_inbox], else: excluded
+
+    case excluded do
+      [] -> permissions
+      _ -> Map.update(permissions, :subscribe_deny, excluded, &Enum.uniq(&1 ++ excluded))
     end
   end
 

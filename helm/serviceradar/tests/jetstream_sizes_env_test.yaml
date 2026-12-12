@@ -23,6 +23,25 @@ set:
       catalog:
         fePasswordSecretName: sr-fe-password
 tests:
+  - it: passes the budgeted recording stream limits to core
+    template: templates/core.yaml
+    set:
+      cameraRecordingEvents.enabled: true
+      cameraRecordingEvents.maxBytes: 32Mi
+      cameraRecordingEvents.replicas: 2
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: SERVICERADAR_CAMERA_RECORDING_EVENTS_ENABLED, value: "true"}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_MAX_BYTES, value: "33554432"}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_REPLICAS, value: "2"}
   - it: renders every EventWriter stream, fallback and the threat-intel size into core
     template: templates/core.yaml
     documentSelector:

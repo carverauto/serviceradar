@@ -1072,7 +1072,7 @@ core:
     #
     # Set to "" to fall back to the old existence-only check (for operators
     # running the chart against a deliberately pinned schema).
-    expectedVersion: "20261208100000"
+    expectedVersion: "20261211160000"
   # Stale device reaper settings - controls cleanup of IP-only "ghost" devices
   reaper:
     # How often to run the reaper job
@@ -3430,6 +3430,15 @@ analytics:
 # publication are not enabled by this workload; private workload-authenticated
 # ingest remains opt-in under nvr.ingest, and verified block upload to a bucket
 # under nvr.archive.
+# Defaults to nvr.enabled. Set enabled explicitly for standalone recorders.
+cameraRecordingEvents:
+  enabled: null
+  # Only set after removing the paused stream and its reservation from NATS.
+  decommissioned: false
+  # 3Mi on tenant-2g, 32Mi on medium, 64Mi elsewhere. Reserved until decommissioned.
+  maxBytes: null
+  replicas: 1
+
 nvr:
   enabled: false
   replicas: 2

@@ -13,6 +13,7 @@ import unittest
 from nats_static_user_permissions_test import (
     ADDON_STREAM_ACCESS,
     chart_subject,
+    covers,
     index_users_by_subject,
     may,
     may_publish,
@@ -44,6 +45,41 @@ class ConsumerEntryTest(unittest.TestCase):
         cls.users = index_users_by_subject(
             render_static_users({"addonRecords.consumers": CONSUMERS})
         )
+
+    def test_recording_reader_is_scoped_and_can_also_enroll_for_metadata(self):
+        name = "serviceradar-integrity-forwarder"
+        identity = chart_subject(name)
+        self.assertNotIn(identity, self.users)
+        for enrolled in (False, True):
+            values = {"cameraRecordingEvents.enabled": True}
+            if enrolled:
+                values["addonRecords.consumers"] = [
+                    dict(CONSUMERS[0], identity=name, streamMetadata=True)
+                ]
+            users = index_users_by_subject(render_static_users(values))
+            reader = users[identity]
+            gateway = users[chart_subject("serviceradar-agent-gateway")]
+            self.assertTrue(may(gateway, "subscribe", "events.example"))
+            for denied in ("$SYS.example", "flow.attributed.example", "flow.host-slice.example"):
+                self.assertFalse(may(gateway, "subscribe", denied))
+            inbox = "_INBOX.serviceradar-integrity-forwarder.reply"
+            collector = users[chart_subject("serviceradar-log-collector")]
+            self.assertTrue(may(collector, "subscribe", "_INBOX.example.reply"))
+            # A JetStream pull can deliver a recording subject to an inbox subscription.
+            self.assertTrue(any(
+                covers(pattern, "camera.recording.blocks.v1")
+                for pattern in collector["subscribe"]["deny"]
+            ))
+            for subject, user in users.items():
+                self.assertEqual(subject == identity, may(user, "subscribe", inbox), subject)
+                self.assertFalse(may(user, "subscribe", "camera.recording.blocks.v1"), subject)
+            for verb in ("INFO", "MSG.GET"):
+                self.assertTrue(may_publish(reader, f"$JS.API.STREAM.{verb}.CAMERA_RECORDING_EVENTS"))
+                self.assertEqual(enrolled, may_publish(reader, f"$JS.API.STREAM.{verb}.VANTAGE_STREAM_METADATA"))
+            self.assertTrue(may_publish(users[chart_subject("serviceradar-core")], "camera.recording.blocks.v1"))
+            for subject in ("camera.recording.blocks.v1", "$JS.API.STREAM.DELETE.CAMERA_RECORDING_EVENTS",
+                            "$JS.API.STREAM.MSG.GET.AUDIT_EVENTS"):
+                self.assertFalse(may_publish(reader, subject))
 
     def test_metadata_lookup_requires_explicit_opt_in(self):
         users = index_users_by_subject(render_static_users({

@@ -3,7 +3,7 @@
 ## Context
 
 - **Block cataloging.** `ServiceRadar.Camera.RecordingBlocks.freeze_and_catalog/6` creates each
-  catalog row and broadcasts `:block_cataloged` on Phoenix PubSub only.
+  catalog row and broadcasts `:block_cataloged` on Phoenix PubSub for live timeline refresh.
 - **Audit history.** It comes from three places:
   - AshPaperTrail versions on 45 resources;
   - AshEvents `platform.api_events`, used today only by `StatefulAlertRule`;
@@ -60,9 +60,8 @@ catch none of those.
 
   The `recording.*` sources use base-table triggers, so they work even for writes that skip
   PaperTrail.
-- **Block events.** `camera_recording_catalog` gets a separate trigger that emits
-  `block.cataloged` on INSERT of a sealed row, and `block.archive_verified` when `archive_state`
-  changes to `verified`.
+- **Block events.** The catalog trigger captures transitions separately from audit sources.
+  See the [recording block event contract](../../../docs/nvr-runtime.md#recording-block-events).
 
 ### D2. Source selection from Helm, and scope events
 - **Helm values.**
@@ -124,7 +123,7 @@ catch none of those.
   dropped.
 
 ### D6. Envelope
-Every message is JSON with these fields:
+Audit messages are JSON with these fields:
 - `schema_version` (1);
 - `event_id` (outbox id);
 - `event_kind`, `source_id`;
@@ -134,7 +133,7 @@ Every message is JSON with these fields:
 - `camera_source_id` and `stream_profile_id` where they apply;
 - the kind-specific fields from D1 and D3.
 
-Block messages are at most 4 KiB. Audit messages are at most 32 KiB.
+Audit messages are at most 32 KiB.
 
 ### D7. Streams
 Both streams are core-owned, using file storage, limits retention, `max_age` of 7 days, a finite
@@ -145,6 +144,10 @@ metadata `serviceradar.owner = core-elx`.
   `audit.capture.v1.status`.
 
 ### D8. Permissions
+The [recording block event contract](../../../docs/nvr-runtime.md#recording-block-events)
+describes the recording-only grant. The following describes the combined
+permissions planned for audit and evidence export.
+
 - **core-elx** may publish `camera.recording.>` and `audit.>`.
 - **The new `CN=serviceradar-integrity-forwarder`** may:
   - create, read and ack consumers on the two streams, via
@@ -184,5 +187,4 @@ metadata `serviceradar.owner = core-elx`.
 
 ## Open Questions
 
-- Should block events also back-publish catalog rows created before the migration? Proposed: no.
 - Should the 32 KiB cap be configurable per source?
