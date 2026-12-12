@@ -143,10 +143,13 @@ func (e *DiscoveryEngine) Stop(ctx context.Context) error {
 	}
 
 	e.schedulers = make(map[string]*time.Ticker) // Reset schedulers
-	e.mu.Unlock()
-
-	// Signal all goroutines to stop
+	// Serialize shutdown with enqueue and cancel any entries that workers
+	// may leave in the queue. An already running worker owns its result.
 	close(e.done)
+	for _, job := range e.activeJobs {
+		e.cancelJobLocked(job, "Discovery engine stopped")
+	}
+	e.mu.Unlock()
 
 	// Wait for all goroutines to finish
 	waitChan := make(chan struct{})

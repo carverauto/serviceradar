@@ -60,6 +60,9 @@ func (e *DiscoveryEngine) publishInterfaces(
 	}
 
 	for _, iface := range interfaces {
+		if ctx.Err() != nil {
+			return
+		}
 		if iface == nil {
 			continue
 		}

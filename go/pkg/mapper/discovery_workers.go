@@ -26,6 +26,10 @@ import (
 // handleEmptyTargetList updates job status when no valid targets are found
 func (e *DiscoveryEngine) handleEmptyTargetList(job *DiscoveryJob) {
 	job.mu.Lock()
+	if job.Status.Status == DiscoverStatusCanceled {
+		job.mu.Unlock()
+		return
+	}
 	job.Status.Status = DiscoveryStatusFailed
 	job.Status.Error = "No valid targets to scan after processing seeds"
 	job.Status.Progress = 100
@@ -55,7 +59,7 @@ func (e *DiscoveryEngine) determineConcurrency(job *DiscoveryJob, totalTargets i
 	return concurrency
 }
 
-type targetProcessorFunc func(job *DiscoveryJob, targetIP string)
+type targetProcessorFunc func(ctx context.Context, job *DiscoveryJob, targetIP string)
 
 // startWorkers launches worker goroutines to process targets using the provided processor function.
 func (e *DiscoveryEngine) startWorkers(
@@ -73,8 +77,6 @@ func (e *DiscoveryEngine) startWorkers(
 			defer wg.Done()
 
 			for target := range targetChan {
-				success := false
-
 				select {
 				case <-job.ctx.Done():
 					e.logger.Info().Str("job_id", job.ID).Int("worker_id", workerID).
@@ -104,28 +106,14 @@ func (e *DiscoveryEngine) startWorkers(
 						}
 					}
 
-					// Process target with overall timeout
-					targetCtx, targetCancel := context.WithTimeout(job.ctx, 2*time.Minute)
-
-					targetDone := make(chan struct{})
-
-					go func() {
-						processor(job, target)
-						close(targetDone)
-					}()
-
-					select {
-					case <-targetDone:
-						success = true
-					case <-targetCtx.Done():
-						e.logger.Warn().Str("job_id", job.ID).
-							Int("worker_id", workerID).
-							Str("target", target).
-							Msg("Worker timeout")
-
-						success = false
+					// Run in the worker so the next phase cannot start with an
+					// outstanding writer. The processor owns the deadline.
+					if job.ctx.Err() != nil {
+						return
 					}
-
+					targetCtx, targetCancel := context.WithTimeout(job.ctx, 2*time.Minute)
+					processor(targetCtx, job, target)
+					success := targetCtx.Err() == nil
 					targetCancel()
 
 					// Send result after processing target. Progress tracking relies
@@ -173,20 +161,17 @@ func (e *DiscoveryEngine) feedTargetsToWorkers(job *DiscoveryJob, targetChan cha
 
 // checkJobCancellation checks if the job was canceled or the engine is shutting down
 // Returns true if the job was canceled
-func (e *DiscoveryEngine) checkPhaseJobCancellation(job *DiscoveryJob, seedIP, phaseName string) bool {
+func (e *DiscoveryEngine) checkPhaseJobCancellation(job *DiscoveryJob, phaseName string) bool {
 	select {
 	case <-job.ctx.Done():
 		e.logger.Info().Str("job_id", job.ID).
 			Str("phase", phaseName).
-			Str("seed_ip", seedIP).
 			Err(job.ctx.Err()).
-			Msg("Phase canceled for seed")
+			Msg("Phase canceled")
 		job.mu.Lock()
 
-		if job.Status.Status != DiscoverStatusCanceled && job.Status.Status != DiscoveryStatusFailed {
-			job.Status.Status = DiscoverStatusCanceled
-			job.Status.Error = fmt.Sprintf("Job canceled during %s phase: %v", phaseName, job.ctx.Err())
-			job.Status.EndTime = time.Now()
+		if job.Status.Status == DiscoveryStatusRunning || job.Status.Status == DiscoveryStatusPending {
+			job.markCanceledLocked(fmt.Sprintf("Job canceled during %s phase: %v", phaseName, job.ctx.Err()))
 		}
 
 		job.mu.Unlock()
@@ -195,14 +180,11 @@ func (e *DiscoveryEngine) checkPhaseJobCancellation(job *DiscoveryJob, seedIP, p
 	case <-e.done:
 		e.logger.Info().Str("job_id", job.ID).
 			Str("phase", phaseName).
-			Str("seed_ip", seedIP).
-			Msg("Phase stopped due to engine shutdown for seed")
+			Msg("Phase stopped due to engine shutdown")
 		job.mu.Lock()
 
-		if job.Status.Status != DiscoverStatusCanceled && job.Status.Status != DiscoveryStatusFailed {
-			job.Status.Status = DiscoveryStatusFailed
-			job.Status.Error = fmt.Sprintf("Engine shutting down during %s phase", phaseName)
-			job.Status.EndTime = time.Now()
+		if job.Status.Status == DiscoveryStatusRunning || job.Status.Status == DiscoveryStatusPending {
+			job.markCanceledLocked("Discovery engine stopped")
 		}
 
 		job.mu.Unlock()
@@ -219,13 +201,16 @@ func recordStageTransition(job *DiscoveryJob, stage DiscoveryStage, status Disco
 	}
 
 	job.mu.Lock()
+	defer job.mu.Unlock()
+	if job.Status.Status == DiscoverStatusCanceled || job.Status.Status == DiscoveryStatusFailed {
+		return
+	}
 	job.Results.Contract.StageTransitions = append(job.Results.Contract.StageTransitions, DiscoveryStageTransition{
 		Stage:     stage,
 		Status:    status,
 		Timestamp: time.Now(),
 		Message:   message,
 	})
-	job.mu.Unlock()
 }
 
 func stageCompleted(transitions []DiscoveryStageTransition, stage DiscoveryStage) bool {

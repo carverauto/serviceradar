@@ -25,8 +25,18 @@ import (
 )
 
 func (e *DiscoveryEngine) StartDiscovery(ctx context.Context, params *DiscoveryParams) (string, error) {
+	return e.enqueueDiscovery(ctx, params, "")
+}
+
+func (e *DiscoveryEngine) enqueueDiscovery(ctx context.Context, params *DiscoveryParams, scheduledName string) (string, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+
+	select {
+	case <-e.done:
+		return "", ErrDiscoveryEngineStopped
+	default:
+	}
 
 	// Validate params
 	if len(params.Seeds) == 0 {
@@ -41,15 +51,18 @@ func (e *DiscoveryEngine) StartDiscovery(ctx context.Context, params *DiscoveryP
 
 	// Create a new discovery job
 	results := &DiscoveryResults{
+		DiscoveryID: discoveryID,
 		Status: &DiscoveryStatus{
-			Status:    DiscoveryStatusPending,
-			Progress:  0,
-			StartTime: time.Now(),
+			DiscoveryID: discoveryID,
+			Status:      DiscoveryStatusPending,
+			Progress:    0,
+			StartTime:   time.Now(),
 		},
 		Devices:       make([]*DiscoveredDevice, 0),
 		Interfaces:    make([]*DiscoveredInterface, 0),
 		TopologyLinks: make([]*TopologyLink, 0),
 		Contract: DiscoveryContract{
+			ScheduledJobName: scheduledName,
 			AgentID:          params.AgentID,
 			GatewayID:        params.GatewayID,
 			TopologyContract: topologyContractV2,
@@ -130,6 +143,8 @@ func (e *DiscoveryEngine) GetDiscoveryResults(
 		// Return a copy. If includeRawData is false, redact contract metadata
 		// that is only intended for debug/trace responses.
 		resultsCopy := *results
+		statusCopy := *results.Status
+		resultsCopy.Status = &statusCopy
 		if !includeRawData {
 			resultsCopy.Contract = DiscoveryContract{
 				AgentID:          results.Contract.AgentID,
@@ -152,41 +167,93 @@ func (e *DiscoveryEngine) GetDiscoveryResults(
 	return nil, fmt.Errorf("%w: %s", ErrDiscoveryJobNotCompleted, discoveryID)
 }
 
-// CancelDiscovery cancels an in-progress discovery operation
-func (e *DiscoveryEngine) CancelDiscovery(_ context.Context, discoveryID string) error {
+// CancelDiscovery is idempotent while a canceled job is retained. For a
+// running job the worker publishes partial results after all writers drain.
+func (e *DiscoveryEngine) CancelDiscovery(_ context.Context, id string) error {
 	e.mu.Lock()
-	job, ok := e.activeJobs[discoveryID]
-
-	if !ok {
-		e.mu.Unlock()
-		// Check if already completed and canceled
-		if compJob, compOk := e.completedJobs[discoveryID]; compOk {
-			if compJob.Status.Status == DiscoverStatusCanceled {
-				return nil // Already canceled
-			}
+	defer e.mu.Unlock()
+	job, ok := e.activeJobs[id]
+	if ok {
+		if e.cancelJobLocked(job, "Job canceled by user") {
+			return nil
 		}
-
-		return fmt.Errorf("%w: %s", ErrDiscoveryJobNotActive, discoveryID)
+	} else if results := e.completedJobs[id]; results != nil && results.Status.Status == DiscoverStatusCanceled {
+		return nil
 	}
+	return fmt.Errorf("%w: %s", ErrDiscoveryJobNotActive, id)
+}
 
-	// Job is active, proceed to cancel under lock
-	job.cancelFunc() // Signal the job's context to cancel
+// Lifecycle transitions take e.mu before job.mu. Only the worker that
+// claimed a job may publish it, except for cancellation before pickup.
+func (e *DiscoveryEngine) cancelJobLocked(job *DiscoveryJob, message string) bool {
+	job.mu.Lock()
+	defer job.mu.Unlock()
+	queued := job.Status.Status == DiscoveryStatusPending
+	if job.Status.Status == DiscoverStatusCanceled {
+		return true
+	}
+	if !queued && job.Status.Status != DiscoveryStatusRunning {
+		return false
+	}
+	job.markCanceledLocked(message)
+	job.cancelFunc()
+	if queued {
+		e.publishResultLocked(job)
+	}
+	return true
+}
 
+func (job *DiscoveryJob) markCanceledLocked(message string) {
 	job.Status.Status = DiscoverStatusCanceled
+	job.Status.Error = message
+	job.Status.Progress = progressCompleted
 	job.Status.EndTime = time.Now()
-	job.Status.Error = "Job canceled by user"
-	job.Status.Progress = 100 // Or current progress if preferred
+}
 
-	// Move to completed jobs
-	e.completedJobs[discoveryID] = job.Results       // Store the partial/final results
-	e.completedJobs[discoveryID].Status = job.Status // Ensure status in completedJobs is also updated
+// Called with the engine and job write locks held.
+func (e *DiscoveryEngine) publishResultLocked(job *DiscoveryJob) {
+	if job.Status.EndTime.IsZero() {
+		job.Status.EndTime = time.Now()
+	}
+	job.cancelFunc()
+	e.completedJobs[job.ID] = job.Results
+	delete(e.activeJobs, job.ID)
+}
 
-	delete(e.activeJobs, discoveryID)
-	e.mu.Unlock()
+func (e *DiscoveryEngine) claimJob(job *DiscoveryJob) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.activeJobs[job.ID] != job {
+		return false
+	}
+	job.mu.Lock()
+	defer job.mu.Unlock()
+	if job.Status.Status != DiscoveryStatusPending {
+		return false
+	}
+	if job.ctx.Err() != nil {
+		job.markCanceledLocked("Job canceled before pickup")
+		e.publishResultLocked(job)
+		return false
+	}
+	job.Status.Status = DiscoveryStatusRunning
+	job.Status.Progress = progressInitial
+	return true
+}
 
-	e.logger.Info().Str("discovery_id", discoveryID).Msg("Discovery job canceled")
-
-	return nil
+func (e *DiscoveryEngine) finishJob(job *DiscoveryJob) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.activeJobs[job.ID] != job {
+		return
+	}
+	job.mu.Lock()
+	defer job.mu.Unlock()
+	if job.Status.Status == DiscoveryStatusRunning {
+		job.Status.Status = DiscoveryStatusFailed
+		job.Status.Error = "Discovery ended before finalization"
+	}
+	e.publishResultLocked(job)
 }
 
 // worker processes discovery jobs from jobChan
@@ -215,43 +282,14 @@ func (e *DiscoveryEngine) worker(ctx context.Context, workerID int) {
 				return
 			}
 
-			// Use the job-specific context provided when it was created
-			jobSpecificCtx := job.cancelFunc // This is actually the context.Context for the job
-			_ = jobSpecificCtx               // Avoid unused variable if not directly used here
-
-			e.logger.Info().Int("worker_id", workerID).Str("job_id", job.ID).
-				Msg("Worker picked up job")
-
-			job.mu.Lock()
-			job.Status.Status = DiscoveryStatusRunning
-			job.Status.Progress = 5 // Indicate it's started
-			job.mu.Unlock()
-
-			// Placeholder for actual discovery logic
-			e.runDiscoveryJob(ctx, job) // Pass job.ctx here
-			e.maybeExportDebugBundle(job)
-
-			// After job execution (success, failure, or cancellation handled within runDiscoveryJob)
-			e.mu.Lock()
-
-			if _, isActive := e.activeJobs[job.ID]; isActive { // Check if not already canceled and moved
-				// If not set by runDiscoveryJob (e.g. on non-error completion)
-				if job.Status.Status == DiscoveryStatusRunning {
-					job.Status.Status = DiscoveryStatusCompleted
-					job.Status.Progress = 100
-				}
-
-				job.Status.EndTime = time.Now()
-
-				e.completedJobs[job.ID] = job.Results
-				e.completedJobs[job.ID].Status = job.Status // Ensure status is consistent
-
-				delete(e.activeJobs, job.ID)
+			if !e.claimJob(job) {
+				continue
 			}
-
-			e.mu.Unlock()
-			e.logger.Info().Int("worker_id", workerID).Str("job_id", job.ID).
-				Str("status", string(job.Status.Status)).Msg("Worker finished job")
+			stop := context.AfterFunc(ctx, job.cancelFunc)
+			e.runDiscoveryJob(job.ctx, job)
+			stop()
+			e.maybeExportDebugBundle(job)
+			e.finishJob(job)
 		}
 	}
 }
