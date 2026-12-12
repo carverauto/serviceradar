@@ -467,6 +467,9 @@ message MediaDigestEntry {
   // second. A zero rate means timing and keyframe metadata are unavailable.
   bool keyframe = 9;
   uint32 pts_clock_rate = 10;
+  // Alternate SHA-256 for offline verification. Same framing as digest,
+  // with one codec byte (H.264 = 1, H.265 = 2) replacing the ASCII name.
+  bytes binary_codec_digest = 11;
 }
 
 message MediaDigestFrame {

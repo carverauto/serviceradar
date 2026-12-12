@@ -64,3 +64,7 @@ For a subscribed add-on the agent SHALL forward the access unit's original PTS, 
 #### Scenario: An older publisher omits the clock rate
 - **WHEN** an access unit has a zero clock rate
 - **THEN** consumers requiring precise timing treat timing and random access metadata as unavailable
+
+#### Scenario: Offline consumer uses a binary codec tag
+- **WHEN** the relay emits an access unit
+- **THEN** it SHALL preserve the ASCII codec digest and also emit the binary codec digest from the same ordered VCL units, using one byte 0x01 for H.264 or 0x02 for H.265

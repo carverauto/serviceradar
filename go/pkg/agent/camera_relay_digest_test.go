@@ -32,12 +32,13 @@ import (
 )
 
 type mediaDigestVector struct {
-	Name          string  `json:"name"`
-	Codec         string  `json:"codec"`
-	PayloadFormat string  `json:"payload_format"`
-	PayloadHex    string  `json:"payload_hex"`
-	DigestHex     *string `json:"digest_hex"`
-	PTS           int64   `json:"pts"`
+	Name            string  `json:"name"`
+	Codec           string  `json:"codec"`
+	PayloadFormat   string  `json:"payload_format"`
+	PayloadHex      string  `json:"payload_hex"`
+	BinaryDigestHex *string `json:"binary_codec_digest_hex"`
+	DigestHex       *string `json:"digest_hex"`
+	PTS             int64   `json:"pts"`
 }
 
 // loadMediaDigestVectors reads the published sr-au-v1 golden vectors. They come
@@ -78,7 +79,7 @@ func (v mediaDigestVector) payload(t *testing.T) []byte {
 func TestMediaAccessUnitDigestMatchesPublishedVectors(t *testing.T) {
 	for _, vector := range loadMediaDigestVectors(t) {
 		t.Run(vector.Name, func(t *testing.T) {
-			digest, ok, err := mediaAccessUnitDigest(vector.Codec, vector.PayloadFormat, vector.payload(t))
+			digest, binaryDigest, ok, err := mediaAccessUnitDigest(vector.Codec, vector.PayloadFormat, vector.payload(t))
 			if err != nil {
 				t.Fatalf("digest: %v", err)
 			}
@@ -90,6 +91,9 @@ func TestMediaAccessUnitDigestMatchesPublishedVectors(t *testing.T) {
 			}
 			if !ok {
 				t.Fatal("no digest computed")
+			}
+			if got := hex.EncodeToString(binaryDigest[:]); vector.BinaryDigestHex == nil || got != *vector.BinaryDigestHex {
+				t.Fatalf("unexpected binary codec digest %s", got)
 			}
 			if got := hex.EncodeToString(digest[:]); got != *vector.DigestHex {
 				t.Fatalf("digest = %s, want %s", got, *vector.DigestHex)
@@ -114,7 +118,7 @@ func TestMediaAccessUnitDigestRefusesUnsplittablePayloads(t *testing.T) {
 		"no payload format":        {"h265", "", []byte{0, 0, 1, 0x26, 0x01, 0xaf}},
 	}
 	for name, tc := range cases {
-		if digest, ok, err := mediaAccessUnitDigest(tc.codec, tc.format, tc.payload); ok || err == nil {
+		if digest, _, ok, err := mediaAccessUnitDigest(tc.codec, tc.format, tc.payload); ok || err == nil {
 			t.Errorf("%s: got digest %x (ok=%v, err=%v), want an unsplittable error", name, digest, ok, err)
 		}
 	}
@@ -225,6 +229,9 @@ func TestCameraRelaySessionFeedsDigestsOnlyToSubscribers(t *testing.T) {
 			}
 			for i, frame := range frames {
 				entry := sink.entries[i+1]
+				if hex.EncodeToString(entry.GetBinaryCodecDigest()) != *frame.BinaryDigestHex {
+					t.Fatal("missing binary codec digest")
+				}
 				if entry.GetKeyframe() != (i == 0) || entry.GetPtsClockRate() != 90000 {
 					t.Fatalf("access unit %d lost timing or random access marker: %v", i, entry)
 				}
