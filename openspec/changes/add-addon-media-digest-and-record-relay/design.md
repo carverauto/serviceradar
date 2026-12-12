@@ -263,8 +263,9 @@ Implementation details:
 - The agent's systemd activation record stores the normalized device list it installed, and an
   activation is current only when that list equals the assignment's. A same-version package
   replacement that changes devices is therefore reinstalled, adding or withdrawing the drop-in. A
-  record written before the field existed reads as no devices, so existing installs without
-  devices are not reinstalled. The record is removed before the updater runs and rewritten only
+  record written before the field existed reads as no devices, so the missing field alone does not
+  reinstall an add-on without devices; the one-time staging format migration below still
+  reinstalls every systemd add-on staged before it. The record is removed before the updater runs and rewritten only
   after it succeeds, so a failed install or record write cannot leave a record that matches a
   later assignment. The permanent-failure key and the delivery backoff key include the device list
   JSON-encoded, so list boundaries are unambiguous, and the delivery key also includes supervision,
@@ -295,19 +296,22 @@ Implementation details:
   An install of unknown outcome keeps the record. A confirmed removal, or a refused first
   install, leaves an empty record rather than none, and a present record, even an empty one, is
   authoritative and read without consulting the staged bundle. Until that record is written,
-  the wider set stays tracked and the disable or refusal is retried, not acknowledged. At
+  the wider set stays tracked and the disable or refusal is retried as a transient failure. At
   startup, before any assignment is applied, an add-on with no record that was installed before
   the record existed gets one from its current bundle, whatever it is supervised as now.
   Startup discovery runs once per process under the same lock as the in-memory unit tracking,
   whether a status report or an apply reaches it first. Startup discovery, stale-unit cleanup
   and disable all read the record; an
-  add-on whose units cannot be established (an unreadable record or bundle) is held and retried,
-  and blocks the configuration acknowledgement. Teardown is confirmed, after the updater runs, by
+  add-on whose units cannot be established (an unreadable record or bundle) is held and retried
+  as a transient failure. Teardown is confirmed, after the updater runs, by
   asking systemd that each unit is inactive and checking that its unit file and drop-ins are
   gone; this also covers an older updater that ignores stop failures. A teardown that is not
   confirmed fails stale-unit cleanup or disable; a failed disable or unassignment is reported as
-  a transient section failure naming the add-on, so the configuration is not acknowledged and
-  the teardown is retried. Before
+  a transient section failure naming the add-on, and the teardown is retried. Like any transient
+  section failure, these defer the configuration acknowledgement only until the existing
+  escalation: once the same payload has failed at least three times over at least 30 minutes, the
+  version commits with the failure still reported, and the retry continues from the retained
+  configuration. Before
   the updater runs, the agent drops the activation record of the new and the previous bundle, so a
   failed install is always reinstalled rather than trusted. A
   refused reinstall of the running version keeps its running status and reports the outstanding
@@ -372,8 +376,8 @@ Implementation details:
   from the record only once its unit file and drop-in directory are gone and systemd reports it
   inactive (or failed); a missing file alone does not show it stopped. Any other tentative unit is unresolved: it is
   neither removed nor forgotten, it stays in the record, and the add-on reports `unresolved
-  unit <name>: remove it on the host or reinstall`. A disable with an unresolved unit is not
-  acknowledged; every reconcile checks again and clears the record once the unit is gone. The
+  unit <name>: remove it on the host or reinstall`. A disable with an unresolved unit is a
+  transient failure with the same bounded deferral; every reconcile checks again and clears the record once the unit is gone. The
   operator resolves it by removing the unit on the host if the add-on installed it (stop and
   disable it, delete the unit file and its drop-in directory, then `systemctl daemon-reload`),
   or by assigning the add-on again so a successful install takes ownership. An update that
@@ -399,8 +403,8 @@ Implementation details:
 - Whole-directory (systemd) staging marks its receipt with a format version, meaning the
   directory holds exactly what the archive ships. Only systemd unit discovery requires that
   marker: a receipt without it, from an agent that overlaid a rebuild onto an existing
-  directory or from per-file staging, is not trusted once, so the archive is fetched again and
-  the whole directory restaged. Per-file (sidecar and ephemeral) staging never writes the
+  directory or from per-file staging, is not trusted once, so the archive is fetched again,
+  the whole directory restaged and the add-on reinstalled, whether or not it declares devices. Per-file (sidecar and ephemeral) staging never writes the
   marker and its cache ignores it, and it removes the existing receipt before its first
   in-place write and writes a new one only once staging succeeds, so an interrupted overlay
   leaves no receipt to trust. The archive is not re-read on later checks.

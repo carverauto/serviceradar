@@ -503,8 +503,9 @@ func (p *PushLoop) applyEffectiveAddonAssignmentsWithActivationBlocks(
 	p.pruneAddonDeliveryFailures(present)
 
 	// Uninstall systemd units for add-ons that are no longer desired (disabled/removed).
-	// A teardown that is not confirmed, like units that cannot be established, keeps
-	// the configuration unacknowledged so it is retried.
+	// A teardown that is not confirmed, like units that cannot be established, is a
+	// transient failure: it is reported and retried, and defers the configuration
+	// acknowledgement until the section failure escalates.
 	teardownFailures := p.reconcileSystemdAddons(ctx, desiredSystemd, pushLoopAddonRuntimeRoot)
 	for id, reason := range unitFailures {
 		teardownFailures = addAddonFailureReason(teardownFailures, id, reason)
