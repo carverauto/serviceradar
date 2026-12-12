@@ -206,10 +206,9 @@ type PushLoop struct {
 	managedLocalNATSRunning atomic.Bool //nolint:unused,nolintlint // used on linux only
 
 	hostNetworkVisibilitySupported func() bool
-	systemdUpdaterSupportedFunc    func() (bool, bool)
+	systemdUpdaterSupportedFunc    func() systemdUpdaterSupport
 	systemdUpdaterProbeMu          sync.Mutex
-	systemdUpdaterSupported        bool
-	systemdUpdaterProbed           bool
+	systemdUpdaterProbe            systemdUpdaterProbeCache
 	uninstallSystemdAddonUnits     func(context.Context, []string) error
 	hostInventory                  func() []hostInterface
 	hostTLSFingerprints            func() []*proto.HostTlsFingerprint
@@ -230,10 +229,10 @@ type PushLoop struct {
 	controlSender    *controlStreamSender
 	addonReconcileMu sync.Mutex
 
-	systemdAddonsMu        sync.Mutex
-	systemdRehydrateOnce   sync.Once
-	installedSystemdAddons map[string][]string // systemd-supervised addon id -> installed unit names
-	readSystemdUnitStatus  func(string) systemdUnitStatus
+	systemdAddonsMu         sync.Mutex
+	systemdUnitsEstablished bool
+	installedSystemdAddons  map[string]addonUnitInventory // systemd-supervised addon id -> installed unit record
+	readSystemdUnitStatus   func(string) systemdUnitStatus
 
 	ephemeralHelpersMu        sync.Mutex
 	availableEphemeralHelpers map[string]string // ephemeral-helper addon id -> resolved staged binary path
@@ -341,7 +340,7 @@ func NewPushLoop(server *Server, gateway *agentgateway.GatewayClient, interval t
 		remoteConsoleManager:           remoteConsoleManager,
 		readSystemdUnitStatus:          readSystemdUnitStatusDefault,
 		hostNetworkVisibilitySupported: runtimeSupportsHostNetworkVisibility,
-		uninstallSystemdAddonUnits:     uninstallAddonSystemdUnitsViaUpdater,
+		uninstallSystemdAddonUnits:     systemdAddonUninstaller,
 		hostInventory:                  defaultHostInventory,
 		hostTLSFingerprints:            defaultHostTLSFingerprints,
 	}

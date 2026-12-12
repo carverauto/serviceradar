@@ -25,9 +25,11 @@ defmodule ServiceRadar.Plugins.NativeAddonImporter do
   """
 
   alias ServiceRadar.Plugins.AddonPackage
+  alias ServiceRadar.Plugins.AddonRequirements
   alias ServiceRadar.Plugins.ProducerScheduleCatalog
   alias ServiceRadar.Plugins.RetiredNativeAddons
 
+  require Ash.Expr
   require Ash.Query
 
   @artifact_media_type "application/vnd.serviceradar.native-addon.artifact.v1+gzip"
@@ -137,9 +139,9 @@ defmodule ServiceRadar.Plugins.NativeAddonImporter do
 
     with :ok <- ensure_entry_identity(manifest, entry),
          :ok <- ensure_not_retired_native_addon(manifest, entry),
-         {:ok, mirrored} <- verify_and_mirror(artifacts, public_key, mirror),
-         {:ok, attrs} <- package_attrs(manifest, entry, mirrored, opts) do
-      upsert_package(attrs, actor, opts)
+         {:ok, attrs} <- package_attrs(manifest, entry, %{}, opts),
+         {:ok, mirrored} <- verify_and_mirror(artifacts, public_key, mirror) do
+      upsert_package(%{attrs | artifacts: mirrored}, actor, opts)
     end
   end
 
@@ -200,6 +202,17 @@ defmodule ServiceRadar.Plugins.NativeAddonImporter do
         {:error, source_conflict(package, attrs, :oci_source_mismatch)}
 
       true ->
+        attrs =
+          Map.put(
+            attrs,
+            :source_metadata,
+            AddonRequirements.mark_in_place_device_review(
+              attrs[:source_metadata],
+              attrs[:requires],
+              package
+            )
+          )
+
         with {:ok, updated} <-
                package
                |> Ash.Changeset.for_update(:reimport, Map.drop(attrs, [:addon_id, :version]),
@@ -217,12 +230,15 @@ defmodule ServiceRadar.Plugins.NativeAddonImporter do
     receipt = get_in(attrs, [:source_metadata, "transparency_receipt"])
 
     if is_map(receipt) and receipt != Map.get(stored, "transparency_receipt") do
+      verified_revision = package.updated_at
+
       package
       |> Ash.Changeset.for_update(
         :update,
         %{source_metadata: Map.put(stored, "transparency_receipt", receipt)},
         actor: actor
       )
+      |> Ash.Changeset.filter(Ash.Expr.expr(updated_at == ^verified_revision))
       |> Ash.update()
     else
       {:ok, package}
@@ -530,7 +546,8 @@ defmodule ServiceRadar.Plugins.NativeAddonImporter do
     exec = Map.get(manifest, "exec", %{})
     now = Keyword.get(opts, :now) || DateTime.utc_now()
 
-    with {:ok, kind} <- map_enum(@valid_kinds, Map.get(manifest, "kind"), :kind),
+    with :ok <- validate_devices(requires),
+         {:ok, kind} <- map_enum(@valid_kinds, Map.get(manifest, "kind"), :kind),
          {:ok, delivery} <- map_enum(@valid_delivery, Map.get(manifest, "delivery"), :delivery),
          {:ok, supervision} <-
            map_enum(@valid_supervision, Map.get(manifest, "supervision"), :supervision) do
@@ -569,6 +586,17 @@ defmodule ServiceRadar.Plugins.NativeAddonImporter do
        }}
     end
   end
+
+  # `requires.devices`, as the manifest schema defines it: unique absolute paths.
+  # The agent matches them against its allowlist verbatim. An explicit null is
+  # not an omitted field and is refused.
+  defp validate_devices(%{"devices" => devices}) do
+    if AddonRequirements.device_paths?(devices),
+      do: :ok,
+      else: {:error, {:invalid_devices, devices}}
+  end
+
+  defp validate_devices(_requires), do: :ok
 
   defp map_enum(table, value, field) do
     key = value |> to_string() |> String.trim()

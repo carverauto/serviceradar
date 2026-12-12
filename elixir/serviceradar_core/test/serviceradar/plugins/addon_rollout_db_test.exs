@@ -254,6 +254,56 @@ defmodule ServiceRadar.Plugins.AddonRolloutDbTest do
     assert profile.addon_package_id == candidate.id
   end
 
+  test "a candidate refused for a new device is reconsidered once its rebuild withdraws the device" do
+    actor = SystemActor.system(:addon_rollout_device_scope_test)
+    unique = System.unique_integer([:positive])
+    addon_id = "rollout-device-scope-#{unique}"
+    previous = approved_package(addon_id, "1.0.0", actor, ["network-observe"])
+
+    candidate =
+      approved_package(addon_id, "1.1.0", actor, ["network-observe"], %{
+        requires: %{"platforms" => ["linux"], "devices" => ["/dev/tpmrm0"]}
+      })
+
+    {:ok, profile} =
+      AddonProfile
+      |> Ash.Changeset.for_create(
+        :create,
+        %{
+          name: "Device scope profile #{unique}",
+          addon_package_id: previous.id,
+          target_query: "in:agents"
+        },
+        actor: actor
+      )
+      |> Ash.create(actor: actor)
+
+    Repo.query!(
+      """
+      UPDATE platform.addon_profiles
+      SET update_policy = 'track_latest_approved',
+          explicit_version_pin = FALSE,
+          capability_ceiling = ARRAY['network-observe']::text[]
+      WHERE id = ($1::text)::uuid
+      """,
+      [profile.id]
+    )
+
+    assert {:ok, %{blocked: 1, started: 0}} = AddonRolloutCoordinator.reconcile(actor: actor)
+    assert {:ok, %{blocked: 1, started: 0}} = AddonRolloutCoordinator.reconcile(actor: actor)
+
+    assert [%{state: :failed, blocked_reason: "device_review_required"}] =
+             candidate_rollouts(candidate.id, actor)
+
+    Repo.query!(
+      ~s|UPDATE platform.addon_packages SET requires = '{"platforms": ["linux"]}'::jsonb WHERE id = ($1::text)::uuid|,
+      [candidate.id]
+    )
+
+    assert {:ok, %{started: 1}} = AddonRolloutCoordinator.reconcile(actor: actor)
+    assert get_profile(profile.id, actor).addon_package_id == candidate.id
+  end
+
   test "pause, resume, and cancel preserve the stable package and clear the candidate override" do
     actor = SystemActor.system(:addon_rollout_pause_test)
     fixture = rollout_fixture(actor)
@@ -2039,6 +2089,13 @@ defmodule ServiceRadar.Plugins.AddonRolloutDbTest do
     AddonAssignment
     |> Ash.Query.for_read(:read)
     |> Ash.Query.filter(addon_profile_id == ^profile_id)
+    |> Ash.read!(actor: actor)
+  end
+
+  defp candidate_rollouts(candidate_id, actor) do
+    AddonRollout
+    |> Ash.Query.for_read(:read)
+    |> Ash.Query.filter(candidate_package_id == ^candidate_id)
     |> Ash.read!(actor: actor)
   end
 
