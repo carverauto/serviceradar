@@ -1172,9 +1172,18 @@ func sysmonNetworkMetrics(sample *sysmon.MetricSample, observedAt uint64) []*met
 	metrics := make([]*metricpb.Metric, 0, len(sample.Network)*4)
 
 	for _, network := range sample.Network {
+		// One inventory observation per interface sample, outside the series tags.
+		received := networkCounter(network, "network.bytes_recv", "By", network.BytesRecv, observedAt)
+		if network.IfIndex > 0 && network.Kind != "" {
+			received.Points[0].Metadata = entries(map[string]string{
+				"interface_kind": network.Kind,
+				"oper_state":     network.OperState,
+				"interface_mac":  network.MAC,
+			})
+		}
 		metrics = append(metrics,
 			networkCounter(network, "network.bytes_sent", "By", network.BytesSent, observedAt),
-			networkCounter(network, "network.bytes_recv", "By", network.BytesRecv, observedAt),
+			received,
 			networkCounter(network, "network.packets_sent", "{packet}", network.PacketsSent, observedAt),
 			networkCounter(network, "network.packets_recv", "{packet}", network.PacketsRecv, observedAt),
 		)

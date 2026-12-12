@@ -39,6 +39,27 @@ func TestSysmonNetworkPointIdentity(t *testing.T) {
 	}
 }
 
+func TestSysmonNetworkPointInventory(t *testing.T) {
+	t.Parallel()
+	sample := &sysmon.MetricSample{Network: []sysmon.NetworkMetric{{
+		Interface: "port-b", IfIndex: 31, Kind: "physical", OperState: "up", MAC: "02:00:00:00:00:72",
+	}}}
+	points := sysmonNetworkMetrics(sample, 123)
+	require.Len(t, points, 4)
+	for _, metric := range points {
+		p := metric.Points[0]
+		require.Len(t, p.Attributes, 1)
+		require.Equal(t, "port-b", entry(p.Attributes, "interface"))
+		if metric.Name == "network.bytes_recv" {
+			require.Equal(t, "physical", entry(p.Metadata, "interface_kind"))
+			require.Equal(t, "up", entry(p.Metadata, "oper_state"))
+			require.Equal(t, "02:00:00:00:00:72", entry(p.Metadata, "interface_mac"))
+		} else {
+			require.Empty(t, p.Metadata)
+		}
+	}
+}
+
 func TestBuildSysmonMetricBatch(t *testing.T) {
 	t.Parallel()
 

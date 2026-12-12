@@ -311,6 +311,55 @@ func TestFilterNetworkCountersUsesHostInventory(t *testing.T) {
 	}
 }
 
+func TestFilterNetworkCountersKeepsBridgedGuestPortsOutOfIdentity(t *testing.T) {
+	t.Parallel()
+	up := net.FlagUp | net.FlagRunning
+	guest := func(name string, index int, master string, flags net.Flags) hostinventory.Interface {
+		return hostinventory.Interface{
+			Interface: net.Interface{Name: name, Index: index, Flags: flags},
+			Kind:      hostinventory.KindVirtual, Master: master, OperState: "unknown",
+		}
+	}
+	physical := hostinventory.Interface{
+		Interface: net.Interface{Name: "port-a", Index: 14, Flags: up, HardwareAddr: net.HardwareAddr{0x02, 0, 0, 0, 0, 0x71}},
+		Kind:      hostinventory.KindPhysical, OperState: "up",
+	}
+	inventory := []hostinventory.Interface{
+		physical,
+		guest("tap734i1", 21, "br7", up),
+		guest("veth812i0", 22, "br7", up),
+		guest("tap734i1extra", 23, "br7", up),
+		guest("vethacdc", 24, "br7", up),
+		guest("tap735i1", 0, "br7", up),
+		guest("tap736i1", 26, "", up),
+		guest("veth737i1", 27, "br7", up|net.FlagLoopback),
+		guest("tap738i0", 28, "br7", net.FlagUp),
+	}
+	inventory[2].OperState = "up"
+	counters := make([]gopsutilnet.IOCountersStat, 0, len(inventory))
+	for _, iface := range inventory {
+		if iface.Kind == hostinventory.KindVirtual && !iface.IsHostInternal() {
+			t.Fatalf("guest %q became a host identity", iface.Name)
+		}
+		counters = append(counters, gopsutilnet.IOCountersStat{Name: iface.Name, BytesRecv: 901})
+	}
+	got := filterNetworkCounters(counters, inventory, hostinventory.ClassifyName)
+	if len(got) != 4 || got[0].IfIndex != 14 || got[1].IfIndex != 21 || got[2].IfIndex != 22 || got[3].IfIndex != 28 {
+		t.Fatalf("unexpected host counters: %+v", got)
+	}
+	if got[0].Kind != "physical" || got[0].MAC != "02:00:00:00:00:71" || got[0].OperState != "up" {
+		t.Fatalf("physical interface lost its inventory: %+v", got[0])
+	}
+	for _, port := range got[1:3] {
+		if port.Kind != "virtual" || port.MAC != "" || port.OperState != "up" || port.BytesRecv != 901 {
+			t.Fatalf("bad guest observation: %+v", port)
+		}
+	}
+	if got[3].OperState == "up" {
+		t.Fatal("admin-up alone cannot confirm carrier")
+	}
+}
+
 func TestFirstUsableIPv4FromInventoryUsesHostInventory(t *testing.T) {
 	cidr := func(text string) net.Addr {
 		ip, ipNet, err := net.ParseCIDR(text)

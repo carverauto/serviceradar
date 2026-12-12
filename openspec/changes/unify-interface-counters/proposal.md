@@ -9,6 +9,8 @@ rates. Polling the same host twice should not multiply its traffic.
 ## What Changes
 
 - Preserve the kernel interface index in the existing metric envelope.
+- Refresh control-plane inventory from explicit Sysmon observations, including
+  dedicated guest ports that otherwise disappear into the internal host filter.
 - For older agents, resolve a missing index only from an exact, current and
   unambiguous name on the linked host during EventWriter attribution.
 - Select one rate for each directional octet counter and expose directional
