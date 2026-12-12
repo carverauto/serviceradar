@@ -668,6 +668,15 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
     with_hidden_table("device_alias_states", fn ->
       assert {:error, _} = MapperCompiler.compile(partition, agent, actor: actor)
     end)
+
+    assert %{num_rows: 1} =
+             Repo.query!(
+               "UPDATE platform.network_credential_secrets SET encrypted_secret_payload = NULL WHERE id = $1",
+               [Ecto.UUID.dump!(secret.id)]
+             )
+
+    assert {:error, {:credential_resolution_failed, :missing_internal_secret_payload}} =
+             MapperCompiler.compile(partition, agent, actor: actor)
   end
 
   @tag :integration

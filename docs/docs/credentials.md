@@ -72,6 +72,7 @@ Not every provider takes a rule. A provider's descriptor declares
 | Provider | Rule? | Where the credential is bound instead |
 | --- | --- | --- |
 | Proxmox, UniFi Protect, Axis, OpenText | Yes | The rule itself |
+| UniFi Network | Yes | A Mapper discovery job can also select a credential directly. See [UniFi Network](#unifi-network). |
 | NetBox | Yes, from `<first-release>` | The rule itself. Through 1.4.49 there is no `netbox` provider on this page and the token is a plugin assignment parameter -- see [NetBox](#netbox) |
 | AWX / AAP | No | **Settings -> Ansible -> Controllers**, per controller and purpose |
 | VulnCheck | No | **Settings -> Security -> Vulnerability Feeds**, per feed |
@@ -163,12 +164,20 @@ back to you. In the credential inventory, look under **Authentication** for the
 public identity and under **Rotation** for the storage source. Secret fields are
 encrypted and never re-rendered; to change one, save a new value over it.
 
+Use **Search credentials and rules** to find either kind of record. The
+credential link on a rule takes you to its inventory entry, where **Usage**
+shows its consumers. **No consumers** shows only credentials with complete
+usage data, no consumers, and no active grants. Deletion checks usage again.
+
 ## Create a rule
 
 **New Rule** -> pick the provider. The form is prefilled from the manifest's
 `rule_defaults`, and only the controls the manifest declares in `rule_controls`
 are shown -- a provider that does not let you set allowed ports has no allowed
 ports box.
+
+Use **Create rule** on a compatible credential to preselect it. Changing to an
+incompatible authentication method clears the selection.
 
 A worked Proxmox example, which exercises most of the fields:
 
@@ -203,6 +212,7 @@ declared per provider by the package, not chosen from a global list:
 | --- | --- |
 | `proxmox` | `inventory_enrichment`, `console_access` |
 | `unifi-protect` | `camera_inventory`, `camera_stream` |
+| `unifi` | `mapper_discovery` |
 | `axis` | `camera_inventory`, `camera_stream` |
 | `opentext-nom` | `device_inventory` |
 | `netbox` | `inventory_sync` (from `<first-release>`; see [NetBox](#netbox)) |
@@ -211,9 +221,9 @@ declared per provider by the package, not chosen from a global list:
 | `s3_compatible` | `camera_archive_write`, `camera_archive_read`, `camera_archive_retention` |
 | `snmp` | `snmp_monitoring` |
 
-A rule can carry more than one purpose, and each purpose materialises its own
-plugin assignment with its own grant. Ticking `camera_inventory` and
-`camera_stream` on one UniFi rule produces two assignments, one per plugin.
+For plugin rules that provision assignments, each purpose materialises its own
+assignment with its own grant. Ticking `camera_inventory` and `camera_stream`
+on one UniFi Protect rule produces two assignments, one per plugin.
 
 Keep purposes separate when the access they imply is different. A read-only
 Proxmox API token belongs on an `inventory_enrichment` rule; SSH shell access
@@ -573,6 +583,22 @@ The short form:
 
 Console access is a separate rule with a separate credential -- see
 [Proxmox: Console Access](./proxmox.md#console-access).
+
+### UniFi Network
+
+Create an API key on the UniFi Network controller and save it under
+**New Credential** -> **UniFi Network - API key**. In the Mapper discovery
+job, enter the controller URL and select
+the reusable credential or leave the selection unset to use credential rules.
+The UniFi Network provider is separate from UniFi Protect.
+
+For rule-based selection, create a UniFi Network rule for `mapper_discovery`,
+scope it to the agent running the job, and set a target query that selects the
+controller's inventory device. Mapper resolves the URL host to a live device
+in its partition. A direct binding takes precedence. Otherwise, Mapper uses
+the first enabled matching rule in priority order. An existing inline key
+remains usable when no rule matches. If the matched credential fails to
+resolve, config compilation fails without falling back to the inline key.
 
 ### UniFi Protect
 
@@ -1034,7 +1060,10 @@ the rule's.
 
 Mapper uses the shared SNMP resolver for known inventory devices named by job
 seeds (IP, hostname, or device UID) and known devices matching enabled SNMP rules
-in the compiling agent's agent or partition scope. This includes known neighbors
+in the compiling agent's agent or partition scope. For an explicit seed IP,
+Mapper resolves one live device in its partition, preferring a current
+confirmed or updated alias holder over the primary-IP match. It applies the
+resolved credential to the seed IP. The resolver also covers known neighbors
 that discovery may encounter later. Every other address, including seeds and
 newly found neighbours without a device credential, uses the job's own **SNMP
 Credential**, a reusable SNMP credential selected on the discovery job form. A

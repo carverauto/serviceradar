@@ -436,13 +436,20 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
   end
 
   defp inventory_matches?(values, query) do
-    Enum.any?(values, fn value -> value |> to_string() |> String.downcase() |> String.contains?(query) end)
+    Enum.any?(values, fn value ->
+      value |> to_string() |> String.downcase() |> String.contains?(query)
+    end)
   end
 
   @impl true
   def render(assigns) do
     query = assigns.inventory_query |> String.trim() |> String.downcase()
-    unused = Enum.filter(assigns.secrets, &CredentialInventoryComponents.unused?(&1, assigns.credential_usage_by_id))
+
+    unused =
+      Enum.filter(
+        assigns.secrets,
+        &CredentialInventoryComponents.unused?(&1, assigns.credential_usage_by_id)
+      )
 
     credentials =
       for secret <- if(assigns.unused_only, do: unused, else: assigns.secrets),
@@ -459,13 +466,15 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
 
     rules =
       for rule <- assigns.rules,
-          inventory_matches?([rule.name, rule.provider, format_scope(rule), assigns.secret_names[rule.secret_id]], query),
+          inventory_matches?(
+            [rule.name, rule.provider, format_scope(rule), assigns.secret_names[rule.secret_id]],
+            query
+          ),
           do: rule
-
-    assigns = assign(assigns, results: credentials, matching_rules: rules, unused_count: length(unused))
 
     assigns =
       assigns
+      |> assign(results: credentials, matching_rules: rules, unused_count: length(unused))
       |> assign(:provider_options, provider_options(assigns.integration_profiles))
       |> assign(:integration_profile_list, rule_profile_list(assigns.integration_profiles))
       |> assign(:credential_method_list, credential_method_list(assigns.integration_profiles))

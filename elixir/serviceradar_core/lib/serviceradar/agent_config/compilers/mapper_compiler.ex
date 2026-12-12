@@ -200,26 +200,27 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
   end
 
   defp unifi_key(%{credential_secret_id: id} = controller, _, actor) when is_binary(id),
-    do: unifi_secret(controller, id, [:api_token, :opaque], actor)
+    do: unifi_secret(controller, id, [:api_token, :opaque], actor, :empty_key)
 
   defp unifi_key(controller, bindings, actor) do
     case Map.fetch(bindings, controller.id) do
-      {:ok, id} -> unifi_secret(controller, id, [:api_token], actor)
+      {:ok, id} -> unifi_secret(controller, id, [:api_token], actor, :error)
       :error -> {:ok, string_or_empty(controller.api_key)}
     end
   end
 
-  defp unifi_secret(controller, id, kinds, actor) do
+  defp unifi_secret(controller, id, kinds, actor, on_failure) do
     with {:ok, %{provider: "unifi", credential_kind: kind}} <-
            NetworkCredentialSecret.get_by_id(id, actor: actor),
          true <- kind in kinds,
          {:ok, key} <-
-           resolve_mapper_controller_secret(controller, id, actor, [
-             "api_key",
-             "token",
-             "value",
-             "secret"
-           ]) do
+           resolve_mapper_controller_secret(
+             controller,
+             id,
+             actor,
+             ["api_key", "token", "value", "secret"],
+             on_failure
+           ) do
       {:ok, key}
     else
       {:error, _} = error -> error
@@ -263,7 +264,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
     end
   end
 
-  defp resolve_mapper_controller_secret(controller, secret_id, actor, payload_keys) do
+  defp resolve_mapper_controller_secret(controller, secret_id, actor, payload_keys, on_failure \\ :empty_key) do
     broker_opts =
       [
         actor: actor,
@@ -281,9 +282,9 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
         {:ok, payload_secret_value(payload, payload_keys)}
 
       {:error, reason} ->
-        if CredentialResolver.credential_read_failure?(reason) do
+        if on_failure == :error or CredentialResolver.credential_read_failure?(reason) do
           Logger.error(
-            "MapperCompiler: mapper controller credential read failed for #{secret_id} - #{inspect(reason)}"
+            "MapperCompiler: mapper controller credential resolution failed for #{secret_id} - #{inspect(reason)}"
           )
 
           {:error, {:credential_resolution_failed, reason}}
