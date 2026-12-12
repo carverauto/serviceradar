@@ -88,7 +88,7 @@ metadata:
   labels:
     app.kubernetes.io/part-of: serviceradar
 spec:
-  selector: {{ $selector | quote }}
+  selector: {{ printf "(%s) && serviceradar.io/dedicated-network-policy != 'true'" $selector | quote }}
   types:
     - Egress
 {{- if $calico.order }}

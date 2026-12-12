@@ -235,6 +235,9 @@ Takes (dict "name" <value path> "value" <value> "default" <int>). Renders the nu
 {{- define "serviceradar.recordingEvidenceEnabled" -}}
 {{- $config := default (dict) (default (dict) .Values.webNg).recordingEvidence -}}
 {{- $enabled := eq (include "serviceradar.strictBool" (dict "name" "webNg.recordingEvidence.enabled" "value" $config.enabled "default" false)) "true" -}}
+{{- if and $enabled (not (has $config.profile (list "production" "test"))) -}}
+  {{- fail "webNg.recordingEvidence.profile must be production or test" -}}
+{{- end -}}
 {{- if and $enabled (ne (include "serviceradar.cameraRecordingEventsEnabled" .) "true") -}}
   {{- fail "webNg.recordingEvidence.enabled requires cameraRecordingEvents.enabled" -}}
 {{- end -}}

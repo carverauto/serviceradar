@@ -1,0 +1,89 @@
+suite: deployed add-on capabilities
+templates:
+  - templates/addon-capabilities.yaml
+tests:
+  - it: generates no inventory for a release without grants
+    set:
+      cameraRecordingEvents.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+  - it: does not advertise grants if NATS is disabled
+    set:
+      cameraRecordingEvents.enabled: true
+      nats.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+  - it: does not advertise streams if core is disabled
+    set:
+      core.enabled: false
+      cameraRecordingEvents.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 0
+  - it: omits the unpinned digest and unconfigured routes
+    set:
+      cameraRecordingEvents.enabled: true
+      webNg.recordingEvidence.enabled: false
+      image.digests.webNg: latest
+    asserts:
+      - equal:
+          path: metadata.name
+          value: serviceradar-addon-capabilities
+      - equal:
+          path: data.camera-recording-events
+          value: v1
+      - equal:
+          path: data.consumer-identities
+          value: '["serviceradar-integrity-forwarder"]'
+      - isNull:
+          path: data.web-ng-image
+      - isNull:
+          path: data.addon-records
+      - isNull:
+          path: data.recording-evidence
+      - isNull:
+          path: data.recording-evidence-profile
+  - it: names distinct identities and the exact pinned web digest
+    set:
+      cameraRecordingEvents.enabled: true
+      webNg.recordingEvidence.enabled: true
+      webNg.recordingEvidence.profile: test
+      image.digests.webNg: "@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      addonRecords.consumers:
+        - identity: serviceradar-integrity-forwarder
+          addons: [example]
+        - identity: example-consumer
+          addons: [example]
+    asserts:
+      - isNotEmpty:
+          path: data.chart-version
+      - equal:
+          path: data.web-ng-image
+          value: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      - equal:
+          path: data.addon-records
+          value: v1
+      - equal:
+          path: data.consumer-identities
+          value: '["example-consumer","serviceradar-integrity-forwarder"]'
+      - equal:
+          path: data.recording-evidence
+          value: v1
+      - equal:
+          path: data.recording-evidence-profile
+          value: test
+  - it: never advertises a disabled web application
+    set:
+      cameraRecordingEvents.enabled: true
+      webNg.enabled: false
+      webNg.recordingEvidence.enabled: true
+      image.digests.webNg: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    asserts:
+      - isNull:
+          path: data.web-ng-image
+      - isNull:
+          path: data.recording-evidence
+      - isNull:
+          path: data.recording-evidence-profile

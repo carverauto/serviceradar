@@ -1542,6 +1542,8 @@ webNg:
   # events and a configured receipt provider. This grants no export access.
   recordingEvidence:
     enabled: false
+    # Require a matching provider. Test receipts are never displayed as secured.
+    profile: production
   # Optional Deployment update strategy override (e.g. RollingUpdate with
   # rollingUpdate: {maxSurge: 0, maxUnavailable: 1} on tightly-packed clusters
   # with hard hostname topologySpread).

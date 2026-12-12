@@ -876,7 +876,11 @@ Vantage stream metadata requires separate enrollment under `addonRecords.consume
 ## Signed receipt status on the recording timeline
 
 Enable `webNg.recordingEvidence.enabled` with `cameraRecordingEvents.enabled`
-when a compatible receipt provider is running. Helm configures both the broker
+when a compatible receipt provider is running. Set `webNg.recordingEvidence.profile`
+to `test` for test receipts. Standalone web-ng uses
+`SERVICERADAR_RECORDING_EVIDENCE_PROFILE`. Both default to `production`.
+The viewer treats missing or mismatched response profiles as unavailable.
+Upgrade the provider before the viewer. Helm configures both the broker
 grants and the web setting. For standalone web-ng, configure the broker grants
 before setting `SERVICERADAR_RECORDING_EVIDENCE_ENABLED=true`. The lookup
 is off by default and uses catalog metadata without opening a camera session

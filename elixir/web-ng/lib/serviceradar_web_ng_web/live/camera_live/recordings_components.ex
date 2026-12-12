@@ -713,6 +713,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
                     </span>
                     <Evidence.receipt
                       :if={@recording_evidence && MapSet.member?(@recording_evidence.latest, cam.id)}
+                      profile={@recording_evidence.profile}
                       latest
                     />
                   </div>
@@ -1271,8 +1272,13 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
                   :if={@recording_evidence && @recording_evidence.bands != []}
                   class="flex items-center gap-1.5"
                 >
-                  <span class="mx-0.5 h-3 w-[3px] shrink-0 bg-sr-brand"></span>
-                  <span>Block with an Integrity receipt</span>
+                  <span class={[
+                    "mx-0.5 h-3 w-[3px] shrink-0",
+                    if(@recording_evidence.profile == "test", do: "bg-sr-muted", else: "bg-sr-brand")
+                  ]}></span>
+                  <span>{if @recording_evidence.profile == "test",
+                    do: "Test receipt from Integrity",
+                    else: "Block with an Integrity receipt"}</span>
                 </div>
                 <div
                   :for={{state, label} <- legend_entries()}
@@ -2523,10 +2529,13 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
                     >
                       {copy_state_label(block_copy_state_name(block))}
                     </.ui_badge>
-                    <Evidence.receipt :if={
-                      @recording_evidence &&
-                        MapSet.member?(@recording_evidence.entries, coverage_field(block, :id))
-                    } />
+                    <Evidence.receipt
+                      :if={
+                        @recording_evidence &&
+                          MapSet.member?(@recording_evidence.entries, coverage_field(block, :id))
+                      }
+                      profile={@recording_evidence.profile}
+                    />
                     <.ui_badge
                       :if={block_provisional?(block)}
                       data-role="block-provisional-badge"

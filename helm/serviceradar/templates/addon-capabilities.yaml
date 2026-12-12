@@ -1,0 +1,41 @@
+{{- /* Declare only capabilities this release actually configures. Consumers
+     also check the running web image against the digest before provisioning. */ -}}
+{{- $core := default (dict) .Values.core -}}
+{{- $web := default (dict) .Values.webNg -}}
+{{- $nats := default (dict) .Values.nats -}}
+{{- $events := eq (include "serviceradar.cameraRecordingEventsEnabled" .) "true" -}}
+{{- $consumers := default (list) (default (dict) .Values.addonRecords).consumers -}}
+{{- if and (or $events $consumers) (or (not (hasKey $nats "enabled")) $nats.enabled) (or (not (hasKey $core "enabled")) $core.enabled) -}}
+{{- $identities := list -}}
+{{- range $consumers -}}
+  {{- $identities = append $identities .identity -}}
+{{- end -}}
+{{- if $events -}}
+  {{- $identities = append $identities "serviceradar-integrity-forwarder" -}}
+{{- end -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: serviceradar-addon-capabilities
+  labels:
+    app.kubernetes.io/part-of: serviceradar
+data:
+  chart-version: {{ .Chart.Version | quote }}
+  consumer-identities: {{ $identities | uniq | sortAlpha | toJson | quote }}
+  {{- if $consumers }}
+  addon-records: "v1"
+  {{- end }}
+  {{- if $events }}
+  camera-recording-events: "v1"
+  {{- end }}
+  {{- if or (not (hasKey $web "enabled")) $web.enabled }}
+  {{- $image := include "serviceradar.imageRefSuffix" (dict "Values" .Values "Chart" .Chart "service" "webNg") }}
+  {{- if regexMatch "^@sha256:[0-9a-f]{64}$" $image }}
+  web-ng-image: {{ trimPrefix "@" $image | quote }}
+  {{- end }}
+  {{- if eq (include "serviceradar.recordingEvidenceEnabled" .) "true" }}
+  recording-evidence: "v1"
+  recording-evidence-profile: {{ $web.recordingEvidence.profile | quote }}
+  {{- end }}
+  {{- end }}
+{{- end }}

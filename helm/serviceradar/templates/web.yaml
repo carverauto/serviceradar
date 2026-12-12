@@ -504,6 +504,8 @@ spec:
         {{- if eq (include "serviceradar.recordingEvidenceEnabled" .) "true" }}
         - name: SERVICERADAR_RECORDING_EVIDENCE_ENABLED
           value: "true"
+        - name: SERVICERADAR_RECORDING_EVIDENCE_PROFILE
+          value: {{ .Values.webNg.recordingEvidence.profile | quote }}
         {{- end }}
         {{- if $agentReleasePublicKey }}
         - name: SERVICERADAR_AGENT_RELEASE_PUBLIC_KEY

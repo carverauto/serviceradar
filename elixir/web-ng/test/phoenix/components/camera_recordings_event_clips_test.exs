@@ -40,6 +40,20 @@ defmodule ServiceRadarWebNGWeb.CameraRecordingsEventClipsTest do
     refute has_selector?(doc, "#camera-timeline-manage-drawer")
     holds = assigns |> Map.put(:timeline_manage_drawer_open?, true) |> render_recordings_doc()
     assert text_of(holds, "#camera-timeline-holds-coverage") =~ "Gaps and live video are excluded"
+    trial = %{secured | profile: "test", state: :test}
+
+    test_doc =
+      assigns |> Map.merge(%{recording_evidence: trial, timeline_manage_drawer_open?: true}) |> render_recordings_doc()
+
+    for selector <-
+          ~w(#camera-recordings-evidence #camera-switcher-active #camera-switcher-item-second #camera-timeline-holds-coverage #camera-timeline-legend) do
+      assert text_of(test_doc, selector) =~ "Test receipt"
+      refute text_of(test_doc, selector) =~ "secured"
+      refute text_of(test_doc, selector) =~ "Secured"
+    end
+
+    refute has_selector?(test_doc, "#camera-timeline-receipt-track .bg-sr-brand")
+    assert text_of(test_doc, "#camera-timeline-holds-coverage") =~ "Test environment"
     live = assigns |> Map.put(:live_mode?, true) |> render_recordings_doc()
     refute has_selector?(live, "#camera-recordings-evidence")
     refute has_selector?(live, "#camera-switcher-evidence")

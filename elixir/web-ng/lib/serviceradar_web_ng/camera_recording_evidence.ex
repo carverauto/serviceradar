@@ -25,7 +25,13 @@ defmodule ServiceRadarWebNG.CameraRecordingEvidence do
   @batch_size 512
   @max_blocks 8192
 
-  defstruct state: :unavailable, total: 0, covered: 0, entries: MapSet.new(), latest: MapSet.new(), bands: []
+  defstruct state: :unavailable,
+            profile: "production",
+            total: 0,
+            covered: 0,
+            entries: MapSet.new(),
+            latest: MapSet.new(),
+            bands: []
 
   def enabled?, do: Application.get_env(:serviceradar_web_ng, :recording_evidence_enabled, false) == true
 
@@ -41,6 +47,10 @@ defmodule ServiceRadarWebNG.CameraRecordingEvidence do
 
   def fetch(coverage, other_camera_ids, scope, opts \\ []) do
     request = Keyword.get(opts, :request, &request/1)
+
+    profile =
+      Keyword.get(opts, :profile, Application.get_env(:serviceradar_web_ng, :recording_evidence_profile, "production"))
+
     blocks = coverage.blocks
 
     if length(blocks) > @max_blocks do
@@ -54,8 +64,8 @@ defmodule ServiceRadarWebNG.CameraRecordingEvidence do
         |> Enum.concat(others)
         |> Enum.filter(&valid?/1)
 
-      case query(candidates, request) do
-        {:ok, receipts} -> summarize(coverage, others, receipts)
+      case query(candidates, request, profile) do
+        {:ok, receipts} -> summarize(coverage, others, receipts, profile)
         :error -> %__MODULE__{}
       end
     end
@@ -105,16 +115,19 @@ defmodule ServiceRadarWebNG.CameraRecordingEvidence do
 
   defp valid?(_), do: false
 
-  defp query(rows, request) do
+  defp query(_, _, profile) when profile not in ["production", "test"], do: :error
+
+  defp query(rows, request, profile) do
     rows
     |> Enum.chunk_every(@batch_size)
     |> Enum.reduce_while({:ok, MapSet.new()}, fn batch, {:ok, seen} ->
-      body = Jason.encode!(%{schema: @schema, blocks: Enum.map(batch, &Map.take(&1, @fields))})
+      body = Jason.encode!(%{schema: @schema, profile: profile, blocks: Enum.map(batch, &Map.take(&1, @fields))})
       hash = :sha256 |> :crypto.hash(body) |> Base.encode16(case: :lower)
       ids = batch |> Enum.map(& &1.id) |> List.to_tuple()
 
       with {:ok, response} when is_binary(response) and byte_size(response) <= 8192 <- request.(body),
-           {:ok, %{"schema" => @schema, "request_sha256" => ^hash, "covered" => covered}} when is_list(covered) <-
+           {:ok, %{"schema" => @schema, "profile" => ^profile, "request_sha256" => ^hash, "covered" => covered}}
+           when is_list(covered) <-
              Jason.decode(response),
            true <- valid_indices?(covered, tuple_size(ids)) do
         {:cont, {:ok, Enum.reduce(covered, seen, &MapSet.put(&2, elem(ids, &1)))}}
@@ -151,7 +164,7 @@ defmodule ServiceRadarWebNG.CameraRecordingEvidence do
     :exit, _ -> {:error, :disconnected}
   end
 
-  defp summarize(coverage, others, receipts) do
+  defp summarize(coverage, others, receipts, profile) do
     covered = Enum.filter(coverage.blocks, &MapSet.member?(receipts, Map.get(&1, :id)))
     total = length(coverage.blocks)
     count = length(covered)
@@ -160,12 +173,14 @@ defmodule ServiceRadarWebNG.CameraRecordingEvidence do
       cond do
         total == 0 -> :empty
         count == 0 -> :none
+        profile == "test" -> :test
         count == total -> :secured
         true -> :partial
       end
 
     %__MODULE__{
       state: state,
+      profile: profile,
       total: total,
       covered: count,
       entries: MapSet.new(covered, & &1.id),

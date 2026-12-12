@@ -673,6 +673,10 @@ Integrity** means every block in that nonempty window selection has a matching
 signed receipt. Partial coverage shows the number of confirmed blocks out of
 the total. Shorten the window if it contains more than 8,192 catalog blocks.
 
+**Integrity · Test receipts** identifies a test environment. Its neutral
+timeline marks and per-block labels show which checks succeeded. Test receipts
+cannot earn a secured badge. Check the holds drawer for the count and scope.
+
 For other cameras, **Latest available block secured** applies only to the
 newest eligible catalog block for that camera. The block must have a recording
 ID, positive duration, and either a present local copy or a verified archive,
