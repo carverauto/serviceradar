@@ -159,8 +159,9 @@ integration package first".
 4. Save.
 
 Public fields (a username, a Proxmox token user) are stored in the clear and shown
-back to you. Secret fields are encrypted and never re-rendered; to change one, save
-a new value over it.
+back to you. In the credential inventory, look under **Authentication** for the
+public identity and under **Rotation** for the storage source. Secret fields are
+encrypted and never re-rendered; to change one, save a new value over it.
 
 ## Create a rule
 
@@ -248,8 +249,9 @@ The rule always covers every device the query matches, so the query may not
 contain `limit:` or an aggregation such as `stats:`; see
 [Target queries](./srql-language-reference.md#target-queries).
 
-The **Runtime** column on the rules table reports how the rule finds its targets.
-It shows one of five values:
+Look under **Runtime** in each rule row for its target selection badge and last
+activity. The fields stack when the settings pane is narrow. The badge shows one
+of five values:
 
 | Badge | Meaning |
 | --- | --- |
@@ -863,7 +865,7 @@ Three guardrails apply to bound archive credentials:
   the credential issue and refuses to dispatch affected archive or retention
   operations.
 - **Usage inventory and guarded deletion.** Bound credentials appear in the
-  **Usage** column on `/settings/networks/credentials` as
+  **Usage** section of each credential row on `/settings/networks/credentials` as
   `Camera archive (writer)`, `Camera archive (reader)`, and
   `Camera archive (retention)`, each linking to
   `/settings/recording?tab=archive`. `GuardCredentialDestroy` refuses deletion

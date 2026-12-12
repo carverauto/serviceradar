@@ -432,8 +432,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
                 credential rule.
               </p>
             </div>
-            <div class="flex flex-wrap gap-2">
-              <.ui_dropdown align="end" menu_class="w-60 max-w-60">
+            <div class="sr-credential-creation relative flex flex-wrap gap-2">
+              <.ui_dropdown align="end" menu_class="w-60 max-w-60 max-h-[45dvh] overflow-y-auto">
                 <:trigger>
                   <.ui_button type="button" size="sm" variant="ghost">New Credential</.ui_button>
                 </:trigger>
@@ -453,7 +453,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
                   </span>
                 </:item>
               </.ui_dropdown>
-              <.ui_dropdown align="end" menu_class="w-60 max-w-60">
+              <.ui_dropdown align="end" menu_class="w-60 max-w-60 max-h-[45dvh] overflow-y-auto">
                 <:trigger>
                   <.ui_button type="button" size="sm" variant="primary">New Rule</.ui_button>
                 </:trigger>
@@ -488,51 +488,42 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
             </p>
           </div>
 
-          <div class="overflow-hidden rounded-lg border border-sr-line bg-sr-surface">
-            <div class="sr-ui-table-shell">
-              <table class={ui_table_class(size: "sm")}>
+          <div class="rounded-lg border border-sr-line bg-sr-surface">
+            <div class="sr-credential-list">
+              <table class={ui_table_class(size: "sm", fixed: true)}>
                 <thead>
                   <tr>
-                    <th>Name</th>
-                    <th>Provider</th>
-                    <th>Purpose</th>
+                    <th>Rule</th>
                     <th>Scope</th>
                     <th>Runtime</th>
-                    <th>Secret</th>
-                    <th>Priority</th>
-                    <th>Status</th>
-                    <th>Last Activity</th>
                     <th class="text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody>
                   <tr :if={@loading?}>
-                    <td colspan="10" class="py-8 text-center text-sm text-sr-muted">
+                    <td colspan="4" class="py-8 text-center text-sm text-sr-muted">
                       Loading credential rules.
                     </td>
                   </tr>
                   <tr :if={!@loading? and @rules == []}>
-                    <td colspan="10" class="py-8 text-center text-sm text-sr-muted">
+                    <td colspan="4" class="py-8 text-center text-sm text-sr-muted">
                       No credential rules found.
                     </td>
                   </tr>
                   <%= for rule <- @rules do %>
                     <tr>
-                      <td class="font-medium">{rule.name}</td>
-                      <td>{rule.provider}</td>
-                      <td>{format_purposes(rule)}</td>
-                      <td>{format_scope(rule)}</td>
                       <td>
-                        <span class={[
-                          "inline-flex rounded-full px-2 py-0.5 text-xs font-semibold",
-                          runtime_badge_class(rule, @integration_profiles, @integration_schedules)
-                        ]}>
-                          {runtime_label(rule, @integration_profiles, @integration_schedules)}
-                        </span>
+                        <div class="font-medium">{rule.name}</div>
+                        <div class="text-xs text-sr-muted">
+                          {rule.provider} · {format_purposes(rule)}
+                        </div>
+                        <div class="mt-1 text-xs">
+                          Credential · {Map.get(@secret_names, rule.secret_id, "Unknown")}
+                        </div>
                       </td>
-                      <td>{Map.get(@secret_names, rule.secret_id, "Unknown")}</td>
-                      <td>{rule.priority}</td>
-                      <td>
+                      <td data-label="Scope">
+                        {format_scope(rule)}
+                        <div class="text-xs text-sr-muted">Priority {rule.priority}</div>
                         <span class={[
                           "badge badge-sm",
                           if(rule.enabled, do: "badge-success", else: "badge-ghost")
@@ -540,16 +531,25 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
                           {if rule.enabled, do: "Enabled", else: "Disabled"}
                         </span>
                       </td>
-                      <td>
-                        <.runtime_status
-                          rule={rule}
-                          profiles={@integration_profiles}
-                          schedules={@integration_schedules}
-                          timezone={@current_scope.user.timezone || "Etc/UTC"}
-                        />
+                      <td data-label="Runtime">
+                        <span class={[
+                          "inline-flex rounded-full px-2 py-0.5 text-xs font-semibold",
+                          runtime_badge_class(rule, @integration_profiles, @integration_schedules)
+                        ]}>
+                          {runtime_label(rule, @integration_profiles, @integration_schedules)}
+                        </span>
+                        <div class="mt-1 text-xs text-sr-muted">
+                          <span class="sr-only">Last activity</span>
+                          <.runtime_status
+                            rule={rule}
+                            profiles={@integration_profiles}
+                            schedules={@integration_schedules}
+                            timezone={@current_scope.user.timezone || "Etc/UTC"}
+                          />
+                        </div>
                       </td>
                       <td>
-                        <div class="flex justify-end gap-2">
+                        <div class="flex flex-wrap justify-end gap-1">
                           <.ui_button
                             :if={
                               scheduled_integration_provider?(rule.provider, @integration_profiles)
@@ -615,7 +615,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
                       </td>
                     </tr>
                     <tr :if={@expanded_rule_id == to_string(rule.id)} class="bg-sr-subtle/40">
-                      <td colspan="10">
+                      <td colspan="4">
                         <.rule_consumers_panel
                           consumers={@rule_consumers}
                           rule_id={rule.id}
