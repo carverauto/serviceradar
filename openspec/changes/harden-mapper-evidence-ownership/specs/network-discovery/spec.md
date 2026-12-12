@@ -8,7 +8,7 @@ and leave equally strong conflicting names unresolved. Reordering equivalent
 interface updates or repeating them SHALL preserve the result.
 
 #### Scenario: Multiple devices share an index
-- **GIVEN** several devices have the same index and an adapter generated a port label
+- **GIVEN** several devices have the same index, a link has no explicit local name, and an adapter generated a fallback name for its interface
 - **WHEN** an interface-table observation identifies the reporting device and port
 - **THEN** publication SHALL use that device's interface name and job identity consistently in the link and its typed observation
 
@@ -16,6 +16,11 @@ interface updates or repeating them SHALL preserve the result.
 - **GIVEN** two equally authoritative names describe one device and index
 - **WHEN** either observation is replayed or the job is reconciled
 - **THEN** the mapper SHALL retain the index without inferring either name
+
+#### Scenario: Recursive discovery changes an inferred name
+- **GIVEN** an initial topology observation includes an inferred local port name
+- **WHEN** recursive discovery adds an equally strong conflicting name for the same device and index
+- **THEN** the completed job SHALL retain the index and clear the inferred name in the link, typed observation, and serialized observation
 
 ### Requirement: Unambiguous recursive identity lookup
 
