@@ -110,14 +110,15 @@ The chart renders the `serviceradar-addon-capabilities` ConfigMap when core
 and NATS are enabled and the release configures recording events or add-on
 record consumers. It declares enabled capabilities without credentials.
 `chart-version` identifies the chart and `consumer-identities` lists the
-configured NATS consumer identities as a JSON array. Check the consumer's
+configured NATS consumer identities as a JSON array, including the built-in
+recording-event forwarder when recording events are enabled. Check the consumer's
 subject grants as well as its identity before provisioning.
 
 The enabled capabilities are advertised as `addon-records: "v1"`,
 `camera-recording-events: "v1"`, and `recording-evidence: "v1"`.
 
-For enabled Web NG, `web-ng-image` is present only when the image is pinned to
-a SHA-256 digest. Verify the running workload against that digest before
+For enabled Web NG, `web-ng-image` contains the `sha256:...` digest when the
+image is pinned by digest. Verify the running workload against that digest before
 provisioning. When the receipt lookup is enabled, `recording-evidence-profile`
 declares the profile the provider must support. See the
 [recording runtime guide](../../docs/nvr-runtime.md#signed-receipt-status-on-the-recording-timeline)

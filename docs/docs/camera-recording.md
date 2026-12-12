@@ -675,9 +675,10 @@ blocks out of the total. Shorten the window if it contains more than 8,192
 catalog blocks.
 
 In a test installation, neutral timeline marks and per-block labels identify
-test receipts. The timeline and holds drawer show the covered block count for
-multi-block selections and **No test receipts** when a successful lookup finds
-zero matches. **Integrity unavailable** means the lookup could not be completed.
+test receipts. For multi-block selections with matches, the timeline and holds
+drawer show the covered count out of the total, including for partial coverage.
+A successful lookup with zero matches shows **No test receipts**.
+**Integrity unavailable** means the lookup could not be completed.
 Test receipts never earn a secured badge.
 
 For other cameras, the switcher checks only the newest eligible catalog block
