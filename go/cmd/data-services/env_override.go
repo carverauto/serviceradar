@@ -50,14 +50,16 @@ func applyEnvOverrides(cfg *datasvc.Config, lookup func(string) (string, bool)) 
 	if v, ok := lookup("DATASVC_BUCKET"); ok && v != "" {
 		cfg.Bucket = v
 	}
-	cfg.Domain, _ = lookup("DATASVC_DOMAIN")
+	if v, ok := lookup("DATASVC_DOMAIN"); ok {
+		cfg.Domain = v
+	}
 	if v, ok := lookup("DATASVC_SECURITY_MODE"); ok && v != "" {
 		if cfg.Security == nil {
 			cfg.Security = &models.SecurityConfig{}
 		}
 		cfg.Security.Mode = models.SecurityMode(v)
 	}
-	if v, ok := lookup("DATASVC_DISABLE_NATS_SECURITY"); ok && strings.EqualFold(strings.TrimSpace(v), "true") {
+	if v, ok := lookup("DATASVC_DISABLE_NATS_SECURITY"); ok && strings.EqualFold(v, "true") {
 		cfg.NATSSecurity = nil
 	}
 }

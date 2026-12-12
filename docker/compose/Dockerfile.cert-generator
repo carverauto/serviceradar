@@ -1,0 +1,27 @@
+# Multi-stage build for ServiceRadar Compose certificate generator (static Go crypto/x509)
+#
+# Base images are pinned by the digest of their multi-arch index. A daily job reports when
+# Docker Hub's tag moves; bump the digest then (`crane digest docker.io/library/<image>:<tag>`).
+FROM golang:1.27.5-trixie@sha256:523e75d7317f946a01ec5c2be132f9b54a7440a23c82cc1c05410652921e8001 AS builder
+
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+
+COPY . .
+RUN CGO_ENABLED=0 GOOS=linux go build -o serviceradar-cert-generator ./go/cmd/tools/cert-generator
+
+RUN mkdir -p /runtime-dirs/certs
+
+# Runtime stage: the same shell-free distroless static-debian13 base as the Bazel image
+# (MODULE.bazel distroless_static_debian13).
+FROM registry.carverauto.dev/mirror/distroless/static-debian13@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
+
+COPY --from=builder --chown=10001:10001 /runtime-dirs/ /
+COPY --from=builder /src/serviceradar-cert-generator /usr/local/bin/serviceradar-cert-generator
+
+USER 10001:10001
+
+WORKDIR /certs
+
+ENTRYPOINT ["/usr/local/bin/serviceradar-cert-generator"]

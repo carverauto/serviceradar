@@ -31,8 +31,7 @@ func (ComposeUpdateConfigHandler) Parse(args []string, _ *CmdConfig) error {
 	return fs.Parse(args)
 }
 
-// ComposeUpdateOptions holds directories and environment lookup for compose config bootstrapping.
-type ComposeUpdateOptions struct {
+type composeUpdateOptions struct {
 	CertDir      string
 	AuthDir      string
 	AdminDir     string
@@ -43,7 +42,7 @@ type ComposeUpdateOptions struct {
 
 // RunComposeUpdateConfig replaces docker/compose/update-config.sh with a native distroless Go command.
 func RunComposeUpdateConfig() error {
-	return runComposeUpdateConfig(ComposeUpdateOptions{
+	return runComposeUpdateConfig(composeUpdateOptions{
 		CertDir:      defaultComposeCertDir,
 		AuthDir:      defaultComposeAuthDir,
 		AdminDir:     defaultComposeAdminDir,
@@ -54,9 +53,6 @@ func RunComposeUpdateConfig() error {
 }
 
 func envOrDefault(lookup func(string) (string, bool), key, fallback string) string {
-	if lookup == nil {
-		return fallback
-	}
 	if val, ok := lookup(key); ok && val != "" {
 		return val
 	}
@@ -117,12 +113,15 @@ func moveLegacySecret(src, dest string) error {
 	if err := os.Rename(src, dest); err == nil {
 		return nil
 	}
-	// Cross-device fallback (e.g., separate Docker volumes).
+	// Cross-device fallback (e.g., separate Docker volumes): write to a
+	// temporary file on the destination volume and atomically rename before
+	// deleting the source so an interrupted copy can never leave a partial
+	// destination that suppresses retry and causes the source to be removed.
 	data, err := os.ReadFile(src)
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(dest, data, 0o600); err != nil {
+	if err := composeWriteFileAtomic(dest, data, 0o600); err != nil {
 		return err
 	}
 	return os.Remove(src)
@@ -162,6 +161,11 @@ func composeWriteFileAtomic(dest string, data []byte, mode os.FileMode) error {
 		_ = os.Remove(tmp)
 		return err
 	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
 	if err := f.Close(); err != nil {
 		_ = os.Remove(tmp)
 		return err
@@ -178,11 +182,8 @@ func ensureMapField(parent map[string]any, key string) map[string]any {
 	return m
 }
 
-func runComposeUpdateConfig(opts ComposeUpdateOptions) error {
+func runComposeUpdateConfig(opts composeUpdateOptions) error {
 	lookup := opts.LookupEnv
-	if lookup == nil {
-		lookup = os.LookupEnv
-	}
 
 	coreConfigPath := filepath.Join(opts.ConfigDir, "core.json")
 	checkersDir := filepath.Join(opts.ConfigDir, "checkers")

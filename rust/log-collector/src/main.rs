@@ -63,13 +63,11 @@ async fn run() -> Result<()> {
         env_config_path.as_deref(),
     );
 
-    let health_listen_addr = non_empty_env("LOG_COLLECTOR_HEALTH_LISTEN_ADDR");
+    let collector_overrides = CollectorEnvOverrides::from_env(non_empty_env);
     #[cfg(feature = "syslog")]
     let flowgger_overrides = FlowggerEnvOverrides::from_env();
-    #[cfg(feature = "otel")]
-    let otel_overrides = OtelEnvOverrides::from_env(non_empty_env)?;
 
-    wait_for_nats_if_configured().await?;
+    config_bootstrap::wait_for_nats_if_configured().await?;
 
     let pinned_path = config_bootstrap::pinned_path_from_env();
     let mut bootstrap = Bootstrap::new(BootstrapOptions {
@@ -81,17 +79,16 @@ async fn run() -> Result<()> {
     .await?;
 
     let cfg: config::Config = bootstrap
-        .load_with(|cfg: &mut config::Config| {
-            if let Some(addr) = health_listen_addr {
-                cfg.health.listen_addr = addr;
-            }
-        })
+        .load_with(|cfg: &mut config::Config| collector_overrides.apply(cfg))
         .await?;
 
     info!(
         "serviceradar-log-collector v{VERSION} starting (flowgger={}, otel={})",
         cfg.flowgger.enabled, cfg.otel.enabled
     );
+
+    #[cfg(feature = "otel")]
+    let otel_overrides = resolve_active_otel_overrides(cfg.otel.enabled, non_empty_env)?;
 
     #[cfg(feature = "syslog")]
     let flowgger_config = if cfg.flowgger.enabled {
@@ -178,7 +175,7 @@ async fn run() -> Result<()> {
 
     // --- OTEL gRPC collector ---
     #[cfg(feature = "otel")]
-    if cfg.otel.enabled {
+    if let Some(otel_overrides) = otel_overrides {
         let otel_config_path = cfg.otel.config_file.clone();
         info!("Starting OTEL collector with config: {otel_config_path}");
 
@@ -360,79 +357,43 @@ fn non_empty_env(key: &str) -> Option<String> {
         .filter(|v| !v.is_empty())
 }
 
-fn resolve_nats_wait_target(
-    nats_host: Option<&str>,
-    nats_port: Option<&str>,
-    k8s_service_host: Option<&str>,
-) -> String {
-    let host = nats_host
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| {
-            if k8s_service_host
-                .map(str::trim)
-                .is_some_and(|v| !v.is_empty())
-            {
-                "serviceradar-nats"
-            } else {
-                "nats"
-            }
-        });
-    let port = nats_port
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-        .unwrap_or("4222");
-    format!("{host}:{port}")
+struct CollectorEnvOverrides {
+    health_listen_addr: Option<String>,
+    flowgger_config_path: Option<String>,
+    otel_config_path: Option<String>,
 }
 
-async fn wait_for_nats_if_configured() -> Result<()> {
-    if non_empty_env("WAIT_FOR_NATS").is_none() {
-        return Ok(());
-    }
-    let target = resolve_nats_wait_target(
-        non_empty_env("NATS_HOST").as_deref(),
-        non_empty_env("NATS_PORT").as_deref(),
-        non_empty_env("KUBERNETES_SERVICE_HOST").as_deref(),
-    );
-    info!("Waiting for NATS service at {target}...");
-    let mut last_err = None;
-    for attempt in 1..=30_u32 {
-        let addr = target.clone();
-        let connected = tokio::task::spawn_blocking(move || {
-            use std::net::{TcpStream, ToSocketAddrs};
-            let timeout = std::time::Duration::from_secs(2);
-            let mut last_err = std::io::Error::new(
-                std::io::ErrorKind::AddrNotAvailable,
-                "no addresses resolved",
-            );
-            for candidate in addr.to_socket_addrs()? {
-                match TcpStream::connect_timeout(&candidate, timeout) {
-                    Ok(_) => return Ok(()),
-                    Err(err) => last_err = err,
-                }
-            }
-            Err(last_err)
-        })
-        .await?;
-        match connected {
-            Ok(()) => {
-                info!("NATS service is ready!");
-                return Ok(());
-            }
-            Err(err) => {
-                last_err = Some(err);
-                if attempt < 30 {
-                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-                }
-            }
+impl CollectorEnvOverrides {
+    fn from_env(get: impl Fn(&str) -> Option<String>) -> Self {
+        Self {
+            health_listen_addr: get("LOG_COLLECTOR_HEALTH_LISTEN_ADDR"),
+            flowgger_config_path: get("FLOWGGER_CONFIG_PATH"),
+            otel_config_path: get("OTEL_CONFIG_PATH"),
         }
     }
-    anyhow::bail!(
-        "timed out waiting for NATS at {target}: {}",
-        last_err
-            .map(|e| e.to_string())
-            .unwrap_or_else(|| "unknown error".to_string())
-    );
+
+    fn apply(&self, cfg: &mut config::Config) {
+        if let Some(addr) = &self.health_listen_addr {
+            cfg.health.listen_addr = addr.clone();
+        }
+        if let Some(path) = &self.flowgger_config_path {
+            cfg.flowgger.config_file = path.clone();
+        }
+        if let Some(path) = &self.otel_config_path {
+            cfg.otel.config_file = path.clone();
+        }
+    }
+}
+
+#[cfg(feature = "otel")]
+fn resolve_active_otel_overrides(
+    otel_enabled: bool,
+    get: impl Fn(&str) -> Option<String>,
+) -> Result<Option<OtelEnvOverrides>> {
+    if !otel_enabled {
+        return Ok(None);
+    }
+    Ok(Some(OtelEnvOverrides::from_env(get)?))
 }
 
 #[cfg(feature = "syslog")]
@@ -531,7 +492,24 @@ impl OtelEnvOverrides {
 fn patch_flowgger_toml(raw: &str, overrides: &FlowggerEnvOverrides) -> Result<String> {
     let mut table: toml::Table = toml::from_str(raw)?;
     if let Some(v) = overrides.listen.as_deref() {
+        let orig_listen = table
+            .get("input")
+            .and_then(toml::Value::as_table)
+            .and_then(|input| input.get("listen"))
+            .and_then(toml::Value::as_str)
+            .map(str::to_string);
         set_toml_string(&mut table, "input", "listen", v);
+        if let Some(orig) = orig_listen.as_deref()
+            && let Some(toml::Value::Array(inputs)) = table.get_mut("inputs")
+        {
+            for input in inputs {
+                if let toml::Value::Table(inp) = input
+                    && inp.get("listen").and_then(toml::Value::as_str) == Some(orig)
+                {
+                    inp.insert("listen".to_string(), toml::Value::String(v.to_string()));
+                }
+            }
+        }
     }
     if let Some(v) = overrides.nats_url.as_deref() {
         set_toml_string(&mut table, "output", "nats_url", v);
@@ -575,7 +553,7 @@ mod tests {
     #[test]
     fn patches_flowgger_toml_overrides() {
         let fg = patch_flowgger_toml(
-            "[input]\nlisten = \"0.0.0.0:514\"\n[output]\nnats_url = \"nats://old:4222\"\n",
+            "[input]\ntype = \"udp\"\nlisten = \"0.0.0.0:514\"\n[[inputs]]\ntype = \"tcp\"\nlisten = \"0.0.0.0:514\"\n[[inputs]]\ntype = \"tcp\"\nlisten = \"0.0.0.0:5514\"\n[output]\nnats_url = \"nats://old:4222\"\n",
             &FlowggerEnvOverrides {
                 listen: Some("127.0.0.1:1514".to_string()),
                 nats_url: Some("tls://nats.demo:4222".to_string()),
@@ -587,6 +565,9 @@ mod tests {
         .unwrap();
         let fg_tbl: toml::Table = toml::from_str(&fg).unwrap();
         assert_eq!(fg_tbl["input"]["listen"].as_str(), Some("127.0.0.1:1514"));
+        let inputs = fg_tbl["inputs"].as_array().unwrap();
+        assert_eq!(inputs[0]["listen"].as_str(), Some("127.0.0.1:1514"));
+        assert_eq!(inputs[1]["listen"].as_str(), Some("0.0.0.0:5514"));
         assert_eq!(
             fg_tbl["output"]["nats_url"].as_str(),
             Some("tls://nats.demo:4222")
@@ -603,6 +584,66 @@ mod tests {
             fg_tbl["output"]["nats_stream"].as_str(),
             Some("custom-events")
         );
+    }
+
+    #[tokio::test]
+    async fn collector_env_overrides_apply_before_pinned_overlay() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("log-collector.toml");
+        let pinned = dir.path().join("pinned.toml");
+        std::fs::write(
+            &base,
+            "[health]\nlisten_addr = \"0.0.0.0:50044\"\n[flowgger]\nenabled = true\nconfig_file = \"/etc/serviceradar/flowgger.toml\"\n[otel]\nenabled = true\nconfig_file = \"/etc/serviceradar/otel.toml\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &pinned,
+            "[flowgger]\nconfig_file = \"/pinned/flowgger.toml\"\n",
+        )
+        .unwrap();
+
+        let vars: std::collections::HashMap<&str, &str> = [
+            ("LOG_COLLECTOR_HEALTH_LISTEN_ADDR", "127.0.0.1:50144"),
+            ("FLOWGGER_CONFIG_PATH", "/env/flowgger.toml"),
+            ("OTEL_CONFIG_PATH", "/env/otel.toml"),
+        ]
+        .into_iter()
+        .collect();
+        let overrides = CollectorEnvOverrides::from_env(|k| vars.get(k).map(|v| (*v).to_string()));
+        let mut bootstrap = Bootstrap::new(BootstrapOptions {
+            service_name: "log-collector".to_string(),
+            config_path: base.to_string_lossy().into_owned(),
+            format: ConfigFormat::Toml,
+            pinned_path: Some(pinned.to_string_lossy().into_owned()),
+        })
+        .await
+        .unwrap();
+        let cfg: config::Config = bootstrap
+            .load_with(|cfg: &mut config::Config| overrides.apply(cfg))
+            .await
+            .unwrap();
+
+        assert_eq!(cfg.health.listen_addr, "127.0.0.1:50144");
+        assert_eq!(cfg.flowgger.config_file, "/pinned/flowgger.toml");
+        assert_eq!(cfg.otel.config_file, "/env/otel.toml");
+    }
+
+    #[cfg(feature = "otel")]
+    #[test]
+    fn inactive_otel_skips_invalid_otel_port_validation() {
+        let lookup = |k: &str| {
+            if k == "OTEL_PORT" {
+                Some("not-a-port".to_string())
+            } else {
+                None
+            }
+        };
+        assert!(
+            resolve_active_otel_overrides(false, lookup)
+                .unwrap()
+                .is_none()
+        );
+        assert!(resolve_active_otel_overrides(true, lookup).is_err());
     }
 
     #[cfg(feature = "otel")]

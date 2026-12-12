@@ -35,6 +35,10 @@
 //! }
 //! ```
 
+mod nats_wait;
+
+pub use nats_wait::{resolve_nats_wait_target, wait_for_nats_if_configured, wait_for_tcp_target};
+
 use serde::{Deserialize, Serialize};
 use std::env;
 use std::fs;
@@ -60,6 +64,9 @@ pub enum BootstrapError {
 
     #[error("missing config: no file at {path}")]
     MissingConfig { path: String },
+
+    #[error("timed out waiting for NATS at {target}: {message}")]
+    NatsWait { target: String, message: String },
 }
 
 pub type Result<T> = std::result::Result<T, BootstrapError>;

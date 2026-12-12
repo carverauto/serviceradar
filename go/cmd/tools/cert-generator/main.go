@@ -24,10 +24,11 @@ const (
 )
 
 var (
-	errInvalidCertPEM   = errors.New("file does not contain a CERTIFICATE PEM block")
-	errInvalidKeyPEM    = errors.New("file does not contain an RSA private key PEM block")
-	errIncompleteRootCA = errors.New("incomplete Root CA: root.pem and root-key.pem must both be present or both be absent")
-	errRootKeyMismatch  = errors.New("root-key.pem does not match root.pem")
+	errInvalidCertPEM                = errors.New("file does not contain a CERTIFICATE PEM block")
+	errInvalidKeyPEM                 = errors.New("file does not contain an RSA private key PEM block")
+	errIncompleteRootCA              = errors.New("incomplete Root CA: root.pem and root-key.pem must both be present or both be absent")
+	errMissingRootCAWithExistingLeaf = errors.New("root CA files are missing while component certificates or keys already exist; restore root.pem and root-key.pem or clear the volume before regenerating")
+	errRootKeyMismatch               = errors.New("root-key.pem does not match root.pem")
 )
 
 type certSpec struct {
@@ -145,6 +146,16 @@ func fileExists(path string) bool {
 	return err == nil && !info.IsDir()
 }
 
+func hasExistingComponentFiles(certDir string) bool {
+	for _, spec := range componentSpecs {
+		if fileExists(filepath.Join(certDir, spec.Component+".pem")) ||
+			fileExists(filepath.Join(certDir, spec.Component+"-key.pem")) {
+			return true
+		}
+	}
+	return false
+}
+
 func randomSerial() (*big.Int, error) {
 	limit := new(big.Int).Lsh(big.NewInt(1), 128)
 	return rand.Int(rand.Reader, limit)
@@ -179,6 +190,10 @@ func ensureRootCA(opts generatorOptions) (*x509.Certificate, *rsa.PrivateKey, bo
 			return nil, nil, false, errRootKeyMismatch
 		}
 		return cert, key, false, nil
+	}
+
+	if hasExistingComponentFiles(opts.CertDir) {
+		return nil, nil, false, errMissingRootCAWithExistingLeaf
 	}
 
 	fmt.Println("Generating Root CA...")

@@ -56,6 +56,15 @@ func TestApplyEnvOverridesAndConfigResolution(t *testing.T) {
 	require.NotNil(t, cfg.Security)
 	require.Equal(t, models.SecurityMode("mtls"), cfg.Security.Mode)
 	require.Nil(t, cfg.NATSSecurity)
+
+	// Padded spellings must not disable NATS TLS security.
+	paddedCfg := &datasvc.Config{
+		NATSSecurity: &models.SecurityConfig{Mode: models.SecurityMode("mtls")},
+	}
+	applyEnvOverrides(paddedCfg, mapLookup(map[string]string{
+		"DATASVC_DISABLE_NATS_SECURITY": " true ",
+	}))
+	require.NotNil(t, paddedCfg.NATSSecurity)
 }
 
 func TestResolveNATSWaitTargetAndTCPWait(t *testing.T) {
@@ -106,10 +115,19 @@ func TestConfigLoadAppliesEnvBeforeValidationAndPinnedLast(t *testing.T) {
 		"domain": "hub",
 		"security": {"mode": "none"}
 	}`), 0o600))
-	var unsetDomain datasvc.Config
-	_, err = cfgbootstrap.Service(context.Background(), desc, &unsetDomain, serviceOptions(domainFile, mapLookup(nil)))
+	// Absent DATASVC_DOMAIN preserves the file's domain for packaged systemd callers.
+	var fileDomain datasvc.Config
+	_, err = cfgbootstrap.Service(context.Background(), desc, &fileDomain, serviceOptions(domainFile, mapLookup(nil)))
 	require.NoError(t, err)
-	require.Empty(t, unsetDomain.Domain)
+	require.Equal(t, "hub", fileDomain.Domain)
+
+	// Explicit empty DATASVC_DOMAIN="" (supplied by the container image) clears the domain.
+	var clearedDomain datasvc.Config
+	_, err = cfgbootstrap.Service(context.Background(), desc, &clearedDomain, serviceOptions(domainFile, mapLookup(map[string]string{
+		"DATASVC_DOMAIN": "",
+	})))
+	require.NoError(t, err)
+	require.Empty(t, clearedDomain.Domain)
 
 	pinnedFile := filepath.Join(dir, "pinned.json")
 	require.NoError(t, os.WriteFile(pinnedFile, []byte(`{"listen_addr": ":55057", "domain": "edge", "security": {"mode": "none"}}`), 0o600))

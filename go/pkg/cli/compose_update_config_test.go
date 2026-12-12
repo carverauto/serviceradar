@@ -36,7 +36,7 @@ func TestRunComposeUpdateConfigGeneratesSecretsAndPatchesCoreJSON(t *testing.T) 
 		"CNPG_SSL_MODE": "verify-full",
 	}
 
-	opts := ComposeUpdateOptions{
+	opts := composeUpdateOptions{
 		CertDir:      certDir,
 		AuthDir:      authDir,
 		AdminDir:     adminDir,
@@ -97,7 +97,7 @@ func TestRunComposeUpdateConfigGeneratesSecretsAndPatchesCoreJSON(t *testing.T) 
 }
 
 type composeFixture struct {
-	opts      ComposeUpdateOptions
+	opts      composeUpdateOptions
 	env       map[string]string
 	configDir string
 	adminDir  string
@@ -117,7 +117,7 @@ func newComposeFixture(t *testing.T, template string) *composeFixture {
 	if err := os.WriteFile(templatePath, []byte(template), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	f.opts = ComposeUpdateOptions{
+	f.opts = composeUpdateOptions{
 		CertDir:      filepath.Join(root, "certs"),
 		AuthDir:      f.authDir,
 		AdminDir:     f.adminDir,
@@ -275,5 +275,32 @@ func TestComposeUpdateConfigForceRegenerateAcceptsOnlyLegacySpellings(t *testing
 		if got := f.readCore(t)["marker"]; got != want {
 			t.Fatalf("FORCE_REGENERATE_CONFIG=%q: marker = %v, want %q", value, got, want)
 		}
+	}
+}
+
+func TestMoveLegacySecretPreservesSourceWhenDestinationWriteFails(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	src := filepath.Join(root, "legacy-jwt")
+	if err := os.WriteFile(src, []byte("intact-secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Point dest inside a non-directory path so both Rename and atomic temp creation fail.
+	blocker := filepath.Join(root, "not-a-dir")
+	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dest := filepath.Join(blocker, "jwt-secret")
+
+	if err := moveLegacySecret(src, dest); err == nil {
+		t.Fatal("expected moveLegacySecret to fail when destination cannot be created")
+	}
+	raw, err := os.ReadFile(src)
+	if err != nil {
+		t.Fatalf("expected legacy source to remain intact after failed migration: %v", err)
+	}
+	if string(raw) != "intact-secret" {
+		t.Fatalf("unexpected legacy secret content: %q", raw)
 	}
 }

@@ -481,6 +481,9 @@ declare_service_container_amd64(
         "var/log/serviceradar",
     ],
     entrypoint = ["/usr/local/bin/serviceradar-datasvc"],
+    env = {
+        "DATASVC_DOMAIN": "",
+    },
     exposed_ports = ["50057/tcp"],
     files = {
         "//go/cmd/data-services:data_services": "usr/local/bin/serviceradar-datasvc",

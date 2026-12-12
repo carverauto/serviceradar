@@ -93,7 +93,7 @@ async fn main() -> Result<()> {
         cli.config.as_deref(),
         std::env::var("CONFIG_PATH").ok().as_deref(),
     );
-    wait_for_nats_if_configured().await?;
+    config_bootstrap::wait_for_nats_if_configured().await?;
     let pinned_path = config_bootstrap::pinned_path_from_env();
     let mut bootstrap = Bootstrap::new(BootstrapOptions {
         service_name: "trapd".to_string(),
@@ -603,90 +603,6 @@ fn resolve_config_path(cli_config: Option<&str>, env_config: Option<&str>) -> St
         .to_string()
 }
 
-fn resolve_nats_wait_target(
-    nats_host: Option<&str>,
-    nats_port: Option<&str>,
-    k8s_service_host: Option<&str>,
-) -> String {
-    let host = nats_host
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| {
-            if k8s_service_host
-                .map(str::trim)
-                .is_some_and(|v| !v.is_empty())
-            {
-                "serviceradar-nats"
-            } else {
-                "nats"
-            }
-        });
-    let port = nats_port
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-        .unwrap_or("4222");
-    format!("{host}:{port}")
-}
-
-async fn wait_for_nats_if_configured() -> Result<()> {
-    let wait = std::env::var("WAIT_FOR_NATS").ok();
-    if wait.as_deref().map(str::trim).is_none_or(str::is_empty) {
-        return Ok(());
-    }
-    let target = resolve_nats_wait_target(
-        std::env::var("NATS_HOST").ok().as_deref(),
-        std::env::var("NATS_PORT").ok().as_deref(),
-        std::env::var("KUBERNETES_SERVICE_HOST").ok().as_deref(),
-    );
-    info!("Waiting for NATS service at {target}...");
-    wait_for_tcp_target(&target, 30, std::time::Duration::from_secs(2)).await?;
-    info!("NATS service is ready!");
-    Ok(())
-}
-
-async fn wait_for_tcp_target(
-    target: &str,
-    attempts: u32,
-    interval: std::time::Duration,
-) -> Result<()> {
-    let mut last_err = None;
-    for attempt in 1..=attempts {
-        let addr = target.to_string();
-        let connected = tokio::task::spawn_blocking(move || {
-            use std::net::{TcpStream, ToSocketAddrs};
-            let timeout = std::time::Duration::from_secs(2);
-            let mut last_err = std::io::Error::new(
-                std::io::ErrorKind::AddrNotAvailable,
-                "no addresses resolved",
-            );
-            for candidate in addr.to_socket_addrs()? {
-                match TcpStream::connect_timeout(&candidate, timeout) {
-                    Ok(_) => return Ok(()),
-                    Err(err) => last_err = err,
-                }
-            }
-            Err(last_err)
-        })
-        .await
-        .context("NATS port wait task failed")?;
-        match connected {
-            Ok(()) => return Ok(()),
-            Err(err) => {
-                last_err = Some(err);
-                if attempt < attempts {
-                    tokio::time::sleep(interval).await;
-                }
-            }
-        }
-    }
-    anyhow::bail!(
-        "timed out waiting for NATS at {target}: {}",
-        last_err
-            .map(|e| e.to_string())
-            .unwrap_or_else(|| "unknown error".to_string())
-    );
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -919,7 +835,7 @@ mod value_format_tests {
     }
 
     #[test]
-    fn resolves_config_path_and_nats_wait_target() {
+    fn resolves_config_path() {
         assert_eq!(
             resolve_config_path(Some("/cli/trapd.json"), Some("/env/trapd.json")),
             "/cli/trapd.json"
@@ -931,16 +847,6 @@ mod value_format_tests {
         assert_eq!(
             resolve_config_path(None, None),
             "/etc/serviceradar/trapd.json"
-        );
-
-        assert_eq!(resolve_nats_wait_target(None, None, None), "nats:4222");
-        assert_eq!(
-            resolve_nats_wait_target(None, None, Some("10.96.0.1")),
-            "serviceradar-nats:4222"
-        );
-        assert_eq!(
-            resolve_nats_wait_target(Some("nats.demo.svc"), Some("5222"), Some("10.96.0.1")),
-            "nats.demo.svc:5222"
         );
     }
 }

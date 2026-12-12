@@ -271,7 +271,7 @@ log "Starting build process..."
 
 # Define service configurations
 declare -A SERVICE_DOCKERFILES=(
-    ["cert-generator"]="docker/compose/Dockerfile.cert-generator:DYNAMIC"
+    ["cert-generator"]="docker/compose/Dockerfile.cert-generator"
     ["config-updater"]="docker/compose/Dockerfile.config-updater"
     ["core"]="docker/compose/Dockerfile.core-elx"
     ["web"]="docker/compose/Dockerfile.web-ng"
@@ -294,34 +294,6 @@ declare -A SERVICE_BUILD_ARGS=(
     ["datasvc"]="--build-arg VERSION=$VERSION --build-arg BUILD_ID=$BUILD_ID"
 )
 
-# Function to build cert-generator with dynamic Dockerfile
-build_cert_generator() {
-    log "Creating Dockerfile for cert-generator"
-    cat > docker/compose/Dockerfile.cert-generator << 'EOF'
-FROM alpine:latest
-
-# Install OpenSSL
-RUN apk add --no-cache openssl
-
-# Copy certificate generation script
-COPY docker/compose/entrypoint-certs.sh /entrypoint-certs.sh
-RUN chmod +x /entrypoint-certs.sh
-
-# Set working directory
-WORKDIR /certs
-
-ENTRYPOINT ["/bin/sh", "/entrypoint-certs.sh"]
-EOF
-    
-    local result=0
-    build_image "cert-generator" "docker/compose/Dockerfile.cert-generator" "" || result=1
-    
-    # Clean up temporary Dockerfile
-    rm -f docker/compose/Dockerfile.cert-generator
-    
-    return $result
-}
-
 # Build selected services
 BUILT_COUNT=0
 FAILED_SERVICES=""
@@ -334,25 +306,18 @@ for service in $SERVICES_TO_BUILD; do
     fi
     
     # Get dockerfile and build args
-    dockerfile_info="${SERVICE_DOCKERFILES[$service]}"
+    dockerfile="${SERVICE_DOCKERFILES[$service]}"
     build_args="${SERVICE_BUILD_ARGS[$service]:-}"
-    
-    # Handle special cases
+
     BUILD_SUCCESS=false
-    if [[ "$service" == "cert-generator" ]]; then
-        build_cert_generator && BUILD_SUCCESS=true
-    else
-        dockerfile="${dockerfile_info%:*}"  # Remove :DYNAMIC if present
-        
-        # Check if Dockerfile exists
-        if [[ ! -f "$dockerfile" ]]; then
-            error "Dockerfile not found: $dockerfile for service $service"
-            FAILED_SERVICES="$FAILED_SERVICES $service"
-            continue
-        fi
-        
-        build_image "$service" "$dockerfile" "$build_args" && BUILD_SUCCESS=true
+    # Check if Dockerfile exists
+    if [[ ! -f "$dockerfile" ]]; then
+        error "Dockerfile not found: $dockerfile for service $service"
+        FAILED_SERVICES="$FAILED_SERVICES $service"
+        continue
     fi
+
+    build_image "$service" "$dockerfile" "$build_args" && BUILD_SUCCESS=true
     
     if [[ "$BUILD_SUCCESS" == true ]]; then
         BUILT_COUNT=$((BUILT_COUNT + 1))

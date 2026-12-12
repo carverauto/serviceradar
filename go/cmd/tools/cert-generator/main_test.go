@@ -151,6 +151,39 @@ func TestCertGeneratorRefusesIncompleteRootCA(t *testing.T) {
 	}
 }
 
+func TestCertGeneratorRefusesMissingRootCAWhenLeavesExist(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	if err := run(testOptions(dir)); err != nil {
+		t.Fatalf("first run failed: %v", err)
+	}
+	coreBefore, err := os.ReadFile(filepath.Join(dir, "core.pem"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, "root.pem")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, "root-key.pem")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := run(testOptions(dir)); !errors.Is(err, errMissingRootCAWithExistingLeaf) {
+		t.Fatalf("expected errMissingRootCAWithExistingLeaf, got %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "root.pem")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("root.pem must not be created when leaves already exist, stat err=%v", err)
+	}
+	coreAfter, err := os.ReadFile(filepath.Join(dir, "core.pem"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(coreAfter) != string(coreBefore) {
+		t.Fatal("existing leaf certificates must not be overwritten when root CA pair is missing")
+	}
+}
+
 func TestCertGeneratorReplacesLeafWithMissingOrMismatchedKey(t *testing.T) {
 	t.Parallel()
 

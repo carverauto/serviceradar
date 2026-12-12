@@ -250,45 +250,21 @@ fn merge_values(dst: &mut serde_json::Value, src: &serde_json::Value) {
     }
 }
 
-// Overlay TOML onto an existing config by converting to JSON values and deep-merging.
+// Overlay TOML onto an existing config by converting to JSON values and deep-merging
+// only the keys explicitly present in the overlay (so defaulted fields in T are not reset).
 pub fn overlay_toml<T>(dst: &mut T, overlay: &[u8]) -> Result<()>
 where
     T: Serialize + for<'de> Deserialize<'de>,
 {
-    // Parse overlay TOML into T first to ensure schema alignment
     let overlay_str = std::str::from_utf8(overlay).map_err(|e| KvError::Other(e.into()))?;
-    let overlay_cfg: T = toml::from_str(overlay_str).map_err(|e| KvError::Other(e.into()))?;
-    let base_json = serde_json::to_value(&mut *dst).map_err(|e| KvError::Other(e.into()))?;
-    let mut overlay_json_val =
-        serde_json::to_value(&overlay_cfg).map_err(|e| KvError::Other(e.into()))?;
-    prune_nulls(&mut overlay_json_val);
-    let mut merged = base_json;
+    let overlay_val: toml::Value =
+        toml::from_str(overlay_str).map_err(|e| KvError::Other(e.into()))?;
+    let mut merged = serde_json::to_value(&*dst).map_err(|e| KvError::Other(e.into()))?;
+    let overlay_json_val =
+        serde_json::to_value(&overlay_val).map_err(|e| KvError::Other(e.into()))?;
     merge_values(&mut merged, &overlay_json_val);
     *dst = serde_json::from_value(merged).map_err(|e| KvError::Other(e.into()))?;
     Ok(())
-}
-
-fn prune_nulls(value: &mut serde_json::Value) {
-    match value {
-        serde_json::Value::Object(map) => {
-            let null_keys: Vec<String> = map
-                .iter_mut()
-                .filter_map(|(k, v)| {
-                    prune_nulls(v);
-                    if v.is_null() { Some(k.clone()) } else { None }
-                })
-                .collect();
-            for k in null_keys {
-                map.remove(&k);
-            }
-        }
-        serde_json::Value::Array(arr) => {
-            for v in arr {
-                prune_nulls(v);
-            }
-        }
-        _ => {}
-    }
 }
 
 #[cfg(test)]
@@ -297,8 +273,13 @@ mod tests {
 
     #[derive(Debug, Deserialize, PartialEq, Serialize)]
     struct SampleCfg {
+        #[serde(default = "default_foo")]
         foo: String,
         bar: Option<u32>,
+    }
+
+    fn default_foo() -> String {
+        "default".into()
     }
 
     #[test]
@@ -308,10 +289,10 @@ mod tests {
             bar: Some(7),
         };
 
-        overlay_toml(&mut cfg, br#"foo = "world""#).expect("overlay should apply");
+        overlay_toml(&mut cfg, br#"bar = 9"#).expect("overlay should apply");
 
-        assert_eq!(cfg.foo, "world");
-        assert_eq!(cfg.bar, Some(7));
+        assert_eq!(cfg.foo, "hello");
+        assert_eq!(cfg.bar, Some(9));
     }
 
     #[tokio::test]
