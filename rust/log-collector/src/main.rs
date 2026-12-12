@@ -1,6 +1,8 @@
 mod config;
 mod rules;
 
+#[cfg(feature = "syslog")]
+use anyhow::Context;
 use anyhow::Result;
 use clap::{Arg, Command};
 use config_bootstrap::{Bootstrap, BootstrapOptions, ConfigFormat};
@@ -92,13 +94,14 @@ async fn run() -> Result<()> {
 
     #[cfg(feature = "syslog")]
     let flowgger_config = if cfg.flowgger.enabled {
-        let raw = std::fs::read_to_string(&cfg.flowgger.config_file).map_err(|e| {
-            anyhow::anyhow!(
-                "failed to read flowgger config {}: {e}",
-                cfg.flowgger.config_file
+        Some(
+            load_flowgger_config(
+                &cfg.flowgger.config_file,
+                &flowgger_overrides,
+                config_bootstrap::pinned_path_from_env(),
             )
-        })?;
-        Some(patch_flowgger_toml(&raw, &flowgger_overrides)?)
+            .await?,
+        )
     } else {
         None
     };
@@ -426,6 +429,40 @@ impl FlowggerEnvOverrides {
             nats_stream: non_empty_env("FLOWGGER_NATS_STREAM"),
         }
     }
+
+    fn apply(&self, table: &mut toml::Table) {
+        if let Some(listen) = self.listen.as_deref() {
+            let orig_listen = table
+                .get("input")
+                .and_then(|input| input.get("listen"))
+                .and_then(toml::Value::as_str)
+                .map(str::to_string);
+            set_toml_string(table, "input", "listen", listen);
+            if let Some(orig) = orig_listen.as_deref()
+                && let Some(toml::Value::Array(inputs)) = table.get_mut("inputs")
+            {
+                for input in inputs.iter_mut().filter_map(toml::Value::as_table_mut) {
+                    let is_tcp = matches!(
+                        input.get("type").and_then(toml::Value::as_str),
+                        Some("tcp" | "syslog-tcp")
+                    );
+                    if is_tcp && input.get("listen").and_then(toml::Value::as_str) == Some(orig) {
+                        input.insert("listen".to_string(), listen.into());
+                    }
+                }
+            }
+        }
+        for (key, value) in [
+            ("nats_url", &self.nats_url),
+            ("nats_creds_file", &self.nats_creds_file),
+            ("nats_subject", &self.nats_subject),
+            ("nats_stream", &self.nats_stream),
+        ] {
+            if let Some(value) = value {
+                set_toml_string(table, "output", key, value);
+            }
+        }
+    }
 }
 
 #[cfg(feature = "otel")]
@@ -489,40 +526,22 @@ impl OtelEnvOverrides {
 }
 
 #[cfg(feature = "syslog")]
-fn patch_flowgger_toml(raw: &str, overrides: &FlowggerEnvOverrides) -> Result<String> {
-    let mut table: toml::Table = toml::from_str(raw)?;
-    if let Some(v) = overrides.listen.as_deref() {
-        let orig_listen = table
-            .get("input")
-            .and_then(toml::Value::as_table)
-            .and_then(|input| input.get("listen"))
-            .and_then(toml::Value::as_str)
-            .map(str::to_string);
-        set_toml_string(&mut table, "input", "listen", v);
-        if let Some(orig) = orig_listen.as_deref()
-            && let Some(toml::Value::Array(inputs)) = table.get_mut("inputs")
-        {
-            for input in inputs {
-                if let toml::Value::Table(inp) = input
-                    && inp.get("listen").and_then(toml::Value::as_str) == Some(orig)
-                {
-                    inp.insert("listen".to_string(), toml::Value::String(v.to_string()));
-                }
-            }
-        }
-    }
-    if let Some(v) = overrides.nats_url.as_deref() {
-        set_toml_string(&mut table, "output", "nats_url", v);
-    }
-    if let Some(v) = overrides.nats_creds_file.as_deref() {
-        set_toml_string(&mut table, "output", "nats_creds_file", v);
-    }
-    if let Some(v) = overrides.nats_subject.as_deref() {
-        set_toml_string(&mut table, "output", "nats_subject", v);
-    }
-    if let Some(v) = overrides.nats_stream.as_deref() {
-        set_toml_string(&mut table, "output", "nats_stream", v);
-    }
+async fn load_flowgger_config(
+    config_path: &str,
+    overrides: &FlowggerEnvOverrides,
+    pinned_path: Option<String>,
+) -> Result<String> {
+    let mut bootstrap = Bootstrap::new(BootstrapOptions {
+        service_name: "flowgger".to_string(),
+        config_path: config_path.to_string(),
+        format: ConfigFormat::Toml,
+        pinned_path,
+    })
+    .await?;
+    let table: toml::Table = bootstrap
+        .load_with(|table: &mut toml::Table| overrides.apply(table))
+        .await
+        .with_context(|| format!("failed to load flowgger config {config_path}"))?;
     Ok(toml::to_string(&table)?)
 }
 
@@ -550,40 +569,111 @@ mod tests {
     }
 
     #[cfg(feature = "syslog")]
-    #[test]
-    fn patches_flowgger_toml_overrides() {
-        let fg = patch_flowgger_toml(
-            "[input]\ntype = \"udp\"\nlisten = \"0.0.0.0:514\"\n[[inputs]]\ntype = \"tcp\"\nlisten = \"0.0.0.0:514\"\n[[inputs]]\ntype = \"tcp\"\nlisten = \"0.0.0.0:5514\"\n[output]\nnats_url = \"nats://old:4222\"\n",
-            &FlowggerEnvOverrides {
-                listen: Some("127.0.0.1:1514".to_string()),
-                nats_url: Some("tls://nats.demo:4222".to_string()),
-                nats_creds_file: Some("/creds/fg.creds".to_string()),
-                nats_subject: Some("logs.custom".to_string()),
-                nats_stream: Some("custom-events".to_string()),
-            },
+    const FLOWGGER_BASE: &str = r#"
+[input]
+type = "udp"
+listen = "0.0.0.0:514"
+[[inputs]]
+type = "tcp"
+listen = "0.0.0.0:514"
+[[inputs]]
+type = "tcp"
+listen = "0.0.0.0:5514"
+[[inputs]]
+type = "tls"
+listen = "0.0.0.0:514"
+[output]
+nats_url = "nats://old:4222"
+nats_timeout_ms = 5000
+"#;
+
+    #[cfg(feature = "syslog")]
+    async fn flowgger_table(pinned: Option<&str>) -> toml::Table {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("flowgger.toml");
+        std::fs::write(&base, FLOWGGER_BASE).unwrap();
+        let pinned_path = pinned.map(|raw| {
+            let path = dir.path().join("pinned.toml");
+            std::fs::write(&path, raw).unwrap();
+            path.to_string_lossy().into_owned()
+        });
+        let overrides = FlowggerEnvOverrides {
+            listen: Some("127.0.0.1:1514".to_string()),
+            nats_url: Some("tls://nats.example.com:4222".to_string()),
+            nats_creds_file: Some("/creds/fg.creds".to_string()),
+            nats_subject: Some("logs.custom".to_string()),
+            nats_stream: Some("custom-events".to_string()),
+        };
+        let loaded = load_flowgger_config(base.to_str().unwrap(), &overrides, pinned_path)
+            .await
+            .unwrap();
+        toml::from_str(&loaded).unwrap()
+    }
+
+    #[cfg(feature = "syslog")]
+    #[tokio::test]
+    async fn flowgger_env_overrides_move_only_matching_tcp_listeners() {
+        let expected: toml::Table = toml::from_str(
+            r#"
+[input]
+type = "udp"
+listen = "127.0.0.1:1514"
+[[inputs]]
+type = "tcp"
+listen = "127.0.0.1:1514"
+[[inputs]]
+type = "tcp"
+listen = "0.0.0.0:5514"
+[[inputs]]
+type = "tls"
+listen = "0.0.0.0:514"
+[output]
+nats_url = "tls://nats.example.com:4222"
+nats_timeout_ms = 5000
+nats_creds_file = "/creds/fg.creds"
+nats_subject = "logs.custom"
+nats_stream = "custom-events"
+"#,
         )
         .unwrap();
-        let fg_tbl: toml::Table = toml::from_str(&fg).unwrap();
-        assert_eq!(fg_tbl["input"]["listen"].as_str(), Some("127.0.0.1:1514"));
-        let inputs = fg_tbl["inputs"].as_array().unwrap();
-        assert_eq!(inputs[0]["listen"].as_str(), Some("127.0.0.1:1514"));
-        assert_eq!(inputs[1]["listen"].as_str(), Some("0.0.0.0:5514"));
-        assert_eq!(
-            fg_tbl["output"]["nats_url"].as_str(),
-            Some("tls://nats.demo:4222")
-        );
-        assert_eq!(
-            fg_tbl["output"]["nats_creds_file"].as_str(),
-            Some("/creds/fg.creds")
-        );
-        assert_eq!(
-            fg_tbl["output"]["nats_subject"].as_str(),
-            Some("logs.custom")
-        );
-        assert_eq!(
-            fg_tbl["output"]["nats_stream"].as_str(),
-            Some("custom-events")
-        );
+
+        assert_eq!(flowgger_table(None).await, expected);
+    }
+
+    #[cfg(feature = "syslog")]
+    #[tokio::test]
+    async fn pinned_flowgger_settings_win_over_env_overrides() {
+        let table = flowgger_table(Some(
+            r#"
+[input]
+listen = "192.0.2.10:514"
+[[inputs]]
+type = "tcp"
+listen = "192.0.2.10:601"
+[output]
+nats_subject = "logs.pinned"
+"#,
+        ))
+        .await;
+        let expected: toml::Table = toml::from_str(
+            r#"
+[input]
+type = "udp"
+listen = "192.0.2.10:514"
+[[inputs]]
+type = "tcp"
+listen = "192.0.2.10:601"
+[output]
+nats_url = "tls://nats.example.com:4222"
+nats_timeout_ms = 5000
+nats_creds_file = "/creds/fg.creds"
+nats_subject = "logs.pinned"
+nats_stream = "custom-events"
+"#,
+        )
+        .unwrap();
+
+        assert_eq!(table, expected);
     }
 
     #[tokio::test]

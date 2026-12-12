@@ -17,7 +17,7 @@ fn non_empty_env(key: &str) -> Option<String> {
 }
 
 /// Resolve the `host:port` TCP target to probe when `WAIT_FOR_NATS` is enabled.
-pub fn resolve_nats_wait_target(
+fn resolve_nats_wait_target(
     nats_host: Option<&str>,
     nats_port: Option<&str>,
     k8s_service_host: Option<&str>,
@@ -59,7 +59,7 @@ pub async fn wait_for_nats_if_configured() -> Result<()> {
 }
 
 /// Retry TCP connections against every resolved socket address of `target`.
-pub async fn wait_for_tcp_target(target: &str, attempts: u32, interval: Duration) -> Result<()> {
+async fn wait_for_tcp_target(target: &str, attempts: u32, interval: Duration) -> Result<()> {
     let mut last_err = None;
     for attempt in 1..=attempts {
         let addr = target.to_string();

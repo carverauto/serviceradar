@@ -278,29 +278,64 @@ func TestComposeUpdateConfigForceRegenerateAcceptsOnlyLegacySpellings(t *testing
 	}
 }
 
-func TestMoveLegacySecretPreservesSourceWhenDestinationWriteFails(t *testing.T) {
+func TestComposeUpdateConfigPreservesLegacySecretWhenDestinationIsDirectory(t *testing.T) {
 	t.Parallel()
 
-	root := t.TempDir()
-	src := filepath.Join(root, "legacy-jwt")
-	if err := os.WriteFile(src, []byte("intact-secret"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	// Point dest inside a non-directory path so both Rename and atomic temp creation fail.
-	blocker := filepath.Join(root, "not-a-dir")
-	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	dest := filepath.Join(blocker, "jwt-secret")
+	for legacyName, destPath := range map[string]string{
+		"jwt-secret":          "auth/jwt-secret",
+		"api-key":             "auth/api-key",
+		"admin-password-hash": "auth/admin-password-hash",
+		"edge-onboarding.key": "auth/edge-onboarding.key",
+		"admin-password":      "admin/admin-password",
+		"password.txt":        "admin/admin-password",
+	} {
+		t.Run(legacyName, func(t *testing.T) {
+			t.Parallel()
 
-	if err := moveLegacySecret(src, dest); err == nil {
-		t.Fatal("expected moveLegacySecret to fail when destination cannot be created")
+			f := newComposeFixture(t, `{}`)
+			legacy := filepath.Join(f.opts.CertDir, legacyName)
+			if err := os.MkdirAll(f.opts.CertDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(legacy, []byte("synthetic-legacy-value"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			dest := filepath.Join(filepath.Dir(f.opts.CertDir), destPath)
+			if err := os.MkdirAll(dest, 0o700); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := runComposeUpdateConfig(f.opts); !errors.Is(err, errNotRegularFile) {
+				t.Fatalf("error = %v, want %v", err, errNotRegularFile)
+			}
+			raw, err := os.ReadFile(legacy)
+			if err != nil || string(raw) != "synthetic-legacy-value" {
+				t.Fatalf("legacy secret was not preserved: %q, %v", raw, err)
+			}
+		})
 	}
-	raw, err := os.ReadFile(src)
-	if err != nil {
-		t.Fatalf("expected legacy source to remain intact after failed migration: %v", err)
+}
+
+func TestComposeUpdateConfigMigratesLegacySecretOverEmptyDestination(t *testing.T) {
+	t.Parallel()
+
+	f := newComposeFixture(t, `{}`)
+	for _, dir := range []string{f.opts.CertDir, f.authDir} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if string(raw) != "intact-secret" {
-		t.Fatalf("unexpected legacy secret content: %q", raw)
+	if err := os.WriteFile(filepath.Join(f.opts.CertDir, "edge-onboarding.key"), []byte("synthetic-edge-key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.authDir, "edge-onboarding.key"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := runComposeUpdateConfig(f.opts); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.readCore(t)["edge_onboarding"].(map[string]any)["encryption_key"]; got != "synthetic-edge-key" {
+		t.Fatalf("edge_onboarding.encryption_key = %q, want the legacy key", got)
 	}
 }

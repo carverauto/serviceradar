@@ -68,15 +68,25 @@ func isTruthyEnv(val string) bool {
 	}
 }
 
-func fileMissing(path string) (bool, error) {
-	_, err := os.Stat(path)
-	if err == nil {
-		return false, nil
-	}
+// regularFileSize reports the size of the regular file at path, or exists=false
+// when nothing is there. Any other file type is an error.
+func regularFileSize(path string) (size int64, exists bool, err error) {
+	info, err := os.Stat(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return true, nil
+		return 0, false, nil
 	}
-	return false, err
+	if err != nil {
+		return 0, false, err
+	}
+	if !info.Mode().IsRegular() {
+		return 0, false, fmt.Errorf("%w: %s", errNotRegularFile, path)
+	}
+	return info.Size(), true, nil
+}
+
+func fileMissing(path string) (bool, error) {
+	_, exists, err := regularFileSize(path)
+	return !exists, err
 }
 
 func jqAbsent(m map[string]any, key string) bool {
@@ -100,17 +110,18 @@ func randomBase64Bytes(n int) (string, error) {
 	return base64.StdEncoding.EncodeToString(buf), nil
 }
 
-func moveLegacySecret(src, dest string) error {
-	if srcMissing, err := fileMissing(src); err != nil || srcMissing {
+func moveLegacySecret(src, dest string, rename func(oldPath, newPath string) error) error {
+	// An empty destination holds no secret, so it must not suppress migration.
+	if destSize, _, err := regularFileSize(dest); err != nil || destSize > 0 {
 		return err
 	}
-	if destMissing, err := fileMissing(dest); err != nil || !destMissing {
+	if srcMissing, err := fileMissing(src); err != nil || srcMissing {
 		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
 		return err
 	}
-	if err := os.Rename(src, dest); err == nil {
+	if err := rename(src, dest); err == nil {
 		return nil
 	}
 	// Cross-device fallback (e.g., separate Docker volumes): write to a
@@ -250,7 +261,7 @@ func runComposeUpdateConfig(opts composeUpdateOptions) error {
 		{filepath.Join(opts.CertDir, "password.txt"), adminPasswordFile},
 	}
 	for _, pair := range legacyPairs {
-		if err := moveLegacySecret(pair[0], pair[1]); err != nil {
+		if err := moveLegacySecret(pair[0], pair[1], os.Rename); err != nil {
 			return fmt.Errorf("migrate legacy secret %s: %w", pair[0], err)
 		}
 	}
@@ -313,11 +324,11 @@ func runComposeUpdateConfig(opts composeUpdateOptions) error {
 		}
 	}
 
-	edgeInfo, err := os.Stat(edgeKeyFile)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	edgeKeySize, _, err := regularFileSize(edgeKeyFile)
+	if err != nil {
 		return fmt.Errorf("stat edge onboarding key: %w", err)
 	}
-	if err != nil || edgeInfo.Size() == 0 {
+	if edgeKeySize == 0 {
 		key, genErr := randomBase64Bytes(32)
 		if genErr != nil {
 			return fmt.Errorf("generate edge onboarding key: %w", genErr)

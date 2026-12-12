@@ -30,6 +30,7 @@ var (
 	errEmptyPassword         = fmt.Errorf("password cannot be empty")
 	errInvalidCost           = fmt.Errorf("cost must be a number between %d and %d", minCost, maxCost)
 	errHashFailed            = fmt.Errorf("failed to generate hash")
+	errNotRegularFile        = errors.New("path exists but is not a regular file")
 	errRequiresFileAndHash   = errors.New("update-config requires -file and -admin-hash")
 	errUpdatingConfig        = errors.New("failed to update config file")
 	errRequiresGatewayFile   = errors.New("update-gateway requires -file")

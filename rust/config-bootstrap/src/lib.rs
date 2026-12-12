@@ -37,7 +37,7 @@
 
 mod nats_wait;
 
-pub use nats_wait::{resolve_nats_wait_target, wait_for_nats_if_configured, wait_for_tcp_target};
+pub use nats_wait::wait_for_nats_if_configured;
 
 use serde::{Deserialize, Serialize};
 use std::env;
