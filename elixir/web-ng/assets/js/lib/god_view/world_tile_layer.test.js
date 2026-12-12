@@ -1,3 +1,4 @@
+import {Window} from "happy-dom"
 import {describe, expect, it, vi} from "vitest"
 import {AttributeManager, Deck, OrthographicViewport} from "@deck.gl/core"
 import ViewManager from "../../../node_modules/@deck.gl/core/dist/lib/view-manager.js"
@@ -588,20 +589,20 @@ describe("world tile rendering contract", () => {
 
   it("forwards publication time, camera tier, and source counts", async () => {
     vi.useFakeTimers()
-    const domNode = () => ({style: {}, append(...children) {this.firstChild ??= children[0]}, replaceChildren() {}, querySelectorAll() {return []}, setAttribute() {}, addEventListener() {}, remove() {}})
-    vi.stubGlobal("document", {createElement: domNode, addEventListener() {}})
+    const browser = new Window({url: "https://example.org/topology"})
+    vi.stubGlobal("document", browser.document)
+    const domNode = () => document.createElement("div")
     vi.stubGlobal("window", {location: {pathname: "/topology"}, addEventListener() {}, removeEventListener() {}})
     vi.stubGlobal("ResizeObserver", class {observe() {} disconnect() {}})
     vi.spyOn(luma, "createDevice").mockReturnValue(new Promise(() => {}))
     vi.spyOn(Deck.prototype, "_createAnimationLoop").mockReturnValue({start() {}, stop() {}, destroy() {}, setProps() {}})
     const handlers = new Map()
     const pushEvent = vi.fn()
-    const renderer = new WorldMapRenderer({...domNode(), clientWidth: 800, clientHeight: 600}, pushEvent, (name, callback) => handlers.set(name, callback))
+    const renderer = new WorldMapRenderer(domNode(), pushEvent, (name, callback) => handlers.set(name, callback))
     vi.spyOn(renderer, "poll").mockResolvedValue()
     const visible = [{index: {z: 1, x: 0, y: 0}, content: {nodes: [{}, {}], edges: [{}], byteLength: 32}}]
-    const titles = []
-    const titleNodes = []
-    const notes = []
+    const title = () => renderer.panel.querySelector("h3").textContent
+    const notes = () => [...renderer.panel.querySelectorAll("p, button:not([aria-label])")].map(node => node.textContent)
     let responseBody = null
     vi.stubGlobal("fetch", () => responseBody
       ? Promise.resolve({ok: true, headers: {get() { return null }}, arrayBuffer: async () => responseBody, body: null})
@@ -647,14 +648,22 @@ describe("world tile rendering contract", () => {
       renderer.viewState.zoom = 8
       renderer.viewportLoaded(visible)
       expect(pushEvent.mock.calls.at(-1)[1]).toMatchObject({zoom_mode: "local", zoom_tier: "local"})
-      renderer.openPanel = node => {
-        titleNodes.push(node)
-        titles.push(node.textContent)
-        notes.length = 0
-        renderer.panel = {append(child) { notes.push(child.textContent) }}
-      }
-      await renderer.showSelection({kind: "device", label: "access", id: "sr:access"}, {layout_version: "layout", generation: "1", kind: "device", id: "sr:access"})
-      expect(titles.at(-1)).toBe("access")
+      renderer.showHorizonEgressSelection({kind: "asn", asn: 64512, label: "Example Transit"})
+      const {panel} = renderer
+      let offset = 0
+      Object.defineProperty(panel, "scrollTop", {
+        get() { return offset },
+        set(value) { if (!panel.hidden) offset = value },
+      })
+      panel.scrollTop = 120
+      expect(panel.scrollTop).toBe(120)
+      panel.querySelector('[aria-label="Close map popup"]').click()
+      expect(panel.hidden).toBe(true)
+      const pendingSelection = renderer.showSelection({kind: "device", label: "access", id: "sr:access"}, {layout_version: "layout", generation: "1", kind: "device", id: "sr:access"})
+      expect(panel.hidden).toBe(false)
+      expect(panel.scrollTop).toBe(0)
+      expect(title()).toBe("access")
+      await pendingSelection
       const json = value => {
         const bytes = new TextEncoder().encode(JSON.stringify(value))
         return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
@@ -662,27 +671,39 @@ describe("world tile rendering contract", () => {
       const bundle = (id, extra) => json({details: {bundle: {id, relation_count: 2, ...extra}, scene: {kind: "bundle_members", id}}})
       responseBody = bundle("bundle:shared", {last_seen: "2020-01-01T00:00:00Z"})
       await renderer.showSelection({kind: "bundle", count: 2, stale: true, id: "bundle:shared"}, {layout_version: "layout", generation: "1", kind: "bundle", id: "bundle:shared"})
-      expect(titleNodes.at(-1).textContent).toBe("2 relations · last known · 2020-01-01T00:00:00Z")
-      expect(notes).toEqual(["Selected topology connection", "last known · 2020-01-01T00:00:00Z", "Show members"])
+      expect(title()).toBe("2 relations · last known · 2020-01-01T00:00:00Z")
+      expect(notes()).toEqual(["Selected topology connection", "last known · 2020-01-01T00:00:00Z", "Show members"])
       responseBody = bundle("bundle:mixed", {last_seen: null})
       await renderer.showSelection({kind: "bundle", count: 2, stale: true, id: "bundle:mixed"}, {layout_version: "layout", generation: "1", kind: "bundle", id: "bundle:mixed"})
-      expect(titleNodes.at(-1).textContent).toBe("2 relations · last known")
-      expect(notes).toEqual(["Selected topology connection", "last known", "Show members"])
+      expect(title()).toBe("2 relations · last known")
+      expect(notes()).toEqual(["Selected topology connection", "last known", "Show members"])
       responseBody = bundle("bundle:one", {relation_count: 1, last_seen: "2024-06-01T00:00:00Z"})
       await renderer.showSelection({kind: "bundle", count: 1, topologyClass: "inferred", id: "bundle:one"}, {layout_version: "layout", generation: "1", kind: "bundle", id: "bundle:one"})
-      expect(titleNodes.at(-1).textContent).toBe("1 relation · inferred · 2024-06-01T00:00:00Z")
-      expect(notes).toEqual(["Selected topology connection", "2024-06-01T00:00:00Z", "Show members"])
+      expect(title()).toBe("1 relation · inferred · 2024-06-01T00:00:00Z")
+      expect(notes()).toEqual(["Selected topology connection", "2024-06-01T00:00:00Z", "Show members"])
       responseBody = json({details: {relation: {stale: true, last_seen: "2020-01-01T00:00:00Z"}, device: {label: "access"}}})
       await renderer.showSelection({kind: "device", label: "access", id: "sr:access"}, {layout_version: "layout", generation: "1", kind: "device", id: "sr:access"})
-      expect(notes).toEqual(["access", "last known · 2020-01-01T00:00:00Z", "Open neighborhood", "Share device"])
+      expect(notes()).toEqual(["last known · 2020-01-01T00:00:00Z", "Open neighborhood", "Share device"])
       responseBody = json({details: {relation: {last_seen: "2024-02-01T00:00:00Z"}, device: {label: "fresh"}}})
       await renderer.showSelection({kind: "device", label: "fresh", id: "sr:fresh"}, {layout_version: "layout", generation: "1", kind: "device", id: "sr:fresh"})
-      expect(notes).toEqual(["fresh", "2024-02-01T00:00:00Z", "Open neighborhood", "Share device"])
-      responseBody = json({details: {relation: {}, device: {label: "current"}}})
+      expect(notes()).toEqual(["2024-02-01T00:00:00Z", "Open neighborhood", "Share device"])
+      responseBody = json({details: {relation: {}, device: {label: "current"}, scene: {kind: "device", id: "sr:neighborhood"}}})
       await renderer.showSelection({kind: "device", label: "current", id: "sr:current"}, {layout_version: "layout", generation: "1", kind: "device", id: "sr:current"})
-      expect(notes).toEqual(["current", "Open neighborhood", "Share device"])
+      expect(notes()).toEqual(["Open neighborhood", "Share device"])
+      const [open, share] = panel.querySelectorAll('[role="group"] button')
+      expect(open.type).toBe("button")
+      expect(share.type).toBe("button")
+      const openScene = vi.spyOn(renderer, "openScene").mockResolvedValue()
+      const shareDevice = vi.spyOn(renderer, "shareDevice").mockImplementation(() => {})
+      open.click()
+      expect(openScene).toHaveBeenCalledWith(expect.objectContaining({kind: "device", id: "sr:neighborhood"}))
+      expect(shareDevice).not.toHaveBeenCalled()
+      share.click()
+      expect(shareDevice).toHaveBeenCalledWith("sr:current")
+      expect(openScene).toHaveBeenCalledTimes(1)
     } finally {
       clearInterval(renderer.timer)
+      await browser.happyDOM.close()
       vi.useRealTimers()
       vi.unstubAllGlobals()
       vi.restoreAllMocks()

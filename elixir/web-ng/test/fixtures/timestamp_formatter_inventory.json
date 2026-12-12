@@ -147,7 +147,7 @@
     "path": "assets/js/lib/god_view/WorldMapRenderer.js",
     "matcher": "js_to_locale_time",
     "occurrence": 2,
-    "fingerprint": "bc05139ae20f7469c5951f1f2faa71a14cf4f4a4e231637fca11a38117c04c43",
+    "fingerprint": "b5eaff3744db7a6e127ce46311dfd741074ccc4862bd240aebad7488c0fb2489",
     "classification": "infrastructure",
     "reason": "Numeric device, aggregate, and relation counts; not timestamps."
   },
