@@ -343,7 +343,7 @@ func TestLifecycleScopedRecursiveDiscovery(t *testing.T) {
 				t.Fatalf("unexpected result status or scope: %v, %q/%q", result.Status, result.Contract.AgentID, result.Contract.GatewayID)
 			}
 			want := []string{seed, seed}
-			if enabled == "true" {
+			if enabled == stringTrueValue {
 				want = append(want, neighbor)
 			}
 			if !slices.Equal(probe.targets, want) {
