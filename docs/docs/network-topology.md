@@ -31,6 +31,14 @@ new layout version and keeps the accepted world until that replacement
 activates. After wireless association selection, stable identifiers break ties
 between equally trusted eligible edges regardless of observation time. A refresh
 that makes a stale attachment current can still change the parent tree.
+
+A successful canonical graph rebuild requests immediate Atlas reconciliation.
+If a reconciliation is scheduled for later, Atlas advances that same job so it
+is due immediately. If no job is pending, Atlas queues one for immediate
+execution. Rebuilds during execution are coalesced into a follow-up if the
+running job has already recorded its request. Without a newer request, the next
+reconciliation is due 15 minutes after the last successful one.
+
 An operator relayout or a staged layout upgrade can also replace the coordinate
 space. Arrow tiles stay bounded; the
 [binary path audit](https://github.com/carverauto/serviceradar/blob/staging/docs/topology-binary-path-audit.md) records the remaining
