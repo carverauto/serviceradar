@@ -428,6 +428,9 @@ defmodule Serviceradar.Agent.Addon.V1.MediaDigestEntry do
   field :codec, 6, type: :string
   field :digest, 7, type: :bytes
   field :dropped_count, 8, type: :uint64, json_name: "droppedCount"
+  field :keyframe, 9, type: :bool
+  field :pts_clock_rate, 10, type: :uint32, json_name: "ptsClockRate"
+  field :binary_codec_digest, 11, type: :bytes, json_name: "binaryCodecDigest"
 end
 
 defmodule Serviceradar.Agent.Addon.V1.MediaDigestFrame do
