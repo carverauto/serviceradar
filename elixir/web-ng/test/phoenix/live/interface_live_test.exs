@@ -10,6 +10,55 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
 
   @moduletag :web_ng_shared_fixture_db
 
+  defmodule InterfaceRates do
+    @moduledoc false
+
+    def query("in:timeseries_metrics metric_type:sysmon.network " <> query, _opts) do
+      rates(query, [{"network.packets_recv", 5.0}, {"network.packets_sent", 13.0}])
+    end
+
+    def query("in:snmp_metrics " <> query, _opts) do
+      rates(query, [{"ifInOctets", 0.0}, {"ifHCInOctets", 27.0}, {"ifHCOutOctets", 19.0}])
+    end
+
+    def query(query, opts), do: ServiceRadarWebNG.SRQL.query(query, opts)
+
+    defp rates(query, samples) do
+      rows =
+        for {name, rate} <- samples, query =~ name do
+          %{"series" => name, "timestamp" => "2025-04-03T00:30:00Z", "value" => rate}
+        end
+
+      {:ok, %{"results" => rows}}
+    end
+  end
+
+  defp use_interface_rates do
+    old = Application.fetch_env(:serviceradar_web_ng, :srql_module)
+
+    on_exit(fn ->
+      case old do
+        {:ok, module} -> Application.put_env(:serviceradar_web_ng, :srql_module, module)
+        :error -> Application.delete_env(:serviceradar_web_ng, :srql_module)
+      end
+    end)
+
+    Application.put_env(:serviceradar_web_ng, :srql_module, InterfaceRates)
+  end
+
+  defp combined_rates(html) do
+    [series] =
+      html
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.query("[phx-hook=TimeseriesCombinedChart]")
+      |> LazyHTML.attribute("data-series")
+
+    series
+    |> Jason.decode!()
+    |> Enum.map(fn %{"label" => label, "unit" => unit, "points" => [%{"v" => rate}]} -> {label, unit, rate} end)
+    |> Enum.sort()
+  end
+
   setup %{conn: conn} do
     user = AshTestHelpers.admin_user_fixture()
 
@@ -121,6 +170,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
       scope: scope,
       device_uid: device_uid
     } do
+      use_interface_rates()
       uid = "ifindex:38"
 
       Repo.insert_all("discovered_interfaces", [
@@ -181,6 +231,11 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
       reloaded |> element("[phx-click=toggle_favorite]") |> render_click()
       {:ok, grouped, html} = live(conn, path)
       assert html =~ "Packet rates"
+
+      rates = combined_rates(html)
+      assert rates == [{"Inbound Packets", "count_per_sec", 5.0}, {"Outbound Packets", "count_per_sec", 13.0}]
+      refute has_element?(grouped, "[phx-hook=TimeseriesChart]")
+
       sent = "button[phx-click=toggle_metric][phx-value-metric='network.packets_sent']"
       assert has_element?(grouped, toggle <> "[aria-pressed=true]")
       assert has_element?(grouped, sent <> "[aria-pressed=true]")
@@ -192,6 +247,8 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
 
       grouped |> element("[phx-click=delete_group]") |> render_click()
       refute has_element?(grouped, "[phx-click=delete_group]")
+      refute has_element?(grouped, "[phx-hook=TimeseriesCombinedChart]")
+      assert has_element?(grouped, "[phx-hook=TimeseriesChart][data-unit=count_per_sec]")
 
       for selector <- [toggle, sent] do
         assert has_element?(grouped, selector <> "[aria-pressed=true]")
@@ -462,11 +519,20 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
       assert html =~ "Group Name"
     end
 
-    test "can create a chart group", %{
+    test "SNMP chart groups keep high-capacity rates and the configured threshold", %{
       conn: conn,
+      scope: scope,
       device_uid: device_uid,
       interface_uid: interface_uid
     } do
+      use_interface_rates()
+
+      settings = %{
+        metrics_enabled: true,
+        metric_thresholds: %{"ifInOctets" => %{"enabled" => true, "comparison" => "gt", "value" => "24"}}
+      }
+
+      {:ok, _} = InterfaceSettings.upsert(device_uid, interface_uid, settings, scope: scope)
       {:ok, view, _html} = live(conn, ~p"/devices/#{device_uid}/interfaces/#{interface_uid}")
 
       # Open modal
@@ -489,6 +555,13 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
       # Modal should close and group should appear
       assert html =~ "Traffic"
       assert html =~ "Inbound Traffic"
+
+      assert combined_rates(html) == [
+               {"Inbound Traffic", "bytes_per_sec", 27.0},
+               {"Outbound Traffic", "bytes_per_sec", 19.0}
+             ]
+
+      assert has_element?(view, "[data-testid=timeseries-reference-line][data-reference-series=ifHCInOctets]")
       assert html =~ "Outbound Traffic"
     end
 

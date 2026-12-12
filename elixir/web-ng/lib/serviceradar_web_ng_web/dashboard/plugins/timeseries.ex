@@ -633,6 +633,9 @@ defmodule ServiceRadarWebNGWeb.Dashboard.Plugins.Timeseries do
   defp safe_to_string(value) when is_atom(value), do: Atom.to_string(value)
   defp safe_to_string(value), do: inspect(value)
 
+  defp combined_chart_id(id, [_single], _chart), do: id
+  defp combined_chart_id(id, _charts, chart), do: "#{id}-#{chart.unit}"
+
   defp render_chart(assigns, true), do: render_compact(assigns)
   defp render_chart(assigns, false), do: render_full(assigns)
 
@@ -736,7 +739,7 @@ defmodule ServiceRadarWebNGWeb.Dashboard.Plugins.Timeseries do
 
       <%= for combined <- @combined_charts do %>
         <CombinedChartCard.combined_chart_card
-          id={@id}
+          id={combined_chart_id(@id, @combined_charts, combined)}
           data={combined}
           chart_width={@chart_width}
           chart_height={@chart_height}
@@ -808,7 +811,7 @@ defmodule ServiceRadarWebNGWeb.Dashboard.Plugins.Timeseries do
 
         <%= for combined <- @combined_charts do %>
           <CombinedChartCard.combined_chart_card
-            id={@id}
+            id={combined_chart_id(@id, @combined_charts, combined)}
             data={combined}
             chart_width={@chart_width}
             chart_height={@chart_height}
