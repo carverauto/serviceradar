@@ -12,14 +12,14 @@ defmodule CameraTimelineWorkspaceFixture do
     # Keep the client and its gap clipping in the browser test. Only the provider
     # reply and the separate camera lookup are synthetic.
     respond = fn body ->
-      %{"schema" => schema, "blocks" => blocks} = Jason.decode!(body)
+      %{"schema" => schema, "profile" => profile, "blocks" => blocks} = Jason.decode!(body)
       digest = :sha256 |> :crypto.hash(body) |> Base.encode16(case: :lower)
       indices = Enum.with_index(blocks, fn _, index -> index end)
-      {:ok, Jason.encode!(%{schema: schema, request_sha256: digest, covered: indices})}
+      {:ok, Jason.encode!(%{schema: schema, profile: profile, request_sha256: digest, covered: indices})}
     end
 
     window = CameraRecordingEvidence.window(coverage)
-    result = CameraRecordingEvidence.fetch(window, [], nil, request: respond)
+    result = CameraRecordingEvidence.fetch(window, [], nil, profile: "production", request: respond)
     %{result | latest: MapSet.new([latest_camera.id])}
   end
 

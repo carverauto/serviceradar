@@ -1,0 +1,32 @@
+suite: honor the dedicated policy label on independently managed workloads
+templates:
+  - templates/network-policy.yaml
+  - templates/calico-network-policy.yaml
+tests:
+  - it: excludes dedicated pods from a match-all allow policy
+    template: templates/network-policy.yaml
+    documentSelector:
+      path: metadata.name
+      value: serviceradar-egress
+    set:
+      networkPolicy.enabled: true
+      networkPolicy.podSelectorMatchAll: true
+    asserts:
+      - contains:
+          path: spec.podSelector.matchExpressions
+          content:
+            key: serviceradar.io/dedicated-network-policy
+            operator: NotIn
+            values: ["true"]
+  - it: keeps the custom selector and excludes dedicated pods from Calico grants
+    template: templates/calico-network-policy.yaml
+    documentSelector:
+      path: metadata.name
+      value: serviceradar-egress-log-deny
+    set:
+      networkPolicy.calicoLogDenied.enabled: true
+      networkPolicy.calicoLogDenied.selector: "has(app)"
+    asserts:
+      - matchRegex:
+          path: spec.selector
+          pattern: "has[(]app[)].*serviceradar.io/dedicated-network-policy != 'true'"

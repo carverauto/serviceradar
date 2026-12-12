@@ -76,23 +76,32 @@ defmodule ServiceRadarWebNGWeb.CameraTimelineLiveDBTest do
     |> Ash.update!(actor: actor)
 
     request = fn body ->
-      assert %{"schema" => schema, "blocks" => [block]} = Jason.decode!(body)
+      assert %{"schema" => schema, "profile" => profile, "blocks" => [block]} = Jason.decode!(body)
+      assert profile == "test"
       assert block["camera_source_id"] == ctx.source.id
       assert block["recording_block_id"] == ctx.local_after_archive_entry.recording_block_id
       assert block["descriptor_sha256"] == ctx.local_after_archive_entry.descriptor_sha256
       digest = :sha256 |> :crypto.hash(body) |> Base.encode16(case: :lower)
-      {:ok, Jason.encode!(%{schema: schema, request_sha256: digest, covered: [0]})}
+      {:ok, Jason.encode!(%{schema: schema, profile: profile, request_sha256: digest, covered: [0]})}
     end
 
     empty = %{from_us: 0, to_us: 1, blocks: []}
-    result = CameraRecordingEvidence.fetch(empty, [ctx.source.id], Scope.for_user(viewer), request: request)
+
+    result =
+      CameraRecordingEvidence.fetch(empty, [ctx.source.id], Scope.for_user(viewer),
+        profile: "test",
+        request: request
+      )
+
     assert result.state == :empty
+    assert result.profile == "test"
     assert result.latest == MapSet.new([ctx.source.id])
 
     denied = Scope.for_user(viewer, permissions: MapSet.new(["devices.view"]))
 
     no_access =
       CameraRecordingEvidence.fetch(empty, [ctx.source.id], denied,
+        profile: "test",
         request: fn _ -> flunk("No catalog identities may be sent without recording access") end
       )
 

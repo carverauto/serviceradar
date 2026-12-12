@@ -386,11 +386,13 @@ metadata:
 data:
   static-users.yaml: |
 {{ toYaml $staticUsers | indent 4 }}
-  # The subjects of the chart's own NATS client certificates, which core adopts
-  # on first sight and reports coverage for. A static user that is not listed
-  # here is not one of the chart's certificates.
+  # Core uses this list to scope first adoption and inventory coverage.
+  # An add-on subject is listed only when its public leaf is configured.
   chart-identities.yaml: |
 {{- range (include "serviceradar.natsChartIdentities" . | fromYamlArray) }}
     - {{ printf "CN=%s,OU=Kubernetes,O=ServiceRadar,L=San Francisco,ST=CA,C=US" .cn | quote }}
+{{- end }}
+{{- range (include "serviceradar.addonCertificates" . | fromJsonArray) }}
+    - {{ printf "CN=%s,OU=Kubernetes,O=ServiceRadar,L=San Francisco,ST=CA,C=US" .identity | quote }}
 {{- end }}
 {{- end }}

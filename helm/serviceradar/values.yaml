@@ -355,6 +355,10 @@ nats:
   # it on, check that every chart identity is adopted.
   certificateAuthorization:
     enabled: false
+    # Optional public leaves for first adoption by Core. Use the consumer name
+    # without a leading serviceradar- for the Secret and PEM filenames.
+    # - {identity: example-reader, secretName: example-reader-tls, certificateKey: example-reader.pem}
+    addonCertificates: []
   # Do not set resources.limits.cpu by default: a CFS quota on nats-server can
   # freeze JetStream RAFT heartbeats and readloops across multiple periods after
   # a brief host/hypervisor vCPU pause (#5635).
@@ -1542,6 +1546,8 @@ webNg:
   # events and a configured receipt provider. This grants no export access.
   recordingEvidence:
     enabled: false
+    # Require a matching provider. Test receipts are never displayed as secured.
+    profile: production
   # Optional Deployment update strategy override (e.g. RollingUpdate with
   # rollingUpdate: {maxSurge: 0, maxUnavailable: 1} on tightly-packed clusters
   # with hard hostname topologySpread).

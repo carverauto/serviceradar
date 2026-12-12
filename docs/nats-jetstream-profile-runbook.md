@@ -49,11 +49,18 @@ smaller bulk cap applies).
 Every profile reserves R3 space for `ADDON_RETURNS` from primary bulk storage.
 The cap is 16 MiB on compact, small and medium, 64 MiB on large and 1 MiB on
 tenant-2g. Allow that much extra headroom per replica during upgrades until
-the lower bulk cap takes effect. Replies expire after 24 hours or sooner if
-the byte limit evicts older messages. Check `nats consumer info ADDON_RETURNS
-addon-returns-v1` for pending deliveries and redeliveries. Packaged single-node
+the lower bulk cap takes effect. The stream is a work queue: a reply leaves it
+once its add-on acknowledges it, or after 24 hours. A full stream refuses new
+replies, so their publisher sees the error, and never evicts a waiting one.
+Check `nats consumer info ADDON_RETURNS addon-returns-v1` for pending deliveries
+and redeliveries. Core recreates that consumer on reconnect. Packaged single-node
 installs should set `SERVICERADAR_JS_ADDON_RETURNS_REPLICAS=1` and budget
 `SERVICERADAR_JS_ADDON_RETURNS_MAX_BYTES` alongside the records stream.
+
+Clusters that ran an unreleased build with limits retention must delete the
+old `ADDON_RETURNS` stream once before core can create the work queue.
+JetStream cannot change the stream's retention policy in place. Deleting the
+stream also deletes any returns it still holds.
 
 Upgrading `small`, `medium` or `tenant-2g` to the release that adds
 `ADDON_RECORDS`: core lowers a discard-new stream's `max_bytes` only when it

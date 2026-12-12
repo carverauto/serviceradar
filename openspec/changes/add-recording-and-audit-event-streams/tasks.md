@@ -6,6 +6,7 @@
 - [x] Reconcile the recording stream, relay with confirmed delivery and report backlog health.
 - [x] Budget the stream in Helm and scope forwarder reads to recording events.
 - [x] Document the recording contract and cover rollback, retries and reader permissions.
+- [x] Project only explicitly configured reader public certificates for first adoption and declare the projection in the capability inventory.
 
 ## Optional receipt status
 

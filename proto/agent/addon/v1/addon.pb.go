@@ -144,11 +144,29 @@ const (
 	// ACCESS_UNIT carries the sr-au-v1 digest of one relayed access unit in pts,
 	// codec and digest.
 	MediaDigestEntryKind_MEDIA_DIGEST_ENTRY_KIND_ACCESS_UNIT MediaDigestEntryKind = 1
-	// GAP reports dropped_count digest entries the agent dropped for this stream
-	// because the add-on fell behind the feed bound.
+	// GAP reports that up to dropped_count entries of this stream may be missing
+	// before its next entry. The count includes:
+	//   - entries dropped because the add-on fell behind the feed bound;
+	//   - access units whose payload could not be split into NAL units;
+	//   - every entry of the frames still unacked when the call or the add-on
+	//     process ended, including session entries and the counts of GAP entries.
+	// The add-on may have received those unacked entries, so the count can be too
+	// high. Consumers MUST read it as "at most dropped_count missing" and MUST NOT
+	// treat a smaller observed loss as an error or as evidence of altered media.
+	//
+	// A GAP with empty camera_source_id, stream_profile_id and relay_session_id
+	// covers streams the agent could not count separately (more than 256 with
+	// unreported losses). Its entries may belong to any stream, on top of that
+	// stream's own GAP counts.
+	//
+	// Counts are kept in agent memory for as long as the add-on stays subscribed.
+	// Losses not yet reported when the agent restarts or the subscription ends
+	// are never reported, so a missing GAP does not prove the feed is complete
+	// across either event.
 	MediaDigestEntryKind_MEDIA_DIGEST_ENTRY_KIND_GAP MediaDigestEntryKind = 2
 	// SESSION_START and SESSION_STOP mark relay session boundaries, so a consumer
-	// can tell a stream ending from a stream being lost.
+	// can tell a stream ending from a stream being lost. Either can itself be
+	// dropped, and is then counted in a GAP.
 	MediaDigestEntryKind_MEDIA_DIGEST_ENTRY_KIND_SESSION_START MediaDigestEntryKind = 3
 	MediaDigestEntryKind_MEDIA_DIGEST_ENTRY_KIND_SESSION_STOP  MediaDigestEntryKind = 4
 )
@@ -1575,8 +1593,8 @@ type MediaDigestEntry struct {
 	Codec string `protobuf:"bytes,6,opt,name=codec,proto3" json:"codec,omitempty"`
 	// digest is the 32-byte sr-au-v1 SHA-256 digest. Set on ACCESS_UNIT entries.
 	Digest []byte `protobuf:"bytes,7,opt,name=digest,proto3" json:"digest,omitempty"`
-	// dropped_count is the number of entries dropped for this stream since the
-	// previous frame the add-on received. Set on GAP entries.
+	// dropped_count is an upper bound on the entries this GAP stands for, of any
+	// kind. Set on GAP entries.
 	DroppedCount uint64 `protobuf:"varint,8,opt,name=dropped_count,json=droppedCount,proto3" json:"dropped_count,omitempty"`
 	// ACCESS_UNIT carries the original random-access marker and PTS ticks per
 	// second. A zero rate means timing and keyframe metadata are unavailable.

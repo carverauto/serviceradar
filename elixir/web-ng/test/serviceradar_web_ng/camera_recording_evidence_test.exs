@@ -26,9 +26,26 @@ defmodule ServiceRadarWebNG.CameraRecordingEvidenceTest do
     Evidence.window(%{from_us: 0, to_us: 100, blocks: blocks, gaps: gaps})
   end
 
-  defp reply(body, indices) do
+  defp reply(body, indices, profile \\ "production") do
     hash = :sha256 |> :crypto.hash(body) |> Base.encode16(case: :lower)
-    {:ok, Jason.encode!(%{schema: @schema, request_sha256: hash, covered: indices})}
+    {:ok, Jason.encode!(%{schema: @schema, profile: profile, request_sha256: hash, covered: indices})}
+  end
+
+  test "only an explicit matching test profile can display test receipts" do
+    active = window([block(1, 0, 50), block(2, 50, 100)])
+
+    test_request = fn body ->
+      assert %{"profile" => "test"} = Jason.decode!(body)
+      reply(body, [0, 1], "test")
+    end
+
+    assert %Evidence{profile: "test", state: :test, covered: 2, total: 2} =
+             Evidence.fetch(active, [], nil, profile: "test", request: test_request)
+
+    for {profile, response} <- [{"production", "test"}, {"test", "production"}, {"test", nil}, {"other", "other"}] do
+      assert %Evidence{state: :unavailable, bands: []} =
+               Evidence.fetch(active, [], nil, profile: profile, request: &reply(&1, [0, 1], response))
+    end
   end
 
   test "requests only catalog identities and clips receipt marks to the selected window" do

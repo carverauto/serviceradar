@@ -235,6 +235,9 @@ Takes (dict "name" <value path> "value" <value> "default" <int>). Renders the nu
 {{- define "serviceradar.recordingEvidenceEnabled" -}}
 {{- $config := default (dict) (default (dict) .Values.webNg).recordingEvidence -}}
 {{- $enabled := eq (include "serviceradar.strictBool" (dict "name" "webNg.recordingEvidence.enabled" "value" $config.enabled "default" false)) "true" -}}
+{{- if and $enabled (not (has $config.profile (list "production" "test"))) -}}
+  {{- fail "webNg.recordingEvidence.profile must be production or test" -}}
+{{- end -}}
 {{- if and $enabled (ne (include "serviceradar.cameraRecordingEventsEnabled" .) "true") -}}
   {{- fail "webNg.recordingEvidence.enabled requires cameraRecordingEvents.enabled" -}}
 {{- end -}}
@@ -509,8 +512,26 @@ every key of the Secret, private keys included.
 */}}
 {{- define "serviceradar.natsInventoryVolume" -}}
 {{- $files := include "serviceradar.natsInventoryCertificateFiles" . | fromJsonArray -}}
+{{- $certs := include "serviceradar.addonCertificates" . | fromJsonArray -}}
 - name: nats-infrastructure-certs
-{{- if $files }}
+{{- if $certs }}
+  projected:
+    sources:
+      {{- if $files }}
+      - secret:
+          name: {{ include "serviceradar.runtimeCertsSecretName" . | quote }}
+          items:
+{{ include "serviceradar.runtimeCertItems" $files | indent 12 }}
+      {{- end }}
+      {{- range $certs }}
+      - secret:
+          name: {{ .secretName | quote }}
+          optional: true
+          items:
+            - key: {{ .certificateKey | quote }}
+              path: {{ printf "addon-%s.pem" .identity | quote }}
+      {{- end }}
+{{- else if $files }}
   secret:
     secretName: {{ include "serviceradar.runtimeCertsSecretName" . | quote }}
     items:
