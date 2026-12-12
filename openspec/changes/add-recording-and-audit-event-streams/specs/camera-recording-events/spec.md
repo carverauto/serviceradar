@@ -34,7 +34,15 @@ web-ng SHALL show an "Export evidence bundle" action on accepted holds only when
 - **THEN** an `evidence_exported` access-audit row exists and the user receives the provider's download link
 
 ### Requirement: Receipt status for authorized recordings
-When enabled, web-ng SHALL use a bounded, request-bound provider lookup for the viewer's catalog. The full "Secured by Integrity" badge SHALL require a matching receipt for every block in a nonempty selection. The camera switcher SHALL scope other cameras to the latest available block. A receipt SHALL NOT imply continuous capture, trusted wall time, current media verification or successful retention.
+When enabled, web-ng SHALL use a bounded provider lookup for the viewer's catalog. Each reply SHALL echo the configured profile and the request digest. The full "Secured by Integrity" badge SHALL require the production profile and a matching receipt for every block in a nonempty selection. The camera switcher SHALL scope other cameras to the latest available block. A receipt SHALL NOT imply continuous capture, trusted wall time, current media verification or successful retention.
+
+#### Scenario: Test receipts are distinct from production coverage
+- **WHEN** a viewer configured for test receives matching test receipts
+- **THEN** the switcher, timeline, holds and catalog SHALL label them as test receipts without a secured badge
+
+#### Scenario: Missing or mismatched reply binding
+- **WHEN** any batch reply omits or mismatches the configured profile or request digest
+- **THEN** the entire lookup SHALL be unavailable
 
 #### Scenario: Latest available block in the camera switcher
 - **WHEN** a newer block has no playable copy or has zero duration
@@ -53,3 +61,20 @@ When enabled, web-ng SHALL use a bounded, request-bound provider lookup for the 
 #### Scenario: Drawer in the application shell
 - **WHEN** the viewer opens the catalog or detection zones drawer under fixed navigation
 - **THEN** the title and close control remain visible above the navigation while the contents scroll independently
+
+### Requirement: Public certificate inventory for recording consumers
+With certificate authorization enabled, the chart SHALL accept an explicit
+public leaf for an enabled recording reader or add-on consumer. Core SHALL
+receive only the named public certificate alongside the existing inventory.
+The capability declaration SHALL identify the configured projection separately
+from the broker's actual adoption and connection status.
+
+#### Scenario: The recording reader joins after Core starts
+- **GIVEN** recording events are enabled and the chart lists the reader's public certificate
+- **WHEN** Core starts before the dedicated client Secret exists
+- **THEN** the missing optional leaf does not block startup
+- **AND** when the leaf arrives, normal first-adoption rules apply to its exact subject and issuing CA
+
+#### Scenario: A projection has no grant or names a private file
+- **WHEN** the requested identity has no enabled route, names a different Secret, selects a private key or duplicates a projection
+- **THEN** the chart rejects the configuration before installation

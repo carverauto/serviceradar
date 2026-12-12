@@ -57,3 +57,91 @@ tests:
       - notMatchRegex:
           path: spec.template.spec.containers[0].args[0]
           pattern: 'integrity\.rpc\.evidence\.bundle'
+  - it: pins the requested test profile in the viewer
+    template: templates/web.yaml
+    set:
+      cameraRecordingEvents.enabled: true
+      webNg.recordingEvidence.enabled: true
+      webNg.recordingEvidence.profile: test
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVICERADAR_RECORDING_EVIDENCE_PROFILE
+            value: test
+  - it: rejects an unknown receipt profile
+    template: templates/web.yaml
+    set:
+      cameraRecordingEvents.enabled: true
+      webNg.recordingEvidence.enabled: true
+      webNg.recordingEvidence.profile: unknown
+    asserts:
+      - failedTemplate:
+          errorMessage: webNg.recordingEvidence.profile must be production or test
+  - it: keeps the enabled test profile authoritative over both environment maps
+    template: templates/web.yaml
+    set:
+      cameraRecordingEvents.enabled: true
+      webNg.recordingEvidence.enabled: true
+      webNg.recordingEvidence.profile: test
+      webNg.extraEnv.SERVICERADAR_RECORDING_EVIDENCE_PROFILE: production
+      webNg.extraEnvValueFrom.SERVICERADAR_RECORDING_EVIDENCE_ENABLED.configMapKeyRef:
+        name: example
+        key: enabled
+      webNg.extraEnv.UNRELATED: ok
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVICERADAR_RECORDING_EVIDENCE_PROFILE
+          any: true
+          count: 1
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVICERADAR_RECORDING_EVIDENCE_PROFILE
+            value: test
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVICERADAR_RECORDING_EVIDENCE_ENABLED
+          any: true
+          count: 1
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVICERADAR_RECORDING_EVIDENCE_ENABLED
+            value: "true"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: UNRELATED
+            value: ok
+  - it: prevents both environment maps from enabling receipt lookup by themselves
+    template: templates/web.yaml
+    set:
+      webNg.recordingEvidence.enabled: false
+      webNg.extraEnv.SERVICERADAR_RECORDING_EVIDENCE_ENABLED: "true"
+      webNg.extraEnvValueFrom.SERVICERADAR_RECORDING_EVIDENCE_PROFILE.configMapKeyRef:
+        name: example
+        key: profile
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVICERADAR_RECORDING_EVIDENCE_PROFILE
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVICERADAR_RECORDING_EVIDENCE_ENABLED
+          any: true

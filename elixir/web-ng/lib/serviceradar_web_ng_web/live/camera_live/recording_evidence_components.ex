@@ -15,17 +15,17 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingEvidenceComponents do
       title={detail(@evidence)}
       class={[
         "mt-1 flex w-fit max-w-full items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] font-medium leading-4",
-        @evidence.state == :secured && "border-sr-brand/35 bg-sr-brand/10 text-sr-ink",
-        @evidence.state != :secured && "border-sr-line text-sr-muted"
+        secured?(@evidence) && "border-sr-brand/35 bg-sr-brand/10 text-sr-ink",
+        !secured?(@evidence) && "border-sr-line text-sr-muted"
       ]}
     >
       <.icon
-        :if={@evidence.state == :secured}
+        :if={secured?(@evidence)}
         name="hero-shield-check"
         class="size-3.5 shrink-0 text-sr-brand"
       />
       <span>{label(@evidence)}</span>
-      <span :if={!@compact && @evidence.state == :secured} class="font-normal text-sr-muted">
+      <span :if={!@compact && secured?(@evidence)} class="font-normal text-sr-muted">
         · {block_count(@evidence.total)}
       </span>
     </span>
@@ -33,21 +33,21 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingEvidenceComponents do
   end
 
   attr :latest, :boolean, default: false
+  attr :profile, :string, required: true
 
   def receipt(assigns) do
     ~H"""
     <span
       data-role="recording-receipt"
-      title={
-        if(@latest,
-          do: "Integrity has a signed receipt for the latest available block.",
-          else: "Integrity has a signed receipt for this block."
-        )
-      }
+      title={receipt_title(@profile, @latest)}
       class="inline-flex items-center gap-1 text-[10px] font-medium leading-4 text-sr-ink"
     >
-      <.icon name="hero-shield-check" class="size-3.5 shrink-0 text-sr-brand" />
-      {if @latest, do: "Integrity · Latest available block secured", else: "Secured by Integrity"}
+      <.icon
+        :if={@profile == "production"}
+        name="hero-shield-check"
+        class="size-3.5 shrink-0 text-sr-brand"
+      />
+      {receipt_label(@profile, @latest)}
     </span>
     """
   end
@@ -68,7 +68,10 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingEvidenceComponents do
     >
       <span
         :for={band <- @evidence.bands}
-        class="absolute inset-x-0 bg-sr-brand"
+        class={[
+          "absolute inset-x-0",
+          if(@evidence.profile == "test", do: "bg-sr-muted", else: "bg-sr-brand")
+        ]}
         style={"top: #{band.top}%; height: #{band.height}%"}
       ></span>
     </div>
@@ -93,11 +96,32 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingEvidenceComponents do
     """
   end
 
+  defp receipt_label("production", true), do: "Integrity · Latest available block secured"
+  defp receipt_label("production", false), do: "Secured by Integrity"
+  defp receipt_label(_, true), do: "Integrity · Test receipt for latest block"
+  defp receipt_label(_, false), do: "Integrity · Test receipt"
+
+  defp receipt_title("production", true), do: "Integrity has a signed receipt for the latest available block."
+  defp receipt_title("production", false), do: "Integrity has a signed receipt for this block."
+  defp receipt_title(_, _), do: "This receipt was issued in the Integrity test environment."
+
+  defp secured?(%{state: :secured, profile: "production"}), do: true
+  defp secured?(_), do: false
+
   defp block_count(1), do: "1 block"
   defp block_count(n), do: "#{n} blocks"
   defp label(%{state: :checking}), do: "Checking Integrity…"
-  defp label(%{state: :secured}), do: "Secured by Integrity"
-  defp label(%{state: :partial, covered: n, total: total}), do: "Integrity · #{n} of #{total} secured"
+  defp label(%{profile: "test", covered: 1, total: 1}), do: "Integrity · Test receipt"
+
+  defp label(%{profile: "test", covered: n, total: total}) when n > 0,
+    do: "Integrity · Test receipts for #{n} of #{block_count(total)}"
+
+  defp label(%{state: :none, profile: "test"}), do: "Integrity · No test receipts"
+  defp label(%{state: :secured, profile: "production"}), do: "Secured by Integrity"
+
+  defp label(%{state: :partial, profile: "production", covered: n, total: total}),
+    do: "Integrity · #{n} of #{total} secured"
+
   defp label(%{state: :none}), do: "No confirmed Integrity receipts"
   defp label(%{state: :too_large}), do: "Integrity · Select a shorter range"
   defp label(_), do: "Integrity unavailable"
@@ -105,6 +129,10 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingEvidenceComponents do
   defp detail(%{state: :checking}), do: "Checking signed receipts for the timeline window."
   defp detail(%{state: :unavailable}), do: "Could not check the signed receipts for this view."
   defp detail(%{state: :too_large}), do: "Select a shorter range to check signed receipts."
+
+  defp detail(%{profile: "test", covered: n, total: total}) do
+    "Test environment. Receipts cover #{n} of #{block_count(total)} in this window. Gaps and live video are excluded. Production protections do not apply."
+  end
 
   defp detail(%{covered: n, total: total}) do
     "Signed receipts cover #{n} of #{block_count(total)} in the timeline window. Gaps and live video are excluded."

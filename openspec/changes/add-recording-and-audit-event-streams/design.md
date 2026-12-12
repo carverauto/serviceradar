@@ -173,16 +173,21 @@ recording reader the inverse routes. The last token is 18 random bytes encoded a
 unpadded base64url. Reserve these routes from wildcard clients. The broader export
 access described in D8 and D9 remains a separate operation.
 
-Send a JSON object with `schema` and an ordered `blocks` array of 1 to 512 identities.
+Send a JSON object with `schema`, `profile` (`production` or `test`) and an ordered
+`blocks` array of 1 to 512 identities.
 Each identity contains only `camera_source_id`, `stream_profile_id`, `recording_block_id`,
 `descriptor_sha256`, `timeline_start_us` and `timeline_end_us`. Send exact stored
 bounds even when only part of the block is visible. The three IDs use 1 to 128
 ASCII letters, digits, underscores or hyphens. The descriptor digest is 64
 lowercase hexadecimal characters. A reply of at most 8192 bytes must echo the
-schema and the lowercase SHA-256 of the exact request bytes in `request_sha256` and list
-unique zero-based positions in `covered`. An empty list means no matching receipts.
-Any failed batch, incompatible provider, invalid position or mismatched digest
-makes the entire check unavailable.
+schema, the requested profile and the lowercase SHA-256 of the exact request
+bytes in `request_sha256`. It lists unique zero-based positions in `covered`.
+An empty list means no matching receipts. Any failed batch, incompatible
+provider or invalid position makes the entire check unavailable. The provider
+matches the receipt origin and enrollment to the requested profile.
+
+See the [chart's add-on provisioning guidance](../../../helm/serviceradar/README.md#add-on-provisioning)
+for capability discovery and dedicated network policies.
 
 Only query an authorized timeline and the latest available block of each other
 camera on the current switcher page. Apply the latest-available eligibility
@@ -190,7 +195,7 @@ rules in the [receipt status requirement](specs/camera-recording-events/spec.md#
 before validating the selected block's identity and descriptor.
 Cap the window at 8192 catalog entries. Perform the
 lookup asynchronously and discard superseded responses. Group touching intervals
-after excluding gaps and overlaps with unconfirmed profiles. Keep hold state,
+after excluding gaps and overlaps with unconfirmed blocks. Keep hold state,
 archive availability and clock uncertainty visible independently.
 
 ## Risks / Trade-offs

@@ -321,7 +321,7 @@ Enable an egress NetworkPolicy to reduce blast radius and make exfiltration hard
 Important notes:
 
 - NetworkPolicy enforcement depends on your CNI (Calico, Cilium, etc). If your cluster does not enforce NetworkPolicy, enabling these values will not change runtime behavior.
-- This policy applies to pods selected by `networkPolicy.podSelector` (or all pods in the namespace when `podSelectorMatchAll: true`).
+- `networkPolicy.podSelector` sets the base selector. `podSelectorMatchAll: true` starts with every pod in the namespace. See [Add-on provisioning](https://github.com/carverauto/serviceradar/tree/staging/helm/serviceradar#add-on-provisioning) for the dedicated-policy exclusion.
 - Edge hosts running `serviceradar-agent` outside Kubernetes need their own egress controls (host firewall/VPC/NACL). This policy only governs Kubernetes workloads.
 - External telemetry collectors have dedicated pod-scoped ingress policies. Use them for syslog, NetFlow, sFlow, SNMP traps, and BMP so opening a collector port does not also expose unrelated workloads. See [Kubernetes External Ingestion](./kubernetes-ingestion.md).
 - Plugins and integrations that call public services need explicit egress. For AlienVault OTX, allow `otx.alienvault.com` with an FQDN-aware policy. Its CDN addresses rotate, so a static `allowedCIDRs` entry requires ongoing DNS resolution and CIDR maintenance.

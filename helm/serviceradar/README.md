@@ -104,6 +104,33 @@ For detailed edge agent deployment, see the [Edge Agent Guide](../docs/docs/edge
 
 ## Configuration
 
+### Add-on provisioning
+
+The chart renders the `serviceradar-addon-capabilities` ConfigMap when core
+and NATS are enabled and the release configures recording events or add-on
+record consumers. It declares enabled capabilities without credentials.
+`chart-version` identifies the chart and `consumer-identities` lists the
+configured NATS consumer identities as a JSON array, including the built-in
+recording-event forwarder when recording events are enabled. Check the consumer's
+subject grants as well as its identity before provisioning.
+See [managed component certificates](../../docs/managed-component-certificates.md#infrastructure-adoption)
+for optional add-on certificate enrollment and the projection metadata.
+
+The enabled capabilities are advertised as `addon-records: "v1"`,
+`camera-recording-events: "v1"`, and `recording-evidence: "v1"`.
+
+For enabled Web NG, `web-ng-image` contains the `sha256:...` digest when the
+image is pinned by digest. Verify the running workload against that digest before
+provisioning. When the receipt lookup is enabled, `recording-evidence-profile`
+declares the profile the provider must support. See the
+[recording runtime guide](../../docs/nvr-runtime.md#signed-receipt-status-on-the-recording-timeline)
+for receipt lookup configuration.
+
+Pods labeled `serviceradar.io/dedicated-network-policy=true` need their own
+ingress and egress policies. The chart-wide Kubernetes policy and Calico
+egress policy exclude those pods even when their configured selectors match
+all pods.
+
 ### Key Values
 
 | Parameter | Description | Default |
@@ -118,7 +145,7 @@ For detailed edge agent deployment, see the [Edge Agent Guide](../docs/docs/edge
 | `gatewayApi.agentGateway.enabled` | Render Gateway API TCPRoute resources for edge-agent gRPC and artifact traffic so the agent gateway can share the Gateway data-plane Service | `false` |
 | `gatewayApi.agentGateway.envoyGatewayNamespace` | Envoy Gateway data-plane namespace admitted by the Gateway-mode agent-gateway NetworkPolicy | `envoy-gateway-system` |
 | `networkPolicy.enabled` | Render Kubernetes/Calico network policies | `false` |
-| `networkPolicy.podSelectorMatchAll` | Apply Kubernetes NetworkPolicy to all pods in the namespace | `false` |
+| `networkPolicy.podSelectorMatchAll` | Match all pods in the namespace before applying chart policy exclusions | `false` |
 | `networkPolicy.ingress.allowSameNamespace` | Allow ingress from pods in the release namespace when NetworkPolicy is enabled | `true` |
 | `networkPolicy.ingress.allowedNamespaces` | Additional namespace names allowed to initiate ingress | `[]` |
 | `networkPolicy.ingress.allowedCIDRs` | Additional ingress CIDR allow list | `[]` |

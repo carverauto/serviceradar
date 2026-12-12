@@ -143,9 +143,11 @@ identities. To deliberately provision new identities, remove every remaining
 
 Certificate authorization is off by default. Before setting
 `nats.certificateAuthorization.enabled` to `true`, check core's reconciliation
-logs to confirm that core has adopted each chart identity and confirm that the
-signing keys are provisioned in the issuer and runtime Secrets. The chart does
-not check adoption when rendering.
+logs to confirm that core has adopted each built-in chart identity and confirm
+that the signing keys are provisioned in the issuer and runtime Secrets.
+Adoption status comes from core's reconciliation after rendering. See the
+[certificate inventory guide](https://github.com/carverauto/serviceradar/blob/staging/docs/managed-component-certificates.md#infrastructure-adoption)
+for add-on enrollment.
 
 With enforcement enabled:
 

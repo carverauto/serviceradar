@@ -175,6 +175,10 @@ config :serviceradar_web_ng,
        |> Kernel.in(["1", "true", "yes", "on"])
 
 config :serviceradar_web_ng,
+       :recording_evidence_profile,
+       System.get_env("SERVICERADAR_RECORDING_EVIDENCE_PROFILE", "production")
+
+config :serviceradar_web_ng,
        :vantage_rpc_enabled,
        "SERVICERADAR_VANTAGE_RPC_ENABLED"
        |> System.get_env("false")
