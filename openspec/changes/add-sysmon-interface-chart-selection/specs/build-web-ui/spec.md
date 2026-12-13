@@ -47,6 +47,11 @@ The interface details page SHALL offer Sysmon byte and total packet charts for a
 - **THEN** its line is removed and its event and alert rules are disabled
 - **AND** its other values are kept
 
+#### Scenario: Percentage threshold without a link speed
+- **GIVEN** a percentage threshold on an interface that reports no speed
+- **WHEN** the interface is charted or evaluated
+- **THEN** no threshold line is drawn and no event is created
+
 ### Requirement: Chart Groups Belong To One Metric Source
 The web UI SHALL assign a chart group to Sysmon only when every member is an exact Sysmon interface counter, and to SNMP otherwise. It SHALL show, query, edit and delete a group only on the page of its own source.
 
@@ -61,3 +66,8 @@ The web UI SHALL assign a chart group to Sysmon only when every member is an exa
 - **WHEN** an operator renames the group or adds another counter
 - **THEN** the hidden counter stays in the group and stays hidden
 - **AND** only an added counter is shown
+
+#### Scenario: Editing a group while discovery is incomplete
+- **GIVEN** a chart group with a member that the current catalog does not list
+- **WHEN** an operator edits the group
+- **THEN** that member is listed and kept unless the operator unchecks it

@@ -2109,6 +2109,34 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
       assert html =~ "Outbound Traffic"
     end
 
+    test "editing a group keeps members the catalog no longer lists until they are unchecked", %{
+      conn: conn,
+      scope: scope,
+      device_uid: id,
+      interface_uid: uid
+    } do
+      inbound = %{"name" => "ifInOctets", "category" => "traffic"}
+      group = %{"id" => "traffic", "name" => "Traffic", "metrics" => ["ifInOctets", "ifOutOctets"]}
+      {:ok, _} = InterfaceSettings.upsert(id, uid, %{metrics_enabled: true, metric_groups: [group]}, scope: scope)
+
+      save = fn catalog, params ->
+        put_catalog(id, uid, catalog)
+        {:ok, view, _html} = live(conn, ~p"/devices/#{id}/interfaces/#{uid}")
+        view |> element("[phx-click=open_group_modal][phx-value-group_id=traffic]") |> render_click()
+        view |> form("#chart-group-form") |> render_change(%{"group" => params})
+        view |> form("#chart-group-form") |> render_submit(%{"group" => params})
+        {:ok, %{metric_groups: [saved]}} = InterfaceSettings.get_by_interface(id, uid, scope: scope)
+        {saved["name"], saved["metrics"]}
+      end
+
+      assert save.([inbound], %{"name" => "Port traffic"}) == {"Port traffic", ["ifInOctets", "ifOutOctets"]}
+      assert save.([], %{"name" => "Uplink"}) == {"Uplink", ["ifInOctets", "ifOutOctets"]}
+      assert save.([inbound], %{"metrics" => %{"ifInOctets" => "false"}}) == {"Uplink", ["ifOutOctets"]}
+
+      swapped = %{"ifInOctets" => "true", "ifOutOctets" => "false"}
+      assert save.([inbound], %{"metrics" => swapped}) == {"Uplink", ["ifInOctets"]}
+    end
+
     test "can close group modal", %{
       conn: conn,
       device_uid: device_uid,

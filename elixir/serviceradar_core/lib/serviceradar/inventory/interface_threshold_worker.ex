@@ -12,7 +12,9 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorker do
   It reads a per-second rate for each configured counter from the store
   `Readers.mode_for(:metrics)` selects. The rate is the shared counter rule in
   `MetricConsumers.counter_rate_sql/1` over the two newest samples: a plausible
-  wrap counts, and a reset is skipped. Percentage thresholds compare that
+  wrap counts, and a reset is skipped. A counter stored under its 32-bit and
+  64-bit IF-MIB names is read from the 64-bit one when both have a rate, and
+  the event and state keep the configured name. Percentage thresholds compare that
   rate with link speed (`rate * 8 / ifSpeed`).
 
   ## Threshold Configuration
@@ -53,6 +55,7 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorker do
   alias ServiceRadar.Analytics.StarRocks.Readers
   alias ServiceRadar.Events.OcsfEventPublisher
   alias ServiceRadar.EventWriter.OCSF
+  alias ServiceRadar.Inventory.InterfaceMetrics
   alias ServiceRadar.Inventory.InterfaceSettings
   alias ServiceRadar.Jobs.SelfScheduling
   alias ServiceRadar.Repo
@@ -570,7 +573,9 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorker do
   end
 
   defp metric_key_unless_cooldown(device_id, if_index, metric_name, state, now) do
-    if in_cooldown?(state, now), do: [], else: [{device_id, if_index, metric_name}]
+    if in_cooldown?(state, now),
+      do: [],
+      else: Enum.map(InterfaceMetrics.counter_names(metric_name), &{device_id, if_index, &1})
   end
 
   defp cnpg_latest_metric_values(keys) do
@@ -583,7 +588,8 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorker do
 
     sql = """
     WITH samples AS (
-      SELECT m.device_id, m.if_index, m.metric_name, m.value, m.counter_width,
+      SELECT m.gateway_id, m.agent_id, m.series_key,
+        m.device_id, m.if_index, m.metric_name, m.value, m.counter_width,
         CAST(NULL AS double precision) AS max_rate_per_second,
         m.timestamp,
         lead(m.value) OVER w AS previous_value,
@@ -594,15 +600,17 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorker do
         ON m.device_id = k.device_id
        AND m.if_index = k.if_index
        AND m.metric_name = k.metric_name
-      WHERE m.timestamp > now() - interval '5 minutes'
+      WHERE m.metric_type = 'snmp'
+        AND m.timestamp > now() - interval '5 minutes'
       WINDOW w AS (
-        PARTITION BY m.device_id, m.if_index, m.metric_name
+        PARTITION BY m.gateway_id, m.agent_id, m.series_key, m.device_id, m.if_index, m.metric_name
         ORDER BY m.timestamp DESC
       )
     )
-    SELECT device_id, if_index, metric_name, rate_value
+    SELECT DISTINCT ON (device_id, if_index, metric_name)
+      device_id, if_index, metric_name, rate_value
     FROM (
-      SELECT device_id, if_index, metric_name, #{rate} AS rate_value
+      SELECT *, #{rate} AS rate_value
       FROM samples
       WHERE sample_rank = 1
         AND timestamp > previous_timestamp
@@ -610,6 +618,7 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorker do
         AND value >= 0
     ) rated
     WHERE rate_value IS NOT NULL
+    ORDER BY device_id, if_index, metric_name, timestamp DESC, gateway_id, agent_id, series_key
     """
 
     case Repo.query(sql, [device_ids, if_indexes, metric_names]) do
@@ -624,8 +633,12 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorker do
 
   defp lookup_metric_value(values, setting, metric_name) do
     case get_if_index(setting) do
-      nil -> {:error, :missing_if_index}
-      if_index -> {:ok, Map.get(values, {setting.device_id, if_index, metric_name})}
+      nil ->
+        {:error, :missing_if_index}
+
+      if_index ->
+        names = InterfaceMetrics.counter_names(metric_name)
+        {:ok, Enum.find_value(names, &Map.get(values, {setting.device_id, if_index, &1}))}
     end
   end
 

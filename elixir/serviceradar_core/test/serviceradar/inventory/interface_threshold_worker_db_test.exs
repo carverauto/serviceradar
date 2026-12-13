@@ -39,6 +39,46 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorkerDBTest do
     assert event_count(device_id) == 0
   end
 
+  test "a counter's 32-bit and 64-bit names share one threshold and prefer the 64-bit rate", %{
+    device_id: device_id
+  } do
+    threshold = %{"comparison" => "gt", "value" => 500}
+
+    for {configured, stored, suffix} <- [
+          {"ifInOctets", "ifHCInOctets", "a"},
+          {"ifHCOutOctets", "ifOutOctets", "b"},
+          {"ifOutUcastPkts", "ifHCOutUcastPkts", "c"}
+        ] do
+      id = "#{device_id}-#{suffix}"
+      setting_id = insert_setting!(id, threshold, configured)
+      insert_rate!(id, 900.0, metric: stored)
+
+      assert :ok = InterfaceThresholdWorker.run(now: DateTime.utc_now())
+      assert event_count(id) == 1
+      assert state_metrics(setting_id) == [configured]
+    end
+
+    both = "#{device_id}-both"
+    insert_setting!(both, threshold)
+    insert_rate!(both, 900.0, metric: "ifInOctets")
+    insert_rate!(both, 100.0, metric: "ifHCInOctets")
+
+    assert :ok = InterfaceThresholdWorker.run(now: DateTime.utc_now())
+    assert event_count(both) == 0
+  end
+
+  test "a rate never spans two producers or another metric type", %{device_id: device_id} do
+    insert_setting!(device_id, %{"comparison" => "gt", "value" => 500})
+    insert_sample!(device_id, 1_000.0, -4)
+    insert_sample!(device_id, 900_000.0, -3, producer: "second")
+    insert_sample!(device_id, 1_100.0, -2)
+    insert_sample!(device_id, 900_100.0, -1, producer: "second")
+    insert_rate!(device_id, 900.0, metric: "ifHCInOctets", type: "gauge")
+
+    assert :ok = InterfaceThresholdWorker.run(now: DateTime.utc_now())
+    assert event_count(device_id) == 0
+  end
+
   test "a repeat inside the cooldown is suppressed and fires again once it elapses", %{
     device_id: device_id
   } do
@@ -149,8 +189,8 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorkerDBTest do
 
   test "a 32-bit counter wrap fires from the wrapped rate", %{device_id: device_id} do
     insert_setting!(device_id, %{"comparison" => "gt", "value" => 100})
-    insert_sample!(device_id, 4_294_967_200.0, -1, 32)
-    insert_sample!(device_id, 50.0, 0, 32)
+    insert_sample!(device_id, 4_294_967_200.0, -1, width: 32)
+    insert_sample!(device_id, 50.0, 0, width: 32)
 
     assert :ok = InterfaceThresholdWorker.perform(%Oban.Job{args: %{}})
 
@@ -174,7 +214,7 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorkerDBTest do
     assert event_count(device_id) == 0
     assert state_count(setting_id) == 1
 
-    insert_sample!(device_id, 10.0, 1, 64)
+    insert_sample!(device_id, 10.0, 1, width: 64)
 
     assert :ok = InterfaceThresholdWorker.run(now: DateTime.shift(t0, second: 30))
     assert event_count(device_id) == 0
@@ -215,6 +255,40 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorkerDBTest do
     assert :ok = InterfaceThresholdWorker.perform(%Oban.Job{args: %{}})
 
     assert event_count(device_id) == 1
+  end
+
+  test "a percentage threshold without a link speed emits nothing", %{device_id: device_id} do
+    insert_setting!(device_id, %{
+      "comparison" => "gt",
+      "value" => 50,
+      "threshold_type" => "percentage"
+    })
+
+    insert_rate!(device_id, 900.0)
+
+    assert :ok = InterfaceThresholdWorker.run(now: DateTime.utc_now())
+
+    assert event_count(device_id) == 0
+  end
+
+  test "a warehouse rate stored under the 64-bit name fires a 32-bit threshold", %{
+    device_id: device_id
+  } do
+    setting_id = insert_setting!(device_id, %{"comparison" => "gt", "value" => 500})
+    enable_metrics_warehouse!()
+
+    query = fn sql ->
+      rows =
+        for {name, rate} <- [{"ifHCInOctets", 900.0}, {"ifHCOutOctets", 900.0}],
+            String.contains?(sql, "'#{name}'"),
+            do: [device_id, @if_index, name, rate]
+
+      {:ok, %{rows: rows}}
+    end
+
+    assert :ok = InterfaceThresholdWorker.run(now: DateTime.utc_now(), metric_query: query)
+    assert event_count(device_id) == 1
+    assert state_metrics(setting_id) == [@metric]
   end
 
   test "a warehouse wrapped rate emits a threshold event", %{device_id: device_id} do
@@ -290,7 +364,7 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorkerDBTest do
     end)
   end
 
-  defp insert_setting!(device_id, threshold) do
+  defp insert_setting!(device_id, threshold, metric \\ @metric) do
     config = Map.put_new(threshold, "enabled", true)
 
     %{rows: [[id]]} =
@@ -301,7 +375,7 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorkerDBTest do
         VALUES ($1, $2, $3, $4)
         RETURNING id
         """,
-        [device_id, "#{device_id}:#{@if_index}", [@metric], %{@metric => config}]
+        [device_id, "#{device_id}:#{@if_index}", [metric], %{metric => config}]
       )
 
     Ecto.UUID.load!(id)
@@ -310,20 +384,33 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorkerDBTest do
   # One second between a zero baseline and `rate` makes the per-second rate
   # equal to `rate`. `offset_seconds` only orders samples; each one stays inside
   # the worker's five-minute lookback.
-  defp insert_rate!(device_id, rate) do
-    insert_sample!(device_id, 0.0, -1)
-    insert_sample!(device_id, rate, 0)
+  defp insert_rate!(device_id, rate, opts \\ []) do
+    insert_sample!(device_id, 0.0, -1, opts)
+    insert_sample!(device_id, rate, 0, opts)
   end
 
-  defp insert_sample!(device_id, value, offset_seconds, width \\ nil) do
+  defp insert_sample!(device_id, value, offset_seconds, opts \\ []) do
+    metric = Keyword.get(opts, :metric, @metric)
+    producer = Keyword.get(opts, :producer, "first")
+
     Repo.query!(
       """
       INSERT INTO platform.timeseries_metrics
         ("timestamp", gateway_id, metric_name, metric_type, device_id, value,
-         if_index, series_key, counter_width)
-      VALUES (now() + make_interval(secs => $1), 'test-gateway', $2, 'counter', $3, $4, $5, $6, $7)
+         if_index, series_key, counter_width, agent_id)
+      VALUES (now() + make_interval(secs => $1), 'test-gateway', $2, $3, $4, $5, $6, $7, $8, $9)
       """,
-      [offset_seconds, @metric, device_id, value, @if_index, "#{device_id}:#{@metric}", width]
+      [
+        offset_seconds,
+        metric,
+        Keyword.get(opts, :type, "snmp"),
+        device_id,
+        value,
+        @if_index,
+        "#{device_id}:#{metric}",
+        Keyword.get(opts, :width),
+        producer
+      ]
     )
   end
 
@@ -392,5 +479,15 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorkerDBTest do
       )
 
     count
+  end
+
+  defp state_metrics(setting_id) do
+    %{rows: rows} =
+      Repo.query!(
+        "SELECT metric_name FROM platform.interface_threshold_states WHERE interface_settings_id = $1",
+        [Ecto.UUID.dump!(setting_id)]
+      )
+
+    List.flatten(rows)
   end
 end

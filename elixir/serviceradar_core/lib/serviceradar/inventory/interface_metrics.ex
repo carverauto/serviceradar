@@ -6,6 +6,20 @@ defmodule ServiceRadar.Inventory.InterfaceMetrics do
   @default_selected ["ifInOctets", "ifOutOctets"]
   @agent_counters ~w(network.bytes_recv network.bytes_sent network.packets_recv network.packets_sent)
 
+  @counter_names for {legacy, high_capacity} <- [
+                       {"ifInOctets", "ifHCInOctets"},
+                       {"ifOutOctets", "ifHCOutOctets"},
+                       {"ifInUcastPkts", "ifHCInUcastPkts"},
+                       {"ifOutUcastPkts", "ifHCOutUcastPkts"},
+                       {"ifInMulticastPkts", "ifHCInMulticastPkts"},
+                       {"ifOutMulticastPkts", "ifHCOutMulticastPkts"},
+                       {"ifInBroadcastPkts", "ifHCInBroadcastPkts"},
+                       {"ifOutBroadcastPkts", "ifHCOutBroadcastPkts"}
+                     ],
+                     name <- [legacy, high_capacity],
+                     into: %{},
+                     do: {name, [high_capacity, legacy]}
+
   @spec default_selected() :: [String.t()]
   def default_selected, do: @default_selected
 
@@ -33,6 +47,10 @@ defmodule ServiceRadar.Inventory.InterfaceMetrics do
   @doc "Whether a selected name is an agent counter rather than an SNMP catalog metric."
   @spec agent_counter?(String.t() | atom()) :: boolean()
   def agent_counter?(name), do: to_string(name) in @agent_counters
+
+  @doc "The IF-MIB names one SNMP interface counter is stored under, the 64-bit name first."
+  @spec counter_names(String.t()) :: [String.t()]
+  def counter_names(name), do: Map.get(@counter_names, name, [name])
 
   @doc "The metric source that owns a chart group, by its stored counter names."
   @spec group_source(map()) :: :sysmon | :snmp

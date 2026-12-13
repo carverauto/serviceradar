@@ -265,7 +265,8 @@ defmodule ServiceRadar.Analytics.StarRocks.MetricConsumersTest do
              "(device_id = 'sr:host-alpha' AND if_index = 7 AND metric_name = 'ifInOctets')"
 
     assert sql =~
-             "ROW_NUMBER() OVER (PARTITION BY device_id, if_index, metric_name ORDER BY `timestamp` DESC)"
+             "ROW_NUMBER() OVER (PARTITION BY gateway_id, agent_id, series_key, " <>
+               "device_id, if_index, metric_name ORDER BY `timestamp` DESC)"
 
     assert sql =~ "sample_rank = 1"
     assert sql =~ "previous_value"

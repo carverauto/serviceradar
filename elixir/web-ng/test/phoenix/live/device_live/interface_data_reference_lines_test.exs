@@ -76,6 +76,36 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceDataReferenceLinesTest do
     end
   end
 
+  test "a percentage threshold draws no line until the link speed is known" do
+    threshold = %{"enabled" => true, "threshold_type" => "percentage", "comparison" => "gt", "value" => 80}
+    thresholds = Map.new(["ifInOctets", "ifHCOutOctets"], &{&1, threshold})
+    favorites = MapSet.new(["ifindex:83"])
+
+    lines = fn speed ->
+      iface = %{
+        "interface_uid" => "ifindex:83",
+        "if_index" => 83,
+        "speed_bps" => speed,
+        "metrics_enabled" => true,
+        "metric_thresholds" => thresholds
+      }
+
+      %{panels: [favorite]} =
+        InterfaceData.load_interface_metrics(HighCapacitySRQL, "node-g", favorites, favorites, [iface], :scope)
+
+      {:ok, [section]} = InterfaceData.load_interface_metric_section(HighCapacitySRQL, "node-g", iface, [iface], :scope)
+
+      for panel <- [favorite, section] do
+        panel.assigns.reference_lines |> Enum.map(&{&1.series, &1.value}) |> Enum.sort()
+      end
+    end
+
+    for speed <- [nil, 0], do: assert(lines.(speed) == [[], []])
+
+    known = [{"ifHCInOctets", 800.0}, {"ifHCOutOctets", 800.0}]
+    assert lines.(8_000) == [known, known]
+  end
+
   defmodule QuerySRQL do
     @moduledoc false
 

@@ -148,3 +148,11 @@ An interface metric selection SHALL change only the interface OIDs of an existin
 - **WHEN** an operator selects interface metrics
 - **THEN** a target without stored credentials is created
 - **AND** it is polled with the profile credential
+
+### Requirement: Interface Threshold Counter Names
+Interface threshold evaluation SHALL read a counter stored under either its 32-bit or its 64-bit IF-MIB name, preferring the 64-bit rate, in both telemetry backends. It SHALL compute each rate within one producer's SNMP series and SHALL keep the configured name on events and rules.
+
+#### Scenario: Only the 64-bit counter is collected
+- **GIVEN** an enabled threshold configured on a 32-bit counter name
+- **WHEN** only the 64-bit counter has samples and its rate breaches the threshold
+- **THEN** an event is created under the configured name

@@ -693,6 +693,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
       when type in ["percentage", :percentage] and is_number(speed) and is_number(value) and speed > 0 ->
         speed * value / 100.0
 
+      {type, _, _} when type in ["percentage", :percentage] ->
+        nil
+
       {_, _, _} ->
         value
     end

@@ -1144,10 +1144,15 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
   attr :selected_metrics, :list, default: []
 
   defp chart_group_modal(assigns) do
-    # Normalize available metrics
+    catalog = Enum.filter(assigns.available_metrics, &is_map/1)
+    stored = if assigns.group, do: assigns.group["metrics"] || [], else: []
+
+    undiscovered =
+      for name <- Enum.uniq(stored) -- Enum.map(catalog, &metric_raw_name/1),
+          do: %{"name" => name, "category" => "not discovered"}
+
     available_metrics =
-      assigns.available_metrics
-      |> Enum.filter(&is_map/1)
+      (catalog ++ undiscovered)
       |> Enum.map(fn m ->
         name = metric_raw_name(m)
         display = metric_display_name(m)

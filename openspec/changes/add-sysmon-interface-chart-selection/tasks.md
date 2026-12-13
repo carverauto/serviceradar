@@ -15,6 +15,7 @@
 - [x] 1.14 Match both numeric OID spellings and compile the one the agent accepts.
 - [x] 1.15 Leave targets without an OID out of the target limit.
 - [x] 1.16 Refuse conflicting definitions of one OID and collapse equivalent ones.
+- [x] 1.17 Evaluate thresholds on the 32-bit or 64-bit counter that has samples.
 
 ## 2. UI
 - [x] 2.1 Use one selection helper for the interface page, device table and favorites.
@@ -23,6 +24,7 @@
 - [x] 2.4 Draw thresholds on 64-bit series everywhere, and reject device table metric changes while settings are unread.
 - [x] 2.5 Mark profiles whose OID templates conflict.
 - [x] 2.6 Keep hidden counters hidden on group edits, and honor disabled thresholds everywhere.
+- [x] 2.7 Keep undiscovered group members on edit, and draw no percentage line without a speed.
 
 ## 3. Verification
 - [x] 3.1 Add synthetic tests for both catalog transitions, groups, favorites, delayed saves and the column shape.
