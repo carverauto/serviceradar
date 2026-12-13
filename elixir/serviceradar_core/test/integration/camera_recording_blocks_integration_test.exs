@@ -2775,10 +2775,15 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
     assert due.(unlimited, nil) == %{}
 
     # A refused delete is offered again after a day.
-    assert {:ok, rows} =
-             ArchiveRetention.due_entries(settings, nil, DateTime.shift(now, hour: 1), 10_000)
-
+    retry_at = DateTime.shift(now, hour: 1)
+    assert {:ok, rows} = ArchiveRetention.due_entries(settings, nil, retry_at, 10_000)
     assert blocked.id in Enum.map(rows, fn {entry, _} -> entry.id end)
+
+    # If that retry is interrupted, the next pass resumes it without another day's wait.
+    assert {:ok, _} = ArchiveRetention.begin(blocked, %{}, retry_at)
+    next_pass = DateTime.shift(retry_at, minute: 5)
+    assert {:ok, resumable} = ArchiveRetention.resumable_entries(next_pass, 10_000)
+    assert blocked.id in Enum.map(resumable, & &1.id)
 
     # The camera's own policy wins over the deployment setting.
     {:ok, policy} =

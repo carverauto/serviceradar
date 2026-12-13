@@ -181,6 +181,8 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJobTest do
     opts = Keyword.put(ctx.opts, :deadline, System.monotonic_time(:millisecond) + 2_000)
 
     assert {:ok, %{status: :ok, deleted: 0, skipped: 1, failed: 0}} = ArchiveRetentionJob.run_pass(opts)
+    assert_received {:held_response, _}
+    assert Enum.any?(events(), &match?({:begin, _, _}, &1))
     refute Enum.any?(events(), &(elem(&1, 0) in [:complete, :failed, :missing]))
   end
 
