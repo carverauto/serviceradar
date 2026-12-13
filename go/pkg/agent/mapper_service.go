@@ -35,6 +35,7 @@ var (
 	errMapperEngineNotRunning  = errors.New("mapper engine not initialized")
 	errMapperUpdateUnsupported = errors.New("mapper UpdateConfig is not supported")
 	errMapperRunUnsupported    = errors.New("mapper run_now not supported")
+	errMapperConfigChanged     = errors.New("mapper configuration changed before the run started, retry the run")
 )
 
 // MapperService wraps the mapper discovery engine for embedded agent use.
@@ -217,16 +218,25 @@ func (s *MapperService) RunScheduledJob(ctx context.Context, jobName string) (st
 	return runner.RunScheduledJob(ctx, jobName)
 }
 
-func (s *MapperService) RunScheduledJobWithSeeds(ctx context.Context, jobName string, seeds []string) (string, error) {
+// RunScheduledJobWithSeeds starts a job with an override seed set. A non-empty
+// configHash names the configuration the seeds were resolved with, and the run
+// is refused when another one is active. The lock is held until the engine has
+// taken its run parameters, so a later configuration cannot alter them.
+func (s *MapperService) RunScheduledJobWithSeeds(
+	ctx context.Context, jobName string, seeds []string, configHash string,
+) (string, error) {
 	s.mu.RLock()
-	engine := s.engine
-	s.mu.RUnlock()
+	defer s.mu.RUnlock()
 
-	if engine == nil {
+	if s.engine == nil {
 		return "", errMapperEngineNotRunning
 	}
 
-	runner, ok := engine.(interface {
+	if configHash != "" && configHash != s.configHash {
+		return "", errMapperConfigChanged
+	}
+
+	runner, ok := s.engine.(interface {
 		RunScheduledJobWithSeeds(context.Context, string, []string) (string, error)
 	})
 	if !ok {

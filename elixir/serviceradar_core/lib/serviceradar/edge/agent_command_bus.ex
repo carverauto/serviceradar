@@ -500,6 +500,7 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
         job_name: job.name
       }
       |> maybe_put(:seeds, seeds)
+      |> maybe_put(:config_hash, Keyword.get(opts, :config_hash))
       |> maybe_put(:trigger_source, Keyword.get(opts, :trigger_source))
 
     opts =
@@ -1214,13 +1215,15 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
   def push_config(partition_id, agent_id)
 
   def push_config(partition_id, agent_id) when is_binary(partition_id) and is_binary(agent_id) do
-    with {:ok, pid, metadata} <- lookup_control_session(agent_id, nil, partition_id) do
-      # Only re-deliver when the config VERSION actually changed. A dependency
-      # write (e.g. a credential-broker grant re-mint that rewrites the assignment
-      # row but is stripped from the version hash) must not restart the agent's
-      # running plugins — an inventory run longer than the write cadence could
-      # never finish. Reuse the same version-aware path the poll uses.
-      deliver_config(agent_id, pid, metadata, agent_known_config_version(agent_id), nil)
+    # Only re-deliver when the config VERSION actually changed. A dependency
+    # write (e.g. a credential-broker grant re-mint that rewrites the assignment
+    # row but is stripped from the version hash) must not restart the agent's
+    # running plugins — an inventory run longer than the write cadence could
+    # never finish. Reuse the same version-aware path the poll uses.
+    with {:ok, pid, metadata} <- lookup_control_session(agent_id, nil, partition_id),
+         {:ok, _config} <-
+           deliver_config(agent_id, pid, metadata, agent_known_config_version(agent_id), nil) do
+      :ok
     end
   rescue
     error ->
@@ -1235,9 +1238,14 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
   It does not consult the acknowledged version: that record can predate a later
   delivery, so it does not show what the collector runs now. The session skips a
   version it has just sent, and the agent does not reapply its current version.
+
+  Returns the hash of the mapper section. The run command carries it, so that the
+  agent can refuse the run once another mapper configuration has replaced this one.
   """
   def push_mapper_config(%{agent_id: agent_id, pid: pid, metadata: metadata}, selection) do
-    deliver_config(agent_id, pid, metadata, "", selection)
+    with {:ok, %{mapper_config_hash: hash}} <-
+           deliver_config(agent_id, pid, metadata, "", selection),
+         do: {:ok, hash}
   rescue
     error ->
       {:error, {:database_error, error}}
@@ -1257,7 +1265,7 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
         response = AgentConfigGenerator.to_proto_response(config)
 
         case call_control_session(agent_id, pid, {:push_config, response}, metadata) do
-          :ok -> :ok
+          :ok -> {:ok, config}
           {:error, reason} -> {:error, reason}
           other -> {:error, other}
         end

@@ -134,6 +134,9 @@ defmodule ServiceRadar.Identity.DeviceLookup do
   # large address batch from being requested as a single page.
   @device_read_batch_size 250
 
+  # Address-holder reads select only a few columns, so they take larger pages.
+  @holder_read_batch_size 1_000
+
   @doc """
   Resolve identity keys to a canonical device record.
 
@@ -326,28 +329,18 @@ defmodule ServiceRadar.Identity.DeviceLookup do
 
   defp read_address_holders([], _partition, _actor), do: {:ok, %{}}
 
+  # The columns hold text. Canonical IPv4 has one spelling, so it can use the
+  # address indexes. Only text with a colon needs parsing to find IPv6 and
+  # IPv4-mapped equivalents.
   defp read_address_holders(addresses, partition, actor) do
-    primaries =
-      Device
-      |> Ash.Query.for_read(:read, %{include_deleted: false})
-      |> Ash.Query.filter(partition == ^partition)
-      |> filter_address(:ip, addresses)
+    {v6, v4} = Enum.split_with(addresses, &String.contains?(&1, ":"))
+    parsed = Enum.join(v6 ++ Enum.map(v4, &("::ffff:" <> &1)), ",")
 
-    aliases =
-      DeviceAliasState
-      |> Ash.Query.filter(alias_type == :ip and state in [:confirmed, :updated])
-      |> Ash.Query.filter(partition == ^partition)
-      |> filter_address(:alias_value, addresses)
-
-    with {:ok, devices} <- read_stream_with_actor(primaries, actor),
-         {:ok, aliases} <- read_with_actor(aliases, actor),
-         {:ok, aliased} <- load_alias_devices(aliases, actor, false) do
-      held =
-        Enum.map(devices, &{&1.ip, &1}) ++
-          Enum.map(aliases, &{&1.alias_value, aliased[&1.device_id]})
-
+    with {:ok, exact} <- read_exact_holders(v4, partition, actor),
+         {:ok, equivalent} <-
+           read_held_addresses(&filter_equivalent(&1, &2, parsed), partition, actor) do
       holders =
-        for {text, %Device{partition: ^partition} = device} <- held,
+        for {text, %Device{partition: ^partition} = device} <- exact ++ equivalent,
             live_canonical_candidate?(device),
             uniq: true,
             do: {canonical_ip(text), device.uid}
@@ -356,22 +349,59 @@ defmodule ServiceRadar.Identity.DeviceLookup do
     end
   end
 
-  # The columns hold text. Canonical IPv4 has one spelling, so only text with a
-  # colon needs parsing to find IPv6 and IPv4-mapped equivalents. The subselects
-  # let PostgreSQL hash a full page of addresses instead of comparing each row
-  # with every one.
-  defp filter_address(query, field, addresses) do
-    {v6, v4} = Enum.split_with(addresses, &String.contains?(&1, ":"))
-    texts = Enum.join(v4, ",")
-    parsed = Enum.join(v6 ++ Enum.map(v4, &("::ffff:" <> &1)), ",")
+  defp read_exact_holders(addresses, partition, actor) do
+    addresses
+    |> Enum.chunk_every(@holder_read_batch_size)
+    |> Enum.reduce_while({:ok, []}, fn chunk, {:ok, held} ->
+      case read_held_addresses(&Ash.Query.filter(&1, ^ref(&2) in ^chunk), partition, actor) do
+        {:ok, more} -> {:cont, {:ok, more ++ held}}
+        error -> {:halt, error}
+      end
+    end)
+  end
 
+  defp read_held_addresses(filter_address, partition, actor) do
+    primaries =
+      holder_devices()
+      |> Ash.Query.filter(partition == ^partition)
+      |> filter_address.(:ip)
+
+    aliases =
+      DeviceAliasState
+      |> Ash.Query.filter(alias_type == :ip and state in [:confirmed, :updated])
+      |> Ash.Query.filter(partition == ^partition)
+      |> Ash.Query.select([:id, :device_id, :alias_value])
+      |> filter_address.(:alias_value)
+
+    with {:ok, devices} <- read_stream_with_actor(primaries, actor, @holder_read_batch_size),
+         {:ok, aliases} <- read_with_actor(aliases, actor),
+         ids = aliases |> Enum.map(& &1.device_id) |> Enum.uniq(),
+         {:ok, aliased} <-
+           holder_devices()
+           |> Ash.Query.filter(uid in ^ids)
+           |> read_stream_with_actor(actor, @holder_read_batch_size) do
+      aliased = Map.new(aliased, &{&1.uid, &1})
+
+      {:ok,
+       Enum.map(devices, &{&1.ip, &1}) ++
+         Enum.map(aliases, &{&1.alias_value, aliased[&1.device_id]})}
+    end
+  end
+
+  defp holder_devices do
+    Device
+    |> Ash.Query.for_read(:read, %{include_deleted: false})
+    |> Ash.Query.select([:uid, :ip, :partition, :metadata, :deleted_at])
+  end
+
+  # The subselect lets PostgreSQL hash the addresses instead of comparing each
+  # row with every one. CASE keeps the cast away from text that is not an address.
+  defp filter_equivalent(query, field, parsed) do
     Ash.Query.filter(
       query,
       fragment(
-        "CASE WHEN ? NOT LIKE '%:%' THEN ? IN (SELECT unnest(string_to_array((?::text), ','))) WHEN pg_input_is_valid(?, 'inet') THEN (?)::inet IN (SELECT unnest(string_to_array((?::text), ','))::inet) ELSE false END",
+        "CASE WHEN ? LIKE '%:%' AND pg_input_is_valid(?, 'inet') THEN (?)::inet IN (SELECT unnest(string_to_array((?::text), ','))::inet) ELSE false END",
         ^ref(field),
-        ^ref(field),
-        ^texts,
         ^ref(field),
         ^ref(field),
         ^parsed
@@ -943,8 +973,8 @@ defmodule ServiceRadar.Identity.DeviceLookup do
   # with its merged-away tombstone -- a candidate list holding only the tombstone.
   # That is how a soft-deleted device came to win canonical selection and absorb
   # live observations while the surviving record went stale.
-  defp read_stream_with_actor(query, actor) do
-    opts = Keyword.put(query_opts(actor), :batch_size, @device_read_batch_size)
+  defp read_stream_with_actor(query, actor, batch_size \\ @device_read_batch_size) do
+    opts = Keyword.put(query_opts(actor), :batch_size, batch_size)
 
     {:ok, query |> Ash.stream!(opts) |> Enum.to_list()}
   rescue

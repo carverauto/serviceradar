@@ -177,7 +177,6 @@ func (e *DiscoveryEngine) collectIPsFromRange(ip net.IP, ipNet *net.IPNet, hostB
 
 			if !seen[ipStr] {
 				targets = append(targets, ipStr)
-				seen[ipStr] = true
 				count++
 			}
 		}
@@ -191,7 +190,6 @@ func (e *DiscoveryEngine) collectIPsFromRange(ip net.IP, ipNet *net.IPNet, hostB
 
 			if !seen[ipStr] {
 				targets = append(targets, ipStr)
-				seen[ipStr] = true
 			}
 		}
 	}
@@ -262,7 +260,6 @@ func (e *DiscoveryEngine) expandSeeds(seeds []string) []string {
 const (
 	// 31 - broadcast
 	defaultBroadCastMask = 31
-	defaultCountCheckMin = 2
 )
 
 // expandCIDR expands a CIDR notation into individual IP addresses
@@ -284,8 +281,12 @@ func (e *DiscoveryEngine) expandCIDR(cidr string, seen map[string]bool) []string
 	targets = e.collectIPsFromRange(ip, ipNet, hostBits, seen)
 
 	// Filter out network and broadcast addresses if needed
-	if ip.To4() != nil && ones < defaultBroadCastMask && len(targets) > defaultCountCheckMin {
+	if ip.To4() != nil && ones < defaultBroadCastMask {
 		targets = filterNetworkAndBroadcast(targets, ip, ipNet)
+	}
+
+	for _, target := range targets {
+		seen[target] = true
 	}
 
 	return targets

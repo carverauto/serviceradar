@@ -26,6 +26,11 @@ The system SHALL let an authorized operator save manual seeds, one SRQL target q
 - **WHEN** an operator without permission to delete seeds edits the query and keeps the manual list
 - **THEN** the edit succeeds and the existing seed rows are retained
 
+#### Scenario: Reorder manual entries
+- **WHEN** an operator reorders, inserts or removes manual entries
+- **THEN** the editor and the collector use the submitted order
+- **AND** a removed entry does not return
+
 #### Scenario: Invalid query
 - **WHEN** a selector fails validation, targets an unsupported entity, names more than one entity or contains a result control forbidden for target queries
 - **THEN** the editor explains the problem and the write is rejected without changing the saved job or seed rows
@@ -60,7 +65,7 @@ The system SHALL use the same scoped resolver for preview, scheduled runs and Ru
 
 #### Scenario: Resolution fails
 - **WHEN** a query page, inventory lookup or command size check fails
-- **OR** the job, its manual seeds or its interval change during resolution
+- **OR** the job, its manual seeds or an execution setting change during resolution
 - **THEN** the run reports an actionable failure without dispatching stale, partial or default targets
 - **AND** later runs and other jobs remain eligible to execute
 
@@ -73,6 +78,10 @@ The system SHALL apply the existing mapper assignment, credentials, discovery ty
 - **THEN** the same per-device credential precedence applies as with an explicit seed
 - **AND** an equivalent spelling of the device address in the manual list does not change that precedence
 - **AND** no query preview or run command exposes credential material
+
+#### Scenario: Address ownership changes
+- **WHEN** a confirmed alias changes for an address that a manual seed spells differently or a query can select
+- **THEN** the affected collectors receive recompiled credentials
 
 #### Scenario: API-only run
 - **WHEN** a query selects devices for a job that does not use SNMP

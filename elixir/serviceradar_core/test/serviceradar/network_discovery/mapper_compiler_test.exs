@@ -1823,7 +1823,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
 
   @tag :integration
   @tag :mapper_seeds
-  test "a selection is refused once the operator's list or interval changes" do
+  test "a selection is refused once the operator's list or an execution setting changes" do
     actor = SystemActor.system(:test)
     suffix = Ash.UUID.generate()
     partition = "example-#{suffix}"
@@ -1854,10 +1854,86 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
     add_seed(job, "192.0.2.22", actor)
     assert {:error, :mapper_job_changed} = compile.(before_seed)
 
-    before_interval = select.(job)
-    assert {:ok, _} = compile.(before_interval)
-    Ash.update!(job, %{interval: "45m"}, action: :update, actor: actor)
-    assert {:error, :mapper_job_changed} = compile.(before_interval)
+    {:ok, secret} = create_mapper_secret("snmp", "Example base #{suffix}", "example", actor)
+
+    for change <- [
+          %{interval: "45m"},
+          %{options: Map.put(job.options, "recursive", "true")},
+          %{discovery_type: :topology},
+          %{concurrency: 3},
+          %{timeout: "20s"},
+          %{retries: 5},
+          %{discovery_mode: :snmp},
+          %{snmp_credential_secret_id: secret.id}
+        ],
+        reduce: job do
+      job ->
+        selection = select.(job)
+        assert {:ok, _} = compile.(selection)
+        changed = Ash.update!(job, change, action: :update, actor: actor)
+        assert {:error, :mapper_job_changed} = compile.(selection)
+        changed
+    end
+  end
+
+  @tag :integration
+  @tag :mapper_seeds
+  test "manual seeds compile in the submitted order and never bring back a removed one" do
+    actor = SystemActor.system(:test)
+    partition = "example-#{Ash.UUID.generate()}"
+    stored = ["192.0.2.31", "192.0.2.32", "192.0.2.33"]
+    job = mapper_job_fixture("Submitted #{partition}", partition, :api, nil, stored, actor)
+
+    submitted = ["192.0.2.33", "192.0.2.39", "192.0.2.31"]
+    options = MapperTargets.put_seed_order(%{"recursive" => "true"}, submitted)
+    Ash.update!(job, %{options: options}, action: :update, actor: actor)
+
+    assert {:ok, config} = MapperCompiler.compile(partition, nil, actor: actor)
+    compiled = compiled_job(config, job.name)
+    assert compiled["seeds"] == ["192.0.2.33", "192.0.2.31", "192.0.2.32"]
+    assert compiled["options"]["recursive"] == "true"
+    refute Map.has_key?(compiled["options"], "seed_order")
+  end
+
+  @tag :integration
+  @tag :mapper_seeds
+  test "an alias invalidates jobs that hold its address by value or select it by query" do
+    actor = SystemActor.system(:test)
+    opts = [actor: actor, return_notifications?: true]
+
+    confirm = fn partition, address ->
+      device = seed_device(partition, "192.0.2.81", actor)
+
+      {:ok, detected, _} =
+        DeviceAliasState.create_detected(
+          %{device_id: device.uid, partition: partition, alias_type: :ip, alias_value: address},
+          opts
+        )
+
+      {:ok, _, notifications} =
+        DeviceAliasState.record_sighting(detected, %{confirm_threshold: 1}, opts)
+
+      notifications
+    end
+
+    cases = [
+      {:snmp, ["2001:db8:5::1"], nil, "2001:0db8:5::1", :miss},
+      {:snmp, ["192.0.2.82"], nil, "::ffff:c000:0252", :miss},
+      {:snmp, [], "in:devices", "192.0.2.85", :miss},
+      {:api, [], "in:devices", "192.0.2.84", {:ok, %{hash: "original"}}}
+    ]
+
+    for {mode, seeds, query, address, expected} <- cases do
+      partition = "example-#{Ash.UUID.generate()}"
+      job = mapper_job_fixture("Alias #{partition}", partition, mode, nil, seeds, actor)
+
+      if query do
+        Ash.update!(job, %{options: %{"seed_query" => query}}, action: :update, actor: actor)
+      end
+
+      on_exit(fn -> ConfigCache.invalidate_key(:mapper, partition, nil) end)
+      assert_mapper_cache_effect(partition, confirm.(partition, address), expected)
+    end
   end
 
   @tag :integration

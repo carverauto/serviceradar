@@ -135,8 +135,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.MapperForms do
     })
   end
 
-  def seeds_to_text(seeds) do
-    %{seeds: seeds} |> MapperTargets.manual_seeds() |> Enum.join("\n")
+  def seeds_to_text(job) do
+    job |> MapperTargets.manual_seeds() |> Enum.join("\n")
   end
 
   def parse_seeds_text(text) do

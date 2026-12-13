@@ -128,6 +128,7 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
 
   @type agent_config :: %{
           optional(:mapper_jobs_count) => non_neg_integer(),
+          optional(:mapper_config_hash) => String.t() | nil,
           optional(:config_json) => String.t(),
           optional(atom()) => term(),
           config_version: String.t(),
@@ -3089,6 +3090,7 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
       plugins: plugin_assignments,
       plugin_engine_limits: plugin_engine_limits,
       mapper_jobs_count: mapper_scheduled_job_count(mapper_config),
+      mapper_config_hash: mapper_config["config_hash"],
       config_json_payload: full_payload,
       sysmon_config: build_sysmon_proto_config(sysmon_config),
       snmp_config: build_snmp_proto_config(snmp_config),

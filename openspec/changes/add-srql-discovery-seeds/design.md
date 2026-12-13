@@ -11,7 +11,9 @@ enabled job that has no manual IP address or network, because the collector
 rejects its whole configuration when an enabled job has no seeds. Apply the
 same check and the interval check when a paused job without a selector is
 enabled again. Show only validation messages when a save fails. Reconcile
-manual seeds by value so that an unchanged entry keeps its row. Never replace the operator's list with the results of a
+manual seeds by value so that an unchanged entry keeps its row. Seed rows carry
+no position, so keep the submitted order in the reserved `seed_order` option and
+strip it before the options reach an agent. It only orders existing rows. Never replace the operator's list with the results of a
 preview or a run. Validate the editor submission before changing existing
 seeds or controller bindings.
 
@@ -27,7 +29,7 @@ substitute a gateway address, an agent source address or an arbitrary alias.
 
 Check device partition, lifecycle, usable primary address and unambiguous
 ownership. Exclude superseded agents, missing links and ineligible devices
-with a reason. Deduplicate literal IPs by parsed address, preserve manual
+with a reason. Check ownership once for the whole selection. Deduplicate literal IPs by parsed address, preserve manual
 entry order and existing CIDR and hostname semantics, and order additional
 addresses deterministically. Preview counts refer to seed entries before
 CIDR expansion or recursive discovery. Show a bounded sample with matched,
@@ -61,14 +63,25 @@ addresses, including device overrides. Key them by the collector's spelling of
 the address. Compare stored addresses by value when checking ownership of a
 selected address, and exclude an address held by more than one device.
 Controller bindings keep their exact text lookup. An API-only run adds no SNMP
-credentials for its selected devices. Before the configuration is refreshed, recheck the job, its
-selector, its interval and its manual seeds. Sweep promotion already supplies
+credentials for its selected devices. Before the configuration is refreshed,
+recheck the job, its selector, its manual seeds and every setting that affects
+execution. Sweep promotion already supplies
 an explicit override and must continue to run only its promoted addresses.
 
 Push the resolved configuration to one authenticated control session and send
 the command to that same session. Refuse the run if the session changed. Do not
 skip the push because of a stored acknowledgement, which can predate a later
 delivery. The session drops a version it has just sent.
+
+Pair the two messages with the mapper section's `config_hash`, which the
+collector already tracks. The command names the hash of the configuration its
+seeds were resolved with. The collector starts the run in stream order and
+refuses it when another mapper configuration is active. Core sends one
+configuration and command pair per collector at a time. A command without a
+hash, such as a manual run or a sweep promotion, is not checked.
+
+A confirmed alias can change who owns a seed. Match it to manual seeds by
+address value, and treat every SNMP job with a query as affected.
 
 ### Refresh target credentials without restarting schedules
 

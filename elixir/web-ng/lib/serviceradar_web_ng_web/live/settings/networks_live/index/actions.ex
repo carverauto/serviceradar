@@ -168,7 +168,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.Actions do
           mapper_snmp_credential_options(scope, job.snmp_credential_secret_id)
         )
         |> assign(:mapper_seed_preview, nil)
-        |> assign(:mapper_seeds_text, seeds_to_text(job.seeds || []))
+        |> assign(:mapper_seeds_text, seeds_to_text(job))
         |> assign(
           :mapper_unifi_credential_options,
           mapper_unifi_credential_options(scope, unifi_form.params["credential_secret_id"])

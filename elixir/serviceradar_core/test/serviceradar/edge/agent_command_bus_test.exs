@@ -19,6 +19,7 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
   alias ServiceRadar.Infrastructure.Agent
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.NetworkDiscovery.MapperJob
+  alias ServiceRadar.NetworkDiscovery.MapperRun
   alias ServiceRadar.NetworkDiscovery.MapperScheduleWorker
   alias ServiceRadar.NetworkDiscovery.MapperSeed
   alias ServiceRadar.ProcessRegistry
@@ -327,6 +328,9 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
     assert Jason.decode!(command.payload_json)["seeds"] == [manual, device.ip]
     refute command.payload_json =~ query
     refute command.payload_json =~ "credentials"
+    config_hash = Jason.decode!(response.config_json)["mapper"]["config_hash"]
+    assert is_binary(config_hash)
+    assert Jason.decode!(command.payload_json)["config_hash"] == config_hash
 
     # The stored acknowledgement may be older than what the collector runs now.
     :ok =
@@ -346,6 +350,80 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
     refute_received {:send_command, :second, _, _}
     refute_received {:send_command, :first, _, _}
     assert is_nil(Ash.get!(MapperJob, job.id, actor: actor).last_run_status)
+  end
+
+  @tag :mapper_seeds
+  test "a run waits for the collector's current dispatch before it replaces the configuration", %{
+    agent_id: collector,
+    actor: actor
+  } do
+    partition = "example-#{Ash.UUID.generate()}"
+
+    Ash.create!(
+      Agent,
+      %{
+        uid: collector,
+        name: "Example collector",
+        host: "192.0.2.201",
+        port: 50_051,
+        metadata: %{"partition_id" => partition}
+      },
+      action: :register_connected,
+      actor: actor
+    )
+
+    job =
+      Ash.create!(
+        MapperJob,
+        %{
+          name: "Example queue #{partition}",
+          partition: partition,
+          discovery_mode: :api,
+          options: %{"seed_query" => ~s(in:devices hostname:"unused-#{partition}.example.com")}
+        },
+        action: :create,
+        actor: actor
+      )
+
+    Ash.create!(MapperSeed, %{mapper_job_id: job.id, seed: "192.0.2.86"},
+      action: :create,
+      actor: actor
+    )
+
+    metadata = %{partition_id: partition, capabilities: ["mapper"]}
+    start_control_session(collector, self(), metadata)
+    test_pid = self()
+    lock = {MapperRun, partition, collector}
+
+    holder =
+      spawn_link(fn ->
+        :global.trans({lock, self()}, fn ->
+          send(test_pid, :held)
+
+          receive do
+            :release -> send(test_pid, :released)
+          end
+        end)
+      end)
+
+    assert_receive :held, 2_000
+    run = Task.async(fn -> MapperRun.dispatch(job, actor: actor) end)
+    refute_receive {:push_config, _}, 300
+    send(holder, :release)
+    assert {:ok, _} = Task.await(run, 30_000)
+
+    {:messages, messages} = Process.info(self(), :messages)
+
+    assert [:released, {:push_config, response}, {:send_command, command, _}] =
+             Enum.filter(messages, fn
+               :released -> true
+               {:push_config, _} -> true
+               {:send_command, _, _} -> true
+               _ -> false
+             end)
+
+    assert Jason.decode!(command.payload_json)["config_hash"] ==
+             Jason.decode!(response.config_json)["mapper"]["config_hash"]
   end
 
   @tag :mapper_seeds

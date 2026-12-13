@@ -9,6 +9,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
   @behaviour ServiceRadar.AgentConfig.Compiler
 
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.AgentConfig.Compiler
   alias ServiceRadar.AgentConfig.Compilers.SNMPCompiler
   alias ServiceRadar.Ash.Page
   alias ServiceRadar.Credentials.NetworkCredentialRule
@@ -95,7 +96,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
         "unifi_apis" => unifi_controllers
       }
 
-      {:ok, config}
+      {:ok, Map.put(config, "config_hash", Compiler.content_hash(config))}
     end
   rescue
     e ->
@@ -372,7 +373,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
     unifi_api_names = unifi_controllers |> Enum.map(& &1.name) |> Enum.reject(&nil_or_blank?/1)
     unifi_api_urls = unifi_controllers |> Enum.map(& &1.base_url) |> Enum.reject(&nil_or_blank?/1)
 
-    options = Map.drop(job.options || %{}, ["seed_query", :seed_query])
+    options = MapperTargets.collector_options(job)
 
     options =
       options
@@ -498,48 +499,49 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
     selection = opts[:mapper_selection]
 
     if is_nil(selection) or Enum.any?(jobs, &MapperTargets.current?(&1, selection)) do
-      targets = Enum.map(jobs, &job_targets(&1, selection, actor, opts))
+      selections =
+        jobs
+        |> Enum.filter(&(snmp_job?(&1) and MapperTargets.dynamic?(&1)))
+        |> Enum.uniq_by(&MapperTargets.query/1)
+        |> Enum.flat_map(&job_selection(&1, selection, actor, opts))
 
       {:ok,
        %{
-         seeds: Enum.flat_map(targets, & &1.seeds),
-         devices: Enum.flat_map(targets, & &1.devices)
+         seeds:
+           Enum.flat_map(jobs, &MapperTargets.manual_seeds/1) ++
+             Enum.flat_map(selections, & &1.seeds),
+         devices: Enum.flat_map(selections, & &1.devices)
        }}
     else
       {:error, :mapper_job_changed}
     end
   end
 
-  defp job_targets(%{discovery_mode: mode} = job, _selection, _actor, _opts)
-       when mode not in [:snmp, :snmp_api],
-       do: %{seeds: MapperTargets.manual_seeds(job), devices: []}
+  defp snmp_job?(job), do: job.discovery_mode in [:snmp, :snmp_api]
 
-  defp job_targets(%{id: id}, %{job: %{id: id}} = selection, _actor, _opts), do: selection
+  defp job_selection(job, selection, actor, opts) do
+    query = MapperTargets.query(job)
 
-  defp job_targets(job, _selection, actor, opts) do
-    manual = MapperTargets.manual_seeds(job)
-    manual_only = %{seeds: manual, devices: []}
-
-    if MapperTargets.dynamic?(job) do
+    if selection && selection.job.query == query do
+      [selection]
+    else
       query_opts = opts |> Keyword.take([:runner]) |> Keyword.put(:actor, actor)
 
-      case MapperTargets.resolve(MapperTargets.query(job), manual, job.partition, query_opts) do
-        {:ok, selection} ->
-          selection
+      case MapperTargets.resolve(query, [], job.partition, query_opts) do
+        {:ok, resolved} ->
+          [resolved]
 
         {:error, _} ->
           # A broken selector must not take down manual jobs on this agent.
           # No timer can start this job, and a run must resolve it afresh.
           Logger.warning("MapperCompiler: seed query unavailable for job #{job.id}")
-          manual_only
+          []
       end
-    else
-      manual_only
     end
   end
 
   defp target_specific_credentials(jobs, targets, partition, agent_id, actor) do
-    if snmp_discovery_jobs?(jobs) do
+    if Enum.any?(jobs, &snmp_job?/1) do
       target_credentials(targets, partition, agent_id, actor)
     else
       {:ok, %{}}
@@ -726,8 +728,6 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
         Map.put(targets, ip, :suppressed)
     end
   end
-
-  defp snmp_discovery_jobs?(jobs), do: Enum.any?(jobs, &(&1.discovery_mode in [:snmp, :snmp_api]))
 
   defp proxmox_candidate_probe_enabled?(partition, agent_id, actor) do
     partition

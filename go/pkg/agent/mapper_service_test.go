@@ -8,6 +8,7 @@ import (
 
 	"github.com/carverauto/serviceradar/go/pkg/logger"
 	"github.com/carverauto/serviceradar/go/pkg/mapper"
+	"github.com/carverauto/serviceradar/proto"
 )
 
 const networkOpsContact = "Network Operations"
@@ -299,5 +300,84 @@ func TestMapperServiceRecoversAfterRejectedConfig(t *testing.T) {
 	}
 	if _, err := service.RunScheduledJob(t.Context(), "manual"); err != nil {
 		t.Fatalf("the service did not recover: %v", err)
+	}
+}
+
+func mapperGatewayConfig(t *testing.T, hash, community string) []byte {
+	t.Helper()
+
+	return []byte(fmt.Sprintf(`{"mapper":{"workers":1,"config_hash":%q,"scheduled_jobs":[
+		{"name":"query","enabled":false,"interval":"1h","type":"basic","discovery_mode":"api","seeds":[],
+			"credentials":{"target_specific":{"192.0.2.62":{"version":"v2c","community":%q}}}},
+		{"name":"manual","enabled":false,"interval":"1h","type":"basic","discovery_mode":"api","seeds":["192.0.2.61"]}
+	]}}`, hash, community))
+}
+
+func TestMapperCommandRunsOnlyWithItsConfiguration(t *testing.T) {
+	stream := &fakeControlStreamClient{}
+	sender := newControlStreamSender(stream)
+	loop := &PushLoop{
+		logger: logger.NewTestLogger(),
+		server: &Server{config: &ServerConfig{AgentID: "agent-example"}},
+	}
+	t.Cleanup(func() {
+		if loop.server.mapperService != nil {
+			_ = loop.server.mapperService.Stop(context.Background())
+		}
+	})
+
+	run := func(id, payload string) *proto.CommandResult {
+		t.Helper()
+		loop.handleCommand(t.Context(), &proto.CommandRequest{
+			CommandId: id, CommandType: commandTypeMapperRun, PayloadJson: []byte(payload),
+		}, sender)
+
+		return waitForCommandResult(t, stream, id)
+	}
+	const first = `{"job_name":"query","seeds":["192.0.2.62"],"config_hash":"first"}`
+
+	loop.applyMapperConfig(mapperGatewayConfig(t, "first", "example-one"))
+	if result := run("paired", first); !result.GetSuccess() {
+		t.Fatalf("paired run was refused: %s", result.GetMessage())
+	}
+
+	loop.applyMapperConfig(mapperGatewayConfig(t, "second", "example-two"))
+	if result := run("overtaken", first); result.GetSuccess() || result.GetMessage() != errMapperConfigChanged.Error() {
+		t.Fatalf("a run started with another configuration: %v", result)
+	}
+
+	for id, payload := range map[string]string{
+		"current":  `{"job_name":"query","seeds":["192.0.2.62"],"config_hash":"second"}`,
+		"unpinned": `{"job_name":"query","seeds":["192.0.2.62"]}`,
+		"manual":   `{"job_name":"manual"}`,
+	} {
+		if result := run(id, payload); !result.GetSuccess() {
+			t.Fatalf("%s run was refused: %s", id, result.GetMessage())
+		}
+	}
+}
+
+func TestMapperCommandStartsBeforeTheNextStreamMessage(t *testing.T) {
+	stream := &fakeControlStreamClient{}
+	sender := newControlStreamSender(stream)
+	loop := &PushLoop{
+		logger: logger.NewTestLogger(),
+		server: &Server{config: &ServerConfig{AgentID: "agent-example"}},
+	}
+	t.Cleanup(func() { _ = loop.server.mapperService.Stop(context.Background()) })
+
+	for i := range 20 {
+		hash := fmt.Sprintf("hash-%d", i)
+		loop.applyMapperConfig(mapperGatewayConfig(t, hash, "example-"+hash))
+		loop.handleCommand(t.Context(), &proto.CommandRequest{
+			CommandId: hash, CommandType: commandTypeMapperRun,
+			PayloadJson: []byte(fmt.Sprintf(`{"job_name":"query","seeds":["192.0.2.62"],"config_hash":%q}`, hash)),
+		}, sender)
+	}
+
+	for i := range 20 {
+		if result := waitForCommandResult(t, stream, fmt.Sprintf("hash-%d", i)); !result.GetSuccess() {
+			t.Fatalf("run %d was overtaken by a later configuration: %s", i, result.GetMessage())
+		}
 	}
 }

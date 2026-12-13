@@ -6,6 +6,8 @@ defmodule ServiceRadar.NetworkDiscovery.MapperRun do
 
   @no_matches "No eligible seed targets. Check the query, host links and partition or add manual seeds."
   @config_error "Could not refresh the mapper configuration. Check the collector and credentials, then retry."
+  @busy_error "Another discovery run is starting on this collector. Retry in a moment."
+  @lock_retries 10
   @dispatch_error "Could not start discovery. Check the collector connection and retry."
 
   def dispatch(job, opts) do
@@ -29,15 +31,32 @@ defmodule ServiceRadar.NetworkDiscovery.MapperRun do
 
   defp dispatch_selection(job, opts) do
     with {:ok, selection} <- resolve(job, opts),
-         {:ok, session} <- collector(job),
-         :ok <- refresh(session, selection) do
+         {:ok, session} <- collector(job) do
+      serialize(session, fn -> start(job, session, selection, opts) end)
+    end
+  end
+
+  defp start(job, session, selection, opts) do
+    with {:ok, config_hash} <- refresh(session, selection) do
       AgentCommandBus.run_mapper_job(
         %{job | agent_id: session.agent_id},
         Keyword.merge(opts,
           seeds: selection.seeds,
+          config_hash: config_hash,
           required_control_session_pid: session.pid
         )
       )
+    end
+  end
+
+  # A collector holds one mapper configuration. Another run must not replace it
+  # between this run's configuration and its command.
+  defp serialize(session, fun) do
+    lock = {{__MODULE__, session.partition_id, session.agent_id}, self()}
+
+    case :global.trans(lock, fun, [node() | Node.list()], @lock_retries) do
+      :aborted -> {:error, {:seed_selection, @busy_error}}
+      result -> result
     end
   end
 
@@ -63,7 +82,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperRun do
 
   defp refresh(session, selection) do
     case AgentCommandBus.push_mapper_config(session, selection) do
-      :ok -> :ok
+      {:ok, _hash} = ok -> ok
       {:error, _} -> {:error, {:seed_selection, @config_error}}
     end
   end

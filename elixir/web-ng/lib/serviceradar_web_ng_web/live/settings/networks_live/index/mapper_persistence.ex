@@ -17,7 +17,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.MapperPersistence do
 
     with {:ok, options} <- MapperTargets.put_query(options, query),
          :ok <- validate_unifi_credential(job, unifi_params, scope) do
-      params = Map.put(attrs, "options", options)
+      params = Map.put(attrs, "options", MapperTargets.put_seed_order(options, seeds))
 
       # Publish the config change only when the job, seeds and controller
       # bindings can be read together. A failed edit keeps the prior inputs.

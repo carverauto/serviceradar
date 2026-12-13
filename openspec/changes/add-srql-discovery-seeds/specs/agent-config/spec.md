@@ -24,6 +24,15 @@ Core SHALL schedule query-driven mapper jobs once per interval and deliver the r
 - **WHEN** the control session that received the resolved configuration is replaced before the command is sent
 - **THEN** the command is refused and no other session receives it
 
+#### Scenario: Configuration changes during dispatch
+- **WHEN** another mapper configuration becomes active on the collector before the run command is handled
+- **THEN** the collector refuses the run and reports that the configuration changed
+- **AND** a command that names no configuration still runs
+
+#### Scenario: Overlapping runs on one collector
+- **WHEN** two query jobs are dispatched to the same collector at the same time
+- **THEN** each run starts with the configuration that was resolved for it
+
 #### Scenario: Run that was not dispatched
 - **WHEN** a scheduled run ends without sending a command
 - **THEN** the job shows the error and its last run time stays unchanged

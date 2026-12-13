@@ -1217,7 +1217,10 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLiveTest do
 
     edit |> form("#mapper-job-form", input) |> render_submit()
     saved = Ash.get!(MapperJob, job.id, scope: scope, load: [:seeds])
-    assert saved.options == %{"recursive" => "true", "seed_query" => input["mapper_job"]["seed_query"]}
+
+    assert Map.take(saved.options, ["recursive", "seed_query"]) ==
+             Map.put(job.options, "seed_query", input["mapper_job"]["seed_query"])
+
     assert Enum.sort(Enum.map(saved.seeds, & &1.seed)) == ["192.0.2.46", "2001:db8::9"]
     {:ok, list, _} = live(conn, ~p"/settings/networks/discovery")
     assert has_element?(list, "#mapper-job-#{job.id}-source", "Manual + SRQL")
@@ -1225,7 +1228,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLiveTest do
     assert has_element?(edit, "textarea[name='mapper_job[seed_query]']", "in:agents status:connected")
     edit |> form("#mapper-job-form", %{"mapper_job" => %{"seed_query" => ""}}) |> render_submit()
     cleared = Ash.get!(MapperJob, job.id, scope: scope, load: [:seeds])
-    assert cleared.options == job.options
+    refute Map.has_key?(cleared.options, "seed_query")
+    assert cleared.options["recursive"] == "true"
     assert Enum.sort(Enum.map(cleared.seeds, & &1.seed)) == ["192.0.2.46", "2001:db8::9"]
   end
 
@@ -1263,6 +1267,32 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLiveTest do
     restored = stored.()
     refute Map.has_key?(restored.options, "seed_query")
     assert Enum.map(restored.seeds, & &1.seed) == ["198.51.100.8"]
+  end
+
+  @tag :mapper_seeds
+  test "the editor keeps the submitted seed order across reorder, insert and removal", %{conn: conn, scope: scope} do
+    {:ok, job} = Ash.create(MapperJob, %{name: "Example order #{Ash.UUID.generate()}"}, action: :create, scope: scope)
+    stored = fn -> Ash.get!(MapperJob, job.id, scope: scope, load: [:seeds]) end
+    ids = fn -> Map.new(stored.().seeds, &{&1.seed, &1.id}) end
+
+    submit = fn seeds ->
+      {:ok, edit, _} = live(conn, ~p"/settings/networks/discovery/#{job.id}/edit")
+      edit |> form("#mapper-job-form", %{"seeds" => Enum.join(seeds, "\n")}) |> render_submit()
+      ServiceRadar.NetworkDiscovery.MapperTargets.manual_seeds(stored.())
+    end
+
+    [a, b, c] = ["192.0.2.53", "192.0.2.54", "192.0.2.55"]
+    assert submit.([a, b]) == [a, b]
+    original = ids.()
+    assert submit.([b, a]) == [b, a]
+    assert ids.() == original
+    assert submit.([c, b, a]) == [c, b, a]
+    assert Map.take(ids.(), [a, b]) == original
+    assert submit.([c, a]) == [c, a]
+
+    {:ok, _, html} = live(conn, ~p"/settings/networks/discovery/#{job.id}/edit")
+    assert html =~ ~r/192\.0\.2\.55\s+192\.0\.2\.53/
+    refute html =~ b
   end
 
   @tag :mapper_seeds

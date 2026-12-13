@@ -20,6 +20,20 @@ defmodule ServiceRadar.NetworkDiscovery.MapperTargets do
 
   require Ash.Query
 
+  @run_fields [
+    :id,
+    :name,
+    :agent_id,
+    :partition,
+    :interval,
+    :discovery_mode,
+    :discovery_type,
+    :concurrency,
+    :timeout,
+    :retries,
+    :options,
+    :snmp_credential_secret_id
+  ]
   @max_seed_bytes 1_000_000
   @max_go_duration_seconds 9_223_372_036
   @too_large "The seed list exceeds the command size limit. Narrow the SRQL filters or split this job."
@@ -27,11 +41,13 @@ defmodule ServiceRadar.NetworkDiscovery.MapperTargets do
   @lookup_error "Could not verify all selected devices. Check inventory access and retry."
   @unsupported "Use one in:devices or in:agents query to select discovery targets."
 
-  def query(%{options: options}) when is_map(options) do
-    Map.get(options, "seed_query", options[:seed_query])
+  def query(job), do: option(job, :seed_query)
+
+  defp option(%{options: options}, key) when is_map(options) do
+    Map.get(options, Atom.to_string(key), options[key])
   end
 
-  def query(_), do: nil
+  defp option(_, _), do: nil
 
   def dynamic?(job) do
     case query(job) do
@@ -48,15 +64,43 @@ defmodule ServiceRadar.NetworkDiscovery.MapperTargets do
 
   defp snapshot(job) do
     job
-    |> Map.take([:id, :name, :agent_id, :partition, :interval])
+    |> Map.take(@run_fields)
     |> Map.merge(%{query: query(job), manual: manual_seeds(job)})
   end
 
-  @doc "The operator's entries from a job with loaded seeds, oldest first."
-  def manual_seeds(%{seeds: seeds}) when is_list(seeds) do
+  @doc """
+  The operator's entries from a job with loaded seeds, in the submitted order.
+  Entries saved without an order follow, oldest first.
+  """
+  def manual_seeds(%{seeds: seeds} = job) when is_list(seeds) do
+    positions = job |> option(:seed_order) |> seed_positions()
+
     seeds
-    |> Enum.sort_by(&{DateTime.to_unix(&1.inserted_at, :microsecond), &1.id})
+    |> Enum.sort_by(fn seed ->
+      position = Map.get(positions, seed.seed, map_size(positions))
+      {position, DateTime.to_unix(seed.inserted_at, :microsecond), seed.id}
+    end)
     |> Enum.map(& &1.seed)
+  end
+
+  defp seed_positions(order) when is_binary(order) do
+    order |> String.split("\n") |> Enum.uniq() |> Enum.with_index() |> Map.new()
+  end
+
+  defp seed_positions(_), do: %{}
+
+  @doc "Record the submitted order next to the seed rows, which carry none."
+  def put_seed_order(options, seeds) do
+    options = Map.drop(options, ["seed_order", :seed_order])
+
+    if match?([_, _ | _], seeds),
+      do: Map.put(options, "seed_order", Enum.join(seeds, "\n")),
+      else: options
+  end
+
+  @doc "The job options meant for the collector, without the ones core evaluates."
+  def collector_options(job) do
+    Map.drop(job.options || %{}, ["seed_query", :seed_query, "seed_order", :seed_order])
   end
 
   @doc "Whether the collector can start from this entry. It does not resolve hostnames."
@@ -172,11 +216,30 @@ defmodule ServiceRadar.NetworkDiscovery.MapperTargets do
            Keyword.take(opts, [:runner])
          ) do
       {:ok, {:error, _} = error} -> error
-      {:ok, selection} -> {:ok, selection}
+      {:ok, selection} -> exclude_shared_addresses(selection, partition, actor)
       {:error, _} -> {:error, @query_error}
     end
   rescue
     _ -> {:error, @query_error}
+  end
+
+  defp exclude_shared_addresses(selection, partition, actor) do
+    ips = for {_, {_, ip, _}} <- selection.addresses, is_binary(ip), do: ip
+
+    case DeviceLookup.batch_unambiguous_holders(ips, partition, actor) do
+      {:ok, holders} ->
+        addresses =
+          Map.new(selection.addresses, fn {key, {uid, ip, count}} ->
+            if is_binary(ip) and holders[ip] == uid,
+              do: {key, {uid, ip, count}},
+              else: {key, {:ambiguous, nil, count}}
+          end)
+
+        {:ok, %{selection | addresses: addresses}}
+
+      {:error, _} ->
+        {:error, @lookup_error}
+    end
   end
 
   defp empty, do: %{matched: 0, skipped: %{}, addresses: %{}, duplicates: 0, bytes: 0}
@@ -184,22 +247,13 @@ defmodule ServiceRadar.NetworkDiscovery.MapperTargets do
   defp collect_page(rows, entity, partition, actor, acc) do
     ids = Enum.map(rows, & &1["uid"])
     links = links(entity, ids, actor)
-    devices = devices(links, actor)
-    ips = for {_, %{ip: ip, partition: ^partition}} <- devices, usable?(ip), do: ip
+    page = %{devices: devices(links, actor), partition: partition}
+    acc = %{acc | matched: acc.matched + length(rows)}
+    updated = Enum.reduce(links, acc, &add_link(&1, page, &2))
 
-    case DeviceLookup.batch_unambiguous_holders(ips, partition, actor) do
-      {:ok, holders} ->
-        page = %{devices: devices, holders: holders, partition: partition}
-        acc = %{acc | matched: acc.matched + length(rows)}
-        updated = Enum.reduce(links, acc, &add_link(&1, page, &2))
-
-        if updated.bytes > @max_seed_bytes,
-          do: {:halt, {:error, @too_large}},
-          else: {:cont, updated}
-
-      {:error, _} ->
-        {:halt, {:error, @lookup_error}}
-    end
+    if updated.bytes > @max_seed_bytes,
+      do: {:halt, {:error, @too_large}},
+      else: {:cont, updated}
   rescue
     _ -> {:halt, {:error, @lookup_error}}
   end
@@ -245,15 +299,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperTargets do
     case page.devices[uid] do
       nil -> skip(acc, :missing_device)
       %{partition: partition} when partition != page.partition -> skip(acc, :other_partition)
-      %{ip: ip} -> add_address(ip, uid, page.holders, acc)
-    end
-  end
-
-  defp add_address(ip, uid, holders, acc) do
-    cond do
-      not usable?(ip) -> skip(acc, :unusable_ip)
-      holders[ip] != uid -> skip(acc, :ambiguous_ip)
-      true -> remember(acc, ip, uid)
+      %{ip: ip} -> if usable?(ip), do: remember(acc, ip, uid), else: skip(acc, :unusable_ip)
     end
   end
 
