@@ -93,6 +93,9 @@ fn cable_ends(row: &RelationRow) -> [CableEnd<'_>; 2] {
 #[derive(Default)]
 struct Forwarding<'a> {
     cables: HashMap<Pair<'a>, Option<usize>>,
+    /// Device and peer of each cable end stored without an index. Only these
+    /// ends let a learned report claim a port.
+    unplaced: HashSet<Pair<'a>>,
     reports: HashMap<Pair<'a>, Option<(i32, Option<u64>)>>,
     learned: HashMap<Pair<'a>, Option<i32>>,
     occupants: HashMap<SwitchPort<'a>, Option<&'a str>>,
@@ -111,6 +114,9 @@ impl<'a> Forwarding<'a> {
             for (device, index, label, peer) in cable_ends(row) {
                 let named = label.and_then(|label| inventory.named_port(device, label));
                 let contradictory = inventory.contradicts(device, index, label);
+                if index.is_none() {
+                    table.unplaced.insert((device, peer));
+                }
                 for port in index.into_iter().chain(named) {
                     record(&mut table.neighbors, (device, port), peer);
                     if contradictory {
@@ -134,12 +140,13 @@ impl<'a> Forwarding<'a> {
             let contradictory = cable_ends(row)
                 .into_iter()
                 .any(|(device, index, label, _)| inventory.contradicts(device, index, label));
-            // Trunks can learn many downstream stations. Only an existing
-            // physical neighbor competes for the cable on this port.
+            // Trunks can learn many downstream stations. Only a physical
+            // neighbor whose cable has no known port here competes for this one.
+            let unplaced = table.unplaced.contains(&(a, b));
             let cabled = table.cables.contains_key(&device_pair(a, b));
             for port in std::iter::once(index).chain(named) {
                 record(&mut table.occupants, (a, port), b);
-                if cabled {
+                if unplaced {
                     record(&mut table.neighbors, (a, port), b);
                 }
             }
@@ -420,6 +427,9 @@ impl Bindings {
         let claims: Vec<_> = table
             .neighbors
             .iter()
+            .filter(|(&(device, _), peer)| {
+                peer.is_none_or(|peer| table.unplaced.contains(&(device, peer)))
+            })
             .map(|(&(device, port), peer)| (device.to_owned(), port, peer.map(str::to_owned)))
             .collect();
         let mut conflicts = HashSet::new();
@@ -448,11 +458,10 @@ impl Bindings {
             .collect();
         let mut unbound: HashMap<String, HashSet<i32>> = HashMap::new();
         for (device, port, peer) in claims {
-            let open = peer.as_deref().is_none_or(|peer| {
-                ends.contains(&(device.as_str(), peer, None))
-                    && !ends.contains(&(device.as_str(), peer, Some(port)))
-            });
-            if open {
+            let bound = peer
+                .as_deref()
+                .is_some_and(|peer| ends.contains(&(device.as_str(), peer, Some(port))));
+            if !bound {
                 unbound.entry(device).or_default().insert(port);
             }
         }

@@ -43,8 +43,11 @@ parallel cables it describes.
 A cable that cannot be bound still claims the ports learned for it, and a port
 with two neighbors stays claimed after both cables are rejected. No attachment,
 tunnel or WAN link is measured on such a port, and the learned report is never
-measured itself. A learned port makes no such claim when every cable of the
-pair already has an index on that device, since the report can come from transit.
+measured itself. Only a cable end stored without an index accepts a learned port.
+That is decided per device before binding, so an address that later supplies
+another index does not release the learned port. When every cable of the pair
+already has an index on the reporting device, the report is transit and claims
+nothing there. It can still leave a cable unmeasured whose other end lacks an index.
 
 The graph writer includes the port index in the key of an indexed learned
 report, beside any name, because names can repeat across ports. Reports of one

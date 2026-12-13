@@ -3981,16 +3981,9 @@ fn a_learned_port_claim_survives_the_cable_it_cannot_bind() {
         "02:00:00:00:94:45",
         "02:00:00:00:94:46",
     ];
-    let cable = |id, from, to| {
-        view_edge(
-            "CANONICAL_TOPOLOGY",
-            id,
-            (from, 0, ""),
-            (to, 0, ""),
-            "direct-physical",
-            true,
-        )
-    };
+    let indexed =
+        |id, from, to| view_edge("CANONICAL_TOPOLOGY", id, from, to, "direct-physical", true);
+    let cable = |id, from, to| indexed(id, (from, 0, ""), (to, 0, ""));
     let cables = || vec![cable("one", a, b), cable("two", b, c)];
     let seen =
         |id, from, index, to, address| learned_edge("INFERRED_TO", id, from, index, to, address);
@@ -4038,7 +4031,7 @@ fn a_learned_port_claim_survives_the_cable_it_cannot_bind() {
                 ports[usize::from(wan_port != 27)] = ends[0];
             } else if id == "access" {
                 ports[usize::from(wan_port == 27)] = ends[1];
-            } else {
+            } else if ["one", "two"].contains(&id.as_str()) {
                 assert_eq!(ends, [false; 2], "{id}");
             }
         }
@@ -4063,6 +4056,30 @@ fn a_learned_port_claim_survives_the_cable_it_cannot_bind() {
             let mut edges = cables();
             edges.push(seen("station", b, 27, leaf, "02:00:00:00:94:77"));
             assert_eq!(build(edges, wan_port, reversed), [true; 2]);
+
+            // The address places the cable on 28 while the report says 27.
+            for flip in [false, true] {
+                let mut ends = [(a, 31, ""), (b, 0, spare)];
+                if flip {
+                    ends.reverse();
+                }
+                let edges = vec![
+                    indexed("one", ends[0], ends[1]),
+                    seen("seen-a", b, 27, a, left),
+                ];
+                assert_eq!(build(edges, wan_port, reversed), [false; 2], "{flip}");
+            }
+            let settled = || indexed("settled", (a, 31, ""), (b, 29, ""));
+            let report = || seen("seen-a", b, 27, a, left);
+            assert_eq!(
+                build(vec![settled(), report()], wan_port, reversed),
+                [true; 2]
+            );
+            let parallel = indexed("parallel", (a, 34, ""), (b, 0, ""));
+            assert_eq!(
+                build(vec![settled(), parallel, report()], wan_port, reversed),
+                [false, true]
+            );
         }
     }
 }
@@ -4122,4 +4139,79 @@ fn parallel_cables_do_not_place_a_switch_on_a_third_port() {
     }
     let single = vec![cable("first", (a, 33, ""), (b, 0, "")), onward(), seen()];
     assert!(build(single).iter().all(|(_, ends)| *ends == [false; 2]));
+}
+
+#[test]
+fn transit_past_an_indexed_cable_end_claims_no_port() {
+    let [a, b, c] = [
+        "ochre.example.test",
+        "jade.example.test",
+        "slate.example.test",
+    ];
+    let [left, far, other] = [
+        "02:00:00:00:96:33",
+        "02:00:00:00:96:51",
+        "02:00:00:00:96:77",
+    ];
+    let cable =
+        |id, from, to| view_edge("CANONICAL_TOPOLOGY", id, from, to, "direct-physical", true);
+    let seen =
+        |id, from, index, to, address| learned_edge("INFERRED_TO", id, from, index, to, address);
+    let build = |mut edges: Vec<NeighbourhoodEdge>, reversed: bool| {
+        edges.push(cable("ab", (a, 31, ""), (b, 27, "")));
+        edges.push(cable("bc", (b, 28, ""), (c, 52, "")));
+        if reversed {
+            edges.reverse();
+        }
+        let view = TopologyView::new([a, b, c].map(|id| canonical_device(id, id)).into(), edges);
+        let mut builder = Builder::new("synthetic-layout".into(), 16).unwrap();
+        builder
+            .add_bindings(vec![
+                Binding::Physical(a.into(), 33, "west".into(), Some(left.into())),
+                Binding::Physical(c.into(), 51, "east".into(), Some(far.into())),
+            ])
+            .unwrap();
+        let published = builder
+            .reconcile(SourceGraph::from_view(view).unwrap())
+            .unwrap();
+        let cold = imported(&published).finish().unwrap();
+        assert_eq!(cold.relations, published.world.relations);
+        let ends = measured_ends(&cold);
+        ["ab", "ac", "bc"].map(|id| ends.iter().find(|(key, _)| key == id).unwrap().1)
+    };
+    let indexed = || vec![cable("ac", (a, 33, ""), (c, 51, ""))];
+    let reciprocal = || {
+        vec![
+            cable("ac", (a, 0, left), (c, 0, far)),
+            seen("seen-c", a, 33, c, far),
+            seen("seen-a", c, 51, a, left),
+        ]
+    };
+    let forward = || seen("transit-b", a, 33, b, other);
+    let reverse = || seen("transit-a", b, 28, a, other);
+    let [yes, no] = [[true; 2], [false; 2]];
+    for reversed in [false, true] {
+        for links in [indexed(), reciprocal()] {
+            for transit in [
+                vec![],
+                vec![forward()],
+                vec![reverse()],
+                vec![forward(), reverse()],
+            ] {
+                let edges = [links.clone(), transit].concat();
+                assert_eq!(build(edges, reversed), [yes; 3]);
+            }
+        }
+        // A second cable without a port on the reporting side may be the one learned.
+        for (second, transit, expected) in [
+            (((a, 0, ""), (b, 29, "")), forward(), [yes, no, yes]),
+            (((a, 0, ""), (b, 29, "")), reverse(), [yes; 3]),
+            (((a, 34, ""), (b, 0, "")), reverse(), [yes, yes, no]),
+            (((a, 34, ""), (b, 0, "")), forward(), [yes; 3]),
+        ] {
+            let mut edges = indexed();
+            edges.extend([cable("second", second.0, second.1), transit]);
+            assert_eq!(build(edges, reversed), expected, "{second:?}");
+        }
+    }
 }

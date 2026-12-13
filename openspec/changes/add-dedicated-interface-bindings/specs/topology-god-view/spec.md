@@ -61,6 +61,8 @@ changes SHALL NOT require a new layout.
 - **THEN** the publisher SHALL NOT measure either cable
 - **AND** one-sided reports from two cabled switches that resolve to one peer port SHALL leave both cables unmeasured
 - **AND** an attachment, tunnel or WAN link on a port claimed by learned evidence of an unbound cable SHALL NOT be measured
+- **AND** that claim SHALL remain when a hardware address supplies a different index to the rejected cable
+- **AND** a learned report SHALL NOT claim a port on a device where every cable to that peer already has an index
 - **AND** a one-sided report SHALL NOT place a switch on a peer port when several cables join the pair
 - **AND** indexed learned reports SHALL remain distinct when port names repeat
 - **AND** learned stations without a direct cable SHALL NOT count as neighbors
