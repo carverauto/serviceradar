@@ -1866,8 +1866,8 @@ if config_env() == :prod do
   # EVENT_WRITER_NATS_* setting applies as given, so a writer pointed at another server
   # never inherits core's TLS or credentials.
   present_env = fn name ->
-    case System.get_env(name) do
-      value when value in [nil, ""] -> nil
+    case name |> System.get_env("") |> String.trim() do
+      "" -> nil
       value -> value
     end
   end
@@ -1887,10 +1887,7 @@ if config_env() == :prod do
          present_env.("EVENT_WRITER_NATS_CREDS_FILE")}
     end
 
-  event_writer_default = if event_writer_creds == nil, do: "false", else: "true"
-
-  event_writer_enabled =
-    System.get_env("EVENT_WRITER_ENABLED", event_writer_default) in ~w(true 1 yes)
+  event_writer_enabled = Config.enabled_from_env(event_writer_creds != nil)
 
   config :serviceradar_core, ServiceRadar.NATS.Connection,
     host: nats_uri.host || "localhost",

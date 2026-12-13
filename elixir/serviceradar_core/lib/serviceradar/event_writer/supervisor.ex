@@ -48,13 +48,9 @@ defmodule ServiceRadar.EventWriter.Supervisor do
   """
   @spec enabled?() :: boolean()
   def enabled? do
-    case System.get_env("EVENT_WRITER_ENABLED") do
-      nil ->
-        Application.get_env(:serviceradar_core, :event_writer_enabled, false)
-
-      value ->
-        String.downcase(String.trim(value)) in ["1", "true", "yes", "on"]
-    end
+    :serviceradar_core
+    |> Application.get_env(:event_writer_enabled, false)
+    |> Config.enabled_from_env()
   end
 
   @doc """

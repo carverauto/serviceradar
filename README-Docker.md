@@ -43,6 +43,9 @@ newgrp docker
 
 Install [Docker Desktop](https://www.docker.com/products/docker-desktop/) and ensure it's running.
 
+For Apple Silicon Macs running the `linux/amd64` OTP 29 images under Rosetta 2,
+see the [Compose JIT setting](docs/docs/docker-setup.md#apple-silicon-with-rosetta-2).
+
 ## Quick Start
 
 1. **Clone and navigate**:

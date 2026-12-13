@@ -3,6 +3,7 @@ defmodule ServiceRadar.EventWriter.ConfigTest do
 
   alias ServiceRadar.EventWriter.Config
   alias ServiceRadar.EventWriter.Processors.Flows
+  alias ServiceRadar.NATS.CertificateAuthorizationToken
   alias ServiceRadar.Observability.MtrResultPublisher
 
   @gib 1_073_741_824
@@ -1000,6 +1001,67 @@ defmodule ServiceRadar.EventWriter.ConfigTest do
       assert config.nats.port == 5222
     end
 
+    @tag :tmp_dir
+    test "a blank credentials override keeps the configured credentials", %{tmp_dir: dir} do
+      creds_file = Path.join(dir, "shared.creds")
+
+      user = CertificateAuthorizationToken.new_key(:user)
+      jwt = user_jwt(user)
+      File.write!(creds_file, creds(jwt, user.seed))
+
+      previous = System.get_env("EVENT_WRITER_NATS_CREDS_FILE")
+
+      on_exit(fn ->
+        if previous,
+          do: System.put_env("EVENT_WRITER_NATS_CREDS_FILE", previous),
+          else: System.delete_env("EVENT_WRITER_NATS_CREDS_FILE")
+      end)
+
+      for blank <- ["", "  "] do
+        System.put_env("EVENT_WRITER_NATS_CREDS_FILE", blank)
+        nats = Config.build_nats_config(creds_file: creds_file)
+
+        assert nats.creds_file == creds_file
+        assert nats.jwt == jwt
+        assert nats.nkey_seed == user.seed
+      end
+    end
+
+    @tag :tmp_dir
+    test "refuses a configured credentials file without a usable JWT and seed", %{tmp_dir: dir} do
+      user = CertificateAuthorizationToken.new_key(:user)
+      other = CertificateAuthorizationToken.new_key(:user)
+      jwt = user_jwt(user)
+      [header, body, _signature] = String.split(jwt, ".")
+      [_, _, other_signature] = other |> user_jwt() |> String.split(".")
+
+      previous = System.get_env("EVENT_WRITER_NATS_CREDS_FILE")
+      System.delete_env("EVENT_WRITER_NATS_CREDS_FILE")
+
+      on_exit(fn ->
+        if previous, do: System.put_env("EVENT_WRITER_NATS_CREDS_FILE", previous)
+      end)
+
+      for {name, content} <- [
+            {"missing", nil},
+            {"empty", ""},
+            {"jwt-only", jwt_block(jwt)},
+            {"seed-only", seed_block(user.seed)},
+            {"text-jwt", creds("synthetic-jwt", user.seed)},
+            {"unsigned-jwt", creds(header <> "." <> body <> ".", user.seed)},
+            {"forged-jwt", creds(Enum.join([header, body, other_signature], "."), user.seed)},
+            {"text-seed", creds(jwt, "synthetic-seed")},
+            {"other-seed", creds(jwt, other.seed)}
+          ] do
+        creds_file = Path.join(dir, "#{name}.creds")
+        if content, do: File.write!(creds_file, content)
+
+        assert_raise ArgumentError, ~r/#{name}\.creds is unusable/, fn ->
+          Config.build_nats_config(creds_file: creds_file)
+        end
+      end
+    end
+
     test "parses batch settings from environment" do
       System.put_env("EVENT_WRITER_BATCH_SIZE", "200")
       System.put_env("EVENT_WRITER_BATCH_TIMEOUT", "2000")
@@ -1349,4 +1411,33 @@ defmodule ServiceRadar.EventWriter.ConfigTest do
   end
 
   defp sizes_from(env), do: Config.jetstream_sizes_from_env!(&Map.get(env, &1))
+
+  defp creds(jwt, seed), do: jwt_block(jwt) <> "\n" <> seed_block(seed)
+
+  defp jwt_block(jwt) do
+    "-----BEGIN NATS USER JWT-----\n#{jwt}\n------END NATS USER JWT------\n"
+  end
+
+  defp seed_block(seed) do
+    "-----BEGIN USER NKEY SEED-----\n#{seed}\n------END USER NKEY SEED------\n"
+  end
+
+  defp user_jwt(user) do
+    {:ok, account} =
+      NKEYS.Keypair.from_seed(CertificateAuthorizationToken.new_key(:account).seed)
+
+    claims = %{
+      "iss" => NKEYS.Keypair.public_key(account),
+      "sub" => user.public_key,
+      "nats" => %{"type" => "user", "version" => 2}
+    }
+
+    unsigned =
+      Enum.map_join([%{"typ" => "JWT", "alg" => "ed25519-nkey"}, claims], ".", fn part ->
+        part |> Jason.encode!() |> Base.url_encode64(padding: false)
+      end)
+
+    signature = account |> NKEYS.Keypair.sign(unsigned) |> Base.url_encode64(padding: false)
+    unsigned <> "." <> signature
+  end
 end

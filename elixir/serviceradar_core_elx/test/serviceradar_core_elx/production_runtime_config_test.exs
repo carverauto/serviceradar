@@ -315,6 +315,7 @@ defmodule ServiceRadarCoreElx.ProductionRuntimeConfigTest do
 
   test "prod EventWriter reads every stream size from the environment" do
     with_env("EVENT_WRITER_ENABLED", "true")
+    with_env("NATS_CREDS_FILE", "/run/serviceradar/creds/core.creds")
     with_env("SERVICERADAR_JS_TRIVY_REPORTS_MAX_BYTES", "123456789")
     with_env("SERVICERADAR_JS_ARANCINI_CAUSAL_FALLBACK_MAX_BYTES", "234567890")
     with_env("SERVICERADAR_JS_EVENTS_FALLBACK_REPLICAS", "3")
@@ -342,6 +343,7 @@ defmodule ServiceRadarCoreElx.ProductionRuntimeConfigTest do
 
   test "prod boot fails naming an invalid EventWriter stream size variable" do
     with_env("EVENT_WRITER_ENABLED", "true")
+    with_env("NATS_CREDS_FILE", "/run/serviceradar/creds/core.creds")
 
     invalid = [
       {"SERVICERADAR_JS_METRICS_MAX_BYTES", "abc"},
@@ -953,6 +955,7 @@ defmodule ServiceRadarCoreElx.ProductionRuntimeConfigTest do
 
   defp read_prod_event_writer_streams do
     with_env("EVENT_WRITER_ENABLED", "true")
+    with_env("NATS_CREDS_FILE", "/run/serviceradar/creds/core.creds")
 
     read_prod_config()[:serviceradar_core][ServiceRadar.EventWriter][:streams] || []
   end
@@ -1013,6 +1016,95 @@ defmodule ServiceRadarCoreElx.ProductionRuntimeConfigTest do
     assert nats[:port] == 4224
     assert nats[:creds_file] == "/run/serviceradar/creds/events.creds"
     assert nats[:tls] == false
+  end
+
+  test "prod EventWriter defaults on when NATS_CREDS_FILE is set and respects explicit false" do
+    with_env("EVENT_WRITER_ENABLED", nil)
+    with_env("EVENT_WRITER_NATS_URL", nil)
+    with_env("EVENT_WRITER_NATS_CREDS_FILE", nil)
+    with_env("NATS_URL", "nats://nats:4222")
+    with_env("NATS_TLS", "true")
+    with_env("NATS_CREDS_FILE", "/etc/serviceradar/creds/platform.creds")
+
+    enabled_cfg = read_prod_config()[:serviceradar_core][ServiceRadar.EventWriter]
+    assert enabled_cfg[:enabled] == true
+    assert enabled_cfg[:nats][:creds_file] == "/etc/serviceradar/creds/platform.creds"
+
+    with_env("EVENT_WRITER_ENABLED", "false")
+    disabled_cfg = read_prod_config()[:serviceradar_core][ServiceRadar.EventWriter]
+    assert disabled_cfg == nil
+
+    with_env("EVENT_WRITER_ENABLED", nil)
+    with_env("NATS_CREDS_FILE", nil)
+    no_creds_cfg = read_prod_config()[:serviceradar_core][ServiceRadar.EventWriter]
+    assert no_creds_cfg == nil
+  end
+
+  test "prod EventWriter treats whitespace-only credential paths as unset" do
+    with_env("EVENT_WRITER_ENABLED", nil)
+    with_env("EVENT_WRITER_NATS_CREDS_FILE", " ")
+
+    for {writer_url, core_creds, expected} <- [
+          {nil, "/run/serviceradar/creds/core.creds", "/run/serviceradar/creds/core.creds"},
+          {nil, " ", nil},
+          {"nats://events.example.internal:4224", "/run/serviceradar/creds/core.creds", nil}
+        ] do
+      with_env("EVENT_WRITER_NATS_URL", writer_url)
+      with_env("NATS_CREDS_FILE", core_creds)
+
+      config = read_prod_config()[:serviceradar_core][ServiceRadar.EventWriter]
+      assert config[:nats][:creds_file] == expected
+      assert config[:enabled] == if(expected, do: true)
+    end
+  end
+
+  test "prod runtime and the EventWriter supervisor agree on every EVENT_WRITER_ENABLED spelling" do
+    with_env("EVENT_WRITER_NATS_URL", nil)
+    with_env("EVENT_WRITER_NATS_CREDS_FILE", nil)
+
+    for {flag, enabled?} <- [
+          {"true", true},
+          {"TRUE", true},
+          {"on", true},
+          {" Yes ", true},
+          {"1", true},
+          {"false", false},
+          {"off", false},
+          {"", false}
+        ] do
+      with_env("EVENT_WRITER_ENABLED", flag)
+      with_env("NATS_CREDS_FILE", "/run/serviceradar/creds/core.creds")
+
+      assert Keyword.has_key?(read_prod_config()[:serviceradar_core], ServiceRadar.EventWriter) == enabled?
+      assert ServiceRadar.EventWriter.Supervisor.enabled?() == enabled?
+
+      with_env("NATS_CREDS_FILE", nil)
+
+      if enabled? do
+        assert_raise RuntimeError, ~r/EventWriter NATS credentials are required/, fn ->
+          read_prod_config()
+        end
+      end
+    end
+  end
+
+  test "prod boot refuses an explicitly enabled EventWriter without resolved NATS credentials" do
+    with_env("EVENT_WRITER_ENABLED", "true")
+    with_env("EVENT_WRITER_NATS_CREDS_FILE", nil)
+
+    for {writer_url, core_creds} <- [
+          {nil, nil},
+          {nil, ""},
+          {nil, " "},
+          {"nats://events.example.internal:4224", "/run/serviceradar/creds/core.creds"}
+        ] do
+      with_env("EVENT_WRITER_NATS_URL", writer_url)
+      with_env("NATS_CREDS_FILE", core_creds)
+
+      assert_raise RuntimeError, ~r/EventWriter NATS credentials are required/, fn ->
+        read_prod_config()
+      end
+    end
   end
 
   defp read_prod_config do

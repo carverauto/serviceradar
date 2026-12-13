@@ -53,6 +53,7 @@ defmodule ServiceRadar.EventWriter.ReleaseRuntimeConfigTest do
   # enabled as the chart deploys it.
   @base_env %{
     "EVENT_WRITER_ENABLED" => "true",
+    "NATS_CREDS_FILE" => "/run/serviceradar/creds/core.creds",
     "CLOAK_KEY" => Base.encode64(:binary.copy(<<7>>, 32)),
     "DATABASE_URL" => "ecto://user:pass@localhost/release_config_test",
     "SERVICERADAR_ASH_OBAN_SCHEDULER_ENABLED" => "false"
