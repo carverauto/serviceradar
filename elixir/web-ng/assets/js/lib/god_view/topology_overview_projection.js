@@ -283,8 +283,11 @@ function isGuestObservation(pair, guests, infrastructureIds) {
   if (pair.freshnessRank === 0 && pair.treeRank === 0) return false
   if (pair.entries.some(({stale, evidence}) =>
     !stale && ["backbone", "logical", "hosted"].includes(evidence.topologyClass))) return false
-  return pair.entries.some(({evidence: {sourceId, targetId, topologyClass}}) =>
-    topologyClass === "hosted" ? guests.has(sourceId) : guests.has(targetId) || infrastructureIds.has(targetId))
+  if (pair.entries.some(({evidence: {sourceId, targetId, topologyClass}}) =>
+    guests.has(topologyClass === "hosted" ? sourceId : targetId))) return true
+  return !pair.entries.some(({stale, evidence: {targetId, topologyClass}}) =>
+    stale === (pair.freshnessRank === 1) &&
+    (topologyClass === "hosted" || (topologyClass === "endpoints" && !infrastructureIds.has(targetId))))
 }
 
 // An endpoint the server did not cluster -- its anchor holds fewer than the cluster minimum --

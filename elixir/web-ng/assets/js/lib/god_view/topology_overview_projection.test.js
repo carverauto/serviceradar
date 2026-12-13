@@ -380,6 +380,7 @@ describe("topology_overview_projection", () => {
 
   const learned = {id: "learned", source: "access", target: "guest", topologyClass: "endpoints",
     evidenceClass: "direct-physical"}
+  const reported = {...learned, source: "guest", target: "unclassified"}
   const weakUplink = {id: "uplink", source: "access", target: "host", topologyClass: "inferred"}
   const formerHosting = {id: "former", source: "guest", target: "old-host", topologyClass: "hosted", stale: true}
   it.each([
@@ -390,6 +391,21 @@ describe("topology_overview_projection", () => {
     {name: "stale published link", links: [{...learned, layoutTree: true, stale: true}], cross: ["learned"]},
     {name: "guest-reported switch", links: [{...learned, source: "guest", target: "access", topologyClass: "inferred"}],
       cross: ["learned"]},
+    {name: "learned endpoint from an unclassified peer", links: [{...learned, source: "unclassified"}], cross: ["learned"]},
+    {name: "guest-reported inferred unclassified peer", links: [{...reported, topologyClass: "inferred"}],
+      cross: ["learned"]},
+    {name: "guest-reported observed unclassified peer", links: [{...reported, topologyClass: "observed"}],
+      cross: ["learned"]},
+    {name: "stale guest-reported unclassified peer",
+      links: [{...reported, topologyClass: "backbone", stale: true}], cross: ["learned"]},
+    {name: "current inference over a stale attachment",
+      links: [{...reported, id: "inferred", topologyClass: "inferred"}, {...reported, stale: true}],
+      cross: ["inferred", "learned"]},
+    {name: "fresh published unclassified peer", links: [{...reported, topologyClass: "inferred", layoutTree: true}],
+      cross: []},
+    {name: "unclassified client attached to the guest", links: [reported], cross: []},
+    {name: "attached client with corroborating inference",
+      links: [{...reported, id: "inferred", topologyClass: "inferred"}, reported], cross: []},
     {name: "inferred host uplink", links: [learned, weakUplink], cross: ["learned"]},
     {name: "stale former hosting", links: [formerHosting], cross: ["former"]},
     {name: "stale nested hosting", links: [{...formerHosting, source: "client", target: "guest"}], cross: []},
@@ -405,6 +421,7 @@ describe("topology_overview_projection", () => {
         {id: "guest", details: {type: "virtual"}},
         {id: "host", details: {type: "hypervisor"}},
         {id: "old-host", details: {type: "hypervisor"}},
+        {id: "unclassified"},
       ],
       edges: [{id: "hosting", source: "guest", target: "host", topologyClass: "hosted"}, ...links],
     }
@@ -412,7 +429,7 @@ describe("topology_overview_projection", () => {
     const tree = ["hosting", ...links.map(({id}) => id).filter(id => !cross.includes(id))].sort()
     expect(page.treeRelations.flatMap(relation => relation.semanticRelationIds).sort()).toEqual(tree)
     expect(page.crossLinks.flatMap(relation => relation.semanticRelationIds)).toEqual(cross)
-    expect(page.roots).toHaveLength(graph.nodes.length - tree.length)
+    expect(page.roots).toHaveLength(graph.nodes.length - page.manifest.treeRelations)
     expect(prepareTopologyOverviewInput({...graph, edges: [...graph.edges].reverse()})).toEqual(page)
   })
 
