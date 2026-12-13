@@ -1611,11 +1611,15 @@ That stays true: deletion uses a third credential role.
   view says "Object retention not enforced: no delete credential" and shows the
   growing archive size. Nothing is deleted.
 
-Deletion executor: a core-elx Oban job (`ArchiveRetentionJob`) that runs one
-bounded pass every five minutes, not one job per entry, so an unreachable
-provider cannot queue work for every due entry. For each entry it issues signed
-HEAD, DELETE and HEAD requests for the three objects with the existing SigV4
-signer and bounded transport (`ArchiveStorageHTTP`), through the egress proxy. It runs in core-elx, not the NVR, because archive
+The `ArchiveRetentionJob` cron schedules a pass every five minutes. Oban
+allows only one incomplete pass at a time. Each pass has a 240-second deadline
+and selects at most 500 entries, reserving at most half for eligible interrupted
+deletions, which it processes first. It works in batches of 20 with up to four
+entries processed concurrently. If a batch records a failure or refusal and
+completes no deletions, the job stops and reports a failure. For each entry it
+issues signed HEAD, DELETE and HEAD requests with the existing SigV4 signer
+and bounded transport (`ArchiveStorageHTTP`) through the egress proxy. It runs
+in core-elx because archive
 copies must expire even when their NVR member or volume is gone. This needs a
 provider egress rule for core-elx: a chart NetworkPolicy value, which is install
 topology (settings change open question 11).
@@ -1625,9 +1629,9 @@ Versioned and locked buckets:
 - The v1 receipt records ETag but not version (`archive.ex:428-447`). Receipt
   version 2 records each object's version ID (nullable). For v1 receipts the
   job HEADs the object; if it reports a version ID with the receipt's ETag and
-  length, it deletes that version. A DELETE without a version on a versioned
-  bucket only adds a delete marker, which is not deletion
-  (VMS design section 6), so it is never used there.
+  length, it deletes that version. Without a version ID the request targets
+  the key. A HEAD response identifying a delete marker cannot confirm absence
+  (VMS design section 6).
 - If HEAD shows a different ETag or length than the receipt, the job does not
   delete and marks `archive_state = missing` with class `object_changed`. An
   object already absent before the deletion began is handled the same way with
@@ -1641,8 +1645,9 @@ Versioned and locked buckets:
 
 Verified absence: after DELETE, HEAD must answer 404 for the deleted key (or
 for the deleted version on versioned buckets). Only then does the entry move to
-`deleted`. An entry left in `deleting` by a crash is picked up by the next
-retention pass and finished the same way (C1).
+`deleted`. An entry left in `deleting` by an interruption is eligible for
+resumption under the pass limit above (C1). Provider refusals become eligible
+again 24 hours after the refusal was recorded.
 
 Archive retention is also an explicit mode: `limited` (default 30 days, bounds 1
 to 3,650 days) or `unlimited` (never delete archive copies). Any limited value

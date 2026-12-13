@@ -443,9 +443,9 @@ Oban queue (`OBAN_QUEUE_NVR_ARCHIVE`, default `2`). The replica uploads the
 block's files through Longshore, verifies each by reading it back, and writes an
 `archive-receipt.json` beside the block; Core then records `NVRArchiveReceipt`
 and transitions `RecordingCatalogEntry` to `:verified` in one transaction. The
-local copy is kept. `ArchiveRetentionJob`, on the same queue, later deletes
-archive copies older than the configured object retention when a delete
-credential is selected. The request uses the ingest listener
+local copy is kept. The same queue runs `ArchiveRetentionJob` for
+[application-managed object retention](docs/camera-recording.md#application-managed-object-retention-and-object-tier-byte-budget).
+The upload request uses the ingest listener
 and token, so the chart refuses `nvr.archive.enabled` without
 `nvr.ingest.enabled`. Automatic local reclamation of verified blocks runs
 separately via `LocalRetentionJob` on `core-elx` (see
