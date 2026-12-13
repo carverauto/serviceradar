@@ -32,7 +32,12 @@ defmodule ServiceRadar.NetworkDiscovery.WorldBindingsTest do
     port(id, 11, "duplicate", "physical")
     port(id, 11, "alias", "physical", %{interface_uid: "renamed"})
 
-    assert [{:physical, ^id, 6, "en1", "02:12:34:56:78:9a"}] = rows(id)
+    assert Enum.sort(rows(id)) == [
+             {:ambiguous, id, "alias", "02:12:34:56:78:9a"},
+             {:ambiguous, id, "duplicate", "02:12:34:56:78:9a"},
+             {:physical, id, 6, "en1", "02:12:34:56:78:9a"}
+           ]
+
     assert {:error, :busy} = WorldBindings.stream(fn _ -> {:error, :busy} end, @now)
   end
 
@@ -41,6 +46,26 @@ defmodule ServiceRadar.NetworkDiscovery.WorldBindingsTest do
     port(id, 20, "wg-blue", "virtual")
     port(id, 21, "other", "unknown")
     assert Enum.sort(rows(id)) == [{:tunnel, id, 19, "wg-red"}, {:tunnel, id, 20, "wg-blue"}]
+
+    port(id, 22, "wg-red", "unknown")
+    port(id, 22, "wg-old", "unknown", %{interface_uid: "renamed"})
+
+    assert Enum.sort(rows(id)) == [
+             {:ambiguous, id, "wg-old", nil},
+             {:ambiguous, id, "wg-red", nil},
+             {:tunnel, id, 19, "wg-red"},
+             {:tunnel, id, 20, "wg-blue"}
+           ]
+  end
+
+  test "an active physical port without a name still reports its address as contested", %{id: id} do
+    port(id, 6, "en1", "physical")
+    port(id, 7, nil, "physical")
+
+    assert Enum.sort(rows(id)) == [
+             {:ambiguous, id, "", "02:12:34:56:78:9a"},
+             {:physical, id, 6, "en1", "02:12:34:56:78:9a"}
+           ]
   end
 
   test "only the sole configured NIC of a running guest on its own host may supply a port", %{
@@ -83,8 +108,12 @@ defmodule ServiceRadar.NetworkDiscovery.WorldBindingsTest do
     container_row = {:guest, id, 45, "veth846i1", container.device_uid}
     assert Enum.sort(rows(id)) == [vm_row, container_row]
 
+    port(id, 48, "veth846i1", "virtual")
+    port(id, 48, "renamed", "virtual", %{interface_uid: "renamed"})
+    assert rows(id) == [vm_row]
+
     nic(vm, "net5")
-    assert rows(id) == [container_row]
+    assert rows(id) == []
     assert rows(id, DateTime.shift(@now, minute: 31)) == []
   end
 

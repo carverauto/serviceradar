@@ -19,12 +19,22 @@ against active physical inventory on their respective devices before
 normalizing the relations. Keep the cable orientation. Other stations
 learned through the trunk do not compete with a reciprocal match. A second
 physical neighbor claiming either port, conflicting reports or missing
-inventory prevents attribution. Forwarding entries never create cables.
+inventory prevents attribution. When either switch reports the other, an
+unindexed cable binds only through this match, never through a chassis
+address alone. Any label on the far end must agree with the matched port.
+Forwarding entries never create cables.
 
 Direct WireGuard
 peers require matching names and indices at both ends. Count competing
-peer bindings even when a far endpoint cannot be measured. Preserve
-logical evidence through publication and restart.
+peer bindings even when a far endpoint cannot be measured, including a peer
+that names the local tunnel without a usable index. The same rule applies to
+WAN peers on a router port. A truncated external read cannot prove that a
+WAN port is exclusive, so it publishes geometry without WAN measurements.
+Preserve logical evidence through publication and restart.
+
+An interface index with several owners cannot be bound. It still competes
+for its hardware address, name and guest port, so dropping it cannot make
+another interface look unique.
 
 Select human-readable names before addresses. When a discovery source
 put an IP literal in a name field, apply the shared inventory address
@@ -51,7 +61,7 @@ can be represented. Do not sum a shared uplink or choose an arbitrary NIC.
 
 Controller observations can identify which of several unregistered MAC
 claims matches a client. Resolve a unique primary address and MAC pair
-within the observation partition. Preserve explicit identifiers and
-registered MAC owners. Never promote ambiguous pairs or use an observed
+within the observation partition. Preserve explicit identifiers and MAC
+owners registered in that partition. Never promote ambiguous pairs or use an observed
 address on its own to merge identities. Persist the evidence so later
 reconciliation can receive a better observation.

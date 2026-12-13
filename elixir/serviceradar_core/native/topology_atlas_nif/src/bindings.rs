@@ -11,6 +11,7 @@ pub enum Binding {
     Physical(String, i32, String, Option<String>),
     Guest(String, i32, String, String),
     Tunnel(String, i32, String),
+    Ambiguous(String, String, Option<String>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, NifUnitEnum)]
@@ -130,6 +131,7 @@ impl<'a> Forwarding<'a> {
         switch: &str,
         peer: &str,
         chassis: &str,
+        label: Option<&str>,
     ) -> Option<BoundPorts> {
         let (local, Some(peer_mac)) = (*self.reports.get(&(switch, peer))?)? else {
             return None;
@@ -166,6 +168,9 @@ impl<'a> Forwarding<'a> {
             _ => return None,
         };
         let (nic, address) = inventory.port(peer, remote)?;
+        if label.is_some_and(|label| label != nic && mac(label) != Some(peer_mac)) {
+            return None;
+        }
         (*address == Some(peer_mac)).then(|| [(local, switch_port.clone()), (remote, nic.clone())])
     }
 
@@ -185,31 +190,26 @@ impl<'a> Forwarding<'a> {
                 continue;
             }
             let (a, b) = (row.source_id.as_str(), row.target_id.as_str());
-            let (switch, peer, chassis) = match (&row.source_if_name, &row.target_if_name) {
-                (Some(name), None) => (a, b, name),
-                (None, Some(name)) => (b, a, name),
-                _ => continue,
-            };
-            if !self.reports.contains_key(&(switch, peer)) {
+            if !self.reports.contains_key(&(a, b)) && !self.reports.contains_key(&(b, a)) {
                 continue;
             }
-            // Even an unresolved report rules out falling back to the last
-            // active port for a chassis MAC when inventory is incomplete.
+            // A report in either direction rules out falling back to the last
+            // active port for a chassis MAC when it cannot be corroborated.
             let ports = match self.cables.get(&device_pair(a, b)) {
                 Some(&Some(unique)) if unique == i => {
-                    self.resolve(inventory, switch, peer, chassis)
+                    let (source, target) =
+                        (row.source_if_name.as_deref(), row.target_if_name.as_deref());
+                    source
+                        .and_then(|chassis| self.resolve(inventory, a, b, chassis, target))
+                        .or_else(|| {
+                            let mut ports = self.resolve(inventory, b, a, target?, source)?;
+                            ports.reverse();
+                            Some(ports)
+                        })
                 }
                 _ => None,
             };
-            matches.insert(
-                i,
-                ports.map(|mut ports| {
-                    if switch == b {
-                        ports.reverse();
-                    }
-                    ports
-                }),
-            );
+            matches.insert(i, ports);
         }
         matches
     }
@@ -225,6 +225,10 @@ impl Bindings {
                 Binding::Physical(id, index, name, _)
                 | Binding::Tunnel(id, index, name)
                 | Binding::Guest(id, index, name, _) => (id, index, name),
+                Binding::Ambiguous(id, ..) if id.is_empty() => {
+                    return Err("invalid interface binding".into());
+                }
+                Binding::Ambiguous(..) => continue,
             };
             if id.is_empty()
                 || *index <= 0
@@ -251,6 +255,15 @@ impl Bindings {
                 Binding::Guest(id, index, name, guest) => {
                     let ports = self.0.entry(id).or_default();
                     record(&mut ports.by_guest, guest, (index, name));
+                }
+                // A port without a usable identity still competes for its keys.
+                Binding::Ambiguous(id, name, address) => {
+                    let ports = self.0.entry(id).or_default();
+                    ports.tunnels.insert(name.clone(), None);
+                    ports.by_name.insert(name, None);
+                    if let Some(key) = address.as_deref().and_then(mac) {
+                        ports.by_mac.insert(key, None);
+                    }
                 }
             }
         }

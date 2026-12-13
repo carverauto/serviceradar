@@ -133,6 +133,10 @@ impl RelationRow {
             && self.role.as_deref() == Some("wireguard")
     }
 
+    pub(crate) fn is_external_egress(&self) -> bool {
+        self.kind == "EGRESSES_TO" && self.evidence_class.as_deref() == Some("external-egress")
+    }
+
     pub fn geometry(&self) -> Relation {
         Relation {
             id: self.relation_id.clone(),
@@ -375,8 +379,11 @@ impl Builder {
         let external_devices = graph.external_devices;
         let mut external_relations: Vec<RelationRow> =
             graph.external_relations.into_values().collect();
-        for row in &mut external_relations {
-            bindings.apply(row);
+        // Links beyond the read limit could share any of the router ports.
+        if !graph.egress_truncated {
+            for row in &mut external_relations {
+                bindings.apply(row);
+            }
         }
         drop(bindings);
         let digest = source_digest(
@@ -579,38 +586,60 @@ fn build_world<'a>(
     }))
 }
 
+#[derive(PartialEq, Eq, Hash)]
+enum Port<'a> {
+    Index(&'a str, i32),
+    Name(&'a str, &'a str),
+}
+
+// Dedicated tunnel and WAN names are verified against inventory, so a peer
+// naming one claims that port even when its own index is missing or wrong.
+fn port_claims(row: &RelationRow, source: bool) -> impl Iterator<Item = Port<'_>> {
+    let id = if source {
+        &row.source_id
+    } else {
+        &row.target_id
+    };
+    let (index, name) = endpoint(row, source);
+    let named = row.is_wireguard_peer() || row.is_external_egress();
+    index
+        .map(|index| Port::Index(id, index))
+        .into_iter()
+        .chain(name.filter(|_| named).map(|name| Port::Name(id, name)))
+}
+
 fn interface_degrees(relations: &[RelationRow]) -> Vec<[u32; 2]> {
-    let mut bindings = HashMap::<(&str, i32), HashSet<&str>>::new();
+    let mut bindings = HashMap::<Port<'_>, HashSet<&str>>::new();
     for row in relations {
-        let interfaces = match row.dedicated_endpoint() {
-            Some(Side::Both) => [row.source_if_index, row.target_if_index],
-            Some(Side::Source) => [row.source_if_index, None],
-            Some(Side::Target) => [None, row.target_if_index],
-            // A second peer still shares the local counter when its remote
-            // interface is missing from inventory and cannot itself be measured.
-            None if row.is_cable() || row.is_wireguard_peer() => {
-                [row.source_if_index, row.target_if_index]
-            }
+        let sides: &[bool] = match row.dedicated_endpoint() {
+            Some(Side::Both) => &[true, false],
+            Some(Side::Source) => &[true],
+            Some(Side::Target) => &[false],
+            // A second peer still shares the local counter when its own
+            // inventory is incomplete and it cannot itself be measured.
+            None if row.is_cable() || row.is_wireguard_peer() => &[true, false],
+            None if row.is_external_egress() => &[true],
             None => continue,
         };
-        for (id, index) in [&row.source_id, &row.target_id].into_iter().zip(interfaces) {
-            if let Some(index) = index {
-                bindings
-                    .entry((id.as_str(), index))
-                    .or_default()
-                    .insert(row.relation_id.as_str());
-            }
+        for port in sides.iter().flat_map(|&source| port_claims(row, source)) {
+            bindings
+                .entry(port)
+                .or_default()
+                .insert(row.relation_id.as_str());
         }
     }
     relations
         .iter()
         .map(|row| {
-            let ids = [row.source_id.as_str(), row.target_id.as_str()];
-            let interfaces = [row.source_if_index, row.target_if_index];
-            std::array::from_fn(|side| {
-                interfaces[side]
-                    .and_then(|index| bindings.get(&(ids[side], index)).map(HashSet::len))
-                    .unwrap_or(0) as u32
+            [true, false].map(|source| {
+                if endpoint(row, source).0.is_none() {
+                    return 0;
+                }
+                port_claims(row, source)
+                    .filter_map(|port| bindings.get(&port))
+                    .flatten()
+                    .collect::<HashSet<_>>()
+                    .len() as u32
             })
         })
         .collect()
@@ -628,6 +657,7 @@ pub struct SourceGraph {
     pub relations: BTreeMap<String, RelationRow>,
     pub external_devices: BTreeMap<String, Device>,
     pub external_relations: BTreeMap<String, RelationRow>,
+    pub egress_truncated: bool,
     /// Admitted view edges before duplicate evidence is collapsed.
     pub raw_links: u64,
     pub learned_ports: HashSet<String>,
@@ -668,6 +698,7 @@ impl SourceGraph {
             }
             insert_relation(&mut devices, &mut relations, row)?;
         }
+        let egress_truncated = egress.as_ref().is_some_and(|result| result.truncated);
         let (external_devices, external_relations) = match egress {
             Some(result) => admit_external_egress(&devices, result),
             None => (BTreeMap::new(), BTreeMap::new()),
@@ -677,6 +708,7 @@ impl SourceGraph {
             relations,
             external_devices,
             external_relations,
+            egress_truncated,
             raw_links,
             learned_ports,
         })

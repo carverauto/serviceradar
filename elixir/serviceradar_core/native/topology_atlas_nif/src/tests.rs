@@ -49,6 +49,7 @@ fn graph(ids: &[&str], interface: i32, rate: i64) -> SourceGraph {
         relations,
         external_devices: BTreeMap::new(),
         external_relations: BTreeMap::new(),
+        egress_truncated: false,
         raw_links: u64::from(ids.len() >= 2),
         learned_ports: Default::default(),
     }
@@ -579,6 +580,7 @@ fn duplicate_physical_evidence_collapses_without_merging_parallel_ports() {
             relations,
             external_devices: BTreeMap::new(),
             external_relations: BTreeMap::new(),
+            egress_truncated: false,
             raw_links,
             learned_ports: Default::default(),
         })
@@ -997,6 +999,7 @@ fn logical_relations_are_not_reported_as_physical_backbone() {
             relations: BTreeMap::from([(logical.relation_id.clone(), logical)]),
             external_devices: BTreeMap::new(),
             external_relations: BTreeMap::new(),
+            egress_truncated: false,
             raw_links: 1,
             learned_ports: Default::default(),
         })
@@ -2388,4 +2391,216 @@ fn reciprocal_switch_ports_bind_only_the_existing_cable() {
     let mut incomplete = ports();
     incomplete.remove(1);
     rejects("incomplete", graph(false), incomplete);
+}
+
+#[test]
+fn unindexed_cable_conflicts_never_fall_back_to_a_chassis_address() {
+    let (a, b) = ("ochre.example.test", "jade.example.test");
+    let (left, right) = ("02:00:00:00:81:12", "02:00:00:00:81:45");
+    let build = |label: &str, learned: Vec<NeighbourhoodEdge>| {
+        let mut edges = vec![view_edge(
+            "CANONICAL_TOPOLOGY",
+            "cable",
+            (a, 0, left),
+            (b, 0, label),
+            "direct-physical",
+            false,
+        )];
+        edges.extend(learned);
+        let mut builder = Builder::new("synthetic-layout".into(), 16).unwrap();
+        builder
+            .add_bindings(vec![
+                Binding::Physical(a.into(), 31, "west".into(), Some(left.into())),
+                Binding::Physical(b.into(), 41, "north".into(), Some(right.into())),
+                Binding::Physical(b.into(), 42, "south".into(), None),
+            ])
+            .unwrap();
+        let candidate = builder.reconcile(graph_pair(a, b, edges)).unwrap();
+        let cable = &candidate.relations[0];
+        assert_eq!(cable.relation_id, "cable");
+        (
+            cable.telemetry_eligible,
+            cable.source_if_index,
+            cable.target_if_index,
+        )
+    };
+    let forward = || learned_edge("INFERRED_TO", "to-jade", a, 31, b, right);
+    let reverse = || learned_edge("INFERRED_TO", "to-ochre", b, 41, a, left);
+
+    for label in ["", "north", right] {
+        assert_eq!(
+            build(label, vec![forward(), reverse()]),
+            (true, Some(31), Some(41)),
+            "{label}"
+        );
+    }
+    for (label, learned) in [
+        ("south", vec![forward(), reverse()]),
+        ("south", vec![forward()]),
+        ("02:00:00:00:81:99", vec![forward(), reverse()]),
+        ("south", vec![reverse()]),
+        ("", vec![reverse()]),
+    ] {
+        assert_eq!(build(label, learned), (false, None, None), "{label}");
+    }
+    assert_eq!(build("south", vec![]), (true, Some(31), None));
+}
+
+#[test]
+fn a_peer_naming_a_shared_tunnel_without_its_index_blocks_exclusive_attribution() {
+    let (a, b, c) = (
+        "north.example.test",
+        "south.example.test",
+        "west.example.test",
+    );
+    let peer = |key: &str, to: &str, index, name: &str| {
+        NeighbourhoodEdge::new(
+            "CANONICAL_TOPOLOGY",
+            CanonicalEdge::new(
+                a.into(),
+                to.into(),
+                0,
+                0,
+                0,
+                0,
+                0,
+                true,
+                "wireguard-derived".into(),
+                "direct-logical".into(),
+                "high".into(),
+                index,
+                name.into(),
+                if to == b { 21 } else { 0 },
+                if to == b { "wg-blue" } else { "" }.into(),
+                key.into(),
+                "synthetic".into(),
+            ),
+        )
+    };
+    for (index, name, expected) in [
+        (0, "wg-red", [2, 1]),
+        (99, "wg-red", [2, 1]),
+        (0, "wg-other", [1, 1]),
+    ] {
+        let graph = SourceGraph::from_view(TopologyView::new(
+            [a, b, c].map(|id| canonical_device(id, id)).into(),
+            vec![
+                peer("complete", b, 12, "wg-red"),
+                peer("partial", c, index, name),
+            ],
+        ))
+        .unwrap();
+        let mut builder = Builder::new("synthetic-layout".into(), 16).unwrap();
+        builder
+            .add_bindings(vec![
+                Binding::Tunnel(a.into(), 12, "wg-red".into()),
+                Binding::Tunnel(b.into(), 21, "wg-blue".into()),
+            ])
+            .unwrap();
+        let published = builder.reconcile(graph).unwrap();
+        assert_eq!(published.relations[0].relation_id, "complete");
+        assert_eq!(
+            published.relations[0].dedicated_endpoint(),
+            Some(Side::Both)
+        );
+        assert_eq!(published.relations[1].dedicated_endpoint(), None);
+        assert_eq!(published.world.interface_degrees[0], expected);
+        let cold = imported(&published).finish().unwrap();
+        assert_eq!(cold.interface_degrees, published.world.interface_degrees);
+    }
+}
+
+#[test]
+fn incomplete_egress_membership_never_attributes_a_router_port() {
+    let build = |truncated, if_name: Option<&str>, if_index| {
+        let (view, mut egress) = egress_view();
+        egress.truncated = truncated;
+        egress.external_nodes[1].kind = "ASN".into();
+        egress.external_nodes[1].id = "asn:64513".into();
+        egress.edges[1].dst_id = "asn:64513".into();
+        egress.edges[1].if_name = if_name.map(str::to_owned);
+        egress.edges[1].if_index = if_index;
+        let mut builder = Builder::new("synthetic-layout".into(), 16).unwrap();
+        builder
+            .add_bindings(vec![Binding::Physical(
+                EXT_EDGE.into(),
+                2,
+                "eth0".into(),
+                None,
+            )])
+            .unwrap();
+        let published = builder
+            .reconcile(SourceGraph::from_view_with_egress(view, Some(egress)).unwrap())
+            .unwrap();
+        let external = published
+            .relations
+            .iter()
+            .zip(&published.world.interface_degrees)
+            .filter(|(row, _)| row.kind == "EGRESSES_TO")
+            .map(|(row, degrees)| (row.target_id.clone(), row.dedicated_endpoint(), degrees[0]))
+            .collect::<Vec<_>>();
+        assert_eq!(external.len(), 2);
+        let first = external
+            .into_iter()
+            .find(|(target, _, _)| target == "asn:64512")
+            .unwrap();
+        (first.1, first.2)
+    };
+    assert_eq!(build(false, Some("eth1"), Some(3)), (Some(Side::Source), 1));
+    assert_eq!(build(true, Some("eth1"), Some(3)).0, None);
+    assert_eq!(
+        build(false, Some("uplink"), Some(2)),
+        (Some(Side::Source), 2)
+    );
+    assert_eq!(build(false, Some("eth0"), Some(9)), (Some(Side::Source), 2));
+}
+
+#[test]
+fn an_ambiguous_port_still_competes_for_its_address_and_name() {
+    let (switch, host) = ("sw.example.test", "compute.example.test");
+    let address = "02:12:34:56:78:9a";
+    let nic = || Binding::Physical(host.into(), 6, "lan0".into(), Some(address.into()));
+    let rival = |mac: &str| Binding::Ambiguous(host.into(), "lan1".into(), Some(mac.to_owned()));
+    let build = |inventory: Vec<Binding>| {
+        let graph = graph_pair(
+            switch,
+            host,
+            vec![view_edge(
+                "ATTACHED_TO",
+                "access",
+                (switch, 8, "up"),
+                (host, 0, address),
+                "direct-physical",
+                false,
+            )],
+        );
+        let mut builder = Builder::new("synthetic-layout".into(), 16).unwrap();
+        for binding in inventory {
+            builder.add_bindings(vec![binding]).unwrap();
+        }
+        builder.reconcile(graph).unwrap().relations[0].target_if_index
+    };
+    assert_eq!(build(vec![nic(), rival("02:12:34:56:78:9b")]), Some(6));
+    assert_eq!(build(vec![nic(), rival("0212.3456.789a")]), None);
+    assert_eq!(build(vec![rival("0212.3456.789a"), nic()]), None);
+
+    for (name, expected) in [("eth9", Some(Side::Source)), ("eth0", None)] {
+        let (view, egress) = egress_view();
+        let mut builder = Builder::new("synthetic-layout".into(), 16).unwrap();
+        builder
+            .add_bindings(vec![
+                Binding::Physical(EXT_EDGE.into(), 2, "eth0".into(), None),
+                Binding::Ambiguous(EXT_EDGE.into(), name.into(), None),
+            ])
+            .unwrap();
+        let published = builder
+            .reconcile(SourceGraph::from_view_with_egress(view, Some(egress)).unwrap())
+            .unwrap();
+        let wan = published
+            .relations
+            .iter()
+            .find(|row| row.source_if_name.as_deref() == Some("eth0") && row.kind == "EGRESSES_TO")
+            .unwrap();
+        assert_eq!(wan.dedicated_endpoint(), expected);
+    }
 }

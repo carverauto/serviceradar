@@ -26,6 +26,7 @@ changes SHALL NOT require a new layout.
 - **WHEN** the name and supplied index agree with current inventory
 - **THEN** the overlay SHALL use only that router interface
 - **AND** multiple upstream links sharing the interface SHALL remain unmeasured
+- **AND** no external link SHALL be measured when the external read was truncated
 
 #### Scenario: A restart reloads the published world
 - **WHEN** the accepted world is reloaded without a topology read
@@ -35,7 +36,7 @@ changes SHALL NOT require a new layout.
 - **GIVEN** exactly one current direct cable lacks interface indices but identifies the switch chassis
 - **WHEN** one learned switch port has a unique peer with a verified active NIC on that device
 - **THEN** the publisher SHALL bind the existing cable in its original direction
-- **AND** a conflicting peer, competing port or missing cable SHALL NOT grant a measurement
+- **AND** a conflicting peer, label, competing port or missing cable SHALL NOT grant a measurement
 
 #### Scenario: Switches reuse a chassis address across ports
 - **GIVEN** one current direct cable identifies one switch by chassis address and lacks both port indices

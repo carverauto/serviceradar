@@ -4416,7 +4416,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
            ] do
       partition = normalize_partition(topology_record_partition(record))
 
-      case Map.get(claims, partition) do
+      case Map.get(claims, {:registered, partition}) || Map.get(claims, partition) do
         nil -> :ambiguous
         :ambiguous -> client_pair(claims, partition, ip, metadata)
         uid -> uid
@@ -4640,20 +4640,27 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
           where:
             (di.identifier_type == ^"mac" and di.identifier_value in ^macs) or
               (di.identifier_type == ^"ip" and di.identifier_value in ^ips),
-          select: {di.identifier_type, di.identifier_value, di.device_id}
+          select: {di.identifier_type, di.identifier_value, di.device_id, di.partition}
         )
 
       query
       |> Repo.all()
       |> Enum.sort()
-      |> Enum.reduce(empty_topology_device_index(), fn {type, value, device_id}, acc ->
+      |> Enum.reduce(empty_topology_device_index(), fn {type, value, device_id, partition}, acc ->
         uid = normalize_string(device_id)
 
         if canonical_topology_uid?(uid) do
           case to_string(type) do
-            "mac" -> put_topology_index_entry(acc, :mac_to_uid, value, uid)
-            "ip" -> put_topology_index_entry(acc, :ip_to_uid, value, uid)
-            _ -> acc
+            "mac" ->
+              acc
+              |> put_topology_index_entry(:mac_to_uid, value, uid)
+              |> put_client_owner(value, {:registered, normalize_partition(partition)}, uid)
+
+            "ip" ->
+              put_topology_index_entry(acc, :ip_to_uid, value, uid)
+
+            _ ->
+              acc
           end
         else
           acc
@@ -4695,7 +4702,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
         |> put_topology_index_entry(:uid_to_uid, uid)
         |> put_topology_index_entry(:ip_to_uid, ip, uid)
         |> put_topology_index_entry(:mac_to_uid, mac, uid)
-        |> index_client_owner(base_index.mac_to_uid, row, mac, ip, uid)
+        |> index_client_owner(row, mac, ip, uid)
         |> put_topology_name_entries(name_candidates, uid)
       else
         acc
@@ -4703,22 +4710,21 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     end)
   end
 
-  # Registered identifiers stay authoritative. Track only unregistered
-  # column claims, with conflicts remaining ambiguous across duplicate rows.
-  defp index_client_owner(index, registered, _row, mac, _ip, _uid)
-       when is_nil(mac) or is_map_key(registered, mac),
-       do: index
+  # Registered identifiers stay authoritative within their own partition.
+  # Column claims that conflict remain ambiguous across duplicate rows.
+  defp index_client_owner(index, _row, nil, _ip, _uid), do: index
 
-  defp index_client_owner(index, _registered, row, mac, ip, uid) do
+  defp index_client_owner(index, row, mac, ip, uid) do
     partition = normalize_partition(Map.get(row, :partition))
+
+    index
+    |> put_client_owner(mac, partition, uid)
+    |> put_client_owner(mac, {partition, ip}, uid)
+  end
+
+  defp put_client_owner(index, mac, key, uid) do
     owners = Map.get(index, :client_owners, %{})
-    claims = Map.get(owners, mac, %{})
-
-    claims =
-      claims
-      |> put_client_claim(partition, uid)
-      |> put_client_claim({partition, ip}, uid)
-
+    claims = owners |> Map.get(mac, %{}) |> put_client_claim(key, uid)
     Map.put(index, :client_owners, Map.put(owners, mac, claims))
   end
 

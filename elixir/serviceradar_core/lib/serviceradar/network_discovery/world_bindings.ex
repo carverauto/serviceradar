@@ -4,8 +4,10 @@ defmodule ServiceRadar.NetworkDiscovery.WorldBindings do
 
   Read the control-plane inventory at one statement snapshot. Include every
   candidate before checking uniqueness so filtering an inactive port cannot
-  turn a multi-NIC guest into a single-NIC guest. Device IDs and host IDs are
-  authoritative. Display labels, IP addresses and VM numbers alone are not.
+  turn a multi-NIC guest into a single-NIC guest. A port whose index has more
+  than one owner cannot be bound, but it still competes for its name and
+  hardware address. Device IDs and host IDs are authoritative. Display labels,
+  IP addresses and VM numbers alone are not.
   """
 
   alias Ecto.Adapters.SQL
@@ -26,8 +28,11 @@ defmodule ServiceRadar.NetworkDiscovery.WorldBindings do
 
   @sql """
   WITH ports AS (
-    SELECT i.device_id, i.if_index, i.if_name, i.if_phys_address,
+    SELECT i.device_id, i.if_index, COALESCE(i.if_name, '') AS if_name, i.if_phys_address,
            i.interface_kind, i.if_oper_status, i.timestamp,
+           i.interface_kind = 'physical' AND i.if_oper_status = 1
+             AND COALESCE(i.if_name, '') !~* '^(br|vmbr)[0-9]+$|[.][0-9]+$|^wg' AS physical,
+           i.if_oper_status = 1 AND i.if_name LIKE 'wg%' AS tunnel,
            count(*) OVER (PARTITION BY i.device_id, i.if_index) AS owners
     FROM platform.discovered_interfaces i
     JOIN platform.ocsf_devices d ON d.uid = i.device_id AND d.deleted_at IS NULL
@@ -50,23 +55,32 @@ defmodule ServiceRadar.NetworkDiscovery.WorldBindings do
       AND n.observed_at = g.observed_at
       AND n.metadata->>'config_key' ~ '^net[0-9]+$'
       AND NOT #{@old_guest} AND NOT #{@old_host}
+  ), guest_ports AS (
+    SELECT p.device_id, p.if_index, p.if_name, n.guest, p.owners,
+           count(*) OVER (PARTITION BY p.device_id, n.guest) AS candidates
+    FROM guest_nics n
+    JOIN ports p ON p.device_id = n.host AND p.if_name = n.port_name
+    WHERE n.configured = 1 AND n.host_id = n.owner_id AND n.device_uid = n.guest
+      AND n.active IS NOT FALSE AND n."exists" IS NOT FALSE
+      AND p.interface_kind = 'virtual' AND p.if_oper_status = 1
+      AND p.timestamp >= $1::timestamptz - interval '30 minutes'
   )
   SELECT 'physical', device_id, if_index, if_name, if_phys_address
   FROM ports
-  WHERE owners = 1 AND interface_kind = 'physical' AND if_oper_status = 1
-    AND if_name <> '' AND if_name !~* '^(br|vmbr)[0-9]+$|[.][0-9]+$|^wg'
+  WHERE owners = 1 AND physical AND if_name <> ''
   UNION ALL
   SELECT 'tunnel', device_id, if_index, if_name, NULL
   FROM ports
-  WHERE owners = 1 AND if_oper_status = 1 AND if_name LIKE 'wg%'
+  WHERE owners = 1 AND tunnel
   UNION ALL
-  SELECT 'guest', p.device_id, p.if_index, p.if_name, n.guest
-  FROM guest_nics n
-  JOIN ports p ON p.device_id = n.host AND p.if_name = n.port_name
-  WHERE n.configured = 1 AND n.host_id = n.owner_id AND n.device_uid = n.guest
-    AND n.active IS NOT FALSE AND n."exists" IS NOT FALSE
-    AND p.owners = 1 AND p.interface_kind = 'virtual' AND p.if_oper_status = 1
-    AND p.timestamp >= $1::timestamptz - interval '30 minutes'
+  SELECT 'ambiguous', device_id, if_index, if_name,
+         CASE WHEN physical THEN if_phys_address END
+  FROM ports
+  WHERE (owners > 1 AND (physical OR tunnel)) OR (physical AND if_name = '')
+  UNION ALL
+  SELECT 'guest', device_id, if_index, if_name, guest
+  FROM guest_ports
+  WHERE owners = 1 AND candidates = 1
   """
 
   @doc "The callback acknowledges each page or stops the publication on error."
@@ -92,5 +106,9 @@ defmodule ServiceRadar.NetworkDiscovery.WorldBindings do
     do: {:physical, device, index, name, address}
 
   defp decode_binding(["tunnel", device, index, name, nil]), do: {:tunnel, device, index, name}
+
+  defp decode_binding(["ambiguous", device, _index, name, address]),
+    do: {:ambiguous, device, name, address}
+
   defp decode_binding(["guest", host, index, name, guest]), do: {:guest, host, index, name, guest}
 end

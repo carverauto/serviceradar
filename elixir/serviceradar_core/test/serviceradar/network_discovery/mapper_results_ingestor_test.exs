@@ -1225,7 +1225,8 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestorTest do
         uid_to_uid: %{},
         name_to_uid: %{},
         ip_to_uid: %{},
-        mac_to_uid: %{"02ABCF152111" => "sr:registered"}
+        mac_to_uid: %{"02ABCF152111" => "sr:registered"},
+        client_owners: %{"02ABCF152111" => %{{:registered, "example"} => "sr:registered"}}
       }
 
       index = MapperResultsIngestor.build_topology_device_index_maps([older, current], base)

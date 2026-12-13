@@ -13,6 +13,10 @@ This selection SHALL NOT merge devices or change primary addresses.
 - **WHEN** the controller reports the MAC together with one matching eligible address
 - **THEN** both resolution passes SHALL retain the ID for that pair regardless of row order
 
+#### Scenario: The MAC is registered in another partition
+- **WHEN** one batch contains observations from several partitions
+- **THEN** a MAC registered in one partition SHALL NOT supply an identity in another
+
 #### Scenario: The reported pair is ambiguous
 - **WHEN** the MAC has multiple claims and no unique eligible pair
 - **THEN** the observation SHALL remain unresolved
