@@ -380,40 +380,46 @@ the recorded footage prefix.
     by this job. Nothing is deleted while the deployment recovery gate is closed,
     and a pass that is running when it closes stops before the next delete.
     A deployment without a recovery gate can run retention.
-- **Optional object-tier byte budget (`C3a`):** Set `object_budget_mode` to
-  `unlimited` (default) or `limited` (`object_budget_bytes >= 1 GiB` /
+- **Optional object-tier byte budget (`C3a`):** On self-hosted installs, set
+  `object_budget_mode` to `unlimited` (default) or `limited`
+  (`object_budget_bytes >= 1 GiB` /
   `1,073,741,824` bytes), with `object_high_water_percent` (default `90%`,
   `50..95%`), `object_low_water_percent` (default `80%`, `40..(high - 5)%`), and
-  `object_capacity_policy`:
+  `object_capacity_policy`. On hosted installs, the applied storage entitlement
+  sets the limit and policy. Until it applies, or if recordings are disabled,
+  uploads wait and no footage is deleted for capacity.
   - `stop_archiving` (default behavior when unset): holds archive upload jobs
-    once usage reaches capacity while local NVR recording continues.
+    when the next block would exceed the limit. Local recording continues.
   - `reap_oldest`: deletes only the **archive** copies of the oldest unheld
     blocks from high water down to low water, keeping any local copy on disk.
-    Requires explicit actor confirmation (`object_capacity_policy_confirmed_by_id`
-    and `object_capacity_policy_confirmed_at`) acknowledging that later local
+    On self-hosted installs, this requires explicit confirmation
+    (`object_capacity_policy_confirmed_by_id` and
+    `object_capacity_policy_confirmed_at`) acknowledging that later local
     eviction of reaped blocks removes the last copy. `ArchiveRetentionJob` does
     this in the same 5-minute pass, after the expired copies, so it needs the
     delete credential too. Without one, uploads pause when the archive is full.
   - **Space is the hard limit and the retention days are a goal inside it.** When
     the chosen days need more space than the limit, footage is overwritten early
     (`reap_oldest`) or uploads pause (`stop_archiving`).
-  - Each pass deletes at most 500 copies, down toward low water. If it ends
-    before low water, the next pass deletes again only once usage is back at high
-    water.
-  - The space warnings are forecasts and appear days ahead. Only an archive that is
-    already above high water when the job first runs is overwritten within the same
-    minutes, and only after `reap_oldest` was confirmed.
+  - **Before upgrading, review any existing limited budget with `reap_oldest`
+    confirmed.** With a delete credential in place, the next pass can permanently
+    delete the oldest eligible footage if usage is at or above high water.
+    There is no waiting period after a warning.
+  - Expiry and overwriting share the pass limit. Each pass starts new capacity
+    deletions only at or above high water and works toward low water.
+  - Concurrent uploads can exceed the limit by the few blocks already in flight.
   - Held recordings, quarantined recordings and copies the provider refuses to
     delete are never overwritten. When they alone reach high water, uploads pause.
 - **Space warnings:** `ArchiveCapacityAlertsJob` checks the archive every 5
-  minutes. Active warnings are shown above every tab of `/settings/recording` and
+  minutes, even without a delete credential or while the recovery gate is closed.
+  Active warnings are shown above every tab of `/settings/recording` and
   on the **Health** tab, and clear by themselves:
 
   | Check (`storage.recordings.`) | Raised when |
   | --- | --- |
-  | `object_capacity_binds` | the space holds fewer days than the chosen retention |
+  | `object_capacity_binds` | the archive cannot hold the selected retention period (excludes `unlimited`) |
   | `object_days_to_capacity` | under 7 days until the space is used up (critical under 2) |
-  | `object_used_percent` | 75% used (critical at 90%) and nothing is overwritten |
+  | `object_used_percent` | 75% used (critical at 90%) when the policy is not `reap_oldest` or the delete credential is missing |
   | `object_held_exceeds` | recordings that cannot be overwritten reach high water |
   | `object_archive_paused_capacity` | uploads pause because a full-size recording block (16 MiB) no longer fits, or held recordings fill the space |
   | `object_overage_active` | a metered plan is above its included space |

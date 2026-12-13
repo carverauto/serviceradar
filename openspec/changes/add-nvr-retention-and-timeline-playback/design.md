@@ -1712,9 +1712,9 @@ counted in usage (above), not `blocked_by_provider` (A6 transition 7), cataloged
 quarantined (R2). The reaper deletes only the archive copy: each deletion
 uses the retention credential (C3: versioned delete, HEAD 404 re-check) and is
 an audited disposition of the archive copy with reason `object_capacity`. Each
-pass is bounded (500 blocks) and re-reads usage. A pass that ends before low
-water is not continued: the next one starts again at high water, and usage stays
-below high water in between. Time-based archive retention
+pass is bounded (500 blocks) and re-reads usage. Even if the previous pass stopped
+short of low water, the next pass selects new candidates only at or above
+high water. Time-based archive retention
 still applies (reason `object_retention`); whichever bound an archive copy
 reaches first deletes it, and the two reasons stay distinct so the audit and
 the display can say which bound binds.
@@ -1750,8 +1750,7 @@ Decision: delete the archive copy alone and keep the local copy, local only
 after archive reaping (kind (a) of the C1 table).
 Nothing is stranded, because the local copy stays evictable under the local
 rules; nothing is lost silently, because every deletion is an audited
-disposition under a recorded policy; and archiving never stops while reapable
-archive copies exist. An operator with a lot of local disk keeps local history
+disposition under a recorded policy. An operator with a lot of local disk keeps local history
 for as long as the volume holds it, whatever the bucket's size. Archive copies
 whose local copy still exists are reapable and do not count as non-reapable
 bytes.
@@ -1767,7 +1766,7 @@ limit, archive jobs are held as A6 "Held jobs" states, and run when space
 appears (time retention deletes, the budget is raised, holds are released).
 Recording continues locally
 until the local budget fills, then stops with a gap with reason
-`archive_capacity_exhausted` (C5). Alerts precede both.
+`archive_capacity_exhausted` (C5, task C.20a).
 
 The check compares the bytes already stored in the bucket plus the one block with
 the hard limit. Other queued uploads are reported beside usage but do not count
@@ -1826,9 +1825,8 @@ maximum (stage F).
 
 **Alerts and events.** Checks through `TripwireHealth.record/4`, named
 `storage.recordings.<check>`, with the figures in metadata and a link to the
-retention tab. They are forecasts and fire days ahead. Only an archive that is
-already above high water when the job first runs is overwritten within the same
-minutes, and overwriting needs a recorded confirmation:
+retention tab. The alerts job runs independently of the retention job so that
+a closed recovery gate or missing delete credential cannot silence warnings.
 
 | Check | Unhealthy when | Severity |
 | --- | --- | --- |
@@ -2655,9 +2653,9 @@ is compared with a relative tolerance of 1e-6):
 The product exposes, under the `entitlements` purpose:
 
 - `GET /v1/storage/usage?from=<YYYY-MM-DD>`: per consumer, per closed UTC day:
-  `retained_bytes_end`, `retained_bytes_max` (both the C3a usage), `added_bytes`, `deleted_bytes`
+  `retained_bytes_end`, `retained_bytes_max` (see C3a for day-end accounting), `added_bytes`, `deleted_bytes`
   by reason (`object_retention`, `object_capacity`, `operator`), `held_bytes`,
-  `non_reapable_bytes` (C3a), `object_count`
+  `non_reapable_bytes` (same day-end accounting), `object_count`
   (three objects per block, from receipts), `requests` (PUT, GET, HEAD, DELETE
   issued by NVR members and core-elx), `archive_read_bytes`, `rates` (a list of
   `{policy_ref, bytes_per_day, basis}` with opaque policy references and no
@@ -2672,7 +2670,7 @@ The calculated figures and the usage report need nothing from control: on a
 self-hosted install with an operator budget they are computed the same way and
 shown, and the report route simply has no caller.
 
-### F6. Alerts before reaping, and the reaper event
+### F6. Capacity alerts and the reaper event
 
 The C3a checks (`object_capacity_binds`, `object_days_to_capacity`,
 `object_used_percent`, `object_overage_active`, `object_held_exceeds`,
@@ -2755,8 +2753,8 @@ Ordered as in the findings, calculated figures first:
 
 | Phase | Product work here | Depends on control |
 | --- | --- | --- |
-| P1 | Calculated retention (F5 formula and vectors), usage figures on the retention tab, self-hosted operator object budget with alerts only (reaper behind a disabled flag) | no |
-| P3 | Entitlement routes and `StorageEntitlement` (F1, F2), settings bounds (F3), pending display (F4), usage report and gauges (F5), alerts (F6); advisory: nothing deleted for capacity | yes: entitlement purpose token, push, version gate |
+| P1 | Calculated retention (F5 formula and vectors), usage figures on the retention tab, self-hosted operator object budget | no |
+| P3 | Entitlement routes and `StorageEntitlement` (F1, F2), settings bounds (F3), pending display (F4), usage report and gauges (F5), alerts (F6) | yes: entitlement purpose token, push, version gate |
 | P4 | Object reaper (C3a) enabled for `reap_oldest`, self-hosted and hosted | yes for hosted: plan terms set `reap_oldest` |
 | Parallel | Credential delivery route and read-only Cloud-managed rows (F7) | yes: #182 bucket and keys |
 | Later | Suspension and termination behaviour (F8) | yes: control lifecycle workflow |
