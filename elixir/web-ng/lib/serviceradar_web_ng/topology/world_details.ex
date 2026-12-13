@@ -33,7 +33,7 @@ defmodule ServiceRadarWebNG.Topology.WorldDetails do
   def traffic_page(request, cache) do
     with {:ok, %{world: world, manifest: manifest}} <- WorldCache.world(cache),
          :ok <- matches_publication(request, manifest),
-         {:ok, page} <- scene_page(world, request, cache) do
+         {:ok, page} <- scene_page(world, request, :background, cache) do
       {:ok, level(page, request), page.relations}
     end
   end
@@ -316,36 +316,38 @@ defmodule ServiceRadarWebNG.Topology.WorldDetails do
   end
 
   defp select(:scene, scope, world, request) do
-    with {:ok, page} <- scene_page(world, request, WorldCache),
+    with {:ok, page} <- scene_page(world, request, :foreground, WorldCache),
          {:ok, devices} <- GodViewStream.fetch_devices_for_scope(scope, Enum.map(page.nodes, & &1.device_id)) do
       page |> level(request) |> AtlasLevel.enrich(Map.new(devices, &{&1.uid, &1}))
     end
   end
 
-  defp scene_page(world, %{kind: "bundle_members"} = request, cache) do
-    with {:ok, selection} <- tile_selection(request, cache) do
+  defp scene_page(world, %{kind: "bundle_members"} = request, priority, cache) do
+    with {:ok, selection} <- tile_selection(request, priority, cache) do
       TopologyAtlas.bundle_detail(world, selection, request.id, request.cursor)
     end
   end
 
-  defp scene_page(world, request, cache) do
-    with {:ok, native_scope} <- scene_scope(world, request, cache),
+  defp scene_page(world, request, priority, cache) do
+    with {:ok, native_scope} <- scene_scope(world, request, priority, cache),
          do: TopologyAtlas.detail(world, native_scope, request.cursor)
   end
 
-  defp scene_scope(_world, %{kind: "neighborhood", id: id}, _cache), do: {:ok, {:neighborhood, id}}
-  defp scene_scope(_world, %{kind: "component_members", id: id}, _cache), do: {:ok, {:component_members, id}}
+  defp scene_scope(_world, %{kind: "neighborhood", id: id}, _priority, _cache), do: {:ok, {:neighborhood, id}}
 
-  defp scene_scope(world, %{kind: "aggregate_members"} = request, cache) do
-    with {:ok, selection} <- aggregate(world, request, cache), do: {:ok, {:aggregate_members, selection}}
+  defp scene_scope(_world, %{kind: "component_members", id: id}, _priority, _cache), do: {:ok, {:component_members, id}}
+
+  defp scene_scope(world, %{kind: "aggregate_members"} = request, priority, cache) do
+    with {:ok, selection} <- aggregate(world, request, priority, cache), do: {:ok, {:aggregate_members, selection}}
   end
 
-  defp aggregate(world, %{id: id} = request, cache \\ WorldCache) do
-    with {:ok, selection} <- tile_selection(request, cache), do: TopologyAtlas.aggregate_selection(world, selection, id)
+  defp aggregate(world, %{id: id} = request, priority \\ :foreground, cache \\ WorldCache) do
+    with {:ok, selection} <- tile_selection(request, priority, cache),
+         do: TopologyAtlas.aggregate_selection(world, selection, id)
   end
 
-  defp tile_selection(%{tile: expected, generation: generation}, cache \\ WorldCache) do
-    with {:ok, tile} <- WorldCache.fetch(expected.key, :foreground, cache),
+  defp tile_selection(%{tile: expected, generation: generation}, priority \\ :foreground, cache \\ WorldCache) do
+    with {:ok, tile} <- WorldCache.fetch(expected.key, priority, cache),
          true <- tile.generation == generation and tile.revision == expected.revision do
       {:ok, tile.selection}
     else
