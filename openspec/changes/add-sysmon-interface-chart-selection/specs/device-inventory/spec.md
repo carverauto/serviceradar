@@ -124,6 +124,12 @@ The system SHALL store the Sysmon chart selection for an interface separately fr
 - **THEN** the save is rejected and the stored settings, chart groups, polling OIDs and rules are unchanged
 - **AND** a Sysmon counter already stored in the SNMP selection can still be saved unchanged
 
+#### Scenario: SNMP enabled or edited beside a stored Sysmon counter
+- **GIVEN** an SNMP selection that also holds a Sysmon counter, and no separate Sysmon selection
+- **WHEN** an operator enables SNMP from the device table, toggles one SNMP counter or saves a threshold
+- **THEN** the Sysmon counter stays stored while any SNMP counter is selected
+- **AND** its chart is selected if the interface later loses its SNMP catalog
+
 #### Scenario: New selection that cannot be polled
 - **GIVEN** an SNMP port whose catalog offers none of the counters in a new selection
 - **WHEN** any caller saves that selection

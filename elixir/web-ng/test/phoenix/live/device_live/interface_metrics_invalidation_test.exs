@@ -115,10 +115,17 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceMetricsInvalidationTest do
   end
 
   test "enabling keeps a stored choice and never falls back to defaults after a failed lookup" do
-    stored = %{metrics_enabled: true, metrics_selected: ["ifInErrors"], sysmon_metrics_selected: nil}
+    stored = &%{metrics_enabled: true, metrics_selected: &1, sysmon_metrics_selected: nil}
 
-    assert InterfaceData.enabled_attrs({:ok, stored}, :snmp) ==
-             {:ok, %{metrics_enabled: true, metrics_selected: ["ifInErrors"]}}
+    for names <- [["ifInErrors"], ["ifInErrors", "network.packets_recv"]] do
+      assert InterfaceData.enabled_attrs({:ok, stored.(names)}, :snmp) == {:ok, %{metrics_enabled: true}}
+    end
+
+    assert InterfaceData.enabled_attrs({:ok, stored.(["network.packets_recv"])}, :snmp) ==
+             {:ok, %{metrics_enabled: true, metrics_selected: []}}
+
+    assert InterfaceData.enabled_attrs({:ok, stored.(["ifInErrors", "network.packets_recv"])}, :sysmon) ==
+             {:ok, %{sysmon_metrics_selected: ["network.packets_recv"]}}
 
     assert InterfaceData.enabled_attrs({:ok, nil}, :snmp) == {:ok, %{metrics_enabled: true, metrics_selected: []}}
 

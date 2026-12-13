@@ -56,6 +56,20 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.MetricsQueryTest do
     assert MetricsQuery.enabled?(set, :snmp)
   end
 
+  test "an SNMP edit keeps stored Sysmon counters it does not show, until collection is off" do
+    stored = %{metrics_enabled: true, metrics_selected: ["ifInErrors", "network.packets_recv"]}
+
+    assert MetricsQuery.selection(stored, :snmp) == ["ifInErrors"]
+
+    assert MetricsQuery.selection_attrs(["ifInErrors", "ifOutErrors"], :snmp, stored) ==
+             %{metrics_enabled: true, metrics_selected: ["ifInErrors", "ifOutErrors", "network.packets_recv"]}
+
+    assert MetricsQuery.selection_attrs([], :snmp, stored) == %{metrics_enabled: false, metrics_selected: []}
+
+    assert MetricsQuery.selection_attrs(["ifInErrors"], :snmp, nil) ==
+             %{metrics_enabled: true, metrics_selected: ["ifInErrors"]}
+  end
+
   test "a Sysmon selection does not depend on SNMP collection being on" do
     set = %{metrics_enabled: false, metrics_selected: [], sysmon_metrics_selected: ["network.packets_sent"]}
     assert MetricsQuery.enabled?(set, :sysmon)

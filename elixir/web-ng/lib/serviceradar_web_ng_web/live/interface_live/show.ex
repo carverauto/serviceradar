@@ -209,7 +209,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
       with {:ok, current} <- reload_settings(socket),
            selected = MetricsQuery.selection(current.assigns.settings, source),
            updated = if(shown?, do: List.delete(selected, metric_name), else: Enum.uniq([metric_name | selected])),
-           attrs = updated |> Enum.sort() |> MetricsQuery.selection_attrs(source),
+           attrs = updated |> Enum.sort() |> MetricsQuery.selection_attrs(source, current.assigns.settings),
            {:ok, updated_settings} <- upsert_chart_settings(current, attrs) do
         {:noreply, refresh_interface_metrics(current, updated_settings)}
       else
@@ -400,7 +400,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
     attrs = %{metric_thresholds: settings |> settings_map_value(:metric_thresholds) |> Map.put(metric_name, config)}
 
     if config_enabled?(config) and metric_name not in selected do
-      [metric_name | selected] |> Enum.sort() |> MetricsQuery.selection_attrs(:snmp) |> Map.merge(attrs)
+      [metric_name | selected] |> Enum.sort() |> MetricsQuery.selection_attrs(:snmp, settings) |> Map.merge(attrs)
     else
       attrs
     end

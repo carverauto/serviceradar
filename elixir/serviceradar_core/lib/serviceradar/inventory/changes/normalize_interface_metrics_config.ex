@@ -16,7 +16,7 @@ defmodule ServiceRadar.Inventory.Changes.NormalizeInterfaceMetricsConfig do
   them, selects the discovered ones, whatever is stored. A changed selection is rejected when
   none of its counters can be polled, unless the interface is charted from Sysmon. An
   agent counter belongs in the Sysmon chart selection, so adding one here is rejected
-  even while collection is off.
+  even while collection is off. One already stored here is kept beside chosen defaults.
 
   A percentage threshold is accepted on octet counters only. One already stored on
   another counter is kept until the operator changes it.
@@ -201,7 +201,9 @@ defmodule ServiceRadar.Inventory.Changes.NormalizeInterfaceMetricsConfig do
 
     selected =
       if defaults?,
-        do: InterfaceMetrics.default_selected(offered),
+        do:
+          InterfaceMetrics.default_selected(offered) ++
+            Enum.filter(stored.metrics_selected || [], &InterfaceMetrics.agent_counter?/1),
         else: proposed.metrics_selected
 
     cond do

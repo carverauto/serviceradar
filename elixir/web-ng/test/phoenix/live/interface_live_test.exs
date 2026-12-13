@@ -2279,6 +2279,116 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
       assert polling.() == before
     end
 
+    test "enabling or editing SNMP counters keeps a stored Sysmon counter for when the catalog is lost", %{
+      conn: conn,
+      scope: scope,
+      device_uid: id
+    } do
+      use_interface_rates()
+      uid = "ifindex:108"
+      packets = "network.packets_recv"
+      path = ~p"/devices/#{id}/interfaces/#{uid}"
+      catalog = [@out_errors | @error_catalog]
+      _polled? = polled_host_port(id, uid, 108)
+      put_catalog(id, uid, catalog)
+      alert = "metric:alert:#{id}:#{uid}:ifInErrors"
+      threshold = %{"comparison" => "gt", "value" => 5, "alert" => %{"enabled" => true}}
+      group = %{"id" => "errors", "name" => "Errors", "metrics" => ["ifInErrors"]}
+
+      {:ok, _} =
+        InterfaceSettings.upsert(
+          id,
+          uid,
+          %{
+            metrics_enabled: true,
+            metrics_selected: ["ifInErrors"],
+            metric_thresholds: %{"ifInErrors" => threshold},
+            metric_groups: [group]
+          },
+          scope: scope
+        )
+
+      Repo.query!("UPDATE platform.stateful_alert_rules SET enabled = false WHERE name = $1", [alert])
+
+      store = fn attrs ->
+        Repo.update_all(
+          from(s in "interface_settings", where: s.device_id == ^id and s.interface_uid == ^uid),
+          set: attrs
+        )
+      end
+
+      state = fn ->
+        {:ok, saved} = InterfaceSettings.get_by_interface(id, uid, scope: scope)
+        %{rows: [[alert?]]} = Repo.query!("SELECT enabled FROM platform.stateful_alert_rules WHERE name = $1", [alert])
+
+        {saved.metrics_selected, saved.sysmon_metrics_selected, saved.metric_thresholds, saved.metric_groups, alert?,
+         polled_names(id)}
+      end
+
+      socket = %Phoenix.LiveView.Socket{
+        assigns: %{
+          __changed__: %{},
+          flash: %{},
+          current_scope: scope,
+          device_uid: id,
+          favorited_interfaces: MapSet.new([uid]),
+          metrics_enabled_interfaces: MapSet.new(),
+          network_interfaces: [
+            %{"interface_uid" => uid, "if_index" => 108, "available_metrics" => catalog, "metrics_enabled" => false}
+          ]
+        }
+      }
+
+      enables = [
+        fn -> assert InterfaceData.bulk_update_metrics(scope, id, [uid], true, %{uid => :snmp}) == 1 end,
+        fn ->
+          queued = InterfaceRuntime.toggle_metrics(socket, uid, InterfaceRates)
+          assert queued.assigns.interface_metrics_pending == %{uid => {true, :snmp}}
+          token = queued.assigns.interface_metrics_flush_token
+          InterfaceRuntime.flush_interface_metrics(queued, token, InterfaceRates)
+        end,
+        fn ->
+          saved = InterfaceRuntime.enable_favorited_metrics(socket, InterfaceRates)
+          assert saved.assigns.flash["info"] =~ "1 favorited"
+        end
+      ]
+
+      mixed = ["ifInErrors", packets]
+      toggle = &element(&1, "button[phx-click=toggle_metric][phx-value-metric='#{&2}']")
+
+      for charts <- [nil, []], enable <- enables do
+        store.(metrics_selected: mixed, sysmon_metrics_selected: charts)
+        before = state.()
+        enable.()
+        assert state.() == before
+        assert {^mixed, ^charts, _thresholds, [^group], false, _polled} = before
+      end
+
+      store.(metrics_selected: mixed, sysmon_metrics_selected: nil)
+      {:ok, view, _html} = live(conn, path)
+      view |> toggle.("ifOutErrors") |> render_click()
+      assert elem(state.(), 0) == ["ifInErrors", "ifOutErrors", packets]
+      view |> toggle.("ifOutErrors") |> render_click()
+      assert {^mixed, nil, _thresholds, [^group], false, _polled} = state.()
+
+      params = %{"name" => "ifOutErrors", "enabled" => "true", "comparison" => "gt", "value" => "5"}
+      assert render_submit(view, "save_metric_settings", %{"metric" => params}) =~ "Metric settings saved"
+      assert elem(state.(), 0) == ["ifInErrors", "ifOutErrors", packets]
+
+      put_catalog(id, uid, [])
+      {:ok, charts, _html} = live(conn, path)
+      assert has_element?(charts, "button[phx-value-metric='#{packets}'][aria-pressed=true]")
+
+      put_catalog(id, uid, catalog)
+      store.(metrics_selected: [packets])
+      assert InterfaceData.bulk_update_metrics(scope, id, [uid], true, %{uid => :snmp}) == 1
+      assert MapSet.new(elem(state.(), 0)) == MapSet.new(["ifInErrors", "ifOutErrors", packets])
+
+      {:ok, view, _html} = live(conn, path)
+      for name <- ["ifInErrors", "ifOutErrors"], do: view |> toggle.(name) |> render_click()
+      assert {[], nil, _thresholds, [], false, []} = state.()
+    end
+
     test "deselecting the last counter that can be polled is rejected unless another is still polled", %{
       scope: scope,
       user: user,

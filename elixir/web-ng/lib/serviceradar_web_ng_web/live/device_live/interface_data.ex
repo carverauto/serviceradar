@@ -313,15 +313,17 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
 
   @doc """
   The settings that enable a source after a settings lookup: the stored choice, or the
-  source defaults when nothing is stored. SNMP defaults depend on what discovery found,
-  so the save picks them. A failed lookup stays an error, so defaults never replace a
-  choice that could not be read.
+  source defaults when nothing is stored. A stored SNMP selection is left out, so the
+  save keeps it whole. SNMP defaults depend on what discovery found, so the save picks
+  them. A failed lookup stays an error, so defaults never replace a choice that could
+  not be read.
   """
   def enabled_attrs({:ok, settings}, source) do
     case {MetricsQuery.selection(settings, source), source} do
       {[], :snmp} -> {:ok, %{metrics_enabled: true, metrics_selected: []}}
       {[], :sysmon} -> {:ok, :sysmon |> MetricsQuery.default_metrics() |> MetricsQuery.selection_attrs(:sysmon)}
-      {stored, _source} -> {:ok, MetricsQuery.selection_attrs(stored, source)}
+      {_stored, :snmp} -> {:ok, %{metrics_enabled: true}}
+      {stored, :sysmon} -> {:ok, MetricsQuery.selection_attrs(stored, :sysmon)}
     end
   end
 

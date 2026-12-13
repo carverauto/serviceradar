@@ -44,10 +44,21 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.MetricsQuery do
     selection(settings, source) != [] and (source == :sysmon or Map.get(settings, :metrics_enabled) == true)
   end
 
-  @doc "The settings fields that store a selection for one source."
-  def selection_attrs(names, :sysmon), do: %{sysmon_metrics_selected: names}
-  def selection_attrs(names, :snmp), do: %{metrics_selected: names, metrics_enabled: names != []}
+  @doc """
+  The settings fields that store an edited selection for one source. Sysmon counters
+  stored among the SNMP ones are not shown for SNMP, so an edit keeps them until
+  collection is turned off.
+  """
+  def selection_attrs(names, source, settings \\ %{})
+  def selection_attrs(names, :sysmon, _settings), do: %{sysmon_metrics_selected: names}
+  def selection_attrs([], :snmp, _settings), do: %{metrics_selected: [], metrics_enabled: false}
 
+  def selection_attrs(names, :snmp, settings) do
+    hidden = Enum.filter(snmp_names(settings), &InterfaceMetrics.agent_counter?/1)
+    %{metrics_selected: names ++ hidden, metrics_enabled: true}
+  end
+
+  defp snmp_names(nil), do: []
   defp snmp_names(settings), do: Map.get(settings, :metrics_selected) || []
 
   # Enabling from the device table saves the historical octet defaults. Total
