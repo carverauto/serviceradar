@@ -33,45 +33,25 @@ Related runbooks in this directory:
 
 ## Demo Namespace Helm Refresh
 
-- Build and push release artifacts: `make build` then `make push_all`.
-- Deploy to demo: `helm upgrade --install serviceradar ./helm/serviceradar -n demo -f helm/serviceradar/values-demo.yaml --set global.imageTag="sha-<git-sha>" --rollback-on-failure`.
-  - `values-demo.yaml` carries the `external-dns` annotation for `demo-gw.serviceradar.cloud`; using only `values.yaml` will drop the DNS record.
-- `values-demo.yaml` is an overlay on top of `values.yaml`, not a full copy of every chart value. Missing keys usually mean "inherit the default chart value."
-- Demo pins ServiceRadar workloads to immutable `sha-...` tags via `global.imageTag`; use `image.digests` only when you need per-service overrides.
-- Demo admission is Kyverno-enforced. Images admitted to `demo` must be signed with the release key that matches `docs/cosign.pub`; local `~/.cosign/cosign.key` signatures will not pass cluster policy.
-- Local convenience helper: `sr_demo_deploy <sha-...|git-sha>`
-  - Defined in `~/.zshrc`
-  - Example: `sr_demo_deploy ad617c5f8a067f1e3e93872704754b9f7d006697`
-  - If the function is not loaded in the current shell yet, run `source ~/.zshrc`
-- Sanity check: `kubectl get pods -n demo` and `helm status serviceradar -n demo`.
+Use the [demo rollout procedure](../.agents/skills/demo-local-rollout/SKILL.md)
+for a signed test build. Check the cluster context, the deployed images and
+the current revision of `demo/prod-release` before starting. The
+[demo handoff](RELEASE_PUBLISHING.md#demo-handoff) describes which digests to
+change and how to verify the rollout.
 
-### Fast Path: web-ng-only demo refresh
+Keep the `values-demo.yaml` overlay and the existing chart version. The overlay
+inherits defaults from `values.yaml` and carries the gateway's DNS annotation.
+Argo applies the deployment branch automatically. Do not run a workstation
+build, sign images locally, copy tags, run a Helm upgrade or patch the live
+Application for this rollout.
 
-Use this when the diff only touches `elixir/web-ng/**` and you want a faster `demo` rollout without rerunning the full container publish graph.
+### Fast path for web-ng changes
 
-1. Confirm the scope is narrow:
-   - `git diff --name-only <currently-deployed-sha>..HEAD`
-   - If only `elixir/web-ng/**` changed, rebuild just `serviceradar-web-ng` and copy the other images forward to the new immutable tag.
-2. Copy unchanged images from the current demo tag to the new tag:
-   - `/tmp/gobin/crane cp registry.carverauto.dev/serviceradar/<image>:sha-<old> registry.carverauto.dev/serviceradar/<image>:sha-<new>`
-   - Repeat for `serviceradar-agent`, `serviceradar-agent-gateway`, `serviceradar-core-elx`, `serviceradar-datasvc`, `serviceradar-faker`, `serviceradar-flow-collector`, `serviceradar-log-collector`, `serviceradar-tools`, `serviceradar-trapd`, and `arancini`.
-3. Build, sign and promote the new `web-ng` image through the publishing workflow, not by hand:
-   - Push the commit to a reviewed branch, then
-     `gh workflow run publish-oci.yml --repo carverauto/serviceradar --ref <branch> -f publish_scope=web-stack-commit-only -f expected_commit=<full sha>`.
-   - The workflow signs the digest with the release key, attaches the transparency-log receipt to the
-     classic `.sig` that demo admission reads, records the signature in its signing ledger, and verifies
-     and promotes the image.
-   - Do not sign with `hashivault://cosign-release` from a workstation. Every release-key signature is
-     logged in the self-hosted Rekor log, and the transparency-log monitor reports a signature that no
-     workflow's signing ledger records as possible key misuse; if a manual signature is ever unavoidable,
-     record its log entry in `docs/sigstore/rekor-acknowledged-entries.json` in a reviewed PR.
-4. Patch the Argo app override instead of editing chart values for one-off demo tests:
-   - `kubectl patch application -n argocd serviceradar-demo-prod --type merge -p '{"spec":{"source":{"helm":{"parameters":[{"name":"global.imageTag","value":"sha-<new>"}]}}}}'`
-5. Watch the rollout to completion:
-   - `kubectl get application -n argocd serviceradar-demo-prod -o jsonpath='{.status.sync.status}{"|"}{.status.health.status}{"|"}{.status.operationState.phase}{"\n"}'`
-   - `kubectl get deploy -n demo serviceradar-web-ng serviceradar-core serviceradar-agent serviceradar-tools -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{range .spec.template.spec.containers[*]}{.image}{" "}{end}{"\n"}{end}'`
-   - Expect temporary `OutOfSync|Healthy|Running` or `Synced|Progressing|Running` while hook jobs such as runtime cert generation or NATS credential generation complete.
-   - Finish only when Argo reports `Synced|Healthy|Succeeded` and the key `demo` pods are `Running` on `sha-<new>`.
+When the entire diff from the deployed commit is under `elixir/web-ng/`, use
+the [web stack procedure](../.agents/skills/demo-web-ng-fastpath/SKILL.md).
+It requires the exact reviewed commit as `expected_commit` and publishes
+both core and web-ng. If the diff includes agent or mapper code, use the full
+workflow and check the agent digest as well.
 
 ## Docker Compose Refresh
 

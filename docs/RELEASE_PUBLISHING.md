@@ -375,6 +375,34 @@ prune and self-heal off. Image Updater stays disabled. Do not patch
 `global.imageTag` on the live Application. Rollout checks are in
 `.agents/skills/release-cut-and-demo-roll/SKILL.md`.
 
+### Signed test builds before a release
+
+Use the [demo rollout procedure](../.agents/skills/demo-local-rollout/SKILL.md)
+to test a reviewed commit without creating a release tag. Dispatch
+`publish-oci.yml` on a fresh `test/demo-test-<N>` branch. Use `publish_scope=full`
+for a combined agent, core and web change. For a web-only diff, the
+[web stack procedure](../.agents/skills/demo-web-ng-fastpath/SKILL.md)
+publishes core and web-ng together.
+
+1. Verify the successful run's head SHA against the reviewed commit. Take
+   protected repository digests from the promotion receipt's `published`
+   entries for that SHA. A build upload alone is insufficient.
+2. Branch from the current `demo/prod-release` and open a PR back to that
+   branch. In the Argo source file above, update the pins for the services
+   under test. A combined rollout uses `image.digests.core` for
+   `serviceradar-core-elx`, `image.digests.webNg` for `serviceradar-web-ng`
+   and `image.digests.agent` for `serviceradar-agent`. Preserve unrelated
+   digests, the chart version and `global.imageTag`. Include the workflow
+   run, commit SHA and promotion receipt in the PR.
+3. Compare Helm renders with the demo overlay and all source parameters.
+   Check every workload that consumes each changed image, including jobs.
+   After merge, wait for automated sync at the merge commit. Require
+   `Synced|Healthy|Succeeded`, ready replicas and running image IDs matching
+   the protected digests. Report any remaining drift.
+
+The agent image updates the Kubernetes workload. Standalone agents follow
+the [signed agent rollout](docs/agent-release-management.md) separately.
+
 ## CI Prerequisites
 
 The GitHub `release` environment must provide:
