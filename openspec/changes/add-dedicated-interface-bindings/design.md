@@ -21,8 +21,17 @@ normalizing the relations. Keep the cable orientation. Other stations
 learned through the trunk do not compete with a reciprocal match. A second
 physical neighbor claiming either port, conflicting reports or missing
 inventory prevents attribution. When either switch reports the other, an
-unindexed cable binds only through this match, never through a chassis
-address alone. Any label on the far end must agree with the matched port.
+unindexed cable binds both ends only through a chassis-corroborated or
+reciprocal match, never through a chassis address alone. When a single direct
+physical cable omits the switch label, carries the peer's hardware address, and
+a single-sided non-conflicting switch forwarding report corroborates that exact
+hardware address while the peer owns a unique active physical NIC for it
+(excluding bridges), bind only that peer NIC and leave the switch port unbound
+so multi-occupant trunks are never attributed to one peer. Any label on the far
+end must agree with the matched port. Physical cable duplicates sharing a
+positive anchor index coalesce a legacy 6-byte colon-hex remote port label onto
+an active, non-stale plain-text six-character ASCII label when inventory has no
+conflicting or ambiguous MAC or name claim for either label.
 Before matching, collect every port that other current cables identify by
 index, hardware address or name. A second peer on either port prevents the
 match. Every cable on that port stays unmeasured, including one that named

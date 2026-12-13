@@ -12,7 +12,7 @@ use serviceradar_topology_atlas::{
 };
 use sha2::{Digest, Sha256};
 
-use crate::bindings::{is_mac, Binding, Bindings, Side};
+use crate::bindings::{decode_colon_hex_ascii, is_mac, Binding, Bindings, Side};
 
 pub const PAGE_LIMIT: usize = 500;
 pub type Result<T> = std::result::Result<T, String>;
@@ -342,7 +342,7 @@ impl Builder {
             .into_values()
             .filter(|row| row.active)
             .partition(|row| row.topology_class() != TopologyClass::External);
-        let mut relations = normalize(internal_rows, &HashSet::new());
+        let mut relations = normalize(internal_rows, &HashSet::new(), None);
         relations.append(&mut external_rows);
         relations.sort_by(|left, right| left.relation_id.cmp(&right.relation_id));
         build_world(
@@ -437,7 +437,7 @@ impl Builder {
             row.telemetry_eligible &= !learned && !internal.shares(port, named);
         }
         drop(internal);
-        let mut internal_relations = normalize(internal_relations, &conflicts);
+        let mut internal_relations = normalize(internal_relations, &conflicts, Some(&bindings));
         withhold_unproven_ports(&mut internal_relations, &alternates, &bindings);
         let pipeline_stats = publication_stats(raw_links, &internal_relations);
         drop(bindings);
@@ -1107,6 +1107,7 @@ fn physical_class(row: &RelationRow) -> bool {
 fn normalize(
     rows: impl IntoIterator<Item = RelationRow>,
     conflicts: &HashSet<String>,
+    bindings: Option<&Bindings>,
 ) -> Vec<RelationRow> {
     let rows: Vec<RelationRow> = rows.into_iter().collect();
     if rows.len() < 2 {
@@ -1121,10 +1122,10 @@ fn normalize(
     }
     let mut kept = Vec::new();
     for members in groups.into_values() {
-        let mut resolved: Vec<_> = members
+        let canonicalized = canonicalize_colon_hex_aliases(&rows, &members, bindings);
+        let mut resolved: Vec<_> = canonicalized
             .iter()
-            .map(|&index| {
-                let original = &rows[index];
+            .map(|(original, was_hex_alias)| {
                 let mut row = original.clone();
                 for source in [true, false] {
                     if endpoint(original, source).0.is_some() {
@@ -1135,9 +1136,9 @@ fn normalize(
                     } else {
                         &original.target_id
                     };
-                    let indices: HashSet<_> = members
+                    let indices: HashSet<_> = canonicalized
                         .iter()
-                        .map(|&i| &rows[i])
+                        .map(|(other, _)| other)
                         .filter(|other| compatible_link(original, other))
                         .filter_map(|other| port(other, device).0)
                         .collect();
@@ -1145,49 +1146,165 @@ fn normalize(
                         absorb(&mut row, source, (indices.into_iter().next(), None));
                     }
                 }
-                row
+                (row, *was_hex_alias)
             })
             .collect();
         // Resolve complete bindings before aliases. An alias compatible with
         // two distinct port pairs is ambiguous; it must not join those cables.
-        resolved.sort_by_key(|row| {
+        resolved.sort_by_key(|(row, was_hex_alias)| {
             (
                 std::cmp::Reverse(
                     usize::from(row.source_if_index.is_some())
                         + usize::from(row.target_if_index.is_some()),
                 ),
+                row.stale,
+                *was_hex_alias,
                 row.relation_id.clone(),
             )
         });
-        let mut links: Vec<(RelationRow, bool)> = Vec::new();
-        for row in &resolved {
+        let mut links: Vec<(RelationRow, bool, bool)> = Vec::new();
+        for (row, was_hex_alias) in &resolved {
             let matches: Vec<_> = links
                 .iter()
                 .enumerate()
-                .filter(|(_, (link, _))| compatible_link(link, row))
+                .filter(|(_, (link, _, _))| compatible_link(link, row))
                 .map(|(i, _)| i)
                 .collect();
             let conflict = conflicts.contains(&row.relation_id);
             if let [index] = matches.as_slice() {
-                let (keeper, conflicted) = &mut links[*index];
+                let (keeper, conflicted, keeper_hex) = &mut links[*index];
                 *conflicted |= conflict;
-                if prefer(row, keeper) {
+                if prefer(row, *was_hex_alias, keeper, *keeper_hex) {
                     let old = std::mem::replace(keeper, row.clone());
+                    *keeper_hex = *was_hex_alias;
                     merge_ports(keeper, &old);
                 } else {
                     merge_ports(keeper, row);
                 }
             } else {
-                links.push((row.clone(), conflict));
+                links.push((row.clone(), conflict, *was_hex_alias));
             }
         }
-        kept.extend(links.into_iter().map(|(mut row, conflicted)| {
+        kept.extend(links.into_iter().map(|(mut row, conflicted, _)| {
             row.telemetry_eligible &= !conflicted;
             row
         }));
     }
     kept.sort_by(|left, right| left.relation_id.cmp(&right.relation_id));
     kept
+}
+
+// Legacy LLDP reports formatted 6-byte printable port IDs as colon-hex. Only
+// coalesce an exact reversible alias during inventory-backed reconciliation
+// when an active, non-stale physical cable on the same positive anchor index
+// carries that exact plain label and inventory has no conflicting or ambiguous
+// MAC/name claim for either label. Cold reload (`bindings: None`) must preserve
+// the published relations exactly so inventory-rejected pairs never collapse.
+fn canonicalize_colon_hex_aliases(
+    rows: &[RelationRow],
+    members: &[usize],
+    bindings: Option<&Bindings>,
+) -> Vec<(RelationRow, bool)> {
+    let Some(inventory) = bindings else {
+        return members
+            .iter()
+            .map(|&index| (rows[index].clone(), false))
+            .collect();
+    };
+    members
+        .iter()
+        .map(|&index| {
+            let original = &rows[index];
+            let mut row = original.clone();
+            let mut was_hex_alias = false;
+            if original.is_cable() && original.active {
+                for remote_is_source in [false, true] {
+                    let Some(anchor_idx) = endpoint(original, !remote_is_source).0 else {
+                        continue;
+                    };
+                    if anchor_idx <= 0 {
+                        continue;
+                    }
+                    let (anchor_dev, remote_dev) = if remote_is_source {
+                        (original.target_id.as_str(), original.source_id.as_str())
+                    } else {
+                        (original.source_id.as_str(), original.target_id.as_str())
+                    };
+                    let (remote_idx, Some(hex_label)) = endpoint(original, remote_is_source) else {
+                        continue;
+                    };
+                    let Some(plain) = decode_colon_hex_ascii(hex_label) else {
+                        continue;
+                    };
+                    let name_port = inventory.name_port(remote_dev, &plain);
+                    match inventory.mac_port(remote_dev, hex_label) {
+                        Some(None) => continue,
+                        Some(Some(mac_idx))
+                            if name_port != Some(Some(mac_idx))
+                                || remote_idx.is_some_and(|idx| idx != mac_idx) =>
+                        {
+                            continue;
+                        }
+                        _ => {}
+                    }
+                    match name_port {
+                        Some(None) => continue,
+                        Some(Some(name_idx)) if remote_idx.is_some_and(|idx| idx != name_idx) => {
+                            continue;
+                        }
+                        _ => {}
+                    }
+                    let mut corroborators = 0usize;
+                    let mut remote_indices = HashSet::new();
+                    for &other_index in members {
+                        if other_index == index {
+                            continue;
+                        }
+                        let other = &rows[other_index];
+                        if !other.is_cable()
+                            || !other.active
+                            || other.stale
+                            || other.kind != original.kind
+                            || other.evidence_class != original.evidence_class
+                            || other.role != original.role
+                        {
+                            continue;
+                        }
+                        if port(other, anchor_dev).0 != Some(anchor_idx) {
+                            continue;
+                        }
+                        let (other_remote_idx, other_remote_label) = port(other, remote_dev);
+                        if other_remote_label != Some(plain.as_str()) {
+                            continue;
+                        }
+                        if remote_idx.is_some() && other_remote_idx != remote_idx {
+                            continue;
+                        }
+                        if let Some(other_idx) = other_remote_idx {
+                            if let Some(Some(name_idx)) = inventory.name_port(remote_dev, &plain) {
+                                if name_idx != other_idx {
+                                    continue;
+                                }
+                            }
+                        }
+                        corroborators += 1;
+                        if let Some(other_idx) = other_remote_idx {
+                            remote_indices.insert(other_idx);
+                        }
+                    }
+                    if corroborators > 0 && remote_indices.len() <= 1 {
+                        if remote_is_source {
+                            row.source_if_name = Some(plain);
+                        } else {
+                            row.target_if_name = Some(plain);
+                        }
+                        was_hex_alias = true;
+                    }
+                }
+            }
+            (row, was_hex_alias)
+        })
+        .collect()
 }
 
 // A persisted drawing only describes the tree that authored it. Deleted
@@ -1370,7 +1487,12 @@ fn ports_compatible(left: (Option<i32>, Option<&str>), right: (Option<i32>, Opti
     !index_conflict && !name_conflict && shared
 }
 
-fn prefer(candidate: &RelationRow, keeper: &RelationRow) -> bool {
+fn prefer(
+    candidate: &RelationRow,
+    candidate_hex_alias: bool,
+    keeper: &RelationRow,
+    keeper_hex_alias: bool,
+) -> bool {
     match (candidate.stale, keeper.stale) {
         (false, true) => true,
         (true, false) => false,
@@ -1380,13 +1502,19 @@ fn prefer(candidate: &RelationRow, keeper: &RelationRow) -> bool {
             _ => match (physical_class(candidate), physical_class(keeper)) {
                 (true, false) => true,
                 (false, true) => false,
-                _ => match (&candidate.last_seen, &keeper.last_seen) {
-                    (Some(candidate_seen), Some(keeper_seen)) if candidate_seen != keeper_seen => {
-                        candidate_seen > keeper_seen
-                    }
-                    (Some(_), None) => true,
-                    (None, Some(_)) => false,
-                    _ => candidate.relation_id < keeper.relation_id,
+                _ => match (candidate_hex_alias, keeper_hex_alias) {
+                    (false, true) => true,
+                    (true, false) => false,
+                    _ => match (&candidate.last_seen, &keeper.last_seen) {
+                        (Some(candidate_seen), Some(keeper_seen))
+                            if candidate_seen != keeper_seen =>
+                        {
+                            candidate_seen > keeper_seen
+                        }
+                        (Some(_), None) => true,
+                        (None, Some(_)) => false,
+                        _ => candidate.relation_id < keeper.relation_id,
+                    },
                 },
             },
         },

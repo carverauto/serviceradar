@@ -43,6 +43,21 @@ changes SHALL NOT require a new layout.
 - **THEN** the publisher SHALL bind the existing cable in its original direction
 - **AND** a conflicting peer, label, competing port or missing cable SHALL NOT grant a measurement
 
+#### Scenario: Learned evidence corroborates a peer NIC on an unlabelled switch uplink
+- **GIVEN** exactly one current direct cable lacks interface indices, omits the switch label, and carries the peer hardware address
+- **AND** a single-sided current inferred-segment SNMP-L2 report from the switch corroborates that exact peer hardware address without conflicting switch ports or peer reports
+- **WHEN** the peer has one active physical NIC matching that hardware address (excluding duplicate bridges) and no competing neighbor claims that port
+- **THEN** the publisher SHALL bind only that peer physical NIC on the existing cable and SHALL leave the switch port unbound
+- **AND** multiple stations learned on the switch port SHALL NOT cause the switch port to be bound or suppress the peer's own dedicated NIC
+- **AND** conflicting MACs, labels, competing cables, shared chassis addresses, stale reports or learned-only edges SHALL NOT grant a measurement
+
+#### Scenario: Physical LLDP duplicate carries a colon-hex alias of a printable port label
+- **GIVEN** two active direct physical cable reports between the same devices share the same positive anchor interface index
+- **AND** one report carries a 6-byte colon-hex encoding of six printable ASCII characters on the remote end while an active, non-stale report carries that exact plain-text label
+- **WHEN** inventory has no conflicting or ambiguous MAC or name claim for either label and no remote index conflict exists
+- **THEN** the publisher SHALL coalesce the reports onto the plain-text label so the anchor port keeps degree 1 in both incremental and cold-reload paths
+- **AND** stale plain labels, unindexed observations, parallel links on distinct anchor indices, conflicting indices and ambiguous inventory claims SHALL NOT coalesce
+
 #### Scenario: Switches reuse a chassis address across ports
 - **GIVEN** one current direct cable identifies one switch by chassis address and lacks both port indices
 - **WHEN** each switch reports the other address in current inferred-segment SNMP-L2 evidence on one local index and both active physical ports match their own device inventory
