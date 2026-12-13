@@ -52,6 +52,21 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorkerDBTest do
     end
   end
 
+  test "a threshold emits nothing while its own counter is deselected", %{device_id: device_id} do
+    setting_id = insert_setting!(device_id, %{"comparison" => "gt", "value" => 500})
+    insert_rate!(device_id, 900.0)
+
+    for {selected, events} <- [{[], 0}, {["ifHCInOctets"], 0}, {[@metric], 1}] do
+      Repo.query!("UPDATE platform.interface_settings SET metrics_selected = $2 WHERE id = $1", [
+        Ecto.UUID.dump!(setting_id),
+        selected
+      ])
+
+      assert :ok = InterfaceThresholdWorker.run(now: DateTime.utc_now())
+      assert {selected, event_count(device_id)} == {selected, events}
+    end
+  end
+
   test "a disabled threshold emits nothing", %{device_id: device_id} do
     insert_setting!(device_id, %{"enabled" => false, "comparison" => "gt", "value" => 500})
     insert_rate!(device_id, 900.0)

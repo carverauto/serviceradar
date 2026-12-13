@@ -61,6 +61,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceDataReferenceLinesTest do
       "interface_uid" => "ifindex:82",
       "if_index" => 82,
       "metrics_enabled" => true,
+      "metrics_selected" => ["ifInOctets", "ifOutOctets"],
       "metric_thresholds" => %{"ifInOctets" => threshold.(24), "ifOutOctets" => threshold.(11)}
     }
 
@@ -89,6 +90,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceDataReferenceLinesTest do
         "if_index" => 83,
         "speed_bps" => speed,
         "metrics_enabled" => true,
+        "metrics_selected" => Map.keys(thresholds),
         "metric_thresholds" => thresholds
       }
 
@@ -166,6 +168,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceDataReferenceLinesTest do
     max_speed = 125_000_000.0
 
     interface = %{
+      "metrics_selected" => ["ifInOctets", "ifInErrors", "ifOutErrors"],
       "metric_thresholds" => %{
         "ifInOctets" => %{
           "enabled" => true,
@@ -203,6 +206,53 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceDataReferenceLinesTest do
     refute Enum.any?(lines, &(&1.label == "Interface rate"))
   end
 
+  test "favorite and section charts draw a threshold only while its own counter is collected" do
+    threshold = %{"comparison" => "gt", "value" => 24}
+
+    setting = %{
+      metrics_enabled: true,
+      metrics_selected: [],
+      sysmon_metrics_selected: nil,
+      favorited: true,
+      metric_thresholds: %{"ifInOctets" => threshold, "ifHCOutOctets" => %{threshold | "value" => 11}},
+      threshold_enabled: true,
+      threshold_value: 2,
+      threshold_comparison: :gt,
+      threshold_metric: :errors,
+      threshold_severity: :warning,
+      internet_egress: false,
+      egress_upstream_asn: nil,
+      egress_vantage_id: nil,
+      egress_port_speed_mbps: nil
+    }
+
+    favorites = MapSet.new(["ifindex:85"])
+    row = %{"interface_uid" => "ifindex:85", "if_index" => 85}
+
+    for {selected, drawn} <- [
+          {["ifInOctets", "ifHCOutOctets", "ifInErrors"],
+           [{"ifHCInOctets", 24}, {"ifHCOutOctets", 11}, {"ifInErrors", 2}]},
+          {["ifInOctets"], [{"ifHCInOctets", 24}]},
+          {["ifHCInOctets", "ifOutOctets"], []},
+          {["ifHCOutOctets"], [{"ifHCOutOctets", 11}]},
+          {[], []}
+        ] do
+      setting = %{setting | metrics_selected: selected, metrics_enabled: selected != []}
+      [iface] = InterfaceData.apply_interface_settings([row], %{"ifindex:85" => setting})
+      enabled = InterfaceData.metrics_enabled_uids([iface])
+
+      %{panels: [favorite]} =
+        InterfaceData.load_interface_metrics(HighCapacitySRQL, "node-i", favorites, enabled, [iface], :scope)
+
+      {:ok, [section]} = InterfaceData.load_interface_metric_section(HighCapacitySRQL, "node-i", iface, [iface], :scope)
+
+      for panel <- [favorite, section] do
+        lines = Enum.map(panel.assigns.reference_lines, &{&1.series, &1.value})
+        assert {selected, Enum.sort(lines)} == {selected, drawn}
+      end
+    end
+  end
+
   test "a threshold line has the severity its events are raised with" do
     for {severity, drawn} <- [
           {%{}, "warning"},
@@ -213,6 +263,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceDataReferenceLinesTest do
       iface = %{
         "interface_uid" => "ifindex:84",
         "if_index" => 84,
+        "metrics_selected" => ["ifInErrors"],
         "metric_thresholds" => %{"ifInErrors" => Map.merge(%{"comparison" => "gt", "value" => 2}, severity)}
       }
 

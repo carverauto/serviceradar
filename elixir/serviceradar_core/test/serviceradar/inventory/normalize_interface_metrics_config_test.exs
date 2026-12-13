@@ -256,6 +256,37 @@ defmodule ServiceRadar.Inventory.NormalizeInterfaceMetricsConfigTest do
            )
   end
 
+  test "only a threshold on a collected counter that can be compared is evaluated" do
+    limit = %{"comparison" => "gt", "value" => 5}
+    percentage = Map.put(limit, "threshold_type", "percentage")
+    octets = ["ifInOctets"]
+
+    for {selected, name, config, evaluated?} <- [
+          {octets, "ifInOctets", limit, true},
+          {[:ifInOctets], "ifInOctets", %{comparison: :gt, value: "5", enabled: "true"}, true},
+          {octets, "ifInOctets", %{limit | "comparison" => "GTE"}, true},
+          {octets, "ifInOctets", percentage, true},
+          {["ifInErrors"], "ifInErrors", limit, true},
+          {["ifInErrors"], "ifInErrors", percentage, false},
+          {octets, "ifHCInOctets", limit, false},
+          {["ifHCInOctets"], "ifInOctets", limit, false},
+          {[], "ifInOctets", limit, false},
+          {nil, "ifInOctets", limit, false},
+          {["network.bytes_recv"], "network.bytes_recv", limit, false},
+          {octets, "ifInOctets", Map.put(limit, "enabled", false), false},
+          {octets, "ifInOctets", Map.put(limit, "enabled", "false"), false},
+          {octets, "ifInOctets", %{limit | "comparison" => ""}, false},
+          {octets, "ifInOctets", %{limit | "comparison" => "above"}, false},
+          {octets, "ifInOctets", %{limit | "value" => nil}, false},
+          {octets, "ifInOctets", %{limit | "value" => "many"}, false},
+          {octets, "ifInOctets", nil, false}
+        ] do
+      assert {selected, name, config,
+              InterfaceMetrics.evaluated_threshold?(selected, name, config)} ==
+               {selected, name, config, evaluated?}
+    end
+  end
+
   test "an update cannot add a percentage to a counter that is not octets, and keeps a stored one" do
     percentage = &%{"threshold_type" => "percentage", "comparison" => "gt", "value" => &1}
     absolute = %{"threshold_type" => "absolute", "comparison" => "gt", "value" => 5}

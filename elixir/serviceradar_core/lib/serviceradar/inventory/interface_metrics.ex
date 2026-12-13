@@ -122,6 +122,31 @@ defmodule ServiceRadar.Inventory.InterfaceMetrics do
   end
 
   @doc """
+  Whether a threshold is evaluated: its own counter is among the collected ones, it is
+  turned on with a comparison and a number, and a percentage measures octets. A
+  percentage also needs a link speed, which is not part of the settings.
+  """
+  @spec evaluated_threshold?([String.t() | atom()] | nil, String.t(), term()) :: boolean()
+  def evaluated_threshold?(selected, name, config) when is_map(config) do
+    config = config |> Jason.encode!() |> Jason.decode!()
+
+    name in Enum.map(selected || [], &to_string/1) and not agent_counter?(name) and
+      enabled?(config["enabled"]) and
+      String.downcase(to_string(config["comparison"])) in ~w(gt gte lt lte eq) and
+      numeric?(config["value"]) and
+      (config["threshold_type"] != "percentage" or octet_counter?(name))
+  end
+
+  def evaluated_threshold?(_selected, _name, _config), do: false
+
+  defp enabled?(nil), do: true
+  defp enabled?(value) when is_binary(value), do: String.downcase(value) in ~w(true 1 yes on)
+  defp enabled?(value), do: value != false
+
+  defp numeric?(value) when is_binary(value), do: Float.parse(value) != :error
+  defp numeric?(value), do: is_number(value)
+
+  @doc """
   The OCSF severity a threshold raises its events with: the numeric override of its
   event settings, else their severity name, else the name on the threshold itself.
   """

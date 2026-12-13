@@ -861,10 +861,10 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
                         metric={metric}
                         enabled={metric_selected?(metric, selected_metrics)}
                         event_enabled={
-                          metric_event_enabled?(metric_threshold_config(@settings, metric))
+                          metric_event_enabled?(@settings, metric, @interface)
                         }
                         alert_enabled={
-                          metric_alert_enabled?(metric_threshold_config(@settings, metric))
+                          metric_alert_enabled?(@settings, metric, @interface)
                         }
                         threshold_skipped={
                           invalid_percentage?(
@@ -1086,10 +1086,18 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
         phx-value-metric={metric_raw_name(@metric)}
       >
         <div class="flex items-center gap-2 text-xs">
-          <.ui_badge size="xs" variant={if(@event_enabled, do: "info", else: "ghost")}>
+          <.ui_badge
+            size="xs"
+            variant={if(@event_enabled, do: "info", else: "ghost")}
+            title={if(@event_enabled, do: "Events are on", else: "Events are off")}
+          >
             <.icon name="hero-bolt" class="size-3" /> Event
           </.ui_badge>
-          <.ui_badge size="xs" variant={if(@alert_enabled, do: "success", else: "ghost")}>
+          <.ui_badge
+            size="xs"
+            variant={if(@alert_enabled, do: "success", else: "ghost")}
+            title={if(@alert_enabled, do: "Alerts are on", else: "Alerts are off")}
+          >
             <.icon name="hero-bell-alert" class="size-3" /> Alert
           </.ui_badge>
           <.ui_badge
@@ -1953,13 +1961,13 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
     settings
     |> settings_map_value(:metric_thresholds)
     |> Enum.map(fn {metric_name, config} ->
-      metric_threshold_reference_line(to_string(metric_name), config, max_speed_bytes_per_sec)
+      metric_threshold_reference_line(settings, to_string(metric_name), config, max_speed_bytes_per_sec)
     end)
     |> Enum.reject(&is_nil/1)
   end
 
-  defp metric_threshold_reference_line(metric_name, config, max_speed_bytes_per_sec) do
-    with true <- config_enabled?(config),
+  defp metric_threshold_reference_line(settings, metric_name, config, max_speed_bytes_per_sec) do
+    with true <- InterfaceMetrics.evaluated_threshold?(settings.metrics_selected, metric_name, config),
          threshold_value when is_number(threshold_value) <-
            threshold_chart_value(metric_name, config, max_speed_bytes_per_sec) do
       %{
@@ -2302,13 +2310,19 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
     Map.get(thresholds, metric_name) || Map.get(thresholds, to_string(metric_name)) || %{}
   end
 
-  defp metric_event_enabled?(config) do
-    config_enabled?(config)
+  defp metric_event_enabled?(settings, metric, interface) do
+    config = metric_threshold_config(settings, metric)
+
+    InterfaceMetrics.evaluated_threshold?(
+      settings_list_value(settings, :metrics_selected),
+      metric_raw_name(metric),
+      config
+    ) and (config_value(config, :threshold_type) != "percentage" or has_interface_speed?(interface))
   end
 
-  defp metric_alert_enabled?(config) do
-    alert = config_value(config, :alert)
-    config_enabled?(config) and config_bool(alert, :enabled, false)
+  defp metric_alert_enabled?(settings, metric, interface) do
+    alert = settings |> metric_threshold_config(metric) |> config_value(:alert)
+    metric_event_enabled?(settings, metric, interface) and config_bool(alert, :enabled, false)
   end
 
   defp metric_form_values(metric_name, config, interface) do

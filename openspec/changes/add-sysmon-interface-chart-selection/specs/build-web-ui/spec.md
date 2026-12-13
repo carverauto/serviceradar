@@ -63,6 +63,13 @@ The interface details page SHALL offer Sysmon byte and total packet charts for a
 - **THEN** its line is removed and its event and alert rules are disabled
 - **AND** its other values are kept
 
+#### Scenario: Threshold on a counter that is not evaluated
+- **GIVEN** a stored threshold whose own counter is deselected, or that cannot be evaluated
+- **WHEN** the interface is charted alone or in a group, in the device view or as a favorite
+- **THEN** no threshold line is drawn and its event and alert badges are off
+- **AND** its settings, its chart history and its group membership are kept and can still be edited
+- **AND** selecting the counter again shows its threshold as active
+
 #### Scenario: Threshold form saved without a change
 - **GIVEN** a stored threshold that omits some fields or holds fields the form does not show
 - **WHEN** an operator saves its form

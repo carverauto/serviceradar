@@ -194,16 +194,15 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorker do
   end
 
   defp threshold_checks(setting) do
-    selected_metrics = normalize_metrics(setting.metrics_selected)
+    checks =
+      Enum.concat(
+        normalize_metric_thresholds(setting.metric_thresholds),
+        legacy_threshold_checks(setting)
+      )
 
-    metric_checks =
-      setting.metric_thresholds
-      |> normalize_metric_thresholds()
-      |> Enum.filter(fn {metric_name, config} ->
-        metric_selected?(metric_name, selected_metrics) and config_enabled?(config)
-      end)
-
-    metric_checks ++ legacy_threshold_checks(setting, selected_metrics)
+    Enum.filter(checks, fn {metric_name, config} ->
+      InterfaceMetrics.evaluated_threshold?(setting.metrics_selected, metric_name, config)
+    end)
   end
 
   defp in_cooldown?(%{last_alert_at: %DateTime{} = last_alert_at}, now),
@@ -301,12 +300,7 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorker do
   end
 
   defp resolve_threshold(setting, metric_name, "percentage", threshold_pct, metric_value) do
-    speed =
-      if InterfaceMetrics.octet_counter?(metric_name),
-        do: get_interface_speed(setting),
-        else: {:error, :not_an_octet_counter}
-
-    case speed do
+    case get_interface_speed(setting) do
       {:ok, if_speed_bps} when is_number(if_speed_bps) and if_speed_bps > 0 ->
         # Convert interface speed from bps to bytes/sec
         max_bytes_per_sec = if_speed_bps / 8
@@ -888,12 +882,6 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorker do
 
   defp override_int(_), do: nil
 
-  defp normalize_metrics(metrics) when is_list(metrics) do
-    Enum.map(metrics, &normalize_metric_name/1)
-  end
-
-  defp normalize_metrics(_), do: []
-
   defp normalize_metric_thresholds(metrics) when is_map(metrics) do
     Map.new(metrics, fn {metric, config} -> {normalize_metric_name(metric), config} end)
   end
@@ -904,37 +892,17 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorker do
   defp normalize_metric_name(metric) when is_binary(metric), do: metric
   defp normalize_metric_name(metric), do: to_string(metric)
 
-  defp metric_selected?(metric_name, selected_metrics) do
-    metric_name in selected_metrics
-  end
+  defp legacy_threshold_checks(setting) do
+    if setting.threshold_enabled && setting.threshold_metric do
+      config = %{
+        "enabled" => true,
+        "comparison" => setting.threshold_comparison,
+        "value" => setting.threshold_value,
+        "duration_seconds" => setting.threshold_duration_seconds,
+        "severity" => setting.threshold_severity
+      }
 
-  defp config_enabled?(config) when is_map(config) do
-    enabled = config_value(config, :enabled, true)
-    comparison = blank_to_nil(config_value(config, :comparison))
-    value = config_value(config, :value)
-    enabled && not is_nil(comparison) && not is_nil(value)
-  end
-
-  defp config_enabled?(_), do: false
-
-  defp legacy_threshold_checks(setting, selected_metrics) do
-    if setting.threshold_enabled && setting.threshold_metric && setting.threshold_comparison &&
-         not is_nil(setting.threshold_value) do
-      metric_name = legacy_metric_name_for(setting.threshold_metric)
-
-      if metric_selected?(metric_name, selected_metrics) do
-        config = %{
-          "enabled" => true,
-          "comparison" => setting.threshold_comparison,
-          "value" => setting.threshold_value,
-          "duration_seconds" => setting.threshold_duration_seconds,
-          "severity" => setting.threshold_severity
-        }
-
-        [{metric_name, config}]
-      else
-        []
-      end
+      [{legacy_metric_name_for(setting.threshold_metric), config}]
     else
       []
     end
@@ -990,8 +958,4 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorker do
       &(not is_nil(&1))
     )
   end
-
-  defp blank_to_nil(nil), do: nil
-  defp blank_to_nil(""), do: nil
-  defp blank_to_nil(value), do: value
 end

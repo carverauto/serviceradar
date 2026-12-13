@@ -3381,6 +3381,62 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
       assert html =~ "Outbound Traffic"
     end
 
+    test "a deselected counter keeps its group and threshold but shows neither as active", %{
+      conn: conn,
+      scope: scope,
+      device_uid: id,
+      interface_uid: uid
+    } do
+      use_interface_rates()
+      group = %{"id" => "traffic", "name" => "Traffic", "metrics" => ["ifInOctets", "ifOutOctets"]}
+      threshold = %{"comparison" => "gt", "value" => 24, "alert" => %{"enabled" => true}}
+      both = ["ifInOctets", "ifOutOctets"]
+
+      settings = %{
+        metrics_enabled: true,
+        metrics_selected: both,
+        metric_groups: [group],
+        metric_thresholds: %{"ifInOctets" => threshold}
+      }
+
+      {:ok, _} = InterfaceSettings.upsert(id, uid, settings, scope: scope)
+      {:ok, view, html} = live(conn, ~p"/devices/#{id}/interfaces/#{uid}")
+      rates = combined_rates(html)
+      assert [{"Inbound Traffic", _, 27.0}, {"Outbound Traffic", _, 19.0}] = rates
+
+      toggle = fn ->
+        view |> element("button[phx-click=toggle_metric][phx-value-metric=ifInOctets]") |> render_click()
+      end
+
+      shown = fn ->
+        card = "div[phx-click=open_metric_modal][phx-value-metric=ifInOctets]"
+
+        for selector <- [
+              "[data-testid=timeseries-reference-line]",
+              card <> " [title='Events are on']",
+              card <> " [title='Alerts are on']"
+            ],
+            do: has_element?(view, selector)
+      end
+
+      assert shown.() == [true, true, true]
+
+      for {selected, active} <- [{["ifOutOctets"], false}, {both, true}] do
+        html = toggle.()
+        assert shown.() == [active, active, active]
+        assert combined_rates(html) == rates
+
+        {:ok, saved} = InterfaceSettings.get_by_interface(id, uid, scope: scope)
+        assert saved.metrics_selected == selected
+        assert saved.metric_groups == [group]
+        assert saved.metric_thresholds == %{"ifInOctets" => threshold}
+
+        render_click(view, "open_metric_modal", %{"metric" => "ifInOctets"})
+        assert has_element?(view, "#metric-settings-form input[name='metric[value]'][value='24']")
+        render_click(view, "close_metric_modal")
+      end
+    end
+
     test "editing a group keeps members the catalog no longer lists until they are unchecked", %{
       conn: conn,
       scope: scope,

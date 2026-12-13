@@ -672,7 +672,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
       |> Map.get("metric_thresholds", %{})
       |> normalize_metric_thresholds()
       |> Enum.flat_map(fn {metric, config} ->
-        reference_line_for_metric(metric, config, max_speed_bytes_per_sec)
+        reference_line_for_metric(interface, metric, config, max_speed_bytes_per_sec)
       end)
 
     legacy_lines = legacy_reference_lines(interface, max_speed_bytes_per_sec)
@@ -693,8 +693,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
 
   defp normalize_metric_thresholds(_thresholds), do: %{}
 
-  defp reference_line_for_metric(metric, config, max_speed_bytes_per_sec) when is_binary(metric) and is_map(config) do
-    if threshold_config_enabled?(config) do
+  defp reference_line_for_metric(interface, metric, config, max_speed_bytes_per_sec) do
+    if InterfaceMetrics.evaluated_threshold?(interface["metrics_selected"], metric, config) do
       case threshold_effective_value(metric, config, max_speed_bytes_per_sec) do
         value when is_number(value) ->
           [
@@ -712,13 +712,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
     else
       []
     end
-  end
-
-  defp reference_line_for_metric(_metric, _config, _max_speed_bytes_per_sec), do: []
-
-  defp threshold_config_enabled?(config) when is_map(config) do
-    truthy?(config_value(config, :enabled, true)) and not is_nil(config_value(config, :comparison)) and
-      not is_nil(config_value(config, :value))
   end
 
   defp threshold_effective_value(metric, config, max_speed_bytes_per_sec) do
@@ -758,7 +751,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
         "severity" => Map.get(interface, "threshold_severity")
       }
 
-      reference_line_for_metric(metric, config, max_speed_bytes_per_sec)
+      reference_line_for_metric(interface, metric, config, max_speed_bytes_per_sec)
     else
       []
     end
@@ -772,7 +765,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
   defp legacy_metric_name_for("errors"), do: "ifInErrors"
   defp legacy_metric_name_for(:utilization), do: "ifInOctets"
   defp legacy_metric_name_for("utilization"), do: "ifInOctets"
-  defp legacy_metric_name_for(nil), do: "ifInOctets"
   defp legacy_metric_name_for(other), do: to_string(other)
 
   defp comparison_symbol(:gt), do: ">"
