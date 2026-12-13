@@ -1,7 +1,12 @@
 defmodule ServiceRadar.Inventory.InterfaceThresholdWorkerDBTest do
   use ServiceRadar.DataCase, async: false
 
+  import Ecto.Query, only: [from: 2]
+
+  alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Analytics.StarRocks
+  alias ServiceRadar.Inventory.Interface
+  alias ServiceRadar.Inventory.InterfaceSettings
   alias ServiceRadar.Inventory.InterfaceThresholdWorker
   alias ServiceRadar.Repo
   alias ServiceRadar.TestSupport
@@ -88,6 +93,75 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorkerDBTest do
 
     assert :ok = InterfaceThresholdWorker.run(now: DateTime.utc_now())
     assert event_count(device_id) == 1
+  end
+
+  test "every settings writer schedules the evaluator for stored boolean and string flags", %{
+    device_id: device_id
+  } do
+    actor = SystemActor.system(:interface_threshold_test)
+    worker = Oban.Worker.to_string(InterfaceThresholdWorker)
+    jobs = from(job in Oban.Job, where: job.worker == ^worker)
+    chart = %{sysmon_metrics_selected: ["network.packets_recv"]}
+
+    for {flag, scheduled} <- [{true, 1}, {"true", 1}, {false, 0}, {"false", 0}],
+        action <- [:create, :update, :upsert, :set_metrics_enabled] do
+      key = %{device_id: "#{device_id}-#{action}-#{inspect(flag)}", interface_uid: "ifindex:40"}
+
+      snmp = %{
+        metrics_enabled: true,
+        metrics_selected: [@metric, "ifInErrors"],
+        metric_thresholds: %{
+          @metric => %{"enabled" => flag, "comparison" => "gt", "value" => 500},
+          "ifInErrors" => %{"comparison" => %{"op" => "gt"}, "value" => 500}
+        }
+      }
+
+      Interface
+      |> Ash.Changeset.for_create(
+        :create,
+        Map.merge(key, %{
+          timestamp: DateTime.utc_now(),
+          if_index: 40,
+          if_name: "port40",
+          metadata: %{"source" => "sysmon"}
+        }),
+        actor: actor
+      )
+      |> Ash.create!()
+
+      create = fn ->
+        InterfaceSettings
+        |> Ash.Changeset.for_create(:create, Map.merge(key, snmp), actor: actor)
+        |> Ash.create!()
+      end
+
+      write =
+        if action == :create do
+          create
+        else
+          stored = create.()
+          fn -> write_setting!(action, stored, chart, actor) end
+        end
+
+      Repo.delete_all(jobs)
+      saved = write.()
+
+      assert {action, flag, Repo.aggregate(jobs, :count)} == {action, flag, scheduled}
+      assert saved.metrics_selected == snmp.metrics_selected
+      assert saved.metric_thresholds == snmp.metric_thresholds
+    end
+  end
+
+  defp write_setting!(:update, stored, chart, actor),
+    do: stored |> Ash.Changeset.for_update(:update, chart, actor: actor) |> Ash.update!()
+
+  defp write_setting!(:upsert, stored, chart, actor),
+    do: InterfaceSettings.upsert!(stored.device_id, stored.interface_uid, chart, actor: actor)
+
+  defp write_setting!(:set_metrics_enabled, stored, _chart, actor) do
+    stored
+    |> Ash.Changeset.for_update(:set_metrics_enabled, %{enabled: true}, actor: actor)
+    |> Ash.update!()
   end
 
   test "a disabled threshold emits nothing", %{device_id: device_id} do
