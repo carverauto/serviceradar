@@ -1,5 +1,5 @@
 defmodule ServiceRadarWebNG.Topology.WorldFlow do
-  @moduledoc "Bounded interface attribution and honest coverage for rendered topology bundles."
+  @moduledoc "Attributes measured interface rates to topology tile bundles and individual detail page links."
 
   @packet_families ["unicast_packets", "multicast_packets", "broadcast_packets"]
   @max_request_bytes 1_048_576
