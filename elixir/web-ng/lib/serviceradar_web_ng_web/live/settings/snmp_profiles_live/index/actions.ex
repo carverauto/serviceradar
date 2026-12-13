@@ -26,6 +26,7 @@ defmodule ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.Actions do
     |> assign(:selected_template_ids, [])
     |> Data.assign_profile_target_refusals(socket.assigns.profiles)
     |> Data.assign_profiles_missing_oids(socket.assigns.profiles)
+    |> Data.assign_profile_oid_conflicts(socket.assigns.profiles)
   end
 
   def apply_action(socket, :new_profile, _params) do

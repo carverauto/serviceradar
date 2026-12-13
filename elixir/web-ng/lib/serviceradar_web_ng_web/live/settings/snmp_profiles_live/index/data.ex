@@ -2,6 +2,8 @@ defmodule ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.Data do
   @moduledoc false
   use ServiceRadarWebNGWeb, :live_view
 
+  alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.AgentConfig.Compilers.SNMPCompiler
   alias ServiceRadar.Credentials.NetworkCredentialSecret
   alias ServiceRadar.Infrastructure.Agent
   alias ServiceRadar.SNMPProfiles.MissingOIDs
@@ -24,6 +26,7 @@ defmodule ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.Data do
     |> assign(:profile_target_counts, profile_target_counts)
     |> assign_profile_target_refusals(profiles)
     |> assign_profiles_missing_oids(profiles)
+    |> assign_profile_oid_conflicts(profiles)
     |> assign(:profile_package_names, Provenance.load_package_names(scope, profiles))
   end
 
@@ -62,6 +65,23 @@ defmodule ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.Data do
       end
 
     assign(socket, :profiles_missing_oids, ids)
+  end
+
+  @doc """
+  Assigns, per enabled profile whose OID templates conflict, the message the
+  compiler logs when it refuses them. Nothing is read before the socket connects.
+  """
+  def assign_profile_oid_conflicts(socket, profiles) do
+    actor = SystemActor.system(:snmp_oid_conflicts)
+
+    conflicts =
+      for profile <- profiles,
+          connected?(socket) and profile.enabled,
+          message = SNMPCompiler.template_oid_conflict(profile, actor),
+          into: %{},
+          do: {profile.id, message}
+
+    assign(socket, :profile_oid_conflicts, conflicts)
   end
 
   def load_profiles_with_counts(scope) do

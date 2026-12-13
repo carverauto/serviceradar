@@ -30,6 +30,7 @@ defmodule ServiceRadar.Infrastructure.AgentSupersessionTest do
   alias ServiceRadar.Plugins.PluginAssignment
   alias ServiceRadar.Plugins.PluginPackage
   alias ServiceRadar.Repo
+  alias ServiceRadar.SNMPProfiles.SNMPOIDConfig
   alias ServiceRadar.SNMPProfiles.SNMPProfile
   alias ServiceRadar.SNMPProfiles.SNMPTarget
   alias ServiceRadar.SweepJobs.SweepGroup
@@ -788,16 +789,25 @@ defmodule ServiceRadar.Infrastructure.AgentSupersessionTest do
 
   defp add_snmp_targets!(profile, uniq, indices, actor) do
     for index <- indices do
-      SNMPTarget
+      target =
+        SNMPTarget
+        |> Ash.Changeset.for_create(
+          :create,
+          %{
+            name: "supersession-target-#{uniq}-#{index}",
+            host: test_ip(uniq + index),
+            version: :v2c,
+            community: "example-community",
+            snmp_profile_id: profile.id
+          },
+          actor: actor
+        )
+        |> Ash.create!()
+
+      SNMPOIDConfig
       |> Ash.Changeset.for_create(
         :create,
-        %{
-          name: "supersession-target-#{uniq}-#{index}",
-          host: test_ip(uniq + index),
-          version: :v2c,
-          community: "example-community",
-          snmp_profile_id: profile.id
-        },
+        %{snmp_target_id: target.id, oid: ".1.3.6.1.2.1.1.3.0", name: "sysUpTime"},
         actor: actor
       )
       |> Ash.create!()

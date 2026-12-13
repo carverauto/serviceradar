@@ -5,7 +5,8 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
   Every SNMP save gives each selected metric the OID its catalog names now. It adds a
   missing OID and moves a metric to a new one, such as its 64-bit counter, keeping the
   tuning. Only a changed selection removes the OIDs of deselected metrics. An OID that
-  a counter not named for this interface already polls rejects the save. A selection
+  a counter not named for this interface already polls rejects the save, and so does a
+  target that keeps conflicting definitions of one OID. A selection
   never owns a target: an existing one keeps its name, port and credentials and stays
   when its last OID is removed, since nothing records whether an operator configured it.
   A generated one names no credential, so the compiler resolves it.
@@ -27,6 +28,7 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
   use Ash.Resource.Change
 
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.AgentConfig.Compilers.SNMPCompiler
   alias ServiceRadar.AgentConfig.ConfigServer
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.Interface
@@ -330,10 +332,7 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
     # Keep the known profile so those pollers receive the removal.
     opts = put_in(opts, [:context, :snmp_config_profile_id], target.snmp_profile_id)
 
-    selected_names =
-      settings.metrics_selected
-      |> normalize_selected(settings.metrics_enabled)
-      |> MapSet.new(&metric_oid_name(&1, settings.interface_uid))
+    selected_names = selected_oid_names(settings)
 
     with {:ok, existing} <- load_target_oids(target.id, opts),
          {:ok, changes} <- oid_changes(settings, target, existing, desired),
@@ -349,30 +348,47 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
     end
   end
 
+  defp selected_oid_names(settings) do
+    settings.metrics_selected
+    |> normalize_selected(settings.metrics_enabled)
+    |> MapSet.new(&metric_oid_name(&1, settings.interface_uid))
+  end
+
+  defp oid_changes(_settings, _target, _existing, []), do: {:ok, []}
+
   defp oid_changes(settings, target, existing, desired) do
     desired_oids = MapSet.new(desired, & &1.oid)
+    desired? = &(SNMPOIDConfig.canonical_oid(&1.oid) in desired_oids)
     {own, custom} = Enum.split_with(existing, &oid_for_interface?(&1, settings.interface_uid))
+    selected_names = selected_oid_names(settings)
+    kept = custom ++ Enum.filter(own, &(&1.name in selected_names or desired?.(&1)))
 
-    case Enum.find(custom, &(SNMPOIDConfig.canonical_oid(&1.oid) in desired_oids)) do
-      nil -> {:ok, own_oid_changes(own, desired)}
-      oid -> {:error, oid_conflict(oid, target)}
+    with nil <- Enum.find(custom, desired?),
+         {:ok, _oids} <- SNMPCompiler.compile_oids(kept) do
+      {:ok, own_oid_changes(own, desired)}
+    else
+      %SNMPOIDConfig{} = oid ->
+        {:error,
+         selection_error(
+           "OID #{oid.oid} is already polled by the counter \"#{oid.name}\" on SNMP target " <>
+             "\"#{target.name}\". Remove that counter, or leave this metric unselected."
+         )}
+
+      {:error, conflict} ->
+        owner = "SNMP target \"#{target.name}\""
+        {:error, selection_error(SNMPCompiler.ambiguous_oid_message(conflict, owner))}
     end
   end
 
-  defp oid_conflict(oid, target) do
-    Ash.Error.Changes.InvalidAttribute.exception(
-      field: :metrics_selected,
-      message:
-        "OID #{oid.oid} is already polled by the counter \"#{oid.name}\" on SNMP target " <>
-          "\"#{target.name}\". Remove that counter, or leave this metric unselected."
-    )
+  defp selection_error(message) do
+    Ash.Error.Changes.InvalidAttribute.exception(field: :metrics_selected, message: message)
   end
 
   defp own_oid_changes(existing, desired) do
     wanted = MapSet.new(desired, &{&1.oid, &1.name})
     names = MapSet.new(desired, & &1.name)
     identity = &{SNMPOIDConfig.canonical_oid(&1.oid), &1.name}
-    settled = existing |> Enum.filter(&(identity.(&1) in wanted)) |> Enum.uniq_by(identity)
+    settled = Enum.filter(existing, &(identity.(&1) in wanted))
     settled_oids = MapSet.new(settled, &SNMPOIDConfig.canonical_oid(&1.oid))
     rows = Map.new(existing, &{SNMPOIDConfig.canonical_oid(&1.oid), &1})
 

@@ -16,6 +16,8 @@ An indexed port reported only by an agent has no SNMP metric catalog, so its pag
 - Add missing OIDs, move a metric to the OID its catalog names now, and keep the tuning of configured ones.
 - Reject a save whose OID is already polled by a counter not named for the interface, and name that counter.
 - Treat an OID with and without its leading dot as the same OID, and send agents only the leading-dot spelling.
+- Count an explicit target toward a profile's target limit only while it has an OID to poll.
+- Refuse definitions of one OID that differ in name or settings, in targets, templates and interface saves, and keep them all stored.
 - Derive a packet counter for a polled octet counter only when no configured OID has its name or OID.
 - Sync polling from the interface that the save was checked against.
 - Keep an existing polling target, with its name, port and credentials, when interface selections change or its last OID is removed, and store no credentials on a generated target.

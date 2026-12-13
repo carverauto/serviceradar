@@ -77,6 +77,23 @@ The system SHALL store the Sysmon chart selection for an interface separately fr
 - **WHEN** an interface selection polled through it changes
 - **THEN** the target keeps its name
 
+#### Scenario: Conflicting definitions of one OID
+- **GIVEN** an SNMP target that stores one OID with and without its leading dot, with different settings
+- **WHEN** an operator selects interface metrics polled through it, or its profile is compiled
+- **THEN** the save is rejected, the target is not polled, and both definitions stay unchanged
+- **AND** the profile's other targets are still compiled
+
+#### Scenario: Conflicting OID templates
+- **GIVEN** a profile whose OID templates define one OID with different names or settings
+- **WHEN** the profile is compiled
+- **THEN** the devices its query selects are not polled through it and the conflict is reported
+- **AND** definitions that agree are polled once
+
+#### Scenario: Swapping targets at the target limit
+- **GIVEN** a profile at its target limit
+- **WHEN** one explicit target loses its last OID and another gains its first
+- **THEN** both targets are kept and the profile still compiles at its limit
+
 #### Scenario: Catalog lost while collection is turned off
 - **GIVEN** a save that turns SNMP collection off and has passed its source check
 - **WHEN** discovery removes the port or its catalog before the save finishes

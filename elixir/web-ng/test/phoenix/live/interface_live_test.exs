@@ -1199,6 +1199,56 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
       end
     end
 
+    test "conflicting spellings of one counter reject the save and equivalent ones stay", %{
+      conn: conn,
+      scope: scope,
+      device_uid: id
+    } do
+      uid = "ifindex:86"
+      _polled? = polled_host_port(id, uid, 86)
+      put_catalog(id, uid, [@out_errors | @error_catalog])
+
+      rows =
+        "FROM platform.snmp_oid_configs WHERE snmp_target_id = (SELECT id FROM platform.snmp_targets WHERE host = $1)"
+
+      host = ["#{id}.example.test"]
+
+      Repo.query!(
+        "INSERT INTO platform.snmp_oid_configs (oid, name, snmp_target_id) SELECT '.' || oid, name, snmp_target_id #{rows}",
+        host
+      )
+
+      stored = fn -> Repo.query!("SELECT id, name, oid, scale #{rows} ORDER BY id", host).rows end
+      equivalent = stored.()
+      on = &%{metrics_enabled: true, metrics_selected: &1}
+
+      assert {:ok, _} = InterfaceSettings.upsert(id, uid, on.(["ifInErrors"]), scope: scope)
+      assert length(equivalent) == 2
+      assert stored.() == equivalent
+
+      Repo.query!(
+        "UPDATE platform.snmp_oid_configs SET scale = 8 WHERE id IN (SELECT id #{rows} AND oid LIKE '.%')",
+        host
+      )
+
+      conflicting = stored.()
+
+      for names <- [["ifInErrors"], ["ifInErrors", "ifOutErrors"]] do
+        assert {:error, error} = InterfaceSettings.upsert(id, uid, on.(names), scope: scope)
+        assert Exception.message(error) =~ "conflicting definitions"
+        assert stored.() == conflicting
+      end
+
+      {:ok, page, _html} = live(conn, ~p"/devices/#{id}/interfaces/#{uid}")
+      html = page |> element("button[phx-click=toggle_metric][phx-value-metric=ifOutErrors]") |> render_click()
+      assert html =~ "conflicting definitions"
+      assert stored.() == conflicting
+
+      off = %{metrics_enabled: false, metrics_selected: []}
+      assert {:ok, _} = InterfaceSettings.upsert(id, uid, off, scope: scope)
+      assert stored.() == []
+    end
+
     test "a custom counter on the same OID rejects the save and keeps everything as it was", %{
       conn: conn,
       scope: scope,

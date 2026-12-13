@@ -2302,7 +2302,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
     end
 
     @tag :integration
-    test "explicit targets count toward the limit", %{
+    test "explicit targets count toward the limit only while they have a counter", %{
       actor: actor,
       agent_id: agent_id,
       gateway_id: gateway_id
@@ -2310,27 +2310,153 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
       for _index <- 1..2, do: create_gateway_device(actor, gateway_id)
       profile = create_gateway_profile(gateway_id, actor, %{agent_ids: [agent_id]})
 
-      for index <- 1..2 do
-        SNMPTarget
-        |> Ash.Changeset.for_create(
-          :create,
-          %{
-            snmp_profile_id: profile.id,
-            name: "Explicit #{index} #{gateway_id}",
-            host: ServiceRadar.TestSupport.unique_device_ip(),
-            port: 161,
-            version: :v2c,
-            community: "public"
-          },
-          actor: actor
-        )
-        |> Ash.create!(actor: actor)
+      [first, second] =
+        for index <- 1..2 do
+          host = ServiceRadar.TestSupport.unique_device_ip()
+          name = "Explicit #{index} #{gateway_id}"
+          explicit_target(profile, name, host, %{community: "public"}, actor)
+        end
+
+      compiled_ids = fn ->
+        assert {:ok, %{"targets" => targets}} =
+                 SNMPCompiler.compile_profile(profile, actor, agent_id: agent_id)
+
+        Enum.map(targets, & &1["id"])
       end
 
-      assert {:ok, %{"targets" => []}} =
-               SNMPCompiler.compile_profile(profile, actor, agent_id: agent_id)
+      save = fn ->
+        profile |> Ash.Changeset.for_update(:update, %{retries: 2}) |> Ash.update(actor: actor)
+      end
 
+      assert compiled_ids.() == []
       assert_received {:target_limit_exceeded, %{targets: 4, limit: 3}, _metadata}
+      assert {:error, _over_limit} = save.()
+
+      for {disabled, polled} <- [{first, second}, {second, first}] do
+        SNMPOIDConfig
+        |> Ash.Query.filter(snmp_target_id == ^disabled.id)
+        |> Ash.read!(actor: actor)
+        |> Enum.each(&Ash.destroy!(&1, actor: actor))
+
+        unless Enum.any?(Ash.load!(polled, :oid_configs, actor: actor).oid_configs),
+          do: poll_uptime(polled, actor)
+
+        ids = compiled_ids.()
+        assert length(ids) == 3
+        assert polled.id in ids
+        refute disabled.id in ids
+        assert {:ok, _saved} = save.()
+        assert Ash.get!(SNMPTarget, disabled.id, actor: actor).name == disabled.name
+      end
+
+      refute_received {:target_limit_exceeded, _measurements, _metadata}
+    end
+  end
+
+  describe "more than one definition of an OID" do
+    @tag :integration
+    setup do
+      ServiceRadar.TestSupport.start_core!()
+      unique = System.unique_integer([:positive])
+      handler = "snmp-ambiguous-oid-#{unique}"
+      test_pid = self()
+
+      :telemetry.attach(
+        handler,
+        [:serviceradar, :snmp, :ambiguous_oid],
+        fn _event, measurements, metadata, _config ->
+          send(test_pid, {:ambiguous_oid, measurements, metadata})
+        end,
+        nil
+      )
+
+      on_exit(fn -> :telemetry.detach(handler) end)
+
+      {:ok, actor: SystemActor.system(:test), gateway_id: "gw-ambiguous-#{unique}"}
+    end
+
+    @tag :integration
+    test "conflicting definitions refuse only the target or templates that hold them", %{
+      actor: actor,
+      gateway_id: gateway_id
+    } do
+      device = create_gateway_device(actor, gateway_id)
+      profile = create_gateway_profile(gateway_id, actor)
+      agent_id = "agent-#{gateway_id}"
+
+      [same, tuned] =
+        for {name, scale} <- [{"Same", 1.0}, {"Tuned", 8.0}] do
+          host = ServiceRadar.TestSupport.unique_device_ip()
+          own = %{community: "public"}
+          target = explicit_target(profile, "#{name} #{gateway_id}", host, own, actor)
+
+          SNMPOIDConfig
+          |> Ash.Changeset.for_create(
+            :create,
+            %{
+              snmp_target_id: target.id,
+              oid: "1.3.6.1.2.1.1.3.0",
+              name: "sysUpTime",
+              scale: scale
+            },
+            actor: actor
+          )
+          |> Ash.create!(actor: actor)
+
+          target
+        end
+
+      compile = fn profile ->
+        assert {:ok, %{"targets" => targets}} =
+                 SNMPCompiler.compile_profile(profile, actor, agent_id: agent_id)
+
+        Map.new(targets, &{&1["id"], Enum.map(&1["oids"], fn oid -> oid["oid"] end)})
+      end
+
+      targets = compile.(profile)
+      assert Enum.sort(Map.keys(targets)) == Enum.sort([device.uid, same.id])
+      assert targets[same.id] == [".1.3.6.1.2.1.1.3.0"]
+
+      {profile_id, tuned_id} = {profile.id, tuned.id}
+
+      assert_received {:ambiguous_oid, %{count: 1},
+                       %{profile_id: ^profile_id, target_id: ^tuned_id, agent_id: ^agent_id}}
+
+      refute_received {:ambiguous_oid, _measurements, _metadata}
+
+      stored = Ash.load!(tuned, :oid_configs, actor: actor).oid_configs
+
+      assert stored |> Enum.map(&{&1.oid, &1.scale}) |> Enum.sort() ==
+               [{".1.3.6.1.2.1.1.3.0", 1.0}, {"1.3.6.1.2.1.1.3.0", 8.0}]
+
+      with_template = fn scale ->
+        template =
+          SNMPOIDTemplate
+          |> Ash.Changeset.for_create(:create, %{
+            name: "Octets #{scale} #{gateway_id}",
+            vendor: "custom",
+            oids: [
+              %{
+                oid: "1.3.6.1.2.1.2.2.1.10.1",
+                name: "ifInOctets",
+                data_type: "counter",
+                scale: scale,
+                delta: true
+              }
+            ]
+          })
+          |> Ash.create!(actor: actor)
+
+        profile
+        |> Ash.Changeset.for_update(:update, %{
+          oid_template_ids: profile.oid_template_ids ++ [template.id]
+        })
+        |> Ash.update!(actor: actor)
+      end
+
+      assert compile.(with_template.(1.0))[device.uid] == [".1.3.6.1.2.1.2.2.1.10.1"]
+      assert Map.keys(compile.(with_template.(8.0))) == [same.id]
+      assert_received {:ambiguous_oid, _, %{profile_id: ^profile_id, target_id: nil}}
     end
   end
 
@@ -2922,6 +3048,11 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
       )
       |> Ash.create!(actor: actor)
 
+    poll_uptime(target, actor)
+    target
+  end
+
+  defp poll_uptime(target, actor) do
     SNMPOIDConfig
     |> Ash.Changeset.for_create(
       :create,
@@ -2929,8 +3060,6 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
       actor: actor
     )
     |> Ash.create!(actor: actor)
-
-    target
   end
 
   defp create_gateway_profile(gateway_id, actor, attrs \\ %{}) do
