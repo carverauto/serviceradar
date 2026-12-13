@@ -86,8 +86,9 @@ type ReleaseEnv interface {
 // DATABASE_URL and CLOAK_KEY set explicitly, or it crashes at boot before
 // ever reaching its own gRPC listener.
 type GatewayEnvConfig struct {
-	GRPCPort    int
-	MetricsPort int
+	GRPCPort     int
+	ArtifactPort int
+	MetricsPort  int
 	// CertDir MUST contain files named exactly "gateway.pem", "gateway-key.pem"
 	// and "root.pem" (application.ex:254-276, edge_server_ssl_opts!/0) -- the
 	// gateway's gRPC TLS listener refuses to start ("No mTLS certs available
@@ -143,6 +144,7 @@ func (c GatewayEnvConfig) Env() map[string]string {
 	return map[string]string{
 		"CLUSTER_ENABLED":               "false",
 		"GATEWAY_GRPC_PORT":             fmt.Sprintf("%d", c.GRPCPort),
+		"GATEWAY_ARTIFACT_PORT":         fmt.Sprintf("%d", c.ArtifactPort),
 		"GATEWAY_METRICS_PORT":          fmt.Sprintf("%d", c.MetricsPort),
 		"GATEWAY_CERT_DIR":              c.CertDir,
 		"AGENT_GATEWAY_NATS_URL":        c.NATSURL,

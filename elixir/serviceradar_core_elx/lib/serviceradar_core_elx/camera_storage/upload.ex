@@ -116,11 +116,11 @@ defmodule ServiceRadarCoreElx.CameraStorage.Upload do
     case provider_request(provider, :put, url, signed, bytes, deadline, 16_384) do
       {:ok, response} ->
         verified = verified_object(provider, url, response, grant, wire_sha, deadline)
-        observe(kind, config, request, response)
-        record(kind, config, request, verified)
+        observe(kind, config, request, response, deadline)
+        record(kind, config, request, verified, deadline)
 
       {:error, _} ->
-        CoreClient.request(config.runtime, kind, :observe, observation(request, "unknown"), 1_000)
+        observe_unknown(kind, config, request, deadline)
         failure(kind, :unknown)
     end
   end
@@ -168,8 +168,8 @@ defmodule ServiceRadarCoreElx.CameraStorage.Upload do
     failure(kind, :not_sent)
   end
 
-  defp handle_longshore_put(kind, config, request, %{result: {:ok, %{end: {:unknown, _cause}}, _stats}}) do
-    CoreClient.request(config.runtime, kind, :observe, observation(request, "unknown"), 1_000)
+  defp handle_longshore_put(kind, config, request, %{result: {:ok, %{end: {:unknown, _cause}}, _stats}} = ctx) do
+    observe_unknown(kind, config, request, ctx.deadline)
     failure(kind, :unknown)
   end
 
@@ -180,8 +180,8 @@ defmodule ServiceRadarCoreElx.CameraStorage.Upload do
          %{result: {:ok, %{end: {:answered, answer}, request: signed_req}, _stats}} = ctx
        ) do
     verified = verified_longshore_object(kind, answer, signed_req, ctx)
-    observe_longshore(kind, config, request, answer)
-    record(kind, config, request, verified)
+    observe_longshore(kind, config, request, answer, ctx.deadline)
+    record(kind, config, request, verified, ctx.deadline)
   end
 
   defp verified_longshore_object(kind, %{status: 200, malformed: false} = answer, signed_req, ctx)
@@ -335,7 +335,7 @@ defmodule ServiceRadarCoreElx.CameraStorage.Upload do
   defp longshore_version(value) when is_binary(value), do: version([value])
   defp longshore_version(_), do: {:error, :invalid_version}
 
-  defp observe_longshore(kind, config, request, answer) do
+  defp observe_longshore(kind, config, request, answer, deadline) do
     metadata =
       Enum.reduce(
         [{"etag", answer.etag, 256}, {"version_id", answer.version, 1024}, {"request_id", answer.request_id, 256}],
@@ -350,7 +350,7 @@ defmodule ServiceRadarCoreElx.CameraStorage.Upload do
       )
 
     document = request |> observation("response") |> Map.put("response", metadata)
-    CoreClient.request(config.runtime, kind, :observe, document, 1_000)
+    CoreClient.request(config.runtime, kind, :observe, document, evidence_timeout(deadline))
   end
 
   defp verified_object(provider, url, %{status: 200} = response, grant, wire_sha, deadline) do
@@ -364,11 +364,13 @@ defmodule ServiceRadarCoreElx.CameraStorage.Upload do
 
   defp verified_object(_provider, _url, _response, _grant, _wire_sha, _deadline), do: nil
 
-  defp record(kind, _config, _request, nil), do: failure(kind, :verification)
+  defp record(kind, _config, _request, nil, _deadline), do: failure(kind, :verification)
 
-  defp record(kind, config, request, verification) do
+  defp record(kind, config, request, verification, deadline) do
+    document = Map.put(request, "verification", verification)
+
     with {:ok, receipt} <-
-           CoreClient.request(config.runtime, kind, :verify, Map.put(request, "verification", verification), 1_000),
+           CoreClient.request(config.runtime, kind, :verify, document, evidence_timeout(deadline)),
          true <-
            receipt === %{"schema_version" => 1, "status" => "recorded", "dispatch_id" => request["dispatch_id"]} do
       {:ok,
@@ -471,7 +473,7 @@ defmodule ServiceRadarCoreElx.CameraStorage.Upload do
   defp version_url(url, nil), do: url
   defp version_url(url, version), do: url <> "?versionId=" <> URI.encode_www_form(version)
 
-  defp observe(kind, config, request, response) do
+  defp observe(kind, config, request, response, deadline) do
     metadata =
       Enum.reduce(
         [{"etag", "etag", 256}, {"version_id", "x-amz-version-id", 1024}, {"request_id", "x-amz-request-id", 256}],
@@ -485,8 +487,18 @@ defmodule ServiceRadarCoreElx.CameraStorage.Upload do
       )
 
     document = request |> observation("response") |> Map.put("response", metadata)
-    CoreClient.request(config.runtime, kind, :observe, document, 1_000)
+    CoreClient.request(config.runtime, kind, :observe, document, evidence_timeout(deadline))
   end
+
+  defp observe_unknown(kind, config, request, deadline) do
+    CoreClient.request(config.runtime, kind, :observe, observation(request, "unknown"), evidence_timeout(deadline))
+  end
+
+  # The provider request is over, and a dispatch is never sent twice. So an
+  # evidence callback may use all of the time the operation has left, and gets at
+  # least one second when the deadline is near. `Session` allows for two such
+  # callbacks after the deadline.
+  defp evidence_timeout(deadline), do: max(1_000, remaining(deadline))
 
   defp observation(request, outcome),
     do: request |> Map.take(~w(schema_version lease dispatch_id)) |> Map.put("outcome", outcome)

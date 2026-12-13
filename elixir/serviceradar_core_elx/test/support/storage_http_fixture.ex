@@ -1,6 +1,9 @@
 defmodule ServiceRadarCoreElx.Test.StorageHTTPFixture do
   @moduledoc false
 
+  # Bounds a client that stops sending. A loaded CI host can pause for seconds.
+  @io_timeout 10_000
+
   def start(tls, handler) do
     tasks =
       ExUnit.Callbacks.start_supervised!(Task.Supervisor, id: make_ref(), restart: :temporary)
@@ -48,7 +51,7 @@ defmodule ServiceRadarCoreElx.Test.StorageHTTPFixture do
   end
 
   defp serve(socket, handler) do
-    with {:ok, socket} <- :ssl.handshake(socket, 2_000),
+    with {:ok, socket} <- :ssl.handshake(socket, @io_timeout),
          {:ok, request} <- read(socket, "") do
       respond(socket, handler.(request), request.method)
     end
@@ -73,7 +76,7 @@ defmodule ServiceRadarCoreElx.Test.StorageHTTPFixture do
         end
 
       [_] when byte_size(bytes) < 16_384 ->
-        with {:ok, more} <- :ssl.recv(socket, 0, 2_000), do: read(socket, bytes <> more)
+        with {:ok, more} <- :ssl.recv(socket, 0, @io_timeout), do: read(socket, bytes <> more)
 
       _ ->
         {:error, :invalid_request}
@@ -83,7 +86,7 @@ defmodule ServiceRadarCoreElx.Test.StorageHTTPFixture do
   defp body(_, bytes, length) when byte_size(bytes) == length, do: {:ok, bytes}
 
   defp body(socket, bytes, length) when length <= 16_777_216 do
-    with {:ok, more} <- :ssl.recv(socket, 0, 2_000), do: body(socket, bytes <> more, length)
+    with {:ok, more} <- :ssl.recv(socket, 0, @io_timeout), do: body(socket, bytes <> more, length)
   end
 
   defp respond(_, :close, _), do: :ok
@@ -130,7 +133,7 @@ defmodule ServiceRadarCoreElx.Test.StorageHTTPFixture do
   end
 
   defp tunnel(client, port, options) do
-    with {:ok, request} <- :gen_tcp.recv(client, 0, 2_000),
+    with {:ok, request} <- :gen_tcp.recv(client, 0, @io_timeout),
          true <- String.starts_with?(request, "CONNECT ") do
       if parent = options[:deny] do
         send(parent, :connect_denied)
@@ -145,7 +148,7 @@ defmodule ServiceRadarCoreElx.Test.StorageHTTPFixture do
 
   defp connect_tunnel(client, port, request) do
     with true <- String.starts_with?(request, "CONNECT objects.example.test:443 "),
-         {:ok, server} <- :gen_tcp.connect({127, 0, 0, 1}, port, [:binary, active: true], 2_000) do
+         {:ok, server} <- :gen_tcp.connect({127, 0, 0, 1}, port, [:binary, active: true], @io_timeout) do
       :ok = :gen_tcp.send(client, "HTTP/1.0 200 OK\r\n\r\n")
       :ok = :inet.setopts(client, active: true)
       relay(client, server)
