@@ -27,7 +27,7 @@ import (
 )
 
 // The sr-au-v1 byte layout is defined in D1 of
-// openspec/changes/add-addon-media-digest-and-record-relay/design.md.
+// openspec/changes/archive/2026-12-13-add-addon-media-digest-and-record-relay/design.md.
 const mediaDigestDomain = "sr-au-v1"
 
 // cameraRelayDigestSink is the media digest feed as the relay sees it: one

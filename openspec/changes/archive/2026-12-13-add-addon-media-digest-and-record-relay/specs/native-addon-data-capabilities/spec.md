@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Media digest feed capability
-The agent SHALL compute a `sr-au-v1` digest for each supported access unit passing through the shared camera relay uploader while a runner is subscribed. This covers sources from both native readers and Wasm streaming plugins. The agent SHALL stream the digests to subscribed add-ons using `StreamMediaDigests`. Entry fields are defined in the [add-on protobuf contract](../../../../../proto/agent/addon/v1/addon.proto). The [feed design](../../design.md#d2-feed-semantics) defines when a GAP has empty stream identifiers. The feed MUST NOT include media bytes.
+The agent SHALL compute a `sr-au-v1` digest for each supported access unit passing through the shared camera relay uploader while a runner is subscribed. This covers sources from both native readers and Wasm streaming plugins. The agent SHALL stream the digests to subscribed add-ons using `StreamMediaDigests`. Entry fields are defined in the [add-on protobuf contract](../../../../../../proto/agent/addon/v1/addon.proto). The [feed design](../../design.md#d2-feed-semantics) defines when a GAP has empty stream identifiers. The feed MUST NOT include media bytes.
 
 #### Scenario: Add-on subscribed
 - **WHEN** an add-on advertising `media-digest-feed:v1` is running while 50 streams are relayed
@@ -26,7 +26,7 @@ The digest feed SHALL be bounded per add-on, and MUST NOT block, slow or alter r
 - **THEN** relaying continues unaffected, and when the add-on resumes it receives `GAP` entries with the dropped counts
 
 ### Requirement: Digest gap counts are upper bounds
-The agent SHALL report `GAP` counts according to `MEDIA_DIGEST_ENTRY_KIND_GAP` in the [add-on protobuf contract](../../../../../proto/agent/addon/v1/addon.proto).
+The agent SHALL report `GAP` counts according to `MEDIA_DIGEST_ENTRY_KIND_GAP` in the [add-on protobuf contract](../../../../../../proto/agent/addon/v1/addon.proto).
 
 #### Scenario: Ack lost on disconnect
 - **WHEN** an add-on receives a frame, the call ends before its ack reaches the agent, and the feed reconnects under the same subscription

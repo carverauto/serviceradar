@@ -35,7 +35,7 @@ Encoding details, fixed by the vectors:
 `StreamMediaDigests(stream MediaDigestFrame) returns (stream MediaDigestAck)`. The agent is the
 client and the producer, as with `StreamMetricFeed`.
 - **Frames.** Each frame batches entries defined in the
-  [add-on protobuf contract](../../../proto/agent/addon/v1/addon.proto).
+  [add-on protobuf contract](../../../../proto/agent/addon/v1/addon.proto).
 - **Bounds.** Each add-on has a queue of 4,096 entries, frames carry at most 256 entries, and at
   most 16 frames are unacked. Acks are cumulative and must advance the watermark without
   exceeding the last frame handed to the SDK transport. Publishing can wait for bounded
@@ -50,7 +50,7 @@ client and the producer, as with `StreamMetricFeed`.
   This retained batch holds at most 256 entries separately from the 4,096-entry queue.
   Any ack that advances the watermark counts as progress for reconnect backoff.
 - **Gap counts.** See `MEDIA_DIGEST_ENTRY_KIND_GAP` in the
-  [add-on protobuf contract](../../../proto/agent/addon/v1/addon.proto) for interpretation and
+  [add-on protobuf contract](../../../../proto/agent/addon/v1/addon.proto) for interpretation and
   reporting limits.
 - **Session boundaries.** `SESSION_START` and `SESSION_STOP` mark relay sessions whose camera
   source opened. A session whose source never opened carried no media, so it has no entries.
@@ -447,7 +447,7 @@ subjects. The guard below describes the default grants.
 - **Identity.** The chart defines no operator NATS users, so every entry names an `identity`: a
   client certificate CN of at most 64 lowercase letters, digits and hyphens. The chart renders its
   static user with the subject template of its own identities. See the
-  [data pipeline guide](../../../docs/docs/data-pipeline.md) for certificate setup and accepted
+  [data pipeline guide](../../../../docs/docs/data-pipeline.md) for certificate setup and accepted
   values. The name bounds keep every rendered subject within core's 512-byte subject limit.
 - **One consumer per add-on.** For each add-on ID an entry may create, inspect, pull from, ack and
   delete one pull consumer named `<identity>_<addon_id>`, created by stream name through the
