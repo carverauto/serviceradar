@@ -22,7 +22,9 @@ for routers or other systems outside inventory.
 
 The change affects network discovery, agent configuration, the discovery
 editor and operator documentation. Core can use the existing mapper seed
-override command. No new agent release, credentials or migration are planned.
+override command. The collector gains an in-place refresh for per-target
+credentials, which takes effect with the next agent release. No new credentials
+or migration are planned.
 A query-driven schedule needs a connection to core to obtain fresh targets.
 Operators can clear the query and retain their manual seeds to restore the
 existing scheduling behavior.

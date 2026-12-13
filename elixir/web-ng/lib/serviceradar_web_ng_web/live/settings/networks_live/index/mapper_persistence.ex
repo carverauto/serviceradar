@@ -24,14 +24,28 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.MapperPersistence do
       NotificationQueue.transact(
         [MapperJob, MapperSeed, MapperUnifiController, MapperMikrotikController],
         fn ->
-          with {:ok, saved} <- upsert_mapper_job(job, params, scope),
-               :ok <- replace_mapper_seeds(saved, seeds, scope),
+          with {:ok, saved} <- upsert_job_with_seeds(job, params, seeds, scope),
                :ok <- upsert_unifi_controller(saved, unifi_params, scope),
                :ok <- upsert_mikrotik_controller(saved, mikrotik_params, scope) do
             saved
           end
         end
       )
+    end
+  end
+
+  defp upsert_job_with_seeds(nil, params, seeds, scope) do
+    with {:ok, saved} <- upsert_mapper_job(nil, params, scope),
+         :ok <- reconcile_mapper_seeds(saved, seeds, scope) do
+      {:ok, saved}
+    end
+  end
+
+  # The job rejects removing its query without a usable manual seed, so the
+  # submitted list has to be in place before the job is updated.
+  defp upsert_job_with_seeds(job, params, seeds, scope) do
+    with :ok <- reconcile_mapper_seeds(job, seeds, scope) do
+      upsert_mapper_job(job, params, scope)
     end
   end
 
@@ -62,10 +76,11 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.MapperPersistence do
     |> Ash.update(scope: scope)
   end
 
-  def replace_mapper_seeds(job, seeds, scope) do
+  def reconcile_mapper_seeds(job, seeds, scope) do
     with {:ok, loaded} <- Ash.load(job, :seeds, scope: scope, reuse_values?: false),
-         :ok <- delete_seeds(loaded.seeds, scope) do
-      create_seeds(job, seeds, scope)
+         removed = Enum.reject(loaded.seeds, &(&1.seed in seeds)),
+         :ok <- delete_seeds(removed, scope) do
+      create_seeds(job, seeds -- Enum.map(loaded.seeds, & &1.seed), scope)
     end
   end
 

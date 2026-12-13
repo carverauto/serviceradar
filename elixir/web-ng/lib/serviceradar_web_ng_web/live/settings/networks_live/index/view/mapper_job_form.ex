@@ -140,10 +140,10 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.View.MapperJobForm do
               value={@seeds_text}
               label="Manual seeds"
               rows="3"
-              placeholder="192.0.2.8\n198.51.100.0/28\nswitch.example.com"
+              placeholder="192.0.2.8\n198.51.100.0/28"
             />
             <p class="mt-1 text-xs text-sr-muted">
-              Separate IPs, networks or hostnames with commas or line breaks.
+              Separate IPs or networks with commas or line breaks. The collector skips hostnames.
             </p>
           </div>
           <div class="min-w-0">

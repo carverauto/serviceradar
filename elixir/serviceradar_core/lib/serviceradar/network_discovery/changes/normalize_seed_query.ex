@@ -2,8 +2,10 @@ defmodule ServiceRadar.NetworkDiscovery.Changes.NormalizeSeedQuery do
   @moduledoc false
   use Ash.Resource.Change
 
+  alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.NetworkDiscovery.MapperTargets
-  alias ServiceRadar.SweepJobs.LeaseSchedule
+
+  @missing_seeds "Add a manual IP address or network, or disable the job, before removing its SRQL query."
 
   @impl true
   def change(changeset, _opts, _context) do
@@ -17,22 +19,56 @@ defmodule ServiceRadar.NetworkDiscovery.Changes.NormalizeSeedQuery do
         |> check_interval(interval)
 
       {:ok, normalized} ->
-        Ash.Changeset.change_attribute(changeset, :options, normalized)
+        changeset
+        |> Ash.Changeset.change_attribute(:options, normalized)
+        |> check_local_schedule(interval)
 
       {:error, message} ->
         Ash.Changeset.add_error(changeset, field: :options, message: message)
     end
   end
 
-  defp check_interval(changeset, interval) do
-    with true <- is_binary(interval),
-         {:ok, seconds} when seconds > 0 <- LeaseSchedule.interval_seconds(interval) do
+  # Removing the query hands the job back to the collector, which rejects its
+  # whole configuration when an enabled job has no seeds or a bad interval.
+  defp check_local_schedule(changeset, interval) do
+    if MapperTargets.dynamic?(changeset.data) and Ash.Changeset.get_attribute(changeset, :enabled) do
+      changeset
+      |> check_interval(interval)
+      |> Ash.Changeset.before_action(&require_manual_seed/1)
+    else
+      changeset
+    end
+  end
+
+  defp require_manual_seed(changeset) do
+    actor = SystemActor.system(:mapper_seed_validation)
+
+    with {:ok, job} <- Ash.load(changeset.data, :seeds, actor: actor, reuse_values?: false),
+         true <-
+           job |> MapperTargets.manual_seeds() |> Enum.any?(&MapperTargets.collector_seed?/1) do
       changeset
     else
-      _ ->
+      false ->
+        Ash.Changeset.add_error(changeset, field: :options, message: @missing_seeds)
+
+      {:error, _} ->
+        Ash.Changeset.add_error(changeset,
+          field: :options,
+          message: "Could not read this job's manual seeds. Retry the change."
+        )
+    end
+  end
+
+  defp check_interval(changeset, interval) do
+    case MapperTargets.interval_seconds(interval) do
+      {:ok, _} ->
+        changeset
+
+      :error ->
         Ash.Changeset.add_error(changeset,
           field: :interval,
-          message: "Use a positive whole-second interval for SRQL discovery, such as 15m."
+          message:
+            "Use a positive whole-second interval in hours, minutes or seconds, such as 15m or 24h."
         )
     end
   end

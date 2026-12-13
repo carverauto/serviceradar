@@ -28,12 +28,12 @@ defmodule ServiceRadar.NetworkDiscovery.MapperRun do
   end
 
   defp dispatch_selection(job, opts) do
-    with {:ok, seeds} <- resolve(job, opts),
+    with {:ok, selection} <- resolve(job, opts),
          {:ok, agent_id} <- collector(job),
-         :ok <- refresh(job, agent_id, seeds) do
+         :ok <- refresh(job, agent_id, selection) do
       AgentCommandBus.run_mapper_job(
         %{job | agent_id: agent_id},
-        Keyword.put(opts, :seeds, seeds)
+        Keyword.put(opts, :seeds, selection.seeds)
       )
     end
   end
@@ -41,7 +41,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperRun do
   defp resolve(job, opts) do
     case MapperTargets.for_job(job, opts) do
       {:ok, %{seeds: []}} -> {:error, {:seed_selection, @no_matches}}
-      {:ok, %{seeds: seeds}} -> {:ok, seeds}
+      {:ok, selection} -> {:ok, selection}
       {:error, message} -> {:error, {:seed_selection, message}}
     end
   end
@@ -58,16 +58,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperRun do
     end
   end
 
-  defp refresh(job, agent_id, seeds) do
-    selection = %{
-      job_id: job.id,
-      name: job.name,
-      agent_id: job.agent_id,
-      partition: job.partition,
-      query: MapperTargets.query(job),
-      seeds: seeds
-    }
-
+  defp refresh(job, agent_id, selection) do
     case AgentCommandBus.push_mapper_config(job.partition, agent_id, selection) do
       :ok -> :ok
       {:error, _} -> {:error, {:seed_selection, @config_error}}

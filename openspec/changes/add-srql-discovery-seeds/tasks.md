@@ -7,10 +7,13 @@
 - [x] 2.1 Compile a named command-only job for query mode without leaking the selector or changing manual scheduling, sweep promotion, recursion or credentials.
 - [x] 2.2 Resolve at scheduled execution and Run now. Reconcile a single durable schedule and recheck state on edits, restarts and failures.
 - [x] 2.3 Exercise the real command path and credential resolution, including an agent with a different host address and a device with its own credential.
+- [x] 2.4 Refresh per-target credentials on the collector in place, and cover timer stability, in-flight isolation and concurrent runs under the race detector.
+- [x] 2.5 Recheck manual seeds and interval before dispatch, and key credentials and ownership checks by canonical address.
 
 ## 3. Settings
 - [x] 3.1 Add the query field beside manual targets, a bounded non-mutating preview, actionable errors and a seed source summary.
 - [x] 3.2 Verify create, edit, clear, permission checks, empty states and narrow layouts with LiveView and browser tests.
+- [x] 3.3 Reconcile manual seeds without replacing unchanged rows, and refuse to clear the query of an enabled job without usable seeds.
 
 ## 4. Acceptance
 - [x] 4.1 Document the selector, collector and recursion behavior with synthetic examples.

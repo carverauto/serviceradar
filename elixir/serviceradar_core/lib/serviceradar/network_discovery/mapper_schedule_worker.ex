@@ -16,7 +16,6 @@ defmodule ServiceRadar.NetworkDiscovery.MapperScheduleWorker do
   alias ServiceRadar.NetworkDiscovery.MapperJob
   alias ServiceRadar.NetworkDiscovery.MapperRun
   alias ServiceRadar.NetworkDiscovery.MapperTargets
-  alias ServiceRadar.SweepJobs.LeaseSchedule
   alias ServiceRadar.SweepJobs.ObanSupport
 
   require Ash.Query
@@ -64,7 +63,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperScheduleWorker do
 
   defp execute(job, actor) do
     with true <- MapperTargets.dynamic?(job),
-         {:ok, seconds} when seconds > 0 <- LeaseSchedule.interval_seconds(job.interval) do
+         {:ok, seconds} <- MapperTargets.interval_seconds(job.interval) do
       case MapperRun.dispatch(job, actor: actor, source: :automation, trigger_source: "schedule") do
         {:ok, _command_id} -> :ok
         {:error, reason} -> record_error(job, actor, MapperRun.message(reason))

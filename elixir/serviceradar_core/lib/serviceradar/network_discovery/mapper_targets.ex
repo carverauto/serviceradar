@@ -10,15 +10,18 @@ defmodule ServiceRadar.NetworkDiscovery.MapperTargets do
   alias ServiceRadar.Identity.DeviceLookup
   alias ServiceRadar.Infrastructure.Agent
   alias ServiceRadar.Inventory.Device
+  alias ServiceRadar.Inventory.DeviceHostnameRdns
   alias ServiceRadar.Plugins.SRQLInputResolver
   alias ServiceRadar.SRQLAst
   alias ServiceRadar.SRQLQuery
   alias ServiceRadar.SRQLTargetQuery
+  alias ServiceRadar.SweepJobs.LeaseSchedule
   alias ServiceRadarSRQL.Native
 
   require Ash.Query
 
   @max_seed_bytes 1_000_000
+  @max_go_duration_seconds 9_223_372_036
   @too_large "The seed list exceeds the command size limit. Narrow the SRQL filters or split this job."
   @query_error "Could not read the complete SRQL selection. Check the query and retry."
   @lookup_error "Could not verify all selected devices. Check inventory access and retry."
@@ -40,10 +43,47 @@ defmodule ServiceRadar.NetworkDiscovery.MapperTargets do
 
   @doc "Verify that a selection still belongs to the job being compiled for a collector."
   def current?(job, selection) do
-    job.enabled and job.id == selection.job_id and dynamic?(job) and
-      job.name == selection.name and job.agent_id == selection.agent_id and
-      job.partition == selection.partition and query(job) == selection.query
+    job.enabled and dynamic?(job) and snapshot(job) == selection.job
   end
+
+  defp snapshot(job) do
+    job
+    |> Map.take([:id, :name, :agent_id, :partition, :interval])
+    |> Map.merge(%{query: query(job), manual: manual_seeds(job)})
+  end
+
+  @doc "The operator's entries from a job with loaded seeds, oldest first."
+  def manual_seeds(%{seeds: seeds}) when is_list(seeds) do
+    seeds
+    |> Enum.sort_by(&{DateTime.to_unix(&1.inserted_at, :microsecond), &1.id})
+    |> Enum.map(& &1.seed)
+  end
+
+  @doc "Whether the collector can start from this entry. It does not resolve hostnames."
+  def collector_seed?(seed) do
+    case String.split(seed, "/", parts: 2) do
+      [address] -> DeviceLookup.canonical_ip(address) != nil
+      [address, bits] -> DeviceLookup.canonical_ip(address) != nil and prefix?(address, bits)
+    end
+  end
+
+  defp prefix?(address, bits) do
+    max = if String.contains?(address, ":"), do: 128, else: 32
+    bits =~ ~r/\A\d{1,3}\z/ and String.to_integer(bits) <= max
+  end
+
+  @doc "Parse an interval accepted by both core and the collector. Go has no day unit."
+  def interval_seconds(text) when is_binary(text) do
+    with false <- String.contains?(text, "d"),
+         {:ok, seconds} when seconds in 1..@max_go_duration_seconds <-
+           LeaseSchedule.interval_seconds(text) do
+      {:ok, seconds}
+    else
+      _ -> :error
+    end
+  end
+
+  def interval_seconds(_), do: :error
 
   def put_query(options, text) do
     stripped = Map.drop(options || %{}, ["seed_query", :seed_query])
@@ -64,6 +104,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperTargets do
   defp validate(text) do
     with {:ok, query} <- SRQLTargetQuery.validate(text),
          entity when entity in ["devices", "agents"] <- SRQLAst.entity(query),
+         true <- single_entity?(query),
          {:ok, %{"entity" => ^entity}} <- SRQLAst.parse(query),
          :ok <- check_filters(query) do
       {:ok, query}
@@ -71,6 +112,15 @@ defmodule ServiceRadar.NetworkDiscovery.MapperTargets do
       {:error, message} when is_binary(message) -> {:error, message}
       _ -> {:error, @unsupported}
     end
+  end
+
+  # The parser keeps only the last in: token, so its AST cannot show a repeat.
+  defp single_entity?(query) do
+    query
+    |> DeviceHostnameRdns.srql_tokens()
+    |> Enum.count(fn token ->
+      token |> String.split(":", parts: 2) |> hd() |> String.trim() |> String.downcase() == "in"
+    end) == 1
   end
 
   # Parsing checks syntax. Translation also validates the fields for this
@@ -91,8 +141,9 @@ defmodule ServiceRadar.NetworkDiscovery.MapperTargets do
   def for_job(job, opts) do
     case Ash.load(job, :seeds, actor: Keyword.fetch!(opts, :actor), reuse_values?: false) do
       {:ok, loaded} ->
-        manual = loaded.seeds |> Enum.sort_by(&{&1.inserted_at, &1.id}) |> Enum.map(& &1.seed)
-        resolve(query(job), manual, job.partition, opts)
+        with {:ok, result} <- resolve(query(job), manual_seeds(loaded), job.partition, opts) do
+          {:ok, Map.put(result, :job, snapshot(loaded))}
+        end
 
       {:error, _} ->
         {:error, "Could not read this job's manual seeds. Retry the run."}
@@ -230,20 +281,19 @@ defmodule ServiceRadar.NetworkDiscovery.MapperTargets do
   end
 
   defp usable?(ip) do
-    AliasPolicy.valid_alias_ip?(ip) and unicast?(address_key(ip))
+    AliasPolicy.valid_alias_ip?(ip) and unicast?(DeviceLookup.canonical_ip(ip))
   end
 
-  defp unicast?({first, _, _, _}), do: first in 1..223
-  defp unicast?({first, _, _, _, _, _, _, _}), do: first < 0xFF00
-  defp unicast?(_), do: false
+  defp unicast?(nil), do: false
 
-  defp address_key(text) do
-    case :inet.parse_strict_address(String.to_charlist(text)) do
-      {:ok, {0, 0, 0, 0, 0, 0xFFFF, a, b}} -> {div(a, 256), rem(a, 256), div(b, 256), rem(b, 256)}
-      {:ok, address} -> address
-      _ -> text
+  defp unicast?(canonical) do
+    case :inet.parse_strict_address(String.to_charlist(canonical)) do
+      {:ok, {first, _, _, _}} -> first in 1..223
+      {:ok, address} -> elem(address, 0) < 0xFF00
     end
   end
+
+  defp address_key(text), do: DeviceLookup.canonical_ip(text) || text
 
   defp combine(manual, selection) do
     manual = manual |> Enum.map(&String.trim/1) |> Enum.reject(&(&1 == ""))
@@ -266,12 +316,16 @@ defmodule ServiceRadar.NetworkDiscovery.MapperTargets do
 
     seeds = unique ++ Enum.sort(extra)
 
+    devices =
+      for {_, {uid, ip, _}} <- selection.addresses, uid != :ambiguous, do: %{uid: uid, ip: ip}
+
     if IO.iodata_length(Jason.encode_to_iodata!(seeds)) > @max_seed_bytes do
       {:error, @too_large}
     else
       {:ok,
        %{
          seeds: seeds,
+         devices: devices,
          matched: result.matched,
          manual: length(unique),
          duplicates: result.duplicates,

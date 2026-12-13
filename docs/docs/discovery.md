@@ -47,8 +47,9 @@ In **Settings > Networks > Discovery**, create or edit a mapper job. Choose
 the partition and collector that can reach your targets. Under **Discovery
 targets**, use either input or combine them.
 
-- **Manual seeds** accepts IP addresses, networks and hostnames separated by
-  commas or newlines. For example, enter `192.0.2.8` and `switch.example.com`.
+- **Manual seeds** accepts IP addresses and networks separated by commas or
+  newlines. For example, enter `192.0.2.8` and `198.51.100.0/28`. The collector
+  does not resolve hostnames. It skips them and runs the remaining seeds.
 - **SRQL query** selects inventory records. Use `in:devices` to select devices
   or `in:agents status:connected` to select the hosts of connected agents.
   Add filters to narrow the selection. Result limits and aggregations are
@@ -73,7 +74,9 @@ run tries again.
 The selection determines where discovery starts. The existing recursion
 settings determine how far it continues. Credential rules still apply per
 target. Sweep promotions continue to use only the addresses they promote.
-Clearing the query returns the job to its normal collector schedule.
+Clearing the query returns the job to its normal collector schedule. An enabled
+job needs at least one manual IP address or network before you can clear its
+query. Intervals use hours, minutes and seconds, such as `24h` or `15m`.
 
 ## Supported Devices for Enriched Discovery
 

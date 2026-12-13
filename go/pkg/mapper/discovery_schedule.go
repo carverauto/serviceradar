@@ -18,6 +18,7 @@ package mapper
 
 import (
 	"context"
+	"reflect"
 	"strings"
 	"time"
 )
@@ -26,8 +27,11 @@ import (
 func (e *DiscoveryEngine) scheduleJobs(ctx context.Context) {
 	e.logger.Info().Msg("Starting scheduled jobs")
 
-	for i := range e.config.ScheduledJobs {
-		jobConfig := e.config.ScheduledJobs[i]
+	e.mu.RLock()
+	jobs := e.config.ScheduledJobs
+	e.mu.RUnlock()
+
+	for _, jobConfig := range jobs {
 		if !jobConfig.Enabled {
 			e.logger.Info().Str("job", jobConfig.Name).Msg("Scheduled job is disabled, skipping")
 			continue
@@ -48,15 +52,14 @@ func (e *DiscoveryEngine) scheduleJobs(ctx context.Context) {
 			continue
 		}
 
-		params, err := e.buildDiscoveryParamsForJob(jobConfig)
-		if err != nil {
+		if _, err := e.buildDiscoveryParamsForJob(jobConfig); err != nil {
 			e.logger.Error().Str("job", jobConfig.Name).Err(err).
 				Msg("Invalid job configuration, skipping")
 			continue
 		}
 
 		// Start the job immediately
-		_, _ = e.startScheduledJob(ctx, jobConfig.Name, params)
+		_, _ = e.RunScheduledJob(ctx, jobConfig.Name)
 
 		// Create ticker for periodic execution
 		ticker := time.NewTicker(interval)
@@ -67,7 +70,7 @@ func (e *DiscoveryEngine) scheduleJobs(ctx context.Context) {
 
 		e.wg.Add(1)
 
-		go func(name string, params *DiscoveryParams) {
+		go func(name string) {
 			defer e.wg.Done()
 
 			e.logger.Info().Str("job", name).Dur("interval", interval).Msg("Scheduler started for job")
@@ -85,58 +88,63 @@ func (e *DiscoveryEngine) scheduleJobs(ctx context.Context) {
 
 					return
 				case <-ticker.C:
-					_, _ = e.startScheduledJob(ctx, name, params)
+					_, _ = e.RunScheduledJob(ctx, name)
 				}
 			}
-		}(jobConfig.Name, params)
+		}(jobConfig.Name)
 	}
 
 	e.logger.Info().Msg("All scheduled jobs initialized")
 }
 
+// RefreshTargetCredentials adopts next when it differs from the running
+// configuration only in per-target credentials. It leaves every timer alone and
+// reports false, changing nothing, when any other setting differs. The caller
+// must not modify next afterwards: queued and running work keeps the job
+// definitions it started with, and later runs read the new ones.
+func (e *DiscoveryEngine) RefreshTargetCredentials(next *Config) bool {
+	if err := validateConfig(next); err != nil {
+		return false
+	}
+
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	if !reflect.DeepEqual(withoutTargetCredentials(e.config), withoutTargetCredentials(next)) {
+		return false
+	}
+
+	e.config.ScheduledJobs = next.ScheduledJobs
+
+	return true
+}
+
+func withoutTargetCredentials(config *Config) Config {
+	stripped := *config
+	stripped.ScheduledJobs = make([]*ScheduledJob, len(config.ScheduledJobs))
+
+	for i, job := range config.ScheduledJobs {
+		jobCopy := *job
+		jobCopy.Credentials.TargetSpecific = nil
+		stripped.ScheduledJobs[i] = &jobCopy
+	}
+
+	return stripped
+}
+
 // RunScheduledJob triggers a named scheduled job immediately.
 func (e *DiscoveryEngine) RunScheduledJob(ctx context.Context, name string) (string, error) {
-	var jobConfig *ScheduledJob
-
-	e.mu.RLock()
-	for i := range e.config.ScheduledJobs {
-		if e.config.ScheduledJobs[i].Name == name {
-			jobConfig = e.config.ScheduledJobs[i]
-			break
-		}
-	}
-	e.mu.RUnlock()
-
-	if jobConfig == nil {
-		return "", ErrScheduledJobNotFound
-	}
-
-	params, err := e.buildDiscoveryParamsForJob(jobConfig)
+	params, err := e.scheduledJobParams(name)
 	if err != nil {
 		return "", err
 	}
 
-	return e.startScheduledJob(ctx, jobConfig.Name, params)
+	return e.startScheduledJob(ctx, name, params)
 }
 
 // RunScheduledJobWithSeeds triggers a named scheduled job immediately with an override seed set.
 func (e *DiscoveryEngine) RunScheduledJobWithSeeds(ctx context.Context, name string, seeds []string) (string, error) {
-	var jobConfig *ScheduledJob
-
-	e.mu.RLock()
-	for i := range e.config.ScheduledJobs {
-		if e.config.ScheduledJobs[i].Name == name {
-			jobConfig = e.config.ScheduledJobs[i]
-			break
-		}
-	}
-	e.mu.RUnlock()
-
-	if jobConfig == nil {
-		return "", ErrScheduledJobNotFound
-	}
-
-	params, err := e.buildDiscoveryParamsForJob(jobConfig)
+	params, err := e.scheduledJobParams(name)
 	if err != nil {
 		return "", err
 	}
@@ -146,7 +154,22 @@ func (e *DiscoveryEngine) RunScheduledJobWithSeeds(ctx context.Context, name str
 		params.Seeds = overrideSeeds
 	}
 
-	return e.startScheduledJob(ctx, jobConfig.Name, params)
+	return e.startScheduledJob(ctx, name, params)
+}
+
+// scheduledJobParams builds parameters for one run from the current configuration.
+func (e *DiscoveryEngine) scheduledJobParams(name string) (*DiscoveryParams, error) {
+	e.mu.RLock()
+	jobs := e.config.ScheduledJobs
+	e.mu.RUnlock()
+
+	for _, jobConfig := range jobs {
+		if jobConfig.Name == name {
+			return e.buildDiscoveryParamsForJob(jobConfig)
+		}
+	}
+
+	return nil, ErrScheduledJobNotFound
 }
 
 func (e *DiscoveryEngine) buildDiscoveryParamsForJob(jobConfig *ScheduledJob) (*DiscoveryParams, error) {

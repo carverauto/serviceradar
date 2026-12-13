@@ -84,6 +84,7 @@ func (s *MapperService) Stop(ctx context.Context) error {
 	s.mu.Lock()
 	engine := s.engine
 	engineCancel := s.engineCancel
+	s.clearEngineLocked()
 	s.mu.Unlock()
 
 	if engine == nil {
@@ -96,6 +97,14 @@ func (s *MapperService) Stop(ctx context.Context) error {
 	}
 
 	return engine.Stop(ctx)
+}
+
+// clearEngineLocked forgets a stopped engine, so that it is neither stopped
+// again nor refreshed, and the next configuration starts a new one.
+func (s *MapperService) clearEngineLocked() {
+	s.engine = nil
+	s.engineCancel = nil
+	s.configHash = ""
 }
 
 func (*MapperService) Name() string {
@@ -130,6 +139,19 @@ func (s *MapperService) applyConfigWithHash(cfg *mapper.Config, hash string) err
 		return nil
 	}
 
+	// Restarting the engine would run every enabled job again and reset its timer.
+	if s.engineCancel != nil {
+		refresher, ok := s.engine.(interface {
+			RefreshTargetCredentials(*mapper.Config) bool
+		})
+		if ok && refresher.RefreshTargetCredentials(cfg) {
+			s.config = cfg
+			s.configHash = hash
+
+			return nil
+		}
+	}
+
 	// Stop existing engine and cancel its context
 	if s.engine != nil {
 		stopCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -140,6 +162,7 @@ func (s *MapperService) applyConfigWithHash(cfg *mapper.Config, hash string) err
 	if s.engineCancel != nil {
 		s.engineCancel()
 	}
+	s.clearEngineLocked()
 
 	publisher := NewMapperResultPublisher()
 	engine, err := mapper.NewDiscoveryEngine(cfg, publisher, s.logger)

@@ -165,6 +165,8 @@ defmodule ServiceRadar.NetworkDiscovery.MapperJobValidationTest do
     for query <- [
           "in:flows",
           "in:devices in:agents",
+          "in:devices in:agents in:devices",
+          ~s(in:devices hostname:"edge one" IN:devices),
           "in:agents nonexistent_field:example",
           "in:devices nonexistent_field:example",
           "in:agents limit:1",
@@ -186,7 +188,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperJobValidationTest do
                Ash.update(job, %{options: invalid.options}, action: :update, actor: actor)
     end
 
-    for interval <- ["0s", "12.5s", "bad"] do
+    for interval <- ["0s", "12.5s", "1d", "1d12h", "bad"] do
       assert {:error, %Invalid{errors: errors}} =
                Ash.update(job, %{interval: interval}, action: :update, actor: actor)
 
@@ -195,8 +197,15 @@ defmodule ServiceRadar.NetworkDiscovery.MapperJobValidationTest do
 
     assert Ash.get!(MapperJob, job.id, actor: actor).options == job.options
 
+    quoted = ~s(in:devices hostname:"edge in:agents")
+    options = %{job.options | "seed_query" => quoted}
+    job = Ash.update!(job, %{options: options}, action: :update, actor: actor)
+    assert MapperTargets.query(job) == quoted
+
     cleared =
-      Ash.update!(job, %{options: Map.put(job.options, "seed_query", "   ")},
+      Ash.update!(
+        job,
+        %{enabled: false, options: Map.put(job.options, "seed_query", "   ")},
         action: :update,
         actor: actor
       )

@@ -7,6 +7,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperJobRunNowTest do
   alias ServiceRadar.Infrastructure.Agent
   alias ServiceRadar.NetworkDiscovery.MapperJob
   alias ServiceRadar.NetworkDiscovery.MapperScheduleWorker
+  alias ServiceRadar.NetworkDiscovery.MapperSeed
   alias ServiceRadar.TestSupport
 
   @moduletag :integration
@@ -149,6 +150,11 @@ defmodule ServiceRadar.NetworkDiscovery.MapperJobRunNowTest do
     disabled = Ash.update!(changed, %{enabled: false}, action: :update, actor: actor)
     new_due = %Oban.Job{args: %{"job_id" => job.id, "interval" => "30m"}}
     assert :ok = MapperScheduleWorker.perform(new_due)
+
+    Ash.create!(MapperSeed, %{mapper_job_id: job.id, seed: "192.0.2.19"},
+      action: :create,
+      actor: actor
+    )
 
     restored =
       Ash.update!(disabled, %{enabled: true, options: %{}}, action: :update, actor: actor)

@@ -488,32 +488,39 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
     selection = opts[:mapper_selection]
 
     if is_nil(selection) or Enum.any?(jobs, &MapperTargets.current?(&1, selection)) do
-      {:ok, Enum.flat_map(jobs, &job_targets(&1, selection, actor, opts))}
+      targets = Enum.map(jobs, &job_targets(&1, selection, actor, opts))
+
+      {:ok,
+       %{
+         seeds: Enum.flat_map(targets, & &1.seeds),
+         devices: Enum.flat_map(targets, & &1.devices)
+       }}
     else
       {:error, :mapper_job_changed}
     end
   end
 
-  defp job_targets(%{id: id}, %{job_id: id, seeds: seeds}, _actor, _opts), do: seeds
+  defp job_targets(%{id: id}, %{job: %{id: id}} = selection, _actor, _opts), do: selection
 
   defp job_targets(job, _selection, actor, opts) do
-    manual = Enum.map(job.seeds || [], & &1.seed)
+    manual = MapperTargets.manual_seeds(job)
+    manual_only = %{seeds: manual, devices: []}
 
     if MapperTargets.dynamic?(job) and job.discovery_mode in [:snmp, :snmp_api] do
       query_opts = opts |> Keyword.take([:runner]) |> Keyword.put(:actor, actor)
 
       case MapperTargets.resolve(MapperTargets.query(job), manual, job.partition, query_opts) do
-        {:ok, %{seeds: seeds}} ->
-          seeds
+        {:ok, selection} ->
+          selection
 
         {:error, _} ->
           # A broken selector must not take down manual jobs on this agent.
           # No timer can start this job, and a run must resolve it afresh.
           Logger.warning("MapperCompiler: seed query unavailable for job #{job.id}")
-          manual
+          manual_only
       end
     else
-      manual
+      manual_only
     end
   end
 
@@ -533,14 +540,20 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
   # known matching targets so API/LLDP-discovered neighbours get the same scoped
   # credentials as explicitly configured seeds; addresses no rule or device
   # credential covers use the job's own credential.
-  defp target_credentials(seeds, partition, agent_id, actor) do
+  defp target_credentials(%{seeds: seeds, devices: selected}, partition, agent_id, actor) do
     {ips, names} = split_hosts(seeds)
+    selected = Enum.map(selected, &collector_target/1)
+    selected_ips = MapSet.new(selected, & &1.ip)
+    manual_ips = Enum.reject(ips, &MapSet.member?(selected_ips, collector_ip(&1)))
 
-    with {:ok, holders} <- DeviceLookup.batch_live_holders(ips, partition, actor) do
+    with {:ok, holders} <- DeviceLookup.batch_live_holders(manual_ips, partition, actor) do
+      held = Enum.map(holders, fn {ip, uid} -> collector_target(%{uid: uid, ip: ip}) end)
+      seed_ips = MapSet.new(ips, &collector_ip/1)
+
       devices =
         names
-        |> additional_targets(MapSet.new(ips), partition, agent_id, actor)
-        |> Enum.concat(Enum.map(holders, fn {ip, uid} -> %{uid: uid, ip: ip} end))
+        |> additional_targets(seed_ips, partition, agent_id, actor)
+        |> Enum.concat(Enum.uniq(selected ++ held))
 
       # One compile is one resolution pass: a brokered credential is audited
       # once for the pass, not once per target.
@@ -552,6 +565,11 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
       )
     end
   end
+
+  # The collector looks credentials up by its own spelling of the address.
+  defp collector_target(target), do: %{target | ip: collector_ip(target.ip)}
+
+  defp collector_ip(ip), do: DeviceLookup.canonical_ip(ip) || ip
 
   defp additional_targets(names, seed_ips, partition, agent_id, actor) do
     named_devices =
@@ -572,7 +590,9 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
       |> Enum.flat_map(&credential_rule_devices(&1, actor))
 
     (named_devices ++ rule_devices)
-    |> Enum.reject(&(is_nil(&1.ip) or &1.ip == "" or MapSet.member?(seed_ips, &1.ip)))
+    |> Enum.reject(&(is_nil(&1.ip) or &1.ip == ""))
+    |> Enum.map(&collector_target/1)
+    |> Enum.reject(&MapSet.member?(seed_ips, &1.ip))
     |> Enum.uniq_by(&{&1.uid, &1.ip})
   end
 

@@ -14,8 +14,16 @@ The system SHALL let an authorized operator save manual seeds, one SRQL target q
 - **AND** clearing it removes the selector without changing unrelated options or credential bindings
 - **AND** the job list identifies the source of the seeds
 
+#### Scenario: Clear the query of an enabled job without usable seeds
+- **WHEN** an operator removes the query from an enabled job that has no manual IP address or network
+- **THEN** the write is rejected and the saved job and seed rows stay unchanged
+
+#### Scenario: Unchanged manual entries
+- **WHEN** an operator without permission to delete seeds edits the query and keeps the manual list
+- **THEN** the edit succeeds and the existing seed rows are retained
+
 #### Scenario: Invalid query
-- **WHEN** a selector fails validation, targets an unsupported entity or contains a result control forbidden for target queries
+- **WHEN** a selector fails validation, targets an unsupported entity, names more than one entity or contains a result control forbidden for target queries
 - **THEN** the editor explains the problem and the write is rejected without changing the saved job or seed rows
 
 ### Requirement: Discovery seed resolution and preview
@@ -48,6 +56,7 @@ The system SHALL use the same scoped resolver for preview, scheduled runs and Ru
 
 #### Scenario: Resolution fails
 - **WHEN** a query page, inventory lookup or command size check fails
+- **OR** the job, its manual seeds or its interval change during resolution
 - **THEN** the run reports an actionable failure without dispatching stale, partial or default targets
 - **AND** later runs and other jobs remain eligible to execute
 
@@ -58,6 +67,7 @@ The system SHALL apply the existing mapper assignment, credentials, discovery ty
 - **GIVEN** a collector with a job credential and a device with its own eligible SNMP rule
 - **WHEN** the device is selected through a query
 - **THEN** the same per-device credential precedence applies as with an explicit seed
+- **AND** an equivalent spelling of the device address in the manual list does not change that precedence
 - **AND** no query preview or run command exposes credential material
 
 #### Scenario: Explicit sweep promotion

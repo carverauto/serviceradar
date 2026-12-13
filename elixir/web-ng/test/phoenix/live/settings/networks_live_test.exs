@@ -1230,6 +1230,42 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLiveTest do
   end
 
   @tag :mapper_seeds
+  test "an operator edits the query without losing the manual list or an enabled job's targets", %{scope: scope} do
+    operator = Scope.for_user(AccountsFixtures.user_fixture(%{role: :operator}))
+    {:ok, job} = Ash.create(MapperJob, %{name: "Example edit #{Ash.UUID.generate()}"}, action: :create, scope: scope)
+
+    save = fn query, seeds, editor ->
+      ServiceRadarWebNGWeb.Settings.NetworksLive.Index.MapperPersistence.save_mapper_job(
+        Ash.get!(MapperJob, job.id, scope: scope),
+        %{"seed_query" => query},
+        seeds,
+        %{},
+        %{},
+        editor
+      )
+    end
+
+    stored = fn -> Ash.get!(MapperJob, job.id, scope: scope, load: [:seeds]) end
+
+    assert {:ok, _} = save.("", ["192.0.2.51"], operator)
+    [original] = stored.().seeds
+    assert {:ok, _} = save.("in:devices", ["192.0.2.51", "192.0.2.52"], operator)
+    assert original.id in Enum.map(stored.().seeds, & &1.id)
+
+    assert {:error, _} = save.("in:devices", ["192.0.2.52"], operator)
+    assert {:error, _} = save.("", [], scope)
+    unchanged = stored.()
+    assert unchanged.options["seed_query"] == "in:devices"
+    assert Enum.sort(Enum.map(unchanged.seeds, & &1.seed)) == ["192.0.2.51", "192.0.2.52"]
+
+    assert {:ok, _} = save.("in:devices", [], scope)
+    assert {:ok, _} = save.("", ["198.51.100.8"], operator)
+    restored = stored.()
+    refute Map.has_key?(restored.options, "seed_query")
+    assert Enum.map(restored.seeds, & &1.seed) == ["198.51.100.8"]
+  end
+
+  @tag :mapper_seeds
   test "a new query-only job saves without materializing or starting a scan", %{conn: conn, scope: scope} do
     name = "Example selector #{Ash.UUID.generate()}"
     {:ok, edit, _} = live(conn, ~p"/settings/networks/discovery/new")

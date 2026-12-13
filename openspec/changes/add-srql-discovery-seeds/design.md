@@ -5,7 +5,11 @@
 Keep manual entries as MapperSeed rows. Reserve `seed_query` in MapperJob's
 existing options map. Validate writes on the resource, preserve unrelated
 options, remove the key for blank input and strip it before the options
-reach an agent. Never replace the operator's list with the results of a
+reach an agent. Reject a selector with more than one entity. Use intervals that
+both core and the collector can parse. Refuse to clear the selector of an
+enabled job that has no manual IP address or network, because the collector
+rejects its whole configuration when an enabled job has no seeds. Reconcile
+manual seeds by value so that an unchanged entry keeps its row. Never replace the operator's list with the results of a
 preview or a run. Validate the editor submission before changing existing
 seeds or controller bindings.
 
@@ -51,8 +55,24 @@ collector or one eligible collector in the partition. Keep the normal
 mapper profile, mode, credential rules and fallback, and recursion controls.
 The command carries addresses only in its seed list. Configuration still
 owns per-target credentials. Check compiled credentials for the selected
-addresses, including device overrides. Sweep promotion already supplies
+addresses, including device overrides. Key them by the collector's spelling of
+the address, and treat equivalent spellings as one address when checking
+ownership. Before the configuration is refreshed, recheck the job, its
+selector, its interval and its manual seeds. Sweep promotion already supplies
 an explicit override and must continue to run only its promoted addresses.
+
+### Refresh target credentials without restarting schedules
+
+The per-target credentials in a collector's configuration follow query
+membership. An ordinary compile evaluates the query so that it produces the
+same credentials as a dispatch. Omitting them there would alternate two
+configurations and could strip one job's credentials between another job's
+refresh and its command. When only per-target credentials differ, the existing
+collector adopts the new job definitions in place. Timers keep their deadlines
+and nothing starts early. Each run builds its parameters from the current
+definitions, and queued or running work keeps the parameters it started with.
+Any other difference still restarts the engine. An agent without this refresh
+restarts its mapper engine when the credentials change.
 
 ### Handle an empty result separately from a failed query
 

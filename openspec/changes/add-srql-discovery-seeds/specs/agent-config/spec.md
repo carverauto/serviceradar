@@ -19,3 +19,17 @@ Core SHALL schedule query-driven mapper jobs once per interval and deliver the r
 - **WHEN** another core instance starts or a due dispatch fails
 - **THEN** an enabled query job retains a single recurring schedule
 - **AND** a later run evaluates the current query again
+
+### Requirement: In-place target credential refresh
+The collector SHALL apply a mapper configuration that differs only in per-target credentials without restarting schedules or affecting work in progress.
+
+#### Scenario: Membership changes the delivered credentials
+- **GIVEN** a running manual job and a query job on the same collector
+- **WHEN** a configuration arrives that differs only in per-target credentials
+- **THEN** the manual job neither starts early nor loses its next deadline
+- **AND** later timed and command runs use the new credentials
+- **AND** queued and running work keeps the credentials it started with
+
+#### Scenario: Another setting changes
+- **WHEN** a configuration changes any other mapper setting
+- **THEN** the collector restarts its mapper engine with the new configuration

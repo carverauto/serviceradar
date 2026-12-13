@@ -284,7 +284,10 @@ defmodule ServiceRadar.Identity.DeviceLookup do
     batch_holders(ips, partition, actor, &select_holder/1)
   end
 
-  @doc "Exclude addresses claimed by more than one live inventory device, even across aliases."
+  @doc """
+  Exclude addresses claimed by more than one live inventory device, even across
+  aliases and equivalent spellings of the address.
+  """
   def batch_unambiguous_holders([], _partition, _actor), do: {:ok, %{}}
 
   def batch_unambiguous_holders(ips, partition, actor) do
@@ -297,14 +300,19 @@ defmodule ServiceRadar.Identity.DeviceLookup do
   end
 
   defp batch_holders(ips, partition, actor, choose) do
-    ips = Enum.uniq(ips)
+    spellings = Map.new(ips, &{&1, ip_spellings(&1)})
+    stored = spellings |> Map.values() |> List.flatten() |> Enum.uniq()
     partition = lookup_partition(partition: partition)
 
-    with {:ok, aliases} <- read_alias_candidates(ips, actor, false, false, partition),
-         {:ok, primaries} <- read_primary_candidates(ips, actor, false, partition) do
+    with {:ok, aliases} <- read_alias_candidates(stored, actor, false, false, partition),
+         {:ok, primaries} <- read_primary_candidates(stored, actor, false, partition) do
       holders =
-        for ip <- ips,
-            candidates = Map.get(aliases, ip, []) ++ List.wrap(Map.get(primaries, ip)),
+        for {ip, texts} <- spellings,
+            candidates =
+              Enum.flat_map(
+                texts,
+                &(Map.get(aliases, &1, []) ++ List.wrap(Map.get(primaries, &1)))
+              ),
             live = Enum.filter(candidates, &(&1.live? and &1.record.partition == partition)),
             %{record: record} <- [choose.(live)],
             into: %{},
@@ -313,6 +321,61 @@ defmodule ServiceRadar.Identity.DeviceLookup do
       {:ok, holders}
     end
   end
+
+  @doc """
+  The spelling of an IP literal that Go's `net.IP.String` produces, or nil when
+  the text is not an IP address. IPv4-mapped IPv6 is written as IPv4.
+  """
+  @spec canonical_ip(String.t()) :: String.t() | nil
+  def canonical_ip(text) when is_binary(text) do
+    case parse_ip(text) do
+      {:ok, address} -> ip_text(address)
+      :error -> nil
+    end
+  end
+
+  # The address columns are text, so equivalent literals are separate values.
+  # These are the spellings that sources commonly report for one address.
+  defp ip_spellings(text) do
+    case parse_ip(text) do
+      {:ok, {_, _, _, _} = address} ->
+        canonical = ip_text(address)
+        Enum.uniq([text, canonical, "::ffff:" <> canonical])
+
+      {:ok, address} ->
+        groups =
+          for part <- Tuple.to_list(address),
+              do: part |> Integer.to_string(16) |> String.downcase()
+
+        forms = [
+          ip_text(address),
+          Enum.join(groups, ":"),
+          Enum.map_join(groups, ":", &String.pad_leading(&1, 4, "0"))
+        ]
+
+        Enum.uniq([text | forms] ++ Enum.map(forms, &String.upcase/1))
+
+      :error ->
+        [text]
+    end
+  end
+
+  # Go rejects zone identifiers, while :inet silently discards them.
+  defp parse_ip(text) do
+    with false <- String.contains?(text, "%"),
+         {:ok, address} <- text |> String.to_charlist() |> :inet.parse_strict_address() do
+      {:ok, unmap_ip(address)}
+    else
+      _ -> :error
+    end
+  end
+
+  defp unmap_ip({0, 0, 0, 0, 0, 0xFFFF, _, _} = mapped),
+    do: :inet.ipv4_mapped_ipv6_address(mapped)
+
+  defp unmap_ip(address), do: address
+
+  defp ip_text(address), do: address |> :inet.ntoa() |> to_string()
 
   @doc "Group live device UIDs by case-insensitive hostname or display name in one partition."
   @spec batch_live_names([String.t()], String.t(), map()) ::

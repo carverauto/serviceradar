@@ -3,8 +3,10 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"testing"
 
+	"github.com/carverauto/serviceradar/go/pkg/logger"
 	"github.com/carverauto/serviceradar/go/pkg/mapper"
 )
 
@@ -220,5 +222,82 @@ func TestBuildMapperTopologyPayloadSkipsCandidateOnlyLinks(t *testing.T) {
 
 	if got[0]["local_device_ip"] != "192.168.10.1" {
 		t.Fatalf("expected non-candidate topology link to remain, got %v", got[0]["local_device_ip"])
+	}
+}
+
+func mapperServiceConfig(t *testing.T, seed, community string) *mapper.Config {
+	t.Helper()
+
+	raw := fmt.Sprintf(`{"mapper":{"workers":1,"scheduled_jobs":[
+		{"name":"manual","enabled":true,"interval":"1h","type":"basic","discovery_mode":"api","seeds":[%q],
+			"credentials":{"target_specific":{"192.0.2.62":{"version":"v2c","community":%q}}}}
+	]}}`, seed, community)
+	parsed, err := parseGatewayMapperConfig([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := buildMapperEngineConfig(parsed, &ServerConfig{AgentID: "agent-example"}, logger.NewTestLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg
+}
+
+func TestMapperServiceKeepsRunsAcrossTargetCredentialChanges(t *testing.T) {
+	service, err := NewMapperService(mapperServiceConfig(t, "192.0.2.61", "example-one"), logger.NewTestLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = service.Stop(context.Background()) })
+
+	apply := func(hash, seed, community string) {
+		t.Helper()
+		if err := service.ApplyMapperConfig(mapperServiceConfig(t, seed, community), hash); err != nil {
+			t.Fatal(err)
+		}
+		if got := service.GetConfigHash(); got != hash {
+			t.Fatalf("hash = %q, want %q", got, hash)
+		}
+	}
+	apply("one", "192.0.2.61", "example-one")
+
+	id, err := service.RunScheduledJob(t.Context(), "manual")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	apply("two", "192.0.2.61", "example-two")
+	if _, err := service.engine.GetDiscoveryStatus(t.Context(), id); err != nil {
+		t.Fatalf("a target credential change discarded an existing run: %v", err)
+	}
+
+	apply("three", "192.0.2.63", "example-two")
+	if _, err := service.engine.GetDiscoveryStatus(t.Context(), id); err == nil {
+		t.Fatal("a seed change must replace the running schedule")
+	}
+}
+
+func TestMapperServiceRecoversAfterRejectedConfig(t *testing.T) {
+	valid := mapperServiceConfig(t, "192.0.2.61", "example-one")
+	service, err := NewMapperService(valid, logger.NewTestLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = service.Stop(context.Background()) })
+	if err := service.ApplyMapperConfig(valid, "valid"); err != nil {
+		t.Fatal(err)
+	}
+
+	invalid := mapperServiceConfig(t, "192.0.2.61", "example-one")
+	invalid.ScheduledJobs[0].Seeds = nil
+	if err := service.ApplyMapperConfig(invalid, "invalid"); err == nil {
+		t.Fatal("an enabled job without seeds must be rejected")
+	}
+
+	if err := service.ApplyMapperConfig(mapperServiceConfig(t, "192.0.2.61", "example-one"), "valid"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.RunScheduledJob(t.Context(), "manual"); err != nil {
+		t.Fatalf("the service did not recover: %v", err)
 	}
 }

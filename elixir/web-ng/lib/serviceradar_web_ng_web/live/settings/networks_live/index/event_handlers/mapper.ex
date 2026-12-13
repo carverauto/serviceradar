@@ -101,7 +101,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.EventHandlers.Mapper 
     with {:ok, result} <- MapperTargets.resolve(query, manual, partition, actor: actor) do
       {:ok,
        result
-       |> Map.delete(:seeds)
+       |> Map.drop([:seeds, :devices])
        |> Map.put(:total, length(result.seeds))
        |> Map.put(:sample, Enum.take(result.seeds, @preview_limit))}
     end

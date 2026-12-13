@@ -1744,12 +1744,141 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
     refute Jason.encode!(config) =~ "seed_query"
     refute Jason.encode!(config) =~ query
 
+    for seed <- ["switch.example.com", "192.0.2.64/33"] do
+      add_seed(job, seed, actor)
+
+      assert {:error, %Ash.Error.Invalid{}} =
+               Ash.update(job, %{options: %{}}, action: :update, actor: actor)
+    end
+
+    assert MapperTargets.query(Ash.get!(MapperJob, job.id, actor: actor)) == query
+
+    add_seed(job, "192.0.2.64/28", actor)
     Ash.update!(job, %{options: %{}}, action: :update, actor: actor)
 
     assert {:ok, restored} =
              MapperCompiler.compile(partition, "collector-#{suffix}", actor: actor)
 
-    assert compiled_job(restored, job.name)["enabled"]
+    restored_job = compiled_job(restored, job.name)
+    assert restored_job["enabled"]
+    assert "192.0.2.64/28" in restored_job["seeds"]
+  end
+
+  @tag :integration
+  @tag :mapper_seeds
+  test "a selected device keeps its credential when an operator spelled its address differently" do
+    actor = SystemActor.system(:test)
+    suffix = Ash.UUID.generate()
+    partition = "example-#{suffix}"
+    v4 = seed_device(partition, "192.0.2.41", actor)
+    v6 = seed_device(partition, "2001:0db8:0003:0000:0000:0000:0000:0004", actor)
+
+    {:ok, secret} =
+      create_mapper_secret("snmp", "Example override #{suffix}", "example-selected", actor)
+
+    for device <- [v4, v6] do
+      Ash.create!(
+        DeviceSNMPCredential,
+        %{device_id: device.uid, version: :v2c, credential_secret_id: secret.id},
+        action: :create,
+        actor: actor
+      )
+    end
+
+    manual = ["::ffff:192.0.2.41", "2001:db8:3::4"]
+    job = mapper_job_fixture("Spelling #{suffix}", partition, :snmp, nil, manual, actor)
+
+    overrides = fn opts ->
+      assert {:ok, config} =
+               MapperCompiler.compile(partition, "collector-#{suffix}", [actor: actor] ++ opts)
+
+      for {ip, credential} <- compiled_job(config, job.name)["credentials"]["target_specific"],
+          into: %{},
+          do: {ip, credential["community"]}
+    end
+
+    expected = %{"192.0.2.41" => "example-selected", "2001:db8:3::4" => "example-selected"}
+    assert overrides.([]) == expected
+
+    job =
+      Ash.update!(job, %{options: %{"seed_query" => "in:devices"}},
+        action: :update,
+        actor: actor
+      )
+
+    Process.put({SelectionRunner, nil}, {:ok, %{rows: [%{uid: v4.uid}, %{uid: v6.uid}]}})
+    opts = [actor: actor, runner: SelectionRunner]
+    assert {:ok, selection} = MapperTargets.for_job(job, opts)
+    assert Enum.sort(selection.seeds) == Enum.sort(manual)
+    assert selection.duplicates == 2
+    assert overrides.(mapper_selection: selection) == expected
+  end
+
+  @tag :integration
+  @tag :mapper_seeds
+  test "a selection is refused once the operator's list or interval changes" do
+    actor = SystemActor.system(:test)
+    suffix = Ash.UUID.generate()
+    partition = "example-#{suffix}"
+    job = mapper_job_fixture("Stale #{suffix}", partition, :api, nil, ["192.0.2.21"], actor)
+
+    job =
+      Ash.update!(job, %{options: %{"seed_query" => "in:devices"}},
+        action: :update,
+        actor: actor
+      )
+
+    Process.put({SelectionRunner, nil}, {:ok, %{rows: []}})
+
+    compile = fn selection ->
+      MapperCompiler.compile(partition, "collector-#{suffix}",
+        actor: actor,
+        mapper_selection: selection
+      )
+    end
+
+    select = fn job ->
+      {:ok, selection} = MapperTargets.for_job(job, actor: actor, runner: SelectionRunner)
+      selection
+    end
+
+    before_seed = select.(job)
+    assert {:ok, _} = compile.(before_seed)
+    add_seed(job, "192.0.2.22", actor)
+    assert {:error, :mapper_job_changed} = compile.(before_seed)
+
+    before_interval = select.(job)
+    assert {:ok, _} = compile.(before_interval)
+    Ash.update!(job, %{interval: "45m"}, action: :update, actor: actor)
+    assert {:error, :mapper_job_changed} = compile.(before_interval)
+  end
+
+  @tag :integration
+  @tag :mapper_seeds
+  test "a device is ambiguous when another device holds an equivalent address" do
+    actor = SystemActor.system(:test)
+    partition = "example-#{Ash.UUID.generate()}"
+    v4 = seed_device(partition, "192.0.2.91", actor)
+    v6 = seed_device(partition, "2001:db8:7::9", actor)
+    other = seed_device(partition, "192.0.2.92", actor)
+    seed_device(partition, "::ffff:192.0.2.91", actor)
+    confirm_ip_alias(other, "2001:0db8:0007:0000:0000:0000:0000:0009", actor)
+
+    rows = Enum.map([v4, v6, other], &%{uid: &1.uid})
+    Process.put({SelectionRunner, nil}, {:ok, %{rows: rows}})
+
+    assert {:ok, result} =
+             MapperTargets.resolve("in:devices", [], partition,
+               actor: actor,
+               runner: SelectionRunner
+             )
+
+    assert result.seeds == [other.ip]
+    assert result.skipped == %{ambiguous_ip: 2}
+  end
+
+  defp add_seed(job, seed, actor) do
+    Ash.create!(MapperSeed, %{mapper_job_id: job.id, seed: seed}, action: :create, actor: actor)
   end
 
   @tag :integration
