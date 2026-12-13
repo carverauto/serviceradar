@@ -378,6 +378,50 @@ defmodule ServiceRadarAgentGateway.ControlStreamSessionTest do
     assert_receive {:stream_reply, %Monitoring.ControlStreamResponse{payload: {:config, %{config_version: "config-v1"}}}}
   end
 
+  test "a pushed version is sent again once a poll has replaced it, and the session reports which happened" do
+    ensure_process_registry!()
+
+    agent_id = "agent-replaced-#{System.unique_integer([:positive])}"
+    identity = identity_context(agent_id, "partition-a")
+    pid = start_push_session!(agent_id, [])
+    assert registry_metadata("partition-a", agent_id, pid).reports_config_delivery
+
+    push = fn version ->
+      config = %Monitoring.AgentConfigResponse{config_version: version}
+      GenServer.call(pid, {:push_config, config, :report_delivery})
+    end
+
+    report = fn payload ->
+      ControlStreamSession.handle_message(pid, %Monitoring.ControlStreamRequest{payload: payload}, identity)
+    end
+
+    ack = fn version -> report.({:config_ack, %Monitoring.ConfigAck{config_version: version}}) end
+
+    sent = fn version ->
+      assert_receive {:stream_reply, %Monitoring.ControlStreamResponse{payload: {:config, %{config_version: ^version}}}}
+    end
+
+    assert {:ok, :sent} = push.("config-a")
+    sent.("config-a")
+    assert {:ok, :held} = push.("config-a")
+    ack.("config-a")
+    assert {:ok, :held} = push.("config-a")
+
+    # A polled version reaches the session only in the agent's next hello.
+    report.({:hello, %Monitoring.ControlStreamHello{agent_id: agent_id, config_version: "config-b"}})
+    assert {:ok, :held} = push.("config-b")
+    refute_received {:stream_reply, _response}
+
+    assert {:ok, :sent} = push.("config-a")
+    sent.("config-a")
+    assert registry_metadata("partition-a", agent_id, pid).pending_config_version == "config-a"
+    ack.("config-a")
+
+    assert_registry_evidence("partition-a", agent_id, pid, fn metadata ->
+      metadata.config_version == "config-a" and metadata.pending_config_version == nil
+    end)
+  end
+
   test "config push to a config_push_chunks agent arrives as ordered chunks that reassemble to the config" do
     ensure_process_registry!()
 

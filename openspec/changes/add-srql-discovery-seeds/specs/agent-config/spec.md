@@ -33,6 +33,11 @@ Core SHALL schedule query-driven mapper jobs once per interval and deliver the r
 - **WHEN** a run resolves to the configuration version the collector runs or has pending
 - **THEN** the run proceeds without recording another delivery
 
+#### Scenario: A poll replaced the pushed configuration
+- **GIVEN** a session that pushed one configuration and an agent that now reports another from its poll
+- **WHEN** a run needs the first configuration again
+- **THEN** the session sends it again and the delivery is recorded
+
 #### Scenario: Configuration changes during dispatch
 - **WHEN** another mapper configuration becomes active on the collector before the run command is handled
 - **THEN** the collector refuses the run and reports that the configuration changed

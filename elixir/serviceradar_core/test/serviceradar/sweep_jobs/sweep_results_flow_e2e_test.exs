@@ -2454,6 +2454,75 @@ defmodule ServiceRadar.SweepJobs.SweepResultsFlowE2ETest do
     refute Map.has_key?(reloaded.metadata || %{}, "sweep_mapper_promotion")
   end
 
+  @tag :mapper_seeds
+  test "a query job's promotion cooldown follows its compound interval", %{
+    actor: actor,
+    agent_id: agent_id
+  } do
+    now = DateTime.truncate(DateTime.utc_now(), :second)
+
+    for {options, elapsed, expected} <- [
+          {%{"seed_query" => "in:devices"}, 91, :dispatched},
+          {%{"seed_query" => "in:devices"}, 89, :suppressed},
+          {%{}, 91, :suppressed}
+        ] do
+      suffix = Ash.UUID.generate()
+      partition = "example-#{suffix}"
+      ip = unique_ip("cooldown-#{suffix}")
+
+      device =
+        Ash.create!(
+          Device,
+          %{
+            uid: "device-#{suffix}",
+            ip: ip,
+            partition: partition,
+            hostname: "#{suffix}.example.com"
+          },
+          action: :create,
+          actor: actor
+        )
+
+      group =
+        Ash.create!(
+          SweepGroup,
+          %{name: "Cooldown #{suffix}", partition: partition, agent_ids: []},
+          action: :create,
+          actor: actor
+        )
+
+      MapperJob
+      |> Ash.create!(
+        %{
+          name: "Cooldown #{suffix}",
+          partition: partition,
+          discovery_mode: :snmp,
+          interval: "1m30s",
+          options: options
+        },
+        action: :create,
+        actor: actor
+      )
+      |> Ash.update!(%{last_run_at: DateTime.shift(now, second: -elapsed)},
+        action: :record_run,
+        actor: actor
+      )
+
+      stats =
+        MapperPromotion.promote(
+          [%{"host_ip" => ip, "available" => true}],
+          %{ip => %{canonical_device_id: device.uid}},
+          group.id,
+          agent_id,
+          actor: actor,
+          now: now,
+          dispatcher: fn _job, _opts -> {:ok, "cmd-#{suffix}"} end
+        )
+
+      assert stats[expected] == 1
+    end
+  end
+
   test "ingest results dispatches mapper promotion once across multiple ingest batches", %{
     actor: actor,
     agent_id: agent_id

@@ -101,3 +101,4 @@ The system SHALL apply the existing mapper assignment, credentials, discovery ty
 #### Scenario: Explicit sweep promotion
 - **WHEN** a sweep promotes specific addresses into a job that also has a query
 - **THEN** that promotion starts from just the promoted addresses
+- **AND** its cooldown ends when the job's scheduled interval has elapsed

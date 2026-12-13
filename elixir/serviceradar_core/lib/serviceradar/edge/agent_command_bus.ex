@@ -1257,9 +1257,9 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
 
   It does not consult the acknowledged version: that record can predate a later
   delivery, so it does not show what the collector runs now. The session skips a
-  version it has just sent, and the agent does not reapply its current version.
-  Credential use and deliveries are recorded only when the session accepts a
-  version that the agent neither runs nor has pending. The collector's cached
+  version that the agent runs or has pending and reports whether it sent one.
+  Credential use and deliveries are recorded only for a sent configuration. A
+  session that does not report this counts as having sent it. The collector's cached
   mapper configuration is dropped so that its next poll compiles the same one.
 
   Returns the hash of the mapper section. The run command carries it, so that the
@@ -1273,9 +1273,8 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
          response = AgentConfigGenerator.to_proto_response(config),
          :ok <- MapperTargets.recheck(selection),
          :ok <- ConfigCache.invalidate(:mapper, partition_id, [agent_id]),
-         held? = session_holds_config?(partition_id, agent_id, pid, config.config_version),
-         :ok <- call_control_session(agent_id, pid, {:push_config, response}, metadata) do
-      if not held?, do: AgentConfigGenerator.record_delivery(delivery)
+         {:ok, disposition} <- send_run_config(agent_id, pid, metadata, response) do
+      if disposition == :sent, do: AgentConfigGenerator.record_delivery(delivery)
       {:ok, config.mapper_config_hash}
     end
   rescue
@@ -1283,13 +1282,13 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
       {:error, {:database_error, error}}
   end
 
-  defp session_holds_config?(partition_id, agent_id, pid, version) do
-    partition_id
-    |> lookup_control_session_entries(agent_id)
-    |> Enum.any?(fn {entry_pid, metadata} ->
-      evidence = control_session_evidence(entry_pid, metadata)
-      entry_pid == pid and version in [evidence.config_version, evidence.pending_config_version]
-    end)
+  defp send_run_config(agent_id, pid, %{reports_config_delivery: true} = metadata, response) do
+    call_control_session(agent_id, pid, {:push_config, response, :report_delivery}, metadata)
+  end
+
+  defp send_run_config(agent_id, pid, metadata, response) do
+    with :ok <- call_control_session(agent_id, pid, {:push_config, response}, metadata),
+         do: {:ok, :sent}
   end
 
   @doc """
@@ -2573,11 +2572,14 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
   defp list_online_sessions, do: list_online_sessions([])
 
   defp list_online_sessions(opts) do
+    opts |> registered_sessions() |> Enum.filter(&valid_online_session?/1)
+  end
+
+  defp registered_sessions(opts) do
     :agent_control
     |> control_session_registry_entries(opts)
     |> Enum.uniq_by(&control_session_registry_entry_identity/1)
     |> Enum.map(&build_online_session/1)
-    |> Enum.filter(&valid_online_session?/1)
   end
 
   # web-ng deliberately does not join the Horde registry. Keep unassigned
@@ -2673,12 +2675,22 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
 
   @doc false
   def pick_online_agent(partition, capability, opts) when is_list(opts) do
-    case list_online_agents_for_assignment(partition, capability, opts) do
-      [%{agent_id: agent_id, pid: pid, metadata: metadata} | _] ->
-        {:ok, agent_id, pid, metadata}
+    opts
+    |> registered_sessions()
+    |> Enum.filter(&assignable?(&1, partition, capability))
+    |> Enum.sort_by(& &1.agent_id)
+    |> Enum.find(&valid_online_session?/1)
+    |> case do
+      %{agent_id: agent_id, pid: pid, metadata: metadata} -> {:ok, agent_id, pid, metadata}
+      nil -> {:error, :agent_offline}
+    end
+  end
 
-      [] ->
-        {:error, :agent_offline}
+  @doc "Finds one named agent's live session without reading the rest of the fleet."
+  def lookup_online_agent(partition, agent_id, capability) do
+    with {:ok, pid, metadata} <- lookup_control_session(agent_id, nil, partition),
+         :ok <- ensure_assignment(agent_id, metadata, partition, capability) do
+      {:ok, agent_id, pid, metadata}
     end
   end
 
@@ -2691,12 +2703,16 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
 
   defp online_agents_for_assignment(sessions, partition, capability) do
     sessions
-    |> Enum.filter(fn session ->
-      session.canonical_principal? and session.partition_id == partition and
-        (capability == nil or capability in session.capabilities)
-    end)
+    |> Enum.filter(&assignable?(&1, partition, capability))
     |> Enum.uniq_by(& &1.agent_id)
     |> Enum.sort_by(& &1.agent_id)
+  end
+
+  defp assignable?(nil, _partition, _capability), do: false
+
+  defp assignable?(session, partition, capability) do
+    session.canonical_principal? and session.partition_id == partition and
+      (capability == nil or capability in session.capabilities)
   end
 
   defp process_alive?(pid) when is_pid(pid) do

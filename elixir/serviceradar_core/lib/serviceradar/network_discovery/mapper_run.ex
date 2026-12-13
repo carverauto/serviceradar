@@ -71,15 +71,24 @@ defmodule ServiceRadar.NetworkDiscovery.MapperRun do
 
   # Pick once. The authenticated session that receives the configuration must
   # also receive the command, even if the collector reconnects in between.
-  defp collector(job) do
-    eligible = AgentCommandBus.list_online_agents_for_assignment(job.partition, "mapper")
+  defp collector(%{partition: partition} = job) do
+    case find_collector(job) do
+      {:ok, agent_id, pid, metadata} ->
+        {:ok, %{agent_id: agent_id, pid: pid, metadata: metadata, partition_id: partition}}
 
-    case Enum.find(eligible, &(is_nil(job.agent_id) or &1.agent_id == job.agent_id)) do
-      nil when is_nil(job.agent_id) -> {:error, :agent_offline}
-      nil -> {:error, {:agent_offline, job.agent_id}}
-      session -> {:ok, session}
+      {:error, _} when is_nil(job.agent_id) ->
+        {:error, :agent_offline}
+
+      {:error, _} ->
+        {:error, {:agent_offline, job.agent_id}}
     end
   end
+
+  defp find_collector(%{agent_id: nil} = job),
+    do: AgentCommandBus.pick_online_agent(job.partition, "mapper", [])
+
+  defp find_collector(job),
+    do: AgentCommandBus.lookup_online_agent(job.partition, job.agent_id, "mapper")
 
   defp refresh(session, selection) do
     case AgentCommandBus.push_mapper_config(session, selection) do

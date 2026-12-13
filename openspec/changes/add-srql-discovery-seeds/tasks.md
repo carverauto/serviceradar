@@ -14,6 +14,7 @@
 - [x] 2.8 Invalidate credentials for equivalent alias spellings and query jobs, and check ownership once per selection.
 - [x] 2.9 Bound query runs by the collector's encoded result and recheck the job immediately before its configuration is delivered.
 - [x] 2.10 Include controller bindings in that check, keep a run's configuration out of the shared cache and record only confirmed deliveries.
+- [x] 2.11 Send a replaced configuration again, look up assigned collectors directly and use the scheduled interval for sweep cooldowns.
 
 ## 3. Settings
 - [x] 3.1 Add the query field beside manual targets, a bounded non-mutating preview, actionable errors and a seed source summary.

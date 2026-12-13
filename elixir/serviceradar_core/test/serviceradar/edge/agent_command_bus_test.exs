@@ -59,6 +59,7 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
          ack_before_reply?: Keyword.get(opts, :ack_before_reply?, false),
          auto_result?: Keyword.get(opts, :auto_result?, false),
          reply_delay_ms: Keyword.get(opts, :reply_delay_ms, 0),
+         delivery: Keyword.get(opts, :delivery),
          marker: Keyword.get(opts, :marker)
        }}
     end
@@ -86,6 +87,12 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
       end
 
       {:reply, :ok, state}
+    end
+
+    @impl true
+    def handle_call({:push_config, response, :report_delivery}, _from, state) do
+      send(state.test_pid, {:push_config, response})
+      {:reply, {:ok, state.delivery}, state}
     end
 
     @impl true
@@ -540,12 +547,14 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
     stop_control_session(partition, collector, session)
     version = response.config_version
 
-    for held <- [%{config_version: version}, %{pending_config_version: version}] do
-      {holder, _} = start_control_session(collector, self(), Map.merge(metadata, held))
+    reporting = Map.put(metadata, :reports_config_delivery, true)
+
+    for {delivery, total} <- [held: 1, sent: 2] do
+      {reporter, _} = start_control_session(collector, self(), reporting, delivery: delivery)
       assert {:ok, _} = MapperRun.dispatch(current, actor: actor)
       assert_received {:push_config, %{config_version: ^version}}
-      assert deliveries.() == 1
-      stop_control_session(partition, collector, holder)
+      assert deliveries.() == total
+      stop_control_session(partition, collector, reporter)
     end
   end
 
@@ -2280,7 +2289,13 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
           agent_id: agent_id,
           partition_id: metadata.partition_id
         ] ++
-          Keyword.take(opts, [:ack_before_reply?, :auto_result?, :marker, :reply_delay_ms])
+          Keyword.take(opts, [
+            :ack_before_reply?,
+            :auto_result?,
+            :delivery,
+            :marker,
+            :reply_delay_ms
+          ])
       )
 
     on_exit(fn ->
