@@ -1,6 +1,9 @@
 defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.Formatting do
   @moduledoc false
 
+  alias Ash.Error.Changes.InvalidAttribute
+  alias Ash.Error.Invalid
+
   @mapper_run_message_limit 240
   @mapper_run_fallback_message "Unable to queue the discovery job. Verify that an online mapper-capable agent is available in the selected partition, then try again."
   @mapper_save_fallback_message "Check the job settings and your permissions, then try again."
@@ -43,23 +46,15 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.Formatting do
     end
   end
 
-  defp mapper_setting_message(%Ash.Error.Invalid{errors: errors}) when is_list(errors) do
+  defp mapper_setting_message(%Invalid{errors: errors}) when is_list(errors) do
     Enum.find_value(errors, &mapper_setting_message/1)
   end
 
-  defp mapper_setting_message(%Ash.Error.Changes.InvalidAttribute{field: :name}),
-    do: "Choose a unique name for this job."
+  defp mapper_setting_message(%InvalidAttribute{field: :name}), do: "Choose a unique name for this job."
 
-  defp mapper_setting_message(%Ash.Error.Changes.InvalidAttribute{field: field, message: message})
-       when field in [
-              :options,
-              :interval,
-              :timeout,
-              :concurrency,
-              :retries,
-              :agent_id,
-              :snmp_credential_secret_id
-            ] and is_binary(message), do: message
+  defp mapper_setting_message(%InvalidAttribute{field: field, message: message})
+       when field in [:options, :interval, :timeout, :concurrency, :retries, :agent_id, :snmp_credential_secret_id] and
+              is_binary(message), do: message
 
   defp mapper_setting_message(_reason), do: nil
 
@@ -96,7 +91,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.Formatting do
 
   defp port_using_mode?(_modes), do: true
 
-  defp invalid_changes_message(%Ash.Error.Invalid{errors: errors}) when is_list(errors) do
+  defp invalid_changes_message(%Invalid{errors: errors}) when is_list(errors) do
     Enum.find_value(errors, &invalid_changes_message/1)
   end
 

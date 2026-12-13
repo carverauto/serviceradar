@@ -5,6 +5,7 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
 
   use ServiceRadar.DataCase, async: false
 
+  alias Ash.Error.Invalid
   alias Netperf.V1.NetperfPermitV1
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.AgentCommands.PersistenceWorker
@@ -635,7 +636,7 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
     {reporter, _} = start_control_session(collector, self(), reporting, delivery: :sent)
     edit_after_read(6, "UPDATE platform.mapper_jobs SET concurrency = 5 WHERE id = $1", uuid)
 
-    assert {:error, %Ash.Error.Invalid{errors: errors}} =
+    assert {:error, %Invalid{errors: errors}} =
              Ash.update(current, %{}, action: :run_now, actor: actor)
 
     assert Enum.any?(errors, &(&1.message =~ "job changed"))
@@ -741,7 +742,7 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
     TestSupport.drain_dependency_dispatcher_tasks()
     start_control_session(collector, self(), %{partition_id: partition, capabilities: ["mtr"]})
 
-    assert {:error, %Ash.Error.Invalid{errors: errors}} =
+    assert {:error, %Invalid{errors: errors}} =
              Ash.update(job, %{}, action: :run_now, actor: actor)
 
     assert Enum.any?(errors, &(&1.message =~ "does not support discovery"))
@@ -1455,7 +1456,7 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
       assert command.result_payload == %{"completed_targets" => 4, "failed_targets" => 0}
 
       assert {:ok, %{rows: [["object", "object", "4"]]}} =
-               ServiceRadar.Repo.query(
+               Repo.query(
                  """
                  SELECT
                    jsonb_typeof(progress_payload),
@@ -1585,7 +1586,7 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
       command_id_text = uuid_text(command.id)
 
       assert {:ok, %{rows: [["object", "object"]]}} =
-               ServiceRadar.Repo.query(
+               Repo.query(
                  """
                  SELECT jsonb_typeof(payload), jsonb_typeof(context)
                  FROM platform.agent_commands
@@ -1595,7 +1596,7 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
                )
 
       assert {:ok, %{rows: rows}} =
-               ServiceRadar.Repo.query(
+               Repo.query(
                  """
                  SELECT target, status
                  FROM platform.mtr_bulk_job_targets
@@ -1634,7 +1635,7 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
       command = wait_for_status(command_id, :sent, actor)
 
       assert {:ok, %{rows: rows}} =
-               ServiceRadar.Repo.query(
+               Repo.query(
                  """
                  SELECT target, protocol, status
                  FROM platform.mtr_bulk_job_targets
@@ -1750,7 +1751,7 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
       _command = wait_for_status(command.id, :running, actor)
 
       assert {:ok, %{rows: [["object"]]}} =
-               ServiceRadar.Repo.query(
+               Repo.query(
                  """
                  SELECT jsonb_typeof(progress_payload)
                  FROM platform.agent_commands
@@ -2022,7 +2023,7 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
       refute_received {:send_command, _command, _context}
 
       assert %{rows: [[0]]} =
-               ServiceRadar.Repo.query!(
+               Repo.query!(
                  "SELECT count(*) FROM platform.agent_commands WHERE agent_id = $1",
                  [agent_id]
                )
@@ -2281,7 +2282,7 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
       hub_uid = "#{agent_id}-hub-epoch"
 
       {:ok, _hub_agent} =
-        ServiceRadar.Infrastructure.Agent
+        Agent
         |> Ash.Changeset.for_create(:register, %{uid: hub_uid}, actor: actor)
         |> Ash.create()
 
@@ -2630,7 +2631,7 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
 
   # The capability list the agent advertised, as Core persists it on the agent.
   defp advertise_capabilities!(agent_id, capabilities) do
-    ServiceRadar.Repo.query!(
+    Repo.query!(
       """
       INSERT INTO platform.ocsf_agents (uid, capabilities) VALUES ($1, $2)
       ON CONFLICT (uid) DO UPDATE SET capabilities = EXCLUDED.capabilities
@@ -2679,7 +2680,7 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
 
   defp wait_for_rows(sql, params, expected_rows) do
     Enum.reduce_while(1..40, nil, fn _, _previous ->
-      assert {:ok, %{rows: rows}} = ServiceRadar.Repo.query(sql, params)
+      assert {:ok, %{rows: rows}} = Repo.query(sql, params)
 
       if rows == expected_rows do
         {:halt, rows}

@@ -107,7 +107,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperJobRunNowTest do
   end
 
   defp due_timer(job, age_seconds) do
-    created = DateTime.add(DateTime.utc_now(), -age_seconds, :second)
+    created = DateTime.shift(DateTime.utc_now(), second: -age_seconds)
 
     %Oban.Job{
       args: %{"job_id" => job.id, "interval" => job.interval},

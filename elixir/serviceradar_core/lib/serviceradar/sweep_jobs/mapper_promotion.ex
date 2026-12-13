@@ -270,10 +270,7 @@ defmodule ServiceRadar.SweepJobs.MapperPromotion do
   end
 
   defp job_interval_cooldown_at(
-         %MapperJob{
-           last_run_at: %DateTime{} = last_run_at,
-           interval: interval
-         } = job
+         %MapperJob{last_run_at: %DateTime{} = last_run_at, interval: interval} = job
        )
        when is_binary(interval) do
     interval_seconds = interval_seconds(job)
