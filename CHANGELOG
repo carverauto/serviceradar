@@ -1,3 +1,82 @@
+# ServiceRadar v1.10.0
+
+This release moves the first-party Go, Rust, and Elixir service images onto
+shell-free non-root distroless bases, expands native add-on data and return
+pipelines, adds camera recording archive retention and evidence coverage,
+and strengthens Atlas topology, Horizon BMP session projection, and Docker
+Compose telemetry ingestion.
+
+## Highlights
+
+- **Shell-free distroless service images:** Move the Go, Rust, and Elixir
+  service images (`core-elx`, `web-ng`, `agent-gateway`, `serviceradar_nvr`,
+  `datasvc`, collectors, and sidecars) onto non-root Debian 13 distroless
+  bases with a native Go release launcher for BEAM services (#7360, #7365,
+  #7367).
+- **Native add-on data pipelines and capabilities:** Add durable add-on
+  record relay, consumer grants, return routing over agent control, timed
+  stream overlays, media digest feeds, certificate inventory, and
+  manifest-declared device access (#7316, #7317, #7318, #7320, #7321,
+  #7322, #7333, #7348, #7353, #7354, #7355, #7358, #7361).
+- **Camera recording and NVR durability:** Add camera recording block event
+  publishing, signed receipt evidence coverage and profiles, automatic
+  archive retention cleanup, unfinished recording block recovery and
+  reconciliation, and Core-managed recording settings from Helm values
+  (#7327, #7344, #7348, #7356, #7368, #7370).
+- **Atlas topology and interface telemetry:** Show directional traffic on
+  dedicated Atlas interfaces, unify Sysmon and SNMP interface rate queries,
+  collect host and guest interface inventory, separate current vs.
+  historical attachments, improve egress routing and wireless client leaf
+  handling, and preserve LLDP identifier subtypes and port ownership
+  (#7325, #7326, #7330, #7331, #7335, #7336, #7338, #7340, #7341, #7342,
+  #7346, #7350, #7357, #7363, #7372).
+- **Horizon and BMP visibility:** Project BMP peer and router lifecycle
+  events into inventory, add egress stitch health and MCP Horizon egress
+  queries, add Horizon API proxy routes, and reduce Dgraph write
+  amplification (#7226, #7247, #7249, #7268, #7270, #7274, #7275, #7278,
+  #7288).
+- **Docker Compose startup and telemetry ingestion:** Fix single-tenant
+  NATS bootstrap subject mappings and `platform-services` ACLs, default
+  EventWriter on with validated NATS credentials, initialize fresh CNPG
+  volumes with UTF-8 (`C.UTF-8`), wire `web-ng` mTLS NATS connectivity, and
+  document Apple Silicon Rosetta 2 BEAM JIT flags (#7371).
+- **Discovery, credentials, and reliability:** Add UniFi Network credential
+  rules for Mapper discovery (#7334), decouple agent liveness heartbeats
+  from the status push loop (#7255), serialize unleased sweep chunks
+  (#7254), preserve Armis sync handoff durability (#7256), exclude resolve
+  notifications from cadence throttling (#7233), and fix Ubuntu OSV/VEX
+  advisory ingestion performance (#7257, #7273, #7295, #7298).
+- **Security and runtime dependencies:** Upgrade OpenSSL to 3.5.10 (#7279),
+  Go to 1.27.1 and `osv-scalibr` to 0.5.4 (#7259), migrate `web-ng` OIDC,
+  PKCE, and redirect handling to Palisade 0.3.1 (#7263, #7265, #7272), and
+  update Rust, Go, and Web-NG JS dependencies for published advisories
+  (#7250, #7262, #7266, #7267, #7276, #7290).
+
+## Upgrade Notes
+
+- **Shell-free Elixir images:** Official `core-elx`, `web-ng`,
+  `agent-gateway`, and `serviceradar_nvr` images no longer ship `/bin/sh`.
+  Invoke the release launcher directly for BEAM diagnostics (for example
+  `/app/bin/serviceradar_core_elx remote` or `rpc`), or use the Tools pod
+  when a shell is needed (#7365).
+- **CNPG migrations:** `20261208100000` creates `platform.bmp_peer_sessions`
+  (#7270) and `20261211160000` adds the camera recording event settings and
+  outbox tables (#7327).
+- **Docker Compose:** Fresh installs now initialize CNPG as `UTF8`
+  (`C.UTF-8`), issue unmapped `platform` NATS credentials, and enable
+  EventWriter and `web-ng` NATS mTLS automatically. Upgrades keep the
+  existing `nats-creds` and `nats-data` volumes and do not reissue `platform`
+  credentials, so NATS publish violations from an earlier bootstrap can
+  persist; this release has no in-place migration for them. Do not delete
+  either volume on a deployment whose data you need: `nats-data` holds all
+  persisted JetStream state, including queued telemetry, streams, KV buckets,
+  and object stores. Only on a disposable installation, recreate both volumes
+  together to get the new credentials. On Apple Silicon macOS running
+  `linux/amd64` images under Rosetta 2, set
+  `ELIXIR_ERL_OPTIONS="+fnu +JMsingle true"` (#7371).
+- **Helm camera recording settings:** Core-managed camera recording
+  settings are now enforced from chart values when configured (#7356).
+
 # ServiceRadar v1.9.1
 
 This release ships Erlang/OTP 29.1.3 with OpenSSL 3.5, enables mutual TLS

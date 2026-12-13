@@ -109,11 +109,16 @@ Fresh installs and already-migrated PG18 volumes automatically no-op in the
 migration step. Fresh CNPG data volumes initialize with `UTF8` encoding and the
 `C.UTF-8` locale. Existing PG18 data volumes keep their encoding and locale.
 
-Current compose defaults store generated NATS runtime credentials in the named
-`nats-creds` volume, so `docker compose down -v` gives you a clean bootstrap for
-that state. If you are upgrading from an older checkout that wrote runtime
-credentials into `./docker/compose/creds`, clear that directory once before
-retrying so stale partial bootstrap files are not copied back in as seed data.
+Keep the default `nats-creds` and `nats-data` volumes together during upgrades.
+Replacing the NATS account keys can make existing JetStream data inaccessible.
+Do not run `docker compose down -v` to reset credentials on an existing deployment.
+It removes the project's named volumes, including JetStream and CNPG data.
+
+Older checkouts wrote runtime credentials into `./docker/compose/creds`, which
+Compose now uses as a seed directory. Back up that directory before retrying a
+failed bootstrap. If you are keeping JetStream data, restore the complete
+original credentials before retrying. For a fresh installation, move stale,
+incomplete seed files aside so Compose does not copy them into an empty volume.
 
 JetStream storage is sized by `SERVICERADAR_NATS_PROFILE` (`small`, `medium` or
 `large`, default `small`) in `.env`; see the JetStream sizing profile section of
