@@ -1,0 +1,38 @@
+# Change: Set recording retention for groups of cameras
+
+## Why
+
+Archived video has one retention period for the whole installation, and an
+override on each recorded stream. Keeping the entrance cameras for 90 days and
+the rest for 14 means editing every stream by hand, and again for each camera
+added later. Nothing shows which period applies to which camera.
+
+It is also hard to see how much storage a set of cameras needs. The figures
+exist inside the space warnings, but not as a number that an operator, a monitor
+or a control plane can read before space runs out.
+
+## What Changes
+
+- **Retention rules.** An SRQL query picks a group of cameras and a rule gives
+  the group a retention period. Example: `in:cameras tags.zone:entrance`, 90 days.
+- The override on a single recorded stream stays and wins over every rule.
+- Rules are edited in the recording settings. Before saving, the page shows the
+  cameras a rule picks, how their period changes, and how much video would be
+  deleted.
+- `in:cameras` in SRQL shows the retention period of each recorded stream and
+  where it comes from. It can also be filtered by the camera's model and tags.
+- **Storage needed.** The product reports how much archive space the recorded
+  cameras need for their retention periods, and how many hours of video each
+  recorder's disk holds. Both are in the settings, the metrics and the storage
+  API a control plane reads.
+
+## Impact
+
+- Affected spec: `camera-recording`.
+- Affected code: a new rule resource, `CameraRecordingPolicies`,
+  `ArchiveRetention`, `ArchiveRates`, the recording settings page, the
+  `in:cameras` query, storage gauges and the control-plane storage status.
+- Depends on `add-multi-bucket-recording-storage`, which makes the storage
+  figures cheap to read.
+- Without rules, retention behaves as it does today.
+- Retention on the recorders' own disks is not changed.

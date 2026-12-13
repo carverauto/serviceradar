@@ -1,0 +1,27 @@
+# Tasks
+
+## 1. Rules
+
+- [ ] 1.1 Rule resource with its checks, permissions, change history and settings backup.
+- [ ] 1.2 Stored result on the recording policy, worked out on rule and policy changes and before each deletion pass. A failed query keeps the stored result and raises a health check.
+- [ ] 1.3 24-hour wait and event for a period shortened by an inventory change.
+- [ ] 1.4 Deletion, forecasts, warnings and usage reports use the stored result.
+
+## 2. SRQL
+
+- [ ] 2.1 Retention fields and filters, and the device filters, on `in:cameras`. Update the query catalog and its documentation.
+
+## 3. Settings
+
+- [ ] 3.1 Rule list and form with the preview from D6.
+- [ ] 3.2 Period and source on each camera's recording policy.
+
+## 4. Storage needed
+
+- [ ] 4.1 Calculation from measured rates and stream bitrates, and the hours each recorder disk holds.
+- [ ] 4.2 Storage tab, metrics and control-plane storage status.
+
+## 5. Documentation and proof
+
+- [ ] 5.1 `docs/docs/camera-recording.md`.
+- [ ] 5.2 Tests: order of override, rule and default; priority; a failing query; the 24-hour wait; a hold; a plan maximum; the preview's amount against what the deletion job then selects.

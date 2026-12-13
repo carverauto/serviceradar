@@ -1,0 +1,78 @@
+## ADDED Requirements
+
+### Requirement: Retention Rules For Groups Of Cameras
+
+An operator SHALL be able to give the cameras picked by an SRQL query their own archive retention period. A stream's own override SHALL win over every rule, the enabled rule with the lowest priority number SHALL win over other rules, and the installation's default SHALL apply when no rule picks the camera. A plan maximum SHALL cap the result.
+
+#### Scenario: Rule for a group
+- **GIVEN** a default of 14 days and a rule of 90 days for `in:cameras tags.zone:entrance`
+- **WHEN** a camera tagged `zone=entrance` records
+- **THEN** its archived video SHALL be kept for 90 days
+- **AND** video of a camera without the tag SHALL be kept for 14 days
+
+#### Scenario: Camera added later
+- **GIVEN** the same rule
+- **WHEN** a new camera with that tag starts recording
+- **THEN** the rule SHALL apply to it without further action
+
+#### Scenario: Override on one stream
+- **GIVEN** a camera picked by a 90-day rule
+- **WHEN** its stream has an override of 7 days
+- **THEN** that stream's video SHALL be kept for 7 days
+
+#### Scenario: Two rules pick one camera
+- **GIVEN** a rule of 90 days with priority 10 and a rule of 30 days with priority 20 that both pick a camera
+- **THEN** its video SHALL be kept for 90 days
+
+#### Scenario: Recording on hold
+- **WHEN** a rule makes a recording on hold older than its retention period
+- **THEN** the recording SHALL NOT be deleted
+
+### Requirement: A Rule Never Deletes Video By Accident
+
+Before a new or changed rule is saved, the product SHALL show how much video it will delete and SHALL require confirmation when that is more than none. A failed query SHALL NOT change any retention period. A period that gets shorter because the inventory changed SHALL start 24 hours later and SHALL publish an event.
+
+#### Scenario: Shorter period
+- **GIVEN** cameras with 30 days of video
+- **WHEN** an operator changes their rule from 30 to 7 days
+- **THEN** the page SHALL show how much video is older than 7 days and ask for confirmation before saving
+
+#### Scenario: Query fails
+- **GIVEN** a camera kept for 90 days by a rule
+- **WHEN** the rule's query cannot be run
+- **THEN** the camera SHALL stay at 90 days and a health check SHALL report the rule
+
+#### Scenario: Tag removed
+- **GIVEN** a camera kept for 90 days by a rule on its tag, and a default of 14 days
+- **WHEN** the tag is removed
+- **THEN** an event SHALL name the camera, both periods and the time of the change
+- **AND** no video SHALL be deleted under the 14-day period for 24 hours
+
+### Requirement: Camera Retention In SRQL
+
+`in:cameras` SHALL return the recording mode, retention period and source of that period for each recorded stream, and SHALL accept them as filters.
+
+#### Scenario: Cameras of a rule
+- **WHEN** an operator runs `in:cameras retention_rule:"Entrances"`
+- **THEN** the result SHALL be the cameras with a recorded stream that takes its period from that rule
+
+#### Scenario: Group by device fields
+- **WHEN** an operator filters `in:cameras` by model or tag
+- **THEN** the result SHALL be the cameras whose device matches
+
+### Requirement: Storage Needed By Recorded Cameras
+
+The product SHALL report how much archive space the recorded cameras need for their retention periods, including the 10% kept free, and how many hours of video each recorder disk holds. It SHALL use measured rates where there is enough history and the stream's bitrate otherwise. The figures SHALL be available in the settings, as metrics and to a control plane.
+
+#### Scenario: Camera added
+- **GIVEN** cameras that need 900 GB
+- **WHEN** a camera with a stream of 3 Mbps and 30 days of retention is set to record
+- **THEN** the space needed SHALL rise by about 1,100 GB before the camera has any history
+
+#### Scenario: Unknown bitrate
+- **WHEN** a recorded stream has neither history nor a known bitrate
+- **THEN** it SHALL be listed as not included in the figure
+
+#### Scenario: Kept without limit
+- **WHEN** a stream is kept without limit
+- **THEN** its bytes per day SHALL be reported apart from the space needed
