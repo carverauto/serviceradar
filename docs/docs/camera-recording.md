@@ -397,6 +397,12 @@ the recorded footage prefix.
   - **Space is the hard limit and the retention days are a goal inside it.** When
     the chosen days need more space than the limit, footage is overwritten early
     (`reap_oldest`) or uploads pause (`stop_archiving`).
+  - Each pass deletes at most 500 copies, down toward low water. If it ends
+    before low water, the next pass deletes again only once usage is back at high
+    water.
+  - The space warnings are forecasts and appear days ahead. Only an archive that is
+    already above high water when the job first runs is overwritten within the same
+    minutes, and only after `reap_oldest` was confirmed.
   - Held recordings, quarantined recordings and copies the provider refuses to
     delete are never overwritten. When they alone reach high water, uploads pause.
 - **Space warnings:** `ArchiveCapacityAlertsJob` checks the archive every 5

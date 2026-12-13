@@ -5,6 +5,7 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Camera.ArchiveBinding
   alias ServiceRadar.Camera.ArchiveCapacity
+  alias ServiceRadar.Camera.ArchiveCapacityAlerts
   alias ServiceRadar.Camera.ArchiveRetention
   alias ServiceRadar.Camera.CameraRecordingPolicies
   alias ServiceRadar.Camera.LocalPublicationIntent
@@ -28,6 +29,7 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
   alias ServiceRadar.Camera.RecordingTimeline
   alias ServiceRadar.Camera.RecordingTimeline.RedactedCredential
   alias ServiceRadar.Camera.Source
+  alias ServiceRadar.Camera.StreamProfile
   alias ServiceRadar.Repo
   alias ServiceRadar.Test.CameraRelayFixtures, as: Fixtures
   alias ServiceRadarRecordingMetadata.Descriptor
@@ -2995,6 +2997,16 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
     unlimited = %{full | object_budget_mode: :unlimited, object_budget_bytes: nil}
     assert {:ok, false} = ArchiveCapacity.upload_held?(unlimited, nil, binding.id, size, now)
 
+    # A plan always has a limit. Without one that applies, its uploads wait.
+    for {entitlement, held?} <- [
+          {%{hosted?: false, applied?: false, recordings: nil}, false},
+          {%{hosted?: true, applied?: false, recordings: nil}, true},
+          {put_in(plan.recordings.hard_limit_bytes, 0), true}
+        ] do
+      assert {:ok, held?} ==
+               ArchiveCapacity.upload_held?(unlimited, entitlement, binding.id, size, now)
+    end
+
     # The decision records why the copy went, and frees the space once it is gone.
     {:ok, begun} = ArchiveRetention.begin(oldest, %{reason: :object_capacity}, now)
 
@@ -3009,6 +3021,76 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
 
     assert {:ok, %{stored_bytes: ^size}} = ArchiveCapacity.usage(elsewhere.id, now)
     assert other_bucket.archive_binding_id == elsewhere.id
+  end
+
+  test "warns that archived footage will not last as long as the chosen days", ctx do
+    now = ~U[2026-12-20 00:00:00.000000Z]
+    binding = register_binding(ctx, Fixtures.archive_destination(Ecto.UUID.generate()))
+    archived_entry(ctx, binding, DateTime.shift(now, hour: -4), 0)
+    save_limited_archive(binding, 1_073_741_824)
+
+    # 8 Mbit/s is over 80 GB a day, and the archive has room for 1 GiB.
+    {:ok, _profile} =
+      StreamProfile.update_profile(
+        ctx.profile,
+        %{metadata: %{"nominal_bitrate_bps" => 8_000_000}},
+        ctx.opts
+      )
+
+    {:ok, _policy} =
+      CameraRecordingPolicies.save_policy(
+        %{
+          camera_source_id: ctx.source.id,
+          stream_profile_id: ctx.profile.id,
+          mode: :continuous,
+          nvr_member: "nvr-example-0",
+          storage: :local_and_archive,
+          archive_retention_override_mode: :limited,
+          archive_retention_days_override: 365
+        },
+        ctx.opts
+      )
+
+    parent = self()
+
+    recorder = fn name, healthy?, metadata, _opts ->
+      send(parent, {:recorded, name, healthy?, metadata})
+      :ok
+    end
+
+    assert :ok = ArchiveCapacityAlerts.run(now: now, recorder: recorder)
+
+    assert_received {:recorded, "storage.recordings.object_capacity_binds", false, metadata}
+    assert %{"configured_days" => 365, "effective_days" => 0} = metadata
+    assert_received {:recorded, "storage.recordings.object_held_exceeds", true, _metadata}
+  end
+
+  defp save_limited_archive(binding, limit_bytes) do
+    table = "platform.camera_recording_archive_settings"
+    %{rows: prior} = Repo.query!("SELECT to_jsonb(s) FROM #{table} AS s")
+
+    on_exit(fn ->
+      Repo.query!("DELETE FROM #{table}")
+
+      for [row] <- prior do
+        Repo.query!(
+          "INSERT INTO #{table} SELECT * FROM jsonb_populate_record(NULL::#{table}, $1)",
+          [row]
+        )
+      end
+    end)
+
+    Repo.query!("DELETE FROM #{table}")
+
+    Repo.query!(
+      """
+      INSERT INTO #{table}
+        (id, active_archive_binding_id, archive_enabled, object_budget_mode,
+         object_budget_bytes, inserted_at, updated_at)
+      VALUES ('deployment', $1, true, 'limited', $2, now(), now())
+      """,
+      [Ecto.UUID.dump!(binding.id), limit_bytes]
+    )
   end
 
   defp archived_entry(ctx, binding, archived_at, index) do

@@ -264,7 +264,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
           id="recording-local-retention-notice"
           class="rounded-lg border border-sr-line bg-sr-subtle/40 p-3 text-xs text-sr-muted"
         >
-          <strong class="text-sr-ink">A full recorder removes its oldest archived recordings first.</strong>
+          <strong class="text-sr-ink">A full recorder removes the oldest recordings it may remove first.</strong>
           This includes recordings whose archived copy was already overwritten or has expired, so the
           recorder's copy can be the last one. Archived recordings past the maximum local age are
           removed too. Recordings that were never meant to be archived are removed only when the

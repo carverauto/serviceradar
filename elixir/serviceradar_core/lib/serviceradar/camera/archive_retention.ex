@@ -51,9 +51,9 @@ defmodule ServiceRadar.Camera.ArchiveRetention do
   ) AS retention
   WHERE c.archive_state = 'verified'
     AND c.local_state <> 'quarantined'
-    AND c.archived_at <= $3::timestamptz - make_interval(days => retention.days::integer)
+    AND c.archived_at <= $3::timestamptz AT TIME ZONE 'UTC' - make_interval(days => retention.days::integer)
     AND (c.archive_last_error_class IS DISTINCT FROM $4
-         OR c.archive_state_at <= $3::timestamptz - make_interval(hours => $5))
+         OR c.archive_state_at <= $3::timestamptz AT TIME ZONE 'UTC' - make_interval(hours => $5))
     AND NOT EXISTS (
       SELECT 1
       FROM platform.camera_recording_holds AS h

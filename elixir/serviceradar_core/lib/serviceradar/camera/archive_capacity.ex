@@ -89,7 +89,7 @@ defmodule ServiceRadar.Camera.ArchiveCapacity do
   copies AS (
     SELECT c.camera_source_id,
            c.stream_profile_id,
-           c.archived_at,
+           c.archived_at AT TIME ZONE 'UTC' AS archived_at,
            c.archive_state IN ('verified', 'deleting') AS stored,
            (c.local_state = 'quarantined'
              OR c.archive_last_error_class IS NOT DISTINCT FROM '#{@blocked_class}'
@@ -107,7 +107,7 @@ defmodule ServiceRadar.Camera.ArchiveCapacity do
                ELSE c.archive_binding_id
           END IN (SELECT id FROM same_bucket)
     UNION ALL
-    SELECT NULL, NULL, r.verified_at, true, true, receipt.bytes
+    SELECT NULL, NULL, r.verified_at AT TIME ZONE 'UTC', true, true, receipt.bytes
     FROM platform.camera_nvr_archive_receipts AS r
     CROSS JOIN LATERAL (
       SELECT COALESCE(sum((object->>'length')::bigint), 0)::bigint AS bytes
@@ -179,7 +179,7 @@ defmodule ServiceRadar.Camera.ArchiveCapacity do
   Without a recorded policy a full archive pauses uploads, because deleting
   footage needs an explicit choice. A hosted install has no limit of its own
   until its entitlement is applied, and a disabled one is not a limit of zero:
-  uploads are already held and stored footage stays.
+  uploads are held and stored footage stays.
   """
   @spec budget(map(), map() | nil) :: budget() | nil
   def budget(_settings, %{hosted?: true, applied?: applied?}) when applied? != true, do: nil
@@ -277,6 +277,8 @@ defmodule ServiceRadar.Camera.ArchiveCapacity do
   It waits when it would exceed the limit, or when footage that cannot be
   overwritten has reached high water. Recording continues locally. The limit
   covers the active binding's bucket, so an upload to another one never waits.
+
+  A hosted plan always has a limit, so a hosted install without one waits.
   """
   @spec upload_held?(map(), map() | nil, String.t(), non_neg_integer(), DateTime.t()) ::
           {:ok, boolean()} | {:error, term()}
@@ -289,8 +291,9 @@ defmodule ServiceRadar.Camera.ArchiveCapacity do
          {:ok, usage} <- usage(active_id, now) do
       {:ok, paused?(budget, usage, next_bytes)}
     else
+      nil -> {:ok, match?(%{hosted?: true}, entitlement)}
+      {:ok, %{rows: [[false]]}} -> {:ok, false}
       {:error, _reason} = error -> error
-      _no_limit_for_this_upload -> {:ok, false}
     end
   end
 

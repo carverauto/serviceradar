@@ -1516,14 +1516,25 @@ defmodule ServiceRadar.Camera.NVROperatorSettingsIntegrationTest do
              )
 
     check_name = "nvr.#{storage_id}.archive_backlog_age"
+    busy_check = "nvr.#{storage_id}.example_busy_check"
     :ok = TripwireHealth.record(check_name, false, %{"severity" => "warning"})
 
     on_exit(fn ->
       Repo.query!(
-        "DELETE FROM platform.health_events WHERE entity_type = 'core' AND entity_id = $1",
-        [check_name]
+        "DELETE FROM platform.health_events WHERE entity_type = 'core' AND entity_id = ANY($1)",
+        [[check_name, busy_check]]
       )
     end)
+
+    # An active warning stays listed however often another check changes later.
+    Repo.query!(
+      """
+      INSERT INTO platform.health_events (entity_type, entity_id, old_state, new_state, recorded_at)
+      SELECT 'core', $1, 'healthy', 'healthy', now() AT TIME ZONE 'UTC'
+      FROM generate_series(1, 600)
+      """,
+      [busy_check]
+    )
 
     assert {:ok, health} =
              RecordingHealth.summary(

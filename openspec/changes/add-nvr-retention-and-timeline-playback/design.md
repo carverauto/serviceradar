@@ -1711,7 +1711,9 @@ counted in usage (above), not `blocked_by_provider` (A6 transition 7), cataloged
 quarantined (R2). The reaper deletes only the archive copy: each deletion
 uses the retention credential (C3: versioned delete, HEAD 404 re-check) and is
 an audited disposition of the archive copy with reason `object_capacity`. Each
-pass is bounded (500 blocks) and re-reads usage. Time-based archive retention
+pass is bounded (500 blocks) and re-reads usage. A pass that ends before low
+water is not continued: the next one starts again at high water, and usage stays
+below high water in between. Time-based archive retention
 still applies (reason `object_retention`); whichever bound an archive copy
 reaches first deletes it, and the two reasons stay distinct so the audit and
 the display can say which bound binds.
@@ -1773,7 +1775,7 @@ never drain. Uploads run concurrently, so the limit can be passed by the few
 blocks in flight. The same check applies under `reap_oldest`, which frees space
 from high water and so normally never reaches it. A limit of zero (a disabled
 consumer) and a hosted install without an applied entitlement are no budget:
-nothing is overwritten because of them.
+nothing is overwritten because of them, and uploads wait.
 
 **Held and non-reapable bytes reach high water.** Holds pin verified archive
 copies (PD5) and the reaper never deletes them. Non-reapable bytes are held archive
@@ -1821,11 +1823,13 @@ maximum (stage F).
 
 **Alerts and events.** Checks through `TripwireHealth.record/4`, named
 `storage.recordings.<check>`, with the figures in metadata and a link to the
-retention tab. They fire before reaping starts:
+retention tab. They are forecasts and fire days ahead. Only an archive that is
+already above high water when the job first runs is overwritten within the same
+minutes, and overwriting needs a recorded confirmation:
 
 | Check | Unhealthy when | Severity |
 | --- | --- | --- |
-| `object_capacity_binds` | effective retention below configured retention for any policy | warning (before the first capacity deletion) |
+| `object_capacity_binds` | effective retention below the chosen number of days for any policy | warning (a forecast, see above) |
 | `object_days_to_capacity` | `days_to_capacity` (below) under 7 | warning; critical below 2 |
 | `object_used_percent` | usage at or above 75% of the hard limit | warning; critical at 90% |
 | `object_overage_active` | usage above `allocation_bytes` with metered overage (stage F) | warning (billing applies) |
@@ -1869,8 +1873,9 @@ Each reaper pass that deletes anything also publishes one OCSF event through
 `ServiceRadar.Events.OcsfEventPublisher.publish/2`
 (`elixir/serviceradar_core/lib/serviceradar/events/ocsf_event_publisher.ex:105`,
 family `:camera`) with the copies and bytes deleted, and the limit, policy and
-settings revision recorded when each deletion was authorized. The effective retention and the oldest footage are on the retention
-page, and the disposition records remain the audit.
+settings revision recorded when each deletion was authorized. The effective
+retention and the oldest footage are on the retention page, and the disposition
+records remain the audit.
 
 ### C4. Holds and exports
 

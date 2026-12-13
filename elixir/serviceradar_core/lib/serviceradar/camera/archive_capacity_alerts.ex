@@ -55,7 +55,7 @@ defmodule ServiceRadar.Camera.ArchiveCapacityAlerts do
                  AND d.copy = 'archive'
                  AND d.step = 'failed'
                  AND d.error_class = 'blocked_by_provider'
-                 AND d.inserted_at <= $1::timestamptz - interval '24 hours'
+                 AND d.inserted_at <= $1::timestamptz AT TIME ZONE 'UTC' - interval '24 hours'
              )
          )
   FROM platform.camera_recording_catalog AS c
@@ -99,7 +99,8 @@ defmodule ServiceRadar.Camera.ArchiveCapacityAlerts do
 
   @doc """
   Every check for one set of figures. `rates` hold each archiving camera's
-  `:rate_bytes_per_day` and `:retention_days` (a number or `:unlimited`).
+  `:rate_bytes_per_day`, `:retention_days` (a number or `:unlimited`, capped by
+  the plan) and `:configured_days` (what was chosen).
   `:overwrites?` is whether a full archive frees space by itself.
   """
   @spec evaluate(map()) :: [check()]
@@ -143,7 +144,7 @@ defmodule ServiceRadar.Camera.ArchiveCapacityAlerts do
       })
 
     [
-      capacity_binds(projection, budget, overwrites?),
+      capacity_binds(chosen_days(rates, projection.policies), budget, overwrites?),
       days_to_capacity(projection.days_to_capacity, budget),
       used_percent(budget, usage, overwrites?),
       held_exceeds(budget, usage),
@@ -153,9 +154,15 @@ defmodule ServiceRadar.Camera.ArchiveCapacityAlerts do
 
   # `unlimited` means "as long as it fits", so only a chosen number of days can
   # fall short.
-  defp capacity_binds(projection, budget, overwrites?) do
-    projection.policies
-    |> Enum.filter(&(&1.binding_bound == :capacity and is_number(&1.configured_days)))
+  defp chosen_days(rates, projected) do
+    for {%{configured_days: days}, policy} <- Enum.zip(rates, projected),
+        is_number(days),
+        do: policy
+  end
+
+  defp capacity_binds(policies, budget, overwrites?) do
+    policies
+    |> Enum.filter(&(&1.binding_bound == :capacity))
     |> Enum.max_by(&(&1.configured_days - &1.effective_days), fn -> nil end)
     |> case do
       nil ->
@@ -304,7 +311,8 @@ defmodule ServiceRadar.Camera.ArchiveCapacityAlerts do
       %{
         id: policy.id,
         rate_bytes_per_day: rate.bytes_per_day,
-        retention_days: retention.effective_days
+        retention_days: retention.effective_days,
+        configured_days: retention.configured_days
       }
     end)
   end

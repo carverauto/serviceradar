@@ -21,6 +21,8 @@ defmodule ServiceRadar.Camera.ArchiveCapacityAlertsTest do
     assert alerts(rates: [rate(100, 20)]) == %{}
     # "unlimited" asks for as much as fits, so it cannot fall short.
     assert alerts(rates: [rate(100, :unlimited)]) == %{}
+    # Nor can it when the plan caps it at 90 days.
+    assert alerts(rates: [%{rate(100, 90) | configured_days: :unlimited}]) == %{}
   end
 
   test "reports the camera that falls furthest short" do
@@ -103,7 +105,8 @@ defmodule ServiceRadar.Camera.ArchiveCapacityAlertsTest do
         do: {name, metadata}
   end
 
-  defp rate(gb_per_day, days), do: %{rate_bytes_per_day: gb_per_day * @gb, retention_days: days}
+  defp rate(gb_per_day, days),
+    do: %{rate_bytes_per_day: gb_per_day * @gb, retention_days: days, configured_days: days}
 
   defp figures(opts) do
     allocation = opts[:allocation]
