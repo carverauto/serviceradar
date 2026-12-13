@@ -84,6 +84,7 @@ defmodule ServiceRadar.EventWriter.FlowStartupWarningsNatsTest do
       ]
 
     assert is_list(release), "release config must enable the EventWriter"
+    release = put_in(release, [:nats, :creds_file], nil)
     Application.put_env(:serviceradar_core, ServiceRadar.EventWriter, release)
 
     [executable] =

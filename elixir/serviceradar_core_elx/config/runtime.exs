@@ -1782,8 +1782,7 @@ if config_env() == :prod do
          present_env.("EVENT_WRITER_NATS_CREDS_FILE")}
     end
 
-  event_writer_default = if event_writer_creds == nil, do: "false", else: "true"
-  event_writer_enabled = System.get_env("EVENT_WRITER_ENABLED", event_writer_default) in ~w(true 1 yes)
+  event_writer_enabled = Config.enabled_from_env(event_writer_creds != nil)
 
   host_slice_subscriber_enabled =
     System.get_env("EVENT_WRITER_HOST_SLICE_SUBSCRIBER_ENABLED", "false") in ~w(true 1 yes)

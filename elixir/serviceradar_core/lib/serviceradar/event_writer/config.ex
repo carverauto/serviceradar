@@ -62,8 +62,6 @@ defmodule ServiceRadar.EventWriter.Config do
   alias ServiceRadar.EventWriter.StreamOwnership
   alias ServiceRadar.NATS.StateBucketSizing
 
-  require Logger
-
   @default_batch_size 100
   @default_batch_timeout 1_000
   @default_consumer_name "serviceradar-event-writer"
@@ -944,16 +942,20 @@ defmodule ServiceRadar.EventWriter.Config do
   """
   @spec enabled?() :: boolean()
   def enabled? do
+    :serviceradar_core
+    |> Application.get_env(ServiceRadar.EventWriter, [])
+    |> Keyword.get(:enabled, false)
+    |> enabled_from_env()
+  end
+
+  @doc """
+  `EVENT_WRITER_ENABLED` as a boolean, or `default` when it is unset.
+  """
+  @spec enabled_from_env(boolean()) :: boolean()
+  def enabled_from_env(default) do
     case System.get_env("EVENT_WRITER_ENABLED") do
-      nil ->
-        config = Application.get_env(:serviceradar_core, ServiceRadar.EventWriter, [])
-        Keyword.get(config, :enabled, false)
-
-      value when value in ["true", "1", "yes"] ->
-        true
-
-      _ ->
-        false
+      nil -> default
+      value -> String.downcase(String.trim(value)) in ["1", "true", "yes", "on"]
     end
   end
 
@@ -2077,17 +2079,14 @@ defmodule ServiceRadar.EventWriter.Config do
   defp load_creds(nil, jwt, nkey_seed), do: {jwt, nkey_seed}
   defp load_creds("", jwt, nkey_seed), do: {jwt, nkey_seed}
 
-  defp load_creds(creds_file, jwt, nkey_seed) do
+  defp load_creds(creds_file, _jwt, _nkey_seed) do
     case ServiceRadar.NATS.Creds.read(creds_file) do
       {:ok, creds} ->
         {creds.jwt, creds.nkey_seed}
 
       {:error, reason} ->
-        Logger.warning(
-          "Failed to read EventWriter NATS creds file #{creds_file}: #{inspect(reason)}"
-        )
-
-        {jwt, nkey_seed}
+        raise ArgumentError,
+              "EventWriter NATS creds file #{creds_file} is unusable: #{inspect(reason)}"
     end
   end
 

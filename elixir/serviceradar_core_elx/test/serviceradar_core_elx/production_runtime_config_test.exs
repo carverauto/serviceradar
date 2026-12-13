@@ -1058,6 +1058,36 @@ defmodule ServiceRadarCoreElx.ProductionRuntimeConfigTest do
     end
   end
 
+  test "prod runtime and the EventWriter supervisor agree on every EVENT_WRITER_ENABLED spelling" do
+    with_env("EVENT_WRITER_NATS_URL", nil)
+    with_env("EVENT_WRITER_NATS_CREDS_FILE", nil)
+
+    for {flag, enabled?} <- [
+          {"true", true},
+          {"TRUE", true},
+          {"on", true},
+          {" Yes ", true},
+          {"1", true},
+          {"false", false},
+          {"off", false},
+          {"", false}
+        ] do
+      with_env("EVENT_WRITER_ENABLED", flag)
+      with_env("NATS_CREDS_FILE", "/run/serviceradar/creds/core.creds")
+
+      assert Keyword.has_key?(read_prod_config()[:serviceradar_core], ServiceRadar.EventWriter) == enabled?
+      assert ServiceRadar.EventWriter.Supervisor.enabled?() == enabled?
+
+      with_env("NATS_CREDS_FILE", nil)
+
+      if enabled? do
+        assert_raise RuntimeError, ~r/EventWriter NATS credentials are required/, fn ->
+          read_prod_config()
+        end
+      end
+    end
+  end
+
   test "prod boot refuses an explicitly enabled EventWriter without resolved NATS credentials" do
     with_env("EVENT_WRITER_ENABLED", "true")
     with_env("EVENT_WRITER_NATS_CREDS_FILE", nil)

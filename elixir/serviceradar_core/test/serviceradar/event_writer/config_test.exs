@@ -1032,6 +1032,33 @@ defmodule ServiceRadar.EventWriter.ConfigTest do
       end
     end
 
+    @tag :tmp_dir
+    test "refuses a configured credentials file without a usable JWT and seed", %{tmp_dir: dir} do
+      jwt = "-----BEGIN NATS USER JWT-----\nsynthetic-jwt\n------END NATS USER JWT------\n"
+      seed = "-----BEGIN USER NKEY SEED-----\nsynthetic-seed\n------END USER NKEY SEED------\n"
+
+      previous = System.get_env("EVENT_WRITER_NATS_CREDS_FILE")
+      System.delete_env("EVENT_WRITER_NATS_CREDS_FILE")
+
+      on_exit(fn ->
+        if previous, do: System.put_env("EVENT_WRITER_NATS_CREDS_FILE", previous)
+      end)
+
+      for {name, content} <- [
+            {"missing", nil},
+            {"empty", ""},
+            {"jwt-only", jwt},
+            {"seed-only", seed}
+          ] do
+        creds_file = Path.join(dir, "#{name}.creds")
+        if content, do: File.write!(creds_file, content)
+
+        assert_raise ArgumentError, ~r/#{name}\.creds is unusable/, fn ->
+          Config.build_nats_config(creds_file: creds_file)
+        end
+      end
+    end
+
     test "parses batch settings from environment" do
       System.put_env("EVENT_WRITER_BATCH_SIZE", "200")
       System.put_env("EVENT_WRITER_BATCH_TIMEOUT", "2000")
