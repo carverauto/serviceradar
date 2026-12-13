@@ -20,6 +20,7 @@ defmodule ServiceRadar.Camera.RetentionCalculator do
 
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Camera.ArchiveBinding
+  alias ServiceRadar.Camera.ArchiveCapacity
   alias ServiceRadar.Camera.CameraRecordingPolicies
   alias ServiceRadar.Camera.CameraRecordingPolicy
   alias ServiceRadar.Camera.NVRArchiveReceipt
@@ -1214,21 +1215,13 @@ defmodule ServiceRadar.Camera.RetentionCalculator do
           non_reapable
         )
 
-      reaper_enabled? =
-        if entitlement.hosted? and entitlement.applied? and is_map(entitlement.recordings) do
-          entitlement.recordings.reaper_enabled?
-        else
-          settings.object_budget_mode == :limited and
-            settings.object_capacity_policy == :reap_oldest
-        end
-
       {:ok,
        %{
          settings: base_settings,
          effective_settings: settings,
          effective_archive_retention: eff_archive_ret,
          entitlement: entitlement,
-         reaper_enabled?: reaper_enabled?,
+         reaper_enabled?: ArchiveCapacity.reaper_enabled?(base_settings, entitlement),
          archive:
            Map.merge(archive_stats, %{
              measured_rate_bytes_per_day: measured_rate_bpd,

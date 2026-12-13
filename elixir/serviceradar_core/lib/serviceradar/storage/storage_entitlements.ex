@@ -11,6 +11,8 @@ defmodule ServiceRadar.Storage.StorageEntitlements do
   alias Ecto.Adapters.SQL
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Camera.ArchiveCanonicalJSON
+  alias ServiceRadar.Camera.ArchiveCapacity
+  alias ServiceRadar.Camera.RecordingArchiveSettings
   alias ServiceRadar.Camera.RecordingControlState
   alias ServiceRadar.Camera.RetentionCalculator
   alias ServiceRadar.Repo
@@ -464,9 +466,6 @@ defmodule ServiceRadar.Storage.StorageEntitlements do
         0
       end
 
-    reaper_enabled? =
-      row.recordings_enabled and row.recordings_capacity_policy == :reap_oldest
-
     recordings_state = %{
       present?: row.recordings_present,
       enabled: row.recordings_enabled,
@@ -477,7 +476,6 @@ defmodule ServiceRadar.Storage.StorageEntitlements do
       capacity_policy: row.recordings_capacity_policy,
       capacity_policy_source: "entitlement:#{row.revision}",
       entitlement_revision: row.revision,
-      reaper_enabled?: reaper_enabled?,
       retention_max_days: active_max_days,
       retention_default_days: row.recordings_retention_default_days,
       max_recording_cameras: row.recordings_max_cameras,
@@ -649,7 +647,8 @@ defmodule ServiceRadar.Storage.StorageEntitlements do
           "overage" => overage_json,
           "capacity_policy" => Atom.to_string(rec.capacity_policy),
           "capacity_policy_source" => rec.capacity_policy_source,
-          "reaper_enabled" => rec.reaper_enabled?,
+          "reaper_enabled" =>
+            ArchiveCapacity.reaper_enabled?(RecordingArchiveSettings.default_settings(), eff),
           "retention" => %{
             "max_days" => rec.retention_max_days,
             "default_days" => rec.retention_default_days

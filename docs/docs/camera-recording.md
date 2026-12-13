@@ -409,13 +409,14 @@ the recorded footage prefix.
   | `object_days_to_capacity` | under 7 days until the space is used up (critical under 2) |
   | `object_used_percent` | 75% used (critical at 90%) and nothing is overwritten |
   | `object_held_exceeds` | recordings that cannot be overwritten reach high water |
-  | `object_archive_paused_capacity` | uploads are paused because the archive is full |
+  | `object_archive_paused_capacity` | uploads pause because a full-size recording block (16 MiB) no longer fits, or held recordings fill the space |
   | `object_overage_active` | a metered plan is above its included space |
   | `archive_missing`, `held_archive_missing` | archived copies are gone or were changed |
   | `archive_delete_blocked` | the provider has refused a delete for over a day |
 
   Each pass that overwrites footage also publishes one OCSF event
-  (`camera_archive_overwritten`) with the copies and bytes deleted.
+  (`camera_archive_overwritten`) with the copies and bytes deleted, and the limit
+  and settings revision each deletion was decided under.
 - **Same-bucket usage accounting:** Active archive usage (`archive_used_bytes`),
   in-flight uploads, and `non_reapable_bytes` (held archive copies, in-flight
   uploads, `blocked_by_provider` entries, and `_quarantine/` objects) are summed

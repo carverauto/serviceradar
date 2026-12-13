@@ -376,7 +376,7 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveBlockJobTest do
                ArchiveBlockJob.run(
                  @entry_id,
                  base_opts(entry(),
-                   archive_space_held_fn: fn _settings, ^bytes -> {:ok, true} end,
+                   archive_space_held_fn: fn _settings, @binding_id, ^bytes -> {:ok, true} end,
                    archive_fn: fn _m, _k, _b, _s, _o -> flunk("uploaded into a full archive") end,
                    transition_entry_fn: transition_fn
                  )
@@ -767,7 +767,7 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveBlockJobTest do
       settings_loader: fn -> {:ok, Keyword.get(overrides, :settings, settings())} end,
       policy_loader: fn _entry -> {:ok, Keyword.get(overrides, :policy, %{storage: :local_and_archive})} end,
       archive_uploads_held_fn: fn -> {false, nil} end,
-      archive_space_held_fn: fn _settings, _bytes -> {:ok, false} end,
+      archive_space_held_fn: fn _settings, _binding_id, _bytes -> {:ok, false} end,
       binding_loader: fn @binding_id -> {:ok, Keyword.get(overrides, :binding, archive_binding())} end,
       member_resolver: fn @storage_id -> {:ok, @member} end,
       archive_fn: fn _m, _k, _b, _s, _o -> {:ok, receipt()} end,

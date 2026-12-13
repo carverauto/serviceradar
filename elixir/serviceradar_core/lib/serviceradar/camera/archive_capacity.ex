@@ -140,6 +140,13 @@ defmodule ServiceRadar.Camera.ArchiveCapacity do
   # Oldest footage first, only as many copies as it takes to free $2 bytes.
   @overwritable_sql """
   WITH same_bucket AS (#{@same_bucket}),
+  already_freeing AS (
+    SELECT COALESCE(sum(COALESCE(receipt.bytes, c.media_bytes, 0)), 0) AS bytes
+    FROM platform.camera_recording_catalog AS c
+    #{@receipt_bytes}
+    WHERE c.id::text = ANY ($3::text[])
+      AND c.archive_binding_id IN (SELECT id FROM same_bucket)
+  ),
   candidates AS (
     SELECT c.id,
            c.timeline_start_us,
@@ -157,9 +164,13 @@ defmodule ServiceRadar.Camera.ArchiveCapacity do
   )
   SELECT id::text
   FROM candidates
-  WHERE freed_before < $2::bigint
+  WHERE freed_before < $2::bigint - (SELECT bytes FROM already_freeing)
   ORDER BY timeline_start_us, id
   LIMIT $4
+  """
+
+  @uploads_to_active_bucket_sql """
+  SELECT $2::text::uuid IN (#{@same_bucket})
   """
 
   @doc """
@@ -197,6 +208,11 @@ defmodule ServiceRadar.Camera.ArchiveCapacity do
 
   defp build_budget(_settings, _entitlement), do: nil
 
+  @doc "Whether the limit that applies now is kept by overwriting the oldest footage."
+  @spec reaper_enabled?(map(), map() | nil) :: boolean()
+  def reaper_enabled?(settings, entitlement),
+    do: match?(%{policy: :reap_oldest}, budget(settings, entitlement))
+
   @doc "What the active binding's bucket holds, in total and per camera stream."
   @spec usage(String.t() | nil, DateTime.t()) :: {:ok, usage()} | {:error, term()}
   def usage(nil, %DateTime{}), do: {:ok, total([])}
@@ -231,8 +247,8 @@ defmodule ServiceRadar.Camera.ArchiveCapacity do
   The oldest copies to overwrite so that usage falls back to low water.
 
   Empty unless the policy is `:reap_oldest` and usage has reached high water.
-  `selected` are entries this pass is already deleting; their bytes count as
-  freed.
+  `selected` are entries this pass is already deleting; those in the same bucket
+  count as freed.
   """
   @spec overwritable_entries(map(), map() | nil, DateTime.t(), [map()], pos_integer()) ::
           {:ok, [RecordingCatalogEntry.t()]} | {:error, term()}
@@ -243,7 +259,8 @@ defmodule ServiceRadar.Camera.ArchiveCapacity do
     with %{policy: :reap_oldest} = budget when is_binary(binding_id) <-
            budget(settings, entitlement),
          {:ok, usage} <- usage(binding_id, now),
-         to_free when to_free > 0 <- bytes_to_free(budget, usage, selected),
+         true <- usage.stored_bytes >= budget.high_water_bytes,
+         to_free = usage.stored_bytes - budget.low_water_bytes,
          ids = Enum.map(selected, & &1.id),
          {:ok, %{rows: rows}} <-
            Repo.query(@overwritable_sql, [binding_id, to_free, ids, limit]) do
@@ -254,35 +271,30 @@ defmodule ServiceRadar.Camera.ArchiveCapacity do
     end
   end
 
-  defp bytes_to_free(budget, usage, selected) do
-    if usage.stored_bytes >= budget.high_water_bytes do
-      already_freeing = selected |> Enum.map(&(&1.media_bytes || 0)) |> Enum.sum()
-      usage.stored_bytes - budget.low_water_bytes - already_freeing
-    else
-      0
-    end
-  end
-
   @doc """
-  Whether an upload has to wait for space.
+  Whether an upload to `binding_id` has to wait for space.
 
   It waits when it would exceed the limit, or when footage that cannot be
-  overwritten has reached high water. Recording continues locally.
+  overwritten has reached high water. Recording continues locally. The limit
+  covers the active binding's bucket, so an upload to another one never waits.
   """
-  @spec upload_held?(map(), map() | nil, non_neg_integer(), DateTime.t()) ::
+  @spec upload_held?(map(), map() | nil, String.t(), non_neg_integer(), DateTime.t()) ::
           {:ok, boolean()} | {:error, term()}
-  def upload_held?(settings, entitlement, next_bytes, %DateTime{} = now) do
-    case budget(settings, entitlement) do
-      nil ->
-        {:ok, false}
+  def upload_held?(settings, entitlement, binding_id, next_bytes, %DateTime{} = now) do
+    active_id = settings.active_archive_binding_id
 
-      budget ->
-        with {:ok, usage} <- usage(settings.active_archive_binding_id, now),
-             do: {:ok, paused?(budget, usage, next_bytes)}
+    with %{} = budget <- budget(settings, entitlement),
+         {:ok, %{rows: [[true]]}} <-
+           Repo.query(@uploads_to_active_bucket_sql, [active_id, binding_id]),
+         {:ok, usage} <- usage(active_id, now) do
+      {:ok, paused?(budget, usage, next_bytes)}
+    else
+      {:error, _reason} = error -> error
+      _no_limit_for_this_upload -> {:ok, false}
     end
   end
 
-  @doc "The rule behind `upload_held?/4`, for a budget and usage already at hand."
+  @doc "The rule behind `upload_held?/5`, for a budget and usage already at hand."
   @spec paused?(budget(), usage(), non_neg_integer()) :: boolean()
   def paused?(budget, usage, next_bytes) do
     usage.pinned_bytes >= budget.high_water_bytes or

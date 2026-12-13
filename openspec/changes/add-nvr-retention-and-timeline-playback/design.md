@@ -1868,8 +1868,8 @@ also apply.
 Each reaper pass that deletes anything also publishes one OCSF event through
 `ServiceRadar.Events.OcsfEventPublisher.publish/2`
 (`elixir/serviceradar_core/lib/serviceradar/events/ocsf_event_publisher.ex:105`,
-family `:camera`) with the copies and bytes deleted, the limit and the settings
-revision. The effective retention and the oldest footage are on the retention
+family `:camera`) with the copies and bytes deleted, and the limit, policy and
+settings revision recorded when each deletion was authorized. The effective retention and the oldest footage are on the retention
 page, and the disposition records remain the audit.
 
 ### C4. Holds and exports

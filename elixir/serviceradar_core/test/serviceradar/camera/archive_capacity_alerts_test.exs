@@ -60,6 +60,24 @@ defmodule ServiceRadar.Camera.ArchiveCapacityAlertsTest do
     assert %{"severity" => "critical"} = alerts["object_archive_paused_capacity"]
   end
 
+  test "uploads are reported as paused once a full-size block no longer fits" do
+    mib = 1024 * 1024
+
+    for {free, paused?} <- [{16 * mib, false}, {16 * mib - 1, true}] do
+      figures =
+        put_in(
+          figures(policy: :stop_archiving, overwrites?: false),
+          [:usage, :stored_bytes],
+          2_500 * @gb - free
+        )
+
+      names =
+        for %{name: name, healthy?: false} <- ArchiveCapacityAlerts.evaluate(figures), do: name
+
+      assert "object_archive_paused_capacity" in names == paused?
+    end
+  end
+
   test "an archive without a limit clears the space alerts but not the others" do
     names =
       for %{name: name, healthy?: true} <-

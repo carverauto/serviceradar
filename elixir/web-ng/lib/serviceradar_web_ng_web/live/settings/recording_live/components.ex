@@ -265,8 +265,11 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
           class="rounded-lg border border-sr-line bg-sr-subtle/40 p-3 text-xs text-sr-muted"
         >
           <strong class="text-sr-ink">A full recorder removes its oldest archived recordings first.</strong>
-          Recordings without an archived copy are removed only when the local-only policy is to
-          overwrite. Recordings on hold stay, and recording stops when nothing can be removed.
+          This includes recordings whose archived copy was already overwritten or has expired, so the
+          recorder's copy can be the last one. Archived recordings past the maximum local age are
+          removed too. Recordings that were never meant to be archived are removed only when the
+          local-only policy is to overwrite, or when they pass the local-only maximum age. Recordings
+          on hold stay, and recording stops when nothing can be removed.
         </div>
       </section>
 

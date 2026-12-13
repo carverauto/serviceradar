@@ -57,7 +57,7 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJob do
   @pass_budget_ms 240_000
   @telemetry_event [:serviceradar, :camera_recording, :archive_retention, :pass]
   @counters %{deleted: 0, skipped: 0, missing: 0, refused: 0, failed: 0}
-  @overwritten %{overwritten: 0, overwritten_bytes: 0}
+  @overwritten %{overwritten: 0, overwritten_bytes: 0, overwrite_decisions: %{}}
 
   @type summary :: %{
           status: :ok | :skipped | :stalled,
@@ -68,7 +68,8 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJob do
           refused: non_neg_integer(),
           failed: non_neg_integer(),
           overwritten: non_neg_integer(),
-          overwritten_bytes: non_neg_integer()
+          overwritten_bytes: non_neg_integer(),
+          overwrite_decisions: %{map() => {pos_integer(), non_neg_integer()}}
         }
 
   @impl Oban.Worker
@@ -198,12 +199,21 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJob do
     @counters |> Map.merge(@overwritten) |> Map.merge(%{status: status, reason: reason})
   end
 
-  defp count({:deleted, {:object_capacity, bytes}}, summary) do
+  defp count({:deleted, {%{reason: :object_capacity} = disposition, bytes}}, summary) do
+    decision =
+      disposition.effective_settings
+      |> Map.take(["limit_bytes", "capacity_policy"])
+      |> Map.put("settings_revision", disposition.settings_revision)
+
     %{
       summary
       | deleted: summary.deleted + 1,
         overwritten: summary.overwritten + 1,
-        overwritten_bytes: summary.overwritten_bytes + bytes
+        overwritten_bytes: summary.overwritten_bytes + bytes,
+        overwrite_decisions:
+          Map.update(summary.overwrite_decisions, decision, {1, bytes}, fn {copies, total} ->
+            {copies + 1, total + bytes}
+          end)
     }
   end
 
@@ -300,9 +310,11 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJob do
     end)
     |> case do
       :ok ->
+        bytes = objects |> Enum.map(& &1.length) |> Enum.sum()
+
         entry
         |> ctx.catalog.complete(disposition, DateTime.utc_now())
-        |> outcome(:deleted, {disposition.reason, entry.media_bytes || 0})
+        |> outcome(:deleted, {disposition, bytes})
 
       {:skip, reason} ->
         {:skipped, reason}
@@ -432,9 +444,12 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJob do
 
   defp publish_overwritten(summary, ctx) do
     publish = Keyword.get(ctx.opts, :publish_event, &OcsfEventPublisher.publish(&1, family: :camera))
-    budget = ctx.capacity.budget(ctx.settings, ctx.entitlement)
 
-    publish.(%{
+    decisions =
+      for {decision, {copies, bytes}} <- summary.overwrite_decisions,
+          do: Map.merge(decision, %{"deleted_copies" => copies, "deleted_bytes" => bytes})
+
+    event = %{
       time: ctx.now,
       class_uid: 1008,
       category_uid: 1,
@@ -451,13 +466,19 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJob do
       metadata: %{
         "deleted_copies" => summary.overwritten,
         "deleted_bytes" => summary.overwritten_bytes,
-        "limit_bytes" => budget.limit_bytes,
-        "settings_revision" => budget.settings_revision
+        "decisions" => decisions
       },
       log_name: "camera.recording.archive",
       log_provider: "serviceradar.core",
       log_level: "info"
-    })
+    }
+
+    with {:error, reason} <- publish.(event) do
+      Logger.error(
+        "Archive retention overwrote #{summary.overwritten} archive copies but could not publish the event: " <>
+          inspect(reason, limit: 8)
+      )
+    end
   end
 
   defp finish(summary) do

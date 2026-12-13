@@ -2942,6 +2942,8 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
     full = settings.(4 * size, :reap_oldest)
     assert overwritable.(full, nil, []) == [oldest.id, third.id]
     assert overwritable.(full, nil, [oldest]) == [third.id]
+    # A copy going from another bucket frees nothing here.
+    assert overwritable.(full, nil, [other_bucket]) == [oldest.id, third.id]
 
     # Below high water, or without the recorded choice, nothing goes.
     assert overwritable.(settings.(5 * size, :reap_oldest), nil, []) == []
@@ -2966,22 +2968,32 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
     assert overwritable.(roomy, put_in(plan.recordings.hard_limit_bytes, 0), []) == []
     assert overwritable.(full, %{hosted?: true, applied?: false, recordings: nil}, []) == []
 
-    assert {:ok, true} = ArchiveCapacity.upload_held?(full, nil, size, now)
+    assert {:ok, true} = ArchiveCapacity.upload_held?(full, nil, binding.id, size, now)
+
+    # An upload still owed to another bucket does not wait for this one.
+    assert {:ok, false} = ArchiveCapacity.upload_held?(full, nil, elsewhere.id, size, now)
 
     assert {:ok, false} =
-             ArchiveCapacity.upload_held?(settings.(5 * size, :reap_oldest), nil, size, now)
+             ArchiveCapacity.upload_held?(
+               settings.(5 * size, :reap_oldest),
+               nil,
+               binding.id,
+               size,
+               now
+             )
 
     # Held footage at high water holds uploads even where the next one would fit.
     assert {:ok, true} =
              ArchiveCapacity.upload_held?(
                %{settings.(6 * size, :reap_oldest) | object_high_water_percent: 16},
                nil,
+               binding.id,
                size,
                now
              )
 
     unlimited = %{full | object_budget_mode: :unlimited, object_budget_bytes: nil}
-    assert {:ok, false} = ArchiveCapacity.upload_held?(unlimited, nil, size, now)
+    assert {:ok, false} = ArchiveCapacity.upload_held?(unlimited, nil, binding.id, size, now)
 
     # The decision records why the copy went, and frees the space once it is gone.
     {:ok, begun} = ArchiveRetention.begin(oldest, %{reason: :object_capacity}, now)
