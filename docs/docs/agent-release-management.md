@@ -224,8 +224,8 @@ it trusts the directory's units. Add-ons that declare no devices are included.
 - A host where installs were already failing can report an add-on error that the
   older agent did not retry.
 
-Upgrade one or two hosts that run netprobe first and confirm their add-ons are
-healthy. Then roll out the rest in small batches with a non-zero
+Upgrade one or two hosts that run systemd add-ons first and confirm their add-ons
+are healthy. Then roll out the rest in small batches with a non-zero
 `batch_delay_seconds`, which also spreads the artifact downloads.
 
 ## Rollback Behavior
