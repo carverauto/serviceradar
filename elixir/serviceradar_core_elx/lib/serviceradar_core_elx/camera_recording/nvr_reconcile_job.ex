@@ -50,7 +50,6 @@ defmodule ServiceRadarCoreElx.CameraRecording.NVRReconcileJob do
 
   @system_actor SystemActor.system(:camera_nvr_reconcile)
   @max_blocks_per_pass 100
-  @lookup_batch_size 50
   # A block lasts at most 270 s and its request at most 300 s.
   @min_age_seconds 600
   @outcomes [:adopted, :absent, :unrecoverable, :deferred]
@@ -107,7 +106,7 @@ defmodule ServiceRadarCoreElx.CameraRecording.NVRReconcileJob do
 
       summary =
         blocks
-        |> Enum.chunk_every(@lookup_batch_size)
+        |> NVRMemberPass.lookup_batches()
         |> Enum.reduce(summary, &reconcile_batch(&1, pass, &2))
 
       {:ok, summary}

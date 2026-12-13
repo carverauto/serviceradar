@@ -65,7 +65,6 @@ defmodule ServiceRadarCoreElx.CameraRecording.LocalRetentionJob do
   @system_actor SystemActor.system(:camera_nvr_local_retention)
   @actor_id "system:camera_nvr_local_retention"
   @max_blocks_per_pass 500
-  @lookup_batch_size 50
   @kind_a_states [:verified, :deleted]
   @default_high_water_percent 90
   @default_low_water_percent 80
@@ -216,7 +215,7 @@ defmodule ServiceRadarCoreElx.CameraRecording.LocalRetentionJob do
 
   defp resume_batches(entries, pass_ctx, state) do
     entries
-    |> Enum.chunk_every(@lookup_batch_size)
+    |> NVRMemberPass.lookup_batches()
     |> Enum.reduce_while(state, fn chunk, acc ->
       if acc.summary.processed >= pass_ctx.limit do
         {:halt, acc}

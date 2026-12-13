@@ -10,6 +10,8 @@ defmodule ServiceRadarNVR.IngestStream do
   @max_unit_bytes 1_048_576
   @default_read_timeout_ms 25_000
 
+  def max_header_bytes, do: @max_header_bytes
+
   def new(conn, read_timeout_ms \\ @default_read_timeout_ms) do
     %{conn: conn, buffer: <<>>, eof?: false, bytes: 0, read_timeout_ms: read_timeout_ms}
   end

@@ -15,6 +15,8 @@ defmodule ServiceRadarCoreElx.CameraRecording.NVRMemberPass do
 
   require Logger
 
+  @lookup_batch_size 50
+
   @doc """
   Inserts one `%{"member" => member}` job of `worker` per configured member.
 
@@ -113,6 +115,10 @@ defmodule ServiceRadarCoreElx.CameraRecording.NVRMemberPass do
         {:ok, status}
     end
   end
+
+  @doc "Splits blocks into the batches `lookup_blocks/3` is called with."
+  @spec lookup_batches([block]) :: [[block]] when block: term()
+  def lookup_batches(blocks), do: Enum.chunk_every(blocks, @lookup_batch_size)
 
   @doc "Local block states by block ID, refused when another volume answers. Tests replace `:lookup_fn`."
   @spec lookup_blocks(NVRTargetConfig.resolved_target(), [String.t()], keyword()) ::

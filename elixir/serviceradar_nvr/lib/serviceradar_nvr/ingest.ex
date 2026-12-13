@@ -48,7 +48,6 @@ defmodule ServiceRadarNVR.Ingest do
 
   @archive_request_bytes 8192
   @reclaim_request_bytes 8192
-  @recover_request_bytes 1024
   # The read pool retires an admitted read after 10 s and its caller after 11 s.
   @read_deadline_ms 15_000
   @lookup_request_bytes 8192
@@ -133,9 +132,10 @@ defmodule ServiceRadarNVR.Ingest do
   end
 
   defp route(%{method: "POST", path_info: ["v1", "blocks", block_id, "recover"]} = conn, config) do
+    max_bytes = IngestStream.max_header_bytes()
+
     with ["application/vnd.serviceradar.nvr-recover.v1+json"] <- get_req_header(conn, "content-type"),
-         {:ok, body, conn} <-
-           read_body(conn, length: @recover_request_bytes, read_length: @recover_request_bytes, read_timeout: 5_000) do
+         {:ok, body, conn} <- read_body(conn, length: max_bytes, read_length: max_bytes, read_timeout: 5_000) do
       case Recover.run(config, block_id, body) do
         {503, %{error: error}} -> unavailable(conn, error)
         {status, result} -> respond(conn, status, result)
