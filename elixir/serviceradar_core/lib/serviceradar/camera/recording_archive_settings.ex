@@ -1456,8 +1456,7 @@ defmodule ServiceRadar.Camera.RecordingArchiveSettings do
         if entitlement.hosted? and entitlement.applied? and is_map(entitlement.recordings) do
           entitlement.recordings.reaper_enabled?
         else
-          Application.get_env(:serviceradar_core, :camera_object_reaper_enabled, false) == true and
-            settings.object_budget_mode == :limited and
+          settings.object_budget_mode == :limited and
             settings.object_capacity_policy == :reap_oldest
         end
 

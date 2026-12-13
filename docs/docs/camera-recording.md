@@ -391,9 +391,31 @@ the recorded footage prefix.
     blocks from high water down to low water, keeping any local copy on disk.
     Requires explicit actor confirmation (`object_capacity_policy_confirmed_by_id`
     and `object_capacity_policy_confirmed_at`) acknowledging that later local
-    eviction of reaped blocks removes the last copy. *(On self-hosted Phase 1
-    installs, the object budget computes effective retention and raises capacity
-    alerts while the background reaper flag remains disabled.)*
+    eviction of reaped blocks removes the last copy. `ArchiveRetentionJob` does
+    this in the same 5-minute pass, after the expired copies, so it needs the
+    delete credential too. Without one, uploads pause when the archive is full.
+  - **Space is the hard limit and the retention days are a goal inside it.** When
+    the chosen days need more space than the limit, footage is overwritten early
+    (`reap_oldest`) or uploads pause (`stop_archiving`).
+  - Held recordings, quarantined recordings and copies the provider refuses to
+    delete are never overwritten. When they alone reach high water, uploads pause.
+- **Space warnings:** `ArchiveCapacityAlertsJob` checks the archive every 5
+  minutes. Active warnings are shown above every tab of `/settings/recording` and
+  on the **Health** tab, and clear by themselves:
+
+  | Check (`storage.recordings.`) | Raised when |
+  | --- | --- |
+  | `object_capacity_binds` | the space holds fewer days than the chosen retention |
+  | `object_days_to_capacity` | under 7 days until the space is used up (critical under 2) |
+  | `object_used_percent` | 75% used (critical at 90%) and nothing is overwritten |
+  | `object_held_exceeds` | recordings that cannot be overwritten reach high water |
+  | `object_archive_paused_capacity` | uploads are paused because the archive is full |
+  | `object_overage_active` | a metered plan is above its included space |
+  | `archive_missing`, `held_archive_missing` | archived copies are gone or were changed |
+  | `archive_delete_blocked` | the provider has refused a delete for over a day |
+
+  Each pass that overwrites footage also publishes one OCSF event
+  (`camera_archive_overwritten`) with the copies and bytes deleted.
 - **Same-bucket usage accounting:** Active archive usage (`archive_used_bytes`),
   in-flight uploads, and `non_reapable_bytes` (held archive copies, in-flight
   uploads, `blocked_by_provider` entries, and `_quarantine/` objects) are summed
@@ -811,10 +833,10 @@ and background runtime workers in `core-elx` and `serviceradar-nvr`:
     `C1` watermarks and age ceilings with `PD5` hold checks, NVR
     `POST /v1/blocks/<id>/reclaim`, and lookup verification, capped at 500
     blocks per pass while the deployment recovery gate and member inventory are
-    ready). See [application-managed object retention](#application-managed-object-retention-and-object-tier-byte-budget)
-    for archive expiry.
-    Self-hosted capacity reaping (gated behind the disabled Phase 1 reaper flag)
-    remains a pending background job; when local reclamation cannot run (for example
+    ready). See [application-managed object retention](#application-managed-object-retention-and-object-tier-byte-budget).
+    `ArchiveRetentionJob` deletes expired archive objects and, with
+    `reap_oldest`, the oldest ones when the archive nears its space limit. When
+    local reclamation cannot run (for example
     while the recovery gate is closed or `local_only_full_policy` is
     `stop_when_full`), NVR spools retain sealed blocks and refuse new capture
     admission once spool budget is reached. Local timeline

@@ -1766,6 +1766,15 @@ Recording continues locally
 until the local budget fills, then stops with a gap with reason
 `archive_capacity_exhausted` (C5). Alerts precede both.
 
+The check compares the bytes already stored in the bucket plus the one block with
+the hard limit. Other queued uploads are reported beside usage but do not count
+here, because a backlog larger than the free space would otherwise hold itself and
+never drain. Uploads run concurrently, so the limit can be passed by the few
+blocks in flight. The same check applies under `reap_oldest`, which frees space
+from high water and so normally never reaches it. A limit of zero (a disabled
+consumer) and a hosted install without an applied entitlement are no budget:
+nothing is overwritten because of them.
+
 **Held and non-reapable bytes reach high water.** Holds pin verified archive
 copies (PD5) and the reaper never deletes them. Non-reapable bytes are held archive
 bytes plus uploads in flight plus quarantine objects (R2) plus archive copies
@@ -1838,6 +1847,11 @@ recorded policy stop_archiving, or no policy recorded (behaves as stop_archiving
 The branch depends only on the budget mode and the recorded policy, never on
 current usage.
 
+`object_used_percent` is raised only when nothing will free the space
+(`stop_archiving`, no policy, or no delete credential): with `reap_oldest`, usage
+between the water marks is normal. `object_capacity_binds` compares only a chosen
+number of days; "unlimited" retention means as long as it fits.
+
 `non_reapable_bytes` are as defined above;
 `non_reapable_growth` is their growth per day over the trailing 7 days, and
 the figure is "not filling" when that growth is at or below zero. Under
@@ -1854,11 +1868,9 @@ also apply.
 Each reaper pass that deletes anything also publishes one OCSF event through
 `ServiceRadar.Events.OcsfEventPublisher.publish/2`
 (`elixir/serviceradar_core/lib/serviceradar/events/ocsf_event_publisher.ex:105`,
-family `:camera`) with the bytes and blocks deleted, the oldest remaining
-archived footage time, the time of the oldest footage that exists only on local
-storage after archive expiry or reaping, the resulting effective retention and
-the binding bound. The
-disposition records remain the audit.
+family `:camera`) with the copies and bytes deleted, the limit and the settings
+revision. The effective retention and the oldest footage are on the retention
+page, and the disposition records remain the audit.
 
 ### C4. Holds and exports
 

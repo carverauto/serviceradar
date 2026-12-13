@@ -154,7 +154,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
       assert cameras_doc |> LazyHTML.query("#camera-recording-blocks-empty") |> Enum.count() == 0
     end
 
-    test "distinguishes closed recovery gate from not_configured and states local retention is not enforced" do
+    test "distinguishes closed recovery gate from not_configured" do
       runtime = %{
         recovery_gate: %{state: :closed, generation: "00000000-0000-4000-8000-000000000011"},
         core_elx: %{
@@ -171,8 +171,6 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
       assert html =~ "Closed"
       assert html =~ "00000000"
       assert html =~ "Core deployment recovery gate is closed."
-      assert html =~ "local blocks are not reclaimed by byte budget or maximum local age"
-      assert html =~ "refused when recorder"
       assert html =~ "recording-member-budgets-section"
       assert html =~ "Local only: no object storage configured"
       refute html =~ "NVR is not installed"
@@ -376,6 +374,39 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
     end
   end
 
+  describe "archive space warnings" do
+    test "every tab shows active space warnings in words, and only those" do
+      alert = fn check_id, metadata ->
+        %{check_id: check_id, severity: "warning", reason: "example_reason", metadata: metadata, recorded_at: nil}
+      end
+
+      summary = fn alerts -> Map.put(CameraRecordingSettings.default_health_summary(), :alerts, alerts) end
+      scope = scope_with_permissions(["settings.recording.view"])
+
+      warnings = fn alerts, tab ->
+        scope
+        |> mounted_with_runtime(installed_open_runtime(), %{load_recording_health: fn _ -> summary.(alerts) end})
+        |> assign(:active_tab, tab)
+        |> render_mounted()
+        |> LazyHTML.from_fragment()
+        |> LazyHTML.query("#recording-storage-warnings")
+      end
+
+      alerts = [
+        alert.("storage.recordings.object_capacity_binds", %{"message" => "The space holds about 6 days."}),
+        alert.("nvr.example_check", %{"message" => "Not about space."})
+      ]
+
+      for tab <- ["recorders", "archive", "retention"] do
+        text = alerts |> warnings.(tab) |> LazyHTML.text()
+        assert text =~ "The space holds about 6 days."
+        refute text =~ "Not about space."
+      end
+
+      assert [] |> warnings.("retention") |> Enum.count() == 0
+    end
+  end
+
   describe "live Retention tab (?tab=retention): local-only usability, what-if simulator, validation, and confirmation gates" do
     test "viewer sees live retention panel in local-only mode with read-only inputs and cannot invoke retention mutations" do
       viewer_scope = scope_with_permissions(["settings.recording.view"])
@@ -394,13 +425,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
       assert doc |> LazyHTML.query("#recording-retention-blocked-panel") |> Enum.count() == 0
 
       assert doc |> LazyHTML.query("#recording-retention-stage-notice") |> LazyHTML.text() =~
-               "LocalRetentionJob"
-
-      assert doc |> LazyHTML.query("#recording-retention-stage-notice") |> LazyHTML.text() =~
-               "ArchiveRetentionJob"
-
-      assert doc |> LazyHTML.query("#retention-reaper-flag-notice") |> LazyHTML.text() =~
-               "reaper flag remains disabled"
+               "deleted for good"
 
       assert doc |> LazyHTML.query("#retention-storage-mode-badge") |> LazyHTML.text() =~
                "Local only: no object storage configured"

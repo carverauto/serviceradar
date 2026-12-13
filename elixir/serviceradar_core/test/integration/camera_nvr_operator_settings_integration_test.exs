@@ -7,8 +7,10 @@ defmodule ServiceRadar.Camera.NVROperatorSettingsIntegrationTest do
   alias Ecto.Adapters.SQL
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Camera.ArchiveBinding
+  alias ServiceRadar.Camera.ArchiveCapacity
   alias ServiceRadar.Camera.ArchiveCredentialResolver
   alias ServiceRadar.Camera.ArchiveDestinations
+  alias ServiceRadar.Camera.ArchiveRetention
   alias ServiceRadar.Camera.CameraRecordingPolicies
   alias ServiceRadar.Camera.CameraRecordingPolicy
   alias ServiceRadar.Camera.CloudArchiveCredentials
@@ -2231,17 +2233,27 @@ defmodule ServiceRadar.Camera.NVROperatorSettingsIntegrationTest do
 
     assert {true, :recording_suspended} = StorageEntitlements.archive_uploads_held?()
 
-    # Under suspension, C3a reaper STILL runs, reaps e1_ver archive copy (recording entitlement:12),
-    # keeps e1_ver.local_state == :present, and preserves held e2_ver!
-    assert {:ok, reap_res} =
-             StorageEntitlements.reap_object_capacity(
-               now: now,
-               complete_deletion?: true
-             )
+    # Under suspension the space limit still applies: the oldest unheld copy goes,
+    # its local copy stays, and the held copy stays.
+    {:ok, settings} = RecordingArchiveSettings.get_settings(actor: system_actor)
+    entitlement = StorageEntitlements.effective_state(now: now)
 
-    assert reap_res.reaper_enabled? == true
-    assert reap_res.settings_revision == "entitlement:12"
-    assert reap_res.reaped_count >= 1
+    assert {:ok, [overwritable]} =
+             ArchiveCapacity.overwritable_entries(settings, entitlement, now, [], 500)
+
+    assert overwritable.id == e1_ver.id
+
+    assert %{settings_revision: "entitlement:12"} =
+             budget = ArchiveCapacity.budget(settings, entitlement)
+
+    {:ok, begun} =
+      ArchiveRetention.begin(
+        overwritable,
+        %{reason: :object_capacity, settings_revision: budget.settings_revision},
+        now
+      )
+
+    {:ok, _} = ArchiveRetention.complete(begun.entry, begun.disposition, now)
 
     reloaded_e1 = Ash.get!(RecordingCatalogEntry, e1_ver.id, actor: system_actor)
     assert reloaded_e1.archive_state == :deleted

@@ -114,16 +114,15 @@ defmodule ServiceRadar.Camera.ArchiveRetention do
     |> Ash.read(actor: @system_actor)
   end
 
-  @doc "Commits the decision to delete one expired copy, after the hold check under its row lock."
+  @doc """
+  Commits the decision to delete one copy, after the hold check under its row
+  lock. `attrs` carry the `:reason`: `:object_retention` or `:object_capacity`.
+  """
   @spec begin(RecordingCatalogEntry.t(), map(), DateTime.t()) ::
           {:ok, %{entry: RecordingCatalogEntry.t(), disposition: RecordingDisposition.t()}}
           | {:error, term()}
   def begin(%RecordingCatalogEntry{} = entry, attrs, %DateTime{} = now) when is_map(attrs) do
-    attrs =
-      Map.merge(attrs, %{
-        reason: :object_retention,
-        actor_id: @actor_id
-      })
+    attrs = Map.put(attrs, :actor_id, @actor_id)
 
     RecordingHolds.begin_copy_deletion_intent(entry.id, :archive, attrs,
       actor: @system_actor,

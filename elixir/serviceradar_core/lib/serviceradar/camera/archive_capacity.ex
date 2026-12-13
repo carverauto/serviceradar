@@ -1,0 +1,311 @@
+defmodule ServiceRadar.Camera.ArchiveCapacity do
+  @moduledoc """
+  The archive's space limit: how much is used, which copies to overwrite when it
+  fills, and when uploads have to wait.
+
+  Space is the hard limit and the retention days are a goal inside it. The limit
+  comes from the operator's object budget or, on a hosted install, from the
+  applied storage entitlement.
+
+  Usage counts what ServiceRadar stored in the active binding's bucket, summed
+  over every retained binding of that bucket. Copies waiting to be uploaded are
+  reported apart as `queued_bytes`: they are not in the bucket yet, and counting
+  them would let a backlog hold itself.
+  """
+
+  alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Camera.RecordingArchiveSettings
+  alias ServiceRadar.Camera.RecordingCatalogEntry
+  alias ServiceRadar.Repo
+
+  require Ash.Query
+
+  @system_actor SystemActor.system(:camera_archive_capacity)
+  @blocked_class "blocked_by_provider"
+
+  @type budget :: %{
+          limit_bytes: pos_integer(),
+          high_water_bytes: non_neg_integer(),
+          low_water_bytes: non_neg_integer(),
+          high_water_percent: pos_integer(),
+          low_water_percent: pos_integer(),
+          policy: :reap_oldest | :stop_archiving,
+          settings_revision: String.t()
+        }
+
+  @type camera_usage :: %{
+          camera_source_id: String.t() | nil,
+          stream_profile_id: String.t() | nil,
+          stored_bytes: non_neg_integer(),
+          pinned_bytes: non_neg_integer(),
+          queued_bytes: non_neg_integer(),
+          trailing_24h_bytes: non_neg_integer(),
+          trailing_7d_bytes: non_neg_integer(),
+          pinned_7d_bytes: non_neg_integer(),
+          oldest_archived_at: DateTime.t() | nil
+        }
+
+  @type usage :: %{
+          stored_bytes: non_neg_integer(),
+          pinned_bytes: non_neg_integer(),
+          queued_bytes: non_neg_integer(),
+          pinned_7d_bytes: non_neg_integer(),
+          cameras: [camera_usage()]
+        }
+
+  @same_bucket """
+  SELECT retained.id
+  FROM platform.camera_archive_bindings AS active
+  JOIN platform.camera_archive_bindings AS retained
+    ON retained.endpoint = active.endpoint AND retained.bucket = active.bucket
+  WHERE active.id = $1::text::uuid
+  """
+
+  @held """
+  EXISTS (
+    SELECT 1
+    FROM platform.camera_recording_holds AS h
+    WHERE h.state = 'accepted'
+      AND h.camera_source_id = c.camera_source_id
+      AND (h.stream_profile_id IS NULL OR h.stream_profile_id = c.stream_profile_id)
+      AND h.end_us > c.timeline_start_us
+      AND h.start_us < c.timeline_end_us
+  )
+  """
+
+  @receipt_bytes """
+  LEFT JOIN platform.camera_nvr_archive_receipts AS r ON r.id = c.nvr_archive_receipt_id
+  LEFT JOIN LATERAL (
+    SELECT sum((object->>'length')::bigint)::bigint AS bytes
+    FROM unnest(r.objects) AS object
+  ) AS receipt ON true
+  """
+
+  # Pinned copies are in the bucket and cannot be overwritten: held footage,
+  # quarantined copies, and copies the provider refuses to delete. A receipt
+  # without a catalog entry still occupies the bucket.
+  @usage_sql """
+  WITH same_bucket AS (#{@same_bucket}),
+  copies AS (
+    SELECT c.camera_source_id,
+           c.stream_profile_id,
+           c.archived_at,
+           c.archive_state IN ('verified', 'deleting') AS stored,
+           (c.local_state = 'quarantined'
+             OR c.archive_last_error_class IS NOT DISTINCT FROM '#{@blocked_class}'
+             OR (c.archive_state = 'verified' AND #{@held})) AS pinned,
+           COALESCE(
+             receipt.bytes,
+             CASE WHEN c.local_state = 'quarantined' THEN c.quarantined_bytes END,
+             c.media_bytes,
+             0
+           ) AS bytes
+    FROM platform.camera_recording_catalog AS c
+    #{@receipt_bytes}
+    WHERE c.archive_state IN ('verified', 'deleting', 'pending', 'failed_retryable')
+      AND CASE WHEN c.local_state = 'quarantined' THEN c.quarantine_binding_id
+               ELSE c.archive_binding_id
+          END IN (SELECT id FROM same_bucket)
+    UNION ALL
+    SELECT NULL, NULL, r.verified_at, true, true, receipt.bytes
+    FROM platform.camera_nvr_archive_receipts AS r
+    CROSS JOIN LATERAL (
+      SELECT COALESCE(sum((object->>'length')::bigint), 0)::bigint AS bytes
+      FROM unnest(r.objects) AS object
+    ) AS receipt
+    WHERE r.archive_binding_id IN (SELECT id FROM same_bucket)
+      AND NOT EXISTS (
+        SELECT 1
+        FROM platform.camera_recording_catalog AS c
+        WHERE c.storage_id = r.storage_id AND c.block_key = r.block_key
+      )
+  )
+  SELECT camera_source_id::text,
+         stream_profile_id::text,
+         COALESCE(sum(bytes) FILTER (WHERE stored), 0)::bigint,
+         COALESCE(sum(bytes) FILTER (WHERE stored AND pinned), 0)::bigint,
+         COALESCE(sum(bytes) FILTER (WHERE NOT stored), 0)::bigint,
+         COALESCE(sum(bytes) FILTER (
+           WHERE stored AND archived_at >= $2::timestamptz - interval '24 hours'), 0)::bigint,
+         COALESCE(sum(bytes) FILTER (
+           WHERE stored AND archived_at >= $2::timestamptz - interval '7 days'), 0)::bigint,
+         COALESCE(sum(bytes) FILTER (
+           WHERE stored AND pinned
+             AND archived_at >= $2::timestamptz - interval '7 days'), 0)::bigint,
+         min(archived_at) FILTER (WHERE stored)
+  FROM copies
+  GROUP BY camera_source_id, stream_profile_id
+  """
+
+  # Oldest footage first, only as many copies as it takes to free $2 bytes.
+  @overwritable_sql """
+  WITH same_bucket AS (#{@same_bucket}),
+  candidates AS (
+    SELECT c.id,
+           c.timeline_start_us,
+           sum(COALESCE(receipt.bytes, c.media_bytes, 0))
+             OVER (ORDER BY c.timeline_start_us, c.id)
+             - COALESCE(receipt.bytes, c.media_bytes, 0) AS freed_before
+    FROM platform.camera_recording_catalog AS c
+    #{@receipt_bytes}
+    WHERE c.archive_state = 'verified'
+      AND c.local_state <> 'quarantined'
+      AND c.archive_last_error_class IS DISTINCT FROM '#{@blocked_class}'
+      AND c.archive_binding_id IN (SELECT id FROM same_bucket)
+      AND c.id::text <> ALL ($3::text[])
+      AND NOT #{@held}
+  )
+  SELECT id::text
+  FROM candidates
+  WHERE freed_before < $2::bigint
+  ORDER BY timeline_start_us, id
+  LIMIT $4
+  """
+
+  @doc """
+  The space limit that applies now, or `nil` when the archive has none.
+
+  Without a recorded policy a full archive pauses uploads, because deleting
+  footage needs an explicit choice. A hosted install has no limit of its own
+  until its entitlement is applied, and a disabled one is not a limit of zero:
+  uploads are already held and stored footage stays.
+  """
+  @spec budget(map(), map() | nil) :: budget() | nil
+  def budget(_settings, %{hosted?: true, applied?: applied?}) when applied? != true, do: nil
+
+  def budget(settings, entitlement) when is_map(settings) do
+    settings
+    |> RecordingArchiveSettings.apply_entitlement_bounds(entitlement)
+    |> build_budget(entitlement)
+  end
+
+  defp build_budget(%{object_budget_mode: :limited, object_budget_bytes: limit} = settings, ent)
+       when is_integer(limit) and limit > 0 do
+    high = settings.object_high_water_percent || 90
+    low = settings.object_low_water_percent || 80
+
+    %{
+      limit_bytes: limit,
+      high_water_bytes: div(limit * high, 100),
+      low_water_bytes: div(limit * low, 100),
+      high_water_percent: high,
+      low_water_percent: low,
+      policy: settings.object_capacity_policy || :stop_archiving,
+      settings_revision: settings_revision(settings, ent)
+    }
+  end
+
+  defp build_budget(_settings, _entitlement), do: nil
+
+  @doc "What the active binding's bucket holds, in total and per camera stream."
+  @spec usage(String.t() | nil, DateTime.t()) :: {:ok, usage()} | {:error, term()}
+  def usage(nil, %DateTime{}), do: {:ok, total([])}
+
+  def usage(active_binding_id, %DateTime{} = now) do
+    with {:ok, %{rows: rows}} <- Repo.query(@usage_sql, [active_binding_id, now]) do
+      {:ok, rows |> Enum.map(&camera_usage/1) |> total()}
+    end
+  end
+
+  defp camera_usage([camera, profile, stored, pinned, queued, day, week, pinned_week, oldest]) do
+    %{
+      camera_source_id: camera,
+      stream_profile_id: profile,
+      stored_bytes: stored,
+      pinned_bytes: pinned,
+      queued_bytes: queued,
+      trailing_24h_bytes: day,
+      trailing_7d_bytes: week,
+      pinned_7d_bytes: pinned_week,
+      oldest_archived_at: oldest
+    }
+  end
+
+  defp total(cameras) do
+    [:stored_bytes, :pinned_bytes, :queued_bytes, :pinned_7d_bytes]
+    |> Map.new(fn key -> {key, cameras |> Enum.map(&Map.fetch!(&1, key)) |> Enum.sum()} end)
+    |> Map.put(:cameras, cameras)
+  end
+
+  @doc """
+  The oldest copies to overwrite so that usage falls back to low water.
+
+  Empty unless the policy is `:reap_oldest` and usage has reached high water.
+  `selected` are entries this pass is already deleting; their bytes count as
+  freed.
+  """
+  @spec overwritable_entries(map(), map() | nil, DateTime.t(), [map()], pos_integer()) ::
+          {:ok, [RecordingCatalogEntry.t()]} | {:error, term()}
+  def overwritable_entries(settings, entitlement, now, selected, limit)
+      when is_list(selected) and is_integer(limit) and limit > 0 do
+    binding_id = settings.active_archive_binding_id
+
+    with %{policy: :reap_oldest} = budget when is_binary(binding_id) <-
+           budget(settings, entitlement),
+         {:ok, usage} <- usage(binding_id, now),
+         to_free when to_free > 0 <- bytes_to_free(budget, usage, selected),
+         ids = Enum.map(selected, & &1.id),
+         {:ok, %{rows: rows}} <-
+           Repo.query(@overwritable_sql, [binding_id, to_free, ids, limit]) do
+      load_oldest_first(List.flatten(rows))
+    else
+      {:error, _reason} = error -> error
+      _nothing_to_free -> {:ok, []}
+    end
+  end
+
+  defp bytes_to_free(budget, usage, selected) do
+    if usage.stored_bytes >= budget.high_water_bytes do
+      already_freeing = selected |> Enum.map(&(&1.media_bytes || 0)) |> Enum.sum()
+      usage.stored_bytes - budget.low_water_bytes - already_freeing
+    else
+      0
+    end
+  end
+
+  @doc """
+  Whether an upload has to wait for space.
+
+  It waits when it would exceed the limit, or when footage that cannot be
+  overwritten has reached high water. Recording continues locally.
+  """
+  @spec upload_held?(map(), map() | nil, non_neg_integer(), DateTime.t()) ::
+          {:ok, boolean()} | {:error, term()}
+  def upload_held?(settings, entitlement, next_bytes, %DateTime{} = now) do
+    case budget(settings, entitlement) do
+      nil ->
+        {:ok, false}
+
+      budget ->
+        with {:ok, usage} <- usage(settings.active_archive_binding_id, now),
+             do: {:ok, paused?(budget, usage, next_bytes)}
+    end
+  end
+
+  @doc "The rule behind `upload_held?/4`, for a budget and usage already at hand."
+  @spec paused?(budget(), usage(), non_neg_integer()) :: boolean()
+  def paused?(budget, usage, next_bytes) do
+    usage.pinned_bytes >= budget.high_water_bytes or
+      usage.stored_bytes + max(next_bytes, 1) > budget.limit_bytes
+  end
+
+  defp settings_revision(_settings, %{
+         hosted?: true,
+         recordings: %{entitlement_revision: revision}
+       }),
+       do: "entitlement:#{revision}"
+
+  defp settings_revision(%{updated_at: %DateTime{} = updated_at}, _entitlement),
+    do: DateTime.to_iso8601(updated_at)
+
+  defp settings_revision(_settings, _entitlement), do: "default"
+
+  defp load_oldest_first([]), do: {:ok, []}
+
+  defp load_oldest_first(ids) do
+    RecordingCatalogEntry
+    |> Ash.Query.filter(id in ^ids)
+    |> Ash.Query.sort(timeline_start_us: :asc, id: :asc)
+    |> Ash.read(actor: @system_actor)
+  end
+end
