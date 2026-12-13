@@ -7,6 +7,7 @@ import {luma} from "@luma.gl/core"
 import {godViewLifecycleDomSetupMethods} from "./lifecycle_dom_setup_methods"
 import WorldTileLayer from "./world_tile_layer"
 import WorldMapRenderer from "./WorldMapRenderer"
+import {WorldSceneTraffic} from "./world_scene_traffic"
 import {decodeWorldTile} from "./world_tile_decode"
 import {worldTileIpc, worldTileKey} from "./fixtures/world_tile_ipc"
 import {telemetryFrame} from "./fixtures/world_overlay_frame"
@@ -49,6 +50,36 @@ describe("world tile rendering contract", () => {
     await renderer.poll()
     expect(page.poll).toHaveBeenCalledTimes(2)
     expect(poll).toHaveBeenCalledTimes(3)
+  })
+
+  it("expires detail rates while an overview refresh is stalled", async () => {
+    vi.useFakeTimers({toFake: ["setTimeout", "clearTimeout", "performance"]})
+    const servedAt = Date.UTC(2001, 3, 5, 6, 7, 8)
+    const revision = "d".repeat(64)
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new globalThis.Response(JSON.stringify({
+      layout_version: "synthetic-layout", generation: 2, level_id: "grove", revision,
+      rates: [[null, null, 9, null]], fresh_until: [[null, null, servedAt + 30_000, null]],
+    }), {headers: {"x-sr-topology-server-time": String(servedAt)}})))
+    const renderer = new WorldMapRenderer({}, vi.fn(), vi.fn())
+    try {
+      renderer.channel = {}
+      vi.spyOn(renderer, "refreshManifest").mockResolvedValue()
+      let finish
+      const stalled = vi.spyOn(renderer.overlays, "poll").mockReturnValue(new Promise(resolve => {finish = resolve}))
+      const page = {setSceneTraffic: vi.fn()}
+      renderer.sceneTraffic = new WorldSceneTraffic({layout_version: "synthetic-layout", generation: 2},
+        new globalThis.Headers({"x-sr-topology-traffic-revision": revision, "x-sr-topology-level-id": "grove"}), page, "")
+      const polling = renderer.poll()
+      await vi.waitFor(() => expect(stalled).toHaveBeenCalledTimes(1))
+      expect(page.setSceneTraffic).toHaveBeenLastCalledWith([[null, null, 9, null]])
+      vi.advanceTimersByTime(30_000)
+      expect(page.setSceneTraffic).toHaveBeenLastCalledWith([[null, null, null, null]])
+      finish()
+      await polling
+    } finally {
+      vi.useRealTimers()
+      vi.unstubAllGlobals()
+    }
   })
 
   it("keeps renderer failure visible after later topology status updates", () => {

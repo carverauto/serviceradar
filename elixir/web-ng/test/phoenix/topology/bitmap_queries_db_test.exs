@@ -351,8 +351,11 @@ defmodule ServiceRadarWebNG.Topology.BitmapQueriesDBTest do
     [revision] = Plug.Conn.get_resp_header(scene, "x-sr-topology-traffic-revision")
     [level] = Plug.Conn.get_resp_header(scene, "x-sr-topology-level-id")
     traffic = Map.put(params, "traffic_revision", revision)
+    before = System.system_time(:millisecond)
     response = TopologyTileController.scene(binary_conn(scope), traffic)
     assert response.status == 200
+    [served_at] = Plug.Conn.get_resp_header(response, "x-sr-topology-server-time")
+    assert String.to_integer(served_at) in before..System.system_time(:millisecond)
 
     assert %{"level_id" => ^level, "generation" => 1, "revision" => ^revision, "rates" => [[nil, nil, nil, nil]]} =
              Jason.decode!(response.resp_body)
@@ -360,7 +363,10 @@ defmodule ServiceRadarWebNG.Topology.BitmapQueriesDBTest do
     [etag] = Plug.Conn.get_resp_header(response, "etag")
     refute [etag] == Plug.Conn.get_resp_header(scene, "etag")
     cached = scope |> binary_conn() |> Plug.Conn.put_req_header("if-none-match", etag)
-    assert TopologyTileController.scene(cached, traffic).status == 304
+    not_modified = TopologyTileController.scene(cached, traffic)
+    assert not_modified.status == 304
+    [revalidated_at] = Plug.Conn.get_resp_header(not_modified, "x-sr-topology-server-time")
+    assert String.to_integer(revalidated_at) >= String.to_integer(served_at)
     assert TopologyTileController.scene(cached, %{traffic | "id" => second.uid}).status == 409
     assert TopologyTileController.scene(cached, %{traffic | "generation" => "2"}).status == 409
     assert TopologyTileController.scene(cached, Map.put(traffic, "query", "{}")).status == 422

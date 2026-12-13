@@ -1,6 +1,6 @@
 import {inferredOnly, relationIsStale} from "./rendering_style_edge_topology_methods"
 import {topologyRelationId} from "./topology_relation_identity"
-import {sceneTrafficRates} from "./world_scene_traffic"
+import {sceneTrafficRates, sumMeasured} from "./world_scene_traffic"
 import {hasManagedTopologyScene, isOverviewScene} from "./topology_layout_mode"
 import {nodeRenderFrame} from "./rendering_node_frame"
 import {copyDetails, detailsHaveSparkline, isLazySnapshotDetails, snapshotDetailsJson} from "./snapshot_columns"
@@ -501,12 +501,7 @@ export const godViewRenderingGraphDataMethods = {
             : ""
           const measured = []
           const topologyClassCounts = emptyClassCounts()
-          const directional = {
-            flowPpsAb: 0,
-            flowPpsBa: 0,
-            flowBpsAb: 0,
-            flowBpsBa: 0,
-          }
+          const directional = {flowPpsAb: [], flowPpsBa: [], flowBpsAb: [], flowBpsBa: []}
 
           for (const relation of relations) {
             const bucket = classBucketForEdge(relation)
@@ -516,10 +511,10 @@ export const godViewRenderingGraphDataMethods = {
             const sourceId = String(nodeByIndex[Number(relation?.source)]?.id || "")
             const targetId = String(nodeByIndex[Number(relation?.target)]?.id || "")
             const reversed = sourceId === route.targetId && targetId === route.sourceId
-            directional.flowPpsAb += Number(reversed ? relation.flowPpsBa : relation.flowPpsAb) || 0
-            directional.flowPpsBa += Number(reversed ? relation.flowPpsAb : relation.flowPpsBa) || 0
-            directional.flowBpsAb += Number(reversed ? relation.flowBpsBa : relation.flowBpsAb) || 0
-            directional.flowBpsBa += Number(reversed ? relation.flowBpsAb : relation.flowBpsBa) || 0
+            directional.flowPpsAb.push(reversed ? relation.flowPpsBa : relation.flowPpsAb)
+            directional.flowPpsBa.push(reversed ? relation.flowPpsAb : relation.flowPpsBa)
+            directional.flowBpsAb.push(reversed ? relation.flowBpsBa : relation.flowBpsAb)
+            directional.flowBpsBa.push(reversed ? relation.flowBpsAb : relation.flowBpsBa)
           }
           const allStale = relationIsStale(relations[0])
           const seenValues = relations.map(relationLastSeen)
@@ -527,7 +522,6 @@ export const godViewRenderingGraphDataMethods = {
             ? seenValues[0]
             : ""
 
-          const numeric = field => measured.reduce((total, relation) => total + (Number(relation[field]) || 0), 0)
           const relationWeight = measured.reduce(
             (total, relation) => total + Math.max(1, Number(relation?.weight || 1)),
             0,
@@ -554,9 +548,12 @@ export const godViewRenderingGraphDataMethods = {
             path,
             relationIds,
             weight: relationWeight,
-            flowPps: numeric("flowPps"),
-            flowBps: numeric("flowBps"),
-            ...directional,
+            flowPps: sumMeasured(measured.map(relation => relation.flowPps)),
+            flowBps: sumMeasured(measured.map(relation => relation.flowBps)),
+            flowPpsAb: sumMeasured(directional.flowPpsAb),
+            flowPpsBa: sumMeasured(directional.flowPpsBa),
+            flowBpsAb: sumMeasured(directional.flowBpsAb),
+            flowBpsBa: sumMeasured(directional.flowBpsBa),
             capacityBps: relationCapacityBps,
             midpoint: midpointOnPath(path),
             label: label.length > 56 ? `${label.slice(0, 56)}...` : label,

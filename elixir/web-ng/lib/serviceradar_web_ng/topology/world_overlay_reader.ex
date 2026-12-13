@@ -95,23 +95,12 @@ defmodule ServiceRadarWebNG.Topology.WorldOverlayReader do
   end
 
   # The immutable detail page binds row ordinals to canonical identities.
-  # Only the directional measurements leave the server.
+  # Only the directional measurements and their expiries leave the server.
   defp encode_rates(%{level_id: level_id} = prepared, flow, sampled_at) do
     content =
-      Map.merge(prepared.fence, %{
-        level_id: level_id,
-        revision: prepared.revision,
-        sampled_at: sampled_at,
-        rates:
-          Enum.map(flow.edges, fn edge ->
-            [
-              edge.forward.observed_packets_per_second,
-              edge.reverse.observed_packets_per_second,
-              edge.forward.observed_octets_per_second,
-              edge.reverse.observed_octets_per_second
-            ]
-          end)
-      })
+      prepared.fence
+      |> Map.merge(%{level_id: level_id, revision: prepared.revision, sampled_at: sampled_at})
+      |> Map.merge(WorldFlow.scene_rates(flow))
 
     encoded = Jason.encode!(content)
 

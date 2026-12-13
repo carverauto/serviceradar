@@ -87,6 +87,31 @@ defmodule ServiceRadarWebNG.Topology.WorldFlowTest do
     assert complete.forward.packet_observed_relations == 2
   end
 
+  test "detail rates expire with their earliest contributing observation and keep unknown apart from zero" do
+    link = relation("expiry", "edge")
+    request = WorldFlow.request([link], @now, @settings)
+    [oldest | others] = packets(link.source_id, "out", [1, 2, 3])
+
+    rows = [
+      %{oldest | "observed_at" => DateTime.shift(@now, second: -50)},
+      rate(link.target_id, "out", "octets", 0) | others
+    ]
+
+    flow = summary([link], [%{id: "edge", count: 1}], rows, request)
+
+    assert WorldFlow.scene_rates(flow) == %{
+             rates: [[6, nil, nil, 0]],
+             fresh_until: [
+               [
+                 DateTime.to_unix(~U[2001-04-05 06:08:18Z], :millisecond),
+                 nil,
+                 nil,
+                 DateTime.to_unix(~U[2001-04-05 06:08:58Z], :millisecond)
+               ]
+             ]
+           }
+  end
+
   test "available packet counters drive animation without claiming a complete packet total" do
     link = relation("partial", "edge")
     request = WorldFlow.request([link], @now, @settings)

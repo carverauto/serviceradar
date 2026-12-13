@@ -98,7 +98,10 @@ defmodule ServiceRadarWebNGWeb.TopologyTileController do
          {:ok, content} <- WorldOverlay.fetch_scene(params, revision),
          {:ok, _scope} <- current_authority(conn) do
       digest = :sha256 |> :crypto.hash(content.json) |> Base.encode16(case: :lower)
-      json_payload(conn, content, content.json, "traffic:" <> digest)
+
+      conn
+      |> put_resp_header("x-sr-topology-server-time", Integer.to_string(System.system_time(:millisecond)))
+      |> json_payload(content, content.json, "traffic:" <> digest)
     else
       {:error, reason} -> error(conn, reason)
     end

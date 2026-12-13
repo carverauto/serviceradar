@@ -224,7 +224,10 @@ defmodule ServiceRadarWebNG.Topology.WorldTileTest do
       settings = %{window_seconds: 900, freshness_seconds: 120, timeout_ms: 5_000}
       assert WorldFlow.request(receipt.page.relations, ~U[2001-04-05 06:07:08Z], settings).pairs == []
       assert {:ok, %{json: body}} = WorldOverlay.fetch_scene(params, revision, overlay)
-      assert %{"rates" => [[nil, nil, nil, nil]], "revision" => ^revision} = Jason.decode!(body)
+
+      assert %{"rates" => [[nil, nil, nil, nil]], "fresh_until" => [[nil, nil, nil, nil]], "revision" => ^revision} =
+               Jason.decode!(body)
+
       refute body =~ "interface"
       refute body =~ "invented-juniper"
       assert {:ok, %{json: ^body}} = WorldOverlay.fetch_scene(params, revision, overlay)

@@ -10,8 +10,11 @@ import {godViewLayoutClusterMethods} from "./layout_cluster_methods"
 import {godViewLifecycleStreamDecodeMethods} from "./lifecycle_stream_decode_methods"
 import {godViewRenderingGraphDataMethods, hasManagedTopologySceneRoutes} from "./rendering_graph_data_methods"
 import {godViewRenderingSelectionMethods} from "./rendering_selection_methods"
+import {godViewRenderingStyleEdgeParticleMethods} from "./rendering_style_edge_particle_methods"
+import {godViewRenderingStyleEdgeTelemetryMethods} from "./rendering_style_edge_telemetry_methods"
 import {godViewRenderingStyleEdgeTopologyMethods} from "./rendering_style_edge_topology_methods"
 import {godViewRenderingTooltipMethods} from "./rendering_tooltip_methods"
+import {topologyRelationId} from "./topology_relation_identity"
 import {snapshotIpcBytes} from "./fixtures/snapshot_ipc"
 import {prepareTopologyOverviewInput} from "./topology_overview_projection"
 import {prepareTopologySceneInput} from "./topology_scene_graph"
@@ -1414,7 +1417,7 @@ describe("bounded observation inspection", () => {
       nodes: [{id: "host"}, {id: "guest"}, {id: "relay"}],
       edges: [
         {source: 2, target: 1, topologyClass: "inferred", details: {id: "observation"}},
-        {source: 1, target: 0, topologyClass: "hosted", details: {id: "hosting"}},
+        {source: 1, target: 0, topologyClass: "hosted", telemetryEligible: false, details: {id: "hosting"}},
         {source: 2, target: 0, topologyClass: "backbone", details: {id: "old", stale: true}},
       ],
     }))
@@ -1430,11 +1433,38 @@ describe("bounded observation inspection", () => {
     }
     const render = () => ctx.buildTopologySceneEdgeData(scene, edge => edge.topologyClass)
     expect(render().map(e => [e.flowPpsAb, e.flowPpsBa, e.flowBpsAb, e.flowBpsBa])).toEqual([
-      [0, 0, 0, 0], [0, 2, 184, 40], [0, 0, 0, 0],
+      [0, 0, 0, 0], [null, 2, 184, 40], [0, 0, 0, 0],
     ])
     ctx.state.sceneTraffic = null
-    expect(render().map(e => e.flowBps)).toEqual([0, 0, 0])
+    expect(render().map(e => e.flowBps)).toEqual([0, null, 0])
     expect(decoded.columns.parsedDetailCounts()).toEqual({nodes: 0, edges: 0})
+  })
+
+  it.each([
+    // [rows for a->b and b->a], grouped [ppsAb, ppsBa, bpsAb, bpsBa], total pps, animated, tooltip pps
+    ["unknown", [[null, null, null, null], [null, null, null, null]], [null, null, null, null], null, false, null],
+    ["measured zero", [[0, null, null, null], [null, null, null, null]], [0, null, null, null], 0, false, "0 pps"],
+    ["octets without packets", [[null, null, 100, null], [null, null, null, 0]], [null, null, 800, null], null, true, null],
+    ["packets from each member", [[3, null, null, null], [4, 0, null, 2]], [3, 4, 16, null], 7, true, "7 pps"],
+  ])("keeps %s distinct through grouping, animation and the tooltip", (_name, sceneTraffic, rates, total, animated, pps) => {
+    const ctx = baseContext({state: {sceneTraffic}, overrides: {
+      formatPps: godViewRenderingStyleEdgeTelemetryMethods.formatPps,
+      escapeHtml: String,
+    }})
+    const edge = (sceneRow, source, target) => ({id: `oak-${sceneRow}`, sceneRow, source, target, topologyClass: "backbone",
+      telemetryEligible: false, flowPps: 0, flowPpsAb: 0, flowPpsBa: 0, flowBps: 0, flowBpsAb: 0, flowBpsBa: 0,
+      details: {id: `oak-${sceneRow}`}})
+    const edges = [edge(0, 0, 1), edge(1, 1, 0)]
+    const nodes = [{id: "a"}, {id: "b"}]
+    const [grouped] = ctx.buildTopologySceneEdgeData({nodes, edges, _topologyScene: {routes: [{
+      id: "shared", relationIds: edges.map(item => topologyRelationId(item, nodes)), sourceId: "a", targetId: "b",
+      points: [{x: 0, y: 0}, {x: 42, y: 0}],
+    }]}}, item => item.topologyClass)
+    expect([grouped.flowPpsAb, grouped.flowPpsBa, grouped.flowBpsAb, grouped.flowBpsBa]).toEqual(rates)
+    expect(grouped.flowPps).toBe(total)
+    expect(godViewRenderingStyleEdgeParticleMethods.buildPacketFlowEdges.call({}, [grouped]).length > 0).toBe(animated)
+    const {html} = godViewRenderingTooltipMethods.getNodeTooltip.call(ctx, {object: grouped, layer: {id: "god-view-edges-mantle"}})
+    expect(html.match(/[\d.]+ pps/)?.[0] ?? null).toBe(pps)
   })
 
   it("shows a shared stored time only for the inspected bounded route", () => {
