@@ -128,6 +128,7 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
           required_partition: queued.partition_id,
           required_capability: nil,
           required_gateway_node: nil,
+          required_control_session_pid: nil,
           context: queued.context || %{},
           ash_opts: opts
         })
@@ -167,6 +168,7 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
           required_partition: required_partition,
           required_capability: required_capability,
           required_gateway_node: required_gateway_node,
+          required_control_session_pid: Keyword.get(opts, :required_control_session_pid),
           source: source,
           context: context
         })
@@ -223,6 +225,7 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
         required_partition: dispatch.required_partition,
         required_capability: dispatch.required_capability,
         required_gateway_node: dispatch.required_gateway_node,
+        required_control_session_pid: dispatch.required_control_session_pid,
         context: context,
         ash_opts: ash_opts
       })
@@ -308,11 +311,7 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
     dispatch_partition =
       command_partition(command) || normalize_optional_string(ctx.required_partition)
 
-    case lookup_control_session(
-           ctx.agent_id,
-           ctx.required_gateway_node,
-           dispatch_partition
-         ) do
+    case lookup_dispatch_session(ctx, dispatch_partition) do
       {:ok, pid, metadata} ->
         dispatch_to_session(
           command,
@@ -329,6 +328,21 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
       {:error, reason} ->
         _ = mark_failed(command, reason, ctx.ash_opts)
         {:error, reason}
+    end
+  end
+
+  defp lookup_dispatch_session(%{required_control_session_pid: nil} = ctx, partition_id) do
+    lookup_control_session(ctx.agent_id, ctx.required_gateway_node, partition_id)
+  end
+
+  defp lookup_dispatch_session(%{agent_id: agent_id} = ctx, partition_id) do
+    partition_id
+    |> lookup_control_session_entries(agent_id)
+    |> Enum.filter(fn {pid, _metadata} -> pid == ctx.required_control_session_pid end)
+    |> pick_control_session(partition_id, agent_id, ctx.required_gateway_node)
+    |> case do
+      {:ok, _pid, _metadata} = found -> found
+      {:error, _} -> {:error, :control_session_changed}
     end
   end
 
@@ -1200,48 +1214,57 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
   def push_config(partition_id, agent_id)
 
   def push_config(partition_id, agent_id) when is_binary(partition_id) and is_binary(agent_id) do
-    push_config_for_session(partition_id, agent_id, nil)
-  end
-
-  def push_config(_partition_id, _agent_id), do: {:error, :invalid_edge_principal}
-
-  @doc "Refresh the named collector through its authenticated, version-aware config channel."
-  def push_mapper_config(partition_id, agent_id, selection) do
-    push_config_for_session(partition_id, agent_id, selection)
-  end
-
-  defp push_config_for_session(partition_id, agent_id, selection) do
     with {:ok, pid, metadata} <- lookup_control_session(agent_id, nil, partition_id) do
       # Only re-deliver when the config VERSION actually changed. A dependency
       # write (e.g. a credential-broker grant re-mint that rewrites the assignment
       # row but is stripped from the version hash) must not restart the agent's
       # running plugins — an inventory run longer than the write cadence could
       # never finish. Reuse the same version-aware path the poll uses.
-      case AgentConfigGenerator.get_config_if_changed(
-             agent_id,
-             partition_from_metadata(metadata),
-             agent_known_config_version(agent_id),
-             selection
-           ) do
-        :not_modified ->
-          :ok
-
-        {:ok, config} ->
-          response = AgentConfigGenerator.to_proto_response(config)
-
-          case call_control_session(agent_id, pid, {:push_config, response}, metadata) do
-            :ok -> :ok
-            {:error, reason} -> {:error, reason}
-            other -> {:error, other}
-          end
-
-        {:error, reason} ->
-          {:error, reason}
-      end
+      deliver_config(agent_id, pid, metadata, agent_known_config_version(agent_id), nil)
     end
   rescue
     error ->
       {:error, {:database_error, error}}
+  end
+
+  def push_config(_partition_id, _agent_id), do: {:error, :invalid_edge_principal}
+
+  @doc """
+  Sends the configuration for one mapper run to the given online session.
+
+  It does not consult the acknowledged version: that record can predate a later
+  delivery, so it does not show what the collector runs now. The session skips a
+  version it has just sent, and the agent does not reapply its current version.
+  """
+  def push_mapper_config(%{agent_id: agent_id, pid: pid, metadata: metadata}, selection) do
+    deliver_config(agent_id, pid, metadata, "", selection)
+  rescue
+    error ->
+      {:error, {:database_error, error}}
+  end
+
+  defp deliver_config(agent_id, pid, metadata, known_version, selection) do
+    case AgentConfigGenerator.get_config_if_changed(
+           agent_id,
+           partition_from_metadata(metadata),
+           known_version,
+           selection
+         ) do
+      :not_modified ->
+        :ok
+
+      {:ok, config} ->
+        response = AgentConfigGenerator.to_proto_response(config)
+
+        case call_control_session(agent_id, pid, {:push_config, response}, metadata) do
+          :ok -> :ok
+          {:error, reason} -> {:error, reason}
+          other -> {:error, other}
+        end
+
+      {:error, reason} ->
+        {:error, reason}
+    end
   end
 
   @doc """

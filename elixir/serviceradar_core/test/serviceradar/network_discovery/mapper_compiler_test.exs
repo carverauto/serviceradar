@@ -719,7 +719,14 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
       api_key: "example-legacy"
     })
 
-    assert %{"by-ip" => "example-central"} = keys.(agent)
+    create.(MapperUnifiController, %{
+      mapper_job_id: job.id,
+      name: "by-mapped-ip",
+      base_url: "https://[::ffff:192.0.2.121]",
+      api_key: "example-legacy"
+    })
+
+    assert %{"by-ip" => "example-central", "by-mapped-ip" => "example-legacy"} = keys.(agent)
 
     with_hidden_table("device_alias_states", fn ->
       assert {:error, _} = MapperCompiler.compile(partition, agent, actor: actor)
@@ -1771,7 +1778,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
     suffix = Ash.UUID.generate()
     partition = "example-#{suffix}"
     v4 = seed_device(partition, "192.0.2.41", actor)
-    v6 = seed_device(partition, "2001:0db8:0003:0000:0000:0000:0000:0004", actor)
+    v6 = seed_device(partition, "2001:0db8:3::4", actor)
 
     {:ok, secret} =
       create_mapper_secret("snmp", "Example override #{suffix}", "example-selected", actor)
@@ -1785,7 +1792,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
       )
     end
 
-    manual = ["::ffff:192.0.2.41", "2001:db8:3::4"]
+    manual = ["::ffff:c000:0229", "2001:db8:3::4"]
     job = mapper_job_fixture("Spelling #{suffix}", partition, :snmp, nil, manual, actor)
 
     overrides = fn opts ->
@@ -1861,8 +1868,15 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
     v4 = seed_device(partition, "192.0.2.91", actor)
     v6 = seed_device(partition, "2001:db8:7::9", actor)
     other = seed_device(partition, "192.0.2.92", actor)
-    seed_device(partition, "::ffff:192.0.2.91", actor)
-    confirm_ip_alias(other, "2001:0db8:0007:0000:0000:0000:0000:0009", actor)
+    seed_device(partition, "::ffff:c000:025b", actor)
+    confirm_ip_alias(other, "2001:0db8:7::9", actor)
+    malformed = seed_device(partition, nil, actor)
+
+    assert %{num_rows: 1} =
+             Repo.query!("UPDATE platform.ocsf_devices SET ip = $1 WHERE uid = $2", [
+               "192.0.2.92:161",
+               malformed.uid
+             ])
 
     rows = Enum.map([v4, v6, other], &%{uid: &1.uid})
     Process.put({SelectionRunner, nil}, {:ok, %{rows: rows}})
@@ -1875,6 +1889,104 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
 
     assert result.seeds == [other.ip]
     assert result.skipped == %{ambiguous_ip: 2}
+  end
+
+  @tag :integration
+  @tag :mapper_seeds
+  test "an API-only run adds no SNMP credentials for its selected devices" do
+    actor = SystemActor.system(:test)
+    suffix = Ash.UUID.generate()
+    partition = "example-#{suffix}"
+    device = seed_device(partition, "192.0.2.61", actor)
+
+    {:ok, secret} =
+      create_mapper_secret("snmp", "Example override #{suffix}", "example-selected", actor)
+
+    Ash.create!(
+      DeviceSNMPCredential,
+      %{device_id: device.uid, version: :v2c, credential_secret_id: secret.id},
+      action: :create,
+      actor: actor
+    )
+
+    snmp = mapper_job_fixture("SNMP #{suffix}", partition, :snmp, nil, ["192.0.2.62"], actor)
+    api = mapper_job_fixture("API #{suffix}", partition, :api, nil, [], actor)
+    Process.put({SelectionRunner, nil}, {:ok, %{rows: [%{uid: device.uid}]}})
+
+    targets = fn mode ->
+      job =
+        Ash.update!(api, %{discovery_mode: mode, options: %{"seed_query" => "in:devices"}},
+          action: :update,
+          actor: actor
+        )
+
+      assert {:ok, %{seeds: ["192.0.2.61"]} = selection} =
+               MapperTargets.for_job(job, actor: actor, runner: SelectionRunner)
+
+      assert {:ok, config} =
+               MapperCompiler.compile(partition, "collector-#{suffix}",
+                 actor: actor,
+                 mapper_selection: selection
+               )
+
+      Map.keys(compiled_job(config, snmp.name)["credentials"]["target_specific"])
+    end
+
+    assert targets.(:api) == []
+    assert targets.(:snmp_api) == ["192.0.2.61"]
+  end
+
+  @tag :integration
+  @tag :mapper_seeds
+  test "rewriting unchanged rows does not reorder the compiled configuration" do
+    actor = SystemActor.system(:test)
+    suffix = Ash.UUID.generate()
+    partition = "example-#{suffix}"
+    seeds = ["192.0.2.33", "192.0.2.31", "192.0.2.32"]
+
+    controllers = [
+      {MapperUnifiController, %{api_key: "example-key"}},
+      {MapperMikrotikController, %{username: "example-reader", password: "example-password"}}
+    ]
+
+    job_ids =
+      for n <- 1..3 do
+        job = mapper_job_fixture("Order #{n} #{suffix}", partition, :api, nil, seeds, actor)
+
+        for {resource, login} <- controllers, name <- ["b-#{n}", "a-#{n}", "c-#{n}"] do
+          attrs = %{mapper_job_id: job.id, name: name, base_url: "https://#{name}.example.com"}
+          Ash.create!(resource, Map.merge(attrs, login), action: :create, actor: actor)
+        end
+
+        Ecto.UUID.dump!(job.id)
+      end
+
+    compile = fn ->
+      {:ok, config} = MapperCompiler.compile(partition, "collector-#{suffix}", actor: actor)
+      config
+    end
+
+    before = compile.()
+    assert hd(before["scheduled_jobs"])["seeds"] == seeds
+
+    # A rewritten row moves to the end of an unsorted read.
+    for {table, key} <- [
+          {"mapper_jobs", "id"},
+          {"mapper_job_seeds", "mapper_job_id"},
+          {"mapper_unifi_controllers", "mapper_job_id"},
+          {"mapper_mikrotik_controllers", "mapper_job_id"}
+        ] do
+      assert %{num_rows: 1} =
+               Repo.query!(
+                 """
+                 UPDATE platform.#{table} SET updated_at = updated_at
+                 WHERE id = (SELECT id FROM platform.#{table} WHERE #{key} = ANY($1) LIMIT 1)
+                 """,
+                 [job_ids]
+               )
+    end
+
+    assert compile.() == before
   end
 
   defp add_seed(job, seed, actor) do

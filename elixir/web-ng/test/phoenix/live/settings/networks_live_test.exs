@@ -1266,6 +1266,18 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLiveTest do
   end
 
   @tag :mapper_seeds
+  test "enabling a job without targets explains the problem and leaves it paused", %{conn: conn, scope: scope} do
+    attrs = %{name: "Example paused #{Ash.UUID.generate()}", enabled: false}
+    {:ok, job} = Ash.create(MapperJob, attrs, action: :create, scope: scope)
+    {:ok, list, _} = live(conn, ~p"/settings/networks/discovery")
+
+    html = render_click(list, "toggle_mapper_job", %{"id" => job.id})
+    assert html =~ "Add a manual IP address or network"
+    refute html =~ "Ash.Error"
+    refute Ash.get!(MapperJob, job.id, scope: scope).enabled
+  end
+
+  @tag :mapper_seeds
   test "a new query-only job saves without materializing or starting a scan", %{conn: conn, scope: scope} do
     name = "Example selector #{Ash.UUID.generate()}"
     {:ok, edit, _} = live(conn, ~p"/settings/networks/discovery/new")

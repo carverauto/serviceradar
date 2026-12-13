@@ -8,7 +8,9 @@ options, remove the key for blank input and strip it before the options
 reach an agent. Reject a selector with more than one entity. Use intervals that
 both core and the collector can parse. Refuse to clear the selector of an
 enabled job that has no manual IP address or network, because the collector
-rejects its whole configuration when an enabled job has no seeds. Reconcile
+rejects its whole configuration when an enabled job has no seeds. Apply the
+same check and the interval check when a paused job without a selector is
+enabled again. Show only validation messages when a save fails. Reconcile
 manual seeds by value so that an unchanged entry keeps its row. Never replace the operator's list with the results of a
 preview or a run. Validate the editor submission before changing existing
 seeds or controller bindings.
@@ -56,10 +58,17 @@ mapper profile, mode, credential rules and fallback, and recursion controls.
 The command carries addresses only in its seed list. Configuration still
 owns per-target credentials. Check compiled credentials for the selected
 addresses, including device overrides. Key them by the collector's spelling of
-the address, and treat equivalent spellings as one address when checking
-ownership. Before the configuration is refreshed, recheck the job, its
+the address. Compare stored addresses by value when checking ownership of a
+selected address, and exclude an address held by more than one device.
+Controller bindings keep their exact text lookup. An API-only run adds no SNMP
+credentials for its selected devices. Before the configuration is refreshed, recheck the job, its
 selector, its interval and its manual seeds. Sweep promotion already supplies
 an explicit override and must continue to run only its promoted addresses.
+
+Push the resolved configuration to one authenticated control session and send
+the command to that same session. Refuse the run if the session changed. Do not
+skip the push because of a stored acknowledgement, which can predate a later
+delivery. The session drops a version it has just sent.
 
 ### Refresh target credentials without restarting schedules
 
@@ -71,7 +80,8 @@ refresh and its command. When only per-target credentials differ, the existing
 collector adopts the new job definitions in place. Timers keep their deadlines
 and nothing starts early. Each run builds its parameters from the current
 definitions, and queued or running work keeps the parameters it started with.
-Any other difference still restarts the engine. An agent without this refresh
+Compile jobs, manual seeds and controllers in a stable order so that row order
+is never a difference. Any other difference still restarts the engine. An agent without this refresh
 restarts its mapper engine when the credentials change.
 
 ### Handle an empty result separately from a failed query
@@ -80,5 +90,7 @@ An empty, successful selection still runs any manual seeds. With no seeds,
 report no matches and send no command. The existing agent treats an empty
 override as a request for the configured seeds. On query, page, lookup or
 dispatch failure, surface an actionable error for the job, do not start
-a partial run and do not reuse an earlier result. A dispatch acknowledgement
+a partial run and do not reuse an earlier result. Do not record a run time for
+a run that was not dispatched, because sweep promotion measures its cooldown
+from it. A dispatch acknowledgement
 does not prove discovery succeeded. Preserve terminal result handling.

@@ -143,6 +143,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperJobRunNowTest do
     assert failed.last_run_status == :error
     assert failed.last_run_error =~ "No eligible seed targets"
     assert is_nil(failed.last_run_interface_count)
+    assert is_nil(failed.last_run_at)
     assert {:snooze, 90} = MapperScheduleWorker.perform(due)
 
     changed = Ash.update!(job, %{interval: "30m"}, action: :update, actor: actor)

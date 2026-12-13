@@ -76,9 +76,10 @@ defmodule ServiceRadar.NetworkDiscovery.MapperScheduleWorker do
     end
   end
 
+  # No run started, so last_run_at stays put. Sweep promotion measures its
+  # cooldown from that time.
   defp record_error(job, actor, message) do
     attrs = %{
-      last_run_at: DateTime.utc_now(:second),
       last_run_status: :error,
       last_run_error: message,
       last_run_interface_count: nil

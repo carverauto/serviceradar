@@ -63,6 +63,8 @@ defmodule ServiceRadar.Identity.DeviceLookup do
     a device, so it resolves on confirmed aliases and primary IPs only.
   """
 
+  import Ash.Expr
+
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Identity.AliasPolicy
   alias ServiceRadar.Identity.DeviceAliasState
@@ -281,45 +283,100 @@ defmodule ServiceRadar.Identity.DeviceLookup do
   def batch_live_holders([], _partition, _actor), do: {:ok, %{}}
 
   def batch_live_holders(ips, partition, actor) do
-    batch_holders(ips, partition, actor, &select_holder/1)
-  end
-
-  @doc """
-  Exclude addresses claimed by more than one live inventory device, even across
-  aliases and equivalent spellings of the address.
-  """
-  def batch_unambiguous_holders([], _partition, _actor), do: {:ok, %{}}
-
-  def batch_unambiguous_holders(ips, partition, actor) do
-    batch_holders(ips, partition, actor, fn candidates ->
-      case Enum.uniq_by(candidates, & &1.record.canonical_device_id) do
-        [holder] -> holder
-        _ -> nil
-      end
-    end)
-  end
-
-  defp batch_holders(ips, partition, actor, choose) do
-    spellings = Map.new(ips, &{&1, ip_spellings(&1)})
-    stored = spellings |> Map.values() |> List.flatten() |> Enum.uniq()
+    ips = Enum.uniq(ips)
     partition = lookup_partition(partition: partition)
 
-    with {:ok, aliases} <- read_alias_candidates(stored, actor, false, false, partition),
-         {:ok, primaries} <- read_primary_candidates(stored, actor, false, partition) do
+    with {:ok, aliases} <- read_alias_candidates(ips, actor, false, false, partition),
+         {:ok, primaries} <- read_primary_candidates(ips, actor, false, partition) do
       holders =
-        for {ip, texts} <- spellings,
-            candidates =
-              Enum.flat_map(
-                texts,
-                &(Map.get(aliases, &1, []) ++ List.wrap(Map.get(primaries, &1)))
-              ),
+        for ip <- ips,
+            candidates = Map.get(aliases, ip, []) ++ List.wrap(Map.get(primaries, ip)),
             live = Enum.filter(candidates, &(&1.live? and &1.record.partition == partition)),
-            %{record: record} <- [choose.(live)],
+            %{record: record} <- [select_holder(live)],
             into: %{},
             do: {ip, record.canonical_device_id}
 
       {:ok, holders}
     end
+  end
+
+  @doc """
+  Resolve each address to the only live device that holds it, as a primary IP or
+  a confirmed alias. Addresses are compared by value rather than by stored text.
+  An address held by several devices, and stored text that is not an IP address,
+  has no holder.
+  """
+  @spec batch_unambiguous_holders([String.t()], String.t(), map()) ::
+          {:ok, %{String.t() => String.t()}} | {:error, term()}
+  def batch_unambiguous_holders(ips, partition, actor) do
+    requested = for ip <- ips, address = canonical_ip(ip), into: %{}, do: {ip, address}
+    partition = lookup_partition(partition: partition)
+
+    with {:ok, held} <-
+           requested |> Map.values() |> Enum.uniq() |> read_address_holders(partition, actor) do
+      holders =
+        for {ip, address} <- requested,
+            [uid] <- [Map.get(held, address, [])],
+            into: %{},
+            do: {ip, uid}
+
+      {:ok, holders}
+    end
+  end
+
+  defp read_address_holders([], _partition, _actor), do: {:ok, %{}}
+
+  defp read_address_holders(addresses, partition, actor) do
+    primaries =
+      Device
+      |> Ash.Query.for_read(:read, %{include_deleted: false})
+      |> Ash.Query.filter(partition == ^partition)
+      |> filter_address(:ip, addresses)
+
+    aliases =
+      DeviceAliasState
+      |> Ash.Query.filter(alias_type == :ip and state in [:confirmed, :updated])
+      |> Ash.Query.filter(partition == ^partition)
+      |> filter_address(:alias_value, addresses)
+
+    with {:ok, devices} <- read_stream_with_actor(primaries, actor),
+         {:ok, aliases} <- read_with_actor(aliases, actor),
+         {:ok, aliased} <- load_alias_devices(aliases, actor, false) do
+      held =
+        Enum.map(devices, &{&1.ip, &1}) ++
+          Enum.map(aliases, &{&1.alias_value, aliased[&1.device_id]})
+
+      holders =
+        for {text, %Device{partition: ^partition} = device} <- held,
+            live_canonical_candidate?(device),
+            uniq: true,
+            do: {canonical_ip(text), device.uid}
+
+      {:ok, Enum.group_by(holders, &elem(&1, 0), &elem(&1, 1))}
+    end
+  end
+
+  # The columns hold text. Canonical IPv4 has one spelling, so only text with a
+  # colon needs parsing to find IPv6 and IPv4-mapped equivalents. The subselects
+  # let PostgreSQL hash a full page of addresses instead of comparing each row
+  # with every one.
+  defp filter_address(query, field, addresses) do
+    {v6, v4} = Enum.split_with(addresses, &String.contains?(&1, ":"))
+    texts = Enum.join(v4, ",")
+    parsed = Enum.join(v6 ++ Enum.map(v4, &("::ffff:" <> &1)), ",")
+
+    Ash.Query.filter(
+      query,
+      fragment(
+        "CASE WHEN ? NOT LIKE '%:%' THEN ? IN (SELECT unnest(string_to_array((?::text), ','))) WHEN pg_input_is_valid(?, 'inet') THEN (?)::inet IN (SELECT unnest(string_to_array((?::text), ','))::inet) ELSE false END",
+        ^ref(field),
+        ^ref(field),
+        ^texts,
+        ^ref(field),
+        ^ref(field),
+        ^parsed
+      )
+    )
   end
 
   @doc """
@@ -331,32 +388,6 @@ defmodule ServiceRadar.Identity.DeviceLookup do
     case parse_ip(text) do
       {:ok, address} -> ip_text(address)
       :error -> nil
-    end
-  end
-
-  # The address columns are text, so equivalent literals are separate values.
-  # These are the spellings that sources commonly report for one address.
-  defp ip_spellings(text) do
-    case parse_ip(text) do
-      {:ok, {_, _, _, _} = address} ->
-        canonical = ip_text(address)
-        Enum.uniq([text, canonical, "::ffff:" <> canonical])
-
-      {:ok, address} ->
-        groups =
-          for part <- Tuple.to_list(address),
-              do: part |> Integer.to_string(16) |> String.downcase()
-
-        forms = [
-          ip_text(address),
-          Enum.join(groups, ":"),
-          Enum.map_join(groups, ":", &String.pad_leading(&1, 4, "0"))
-        ]
-
-        Enum.uniq([text | forms] ++ Enum.map(forms, &String.upcase/1))
-
-      :error ->
-        [text]
     end
   end
 

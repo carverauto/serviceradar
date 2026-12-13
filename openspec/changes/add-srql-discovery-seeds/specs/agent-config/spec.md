@@ -20,6 +20,15 @@ Core SHALL schedule query-driven mapper jobs once per interval and deliver the r
 - **THEN** an enabled query job retains a single recurring schedule
 - **AND** a later run evaluates the current query again
 
+#### Scenario: Collector session changes during dispatch
+- **WHEN** the control session that received the resolved configuration is replaced before the command is sent
+- **THEN** the command is refused and no other session receives it
+
+#### Scenario: Run that was not dispatched
+- **WHEN** a scheduled run ends without sending a command
+- **THEN** the job shows the error and its last run time stays unchanged
+- **AND** the sweep promotion cooldown is not extended
+
 ### Requirement: In-place target credential refresh
 The collector SHALL apply a mapper configuration that differs only in per-target credentials without restarting schedules or affecting work in progress.
 
@@ -29,6 +38,10 @@ The collector SHALL apply a mapper configuration that differs only in per-target
 - **THEN** the manual job neither starts early nor loses its next deadline
 - **AND** later timed and command runs use the new credentials
 - **AND** queued and running work keeps the credentials it started with
+
+#### Scenario: Stored rows are read in another order
+- **WHEN** the same jobs, seeds and controllers are compiled again after their rows were rewritten
+- **THEN** the compiled configuration is identical
 
 #### Scenario: Another setting changes
 - **WHEN** a configuration changes any other mapper setting

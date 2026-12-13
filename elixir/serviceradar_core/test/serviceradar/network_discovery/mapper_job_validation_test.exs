@@ -6,6 +6,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperJobValidationTest do
   alias ServiceRadar.Credentials.NetworkCredentialSecret
   alias ServiceRadar.Infrastructure.Agent
   alias ServiceRadar.NetworkDiscovery.MapperJob
+  alias ServiceRadar.NetworkDiscovery.MapperSeed
   alias ServiceRadar.NetworkDiscovery.MapperTargets
 
   @tag :integration
@@ -212,6 +213,44 @@ defmodule ServiceRadar.NetworkDiscovery.MapperJobValidationTest do
 
     assert cleared.options == %{"recursive" => "true"}
     refute MapperTargets.dynamic?(cleared)
+  end
+
+  @tag :integration
+  @tag :mapper_seeds
+  test "a paused job whose query was cleared needs a usable list and interval to run again" do
+    actor = SystemActor.system(:test)
+
+    attrs = %{
+      name: "Paused #{Ash.UUID.generate()}",
+      interval: "15m",
+      options: %{"seed_query" => "in:devices"}
+    }
+
+    update = fn job, changes -> Ash.update(job, changes, action: :update, actor: actor) end
+
+    rejected_field = fn job, changes ->
+      assert {:error, %Invalid{errors: errors}} = update.(job, changes)
+      Enum.map(errors, & &1.field)
+    end
+
+    add_seed = fn job, seed ->
+      Ash.create!(MapperSeed, %{mapper_job_id: job.id, seed: seed}, action: :create, actor: actor)
+    end
+
+    job = Ash.create!(MapperJob, attrs, action: :create, actor: actor)
+    {:ok, job} = update.(job, %{enabled: false})
+    {:ok, job} = update.(job, %{options: %{}})
+    assert rejected_field.(job, %{enabled: true}) == [:options]
+
+    add_seed.(job, "edge.example.org")
+    assert rejected_field.(job, %{enabled: true}) == [:options]
+
+    add_seed.(job, "192.0.2.64/28")
+    {:ok, job} = update.(job, %{interval: "1d"})
+    assert rejected_field.(job, %{enabled: true}) == [:interval]
+
+    assert {:ok, %{enabled: true} = running} = update.(job, %{enabled: true, interval: "1.5h"})
+    assert {:ok, _} = update.(running, %{description: "Example note"})
   end
 
   @tag :mapper_seeds

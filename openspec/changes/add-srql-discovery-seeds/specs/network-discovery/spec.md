@@ -18,6 +18,10 @@ The system SHALL let an authorized operator save manual seeds, one SRQL target q
 - **WHEN** an operator removes the query from an enabled job that has no manual IP address or network
 - **THEN** the write is rejected and the saved job and seed rows stay unchanged
 
+#### Scenario: Enable a paused job without a query
+- **WHEN** an operator enables a disabled job that has no query and no manual IP address or network, or has an interval the collector cannot parse
+- **THEN** the write is rejected with an explanation and the job stays disabled
+
 #### Scenario: Unchanged manual entries
 - **WHEN** an operator without permission to delete seeds edits the query and keeps the manual list
 - **THEN** the edit succeeds and the existing seed rows are retained
@@ -69,6 +73,10 @@ The system SHALL apply the existing mapper assignment, credentials, discovery ty
 - **THEN** the same per-device credential precedence applies as with an explicit seed
 - **AND** an equivalent spelling of the device address in the manual list does not change that precedence
 - **AND** no query preview or run command exposes credential material
+
+#### Scenario: API-only run
+- **WHEN** a query selects devices for a job that does not use SNMP
+- **THEN** the run adds no SNMP credentials for those devices to the collector
 
 #### Scenario: Explicit sweep promotion
 - **WHEN** a sweep promotes specific addresses into a job that also has a query

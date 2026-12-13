@@ -5,7 +5,7 @@ defmodule ServiceRadar.NetworkDiscovery.Changes.NormalizeSeedQuery do
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.NetworkDiscovery.MapperTargets
 
-  @missing_seeds "Add a manual IP address or network, or disable the job, before removing its SRQL query."
+  @missing_seeds "Add a manual IP address or network, or keep the job disabled, before using it without an SRQL query."
 
   @impl true
   def change(changeset, _opts, _context) do
@@ -28,10 +28,10 @@ defmodule ServiceRadar.NetworkDiscovery.Changes.NormalizeSeedQuery do
     end
   end
 
-  # Removing the query hands the job back to the collector, which rejects its
-  # whole configuration when an enabled job has no seeds or a bad interval.
+  # The collector rejects its whole configuration when an enabled job has no
+  # seeds or a bad interval. Check a job when its local timer takes over.
   defp check_local_schedule(changeset, interval) do
-    if MapperTargets.dynamic?(changeset.data) and Ash.Changeset.get_attribute(changeset, :enabled) do
+    if starts_local_schedule?(changeset) do
       changeset
       |> check_interval(interval)
       |> Ash.Changeset.before_action(&require_manual_seed/1)
@@ -39,6 +39,13 @@ defmodule ServiceRadar.NetworkDiscovery.Changes.NormalizeSeedQuery do
       changeset
     end
   end
+
+  defp starts_local_schedule?(%{action_type: :update, data: job} = changeset) do
+    Ash.Changeset.get_attribute(changeset, :enabled) and
+      (not job.enabled or MapperTargets.dynamic?(job))
+  end
+
+  defp starts_local_schedule?(_changeset), do: false
 
   defp require_manual_seed(changeset) do
     actor = SystemActor.system(:mapper_seed_validation)

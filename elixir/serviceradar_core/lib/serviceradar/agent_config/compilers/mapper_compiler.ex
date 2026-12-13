@@ -103,6 +103,8 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
       {:error, {:compilation_error, e}}
   end
 
+  # Rows come back in no particular order, and the collector restarts its timers
+  # when a list in its configuration changes order.
   defp load_jobs(partition, agent_id, actor) do
     MapperJob
     |> Ash.Query.for_read(:for_agent_partition, %{agent_id: agent_id, partition: partition},
@@ -110,6 +112,14 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
     )
     |> Ash.Query.load([:seeds, :unifi_controllers, :mikrotik_controllers])
     |> Ash.read!()
+    |> Enum.sort_by(& &1.id)
+    |> Enum.map(fn job ->
+      %{
+        job
+        | unifi_controllers: Enum.sort_by(job.unifi_controllers, & &1.id),
+          mikrotik_controllers: Enum.sort_by(job.mikrotik_controllers, & &1.id)
+      }
+    end)
   end
 
   defp load_mikrotik_controllers(jobs, actor) do
@@ -350,7 +360,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
   defp compile_job(job, credentials, proxmox_candidate_probe?) do
     mikrotik_controllers = job.mikrotik_controllers || []
     dynamic? = MapperTargets.dynamic?(job)
-    seeds = if dynamic?, do: [], else: job.seeds || []
+    seeds = if dynamic?, do: [], else: MapperTargets.manual_seeds(job)
     unifi_controllers = job.unifi_controllers || []
 
     mikrotik_api_names =
@@ -378,7 +388,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
       "name" => job.name,
       "interval" => job.interval,
       "enabled" => job.enabled and not dynamic?,
-      "seeds" => Enum.map(seeds, & &1.seed),
+      "seeds" => seeds,
       "type" => Atom.to_string(job.discovery_type),
       "discovery_mode" => Atom.to_string(job.discovery_mode),
       "credentials" => credentials,
@@ -500,13 +510,17 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
     end
   end
 
+  defp job_targets(%{discovery_mode: mode} = job, _selection, _actor, _opts)
+       when mode not in [:snmp, :snmp_api],
+       do: %{seeds: MapperTargets.manual_seeds(job), devices: []}
+
   defp job_targets(%{id: id}, %{job: %{id: id}} = selection, _actor, _opts), do: selection
 
   defp job_targets(job, _selection, actor, opts) do
     manual = MapperTargets.manual_seeds(job)
     manual_only = %{seeds: manual, devices: []}
 
-    if MapperTargets.dynamic?(job) and job.discovery_mode in [:snmp, :snmp_api] do
+    if MapperTargets.dynamic?(job) do
       query_opts = opts |> Keyword.take([:runner]) |> Keyword.put(:actor, actor)
 
       case MapperTargets.resolve(MapperTargets.query(job), manual, job.partition, query_opts) do
@@ -546,7 +560,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
     selected_ips = MapSet.new(selected, & &1.ip)
     manual_ips = Enum.reject(ips, &MapSet.member?(selected_ips, collector_ip(&1)))
 
-    with {:ok, holders} <- DeviceLookup.batch_live_holders(manual_ips, partition, actor) do
+    with {:ok, holders} <- manual_holders(manual_ips, partition, actor) do
       held = Enum.map(holders, fn {ip, uid} -> collector_target(%{uid: uid, ip: ip}) end)
       seed_ips = MapSet.new(ips, &collector_ip/1)
 
@@ -563,6 +577,18 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
           resolve_target_credentials(devices, agent_id, partition, actor, bulk_audit)
         end
       )
+    end
+  end
+
+  # A device stored with the operator's spelling keeps the alias precedence.
+  # Any other spelling must lead to exactly one device.
+  defp manual_holders(ips, partition, actor) do
+    with {:ok, exact} <- DeviceLookup.batch_live_holders(ips, partition, actor),
+         {:ok, equivalent} <-
+           ips
+           |> Enum.reject(&Map.has_key?(exact, &1))
+           |> DeviceLookup.batch_unambiguous_holders(partition, actor) do
+      {:ok, Map.merge(equivalent, exact)}
     end
   end
 

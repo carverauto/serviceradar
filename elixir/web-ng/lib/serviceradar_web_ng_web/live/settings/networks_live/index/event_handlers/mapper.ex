@@ -58,7 +58,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.EventHandlers.Mapper 
          |> push_navigate(to: ~p"/settings/networks/discovery")}
 
       {:error, reason} ->
-        {:noreply, put_flash(socket, :error, "Failed to save discovery job: #{format_error(reason)}")}
+        {:noreply, put_flash(socket, :error, "Failed to save discovery job: #{format_mapper_save_error(reason)}")}
     end
   end
 

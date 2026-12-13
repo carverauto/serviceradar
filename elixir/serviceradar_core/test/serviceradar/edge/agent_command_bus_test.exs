@@ -13,8 +13,10 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
   alias ServiceRadar.AgentCommands.StatusHandler
   alias ServiceRadar.Edge.AgentCommand
   alias ServiceRadar.Edge.AgentCommandBus
+  alias ServiceRadar.Edge.AgentGatewaySync
   alias ServiceRadar.Edge.IssuerKey
   alias ServiceRadar.Edge.NetperfPermitSigning
+  alias ServiceRadar.Infrastructure.Agent
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.NetworkDiscovery.MapperJob
   alias ServiceRadar.NetworkDiscovery.MapperScheduleWorker
@@ -262,6 +264,20 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
     suffix = Ash.UUID.generate()
     partition = "example-#{suffix}"
     hostname = "target-#{suffix}.example.com"
+
+    Ash.create!(
+      Agent,
+      %{
+        uid: collector,
+        name: "Example collector",
+        host: "192.0.2.200",
+        port: 50_051,
+        metadata: %{"partition_id" => partition}
+      },
+      action: :register_connected,
+      actor: actor
+    )
+
     query = ~s(in:devices hostname:"#{hostname}")
 
     job =
@@ -312,15 +328,60 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
     refute command.payload_json =~ query
     refute command.payload_json =~ "credentials"
 
+    # The stored acknowledgement may be older than what the collector runs now.
+    :ok =
+      AgentGatewaySync.record_config_ack(collector, %{
+        config_version: response.config_version,
+        acked_at: DateTime.utc_now(),
+        section_statuses: []
+      })
+
     Ash.update!(device, %{hostname: "moved-#{suffix}.example.com"}, action: :update, actor: actor)
     timer = %Oban.Job{args: %{"job_id" => job.id, "interval" => job.interval}}
     assert {:snooze, 420} = MapperScheduleWorker.perform(timer)
+    assert_receive {:push_config, :first, %{not_modified: false}}, 2_000
     assert_receive {:send_command, :first, scheduled, _}, 2_000
     assert Jason.decode!(scheduled.payload_json)["seeds"] == [manual]
     assert Jason.decode!(scheduled.payload_json)["trigger_source"] == "schedule"
     refute_received {:send_command, :second, _, _}
     refute_received {:send_command, :first, _, _}
     assert is_nil(Ash.get!(MapperJob, job.id, actor: actor).last_run_status)
+  end
+
+  @tag :mapper_seeds
+  test "a mapper command is refused when its collector session was replaced", %{
+    agent_id: collector,
+    actor: actor
+  } do
+    partition = "example-#{Ash.UUID.generate()}"
+    metadata = %{partition_id: partition, capabilities: ["mapper"]}
+    {current, _} = start_control_session(collector, self(), metadata)
+
+    job = %{
+      id: Ash.UUID.generate(),
+      name: "Example discovery",
+      partition: partition,
+      agent_id: collector
+    }
+
+    run = fn session ->
+      AgentCommandBus.run_mapper_job(job,
+        seeds: ["192.0.2.45"],
+        required_control_session_pid: session
+      )
+    end
+
+    replaced = spawn(fn -> :ok end)
+    assert {:error, :control_session_changed} = run.(replaced)
+    refute_received {:send_command, _, _}
+
+    commands =
+      AgentCommand |> Ash.Query.filter(agent_id == ^collector) |> Ash.read!(actor: actor)
+
+    assert Enum.map(commands, & &1.status) == [:failed]
+
+    assert {:ok, _} = run.(current)
+    assert_received {:send_command, %{command_type: "mapper.run_job"}, _}
   end
 
   describe "online command agents" do

@@ -76,7 +76,7 @@ settings determine how far it continues. Credential rules still apply per
 target. Sweep promotions continue to use only the addresses they promote.
 Clearing the query returns the job to its normal collector schedule. An enabled
 job needs at least one manual IP address or network before you can clear its
-query. Intervals use hours, minutes and seconds, such as `24h` or `15m`.
+query, and so does a paused job without a query before you enable it. Intervals use hours, minutes and seconds, such as `24h` or `15m`.
 
 ## Supported Devices for Enriched Discovery
 
