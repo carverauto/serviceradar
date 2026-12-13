@@ -19,7 +19,9 @@ or a control plane can read before space runs out.
 - Rules are edited in the recording settings. Before a rule is saved,
   deleted, disabled or reordered, the page shows the cameras it picks, the
   cameras whose period changes and how much video would be deleted, and asks for
-  confirmation if there is any.
+  confirmation if there is any. A rule's query cannot use time filters.
+- A period that gets shorter without a change on the settings page, for example
+  because a tag is removed, starts after 24 hours and publishes an event.
 - `in:cameras` in SRQL shows the retention period of each recorded stream and
   where it comes from. It can also be filtered by the camera's model and tags.
 - **Storage needed.** The product reports how much archive space the recorded

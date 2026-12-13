@@ -30,7 +30,7 @@ An operator SHALL be able to give the cameras picked by an SRQL query their own 
 
 ### Requirement: A Rule Never Deletes Video By Accident
 
-Before a rule is saved, deleted, disabled or reordered, the product SHALL show how much video the change will delete and SHALL require confirmation when that is more than none. This SHALL cover every stream whose period gets shorter by the change, including streams of cameras that an edited query no longer picks. A failed query SHALL NOT change any retention period. A period that gets shorter because the inventory changed SHALL start 24 hours later and SHALL publish an event.
+Before a rule is saved, deleted, disabled or reordered, the product SHALL show how much video the change will delete and SHALL require confirmation when that is more than none. This SHALL cover every stream whose period gets shorter by the change, including streams of cameras that an edited query no longer picks. A failed query SHALL NOT change any retention period. A rule whose query has a time filter SHALL be refused. A period that gets shorter for any reason other than a person's change on the settings page SHALL start 24 hours later and SHALL publish an event.
 
 #### Scenario: Shorter period
 - **GIVEN** cameras with 30 days of video
@@ -46,6 +46,10 @@ Before a rule is saved, deleted, disabled or reordered, the product SHALL show h
 - **GIVEN** a camera kept for 90 days by a rule
 - **WHEN** the rule's query cannot be run
 - **THEN** the camera SHALL stay at 90 days and a health check SHALL report the rule
+
+#### Scenario: Time filter refused
+- **WHEN** an operator saves a rule for `in:cameras time:last_24h`
+- **THEN** the rule SHALL NOT be saved and a message SHALL say that a rule's query cannot use a time filter
 
 #### Scenario: Tag removed
 - **GIVEN** a camera kept for 90 days by a rule on its tag, and a default of 14 days

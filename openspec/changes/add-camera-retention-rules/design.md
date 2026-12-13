@@ -23,7 +23,9 @@ deleted, whatever the period.
 
 The query goes through the existing `SRQLTargetQuery` checks with `cameras` as
 the only entity. A query on the retention fields from D5 is refused, because the
-rule would then depend on its own result.
+rule would then depend on its own result. A query with a time filter is refused
+with a message too: `time:` compares when the camera record was last updated, so
+a camera would leave the rule just because time passes.
 
 Queries over `in:devices` were considered. A camera's recording belongs to its
 camera record, and one device can have several cameras, so the rule targets
@@ -46,10 +48,11 @@ shorter period.
 ## D4. A period that gets shorter by itself
 
 When a person shortens a period, they have seen what will be deleted (D6). A
-period can also get shorter without anyone looking: a tag is
-removed or changed. Then the new period starts after 24 hours, and
-an event names the camera, the old and new period and the time it starts. A
-period that gets longer applies at once.
+period can also get shorter without anyone looking: a tag is removed, a camera's
+availability status changes or its device is deleted. Whenever the shorter period
+does not come from a person's change on the settings page, whatever the cause,
+the new period starts after 24 hours, and an event names the camera, the old and
+new period and the time it starts. A period that gets longer applies at once.
 
 ## D5. SRQL
 
