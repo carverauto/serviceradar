@@ -98,6 +98,7 @@ type addonSystemdActivationMetadata struct {
 }
 
 var (
+	errDecodeInstalledSystemdUnits = errors.New("decode installed systemd units")
 	// ErrAddonObjectStoreUnavailable is returned when a pushed-artifact add-on is
 	// assigned but the agent has no object store configured to fetch it from.
 	ErrAddonObjectStoreUnavailable = errors.New("addon object store unavailable")
@@ -1183,7 +1184,7 @@ func readAddonUnitInventory(root, addonID string) (addonUnitInventory, error) {
 	}
 	var inv addonUnitInventory
 	if err := json.Unmarshal(data, &inv); err != nil {
-		return addonUnitInventory{}, fmt.Errorf("decode installed systemd units: %v", err)
+		return addonUnitInventory{}, fmt.Errorf("%w: %s", errDecodeInstalledSystemdUnits, err.Error())
 	}
 	return inv, nil
 }

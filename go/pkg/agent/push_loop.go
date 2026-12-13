@@ -209,7 +209,7 @@ type PushLoop struct {
 	systemdUpdaterSupportedFunc    func() systemdUpdaterSupport
 	systemdUpdaterProbeMu          sync.Mutex
 	systemdUpdaterProbe            systemdUpdaterProbeCache
-	uninstallSystemdAddonUnits     func(context.Context, []string) error
+	addonHost                      systemdAddonHost
 	hostInventory                  func() []hostInterface
 	hostTLSFingerprints            func() []*proto.HostTlsFingerprint
 
@@ -269,6 +269,15 @@ func gatewayIDFromClient(gateway *agentgateway.GatewayClient) string {
 
 // NewPushLoop creates a new push loop.
 func NewPushLoop(server *Server, gateway *agentgateway.GatewayClient, interval time.Duration, log logger.Logger) *PushLoop {
+	return newPushLoop(server, gateway, interval, log, systemdAddonHost{
+		unitDir:     defaultSystemdUnitDir,
+		install:     installStagedAddonSystemdUnitsViaUpdater,
+		uninstall:   uninstallAddonSystemdUnitsViaUpdater,
+		activeState: readSystemdUnitActiveState,
+	})
+}
+
+func newPushLoop(server *Server, gateway *agentgateway.GatewayClient, interval time.Duration, log logger.Logger, host systemdAddonHost) *PushLoop {
 	if interval <= 0 {
 		interval = defaultPushInterval
 	}
@@ -341,7 +350,7 @@ func NewPushLoop(server *Server, gateway *agentgateway.GatewayClient, interval t
 		remoteConsoleManager:           remoteConsoleManager,
 		readSystemdUnitStatus:          readSystemdUnitStatusDefault,
 		hostNetworkVisibilitySupported: runtimeSupportsHostNetworkVisibility,
-		uninstallSystemdAddonUnits:     systemdAddonUninstaller,
+		addonHost:                      host,
 		hostInventory:                  defaultHostInventory,
 		hostTLSFingerprints:            defaultHostTLSFingerprints,
 	}

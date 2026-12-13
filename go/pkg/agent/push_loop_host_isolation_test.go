@@ -19,38 +19,33 @@ package agent
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
+
+	agentgateway "github.com/carverauto/serviceradar/go/pkg/agentgateway"
+	"github.com/carverauto/serviceradar/go/pkg/logger"
 )
 
 var errTestHostUpdaterUnavailable = errors.New("the privileged updater is not available to tests")
 
-// TestMain keeps every push loop in this package off the host: add-ons are
-// staged, discovered and recorded under a temporary runtime root, and the
-// privileged updater is never run. A test that starts this binary as an add-on
-// process gets that add-on instead of the tests.
+// TestMain can serve the reference add-on when a test launches this binary as a child.
 func TestMain(m *testing.M) {
 	if serveRelayReferenceAddon() {
 		return
 	}
-	os.Exit(runIsolatedFromHost(m))
+	os.Exit(m.Run())
 }
 
-func runIsolatedFromHost(m *testing.M) int {
-	scratch, err := os.MkdirTemp("", "agent-push-loop-")
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		return 1
-	}
-	defer func() { _ = os.RemoveAll(scratch) }()
-
-	pushLoopAddonRuntimeRoot = filepath.Join(scratch, "runtime")
-	systemdAddonInstaller = func(context.Context, AddonSystemdInstallRequest) error { return errTestHostUpdaterUnavailable }
-	systemdAddonUninstaller = func(context.Context, []string) error { return errTestHostUpdaterUnavailable }
-	pushLoopSystemdUnitDir = filepath.Join(scratch, "units")
-	systemdUnitActiveState = func(string) (string, error) { return "", errTestHostUpdaterUnavailable }
-
-	return m.Run()
+func newTestPushLoop(t *testing.T, server *Server, gateway *agentgateway.GatewayClient, interval time.Duration, log logger.Logger) *PushLoop {
+	t.Helper()
+	scratch := t.TempDir()
+	return newPushLoop(server, gateway, interval, log, systemdAddonHost{
+		runtimeRoot: filepath.Join(scratch, "runtime"),
+		unitDir:     filepath.Join(scratch, "units"),
+		install:     func(context.Context, AddonSystemdInstallRequest) error { return errTestHostUpdaterUnavailable },
+		uninstall:   func(context.Context, []string) error { return errTestHostUpdaterUnavailable },
+		activeState: func(string) (string, error) { return "", errTestHostUpdaterUnavailable },
+	})
 }

@@ -56,7 +56,7 @@ func newDeliveryTestPushLoop(t *testing.T) *PushLoop {
 		}),
 	}
 
-	pl := NewPushLoop(server, nil, 30*time.Second, logger.NewTestLogger())
+	pl := newTestPushLoop(t, server, nil, 30*time.Second, logger.NewTestLogger())
 	setHostNetworkVisibilitySupportForTest(pl, true)
 
 	return pl
@@ -76,11 +76,13 @@ func statusServer(t *testing.T, status int) (*httptest.Server, *int64) {
 	return srv, &hits
 }
 
+const unavailableSidecarVersion = "1.0.0"
+
 func sidecar404Assignment(addonID, downloadURL string) *proto.AddonAssignmentConfig {
 	return &proto.AddonAssignmentConfig{
 		AddonId:           addonID,
 		Enabled:           true,
-		Version:           "1.0.0",
+		Version:           unavailableSidecarVersion,
 		Delivery:          addonDeliveryPushedArtifact,
 		Supervision:       addonSupervisionAgentSidecar,
 		ArtifactObjectKey: "native-addons/" + addonID + "/1.0.0/linux/amd64/addon.tar.gz",
@@ -173,7 +175,7 @@ func TestAddonDeliveryFailureStatusesEmitsUnhealthy(t *testing.T) {
 	if existing[0].GetVersion() != "0.9.0" || existing[0].GetState() != string(agentaddon.StateRunning) {
 		t.Fatalf("existing running entry was overwritten: %+v", existing[0])
 	}
-	if existing[0].GetDesiredVersion() != "1.0.0" || existing[0].GetApplyError() == "" || existing[0].GetApplyDisposition() != configSectionDispositionPermanent || existing[0].GetApplyObservedAt() == 0 {
+	if existing[0].GetDesiredVersion() != unavailableSidecarVersion || existing[0].GetApplyError() == "" || existing[0].GetApplyDisposition() != configSectionDispositionPermanent || existing[0].GetApplyObservedAt() == 0 {
 		t.Fatalf("existing entry was not annotated with candidate failure details: %+v", existing[0])
 	}
 }

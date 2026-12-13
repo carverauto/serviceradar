@@ -1479,6 +1479,7 @@ func stageTestAddonFiles(t *testing.T, addonsRoot, id string, files map[string]s
 }
 
 func TestEstablishInstalledSystemdUnits(t *testing.T) {
+	unitDir := t.TempDir()
 	root := filepath.Join(t.TempDir(), addonsDirName)
 	stageTestAddonFiles(t, root, "np", map[string]string{
 		"serviceradar-np.service": "[Service]\n",
@@ -1494,8 +1495,8 @@ func TestEstablishInstalledSystemdUnits(t *testing.T) {
 		t.Fatal(err)
 	}
 	for unit, content := range map[string]string{"serviceradar-done.service": "[Service]\n", "serviceradar-done.timer": "[Timer]\n"} {
-		path := filepath.Join(pushLoopSystemdUnitDir, unit)
-		if err := os.MkdirAll(pushLoopSystemdUnitDir, 0o755); err != nil {
+		path := filepath.Join(unitDir, unit)
+		if err := os.MkdirAll(unitDir, 0o755); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
@@ -1508,7 +1509,7 @@ func TestEstablishInstalledSystemdUnits(t *testing.T) {
 		"serviceradar-sidecaronly-addon": "bin",
 	})
 
-	got, failures, err := establishInstalledSystemdUnits(root)
+	got, failures, err := establishInstalledSystemdUnits(unitDir, root)
 	if err != nil || failures != nil {
 		t.Fatalf("establish = %v, %v", failures, err)
 	}
@@ -1528,7 +1529,7 @@ func TestEstablishInstalledSystemdUnits(t *testing.T) {
 		t.Fatalf("an add-on without units was recorded: %v", err)
 	}
 
-	if got, failures, err := establishInstalledSystemdUnits(filepath.Join(t.TempDir(), "absent")); got != nil || failures != nil || err != nil {
+	if got, failures, err := establishInstalledSystemdUnits(t.TempDir(), filepath.Join(t.TempDir(), "absent")); got != nil || failures != nil || err != nil {
 		t.Fatalf("expected nothing for a missing root, got %v, %v, %v", got, failures, err)
 	}
 }

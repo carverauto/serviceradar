@@ -37,8 +37,8 @@ import (
 func newNetprobeStatusPushLoop(t *testing.T, installed bool) *PushLoop {
 	t.Helper()
 
-	pl := NewPushLoop(
-		&Server{config: &ServerConfig{AgentID: "agent-netprobe-status"}},
+	pl := newTestPushLoop(
+		t, &Server{config: &ServerConfig{AgentID: "agent-netprobe-status"}},
 		nil,
 		30*time.Second,
 		logger.NewTestLogger(),
@@ -212,8 +212,8 @@ func TestNetprobeAddonStatusInstalledNotRunning(t *testing.T) {
 }
 
 func TestSystemdAddonStatusesIncludesWorkloadIdentity(t *testing.T) {
-	pl := NewPushLoop(
-		&Server{config: &ServerConfig{AgentID: "agent-workload-identity-status"}},
+	pl := newTestPushLoop(
+		t, &Server{config: &ServerConfig{AgentID: "agent-workload-identity-status"}},
 		nil,
 		30*time.Second,
 		logger.NewTestLogger(),
@@ -257,14 +257,14 @@ func TestSystemdAddonStatusesIncludesWorkloadIdentity(t *testing.T) {
 // matches the staged one, is reported from disk after a restart.
 func TestSystemdAddonStatusesRehydratesFromDisk(t *testing.T) {
 	const unit = "serviceradar-sample-daemon.service"
-	pl := NewPushLoop(&Server{config: &ServerConfig{AgentID: "agent-rehydrate"}}, nil, 30*time.Second, logger.NewTestLogger())
+	pl := newTestPushLoop(t, &Server{config: &ServerConfig{AgentID: "agent-rehydrate"}}, nil, 30*time.Second, logger.NewTestLogger())
 	runtimeRoot := stageAddonCurrentWithFiles(t, "sample-daemon", "0.1.1", map[string]string{unit: "[Service]\n"})
 	if err := writeAddonSystemdActivationMetadata(filepath.Join(resolveAddonArtifactRoot(runtimeRoot), "sample-daemon", "current"), addonSystemdActivationMetadata{
 		AddonID: "sample-daemon", Version: "0.1.1", Units: []string{unit},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	installHostUnit(t, unit, "[Service]\n")
+	installHostUnit(t, pl.addonHost.unitDir, unit, "[Service]\n")
 	stubSystemdUnitStatus(t, pl, func(got string) systemdUnitStatus {
 		if got != unit {
 			t.Fatalf("unexpected systemd unit %q", got)
@@ -294,10 +294,10 @@ func TestSystemdAddonStatusesRehydratesFromDisk(t *testing.T) {
 }
 
 // installHostUnit writes a unit file into the test's systemd unit directory.
-func installHostUnit(t *testing.T, unit, content string) {
+func installHostUnit(t *testing.T, unitDir, unit, content string) {
 	t.Helper()
-	path := filepath.Join(pushLoopSystemdUnitDir, unit)
-	if err := os.MkdirAll(pushLoopSystemdUnitDir, 0o755); err != nil {
+	path := filepath.Join(unitDir, unit)
+	if err := os.MkdirAll(unitDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
@@ -309,7 +309,7 @@ func installHostUnit(t *testing.T, unit, content string) {
 // Units staged without a record of a completed install are tracked for
 // teardown only: they are not reported as an installed add-on.
 func TestTentativeSystemdUnitsAreNotReportedInstalled(t *testing.T) {
-	pl := NewPushLoop(&Server{config: &ServerConfig{AgentID: "agent-tentative"}}, nil, 30*time.Second, logger.NewTestLogger())
+	pl := newTestPushLoop(t, &Server{config: &ServerConfig{AgentID: "agent-tentative"}}, nil, 30*time.Second, logger.NewTestLogger())
 	runtimeRoot := stageAddonCurrentWithFiles(t, "example", "1.0.0", map[string]string{
 		"serviceradar-example.service": "[Service]\n",
 	})
@@ -411,8 +411,8 @@ func TestCapabilityStatusBoundsAndCountsOverflowAndUnknownValues(t *testing.T) {
 }
 
 func TestSystemdAddonUpdaterCapabilityAdvertisement(t *testing.T) {
-	pl := NewPushLoop(
-		&Server{config: &ServerConfig{AgentID: "agent-updater-cap"}},
+	pl := newTestPushLoop(
+		t, &Server{config: &ServerConfig{AgentID: "agent-updater-cap"}},
 		nil,
 		30*time.Second,
 		logger.NewTestLogger(),
@@ -445,7 +445,7 @@ func TestAddonDevicesCapabilityFollowsTheUpdater(t *testing.T) {
 		"no systemd updater":             {systemdUpdaterSupport{probed: true, devices: true}, false, false},
 	} {
 		t.Run(name, func(t *testing.T) {
-			pl := NewPushLoop(&Server{config: &ServerConfig{AgentID: "agent-devices-cap"}}, nil, 30*time.Second, logger.NewTestLogger())
+			pl := newTestPushLoop(t, &Server{config: &ServerConfig{AgentID: "agent-devices-cap"}}, nil, 30*time.Second, logger.NewTestLogger())
 			pl.systemdUpdaterSupportedFunc = func() systemdUpdaterSupport { return tc.support }
 
 			caps := pl.getAgentCapabilities(pl.server.config)
@@ -564,8 +564,8 @@ func TestSystemdAddonRuntimeReadyRequiresScheduledTimer(t *testing.T) {
 		timer   = "serviceradar-scalibr-endpoint-inventory.timer"
 	)
 
-	pl := NewPushLoop(
-		&Server{config: &ServerConfig{AgentID: "agent-timer-readiness"}},
+	pl := newTestPushLoop(
+		t, &Server{config: &ServerConfig{AgentID: "agent-timer-readiness"}},
 		nil,
 		30*time.Second,
 		logger.NewTestLogger(),
@@ -628,8 +628,8 @@ func TestSystemdAddonRuntimeReadyRejectsFailedOneshot(t *testing.T) {
 		service = "serviceradar-scalibr-endpoint-inventory.service"
 	)
 
-	pl := NewPushLoop(
-		&Server{config: &ServerConfig{AgentID: "agent-timer-readiness"}},
+	pl := newTestPushLoop(
+		t, &Server{config: &ServerConfig{AgentID: "agent-timer-readiness"}},
 		nil,
 		30*time.Second,
 		logger.NewTestLogger(),

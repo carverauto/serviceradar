@@ -122,7 +122,7 @@ func TestPVECertificateProbeReportsNothingOffAProxmoxNode(t *testing.T) {
 func TestBothHellosCarryTheHostCertificateFingerprints(t *testing.T) {
 	want := []*proto.HostTlsFingerprint{{Port: 8006, Sha256: "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f"}}
 
-	loop := NewPushLoop(&Server{config: &ServerConfig{}}, nil, 0, logger.NewTestLogger())
+	loop := newTestPushLoop(t, &Server{config: &ServerConfig{}}, nil, 0, logger.NewTestLogger())
 	loop.hostInventory = func() []hostInterface { return nil }
 	loop.hostTLSFingerprints = func() []*proto.HostTlsFingerprint { return want }
 

@@ -28,6 +28,8 @@ import (
 	"testing"
 )
 
+const testSystemdRootUser = "root"
+
 // A timer add-on's devices are opened by the service the timer starts, so the
 // grant goes on that service and not on the timer.
 func TestInstallAddonSystemdUnitsGrantsTimerDevicesToItsService(t *testing.T) {
@@ -133,7 +135,7 @@ func TestBundleMixingRootAndNonRootServicesIsRefused(t *testing.T) {
 			fixture := newDeviceInstallFixture(t)
 			resolveInvented := inventedServiceIdentities(map[string]int{"ref-svc": 60001})
 			fixture.host.serviceIdentity = func(userName, groupName string) (int, bool, error) {
-				if userName == "root" {
+				if userName == testSystemdRootUser {
 					return hostServiceIdentity(userName, groupName)
 				}
 				return resolveInvented(userName, groupName)
@@ -196,7 +198,7 @@ func TestBundleAccessFollowsEffectiveServiceIdentities(t *testing.T) {
 			fixture := newDeviceInstallFixture(t)
 			resolveInvented := inventedServiceIdentities(map[string]int{"ref-a": 60001, "ref-b": 60002})
 			fixture.host.serviceIdentity = func(userName, groupName string) (int, bool, error) {
-				if userName == "root" {
+				if userName == testSystemdRootUser {
 					return 0, true, nil
 				}
 				return resolveInvented(userName, groupName)

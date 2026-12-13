@@ -246,8 +246,8 @@ func TestBuildAgentCapabilityStatusResponseMarksFingerprintUnavailable(t *testin
 }
 
 func TestBuildAgentCapabilityGatewayStatusUsesSidecarProvider(t *testing.T) {
-	pl := NewPushLoop(
-		&Server{
+	pl := newTestPushLoop(
+		t, &Server{
 			config: &ServerConfig{AgentID: desktopConsoleAgentID, Partition: "default"},
 			sidecarStatus: fakeSidecarStatusProvider{
 				statuses: []sidecar.Status{{Name: "netprobe", State: sidecar.StateRunning, PID: 4321}},
@@ -290,7 +290,7 @@ func TestSweepBannerGrabCapabilityStatusReasons(t *testing.T) {
 	runningSidecars := []*proto.SidecarStatus{{Name: "netprobe", State: string(sidecar.StateRunning)}}
 	loadedCorpus := agentnetprobe.CorpusRevisions{RecogCorpusLoaded: true}
 
-	noProfile := NewPushLoop(&Server{}, nil, 30*time.Second, logger.NewTestLogger()).
+	noProfile := newTestPushLoop(t, &Server{}, nil, 30*time.Second, logger.NewTestLogger()).
 		sweepBannerGrabCapabilityStatus(runningSidecars, loadedCorpus)
 	if noProfile.Status != capabilityStatusUnavailable ||
 		noProfile.Reason != capabilityReasonNoEnabledSweepProfile {
@@ -300,7 +300,7 @@ func TestSweepBannerGrabCapabilityStatusReasons(t *testing.T) {
 	configuredServer := &Server{
 		services: []Service{&bannerGrabConfigMockService{enabled: true}},
 	}
-	pl := NewPushLoop(configuredServer, nil, 30*time.Second, logger.NewTestLogger())
+	pl := newTestPushLoop(t, configuredServer, nil, 30*time.Second, logger.NewTestLogger())
 
 	noSidecar := pl.sweepBannerGrabCapabilityStatus(nil, loadedCorpus)
 	if noSidecar.Status != capabilityStatusUnavailable ||
@@ -324,8 +324,8 @@ func TestSweepBannerGrabCapabilityAdvertisementTransitionsUnavailableWhenNetprob
 	t.Parallel()
 
 	cfg := &ServerConfig{AgentID: desktopConsoleAgentID, Partition: "default"}
-	pl := NewPushLoop(
-		&Server{
+	pl := newTestPushLoop(
+		t, &Server{
 			config:   cfg,
 			services: []Service{&bannerGrabConfigMockService{enabled: true}},
 		},
@@ -524,7 +524,7 @@ func TestApplyBumblebeeConfigSkipsDisabledRuntimeProfileForKubernetesAgent(t *te
 }
 
 func TestEvaluateStatusPushHeartbeat(t *testing.T) {
-	pl := NewPushLoop(nil, nil, 30*time.Second, logger.NewTestLogger())
+	pl := newTestPushLoop(t, nil, nil, 30*time.Second, logger.NewTestLogger())
 	statuses := []*proto.GatewayServiceStatus{
 		{
 			ServiceName: "sweep",

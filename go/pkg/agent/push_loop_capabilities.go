@@ -173,7 +173,7 @@ func (p *PushLoop) buildAgentCapabilityGatewayStatus(
 		addonStatuses = addonManager.Status()
 	}
 	sidecars = append(sidecars, agentaddon.ToProtoStatuses(addonStatuses)...)
-	sidecars = append(sidecars, p.systemdAddonStatuses(pushLoopAddonRuntimeRoot, sidecars)...)
+	sidecars = append(sidecars, p.systemdAddonStatuses(p.addonHost.runtimeRoot, sidecars)...)
 	// Surface add-ons whose pushed-artifact delivery failed permanently (404, sha
 	// mismatch, bad signature, …) so the control plane shows the failure instead of the
 	// add-on silently vanishing. Skip any add-on that already has a real status entry
@@ -856,7 +856,7 @@ func (p *PushLoop) systemdAddonSnapshot() map[string][]string {
 
 	var out map[string][]string
 	for id, inv := range p.installedSystemdAddons {
-		live := liveSystemdUnits(id, inv.Owned)
+		live := p.liveSystemdUnits(id, inv.Owned)
 		if len(live) == 0 {
 			continue
 		}

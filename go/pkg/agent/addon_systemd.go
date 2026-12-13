@@ -94,6 +94,7 @@ func trustedSystemHost() systemHost {
 const systemdUnitFileMode = 0o644
 
 var (
+	errDecodeAddonActivationRecord = errors.New("decode activation record")
 	// ErrSystemctlUnavailable is returned when systemctl is not available at its
 	// trusted absolute path (no systemd).
 	ErrSystemctlUnavailable = errors.New("systemctl not available")
@@ -1564,7 +1565,7 @@ func readStagedSystemdUnits(dir string) ([]string, error) {
 // gets one from its current bundle, whatever it is supervised as now, before any
 // delivery can replace that bundle. An add-on whose units cannot be established
 // is reported in failures rather than treated as having none.
-func establishInstalledSystemdUnits(addonsRoot string) (map[string]addonUnitInventory, map[string]string, error) {
+func establishInstalledSystemdUnits(unitDir, addonsRoot string) (map[string]addonUnitInventory, map[string]string, error) {
 	entries, err := os.ReadDir(addonsRoot)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil, nil
@@ -1579,7 +1580,7 @@ func establishInstalledSystemdUnits(addonsRoot string) (map[string]addonUnitInve
 		if !e.IsDir() || !safeAddonSegment(e.Name()) {
 			continue
 		}
-		inv, err := establishAddonSystemdUnits(addonsRoot, e.Name())
+		inv, err := establishAddonSystemdUnits(unitDir, addonsRoot, e.Name())
 		if err != nil {
 			if failures == nil {
 				failures = make(map[string]string)
@@ -1598,7 +1599,7 @@ func establishInstalledSystemdUnits(addonsRoot string) (map[string]addonUnitInve
 	return out, failures, nil
 }
 
-func establishAddonSystemdUnits(addonsRoot, id string) (addonUnitInventory, error) {
+func establishAddonSystemdUnits(unitDir, addonsRoot, id string) (addonUnitInventory, error) {
 	if _, err := os.Lstat(addonInstalledUnitsPath(addonsRoot, id)); err == nil {
 		return readAddonUnitInventory(addonsRoot, id)
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -1609,7 +1610,7 @@ func establishAddonSystemdUnits(addonsRoot, id string) (addonUnitInventory, erro
 	if err != nil || len(staged) == 0 {
 		return addonUnitInventory{}, err
 	}
-	inv, err := legacySystemdUnitInventory(pushLoopSystemdUnitDir, current, staged)
+	inv, err := legacySystemdUnitInventory(unitDir, current, staged)
 	if err != nil {
 		return addonUnitInventory{}, err
 	}
@@ -1636,7 +1637,7 @@ func legacySystemdUnitInventory(unitDir, currentDir string, staged []string) (ad
 	}
 	var meta addonSystemdActivationMetadata
 	if err := json.Unmarshal(data, &meta); err != nil {
-		return addonUnitInventory{}, fmt.Errorf("decode activation record: %v", err)
+		return addonUnitInventory{}, fmt.Errorf("%w: %s", errDecodeAddonActivationRecord, err.Error())
 	}
 	var owned []string
 	for _, unit := range meta.Units {
@@ -1665,8 +1666,8 @@ func legacySystemdUnitInventory(unitDir, currentDir string, staged []string) (ad
 // ensureAddonUnitInventory gives an add-on an installed-unit record before a
 // systemd delivery stages anything, so a bundle staged afterwards is never
 // taken for an install that predates the record.
-func ensureAddonUnitInventory(addonsRoot, id string) error {
-	inv, err := establishAddonSystemdUnits(addonsRoot, id)
+func ensureAddonUnitInventory(unitDir, addonsRoot, id string) error {
+	inv, err := establishAddonSystemdUnits(unitDir, addonsRoot, id)
 	if err != nil || len(inv.all()) > 0 {
 		return err
 	}
