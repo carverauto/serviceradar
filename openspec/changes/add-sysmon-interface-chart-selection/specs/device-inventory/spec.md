@@ -24,6 +24,18 @@ The system SHALL store the Sysmon chart selection for an interface separately fr
 - **WHEN** a Sysmon chart selection, a chart group or a favorite changes
 - **THEN** the alert rule stays disabled
 
+#### Scenario: SNMP settings saved without a change
+- **GIVEN** an enabled SNMP selection with a threshold whose generated alert rule an operator disabled
+- **WHEN** the same metrics, in any order, or the same thresholds are saved again
+- **THEN** the alert rule stays disabled
+- **AND** the polling OIDs are unchanged
+
+#### Scenario: Batch of interface saves
+- **GIVEN** several interfaces whose SNMP selections change in one bulk action
+- **WHEN** the saved rows change polling targets and OIDs
+- **THEN** one SNMP config refresh is requested for every affected collector
+- **AND** a row whose stored settings cannot be read is rejected without changing the other rows
+
 #### Scenario: Chart group save from a stale page
 - **GIVEN** a page that loaded before the other metric source saved a chart group
 - **WHEN** the page saves or deletes a group of its own source

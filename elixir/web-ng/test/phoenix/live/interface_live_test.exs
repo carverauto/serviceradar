@@ -5,6 +5,8 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
   import Ecto.Query, only: [from: 2]
   import Phoenix.LiveViewTest
 
+  alias ServiceRadar.AgentConfig.ConfigInvalidator
+  alias ServiceRadar.AgentConfig.DependencyDispatcher
   alias ServiceRadar.Inventory.InterfaceSettings
   alias ServiceRadarWebNG.AshTestHelpers
   alias ServiceRadarWebNG.Repo
@@ -109,6 +111,56 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
         Repo.query!("SELECT count(*) FROM platform.snmp_oid_configs WHERE snmp_target_id = $1", [target])
 
       count == 1
+    end
+  end
+
+  # Runs the real invalidator with its push sent here and its timer held.
+  defp capture_config_requests do
+    parent = self()
+    previous = Application.get_env(:serviceradar_core, :config_invalidation_sync)
+    running = Process.whereis(ConfigInvalidator)
+    if running, do: Process.unregister(ConfigInvalidator)
+    Application.put_env(:serviceradar_core, :config_invalidation_sync, false)
+
+    on_exit(fn ->
+      Application.put_env(:serviceradar_core, :config_invalidation_sync, previous)
+      if running && Process.alive?(running), do: Process.register(running, ConfigInvalidator)
+    end)
+
+    workers = Module.concat(__MODULE__, ConfigWorkers)
+    start_supervised!({Task.Supervisor, name: workers})
+
+    start_supervised!(
+      {ConfigInvalidator,
+       name: ConfigInvalidator,
+       task_supervisor: workers,
+       cache: fn _type -> :ok end,
+       push: fn type, scope -> send(parent, {:pushed, type, scope}) end,
+       schedule: fn _message, _delay -> :ok end}
+    )
+  end
+
+  # How many SNMP refreshes were requested since the last call, and their merged scope.
+  defp config_requests do
+    wait_until(fn -> Task.Supervisor.children(DependencyDispatcher.TaskSupervisor) == [] end)
+    %{slots: %{snmp: slot}} = :sys.get_state(ConfigInvalidator)
+    send(ConfigInvalidator, {:fire, :snmp, slot.timer})
+    assert_receive {:pushed, :snmp, scope}
+    wait_until(fn -> :sys.get_state(ConfigInvalidator).slots == %{} end)
+    {slot.coalesced, scope}
+  end
+
+  defp wait_until(done?, attempts \\ 200) do
+    cond do
+      done?.() ->
+        :ok
+
+      attempts == 0 ->
+        flunk("config requests did not settle")
+
+      true ->
+        Process.sleep(10)
+        wait_until(done?, attempts - 1)
     end
   end
 
@@ -723,6 +775,9 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
     } do
       uid = "ifindex:54"
       polled? = polled_host_port(id, uid, 54)
+      on = %{metrics_enabled: true, metrics_selected: ["ifInErrors"]}
+      {:ok, _} = InterfaceSettings.upsert(id, uid, on, scope: scope)
+      assert polled?.()
 
       off = %{
         sysmon: %{sysmon_metrics_selected: []},
@@ -766,25 +821,35 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
 
       group_ids = fn ->
         {:ok, settings} = InterfaceSettings.get_by_interface(id, uid, scope: scope)
-        Enum.map(settings.metric_groups, & &1["id"])
+        settings.metric_groups |> Enum.map(& &1["id"]) |> Enum.sort()
       end
 
-      save_groups = fn name, metric ->
-        groups = [
-          %{"id" => "host-group", "name" => "Host packet group", "metrics" => ["network.packets_recv"]},
-          %{"id" => "snmp-group", "name" => "Port errors", "metrics" => ["ifInErrors"]}
-        ]
+      saved = %{
+        sysmon: %{
+          sysmon_metrics_selected: ["network.packets_recv"],
+          metric_groups: [
+            %{"id" => "host-group", "name" => "Host packet group", "metrics" => ["network.packets_recv"]}
+          ]
+        },
+        snmp: %{
+          metrics_enabled: true,
+          metrics_selected: ["ifInErrors"],
+          metric_groups: [%{"id" => "snmp-group", "name" => "Port errors", "metrics" => ["ifInErrors"]}]
+        }
+      }
 
-        selection =
-          if name == :sysmon,
-            do: %{sysmon_metrics_selected: [metric]},
-            else: %{metrics_enabled: true, metrics_selected: [metric]}
+      catalogs = %{sysmon: [], snmp: @error_catalog}
 
-        attrs = Map.put(selection, :metric_groups, groups)
-        {:ok, _} = InterfaceSettings.upsert(id, uid, attrs, scope: scope, context: %{metric_source: name})
+      save = fn source ->
+        put_catalog(id, uid, catalogs[source])
+        {:ok, _} = InterfaceSettings.upsert(id, uid, saved[source], scope: scope, context: %{metric_source: source})
       end
 
-      save_groups.(:sysmon, "network.packets_recv")
+      save.(:snmp)
+      save.(:sysmon)
+      assert group_ids.() == ["host-group", "snmp-group"]
+      assert polled?.()
+
       {:ok, host_page, html} = live(conn, path)
       assert html =~ "Host packet group"
       refute html =~ "Port errors"
@@ -792,8 +857,9 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
       assert group_ids.() == ["snmp-group"]
       assert polled?.()
 
+      save.(:sysmon)
       put_catalog(id, uid, @error_catalog)
-      save_groups.(:snmp, "ifInErrors")
+      assert group_ids.() == ["host-group", "snmp-group"]
       {:ok, snmp_page, html} = live(conn, path)
       assert html =~ "Port errors"
       refute html =~ "Host packet group"
@@ -804,9 +870,121 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
       snmp_page |> element("[phx-click=toggle_favorite]") |> render_click()
       assert group_ids.() == ["host-group"]
 
-      save_groups.(:snmp, "ifInErrors")
+      save.(:snmp)
+      assert group_ids.() == ["host-group", "snmp-group"]
       assert InterfaceData.bulk_update_metrics(scope, id, [uid], false, %{uid => :snmp}) == 1
       assert group_ids.() == ["host-group"]
+    end
+
+    test "only a real SNMP change rewrites a disabled alert or a tuned OID", %{scope: scope, device_uid: id} do
+      uid = "ifindex:63"
+      _polled? = polled_host_port(id, uid, 63)
+      out_errors = %{"name" => "ifOutErrors", "oid" => "1.3.6.1.2.1.2.2.1.20", "data_type" => "counter"}
+      put_catalog(id, uid, [out_errors | @error_catalog])
+
+      threshold = %{"enabled" => true, "comparison" => "gt", "value" => 5, "alert" => %{"enabled" => true}}
+      on = &%{metrics_enabled: true, metrics_selected: &1}
+      limit = &%{metric_thresholds: %{"ifInErrors" => %{threshold | "value" => &1}}}
+      save = fn attrs -> assert {:ok, _} = InterfaceSettings.upsert(id, uid, attrs, scope: scope) end
+
+      alert = "metric:alert:#{id}:#{uid}:ifInErrors"
+      oid = ["ifInErrors::#{uid}", "#{id}.example.test"]
+      own_oid = "name = $1 AND snmp_target_id IN (SELECT id FROM platform.snmp_targets WHERE host = $2)"
+
+      state = fn ->
+        %{rows: [[enabled]]} =
+          Repo.query!("SELECT enabled FROM platform.stateful_alert_rules WHERE name = $1", [alert])
+
+        %{rows: [[scale]]} = Repo.query!("SELECT scale FROM platform.snmp_oid_configs WHERE #{own_oid}", oid)
+        {enabled, scale}
+      end
+
+      tune = fn ->
+        Repo.query!("UPDATE platform.stateful_alert_rules SET enabled = false WHERE name = $1", [alert])
+        Repo.query!("UPDATE platform.snmp_oid_configs SET scale = 8 WHERE #{own_oid}", oid)
+        assert state.() == {false, 8.0}
+      end
+
+      save.(Map.merge(on.(["ifInErrors", "ifOutErrors"]), limit.(5)))
+      assert state.() == {true, 1.0}
+      tune.()
+
+      assert InterfaceData.bulk_update_metrics(scope, id, [uid], true, %{uid => :snmp}) == 1
+      save.(on.(["ifOutErrors", "ifInErrors"]))
+      save.(limit.(5))
+      save.(Map.merge(on.(["ifInErrors", "ifOutErrors"]), limit.(5)))
+      assert state.() == {false, 8.0}
+
+      save.(limit.(9))
+      assert state.() == {true, 8.0}
+
+      tune.()
+      save.(on.(["ifInErrors"]))
+      assert state.() == {true, 1.0}
+    end
+
+    test "a batch that rewrites targets and OIDs requests one refresh that reaches every poller", %{
+      scope: scope,
+      device_uid: id
+    } do
+      capture_config_requests()
+      [first, second] = uids = ["ifindex:64", "ifindex:65"]
+      _polled? = polled_host_port(id, first, 64)
+      host = "#{id}.example.test"
+
+      Repo.insert_all("discovered_interfaces", [
+        %{
+          timestamp: ~U[2100-02-01 00:00:00Z],
+          device_id: id,
+          interface_uid: second,
+          if_index: 65,
+          if_name: "testport65",
+          device_ip: host
+        }
+      ])
+
+      for uid <- uids do
+        put_catalog(id, uid, [
+          %{"name" => "ifInOctets", "oid" => "1.3.6.1.2.1.2.2.1.10", "data_type" => "counter"},
+          %{"name" => "ifOutOctets", "oid" => "1.3.6.1.2.1.2.2.1.16", "data_type" => "counter"}
+        ])
+      end
+
+      # The profile reaches this device only through the target the batch removes.
+      Repo.query!(
+        """
+        UPDATE platform.snmp_profiles SET agent_ids = ARRAY['agent-batch-01'], target_query = $2
+        WHERE id = (SELECT snmp_profile_id FROM platform.snmp_targets WHERE host = $1)
+        """,
+        [host, ~s(in:devices uid:"#{id}-other")]
+      )
+
+      polled = fn ->
+        Repo.query!(
+          """
+          SELECT o.name FROM platform.snmp_oid_configs o
+          JOIN platform.snmp_targets t ON t.id = o.snmp_target_id WHERE t.host = $1 ORDER BY o.name
+          """,
+          [host]
+        ).rows
+      end
+
+      scope_of_batch = MapSet.new([{:device, id}, {:agent, "agent-batch-01"}])
+      sources = Map.new(["ifindex:99" | uids], &{&1, :snmp})
+
+      assert InterfaceData.bulk_update_metrics(scope, id, ["ifindex:99" | uids], true, sources) == 2
+      assert polled.() == for(name <- ["ifInOctets", "ifOutOctets"], uid <- uids, do: ["#{name}::#{uid}"])
+      assert config_requests() == {1, scope_of_batch}
+
+      one = %{metrics_enabled: true, metrics_selected: ["ifInOctets"]}
+      {:ok, _} = InterfaceSettings.upsert(id, first, one, scope: scope)
+      {count, _scope} = config_requests()
+      assert count > 1
+
+      assert InterfaceData.bulk_update_metrics(scope, id, uids, false, sources) == 2
+      assert polled.() == []
+      assert %{rows: [[0]]} = Repo.query!("SELECT count(*) FROM platform.snmp_targets WHERE host = $1", [host])
+      assert config_requests() == {1, scope_of_batch}
     end
 
     test "enabling SNMP favorites leaves a hidden Sysmon favorite hidden", %{

@@ -2,6 +2,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
   @moduledoc false
 
   alias ServiceRadar.AgentConfig.ConfigServer
+  alias ServiceRadar.AgentConfig.DependencyResolvers
   alias ServiceRadar.Analytics.StarRocks.MetricConsumers
   alias ServiceRadar.Inventory.InterfaceSettings
   alias ServiceRadar.Repo
@@ -220,35 +221,61 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
   """
   def persist_metrics_rows(scope, device_uid, rows, persist \\ &save_metrics_row/5) when is_function(persist, 5) do
     saved =
-      Enum.filter(rows, fn {interface_uid, enabled?, source} ->
-        match?({:ok, _}, persist.(scope, device_uid, interface_uid, enabled?, source))
-      end)
+      for {interface_uid, enabled?, source} <- rows,
+          {:ok, settings} <- [persist.(scope, device_uid, interface_uid, enabled?, source)],
+          do: {source, settings}
 
-    if Enum.any?(saved, fn {_uid, _enabled?, source} -> source == :snmp end) do
-      ConfigServer.invalidate(:snmp, {:device, device_uid})
+    case for({:snmp, settings} <- saved, do: settings) do
+      [] -> :ok
+      snmp -> ConfigServer.invalidate(:snmp, batch_scope(device_uid, snmp))
     end
 
     length(saved)
   end
 
-  defp save_metrics_row(scope, device_uid, interface_uid, enabled?, source) do
-    names = if enabled?, do: enabled_metrics(scope, device_uid, interface_uid, source), else: []
+  # A removed target no longer ties its profile to the device, so the pollers of every
+  # written profile are named beside the device's own consumers.
+  defp batch_scope(device_uid, saved) do
+    profiles =
+      for %{__metadata__: %{snmp_config_profile_id: id}} when is_binary(id) <- saved, uniq: true, do: id
 
-    upsert_interface_setting(scope, device_uid, interface_uid, MetricsQuery.selection_attrs(names, source),
-      skip_snmp_config_invalidation: true,
-      metric_source: source
-    )
-  end
-
-  defp enabled_metrics(scope, device_uid, interface_uid, source) do
-    stored =
-      case InterfaceSettings.get_by_interface(device_uid, interface_uid, scope: scope) do
-        {:ok, settings} -> MetricsQuery.selection(settings, source)
-        _ -> []
+    Enum.reduce_while(profiles, MapSet.new([{:device, device_uid}]), fn id, scope ->
+      case DependencyResolvers.snmp_target_agents(%{snmp_profile_id: id}) do
+        :all_online -> {:halt, :all_online}
+        agents -> {:cont, MapSet.union(scope, MapSet.new(agents, &{:agent, &1}))}
       end
-
-    if stored == [], do: MetricsQuery.default_metrics(source), else: stored
+    end)
   end
+
+  defp save_metrics_row(scope, device_uid, interface_uid, enabled?, source) do
+    opts = [scope: scope, not_found_error?: false]
+
+    names =
+      if enabled?,
+        do: device_uid |> InterfaceSettings.get_by_interface(interface_uid, opts) |> enabled_metrics(source),
+        else: {:ok, []}
+
+    with {:ok, names} <- names do
+      upsert_interface_setting(scope, device_uid, interface_uid, MetricsQuery.selection_attrs(names, source),
+        skip_snmp_config_invalidation: true,
+        metric_source: source
+      )
+    end
+  end
+
+  @doc """
+  The counters to enable after a settings lookup: the stored choice, or the source
+  defaults when nothing is stored. A failed lookup stays an error, so defaults never
+  replace a choice that could not be read.
+  """
+  def enabled_metrics({:ok, settings}, source) do
+    case MetricsQuery.selection(settings, source) do
+      [] -> {:ok, MetricsQuery.default_metrics(source)}
+      stored -> {:ok, stored}
+    end
+  end
+
+  def enabled_metrics({:error, _reason} = error, _source), do: error
 
   def bulk_update_tags(scope, device_uid, selected_uids, tags) do
     selected_uids

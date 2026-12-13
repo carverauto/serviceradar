@@ -6,6 +6,9 @@ defmodule ServiceRadar.Inventory.Changes.NormalizeInterfaceMetricsConfig do
 
   A chart group save that names its `metric_source` in the context replaces only the
   groups of that source. The stored groups of the other source are kept.
+
+  An upsert records `snmp_selection_changed?` and `metric_thresholds_changed?` in the
+  context, so later changes act only when the stored SNMP settings really differ.
   """
 
   use Ash.Resource.Change
@@ -20,6 +23,7 @@ defmodule ServiceRadar.Inventory.Changes.NormalizeInterfaceMetricsConfig do
     |> keep_other_source_groups()
     |> normalize_snmp_selection()
     |> clear_hidden_sysmon_groups()
+    |> record_snmp_changes()
   end
 
   defp keep_other_source_groups(
@@ -35,11 +39,11 @@ defmodule ServiceRadar.Inventory.Changes.NormalizeInterfaceMetricsConfig do
   defp keep_other_source_groups(changeset), do: changeset
 
   defp merge_stored_groups(changeset, source) do
-    case stored_groups(changeset) do
+    case stored_settings(changeset) do
       {:ok, stored} ->
         supplied = Ash.Changeset.get_attribute(changeset, :metric_groups) || []
         own = Enum.filter(supplied, &(InterfaceMetrics.group_source(&1) == source))
-        groups = other_source_groups(stored || [], source) ++ own
+        groups = other_source_groups(metric_groups(stored), source) ++ own
         Ash.Changeset.force_change_attribute(changeset, :metric_groups, groups)
 
       {:error, error} ->
@@ -50,7 +54,7 @@ defmodule ServiceRadar.Inventory.Changes.NormalizeInterfaceMetricsConfig do
   # A favorite, chart group or Sysmon edit leaves the SNMP selection unset. Forcing
   # the create defaults here would clear live selections.
   defp normalize_snmp_selection(changeset) do
-    if InterfaceMetrics.selection_changed?(changeset) do
+    if InterfaceMetrics.selection_supplied?(changeset) do
       metrics_enabled = Ash.Changeset.get_attribute(changeset, :metrics_enabled)
       metrics_selected = Ash.Changeset.get_attribute(changeset, :metrics_selected)
 
@@ -71,6 +75,40 @@ defmodule ServiceRadar.Inventory.Changes.NormalizeInterfaceMetricsConfig do
       _ -> changeset
     end
   end
+
+  defp record_snmp_changes(%{action: %{name: :upsert}} = changeset) do
+    selection? = InterfaceMetrics.selection_supplied?(changeset)
+    thresholds? = InterfaceMetrics.supplied?(changeset, :metric_thresholds)
+
+    if selection? or thresholds? do
+      Ash.Changeset.before_action(changeset, fn changeset ->
+        case stored_settings(changeset) do
+          {:ok, stored} ->
+            proposed =
+              Map.new(
+                [:metrics_enabled, :metrics_selected, :metric_thresholds],
+                &{&1, Ash.Changeset.get_attribute(changeset, &1)}
+              )
+
+            Ash.Changeset.set_context(changeset, %{
+              snmp_selection_changed?:
+                selection? and
+                  (is_nil(stored) or not InterfaceMetrics.same_selection?(stored, proposed)),
+              metric_thresholds_changed?:
+                thresholds? and
+                  (is_nil(stored) or not InterfaceMetrics.same_thresholds?(stored, proposed))
+            })
+
+          {:error, error} ->
+            Ash.Changeset.add_error(changeset, error)
+        end
+      end)
+    else
+      changeset
+    end
+  end
+
+  defp record_snmp_changes(changeset), do: changeset
 
   @impl true
   def atomic(changeset, opts, context), do: {:ok, change(changeset, opts, context)}
@@ -151,21 +189,21 @@ defmodule ServiceRadar.Inventory.Changes.NormalizeInterfaceMetricsConfig do
     do: Enum.reject(groups, &(InterfaceMetrics.group_source(&1) == source))
 
   defp upsert_groups(changeset) do
-    if InterfaceMetrics.supplied?(changeset, :metric_groups),
-      do: {:ok, Ash.Changeset.get_attribute(changeset, :metric_groups)},
-      else: stored_groups(changeset)
+    if InterfaceMetrics.supplied?(changeset, :metric_groups) do
+      {:ok, Ash.Changeset.get_attribute(changeset, :metric_groups)}
+    else
+      with {:ok, stored} <- stored_settings(changeset), do: {:ok, metric_groups(stored)}
+    end
   end
 
-  defp stored_groups(changeset) do
+  defp metric_groups(nil), do: []
+  defp metric_groups(settings), do: settings.metric_groups || []
+
+  defp stored_settings(changeset) do
     key = Map.new([:device_id, :interface_uid], &{&1, Ash.Changeset.get_attribute(changeset, &1)})
 
     InterfaceSettings
     |> Ash.Query.for_read(:by_interface, key, actor: SystemActor.system(:interface_settings))
     |> Ash.read_one()
-    |> case do
-      {:ok, nil} -> {:ok, []}
-      {:ok, settings} -> {:ok, settings.metric_groups}
-      {:error, error} -> {:error, error}
-    end
   end
 end

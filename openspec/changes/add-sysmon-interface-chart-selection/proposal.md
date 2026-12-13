@@ -8,7 +8,9 @@ An indexed port reported only by an agent has no SNMP metric catalog, so its pag
 - Add a nullable `sysmon_metrics_selected` array to interface settings. Unset inherits the stored selection, and an empty array means the charts are hidden.
 - Keep SNMP selections, polling targets, thresholds and rules unchanged when agent charts or groups change.
 - Assign each chart group to one source by its exact counter names.
-- Sync generated event and alert rules only on SNMP selection or threshold edits.
+- Sync generated event and alert rules only when the stored SNMP selection or thresholds change, and polling targets only when the selection changes.
+- Request one SNMP config refresh for a batch of interface saves, including its target and OID writes.
+- Keep a stored selection when a bulk enable cannot read it.
 - Keep the credentials of an existing polling target when interface selections change, and store none on a generated target.
 - Reject a save when the interface is gone or its metric source changed after the page was shown.
 

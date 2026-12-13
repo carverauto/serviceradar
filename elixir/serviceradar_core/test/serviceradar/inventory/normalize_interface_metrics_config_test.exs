@@ -61,12 +61,43 @@ defmodule ServiceRadar.Inventory.NormalizeInterfaceMetricsConfigTest do
       changeset = build.(names)
       assert changeset.valid?
       assert changeset.attributes.sysmon_metrics_selected == names
-      refute InterfaceMetrics.selection_changed?(changeset)
+      refute InterfaceMetrics.selection_supplied?(changeset)
     end
 
     for name <- ~w(ifInOctets network.errors_recv network.bytes_recv.total networkxbytes_recv) do
       refute build.([name]).valid?
     end
+  end
+
+  test "SNMP selections compare by what is collected, not by order or a disabled remainder" do
+    on = &%{metrics_enabled: true, metrics_selected: &1}
+    off = &%{metrics_enabled: &1, metrics_selected: &2}
+    both = on.(["ifInErrors", "ifInOctets"])
+
+    assert InterfaceMetrics.same_selection?(both, on.(["ifInOctets", "ifInErrors", "ifInOctets"]))
+    assert InterfaceMetrics.same_selection?(off.(false, ["ifInErrors"]), off.(nil, nil))
+
+    refute InterfaceMetrics.same_selection?(both, on.(["ifInErrors"]))
+    refute InterfaceMetrics.same_selection?(both, off.(false, both.metrics_selected))
+    refute InterfaceMetrics.same_selection?(on.([]), off.(false, []))
+  end
+
+  test "thresholds compare by stored value, whatever their key types" do
+    stored = &%{metric_thresholds: &1}
+    saved = stored.(%{"ifInErrors" => %{"comparison" => "gt", "value" => 5}})
+
+    assert InterfaceMetrics.same_thresholds?(
+             saved,
+             stored.(%{ifInErrors: %{value: 5, comparison: :gt}})
+           )
+
+    assert InterfaceMetrics.same_thresholds?(stored.(nil), stored.(%{}))
+    refute InterfaceMetrics.same_thresholds?(saved, stored.(%{}))
+
+    refute InterfaceMetrics.same_thresholds?(
+             saved,
+             stored.(%{"ifInErrors" => %{"comparison" => "gt", "value" => 9}})
+           )
   end
 
   test "enabling with no selected metrics applies the default counters" do

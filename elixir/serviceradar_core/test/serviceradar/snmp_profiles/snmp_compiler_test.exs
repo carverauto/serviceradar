@@ -2581,21 +2581,6 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
          %{actor: actor, agent_id: agent_id, unique: unique} do
       profile_secret = create_snmp_secret("Profile #{unique}", "profile-community", actor)
 
-      profile =
-        SNMPProfile
-        |> Ash.Changeset.for_create(
-          :create,
-          %{
-            name: "Synthetic interface selections #{unique}",
-            agent_ids: [agent_id],
-            credential_secret_id: profile_secret.id
-          },
-          actor: actor
-        )
-        |> Ash.create!(actor: actor)
-
-      {:ok, profile} = set_profile_as_default(profile, actor)
-
       own = create_snmp_secret("Own #{unique}", "own-community", actor)
 
       legacy = %{
@@ -2608,15 +2593,6 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
 
       [legacy_host, reusable_host, new_host] =
         hosts = for _ <- 1..3, do: ServiceRadar.TestSupport.unique_device_ip()
-
-      before =
-        for {host, attrs} <- [
-              {legacy_host, legacy},
-              {reusable_host, %{credential_secret_id: own.id}}
-            ] do
-          name = "snmp_" <> String.replace(host, ".", "_")
-          explicit_target(profile, name, host, attrs, actor)
-        end
 
       devices =
         for {host, index} <- Enum.with_index(hosts, 5) do
@@ -2640,6 +2616,40 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
           |> Ash.create!(actor: actor)
 
           device
+        end
+
+      uids = Enum.map_join(devices, ",", &inspect(&1.uid))
+
+      # Targeted above every other profile, so which one is the default does not matter.
+      profile =
+        SNMPProfile
+        |> Ash.Changeset.for_create(
+          :create,
+          %{
+            name: "Synthetic interface selections #{unique}",
+            agent_ids: [agent_id],
+            priority: 1_000_000,
+            target_query: "in:devices uid:(#{uids})",
+            credential_secret_id: profile_secret.id
+          },
+          actor: actor
+        )
+        |> Ash.create!(actor: actor)
+
+      for device <- devices do
+        assert {:ok, %{profile: %{id: id}}} =
+                 CredentialResolver.describe_for_device(device.uid, actor)
+
+        assert id == profile.id
+      end
+
+      before =
+        for {host, attrs} <- [
+              {legacy_host, legacy},
+              {reusable_host, %{credential_secret_id: own.id}}
+            ] do
+          name = "snmp_" <> String.replace(host, ".", "_")
+          explicit_target(profile, name, host, attrs, actor)
         end
 
       select = fn metrics ->
@@ -2683,7 +2693,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
       select.(["ifInErrors"])
       assert kept?.()
 
-      created = stored.()[new_host]
+      assert %SNMPTarget{} = created = stored.()[new_host]
       refute CredentialResolver.record_has_credential?(created)
 
       assert {:ok, %{"targets" => targets}} =

@@ -35,14 +35,30 @@ defmodule ServiceRadar.Inventory.InterfaceMetrics do
   end
 
   @doc "Whether the caller set the SNMP selection, as opposed to inheriting create defaults."
-  @spec selection_changed?(Ash.Changeset.t()) :: boolean()
-  def selection_changed?(changeset),
+  @spec selection_supplied?(Ash.Changeset.t()) :: boolean()
+  def selection_supplied?(changeset),
     do: Enum.any?([:metrics_enabled, :metrics_selected], &supplied?(changeset, &1))
+
+  @doc "Whether two settings collect the same SNMP metrics, in any order."
+  @spec same_selection?(map(), map()) :: boolean()
+  def same_selection?(left, right), do: collected(left) == collected(right)
+
+  @doc "Whether two settings store the same thresholds, whatever their key types."
+  @spec same_thresholds?(map(), map()) :: boolean()
+  def same_thresholds?(left, right), do: stored_thresholds(left) == stored_thresholds(right)
 
   @doc "Whether the caller set the attribute, as opposed to inheriting its create default."
   @spec supplied?(Ash.Changeset.t(), atom()) :: boolean()
   def supplied?(changeset, key),
     do: Ash.Changeset.changing_attribute?(changeset, key) and key not in changeset.defaults
+
+  defp collected(%{metrics_enabled: true, metrics_selected: names}),
+    do: {true, (names || []) |> Enum.uniq() |> Enum.sort()}
+
+  defp collected(_settings), do: {false, []}
+
+  defp stored_thresholds(%{metric_thresholds: thresholds}),
+    do: (thresholds || %{}) |> Jason.encode!() |> Jason.decode!()
 
   defp agent_port?(index, %{"source" => source}, metrics),
     do:

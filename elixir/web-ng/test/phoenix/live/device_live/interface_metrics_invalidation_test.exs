@@ -106,6 +106,18 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceMetricsInvalidationTest do
     refute_received {:timer, _message}
   end
 
+  test "enabling keeps a stored choice and never falls back to defaults after a failed lookup" do
+    stored = %{metrics_enabled: true, metrics_selected: ["ifInErrors"], sysmon_metrics_selected: nil}
+
+    assert InterfaceData.enabled_metrics({:ok, stored}, :snmp) == {:ok, ["ifInErrors"]}
+    assert InterfaceData.enabled_metrics({:ok, nil}, :snmp) == {:ok, ["ifInOctets", "ifOutOctets"]}
+    assert InterfaceData.enabled_metrics({:ok, nil}, :sysmon) == {:ok, ["network.bytes_recv", "network.bytes_sent"]}
+
+    for source <- [:snmp, :sysmon] do
+      assert InterfaceData.enabled_metrics({:error, :unavailable}, source) == {:error, :unavailable}
+    end
+  end
+
   test "a burst of interface metric toggles schedules one save" do
     {socket, timers} =
       Enum.reduce(1..51, {metrics_socket(), []}, fn n, {socket, timers} ->

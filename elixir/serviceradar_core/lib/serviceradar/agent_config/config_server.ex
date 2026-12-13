@@ -122,6 +122,7 @@ defmodule ServiceRadar.AgentConfig.ConfigServer do
 
   Scope defaults to `:all_online`. A `{:device, uid}` scope resolves the device's
   consumers in the worker; a list of agent IDs is used when pollers are already known.
+  A `MapSet` of `{:device, uid}` and `{:agent, id}` entries combines both.
   """
   @spec invalidate(atom()) :: :ok
   @spec invalidate(
@@ -130,6 +131,7 @@ defmodule ServiceRadar.AgentConfig.ConfigServer do
           | {:device, String.t()}
           | {:partition, String.t(), DependencyResolvers.agent_selection()}
           | [String.t()]
+          | MapSet.t({:device | :agent, String.t()})
         ) :: :ok
   def invalidate(config_type, scope \\ :all_online)
 

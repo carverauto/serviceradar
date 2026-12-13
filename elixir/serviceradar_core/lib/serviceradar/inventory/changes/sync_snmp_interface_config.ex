@@ -2,11 +2,16 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
   @moduledoc """
   Sync SNMP target/OID configs from interface settings selections.
 
-  Only an explicit SNMP metric selection reconciles polling targets. It owns their
+  Only a changed SNMP metric selection reconciles polling targets. It owns their
   interface OIDs, never their credentials: an existing target keeps what it has, and a
   generated one names none, so the compiler resolves it. A caller that
   passes `metric_source` in the context has its save rejected when the interface is
   gone or has since moved to another collection source.
+
+  A batch passes `skip_snmp_config_invalidation` and requests one refresh itself. Its
+  target and OID writes then send no refresh of their own, and the saved record names
+  the written profile in its `snmp_config_profile_id` metadata so the batch can reach
+  that profile's pollers even after the target is pruned.
   """
 
   use Ash.Resource.Change
@@ -30,11 +35,11 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
     changeset
     |> Ash.Changeset.before_action(&check_metric_source/1)
     |> Ash.Changeset.after_action(fn changeset, %InterfaceSettings{} = settings ->
-      if InterfaceMetrics.selection_changed?(changeset) do
-        sync(settings, skip_snmp_invalidation?(changeset.context))
+      if changeset.context[:snmp_selection_changed?] do
+        {:ok, sync(settings, skip_snmp_invalidation?(changeset.context))}
+      else
+        {:ok, settings}
       end
-
-      {:ok, settings}
     end)
   end
 
@@ -76,26 +81,30 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
 
   defp sync(%InterfaceSettings{} = settings, skip_invalidation?) do
     actor = SystemActor.system(:snmp_interface_config_sync)
-    opts = [actor: actor]
+    context = if skip_invalidation?, do: %{skip_snmp_config_invalidation: true}, else: %{}
+    opts = [actor: actor, context: context]
 
     with {:ok, interface} <- load_interface(settings, opts),
          false <- InterfaceMetrics.sysmon?(interface) or agent_selection?(settings),
-         :ok <- sync_polling(settings, interface, opts) do
+         {:ok, profile_id} <- sync_polling(settings, interface, opts) do
       if !skip_invalidation?, do: ConfigServer.invalidate(:snmp, {:device, settings.device_id})
+      Ash.Resource.put_metadata(settings, :snmp_config_profile_id, profile_id)
     else
       true ->
         # Chart choices for host counters must never create or prune SNMP targets.
-        :ok
+        settings
 
       {:error, reason} ->
         Logger.warning(
           "SNMP interface config sync skipped for #{settings.device_id}/#{settings.interface_uid}: #{inspect(reason)}"
         )
+
+        settings
     end
   rescue
     error ->
       Logger.warning("SNMP interface config sync failed: #{inspect(error)}")
-      :ok
+      settings
   end
 
   defp agent_selection?(%{metrics_selected: [_ | _] = names}),
@@ -109,8 +118,7 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
     else
       with {:ok, profile} <- load_polling_profile(settings, opts),
            {:ok, target} <- get_or_create_target(settings, interface, profile, opts) do
-        sync_target_oids(settings, interface, target, opts)
-        prune_empty_target(target, opts)
+        sync_target(settings, interface, target, opts)
       end
     end
   end
@@ -178,20 +186,24 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
          host when is_binary(host) and host != "" <-
            resolve_target_host(settings, interface, opts),
          {:ok, target} <- find_target(profile.id, host, opts) do
-      sync_target_oids(settings, interface, target, opts)
-      prune_empty_target(target, opts)
-      :ok
+      sync_target(settings, interface, target, opts)
     else
       {:error, :not_found} ->
-        :ok
+        {:ok, nil}
 
       {:error, reason} ->
         Logger.debug("SNMP interface cleanup skipped: #{inspect(reason)}")
         {:error, reason}
 
       _ ->
-        :ok
+        {:ok, nil}
     end
+  end
+
+  defp sync_target(settings, interface, target, opts) do
+    sync_target_oids(settings, interface, target, opts)
+    prune_empty_target(target, opts)
+    {:ok, target.snmp_profile_id}
   end
 
   defp resolve_target_host(settings, interface, opts) do
@@ -306,10 +318,7 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
   defp sync_target_oids(settings, interface, target, opts) do
     # The async destroy notifier may run after prune_empty_target removes its
     # parent. Keep the known profile so those pollers receive the removal.
-    context =
-      Map.put(Keyword.get(opts, :context, %{}), :snmp_config_profile_id, target.snmp_profile_id)
-
-    opts = Keyword.put(opts, :context, context)
+    opts = put_in(opts, [:context, :snmp_config_profile_id], target.snmp_profile_id)
     selected = normalize_selected(settings.metrics_selected, settings.metrics_enabled)
     metrics = normalize_metrics(interface.available_metrics)
 
@@ -463,8 +472,7 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
     if target_has_oids?(target.id, opts) or CredentialResolver.record_has_credential?(target) do
       :ok
     else
-      _ = Ash.destroy(target, opts)
-      :ok
+      Ash.destroy(target, opts)
     end
   end
 

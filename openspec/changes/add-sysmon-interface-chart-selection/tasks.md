@@ -2,9 +2,10 @@
 - [x] 1.1 Add the nullable Sysmon selection attribute and its migration.
 - [x] 1.2 Keep SNMP selection, polling and rules unchanged for Sysmon edits.
 - [x] 1.3 Reject saves when the displayed metric source is stale or missing.
-- [x] 1.4 Sync generated rules only for SNMP selection and threshold edits.
+- [x] 1.4 Sync generated rules and polling only when the stored SNMP settings change.
 - [x] 1.5 Keep the other source's stored groups when a page saves its own.
 - [x] 1.6 Keep SNMP target credentials out of interface selection sync.
+- [x] 1.7 Request one config refresh for a batch of interface saves.
 
 ## 2. UI
 - [x] 2.1 Use one selection helper for the interface page, device table and favorites.
