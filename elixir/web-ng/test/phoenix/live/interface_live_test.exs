@@ -1143,16 +1143,59 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
           ).rows
 
         assert octet_rows == [
-                 ["ifInOctets::#{uid}", "#{high}.6.#{index}", if(leftover?, do: 4.0, else: 8.0)],
-                 ["ifInUcastPkts::#{uid}", "#{high}.7.#{index}", 8.0],
-                 ["ifOutOctets::#{uid}", "#{high}.10.#{index}", 8.0],
-                 ["ifOutUcastPkts::#{uid}", "#{high}.11.#{index}", 8.0],
+                 if(leftover?,
+                   do: ["ifInOctets::#{uid}", "#{high}.6.#{index}", 4.0],
+                   else: ["ifInOctets::#{uid}", ".#{high}.6.#{index}", 8.0]
+                 ),
+                 ["ifInUcastPkts::#{uid}", ".#{high}.7.#{index}", 8.0],
+                 ["ifOutOctets::#{uid}", ".#{high}.10.#{index}", 8.0],
+                 ["ifOutUcastPkts::#{uid}", ".#{high}.11.#{index}", 8.0],
                  ["uptime", "1.3.6.1.2.1.1.3.0", 1.0]
                ]
 
         rule = "metric:alert:#{id}:#{uid}:ifInOctets"
         sql = "SELECT enabled FROM platform.stateful_alert_rules WHERE name = $1"
         assert Repo.query!(sql, [rule]).rows == [[true]]
+      end
+    end
+
+    test "saves match stored OIDs in either spelling without duplicating or retuning them", %{
+      scope: scope,
+      device_uid: id
+    } do
+      uid = "ifindex:85"
+      _polled? = polled_host_port(id, uid, 85)
+      dotted = for metric <- [@out_errors | @error_catalog], do: Map.update!(metric, "oid", &("." <> &1))
+      put_catalog(id, uid, dotted)
+
+      rows =
+        "FROM platform.snmp_oid_configs WHERE snmp_target_id = (SELECT id FROM platform.snmp_targets WHERE host = $1)"
+
+      host = ["#{id}.example.test"]
+      Repo.query!("UPDATE platform.snmp_oid_configs SET scale = 8 WHERE id IN (SELECT id #{rows})", host)
+
+      Repo.query!(
+        """
+        INSERT INTO platform.snmp_oid_configs (oid, name, scale, snmp_target_id)
+        SELECT '1.3.6.1.2.1.1.3.0', 'uptime', 3, snmp_target_id #{rows}
+        """,
+        host
+      )
+
+      stored = fn -> Repo.query!("SELECT name, oid, scale #{rows} ORDER BY name", host).rows end
+      inbound = ["ifInErrors::#{uid}", "1.3.6.1.2.1.2.2.1.14.85", 8.0]
+      outbound = ["ifOutErrors::#{uid}", ".1.3.6.1.2.1.2.2.1.20.85", 1.0]
+      uptime = ["uptime", "1.3.6.1.2.1.1.3.0", 3.0]
+
+      for {names, expected} <- [
+            {["ifInErrors"], [inbound, uptime]},
+            {["ifInErrors"], [inbound, uptime]},
+            {["ifInErrors", "ifOutErrors"], [inbound, outbound, uptime]},
+            {[], [uptime]}
+          ] do
+        attrs = %{metrics_enabled: names != [], metrics_selected: names}
+        assert {:ok, _} = InterfaceSettings.upsert(id, uid, attrs, scope: scope)
+        assert stored.() == expected
       end
     end
 
@@ -1175,7 +1218,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
       end
 
       for {index, metric, earlier, later, taken} <- [
-            {78, "ifOutErrors", [], [@out_errors], @out_errors["oid"]},
+            {78, "ifOutErrors", [], [@out_errors], "." <> @out_errors["oid"]},
             {79, "ifInOctets", [octets.(false)], [octets.(true)], high}
           ] do
         uid = "ifindex:#{index}"

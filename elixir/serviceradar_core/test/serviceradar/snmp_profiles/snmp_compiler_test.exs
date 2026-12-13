@@ -2760,7 +2760,29 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
          }}
       ]
 
+      bare = &String.trim_leading(&1, ".")
+      [{dotted_catalog, dotted_oids} | _] = discovered
+
+      bare_catalog =
+        Enum.map(
+          dotted_catalog,
+          &%{&1 | "oid" => bare.(&1["oid"]), "oid_64bit" => bare.(&1["oid_64bit"])}
+        )
+
+      discovered = [{bare_catalog, dotted_oids} | discovered]
+
       configured = [
+        {%{
+           "ifInOctets::ifindex:7" => bare.("#{low}.10.7"),
+           "ifOutOctets::ifindex:7" => bare.("#{high}.10.7"),
+           "Uplink packets" => bare.("#{low}.11.7")
+         },
+         %{
+           "ifInOctets::ifindex:7" => "#{low}.10.7",
+           "ifOutOctets::ifindex:7" => "#{high}.10.7",
+           "Uplink packets" => "#{low}.11.7",
+           "ifOutUcastPkts::ifindex:7" => "#{high}.11.7"
+         }},
         {%{"ifInOctets::ifindex:7" => "#{low}.10.7", "ifOutOctets::ifindex:7" => "#{high}.10.7"},
          %{
            "ifInUcastPkts::ifindex:7" => "#{low}.11.7",

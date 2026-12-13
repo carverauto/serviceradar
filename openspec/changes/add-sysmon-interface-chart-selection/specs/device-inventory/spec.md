@@ -60,6 +60,12 @@ The system SHALL store the Sysmon chart selection for an interface separately fr
 - **AND** the counters, tuning, alerts and target name are unchanged
 - **AND** turning collection off succeeds and keeps the custom counter
 
+#### Scenario: OID without its leading dot
+- **GIVEN** a catalog or a configured counter whose numeric OID has no leading dot
+- **WHEN** a selection is saved and the SNMP config of its target is compiled
+- **THEN** both spellings match the same counter for ownership, removal and packet derivation
+- **AND** the config has each OID once, with its leading dot
+
 #### Scenario: Octet and packet counters of different widths
 - **GIVEN** a polled port whose octet and packet counters have different widths
 - **WHEN** the SNMP config of its target is compiled

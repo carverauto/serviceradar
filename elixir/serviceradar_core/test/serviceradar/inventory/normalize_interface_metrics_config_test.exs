@@ -7,6 +7,7 @@ defmodule ServiceRadar.Inventory.NormalizeInterfaceMetricsConfigTest do
   alias ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig
   alias ServiceRadar.Inventory.InterfaceMetrics
   alias ServiceRadar.Inventory.InterfaceSettings
+  alias ServiceRadar.SNMPProfiles.SNMPOIDConfig
 
   test "only indexed host inventory without a discovered catalog uses agent chart selections" do
     for source <- ["host_inventory", "sysmon"] do
@@ -30,6 +31,20 @@ defmodule ServiceRadar.Inventory.NormalizeInterfaceMetricsConfigTest do
       row = Map.new(ash, fn {key, value} -> {to_string(key), value} end)
       assert InterfaceMetrics.sysmon?(ash) == sysmon?
       assert InterfaceMetrics.sysmon?(row) == sysmon?
+    end
+  end
+
+  test "numeric OIDs take the leading-dot spelling the agent accepts and other values are kept" do
+    for {given, canonical} <- [
+          {"1.3.6.1.2.1.2.2.1.10.7", ".1.3.6.1.2.1.2.2.1.10.7"},
+          {".1.3.6.1.2.1.31.1.1.1.6.7", ".1.3.6.1.2.1.31.1.1.1.6.7"},
+          {" 1.3.6.1.2.1.1.3.0 ", ".1.3.6.1.2.1.1.3.0"},
+          {"1.3..6", "1.3..6"},
+          {"ifInOctets.7", "ifInOctets.7"},
+          {"", ""},
+          {nil, nil}
+        ] do
+      assert SNMPOIDConfig.canonical_oid(given) == canonical
     end
   end
 

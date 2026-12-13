@@ -329,7 +329,6 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
     # The async destroy notifier may run after the target itself is deleted.
     # Keep the known profile so those pollers receive the removal.
     opts = put_in(opts, [:context, :snmp_config_profile_id], target.snmp_profile_id)
-    desired_oids = MapSet.new(desired, & &1.oid)
 
     selected_names =
       settings.metrics_selected
@@ -338,11 +337,12 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
 
     with {:ok, existing} <- load_target_oids(target.id, opts),
          {:ok, changes} <- oid_changes(settings, target, existing, desired),
+         updated = for({:update, oid, _attrs} <- changes, do: oid.id),
          deselected =
            Enum.filter(
              existing,
              &(oid_for_interface?(&1, settings.interface_uid) and &1.name not in selected_names and
-                 &1.oid not in desired_oids)
+                 &1.id not in updated)
            ),
          :ok <- each_ok(deselected, &write_oid({:destroy, &1}, target, opts)) do
       each_ok(changes, &write_oid(&1, target, opts))
@@ -350,23 +350,12 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
   end
 
   defp oid_changes(settings, target, existing, desired) do
-    wanted = MapSet.new(desired, &{&1.oid, &1.name})
-    names = MapSet.new(desired, & &1.name)
-    settled = Enum.filter(existing, &({&1.oid, &1.name} in wanted))
-    settled_oids = MapSet.new(settled, & &1.oid)
-    rows = Map.new(existing, &{&1.oid, &1})
+    desired_oids = MapSet.new(desired, & &1.oid)
+    {own, custom} = Enum.split_with(existing, &oid_for_interface?(&1, settings.interface_uid))
 
-    {present, absent} =
-      desired
-      |> Enum.reject(&(&1.oid in settled_oids))
-      |> Enum.group_by(& &1.oid)
-      |> Enum.split_with(fn {oid, _metrics} -> is_map_key(rows, oid) end)
-
-    case Enum.find(present, fn {oid, _metrics} ->
-           not oid_for_interface?(rows[oid], settings.interface_uid)
-         end) do
-      nil -> {:ok, own_oid_changes(existing, names, settled, rows, present, absent)}
-      {oid, _metrics} -> {:error, oid_conflict(rows[oid], target)}
+    case Enum.find(custom, &(SNMPOIDConfig.canonical_oid(&1.oid) in desired_oids)) do
+      nil -> {:ok, own_oid_changes(own, desired)}
+      oid -> {:error, oid_conflict(oid, target)}
     end
   end
 
@@ -379,7 +368,20 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
     )
   end
 
-  defp own_oid_changes(existing, names, settled, rows, present, absent) do
+  defp own_oid_changes(existing, desired) do
+    wanted = MapSet.new(desired, &{&1.oid, &1.name})
+    names = MapSet.new(desired, & &1.name)
+    identity = &{SNMPOIDConfig.canonical_oid(&1.oid), &1.name}
+    settled = existing |> Enum.filter(&(identity.(&1) in wanted)) |> Enum.uniq_by(identity)
+    settled_oids = MapSet.new(settled, &SNMPOIDConfig.canonical_oid(&1.oid))
+    rows = Map.new(existing, &{SNMPOIDConfig.canonical_oid(&1.oid), &1})
+
+    {present, absent} =
+      desired
+      |> Enum.reject(&(&1.oid in settled_oids))
+      |> Enum.group_by(& &1.oid)
+      |> Enum.split_with(fn {oid, _metrics} -> is_map_key(rows, oid) end)
+
     renames =
       Enum.map(present, fn {oid, [metric | _]} -> {:update, rows[oid], %{name: metric.name}} end)
 
@@ -450,7 +452,7 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
          if_index when is_integer(if_index) <- interface.if_index,
          oid when is_binary(oid) and oid != "" <- resolve_metric_oid(metric) do
       %{
-        oid: "#{oid}.#{if_index}",
+        oid: SNMPOIDConfig.canonical_oid("#{String.trim(oid)}.#{if_index}"),
         name: metric_oid_name(metric_name, interface.interface_uid),
         data_type:
           normalize_data_type(Map.get(metric, "data_type") || Map.get(metric, :data_type)),

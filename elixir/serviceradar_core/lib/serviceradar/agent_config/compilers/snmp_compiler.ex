@@ -820,7 +820,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
         oids =
           templates
           |> Enum.flat_map(fn template -> template.oids || [] end)
-          |> Enum.uniq_by(fn oid -> Map.get(oid, "oid") end)
+          |> Enum.uniq_by(fn oid -> SNMPOIDConfig.canonical_oid(Map.get(oid, "oid")) end)
 
         {:ok, oids}
 
@@ -1101,11 +1101,12 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
     |> Enum.map(&compile_oid/1)
     |> Enum.reject(&is_nil/1)
     |> sort_oids()
+    |> Enum.uniq_by(& &1["oid"])
   end
 
   defp compile_oid(oid) when is_map(oid) do
     compiled = %{
-      "oid" => oid_field(oid, "oid"),
+      "oid" => SNMPOIDConfig.canonical_oid(oid_field(oid, "oid")),
       "name" => oid_field(oid, "name"),
       "data_type" => to_string(oid_field(oid, "data_type", "gauge")),
       "scale" => oid_field(oid, "scale", 1.0),
@@ -1282,7 +1283,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
 
   defp oid_config_to_map(%SNMPOIDConfig{} = oid) do
     %{
-      "oid" => oid.oid,
+      "oid" => SNMPOIDConfig.canonical_oid(oid.oid),
       "name" => oid.name,
       "data_type" => to_string(oid.data_type),
       "scale" => oid.scale || 1.0,
@@ -1333,8 +1334,6 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
   defp derive_packet_oid(_), do: nil
 
   defp split_oid_index(oid) when is_binary(oid) do
-    oid = String.trim(oid)
-
     case Regex.run(~r/^(.*)\.(\d+)$/, oid) do
       [_, base, idx] ->
         case Integer.parse(idx) do
