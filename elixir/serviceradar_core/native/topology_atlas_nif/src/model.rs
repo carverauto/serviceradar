@@ -380,7 +380,9 @@ impl Builder {
             graph.external_relations.into_values().collect();
         let (egress, hidden) = egress_ports(&graph.egress_claims, &external_relations, &bindings);
         for row in &mut external_relations {
-            bindings.apply(row);
+            if !graph.invalid_egress.contains(&row.relation_id) {
+                bindings.apply(row);
+            }
             // Links beyond the read limit could share any of the router ports.
             let contested = row
                 .source_if_index
@@ -870,6 +872,8 @@ pub struct SourceGraph {
     pub relations: BTreeMap<String, RelationRow>,
     pub external_devices: BTreeMap<String, Device>,
     pub external_relations: BTreeMap<String, RelationRow>,
+    /// External relations whose evidence supplied an index no port can have.
+    pub invalid_egress: HashSet<String>,
     pub egress_truncated: bool,
     /// Every current egress of a device, including targets Atlas never draws.
     pub egress_claims: BTreeSet<EgressClaim>,
@@ -914,18 +918,19 @@ impl SourceGraph {
             insert_relation(&mut devices, &mut relations, row)?;
         }
         let egress_truncated = egress.as_ref().is_some_and(|result| result.truncated);
-        let (external_devices, external_relations) = match egress {
+        let (external_devices, external_relations, invalid_egress) = match egress {
             Some(mut result) => {
                 egress_claims.append(&mut result.claims);
                 admit_external_egress(&devices, result)
             }
-            None => (BTreeMap::new(), BTreeMap::new()),
+            None => Default::default(),
         };
         Ok(Self {
             devices,
             relations,
             external_devices,
             external_relations,
+            invalid_egress,
             egress_truncated,
             egress_claims,
             raw_links,
@@ -937,7 +942,11 @@ impl SourceGraph {
 fn admit_external_egress(
     internal_devices: &BTreeMap<String, Device>,
     egress: EgressTopologyResult,
-) -> (BTreeMap<String, Device>, BTreeMap<String, RelationRow>) {
+) -> (
+    BTreeMap<String, Device>,
+    BTreeMap<String, RelationRow>,
+    HashSet<String>,
+) {
     let mut candidate_nodes = BTreeMap::new();
     for node in egress.external_nodes {
         if node.kind != "ASN"
@@ -962,6 +971,7 @@ fn admit_external_egress(
             });
     }
     let mut external_relations = BTreeMap::new();
+    let mut invalid_egress = HashSet::new();
     let mut referenced_external = HashSet::new();
     for edge in egress.edges {
         if edge.kind != "EGRESSES_TO"
@@ -1002,12 +1012,15 @@ fn admit_external_egress(
             last_seen: edge.last_seen.as_deref().and_then(nonempty),
         };
         if row.validate().is_ok() {
+            if edge.if_index.is_some() && row.source_if_index.is_none() {
+                invalid_egress.insert(relation_id.clone());
+            }
             referenced_external.insert(edge.dst_id);
             external_relations.entry(relation_id).or_insert(row);
         }
     }
     candidate_nodes.retain(|id, _| referenced_external.contains(id));
-    (candidate_nodes, external_relations)
+    (candidate_nodes, external_relations, invalid_egress)
 }
 
 fn admit_devices(nodes: Vec<dgraph_topology::CanonicalDevice>) -> Result<BTreeMap<String, Device>> {

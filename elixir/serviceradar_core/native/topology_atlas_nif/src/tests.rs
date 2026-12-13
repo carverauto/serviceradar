@@ -50,6 +50,7 @@ fn graph(ids: &[&str], interface: i32, rate: i64) -> SourceGraph {
         external_devices: BTreeMap::new(),
         external_relations: BTreeMap::new(),
         egress_truncated: false,
+        invalid_egress: Default::default(),
         egress_claims: Default::default(),
         raw_links: u64::from(ids.len() >= 2),
         learned_ports: Default::default(),
@@ -582,6 +583,7 @@ fn duplicate_physical_evidence_collapses_without_merging_parallel_ports() {
             external_devices: BTreeMap::new(),
             external_relations: BTreeMap::new(),
             egress_truncated: false,
+            invalid_egress: Default::default(),
             egress_claims: Default::default(),
             raw_links,
             learned_ports: Default::default(),
@@ -1002,6 +1004,7 @@ fn logical_relations_are_not_reported_as_physical_backbone() {
             external_devices: BTreeMap::new(),
             external_relations: BTreeMap::new(),
             egress_truncated: false,
+            invalid_egress: Default::default(),
             egress_claims: Default::default(),
             raw_links: 1,
             learned_ports: Default::default(),
@@ -3317,7 +3320,8 @@ fn a_drawn_egress_and_an_internal_link_never_both_measure_one_port() {
 }
 
 fn measured_ends(world: &crate::model::WorldState) -> Vec<(String, [bool; 2])> {
-    // WorldFlow measures an allowed end of a granted row when its degree is one.
+    // WorldFlow measures an allowed end of a granted row when its degree is one,
+    // and a tunnel only when both of its ends qualify.
     world
         .relations
         .iter()
@@ -3332,6 +3336,12 @@ fn measured_ends(world: &crate::model::WorldState) -> Vec<(String, [bool; 2])> {
             let indexed = [row.source_if_index, row.target_if_index].map(|v| v.is_some());
             let ends = [0, 1]
                 .map(|i| row.telemetry_eligible && allowed[i] && indexed[i] && degrees[i] == 1);
+            let tunnel = row.dedicated_endpoint() == Some(Side::Both);
+            let ends = if tunnel && ends != [true; 2] {
+                [false; 2]
+            } else {
+                ends
+            };
             (row.relation_id.clone(), ends)
         })
         .collect()
@@ -4215,10 +4225,11 @@ fn transit_past_an_indexed_cable_end_claims_no_port() {
 
 #[test]
 fn a_coalesced_tunnel_report_still_claims_the_interface_it_names() {
-    let [hub, near, far] = [
+    let [hub, near, far, outer] = [
         "jade.example.test",
         "ochre.example.test",
         "slate.example.test",
+        "umber.example.test",
     ];
     type End = (&'static str, i32, &'static str);
     let peer = |id: &str, (from, from_index, from_name): End, (to, to_index, to_name): End| {
@@ -4246,16 +4257,31 @@ fn a_coalesced_tunnel_report_still_claims_the_interface_it_names() {
         )
     };
     let blue = (21, "wg-blue");
+    // Each granted hub port, with the links claiming its hub end and its far end.
+    type Grants = Vec<(i32, [u32; 2])>;
+    let exclusive = || vec![(21, [1, 1]), (22, [1, 1])];
+    let cases: [(Vec<(i32, &str)>, i32, Grants, [bool; 2]); 7] = [
+        (vec![blue], 34, exclusive(), [true, true]),
+        (
+            vec![blue],
+            33,
+            vec![(21, [1, 1]), (22, [1, 2])],
+            [true, false],
+        ),
+        (vec![blue, blue], 34, exclusive(), [true, true]),
+        (vec![blue, (21, "")], 34, exclusive(), [true, true]),
+        (vec![blue, (0, "wg-blue")], 34, exclusive(), [true, true]),
+        (vec![blue, (21, "wg-green")], 34, vec![], [false, false]),
+        (
+            vec![blue, (0, "wg-green")],
+            34,
+            vec![(21, [1, 2]), (22, [2, 1])],
+            [false, false],
+        ),
+    ];
     for ids in [["a", "b"], ["b", "a"]] {
         for reversed in [false, true] {
-            // Whether the hub measures wg-blue and wg-green.
-            for (reports, expected) in [
-                (vec![blue, blue], [true, true]),
-                (vec![blue, (21, "")], [true, true]),
-                (vec![blue, (0, "wg-blue")], [true, true]),
-                (vec![blue, (21, "wg-green")], [false, false]),
-                (vec![blue, (0, "wg-green")], [true, false]),
-            ] {
+            for (reports, far_port, granted, expected) in &cases {
                 let mut edges: Vec<_> = reports
                     .iter()
                     .zip(ids)
@@ -4271,8 +4297,11 @@ fn a_coalesced_tunnel_report_still_claims_the_interface_it_names() {
                     })
                     .collect();
                 edges.push(peer("rival", (hub, 22, "wg-green"), (far, 33, "wg-red")));
+                edges.push(peer("outer", (outer, 0, ""), (far, *far_port, "")));
                 let view = TopologyView::new(
-                    [hub, near, far].map(|id| canonical_device(id, id)).into(),
+                    [hub, near, far, outer]
+                        .map(|id| canonical_device(id, id))
+                        .into(),
                     edges,
                 );
                 let mut builder = Builder::new("synthetic-layout".into(), 16).unwrap();
@@ -4282,6 +4311,7 @@ fn a_coalesced_tunnel_report_still_claims_the_interface_it_names() {
                         Binding::Tunnel(hub.into(), 21, "wg-blue".into()),
                         Binding::Tunnel(hub.into(), 22, "wg-green".into()),
                         Binding::Tunnel(far.into(), 33, "wg-red".into()),
+                        Binding::Tunnel(far.into(), 34, "wg-blue".into()),
                     ])
                     .unwrap();
                 let published = builder
@@ -4289,23 +4319,135 @@ fn a_coalesced_tunnel_report_still_claims_the_interface_it_names() {
                     .unwrap();
                 let cold = imported(&published).finish().unwrap();
                 assert_eq!(cold.relations, published.world.relations);
-                let hub_end = |index| {
-                    cold.relations
-                        .iter()
-                        .zip(measured_ends(&cold))
-                        .any(|(row, (_, ends))| {
-                            (row.source_id == hub && row.source_if_index == Some(index) && ends[0])
-                                || (row.target_id == hub
-                                    && row.target_if_index == Some(index)
-                                    && ends[1])
-                        })
-                };
-                assert_eq!(
-                    [hub_end(21), hub_end(22)],
-                    expected,
-                    "{reports:?} {reversed}"
-                );
+                assert_eq!(cold.interface_degrees, published.world.interface_degrees);
+                let mut grants = Vec::new();
+                let mut measured = [false; 2];
+                for ((row, &degrees), (_, ends)) in cold
+                    .relations
+                    .iter()
+                    .zip(&cold.interface_degrees)
+                    .zip(measured_ends(&cold))
+                {
+                    let (mut degrees, mut ends) = (degrees, ends);
+                    let mut port = row.source_if_index;
+                    if row.target_id == hub {
+                        port = row.target_if_index;
+                        degrees.reverse();
+                        ends.reverse();
+                    } else if row.source_id != hub {
+                        continue;
+                    }
+                    if row.dedicated_endpoint() == Some(Side::Both) {
+                        grants.push((port.unwrap(), degrees));
+                    }
+                    for (seen, index) in measured.iter_mut().zip([21, 22]) {
+                        *seen |= ends[0] && port == Some(index);
+                    }
+                }
+                grants.sort_unstable();
+                let case = format!("{reports:?} {far_port} {reversed}");
+                assert_eq!(&grants, granted, "{case}");
+                assert_eq!(&measured, expected, "{case}");
             }
+        }
+    }
+}
+
+#[test]
+fn an_egress_index_no_port_can_have_never_matches_by_name_alone() {
+    use dgraph_topology::EgressClaim;
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Rival {
+        None,
+        Cable,
+        Wan,
+    }
+    // Whether the egress on eth0 is granted, then the measured links on eth0
+    // and on the unrelated eth1.
+    let build = |index: Option<i64>, rival: Rival| {
+        let (_, mut egress) = egress_view();
+        egress.edges.truncate(2);
+        egress.edges[0].if_index = index;
+        if rival == Rival::Wan {
+            let mut node = egress.external_nodes[0].clone();
+            node.id = "asn:64513".into();
+            node.asn = Some(64513);
+            egress.external_nodes.push(node);
+            let mut edge = egress.edges[0].clone();
+            edge.dst_id = "asn:64513".into();
+            edge.if_index = Some(2);
+            egress.edges.push(edge);
+        }
+        egress.claims = egress
+            .edges
+            .iter()
+            .map(|edge| EgressClaim {
+                src_id: edge.src_id.clone(),
+                dst_id: edge.dst_id.clone(),
+                if_name: edge.if_name.clone(),
+                if_index: edge.if_index,
+            })
+            .collect();
+        let port = if rival == Rival::Cable { 2 } else { 4 };
+        let view = TopologyView::new(
+            [EXT_CORE, EXT_EDGE]
+                .map(|id| canonical_device(id, id))
+                .into(),
+            vec![view_edge(
+                "CANONICAL_TOPOLOGY",
+                "cable",
+                (EXT_EDGE, port, ""),
+                (EXT_CORE, 9, "p9"),
+                "direct-physical",
+                true,
+            )],
+        );
+        let mut builder = Builder::new("synthetic-layout".into(), 16).unwrap();
+        builder
+            .add_bindings(vec![
+                Binding::Physical(EXT_EDGE.into(), 2, "eth0".into(), None),
+                Binding::Physical(EXT_EDGE.into(), 3, "eth1".into(), None),
+            ])
+            .unwrap();
+        let published = builder
+            .reconcile(SourceGraph::from_view_with_egress(view, Some(egress)).unwrap())
+            .unwrap();
+        let cold = imported(&published).finish().unwrap();
+        assert_eq!(cold.relations, published.world.relations);
+        assert_eq!(cold.interface_degrees, published.world.interface_degrees);
+        let wan = cold
+            .relations
+            .iter()
+            .find(|row| {
+                row.target_id == "asn:64512" && row.source_if_name.as_deref() == Some("eth0")
+            })
+            .expect("the egress link stays published");
+        let (mut eth0, mut eth1) = (0, false);
+        for (row, (id, ends)) in cold.relations.iter().zip(measured_ends(&cold)) {
+            let router_end = ends[usize::from(row.source_id != EXT_EDGE)];
+            if row.source_if_name.as_deref() == Some("eth1") {
+                eth1 = router_end;
+            } else if id != "cable" || port == 2 {
+                eth0 += usize::from(router_end);
+            }
+        }
+        (wan.dedicated_endpoint(), eth0, eth1)
+    };
+    for index in [None, Some(2)] {
+        assert_eq!(
+            build(index, Rival::None),
+            (Some(Side::Source), 1, true),
+            "{index:?}"
+        );
+    }
+    for index in [0, -1, i64::MIN, i64::from(i32::MAX) + 1, (1 << 32) + 2, 9] {
+        assert_eq!(build(Some(index), Rival::None), (None, 0, true), "{index}");
+    }
+    for index in [None, Some(2), Some(0), Some(-1), Some((1 << 32) + 2)] {
+        for rival in [Rival::Cable, Rival::Wan] {
+            let (_, eth0, eth1) = build(index, rival);
+            assert_eq!((eth0, eth1), (0, true), "{index:?} {rival:?}");
         }
     }
 }

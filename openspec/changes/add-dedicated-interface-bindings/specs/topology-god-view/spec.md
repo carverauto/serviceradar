@@ -25,6 +25,7 @@ changes SHALL NOT require a new layout.
 - **GIVEN** a current egress names an active physical interface on its router
 - **WHEN** the name and supplied index agree with current inventory
 - **THEN** the overlay SHALL use only that router interface
+- **AND** a supplied index that is zero, negative or out of range SHALL NOT match by name alone, while the link SHALL still claim the named interface
 - **AND** multiple upstream links sharing the interface SHALL remain unmeasured
 - **AND** no external link SHALL be measured when the external read was truncated
 - **AND** a current egress to a target that is not drawn SHALL count as sharing the interface
