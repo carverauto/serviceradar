@@ -42,9 +42,10 @@ const (
 )
 
 type deviceInstallFixture struct {
-	root    string
-	unitDir string
-	host    systemHost
+	root      string
+	unitDir   string
+	host      systemHost
+	resources agentaddon.Resources
 }
 
 func newDeviceInstallFixture(t *testing.T, groups ...string) deviceInstallFixture {
@@ -95,6 +96,7 @@ func (f deviceInstallFixture) installRequestedUnits(t *testing.T, version string
 		Units:            names,
 		Enable:           enable,
 		Devices:          devices,
+		Resources:        f.resources,
 	})
 }
 
@@ -106,11 +108,17 @@ func (f deviceInstallFixture) deviceDirectives(t *testing.T) map[string][]string
 }
 
 // unitDeviceDirectives parses the drop-in at the contractual path
-// <unit>.d/51-serviceradar-devices.conf. A directive outside [Service] is a
-// failure: systemd would not apply it to the unit's processes.
+// <unit>.d/51-serviceradar-devices.conf.
 func (f deviceInstallFixture) unitDeviceDirectives(t *testing.T, unit string) map[string][]string {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join(f.unitDir, unit+".d", "51-serviceradar-devices.conf"))
+	return f.dropInDirectives(t, unit, "51-serviceradar-devices.conf")
+}
+
+// dropInDirectives parses one of a unit's drop-ins. A directive outside
+// [Service] is a failure: systemd would not apply it to the unit's processes.
+func (f deviceInstallFixture) dropInDirectives(t *testing.T, unit, fileName string) map[string][]string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(f.unitDir, unit+".d", fileName))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -130,7 +138,7 @@ func (f deviceInstallFixture) unitDeviceDirectives(t *testing.T, unit string) ma
 		}
 		key, value, ok := strings.Cut(line, "=")
 		if !ok || section != "[Service]" {
-			t.Fatalf("%s device drop-in line %q is not a [Service] directive", unit, line)
+			t.Fatalf("%s drop-in %s line %q is not a [Service] directive", unit, fileName, line)
 		}
 		directives[key] = append(directives[key], value)
 	}
