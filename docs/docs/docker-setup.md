@@ -41,6 +41,16 @@ for Helm, Compose, and Codex / Claude Code / Grok client setup.
 
 ## Common Commands
 
+The official Bazel-built Core, Agent Gateway, Web-NG, and NVR images run on
+shell-free Debian 13 as UID `10001`. Invoke the release executable directly
+for BEAM diagnostics:
+
+```bash
+docker compose exec core-elx /app/bin/serviceradar_core_elx remote
+```
+
+For Kubernetes diagnostics that require a shell, use the [Tools Pod](./tools.md).
+
 ```bash
 # View service status
 docker compose ps

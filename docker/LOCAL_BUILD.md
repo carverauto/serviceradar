@@ -63,10 +63,15 @@ Push a tagged build:
 ./scripts/build-images.sh --push --tag sha-$(git rev-parse HEAD)
 ```
 
-### 4. Run the Compose Stack Against That Tag
+### 4. Run the Compose Stack Against a Published Tag
+
+Use a tag published by the [Bazel build](#bazel-alternative) for the default
+stack. Its Core healthcheck requires the compiled release launcher's
+`pid --require-file` command. The local Core Dockerfile builds a Mix release
+with the stock launcher.
 
 ```bash
-export APP_TAG=sha-$(git rev-parse HEAD)
+export APP_TAG='<published-bazel-tag>'
 export ARANCINI_TAG=latest
 docker compose pull
 docker compose up -d --force-recreate

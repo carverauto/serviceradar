@@ -435,7 +435,8 @@ On first startup, ServiceRadar generates:
 **Save your admin password**. The password is stored in the `admin-creds` volume,
 separate from the shared cert volume, at `/etc/serviceradar/admin/admin-password`:
 ```bash
-docker compose exec web-ng cat /etc/serviceradar/admin/admin-password
+docker compose exec -T web-ng /app/bin/serviceradar_web_ng eval \
+  'IO.write(File.read!("/etc/serviceradar/admin/admin-password"))'
 ```
 
 ## Support

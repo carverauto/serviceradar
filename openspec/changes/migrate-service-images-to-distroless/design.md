@@ -2,7 +2,7 @@
 
 ## Context
 
-All 17 multi-arch service images in `docker/images/BUILD.bazel` already run as non-root `USER 10001` (`serviceradar`), and two (`serviceradar-trivy-sidecar`, `serviceradar-k8s-inventory`) already build on `runtime = "scratch"`. The remaining 15 images sit on Alpine 3.24, Debian 12 slim, or Ubuntu 24.04 (`ubuntu_noble`) and inject `_common_tools_layers()` (`curl`, `jq`, `grpcurl`, `wait-for-port`).
+Before migration, all 17 multi-arch service images in `docker/images/BUILD.bazel` ran as non-root `USER 10001` (`serviceradar`). Two (`serviceradar-trivy-sidecar`, `serviceradar-k8s-inventory`) already used `scratch`. The remaining images used Alpine, Debian slim, or Ubuntu bases with common tool layers.
 
 ## Key Architectural Decisions
 
@@ -26,13 +26,13 @@ All 17 multi-arch service images in `docker/images/BUILD.bazel` already run as n
 - **Phase 2:**
   - Port env-to-config overrides and port-wait logic into `datasvc`, `log-collector`, `trapd`, and `srctl` (`config-updater`), and replace `entrypoint-certs.sh` (`openssl` CLI) with a static Go `crypto/x509` cert-generator binary on `distroless_static`.
 - **Phase 3:**
-  - Ship a compiled static release launcher binary at `/app/bin/serviceradar_<app>` implementing `start`, `eval`, `rpc`, and `pid` via direct `execve` onto `erlexec`/`epmd`/`erl_call`, keeping `kubectl exec ... rpc` and `pid` probes working without `/bin/sh`, and layer only the minimal pinned shared libraries required by OTP/NIFs onto `distroless_cc`.
+  - The static launcher at `/app/bin/serviceradar_<app>` supports `start`, `eval`, `rpc`, `pid`, and `remote`. It starts `epmd -daemon` directly when needed and replaces itself with `erlexec`.
 
 ### 4. CI Contract Enforcement
 - **Decision:** Add `//docker/images:distroless_contract_test` inspecting all `_MULTIARCH_INDEXES` OCI tar layers and image configs across both `linux/amd64` and `linux/arm64`.
 - **Contract:** Every non-allowlisted image MUST contain zero shell binaries (`/bin/sh`, `/bin/bash`, `/bin/ash`, `/bin/dash`, `/bin/busybox`, `/usr/bin/sh`, `/usr/bin/bash`, `/usr/bin/ash`, `/usr/bin/dash`, `/usr/bin/busybox`) and declare a numeric non-root `Config.User`.
-- **Staged allowlist:** Permanent exception is `tools_image_multiarch` (`serviceradar-tools`). Phase 2 and Phase 3 images are listed in a clearly labeled pending-migration list (`_PENDING_DISTROLESS_INDEXES`) that shrinks to empty as Phases 2 and 3 land.
+- **Coverage:** The pending migration list is empty. The contract checks ELF entrypoints and resolves shared-library dependencies for the selected executables and NIFs. `tools_image_multiarch` (`serviceradar-tools`) is the sole shell-capable index in this set.
 
 ## Risks / Trade-offs
-- **Debugging without a shell:** Operators can still run `kubectl debug --image=registry.carverauto.dev/serviceradar/serviceradar-tools` (ephemeral debug containers) or `kubectl exec ... -- /app/bin/serviceradar_core_elx rpc ...` for Elixir nodes.
+- **Debugging without a shell:** See the [Tools Pod guide](../../../docs/docs/tools.md) for shell diagnostics and the [Compose setup guide](../../../docs/docs/docker-setup.md#common-commands) for direct BEAM diagnostics.
 - **Unnoticed shell dependencies in Compose or Helm:** Every image migration MUST audit both `helm/serviceradar/templates/` and `docker-compose*.yml` for `CMD-SHELL`, `exec` probes, `command: ["/bin/sh", ...]`, and `entrypoint` overrides before switching its base.
