@@ -320,8 +320,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperTargets do
     case SRQLInputResolver.reduce_pages(
            descriptor,
            empty(),
-           fn rows, acc -> collect_page(rows, entity, partition, actor, acc) end,
-           Keyword.take(opts, [:runner])
+           fn rows, acc -> collect_page(rows, entity, partition, actor, acc) end
          ) do
       {:ok, {:error, _} = error} -> error
       {:ok, selection} -> exclude_shared_addresses(selection, partition, actor)

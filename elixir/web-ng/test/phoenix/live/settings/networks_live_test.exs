@@ -1230,7 +1230,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLiveTest do
     render_async(edit, 15_000)
     assert has_element?(edit, "#mapper-seed-preview [role=alert]", "limit:1")
     edit |> form("#mapper-job-form", invalid) |> render_submit()
-    assert render(edit) =~ "limit:1"
+    assert has_element?(edit, "#flash-error", "limit:1")
     assert Ash.get!(MapperJob, job.id, scope: scope, load: [:seeds]).seeds == []
 
     edit |> form("#mapper-job-form", input) |> render_submit()
@@ -1288,17 +1288,19 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLiveTest do
   end
 
   @tag :mapper_seeds
-  test "a matched device that makes a job too large is refused in preview and on save", %{conn: conn, scope: scope} do
+  test "preview and save accept 64 KiB of encoded seeds and refuse one more byte", %{conn: conn, scope: scope} do
     {:ok, job} = Ash.create(MapperJob, %{name: "Example size #{Ash.UUID.generate()}"}, action: :create, scope: scope)
     {:ok, edit, _} = live(conn, ~p"/settings/networks/discovery/#{job.id}/edit")
     hostname = "target-#{job.id}.example.org"
     query = ~s(in:devices hostname:"#{hostname}")
-    addresses = for a <- 0..19, b <- 0..249, do: "198.18.#{a}.#{b}"
-    sized = %{job | options: %{"seed_query" => query}}
+    matched = "198.18.0.1"
+    names = for n <- 1..43, do: "host#{n}." <> String.duplicate("a", 1_500)
 
-    fits =
-      Enum.find(4_999..1//-1, &(MapperTargets.check_run_size(sized, Enum.take(addresses, &1)) == :ok))
+    encoded =
+      ~s({"discovery_id":"#{Ash.UUID.generate()}","job_id":"#{job.id}","job_name":"#{job.name}","seeds":[) <>
+        Enum.map_join(names ++ ["", matched], ",", &~s("#{&1}")) <> "]}"
 
+    padding = String.duplicate("b", 65_536 - byte_size(encoded))
     now = DateTime.utc_now()
 
     Ash.create!(
@@ -1306,7 +1308,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLiveTest do
       %{
         uid: "sr:" <> Ash.UUID.generate(),
         partition: "default",
-        ip: Enum.at(addresses, fits),
+        ip: matched,
         hostname: hostname,
         type_id: 10,
         created_time: now,
@@ -1316,17 +1318,28 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLiveTest do
       actor: SystemActor.system(:test)
     )
 
-    seeds = addresses |> Enum.take(fits) |> Enum.join("\n")
-    input = %{"mapper_job" => %{"seed_query" => query}, "seeds" => seeds}
+    preview = fn seeds ->
+      input = %{"mapper_job" => %{"seed_query" => query}, "seeds" => Enum.join(seeds, "\n")}
+      edit |> form("#mapper-job-form", input) |> render_change()
+      edit |> element("#preview-mapper-seeds") |> render_click()
+      render_async(edit, 15_000)
+      input
+    end
 
-    edit |> form("#mapper-job-form", input) |> render_change()
-    edit |> element("#preview-mapper-seeds") |> render_click()
-    render_async(edit, 15_000)
+    oversized = preview.(names ++ [padding <> "b"])
     assert has_element?(edit, "#mapper-seed-preview [role=alert]", "size limit")
-    edit |> form("#mapper-job-form", input) |> render_submit()
-    assert render(edit) =~ "size limit"
+    edit |> form("#mapper-job-form", oversized) |> render_submit()
+    assert has_element?(edit, "#flash-error", "size limit")
     unchanged = Ash.get!(MapperJob, job.id, scope: scope, load: [:seeds])
     assert {unchanged.options, unchanged.seeds} == {job.options, []}
+
+    fitting = preview.(names ++ [padding])
+    refute has_element?(edit, "#mapper-seed-preview [role=alert]")
+    assert has_element?(edit, "#mapper-seed-preview", "45 seeds")
+    edit |> form("#mapper-job-form", fitting) |> render_submit()
+    saved = Ash.get!(MapperJob, job.id, scope: scope, load: [:seeds])
+    assert saved.options["seed_query"] == query
+    assert Enum.sort(Enum.map(saved.seeds, & &1.seed)) == Enum.sort(names ++ [padding])
   end
 
   @tag :mapper_seeds

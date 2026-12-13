@@ -17,21 +17,13 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
   alias ServiceRadar.Inventory.DeviceSNMPCredential
   alias ServiceRadar.NetworkDiscovery.MapperJob
   alias ServiceRadar.NetworkDiscovery.MapperMikrotikController
+  alias ServiceRadar.NetworkDiscovery.MapperRun
   alias ServiceRadar.NetworkDiscovery.MapperSeed
   alias ServiceRadar.NetworkDiscovery.MapperTargets
   alias ServiceRadar.NetworkDiscovery.MapperUnifiController
   alias ServiceRadar.Repo
   alias ServiceRadar.SNMPProfiles.ReusableCredential
   alias ServiceRadar.SNMPProfiles.SNMPProfile
-
-  defmodule SelectionRunner do
-    @moduledoc false
-    def query_page(query, opts) do
-      cursor = Keyword.get(opts, :cursor)
-      send(self(), {:page, query, opts[:limit], cursor})
-      Process.get({__MODULE__, cursor}, {:error, :unexpected_page})
-    end
-  end
 
   @tag :integration
   setup do
@@ -1808,14 +1800,12 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
     assert overrides.([]) == expected
 
     job =
-      Ash.update!(job, %{options: %{"seed_query" => "in:devices"}},
+      Ash.update!(job, %{options: %{"seed_query" => partition_query(partition)}},
         action: :update,
         actor: actor
       )
 
-    Process.put({SelectionRunner, nil}, {:ok, %{rows: [%{uid: v4.uid}, %{uid: v6.uid}]}})
-    opts = [actor: actor, runner: SelectionRunner]
-    assert {:ok, selection} = MapperTargets.for_job(job, opts)
+    assert {:ok, selection} = MapperTargets.for_job(job, actor: actor)
     assert Enum.sort(selection.seeds) == Enum.sort(manual)
     assert selection.duplicates == 2
     assert overrides.(mapper_selection: selection) == expected
@@ -1836,7 +1826,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
             name: "#{name} #{suffix}",
             partition: partition,
             discovery_mode: :snmp,
-            options: %{"seed_query" => "in:devices"}
+            options: %{"seed_query" => partition_query(partition)}
           },
           action: :create,
           actor: actor
@@ -1892,15 +1882,10 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
       )
     end
 
-    select = fn uids ->
-      {page_one, page_two} = uids |> Enum.map(&%{uid: &1}) |> Enum.split(900)
-      Process.put({SelectionRunner, nil}, {:ok, %{rows: page_one, next_cursor: "page-two"}})
-      Process.put({SelectionRunner, "page-two"}, {:ok, %{rows: page_two}})
-    end
-
     compile = fn opts ->
-      opts = [actor: actor, runner: SelectionRunner] ++ opts
-      assert {:ok, config} = MapperCompiler.compile(partition, "collector-#{suffix}", opts)
+      assert {:ok, config} =
+               MapperCompiler.compile(partition, "collector-#{suffix}", [actor: actor] ++ opts)
+
       config
     end
 
@@ -1912,10 +1897,9 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
 
     resolve = fn job ->
       job = Ash.get!(MapperJob, job.id, actor: actor)
-      MapperTargets.for_job(job, actor: actor, runner: SelectionRunner)
+      MapperTargets.for_job(job, actor: actor)
     end
 
-    select.(Map.values(uids))
     enable.([oversized])
     assert {:error, message} = resolve.(oversized)
     assert message =~ "size limit"
@@ -1927,17 +1911,19 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
     assert "2001:db8:1:2:3:4:5:1" in selection.seeds
     assert "2001:0db8:0001:0002:0003:0004:0005:0640" in selection.seeds
 
-    flush_pages()
+    pages = on_query(&(srql_page?(&1, "ocsf_devices") and partition in &1.params))
     polled = compile.([])
-    assert_received {:page, _, _, nil}
-    assert_received {:page, _, _, "page-two"}
-    refute_received {:page, _, _, _}
+    assert :atomics.exchange(pages, 1, 0) == 2
 
     assert credentials.(polled, fitting) == %{target => "example-selected"}
     assert compile.(mapper_selection: selection) == polled
-    refute_received {:page, _, _, _}
+    assert :atomics.get(pages, 1) == 0
 
-    select.([target_uid])
+    Repo.query!(
+      "UPDATE platform.ocsf_devices SET is_active = false WHERE partition = $1 AND uid <> $2",
+      [partition, target_uid]
+    )
+
     enable.([flooded])
     assert {:error, _} = resolve.(flooded)
     assert credentials.(compile.([]), flooded) == %{}
@@ -1947,12 +1933,36 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
     assert credentials.(compile.([]), oversized) == %{target => "example-selected"}
   end
 
-  defp flush_pages do
-    receive do
-      {:page, _, _, _} -> flush_pages()
-    after
-      0 -> :ok
-    end
+  defp partition_query(partition), do: ~s(in:devices partition:"#{partition}")
+
+  defp uid_query(entity, records) do
+    uids = Enum.map_join(records, ",", &~s("#{&1.uid}"))
+    ~s(in:#{entity} uid:(#{uids}\) include_deleted:true)
+  end
+
+  # SRQL reads its table without the alias that Ecto adds.
+  defp srql_page?(%{query: query}, table), do: query =~ ~r/FROM "#{table}"(?! AS)/
+
+  defp on_query(matches, on_first \\ fn -> :ok end) do
+    seen = :atomics.new(1, [])
+    handler = "mapper-selection-#{System.unique_integer([:positive])}"
+    test_pid = self()
+
+    :ok =
+      :telemetry.attach(
+        handler,
+        [:service_radar, :repo, :query],
+        fn _event, _measurements, metadata, _config ->
+          if test_pid in [self() | Process.get(:"$callers", [])] and matches.(metadata) and
+               :atomics.add_get(seen, 1, 1) == 1 do
+            on_first.()
+          end
+        end,
+        nil
+      )
+
+    on_exit(fn -> :telemetry.detach(handler) end)
+    seen
   end
 
   @tag :integration
@@ -1964,12 +1974,10 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
     job = mapper_job_fixture("Stale #{suffix}", partition, :api, nil, ["192.0.2.21"], actor)
 
     job =
-      Ash.update!(job, %{options: %{"seed_query" => "in:devices"}},
+      Ash.update!(job, %{options: %{"seed_query" => partition_query(partition)}},
         action: :update,
         actor: actor
       )
-
-    Process.put({SelectionRunner, nil}, {:ok, %{rows: []}})
 
     compile = fn selection ->
       MapperCompiler.compile(partition, "collector-#{suffix}",
@@ -1979,7 +1987,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
     end
 
     select = fn job ->
-      {:ok, selection} = MapperTargets.for_job(job, actor: actor, runner: SelectionRunner)
+      {:ok, selection} = MapperTargets.for_job(job, actor: actor)
       selection
     end
 
@@ -2039,14 +2047,12 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
     actor = SystemActor.system(:test)
     partition = "example-#{Ash.UUID.generate()}"
     device = seed_device(partition, "192.0.2.24", actor)
-    job = %{id: nil, name: "Example", options: %{"seed_query" => "in:devices"}}
-    opts = [actor: actor, runner: SelectionRunner]
-    Process.put({SelectionRunner, nil}, {:ok, %{rows: [%{uid: device.uid}]}})
+    job = %{id: nil, name: "Example", options: %{"seed_query" => partition_query(partition)}}
 
     repeated = List.duplicate(device.ip, 2_500) ++ List.duplicate("::ffff:#{device.ip}", 2_500)
 
     assert {:ok, %{seeds: ["192.0.2.24"]}} =
-             MapperTargets.resolve_run(job, repeated, partition, opts)
+             MapperTargets.resolve_run(job, repeated, partition, actor: actor)
   end
 
   @tag :integration
@@ -2127,14 +2133,8 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
                malformed.uid
              ])
 
-    rows = Enum.map([v4, v6, other], &%{uid: &1.uid})
-    Process.put({SelectionRunner, nil}, {:ok, %{rows: rows}})
-
-    assert {:ok, result} =
-             MapperTargets.resolve("in:devices", [], partition,
-               actor: actor,
-               runner: SelectionRunner
-             )
+    query = uid_query("devices", [v4, v6, other])
+    assert {:ok, result} = MapperTargets.resolve(query, [], partition, actor: actor)
 
     assert result.seeds == [other.ip]
     assert result.skipped == %{ambiguous_ip: 2}
@@ -2160,17 +2160,17 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
 
     snmp = mapper_job_fixture("SNMP #{suffix}", partition, :snmp, nil, ["192.0.2.62"], actor)
     api = mapper_job_fixture("API #{suffix}", partition, :api, nil, [], actor)
-    Process.put({SelectionRunner, nil}, {:ok, %{rows: [%{uid: device.uid}]}})
+    options = %{"seed_query" => partition_query(partition)}
 
     targets = fn mode ->
       job =
-        Ash.update!(api, %{discovery_mode: mode, options: %{"seed_query" => "in:devices"}},
+        Ash.update!(api, %{discovery_mode: mode, options: options},
           action: :update,
           actor: actor
         )
 
       assert {:ok, %{seeds: ["192.0.2.61"]} = selection} =
-               MapperTargets.for_job(job, actor: actor, runner: SelectionRunner)
+               MapperTargets.for_job(job, actor: actor)
 
       assert {:ok, config} =
                MapperCompiler.compile(partition, "collector-#{suffix}",
@@ -2248,30 +2248,48 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
     actor = SystemActor.system(:test)
     partition = "example-#{Ash.UUID.generate()}"
     device = seed_device(partition, "192.0.2.11", actor)
-    opts = [actor: actor, runner: SelectionRunner]
-    page = %{rows: [%{uid: device.uid, ip: "198.51.100.99"}], next_cursor: "page-two"}
-    Process.put({SelectionRunner, nil}, {:ok, page})
-    Process.put({SelectionRunner, "page-two"}, {:error, :interrupted})
+    query = ~s(in:agents host:"#{partition}")
 
-    assert {:error, message} =
-             MapperTargets.resolve("in:devices", ["192.0.2.13"], partition, opts)
+    Repo.query!(
+      """
+      INSERT INTO platform.ocsf_agents (uid, host, device_uid, status)
+      SELECT $1 || '-' || lpad(n::text, 4, '0'), $1, $2, 'connected'
+      FROM generate_series(1, 1001) n
+      """,
+      [partition, device.uid]
+    )
 
+    job =
+      Ash.create!(
+        MapperJob,
+        %{name: "Example #{partition}", partition: partition, options: %{"seed_query" => query}},
+        action: :create,
+        actor: actor
+      )
+
+    add_seed(job, "192.0.2.13", actor)
+
+    assert {:ok, %{seeds: ["192.0.2.13", "192.0.2.11"], matched: 1_001}} =
+             MapperTargets.for_job(job, actor: actor)
+
+    on_query(&(&1.query =~ ~s("ocsf_devices" AS)), fn ->
+      Repo.query!("ALTER TABLE platform.ocsf_agents RENAME TO _ocsf_agents_hidden")
+    end)
+
+    assert {:error, {:seed_selection, message}} = MapperRun.dispatch(job, actor: actor)
     assert message =~ "complete SRQL selection"
-    assert_receive {:page, "in:devices sort:uid:asc", 1000, nil}
-    assert_receive {:page, _, 1000, "page-two"}
+    Repo.query!("ALTER TABLE platform._ocsf_agents_hidden RENAME TO ocsf_agents")
 
-    Process.put({SelectionRunner, nil}, {:ok, %{rows: List.duplicate(%{uid: device.uid}, 1000)}})
-    assert {:error, _} = MapperTargets.resolve("in:devices", [], partition, opts)
-    Process.put({SelectionRunner, nil}, {:ok, %{rows: []}})
-    assert {:ok, %{seeds: []}} = MapperTargets.resolve("in:devices", [], partition, opts)
+    Repo.query!("UPDATE platform.ocsf_agents SET host = NULL WHERE host = $1", [partition])
+    assert {:ok, %{seeds: []}} = MapperTargets.resolve(query, [], partition, actor: actor)
 
-    assert {:ok, %{seeds: ["192.0.2.13"]}} =
-             MapperTargets.resolve("in:devices", ["192.0.2.13"], partition, opts)
+    assert {:ok, %{seeds: ["192.0.2.13"], matched: 0}} =
+             MapperTargets.for_job(job, actor: actor)
   end
 
   @tag :integration
   @tag :mapper_seeds
-  test "uses both pages and excludes ambiguous, missing, out-of-partition and non-unicast devices" do
+  test "excludes ambiguous, deleted, out-of-partition and non-unicast devices" do
     actor = SystemActor.system(:test)
     partition = "example-#{Ash.UUID.generate()}"
     a = seed_device(partition, "192.0.2.71", actor)
@@ -2281,29 +2299,16 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
     confirm_ip_alias(a, ambiguous.ip, actor)
     no_ip = seed_device(partition, nil, actor)
     multicast = seed_device(partition, "224.0.0.17", actor)
-    missing = %{uid: "sr:" <> Ash.UUID.generate()}
-    page_one = [a, other, no_ip, multicast, missing]
-    page_two = [b, ambiguous, b]
-
-    Process.put(
-      {SelectionRunner, nil},
-      {:ok, %{rows: Enum.map(page_one, &Map.take(&1, [:uid])), next_cursor: "end"}}
-    )
-
-    Process.put(
-      {SelectionRunner, "end"},
-      {:ok, %{rows: Enum.map(page_two, &Map.take(&1, [:uid]))}}
-    )
+    deleted = seed_device(partition, "192.0.2.76", actor)
+    Ash.update!(deleted, %{deleted_reason: "example"}, action: :soft_delete, actor: actor)
+    query = uid_query("devices", [a, b, other, ambiguous, no_ip, multicast, deleted])
 
     assert {:ok, preview} =
-             MapperTargets.resolve("in:devices", ["example.org", a.ip], partition,
-               actor: actor,
-               runner: SelectionRunner
-             )
+             MapperTargets.resolve(query, ["example.org", a.ip], partition, actor: actor)
 
     assert preview.seeds == ["example.org", a.ip, b.ip]
-    assert preview.matched == 8
-    assert preview.duplicates == 2
+    assert preview.matched == 7
+    assert preview.duplicates == 1
 
     assert preview.skipped == %{
              missing_device: 1,
@@ -2321,16 +2326,16 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
     other = seed_device(partition, "192.0.2.75", actor)
     address = "'2001:0db8:0001:0002:0003:0004:0005:' || lpad(to_hex(n), 4, '0')"
 
-    %{rows: rows} =
-      Repo.query!(
-        """
-        INSERT INTO platform.ocsf_devices (uid, partition, ip)
-        SELECT 'sr:' || gen_random_uuid(), $1, #{address} FROM generate_series(1, 24000) n
-        RETURNING uid
-        """,
-        [partition],
-        timeout: 120_000
-      )
+    hostname = "#{partition}.example.com"
+
+    Repo.query!(
+      """
+      INSERT INTO platform.ocsf_devices (uid, partition, hostname, ip)
+      SELECT 'sr:' || gen_random_uuid(), $1, $2, #{address} FROM generate_series(1, 24000) n
+      """,
+      [partition, hostname],
+      timeout: 120_000
+    )
 
     Repo.query!(
       """
@@ -2342,21 +2347,11 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
       timeout: 120_000
     )
 
-    pages = rows |> Enum.map(fn [uid] -> %{uid: uid} end) |> Enum.chunk_every(900)
-
-    for {page, index} <- Enum.with_index(pages, 1) do
-      cursor = if index > 1, do: "page-#{index}"
-      next = if index < length(pages), do: "page-#{index + 1}"
-      Process.put({SelectionRunner, cursor}, {:ok, %{rows: page, next_cursor: next}})
-    end
-
-    job = %{id: nil, name: "Example", options: %{"seed_query" => "in:devices"}}
+    query = ~s(in:devices hostname:"#{hostname}")
+    job = %{id: nil, name: "Example", options: %{"seed_query" => query}}
 
     assert {:ok, result} =
-             MapperTargets.resolve_run(job, ["192.0.2.13"], partition,
-               actor: actor,
-               runner: SelectionRunner
-             )
+             MapperTargets.resolve_run(job, ["192.0.2.13"], partition, actor: actor)
 
     assert %{seeds: ["192.0.2.13"], devices: [], matched: 24_000} = result
     assert %{manual: 1, duplicates: 0} = result
@@ -2387,18 +2382,20 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
 
     old = register.("old", device.uid)
     current = register.("new", device.uid)
+    second = register.("second", device.uid)
     unlinked = register.("nohost", nil)
+    removed = register.("removed", device.uid)
     Ash.update!(old, %{superseded_by: current.uid}, action: :supersede, actor: actor)
-    rows = Enum.map([old.uid, current.uid, unlinked.uid, "missing-#{suffix}"], &%{uid: &1})
-    Process.put({SelectionRunner, nil}, {:ok, %{rows: rows}})
+    query = uid_query("agents", [old, current, second, unlinked, removed])
 
-    assert {:ok, result} =
-             MapperTargets.resolve("in:agents", [], partition,
-               actor: actor,
-               runner: SelectionRunner
-             )
+    on_query(&srql_page?(&1, "ocsf_agents"), fn ->
+      Repo.query!("DELETE FROM platform.ocsf_agents WHERE uid = $1", [removed.uid])
+    end)
+
+    assert {:ok, result} = MapperTargets.resolve(query, [], partition, actor: actor)
 
     assert result.seeds == [device.ip]
+    assert %{matched: 5, duplicates: 1} = result
     assert result.skipped == %{superseded: 1, unlinked: 1, missing_agent: 1}
   end
 

@@ -510,7 +510,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
         jobs
         |> Enum.filter(&query_credentials?/1)
         |> Enum.uniq_by(&MapperTargets.query/1)
-        |> Map.new(&{MapperTargets.query(&1), selected_devices(&1, selection, actor, opts)})
+        |> Map.new(&{MapperTargets.query(&1), selected_devices(&1, selection, actor)})
 
       {seeds, devices} = jobs |> Enum.map(&job_targets(&1, selected)) |> Enum.unzip()
       {:ok, %{seeds: Enum.concat(seeds), devices: Enum.concat(devices)}}
@@ -542,15 +542,13 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
     end
   end
 
-  defp selected_devices(job, selection, actor, opts) do
+  defp selected_devices(job, selection, actor) do
     query = MapperTargets.query(job)
 
     if selection && selection.job.query == query do
       selection.devices
     else
-      query_opts = opts |> Keyword.take([:runner]) |> Keyword.put(:actor, actor)
-
-      case MapperTargets.resolve(query, [], job.partition, query_opts) do
+      case MapperTargets.resolve(query, [], job.partition, actor: actor) do
         {:ok, resolved} ->
           resolved.devices
 
