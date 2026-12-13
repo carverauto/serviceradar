@@ -119,7 +119,7 @@ func Register(fs *flag.FlagSet) *Options {
 	fs.StringVar(&o.AddonSystemdInstall, AddonSystemdInstall, "", "Comma-separated staged unit files to install (.service/.timer)")
 	fs.StringVar(&o.AddonSystemdEnable, AddonSystemdEnable, "", "Unit to enable --now after install (must be one of --addon-systemd-install)")
 	fs.StringVar(&o.AddonSystemdUninstall, AddonSystemdUninstall, "", "Comma-separated installed unit files to disable + remove")
-	fs.StringVar(&o.AddonSystemdResources, AddonSystemdResources, "", "JSON resource limits applied to the enabled unit via a drop-in (cpu_max_percent, memory_max_bytes, ...)")
+	fs.StringVar(&o.AddonSystemdResources, AddonSystemdResources, "", "JSON resource limits applied via a drop-in to the enabled service, or to the service an enabled timer starts (cpu_max_percent, memory_max_bytes, ...)")
 	fs.BoolVar(&o.AddonSystemdRunTimerNow, AddonSystemdRunTimerNow, false, "Reset the prior timer service failure and queue a fresh run of the staged candidate")
 	fs.StringVar(&o.AddonStateSnapshot, AddonStateSnapshot, "", "Previous add-on state snapshot restored before re-enabling the prior unit")
 

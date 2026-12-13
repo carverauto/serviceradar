@@ -221,7 +221,7 @@ type AddonSystemdInstallRequest struct {
 	SigningPublicKey  string               // verification trust root ("" -> embedded release key)
 	Units             []string             // unit file names in the bundle (".service"/".timer")
 	Enable            string               // the unit to `enable --now` (must be one of Units)
-	Resources         agentaddon.Resources // manifest CPU/memory/task limits applied to Enable via a drop-in
+	Resources         agentaddon.Resources // manifest CPU/memory/task limits applied via a drop-in to Enable, or to the service an Enable timer starts
 	Capabilities      []string             // file capabilities applied to the verified privileged binary
 	Devices           []string             // allowlisted devices granted to Enable via a drop-in
 	RunTimerNow       bool                 // clear prior scan failure and queue the newly installed timer service
@@ -395,7 +395,7 @@ func (h systemHost) installUnits(ctx context.Context, req AddonSystemdInstallReq
 	defer func() { _ = os.RemoveAll(candidateDir) }()
 
 	enable := strings.TrimSpace(req.Enable)
-	staged, timerService, err := h.prepareCandidateUnits(ctx, req, privRoot, candidateDir, enable, len(devices) > 0)
+	staged, timerService, err := h.prepareCandidateUnits(ctx, req, privRoot, candidateDir, enable, len(devices) > 0 || !req.Resources.IsZero())
 	if err != nil {
 		return err
 	}
@@ -764,15 +764,16 @@ type privilegedUnitPayload struct {
 // prepareCandidateUnits runs every check that can refuse the candidate while it
 // is still unpublished: it reads the bundle's verified unit files, rejects exec
 // paths in agent-writable trees, applies file capabilities to the candidate's
-// binary, and, for an enabled timer that is started now or granted devices,
-// resolves the bundled service it starts. That one service is both the timer's
-// activation target and the unit granted the declared devices.
-func (h systemHost) prepareCandidateUnits(ctx context.Context, req AddonSystemdInstallRequest, privRoot, candidateDir, enable string, grantsDevices bool) ([]privilegedUnitPayload, string, error) {
+// binary, and, for an enabled timer that is started now, granted devices or
+// limited in resources, resolves the bundled service it starts. That one service
+// is the timer's activation target and the unit that carries the devices and the
+// limits.
+func (h systemHost) prepareCandidateUnits(ctx context.Context, req AddonSystemdInstallRequest, privRoot, candidateDir, enable string, configuresService bool) ([]privilegedUnitPayload, string, error) {
 	if req.RunTimerNow && !strings.HasSuffix(enable, ".timer") {
 		return nil, "", ErrAddonSystemdTimerRequiresTimer
 	}
 
-	resolveTimer := strings.HasSuffix(enable, ".timer") && (req.RunTimerNow || grantsDevices)
+	resolveTimer := strings.HasSuffix(enable, ".timer") && (req.RunTimerNow || configuresService)
 	timerService := ""
 	staged := make([]privilegedUnitPayload, 0, len(req.Units))
 	for _, name := range req.Units {
@@ -887,15 +888,15 @@ func (h systemHost) commitPrivilegedUnitInstall(ctx context.Context, req AddonSy
 		}
 	}
 
-	if enable != "" && !req.Resources.IsZero() {
-		if err := h.writeSystemdResourceDropIn(enable, req.Resources); err != nil {
+	serviceUnit := addonServiceUnit(enable, timerService)
+	for _, dropIn := range []struct{ fileName, content string }{
+		{systemdDropInFileName, renderSystemdResourceDropIn(req.Resources)},
+		{systemdDeviceDropInFileName, deviceDropIn},
+	} {
+		if err := h.syncSystemdDropIn(dropIn.fileName, serviceUnit, staged, dropIn.content); err != nil {
 			cleanup()
 			return err
 		}
-	}
-	if err := h.syncSystemdDeviceDropIns(deviceGrantUnit(enable, timerService), staged, deviceDropIn); err != nil {
-		cleanup()
-		return err
 	}
 
 	if err := h.runSystemctl(ctx, "daemon-reload"); err != nil {
@@ -1217,28 +1218,15 @@ func unresolvedSystemdUnitsReason(units []string) string {
 // higher-numbered operator override.
 const systemdDropInFileName = "50-serviceradar-resources.conf"
 
-// writeSystemdResourceDropIn writes a root:root 0644 systemd drop-in under
-// <unit>.d applying the manifest resource limits to the enabled unit, creating
-// the drop-in dir as needed. The unit name is already validated by the caller.
-func (h systemHost) writeSystemdResourceDropIn(unit string, res agentaddon.Resources) error {
-	dir := filepath.Join(h.unitDir, unit+".d")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("create systemd drop-in dir for %s: %w", unit, err)
-	}
-
-	path := filepath.Join(dir, systemdDropInFileName)
-	if err := os.WriteFile(path, []byte(renderSystemdResourceDropIn(res)), systemdUnitFileMode); err != nil {
-		return fmt.Errorf("write systemd resource drop-in for %s: %w", unit, err)
-	}
-
-	return nil
-}
-
 // renderSystemdResourceDropIn renders a [Service] drop-in mapping the add-on
 // resource limits to systemd directives. Only declared (non-zero) limits are
 // emitted; CPUMaxPercent is a percent of ONE core, which is exactly systemd's
-// CPUQuota semantics (100% = one core).
+// CPUQuota semantics (100% = one core). It renders nothing when no limit is
+// declared.
 func renderSystemdResourceDropIn(res agentaddon.Resources) string {
+	if res.IsZero() {
+		return ""
+	}
 	var b strings.Builder
 	b.WriteString("# Generated by serviceradar-agent from the add-on manifest `resources`.\n")
 	b.WriteString("[Service]\n")

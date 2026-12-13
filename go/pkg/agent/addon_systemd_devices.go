@@ -175,39 +175,36 @@ func hostGroupExists(name string) (bool, error) {
 	}
 }
 
-// syncSystemdDeviceDropIns makes deviceUnit the only unit in the bundle that
-// carries the agent-owned device drop-in: the rendered content is written there
-// when it is not empty and the drop-in is removed from every other bundled
-// unit, so withdrawing a device, or moving a timer to another service,
-// withdraws the former grant. The caller snapshots every bundled unit's
-// drop-in directory beforehand, for rollback.
-func (h systemHost) syncSystemdDeviceDropIns(
-	deviceUnit string,
+// syncSystemdDropIn makes serviceUnit the only unit in the bundle that carries
+// the named agent-owned drop-in: the rendered content is written there when it
+// is not empty and the drop-in is removed from every other bundled unit, so
+// withdrawing the content, or moving a timer to another service, withdraws what
+// the former unit had. The caller snapshots every bundled unit's drop-in
+// directory beforehand, for rollback.
+func (h systemHost) syncSystemdDropIn(
+	fileName, serviceUnit string,
 	staged []privilegedUnitPayload,
 	content string,
 ) error {
 	for _, unit := range staged {
-		if unit.name == deviceUnit && content != "" {
+		if unit.name == serviceUnit && content != "" {
 			continue
 		}
-		path := filepath.Join(h.unitDir, unit.name+".d", systemdDeviceDropInFileName)
-		if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
-			continue
-		}
+		path := filepath.Join(h.unitDir, unit.name+".d", fileName)
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("remove systemd device drop-in for %s: %w", unit.name, err)
+			return fmt.Errorf("remove systemd drop-in %s of %s: %w", fileName, unit.name, err)
 		}
 	}
-	if content == "" {
+	if content == "" || serviceUnit == "" {
 		return nil
 	}
 
-	path := filepath.Join(h.unitDir, deviceUnit+".d", systemdDeviceDropInFileName)
+	path := filepath.Join(h.unitDir, serviceUnit+".d", fileName)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return fmt.Errorf("create systemd drop-in dir for %s: %w", deviceUnit, err)
+		return fmt.Errorf("create systemd drop-in dir for %s: %w", serviceUnit, err)
 	}
 	if err := os.WriteFile(path, []byte(content), systemdUnitFileMode); err != nil {
-		return fmt.Errorf("write systemd device drop-in for %s: %w", deviceUnit, err)
+		return fmt.Errorf("write systemd drop-in %s for %s: %w", fileName, serviceUnit, err)
 	}
 	return nil
 }
@@ -242,9 +239,10 @@ func requireDeviceWithdrawal(cmd *agentUpdaterArgs, req AddonSystemdInstallReque
 	return nil
 }
 
-// deviceGrantUnit is the unit whose processes open the devices: the enabled
-// service, or the bundled service an enabled timer starts.
-func deviceGrantUnit(enable, timerService string) string {
+// addonServiceUnit is the unit whose processes run the add-on, and so carries its
+// devices and resource limits: the enabled service, or the bundled service an
+// enabled timer starts.
+func addonServiceUnit(enable, timerService string) string {
 	if strings.HasSuffix(enable, ".timer") {
 		return timerService
 	}
