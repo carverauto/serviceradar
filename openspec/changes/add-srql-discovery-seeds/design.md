@@ -98,7 +98,8 @@ Push the resolved configuration to one authenticated control session and send
 the command to that same session. Refuse the run if the session changed. Do not
 skip the push because of a stored acknowledgement, which can predate a later
 delivery. The session skips the version that the agent reports as running, but
-sends a run's configuration again while a push is unacknowledged. Ordinary
+sends a run's configuration again while a push is unacknowledged. It reports
+the delivery without waiting for core to record the push. Ordinary
 pushes still do not repeat an unacknowledged version until the agent reports
 another one. An agent can apply the mapper section of a version whose commit is
 deferred. It restores the committed section from its retained configuration when

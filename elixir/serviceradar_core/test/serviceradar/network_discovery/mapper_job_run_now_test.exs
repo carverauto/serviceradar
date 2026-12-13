@@ -74,7 +74,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperJobRunNowTest do
     attrs = %{
       name: "Example schedule #{suffix}",
       interval: "15m",
-      options: %{"seed_query" => "in:agents"}
+      options: %{"seed_query" => ~s(in:agents host:"unused-#{suffix}.example.com")}
     }
 
     job = Ash.create!(MapperJob, attrs, action: :create, actor: actor)

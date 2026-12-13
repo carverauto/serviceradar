@@ -168,6 +168,10 @@ defmodule ServiceRadar.NetworkDiscovery.MapperJobValidationTest do
     |> Ash.create(actor: actor)
   end
 
+  defp unmatched_query do
+    %{"seed_query" => ~s(in:devices hostname:"unused-#{Ash.UUID.generate()}.example.com")}
+  end
+
   defp credential_fixture(name, provider, kind, actor) do
     NetworkCredentialSecret
     |> Ash.Changeset.for_create(
@@ -182,15 +186,16 @@ defmodule ServiceRadar.NetworkDiscovery.MapperJobValidationTest do
   @tag :mapper_seeds
   test "validates SRQL on creation and update and preserves ordinary options when cleared" do
     actor = SystemActor.system(:test)
+    hostname = "edge#{System.unique_integer([:positive])}.example.org"
 
     attrs = %{
       name: "Selector #{Ash.UUID.generate()}",
       interval: "1h30m",
-      options: %{"seed_query" => "  hostname:edge.example.org ", "recursive" => "true"}
+      options: %{"seed_query" => "  hostname:#{hostname} ", "recursive" => "true"}
     }
 
     job = Ash.create!(MapperJob, attrs, action: :create, actor: actor)
-    assert MapperTargets.query(job) == "in:devices hostname:edge.example.org"
+    assert MapperTargets.query(job) == "in:devices hostname:#{hostname}"
     assert job.options["recursive"] == "true"
 
     for query <- [
@@ -228,7 +233,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperJobValidationTest do
 
     assert Ash.get!(MapperJob, job.id, actor: actor).options == job.options
 
-    quoted = ~s(in:devices hostname:"edge in:agents")
+    quoted = ~s(in:devices hostname:"#{hostname} in:agents")
     options = %{job.options | "seed_query" => quoted}
     job = Ash.update!(job, %{options: options}, action: :update, actor: actor)
     assert MapperTargets.query(job) == quoted
@@ -253,7 +258,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperJobValidationTest do
     attrs = %{
       name: "Paused #{Ash.UUID.generate()}",
       interval: "15m",
-      options: %{"seed_query" => "in:devices"}
+      options: unmatched_query()
     }
 
     update = fn job, changes -> Ash.update(job, changes, action: :update, actor: actor) end
@@ -311,7 +316,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperJobValidationTest do
       assert Enum.map(errors, & &1.field) == [:interval]
     end
 
-    query = %{options: %{"seed_query" => "in:devices"}}
+    query = %{options: unmatched_query()}
     assert {:error, %Invalid{errors: errors}} = update.(job, query)
     assert Enum.map(errors, & &1.field) == [:interval]
     assert {:ok, _} = update.(job, Map.put(query, :interval, "90s"))
@@ -330,7 +335,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperJobValidationTest do
     end
 
     update = fn job, changes -> Ash.update(job, changes, action: :update, actor: actor) end
-    query = %{options: %{"seed_query" => "in:devices"}}
+    query = %{options: unmatched_query()}
     {:ok, dynamic} = create.(query)
     {:ok, paused} = create.(%{enabled: false})
 

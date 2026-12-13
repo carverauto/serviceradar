@@ -2099,8 +2099,8 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
     cases = [
       {:snmp, ["2001:db8:5::1"], nil, "2001:0db8:5::1", :miss},
       {:snmp, ["192.0.2.82"], nil, "::ffff:c000:0252", :miss},
-      {:snmp, [], "in:devices", "192.0.2.85", :miss},
-      {:api, [], "in:devices", "192.0.2.84", {:ok, %{hash: "original"}}}
+      {:snmp, [], &partition_query/1, "192.0.2.85", :miss},
+      {:api, [], &partition_query/1, "192.0.2.84", {:ok, %{hash: "original"}}}
     ]
 
     for {mode, seeds, query, address, expected} <- cases do
@@ -2108,7 +2108,8 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
       job = mapper_job_fixture("Alias #{partition}", partition, mode, nil, seeds, actor)
 
       if query do
-        Ash.update!(job, %{options: %{"seed_query" => query}}, action: :update, actor: actor)
+        options = %{"seed_query" => query.(partition)}
+        Ash.update!(job, %{options: options}, action: :update, actor: actor)
       end
 
       on_exit(fn -> ConfigCache.invalidate_key(:mapper, partition, nil) end)
