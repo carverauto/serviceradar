@@ -212,7 +212,7 @@ defmodule ServiceRadar.Camera.ArchiveCapacity do
       low_water_bytes: div(limit * low, 100),
       high_water_percent: high,
       low_water_percent: low,
-      policy: settings.object_capacity_policy || :stop_archiving,
+      policy: RecordingArchiveSettings.effective_object_capacity_policy(settings),
       settings_revision: settings_revision(settings, ent)
     }
   end

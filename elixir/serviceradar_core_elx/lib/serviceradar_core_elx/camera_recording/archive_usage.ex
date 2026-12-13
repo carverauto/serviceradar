@@ -1,13 +1,9 @@
 defmodule ServiceRadarCoreElx.CameraRecording.ArchiveUsage do
   @moduledoc """
-  Shares one archive usage query between this node's upload jobs.
+  Lets this node's waiting upload jobs share one archive usage query.
 
-  Remembers what one bucket holds for up to 60 seconds. A remembered figure can
-  hold an upload, or admit one that stays below high water. From there to the
-  limit every upload reads the bucket again.
-
-  Uploads admitted below high water are added to the remembered figure, so a
-  minute of uploads cannot carry it past high water unnoticed.
+  Remembers what one bucket holds for up to 60 seconds, only to hold uploads. An
+  upload the remembered figure would not hold reads the bucket again.
   """
 
   use GenServer
@@ -44,37 +40,24 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveUsage do
   def handle_call({:read, binding_id, budget, next_bytes}, _from, state) do
     now = state.clock.()
 
-    with :miss <- recall(state.remembered, binding_id, budget, next_bytes, now),
-         {:ok, usage} <- state.usage_fn.(binding_id, now) do
-      usage = Map.take(usage, [:stored_bytes, :pinned_bytes])
-      {:reply, {:ok, usage}, remember(state, binding_id, usage, budget, next_bytes, now)}
+    if holds?(state.remembered, binding_id, budget, next_bytes, now) do
+      {:reply, {:ok, state.remembered.usage}, state}
     else
-      {:ok, usage, read_at} ->
-        {:reply, {:ok, usage}, remember(state, binding_id, usage, budget, next_bytes, read_at)}
+      case state.usage_fn.(binding_id, now) do
+        {:ok, usage} ->
+          usage = Map.take(usage, [:stored_bytes, :pinned_bytes])
+          {:reply, {:ok, usage}, %{state | remembered: %{binding_id: binding_id, usage: usage, read_at: now}}}
 
-      {:error, _reason} = error ->
-        {:reply, error, state}
+        {:error, _reason} = error ->
+          {:reply, error, state}
+      end
     end
   end
 
-  defp recall(%{binding_id: binding_id, usage: usage, read_at: read_at}, binding_id, budget, next_bytes, now) do
-    recent? = DateTime.diff(now, read_at, :millisecond) in 0..(@remember_ms - 1)
-
-    if recent? and
-         (ArchiveCapacity.paused?(budget, usage, next_bytes) or below_high_water?(budget, usage, next_bytes)),
-       do: {:ok, usage, read_at},
-       else: :miss
+  defp holds?(%{binding_id: binding_id, usage: usage, read_at: read_at}, binding_id, budget, next_bytes, now) do
+    DateTime.diff(now, read_at, :millisecond) in 0..(@remember_ms - 1) and
+      ArchiveCapacity.paused?(budget, usage, next_bytes)
   end
 
-  defp recall(_remembered, _binding_id, _budget, _next_bytes, _now), do: :miss
-
-  defp remember(state, binding_id, usage, budget, next_bytes, read_at) do
-    admitted? =
-      below_high_water?(budget, usage, next_bytes) and not ArchiveCapacity.paused?(budget, usage, next_bytes)
-
-    usage = if admitted?, do: Map.update!(usage, :stored_bytes, &(&1 + next_bytes)), else: usage
-    %{state | remembered: %{binding_id: binding_id, usage: usage, read_at: read_at}}
-  end
-
-  defp below_high_water?(budget, usage, next_bytes), do: usage.stored_bytes + next_bytes < budget.high_water_bytes
+  defp holds?(_remembered, _binding_id, _budget, _next_bytes, _now), do: false
 end

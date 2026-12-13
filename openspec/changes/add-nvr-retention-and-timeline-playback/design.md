@@ -1773,9 +1773,8 @@ The check compares the bytes already stored in the bucket plus the one block wit
 the hard limit. Other queued uploads are reported beside usage but do not count
 here, because a backlog larger than the free space would otherwise hold itself and
 never drain. Uploads run concurrently, so the limit can be passed by the few
-blocks in flight. Upload jobs on one node share a usage figure for up to 60
-seconds, which may hold an upload, or admit one that stays below high water; from
-high water to the limit every upload reads usage again. The same check applies under `reap_oldest`, which frees space
+blocks in flight. A usage figure up to 60 seconds old may hold an upload; admitting
+one always reads usage again. The same check applies under `reap_oldest`, which frees space
 from high water and so normally never reaches it. A limit of zero (a disabled
 consumer) and a hosted install without an applied entitlement are no budget:
 nothing is overwritten because of them, and uploads wait.

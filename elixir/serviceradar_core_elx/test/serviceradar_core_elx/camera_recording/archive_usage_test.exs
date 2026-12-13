@@ -62,25 +62,16 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveUsageTest do
     assert queries() == 1
   end
 
-  test "every upload between high water and the limit reads the bucket again", ctx do
-    holds(ctx, usage(900))
+  test "an upload is admitted only on a fresh read, so space used elsewhere counts at once", ctx do
+    holds(ctx, usage(100))
     refute held?(ctx, 10)
     refute held?(ctx, 10)
     assert queries() == 2
 
     holds(ctx, usage(995))
     assert held?(ctx, 10)
-    assert queries() == 1
-  end
-
-  test "uploads admitted from memory cannot pass high water without a new query", ctx do
-    holds(ctx, usage(850))
-    for _ <- 1..4, do: refute(held?(ctx, 10))
-    assert queries() == 1
-
-    holds(ctx, usage(995))
-    assert held?(ctx, 10)
-    assert queries() == 1
+    refute held?(ctx, 5)
+    assert queries() == 2
   end
 
   test "another binding is read for itself, and errors are returned and not remembered", ctx do
