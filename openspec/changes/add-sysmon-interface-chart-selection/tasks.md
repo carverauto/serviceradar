@@ -27,6 +27,8 @@
 - [x] 2.7 Keep undiscovered group members on edit, and draw no percentage line without a speed.
 - [x] 2.8 Keep the threshold type while the speed is unknown, and chart errors apart from packets.
 - [x] 2.9 Limit percentage thresholds to octet counters and label absolute values with their unit.
+- [x] 2.10 Apply each page edit to the current settings, and reject edits to a changed group.
+- [x] 2.11 Show discovery guidance instead of collection controls for ports without discovered counters.
 
 ## 3. Verification
 - [x] 3.1 Add synthetic tests for both catalog transitions, groups, favorites, delayed saves and the column shape.

@@ -137,6 +137,7 @@ defmodule ServiceRadar.Inventory.InterfaceSettings do
     update :set_metrics_enabled do
       description "Enable or disable metrics collection"
       argument :enabled, :boolean, allow_nil?: false
+      require_atomic? false
       change set_attribute(:metrics_enabled, arg(:enabled))
       change NormalizeInterfaceMetricsConfig
     end

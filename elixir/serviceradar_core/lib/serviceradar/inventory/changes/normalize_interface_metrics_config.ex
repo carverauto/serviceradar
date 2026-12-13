@@ -20,6 +20,13 @@ defmodule ServiceRadar.Inventory.Changes.NormalizeInterfaceMetricsConfig do
   alias ServiceRadar.Inventory.InterfaceMetrics
   alias ServiceRadar.Inventory.InterfaceSettings
 
+  @stored_record_fields [
+    :metrics_enabled,
+    :metrics_selected,
+    :sysmon_metrics_selected,
+    :metric_thresholds
+  ]
+
   @impl true
   def change(changeset, _opts, _context) do
     changeset
@@ -150,8 +157,8 @@ defmodule ServiceRadar.Inventory.Changes.NormalizeInterfaceMetricsConfig do
 
   @impl true
   def atomic(changeset, opts, context) do
-    if InterfaceMetrics.supplied?(changeset, :metric_thresholds),
-      do: {:not_atomic, "thresholds are checked against the stored settings"},
+    if Enum.any?(@stored_record_fields, &InterfaceMetrics.supplied?(changeset, &1)),
+      do: {:not_atomic, "selections and thresholds are saved against the stored settings"},
       else: {:ok, change(changeset, opts, context)}
   end
 
@@ -199,14 +206,6 @@ defmodule ServiceRadar.Inventory.Changes.NormalizeInterfaceMetricsConfig do
       end
     end)
   end
-
-  # An atomic update has no stored groups to separate by source.
-  defp maybe_clear_metric_groups(
-         %{data: %Ash.Changeset.OriginalDataNotAvailable{}} = changeset,
-         [],
-         _source
-       ),
-       do: changeset
 
   defp maybe_clear_metric_groups(changeset, [], source),
     do:

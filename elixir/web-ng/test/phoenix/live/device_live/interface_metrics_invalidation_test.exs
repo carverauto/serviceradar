@@ -10,6 +10,11 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceMetricsInvalidationTest do
 
   @moduletag :db_free
 
+  @catalog [%{"name" => "ifInOctets"}, %{"name" => "ifOutOctets"}]
+  @shown [
+    %{"interface_uid" => "if-1", "if_name" => "Gi0/1", "metrics_enabled" => false, "available_metrics" => @catalog}
+  ]
+
   test "bulk enable of 51 interfaces invalidates SNMP config once" do
     parent = self()
     Process.put(:serviceradar_config_invalidation_mode, :async)
@@ -146,7 +151,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceMetricsInvalidationTest do
   end
 
   test "a failed settings read shows metrics as unavailable and rejects every metric change until a reload" do
-    stale = [%{"interface_uid" => "if-1", "if_name" => "Gi0/1", "metrics_enabled" => true}]
+    stale = Enum.map(@shown, &Map.put(&1, "metrics_enabled", true))
     unread = InterfaceData.unread_interface_settings()
     rows = InterfaceData.apply_interface_settings(stale, unread.by_uid)
     assert InterfaceData.metrics_enabled_uids(rows) == MapSet.new()
@@ -175,6 +180,42 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceMetricsInvalidationTest do
     Process.cancel_timer(toggled.assigns.interface_metrics_flush_timer)
   end
 
+  test "a port without discovered counters offers guidance, and collection only where a save can succeed" do
+    host = %{"if_index" => 3, "metadata" => %{"source" => "sysmon"}}
+    inferred = %{"if_index" => 4, "inferred_from_metrics" => true}
+
+    for {row, on?, offered?} <- [
+          {%{"available_metrics" => @catalog}, false, true},
+          {%{"available_metrics" => Enum.map(@catalog, &Jason.encode!/1)}, false, true},
+          {host, false, true},
+          {host, true, true},
+          {%{"available_metrics" => []}, false, false},
+          {%{"available_metrics" => []}, true, true},
+          {inferred, false, false},
+          {inferred, true, false}
+        ] do
+      row = Map.merge(%{"interface_uid" => "if-1", "metrics_enabled" => on?}, row)
+      html = false |> render_interfaces([row]) |> LazyHTML.from_fragment()
+      shown? = &(html |> LazyHTML.query_by_id(&1 <> "-if-1") |> Enum.any?())
+
+      assert {row, shown?.("interface-metrics-toggle")} == {row, offered?}
+      assert {row, shown?.("interface-metrics-undiscovered")} == {row, not offered?}
+      assert html |> LazyHTML.query("[phx-click=toggle_interface_favorite]") |> Enum.any?()
+
+      enabled = if on?, do: MapSet.new(["if-1"]), else: MapSet.new()
+
+      socket =
+        Phoenix.Component.assign(metrics_socket(), network_interfaces: [row], metrics_enabled_interfaces: enabled)
+
+      toggled = InterfaceRuntime.toggle_metrics(socket, "if-1", :unused)
+      assert {row, Map.has_key?(toggled.assigns.interface_metrics_pending, "if-1")} == {row, offered?}
+
+      if offered?,
+        do: Process.cancel_timer(toggled.assigns.interface_metrics_flush_timer),
+        else: assert(toggled.assigns.flash["error"] =~ "run interface discovery")
+    end
+  end
+
   test "metric controls stay disabled while a save is in flight" do
     html = render_interfaces(true)
 
@@ -194,8 +235,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceMetricsInvalidationTest do
     |> LazyHTML.query_by_id(id)
     |> LazyHTML.attribute("disabled") != []
   end
-
-  @shown [%{"interface_uid" => "if-1", "if_name" => "Gi0/1", "metrics_enabled" => false}]
 
   defp render_interfaces(busy?, interfaces \\ @shown) do
     render_component(&InterfaceComponents.interfaces_tab_content/1,
@@ -228,7 +267,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceMetricsInvalidationTest do
         interface_metrics_flush_timer: nil,
         network_interfaces:
           for n <- 1..51 do
-            %{"interface_uid" => "if-#{n}", "if_name" => "Gi0/#{n}", "metrics_enabled" => false}
+            %{hd(@shown) | "interface_uid" => "if-#{n}", "if_name" => "Gi0/#{n}"}
           end
       }
     }

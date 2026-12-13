@@ -53,6 +53,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceDataMetricsTest do
     "if_name" => "br0",
     "metrics_selected" => []
   }
+  @discovered Map.put(@iface, "available_metrics", [%{"name" => "ifInOctets"}])
 
   test "enabled host favorites use the same Sysmon byte counters as interface history" do
     host = Map.merge(@iface, %{"metadata" => %{"source" => "host_inventory"}, "available_metrics" => nil})
@@ -155,7 +156,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceDataMetricsTest do
       })
 
     favorites = MapSet.new(["br0", "br1"])
-    load = &InterfaceData.load_interface_metrics(RecordingSRQL, "node-d", favorites, &1, [host, @iface], %{})
+    load = &InterfaceData.load_interface_metrics(RecordingSRQL, "node-d", favorites, &1, [host, @discovered], %{})
 
     off = load.(MapSet.new())
     assert off.action == :enable_favorited_metrics
@@ -173,7 +174,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceDataMetricsTest do
         "sr:udm",
         MapSet.new(["br0"]),
         MapSet.new(),
-        [@iface],
+        [@discovered],
         %{}
       )
 
@@ -184,6 +185,18 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceDataMetricsTest do
     assert_received {:srql, query}
     assert query =~ "in:snmp_metrics"
     assert query =~ "if_index:29"
+  end
+
+  test "favorites without discovered counters point at discovery and keep the charts they have" do
+    inferred = Map.put(@iface, "inferred_from_metrics", true)
+    load = &InterfaceData.load_interface_metrics(&1, "sr:udm", MapSet.new(["br0"]), MapSet.new(), [&2], %{})
+
+    for row <- [@iface, inferred] do
+      empty = load.(RecordingSRQL, row)
+      assert empty.action == :discover
+      assert empty.message =~ "run interface discovery"
+      assert [_ | _] = load.(SampleSRQL, row).panels
+    end
   end
 
   test "existing SNMP samples render for favorites without a settings flag" do

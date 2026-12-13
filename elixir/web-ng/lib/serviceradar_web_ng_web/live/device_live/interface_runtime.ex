@@ -125,28 +125,12 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceRuntime do
             {assign(socket, :favorited_interfaces, new_favorites), count, "removed from favorites"}
 
           "enable_metrics" ->
-            count =
-              InterfaceData.bulk_update_metrics(
-                scope,
-                device_uid,
-                selected,
-                true,
-                socket.assigns.interfaces_bulk_edit_sources
-              )
-
-            {socket, count, "enabled for metrics collection"}
+            {count, skipped} = bulk_update_metrics(socket, true)
+            {socket, count, "enabled for metrics collection" <> skipped}
 
           "disable_metrics" ->
-            count =
-              InterfaceData.bulk_update_metrics(
-                scope,
-                device_uid,
-                selected,
-                false,
-                socket.assigns.interfaces_bulk_edit_sources
-              )
-
-            {socket, count, "disabled for metrics collection"}
+            {count, skipped} = bulk_update_metrics(socket, false)
+            {socket, count, "disabled for metrics collection" <> skipped}
 
           "add_tags" ->
             tags_string = Map.get(params, "tags", "")
@@ -184,6 +168,24 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceRuntime do
     end
   end
 
+  defp bulk_update_metrics(socket, enable?) do
+    selected = socket.assigns.selected_interfaces
+    editable = InterfaceData.metrics_editable_uids(socket.assigns.network_interfaces, enable?)
+    {editable, skipped} = Enum.split_with(selected, &MapSet.member?(editable, &1))
+
+    count =
+      InterfaceData.bulk_update_metrics(
+        socket.assigns.current_scope,
+        socket.assigns.device_uid,
+        editable,
+        enable?,
+        socket.assigns.interfaces_bulk_edit_sources
+      )
+
+    note = if skipped == [], do: "", else: ". #{length(skipped)} skipped: run interface discovery first."
+    {count, note}
+  end
+
   def toggle_favorite(socket, uid, srql_module) do
     favorited = socket.assigns.favorited_interfaces
     device_uid = socket.assigns.device_uid
@@ -204,18 +206,26 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceRuntime do
 
     case InterfaceData.metric_sources(interfaces) do
       %{^uid => source} ->
-        if InterfaceData.settings_unread?(interfaces),
-          do: put_flash(socket, :error, @settings_unread),
-          else: queue_metrics_toggle(socket, uid, source)
+        enable? = not MapSet.member?(socket.assigns.metrics_enabled_interfaces, uid)
+
+        cond do
+          InterfaceData.settings_unread?(interfaces) ->
+            put_flash(socket, :error, @settings_unread)
+
+          not MapSet.member?(InterfaceData.metrics_editable_uids(interfaces, enable?), uid) ->
+            put_flash(socket, :error, InterfaceData.discovery_guidance())
+
+          true ->
+            queue_metrics_toggle(socket, uid, source, enable?)
+        end
 
       _ ->
         put_flash(socket, :error, "This interface is no longer listed. Reload the page and try again.")
     end
   end
 
-  defp queue_metrics_toggle(socket, uid, source) do
-    enabled = Map.get(socket.assigns, :metrics_enabled_interfaces, MapSet.new())
-    enable? = not MapSet.member?(enabled, uid)
+  defp queue_metrics_toggle(socket, uid, source, enable?) do
+    enabled = socket.assigns.metrics_enabled_interfaces
     pending = Map.get(socket.assigns, :interface_metrics_pending, %{})
     pending = Map.put(pending, uid, {enable?, source})
 
@@ -337,7 +347,12 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceRuntime do
         put_flash(socket, :error, "Star at least one interface first.")
 
       true ->
-        snmp_sources = Map.filter(InterfaceData.metric_sources(interfaces), fn {_uid, source} -> source == :snmp end)
+        editable = InterfaceData.metrics_editable_uids(interfaces, true)
+
+        snmp_sources =
+          Map.filter(InterfaceData.metric_sources(interfaces), fn {uid, source} ->
+            source == :snmp and MapSet.member?(editable, uid)
+          end)
 
         count =
           InterfaceData.bulk_update_metrics(

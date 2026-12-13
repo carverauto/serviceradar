@@ -429,6 +429,132 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
                {"Packet rates", ["network.bytes_recv" | packets], ["network.bytes_recv", "network.packets_recv"]}
     end
 
+    test "an edit from an older tab keeps the choices saved since it loaded", %{
+      conn: conn,
+      scope: scope,
+      device_uid: id,
+      interface_uid: port_uid
+    } do
+      use_interface_rates()
+      uid = "ifindex:89"
+
+      Repo.insert_all("discovered_interfaces", [
+        %{
+          timestamp: ~U[2100-02-01 00:00:00Z],
+          device_id: id,
+          interface_uid: uid,
+          if_index: 89,
+          if_name: "testport",
+          metadata: %{"source" => "sysmon"}
+        }
+      ])
+
+      open = fn uid ->
+        {:ok, view, _html} = live(conn, ~p"/devices/#{id}/interfaces/#{uid}")
+        view
+      end
+
+      stored = fn uid ->
+        {:ok, settings} = InterfaceSettings.get_by_interface(id, uid, scope: scope)
+        settings
+      end
+
+      toggle = fn view, name ->
+        view |> element("button[phx-click=toggle_metric][phx-value-metric='#{name}']") |> render_click()
+      end
+
+      save_group = fn view, group -> render_submit(view, "save_group", %{"group" => group}) end
+      groups = fn -> uid |> stored.() |> Map.fetch!(:metric_groups) |> Enum.map(& &1["name"]) |> Enum.sort() end
+      charted = fn -> Enum.sort(stored.(uid).sysmon_metrics_selected) end
+
+      [older, newer] = [open.(uid), open.(uid)]
+      toggle.(newer, "network.bytes_recv")
+      toggle.(older, "network.packets_recv")
+      assert charted.() == ["network.bytes_recv", "network.packets_recv"]
+
+      toggle.(newer, "network.bytes_recv")
+      assert charted.() == ["network.packets_recv"]
+
+      save_group.(older, %{"id" => "", "name" => "Older", "metrics" => %{"network.packets_sent" => "true"}})
+      assert charted.() == ["network.packets_recv", "network.packets_sent"]
+
+      save_group.(newer, %{"id" => "", "name" => "Newer", "metrics" => %{"network.packets_recv" => "true"}})
+      assert groups.() == ["Newer", "Older"]
+
+      [%{"id" => group_id}] = Enum.filter(stored.(uid).metric_groups, &(&1["name"] == "Older"))
+      render_click(newer, "delete_group", %{"group_id" => group_id})
+      assert groups.() == ["Newer"]
+
+      edit = %{"id" => group_id, "name" => "Revived", "metrics" => %{"network.packets_sent" => "true"}}
+      assert save_group.(older, edit) =~ "Failed to save chart group"
+      assert render_click(older, "delete_group", %{"group_id" => group_id}) =~ "Failed to delete chart group"
+      assert groups.() == ["Newer"]
+
+      [older, newer] = [open.(port_uid), open.(port_uid)]
+
+      for {view, name} <- [{newer, "ifInErrors"}, {older, "ifOutOctets"}] do
+        limit = %{"threshold_type" => "absolute", "comparison" => "gt", "value" => "5"}
+        params = Map.merge(limit, %{"name" => name, "enabled" => "true"})
+        assert render_submit(view, "save_metric_settings", %{"metric" => params}) =~ "Metric settings saved"
+      end
+
+      port = stored.(port_uid)
+      assert Enum.sort(port.metrics_selected) == ["ifInErrors", "ifOutOctets"]
+      assert port.metric_thresholds |> Map.keys() |> Enum.sort() == ["ifInErrors", "ifOutOctets"]
+    end
+
+    test "a bulk enable skips ports without discovered counters and saves the others", %{
+      scope: scope,
+      device_uid: id,
+      interface_uid: port_uid
+    } do
+      use_interface_rates()
+      host_uid = "ifindex:90"
+
+      Repo.insert_all("discovered_interfaces", [
+        %{
+          timestamp: ~U[2100-02-01 00:00:00Z],
+          device_id: id,
+          interface_uid: host_uid,
+          if_index: 90,
+          if_name: "testport",
+          metadata: %{"source" => "sysmon"}
+        }
+      ])
+
+      inferred_uid = "ifindex:91"
+      uids = MapSet.new([port_uid, host_uid, inferred_uid])
+
+      socket = %Phoenix.LiveView.Socket{
+        assigns: %{
+          __changed__: %{},
+          flash: %{},
+          current_scope: scope,
+          device_uid: id,
+          favorited_interfaces: MapSet.new(),
+          selected_interfaces: uids,
+          metrics_enabled_interfaces: MapSet.new(),
+          network_interfaces: [
+            %{"interface_uid" => port_uid, "if_index" => 1, "available_metrics" => [%{"name" => "ifInOctets"}]},
+            %{"interface_uid" => host_uid, "if_index" => 90, "metadata" => %{"source" => "sysmon"}},
+            %{"interface_uid" => inferred_uid, "if_index" => 91, "inferred_from_metrics" => true}
+          ]
+        }
+      }
+
+      apply_bulk =
+        &(socket |> InterfaceRuntime.open_bulk_edit() |> InterfaceRuntime.apply_bulk_edit(&1, InterfaceRates))
+
+      enabled = apply_bulk.(%{"action" => "enable_metrics"})
+      assert enabled.assigns.flash["info"] =~ "2 interface(s) enabled"
+      assert enabled.assigns.flash["info"] =~ "1 skipped"
+      assert enabled.assigns.metrics_enabled_interfaces == MapSet.new([port_uid, host_uid])
+      assert {:ok, nil} = InterfaceSettings.get_by_interface(id, inferred_uid, scope: scope, not_found_error?: false)
+
+      favorited = apply_bulk.(%{"action" => "favorite"})
+      assert favorited.assigns.favorited_interfaces == uids
+    end
+
     test "clearing host charts leaves a separately configured polling target intact", %{
       scope: scope,
       device_uid: id

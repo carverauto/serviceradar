@@ -233,6 +233,25 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
     for %{"interface_uid" => uid} = iface <- interfaces, into: %{}, do: {uid, MetricsQuery.source(iface)}
   end
 
+  @doc """
+  Whether a row accepts a metrics change. Every save needs an inventory row, and
+  enabling SNMP also needs its discovered catalog.
+  """
+  def metrics_editable?(%{"inferred_from_metrics" => true}, _enable?), do: false
+
+  def metrics_editable?(iface, enable?),
+    do:
+      not enable? or MetricsQuery.source(iface) == :sysmon or
+        InterfaceMetrics.catalog(iface["available_metrics"]) != []
+
+  def metrics_editable_uids(interfaces, enable?) do
+    for %{"interface_uid" => uid} = iface <- interfaces, metrics_editable?(iface, enable?), into: MapSet.new(), do: uid
+  end
+
+  @doc "What to do about an interface whose SNMP counters were never discovered."
+  def discovery_guidance,
+    do: "No SNMP counters were reported for this interface. Check SNMP access and run interface discovery."
+
   @doc "Saves the selected rows that have a displayed source in `sources`."
   def bulk_update_metrics(scope, device_uid, selected_uids, metrics_enabled, sources) do
     rows = for uid <- selected_uids, source = sources[uid], do: {uid, metrics_enabled, source}
@@ -421,6 +440,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
         %{
           source: source,
           hidden: Map.get(iface, "metrics_enabled") == false,
+          collectable: metrics_editable?(iface, true),
           enabled: favorited_interface?(enabled_favorited, Map.get(iface, "interface_uid"), if_index),
           if_index: if_index,
           name:
@@ -486,6 +506,17 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
             favorited_count: total_favorited,
             action: :sysmon,
             message: "No samples yet. Check that the agent is reporting Sysmon network counters for these interfaces."
+          }
+
+        not Enum.any?(snmp_favorites, &(&1.enabled or &1.collectable)) ->
+          %{
+            has_favorited: total_favorited > 0,
+            panels: [],
+            error: nil,
+            favorited_count: total_favorited,
+            action: :discover,
+            message:
+              "No SNMP counters were reported for these favorites. Check SNMP access and run interface discovery."
           }
 
         not Enum.any?(snmp_favorites, & &1.enabled) ->

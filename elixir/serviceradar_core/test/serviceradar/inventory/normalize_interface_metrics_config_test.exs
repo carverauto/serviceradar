@@ -187,12 +187,51 @@ defmodule ServiceRadar.Inventory.NormalizeInterfaceMetricsConfigTest do
     end
   end
 
-  test "thresholds are never written by an update that cannot see the stored ones" do
-    build = &Ash.Changeset.fully_atomic_changeset(InterfaceSettings, :update, &1, [])
+  test "selections and thresholds are never written by an update that cannot see the stored ones" do
+    build = &Ash.Changeset.fully_atomic_changeset(InterfaceSettings, &1, &2, [])
     threshold = %{"threshold_type" => "percentage", "comparison" => "gt", "value" => 80}
 
-    assert {:not_atomic, _} = build.(%{metric_thresholds: %{"ifInErrors" => threshold}})
-    assert %Ash.Changeset{valid?: true} = build.(%{tags: ["edge"]})
+    for {action, attrs} <- [
+          {:update, %{metric_thresholds: %{"ifInErrors" => threshold}}},
+          {:update, %{metrics_enabled: false}},
+          {:update, %{metrics_selected: []}},
+          {:update, %{sysmon_metrics_selected: []}},
+          {:set_metrics_enabled, %{enabled: false}}
+        ] do
+      assert {:not_atomic, _} = build.(action, attrs)
+    end
+
+    assert %Ash.Changeset{valid?: true} = build.(:update, %{tags: ["edge"]})
+  end
+
+  test "an update that disables one source clears only that source's chart groups" do
+    host = %{"id" => "host", "metrics" => ["network.packets_recv"]}
+    port = %{"id" => "port", "metrics" => ["ifInErrors"]}
+
+    stored = %InterfaceSettings{
+      device_id: "node-a",
+      interface_uid: "ifindex:38",
+      metrics_enabled: true,
+      metrics_selected: ["ifInErrors"],
+      sysmon_metrics_selected: ["network.packets_recv"],
+      metric_groups: [host, port]
+    }
+
+    for {action, attrs, kept} <- [
+          {:update, %{metrics_enabled: false}, [host]},
+          {:set_metrics_enabled, %{enabled: false}, [host]},
+          {:update, %{sysmon_metrics_selected: []}, [port]},
+          {:set_metrics_enabled, %{enabled: true}, [host, port]},
+          {:update, %{sysmon_metrics_selected: ["network.bytes_recv"]}, [host, port]}
+        ] do
+      changeset =
+        Ash.Changeset.for_update(stored, action, attrs,
+          actor: SystemActor.system(:interface_settings_test)
+        )
+
+      assert changeset.valid?
+      assert Ash.Changeset.get_attribute(changeset, :metric_groups) == kept
+    end
   end
 
   test "enabling with no selected metrics applies the default counters" do

@@ -18,6 +18,19 @@ The interface details page SHALL offer Sysmon byte and total packet charts for a
 - **WHEN** an operator opens its details page
 - **THEN** the page offers discovery guidance
 
+#### Scenario: Device table port without discovered counters
+- **GIVEN** a device table row that has no SNMP metric catalog or was inferred from SNMP samples, and that no agent reported
+- **WHEN** an operator views it, or selects it for a bulk metrics change
+- **THEN** the row shows discovery guidance instead of an enable control, and a bulk enable skips it
+- **AND** its charts, favorite, tags and Internet egress controls keep working
+- **AND** collection that is already on can still be turned off for a port in inventory
+
+#### Scenario: Edit from an older page
+- **GIVEN** two open pages of one interface
+- **WHEN** one page saves a counter, threshold or group and the older page then saves a different one
+- **THEN** both changes are stored
+- **AND** an edit to a group that the other page changed or deleted is rejected
+
 #### Scenario: Source changes after the page is shown
 - **GIVEN** an operator changes a chart or collection choice on a displayed port
 - **WHEN** the port gains or loses its catalog, or is no longer listed, before the choice is saved

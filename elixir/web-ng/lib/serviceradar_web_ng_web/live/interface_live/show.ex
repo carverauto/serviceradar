@@ -200,24 +200,18 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
 
   def handle_event("toggle_metric", %{"metric" => metric_name}, socket) do
     source = socket.assigns.metric_source
-    selected_metrics = MetricsQuery.selection(socket.assigns.settings, source)
+    shown? = metric_name in MetricsQuery.selection(socket.assigns.settings, source)
 
     if metric_name == "Unknown" or not Enum.any?(socket.assigns.available_metrics, &(metric_raw_name(&1) == metric_name)) do
       {:noreply, socket}
     else
-      updated_metrics =
-        if metric_name in selected_metrics do
-          List.delete(selected_metrics, metric_name)
-        else
-          Enum.uniq([metric_name | selected_metrics])
-        end
-
-      attrs = updated_metrics |> Enum.sort() |> MetricsQuery.selection_attrs(source)
-
-      case upsert_chart_settings(socket, attrs) do
-        {:ok, updated_settings} ->
-          {:noreply, refresh_interface_metrics(socket, updated_settings)}
-
+      with {:ok, current} <- reload_settings(socket),
+           selected = MetricsQuery.selection(current.assigns.settings, source),
+           updated = if(shown?, do: List.delete(selected, metric_name), else: Enum.uniq([metric_name | selected])),
+           attrs = updated |> Enum.sort() |> MetricsQuery.selection_attrs(source),
+           {:ok, updated_settings} <- upsert_chart_settings(current, attrs) do
+        {:noreply, refresh_interface_metrics(current, updated_settings)}
+      else
         {:error, reason} ->
           {:noreply, put_flash(socket, :error, metrics_save_error(reason, "Failed to update metric selection."))}
       end
@@ -296,29 +290,16 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
     if is_nil(metric_name) or metric_name == "" do
       {:noreply, put_flash(socket, :error, "Metric name is required")}
     else
-      current_settings = socket.assigns.settings
-      thresholds = settings_map_value(current_settings, :metric_thresholds)
-      selected_metrics = MetricsQuery.selection(current_settings, :snmp)
-      updated_config = params |> keep_threshold_type(metric_name, socket) |> build_metric_config()
-
-      attrs = %{metric_thresholds: Map.put(thresholds, metric_name, updated_config)}
-
-      attrs =
-        if config_enabled?(updated_config) and metric_name not in selected_metrics do
-          [metric_name | selected_metrics] |> Enum.sort() |> MetricsQuery.selection_attrs(:snmp) |> Map.merge(attrs)
-        else
-          attrs
-        end
-
-      case upsert_chart_settings(socket, attrs) do
-        {:ok, updated_settings} ->
-          {:noreply,
-           socket
-           |> refresh_interface_metrics(updated_settings)
-           |> assign(:metric_modal_open, false)
-           |> assign(:metric_modal_metric, nil)
-           |> put_flash(:info, "Metric settings saved")}
-
+      with {:ok, current} <- reload_settings(socket),
+           attrs = metric_settings_attrs(current, params, metric_name),
+           {:ok, updated_settings} <- upsert_chart_settings(current, attrs) do
+        {:noreply,
+         current
+         |> refresh_interface_metrics(updated_settings)
+         |> assign(:metric_modal_open, false)
+         |> assign(:metric_modal_metric, nil)
+         |> put_flash(:info, "Metric settings saved")}
+      else
         {:error, reason} ->
           {:noreply, put_flash(socket, :error, metrics_save_error(reason, "Failed to save metric settings."))}
       end
@@ -373,12 +354,13 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
   end
 
   def handle_event("delete_group", %{"group_id" => group_id}, socket) do
-    groups = settings_list_value(socket.assigns.settings, :metric_groups)
-
     with %{} = group <- find_chart_group(socket, group_id),
-         {:ok, updated_settings} <- upsert_chart_settings(socket, %{metric_groups: List.delete(groups, group)}) do
+         {:ok, current} <- reload_settings(socket),
+         groups = settings_list_value(current.assigns.settings, :metric_groups),
+         true <- group in groups,
+         {:ok, updated_settings} <- upsert_chart_settings(current, %{metric_groups: List.delete(groups, group)}) do
       {:noreply,
-       socket
+       current
        |> refresh_interface_metrics(updated_settings)
        |> put_flash(:info, "Chart group deleted")}
     else
@@ -387,20 +369,33 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
     end
   end
 
-  defp save_group_with_name(socket, params, group_name) do
-    current_settings = socket.assigns.settings
-    groups = settings_list_value(current_settings, :metric_groups)
+  defp metric_settings_attrs(socket, params, metric_name) do
+    settings = socket.assigns.settings
+    selected = MetricsQuery.selection(settings, :snmp)
+    config = params |> keep_threshold_type(metric_name, socket) |> build_metric_config()
+    attrs = %{metric_thresholds: settings |> settings_map_value(:metric_thresholds) |> Map.put(metric_name, config)}
 
+    if config_enabled?(config) and metric_name not in selected do
+      [metric_name | selected] |> Enum.sort() |> MetricsQuery.selection_attrs(:snmp) |> Map.merge(attrs)
+    else
+      attrs
+    end
+  end
+
+  defp save_group_with_name(socket, params, group_name) do
     group_id = params["id"]
     group = find_chart_group(socket, group_id)
     metrics = parse_metrics_from_params(params["metrics"])
     added = metrics -- ((group && group["metrics"]) || [])
 
-    with {:ok, updated_groups} <- update_or_create_group(groups, group, group_id, group_name, metrics),
-         {:ok, attrs} <- group_settings(socket.assigns.metric_source, current_settings, updated_groups, metrics, added),
-         {:ok, updated_settings} <- upsert_chart_settings(socket, attrs) do
+    with {:ok, current} <- reload_settings(socket),
+         %{settings: settings, metric_source: source} = current.assigns,
+         groups = settings_list_value(settings, :metric_groups),
+         {:ok, updated_groups} <- update_or_create_group(groups, group, group_id, group_name, metrics),
+         {:ok, attrs} <- group_settings(source, settings, updated_groups, metrics, added),
+         {:ok, updated_settings} <- upsert_chart_settings(current, attrs) do
       {:noreply,
-       socket
+       current
        |> refresh_interface_metrics(updated_settings)
        |> assign(:group_modal_open, false)
        |> assign(:group_modal_group, nil)
@@ -457,7 +452,10 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
 
   defp update_or_create_group(groups, %{} = group, group_id, group_name, metrics) do
     updated = %{"id" => group_id, "name" => group_name, "metrics" => metrics}
-    {:ok, Enum.map(groups, &if(&1 == group, do: updated, else: &1))}
+
+    if group in groups,
+      do: {:ok, Enum.map(groups, &if(&1 == group, do: updated, else: &1))},
+      else: {:error, :group_changed}
   end
 
   defp update_or_create_group(_groups, nil, group_id, _group_name, _metrics)
@@ -918,7 +916,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
           <.icon name="hero-question-mark-circle" class="size-16 text-sr-ink/30 mx-auto" />
           <h3 class="text-lg font-semibold mt-4">Interface Not Found</h3>
           <p class="text-sr-muted mt-2">
-            The requested interface could not be found.
+            The requested interface could not be found. Check SNMP access and run interface discovery.
           </p>
           <.ui_button navigate={~p"/devices/#{@device_uid}"} size="sm" variant="primary" class="mt-4">
             Back to Device
@@ -2105,6 +2103,14 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
 
   defp upsert_interface_setting(scope, device_uid, interface_uid, attrs, opts \\ []) do
     InterfaceSettings.upsert(device_uid, interface_uid, attrs, scope: scope, context: Map.new(opts))
+  end
+
+  defp reload_settings(socket) do
+    %{current_scope: scope, device_uid: device_uid, interface_uid: interface_uid} = socket.assigns
+
+    with {:ok, settings} <-
+           InterfaceSettings.get_by_interface(device_uid, interface_uid, scope: scope, not_found_error?: false),
+         do: {:ok, assign(socket, :settings, settings)}
   end
 
   defp upsert_chart_settings(socket, attrs) do

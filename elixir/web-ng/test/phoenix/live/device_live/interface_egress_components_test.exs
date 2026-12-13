@@ -69,6 +69,22 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceEgressComponentsTest do
       )
 
     assert bulk_html =~ "mark_internet_egress"
+    refute bulk_html =~ "run interface discovery"
+
+    undiscovered =
+      (&InterfaceComponents.interfaces_bulk_edit_modal/1)
+      |> render_component(
+        form: to_form(%{"action" => "favorite"}, as: :bulk),
+        selected_count: 2,
+        can_enable_metrics: false,
+        can_disable_metrics: false
+      )
+      |> LazyHTML.from_fragment()
+
+    assert undiscovered |> LazyHTML.query("input[name='bulk[action]'][disabled]") |> LazyHTML.attribute("value") ==
+             ["enable_metrics", "disable_metrics"]
+
+    assert LazyHTML.text(undiscovered) =~ "run interface discovery"
     assert bulk_html =~ "Mark as Internet Egress"
     assert bulk_html =~ "clear_internet_egress"
     assert bulk_html =~ "Clear Internet Egress"

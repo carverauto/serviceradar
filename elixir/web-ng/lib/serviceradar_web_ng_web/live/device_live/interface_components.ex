@@ -4,6 +4,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceComponents do
   use ServiceRadarWebNGWeb, :html
 
   alias ServiceRadar.Inventory.InterfaceMetrics
+  alias ServiceRadarWebNGWeb.DeviceLive.InterfaceData
   alias ServiceRadarWebNGWeb.Helpers.InterfaceTypes
 
   # ---------------------------------------------------------------------------
@@ -98,6 +99,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceComponents do
       class="mb-4 rounded-xl border border-sr-line bg-sr-surface px-4 py-3 text-xs text-sr-muted"
     >
       Interfaces listed from SNMP metrics in the last 24 hours. No inventory snapshot was found.
+      Check SNMP access and run interface discovery to change their collection.
     </div>
 
     <%= if !@loading && @interfaces == [] and is_nil(@error) do %>
@@ -273,8 +275,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceComponents do
                     </td>
                     <td class="w-8 text-center">
                       <% metrics_enabled = Map.get(iface, "metrics_enabled", false) %>
+                      <% metrics_editable = InterfaceData.metrics_editable?(iface, not metrics_enabled) %>
                       <.ui_button
-                        :if={iface_uid}
+                        :if={iface_uid && metrics_editable}
                         id={"interface-metrics-toggle-#{iface_uid}"}
                         type="button"
                         phx-click="toggle_interface_metrics"
@@ -299,6 +302,16 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceComponents do
                           ]}
                         />
                       </.ui_button>
+                      <span
+                        :if={iface_uid && !metrics_editable}
+                        id={"interface-metrics-undiscovered-#{iface_uid}"}
+                      >
+                        <.icon
+                          name="hero-question-mark-circle"
+                          class="size-4 text-sr-muted"
+                          title={InterfaceData.discovery_guidance()}
+                        />
+                      </span>
                       <.icon
                         :if={!iface_uid and metrics_enabled}
                         name="hero-chart-bar-solid"
@@ -421,7 +434,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceComponents do
           ifInOctets/ifOutOctets for the SNMP interfaces.
         </p>
         <p
-          :if={Map.get(@metrics, :action) not in [:enable_favorited_metrics, :sysmon]}
+          :if={Map.get(@metrics, :action) not in [:enable_favorited_metrics, :sysmon, :discover]}
           class="text-xs text-sr-muted mt-1"
         >
           Samples appear after the assigned SNMP agent polls this device.
@@ -489,6 +502,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceComponents do
   attr(:form, :any, required: true)
   attr(:selected_count, :integer, required: true)
   attr(:interface_metrics_busy, :boolean, default: false)
+  attr(:can_enable_metrics, :boolean, default: true)
+  attr(:can_disable_metrics, :boolean, default: true)
 
   def interfaces_bulk_edit_modal(assigns) do
     ~H"""
@@ -553,6 +568,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceComponents do
                 name="bulk[action]"
                 value="enable_metrics"
                 class="radio radio-primary radio-sm"
+                disabled={!@can_enable_metrics}
               />
               <div>
                 <div class="flex items-center gap-2">
@@ -561,6 +577,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceComponents do
                 </div>
                 <p class="mt-1 text-xs text-sr-muted">
                   Enable SNMP polling or show charts for Sysmon interfaces.
+                </p>
+                <p :if={!@can_enable_metrics} class="mt-1 text-xs text-warning">
+                  No SNMP counters were reported for the selection. Check SNMP access and run interface discovery.
                 </p>
               </div>
             </label>
@@ -571,6 +590,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceComponents do
                 name="bulk[action]"
                 value="disable_metrics"
                 class="radio radio-primary radio-sm"
+                disabled={!@can_disable_metrics}
               />
               <div>
                 <div class="flex items-center gap-2">
