@@ -120,15 +120,24 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.StorageComponents do
   # One series, so the title names it and there is no legend. The table below
   # carries every figure without hovering.
   defp daily_uploads(assigns) do
-    assigns = assign(assigns, :peak, assigns.days |> Enum.map(& &1.added_bytes) |> Enum.max())
+    assigns =
+      assign(assigns,
+        peak: assigns.days |> Enum.map(& &1.added_bytes) |> Enum.max(),
+        moved?: Enum.any?(assigns.days, &(&1.added_bytes > 0 or &1.removed_bytes > 0))
+      )
 
     ~H"""
-    <figure :if={@peak > 0} id="storage-daily" class="space-y-2">
+    <figure :if={@moved?} id="storage-daily" class="space-y-2">
       <figcaption class="flex items-baseline justify-between gap-2 text-xs text-sr-muted">
         <span class="font-medium text-sr-ink">Uploaded per day, last {length(@days)} days</span>
         <span>highest {format_bytes(@peak)}</span>
       </figcaption>
-      <div class="flex h-28 items-end gap-0.5 border-b border-sr-line" aria-hidden="true">
+      <div
+        :if={@peak > 0}
+        id="storage-daily-bars"
+        class="flex h-28 items-end gap-0.5 border-b border-sr-line"
+        aria-hidden="true"
+      >
         <div :for={day <- @days} class="group relative flex h-full flex-1 items-end justify-center">
           <div
             :if={day.added_bytes > 0}
@@ -140,7 +149,11 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.StorageComponents do
           </div>
         </div>
       </div>
-      <div class="flex justify-between text-[11px] text-sr-muted" aria-hidden="true">
+      <div
+        :if={@peak > 0}
+        class="flex justify-between text-[11px] text-sr-muted"
+        aria-hidden="true"
+      >
         <span>{List.first(@days).date}</span>
         <span>today (UTC)</span>
       </div>
@@ -194,7 +207,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.StorageComponents do
           label="Added to the bill every month"
           value={"+" <> per_month(@report.cost.growth)}
         >
-          recordings are kept forever
+          {expected_note(@report)}
         </.stat>
       </dl>
       <.form
@@ -358,13 +371,17 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.StorageComponents do
   defp expected(:growing), do: "Keeps growing"
   defp expected(bytes), do: format_bytes(bytes)
 
+  defp expected_note(%{expected_bytes: limit, limit_bytes: limit} = report),
+    do: "the space limit; then " <> when_full(report)
+
+  defp expected_note(%{object_retention_enforced?: false}), do: "no delete credential is set, so nothing is deleted"
+
   defp expected_note(%{expected_bytes: :growing}), do: "recordings are kept forever"
-
-  defp expected_note(%{expected_bytes: limit, limit_bytes: limit, policy: :reap_oldest}),
-    do: "the space limit; then the oldest footage is overwritten"
-
-  defp expected_note(%{expected_bytes: limit, limit_bytes: limit}), do: "the space limit; then uploads pause"
   defp expected_note(_report), do: "once every camera reaches its retention"
+
+  defp when_full(%{policy: :reap_oldest, object_retention_enforced?: true}), do: "the oldest footage is overwritten"
+  defp when_full(%{policy: :reap_oldest}), do: "uploads pause, because no delete credential is set"
+  defp when_full(_report), do: "uploads pause"
 
   defp per_month(amount), do: "$#{Decimal.to_string(amount, :normal)} a month"
 end

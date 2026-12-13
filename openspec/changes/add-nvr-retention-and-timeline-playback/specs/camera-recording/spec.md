@@ -793,6 +793,13 @@ An operator MAY record the storage provider's price per GiB per month in US doll
 - **GIVEN** an archiving policy has unlimited retention and no space limit is set
 - **WHEN** an operator opens the storage view
 - **THEN** the view SHALL say that the archive keeps growing and show what each month adds to the cost
+- **AND** the monthly addition SHALL count only the cameras kept without a time limit
+
+#### Scenario: No delete credential
+- **GIVEN** no delete credential is set, so expired footage is not deleted
+- **WHEN** an operator opens the storage view
+- **THEN** the expected size SHALL be the space limit, or growing without end when there is none
+- **AND** the view SHALL say that no delete credential is set and that uploads pause when the space is full
 
 ### Requirement: Cloud-delivered archive credentials in the credential inventory
 The system SHALL accept Cloud-delivered writer, reader and retention credentials for the recordings bucket over a media-purpose route and SHALL store them only in the unified CNPG credential inventory, marked as managed by the control plane, with a credential generation; tenant operators SHALL see them read-only. No NVR-path component SHALL read bucket credentials from a Kubernetes Secret.

@@ -2573,7 +2573,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
                 "In effect when full: #{when_full(@persisted_cap)} (set by plan)"
 
               @persisted_cap != nil ->
-                "In effect when full: #{when_full(@persisted_cap)}"
+                "In effect when full: #{when_full(@persisted_cap, @object_retention_enforced?)}"
 
               true ->
                 "In effect when full: uploads pause"
@@ -3039,6 +3039,11 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
 
   defp when_full(policy) when policy in [:reap_oldest, "reap_oldest"], do: "oldest footage is overwritten"
   defp when_full(_policy), do: "uploads pause"
+
+  defp when_full(policy, false) when policy in [:reap_oldest, "reap_oldest"],
+    do: "uploads pause, because no delete credential is set"
+
+  defp when_full(policy, _object_retention_enforced?), do: when_full(policy)
 
   defp resolve_object_high_water_bytes(proj_obj, summary_obj_proj, retention_form, settings_struct) do
     proj_high = Map.get(proj_obj, :high_water_bytes)

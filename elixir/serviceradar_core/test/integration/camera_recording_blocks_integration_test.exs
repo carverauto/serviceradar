@@ -3139,10 +3139,15 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
     receipt(ctx, binding, entry, uploaded_at, 700)
     receipt(ctx, elsewhere, archived_entry(ctx, elsewhere, now, 1), now, 5_000)
 
+    long_ago = ~U[2026-10-01 00:00:00.000000Z]
+    receipt(ctx, binding, archived_entry(ctx, binding, long_ago, 2), long_ago, 300)
+
     {:ok, begun} = ArchiveRetention.begin(entry, %{reason: :object_retention}, now)
     {:ok, _deleted} = ArchiveRetention.complete(begun.entry, begun.disposition, now)
 
-    assert {:ok, days} = ArchiveStorageReport.history(binding.id, ~D[2026-12-20])
+    assert {:ok, %{days: days, first_upload_on: ~D[2026-10-01]}} =
+             ArchiveStorageReport.history(binding.id, ~D[2026-12-20])
+
     assert hd(days).date == ~D[2026-11-21]
     assert List.last(days).date == ~D[2026-12-20]
 
@@ -3152,6 +3157,12 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
              %{date: ~D[2026-12-17], added_bytes: 700, removed_bytes: 0},
              %{date: ~D[2026-12-20], added_bytes: 0, removed_bytes: entry.media_bytes}
            ]
+
+    assert {:ok, %{days: idle, first_upload_on: ~D[2026-10-01]}} =
+             ArchiveStorageReport.history(binding.id, ~D[2027-03-01])
+
+    assert length(idle) == 30
+    assert Enum.all?(idle, &(&1.added_bytes == 0 and &1.removed_bytes == 0))
   end
 
   defp receipt(ctx, binding, entry, verified_at, length) do

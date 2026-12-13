@@ -193,7 +193,9 @@ and what it costs.
   average uploaded and removed per day over the last seven complete UTC days, and
   the size the archive is heading for once every camera reaches its retention. A
   chart and table show each of the last 30 days. Figures cover what ServiceRadar
-  stored in the active destination's bucket, under any prefix.
+  stored in the active destination's bucket, under any prefix. Without a delete
+  credential nothing is deleted, so the archive grows until the space limit and
+  uploads then pause.
 - **Estimated cost:** enter your provider's price per GB per month in US dollars
   (`settings.recording.manage`). The tab then shows the monthly storage cost at
   today's size and at the size the archive is heading for. When recordings are

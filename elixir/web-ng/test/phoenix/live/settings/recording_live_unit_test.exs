@@ -340,10 +340,15 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
 
       tabs_doc = socket |> render_mounted() |> LazyHTML.from_fragment()
 
-      for tab_id <- RecordingLive.supported_tabs() do
-        refute tabs_doc |> LazyHTML.query("#recording-tab-#{tab_id}") |> LazyHTML.text() =~
-                 "Blocked"
-      end
+      assert tabs_doc |> LazyHTML.query("#recording-settings-tabs a") |> LazyHTML.attribute("id") == [
+               "recording-tab-recorders",
+               "recording-tab-archive",
+               "recording-tab-storage",
+               "recording-tab-cameras",
+               "recording-tab-policy",
+               "recording-tab-retention",
+               "recording-tab-health"
+             ]
 
       refute tabs_doc |> LazyHTML.query("#recording-settings-tabs") |> LazyHTML.text() =~ "Blocked"
 
@@ -458,6 +463,60 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
       assert count(failed, "#storage-object") == 0
     end
 
+    test "without a delete credential it says nothing is deleted and a full archive pauses uploads" do
+      open = fn fields ->
+        report = Map.merge(storage_report(), Map.put(fields, :object_retention_enforced?, false))
+        open_storage_tab(%{load_storage_report: fn _ -> {:ok, report} end})
+      end
+
+      assert text(open.(%{}), "#storage-expected") =~ "uploads pause, because no delete credential is set"
+
+      cost = %{now: Decimal.new("3.00"), expected: nil, growth: Decimal.new("4.80")}
+      doc = open.(%{limit_bytes: nil, free_bytes: nil, expected_bytes: :growing, cost: cost})
+
+      for selector <- ["#storage-expected", "#storage-cost-growth"] do
+        assert text(doc, selector) =~ "no delete credential is set"
+        refute text(doc, selector) =~ "kept forever"
+      end
+
+      for {enforced?, full} <- [{true, "oldest footage is overwritten"}, {false, "uploads pause, because no delete"}] do
+        record = %RecordingArchiveSettings{
+          id: "deployment",
+          object_budget_mode: :limited,
+          object_capacity_policy: :reap_oldest
+        }
+
+        badge =
+          ["settings.recording.view"]
+          |> scope_with_permissions()
+          |> mounted_with_runtime(installed_open_runtime())
+          |> assign(:active_tab, "retention")
+          |> assign(:settings_record, record)
+          |> assign(:object_retention_enforced?, enforced?)
+          |> render_mounted()
+          |> LazyHTML.from_fragment()
+          |> text("#retention-object-capacity-effective-state")
+
+        assert badge =~ "In effect when full: " <> full
+      end
+    end
+
+    test "removals stay in the daily table when nothing was uploaded" do
+      days = [
+        %{date: ~D[2026-12-12], added_bytes: 0, removed_bytes: 3 * @gib},
+        %{date: ~D[2026-12-13], added_bytes: 0, removed_bytes: 0}
+      ]
+
+      open = fn days ->
+        open_storage_tab(%{load_storage_report: fn _ -> {:ok, %{storage_report() | days: days}} end})
+      end
+
+      doc = open.(days)
+      assert text(doc, "#storage-daily-table") =~ "2026-12-12 0 B 3 GiB"
+      assert count(doc, "#storage-daily-bars") == 0
+      assert count(open.(tl(days)), "#storage-daily") == 0
+    end
+
     test "a price is checked before it is saved and needs the manage permission" do
       test_pid = self()
       save_fn = fn attrs -> send(test_pid, {:saved, attrs}) && {:ok, attrs} end
@@ -519,6 +578,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
         limit_bytes: 200 * @gib,
         free_bytes: 50 * @gib,
         policy: :reap_oldest,
+        object_retention_enforced?: true,
         added_per_day: 8 * @gib,
         removed_per_day: 0,
         expected_bytes: 200 * @gib,

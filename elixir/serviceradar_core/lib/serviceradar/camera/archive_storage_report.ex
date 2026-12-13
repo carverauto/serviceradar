@@ -55,10 +55,16 @@ defmodule ServiceRadar.Camera.ArchiveStorageReport do
     WHERE c.archive_state = 'deleted'
       AND c.archive_state_at >= $2::date
       AND c.archive_binding_id IN (SELECT id FROM same_bucket)
+  ),
+  first_upload AS (
+    SELECT min(verified_at)::date AS day
+    FROM platform.camera_nvr_archive_receipts
+    WHERE archive_binding_id IN (SELECT id FROM same_bucket)
   )
-  SELECT day, sum(added)::bigint, sum(removed)::bigint
-  FROM moved
-  GROUP BY day
+  SELECT first_upload.day, moved.day, sum(added)::bigint, sum(removed)::bigint
+  FROM first_upload
+  LEFT JOIN moved ON true
+  GROUP BY first_upload.day, moved.day
   """
 
   @doc "The report for the saved settings, for a user who may view recording settings."
@@ -71,7 +77,7 @@ defmodule ServiceRadar.Camera.ArchiveStorageReport do
          entitlement = StorageEntitlements.effective_state(),
          {:ok, usage} <- ArchiveCapacity.usage(settings.active_archive_binding_id, now),
          {:ok, rates} <- ArchiveRates.load(settings, entitlement, usage, now),
-         {:ok, days} <- history(settings.active_archive_binding_id, DateTime.to_date(now)) do
+         {:ok, history} <- history(settings.active_archive_binding_id, DateTime.to_date(now)) do
       budget = ArchiveCapacity.budget(settings, entitlement) || %{}
 
       {:ok,
@@ -84,9 +90,10 @@ defmodule ServiceRadar.Camera.ArchiveStorageReport do
          oldest_archived_at: oldest(usage.cameras),
          limit_bytes: budget[:limit_bytes],
          policy: budget[:policy],
-         days: days,
+         object_retention_enforced?: is_binary(settings.retention_credential_secret_id),
          price_per_gib_month: settings.object_price_per_gib_month
        }
+       |> Map.merge(history)
        |> Map.put(:rates, rates)
        |> project()}
     end
@@ -97,41 +104,44 @@ defmodule ServiceRadar.Camera.ArchiveStorageReport do
 
   `:expected_bytes` is what the archive holds once every camera has reached its
   retention, capped by the space limit. It is `:growing` when recordings are kept
-  without a time or space limit.
+  without a time or space limit. While `:object_retention_enforced?` is false
+  nothing is deleted, so no retention applies.
   """
   @spec project(map()) :: map()
-  def project(%{rates: rates} = figures) do
-    rate = rates |> Enum.map(& &1.rate_bytes_per_day) |> Enum.sum()
-    expected = expected_bytes(rates, figures.pinned_bytes, figures.limit_bytes)
+  def project(%{rates: rates, object_retention_enforced?: enforced?} = figures) do
+    {endless, expiring} =
+      rates
+      |> Enum.filter(&(&1.rate_bytes_per_day > 0))
+      |> Enum.split_with(&(not enforced? or &1.retention_days == :unlimited))
+
+    kept_bytes = if enforced?, do: figures.pinned_bytes, else: figures.stored_bytes
+    expected = expected_bytes(endless, expiring, kept_bytes, figures.limit_bytes)
+    growth = endless |> Enum.map(& &1.rate_bytes_per_day) |> Enum.sum()
     price = figures.price_per_gib_month
 
     figures
-    |> Map.delete(:rates)
+    |> Map.drop([:rates, :first_upload_on])
     |> Map.merge(%{
       free_bytes: figures.limit_bytes && max(0, figures.limit_bytes - figures.stored_bytes),
-      added_per_day: average(figures.days, :added_bytes),
-      removed_per_day: average(figures.days, :removed_bytes),
+      added_per_day: average(figures, :added_bytes),
+      removed_per_day: average(figures, :removed_bytes),
       expected_bytes: expected,
-      cost: price && cost(price, figures.stored_bytes, expected, rate)
+      cost: price && cost(price, figures.stored_bytes, expected, growth)
     })
   end
 
-  defp expected_bytes(rates, pinned_bytes, limit_bytes) do
-    recording = Enum.filter(rates, &(&1.rate_bytes_per_day > 0))
+  defp expected_bytes([], expiring, kept_bytes, limit_bytes) do
+    needed =
+      expiring
+      |> Enum.map(&(&1.rate_bytes_per_day * &1.retention_days))
+      |> Enum.sum()
+      |> round()
+      |> Kernel.+(kept_bytes)
 
-    if Enum.any?(recording, &(&1.retention_days == :unlimited)) do
-      limit_bytes || :growing
-    else
-      needed =
-        recording
-        |> Enum.map(&(&1.rate_bytes_per_day * &1.retention_days))
-        |> Enum.sum()
-        |> round()
-        |> Kernel.+(pinned_bytes)
-
-      min(needed, limit_bytes || needed)
-    end
+    min(needed, limit_bytes || needed)
   end
+
+  defp expected_bytes(_endless, _expiring, _kept_bytes, limit_bytes), do: limit_bytes || :growing
 
   # What each month adds to the bill only matters while nothing caps it.
   defp cost(price, stored, :growing, rate) do
@@ -151,12 +161,14 @@ defmodule ServiceRadar.Camera.ArchiveStorageReport do
 
   # Today is still filling up, so averages use complete days. Days before the
   # first upload do not count, or a new archive would look slower than it is.
-  defp average(days, key) do
+  defp average(%{first_upload_on: nil}, _key), do: nil
+
+  defp average(%{days: days, first_upload_on: first}, key) do
     complete =
       days
       |> Enum.drop(-1)
-      |> Enum.drop_while(&(&1.added_bytes == 0 and &1.removed_bytes == 0))
       |> Enum.take(-@average_days)
+      |> Enum.reject(&Date.before?(&1.date, first))
 
     case complete do
       [] -> nil
@@ -164,17 +176,22 @@ defmodule ServiceRadar.Camera.ArchiveStorageReport do
     end
   end
 
-  @doc "Bytes uploaded to and removed from the binding's bucket on each of the last #{@history_days} UTC days."
-  @spec history(String.t() | nil, Date.t()) :: {:ok, [day()]} | {:error, term()}
-  def history(nil, today), do: {:ok, fill_days([], today)}
+  @doc """
+  Bytes uploaded to and removed from the binding's bucket on each of the last
+  #{@history_days} UTC days, and the day of its first upload, whatever its age.
+  """
+  @spec history(String.t() | nil, Date.t()) ::
+          {:ok, %{days: [day()], first_upload_on: Date.t() | nil}} | {:error, term()}
+  def history(nil, today), do: {:ok, %{days: fill_days([], today), first_upload_on: nil}}
 
   def history(binding_id, today) do
-    with {:ok, %{rows: rows}} <- Repo.query(@daily_sql, [binding_id, first_day(today)]),
-         do: {:ok, fill_days(rows, today)}
+    with {:ok, %{rows: [[first_upload_on | _] | _] = rows}} <-
+           Repo.query(@daily_sql, [binding_id, first_day(today)]),
+         do: {:ok, %{days: fill_days(rows, today), first_upload_on: first_upload_on}}
   end
 
   defp fill_days(rows, today) do
-    by_day = Map.new(rows, fn [day, added, removed] -> {day, {added, removed}} end)
+    by_day = Map.new(rows, fn [_first, day, added, removed] -> {day, {added, removed}} end)
 
     for date <- Date.range(first_day(today), today) do
       {added, removed} = Map.get(by_day, date, {0, 0})

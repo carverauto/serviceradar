@@ -32,10 +32,23 @@ defmodule ServiceRadar.Camera.ArchiveStorageReportTest do
 
     assert report.expected_bytes == :growing
     assert report.cost.expected == nil
-    assert Decimal.equal?(report.cost.growth, "9.00")
+    # Only the 5 GiB a day kept forever adds up: 150 GiB a month at $0.02.
+    assert Decimal.equal?(report.cost.growth, "3.00")
 
     # A camera that uploads nothing does not make the archive grow.
     assert project(rates: [rate(10, 30), rate(0, :unlimited)]).expected_bytes == 300 * @gib
+  end
+
+  test "without a delete credential nothing expires" do
+    fields = [enforced?: false, stored: 100, rates: [rate(10, 30), rate(5, :unlimited)]]
+    report = project([price: "0.02"] ++ fields)
+
+    assert report.expected_bytes == :growing
+    assert Decimal.equal?(report.cost.growth, "9.00")
+    assert project([limit: 900] ++ fields).expected_bytes == 900 * @gib
+
+    # With no camera uploading, what is stored stays.
+    assert project(enforced?: false, stored: 100).expected_bytes == 100 * @gib
   end
 
   test "footage that cannot be deleted stays in the expected size" do
@@ -44,9 +57,16 @@ defmodule ServiceRadar.Camera.ArchiveStorageReportTest do
 
   test "daily averages use the last seven complete days and skip the days before the first upload" do
     # Today, the last figure, is still filling up.
-    assert project(added: [0, 0, 4, 6, 1]).added_per_day == 5 * @gib
+    assert project(added: [0, 0, 4, 6, 1], first: ~D[2026-12-03]).added_per_day == 5 * @gib
     assert project(added: [100, 7, 7, 7, 7, 7, 7, 7, 1]).added_per_day == 7 * @gib
-    assert project(added: [0, 0, 1]).added_per_day == nil
+    assert project(added: [0, 0, 1], first: ~D[2026-12-03]).added_per_day == nil
+    assert project(added: [0, 0, 0], first: nil).added_per_day == nil
+  end
+
+  test "idle days after the first upload count in the daily averages" do
+    old = ~D[2026-10-01]
+    assert project(added: [0, 0, 0, 0, 0, 0, 0, 7, 1], first: old).added_per_day == 1 * @gib
+    assert project(added: [0, 0, 0], first: old).added_per_day == 0
   end
 
   test "there is no cost without a price, and a price of zero is a price" do
@@ -60,7 +80,9 @@ defmodule ServiceRadar.Camera.ArchiveStorageReportTest do
       pinned_bytes: Keyword.get(fields, :pinned, 0) * @gib,
       limit_bytes: fields[:limit] && fields[:limit] * @gib,
       rates: Keyword.get(fields, :rates, []),
+      object_retention_enforced?: Keyword.get(fields, :enforced?, true),
       days: days(Keyword.get(fields, :added, [0])),
+      first_upload_on: Keyword.get(fields, :first, ~D[2026-12-01]),
       price_per_gib_month: fields[:price] && Decimal.new(fields[:price])
     })
   end
