@@ -964,6 +964,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive do
             :if={@active_tab == "storage"}
             report={@storage_report}
             members={@health_summary.storage_members}
+            members_loaded?={@health_summary.loaded?}
             price_form={@storage_price_form}
             can_manage?={@can_manage?}
             timezone={user_timezone(@current_scope)}

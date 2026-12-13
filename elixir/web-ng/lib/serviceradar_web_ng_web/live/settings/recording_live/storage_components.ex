@@ -9,6 +9,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.StorageComponents do
 
   attr :report, :any, required: true, doc: "the storage report, `nil` while loading, or `:unavailable`"
   attr :members, :list, required: true
+  attr :members_loaded?, :boolean, required: true
   attr :price_form, :map, required: true
   attr :can_manage?, :boolean, required: true
   attr :timezone, :string, default: "Etc/UTC"
@@ -31,7 +32,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.StorageComponents do
         <.object_storage report={@report} timezone={@timezone} />
         <.cost report={@report} price_form={@price_form} can_manage?={@can_manage?} />
       <% end %>
-      <.recorders members={@members} />
+      <.recorders members={@members} loaded?={@members_loaded?} />
     </div>
     """
   end
@@ -251,12 +252,13 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.StorageComponents do
   end
 
   attr :members, :list, required: true
+  attr :loaded?, :boolean, required: true
 
   defp recorders(assigns) do
     ~H"""
     <.card id="storage-recorders" title="Recorders">
       <p :if={@members == []} id="storage-recorders-none" class="text-sm text-sr-muted">
-        No recorder has stored any footage yet.
+        {no_recorders(@loaded?)}
       </p>
       <ul :if={@members != []} class="space-y-4">
         <.recorder
@@ -352,6 +354,9 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.StorageComponents do
     </div>
     """
   end
+
+  defp no_recorders(true), do: "No recorder has stored any footage yet."
+  defp no_recorders(false), do: "Recorder figures are not available."
 
   defp recorder_space(nil, _limit, _free), do: "Not reporting its disk right now"
 

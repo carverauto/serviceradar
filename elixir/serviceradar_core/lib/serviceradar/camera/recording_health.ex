@@ -50,7 +50,8 @@ defmodule ServiceRadar.Camera.RecordingHealth do
 
   @doc """
   DB-free baseline health summary used during disconnected LiveView `mount/3`
-  or fallback states. Performs zero database I/O.
+  or fallback states. Performs zero database I/O. Its `:loaded?` is false, so its
+  empty lists do not mean that nothing is recorded.
   """
   @spec default_summary(map() | nil) :: map()
   def default_summary(settings \\ nil) do
@@ -59,6 +60,7 @@ defmodule ServiceRadar.Camera.RecordingHealth do
     zero_reasons = Map.new(RecordingGap.reasons(), &{&1, 0})
 
     %{
+      loaded?: false,
       archive_backlog: %{
         archive_enabled: Map.get(base, :archive_enabled) == true,
         unarchived_count: 0,
@@ -180,6 +182,7 @@ defmodule ServiceRadar.Camera.RecordingHealth do
 
       {:ok,
        %{
+         loaded?: true,
          archive_backlog: archive_backlog,
          reservations: reservations,
          quarantined_entries: archive_backlog.quarantined_entries,

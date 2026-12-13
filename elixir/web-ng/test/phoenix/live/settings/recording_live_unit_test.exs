@@ -481,6 +481,18 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
       assert count(failed, "#storage-object") == 0
     end
 
+    test "says no recorder has footage only when the recorders were read" do
+      not_read = CameraRecordingSettings.default_health_summary()
+
+      for {summary, message} <- [
+            {not_read, "Recorder figures are not available."},
+            {%{not_read | loaded?: true}, "No recorder has stored any footage yet."}
+          ] do
+        deps = %{load_storage_report: fn _ -> {:ok, storage_report()} end, load_recording_health: fn _ -> summary end}
+        assert String.trim(text(open_storage_tab(deps), "#storage-recorders-none")) == message
+      end
+    end
+
     test "without a working delete credential it says nothing is deleted and a full archive pauses uploads" do
       open = fn fields ->
         report = Map.merge(storage_report(), Map.put(fields, :object_retention_enforced?, false))
@@ -901,7 +913,9 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
           stop_socket
         )
 
-      assert Map.has_key?(unconfirmed_reap_socket.assigns.retention_errors, :object_capacity_policy)
+      assert unconfirmed_reap_socket.assigns.retention_errors.object_capacity_policy ==
+               "Confirm that the oldest footage may be overwritten, or choose to pause uploads."
+
       assert Agent.get(persisted_agent, & &1.object_capacity_policy) == nil
 
       # Confirming both overwrite_oldest and reap_oldest saves cleanly and records confirming actor & timestamps

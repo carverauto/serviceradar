@@ -454,7 +454,7 @@ defmodule ServiceRadar.Camera.RecordingArchiveSettings do
         [
           InvalidAttribute.exception(
             field: :object_capacity_policy,
-            message: "is required when object_budget_mode is limited"
+            message: "choose whether to overwrite the oldest footage or pause uploads"
           )
           | errors
         ]

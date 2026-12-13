@@ -517,6 +517,7 @@ defmodule ServiceRadar.Camera.CameraRecordingPolicyAndHealthTest do
   describe "RecordingHealth.summary/1 and default_summary/1 (E.3 / R.10)" do
     test "authorizes recording read permissions and aggregates backlog, gaps, per-storage windows, dispositions, and active alerts" do
       base_summary = RecordingHealth.default_summary()
+      refute base_summary.loaded?
       assert base_summary.archive_backlog.reconciler_status == :awaiting_reconciler
       assert base_summary.gaps_24h.total_24h_count == 0
       assert base_summary.alerts == []
@@ -704,6 +705,8 @@ defmodule ServiceRadar.Camera.CameraRecordingPolicyAndHealthTest do
                    health_events_loader: fn -> {:ok, health_events} end
                  }
                )
+
+      assert health.loaded?
 
       assert health.archive_backlog.unarchived_count == 3
       assert health.archive_backlog.unarchived_bytes == 15_000_000

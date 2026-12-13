@@ -2292,7 +2292,7 @@ defmodule ServiceRadarWebNG.CameraRecordingSettings do
       Map.put(
         errors,
         :object_capacity_policy,
-        "Confirm reap_oldest before saving, or choose stop_archiving."
+        "Confirm that the oldest footage may be overwritten, or choose to pause uploads."
       )
     else
       errors
