@@ -155,7 +155,7 @@ defmodule ServiceRadar.NetworkDiscovery.EndpointAttachmentBindingE2ETest do
     end
 
     for {radio, address, owner} <- [
-          {"sr:binding-radio-unknown", "192.0.2.31", nil},
+          {"sr:binding-radio-unknown", "192.0.2.31", ""},
           {"sr:binding-radio-listed", listed.ip, listed.uid},
           {"sr:binding-radio-single", single.ip, single.uid}
         ] do

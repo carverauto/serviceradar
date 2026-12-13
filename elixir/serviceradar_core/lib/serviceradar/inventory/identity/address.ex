@@ -110,6 +110,21 @@ defmodule ServiceRadar.Inventory.Identity.Address do
     end
   end
 
+  @doc """
+  The parsed address, equal for every spelling of it, or `nil` when `value` is
+  not an address. An IPv4-mapped IPv6 is the IPv4 it carries.
+  """
+  @spec key(term()) :: :inet.ip_address() | nil
+  def key(value) when is_binary(value) do
+    case value |> normalize() |> parse() do
+      :error -> nil
+      {0, 0, 0, 0, 0, 0xFFFF, gh, ij} -> {gh >>> 8, gh &&& 0xFF, ij >>> 8, ij &&& 0xFF}
+      parsed -> parsed
+    end
+  end
+
+  def key(_value), do: nil
+
   @doc "True for a routable IPv4 (rank 40 or higher): the address a device presents when it has one."
   @spec usable_ipv4?(term()) :: boolean()
   def usable_ipv4?(value), do: strength_class(value) == :usable_ipv4

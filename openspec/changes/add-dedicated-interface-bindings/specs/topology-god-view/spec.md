@@ -59,6 +59,8 @@ changes SHALL NOT require a new layout.
 - **GIVEN** a current cable identifies a port by index, hardware address or name
 - **WHEN** another cable or a learned report places a different cabled neighbor on that port
 - **THEN** the publisher SHALL NOT measure either cable
+- **AND** one-sided reports from two cabled switches that resolve to one peer port SHALL leave both cables unmeasured
+- **AND** indexed learned reports SHALL remain distinct when port names repeat
 - **AND** learned stations without a direct cable SHALL NOT count as neighbors
 - **AND** a cable missing an index SHALL NOT be measured while learned reports place its peer on several ports
 

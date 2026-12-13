@@ -2012,11 +2012,14 @@ fn unsupported<T>() -> Result<Response<T>, Status> {
 }
 
 #[tokio::test]
-async fn bulk_writes_keep_every_index_only_learned_port_readable() {
+async fn bulk_writes_keep_every_indexed_learned_port_readable() {
     use dgraph_topology::{EdgeKind, EdgeWrite};
 
     let seen = "2030-01-02T00:00:00Z";
-    for kind in [EdgeKind::AttachedTo, EdgeKind::InferredTo] {
+    for (kind, name) in [EdgeKind::AttachedTo, EdgeKind::InferredTo]
+        .into_iter()
+        .flat_map(|kind| ["", "lan1"].map(|name| (kind, name)))
+    {
         let reports = [31, 32].map(|index| {
             EdgeWrite::mapper_evidence(
                 "sr:ochre.example.test",
@@ -2025,7 +2028,7 @@ async fn bulk_writes_keep_every_index_only_learned_port_readable() {
                 "SNMP-L2",
                 "inferred-segment",
             )
-            .with_interfaces("", index, "02:00:00:00:85:45", 0)
+            .with_interfaces(name, index, "02:00:00:00:85:45", 0)
             .with_last_seen(seen)
         });
         let one = json!([{"uid": "0x1"}]);
@@ -2079,13 +2082,19 @@ async fn bulk_writes_keep_every_index_only_learned_port_readable() {
         let ports: Vec<_> = view
             .edges()
             .iter()
-            .map(|edge| (edge.kind().to_owned(), edge.edge().local_if_index_ab()))
+            .map(|edge| {
+                (
+                    edge.kind().to_owned(),
+                    edge.edge().local_if_index_ab(),
+                    edge.edge().local_if_name_ab().to_owned(),
+                )
+            })
             .collect();
         assert_eq!(
             ports,
             [
-                (kind.as_str().to_owned(), 31),
-                (kind.as_str().to_owned(), 32)
+                (kind.as_str().to_owned(), 31, name.to_owned()),
+                (kind.as_str().to_owned(), 32, name.to_owned()),
             ]
         );
     }

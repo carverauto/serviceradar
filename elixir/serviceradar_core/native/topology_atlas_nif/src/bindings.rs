@@ -155,6 +155,35 @@ impl<'a> Forwarding<'a> {
                 );
             }
         }
+        // A report the peer does not return places its switch on the peer's
+        // port when nothing else identifies the cable there.
+        let placed: Vec<_> = rows
+            .iter()
+            .filter(|row| !row.stale && row.active && learned.contains(&row.relation_id))
+            .filter_map(|row| {
+                let (a, b) = (row.source_id.as_str(), row.target_id.as_str());
+                let cable = table.cables.get(&device_pair(a, b))?;
+                let occupant = table.occupants.get(&(a, row.source_if_index?));
+                if table.reports.contains_key(&(b, a)) || occupant != Some(&Some(b)) {
+                    return None;
+                }
+                let port = inventory.named_port(b, row.target_if_name.as_deref()?)?;
+                let identified = cable.is_some_and(|i| {
+                    cable_ends(&rows[i])
+                        .into_iter()
+                        .any(|(id, index, label, _)| {
+                            id == b
+                                && (index.is_some()
+                                    || label.is_some_and(|l| inventory.named_port(b, l).is_some()))
+                        })
+                });
+                (!identified).then_some((a, b, port))
+            })
+            .collect();
+        for (a, b, port) in placed {
+            record(&mut table.neighbors, (b, port), a);
+            record(&mut table.learned, (b, a), port);
+        }
         table
     }
 

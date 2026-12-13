@@ -12,6 +12,7 @@ This selection SHALL NOT merge devices or change primary addresses.
 - **GIVEN** multiple device IDs report the client MAC with different addresses
 - **WHEN** the controller reports the MAC together with one matching eligible address
 - **THEN** both resolution passes SHALL retain the ID for that pair regardless of row order
+- **AND** equivalent spellings of an address SHALL identify or contest the same pair
 
 #### Scenario: A device column lists several MACs
 - **GIVEN** one device reports only the client MAC and another lists it after a different MAC

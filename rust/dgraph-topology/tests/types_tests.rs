@@ -190,7 +190,7 @@ fn a_connect_error_never_renders_the_acl_password() {
 }
 
 #[test]
-fn only_nameless_learned_reports_are_keyed_by_port_index() {
+fn only_learned_reports_are_keyed_by_port_index() {
     let key = |kind, protocol: &str, class: &str, name: &str, index| {
         EdgeWrite::mapper_evidence("sr:a", "sr:b", kind, protocol, class)
             .with_interfaces(name, index, "02:00:00:00:00:0b", 0)
@@ -203,7 +203,17 @@ fn only_nameless_learned_reports_are_keyed_by_port_index() {
             learned("", 31),
             format!("{}|sr:a|sr:b|ifindex:31|02:00:00:00:00:0b", kind.as_str())
         );
-        assert_eq!(learned("lan1", 31), learned("lan1", 32));
+        assert_ne!(learned("lan1", 31), learned("lan1", 32));
+        assert_ne!(learned("lan1", 31), learned("lan2", 31));
+        assert_ne!(learned("lan1", 31), learned("", 31));
+        assert_eq!(
+            learned("lan1", 0),
+            format!("{}|sr:a|sr:b|lan1|02:00:00:00:00:0b", kind.as_str())
+        );
+        assert_eq!(
+            key(kind, "lldp", "direct-physical", "lan1", 31),
+            key(kind, "lldp", "direct-physical", "lan1", 32)
+        );
         assert_eq!(
             learned("", 0),
             format!("{}|sr:a|sr:b||02:00:00:00:00:0b", kind.as_str())

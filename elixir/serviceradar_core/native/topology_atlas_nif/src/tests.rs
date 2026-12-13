@@ -2765,14 +2765,14 @@ fn contradictory_physical_evidence_on_one_end_withholds_the_whole_cable() {
 }
 
 #[test]
-fn index_only_learned_ports_stay_distinct_through_the_writer_key() {
+fn indexed_learned_ports_stay_distinct_through_the_writer_key() {
     use dgraph_topology::{EdgeKind, EdgeWrite};
 
     let (a, b) = ("ochre.example.test", "jade.example.test");
     let (left, right) = ("02:00:00:00:84:12", "02:00:00:00:84:45");
-    let write = |kind, from: &str, index, to: &str, address: &str| {
+    let write = |kind, from: &str, name: &str, index, to: &str, address: &str| {
         EdgeWrite::mapper_evidence(from, to, kind, "SNMP-L2", "inferred-segment")
-            .with_interfaces("", index, address, 0)
+            .with_interfaces(name, index, address, 0)
     };
     // The graph holds one edge per link key and the latest write replaces it.
     let publish = |writes: &[EdgeWrite]| {
@@ -2790,11 +2790,10 @@ fn index_only_learned_ports_stay_distinct_through_the_writer_key() {
             false,
         )];
         edges.extend(stored.into_iter().map(|(key, write)| {
-            learned_edge(
+            labelled_learned_edge(
                 write.kind().as_str(),
                 &key,
-                write.source(),
-                write.if_index_ab(),
+                (write.source(), write.if_index_ab(), write.if_name_ab()),
                 write.target(),
                 write.if_name_ba(),
             )
@@ -2815,9 +2814,14 @@ fn index_only_learned_ports_stay_distinct_through_the_writer_key() {
             .unwrap();
         (cable.telemetry_eligible, cable.source_if_index)
     };
-    for kind in [EdgeKind::AttachedTo, EdgeKind::InferredTo] {
-        let reports = [31, 32].map(|index| write(kind, a, index, b, right));
-        let reverse = write(kind, b, 41, a, left);
+    for (kind, name) in [
+        (EdgeKind::AttachedTo, ""),
+        (EdgeKind::AttachedTo, "port"),
+        (EdgeKind::InferredTo, ""),
+        (EdgeKind::InferredTo, "port"),
+    ] {
+        let reports = [31, 32].map(|index| write(kind, a, name, index, b, right));
+        let reverse = write(kind, b, "", 41, a, left);
         assert_eq!(
             publish(&[reports[0].clone(), reverse.clone()]),
             (true, Some(31))
@@ -3777,5 +3781,84 @@ fn an_egress_read_without_a_drawable_target_still_claims_its_router_port() {
         (None, Some(2)),
     ] {
         assert_eq!(publish(Some(shared)), cable([false; 2]), "{shared:?}");
+    }
+}
+
+#[test]
+fn two_one_sided_reports_of_one_remote_port_bind_neither_cable() {
+    let [a, b, c] = [
+        "ochre.example.test",
+        "jade.example.test",
+        "slate.example.test",
+    ];
+    let [left, other, nic, spare] = [
+        "02:00:00:00:93:12",
+        "02:00:00:00:93:13",
+        "02:00:00:00:93:45",
+        "02:00:00:00:93:46",
+    ];
+    type End = (&'static str, i32, &'static str);
+    let cable = |id, mut ends: [End; 2], reversed| {
+        if reversed {
+            ends.reverse();
+        }
+        view_edge(
+            "CANONICAL_TOPOLOGY",
+            id,
+            ends[0],
+            ends[1],
+            "direct-physical",
+            true,
+        )
+    };
+    let build = |mut edges: Vec<NeighbourhoodEdge>, rotate| {
+        edges.rotate_left(rotate);
+        let view = TopologyView::new([a, b, c].map(|id| canonical_device(id, id)).into(), edges);
+        let mut builder = Builder::new("synthetic-layout".into(), 16).unwrap();
+        builder
+            .add_bindings(vec![
+                Binding::Physical(a.into(), 31, "west".into(), Some(left.into())),
+                Binding::Physical(c.into(), 51, "east".into(), Some(other.into())),
+                Binding::Physical(b.into(), 27, "lan1".into(), Some(nic.into())),
+                Binding::Physical(b.into(), 28, "lan2".into(), Some(spare.into())),
+            ])
+            .unwrap();
+        let published = builder
+            .reconcile(SourceGraph::from_view(view).unwrap())
+            .unwrap();
+        let cold = imported(&published).finish().unwrap();
+        assert_eq!(cold.relations, published.world.relations);
+        let ends = measured_ends(&cold);
+        [("one", a), ("two", c)].map(|(id, near)| {
+            let at = ends.iter().position(|(key, _)| key == id).unwrap();
+            let mut measured = ends[at].1;
+            if cold.relations[at].source_id != near {
+                measured.reverse();
+            }
+            measured
+        })
+    };
+    let seen = |id, from, index, address| learned_edge("INFERRED_TO", id, from, index, b, address);
+    for reversed in [false, true] {
+        for rotate in [0, 1, 2] {
+            let links = |far: End, second: End, address| {
+                build(
+                    vec![
+                        cable("one", [(a, 0, left), (b, 0, "")], reversed),
+                        cable("two", [second, far], !reversed),
+                        seen("seen-one", a, 31, nic),
+                        seen("seen-two", c, 51, address),
+                    ],
+                    rotate,
+                )
+            };
+            let open = (b, 0, "");
+            let switch = (c, 0, other);
+            assert_eq!(links(open, switch, nic), [[false; 2]; 2]);
+            assert_eq!(links(open, (c, 51, ""), nic), [[false; 2]; 2]);
+            assert_eq!(links((b, 27, ""), switch, nic), [[false; 2]; 2]);
+            assert_eq!(links(open, switch, spare), [[true; 2]; 2]);
+            assert_eq!(links((b, 28, ""), switch, nic), [[true; 2]; 2]);
+        }
     }
 }

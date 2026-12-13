@@ -33,13 +33,21 @@ port withholds the whole cable, even when the graph already marked it
 eligible. Coalescing keeps that result, so an agreeing duplicate cannot
 restore the measurement.
 
-The graph writer keys a learned report by port index when the port has no
-name. Reports of one peer on two ports then remain separate and conflict.
+A single report also places its switch on the peer's port when no other
+evidence identifies the cable there. These placements are collected before any
+cable is bound. Two switches placed on one port leave both cables unmeasured,
+as does another cable that already identifies the port.
+
+The graph writer includes the port index in the key of an indexed learned
+report, beside any name, because names can repeat across ports. Reports of one
+peer on two ports then remain separate and conflict. An edge stored under the
+earlier name-only key ages out as stale; until then it repeats or conflicts
+with the indexed report and never grants a second port.
 A report whose label belongs to another port of the reporting device
 supplies neither port and rules out a match from either direction. It still
 places its peer on both ports. A label that inventory does not list is
 ignored.
-Keys of named reports and of all other edges do not change.
+Keys of unindexed reports and of all other edges do not change.
 Forwarding entries never create cables.
 
 Direct WireGuard
@@ -102,7 +110,8 @@ can be represented. Do not sum a shared uplink or choose an arbitrary NIC.
 Controller observations can identify which of several unregistered MAC
 claims matches a client. Every MAC in a device column is a claim, not only
 the first. Resolve a unique primary address and MAC pair
-within the observation partition. Preserve explicit identifiers and MAC
+within the observation partition. Compare parsed addresses, so equivalent
+spellings are one address. Preserve explicit identifiers and MAC
 owners registered in that partition. When the registration or column lookup
 fails, accept only an explicit ID or a registration that did load, and leave
 other controller clients unresolved until ownership is known. Never promote ambiguous pairs or use an observed

@@ -610,16 +610,21 @@ impl EdgeWrite {
         self
     }
 
-    /// Learned forwarding entries without a port name are told apart by index,
-    /// so reports of one peer on two ports both survive. Every other edge keeps
-    /// its name-only key.
+    /// Learned forwarding entries are told apart by port index, because names
+    /// repeat or may be missing, so reports of one peer on two ports both
+    /// survive. Every other edge keeps its name-only key.
     #[must_use]
     pub fn link_key(&self) -> String {
         let learned = matches!(self.kind, EdgeKind::AttachedTo | EdgeKind::InferredTo)
             && self.evidence_class == "inferred-segment"
             && self.protocol.eq_ignore_ascii_case("snmp-l2");
-        let indexed = (learned && self.if_index_ab > 0 && self.if_name_ab.trim().is_empty())
-            .then(|| format!("ifindex:{}", self.if_index_ab));
+        let indexed = (learned && self.if_index_ab > 0).then(|| {
+            let index = self.if_index_ab;
+            match self.if_name_ab.trim() {
+                "" => format!("ifindex:{index}"),
+                name => format!("{name}@ifindex:{index}"),
+            }
+        });
         link_key(
             self.kind.as_str(),
             &self.source,

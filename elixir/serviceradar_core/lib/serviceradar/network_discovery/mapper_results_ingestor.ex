@@ -24,6 +24,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.DeviceIdentifier
   alias ServiceRadar.Inventory.DevicePubSub
+  alias ServiceRadar.Inventory.Identity.Address
   alias ServiceRadar.Inventory.Identity.DecisionLog
   alias ServiceRadar.Inventory.Identity.Fence
   alias ServiceRadar.Inventory.Identity.Ids
@@ -4440,7 +4441,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
 
   defp client_pair(claims, partition, ip, metadata) do
     if valid_alias_ip?(ip) and not weak_l2_neighbor_identity?(metadata) do
-      Map.get(claims, {partition, ip}, :ambiguous)
+      Map.get(claims, {partition, Address.key(ip)}, :ambiguous)
     else
       :ambiguous
     end
@@ -4782,7 +4783,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
 
   defp index_client_owner(index, row) do
     uid = normalize_string(row.uid)
-    ip = normalize_string(row.ip)
+    address = Address.key(row.ip)
     partition = normalize_partition(Map.get(row, :partition))
 
     row.mac
@@ -4790,7 +4791,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     |> Enum.reduce(index, fn mac, acc ->
       acc
       |> put_client_owner(mac, partition, uid)
-      |> put_client_owner(mac, {partition, ip}, uid)
+      |> put_client_owner(mac, {partition, address}, uid)
     end)
   end
 

@@ -1234,6 +1234,37 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestorTest do
       end
     end
 
+    test "equivalent spellings of one address identify or contest the same pair", ctx do
+      %{older: older, current: current, observation: observation} = ctx
+
+      resolve = fn rows, address ->
+        record = %{observation | neighbor_mgmt_addr: address}
+        [resolved] = MapperResultsIngestor.resolve_topology_records([record], claimed_index(rows))
+        resolved.neighbor_device_id
+      end
+
+      spellings = ["fdab:1234::14", "fdab:1234:0:0:0:0:0:14", "FDAB:1234:0::0014"]
+
+      for stored <- spellings, reported <- spellings do
+        owner = %{older | ip: stored}
+        assert resolve.([owner, current], reported) == older.uid
+        assert resolve.([current, owner], reported) == older.uid
+
+        for {twin, expected} <- [
+              {%{current | uid: "sr:twin", ip: reported}, nil},
+              {%{current | uid: "sr:twin", ip: reported, partition: "elsewhere"}, older.uid},
+              {%{current | uid: "sr:twin", ip: "fdab:1234::15"}, older.uid}
+            ] do
+          assert resolve.([owner, current, twin], reported) == expected
+          assert resolve.([twin, current, owner], reported) == expected
+        end
+      end
+
+      assert resolve.([older, current], "::ffff:192.0.2.71") == current.uid
+      assert resolve.([%{older | ip: "fe80::14"}, current], "fe80:0::14") == nil
+      assert resolve.([%{older | ip: "unknown"}, current], "unknown") == nil
+    end
+
     test "every MAC a device column lists competes for the client", ctx do
       %{older: older, current: current, observation: observation} = ctx
       other_mac = "02:ab:cf:15:21:99"
