@@ -41,6 +41,12 @@ The interface details page SHALL offer Sysmon byte and total packet charts for a
 - **WHEN** the interface is charted on its details page, in the device view or as a favorite
 - **THEN** the threshold line is drawn on the 64-bit series
 
+#### Scenario: Threshold turned off
+- **GIVEN** a configured threshold with generated rules
+- **WHEN** an operator clears its event setting and saves
+- **THEN** its line is removed and its event and alert rules are disabled
+- **AND** its other values are kept
+
 ### Requirement: Chart Groups Belong To One Metric Source
 The web UI SHALL assign a chart group to Sysmon only when every member is an exact Sysmon interface counter, and to SNMP otherwise. It SHALL show, query, edit and delete a group only on the page of its own source.
 
@@ -49,3 +55,9 @@ The web UI SHALL assign a chart group to Sysmon only when every member is an exa
 - **WHEN** the port loses its catalog and shows Sysmon charts
 - **THEN** the group is not shown or editable there
 - **AND** it is available again when the catalog returns
+
+#### Scenario: Editing a group with a hidden counter
+- **GIVEN** a Sysmon chart group whose stored members include a hidden counter
+- **WHEN** an operator renames the group or adds another counter
+- **THEN** the hidden counter stays in the group and stays hidden
+- **AND** only an added counter is shown

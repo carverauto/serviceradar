@@ -390,6 +390,45 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
       end
     end
 
+    test "editing a chart group keeps its hidden counters hidden and shows only added ones", %{
+      conn: conn,
+      scope: scope,
+      device_uid: id
+    } do
+      use_interface_rates()
+      uid = "ifindex:88"
+      _polled? = polled_host_port(id, uid, 88)
+      packets = ["network.packets_recv", "network.packets_sent"]
+
+      {:ok, view, _html} = live(conn, ~p"/devices/#{id}/interfaces/#{uid}")
+
+      stored = fn ->
+        {:ok, settings} = InterfaceSettings.get_by_interface(id, uid, scope: scope)
+        [%{"name" => name, "metrics" => members}] = settings.metric_groups
+        {name, members, Enum.sort(settings.sysmon_metrics_selected)}
+      end
+
+      save = fn opener, group ->
+        view |> element("[phx-click=open_group_modal]" <> opener) |> render_click()
+        view |> form("#chart-group-form", group: group) |> render_submit()
+      end
+
+      save.(":not([phx-value-group_id])", %{name: "Packets", metrics: Map.new(packets, &{&1, "true"})})
+      assert stored.() == {"Packets", packets, packets}
+
+      view |> element("button[phx-click=toggle_metric][phx-value-metric='network.packets_sent']") |> render_click()
+
+      save.("[phx-value-group_id]", %{name: "Packet rates"})
+      assert stored.() == {"Packet rates", packets, ["network.packets_recv"]}
+      refute has_element?(view, "[phx-hook=TimeseriesCombinedChart]")
+      assert has_element?(view, "[phx-hook=TimeseriesChart][data-unit=count_per_sec]")
+
+      save.("[phx-value-group_id]", %{metrics: %{"network.bytes_recv" => "true"}})
+
+      assert stored.() ==
+               {"Packet rates", ["network.bytes_recv" | packets], ["network.bytes_recv", "network.packets_recv"]}
+    end
+
     test "clearing host charts leaves a separately configured polling target intact", %{
       scope: scope,
       device_uid: id
@@ -1896,6 +1935,57 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
 
       html = render(view)
       assert html =~ "Configure ifInOctets metric" or html =~ "Enabled"
+    end
+
+    test "unchecking the event box removes the threshold line and disables its generated rules", %{
+      conn: conn,
+      scope: scope,
+      device_uid: id,
+      interface_uid: uid
+    } do
+      use_interface_rates()
+      limit = %{"threshold_type" => "absolute", "comparison" => "gt", "value" => 24}
+      threshold = Map.merge(limit, %{"enabled" => true, "alert" => %{"enabled" => true}})
+      settings = %{metrics_enabled: true, metric_thresholds: %{"ifInOctets" => threshold}}
+      {:ok, _} = InterfaceSettings.upsert(id, uid, settings, scope: scope)
+
+      rules_enabled = fn ->
+        for {table, kind} <- [{"event_rules", "event"}, {"stateful_alert_rules", "alert"}] do
+          name = "metric:#{kind}:#{id}:#{uid}:ifInOctets"
+          %{rows: [[enabled]]} = Repo.query!("SELECT enabled FROM platform.#{table} WHERE name = $1", [name])
+          enabled
+        end
+      end
+
+      line = "[data-testid=timeseries-reference-line][data-reference-series=ifHCInOctets]"
+      checked = "input[type=checkbox][name='metric[enabled]'][checked]"
+      card = "div[phx-click=open_metric_modal][phx-value-metric='ifInOctets']"
+
+      {:ok, view, _html} = live(conn, ~p"/devices/#{id}/interfaces/#{uid}")
+      assert has_element?(view, line)
+      assert rules_enabled.() == [true, true]
+
+      view |> element(card) |> render_click()
+      assert has_element?(view, checked)
+      unchecked = [metric: %{enabled: "false"}]
+      view |> form("#metric-settings-form", unchecked) |> render_change()
+      refute has_element?(view, checked)
+      view |> form("#metric-settings-form", unchecked) |> render_submit()
+
+      {:ok, saved} = InterfaceSettings.get_by_interface(id, uid, scope: scope)
+      assert %{"enabled" => false, "comparison" => "gt"} = saved.metric_thresholds["ifInOctets"]
+      refute has_element?(view, line)
+      assert rules_enabled.() == [false, false]
+
+      view |> element(card) |> render_click()
+      refute has_element?(view, checked)
+      view |> form("#metric-settings-form", metric: %{enabled: "true"}) |> render_submit()
+      assert has_element?(view, line)
+      assert rules_enabled.() == [true, true]
+
+      disabled = %{enabled: false, comparison: "gt", value: 24, alert: %{enabled: true}}
+      {:ok, _} = InterfaceSettings.upsert(id, uid, %{metric_thresholds: %{"ifInOctets" => disabled}}, scope: scope)
+      assert rules_enabled.() == [false, false]
     end
   end
 

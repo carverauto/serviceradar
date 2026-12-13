@@ -230,7 +230,11 @@ defmodule ServiceRadar.Inventory.MetricRuleSync do
   defp normalize_thresholds(_), do: %{}
 
   defp config_value(config, key, default \\ nil) when is_map(config) do
-    Map.get(config, key) || Map.get(config, Atom.to_string(key)) || default
+    Enum.find(
+      [Map.get(config, key), Map.get(config, Atom.to_string(key))],
+      default,
+      &(not is_nil(&1))
+    )
   end
 
   defp config_bool(config, key, default) when is_map(config) do

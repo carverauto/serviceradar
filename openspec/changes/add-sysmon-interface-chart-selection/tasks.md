@@ -22,6 +22,7 @@
 - [x] 2.3 Show, query and edit chart groups only for their own source.
 - [x] 2.4 Draw thresholds on 64-bit series everywhere, and reject device table metric changes while settings are unread.
 - [x] 2.5 Mark profiles whose OID templates conflict.
+- [x] 2.6 Keep hidden counters hidden on group edits, and honor disabled thresholds everywhere.
 
 ## 3. Verification
 - [x] 3.1 Add synthetic tests for both catalog transitions, groups, favorites, delayed saves and the column shape.

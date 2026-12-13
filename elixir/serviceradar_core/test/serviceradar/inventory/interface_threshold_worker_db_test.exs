@@ -30,6 +30,15 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorkerDBTest do
     assert event_count(device_id) == 1
   end
 
+  test "a disabled threshold emits nothing", %{device_id: device_id} do
+    insert_setting!(device_id, %{"enabled" => false, "comparison" => "gt", "value" => 500})
+    insert_rate!(device_id, 900.0)
+
+    assert :ok = InterfaceThresholdWorker.run(now: DateTime.utc_now())
+
+    assert event_count(device_id) == 0
+  end
+
   test "a repeat inside the cooldown is suppressed and fires again once it elapses", %{
     device_id: device_id
   } do
@@ -282,7 +291,7 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorkerDBTest do
   end
 
   defp insert_setting!(device_id, threshold) do
-    config = Map.put(threshold, "enabled", true)
+    config = Map.put_new(threshold, "enabled", true)
 
     %{rows: [[id]]} =
       Repo.query!(

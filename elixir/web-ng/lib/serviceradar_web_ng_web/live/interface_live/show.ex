@@ -392,11 +392,12 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
     groups = settings_list_value(current_settings, :metric_groups)
 
     group_id = params["id"]
+    group = find_chart_group(socket, group_id)
     metrics = parse_metrics_from_params(params["metrics"])
+    added = metrics -- ((group && group["metrics"]) || [])
 
-    with {:ok, updated_groups} <-
-           update_or_create_group(groups, find_chart_group(socket, group_id), group_id, group_name, metrics),
-         {:ok, attrs} <- group_settings(socket.assigns.metric_source, current_settings, updated_groups, metrics),
+    with {:ok, updated_groups} <- update_or_create_group(groups, group, group_id, group_name, metrics),
+         {:ok, attrs} <- group_settings(socket.assigns.metric_source, current_settings, updated_groups, metrics, added),
          {:ok, updated_settings} <- upsert_chart_settings(socket, attrs) do
       {:noreply,
        socket
@@ -413,13 +414,13 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
     end
   end
 
-  defp group_settings(source, settings, groups, metrics) do
+  defp group_settings(source, settings, groups, metrics, added) do
     cond do
       InterfaceMetrics.group_source(%{"metrics" => metrics}) != source ->
         {:error, :invalid_metrics}
 
-      source == :sysmon ->
-        selected = Enum.uniq(MetricsQuery.selection(settings, :sysmon) ++ metrics)
+      source == :sysmon and added != [] ->
+        selected = Enum.uniq(MetricsQuery.selection(settings, :sysmon) ++ added)
         {:ok, selected |> MetricsQuery.selection_attrs(:sysmon) |> Map.put(:metric_groups, groups)}
 
       true ->
@@ -1341,12 +1342,13 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
                   Create an event when this metric crosses the threshold.
                 </p>
               </div>
+              <input type="hidden" name="metric[enabled]" value="false" />
               <input
                 type="checkbox"
                 name="metric[enabled]"
                 value="true"
                 class={ui_toggle_class(class: "toggle-info")}
-                checked={@form[:enabled].value}
+                checked={Phoenix.HTML.Form.normalize_value("checkbox", @form[:enabled].value)}
               />
             </div>
 
@@ -2319,7 +2321,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
   defp config_value(config, key, default \\ nil)
 
   defp config_value(config, key, default) when is_map(config) do
-    Map.get(config, key) || Map.get(config, Atom.to_string(key)) || default
+    Enum.find([Map.get(config, key), Map.get(config, Atom.to_string(key))], default, &(not is_nil(&1)))
   end
 
   defp config_value(_, _key, default), do: default
@@ -2340,6 +2342,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
   defp param_bool("on", _default), do: true
   defp param_bool(true, _default), do: true
   defp param_bool(false, _default), do: false
+  defp param_bool("false", _default), do: false
   defp param_bool(_value, default), do: default
 
   defp parse_int(nil), do: nil
