@@ -64,11 +64,16 @@ Compose telemetry ingestion.
   outbox tables (#7327).
 - **Docker Compose:** Fresh installs now initialize CNPG as `UTF8`
   (`C.UTF-8`), issue unmapped `platform` NATS credentials, and enable
-  EventWriter and `web-ng` NATS mTLS automatically. Existing Compose
-  deployments that hit NATS publish violations from an earlier `platform`
-  bootstrap should recreate the `nats-creds` and `nats-data` volumes
-  together. On Apple Silicon macOS running `linux/amd64` images under
-  Rosetta 2, set `ELIXIR_ERL_OPTIONS="+fnu +JMsingle true"` (#7371).
+  EventWriter and `web-ng` NATS mTLS automatically. Upgrades keep the
+  existing `nats-creds` and `nats-data` volumes and do not reissue `platform`
+  credentials, so NATS publish violations from an earlier bootstrap can
+  persist; this release has no in-place migration for them. Do not delete
+  either volume on a deployment whose data you need: `nats-data` holds all
+  persisted JetStream state, including queued telemetry, streams, KV buckets,
+  and object stores. Only on a disposable installation, recreate both volumes
+  together to get the new credentials. On Apple Silicon macOS running
+  `linux/amd64` images under Rosetta 2, set
+  `ELIXIR_ERL_OPTIONS="+fnu +JMsingle true"` (#7371).
 - **Helm camera recording settings:** Core-managed camera recording
   settings are now enforced from chart values when configured (#7356).
 
