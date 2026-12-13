@@ -23,6 +23,14 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
   @settings_edits ~w(toggle_metric toggle_favorite save_egress_settings save_metric_settings save_group delete_group)
   @settings_unread "Interface settings could not be loaded. Reload the page to change them."
   @metric_changed "This metric changed after this form was opened. Review the current values below, then save again."
+  @submitted_numbers [
+    {"value", "Threshold value", nil},
+    {"duration_seconds", "Duration", 0},
+    {"alert_threshold", "Event count", 1},
+    {"alert_window_seconds", "Window", 1},
+    {"alert_cooldown_seconds", "Cooldown", 0},
+    {"alert_renotify_seconds", "Renotify", 0}
+  ]
 
   @impl true
   def mount(_params, _session, socket) do
@@ -283,7 +291,8 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
     if is_nil(metric_name) or metric_name == "" do
       {:noreply, put_flash(socket, :error, "Metric name is required")}
     else
-      with {:ok, current} <- reload_settings(socket),
+      with {:ok, params} <- submitted_numbers(params),
+           {:ok, current} <- reload_settings(socket),
            {:shown, true, _current} <- {:shown, same_metric?(socket, current, metric_name), current},
            {:ok, updated_settings} <- save_metric_settings(current, params, metric_name) do
         {:noreply,
@@ -293,6 +302,9 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
          |> assign(:metric_modal_metric, nil)
          |> put_flash(:info, "Metric settings saved")}
       else
+        {:invalid, message} ->
+          {:noreply, put_flash(socket, :error, message)}
+
         {:shown, false, current} ->
           {:noreply,
            current
@@ -390,6 +402,28 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
       end
 
     elem(shown, 0) == elem(current, 0) and InterfaceMetrics.same_thresholds?(elem(shown, 1), elem(current, 1))
+  end
+
+  defp submitted_numbers(params) do
+    Enum.reduce_while(@submitted_numbers, {:ok, params}, fn {field, label, min}, {:ok, params} ->
+      text = to_string(params[field])
+      number = submitted_number(text, min)
+
+      cond do
+        text == "" -> {:cont, {:ok, params}}
+        number -> {:cont, {:ok, Map.put(params, field, number)}}
+        min -> {:halt, {:invalid, "#{label} must be a whole number of at least #{min}."}}
+        true -> {:halt, {:invalid, "#{label} must be a number."}}
+      end
+    end)
+  end
+
+  defp submitted_number(text, min) do
+    case text |> String.replace(~r/\A(-?)\./, "\\g{1}0.") |> Float.parse() do
+      {number, ""} when is_nil(min) -> number
+      {number, ""} when number >= min and trunc(number) == number -> trunc(number)
+      _ -> nil
+    end
   end
 
   defp save_metric_settings(socket, params, metric_name) do

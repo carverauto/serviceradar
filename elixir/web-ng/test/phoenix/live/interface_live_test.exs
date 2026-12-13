@@ -3257,6 +3257,64 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
       assert submit.(%{duration_seconds: "0"}) == %{stored | "value" => 25, "duration_seconds" => 0}
     end
 
+    test "whole numbers are saved however the browser spells them, and others change nothing", %{
+      conn: conn,
+      scope: scope,
+      device_uid: id,
+      interface_uid: uid
+    } do
+      use_interface_rates()
+      limit = %{"threshold_type" => "absolute", "comparison" => "gt", "value" => 24, "duration_seconds" => "120s"}
+
+      settings = %{
+        metrics_enabled: true,
+        metrics_selected: ["ifInOctets"],
+        metric_thresholds: %{"ifInOctets" => Map.put(limit, "alert", %{"enabled" => true})}
+      }
+
+      {:ok, _} = InterfaceSettings.upsert(id, uid, settings, scope: scope)
+      {:ok, view, _html} = live(conn, ~p"/devices/#{id}/interfaces/#{uid}")
+
+      submit = fn params ->
+        render_click(view, "open_metric_modal", %{"metric" => "ifInOctets"})
+        html = view |> form("#metric-settings-form", metric: params) |> render_submit()
+        {:ok, saved} = InterfaceSettings.get_by_interface(id, uid, scope: scope)
+        {html, saved.metric_thresholds["ifInOctets"]}
+      end
+
+      {html, saved} =
+        submit.(%{
+          value: ".5",
+          duration_seconds: "1e2",
+          alert_threshold: "2.0",
+          alert_window_seconds: "90.0",
+          alert_cooldown_seconds: "6e1",
+          alert_renotify_seconds: "0.0"
+        })
+
+      assert html =~ "Metric settings saved"
+      assert %{"value" => 0.5, "duration_seconds" => 100, "alert" => alert} = saved
+
+      assert alert == %{
+               "enabled" => true,
+               "threshold" => 2,
+               "window_seconds" => 90,
+               "cooldown_seconds" => 60,
+               "renotify_seconds" => 0
+             }
+
+      assert Repo.query!(
+               """
+               SELECT threshold, window_seconds, cooldown_seconds, renotify_seconds
+               FROM platform.stateful_alert_rules WHERE name = $1
+               """,
+               ["metric:alert:#{id}:#{uid}:ifInOctets"]
+             ).rows == [[2, 90, 60, 0]]
+
+      assert {html, ^saved} = submit.(%{value: "9", alert_window_seconds: "90.5"})
+      assert html =~ "Window must be a whole number of at least 1."
+    end
+
     test "a blank alert severity survives saves that do not choose one", %{
       conn: conn,
       scope: scope,

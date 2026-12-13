@@ -51,6 +51,7 @@
 - [x] 2.23 Show the threshold duration the evaluator waits for, so it can be set to zero.
 - [x] 2.24 Derive an alert bucket from a window stored as a string as from the same number.
 - [x] 2.25 Let the threshold form save every window, cooldown, renotify and fractional percentage the rules accept.
+- [x] 2.26 Save a whole number however the browser spells it, and reject a submitted number its field cannot hold.
 
 ## 3. Verification
 - [x] 3.1 Add synthetic tests for both catalog transitions, groups, favorites, delayed saves and the column shape.

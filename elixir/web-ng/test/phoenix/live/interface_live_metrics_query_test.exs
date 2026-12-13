@@ -155,6 +155,27 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.MetricsQueryTest do
     end
   end
 
+  test "a submitted number that its field cannot hold is rejected and leaves the form open" do
+    socket = open_threshold_form(%{"threshold_type" => "absolute", "comparison" => "gt", "value" => 24})
+    socket = %{socket | assigns: Map.put(socket.assigns, :flash, %{})}
+
+    for {field, text, message} <- [
+          {"value", "24oops", "Threshold value must be a number."},
+          {"duration_seconds", "120s", "Duration must be a whole number of at least 0."},
+          {"duration_seconds", "-5", "Duration must be a whole number of at least 0."},
+          {"alert_threshold", "1.5", "Event count must be a whole number of at least 1."},
+          {"alert_window_seconds", "0", "Window must be a whole number of at least 1."},
+          {"alert_cooldown_seconds", "1e-1", "Cooldown must be a whole number of at least 0."},
+          {"alert_renotify_seconds", "soon", "Renotify must be a whole number of at least 0."}
+        ] do
+      params = Map.put(socket.assigns.metric_form.params, field, text)
+      {:noreply, rejected} = Show.handle_event("save_metric_settings", %{"metric" => params}, socket)
+
+      assert {field, text, rejected.assigns.flash["error"]} == {field, text, message}
+      assert rejected.assigns.metric_modal_open
+    end
+  end
+
   defp open_threshold_form(stored) do
     {:ok, socket} = Show.mount(%{}, %{}, %Phoenix.LiveView.Socket{})
 
