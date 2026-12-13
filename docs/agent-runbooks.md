@@ -37,12 +37,8 @@ Use the [demo rollout procedure](../.agents/skills/demo-local-rollout/SKILL.md)
 for a signed test build. Check the cluster context, the deployed images and
 the current revision of `demo/prod-release` before starting. The
 [signed test build handoff](RELEASE_PUBLISHING.md#signed-test-builds-before-a-release)
-describes which digests to change and how to verify the rollout. The digest-only
-PR has one exception. Raise an existing older `core.migrations.expectedVersion`
-pin to the newest migration version in the reviewed commit in the same PR as
-the digests. Leave a matching pin unchanged and stop if the pin is newer.
-If there is no pin, use the deployment branch's chart default and stop if it
-differs from the reviewed version.
+describes which digests to change, the sole exception for raising an existing
+older `core.migrations.expectedVersion` pin, and how to verify the rollout.
 
 Keep the `values-demo.yaml` overlay and the existing chart version. The overlay
 inherits defaults from `values.yaml` and carries the gateway's DNS annotation.
@@ -52,14 +48,8 @@ Application for this rollout.
 
 ### Fast path for web-ng changes
 
-When the entire diff from the deployed commit is under `elixir/web-ng/`, use
-the [web stack procedure](../.agents/skills/demo-web-ng-fastpath/SKILL.md).
-It requires the exact reviewed commit as `expected_commit` and publishes
-both core and web-ng. If the diff includes agent or mapper code, use the full
-workflow and check the agent image as well. Its running image ID can be a
-platform manifest instead of the pinned root digest, so follow the
-[index membership check](RELEASE_PUBLISHING.md#signed-test-builds-before-a-release)
-before accepting a different digest.
+Use the [web stack procedure](../.agents/skills/demo-web-ng-fastpath/SKILL.md)
+for changes confined to web-ng.
 
 ## Docker Compose Refresh
 
