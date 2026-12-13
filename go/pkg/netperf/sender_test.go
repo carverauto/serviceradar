@@ -453,7 +453,7 @@ func TestSenderClosesASessionAcceptedWhileItWasCanceled(t *testing.T) {
 
 	select {
 	case err := <-runErr:
-		require.Equal(t, codes.Canceled, status.Code(err))
+		require.ErrorIs(t, err, context.Canceled)
 	case <-time.After(waitLimit):
 		t.Fatal("the canceled test did not end")
 	}

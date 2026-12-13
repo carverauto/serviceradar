@@ -49,7 +49,8 @@ const (
 	// abandonedOpenGrace is how long a canceled test waits for the answer to an
 	// OpenSession call already in flight, so it can release what it reserved. A
 	// test that preempts this one waits at most this long for an unreachable
-	// responder.
+	// responder, plus the bestEffortClose limit when the answer is an accepted
+	// session.
 	abandonedOpenGrace = 2 * time.Second
 )
 
@@ -268,6 +269,12 @@ func (s *Sender) RunTest(ctx context.Context, req TestRequest) (*TestResult, err
 	var sessionID [UDPSessionSize]byte
 	copy(sessionID[:], sidRaw)
 	result.SessionID = append([]byte(nil), sidRaw...)
+
+	if err := ctx.Err(); err != nil {
+		result.Error = err.Error()
+		s.bestEffortClose(client, sessionID[:], nil)
+		return result, err
+	}
 
 	if req.Protocol == netperfpb.NetperfProtocol_NETPERF_PROTOCOL_UDP && len(openResp.GetUdpSessionKey()) != UDPKeySize {
 		err = fmt.Errorf("%w: invalid udp_session_key length %d", ErrSessionRejected, len(openResp.GetUdpSessionKey()))
