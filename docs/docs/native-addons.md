@@ -130,7 +130,8 @@ add-on id is on the deployment allowlist, or an enabled **Track latest approved*
 profile that is not version-pinned has a capability ceiling that covers every
 capability the package requests. Each profile is judged on its own ceiling; earlier
 package approvals and other profiles never widen it. A request beyond the ceiling
-stays staged for review.
+stays staged for review. Automatic approval also enforces the
+[device review rules](#device-access).
 
 This boundary is deliberate:
 
@@ -409,6 +410,27 @@ subject to the [record relay approval rule](./data-pipeline.md#native-add-on-rec
 Confirm the capabilities and the
 delivery/supervision model during review, especially for add-ons that run as a
 privileged sidecar or apply OS capabilities.
+
+### Device access
+
+Declare host device access in `requires.devices` as a list of unique absolute
+paths. Device requests require systemd service or timer supervision and an agent
+reporting `addon_devices`. If an upgraded OS package adds updater support,
+reconnect the agent so the control plane refreshes that capability.
+
+The updater enforces the host allowlist on the service, including the backing
+service of a timer. TPM access via `/dev/tpmrm0` requires the host's `tss` group.
+PC/SC access via `/run/pcscd/pcscd.comm` adds the `pcscd` supplementary group
+when it exists and adds no device-node permission. The updater refuses paths
+outside the allowlist.
+
+Review the requested paths beside the package approval controls. Automatic
+approval by add-on ID can carry forward only devices declared by the newest
+other approved package. A tracking profile uses its current approved package as
+the device baseline for automatic approval and rollout. A candidate that expands
+the baseline is held for device review even when it fits the capability ceiling.
+An in-place rebuild that adds devices requires explicit approval. To deploy
+expanded access, approve the package and select it manually for the assignment.
 
 ## Operator workflow in Edge Ops
 
