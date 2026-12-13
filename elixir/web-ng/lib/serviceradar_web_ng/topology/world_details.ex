@@ -24,6 +24,30 @@ defmodule ServiceRadarWebNG.Topology.WorldDetails do
   @doc "Selects and enriches one bounded ELK scene for the schema-3 encoder."
   def scene(scope, params), do: dispatch(:scene, scope, params)
 
+  @doc "Validates the same selector and cursor as the encoded scene before overlay admission."
+  def traffic_request(params) do
+    with {:ok, parsed} <- request(:scene, params), do: {:ok, Map.put(parsed, :level_id, scene_id(parsed))}
+  end
+
+  @doc "Reads the immutable page in a supervised overlay task. No inventory attributes are returned."
+  def traffic_page(request, cache) do
+    with {:ok, %{world: world, manifest: manifest}} <- WorldCache.world(cache),
+         :ok <- matches_publication(request, manifest),
+         {:ok, page} <- scene_page(world, request, cache) do
+      {:ok, level(page, request), page.relations}
+    end
+  end
+
+  @doc "Binds overlay rows to this page in Arrow order, independently of inventory label and health updates."
+  def traffic_revision(level) do
+    rows = Enum.map(level.edges, &{&1.id, &1.source, &1.target, &1.stale})
+
+    {level.layout_version, level.generation, level.level_id, rows}
+    |> :erlang.term_to_binary([:deterministic])
+    |> then(&:crypto.hash(:sha256, &1))
+    |> Base.encode16(case: :lower)
+  end
+
   defp dispatch(mode, scope, params) do
     with {:ok, request} <- request(mode, params) do
       owner = self()
@@ -292,35 +316,36 @@ defmodule ServiceRadarWebNG.Topology.WorldDetails do
   end
 
   defp select(:scene, scope, world, request) do
-    with {:ok, page} <- scene_page(world, request),
+    with {:ok, page} <- scene_page(world, request, WorldCache),
          {:ok, devices} <- GodViewStream.fetch_devices_for_scope(scope, Enum.map(page.nodes, & &1.device_id)) do
       page |> level(request) |> AtlasLevel.enrich(Map.new(devices, &{&1.uid, &1}))
     end
   end
 
-  defp scene_page(world, %{kind: "bundle_members"} = request) do
-    with {:ok, selection} <- tile_selection(request) do
+  defp scene_page(world, %{kind: "bundle_members"} = request, cache) do
+    with {:ok, selection} <- tile_selection(request, cache) do
       TopologyAtlas.bundle_detail(world, selection, request.id, request.cursor)
     end
   end
 
-  defp scene_page(world, request) do
-    with {:ok, native_scope} <- scene_scope(world, request), do: TopologyAtlas.detail(world, native_scope, request.cursor)
+  defp scene_page(world, request, cache) do
+    with {:ok, native_scope} <- scene_scope(world, request, cache),
+         do: TopologyAtlas.detail(world, native_scope, request.cursor)
   end
 
-  defp scene_scope(_world, %{kind: "neighborhood", id: id}), do: {:ok, {:neighborhood, id}}
-  defp scene_scope(_world, %{kind: "component_members", id: id}), do: {:ok, {:component_members, id}}
+  defp scene_scope(_world, %{kind: "neighborhood", id: id}, _cache), do: {:ok, {:neighborhood, id}}
+  defp scene_scope(_world, %{kind: "component_members", id: id}, _cache), do: {:ok, {:component_members, id}}
 
-  defp scene_scope(world, %{kind: "aggregate_members"} = request) do
-    with {:ok, selection} <- aggregate(world, request), do: {:ok, {:aggregate_members, selection}}
+  defp scene_scope(world, %{kind: "aggregate_members"} = request, cache) do
+    with {:ok, selection} <- aggregate(world, request, cache), do: {:ok, {:aggregate_members, selection}}
   end
 
-  defp aggregate(world, %{id: id} = request) do
-    with {:ok, selection} <- tile_selection(request), do: TopologyAtlas.aggregate_selection(world, selection, id)
+  defp aggregate(world, %{id: id} = request, cache \\ WorldCache) do
+    with {:ok, selection} <- tile_selection(request, cache), do: TopologyAtlas.aggregate_selection(world, selection, id)
   end
 
-  defp tile_selection(%{tile: expected, generation: generation}) do
-    with {:ok, tile} <- WorldCache.fetch(expected.key),
+  defp tile_selection(%{tile: expected, generation: generation}, cache \\ WorldCache) do
+    with {:ok, tile} <- WorldCache.fetch(expected.key, :foreground, cache),
          true <- tile.generation == generation and tile.revision == expected.revision do
       {:ok, tile.selection}
     else

@@ -31,6 +31,26 @@ function layers(geometry, telemetry, controls = {}) {
 }
 
 describe("world tile rendering contract", () => {
+  it("keeps the overview current behind a detail page and clears detail rates if the manifest fails", async () => {
+    const renderer = new WorldMapRenderer({}, vi.fn(), vi.fn())
+    renderer.channel = {}
+    const refresh = vi.spyOn(renderer, "refreshManifest").mockResolvedValue()
+    const poll = vi.spyOn(renderer.overlays, "poll").mockResolvedValue()
+    const page = {poll: vi.fn().mockResolvedValue()}
+    renderer.sceneTraffic = page
+    await renderer.poll()
+    expect(page.poll).toHaveBeenLastCalledWith(true)
+    expect(poll).toHaveBeenCalledTimes(1)
+    refresh.mockRejectedValueOnce(new Error("unavailable"))
+    await renderer.poll()
+    expect(page.poll).toHaveBeenLastCalledWith(false)
+    expect(poll).toHaveBeenCalledTimes(2)
+    renderer.sceneTraffic = null
+    await renderer.poll()
+    expect(page.poll).toHaveBeenCalledTimes(2)
+    expect(poll).toHaveBeenCalledTimes(3)
+  })
+
   it("keeps renderer failure visible after later topology status updates", () => {
     const renderer = new WorldMapRenderer({}, vi.fn(), vi.fn())
     renderer.summary = {textContent: ""}

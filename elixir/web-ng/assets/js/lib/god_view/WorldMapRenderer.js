@@ -7,6 +7,7 @@ import {GOD_VIEW_ALPHA_BLEND} from "./gpu_parameters"
 import {adoptDeckViewportSize, syncCanvasContextSize} from "./deck_canvas_size"
 import {WorldTileCache, tileId} from "./world_tile_cache"
 import {WorldOverlays} from "./world_overlays"
+import {WorldSceneTraffic} from "./world_scene_traffic"
 import {WorldMembership} from "./world_membership"
 import {WorldFilterPanel} from "./world_filter_panel"
 import {capabilityIdentity} from "./bitmap_capability"
@@ -233,6 +234,7 @@ export default class WorldMapRenderer {
       this.setSceneControl("god_view:set_layers", {layers})
       this.packetFlow = layers?.atmosphere !== false
       this.links = layers?.mantle !== false
+      void this.sceneTraffic?.poll(this.packetFlow)
       this.render()
     })
     this.handleEvent("god_view:set_bitmap_query", ({query}) => this.setBitmapQuery(query))
@@ -351,7 +353,10 @@ export default class WorldMapRenderer {
           this.render()
         }
       }
-      await this.overlays.poll()
+      if (this.sceneTraffic) await this.sceneTraffic.poll(this.packetFlow && !manifestError)
+      // Finish the page first so it does not compete for the four tile read
+      // slots. A return to the retained map should show current data.
+      if (!this.destroyed) await this.overlays.poll()
       if (manifestError && !this.destroyed) this.status(manifestError.message)
     } catch (error) {
       if (!this.destroyed) this.status(error.message)
@@ -1047,11 +1052,14 @@ export default class WorldMapRenderer {
         this.sceneCache.set(url, scene)
         while (this.sceneCache.size > 4) this.sceneCache.delete(this.sceneCache.keys().next().value)
       }
+      this.sceneTraffic?.cancel()
       this.detailRenderer?.destroy()
       this.detailEl?.remove()
       this.detailEl = candidate.el
       this.detailRenderer = candidate.renderer
       this.detailHandlers = candidate.handlers
+      this.sceneTraffic = new WorldSceneTraffic(params, headers, this.detailRenderer, this.csrfToken)
+      void this.sceneTraffic.poll(this.packetFlow)
       this.detailEl.style.visibility = "visible"
       this.pendingDetail = null
       candidate = null
@@ -1105,6 +1113,8 @@ export default class WorldMapRenderer {
     this.pendingDetail?.el.remove()
     this.pendingDetail = null
     this.detailRenderer?.destroy()
+    this.sceneTraffic?.cancel()
+    this.sceneTraffic = null
     this.detailRenderer = null
     this.detailHandlers = null
     this.detailEl?.remove()

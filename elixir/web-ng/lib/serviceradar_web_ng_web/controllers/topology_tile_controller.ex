@@ -91,6 +91,19 @@ defmodule ServiceRadarWebNGWeb.TopologyTileController do
     end
   end
 
+  def scene(conn, %{"traffic_revision" => revision} = params) do
+    with :ok <- BitmapSelection.unfiltered_only(params),
+         {:ok, _scope} <- current_authority(conn),
+         {:ok, revision} <- TileKey.content_revision(revision),
+         {:ok, content} <- WorldOverlay.fetch_scene(params, revision),
+         {:ok, _scope} <- current_authority(conn) do
+      digest = :sha256 |> :crypto.hash(content.json) |> Base.encode16(case: :lower)
+      json_payload(conn, content, content.json, "traffic:" <> digest)
+    else
+      {:error, reason} -> error(conn, reason)
+    end
+  end
+
   def scene(conn, params) do
     with :ok <- BitmapSelection.unfiltered_only(params),
          {:ok, scope} <- current_authority(conn),
@@ -106,6 +119,7 @@ defmodule ServiceRadarWebNGWeb.TopologyTileController do
         |> put_resp_header("x-sr-god-view-revision", Integer.to_string(level.revision))
         |> put_resp_header("x-sr-god-view-generated-at", DateTime.to_iso8601(DateTime.utc_now()))
         |> put_resp_header("x-sr-topology-level-id", level.level_id)
+        |> put_resp_header("x-sr-topology-traffic-revision", WorldDetails.traffic_revision(level))
         |> put_resp_header("x-sr-topology-next-cursor", level.next_cursor || "")
 
       conditional_payload(conn, encoded.payload, etag, "application/vnd.apache.arrow.file")

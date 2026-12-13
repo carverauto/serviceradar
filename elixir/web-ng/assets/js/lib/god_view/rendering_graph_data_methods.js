@@ -1,5 +1,6 @@
 import {inferredOnly, relationIsStale} from "./rendering_style_edge_topology_methods"
 import {topologyRelationId} from "./topology_relation_identity"
+import {sceneTrafficRates} from "./world_scene_traffic"
 import {hasManagedTopologyScene, isOverviewScene} from "./topology_layout_mode"
 import {nodeRenderFrame} from "./rendering_node_frame"
 import {copyDetails, detailsHaveSparkline, isLazySnapshotDetails, snapshotDetailsJson} from "./snapshot_columns"
@@ -428,7 +429,7 @@ export const godViewRenderingGraphDataMethods = {
     for (const edge of effective.edges || []) {
       const relationId = topologyRelationId(edge, effective.nodes || [])
       const matching = relationById.get(relationId) || []
-      matching.push(edge)
+      matching.push(sceneTrafficRates(this.state.sceneTraffic, edge))
       relationById.set(relationId, matching)
     }
     const nodeByIndex = effective.nodes || []

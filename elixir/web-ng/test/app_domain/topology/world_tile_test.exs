@@ -5,7 +5,9 @@ defmodule ServiceRadarWebNG.Topology.WorldTileTest do
   alias ServiceRadarWebNG.Topology.TileControl
   alias ServiceRadarWebNG.Topology.TileKey
   alias ServiceRadarWebNG.Topology.WorldCache
+  alias ServiceRadarWebNG.Topology.WorldDetails
   alias ServiceRadarWebNG.Topology.WorldFlow
+  alias ServiceRadarWebNG.Topology.WorldOverlay
   alias ServiceRadarWebNG.Topology.WorldOverlayReader
   alias ServiceRadarWebNG.Topology.WorldTile
   alias ServiceRadarWebNG.Topology.WorldTileTest.Upstream
@@ -164,6 +166,71 @@ defmodule ServiceRadarWebNG.Topology.WorldTileTest do
     assert {:ok, health} = TopologyAtlas.new_health(world, 1)
     assert {:ok, %{glyphs: ext_health}} = TopologyAtlas.tile_health(world, health, ext_tile.selection)
     assert length(ext_health) == length(ext_tile.glyphs)
+  end
+
+  test "a neighborhood cannot claim a port shared beyond this page, or use a stale binding" do
+    cache = start_named_cache()
+    {:ok, builder} = TopologyAtlas.new_builder(@version, 16)
+    ids = ~w(invented-juniper invented-fern invented-alder invented-birch)
+    positions = ids |> Enum.with_index(1) |> Enum.map(fn {id, n} -> position(id, n * 220_000) end)
+    assert :ok = TopologyAtlas.add_positions(builder, positions)
+
+    relations =
+      for {target, port, stale} <- [
+            {"invented-fern", 7, false},
+            {"invented-alder", 7, false},
+            {"invented-birch", 8, true}
+          ] do
+        %{
+          relation_id: "port-" <> target,
+          source_id: "invented-juniper",
+          target_id: target,
+          kind: "CANONICAL_TOPOLOGY",
+          evidence_class: "direct-physical",
+          telemetry_eligible: true,
+          source_if_index: port,
+          stale: stale
+        }
+      end
+
+    assert :ok = TopologyAtlas.add_relations(builder, relations)
+    assert {:ok, world} = TopologyAtlas.finish_world(builder)
+    manifest = %{layout_version: @version, generation: 1, zmax: 16}
+    assert :ok = WorldCache.install(world, manifest, prepared(world, manifest), cache)
+    tasks = start_supervised!(Supervisor.child_spec({Task.Supervisor, max_children: 4}, id: :overlay_tasks))
+
+    overlay =
+      start_supervised!({WorldOverlay, cache: cache, health: nil, task_supervisor: tasks, pubsub: __MODULE__.NamedPubSub})
+
+    for focus <- ~w(invented-fern invented-birch) do
+      assert {:ok, %{relations: [edge]}} = TopologyAtlas.detail(world, {:neighborhood, focus})
+      assert edge.traffic.rendered_edge_id == "port-" <> focus
+      assert edge.traffic.source_id == "invented-juniper"
+      assert edge.traffic.target_id == focus
+
+      if focus == "invented-fern" do
+        refute edge.stale
+        assert edge.traffic.source_interface_degree == 2
+      else
+        assert edge.stale
+      end
+
+      params = %{"layout_version" => @version, "kind" => "neighborhood", "id" => focus, "generation" => "1"}
+      assert {:ok, request} = WorldDetails.traffic_request(params)
+      assert {:ok, level, [^edge]} = WorldDetails.traffic_page(request, cache)
+      revision = WorldDetails.traffic_revision(level)
+      assert {:ok, receipt} = WorldOverlayReader.prepare_scene(level, [edge], revision)
+      refute hd(receipt.page.relations).telemetry_eligible and edge.stale
+      settings = %{window_seconds: 900, freshness_seconds: 120, timeout_ms: 5_000}
+      assert WorldFlow.request(receipt.page.relations, ~U[2001-04-05 06:07:08Z], settings).pairs == []
+      assert {:ok, %{json: body}} = WorldOverlay.fetch_scene(params, revision, overlay)
+      assert %{"rates" => [[nil, nil, nil, nil]], "revision" => ^revision} = Jason.decode!(body)
+      refute body =~ "interface"
+      refute body =~ "invented-juniper"
+      assert {:ok, %{json: ^body}} = WorldOverlay.fetch_scene(params, revision, overlay)
+      assert {:error, :stale_revision} = WorldOverlay.fetch_scene(%{params | "id" => "invented-alder"}, revision, overlay)
+      assert {:error, :stale_revision} = WorldOverlay.fetch_scene(%{params | "generation" => "2"}, revision, overlay)
+    end
   end
 
   test "retained stale links preserve tile health and live traffic without attributing stale traffic" do

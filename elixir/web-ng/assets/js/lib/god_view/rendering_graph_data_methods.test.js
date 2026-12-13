@@ -1406,6 +1406,37 @@ describe("rendering_graph_data_methods", () => {
 })
 
 describe("bounded observation inspection", () => {
+  it("maps fresh directional guest traffic onto a reversed route and clears it without changing the scene", () => {
+    const decoder = createStateBackedContext({}, {normalizeDisplayLabel: (value, fallback) => value || fallback})
+    Object.assign(decoder, bindApi(decoder, godViewLifecycleStreamDecodeMethods))
+    const decoded = decoder.decodeArrowGraph(snapshotIpcBytes({
+      metadataEntries: [["payload_kind", "detail"], ["layout_profile", "radial-overview"]],
+      nodes: [{id: "host"}, {id: "guest"}, {id: "relay"}],
+      edges: [
+        {source: 2, target: 1, topologyClass: "inferred", details: {id: "observation"}},
+        {source: 1, target: 0, topologyClass: "hosted", details: {id: "hosting"}},
+        {source: 2, target: 0, topologyClass: "backbone", details: {id: "old", stale: true}},
+      ],
+    }))
+    expect(decoded.sceneEdgeCount).toBe(3)
+    const [observation, hosting, old] = decoded.edges
+    const ctx = baseContext({state: {sceneTraffic: [[91, 92, 93, 94], [2, null, 5, 23], [101, 102, 103, 104]]}})
+    const scene = {
+      nodes: decoded.nodes, edges: [hosting, old, observation],
+      _topologyScene: {routes: decoded.edges.map(edge => ({
+        id: edge.details.id, relationIds: [edge.id], sourceId: decoded.nodes[edge.target].id,
+        targetId: decoded.nodes[edge.source].id, points: [{x: 0, y: 0}, {x: 42, y: 0}],
+      }))},
+    }
+    const render = () => ctx.buildTopologySceneEdgeData(scene, edge => edge.topologyClass)
+    expect(render().map(e => [e.flowPpsAb, e.flowPpsBa, e.flowBpsAb, e.flowBpsBa])).toEqual([
+      [0, 0, 0, 0], [0, 2, 184, 40], [0, 0, 0, 0],
+    ])
+    ctx.state.sceneTraffic = null
+    expect(render().map(e => e.flowBps)).toEqual([0, 0, 0])
+    expect(decoded.columns.parsedDetailCounts()).toEqual({nodes: 0, edges: 0})
+  })
+
   it("shows a shared stored time only for the inspected bounded route", () => {
     const decoder = createStateBackedContext({}, {
       normalizeDisplayLabel: (value, fallback) => (typeof value === "string" && value.trim() !== "" ? value : fallback),
