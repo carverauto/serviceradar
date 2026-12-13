@@ -28,30 +28,17 @@ defmodule ServiceRadar.Camera.ArchiveStorageReport do
   # Receipts outlive the copies they describe, so days before a deletion keep
   # their uploads. Timestamps are stored in UTC without a zone.
   @daily_sql """
-  WITH same_bucket AS (
-    SELECT retained.id
-    FROM platform.camera_archive_bindings AS active
-    JOIN platform.camera_archive_bindings AS retained
-      ON retained.endpoint = active.endpoint AND retained.bucket = active.bucket
-    WHERE active.id = $1::text::uuid
-  ),
+  WITH same_bucket AS (#{ArchiveCapacity.same_bucket_sql()}),
   moved AS (
-    SELECT r.verified_at::date AS day, receipt.bytes AS added, 0::bigint AS removed
+    SELECT r.verified_at::date AS day, COALESCE(receipt.bytes, 0) AS added, 0::bigint AS removed
     FROM platform.camera_nvr_archive_receipts AS r
-    CROSS JOIN LATERAL (
-      SELECT COALESCE(sum((object->>'length')::bigint), 0)::bigint AS bytes
-      FROM unnest(r.objects) AS object
-    ) AS receipt
+    #{ArchiveCapacity.receipt_bytes_sql()}
     WHERE r.archive_binding_id IN (SELECT id FROM same_bucket)
       AND r.verified_at >= $2::date
     UNION ALL
     SELECT c.archive_state_at::date, 0::bigint, COALESCE(receipt.bytes, c.media_bytes, 0)
     FROM platform.camera_recording_catalog AS c
-    LEFT JOIN platform.camera_nvr_archive_receipts AS r ON r.id = c.nvr_archive_receipt_id
-    LEFT JOIN LATERAL (
-      SELECT sum((object->>'length')::bigint)::bigint AS bytes
-      FROM unnest(r.objects) AS object
-    ) AS receipt ON true
+    #{ArchiveCapacity.catalog_receipt_bytes_sql()}
     WHERE c.archive_state = 'deleted'
       AND c.archive_state_at >= $2::date
       AND c.archive_binding_id IN (SELECT id FROM same_bucket)
