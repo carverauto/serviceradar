@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/carverauto/serviceradar/go/pkg/logger"
 	"github.com/carverauto/serviceradar/go/pkg/mapper"
@@ -353,6 +356,62 @@ func TestMapperCommandRunsOnlyWithItsConfiguration(t *testing.T) {
 	} {
 		if result := run(id, payload); !result.GetSuccess() {
 			t.Fatalf("%s run was refused: %s", id, result.GetMessage())
+		}
+	}
+}
+
+func TestMapperFollowsEachConfigAfterADeferredApply(t *testing.T) {
+	dir := t.TempDir()
+	loop := newTestPushLoop(t, &Server{config: &ServerConfig{
+		AgentID: "agent-example",
+		Bumblebee: &BumblebeeStatusConfig{
+			CatalogPath: filepath.Join(dir, "catalog", "current"),
+			ProfilePath: filepath.Join(dir, "profile", "runtime.json"),
+			TmpDir:      filepath.Join(dir, "tmp"),
+		},
+	}}, nil, 30*time.Second, logger.NewTestLogger())
+	t.Cleanup(func() {
+		if loop.server.mapperService != nil {
+			_ = loop.server.mapperService.Stop(context.Background())
+		}
+	})
+
+	committed := &proto.AgentConfigResponse{
+		ConfigVersion: "config-b", ConfigJson: mapperGatewayConfig(t, "hash-b", "example-b"),
+	}
+	deferred := &proto.AgentConfigResponse{
+		ConfigVersion: "config-a", ConfigJson: mapperGatewayConfig(t, "hash-a", "example-a"),
+		BumblebeeConfig: &proto.BumblebeeConfig{
+			Enabled: true,
+			Catalog: &proto.BumblebeeCatalogAssignment{
+				SnapshotRef: "snapshot-1",
+				ObjectKey:   "bumblebee/catalogs/snapshot-1/catalog.json",
+				Sha256:      strings.Repeat("0", 64),
+			},
+		},
+	}
+
+	for i, step := range []struct {
+		config  *proto.AgentConfigResponse
+		applied bool
+		hash    string
+	}{
+		{committed, true, "hash-b"},
+		{deferred, false, "hash-a"},
+		{committed, true, "hash-b"},
+		{committed, true, "hash-b"},
+		{deferred, false, "hash-a"},
+	} {
+		if got := loop.applyConfigResponse(t.Context(), step.config, "control"); got != step.applied {
+			t.Fatalf("step %d applied = %v, want %v", i, got, step.applied)
+		}
+		if got := loop.getConfigVersion(); got != "config-b" {
+			t.Fatalf("step %d committed %q, want config-b", i, got)
+		}
+		if _, err := loop.server.mapperService.RunScheduledJobWithSeeds(
+			t.Context(), "query", []string{"192.0.2.62"}, step.hash,
+		); err != nil {
+			t.Fatalf("step %d refused the run for %s: %v", i, step.hash, err)
 		}
 	}
 }

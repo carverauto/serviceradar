@@ -98,6 +98,36 @@ defmodule ServiceRadar.NetworkDiscovery.MapperJobValidationTest do
   end
 
   @tag :integration
+  test "an update clears the collector only when it is submitted as nil" do
+    actor = SystemActor.system(:test)
+    suffix = Ash.UUID.generate()
+    uid = "agent-#{suffix}"
+    partition = "example-#{suffix}"
+
+    Ash.create!(Agent, %{uid: uid, metadata: %{"partition_id" => partition}},
+      action: :register,
+      actor: actor
+    )
+
+    job =
+      Ash.create!(MapperJob, %{name: "job-#{suffix}", agent_id: uid, partition: partition},
+        action: :create,
+        actor: actor
+      )
+
+    kept = Ash.update!(job, %{description: "Example"}, action: :update, actor: actor)
+    assert kept.agent_id == uid
+
+    assert {:error, %Invalid{}} =
+             Ash.update(kept, %{partition: "default"}, action: :update, actor: actor)
+
+    cleared =
+      Ash.update!(kept, %{agent_id: nil, partition: "default"}, action: :update, actor: actor)
+
+    assert is_nil(cleared.agent_id)
+  end
+
+  @tag :integration
   test "accepts SNMP credentials and rejects any other credential as the job's SNMP credential" do
     actor = SystemActor.system(:test)
     suffix = System.unique_integer([:positive])

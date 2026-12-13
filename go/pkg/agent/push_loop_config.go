@@ -196,14 +196,17 @@ func (p *PushLoop) applyConfigResponseWithSequence(
 	// sysmon, plugin assignments, netprobe re-attach) to avoid a control-stream apply
 	// storm. The caller still ACKs on a true return. getConfigVersion() is only set after a
 	// fully-successful apply, so a deferred/partial apply (which leaves the old version)
-	// will not be short-circuited and is still retried.
+	// will not be short-circuited and is still retried. Such an attempt also leaves its own
+	// sections active, so the committed version is applied again after one.
 	//
 	// A transient or escalated failure is the exception once a version is committed,
 	// including a NotModified poll after a later hash of the same payload. Re-apply
 	// each such section from the retained full response, in apply order. Ack when
 	// their status changes; an unchanged failure is not acked again.
 	v := configResp.GetConfigVersion()
-	sameVersion := v != "" && v == p.getConfigVersion()
+	lastAttempted := p.getLastAttemptedConfigVersion()
+	sameVersion := v != "" && v == p.getConfigVersion() &&
+		(lastAttempted == "" || lastAttempted == v)
 	if configResp.NotModified || sameVersion {
 		p.reconcileNetperfResponder(ctx)
 		if p.hasRetryableConfigSectionFailure() {
@@ -244,8 +247,7 @@ func (p *PushLoop) applyConfigResponseWithSequence(
 	// of a version — lastAttemptedConfigVersion is recorded once an attempt reaches the end of
 	// the heavy pipeline below (see comment there). The deferrable sections (Bumblebee,
 	// endpoint inventory, add-ons, visibility) always run so a transient failure still retries.
-	firstAttempt := configResp.ConfigVersion == "" ||
-		configResp.ConfigVersion != p.getLastAttemptedConfigVersion()
+	firstAttempt := v == "" || v != lastAttempted
 
 	if firstAttempt {
 		p.applySweepConfig(ctx, configResp.ConfigJson)

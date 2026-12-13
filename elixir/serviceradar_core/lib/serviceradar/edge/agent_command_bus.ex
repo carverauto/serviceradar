@@ -1258,9 +1258,10 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
   It does not consult the acknowledged version: that record can predate a later
   delivery, so it does not show what the collector runs now. The session skips a
   version that the agent runs or has pending and reports whether it sent one.
-  Credential use and deliveries are recorded only for a sent configuration. A
-  session that does not report this counts as having sent it. The collector's cached
-  mapper configuration is dropped so that its next poll compiles the same one.
+  Credential use and deliveries are recorded only for a configuration that the
+  session reports as sent. The answer of a session that does not report this is
+  unknown and is never recorded. The collector's cached mapper configuration
+  is dropped so that its next poll compiles the same one.
 
   Returns the hash of the mapper section. The run command carries it, so that the
   agent can refuse the run once another mapper configuration has replaced this one.
@@ -1288,7 +1289,7 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
 
   defp send_run_config(agent_id, pid, metadata, response) do
     with :ok <- call_control_session(agent_id, pid, {:push_config, response}, metadata),
-         do: {:ok, :sent}
+         do: {:ok, :unknown}
   end
 
   @doc """

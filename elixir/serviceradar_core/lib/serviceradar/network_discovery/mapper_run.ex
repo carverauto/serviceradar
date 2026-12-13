@@ -23,6 +23,14 @@ defmodule ServiceRadar.NetworkDiscovery.MapperRun do
     do: "No online mapper-capable agent is available in this partition."
 
   def message({:agent_offline, _id}), do: "The assigned mapper agent is offline."
+
+  def message({:agent_capability_missing, _id, _capability}),
+    do:
+      "The assigned agent does not support discovery. Enable its mapper capability or choose another collector."
+
+  def message(:registry_unavailable),
+    do: "The agent registry is unavailable. Wait a moment, then try again."
+
   def message({:seed_selection, message}), do: message
   def message(_reason), do: @dispatch_error
 
@@ -76,11 +84,8 @@ defmodule ServiceRadar.NetworkDiscovery.MapperRun do
       {:ok, agent_id, pid, metadata} ->
         {:ok, %{agent_id: agent_id, pid: pid, metadata: metadata, partition_id: partition}}
 
-      {:error, _} when is_nil(job.agent_id) ->
-        {:error, :agent_offline}
-
-      {:error, _} ->
-        {:error, {:agent_offline, job.agent_id}}
+      {:error, _} = error ->
+        error
     end
   end
 

@@ -33,8 +33,16 @@ Core SHALL schedule query-driven mapper jobs once per interval and deliver the r
 - **WHEN** a run resolves to the configuration version the collector runs or has pending
 - **THEN** the run proceeds without recording another delivery
 
+#### Scenario: Gateway does not report deliveries
+- **WHEN** an older gateway accepts a run's configuration without saying whether it sent it
+- **THEN** the run proceeds and no delivery or credential use is recorded
+
+#### Scenario: Assigned collector cannot run discovery
+- **WHEN** the assigned collector is online without the mapper capability
+- **THEN** Run now and the scheduled run report the missing capability
+
 #### Scenario: A poll replaced the pushed configuration
-- **GIVEN** a session that pushed one configuration and an agent that now reports another from its poll
+- **GIVEN** a session that pushed one configuration, acknowledged or not, and an agent that now reports another from its poll
 - **WHEN** a run needs the first configuration again
 - **THEN** the session sends it again and the delivery is recorded
 

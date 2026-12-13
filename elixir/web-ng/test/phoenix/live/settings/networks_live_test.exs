@@ -1114,6 +1114,21 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLiveTest do
     end
   end
 
+  @tag :mapper_seeds
+  test "a discovery job can return to any collector in its partition", %{conn: conn, scope: scope} do
+    unique = System.unique_integer([:positive])
+    mapper = agent_fixture(gateway_fixture(), %{uid: "assigned-mapper-#{unique}", capabilities: ["mapper"]})
+
+    {:ok, job} =
+      Ash.create(MapperJob, %{name: "Assigned #{unique}", agent_id: mapper.uid}, action: :create, scope: scope)
+
+    for {input, expected} <- [{%{"description" => "Example"}, mapper.uid}, {%{"agent_id" => ""}, nil}] do
+      {:ok, edit, _html} = live(conn, ~p"/settings/networks/discovery/#{job.id}/edit")
+      edit |> form("#mapper-job-form", %{"mapper_job" => input}) |> render_submit()
+      assert Ash.get!(MapperJob, job.id, scope: scope).agent_id == expected
+    end
+  end
+
   test "an SNMP discovery job without its own credential is flagged until one is chosen", %{
     conn: conn,
     scope: scope

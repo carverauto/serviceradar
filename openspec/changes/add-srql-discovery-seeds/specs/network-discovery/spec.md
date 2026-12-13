@@ -8,6 +8,11 @@ The system SHALL let an authorized operator save manual seeds, one SRQL target q
 - **WHEN** an operator edits or runs it without a query
 - **THEN** the existing seed, schedule, controller and recursion behavior is preserved
 
+#### Scenario: Return to any collector
+- **GIVEN** a job assigned to one collector
+- **WHEN** an operator selects any agent in the partition and saves
+- **THEN** the assignment is cleared
+
 #### Scenario: Add or clear a query
 - **WHEN** an operator adds a device or agent selector and reopens the job
 - **THEN** the editor shows the saved query separately from the manual entries

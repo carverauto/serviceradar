@@ -77,7 +77,8 @@ non-secret fields and update time as well. If anything changed, refuse the run.
 Compile a run's configuration privately and never store it in the shared cache.
 Drop the collector's cached entry before delivery, so that its next poll
 compiles the current configuration. Record credential use and deliveries only
-when the session reports that it sent the configuration. Ordinary polls keep
+when the session reports that it sent the configuration. An older gateway's
+plain answer does not say whether it sent one, so record nothing for it. Ordinary polls keep
 their accounting. Sweep promotion already supplies an explicit override and must
 continue to run only its promoted addresses. Measure its cooldown for a query
 job with the interval parser that schedules the job.
@@ -86,9 +87,14 @@ Push the resolved configuration to one authenticated control session and send
 the command to that same session. Refuse the run if the session changed. Do not
 skip the push because of a stored acknowledgement, which can predate a later
 delivery. The session skips a version that the agent has pending or, with no
-unacknowledged push, reports as running. It therefore sends a version again when
-a poll has replaced it. Look up an assigned collector by its partition and ID.
+unacknowledged push, reports as running. A pending push stops counting once the
+agent reports another version than it had at the push. The session therefore
+sends a version again when a poll has replaced it. An agent that applied part of
+another version since its last commit applies the committed version again. Look
+up an assigned collector by its partition and ID.
 Read the fleet only for an unassigned job, and stop at the first live match.
+Name a missing mapper capability or an unavailable registry instead of calling
+the assigned collector offline.
 
 Pair the two messages with the mapper section's `config_hash`, which the
 collector already tracks. The command names the hash of the configuration its

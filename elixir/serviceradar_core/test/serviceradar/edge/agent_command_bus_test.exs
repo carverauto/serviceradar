@@ -532,7 +532,7 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
     ConfigCache.put(:mapper, partition, collector, %{config: %{}, hash: "outdated"})
     assert {:ok, _} = MapperRun.dispatch(current, actor: actor)
     assert_received {:push_config, response}
-    assert deliveries.() == 1
+    assert deliveries.() == 0
 
     assert [%{"concurrency" => 3}] =
              Jason.decode!(response.config_json)["mapper"]["scheduled_jobs"]
@@ -549,7 +549,7 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
 
     reporting = Map.put(metadata, :reports_config_delivery, true)
 
-    for {delivery, total} <- [held: 1, sent: 2] do
+    for {delivery, total} <- [held: 0, sent: 1] do
       {reporter, _} = start_control_session(collector, self(), reporting, delivery: delivery)
       assert {:ok, _} = MapperRun.dispatch(current, actor: actor)
       assert_received {:push_config, %{config_version: ^version}}
@@ -581,6 +581,61 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
 
     on_exit(fn -> :telemetry.detach(handler) end)
     reads
+  end
+
+  @tag :mapper_seeds
+  test "Run now and the scheduled worker name a missing capability of an online collector", %{
+    agent_id: collector,
+    actor: actor
+  } do
+    partition = "example-#{Ash.UUID.generate()}"
+
+    Ash.create!(
+      Agent,
+      %{
+        uid: collector,
+        name: "Example collector",
+        host: "192.0.2.204",
+        port: 50_051,
+        metadata: %{"partition_id" => partition}
+      },
+      action: :register_connected,
+      actor: actor
+    )
+
+    job =
+      Ash.create!(
+        MapperJob,
+        %{
+          name: "Example capability #{partition}",
+          partition: partition,
+          agent_id: collector,
+          interval: "7m",
+          discovery_mode: :api,
+          options: %{"seed_query" => ~s(in:devices hostname:"unused-#{partition}.example.com")}
+        },
+        action: :create,
+        actor: actor
+      )
+
+    Ash.create!(MapperSeed, %{mapper_job_id: job.id, seed: "192.0.2.89"},
+      action: :create,
+      actor: actor
+    )
+
+    TestSupport.drain_dependency_dispatcher_tasks()
+    start_control_session(collector, self(), %{partition_id: partition, capabilities: ["mtr"]})
+
+    assert {:error, %Ash.Error.Invalid{errors: errors}} =
+             Ash.update(job, %{}, action: :run_now, actor: actor)
+
+    assert Enum.any?(errors, &(&1.message =~ "does not support discovery"))
+
+    timer = %Oban.Job{args: %{"job_id" => job.id, "interval" => job.interval}}
+    assert {:snooze, 420} = MapperScheduleWorker.perform(timer)
+    failed = Ash.get!(MapperJob, job.id, actor: actor)
+    assert failed.last_run_error =~ "does not support discovery"
+    refute_received {:send_command, _, _}
   end
 
   @tag :mapper_seeds

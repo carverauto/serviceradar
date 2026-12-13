@@ -420,6 +420,20 @@ defmodule ServiceRadarAgentGateway.ControlStreamSessionTest do
     assert_registry_evidence("partition-a", agent_id, pid, fn metadata ->
       metadata.config_version == "config-a" and metadata.pending_config_version == nil
     end)
+
+    # The agent deferred this push, so it never acknowledges it.
+    hello = fn version ->
+      report.({:hello, %Monitoring.ControlStreamHello{agent_id: agent_id, config_version: version}})
+    end
+
+    assert {:ok, :sent} = push.("config-c")
+    sent.("config-c")
+    hello.("config-a")
+    assert {:ok, :held} = push.("config-c")
+    hello.("config-b")
+    assert {:ok, :sent} = push.("config-c")
+    sent.("config-c")
+    assert {:ok, :held} = push.("config-c")
   end
 
   test "config push to a config_push_chunks agent arrives as ordered chunks that reassemble to the config" do

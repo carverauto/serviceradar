@@ -32,6 +32,12 @@ defmodule ServiceRadar.NetworkDiscovery.Changes.TriggerMapperRun do
       {:error, {:agent_offline, _agent_id}} ->
         invalid_assignment(@assigned_mapper_offline_message)
 
+      {:error, {:agent_capability_missing, _agent_id, _capability} = reason} ->
+        invalid_assignment(MapperRun.message(reason))
+
+      {:error, :registry_unavailable = reason} ->
+        invalid_assignment(MapperRun.message(reason))
+
       result ->
         result
     end

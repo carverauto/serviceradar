@@ -50,6 +50,7 @@ defmodule ServiceRadarAgentGateway.ControlStreamSession do
           gateway_node: String.t(),
           last_synced_config_version: String.t() | nil,
           pending_config_version: String.t() | nil,
+          pending_config_base: String.t() | nil,
           pending_config_acknowledged: boolean(),
           pending_config_persisted: boolean(),
           config_push_sync: map() | nil
@@ -112,6 +113,7 @@ defmodule ServiceRadarAgentGateway.ControlStreamSession do
        last_synced_section_statuses: [],
        section_status_sync: nil,
        pending_config_version: nil,
+       pending_config_base: nil,
        pending_config_acknowledged: false,
        pending_config_persisted: false,
        config_push_sync: nil,
@@ -238,17 +240,20 @@ defmodule ServiceRadarAgentGateway.ControlStreamSession do
 
   defp holds_config?(state, %Monitoring.AgentConfigResponse{not_modified: false} = config) do
     version = normalize_config_version(config.config_version)
-    version != nil and version == latest_config_version(state)
+    version != nil and version == held_config_version(state)
   end
 
   defp holds_config?(_state, _config), do: false
 
-  # The agent can replace an acknowledged push through its config poll, so only
-  # an unacknowledged push outranks the version it reports.
-  defp latest_config_version(%{pending_config_version: pending, pending_config_acknowledged: false})
-       when pending != nil, do: pending
+  # The agent can replace a push through its config poll. An unacknowledged push
+  # counts only while the agent still reports the version it had at the push.
+  # After another report neither version is certain.
+  defp held_config_version(%{pending_config_version: pending, pending_config_acknowledged: false} = state)
+       when pending != nil do
+    if state.config_version == state.pending_config_base, do: pending
+  end
 
-  defp latest_config_version(state), do: state.config_version
+  defp held_config_version(state), do: state.config_version
 
   defp deliver_config_push(config, state) do
     with :ok <- validate_config_push(config),
@@ -1281,6 +1286,7 @@ defmodule ServiceRadarAgentGateway.ControlStreamSession do
       %{
         state
         | pending_config_version: version,
+          pending_config_base: state.config_version,
           pending_config_acknowledged: false,
           pending_config_persisted: false
       }
@@ -1313,6 +1319,7 @@ defmodule ServiceRadarAgentGateway.ControlStreamSession do
     %{
       state
       | pending_config_version: nil,
+        pending_config_base: nil,
         pending_config_acknowledged: false,
         pending_config_persisted: false
     }
@@ -1323,6 +1330,7 @@ defmodule ServiceRadarAgentGateway.ControlStreamSession do
   defp pending_config_state(state) do
     Map.take(state, [
       :pending_config_version,
+      :pending_config_base,
       :pending_config_acknowledged,
       :pending_config_persisted,
       :config_push_sync

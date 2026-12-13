@@ -15,6 +15,7 @@
 - [x] 2.9 Bound query runs by the collector's encoded result and recheck the job immediately before its configuration is delivered.
 - [x] 2.10 Include controller bindings in that check, keep a run's configuration out of the shared cache and record only confirmed deliveries.
 - [x] 2.11 Send a replaced configuration again, look up assigned collectors directly and use the scheduled interval for sweep cooldowns.
+- [x] 2.12 Resend a configuration superseded before its acknowledgement, count only reported deliveries and name capability and registry errors.
 
 ## 3. Settings
 - [x] 3.1 Add the query field beside manual targets, a bounded non-mutating preview, actionable errors and a seed source summary.
@@ -23,6 +24,7 @@
 - [x] 3.4 Check the manual list and interval when a paused job is enabled without a query, and show safe messages for failed saves.
 - [x] 3.5 Preserve the submitted manual order across reorder, insert and removal.
 - [x] 3.6 Validate timeout, concurrency, retries and local intervals by the collector's rules.
+- [x] 3.7 Let an operator clear a job's collector assignment.
 
 ## 4. Acceptance
 - [x] 4.1 Document the selector, collector and recursion behavior with synthetic examples.
