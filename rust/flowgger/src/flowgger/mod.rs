@@ -119,6 +119,8 @@ type Normalization = std::convert::Infallible;
 
 const DEFAULT_INPUT_FORMAT: &str = "auto";
 const DEFAULT_INPUT_TYPE: &str = "syslog-tls";
+/// The address UDP and TCP inputs bind when `listen` is omitted.
+pub const DEFAULT_SYSLOG_LISTEN: &str = "0.0.0.0:514";
 const DEFAULT_OUTPUT_FORMAT: &str = "gelf";
 const DEFAULT_OUTPUT_FRAMING: &str = "noop";
 #[cfg(feature = "kafka-output")]
@@ -440,12 +442,24 @@ pub fn validate_time_format_input(
 }
 
 pub fn start(config_file: &str) {
-    start_with_grpc(config_file, true, None);
+    let config = match Config::from_path(config_file) {
+        Ok(config) => config,
+        Err(e) => panic!("Unable to read the config file [{}]: {}", config_file, e),
+    };
+    start_with_grpc(config, true, None);
 }
 
-/// Start the syslog pipeline when the embedding application owns its health listener.
-pub fn start_pipeline(config_file: &str) {
-    start_with_grpc(config_file, false, None);
+fn parse_embedded_config(config_toml: &str) -> Config {
+    match Config::from_string(config_toml) {
+        Ok(config) => config,
+        Err(e) => panic!("Unable to parse the flowgger config: {}", e),
+    }
+}
+
+/// Start the syslog pipeline from TOML text when the embedding application owns
+/// its health listener.
+pub fn start_pipeline(config_toml: &str) {
+    start_with_grpc(parse_embedded_config(config_toml), false, None);
 }
 
 /// [`start_pipeline`], with records normalized here and published as OTLP
@@ -453,8 +467,12 @@ pub fn start_pipeline(config_file: &str) {
 /// is active, records are published as GELF on `output.nats_subject`.
 /// `output.format` is not used.
 #[cfg(feature = "nats-output")]
-pub fn start_normalized_pipeline(config_file: &str, normalization: Normalization) {
-    start_with_grpc(config_file, false, Some(normalization));
+pub fn start_normalized_pipeline(config_toml: &str, normalization: Normalization) {
+    start_with_grpc(
+        parse_embedded_config(config_toml),
+        false,
+        Some(normalization),
+    );
 }
 
 #[cfg(feature = "nats-output")]
@@ -479,16 +497,12 @@ fn normalized_encoder(_config: &Config, normalization: &Normalization) -> Box<dy
 
 /// Preserve the native health endpoint's TLS policy on an embedding application's listener.
 pub fn health_tls_config(
-    config_file: &str,
+    config_toml: &str,
 ) -> anyhow::Result<Option<tonic::transport::ServerTlsConfig>> {
-    grpc::tls_config(&Config::from_path(config_file)?)
+    grpc::tls_config(&Config::from_string(config_toml)?)
 }
 
-fn start_with_grpc(config_file: &str, grpc_enabled: bool, normalization: Option<Normalization>) {
-    let config = match Config::from_path(config_file) {
-        Ok(config) => config,
-        Err(e) => panic!("Unable to read the config file [{}]: {}", config_file, e),
-    };
+fn start_with_grpc(config: Config, grpc_enabled: bool, normalization: Option<Normalization>) {
     let listeners = configured_listeners(&config, normalization.as_ref());
     let output_format = output_format(&config);
     let output_type = config
@@ -550,9 +564,9 @@ fn configured_listeners(config: &Config, normalization: Option<&Normalization>) 
             let input = get_input(input_type, &config);
             let socket =
                 match input_type {
-                    "udp" => Some(("udp", "0.0.0.0:514")),
+                    "udp" => Some(("udp", DEFAULT_SYSLOG_LISTEN)),
                     "tcp" | "syslog-tcp" | "tcp_co" | "tcpco" | "syslog-tcp_co"
-                    | "syslog-tcpco" => Some(("tcp", "0.0.0.0:514")),
+                    | "syslog-tcpco" => Some(("tcp", DEFAULT_SYSLOG_LISTEN)),
                     "tls" | "syslog-tls" | "tls_co" | "tlsco" | "syslog-tls_co"
                     | "syslog-tlsco" => Some(("tcp", "0.0.0.0:6514")),
                     _ => None,

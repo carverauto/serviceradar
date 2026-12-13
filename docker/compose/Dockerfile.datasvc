@@ -31,66 +31,34 @@ COPY . .
 ARG VERSION=dev
 ARG BUILD_ID=docker
 
-# Build the data service (detect architecture automatically)
+# Build the static data service binary (detect architecture automatically)
 RUN CGO_ENABLED=0 GOOS=linux \
     go build \
     -ldflags "-X github.com/carverauto/serviceradar/go/pkg/version.version=${VERSION} \
               -X github.com/carverauto/serviceradar/go/pkg/version.buildID=${BUILD_ID}" \
     -o serviceradar-datasvc ./go/cmd/data-services
-RUN CGO_ENABLED=0 GOOS=linux \
-    go build \
-    -o wait-for-port ./go/cmd/tools/waitforport
 
-# Runtime stage
-FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
+RUN mkdir -p /runtime-dirs/etc/serviceradar \
+        /runtime-dirs/var/lib/serviceradar \
+        /runtime-dirs/var/log/serviceradar && \
+    cp build/packaging/datasvc/config/datasvc.json /runtime-dirs/etc/serviceradar/datasvc.json
 
-# Install runtime dependencies including grpcurl for health checks
-RUN apt-get update && \
-    apt-get install -y \
-        ca-certificates \
-        curl \
-        jq \
-        netcat-openbsd \
-        wget \
-    && rm -rf /var/lib/apt/lists/* \
-    && GRPCURL_ARCH=$(dpkg --print-architecture | sed 's/amd64/x86_64/' | sed 's/arm64/arm64/') \
-    && wget -qO- "https://github.com/fullstorydev/grpcurl/releases/download/v1.8.9/grpcurl_1.8.9_linux_${GRPCURL_ARCH}.tar.gz" \
-        | tar -xz -C /usr/local/bin grpcurl \
-    && chmod +x /usr/local/bin/grpcurl
+# Runtime stage: the same shell-free distroless static-debian13 base as the Bazel image
+# (MODULE.bazel distroless_static_debian13).
+FROM registry.carverauto.dev/mirror/distroless/static-debian13@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
 
-# Non-root user, uid/gid 10001 as in the Bazel-built images
-RUN groupadd --gid 10001 serviceradar && \
-    useradd --uid 10001 --gid 10001 --create-home serviceradar
-
-# Create necessary directories with proper permissions
-RUN mkdir -p /etc/serviceradar /var/log/serviceradar /var/lib/serviceradar && \
-    chown -R 10001:10001 /etc/serviceradar /var/log/serviceradar /var/lib/serviceradar
-
-# Copy binary from builder
+COPY --from=builder --chown=10001:10001 /runtime-dirs/ /
 COPY --from=builder /src/serviceradar-datasvc /usr/local/bin/serviceradar-datasvc
-RUN chmod +x /usr/local/bin/serviceradar-datasvc
 
-COPY --from=builder /src/wait-for-port /usr/local/bin/wait-for-port
-RUN chmod +x /usr/local/bin/wait-for-port
-
-# Copy entrypoint script
-COPY docker/compose/entrypoint-datasvc.sh /usr/local/bin/entrypoint.sh
-RUN chmod +x /usr/local/bin/entrypoint.sh
-
-# Switch to non-root user
 USER 10001:10001
 
-# Set working directory
 WORKDIR /var/lib/serviceradar
 
-# Expose gRPC port
+ENV DATASVC_DOMAIN=""
+
 EXPOSE 50057
 
-# Health check only needs to confirm the gRPC socket is listening; the compose
-# stack layers a runtime-specific healthcheck on top.
 HEALTHCHECK --interval=10s --timeout=5s --start-period=60s --retries=12 \
-    CMD nc -z 127.0.0.1 50057 || exit 1
+    CMD ["/usr/local/bin/serviceradar-datasvc", "-healthcheck"]
 
-# Set entrypoint
-ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
-CMD ["serviceradar-datasvc"]
+ENTRYPOINT ["/usr/local/bin/serviceradar-datasvc"]

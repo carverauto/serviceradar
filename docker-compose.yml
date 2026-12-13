@@ -733,7 +733,6 @@ services:
       - "50057:50057"
     volumes:
       - ./docker/compose/datasvc.mtls.json:/etc/serviceradar/datasvc.json:ro
-      - ./docker/compose/entrypoint-datasvc.sh:/usr/local/bin/entrypoint.sh:ro
       - cert-data:/etc/serviceradar/certs:ro
       - ${NATS_CREDS_DIR:-nats-creds}:/etc/serviceradar/creds:ro
       - datasvc-data:/var/lib/serviceradar
@@ -748,7 +747,7 @@ services:
       nats:
         condition: service_started
     healthcheck:
-      test: ["CMD-SHELL", "nc -z 127.0.0.1 50057"]
+      test: ["CMD", "/usr/local/bin/serviceradar-datasvc", "-healthcheck"]
       interval: 10s
       timeout: 5s
       retries: 12

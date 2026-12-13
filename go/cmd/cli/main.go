@@ -53,6 +53,8 @@ func run() error {
 // dispatchCommand routes the CLI to the appropriate subcommand or mode.
 func dispatchCommand(cfg *cli.CmdConfig) error {
 	switch cfg.SubCmd {
+	case "compose-update-config":
+		return cli.RunComposeUpdateConfig()
 	case "update-config":
 		return cli.RunUpdateConfig(cfg.ConfigFile, cfg.AdminHash, cfg.DBPasswordFile)
 	case "update-gateway":

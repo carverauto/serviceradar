@@ -26,6 +26,7 @@ on:
       - 'go.mod'
       - 'go.sum'
       - 'addons/**'
+      - 'build/packaging/datasvc/config/datasvc.json'
       - 'build/packaging/trapd/config/trapd.json'
       - 'config/**'
       - 'demo/**/*.go'
@@ -92,7 +93,6 @@ jobs:
           # Go code outside go/ that the commands import.
           GO = ["go.mod", "go.sum", "go/**", "config/**", "proto/**/*.go", "demo/**/*.go",
                 "third_party/**/*.go"]
-          WAIT_FOR_PORT = ["go.mod", "go.sum", "go/cmd/tools/waitforport/**"]
           # The Cargo workspace: every member has to be present for Cargo to build any of them.
           RUST = [
               "Cargo.toml", "Cargo.lock", "config/**", "elixir/*/native/**",
@@ -109,17 +109,16 @@ jobs:
           IMAGES = [
               ("compose-agent", "docker/compose/Dockerfile.agent", False,
                GO + ["docker/compose/agent.docker.json", "docker/compose/sweep.docker.json"]),
-              ("compose-config-updater", "docker/compose/Dockerfile.config-updater", False,
-               GO + ["docker/compose/update-config.sh"]),
+              ("compose-cert-generator", "docker/compose/Dockerfile.cert-generator", False, GO),
+              ("compose-config-updater", "docker/compose/Dockerfile.config-updater", False, GO),
               ("compose-datasvc", "docker/compose/Dockerfile.datasvc", False,
-               GO + ["docker/compose/entrypoint-datasvc.sh"]),
+               GO + ["build/packaging/datasvc/config/datasvc.json"]),
               ("compose-tools", "docker/compose/Dockerfile.tools", False,
                GO + ["docker/compose/setup-nats-context.sh"]),
               ("faker", "go/cmd/faker/Dockerfile", False, GO),
               ("compose-trapd", "docker/compose/Dockerfile.trapd", False,
-               RUST + WAIT_FOR_PORT + ["docker/compose/entrypoint-trapd.sh"]),
-              ("compose-log-collector", "docker/compose/Dockerfile.log-collector", False,
-               RUST + WAIT_FOR_PORT + ["docker/compose/entrypoint-log-collector.sh"]),
+               RUST + ["docker/compose/trapd.docker.json"]),
+              ("compose-log-collector", "docker/compose/Dockerfile.log-collector", False, RUST),
               ("flow-collector", "rust/flow-collector/Dockerfile", False, RUST),
               ("trapd", "rust/trapd/Dockerfile", False,
                RUST + ["build/packaging/trapd/config/trapd.json"]),

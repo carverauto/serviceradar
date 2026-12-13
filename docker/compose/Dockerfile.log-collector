@@ -15,22 +15,9 @@
 # Base images are pinned by the digest of their multi-arch index. A daily job reports when
 # Docker Hub's tag moves; bump the digest then (`crane digest docker.io/library/<image>:<tag>`).
 
-# Build wait-for-port helper used by entrypoint scripts
-FROM golang:1.27.5-alpine3.24@sha256:b06f2e2c1335c73a9a528db388690cf5190e2d93d1352bfe962ddd2cfc21b968 AS waitforport-builder
-
-RUN apk add --no-cache git
-
-WORKDIR /src
-
-COPY go.mod go.sum ./
-RUN go mod download
-
-COPY go/cmd/tools/waitforport ./go/cmd/tools/waitforport
-RUN CGO_ENABLED=0 GOOS=linux go build -o /wait-for-port ./go/cmd/tools/waitforport
-
 # Multi-stage build for ServiceRadar Log Collector (Rust)
-# The Rust build stays on bookworm (glibc 2.36) so the binary also runs on Ubuntu 24.04
-# (glibc 2.39). Toolchain matches rust-toolchain.toml; do not build on nightly (see
+# The Rust build stays on bookworm (glibc 2.36) so the binary also runs on the
+# distroless cc-debian13 runtime (glibc 2.41). Toolchain matches rust-toolchain.toml; do not build on nightly (see
 # scripts/ci/rustsec-audit.sh).
 FROM rust:1.98.0-bookworm@sha256:82150a52ec202c1b14d7817e14516c392bb7f5cfebd88f1ed531cb37ebd39922 AS builder
 
@@ -63,49 +50,19 @@ ARG BUILD_ID=docker
 # Build unified log collector with all features
 RUN cargo build -p serviceradar-log-collector --locked --release
 
-# Runtime stage
-FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
+RUN mkdir -p /runtime-dirs/etc/serviceradar/certs \
+        /runtime-dirs/var/lib/serviceradar \
+        /runtime-dirs/var/log/serviceradar
 
-ARG TARGETARCH
+# Runtime stage: the same shell-free distroless cc-debian13 base as the Bazel image
+# (MODULE.bazel distroless_cc_debian13).
+FROM registry.carverauto.dev/mirror/distroless/cc-debian13@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd
 
-# Install runtime dependencies and architecture-appropriate grpcurl binary
-RUN apt-get update && \
-    apt-get install -y \
-        ca-certificates \
-        curl \
-        jq \
-        netcat-openbsd \
-        wget \
-        libssl-dev \
-    && rm -rf /var/lib/apt/lists/* \
-    && ARCHIVE_NAME="linux_x86_64" && \
-       if [ "$TARGETARCH" = "arm64" ]; then ARCHIVE_NAME="linux_arm64"; elif [ "$TARGETARCH" = "amd64" ]; then ARCHIVE_NAME="linux_x86_64"; fi && \
-       curl -sSL https://github.com/fullstorydev/grpcurl/releases/download/v1.8.9/grpcurl_1.8.9_${ARCHIVE_NAME}.tar.gz \
-        | tar -xz -C /usr/local/bin grpcurl \
-    && chmod +x /usr/local/bin/grpcurl
-
-# Non-root user, uid/gid 10001 as in the Bazel-built images
-RUN groupadd -r -g 10001 serviceradar && useradd -r -u 10001 -g serviceradar --create-home --home /var/lib/serviceradar serviceradar
-
-# Create necessary directories with proper permissions
-RUN mkdir -p /etc/serviceradar /var/log/serviceradar && \
-    chown -R 10001:10001 /etc/serviceradar /var/log/serviceradar /var/lib/serviceradar
-
-# Copy binary from builder
+COPY --from=builder --chown=10001:10001 /runtime-dirs/ /
 COPY --from=builder /usr/src/target/release/serviceradar-log-collector /usr/local/bin/serviceradar-log-collector
-RUN chmod +x /usr/local/bin/serviceradar-log-collector
 
-COPY --from=waitforport-builder /wait-for-port /usr/local/bin/wait-for-port
-RUN chmod +x /usr/local/bin/wait-for-port
-
-# Copy entrypoint script
-COPY docker/compose/entrypoint-log-collector.sh /usr/local/bin/entrypoint.sh
-RUN chmod +x /usr/local/bin/entrypoint.sh
-
-# Switch to non-root user
 USER 10001:10001
 
-# Set working directory
 WORKDIR /var/lib/serviceradar
 
 # Expose syslog UDP, Flowgger gRPC, and OTEL gRPC ports
@@ -113,6 +70,4 @@ EXPOSE 514/udp
 EXPOSE 4317
 EXPOSE 50044
 
-# Set entrypoint
-ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
-CMD ["serviceradar-log-collector"]
+ENTRYPOINT ["/usr/local/bin/serviceradar-log-collector"]

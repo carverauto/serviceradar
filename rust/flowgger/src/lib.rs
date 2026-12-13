@@ -7,7 +7,7 @@ pub mod record_capnp;
 
 pub mod flowgger;
 
-pub use flowgger::{health_tls_config, start_pipeline};
+pub use flowgger::{DEFAULT_SYSLOG_LISTEN, health_tls_config, start_pipeline};
 #[cfg(feature = "nats-output")]
 pub use flowgger::{normalized, start_normalized_pipeline};
 

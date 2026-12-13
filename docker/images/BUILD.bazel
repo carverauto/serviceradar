@@ -476,26 +476,26 @@ declare_multiarch_image_index(
 
 declare_service_container_amd64(
     name = "datasvc_image_amd64",
-    cmd = ["/usr/local/bin/serviceradar-datasvc"],
     empty_dirs = [
         "var/lib/serviceradar",
         "var/log/serviceradar",
     ],
-    entrypoint = ["/usr/local/bin/entrypoint.sh"],
+    entrypoint = ["/usr/local/bin/serviceradar-datasvc"],
+    env = {
+        "DATASVC_DOMAIN": "",
+    },
     exposed_ports = ["50057/tcp"],
     files = {
         "//go/cmd/data-services:data_services": "usr/local/bin/serviceradar-datasvc",
-        "//docker/compose:entrypoint-datasvc.sh": "usr/local/bin/entrypoint.sh",
         "//build/packaging/datasvc:config/datasvc.json": "etc/serviceradar/datasvc.json",
     },
     image_title = "serviceradar-datasvc",
     modes = {
         "usr/local/bin/serviceradar-datasvc": "0755",
-        "usr/local/bin/entrypoint.sh": "0755",
         "etc/serviceradar/datasvc.json": "0644",
     },
     repo_tags = ["registry.carverauto.dev/serviceradar/serviceradar-datasvc:local"],
-    runtime = "alpine",
+    runtime = "distroless_static",
     workdir = "/var/lib/serviceradar",
 )
 
@@ -506,14 +506,13 @@ declare_multiarch_image_index(
 
 declare_service_container_amd64(
     name = "log_collector_image_amd64",
-    cmd = ["serviceradar-log-collector"],
     empty_dirs = [
         "etc/serviceradar/checkers",
         "etc/serviceradar/certs",
         "var/log/serviceradar",
         "var/lib/serviceradar",
     ],
-    entrypoint = ["/usr/local/bin/entrypoint.sh"],
+    entrypoint = ["/usr/local/bin/serviceradar-log-collector"],
     exposed_ports = [
         "514/udp",
         "4317/tcp",
@@ -521,7 +520,6 @@ declare_service_container_amd64(
     ],
     files = {
         "//rust/log-collector:log-collector": "usr/local/bin/serviceradar-log-collector",
-        "//docker/compose:entrypoint-log-collector.sh": "usr/local/bin/entrypoint.sh",
         "//build/packaging/log-collector:config/log-collector.toml": "etc/serviceradar/log-collector.toml",
         "//build/packaging/log-collector:config/flowgger.toml": "etc/serviceradar/flowgger.toml",
         "//build/packaging/log-collector:config/otel.toml": "etc/serviceradar/otel.toml",
@@ -529,13 +527,12 @@ declare_service_container_amd64(
     image_title = "serviceradar-log-collector",
     modes = {
         "usr/local/bin/serviceradar-log-collector": "0755",
-        "usr/local/bin/entrypoint.sh": "0755",
         "etc/serviceradar/log-collector.toml": "0644",
         "etc/serviceradar/flowgger.toml": "0644",
         "etc/serviceradar/otel.toml": "0644",
     },
     repo_tags = ["registry.carverauto.dev/serviceradar/serviceradar-log-collector:local"],
-    runtime = "ubuntu",
+    runtime = "distroless_cc",
     workdir = "/var/lib/serviceradar",
 )
 
@@ -546,30 +543,27 @@ declare_multiarch_image_index(
 
 declare_service_container_amd64(
     name = "trapd_image_amd64",
-    cmd = ["serviceradar-trapd"],
     empty_dirs = [
         "etc/serviceradar/certs",
         "var/log/serviceradar",
         "var/lib/serviceradar",
     ],
-    entrypoint = ["/usr/local/bin/entrypoint.sh"],
+    entrypoint = ["/usr/local/bin/serviceradar-trapd"],
     exposed_ports = [
         "162/udp",
         "50043/tcp",
     ],
     files = {
         "//rust/trapd:trapd": "usr/local/bin/serviceradar-trapd",
-        "//docker/compose:entrypoint-trapd.sh": "usr/local/bin/entrypoint.sh",
         "//docker/compose:trapd.docker.json": "etc/serviceradar/trapd.json",
     },
     image_title = "serviceradar-trapd",
     modes = {
         "usr/local/bin/serviceradar-trapd": "0755",
-        "usr/local/bin/entrypoint.sh": "0755",
         "etc/serviceradar/trapd.json": "0644",
     },
     repo_tags = ["registry.carverauto.dev/serviceradar/serviceradar-trapd:local"],
-    runtime = "ubuntu",
+    runtime = "distroless_cc",
     workdir = "/var/lib/serviceradar",
 )
 
@@ -700,22 +694,21 @@ declare_multiarch_image_index(
 
 declare_service_container_amd64(
     name = "config_updater_image_amd64",
-    cmd = ["/usr/local/bin/update-config.sh"],
+    cmd = ["compose-update-config"],
     empty_dirs = [
         "etc/serviceradar/certs",
         "etc/serviceradar/config",
     ],
+    entrypoint = ["/usr/local/bin/srctl"],
     files = {
         "//go/cmd/cli:srctl": "usr/local/bin/srctl",
-        "//docker/compose:update-config.sh": "usr/local/bin/update-config.sh",
     },
     image_title = "serviceradar-config-updater",
     modes = {
         "usr/local/bin/srctl": "0755",
-        "usr/local/bin/update-config.sh": "0755",
     },
     repo_tags = ["registry.carverauto.dev/serviceradar/serviceradar-config-updater:local"],
-    runtime = "alpine",
+    runtime = "distroless_static",
     symlinks = {
         # Deprecated alias for the pre-rename binary (see #4260).
         "usr/local/bin/serviceradar-cli": "/usr/local/bin/srctl",
@@ -728,37 +721,20 @@ declare_multiarch_image_index(
     image = ":config_updater_image_amd64",
 )
 
-declare_custom_base_service_container_amd64(
+declare_service_container_amd64(
     name = "cert_generator_image_amd64",
-    base = alpine_3_24_base(),
     empty_dirs = ["certs"],
-    entrypoint = [
-        "/bin/sh",
-        "/entrypoint-certs.sh",
-    ],
-    # The openssl CLI and its two libraries are the whole payload; the entrypoint is a POSIX
-    # shell script and the base supplies the shell. declare_apk_rootfs_targets emits both
-    # architectures for every apk, so the arm64 rootfs targets already exist.
-    extra_tars = select({
-        "//build/platforms:target_linux_arm64": [
-            ":apk_tools_openssl_rootfs_arm64.tar",
-            ":apk_tools_libssl3_rootfs_arm64.tar",
-            ":apk_tools_libcrypto3_rootfs_arm64.tar",
-        ],
-        "//conditions:default": [
-            ":apk_tools_openssl_rootfs_amd64.tar",
-            ":apk_tools_libssl3_rootfs_amd64.tar",
-            ":apk_tools_libcrypto3_rootfs_amd64.tar",
-        ],
-    }),
+    entrypoint = ["/usr/local/bin/serviceradar-cert-generator"],
     files = {
-        "//docker/compose:entrypoint-certs.sh": "entrypoint-certs.sh",
+        "//go/cmd/tools/cert-generator:cert-generator": "usr/local/bin/serviceradar-cert-generator",
     },
     image_title = "serviceradar-cert-generator",
     modes = {
-        "entrypoint-certs.sh": "0755",
+        "usr/local/bin/serviceradar-cert-generator": "0755",
     },
     repo_tags = ["registry.carverauto.dev/serviceradar/serviceradar-cert-generator:local"],
+    runtime = "distroless_static",
+    workdir = "/certs",
 )
 
 declare_multiarch_image_index(
@@ -907,10 +883,15 @@ _MULTIARCH_INDEXES = [
 _DISTROLESS_INDEXES = [
     "agent_image_multiarch",
     "bmp_collector_image_multiarch",
+    "cert_generator_image_multiarch",
+    "config_updater_image_multiarch",
+    "datasvc_image_multiarch",
     "dgraph_migrate_image_multiarch",
     "faker_image_multiarch",
     "flow_collector_image_multiarch",
     "k8s_inventory_image_multiarch",
+    "log_collector_image_multiarch",
+    "trapd_image_multiarch",
     "trivy_sidecar_image_multiarch",
 ]
 
@@ -919,16 +900,11 @@ _SHELL_EXCEPTION_INDEXES = [
     "tools_image_multiarch",
 ]
 
-# Remaining images scheduled for Phases 2 and 3 of #3459 (migrate-service-images-to-distroless).
+# Remaining images scheduled for Phase 3 of #3459 (migrate-service-images-to-distroless).
 _PENDING_DISTROLESS_INDEXES = [
     "agent_gateway_image_multiarch",
-    "cert_generator_image_multiarch",
-    "config_updater_image_multiarch",
     "core_elx_image_multiarch",
-    "datasvc_image_multiarch",
-    "log_collector_image_multiarch",
     "nvr_image_multiarch",
-    "trapd_image_multiarch",
     "web_ng_image_multiarch",
 ]
 
