@@ -1040,6 +1040,24 @@ defmodule ServiceRadarCoreElx.ProductionRuntimeConfigTest do
     assert no_creds_cfg == nil
   end
 
+  test "prod EventWriter treats whitespace-only credential paths as unset" do
+    with_env("EVENT_WRITER_ENABLED", nil)
+    with_env("EVENT_WRITER_NATS_CREDS_FILE", " ")
+
+    for {writer_url, core_creds, expected} <- [
+          {nil, "/run/serviceradar/creds/core.creds", "/run/serviceradar/creds/core.creds"},
+          {nil, " ", nil},
+          {"nats://events.example.internal:4224", "/run/serviceradar/creds/core.creds", nil}
+        ] do
+      with_env("EVENT_WRITER_NATS_URL", writer_url)
+      with_env("NATS_CREDS_FILE", core_creds)
+
+      config = read_prod_config()[:serviceradar_core][ServiceRadar.EventWriter]
+      assert config[:nats][:creds_file] == expected
+      assert config[:enabled] == if(expected, do: true)
+    end
+  end
+
   test "prod boot refuses an explicitly enabled EventWriter without resolved NATS credentials" do
     with_env("EVENT_WRITER_ENABLED", "true")
     with_env("EVENT_WRITER_NATS_CREDS_FILE", nil)
@@ -1047,6 +1065,7 @@ defmodule ServiceRadarCoreElx.ProductionRuntimeConfigTest do
     for {writer_url, core_creds} <- [
           {nil, nil},
           {nil, ""},
+          {nil, " "},
           {"nats://events.example.internal:4224", "/run/serviceradar/creds/core.creds"}
         ] do
       with_env("EVENT_WRITER_NATS_URL", writer_url)

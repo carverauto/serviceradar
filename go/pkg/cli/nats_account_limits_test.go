@@ -355,7 +355,11 @@ func TestPlatformBootstrapCredsPublishCanonicalSubjectsAndDenyForbidden(t *testi
 			{"publish", "flow.host-slice.agent-1", publish},
 			{"publish", "$SYS.REQ.SERVER.PING", publish},
 			{"publish", "integrity.replies.coverage.v1.probe", publish},
+			{"publish", "vantage.rpc.probe", publish},
+			{"publish", "camera.recording.blocks.v1", publish},
 			{"subscribe", "integrity.rpc.evidence.capabilities.v1", subscribe},
+			{"subscribe", "vantage.rpc.probe", subscribe},
+			{"subscribe", "camera.recording.blocks.v1", subscribe},
 		} {
 			before := len(errs.snapshot())
 			attempt.do(attempt.subject)

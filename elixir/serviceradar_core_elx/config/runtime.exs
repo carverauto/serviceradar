@@ -1762,8 +1762,8 @@ if config_env() == :prod do
   # wire NATS_CREDS_FILE without repeating EVENT_WRITER_ENABLED still persist
   # telemetry. Stays OFF when no creds are configured or when explicitly disabled.
   present_env = fn name ->
-    case System.get_env(name) do
-      value when value in [nil, ""] -> nil
+    case name |> System.get_env("") |> String.trim() do
+      "" -> nil
       value -> value
     end
   end

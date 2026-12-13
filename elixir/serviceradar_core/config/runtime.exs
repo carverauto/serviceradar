@@ -1866,8 +1866,8 @@ if config_env() == :prod do
   # EVENT_WRITER_NATS_* setting applies as given, so a writer pointed at another server
   # never inherits core's TLS or credentials.
   present_env = fn name ->
-    case System.get_env(name) do
-      value when value in [nil, ""] -> nil
+    case name |> System.get_env("") |> String.trim() do
+      "" -> nil
       value -> value
     end
   end
