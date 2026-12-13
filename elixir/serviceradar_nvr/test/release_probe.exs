@@ -950,6 +950,12 @@ case System.fetch_env!("NVR_TEST_MODE") do
     read_files = fn -> Map.new(File.ls!(directory), &{&1, File.read!(Path.join(directory, &1))}) end
     before = read_files.()
 
+    # A second interrupted block stopped before its first fragment was committed.
+    {:ok, storage} = Storage.open(root, id)
+    empty = Map.merge(expected, %{source_id: "synthetic-empty", block_sequence: 2})
+    {:ok, %{directory: empty_directory}} = Spool.create(storage, empty, "synthetic init")
+    empty_id = Path.basename(empty_directory)
+
     # An opened volume that disappears is unavailable storage, not a missing block.
     File.rename!(root, root <> ".detached")
     {:error, :enoent} = ServiceRadarNVR.recover_block(block_id, expected)
@@ -965,11 +971,11 @@ case System.fetch_env!("NVR_TEST_MODE") do
 
     parent = self()
 
-    # Hold the real recovery task at its first file call until the test resumes it.
-    pause_recovery = fn ->
+    # Hold the real recovery task at the first file call that matches.
+    pause_recovery = fn operation, hold_at? ->
       hook = fn
-        _, {:in, {:"$gen_call", {caller, _}, _}}, _ ->
-          if caller in Task.Supervisor.children(ServiceRadarNVR.RecoveryTasks) do
+        _, {:in, {:"$gen_call", {caller, _}, request}}, _ ->
+          if hold_at?.(request) and caller in Task.Supervisor.children(ServiceRadarNVR.RecoveryTasks) do
             send(parent, {:recovery_waiting, caller})
 
             receive do
@@ -986,9 +992,7 @@ case System.fetch_env!("NVR_TEST_MODE") do
       end
 
       :ok = :sys.install(:file_server_2, {hook, :waiting})
-
-      caller =
-        spawn(fn -> send(parent, {:recovery_finished, self(), ServiceRadarNVR.recover_block(block_id, expected)}) end)
+      caller = spawn(fn -> send(parent, {:recovery_finished, self(), operation.()}) end)
 
       receive do
         {:recovery_waiting, task} ->
@@ -1004,16 +1008,54 @@ case System.fetch_env!("NVR_TEST_MODE") do
       receive do
         {:recovery_finished, ^caller, result} -> result
       after
-        5_000 -> raise "recovery did not finish"
+        29_000 -> raise "recovery did not finish"
       end
     end
 
-    {caller, task} = pause_recovery.()
+    recover = fn -> ServiceRadarNVR.recover_block(block_id, expected) end
+    any_call = fn _request -> true end
+    {caller, task} = pause_recovery.(recover, any_call)
     Process.exit(task, :kill)
     {:error, :nvr_recovery_unavailable} = recovery_result.(caller)
     ^before = read_files.()
 
-    {caller, task} = pause_recovery.()
+    aud = <<0, 0, 0, 1, 9>>
+    [<<>> | units] = :binary.split(File.read!(System.fetch_env!("NVR_TEST_H264")), aud, [:global])
+
+    offer = fn units ->
+      for {payload, index} <- units do
+        sequence = index + 1
+
+        :ok =
+          Inbox.offer(inbox, %{
+            payload: aud <> payload,
+            pts: 90_000 + index * 6_000,
+            dts: 90_000 + index * 6_000,
+            sequence: sequence,
+            codec: "h264",
+            payload_format: "annexb",
+            media_ingest_id: inbox.media_ingest_id
+          })
+
+        %{last_sequence: ^sequence} = ServiceRadarNVR.status(worker)
+      end
+    end
+
+    {first_units, last_units} = units |> Enum.with_index() |> Enum.split(40)
+
+    # Only the removal of the empty block lists its directory.
+    listing = &match?({:list_dir, _}, &1)
+    {caller, task} = pause_recovery.(fn -> Capacity.finish_block(empty_id, empty) end, listing)
+    {:error, :block_active} = Capacity.reserve(empty_id)
+    offer.(first_units)
+    [other_id] = MapSet.to_list(Capacity.active_blocks())
+    true = File.stat!(Path.join([root, other_id, "media.m4s"])).size > 0
+    true = File.dir?(empty_directory)
+    true = :erlang.resume_process(task)
+    {:ok, :discarded} = recovery_result.(caller)
+    false = File.exists?(empty_directory)
+
+    {caller, _task} = pause_recovery.(recover, any_call)
     {:error, :block_active} = ServiceRadarNVR.recover_block(block_id, expected)
     {:error, :block_active} = Capacity.reserve(block_id)
     {:error, :nvr_recovery_capacity} = ServiceRadarNVR.recover_block(String.duplicate("0", 64), expected)
@@ -1024,27 +1066,7 @@ case System.fetch_env!("NVR_TEST_MODE") do
     }
 
     {:error, :block_active} = Capacity.reclaim_block(block_id, reclaim)
-
-    aud = <<0, 0, 0, 1, 9>>
-    [<<>> | units] = :binary.split(File.read!(System.fetch_env!("NVR_TEST_H264")), aud, [:global])
-
-    for {payload, index} <- Enum.with_index(units) do
-      sequence = index + 1
-
-      :ok =
-        Inbox.offer(inbox, %{
-          payload: aud <> payload,
-          pts: 90_000 + index * 6_000,
-          dts: 90_000 + index * 6_000,
-          sequence: sequence,
-          codec: "h264",
-          payload_format: "annexb",
-          media_ingest_id: inbox.media_ingest_id
-        })
-
-      %{last_sequence: ^sequence} = ServiceRadarNVR.status(worker)
-    end
-
+    offer.(last_units)
     :ok = Inbox.finish(inbox)
 
     receive do
@@ -1053,9 +1075,10 @@ case System.fetch_env!("NVR_TEST_MODE") do
       5_000 -> raise "recording stalled behind recovery"
     end
 
+    # A recovery that never gets further ends at its own deadline and lets go of the block.
+    {:error, :nvr_recovery_unavailable} = recovery_result.(caller)
     ^before = read_files.()
-    true = :erlang.resume_process(task)
-    {:ok, snapshot} = recovery_result.(caller)
+    {:ok, snapshot} = recover.()
     true = snapshot.sealed?
     [_, _] = snapshot.entries
     sealed_files = read_files.()

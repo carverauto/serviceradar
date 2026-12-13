@@ -19,9 +19,10 @@ defmodule ServiceRadarNVR.Capacity do
   difference closes admission with `:nvr_inventory_mismatch` until the service
   restarts. The audit never repairs or deletes.
 
-  One recovery runs at a time, in a supervised task, so admitted writers keep being
-  served while it verifies and seals its block. This process holds the block until
-  the task ends and then re-measures it.
+  One recovery runs at a time, in a supervised task with a 25-second deadline, so
+  admitted writers keep being served while it verifies and seals its block or
+  removes an empty one. This process holds the block until the task ends and then
+  re-measures it.
 
   The block cap is the install bound `SERVICERADAR_NVR_MAX_BLOCKS`. At the cap
   admission refuses with `:nvr_inventory_limit`; reads, archive, reclaim and
@@ -42,6 +43,7 @@ defmodule ServiceRadarNVR.Capacity do
   @block_bytes %{max_block_bytes: 16_777_216, max_fragment_bytes: 4_194_304}
   @probe_interval_ms 1000
   @publication_timeout 30_000
+  @recovery_timeout 25_000
   @rebuild_page 1024
   @audit_interval_ms 1000
   @audit_batch 64
@@ -84,14 +86,14 @@ defmodule ServiceRadarNVR.Capacity do
     do: GenServer.call(__MODULE__, {:publication, block_id, :archive_receipt, bytes}, @publication_timeout + 5_000)
 
   def recover_block(block_id, expected_identity),
-    do: GenServer.call(__MODULE__, {:recover_block, block_id, expected_identity}, 30_000)
+    do: GenServer.call(__MODULE__, {:recover_block, block_id, expected_identity}, @recovery_timeout + 5_000)
 
   @doc """
   Finish one interrupted block: `{:ok, :sealed}` after repairing and sealing it, or
   `{:ok, :discarded}` after removing a block whose verified journal commits no media.
   """
   def finish_block(block_id, expected_identity),
-    do: GenServer.call(__MODULE__, {:finish_block, block_id, expected_identity}, 30_000)
+    do: GenServer.call(__MODULE__, {:finish_block, block_id, expected_identity}, @recovery_timeout + 5_000)
 
   @impl true
   def init(config) do
@@ -428,20 +430,24 @@ defmodule ServiceRadarNVR.Capacity do
          {:ok, state} <- ensure_ledger(state),
          {:ok, free} <- Disk.available_bytes(storage.root),
          :ok <- writable(free, state.config.reserve_bytes),
-         {:ok, ref} <- recovery_task(storage, block_id, identity, state.read_limits) do
-      {:noreply, %{state | recovery: %{ref: ref, kind: kind, block_id: block_id, from: from}}}
+         {:ok, ref} <- recovery_task(kind, storage, block_id, identity, state) do
+      {:noreply, %{state | recovery: %{ref: ref, block_id: block_id, from: from}}}
     else
       {:error, _} = error -> {:reply, error, state}
       {:error, reason, state} -> {:reply, {:error, reason}, state}
     end
   end
 
-  defp recovery_task(storage, block_id, identity, limits) do
+  defp recovery_task(kind, storage, block_id, identity, %{read_limits: limits, config: %{recovery_gate: gate}}) do
     task =
       Task.Supervisor.async_nolink(ServiceRadarNVR.RecoveryTasks, fn ->
-        case Spool.recover_sealed(storage, block_id, identity, limits) do
-          {:error, :enoent} -> Blocks.missing(storage, block_id)
-          result -> result
+        {:ok, timer} = :timer.exit_after(@recovery_timeout, {:shutdown, :nvr_recovery_timeout})
+
+        try do
+          result = Spool.recover_sealed(storage, block_id, identity, limits)
+          recovery_result(kind, result, storage, block_id, gate)
+        after
+          :timer.cancel(timer)
         end
       end)
 
@@ -450,24 +456,24 @@ defmodule ServiceRadarNVR.Capacity do
     :exit, _ -> {:error, :nvr_recovery_unavailable}
   end
 
+  defp recovery_result(_kind, {:error, :enoent}, storage, block_id, _gate), do: Blocks.missing(storage, block_id)
+  defp recovery_result(:finish_block, {:ok, _snapshot}, _storage, _block_id, _gate), do: {:ok, :sealed}
+
+  # The journal verified and commits no fragment, so any bytes left are a write
+  # that never completed.
+  defp recovery_result(:finish_block, {:error, :empty_block}, storage, block_id, gate) do
+    with :ok <- RecoveryGate.check(gate),
+         :ok <- DispositionJournal.unlink_block(storage, block_id),
+         do: {:ok, :discarded}
+  end
+
+  defp recovery_result(_kind, result, _storage, _block_id, _gate), do: result
+
   defp finish_recovery(%{recovery: recovery} = state, result) do
-    result = recovery_result(recovery, result, state)
     state = settle(%{state | recovery: nil, probe: nil}, recovery.block_id)
     GenServer.reply(recovery.from, result)
     {:noreply, state}
   end
-
-  defp recovery_result(%{kind: :finish_block}, {:ok, _snapshot}, _state), do: {:ok, :sealed}
-
-  # The journal verified and commits no fragment, so any bytes left are a write
-  # that never completed.
-  defp recovery_result(%{kind: :finish_block, block_id: block_id}, {:error, :empty_block}, state) do
-    with :ok <- RecoveryGate.check(state.config.recovery_gate),
-         :ok <- DispositionJournal.unlink_block(state.storage, block_id),
-         do: {:ok, :discarded}
-  end
-
-  defp recovery_result(_recovery, result, _state), do: result
 
   defp not_recovering(%{recovery: %{block_id: block_id}}, block_id), do: {:error, :block_active}
   defp not_recovering(_state, _block_id), do: :ok

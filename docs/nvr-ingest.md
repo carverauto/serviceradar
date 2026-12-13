@@ -414,14 +414,20 @@ A 200 answer is canonical JSON with `version: 1`, `storage_id`, `block_id` and
 | `sealed` | The block was cut back to its last committed fragment and sealed, or was already sealed |
 | `discarded` | The verified journal committed no fragment, so the block held no media and its directory was removed |
 
-Other blocks keep recording meanwhile. Refusals change nothing: 409
+Other blocks keep recording meanwhile. These refusals change nothing: 409
 `block_active` while a writer, a publication or another recovery holds the block, 409
 `block_unrecoverable` when its journal or committed media fails verification, 409
 `block_reclaimed` for a tombstoned block, 404 `block_not_found`, 400
-`invalid_recover_request`, 401, and 503 `recover_unavailable` (with
-`retry-after: 1`) for a closed recovery gate, unavailable storage or a recovery of
-another block in progress. Repeating a
-request is safe.
+`invalid_recover_request` and 401.
+
+A 503 (`recover_unavailable` with `retry-after: 1`, or `ingest_unavailable`) and a
+lost response are unknown outcomes. The NVR answers 503 for unavailable storage or
+while it recovers another block, but also when the recovery gate closes after the
+block was sealed or removed, or when the recovery fails or reaches its own
+25-second deadline part way. Recovery also continues after its caller is gone. Look
+the block up or repeat the request; repeating it is safe. A block that was
+already removed then answers 404, and an empty one whose removal was cut off part
+way answers 409 `block_unrecoverable`.
 
 Core's `NVRReconcileJob` runs every 5 minutes for each configured member. It takes
 up to 100 of the oldest reservations that were never cataloged and are at least

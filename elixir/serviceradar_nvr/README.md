@@ -375,8 +375,9 @@ same recovery over
 
 Recovery refuses while a local writer or a publication task holds that block;
 recordings into other blocks continue. One recovery runs at a time, in a
-supervised task; another block's recovery gets the retryable
-`:nvr_recovery_capacity`. Until the task ends, the capacity owner refuses to
+supervised task with a 25-second deadline; another block's recovery gets the
+retryable `:nvr_recovery_capacity`. A task that fails or reaches its deadline
+returns `:nvr_recovery_unavailable`, also an unknown outcome to retry. Until the task ends, the capacity owner refuses to
 admit a writer, publish or reclaim that block. It first checks the retained
 inventory and physical free-space floor, and verifies the configured storage
 identity. It does not need capacity for a new media block. This local exclusion

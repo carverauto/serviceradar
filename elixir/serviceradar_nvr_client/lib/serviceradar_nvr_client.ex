@@ -106,7 +106,8 @@ defmodule ServiceRadarNVRClient do
   `clock_epoch`. Returns `{:ok, :sealed}` when the block is sealed at its last
   committed fragment, `{:ok, :discarded}` when it committed no media and was
   removed, `{:error, {:recover_status, status, error}}` for a non-200 answer (409
-  `block_unrecoverable` is final, 409 `block_active` is not),
+  `block_unrecoverable` is final, 409 `block_active` is not, and a 503 does not say
+  whether the block was finished),
   `{:error, :outcome_unknown}` when the response was lost or malformed, and
   `{:error, :invalid_recover_request}` before connecting for invalid arguments.
   Repeating a request is safe.

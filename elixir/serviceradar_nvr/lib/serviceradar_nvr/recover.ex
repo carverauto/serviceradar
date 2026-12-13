@@ -7,7 +7,8 @@ defmodule ServiceRadarNVR.Recover do
   reserved for the block. A block with committed fragments is repaired to the last
   one and sealed. A block whose verified journal commits no fragment holds no
   media, so its directory is removed. A sealed block is left as it is, so an exact
-  retry returns the same receipt.
+  retry returns the same receipt. A 503 is an unknown outcome: the gate may have
+  closed, or the recovery reached its deadline, after the block changed.
   """
 
   alias ServiceRadarNVR.Blocks
