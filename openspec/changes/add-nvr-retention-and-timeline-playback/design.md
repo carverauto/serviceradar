@@ -513,8 +513,8 @@ written, including the quarantine variants their cells name. Indexes over
 | `pending` | owed a copy, and the owed copy's binding recorded or a binding active | the recorded binding, or the active binding assigned on entry when none is recorded; changed only by transition 3's quarantine re-target | one `ArchiveBlockJob`, held while archiving is paused (below) | oldest unarchived over 1 h | kind (c) | open | upload backlog |
 | `failed_retryable` | job hit a provider error or unknown outcome | recorded | retried with backoff, held while archiving is paused (below) | oldest unarchived over 1 h | kind (c) | open | upload backlog |
 | `failed_terminal` | job hit 409 `archive_receipt_conflict` or 422 (archive object limit) | recorded | none; an operator resolves | `failed_terminal` entry | kind (c) | open | upload backlog |
-| `verified` | archive receipt recorded, or for a quarantined entry its quarantine-destination receipt; also a retention or reaper DELETE refused by a provider object lock or legal hold (`blocked_by_provider`, transition 7) | recorded | none; a `blocked_by_provider` delete is retried daily | "archive delete blocked by provider" when `blocked_by_provider` for over 24 h | kind (a) | terminal | none |
-| `deleting` | object retention or the reaper deleting (C3, C3a) | recorded | `ArchiveRetentionJob` | none | kind (c) | already terminal | archive deleting |
+| `verified` | archive receipt recorded, or for a quarantined entry its quarantine-destination receipt; also a retention or reaper DELETE refused by a provider object lock or legal hold (`blocked_by_provider`, transition 7) while every object of the copy is still present | recorded | none; a `blocked_by_provider` delete is retried daily | "archive delete blocked by provider" when `blocked_by_provider` for over 24 h | kind (a) | terminal | none |
+| `deleting` | object retention or the reaper deleting (C3, C3a); also a DELETE refused (`blocked_by_provider`, transition 7) after an object of the copy was already deleted; never playable | recorded | `ArchiveRetentionJob`; a `blocked_by_provider` delete is retried daily | "archive delete blocked by provider" when `blocked_by_provider` for over 24 h | kind (c) | already terminal | archive deleting |
 | `deleted` | absence confirmed | recorded | none | none | kind (a) | already terminal | none |
 | `missing` | archive copy found changed or absent | recorded | none until an operator resolves the entry by transition 8 or 9 | `archive_missing` until transition 8 or 9, plus `held_archive_missing` when held | kind (c) | already terminal | archive missing |
 
@@ -574,12 +574,15 @@ Transitions:
 6. **Each reconciler pass** re-enqueues any `pending` or `failed_retryable`
    entry that has no job (R5).
 7. **Retention**: `verified` to `deleting` to `deleted` (C3, C3a; a crash in
-   `deleting` resumes, C1); a HEAD mismatch makes the copy `missing`. A DELETE
-   refused by a provider object lock or legal hold returns an entry whose
-   objects are all still present to `verified`, and records
-   `archive_last_error_class = blocked_by_provider`; until a daily retry
-   succeeds its bytes are non-reapable (C3a), the reaper skips it and its
-   local copy stays kind (a).
+   `deleting` resumes, C1); a HEAD mismatch, or an object already absent
+   before the deletion began, makes the copy `missing`. A DELETE refused by a
+   provider object lock or legal hold records
+   `archive_last_error_class = blocked_by_provider`. If every object of the
+   copy is still present, the entry returns to `verified` and its local copy
+   stays kind (a). If an object was already deleted, the copy is no longer
+   playable: the entry stays `deleting` and its local copy stays kind (c).
+   Either way its bytes are non-reapable (C3a) and the reaper skips it until a
+   daily retry succeeds.
 8. **Operator re-archives a `missing` entry** (health tab, E2): offered only
    when `local_state` is `present` or `quarantined`. "Recorded binding" here
    is the owed copy's binding: `archive_binding_id` for an ordinary entry,
@@ -1297,8 +1300,9 @@ re-archived (C6). A kind (c) block in `deleting` resumes after a crash: each
 `ArchiveRetentionJob` pass first resumes entries in `deleting`, which repeats
 the idempotent versioned DELETE and the HEAD 404 check (C3) and then moves the
 entry to `deleted`. A `missing` entry's local
-copy stays kind (c), and a `blocked_by_provider` entry stays `verified` and
-kind (a), per the A6 table. Evicting kind (a) whose archive copy was deleted,
+copy stays kind (c), and a `blocked_by_provider` entry is `verified` and
+kind (a) while its archive copy is whole, or `deleting` and kind (c) once an
+object of it was deleted, per the A6 table. Evicting kind (a) whose archive copy was deleted,
 or evicting kind (b), removes the last copy; the
 recorded object retention or `reap_oldest` selection (C3, C3a), or the recorded
 full policy and local-only maximum age (C2), is the authority. This is
@@ -1625,12 +1629,15 @@ Versioned and locked buckets:
   bucket only adds a delete marker, which is not deletion
   (VMS design section 6), so it is never used there.
 - If HEAD shows a different ETag or length than the receipt, the job does not
-  delete and marks `archive_state = missing` with class `object_changed`.
+  delete and marks `archive_state = missing` with class `object_changed`. An
+  object already absent before the deletion began is handled the same way with
+  class `object_absent`; absence is accepted only when a committed deletion
+  resumes.
 - A provider refusal from object lock or a legal hold is reported as
-  `blocked_by_provider` and retried daily, not hot; the entry stays `verified`
-  (A6 transition 7). If an earlier object of the same entry was already
-  deleted, the copy is no longer whole: the entry stays `deleting` with that
-  class and is retried daily.
+  `blocked_by_provider` and retried daily, not hot. The entry returns to
+  `verified` while the copy is whole. If an earlier object of the same entry
+  was already deleted, it stays `deleting` and is not playable (A6 transition
+  7).
 
 Verified absence: after DELETE, HEAD must answer 404 for the deleted key (or
 for the deleted version on versioned buckets). Only then does the entry move to

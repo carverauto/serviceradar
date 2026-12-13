@@ -5,7 +5,8 @@ defmodule ServiceRadar.Camera.ArchiveRetention do
 
   Nothing here talks to the object store. `ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJob`
   deletes the objects and reports back through `complete/3`, `refused/3`,
-  `changed/3` and `failed/3`.
+  `missing/4` and `failed/3`. The disposition steps and the catalog state of one
+  outcome are committed in one transaction.
 
   A copy is due when it is `:verified`, its entry is not quarantined, no accepted
   hold covers it, and `archived_at` is older than the effective retention of its
@@ -20,7 +21,9 @@ defmodule ServiceRadar.Camera.ArchiveRetention do
   alias ServiceRadar.Camera.RecordingArchiveSettings
   alias ServiceRadar.Camera.RecordingCatalogEntry
   alias ServiceRadar.Camera.RecordingDisposition
+  alias ServiceRadar.Camera.RecordingHold
   alias ServiceRadar.Camera.RecordingHolds
+  alias ServiceRadar.Edge.RecoveryTransaction
   alias ServiceRadar.Repo
 
   require Ash.Query
@@ -148,15 +151,17 @@ defmodule ServiceRadar.Camera.ArchiveRetention do
           {:ok, RecordingCatalogEntry.t()} | {:error, term()}
   def complete(entry, %RecordingDisposition{reason: reason} = disposition, now)
       when reason in [:object_retention, :object_capacity] do
-    with {:ok, _} <- step(disposition, :executed),
-         {:ok, _} <- step(disposition, :verified_absent) do
-      transition(entry, %{
-        archive_state: :deleted,
-        archive_deleted_reason: reason,
-        archive_state_at: now,
-        archive_last_error_class: nil
-      })
-    end
+    transact(fn ->
+      with {:ok, _} <- step(disposition, :executed),
+           {:ok, _} <- step(disposition, :verified_absent) do
+        transition(entry, %{
+          archive_state: :deleted,
+          archive_deleted_reason: reason,
+          archive_state_at: now,
+          archive_last_error_class: nil
+        })
+      end
+    end)
   end
 
   def complete(_entry, _disposition, _now), do: {:error, :unexpected_deletion_reason}
@@ -172,27 +177,39 @@ defmodule ServiceRadar.Camera.ArchiveRetention do
   def refused(entry, disposition, opts) do
     state = if Keyword.fetch!(opts, :intact?), do: :verified, else: :deleting
 
-    with {:ok, _} <- step(disposition, :failed, %{error_class: @blocked_class}) do
-      transition(entry, %{
-        archive_state: state,
-        archive_state_at: Keyword.fetch!(opts, :now),
-        archive_last_error_class: @blocked_class
-      })
-    end
+    transact(fn ->
+      with {:ok, _} <- step(disposition, :failed, %{error_class: @blocked_class}) do
+        transition(entry, %{
+          archive_state: state,
+          archive_state_at: Keyword.fetch!(opts, :now),
+          archive_last_error_class: @blocked_class
+        })
+      end
+    end)
   end
 
-  @doc "An object is not the one the receipt describes, so it is left alone and the copy is `:missing`."
-  @spec changed(RecordingCatalogEntry.t(), RecordingDisposition.t() | nil, DateTime.t()) ::
-          {:ok, map()} | {:error, term()}
-  def changed(entry, disposition, now) do
-    with {:ok, _} <- failed_step(disposition, "object_changed") do
-      RecordingHolds.mark_archive_missing_and_fallback_pin(
-        entry.id,
-        %{error_class: "object_changed"},
-        actor: @system_actor,
-        now: now
-      )
-    end
+  @doc """
+  The copy is not the one the receipt describes: an object differs
+  (`object_changed`) or was already gone (`object_absent`). Nothing is deleted and
+  the copy is `:missing`.
+  """
+  @spec missing(
+          RecordingCatalogEntry.t(),
+          RecordingDisposition.t() | nil,
+          String.t(),
+          DateTime.t()
+        ) :: {:ok, map()} | {:error, term()}
+  def missing(entry, disposition, error_class, now) when is_binary(error_class) do
+    transact(fn ->
+      with {:ok, _} <- failed_step(disposition, error_class) do
+        RecordingHolds.mark_archive_missing_and_fallback_pin(
+          entry.id,
+          %{error_class: error_class},
+          actor: @system_actor,
+          now: now
+        )
+      end
+    end)
   end
 
   @doc """
@@ -208,6 +225,9 @@ defmodule ServiceRadar.Camera.ArchiveRetention do
       archive_last_error_class: error_class
     })
   end
+
+  defp transact(fun),
+    do: RecoveryTransaction.run([RecordingCatalogEntry, RecordingHold, RecordingDisposition], fun)
 
   defp failed_step(nil, _class), do: {:ok, nil}
   defp failed_step(disposition, class), do: step(disposition, :failed, %{error_class: class})

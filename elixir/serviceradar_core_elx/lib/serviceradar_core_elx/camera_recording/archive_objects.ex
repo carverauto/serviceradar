@@ -10,6 +10,9 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveObjects do
   On a versioned bucket the exact version `HEAD` reported is deleted. A plain
   `DELETE` there only hides the object behind a delete marker, so a `404` that
   carries a marker does not count as absent.
+
+  `config.deadline` is the monotonic millisecond at which the caller's pass ends.
+  No request starts after it or outlives it: both answer `:pass_deadline`.
   """
 
   alias ServiceRadar.Camera.ArchiveStorageHTTP, as: HTTP
@@ -138,7 +141,19 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveObjects do
     with {:ok, uri} <- HTTP.object_uri(destination["endpoint"], destination["bucket"], object.key) do
       url = uri |> with_version(object.version_id) |> URI.to_string()
       headers = HTTP.sign(provider, method, url, [], nil)
-      HTTP.request(config, method, url, headers, nil, @request_timeout_ms, @max_error_bytes)
+      request_before_deadline(config, method, url, headers)
+    end
+  end
+
+  defp request_before_deadline(config, method, url, headers) do
+    timeout = min(@request_timeout_ms, config.deadline - System.monotonic_time(:millisecond))
+
+    if timeout > 0 do
+      with {:error, _reason} = error <- HTTP.request(config, method, url, headers, nil, timeout, @max_error_bytes) do
+        if System.monotonic_time(:millisecond) >= config.deadline, do: {:error, :pass_deadline}, else: error
+      end
+    else
+      {:error, :pass_deadline}
     end
   end
 

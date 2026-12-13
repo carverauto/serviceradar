@@ -356,8 +356,8 @@ the recorded footage prefix.
     per pass. A camera's own retention override wins over this setting, and a
     plan maximum caps both. **Shortening the retention permanently deletes the
     copies that are now too old, starting with the next pass.**
-  - Each object must still match its archive receipt (ETag and length) or the
-    copy is marked `missing` and left alone. A copy is marked `deleted` only
+  - Each object must still exist and match its archive receipt (ETag and length)
+    or the copy is marked `missing` and left alone. A copy is marked `deleted` only
     after a `HEAD` confirms that every object is gone. The bucket must answer
     `404` for a missing object: AWS S3 does so only if the credential may also
     list the bucket (`s3:ListBucket`), and answers `403` otherwise, which leaves
@@ -365,9 +365,12 @@ the recorded footage prefix.
   - On a versioned bucket the credential also needs permission to delete object
     versions (`s3:DeleteObjectVersion` on AWS S3).
   - A delete the provider refuses (object lock, legal hold or missing
-    permission) is shown as `Delete blocked by provider` and retried daily.
+    permission) is shown as `Delete blocked by provider` and retried daily. The
+    copy stays `verified` if no object was deleted yet. If some were, it stays
+    `deleting` and its archive copy can no longer be played.
   - Held recordings, quarantined recordings and local copies are never deleted
-    by this job. Nothing is deleted while the deployment recovery gate is closed.
+    by this job. Nothing is deleted while the deployment recovery gate is closed,
+    and a pass that is running when it closes stops before the next delete.
 - **Optional object-tier byte budget (`C3a`):** Set `object_budget_mode` to
   `unlimited` (default) or `limited` (`object_budget_bytes >= 1 GiB` /
   `1,073,741,824` bytes), with `object_high_water_percent` (default `90%`,

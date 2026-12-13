@@ -2841,6 +2841,17 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
 
     assert ["requested", "executed", "verified_absent"] == disposition_steps(deleted)
 
+    # An outcome the catalog refuses, here for a copy that is already deleted,
+    # leaves no disposition steps behind.
+    for outcome <- [
+          fn -> ArchiveRetention.complete(failed, requested, now) end,
+          fn -> ArchiveRetention.refused(failed, requested, intact?: true, now: now) end,
+          fn -> ArchiveRetention.missing(failed, requested, "object_changed", now) end
+        ] do
+      assert {:error, _} = outcome.()
+      assert ["requested", "executed", "verified_absent"] == disposition_steps(deleted)
+    end
+
     # Once an object is gone the copy cannot go back to verified.
     {:ok, partial} = ArchiveRetention.begin(twenty_nine, %{}, now)
 
@@ -2851,7 +2862,7 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
              )
 
     assert {:ok, %{entry: %{archive_state: :missing, archive_last_error_class: "object_changed"}}} =
-             ArchiveRetention.changed(refused, partial.disposition, now)
+             ArchiveRetention.missing(refused, partial.disposition, "object_changed", now)
   end
 
   defp archived_entry(ctx, binding, archived_at, index) do

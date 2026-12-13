@@ -10,12 +10,17 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJob do
 
   For each entry the pass compares all objects with the receipt, commits the
   decision to delete after the hold check, deletes each object, and marks the
-  copy `:deleted` only when a `HEAD` confirms that every object is gone. Only the
+  copy `:deleted` only when a `HEAD` confirms that every object is gone. An entry
+  whose objects differ or were already gone becomes `:missing` instead. Only the
   archive copy is deleted. A local copy stays under the local retention rules.
 
-  Without a delete credential the pass deletes nothing. A batch in which nothing
-  could be deleted ends the pass, so an unreachable provider or a key without
-  delete permission costs one batch instead of the whole backlog.
+  Without a delete credential the pass deletes nothing. A batch with failures in
+  which nothing was deleted ends the pass, so an unreachable provider or a key
+  without delete permission costs one batch instead of the whole backlog.
+
+  The recovery gate and the pass deadline are checked again before each entry,
+  each decision and each `DELETE`. An entry cut off in between stays `:deleting`
+  and the next pass resumes it.
   """
 
   # ServiceRadar runs OSS Oban (Oban.Engines.Basic), not Oban Pro.
@@ -45,14 +50,14 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJob do
   @concurrency 4
   @pass_budget_ms 240_000
   @telemetry_event [:serviceradar, :camera_recording, :archive_retention, :pass]
-  @counters %{deleted: 0, skipped: 0, changed: 0, refused: 0, failed: 0}
+  @counters %{deleted: 0, skipped: 0, missing: 0, refused: 0, failed: 0}
 
   @type summary :: %{
           status: :ok | :skipped | :stalled,
           reason: atom() | nil,
           deleted: non_neg_integer(),
           skipped: non_neg_integer(),
-          changed: non_neg_integer(),
+          missing: non_neg_integer(),
           refused: non_neg_integer(),
           failed: non_neg_integer()
         }
@@ -84,14 +89,16 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJob do
   end
 
   defp context(settings, secret_id, opts) do
+    deadline = Keyword.get(opts, :deadline, System.monotonic_time(:millisecond) + @pass_budget_ms)
+
     %{
       catalog: Keyword.get(opts, :catalog, ArchiveRetention),
       settings: settings,
       secret_id: secret_id,
       entitlement: Keyword.get_lazy(opts, :entitlement, &StorageEntitlements.effective_state/0),
-      http: Keyword.get_lazy(opts, :http, &http_config/0),
+      http: opts |> Keyword.get_lazy(:http, &http_config/0) |> Map.put(:deadline, deadline),
       now: Keyword.get(opts, :now, DateTime.utc_now()),
-      deadline: System.monotonic_time(:millisecond) + @pass_budget_ms,
+      deadline: deadline,
       opts: opts
     }
   end
@@ -115,15 +122,23 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJob do
     |> elem(0)
   end
 
-  defp run_batch_within_budget(batch, {summary, providers} = acc, ctx) do
-    if System.monotonic_time(:millisecond) >= ctx.deadline do
-      {:halt, acc}
-    else
-      providers = load_providers(batch, providers, ctx)
-      outcomes = run_batch(batch, providers, ctx)
-      summary = Enum.reduce(outcomes, summary, fn {kind, _}, acc -> Map.update!(acc, kind, &(&1 + 1)) end)
-      continue_unless_stalled(stall_reason(outcomes), summary, providers)
+  defp run_batch_within_budget(batch, {summary, providers}, ctx) do
+    case check_pass_open(ctx) do
+      :ok ->
+        providers = load_providers(batch, providers, ctx)
+        outcomes = run_batch(batch, providers, ctx)
+        summary = Enum.reduce(outcomes, summary, fn {kind, _}, acc -> Map.update!(acc, kind, &(&1 + 1)) end)
+        continue_unless_stalled(stall_reason(outcomes), summary, providers)
+
+      {:skip, reason} ->
+        {:halt, {%{summary | reason: reason}, providers}}
     end
+  end
+
+  defp check_pass_open(ctx) do
+    if System.monotonic_time(:millisecond) >= ctx.deadline,
+      do: {:skip, :pass_deadline},
+      else: check_recovery_gate(ctx.opts)
   end
 
   defp continue_unless_stalled(nil, summary, providers), do: {:cont, {summary, providers}}
@@ -143,20 +158,24 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJob do
     |> Enum.map(fn {:ok, outcome} -> outcome end)
   end
 
+  # Entries that were skipped or went missing left the queue, so a batch of only
+  # those does not stop the pass.
   defp stall_reason(outcomes) do
-    if Enum.all?(outcomes, fn {kind, _} -> kind in [:refused, :failed] end) do
-      outcomes |> List.first() |> elem(1)
+    if not List.keymember?(outcomes, :deleted, 0) do
+      Enum.find_value(outcomes, fn {kind, reason} -> if kind in [:refused, :failed], do: reason end)
     end
   end
 
   defp process({mode, item}, receipts, providers, ctx) do
     entry = entry(item)
 
-    with {:ok, provider} <- Map.fetch!(providers, entry.archive_binding_id),
+    with :ok <- check_pass_open(ctx),
+         {:ok, provider} <- Map.fetch!(providers, entry.archive_binding_id),
          {:ok, objects} <- receipt_objects(entry, receipts, provider) do
       present = ArchiveObjects.inspect_all(ctx.http, provider, objects)
       process_inspected(mode, item, objects, present, provider, ctx)
     else
+      {:skip, reason} -> {:skipped, reason}
       {:error, reason} -> unknown(mode, entry, reason, ctx)
     end
   end
@@ -165,7 +184,10 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJob do
   defp entry(entry), do: entry
 
   defp process_inspected(:expire, {entry, _}, _objects, {:error, :object_changed}, _provider, ctx),
-    do: changed(entry, nil, ctx)
+    do: missing(entry, nil, :object_changed, ctx)
+
+  defp process_inspected(:expire, {entry, _}, objects, {:ok, present}, _provider, ctx)
+       when length(present) < length(objects), do: missing(entry, nil, :object_absent, ctx)
 
   defp process_inspected(:expire, {entry, days}, objects, {:ok, present}, provider, ctx) do
     attrs = %{
@@ -173,20 +195,19 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJob do
       effective_settings: %{"archive_retention_days" => days}
     }
 
-    case ctx.catalog.begin(entry, attrs, ctx.now) do
-      {:ok, %{entry: entry, disposition: disposition}} ->
-        remove(entry, disposition, objects, present, provider, ctx)
-
-      # A hold was accepted, or another pass took the entry, since it was selected.
-      {:error, _reason} ->
-        {:skipped, :no_longer_due}
+    with :ok <- check_pass_open(ctx),
+         {:ok, %{entry: entry, disposition: disposition}} <- ctx.catalog.begin(entry, attrs, ctx.now) do
+      remove(entry, disposition, objects, present, provider, ctx)
+    else
+      {:skip, reason} -> {:skipped, reason}
+      {:error, reason} -> not_begun(reason)
     end
   end
 
   defp process_inspected(:resume, entry, objects, inspected, provider, ctx) do
     case {ctx.catalog.requested_disposition(entry), inspected} do
       {{:ok, disposition}, {:ok, present}} -> remove(entry, disposition, objects, present, provider, ctx)
-      {{:ok, disposition}, {:error, :object_changed}} -> changed(entry, disposition, ctx)
+      {{:ok, disposition}, {:error, :object_changed}} -> missing(entry, disposition, :object_changed, ctx)
       {{:ok, _disposition}, {:error, reason}} -> unknown(:resume, entry, reason, ctx)
       {{:error, reason}, _inspected} -> unknown(:resume, entry, reason, ctx)
     end
@@ -195,18 +216,30 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJob do
   defp process_inspected(:expire, {entry, _}, _objects, {:error, reason}, _provider, ctx),
     do: unknown(:expire, entry, reason, ctx)
 
+  # A hold was accepted, or the entry changed state, since it was selected.
+  defp not_begun({:blocked_by_hold, _}), do: {:skipped, :no_longer_due}
+  defp not_begun({:archive_copy_not_deletable, _}), do: {:skipped, :no_longer_due}
+  defp not_begun(:quarantined_entry_pinned), do: {:skipped, :no_longer_due}
+  defp not_begun(_reason), do: {:failed, :catalog_update_failed}
+
   defp remove(entry, disposition, objects, present, provider, ctx) do
     present
     |> Enum.with_index()
     |> Enum.reduce_while(:ok, fn {object, index}, :ok ->
-      case ArchiveObjects.delete(ctx.http, provider, object) do
-        :ok -> {:cont, :ok}
+      with :ok <- check_pass_open(ctx),
+           :ok <- ArchiveObjects.delete(ctx.http, provider, object) do
+        {:cont, :ok}
+      else
+        {:skip, reason} -> {:halt, {:skip, reason}}
         {:error, reason} -> {:halt, {:error, reason, index}}
       end
     end)
     |> case do
       :ok ->
         entry |> ctx.catalog.complete(disposition, ctx.now) |> outcome(:deleted)
+
+      {:skip, reason} ->
+        {:skipped, reason}
 
       {:error, :blocked_by_provider, index} ->
         intact? = index == 0 and length(present) == length(objects)
@@ -220,7 +253,11 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJob do
     end
   end
 
-  defp changed(entry, disposition, ctx), do: entry |> ctx.catalog.changed(disposition, ctx.now) |> outcome(:changed)
+  defp missing(entry, disposition, reason, ctx),
+    do: entry |> ctx.catalog.missing(disposition, Atom.to_string(reason), ctx.now) |> outcome(:missing)
+
+  # The pass ended mid-way. Whatever state was committed stands.
+  defp unknown(_mode, _entry, :pass_deadline, _ctx), do: {:skipped, :pass_deadline}
 
   # Nothing was deleted from an entry that is still `:verified`, so its state stands.
   defp unknown(:expire, _entry, reason, _ctx), do: {:failed, error_atom(reason)}
@@ -335,10 +372,10 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJob do
       summary.status == :stalled ->
         Logger.warning("Archive retention stopped: nothing in a batch could be deleted (#{summary.reason})")
 
-      summary.deleted + summary.changed + summary.refused + summary.failed > 0 ->
+      summary.deleted + summary.missing + summary.refused + summary.failed > 0 ->
         Logger.info(
           "Archive retention deleted #{summary.deleted} archive copies " <>
-            "(changed #{summary.changed}, refused #{summary.refused}, failed #{summary.failed})"
+            "(missing #{summary.missing}, refused #{summary.refused}, failed #{summary.failed})"
         )
 
       true ->

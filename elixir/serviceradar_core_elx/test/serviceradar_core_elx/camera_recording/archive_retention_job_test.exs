@@ -36,7 +36,7 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJobTest do
     def requested_disposition(entry), do: {:ok, %{entry_id: entry.id}}
     def complete(entry, _disposition, _now), do: record({:complete, entry.id})
     def refused(entry, _disposition, opts), do: record({:refused, entry.id, opts[:intact?]})
-    def changed(entry, disposition, _now), do: record({:changed, entry.id, disposition})
+    def missing(entry, disposition, class, _now), do: record({:missing, entry.id, disposition, class})
     def failed(entry, class, _now), do: record({:failed, entry.id, class})
 
     defp record(event) do
@@ -64,7 +64,18 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJobTest do
       start:
         {Agent, :start_link,
          [
-           fn -> %{due: [], resumable: [], begin: :ok, events: [], objects: %{}, markers: MapSet.new(), mode: nil} end,
+           fn ->
+             %{
+               due: [],
+               resumable: [],
+               begin: :ok,
+               events: [],
+               objects: %{},
+               markers: MapSet.new(),
+               mode: nil,
+               close_gate: nil
+             }
+           end,
            [name: Catalog]
          ]}
     })
@@ -145,18 +156,84 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJobTest do
     assert objects() == before
   end
 
-  test "leaves the copy alone when one object no longer matches its receipt", ctx do
-    for change <- [%{etag: "\"other\""}, %{length: 999}] do
+  test "stops deleting as soon as the recovery gate closes during a pass", ctx do
+    generation = "00000000-0000-4000-8000-000000000021"
+    gate = %{generation: generation, path: Path.join(ctx.tmp_dir, "state.json")}
+    opts = Keyword.put(ctx.opts, :recovery_gate, gate)
+
+    # Closing on the first HEAD prevents the decision; closing on the first
+    # DELETE leaves the committed entry for a later pass.
+    for {closes_on, begun, remaining} <- [{"HEAD", 0, 3}, {"DELETE", 1, 2}] do
+      File.write!(gate.path, ~s({"generation":"#{generation}","state":"ready"}))
+      put(objects: %{}, events: [], close_gate: {closes_on, gate.path})
+      put(due: [{seed(1), 30}])
+
+      assert {:ok, %{deleted: 0, skipped: 1, failed: 0}} = ArchiveRetentionJob.run_pass(opts)
+      assert map_size(objects()) == remaining
+      assert Enum.count(events(), &match?({:begin, _, _}, &1)) == begun
+      refute Enum.any?(events(), &(elem(&1, 0) in [:complete, :failed, :missing]))
+    end
+  end
+
+  test "a request still open at the end of the pass is cut off and its entry left for the next one", ctx do
+    entry = seed(1)
+    put(due: [{entry, 30}], mode: {:hold_delete, self()})
+    opts = Keyword.put(ctx.opts, :deadline, System.monotonic_time(:millisecond) + 2_000)
+
+    assert {:ok, %{status: :ok, deleted: 0, skipped: 1, failed: 0}} = ArchiveRetentionJob.run_pass(opts)
+    refute Enum.any?(events(), &(elem(&1, 0) in [:complete, :failed, :missing]))
+  end
+
+  test "leaves the copy alone when an object is gone or no longer matches its receipt", ctx do
+    changes = [
+      {&Map.put(&1, :etag, "\"other\""), "object_changed"},
+      {&Map.put(&1, :length, 999), "object_changed"},
+      {fn _object -> nil end, "object_absent"}
+    ]
+
+    for {change, class} <- changes do
       entry = seed(1)
       put(due: [{entry, 30}], events: [])
-      update_object(entry, "descriptor.json", &Map.merge(&1, change))
+      update_object(entry, "descriptor.json", change)
       before = objects()
 
-      assert {:ok, %{status: :ok, changed: 1, deleted: 0}} = ArchiveRetentionJob.run_pass(ctx.opts)
+      assert {:ok, %{status: :ok, missing: 1, deleted: 0}} = ArchiveRetentionJob.run_pass(ctx.opts)
       assert objects() == before
-      assert {:changed, entry.id, nil} in events()
+      assert {:missing, entry.id, nil, class} in events()
       refute Enum.any?(events(), &match?({:begin, _, _}, &1))
     end
+  end
+
+  test "a batch of only missing copies does not hold back the rest", ctx do
+    missing = for n <- 1..20, do: seed(n)
+    for entry <- missing, do: update_object(entry, "init.mp4", fn _object -> nil end)
+    put(due: for(entry <- missing ++ [seed(21)], do: {entry, 30}))
+
+    assert {:ok, %{status: :ok, missing: 20, deleted: 1}} = ArchiveRetentionJob.run_pass(ctx.opts)
+  end
+
+  test "a batch that deleted nothing and had a failure ends the pass", ctx do
+    missing = seed(1)
+    locked = seed(2)
+    update_object(missing, "init.mp4", fn _object -> nil end)
+    update_object(locked, "init.mp4", &Map.put(&1, :locked, true))
+    put(due: [{missing, 30}, {locked, 30}])
+
+    capture_log(fn ->
+      assert {:ok, %{status: :stalled, reason: :blocked_by_provider, missing: 1, refused: 1}} =
+               ArchiveRetentionJob.run_pass(ctx.opts)
+    end)
+  end
+
+  test "a decision the catalog cannot commit is a failure, not a skip", ctx do
+    put(due: [{seed(1), 30}], begin: {:error, :database_unavailable})
+    before = objects()
+
+    capture_log(fn ->
+      assert {:ok, %{status: :stalled, failed: 1, skipped: 0}} = ArchiveRetentionJob.run_pass(ctx.opts)
+    end)
+
+    assert objects() == before
   end
 
   test "deletes nothing when the entry is no longer due under its row lock", ctx do
@@ -262,6 +339,7 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJobTest do
 
     Agent.get_and_update(Catalog, fn state ->
       state = %{state | events: [{:http, method, uri.path, version} | state.events]}
+      with {^method, path} <- state.close_gate, do: File.rm(path)
 
       if headers["authorization"] =~ "Credential=EXAMPLEDELETEKEY01/",
         do: respond(method, uri.path, version, state),
@@ -270,6 +348,9 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJobTest do
   end
 
   defp respond(_method, _path, _version, %{mode: :unavailable} = state), do: {{503, %{}, ""}, state}
+
+  defp respond("DELETE", _path, _version, %{mode: {:hold_delete, parent}} = state),
+    do: {{:hold, parent, {204, %{}, ""}}, state}
 
   defp respond("HEAD", path, version, state) do
     object = state.objects[path]
@@ -336,5 +417,13 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJobTest do
   defp objects, do: Agent.get(Catalog, & &1.objects)
   defp events, do: Catalog |> Agent.get(& &1.events) |> Enum.reverse()
 
-  defp update_object(entry, name, fun), do: Agent.update(Catalog, &update_in(&1, [:objects, path(entry, name)], fun))
+  # A function that returns nil removes the object.
+  defp update_object(entry, name, fun) do
+    Agent.update(Catalog, fn state ->
+      case fun.(state.objects[path(entry, name)]) do
+        nil -> update_in(state.objects, &Map.delete(&1, path(entry, name)))
+        object -> put_in(state.objects[path(entry, name)], object)
+      end
+    end)
+  end
 end
