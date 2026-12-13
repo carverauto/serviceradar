@@ -31,6 +31,12 @@ depends on the remote packet-capture session, RBAC, and audit support.
 Run with no subcommand and no arguments to launch an interactive TUI; run with
 `-help` for the built-in usage summary.
 
+The standalone `serviceradar-config-updater` image runs
+`srctl compose-update-config`. The command migrates legacy bootstrap secrets
+from the shared certificate directory into the auth and admin directories,
+including when the directories are on separate volumes. It validates the
+restored admin credentials before replacing `core.json` atomically.
+
 ## Default mode: bcrypt password hashing
 
 With no subcommand, the CLI generates a **bcrypt** hash, used for the admin

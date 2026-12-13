@@ -38,6 +38,23 @@ Build a subset:
 ./scripts/build-images.sh --local --tag local core web agent-gateway agent
 ```
 
+The datasvc, log-collector, trapd, config-updater, and cert-generator images
+use shell-free Debian 13 distroless runtimes as UID `10001` in both Dockerfile
+and Bazel builds. Use `serviceradar-tools` for troubleshooting that requires
+a shell. The image build script uses the checked-in
+`docker/compose/Dockerfile.cert-generator`.
+
+The standalone cert-generator image writes to `/certs`. If the volume already
+contains certificate material, restore the original `root.pem` and
+`root-key.pem` together. The generator requires a valid CA pair before it
+repairs missing or invalid service certificates and restricts private keys
+to mode `0600`. Set `FORCE_CERT_REGEN=true` to replace service certificates
+while retaining the CA.
+
+The default Compose stack uses separate Alpine bootstrap jobs named
+`cert-generator` and `config-updater`. Follow the
+[Compose setup guide](../docs/docs/docker-setup.md) when operating those jobs.
+
 ### 3. Push Images to Harbor
 
 Push a tagged build:

@@ -17,7 +17,7 @@
 - [x] 3.3 Replace `entrypoint-trapd.sh` with native env overrides in `rust/trapd` and migrate `serviceradar-trapd` to `distroless_cc`.
 - [x] 3.4 Move `update-config.sh` logic into a `srctl` subcommand (`compose-update-config`) and migrate `serviceradar-config-updater` to `distroless_static`.
 - [x] 3.5 Port `entrypoint-certs.sh` (`openssl` CLI) to a static Go `crypto/x509` binary (`go/cmd/tools/cert-generator`) and migrate `serviceradar-cert-generator` to `distroless_static`.
-- [x] 3.6 Remove Phase 2 images from the `distroless_contract_test` pending-migration allowlist.
+- [x] 3.6 Move the five Phase 2 indexes into `distroless_contract_test` coverage, bringing the total to 12 indexes across `linux/amd64` and `linux/arm64/v8`.
 
 ## 4. Phase 3 Image Migrations (4 Elixir Images)
 - [ ] 4.1 Implement a compiled static Elixir release launcher supporting `start`, `eval`, `rpc`, and `pid` without `/bin/sh`.
