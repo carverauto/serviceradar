@@ -53,7 +53,6 @@ defmodule ServiceRadarCoreElx.CameraRecording.NVRReconcileJob do
   @lookup_batch_size 50
   # A block lasts at most 270 s and its request at most 300 s.
   @min_age_seconds 600
-  @telemetry_event [:serviceradar, :camera_recording, :reconcile, :pass]
   @outcomes [:adopted, :absent, :unrecoverable, :deferred]
 
   @type member_summary :: %{
@@ -111,9 +110,9 @@ defmodule ServiceRadarCoreElx.CameraRecording.NVRReconcileJob do
         |> Enum.chunk_every(@lookup_batch_size)
         |> Enum.reduce(summary, &reconcile_batch(&1, pass, &2))
 
-      {:ok, emit_telemetry(summary)}
+      {:ok, summary}
     else
-      {:skip, reason} -> {:ok, emit_telemetry(%{summary | status: :skipped, skipped_reason: reason})}
+      {:skip, reason} -> {:ok, %{summary | status: :skipped, skipped_reason: reason}}
       {:error, _reason} = error -> error
     end
   end
@@ -221,14 +220,4 @@ defmodule ServiceRadarCoreElx.CameraRecording.NVRReconcileJob do
   defp writer_retirement({:error, _reason} = error), do: error
 
   defp count(summary, outcome) when outcome in @outcomes, do: Map.update!(summary, outcome, &(&1 + 1))
-
-  defp emit_telemetry(summary) do
-    :telemetry.execute(
-      @telemetry_event,
-      Map.take(summary, @outcomes),
-      Map.take(summary, [:member, :storage_id, :status, :skipped_reason])
-    )
-
-    summary
-  end
 end

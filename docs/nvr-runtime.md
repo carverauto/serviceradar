@@ -47,6 +47,10 @@ behind (see
 [Interrupted block recovery](nvr-ingest.md#interrupted-block-recovery)). Automatic
 pool assignment and the quarantine of unrecoverable or unreserved blocks remain
 pending. See [Archive upload](#archive-upload).
+Do not enable production recording policies through this runtime yet. Open
+reservations are now reconciled, but reconciliation does not page the NVR
+inventory, adopt rotated blocks, handle blocks it cannot attribute to a
+reservation, or reconcile archive state.
 Workload updates use `OnDelete` until coordinated drain/fencing is implemented.
 The [first-camera milestone](nvr-ingest.md) tracks the remaining recording, archive
 playback and deployed storage acceptance boundaries.
