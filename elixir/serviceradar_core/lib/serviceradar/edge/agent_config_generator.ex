@@ -200,7 +200,7 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
         generate_collecting_audits(agent_id, partition_id)
 
       config = materialize_config_json(config)
-      commit_deferred_audits(audits)
+      SecretBroker.write_audits(audits)
       commit_deferred_instance_deliveries(delivered_instance_ids)
       {:ok, config}
     end
@@ -270,7 +270,7 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
 
   @doc "Records the credential use and deliveries of a configuration the agent was sent."
   def record_delivery({audits, instance_ids}) do
-    commit_deferred_audits(audits)
+    SecretBroker.write_audits(audits)
     commit_deferred_instance_deliveries(instance_ids)
   end
 
@@ -285,7 +285,7 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
       :not_modified
     else
       config = materialize_config_json(config)
-      commit_deferred_audits(deferred_audits)
+      SecretBroker.write_audits(deferred_audits)
       commit_deferred_instance_deliveries(delivered_instance_ids)
       # An empty current_version is a first fetch / not-yet-committed agent (e.g. a config
       # section that deferred its version commit), not an operator config change. It would
@@ -382,7 +382,7 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
         generate_collecting_audits(agent_id, partition_id)
 
       config = materialize_config_json(config)
-      commit_deferred_audits(audits)
+      SecretBroker.write_audits(audits)
       commit_deferred_instance_deliveries(delivered_instance_ids)
       to_proto_response(config)
     end
@@ -2502,8 +2502,6 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
   end
 
   defp authenticated_partition(_value), do: {:error, :authenticated_partition_required}
-
-  defp commit_deferred_audits(audits), do: Enum.each(audits, &SecretBroker.write_audit/1)
 
   defp commit_deferred_instance_deliveries([]), do: :ok
 

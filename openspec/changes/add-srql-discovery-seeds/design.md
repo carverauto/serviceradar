@@ -92,7 +92,8 @@ Compile a run's configuration privately and never store it in the shared cache.
 Drop the collector's cached entry before delivery, so that its next poll
 compiles the current configuration. Record credential use and deliveries only
 when the session reports that it sent the configuration. An older gateway's
-plain answer does not say whether it sent one, so record nothing for it. Record
+plain answer does not say whether it sent one, so record nothing for it. Write
+the recorded credential uses in batches, not one statement for each device. Record
 a refused or failed credential resolution at once. Run now dispatches outside a
 transaction, so a later failure keeps these records. Ordinary polls keep
 their accounting. Sweep promotion already supplies an explicit override and must

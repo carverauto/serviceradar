@@ -622,9 +622,12 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
 
     reporting = Map.put(metadata, :reports_config_delivery, true)
 
+    # The broken controller's failed row is always written on its own.
     for {delivery, total} <- [held: 0, sent: 1] do
       {reporter, _} = start_control_session(collector, self(), reporting, delivery: delivery)
+      inserts = count_audit_inserts()
       assert {:ok, _} = MapperRun.dispatch(current, actor: actor)
+      assert :counters.get(inserts, 1) == 1 + total
       assert_received {:push_config, %{config_version: ^version}}
       assert deliveries.() == total
       assert uses.() == List.duplicate(List.duplicate(:success, 1 + total), 3)
@@ -674,6 +677,28 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
       inserted_at: created,
       scheduled_at: created
     }
+  end
+
+  defp count_audit_inserts do
+    inserts = :counters.new(1, [])
+    handler = "audit-inserts-#{System.unique_integer([:positive])}"
+    test_pid = self()
+
+    :ok =
+      :telemetry.attach(
+        handler,
+        [:service_radar, :repo, :query],
+        fn _event, _measurements, %{query: query}, _config ->
+          if test_pid in [self() | Process.get(:"$callers", [])] and
+               query =~ ~r/^INSERT INTO .*"credential_secret_resolution_audits"/ do
+            :counters.add(inserts, 1, 1)
+          end
+        end,
+        nil
+      )
+
+    on_exit(fn -> :telemetry.detach(handler) end)
+    inserts
   end
 
   defp edit_after_read(last_read, statement, uuid) do

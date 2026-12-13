@@ -25,6 +25,7 @@
 - [x] 2.19 Report a sent configuration without waiting for core to record the push.
 - [x] 2.20 Refuse a save built from a changed job, and poll for the full configuration after a deferred apply.
 - [x] 2.21 Cover controllers and the manual list read by a direct update in the changed-job check.
+- [x] 2.22 Write the credential uses of a sent configuration in batches.
 
 ## 3. Settings
 - [x] 3.1 Add the query field beside manual targets, a bounded non-mutating preview, actionable errors and a seed source summary.
