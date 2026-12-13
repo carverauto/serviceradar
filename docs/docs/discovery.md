@@ -41,6 +41,40 @@ observations.
 2. Onboard a sync-capable agent.
 3. Verify updates flow through DIRE into inventory.
 
+## Select discovery targets
+
+In **Settings > Networks > Discovery**, create or edit a mapper job. Choose
+the partition and collector that can reach your targets. Under **Discovery
+targets**, use either input or combine them.
+
+- **Manual seeds** accepts IP addresses, networks and hostnames separated by
+  commas or newlines. For example, enter `192.0.2.8` and `switch.example.com`.
+- **SRQL query** selects inventory records. Use `in:devices` to select devices
+  or `in:agents status:connected` to select the hosts of connected agents.
+  Add filters to narrow the selection. Result limits and aggregations are
+  unsupported because discovery evaluates every matching page.
+
+An agent match contributes the primary IP of its linked device. The selected
+agent does not become the collector. The job still uses its configured
+collector or an eligible collector in the partition.
+
+Choose **Preview targets** to check the combined count, a sample of seeds,
+duplicates and skipped matches before saving. Preview reads inventory without
+starting a scan. A missing host link, a superseded agent, a device in another
+partition or an unusable or ambiguous IP can exclude a match.
+
+Core evaluates the query again at each scheduled run and when you choose
+**Run now**. A successful query with no eligible matches runs only the
+manual seeds. With no seeds, the run is skipped. If a page fails or the
+combined seed list exceeds the command size limit, the whole run stops.
+Check the job error, narrow the query or split the job. The next scheduled
+run tries again.
+
+The selection determines where discovery starts. The existing recursion
+settings determine how far it continues. Credential rules still apply per
+target. Sweep promotions continue to use only the addresses they promote.
+Clearing the query returns the job to its normal collector schedule.
+
 ## Supported Devices for Enriched Discovery
 
 Mapper discovers and enriches any SNMP-capable device. For selected platforms it

@@ -12,15 +12,26 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
   alias ServiceRadar.Credentials.NetworkCredentialRule
   alias ServiceRadar.Credentials.NetworkCredentialSecret
   alias ServiceRadar.Identity.DeviceAliasState
+  alias ServiceRadar.Infrastructure.Agent
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.DeviceSNMPCredential
   alias ServiceRadar.NetworkDiscovery.MapperJob
   alias ServiceRadar.NetworkDiscovery.MapperMikrotikController
   alias ServiceRadar.NetworkDiscovery.MapperSeed
+  alias ServiceRadar.NetworkDiscovery.MapperTargets
   alias ServiceRadar.NetworkDiscovery.MapperUnifiController
   alias ServiceRadar.Repo
   alias ServiceRadar.SNMPProfiles.ReusableCredential
   alias ServiceRadar.SNMPProfiles.SNMPProfile
+
+  defmodule SelectionRunner do
+    @moduledoc false
+    def query_page(query, opts) do
+      cursor = Keyword.get(opts, :cursor)
+      send(self(), {:page, query, opts[:limit], cursor})
+      Process.get({__MODULE__, cursor}, {:error, :unexpected_page})
+    end
+  end
 
   @tag :integration
   setup do
@@ -1666,6 +1677,208 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
     assert_mapper_cache_effect(partition, notifications, :miss)
 
     assert {:ok, %{hash: "other-partition"}} = ConfigCache.get(:mapper, other_partition)
+  end
+
+  @tag :integration
+  @tag :mapper_seeds
+  test "query-driven discovery uses the linked device, its scoped override and the named command template" do
+    actor = SystemActor.system(:test)
+    suffix = Ash.UUID.generate()
+    partition = "example-#{suffix}"
+    device = seed_device(partition, "192.0.2.57", actor)
+
+    agent =
+      Ash.create!(
+        Agent,
+        %{
+          uid: "reporter-#{suffix}",
+          ip: "198.51.100.93",
+          device_uid: device.uid,
+          metadata: %{"partition_id" => partition}
+        },
+        action: :register,
+        actor: actor
+      )
+
+    query = ~s(in:agents uid:"#{agent.uid}")
+    assert {:ok, result} = MapperTargets.resolve(query, [], partition, actor: actor)
+    assert result.seeds == [device.ip]
+    assert result.matched == 1
+
+    {:ok, base} = create_mapper_secret("snmp", "Example base #{suffix}", "example-default", actor)
+
+    {:ok, target} =
+      create_mapper_secret("snmp", "Example override #{suffix}", "example-selected", actor)
+
+    Ash.create!(
+      DeviceSNMPCredential,
+      %{device_id: device.uid, version: :v2c, credential_secret_id: target.id},
+      action: :create,
+      actor: actor
+    )
+
+    manual =
+      mapper_job_fixture("Manual #{suffix}", partition, :snmp, base.id, ["192.0.2.10"], actor)
+
+    job = mapper_job_fixture("Dynamic #{suffix}", partition, :snmp, base.id, [], actor)
+
+    job =
+      Ash.update!(job, %{options: %{"seed_query" => query, "recursive" => "true"}},
+        action: :update,
+        actor: actor
+      )
+
+    assert {:ok, config} = MapperCompiler.compile(partition, "collector-#{suffix}", actor: actor)
+    compiled = compiled_job(config, job.name)
+    manual_config = compiled_job(config, manual.name)
+
+    assert manual_config["enabled"]
+    assert manual_config["seeds"] == ["192.0.2.10"]
+    refute compiled["enabled"]
+    assert compiled["seeds"] == []
+    assert compiled["options"]["recursive"] == "true"
+    assert compiled["credentials"]["community"] == "example-default"
+    targets = compiled["credentials"]["target_specific"]
+    assert targets[device.ip]["community"] == "example-selected"
+    refute Map.has_key?(targets, agent.ip)
+    refute Jason.encode!(config) =~ "seed_query"
+    refute Jason.encode!(config) =~ query
+
+    Ash.update!(job, %{options: %{}}, action: :update, actor: actor)
+
+    assert {:ok, restored} =
+             MapperCompiler.compile(partition, "collector-#{suffix}", actor: actor)
+
+    assert compiled_job(restored, job.name)["enabled"]
+  end
+
+  @tag :integration
+  @tag :mapper_seeds
+  test "a page failure never returns a manual-only or partial selection" do
+    actor = SystemActor.system(:test)
+    partition = "example-#{Ash.UUID.generate()}"
+    device = seed_device(partition, "192.0.2.11", actor)
+    opts = [actor: actor, runner: SelectionRunner]
+    page = %{rows: [%{uid: device.uid, ip: "198.51.100.99"}], next_cursor: "page-two"}
+    Process.put({SelectionRunner, nil}, {:ok, page})
+    Process.put({SelectionRunner, "page-two"}, {:error, :interrupted})
+
+    assert {:error, message} =
+             MapperTargets.resolve("in:devices", ["192.0.2.13"], partition, opts)
+
+    assert message =~ "complete SRQL selection"
+    assert_receive {:page, "in:devices sort:uid:asc", 1000, nil}
+    assert_receive {:page, _, 1000, "page-two"}
+
+    Process.put({SelectionRunner, nil}, {:ok, %{rows: List.duplicate(%{uid: device.uid}, 1000)}})
+    assert {:error, _} = MapperTargets.resolve("in:devices", [], partition, opts)
+    Process.put({SelectionRunner, nil}, {:ok, %{rows: []}})
+    assert {:ok, %{seeds: []}} = MapperTargets.resolve("in:devices", [], partition, opts)
+
+    assert {:ok, %{seeds: ["192.0.2.13"]}} =
+             MapperTargets.resolve("in:devices", ["192.0.2.13"], partition, opts)
+  end
+
+  @tag :integration
+  @tag :mapper_seeds
+  test "uses both pages and excludes ambiguous, missing, out-of-partition and non-unicast devices" do
+    actor = SystemActor.system(:test)
+    partition = "example-#{Ash.UUID.generate()}"
+    a = seed_device(partition, "192.0.2.71", actor)
+    b = seed_device(partition, "192.0.2.72", actor)
+    other = seed_device("#{partition}-other", "192.0.2.73", actor)
+    ambiguous = seed_device(partition, "192.0.2.74", actor)
+    confirm_ip_alias(a, ambiguous.ip, actor)
+    no_ip = seed_device(partition, nil, actor)
+    multicast = seed_device(partition, "224.0.0.17", actor)
+    missing = %{uid: "sr:" <> Ash.UUID.generate()}
+    page_one = [a, other, no_ip, multicast, missing]
+    page_two = [b, ambiguous, b]
+
+    Process.put(
+      {SelectionRunner, nil},
+      {:ok, %{rows: Enum.map(page_one, &Map.take(&1, [:uid])), next_cursor: "end"}}
+    )
+
+    Process.put(
+      {SelectionRunner, "end"},
+      {:ok, %{rows: Enum.map(page_two, &Map.take(&1, [:uid]))}}
+    )
+
+    assert {:ok, preview} =
+             MapperTargets.resolve("in:devices", ["example.org", a.ip], partition,
+               actor: actor,
+               runner: SelectionRunner
+             )
+
+    assert preview.seeds == ["example.org", a.ip, b.ip]
+    assert preview.matched == 8
+    assert preview.duplicates == 2
+
+    assert preview.skipped == %{
+             missing_device: 1,
+             other_partition: 1,
+             unusable_ip: 2,
+             ambiguous_ip: 1
+           }
+  end
+
+  @tag :integration
+  @tag :mapper_seeds
+  test "agent identity changes never turn the transport address into a discovery target" do
+    actor = SystemActor.system(:test)
+    suffix = Ash.UUID.generate()
+    partition = "example-#{suffix}"
+    device = seed_device(partition, "192.0.2.42", actor)
+
+    register = fn uid, host ->
+      Ash.create!(
+        Agent,
+        %{
+          uid: "#{uid}-#{suffix}",
+          ip: "198.51.100.15",
+          device_uid: host,
+          metadata: %{"partition_id" => partition}
+        },
+        action: :register,
+        actor: actor
+      )
+    end
+
+    old = register.("old", device.uid)
+    current = register.("new", device.uid)
+    unlinked = register.("nohost", nil)
+    Ash.update!(old, %{superseded_by: current.uid}, action: :supersede, actor: actor)
+    rows = Enum.map([old.uid, current.uid, unlinked.uid, "missing-#{suffix}"], &%{uid: &1})
+    Process.put({SelectionRunner, nil}, {:ok, %{rows: rows}})
+
+    assert {:ok, result} =
+             MapperTargets.resolve("in:agents", [], partition,
+               actor: actor,
+               runner: SelectionRunner
+             )
+
+    assert result.seeds == [device.ip]
+    assert result.skipped == %{superseded: 1, unlinked: 1, missing_agent: 1}
+  end
+
+  defp seed_device(partition, ip, actor) do
+    now = DateTime.utc_now()
+
+    Ash.create!(
+      Device,
+      %{
+        uid: "sr:" <> Ash.UUID.generate(),
+        partition: partition,
+        ip: ip,
+        hostname: "edge-#{Ash.UUID.generate()}.example.com",
+        type_id: 10,
+        created_time: now,
+        modified_time: now
+      },
+      action: :create,
+      actor: actor
+    )
   end
 
   defp assert_mapper_cache_effect(partition, notifications, expected) do

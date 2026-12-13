@@ -281,6 +281,22 @@ defmodule ServiceRadar.Identity.DeviceLookup do
   def batch_live_holders([], _partition, _actor), do: {:ok, %{}}
 
   def batch_live_holders(ips, partition, actor) do
+    batch_holders(ips, partition, actor, &select_holder/1)
+  end
+
+  @doc "Exclude addresses claimed by more than one live inventory device, even across aliases."
+  def batch_unambiguous_holders([], _partition, _actor), do: {:ok, %{}}
+
+  def batch_unambiguous_holders(ips, partition, actor) do
+    batch_holders(ips, partition, actor, fn candidates ->
+      case Enum.uniq_by(candidates, & &1.record.canonical_device_id) do
+        [holder] -> holder
+        _ -> nil
+      end
+    end)
+  end
+
+  defp batch_holders(ips, partition, actor, choose) do
     ips = Enum.uniq(ips)
     partition = lookup_partition(partition: partition)
 
@@ -290,7 +306,7 @@ defmodule ServiceRadar.Identity.DeviceLookup do
         for ip <- ips,
             candidates = Map.get(aliases, ip, []) ++ List.wrap(Map.get(primaries, ip)),
             live = Enum.filter(candidates, &(&1.live? and &1.record.partition == partition)),
-            %{record: record} <- [select_holder(live)],
+            %{record: record} <- [choose.(live)],
             into: %{},
             do: {ip, record.canonical_device_id}
 

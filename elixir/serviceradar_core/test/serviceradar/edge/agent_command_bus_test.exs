@@ -15,6 +15,10 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
   alias ServiceRadar.Edge.AgentCommandBus
   alias ServiceRadar.Edge.IssuerKey
   alias ServiceRadar.Edge.NetperfPermitSigning
+  alias ServiceRadar.Inventory.Device
+  alias ServiceRadar.NetworkDiscovery.MapperJob
+  alias ServiceRadar.NetworkDiscovery.MapperScheduleWorker
+  alias ServiceRadar.NetworkDiscovery.MapperSeed
   alias ServiceRadar.ProcessRegistry
   alias ServiceRadar.Security.RateLimiter
   alias ServiceRadar.TestSupport
@@ -247,6 +251,76 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
       assert command.status == :offline
       assert command.failure_reason == "agent_offline"
     end
+  end
+
+  @tag :mapper_seeds
+  test "Run now and the scheduled worker refresh SRQL membership on one collector without leaking the selector",
+       %{
+         agent_id: collector,
+         actor: actor
+       } do
+    suffix = Ash.UUID.generate()
+    partition = "example-#{suffix}"
+    hostname = "target-#{suffix}.example.com"
+    query = ~s(in:devices hostname:"#{hostname}")
+
+    job =
+      Ash.create!(
+        MapperJob,
+        %{
+          name: "Example discovery #{suffix}",
+          interval: "7m",
+          partition: partition,
+          discovery_type: :interfaces,
+          discovery_mode: :api,
+          options: %{"seed_query" => query}
+        },
+        action: :create,
+        actor: actor
+      )
+
+    manual = "192.0.2.84"
+    Ash.create!(MapperSeed, %{mapper_job_id: job.id, seed: manual}, action: :create, actor: actor)
+    now = DateTime.utc_now()
+
+    device =
+      Ash.create!(
+        Device,
+        %{
+          uid: "sr:" <> Ash.UUID.generate(),
+          partition: partition,
+          ip: "192.0.2.45",
+          hostname: hostname,
+          type_id: 10,
+          created_time: now,
+          modified_time: now
+        },
+        action: :create,
+        actor: actor
+      )
+
+    metadata = %{partition_id: partition, capabilities: ["mapper"]}
+    start_control_session(collector, self(), metadata, marker: :first)
+    start_control_session(collector <> "-other", self(), metadata, marker: :second)
+
+    assert {:ok, _} = Ash.update(job, %{}, action: :run_now, actor: actor)
+    assert_receive {:push_config, :first, response}, 2_000
+    refute response.config_json =~ "seed_query"
+    assert_receive {:send_command, :first, command, _}, 2_000
+    assert command.command_type == "mapper.run_job"
+    assert Jason.decode!(command.payload_json)["seeds"] == [manual, device.ip]
+    refute command.payload_json =~ query
+    refute command.payload_json =~ "credentials"
+
+    Ash.update!(device, %{hostname: "moved-#{suffix}.example.com"}, action: :update, actor: actor)
+    timer = %Oban.Job{args: %{"job_id" => job.id, "interval" => job.interval}}
+    assert {:snooze, 420} = MapperScheduleWorker.perform(timer)
+    assert_receive {:send_command, :first, scheduled, _}, 2_000
+    assert Jason.decode!(scheduled.payload_json)["seeds"] == [manual]
+    assert Jason.decode!(scheduled.payload_json)["trigger_source"] == "schedule"
+    refute_received {:send_command, :second, _, _}
+    refute_received {:send_command, :first, _, _}
+    assert is_nil(Ash.get!(MapperJob, job.id, actor: actor).last_run_status)
   end
 
   describe "online command agents" do

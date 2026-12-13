@@ -6,6 +6,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperJobValidationTest do
   alias ServiceRadar.Credentials.NetworkCredentialSecret
   alias ServiceRadar.Infrastructure.Agent
   alias ServiceRadar.NetworkDiscovery.MapperJob
+  alias ServiceRadar.NetworkDiscovery.MapperTargets
 
   @tag :integration
   setup do
@@ -144,5 +145,85 @@ defmodule ServiceRadar.NetworkDiscovery.MapperJobValidationTest do
       actor: actor
     )
     |> Ash.create!(actor: actor)
+  end
+
+  @tag :integration
+  @tag :mapper_seeds
+  test "validates SRQL on creation and update and preserves ordinary options when cleared" do
+    actor = SystemActor.system(:test)
+
+    attrs = %{
+      name: "Selector #{Ash.UUID.generate()}",
+      interval: "1h30m",
+      options: %{"seed_query" => "  hostname:edge.example.org ", "recursive" => "true"}
+    }
+
+    job = Ash.create!(MapperJob, attrs, action: :create, actor: actor)
+    assert MapperTargets.query(job) == "in:devices hostname:edge.example.org"
+    assert job.options["recursive"] == "true"
+
+    for query <- [
+          "in:flows",
+          "in:devices in:agents",
+          "in:agents nonexistent_field:example",
+          "in:devices nonexistent_field:example",
+          "in:agents limit:1",
+          "in:devices stats:count()",
+          "in:devices bucket:5m",
+          44
+        ] do
+      invalid = Map.put(attrs, :options, %{"seed_query" => query})
+
+      assert {:error, %Invalid{errors: errors}} =
+               Ash.create(MapperJob, %{invalid | name: "Invalid #{Ash.UUID.generate()}"},
+                 action: :create,
+                 actor: actor
+               )
+
+      assert Enum.any?(errors, &(&1.field == :options))
+
+      assert {:error, %Invalid{}} =
+               Ash.update(job, %{options: invalid.options}, action: :update, actor: actor)
+    end
+
+    for interval <- ["0s", "12.5s", "bad"] do
+      assert {:error, %Invalid{errors: errors}} =
+               Ash.update(job, %{interval: interval}, action: :update, actor: actor)
+
+      assert Enum.any?(errors, &(&1.field == :interval))
+    end
+
+    assert Ash.get!(MapperJob, job.id, actor: actor).options == job.options
+
+    cleared =
+      Ash.update!(job, %{options: Map.put(job.options, "seed_query", "   ")},
+        action: :update,
+        actor: actor
+      )
+
+    assert cleared.options == %{"recursive" => "true"}
+    refute MapperTargets.dynamic?(cleared)
+  end
+
+  @tag :mapper_seeds
+  test "manual preview keeps CIDRs and names separate and collapses equivalent IPv6 and mapped IPv4 literals" do
+    manual = [
+      "192.0.2.41",
+      "2001:db8:3::4",
+      "edge.example.org",
+      "2001:0db8:3:0::4",
+      "::ffff:192.0.2.41",
+      "192.0.2.0/26",
+      ""
+    ]
+
+    assert {:ok, preview} = MapperTargets.resolve("   ", manual, "example", [])
+    assert preview.seeds == ["192.0.2.41", "2001:db8:3::4", "edge.example.org", "192.0.2.0/26"]
+    assert %{duplicates: 2, matched: 0, manual: 4} = preview
+
+    assert {:error, reason} =
+             MapperTargets.resolve(nil, [String.duplicate("a", 1_000_000)], "example", [])
+
+    assert reason =~ "Narrow"
   end
 end

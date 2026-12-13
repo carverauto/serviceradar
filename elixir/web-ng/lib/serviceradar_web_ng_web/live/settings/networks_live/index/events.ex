@@ -48,7 +48,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.Events do
     ActiveScans.handle_event(event, params, socket)
   end
 
-  def handle_event(event, params, socket) when event in ["save_mapper_job", "mapper_form_change"] do
+  def handle_event(event, params, socket)
+      when event in ["save_mapper_job", "mapper_form_change", "preview_mapper_seeds"] do
     Mapper.handle_event(event, params, socket)
   end
 

@@ -1159,6 +1159,95 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLiveTest do
     refute has_element?(list, "#mapper-job-#{snmp_job.id}-snmp-credential-missing")
   end
 
+  @tag :mapper_seeds
+  test "a forged preview event requires network management permission" do
+    user = %{role: :viewer} |> AccountsFixtures.user_fixture() |> grant_permissions(["networks.sweeps.view"])
+
+    socket = %Phoenix.LiveView.Socket{
+      assigns: %{
+        __changed__: %{},
+        current_scope: Scope.for_user(user),
+        show_mapper_form: :new_mapper_job,
+        flash: %{},
+        mapper_seed_preview: nil
+      }
+    }
+
+    assert {:noreply, denied} =
+             ServiceRadarWebNGWeb.Settings.NetworksLive.Index.EventHandlers.Mapper.handle_event(
+               "preview_mapper_seeds",
+               %{},
+               socket
+             )
+
+    assert denied.assigns.flash["error"] =~ "not authorized"
+    assert is_nil(denied.assigns.mapper_seed_preview)
+  end
+
+  @tag :mapper_seeds
+  test "preview uses the unsaved inputs, leaves inventory unchanged and clears on edits", %{conn: conn, scope: scope} do
+    name = "Example preview #{Ash.UUID.generate()}"
+    {:ok, job} = Ash.create(MapperJob, %{name: name, options: %{"recursive" => "true"}}, action: :create, scope: scope)
+    {:ok, edit, _html} = live(conn, ~p"/settings/networks/discovery/#{job.id}/edit")
+
+    input = %{
+      "mapper_job" => %{"seed_query" => "in:agents status:connected"},
+      "seeds" => "192.0.2.46\n192.0.2.46,2001:db8::9"
+    }
+
+    edit |> form("#mapper-job-form", input) |> render_change()
+    edit |> element("#preview-mapper-seeds") |> render_click()
+    render_async(edit, 15_000)
+    assert has_element?(edit, "#mapper-seed-preview", "2 manual")
+    assert has_element?(edit, "#mapper-seed-preview", "1 duplicate")
+    assert has_element?(edit, "#mapper-seed-preview li", "192.0.2.46")
+    unchanged = Ash.get!(MapperJob, job.id, scope: scope, load: [:seeds])
+    assert unchanged.seeds == []
+    assert unchanged.options == job.options
+
+    invalid = put_in(input, ["mapper_job", "seed_query"], "in:devices limit:1")
+    edit |> form("#mapper-job-form", invalid) |> render_change()
+    refute has_element?(edit, "#mapper-seed-preview li")
+    edit |> element("#preview-mapper-seeds") |> render_click()
+    render_async(edit, 15_000)
+    assert has_element?(edit, "#mapper-seed-preview [role=alert]", "limit:1")
+    edit |> form("#mapper-job-form", invalid) |> render_submit()
+    assert render(edit) =~ "limit:1"
+    assert Ash.get!(MapperJob, job.id, scope: scope, load: [:seeds]).seeds == []
+
+    edit |> form("#mapper-job-form", input) |> render_submit()
+    saved = Ash.get!(MapperJob, job.id, scope: scope, load: [:seeds])
+    assert saved.options == %{"recursive" => "true", "seed_query" => input["mapper_job"]["seed_query"]}
+    assert Enum.sort(Enum.map(saved.seeds, & &1.seed)) == ["192.0.2.46", "2001:db8::9"]
+    {:ok, list, _} = live(conn, ~p"/settings/networks/discovery")
+    assert has_element?(list, "#mapper-job-#{job.id}-source", "Manual + SRQL")
+    {:ok, edit, _} = live(conn, ~p"/settings/networks/discovery/#{job.id}/edit")
+    assert has_element?(edit, "textarea[name='mapper_job[seed_query]']", "in:agents status:connected")
+    edit |> form("#mapper-job-form", %{"mapper_job" => %{"seed_query" => ""}}) |> render_submit()
+    cleared = Ash.get!(MapperJob, job.id, scope: scope, load: [:seeds])
+    assert cleared.options == job.options
+    assert Enum.sort(Enum.map(cleared.seeds, & &1.seed)) == ["192.0.2.46", "2001:db8::9"]
+  end
+
+  @tag :mapper_seeds
+  test "a new query-only job saves without materializing or starting a scan", %{conn: conn, scope: scope} do
+    name = "Example selector #{Ash.UUID.generate()}"
+    {:ok, edit, _} = live(conn, ~p"/settings/networks/discovery/new")
+    query = ~s(in:devices hostname:"unmatched-#{Ash.UUID.generate()}.example.org")
+    input = %{"mapper_job" => %{"name" => name, "seed_query" => query, "discovery_mode" => "snmp"}}
+    edit |> form("#mapper-job-form", input) |> render_change()
+    edit |> element("#preview-mapper-seeds") |> render_click()
+    render_async(edit, 15_000)
+    assert has_element?(edit, "#mapper-seed-preview", "No eligible targets")
+    edit |> form("#mapper-job-form", input) |> render_submit()
+    saved = Ash.get!(MapperJob, %{name: name}, scope: scope, load: [:seeds])
+    assert saved.options["seed_query"] == query
+    assert saved.seeds == []
+    assert is_nil(saved.last_run_at)
+    {:ok, list, _} = live(conn, ~p"/settings/networks/discovery")
+    assert has_element?(list, "#mapper-job-#{saved.id}-source", "SRQL query")
+  end
+
   test "discovery job form renders mikrotik api fields", %{conn: conn} do
     {:ok, lv, html} = live(conn, ~p"/settings/networks/discovery/new")
 

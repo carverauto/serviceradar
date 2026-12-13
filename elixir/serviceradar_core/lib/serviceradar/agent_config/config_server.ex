@@ -73,6 +73,16 @@ defmodule ServiceRadar.AgentConfig.ConfigServer do
     end
   end
 
+  @doc "Refresh one collector with credentials for a resolved discovery run."
+  def refresh_mapper(partition, agent_id, selection, opts) do
+    compile_and_cache(
+      :mapper,
+      partition,
+      agent_id,
+      Keyword.put(opts, :mapper_selection, selection)
+    )
+  end
+
   @doc """
   Gets a compiled config only if it has changed from the given hash.
 

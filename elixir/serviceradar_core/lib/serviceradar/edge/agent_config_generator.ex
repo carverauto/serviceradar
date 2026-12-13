@@ -241,14 +241,19 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
   @spec get_config_if_changed(String.t(), String.t(), String.t()) ::
           :not_modified | {:ok, agent_config()} | {:error, term()}
   def get_config_if_changed(agent_id, partition_id, current_version) do
+    get_config_if_changed(agent_id, partition_id, current_version, nil)
+  end
+
+  @doc false
+  def get_config_if_changed(agent_id, partition_id, current_version, mapper_selection) do
     with {:ok, partition_id} <- authenticated_partition(partition_id) do
-      do_get_config_if_changed(agent_id, partition_id, current_version)
+      do_get_config_if_changed(agent_id, partition_id, current_version, mapper_selection)
     end
   end
 
-  defp do_get_config_if_changed(agent_id, partition_id, current_version) do
+  defp do_get_config_if_changed(agent_id, partition_id, current_version, mapper_selection) do
     {config, deferred_audits, delivered_instance_ids} =
-      generate_collecting_audits(agent_id, partition_id)
+      generate_collecting_audits(agent_id, partition_id, mapper_selection)
 
     if config.config_version == current_version do
       # Nothing delivered this poll — drop the audits collected while resolving
@@ -360,11 +365,11 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
     end
   end
 
-  defp generate_config!(agent_id, partition_id) do
+  defp generate_config!(agent_id, partition_id, mapper_selection) do
     checks = load_agent_checks!(agent_id)
     sync_payload = load_sync_payload!(agent_id)
     sweep_config = load_sweep_config!(partition_id, agent_id)
-    mapper_config = load_mapper_config!(partition_id, agent_id)
+    mapper_config = load_mapper_config!(partition_id, agent_id, mapper_selection)
     sysmon_config = load_sysmon_config!(partition_id, agent_id)
     snmp_config = load_snmp_config!(partition_id, agent_id)
     visibility_config = load_visibility_config!(partition_id, agent_id)
@@ -2425,12 +2430,12 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
   # collectors active, returning the config plus the audits and ConfigInstance
   # IDs collected during generation (chronological order). The collectors are
   # always restored, even on error.
-  defp generate_collecting_audits(agent_id, partition_id) do
+  defp generate_collecting_audits(agent_id, partition_id, mapper_selection \\ nil) do
     previous_audits = Process.put(@audit_collector_key, [])
     previous_instances = Process.put(@delivered_instance_collector_key, [])
 
     try do
-      config = generate_config!(agent_id, partition_id)
+      config = generate_config!(agent_id, partition_id, mapper_selection)
 
       {
         config,
@@ -3923,7 +3928,7 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
   # Load mapper discovery configuration from the AgentConfig system.
   # No config found is a valid empty config; a compile or read error raises so
   # generation fails instead of delivering a blank discovery config.
-  defp load_mapper_config!(partition, agent_id) do
+  defp load_mapper_config!(partition, agent_id, selection) do
     actor = SystemActor.system(:mapper_config_loader)
     device_uid = resolve_agent_device_uid(agent_id, actor)
 
@@ -3931,10 +3936,16 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
       "AgentConfigGenerator: loading mapper config for agent_id=#{inspect(agent_id)}, partition=#{inspect(partition)}"
     )
 
-    case ConfigServer.get_config(:mapper, partition, agent_id,
-           actor: actor,
-           device_uid: device_uid
-         ) do
+    opts = [actor: actor, device_uid: device_uid]
+
+    result =
+      if selection do
+        ConfigServer.refresh_mapper(partition, agent_id, selection, opts)
+      else
+        ConfigServer.get_config(:mapper, partition, agent_id, opts)
+      end
+
+    case result do
       {:ok, entry} ->
         entry.config
 

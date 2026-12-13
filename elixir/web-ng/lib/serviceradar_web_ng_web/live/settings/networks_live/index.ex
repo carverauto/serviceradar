@@ -109,6 +109,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index do
         |> assign(:mapper_form, nil)
         |> assign(:mapper_unifi_credential_options, [])
         |> assign(:mapper_snmp_credential_options, [])
+        |> assign(:mapper_seed_preview, nil)
         |> assign(:mapper_seeds_text, "")
         |> assign(:mapper_unifi_form, empty_unifi_form())
         |> assign(:mapper_unifi_present, false)
@@ -135,6 +136,23 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index do
 
   @impl true
   def handle_event(event, params, socket), do: Events.handle_event(event, params, socket)
+
+  @impl true
+  def handle_async({:mapper_seed_preview, ref}, result, socket) do
+    case socket.assigns.mapper_seed_preview do
+      {:loading, ^ref} ->
+        preview =
+          case result do
+            {:ok, preview} -> preview
+            {:exit, _} -> {:error, "Could not load the preview. Check the query and retry."}
+          end
+
+        {:noreply, assign(socket, :mapper_seed_preview, preview)}
+
+      _stale ->
+        {:noreply, socket}
+    end
+  end
 
   @impl true
   def handle_info(message, socket), do: Infos.handle_info(message, socket)

@@ -41,6 +41,7 @@ defmodule ServiceRadar.Jobs.CoreCrontab do
   alias ServiceRadar.NetworkDiscovery.BmpSessions.MaintenanceWorker,
     as: BmpSessionMaintenanceWorker
 
+  alias ServiceRadar.NetworkDiscovery.MapperScheduleWorker
   alias ServiceRadar.Notifications.DispatchSchedule
   alias ServiceRadar.ObjectStore.RetentionWorker, as: ObjectStoreRetentionWorker
   alias ServiceRadar.Observability.ApiEventsRetentionWorker
@@ -105,6 +106,7 @@ defmodule ServiceRadar.Jobs.CoreCrontab do
       {"* * * * *", BmpSessionMaintenanceWorker, queue: :maintenance},
       {"* * * * *", TickWorker, queue: :monitoring},
       {"* * * * *", DeclarativeCheckTickWorker, queue: :monitoring},
+      {"* * * * *", MapperScheduleWorker, queue: :monitoring},
       {"*/5 * * * *", LeasePassWorker, queue: :maintenance},
       {"*/5 * * * *", WebPropertyDiscoveryWorker, queue: :maintenance},
       {"* * * * *", SettingsBackupExportScheduler,

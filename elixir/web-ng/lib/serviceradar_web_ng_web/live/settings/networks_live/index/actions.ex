@@ -94,6 +94,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.Actions do
     |> assign(:mapper_form, nil)
     |> assign(:mapper_unifi_credential_options, [])
     |> assign(:mapper_snmp_credential_options, [])
+    |> assign(:mapper_seed_preview, nil)
     |> assign(:mapper_seeds_text, "")
     |> assign(:mapper_unifi_form, empty_unifi_form())
     |> assign(:mapper_unifi_present, false)
@@ -118,6 +119,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.Actions do
       "concurrency" => 10,
       "timeout" => "45s",
       "retries" => 2,
+      "seed_query" => "",
       "snmp_credential_secret_id" => ""
     }
 
@@ -130,6 +132,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.Actions do
     |> assign(:mapper_form, to_form(defaults, as: :mapper_job))
     |> assign(:mapper_unifi_credential_options, mapper_unifi_credential_options(scope, nil))
     |> assign(:mapper_snmp_credential_options, mapper_snmp_credential_options(scope))
+    |> assign(:mapper_seed_preview, nil)
     |> assign(:mapper_seeds_text, "")
     |> assign(:mapper_unifi_form, empty_unifi_form())
     |> assign(:mapper_unifi_present, false)
@@ -164,6 +167,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.Actions do
           :mapper_snmp_credential_options,
           mapper_snmp_credential_options(scope, job.snmp_credential_secret_id)
         )
+        |> assign(:mapper_seed_preview, nil)
         |> assign(:mapper_seeds_text, seeds_to_text(job.seeds || []))
         |> assign(
           :mapper_unifi_credential_options,

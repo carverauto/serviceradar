@@ -21,6 +21,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
   alias ServiceRadar.NetworkDiscovery.MapperJob
   alias ServiceRadar.NetworkDiscovery.MapperMikrotikController
   alias ServiceRadar.NetworkDiscovery.MapperSeed
+  alias ServiceRadar.NetworkDiscovery.MapperTargets
   alias ServiceRadar.NetworkDiscovery.MapperUnifiController
   alias ServiceRadar.Plugins.ValueUtils
   alias ServiceRadar.SNMPProfiles.CredentialResolver
@@ -67,9 +68,10 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
 
     # A failed credential read fails the compile: delivering a config that
     # differs from what the data says would be cached by ConfigServer.
-    with {:ok, base_credentials} <- job_base_credentials(jobs, actor),
+    with {:ok, targets} <- credential_targets(jobs, opts, actor),
+         {:ok, base_credentials} <- job_base_credentials(jobs, actor),
          {:ok, target_specific} <-
-           target_specific_credentials(jobs, partition, agent_id, actor),
+           target_specific_credentials(jobs, targets, partition, agent_id, actor),
          {:ok, mikrotik_controllers} <- load_mikrotik_controllers(jobs, actor),
          {:ok, unifi_controllers} <- load_unifi_controllers(jobs, partition, agent_id, actor),
          {:ok, proxmox_candidate_probe?} <-
@@ -347,7 +349,8 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
 
   defp compile_job(job, credentials, proxmox_candidate_probe?) do
     mikrotik_controllers = job.mikrotik_controllers || []
-    seeds = job.seeds || []
+    dynamic? = MapperTargets.dynamic?(job)
+    seeds = if dynamic?, do: [], else: job.seeds || []
     unifi_controllers = job.unifi_controllers || []
 
     mikrotik_api_names =
@@ -359,7 +362,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
     unifi_api_names = unifi_controllers |> Enum.map(& &1.name) |> Enum.reject(&nil_or_blank?/1)
     unifi_api_urls = unifi_controllers |> Enum.map(& &1.base_url) |> Enum.reject(&nil_or_blank?/1)
 
-    options = job.options || %{}
+    options = Map.drop(job.options || %{}, ["seed_query", :seed_query])
 
     options =
       options
@@ -374,7 +377,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
     %{
       "name" => job.name,
       "interval" => job.interval,
-      "enabled" => job.enabled,
+      "enabled" => job.enabled and not dynamic?,
       "seeds" => Enum.map(seeds, & &1.seed),
       "type" => Atom.to_string(job.discovery_type),
       "discovery_mode" => Atom.to_string(job.discovery_mode),
@@ -479,9 +482,44 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
     end
   end
 
-  defp target_specific_credentials(jobs, partition, agent_id, actor) do
+  # The dispatch path supplies the exact resolved addresses. Evaluating SRQL
+  # again here could bind credentials for a different set of devices.
+  defp credential_targets(jobs, opts, actor) do
+    selection = opts[:mapper_selection]
+
+    if is_nil(selection) or Enum.any?(jobs, &MapperTargets.current?(&1, selection)) do
+      {:ok, Enum.flat_map(jobs, &job_targets(&1, selection, actor, opts))}
+    else
+      {:error, :mapper_job_changed}
+    end
+  end
+
+  defp job_targets(%{id: id}, %{job_id: id, seeds: seeds}, _actor, _opts), do: seeds
+
+  defp job_targets(job, _selection, actor, opts) do
+    manual = Enum.map(job.seeds || [], & &1.seed)
+
+    if MapperTargets.dynamic?(job) and job.discovery_mode in [:snmp, :snmp_api] do
+      query_opts = opts |> Keyword.take([:runner]) |> Keyword.put(:actor, actor)
+
+      case MapperTargets.resolve(MapperTargets.query(job), manual, job.partition, query_opts) do
+        {:ok, %{seeds: seeds}} ->
+          seeds
+
+        {:error, _} ->
+          # A broken selector must not take down manual jobs on this agent.
+          # No timer can start this job, and a run must resolve it afresh.
+          Logger.warning("MapperCompiler: seed query unavailable for job #{job.id}")
+          manual
+      end
+    else
+      manual
+    end
+  end
+
+  defp target_specific_credentials(jobs, targets, partition, agent_id, actor) do
     if snmp_discovery_jobs?(jobs) do
-      target_credentials(jobs, partition, agent_id, actor)
+      target_credentials(targets, partition, agent_id, actor)
     else
       {:ok, %{}}
     end
@@ -495,9 +533,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
   # known matching targets so API/LLDP-discovered neighbours get the same scoped
   # credentials as explicitly configured seeds; addresses no rule or device
   # credential covers use the job's own credential.
-  defp target_credentials(jobs, partition, agent_id, actor) do
-    seeds = Enum.flat_map(jobs, fn job -> Enum.map(job.seeds || [], & &1.seed) end)
-
+  defp target_credentials(seeds, partition, agent_id, actor) do
     {ips, names} = split_hosts(seeds)
 
     with {:ok, holders} <- DeviceLookup.batch_live_holders(ips, partition, actor) do

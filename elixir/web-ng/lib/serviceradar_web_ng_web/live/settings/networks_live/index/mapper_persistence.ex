@@ -3,19 +3,35 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.MapperPersistence do
 
   import ServiceRadarWebNGWeb.Settings.NetworksLive.Index.Data, only: [load_mapper_job: 2]
 
+  alias ServiceRadar.Ash.NotificationQueue
   alias ServiceRadar.Credentials.NetworkCredentialSecret
   alias ServiceRadar.NetworkDiscovery.MapperJob
   alias ServiceRadar.NetworkDiscovery.MapperMikrotikController
   alias ServiceRadar.NetworkDiscovery.MapperSeed
+  alias ServiceRadar.NetworkDiscovery.MapperTargets
   alias ServiceRadar.NetworkDiscovery.MapperUnifiController
 
   def save_mapper_job(job, job_params, seeds, unifi_params, mikrotik_params, scope) do
-    with :ok <- validate_unifi_credential(job, unifi_params, scope),
-         {:ok, job} <- upsert_mapper_job(job, job_params, scope),
-         :ok <- replace_mapper_seeds(job, seeds, scope),
-         :ok <- upsert_unifi_controller(job, unifi_params, scope),
-         :ok <- upsert_mikrotik_controller(job, mikrotik_params, scope) do
-      {:ok, job}
+    {query, attrs} = Map.pop(job_params, "seed_query", MapperTargets.query(job))
+    options = if job, do: job.options, else: %{}
+
+    with {:ok, options} <- MapperTargets.put_query(options, query),
+         :ok <- validate_unifi_credential(job, unifi_params, scope) do
+      params = Map.put(attrs, "options", options)
+
+      # Publish the config change only when the job, seeds and controller
+      # bindings can be read together. A failed edit keeps the prior inputs.
+      NotificationQueue.transact(
+        [MapperJob, MapperSeed, MapperUnifiController, MapperMikrotikController],
+        fn ->
+          with {:ok, saved} <- upsert_mapper_job(job, params, scope),
+               :ok <- replace_mapper_seeds(saved, seeds, scope),
+               :ok <- upsert_unifi_controller(saved, unifi_params, scope),
+               :ok <- upsert_mikrotik_controller(saved, mikrotik_params, scope) do
+            saved
+          end
+        end
+      )
     end
   end
 
@@ -47,17 +63,22 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.MapperPersistence do
   end
 
   def replace_mapper_seeds(job, seeds, scope) do
-    # Load the seeds relationship if not already loaded
-    existing =
-      case Ash.load(job, [:seeds], scope: scope) do
-        {:ok, loaded} -> loaded.seeds || []
-        {:error, _} -> []
+    with {:ok, loaded} <- Ash.load(job, :seeds, scope: scope, reuse_values?: false),
+         :ok <- delete_seeds(loaded.seeds, scope) do
+      create_seeds(job, seeds, scope)
+    end
+  end
+
+  defp delete_seeds(existing, scope) do
+    Enum.reduce_while(existing, :ok, fn seed, _ ->
+      case Ash.destroy(seed, scope: scope) do
+        :ok -> {:cont, :ok}
+        {:error, _} = error -> {:halt, error}
       end
-
-    Enum.each(existing, fn seed ->
-      _ = Ash.destroy(seed, scope: scope)
     end)
+  end
 
+  defp create_seeds(job, seeds, scope) do
     Enum.reduce_while(seeds, :ok, fn seed, _acc ->
       case MapperSeed
            |> Ash.Changeset.for_create(:create, %{seed: seed, mapper_job_id: job.id})

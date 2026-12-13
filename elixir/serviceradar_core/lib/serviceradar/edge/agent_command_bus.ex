@@ -1200,6 +1200,17 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
   def push_config(partition_id, agent_id)
 
   def push_config(partition_id, agent_id) when is_binary(partition_id) and is_binary(agent_id) do
+    push_config_for_session(partition_id, agent_id, nil)
+  end
+
+  def push_config(_partition_id, _agent_id), do: {:error, :invalid_edge_principal}
+
+  @doc "Refresh the named collector through its authenticated, version-aware config channel."
+  def push_mapper_config(partition_id, agent_id, selection) do
+    push_config_for_session(partition_id, agent_id, selection)
+  end
+
+  defp push_config_for_session(partition_id, agent_id, selection) do
     with {:ok, pid, metadata} <- lookup_control_session(agent_id, nil, partition_id) do
       # Only re-deliver when the config VERSION actually changed. A dependency
       # write (e.g. a credential-broker grant re-mint that rewrites the assignment
@@ -1209,7 +1220,8 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
       case AgentConfigGenerator.get_config_if_changed(
              agent_id,
              partition_from_metadata(metadata),
-             agent_known_config_version(agent_id)
+             agent_known_config_version(agent_id),
+             selection
            ) do
         :not_modified ->
           :ok
@@ -1231,8 +1243,6 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
     error ->
       {:error, {:database_error, error}}
   end
-
-  def push_config(_partition_id, _agent_id), do: {:error, :invalid_edge_principal}
 
   @doc """
   Pushes one encoded `Serviceradar.Edge.V1.SweepLeaseV1` to the agent's control session, which

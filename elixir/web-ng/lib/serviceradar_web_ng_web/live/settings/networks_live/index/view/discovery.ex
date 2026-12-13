@@ -4,12 +4,14 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.View.Discovery do
 
   import ServiceRadarWebNGWeb.Settings.NetworksLive.Index.CommandStatus
 
+  alias ServiceRadar.NetworkDiscovery.MapperTargets
   alias ServiceRadarWebNGWeb.Settings.NetworksLive.Index.View.MapperJobForm
 
   attr :jobs, :list, required: true
   attr :show_form, :any, default: nil
   attr :form, :any, default: nil
   attr :seeds_text, :string, default: ""
+  attr :seed_preview, :any, default: nil
   attr :mapper_agents, :list, default: []
   attr :unifi_form, :any, default: nil
   attr :unifi_present, :boolean, default: false
@@ -49,6 +51,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.View.Discovery do
         <MapperJobForm.render
           form={@form}
           seeds_text={@seeds_text}
+          seed_preview={@seed_preview}
           agents={@mapper_agents}
           unifi_credential_options={@unifi_credential_options}
           unifi_form={@unifi_form}
@@ -107,6 +110,9 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.View.Discovery do
                         No SNMP credential
                       </.ui_badge>
                     </div>
+                    <p id={"mapper-job-#{job.id}-source"} class="mt-1 text-xs text-sr-muted">
+                      {seed_source(job)}
+                    </p>
                     <p :if={job.description} class="text-xs text-sr-muted truncate max-w-xs">
                       {job.description}
                     </p>
@@ -187,5 +193,14 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.View.Discovery do
       <% end %>
     </.ui_panel>
     """
+  end
+
+  defp seed_source(job) do
+    case {MapperTargets.dynamic?(job), job.seeds} do
+      {true, [_ | _]} -> "Manual + SRQL"
+      {true, _} -> "SRQL query"
+      {false, [_ | _]} -> "Manual seeds"
+      {false, _} -> "No seeds"
+    end
   end
 end

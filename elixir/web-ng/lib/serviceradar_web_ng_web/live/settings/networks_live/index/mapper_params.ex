@@ -6,7 +6,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.MapperParams do
     |> normalize_boolean("enabled")
     |> normalize_integer("concurrency")
     |> normalize_integer("retries")
-    |> drop_blank(~w(agent_id))
+    |> blank_to_nil("agent_id")
     |> blank_to_nil("snmp_credential_secret_id")
   end
 

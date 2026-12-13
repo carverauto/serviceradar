@@ -1,0 +1,65 @@
+## ADDED Requirements
+
+### Requirement: Manual and SRQL discovery seeds
+The system SHALL let an authorized operator save manual seeds, one SRQL target query, or both on the same mapper job.
+
+#### Scenario: Existing list remains editable
+- **GIVEN** a job with IP addresses, networks or hostnames
+- **WHEN** an operator edits or runs it without a query
+- **THEN** the existing seed, schedule, controller and recursion behavior is preserved
+
+#### Scenario: Add or clear a query
+- **WHEN** an operator adds a device or agent selector and reopens the job
+- **THEN** the editor shows the saved query separately from the manual entries
+- **AND** clearing it removes the selector without changing unrelated options or credential bindings
+- **AND** the job list identifies the source of the seeds
+
+#### Scenario: Invalid query
+- **WHEN** a selector fails validation, targets an unsupported entity or contains a result control forbidden for target queries
+- **THEN** the editor explains the problem and the write is rejected without changing the saved job or seed rows
+
+### Requirement: Discovery seed resolution and preview
+The system SHALL use the same scoped resolver for preview, scheduled runs and Run now, taking the union of manual entries and all eligible matches.
+
+#### Scenario: Select devices and deduplicate
+- **GIVEN** a manual address and a device query with matches on multiple pages
+- **WHEN** an operator previews the unsaved inputs
+- **THEN** the preview reports the distinct seed count, a bounded sample, duplicate counts and exclusion reasons without writing configuration or starting discovery
+- **AND** equivalent IP literals contribute one seed
+- **AND** the query adds only usable, unambiguous primary addresses of current inventory devices in the job partition
+
+#### Scenario: Select agent hosts
+- **GIVEN** a query such as `in:agents status:connected`
+- **WHEN** a matched agent reports a different address from its linked device
+- **THEN** the resolver uses the device's eligible inventory address
+- **AND** skips superseded agents and missing, deleted or out-of-partition devices
+- **AND** leaves the collector assignment independent of the query
+
+#### Scenario: Membership changes
+- **GIVEN** a saved selector whose matching devices change between executions
+- **WHEN** the job next runs on its schedule or by Run now
+- **THEN** it uses the current selection without a save or agent restart
+- **AND** query results never become persistent manual seeds
+
+#### Scenario: No matches
+- **WHEN** resolution succeeds and adds no targets
+- **THEN** the job runs the manual list if present
+- **AND** an empty combined selection reports no targets and issues no mapper command
+
+#### Scenario: Resolution fails
+- **WHEN** a query page, inventory lookup or command size check fails
+- **THEN** the run reports an actionable failure without dispatching stale, partial or default targets
+- **AND** later runs and other jobs remain eligible to execute
+
+### Requirement: Query-driven discovery scope
+The system SHALL apply the existing mapper assignment, credentials, discovery type, controller and recursive discovery settings to query-driven runs.
+
+#### Scenario: Scoped target with different credentials
+- **GIVEN** a collector with a job credential and a device with its own eligible SNMP rule
+- **WHEN** the device is selected through a query
+- **THEN** the same per-device credential precedence applies as with an explicit seed
+- **AND** no query preview or run command exposes credential material
+
+#### Scenario: Explicit sweep promotion
+- **WHEN** a sweep promotes specific addresses into a job that also has a query
+- **THEN** that promotion starts from just the promoted addresses

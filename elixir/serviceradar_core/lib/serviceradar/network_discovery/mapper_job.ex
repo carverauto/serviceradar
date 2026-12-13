@@ -12,6 +12,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperJob do
     notifiers: [ServiceRadar.AgentConfig.DependencyNotifier],
     authorizers: [Ash.Policy.Authorizer]
 
+  alias ServiceRadar.NetworkDiscovery.Changes.NormalizeSeedQuery
   alias ServiceRadar.NetworkDiscovery.Validations.AgentAssignment
   alias ServiceRadar.NetworkDiscovery.Validations.SNMPCredential
 
@@ -54,11 +55,14 @@ defmodule ServiceRadar.NetworkDiscovery.MapperJob do
         :snmp_credential_secret_id
       ]
 
+      change NormalizeSeedQuery
       validate AgentAssignment
       validate SNMPCredential
     end
 
     update :update do
+      require_atomic? false
+
       accept [
         :name,
         :description,
@@ -75,6 +79,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperJob do
         :snmp_credential_secret_id
       ]
 
+      change NormalizeSeedQuery
       validate AgentAssignment
       validate SNMPCredential
     end
