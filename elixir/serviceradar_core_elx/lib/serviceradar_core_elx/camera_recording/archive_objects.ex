@@ -150,13 +150,18 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveObjects do
     timeout = min(@request_timeout_ms, config.deadline - System.monotonic_time(:millisecond))
 
     if timeout > 0 do
-      with {:error, _reason} = error <- HTTP.request(config, method, url, headers, nil, timeout, @max_error_bytes) do
-        if System.monotonic_time(:millisecond) >= config.deadline, do: {:error, :pass_deadline}, else: error
-      end
+      config
+      |> HTTP.request(method, url, headers, nil, timeout, @max_error_bytes)
+      |> deadline_error(config.deadline)
     else
       {:error, :pass_deadline}
     end
   end
+
+  defp deadline_error({:error, _reason} = error, deadline),
+    do: if(System.monotonic_time(:millisecond) >= deadline, do: {:error, :pass_deadline}, else: error)
+
+  defp deadline_error(response, _deadline), do: response
 
   defp with_version(uri, nil), do: uri
   defp with_version(uri, version), do: %{uri | query: "versionId=" <> URI.encode(version, &URI.char_unreserved?/1)}

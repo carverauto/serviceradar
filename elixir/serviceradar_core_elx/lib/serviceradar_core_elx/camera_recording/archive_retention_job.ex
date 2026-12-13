@@ -161,10 +161,11 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJob do
   # Entries that were skipped or went missing left the queue, so a batch of only
   # those does not stop the pass.
   defp stall_reason(outcomes) do
-    if not List.keymember?(outcomes, :deleted, 0) do
-      Enum.find_value(outcomes, fn {kind, reason} -> if kind in [:refused, :failed], do: reason end)
-    end
+    if not List.keymember?(outcomes, :deleted, 0), do: Enum.find_value(outcomes, &failure_reason/1)
   end
+
+  defp failure_reason({kind, reason}) when kind in [:refused, :failed], do: reason
+  defp failure_reason(_outcome), do: nil
 
   defp process({mode, item}, receipts, providers, ctx) do
     entry = entry(item)
