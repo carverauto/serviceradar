@@ -30,6 +30,7 @@ var (
 	errIncompleteRootCA              = errors.New("incomplete Root CA: root.pem and root-key.pem must both be present or both be absent")
 	errMissingRootCAWithExistingLeaf = errors.New("root CA files are missing while component certificates or keys already exist; restore root.pem and root-key.pem or clear the volume before regenerating")
 	errRootKeyMismatch               = errors.New("root-key.pem does not match root.pem")
+	errRootOutsideValidity           = errors.New("root.pem is expired or not yet valid")
 	errRootNotCA                     = errors.New("root.pem is not a CA certificate authorized to sign certificates")
 )
 
@@ -194,6 +195,9 @@ func ensureRootCA(opts generatorOptions) (*x509.Certificate, *rsa.PrivateKey, bo
 		if !canSignCertificates(cert) {
 			return nil, nil, false, errRootNotCA
 		}
+		if !isCurrentlyValid(cert) {
+			return nil, nil, false, errRootOutsideValidity
+		}
 		if err := restrictPrivateKey(keyPath); err != nil {
 			return nil, nil, false, err
 		}
@@ -290,6 +294,11 @@ func loadCertAndKey(certPath, keyPath string) (*x509.Certificate, *rsa.PrivateKe
 	return cert, rsaKey, nil
 }
 
+func isCurrentlyValid(cert *x509.Certificate) bool {
+	now := time.Now()
+	return !now.Before(cert.NotBefore) && !now.After(cert.NotAfter)
+}
+
 func hasComponentIdentity(cert *x509.Certificate, spec certSpec) bool {
 	if cert.Subject.CommonName != spec.CN {
 		return false
@@ -314,6 +323,7 @@ func leafIsValid(certPath, keyPath string, caCert *x509.Certificate, spec certSp
 	}
 	return key.PublicKey.Equal(cert.PublicKey) &&
 		cert.CheckSignatureFrom(caCert) == nil &&
+		isCurrentlyValid(cert) &&
 		hasComponentIdentity(cert, spec)
 }
 

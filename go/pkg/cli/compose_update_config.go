@@ -261,6 +261,9 @@ func runComposeUpdateConfig(opts composeUpdateOptions) error {
 	if err := json.Unmarshal(rawCore, &doc); err != nil {
 		return fmt.Errorf("parse core config %s: %w", sourcePath, err)
 	}
+	if doc == nil {
+		return fmt.Errorf("parse core config %s: %w", sourcePath, errNullCoreConfig)
+	}
 
 	legacyPairs := [][2]string{
 		{filepath.Join(opts.CertDir, "jwt-secret"), jwtSecretFile},
@@ -310,6 +313,13 @@ func runComposeUpdateConfig(opts composeUpdateOptions) error {
 	if missing, err := fileMissing(adminPasswordFile); err != nil {
 		return fmt.Errorf("stat admin password: %w", err)
 	} else if missing {
+		hashMissing, hashErr := fileMissing(adminPasswordHashFile)
+		if hashErr != nil {
+			return fmt.Errorf("stat admin password hash: %w", hashErr)
+		}
+		if !hashMissing {
+			return fmt.Errorf("%w: %s", errOrphanedAdminHash, adminPasswordHashFile)
+		}
 		pwd, genErr := randomBase64Bytes(12)
 		if genErr != nil {
 			return fmt.Errorf("generate admin password: %w", genErr)

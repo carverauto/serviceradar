@@ -392,6 +392,80 @@ func TestCertGeneratorReplacesLeafWithWrongIdentity(t *testing.T) {
 	}
 }
 
+func reissueWithValidity(t *testing.T, dir, component string, notBefore, notAfter time.Time) {
+	t.Helper()
+	root, err := tls.LoadX509KeyPair(filepath.Join(dir, "root.pem"), filepath.Join(dir, "root-key.pem"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	certPath := filepath.Join(dir, component+".pem")
+	cert := readCert(t, certPath)
+	cert.NotBefore, cert.NotAfter = notBefore, notAfter
+	der, err := x509.CreateCertificate(rand.Reader, cert, root.Leaf, cert.PublicKey, root.PrivateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(certPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCertGeneratorReplacesLeafOutsideValidity(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	if err := run(testOptions(dir)); err != nil {
+		t.Fatalf("first run failed: %v", err)
+	}
+	now := time.Now()
+	reissueWithValidity(t, dir, "core", now.Add(-2*time.Hour), now.Add(-time.Hour))
+	reissueWithValidity(t, dir, "nats", now.Add(time.Hour), now.Add(2*time.Hour))
+
+	if err := run(testOptions(dir)); err != nil {
+		t.Fatalf("repair run failed: %v", err)
+	}
+	pool := x509.NewCertPool()
+	pool.AddCert(readCert(t, filepath.Join(dir, "root.pem")))
+	for _, component := range []string{"core", "nats"} {
+		cert := readCert(t, filepath.Join(dir, component+".pem"))
+		if _, err := cert.Verify(x509.VerifyOptions{Roots: pool, DNSName: component}); err != nil {
+			t.Fatalf("%s was not replaced with a usable certificate: %v", component, err)
+		}
+	}
+}
+
+func TestCertGeneratorRefusesRootOutsideValidity(t *testing.T) {
+	t.Parallel()
+
+	source := t.TempDir()
+	if err := run(testOptions(source)); err != nil {
+		t.Fatalf("first run failed: %v", err)
+	}
+	now := time.Now()
+	for name, window := range map[string][2]time.Time{
+		"expired":       {now.Add(-2 * time.Hour), now.Add(-time.Hour)},
+		"not yet valid": {now.Add(time.Hour), now.Add(2 * time.Hour)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.CopyFS(dir, os.DirFS(source)); err != nil {
+				t.Fatal(err)
+			}
+			reissueWithValidity(t, dir, "root", window[0], window[1])
+			rootBefore := readCert(t, filepath.Join(dir, "root.pem"))
+			coreBefore := readCert(t, filepath.Join(dir, "core.pem"))
+
+			if err := run(testOptions(dir)); !errors.Is(err, errRootOutsideValidity) {
+				t.Fatalf("expected errRootOutsideValidity, got %v", err)
+			}
+			if !readCert(t, filepath.Join(dir, "root.pem")).Equal(rootBefore) ||
+				!readCert(t, filepath.Join(dir, "core.pem")).Equal(coreBefore) {
+				t.Fatal("certificates must not be replaced when the root is outside its validity period")
+			}
+		})
+	}
+}
+
 func TestOptionsFromEnvRequiresExactTrue(t *testing.T) {
 	t.Parallel()
 

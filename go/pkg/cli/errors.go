@@ -32,6 +32,8 @@ var (
 	errHashFailed            = fmt.Errorf("failed to generate hash")
 	errNotRegularFile        = errors.New("path exists but is not a regular file")
 	errEmptyCredential       = errors.New("credential file is empty; restore it or remove it to generate a new one")
+	errNullCoreConfig        = errors.New("core config must be a JSON object, not null")
+	errOrphanedAdminHash     = errors.New("admin password hash exists without its password; restore admin-password or remove admin-password-hash")
 	errRequiresFileAndHash   = errors.New("update-config requires -file and -admin-hash")
 	errUpdatingConfig        = errors.New("failed to update config file")
 	errRequiresGatewayFile   = errors.New("update-gateway requires -file")

@@ -413,3 +413,77 @@ func TestComposeUpdateConfigRejectsBlankRestoredCredentials(t *testing.T) {
 		})
 	}
 }
+
+func TestComposeUpdateConfigRejectsAdminHashWithoutPassword(t *testing.T) {
+	t.Parallel()
+
+	f := newComposeFixture(t, `{}`)
+	if err := runComposeUpdateConfig(f.opts); err != nil {
+		t.Fatal(err)
+	}
+	passwordPath := filepath.Join(f.adminDir, "admin-password")
+	if err := os.Remove(passwordPath); err != nil {
+		t.Fatal(err)
+	}
+	preserved := map[string][]byte{}
+	for _, path := range []string{
+		filepath.Join(f.configDir, "core.json"),
+		filepath.Join(f.authDir, "admin-password-hash"),
+		filepath.Join(f.authDir, "jwt-secret"),
+	} {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		preserved[path] = raw
+	}
+
+	if err := runComposeUpdateConfig(f.opts); !errors.Is(err, errOrphanedAdminHash) {
+		t.Fatalf("error = %v, want %v", err, errOrphanedAdminHash)
+	}
+	if _, err := os.Stat(passwordPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a password that cannot authenticate was generated, stat err=%v", err)
+	}
+	for path, before := range preserved {
+		if after, err := os.ReadFile(path); err != nil || !bytes.Equal(after, before) {
+			t.Fatalf("%s changed after a rejected restore: %v", path, err)
+		}
+	}
+}
+
+func TestComposeUpdateConfigRejectsNullCoreConfig(t *testing.T) {
+	t.Parallel()
+
+	for name, existing := range map[string]bool{"template": false, "existing config": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newComposeFixture(t, `null`)
+			if err := os.MkdirAll(f.opts.CertDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			legacy := filepath.Join(f.opts.CertDir, "jwt-secret")
+			if err := os.WriteFile(legacy, []byte("synthetic-legacy-value"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if existing {
+				if err := os.WriteFile(f.opts.TemplatePath, []byte(`{}`), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.MkdirAll(f.configDir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(f.configDir, "core.json"), []byte(`null`), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			if err := runComposeUpdateConfig(f.opts); !errors.Is(err, errNullCoreConfig) {
+				t.Fatalf("error = %v, want %v", err, errNullCoreConfig)
+			}
+			if raw, err := os.ReadFile(legacy); err != nil || string(raw) != "synthetic-legacy-value" {
+				t.Fatalf("legacy secret was moved before the config was validated: %q, %v", raw, err)
+			}
+		})
+	}
+}
