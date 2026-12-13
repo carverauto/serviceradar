@@ -114,6 +114,17 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceDataReferenceLinesTest do
     section.(%{sysmon | "metrics_selected" => []})
     refute_received {:srql, _query}
 
+    unnamed = Map.delete(sysmon, "interface_uid")
+    neighbor = Map.merge(unnamed, %{"if_index" => 6, "metrics_selected" => ["network.bytes_sent"]})
+    ref = %{"if_index" => 7}
+
+    assert {:empty, _query} =
+             InterfaceData.load_interface_metric_section(QuerySRQL, "node-f", ref, [neighbor, unnamed], :scope)
+
+    assert_received {:srql, query}
+    assert query =~ "network.packets_recv"
+    assert query =~ "if_index:7"
+
     catalog = [%{"name" => "ifInErrors", "oid" => ".1.3.6.1.2.1.2.2.1.14"}]
     section.(Map.merge(sysmon, %{"available_metrics" => catalog, "metrics_selected" => ["ifInErrors"]}))
     assert_received {:srql, "in:snmp_metrics" <> _rest}

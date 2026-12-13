@@ -164,10 +164,28 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
   end
 
   def load_interface_metric_section(srql_module, device_uid, interface_ref, interfaces, scope, opts \\ []) do
-    case interface_if_index(interface_ref) do
-      if_index when is_integer(if_index) ->
-        iface = interface_for_ref(interfaces, interface_ref, if_index)
-        query_interface_metric_panels(srql_module, device_uid, iface, scope, opts)
+    with if_index when is_integer(if_index) <- interface_if_index(interface_ref),
+         %{} = iface <-
+           interface_for_ref(interfaces, interface_ref, if_index) ||
+             load_indexed_interface(srql_module, device_uid, if_index, scope) do
+      query_interface_metric_panels(srql_module, device_uid, iface, scope, opts)
+    else
+      _ -> nil
+    end
+  end
+
+  defp load_indexed_interface(srql_module, device_uid, if_index, scope) do
+    query =
+      ~s(in:interfaces device_id:"#{escape_value(device_uid)}" if_index:#{if_index} latest:true sort:timestamp:desc limit:1)
+
+    case srql_module.query(query, %{scope: scope}) do
+      {:ok, %{"results" => [%{} = iface | _]}} ->
+        settings = load_interface_settings(scope, device_uid)
+        [iface] = apply_interface_settings([iface], settings.by_uid)
+        iface
+
+      {:ok, %{"results" => []}} ->
+        normalize_metric_interface(if_index)
 
       _ ->
         nil
@@ -577,14 +595,12 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
     }
   end
 
-  defp interface_for_ref(interfaces, ref, if_index) when is_list(interfaces) do
-    Enum.find(interfaces, fn iface ->
-      is_map(iface) and
-        (Map.get(iface, "interface_uid") == Map.get(ref, "interface_uid") or interface_if_index(iface) == if_index)
-    end) || normalize_metric_interface(if_index)
-  end
+  defp interface_for_ref(interfaces, ref, if_index) do
+    uid = Map.get(ref, "interface_uid")
 
-  defp interface_for_ref(_interfaces, _ref, if_index), do: normalize_metric_interface(if_index)
+    Enum.find(interfaces, &(is_binary(uid) and Map.get(&1, "interface_uid") == uid)) ||
+      Enum.find(interfaces, &(interface_if_index(&1) == if_index))
+  end
 
   defp interface_if_index(%{} = row) do
     row

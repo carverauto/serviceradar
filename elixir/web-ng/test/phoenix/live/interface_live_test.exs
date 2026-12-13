@@ -1326,7 +1326,8 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
 
       for {index, metric, earlier, later, taken} <- [
             {78, "ifOutErrors", [], [@out_errors], "." <> @out_errors["oid"]},
-            {79, "ifInOctets", [octets.(false)], [octets.(true)], high}
+            {79, "ifInOctets", [octets.(false)], [octets.(true)], high},
+            {87, "ifInOctets", [octets.(false)], [octets.(true)], octets.(false)["oid"]}
           ] do
         uid = "ifindex:#{index}"
         _polled? = polled_host_port(id, uid, index)

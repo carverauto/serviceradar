@@ -2147,7 +2147,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
              srql_module(),
              device_uid,
              row,
-             Map.get(socket.assigns, :interfaces, []),
+             socket.assigns.network_interfaces,
              socket.assigns.current_scope,
              time_range: time_range,
              bucket: @detail_metric_bucket,
