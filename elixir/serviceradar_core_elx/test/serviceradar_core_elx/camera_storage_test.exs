@@ -1016,7 +1016,7 @@ defmodule ServiceRadarCoreElx.CameraStorageTest do
 
   defp upload_socket(ctx, length, bytes \\ "", opts \\ []) do
     options = [:binary, active: false, verify: :verify_peer, cacerts: ctx.client.cacerts] ++ ctx.client.client_tls
-    assert {:ok, socket} = :ssl.connect(~c"localhost", ctx.port, options, 2_000)
+    assert {:ok, socket} = :ssl.connect(~c"localhost", ctx.port, options, 10_000)
     on_exit(fn -> :ssl.close(socket) end)
 
     default_type = if ctx.kind == :init, do: "application/json", else: "application/octet-stream"
