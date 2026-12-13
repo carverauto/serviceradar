@@ -301,6 +301,41 @@ defmodule ServiceRadar.Camera.CameraRecordingPolicyAndHealthTest do
       assert :local_window_below_alert in preview.warnings
       assert :sessions_exceed_limit in preview.warnings
       assert :provider_throughput_exceeds_measured in preview.warnings
+
+      # Footage left in a previous bucket does not fill the active one
+      active_binding_id = settings.active_archive_binding_id
+
+      previous_bucket_entry = %{
+        id: "00000000-0000-4000-8000-000000000097",
+        archive_binding_id: "00000000-0000-4000-8000-000000000098",
+        local_state: :reclaimed,
+        archive_state: :verified,
+        media_bytes: 10_000 * @gb
+      }
+
+      for {stored, pinned, paused?} <- [
+            {0, 0, false},
+            {9_500 * @gb, 0, false},
+            {10_000 * @gb, 0, true},
+            {9_500 * @gb, 9_000 * @gb, true}
+          ] do
+        assert {:ok, preview} =
+                 CameraRecordingPolicies.what_if_preview(candidate,
+                   actor: viewer,
+                   settings: settings,
+                   loaders: %{
+                     policies_loader: fn -> {:ok, existing_policies} end,
+                     catalog_loader: fn -> {:ok, [previous_bucket_entry]} end,
+                     archive_usage_loader: fn ^active_binding_id ->
+                       {:ok, %{stored_bytes: stored, pinned_bytes: pinned}}
+                     end
+                   }
+                 )
+
+        assert preview.object_projection.usage_bytes == stored
+        assert preview.object_projection.non_reapable_bytes == pinned
+        assert :object_archiving_paused in preview.warnings == paused?
+      end
     end
   end
 
