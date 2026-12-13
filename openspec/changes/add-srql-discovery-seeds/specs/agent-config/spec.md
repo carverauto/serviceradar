@@ -25,8 +25,13 @@ Core SHALL schedule query-driven mapper jobs once per interval and deliver the r
 - **THEN** the command is refused and no other session receives it
 
 #### Scenario: Job changes while its configuration is generated
-- **WHEN** the job is disabled, or its manual seeds or execution settings change, before the configuration is delivered
+- **WHEN** the job is disabled, or its manual seeds, controllers or execution settings change, before the configuration is delivered
 - **THEN** the run is refused and neither the configuration nor the command is sent
+- **AND** no poll receives the refused configuration and no delivery is recorded
+
+#### Scenario: Collector already holds the configuration
+- **WHEN** a run resolves to the configuration version the collector runs or has pending
+- **THEN** the run proceeds without recording another delivery
 
 #### Scenario: Configuration changes during dispatch
 - **WHEN** another mapper configuration becomes active on the collector before the run command is handled

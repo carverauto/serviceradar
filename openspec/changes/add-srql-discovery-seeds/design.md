@@ -40,7 +40,8 @@ issuing a query per row. Refuse oversized commands before dispatch and
 report how to narrow the query. Never silently truncate.
 The collector returns the seeds with the job and discovery identifiers in its
 result, and the gateway reports a result above 64 KiB as a failure. Apply that
-encoded limit to query jobs in preview, on save and before each dispatch.
+encoded limit to the distinct union of manual and matched seeds in preview, on
+save and before each dispatch. A save is rejected when its query cannot be read.
 
 ### Give each job one scheduler
 
@@ -71,7 +72,13 @@ Controller bindings keep their exact text lookup. An API-only run adds no SNMP
 credentials for its selected devices. Before the configuration is refreshed,
 recheck the job, its selector, its manual seeds and every setting that affects
 execution. Read that job again after the configuration is generated and before
-it is delivered. If it changed, drop the cached configuration and refuse the run. Sweep promotion already supplies
+it is delivered. Compare the ordered controller bindings of both types by their
+non-secret fields and update time as well. If anything changed, refuse the run.
+Compile a run's configuration privately and never store it in the shared cache.
+Drop the collector's cached entry before delivery, so that its next poll
+compiles the current configuration. Record credential use and deliveries only
+after the session accepts a version that the agent neither runs nor has
+pending. Ordinary polls keep their accounting. Sweep promotion already supplies
 an explicit override and must continue to run only its promoted addresses.
 
 Push the resolved configuration to one authenticated control session and send

@@ -242,19 +242,38 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
   @spec get_config_if_changed(String.t(), String.t(), String.t()) ::
           :not_modified | {:ok, agent_config()} | {:error, term()}
   def get_config_if_changed(agent_id, partition_id, current_version) do
-    get_config_if_changed(agent_id, partition_id, current_version, nil)
-  end
-
-  @doc false
-  def get_config_if_changed(agent_id, partition_id, current_version, mapper_selection) do
     with {:ok, partition_id} <- authenticated_partition(partition_id) do
-      do_get_config_if_changed(agent_id, partition_id, current_version, mapper_selection)
+      do_get_config_if_changed(agent_id, partition_id, current_version)
     end
   end
 
-  defp do_get_config_if_changed(agent_id, partition_id, current_version, mapper_selection) do
+  @doc """
+  Generates the configuration for one mapper run without recording a delivery.
+
+  Pass the returned delivery to `record_delivery/1` once the agent has been sent
+  the configuration.
+  """
+  def generate_mapper_run_config(agent_id, partition_id, mapper_selection) do
+    with {:ok, partition_id} <- authenticated_partition(partition_id) do
+      {config, audits, instance_ids} =
+        generate_collecting_audits(agent_id, partition_id, mapper_selection)
+
+      {:ok, materialize_config_json(config), {audits, instance_ids}}
+    end
+  rescue
+    error ->
+      {:error, {:database_error, error}}
+  end
+
+  @doc "Records the credential use and deliveries of a configuration the agent was sent."
+  def record_delivery({audits, instance_ids}) do
+    commit_deferred_audits(audits)
+    commit_deferred_instance_deliveries(instance_ids)
+  end
+
+  defp do_get_config_if_changed(agent_id, partition_id, current_version) do
     {config, deferred_audits, delivered_instance_ids} =
-      generate_collecting_audits(agent_id, partition_id, mapper_selection)
+      generate_collecting_audits(agent_id, partition_id)
 
     if config.config_version == current_version do
       # Nothing delivered this poll — drop the audits collected while resolving
@@ -3942,7 +3961,7 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
 
     result =
       if selection do
-        ConfigServer.refresh_mapper(partition, agent_id, selection, opts)
+        ConfigServer.compile_mapper_run(partition, agent_id, selection, opts)
       else
         ConfigServer.get_config(:mapper, partition, agent_id, opts)
       end

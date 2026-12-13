@@ -1874,6 +1874,45 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
         assert {:error, :mapper_job_changed} = compile.(selection)
         changed
     end
+
+    job = Ash.get!(MapperJob, job.id, actor: actor)
+
+    for {resource, secret, change} <- [
+          {MapperUnifiController, %{api_key: "example-key"}, %{api_key: "example-new-key"}},
+          {MapperMikrotikController, %{username: "example", password: "example-password"},
+           %{username: "example-new"}}
+        ] do
+      selection = select.(job)
+      attrs = %{mapper_job_id: job.id, name: "Example", base_url: "https://192.0.2.23"}
+
+      controller =
+        Ash.create!(resource, Map.merge(attrs, secret), action: :create, actor: actor)
+
+      assert {:error, :mapper_job_changed} = MapperTargets.recheck(selection)
+
+      selection = select.(job)
+      assert :ok = MapperTargets.recheck(selection)
+      refute inspect(selection, limit: :infinity) =~ "example-key"
+      refute inspect(selection, limit: :infinity) =~ "example-password"
+      Ash.update!(controller, change, action: :update, actor: actor)
+      assert {:error, :mapper_job_changed} = MapperTargets.recheck(selection)
+    end
+  end
+
+  @tag :integration
+  @tag :mapper_seeds
+  test "the run limit counts the distinct manual and matched addresses" do
+    actor = SystemActor.system(:test)
+    partition = "example-#{Ash.UUID.generate()}"
+    device = seed_device(partition, "192.0.2.24", actor)
+    job = %{id: nil, name: "Example", options: %{"seed_query" => "in:devices"}}
+    opts = [actor: actor, runner: SelectionRunner]
+    Process.put({SelectionRunner, nil}, {:ok, %{rows: [%{uid: device.uid}]}})
+
+    repeated = List.duplicate(device.ip, 2_500) ++ List.duplicate("::ffff:#{device.ip}", 2_500)
+
+    assert {:ok, %{seeds: ["192.0.2.24"]}} =
+             MapperTargets.resolve_run(job, repeated, partition, opts)
   end
 
   @tag :integration

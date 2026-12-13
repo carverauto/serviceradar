@@ -104,9 +104,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.EventHandlers.Mapper 
     # Count repeats in the preview even though storage accepts each literal once.
     manual = String.split(seeds, ~r/[\n,]+/, trim: true)
 
-    with {:ok, result} <-
-           MapperTargets.resolve(MapperTargets.query(job), manual, partition, actor: actor),
-         :ok <- MapperTargets.check_run_size(job, result.seeds) do
+    with {:ok, result} <- MapperTargets.resolve_run(job, manual, partition, actor: actor) do
       {:ok,
        result
        |> Map.drop([:seeds, :devices])

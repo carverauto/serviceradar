@@ -71,12 +71,12 @@ The system SHALL use the same scoped resolver for preview, scheduled runs and Ru
 
 #### Scenario: Resolution fails
 - **WHEN** a query page, inventory lookup or command size check fails
-- **OR** the job, its manual seeds or an execution setting change during resolution
+- **OR** the job, its manual seeds, its controllers or an execution setting change during resolution
 - **THEN** the run reports an actionable failure without dispatching stale, partial or default targets
 - **AND** later runs and other jobs remain eligible to execute
 
 #### Scenario: Selection too large to report
-- **WHEN** the collector's result for a query job would exceed 64 KiB
+- **WHEN** the collector's result for the distinct manual and matched seeds would exceed 64 KiB
 - **THEN** preview, save and both run paths explain the limit
 - **AND** no command is sent and no seed is dropped
 

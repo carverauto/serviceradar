@@ -35,6 +35,16 @@ defmodule ServiceRadar.NetworkDiscovery.MapperTargets do
     :options,
     :snmp_credential_secret_id
   ]
+  @controller_fields [
+    :id,
+    :name,
+    :base_url,
+    :username,
+    :insecure_skip_verify,
+    :credential_secret_id,
+    :updated_at
+  ]
+  @run_relationships [:seeds, :unifi_controllers, :mikrotik_controllers]
   @max_seed_bytes 1_000_000
   # The gateway turns a larger command result into a failure.
   @max_result_bytes 64 * 1024
@@ -79,7 +89,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperTargets do
   def recheck(%{job: %{id: id}} = selection) do
     actor = SystemActor.system(:mapper_selection_recheck)
 
-    case Ash.get(MapperJob, id, actor: actor, load: [:seeds], not_found_error?: false) do
+    case Ash.get(MapperJob, id, actor: actor, load: @run_relationships, not_found_error?: false) do
       {:ok, nil} ->
         {:error, :mapper_job_changed}
 
@@ -117,7 +127,16 @@ defmodule ServiceRadar.NetworkDiscovery.MapperTargets do
   defp snapshot(job) do
     job
     |> Map.take(@run_fields)
-    |> Map.merge(%{query: query(job), manual: manual_seeds(job)})
+    |> Map.merge(%{
+      query: query(job),
+      manual: manual_seeds(job),
+      unifi: controller_revisions(job.unifi_controllers),
+      mikrotik: controller_revisions(job.mikrotik_controllers)
+    })
+  end
+
+  defp controller_revisions(controllers) do
+    controllers |> Enum.sort_by(& &1.id) |> Enum.map(&Map.take(&1, @controller_fields))
   end
 
   @doc """
@@ -257,15 +276,24 @@ defmodule ServiceRadar.NetworkDiscovery.MapperTargets do
   end
 
   def for_job(job, opts) do
-    case Ash.load(job, :seeds, actor: Keyword.fetch!(opts, :actor), reuse_values?: false) do
+    actor = Keyword.fetch!(opts, :actor)
+
+    case Ash.load(job, @run_relationships, actor: actor, reuse_values?: false) do
       {:ok, loaded} ->
-        with {:ok, result} <- resolve(query(job), manual_seeds(loaded), job.partition, opts),
-             :ok <- check_run_size(job, result.seeds) do
+        with {:ok, result} <- resolve_run(job, manual_seeds(loaded), job.partition, opts) do
           {:ok, Map.put(result, :job, snapshot(loaded))}
         end
 
       {:error, _} ->
-        {:error, "Could not read this job's manual seeds. Retry the run."}
+        {:error, "Could not read this job's manual seeds and controllers. Retry the run."}
+    end
+  end
+
+  @doc "Resolve a job's seeds and check that a collector can run and report them."
+  def resolve_run(job, manual, partition, opts) do
+    with {:ok, result} <- resolve(query(job), manual, partition, opts),
+         :ok <- check_run_size(job, result.seeds) do
+      {:ok, result}
     end
   end
 

@@ -6,11 +6,14 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLiveTest do
 
   alias Ash.Error.Invalid
   alias Ecto.Adapters.SQL
+  alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Credentials.NetworkCredentialSecret
   alias ServiceRadar.Identity.RBAC
   alias ServiceRadar.Identity.RoleProfile
+  alias ServiceRadar.Inventory.Device
   alias ServiceRadar.NetworkDiscovery.MapperJob
   alias ServiceRadar.NetworkDiscovery.MapperMikrotikController
+  alias ServiceRadar.NetworkDiscovery.MapperTargets
   alias ServiceRadar.NetworkDiscovery.MapperUnifiController
   alias ServiceRadar.Repo
   alias ServiceRadar.SweepJobs.SweepGroup
@@ -1270,12 +1273,36 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLiveTest do
   end
 
   @tag :mapper_seeds
-  test "a query job too large for its collector is refused in preview and on save", %{conn: conn, scope: scope} do
+  test "a matched device that makes a job too large is refused in preview and on save", %{conn: conn, scope: scope} do
     {:ok, job} = Ash.create(MapperJob, %{name: "Example size #{Ash.UUID.generate()}"}, action: :create, scope: scope)
     {:ok, edit, _} = live(conn, ~p"/settings/networks/discovery/#{job.id}/edit")
-    query = ~s(in:devices hostname:"unused-#{job.id}.example.org")
-    seeds = for a <- 0..19, b <- 0..249, do: "198.18.#{a}.#{b}"
-    input = %{"mapper_job" => %{"seed_query" => query}, "seeds" => Enum.join(seeds, "\n")}
+    hostname = "target-#{job.id}.example.org"
+    query = ~s(in:devices hostname:"#{hostname}")
+    addresses = for a <- 0..19, b <- 0..249, do: "198.18.#{a}.#{b}"
+    sized = %{job | options: %{"seed_query" => query}}
+
+    fits =
+      Enum.find(4_999..1//-1, &(MapperTargets.check_run_size(sized, Enum.take(addresses, &1)) == :ok))
+
+    now = DateTime.utc_now()
+
+    Ash.create!(
+      Device,
+      %{
+        uid: "sr:" <> Ash.UUID.generate(),
+        partition: "default",
+        ip: Enum.at(addresses, fits),
+        hostname: hostname,
+        type_id: 10,
+        created_time: now,
+        modified_time: now
+      },
+      action: :create,
+      actor: SystemActor.system(:test)
+    )
+
+    seeds = addresses |> Enum.take(fits) |> Enum.join("\n")
+    input = %{"mapper_job" => %{"seed_query" => query}, "seeds" => seeds}
 
     edit |> form("#mapper-job-form", input) |> render_change()
     edit |> element("#preview-mapper-seeds") |> render_click()
@@ -1296,7 +1323,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLiveTest do
     submit = fn seeds ->
       {:ok, edit, _} = live(conn, ~p"/settings/networks/discovery/#{job.id}/edit")
       edit |> form("#mapper-job-form", %{"seeds" => Enum.join(seeds, "\n")}) |> render_submit()
-      ServiceRadar.NetworkDiscovery.MapperTargets.manual_seeds(stored.())
+      MapperTargets.manual_seeds(stored.())
     end
 
     [a, b, c] = ["192.0.2.53", "192.0.2.54", "192.0.2.55"]

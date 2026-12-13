@@ -1217,15 +1217,32 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
   def push_config(partition_id, agent_id)
 
   def push_config(partition_id, agent_id) when is_binary(partition_id) and is_binary(agent_id) do
-    # Only re-deliver when the config VERSION actually changed. A dependency
-    # write (e.g. a credential-broker grant re-mint that rewrites the assignment
-    # row but is stripped from the version hash) must not restart the agent's
-    # running plugins — an inventory run longer than the write cadence could
-    # never finish. Reuse the same version-aware path the poll uses.
-    with {:ok, pid, metadata} <- lookup_control_session(agent_id, nil, partition_id),
-         {:ok, _config} <-
-           deliver_config(agent_id, pid, metadata, agent_known_config_version(agent_id), nil) do
-      :ok
+    with {:ok, pid, metadata} <- lookup_control_session(agent_id, nil, partition_id) do
+      # Only re-deliver when the config VERSION actually changed. A dependency
+      # write (e.g. a credential-broker grant re-mint that rewrites the assignment
+      # row but is stripped from the version hash) must not restart the agent's
+      # running plugins — an inventory run longer than the write cadence could
+      # never finish. Reuse the same version-aware path the poll uses.
+      case AgentConfigGenerator.get_config_if_changed(
+             agent_id,
+             partition_from_metadata(metadata),
+             agent_known_config_version(agent_id)
+           ) do
+        :not_modified ->
+          :ok
+
+        {:ok, config} ->
+          response = AgentConfigGenerator.to_proto_response(config)
+
+          case call_control_session(agent_id, pid, {:push_config, response}, metadata) do
+            :ok -> :ok
+            {:error, reason} -> {:error, reason}
+            other -> {:error, other}
+          end
+
+        {:error, reason} ->
+          {:error, reason}
+      end
     end
   rescue
     error ->
@@ -1241,54 +1258,38 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
   It does not consult the acknowledged version: that record can predate a later
   delivery, so it does not show what the collector runs now. The session skips a
   version it has just sent, and the agent does not reapply its current version.
+  Credential use and deliveries are recorded only when the session accepts a
+  version that the agent neither runs nor has pending. The collector's cached
+  mapper configuration is dropped so that its next poll compiles the same one.
 
   Returns the hash of the mapper section. The run command carries it, so that the
   agent can refuse the run once another mapper configuration has replaced this one.
   """
   def push_mapper_config(%{agent_id: agent_id, pid: pid, metadata: metadata}, selection) do
-    with {:ok, %{mapper_config_hash: hash}} <-
-           deliver_config(agent_id, pid, metadata, "", selection),
-         do: {:ok, hash}
+    partition_id = partition_from_metadata(metadata)
+
+    with {:ok, config, delivery} <-
+           AgentConfigGenerator.generate_mapper_run_config(agent_id, partition_id, selection),
+         response = AgentConfigGenerator.to_proto_response(config),
+         :ok <- MapperTargets.recheck(selection),
+         :ok <- ConfigCache.invalidate(:mapper, partition_id, [agent_id]),
+         held? = session_holds_config?(partition_id, agent_id, pid, config.config_version),
+         :ok <- call_control_session(agent_id, pid, {:push_config, response}, metadata) do
+      if not held?, do: AgentConfigGenerator.record_delivery(delivery)
+      {:ok, config.mapper_config_hash}
+    end
   rescue
     error ->
       {:error, {:database_error, error}}
   end
 
-  defp deliver_config(agent_id, pid, metadata, known_version, selection) do
-    case AgentConfigGenerator.get_config_if_changed(
-           agent_id,
-           partition_from_metadata(metadata),
-           known_version,
-           selection
-         ) do
-      :not_modified ->
-        :ok
-
-      {:ok, config} ->
-        response = AgentConfigGenerator.to_proto_response(config)
-
-        with :ok <- recheck_selection(agent_id, metadata, selection) do
-          case call_control_session(agent_id, pid, {:push_config, response}, metadata) do
-            :ok -> {:ok, config}
-            {:error, reason} -> {:error, reason}
-            other -> {:error, other}
-          end
-        end
-
-      {:error, reason} ->
-        {:error, reason}
-    end
-  end
-
-  defp recheck_selection(_agent_id, _metadata, nil), do: :ok
-
-  # The change already invalidated the cache, possibly before this run's
-  # configuration was stored in it.
-  defp recheck_selection(agent_id, metadata, selection) do
-    with {:error, _} = error <- MapperTargets.recheck(selection) do
-      ConfigCache.invalidate(:mapper, partition_from_metadata(metadata), [agent_id])
-      error
-    end
+  defp session_holds_config?(partition_id, agent_id, pid, version) do
+    partition_id
+    |> lookup_control_session_entries(agent_id)
+    |> Enum.any?(fn {entry_pid, metadata} ->
+      evidence = control_session_evidence(entry_pid, metadata)
+      entry_pid == pid and version in [evidence.config_version, evidence.pending_config_version]
+    end)
   end
 
   @doc """

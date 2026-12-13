@@ -16,7 +16,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.MapperPersistence do
     options = if job, do: job.options, else: %{}
 
     with {:ok, options} <- MapperTargets.put_query(options, query),
-         :ok <- check_seed_size(job, attrs, options, seeds),
+         :ok <- check_selection(job, attrs, options, seeds, scope),
          :ok <- validate_unifi_credential(job, unifi_params, scope) do
       params = Map.put(attrs, "options", MapperTargets.put_seed_order(options, seeds))
 
@@ -35,10 +35,18 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.MapperPersistence do
     end
   end
 
-  defp check_seed_size(job, attrs, options, seeds) do
-    id = if job, do: job.id
-    name = Map.get_lazy(attrs, "name", fn -> job && job.name end)
-    MapperTargets.check_run_size(%{id: id, name: name, options: options}, seeds)
+  defp check_selection(job, attrs, options, seeds, scope) do
+    saved = job || %{id: nil, name: nil, partition: "default"}
+    partition = String.trim(attrs["partition"] || saved.partition)
+    submitted = %{id: saved.id, name: Map.get(attrs, "name", saved.name), options: options}
+
+    if MapperTargets.dynamic?(submitted) do
+      actor = Keyword.fetch!(Ash.Scope.to_opts(scope), :actor)
+
+      with {:ok, _} <- MapperTargets.resolve_run(submitted, seeds, partition, actor: actor), do: :ok
+    else
+      :ok
+    end
   end
 
   defp upsert_job_with_seeds(nil, params, seeds, scope) do

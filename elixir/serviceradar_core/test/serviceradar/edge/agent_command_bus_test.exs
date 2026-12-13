@@ -12,6 +12,8 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
   alias ServiceRadar.AgentCommands.ResultCoordinationTaskSupervisor
   alias ServiceRadar.AgentCommands.StatusHandler
   alias ServiceRadar.AgentConfig.ConfigCache
+  alias ServiceRadar.AgentConfig.ConfigInstance
+  alias ServiceRadar.AgentConfig.ConfigServer
   alias ServiceRadar.Edge.AgentCommand
   alias ServiceRadar.Edge.AgentCommandBus
   alias ServiceRadar.Edge.AgentGatewaySync
@@ -20,9 +22,11 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
   alias ServiceRadar.Infrastructure.Agent
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.NetworkDiscovery.MapperJob
+  alias ServiceRadar.NetworkDiscovery.MapperMikrotikController
   alias ServiceRadar.NetworkDiscovery.MapperRun
   alias ServiceRadar.NetworkDiscovery.MapperScheduleWorker
   alias ServiceRadar.NetworkDiscovery.MapperSeed
+  alias ServiceRadar.NetworkDiscovery.MapperUnifiController
   alias ServiceRadar.ProcessRegistry
   alias ServiceRadar.Repo
   alias ServiceRadar.Security.RateLimiter
@@ -430,7 +434,7 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
   end
 
   @tag :mapper_seeds
-  test "a job edited while its configuration is generated is neither delivered nor cached", %{
+  test "a run records a delivery only for a new configuration of an unchanged job", %{
     agent_id: collector,
     actor: actor
   } do
@@ -467,12 +471,38 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
       actor: actor
     )
 
+    for {resource, secret} <- [
+          {MapperUnifiController, %{api_key: "example-key"}},
+          {MapperMikrotikController, %{username: "example", password: "example-password"}}
+        ] do
+      controller = %{mapper_job_id: job.id, name: "Example", base_url: "https://192.0.2.203"}
+      Ash.create!(resource, Map.merge(controller, secret), action: :create, actor: actor)
+    end
+
+    instance =
+      Ash.create!(
+        ConfigInstance,
+        %{
+          config_type: :bumblebee,
+          partition: partition,
+          agent_id: collector,
+          compiled_config: %{"enabled" => false},
+          source_ids: []
+        },
+        action: :create,
+        actor: actor
+      )
+
+    deliveries = fn -> Ash.get!(ConfigInstance, instance.id, actor: actor).delivery_count end
+
     TestSupport.drain_dependency_dispatcher_tasks()
     metadata = %{partition_id: partition, capabilities: ["mapper"]}
-    start_control_session(collector, self(), metadata)
+    {session, _} = start_control_session(collector, self(), metadata)
     uuid = Ecto.UUID.dump!(job.id)
 
     edits = [
+      "UPDATE platform.mapper_unifi_controllers SET insecure_skip_verify = true WHERE mapper_job_id = $1",
+      "UPDATE platform.mapper_mikrotik_controllers SET updated_at = updated_at + interval '1 second' WHERE mapper_job_id = $1",
       "UPDATE platform.mapper_jobs SET concurrency = 3 WHERE id = $1",
       "UPDATE platform.mapper_job_seeds SET seed = '192.0.2.88' WHERE mapper_job_id = $1",
       "UPDATE platform.mapper_jobs SET enabled = false WHERE id = $1"
@@ -480,30 +510,49 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
 
     for edit <- edits do
       current = Ash.get!(MapperJob, job.id, actor: actor)
-      edited = edit_after_compiler_read(edit, uuid)
+      reads = edit_after_compiler_read(edit, uuid)
       assert {:error, {:seed_selection, message}} = MapperRun.dispatch(current, actor: actor)
-      assert :atomics.get(edited, 1) == 1
+      assert :atomics.get(reads, 1) >= 6
       assert message =~ "job changed"
       assert ConfigCache.get(:mapper, partition, collector) == :miss
+      assert deliveries.() == 0
       refute_received {:push_config, _}
       refute_received {:send_command, _, _}
     end
 
     Repo.query!("UPDATE platform.mapper_jobs SET enabled = true WHERE id = $1", [uuid])
     current = Ash.get!(MapperJob, job.id, actor: actor)
+    ConfigCache.put(:mapper, partition, collector, %{config: %{}, hash: "outdated"})
     assert {:ok, _} = MapperRun.dispatch(current, actor: actor)
     assert_received {:push_config, response}
+    assert deliveries.() == 1
 
     assert [%{"concurrency" => 3}] =
              Jason.decode!(response.config_json)["mapper"]["scheduled_jobs"]
 
     assert_received {:send_command, command, _}
-    assert Jason.decode!(command.payload_json)["seeds"] == ["192.0.2.88"]
+    payload = Jason.decode!(command.payload_json)
+    assert payload["seeds"] == ["192.0.2.88"]
+
+    assert {:ok, polled} = ConfigServer.get_config(:mapper, partition, collector, actor: actor)
+    assert polled.config["config_hash"] == payload["config_hash"]
+
+    stop_control_session(partition, collector, session)
+    version = response.config_version
+
+    for held <- [%{config_version: version}, %{pending_config_version: version}] do
+      {holder, _} = start_control_session(collector, self(), Map.merge(metadata, held))
+      assert {:ok, _} = MapperRun.dispatch(current, actor: actor)
+      assert_received {:push_config, %{config_version: ^version}}
+      assert deliveries.() == 1
+      stop_control_session(partition, collector, holder)
+    end
   end
 
-  # The compiler reads the controllers after it has read the job and its seeds.
+  # The selection and then the compiler each read the seeds and both controller
+  # tables, so the sixth read is the compiler's last.
   defp edit_after_compiler_read(statement, uuid) do
-    edited = :atomics.new(1, [])
+    reads = :atomics.new(1, [])
     handler = "mapper-edit-#{System.unique_integer([:positive])}"
     test_pid = self()
 
@@ -513,8 +562,8 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
         [:service_radar, :repo, :query],
         fn _event, _measurements, %{query: query}, _config ->
           if test_pid in [self() | Process.get(:"$callers", [])] and
-               query =~ ~s("mapper_mikrotik_controllers") and
-               :atomics.compare_exchange(edited, 1, 0, 1) == :ok do
+               query =~ ~r/"mapper_(job_seeds|unifi_controllers|mikrotik_controllers)"/ and
+               :atomics.add_get(reads, 1, 1) == 6 do
             Repo.query!(statement, [uuid])
           end
         end,
@@ -522,7 +571,7 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
       )
 
     on_exit(fn -> :telemetry.detach(handler) end)
-    edited
+    reads
   end
 
   @tag :mapper_seeds
@@ -2274,6 +2323,15 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
       Process.sleep(25)
       wait_for_control_session(partition_id, agent_id, pid, attempts - 1)
     end
+  end
+
+  defp stop_control_session(partition_id, agent_id, pid) do
+    :ok = GenServer.stop(pid)
+
+    assert Enum.any?(1..40, fn _ ->
+             Process.sleep(25)
+             AgentCommandBus.lookup_control_session_entries(partition_id, agent_id) == []
+           end)
   end
 
   defp create_mtr_command(actor, agent_id, target, opts) do
