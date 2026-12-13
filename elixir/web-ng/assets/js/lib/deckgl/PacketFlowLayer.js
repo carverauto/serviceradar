@@ -7,7 +7,7 @@ import {Model} from "@luma.gl/engine"
 // numbered by `vertex_index`. The vertex shader derives particle j of the edge exactly as the
 // per-particle layer this replaced did on the CPU -- its seed, speed variation, color, jitter and
 // size from the edge index and j -- and places it by the time uniform. Vertices past the edge's
-// own particle count collapse to nothing. A clipped world edge uses a repeating train so
+// own particle count collapse to nothing. A long clipped world edge uses a repeating train so
 // zooming into a short fraction of a busy route cannot leave the viewport between particles.
 //
 // Nothing per particle exists on the CPU, animation only advances `time`, and the pipeline needs
@@ -191,20 +191,31 @@ fn vertexMain(attributes: Attributes) -> Varyings {
   var progress = fract(seed + packetFlow.time * speed);
   var localProgress = (progress - interval.x) / (interval.y - interval.x);
   var fadeWidth = 0.18;
+  var visibility = 1.0;
   if (packetFlow.periodsPerUnit > 0.0 && (interval.x > 0.0 || interval.y < 1.0)) {
-    // The signed sum advances by |dx|+|dy| along a straight route. One period
-    // spans two tile widths, so even a corner-to-corner segment fits. Adjacent
-    // tiles evaluate the same train at their shared point, in either direction.
-    let axis = sign(span);
-    let periodStart = fract(dot(fromPosition * packetFlow.periodsPerUnit, axis));
-    let periodLength = dot(span * packetFlow.periodsPerUnit, axis);
-    let laneCount = select(abCount, baCount, reverse);
-    let offset = f32((edgeIndex * 17) % 997) / 997.0;
-    let phase = (f32(j) + offset) / laneCount + fract(packetFlow.time * laneSpeed);
-    localProgress = fract(phase - periodStart) / periodLength;
-    progress = mix(interval.x, interval.y, localProgress);
-    // Cap the fade in tile pixels, and fade only at true route endpoints.
-    fadeWidth = min(fadeWidth, (interval.y - interval.x) * (14.0 / 1024.0) / periodLength);
+    // Neighboring tiles see slightly different quantized spans. Each particle
+    // picks its placement at its own threshold and is transparent there, so a
+    // rounding difference never moves a visible packet at a shared portal.
+    let threshold = fract(f32(j) * 0.618034);
+    let routePeriods = length(span) * packetFlow.periodsPerUnit / (interval.y - interval.x);
+    let routeMargin = routePeriods - mix(0.5, 1.0, threshold);
+    visibility = smoothstep(0.0, 0.02, abs(routeMargin));
+    if (routeMargin > 0.0) {
+      // Long routes repeat along one absolute world axis. One period spans two
+      // tile widths, so any clipped segment fits within it.
+      let axisMargin = span.x * span.x / dot(span, span) - mix(0.35, 0.65, threshold);
+      visibility *= smoothstep(0.0, 0.02, abs(axisMargin));
+      let axis = select(vec2<f32>(0.0, sign(span.y)), vec2<f32>(sign(span.x), 0.0), axisMargin > 0.0);
+      let periodStart = fract(dot(fromPosition * packetFlow.periodsPerUnit, axis));
+      let periodLength = dot(span * packetFlow.periodsPerUnit, axis);
+      let laneCount = select(abCount, baCount, reverse);
+      let offset = f32((edgeIndex * 17) % 997) / 997.0;
+      let phase = (f32(j) + offset) / laneCount + fract(packetFlow.time * laneSpeed);
+      localProgress = fract(phase - periodStart) / periodLength;
+      progress = mix(interval.x, interval.y, localProgress);
+      // Cap the fade in tile pixels, and fade only at true route endpoints.
+      fadeWidth = min(fadeWidth, (14.0 / 1024.0) / routePeriods);
+    }
   }
   if (localProgress < 0.0 || localProgress >= 1.0) {
     return collapsed();
@@ -228,7 +239,7 @@ fn vertexMain(attributes: Attributes) -> Varyings {
   varyings.corner = corner;
   // Fade out near both endpoints so node areas stay clean.
   let fade = smoothstep(0.0, fadeWidth, progress) * smoothstep(0.0, fadeWidth, 1.0 - progress);
-  varyings.color = vec4<f32>(tint, baseAlpha * fade);
+  varyings.color = vec4<f32>(tint, baseAlpha * fade * visibility);
   return varyings;
 }
 

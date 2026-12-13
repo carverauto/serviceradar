@@ -1012,41 +1012,145 @@ test("horizon egress overlay renders router -> interface -> upstream ASN with he
   expect(errors).toEqual([])
 })
 
+// Half the length, in CSS pixels, of the route sampled around the camera target.
+const FLOW_REACH = 200
+// At zoom 6 a tile is 8 world units and its grid step is that over 65535.
+const gridStep = 8 / 65535
+// The camera target sits on the vertical tile face x = 256 at every zoom here,
+// 0.3 grid steps past a zoom 6 grid line.
+const SEAM = [256, 256 + 18202.3 * gridStep]
+const throughSeam = (dx, dy) => ({from: [SEAM[0] - dx, SEAM[1] - dy], to: [SEAM[0] + dx, SEAM[1] + dy]})
+const flowRoutes = [
+  {name: "horizontal", zoom: 2, route: throughSeam(256, 0)},
+  {name: "horizontal deep-zoom", zoom: 13, route: throughSeam(256, 0)},
+  // Rises 0.4 grid steps per tile: flat left of the seam once rounded, not right of it.
+  {name: "shallow diagonal", zoom: 6, route: throughSeam(256, 32 * 0.4 * gridStep)},
+  {name: "45 degree", zoom: 6, route: throughSeam(200, 200)},
+  {name: "16-pixel", zoom: 2, route: throughSeam(2, 0), short: true},
+]
+
+async function openFlowRoute(page, route, target, zoom) {
+  await page.route("http://localhost:4774/**", request => request.fulfill({path: html, contentType: "text/html"}))
+  await page.goto(`http://localhost:4774/?flow-route=${encodeURIComponent(JSON.stringify(route))}`)
+  await expect(page.locator("#status")).toContainText("GPU smoke: webgpu")
+  await page.evaluate(({target, zoom}) => {
+    const {deck} = window.__SR_WORLD_GPU_SMOKE__
+    deck.layerManager.context.timeline.pause()
+    deck.setProps({initialViewState: {target: [...target, 0], zoom}})
+  }, {target, zoom})
+  await page.waitForFunction(zoom => {
+    const {deck} = window.__SR_WORLD_GPU_SMOKE__
+    return deck.getViewports()[0].zoom === zoom && deck.props.layers[0].isLoaded &&
+      deck.layerManager.getLayers().filter(layer => layer.id.endsWith("-packets") &&
+        layer.props.tile.isVisible && layer.props.tile.index.z === zoom).length >= 2
+  }, zoom)
+}
+
+// Brightness along the route, in travel order, with the camera target in the middle.
+async function flowProfile(page, {from, to}, reverse, seconds) {
+  await page.evaluate(async seconds => {
+    window.__SR_WORLD_GPU_SMOKE__.deck.layerManager.context.timeline.setTime(seconds * 1000)
+    for (let frame = 0; frame < 3; frame += 1) await new Promise(resolve => requestAnimationFrame(resolve))
+  }, seconds)
+  const clip = {x: 640 - FLOW_REACH - 10, y: 410 - FLOW_REACH - 10, width: 2 * FLOW_REACH + 20, height: 2 * FLOW_REACH + 20}
+  const png = (await page.screenshot({clip, scale: "css"})).toString("base64")
+  const length = Math.hypot(to[0] - from[0], to[1] - from[1]) * (reverse ? -1 : 1)
+  const direction = [(to[0] - from[0]) / length, (to[1] - from[1]) / length]
+  return page.evaluate(async ({png, direction, reach}) => {
+    const bytes = Uint8Array.from(atob(png), character => character.charCodeAt(0))
+    const bitmap = await createImageBitmap(new Blob([bytes], {type: "image/png"}))
+    const context = new OffscreenCanvas(bitmap.width, bitmap.height).getContext("2d")
+    context.drawImage(bitmap, 0, 0)
+    const {data} = context.getImageData(0, 0, bitmap.width, bitmap.height)
+    return Array.from({length: 2 * reach + 1}, (_, index) => {
+      let light = 0
+      for (let side = -8; side <= 8; side += 1) {
+        const x = Math.floor(reach + 10 + direction[0] * (index - reach) - direction[1] * side)
+        const y = Math.floor(reach + 10 + direction[1] * (index - reach) + direction[0] * side)
+        const pixel = 4 * (y * bitmap.width + x)
+        light += data[pixel] + data[pixel + 1] + data[pixel + 2]
+      }
+      return light
+    })
+  }, {png, direction, reach: FLOW_REACH})
+}
+
+// Withdraws the measurement and returns the still background profile.
+async function stopFlow(page, route, reverse) {
+  await page.locator("#telemetry").click()
+  await page.waitForFunction(() => !window.__SR_WORLD_GPU_SMOKE__.deck.layerManager.getLayers()
+    .some(layer => layer.props.tile?.isVisible && layer.id.endsWith("-packets")))
+  const quiet = await flowProfile(page, route, reverse, 5)
+  expect(await flowProfile(page, route, reverse, 6)).toEqual(quiet)
+  await expect(page.locator("#status")).not.toContainText("FAIL")
+  return quiet
+}
+
+// Light-weighted centers of the separate packets in a background-free profile.
+function packetCenters(profile) {
+  const centers = []
+  let light = 0, moment = 0, gap = 0
+  for (let index = 0; index <= profile.length; index += 1) {
+    const value = index < profile.length && profile[index] > 30 ? profile[index] : 0
+    light += value
+    moment += value * (index - FLOW_REACH)
+    gap = value > 0 ? 0 : gap + 1
+    if (light > 0 && (gap > 2 || index === profile.length)) {
+      centers.push(moment / light)
+      light = moment = 0
+    }
+  }
+  return centers
+}
+
 // Real rendering/picking contract. RBE uses WebGPU on SwiftShader; the same
 // RBE-built page is also checked on a physical GPU for the performance contract.
 for (const deviceScaleFactor of [1, 2]) {
   test.describe(`world tiles at DPR ${deviceScaleFactor}`, () => {
     test.use({viewport: {width: 1280, height: 720}, deviceScaleFactor})
 
-    test("measured packets keep moving across tile boundaries at deep zoom", async ({page}) => {
-      await page.route("http://localhost:4774/**", route => route.fulfill({path: html, contentType: "text/html"}))
-      await page.goto("http://localhost:4774/?flow-route=1")
-      await expect(page.locator("#status")).toContainText("GPU smoke: webgpu")
-
-      // Only the line and its particles are in this strip. A running render
-      // loop or the presence of a packet layer alone does not prove motion.
-      const strip = () => page.screenshot({clip: {x: 168, y: 400, width: 944, height: 20}})
-      for (const [zoom, center] of [[2, 0.5], [10, 0.5], [13, 0.5], [12, 2 ** -12]]) {
-        await page.evaluate(({zoom, center}) => {
-          const target = [512 * center, 256 + 128 / 2 ** zoom, 0]
-          window.__SR_WORLD_GPU_SMOKE__.deck.setProps({initialViewState: {target, zoom}})
-        }, {zoom, center})
-        await page.waitForFunction(zoom => {
-          const {deck} = window.__SR_WORLD_GPU_SMOKE__
-          return deck.getViewports()[0].zoom === zoom && deck.props.layers[0].isLoaded &&
-            deck.layerManager.getLayers().filter(layer => layer.id.endsWith("-packets") &&
-              layer.props.tile.isVisible && layer.props.tile.index.z === zoom).length >= 2
-        }, zoom)
-        const before = await strip()
-        await expect.poll(async () => (await strip()).equals(before), {timeout: 3000}).toBe(false)
+    for (const {name, zoom, route, short = false} of flowRoutes) {
+      for (const reverse of [false, true]) {
+        test(`measured packets cross a tile seam on a ${name} route, ${reverse ? "reverse" : "forward"}`, async ({page}) => {
+          await openFlowRoute(page, {...route, reverse}, SEAM, zoom)
+          const samples = []
+          for (let step = 0; step < 12; step += 1) samples.push(await flowProfile(page, route, reverse, 5 + step * 0.2))
+          const quiet = await stopFlow(page, route, reverse)
+          const lit = samples.map(profile => profile.map((value, index) => Math.max(0, value - quiet[index])))
+          if (short) {
+            for (const profile of lit) {
+              const light = values => values.reduce((sum, value) => sum + value, 0)
+              expect(light(profile.slice(FLOW_REACH - 8, FLOW_REACH))).toBeGreaterThan(100)
+              expect(light(profile.slice(FLOW_REACH + 1, FLOW_REACH + 9))).toBeGreaterThan(100)
+            }
+            return
+          }
+          const frames = lit.map(packetCenters)
+          const steps = []
+          let crossings = 0
+          for (let index = 1; index < frames.length; index += 1) {
+            for (const center of frames[index - 1].filter(center => Math.abs(center) < FLOW_REACH - 40)) {
+              // Packets are tens of pixels apart and travel only a few between
+              // samples, so the same packet is the next one just downstream.
+              const next = frames[index].find(candidate => candidate > center + 2 && candidate < center + 25)
+              expect(next, `packet at ${center} continues after sample ${index}`).toBeDefined()
+              steps.push(next - center)
+              if (center < 0 && next >= 0) crossings += 1
+            }
+          }
+          expect(crossings).toBeGreaterThanOrEqual(2)
+          expect(Math.max(...steps) - Math.min(...steps)).toBeLessThan(4)
+        })
       }
-      await page.locator("#telemetry").click()
-      await page.waitForFunction(() => !window.__SR_WORLD_GPU_SMOKE__.deck.layerManager.getLayers()
-        .some(layer => layer.props.tile?.isVisible && layer.id.endsWith("-packets")))
-      const quiet = await strip()
-      await page.waitForTimeout(150)
-      expect((await strip()).equals(quiet)).toBe(true)
-      await expect(page.locator("#status")).not.toContainText("FAIL")
+    }
+
+    test("measured packets leave a true route endpoint at deep zoom", async ({page}) => {
+      const route = {from: [0, 256.03125], to: [512, 256.03125]}
+      await openFlowRoute(page, route, [2 ** -3, 256.03125], 12)
+      const first = await flowProfile(page, route, false, 5)
+      const second = await flowProfile(page, route, false, 5.2)
+      expect(second).not.toEqual(first)
+      await stopFlow(page, route, false)
     })
 
     test("retains label buffers until queued GPU work is submitted", async ({page}) => {

@@ -19,7 +19,7 @@ if (new URLSearchParams(window.location.search).has("bitmap")) {
 // GPU smoke only: invented bounded Arrow tiles. This does not stand in for the
 // million-device server/HTTP/browser acceptance workload.
 const status = document.querySelector("#status")
-const flowRoute = new URLSearchParams(window.location.search).has("flow-route")
+const flowRoute = JSON.parse(new URLSearchParams(window.location.search).get("flow-route"))
 const samples = new Map()
 const overlays = new Map()
 let overlayRevision = 0
@@ -43,7 +43,7 @@ window.addEventListener("unhandledrejection", event => fail(event.reason))
 function telemetry(tile) {
   if (flowRoute) {
     const lane = {status: "measured", animate: true, packets_per_second: 40, octets_per_second: 4000}
-    const flows = [unhealthy ? {} : tile.key.z === 13 ? {reverse: lane} : {forward: lane}]
+    const flows = [unhealthy ? {} : flowRoute.reverse ? {reverse: lane} : {forward: lane}]
     return decodeWorldOverlay(telemetryFrame(tile, {complete: true, flows}), tile)
   }
   const health = [unhealthy ? [0, 1, 0, 1, 1] : [1, 0, 0, 1, 1]]
@@ -52,18 +52,33 @@ function telemetry(tile) {
   return decodeWorldOverlay(telemetryFrame(tile, {complete: true, health, flows}), tile)
 }
 
-// A single horizontal relation across the world. At high zoom each tile
-// represents only a small fraction of its canonical length.
+// One invented relation between two world points, clipped to each tile and
+// quantized to its local grid like a published tile.
 function routeTile(index, width) {
-  const side = 2 ** index.z
-  const visible = index.y === side / 2
+  const {from, to} = flowRoute
+  const origin = [index.x * width, index.y * width]
+  const start = from.map(value => value * 2 ** 15)
+  const span = to.map((value, axis) => value * 2 ** 15 - start[axis])
+  let phases = [0, 1]
+  for (const axis of [0, 1]) {
+    const faces = [origin[axis], origin[axis] + width]
+    if (span[axis] === 0) {
+      if (start[axis] < faces[0] || start[axis] >= faces[1]) phases = [1, 0]
+      continue
+    }
+    const crossings = faces.map(face => (face - start[axis]) / span[axis]).sort((a, b) => a - b)
+    phases = [Math.max(phases[0], crossings[0]), Math.min(phases[1], crossings[1])]
+  }
+  const visible = phases[0] < phases[1]
+  const local = (phase, axis) => Math.max(0, Math.min(65535,
+    Math.round((start[axis] + span[axis] * phase - origin[axis]) * 65535 / width)))
   return worldTileIpc({
-    metadata: {...index, origin_x: index.x * width, origin_y: index.y * width, coordinate_scale: width / 65535, device_count: 0},
-    nodes: visible ? [0, 65535].map(x => ({
-      x, y: 16384, label: "", details: {id: `portal-${x}`, type: "boundary", cluster_member_count: 0},
+    metadata: {...index, origin_x: origin[0], origin_y: origin[1], coordinate_scale: width / 65535, device_count: 0},
+    nodes: visible ? phases.map((phase, end) => ({
+      x: local(phase, 0), y: local(phase, 1), label: "", details: {id: `portal-${end}`, type: "boundary", cluster_member_count: 0},
     })) : [],
     edges: visible ? [{source: 0, target: 1, topologyClass: "backbone", details: {
-      id: "synthetic-span", represented_count: 1, phase_start: index.x / side, phase_end: (index.x + 1) / side,
+      id: "synthetic-span", represented_count: 1, phase_start: phases[0], phase_end: phases[1],
     }}] : [],
   })
 }
