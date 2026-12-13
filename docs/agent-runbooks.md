@@ -36,8 +36,9 @@ Related runbooks in this directory:
 Use the [demo rollout procedure](../.agents/skills/demo-local-rollout/SKILL.md)
 for a signed test build. Check the cluster context, the deployed images and
 the current revision of `demo/prod-release` before starting. The
-[demo handoff](RELEASE_PUBLISHING.md#demo-handoff) describes which digests to
-change and how to verify the rollout.
+[signed test build handoff](RELEASE_PUBLISHING.md#signed-test-builds-before-a-release)
+describes which digests to change, when the existing schema guard must change
+with them, and how to verify the rollout.
 
 Keep the `values-demo.yaml` overlay and the existing chart version. The overlay
 inherits defaults from `values.yaml` and carries the gateway's DNS annotation.

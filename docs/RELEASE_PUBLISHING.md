@@ -394,17 +394,30 @@ publishes core and web-ng together.
    and `image.digests.agent` for `serviceradar-agent`. Preserve unrelated
    digests, the chart version and `global.imageTag`. Include the workflow
    run, commit SHA and promotion receipt in the PR.
-3. If the build advances the schema, set `core.migrations.expectedVersion`
-   in the same Argo source file to the newest
-   [migration version](agent-runbooks.md#ecto-migration-versions) in the
-   reviewed commit. Never lower the required version. Check that the
-   migration job uses the new core image and that `wait-migrations` in
-   both core and web-ng requires that version before startup.
-4. Compare Helm renders with the demo overlay and all source parameters.
-   Check every workload that consumes each changed image, including jobs.
-   After merge, wait for automated sync at the merge commit. Require
-   `Synced|Healthy|Succeeded`, ready replicas and running image IDs matching
-   the protected digests. Report any remaining drift.
+3. Check whether the Argo source file already pins
+   `core.migrations.expectedVersion`. If it does and the reviewed commit
+   contains a newer migration, change that one value in the same PR to the
+   newest [migration version](agent-runbooks.md#ecto-migration-versions) in
+   the reviewed commit. The new digests and the schema guard must land
+   together. Never lower the value. If the newest migration is unchanged,
+   leave the guard alone. If the file has no such pin, both waits use the
+   chart default from the deployment branch. When that default is older than
+   the reviewed schema, the waits can pass before the new migrations finish,
+   so settle the guard in review before merging.
+4. Before merging, render the chart from the PR branch with
+   `values-demo.yaml` and every parameter in the source file, then compare
+   it with a render of the current deployment branch. Release tagging does
+   not perform this check: the release metadata validation covers
+   `global.imageTag`, not the digests or the schema guard. Confirm that:
+   - the `serviceradar-core-migrations` job runs the new core digest
+   - the `wait-migrations` init containers in both core and web-ng have
+     `MIGRATIONS_EXPECTED_VERSION` set to the reviewed schema version
+   - every workload that consumes a changed image, including jobs, uses its
+     protected digest, and all other images are unchanged
+5. After merge, wait for automated sync at the merge commit. Require
+   `Synced|Healthy|Succeeded`, a completed migration job, ready replicas and
+   running image IDs matching the protected digests. Report any remaining
+   drift.
 
 The agent image updates the Kubernetes workload. Standalone agents follow
 the [signed agent rollout](docs/agent-release-management.md) separately.
