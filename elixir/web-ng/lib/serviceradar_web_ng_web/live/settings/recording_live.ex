@@ -1532,6 +1532,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive do
 
       _ ->
         case Enum.at(errors, 0) do
+          {:object_capacity_policy, msg} -> msg
           {field, msg} -> "#{field}: #{msg}"
           nil -> fallback
         end

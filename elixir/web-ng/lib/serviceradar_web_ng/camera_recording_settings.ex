@@ -2531,7 +2531,16 @@ defmodule ServiceRadarWebNG.CameraRecordingSettings do
   defp extract_changeset_field_errors(errors_list) when is_list(errors_list) do
     Enum.reduce(errors_list, %{}, fn err, acc ->
       field = Map.get(err, :field)
-      msg = Exception.message(err)
+
+      msg =
+        case err do
+          %Ash.Error.Changes.InvalidAttribute{field: :object_capacity_policy, message: message}
+          when is_binary(message) ->
+            String.capitalize(message)
+
+          _ ->
+            Exception.message(err)
+        end
 
       if is_atom(field) and not is_nil(field) do
         Map.put_new(acc, field, msg)

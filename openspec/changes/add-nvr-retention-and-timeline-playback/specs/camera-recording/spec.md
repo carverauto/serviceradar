@@ -776,8 +776,8 @@ The system SHALL expose, under the `entitlements` purpose, a bounded per-day usa
 - **THEN** both responses SHALL carry the same report revision and figures
 
 ### Requirement: Storage use and cost overview
-The settings UI SHALL show, in one place, the object storage bytes used, the free bytes inside the space limit or that no limit is set, the bytes uploaded and removed on each of the last 30 UTC days and their daily average, the size the archive reaches once every archiving policy has reached its retention (capped by the space limit, or reported as growing without end), and the used and free disk space of each recorder.
-An operator MAY record the storage provider's price per GiB per month in US dollars. With a price, the view SHALL show the estimated monthly storage cost at the current size and at the expected size, or the monthly increase when the archive grows without end, and SHALL state that requests and downloads are not included. The view SHALL NOT show an estimated provider cost under a hosted storage plan.
+The settings UI SHALL show, in one place, the object storage bytes used, the free bytes inside the space limit or that no limit is set, the bytes uploaded and removed on each of the last 30 UTC days and their daily averages over the last seven complete UTC days excluding days before the first upload, the size the archive reaches once every archiving policy has reached its retention (capped by the space limit, or reported as growing without end), and the used and free disk space of each recorder.
+An operator MAY record the storage provider's price per GB per month in US dollars. With a price, the view SHALL apply that rate to the size in GiB and show the estimated monthly storage cost at the current size and at the expected size, or the monthly increase when the archive grows without end, and SHALL state that requests and downloads are not included. The view SHALL NOT show an estimated provider cost under a hosted storage plan.
 
 #### Scenario: Uploads stay in the history after deletion
 - **GIVEN** footage uploaded three days ago is deleted today
