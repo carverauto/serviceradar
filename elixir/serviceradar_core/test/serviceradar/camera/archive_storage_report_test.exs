@@ -55,6 +55,21 @@ defmodule ServiceRadar.Camera.ArchiveStorageReportTest do
     assert project(pinned: 40, rates: [rate(10, 30)]).expected_bytes == 340 * @gib
   end
 
+  test "footage kept forever stays after its camera stops, and expiring footage does not" do
+    # 100 GiB kept forever, 20 of them on hold, plus 50 GiB that expires with 5 on hold.
+    streams = [stream(100, 20, :unlimited), stream(50, 5, 30)]
+    fields = [stored: 150, pinned: 25, streams: streams, price: "0.02"]
+
+    for rates <- [[], [rate(0, :unlimited)]] do
+      report = project([rates: rates] ++ fields)
+      assert report.expected_bytes == 105 * @gib
+      assert Decimal.equal?(report.cost.expected, "2.10")
+    end
+
+    assert project([rates: [rate(10, 30)]] ++ fields).expected_bytes == 405 * @gib
+    assert project([limit: 90] ++ fields).expected_bytes == 90 * @gib
+  end
+
   test "daily averages use the last seven complete days and skip the days before the first upload" do
     # Today, the last figure, is still filling up.
     assert project(added: [0, 0, 4, 6, 1], first: ~D[2026-12-03]).added_per_day == 5 * @gib
@@ -80,6 +95,7 @@ defmodule ServiceRadar.Camera.ArchiveStorageReportTest do
       pinned_bytes: Keyword.get(fields, :pinned, 0) * @gib,
       limit_bytes: fields[:limit] && fields[:limit] * @gib,
       rates: Keyword.get(fields, :rates, []),
+      streams: Keyword.get(fields, :streams, []),
       object_retention_enforced?: Keyword.get(fields, :enforced?, true),
       days: days(Keyword.get(fields, :added, [0])),
       first_upload_on: Keyword.get(fields, :first, ~D[2026-12-01]),
@@ -92,6 +108,9 @@ defmodule ServiceRadar.Camera.ArchiveStorageReportTest do
       %{date: Date.add(~D[2026-12-01], index), added_bytes: gib * @gib, removed_bytes: 0}
     end
   end
+
+  defp stream(stored, pinned, days),
+    do: %{stored_bytes: stored * @gib, pinned_bytes: pinned * @gib, retention_days: days}
 
   defp rate(gib_per_day, days),
     do: %{id: "camera", rate_bytes_per_day: gib_per_day * @gib, retention_days: days}

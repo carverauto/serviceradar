@@ -10,6 +10,7 @@ defmodule ServiceRadar.Camera.ArchiveStorageReport do
 
   alias ServiceRadar.Camera.ArchiveCapacity
   alias ServiceRadar.Camera.ArchiveRates
+  alias ServiceRadar.Camera.CameraRecordingPolicies
   alias ServiceRadar.Camera.RecordingArchiveSettings
   alias ServiceRadar.Repo
   alias ServiceRadar.Storage.StorageEntitlements
@@ -77,6 +78,7 @@ defmodule ServiceRadar.Camera.ArchiveStorageReport do
          entitlement = StorageEntitlements.effective_state(),
          {:ok, usage} <- ArchiveCapacity.usage(settings.active_archive_binding_id, now),
          {:ok, rates} <- ArchiveRates.load(settings, entitlement, usage, now),
+         {:ok, policies} <- CameraRecordingPolicies.list_policies(opts),
          {:ok, history} <- history(settings.active_archive_binding_id, DateTime.to_date(now)) do
       budget = ArchiveCapacity.budget(settings, entitlement) || %{}
 
@@ -95,7 +97,26 @@ defmodule ServiceRadar.Camera.ArchiveStorageReport do
        }
        |> Map.merge(history)
        |> Map.put(:rates, rates)
+       |> Map.put(:streams, streams(usage.cameras, policies, settings, entitlement))
        |> project()}
+    end
+  end
+
+  # Retention applies to stored footage whether or not its camera still records.
+  defp streams(cameras, policies, settings, entitlement) do
+    by_stream = Map.new(policies, &{{&1.camera_source_id, &1.stream_profile_id}, &1})
+
+    for camera <- cameras do
+      policy = Map.get(by_stream, {camera.camera_source_id, camera.stream_profile_id}, %{})
+
+      retention =
+        CameraRecordingPolicies.effective_policy_retention_details(policy, settings, entitlement)
+
+      %{
+        stored_bytes: camera.stored_bytes,
+        pinned_bytes: camera.pinned_bytes,
+        retention_days: retention.effective_days
+      }
     end
   end
 
@@ -106,6 +127,9 @@ defmodule ServiceRadar.Camera.ArchiveStorageReport do
   retention, capped by the space limit. It is `:growing` when recordings are kept
   without a time or space limit. While `:object_retention_enforced?` is false
   nothing is deleted, so no retention applies.
+
+  `:streams` holds what each camera stream has stored. Footage without a time
+  limit stays in the expected size after its camera stops uploading.
   """
   @spec project(map()) :: map()
   def project(%{rates: rates, object_retention_enforced?: enforced?} = figures) do
@@ -114,13 +138,17 @@ defmodule ServiceRadar.Camera.ArchiveStorageReport do
       |> Enum.filter(&(&1.rate_bytes_per_day > 0))
       |> Enum.split_with(&(not enforced? or &1.retention_days == :unlimited))
 
-    kept_bytes = if enforced?, do: figures.pinned_bytes, else: figures.stored_bytes
+    kept_bytes =
+      if enforced?,
+        do: figures.pinned_bytes + unlimited_bytes(figures.streams),
+        else: figures.stored_bytes
+
     expected = expected_bytes(endless, expiring, kept_bytes, figures.limit_bytes)
     growth = endless |> Enum.map(& &1.rate_bytes_per_day) |> Enum.sum()
     price = figures.price_per_gib_month
 
     figures
-    |> Map.drop([:rates, :first_upload_on])
+    |> Map.drop([:rates, :streams, :first_upload_on])
     |> Map.merge(%{
       free_bytes: figures.limit_bytes && max(0, figures.limit_bytes - figures.stored_bytes),
       added_per_day: average(figures, :added_bytes),
@@ -128,6 +156,13 @@ defmodule ServiceRadar.Camera.ArchiveStorageReport do
       expected_bytes: expected,
       cost: price && cost(price, figures.stored_bytes, expected, growth)
     })
+  end
+
+  defp unlimited_bytes(streams) do
+    Enum.sum(
+      for %{retention_days: :unlimited} = stream <- streams,
+          do: stream.stored_bytes - stream.pinned_bytes
+    )
   end
 
   defp expected_bytes([], expiring, kept_bytes, limit_bytes) do

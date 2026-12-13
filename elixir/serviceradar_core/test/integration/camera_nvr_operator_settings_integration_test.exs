@@ -1059,6 +1059,28 @@ defmodule ServiceRadar.Camera.NVROperatorSettingsIntegrationTest do
                now: DateTime.shift(now, second: 30)
              )
 
+    # No camera records here, so only footage kept without a time limit stays.
+    credential_admin =
+      Map.update!(admin, :permissions, &MapSet.put(&1, "settings.credentials.manage"))
+
+    delete_credential = create_s3_secret("Storage Report Delete S3")
+
+    for {mode, days, expected} <- [{:limited, 30, 0}, {:unlimited, nil, 4_200_000}] do
+      assert {:ok, _} =
+               RecordingArchiveSettings.save_settings(
+                 %{
+                   retention_credential_secret_id: delete_credential.id,
+                   archive_retention_mode: mode,
+                   archive_retention_days: days
+                 },
+                 actor: credential_admin
+               )
+
+      assert {:ok, report} = ArchiveStorageReport.load(actor: admin, now: now)
+      assert report.pinned_bytes == 0
+      assert report.expected_bytes == expected
+    end
+
     audit_entries =
       AuditHistory.list_recent(
         actor: admin,

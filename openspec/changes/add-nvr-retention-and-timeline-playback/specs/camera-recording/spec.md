@@ -795,6 +795,11 @@ An operator MAY record the storage provider's price per GiB per month in US doll
 - **THEN** the view SHALL say that the archive keeps growing and show what each month adds to the cost
 - **AND** the monthly addition SHALL count only the cameras kept without a time limit
 
+#### Scenario: Camera stopped with footage kept forever
+- **GIVEN** a camera with unlimited retention no longer archives and its footage is still stored
+- **WHEN** an operator opens the storage view
+- **THEN** that footage SHALL stay in the expected size and cost
+
 #### Scenario: No delete credential
 - **GIVEN** no delete credential is set, so expired footage is not deleted
 - **WHEN** an operator opens the storage view

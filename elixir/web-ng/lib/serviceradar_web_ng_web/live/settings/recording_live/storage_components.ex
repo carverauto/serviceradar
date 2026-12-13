@@ -379,8 +379,8 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.StorageComponents do
   defp expected_note(%{expected_bytes: :growing}), do: "recordings are kept forever"
   defp expected_note(_report), do: "once every camera reaches its retention"
 
-  defp when_full(%{policy: :reap_oldest, object_retention_enforced?: true}), do: "the oldest footage is overwritten"
-  defp when_full(%{policy: :reap_oldest}), do: "uploads pause, because no delete credential is set"
+  defp when_full(%{object_retention_enforced?: false}), do: "uploads pause (no delete credential is set)"
+  defp when_full(%{policy: :reap_oldest}), do: "the oldest footage is overwritten"
   defp when_full(_report), do: "uploads pause"
 
   defp per_month(amount), do: "$#{Decimal.to_string(amount, :normal)} a month"

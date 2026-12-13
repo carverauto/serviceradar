@@ -469,7 +469,9 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
         open_storage_tab(%{load_storage_report: fn _ -> {:ok, report} end})
       end
 
-      assert text(open.(%{}), "#storage-expected") =~ "uploads pause, because no delete credential is set"
+      for policy <- [:reap_oldest, :stop_archiving] do
+        assert text(open.(%{policy: policy}), "#storage-expected") =~ "uploads pause (no delete credential is set)"
+      end
 
       cost = %{now: Decimal.new("3.00"), expected: nil, growth: Decimal.new("4.80")}
       doc = open.(%{limit_bytes: nil, free_bytes: nil, expected_bytes: :growing, cost: cost})
@@ -479,7 +481,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
         refute text(doc, selector) =~ "kept forever"
       end
 
-      for {enforced?, full} <- [{true, "oldest footage is overwritten"}, {false, "uploads pause, because no delete"}] do
+      for {enforced?, full} <- [{true, "oldest footage is overwritten"}, {false, "uploads pause (no delete credential"}] do
         record = %RecordingArchiveSettings{
           id: "deployment",
           object_budget_mode: :limited,
@@ -3779,6 +3781,19 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
       assert budget_summary =~ "150 GiB"
       assert budget_summary =~ "oldest footage is overwritten"
       assert budget_summary =~ "Set by plan"
+
+      # The plan can apply before its delete credential arrives.
+      undeletable_doc =
+        ret_socket
+        |> assign(:object_retention_enforced?, false)
+        |> render_mounted()
+        |> LazyHTML.from_fragment()
+
+      for selector <- ["#retention-plan-budget-summary", "#retention-object-capacity-effective-state"] do
+        full = undeletable_doc |> LazyHTML.query(selector) |> LazyHTML.text() |> normalize_ws()
+        assert full =~ "uploads pause (no delete credential is set)"
+        refute full =~ "overwritten"
+      end
 
       assert LazyHTML.attribute(
                LazyHTML.query(doc, "#retention-object-budget-mode-select"),
