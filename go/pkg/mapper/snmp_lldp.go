@@ -76,15 +76,17 @@ func (e *DiscoveryEngine) processLLDPRemoteTableEntry(
 }
 
 func (e *DiscoveryEngine) processLLDPOIDSuffix(column string, pdu gosnmp.SnmpPDU, row *lldpRemoteRow) {
-	switch pdu.Type {
-	case gosnmp.Integer:
+	if pdu.Type == gosnmp.Integer {
 		switch column {
 		case "4":
 			row.chassisSubtype, _ = e.getInt32FromPDU(pdu, "lldpRemChassisIdSubtype")
 		case "6":
 			row.portSubtype, _ = e.getInt32FromPDU(pdu, "lldpRemPortIdSubtype")
 		}
-	case gosnmp.OctetString:
+		return
+	}
+
+	if pdu.Type == gosnmp.OctetString {
 		value, _ := snmpStringValue(pdu)
 		switch column {
 		case "5":
@@ -96,7 +98,6 @@ func (e *DiscoveryEngine) processLLDPOIDSuffix(column string, pdu gosnmp.SnmpPDU
 		case "9":
 			row.NeighborSystemName = value
 		}
-	default:
 	}
 }
 
