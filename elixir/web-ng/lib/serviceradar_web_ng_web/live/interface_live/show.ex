@@ -2347,6 +2347,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
       "alert_title" => config_value(alert, :title, ""),
       "alert_description" => config_value(alert, :description, "")
     }
+    |> Map.new(fn {key, value} -> {key, if(is_map(value) or is_list(value), do: "", else: value)} end)
   end
 
   # Default to percentage for new traffic thresholds when interface has speed data

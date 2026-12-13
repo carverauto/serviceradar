@@ -67,6 +67,29 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorkerDBTest do
     end
   end
 
+  test "a threshold with an unsupported comparison does not stop the others", %{
+    device_id: device_id
+  } do
+    healthy = %{"comparison" => "gt", "value" => 500}
+    setting_id = insert_setting!(device_id, healthy)
+
+    thresholds = %{
+      @metric => healthy,
+      "ifInErrors" => %{healthy | "comparison" => %{"op" => "gt"}}
+    }
+
+    Repo.query!(
+      "UPDATE platform.interface_settings SET metrics_selected = $2, metric_thresholds = $3 WHERE id = $1",
+      [Ecto.UUID.dump!(setting_id), Map.keys(thresholds), thresholds]
+    )
+
+    insert_rate!(device_id, 900.0)
+    insert_rate!(device_id, 900.0, metric: "ifInErrors")
+
+    assert :ok = InterfaceThresholdWorker.run(now: DateTime.utc_now())
+    assert event_count(device_id) == 1
+  end
+
   test "a disabled threshold emits nothing", %{device_id: device_id} do
     insert_setting!(device_id, %{"enabled" => false, "comparison" => "gt", "value" => 500})
     insert_rate!(device_id, 900.0)

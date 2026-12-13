@@ -132,7 +132,8 @@ defmodule ServiceRadar.Inventory.InterfaceMetrics do
 
     name in Enum.map(selected || [], &to_string/1) and not agent_counter?(name) and
       enabled?(config["enabled"]) and
-      String.downcase(to_string(config["comparison"])) in ~w(gt gte lt lte eq) and
+      is_binary(config["comparison"]) and
+      String.downcase(config["comparison"]) in ~w(gt gte lt lte eq) and
       numeric?(config["value"]) and
       (config["threshold_type"] != "percentage" or octet_counter?(name))
   end

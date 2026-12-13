@@ -79,6 +79,32 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceDataReferenceLinesTest do
     end
   end
 
+  test "a threshold with an unsupported comparison draws no line and keeps the others" do
+    threshold = %{"comparison" => "gt", "value" => 24}
+
+    iface = %{
+      "interface_uid" => "ifindex:86",
+      "if_index" => 86,
+      "metrics_enabled" => true,
+      "metrics_selected" => ["ifInOctets", "ifInErrors"],
+      "metric_thresholds" => %{
+        "ifInOctets" => threshold,
+        "ifInErrors" => %{threshold | "comparison" => %{"op" => "gt"}}
+      }
+    }
+
+    favorites = MapSet.new(["ifindex:86"])
+
+    %{panels: [favorite]} =
+      InterfaceData.load_interface_metrics(HighCapacitySRQL, "node-j", favorites, favorites, [iface], :scope)
+
+    {:ok, [section]} = InterfaceData.load_interface_metric_section(HighCapacitySRQL, "node-j", iface, [iface], :scope)
+
+    for panel <- [favorite, section] do
+      assert Enum.map(panel.assigns.reference_lines, &{&1.series, &1.value == 24}) == [{"ifHCInOctets", true}]
+    end
+  end
+
   test "a percentage threshold draws a line only on octets with a known link speed" do
     threshold = %{"enabled" => true, "threshold_type" => "percentage", "comparison" => "gt", "value" => 80}
     thresholds = Map.new(["ifInOctets", "ifHCOutOctets", "ifInErrors"], &{&1, threshold})

@@ -277,6 +277,10 @@ defmodule ServiceRadar.Inventory.NormalizeInterfaceMetricsConfigTest do
           {octets, "ifInOctets", Map.put(limit, "enabled", "false"), false},
           {octets, "ifInOctets", %{limit | "comparison" => ""}, false},
           {octets, "ifInOctets", %{limit | "comparison" => "above"}, false},
+          {octets, "ifInOctets", %{limit | "comparison" => nil}, false},
+          {octets, "ifInOctets", %{limit | "comparison" => %{"op" => "gt"}}, false},
+          {octets, "ifInOctets", %{limit | "comparison" => ["gt"]}, false},
+          {octets, "ifInOctets", %{limit | "comparison" => 1}, false},
           {octets, "ifInOctets", %{limit | "value" => nil}, false},
           {octets, "ifInOctets", %{limit | "value" => "many"}, false},
           {octets, "ifInOctets", nil, false}

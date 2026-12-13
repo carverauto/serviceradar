@@ -3085,6 +3085,37 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
       refute has_element?(view, line.("critical"))
     end
 
+    test "a threshold with an unsupported comparison can be opened and corrected beside a healthy one", %{
+      conn: conn,
+      scope: scope,
+      device_uid: id,
+      interface_uid: uid
+    } do
+      use_interface_rates()
+      healthy = %{"threshold_type" => "absolute", "comparison" => "gt", "value" => 24}
+      invalid = %{healthy | "comparison" => %{"op" => "gt"}}
+      thresholds = %{"ifInOctets" => healthy, "ifOutOctets" => invalid}
+      settings = %{metrics_enabled: true, metrics_selected: Map.keys(thresholds), metric_thresholds: thresholds}
+      {:ok, _} = InterfaceSettings.upsert(id, uid, settings, scope: scope)
+      line = &"[data-testid=timeseries-reference-line][data-reference-series=#{&1}]"
+
+      {:ok, view, _html} = live(conn, ~p"/devices/#{id}/interfaces/#{uid}")
+
+      submit = fn params ->
+        render_click(view, "open_metric_modal", %{"metric" => "ifOutOctets"})
+        view |> form("#metric-settings-form", metric: params) |> render_submit()
+        {:ok, saved} = InterfaceSettings.get_by_interface(id, uid, scope: scope)
+        assert has_element?(view, line.("ifHCInOctets"))
+        saved.metric_thresholds
+      end
+
+      assert submit.(%{}) == thresholds
+      refute has_element?(view, line.("ifHCOutOctets"))
+
+      assert submit.(%{comparison: "gt"}) == %{thresholds | "ifOutOctets" => healthy}
+      assert has_element?(view, line.("ifHCOutOctets"))
+    end
+
     test "a threshold form opened before its counter was deselected does not turn it back on", %{
       conn: conn,
       scope: scope,
