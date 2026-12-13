@@ -110,11 +110,12 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceDataReferenceLinesTest do
     thresholds = Map.new(["ifInOctets", "ifHCOutOctets", "ifInErrors"], &{&1, threshold})
     favorites = MapSet.new(["ifindex:83"])
 
-    lines = fn speed ->
+    lines = fn speed, fallback ->
       iface = %{
         "interface_uid" => "ifindex:83",
         "if_index" => 83,
         "speed_bps" => speed,
+        "if_speed" => fallback,
         "metrics_enabled" => true,
         "metrics_selected" => Map.keys(thresholds),
         "metric_thresholds" => thresholds
@@ -130,10 +131,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceDataReferenceLinesTest do
       end
     end
 
-    for speed <- [nil, 0], do: assert(lines.(speed) == [[], []])
+    for speed <- [nil, 0], do: assert(lines.(speed, speed) == [[], []])
 
     known = [{"ifHCInOctets", 800.0}, {"ifHCOutOctets", 800.0}]
-    assert lines.(8_000) == [known, known]
+    for {speed, fallback} <- [{8_000, nil}, {0, 8_000}], do: assert(lines.(speed, fallback) == [known, known])
   end
 
   defmodule QuerySRQL do

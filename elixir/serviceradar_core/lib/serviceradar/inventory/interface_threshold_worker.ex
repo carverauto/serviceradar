@@ -267,7 +267,7 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorker do
     metric_value = coerce_number(metric_value)
     comparison = config_value(config, :comparison)
     threshold_type = config_value(config, :threshold_type, "absolute")
-    raw_threshold = parse_number(config_value(config, :value))
+    raw_threshold = InterfaceMetrics.threshold_number(config_value(config, :value))
 
     # Resolve effective threshold based on type
     {effective_threshold, if_speed_bps, utilization_pct} =
@@ -360,25 +360,12 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorker do
 
       case Repo.one(query) do
         nil -> {:ok, nil}
-        row -> {:ok, positive_speed(row)}
+        row -> {:ok, InterfaceMetrics.link_speed_bps(row)}
       end
     end
   rescue
     error -> {:error, error}
   end
-
-  defp positive_speed(%{speed_bps: speed_bps, if_speed: if_speed}) do
-    first_positive_speed([speed_bps, if_speed])
-  end
-
-  defp first_positive_speed([candidate | rest]) do
-    case coerce_number(candidate) do
-      speed when is_number(speed) and speed > 0 -> speed
-      _ -> first_positive_speed(rest)
-    end
-  end
-
-  defp first_positive_speed([]), do: nil
 
   # `extract(epoch)` makes the CNPG rate numeric, which Postgrex returns as a
   # Decimal. Term ordering would treat that struct as greater than any threshold.
@@ -665,7 +652,7 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorker do
 
   defp generate_metric_event(setting, metric_name, config, metric_value, violation_duration_ms) do
     comparison = normalize_comparison(config_value(config, :comparison))
-    threshold = parse_number(config_value(config, :value))
+    threshold = InterfaceMetrics.threshold_number(config_value(config, :value))
     duration_seconds = div(violation_duration_ms, 1000)
 
     Logger.info("Recording metric threshold event",
@@ -735,7 +722,7 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorker do
 
   defp build_metric_metadata(setting, metric_name, config, metric_value, duration_seconds) do
     comparison = normalize_comparison(config_value(config, :comparison))
-    threshold = parse_number(config_value(config, :value))
+    threshold = InterfaceMetrics.threshold_number(config_value(config, :value))
     threshold_type = config_value(config, :threshold_type, "absolute")
 
     # Include utilization-related fields if available
@@ -786,7 +773,7 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorker do
       "interface_uid" => setting.interface_uid,
       "metric" => metric_name,
       "comparison" => to_string(normalize_comparison(config_value(config, :comparison))),
-      "threshold_value" => parse_number(config_value(config, :value)),
+      "threshold_value" => InterfaceMetrics.threshold_number(config_value(config, :value)),
       "threshold_type" => threshold_type,
       "metric_value" => metric_value,
       "duration_seconds" => duration_seconds,
@@ -927,18 +914,6 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorker do
 
   defp normalize_comparison(comparison) when is_atom(comparison), do: comparison
   defp normalize_comparison(_), do: nil
-
-  defp parse_number(value) when is_integer(value), do: value
-  defp parse_number(value) when is_float(value), do: value
-
-  defp parse_number(value) when is_binary(value) do
-    case Float.parse(value) do
-      {float, _} -> float
-      :error -> nil
-    end
-  end
-
-  defp parse_number(_), do: nil
 
   defp parse_int(value) when is_integer(value), do: value
 

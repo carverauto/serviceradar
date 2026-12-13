@@ -131,21 +131,46 @@ defmodule ServiceRadar.Inventory.InterfaceMetrics do
     config = config |> Jason.encode!() |> Jason.decode!()
 
     name in Enum.map(selected || [], &to_string/1) and not agent_counter?(name) and
-      enabled?(config["enabled"]) and
+      enabled_flag?(config["enabled"], true) and
       is_binary(config["comparison"]) and
       String.downcase(config["comparison"]) in ~w(gt gte lt lte eq) and
-      numeric?(config["value"]) and
+      is_number(threshold_number(config["value"])) and
       (config["threshold_type"] != "percentage" or octet_counter?(name))
   end
 
   def evaluated_threshold?(_selected, _name, _config), do: false
 
-  defp enabled?(nil), do: true
-  defp enabled?(value) when is_binary(value), do: String.downcase(value) in ~w(true 1 yes on)
-  defp enabled?(value), do: value != false
+  @doc "Whether a stored flag is on. A missing one takes the default, an unsupported one is off."
+  @spec enabled_flag?(term(), boolean()) :: boolean()
+  def enabled_flag?(nil, default), do: default
 
-  defp numeric?(value) when is_binary(value), do: Float.parse(value) != :error
-  defp numeric?(value), do: is_number(value)
+  def enabled_flag?(value, _default) when is_binary(value),
+    do: String.downcase(value) in ~w(true 1 yes on)
+
+  def enabled_flag?(value, _default), do: value == true
+
+  @doc "The number a stored threshold holds, or nil unless all of the value is one."
+  @spec threshold_number(term()) :: number() | nil
+  def threshold_number(value) when is_number(value), do: value
+
+  def threshold_number(value) when is_binary(value) do
+    case Float.parse(String.trim(value)) do
+      {number, ""} -> number
+      _ -> nil
+    end
+  end
+
+  def threshold_number(_value), do: nil
+
+  @doc "The link speed percentages are measured against, the first positive one reported."
+  @spec link_speed_bps(map() | nil) :: number() | nil
+  def link_speed_bps(nil), do: nil
+
+  def link_speed_bps(interface) do
+    ["speed_bps", :speed_bps, "if_speed", :if_speed]
+    |> Enum.map(&Map.get(interface, &1))
+    |> Enum.find(&(is_number(&1) and &1 > 0))
+  end
 
   @doc """
   The OCSF severity a threshold raises its events with: the numeric override of its

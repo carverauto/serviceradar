@@ -33,6 +33,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.MetricsQueryTest do
           {["gt", 5], "", ""},
           {%{valid | "comparison" => %{"op" => "gt"}}, "", 24},
           {%{valid | "value" => %{"limit" => 24}}, "gt", ""},
+          {%{valid | "value" => "24oops"}, "gt", ""},
           {Map.merge(valid, %{"event" => "critical", "alert" => "on"}), "gt", 24}
         ] do
       assigns = %{
@@ -51,6 +52,32 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.MetricsQueryTest do
       assert {stored, form[:comparison].value, form[:value].value, form[:event_severity].value} ==
                {stored, comparison, value, "warning"}
     end
+  end
+
+  test "the threshold form shows an unsupported flag as off and an unsupported type as absolute" do
+    open = fn metric, stored, interface ->
+      assigns = %{
+        __changed__: %{},
+        settings_unread?: false,
+        metric_source: :snmp,
+        interface: interface,
+        settings: %{metrics_selected: [metric], metric_thresholds: %{metric => stored}}
+      }
+
+      {:noreply, socket} =
+        Show.handle_event("open_metric_modal", %{"metric" => metric}, %Phoenix.LiveView.Socket{assigns: assigns})
+
+      form = socket.assigns.metric_form
+      {form[:enabled].value, form[:alert_enabled].value, form[:threshold_type].value}
+    end
+
+    for {flag, on?} <- [{true, true}, {"true", true}, {false, false}, {0, false}, {[], false}, {%{}, false}] do
+      stored = %{"enabled" => flag, "threshold_type" => 5, "alert" => %{"enabled" => flag}}
+      assert {flag, open.("ifInErrors", stored, %{})} == {flag, {on?, on?, "absolute"}}
+    end
+
+    assert {true, false, "percentage"} = open.("ifInOctets", nil, %{"speed_bps" => 0, "if_speed" => 8_000})
+    assert {true, false, "absolute"} = open.("ifInOctets", nil, %{"speed_bps" => 0, "if_speed" => 0})
   end
 
   test "an empty or unavailable host selection never requests a counter" do

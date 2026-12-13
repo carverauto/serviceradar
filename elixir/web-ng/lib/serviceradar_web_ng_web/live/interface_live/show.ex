@@ -1351,7 +1351,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
 
   defp metric_settings_modal(assigns) do
     # Extract interface speed for percentage threshold context
-    interface_speed_bps = interface_speed_bps(assigns.interface)
+    interface_speed_bps = InterfaceMetrics.link_speed_bps(assigns.interface)
 
     assigns =
       assigns
@@ -1846,7 +1846,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
     query = MetricsQuery.build_counter_query(device_uid, if_index, metric_query_names(settings, source), source)
 
     # Get interface speed for proper graph scaling (bps -> bytes per second)
-    if_speed_bps = Map.get(interface, "speed_bps") || Map.get(interface, "if_speed")
+    if_speed_bps = InterfaceMetrics.link_speed_bps(interface)
     if_speed_bytes_per_sec = if is_number(if_speed_bps), do: if_speed_bps / 8
 
     # Get user-defined metric groups for composite charts
@@ -1982,7 +1982,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
   end
 
   defp threshold_chart_value(metric_name, config, max_speed_bytes_per_sec) do
-    value = parse_number(config_value(config, :value))
+    value = InterfaceMetrics.threshold_number(config_value(config, :value))
     octets? = InterfaceMetrics.octet_counter?(metric_name)
 
     case {config_value(config, :threshold_type), octets?, max_speed_bytes_per_sec, value} do
@@ -2251,7 +2251,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
   defp parse_optional_pos_int(_val, label), do: {:error, "#{label} must be a positive integer"}
 
   defp egress_speed_placeholder(interface) do
-    case interface_speed_bps(interface) do
+    case InterfaceMetrics.link_speed_bps(interface) do
       bps when is_integer(bps) and bps >= 1_000_000 ->
         "Auto (#{div(bps, 1_000_000)} Mbps)"
 
@@ -2322,23 +2322,26 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
 
   defp metric_alert_enabled?(settings, metric, interface) do
     alert = settings |> metric_threshold_config(metric) |> config_value(:alert)
-    metric_event_enabled?(settings, metric, interface) and config_bool(alert, :enabled, false)
+
+    metric_event_enabled?(settings, metric, interface) and
+      InterfaceMetrics.enabled_flag?(config_value(alert, :enabled), false)
   end
 
   defp metric_form_values(metric_name, config, interface) do
     alert = config_value(config, :alert, %{})
     event = config_value(config, :event, %{})
+    value = config_value(config, :value)
 
     %{
       "name" => metric_name,
-      "enabled" => config_bool(config, :enabled, true),
+      "enabled" => InterfaceMetrics.enabled_flag?(config_value(config, :enabled), true),
       "threshold_type" => current_threshold_type(metric_name, config, interface),
       "comparison" => config_value(config, :comparison, ""),
-      "value" => config_value(config, :value, ""),
+      "value" => if(InterfaceMetrics.threshold_number(value), do: value, else: ""),
       "duration_seconds" => config_value(config, :duration_seconds, 0),
       "event_severity" => InterfaceMetrics.event_severity(config),
       "event_message" => config_value(event, :message, ""),
-      "alert_enabled" => config_bool(alert, :enabled, false),
+      "alert_enabled" => InterfaceMetrics.enabled_flag?(config_value(alert, :enabled), false),
       "alert_threshold" => config_value(alert, :threshold, 1),
       "alert_window_seconds" => config_value(alert, :window_seconds, 300),
       "alert_cooldown_seconds" => config_value(alert, :cooldown_seconds, 300),
@@ -2357,7 +2360,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
         do: "percentage",
         else: "absolute"
 
-    config_value(config, :threshold_type, default)
+    if config_value(config, :threshold_type, default) == "percentage", do: "percentage", else: "absolute"
   end
 
   defp keep_threshold_type(params, metric_name, socket) do
@@ -2383,14 +2386,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
   defp invalid_percentage?(metric_name, threshold_type),
     do: threshold_type == "percentage" and not InterfaceMetrics.octet_counter?(metric_name)
 
-  defp has_interface_speed?(nil), do: false
-
-  defp has_interface_speed?(interface) when is_map(interface) do
-    speed = interface_speed_bps(interface)
-    is_number(speed) and speed > 0
-  end
-
-  defp has_interface_speed?(_), do: false
+  defp has_interface_speed?(interface), do: is_number(InterfaceMetrics.link_speed_bps(interface))
 
   defp edited_metric_config(params, metric_name, stored, interface) do
     [shown, edited] =
@@ -2439,7 +2435,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
       "enabled" => param_bool(params["enabled"], true),
       "threshold_type" => params["threshold_type"],
       "comparison" => blank_to_nil(params["comparison"]),
-      "value" => parse_number(params["value"]),
+      "value" => InterfaceMetrics.threshold_number(params["value"]),
       "duration_seconds" => parse_int(params["duration_seconds"]) || 0,
       "severity" => blank_to_nil(params["event_severity"]),
       "event" => compact_map(event),
@@ -2455,17 +2451,6 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
 
   defp config_value(_, _key, default), do: default
 
-  defp config_bool(config, key, default) when is_map(config) do
-    case config_value(config, key) do
-      nil -> default
-      value when is_boolean(value) -> value
-      value when is_binary(value) -> String.downcase(value) in ["true", "1", "yes", "on"]
-      _ -> true
-    end
-  end
-
-  defp config_bool(_config, _key, default), do: default
-
   defp param_bool(nil, default), do: default
   defp param_bool("true", _default), do: true
   defp param_bool("on", _default), do: true
@@ -2479,26 +2464,13 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
 
   defp parse_int(value) when is_binary(value) do
     case Integer.parse(value) do
-      {int, _} -> int
-      :error -> nil
+      {int, ""} -> int
+      _ -> nil
     end
   end
 
   defp parse_int(value) when is_integer(value), do: value
   defp parse_int(_), do: nil
-
-  defp parse_number(nil), do: nil
-  defp parse_number(""), do: nil
-
-  defp parse_number(value) when is_binary(value) do
-    case Float.parse(value) do
-      {float, _} -> float
-      :error -> nil
-    end
-  end
-
-  defp parse_number(value) when is_number(value), do: value
-  defp parse_number(_), do: nil
 
   defp maybe_put(map, _key, nil), do: map
   defp maybe_put(map, key, value), do: Map.put(map, key, value)
@@ -2523,14 +2495,6 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
   end
 
   # Threshold type UI helpers
-  defp interface_speed_bps(nil), do: nil
-
-  defp interface_speed_bps(interface) when is_map(interface) do
-    speed_bps = Map.get(interface, "speed_bps") || Map.get(interface, :speed_bps)
-    if_speed = Map.get(interface, "if_speed") || Map.get(interface, :if_speed)
-    speed_bps || if_speed
-  end
-
   defp threshold_value_label("percentage"), do: "Threshold (%)"
   defp threshold_value_label(_), do: "Threshold Value"
 

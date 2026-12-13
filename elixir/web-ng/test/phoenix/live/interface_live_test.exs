@@ -3144,7 +3144,14 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
         Enum.sort(for kind <- ["alert", "event"], name <- counters, do: "metric:#{kind}:#{id}:#{uid}:#{name}")
       end
 
-      for malformed <- ["gt 5", %{healthy | "comparison" => %{"op" => "gt"}}, %{healthy | "value" => [24]}] do
+      for malformed <- [
+            "gt 5",
+            %{healthy | "comparison" => %{"op" => "gt"}},
+            %{healthy | "value" => [24]},
+            %{healthy | "value" => "24oops"},
+            %{healthy | "threshold_type" => 5, "value" => "24oops"},
+            Map.put(healthy, "enabled", 0)
+          ] do
         thresholds = %{"ifInOctets" => healthy, "ifOutOctets" => malformed}
         settings = %{metrics_enabled: true, metrics_selected: ["ifInOctets"], metric_thresholds: thresholds}
         {:ok, _} = InterfaceSettings.upsert(id, uid, settings, scope: scope)
@@ -3162,7 +3169,14 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
         assert {["ifInOctets"], %{"event" => %{"message" => "Synthetic"}}} = submit.(%{event_message: "Synthetic"})
         assert enabled_rules.() == rule_names.(["ifInOctets"])
 
-        corrected = %{threshold_type: "absolute", comparison: "gt", value: "24", alert_enabled: "true"}
+        corrected = %{
+          enabled: "true",
+          threshold_type: "absolute",
+          comparison: "gt",
+          value: "24",
+          alert_enabled: "true"
+        }
+
         assert {^both, %{"comparison" => "gt", "value" => value}} = submit.(corrected)
         assert value == 24
         assert enabled_rules.() == rule_names.(both)

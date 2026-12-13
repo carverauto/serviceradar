@@ -436,7 +436,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
           favorited_interface?(favorited_uids, Map.get(iface, "interface_uid"), if_index)
       end)
       |> Enum.map(fn iface ->
-        if_speed_bps = Map.get(iface, "speed_bps") || Map.get(iface, "if_speed")
+        if_speed_bps = InterfaceMetrics.link_speed_bps(iface)
         if_speed_bytes_per_sec = if is_number(if_speed_bps), do: if_speed_bps / 8
         source = MetricsQuery.source(iface)
         if_index = Map.get(iface, "if_index")
@@ -606,7 +606,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
   end
 
   defp normalize_metric_interface(iface) when is_map(iface) do
-    if_speed_bps = Map.get(iface, "speed_bps") || Map.get(iface, "if_speed")
+    if_speed_bps = InterfaceMetrics.link_speed_bps(iface)
     if_speed_bytes_per_sec = if is_number(if_speed_bps), do: if_speed_bps / 8
     if_index = interface_if_index(iface)
 
@@ -715,7 +715,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
   end
 
   defp threshold_effective_value(metric, config, max_speed_bytes_per_sec) do
-    value = parse_number(config_value(config, :value))
+    value = InterfaceMetrics.threshold_number(config_value(config, :value))
     octets? = InterfaceMetrics.octet_counter?(metric)
 
     case {config_value(config, :threshold_type, "absolute"), octets?, max_speed_bytes_per_sec} do
@@ -727,7 +727,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
         nil
 
       {_, _, _} ->
-        value
+        value * 1.0
     end
   end
 
@@ -793,17 +793,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
 
   defp truthy?(value) when value in [true, "true", "1", 1], do: true
   defp truthy?(_value), do: false
-
-  defp parse_number(value) when is_integer(value) or is_float(value), do: value * 1.0
-
-  defp parse_number(value) when is_binary(value) do
-    case Float.parse(String.trim(value)) do
-      {number, ""} -> number
-      _ -> nil
-    end
-  end
-
-  defp parse_number(_value), do: nil
 
   defp cheap_inventory_present?(device_uid) when is_binary(device_uid) and device_uid != "" do
     interpret_exists(fn ->

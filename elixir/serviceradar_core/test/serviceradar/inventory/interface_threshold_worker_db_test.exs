@@ -103,7 +103,8 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorkerDBTest do
       @metric => healthy,
       "ifInErrors" => Map.put(healthy, "threshold_type", "percentage"),
       "ifOutErrors" => %{healthy | "comparison" => %{"op" => "gt"}},
-      "ifInDiscards" => %{healthy | "value" => "many"},
+      "ifInDiscards" => %{healthy | "value" => "500oops"},
+      "ifInUcastPkts" => Map.put(healthy, "enabled", 0),
       "ifOutDiscards" => "gt 500"
     }
 

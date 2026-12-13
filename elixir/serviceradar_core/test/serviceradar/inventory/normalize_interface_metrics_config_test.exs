@@ -310,6 +310,12 @@ defmodule ServiceRadar.Inventory.NormalizeInterfaceMetricsConfigTest do
           {["network.bytes_recv"], "network.bytes_recv", limit, false},
           {octets, "ifInOctets", Map.put(limit, "enabled", false), false},
           {octets, "ifInOctets", Map.put(limit, "enabled", "false"), false},
+          {octets, "ifInOctets", Map.put(limit, "enabled", "Yes"), true},
+          {octets, "ifInOctets", Map.put(limit, "enabled", 0), false},
+          {octets, "ifInOctets", Map.put(limit, "enabled", []), false},
+          {octets, "ifInOctets", Map.put(limit, "enabled", %{}), false},
+          {octets, "ifInOctets", %{limit | "value" => "500oops"}, false},
+          {octets, "ifInOctets", %{limit | "value" => " 500.5 "}, true},
           {octets, "ifInOctets", %{limit | "comparison" => ""}, false},
           {octets, "ifInOctets", %{limit | "comparison" => "above"}, false},
           {octets, "ifInOctets", %{limit | "comparison" => nil}, false},
@@ -323,6 +329,19 @@ defmodule ServiceRadar.Inventory.NormalizeInterfaceMetricsConfigTest do
       assert {selected, name, config,
               InterfaceMetrics.evaluated_threshold?(selected, name, config)} ==
                {selected, name, config, evaluated?}
+    end
+  end
+
+  test "a link speed is the first positive one reported" do
+    for {interface, speed} <- [
+          {%{"speed_bps" => 8_000, "if_speed" => 4_000}, 8_000},
+          {%{"speed_bps" => 0, "if_speed" => 4_000}, 4_000},
+          {%{speed_bps: 0, if_speed: 4_000}, 4_000},
+          {%{speed_bps: -1, if_speed: 0}, nil},
+          {%{"speed_bps" => nil}, nil},
+          {nil, nil}
+        ] do
+      assert {interface, InterfaceMetrics.link_speed_bps(interface)} == {interface, speed}
     end
   end
 

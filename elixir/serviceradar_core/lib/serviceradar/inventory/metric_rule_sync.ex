@@ -81,7 +81,7 @@ defmodule ServiceRadar.Inventory.MetricRuleSync do
     if is_map(alert_config) do
       enabled =
         InterfaceMetrics.evaluated_threshold?(settings.metrics_selected, metric_name, config) and
-          config_bool(alert_config, :enabled, false)
+          InterfaceMetrics.enabled_flag?(config_value(alert_config, :enabled), false)
 
       window = config_value(alert_config, :window_seconds, 300)
 
@@ -241,15 +241,6 @@ defmodule ServiceRadar.Inventory.MetricRuleSync do
       default,
       &(not is_nil(&1))
     )
-  end
-
-  defp config_bool(config, key, default) when is_map(config) do
-    case config_value(config, key) do
-      nil -> default
-      value when is_boolean(value) -> value
-      value when is_binary(value) -> String.downcase(value) in ["true", "1", "yes", "on"]
-      _ -> true
-    end
   end
 
   defp maybe_put(map, _key, nil), do: map
