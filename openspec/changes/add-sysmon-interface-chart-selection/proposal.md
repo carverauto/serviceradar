@@ -7,6 +7,7 @@ An indexed port reported only by an agent has no SNMP metric catalog, so its pag
 - Offer byte and total packet charts for indexed agent-reported ports without an SNMP catalog.
 - Add a nullable `sysmon_metrics_selected` array to interface settings. Unset inherits the stored selection, and an empty array means the charts are hidden.
 - Keep SNMP selections, polling targets, thresholds and rules unchanged when agent charts or groups change.
+- Reject a Sysmon counter added to the SNMP selection. One already stored there is still read and can be saved unchanged.
 - Assign each chart group to one source by its exact counter names.
 - Sync the generated event and alert rules of a metric only when its collection or threshold changes, and polling targets only when the SNMP selection is saved.
 - Request one SNMP config refresh for a batch of interface saves, including its target and OID writes.

@@ -112,6 +112,18 @@ The system SHALL store the Sysmon chart selection for an interface separately fr
 - **WHEN** collection is enabled from its row, for favorites, in bulk or through the API without naming counters
 - **THEN** the offered counters are selected
 
+#### Scenario: Only one SNMP field submitted
+- **GIVEN** a stored, enabled selection of error counters on a port that also offers octet counters
+- **WHEN** a caller submits only the enabled flag, or only the same counters, through any settings action
+- **THEN** the selection, polling OIDs and rules are unchanged
+- **AND** submitting collection on with an empty selection selects the default counters
+
+#### Scenario: Sysmon counter submitted as an SNMP metric
+- **GIVEN** any interface and an SNMP selection that does not hold a given Sysmon counter
+- **WHEN** a caller adds that counter to the SNMP selection through any settings action
+- **THEN** the save is rejected and the stored settings, polling OIDs and rules are unchanged
+- **AND** a Sysmon counter already stored in the SNMP selection can still be saved unchanged
+
 #### Scenario: New selection that cannot be polled
 - **GIVEN** an SNMP port whose catalog offers none of the counters in a new selection
 - **WHEN** any caller saves that selection

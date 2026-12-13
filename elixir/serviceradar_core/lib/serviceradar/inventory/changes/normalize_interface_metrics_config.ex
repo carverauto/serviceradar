@@ -11,9 +11,11 @@ defmodule ServiceRadar.Inventory.Changes.NormalizeInterfaceMetricsConfig do
   settings it replaces, `stored_snmp_settings`, in the context, so later changes act
   only on what really differs. An interface without stored settings counts as off.
 
-  Enabling SNMP collection without naming counters selects the discovered ones. A save
-  that adds counters is rejected when none of its counters can be polled. Agent
-  counters and interfaces charted from Sysmon are not checked.
+  A save that names only the enabled flag or only the counters keeps the stored value of
+  the other. Enabling SNMP collection with no stored counters, or with an empty list of
+  them, selects the discovered ones. A changed selection is rejected when none of its
+  counters can be polled, unless the interface is charted from Sysmon, and when it adds
+  an agent counter, which belongs in the Sysmon chart selection.
 
   A percentage threshold is accepted on octet counters only. One already stored on
   another counter is kept until the operator changes it.
@@ -46,21 +48,9 @@ defmodule ServiceRadar.Inventory.Changes.NormalizeInterfaceMetricsConfig do
   end
 
   defp reject_new_percentages(changeset) do
-    cond do
-      not InterfaceMetrics.supplied?(changeset, :metric_thresholds) ->
-        changeset
-
-      changeset.action_type == :update ->
-        reject_new_percentages(changeset, changeset.data)
-
-      true ->
-        Ash.Changeset.before_action(changeset, fn changeset ->
-          case stored_settings(changeset) do
-            {:ok, stored} -> reject_new_percentages(changeset, stored)
-            {:error, error} -> Ash.Changeset.add_error(changeset, error)
-          end
-        end)
-    end
+    if InterfaceMetrics.supplied?(changeset, :metric_thresholds),
+      do: with_stored(changeset, &reject_new_percentages/2),
+      else: changeset
   end
 
   defp reject_new_percentages(changeset, stored) do
@@ -82,52 +72,50 @@ defmodule ServiceRadar.Inventory.Changes.NormalizeInterfaceMetricsConfig do
   defp keep_other_source_groups(
          %{action: %{name: :upsert}, context: %{metric_source: source}} = changeset
        ) do
-    if InterfaceMetrics.supplied?(changeset, :metric_groups) do
-      Ash.Changeset.before_action(changeset, &merge_stored_groups(&1, source))
-    else
-      changeset
-    end
+    if InterfaceMetrics.supplied?(changeset, :metric_groups),
+      do: with_stored(changeset, &merge_stored_groups(&1, &2, source)),
+      else: changeset
   end
 
   defp keep_other_source_groups(changeset), do: changeset
 
-  defp merge_stored_groups(changeset, source) do
-    case stored_settings(changeset) do
-      {:ok, stored} ->
-        supplied = Ash.Changeset.get_attribute(changeset, :metric_groups) || []
-        own = Enum.filter(supplied, &(InterfaceMetrics.group_source(&1) == source))
-        groups = other_source_groups(metric_groups(stored), source) ++ own
-        Ash.Changeset.force_change_attribute(changeset, :metric_groups, groups)
-
-      {:error, error} ->
-        Ash.Changeset.add_error(changeset, error)
-    end
+  defp merge_stored_groups(changeset, stored, source) do
+    supplied = Ash.Changeset.get_attribute(changeset, :metric_groups) || []
+    own = Enum.filter(supplied, &(InterfaceMetrics.group_source(&1) == source))
+    groups = other_source_groups(metric_groups(stored), source) ++ own
+    Ash.Changeset.force_change_attribute(changeset, :metric_groups, groups)
   end
 
   # A favorite, chart group or Sysmon edit leaves the SNMP selection unset. Forcing
   # the create defaults here would clear live selections.
   defp normalize_snmp_selection(changeset) do
-    if InterfaceMetrics.selection_supplied?(changeset) do
-      metrics_enabled = Ash.Changeset.get_attribute(changeset, :metrics_enabled)
-      metrics_selected = Ash.Changeset.get_attribute(changeset, :metrics_selected)
+    if InterfaceMetrics.selection_supplied?(changeset),
+      do: with_stored(changeset, &normalize_snmp_selection/2),
+      else: changeset
+  end
 
-      {normalized_selected, normalized_enabled} = normalize(metrics_selected, metrics_enabled)
+  defp normalize_snmp_selection(changeset, stored) do
+    metrics_selected = supplied_or_stored(changeset, stored, :metrics_selected)
+    metrics_enabled = supplied_or_stored(changeset, stored, :metrics_enabled)
 
+    {normalized_selected, normalized_enabled} = normalize(metrics_selected, metrics_enabled)
+
+    changeset =
       changeset
       |> Ash.Changeset.set_context(%{
         default_snmp_selection?: normalized_enabled and normalize_selected(metrics_selected) == []
       })
       |> Ash.Changeset.force_change_attribute(:metrics_selected, normalized_selected)
       |> Ash.Changeset.force_change_attribute(:metrics_enabled, normalized_enabled)
-      |> maybe_clear_metric_groups(normalized_selected, :snmp)
-    else
-      changeset
-    end
+
+    if normalized_selected == [],
+      do: clear_metric_groups(changeset, stored, :snmp),
+      else: changeset
   end
 
   defp clear_hidden_sysmon_groups(changeset) do
     case Ash.Changeset.fetch_change(changeset, :sysmon_metrics_selected) do
-      {:ok, []} -> maybe_clear_metric_groups(changeset, [], :sysmon)
+      {:ok, []} -> with_stored(changeset, &clear_metric_groups(&1, &2, :sysmon))
       _ -> changeset
     end
   end
@@ -164,24 +152,36 @@ defmodule ServiceRadar.Inventory.Changes.NormalizeInterfaceMetricsConfig do
     proposed = proposed_settings(changeset)
 
     if selection? and proposed.metrics_enabled and
-         not InterfaceMetrics.same_selection?(stored, proposed) and
-         not Enum.all?(proposed.metrics_selected, &InterfaceMetrics.agent_counter?/1) do
-      case SyncSnmpInterfaceConfig.load_interface(settings_key(changeset),
-             actor: SystemActor.system(:interface_settings)
-           ) do
-        {:ok, interface} ->
-          changeset
-          |> Ash.Changeset.set_context(%{checked_interface: interface})
-          |> offered_selection(stored, proposed, interface)
-
-        {:error, :interface_not_found} ->
-          {:error, SyncSnmpInterfaceConfig.unresolved_selection()}
-
-        {:error, error} ->
-          {:error, error}
+         not InterfaceMetrics.same_selection?(stored, proposed) do
+      with :ok <- reject_new_agent_counters(stored, proposed),
+           {:ok, interface} <-
+             SyncSnmpInterfaceConfig.load_interface(settings_key(changeset),
+               actor: SystemActor.system(:interface_settings)
+             ) do
+        changeset
+        |> Ash.Changeset.set_context(%{checked_interface: interface})
+        |> offered_selection(stored, proposed, interface)
+      else
+        {:error, :interface_not_found} -> {:error, SyncSnmpInterfaceConfig.unresolved_selection()}
+        {:error, error} -> {:error, error}
       end
     else
       {:ok, changeset}
+    end
+  end
+
+  defp reject_new_agent_counters(stored, proposed) do
+    added = proposed.metrics_selected -- (stored.metrics_selected || [])
+
+    case Enum.filter(added, &InterfaceMetrics.agent_counter?/1) do
+      [] ->
+        :ok
+
+      names ->
+        {:error,
+         field: :metrics_selected,
+         message:
+           "Sysmon counters are charted, not polled. Save them in sysmon_metrics_selected: #{Enum.join(names, ", ")}"}
     end
   end
 
@@ -255,30 +255,13 @@ defmodule ServiceRadar.Inventory.Changes.NormalizeInterfaceMetricsConfig do
   defp normalize_metric_name(metric) when is_binary(metric), do: String.trim(metric)
   defp normalize_metric_name(metric), do: to_string(metric)
 
-  defp maybe_clear_metric_groups(%{action: %{name: :upsert}} = changeset, [], source) do
-    Ash.Changeset.before_action(changeset, fn changeset ->
-      case upsert_groups(changeset) do
-        {:ok, groups} -> clear_metric_groups(changeset, groups, source)
-        {:error, error} -> Ash.Changeset.add_error(changeset, error)
-      end
-    end)
-  end
+  defp clear_metric_groups(changeset, stored, source) do
+    groups = supplied_or_stored(changeset, stored, :metric_groups) || []
 
-  defp maybe_clear_metric_groups(changeset, [], source),
-    do:
-      clear_metric_groups(
-        changeset,
-        Ash.Changeset.get_attribute(changeset, :metric_groups),
-        source
-      )
-
-  defp maybe_clear_metric_groups(changeset, _, _source), do: changeset
-
-  defp clear_metric_groups(changeset, groups, source) do
     Ash.Changeset.force_change_attribute(
       changeset,
       :metric_groups,
-      other_source_groups(groups || [], source)
+      other_source_groups(groups, source)
     )
   end
 
@@ -286,16 +269,26 @@ defmodule ServiceRadar.Inventory.Changes.NormalizeInterfaceMetricsConfig do
   def other_source_groups(groups, source),
     do: Enum.reject(groups, &(InterfaceMetrics.group_source(&1) == source))
 
-  defp upsert_groups(changeset) do
-    if InterfaceMetrics.supplied?(changeset, :metric_groups) do
-      {:ok, Ash.Changeset.get_attribute(changeset, :metric_groups)}
-    else
-      with {:ok, stored} <- stored_settings(changeset), do: {:ok, metric_groups(stored)}
-    end
+  defp supplied_or_stored(changeset, stored, key) do
+    if is_nil(stored) or InterfaceMetrics.supplied?(changeset, key),
+      do: Ash.Changeset.get_attribute(changeset, key),
+      else: Map.get(stored, key)
   end
 
   defp metric_groups(nil), do: []
   defp metric_groups(settings), do: settings.metric_groups || []
+
+  defp with_stored(%{action_type: :update, data: stored} = changeset, fun),
+    do: fun.(changeset, stored)
+
+  defp with_stored(changeset, fun) do
+    Ash.Changeset.before_action(changeset, fn changeset ->
+      case stored_settings(changeset) do
+        {:ok, stored} -> fun.(changeset, stored)
+        {:error, error} -> Ash.Changeset.add_error(changeset, error)
+      end
+    end)
+  end
 
   defp stored_settings(%{action_type: :update, data: stored}), do: {:ok, stored}
 

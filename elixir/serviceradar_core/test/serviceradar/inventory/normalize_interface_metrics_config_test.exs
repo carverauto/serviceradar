@@ -129,6 +129,31 @@ defmodule ServiceRadar.Inventory.NormalizeInterfaceMetricsConfigTest do
     end
   end
 
+  test "an update cannot add an agent counter to the SNMP selection, and keeps a stored one" do
+    update = fn stored, names ->
+      changeset =
+        %InterfaceSettings{
+          device_id: "node-a",
+          interface_uid: "ifindex:38",
+          metrics_enabled: true,
+          metrics_selected: stored
+        }
+        |> Ash.Changeset.for_update(:update, %{metrics_selected: names},
+          actor: SystemActor.system(:interface_settings_test)
+        )
+
+      Enum.reduce(changeset.before_action, changeset, & &1.(&2))
+    end
+
+    for names <- [["network.packets_recv"], ["ifInErrors", "network.packets_recv"]] do
+      changeset = update.(["ifInErrors"], names)
+      assert [%{field: :metrics_selected, message: message}] = changeset.errors
+      assert message =~ "sysmon_metrics_selected: network.packets_recv"
+
+      assert update.(names, names).valid?
+    end
+  end
+
   test "a save without SNMP settings passes the rule and polling syncs untouched" do
     group = %{"id" => "host", "name" => "Packets", "metrics" => ["network.packets_recv"]}
 

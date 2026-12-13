@@ -115,7 +115,7 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
     opts = [actor: SystemActor.system(:snmp_interface_config_sync), context: nested]
 
     with {:ok, interface} <- synced_interface(context, settings, opts),
-         false <- InterfaceMetrics.sysmon?(interface) or agent_selection?(settings),
+         false <- InterfaceMetrics.sysmon?(interface),
          desired = desired_oids(settings, interface),
          {:ok, profile_id} <- reconcile(context, settings, interface, desired, opts) do
       if !skip_invalidation?, do: ConfigServer.invalidate(:snmp, {:device, settings.device_id})
@@ -201,11 +201,6 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
       error -> error
     end
   end
-
-  defp agent_selection?(%{metrics_selected: [_ | _] = names}),
-    do: Enum.all?(names, &InterfaceMetrics.agent_counter?/1)
-
-  defp agent_selection?(_settings), do: false
 
   defp sync_polling(settings, interface, [], opts), do: cleanup_target(settings, interface, opts)
 

@@ -2057,6 +2057,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
             fn -> patch.(%{"metrics_selected" => selection}) end,
             fn -> patch.(%{"metrics_enabled" => true}) end,
             fn -> assert {:ok, _} = InterfaceSettings.upsert(id, uid, on, scope: scope) end,
+            fn -> assert {:ok, _} = InterfaceSettings.upsert(id, uid, %{metrics_enabled: true}, scope: scope) end,
             enable
           ] do
         put_catalog(id, uid, [@out_errors])
@@ -2081,6 +2082,129 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
         assert {:ok, _} = InterfaceSettings.upsert(id, uid, off, scope: scope)
         assert polled.() == []
       end
+    end
+
+    test "an upsert of one SNMP field keeps the other, and only an empty selection asks for defaults", %{
+      scope: scope,
+      device_uid: id
+    } do
+      uid = "ifindex:103"
+      _polled? = polled_host_port(id, uid, 103)
+      put_catalog(id, uid, @error_catalog ++ @octet_catalog)
+      alert = "metric:alert:#{id}:#{uid}:ifInErrors"
+      threshold = %{"comparison" => "gt", "value" => 5, "alert" => %{"enabled" => true}}
+
+      save = fn attrs ->
+        {:ok, _} = InterfaceSettings.upsert(id, uid, attrs, scope: scope)
+        {:ok, settings} = InterfaceSettings.get_by_interface(id, uid, scope: scope)
+        {settings.metrics_enabled, settings.metrics_selected, polled_names(id)}
+      end
+
+      rules = fn ->
+        for {table, kind} <- [{"event_rules", "event"}, {"stateful_alert_rules", "alert"}] do
+          name = "metric:#{kind}:#{id}:#{uid}:ifInErrors"
+          %{rows: [[enabled]]} = Repo.query!("SELECT enabled FROM platform.#{table} WHERE name = $1", [name])
+          enabled
+        end
+      end
+
+      octets = {true, ["ifInOctets"], ["ifInOctets::#{uid}"]}
+      errors = {true, ["ifInErrors"], ["ifInErrors::#{uid}"]}
+
+      {:ok, _} = InterfaceSettings.upsert(id, uid, %{favorited: true}, scope: scope)
+      assert save.(%{metrics_enabled: true}) == octets
+      assert save.(%{metrics_selected: ["ifInErrors"], metric_thresholds: %{"ifInErrors" => threshold}}) == errors
+      assert rules.() == [true, true]
+      Repo.query!("UPDATE platform.stateful_alert_rules SET enabled = false WHERE name = $1", [alert])
+
+      for attrs <- [%{metrics_enabled: true}, %{metrics_selected: ["ifInErrors"]}] do
+        assert save.(attrs) == errors
+        assert rules.() == [true, false]
+      end
+
+      assert save.(%{metrics_enabled: true, metrics_selected: []}) == octets
+      assert rules.() == [false, false]
+      assert save.(%{metrics_enabled: false}) == {false, [], []}
+    end
+
+    test "no action adds a Sysmon counter to the SNMP selection, and a stored one does not block other saves", %{
+      scope: scope,
+      user: user,
+      device_uid: id
+    } do
+      uid = "ifindex:104"
+      _polled? = polled_host_port(id, uid, 104)
+      put_catalog(id, uid, @error_catalog)
+      packets = "network.packets_recv"
+      threshold = %{"comparison" => "gt", "value" => 5, "alert" => %{"enabled" => true}}
+      on = &%{metrics_enabled: true, metrics_selected: &1}
+      errors = Map.put(on.(["ifInErrors"]), :metric_thresholds, %{"ifInErrors" => threshold})
+      {:ok, _} = InterfaceSettings.upsert(id, uid, errors, scope: scope)
+
+      Repo.query!("UPDATE platform.stateful_alert_rules SET enabled = false WHERE name = $1", [
+        "metric:alert:#{id}:#{uid}:ifInErrors"
+      ])
+
+      stored = fn ->
+        {:ok, settings} = InterfaceSettings.get_by_interface(id, uid, scope: scope)
+        settings
+      end
+
+      polling = fn ->
+        %{rows: rules} =
+          Repo.query!(
+            """
+            SELECT enabled FROM platform.event_rules WHERE name = $1
+            UNION ALL SELECT enabled FROM platform.stateful_alert_rules WHERE name = $2
+            """,
+            ["metric:event:#{id}:#{uid}:ifInErrors", "metric:alert:#{id}:#{uid}:ifInErrors"]
+          )
+
+        {stored.().metrics_selected, polled_names(id), rules}
+      end
+
+      before = polling.()
+      assert before == {["ifInErrors"], ["ifInErrors::#{uid}"], [[true], [false]]}
+
+      for catalog <- [@error_catalog, []], names <- [[packets], ["ifInErrors", packets]] do
+        put_catalog(id, uid, catalog)
+        rejected = patch_settings(user, stored.(), %{"metrics_selected" => names})
+        assert rejected.status in 400..499
+        assert rejected.resp_body =~ "sysmon_metrics_selected"
+
+        fresh = Map.merge(%{device_id: id, interface_uid: "ifindex:105"}, on.(names))
+
+        for result <- [
+              InterfaceSettings.upsert(id, uid, on.(names), scope: scope),
+              InterfaceSettings |> Ash.Changeset.for_create(:create, fresh, scope: scope) |> Ash.create()
+            ] do
+          assert {:error, error} = result
+          assert Exception.message(error) =~ "sysmon_metrics_selected"
+        end
+
+        assert polling.() == before
+      end
+
+      put_catalog(id, uid, @error_catalog)
+      user |> patch_settings(stored.(), %{"sysmon_metrics_selected" => [packets]}) |> json_response(200)
+      assert stored.().sysmon_metrics_selected == [packets]
+      assert polling.() == before
+
+      legacy = ["ifInErrors", packets]
+
+      Repo.update_all(
+        from(s in "interface_settings", where: s.device_id == ^id and s.interface_uid == ^uid),
+        set: [metrics_selected: legacy]
+      )
+
+      for attrs <- [on.(legacy), %{metrics_enabled: true}, %{tags: ["edge"]}] do
+        assert {:ok, _} = InterfaceSettings.upsert(id, uid, attrs, scope: scope)
+        assert polling.() == put_elem(before, 0, legacy)
+      end
+
+      assert {:error, _} = InterfaceSettings.upsert(id, uid, on.([packets]), scope: scope)
+      assert {:ok, _} = InterfaceSettings.upsert(id, uid, on.(["ifInErrors"]), scope: scope)
+      assert polling.() == before
     end
 
     test "deselecting the last counter that can be polled is rejected unless another is still polled", %{
