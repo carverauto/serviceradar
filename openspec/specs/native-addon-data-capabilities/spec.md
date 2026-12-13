@@ -133,4 +133,3 @@ The chart SHALL require each `addonRecords.consumers` entry to name an mTLS clie
 #### Scenario: Consumer with returns
 - **WHEN** an entry names identity `example-consumer` for add-on `a` with `returns: true`
 - **THEN** `example-consumer` can consume `addons.records.a.v1` and publish `addons.returns.a.v1`, and nothing else under `addons.returns.>`
-
