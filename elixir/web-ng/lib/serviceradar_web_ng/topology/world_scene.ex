@@ -51,6 +51,8 @@ defmodule ServiceRadarWebNG.Topology.WorldScene do
           detail_kind: level.kind,
           layout_algorithm: "elk",
           layout_profile: "radial-overview",
+          # One flag per Arrow edge, in row order. No parent identities leave the page.
+          layout_tree_edges: Enum.map_join(level.edges, &if(Map.get(&1, :layout_tree), do: "1", else: "0")),
           deferred_details: if(detail == :identity, do: "inventory,camera", else: "camera"),
           max_nodes: 128,
           max_edges: 256,

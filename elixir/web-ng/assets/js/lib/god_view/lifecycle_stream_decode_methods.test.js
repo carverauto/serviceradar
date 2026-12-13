@@ -5,6 +5,7 @@ import {bindApi, createStateBackedContext} from "./api_helpers"
 import {largeRingSnapshotIpcBytes, snapshotIpcBytes, syntheticRing} from "./fixtures/snapshot_ipc"
 import {godViewLifecycleStreamDecodeMethods} from "./lifecycle_stream_decode_methods"
 import {copyDetails, detailsHaveSparkline} from "./snapshot_columns"
+import {prepareTopologyOverviewInput} from "./topology_overview_projection"
 
 function decoder() {
   const deps = {
@@ -17,6 +18,41 @@ function decoder() {
 }
 
 describe("lifecycle_stream_decode_methods", () => {
+  it.each([true, false])("keeps hosted guests behind their host on a bounded page (published tree: %s)", (published) => {
+    const nodes = ["apricot", "birch", "cedar", "dahlia"].map(id => ({label: id, details: {id}}))
+    const edges = [
+      {source: 1, target: 0, topologyClass: "endpoints", evidenceClass: "direct-physical"},
+      {source: 0, target: 2, topologyClass: "hosted", evidenceClass: "hosted"},
+      {source: 1, target: 2, topologyClass: "endpoints", evidenceClass: "direct-physical"},
+      {source: 1, target: 3, topologyClass: "backbone", evidenceClass: "direct-physical"},
+    ]
+    const metadataEntries = [["payload_kind", "detail"], ["layout_profile", "radial-overview"]]
+    if (published) metadataEntries.push(["layout_tree_edges", "0111"])
+    const graph = decoder().decodeArrowGraph(snapshotIpcBytes({nodes, edges, metadataEntries}))
+    const page = prepareTopologyOverviewInput(graph)
+    const pair = ({sourceId, targetId}) => [sourceId, targetId].sort().join("/")
+    expect(page.treeRelations.map(pair).sort()).toEqual(["apricot/cedar", "birch/cedar", "birch/dahlia"])
+    expect(page.crossLinks.map(pair)).toEqual(["apricot/birch"])
+    expect(prepareTopologyOverviewInput({...graph, edges: [...graph.edges].reverse()})).toEqual(page)
+  })
+
+  it("respects the published pair over a local tie, but never over fresh evidence", () => {
+    const nodes = ["alpha", "bravo", "charlie"].map(id => ({label: id, details: {id}}))
+    const metadataEntries = [
+      ["payload_kind", "detail"], ["layout_profile", "radial-overview"], ["layout_tree_edges", "011"],
+    ]
+    const project = (stale) => {
+      const edges = [
+        {source: 0, target: 1}, {source: 1, target: 2, details: {stale}}, {source: 2, target: 0},
+      ]
+      const graph = decoder().decodeArrowGraph(snapshotIpcBytes({nodes, edges, metadataEntries}))
+      const page = prepareTopologyOverviewInput(graph)
+      return page.crossLinks.map(({sourceId, targetId}) => [sourceId, targetId].sort())
+    }
+    expect(project(false)).toEqual([["alpha", "bravo"]])
+    expect(project(true)).toEqual([["bravo", "charlie"]])
+  })
+
   it.each([
     {profile: undefined, semanticLevel: "detail"},
     {profile: "radial-overview", semanticLevel: "overview"},

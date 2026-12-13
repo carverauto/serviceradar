@@ -102,6 +102,10 @@ export const godViewLifecycleStreamDecodeMethods = {
     if (columns.table.schema.metadata.get("payload_kind") === "detail") {
       if (nodeCount > 128 || edgeCount > 256 || bytes.byteLength > 262144) throw new Error("Topology detail exceeds budget")
       graph._topologyBoundedPage = true
+      const tree = columns.table.schema.metadata.get("layout_tree_edges")
+      if (tree?.length === edgeCount && /^[01]+$/.test(tree)) {
+        for (let i = 0; i < edgeCount; i += 1) edges[i].layoutTree = tree[i] === "1"
+      }
       // A bounded transport page can still use the familiar radial map profile.
       // Its admission budgets are independent of the visual layout selection.
       graph._topologySemanticLevel = columns.table.schema.metadata.get("layout_profile") === "radial-overview"

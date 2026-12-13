@@ -77,9 +77,16 @@ function isAttachmentRelation(edge) {
   )
 }
 
-function trustRank(edge) {
+// A direct observation of a guest on a bridge port is still an endpoint
+// observation. On partial or older pages, follow the Atlas association order.
+const DETAIL_TRUST = new Map([
+  ["backbone", 0], ["logical", 1], ["hosted", 2], ["endpoints", 3], ["inferred", 4],
+])
+
+function trustRank(edge, boundedPage) {
   const metadata = metadataFor(edge)
   const topologyClass = stringValue(edge?.topologyClass).toLowerCase()
+  if (boundedPage && DETAIL_TRUST.has(topologyClass)) return DETAIL_TRUST.get(topologyClass)
   const evidenceClass = stringValue(edge?.evidenceClass ?? edge?.evidence_class).toLowerCase()
   const topologyPlane = stringValue(metadata.topology_plane).toLowerCase()
 
@@ -208,7 +215,8 @@ function evidenceFor(edge, relationId, sourceId, targetId) {
   })
 }
 
-function aggregatePairs(graph, normalized) {
+function aggregatePairs(graph, normalized, boundedPage) {
+  const guests = new Set()
   const rawEdges = Array.isArray(graph?.edges) ? graph.edges : []
   const knownIds = new Set(normalized.nodes.map((node) => node.id))
   const pairs = new Map()
@@ -240,13 +248,16 @@ function aggregatePairs(graph, normalized) {
       hasAttachment: false,
     }
     const relationId = semanticRelationId(edge, sourceId, targetId)
+    const stale = truthy(edge?.stale)
+    if (boundedPage && !stale && edge.topologyClass === "hosted") guests.add(sourceId)
     current.entries.push({
       attachment,
       transport,
       evidence: evidenceFor(edge, relationId, sourceId, targetId),
       relationId,
-      trustRank: trustRank(edge),
-      stale: truthy(edge?.stale),
+      trustRank: trustRank(edge, boundedPage),
+      layoutTree: boundedPage && edge.layoutTree === true,
+      stale,
     })
     current.hasTransport = current.hasTransport || transport
     current.hasAttachment = current.hasAttachment || attachment
@@ -260,13 +271,19 @@ function aggregatePairs(graph, normalized) {
     })
     const currentEntries = entries.filter((entry) => !entry.stale)
     const preferredEntries = currentEntries.length > 0 ? currentEntries : entries
+    const rank = Math.min(...preferredEntries.map((entry) => entry.trustRank))
+    const guestAttachment = guests.size > 0 && preferredEntries.every(({trustRank, evidence}) =>
+      trustRank !== rank || (["endpoints", "inferred"].includes(evidence.topologyClass) && guests.has(evidence.targetId)),
+    )
     return {
       ...pair,
       entries,
       evidence: entries.map((entry) => entry.evidence),
       semanticRelationIds: sortedUnique(entries.map((entry) => entry.relationId)),
       freshnessRank: currentEntries.length > 0 ? 0 : 1,
-      trustRank: Math.min(...preferredEntries.map((entry) => entry.trustRank)),
+      treeRank: preferredEntries.some((entry) => entry.layoutTree) ? 0 : 1,
+      trustRank: rank,
+      guestRank: guestAttachment ? 1 : 0,
     }
   })
 
@@ -371,7 +388,9 @@ function overviewNodes(normalized, pairs, maximumEndpoints, boundedPage) {
 
 function comparePair(left, right) {
   return left.freshnessRank - right.freshnessRank ||
+    left.treeRank - right.treeRank ||
     left.trustRank - right.trustRank ||
+    left.guestRank - right.guestRank ||
     left.pairId.localeCompare(right.pairId)
 }
 
@@ -574,7 +593,7 @@ export function prepareTopologyOverviewInput(graph) {
   // same real attachment projection without the unbounded overview fan cap.
   const boundedPage = graph?._topologyBoundedPage === true && normalized.nodes.length <= 128
   const maximumEndpoints = boundedPage ? 128 : MAX_UNCLUSTERED_ENDPOINTS_PER_ANCHOR
-  const {pairs, transportDegree, omittedMalformedEdges} = aggregatePairs(graph, normalized)
+  const {pairs, transportDegree, omittedMalformedEdges} = aggregatePairs(graph, normalized, boundedPage)
   const {attached, infrastructureIds, leaves, members, semanticNodes, summaries, visibleIds} =
     overviewNodes(normalized, pairs, maximumEndpoints, boundedPage)
   const infrastructure = normalized.nodes.filter((node) => infrastructureIds.has(node.id))
