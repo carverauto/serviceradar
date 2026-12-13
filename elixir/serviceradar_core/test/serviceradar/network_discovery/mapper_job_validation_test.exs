@@ -408,6 +408,36 @@ defmodule ServiceRadar.NetworkDiscovery.MapperJobValidationTest do
     assert {:ok, %{enabled: false}} = update.(paused, %{description: "Example", enabled: false})
   end
 
+  @tag :integration
+  @tag :mapper_seeds
+  test "a rename is refused when the longer name pushes the encoded result past 64 KiB" do
+    actor = SystemActor.system(:test)
+    name = "Rename #{Ash.UUID.generate()}"
+    attrs = %{name: name, options: unmatched_query()}
+    job = Ash.create!(MapperJob, attrs, action: :create, actor: actor)
+    rename = fn name -> Ash.update(job, %{name: name}, action: :update, actor: actor) end
+
+    hosts = for n <- 1..40, do: "host#{n}." <> String.duplicate("a", 1_550)
+
+    encoded =
+      ~s({"discovery_id":"#{Ash.UUID.generate()}","job_id":"#{job.id}","job_name":"#{name}","seeds":[) <>
+        Enum.map_join(hosts ++ [""], ",", &~s("#{&1}")) <> "]}"
+
+    padding = String.duplicate("b", 65_536 - byte_size(encoded))
+
+    for seed <- hosts ++ [padding] do
+      Ash.create!(MapperSeed, %{mapper_job_id: job.id, seed: seed}, action: :create, actor: actor)
+    end
+
+    assert {:error, %Invalid{errors: [%{field: :options, message: message}]}} =
+             rename.(name <> "x")
+
+    assert message =~ "size limit"
+    assert Ash.get!(MapperJob, job.id, actor: actor).name == name
+    same_length = String.replace_prefix(name, "Rename", "Edited")
+    assert {:ok, %{name: ^same_length}} = rename.(same_length)
+  end
+
   @tag :mapper_seeds
   test "a query run is bounded by the collector's encoded result at exactly 64 KiB" do
     id = "00000000-0000-4000-8000-000000000001"

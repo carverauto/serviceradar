@@ -450,26 +450,7 @@ defmodule ServiceRadarAgentGateway.ControlStreamSessionTest do
 
     agent_id = "agent-slow-core-#{System.unique_integer([:positive])}"
     identity = identity_context(agent_id, "partition-a")
-    test_pid = self()
-
-    config_sync_rpc = fn
-      function, [_agent_id, %{config_version: version}] ->
-        send(test_pid, {:core_write, function, version, self()})
-
-        if function == :record_config_push do
-          receive do
-            :unavailable -> exit(:timeout)
-            :recorded -> :ok
-          end
-        else
-          :ok
-        end
-
-      _function, _args ->
-        :ok
-    end
-
-    pid = start_push_session!(agent_id, [], config_sync_rpc: config_sync_rpc)
+    pid = start_push_session!(agent_id, [], config_sync_rpc: held_push_rpc())
     config = %Monitoring.AgentConfigResponse{config_version: "config-v2"}
     command = %Monitoring.CommandRequest{command_id: "command-1", command_type: "mapper.run_job"}
 
@@ -503,6 +484,43 @@ defmodule ServiceRadarAgentGateway.ControlStreamSessionTest do
     end)
 
     refute_received {:stream_reply, _response}
+  end
+
+  test "a late write of a replaced push does not complete a later push of the same version" do
+    ensure_process_registry!()
+
+    agent_id = "agent-replaced-write-#{System.unique_integer([:positive])}"
+    pid = start_push_session!(agent_id, [], config_sync_rpc: held_push_rpc())
+
+    for version <- ["config-a", "config-b", "config-a"] do
+      config = %Monitoring.AgentConfigResponse{config_version: version}
+      assert {:ok, :sent} = GenServer.call(pid, {:push_config, config, :report_delivery})
+    end
+
+    assert_receive {:core_write, :record_config_push, "config-a", replaced_write}
+    send(replaced_write, :recorded)
+    assert_receive {:core_write, :record_config_push, "config-b", other_write}
+
+    ControlStreamSession.handle_message(
+      pid,
+      %Monitoring.ControlStreamRequest{payload: {:config_ack, %Monitoring.ConfigAck{config_version: "config-a"}}},
+      identity_context(agent_id, "partition-a")
+    )
+
+    assert_registry_evidence("partition-a", agent_id, pid, fn metadata -> metadata.config_version == "config-a" end)
+    assert registry_metadata("partition-a", agent_id, pid).pending_config_version == "config-a"
+
+    send(other_write, :recorded)
+    assert_receive {:core_write, :record_config_push, "config-a", latest_write}
+    send(latest_write, :unavailable)
+
+    assert_receive {:core_write, :record_config_push, "config-a", retried_write}, 5_000
+    assert registry_metadata("partition-a", agent_id, pid).pending_config_version == "config-a"
+    send(retried_write, :recorded)
+
+    assert_registry_evidence("partition-a", agent_id, pid, fn metadata ->
+      metadata.pending_config_version == nil
+    end)
   end
 
   test "config push to a config_push_chunks agent arrives as ordered chunks that reassemble to the config" do
@@ -1851,6 +1869,28 @@ defmodule ServiceRadarAgentGateway.ControlStreamSessionTest do
          {:report, result} -> send(session, {:sweep_lease_refresh_result, attempt, result})
        end
      end)}
+  end
+
+  # Core holds each push write until the test answers its writer.
+  defp held_push_rpc do
+    test_pid = self()
+
+    fn
+      function, [_agent_id, %{config_version: version}] ->
+        send(test_pid, {:core_write, function, version, self()})
+
+        if function == :record_config_push do
+          receive do
+            :unavailable -> exit(:timeout)
+            :recorded -> :ok
+          end
+        else
+          :ok
+        end
+
+      _function, _args ->
+        :ok
+    end
   end
 
   defp start_push_session!(agent_id, capabilities, opts \\ []) do

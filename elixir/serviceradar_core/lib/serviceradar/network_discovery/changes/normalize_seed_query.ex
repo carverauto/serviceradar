@@ -65,6 +65,7 @@ defmodule ServiceRadar.NetworkDiscovery.Changes.NormalizeSeedQuery do
 
     (Ash.Changeset.get_attribute(changeset, :enabled) and not job.enabled) or
       Ash.Changeset.get_attribute(changeset, :partition) != job.partition or
+      Ash.Changeset.get_attribute(changeset, :name) != job.name or
       MapperTargets.query(%{options: options}) != MapperTargets.query(job)
   end
 
