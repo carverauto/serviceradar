@@ -39,12 +39,28 @@ describe("lifecycle_stream_decode_methods", () => {
   it.each([
     {name: "a current directed row", rows: ["directed", "canonical"]},
     {name: "only an expired directed row", rows: ["directed", "canonical"], staleDirected: true},
-    {name: "only the canonical row of a known hypervisor", rows: ["canonical"], hostType: "Hypervisor"},
-  ])("keeps the host uplink when ID-sorted hosting evidence accompanies $name", ({rows, staleDirected, hostType}) => {
+    {name: "a directed row that contradicts the roles", rows: ["directed", "canonical"],
+      alder: {device_role: "virtual-guest"}, willow: {device_role: "hypervisor"}},
+    {name: "a hypervisor type", rows: ["canonical"], alder: {type: "Hypervisor"}},
+    {name: "a virtual type", rows: ["canonical"], willow: {type: "Virtual"}},
+    {name: "roles at both ends", rows: ["canonical"],
+      alder: {type: "Server", device_role: "hypervisor"}, willow: {type: "Server", device_role: "virtual-guest"}},
+    {name: "only the host role", rows: ["canonical"], alder: {type: "Server", device_role: "hypervisor"}},
+    {name: "only the guest role", rows: ["canonical"], willow: {type: "Server", device_role: "virtual-guest"}},
+    {name: "a guest role over a conflicting type", rows: ["canonical"],
+      willow: {type: "Hypervisor", device_role: "virtual-guest"}},
+    {name: "roles of a guest that sorts first", rows: ["canonical"], host: "willow",
+      alder: {type: "Server", device_role: "virtual-guest"}, willow: {type: "Server", device_role: "hypervisor"}},
+    {name: "no role or type", rows: ["canonical"], host: null},
+  ])("keeps real uplinks beside ID-sorted hosting evidence with $name", ({
+    rows, staleDirected, alder, willow, host = "alder",
+  }) => {
     const nodes = [
-      {label: "alder", details: {id: "alder", ...(hostType ? {type: hostType} : {})}},
-      {label: "maple", details: {id: "maple"}},
-      {label: "willow", details: {id: "willow"}},
+      {label: "alder", details: {id: "alder", ...alder}},
+      {label: "maple", details: {id: "maple", type: "Switch"}},
+      {label: "willow", details: {id: "willow", ...willow}},
+      {label: "aspen", details: {id: "aspen", type: "Switch"}},
+      {label: "fern", details: {id: "fern", type: "Server", device_role: "server"}},
     ]
     const hosting = {
       directed: {source: 2, target: 0, topologyClass: "hosted", evidenceClass: "hosted-virtual",
@@ -58,14 +74,20 @@ describe("lifecycle_stream_decode_methods", () => {
         details: {id: "ATTACHED_TO|uplink", stale: false}},
       {source: 1, target: 2, topologyClass: "endpoints", evidenceClass: "direct-physical",
         details: {id: "ATTACHED_TO|learned", stale: false}},
+      {source: 3, target: 1, topologyClass: "backbone", evidenceClass: "direct-physical"},
+      {source: 3, target: 4, topologyClass: "endpoints", evidenceClass: "endpoint-attachment"},
+      {source: 1, target: 4, topologyClass: "endpoints", evidenceClass: "direct-physical"},
     ]
     const metadataEntries = [["payload_kind", "detail"], ["layout_profile", "radial-overview"]]
     const graph = decoder().decodeArrowGraph(snapshotIpcBytes({nodes, edges, metadataEntries}))
     const page = prepareTopologyOverviewInput(graph)
     const pair = ({sourceId, targetId}) => [sourceId, targetId].sort().join("/")
-    expect(page.treeRelations.map(pair).sort()).toEqual(["alder/maple", "alder/willow"])
-    expect(page.crossLinks.map(pair)).toEqual(["maple/willow"])
-    expect(page.treeRelations.find(relation => pair(relation) === "alder/willow").evidence).toHaveLength(rows.length)
+    const secondary = {alder: "maple/willow", willow: "alder/maple"}[host] ?? "alder/willow"
+    const primary = ["alder/maple", "alder/willow", "maple/willow"].filter(value => value !== secondary)
+    expect(page.treeRelations.map(pair).sort()).toEqual([...primary, "aspen/maple", "fern/maple"].sort())
+    expect(page.crossLinks.map(pair).sort()).toEqual([secondary, "aspen/fern"].sort())
+    expect([...page.treeRelations, ...page.crossLinks].find(relation => pair(relation) === "alder/willow").evidence)
+      .toHaveLength(rows.length)
     expect(prepareTopologyOverviewInput({...graph, edges: [...graph.edges].reverse()})).toEqual(page)
   })
 

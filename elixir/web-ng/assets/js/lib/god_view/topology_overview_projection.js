@@ -210,7 +210,7 @@ function evidenceFor(edge, relationId, sourceId, targetId) {
 
 function aggregatePairs(graph, normalized, boundedPage) {
   const guests = new Set()
-  const nodeTypes = new Map(normalized.nodes.map((node) => [node.id, canonicalNodeType(node.type)]))
+  const nodesById = new Map(normalized.nodes.map((node) => [node.id, node]))
   const rawEdges = Array.isArray(graph?.edges) ? graph.edges : []
   const knownIds = new Set(normalized.nodes.map((node) => node.id))
   const pairs = new Map()
@@ -265,7 +265,7 @@ function aggregatePairs(graph, normalized, boundedPage) {
     })
     const currentEntries = entries.filter((entry) => !entry.stale)
     const preferredEntries = currentEntries.length > 0 ? currentEntries : entries
-    const guestId = boundedPage ? hostedGuestId(entries, nodeTypes) : ""
+    const guestId = boundedPage ? hostedGuestId(entries, nodesById) : ""
     if (guestId !== "" && currentEntries.some(({evidence}) => evidence.topologyClass === "hosted")) guests.add(guestId)
     return {
       ...pair,
@@ -283,14 +283,27 @@ function aggregatePairs(graph, normalized, boundedPage) {
   return {pairs: aggregated, guests, transportDegree, omittedMalformedEdges}
 }
 
-function hostedGuestId(entries, nodeTypes) {
+function hostedGuestId(entries, nodesById) {
   const hosted = entries.filter(({evidence}) => evidence.topologyClass === "hosted")
   const directed = hosted.filter(({canonical}) => !canonical)
   const authority = directed.find(({stale}) => !stale) ?? directed[0]
   if (authority) return authority.evidence.sourceId
   if (hosted.length === 0) return ""
   const {sourceId, targetId} = hosted[0].evidence
-  return nodeTypes.get(sourceId) === "hypervisor" && nodeTypes.get(targetId) !== "hypervisor" ? targetId : sourceId
+  const source = nodesById.get(sourceId)
+  const target = nodesById.get(targetId)
+  for (const [sourceKind, targetKind] of [
+    [detailsFor(source.raw).device_role, detailsFor(target.raw).device_role],
+    [source.type, target.type],
+  ].map((kinds) => kinds.map(canonicalNodeType))) {
+    const sourceGuest = ["virtual", "virtual_guest"].includes(sourceKind)
+    const targetGuest = ["virtual", "virtual_guest"].includes(targetKind)
+    if (sourceGuest !== targetGuest) return sourceGuest ? sourceId : targetId
+    if ((sourceKind === "hypervisor") !== (targetKind === "hypervisor")) {
+      return sourceKind === "hypervisor" ? targetId : sourceId
+    }
+  }
+  return ""
 }
 
 function isGuestObservation(pair, guests, infrastructureIds) {
