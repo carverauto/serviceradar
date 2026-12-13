@@ -1,6 +1,7 @@
 defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceDataMetricsTest do
   use ExUnit.Case, async: true
 
+  alias ServiceRadar.Inventory.InterfaceSettings
   alias ServiceRadarWebNGWeb.DeviceLive.InterfaceData
 
   @moduletag :db_free
@@ -88,36 +89,50 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceDataMetricsTest do
     refute metrics.message =~ "SNMP"
   end
 
-  test "interface detail preserves the time window and gives discovered SNMP counters priority" do
-    host =
+  test "a favorite with a discovered catalog ignores its earlier agent selection" do
+    dual =
       Map.merge(@iface, %{
         "metadata" => %{"source" => "sysmon"},
-        "metrics_selected" => ["network.packets_recv"]
+        "available_metrics" => [%{"name" => "ifInOctets"}]
       })
 
-    assert {:empty, query} =
-             InterfaceData.load_interface_metric_section(RecordingSRQL, "node-c", host, [host], %{},
-               time_range: "last_1h",
-               bucket: "1m",
-               limit: 100
-             )
+    setting = %InterfaceSettings{
+      interface_uid: "br0",
+      favorited: true,
+      metrics_enabled: true,
+      metrics_selected: ["network.packets_recv"]
+    }
 
-    assert query =~ "metric_type:sysmon.network"
-    assert query =~ ~s(metric_name:["network.packets_recv"])
-    assert query =~ "time:last_1h bucket:1m agg:rate series:metric_name limit:100"
+    rows = InterfaceData.apply_interface_settings([dual], %{"br0" => setting})
+    enabled = InterfaceData.metrics_enabled_uids(rows)
+    metrics = InterfaceData.load_interface_metrics(RecordingSRQL, "node-c", MapSet.new(["br0"]), enabled, rows, %{})
 
-    dual =
-      Map.merge(host, %{
-        "available_metrics" => [%{"name" => "ifInOctets"}],
-        "metrics_selected" => ["ifInOctets"]
+    assert_received {:srql, "in:snmp_metrics " <> query}
+    assert query =~ ~s("ifInOctets")
+    assert query =~ ~s("ifOutOctets")
+    refute query =~ "network."
+    assert metrics.action == :enable_favorited_metrics
+  end
+
+  test "a hidden Sysmon favorite does not mask the state of an SNMP favorite" do
+    host =
+      Map.merge(@iface, %{
+        "interface_uid" => "br1",
+        "if_index" => 31,
+        "metadata" => %{"source" => "sysmon"},
+        "metrics_enabled" => false
       })
 
-    assert {:empty, query} =
-             InterfaceData.load_interface_metric_section(RecordingSRQL, "node-c", dual, [dual], %{})
+    favorites = MapSet.new(["br0", "br1"])
+    load = &InterfaceData.load_interface_metrics(RecordingSRQL, "node-d", favorites, &1, [host, @iface], %{})
 
-    assert query =~ "in:snmp_metrics"
-    assert query =~ ~s(metric_name:["ifHCInOctets","ifInOctets"])
-    refute query =~ "sysmon"
+    off = load.(MapSet.new())
+    assert off.action == :enable_favorited_metrics
+    assert off.message =~ "SNMP collection is off"
+
+    on = load.(MapSet.new(["br0"]))
+    assert is_nil(on.action)
+    assert on.message =~ "No SNMP samples yet"
   end
 
   test "favorited interfaces still query SNMP even when collection is off" do

@@ -418,7 +418,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceComponents do
           class="text-xs text-sr-muted mt-1"
         >
           Starring an interface does not start SNMP polling. Enable collection to write
-          ifInOctets/ifOutOctets for these interfaces.
+          ifInOctets/ifOutOctets for the SNMP interfaces.
         </p>
         <p
           :if={Map.get(@metrics, :action) not in [:enable_favorited_metrics, :sysmon]}

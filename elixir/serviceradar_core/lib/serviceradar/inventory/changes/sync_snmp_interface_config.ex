@@ -1,6 +1,10 @@
 defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
   @moduledoc """
   Sync SNMP target/OID configs from interface settings selections.
+
+  Only an explicit metric selection reconciles polling targets. A caller that
+  passes `metric_source` in the context has its save rejected when the interface
+  has since moved to another collection source.
   """
 
   use Ash.Resource.Change
@@ -22,8 +26,13 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
 
   @impl true
   def change(changeset, _opts, _context) do
-    Ash.Changeset.after_action(changeset, fn changeset, %InterfaceSettings{} = settings ->
-      sync(settings, skip_snmp_invalidation?(changeset.context))
+    changeset
+    |> Ash.Changeset.before_action(&check_metric_source/1)
+    |> Ash.Changeset.after_action(fn changeset, %InterfaceSettings{} = settings ->
+      if InterfaceMetrics.selection_changed?(changeset) do
+        sync(settings, skip_snmp_invalidation?(changeset.context))
+      end
+
       {:ok, settings}
     end)
   end
@@ -31,6 +40,31 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
   @impl true
   # An atomic update never calls change/3, so the hook is registered here too.
   def atomic(changeset, opts, context), do: {:ok, change(changeset, opts, context)}
+
+  defp check_metric_source(%{context: %{metric_source: expected}} = changeset) do
+    key = %{
+      device_id: Ash.Changeset.get_attribute(changeset, :device_id),
+      interface_uid: Ash.Changeset.get_attribute(changeset, :interface_uid)
+    }
+
+    current =
+      case load_interface(key, actor: SystemActor.system(:snmp_interface_config_sync)) do
+        {:ok, interface} -> if InterfaceMetrics.sysmon?(interface), do: :sysmon, else: :snmp
+        {:error, :interface_not_found} -> :snmp
+        {:error, _reason} -> :unknown
+      end
+
+    if current == expected do
+      changeset
+    else
+      Ash.Changeset.add_error(changeset,
+        field: :metrics_selected,
+        message: "the interface metric source changed"
+      )
+    end
+  end
+
+  defp check_metric_source(changeset), do: changeset
 
   defp skip_snmp_invalidation?(context) when is_map(context) do
     context[:skip_snmp_config_invalidation] == true or
@@ -45,7 +79,7 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
     opts = [actor: actor]
 
     with {:ok, interface} <- load_interface(settings, opts),
-         false <- InterfaceMetrics.sysmon?(interface),
+         false <- InterfaceMetrics.sysmon?(interface) or agent_selection?(settings),
          :ok <- sync_polling(settings, interface, opts) do
       if !skip_invalidation?, do: ConfigServer.invalidate(:snmp, {:device, settings.device_id})
     else
@@ -63,6 +97,11 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
       Logger.warning("SNMP interface config sync failed: #{inspect(error)}")
       :ok
   end
+
+  defp agent_selection?(%{metrics_selected: [_ | _] = names}),
+    do: Enum.all?(names, &InterfaceMetrics.agent_counter?/1)
+
+  defp agent_selection?(_settings), do: false
 
   defp sync_polling(settings, interface, opts) do
     if normalize_selected(settings.metrics_selected, settings.metrics_enabled) == [] do

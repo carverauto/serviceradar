@@ -3,7 +3,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
 
   alias ServiceRadar.AgentConfig.ConfigServer
   alias ServiceRadar.Analytics.StarRocks.MetricConsumers
-  alias ServiceRadar.Inventory.InterfaceMetrics
   alias ServiceRadar.Inventory.InterfaceSettings
   alias ServiceRadar.Repo
   alias ServiceRadarWebNGWeb.DeviceLive.QueryData
@@ -82,12 +81,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
           |> Enum.filter(& &1.favorited)
           |> MapSet.new(& &1.interface_uid)
 
-        metrics_enabled =
-          settings
-          |> Enum.filter(&metrics_enabled_setting?/1)
-          |> MapSet.new(& &1.interface_uid)
-
-        %{favorited: favorited, metrics_enabled: metrics_enabled, by_uid: by_uid}
+        %{favorited: favorited, by_uid: by_uid}
 
       {:error, _reason} ->
         empty_interface_settings()
@@ -95,7 +89,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
   end
 
   def empty_interface_settings do
-    %{favorited: MapSet.new(), metrics_enabled: MapSet.new(), by_uid: %{}}
+    %{favorited: MapSet.new(), by_uid: %{}}
   end
 
   def apply_interface_settings(interfaces, settings_by_uid) when is_list(interfaces) do
@@ -108,7 +102,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
 
         setting ->
           iface
-          |> Map.put("metrics_enabled", metrics_enabled_setting?(setting))
+          |> Map.put("metrics_enabled", metrics_enabled_setting?(setting, MetricsQuery.source(iface)))
           |> Map.put("metrics_selected", setting.metrics_selected || [])
           |> Map.put("favorited", setting.favorited)
           |> Map.put("metric_thresholds", setting.metric_thresholds || %{})
@@ -126,6 +120,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
   end
 
   def apply_interface_settings(interfaces, _settings_by_uid), do: interfaces
+
+  def metrics_enabled_uids(interfaces) do
+    for %{"interface_uid" => uid, "metrics_enabled" => true} <- interfaces, into: MapSet.new(), do: uid
+  end
 
   def load_interface_metrics(_srql_module, _device_uid, favorited, _metrics_enabled, _interfaces, _scope)
       when map_size(favorited) == 0 do
@@ -167,16 +165,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
   def upsert_interface_setting(_scope, _device_uid, nil, _attrs), do: {:error, :no_interface}
 
   def upsert_interface_setting(scope, device_uid, interface_uid, attrs, opts \\ []) do
-    ash_opts = [scope: scope]
-
-    ash_opts =
-      if Keyword.get(opts, :skip_snmp_config_invalidation, false) do
-        Keyword.put(ash_opts, :context, %{skip_snmp_config_invalidation: true})
-      else
-        ash_opts
-      end
-
-    InterfaceSettings.upsert(device_uid, interface_uid, attrs, ash_opts)
+    InterfaceSettings.upsert(device_uid, interface_uid, attrs, scope: scope, context: Map.new(opts))
   end
 
   def bulk_update_favorites(scope, device_uid, selected_uids, favorited, current_favorites) do
@@ -207,20 +196,19 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
     {success_count, new_favorites}
   end
 
-  def bulk_update_metrics(scope, device_uid, selected_uids, metrics_enabled) do
+  def bulk_update_metrics(scope, device_uid, selected_uids, metrics_enabled, interfaces) do
     rows = Enum.map(selected_uids, &{&1, metrics_enabled})
-    persist_metrics_rows(scope, device_uid, rows)
+    persist_metrics_rows(scope, device_uid, rows, metrics_row_writer(interfaces))
   end
 
   @doc """
   Persists every interface metric change, then invalidates SNMP config once.
 
-  `persist` is `fun(scope, device_uid, interface_uid, enabled?)` and defaults to
-  the interface-settings upsert. Bulk enable and bulk edit both go through here
+  `persist` is `fun(scope, device_uid, interface_uid, enabled?)`, normally
+  `metrics_row_writer/1`. Bulk enable and bulk edit both go through here
   so a 50-interface save does not rebuild agent config once per row.
   """
-  def persist_metrics_rows(scope, device_uid, rows, persist \\ &default_persist_metrics_row/4)
-      when is_function(persist, 4) do
+  def persist_metrics_rows(scope, device_uid, rows, persist) when is_function(persist, 4) do
     count =
       Enum.reduce(rows, 0, fn {interface_uid, enabled?}, acc ->
         case persist.(scope, device_uid, interface_uid, enabled?) do
@@ -236,26 +224,38 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
     count
   end
 
-  defp default_persist_metrics_row(scope, device_uid, interface_uid, enabled?) do
-    attrs = metrics_update_attrs(scope, device_uid, interface_uid, enabled?)
+  @doc "Saves a row under the metric source the caller was shown for that interface."
+  def metrics_row_writer(interfaces) do
+    sources = Map.new(interfaces, &{Map.get(&1, "interface_uid"), MetricsQuery.source(&1)})
 
-    upsert_interface_setting(scope, device_uid, interface_uid, attrs, skip_snmp_config_invalidation: true)
+    fn scope, device_uid, interface_uid, enabled? ->
+      source = Map.get(sources, interface_uid, :snmp)
+      attrs = metrics_update_attrs(scope, device_uid, interface_uid, enabled?, source)
+
+      upsert_interface_setting(scope, device_uid, interface_uid, attrs,
+        skip_snmp_config_invalidation: true,
+        metric_source: source
+      )
+    end
   end
 
-  def metrics_update_attrs(scope, device_uid, interface_uid, true) do
-    selected =
+  defp metrics_update_attrs(scope, device_uid, interface_uid, true, source) do
+    stored =
       case InterfaceSettings.get_by_interface(device_uid, interface_uid, scope: scope) do
-        {:ok, %{metrics_selected: selected}} when is_list(selected) and selected != [] ->
-          selected
+        {:ok, %{metrics_selected: names}} when is_list(names) -> names
+        _ -> []
+      end
 
-        _ ->
-          InterfaceMetrics.default_selected()
+    selected =
+      case MetricsQuery.selected_metrics(stored, source) do
+        [] -> MetricsQuery.default_metrics(source)
+        names -> names
       end
 
     %{metrics_enabled: true, metrics_selected: selected}
   end
 
-  def metrics_update_attrs(_scope, _device_uid, _interface_uid, _enabled) do
+  defp metrics_update_attrs(_scope, _device_uid, _interface_uid, _enabled, _source) do
     %{metrics_enabled: false, metrics_selected: []}
   end
 
@@ -342,9 +342,21 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
     label != "" and String.match?(label, ~r/^(?:port\s*)?\d+$/i)
   end
 
-  defp metrics_enabled_setting?(setting) do
+  defp metrics_enabled_setting?(setting, source) do
     setting.metrics_enabled == true and is_list(setting.metrics_selected) and
-      setting.metrics_selected != []
+      MetricsQuery.selected_metrics(setting.metrics_selected, source) != []
+  end
+
+  # A Sysmon port whose stored names are all unavailable stays empty. An SNMP
+  # favorite always has names to query, even before collection is enabled.
+  defp favorite_metrics([], source), do: MetricsQuery.default_metrics(source)
+  defp favorite_metrics(names, :sysmon), do: MetricsQuery.selected_metrics(names, :sysmon)
+
+  defp favorite_metrics(names, :snmp) do
+    case MetricsQuery.selected_metrics(names, :snmp) do
+      [] -> MetricsQuery.default_metrics(:snmp)
+      selected -> selected
+    end
   end
 
   defp build_favorited_interface_metrics(
@@ -369,18 +381,20 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
       |> Enum.map(fn iface ->
         if_speed_bps = Map.get(iface, "speed_bps") || Map.get(iface, "if_speed")
         if_speed_bytes_per_sec = if is_number(if_speed_bps), do: if_speed_bps / 8
-        selected = Map.get(iface, "metrics_selected") || []
+        source = MetricsQuery.source(iface)
+        if_index = Map.get(iface, "if_index")
 
         %{
-          source: MetricsQuery.source(iface),
+          source: source,
           hidden: Map.get(iface, "metrics_enabled") == false,
-          if_index: Map.get(iface, "if_index"),
+          enabled: favorited_interface?(enabled_favorited, Map.get(iface, "interface_uid"), if_index),
+          if_index: if_index,
           name:
             Map.get(iface, "if_name") || Map.get(iface, "if_descr") ||
-              "Interface #{Map.get(iface, "if_index")}",
+              "Interface #{if_index}",
           max_speed_bytes_per_sec: if_speed_bytes_per_sec,
           reference_lines: interface_reference_lines(iface, if_speed_bytes_per_sec),
-          metrics_selected: if(selected == [], do: InterfaceMetrics.default_selected(), else: selected)
+          metrics_selected: favorite_metrics(Map.get(iface, "metrics_selected") || [], source)
         }
       end)
 
@@ -398,6 +412,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
         Enum.reduce(favorited_interfaces, {[], []}, fn fav_iface, {panels_acc, errs} ->
           query_interface_metrics(srql_module, device_uid, fav_iface, scope, panels_acc, errs)
         end)
+
+      {sysmon_favorites, snmp_favorites} = Enum.split_with(favorited_interfaces, &(&1.source == :sysmon))
 
       cond do
         all_panels != [] ->
@@ -418,7 +434,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
             action: nil
           }
 
-        Enum.all?(favorited_interfaces, &(&1.source == :sysmon and &1.hidden)) ->
+        snmp_favorites == [] and Enum.all?(sysmon_favorites, & &1.hidden) ->
           %{
             has_favorited: true,
             panels: [],
@@ -428,7 +444,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
             message: "Sysmon charts are hidden. Select counters on a favorite interface to show its rates."
           }
 
-        Enum.any?(favorited_interfaces, &(&1.source == :sysmon and not &1.hidden)) ->
+        snmp_favorites == [] ->
           %{
             has_favorited: true,
             panels: [],
@@ -438,14 +454,14 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
             message: "No samples yet. Check that the agent is reporting Sysmon network counters for these interfaces."
           }
 
-        MapSet.size(enabled_favorited) == 0 ->
+        not Enum.any?(snmp_favorites, & &1.enabled) ->
           %{
             has_favorited: total_favorited > 0,
             panels: [],
             error: nil,
             favorited_count: total_favorited,
             action: :enable_favorited_metrics,
-            message: "Metrics collection is off for these favorites."
+            message: "SNMP collection is off for these favorites."
           }
 
         true ->
@@ -475,13 +491,13 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
   defp query_interface_metric_panels(srql_module, device_uid, fav_iface, scope, opts) do
     %{
       if_index: if_index,
-      source: source,
       name: iface_name,
       max_speed_bytes_per_sec: _max_speed,
       reference_lines: reference_lines,
       metrics_selected: metrics_selected
-    } = normalize_metric_interface(fav_iface)
+    } = iface = normalize_metric_interface(fav_iface)
 
+    source = Map.get(iface, :source, :snmp)
     query_opts = Keyword.take(opts, [:time_range, :bucket, :limit])
     query = MetricsQuery.build_counter_query(device_uid, if_index, metrics_selected, source, query_opts)
 
@@ -510,7 +526,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
   defp normalize_metric_interface(%{if_index: _if_index} = iface) do
     Map.merge(
       %{
-        source: :snmp,
         name: "Interface #{iface.if_index}",
         max_speed_bytes_per_sec: nil,
         reference_lines: [],
@@ -527,7 +542,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
 
     %{
       if_index: if_index,
-      source: MetricsQuery.source(iface),
       name: Map.get(iface, "if_name") || Map.get(iface, "if_descr") || "Interface #{if_index}",
       max_speed_bytes_per_sec: if_speed_bytes_per_sec,
       reference_lines: interface_reference_lines(iface, if_speed_bytes_per_sec),
@@ -538,7 +552,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
   defp normalize_metric_interface(if_index) when is_integer(if_index) do
     %{
       if_index: if_index,
-      source: :snmp,
       name: "Interface #{if_index}",
       max_speed_bytes_per_sec: nil,
       reference_lines: [],

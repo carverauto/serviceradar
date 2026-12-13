@@ -184,11 +184,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
 
   @impl true
   def handle_event("toggle_metric", %{"metric" => metric_name}, socket) do
-    device_uid = socket.assigns.device_uid
-    interface_uid = socket.assigns.interface_uid
-    scope = socket.assigns.current_scope
-    current_settings = socket.assigns.settings
-    selected_metrics = selected_metrics(current_settings, socket.assigns.metric_source)
+    selected_metrics = selected_metrics(socket.assigns.settings, socket.assigns.metric_source)
 
     if metric_name == "Unknown" or not Enum.any?(socket.assigns.available_metrics, &(metric_raw_name(&1) == metric_name)) do
       {:noreply, socket}
@@ -202,12 +198,12 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
 
       attrs = %{metrics_selected: Enum.sort(updated_metrics), metrics_enabled: updated_metrics != []}
 
-      case upsert_interface_setting(scope, device_uid, interface_uid, attrs) do
+      case upsert_chart_settings(socket, attrs) do
         {:ok, updated_settings} ->
           {:noreply, refresh_interface_metrics(socket, updated_settings)}
 
         {:error, _reason} ->
-          {:noreply, put_flash(socket, :error, "Failed to update metric selection")}
+          {:noreply, put_flash(socket, :error, "Failed to update metric selection. Reload the page and try again.")}
       end
     end
   end
@@ -279,9 +275,6 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
     do: {:noreply, socket}
 
   def handle_event("save_metric_settings", %{"metric" => params}, socket) do
-    device_uid = socket.assigns.device_uid
-    interface_uid = socket.assigns.interface_uid
-    scope = socket.assigns.current_scope
     metric_name = params["name"] || params["metric"]
 
     if is_nil(metric_name) or metric_name == "" do
@@ -289,48 +282,32 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
     else
       current_settings = socket.assigns.settings
       thresholds = settings_map_value(current_settings, :metric_thresholds)
-      selected_metrics = settings_list_value(current_settings, :metrics_selected)
+      selected_metrics = selected_metrics(current_settings, :snmp)
       updated_config = build_metric_config(params)
 
-      updated_thresholds = Map.put(thresholds, metric_name, updated_config)
+      attrs = %{metric_thresholds: Map.put(thresholds, metric_name, updated_config)}
 
-      selected_metrics =
+      attrs =
         if config_enabled?(updated_config) and metric_name not in selected_metrics do
-          Enum.sort([metric_name | selected_metrics])
+          Map.merge(attrs, %{
+            metrics_selected: Enum.sort([metric_name | selected_metrics]),
+            metrics_enabled: true
+          })
         else
-          selected_metrics
+          attrs
         end
 
-      attrs = %{
-        metric_thresholds: updated_thresholds,
-        metrics_selected: selected_metrics,
-        metrics_enabled: selected_metrics != []
-      }
-
-      case upsert_interface_setting(scope, device_uid, interface_uid, attrs) do
+      case upsert_chart_settings(socket, attrs) do
         {:ok, updated_settings} ->
-          srql_module =
-            Application.get_env(:serviceradar_web_ng, :srql_module, ServiceRadarWebNG.SRQL)
-
-          metrics =
-            load_interface_metrics(
-              srql_module,
-              device_uid,
-              socket.assigns.interface,
-              updated_settings,
-              scope
-            )
-
           {:noreply,
            socket
-           |> assign(:settings, updated_settings)
-           |> assign(:metrics, metrics)
+           |> refresh_interface_metrics(updated_settings)
            |> assign(:metric_modal_open, false)
            |> assign(:metric_modal_metric, nil)
            |> put_flash(:info, "Metric settings saved")}
 
         {:error, _reason} ->
-          {:noreply, put_flash(socket, :error, "Failed to save metric settings")}
+          {:noreply, put_flash(socket, :error, "Failed to save metric settings. Reload the page and try again.")}
       end
     end
   end
@@ -390,16 +367,12 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
   end
 
   def handle_event("delete_group", %{"group_id" => group_id}, socket) do
-    device_uid = socket.assigns.device_uid
-    interface_uid = socket.assigns.interface_uid
-    scope = socket.assigns.current_scope
-    current_settings = socket.assigns.settings
-    groups = settings_list_value(current_settings, :metric_groups)
+    groups = settings_list_value(socket.assigns.settings, :metric_groups)
 
     updated_groups = Enum.reject(groups, &(&1["id"] == group_id))
     attrs = %{metric_groups: updated_groups}
 
-    case upsert_interface_setting(scope, device_uid, interface_uid, attrs) do
+    case upsert_chart_settings(socket, attrs) do
       {:ok, updated_settings} ->
         {:noreply,
          socket
@@ -407,14 +380,11 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
          |> put_flash(:info, "Chart group deleted")}
 
       {:error, _reason} ->
-        {:noreply, put_flash(socket, :error, "Failed to delete chart group")}
+        {:noreply, put_flash(socket, :error, "Failed to delete chart group. Reload the page and try again.")}
     end
   end
 
   defp save_group_with_name(socket, params, group_name) do
-    device_uid = socket.assigns.device_uid
-    interface_uid = socket.assigns.interface_uid
-    scope = socket.assigns.current_scope
     current_settings = socket.assigns.settings
     groups = settings_list_value(current_settings, :metric_groups)
 
@@ -423,7 +393,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
     updated_groups = update_or_create_group(groups, group_id, group_name, metrics)
 
     with {:ok, attrs} <- group_settings(socket.assigns.metric_source, current_settings, updated_groups, metrics),
-         {:ok, updated_settings} <- upsert_interface_setting(scope, device_uid, interface_uid, attrs) do
+         {:ok, updated_settings} <- upsert_chart_settings(socket, attrs) do
       {:noreply,
        socket
        |> refresh_interface_metrics(updated_settings)
@@ -435,7 +405,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
         {:noreply, put_flash(socket, :error, "Choose at least one available counter.")}
 
       {:error, _reason} ->
-        {:noreply, put_flash(socket, :error, "Failed to save chart group")}
+        {:noreply, put_flash(socket, :error, "Failed to save chart group. Reload the page and try again.")}
     end
   end
 
@@ -867,7 +837,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
                     </div>
                   </div>
                   <%!-- Chart Groups Section --%>
-                  <% metric_groups = settings_list_value(@settings, :metric_groups) %>
+                  <% metric_groups = chart_groups(@settings, @metric_source) %>
                   <div
                     :if={@available_metrics != [] || metric_groups != []}
                     class="py-3 space-y-3 border-t border-sr-line"
@@ -1733,7 +1703,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
         %{panels: [], error: nil, message: "Select a Sysmon counter under Interface Charts to see its history."}
 
       not settings_value(settings, :metrics_enabled) or
-          settings_list_value(settings, :metrics_selected) == [] ->
+          selected_metrics(settings, source) == [] ->
         %{
           panels: [
             interface_metrics_empty_panel(
@@ -1770,7 +1740,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
     # SRQL agg:rate returns per-second rates; Timeseries uses rate_mode :rate
     # below only for units/labels, never for a second client-side delta.
     source = MetricsQuery.source(interface)
-    names = if source == :sysmon, do: selected_metrics(settings, source), else: metric_query_names(settings)
+    names = if source == :sysmon, do: selected_metrics(settings, source), else: metric_query_names(settings, source)
     query = MetricsQuery.build_counter_query(device_uid, if_index, names, source)
 
     # Get interface speed for proper graph scaling (bps -> bytes per second)
@@ -1778,7 +1748,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
     if_speed_bytes_per_sec = if is_number(if_speed_bps), do: if_speed_bps / 8
 
     # Get user-defined metric groups for composite charts
-    metric_groups = settings_list_value(settings, :metric_groups)
+    metric_groups = chart_groups(settings, source)
 
     reference_lines_by_metric =
       metric_threshold_reference_lines(settings, if_speed_bytes_per_sec)
@@ -1997,7 +1967,16 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
     settings |> settings_list_value(:metrics_selected) |> MetricsQuery.selected_metrics(source)
   end
 
-  defp metric_query_names(settings) do
+  defp chart_groups(settings, source) do
+    settings
+    |> settings_list_value(:metric_groups)
+    |> Enum.filter(fn group ->
+      metrics = group["metrics"] || []
+      metrics == [] or MetricsQuery.selected_metrics(metrics, source) != []
+    end)
+  end
+
+  defp metric_query_names(settings, source) do
     selected_metrics = settings_list_value(settings, :metrics_selected)
 
     grouped_metrics =
@@ -2008,7 +1987,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
         _ -> []
       end)
 
-    selected_metrics ++ grouped_metrics
+    MetricsQuery.selected_metrics(selected_metrics ++ grouped_metrics, source)
   end
 
   defp escape_value(value) when is_binary(value) do
@@ -2116,14 +2095,13 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
   defp upsert_interface_setting(_scope, _device_uid, nil, _attrs), do: {:error, :no_interface}
 
   defp upsert_interface_setting(scope, device_uid, interface_uid, attrs, opts \\ []) do
-    ash_opts =
-      if Keyword.get(opts, :skip_snmp_config_invalidation, false) do
-        [scope: scope, context: %{skip_snmp_config_invalidation: true}]
-      else
-        [scope: scope]
-      end
+    InterfaceSettings.upsert(device_uid, interface_uid, attrs, scope: scope, context: Map.new(opts))
+  end
 
-    InterfaceSettings.upsert(device_uid, interface_uid, attrs, ash_opts)
+  defp upsert_chart_settings(socket, attrs) do
+    %{current_scope: scope, device_uid: device_uid, interface_uid: interface_uid, metric_source: source} = socket.assigns
+
+    upsert_interface_setting(scope, device_uid, interface_uid, attrs, metric_source: source)
   end
 
   defp save_egress_settings(socket, scope, params) do

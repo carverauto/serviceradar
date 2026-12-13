@@ -19,6 +19,18 @@ defmodule ServiceRadar.Inventory.InterfaceMetrics do
 
   def sysmon?(_), do: false
 
+  @doc "Whether a selected name is an agent counter rather than an SNMP catalog metric."
+  @spec agent_counter?(String.t() | atom()) :: boolean()
+  def agent_counter?(name), do: name |> to_string() |> String.starts_with?("network.")
+
+  @doc "Whether the caller set the metric selection, as opposed to inheriting create defaults."
+  @spec selection_changed?(Ash.Changeset.t()) :: boolean()
+  def selection_changed?(changeset) do
+    Enum.any?([:metrics_enabled, :metrics_selected], fn key ->
+      Ash.Changeset.changing_attribute?(changeset, key) and key not in changeset.defaults
+    end)
+  end
+
   defp agent_port?(index, %{"source" => source}, metrics),
     do:
       is_integer(index) and index > 0 and source in ["sysmon", "host_inventory"] and

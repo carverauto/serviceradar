@@ -2,11 +2,14 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
   # Writes to shared tables; keep serial to avoid deadlocks in CNPG-backed tests.
   use ServiceRadarWebNGWeb.ConnCase, async: false
 
+  import Ecto.Query, only: [from: 2]
   import Phoenix.LiveViewTest
 
   alias ServiceRadar.Inventory.InterfaceSettings
   alias ServiceRadarWebNG.AshTestHelpers
   alias ServiceRadarWebNG.Repo
+  alias ServiceRadarWebNGWeb.DeviceLive.InterfaceData
+  alias ServiceRadarWebNGWeb.DeviceLive.InterfaceRuntime
 
   @moduletag :web_ng_shared_fixture_db
 
@@ -44,6 +47,29 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
     end)
 
     Application.put_env(:serviceradar_web_ng, :srql_module, InterfaceRates)
+  end
+
+  defp polling_target(id, host) do
+    %{rows: [[profile]]} =
+      Repo.query!(
+        """
+        WITH created AS (
+          INSERT INTO platform.snmp_profiles (name, is_default)
+          SELECT $1, true WHERE NOT EXISTS (SELECT 1 FROM platform.snmp_profiles WHERE is_default)
+          RETURNING id
+        )
+        SELECT id FROM created UNION ALL SELECT id FROM platform.snmp_profiles WHERE is_default
+        """,
+        [id]
+      )
+
+    %{rows: [[target]]} =
+      Repo.query!(
+        "INSERT INTO platform.snmp_targets (name, host, snmp_profile_id) VALUES ($1, $2, $3) RETURNING id",
+        [id, host, profile]
+      )
+
+    target
   end
 
   defp combined_rates(html) do
@@ -277,24 +303,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
       ])
 
       # An empty target would be pruned by syncing an empty SNMP selection.
-      %{rows: [[profile]]} =
-        Repo.query!(
-          """
-          WITH created AS (
-            INSERT INTO platform.snmp_profiles (name, is_default)
-            SELECT $1, true WHERE NOT EXISTS (SELECT 1 FROM platform.snmp_profiles WHERE is_default)
-            RETURNING id
-          )
-          SELECT id FROM created UNION ALL SELECT id FROM platform.snmp_profiles WHERE is_default
-          """,
-          [id]
-        )
-
-      %{rows: [[target]]} =
-        Repo.query!(
-          "INSERT INTO platform.snmp_targets (name, host, snmp_profile_id) VALUES ($1, $2, $3) RETURNING id",
-          [id, host, profile]
-        )
+      target = polling_target(id, host)
 
       for enabled <- [true, false] do
         assert {:ok, _} = InterfaceSettings.upsert(id, uid, %{metrics_enabled: enabled}, scope: scope)
@@ -302,6 +311,144 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
         assert %{rows: [[true]]} =
                  Repo.query!("SELECT EXISTS(SELECT 1 FROM platform.snmp_targets WHERE id = $1)", [target])
       end
+    end
+
+    test "agent chart choices never reach SNMP polling after a catalog is discovered", %{
+      conn: conn,
+      scope: scope,
+      device_uid: id
+    } do
+      use_interface_rates()
+      uid = "ifindex:52"
+      host = "#{id}.example.test"
+      path = ~p"/devices/#{id}/interfaces/#{uid}"
+
+      Repo.insert_all("discovered_interfaces", [
+        %{
+          timestamp: ~U[2100-02-01 00:00:00Z],
+          device_id: id,
+          interface_uid: uid,
+          if_index: 52,
+          if_name: "testport",
+          device_ip: host,
+          metadata: %{"source" => "sysmon"}
+        }
+      ])
+
+      target = polling_target(id, host)
+
+      Repo.query!(
+        "INSERT INTO platform.snmp_oid_configs (oid, name, snmp_target_id) VALUES ($1, $2, $3)",
+        ["1.3.6.1.2.1.2.2.1.14.52", "ifInErrors::#{uid}", target]
+      )
+
+      polled? = fn ->
+        %{rows: [[count]]} =
+          Repo.query!("SELECT count(*) FROM platform.snmp_oid_configs WHERE snmp_target_id = $1", [target])
+
+        count == 1
+      end
+
+      group = %{"id" => "host-group", "name" => "Host packet group", "metrics" => ["network.packets_recv"]}
+
+      {:ok, _} =
+        InterfaceSettings.upsert(
+          id,
+          uid,
+          %{metrics_enabled: true, metrics_selected: ["network.packets_recv"], metric_groups: [group]},
+          scope: scope
+        )
+
+      {:ok, stale, html} = live(conn, path)
+      assert html =~ "Host packet group"
+
+      Repo.update_all(
+        from(i in "discovered_interfaces", where: i.device_id == ^id and i.interface_uid == ^uid),
+        set: [available_metrics: [%{"name" => "ifInErrors", "oid" => "1.3.6.1.2.1.2.2.1.14", "data_type" => "counter"}]]
+      )
+
+      for selector <- [
+            "[phx-click=toggle_metric][phx-value-metric='network.packets_recv']",
+            "[phx-click=toggle_metric][phx-value-metric='network.packets_sent']",
+            "[phx-click=delete_group]"
+          ] do
+        assert stale |> element(selector) |> render_click() =~ "Reload the page"
+      end
+
+      stale_row = %{"interface_uid" => uid, "if_index" => 52, "metadata" => %{"source" => "sysmon"}}
+      assert InterfaceData.bulk_update_metrics(scope, id, [uid], false, [stale_row]) == 0
+
+      {:ok, saved} = InterfaceSettings.get_by_interface(id, uid, scope: scope)
+      assert saved.metrics_selected == ["network.packets_recv"]
+      assert [%{"id" => "host-group"}] = saved.metric_groups
+      assert polled?.()
+
+      {:ok, view, html} = live(conn, path)
+      assert html =~ "Select at least one metric to enable collection."
+      refute html =~ "Host packet group"
+      refute html =~ "network.packets_recv"
+
+      view |> element("[phx-click=toggle_favorite]") |> render_click()
+      view |> element("[phx-click=open_group_modal]") |> render_click()
+
+      view
+      |> element("#chart-group-form")
+      |> render_submit(%{"group" => %{"id" => "", "name" => "Port errors", "metrics" => %{"ifInErrors" => "true"}}})
+
+      assert render(view) =~ "Port errors"
+      assert polled?.()
+
+      view |> element("button[phx-click=toggle_metric][phx-value-metric=ifInErrors]") |> render_click()
+      {:ok, saved} = InterfaceSettings.get_by_interface(id, uid, scope: scope)
+      assert saved.favorited
+      assert saved.metrics_selected == ["ifInErrors"]
+      assert polled?.()
+    end
+
+    test "enabling SNMP favorites leaves a hidden Sysmon favorite hidden", %{
+      scope: scope,
+      device_uid: id,
+      interface_uid: snmp_uid
+    } do
+      host_uid = "ifindex:53"
+
+      Repo.insert_all("discovered_interfaces", [
+        %{
+          timestamp: ~U[2100-02-01 00:00:00Z],
+          device_id: id,
+          interface_uid: host_uid,
+          if_index: 53,
+          if_name: "testport",
+          metadata: %{"source" => "sysmon"}
+        }
+      ])
+
+      for uid <- [host_uid, snmp_uid] do
+        {:ok, _} = InterfaceSettings.upsert(id, uid, %{favorited: true, metrics_enabled: false}, scope: scope)
+      end
+
+      socket = %Phoenix.LiveView.Socket{
+        assigns: %{
+          __changed__: %{},
+          flash: %{},
+          current_scope: scope,
+          device_uid: id,
+          favorited_interfaces: MapSet.new([host_uid, snmp_uid]),
+          network_interfaces: [
+            %{"interface_uid" => host_uid, "if_index" => 53, "metadata" => %{"source" => "sysmon"}},
+            %{"interface_uid" => snmp_uid, "if_index" => 1, "available_metrics" => [%{"name" => "ifInOctets"}]}
+          ]
+        }
+      }
+
+      socket = InterfaceRuntime.enable_favorited_metrics(socket, InterfaceRates)
+      assert socket.assigns.metrics_enabled_interfaces == MapSet.new([snmp_uid])
+
+      assert {:ok, %{metrics_enabled: false, metrics_selected: []}} =
+               InterfaceSettings.get_by_interface(id, host_uid, scope: scope)
+
+      assert {:ok, %{metrics_enabled: true, metrics_selected: ["ifInOctets", "ifOutOctets"]}} =
+               InterfaceSettings.get_by_interface(id, snmp_uid, scope: scope)
     end
 
     test "allows saving manual Internet egress designation and enforces viewer RBAC", %{

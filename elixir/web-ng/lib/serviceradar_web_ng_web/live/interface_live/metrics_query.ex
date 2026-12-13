@@ -41,14 +41,14 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.MetricsQuery do
     |> Enum.uniq()
   end
 
-  def selected_metrics(names, :snmp), do: names
+  def selected_metrics(names, :snmp), do: Enum.reject(names, &InterfaceMetrics.agent_counter?/1)
+
+  def default_metrics(source), do: selected_metrics(InterfaceMetrics.default_selected(), source)
 
   def build_counter_query(device_uid, if_index, metric_names, source, opts \\ [])
 
   def build_counter_query(device_uid, if_index, metric_names, :sysmon, opts) do
-    names = if metric_names == [], do: InterfaceMetrics.default_selected(), else: metric_names
-
-    case selected_metrics(names, :sysmon) do
+    case selected_metrics(metric_names, :sysmon) do
       [] ->
         nil
 

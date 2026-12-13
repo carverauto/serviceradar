@@ -23,9 +23,8 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.MetricsQueryTest do
     refute query =~ "Ucast"
   end
 
-  test "a host defaults to bytes, but a binding to unavailable fields never requests every counter" do
-    defaults = MetricsQuery.build_counter_query("node-d", 41, [], :sysmon)
-    assert defaults =~ ~s(metric_name:["network.bytes_recv","network.bytes_sent"])
+  test "an empty or unavailable host selection never requests a counter" do
+    assert is_nil(MetricsQuery.build_counter_query("node-d", 41, [], :sysmon))
     assert is_nil(MetricsQuery.build_counter_query("node-d", 41, ["ifInUcastPkts"], :sysmon))
   end
 
