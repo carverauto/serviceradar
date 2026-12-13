@@ -34,7 +34,13 @@ const testResourceDropIn = "50-serviceradar-resources.conf"
 func TestTimerResourceLimitsApplyToTheServiceItStarts(t *testing.T) {
 	const timer, service = "serviceradar-ref.timer", "serviceradar-ref-run.service"
 	fixture := newDeviceInstallFixture(t)
-	fixture.resources = agentaddon.Resources{CPUMaxPercent: 50, MemoryMaxBytes: 268435456}
+	fixture.resources = agentaddon.Resources{
+		CPUMaxPercent:   50,
+		MemoryMaxBytes:  268435456,
+		MemoryHighBytes: 201326592,
+		TasksMax:        32,
+		Slice:           "serviceradar-addons.slice",
+	}
 	timerDropIns := filepath.Join(fixture.unitDir, timer+".d")
 	if err := os.MkdirAll(timerDropIns, 0o755); err != nil {
 		t.Fatal(err)
@@ -51,7 +57,13 @@ func TestTimerResourceLimitsApplyToTheServiceItStarts(t *testing.T) {
 		t.Fatalf("install: %v", err)
 	}
 
-	want := map[string][]string{"CPUQuota": {"50%"}, "MemoryMax": {"268435456"}}
+	want := map[string][]string{
+		"CPUQuota":   {"50%"},
+		"MemoryMax":  {"268435456"},
+		"MemoryHigh": {"201326592"},
+		"TasksMax":   {"32"},
+		"Slice":      {"serviceradar-addons.slice"},
+	}
 	if got := fixture.dropInDirectives(t, service, testResourceDropIn); !reflect.DeepEqual(got, want) {
 		t.Fatalf("service limits = %v, want %v", got, want)
 	}
