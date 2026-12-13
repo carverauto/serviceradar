@@ -90,17 +90,8 @@ defmodule ServiceRadar.SweepJobs.LeaseSchedule do
   defp ceil_second(%DateTime{microsecond: {0, _}} = from), do: DateTime.to_unix(from)
   defp ceil_second(%DateTime{} = from), do: DateTime.to_unix(from) + 1
 
+  # Go's time.ParseDuration syntax (`90s`, `1h30m`, `1.5h`) plus `d` for days.
   defp parse_interval(text) do
-    case interval_seconds(text) do
-      {:ok, seconds} when seconds < @min_interval_seconds -> {:error, :interval_too_short}
-      {:ok, seconds} -> {:ok, {:interval, seconds}}
-      error -> error
-    end
-  end
-
-  @doc "Parse a whole-second Go duration (plus days) without imposing the sweep minimum."
-  @spec interval_seconds(String.t()) :: {:ok, non_neg_integer()} | {:error, :invalid_interval}
-  def interval_seconds(text) do
     trimmed = String.trim(text)
     token = ~r/(\d+(?:\.\d+)?)(ns|us|µs|ms|s|m|h|d)/u
     tokens = Regex.scan(token, trimmed)
@@ -110,7 +101,11 @@ defmodule ServiceRadar.SweepJobs.LeaseSchedule do
     else
       case total_nanoseconds(tokens) do
         {:ok, total_ns} when rem(total_ns, @ns_per_second) == 0 ->
-          {:ok, div(total_ns, @ns_per_second)}
+          seconds = div(total_ns, @ns_per_second)
+
+          if seconds < @min_interval_seconds,
+            do: {:error, :interval_too_short},
+            else: {:ok, {:interval, seconds}}
 
         {:ok, _total_ns} ->
           {:error, :invalid_interval}

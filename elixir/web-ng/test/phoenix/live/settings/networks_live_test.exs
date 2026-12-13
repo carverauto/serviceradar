@@ -1270,6 +1270,24 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLiveTest do
   end
 
   @tag :mapper_seeds
+  test "a query job too large for its collector is refused in preview and on save", %{conn: conn, scope: scope} do
+    {:ok, job} = Ash.create(MapperJob, %{name: "Example size #{Ash.UUID.generate()}"}, action: :create, scope: scope)
+    {:ok, edit, _} = live(conn, ~p"/settings/networks/discovery/#{job.id}/edit")
+    query = ~s(in:devices hostname:"unused-#{job.id}.example.org")
+    seeds = for a <- 0..19, b <- 0..249, do: "198.18.#{a}.#{b}"
+    input = %{"mapper_job" => %{"seed_query" => query}, "seeds" => Enum.join(seeds, "\n")}
+
+    edit |> form("#mapper-job-form", input) |> render_change()
+    edit |> element("#preview-mapper-seeds") |> render_click()
+    render_async(edit, 15_000)
+    assert has_element?(edit, "#mapper-seed-preview [role=alert]", "size limit")
+    edit |> form("#mapper-job-form", input) |> render_submit()
+    assert render(edit) =~ "size limit"
+    unchanged = Ash.get!(MapperJob, job.id, scope: scope, load: [:seeds])
+    assert {unchanged.options, unchanged.seeds} == {job.options, []}
+  end
+
+  @tag :mapper_seeds
   test "the editor keeps the submitted seed order across reorder, insert and removal", %{conn: conn, scope: scope} do
     {:ok, job} = Ash.create(MapperJob, %{name: "Example order #{Ash.UUID.generate()}"}, action: :create, scope: scope)
     stored = fn -> Ash.get!(MapperJob, job.id, scope: scope, load: [:seeds]) end

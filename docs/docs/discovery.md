@@ -68,6 +68,7 @@ Core evaluates the query again at each scheduled run and when you choose
 **Run now**. A successful query with no eligible matches runs only the
 manual seeds. With no seeds, the run is skipped. If a page fails or the
 combined seed list exceeds the command size limit, the whole run stops.
+The encoded list of a query job, including its name, must fit in 64 KiB.
 Check the job error, narrow the query or split the job. The next scheduled
 run tries again.
 

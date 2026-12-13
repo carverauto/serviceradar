@@ -12,6 +12,7 @@
 - [x] 2.6 Bind the configuration push and the command to one control session, compile in a stable order and keep undispatched runs out of the last run time.
 - [x] 2.7 Pair each run command with its mapper configuration hash, serialize dispatch per collector and recheck every execution setting.
 - [x] 2.8 Invalidate credentials for equivalent alias spellings and query jobs, and check ownership once per selection.
+- [x] 2.9 Bound query runs by the collector's encoded result and recheck the job immediately before its configuration is delivered.
 
 ## 3. Settings
 - [x] 3.1 Add the query field beside manual targets, a bounded non-mutating preview, actionable errors and a seed source summary.
@@ -19,6 +20,7 @@
 - [x] 3.3 Reconcile manual seeds without replacing unchanged rows, and refuse to clear the query of an enabled job without usable seeds.
 - [x] 3.4 Check the manual list and interval when a paused job is enabled without a query, and show safe messages for failed saves.
 - [x] 3.5 Preserve the submitted manual order across reorder, insert and removal.
+- [x] 3.6 Validate timeout, concurrency, retries and local intervals by the collector's rules.
 
 ## 4. Acceptance
 - [x] 4.1 Document the selector, collector and recursion behavior with synthetic examples.

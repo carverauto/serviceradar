@@ -17,7 +17,13 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.EventHandlers.Mapper 
 
     if can_manage_networks?(scope) and socket.assigns.show_mapper_form in [:new_mapper_job, :edit_mapper_job] do
       fields = socket.assigns.mapper_form.source
-      query = fields["seed_query"]
+
+      job = %{
+        id: socket.assigns.mapper_job && socket.assigns.mapper_job.id,
+        name: fields["name"],
+        options: %{"seed_query" => fields["seed_query"]}
+      }
+
       partition = String.trim(fields["partition"] || "")
       seeds = socket.assigns.mapper_seeds_text
       actor = Keyword.fetch!(Ash.Scope.to_opts(scope), :actor)
@@ -28,7 +34,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.EventHandlers.Mapper 
        |> clear_preview()
        |> assign(:mapper_seed_preview, {:loading, ref})
        |> start_async({:mapper_seed_preview, ref}, fn ->
-         preview(query, seeds, partition, actor)
+         preview(job, seeds, partition, actor)
        end)}
     else
       {:noreply, put_flash(socket, :error, "You are not authorized to preview discovery targets")}
@@ -92,13 +98,15 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.EventHandlers.Mapper 
      |> assign(:mapper_mikrotik, mikrotik)}
   end
 
-  defp preview(_query, _seeds, "", _actor), do: {:error, "Enter a partition to preview targets."}
+  defp preview(_job, _seeds, "", _actor), do: {:error, "Enter a partition to preview targets."}
 
-  defp preview(query, seeds, partition, actor) do
+  defp preview(job, seeds, partition, actor) do
     # Count repeats in the preview even though storage accepts each literal once.
     manual = String.split(seeds, ~r/[\n,]+/, trim: true)
 
-    with {:ok, result} <- MapperTargets.resolve(query, manual, partition, actor: actor) do
+    with {:ok, result} <-
+           MapperTargets.resolve(MapperTargets.query(job), manual, partition, actor: actor),
+         :ok <- MapperTargets.check_run_size(job, result.seeds) do
       {:ok,
        result
        |> Map.drop([:seeds, :devices])

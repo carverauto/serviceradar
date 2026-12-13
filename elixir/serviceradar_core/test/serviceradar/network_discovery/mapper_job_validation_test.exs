@@ -253,6 +253,117 @@ defmodule ServiceRadar.NetworkDiscovery.MapperJobValidationTest do
     assert {:ok, _} = update.(running, %{description: "Example note"})
   end
 
+  @tag :integration
+  @tag :mapper_seeds
+  test "a local timer accepts the collector's durations while a query needs whole seconds" do
+    actor = SystemActor.system(:test)
+    attrs = %{name: "Timer #{Ash.UUID.generate()}", interval: "1500ms"}
+    job = Ash.create!(MapperJob, attrs, action: :create, actor: actor)
+
+    Ash.create!(MapperSeed, %{mapper_job_id: job.id, seed: "192.0.2.65"},
+      action: :create,
+      actor: actor
+    )
+
+    update = fn job, changes -> Ash.update(job, changes, action: :update, actor: actor) end
+
+    for interval <- ["1500ms", ".5s", "1h0.5s", "+90s", "2\u03BCs"] do
+      {:ok, paused} = update.(job, %{enabled: false, interval: interval})
+      assert {:ok, %{enabled: true, interval: ^interval}} = update.(paused, %{enabled: true})
+    end
+
+    {:ok, paused} = update.(job, %{enabled: false})
+
+    for interval <- ["0", "-15m", "15", "1d", "1h 30m", "2562048h"] do
+      assert {:error, %Invalid{errors: errors}} =
+               update.(paused, %{enabled: true, interval: interval})
+
+      assert Enum.map(errors, & &1.field) == [:interval]
+    end
+
+    query = %{options: %{"seed_query" => "in:devices"}}
+    assert {:error, %Invalid{errors: errors}} = update.(job, query)
+    assert Enum.map(errors, & &1.field) == [:interval]
+    assert {:ok, _} = update.(job, Map.put(query, :interval, "90s"))
+  end
+
+  @tag :integration
+  @tag :mapper_seeds
+  test "query jobs and restored local jobs reject settings the collector refuses" do
+    actor = SystemActor.system(:test)
+
+    create = fn attrs ->
+      Ash.create(MapperJob, Map.put(attrs, :name, "Settings #{Ash.UUID.generate()}"),
+        action: :create,
+        actor: actor
+      )
+    end
+
+    update = fn job, changes -> Ash.update(job, changes, action: :update, actor: actor) end
+    query = %{options: %{"seed_query" => "in:devices"}}
+    {:ok, dynamic} = create.(query)
+    {:ok, paused} = create.(%{enabled: false})
+
+    for job <- [dynamic, paused] do
+      Ash.create!(MapperSeed, %{mapper_job_id: job.id, seed: "192.0.2.66"},
+        action: :create,
+        actor: actor
+      )
+    end
+
+    for {field, value} <- [timeout: "45seconds", concurrency: -1, retries: -2] do
+      invalid = %{field => value}
+
+      for result <- [
+            create.(Map.merge(query, invalid)),
+            update.(dynamic, invalid),
+            update.(dynamic, Map.put(invalid, :options, %{})),
+            update.(paused, Map.put(invalid, :enabled, true))
+          ] do
+        assert {:error, %Invalid{errors: errors}} = result
+        assert Enum.map(errors, & &1.field) == [field]
+      end
+    end
+
+    accepted = %{timeout: "1m0.5s", concurrency: 0, retries: 0}
+    assert {:ok, _} = update.(dynamic, accepted)
+    assert {:ok, _} = update.(paused, Map.put(accepted, :enabled, true))
+  end
+
+  @tag :mapper_seeds
+  test "a query run is bounded by the collector's encoded result at exactly 64 KiB" do
+    id = "00000000-0000-4000-8000-000000000001"
+    query = %{"seed_query" => "in:devices"}
+
+    frame = fn name ->
+      ~s({"discovery_id":"#{id}","job_id":"#{id}","job_name":"#{name}","seeds":["192.0.2.0/24",""]})
+    end
+
+    fits = fn name, encoded_name, extra ->
+      padding = String.duplicate("a", 65_536 - byte_size(frame.(encoded_name)) + extra)
+      job = %{id: id, name: name, options: query}
+      MapperTargets.check_run_size(job, ["192.0.2.0/24", padding])
+    end
+
+    for {name, encoded} <- [
+          {"Example", "Example"},
+          {"A & B <c>", ~S(A \u0026 B \u003cc\u003e)},
+          {~s(say "x"), ~S(say \"x\")},
+          {"caf\u00E9", "caf\u00E9"}
+        ] do
+      assert fits.(name, encoded, 0) == :ok
+      assert {:error, message} = fits.(name, encoded, 1)
+      assert message =~ "size limit"
+    end
+
+    addresses = for a <- 0..19, b <- 0..249, do: "198.18.#{a}.#{b}"
+
+    assert {:error, _} =
+             MapperTargets.check_run_size(%{id: nil, name: "x", options: query}, addresses)
+
+    assert :ok = MapperTargets.check_run_size(%{id: nil, name: "x", options: %{}}, addresses)
+  end
+
   @tag :mapper_seeds
   test "manual preview keeps CIDRs and names separate and collapses equivalent IPv6 and mapped IPv4 literals" do
     manual = [

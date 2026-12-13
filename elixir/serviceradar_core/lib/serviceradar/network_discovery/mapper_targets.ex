@@ -5,17 +5,18 @@ defmodule ServiceRadar.NetworkDiscovery.MapperTargets do
   a seed, regardless of the address reported by the agent or the query.
   """
 
+  alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Ash.Page
   alias ServiceRadar.Identity.AliasPolicy
   alias ServiceRadar.Identity.DeviceLookup
   alias ServiceRadar.Infrastructure.Agent
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.DeviceHostnameRdns
+  alias ServiceRadar.NetworkDiscovery.MapperJob
   alias ServiceRadar.Plugins.SRQLInputResolver
   alias ServiceRadar.SRQLAst
   alias ServiceRadar.SRQLQuery
   alias ServiceRadar.SRQLTargetQuery
-  alias ServiceRadar.SweepJobs.LeaseSchedule
   alias ServiceRadarSRQL.Native
 
   require Ash.Query
@@ -35,7 +36,19 @@ defmodule ServiceRadar.NetworkDiscovery.MapperTargets do
     :snmp_credential_secret_id
   ]
   @max_seed_bytes 1_000_000
-  @max_go_duration_seconds 9_223_372_036
+  # The gateway turns a larger command result into a failure.
+  @max_result_bytes 64 * 1024
+  @max_go_duration 9_223_372_036_854_775_807
+  @go_units %{
+    "ns" => 1,
+    "us" => 1_000,
+    "\u00B5s" => 1_000,
+    "\u03BCs" => 1_000,
+    "ms" => 1_000_000,
+    "s" => 1_000_000_000,
+    "m" => 60_000_000_000,
+    "h" => 3_600_000_000_000
+  }
   @too_large "The seed list exceeds the command size limit. Narrow the SRQL filters or split this job."
   @query_error "Could not read the complete SRQL selection. Check the query and retry."
   @lookup_error "Could not verify all selected devices. Check inventory access and retry."
@@ -60,6 +73,45 @@ defmodule ServiceRadar.NetworkDiscovery.MapperTargets do
   @doc "Verify that a selection still belongs to the job being compiled for a collector."
   def current?(job, selection) do
     job.enabled and dynamic?(job) and snapshot(job) == selection.job
+  end
+
+  @doc "Read the selected job again and verify that the selection still belongs to it."
+  def recheck(%{job: %{id: id}} = selection) do
+    actor = SystemActor.system(:mapper_selection_recheck)
+
+    case Ash.get(MapperJob, id, actor: actor, load: [:seeds], not_found_error?: false) do
+      {:ok, nil} ->
+        {:error, :mapper_job_changed}
+
+      {:ok, job} ->
+        if current?(job, selection), do: :ok, else: {:error, :mapper_job_changed}
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  @doc """
+  Check that the collector can report a query-driven run. It returns the seeds
+  with the job and discovery identifiers in one result.
+  """
+  def check_run_size(job, seeds) do
+    result = %{
+      discovery_id: Ash.UUID.generate(),
+      job_id: job.id || Ash.UUID.generate(),
+      job_name: job.name || "",
+      seeds: seeds
+    }
+
+    if dynamic?(job) and collector_json_size(result) > @max_result_bytes,
+      do: {:error, @too_large},
+      else: :ok
+  end
+
+  # Go escapes these characters in JSON strings and Jason does not.
+  defp collector_json_size(value) do
+    json = Jason.encode!(value)
+    byte_size(Regex.replace(~r/[<>&\x{2028}\x{2029}]/u, json, fn _ -> "\\u0000" end))
   end
 
   defp snapshot(job) do
@@ -116,18 +168,40 @@ defmodule ServiceRadar.NetworkDiscovery.MapperTargets do
     bits =~ ~r/\A\d{1,3}\z/ and String.to_integer(bits) <= max
   end
 
-  @doc "Parse an interval accepted by both core and the collector. Go has no day unit."
-  def interval_seconds(text) when is_binary(text) do
-    with false <- String.contains?(text, "d"),
-         {:ok, seconds} when seconds in 1..@max_go_duration_seconds <-
-           LeaseSchedule.interval_seconds(text) do
-      {:ok, seconds}
-    else
+  @doc "Parse an interval that core can schedule, a positive number of whole seconds."
+  def interval_seconds(text) do
+    case duration_ns(text) do
+      {:ok, ns} when ns > 0 and rem(ns, 1_000_000_000) == 0 -> {:ok, div(ns, 1_000_000_000)}
       _ -> :error
     end
   end
 
-  def interval_seconds(_), do: :error
+  @doc "Parse a duration as the collector does, with Go's `time.ParseDuration` syntax."
+  def duration_ns("-" <> text), do: with({:ok, ns} <- unsigned_ns(text), do: {:ok, -ns})
+  def duration_ns("+" <> text), do: unsigned_ns(text)
+  def duration_ns(text) when is_binary(text), do: unsigned_ns(text)
+  def duration_ns(_), do: :error
+
+  defp unsigned_ns("0"), do: {:ok, 0}
+
+  defp unsigned_ns(text) do
+    token = ~r/\G(?=\.?[0-9])([0-9]*)(?:\.([0-9]*))?(ns|us|\x{B5}s|\x{3BC}s|ms|s|m|h)/u
+    tokens = Regex.scan(token, text)
+    total = tokens |> Enum.map(&token_ns/1) |> Enum.sum()
+
+    if tokens != [] and Enum.map_join(tokens, &hd/1) == text and total <= @max_go_duration,
+      do: {:ok, total},
+      else: :error
+  end
+
+  defp token_ns([_, whole, fraction, unit]) do
+    unit_ns = @go_units[unit]
+    scale = Integer.pow(10, byte_size(fraction))
+    digits(whole) * unit_ns + div(digits(fraction) * unit_ns, scale)
+  end
+
+  defp digits(""), do: 0
+  defp digits(text), do: String.to_integer(text)
 
   def put_query(options, text) do
     stripped = Map.drop(options || %{}, ["seed_query", :seed_query])
@@ -185,7 +259,8 @@ defmodule ServiceRadar.NetworkDiscovery.MapperTargets do
   def for_job(job, opts) do
     case Ash.load(job, :seeds, actor: Keyword.fetch!(opts, :actor), reuse_values?: false) do
       {:ok, loaded} ->
-        with {:ok, result} <- resolve(query(job), manual_seeds(loaded), job.partition, opts) do
+        with {:ok, result} <- resolve(query(job), manual_seeds(loaded), job.partition, opts),
+             :ok <- check_run_size(job, result.seeds) do
           {:ok, Map.put(result, :job, snapshot(loaded))}
         end
 

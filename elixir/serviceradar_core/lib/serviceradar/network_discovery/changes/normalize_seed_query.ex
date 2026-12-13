@@ -16,7 +16,8 @@ defmodule ServiceRadar.NetworkDiscovery.Changes.NormalizeSeedQuery do
       {:ok, %{"seed_query" => _} = normalized} ->
         changeset
         |> Ash.Changeset.change_attribute(:options, normalized)
-        |> check_interval(interval)
+        |> check_core_interval(interval)
+        |> check_execution()
 
       {:ok, normalized} ->
         changeset
@@ -29,11 +30,12 @@ defmodule ServiceRadar.NetworkDiscovery.Changes.NormalizeSeedQuery do
   end
 
   # The collector rejects its whole configuration when an enabled job has no
-  # seeds or a bad interval. Check a job when its local timer takes over.
+  # seeds or a bad setting. Check a job when its local timer takes over.
   defp check_local_schedule(changeset, interval) do
     if starts_local_schedule?(changeset) do
       changeset
-      |> check_interval(interval)
+      |> check_local_interval(interval)
+      |> check_execution()
       |> Ash.Changeset.before_action(&require_manual_seed/1)
     else
       changeset
@@ -66,17 +68,51 @@ defmodule ServiceRadar.NetworkDiscovery.Changes.NormalizeSeedQuery do
     end
   end
 
-  defp check_interval(changeset, interval) do
+  defp check_core_interval(changeset, interval) do
     case MapperTargets.interval_seconds(interval) do
       {:ok, _} ->
         changeset
 
       :error ->
-        Ash.Changeset.add_error(changeset,
-          field: :interval,
-          message:
-            "Use a positive whole-second interval in hours, minutes or seconds, such as 15m or 24h."
+        reject(
+          changeset,
+          :interval,
+          "Use a positive whole-second interval in hours, minutes or seconds, such as 15m or 24h."
         )
     end
+  end
+
+  defp check_local_interval(changeset, interval) do
+    case MapperTargets.duration_ns(interval) do
+      {:ok, ns} when ns > 0 -> changeset
+      _ -> reject(changeset, :interval, "Use a positive interval such as 15m, 24h or 1500ms.")
+    end
+  end
+
+  defp check_execution(changeset) do
+    changeset
+    |> check_timeout(Ash.Changeset.get_attribute(changeset, :timeout))
+    |> check_count(:concurrency, "Concurrency cannot be negative.")
+    |> check_count(:retries, "Retries cannot be negative.")
+  end
+
+  defp check_timeout(changeset, ""), do: changeset
+
+  defp check_timeout(changeset, timeout) do
+    case MapperTargets.duration_ns(timeout) do
+      {:ok, _} -> changeset
+      :error -> reject(changeset, :timeout, "Use a timeout such as 45s or 1m30s.")
+    end
+  end
+
+  defp check_count(changeset, field, message) do
+    case Ash.Changeset.get_attribute(changeset, field) do
+      count when is_integer(count) and count < 0 -> reject(changeset, field, message)
+      _ -> changeset
+    end
+  end
+
+  defp reject(changeset, field, message) do
+    Ash.Changeset.add_error(changeset, field: field, message: message)
   end
 end

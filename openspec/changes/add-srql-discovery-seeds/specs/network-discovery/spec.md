@@ -19,8 +19,14 @@ The system SHALL let an authorized operator save manual seeds, one SRQL target q
 - **THEN** the write is rejected and the saved job and seed rows stay unchanged
 
 #### Scenario: Enable a paused job without a query
-- **WHEN** an operator enables a disabled job that has no query and no manual IP address or network, or has an interval the collector cannot parse
+- **WHEN** an operator enables a disabled job that has no query and no manual IP address or network, or has an interval, timeout, concurrency or retry count the collector rejects
 - **THEN** the write is rejected with an explanation and the job stays disabled
+
+#### Scenario: Interval precision
+- **GIVEN** a manual job with a positive interval that is not a whole number of seconds
+- **WHEN** an operator pauses and enables it again
+- **THEN** the job returns to its local timer
+- **AND** adding a query requires a whole-second interval
 
 #### Scenario: Unchanged manual entries
 - **WHEN** an operator without permission to delete seeds edits the query and keeps the manual list
@@ -68,6 +74,11 @@ The system SHALL use the same scoped resolver for preview, scheduled runs and Ru
 - **OR** the job, its manual seeds or an execution setting change during resolution
 - **THEN** the run reports an actionable failure without dispatching stale, partial or default targets
 - **AND** later runs and other jobs remain eligible to execute
+
+#### Scenario: Selection too large to report
+- **WHEN** the collector's result for a query job would exceed 64 KiB
+- **THEN** preview, save and both run paths explain the limit
+- **AND** no command is sent and no seed is dropped
 
 ### Requirement: Query-driven discovery scope
 The system SHALL apply the existing mapper assignment, credentials, discovery type, controller and recursive discovery settings to query-driven runs.

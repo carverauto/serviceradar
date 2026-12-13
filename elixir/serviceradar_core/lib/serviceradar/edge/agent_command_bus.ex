@@ -7,6 +7,7 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
 
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.AgentCommands.PubSub, as: AgentCommandPubSub
+  alias ServiceRadar.AgentConfig.ConfigCache
   alias ServiceRadar.Automation.LaunchEnvelopes.CommandPayload
   alias ServiceRadar.Camera.RelaySourceResolver
   alias ServiceRadar.ControlRepo
@@ -19,6 +20,7 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
   alias ServiceRadar.Identity.RBAC
   alias ServiceRadar.Infrastructure.Agent, as: AgentRecord
   alias ServiceRadar.Monitoring.NetperfResponder
+  alias ServiceRadar.NetworkDiscovery.MapperTargets
   alias ServiceRadar.ProcessRegistry
   alias ServiceRadar.Repo
   alias ServiceRadar.Security.RateLimiter
@@ -1233,7 +1235,8 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
   def push_config(_partition_id, _agent_id), do: {:error, :invalid_edge_principal}
 
   @doc """
-  Sends the configuration for one mapper run to the given online session.
+  Sends the configuration for one mapper run to the given online session, unless
+  the job changed while the configuration was generated.
 
   It does not consult the acknowledged version: that record can predate a later
   delivery, so it does not show what the collector runs now. The session skips a
@@ -1264,14 +1267,27 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
       {:ok, config} ->
         response = AgentConfigGenerator.to_proto_response(config)
 
-        case call_control_session(agent_id, pid, {:push_config, response}, metadata) do
-          :ok -> {:ok, config}
-          {:error, reason} -> {:error, reason}
-          other -> {:error, other}
+        with :ok <- recheck_selection(agent_id, metadata, selection) do
+          case call_control_session(agent_id, pid, {:push_config, response}, metadata) do
+            :ok -> {:ok, config}
+            {:error, reason} -> {:error, reason}
+            other -> {:error, other}
+          end
         end
 
       {:error, reason} ->
         {:error, reason}
+    end
+  end
+
+  defp recheck_selection(_agent_id, _metadata, nil), do: :ok
+
+  # The change already invalidated the cache, possibly before this run's
+  # configuration was stored in it.
+  defp recheck_selection(agent_id, metadata, selection) do
+    with {:error, _} = error <- MapperTargets.recheck(selection) do
+      ConfigCache.invalidate(:mapper, partition_from_metadata(metadata), [agent_id])
+      error
     end
   end
 

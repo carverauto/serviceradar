@@ -9,8 +9,10 @@ reach an agent. Reject a selector with more than one entity. Use intervals that
 both core and the collector can parse. Refuse to clear the selector of an
 enabled job that has no manual IP address or network, because the collector
 rejects its whole configuration when an enabled job has no seeds. Apply the
-same check and the interval check when a paused job without a selector is
-enabled again. Show only validation messages when a save fails. Reconcile
+same check and the collector's interval, timeout, concurrency and retry rules
+when a paused job without a selector is enabled again. Local intervals may be
+any positive Go duration. Check the same settings on a query job, whose interval
+must also be whole seconds because core schedules it. Show only validation messages when a save fails. Reconcile
 manual seeds by value so that an unchanged entry keeps its row. Seed rows carry
 no position, so keep the submitted order in the reserved `seed_order` option and
 strip it before the options reach an agent. It only orders existing rows. Never replace the operator's list with the results of a
@@ -36,6 +38,9 @@ CIDR expansion or recursive discovery. Show a bounded sample with matched,
 skipped and duplicate counts. Avoid materializing whole device records or
 issuing a query per row. Refuse oversized commands before dispatch and
 report how to narrow the query. Never silently truncate.
+The collector returns the seeds with the job and discovery identifiers in its
+result, and the gateway reports a result above 64 KiB as a failure. Apply that
+encoded limit to query jobs in preview, on save and before each dispatch.
 
 ### Give each job one scheduler
 
@@ -65,7 +70,8 @@ selected address, and exclude an address held by more than one device.
 Controller bindings keep their exact text lookup. An API-only run adds no SNMP
 credentials for its selected devices. Before the configuration is refreshed,
 recheck the job, its selector, its manual seeds and every setting that affects
-execution. Sweep promotion already supplies
+execution. Read that job again after the configuration is generated and before
+it is delivered. If it changed, drop the cached configuration and refuse the run. Sweep promotion already supplies
 an explicit override and must continue to run only its promoted addresses.
 
 Push the resolved configuration to one authenticated control session and send

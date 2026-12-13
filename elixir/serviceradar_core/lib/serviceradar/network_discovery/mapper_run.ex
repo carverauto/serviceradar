@@ -6,6 +6,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperRun do
 
   @no_matches "No eligible seed targets. Check the query, host links and partition or add manual seeds."
   @config_error "Could not refresh the mapper configuration. Check the collector and credentials, then retry."
+  @changed_error "The discovery job changed while the run was starting. Retry the run."
   @busy_error "Another discovery run is starting on this collector. Retry in a moment."
   @lock_retries 10
   @dispatch_error "Could not start discovery. Check the collector connection and retry."
@@ -83,6 +84,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperRun do
   defp refresh(session, selection) do
     case AgentCommandBus.push_mapper_config(session, selection) do
       {:ok, _hash} = ok -> ok
+      {:error, :mapper_job_changed} -> {:error, {:seed_selection, @changed_error}}
       {:error, _} -> {:error, {:seed_selection, @config_error}}
     end
   end

@@ -11,6 +11,7 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
   alias ServiceRadar.AgentCommands.PubSub, as: AgentCommandPubSub
   alias ServiceRadar.AgentCommands.ResultCoordinationTaskSupervisor
   alias ServiceRadar.AgentCommands.StatusHandler
+  alias ServiceRadar.AgentConfig.ConfigCache
   alias ServiceRadar.Edge.AgentCommand
   alias ServiceRadar.Edge.AgentCommandBus
   alias ServiceRadar.Edge.AgentGatewaySync
@@ -23,6 +24,7 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
   alias ServiceRadar.NetworkDiscovery.MapperScheduleWorker
   alias ServiceRadar.NetworkDiscovery.MapperSeed
   alias ServiceRadar.ProcessRegistry
+  alias ServiceRadar.Repo
   alias ServiceRadar.Security.RateLimiter
   alias ServiceRadar.TestSupport
 
@@ -391,6 +393,7 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
     )
 
     metadata = %{partition_id: partition, capabilities: ["mapper"]}
+    TestSupport.drain_dependency_dispatcher_tasks()
     start_control_session(collector, self(), metadata)
     test_pid = self()
     lock = {MapperRun, partition, collector}
@@ -424,6 +427,102 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
 
     assert Jason.decode!(command.payload_json)["config_hash"] ==
              Jason.decode!(response.config_json)["mapper"]["config_hash"]
+  end
+
+  @tag :mapper_seeds
+  test "a job edited while its configuration is generated is neither delivered nor cached", %{
+    agent_id: collector,
+    actor: actor
+  } do
+    partition = "example-#{Ash.UUID.generate()}"
+
+    Ash.create!(
+      Agent,
+      %{
+        uid: collector,
+        name: "Example collector",
+        host: "192.0.2.202",
+        port: 50_051,
+        metadata: %{"partition_id" => partition}
+      },
+      action: :register_connected,
+      actor: actor
+    )
+
+    job =
+      Ash.create!(
+        MapperJob,
+        %{
+          name: "Example edit #{partition}",
+          partition: partition,
+          discovery_mode: :api,
+          options: %{"seed_query" => ~s(in:devices hostname:"unused-#{partition}.example.com")}
+        },
+        action: :create,
+        actor: actor
+      )
+
+    Ash.create!(MapperSeed, %{mapper_job_id: job.id, seed: "192.0.2.87"},
+      action: :create,
+      actor: actor
+    )
+
+    TestSupport.drain_dependency_dispatcher_tasks()
+    metadata = %{partition_id: partition, capabilities: ["mapper"]}
+    start_control_session(collector, self(), metadata)
+    uuid = Ecto.UUID.dump!(job.id)
+
+    edits = [
+      "UPDATE platform.mapper_jobs SET concurrency = 3 WHERE id = $1",
+      "UPDATE platform.mapper_job_seeds SET seed = '192.0.2.88' WHERE mapper_job_id = $1",
+      "UPDATE platform.mapper_jobs SET enabled = false WHERE id = $1"
+    ]
+
+    for edit <- edits do
+      current = Ash.get!(MapperJob, job.id, actor: actor)
+      edited = edit_after_compiler_read(edit, uuid)
+      assert {:error, {:seed_selection, message}} = MapperRun.dispatch(current, actor: actor)
+      assert :atomics.get(edited, 1) == 1
+      assert message =~ "job changed"
+      assert ConfigCache.get(:mapper, partition, collector) == :miss
+      refute_received {:push_config, _}
+      refute_received {:send_command, _, _}
+    end
+
+    Repo.query!("UPDATE platform.mapper_jobs SET enabled = true WHERE id = $1", [uuid])
+    current = Ash.get!(MapperJob, job.id, actor: actor)
+    assert {:ok, _} = MapperRun.dispatch(current, actor: actor)
+    assert_received {:push_config, response}
+
+    assert [%{"concurrency" => 3}] =
+             Jason.decode!(response.config_json)["mapper"]["scheduled_jobs"]
+
+    assert_received {:send_command, command, _}
+    assert Jason.decode!(command.payload_json)["seeds"] == ["192.0.2.88"]
+  end
+
+  # The compiler reads the controllers after it has read the job and its seeds.
+  defp edit_after_compiler_read(statement, uuid) do
+    edited = :atomics.new(1, [])
+    handler = "mapper-edit-#{System.unique_integer([:positive])}"
+    test_pid = self()
+
+    :ok =
+      :telemetry.attach(
+        handler,
+        [:service_radar, :repo, :query],
+        fn _event, _measurements, %{query: query}, _config ->
+          if test_pid in [self() | Process.get(:"$callers", [])] and
+               query =~ ~s("mapper_mikrotik_controllers") and
+               :atomics.compare_exchange(edited, 1, 0, 1) == :ok do
+            Repo.query!(statement, [uuid])
+          end
+        end,
+        nil
+      )
+
+    on_exit(fn -> :telemetry.detach(handler) end)
+    edited
   end
 
   @tag :mapper_seeds

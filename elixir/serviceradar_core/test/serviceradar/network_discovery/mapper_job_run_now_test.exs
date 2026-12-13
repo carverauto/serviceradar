@@ -165,6 +165,38 @@ defmodule ServiceRadar.NetworkDiscovery.MapperJobRunNowTest do
     assert :ok = MapperScheduleWorker.perform(new_due)
   end
 
+  @tag :mapper_seeds
+  test "Run now and the timer refuse a list the collector cannot report back" do
+    actor = SystemActor.system(:test)
+    suffix = Ash.UUID.generate()
+
+    job =
+      Ash.create!(
+        MapperJob,
+        %{
+          name: "Oversized #{suffix}",
+          partition: "example-#{suffix}",
+          interval: "15m",
+          options: %{"seed_query" => ~s(in:devices hostname:"unused-#{suffix}.example.com")}
+        },
+        action: :create,
+        actor: actor
+      )
+
+    for n <- 1..40 do
+      seed = "host#{n}." <> String.duplicate("a", 1_700)
+      Ash.create!(MapperSeed, %{mapper_job_id: job.id, seed: seed}, action: :create, actor: actor)
+    end
+
+    assert {:error, %Invalid{errors: errors}} =
+             Ash.update(job, %{}, action: :run_now, actor: actor)
+
+    assert Enum.any?(errors, &(&1.message =~ "size limit"))
+    due = %Oban.Job{args: %{"job_id" => job.id, "interval" => job.interval}}
+    assert {:snooze, 900} = MapperScheduleWorker.perform(due)
+    assert Ash.get!(MapperJob, job.id, actor: actor).last_run_error =~ "size limit"
+  end
+
   defp assert_invalid_assignment(job, actor, expected_message) do
     assert {:error, %Invalid{errors: errors}} =
              job

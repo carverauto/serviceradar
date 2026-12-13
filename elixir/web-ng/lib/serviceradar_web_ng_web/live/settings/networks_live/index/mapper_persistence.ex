@@ -16,6 +16,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.MapperPersistence do
     options = if job, do: job.options, else: %{}
 
     with {:ok, options} <- MapperTargets.put_query(options, query),
+         :ok <- check_seed_size(job, attrs, options, seeds),
          :ok <- validate_unifi_credential(job, unifi_params, scope) do
       params = Map.put(attrs, "options", MapperTargets.put_seed_order(options, seeds))
 
@@ -32,6 +33,12 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.MapperPersistence do
         end
       )
     end
+  end
+
+  defp check_seed_size(job, attrs, options, seeds) do
+    id = if job, do: job.id
+    name = Map.get_lazy(attrs, "name", fn -> job && job.name end)
+    MapperTargets.check_run_size(%{id: id, name: name, options: options}, seeds)
   end
 
   defp upsert_job_with_seeds(nil, params, seeds, scope) do
