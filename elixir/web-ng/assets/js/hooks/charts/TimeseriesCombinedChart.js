@@ -94,6 +94,7 @@ export default {
         case "hz":
           return formatHz(value)
         case "count_per_sec":
+        case "errors_per_sec":
           return formatCountPerSec(value)
         default:
           return value.toFixed(2)

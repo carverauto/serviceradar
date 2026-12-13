@@ -25,6 +25,7 @@
 - [x] 2.5 Mark profiles whose OID templates conflict.
 - [x] 2.6 Keep hidden counters hidden on group edits, and honor disabled thresholds everywhere.
 - [x] 2.7 Keep undiscovered group members on edit, and draw no percentage line without a speed.
+- [x] 2.8 Keep the threshold type while the speed is unknown, and chart errors apart from packets.
 
 ## 3. Verification
 - [x] 3.1 Add synthetic tests for both catalog transitions, groups, favorites, delayed saves and the column shape.

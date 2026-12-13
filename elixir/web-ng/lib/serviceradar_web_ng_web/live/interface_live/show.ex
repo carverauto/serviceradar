@@ -283,7 +283,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
 
   def handle_event("update_threshold_form", %{"metric" => params}, socket) do
     # Update form with new values when threshold type changes
-    form = to_form(params, as: :metric)
+    form = params |> keep_threshold_type(params["name"], socket) |> to_form(as: :metric)
     {:noreply, assign(socket, :metric_form, form)}
   end
 
@@ -299,7 +299,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
       current_settings = socket.assigns.settings
       thresholds = settings_map_value(current_settings, :metric_thresholds)
       selected_metrics = MetricsQuery.selection(current_settings, :snmp)
-      updated_config = build_metric_config(params)
+      updated_config = params |> keep_threshold_type(metric_name, socket) |> build_metric_config()
 
       attrs = %{metric_thresholds: Map.put(thresholds, metric_name, updated_config)}
 
@@ -2236,25 +2236,10 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
     alert = config_value(config, :alert, %{})
     event = config_value(config, :event, %{})
 
-    # Default to percentage for traffic metrics when interface has speed data
-    # and threshold_type hasn't been explicitly set
-    default_threshold_type =
-      case config_value(config, :threshold_type) do
-        nil ->
-          if traffic_metric?(metric_name) and has_interface_speed?(interface) do
-            "percentage"
-          else
-            "absolute"
-          end
-
-        existing ->
-          existing
-      end
-
     %{
       "name" => metric_name,
       "enabled" => config_bool(config, :enabled, true),
-      "threshold_type" => default_threshold_type,
+      "threshold_type" => current_threshold_type(metric_name, config, interface),
       "comparison" => config_value(config, :comparison, ""),
       "value" => config_value(config, :value, ""),
       "duration_seconds" => config_value(config, :duration_seconds, 0),
@@ -2269,6 +2254,33 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
       "alert_title" => config_value(alert, :title, ""),
       "alert_description" => config_value(alert, :description, "")
     }
+  end
+
+  # Default to percentage for new traffic thresholds when interface has speed data
+  defp current_threshold_type(metric_name, config, interface) do
+    default =
+      if config == %{} and traffic_metric?(metric_name) and has_interface_speed?(interface),
+        do: "percentage",
+        else: "absolute"
+
+    config_value(config, :threshold_type, default)
+  end
+
+  defp keep_threshold_type(params, metric_name, socket) do
+    %{settings: settings, interface: interface} = socket.assigns
+
+    type =
+      case params["threshold_type"] do
+        "absolute" ->
+          "absolute"
+
+        submitted ->
+          if submitted == "percentage" and has_interface_speed?(interface),
+            do: submitted,
+            else: current_threshold_type(metric_name, metric_threshold_config(settings, metric_name), interface)
+      end
+
+    Map.put(params, "threshold_type", type)
   end
 
   # Check if metric is a traffic/bytes metric that makes sense for percentage thresholds
@@ -2305,7 +2317,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
 
     %{
       "enabled" => param_bool(params["enabled"], true),
-      "threshold_type" => blank_to_nil(params["threshold_type"]) || "absolute",
+      "threshold_type" => params["threshold_type"],
       "comparison" => blank_to_nil(params["comparison"]),
       "value" => parse_number(params["value"]),
       "duration_seconds" => parse_int(params["duration_seconds"]) || 0,

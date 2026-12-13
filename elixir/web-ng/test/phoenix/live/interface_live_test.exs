@@ -1987,6 +1987,45 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
       {:ok, _} = InterfaceSettings.upsert(id, uid, %{metric_thresholds: %{"ifInOctets" => disabled}}, scope: scope)
       assert rules_enabled.() == [false, false]
     end
+
+    test "a threshold keeps its type while the link speed is unknown", %{
+      conn: conn,
+      scope: scope,
+      device_uid: id,
+      interface_uid: uid
+    } do
+      percentage = %{"threshold_type" => "percentage", "comparison" => "gt", "value" => 80}
+      untyped = Map.delete(percentage, "threshold_type")
+      speed = from(i in "discovered_interfaces", where: i.device_id == ^id and i.interface_uid == ^uid)
+
+      store = fn metric, threshold ->
+        attrs = %{metrics_enabled: true, metric_thresholds: %{metric => threshold}}
+        {:ok, _} = InterfaceSettings.upsert(id, uid, attrs, scope: scope)
+      end
+
+      save = fn metric, params ->
+        {:ok, view, _html} = live(conn, ~p"/devices/#{id}/interfaces/#{uid}")
+        view |> element("div[phx-click=open_metric_modal][phx-value-metric='#{metric}']") |> render_click()
+        view |> form("#metric-settings-form") |> render_change(%{"metric" => params})
+        view |> form("#metric-settings-form") |> render_submit(%{"metric" => params})
+        {:ok, settings} = InterfaceSettings.get_by_interface(id, uid, scope: scope)
+        saved = settings.metric_thresholds[metric]
+        {saved["enabled"], saved["threshold_type"], saved["value"]}
+      end
+
+      store.("ifInOctets", untyped)
+      assert {true, "absolute", 80.0} == save.("ifInOctets", %{})
+
+      Repo.update_all(speed, set: [speed_bps: nil])
+
+      for metric <- ["ifInOctets", "ifOutOctets"] do
+        store.(metric, percentage)
+        assert {false, "percentage", 80.0} == save.(metric, %{"enabled" => "false"})
+        assert {true, "percentage", 80.0} == save.(metric, %{"enabled" => "true"})
+        assert {true, "absolute", 80.0} == save.(metric, %{"threshold_type" => "absolute"})
+        assert {true, "absolute", 80.0} == save.(metric, %{"threshold_type" => "percentage"})
+      end
+    end
   end
 
   # ============================================================================
