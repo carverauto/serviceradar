@@ -1688,18 +1688,9 @@ object tier gets a byte budget symmetric with the local tier.
   terms. The operator fields are then read-only and show the entitlement's
   values. Water marks stay operator settings.
 
-**Usage** is what ServiceRadar wrote: the sum of object lengths in the receipts
-of archive copies that are `verified` or `deleting`, plus the bytes of quarantine
-objects (R2) that are stored, over every retained binding whose
-destination is the same bucket as the active binding (same endpoint and
-bucket; the prefix may differ), whatever that binding's active flag,
-maintained in the catalog. Each object is counted once: a quarantine object
-counts only in the quarantine term, and the verified and deleting terms count
-the other copies. Uploads in flight, quarantine objects included, are not in the
-bucket yet: they are shown beside usage and do not count. A retained binding in a different bucket is
-reported separately and is not part of this budget. This is the one
-definition; the reaper, the alerts, the upload check and the Retention tab use it,
-and the F5 usage report adds the uploads still in flight at the end of the day. It does not
+**Usage** follows the [object-tier capacity budget](specs/camera-recording/spec.md#requirement-object-tier-capacity-budget).
+Core reads receipts and catalog entries across binding generations so that a
+prefix change cannot reset usage. It does not
 list the bucket (costly, and providers report usage differently); in SaaS the
 control plane compares it with the provider's own bucket size (stage F). A
 self-hosted bucket shared with other data needs a budget that leaves room for
@@ -1779,13 +1770,11 @@ consumer) and a hosted install without an applied entitlement are no budget:
 nothing is overwritten because of them, and uploads wait.
 
 **Held and non-reapable bytes reach high water.** Holds pin verified archive
-copies (PD5) and the reaper never deletes them. Non-reapable bytes are held archive
-bytes plus stored quarantine objects (R2) plus archive copies
-whose delete is `blocked_by_provider` (A6 transition 7), each object counted
-once as in usage (a quarantine object only in the quarantine term); this is
-the one definition. When they alone reach object high water, nothing
-can be reaped: new archive uploads pause (as in `stop_archiving`), recording
-continues locally, and a critical alert names the held bytes and holds. Between
+copies (PD5) and the reaper never deletes them. A receipt without a catalog entry
+also reserves space because the reaper has no entry to check or delete.
+When non-reapable bytes alone reach object high water, uploads pause and
+recording continues locally. See the [held archive scenario](specs/camera-recording/spec.md#scenario-held-archive-bytes-alone-exceed-the-budget)
+for the critical alert and Retention tab details. Between
 object low water and high water the calculated T is already 0 (no reapable
 history fits under low water), but uploads continue; they pause only at high
 water. The

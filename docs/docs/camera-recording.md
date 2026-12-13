@@ -431,7 +431,8 @@ the recorded footage prefix.
   and settings revision each deletion was decided under.
 - **Same-bucket usage accounting:** Active archive usage (`archive_used_bytes`)
   and `non_reapable_bytes` (held archive copies, `blocked_by_provider` entries,
-  and `_quarantine/` objects) are summed
+  `_quarantine/` objects and uploads with a verified receipt but no matching
+  catalog entry) are summed
   across **all retained `ArchiveBinding` generations sharing the active
   `{endpoint, bucket}`**, regardless of key prefix. Bytes retained in other
   buckets are displayed separately and excluded from the active budget. Uploads
