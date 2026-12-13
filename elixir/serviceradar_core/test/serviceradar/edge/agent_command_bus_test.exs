@@ -63,6 +63,7 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
          auto_result?: Keyword.get(opts, :auto_result?, false),
          reply_delay_ms: Keyword.get(opts, :reply_delay_ms, 0),
          delivery: Keyword.get(opts, :delivery),
+         disconnect_after_push?: Keyword.get(opts, :disconnect_after_push?, false),
          marker: Keyword.get(opts, :marker)
        }}
     end
@@ -95,7 +96,10 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
     @impl true
     def handle_call({:push_config, response, :report_delivery}, _from, state) do
       send(state.test_pid, {:push_config, response})
-      {:reply, {:ok, state.delivery}, state}
+
+      if state.disconnect_after_push?,
+        do: {:stop, :normal, {:ok, state.delivery}, state},
+        else: {:reply, {:ok, state.delivery}, state}
     end
 
     @impl true
@@ -625,6 +629,40 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
       assert uses.() == List.duplicate(List.duplicate(:success, 1 + total), 3)
       stop_control_session(partition, collector, reporter)
     end
+
+    assert outcomes.(broken_secret) == List.duplicate(:failed, 9)
+
+    {reporter, _} = start_control_session(collector, self(), reporting, delivery: :sent)
+    edit_after_read(6, "UPDATE platform.mapper_jobs SET concurrency = 5 WHERE id = $1", uuid)
+
+    assert {:error, %Ash.Error.Invalid{errors: errors}} =
+             Ash.update(current, %{}, action: :run_now, actor: actor)
+
+    assert Enum.any?(errors, &(&1.message =~ "job changed"))
+    assert deliveries.() == 1
+    assert uses.() == List.duplicate([:success, :success], 3)
+    assert outcomes.(broken_secret) == List.duplicate(:failed, 10)
+    stop_control_session(partition, collector, reporter)
+
+    failed_commands = fn ->
+      AgentCommand
+      |> Ash.Query.filter(agent_id == ^collector and status == :failed)
+      |> Ash.count!(actor: actor)
+    end
+
+    assert failed_commands.() == 0
+    current = Ash.get!(MapperJob, job.id, actor: actor)
+
+    start_control_session(collector, self(), reporting,
+      delivery: :sent,
+      disconnect_after_push?: true
+    )
+
+    assert {:error, _} = Ash.update(current, %{}, action: :run_now, actor: actor)
+    assert failed_commands.() == 1
+    assert deliveries.() == 2
+    assert uses.() == List.duplicate(List.duplicate(:success, 3), 3)
+    assert outcomes.(broken_secret) == List.duplicate(:failed, 11)
   end
 
   defp mapper_timer(job, age_ms) do
@@ -2469,6 +2507,7 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
             :ack_before_reply?,
             :auto_result?,
             :delivery,
+            :disconnect_after_push?,
             :marker,
             :reply_delay_ms
           ])

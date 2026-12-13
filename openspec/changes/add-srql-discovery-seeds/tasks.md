@@ -19,6 +19,7 @@
 - [x] 2.13 Restore the committed mapper section after a deferred apply, keep scheduled slots fixed and report an unanswered registry.
 - [x] 2.14 Report a registry that stops answering before the command is sent, without a second collector lookup.
 - [x] 2.15 Record mapper credential use only for a sent configuration, limit only the final seed list and name a job that changed during compilation.
+- [x] 2.16 Keep Run now receipts when the command fails, and bound each job's own seed union when credentials are compiled.
 
 ## 3. Settings
 - [x] 3.1 Add the query field beside manual targets, a bounded non-mutating preview, actionable errors and a seed source summary.

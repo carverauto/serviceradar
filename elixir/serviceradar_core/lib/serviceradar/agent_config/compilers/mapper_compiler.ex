@@ -506,19 +506,14 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
     selection = opts[:mapper_selection]
 
     if is_nil(selection) or Enum.any?(jobs, &MapperTargets.current?(&1, selection)) do
-      selections =
+      selected =
         jobs
-        |> Enum.filter(&(snmp_job?(&1) and MapperTargets.dynamic?(&1)))
+        |> Enum.filter(&query_credentials?/1)
         |> Enum.uniq_by(&MapperTargets.query/1)
-        |> Enum.flat_map(&job_selection(&1, selection, actor, opts))
+        |> Map.new(&{MapperTargets.query(&1), selected_devices(&1, selection, actor, opts)})
 
-      {:ok,
-       %{
-         seeds:
-           Enum.flat_map(jobs, &MapperTargets.manual_seeds/1) ++
-             Enum.flat_map(selections, & &1.seeds),
-         devices: Enum.flat_map(selections, & &1.devices)
-       }}
+      {seeds, devices} = jobs |> Enum.map(&job_targets(&1, selected)) |> Enum.unzip()
+      {:ok, %{seeds: Enum.concat(seeds), devices: Enum.concat(devices)}}
     else
       {:error, :mapper_job_changed}
     end
@@ -526,17 +521,38 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
 
   defp snmp_job?(job), do: job.discovery_mode in [:snmp, :snmp_api]
 
-  defp job_selection(job, selection, actor, opts) do
+  defp query_credentials?(job), do: snmp_job?(job) and MapperTargets.dynamic?(job)
+
+  defp job_targets(job, selected) do
+    manual = MapperTargets.manual_seeds(job)
+
+    if query_credentials?(job) do
+      devices = Map.fetch!(selected, MapperTargets.query(job))
+
+      case MapperTargets.run_seeds(job, manual, devices) do
+        {:ok, seeds} ->
+          {seeds, devices}
+
+        {:error, _} ->
+          Logger.warning("MapperCompiler: seed list too large for job #{job.id}")
+          {[], []}
+      end
+    else
+      {manual, []}
+    end
+  end
+
+  defp selected_devices(job, selection, actor, opts) do
     query = MapperTargets.query(job)
 
     if selection && selection.job.query == query do
-      [selection]
+      selection.devices
     else
       query_opts = opts |> Keyword.take([:runner]) |> Keyword.put(:actor, actor)
 
-      case MapperTargets.resolve_run(job, [], job.partition, query_opts) do
+      case MapperTargets.resolve(query, [], job.partition, query_opts) do
         {:ok, resolved} ->
-          [resolved]
+          resolved.devices
 
         {:error, _} ->
           # A broken selector must not take down manual jobs on this agent.

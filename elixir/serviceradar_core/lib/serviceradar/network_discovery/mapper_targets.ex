@@ -296,6 +296,12 @@ defmodule ServiceRadar.NetworkDiscovery.MapperTargets do
     end
   end
 
+  @doc "Combine a job's manual seeds with the devices its query selected."
+  def run_seeds(job, manual, devices) do
+    seeds = manual |> distinct() |> add_addresses(devices)
+    with :ok <- check_run_size(job, seeds), do: {:ok, seeds}
+  end
+
   @doc "Evaluate unsaved inputs without persisting or starting a job."
   def resolve(text, manual, partition, opts) do
     with {:ok, query} <- normalize(text),
@@ -344,7 +350,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperTargets do
     end
   end
 
-  defp empty, do: %{matched: 0, skipped: %{}, addresses: %{}, duplicates: 0}
+  defp empty, do: %{matched: 0, skipped: %{}, addresses: %{}}
 
   defp collect_page(rows, entity, partition, actor, acc) do
     ids = Enum.map(rows, & &1["uid"])
@@ -436,37 +442,42 @@ defmodule ServiceRadar.NetworkDiscovery.MapperTargets do
   defp address_key(text), do: DeviceLookup.canonical_ip(text) || text
 
   defp combine(manual, selection) do
-    manual = manual |> Enum.map(&String.trim/1) |> Enum.reject(&(&1 == ""))
-    unique = Enum.uniq_by(manual, &address_key/1)
-    keys = MapSet.new(unique, &address_key/1)
-    acc = %{selection | duplicates: length(manual) - length(unique)}
-
-    {extra, result} =
-      Enum.reduce(selection.addresses, {[], acc}, fn
-        {_, {:ambiguous, _, count}}, {extra, acc} ->
-          {extra, skip(acc, :ambiguous_ip, count)}
-
-        {key, {_, ip, count}}, {extra, acc} ->
-          if MapSet.member?(keys, key) do
-            {extra, %{acc | duplicates: acc.duplicates + count}}
-          else
-            {[ip | extra], %{acc | duplicates: acc.duplicates + count - 1}}
-          end
-      end)
-
-    seeds = unique ++ Enum.sort(extra)
+    manual = present(manual)
+    unique = distinct(manual)
 
     devices =
       for {_, {uid, ip, _}} <- selection.addresses, uid != :ambiguous, do: %{uid: uid, ip: ip}
+
+    seeds = add_addresses(unique, devices)
+
+    {selected, skipped} =
+      Enum.reduce(selection.addresses, {0, selection}, fn
+        {_, {:ambiguous, _, count}}, {selected, acc} ->
+          {selected, skip(acc, :ambiguous_ip, count)}
+
+        {_, {_, _, count}}, {selected, acc} ->
+          {selected + count, acc}
+      end)
 
     {:ok,
      %{
        seeds: seeds,
        devices: devices,
-       matched: result.matched,
+       matched: selection.matched,
        manual: length(unique),
-       duplicates: result.duplicates,
-       skipped: result.skipped
+       duplicates: length(manual) + selected - length(seeds),
+       skipped: skipped.skipped
      }}
+  end
+
+  defp present(manual) do
+    manual |> Enum.map(&String.trim/1) |> Enum.reject(&(&1 == ""))
+  end
+
+  defp distinct(manual), do: manual |> present() |> Enum.uniq_by(&address_key/1)
+
+  defp add_addresses(unique, devices) do
+    keys = MapSet.new(unique, &address_key/1)
+    unique ++ Enum.sort(for %{ip: ip} <- devices, address_key(ip) not in keys, do: ip)
   end
 end

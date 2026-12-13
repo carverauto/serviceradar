@@ -42,7 +42,8 @@ The collector returns the seeds with the job and discovery identifiers in its
 result, and the gateway reports a result above 64 KiB as a failure. Apply that
 encoded limit to the distinct union of manual and matched seeds in preview, on
 save and before each dispatch. Apply it only after ownership checks and
-deduplication, so that excluded addresses never count. A save is rejected when its query cannot be read.
+deduplication, so that excluded addresses never count. Compiling credentials reads
+a shared query once and applies the same limit to each job's own union. A save is rejected when its query cannot be read.
 The job resource applies this check when a query or its partition is saved and
 when a query job is enabled, so a direct write and the list toggle cannot skip
 it. The editor passes its submitted list, and the query is read once.
@@ -85,7 +86,8 @@ Drop the collector's cached entry before delivery, so that its next poll
 compiles the current configuration. Record credential use and deliveries only
 when the session reports that it sent the configuration. An older gateway's
 plain answer does not say whether it sent one, so record nothing for it. Record
-a refused or failed credential resolution at once. Ordinary polls keep
+a refused or failed credential resolution at once. Run now dispatches outside a
+transaction, so a later failure keeps these records. Ordinary polls keep
 their accounting. Sweep promotion already supplies an explicit override and must
 continue to run only its promoted addresses. Measure its cooldown for a query
 job with the interval parser that schedules the job.

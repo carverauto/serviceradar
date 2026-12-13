@@ -1823,6 +1823,140 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
 
   @tag :integration
   @tag :mapper_seeds
+  test "each job sharing a selector is bounded by its own distinct seeds on polls and runs" do
+    actor = SystemActor.system(:test)
+    suffix = Ash.UUID.generate()
+    partition = "example-#{suffix}"
+
+    [fitting, oversized, flooded] =
+      for name <- ["Fitting", "Oversized", "Flooded"] do
+        Ash.create!(
+          MapperJob,
+          %{
+            name: "#{name} #{suffix}",
+            partition: partition,
+            discovery_mode: :snmp,
+            options: %{"seed_query" => "in:devices"}
+          },
+          action: :create,
+          actor: actor
+        )
+      end
+
+    %{rows: rows} =
+      Repo.query!(
+        """
+        INSERT INTO platform.ocsf_devices (uid, partition, ip)
+        SELECT 'sr:' || gen_random_uuid(), $1,
+          '2001:0db8:0001:0002:0003:0004:0005:' || lpad(to_hex(n), 4, '0')
+        FROM generate_series(1, 1600) n
+        RETURNING uid, ip
+        """,
+        [partition]
+      )
+
+    target = "2001:db8:1:2:3:4:5:640"
+    uids = Map.new(rows, fn [uid, ip] -> {ip, uid} end)
+    target_uid = Map.fetch!(uids, "2001:0db8:0001:0002:0003:0004:0005:0640")
+
+    {:ok, secret} =
+      create_mapper_secret("snmp", "Example override #{suffix}", "example-selected", actor)
+
+    Ash.create!(
+      DeviceSNMPCredential,
+      %{device_id: target_uid, version: :v2c, credential_secret_id: secret.id},
+      action: :create,
+      actor: actor
+    )
+
+    Repo.query!(
+      """
+      INSERT INTO platform.mapper_job_seeds (mapper_job_id, seed)
+      SELECT $1, '2001:db8:1:2:3:4:5:' || to_hex(n) FROM generate_series(1, 1500) n
+      """,
+      [Ecto.UUID.dump!(fitting.id)]
+    )
+
+    Repo.query!(
+      """
+      INSERT INTO platform.mapper_job_seeds (mapper_job_id, seed)
+      SELECT $1, 'host' || n || '.' || repeat('a', 1700) FROM generate_series(1, 40) n
+      """,
+      [Ecto.UUID.dump!(flooded.id)]
+    )
+
+    enable = fn jobs ->
+      Repo.query!(
+        "UPDATE platform.mapper_jobs SET enabled = (id = ANY($2)) WHERE partition = $1",
+        [partition, Enum.map(jobs, &Ecto.UUID.dump!(&1.id))]
+      )
+    end
+
+    select = fn uids ->
+      {page_one, page_two} = uids |> Enum.map(&%{uid: &1}) |> Enum.split(900)
+      Process.put({SelectionRunner, nil}, {:ok, %{rows: page_one, next_cursor: "page-two"}})
+      Process.put({SelectionRunner, "page-two"}, {:ok, %{rows: page_two}})
+    end
+
+    compile = fn opts ->
+      opts = [actor: actor, runner: SelectionRunner] ++ opts
+      assert {:ok, config} = MapperCompiler.compile(partition, "collector-#{suffix}", opts)
+      config
+    end
+
+    credentials = fn config, job ->
+      for {ip, credential} <- compiled_job(config, job.name)["credentials"]["target_specific"],
+          into: %{},
+          do: {ip, credential["community"]}
+    end
+
+    resolve = fn job ->
+      job = Ash.get!(MapperJob, job.id, actor: actor)
+      MapperTargets.for_job(job, actor: actor, runner: SelectionRunner)
+    end
+
+    select.(Map.values(uids))
+    enable.([oversized])
+    assert {:error, message} = resolve.(oversized)
+    assert message =~ "size limit"
+    assert credentials.(compile.([]), oversized) == %{}
+
+    enable.([fitting, oversized])
+    assert {:ok, selection} = resolve.(fitting)
+    assert length(selection.seeds) == 1_600
+    assert "2001:db8:1:2:3:4:5:1" in selection.seeds
+    assert "2001:0db8:0001:0002:0003:0004:0005:0640" in selection.seeds
+
+    flush_pages()
+    polled = compile.([])
+    assert_received {:page, _, _, nil}
+    assert_received {:page, _, _, "page-two"}
+    refute_received {:page, _, _, _}
+
+    assert credentials.(polled, fitting) == %{target => "example-selected"}
+    assert compile.(mapper_selection: selection) == polled
+    refute_received {:page, _, _, _}
+
+    select.([target_uid])
+    enable.([flooded])
+    assert {:error, _} = resolve.(flooded)
+    assert credentials.(compile.([]), flooded) == %{}
+
+    enable.([oversized])
+    assert {:ok, %{seeds: [_]}} = resolve.(oversized)
+    assert credentials.(compile.([]), oversized) == %{target => "example-selected"}
+  end
+
+  defp flush_pages do
+    receive do
+      {:page, _, _, _} -> flush_pages()
+    after
+      0 -> :ok
+    end
+  end
+
+  @tag :integration
+  @tag :mapper_seeds
   test "a selection is refused once the operator's list or an execution setting changes" do
     actor = SystemActor.system(:test)
     suffix = Ash.UUID.generate()
