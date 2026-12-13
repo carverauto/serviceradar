@@ -4475,6 +4475,8 @@ fn an_egress_name_with_several_owners_withholds_internal_links_on_each() {
         [
             cable((EXT_EDGE, 2, ""), (one, 9, "p9")),
             cable((one, 9, "p9"), (EXT_EDGE, 2, "")),
+            cable((EXT_EDGE, 2, "eth0"), (one, 9, "p9")),
+            cable((one, 9, "p9"), (EXT_EDGE, 2, "eth0")),
             view_edge(
                 "ATTACHED_TO",
                 "link",
@@ -4484,6 +4486,20 @@ fn an_egress_name_with_several_owners_withholds_internal_links_on_each() {
                 false,
             ),
         ]
+    };
+    // Inventory has no port 7, so the label may still name either owner.
+    let unconfirmed = || {
+        let ends = [(EXT_EDGE, 7, "eth0"), (one, 9, "p9")];
+        [ends, [ends[1], ends[0]]].map(|[from, to]| {
+            view_edge(
+                "CANONICAL_TOPOLOGY",
+                "link",
+                from,
+                to,
+                "direct-physical",
+                true,
+            )
+        })
     };
     // Whether the router end of the link on port 2 and of the cable on port 4
     // are measured.
@@ -4548,7 +4564,17 @@ fn an_egress_name_with_several_owners_withholds_internal_links_on_each() {
     for link in links() {
         assert_eq!(build(link, unindexed(), None, false), [true; 2]);
     }
+    for link in unconfirmed() {
+        assert_eq!(build(link, indexed(), None, false), [true; 2]);
+    }
     for drawn in [false, true] {
+        for link in unconfirmed() {
+            assert_eq!(
+                build(link, indexed(), Some(("eth0", Some(5))), drawn),
+                [false, true],
+                "{drawn}"
+            );
+        }
         for link in links() {
             for index in [None, Some(0), Some(9)] {
                 assert_eq!(
@@ -4573,6 +4599,112 @@ fn an_egress_name_with_several_owners_withholds_internal_links_on_each() {
                 [true; 2],
                 "{drawn}"
             );
+        }
+    }
+}
+
+#[test]
+fn a_link_naming_a_tunnel_without_its_index_withholds_a_cable_on_that_index() {
+    use dgraph_topology::EgressClaim;
+
+    let [one, far] = ["peer-1.example.test", "peer-2.example.test"];
+    let oriented = |kind: [&str; 3], ends: [(&str, i32, &str); 2], reversed: bool| {
+        let [from, to] = if reversed { [ends[1], ends[0]] } else { ends };
+        let [id, class, protocol] = kind;
+        NeighbourhoodEdge::new(
+            "CANONICAL_TOPOLOGY",
+            CanonicalEdge::new(
+                from.0.into(),
+                to.0.into(),
+                0,
+                0,
+                0,
+                0,
+                0,
+                true,
+                protocol.into(),
+                class.into(),
+                "high".into(),
+                from.1,
+                from.2.into(),
+                to.1,
+                to.2.into(),
+                id.into(),
+                "synthetic".into(),
+            ),
+        )
+    };
+    // Whether the router end of the cable on port 12 is measured.
+    let build = |flipped: [bool; 2], tunnel: Option<&str>, wan: Option<(&str, bool)>| {
+        let mut edges = vec![oriented(
+            ["cable", "direct-physical", "lldp"],
+            [(EXT_EDGE, 12, ""), (one, 9, "p9")],
+            flipped[0],
+        )];
+        edges.extend(tunnel.map(|name| {
+            oriented(
+                ["tunnel", "direct-logical", "wireguard-derived"],
+                [(EXT_EDGE, 0, name), (far, 33, "wg-far")],
+                flipped[1],
+            )
+        }));
+        let (mut claims, mut display) = (BTreeSet::new(), None);
+        if let Some((name, drawn)) = wan {
+            claims.insert(EgressClaim {
+                src_id: EXT_EDGE.into(),
+                dst_id: if drawn { "asn:64512" } else { "asn:64999" }.into(),
+                if_name: Some(name.into()),
+                if_index: None,
+            });
+            if drawn {
+                let (_, mut egress) = egress_view();
+                egress.edges.truncate(1);
+                egress.edges[0].if_name = Some(name.into());
+                egress.edges[0].if_index = None;
+                egress.claims = claims.clone();
+                display = Some(egress);
+            }
+        }
+        let view = TopologyView::new(
+            [EXT_EDGE, one, far]
+                .map(|id| canonical_device(id, id))
+                .into(),
+            edges,
+        )
+        .with_egress_claims(claims);
+        let mut builder = Builder::new("synthetic-layout".into(), 16).unwrap();
+        builder
+            .add_bindings(vec![
+                Binding::Tunnel(EXT_EDGE.into(), 12, "wg-red".into()),
+                Binding::Tunnel(EXT_EDGE.into(), 14, "wg-blue".into()),
+                Binding::Tunnel(far.into(), 33, "wg-far".into()),
+            ])
+            .unwrap();
+        let published = builder
+            .reconcile(SourceGraph::from_view_with_egress(view, display).unwrap())
+            .unwrap();
+        let cold = imported(&published).finish().unwrap();
+        assert_eq!(cold.relations, published.world.relations);
+        assert_eq!(cold.interface_degrees, published.world.interface_degrees);
+        let mut cable = None;
+        for (row, (id, ends)) in cold.relations.iter().zip(measured_ends(&cold)) {
+            if id == "cable" {
+                cable = Some(ends[usize::from(row.source_id != EXT_EDGE)]);
+            } else {
+                assert_eq!(row.dedicated_endpoint(), None, "{id}");
+            }
+        }
+        cable.unwrap()
+    };
+    for flipped in [[false, false], [false, true], [true, false], [true, true]] {
+        assert!(build(flipped, None, None));
+        assert!(!build(flipped, Some("wg-red"), None), "{flipped:?}");
+        for other in ["wg-blue", "wg-none"] {
+            assert!(build(flipped, Some(other), None), "{other} {flipped:?}");
+        }
+        for drawn in [false, true] {
+            assert!(!build(flipped, None, Some(("wg-red", drawn))), "{drawn}");
+            assert!(build(flipped, None, Some(("wg-blue", drawn))), "{drawn}");
         }
     }
 }

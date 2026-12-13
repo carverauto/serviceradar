@@ -30,6 +30,7 @@ changes SHALL NOT require a new layout.
 - **AND** no external link SHALL be measured when the external read was truncated
 - **AND** a current egress to a target that is not drawn SHALL count as sharing the interface
 - **AND** an egress name that inventory cannot place on one interface SHALL withhold internal links on every interface with that name
+- **AND** links whose indices inventory confirms on different interfaces SHALL stay distinct when those interfaces share a name
 
 #### Scenario: A restart reloads the published world
 - **WHEN** the accepted world is reloaded without a topology read
@@ -111,6 +112,7 @@ changes SHALL NOT require a new layout.
 - **THEN** the relationship SHALL remain logical and MAY use measured interface traffic
 - **AND** an additional peer sharing an interface SHALL prevent attribution even when its remote inventory is incomplete
 - **AND** a report naming another current tunnel interface SHALL keep that interface claimed after coalescing and reload
+- **AND** a link naming a current tunnel interface without its index SHALL keep a cable on that interface unmeasured
 
 #### Scenario: An old address is stored as the device name
 - **GIVEN** a device has no human-readable name or hostname

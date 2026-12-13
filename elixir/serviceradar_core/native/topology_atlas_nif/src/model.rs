@@ -398,8 +398,9 @@ impl Builder {
         for row in &mut internal_relations {
             let shared = claim_sides(row).iter().any(|&source| {
                 let (port, named) = port_keys(row, source, &bindings);
-                let (device, index, _) = port;
+                let (device, index, label) = port;
                 let name = index.and_then(|index| bindings.port_name(device, index));
+                let port = (device, index, label.filter(|_| label != name));
                 // The published degree shows a drawn link only by this key.
                 let counted =
                     endpoint(row, source).0.is_none() || drawn.count(claimed_port(row, source)) > 0;
@@ -723,7 +724,11 @@ fn egress_ports<'a>(
             .if_index
             .and_then(|v| i32::try_from(v).ok())
             .and_then(positive);
-        let named = name.and_then(|name| bindings.named_port(device, name));
+        let named = name.and_then(|name| {
+            bindings
+                .named_port(device, name)
+                .or_else(|| bindings.tunnel_port(device, name))
+        });
         let placed = index.and_then(|index| bindings.port_name(device, index));
         if let Some(name) = name.filter(|_| named.is_none() && placed != name) {
             unplaced.insert((device, name));
@@ -808,8 +813,17 @@ fn withhold_unproven_ports(
         }
     }
     let mut unindexed = PortClaims::default();
-    for row in rows.iter().filter(|row| !row.is_wireguard_peer()) {
+    // Tunnels already count each other by name in the published degree.
+    let mut tunnels = HashSet::new();
+    for row in rows.iter() {
         for &source in claim_sides(row) {
+            if row.is_wireguard_peer() {
+                if endpoint(row, source).0.is_none() {
+                    let ((device, index, _), _) = port_keys(row, source, bindings);
+                    tunnels.extend(index.map(|index| (device, index)));
+                }
+                continue;
+            }
             // A second report of an indexed link is not another claim.
             if endpoint(row, source).0.is_none()
                 && !indexed.contains(&link_key(row, source, bindings))
@@ -832,6 +846,7 @@ fn withhold_unproven_ports(
                         || alternates
                             .get(device)
                             .is_some_and(|ports| ports.contains(&index))
+                        || (!row.is_wireguard_peer() && tunnels.contains(&(device, index)))
                         || unindexed.shares(port, named)
                         || unindexed.count((device, None, bindings.port_name(device, index))) > 0
                 })
