@@ -51,8 +51,8 @@ describe("lifecycle_stream_decode_methods", () => {
       willow: {type: "Hypervisor", device_role: "virtual-guest"}},
     {name: "roles of a guest that sorts first", rows: ["canonical"], host: "willow",
       alder: {type: "Server", device_role: "virtual-guest"}, willow: {type: "Server", device_role: "hypervisor"}},
-    {name: "no role or type", rows: ["canonical"], host: null},
-  ])("keeps real uplinks beside ID-sorted hosting evidence with $name", ({
+    {name: "no role or type", rows: ["canonical"]},
+  ])("keeps hosting and one uplink beside ID-sorted hosting evidence with $name", ({
     rows, staleDirected, alder, willow, host = "alder",
   }) => {
     const nodes = [
@@ -82,9 +82,8 @@ describe("lifecycle_stream_decode_methods", () => {
     const graph = decoder().decodeArrowGraph(snapshotIpcBytes({nodes, edges, metadataEntries}))
     const page = prepareTopologyOverviewInput(graph)
     const pair = ({sourceId, targetId}) => [sourceId, targetId].sort().join("/")
-    const secondary = {alder: "maple/willow", willow: "alder/maple"}[host] ?? "alder/willow"
-    const primary = ["alder/maple", "alder/willow", "maple/willow"].filter(value => value !== secondary)
-    expect(page.treeRelations.map(pair).sort()).toEqual([...primary, "aspen/maple", "fern/maple"].sort())
+    const [uplink, secondary] = host === "alder" ? ["alder/maple", "maple/willow"] : ["maple/willow", "alder/maple"]
+    expect(page.treeRelations.map(pair).sort()).toEqual(["alder/willow", uplink, "aspen/maple", "fern/maple"].sort())
     expect(page.crossLinks.map(pair).sort()).toEqual([secondary, "aspen/fern"].sort())
     expect([...page.treeRelations, ...page.crossLinks].find(relation => pair(relation) === "alder/willow").evidence)
       .toHaveLength(rows.length)

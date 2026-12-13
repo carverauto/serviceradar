@@ -216,6 +216,7 @@ function aggregatePairs(graph, normalized, boundedPage) {
   const pairs = new Map()
   const transportDegree = new Map(normalized.nodes.map((node) => [node.id, 0]))
   let omittedMalformedEdges = 0
+  let currentHosting = false
 
   for (const edge of rawEdges) {
     const sourceId = endpointId(edge?.source, normalized.indexToId, knownIds)
@@ -243,6 +244,7 @@ function aggregatePairs(graph, normalized, boundedPage) {
     }
     const relationId = semanticRelationId(edge, sourceId, targetId)
     const stale = truthy(edge?.stale)
+    if (boundedPage && !stale && edge.topologyClass === "hosted") currentHosting = true
     current.entries.push({
       attachment,
       transport,
@@ -265,8 +267,12 @@ function aggregatePairs(graph, normalized, boundedPage) {
     })
     const currentEntries = entries.filter((entry) => !entry.stale)
     const preferredEntries = currentEntries.length > 0 ? currentEntries : entries
-    const guestId = boundedPage ? hostedGuestId(entries, nodesById) : ""
-    if (guestId !== "" && currentEntries.some(({evidence}) => evidence.topologyClass === "hosted")) guests.add(guestId)
+    const currentClasses = new Set(currentEntries.map(({evidence}) => evidence.topologyClass))
+    const guestId = currentHosting ? hostedGuestId(entries, nodesById) : ""
+    if (guestId !== "" && currentClasses.has("hosted")) guests.add(guestId)
+    let hostingRank = 2
+    if (currentHosting && currentClasses.has("backbone")) hostingRank = 0
+    else if (currentHosting && currentClasses.has("hosted")) hostingRank = 1
     return {
       ...pair,
       entries,
@@ -276,6 +282,7 @@ function aggregatePairs(graph, normalized, boundedPage) {
       semanticRelationIds: sortedUnique(entries.map((entry) => entry.relationId)),
       freshnessRank: currentEntries.length > 0 ? 0 : 1,
       treeRank: preferredEntries.some((entry) => entry.layoutTree) ? 0 : 1,
+      hostingRank,
       trustRank: Math.min(...preferredEntries.map((entry) => entry.trustRank)),
     }
   })
@@ -417,6 +424,7 @@ function overviewNodes(normalized, pairs, maximumEndpoints, boundedPage) {
 function comparePair(left, right) {
   return left.freshnessRank - right.freshnessRank ||
     left.treeRank - right.treeRank ||
+    left.hostingRank - right.hostingRank ||
     left.trustRank - right.trustRank ||
     left.pairId.localeCompare(right.pairId)
 }

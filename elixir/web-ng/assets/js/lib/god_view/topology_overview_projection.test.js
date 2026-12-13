@@ -442,6 +442,41 @@ describe("topology_overview_projection", () => {
     expect(prepareTopologyOverviewInput({...graph, edges: [...graph.edges].reverse()})).toEqual(page)
   })
 
+  const sorted = {id: "hosting", source: "elm", target: "oak", topologyClass: "hosted",
+    details: {id: "CANONICAL_TOPOLOGY|synthetic"}}
+  const directed = {id: "hosting", source: "oak", target: "elm", topologyClass: "hosted"}
+  const attached = (id, source, target, extra = {}) =>
+    ({id, source, target, topologyClass: "endpoints", evidenceClass: "direct-physical", ...extra})
+  it.each([
+    {name: "observations of both ends", hosting: sorted,
+      links: [attached("elm-seen", "access", "elm"), attached("oak-seen", "access", "oak")], cross: ["oak-seen"]},
+    {name: "observations reported by both ends", hosting: sorted,
+      links: [attached("elm-sees", "elm", "access"), attached("oak-sees", "oak", "access")], cross: ["oak-sees"]},
+    {name: "observations in opposite directions", hosting: sorted,
+      links: [attached("elm-sees", "elm", "access"), attached("oak-seen", "access", "oak")], cross: ["oak-seen"]},
+    {name: "a current observation beside an expired one", hosting: sorted,
+      links: [attached("elm-seen", "access", "elm", {stale: true}),
+        attached("oak-seen", "access", "oak", {topologyClass: "inferred"})], cross: ["elm-seen"]},
+    {name: "a client attached to a known guest and its host", hosting: directed,
+      links: [attached("oak-client", "oak", "client"), attached("elm-client", "elm", "client")], cross: ["oak-client"]},
+    {name: "an expired hosting row", hosting: {...sorted, stale: true},
+      links: [attached("elm-seen", "access", "elm"), attached("oak-seen", "access", "oak")], cross: ["hosting"]},
+    {name: "current backbone at both ends", hosting: sorted,
+      links: [attached("elm-link", "access", "elm", {topologyClass: "backbone"}),
+        attached("oak-link", "access", "oak", {topologyClass: "backbone"})], cross: ["hosting"]},
+    {name: "fresh published links at both ends", hosting: sorted,
+      links: [attached("elm-seen", "access", "elm", {layoutTree: true}),
+        attached("oak-seen", "access", "oak", {layoutTree: true})], cross: ["hosting"]},
+  ])("ranks untyped current hosting between backbone and endpoint evidence given $name", ({hosting, links, cross}) => {
+    const edges = [...links, hosting]
+    const graph = {_topologyBoundedPage: true, nodes: ["access", "client", "elm", "oak"].map(id => ({id})), edges}
+    const page = prepareTopologyOverviewInput(graph)
+    expect(page.crossLinks.flatMap(relation => relation.semanticRelationIds)).toEqual(cross)
+    expect(page.treeRelations.flatMap(relation => relation.semanticRelationIds).sort())
+      .toEqual(edges.map(({id}) => id).filter(id => !cross.includes(id)).sort())
+    expect(prepareTopologyOverviewInput({...graph, edges: [...edges].reverse()})).toEqual(page)
+  })
+
   it("chooses a summary parent by canonical pair when multiple attachment candidates exist", () => {
     const graph = {
       nodes: [
