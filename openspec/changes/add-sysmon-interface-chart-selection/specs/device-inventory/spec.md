@@ -81,6 +81,8 @@ The system SHALL store the Sysmon chart selection for an interface separately fr
 - **GIVEN** an SNMP target that stores one OID with and without its leading dot, with different settings
 - **WHEN** an operator selects interface metrics polled through it, or its profile is compiled
 - **THEN** the save is rejected, the target is not polled, and both definitions stay unchanged
+- **AND** this also holds when discovery no longer offers any of the selected metrics
+- **AND** turning collection off still succeeds
 - **AND** the profile's other targets are still compiled
 
 #### Scenario: Conflicting OID templates

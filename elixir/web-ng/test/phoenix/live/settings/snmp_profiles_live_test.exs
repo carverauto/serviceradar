@@ -249,7 +249,7 @@ defmodule ServiceRadarWebNGWeb.Settings.SNMPProfilesLiveTest do
     refute has_element?(lv, "#snmp-profile-#{polled.id}-no-oids")
   end
 
-  test "the profile list marks a profile whose templates define one OID differently", %{
+  test "the profile list reads templates once to mark a profile that defines one OID differently", %{
     conn: conn,
     scope: scope
   } do
@@ -278,7 +278,26 @@ defmodule ServiceRadarWebNGWeb.Settings.SNMPProfilesLiveTest do
         |> Ash.create!(scope: scope)
       end
 
+    test_pid = self()
+    handler = "snmp-profile-template-reads-#{unique}"
+    tuned_ids = [tuned.id, Ecto.UUID.dump!(tuned.id)]
+
+    :telemetry.attach(
+      handler,
+      [:service_radar, :repo, :query],
+      fn _event, _measurements, metadata, _config ->
+        if metadata.source == "snmp_oid_templates" and Enum.any?(List.flatten(metadata.params), &(&1 in tuned_ids)),
+          do: send(test_pid, :template_read)
+      end,
+      nil
+    )
+
+    on_exit(fn -> :telemetry.detach(handler) end)
+
     {:ok, lv, _html} = live(conn, ~p"/settings/snmp")
+
+    assert_received :template_read
+    refute_received :template_read
 
     assert lv
            |> element("#snmp-profile-#{conflicting.id}-oid-conflict")

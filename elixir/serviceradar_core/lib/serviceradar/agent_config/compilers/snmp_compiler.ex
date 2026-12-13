@@ -468,16 +468,15 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
   end
 
   @doc """
-  What an operator is told when the templates of `profile` define one OID in
-  conflicting ways, or `nil`. Such a profile polls none of its query's devices.
+  What an operator is told when `oids`, which the templates of `profile` resolve
+  to, define one OID in conflicting ways, or `nil`. Such a profile polls none of
+  its query's devices.
   """
-  @spec template_oid_conflict(map(), map()) :: String.t() | nil
-  def template_oid_conflict(profile, actor) do
-    with {:ok, oids} <- load_template_oids(profile.oid_template_ids, actor),
-         {:error, conflict} <- compile_oids(oids) do
-      ambiguous_oid_message(conflict, template_owner(profile))
-    else
-      _ -> nil
+  @spec template_oid_conflict(map(), [map()]) :: String.t() | nil
+  def template_oid_conflict(profile, oids) do
+    case compile_oids(oids) do
+      {:ok, _compiled} -> nil
+      {:error, conflict} -> ambiguous_oid_message(conflict, template_owner(profile))
     end
   end
 

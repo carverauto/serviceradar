@@ -1244,6 +1244,32 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
       assert html =~ "conflicting definitions"
       assert stored.() == conflicting
 
+      retune =
+        &Repo.query!(
+          "UPDATE platform.snmp_oid_configs SET scale = #{&1} WHERE id IN (SELECT id #{rows} AND oid LIKE '.%.14.86')",
+          host
+        )
+
+      retune.(1)
+      assert {:ok, _} = InterfaceSettings.upsert(id, uid, on.(["ifInErrors", "ifOutErrors"]), scope: scope)
+      retune.(8)
+      put_catalog(id, uid, [@out_errors])
+      retained = stored.()
+      assert length(retained) == 3
+
+      assert {:error, error} = InterfaceSettings.upsert(id, uid, on.(["ifInErrors"]), scope: scope)
+      assert Exception.message(error) =~ "conflicting definitions"
+      assert stored.() == retained
+
+      Repo.update_all(
+        from(i in "discovered_interfaces", where: i.device_id == ^id and i.interface_uid == ^uid),
+        set: [available_metrics: [], metadata: %{}]
+      )
+
+      assert {:error, error} = InterfaceSettings.upsert(id, uid, %{favorited: true}, scope: scope)
+      assert Exception.message(error) =~ "conflicting definitions"
+      assert stored.() == retained
+
       off = %{metrics_enabled: false, metrics_selected: []}
       assert {:ok, _} = InterfaceSettings.upsert(id, uid, off, scope: scope)
       assert stored.() == []

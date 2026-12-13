@@ -138,9 +138,13 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
   defp reconcile(%{snmp_selection_changed?: true}, settings, interface, desired, opts),
     do: sync_polling(settings, interface, desired, opts)
 
-  defp reconcile(_context, _settings, _interface, [], _opts), do: :unchanged
-
   defp reconcile(_context, settings, interface, desired, opts) do
+    if Enum.empty?(selected_oid_names(settings)),
+      do: :unchanged,
+      else: reconcile_selected(settings, interface, desired, opts)
+  end
+
+  defp reconcile_selected(settings, interface, desired, opts) do
     with {:ok, profile} <- load_polling_profile(settings, opts),
          {:ok, host} <- resolve_target_host(interface, settings, opts),
          {:ok, target} <- find_target(profile.id, host, opts),
@@ -157,6 +161,7 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
           error
       end
     else
+      {:error, :not_found} when desired == [] -> :unchanged
       {:error, :not_found} -> sync_polling(settings, interface, desired, opts)
       error -> error
     end
@@ -354,9 +359,13 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
     |> MapSet.new(&metric_oid_name(&1, settings.interface_uid))
   end
 
-  defp oid_changes(_settings, _target, _existing, []), do: {:ok, []}
-
   defp oid_changes(settings, target, existing, desired) do
+    if Enum.empty?(selected_oid_names(settings)),
+      do: {:ok, []},
+      else: selected_oid_changes(settings, target, existing, desired)
+  end
+
+  defp selected_oid_changes(settings, target, existing, desired) do
     desired_oids = MapSet.new(desired, & &1.oid)
     desired? = &(SNMPOIDConfig.canonical_oid(&1.oid) in desired_oids)
     {own, custom} = Enum.split_with(existing, &oid_for_interface?(&1, settings.interface_uid))
