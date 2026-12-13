@@ -3,6 +3,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLiveFormattingTest do
 
   alias Ash.Error.Changes.InvalidAttribute
   alias Ash.Error.Changes.InvalidChanges
+  alias ServiceRadar.NetworkDiscovery.MapperRun
   alias ServiceRadarWebNGWeb.Settings.NetworksLive.Index.Formatting
 
   @moduletag :db_free
@@ -71,5 +72,15 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLiveFormattingTest do
 
     assert Formatting.format_mapper_run_error({:agent_offline, "agent-1"}) =~
              "assigned mapper agent is offline"
+  end
+
+  test "mapper run validation preserves the registry outage recovery message" do
+    error =
+      [fields: [:agent_id], message: MapperRun.message(:registry_unavailable)]
+      |> InvalidChanges.exception()
+      |> Ash.Error.to_error_class()
+
+    assert Formatting.format_mapper_run_error(error) ==
+             "The agent registry is unavailable. Wait a moment, then try again."
   end
 end

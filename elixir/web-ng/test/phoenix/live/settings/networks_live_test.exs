@@ -15,6 +15,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLiveTest do
   alias ServiceRadar.NetworkDiscovery.MapperMikrotikController
   alias ServiceRadar.NetworkDiscovery.MapperTargets
   alias ServiceRadar.NetworkDiscovery.MapperUnifiController
+  alias ServiceRadar.ProcessRegistry
   alias ServiceRadar.Repo
   alias ServiceRadar.SweepJobs.SweepGroup
   alias ServiceRadar.SweepJobs.SweepGroupExecution
@@ -1542,16 +1543,19 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLiveTest do
     assert has_element?(lv, "#run-mapper-job-#{job.id}")
   end
 
-  test "run now shows an actionable validation message when no registry host answers", %{
+  test "run now shows an actionable validation message when the partition has no online mapper", %{
     conn: conn,
     scope: scope
   } do
+    ensure_process_registry!()
+    assert ProcessRegistry.registry_present?()
     unique = System.unique_integer([:positive])
 
     {:ok, job} =
       MapperJob
       |> Ash.Changeset.for_create(:create, %{
         name: "Offline Discovery #{unique}",
+        partition: "empty-mapper-#{unique}",
         enabled: false
       })
       |> Ash.create(scope: scope)
@@ -1563,8 +1567,11 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLiveTest do
       |> element("#run-mapper-job-#{job.id}")
       |> render_click()
 
-    assert html =~
-             "Failed to run discovery job: The agent registry is unavailable. Wait a moment, then try again."
+    message =
+      "Failed to run discovery job: No online mapper-capable agent is available for this discovery job. " <>
+        "Connect one in the selected partition or assign an online mapper agent, then try again."
+
+    assert has_element?(lv, ~s(#flash-error[data-toast-message="#{message}"]))
 
     refute html =~ "Ash.Error"
   end
