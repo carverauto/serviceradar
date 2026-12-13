@@ -3,19 +3,17 @@ package main
 import (
 	"context"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"os"
 	"time"
 )
 
-const defaultStatfsTimeout = 2 * time.Second
+const statfsTimeout = 2 * time.Second
 
 var (
-	errMissingPath    = errors.New("statfs requires a single path argument")
-	errInvalidTimeout = errors.New("timeout must be positive")
-	errStatfsTimeout  = errors.New("statfs timed out")
+	errMissingPath   = errors.New("statfs requires a single path argument")
+	errStatfsTimeout = errors.New("statfs timed out")
 )
 
 type statfsResult struct {
@@ -44,23 +42,14 @@ func statfsPath(ctx context.Context, path string) (uint64, uint64, error) {
 }
 
 func run(args []string, stdout io.Writer) error {
-	fs := flag.NewFlagSet("serviceradar-statfs", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	timeout := fs.Duration("timeout", defaultStatfsTimeout, "maximum duration to wait for statfs")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	if *timeout <= 0 {
-		return errInvalidTimeout
-	}
-	if fs.NArg() != 1 {
+	if len(args) != 1 {
 		return errMissingPath
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
+	ctx, cancel := context.WithTimeout(context.Background(), statfsTimeout)
 	defer cancel()
 
-	blocks, blockSize, err := statfsPath(ctx, fs.Arg(0))
+	blocks, blockSize, err := statfsPath(ctx, args[0])
 	if err != nil {
 		return err
 	}

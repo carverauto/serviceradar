@@ -267,7 +267,7 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Staging do
         free_bytes_from_df(path)
 
       statfs_bin ->
-        case System.cmd(statfs_bin, ["-timeout", "2s", "--", path], stderr_to_stdout: true) do
+        case System.cmd(statfs_bin, [path], stderr_to_stdout: true) do
           {out, 0} -> parse_statfs_bytes(out)
           _ -> :unknown
         end

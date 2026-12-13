@@ -61,7 +61,7 @@ defmodule ServiceRadarNVR.Disk do
           )
 
         statfs_bin ->
-          System.cmd(statfs_bin, ["-timeout", "2s", "--", root], stderr_to_stdout: true)
+          System.cmd(statfs_bin, [root], stderr_to_stdout: true)
       end
 
     case result do

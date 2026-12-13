@@ -3,11 +3,14 @@
 load("@rules_oci//oci:defs.bzl", "oci_image", "oci_load")
 load("@rules_pkg//pkg:pkg.bzl", "pkg_tar")
 
+_RELEASE_OWNER = "10001.10001"
+
 def file_layer_amd64(
         name,
         src,
         target_path,
         mode = "0755",
+        owner = "0.0",
         visibility = None,
         target_compatible_with = None):
     """Package a single file into a rootfs layer tar."""
@@ -23,6 +26,7 @@ def file_layer_amd64(
         modes = {
             target_path: mode,
         },
+        owner = owner,
         package_dir = "/",
         visibility = visibility,
         target_compatible_with = target_compatible_with,
@@ -112,6 +116,7 @@ EOF
         modes = {
             target_path: "0644",
         },
+        owner = _RELEASE_OWNER,
         package_dir = "/",
         visibility = visibility,
         target_compatible_with = target_compatible_with,
@@ -321,6 +326,7 @@ def declare_elixir_release_container_amd64(
             src = "//go/cmd/tools/elixir-release-launcher:elixir-release-launcher",
             target_path = entrypoint[0].lstrip("/"),
             mode = "0755",
+            owner = _RELEASE_OWNER,
             visibility = visibility,
             target_compatible_with = target_compatible_with,
         )

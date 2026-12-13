@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -349,5 +350,49 @@ func TestRunReportsMissingEpmd(t *testing.T) {
 	err := run(exe, []string{exe, "start"}, []string{"HOSTNAME=core-0", "ENABLE_TLS_DIST=false"})
 	if !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "epmd") {
 		t.Fatalf("expected missing epmd error, got %v", err)
+	}
+}
+
+func TestClusterNodesUseCanonicalHostname(t *testing.T) {
+	t.Parallel()
+
+	shortHost := func() (string, error) { return "node1", nil }
+	lookups := []struct {
+		name   string
+		lookup func(context.Context, string) (string, error)
+		want   string
+	}{
+		{
+			name:   "canonical name",
+			lookup: func(_ context.Context, host string) (string, error) { return host + ".example.test.", nil },
+			want:   "node1.example.test",
+		},
+		{
+			name:   "unresolvable host",
+			lookup: func(context.Context, string) (string, error) { return "", os.ErrNotExist },
+			want:   "node1",
+		},
+	}
+	for service, node := range map[string]string{
+		appCoreELX:      "serviceradar_core",
+		appAgentGateway: "serviceradar_agent_gateway",
+	} {
+		for _, tc := range lookups {
+			_, exe := setupSyntheticRelease(t, service, false)
+			spec, err := buildLaunchSpec(
+				exe,
+				[]string{exe, "start"},
+				[]string{"ENABLE_TLS_DIST=false"},
+				time.Now(),
+				fixedHex,
+				func() (string, error) { return canonicalHostname(shortHost, tc.lookup) },
+			)
+			if err != nil {
+				t.Fatalf("%s %s: %v", service, tc.name, err)
+			}
+			if got, want := envLookupFromSlice(spec.env)["RELEASE_NODE"], node+"@"+tc.want; got != want {
+				t.Errorf("%s %s: RELEASE_NODE = %q, want %q", service, tc.name, got, want)
+			}
+		}
 	}
 }

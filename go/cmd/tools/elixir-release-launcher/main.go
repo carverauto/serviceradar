@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -429,7 +430,10 @@ func startEpmdDaemon(epmdPath string, env []string) error {
 }
 
 func run(exePath string, args, environ []string) error {
-	spec, err := buildLaunchSpec(exePath, args, environ, time.Now(), randomHex2, os.Hostname)
+	hostnameFn := func() (string, error) {
+		return canonicalHostname(os.Hostname, net.DefaultResolver.LookupCNAME)
+	}
+	spec, err := buildLaunchSpec(exePath, args, environ, time.Now(), randomHex2, hostnameFn)
 	if err != nil {
 		return err
 	}

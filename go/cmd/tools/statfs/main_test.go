@@ -13,7 +13,7 @@ func TestStatfsPrintsAvailableBlocksAndBlockSize(t *testing.T) {
 
 	dir := t.TempDir()
 	var buf bytes.Buffer
-	if err := run([]string{"-timeout", "2s", dir}, &buf); err != nil {
+	if err := run([]string{dir}, &buf); err != nil {
 		t.Fatalf("run failed: %v", err)
 	}
 
@@ -36,9 +36,6 @@ func TestStatfsRejectsInvalidArgsAndMissingPath(t *testing.T) {
 	var buf bytes.Buffer
 	if err := run(nil, &buf); !errors.Is(err, errMissingPath) {
 		t.Fatalf("expected errMissingPath, got %v", err)
-	}
-	if err := run([]string{"-timeout", "0s", t.TempDir()}, &buf); !errors.Is(err, errInvalidTimeout) {
-		t.Fatalf("expected errInvalidTimeout, got %v", err)
 	}
 	if err := run([]string{"/nonexistent/serviceradar-statfs-probe"}, &buf); err == nil {
 		t.Fatal("expected missing path to fail")

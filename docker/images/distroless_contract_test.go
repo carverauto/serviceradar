@@ -49,12 +49,14 @@ type elfInfo struct {
 
 type rootfsSnapshot struct {
 	files map[string]tar.Header
+	dirs  map[string]struct{}
 	elf   map[string]elfInfo
 }
 
 func newRootfsSnapshot() rootfsSnapshot {
 	return rootfsSnapshot{
 		files: map[string]tar.Header{},
+		dirs:  map[string]struct{}{},
 		elf:   map[string]elfInfo{},
 	}
 }
@@ -74,6 +76,29 @@ func (s rootfsSnapshot) removeChildren(dir string) {
 			s.removeFile(existing)
 		}
 	}
+	for existing := range s.dirs {
+		if existing == dir || strings.HasPrefix(existing, prefix) {
+			delete(s.dirs, existing)
+		}
+	}
+}
+
+func (s rootfsSnapshot) addDir(dir string) {
+	for ; dir != "" && dir != "."; dir = path.Dir(dir) {
+		if _, exists := s.dirs[dir]; exists {
+			return
+		}
+		s.dirs[dir] = struct{}{}
+	}
+}
+
+func (s rootfsSnapshot) replaceFile(name string, hdr tar.Header) {
+	s.removeFile(name)
+	if _, isDir := s.dirs[name]; isDir {
+		s.removeChildren(name)
+	}
+	s.addDir(path.Dir(name))
+	s.files[name] = hdr
 }
 
 func (s rootfsSnapshot) resolvePath(name string) (string, bool) {
@@ -324,17 +349,14 @@ func (s rootfsSnapshot) applyTarEntry(t *testing.T, hdr *tar.Header, r io.Reader
 	switch hdr.Typeflag {
 	case tar.TypeDir:
 		s.removeFile(norm)
+		s.addDir(norm)
 	case tar.TypeReg:
-		s.removeFile(norm)
-		s.removeChildren(norm)
-		s.files[norm] = *hdr
+		s.replaceFile(norm, *hdr)
 		if info, isELF := inspectTarELF(t, r, norm); isELF {
 			s.elf[norm] = info
 		}
 	case tar.TypeSymlink:
-		s.removeFile(norm)
-		s.removeChildren(norm)
-		s.files[norm] = *hdr
+		s.replaceFile(norm, *hdr)
 	case tar.TypeLink:
 		target, resolved := s.resolveFile(hdr.Linkname)
 		if !resolved {
@@ -345,9 +367,7 @@ func (s rootfsSnapshot) applyTarEntry(t *testing.T, hdr *tar.Header, r io.Reader
 		}
 		linked := s.files[target]
 		info, isELF := s.elf[target]
-		s.removeFile(norm)
-		s.removeChildren(norm)
-		s.files[norm] = linked
+		s.replaceFile(norm, linked)
 		if isELF {
 			s.elf[norm] = info
 		}
@@ -610,6 +630,38 @@ func TestRuntimeLinkageProblems(t *testing.T) {
 			}
 			if !strings.Contains(problems, tc.want) {
 				t.Fatalf("problems = %q, want one containing %q", problems, tc.want)
+			}
+		})
+	}
+}
+
+func TestLayerReplayRemovesReplacedDirectories(t *testing.T) {
+	const (
+		oldLibrary = "opt/runtime/lib/libold.so.1"
+		neighbour  = "opt/runtime-extra/keep"
+	)
+	tests := []struct {
+		name  string
+		entry tar.Header
+	}{
+		{name: "symlink over directory", entry: tar.Header{Name: "opt/runtime", Typeflag: tar.TypeSymlink, Linkname: "/usr/lib"}},
+		{name: "file over directory", entry: tar.Header{Name: "opt/runtime", Typeflag: tar.TypeReg}},
+		{name: "hardlink over directory", entry: tar.Header{Name: "opt/runtime", Typeflag: tar.TypeLink, Linkname: neighbour}},
+		{name: "whiteout", entry: tar.Header{Name: "opt/.wh.runtime", Typeflag: tar.TypeReg}},
+		{name: "opaque whiteout", entry: tar.Header{Name: "opt/runtime/.wh..wh..opq", Typeflag: tar.TypeReg}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			snap := newRootfsSnapshot()
+			for _, name := range []string{oldLibrary, neighbour} {
+				snap.applyTarEntry(t, &tar.Header{Name: name, Typeflag: tar.TypeReg}, strings.NewReader(""))
+			}
+			snap.applyTarEntry(t, &tc.entry, strings.NewReader(""))
+			if _, exists := snap.files[oldLibrary]; exists {
+				t.Errorf("/%s survived", oldLibrary)
+			}
+			if _, exists := snap.files[neighbour]; !exists {
+				t.Errorf("/%s was removed", neighbour)
 			}
 		})
 	}

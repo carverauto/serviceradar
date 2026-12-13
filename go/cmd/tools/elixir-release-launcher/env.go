@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -102,6 +103,20 @@ func readTrimmedFile(path string) (string, error) {
 		return "", err
 	}
 	return strings.TrimRight(string(raw), "\r\n"), nil
+}
+
+func canonicalHostname(
+	hostnameFn func() (string, error),
+	lookupCNAME func(context.Context, string) (string, error),
+) (string, error) {
+	host, err := hostnameFn()
+	if err != nil {
+		return "", err
+	}
+	if canonical, err := lookupCNAME(context.Background(), host); err == nil && canonical != "" {
+		return strings.TrimSuffix(canonical, "."), nil
+	}
+	return host, nil
 }
 
 func resolveHostname(e envMap, fallback string, hostnameFn func() (string, error)) string {
