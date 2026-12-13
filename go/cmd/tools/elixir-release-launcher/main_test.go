@@ -130,6 +130,7 @@ func TestCoreELXStartAndRuntimeConfigCopy(t *testing.T) {
 		"-s", "elixir", "start_cli",
 		"-mode", "embedded",
 		"-setcookie", "cluster-cookie",
+		"-start_epmd", "false",
 		"-name", "serviceradar_core@pod-0.test.local",
 		"-config", wantSysBase,
 		"-boot", filepath.Join(resolvedRoot, "releases", "0.1.0", "start"),
@@ -234,7 +235,7 @@ func TestNVRForcesNoDistributionAndEvalPassesExtraArgs(t *testing.T) {
 	}
 }
 
-func TestPidRequireFileAndRPCRemoteVersion(t *testing.T) {
+func TestPidRequireFileAndRemote(t *testing.T) {
 	t.Parallel()
 
 	root, exe := setupSyntheticRelease(t, appAgentGateway, false)
@@ -282,14 +283,6 @@ func TestPidRequireFileAndRPCRemoteVersion(t *testing.T) {
 	if !slices.Contains(remoteSpec.argv, "-user") || !slices.Contains(remoteSpec.argv, "+iex") || !slices.Contains(remoteSpec.argv, "--remsh") {
 		t.Fatalf("unexpected remote argv: %q", remoteSpec.argv)
 	}
-
-	verSpec, err := buildLaunchSpec(exe, []string{exe, "version"}, nil, time.Now(), fixedHex, fixedHost)
-	if err != nil {
-		t.Fatalf("version failed: %v", err)
-	}
-	if verSpec.output != "serviceradar_agent_gateway 0.1.0\n" {
-		t.Fatalf("version output = %q", verSpec.output)
-	}
 }
 
 func TestExplicitTLSDistRejectsMissingOptfile(t *testing.T) {
@@ -308,5 +301,53 @@ func TestExplicitTLSDistRejectsMissingOptfile(t *testing.T) {
 	)
 	if !errors.Is(err, errInvalidSSLDistOptfile) {
 		t.Fatalf("expected errInvalidSSLDistOptfile, got %v", err)
+	}
+}
+
+func TestCustomReleaseNameKeepsServicePolicy(t *testing.T) {
+	t.Parallel()
+
+	for _, service := range []string{appWebNG, appCoreELX, appAgentGateway} {
+		_, exe := setupSyntheticRelease(t, service, false)
+		_, err := buildLaunchSpec(
+			exe,
+			[]string{exe, "start"},
+			[]string{"RELEASE_NAME=custom", "SERVICERADAR_CERT_POLICY_URL=https://control.test/policy"},
+			time.Now(),
+			fixedHex,
+			fixedHost,
+		)
+		if !errors.Is(err, errManagedPolicyIncomplete) {
+			t.Errorf("%s: expected errManagedPolicyIncomplete, got %v", service, err)
+		}
+	}
+
+	_, exe := setupSyntheticRelease(t, appNVR, false)
+	spec, err := buildLaunchSpec(
+		exe,
+		[]string{exe, "start"},
+		[]string{"RELEASE_NAME=custom"},
+		time.Now(),
+		fixedHex,
+		fixedHost,
+	)
+	if err != nil {
+		t.Fatalf("nvr start failed: %v", err)
+	}
+	if spec.startEpmd {
+		t.Error("nvr must not enable distribution when RELEASE_NAME is overridden")
+	}
+	if got := envLookupFromSlice(spec.env)["RELEASE_NAME"]; got != "custom" {
+		t.Errorf("RELEASE_NAME = %q, want custom", got)
+	}
+}
+
+func TestRunReportsMissingEpmd(t *testing.T) {
+	t.Parallel()
+
+	_, exe := setupSyntheticRelease(t, appCoreELX, false)
+	err := run(exe, []string{exe, "start"}, []string{"HOSTNAME=core-0", "ENABLE_TLS_DIST=false"})
+	if !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "epmd") {
+		t.Fatalf("expected missing epmd error, got %v", err)
 	}
 }

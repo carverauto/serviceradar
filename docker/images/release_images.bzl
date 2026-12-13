@@ -222,7 +222,6 @@ def elixir_release_image_amd64(
         rootfs_tar,
         "//third_party/openssl:elixir_runtime_layer",
         "//third_party/debian_elixir_runtime:elixir_runtime_layer",
-        "//docker/images:statfs_layer_amd64",
     ]
     if launcher_layer != None:
         release_layers.append(launcher_layer)

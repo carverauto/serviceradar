@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -24,7 +23,7 @@ const (
 )
 
 var (
-	errMissingCommand     = errors.New("missing release command (expected start, start_iex, eval, rpc, pid, remote, restart, stop, or version)")
+	errMissingCommand     = errors.New("missing release command (expected start, eval, rpc, pid, or remote)")
 	errUnknownCommand     = errors.New("unknown release command")
 	errMissingExpr        = errors.New("command requires an Elixir expression argument")
 	errInvalidDist        = errors.New("expected RELEASE_DISTRIBUTION to be sname, name, or none")
@@ -39,7 +38,6 @@ type launchSpec struct {
 	env       []string
 	startEpmd bool
 	epmdPath  string
-	output    string
 }
 
 type releaseLayout struct {
@@ -138,7 +136,7 @@ func distributionArgs(dist, node string) ([]string, bool, error) {
 	case distNone:
 		return nil, false, nil
 	case distName, distSname:
-		return []string{"-" + dist, node}, true, nil
+		return []string{"-start_epmd", "false", "-" + dist, node}, true, nil
 	default:
 		return nil, false, fmt.Errorf("%w: %q", errInvalidDist, dist)
 	}
@@ -150,12 +148,6 @@ func parsePidRequireFile(args []string) (string, error) {
 	}
 	if len(args) == 2 && args[0] == "--require-file" && args[1] != "" {
 		return args[1], nil
-	}
-	if len(args) == 1 && strings.HasPrefix(args[0], "--require-file=") {
-		val := strings.TrimPrefix(args[0], "--require-file=")
-		if val != "" {
-			return val, nil
-		}
 	}
 	return "", errInvalidPidArgs
 }
@@ -183,7 +175,8 @@ func buildLaunchSpec(
 	}
 
 	e := newEnvMap(environ)
-	releaseName := e.nonEmptyOr("RELEASE_NAME", filepath.Base(resolvedExe))
+	service := filepath.Base(resolvedExe)
+	releaseName := e.nonEmptyOr("RELEASE_NAME", service)
 	releaseVsn := e.nonEmptyOr("RELEASE_VSN", defaultRelVsn)
 	command := args[1]
 	releaseProg := e.nonEmptyOr("RELEASE_PROG", filepath.Base(args[0]))
@@ -206,11 +199,7 @@ func buildLaunchSpec(
 	e["RELEASE_COMMAND"] = command
 	e["RELEASE_PROG"] = layout.prog
 
-	if command == "version" {
-		return launchSpec{output: layout.name + " " + layout.relVsn + "\n"}, nil
-	}
-
-	if err := applyAppReleaseEnv(e, layout.name, layout.root, hostnameFn); err != nil {
+	if err := applyAppReleaseEnv(e, service, layout.root, hostnameFn); err != nil {
 		return launchSpec{}, err
 	}
 
@@ -257,9 +246,7 @@ func buildCommandSpec(
 ) (launchSpec, error) {
 	switch command {
 	case "start":
-		return buildStartSpec(e, layout, now, randHex, false)
-	case "start_iex":
-		return buildStartSpec(e, layout, now, randHex, true)
+		return buildStartSpec(e, layout, now, randHex)
 	case "eval":
 		if len(rest) == 0 || rest[0] == "" {
 			return launchSpec{}, errMissingExpr
@@ -279,8 +266,6 @@ func buildCommandSpec(
 			return launchSpec{}, fmt.Errorf("%w: %s", errRequiredFileAbsent, reqFile)
 		}
 		return buildRPCSpec(e, layout, randHex, "IO.puts System.pid()")
-	case "restart", "stop":
-		return buildRPCSpec(e, layout, randHex, "System."+command+"()")
 	case "remote":
 		return buildRemoteSpec(e, layout, randHex)
 	default:
@@ -306,7 +291,6 @@ func buildStartSpec(
 	layout releaseLayout,
 	now time.Time,
 	randHex func() (string, error),
-	iexMode bool,
 ) (launchSpec, error) {
 	if err := exportReleaseSysConfig(e, layout, now, randHex); err != nil {
 		return launchSpec{}, err
@@ -316,7 +300,7 @@ func buildStartSpec(
 		return launchSpec{}, err
 	}
 
-	argv := baseErlPrefix(e, layout, iexMode)
+	argv := baseErlPrefix(e, layout, false)
 	argv = append(argv, "-mode", e["RELEASE_MODE"], "-setcookie", e["RELEASE_COOKIE"])
 	argv = append(argv, distArgs...)
 	argv = append(argv,
@@ -326,9 +310,6 @@ func buildStartSpec(
 		"-args_file", e["RELEASE_VM_ARGS"],
 		"-extra", "--no-halt",
 	)
-	if iexMode {
-		argv = append(argv, "+iex")
-	}
 
 	return launchSpec{
 		execPath:  layout.erlexecPath,
@@ -437,9 +418,6 @@ func buildRemoteSpec(
 }
 
 func startEpmdDaemon(epmdPath string, env []string) error {
-	if !isRegularFile(epmdPath) {
-		return nil
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), epmdStartWait)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, epmdPath, "-daemon")
@@ -450,13 +428,9 @@ func startEpmdDaemon(epmdPath string, env []string) error {
 	return nil
 }
 
-func run(exePath string, args, environ []string, stdout io.Writer) error {
+func run(exePath string, args, environ []string) error {
 	spec, err := buildLaunchSpec(exePath, args, environ, time.Now(), randomHex2, os.Hostname)
 	if err != nil {
-		return err
-	}
-	if spec.output != "" {
-		_, err = io.WriteString(stdout, spec.output)
 		return err
 	}
 	if spec.startEpmd {
@@ -473,7 +447,7 @@ func main() {
 		_, _ = fmt.Fprintf(os.Stderr, "elixir-release-launcher: resolve executable: %v\n", err)
 		os.Exit(1)
 	}
-	if err := run(exePath, os.Args, os.Environ(), os.Stdout); err != nil {
+	if err := run(exePath, os.Args, os.Environ()); err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "elixir-release-launcher: %v\n", err)
 		os.Exit(1)
 	}

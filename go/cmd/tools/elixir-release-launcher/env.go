@@ -150,10 +150,10 @@ func applyManagedPeerPolicy(e envMap, releaseRoot string) error {
 
 func applyAppReleaseEnv(
 	e envMap,
-	releaseName, releaseRoot string,
+	service, releaseRoot string,
 	hostnameFn func() (string, error),
 ) error {
-	switch releaseName {
+	switch service {
 	case appWebNG:
 		return applyWebNGEnv(e, releaseRoot)
 	case appCoreELX:

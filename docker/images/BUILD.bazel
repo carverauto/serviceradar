@@ -257,6 +257,7 @@ declare_elixir_release_container_with_debs_amd64(
     },
     extra_tars = [
         ":sshca_signer_layer_amd64",
+        ":statfs_layer_amd64",
         ":ubuntu_feed_merge_layer_amd64",
         ":web_ng_ca_bundle_layer_amd64",
     ],
@@ -297,6 +298,7 @@ declare_elixir_release_container_with_debs_amd64(
         "PATH": "/app/bin:/usr/local/bin:/usr/bin:/bin",
         "MIX_ENV": "prod",
     },
+    extra_tars = [":statfs_layer_amd64"],
     image_title = "serviceradar-nvr",
     local_repo_tag = "registry.carverauto.dev/serviceradar/serviceradar-nvr:local",
     release_tar = "//elixir/serviceradar_nvr:release_tar",
