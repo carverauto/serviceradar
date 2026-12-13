@@ -6,6 +6,7 @@
 - [x] 1.5 Keep the other source's stored groups when a page saves its own.
 - [x] 1.6 Keep SNMP target credentials out of interface selection sync.
 - [x] 1.7 Request one config refresh for a batch of interface saves.
+- [x] 1.8 Reject saves whose polling or rule writes fail, and edits made before settings load.
 
 ## 2. UI
 - [x] 2.1 Use one selection helper for the interface page, device table and favorites.

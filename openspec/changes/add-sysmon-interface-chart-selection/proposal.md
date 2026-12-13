@@ -10,7 +10,8 @@ An indexed port reported only by an agent has no SNMP metric catalog, so its pag
 - Assign each chart group to one source by its exact counter names.
 - Sync generated event and alert rules only when the stored SNMP selection or thresholds change, and polling targets only when the selection changes.
 - Request one SNMP config refresh for a batch of interface saves, including its target and OID writes.
-- Keep a stored selection when a bulk enable cannot read it.
+- Reject edits while the stored settings cannot be read.
+- Reject a save whose polling target, OID or rule writes fail, so the same save can be retried.
 - Keep the credentials of an existing polling target when interface selections change, and store none on a generated target.
 - Reject a save when the interface is gone or its metric source changed after the page was shown.
 

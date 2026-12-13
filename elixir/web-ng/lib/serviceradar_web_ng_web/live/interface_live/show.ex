@@ -19,6 +19,9 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
 
   require Logger
 
+  @settings_edits ~w(toggle_metric toggle_favorite save_egress_settings save_metric_settings save_group delete_group)
+  @settings_unread "Interface settings could not be loaded. Reload the page to change them."
+
   @impl true
   def mount(_params, _session, socket) do
     srql = %{
@@ -45,6 +48,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
      |> assign(:available_metrics, [])
      |> assign(:device, nil)
      |> assign(:settings, nil)
+     |> assign(:settings_unread?, false)
      |> assign(:srql, srql)
      |> assign(:metric_form, to_form(%{}, as: :metric))
      |> assign(:egress_form, to_form(egress_form_values(nil), as: :egress))
@@ -74,7 +78,13 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
     {device, _device_error} = load_device(srql_module, device_uid, scope)
 
     # Load interface settings (favorites, metrics enabled)
-    settings = load_interface_settings(scope, device_uid, interface_uid)
+    {settings, settings_unread?} =
+      case InterfaceSettings.get_by_interface(device_uid, interface_uid, scope: scope, not_found_error?: false) do
+        {:ok, settings} -> {settings, false}
+        {:error, _reason} -> {nil, true}
+      end
+
+    socket = if settings_unread?, do: put_flash(socket, :error, @settings_unread), else: socket
 
     # Load metrics for this interface
     metric_source = MetricsQuery.source(interface)
@@ -134,6 +144,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
      |> assign(:available_metrics, MetricsQuery.available_metrics(interface || %{}, metric_source))
      |> assign(:device, device)
      |> assign(:settings, settings)
+     |> assign(:settings_unread?, settings_unread?)
      |> assign(:egress_form, to_form(egress_form_values(settings), as: :egress))
      |> assign(:can_update_devices, can_update_devices)
      |> assign(:srql, srql)
@@ -183,7 +194,9 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
      )}
   end
 
-  @impl true
+  def handle_event(event, _params, %{assigns: %{settings_unread?: true}} = socket) when event in @settings_edits,
+    do: {:noreply, put_flash(socket, :error, @settings_unread)}
+
   def handle_event("toggle_metric", %{"metric" => metric_name}, socket) do
     source = socket.assigns.metric_source
     selected_metrics = MetricsQuery.selection(socket.assigns.settings, source)
@@ -2069,13 +2082,6 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
   defp admin_status_text(_), do: "Unknown"
 
   # Interface settings helpers
-  defp load_interface_settings(scope, device_uid, interface_uid) do
-    case InterfaceSettings.get_by_interface(device_uid, interface_uid, scope: scope) do
-      {:ok, settings} -> settings
-      {:error, _} -> nil
-    end
-  end
-
   defp upsert_interface_setting(_scope, nil, _interface_uid, _attrs), do: {:error, :no_device}
   defp upsert_interface_setting(_scope, _device_uid, nil, _attrs), do: {:error, :no_interface}
 

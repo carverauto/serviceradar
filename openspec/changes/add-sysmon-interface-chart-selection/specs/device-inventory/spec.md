@@ -30,6 +30,17 @@ The system SHALL store the Sysmon chart selection for an interface separately fr
 - **THEN** the alert rule stays disabled
 - **AND** the polling OIDs are unchanged
 
+#### Scenario: Polling or rule write fails
+- **GIVEN** a changed SNMP selection or threshold
+- **WHEN** reading or writing its polling target, OIDs or generated rules fails
+- **THEN** the save is rejected and the stored settings, OIDs and rules are unchanged
+- **AND** the same save succeeds after recovery
+
+#### Scenario: Selection saved before a credential exists
+- **GIVEN** a device with an SNMP selection but no SNMP credential
+- **WHEN** a credential is added and the same selection is saved again
+- **THEN** the interface is polled
+
 #### Scenario: Batch of interface saves
 - **GIVEN** several interfaces whose SNMP selections change in one bulk action
 - **WHEN** the saved rows change polling targets and OIDs

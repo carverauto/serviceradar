@@ -19,6 +19,12 @@ The interface details page SHALL offer Sysmon byte and total packet charts for a
 - **THEN** the save is rejected
 - **AND** SNMP polling targets are unchanged
 
+#### Scenario: Settings cannot be read
+- **GIVEN** a details page whose stored interface settings failed to load
+- **WHEN** an operator edits metrics, thresholds, groups, the favorite or Internet egress
+- **THEN** the edit is rejected and the stored settings are unchanged
+- **AND** edits work again after the settings load
+
 ### Requirement: Chart Groups Belong To One Metric Source
 The web UI SHALL assign a chart group to Sysmon only when every member is an exact Sysmon interface counter, and to SNMP otherwise. It SHALL show, query, edit and delete a group only on the page of its own source.
 

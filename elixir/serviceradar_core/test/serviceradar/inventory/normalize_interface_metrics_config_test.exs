@@ -3,6 +3,8 @@ defmodule ServiceRadar.Inventory.NormalizeInterfaceMetricsConfigTest do
 
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Inventory.Changes.NormalizeInterfaceMetricsConfig
+  alias ServiceRadar.Inventory.Changes.SyncMetricEventRules
+  alias ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig
   alias ServiceRadar.Inventory.InterfaceMetrics
   alias ServiceRadar.Inventory.InterfaceSettings
 
@@ -66,6 +68,32 @@ defmodule ServiceRadar.Inventory.NormalizeInterfaceMetricsConfigTest do
 
     for name <- ~w(ifInOctets network.errors_recv network.bytes_recv.total networkxbytes_recv) do
       refute build.([name]).valid?
+    end
+  end
+
+  test "a save without SNMP settings passes the rule and polling syncs untouched" do
+    group = %{"id" => "host", "name" => "Packets", "metrics" => ["network.packets_recv"]}
+
+    for attrs <- [
+          %{sysmon_metrics_selected: ["network.packets_recv"]},
+          %{metric_groups: [group]},
+          %{tags: ["edge"]},
+          %{internet_egress: true},
+          %{favorited: true}
+        ],
+        sync <- [SyncMetricEventRules, SyncSnmpInterfaceConfig] do
+      changeset =
+        Ash.Changeset.for_create(
+          InterfaceSettings,
+          :upsert,
+          Map.merge(%{device_id: "node-a", interface_uid: "ifindex:38"}, attrs),
+          actor: SystemActor.system(:interface_settings_test)
+        )
+
+      assert changeset.valid?
+      saved = struct(InterfaceSettings, changeset.attributes)
+      %{after_action: [hook]} = sync.change(%{changeset | after_action: []}, [], %{})
+      assert hook.(changeset, saved) == {:ok, saved}
     end
   end
 

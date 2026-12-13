@@ -1,6 +1,9 @@
 defmodule ServiceRadar.Inventory.MetricRuleSync do
   @moduledoc """
   Sync metric-derived EventRules and StatefulAlertRules from interface settings.
+
+  A threshold that does not make a valid rule is logged and skipped. Any other
+  failure is returned.
   """
 
   alias ServiceRadar.Actors.SystemActor
@@ -11,22 +14,25 @@ defmodule ServiceRadar.Inventory.MetricRuleSync do
   require Ash.Query
   require Logger
 
-  @spec sync(InterfaceSettings.t()) :: :ok
+  @spec sync(InterfaceSettings.t()) :: :ok | {:error, term()}
   def sync(%InterfaceSettings{} = settings) do
     actor = SystemActor.system(:metric_rule_sync)
     thresholds = normalize_thresholds(settings.metric_thresholds)
 
-    Enum.each(thresholds, fn {metric, config} ->
+    Enum.reduce_while(thresholds, :ok, fn {metric, config}, :ok ->
       metric_name = normalize_metric_name(metric)
-      sync_event_rule(settings, metric_name, config, actor)
-      sync_alert_rule(settings, metric_name, config, actor)
-    end)
 
-    :ok
+      with :ok <- sync_event_rule(settings, metric_name, config, actor),
+           :ok <- sync_alert_rule(settings, metric_name, config, actor) do
+        {:cont, :ok}
+      else
+        error -> {:halt, error}
+      end
+    end)
   rescue
     error ->
       Logger.warning("Metric rule sync failed: #{inspect(error)}")
-      :ok
+      {:error, error}
   end
 
   defp sync_event_rule(settings, metric_name, config, actor) do
@@ -99,8 +105,7 @@ defmodule ServiceRadar.Inventory.MetricRuleSync do
         |> log_result(resource, name, :update)
 
       {:error, reason} ->
-        Logger.warning("Failed to load #{resource} #{name}: #{inspect(reason)}")
-        :error
+        log_result({:error, reason}, resource, name, :load)
     end
   end
 
@@ -109,7 +114,7 @@ defmodule ServiceRadar.Inventory.MetricRuleSync do
   defp log_result({:error, reason}, resource, name, action) do
     Logger.warning("Failed to #{action} #{resource} #{name}: #{inspect(reason)}")
 
-    :error
+    if match?(%Ash.Error.Invalid{}, reason), do: :ok, else: {:error, reason}
   end
 
   defp metric_event_rule_name(settings, metric_name) do
@@ -197,7 +202,9 @@ defmodule ServiceRadar.Inventory.MetricRuleSync do
   defp normalize_metric_name(metric) when is_binary(metric), do: metric
   defp normalize_metric_name(metric), do: to_string(metric)
 
-  defp normalize_thresholds(metrics) when is_map(metrics), do: metrics
+  defp normalize_thresholds(metrics) when is_map(metrics),
+    do: Map.filter(metrics, fn {_metric, config} -> is_map(config) end)
+
   defp normalize_thresholds(_), do: %{}
 
   defp config_value(config, key, default \\ nil) when is_map(config) do

@@ -3,7 +3,8 @@ defmodule ServiceRadar.Inventory.Changes.SyncMetricEventRules do
   Ash change that syncs metric-derived EventRules and StatefulAlertRules.
 
   Only a save that changes the stored SNMP selection or thresholds syncs them. Any
-  other save leaves the rules as operators last set them.
+  other save leaves the rules as operators last set them. A failed sync rejects the
+  save, so the same save can be retried.
   """
 
   use Ash.Resource.Change
@@ -13,16 +14,18 @@ defmodule ServiceRadar.Inventory.Changes.SyncMetricEventRules do
   @impl true
   def change(changeset, _opts, _context) do
     Ash.Changeset.after_action(changeset, fn changeset, settings ->
-      if changeset.context[:snmp_selection_changed?] or
-           changeset.context[:metric_thresholds_changed?] do
-        MetricRuleSync.sync(settings)
-      end
-
-      {:ok, settings}
+      with :ok <- sync_changed(changeset.context, settings), do: {:ok, settings}
     end)
   end
 
   @impl true
   # An atomic update never calls change/3, so the hook is registered here too.
   def atomic(changeset, opts, context), do: {:ok, change(changeset, opts, context)}
+
+  defp sync_changed(%{snmp_selection_changed?: true}, settings), do: MetricRuleSync.sync(settings)
+
+  defp sync_changed(%{metric_thresholds_changed?: true}, settings),
+    do: MetricRuleSync.sync(settings)
+
+  defp sync_changed(_context, _settings), do: :ok
 end

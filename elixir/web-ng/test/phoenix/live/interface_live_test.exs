@@ -915,12 +915,144 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
       save.(Map.merge(on.(["ifInErrors", "ifOutErrors"]), limit.(5)))
       assert state.() == {false, 8.0}
 
+      assert InterfaceData.bulk_update_tags(scope, id, MapSet.new([uid]), ["edge"]) == 1
+      assert InterfaceData.bulk_update_tags(scope, id, MapSet.new([uid]), ["core"]) == 1
+      assert InterfaceData.bulk_update_internet_egress(scope, id, MapSet.new([uid]), true) == 1
+      group = %{"id" => "errors", "name" => "Errors", "metrics" => ["ifInErrors"]}
+      save.(%{metric_groups: [group]})
+      save.(%{sysmon_metrics_selected: ["network.packets_recv"]})
+      assert {:ok, saved} = InterfaceSettings.get_by_interface(id, uid, scope: scope)
+      assert %{tags: ["edge", "core"], internet_egress: true, metric_groups: [^group]} = saved
+      assert saved.sysmon_metrics_selected == ["network.packets_recv"]
+      assert state.() == {false, 8.0}
+
       save.(limit.(9))
       assert state.() == {true, 8.0}
 
       tune.()
       save.(on.(["ifInErrors"]))
       assert state.() == {true, 1.0}
+    end
+
+    test "a failed polling or rule write rejects the save and the same save works after recovery", %{
+      scope: scope,
+      device_uid: id
+    } do
+      uid = "ifindex:66"
+      _polled? = polled_host_port(id, uid, 66)
+      out_errors = %{"name" => "ifOutErrors", "oid" => "1.3.6.1.2.1.2.2.1.20", "data_type" => "counter"}
+      put_catalog(id, uid, [out_errors | @error_catalog])
+
+      threshold = %{"enabled" => true, "comparison" => "gt", "value" => 5}
+      targets = "SELECT id FROM platform.snmp_targets WHERE host = '#{id}.example.test'"
+      oids = "SELECT id FROM platform.snmp_oid_configs WHERE snmp_target_id IN (#{targets})"
+
+      block_name = fn table, name ->
+        [
+          "ALTER TABLE platform.#{table} ADD CONSTRAINT synthetic_block CHECK (name <> '#{name}') NOT VALID",
+          "ALTER TABLE platform.#{table} DROP CONSTRAINT synthetic_block"
+        ]
+      end
+
+      hold = fn table, ids ->
+        [
+          "CREATE TABLE platform.synthetic_hold (id uuid REFERENCES platform.#{table} (id))",
+          "INSERT INTO platform.synthetic_hold #{ids}",
+          "DROP TABLE platform.synthetic_hold"
+        ]
+      end
+
+      polled = fn ->
+        Repo.query!("SELECT name FROM platform.snmp_oid_configs WHERE id IN (#{oids}) ORDER BY name").rows
+      end
+
+      names = fn metrics -> for metric <- metrics, do: ["#{metric}::#{uid}"] end
+
+      fails_then_saves = fn attrs, expected, failure ->
+        {broken, [recover]} = Enum.split(failure, -1)
+        {:ok, before} = InterfaceSettings.get_by_interface(id, uid, scope: scope)
+        polled_before = polled.()
+
+        Enum.each(broken, &Repo.query!/1)
+        assert {:error, _} = InterfaceSettings.upsert(id, uid, attrs, scope: scope)
+        {:ok, kept} = InterfaceSettings.get_by_interface(id, uid, scope: scope)
+        fields = [:metrics_enabled, :metrics_selected, :metric_thresholds]
+        assert Map.take(kept, fields) == Map.take(before, fields)
+        assert polled.() == polled_before
+
+        Repo.query!(recover)
+        assert {:ok, _} = InterfaceSettings.upsert(id, uid, attrs, scope: scope)
+        assert polled.() == names.(expected)
+      end
+
+      on = &%{metrics_enabled: true, metrics_selected: &1}
+      off = %{metrics_enabled: false, metrics_selected: []}
+      both = ["ifInErrors", "ifOutErrors"]
+      {:ok, _} = InterfaceSettings.upsert(id, uid, on.(["ifInErrors"]), scope: scope)
+
+      fails_then_saves.(on.(both), both, block_name.("snmp_oid_configs", "ifOutErrors::#{uid}"))
+
+      fails_then_saves.(
+        %{metric_thresholds: %{"ifInErrors" => threshold}},
+        both,
+        block_name.("event_rules", "metric:event:#{id}:#{uid}:ifInErrors")
+      )
+
+      fails_then_saves.(on.(["ifInErrors"]), ["ifInErrors"], hold.("snmp_oid_configs", oids))
+      fails_then_saves.(off, [], hold.("snmp_targets", targets))
+      assert Repo.query!(targets).rows == []
+    end
+
+    test "a page that could not read its settings rejects edits until they load", %{
+      conn: conn,
+      scope: scope,
+      device_uid: id
+    } do
+      use_interface_rates()
+      uid = "ifindex:67"
+      path = ~p"/devices/#{id}/interfaces/#{uid}"
+      _polled? = polled_host_port(id, uid, 67)
+      stored_group = %{"id" => "packets", "name" => "Packets in", "metrics" => ["network.packets_recv"]}
+
+      {:ok, _} =
+        InterfaceSettings.upsert(
+          id,
+          uid,
+          %{favorited: true, sysmon_metrics_selected: ["network.packets_recv"], metric_groups: [stored_group]},
+          scope: scope
+        )
+
+      stored = fn ->
+        {:ok, settings} = InterfaceSettings.get_by_interface(id, uid, scope: scope)
+        Map.take(settings, [:favorited, :sysmon_metrics_selected, :metric_groups, :internet_egress])
+      end
+
+      before = stored.()
+      rename = &"ALTER TABLE platform.interface_settings RENAME COLUMN #{&1} TO #{&2}"
+      Repo.query!(rename.("sysmon_metrics_selected", "synthetic_unreadable"))
+      {:ok, view, html} = live(conn, path)
+      Repo.query!(rename.("synthetic_unreadable", "sysmon_metrics_selected"))
+      assert html =~ "Interface settings could not be loaded"
+
+      group = %{"id" => "", "name" => "Bytes in", "metrics" => %{"network.bytes_recv" => "true"}}
+      toggle = %{"metric" => "network.bytes_recv"}
+
+      for {event, params} <- [
+            {"toggle_metric", toggle},
+            {"toggle_favorite", %{}},
+            {"save_group", %{"group" => group}},
+            {"delete_group", %{"group_id" => "packets"}},
+            {"save_egress_settings", %{"egress" => %{"internet_egress" => "true"}}}
+          ] do
+        assert render_click(view, event, params) =~ "Interface settings could not be loaded"
+        assert stored.() == before
+      end
+
+      {:ok, view, html} = live(conn, path)
+      refute html =~ "Interface settings could not be loaded"
+      render_click(view, "toggle_metric", toggle)
+      assert stored.().sysmon_metrics_selected == ["network.bytes_recv", "network.packets_recv"]
+      assert stored.().metric_groups == [stored_group]
     end
 
     test "a batch that rewrites targets and OIDs requests one refresh that reaches every poller", %{

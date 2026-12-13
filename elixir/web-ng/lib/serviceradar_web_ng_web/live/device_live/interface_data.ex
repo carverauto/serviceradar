@@ -281,17 +281,12 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
     selected_uids
     |> MapSet.to_list()
     |> Enum.map(fn uid ->
-      existing_tags =
-        case InterfaceSettings.get_by_interface(device_uid, uid, scope: scope) do
-          {:ok, settings} -> settings.tags || []
-          _ -> []
-        end
-
-      merged_tags = Enum.uniq(existing_tags ++ tags)
-
-      case upsert_interface_setting(scope, device_uid, uid, %{tags: merged_tags}) do
-        {:ok, _} -> :ok
-        {:error, _} -> :error
+      with {:ok, settings} <-
+             InterfaceSettings.get_by_interface(device_uid, uid, scope: scope, not_found_error?: false),
+           existing_tags = (settings && settings.tags) || [],
+           {:ok, _} <-
+             upsert_interface_setting(scope, device_uid, uid, %{tags: Enum.uniq(existing_tags ++ tags)}) do
+        :ok
       end
     end)
     |> Enum.count(&(&1 == :ok))

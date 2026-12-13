@@ -2629,8 +2629,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
             name: "Synthetic interface selections #{unique}",
             agent_ids: [agent_id],
             priority: 1_000_000,
-            target_query: "in:devices uid:(#{uids})",
-            credential_secret_id: profile_secret.id
+            target_query: "in:devices uid:(#{uids})"
           },
           actor: actor
         )
@@ -2689,6 +2688,19 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
         targets = stored.()
         Enum.all?(before, &(Map.take(targets[&1.host], fields) == Map.take(&1, fields)))
       end
+
+      select.(["ifInErrors"])
+      assert kept?.()
+      refute is_map_key(stored.(), new_host)
+
+      profile =
+        profile
+        |> Ash.Changeset.for_update(
+          :bind_reusable_credential,
+          %{credential_secret_id: profile_secret.id},
+          actor: actor
+        )
+        |> Ash.update!(actor: actor)
 
       select.(["ifInErrors"])
       assert kept?.()
