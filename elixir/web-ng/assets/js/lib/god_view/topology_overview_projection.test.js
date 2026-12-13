@@ -358,6 +358,64 @@ describe("topology_overview_projection", () => {
       expect(prepareTopologyOverviewInput({...graph, edges: [...graph.edges].reverse()})).toEqual(page)
   })
 
+  it("prefers direct-physical over weaker attachments for ordinary clients on bounded pages", () => {
+    const page = prepareTopologyOverviewInput({
+      _topologyBoundedPage: true,
+      nodes: [
+        {id: "anchor-a", details: {type: "switch"}},
+        {id: "anchor-z", details: {type: "switch"}},
+        {id: "client", details: {type: "server"}},
+      ],
+      edges: [
+        {id: "backbone", source: "anchor-a", target: "anchor-z", topologyClass: "backbone"},
+        {id: "weaker", source: "anchor-a", target: "client", topologyClass: "endpoints",
+          evidenceClass: "endpoint-attachment"},
+        {id: "physical", source: "anchor-z", target: "client", topologyClass: "endpoints",
+          evidenceClass: "direct-physical"},
+      ],
+    })
+    expect(page.treeRelations.flatMap(relation => relation.semanticRelationIds).sort()).toEqual(["backbone", "physical"])
+    expect(page.crossLinks.flatMap(relation => relation.semanticRelationIds)).toEqual(["weaker"])
+  })
+
+  const learned = {id: "learned", source: "access", target: "guest", topologyClass: "endpoints",
+    evidenceClass: "direct-physical"}
+  const weakUplink = {id: "uplink", source: "access", target: "host", topologyClass: "inferred"}
+  const formerHosting = {id: "former", source: "guest", target: "old-host", topologyClass: "hosted", stale: true}
+  it.each([
+    {name: "learned endpoint without a host uplink", links: [learned], cross: ["learned"]},
+    {name: "inferred observation", links: [{...learned, topologyClass: "inferred"}], cross: ["learned"]},
+    {name: "weaker observed link", links: [{...learned, topologyClass: "observed"}], cross: ["learned"]},
+    {name: "stale physical link", links: [{...learned, topologyClass: "backbone", stale: true}], cross: ["learned"]},
+    {name: "stale published link", links: [{...learned, layoutTree: true, stale: true}], cross: ["learned"]},
+    {name: "guest-reported switch", links: [{...learned, source: "guest", target: "access", topologyClass: "inferred"}],
+      cross: ["learned"]},
+    {name: "inferred host uplink", links: [learned, weakUplink], cross: ["learned"]},
+    {name: "stale former hosting", links: [formerHosting], cross: ["former"]},
+    {name: "stale nested hosting", links: [{...formerHosting, source: "client", target: "guest"}], cross: []},
+    {name: "fresh published link", links: [{...learned, layoutTree: true}], cross: []},
+    {name: "current physical guest uplink", links: [{...learned, topologyClass: "backbone"}], cross: []},
+    {name: "client learned behind the guest", links: [{...learned, source: "guest", target: "client"}], cross: []},
+  ])("keeps current hosting in the bounded tree with $name", ({links, cross}) => {
+    const graph = {
+      _topologyBoundedPage: true,
+      nodes: [
+        {id: "access", details: {type: "switch"}},
+        {id: "client", details: {type: "server"}},
+        {id: "guest", details: {type: "virtual"}},
+        {id: "host", details: {type: "hypervisor"}},
+        {id: "old-host", details: {type: "hypervisor"}},
+      ],
+      edges: [{id: "hosting", source: "guest", target: "host", topologyClass: "hosted"}, ...links],
+    }
+    const page = prepareTopologyOverviewInput(graph)
+    const tree = ["hosting", ...links.map(({id}) => id).filter(id => !cross.includes(id))].sort()
+    expect(page.treeRelations.flatMap(relation => relation.semanticRelationIds).sort()).toEqual(tree)
+    expect(page.crossLinks.flatMap(relation => relation.semanticRelationIds)).toEqual(cross)
+    expect(page.roots).toHaveLength(graph.nodes.length - tree.length)
+    expect(prepareTopologyOverviewInput({...graph, edges: [...graph.edges].reverse()})).toEqual(page)
+  })
+
   it("chooses a summary parent by canonical pair when multiple attachment candidates exist", () => {
     const graph = {
       nodes: [

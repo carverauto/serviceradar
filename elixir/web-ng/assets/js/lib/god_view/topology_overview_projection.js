@@ -77,16 +77,9 @@ function isAttachmentRelation(edge) {
   )
 }
 
-// A direct observation of a guest on a bridge port is still an endpoint
-// observation. On partial or older pages, follow the Atlas association order.
-const DETAIL_TRUST = new Map([
-  ["backbone", 0], ["logical", 1], ["hosted", 2], ["endpoints", 3], ["inferred", 4],
-])
-
-function trustRank(edge, boundedPage) {
+function trustRank(edge) {
   const metadata = metadataFor(edge)
   const topologyClass = stringValue(edge?.topologyClass).toLowerCase()
-  if (boundedPage && DETAIL_TRUST.has(topologyClass)) return DETAIL_TRUST.get(topologyClass)
   const evidenceClass = stringValue(edge?.evidenceClass ?? edge?.evidence_class).toLowerCase()
   const topologyPlane = stringValue(metadata.topology_plane).toLowerCase()
 
@@ -255,7 +248,7 @@ function aggregatePairs(graph, normalized, boundedPage) {
       transport,
       evidence: evidenceFor(edge, relationId, sourceId, targetId),
       relationId,
-      trustRank: trustRank(edge, boundedPage),
+      trustRank: trustRank(edge),
       layoutTree: boundedPage && edge.layoutTree === true,
       stale,
     })
@@ -271,10 +264,6 @@ function aggregatePairs(graph, normalized, boundedPage) {
     })
     const currentEntries = entries.filter((entry) => !entry.stale)
     const preferredEntries = currentEntries.length > 0 ? currentEntries : entries
-    const rank = Math.min(...preferredEntries.map((entry) => entry.trustRank))
-    const guestAttachment = guests.size > 0 && preferredEntries.every(({trustRank, evidence}) =>
-      trustRank !== rank || (["endpoints", "inferred"].includes(evidence.topologyClass) && guests.has(evidence.targetId)),
-    )
     return {
       ...pair,
       entries,
@@ -282,12 +271,20 @@ function aggregatePairs(graph, normalized, boundedPage) {
       semanticRelationIds: sortedUnique(entries.map((entry) => entry.relationId)),
       freshnessRank: currentEntries.length > 0 ? 0 : 1,
       treeRank: preferredEntries.some((entry) => entry.layoutTree) ? 0 : 1,
-      trustRank: rank,
-      guestRank: guestAttachment ? 1 : 0,
+      trustRank: Math.min(...preferredEntries.map((entry) => entry.trustRank)),
     }
   })
 
-  return {pairs: aggregated, transportDegree, omittedMalformedEdges}
+  return {pairs: aggregated, guests, transportDegree, omittedMalformedEdges}
+}
+
+function isGuestObservation(pair, guests, infrastructureIds) {
+  if (!pair.nodeIds.some((id) => guests.has(id))) return false
+  if (pair.freshnessRank === 0 && pair.treeRank === 0) return false
+  if (pair.entries.some(({stale, evidence}) =>
+    !stale && ["backbone", "logical", "hosted"].includes(evidence.topologyClass))) return false
+  return pair.entries.some(({evidence: {sourceId, targetId, topologyClass}}) =>
+    topologyClass === "hosted" ? guests.has(sourceId) : guests.has(targetId) || infrastructureIds.has(targetId))
 }
 
 // An endpoint the server did not cluster -- its anchor holds fewer than the cluster minimum --
@@ -390,7 +387,6 @@ function comparePair(left, right) {
   return left.freshnessRank - right.freshnessRank ||
     left.treeRank - right.treeRank ||
     left.trustRank - right.trustRank ||
-    left.guestRank - right.guestRank ||
     left.pairId.localeCompare(right.pairId)
 }
 
@@ -593,7 +589,7 @@ export function prepareTopologyOverviewInput(graph) {
   // same real attachment projection without the unbounded overview fan cap.
   const boundedPage = graph?._topologyBoundedPage === true && normalized.nodes.length <= 128
   const maximumEndpoints = boundedPage ? 128 : MAX_UNCLUSTERED_ENDPOINTS_PER_ANCHOR
-  const {pairs, transportDegree, omittedMalformedEdges} = aggregatePairs(graph, normalized, boundedPage)
+  const {pairs, guests, transportDegree, omittedMalformedEdges} = aggregatePairs(graph, normalized, boundedPage)
   const {attached, infrastructureIds, leaves, members, semanticNodes, summaries, visibleIds} =
     overviewNodes(normalized, pairs, maximumEndpoints, boundedPage)
   const infrastructure = normalized.nodes.filter((node) => infrastructureIds.has(node.id))
@@ -608,7 +604,7 @@ export function prepareTopologyOverviewInput(graph) {
   const crossLinks = []
   for (const pair of candidatePairs) {
     const [left, right] = pair.nodeIds
-    if (unionFind.join(left, right)) treePairs.push(pair)
+    if (!isGuestObservation(pair, guests, infrastructureIds) && unionFind.join(left, right)) treePairs.push(pair)
     else crossLinks.push(relationFromPair(pair, left, right))
   }
 
