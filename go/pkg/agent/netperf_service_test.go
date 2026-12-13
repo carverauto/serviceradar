@@ -801,13 +801,10 @@ func TestNetperfRealSenderResponderPreemption(t *testing.T) {
 			// The preempted run yields for at least netperfSchedYieldDelay after the on-demand
 			// command. Stopping the service then keeps the deferred run from opening another
 			// session, so the responder must end with none.
-			svc.mu.Lock()
-			target := svc.targets[0]
-			svc.mu.Unlock()
 			require.Eventually(t, func() bool {
 				svc.mu.Lock()
 				defer svc.mu.Unlock()
-				return !target.nextRun.Before(preemptedAfter.Add(netperfSchedYieldDelay))
+				return len(svc.targets) == 1 && !svc.targets[0].nextRun.Before(preemptedAfter.Add(netperfSchedYieldDelay))
 			}, 10*time.Second, 10*time.Millisecond)
 			require.NoError(t, svc.Stop(context.Background()))
 			require.Eventually(t, func() bool {
