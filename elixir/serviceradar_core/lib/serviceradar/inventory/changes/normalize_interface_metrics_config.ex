@@ -3,6 +3,7 @@ defmodule ServiceRadar.Inventory.Changes.NormalizeInterfaceMetricsConfig do
   Normalizes interface metrics settings so disablement consistently clears selections
   and the composite groups of the metric source being disabled. The SNMP selection
   and the Sysmon chart selection are separate fields and never change each other.
+  Each stores a counter once.
 
   A chart group save that names its `metric_source` in the context replaces only the
   groups of that source. The stored groups of the other source are kept.
@@ -43,6 +44,7 @@ defmodule ServiceRadar.Inventory.Changes.NormalizeInterfaceMetricsConfig do
     changeset
     |> keep_other_source_groups()
     |> normalize_snmp_selection()
+    |> unique_sysmon_selection()
     |> clear_hidden_sysmon_groups()
     |> reject_new_percentages()
     |> record_snmp_changes()
@@ -129,6 +131,20 @@ defmodule ServiceRadar.Inventory.Changes.NormalizeInterfaceMetricsConfig do
     if normalized_selected == [],
       do: clear_metric_groups(changeset, stored, :snmp),
       else: changeset
+  end
+
+  defp unique_sysmon_selection(changeset) do
+    case Ash.Changeset.fetch_change(changeset, :sysmon_metrics_selected) do
+      {:ok, [_ | _] = names} ->
+        Ash.Changeset.force_change_attribute(
+          changeset,
+          :sysmon_metrics_selected,
+          Enum.uniq(names)
+        )
+
+      _ ->
+        changeset
+    end
   end
 
   defp clear_hidden_sysmon_groups(changeset) do

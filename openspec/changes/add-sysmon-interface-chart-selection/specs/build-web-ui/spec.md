@@ -63,6 +63,12 @@ The interface details page SHALL offer Sysmon byte and total packet charts for a
 - **THEN** its line is removed and its event and alert rules are disabled
 - **AND** its other values are kept
 
+#### Scenario: Threshold form saved without a change
+- **GIVEN** a stored threshold that omits some fields or holds fields the form does not show
+- **WHEN** an operator saves its form
+- **THEN** only the fields the operator changed are written
+- **AND** saving an unchanged form leaves the threshold and its rules as they were, including an alert disabled separately
+
 #### Scenario: Percentage threshold without a link speed
 - **GIVEN** a percentage threshold on an interface that reports no speed
 - **WHEN** the interface is charted or evaluated

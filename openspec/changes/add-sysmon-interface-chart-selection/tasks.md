@@ -23,6 +23,7 @@
 - [x] 1.22 Keep the stored SNMP field an upsert omits, and reject Sysmon counters added to the SNMP selection.
 - [x] 1.23 Resolve requested defaults from discovery whatever is stored, and reject added Sysmon counters while collection is off.
 - [x] 1.24 Keep a Sysmon counter stored in the SNMP selection when a page enables or edits SNMP counters.
+- [x] 1.25 Store and read a repeated Sysmon counter once.
 
 ## 2. UI
 - [x] 2.1 Use one selection helper for the interface page, device table and favorites.
@@ -38,6 +39,7 @@
 - [x] 2.11 Show discovery guidance instead of collection controls for ports without discovered counters.
 - [x] 2.12 Reject stale threshold saves for a deselected counter and groups without members.
 - [x] 2.13 Reject a threshold form whose stored threshold changed, and show the current values.
+- [x] 2.14 Write only the changed fields of a threshold form, and describe what enabling favorites collects.
 
 ## 3. Verification
 - [x] 3.1 Add synthetic tests for both catalog transitions, groups, favorites, delayed saves and the column shape.

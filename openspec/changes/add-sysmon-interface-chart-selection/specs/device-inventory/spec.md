@@ -7,6 +7,11 @@ The system SHALL store the Sysmon chart selection for an interface separately fr
 - **WHEN** the interface shows Sysmon charts
 - **THEN** it inherits the stored enabled flag and the byte counters that match the stored selection
 
+#### Scenario: Counter submitted more than once
+- **GIVEN** a Sysmon selection that repeats a counter
+- **WHEN** it is saved or read
+- **THEN** the counter counts once, in its first position
+
 #### Scenario: Charts are explicitly off
 - **GIVEN** interface settings with an empty Sysmon selection
 - **WHEN** the interface shows Sysmon charts after a reload

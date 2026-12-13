@@ -99,6 +99,32 @@ defmodule ServiceRadar.Inventory.NormalizeInterfaceMetricsConfigTest do
     end
   end
 
+  test "a chart selection stores a repeated counter once, in the submitted order" do
+    stored = %InterfaceSettings{device_id: "node-a", interface_uid: "ifindex:38"}
+    actor = SystemActor.system(:interface_settings_test)
+
+    attrs = %{
+      sysmon_metrics_selected: ~w(network.packets_sent network.bytes_recv network.packets_sent)
+    }
+
+    keys = %{device_id: "node-a", interface_uid: "ifindex:38"}
+
+    for changeset <- [
+          Ash.Changeset.for_create(InterfaceSettings, :upsert, Map.merge(keys, attrs),
+            actor: actor
+          ),
+          Ash.Changeset.for_create(InterfaceSettings, :create, Map.merge(keys, attrs),
+            actor: actor
+          ),
+          Ash.Changeset.for_update(stored, :update, attrs, actor: actor)
+        ] do
+      assert changeset.valid?
+
+      assert changeset.attributes.sysmon_metrics_selected ==
+               ~w(network.packets_sent network.bytes_recv)
+    end
+  end
+
   test "an update that submits the stored SNMP selection again still counts as submitting it" do
     stored = %InterfaceSettings{
       device_id: "node-a",

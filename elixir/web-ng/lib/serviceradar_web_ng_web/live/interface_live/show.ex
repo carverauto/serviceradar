@@ -394,10 +394,12 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
   end
 
   defp metric_settings_attrs(socket, params, metric_name) do
-    settings = socket.assigns.settings
+    %{settings: settings, interface: interface} = socket.assigns
     selected = MetricsQuery.selection(settings, :snmp)
-    config = params |> keep_threshold_type(metric_name, socket) |> build_metric_config()
-    attrs = %{metric_thresholds: settings |> settings_map_value(:metric_thresholds) |> Map.put(metric_name, config)}
+    thresholds = settings_map_value(settings, :metric_thresholds)
+    stored = metric_threshold_config(settings, metric_name)
+    config = params |> keep_threshold_type(metric_name, socket) |> edited_metric_config(metric_name, stored, interface)
+    attrs = %{metric_thresholds: if(config == stored, do: thresholds, else: Map.put(thresholds, metric_name, config))}
 
     if config_enabled?(config) and metric_name not in selected do
       [metric_name | selected] |> Enum.sort() |> MetricsQuery.selection_attrs(:snmp, settings) |> Map.merge(attrs)
@@ -1481,6 +1483,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
                   <option value="eq" selected={@form[:comparison].value == "eq"}>
                     Equal to (=)
                   </option>
+                  <.stored_option value={@form[:comparison].value} known={~w(gt gte lt lte eq)} />
                 </select>
               </div>
               <div class="flex flex-col gap-1.5">
@@ -1541,6 +1544,10 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
                   <option value="emergency" selected={@form[:event_severity].value == "emergency"}>
                     Emergency
                   </option>
+                  <.stored_option
+                    value={@form[:event_severity].value}
+                    known={~w(info warning critical emergency)}
+                  />
                 </select>
               </div>
               <div class="flex flex-col gap-1.5">
@@ -1649,6 +1656,10 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
                   <option value="emergency" selected={@form[:alert_severity].value == "emergency"}>
                     Emergency
                   </option>
+                  <.stored_option
+                    value={@form[:alert_severity].value}
+                    known={~w(info warning critical emergency)}
+                  />
                 </select>
               </div>
             </div>
@@ -1695,6 +1706,15 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
         <button phx-click="close_metric_modal">close</button>
       </form>
     </dialog>
+    """
+  end
+
+  attr :value, :any, required: true
+  attr :known, :list, required: true
+
+  defp stored_option(assigns) do
+    ~H"""
+    <option :if={@value not in [nil, "" | @known]} value={@value} selected>{@value}</option>
     """
   end
 
@@ -2356,6 +2376,32 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
   end
 
   defp has_interface_speed?(_), do: false
+
+  defp edited_metric_config(params, metric_name, stored, interface) do
+    [shown, edited] =
+      for values <- [metric_form_values(metric_name, stored, interface), params] do
+        values
+        |> Map.new(fn {key, value} -> {key, value |> to_string() |> String.replace(["\r", "\n"], "")} end)
+        |> build_metric_config()
+      end
+
+    cond do
+      edited == shown -> stored
+      stored == %{} -> edited
+      true -> apply_edits(stored, shown, edited)
+    end
+  end
+
+  defp apply_edits(stored, shown, edited) do
+    for key <- Map.keys(Map.merge(shown, edited)), shown[key] != edited[key], reduce: stored do
+      config ->
+        case edited[key] do
+          nil -> Map.delete(config, key)
+          %{} = nested -> Map.put(config, key, config |> settings_map_value(key) |> apply_edits(shown[key], nested))
+          value -> Map.put(config, key, value)
+        end
+    end
+  end
 
   defp build_metric_config(params) do
     event = %{}

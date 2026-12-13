@@ -30,7 +30,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.MetricsQuery do
 
   def selection(settings, :sysmon) do
     case {Map.get(settings, :sysmon_metrics_selected), Map.get(settings, :metrics_enabled), snmp_names(settings)} do
-      {names, _enabled, _snmp} when is_list(names) -> names
+      {names, _enabled, _snmp} when is_list(names) -> Enum.uniq(names)
       {nil, true, []} -> default_metrics(:sysmon)
       {nil, true, names} -> selected_metrics(names, :sysmon)
       _ -> []

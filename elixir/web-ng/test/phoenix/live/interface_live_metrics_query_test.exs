@@ -70,6 +70,14 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.MetricsQueryTest do
              %{metrics_enabled: true, metrics_selected: ["ifInErrors"]}
   end
 
+  test "a Sysmon selection stored with a repeated counter is read once, in its stored order" do
+    names = ["network.packets_recv", "network.bytes_sent", "network.packets_recv"]
+    set = %{metrics_enabled: true, metrics_selected: ["ifInErrors"], sysmon_metrics_selected: names}
+
+    assert MetricsQuery.selection(set, :sysmon) == ["network.packets_recv", "network.bytes_sent"]
+    assert MetricsQuery.selection(set, :snmp) == ["ifInErrors"]
+  end
+
   test "a Sysmon selection does not depend on SNMP collection being on" do
     set = %{metrics_enabled: false, metrics_selected: [], sysmon_metrics_selected: ["network.packets_sent"]}
     assert MetricsQuery.enabled?(set, :sysmon)

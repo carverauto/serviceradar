@@ -584,6 +584,54 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
       assert favorited.assigns.favorited_interfaces == uids
     end
 
+    test "a counter submitted twice through the API is stored once and turns off with one click", %{
+      conn: conn,
+      scope: scope,
+      user: user,
+      device_uid: id
+    } do
+      use_interface_rates()
+      uid = "ifindex:109"
+      polled? = polled_host_port(id, uid, 109)
+      packets = "network.packets_recv"
+      {:ok, settings} = InterfaceSettings.upsert(id, uid, %{favorited: true}, scope: scope)
+
+      stored = fn ->
+        {:ok, settings} = InterfaceSettings.get_by_interface(id, uid, scope: scope)
+        settings.sysmon_metrics_selected
+      end
+
+      store_repeated = fn ->
+        Repo.update_all(
+          from(s in "interface_settings", where: s.device_id == ^id and s.interface_uid == ^uid),
+          set: [sysmon_metrics_selected: [packets, packets]]
+        )
+      end
+
+      submits = [
+        fn ->
+          user |> patch_settings(settings, %{"sysmon_metrics_selected" => [packets, packets]}) |> json_response(200)
+          assert stored.() == [packets]
+        end,
+        fn ->
+          attrs = %{sysmon_metrics_selected: [packets, packets]}
+          {:ok, _} = InterfaceSettings.upsert(id, uid, attrs, scope: scope)
+          assert stored.() == [packets]
+        end,
+        store_repeated
+      ]
+
+      for submit <- submits do
+        submit.()
+        {:ok, view, _html} = live(conn, ~p"/devices/#{id}/interfaces/#{uid}")
+        assert view |> element("#sysmon-interface-metrics") |> render() =~ "1 of 4 selected"
+        view |> element("button[phx-click=toggle_metric][phx-value-metric='#{packets}']") |> render_click()
+        assert view |> element("#sysmon-interface-metrics") |> render() =~ "0 of 4 selected"
+        assert stored.() == []
+        assert polled?.()
+      end
+    end
+
     test "clearing host charts leaves a separately configured polling target intact", %{
       scope: scope,
       device_uid: id
@@ -2916,7 +2964,8 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
       end
 
       store.("ifInOctets", untyped)
-      assert {true, "absolute", 80.0} == save.("ifInOctets", %{})
+      assert {nil, nil, 80} == save.("ifInOctets", %{})
+      assert {false, nil, 80} == save.("ifInOctets", %{"enabled" => "false"})
 
       Repo.update_all(speed, set: [speed_bps: nil])
 
@@ -2927,6 +2976,74 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
         assert {true, "absolute", 80.0} == save.(metric, %{"threshold_type" => "absolute"})
         assert {true, "absolute", 80.0} == save.(metric, %{"threshold_type" => "percentage"})
       end
+    end
+
+    test "a threshold form saves only what the operator changed in it", %{
+      conn: conn,
+      scope: scope,
+      device_uid: id,
+      interface_uid: uid
+    } do
+      use_interface_rates()
+      put_catalog(id, uid, @error_catalog)
+
+      alert = %{
+        "enabled" => true,
+        "window_seconds" => 120,
+        "bucket_seconds" => 30,
+        "event_message" => "Synthetic alert",
+        "description" => "First line\nsecond line"
+      }
+
+      sparse = %{"comparison" => "GT", "value" => 5, "event" => %{"severity" => "high", "log_name" => "test"}}
+      threshold = Map.put(sparse, "alert", alert)
+      on = %{metrics_enabled: true, metrics_selected: ["ifInErrors"]}
+
+      stored = fn ->
+        {:ok, settings} = InterfaceSettings.get_by_interface(id, uid, scope: scope)
+        settings.metric_thresholds["ifInErrors"]
+      end
+
+      rules = fn ->
+        for {table, kind} <- [{"event_rules", "event"}, {"stateful_alert_rules", "alert"}] do
+          name = "metric:#{kind}:#{id}:#{uid}:ifInErrors"
+          %{rows: [[enabled]]} = Repo.query!("SELECT enabled FROM platform.#{table} WHERE name = $1", [name])
+          enabled
+        end
+      end
+
+      disable_alert = fn ->
+        Repo.query!("UPDATE platform.stateful_alert_rules SET enabled = false WHERE name = $1", [
+          "metric:alert:#{id}:#{uid}:ifInErrors"
+        ])
+      end
+
+      submit = fn params ->
+        {:ok, view, _html} = live(conn, ~p"/devices/#{id}/interfaces/#{uid}")
+        render_click(view, "open_metric_modal", %{"metric" => "ifInErrors"})
+        html = view |> form("#metric-settings-form", metric: params) |> render_submit()
+        assert html =~ "Metric settings saved"
+      end
+
+      for config <- [threshold, %{"comparison" => "gt", "value" => 5, "alert" => %{"enabled" => true}}] do
+        attrs = Map.put(on, :metric_thresholds, %{"ifInErrors" => config})
+        {:ok, _} = InterfaceSettings.upsert(id, uid, attrs, scope: scope)
+        assert rules.() == [true, true]
+        disable_alert.()
+
+        submit.(%{})
+        assert stored.() == config
+        assert rules.() == [true, false]
+      end
+
+      {:ok, _} = InterfaceSettings.upsert(id, uid, %{metric_thresholds: %{"ifInErrors" => threshold}}, scope: scope)
+      submit.(%{value: "9", alert_title: "Synthetic title"})
+
+      assert stored.() == %{threshold | "value" => 9.0, "alert" => Map.put(alert, "title", "Synthetic title")}
+      assert rules.() == [true, true]
+
+      submit.(%{alert_title: "", alert_description: ""})
+      assert stored.() == %{threshold | "value" => 9.0, "alert" => Map.delete(alert, "description")}
     end
 
     test "a threshold form opened before its counter was deselected does not turn it back on", %{
