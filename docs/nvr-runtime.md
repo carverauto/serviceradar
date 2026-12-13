@@ -41,10 +41,8 @@ local copies to web-ng. `core-elx` runs policy-driven continuous recording when
 uploads for `:pending` cataloged blocks via `ArchiveBlockJob`, and enforces
 local retention and capacity-driven ring eviction every 60 seconds per
 configured NVR member via `LocalRetentionJob` on the `maintenance` Oban queue
-(see [Local block reclaim](nvr-ingest.md#local-block-reclaim)). Every 5 minutes
-`NVRReconcileJob` finishes and catalogs the blocks an interrupted recording left
-behind (see
-[Interrupted block recovery](nvr-ingest.md#interrupted-block-recovery)). Automatic
+(see [Local block reclaim](nvr-ingest.md#local-block-reclaim)). Core also runs
+[interrupted block recovery](nvr-ingest.md#interrupted-block-recovery). Automatic
 pool assignment and the quarantine of unrecoverable or unreserved blocks remain
 pending. See [Archive upload](#archive-upload).
 Do not enable production recording policies through this runtime yet. Open
@@ -63,8 +61,8 @@ while preserving the others. A single supervised publication task performs media
 verification and syncs outside capacity accounting, so capture and rotation can
 continue. Its pending bytes stay reserved until task exit, with a thirty-second
 deadline even if the caller disappears. Saturation refuses new publication work.
-Recovery of a block excludes only a writer or publication of that block. These logical byte reservations do not preallocate
-filesystem blocks or replace filesystem/recovery overhead sizing.
+These logical byte reservations do not preallocate filesystem blocks or replace
+filesystem/recovery overhead sizing.
 `nvr.maxSpoolBytes` defaults to 1 GiB and `nvr.reserveBytes` to
 64 MiB. These integer byte settings configure admission, not PVC size: choose
 budgets below the actual qualified filesystem capacity with room for metadata,

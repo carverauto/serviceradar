@@ -769,12 +769,12 @@ and background runtime workers in `core-elx` and `serviceradar-nvr`:
     the assignment in CNPG immediately; unattended continuous capture and
     background upload retries execute through `ContinuousRecorder` and
     `ArchiveBlockJob` on `core-elx`.
-  - **Volume reconciliation & live member sync:** A block whose recording was
-    interrupted, or whose live registration failed, appears as an unresolved
-    reservation until `NVRReconcileJob` on `core-elx` finishes it: every 5
-    minutes it seals such blocks at their last complete fragment and adds them to
-    the timeline. Quarantine of damaged blocks and desired budget pushes are
-    pending. See the
+  - **Volume reconciliation & live member sync:** Core reconciles interrupted
+    recordings and failed live registrations. Recovered media appears on the
+    timeline after cataloging. See
+    [Interrupted block recovery](https://github.com/carverauto/serviceradar/blob/staging/docs/nvr-ingest.md#interrupted-block-recovery)
+    for eligibility and outcomes. Quarantine of damaged blocks and desired
+    budget pushes are pending. See the
     [reconciliation and storage sync tasks](https://github.com/carverauto/serviceradar/blob/staging/openspec/changes/add-nvr-retention-and-timeline-playback/tasks.md).
   - **Background eviction & byte-range media readers:** Automatic local disk
     reclamation runs every 60 seconds per configured NVR member through

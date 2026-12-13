@@ -414,11 +414,12 @@ A 200 answer is canonical JSON with `version: 1`, `storage_id`, `block_id` and
 | `sealed` | The block was cut back to its last committed fragment and sealed, or was already sealed |
 | `discarded` | The verified journal committed no fragment, so the block held no media and its directory was removed |
 
-Other blocks keep recording meanwhile. These refusals change nothing: 409
-`block_active` while a writer, a publication or another recovery holds the block, 409
-`block_unrecoverable` when its journal or committed media fails verification, 409
-`block_reclaimed` for a tombstoned block, 404 `block_not_found`, 400
-`invalid_recover_request` and 401.
+Other blocks keep recording meanwhile. The route returns 409 `block_active`
+while a writer, publication or recovery holds the block, 409 `block_unrecoverable`
+when the journal or committed media fails verification, 409 `block_reclaimed`
+for a tombstoned block, 404 `block_not_found` for a missing or malformed block ID,
+400 `invalid_recover_request` for a malformed request and 401 for an
+unauthorized caller.
 
 A 503 (`recover_unavailable` with `retry-after: 1`, or `ingest_unavailable`) and a
 lost response are unknown outcomes. The NVR answers 503 for unavailable storage or
@@ -430,12 +431,20 @@ already removed then answers 404, and an empty one whose removal was cut off par
 way answers 409 `block_unrecoverable`.
 
 Core's `NVRReconcileJob` runs every 5 minutes for each configured member. It takes
-up to 100 of the oldest reservations that were never cataloged and are at least
-10 minutes old, looks them up, recovers the incomplete ones, catalogs the sealed
-ones under the camera's recording policy and enqueues their archive uploads. A
-reservation whose block is absent or was discarded is marked `block_absent`. An
-unrecoverable journal, or a sealed block whose media fails verification, is marked
-`unrecoverable_journal`; its files stay on the volume. Blocks with no Core reservation are not touched.
+up to 100 of the oldest unresolved reservations and processes those older than
+10 minutes once the member is ready. It looks up their blocks, attempts recovery
+for incomplete or unresolved blocks, and catalogs verified sealed blocks once
+their writers have retired. The recorder claim counts as retired for a block
+when the claim is no longer live or has reserved a later block. Core applies
+the camera's recording policy at catalog registration and enqueues any required
+archive upload. Core defers blocks still being written and retries transient
+failures on later passes.
+
+Core marks a reservation `block_absent` when lookup reports an absent or
+reclaimed block or when recovery discards a verified empty block. It marks
+definitive recovery or media verification failures `unrecoverable_journal` and
+leaves their files on the volume. The job processes only blocks with a Core
+reservation.
 
 ## Playback read listener
 

@@ -191,7 +191,8 @@ the task exits, even when inventory already sees the file. Write guards keep bot
 that allowance and the pending bytes until fresh inventory after task exit; a
 failed inventory keeps the previous floor. This conservative
 accounting may refuse admission early. Exact retries need no additional bytes.
-Recovery excludes only a recording or publication of the same block.
+See [Explicit interrupted-block recovery](#explicit-interrupted-block-recovery)
+for recovery ownership.
 
 Broader control reserves for holds/disposition, authenticated authority delivery,
 qualified local-copy catalog registration and preservation/disposition state

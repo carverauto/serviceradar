@@ -58,7 +58,7 @@ gate.
 ## R. Reconciliation: no stranded footage (design R)
 
 ### serviceradar_core
-- Note (2026-11-21, flagged for the owner): the recording plane (design section 4) holds that an elapsed lease alone is not proof of physical retirement. For an INCOMPLETE journal this change keeps that stricter reading: a lapsed claim is not enough; the Core worker must have exited and the NVR must report no active session for the source and profile (design R3 "Writer retired"). `freeze_historical/3` as merged accepts a released, superseded or lease-expired claim; before R.6 adopts incomplete journals it must also require those two facts. Sealed blocks are unaffected (a sealed journal is immutable).
+- See design R3 for writer retirement and the NVR's per-block ownership check.
 - [x] R.1 `RecordingBlocks.freeze_historical/3` (system actor, reconciler only): every live-freeze check except claim liveness, replaced by writer retirement; same row lock as the live freeze; catalog insert in the same transaction (design R3).
 - [x] R.2 Rotated-block adoption: create the missing `RecordingBlock` row from the reserved predecessor when the capture identity is unallocated, advance the claim's `next_block_sequence` when it is the same epoch, then R.1 (design R3).
 - [x] R.3 Reservation resolution state on `RecordingBlock` (or a side table) so a reservation resolved as adopted, `block_absent` or quarantined is not re-examined; quarantined catalog entries carry the evidence for unattributable and unrecoverable blocks (design B2, R2).
