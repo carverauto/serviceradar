@@ -194,6 +194,7 @@ def elixir_release_image_amd64(
         name,
         base,
         rootfs_tar,
+        launcher_layer,
         entrypoint,
         image_title,
         cmd = None,
@@ -201,7 +202,6 @@ def elixir_release_image_amd64(
         workdir = "/app",
         exposed_ports = None,
         extra_tars = None,
-        launcher_layer = None,
         base_image_name = None,
         user = "10001",
         visibility = None,
@@ -227,9 +227,8 @@ def elixir_release_image_amd64(
         rootfs_tar,
         "//third_party/openssl:elixir_runtime_layer",
         "//third_party/debian_elixir_runtime:elixir_runtime_layer",
+        launcher_layer,
     ]
-    if launcher_layer != None:
-        release_layers.append(launcher_layer)
 
     if base_image_name:
         oci_image(
@@ -316,21 +315,18 @@ def declare_elixir_release_container_amd64(
     else:
         image_rootfs_tar = rootfs_tar
 
-    launcher_layer = None
-    if entrypoint and entrypoint[0].startswith("/app/bin/"):
-        launcher_layer_name = (
-            name[:-len("_image_amd64")] + "_launcher_layer_amd64" if name.endswith("_image_amd64") else name + "_launcher_layer_amd64"
-        )
-        file_layer_amd64(
-            name = launcher_layer_name,
-            src = "//go/cmd/tools/elixir-release-launcher:elixir-release-launcher",
-            target_path = entrypoint[0].lstrip("/"),
-            mode = "0755",
-            owner = _RELEASE_OWNER,
-            visibility = visibility,
-            target_compatible_with = target_compatible_with,
-        )
-        launcher_layer = ":{}".format(launcher_layer_name)
+    launcher_layer_name = (
+        name[:-len("_image_amd64")] + "_launcher_layer_amd64" if name.endswith("_image_amd64") else name + "_launcher_layer_amd64"
+    )
+    file_layer_amd64(
+        name = launcher_layer_name,
+        src = "//go/cmd/tools/elixir-release-launcher:elixir-release-launcher",
+        target_path = entrypoint[0].lstrip("/"),
+        mode = "0755",
+        owner = _RELEASE_OWNER,
+        visibility = visibility,
+        target_compatible_with = target_compatible_with,
+    )
 
     elixir_release_image_amd64(
         name = name,
@@ -343,7 +339,7 @@ def declare_elixir_release_container_amd64(
         workdir = workdir,
         exposed_ports = exposed_ports,
         extra_tars = extra_tars,
-        launcher_layer = launcher_layer,
+        launcher_layer = ":{}".format(launcher_layer_name),
         base_image_name = base_image_name,
         visibility = visibility,
         target_compatible_with = target_compatible_with,

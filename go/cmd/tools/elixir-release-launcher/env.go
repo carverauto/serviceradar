@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -167,10 +168,11 @@ func applyAppReleaseEnv(
 	e envMap,
 	service, releaseRoot string,
 	hostnameFn func() (string, error),
+	stdout io.Writer,
 ) error {
 	switch service {
 	case appWebNG:
-		return applyWebNGEnv(e, releaseRoot)
+		return applyWebNGEnv(e, releaseRoot, stdout)
 	case appCoreELX:
 		return applyClusterNodeEnv(e, releaseRoot, defaultCoreNode, false, hostnameFn)
 	case appAgentGateway:
@@ -183,7 +185,7 @@ func applyAppReleaseEnv(
 	}
 }
 
-func applyWebNGEnv(e envMap, releaseRoot string) error {
+func applyWebNGEnv(e envMap, releaseRoot string, stdout io.Writer) error {
 	e["RELEASE_DISTRIBUTION"] = e.nonEmptyOr("RELEASE_DISTRIBUTION", distName)
 	host := e.nonEmptyOr("HOSTNAME", "localhost")
 	e["RELEASE_NODE"] = e.nonEmptyOr("RELEASE_NODE", defaultWebNodePref+"@"+host)
@@ -199,6 +201,9 @@ func applyWebNGEnv(e envMap, releaseRoot string) error {
 			return fmt.Errorf("%w: %s", errInvalidSSLDistOptfile, optFile)
 		}
 		e.appendErlFlag("-proto_dist inet_tls -ssl_dist_optfile " + optFile)
+		if _, err := fmt.Fprintf(stdout, "TLS distribution enabled with config: %s\n", optFile); err != nil {
+			return fmt.Errorf("report TLS distribution config: %w", err)
+		}
 	}
 
 	if e.get("RELEASE_COOKIE") == "" {

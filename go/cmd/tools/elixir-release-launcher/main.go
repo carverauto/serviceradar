@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -160,6 +161,7 @@ func buildLaunchSpec(
 	now time.Time,
 	randHex func() (string, error),
 	hostnameFn func() (string, error),
+	stdout io.Writer,
 ) (launchSpec, error) {
 	if len(args) < 2 || args[1] == "" {
 		return launchSpec{}, errMissingCommand
@@ -200,7 +202,7 @@ func buildLaunchSpec(
 	e["RELEASE_COMMAND"] = command
 	e["RELEASE_PROG"] = layout.prog
 
-	if err := applyAppReleaseEnv(e, service, layout.root, hostnameFn); err != nil {
+	if err := applyAppReleaseEnv(e, service, layout.root, hostnameFn, stdout); err != nil {
 		return launchSpec{}, err
 	}
 
@@ -429,11 +431,11 @@ func startEpmdDaemon(epmdPath string, env []string) error {
 	return nil
 }
 
-func run(exePath string, args, environ []string) error {
+func run(exePath string, args, environ []string, stdout io.Writer) error {
 	hostnameFn := func() (string, error) {
 		return canonicalHostname(os.Hostname, net.DefaultResolver.LookupCNAME)
 	}
-	spec, err := buildLaunchSpec(exePath, args, environ, time.Now(), randomHex2, hostnameFn)
+	spec, err := buildLaunchSpec(exePath, args, environ, time.Now(), randomHex2, hostnameFn, stdout)
 	if err != nil {
 		return err
 	}
@@ -451,7 +453,7 @@ func main() {
 		_, _ = fmt.Fprintf(os.Stderr, "elixir-release-launcher: resolve executable: %v\n", err)
 		os.Exit(1)
 	}
-	if err := run(exePath, os.Args, os.Environ()); err != nil {
+	if err := run(exePath, os.Args, os.Environ(), os.Stdout); err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "elixir-release-launcher: %v\n", err)
 		os.Exit(1)
 	}

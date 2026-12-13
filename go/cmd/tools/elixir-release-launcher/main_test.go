@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -85,6 +86,7 @@ func TestCoreELXStartAndRuntimeConfigCopy(t *testing.T) {
 		time.Date(2026, 12, 12, 10, 20, 30, 0, time.UTC),
 		fixedHex,
 		fixedHost,
+		io.Discard,
 	)
 	if err != nil {
 		t.Fatalf("buildLaunchSpec failed: %v", err)
@@ -159,6 +161,7 @@ func TestWebNGManagedCertPolicyAndCookie(t *testing.T) {
 		time.Now(),
 		fixedHex,
 		fixedHost,
+		io.Discard,
 	)
 	if !errors.Is(err, errManagedPolicyIncomplete) {
 		t.Fatalf("expected errManagedPolicyIncomplete, got %v", err)
@@ -176,6 +179,7 @@ func TestWebNGManagedCertPolicyAndCookie(t *testing.T) {
 		time.Now(),
 		fixedHex,
 		fixedHost,
+		io.Discard,
 	)
 	if err != nil {
 		t.Fatalf("managed policy buildLaunchSpec failed: %v", err)
@@ -204,6 +208,7 @@ func TestNVRForcesNoDistributionAndEvalPassesExtraArgs(t *testing.T) {
 		time.Now(),
 		fixedHex,
 		fixedHost,
+		io.Discard,
 	)
 	if err != nil {
 		t.Fatalf("nvr start failed: %v", err)
@@ -222,6 +227,7 @@ func TestNVRForcesNoDistributionAndEvalPassesExtraArgs(t *testing.T) {
 		time.Now(),
 		fixedHex,
 		fixedHost,
+		io.Discard,
 	)
 	if err != nil {
 		t.Fatalf("nvr eval failed: %v", err)
@@ -249,6 +255,7 @@ func TestPidRequireFileAndRemote(t *testing.T) {
 		time.Now(),
 		fixedHex,
 		fixedHost,
+		io.Discard,
 	)
 	if !errors.Is(err, errRequiredFileAbsent) {
 		t.Fatalf("expected errRequiredFileAbsent when marker missing, got %v", err)
@@ -262,6 +269,7 @@ func TestPidRequireFileAndRemote(t *testing.T) {
 		time.Now(),
 		fixedHex,
 		fixedHost,
+		io.Discard,
 	)
 	if err != nil {
 		t.Fatalf("pid with present marker failed: %v", err)
@@ -277,6 +285,7 @@ func TestPidRequireFileAndRemote(t *testing.T) {
 		time.Now(),
 		fixedHex,
 		fixedHost,
+		io.Discard,
 	)
 	if err != nil {
 		t.Fatalf("remote failed: %v", err)
@@ -299,6 +308,7 @@ func TestExplicitTLSDistRejectsMissingOptfile(t *testing.T) {
 		time.Now(),
 		fixedHex,
 		fixedHost,
+		io.Discard,
 	)
 	if !errors.Is(err, errInvalidSSLDistOptfile) {
 		t.Fatalf("expected errInvalidSSLDistOptfile, got %v", err)
@@ -317,6 +327,7 @@ func TestCustomReleaseNameKeepsServicePolicy(t *testing.T) {
 			time.Now(),
 			fixedHex,
 			fixedHost,
+			io.Discard,
 		)
 		if !errors.Is(err, errManagedPolicyIncomplete) {
 			t.Errorf("%s: expected errManagedPolicyIncomplete, got %v", service, err)
@@ -331,6 +342,7 @@ func TestCustomReleaseNameKeepsServicePolicy(t *testing.T) {
 		time.Now(),
 		fixedHex,
 		fixedHost,
+		io.Discard,
 	)
 	if err != nil {
 		t.Fatalf("nvr start failed: %v", err)
@@ -347,7 +359,7 @@ func TestRunReportsMissingEpmd(t *testing.T) {
 	t.Parallel()
 
 	_, exe := setupSyntheticRelease(t, appCoreELX, false)
-	err := run(exe, []string{exe, "start"}, []string{"HOSTNAME=core-0", "ENABLE_TLS_DIST=false"})
+	err := run(exe, []string{exe, "start"}, []string{"HOSTNAME=core-0", "ENABLE_TLS_DIST=false"}, io.Discard)
 	if !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "epmd") {
 		t.Fatalf("expected missing epmd error, got %v", err)
 	}
@@ -386,6 +398,7 @@ func TestClusterNodesUseCanonicalHostname(t *testing.T) {
 				time.Now(),
 				fixedHex,
 				func() (string, error) { return canonicalHostname(shortHost, tc.lookup) },
+				io.Discard,
 			)
 			if err != nil {
 				t.Fatalf("%s %s: %v", service, tc.name, err)
@@ -393,6 +406,49 @@ func TestClusterNodesUseCanonicalHostname(t *testing.T) {
 			if got, want := envLookupFromSlice(spec.env)["RELEASE_NODE"], node+"@"+tc.want; got != want {
 				t.Errorf("%s %s: RELEASE_NODE = %q, want %q", service, tc.name, got, want)
 			}
+		}
+	}
+}
+
+func TestWebNGReportsTLSDistributionConfig(t *testing.T) {
+	t.Parallel()
+
+	root, exe := setupSyntheticRelease(t, appWebNG, false)
+	resolvedRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	optFile := filepath.Join(root, "ssl_dist.conf")
+	mustWriteFile(t, optFile, "[{server, []}].\n", 0o644)
+	managedOptFile := filepath.Join(resolvedRoot, "lib", "serviceradar_core-0.1.0", "priv", "managed_ssl_dist.config")
+
+	tests := []struct {
+		name    string
+		environ []string
+		want    string
+	}{
+		{name: "TLS disabled"},
+		{
+			name:    "configured options file",
+			environ: []string{"CLUSTER_TLS_ENABLED=true", "SSL_DIST_OPTFILE=" + optFile},
+			want:    "TLS distribution enabled with config: " + optFile + "\n",
+		},
+		{
+			name: "managed peer policy",
+			environ: []string{
+				"SERVICERADAR_CERT_POLICY_URL=https://control.test/policy",
+				"SERVICERADAR_CERT_POLICY_KEY_FILE=/etc/serviceradar/key.pub",
+			},
+			want: "TLS distribution enabled with config: " + managedOptFile + "\n",
+		},
+	}
+	for _, tc := range tests {
+		var stdout strings.Builder
+		if _, err := buildLaunchSpec(exe, []string{exe, "start"}, tc.environ, time.Now(), fixedHex, fixedHost, &stdout); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if stdout.String() != tc.want {
+			t.Errorf("%s: stdout = %q, want %q", tc.name, stdout.String(), tc.want)
 		}
 	}
 }

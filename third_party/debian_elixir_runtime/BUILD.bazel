@@ -1,4 +1,4 @@
-"""Minimal Debian 13 runtime shared-library layer for distroless Elixir images."""
+"""Minimal Debian 13 runtime layers for distroless Elixir images."""
 
 package(default_visibility = ["//visibility:public"])
 
@@ -10,20 +10,31 @@ alias(
     }),
 )
 
-genrule(
-    name = "elixir_runtime_layer",
-    srcs = [":base_debs"],
-    outs = ["debian_elixir_runtime.tar"],
-    cmd = """
+alias(
+    name = "git_debs",
+    actual = select({
+        "//build/platforms:target_linux_arm64": "@debian_git_runtime_arm64//:packages",
+        "//conditions:default": "@debian_git_runtime_amd64//:packages",
+    }),
+)
+
+_GIT_PATHS = [
+    "usr/bin/git",
+    "usr/lib/git-core/git-remote-http",
+    "usr/lib/git-core/git-remote-https",
+    "usr/share/git-core/templates/info/exclude",
+]
+
+_LAYER_CMD = """
 set -euo pipefail
 work=$$(mktemp -d)
 trap 'rm -rf "$$work"' EXIT
-for deb in $(locations :base_debs); do
+for deb in $(locations {debs}); do
   dpkg-deb -x "$$deb" "$$work/debs"
 done
 layer="$$work/layer"
-mkdir -p "$$layer/usr/lib"
-cp -a "$$work/debs/usr/lib/"*-linux-gnu "$$layer/usr/lib/"
+mkdir -p "$$layer"
+(cd "$$work/debs" && cp -a --parents usr/lib/*-linux-gnu {paths} "$$layer/")
 if [ -d "$$work/debs/usr/share/doc" ]; then
   for copyright in "$$work/debs/usr/share/doc"/*/copyright; do
     if [ -f "$$copyright" ]; then
@@ -33,6 +44,26 @@ if [ -d "$$work/debs/usr/share/doc" ]; then
   done
 fi
 tar --sort=name --mtime=@0 --owner=0 --group=0 -cf "$@" -C "$$layer" usr
-""",
+"""
+
+genrule(
+    name = "elixir_runtime_layer",
+    srcs = [":base_debs"],
+    outs = ["debian_elixir_runtime.tar"],
+    cmd = _LAYER_CMD.format(
+        debs = ":base_debs",
+        paths = "",
+    ),
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
+genrule(
+    name = "git_runtime_layer",
+    srcs = [":git_debs"],
+    outs = ["debian_git_runtime.tar"],
+    cmd = _LAYER_CMD.format(
+        debs = ":git_debs",
+        paths = " ".join(_GIT_PATHS),
+    ),
     target_compatible_with = ["@platforms//os:linux"],
 )

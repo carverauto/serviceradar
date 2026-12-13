@@ -233,14 +233,6 @@ declare_multiarch_image_index(
 
 # elixir core-elx ------------------------------------------------------------
 
-alias(
-    name = "core_git_runtime_debs",
-    actual = select({
-        "//build/platforms:target_linux_arm64": "@debian_git_runtime_arm64//:packages",
-        "//conditions:default": "@debian_git_runtime_amd64//:packages",
-    }),
-)
-
 declare_elixir_release_container_with_debs_amd64(
     name = "core_elx_image_amd64",
     base = select({
@@ -248,7 +240,7 @@ declare_elixir_release_container_with_debs_amd64(
         "//conditions:default": "@distroless_cc_debian13_linux_amd64//:distroless_cc_debian13_linux_amd64",
     }),
     cmd = ["start"],
-    deb_packages = [":core_git_runtime_debs"],
+    deb_packages = [],
     entrypoint = ["/app/bin/serviceradar_core_elx"],
     env = {
         "HOME": "/app",
@@ -260,6 +252,7 @@ declare_elixir_release_container_with_debs_amd64(
         ":statfs_layer_amd64",
         ":ubuntu_feed_merge_layer_amd64",
         ":web_ng_ca_bundle_layer_amd64",
+        "//third_party/debian_elixir_runtime:git_runtime_layer",
     ],
     image_title = "serviceradar-core-elx",
     local_repo_tag = "registry.carverauto.dev/serviceradar/serviceradar-core-elx:local",
