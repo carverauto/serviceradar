@@ -1444,12 +1444,13 @@ describe("bounded observation inspection", () => {
     // [rows for a->b and b->a], grouped [ppsAb, ppsBa, bpsAb, bpsBa], total pps, animated, tooltip pps
     ["unknown", [[null, null, null, null], [null, null, null, null]], [null, null, null, null], null, false, null],
     ["measured zero", [[0, null, null, null], [null, null, null, null]], [0, null, null, null], 0, false, "0 pps"],
+    ["fractional packets", [[null, 0.1, null, null], [0.2, 0, null, null]], [0, 0.1 + 0.2, null, null], 0.1 + 0.2, true, "&lt;1 pps"],
     ["octets without packets", [[null, null, 100, null], [null, null, null, 0]], [null, null, 800, null], null, true, null],
     ["packets from each member", [[3, null, null, null], [4, 0, null, 2]], [3, 4, 16, null], 7, true, "7 pps"],
   ])("keeps %s distinct through grouping, animation and the tooltip", (_name, sceneTraffic, rates, total, animated, pps) => {
     const ctx = baseContext({state: {sceneTraffic}, overrides: {
       formatPps: godViewRenderingStyleEdgeTelemetryMethods.formatPps,
-      escapeHtml: String,
+      escapeHtml: godViewRenderingSelectionMethods.escapeHtml,
     }})
     const edge = (sceneRow, source, target) => ({id: `oak-${sceneRow}`, sceneRow, source, target, topologyClass: "backbone",
       telemetryEligible: false, flowPps: 0, flowPpsAb: 0, flowPpsBa: 0, flowBps: 0, flowBpsAb: 0, flowBpsBa: 0,
@@ -1464,7 +1465,7 @@ describe("bounded observation inspection", () => {
     expect(grouped.flowPps).toBe(total)
     expect(godViewRenderingStyleEdgeParticleMethods.buildPacketFlowEdges.call({}, [grouped]).length > 0).toBe(animated)
     const {html} = godViewRenderingTooltipMethods.getNodeTooltip.call(ctx, {object: grouped, layer: {id: "god-view-edges-mantle"}})
-    expect(html.match(/[\d.]+ pps/)?.[0] ?? null).toBe(pps)
+    expect(html.match(/<div>([^<]* pps)<\/div>/)?.[1] ?? null).toBe(pps)
   })
 
   it("shows a shared stored time only for the inspected bounded route", () => {
