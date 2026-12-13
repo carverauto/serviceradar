@@ -29,6 +29,7 @@ var (
 	errIncompleteRootCA              = errors.New("incomplete Root CA: root.pem and root-key.pem must both be present or both be absent")
 	errMissingRootCAWithExistingLeaf = errors.New("root CA files are missing while component certificates or keys already exist; restore root.pem and root-key.pem or clear the volume before regenerating")
 	errRootKeyMismatch               = errors.New("root-key.pem does not match root.pem")
+	errRootNotCA                     = errors.New("root.pem is not a CA certificate authorized to sign certificates")
 )
 
 type certSpec struct {
@@ -189,6 +190,9 @@ func ensureRootCA(opts generatorOptions) (*x509.Certificate, *rsa.PrivateKey, bo
 		if !key.PublicKey.Equal(cert.PublicKey) {
 			return nil, nil, false, errRootKeyMismatch
 		}
+		if !canSignCertificates(cert) {
+			return nil, nil, false, errRootNotCA
+		}
 		return cert, key, false, nil
 	}
 
@@ -237,6 +241,13 @@ func ensureRootCA(opts generatorOptions) (*x509.Certificate, *rsa.PrivateKey, bo
 
 	fmt.Println("Root CA generated successfully!")
 	return cert, key, true, nil
+}
+
+// canSignCertificates accepts a CA without a key usage extension, which leaves
+// its key unrestricted (RFC 5280, section 4.2.1.3).
+func canSignCertificates(cert *x509.Certificate) bool {
+	return cert.BasicConstraintsValid && cert.IsCA &&
+		(cert.KeyUsage == 0 || cert.KeyUsage&x509.KeyUsageCertSign != 0)
 }
 
 func loadCertAndKey(certPath, keyPath string) (*x509.Certificate, *rsa.PrivateKey, error) {

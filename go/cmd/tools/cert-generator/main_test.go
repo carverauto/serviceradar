@@ -1,14 +1,18 @@
 package main
 
 import (
+	"crypto/rand"
+	"crypto/rsa"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"math/big"
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 )
 
 // legacyIdentities is the leaf set emitted by docker/compose/entrypoint-certs.sh,
@@ -148,6 +152,80 @@ func TestCertGeneratorRefusesIncompleteRootCA(t *testing.T) {
 	}
 	if string(rootAfter) != string(rootBefore) {
 		t.Fatal("root.pem must not be replaced when root-key.pem is missing")
+	}
+}
+
+func writeRestoredRoot(t *testing.T, dir string, isCA bool, usage x509.KeyUsage) {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		KeyUsage:              usage,
+		BasicConstraintsValid: true,
+		IsCA:                  isCA,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, block := range map[string]*pem.Block{
+		"root.pem":     {Type: "CERTIFICATE", Bytes: der},
+		"root-key.pem": {Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)},
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), pem.EncodeToMemory(block), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestCertGeneratorRefusesRestoredRootThatCannotSign(t *testing.T) {
+	t.Parallel()
+
+	for name, root := range map[string]struct {
+		isCA  bool
+		usage x509.KeyUsage
+	}{
+		"service certificate":        {false, x509.KeyUsageDigitalSignature},
+		"CA without signing allowed": {true, x509.KeyUsageCRLSign},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := t.TempDir()
+			if err := run(testOptions(dir)); err != nil {
+				t.Fatalf("first run failed: %v", err)
+			}
+			coreBefore := readCert(t, filepath.Join(dir, "core.pem"))
+			writeRestoredRoot(t, dir, root.isCA, root.usage)
+
+			if err := run(testOptions(dir)); !errors.Is(err, errRootNotCA) {
+				t.Fatalf("expected errRootNotCA, got %v", err)
+			}
+			if !readCert(t, filepath.Join(dir, "core.pem")).Equal(coreBefore) {
+				t.Fatal("leaf certificates must not be replaced when the restored root cannot sign")
+			}
+		})
+	}
+}
+
+func TestCertGeneratorAcceptsRestoredRootWithoutKeyUsage(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	writeRestoredRoot(t, dir, true, 0)
+	if err := run(testOptions(dir)); err != nil {
+		t.Fatalf("run failed: %v", err)
+	}
+
+	pool := x509.NewCertPool()
+	pool.AddCert(readCert(t, filepath.Join(dir, "root.pem")))
+	if _, err := readCert(t, filepath.Join(dir, "core.pem")).Verify(x509.VerifyOptions{Roots: pool, DNSName: "core"}); err != nil {
+		t.Fatalf("leaf does not chain to the restored root: %v", err)
 	}
 }
 

@@ -410,6 +410,40 @@ fn set_toml_string(table: &mut toml::Table, section: &str, key: &str, value: &st
 }
 
 #[cfg(feature = "syslog")]
+fn effective_syslog_listen(input: &toml::Table) -> Option<&str> {
+    input
+        .get("listen")
+        .map_or(Some(flowgger::DEFAULT_SYSLOG_LISTEN), toml::Value::as_str)
+}
+
+/// Move a primary UDP input to `listen`, along with the additional TCP inputs
+/// that share its address.
+#[cfg(feature = "syslog")]
+fn move_syslog_listeners(table: &mut toml::Table, listen: &str) {
+    let Some(toml::Value::Table(primary)) = table.get_mut("input") else {
+        return;
+    };
+    if primary.get("type").and_then(toml::Value::as_str) != Some("udp") {
+        return;
+    }
+    let original = effective_syslog_listen(primary).map(str::to_string);
+    primary.insert("listen".to_string(), listen.into());
+
+    let Some(toml::Value::Array(inputs)) = table.get_mut("inputs") else {
+        return;
+    };
+    for input in inputs.iter_mut().filter_map(toml::Value::as_table_mut) {
+        let is_tcp = matches!(
+            input.get("type").and_then(toml::Value::as_str),
+            Some("tcp" | "syslog-tcp")
+        );
+        if is_tcp && effective_syslog_listen(input) == original.as_deref() {
+            input.insert("listen".to_string(), listen.into());
+        }
+    }
+}
+
+#[cfg(feature = "syslog")]
 struct FlowggerEnvOverrides {
     listen: Option<String>,
     nats_url: Option<String>,
@@ -432,25 +466,7 @@ impl FlowggerEnvOverrides {
 
     fn apply(&self, table: &mut toml::Table) {
         if let Some(listen) = self.listen.as_deref() {
-            let orig_listen = table
-                .get("input")
-                .and_then(|input| input.get("listen"))
-                .and_then(toml::Value::as_str)
-                .map(str::to_string);
-            set_toml_string(table, "input", "listen", listen);
-            if let Some(orig) = orig_listen.as_deref()
-                && let Some(toml::Value::Array(inputs)) = table.get_mut("inputs")
-            {
-                for input in inputs.iter_mut().filter_map(toml::Value::as_table_mut) {
-                    let is_tcp = matches!(
-                        input.get("type").and_then(toml::Value::as_str),
-                        Some("tcp" | "syslog-tcp")
-                    );
-                    if is_tcp && input.get("listen").and_then(toml::Value::as_str) == Some(orig) {
-                        input.insert("listen".to_string(), listen.into());
-                    }
-                }
-            }
+            move_syslog_listeners(table, listen);
         }
         for (key, value) in [
             ("nats_url", &self.nats_url),
@@ -588,10 +604,10 @@ nats_timeout_ms = 5000
 "#;
 
     #[cfg(feature = "syslog")]
-    async fn flowgger_table(pinned: Option<&str>) -> toml::Table {
+    async fn flowgger_table(base_toml: &str, pinned: Option<&str>) -> toml::Table {
         let dir = tempfile::tempdir().unwrap();
         let base = dir.path().join("flowgger.toml");
-        std::fs::write(&base, FLOWGGER_BASE).unwrap();
+        std::fs::write(&base, base_toml).unwrap();
         let pinned_path = pinned.map(|raw| {
             let path = dir.path().join("pinned.toml");
             std::fs::write(&path, raw).unwrap();
@@ -637,14 +653,59 @@ nats_stream = "custom-events"
         )
         .unwrap();
 
-        assert_eq!(flowgger_table(None).await, expected);
+        assert_eq!(flowgger_table(FLOWGGER_BASE, None).await, expected);
+    }
+
+    #[cfg(feature = "syslog")]
+    #[tokio::test]
+    async fn flowgger_listen_override_matches_default_addresses() {
+        let moved = Some("127.0.0.1:1514");
+        for (primary, tcp) in [
+            ("", ""),
+            ("", "listen = \"0.0.0.0:514\""),
+            ("listen = \"0.0.0.0:514\"", ""),
+        ] {
+            let base = format!(
+                "[input]\ntype = \"udp\"\n{primary}\n[[inputs]]\ntype = \"tcp\"\n{tcp}\n[[inputs]]\ntype = \"tls\"\n"
+            );
+            let table = flowgger_table(&base, None).await;
+
+            assert_eq!(table["input"]["listen"].as_str(), moved, "{base}");
+            assert_eq!(table["inputs"][0]["listen"].as_str(), moved, "{base}");
+            assert!(table["inputs"][1].get("listen").is_none(), "{base}");
+        }
+
+        let table = flowgger_table(
+            "[input]\ntype = \"udp\"\nlisten = \"0.0.0.0:5514\"\n[[inputs]]\ntype = \"tcp\"\n",
+            None,
+        )
+        .await;
+        assert_eq!(table["input"]["listen"].as_str(), moved);
+        assert!(table["inputs"][0].get("listen").is_none());
+    }
+
+    #[cfg(feature = "syslog")]
+    #[tokio::test]
+    async fn flowgger_listen_override_leaves_non_udp_primary_alone() {
+        for input_type in ["type = \"tls\"", "type = \"tcp\"", ""] {
+            let base = format!(
+                "[input]\n{input_type}\nlisten = \"0.0.0.0:514\"\n[[inputs]]\ntype = \"tcp\"\nlisten = \"0.0.0.0:514\"\n"
+            );
+            let before: toml::Table = toml::from_str(&base).unwrap();
+            let table = flowgger_table(&base, None).await;
+
+            assert_eq!(table["input"], before["input"], "{base}");
+            assert_eq!(table["inputs"], before["inputs"], "{base}");
+        }
     }
 
     #[cfg(feature = "syslog")]
     #[tokio::test]
     async fn pinned_flowgger_settings_win_over_env_overrides() {
-        let table = flowgger_table(Some(
-            r#"
+        let table = flowgger_table(
+            FLOWGGER_BASE,
+            Some(
+                r#"
 [input]
 listen = "192.0.2.10:514"
 [[inputs]]
@@ -653,7 +714,8 @@ listen = "192.0.2.10:601"
 [output]
 nats_subject = "logs.pinned"
 "#,
-        ))
+            ),
+        )
         .await;
         let expected: toml::Table = toml::from_str(
             r#"

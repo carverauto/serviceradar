@@ -119,6 +119,8 @@ type Normalization = std::convert::Infallible;
 
 const DEFAULT_INPUT_FORMAT: &str = "auto";
 const DEFAULT_INPUT_TYPE: &str = "syslog-tls";
+/// The address UDP and TCP inputs bind when `listen` is omitted.
+pub const DEFAULT_SYSLOG_LISTEN: &str = "0.0.0.0:514";
 const DEFAULT_OUTPUT_FORMAT: &str = "gelf";
 const DEFAULT_OUTPUT_FRAMING: &str = "noop";
 #[cfg(feature = "kafka-output")]
@@ -562,9 +564,9 @@ fn configured_listeners(config: &Config, normalization: Option<&Normalization>) 
             let input = get_input(input_type, &config);
             let socket =
                 match input_type {
-                    "udp" => Some(("udp", "0.0.0.0:514")),
+                    "udp" => Some(("udp", DEFAULT_SYSLOG_LISTEN)),
                     "tcp" | "syslog-tcp" | "tcp_co" | "tcpco" | "syslog-tcp_co"
-                    | "syslog-tcpco" => Some(("tcp", "0.0.0.0:514")),
+                    | "syslog-tcpco" => Some(("tcp", DEFAULT_SYSLOG_LISTEN)),
                     "tls" | "syslog-tls" | "tls_co" | "tlsco" | "syslog-tls_co"
                     | "syslog-tlsco" => Some(("tcp", "0.0.0.0:6514")),
                     _ => None,
