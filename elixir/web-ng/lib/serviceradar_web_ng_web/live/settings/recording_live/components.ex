@@ -3210,7 +3210,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
       if is_integer(saved_days) and form["archive_retention_mode"] == "limited" and
            String.trim(draft_days || "") != "" and
            match?({n, ""} when n < saved_days, Integer.parse(String.trim(draft_days))) do
-        " (shortens saved #{saved_days}-day archive retention; older archive copies become eligible once ArchiveRetentionJob activates)"
+        " (shorter than the saved #{saved_days}-day archive retention: archived copies older than the new limit are permanently deleted within minutes of saving)"
       else
         ""
       end
