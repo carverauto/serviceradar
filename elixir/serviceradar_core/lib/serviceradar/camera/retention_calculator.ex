@@ -240,7 +240,7 @@ defmodule ServiceRadar.Camera.RetentionCalculator do
   or budget settings (`:object_budget_mode`, `:object_budget_bytes` /
   `:hard_limit_bytes`, `:object_high_water_percent`, `:object_low_water_percent`,
   `:object_capacity_policy`, `:non_reapable_bytes`, `:used_bytes` /
-  `:usage_bytes`, `:non_reapable_growth_bytes_per_day`, `:next_block_bytes`).
+  `:usage_bytes`, `:non_reapable_growth_bytes_per_day`).
   """
   @spec calculate_object_retention([map()], map() | keyword()) :: map()
   def calculate_object_retention(policies, budget_or_opts \\ %{})
@@ -255,9 +255,7 @@ defmodule ServiceRadar.Camera.RetentionCalculator do
     usage_bytes =
       max(0, trunc_or_float(fetch_val(opts, :usage_bytes) || fetch_val(opts, :used_bytes) || 0))
 
-    next_block_bytes = max(0, trunc_or_float(fetch_val(opts, :next_block_bytes) || 0))
     recorded_policy = fetch_val(opts, :object_capacity_policy)
-    effective_policy = normalize_capacity_policy(recorded_policy)
 
     if budget_mode == :unlimited do
       policy_results =
@@ -303,14 +301,7 @@ defmodule ServiceRadar.Camera.RetentionCalculator do
       policy_results = Enum.map(normalized_policies, &project_object_policy(&1, cutoff_t))
 
       archiving_paused? =
-        compute_object_archiving_paused?(
-          effective_policy,
-          hard_limit,
-          high_water,
-          non_reapable,
-          usage_bytes,
-          next_block_bytes
-        )
+        object_archiving_paused?(hard_limit, high_water, usage_bytes, non_reapable)
 
       days_to_cap =
         if is_nil(hard_limit) do
@@ -390,24 +381,15 @@ defmodule ServiceRadar.Camera.RetentionCalculator do
     end
   end
 
-  defp compute_object_archiving_paused?(
-         effective_policy,
-         hard_limit,
-         high_water,
-         non_reapable,
-         usage_bytes,
-         next_block_bytes
-       ) do
-    held_at_high_water? =
-      not is_nil(high_water) and high_water > 0 and non_reapable >= high_water
-
-    stop_limit_reached? =
-      effective_policy == :stop_archiving and not is_nil(hard_limit) and hard_limit > 0 and
-        ((next_block_bytes > 0 and usage_bytes + next_block_bytes > hard_limit) or
-           (next_block_bytes == 0 and usage_bytes >= hard_limit))
-
-    held_at_high_water? or stop_limit_reached?
+  defp object_archiving_paused?(hard_limit, high_water, usage_bytes, non_reapable)
+       when is_number(hard_limit) and hard_limit > 0 do
+    ArchiveCapacity.paused?(
+      %{limit_bytes: hard_limit, high_water_bytes: high_water},
+      %{stored_bytes: usage_bytes, pinned_bytes: non_reapable}
+    )
   end
+
+  defp object_archiving_paused?(_hard_limit, _high_water, _usage_bytes, _non_reapable), do: false
 
   defp resolve_object_watermarks(opts, non_reapable) do
     hard_limit =
@@ -1784,7 +1766,8 @@ defmodule ServiceRadar.Camera.RetentionCalculator do
           object_count: length(objects),
           timestamp: fetch_val(r, :verified_at),
           blocked_by_provider?: false,
-          held_archive?: false
+          held_archive?: false,
+          uncataloged?: true
         }
       end
 
@@ -1979,8 +1962,8 @@ defmodule ServiceRadar.Camera.RetentionCalculator do
         _ -> 0
       end
 
-    total_used = acc.verified_bytes + acc.in_flight_bytes + acc.quarantine_bytes
-    non_reapable = acc.non_reapable_verified_bytes + acc.in_flight_bytes + acc.quarantine_bytes
+    total_used = acc.verified_bytes + acc.quarantine_bytes
+    non_reapable = acc.non_reapable_verified_bytes + acc.quarantine_bytes
 
     %{
       archive_used_bytes: total_used,
@@ -2012,7 +1995,9 @@ defmodule ServiceRadar.Camera.RetentionCalculator do
     ts = item.timestamp
     in_24h? = match?(%DateTime{}, ts) and DateTime.compare(ts, cutoff_24h) != :lt
     in_7d? = match?(%DateTime{}, ts) and DateTime.compare(ts, cutoff_7d) != :lt
-    non_reapable_item? = item.blocked_by_provider? or item.held_archive?
+
+    non_reapable_item? =
+      item.blocked_by_provider? or item.held_archive? or Map.get(item, :uncataloged?, false)
 
     %{
       st
@@ -2078,7 +2063,7 @@ defmodule ServiceRadar.Camera.RetentionCalculator do
           end
         )
 
-      used = acc.verified_bytes + acc.in_flight_bytes + acc.quarantine_bytes
+      used = acc.verified_bytes + acc.quarantine_bytes
 
       %{
         endpoint: endpoint,

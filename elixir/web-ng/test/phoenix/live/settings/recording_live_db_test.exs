@@ -461,13 +461,13 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveDBTest do
     refute String.downcase(cam_html) =~ "capture time"
     refute String.downcase(cam_html) =~ "absent"
 
-    # 2. Verify ?tab=retention aggregates gen1 (32 MiB) + gen2 (16 MiB) = 48 MiB on same bucket
+    # 2. Verify ?tab=retention aggregates gen1 (32 MiB) on the same bucket, gen2's queued 16 MiB apart,
     #    and reports binding_other (64 MiB) separately as a non-blocking info line
     {:ok, ret_view, ret_html} = live(conn, ~p"/settings/recording?tab=retention")
 
     assert has_element?(ret_view, "#retention-same-bucket-scope")
     assert has_element?(ret_view, "#retention-other-buckets-info")
-    assert ret_html =~ "48 MiB"
+    assert has_element?(ret_view, "#retention-metric-archive-used", "32 MiB")
     assert ret_html =~ "+16 MiB in flight (1 uploads)"
     assert ret_html =~ "Counts all"
     assert ret_html =~ "2 retained bindings"
@@ -547,12 +547,12 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveDBTest do
     refute has_element?(held_cam_view, "#block-hold-pin-#{block_uncataloged.id}")
 
     # Verify ?tab=retention aggregates active_hold_count=2, held_archive_bytes=32 MiB,
-    # non_reapable_bytes=48 MiB (32 MiB held archive + 16 MiB in-flight), held_local_pinned_bytes=16 MiB
+    # non_reapable_bytes=32 MiB (held archive only), held_local_pinned_bytes=16 MiB
     {:ok, held_ret_view, _} = live(conn, ~p"/settings/recording?tab=retention")
 
     assert has_element?(held_ret_view, "#retention-active-holds-count", "Active holds: 2")
     assert has_element?(held_ret_view, "#retention-held-archive-bytes", "Held archive: 32 MiB")
-    assert has_element?(held_ret_view, "#retention-non-reapable-bytes", "48 MiB")
+    assert has_element?(held_ret_view, "#retention-non-reapable-bytes", "32 MiB")
     assert has_element?(held_ret_view, "#retention-held-local-pinned-bytes", "16 MiB")
     assert has_element?(held_ret_view, "#retention-holds-capacity-summary")
 
@@ -570,7 +570,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveDBTest do
 
     assert has_element?(after_release_ret_view, "#retention-active-holds-count", "Active holds: 1")
     assert has_element?(after_release_ret_view, "#retention-held-archive-bytes", "Held archive: 0 B")
-    assert has_element?(after_release_ret_view, "#retention-non-reapable-bytes", "16 MiB")
+    assert has_element?(after_release_ret_view, "#retention-non-reapable-bytes", "0 B")
     assert has_element?(after_release_ret_view, "#retention-held-local-pinned-bytes", "16 MiB")
   end
 

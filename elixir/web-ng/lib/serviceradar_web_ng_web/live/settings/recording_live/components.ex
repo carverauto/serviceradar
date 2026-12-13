@@ -1615,7 +1615,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
         class="rounded-xl border border-rose-500/40 bg-rose-500/10 p-4 text-xs text-sr-ink space-y-1"
       >
         <p class="font-semibold">
-          Non-reapable bytes (held archive copies and uploads in flight) have reached object high water — new archive uploads pause until holds are released or the budget is raised
+          Non-reapable bytes (held archive copies and others that cannot be deleted) have reached object high water — new archive uploads pause until holds are released or the budget is raised
         </p>
         <p class="text-sr-muted">
           Non-reapable object bytes (<span class="font-mono text-sr-ink">{format_bytes(@holds_view.non_reapable_bytes)}</span>,

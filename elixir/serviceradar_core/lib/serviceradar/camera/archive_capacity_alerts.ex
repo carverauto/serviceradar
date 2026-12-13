@@ -28,7 +28,6 @@ defmodule ServiceRadar.Camera.ArchiveCapacityAlerts do
   @critical_used_percent 90
   @warn_days 7
   @critical_days 2
-  @max_block_bytes 16 * 1024 * 1024
 
   # A refused delete is retried daily and stamps the entry each time, so its age
   # comes from the first refusal on record.
@@ -236,7 +235,7 @@ defmodule ServiceRadar.Camera.ArchiveCapacityAlerts do
   end
 
   defp archive_paused(budget, usage) do
-    if ArchiveCapacity.paused?(budget, usage, @max_block_bytes) do
+    if ArchiveCapacity.paused?(budget, usage) do
       unhealthy(
         "object_archive_paused_capacity",
         :critical,

@@ -3086,8 +3086,10 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
       """
       INSERT INTO #{table}
         (id, active_archive_binding_id, archive_enabled, object_budget_mode,
-         object_budget_bytes, inserted_at, updated_at)
-      VALUES ('deployment', $1, true, 'limited', $2, now(), now())
+         object_budget_bytes, object_capacity_policy, object_capacity_policy_confirmed_by_id,
+         object_capacity_policy_confirmed_at, inserted_at, updated_at)
+      VALUES ('deployment', $1, true, 'limited', $2, 'stop_archiving', 'example-operator', now(),
+              now(), now())
       """,
       [Ecto.UUID.dump!(binding.id), limit_bytes]
     )

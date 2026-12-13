@@ -423,12 +423,13 @@ the recorded footage prefix.
   Each pass that overwrites footage also publishes one OCSF event
   (`camera_archive_overwritten`) with the copies and bytes deleted, and the limit
   and settings revision each deletion was decided under.
-- **Same-bucket usage accounting:** Active archive usage (`archive_used_bytes`),
-  in-flight uploads, and `non_reapable_bytes` (held archive copies, in-flight
-  uploads, `blocked_by_provider` entries, and `_quarantine/` objects) are summed
+- **Same-bucket usage accounting:** Active archive usage (`archive_used_bytes`)
+  and `non_reapable_bytes` (held archive copies, `blocked_by_provider` entries,
+  and `_quarantine/` objects) are summed
   across **all retained `ArchiveBinding` generations sharing the active
   `{endpoint, bucket}`**, regardless of key prefix. Bytes retained in other
-  buckets are displayed separately and excluded from the active budget.
+  buckets are displayed separately and excluded from the active budget. Uploads
+  still in flight are shown beside usage and do not count toward it.
 
 #### Hold pin rules (`PD5`) and `local_only_after_archive` semantics
 

@@ -22,6 +22,7 @@ defmodule ServiceRadar.Camera.ArchiveCapacity do
 
   @system_actor SystemActor.system(:camera_archive_capacity)
   @blocked_class "blocked_by_provider"
+  @max_block_bytes 16 * 1024 * 1024
 
   @type budget :: %{
           limit_bytes: pos_integer(),
@@ -297,9 +298,16 @@ defmodule ServiceRadar.Camera.ArchiveCapacity do
     end
   end
 
-  @doc "The rule behind `upload_held?/5`, for a budget and usage already at hand."
-  @spec paused?(budget(), usage(), non_neg_integer()) :: boolean()
-  def paused?(budget, usage, next_bytes) do
+  @doc """
+  The rule behind `upload_held?/5`, for a budget and usage already at hand.
+  Without a block to upload it asks about a full-size one.
+  """
+  @spec paused?(
+          %{:high_water_bytes => number(), :limit_bytes => number(), optional(atom()) => term()},
+          %{:stored_bytes => number(), :pinned_bytes => number(), optional(atom()) => term()},
+          non_neg_integer()
+        ) :: boolean()
+  def paused?(budget, usage, next_bytes \\ @max_block_bytes) do
     usage.pinned_bytes >= budget.high_water_bytes or
       usage.stored_bytes + max(next_bytes, 1) > budget.limit_bytes
   end

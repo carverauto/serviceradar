@@ -824,7 +824,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
         )
 
       assert summary.archive.same_bucket_binding_count == 2
-      assert summary.archive.archive_used_bytes == 78_643_200
+      assert summary.archive.archive_used_bytes == 52_428_800
       assert summary.archive.other_buckets_used_bytes == 67_108_864
 
       deps = %{
@@ -849,7 +849,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
       doc = socket |> render_mounted() |> LazyHTML.from_fragment()
 
       used_text = doc |> LazyHTML.query("#retention-metric-archive-used") |> LazyHTML.text() |> normalize_ws()
-      assert used_text =~ "75 MiB"
+      assert used_text =~ "50 MiB"
       assert used_text =~ "+25 MiB in flight (1 uploads)"
       assert used_text =~ "Counts all 2 retained bindings on https://objects.example.com / synthetic-archive"
 
@@ -912,8 +912,8 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
         }
       ]
 
-      # Entry 1: archive-verified (800 MiB) covered by Hold 1 -> PD5 pins archive copy, NOT local copy
-      # Entry 2: in-flight pending (200 MiB) -> brings non_reapable_bytes to 1,000 MiB (>= 921.6 MiB high water)
+      # Entry 1: archive-verified (1,000 MiB >= 921.6 MiB high water) covered by Hold 1 -> PD5 pins archive copy, NOT local copy
+      # Entry 2: in-flight pending (200 MiB) -> not in the bucket yet, so not non-reapable
       # Entry 3: local-only not_required (64 MiB) covered by Hold 2 -> PD5 pins local copy
       catalog_entries = [
         %{
@@ -926,7 +926,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
           local_state: :present,
           archive_state: :verified,
           archive_binding_id: binding_id,
-          media_bytes: 838_860_800,
+          media_bytes: 1_048_576_000,
           sealed_at: ~U[2026-11-16 12:33:20Z],
           archived_at: ~U[2026-11-16 12:34:00Z]
         },
@@ -996,7 +996,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
 
       assert summary.holds == %{
                active_hold_count: 2,
-               held_archive_bytes: 838_860_800,
+               held_archive_bytes: 1_048_576_000,
                held_local_pinned_bytes: 67_108_864,
                held_archive_missing_count: 0
              }
@@ -1033,7 +1033,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
       held_arch_text =
         doc |> LazyHTML.query("#retention-held-archive-bytes") |> LazyHTML.text() |> normalize_ws()
 
-      assert held_arch_text =~ "Held archive: 800 MiB"
+      assert held_arch_text =~ "Held archive: 1000 MiB"
       assert held_arch_text =~ "Non-reapable: 1000 MiB"
 
       assert doc
@@ -1052,7 +1052,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
       assert Enum.count(high_water_alert) == 1
 
       assert high_water_alert |> LazyHTML.text() |> normalize_ws() =~
-               "Non-reapable bytes (held archive copies and uploads in flight) have reached object high water — new archive uploads pause until holds are released or the budget is raised"
+               "Non-reapable bytes (held archive copies and others that cannot be deleted) have reached object high water — new archive uploads pause until holds are released or the budget is raised"
 
       assert doc |> LazyHTML.query("#retention-held-archive-missing-alert") |> Enum.count() == 0
 
@@ -1091,7 +1091,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
         )
 
       assert missing_summary.holds.held_archive_missing_count == 1
-      assert missing_summary.holds.held_local_pinned_bytes == 838_860_800 + 67_108_864
+      assert missing_summary.holds.held_local_pinned_bytes == 1_048_576_000 + 67_108_864
 
       missing_socket = assign(raised_socket, :usage_summary, missing_summary)
       missing_doc = missing_socket |> render_mounted() |> LazyHTML.from_fragment()

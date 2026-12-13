@@ -724,7 +724,7 @@ defmodule ServiceRadar.Camera.NVROperatorSettingsIntegrationTest do
     # third binding on a DIFFERENT bucket, activate the second same-bucket binding, and verify:
     # 1. freeze_and_catalog/6 assigns archive_state = :pending with active_archive_binding_id
     #    for local_and_archive policies, and :not_required for local_only policies (PD8);
-    # 2. usage_summary/1 sums retained + in-flight bytes across BOTH same-bucket bindings and
+    # 2. usage_summary/1 sums retained bytes across BOTH same-bucket bindings, queued uploads apart, and
     #    reports the different bucket separately in other_buckets / other_buckets_used_bytes.
     {:ok, same_bucket_v2} =
       ArchiveDestinations.register_operator(
@@ -852,8 +852,8 @@ defmodule ServiceRadar.Camera.NVROperatorSettingsIntegrationTest do
     assert {:ok, multi_summary} = RetentionCalculator.usage_summary(actor: recording_only)
     assert multi_summary.archive.same_bucket_binding_count == 2
     assert multi_summary.archive.uploads_in_flight_bytes == 3
-    # Old generation same-bucket receipts (7,864,320) + new generation pending upload (3)
-    assert multi_summary.archive.archive_used_bytes == 7_864_323
+    # Old generation same-bucket receipts; the new generation's pending upload is reported apart
+    assert multi_summary.archive.archive_used_bytes == 7_864_320
     assert multi_summary.archive.other_buckets_count == 1
     assert multi_summary.archive.other_buckets_used_bytes == 3_145_728
 

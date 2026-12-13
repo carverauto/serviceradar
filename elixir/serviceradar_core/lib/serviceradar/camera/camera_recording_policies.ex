@@ -801,16 +801,7 @@ defmodule ServiceRadar.Camera.CameraRecordingPolicies do
 
     cond do
       local_state in [:quarantined, "quarantined"] and
-          archive_state in [
-            :verified,
-            "verified",
-            :deleting,
-            "deleting",
-            :pending,
-            "pending",
-            :failed_retryable,
-            "failed_retryable"
-          ] ->
+          archive_state in [:verified, "verified", :deleting, "deleting"] ->
         q_bytes = max(0, int_or_zero(fetch_field(entry, :quarantined_bytes)))
         {used + q_bytes, non_reapable + q_bytes}
 
@@ -829,10 +820,6 @@ defmodule ServiceRadar.Camera.CameraRecordingPolicies do
 
         nr_add = if blocked? or held_arch?, do: bytes, else: 0
         {used + bytes, non_reapable + nr_add}
-
-      archive_state in [:pending, "pending", :failed_retryable, "failed_retryable"] ->
-        bytes = max(0, int_or_zero(fetch_field(entry, :media_bytes)))
-        {used + bytes, non_reapable + bytes}
 
       true ->
         {used, non_reapable}

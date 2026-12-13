@@ -1689,16 +1689,17 @@ object tier gets a byte budget symmetric with the local tier.
   values. Water marks stay operator settings.
 
 **Usage** is what ServiceRadar wrote: the sum of object lengths in the receipts
-of archive copies that are `verified` or `deleting`, plus the bytes of uploads
-in flight, plus the bytes of quarantine objects (R2), over every retained binding whose
+of archive copies that are `verified` or `deleting`, plus the bytes of quarantine
+objects (R2) that are stored, over every retained binding whose
 destination is the same bucket as the active binding (same endpoint and
 bucket; the prefix may differ), whatever that binding's active flag,
 maintained in the catalog. Each object is counted once: a quarantine object
-counts only in the quarantine term, whether it already has a receipt or is
-still in flight, and the verified, deleting and in-flight terms count the
-other copies. A retained binding in a different bucket is
+counts only in the quarantine term, and the verified and deleting terms count
+the other copies. Uploads in flight, quarantine objects included, are not in the
+bucket yet: they are shown beside usage and do not count. A retained binding in a different bucket is
 reported separately and is not part of this budget. This is the one
-definition; the reaper, the alerts and the F5 usage report use it. It does not
+definition; the reaper, the alerts, the upload check and the Retention tab use it,
+and the F5 usage report adds the uploads still in flight at the end of the day. It does not
 list the bucket (costly, and providers report usage differently); in SaaS the
 control plane compares it with the provider's own bucket size (stage F). A
 self-hosted bucket shared with other data needs a budget that leaves room for
@@ -1779,7 +1780,7 @@ nothing is overwritten because of them, and uploads wait.
 
 **Held and non-reapable bytes reach high water.** Holds pin verified archive
 copies (PD5) and the reaper never deletes them. Non-reapable bytes are held archive
-bytes plus uploads in flight plus quarantine objects (R2) plus archive copies
+bytes plus stored quarantine objects (R2) plus archive copies
 whose delete is `blocked_by_provider` (A6 transition 7), each object counted
 once as in usage (a quarantine object only in the quarantine term); this is
 the one definition. When they alone reach object high water, nothing
