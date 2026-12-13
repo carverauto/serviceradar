@@ -13,7 +13,8 @@ An indexed port reported only by an agent has no SNMP metric catalog, so its pag
 - Reject edits while the stored settings cannot be read.
 - Reject a save whose polling target, OID or rule writes fail, so the same save can be retried.
 - Reject an SNMP save for a host with more than one target, and a changed selection on a port that lost its catalog.
-- Add only missing OIDs and keep the tuning of configured ones.
+- Add missing OIDs, move a metric to the OID its catalog names now, and keep the tuning of configured ones.
+- Sync polling from the interface that the save was checked against.
 - Keep the credentials of an existing polling target when interface selections change, and store none on a generated target.
 - Reject a save when the interface is gone or its metric source changed after the page was shown.
 

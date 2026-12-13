@@ -47,6 +47,17 @@ The system SHALL store the Sysmon chart selection for an interface separately fr
 - **THEN** the missing OIDs are added
 - **AND** the OIDs already configured keep their tuning
 
+#### Scenario: Counter upgraded to 64 bits
+- **GIVEN** a polled octet or packet counter whose catalog now names its 64-bit OID
+- **WHEN** the same or a changed selection that includes it is saved
+- **THEN** the interface polls only the 64-bit OID for that counter
+- **AND** the counter keeps its tuning and its alert
+
+#### Scenario: Catalog lost while collection is turned off
+- **GIVEN** a save that turns SNMP collection off and has passed its source check
+- **WHEN** discovery removes the port or its catalog before the save finishes
+- **THEN** the save succeeds and the interface's polling OIDs are removed
+
 #### Scenario: Catalog lost before a selection is saved
 - **GIVEN** a polled port whose SNMP metric catalog is now empty
 - **WHEN** an operator saves a different, non-empty selection from a page shown earlier

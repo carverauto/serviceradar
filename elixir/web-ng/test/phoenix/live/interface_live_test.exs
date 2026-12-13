@@ -1058,6 +1058,139 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
       end
     end
 
+    test "a counter upgraded to 64 bits moves its OID and keeps its tuning and alert", %{scope: scope, device_uid: id} do
+      columns = [ifInOctets: {10, 6}, ifInUcastPkts: {11, 7}, ifOutOctets: {16, 10}, ifOutUcastPkts: {17, 11}]
+      low = "1.3.6.1.2.1.2.2.1"
+      high = "1.3.6.1.2.1.31.1.1.1"
+      octets = ["ifInOctets", "ifOutOctets"]
+      on = &%{metrics_enabled: true, metrics_selected: &1}
+      resave = fn uid -> assert InterfaceData.bulk_update_metrics(scope, id, [uid], true, %{uid => :snmp}) == 1 end
+
+      select = fn names ->
+        fn uid ->
+          opts = [scope: scope, context: %{metric_source: :snmp}]
+          assert {:ok, _} = InterfaceSettings.upsert(id, uid, on.(names), opts)
+        end
+      end
+
+      for {index, save, leftover?} <- [
+            {72, resave, false},
+            {73, select.(["ifInErrors" | octets]), false},
+            {74, resave, true},
+            {75, select.(["ifInErrors" | octets]), true}
+          ] do
+        uid = "ifindex:#{index}"
+        host = "#{id}-#{index}.example.test"
+        _polled? = polled_host_port(id, uid, index)
+
+        Repo.query!("UPDATE platform.snmp_targets SET host = $1, name = $1 WHERE host = $2", [
+          host,
+          "#{id}.example.test"
+        ])
+
+        Repo.update_all(
+          from(i in "discovered_interfaces", where: i.device_id == ^id and i.interface_uid == ^uid),
+          set: [device_ip: host]
+        )
+
+        catalog = fn wide? ->
+          @error_catalog ++
+            for {name, {column, wide}} <- columns do
+              %{
+                "name" => "#{name}",
+                "oid" => "#{low}.#{column}",
+                "data_type" => "counter",
+                "supports_64bit" => wide?,
+                "oid_64bit" => "#{high}.#{wide}"
+              }
+            end
+        end
+
+        alert = %{"enabled" => true}
+        limit = %{metric_thresholds: %{"ifInOctets" => %{"comparison" => "gt", "value" => 5, "alert" => alert}}}
+        put_catalog(id, uid, catalog.(false))
+        assert {:ok, _} = InterfaceSettings.upsert(id, uid, Map.merge(on.(octets), limit), scope: scope)
+
+        target = "(SELECT id FROM platform.snmp_targets WHERE host = $1)"
+
+        Repo.query!("UPDATE platform.snmp_oid_configs SET scale = 8 WHERE snmp_target_id = #{target}", [host])
+
+        Repo.query!(
+          "INSERT INTO platform.snmp_oid_configs (oid, name, snmp_target_id) VALUES ('1.3.6.1.2.1.1.3.0', 'uptime', #{target})",
+          [host]
+        )
+
+        if leftover? do
+          Repo.query!(
+            "INSERT INTO platform.snmp_oid_configs (oid, name, scale, snmp_target_id) VALUES ($2, $3, 4, #{target})",
+            [host, "#{high}.6.#{index}", "ifInOctets::#{uid}"]
+          )
+        end
+
+        put_catalog(id, uid, catalog.(true))
+        save.(uid)
+
+        octet_rows =
+          Repo.query!(
+            """
+            SELECT name, oid, scale FROM platform.snmp_oid_configs
+            WHERE snmp_target_id = #{target} AND name NOT LIKE 'ifInErrors::%' ORDER BY name
+            """,
+            [host]
+          ).rows
+
+        assert octet_rows == [
+                 ["ifInOctets::#{uid}", "#{high}.6.#{index}", if(leftover?, do: 4.0, else: 8.0)],
+                 ["ifInUcastPkts::#{uid}", "#{high}.7.#{index}", 8.0],
+                 ["ifOutOctets::#{uid}", "#{high}.10.#{index}", 8.0],
+                 ["ifOutUcastPkts::#{uid}", "#{high}.11.#{index}", 8.0],
+                 ["uptime", "1.3.6.1.2.1.1.3.0", 1.0]
+               ]
+
+        rule = "metric:alert:#{id}:#{uid}:ifInOctets"
+        sql = "SELECT enabled FROM platform.stateful_alert_rules WHERE name = $1"
+        assert Repo.query!(sql, [rule]).rows == [[true]]
+      end
+    end
+
+    test "discovery that drops the catalog or port during a disable does not leave it polled", %{
+      scope: scope,
+      device_uid: id
+    } do
+      port = fn uid ->
+        from(i in "discovered_interfaces", where: i.device_id == ^id and i.interface_uid == ^uid)
+      end
+
+      on = %{metrics_enabled: true, metrics_selected: ["ifInErrors"]}
+
+      for {index, discover} <- [
+            {76, fn uid -> put_catalog(id, uid, []) end},
+            {77, fn uid -> Repo.delete_all(port.(uid)) end}
+          ] do
+        uid = "ifindex:#{index}"
+        _polled? = polled_host_port(id, uid, index)
+        put_catalog(id, uid, @error_catalog)
+        {:ok, _} = InterfaceSettings.upsert(id, uid, on, scope: scope)
+        assert polled_names(id) == ["ifInErrors::#{uid}"]
+
+        assert {:ok, %{metrics_enabled: false}} =
+                 InterfaceSettings
+                 |> Ash.Changeset.for_create(
+                   :upsert,
+                   %{device_id: id, interface_uid: uid, metrics_enabled: false, metrics_selected: []},
+                   scope: scope,
+                   context: %{metric_source: :snmp}
+                 )
+                 |> Ash.Changeset.before_action(fn changeset ->
+                   discover.(uid)
+                   changeset
+                 end)
+                 |> Ash.create(scope: scope)
+
+        assert polled_names(id) == []
+      end
+    end
+
     test "losing an ordinary port's catalog rejects a stale choice but not turning collection off", %{
       conn: conn,
       scope: scope,

@@ -2,14 +2,16 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
   @moduledoc """
   Sync SNMP target/OID configs from interface settings selections.
 
-  A changed SNMP metric selection removes the OIDs of deselected metrics and adds the
-  missing ones. Saving an unchanged selection only adds missing OIDs. An OID that is
-  already configured keeps its tuning. A selection never owns credentials: an existing
-  target keeps what it has, and a generated one names none, so the compiler resolves it.
+  Every SNMP save gives each selected metric the OID its catalog names now. It adds a
+  missing OID and moves a metric to a new one, such as its 64-bit counter, keeping the
+  tuning. Only a changed selection removes the OIDs of deselected metrics. A selection
+  never owns credentials: an existing target keeps what it has, and a generated one
+  names none, so the compiler resolves it.
 
   A caller that passes `metric_source` in the context has its save rejected when the
   interface is gone, has since moved to another collection source, or has lost the
-  catalog that a changed, non-empty SNMP selection depends on.
+  catalog that a changed, non-empty SNMP selection depends on. Polling is then synced
+  from that same checked interface, whatever discovery writes during the save.
 
   A device without a profile, credential or host keeps its selection, and saving that
   selection again starts polling once they exist. Any other failure rejects the save.
@@ -68,7 +70,7 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
            load_interface(key, actor: SystemActor.system(:snmp_interface_config_sync)),
          ^expected <- if(InterfaceMetrics.sysmon?(interface), do: :sysmon, else: :snmp),
          false <- catalog_lost?(changeset, interface) do
-      changeset
+      Ash.Changeset.set_context(changeset, %{checked_interface: interface})
     else
       _ ->
         Ash.Changeset.add_error(changeset,
@@ -99,7 +101,7 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
     nested = if skip_invalidation?, do: %{skip_snmp_config_invalidation: true}, else: %{}
     opts = [actor: SystemActor.system(:snmp_interface_config_sync), context: nested]
 
-    with {:ok, interface} <- load_interface(settings, opts),
+    with {:ok, interface} <- synced_interface(context, settings, opts),
          false <- InterfaceMetrics.sysmon?(interface) or agent_selection?(settings),
          desired = desired_oids(settings, interface),
          {:ok, profile_id} <- reconcile(context, settings, interface, desired, opts) do
@@ -126,6 +128,9 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
       {:error, error}
   end
 
+  defp synced_interface(%{checked_interface: interface}, _settings, _opts), do: {:ok, interface}
+  defp synced_interface(_context, settings, opts), do: load_interface(settings, opts)
+
   defp reconcile(%{snmp_selection_changed?: true}, settings, interface, desired, opts),
     do: sync_polling(settings, interface, desired, opts)
 
@@ -136,14 +141,12 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
          {:ok, host} <- resolve_target_host(interface, settings, opts),
          {:ok, target} <- find_target(profile.id, host, opts),
          {:ok, existing} <- load_target_oids(target.id, opts) do
-      configured = MapSet.new(Enum.flat_map(existing, &[&1.oid, &1.name]))
-
-      case Enum.reject(desired, &(&1.oid in configured or &1.name in configured)) do
+      case oid_changes(existing, desired) do
         [] ->
           :unchanged
 
-        missing ->
-          with :ok <- each_ok(missing, &create_oid(target, &1, opts)),
+        changes ->
+          with :ok <- each_ok(changes, &write_oid(&1, target, opts)),
                do: {:ok, target.snmp_profile_id}
       end
     else
@@ -336,8 +339,6 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
     |> normalize_selected(settings.metrics_enabled)
     |> Enum.map(&build_oid_config(&1, metrics, interface))
     |> Enum.reject(&is_nil/1)
-    |> Enum.reverse()
-    |> Enum.uniq_by(& &1.oid)
   end
 
   defp sync_target_oids(settings, target, desired, opts) do
@@ -358,14 +359,39 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
              &(oid_for_interface?(&1, settings.interface_uid) and &1.name not in selected_names and
                  &1.oid not in desired_oids)
            ),
-         :ok <- each_ok(deselected, &Ash.destroy(&1, opts)) do
-      each_ok(desired, fn attrs ->
-        case Enum.find(existing, &(&1.oid == attrs.oid)) do
-          nil -> create_oid(target, attrs, opts)
-          oid -> claim_oid(oid, attrs.name, selected_names, opts)
+         changes = Enum.map(deselected, &{:destroy, &1}) ++ oid_changes(existing, desired) do
+      each_ok(changes, &write_oid(&1, target, opts))
+    end
+  end
+
+  defp oid_changes(existing, desired) do
+    wanted = MapSet.new(desired, &{&1.oid, &1.name})
+    names = MapSet.new(desired, & &1.name)
+    settled = Enum.filter(existing, &({&1.oid, &1.name} in wanted))
+    settled_oids = MapSet.new(settled, & &1.oid)
+    rows = Map.new(existing, &{&1.oid, &1})
+
+    {present, absent} =
+      desired
+      |> Enum.reject(&(&1.oid in settled_oids))
+      |> Enum.group_by(& &1.oid)
+      |> Enum.split_with(fn {oid, _metrics} -> is_map_key(rows, oid) end)
+
+    renames =
+      Enum.map(present, fn {oid, [metric | _]} -> {:update, rows[oid], %{name: metric.name}} end)
+
+    kept = settled ++ Enum.map(renames, &elem(&1, 1))
+    superseded = Enum.filter(existing -- kept, &(&1.name in names))
+
+    {moves, unused} =
+      Enum.map_reduce(absent, superseded, fn {oid, [metric | _] = metrics}, rows ->
+        case Enum.find(rows, fn row -> Enum.any?(metrics, &(&1.name == row.name)) end) do
+          nil -> {{:create, metric}, rows}
+          row -> {{:update, row, %{oid: oid}}, List.delete(rows, row)}
         end
       end)
-    end
+
+    renames ++ moves ++ Enum.map(unused, &{:destroy, &1})
   end
 
   defp each_ok(items, fun) do
@@ -506,21 +532,19 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
     end
   end
 
-  defp create_oid(target, attrs, opts) do
+  defp write_oid({:create, attrs}, target, opts) do
     SNMPOIDConfig
     |> Ash.Changeset.for_create(:create, Map.put(attrs, :snmp_target_id, target.id), opts)
     |> Ash.create()
   end
 
-  defp claim_oid(oid, name, selected_names, opts) do
-    if oid.name in selected_names do
-      :ok
-    else
-      oid
-      |> Ash.Changeset.for_update(:update, %{name: name}, opts)
-      |> Ash.update()
-    end
+  defp write_oid({:update, oid, attrs}, _target, opts) do
+    oid
+    |> Ash.Changeset.for_update(:update, attrs, opts)
+    |> Ash.update()
   end
+
+  defp write_oid({:destroy, oid}, _target, opts), do: Ash.destroy(oid, opts)
 
   defp oid_for_interface?(oid, interface_uid) do
     String.ends_with?(oid.name || "", "::#{interface_uid}")
