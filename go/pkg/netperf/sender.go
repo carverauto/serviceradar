@@ -45,6 +45,12 @@ const (
 	defaultDialTimeout    = 10 * time.Second
 	defaultRPCTimeout     = 10 * time.Second
 	defaultMaxBusyRetries = 3
+
+	// abandonedOpenGrace is how long a canceled test waits for the answer to an
+	// OpenSession call already in flight, so it can release what it reserved. A
+	// test that preempts this one waits at most this long for an unreachable
+	// responder.
+	abandonedOpenGrace = 2 * time.Second
 )
 
 // SenderConfig configures an outbound-only Spoke Sender client.
@@ -337,11 +343,7 @@ func (s *Sender) openSessionWithRetry(
 ) (*netperfpb.OpenSessionResponse, uint32, bool, error) {
 	maxRetries := max(0, s.cfg.MaxBusyRetries)
 	for attempt := 0; ; attempt++ {
-		rpcTimeout := s.cfg.DialTimeout + s.cfg.RPCTimeout
-		rpcCtx, cancel := context.WithTimeout(ctx, rpcTimeout)
-		resp, err := client.OpenSession(rpcCtx, req)
-		cancel()
-
+		resp, err := s.openSession(ctx, client, req)
 		if err == nil && resp.GetAccepted() {
 			return resp, 0, false, nil
 		}
@@ -371,6 +373,24 @@ func (s *Sender) openSessionWithRetry(
 		case <-timer.C:
 		}
 	}
+}
+
+// openSession makes one OpenSession call. The responder reserves a session and
+// its bandwidth when it accepts, and only its answer names the session to close.
+// So when ctx ends while the call is in flight, openSession still waits up to
+// abandonedOpenGrace for that answer. RunTest then closes an accepted session,
+// instead of leaving it reserved until the responder expires it.
+func (s *Sender) openSession(
+	ctx context.Context,
+	client netperfpb.NetworkPerfPeerServiceClient,
+	req *netperfpb.OpenSessionRequest,
+) (*netperfpb.OpenSessionResponse, error) {
+	rpcCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.cfg.DialTimeout+s.cfg.RPCTimeout)
+	defer cancel()
+	stop := context.AfterFunc(ctx, func() { time.AfterFunc(abandonedOpenGrace, cancel) })
+	defer stop()
+
+	return client.OpenSession(rpcCtx, req)
 }
 
 func classifyBusyResponse(resp *netperfpb.OpenSessionResponse, err error, attempt int) (bool, time.Duration) {
