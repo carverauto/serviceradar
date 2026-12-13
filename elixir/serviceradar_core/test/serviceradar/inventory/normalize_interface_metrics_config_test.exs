@@ -130,27 +130,26 @@ defmodule ServiceRadar.Inventory.NormalizeInterfaceMetricsConfigTest do
   end
 
   test "an update cannot add an agent counter to the SNMP selection, and keeps a stored one" do
-    update = fn stored, names ->
-      changeset =
-        %InterfaceSettings{
-          device_id: "node-a",
-          interface_uid: "ifindex:38",
-          metrics_enabled: true,
-          metrics_selected: stored
-        }
-        |> Ash.Changeset.for_update(:update, %{metrics_selected: names},
-          actor: SystemActor.system(:interface_settings_test)
-        )
-
-      Enum.reduce(changeset.before_action, changeset, & &1.(&2))
+    update = fn enabled, stored, attrs ->
+      %InterfaceSettings{
+        device_id: "node-a",
+        interface_uid: "ifindex:38",
+        metrics_enabled: enabled,
+        metrics_selected: stored
+      }
+      |> Ash.Changeset.for_update(:update, attrs,
+        actor: SystemActor.system(:interface_settings_test)
+      )
     end
 
-    for names <- [["network.packets_recv"], ["ifInErrors", "network.packets_recv"]] do
-      changeset = update.(["ifInErrors"], names)
+    for names <- [["network.packets_recv"], ["ifInErrors", "network.packets_recv"]],
+        {enabled, stored} <- [{true, ["ifInErrors"]}, {false, []}],
+        attrs <- [%{}, %{metrics_enabled: true}, %{metrics_enabled: false}] do
+      changeset = update.(enabled, stored, Map.put(attrs, :metrics_selected, names))
       assert [%{field: :metrics_selected, message: message}] = changeset.errors
       assert message =~ "sysmon_metrics_selected: network.packets_recv"
 
-      assert update.(names, names).valid?
+      assert update.(true, names, Map.put(attrs, :metrics_selected, names)).valid?
     end
   end
 

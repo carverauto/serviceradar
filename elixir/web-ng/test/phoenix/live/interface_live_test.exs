@@ -2127,6 +2127,78 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
       assert save.(%{metrics_enabled: false}) == {false, [], []}
     end
 
+    test "asking for defaults replaces stored octets that discovery no longer offers, and a resave keeps them", %{
+      scope: scope,
+      user: user,
+      device_uid: id
+    } do
+      uid = "ifindex:106"
+      _polled? = polled_host_port(id, uid, 106)
+      out_octets = %{"name" => "ifOutOctets", "oid" => "1.3.6.1.2.1.2.2.1.16", "data_type" => "counter"}
+      octets = ["ifInOctets", "ifOutOctets"]
+      polled_octets = Enum.map(octets, &"#{&1}::#{uid}")
+
+      stored = fn ->
+        {:ok, settings} = InterfaceSettings.get_by_interface(id, uid, scope: scope)
+        settings
+      end
+
+      patch = fn attrs -> patch_settings(user, stored.(), attrs).status == 200 end
+      upsert = fn attrs -> match?({:ok, _}, InterfaceSettings.upsert(id, uid, attrs, scope: scope)) end
+
+      for save <- [patch, upsert] do
+        put_catalog(id, uid, [out_octets | @octet_catalog])
+        assert upsert.(%{metrics_enabled: true, metrics_selected: octets})
+        assert polled_names(id) == polled_octets
+
+        put_catalog(id, uid, [%{"name" => "ifInErrors"}])
+        refute save.(%{metrics_enabled: true, metrics_selected: []})
+        assert {stored.().metrics_selected, polled_names(id)} == {octets, polled_octets}
+
+        put_catalog(id, uid, @error_catalog)
+
+        for attrs <- [%{metrics_enabled: true}, %{metrics_enabled: true, metrics_selected: octets}] do
+          assert save.(attrs)
+          assert {stored.().metrics_selected, polled_names(id)} == {octets, polled_octets}
+        end
+
+        assert save.(%{metrics_enabled: true, metrics_selected: []})
+        assert {stored.().metrics_selected, polled_names(id)} == {["ifInErrors"], ["ifInErrors::#{uid}"]}
+      end
+    end
+
+    test "a Sysmon counter submitted while SNMP collection is off is rejected and keeps the chart groups", %{
+      scope: scope,
+      user: user,
+      device_uid: id
+    } do
+      uid = "ifindex:107"
+      _polled? = polled_host_port(id, uid, 107)
+      put_catalog(id, uid, @error_catalog)
+      group = %{"id" => "errors", "name" => "Errors", "metrics" => ["ifInErrors"]}
+      {:ok, _} = InterfaceSettings.upsert(id, uid, %{metric_groups: [group]}, scope: scope)
+
+      stored = fn ->
+        {:ok, settings} = InterfaceSettings.get_by_interface(id, uid, scope: scope)
+        settings
+      end
+
+      before = stored.()
+      assert %{metrics_enabled: false, metrics_selected: [], metric_groups: [^group]} = before
+      selection = %{metrics_selected: ["network.packets_recv"]}
+
+      for attrs <- [selection, Map.put(selection, :metrics_enabled, false)] do
+        assert patch_settings(user, before, attrs).status in 400..499
+        assert {:error, _} = InterfaceSettings.upsert(id, uid, attrs, scope: scope)
+
+        assert Map.take(stored.(), [:metrics_enabled, :metrics_selected, :metric_groups]) ==
+                 Map.take(before, [:metrics_enabled, :metrics_selected, :metric_groups])
+      end
+
+      assert patch_settings(user, before, %{sysmon_metrics_selected: ["network.packets_recv"]}).status == 200
+      assert %{sysmon_metrics_selected: ["network.packets_recv"], metric_groups: [^group]} = stored.()
+    end
+
     test "no action adds a Sysmon counter to the SNMP selection, and a stored one does not block other saves", %{
       scope: scope,
       user: user,

@@ -21,6 +21,7 @@
 - [x] 1.20 Disable the rules of removed thresholds and alerts, and reject a changed selection that would leave nothing polled.
 - [x] 1.21 Sync only the rules of metrics a save changes, and reconcile polling whenever any action submits the selection again.
 - [x] 1.22 Keep the stored SNMP field an upsert omits, and reject Sysmon counters added to the SNMP selection.
+- [x] 1.23 Resolve requested defaults from discovery whatever is stored, and reject added Sysmon counters while collection is off.
 
 ## 2. UI
 - [x] 2.1 Use one selection helper for the interface page, device table and favorites.
