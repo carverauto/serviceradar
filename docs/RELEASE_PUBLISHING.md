@@ -394,7 +394,13 @@ publishes core and web-ng together.
    and `image.digests.agent` for `serviceradar-agent`. Preserve unrelated
    digests, the chart version and `global.imageTag`. Include the workflow
    run, commit SHA and promotion receipt in the PR.
-3. Compare Helm renders with the demo overlay and all source parameters.
+3. If the build advances the schema, set `core.migrations.expectedVersion`
+   in the same Argo source file to the newest
+   [migration version](agent-runbooks.md#ecto-migration-versions) in the
+   reviewed commit. Never lower the required version. Check that the
+   migration job uses the new core image and that `wait-migrations` in
+   both core and web-ng requires that version before startup.
+4. Compare Helm renders with the demo overlay and all source parameters.
    Check every workload that consumes each changed image, including jobs.
    After merge, wait for automated sync at the merge commit. Require
    `Synced|Healthy|Succeeded`, ready replicas and running image IDs matching
