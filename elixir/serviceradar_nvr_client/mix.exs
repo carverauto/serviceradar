@@ -18,7 +18,7 @@ defmodule ServiceRadarNVRClient.MixProject do
   defp deps do
     [
       {:serviceradar_recording_metadata, path: "../serviceradar_recording_metadata"},
-      {:mint, "~> 1.11"},
+      {:mint, "~> 1.12"},
       {:jason, "~> 1.4"},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
       {:mix_audit, "~> 2.1", only: [:dev, :test], runtime: false},
