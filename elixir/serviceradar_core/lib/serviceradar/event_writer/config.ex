@@ -1740,10 +1740,9 @@ defmodule ServiceRadar.EventWriter.Config do
     {host, port} = parse_nats_url(url_env)
 
     creds_file =
-      System.get_env(creds_file_env) ||
-        resolve_value(config_get(nats_config, :creds_file))
+      normalize(System.get_env(creds_file_env)) ||
+        nats_config |> config_get(:creds_file) |> resolve_value() |> normalize()
 
-    creds_file = normalize(creds_file)
     jwt = nats_config |> config_get(:jwt) |> resolve_value() |> normalize()
     nkey_seed = nats_config |> config_get(:nkey_seed) |> resolve_value() |> normalize()
     {jwt, nkey_seed} = load_creds(creds_file, jwt, nkey_seed)

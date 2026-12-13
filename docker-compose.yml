@@ -670,6 +670,7 @@ services:
     volumes:
       - nats-data:/data
       - ${NATS_CREDS_DIR:-nats-creds}:/etc/serviceradar/creds:ro
+      - nats-platform-creds:/platform-creds
     depends_on:
       nats-creds-init:
         condition: service_completed_successfully
@@ -693,6 +694,7 @@ services:
             fi
           fi
           echo 'Prepared NATS resolver directory'
+          install -m 0644 /etc/serviceradar/creds/platform.creds /platform-creds/platform.creds
     restart: "no"
     networks:
       - serviceradar-net
@@ -1141,7 +1143,7 @@ services:
       - SERVICERADAR_MCP_CLIENT_CREDENTIALS_ENABLED=${SERVICERADAR_MCP_CLIENT_CREDENTIALS_ENABLED:-true}
       - SERVICERADAR_MCP_REFRESH_TTL_SECONDS=${SERVICERADAR_MCP_REFRESH_TTL_SECONDS:-28800}
       - SERVICERADAR_GATEWAY_ADDR=${SERVICERADAR_GATEWAY_ADDR:-${SERVICERADAR_HOST:-localhost}:50052}
-      - NATS_ENABLED=${NATS_ENABLED:-true}
+      - NATS_ENABLED=true
       - NATS_URL=${NATS_URL:-nats://nats:4222}
       - NATS_TLS=true
       - NATS_SERVER_NAME=nats.serviceradar
@@ -1232,7 +1234,7 @@ services:
       - ./docker/compose/ssl_dist.web.conf:/etc/serviceradar/ssl_dist.conf:ro
       - cloak-key:/etc/serviceradar/cloak:ro
       - cnpg-credentials:/etc/serviceradar/cnpg:ro
-      - ${NATS_CREDS_DIR:-nats-creds}:/etc/serviceradar/creds:ro
+      - nats-platform-creds:/etc/serviceradar/creds:ro
       - migrations-data:/var/lib/serviceradar/migrations:ro
       - plugin-packages:/var/lib/serviceradar/plugin-packages
       - ${DEVICE_ENRICHMENT_RULES_DIR_HOST:-./docker/compose/rules/device-enrichment}:/var/lib/serviceradar/rules/device-enrichment
@@ -1308,6 +1310,8 @@ volumes:
     name: "${SERVICERADAR_VOLUME_PREFIX:-serviceradar}_nats-data"
   nats-creds:
     name: "${SERVICERADAR_VOLUME_PREFIX:-serviceradar}_nats-creds"
+  nats-platform-creds:
+    name: "${SERVICERADAR_VOLUME_PREFIX:-serviceradar}_nats-platform-creds"
   cloak-key:
     name: "${SERVICERADAR_VOLUME_PREFIX:-serviceradar}_cloak-key"
   admin-creds:

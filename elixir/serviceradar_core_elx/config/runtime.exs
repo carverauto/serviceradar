@@ -1796,7 +1796,11 @@ if config_env() == :prod do
     # EVENT_WRITER_NATS_* setting applies as given, so a writer pointed at another server
     # never inherits core's TLS or credentials.
     if event_writer_creds == nil do
-      IO.puts("[EventWriter] No NATS creds file set; connecting without JWT auth")
+      raise """
+      EventWriter NATS credentials are required when EVENT_WRITER_ENABLED=true.
+      Set NATS_CREDS_FILE (shared with core), or EVENT_WRITER_NATS_CREDS_FILE together
+      with EVENT_WRITER_NATS_URL for a separate server.
+      """
     end
 
     nats_uri = URI.parse(nats_url)

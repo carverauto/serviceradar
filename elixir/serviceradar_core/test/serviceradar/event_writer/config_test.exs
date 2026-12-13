@@ -1000,6 +1000,38 @@ defmodule ServiceRadar.EventWriter.ConfigTest do
       assert config.nats.port == 5222
     end
 
+    @tag :tmp_dir
+    test "a blank credentials override keeps the configured credentials", %{tmp_dir: dir} do
+      creds_file = Path.join(dir, "shared.creds")
+
+      File.write!(creds_file, """
+      -----BEGIN NATS USER JWT-----
+      synthetic-jwt
+      ------END NATS USER JWT------
+
+      -----BEGIN USER NKEY SEED-----
+      synthetic-seed
+      ------END USER NKEY SEED------
+      """)
+
+      previous = System.get_env("EVENT_WRITER_NATS_CREDS_FILE")
+
+      on_exit(fn ->
+        if previous,
+          do: System.put_env("EVENT_WRITER_NATS_CREDS_FILE", previous),
+          else: System.delete_env("EVENT_WRITER_NATS_CREDS_FILE")
+      end)
+
+      for blank <- ["", "  "] do
+        System.put_env("EVENT_WRITER_NATS_CREDS_FILE", blank)
+        nats = Config.build_nats_config(creds_file: creds_file)
+
+        assert nats.creds_file == creds_file
+        assert nats.jwt == "synthetic-jwt"
+        assert nats.nkey_seed == "synthetic-seed"
+      end
+    end
+
     test "parses batch settings from environment" do
       System.put_env("EVENT_WRITER_BATCH_SIZE", "200")
       System.put_env("EVENT_WRITER_BATCH_TIMEOUT", "2000")

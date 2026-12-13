@@ -315,6 +315,7 @@ defmodule ServiceRadarCoreElx.ProductionRuntimeConfigTest do
 
   test "prod EventWriter reads every stream size from the environment" do
     with_env("EVENT_WRITER_ENABLED", "true")
+    with_env("NATS_CREDS_FILE", "/run/serviceradar/creds/core.creds")
     with_env("SERVICERADAR_JS_TRIVY_REPORTS_MAX_BYTES", "123456789")
     with_env("SERVICERADAR_JS_ARANCINI_CAUSAL_FALLBACK_MAX_BYTES", "234567890")
     with_env("SERVICERADAR_JS_EVENTS_FALLBACK_REPLICAS", "3")
@@ -342,6 +343,7 @@ defmodule ServiceRadarCoreElx.ProductionRuntimeConfigTest do
 
   test "prod boot fails naming an invalid EventWriter stream size variable" do
     with_env("EVENT_WRITER_ENABLED", "true")
+    with_env("NATS_CREDS_FILE", "/run/serviceradar/creds/core.creds")
 
     invalid = [
       {"SERVICERADAR_JS_METRICS_MAX_BYTES", "abc"},
@@ -953,6 +955,7 @@ defmodule ServiceRadarCoreElx.ProductionRuntimeConfigTest do
 
   defp read_prod_event_writer_streams do
     with_env("EVENT_WRITER_ENABLED", "true")
+    with_env("NATS_CREDS_FILE", "/run/serviceradar/creds/core.creds")
 
     read_prod_config()[:serviceradar_core][ServiceRadar.EventWriter][:streams] || []
   end
@@ -1035,6 +1038,24 @@ defmodule ServiceRadarCoreElx.ProductionRuntimeConfigTest do
     with_env("NATS_CREDS_FILE", nil)
     no_creds_cfg = read_prod_config()[:serviceradar_core][ServiceRadar.EventWriter]
     assert no_creds_cfg == nil
+  end
+
+  test "prod boot refuses an explicitly enabled EventWriter without resolved NATS credentials" do
+    with_env("EVENT_WRITER_ENABLED", "true")
+    with_env("EVENT_WRITER_NATS_CREDS_FILE", nil)
+
+    for {writer_url, core_creds} <- [
+          {nil, nil},
+          {nil, ""},
+          {"nats://events.example.internal:4224", "/run/serviceradar/creds/core.creds"}
+        ] do
+      with_env("EVENT_WRITER_NATS_URL", writer_url)
+      with_env("NATS_CREDS_FILE", core_creds)
+
+      assert_raise RuntimeError, ~r/EventWriter NATS credentials are required/, fn ->
+        read_prod_config()
+      end
+    end
   end
 
   defp read_prod_config do

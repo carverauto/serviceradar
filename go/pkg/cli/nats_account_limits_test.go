@@ -344,13 +344,21 @@ func TestPlatformBootstrapCredsPublishCanonicalSubjectsAndDenyForbidden(t *testi
 		}
 
 		// Negative controls: forbidden subjects must still be rejected by NATS.
-		for _, forbidden := range []string{
-			"logs.normalized.syslog",
-			"flow.host-slice.agent-1",
-			"$SYS.REQ.SERVER.PING",
+		publish := func(subject string) { _ = nc.Publish(subject, []byte(`{}`)) }
+		subscribe := func(subject string) { _, _ = nc.SubscribeSync(subject) }
+		for _, attempt := range []struct {
+			verb    string
+			subject string
+			do      func(string)
+		}{
+			{"publish", "logs.normalized.syslog", publish},
+			{"publish", "flow.host-slice.agent-1", publish},
+			{"publish", "$SYS.REQ.SERVER.PING", publish},
+			{"publish", "integrity.replies.coverage.v1.probe", publish},
+			{"subscribe", "integrity.rpc.evidence.capabilities.v1", subscribe},
 		} {
 			before := len(errs.snapshot())
-			_ = nc.Publish(forbidden, []byte(`{}`))
+			attempt.do(attempt.subject)
 			_ = nc.Flush()
 			deadline := time.Now().Add(2 * time.Second)
 			for time.Now().Before(deadline) {
@@ -361,10 +369,10 @@ func TestPlatformBootstrapCredsPublishCanonicalSubjectsAndDenyForbidden(t *testi
 			}
 			after := errs.snapshot()
 			if len(after) <= before {
-				t.Fatalf("expected NATS permission violation publishing to %q, got none", forbidden)
+				t.Fatalf("expected NATS permission violation for %s %q, got none", attempt.verb, attempt.subject)
 			}
 			if !isPermErr(after[len(after)-1]) {
-				t.Fatalf("expected permission violation for %q, got %v", forbidden, after[len(after)-1])
+				t.Fatalf("expected permission violation for %s %q, got %v", attempt.verb, attempt.subject, after[len(after)-1])
 			}
 		}
 	})
