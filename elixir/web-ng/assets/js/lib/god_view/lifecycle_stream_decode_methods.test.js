@@ -36,6 +36,39 @@ describe("lifecycle_stream_decode_methods", () => {
     expect(prepareTopologyOverviewInput({...graph, edges: [...graph.edges].reverse()})).toEqual(page)
   })
 
+  it.each([
+    {name: "a current directed row", rows: ["directed", "canonical"]},
+    {name: "only an expired directed row", rows: ["directed", "canonical"], staleDirected: true},
+    {name: "only the canonical row of a known hypervisor", rows: ["canonical"], hostType: "Hypervisor"},
+  ])("keeps the host uplink when ID-sorted hosting evidence accompanies $name", ({rows, staleDirected, hostType}) => {
+    const nodes = [
+      {label: "alder", details: {id: "alder", ...(hostType ? {type: hostType} : {})}},
+      {label: "maple", details: {id: "maple"}},
+      {label: "willow", details: {id: "willow"}},
+    ]
+    const hosting = {
+      directed: {source: 2, target: 0, topologyClass: "hosted", evidenceClass: "hosted-virtual",
+        details: {id: "HOSTED_ON|synthetic", stale: staleDirected === true}},
+      canonical: {source: 0, target: 2, topologyClass: "hosted", evidenceClass: "hosted-virtual",
+        details: {id: "CANONICAL_TOPOLOGY|synthetic", stale: false}},
+    }
+    const edges = [
+      ...rows.map(row => hosting[row]),
+      {source: 1, target: 0, topologyClass: "endpoints", evidenceClass: "direct-physical",
+        details: {id: "ATTACHED_TO|uplink", stale: false}},
+      {source: 1, target: 2, topologyClass: "endpoints", evidenceClass: "direct-physical",
+        details: {id: "ATTACHED_TO|learned", stale: false}},
+    ]
+    const metadataEntries = [["payload_kind", "detail"], ["layout_profile", "radial-overview"]]
+    const graph = decoder().decodeArrowGraph(snapshotIpcBytes({nodes, edges, metadataEntries}))
+    const page = prepareTopologyOverviewInput(graph)
+    const pair = ({sourceId, targetId}) => [sourceId, targetId].sort().join("/")
+    expect(page.treeRelations.map(pair).sort()).toEqual(["alder/maple", "alder/willow"])
+    expect(page.crossLinks.map(pair)).toEqual(["maple/willow"])
+    expect(page.treeRelations.find(relation => pair(relation) === "alder/willow").evidence).toHaveLength(rows.length)
+    expect(prepareTopologyOverviewInput({...graph, edges: [...graph.edges].reverse()})).toEqual(page)
+  })
+
   it("respects the published pair over a local tie, but never over fresh evidence", () => {
     const nodes = ["alpha", "bravo", "charlie"].map(id => ({label: id, details: {id}}))
     const metadataEntries = [

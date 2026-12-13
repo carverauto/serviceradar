@@ -210,6 +210,7 @@ function evidenceFor(edge, relationId, sourceId, targetId) {
 
 function aggregatePairs(graph, normalized, boundedPage) {
   const guests = new Set()
+  const nodeTypes = new Map(normalized.nodes.map((node) => [node.id, canonicalNodeType(node.type)]))
   const rawEdges = Array.isArray(graph?.edges) ? graph.edges : []
   const knownIds = new Set(normalized.nodes.map((node) => node.id))
   const pairs = new Map()
@@ -242,13 +243,13 @@ function aggregatePairs(graph, normalized, boundedPage) {
     }
     const relationId = semanticRelationId(edge, sourceId, targetId)
     const stale = truthy(edge?.stale)
-    if (boundedPage && !stale && edge.topologyClass === "hosted") guests.add(sourceId)
     current.entries.push({
       attachment,
       transport,
       evidence: evidenceFor(edge, relationId, sourceId, targetId),
       relationId,
       trustRank: trustRank(edge),
+      canonical: boundedPage && stringValue(detailsFor(edge).id).startsWith("CANONICAL_TOPOLOGY|"),
       layoutTree: boundedPage && edge.layoutTree === true,
       stale,
     })
@@ -264,9 +265,13 @@ function aggregatePairs(graph, normalized, boundedPage) {
     })
     const currentEntries = entries.filter((entry) => !entry.stale)
     const preferredEntries = currentEntries.length > 0 ? currentEntries : entries
+    const guestId = boundedPage ? hostedGuestId(entries, nodeTypes) : ""
+    if (guestId !== "" && currentEntries.some(({evidence}) => evidence.topologyClass === "hosted")) guests.add(guestId)
     return {
       ...pair,
       entries,
+      preferredEntries,
+      guestId,
       evidence: entries.map((entry) => entry.evidence),
       semanticRelationIds: sortedUnique(entries.map((entry) => entry.relationId)),
       freshnessRank: currentEntries.length > 0 ? 0 : 1,
@@ -278,16 +283,26 @@ function aggregatePairs(graph, normalized, boundedPage) {
   return {pairs: aggregated, guests, transportDegree, omittedMalformedEdges}
 }
 
+function hostedGuestId(entries, nodeTypes) {
+  const hosted = entries.filter(({evidence}) => evidence.topologyClass === "hosted")
+  const directed = hosted.filter(({canonical}) => !canonical)
+  const authority = directed.find(({stale}) => !stale) ?? directed[0]
+  if (authority) return authority.evidence.sourceId
+  if (hosted.length === 0) return ""
+  const {sourceId, targetId} = hosted[0].evidence
+  return nodeTypes.get(sourceId) === "hypervisor" && nodeTypes.get(targetId) !== "hypervisor" ? targetId : sourceId
+}
+
 function isGuestObservation(pair, guests, infrastructureIds) {
   if (!pair.nodeIds.some((id) => guests.has(id))) return false
-  if (pair.freshnessRank === 0 && pair.treeRank === 0) return false
-  if (pair.entries.some(({stale, evidence}) =>
-    !stale && ["backbone", "logical", "hosted"].includes(evidence.topologyClass))) return false
-  if (pair.entries.some(({evidence: {sourceId, targetId, topologyClass}}) =>
-    guests.has(topologyClass === "hosted" ? sourceId : targetId))) return true
-  return !pair.entries.some(({stale, evidence: {targetId, topologyClass}}) =>
-    stale === (pair.freshnessRank === 1) &&
-    (topologyClass === "hosted" || (topologyClass === "endpoints" && !infrastructureIds.has(targetId))))
+  const classes = pair.preferredEntries.map(({evidence}) => evidence.topologyClass)
+  if (pair.freshnessRank === 0 &&
+    (pair.treeRank === 0 || classes.some((value) => ["backbone", "logical", "hosted"].includes(value)))) return false
+  if (classes.includes("hosted") && guests.has(pair.guestId)) return true
+  if (pair.preferredEntries.some(({evidence}) =>
+    evidence.topologyClass !== "hosted" && guests.has(evidence.targetId))) return true
+  return !pair.preferredEntries.some(({evidence: {targetId, topologyClass}}) =>
+    topologyClass === "hosted" || (topologyClass === "endpoints" && !infrastructureIds.has(targetId)))
 }
 
 // An endpoint the server did not cluster -- its anchor holds fewer than the cluster minimum --
