@@ -2,7 +2,7 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
   @moduledoc """
   Sync SNMP target/OID configs from interface settings selections.
 
-  Only an explicit metric selection reconciles polling targets. A caller that
+  Only an explicit SNMP metric selection reconciles polling targets. A caller that
   passes `metric_source` in the context has its save rejected when the interface
   has since moved to another collection source.
   """
@@ -29,7 +29,8 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
     changeset
     |> Ash.Changeset.before_action(&check_metric_source/1)
     |> Ash.Changeset.after_action(fn changeset, %InterfaceSettings{} = settings ->
-      if InterfaceMetrics.selection_changed?(changeset) do
+      if InterfaceMetrics.selection_changed?(changeset) and
+           changeset.context[:metric_source] != :sysmon do
         sync(settings, skip_snmp_invalidation?(changeset.context))
       end
 

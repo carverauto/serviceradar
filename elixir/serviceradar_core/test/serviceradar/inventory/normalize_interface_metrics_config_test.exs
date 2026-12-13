@@ -16,6 +16,25 @@ defmodule ServiceRadar.Inventory.NormalizeInterfaceMetricsConfigTest do
     end
   end
 
+  test "only the four host byte and packet counters are agent selections" do
+    for name <-
+          ~w(network.bytes_recv network.bytes_sent network.packets_recv network.packets_sent) do
+      assert InterfaceMetrics.agent_counter?(name)
+    end
+
+    refute InterfaceMetrics.agent_counter?("network.errors_recv")
+    refute InterfaceMetrics.agent_counter?("ifInOctets")
+  end
+
+  test "disabling one source keeps only the chart groups of the other" do
+    host = %{"id" => "host", "metrics" => ["network.packets_recv"]}
+    snmp = %{"id" => "snmp", "metrics" => ["ifInErrors"]}
+    groups = [host, snmp, %{"id" => "empty", "metrics" => []}]
+
+    assert NormalizeInterfaceMetricsConfig.other_source_groups(groups, :snmp) == [host]
+    assert NormalizeInterfaceMetricsConfig.other_source_groups(groups, :sysmon) == [snmp]
+  end
+
   test "enabling with no selected metrics applies the default counters" do
     assert NormalizeInterfaceMetricsConfig.normalize([], true) ==
              {InterfaceMetrics.default_selected(), true}

@@ -4,6 +4,7 @@ defmodule ServiceRadar.Inventory.InterfaceMetrics do
   """
 
   @default_selected ["ifInOctets", "ifOutOctets"]
+  @agent_counters ~w(network.bytes_recv network.bytes_sent network.packets_recv network.packets_sent)
 
   @spec default_selected() :: [String.t()]
   def default_selected, do: @default_selected
@@ -19,9 +20,12 @@ defmodule ServiceRadar.Inventory.InterfaceMetrics do
 
   def sysmon?(_), do: false
 
+  @spec agent_counters() :: [String.t()]
+  def agent_counters, do: @agent_counters
+
   @doc "Whether a selected name is an agent counter rather than an SNMP catalog metric."
   @spec agent_counter?(String.t() | atom()) :: boolean()
-  def agent_counter?(name), do: name |> to_string() |> String.starts_with?("network.")
+  def agent_counter?(name), do: to_string(name) in @agent_counters
 
   @doc "Whether the caller set the metric selection, as opposed to inheriting create defaults."
   @spec selection_changed?(Ash.Changeset.t()) :: boolean()

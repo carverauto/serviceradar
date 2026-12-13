@@ -72,6 +72,46 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
     target
   end
 
+  @error_catalog [%{"name" => "ifInErrors", "oid" => "1.3.6.1.2.1.2.2.1.14", "data_type" => "counter"}]
+
+  defp put_catalog(id, uid, metrics) do
+    Repo.update_all(
+      from(i in "discovered_interfaces", where: i.device_id == ^id and i.interface_uid == ^uid),
+      set: [available_metrics: metrics]
+    )
+  end
+
+  # A Sysmon port that an independent SNMP target already polls.
+  defp polled_host_port(id, uid, index) do
+    host = "#{id}.example.test"
+
+    Repo.insert_all("discovered_interfaces", [
+      %{
+        timestamp: ~U[2100-02-01 00:00:00Z],
+        device_id: id,
+        interface_uid: uid,
+        if_index: index,
+        if_name: "testport",
+        device_ip: host,
+        metadata: %{"source" => "sysmon"}
+      }
+    ])
+
+    target = polling_target(id, host)
+
+    Repo.query!(
+      "INSERT INTO platform.snmp_oid_configs (oid, name, snmp_target_id) VALUES ($1, $2, $3)",
+      ["1.3.6.1.2.1.2.2.1.14.#{index}", "ifInErrors::#{uid}", target]
+    )
+
+    fn ->
+      %{rows: [[count]]} =
+        Repo.query!("SELECT count(*) FROM platform.snmp_oid_configs WHERE snmp_target_id = $1", [target])
+
+      count == 1
+    end
+  end
+
   defp combined_rates(html) do
     [series] =
       html
@@ -320,34 +360,8 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
     } do
       use_interface_rates()
       uid = "ifindex:52"
-      host = "#{id}.example.test"
       path = ~p"/devices/#{id}/interfaces/#{uid}"
-
-      Repo.insert_all("discovered_interfaces", [
-        %{
-          timestamp: ~U[2100-02-01 00:00:00Z],
-          device_id: id,
-          interface_uid: uid,
-          if_index: 52,
-          if_name: "testport",
-          device_ip: host,
-          metadata: %{"source" => "sysmon"}
-        }
-      ])
-
-      target = polling_target(id, host)
-
-      Repo.query!(
-        "INSERT INTO platform.snmp_oid_configs (oid, name, snmp_target_id) VALUES ($1, $2, $3)",
-        ["1.3.6.1.2.1.2.2.1.14.52", "ifInErrors::#{uid}", target]
-      )
-
-      polled? = fn ->
-        %{rows: [[count]]} =
-          Repo.query!("SELECT count(*) FROM platform.snmp_oid_configs WHERE snmp_target_id = $1", [target])
-
-        count == 1
-      end
+      polled? = polled_host_port(id, uid, 52)
 
       group = %{"id" => "host-group", "name" => "Host packet group", "metrics" => ["network.packets_recv"]}
 
@@ -362,10 +376,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
       {:ok, stale, html} = live(conn, path)
       assert html =~ "Host packet group"
 
-      Repo.update_all(
-        from(i in "discovered_interfaces", where: i.device_id == ^id and i.interface_uid == ^uid),
-        set: [available_metrics: [%{"name" => "ifInErrors", "oid" => "1.3.6.1.2.1.2.2.1.14", "data_type" => "counter"}]]
-      )
+      put_catalog(id, uid, @error_catalog)
 
       for selector <- [
             "[phx-click=toggle_metric][phx-value-metric='network.packets_recv']",
@@ -403,6 +414,89 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
       assert saved.favorited
       assert saved.metrics_selected == ["ifInErrors"]
       assert polled?.()
+    end
+
+    test "a catalog discovered while host charts are being hidden does not stop polling", %{
+      scope: scope,
+      device_uid: id
+    } do
+      uid = "ifindex:54"
+      polled? = polled_host_port(id, uid, 54)
+
+      disable = fn source, discover ->
+        InterfaceSettings
+        |> Ash.Changeset.for_create(
+          :upsert,
+          %{device_id: id, interface_uid: uid, metrics_enabled: false, metrics_selected: []},
+          scope: scope,
+          context: %{metric_source: source}
+        )
+        |> Ash.Changeset.before_action(fn changeset ->
+          discover.()
+          changeset
+        end)
+        |> Ash.create(scope: scope)
+      end
+
+      assert {:ok, %{metrics_enabled: false}} = disable.(:sysmon, fn -> put_catalog(id, uid, @error_catalog) end)
+      assert polled?.()
+
+      assert {:error, _} = disable.(:sysmon, fn -> :ok end)
+      assert polled?.()
+
+      assert {:ok, _} = disable.(:snmp, fn -> :ok end)
+      refute polled?.()
+    end
+
+    test "disabling one source keeps the other source's chart groups", %{
+      conn: conn,
+      scope: scope,
+      device_uid: id
+    } do
+      use_interface_rates()
+      uid = "ifindex:55"
+      path = ~p"/devices/#{id}/interfaces/#{uid}"
+      polled? = polled_host_port(id, uid, 55)
+
+      group_ids = fn ->
+        {:ok, settings} = InterfaceSettings.get_by_interface(id, uid, scope: scope)
+        Enum.map(settings.metric_groups, & &1["id"])
+      end
+
+      save_groups = fn name, metric ->
+        groups = [
+          %{"id" => "host-group", "name" => "Host packet group", "metrics" => ["network.packets_recv"]},
+          %{"id" => "snmp-group", "name" => "Port errors", "metrics" => ["ifInErrors"]}
+        ]
+
+        attrs = %{metrics_enabled: true, metrics_selected: [metric], metric_groups: groups}
+        {:ok, _} = InterfaceSettings.upsert(id, uid, attrs, scope: scope, context: %{metric_source: name})
+      end
+
+      save_groups.(:sysmon, "network.packets_recv")
+      {:ok, host_page, html} = live(conn, path)
+      assert html =~ "Host packet group"
+      refute html =~ "Port errors"
+      host_page |> element("[phx-click=toggle_metric][phx-value-metric='network.packets_recv']") |> render_click()
+      assert group_ids.() == ["snmp-group"]
+      assert polled?.()
+
+      put_catalog(id, uid, @error_catalog)
+      save_groups.(:snmp, "ifInErrors")
+      {:ok, snmp_page, html} = live(conn, path)
+      assert html =~ "Port errors"
+      refute html =~ "Host packet group"
+      snmp_page |> element("button[phx-click=toggle_metric][phx-value-metric=ifInErrors]") |> render_click()
+      assert group_ids.() == ["host-group"]
+      refute polled?.()
+
+      snmp_page |> element("[phx-click=toggle_favorite]") |> render_click()
+      assert group_ids.() == ["host-group"]
+
+      save_groups.(:snmp, "ifInErrors")
+      row = %{"interface_uid" => uid, "if_index" => 55, "available_metrics" => @error_catalog}
+      assert InterfaceData.bulk_update_metrics(scope, id, [uid], false, [row]) == 1
+      assert group_ids.() == ["host-group"]
     end
 
     test "enabling SNMP favorites leaves a hidden Sysmon favorite hidden", %{

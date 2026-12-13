@@ -12,17 +12,13 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.MetricsQuery do
   @buckets_per_window 24 * 60
   @minimum_limit 3_600
 
-  @host_metrics [
-    %{"name" => "network.bytes_recv", "category" => "traffic"},
-    %{"name" => "network.bytes_sent", "category" => "traffic"},
-    %{"name" => "network.packets_recv", "category" => "packets"},
-    %{"name" => "network.packets_sent", "category" => "packets"}
-  ]
-  @host_names Enum.map(@host_metrics, & &1["name"])
-
   def source(interface), do: if(InterfaceMetrics.sysmon?(interface), do: :sysmon, else: :snmp)
 
-  def available_metrics(_interface, :sysmon), do: @host_metrics
+  def available_metrics(_interface, :sysmon) do
+    for name <- InterfaceMetrics.agent_counters() do
+      %{"name" => name, "category" => if(name =~ "bytes", do: "traffic", else: "packets")}
+    end
+  end
 
   def available_metrics(interface, :snmp) do
     interface |> Map.get("available_metrics") |> List.wrap() |> Enum.filter(&is_map/1)
@@ -37,7 +33,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.MetricsQuery do
       name when name in ["ifOutOctets", "ifHCOutOctets"] -> "network.bytes_sent"
       name -> name
     end)
-    |> Enum.filter(&(&1 in @host_names))
+    |> Enum.filter(&InterfaceMetrics.agent_counter?/1)
     |> Enum.uniq()
   end
 
