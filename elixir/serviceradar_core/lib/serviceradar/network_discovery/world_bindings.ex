@@ -6,8 +6,9 @@ defmodule ServiceRadar.NetworkDiscovery.WorldBindings do
   candidate before checking uniqueness so filtering an inactive port cannot
   turn a multi-NIC guest into a single-NIC guest. A port whose index has more
   than one owner cannot be bound or measured, but it still competes for its
-  name and hardware address. An unnamed port reports no contested index. Device IDs and host IDs are authoritative. Display labels,
-  IP addresses and VM numbers alone are not.
+  name and hardware address. So does a port without a usable index. An unnamed
+  port reports no contested index. Device IDs and host IDs are authoritative.
+  Display labels, IP addresses and VM numbers alone are not.
   """
 
   alias Ecto.Adapters.SQL
@@ -27,17 +28,19 @@ defmodule ServiceRadar.NetworkDiscovery.WorldBindings do
             )
 
   @sql """
-  WITH ports AS (
-    SELECT i.device_id, i.if_index, COALESCE(i.if_name, '') AS if_name, i.if_phys_address,
+  WITH observed AS (
+    SELECT i.*, CASE WHEN i.if_index BETWEEN 1 AND 2147483647 THEN i.if_index END AS usable_index
+    FROM platform.discovered_interfaces i
+    WHERE i.timestamp BETWEEN $1::timestamptz - interval '1 day' AND $1
+  ), ports AS (
+    SELECT i.device_id, i.usable_index AS if_index, COALESCE(i.if_name, '') AS if_name, i.if_phys_address,
            i.interface_kind, i.if_oper_status, i.timestamp,
            i.interface_kind = 'physical' AND i.if_oper_status = 1
              AND COALESCE(i.if_name, '') !~* '^(br|vmbr)[0-9]+$|[.][0-9]+$|^wg' AS physical,
            i.if_oper_status = 1 AND i.if_name LIKE 'wg%' AS tunnel,
-           count(*) OVER (PARTITION BY i.device_id, i.if_index) AS owners
-    FROM platform.discovered_interfaces i
+           count(*) OVER (PARTITION BY i.device_id, i.usable_index) AS owners
+    FROM observed i
     JOIN platform.ocsf_devices d ON d.uid = i.device_id AND d.deleted_at IS NULL
-    WHERE i.timestamp BETWEEN $1::timestamptz - interval '1 day' AND $1
-      AND i.if_index BETWEEN 1 AND 2147483647
   ), guest_nics AS (
     SELECT h.device_uid AS host, g.device_uid AS guest,
            CASE g.guest_type WHEN 'vm' THEN 'tap' WHEN 'container' THEN 'veth' END
@@ -67,21 +70,23 @@ defmodule ServiceRadar.NetworkDiscovery.WorldBindings do
   )
   SELECT 'physical', device_id, if_index, if_name, if_phys_address
   FROM ports
-  WHERE owners = 1 AND physical AND if_name <> ''
+  WHERE if_index IS NOT NULL AND owners = 1 AND physical AND if_name <> ''
   UNION ALL
   SELECT 'tunnel', device_id, if_index, if_name, NULL
   FROM ports
-  WHERE owners = 1 AND tunnel
+  WHERE if_index IS NOT NULL AND owners = 1 AND tunnel
   UNION ALL
   SELECT 'ambiguous', device_id, CASE WHEN owners > 1 THEN if_index END,
          CASE WHEN physical OR tunnel THEN if_name ELSE '' END,
          CASE WHEN physical THEN if_phys_address END
   FROM ports
-  WHERE owners > 1 OR (physical AND if_name = '')
+  WHERE (if_index IS NOT NULL AND owners > 1)
+     OR (if_index IS NULL AND (physical OR tunnel))
+     OR (physical AND if_name = '')
   UNION ALL
   SELECT 'guest', device_id, if_index, if_name, guest
   FROM guest_ports
-  WHERE owners = 1 AND candidates = 1
+  WHERE if_index IS NOT NULL AND owners = 1 AND candidates = 1
   """
 
   @doc "The callback acknowledges each page or stops the publication on error."

@@ -402,14 +402,15 @@ impl Bindings {
     }
 
     fn tunnel(&self, device: &str, index: Option<i32>, name: Option<&str>) -> bool {
-        let Some((index, name)) = index.zip(name) else {
-            return false;
-        };
-        self.0.get(device).and_then(|ports| ports.tunnels.get(name)) == Some(&Some(index))
+        index.is_some() && index == name.and_then(|name| self.tunnel_port(device, name))
+    }
+
+    pub(crate) fn tunnel_port(&self, id: &str, name: &str) -> Option<i32> {
+        *self.0.get(id)?.tunnels.get(name)?
     }
 
     fn contradicts_tunnel(&self, id: &str, index: Option<i32>, name: Option<&str>) -> bool {
-        let named = name.and_then(|name| *self.0.get(id)?.tunnels.get(name)?);
+        let named = name.and_then(|name| self.tunnel_port(id, name));
         matches!((index, named), (Some(index), Some(named)) if index != named)
     }
 

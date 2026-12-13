@@ -68,6 +68,33 @@ defmodule ServiceRadar.NetworkDiscovery.WorldBindingsTest do
            ]
   end
 
+  test "an active port without a usable index competes but never supplies a port", %{id: id} do
+    port(id, 6, "en1", "physical")
+    port(id, 19, "wg-red", "unknown")
+    usable = [{:physical, id, 6, "en1", "02:12:34:56:78:9a"}, {:tunnel, id, 19, "wg-red"}]
+
+    unindexed = fn name, kind, attrs ->
+      port(id, nil, name, kind, Map.put(attrs, :interface_uid, "ifname:#{name}"))
+    end
+
+    unindexed.("down", "physical", %{if_oper_status: 2})
+    unindexed.("old", "physical", %{timestamp: DateTime.shift(@now, day: -2)})
+    unindexed.("br0", "physical", %{})
+    unindexed.("lo", "loopback", %{})
+    assert Enum.sort(rows(id)) == usable
+
+    competitors =
+      for {index, name} <- [{nil, "en2"}, {0, "en3"}, {-1, "en4"}, {2_147_483_648, "en5"}] do
+        unindexed.(name, "physical", %{if_index: index})
+        {:ambiguous, id, nil, name, "02:12:34:56:78:9a"}
+      end
+
+    unindexed.("wg-red", "unknown", %{})
+
+    assert Enum.sort(rows(id)) ==
+             competitors ++ [{:ambiguous, id, nil, "wg-red", nil}] ++ usable
+  end
+
   test "only the sole configured NIC of a running guest on its own host may supply a port", %{
     id: id
   } do
@@ -106,6 +133,18 @@ defmodule ServiceRadar.NetworkDiscovery.WorldBindingsTest do
 
     vm_row = {:guest, id, 44, "tap742i3", vm.device_uid}
     container_row = {:guest, id, 45, "veth846i1", container.device_uid}
+    assert Enum.sort(rows(id)) == [vm_row, container_row]
+
+    unindexed = %{interface_uid: "ifname:tap742i3"}
+    port(id, nil, "tap742i3", "virtual", Map.put(unindexed, :if_oper_status, 2))
+    assert Enum.sort(rows(id)) == [vm_row, container_row]
+
+    other = guest(host, "vm", 743, "running")
+    nic(other, "net0")
+    port(id, 49, "tap743i0", "virtual")
+    other_row = {:guest, id, 49, "tap743i0", other.device_uid}
+    assert Enum.sort(rows(id)) == [vm_row, container_row, other_row]
+    port(id, nil, "tap743i0", "virtual", %{interface_uid: "ifname:tap743i0"})
     assert Enum.sort(rows(id)) == [vm_row, container_row]
 
     port(id, 48, "veth846i1", "virtual")

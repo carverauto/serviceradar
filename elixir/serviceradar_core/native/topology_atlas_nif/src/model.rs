@@ -714,7 +714,8 @@ fn egress_ports<'a>(
             .if_index
             .and_then(|v| i32::try_from(v).ok())
             .and_then(positive);
-        let (port, named) = resolve_keys((device, index, name), bindings);
+        let named = name.and_then(|name| bindings.named_port(device, name));
+        let (port, named) = resolve_keys((device, index, name), named);
         all.add(port, named);
         if !drawn.contains(&(device, claim.dst_id.as_str(), (index, name))) {
             hidden.add(port, named);
@@ -725,11 +726,10 @@ fn egress_ports<'a>(
 
 // Inventory supplies a missing index. A name that belongs to another port
 // keeps that port as a second claim.
-fn resolve_keys<'a>(
-    (device, index, name): PortKey<'a>,
-    bindings: &Bindings,
-) -> (PortKey<'a>, Option<i32>) {
-    let named = name.and_then(|name| bindings.named_port(device, name));
+fn resolve_keys(
+    (device, index, name): PortKey<'_>,
+    named: Option<i32>,
+) -> (PortKey<'_>, Option<i32>) {
     let index = index.or(named);
     ((device, index, name), named.filter(|_| named != index))
 }
@@ -740,7 +740,15 @@ fn port_keys<'a>(
     bindings: &Bindings,
 ) -> (PortKey<'a>, Option<i32>) {
     let (index, name) = endpoint(row, source);
-    resolve_keys((claimed_port(row, source).0, index, name), bindings)
+    let device = claimed_port(row, source).0;
+    let named = name.and_then(|name| {
+        if row.is_wireguard_peer() {
+            bindings.tunnel_port(device, name)
+        } else {
+            bindings.named_port(device, name)
+        }
+    });
+    resolve_keys((device, index, name), named)
 }
 
 // The ends of a current relation that identify a port it would be measured on.

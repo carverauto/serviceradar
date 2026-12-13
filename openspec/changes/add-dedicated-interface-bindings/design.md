@@ -82,7 +82,9 @@ Preserve logical evidence through publication and restart.
 
 An interface index with several owners cannot be bound. It still competes
 for its hardware address, name and guest port, so dropping it cannot make
-another interface look unique.
+another interface look unique. An active interface without an index, or with one
+outside the valid range, competes for its name and hardware address the same way.
+It never supplies a port, and each way of matching a port stays independent.
 Inventory reports every such index. A link that identifies a port it would
 be measured on by a contested index is withheld whole, whatever its other
 end resolves to and even when the graph already marked it eligible. An index
@@ -94,8 +96,9 @@ the published degree counts every current claim that has an index, granted or
 not. A link that identifies its port only by name has no index to count, so
 any other link measured on that port is withheld instead. A report whose
 label and index point at different ports claims both, and keeps the labelled
-port claimed after it coalesces with an agreeing report. A second report of
-the same link between the same ports is one claim. A name never grants a
+port claimed after it coalesces with an agreeing report. Tunnel names resolve
+against tunnel interfaces at either end. A second report of the same link
+between the same ports is one claim. A name never grants a
 measurement, and the unverified switch side of an attachment claims nothing.
 
 Select human-readable names before addresses. When a discovery source

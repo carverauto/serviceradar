@@ -2491,10 +2491,10 @@ fn a_peer_naming_a_shared_tunnel_without_its_index_blocks_exclusive_attribution(
             ),
         )
     };
-    for (index, name, expected) in [
-        (0, "wg-red", [2, 1]),
-        (99, "wg-red", [2, 1]),
-        (0, "wg-other", [1, 1]),
+    for (index, name, granted, expected) in [
+        (0, "wg-red", Some(Side::Both), [2, 1]),
+        (99, "wg-red", None, [2, 1]),
+        (0, "wg-other", Some(Side::Both), [1, 1]),
     ] {
         let graph = SourceGraph::from_view(TopologyView::new(
             [a, b, c].map(|id| canonical_device(id, id)).into(),
@@ -2513,10 +2513,7 @@ fn a_peer_naming_a_shared_tunnel_without_its_index_blocks_exclusive_attribution(
             .unwrap();
         let published = builder.reconcile(graph).unwrap();
         assert_eq!(published.relations[0].relation_id, "complete");
-        assert_eq!(
-            published.relations[0].dedicated_endpoint(),
-            Some(Side::Both)
-        );
+        assert_eq!(published.relations[0].dedicated_endpoint(), granted);
         assert_eq!(published.relations[1].dedicated_endpoint(), None);
         assert_eq!(published.world.interface_degrees[0], expected);
         let cold = imported(&published).finish().unwrap();
@@ -4212,6 +4209,103 @@ fn transit_past_an_indexed_cable_end_claims_no_port() {
             let mut edges = indexed();
             edges.extend([cable("second", second.0, second.1), transit]);
             assert_eq!(build(edges, reversed), expected, "{second:?}");
+        }
+    }
+}
+
+#[test]
+fn a_coalesced_tunnel_report_still_claims_the_interface_it_names() {
+    let [hub, near, far] = [
+        "jade.example.test",
+        "ochre.example.test",
+        "slate.example.test",
+    ];
+    type End = (&'static str, i32, &'static str);
+    let peer = |id: &str, (from, from_index, from_name): End, (to, to_index, to_name): End| {
+        NeighbourhoodEdge::new(
+            "CANONICAL_TOPOLOGY",
+            CanonicalEdge::new(
+                from.into(),
+                to.into(),
+                0,
+                0,
+                0,
+                0,
+                0,
+                true,
+                "wireguard-derived".into(),
+                "direct-logical".into(),
+                "high".into(),
+                from_index,
+                from_name.into(),
+                to_index,
+                to_name.into(),
+                id.into(),
+                "synthetic".into(),
+            ),
+        )
+    };
+    let blue = (21, "wg-blue");
+    for ids in [["a", "b"], ["b", "a"]] {
+        for reversed in [false, true] {
+            // Whether the hub measures wg-blue and wg-green.
+            for (reports, expected) in [
+                (vec![blue, blue], [true, true]),
+                (vec![blue, (21, "")], [true, true]),
+                (vec![blue, (0, "wg-blue")], [true, true]),
+                (vec![blue, (21, "wg-green")], [false, false]),
+                (vec![blue, (0, "wg-green")], [true, false]),
+            ] {
+                let mut edges: Vec<_> = reports
+                    .iter()
+                    .zip(ids)
+                    .enumerate()
+                    .map(|(i, (&(index, name), id))| {
+                        let ends = [(near, 12, "wg-red"), (hub, index, name)];
+                        // Reports of one link can run in either direction.
+                        if reversed == (i == 0) {
+                            peer(id, ends[1], ends[0])
+                        } else {
+                            peer(id, ends[0], ends[1])
+                        }
+                    })
+                    .collect();
+                edges.push(peer("rival", (hub, 22, "wg-green"), (far, 33, "wg-red")));
+                let view = TopologyView::new(
+                    [hub, near, far].map(|id| canonical_device(id, id)).into(),
+                    edges,
+                );
+                let mut builder = Builder::new("synthetic-layout".into(), 16).unwrap();
+                builder
+                    .add_bindings(vec![
+                        Binding::Tunnel(near.into(), 12, "wg-red".into()),
+                        Binding::Tunnel(hub.into(), 21, "wg-blue".into()),
+                        Binding::Tunnel(hub.into(), 22, "wg-green".into()),
+                        Binding::Tunnel(far.into(), 33, "wg-red".into()),
+                    ])
+                    .unwrap();
+                let published = builder
+                    .reconcile(SourceGraph::from_view(view).unwrap())
+                    .unwrap();
+                let cold = imported(&published).finish().unwrap();
+                assert_eq!(cold.relations, published.world.relations);
+                let hub_end = |index| {
+                    cold.relations
+                        .iter()
+                        .zip(measured_ends(&cold))
+                        .any(|(row, (_, ends))| {
+                            (row.source_id == hub && row.source_if_index == Some(index) && ends[0])
+                                || (row.target_id == hub
+                                    && row.target_if_index == Some(index)
+                                    && ends[1])
+                        })
+                };
+                assert_eq!(
+                    [hub_end(21), hub_end(22)],
+                    expected,
+                    "{reports:?} {reversed}"
+                );
+            }
         }
     }
 }

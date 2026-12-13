@@ -75,6 +75,12 @@ changes SHALL NOT require a new layout.
 - **AND** a unique match on the other end or existing upstream eligibility SHALL NOT override this
 - **AND** an index missing from inventory or owned by one unnamed port SHALL NOT count as contested
 
+#### Scenario: A competing interface has no usable index
+- **GIVEN** an indexed interface matches a link by hardware address, name or guest port
+- **WHEN** another current, active interface of the same kind matches the same key with a missing or invalid index
+- **THEN** that match SHALL NOT supply a port or a measurement
+- **AND** matches through other keys SHALL remain available
+
 #### Scenario: Two internal links identify one port differently
 - **GIVEN** a verified attachment or a cable identifies an interface by index or hardware address
 - **WHEN** another current attachment or cable identifies the same interface only by name
@@ -102,6 +108,7 @@ changes SHALL NOT require a new layout.
 - **WHEN** each name matches its device and index and each interface belongs to just this relationship
 - **THEN** the relationship SHALL remain logical and MAY use measured interface traffic
 - **AND** an additional peer sharing an interface SHALL prevent attribution even when its remote inventory is incomplete
+- **AND** a report naming another current tunnel interface SHALL keep that interface claimed after coalescing and reload
 
 #### Scenario: An old address is stored as the device name
 - **GIVEN** a device has no human-readable name or hostname
