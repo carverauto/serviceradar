@@ -1756,8 +1756,34 @@ if config_env() == :prod do
       tls: nats_tls_config
   end
 
-  # EventWriter configuration (NATS JetStream → CNPG consumer)
-  event_writer_enabled = System.get_env("EVENT_WRITER_ENABLED", "false") in ~w(true 1 yes)
+  # EventWriter configuration (NATS JetStream → CNPG consumer).
+  # Default ON when EventWriter's resolved NATS creds are present (matching
+  # serviceradar_core/config/runtime.exs) so Compose or Helm deployments that
+  # wire NATS_CREDS_FILE without repeating EVENT_WRITER_ENABLED still persist
+  # telemetry. Stays OFF when no creds are configured or when explicitly disabled.
+  present_env = fn name ->
+    case System.get_env(name) do
+      value when value in [nil, ""] -> nil
+      value -> value
+    end
+  end
+
+  {nats_url, event_writer_tls, event_writer_server_name, event_writer_creds} =
+    case present_env.("EVENT_WRITER_NATS_URL") do
+      nil ->
+        {present_env.("NATS_URL") || "nats://localhost:4222",
+         present_env.("EVENT_WRITER_NATS_TLS") || present_env.("NATS_TLS") || "false",
+         present_env.("EVENT_WRITER_NATS_SERVER_NAME") || present_env.("NATS_SERVER_NAME") ||
+           "nats.serviceradar", present_env.("EVENT_WRITER_NATS_CREDS_FILE") || present_env.("NATS_CREDS_FILE")}
+
+      url ->
+        {url, present_env.("EVENT_WRITER_NATS_TLS") || "false",
+         present_env.("EVENT_WRITER_NATS_SERVER_NAME") || "nats.serviceradar",
+         present_env.("EVENT_WRITER_NATS_CREDS_FILE")}
+    end
+
+  event_writer_default = if event_writer_creds == nil, do: "false", else: "true"
+  event_writer_enabled = System.get_env("EVENT_WRITER_ENABLED", event_writer_default) in ~w(true 1 yes)
 
   host_slice_subscriber_enabled =
     System.get_env("EVENT_WRITER_HOST_SLICE_SUBSCRIBER_ENABLED", "false") in ~w(true 1 yes)
@@ -1769,27 +1795,6 @@ if config_env() == :prod do
     # localhost and stored no telemetry. When EVENT_WRITER_NATS_URL is set, every
     # EVENT_WRITER_NATS_* setting applies as given, so a writer pointed at another server
     # never inherits core's TLS or credentials.
-    present_env = fn name ->
-      case System.get_env(name) do
-        value when value in [nil, ""] -> nil
-        value -> value
-      end
-    end
-
-    {nats_url, event_writer_tls, event_writer_server_name, event_writer_creds} =
-      case present_env.("EVENT_WRITER_NATS_URL") do
-        nil ->
-          {present_env.("NATS_URL") || "nats://localhost:4222",
-           present_env.("EVENT_WRITER_NATS_TLS") || present_env.("NATS_TLS") || "false",
-           present_env.("EVENT_WRITER_NATS_SERVER_NAME") || present_env.("NATS_SERVER_NAME") ||
-             "nats.serviceradar", present_env.("EVENT_WRITER_NATS_CREDS_FILE") || present_env.("NATS_CREDS_FILE")}
-
-        url ->
-          {url, present_env.("EVENT_WRITER_NATS_TLS") || "false",
-           present_env.("EVENT_WRITER_NATS_SERVER_NAME") || "nats.serviceradar",
-           present_env.("EVENT_WRITER_NATS_CREDS_FILE")}
-      end
-
     if event_writer_creds == nil do
       IO.puts("[EventWriter] No NATS creds file set; connecting without JWT auth")
     end

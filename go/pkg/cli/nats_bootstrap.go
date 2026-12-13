@@ -614,7 +614,13 @@ func generatePlatformAccount(
 		return nil, "", err
 	}
 
-	signer := accounts.NewAccountSigner(operator).WithJetStreamSizing(sizing)
+	// The single-tenant platform account must NOT apply multi-tenant
+	// namespace subject mappings (e.g. logs.> -> platform.logs.>):
+	// JetStream streams and EventWriter bind to canonical unprefixed
+	// subjects, and NATS evaluates user ACLs against the mapped subject.
+	signer := accounts.NewAccountSigner(operator).
+		WithJetStreamSizing(sizing).
+		WithoutDefaultSubjectMappings()
 
 	account, err := signer.CreateAccount(accountName, nil, nil, nil)
 	if err != nil {
@@ -623,11 +629,13 @@ func generatePlatformAccount(
 
 	// Subject-scoping model (B-5): the platform-services credential is the
 	// shared core/admin identity used by ServiceRadar control-plane
-	// components. It needs broad read access on flow.> and flows.raw.> and
-	// write access on the attributed-flow + control subjects. The packaged
-	// flow collector authenticates with this credential and publishes
-	// flows.raw.*. This credential must NOT publish raw host-slice
-	// telemetry and must NOT touch $SYS.> (system-account exclusive).
+	// components, gateway, datasvc, and non-flow collectors in Compose and
+	// local NATS bootstrap installs. It needs broad read access on flow.>
+	// and flows.raw.> and publish/subscribe access on canonical platform
+	// telemetry, event, KV, and object-store subjects. This credential must
+	// NOT publish raw host-slice telemetry (flow.host-slice.>), must NOT
+	// publish pre-normalized log batches (logs.normalized.>), and must NOT
+	// touch $SYS.> (system-account exclusive).
 	//
 	// Per-agent credentials (per-host flow-collector JWTs) should be issued
 	// with GenerateAgentFlowCollectorCreds, which scopes publish to a
@@ -637,22 +645,52 @@ func generatePlatformAccount(
 			"flow.attributed.>",
 			"flow.raw.>",
 			"flows.raw.>",
+			"flows.*.processed",
+			"flows.attribution.observations",
 			"logs.>",
 			"live.logs.>",
 			"events.>",
 			"config.>",
+			"otel.>",
+			"metrics.>",
+			"telemetry.>",
+			"availability.transitions.>",
+			"mtr.results.>",
+			"scans.results.>",
+			"signals.analytics.>",
+			"notifications.>",
+			"rum.beacons.>",
+			"pdns.ocsf",
+			"pdns.ocsf.>",
+			"bmp.events.>",
+			"arancini.>",
+			"siem.events.>",
+			"falco.>",
+			"trivy.report.>",
+			"inventory.k8s.>",
+			"addons.records.>",
+			"camera.recording.blocks.v1",
+			"vulnerability.assessment.transitions.>",
+			"exposure.>",
+			"serviceradar.horizon.>",
+			"vantage.rpc.>",
+			"integrity.>",
+			"$KV.>",
 			"$JS.API.>",
 			"$JS.ACK.>",
-			// Object-store writes for the serviceradar_plugins bucket
-			// (native add-on bundles, plugin WASM blobs, dashboard
-			// artifacts). web-ng's Plugins.Storage publishes chunks to
-			// $O.<bucket>.C.<nuid> and metadata to $O.<bucket>.M.<key>;
-			// large-object PUTs also require replying to JetStream
-			// flow-control on $JS.FC.OBJ_<bucket>.>. Without these the
-			// platform-services credential hits "Permissions Violation for
-			// Publish to $O.serviceradar_plugins.C.<id>".
+			// Object-store writes for platform buckets (plugins, datasvc
+			// objects, FieldSurvey artifacts, threat-intel raw payloads).
+			// Object PUTs publish chunks to $O.<bucket>.C.<nuid> and metadata
+			// to $O.<bucket>.M.<key>; large-object PUTs also require replying
+			// to JetStream flow-control on $JS.FC.OBJ_<bucket>.>.
 			"$O.serviceradar_plugins.>",
 			"$JS.FC.OBJ_serviceradar_plugins.>",
+			"$O.serviceradar-objects.>",
+			"$JS.FC.OBJ_serviceradar-objects.>",
+			"$O.serviceradar_fieldsurvey.>",
+			"$JS.FC.OBJ_serviceradar_fieldsurvey.>",
+			"$O.serviceradar_threat_intel.>",
+			"$JS.FC.OBJ_serviceradar_threat_intel.>",
 			"_INBOX.>",
 		},
 		PublishDeny: []string{"$SYS.>", "logs.normalized.>"},
@@ -661,13 +699,44 @@ func generatePlatformAccount(
 			"flow.attributed.>",
 			"flow.raw.>",
 			"flows.raw.>",
+			"flows.*.processed",
+			"flows.attribution.observations",
 			"logs.>",
+			"live.logs.>",
 			"events.>",
 			"config.>",
+			"otel.>",
+			"metrics.>",
+			"telemetry.>",
+			"availability.transitions.>",
+			"mtr.results.>",
+			"scans.results.>",
+			"signals.analytics.>",
+			"notifications.>",
+			"rum.beacons.>",
+			"pdns.ocsf",
+			"pdns.ocsf.>",
+			"bmp.events.>",
+			"arancini.>",
+			"siem.events.>",
+			"falco.>",
+			"trivy.report.>",
+			"inventory.k8s.>",
+			"addons.records.>",
+			"camera.recording.blocks.v1",
+			"vulnerability.assessment.transitions.>",
+			"exposure.>",
+			"serviceradar.horizon.>",
+			"vantage.rpc.>",
+			"integrity.>",
+			"$KV.>",
 			"$JS.API.>",
 			"$JS.ACK.>",
-			// Object-store reads (GET) for the serviceradar_plugins bucket.
+			// Object-store reads (GET) for platform buckets.
 			"$O.serviceradar_plugins.>",
+			"$O.serviceradar-objects.>",
+			"$O.serviceradar_fieldsurvey.>",
+			"$O.serviceradar_threat_intel.>",
 			"_INBOX.>",
 		},
 		SubscribeDeny:  []string{"$SYS.>"},

@@ -1015,6 +1015,28 @@ defmodule ServiceRadarCoreElx.ProductionRuntimeConfigTest do
     assert nats[:tls] == false
   end
 
+  test "prod EventWriter defaults on when NATS_CREDS_FILE is set and respects explicit false" do
+    with_env("EVENT_WRITER_ENABLED", nil)
+    with_env("EVENT_WRITER_NATS_URL", nil)
+    with_env("EVENT_WRITER_NATS_CREDS_FILE", nil)
+    with_env("NATS_URL", "nats://nats:4222")
+    with_env("NATS_TLS", "true")
+    with_env("NATS_CREDS_FILE", "/etc/serviceradar/creds/platform.creds")
+
+    enabled_cfg = read_prod_config()[:serviceradar_core][ServiceRadar.EventWriter]
+    assert enabled_cfg[:enabled] == true
+    assert enabled_cfg[:nats][:creds_file] == "/etc/serviceradar/creds/platform.creds"
+
+    with_env("EVENT_WRITER_ENABLED", "false")
+    disabled_cfg = read_prod_config()[:serviceradar_core][ServiceRadar.EventWriter]
+    assert disabled_cfg == nil
+
+    with_env("EVENT_WRITER_ENABLED", nil)
+    with_env("NATS_CREDS_FILE", nil)
+    no_creds_cfg = read_prod_config()[:serviceradar_core][ServiceRadar.EventWriter]
+    assert no_creds_cfg == nil
+  end
+
   defp read_prod_config do
     Config.Reader.read!(@runtime_config, env: :prod)
   end

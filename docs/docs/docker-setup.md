@@ -26,6 +26,11 @@ cd serviceradar
 # Unset APP_TAG defaults to the moving `latest` tag, which is not reproducible.
 export APP_TAG=<published-release-tag>
 
+# On Apple Silicon (arm64 macOS) running linux/amd64 images under Rosetta 2,
+# pass +JMsingle true so BEAM JIT NIF stubs stay coherent across code-cache
+# invalidation:
+# export ELIXIR_ERL_OPTIONS="+fnu +JMsingle true"
+
 docker compose pull
 docker compose up -d
 

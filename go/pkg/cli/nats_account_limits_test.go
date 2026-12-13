@@ -271,6 +271,105 @@ func TestExistingInstallConvergesToProfileQuota(t *testing.T) {
 	})
 }
 
+func TestPlatformBootstrapCredsPublishCanonicalSubjectsAndDenyForbidden(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping embedded nats-server test in short mode")
+	}
+
+	t.Setenv(accounts.MaxFileStoreEnv, "36G")
+
+	credsDir := bootstrapLocalCreds(t)
+	_, claims := platformAccountJWT(t, credsDir)
+	if len(claims.Mappings) != 0 {
+		t.Fatalf("platform account must not attach namespace rewrite mappings; got %+v", claims.Mappings)
+	}
+
+	storeDir := t.TempDir()
+	withPlatformJetStreamConn(t, credsDir, storeDir, func(nc *nats.Conn, js nats.JetStreamContext, errs *permErrTracker) {
+		for _, cfg := range []*nats.StreamConfig{
+			{
+				Name:     "events",
+				Subjects: []string{"events.>", "logs.>", "otel.traces.>", "otel.metrics.>", "availability.transitions.>"},
+				MaxBytes: 16 * 1024 * 1024,
+			},
+			{
+				Name:     "metrics",
+				Subjects: []string{"metrics.>"},
+				MaxBytes: 16 * 1024 * 1024,
+			},
+		} {
+			if _, err := js.AddStream(cfg); err != nil {
+				t.Fatalf("AddStream(%s): %v", cfg.Name, err)
+			}
+		}
+
+		for _, bucket := range []string{"serviceradar-datasvc", "serviceradar-zen-rules"} {
+			kv, err := js.CreateKeyValue(&nats.KeyValueConfig{
+				Bucket:   bucket,
+				MaxBytes: 1024 * 1024,
+			})
+			if err != nil {
+				t.Fatalf("CreateKeyValue(%s): %v", bucket, err)
+			}
+			if _, err := kv.Put("zen/rulesets/events/logs.syslog.json", []byte(`{}`)); err != nil {
+				t.Fatalf("kv.Put(%s): %v", bucket, err)
+			}
+		}
+
+		canonicalSubjects := []string{
+			"logs.internal.health",
+			"logs.internal.audit",
+			"logs.otel",
+			"events.internal.declarative_check",
+			"otel.traces.raw",
+			"otel.metrics.derived",
+			"metrics.agent_gateway",
+			"metrics.ingestion_lanes",
+			"availability.transitions.device",
+		}
+		for _, subject := range canonicalSubjects {
+			ack, err := js.Publish(subject, []byte(`{"ok":true}`))
+			if err != nil {
+				t.Fatalf("js.Publish(%s): %v", subject, err)
+			}
+			if ack.Sequence == 0 {
+				t.Fatalf("js.Publish(%s) returned sequence 0", subject)
+			}
+		}
+		if err := nc.Flush(); err != nil {
+			t.Fatalf("Flush after allowed publishes: %v", err)
+		}
+		if got := errs.snapshot(); len(got) > 0 {
+			t.Fatalf("unexpected async NATS errors for canonical platform publishes: %v", got)
+		}
+
+		// Negative controls: forbidden subjects must still be rejected by NATS.
+		for _, forbidden := range []string{
+			"logs.normalized.syslog",
+			"flow.host-slice.agent-1",
+			"$SYS.REQ.SERVER.PING",
+		} {
+			before := len(errs.snapshot())
+			_ = nc.Publish(forbidden, []byte(`{}`))
+			_ = nc.Flush()
+			deadline := time.Now().Add(2 * time.Second)
+			for time.Now().Before(deadline) {
+				if len(errs.snapshot()) > before {
+					break
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+			after := errs.snapshot()
+			if len(after) <= before {
+				t.Fatalf("expected NATS permission violation publishing to %q, got none", forbidden)
+			}
+			if !isPermErr(after[len(after)-1]) {
+				t.Fatalf("expected permission violation for %q, got %v", forbidden, after[len(after)-1])
+			}
+		}
+	})
+}
+
 // JetStream API error codes the account quota checks return.
 const (
 	jsErrStorageResourcesExceeded nats.ErrorCode = 10047
@@ -288,6 +387,18 @@ func isAPIError(err error, code nats.ErrorCode) bool {
 // resolver whose directory is a fresh copy of credsDir/jwt, as Compose's
 // nats-config-init prepares it, connects with platform.creds and runs fn.
 func withPlatformJetStream(t *testing.T, credsDir, storeDir string, fn func(nats.JetStreamContext)) {
+	t.Helper()
+
+	withPlatformJetStreamConn(t, credsDir, storeDir, func(_ *nats.Conn, js nats.JetStreamContext, _ *permErrTracker) {
+		fn(js)
+	})
+}
+
+func withPlatformJetStreamConn(
+	t *testing.T,
+	credsDir, storeDir string,
+	fn func(*nats.Conn, nats.JetStreamContext, *permErrTracker),
+) {
 	t.Helper()
 
 	resolverDir := t.TempDir()
@@ -318,7 +429,7 @@ func withPlatformJetStream(t *testing.T, credsDir, storeDir string, fn func(nats
 operator: %q
 system_account: %s
 resolver: { type: full, dir: %q }
-jetstream { store_dir: %q, max_memory_store: 1G, max_file_store: 30G }
+jetstream { store_dir: %q, max_memory_store: 1G, max_file_store: 36G }
 `, filepath.Join(credsDir, "operator.jwt"), strings.TrimSpace(string(systemAccount)), resolverDir, storeDir)
 
 	if err := os.WriteFile(confPath, []byte(conf), 0o600); err != nil {
@@ -349,7 +460,14 @@ jetstream { store_dir: %q, max_memory_store: 1G, max_file_store: 30G }
 		t.Fatal("embedded nats server started without JetStream")
 	}
 
-	nc, err := nats.Connect(srv.ClientURL(), nats.UserCredentials(filepath.Join(credsDir, "platform.creds")))
+	var errs permErrTracker
+	nc, err := nats.Connect(
+		srv.ClientURL(),
+		nats.UserCredentials(filepath.Join(credsDir, "platform.creds")),
+		nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, e error) {
+			errs.record(e)
+		}),
+	)
 	if err != nil {
 		t.Fatalf("connect with platform.creds: %v", err)
 	}
@@ -376,5 +494,5 @@ jetstream { store_dir: %q, max_memory_store: 1G, max_file_store: 30G }
 		time.Sleep(50 * time.Millisecond)
 	}
 
-	fn(js)
+	fn(nc, js, &errs)
 }

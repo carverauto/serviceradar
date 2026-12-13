@@ -363,10 +363,12 @@ func TestGenerateUserCredentials_AllowsObjectStoreSubjectsForService(t *testing.
 
 	customPerms := &UserPermissions{
 		PublishAllow: []string{
+			"$KV.>",
 			"$O.serviceradar_plugins.>",
 			"$JS.FC.OBJ_serviceradar_plugins.>",
 		},
 		SubscribeAllow: []string{
+			"$KV.>",
 			"$O.serviceradar_plugins.>",
 			"_INBOX.>",
 		},

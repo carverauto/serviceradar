@@ -117,6 +117,8 @@ services:
     environment:
       - CNPG_DATA_DIR=/var/lib/postgresql/18/docker
       - CNPG_EXPECTED_PG_MAJOR=18
+      - LANG=C.UTF-8
+      - POSTGRES_INITDB_ARGS=--encoding=UTF8 --locale=C.UTF-8
       - POSTGRES_USER=${CNPG_SUPERUSER:-postgres}
       - POSTGRES_PASSWORD_FILE=/etc/serviceradar/cnpg/superuser-password
       - POSTGRES_DB=${CNPG_DATABASE:-serviceradar}
@@ -391,7 +393,7 @@ services:
       - CLUSTER_ENABLED=true
       - AGENT_CERT_VALIDITY_DAYS=${AGENT_CERT_VALIDITY_DAYS:-}
       - CLUSTER_STRATEGY=epmd
-      - CLUSTER_HOSTS=serviceradar_web_ng@web-ng,serviceradar_agent_gateway@agent-gateway,serviceradar_agent_gateway_t2@agent-gateway-t2
+      - CLUSTER_HOSTS=serviceradar_web_ng@web-ng,serviceradar_agent_gateway@agent-gateway
       - ENABLE_TLS_DIST=true
       - SSL_DIST_OPTFILE=/etc/serviceradar/ssl_dist.conf
       - ELIXIR_ERL_OPTIONS=${ELIXIR_ERL_OPTIONS:-+fnu}
@@ -533,6 +535,7 @@ services:
       - NATS_TLS=true
       - NATS_SERVER_NAME=nats.serviceradar
       - NATS_CREDS_FILE=/etc/serviceradar/creds/platform.creds
+      - EVENT_WRITER_ENABLED=${EVENT_WRITER_ENABLED:-true}
       # StarRocks warehouse. Default off so Compose without --profile starrocks
       # keeps logs on CNPG. Set STARROCKS_ENABLED=true with that profile.
       - SERVICERADAR_STARROCKS_ENABLED=${STARROCKS_ENABLED:-false}
@@ -846,6 +849,8 @@ services:
         condition: service_completed_successfully
       core-elx:
         condition: service_healthy
+      nats:
+        condition: service_started
       log-collector:
         condition: service_started
     healthcheck:
@@ -1136,7 +1141,12 @@ services:
       - SERVICERADAR_MCP_CLIENT_CREDENTIALS_ENABLED=${SERVICERADAR_MCP_CLIENT_CREDENTIALS_ENABLED:-true}
       - SERVICERADAR_MCP_REFRESH_TTL_SECONDS=${SERVICERADAR_MCP_REFRESH_TTL_SECONDS:-28800}
       - SERVICERADAR_GATEWAY_ADDR=${SERVICERADAR_GATEWAY_ADDR:-${SERVICERADAR_HOST:-localhost}:50052}
+      - NATS_ENABLED=${NATS_ENABLED:-true}
       - NATS_URL=${NATS_URL:-nats://nats:4222}
+      - NATS_TLS=true
+      - NATS_SERVER_NAME=nats.serviceradar
+      - NATS_CERT_NAME=web
+      - NATS_CREDS_FILE=/etc/serviceradar/creds/platform.creds
       - CORE_ADDRESS=${CORE_ADDRESS:-core-elx:50052}
       - SERVICERADAR_STARROCKS_ENABLED=${STARROCKS_ENABLED:-false}
       - SERVICERADAR_STARROCKS_FE_HTTP=${STARROCKS_FE_HTTP:-http://starrocks:8030}
@@ -1164,7 +1174,7 @@ services:
       - SERVICERADAR_STARROCKS_PASSWORD=${STARROCKS_ROOT_PASSWORD:-}
       - CLUSTER_ENABLED=true
       - CLUSTER_STRATEGY=epmd
-      - CLUSTER_HOSTS=serviceradar_agent_gateway@agent-gateway,serviceradar_core@core-elx,serviceradar_agent_gateway_t2@agent-gateway-t2
+      - CLUSTER_HOSTS=serviceradar_agent_gateway@agent-gateway,serviceradar_core@core-elx
       - CLUSTER_TLS_ENABLED=true
       - SSL_DIST_OPTFILE=/etc/serviceradar/ssl_dist.conf
       - ELIXIR_ERL_OPTIONS=${ELIXIR_ERL_OPTIONS:-+fnu}
@@ -1222,6 +1232,7 @@ services:
       - ./docker/compose/ssl_dist.web.conf:/etc/serviceradar/ssl_dist.conf:ro
       - cloak-key:/etc/serviceradar/cloak:ro
       - cnpg-credentials:/etc/serviceradar/cnpg:ro
+      - ${NATS_CREDS_DIR:-nats-creds}:/etc/serviceradar/creds:ro
       - migrations-data:/var/lib/serviceradar/migrations:ro
       - plugin-packages:/var/lib/serviceradar/plugin-packages
       - ${DEVICE_ENRICHMENT_RULES_DIR_HOST:-./docker/compose/rules/device-enrichment}:/var/lib/serviceradar/rules/device-enrichment
@@ -1234,6 +1245,8 @@ services:
         condition: service_healthy
       core-elx:
         condition: service_healthy
+      nats:
+        condition: service_started
       log-collector:
         condition: service_started
     healthcheck:
