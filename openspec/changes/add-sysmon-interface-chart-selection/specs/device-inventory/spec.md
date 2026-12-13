@@ -107,6 +107,22 @@ The system SHALL store the Sysmon chart selection for an interface separately fr
 - **THEN** the save is rejected and the polling OIDs are unchanged
 - **AND** turning collection off still succeeds
 
+#### Scenario: First selection on a port without octet counters
+- **GIVEN** a port whose catalog offers only error counters and that has no stored selection
+- **WHEN** collection is enabled from its row, for favorites, in bulk or through the API without naming counters
+- **THEN** the offered counters are selected
+
+#### Scenario: New selection that cannot be polled
+- **GIVEN** an SNMP port whose catalog offers none of the counters in a new selection
+- **WHEN** any caller saves that selection
+- **THEN** the save is rejected and the stored settings, rules and polling OIDs are unchanged
+- **AND** a stored selection that discovery no longer fully offers can still be saved unchanged
+
+#### Scenario: Turning off collection that was never on
+- **GIVEN** a port without stored settings and an independently configured counter named for it
+- **WHEN** its collection is turned off
+- **THEN** the counter is kept
+
 #### Scenario: Two targets at one host
 - **GIVEN** a profile with two SNMP targets at the interface's host
 - **WHEN** an operator saves an SNMP selection for that interface

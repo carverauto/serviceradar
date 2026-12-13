@@ -76,6 +76,8 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
 
   @error_catalog [%{"name" => "ifInErrors", "oid" => "1.3.6.1.2.1.2.2.1.14", "data_type" => "counter"}]
 
+  @octet_catalog [%{"name" => "ifInOctets", "oid" => "1.3.6.1.2.1.2.2.1.10", "data_type" => "counter"}]
+
   @out_errors %{"name" => "ifOutErrors", "oid" => "1.3.6.1.2.1.2.2.1.20", "data_type" => "counter"}
 
   defp polled_names(id) do
@@ -233,9 +235,9 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
           speed_bps: 1_000_000_000,
           if_index: 1,
           available_metrics: [
-            %{"name" => "ifInOctets", "category" => "traffic"},
-            %{"name" => "ifOutOctets", "category" => "traffic"},
-            %{"name" => "ifInErrors", "category" => "errors"}
+            %{"name" => "ifInOctets", "oid" => "1.3.6.1.2.1.2.2.1.10", "category" => "traffic"},
+            %{"name" => "ifOutOctets", "oid" => "1.3.6.1.2.1.2.2.1.16", "category" => "traffic"},
+            %{"name" => "ifInErrors", "oid" => "1.3.6.1.2.1.2.2.1.14", "category" => "errors"}
           ]
         }
       ])
@@ -535,7 +537,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
           selected_interfaces: uids,
           metrics_enabled_interfaces: MapSet.new(),
           network_interfaces: [
-            %{"interface_uid" => port_uid, "if_index" => 1, "available_metrics" => [%{"name" => "ifInOctets"}]},
+            %{"interface_uid" => port_uid, "if_index" => 1, "available_metrics" => @octet_catalog},
             %{"interface_uid" => host_uid, "if_index" => 90, "metadata" => %{"source" => "sysmon"}},
             %{"interface_uid" => inferred_uid, "if_index" => 91, "inferred_from_metrics" => true}
           ]
@@ -1747,6 +1749,154 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
       assert stored.().metric_groups == [stored_group]
     end
 
+    test "the device table enables the counters a port offers and reports a port that offers none", %{
+      scope: scope,
+      device_uid: id
+    } do
+      uid = "ifindex:92"
+      _polled? = polled_host_port(id, uid, 92)
+
+      wide =
+        for {name, column} <- [ifHCInOctets: 6, ifHCOutOctets: 10] do
+          %{"name" => "#{name}", "oid" => "1.3.6.1.2.1.31.1.1.1.#{column}", "data_type" => "counter"}
+        end
+
+      socket = fn catalog ->
+        row = %{"interface_uid" => uid, "if_index" => 92, "available_metrics" => catalog, "metrics_enabled" => false}
+
+        %Phoenix.LiveView.Socket{
+          assigns: %{
+            __changed__: %{},
+            flash: %{},
+            current_scope: scope,
+            device_uid: id,
+            favorited_interfaces: MapSet.new([uid]),
+            selected_interfaces: MapSet.new([uid]),
+            metrics_enabled_interfaces: MapSet.new(),
+            network_interfaces: [row]
+          }
+        }
+      end
+
+      toggle = fn socket ->
+        toggled = InterfaceRuntime.toggle_metrics(socket, uid, InterfaceRates)
+        InterfaceRuntime.flush_interface_metrics(toggled, toggled.assigns.interface_metrics_flush_token, InterfaceRates)
+      end
+
+      bulk = fn socket ->
+        socket
+        |> InterfaceRuntime.open_bulk_edit()
+        |> InterfaceRuntime.apply_bulk_edit(%{"action" => "enable_metrics"}, InterfaceRates)
+      end
+
+      favorites = &InterfaceRuntime.enable_favorited_metrics(&1, InterfaceRates)
+      polled = fn names -> for name <- Enum.sort(names), do: "#{name}::#{uid}" end
+      off = %{metrics_enabled: false, metrics_selected: []}
+
+      for enable <- [toggle, bulk, favorites],
+          {catalog, expected} <- [
+            {@error_catalog, ["ifInErrors"]},
+            {[@out_errors | @octet_catalog], ["ifInOctets"]},
+            {@error_catalog ++ wide, ["ifHCInOctets", "ifHCOutOctets"]}
+          ] do
+        put_catalog(id, uid, catalog)
+        enabled = enable.(socket.(catalog))
+        assert enabled.assigns.metrics_enabled_interfaces == MapSet.new([uid])
+        {:ok, saved} = InterfaceSettings.get_by_interface(id, uid, scope: scope)
+        assert Enum.sort(saved.metrics_selected) == expected
+        assert polled_names(id) == polled.(expected)
+        {:ok, _} = InterfaceSettings.upsert(id, uid, off, scope: scope)
+      end
+
+      for enable <- [toggle, bulk, favorites] do
+        put_catalog(id, uid, [%{"name" => "ifInErrors"}])
+        assert enable.(socket.(@error_catalog)).assigns.metrics_enabled_interfaces == MapSet.new()
+        assert {:ok, %{metrics_enabled: false}} = InterfaceSettings.get_by_interface(id, uid, scope: scope)
+      end
+
+      put_catalog(id, uid, [@out_errors | @error_catalog])
+      both = %{metrics_enabled: true, metrics_selected: ["ifInErrors", "ifOutErrors"]}
+      {:ok, _} = InterfaceSettings.upsert(id, uid, both, scope: scope)
+
+      for enable <- [toggle, bulk, favorites], catalog <- [@error_catalog, @octet_catalog] do
+        put_catalog(id, uid, catalog)
+        assert enable.(socket.(catalog)).assigns.metrics_enabled_interfaces == MapSet.new([uid])
+        {:ok, kept} = InterfaceSettings.get_by_interface(id, uid, scope: scope)
+        assert kept.metrics_selected == both.metrics_selected
+        assert polled_names(id) == polled.(both.metrics_selected)
+      end
+    end
+
+    test "every writer rejects a new selection that cannot be polled and leaves stored polling alone", %{
+      scope: scope,
+      device_uid: id
+    } do
+      uid = "ifindex:93"
+      polled? = polled_host_port(id, uid, 93)
+      put_catalog(id, uid, [@out_errors])
+      octets = %{metrics_enabled: true, metrics_selected: ["ifInOctets", "ifOutOctets"]}
+
+      assert {:error, error} = InterfaceSettings.upsert(id, uid, octets, scope: scope)
+      assert Exception.message(error) =~ "None of the selected counters can be polled"
+      assert {:ok, nil} = InterfaceSettings.get_by_interface(id, uid, scope: scope, not_found_error?: false)
+      assert {:error, _} = InterfaceSettings.upsert(id, "ifindex:94", octets, scope: scope)
+      assert polled?.()
+
+      {:ok, stored} = InterfaceSettings.upsert(id, uid, %{favorited: true}, scope: scope)
+      update = fn attrs -> stored |> Ash.Changeset.for_update(:update, attrs, scope: scope) |> Ash.update() end
+      assert {:error, _} = update.(octets)
+      assert {:ok, %{metrics_enabled: false}} = InterfaceSettings.get_by_interface(id, uid, scope: scope)
+      assert polled?.()
+      assert {:ok, %{metrics_selected: ["ifOutErrors"]}} = update.(%{metrics_enabled: true})
+
+      partial = %{metrics_enabled: true, metrics_selected: ["ifInOctets", "ifOutErrors"]}
+      assert {:ok, _} = InterfaceSettings.upsert(id, uid, partial, scope: scope)
+      assert polled_names(id) == ["ifOutErrors::#{uid}"]
+    end
+
+    test "turning off a port that was never on keeps its independent counter", %{scope: scope, device_uid: id} do
+      uid = "ifindex:95"
+      polled? = polled_host_port(id, uid, 95)
+      port = from(i in "discovered_interfaces", where: i.device_id == ^id and i.interface_uid == ^uid)
+      Repo.update_all(port, set: [metadata: %{}])
+      off = %{metrics_enabled: false, metrics_selected: []}
+
+      disable = fn on? ->
+        row = %{"interface_uid" => uid, "if_index" => 95, "available_metrics" => [], "metrics_enabled" => on?}
+
+        %Phoenix.LiveView.Socket{
+          assigns: %{
+            __changed__: %{},
+            flash: %{},
+            current_scope: scope,
+            device_uid: id,
+            favorited_interfaces: MapSet.new(),
+            selected_interfaces: MapSet.new([uid]),
+            metrics_enabled_interfaces: MapSet.new(),
+            network_interfaces: [row]
+          }
+        }
+        |> InterfaceRuntime.open_bulk_edit()
+        |> InterfaceRuntime.apply_bulk_edit(%{"action" => "disable_metrics"}, InterfaceRates)
+      end
+
+      assert disable.(false).assigns.flash["info"] =~ "1 skipped"
+      assert {:ok, nil} = InterfaceSettings.get_by_interface(id, uid, scope: scope, not_found_error?: false)
+      assert polled?.()
+
+      for _first_and_repeated <- 1..2 do
+        assert {:ok, _} = InterfaceSettings.upsert(id, uid, off, scope: scope)
+        assert polled?.()
+      end
+
+      put_catalog(id, uid, @error_catalog)
+      on = %{metrics_enabled: true, metrics_selected: ["ifInErrors"]}
+      {:ok, _} = InterfaceSettings.upsert(id, uid, on, scope: scope)
+      put_catalog(id, uid, [])
+      assert disable.(true).assigns.flash["info"] =~ "1 interface(s)"
+      assert polled_names(id) == []
+    end
+
     test "a batch that rewrites targets and OIDs requests one refresh that reaches every poller", %{
       scope: scope,
       device_uid: id
@@ -1908,7 +2058,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
           favorited_interfaces: MapSet.new([host_uid, snmp_uid]),
           network_interfaces: [
             %{"interface_uid" => host_uid, "if_index" => 53, "metadata" => %{"source" => "sysmon"}},
-            %{"interface_uid" => snmp_uid, "if_index" => 1, "available_metrics" => [%{"name" => "ifInOctets"}]}
+            %{"interface_uid" => snmp_uid, "if_index" => 1, "available_metrics" => @octet_catalog}
           ]
         }
       }
@@ -1998,8 +2148,8 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
           speed_bps: 1_000_000_000,
           if_index: 2,
           available_metrics: [
-            %{"name" => "ifInOctets", "category" => "traffic"},
-            %{"name" => "ifOutOctets", "category" => "traffic"}
+            %{"name" => "ifInOctets", "oid" => "1.3.6.1.2.1.2.2.1.10", "category" => "traffic"},
+            %{"name" => "ifOutOctets", "oid" => "1.3.6.1.2.1.2.2.1.16", "category" => "traffic"}
           ]
         }
       ])
@@ -2152,6 +2302,49 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
       end
     end
 
+    test "a threshold form opened before its counter was deselected does not turn it back on", %{
+      conn: conn,
+      scope: scope,
+      device_uid: id
+    } do
+      use_interface_rates()
+      counters = [ifInOctets: 1, ifOutOctets: 2, ifHCInOctets: 3, ifHCOutOctets: 4]
+      uid = "ifindex:96"
+      _polled? = polled_host_port(id, uid, 96)
+      put_catalog(id, uid, for({name, index} <- counters, do: %{"name" => "#{name}", "oid" => "1.3.6.1.4.1.#{index}"}))
+      path = ~p"/devices/#{id}/interfaces/#{uid}"
+
+      stored = fn ->
+        {:ok, settings} = InterfaceSettings.get_by_interface(id, uid, scope: scope)
+        {settings.metrics_selected, settings.metric_thresholds, polled_names(id)}
+      end
+
+      for {name, _index} <- counters do
+        name = "#{name}"
+        limit = %{"threshold_type" => "absolute", "comparison" => "gt", "value" => "5"}
+        params = Map.merge(limit, %{"name" => name, "enabled" => "true"})
+        save = &render_submit(&1, "save_metric_settings", %{"metric" => params})
+        toggle = "button[phx-click=toggle_metric][phx-value-metric='#{name}']"
+
+        {:ok, first, _html} = live(conn, path)
+        assert save.(first) =~ "Metric settings saved"
+        assert {[^name], %{^name => %{"enabled" => true}}, [_ | _]} = stored.()
+
+        {:ok, stale, _html} = live(conn, path)
+        {:ok, newer, _html} = live(conn, path)
+        newer |> element(toggle) |> render_click()
+        assert {[], _thresholds, []} = deselected = stored.()
+
+        assert save.(stale) =~ "Reload the page"
+        assert stored.() == deselected
+
+        {:ok, reloaded, _html} = live(conn, path)
+        assert save.(reloaded) =~ "Metric settings saved"
+        assert {[^name], _thresholds, [_ | _]} = stored.()
+        reloaded |> element(toggle) |> render_click()
+      end
+    end
+
     test "only octet counters accept a percentage, and a stored one elsewhere is flagged and kept", %{
       conn: conn,
       scope: scope,
@@ -2159,7 +2352,8 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
       interface_uid: uid
     } do
       names = ~w(ifHCInOctets ifInErrors ifOutDiscards ifHCOutUcastPkts)
-      put_catalog(id, uid, Enum.map(names, &%{"name" => &1, "category" => "traffic"}))
+      catalog = for {name, index} <- Enum.with_index(names, 1), do: %{"name" => name, "oid" => "1.3.6.1.4.1.#{index}"}
+      put_catalog(id, uid, catalog)
       limit = %{"comparison" => "gt", "value" => "80"}
       percentage = Map.put(limit, "threshold_type", "percentage")
       radio = "#metric-settings-form input[type=radio][value=percentage]"
@@ -2246,10 +2440,10 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
           speed_bps: 1_000_000_000,
           if_index: 3,
           available_metrics: [
-            %{"name" => "ifInOctets", "category" => "traffic"},
-            %{"name" => "ifOutOctets", "category" => "traffic"},
-            %{"name" => "ifInErrors", "category" => "errors"},
-            %{"name" => "ifOutErrors", "category" => "errors"}
+            %{"name" => "ifInOctets", "oid" => "1.3.6.1.2.1.2.2.1.10", "category" => "traffic"},
+            %{"name" => "ifOutOctets", "oid" => "1.3.6.1.2.1.2.2.1.16", "category" => "traffic"},
+            %{"name" => "ifInErrors", "oid" => "1.3.6.1.2.1.2.2.1.14", "category" => "errors"},
+            %{"name" => "ifOutErrors", "oid" => "1.3.6.1.2.1.2.2.1.20", "category" => "errors"}
           ]
         }
       ])
@@ -2337,7 +2531,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
       device_uid: id,
       interface_uid: uid
     } do
-      inbound = %{"name" => "ifInOctets", "category" => "traffic"}
+      inbound = %{"name" => "ifInOctets", "oid" => "1.3.6.1.2.1.2.2.1.10", "category" => "traffic"}
       group = %{"id" => "traffic", "name" => "Traffic", "metrics" => ["ifInOctets", "ifOutOctets"]}
       {:ok, _} = InterfaceSettings.upsert(id, uid, %{metrics_enabled: true, metric_groups: [group]}, scope: scope)
 
@@ -2357,6 +2551,23 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
 
       swapped = %{"ifInOctets" => "true", "ifOutOctets" => "false"}
       assert save.([inbound], %{"metrics" => swapped}) == {"Uplink", ["ifInOctets"]}
+    end
+
+    test "a group without a checked counter is not created or saved", %{
+      conn: conn,
+      scope: scope,
+      device_uid: id,
+      interface_uid: uid
+    } do
+      group = %{"id" => "traffic", "name" => "Traffic", "metrics" => ["ifInOctets"]}
+      {:ok, _} = InterfaceSettings.upsert(id, uid, %{metric_groups: [group]}, scope: scope)
+
+      for group_id <- ["", "traffic"], members <- [%{"ifInOctets" => "false"}, nil] do
+        {:ok, view, _html} = live(conn, ~p"/devices/#{id}/interfaces/#{uid}")
+        params = %{"id" => group_id, "name" => "Empty", "metrics" => members}
+        assert render_submit(view, "save_group", %{"group" => params}) =~ "Choose at least one available counter."
+        assert {:ok, %{metric_groups: [^group]}} = InterfaceSettings.get_by_interface(id, uid, scope: scope)
+      end
     end
 
     test "can close group modal", %{

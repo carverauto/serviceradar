@@ -234,15 +234,15 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
   end
 
   @doc """
-  Whether a row accepts a metrics change. Every save needs an inventory row, and
-  enabling SNMP also needs its discovered catalog.
+  Whether a row accepts a metrics change. Every save needs an inventory row. SNMP also
+  needs a discovered counter to poll, unless collection is on and is being turned off.
   """
   def metrics_editable?(%{"inferred_from_metrics" => true}, _enable?), do: false
 
   def metrics_editable?(iface, enable?),
     do:
-      not enable? or MetricsQuery.source(iface) == :sysmon or
-        InterfaceMetrics.catalog(iface["available_metrics"]) != []
+      (not enable? and iface["metrics_enabled"] == true) or MetricsQuery.source(iface) == :sysmon or
+        InterfaceMetrics.pollable_names(iface["available_metrics"]) != []
 
   def metrics_editable_uids(interfaces, enable?) do
     for %{"interface_uid" => uid} = iface <- interfaces, metrics_editable?(iface, enable?), into: MapSet.new(), do: uid
@@ -298,13 +298,13 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
   defp save_metrics_row(scope, device_uid, interface_uid, enabled?, source) do
     opts = [scope: scope, not_found_error?: false]
 
-    names =
+    attrs =
       if enabled?,
-        do: device_uid |> InterfaceSettings.get_by_interface(interface_uid, opts) |> enabled_metrics(source),
-        else: {:ok, []}
+        do: device_uid |> InterfaceSettings.get_by_interface(interface_uid, opts) |> enabled_attrs(source),
+        else: {:ok, MetricsQuery.selection_attrs([], source)}
 
-    with {:ok, names} <- names do
-      upsert_interface_setting(scope, device_uid, interface_uid, MetricsQuery.selection_attrs(names, source),
+    with {:ok, attrs} <- attrs do
+      upsert_interface_setting(scope, device_uid, interface_uid, attrs,
         skip_snmp_config_invalidation: true,
         metric_source: source
       )
@@ -312,18 +312,20 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
   end
 
   @doc """
-  The counters to enable after a settings lookup: the stored choice, or the source
-  defaults when nothing is stored. A failed lookup stays an error, so defaults never
-  replace a choice that could not be read.
+  The settings that enable a source after a settings lookup: the stored choice, or the
+  source defaults when nothing is stored. SNMP defaults depend on what discovery found,
+  so the save picks them. A failed lookup stays an error, so defaults never replace a
+  choice that could not be read.
   """
-  def enabled_metrics({:ok, settings}, source) do
-    case MetricsQuery.selection(settings, source) do
-      [] -> {:ok, MetricsQuery.default_metrics(source)}
-      stored -> {:ok, stored}
+  def enabled_attrs({:ok, settings}, source) do
+    case {MetricsQuery.selection(settings, source), source} do
+      {[], :snmp} -> {:ok, %{metrics_enabled: true, metrics_selected: []}}
+      {[], :sysmon} -> {:ok, :sysmon |> MetricsQuery.default_metrics() |> MetricsQuery.selection_attrs(:sysmon)}
+      {stored, _source} -> {:ok, MetricsQuery.selection_attrs(stored, source)}
     end
   end
 
-  def enabled_metrics({:error, _reason} = error, _source), do: error
+  def enabled_attrs({:error, _reason} = error, _source), do: error
 
   def bulk_update_tags(scope, device_uid, selected_uids, tags) do
     selected_uids

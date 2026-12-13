@@ -291,6 +291,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
       {:noreply, put_flash(socket, :error, "Metric name is required")}
     else
       with {:ok, current} <- reload_settings(socket),
+           :ok <- check_shown_selection(socket, current, metric_name),
            attrs = metric_settings_attrs(current, params, metric_name),
            {:ok, updated_settings} <- upsert_chart_settings(current, attrs) do
         {:noreply,
@@ -369,6 +370,15 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
     end
   end
 
+  defp check_shown_selection(shown, current, metric_name) do
+    selected = fn socket ->
+      names = MetricsQuery.selection(socket.assigns.settings, :snmp)
+      Enum.filter(InterfaceMetrics.counter_names(metric_name), &(&1 in names))
+    end
+
+    if selected.(shown) == selected.(current), do: :ok, else: {:error, :selection_changed}
+  end
+
   defp metric_settings_attrs(socket, params, metric_name) do
     settings = socket.assigns.settings
     selected = MetricsQuery.selection(settings, :snmp)
@@ -411,7 +421,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
 
   defp group_settings(source, settings, groups, metrics, added) do
     cond do
-      InterfaceMetrics.group_source(%{"metrics" => metrics}) != source ->
+      metrics == [] or InterfaceMetrics.group_source(%{"metrics" => metrics}) != source ->
         {:error, :invalid_metrics}
 
       source == :sysmon and added != [] ->

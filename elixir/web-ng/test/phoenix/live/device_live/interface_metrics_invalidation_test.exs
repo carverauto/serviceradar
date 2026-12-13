@@ -10,7 +10,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceMetricsInvalidationTest do
 
   @moduletag :db_free
 
-  @catalog [%{"name" => "ifInOctets"}, %{"name" => "ifOutOctets"}]
+  @catalog [
+    %{"name" => "ifInOctets", "oid" => "1.3.6.1.2.1.2.2.1.10"},
+    %{"name" => "ifOutOctets", "oid" => "1.3.6.1.2.1.2.2.1.16"}
+  ]
   @shown [
     %{"interface_uid" => "if-1", "if_name" => "Gi0/1", "metrics_enabled" => false, "available_metrics" => @catalog}
   ]
@@ -114,12 +117,16 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceMetricsInvalidationTest do
   test "enabling keeps a stored choice and never falls back to defaults after a failed lookup" do
     stored = %{metrics_enabled: true, metrics_selected: ["ifInErrors"], sysmon_metrics_selected: nil}
 
-    assert InterfaceData.enabled_metrics({:ok, stored}, :snmp) == {:ok, ["ifInErrors"]}
-    assert InterfaceData.enabled_metrics({:ok, nil}, :snmp) == {:ok, ["ifInOctets", "ifOutOctets"]}
-    assert InterfaceData.enabled_metrics({:ok, nil}, :sysmon) == {:ok, ["network.bytes_recv", "network.bytes_sent"]}
+    assert InterfaceData.enabled_attrs({:ok, stored}, :snmp) ==
+             {:ok, %{metrics_enabled: true, metrics_selected: ["ifInErrors"]}}
+
+    assert InterfaceData.enabled_attrs({:ok, nil}, :snmp) == {:ok, %{metrics_enabled: true, metrics_selected: []}}
+
+    assert InterfaceData.enabled_attrs({:ok, nil}, :sysmon) ==
+             {:ok, %{sysmon_metrics_selected: ["network.bytes_recv", "network.bytes_sent"]}}
 
     for source <- [:snmp, :sysmon] do
-      assert InterfaceData.enabled_metrics({:error, :unavailable}, source) == {:error, :unavailable}
+      assert InterfaceData.enabled_attrs({:error, :unavailable}, source) == {:error, :unavailable}
     end
   end
 
@@ -190,6 +197,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceMetricsInvalidationTest do
           {host, false, true},
           {host, true, true},
           {%{"available_metrics" => []}, false, false},
+          {%{"available_metrics" => [%{"name" => "ifInErrors"}]}, false, false},
           {%{"available_metrics" => []}, true, true},
           {inferred, false, false},
           {inferred, true, false}
@@ -214,6 +222,21 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceMetricsInvalidationTest do
         do: Process.cancel_timer(toggled.assigns.interface_metrics_flush_timer),
         else: assert(toggled.assigns.flash["error"] =~ "run interface discovery")
     end
+  end
+
+  test "a bulk change covers rows it can enable, and undiscovered rows only to turn them off" do
+    row = fn uid, attrs -> Map.merge(%{"interface_uid" => uid, "if_index" => 5}, attrs) end
+
+    rows = [
+      row.("discovered", %{"available_metrics" => @catalog}),
+      row.("host", %{"metadata" => %{"source" => "sysmon"}}),
+      row.("never-on", %{"available_metrics" => []}),
+      row.("off", %{"available_metrics" => [], "metrics_enabled" => false}),
+      row.("on", %{"available_metrics" => [], "metrics_enabled" => true})
+    ]
+
+    assert InterfaceData.metrics_editable_uids(rows, true) == MapSet.new(["discovered", "host"])
+    assert InterfaceData.metrics_editable_uids(rows, false) == MapSet.new(["discovered", "host", "on"])
   end
 
   test "metric controls stay disabled while a save is in flight" do

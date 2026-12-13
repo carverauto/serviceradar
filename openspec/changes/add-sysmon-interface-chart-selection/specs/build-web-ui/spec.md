@@ -24,12 +24,14 @@ The interface details page SHALL offer Sysmon byte and total packet charts for a
 - **THEN** the row shows discovery guidance instead of an enable control, and a bulk enable skips it
 - **AND** its charts, favorite, tags and Internet egress controls keep working
 - **AND** collection that is already on can still be turned off for a port in inventory
+- **AND** a bulk disable skips a row without a catalog whose collection is off
 
 #### Scenario: Edit from an older page
 - **GIVEN** two open pages of one interface
 - **WHEN** one page saves a counter, threshold or group and the older page then saves a different one
 - **THEN** both changes are stored
 - **AND** an edit to a group that the other page changed or deleted is rejected
+- **AND** a threshold save for a counter that the other page selected or deselected is rejected
 
 #### Scenario: Source changes after the page is shown
 - **GIVEN** an operator changes a chart or collection choice on a displayed port
@@ -95,6 +97,11 @@ The web UI SHALL assign a chart group to Sysmon only when every member is an exa
 - **GIVEN** a chart group with a member that the current catalog does not list
 - **WHEN** an operator edits the group
 - **THEN** that member is listed and kept unless the operator unchecks it
+
+#### Scenario: Group without members
+- **GIVEN** a new or stored chart group
+- **WHEN** an operator saves it with no counter checked
+- **THEN** the save is rejected and the stored groups are unchanged
 
 #### Scenario: Group with mixed SNMP units
 - **GIVEN** a chart group with octet, packet, discard and error counters

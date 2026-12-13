@@ -182,7 +182,8 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
     end
   end
 
-  defp load_interface(settings, opts) do
+  @doc false
+  def load_interface(settings, opts) do
     query =
       Interface
       |> Ash.Query.for_read(:by_device_and_uid, %{
@@ -488,7 +489,7 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
   defp build_oid_config(metric_name, metrics, interface) do
     with metric when is_map(metric) <- Map.get(metrics, metric_name),
          if_index when is_integer(if_index) <- interface.if_index,
-         oid when is_binary(oid) and oid != "" <- resolve_metric_oid(metric) do
+         oid when is_binary(oid) and oid != "" <- InterfaceMetrics.metric_oid(metric) do
       %{
         oid: SNMPOIDConfig.canonical_oid("#{String.trim(oid)}.#{if_index}"),
         name: metric_oid_name(metric_name, interface.interface_uid),
@@ -499,16 +500,6 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
       }
     else
       _ -> nil
-    end
-  end
-
-  defp resolve_metric_oid(metric) do
-    oid_base = Map.get(metric, "oid_64bit") || Map.get(metric, :oid_64bit)
-
-    if Map.get(metric, "supports_64bit") || Map.get(metric, :supports_64bit) do
-      oid_base || Map.get(metric, "oid") || Map.get(metric, :oid)
-    else
-      Map.get(metric, "oid") || Map.get(metric, :oid)
     end
   end
 

@@ -42,6 +42,42 @@ defmodule ServiceRadar.Inventory.InterfaceMetrics do
   @spec catalog(term()) :: [map()]
   def catalog(metrics), do: metrics |> List.wrap() |> Enum.flat_map(&catalog_entry/1)
 
+  @doc "The base OID a catalog metric is polled at, its 64-bit one when supported."
+  @spec metric_oid(map()) :: term()
+  def metric_oid(metric) do
+    oid_64bit = Map.get(metric, "oid_64bit") || Map.get(metric, :oid_64bit)
+    oid = Map.get(metric, "oid") || Map.get(metric, :oid)
+
+    if Map.get(metric, "supports_64bit") || Map.get(metric, :supports_64bit),
+      do: oid_64bit || oid,
+      else: oid
+  end
+
+  @doc "The catalog counters that can be polled, because discovery named their OID."
+  @spec pollable_names(term()) :: [String.t()]
+  def pollable_names(metrics) do
+    for metric <- catalog(metrics),
+        name = Map.get(metric, "name") || Map.get(metric, :name),
+        oid = metric_oid(metric),
+        is_binary(oid) and oid != "",
+        uniq: true,
+        do: to_string(name)
+  end
+
+  @doc """
+  The counters a first SNMP selection collects: the octet counters on offer under
+  either IF-MIB name, or every counter on offer when there is no octet counter.
+  """
+  @spec default_selected([String.t()]) :: [String.t()]
+  def default_selected(offered) do
+    octets =
+      for name <- @default_selected,
+          found = Enum.find([name | counter_names(name)], &(&1 in offered)),
+          do: found
+
+    if octets == [], do: offered, else: octets
+  end
+
   @spec agent_counters() :: [String.t()]
   def agent_counters, do: @agent_counters
 

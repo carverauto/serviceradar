@@ -234,6 +234,35 @@ defmodule ServiceRadar.Inventory.NormalizeInterfaceMetricsConfigTest do
     end
   end
 
+  test "a first selection uses the octet counters on offer, or every counter without them" do
+    for {offered, selected} <- [
+          {~w(ifInErrors ifOutOctets ifInOctets), ~w(ifInOctets ifOutOctets)},
+          {~w(ifInErrors ifHCOutOctets ifHCInOctets), ~w(ifHCInOctets ifHCOutOctets)},
+          {~w(ifHCInOctets ifInOctets), ~w(ifInOctets)},
+          {~w(ifInErrors ifOutErrors), ~w(ifInErrors ifOutErrors)},
+          {[], []}
+        ] do
+      assert InterfaceMetrics.default_selected(offered) == selected
+    end
+  end
+
+  test "a counter is on offer only when discovery named the OID it is polled at" do
+    low = %{"oid" => "1.3.6.1.2.1.2.2.1.10"}
+    high = %{"oid_64bit" => "1.3.6.1.2.1.31.1.1.1.6", "supports_64bit" => true}
+
+    catalog = [
+      Map.put(low, "name", "low"),
+      Jason.encode!(Map.put(high, "name", "high")),
+      Map.merge(high, %{"name" => "unsupported", "supports_64bit" => false}),
+      %{"name" => "blank", "oid" => ""},
+      %{"name" => "missing"},
+      low
+    ]
+
+    assert InterfaceMetrics.pollable_names(catalog) == ["low", "high"]
+    assert InterfaceMetrics.pollable_names(nil) == []
+  end
+
   test "enabling with no selected metrics applies the default counters" do
     assert NormalizeInterfaceMetricsConfig.normalize([], true) ==
              {InterfaceMetrics.default_selected(), true}

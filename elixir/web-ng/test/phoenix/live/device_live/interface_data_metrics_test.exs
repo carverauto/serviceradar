@@ -53,7 +53,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceDataMetricsTest do
     "if_name" => "br0",
     "metrics_selected" => []
   }
-  @discovered Map.put(@iface, "available_metrics", [%{"name" => "ifInOctets"}])
+  @discovered Map.put(@iface, "available_metrics", [%{"name" => "ifInOctets", "oid" => "1.3.6.1.2.1.2.2.1.10"}])
 
   test "enabled host favorites use the same Sysmon byte counters as interface history" do
     host = Map.merge(@iface, %{"metadata" => %{"source" => "host_inventory"}, "available_metrics" => nil})
@@ -94,7 +94,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceDataMetricsTest do
     dual =
       Map.merge(@iface, %{
         "metadata" => %{"source" => "sysmon"},
-        "available_metrics" => [%{"name" => "ifInOctets"}]
+        "available_metrics" => [%{"name" => "ifInOctets", "oid" => "1.3.6.1.2.1.2.2.1.10"}]
       })
 
     setting = %InterfaceSettings{
