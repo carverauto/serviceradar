@@ -365,7 +365,7 @@ SERVICERADAR_INTEGRATION_RUN_ID=<run id> scripts/validate-large-ingestion.sh
 `helm/serviceradar/.argocd-source-serviceradar-demo-prod.yaml` to the release
 tag on the release commit. When that file exists,
 `scripts/validate-release-metadata.sh` fails unless `global.imageTag` equals
-the release tag. `.github/workflows/release.yml` runs that check in its
+the release tag. The [release workflow](../.github/workflows/release.yml) runs that check in its
 release-source steps, before publication. A missing file is allowed.
 Successful stable, non-draft publication then advances `demo/prod-release` to
 that commit.
@@ -379,10 +379,12 @@ prune and self-heal off. Image Updater stays disabled. Do not patch
 
 Use the [demo rollout procedure](../.agents/skills/demo-local-rollout/SKILL.md)
 to test a reviewed commit without creating a release tag. Dispatch
-`publish-oci.yml` on a fresh `test/demo-test-<N>` branch. Use `publish_scope=full`
-for a combined agent, core and web change. For a web-only diff, the
+the [OCI publish workflow](../.github/workflows/publish-oci.yml) on a fresh
+`test/demo-test-<N>` branch at that commit. Use `publish_scope=full`
+to test core, web-ng and the Kubernetes agent together. For a web-only diff, the
 [web stack procedure](../.agents/skills/demo-web-ng-fastpath/SKILL.md)
-publishes core and web-ng together.
+uses `publish_scope=web-stack-commit-only` with `expected_commit` set to the
+full reviewed SHA and publishes core and web-ng together.
 
 1. Verify the successful run's head SHA against the reviewed commit. Take
    protected repository digests from the promotion receipt's `published`
@@ -394,16 +396,12 @@ publishes core and web-ng together.
    and `image.digests.agent` for `serviceradar-agent`. Preserve unrelated
    digests, the chart version and `global.imageTag`. Include the workflow
    run, commit SHA and promotion receipt in the PR.
-3. Check whether the Argo source file already pins
-   `core.migrations.expectedVersion`. If it does and the reviewed commit
-   contains a newer migration, change that one value in the same PR to the
-   newest [migration version](agent-runbooks.md#ecto-migration-versions) in
-   the reviewed commit. The new digests and the schema guard must land
-   together. Never lower the value. If the newest migration is unchanged,
-   leave the guard alone. If the file has no such pin, both waits use the
-   chart default from the deployment branch. When that default is older than
-   the reviewed schema, the waits can pass before the new migrations finish,
-   so settle the guard in review before merging.
+3. Require the existing schema guard to match the newest
+   [migration version](agent-runbooks.md#ecto-migration-versions) in the
+   reviewed commit. Use the deployment branch's existing
+   `core.migrations.expectedVersion` pin or the chart default if there is no
+   pin. Stop the digest-only rollout if the effective guard differs from
+   the reviewed schema version.
 4. Before merging, render the chart from the PR branch with
    `values-demo.yaml` and every parameter in the source file, then compare
    it with a render of the current deployment branch. Release tagging does
@@ -414,7 +412,9 @@ publishes core and web-ng together.
      `MIGRATIONS_EXPECTED_VERSION` set to the reviewed schema version
    - every workload that consumes a changed image, including jobs, uses its
      protected digest, and all other images are unchanged
-5. After merge, wait for automated sync at the merge commit. Require
+5. After merge, confirm Argo reports the pin PR's merge commit as the sync
+   revision and `.status.operationState.operation.initiatedBy.automated` is
+   `true`. Require
    `Synced|Healthy|Succeeded`, a completed migration job and ready replicas.
    Then check each changed image at two levels:
    - The image reference in the admitted pod spec must name the promoted
