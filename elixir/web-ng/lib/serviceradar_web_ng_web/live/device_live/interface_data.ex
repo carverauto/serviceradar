@@ -210,7 +210,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
   end
 
   @doc """
-  Persists every interface metric change, then invalidates SNMP config once.
+  Persists every interface metric change, then invalidates SNMP config once if any
+  SNMP row was saved.
 
   Each row is `{interface_uid, enabled?, source}`, where `source` is the metric source
   the operator was shown. `persist` is `fun(scope, device_uid, interface_uid, enabled?, source)`.
@@ -218,19 +219,16 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
   rebuild agent config once per row.
   """
   def persist_metrics_rows(scope, device_uid, rows, persist \\ &save_metrics_row/5) when is_function(persist, 5) do
-    count =
-      Enum.reduce(rows, 0, fn {interface_uid, enabled?, source}, acc ->
-        case persist.(scope, device_uid, interface_uid, enabled?, source) do
-          {:ok, _} -> acc + 1
-          _ -> acc
-        end
+    saved =
+      Enum.filter(rows, fn {interface_uid, enabled?, source} ->
+        match?({:ok, _}, persist.(scope, device_uid, interface_uid, enabled?, source))
       end)
 
-    if count > 0 do
+    if Enum.any?(saved, fn {_uid, _enabled?, source} -> source == :snmp end) do
       ConfigServer.invalidate(:snmp, {:device, device_uid})
     end
 
-    count
+    length(saved)
   end
 
   defp save_metrics_row(scope, device_uid, interface_uid, enabled?, source) do

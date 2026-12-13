@@ -1,16 +1,26 @@
 defmodule ServiceRadar.Inventory.Changes.SyncMetricEventRules do
   @moduledoc """
   Ash change that syncs metric-derived EventRules and StatefulAlertRules.
+
+  Only an SNMP selection or threshold edit syncs them. Any other interface edit
+  leaves the rules as operators last set them.
   """
 
   use Ash.Resource.Change
 
-  alias ServiceRadar.Changes.AfterAction
+  alias ServiceRadar.Inventory.InterfaceMetrics
   alias ServiceRadar.Inventory.MetricRuleSync
 
   @impl true
   def change(changeset, _opts, _context) do
-    AfterAction.after_action(changeset, &MetricRuleSync.sync/1)
+    Ash.Changeset.after_action(changeset, fn changeset, settings ->
+      if InterfaceMetrics.selection_changed?(changeset) or
+           InterfaceMetrics.supplied?(changeset, :metric_thresholds) do
+        MetricRuleSync.sync(settings)
+      end
+
+      {:ok, settings}
+    end)
   end
 
   @impl true

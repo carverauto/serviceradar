@@ -18,3 +18,27 @@ The system SHALL store the Sysmon chart selection for an interface separately fr
 - **WHEN** an operator changes or hides its Sysmon charts
 - **THEN** the SNMP selection, enabled flag, thresholds, rules and polling target are unchanged
 - **AND** only chart groups owned by Sysmon are cleared when the charts are hidden
+
+#### Scenario: Generated alert disabled separately
+- **GIVEN** an operator disabled the alert rule generated from an enabled interface threshold
+- **WHEN** a Sysmon chart selection, a chart group or a favorite changes
+- **THEN** the alert rule stays disabled
+
+#### Scenario: Chart group save from a stale page
+- **GIVEN** a page that loaded before the other metric source saved a chart group
+- **WHEN** the page saves or deletes a group of its own source
+- **THEN** the stored groups of the other source are kept
+
+### Requirement: Interface Selections Do Not Own SNMP Credentials
+An interface metric selection SHALL change only the interface OIDs of an existing SNMP target. It SHALL NOT change or remove that target's version, inline credentials or reusable credential. A target generated for a selection SHALL store no credential and SHALL be polled with the credential resolved at compile time.
+
+#### Scenario: Existing explicit target
+- **GIVEN** an explicit SNMP target with its own credential on a profile that has a different one
+- **WHEN** an operator changes or clears the metrics selected for an interface at that host
+- **THEN** the target keeps its version and credential
+
+#### Scenario: First selection on a profile-backed device
+- **GIVEN** a device whose SNMP credential comes from a profile and that has no explicit target
+- **WHEN** an operator selects interface metrics
+- **THEN** a target without stored credentials is created
+- **AND** it is polled with the profile credential

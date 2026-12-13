@@ -69,6 +69,43 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceMetricsInvalidationTest do
     refute_receive {:pushed, _type, _scope}
   end
 
+  test "a batch requests one SNMP refresh only when an SNMP row was saved" do
+    Process.put(:serviceradar_config_invalidation_mode, :async)
+    parent = self()
+
+    start_supervised!(
+      {ConfigInvalidator,
+       name: ConfigInvalidator,
+       cache: fn _type -> :ok end,
+       push: fn _type, _scope -> :ok end,
+       schedule: fn message, _delay ->
+         send(parent, {:timer, message})
+         make_ref()
+       end}
+    )
+
+    save = fn rows, rejected ->
+      count =
+        InterfaceData.persist_metrics_rows(:scope, "device-02", rows, fn _scope, _device, uid, _enabled?, _source ->
+          if uid in rejected, do: {:error, :source_changed}, else: {:ok, :saved}
+        end)
+
+      _ = :sys.get_state(ConfigInvalidator)
+      count
+    end
+
+    charts = [{"if-1", true, :sysmon}, {"if-2", false, :sysmon}]
+    mixed = charts ++ [{"if-3", true, :snmp}, {"if-4", false, :snmp}]
+
+    assert save.(charts, []) == 2
+    assert save.(mixed, ["if-3", "if-4"]) == 2
+    refute_received {:timer, _message}
+
+    assert save.(mixed, ["if-1", "if-3"]) == 2
+    assert_received {:timer, {:fire, :snmp, _ref}}
+    refute_received {:timer, _message}
+  end
+
   test "a burst of interface metric toggles schedules one save" do
     {socket, timers} =
       Enum.reduce(1..51, {metrics_socket(), []}, fn n, {socket, timers} ->

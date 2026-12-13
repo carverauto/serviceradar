@@ -21,6 +21,7 @@ defmodule ServiceRadar.Inventory.InterfaceSettings do
   alias ServiceRadar.Inventory.Changes.NormalizeInterfaceEgressConfig
   alias ServiceRadar.Inventory.Changes.NormalizeInterfaceMetricsConfig
   alias ServiceRadar.Inventory.Changes.ScheduleEgressProjection
+  alias ServiceRadar.Inventory.InterfaceMetrics
   alias ServiceRadar.Policies.Checks.ActorHasPermission
 
   @devices_update_check {ActorHasPermission, permission: "devices.update"}
@@ -243,7 +244,12 @@ defmodule ServiceRadar.Inventory.InterfaceSettings do
     end
 
     attribute :sysmon_metrics_selected, {:array, :string} do
-      constraints items: [match: ~r/\Anetwork\.(bytes|packets)_(recv|sent)\z/]
+      constraints items: [
+                    match:
+                      Regex.compile!(
+                        "\\A(?:#{Enum.map_join(InterfaceMetrics.agent_counters(), "|", &Regex.escape/1)})\\z"
+                      )
+                  ]
 
       description """
       Sysmon counters charted for an agent-reported port. Unset inherits the stored

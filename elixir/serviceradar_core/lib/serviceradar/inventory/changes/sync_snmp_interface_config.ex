@@ -2,7 +2,9 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
   @moduledoc """
   Sync SNMP target/OID configs from interface settings selections.
 
-  Only an explicit SNMP metric selection reconciles polling targets. A caller that
+  Only an explicit SNMP metric selection reconciles polling targets. It owns their
+  interface OIDs, never their credentials: an existing target keeps what it has, and a
+  generated one names none, so the compiler resolves it. A caller that
   passes `metric_source` in the context has its save rejected when the interface is
   gone or has since moved to another collection source.
   """
@@ -16,7 +18,6 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
   alias ServiceRadar.Inventory.InterfaceMetrics
   alias ServiceRadar.Inventory.InterfaceSettings
   alias ServiceRadar.SNMPProfiles.CredentialResolver
-  alias ServiceRadar.SNMPProfiles.ProtocolFormatter
   alias ServiceRadar.SNMPProfiles.SNMPOIDConfig
   alias ServiceRadar.SNMPProfiles.SNMPProfile
   alias ServiceRadar.SNMPProfiles.SNMPTarget
@@ -161,7 +162,7 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
     else
       case find_target(profile.id, host, opts) do
         {:ok, target} ->
-          update_target_credentials(settings, target, interface, opts)
+          repair_target_name(settings, target, interface, opts)
 
         {:error, :not_found} ->
           create_target(settings, interface, profile, host, opts)
@@ -223,18 +224,13 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
       {:ok, nil} ->
         {:error, :missing_snmp_credentials}
 
-      {:ok, credential} ->
-        attrs =
-          Map.merge(
-            %{
-              name: interface_target_name(settings, interface, host),
-              host: host,
-              port: 161,
-              version: credential.version,
-              snmp_profile_id: profile.id
-            },
-            credential_attrs(credential)
-          )
+      {:ok, _credential} ->
+        attrs = %{
+          name: interface_target_name(settings, interface, host),
+          host: host,
+          port: 161,
+          snmp_profile_id: profile.id
+        }
 
         SNMPTarget
         |> Ash.Changeset.for_create(:create, attrs, opts)
@@ -245,38 +241,15 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
     end
   end
 
-  defp update_target_credentials(settings, target, interface, opts) do
-    target_name =
-      if valid_target_name?(target.name) do
-        nil
-      else
-        interface_target_name(settings, interface, target.host)
-      end
+  defp repair_target_name(settings, target, interface, opts) do
+    if valid_target_name?(target.name) do
+      {:ok, target}
+    else
+      name = interface_target_name(settings, interface, target.host)
 
-    case resolve_snmp_credential(settings, opts) do
-      {:ok, nil} ->
-        if is_nil(target_name) do
-          {:ok, target}
-        else
-          target
-          |> Ash.Changeset.for_update(:update, %{name: target_name}, opts)
-          |> Ash.update()
-        end
-
-      {:ok, credential} ->
-        attrs =
-          %{
-            version: credential.version
-          }
-          |> Map.merge(credential_attrs(credential))
-          |> maybe_put(:name, target_name)
-
-        target
-        |> Ash.Changeset.for_update(:update, attrs, opts)
-        |> Ash.update()
-
-      {:error, reason} ->
-        {:error, reason}
+      target
+      |> Ash.Changeset.for_update(:update, %{name: name}, opts)
+      |> Ash.update()
     end
   end
 
@@ -293,45 +266,6 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
 
       {:error, reason} ->
         {:error, reason}
-    end
-  end
-
-  defp credential_attrs(credential) do
-    %{}
-    |> maybe_put(:community, Map.get(credential, :community))
-    |> maybe_put(:username, Map.get(credential, :username))
-    |> maybe_put(:security_level, security_level(credential))
-    |> maybe_put(
-      :auth_protocol,
-      ProtocolFormatter.normalize_auth_protocol(Map.get(credential, :auth_protocol))
-    )
-    |> maybe_put(:auth_password, Map.get(credential, :auth_password))
-    |> maybe_put(
-      :priv_protocol,
-      ProtocolFormatter.normalize_priv_protocol(Map.get(credential, :priv_protocol))
-    )
-    |> maybe_put(:priv_password, Map.get(credential, :priv_password))
-  end
-
-  defp security_level(credential) do
-    case Map.get(credential, :security_level) do
-      nil ->
-        has_auth =
-          present?(Map.get(credential, :auth_password)) or
-            present?(Map.get(credential, :auth_protocol))
-
-        has_priv =
-          present?(Map.get(credential, :priv_password)) or
-            present?(Map.get(credential, :priv_protocol))
-
-        cond do
-          has_auth and has_priv -> :auth_priv
-          has_auth -> :auth_no_priv
-          true -> :no_auth_no_priv
-        end
-
-      level ->
-        level
     end
   end
 
@@ -526,7 +460,7 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
   end
 
   defp prune_empty_target(target, opts) do
-    if target_has_oids?(target.id, opts) do
+    if target_has_oids?(target.id, opts) or CredentialResolver.record_has_credential?(target) do
       :ok
     else
       _ = Ash.destroy(target, opts)
@@ -571,12 +505,4 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
   defp oid_for_interface?(oid, interface_uid) do
     String.ends_with?(oid.name || "", "::#{interface_uid}")
   end
-
-  defp maybe_put(map, _key, nil), do: map
-  defp maybe_put(map, _key, ""), do: map
-  defp maybe_put(map, key, value), do: Map.put(map, key, value)
-
-  defp present?(nil), do: false
-  defp present?(""), do: false
-  defp present?(_), do: true
 end

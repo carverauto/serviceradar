@@ -21,6 +21,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.DeviceSNMPCredential
   alias ServiceRadar.Inventory.Interface
+  alias ServiceRadar.Inventory.InterfaceSettings
   alias ServiceRadar.Repo
   alias ServiceRadar.SNMPProfiles.BuiltinTemplates
   alias ServiceRadar.SNMPProfiles.CredentialResolver
@@ -2573,6 +2574,142 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
                device_host => "profile-community",
                unbound_host => "profile-community"
              }
+    end
+
+    @tag :integration
+    test "interface selections change a target's OIDs and never its credential",
+         %{actor: actor, agent_id: agent_id, unique: unique} do
+      profile_secret = create_snmp_secret("Profile #{unique}", "profile-community", actor)
+
+      profile =
+        SNMPProfile
+        |> Ash.Changeset.for_create(
+          :create,
+          %{
+            name: "Synthetic interface selections #{unique}",
+            agent_ids: [agent_id],
+            credential_secret_id: profile_secret.id
+          },
+          actor: actor
+        )
+        |> Ash.create!(actor: actor)
+
+      {:ok, profile} = set_profile_as_default(profile, actor)
+
+      own = create_snmp_secret("Own #{unique}", "own-community", actor)
+
+      legacy = %{
+        version: :v3,
+        username: "synthetic-user",
+        security_level: :auth_no_priv,
+        auth_protocol: :sha256,
+        auth_password: "synthetic-auth-password"
+      }
+
+      [legacy_host, reusable_host, new_host] =
+        hosts = for _ <- 1..3, do: ServiceRadar.TestSupport.unique_device_ip()
+
+      before =
+        for {host, attrs} <- [
+              {legacy_host, legacy},
+              {reusable_host, %{credential_secret_id: own.id}}
+            ] do
+          name = "snmp_" <> String.replace(host, ".", "_")
+          explicit_target(profile, name, host, attrs, actor)
+        end
+
+      devices =
+        for {host, index} <- Enum.with_index(hosts, 5) do
+          device = explicit_device(host, "host0#{index}-#{unique}.example.com", actor)
+
+          Interface
+          |> Ash.Changeset.for_create(:create, %{
+            timestamp: DateTime.truncate(DateTime.utc_now(), :second),
+            device_id: device.uid,
+            interface_uid: "ifindex:7",
+            if_index: 7,
+            device_ip: host,
+            available_metrics: [
+              %{
+                "name" => "ifInErrors",
+                "oid" => ".1.3.6.1.2.1.2.2.1.14",
+                "data_type" => "counter"
+              }
+            ]
+          })
+          |> Ash.create!(actor: actor)
+
+          device
+        end
+
+      select = fn metrics ->
+        for device <- devices do
+          attrs = %{metrics_enabled: metrics != [], metrics_selected: metrics}
+
+          {:ok, _} =
+            InterfaceSettings.upsert(device.uid, "ifindex:7", attrs,
+              actor: actor,
+              context: %{metric_source: :snmp}
+            )
+        end
+      end
+
+      stored = fn ->
+        SNMPTarget
+        |> Ash.Query.filter(snmp_profile_id == ^profile.id)
+        |> Ash.read!(actor: actor)
+        |> Map.new(&{&1.host, &1})
+      end
+
+      fields = [
+        :id,
+        :name,
+        :version,
+        :username,
+        :security_level,
+        :auth_protocol,
+        :priv_protocol,
+        :community_encrypted,
+        :auth_password_encrypted,
+        :priv_password_encrypted,
+        :credential_secret_id
+      ]
+
+      kept? = fn ->
+        targets = stored.()
+        Enum.all?(before, &(Map.take(targets[&1.host], fields) == Map.take(&1, fields)))
+      end
+
+      select.(["ifInErrors"])
+      assert kept?.()
+
+      created = stored.()[new_host]
+      refute CredentialResolver.record_has_credential?(created)
+
+      assert {:ok, %{"targets" => targets}} =
+               SNMPCompiler.compile_profile(profile, actor, agent_id: agent_id)
+
+      by_host = Map.new(targets, &{&1["host"], &1})
+      assert by_host[legacy_host]["version"] == "v3"
+      assert by_host[legacy_host]["v3_auth"]["username"] == "synthetic-user"
+      assert by_host[legacy_host]["v3_auth"]["auth_password"] == "synthetic-auth-password"
+      assert by_host[reusable_host]["community"] == "own-community"
+      assert by_host[new_host]["community"] == "profile-community"
+
+      for host <- hosts do
+        assert Enum.any?(by_host[host]["oids"], &(&1["oid"] == ".1.3.6.1.2.1.2.2.1.14.7"))
+      end
+
+      for target <- before do
+        SNMPOIDConfig
+        |> Ash.Query.filter(snmp_target_id == ^target.id and name == "sysUpTime")
+        |> Ash.read!(actor: actor)
+        |> Enum.each(&Ash.destroy!(&1, actor: actor))
+      end
+
+      select.([])
+      assert kept?.()
+      refute is_map_key(stored.(), new_host)
     end
   end
 

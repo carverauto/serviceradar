@@ -237,6 +237,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceRuntime do
         |> assign(:interface_metrics_flush_token, nil)
         |> assign(:interface_metrics_flush_timer, nil)
         |> assign(:interface_metrics_busy, false)
+        |> clear_interface_metrics_flags(rows)
 
       cond do
         rows == [] ->
@@ -286,6 +287,14 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceRuntime do
       end)
 
     assign(socket, :network_interfaces, interfaces)
+  end
+
+  # An interface without a settings row is off, so a rejected toggle must not keep
+  # its optimistic flag. Reloading the settings restores every saved state.
+  defp clear_interface_metrics_flags(socket, rows) do
+    Enum.reduce(rows, socket, fn {uid, _enable?, _source}, socket ->
+      put_interface_metrics_flag(socket, uid, false)
+    end)
   end
 
   defp metrics_saved_message([{_uid, true, _source}], _count), do: "Interface metrics enabled"

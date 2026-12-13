@@ -3,6 +3,9 @@ defmodule ServiceRadar.Inventory.Changes.NormalizeInterfaceMetricsConfig do
   Normalizes interface metrics settings so disablement consistently clears selections
   and the composite groups of the metric source being disabled. The SNMP selection
   and the Sysmon chart selection are separate fields and never change each other.
+
+  A chart group save that names its `metric_source` in the context replaces only the
+  groups of that source. The stored groups of the other source are kept.
   """
 
   use Ash.Resource.Change
@@ -14,8 +17,34 @@ defmodule ServiceRadar.Inventory.Changes.NormalizeInterfaceMetricsConfig do
   @impl true
   def change(changeset, _opts, _context) do
     changeset
+    |> keep_other_source_groups()
     |> normalize_snmp_selection()
     |> clear_hidden_sysmon_groups()
+  end
+
+  defp keep_other_source_groups(
+         %{action: %{name: :upsert}, context: %{metric_source: source}} = changeset
+       ) do
+    if InterfaceMetrics.supplied?(changeset, :metric_groups) do
+      Ash.Changeset.before_action(changeset, &merge_stored_groups(&1, source))
+    else
+      changeset
+    end
+  end
+
+  defp keep_other_source_groups(changeset), do: changeset
+
+  defp merge_stored_groups(changeset, source) do
+    case stored_groups(changeset) do
+      {:ok, stored} ->
+        supplied = Ash.Changeset.get_attribute(changeset, :metric_groups) || []
+        own = Enum.filter(supplied, &(InterfaceMetrics.group_source(&1) == source))
+        groups = other_source_groups(stored || [], source) ++ own
+        Ash.Changeset.force_change_attribute(changeset, :metric_groups, groups)
+
+      {:error, error} ->
+        Ash.Changeset.add_error(changeset, error)
+    end
   end
 
   # A favorite, chart group or Sysmon edit leaves the SNMP selection unset. Forcing
@@ -122,21 +151,21 @@ defmodule ServiceRadar.Inventory.Changes.NormalizeInterfaceMetricsConfig do
     do: Enum.reject(groups, &(InterfaceMetrics.group_source(&1) == source))
 
   defp upsert_groups(changeset) do
-    if Ash.Changeset.changing_attribute?(changeset, :metric_groups) and
-         :metric_groups not in changeset.defaults do
-      {:ok, Ash.Changeset.get_attribute(changeset, :metric_groups)}
-    else
-      key =
-        Map.new([:device_id, :interface_uid], &{&1, Ash.Changeset.get_attribute(changeset, &1)})
+    if InterfaceMetrics.supplied?(changeset, :metric_groups),
+      do: {:ok, Ash.Changeset.get_attribute(changeset, :metric_groups)},
+      else: stored_groups(changeset)
+  end
 
-      InterfaceSettings
-      |> Ash.Query.for_read(:by_interface, key, actor: SystemActor.system(:interface_settings))
-      |> Ash.read_one()
-      |> case do
-        {:ok, nil} -> {:ok, []}
-        {:ok, settings} -> {:ok, settings.metric_groups}
-        {:error, error} -> {:error, error}
-      end
+  defp stored_groups(changeset) do
+    key = Map.new([:device_id, :interface_uid], &{&1, Ash.Changeset.get_attribute(changeset, &1)})
+
+    InterfaceSettings
+    |> Ash.Query.for_read(:by_interface, key, actor: SystemActor.system(:interface_settings))
+    |> Ash.read_one()
+    |> case do
+      {:ok, nil} -> {:ok, []}
+      {:ok, settings} -> {:ok, settings.metric_groups}
+      {:error, error} -> {:error, error}
     end
   end
 end

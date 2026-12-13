@@ -36,11 +36,13 @@ defmodule ServiceRadar.Inventory.InterfaceMetrics do
 
   @doc "Whether the caller set the SNMP selection, as opposed to inheriting create defaults."
   @spec selection_changed?(Ash.Changeset.t()) :: boolean()
-  def selection_changed?(changeset) do
-    Enum.any?([:metrics_enabled, :metrics_selected], fn key ->
-      Ash.Changeset.changing_attribute?(changeset, key) and key not in changeset.defaults
-    end)
-  end
+  def selection_changed?(changeset),
+    do: Enum.any?([:metrics_enabled, :metrics_selected], &supplied?(changeset, &1))
+
+  @doc "Whether the caller set the attribute, as opposed to inheriting its create default."
+  @spec supplied?(Ash.Changeset.t(), atom()) :: boolean()
+  def supplied?(changeset, key),
+    do: Ash.Changeset.changing_attribute?(changeset, key) and key not in changeset.defaults
 
   defp agent_port?(index, %{"source" => source}, metrics),
     do:

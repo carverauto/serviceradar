@@ -54,14 +54,17 @@ defmodule ServiceRadar.Inventory.NormalizeInterfaceMetricsConfigTest do
       )
     end
 
-    for names <- [[], ["network.bytes_recv", "network.packets_sent"]] do
+    for names <- [
+          [],
+          ~w(network.bytes_recv network.bytes_sent network.packets_recv network.packets_sent)
+        ] do
       changeset = build.(names)
       assert changeset.valid?
       assert changeset.attributes.sysmon_metrics_selected == names
       refute InterfaceMetrics.selection_changed?(changeset)
     end
 
-    for name <- ["ifInOctets", "network.errors_recv", "network.bytes_recv.total"] do
+    for name <- ~w(ifInOctets network.errors_recv network.bytes_recv.total networkxbytes_recv) do
       refute build.([name]).valid?
     end
   end

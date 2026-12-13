@@ -515,6 +515,154 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
       assert polled?.()
     end
 
+    test "a disabled generated alert survives chart edits and follows real threshold and polling edits", %{
+      conn: conn,
+      scope: scope,
+      device_uid: id
+    } do
+      use_interface_rates()
+      uid = "ifindex:59"
+      path = ~p"/devices/#{id}/interfaces/#{uid}"
+      _polled? = polled_host_port(id, uid, 59)
+      put_catalog(id, uid, @error_catalog)
+
+      threshold = %{"enabled" => true, "comparison" => "gt", "value" => 5, "alert" => %{"enabled" => true}}
+      on = %{metrics_enabled: true, metrics_selected: ["ifInErrors"]}
+      attrs = Map.put(on, :metric_thresholds, %{"ifInErrors" => threshold})
+      {:ok, _} = InterfaceSettings.upsert(id, uid, attrs, scope: scope)
+
+      alert = "metric:alert:#{id}:#{uid}:ifInErrors"
+
+      alert_enabled? = fn ->
+        %{rows: [[enabled]]} =
+          Repo.query!("SELECT enabled FROM platform.stateful_alert_rules WHERE name = $1", [alert])
+
+        enabled
+      end
+
+      disable_alert = fn ->
+        Repo.query!("UPDATE platform.stateful_alert_rules SET enabled = false WHERE name = $1", [alert])
+      end
+
+      assert alert_enabled?.()
+      disable_alert.()
+      put_catalog(id, uid, [])
+
+      {:ok, view, _html} = live(conn, path)
+      view |> element("button[phx-click=toggle_metric][phx-value-metric='network.packets_recv']") |> render_click()
+      refute alert_enabled?.()
+
+      group = %{"id" => "", "name" => "Packet rates", "metrics" => %{"network.packets_recv" => "true"}}
+      assert render_submit(view, "save_group", %{"group" => group}) =~ "Packet rates"
+      refute alert_enabled?.()
+      view |> element("[phx-click=delete_group]") |> render_click()
+      refute alert_enabled?.()
+
+      assert InterfaceData.bulk_update_metrics(scope, id, [uid], false, %{uid => :sysmon}) == 1
+      refute alert_enabled?.()
+      {:ok, _} = InterfaceSettings.upsert(id, uid, %{favorited: true}, scope: scope)
+      refute alert_enabled?.()
+
+      put_catalog(id, uid, @error_catalog)
+      raised = %{metric_thresholds: %{"ifInErrors" => %{threshold | "value" => 9}}}
+      {:ok, _} = InterfaceSettings.upsert(id, uid, raised, scope: scope)
+      assert alert_enabled?.()
+
+      {:ok, _} = InterfaceSettings.upsert(id, uid, %{metrics_enabled: false, metrics_selected: []}, scope: scope)
+      refute alert_enabled?.()
+      {:ok, _} = InterfaceSettings.upsert(id, uid, on, scope: scope)
+      assert alert_enabled?.()
+    end
+
+    test "a stale page keeps the other source's newer chart groups", %{conn: conn, scope: scope, device_uid: id} do
+      use_interface_rates()
+      uid = "ifindex:60"
+      path = ~p"/devices/#{id}/interfaces/#{uid}"
+      _polled? = polled_host_port(id, uid, 60)
+
+      names = fn ->
+        {:ok, settings} = InterfaceSettings.get_by_interface(id, uid, scope: scope)
+        settings.metric_groups |> Enum.map(& &1["name"]) |> Enum.sort()
+      end
+
+      save = fn view, name, metric ->
+        group = %{"id" => "", "name" => name, "metrics" => %{metric => "true"}}
+        assert render_submit(view, "save_group", %{"group" => group}) =~ "Chart group saved"
+      end
+
+      delete = fn view -> view |> element("[phx-click=delete_group]") |> render_click() end
+
+      {:ok, host_page, _html} = live(conn, path)
+      save.(host_page, "Host one", "network.packets_recv")
+
+      put_catalog(id, uid, @error_catalog)
+      {:ok, snmp_page, _html} = live(conn, path)
+      save.(snmp_page, "Port one", "ifInErrors")
+
+      put_catalog(id, uid, [])
+      delete.(host_page)
+      assert names.() == ["Port one"]
+      save.(host_page, "Host two", "network.packets_sent")
+      assert names.() == ["Host two", "Port one"]
+
+      put_catalog(id, uid, @error_catalog)
+      delete.(snmp_page)
+      assert names.() == ["Host two"]
+      save.(snmp_page, "Port two", "ifInErrors")
+      assert names.() == ["Host two", "Port two"]
+    end
+
+    test "rejected first toggles show as off again while saved ones stay on", %{scope: scope, device_uid: id} do
+      [rejected, saved] = uids = ["ifindex:61", "ifindex:62"]
+
+      rows =
+        for {uid, index} <- Enum.zip(uids, 61..62) do
+          Repo.insert_all("discovered_interfaces", [
+            %{
+              timestamp: ~U[2100-02-01 00:00:00Z],
+              device_id: id,
+              interface_uid: uid,
+              if_index: index,
+              if_name: "testport#{index}",
+              metadata: %{"source" => "sysmon"}
+            }
+          ])
+
+          %{
+            "interface_uid" => uid,
+            "if_index" => index,
+            "metadata" => %{"source" => "sysmon"},
+            "metrics_enabled" => false
+          }
+        end
+
+      socket = %Phoenix.LiveView.Socket{
+        assigns: %{
+          __changed__: %{},
+          flash: %{},
+          current_scope: scope,
+          device_uid: id,
+          favorited_interfaces: MapSet.new(),
+          metrics_enabled_interfaces: MapSet.new(),
+          network_interfaces: rows
+        }
+      }
+
+      flush = fn toggled ->
+        toggled = Enum.reduce(toggled, socket, &InterfaceRuntime.toggle_metrics(&2, &1, InterfaceRates))
+        assert Enum.any?(toggled.assigns.network_interfaces, & &1["metrics_enabled"])
+        token = toggled.assigns.interface_metrics_flush_token
+        flushed = InterfaceRuntime.flush_interface_metrics(toggled, token, InterfaceRates)
+        shown = for row <- flushed.assigns.network_interfaces, row["metrics_enabled"], do: row["interface_uid"]
+        assert flushed.assigns.metrics_enabled_interfaces == MapSet.new(shown)
+        shown
+      end
+
+      put_catalog(id, rejected, @error_catalog)
+      assert flush.([rejected]) == []
+      assert flush.([rejected, saved]) == [saved]
+    end
+
     test "a catalog discovered during the save delay or an open bulk edit does not stop polling", %{
       scope: scope,
       device_uid: id
