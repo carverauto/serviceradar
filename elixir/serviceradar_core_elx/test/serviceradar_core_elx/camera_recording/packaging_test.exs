@@ -228,6 +228,37 @@ defmodule ServiceRadarCoreElx.CameraRecording.PackagingTest do
     end)
   end
 
+  test "camera times that drift off the track clock still package into abutting fragments", ctx do
+    # A live camera stamps frames a little early or late. These times move by up to
+    # a millisecond, so almost none is a whole number of track clock ticks.
+    units =
+      for {unit, index} <- Enum.with_index(ctx.baseline.units) do
+        drift = rem(index * 37, 181) - 90
+        %{unit | pts: unit.pts + drift, dts: unit.dts + drift}
+      end
+
+    {:ok, pipeline} = Packaging.start(clock: @clock)
+    on_exit(fn -> Packaging.stop(pipeline) end)
+    events = push_all(pipeline, units)
+    assert {:ok, tail} = Packaging.finish(pipeline)
+    assert [{:init, _init} | media] = events ++ tail
+    fragments = Enum.map(media, fn {:fragment, fragment} -> fragment end)
+    assert Enum.sum(Enum.map(fragments, & &1.sample_count)) == 75
+
+    for [previous, next] <- Enum.chunk_every(fragments, 2, 1, :discard) do
+      assert previous.start_ns + previous.duration_ns == next.start_ns
+    end
+
+    # Recorded time stays the camera's own: less than one 90 kHz tick away, without
+    # adding up over the recording.
+    first_frames = Enum.scan([0 | Enum.map(fragments, & &1.sample_count)], &+/2)
+
+    for {fragment, first_frame} <- Enum.zip(fragments, first_frames) do
+      camera_ns = div(Enum.at(units, first_frame).dts * 1_000_000_000, 90_000)
+      assert_in_delta fragment.start_ns, camera_ns, 20_000
+    end
+  end
+
   test "a unit dropped before the first keyframe may share that keyframe's timestamp", ctx do
     # A source that opens mid-GOP can stamp its leading frame and its first
     # keyframe alike. Frame 30 is an IDR; frame 29 cannot be decoded without frame 0.

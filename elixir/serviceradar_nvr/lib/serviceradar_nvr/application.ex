@@ -18,6 +18,9 @@ defmodule ServiceRadarNVR.Application do
         Supervisor.child_spec({Task.Supervisor, name: ServiceRadarNVR.PublicationTasks, max_children: 1},
           id: ServiceRadarNVR.PublicationTasks
         ),
+        Supervisor.child_spec({Task.Supervisor, name: ServiceRadarNVR.RecoveryTasks},
+          id: ServiceRadarNVR.RecoveryTasks
+        ),
         {Task.Supervisor, name: ServiceRadarNVR.ReadTasks, max_children: 4},
         Supervisor.child_spec(
           {Task.Supervisor, name: ServiceRadarNVR.PlaybackReadTasks, max_children: config.playback_read_slots},

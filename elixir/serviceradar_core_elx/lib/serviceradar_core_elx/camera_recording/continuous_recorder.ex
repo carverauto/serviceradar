@@ -55,13 +55,13 @@ defmodule ServiceRadarCoreElx.CameraRecording.ContinuousRecorder do
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Camera.IngestOwnership
   alias ServiceRadar.Camera.RecorderOwnership
-  alias ServiceRadar.Camera.RecordingBlock
   alias ServiceRadar.Camera.RecordingBlocks
   alias ServiceRadar.Camera.RecordingGap
   alias ServiceRadar.Camera.RelayHosts
   alias ServiceRadar.Camera.RelaySession
   alias ServiceRadar.Camera.RelaySessionManager
   alias ServiceRadarCoreElx.CameraRecording.ArchiveBlockJob
+  alias ServiceRadarCoreElx.CameraRecording.NVRRegistration
   alias ServiceRadarCoreElx.CameraRecording.NVRTargetConfig
   alias ServiceRadarCoreElx.CameraRecording.RecorderRenewal
   alias ServiceRadarCoreElx.CameraRecording.Supervisor, as: RecordingSupervisor
@@ -1069,7 +1069,7 @@ defmodule ServiceRadarCoreElx.CameraRecording.ContinuousRecorder do
   end
 
   defp activate_reserved_block(state, block_record, unit, unit_bytes) do
-    header = build_wire_header(state.storage_id, state.recovery_gate.generation, block_record)
+    header = NVRRegistration.wire_header(state.storage_id, state.recovery_gate.generation, block_record)
     contiguous? = compute_contiguous?(state, unit)
     {sender_pid, sender_monitor, sender_ref} = spawn_sender(state, header)
 
@@ -1245,11 +1245,7 @@ defmodule ServiceRadarCoreElx.CameraRecording.ContinuousRecorder do
   defp start_catalog_task(state, block) do
     {time_attrs, anchored_state} = compute_time_basis_and_anchor(state, block)
 
-    catalog_attrs =
-      Map.merge(time_attrs, %{
-        policy_id: anchored_state.policy.id,
-        policy_storage: anchored_state.policy.storage
-      })
+    catalog_attrs = Map.merge(time_attrs, NVRRegistration.policy_attrs(anchored_state.policy))
 
     params = %{
       client_config: anchored_state.client_config,
@@ -2134,21 +2130,6 @@ defmodule ServiceRadarCoreElx.CameraRecording.ContinuousRecorder do
   end
 
   defp annexb_contains_idr?(<<_byte, rest::binary>>), do: annexb_contains_idr?(rest)
-
-  defp build_wire_header(storage_id, recovery_generation, block) do
-    identity =
-      block
-      |> RecordingBlock.identity()
-      |> Map.delete("clock")
-
-    %{
-      "version" => 1,
-      "storage_id" => storage_id,
-      "recovery_generation" => recovery_generation,
-      "identity" => identity,
-      "clock_epoch" => block.clock["clock_epoch"]
-    }
-  end
 
   defp sanitize_detail_class(value, fallback) when is_atom(value),
     do: value |> Atom.to_string() |> sanitize_detail_class(fallback)

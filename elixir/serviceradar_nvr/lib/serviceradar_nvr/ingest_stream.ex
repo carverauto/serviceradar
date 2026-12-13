@@ -5,9 +5,12 @@ defmodule ServiceRadarNVR.IngestStream do
 
   alias ServiceRadarRecordingMetadata.Descriptor
 
+  @max_header_bytes 1024
   @max_request_bytes 67_108_864
   @max_unit_bytes 1_048_576
   @default_read_timeout_ms 25_000
+
+  def max_header_bytes, do: @max_header_bytes
 
   def new(conn, read_timeout_ms \\ @default_read_timeout_ms) do
     %{conn: conn, buffer: <<>>, eof?: false, bytes: 0, read_timeout_ms: read_timeout_ms}
@@ -15,9 +18,18 @@ defmodule ServiceRadarNVR.IngestStream do
 
   def header(stream, config) do
     with {:ok, <<length::32>>, stream} <- take(stream, 4),
-         true <- length in 1..1024,
+         true <- length in 1..@max_header_bytes,
          {:ok, bytes, stream} <- take(stream, length),
-         {:ok, header} when is_map(header) and map_size(header) == 5 <- Jason.decode(bytes),
+         {:ok, identity, clock} <- decode_header(bytes, config) do
+      {:ok, identity, clock, stream}
+    else
+      _ -> {:error, :invalid_ingest_header}
+    end
+  end
+
+  @doc "The identity and clock of one canonical block header bound to this member's storage and generation."
+  def decode_header(bytes, config) when is_binary(bytes) and byte_size(bytes) in 1..@max_header_bytes do
+    with {:ok, header} when is_map(header) and map_size(header) == 5 <- Jason.decode(bytes),
          {:ok, ^bytes} <- ServiceRadarRecordingMetadata.CanonicalJSON.encode(header),
          %{
            "version" => 1,
@@ -37,11 +49,13 @@ defmodule ServiceRadarNVR.IngestStream do
       }
 
       clock = %{clock_epoch: clock_epoch, timebase: 90_000, dts_source: :pts_no_reordering, utc_mapping: :unknown}
-      {:ok, identity, clock, stream}
+      {:ok, identity, clock}
     else
       _ -> {:error, :invalid_ingest_header}
     end
   end
+
+  def decode_header(_bytes, _config), do: {:error, :invalid_ingest_header}
 
   def next(stream) do
     with {:ok, <<length::32>>, stream} <- take(stream, 4) do

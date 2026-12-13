@@ -1678,6 +1678,32 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
     assert expired_entry.recording_block_id == expired_block.id
   end
 
+  test "R.1: a live claim still guards its last reserved block but no longer one it moved past",
+       ctx do
+    {:ok, next_block} = RecorderOwnership.reserve_block(ctx.owner, ctx.claim, @clock, ctx.opts)
+    assert next_block.block_sequence == ctx.block.block_sequence + 1
+
+    # The recorder only reserves a block once it is done with the previous one.
+    assert {:ok, adopted} =
+             RecordingBlocks.freeze_historical(
+               ctx.block,
+               Fixtures.recording_descriptor(ctx.block),
+               ctx.opts
+             )
+
+    assert adopted.recording_block_id == ctx.block.id
+
+    assert {:error, :writer_not_retired} =
+             RecordingBlocks.freeze_historical(
+               next_block,
+               Fixtures.recording_descriptor(next_block),
+               ctx.opts
+             )
+
+    assert {:error, :writer_not_retired} =
+             RecordingBlocks.resolve_reservation_absent(next_block, ctx.opts)
+  end
+
   test "R.1 & R.11: concurrent Task.async live freeze_and_catalog racing freeze_historical serializes cleanly under row lock and yields exactly one catalog entry",
        ctx do
     # Release initial setup claim so each race round acquires a fresh claim on the shared owner.
@@ -1939,9 +1965,9 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
     {:ok, b_still_unresolved} =
       RecorderOwnership.reserve_block(ctx.owner, ctx.claim, @clock, ctx.opts)
 
-    # While claim is still live, resolve_reservation_absent refuses:
+    # While the claim is still live, its last reserved block is refused:
     assert {:error, :writer_not_retired} =
-             RecordingBlocks.resolve_reservation_absent(b_absent, %{}, ctx.opts)
+             RecordingBlocks.resolve_reservation_absent(b_still_unresolved, %{}, ctx.opts)
 
     assert {:ok, :released} = RecorderOwnership.release(ctx.owner, ctx.claim, ctx.opts)
 

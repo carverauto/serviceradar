@@ -81,6 +81,46 @@ defmodule ServiceRadarNVRClient.WireTest do
     assert {:error, :invalid_response} = Wire.lookup(encode_lookup([bad_reclaimed]), [@block_id])
   end
 
+  test "recover_request binds the block to its header and recover_receipt accepts only that block's outcome" do
+    identity = %{"source_id" => "synthetic-camera", "profile" => "main", "recorder_epoch" => 3, "block_sequence" => 7}
+    block_id = ServiceRadarRecordingMetadata.Descriptor.block_key(identity)
+
+    header = %{
+      "version" => 1,
+      "storage_id" => @storage_id,
+      "recovery_generation" => "00000000-0000-4000-8000-000000000077",
+      "identity" => identity,
+      "clock_epoch" => "synthetic-clock-1"
+    }
+
+    assert {:ok, body} = Wire.recover_request(block_id, header)
+    assert Jason.decode!(body) == header
+
+    for {id, invalid} <- [
+          {@block_id, header},
+          {block_id, put_in(header, ["identity", "block_sequence"], 8)},
+          {block_id, Map.put(header, "storage_id", "not-a-uuid")},
+          {block_id, Map.put(header, "extra", true)},
+          {block_id, Map.delete(header, "identity")}
+        ] do
+      assert {:error, :invalid_recover_request} = Wire.recover_request(id, invalid)
+    end
+
+    receipt = %{"version" => 1, "status" => "sealed", "storage_id" => @storage_id, "block_id" => block_id}
+    assert {:ok, :sealed} = Wire.recover_receipt(Jason.encode!(receipt), block_id, header)
+    discarded = Jason.encode!(%{receipt | "status" => "discarded"})
+    assert {:ok, :discarded} = Wire.recover_receipt(discarded, block_id, header)
+
+    for invalid <- [
+          %{receipt | "status" => "incomplete"},
+          %{receipt | "block_id" => @block_id},
+          %{receipt | "storage_id" => "00000000-0000-4000-8000-000000000099"},
+          Map.put(receipt, "extra", true)
+        ] do
+      assert {:error, :outcome_unknown} = Wire.recover_receipt(Jason.encode!(invalid), block_id, header)
+    end
+  end
+
   test "reclaim_request and reclaim_receipt validate canonical fields and bindings" do
     generation = "00000000-0000-4000-8000-000000000077"
     operation_id = "00000000-0000-4000-8000-000000000088"

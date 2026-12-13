@@ -1,7 +1,8 @@
 defmodule ServiceRadarNVRClient do
   @moduledoc """
   Sends one finite, already-authorized H264 capture to one installed NVR endpoint,
-  asks that endpoint to archive or reclaim one sealed local block, reads one
+  asks that endpoint to archive or reclaim one sealed local block or to finish an
+  interrupted one, reads one
   sealed block's canonical descriptor, queries member status, block states and
   ledger pages, or reads one sealed block's initialization bytes or a fragment
   for playback.
@@ -95,6 +96,35 @@ defmodule ServiceRadarNVRClient do
   end
 
   def reclaim_block(_, _, _, _), do: {:error, :invalid_reclaim_request}
+
+  @doc """
+  Asks the NVR to finish interrupted block `block_id`
+  (`POST /v1/blocks/<block_id>/recover` on the ingest listener).
+
+  `header` is the header `send_recording/4` used for that block: it binds
+  `version` (1), `storage_id`, `recovery_generation`, `identity` and
+  `clock_epoch`. Returns `{:ok, :sealed}` when the block is sealed at its last
+  committed fragment, `{:ok, :discarded}` when it committed no media and was
+  removed, `{:error, {:recover_status, status, error}}` for a non-200 answer (409
+  `block_unrecoverable` is final, 409 `block_active` is not, and a 503 does not say
+  whether the block was finished),
+  `{:error, :outcome_unknown}` when the response was lost or malformed, and
+  `{:error, :invalid_recover_request}` before connecting for invalid arguments.
+  Repeating a request is safe.
+  """
+  def recover_block(config, block_id, header, timeout_ms \\ 40_000)
+
+  def recover_block(%Config{} = config, block_id, header, timeout_ms) when timeout_ms in 1..300_000 do
+    with :ok <- Config.validate(config),
+         {:ok, body} <- Wire.recover_request(block_id, header) do
+      finish = &json_result(&1, &2, :recover_status, fn bytes -> Wire.recover_receipt(bytes, block_id, header) end)
+      content_type = "application/vnd.serviceradar.nvr-recover.v1+json"
+      path = "/v1/blocks/" <> block_id <> "/recover"
+      bounded(timeout_ms, &HTTP.post_json(config, path, content_type, body, finish, &1, &2))
+    end
+  end
+
+  def recover_block(_, _, _, _), do: {:error, :invalid_recover_request}
 
   def descriptor_timeout_ms, do: 15_000
 

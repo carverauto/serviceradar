@@ -4,6 +4,7 @@ defmodule ServiceRadarRecording.Admission do
 
   alias Membrane.H264.DecoderConfigurationRecord
   alias Membrane.H264.NALuParser
+  alias Membrane.MP4.Track
   alias ServiceRadarRecording.Boundary
 
   # Baseline profiles cannot carry B-frames. Main and High can, so they are
@@ -22,6 +23,7 @@ defmodule ServiceRadarRecording.Admission do
     {[],
      %{
        format: nil,
+       timescale: nil,
        last_keyframe_ns: nil,
        max_interval: opts.max_keyframe_interval_ns,
        boundary: nil,
@@ -43,7 +45,7 @@ defmodule ServiceRadarRecording.Admission do
         fail(:stream_configuration_changed, state)
 
       true ->
-        {[stream_format: {:output, format}], %{state | format: format}}
+        {[stream_format: {:output, format}], %{state | format: format, timescale: Track.new(1, format).timescale}}
     end
   end
 
@@ -69,7 +71,7 @@ defmodule ServiceRadarRecording.Admission do
         boundary = %{state.boundary | accepted_bytes: byte_size(buffer.payload), keyframe?: keyframe?}
         last_keyframe_ns = if keyframe?, do: buffer.dts, else: state.last_keyframe_ns
         state = %{state | boundary: boundary, last_keyframe_ns: last_keyframe_ns, waiting?: false}
-        {[buffer: {:output, buffer}], state}
+        {[buffer: {:output, on_track_clock(buffer, state.timescale)}], state}
     end
   end
 
@@ -94,6 +96,18 @@ defmodule ServiceRadarRecording.Admission do
   end
 
   def handle_event(_pad, _event, _ctx, state), do: {[], state}
+
+  # The muxer rounds every sample duration to the track clock separately. Camera
+  # times rarely fall on that clock, so the rounded durations of a fragment would
+  # not add up to its length and the next fragment would not start where it ends.
+  # Moving each time to its nearest clock tick first, by at most half a tick,
+  # makes every duration a whole number of ticks.
+  defp on_track_clock(buffer, timescale) do
+    second = Membrane.Time.second()
+    tick = div(2 * buffer.dts * timescale + second, 2 * second)
+    time = div(2 * tick * second + timescale, 2 * timescale)
+    %{buffer | pts: time, dts: time}
+  end
 
   defp reordering_excluded?(%{stream_structure: {:avc1, record}}) when is_binary(record) do
     case DecoderConfigurationRecord.parse(record) do
