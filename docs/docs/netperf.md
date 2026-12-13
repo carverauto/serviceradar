@@ -74,8 +74,8 @@ Manage active network performance testing in the web UI at
 
 An on-demand run preempts a scheduled test on the same agent. If cancellation
 arrives while the sender is waiting for the responder to open a session, the
-sender has up to two seconds to receive the reply and attempt to release any
-session the responder accepted.
+sender waits up to two seconds for the reply, then up to two more seconds to
+release a session the responder accepted.
 
 ### Revoking Issued Permits
 
