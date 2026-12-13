@@ -431,6 +431,9 @@ the device baseline for automatic approval and rollout. A candidate that expands
 the baseline is held for device review even when it fits the capability ceiling.
 An in-place rebuild that adds devices requires explicit approval. To deploy
 expanded access, approve the package and select it manually for the assignment.
+A required add-on delivered without an assignment uses the newest approved
+package that declares no devices; a package that declares any needs an explicit
+assignment.
 
 ## Operator workflow in Edge Ops
 

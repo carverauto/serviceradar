@@ -1185,9 +1185,9 @@ func (p *PushLoop) reconcileStagedSystemdUnits(
 		recordDirs = append(recordDirs, filepath.Join(root, a.GetAddonId(), priorTarget))
 	}
 	for _, dir := range recordDirs {
-		if err := os.Remove(filepath.Join(dir, addonSystemdActivationMetaFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := clearAddonSystemdActivationMetadata(dir); err != nil {
 			rollback("could not clear the previous activation record; not applied", err)
-			return fmt.Errorf("clear addon systemd activation metadata: %w", err)
+			return err
 		}
 	}
 	req.beforeInvoke = func() error {
@@ -1501,6 +1501,13 @@ func (p *PushLoop) reconcileSystemdAddons(ctx context.Context, desired map[strin
 			p.logger.Error().Err(err).Str("addon", id).Msg("Cannot establish the installed systemd units; keeping the add-on for retry")
 			failures = addAddonFailureReason(failures, id, err.Error())
 			continue
+		}
+		if target, ok := readAddonCurrentTarget(filepath.Join(root, id)); ok {
+			if err := clearAddonSystemdActivationMetadata(filepath.Join(root, id, target)); err != nil {
+				p.logger.Error().Err(err).Str("addon", id).Msg("Cannot clear the activation record; keeping the systemd add-on for retry")
+				failures = addAddonFailureReason(failures, id, err.Error())
+				continue
+			}
 		}
 		units = append(append([]string(nil), units...), stringsNotIn(recorded.all(), units)...)
 		unresolved, err := p.teardownSystemdUnits(ctx, id, recorded.Owned, units)

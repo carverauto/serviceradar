@@ -1166,6 +1166,13 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
 
         false
 
+      AddonRequirements.devices(package.requires) != {:ok, []} ->
+        Logger.warning(
+          "Skipping required add-on #{package.addon_id}: package #{package.id} declares host devices and needs an explicit assignment"
+        )
+
+        false
+
       not agent_platform_allowed?(package, profile.os) ->
         Logger.warning(
           "Skipping required add-on #{package.addon_id}: package #{package.id} does not support agent platform #{inspect(profile.os)}"

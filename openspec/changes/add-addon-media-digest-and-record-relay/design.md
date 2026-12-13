@@ -313,7 +313,8 @@ Implementation details:
   version commits with the failure still reported, and the retry continues from the retained
   configuration. Before
   the updater runs, the agent drops the activation record of the new and the previous bundle, so a
-  failed install is always reinstalled rather than trusted. A
+  failed install is always reinstalled rather than trusted. A disable likewise drops the current
+  bundle's record before removing any unit, so re-enabling after a partial teardown reinstalls. A
   refused reinstall of the running version keeps its running status and reports the outstanding
   apply failure until reconciliation clears it.
 - Tracking the latest approved release does not authorize new device access. Automatic
@@ -328,7 +329,9 @@ Implementation details:
   replaced, the failed candidate sets the version floor and the stable source package sets the
   device baseline. An operator who approves a package and manually selects it for an assignment
   has explicitly approved its devices, so manual selection is not bound by the baseline; a retry
-  of a failed rollout is. Approval by add-on ID (`autoApproveAddonIds`) does not cover device
+  of a failed rollout is. A required add-on delivered without an assignment never uses a package
+  that declares devices: the agent gets the newest approved package without them, and a
+  device-bearing one needs an explicit assignment. Approval by add-on ID (`autoApproveAddonIds`) does not cover device
   expansion: a listed build is approved automatically only when its devices are within those of
   the newest other approved package of that add-on, and stays pending otherwise; such a pending
   build does not make the release sync again until that baseline would approve it. The review

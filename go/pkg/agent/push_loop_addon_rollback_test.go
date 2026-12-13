@@ -2152,6 +2152,99 @@ func TestSupervisionChangeKeepsLegacySystemdUnits(t *testing.T) {
 	}
 }
 
+// A disable that removed the service but failed on its timer leaves a waiting
+// timer and an inactive service, which looks healthy between runs. Re-enabling
+// the same assignment must reinstall the bundle.
+func TestReenableAfterPartialDisableReinstalls(t *testing.T) {
+	runtimeRoot := t.TempDir()
+	pl := newSystemdAddonPushLoop(t)
+	stubSystemdUnitStatus(t, pl, func(unit string) systemdUnitStatus {
+		if unit == refTimerUnit {
+			return systemdUnitStatus{state: agentaddon.StateRunning}
+		}
+		return systemdUnitStatus{state: agentaddon.StateStopped}
+	})
+	a, disposition := activateRefSystemdAddon(t, pl, runtimeRoot, map[string][]byte{
+		"serviceradar-ref": refAddonBinary,
+		refTimerUnit:       []byte("[Timer]\nOnCalendar=daily\n"),
+		refServiceUnit:     []byte("[Service]\nExecStart=/bin/true\n"),
+	}, []string{"/dev/tpmrm0"}, installSucceeds)
+	if disposition != addonDeliverySucceeded {
+		t.Fatalf("activation = %v, want success", disposition)
+	}
+	versionDir := filepath.Join(resolveAddonArtifactRoot(runtimeRoot), "ref", addonVersionsDir, "1.0.0")
+	if err := writeAddonStageMetadata(versionDir, addonStageMetadata{
+		AddonID:        "ref",
+		Version:        "1.0.0",
+		BinaryName:     "serviceradar-ref",
+		ArtifactObject: a.GetArtifactObjectKey(),
+		ArtifactSHA256: a.GetArtifactSha256(),
+		Signature:      a.GetArtifactSignature(),
+		Format:         addonStageWholeDirFormat,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	installs := 0
+	apply := func() addonDeliveryDisposition {
+		return pl.applySystemdAddonAtRoot(
+			context.Background(), a, addonDeliveryPushedArtifact, addonSupervisionSystemdTimer, time.Now(), runtimeRoot,
+			pl.systemdAddonRuntimeReady,
+			func(context.Context, *proto.AddonAssignmentConfig, string, time.Time) (string, addonDeliveryDisposition, error) {
+				return "", addonDeliverySucceeded, nil
+			},
+			func(context.Context, AddonSystemdInstallRequest) error {
+				installs++
+				return nil
+			},
+		)
+	}
+	if got := apply(); got != addonDeliverySucceeded || installs != 0 {
+		t.Fatalf("unchanged assignment = %v after %d installs, want no reinstall", got, installs)
+	}
+
+	pl.uninstallSystemdAddonUnits = func(context.Context, []string) error { return errTestUpdaterFailed }
+	if failures := pl.reconcileSystemdAddons(context.Background(), map[string]bool{}, runtimeRoot); failures["ref"] == "" {
+		t.Fatalf("failures = %v, want the failed disable reported", failures)
+	}
+	if got := apply(); got != addonDeliverySucceeded || installs != 1 {
+		t.Fatalf("re-enabled assignment = %v after %d installs, want one reinstall", got, installs)
+	}
+}
+
+// A disable that cannot drop the activation record removes nothing and keeps
+// the add-on for retry.
+func TestDisableRetriesUnclearedActivationRecord(t *testing.T) {
+	runtimeRoot := stageRefInstallation(t, refServiceUnit)
+	root := resolveAddonArtifactRoot(runtimeRoot)
+	if err := writeAddonUnitInventory(root, "ref", addonUnitInventory{Owned: []string{refServiceUnit}}); err != nil {
+		t.Fatal(err)
+	}
+	recordPath := filepath.Join(root, "ref", addonCurrentLink, addonSystemdActivationMetaFile)
+	if err := os.MkdirAll(filepath.Join(recordPath, "blocked"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pl := newSystemdAddonPushLoop(t)
+	pl.rememberSystemdAddon("ref", addonUnitInventory{Owned: []string{refServiceUnit}})
+	uninstalls := 0
+	pl.uninstallSystemdAddonUnits = func(context.Context, []string) error {
+		uninstalls++
+		return nil
+	}
+	if failures := pl.reconcileSystemdAddons(context.Background(), map[string]bool{}, runtimeRoot); failures["ref"] == "" || uninstalls != 0 {
+		t.Fatalf("disable = %v after %d uninstalls, want it reported with nothing removed", failures, uninstalls)
+	}
+	if units := pl.systemdAddonTrackedUnits("ref"); !slices.Equal(units, []string{refServiceUnit}) {
+		t.Fatalf("tracked units = %v, want them kept", units)
+	}
+	if err := os.RemoveAll(recordPath); err != nil {
+		t.Fatal(err)
+	}
+	if failures := pl.reconcileSystemdAddons(context.Background(), map[string]bool{}, runtimeRoot); len(failures) != 0 || uninstalls != 1 {
+		t.Fatalf("retried disable = %v after %d uninstalls, want one successful removal", failures, uninstalls)
+	}
+}
+
 // A disable whose teardown fails is not acknowledged: the configuration stays
 // unapplied, naming the add-on and why, so the teardown is retried.
 func TestFailedDisableIsNotAcknowledged(t *testing.T) {

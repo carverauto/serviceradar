@@ -403,6 +403,15 @@ func systemdAddonActivationCurrent(
 		slices.Equal(declaredAddonDevices(meta.Devices), declaredAddonDevices(devices))
 }
 
+// clearAddonSystemdActivationMetadata drops a bundle's activation record, so the
+// bundle is reinstalled rather than trusted until an install succeeds again.
+func clearAddonSystemdActivationMetadata(versionDir string) error {
+	if err := os.Remove(filepath.Join(versionDir, addonSystemdActivationMetaFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("clear addon systemd activation metadata: %w", err)
+	}
+	return nil
+}
+
 func writeAddonSystemdActivationMetadata(versionDir string, meta addonSystemdActivationMetadata) error {
 	meta.Units = sortedStrings(meta.Units)
 	meta.Devices = declaredAddonDevices(meta.Devices)
