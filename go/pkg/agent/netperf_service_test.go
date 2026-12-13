@@ -721,12 +721,11 @@ func TestNetperfRealSenderResponderPreemption(t *testing.T) {
 			}
 
 			// Start a 10s scheduled download with the real netperf.Sender.
-			firstDue := time.Now().Add(-time.Second)
 			svc.mu.Lock()
 			svc.targets = []*scheduledNetperfTarget{{
 				key:      "sched-real",
 				interval: 60 * time.Second,
-				nextRun:  firstDue,
+				nextRun:  time.Now().Add(-time.Second),
 				assignment: &netperfpb.NetperfTargetAssignment{
 					PolicyId:         "pol-preempt",
 					ProfileId:        "prof-preempt",
@@ -770,6 +769,7 @@ func TestNetperfRealSenderResponderPreemption(t *testing.T) {
 			fakeStream := &fakeControlStreamClient{}
 			var odWG sync.WaitGroup
 			odWG.Add(1)
+			preemptedAfter := time.Now()
 			go func() {
 				defer odWG.Done()
 				loop.handleNetperfRun(context.Background(), &proto.CommandRequest{
@@ -798,15 +798,16 @@ func TestNetperfRealSenderResponderPreemption(t *testing.T) {
 			require.NotNil(t, cmdRes)
 			require.True(t, cmdRes.GetSuccess(), "on-demand failed: %s", cmdRes.GetMessage())
 
-			// The preempted run moves its target to a later slot. Stopping the service then keeps
-			// that slot from opening another session, so the responder must end with none.
+			// The preempted run yields for at least netperfSchedYieldDelay after the on-demand
+			// command. Stopping the service then keeps the deferred run from opening another
+			// session, so the responder must end with none.
 			svc.mu.Lock()
 			target := svc.targets[0]
 			svc.mu.Unlock()
 			require.Eventually(t, func() bool {
 				svc.mu.Lock()
 				defer svc.mu.Unlock()
-				return target.nextRun.After(firstDue)
+				return !target.nextRun.Before(preemptedAfter.Add(netperfSchedYieldDelay))
 			}, 10*time.Second, 10*time.Millisecond)
 			require.NoError(t, svc.Stop(context.Background()))
 			require.Eventually(t, func() bool {
