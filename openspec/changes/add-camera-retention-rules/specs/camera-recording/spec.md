@@ -71,7 +71,7 @@ Before a rule is saved, deleted, disabled or reordered, the product SHALL show h
 
 ### Requirement: Storage Needed By Recorded Cameras
 
-The product SHALL report how much archive space the recorded cameras need for their retention periods, including the space kept free above the overwrite threshold, and how many hours of video each recorder disk holds. It SHALL use measured rates where there is enough history and the stream's bitrate otherwise. It SHALL use a threshold of 90% when no space limit is set. The figures SHALL be available in the settings, as metrics and to a control plane.
+The product SHALL report how much archive space the recorded cameras need for their retention periods, including the space kept free above the overwrite threshold, and how many hours of video each recorder disk holds. It SHALL use measured rates where there is enough history and the stream's bitrate otherwise. It SHALL use a threshold of 90% when no space limit is set. It SHALL include stored video that cannot be deleted: video on hold, in quarantine or refused by the provider that is older than its stream's retention period, and all stored video without a catalog entry. The figures SHALL be available in the settings, as metrics and to a control plane.
 
 #### Scenario: Camera added
 - **GIVEN** cameras that need 900 GB and an overwrite threshold of 90%

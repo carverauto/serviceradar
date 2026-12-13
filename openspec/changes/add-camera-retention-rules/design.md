@@ -96,9 +96,10 @@ source.
               + locked bytes)
              / overwrite threshold
 
-Locked bytes are stored video that cannot be deleted (on hold, in quarantine or
-refused by the provider) and is older than its stream's retention period, so
-nothing is counted twice; they are also reported as a separate figure.
+Locked bytes are stored video that cannot be deleted: video on hold, in
+quarantine or refused by the provider that is older than its stream's retention
+period, so nothing is counted twice, and all stored video without a catalog
+entry, which belongs to no stream; they are also reported as a separate figure.
 
 Bytes per day are measured where there is enough history. For a new camera they
 come from its stream's bitrate, so the figure rises when the camera is set to
