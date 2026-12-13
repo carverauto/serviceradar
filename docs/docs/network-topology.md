@@ -74,6 +74,12 @@ When a switch learns both a hypervisor and its guest through the same uplink,
 Atlas prefers the host uplink over the guest observation when freshness and
 topology rank are equal and the guest has current placement evidence.
 
+Radial detail pages prefer fresh links from the published tree when both
+devices appear on the page. Where that tree is incomplete or unavailable,
+the layout favors current hosting links over learned endpoint observations.
+When Atlas can identify the guest, it keeps a switch observation outside
+the published tree as a cross-link, even if the host's uplink is off the page.
+
 Each wireless client gets at most one wireless parent across all its radios.
 Atlas selects the most recent non-stale association. If all associations are
 stale, none qualifies. This prevents a client from joining two access points.
