@@ -394,14 +394,17 @@ full reviewed SHA and publishes core and web-ng together.
    under test. A combined rollout uses `image.digests.core` for
    `serviceradar-core-elx`, `image.digests.webNg` for `serviceradar-web-ng`
    and `image.digests.agent` for `serviceradar-agent`. Preserve unrelated
-   digests, the chart version and `global.imageTag`. Include the workflow
-   run, commit SHA and promotion receipt in the PR.
-3. Require the existing schema guard to match the newest
-   [migration version](agent-runbooks.md#ecto-migration-versions) in the
-   reviewed commit. Use the deployment branch's existing
-   `core.migrations.expectedVersion` pin or the chart default if there is no
-   pin. Stop the digest-only rollout if the effective guard differs from
-   the reviewed schema version.
+   digests, the chart version and `global.imageTag`. The digest-only PR
+   allows one exception for an existing schema guard pin, as described in
+   step 3. Include the workflow run, commit SHA and promotion receipt in
+   the PR.
+3. Compare the newest [migration version](agent-runbooks.md#ecto-migration-versions)
+   in the reviewed commit with the deployment branch's existing
+   `core.migrations.expectedVersion` pin. If the pin is older, update it
+   to the reviewed version in the same PR as the selected digests. Leave a
+   matching pin unchanged. Never lower the pin. If the pin is newer, stop
+   the rollout. If there is no pin, use the deployment branch's chart
+   default and stop if it differs from the reviewed version.
 4. Before merging, render the chart from the PR branch with
    `values-demo.yaml` and every parameter in the source file, then compare
    it with a render of the current deployment branch. Release tagging does

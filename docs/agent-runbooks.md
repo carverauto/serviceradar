@@ -37,8 +37,12 @@ Use the [demo rollout procedure](../.agents/skills/demo-local-rollout/SKILL.md)
 for a signed test build. Check the cluster context, the deployed images and
 the current revision of `demo/prod-release` before starting. The
 [signed test build handoff](RELEASE_PUBLISHING.md#signed-test-builds-before-a-release)
-describes which digests to change, how to confirm the existing schema guard
-matches the reviewed schema before proceeding, and how to verify the rollout.
+describes which digests to change and how to verify the rollout. The digest-only
+PR has one exception. Raise an existing older `core.migrations.expectedVersion`
+pin to the newest migration version in the reviewed commit in the same PR as
+the digests. Leave a matching pin unchanged and stop if the pin is newer.
+If there is no pin, use the deployment branch's chart default and stop if it
+differs from the reviewed version.
 
 Keep the `values-demo.yaml` overlay and the existing chart version. The overlay
 inherits defaults from `values.yaml` and carries the gateway's DNS annotation.
