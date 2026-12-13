@@ -3116,6 +3116,59 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
       assert has_element?(view, line.("ifHCOutOctets"))
     end
 
+    test "a malformed threshold stays inactive until its form corrects it", %{
+      conn: conn,
+      scope: scope,
+      device_uid: id,
+      interface_uid: uid
+    } do
+      use_interface_rates()
+      alert = %{"enabled" => true}
+      healthy = %{"threshold_type" => "absolute", "comparison" => "gt", "value" => 24, "alert" => alert}
+      both = ["ifInOctets", "ifOutOctets"]
+
+      enabled_rules = fn ->
+        %{rows: rows} =
+          Repo.query!(
+            """
+            SELECT name FROM platform.event_rules WHERE enabled
+            UNION ALL SELECT name FROM platform.stateful_alert_rules WHERE enabled
+            """,
+            []
+          )
+
+        Enum.sort(for [name] <- rows, String.contains?(name, ":#{id}:#{uid}:"), do: name)
+      end
+
+      rule_names = fn counters ->
+        Enum.sort(for kind <- ["alert", "event"], name <- counters, do: "metric:#{kind}:#{id}:#{uid}:#{name}")
+      end
+
+      for malformed <- ["gt 5", %{healthy | "comparison" => %{"op" => "gt"}}, %{healthy | "value" => [24]}] do
+        thresholds = %{"ifInOctets" => healthy, "ifOutOctets" => malformed}
+        settings = %{metrics_enabled: true, metrics_selected: ["ifInOctets"], metric_thresholds: thresholds}
+        {:ok, _} = InterfaceSettings.upsert(id, uid, settings, scope: scope)
+        {:ok, view, _html} = live(conn, ~p"/devices/#{id}/interfaces/#{uid}")
+
+        submit = fn params ->
+          render_click(view, "open_metric_modal", %{"metric" => "ifOutOctets"})
+          view |> form("#metric-settings-form", metric: params) |> render_submit()
+          {:ok, saved} = InterfaceSettings.get_by_interface(id, uid, scope: scope)
+          assert saved.metric_thresholds["ifInOctets"] == healthy
+          {saved.metrics_selected, saved.metric_thresholds["ifOutOctets"]}
+        end
+
+        assert submit.(%{}) == {["ifInOctets"], malformed}
+        assert {["ifInOctets"], %{"event" => %{"message" => "Synthetic"}}} = submit.(%{event_message: "Synthetic"})
+        assert enabled_rules.() == rule_names.(["ifInOctets"])
+
+        corrected = %{threshold_type: "absolute", comparison: "gt", value: "24", alert_enabled: "true"}
+        assert {^both, %{"comparison" => "gt", "value" => value}} = submit.(corrected)
+        assert value == 24
+        assert enabled_rules.() == rule_names.(both)
+      end
+    end
+
     test "a threshold form opened before its counter was deselected does not turn it back on", %{
       conn: conn,
       scope: scope,

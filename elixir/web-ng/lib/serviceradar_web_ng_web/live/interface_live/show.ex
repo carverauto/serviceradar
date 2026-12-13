@@ -406,7 +406,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
     selected = MetricsQuery.selection(settings, :snmp)
     attrs = %{metric_thresholds: settings |> settings_map_value(:metric_thresholds) |> Map.put(metric_name, config)}
 
-    if config_enabled?(config) and metric_name not in selected do
+    if InterfaceMetrics.evaluated_threshold?([metric_name], metric_name, config) and metric_name not in selected do
       [metric_name | selected] |> Enum.sort() |> MetricsQuery.selection_attrs(:snmp, settings) |> Map.merge(attrs)
     else
       attrs
@@ -2307,7 +2307,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
       end
 
     thresholds = settings_map_value(settings, :metric_thresholds)
-    Map.get(thresholds, metric_name) || Map.get(thresholds, to_string(metric_name)) || %{}
+    normalize_map(Map.get(thresholds, metric_name) || Map.get(thresholds, to_string(metric_name)))
   end
 
   defp metric_event_enabled?(settings, metric, interface) do
@@ -2445,14 +2445,6 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
       "event" => compact_map(event),
       "alert" => compact_map(alert)
     }
-  end
-
-  defp config_enabled?(config) do
-    enabled = config_bool(config, :enabled, true)
-    comparison = config_value(config, :comparison)
-    value = config_value(config, :value)
-
-    enabled and comparison not in ["", nil] and not is_nil(value)
   end
 
   defp config_value(config, key, default \\ nil)

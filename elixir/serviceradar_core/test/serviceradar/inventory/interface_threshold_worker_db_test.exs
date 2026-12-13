@@ -95,6 +95,59 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorkerDBTest do
     assert event_count(device_id) == 1
   end
 
+  test "only a threshold the evaluator checks has enabled rules", %{device_id: device_id} do
+    actor = SystemActor.system(:interface_threshold_test)
+    healthy = %{"comparison" => "gt", "value" => 500, "alert" => %{"enabled" => true}}
+
+    thresholds = %{
+      @metric => healthy,
+      "ifInErrors" => Map.put(healthy, "threshold_type", "percentage"),
+      "ifOutErrors" => %{healthy | "comparison" => %{"op" => "gt"}},
+      "ifInDiscards" => %{healthy | "value" => "many"},
+      "ifOutDiscards" => "gt 500"
+    }
+
+    setting_id = insert_setting!(device_id, healthy)
+
+    Repo.query!(
+      "UPDATE platform.interface_settings SET metrics_enabled = false, metrics_selected = $2, metric_thresholds = $3 WHERE id = $1",
+      [Ecto.UUID.dump!(setting_id), [], thresholds]
+    )
+
+    port = "#{device_id}:#{@if_index}"
+
+    Interface
+    |> Ash.Changeset.for_create(
+      :create,
+      %{
+        timestamp: DateTime.utc_now(),
+        device_id: device_id,
+        interface_uid: port,
+        if_index: @if_index,
+        if_name: "port7",
+        metadata: %{"source" => "sysmon"}
+      },
+      actor: actor
+    )
+    |> Ash.create!()
+
+    selection = %{metrics_enabled: true, metrics_selected: Map.keys(thresholds)}
+    saved = InterfaceSettings.upsert!(device_id, port, selection, actor: actor)
+    assert saved.metric_thresholds == thresholds
+
+    for {table, kind} <- [{"event_rules", "event"}, {"stateful_alert_rules", "alert"}] do
+      prefix = "metric:#{kind}:#{device_id}:#{port}:"
+
+      %{rows: rows} =
+        Repo.query!(
+          "SELECT name FROM platform.#{table} WHERE enabled AND starts_with(name, $1)",
+          [prefix]
+        )
+
+      assert rows == [[prefix <> @metric]]
+    end
+  end
+
   test "every settings writer schedules the evaluator for stored boolean and string flags", %{
     device_id: device_id
   } do

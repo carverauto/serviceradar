@@ -44,6 +44,7 @@
 - [x] 2.16 Show a threshold as active only while the evaluator checks it.
 - [x] 2.17 Skip a threshold whose comparison has an unsupported type without stopping the others.
 - [x] 2.18 Schedule the evaluator on every save by the same rule it evaluates thresholds with.
+- [x] 2.19 Enable generated rules and select a counter on a threshold save by that rule too, and open a malformed stored threshold for correction.
 
 ## 3. Verification
 - [x] 3.1 Add synthetic tests for both catalog transitions, groups, favorites, delayed saves and the column shape.

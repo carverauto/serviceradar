@@ -4,8 +4,8 @@ defmodule ServiceRadar.Inventory.MetricRuleSync do
 
   The rules of a metric that is no longer collected are only disabled, so a stored
   threshold that cannot make a rule never blocks turning collection off. So are the
-  rules of a threshold or an alert that was removed. Every failure, including a
-  rejected rule, is returned.
+  rules of a threshold or an alert that was removed, and of a threshold that the
+  evaluator skips. Every failure, including a rejected rule, is returned.
   """
 
   alias ServiceRadar.Actors.SystemActor
@@ -53,7 +53,9 @@ defmodule ServiceRadar.Inventory.MetricRuleSync do
 
   defp sync_event_rule(settings, metric_name, config, actor) do
     name = metric_event_rule_name(settings, metric_name)
-    enabled = metric_rule_enabled?(config)
+
+    enabled =
+      InterfaceMetrics.evaluated_threshold?(settings.metrics_selected, metric_name, config)
 
     attrs = %{
       name: name,
@@ -77,7 +79,10 @@ defmodule ServiceRadar.Inventory.MetricRuleSync do
     name = metric_alert_rule_name(settings, metric_name)
 
     if is_map(alert_config) do
-      enabled = metric_rule_enabled?(config) and config_bool(alert_config, :enabled, false)
+      enabled =
+        InterfaceMetrics.evaluated_threshold?(settings.metrics_selected, metric_name, config) and
+          config_bool(alert_config, :enabled, false)
+
       window = config_value(alert_config, :window_seconds, 300)
 
       attrs = %{
@@ -164,14 +169,6 @@ defmodule ServiceRadar.Inventory.MetricRuleSync do
       metric_name in normalize_selected(settings.metrics_selected)
   end
 
-  defp metric_rule_enabled?(config) do
-    enabled = config_bool(config, :enabled, true)
-    comparison = blank_to_nil(config_value(config, :comparison))
-    value = config_value(config, :value)
-
-    enabled and not is_nil(comparison) and not is_nil(value)
-  end
-
   defp alert_match(settings, metric_name) do
     %{
       "resource_attribute_equals" => %{
@@ -254,12 +251,6 @@ defmodule ServiceRadar.Inventory.MetricRuleSync do
       _ -> true
     end
   end
-
-  defp config_bool(_config, _key, default), do: default
-
-  defp blank_to_nil(nil), do: nil
-  defp blank_to_nil(""), do: nil
-  defp blank_to_nil(value), do: value
 
   defp maybe_put(map, _key, nil), do: map
   defp maybe_put(map, key, value), do: Map.put(map, key, value)

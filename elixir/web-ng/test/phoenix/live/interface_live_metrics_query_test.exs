@@ -2,6 +2,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.MetricsQueryTest do
   use ExUnit.Case, async: true
 
   alias ServiceRadarWebNGWeb.InterfaceLive.MetricsQuery
+  alias ServiceRadarWebNGWeb.InterfaceLive.Show
 
   @moduletag :unit
   @moduletag :db_free
@@ -21,6 +22,35 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.MetricsQueryTest do
     assert query =~ "time:last_1h bucket:15s agg:rate series:metric_name"
     refute query =~ "ifInErrors"
     refute query =~ "Ucast"
+  end
+
+  test "the threshold form opens on a malformed stored threshold with its usable values" do
+    valid = %{"threshold_type" => "absolute", "comparison" => "gt", "value" => 24}
+
+    for {stored, comparison, value} <- [
+          {valid, "gt", 24},
+          {"gt 5", "", ""},
+          {["gt", 5], "", ""},
+          {%{valid | "comparison" => %{"op" => "gt"}}, "", 24},
+          {%{valid | "value" => %{"limit" => 24}}, "gt", ""},
+          {Map.merge(valid, %{"event" => "critical", "alert" => "on"}), "gt", 24}
+        ] do
+      assigns = %{
+        __changed__: %{},
+        settings_unread?: false,
+        metric_source: :snmp,
+        interface: %{},
+        settings: %{metrics_selected: ["ifInErrors"], metric_thresholds: %{"ifInErrors" => stored}}
+      }
+
+      {:noreply, socket} =
+        Show.handle_event("open_metric_modal", %{"metric" => "ifInErrors"}, %Phoenix.LiveView.Socket{assigns: assigns})
+
+      form = socket.assigns.metric_form
+
+      assert {stored, form[:comparison].value, form[:value].value, form[:event_severity].value} ==
+               {stored, comparison, value, "warning"}
+    end
   end
 
   test "an empty or unavailable host selection never requests a counter" do
