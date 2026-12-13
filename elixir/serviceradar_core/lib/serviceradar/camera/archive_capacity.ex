@@ -54,6 +54,16 @@ defmodule ServiceRadar.Camera.ArchiveCapacity do
           cameras: [camera_usage()]
         }
 
+  @type read_usage ::
+          (String.t(), budget(), non_neg_integer() ->
+             {:ok,
+              %{
+                :stored_bytes => non_neg_integer(),
+                :pinned_bytes => non_neg_integer(),
+                optional(atom()) => term()
+              }}
+             | {:error, term()})
+
   @same_bucket """
   SELECT retained.id
   FROM platform.camera_archive_bindings AS active
@@ -280,16 +290,20 @@ defmodule ServiceRadar.Camera.ArchiveCapacity do
   covers the active binding's bucket, so an upload to another one never waits.
 
   A hosted plan always has a limit, so a hosted install without one waits.
+
+  `read_usage` gets the active binding's id, the budget and `next_bytes`, and
+  returns what the bucket holds.
   """
-  @spec upload_held?(map(), map() | nil, String.t(), non_neg_integer(), DateTime.t()) ::
+  @spec upload_held?(map(), map() | nil, String.t(), non_neg_integer(), read_usage()) ::
           {:ok, boolean()} | {:error, term()}
-  def upload_held?(settings, entitlement, binding_id, next_bytes, %DateTime{} = now) do
+  def upload_held?(settings, entitlement, binding_id, next_bytes, read_usage)
+      when is_function(read_usage, 3) do
     active_id = settings.active_archive_binding_id
 
     with %{} = budget <- budget(settings, entitlement),
          {:ok, %{rows: [[true]]}} <-
            Repo.query(@uploads_to_active_bucket_sql, [active_id, binding_id]),
-         {:ok, usage} <- usage(active_id, now) do
+         {:ok, usage} <- read_usage.(active_id, budget, next_bytes) do
       {:ok, paused?(budget, usage, next_bytes)}
     else
       nil -> {:ok, match?(%{hosted?: true}, entitlement)}

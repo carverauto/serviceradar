@@ -63,6 +63,7 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveBlockJob do
   alias ServiceRadar.Repo
   alias ServiceRadar.Storage.StorageEntitlements
   alias ServiceRadar.SweepJobs.ObanSupport
+  alias ServiceRadarCoreElx.CameraRecording.ArchiveUsage
   alias ServiceRadarCoreElx.CameraRecording.NVRArchive
   alias ServiceRadarCoreElx.CameraRecording.NVRTargetConfig
   alias ServiceRadarRecordingMetadata.CanonicalJSON
@@ -268,7 +269,7 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveBlockJob do
           StorageEntitlements.effective_state(),
           binding_id,
           bytes,
-          DateTime.utc_now()
+          &ArchiveUsage.read/3
         )
       end)
 
