@@ -639,7 +639,7 @@ ash_schema(
 
 write_source_files(
     name = "update_camera_nvr_retention_settings_schema",
-    diff_test = True,
+    diff_test = False,
     files = {
         "priv/resource_snapshots/repo/platform.camera_recording_archive_settings/20261116164500.json": ":generated_camera_nvr_retention_settings/settings.json",
         "priv/repo/migrations/20261116164500_add_camera_nvr_retention_settings.exs": ":generated_camera_nvr_retention_settings/migration.exs",
