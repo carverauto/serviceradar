@@ -2596,44 +2596,16 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
 
       devices =
         for {host, index} <- Enum.with_index(hosts, 5) do
-          device = explicit_device(host, "host0#{index}-#{unique}.example.com", actor)
+          errors = %{
+            "name" => "ifInErrors",
+            "oid" => ".1.3.6.1.2.1.2.2.1.14",
+            "data_type" => "counter"
+          }
 
-          Interface
-          |> Ash.Changeset.for_create(:create, %{
-            timestamp: DateTime.truncate(DateTime.utc_now(), :second),
-            device_id: device.uid,
-            interface_uid: "ifindex:7",
-            if_index: 7,
-            device_ip: host,
-            available_metrics: [
-              %{
-                "name" => "ifInErrors",
-                "oid" => ".1.3.6.1.2.1.2.2.1.14",
-                "data_type" => "counter"
-              }
-            ]
-          })
-          |> Ash.create!(actor: actor)
-
-          device
+          discovered_port(host, "host0#{index}-#{unique}.example.com", [errors], actor)
         end
 
-      uids = Enum.map_join(devices, ",", &inspect(&1.uid))
-
-      # Targeted above every other profile, so which one is the default does not matter.
-      profile =
-        SNMPProfile
-        |> Ash.Changeset.for_create(
-          :create,
-          %{
-            name: "Synthetic interface selections #{unique}",
-            agent_ids: [agent_id],
-            priority: 1_000_000,
-            target_query: "in:devices uid:(#{uids})"
-          },
-          actor: actor
-        )
-        |> Ash.create!(actor: actor)
+      profile = interface_selection_profile(devices, agent_id, unique, actor)
 
       for device <- devices do
         assert {:ok, %{profile: %{id: id}}} =
@@ -2733,6 +2705,162 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
       assert kept?.()
       refute is_map_key(stored.(), new_host)
     end
+
+    test "packet counters added for octets never repeat a configured name or OID",
+         %{actor: actor, agent_id: agent_id, unique: unique} do
+      secret = create_snmp_secret("Packets #{unique}", "packet-community", actor)
+      low = ".1.3.6.1.2.1.2.2.1"
+      high = ".1.3.6.1.2.1.31.1.1.1"
+
+      catalog = fn wide ->
+        for {name, low_column, high_column} <- [
+              {"ifInOctets", 10, 6},
+              {"ifInUcastPkts", 11, 7},
+              {"ifOutOctets", 16, 10},
+              {"ifOutUcastPkts", 17, 11}
+            ] do
+          %{
+            "name" => name,
+            "oid" => "#{low}.#{low_column}",
+            "data_type" => "counter",
+            "supports_64bit" => name in wide,
+            "oid_64bit" => if(name in wide, do: "#{high}.#{high_column}", else: "")
+          }
+        end
+      end
+
+      discovered = [
+        {catalog.(["ifInOctets", "ifOutUcastPkts"]),
+         %{
+           "ifInOctets::ifindex:7" => "#{high}.6.7",
+           "ifInUcastPkts::ifindex:7" => "#{low}.11.7",
+           "ifOutOctets::ifindex:7" => "#{low}.16.7",
+           "ifOutUcastPkts::ifindex:7" => "#{high}.11.7"
+         }},
+        {catalog.(["ifInUcastPkts", "ifOutOctets"]),
+         %{
+           "ifInOctets::ifindex:7" => "#{low}.10.7",
+           "ifInUcastPkts::ifindex:7" => "#{high}.7.7",
+           "ifOutOctets::ifindex:7" => "#{high}.10.7",
+           "ifOutUcastPkts::ifindex:7" => "#{low}.17.7"
+         }}
+      ]
+
+      configured = [
+        {%{"ifInOctets::ifindex:7" => "#{low}.10.7", "ifOutOctets::ifindex:7" => "#{high}.10.7"},
+         %{
+           "ifInUcastPkts::ifindex:7" => "#{low}.11.7",
+           "ifOutUcastPkts::ifindex:7" => "#{high}.11.7"
+         }},
+        {%{"ifInOctets::ifindex:7" => "#{high}.6.7", "Uplink packets" => "#{high}.7.7"}, %{}},
+        {%{"ifOutOctets" => "#{low}.16.7", "ifOutUcastPkts" => "#{high}.11.9"}, %{}},
+        {%{
+           "ifInOctets::ifindex:7" => "#{low}.10.7",
+           "ifHCInOctets::ifindex:7" => "#{high}.6.7"
+         },
+         %{
+           "ifInUcastPkts::ifindex:7" => "#{low}.11.7",
+           "ifHCInUcastPkts::ifindex:7" => "#{high}.7.7"
+         }}
+      ]
+
+      ports =
+        for {{metrics, expected}, index} <- Enum.with_index(discovered, 5) do
+          host = ServiceRadar.TestSupport.unique_device_ip()
+          hostname = "host0#{index}-#{unique}.example.com"
+          {host, discovered_port(host, hostname, metrics, actor), expected}
+        end
+
+      devices = for {_host, device, _expected} <- ports, do: device
+      profile = interface_selection_profile(devices, agent_id, unique, actor)
+      own = %{credential_secret_id: secret.id}
+
+      selected =
+        for {host, device, expected} <- ports do
+          explicit_target(profile, "Discovered #{host}", host, own, actor)
+
+          {:ok, _} =
+            InterfaceSettings.upsert(
+              device.uid,
+              "ifindex:7",
+              %{metrics_enabled: true, metrics_selected: ["ifInOctets", "ifOutOctets"]},
+              actor: actor,
+              context: %{metric_source: :snmp}
+            )
+
+          {host, expected}
+        end
+
+      stored =
+        for {rows, added} <- configured do
+          host = ServiceRadar.TestSupport.unique_device_ip()
+          target = explicit_target(profile, "Configured #{host}", host, own, actor)
+
+          for {name, oid} <- rows do
+            SNMPOIDConfig
+            |> Ash.Changeset.for_create(
+              :create,
+              %{snmp_target_id: target.id, oid: oid, name: name, data_type: :counter, scale: 8.0},
+              actor: actor
+            )
+            |> Ash.create!(actor: actor)
+          end
+
+          {host, Map.merge(rows, added)}
+        end
+
+      assert {:ok, %{"targets" => targets}} =
+               SNMPCompiler.compile_profile(profile, actor, agent_id: agent_id)
+
+      by_host = Map.new(targets, &{&1["host"], &1["oids"]})
+
+      for {host, expected} <- selected ++ stored do
+        expected = Map.put(expected, "sysUpTime", ".1.3.6.1.2.1.1.3.0")
+        compiled = Enum.map(by_host[host], &{&1["name"], &1["oid"]})
+        assert Enum.sort(compiled) == Enum.sort(expected)
+      end
+
+      for {{rows, _added}, {host, _expected}} <- Enum.zip(configured, stored),
+          oid <- by_host[host],
+          is_map_key(rows, oid["name"]) do
+        assert oid["scale"] == 8.0
+      end
+    end
+  end
+
+  defp discovered_port(host, hostname, metrics, actor) do
+    device = explicit_device(host, hostname, actor)
+
+    Interface
+    |> Ash.Changeset.for_create(:create, %{
+      timestamp: DateTime.truncate(DateTime.utc_now(), :second),
+      device_id: device.uid,
+      interface_uid: "ifindex:7",
+      if_index: 7,
+      device_ip: host,
+      available_metrics: metrics
+    })
+    |> Ash.create!(actor: actor)
+
+    device
+  end
+
+  # Targeted above every other profile, so which one is the default does not matter.
+  defp interface_selection_profile(devices, agent_id, unique, actor) do
+    uids = Enum.map_join(devices, ",", &inspect(&1.uid))
+
+    SNMPProfile
+    |> Ash.Changeset.for_create(
+      :create,
+      %{
+        name: "Synthetic interface selections #{unique}",
+        agent_ids: [agent_id],
+        priority: 1_000_000,
+        target_query: "in:devices uid:(#{uids})"
+      },
+      actor: actor
+    )
+    |> Ash.create!(actor: actor)
   end
 
   defp explicit_device(host, hostname, actor) do

@@ -10,6 +10,7 @@
 - [x] 1.9 Reject ambiguous targets and lost catalogs, and keep tuned OIDs.
 - [x] 1.10 Move upgraded counters to their new OID, and sync from the checked interface.
 - [x] 1.11 Reject OIDs owned by custom counters, and keep existing target names.
+- [x] 1.12 Keep configured packet counters when the compiler derives missing ones.
 
 ## 2. UI
 - [x] 2.1 Use one selection helper for the interface page, device table and favorites.

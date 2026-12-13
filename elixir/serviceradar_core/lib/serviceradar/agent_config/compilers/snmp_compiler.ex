@@ -1298,17 +1298,18 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
   # Backfill packet counter OIDs at compile time so existing interface selections that
   # only persisted octet counters begin emitting packet metrics without manual edits.
   defp ensure_packet_counter_oids(oids) when is_list(oids) do
+    names = MapSet.new(oids, &Map.get(&1, "name"))
+    configured = MapSet.new(oids, &Map.get(&1, "oid"))
+
     additions =
       oids
+      |> sort_oids()
       |> Enum.map(&derive_packet_oid/1)
-      |> Enum.reject(&is_nil/1)
+      |> Enum.reject(&(is_nil(&1) or &1["name"] in names or &1["oid"] in configured))
+      |> Enum.uniq_by(& &1["name"])
 
     (oids ++ additions)
-    |> Enum.reduce(%{}, fn oid, acc ->
-      key = "#{Map.get(oid, "name")}::#{Map.get(oid, "oid")}"
-      Map.put_new(acc, key, oid)
-    end)
-    |> Map.values()
+    |> Enum.uniq_by(&{Map.get(&1, "name"), Map.get(&1, "oid")})
     |> sort_oids()
   end
 
