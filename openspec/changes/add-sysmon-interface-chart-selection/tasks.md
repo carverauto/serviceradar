@@ -50,6 +50,7 @@
 - [x] 2.22 Open the threshold form with values a browser submits unchanged, including a blank alert severity.
 - [x] 2.23 Show the threshold duration the evaluator waits for, so it can be set to zero.
 - [x] 2.24 Derive an alert bucket from a window stored as a string as from the same number.
+- [x] 2.25 Let the threshold form save every window, cooldown, renotify and fractional percentage the rules accept.
 
 ## 3. Verification
 - [x] 3.1 Add synthetic tests for both catalog transitions, groups, favorites, delayed saves and the column shape.

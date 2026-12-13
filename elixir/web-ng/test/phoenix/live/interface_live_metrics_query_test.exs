@@ -103,30 +103,36 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.MetricsQueryTest do
           %{plain | "comparison" => true},
           Map.merge(plain, %{"duration_seconds" => "120s", "event" => %{"severity" => [], "message" => true}})
         ] do
-      {:ok, socket} = Show.mount(%{}, %{}, %Phoenix.LiveView.Socket{})
-
-      socket =
-        Phoenix.Component.assign(socket,
-          loading: false,
-          device_uid: "node-a",
-          interface_uid: "ifindex:38",
-          current_scope: nil,
-          interface: %{"if_name" => "port38"},
-          settings: %{metrics_selected: ["ifInErrors"], metric_thresholds: %{"ifInErrors" => stored}}
-        )
-
-      {:noreply, socket} = Show.handle_event("open_metric_modal", %{"metric" => "ifInErrors"}, socket)
-
-      page =
-        socket.assigns
-        |> Map.put(:flash, %{})
-        |> Show.render()
-        |> Phoenix.LiveViewTest.rendered_to_string()
-        |> LazyHTML.from_fragment()
+      socket = open_threshold_form(stored)
+      page = rendered_page(socket)
 
       for {field, shown} <- socket.assigns.metric_form.params, field not in ~w(enabled alert_enabled threshold_type) do
         assert {stored, field, browser_value(page, field)} == {stored, field, to_string(shown)}
       end
+    end
+  end
+
+  test "a browser accepts the stored numbers the rules accept, also beside another edit" do
+    plain = %{"threshold_type" => "absolute", "comparison" => "gt", "value" => 500.5}
+    alert = &Map.put(plain, "alert", Map.put(&1, "enabled", true))
+
+    for {stored, rejected} <- [
+          {plain, []},
+          {%{plain | "threshold_type" => "percentage", "value" => 12.5}, []},
+          {%{plain | "threshold_type" => "percentage", "value" => "0.1"}, []},
+          {alert.(%{"window_seconds" => 30, "cooldown_seconds" => 0, "renotify_seconds" => 0}), []},
+          {alert.(%{"window_seconds" => "90", "cooldown_seconds" => "7", "renotify_seconds" => "61"}), []},
+          {alert.(%{"threshold" => 0, "window_seconds" => 0}), ["alert_threshold", "alert_window_seconds"]}
+        ] do
+      socket = open_threshold_form(stored)
+      assert {stored, rejected_fields(rendered_page(socket))} == {stored, rejected}
+
+      edited = Map.put(socket.assigns.metric_form.params, "event_message", "Synthetic")
+      {:noreply, socket} = Show.handle_event("update_threshold_form", %{"metric" => edited}, socket)
+      page = rendered_page(socket)
+
+      assert browser_value(page, "event_message") == "Synthetic"
+      assert {stored, rejected_fields(page)} == {stored, rejected}
     end
   end
 
@@ -146,6 +152,53 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.MetricsQueryTest do
         Show.handle_event("open_metric_modal", %{"metric" => "ifInErrors"}, %Phoenix.LiveView.Socket{assigns: assigns})
 
       assert {stored, socket.assigns.metric_form[:duration_seconds].value} == {stored, seconds}
+    end
+  end
+
+  defp open_threshold_form(stored) do
+    {:ok, socket} = Show.mount(%{}, %{}, %Phoenix.LiveView.Socket{})
+
+    socket =
+      Phoenix.Component.assign(socket,
+        loading: false,
+        device_uid: "node-a",
+        interface_uid: "ifindex:38",
+        current_scope: nil,
+        interface: %{"if_name" => "port38", "speed_bps" => 8_000},
+        settings: %{metrics_selected: ["ifInOctets"], metric_thresholds: %{"ifInOctets" => stored}}
+      )
+
+    {:noreply, socket} = Show.handle_event("open_metric_modal", %{"metric" => "ifInOctets"}, socket)
+    socket
+  end
+
+  defp rendered_page(socket) do
+    socket.assigns
+    |> Map.put(:flash, %{})
+    |> Show.render()
+    |> Phoenix.LiveViewTest.rendered_to_string()
+    |> LazyHTML.from_fragment()
+  end
+
+  defp rejected_fields(page) do
+    for control <- LazyHTML.query(page, "#metric-settings-form input[type='number']"),
+        [name] = LazyHTML.attribute(control, "name"),
+        [_, field] = Regex.run(~r/\[(.+)\]/, name),
+        {value, ""} <- [Float.parse(browser_value(page, field))],
+        [min, max, step] = Enum.map(~w(min max step), &number_attribute(control, &1)),
+        value < (min || value) or value > (max || value) or off_step?(value - (min || value), step) do
+      field
+    end
+  end
+
+  defp off_step?(_distance, "any"), do: false
+  defp off_step?(distance, step), do: :math.fmod(distance, step || 1) != 0
+
+  defp number_attribute(control, name) do
+    case LazyHTML.attribute(control, name) do
+      [] -> nil
+      ["any"] -> "any"
+      [value] -> value |> Float.parse() |> elem(0)
     end
   end
 

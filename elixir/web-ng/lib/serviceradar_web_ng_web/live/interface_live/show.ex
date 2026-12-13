@@ -1513,7 +1513,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
                     placeholder={threshold_placeholder(@unit)}
                     min={if @form[:threshold_type].value == "percentage", do: "0", else: nil}
                     max={if @form[:threshold_type].value == "percentage", do: "100", else: nil}
-                    step={if @form[:threshold_type].value == "percentage", do: "1", else: "any"}
+                    step="any"
                     class={ui_field_class(size: "sm", class: "w-full sr-ui-join-item")}
                   />
                   <span class="inline-flex min-h-9 items-center rounded-r-sr-control border border-l-0 border-sr-line bg-sr-subtle px-3 text-sm text-sr-muted">
@@ -1618,7 +1618,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
                   type="number"
                   name="metric[alert_window_seconds]"
                   value={@form[:alert_window_seconds].value}
-                  min="60"
+                  min="1"
                   class={ui_field_class(size: "sm", class: "w-full")}
                 />
               </div>
@@ -1630,7 +1630,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
                   type="number"
                   name="metric[alert_cooldown_seconds]"
                   value={@form[:alert_cooldown_seconds].value}
-                  min="60"
+                  min="0"
                   class={ui_field_class(size: "sm", class: "w-full")}
                 />
               </div>
@@ -1645,7 +1645,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
                   type="number"
                   name="metric[alert_renotify_seconds]"
                   value={@form[:alert_renotify_seconds].value}
-                  min="300"
+                  min="0"
                   class={ui_field_class(size: "sm", class: "w-full")}
                 />
               </div>
