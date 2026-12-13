@@ -1242,14 +1242,18 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
       end
 
       on = %{metrics_enabled: true, metrics_selected: ["ifInErrors"]}
-      assert {:error, _} = InterfaceSettings.upsert(id, uid, Map.merge(on, limit.(0)), scope: scope)
+
+      for window <- [0, "0", "-90", "90s", ""] do
+        assert {:error, _} = InterfaceSettings.upsert(id, uid, Map.merge(on, limit.(window)), scope: scope)
+      end
+
       assert {:ok, nil} = InterfaceSettings.get_by_interface(id, uid, scope: scope, not_found_error?: false)
       assert rule.() == []
 
-      for window <- [90, 300, 61] do
+      for {window, seconds} <- [{"90", 90}, {300, 300}, {90, 90}, {"+120", 120}, {61, 61}] do
         assert {:ok, _} = InterfaceSettings.upsert(id, uid, Map.merge(on, limit.(window)), scope: scope)
-        assert [[true, ^window, bucket]] = rule.()
-        assert bucket in 1..60 and rem(window, bucket) == 0
+        assert [[true, ^seconds, bucket]] = rule.()
+        assert bucket in 1..60 and rem(seconds, bucket) == 0
       end
 
       assert {:error, _} = InterfaceSettings.upsert(id, uid, limit.(0), scope: scope)

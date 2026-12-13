@@ -107,8 +107,12 @@ defmodule ServiceRadar.Inventory.MetricRuleSync do
     end
   end
 
-  defp default_bucket(window) when is_integer(window) and window > 0, do: Integer.gcd(window, 60)
-  defp default_bucket(_window), do: 60
+  defp default_bucket(window) do
+    case Ash.Type.cast_input(Ash.Type.Integer, window, []) do
+      {:ok, seconds} when is_integer(seconds) and seconds > 0 -> Integer.gcd(seconds, 60)
+      _ -> 60
+    end
+  end
 
   defp upsert_rule(resource, name, attrs, actor) do
     case load_rule(resource, name, actor) do
