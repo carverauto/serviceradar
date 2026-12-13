@@ -1,5 +1,5 @@
 defmodule ServiceRadarWebNG.Topology.WorldFlow do
-  @moduledoc "Bounded interface attribution and honest coverage for rendered topology bundles."
+  @moduledoc "Attributes measured interface rates to topology tile bundles and individual detail page links."
 
   @packet_families ["unicast_packets", "multicast_packets", "broadcast_packets"]
   @max_request_bytes 1_048_576
@@ -53,6 +53,29 @@ defmodule ServiceRadarWebNG.Topology.WorldFlow do
       query: Map.take(request, [:since, :until, :fresh_after, :window_seconds, :freshness_seconds, :timeout_ms])
     }
   end
+
+  @doc "Projects detail rows with the Unix millisecond at which each observed rate leaves the freshness window."
+  def scene_rates(%{edges: edges, query: %{freshness_seconds: seconds}}) do
+    measurements =
+      Enum.map(edges, fn %{forward: forward, reverse: reverse} ->
+        [
+          {forward.observed_packets_per_second, forward.packet_interval},
+          {reverse.observed_packets_per_second, reverse.packet_interval},
+          {forward.observed_octets_per_second, forward.octet_interval},
+          {reverse.observed_octets_per_second, reverse.octet_interval}
+        ]
+      end)
+
+    %{
+      rates: Enum.map(measurements, fn row -> Enum.map(row, &elem(&1, 0)) end),
+      fresh_until: Enum.map(measurements, fn row -> Enum.map(row, &fresh_until(&1, seconds)) end)
+    }
+  end
+
+  defp fresh_until({nil, _interval}, _seconds), do: nil
+
+  defp fresh_until({_rate, %{earliest_observed_at: at}}, seconds),
+    do: at |> DateTime.shift(second: seconds) |> DateTime.to_unix(:millisecond)
 
   defp edge_summary(edge, relations, rates, request) do
     values = Enum.map(relations, &relation_rates(&1, rates, request))

@@ -99,7 +99,7 @@ export const godViewRenderingTooltipMethods = {
       return {
         html: [
           `<div class="font-semibold">${this.escapeHtml(connection)}</div>`,
-          showTraffic && `<div>${this.escapeHtml(this.formatPps(object.flowPps || 0))}</div>`,
+          showTraffic && object.flowPps !== null && `<div>${this.escapeHtml(this.formatPps(object.flowPps || 0))}</div>`,
           `<div>${this.escapeHtml(this.formatCapacity(object.capacityBps || 0))}</div>`,
           interfaces ? `<div>Interfaces: ${this.escapeHtml(interfaces)}</div>` : "",
           showTraffic && details.telemetry_source ? `<div>Telemetry: ${this.escapeHtml(details.telemetry_source)}</div>` : "",

@@ -62,6 +62,7 @@ export const godViewLifecycleStreamDecodeMethods = {
     const edgeProtocol = columns.edgeStrings("edge_protocol")
     const edgeEvidenceClass = columns.edgeStrings("edge_evidence_class")
 
+    const bounded = columns.table.schema.metadata.get("payload_kind") === "detail"
     const edges = new Array(edgeCount)
     const hasStaleColumn = columns.table.schema.fields.some(field => field.name === "edge_detail_stale")
     for (let i = 0; i < edgeCount; i += 1) {
@@ -90,6 +91,7 @@ export const godViewLifecycleStreamDecodeMethods = {
       const targetId = String(nodes[edge.target]?.id ?? "").trim()
       edge.id = canonicalSemanticRelationId(edge, sourceId, targetId)
       edge.stale = hasStaleColumn ? details.stale === true : false
+      if (bounded) edge.sceneRow = i
       edges[i] = edge
     }
 
@@ -99,7 +101,8 @@ export const godViewLifecycleStreamDecodeMethods = {
       edgeSourceIndex: columns.edgeSource,
       edgeTargetIndex: columns.edgeTarget,
     }
-    if (columns.table.schema.metadata.get("payload_kind") === "detail") {
+    if (bounded) {
+      graph.sceneEdgeCount = edgeCount
       if (nodeCount > 128 || edgeCount > 256 || bytes.byteLength > 262144) throw new Error("Topology detail exceeds budget")
       graph._topologyBoundedPage = true
       const tree = columns.table.schema.metadata.get("layout_tree_edges")

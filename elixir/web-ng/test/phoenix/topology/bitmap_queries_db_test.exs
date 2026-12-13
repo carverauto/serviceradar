@@ -30,6 +30,8 @@ defmodule ServiceRadarWebNG.Topology.BitmapQueriesDBTest do
   alias ServiceRadarWebNG.Topology.TileKey
   alias ServiceRadarWebNG.Topology.TileWatchTasks
   alias ServiceRadarWebNG.Topology.WorldCache
+  alias ServiceRadarWebNG.Topology.WorldDetailGuards
+  alias ServiceRadarWebNG.Topology.WorldDetailTasks
   alias ServiceRadarWebNG.Topology.WorldHealth
   alias ServiceRadarWebNG.Topology.WorldOverlay
   alias ServiceRadarWebNG.Topology.WorldTile
@@ -313,6 +315,63 @@ defmodule ServiceRadarWebNG.Topology.BitmapQueriesDBTest do
     Application.put_env(:serviceradar_web_ng, :god_view_enabled, false)
     assert {:error, :bitmap_disabled} = BitmapIndex.snapshot()
     assert {:ok, %{ready: false, cardinality: 0}} = Native.bitmap_index_status(snapshot.device)
+  end
+
+  test "detail traffic requires the exact page and current authority even on a cache hit" do
+    first = create("sr:invented-oak", %{is_available: true})
+    second = create("sr:invented-ash", %{is_available: true})
+
+    user =
+      User
+      |> Ash.Changeset.for_create(:create, %{email: "forest-view@example.com", role: :viewer}, actor: @actor)
+      |> Ash.create!()
+
+    scope = Scope.for_user(user)
+    tasks = start_supervised!({Task.Supervisor, max_children: 4})
+
+    for name <- [WorldDetailGuards, WorldDetailTasks] do
+      start_supervised!(Supervisor.child_spec({Task.Supervisor, name: name, max_children: 4}, id: name))
+    end
+
+    start_supervised!({WorldCache, task_supervisor: tasks, pubsub: ServiceRadar.PubSub})
+
+    install_world([first, second], <<92::128>>, [
+      %{relation_id: "invented-branch", source_id: first.uid, target_id: second.uid, evidence_class: "direct-physical"}
+    ])
+
+    start_supervised!(
+      {WorldOverlay,
+       name: WorldOverlay, cache: WorldCache, health: nil, task_supervisor: tasks, pubsub: ServiceRadar.PubSub}
+    )
+
+    params = %{"kind" => "neighborhood", "id" => first.uid, "generation" => "1", "layout_version" => @version}
+    scene = TopologyTileController.scene(binary_conn(scope), params)
+    assert scene.status == 200
+    assert <<"ARROW1", _::binary>> = scene.resp_body
+    [revision] = Plug.Conn.get_resp_header(scene, "x-sr-topology-traffic-revision")
+    [level] = Plug.Conn.get_resp_header(scene, "x-sr-topology-level-id")
+    traffic = Map.put(params, "traffic_revision", revision)
+    before = System.system_time(:millisecond)
+    response = TopologyTileController.scene(binary_conn(scope), traffic)
+    assert response.status == 200
+    [served_at] = Plug.Conn.get_resp_header(response, "x-sr-topology-server-time")
+    assert String.to_integer(served_at) in before..System.system_time(:millisecond)
+
+    assert %{"level_id" => ^level, "generation" => 1, "revision" => ^revision, "rates" => [[nil, nil, nil, nil]]} =
+             Jason.decode!(response.resp_body)
+
+    [etag] = Plug.Conn.get_resp_header(response, "etag")
+    refute [etag] == Plug.Conn.get_resp_header(scene, "etag")
+    cached = scope |> binary_conn() |> Plug.Conn.put_req_header("if-none-match", etag)
+    not_modified = TopologyTileController.scene(cached, traffic)
+    assert not_modified.status == 304
+    [revalidated_at] = Plug.Conn.get_resp_header(not_modified, "x-sr-topology-server-time")
+    assert String.to_integer(revalidated_at) >= String.to_integer(served_at)
+    assert TopologyTileController.scene(cached, %{traffic | "id" => second.uid}).status == 409
+    assert TopologyTileController.scene(cached, %{traffic | "generation" => "2"}).status == 409
+    assert TopologyTileController.scene(cached, Map.put(traffic, "query", "{}")).status == 422
+    {1, _} = Repo.update_all(from(u in User, where: u.id == ^user.id), set: [status: :inactive])
+    assert TopologyTileController.scene(cached, traffic).status == 403
   end
 
   test "real channel projects admitted Arrow rows and binary HTTP preserves authority before cached delivery", %{

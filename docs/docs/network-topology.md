@@ -420,12 +420,14 @@ for request and error details.
 
 ### Link traffic
 
-World-tile traffic uses the shared telemetry reader: StarRocks while enabled,
-CNPG otherwise. It does not read the frozen CNPG history when warehouse writes
-are enabled. Fresh interface rates can animate an existing physical uplink or
+World tiles and bounded detail pages share one interface rate reader. It
+uses StarRocks when enabled and CNPG otherwise. When warehouse writes are
+enabled, Atlas skips frozen CNPG history.
+
+Fresh interface rates can animate an existing physical uplink or
 an inventory-verified dedicated attachment, guest port, WireGuard peer, or WAN
 egress. Interfaces must be exclusive across the published world, including
-claims from links outside the current tile. A wired attachment uses the host
+claims from links outside the current tile or page. A wired attachment uses the host
 NIC, a running single-NIC Proxmox guest uses its host-side TAP or veth, and a
 WAN egress uses the router port. Receives on the host-side guest port represent
 traffic sent by the guest. WireGuard needs matching, exclusive interfaces at
@@ -449,8 +451,20 @@ the reported rates and totals unchanged.
 A fully selected bundle can animate its measured contribution even when some
 selected bindings have no telemetry. Complete totals remain unknown and observed
 coverage is reported separately. Bundles with unselected membership do not
-animate; rates are never extrapolated across telemetry pages. Bounded detail
-scenes currently have no live traffic overlay.
+animate; rates are never extrapolated across telemetry pages.
+
+With **Traffic** on, unfiltered neighborhoods and member pages refresh each
+link's directional rates separately from the layout. Atlas matches measurements
+to the links on the open page and never divides a map bundle's traffic among
+its members. Switching pages cancels the previous refresh. A failed refresh
+clears the overlay without moving the camera or changing the links. Older
+snapshots without overlay support still open.
+
+On detail pages, packet and byte rates expire independently in each direction.
+Only fresh, positive measurements animate. When only byte counters are
+available, the link can animate and its tooltip omits the packet rate.
+A measured zero appears as
+`0 pps` and a positive rate below one packet per second appears as `<1 pps`.
 
 ### Canonical graph telemetry refresh
 

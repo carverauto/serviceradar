@@ -104,6 +104,7 @@ struct WireDetailRelation {
     role: Option<String>,
     stale: bool,
     last_seen: Option<String>,
+    traffic: WireSelectedRelation,
 }
 
 fn detail_relations(
@@ -113,8 +114,25 @@ fn detail_relations(
     relations
         .into_iter()
         .map(|edge| {
-            let row = relation_row(world, &edge.id)?;
+            let (index, row) = relation_row(world, &edge.id)?;
+            // The detail page may omit other users of either interface. Attribute
+            // traffic using the full world's degrees, just as tile overlays do.
+            let degrees = *world
+                .0
+                .interface_degrees
+                .get(index)
+                .ok_or(Error::StaleDetailRevision)?;
+            let selected = serviceradar_topology_atlas::SelectedRelation {
+                relation_index: index.try_into().map_err(|_| Error::InvalidBudget)?,
+                relation_id: edge.id.clone(),
+                rendered_edge_id: edge.id.clone(),
+                source_glyph: edge.source,
+                target_glyph: edge.target,
+                reversed: false,
+                bundle_members: 1,
+            };
             Ok(WireDetailRelation {
+                traffic: WireSelectedRelation::new(row, degrees, selected),
                 topology_class: row.topology_class().as_str().to_owned(),
                 id: edge.id,
                 source: edge.source,
@@ -163,14 +181,14 @@ struct WireRelationDetail {
     nodes: Vec<PositionRow>,
 }
 
-fn relation_row<'a>(world: &'a WorldResource, id: &str) -> Result<&'a RelationRow, Error> {
+fn relation_row<'a>(world: &'a WorldResource, id: &str) -> Result<(usize, &'a RelationRow), Error> {
     // Both cold-load and reconciliation collect a BTreeMap into this immutable
     // slice, preserving canonical relation-ID order.
     world
         .0
         .relations
         .binary_search_by(|row| row.relation_id.as_str().cmp(id))
-        .map(|index| &world.0.relations[index])
+        .map(|index| (index, &world.0.relations[index]))
         .map_err(|_| Error::DetailNotFound)
 }
 
@@ -178,7 +196,7 @@ fn relation_row<'a>(world: &'a WorldResource, id: &str) -> Result<&'a RelationRo
 fn relation(env: Env<'_>, world: ResourceArc<WorldResource>, id: String) -> Term<'_> {
     crate::admission::call(env, &crate::admission::BOUNDED_READ, || {
         read_call(env, || {
-            let row = relation_row(&world, &id)?;
+            let (_, row) = relation_row(&world, &id)?;
             let mut nodes = Vec::with_capacity(2);
             for endpoint in [&row.source_id, &row.target_id] {
                 let position = world.0.search(endpoint).ok_or(Error::StaleDetailRevision)?;

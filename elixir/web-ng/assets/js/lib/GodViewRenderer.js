@@ -59,6 +59,15 @@ export default class GodViewRenderer {
     }
   }
 
+  setSceneTraffic(rates) {
+    const {state, rendering} = this.context
+    if (this.destroyed || !state.lastGraph?._topologyBoundedPage) return
+    const next = rates?.length === state.lastGraph.sceneEdgeCount ? rates : null
+    if (JSON.stringify(state.sceneTraffic ?? null) === JSON.stringify(next)) return
+    state.sceneTraffic = next
+    rendering.renderGraph(state.lastGraph)
+  }
+
   update() {
     if (typeof this.context.state.updated === "function") this.context.state.updated()
   }
