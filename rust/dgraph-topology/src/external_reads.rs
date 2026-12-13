@@ -29,9 +29,9 @@ use crate::external_rows::{
     dedup_raw_nodes, insert_node, record_edge, record_simple_edge, shortest_path_trace,
 };
 use crate::types::{
-    BlastRadiusResult, DEFAULT_EGRESS_TARGETS_LIMIT, EgressDeviceRef, EgressTopologyResult,
-    ExternalEdgeRef, ExternalEgressTargetsResult, MAX_EGRESS_TARGETS_LIMIT, MultiHopTraceResult,
-    clamp_max_hops, clamp_query_limit,
+    BlastRadiusResult, DEFAULT_EGRESS_TARGETS_LIMIT, EgressClaim, EgressDeviceRef,
+    EgressTopologyResult, ExternalEdgeRef, ExternalEgressTargetsResult, MAX_EGRESS_TARGETS_LIMIT,
+    MultiHopTraceResult, clamp_max_hops, clamp_query_limit,
 };
 
 const NODE_FIELDS: &str = "uid dgraph.type device.id device.hostname device.ip hop.ip \
@@ -157,6 +157,7 @@ impl TopologyClient {
         let mut ext_nodes: BTreeMap<String, RawNode> = BTreeMap::new();
         let mut seen_edges: BTreeSet<String> = BTreeSet::new();
         let mut edges: Vec<ExternalEdgeRef> = Vec::new();
+        let mut claims: BTreeSet<EgressClaim> = BTreeSet::new();
         let mut truncated = seed_block.direct.len() >= cap
             || seed_block.border_direct.len() >= cap
             || seed_block.dev_prefixes.len() >= cap;
@@ -169,10 +170,11 @@ impl TopologyClient {
             let (Some(src), Some(dst)) = (edge.src.first(), edge.dst.first()) else {
                 continue;
             };
-            if src.stale || dst.stale || !src.is_internal_device() {
+            if src.stale || !src.is_internal_device() {
                 continue;
             }
-            if !matches!(dst.kind(), "ASN" | "Prefix") {
+            claims.extend(edge.egress_claim());
+            if dst.stale || !matches!(dst.kind(), "ASN" | "Prefix") {
                 continue;
             }
             let src_id = src.canonical_id();
@@ -332,6 +334,7 @@ impl TopologyClient {
         Ok(EgressTopologyResult {
             max_hops: hops,
             truncated,
+            claims,
             egress_devices: egress_devs.into_values().collect(),
             external_nodes,
             edges,

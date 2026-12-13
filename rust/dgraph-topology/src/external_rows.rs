@@ -21,7 +21,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use serde::Deserialize;
 
-use crate::types::{ExternalEdgeRef, ExternalNodeRef};
+use crate::types::{EgressClaim, ExternalEdgeRef, ExternalNodeRef};
 
 pub(crate) struct Subgraph {
     pub(crate) nodes: BTreeMap<String, RawNode>,
@@ -355,6 +355,21 @@ pub(crate) struct RawEdge {
     pub(crate) src: Vec<RawNode>,
     #[serde(default, rename = "topo.dst")]
     pub(crate) dst: Vec<RawNode>,
+}
+
+impl RawEdge {
+    /// The port a current device holds for this egress, drawable or not.
+    pub(crate) fn egress_claim(&self) -> Option<EgressClaim> {
+        let (src, dst) = (self.src.first()?, self.dst.first()?);
+        (self.kind == "EGRESSES_TO" && !src.stale && src.is_internal_device()).then(|| {
+            EgressClaim {
+                src_id: src.canonical_id(),
+                dst_id: dst.canonical_id(),
+                if_name: self.if_name.clone(),
+                if_index: self.if_index,
+            }
+        })
+    }
 }
 
 #[derive(Debug, Deserialize, Default)]

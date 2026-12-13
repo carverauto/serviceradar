@@ -994,6 +994,7 @@ impl TopologyClient {
     ///
     /// The view is the current canonical backbone plus `ATTACHED_TO`,
     /// `INFERRED_TO`, and `HOSTED_ON` edges, including last-known stale rows.
+    /// Every current device egress adds its port claim, not an edge.
     /// Observations and other kinds stay out. Traversal consumers keep
     /// [`Self::query_canonical_graph`], which remains current backbone only.
     ///

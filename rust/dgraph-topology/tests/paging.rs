@@ -21,6 +21,7 @@ const SNAPSHOT: u64 = 73;
 enum Block {
     Nodes,
     Edges,
+    Egress,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -54,6 +55,8 @@ type MutationBatch = (String, Vec<RecordedMutation>);
 struct Fixture {
     nodes: Vec<Value>,
     edges: Vec<Value>,
+    /// Stored `EGRESSES_TO` edges, current and stale.
+    egress: Vec<Value>,
     fault: Option<Fault>,
     calls: Vec<PageCall>,
     queries: Vec<String>,
@@ -182,6 +185,8 @@ impl Fixture {
             Block::Nodes
         } else if query.contains("type(TopologyEdge)") {
             Block::Edges
+        } else if query.contains(r#"(func:eq(topo.kind,"EGRESSES_TO")"#) {
+            Block::Egress
         } else {
             return self.violation("unexpected source query type");
         };
@@ -202,10 +207,14 @@ impl Fixture {
         let source = match block {
             Block::Nodes => &self.nodes,
             Block::Edges => &self.edges,
+            Block::Egress => &self.egress,
         };
+        let current_only =
+            block == Block::Egress && query.contains("@filter(NOTeq(topo.stale,true))");
         let mut rows: Vec<Value> = source
             .iter()
             .filter(|row| uid(row["uid"].as_str().expect("fixture UID")) > after)
+            .filter(|row| !current_only || row["topo.stale"] != json!(true))
             .take(first)
             .cloned()
             .collect();
@@ -228,7 +237,7 @@ impl Fixture {
             }
         }
 
-        let active_fault = self.fault.filter(|_| block == Block::Edges && after > 0);
+        let active_fault = self.fault.filter(|_| block != Block::Nodes && after > 0);
         let mut context = Some(api::TxnContext {
             start_ts: SNAPSHOT,
             ..Default::default()
@@ -2009,4 +2018,200 @@ fn unsupported<T>() -> Result<Response<T>, Status> {
     Err(Status::unimplemented(
         "not a canonical read protocol operation",
     ))
+}
+
+#[tokio::test]
+async fn bulk_writes_keep_every_indexed_learned_port_readable() {
+    use dgraph_topology::{EdgeKind, EdgeWrite};
+
+    let seen = "2030-01-02T00:00:00Z";
+    for (kind, name) in [EdgeKind::AttachedTo, EdgeKind::InferredTo]
+        .into_iter()
+        .flat_map(|kind| ["", "lan1"].map(|name| (kind, name)))
+    {
+        let reports = [31, 32].map(|index| {
+            EdgeWrite::mapper_evidence(
+                "sr:ochre.example.test",
+                "sr:jade.example.test",
+                kind,
+                "SNMP-L2",
+                "inferred-segment",
+            )
+            .with_interfaces(name, index, "02:00:00:00:85:45", 0)
+            .with_last_seen(seen)
+        });
+        let one = json!([{"uid": "0x1"}]);
+        let writer = RunningServer::start(Fixture {
+            allow_multi_mutation: true,
+            mutation_response: json!({"src0": one, "dst0": one, "src1": one, "dst1": one}),
+            ..Default::default()
+        })
+        .await;
+        let [first, second] = &reports;
+        for batch in [
+            [first.clone(), second.clone(), first.clone()],
+            [second.clone(), first.clone(), second.clone()],
+        ] {
+            let skipped = writer.client.upsert_edges(&batch).await.expect("upsert");
+            assert!(skipped.is_empty());
+        }
+        let mut stored = std::collections::BTreeMap::new();
+        for (_, batch) in &writer
+            .fixture
+            .lock()
+            .expect("fixture lock")
+            .mutation_batches
+        {
+            assert_eq!(batch.len(), 2);
+            for (_, node, _) in batch {
+                let mut row = node.clone();
+                row["topo.src"] = json!([{"device.id": "sr:ochre.example.test"}]);
+                row["topo.dst"] = json!([{"device.id": "sr:jade.example.test"}]);
+                stored.insert(row["topo.link_key"].to_string(), row);
+            }
+        }
+        let edges = stored
+            .into_values()
+            .enumerate()
+            .map(|(i, mut row)| {
+                row["uid"] = json!(format!("{:#x}", i + 1));
+                row
+            })
+            .collect();
+        let reader = RunningServer::start(Fixture {
+            edges,
+            ..Default::default()
+        })
+        .await;
+        let view = reader
+            .client
+            .query_topology_view("2030-01-01T00:00:00Z")
+            .await
+            .expect("view");
+        let ports: Vec<_> = view
+            .edges()
+            .iter()
+            .map(|edge| {
+                (
+                    edge.kind().to_owned(),
+                    edge.edge().local_if_index_ab(),
+                    edge.edge().local_if_name_ab().to_owned(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            ports,
+            [
+                (kind.as_str().to_owned(), 31, name.to_owned()),
+                (kind.as_str().to_owned(), 32, name.to_owned()),
+            ]
+        );
+    }
+}
+
+#[tokio::test]
+async fn topology_view_reads_every_current_egress_claim_or_fails() {
+    let port = |index: usize| {
+        json!({
+            "uid": format!("{:#x}", 4096 + index),
+            "topo.kind": "EGRESSES_TO",
+            "topo.if_name_ab": format!("wan{index}"),
+            "topo.if_index_ab": index,
+            "topo.src": [{"uid": "0x1", "device.id": "sr:edge-1.example.test"}],
+            "topo.dst": [{"uid": "0x2", "ext.id": "asn:64501", "ext.kind": "ASN"}]
+        })
+    };
+    let with = |index: usize, key: &str, value: Value| {
+        let mut row = port(index);
+        row[key] = value;
+        row
+    };
+    let mut egress: Vec<_> = (1..=600).map(port).collect();
+    let mut repeated = port(600);
+    repeated["uid"] = json!(format!("{:#x}", 4096 + 601));
+    egress.extend([
+        repeated,
+        with(602, "topo.stale", json!(true)),
+        with(
+            603,
+            "topo.src",
+            json!([{"uid": "0x1", "device.id": "sr:edge-1.example.test", "ext.stale": true}]),
+        ),
+        with(
+            604,
+            "topo.src",
+            json!([{"uid": "0x2", "ext.id": "asn:64501"}]),
+        ),
+        with(
+            605,
+            "topo.dst",
+            json!([{"uid": "0x3", "prefix.cidr": "198.51.100.0/24", "ext.stale": true}]),
+        ),
+        with(606, "topo.dst", json!([{"uid": "0x4"}])),
+    ]);
+    let fixture = |fault| Fixture {
+        nodes: vec![device(1)],
+        edges: vec![json!({
+            "uid": "0x10",
+            "topo.kind": "CANONICAL_TOPOLOGY",
+            "topo.link_key": "invented-cable",
+            "topo.src": [{"device.id": "sr:edge-1.example.test"}],
+            "topo.dst": [{"device.id": "sr:core-1.example.test"}]
+        })],
+        egress: egress.clone(),
+        fault,
+        ..Default::default()
+    };
+
+    let server = RunningServer::start(fixture(None)).await;
+    let view = server
+        .client
+        .query_topology_view("2030-01-01T00:00:00Z")
+        .await
+        .expect("complete view");
+    let expected: BTreeSet<_> = (1..=600)
+        .map(|index| (index, "asn:64501"))
+        .chain([(605, "198.51.100.0/24"), (606, "0x4")])
+        .collect();
+    assert_eq!(view.egress_claims().len(), expected.len());
+    assert_eq!(
+        view.egress_claims()
+            .iter()
+            .map(|claim| {
+                let index = claim.if_index.expect("claimed index");
+                assert_eq!(claim.src_id, "sr:edge-1.example.test");
+                assert_eq!(claim.if_name, Some(format!("wan{index}")));
+                (index, claim.dst_id.as_str())
+            })
+            .collect::<BTreeSet<_>>(),
+        expected
+    );
+    assert_eq!(view.nodes().len(), 1);
+    assert_eq!(view.edges().len(), 1);
+    {
+        let fixture = server.fixture.lock().expect("fixture lock");
+        fixture.assert_protocol();
+        let pages = fixture
+            .calls
+            .iter()
+            .filter(|call| call.block == Block::Egress);
+        assert_eq!(pages.count(), 3);
+    }
+
+    for fault in [
+        Fault::MissingBlock,
+        Fault::ChangedTimestamp,
+        Fault::ServerFailure,
+    ] {
+        let server = RunningServer::start(fixture(Some(fault))).await;
+        let result = server
+            .client
+            .query_topology_view("2030-01-01T00:00:00Z")
+            .await;
+        assert!(result.is_err(), "{fault:?}");
+        let fixture = server.fixture.lock().expect("fixture lock");
+        assert_eq!(fixture.faults_delivered, 1, "{fault:?}");
+        let last = fixture.calls.last().expect("a faulted page");
+        assert_eq!(last.block, Block::Egress, "{fault:?}");
+    }
 }

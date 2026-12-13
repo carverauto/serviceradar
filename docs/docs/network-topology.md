@@ -67,8 +67,12 @@ including external upstream autonomous systems when present.
 
 The tiled world reads Dgraph's admitted topology view, including fresh and
 last-known stale attachment, hosted and inferred evidence alongside the canonical
-backbone. Unnamed devices show a usable inventory IP or normalized MAC address
-before falling back to their inventory ID. The separate canonical traversal API
+backbone. Atlas prefers a human-readable name, then a human-readable hostname.
+Otherwise, it ranks the primary IP and any IP literals in the name or hostname
+using inventory address preference. A usable IPv4 ranks first, followed by
+global IPv6, unique-local IPv6, and link-local addresses. The primary IP wins
+ties. Without a usable address, Atlas falls back to the normalized MAC and
+then the inventory ID. The separate canonical traversal API
 remains backbone-only. Overview routes follow the preferred physical-first forest.
 When a switch learns both a hypervisor and its guest through the same uplink,
 Atlas prefers the host uplink over the guest observation when freshness and
@@ -412,15 +416,23 @@ for request and error details.
 
 World-tile traffic uses the shared telemetry reader: StarRocks while enabled,
 CNPG otherwise. It does not read the frozen CNPG history when warehouse writes
-are enabled. Only fresh, unambiguous physical interface measurements can drive
-packets. Attachment, inferred and hosted evidence does not supply world-tile
-traffic. Inferred and stale relations contribute no measured traffic or packet
-animation in either overview or detail.
+are enabled. Fresh interface rates can animate an existing physical uplink or
+an inventory-verified dedicated attachment, guest port, WireGuard peer, or WAN
+egress. Interfaces must be exclusive across the published world, including
+claims from links outside the current tile. A wired attachment uses the host
+NIC, a running single-NIC Proxmox guest uses its host-side TAP or veth, and a
+WAN egress uses the router port. Receives on the host-side guest port represent
+traffic sent by the guest. WireGuard needs matching, exclusive interfaces at
+both ends and remains a logical link.
+
+Current SNMP-L2 forwarding observations can corroborate the ports of an
+existing unindexed switch cable. Shared ports, unresolved bindings, and stale
+or inferred links contribute no measured traffic. Counter samples cannot
+create links.
 
 Eligible existing link bindings can use measured counters from
 [Sysmon network collection](./sysmon-profiles.md#network-interface-filtering),
 including host-side guest-port counters, through the same shared reader.
-Counter samples alone do not establish guest adjacency.
 
 When both directions have measured traffic and only one has a packet rate,
 Atlas animates both directions. It weights the two streams by their bit rates

@@ -17,7 +17,7 @@
 //! Typed external Horizon topology entities, collapsed edges, and bounded
 //! multi-hop query results.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -401,10 +401,24 @@ pub struct EgressDeviceRef {
     pub port_speed_mbps: Option<i64>,
 }
 
+/// One current `EGRESSES_TO` edge's hold on a device interface, whether or not
+/// its target is returned as a node.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct EgressClaim {
+    pub src_id: String,
+    pub dst_id: String,
+    pub if_name: Option<String>,
+    pub if_index: Option<i64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EgressTopologyResult {
     pub max_hops: usize,
     pub truncated: bool,
+    /// Complete unless `truncated`; [`super::TopologyView`] always has the
+    /// complete set. Read in process; not part of the JSON shape.
+    #[serde(skip)]
+    pub claims: BTreeSet<EgressClaim>,
     pub egress_devices: Vec<EgressDeviceRef>,
     pub external_nodes: Vec<ExternalNodeRef>,
     pub edges: Vec<ExternalEdgeRef>,
