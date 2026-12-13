@@ -199,8 +199,8 @@ defmodule ServiceRadarWebNG.Topology.WorldTileTest do
     assert :ok = WorldCache.install(world, manifest, prepared(world, manifest), cache)
     tasks = start_supervised!(Supervisor.child_spec({Task.Supervisor, max_children: 4}, id: :overlay_tasks))
 
-    overlay =
-      start_supervised!({WorldOverlay, cache: cache, health: nil, task_supervisor: tasks, pubsub: __MODULE__.NamedPubSub})
+    overlay_opts = [cache: cache, health: nil, task_supervisor: tasks, pubsub: __MODULE__.NamedPubSub]
+    overlay = start_supervised!({WorldOverlay, overlay_opts})
 
     for focus <- ~w(invented-fern invented-birch) do
       assert {:ok, %{relations: [edge]}} = TopologyAtlas.detail(world, {:neighborhood, focus})
