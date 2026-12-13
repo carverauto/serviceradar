@@ -354,7 +354,8 @@ defmodule ServiceRadar.NetworkDiscovery.MapperTargets do
   defp collect_page(rows, entity, partition, actor, acc) do
     ids = Enum.map(rows, & &1["uid"])
     links = links(entity, ids, actor)
-    page = %{devices: devices(links, actor), partition: partition}
+    devices = devices(links, actor)
+    page = %{devices: devices, partition: partition, cidrs: known_cidrs(devices, partition)}
     acc = %{acc | matched: acc.matched + length(rows)}
     {:cont, Enum.reduce(links, acc, &add_link(&1, page, &2))}
   rescue
@@ -395,6 +396,15 @@ defmodule ServiceRadar.NetworkDiscovery.MapperTargets do
     |> Map.new(&{&1.uid, &1})
   end
 
+  defp known_cidrs(devices, partition) do
+    eligible =
+      for {uid, %{partition: ^partition, is_active: true, ip: ip}} <- devices,
+          usable?(ip, []),
+          do: uid
+
+    AliasPolicy.known_cidrs_by_device_ids!(eligible)
+  end
+
   defp add_link(reason, _page, acc) when reason in [:unlinked, :superseded, :missing_agent],
     do: skip(acc, reason)
 
@@ -403,8 +413,12 @@ defmodule ServiceRadar.NetworkDiscovery.MapperTargets do
       nil -> skip(acc, :missing_device)
       %{partition: partition} when partition != page.partition -> skip(acc, :other_partition)
       %{is_active: false} -> skip(acc, :inactive_device)
-      %{ip: ip} -> if usable?(ip), do: remember(acc, ip, uid), else: skip(acc, :unusable_ip)
+      %{ip: ip} -> add_address(ip, uid, page.cidrs[uid] || [], acc)
     end
+  end
+
+  defp add_address(ip, uid, cidrs, acc) do
+    if usable?(ip, cidrs), do: remember(acc, ip, uid), else: skip(acc, :unusable_ip)
   end
 
   defp remember(acc, ip, uid) do
@@ -426,8 +440,8 @@ defmodule ServiceRadar.NetworkDiscovery.MapperTargets do
     %{acc | skipped: Map.update(acc.skipped, reason, count, &(&1 + count))}
   end
 
-  defp usable?(ip) do
-    AliasPolicy.valid_alias_ip?(ip) and unicast?(DeviceLookup.canonical_ip(ip))
+  defp usable?(ip, cidrs) do
+    AliasPolicy.valid_alias_ip?(ip, cidrs) and unicast?(DeviceLookup.canonical_ip(ip))
   end
 
   defp unicast?(nil), do: false

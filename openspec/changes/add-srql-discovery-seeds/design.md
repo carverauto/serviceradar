@@ -31,7 +31,9 @@ substitute a gateway address, an agent source address or an arbitrary alias.
 
 Check device partition, lifecycle, usable primary address and unambiguous
 ownership. Exclude superseded agents, missing links, inactive devices and other
-ineligible devices with a reason, even when the query asks for inactive ones. Check ownership once for the whole selection. Deduplicate literal IPs by parsed address, preserve manual
+ineligible devices with a reason, even when the query asks for inactive ones.
+A broadcast address of a subnet known for the device is not usable. A failed
+subnet lookup stops the selection. Check ownership once for the whole selection. Deduplicate literal IPs by parsed address, preserve manual
 entry order and existing CIDR and hostname semantics, and order additional
 addresses deterministically. Preview counts refer to seed entries before
 CIDR expansion or recursive discovery. Show a bounded sample with matched,

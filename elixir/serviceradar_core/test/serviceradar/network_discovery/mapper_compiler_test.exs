@@ -11,6 +11,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
   alias ServiceRadar.AgentConfig.DependencyDispatcher
   alias ServiceRadar.Credentials.NetworkCredentialRule
   alias ServiceRadar.Credentials.NetworkCredentialSecret
+  alias ServiceRadar.Identity.AliasPolicy
   alias ServiceRadar.Identity.DeviceAliasState
   alias ServiceRadar.Infrastructure.Agent
   alias ServiceRadar.Inventory.Device
@@ -2481,6 +2482,88 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
       assert message =~ "No eligible seed targets"
       Device.mark_active!(retired, actor: actor)
     end
+  end
+
+  @tag :integration
+  @tag :mapper_seeds
+  test "a broadcast address of the device's own subnet is never selected" do
+    actor = SystemActor.system(:test)
+    partition = "example-#{Ash.UUID.generate()}"
+    broadcast = seed_device(partition, "192.0.2.255", actor)
+    virtual_broadcast = seed_device(partition, "198.51.100.127", actor)
+    point_to_point = seed_device(partition, "192.0.2.3", actor)
+    wide_host = seed_device(partition, "198.18.0.255", actor)
+    unknown_subnet = seed_device(partition, "203.0.113.255", actor)
+
+    for {device, cidr} <- [
+          {broadcast, "192.0.2.1/24"},
+          {point_to_point, "192.0.2.3/31"},
+          {wide_host, "198.18.0.255/15"}
+        ] do
+      Repo.query!(
+        """
+        INSERT INTO platform.discovered_interfaces
+          (timestamp, device_id, interface_uid, if_name, ip_addresses, metadata, created_at)
+        VALUES
+          (timezone('utc', now()), $1, 'ifindex:1', 'eth0', ARRAY[]::text[],
+           jsonb_build_object('ip_cidrs', $2::text), timezone('utc', now()))
+        """,
+        [device.uid, cidr]
+      )
+    end
+
+    Repo.query!(
+      """
+      WITH host AS (
+        INSERT INTO platform.virtualization_hosts (id, provider, provider_ref, device_uid, name)
+        VALUES (gen_random_uuid(), 'synthetic', 'synthetic:host:' || $1, $1, 'example-node')
+        RETURNING id
+      )
+      INSERT INTO platform.virtualization_network_interfaces
+        (id, provider, provider_ref, host_id, device_uid, name, cidr)
+      SELECT gen_random_uuid(), 'synthetic', 'synthetic:vnic:' || $1, host.id, $1, 'vmbr0',
+             '198.51.100.1/25'
+      FROM host
+      """,
+      [virtual_broadcast.uid]
+    )
+
+    hosts = [point_to_point, wide_host, unknown_subnet]
+
+    for device <- [broadcast, virtual_broadcast | hosts] do
+      Ash.create!(
+        Agent,
+        %{
+          uid: "reporter-#{device.uid}",
+          host: partition,
+          device_uid: device.uid,
+          metadata: %{"partition_id" => partition}
+        },
+        action: :register_connected,
+        actor: actor
+      )
+    end
+
+    queries = [partition_query(partition), ~s(in:agents host:"#{partition}")]
+
+    for query <- queries do
+      assert {:ok, result} =
+               MapperTargets.resolve(query, [broadcast.ip], partition, actor: actor)
+
+      assert [manual | selected] = result.seeds
+      assert manual == broadcast.ip
+      assert Enum.sort(selected) == hosts |> Enum.map(& &1.ip) |> Enum.sort()
+      assert %{matched: 5, duplicates: 0, skipped: %{unusable_ip: 2}} = result
+    end
+
+    Repo.query!("ALTER TABLE platform.discovered_interfaces RENAME TO _interfaces_hidden")
+
+    for query <- queries do
+      assert {:error, _} = MapperTargets.resolve(query, ["192.0.2.13"], partition, actor: actor)
+    end
+
+    assert AliasPolicy.known_cidrs_by_device_ids([broadcast.uid, virtual_broadcast.uid]) ==
+             %{virtual_broadcast.uid => ["198.51.100.1/25"]}
   end
 
   defp seed_device(partition, ip, actor) do

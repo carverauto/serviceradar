@@ -55,6 +55,7 @@ The system SHALL use the same scoped resolver for preview, scheduled runs and Ru
 - **THEN** the preview reports the distinct seed count, a bounded sample, duplicate counts and exclusion reasons without writing configuration or starting discovery
 - **AND** equivalent IP literals contribute one seed
 - **AND** the query adds only usable, unambiguous primary addresses of active inventory devices in the job partition
+- **AND** skips the broadcast address of a subnet known for the device
 
 #### Scenario: Select agent hosts
 - **GIVEN** a query such as `in:agents status:connected`
