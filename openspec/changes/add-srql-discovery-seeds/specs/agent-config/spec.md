@@ -30,8 +30,23 @@ Core SHALL schedule query-driven mapper jobs once per interval and deliver the r
 - **AND** no poll receives the refused configuration and no delivery is recorded
 
 #### Scenario: Collector already holds the configuration
-- **WHEN** a run resolves to the configuration version the collector runs or has pending
+- **WHEN** a run resolves to the configuration version the collector runs
 - **THEN** the run proceeds without recording another delivery
+
+#### Scenario: Deferred configuration on the collector
+- **GIVEN** a collector that applied the mapper section of a version it has not committed
+- **WHEN** a run needs the committed configuration and the gateway does not send it again
+- **THEN** the collector restores the committed mapper section and starts the run
+- **AND** a change limited to target credentials does not restart its timers
+
+#### Scenario: Dispatch takes time
+- **WHEN** a scheduled dispatch takes part of an interval or longer than one
+- **THEN** the next run keeps the original schedule
+- **AND** slots that passed are skipped without extra runs
+
+#### Scenario: Agent registry does not answer
+- **WHEN** no agent registry host answers for an assigned or unassigned job
+- **THEN** Run now and the scheduled run report the registry as unavailable instead of an offline collector
 
 #### Scenario: Gateway does not report deliveries
 - **WHEN** an older gateway accepts a run's configuration without saying whether it sent it

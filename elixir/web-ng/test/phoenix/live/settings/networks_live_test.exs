@@ -1408,7 +1408,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLiveTest do
     assert has_element?(lv, "#run-mapper-job-#{job.id}")
   end
 
-  test "run now shows an actionable validation message when no mapper agent is online", %{
+  test "run now shows an actionable validation message when no registry host answers", %{
     conn: conn,
     scope: scope
   } do
@@ -1430,7 +1430,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLiveTest do
       |> render_click()
 
     assert html =~
-             "Failed to run discovery job: No online mapper-capable agent is available for this discovery job."
+             "Failed to run discovery job: The agent registry is unavailable. Wait a moment, then try again."
 
     refute html =~ "Ash.Error"
   end

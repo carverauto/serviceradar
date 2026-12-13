@@ -360,7 +360,7 @@ func TestMapperCommandRunsOnlyWithItsConfiguration(t *testing.T) {
 	}
 }
 
-func TestMapperFollowsEachConfigAfterADeferredApply(t *testing.T) {
+func TestMapperRunsFollowTheCommittedConfigAfterADeferredApply(t *testing.T) {
 	dir := t.TempDir()
 	loop := newTestPushLoop(t, &Server{config: &ServerConfig{
 		AgentID: "agent-example",
@@ -391,28 +391,59 @@ func TestMapperFollowsEachConfigAfterADeferredApply(t *testing.T) {
 		},
 	}
 
+	stream := &fakeControlStreamClient{}
+	sender := newControlStreamSender(stream)
+	commands := 0
+	run := func(hash string) *proto.CommandResult {
+		t.Helper()
+		commands++
+		id := fmt.Sprintf("run-%d", commands)
+		loop.handleCommand(t.Context(), &proto.CommandRequest{
+			CommandId: id, CommandType: commandTypeMapperRun,
+			PayloadJson: []byte(fmt.Sprintf(`{"job_name":"query","seeds":["192.0.2.62"],"config_hash":%q}`, hash)),
+		}, sender)
+
+		return waitForCommandResult(t, stream, id)
+	}
+
+	if !loop.applyConfigResponse(t.Context(), committed, "poll") {
+		t.Fatal("the first configuration was not committed")
+	}
+	engine := loop.server.mapperService.engine
+
+	// A nil configuration is a push that the gateway suppressed.
 	for i, step := range []struct {
-		config  *proto.AgentConfigResponse
-		applied bool
-		hash    string
+		config *proto.AgentConfigResponse
+		active string
+		run    string
 	}{
-		{committed, true, "hash-b"},
-		{deferred, false, "hash-a"},
-		{committed, true, "hash-b"},
-		{committed, true, "hash-b"},
-		{deferred, false, "hash-a"},
+		{deferred, "hash-a", "hash-a"},
+		{nil, "hash-a", "hash-b"},
+		{deferred, "hash-a", "hash-a"},
+		{&proto.AgentConfigResponse{NotModified: true}, "hash-b", "hash-b"},
+		{deferred, "hash-a", "hash-a"},
+		{committed, "hash-b", "hash-b"},
+		{committed, "hash-b", "hash-b"},
 	} {
-		if got := loop.applyConfigResponse(t.Context(), step.config, "control"); got != step.applied {
-			t.Fatalf("step %d applied = %v, want %v", i, got, step.applied)
+		if step.config != nil {
+			loop.applyConfigResponse(t.Context(), step.config, "poll")
 		}
 		if got := loop.getConfigVersion(); got != "config-b" {
 			t.Fatalf("step %d committed %q, want config-b", i, got)
 		}
-		if _, err := loop.server.mapperService.RunScheduledJobWithSeeds(
-			t.Context(), "query", []string{"192.0.2.62"}, step.hash,
-		); err != nil {
-			t.Fatalf("step %d refused the run for %s: %v", i, step.hash, err)
+		if got := loop.server.mapperService.GetConfigHash(); got != step.active {
+			t.Fatalf("step %d runs %q, want %q", i, got, step.active)
 		}
+		if result := run(step.run); !result.GetSuccess() {
+			t.Fatalf("step %d refused the run for %s: %s", i, step.run, result.GetMessage())
+		}
+	}
+
+	if result := run("hash-c"); result.GetSuccess() || result.GetMessage() != errMapperConfigChanged.Error() {
+		t.Fatalf("a run started with a configuration the agent does not hold: %v", result)
+	}
+	if loop.server.mapperService.engine != engine {
+		t.Fatal("a credential change restarted the mapper engine")
 	}
 }
 

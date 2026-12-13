@@ -16,16 +16,15 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.MapperPersistence do
     options = if job, do: job.options, else: %{}
 
     with {:ok, options} <- MapperTargets.put_query(options, query),
-         :ok <- check_selection(job, attrs, options, seeds, scope),
-         :ok <- validate_unifi_credential(job, unifi_params, scope) do
-      params = Map.put(attrs, "options", MapperTargets.put_seed_order(options, seeds))
-
+         :ok <- validate_unifi_credential(job, unifi_params, scope),
+         params = Map.put(attrs, "options", MapperTargets.put_seed_order(options, seeds)),
+         {:ok, changeset} <- job_changeset(job, params, seeds, scope) do
       # Publish the config change only when the job, seeds and controller
       # bindings can be read together. A failed edit keeps the prior inputs.
       NotificationQueue.transact(
         [MapperJob, MapperSeed, MapperUnifiController, MapperMikrotikController],
         fn ->
-          with {:ok, saved} <- upsert_job_with_seeds(job, params, seeds, scope),
+          with {:ok, saved} <- upsert_job_with_seeds(job, changeset, seeds, scope),
                :ok <- upsert_unifi_controller(saved, unifi_params, scope),
                :ok <- upsert_mikrotik_controller(saved, mikrotik_params, scope) do
             saved
@@ -35,22 +34,23 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.MapperPersistence do
     end
   end
 
-  defp check_selection(job, attrs, options, seeds, scope) do
-    saved = job || %{id: nil, name: nil, partition: "default"}
-    partition = String.trim(attrs["partition"] || saved.partition)
-    submitted = %{id: saved.id, name: Map.get(attrs, "name", saved.name), options: options}
+  # Building the changeset validates the submission, including the targets it
+  # selects, before any stored row changes.
+  defp job_changeset(job, params, seeds, scope) do
+    opts = [scope: scope, context: %{mapper_seeds: seeds}]
 
-    if MapperTargets.dynamic?(submitted) do
-      actor = Keyword.fetch!(Ash.Scope.to_opts(scope), :actor)
+    changeset =
+      if job,
+        do: Ash.Changeset.for_update(job, :update, params, opts),
+        else: Ash.Changeset.for_create(MapperJob, :create, params, opts)
 
-      with {:ok, _} <- MapperTargets.resolve_run(submitted, seeds, partition, actor: actor), do: :ok
-    else
-      :ok
-    end
+    if changeset.valid?,
+      do: {:ok, changeset},
+      else: {:error, Ash.Error.to_error_class(changeset.errors, changeset: changeset)}
   end
 
-  defp upsert_job_with_seeds(nil, params, seeds, scope) do
-    with {:ok, saved} <- upsert_mapper_job(nil, params, scope),
+  defp upsert_job_with_seeds(nil, changeset, seeds, scope) do
+    with {:ok, saved} <- Ash.create(changeset, scope: scope),
          :ok <- reconcile_mapper_seeds(saved, seeds, scope) do
       {:ok, saved}
     end
@@ -58,9 +58,9 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.MapperPersistence do
 
   # The job rejects removing its query without a usable manual seed, so the
   # submitted list has to be in place before the job is updated.
-  defp upsert_job_with_seeds(job, params, seeds, scope) do
+  defp upsert_job_with_seeds(job, changeset, seeds, scope) do
     with :ok <- reconcile_mapper_seeds(job, seeds, scope) do
-      upsert_mapper_job(job, params, scope)
+      Ash.update(changeset, scope: scope)
     end
   end
 
@@ -78,18 +78,6 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.MapperPersistence do
   end
 
   defp validate_unifi_credential(_, _, _), do: :ok
-
-  def upsert_mapper_job(nil, params, scope) do
-    MapperJob
-    |> Ash.Changeset.for_create(:create, params)
-    |> Ash.create(scope: scope)
-  end
-
-  def upsert_mapper_job(job, params, scope) do
-    job
-    |> Ash.Changeset.for_update(:update, params)
-    |> Ash.update(scope: scope)
-  end
 
   def reconcile_mapper_seeds(job, seeds, scope) do
     with {:ok, loaded} <- Ash.load(job, :seeds, scope: scope, reuse_values?: false),

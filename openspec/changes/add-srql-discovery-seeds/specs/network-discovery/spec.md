@@ -84,6 +84,7 @@ The system SHALL use the same scoped resolver for preview, scheduled runs and Ru
 - **WHEN** the collector's result for the distinct manual and matched seeds would exceed 64 KiB
 - **THEN** preview, save and both run paths explain the limit
 - **AND** no command is sent and no seed is dropped
+- **AND** a direct write that saves the query or enables the job is rejected
 
 ### Requirement: Query-driven discovery scope
 The system SHALL apply the existing mapper assignment, credentials, discovery type, controller and recursive discovery settings to query-driven runs.

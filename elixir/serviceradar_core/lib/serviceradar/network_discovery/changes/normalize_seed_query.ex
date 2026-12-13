@@ -1,5 +1,11 @@
 defmodule ServiceRadar.NetworkDiscovery.Changes.NormalizeSeedQuery do
-  @moduledoc false
+  @moduledoc """
+  Normalizes a job's seed query and checks the settings and targets it saves.
+
+  The editor stores manual seeds in the same transaction as the job. It passes
+  the submitted list as `mapper_seeds` in the changeset context, so that the
+  query is read once with the list that will be saved.
+  """
   use Ash.Resource.Change
 
   alias ServiceRadar.Actors.SystemActor
@@ -8,7 +14,7 @@ defmodule ServiceRadar.NetworkDiscovery.Changes.NormalizeSeedQuery do
   @missing_seeds "Add a manual IP address or network, or keep the job disabled, before using it without an SRQL query."
 
   @impl true
-  def change(changeset, _opts, _context) do
+  def change(changeset, _opts, context) do
     options = Ash.Changeset.get_attribute(changeset, :options) || %{}
     interval = Ash.Changeset.get_attribute(changeset, :interval)
 
@@ -18,6 +24,7 @@ defmodule ServiceRadar.NetworkDiscovery.Changes.NormalizeSeedQuery do
         |> Ash.Changeset.change_attribute(:options, normalized)
         |> check_core_interval(interval)
         |> check_execution()
+        |> check_selection(context)
 
       {:ok, normalized} ->
         changeset
@@ -26,6 +33,53 @@ defmodule ServiceRadar.NetworkDiscovery.Changes.NormalizeSeedQuery do
 
       {:error, message} ->
         Ash.Changeset.add_error(changeset, field: :options, message: message)
+    end
+  end
+
+  defp check_selection(changeset, context) do
+    if changeset.valid? and saves_selection?(changeset) do
+      actor = context.actor || SystemActor.system(:mapper_seed_validation)
+      partition = Ash.Changeset.get_attribute(changeset, :partition)
+
+      job = %{
+        id: changeset.data.id,
+        name: Ash.Changeset.get_attribute(changeset, :name),
+        options: Ash.Changeset.get_attribute(changeset, :options)
+      }
+
+      with {:ok, seeds} <- manual_seeds(changeset),
+           {:ok, _} <- MapperTargets.resolve_run(job, seeds, partition, actor: actor) do
+        changeset
+      else
+        {:error, message} -> reject(changeset, :options, message)
+      end
+    else
+      changeset
+    end
+  end
+
+  defp saves_selection?(%{context: %{mapper_seeds: _}}), do: true
+
+  defp saves_selection?(%{action_type: :update, data: job} = changeset) do
+    options = Ash.Changeset.get_attribute(changeset, :options)
+
+    (Ash.Changeset.get_attribute(changeset, :enabled) and not job.enabled) or
+      Ash.Changeset.get_attribute(changeset, :partition) != job.partition or
+      MapperTargets.query(%{options: options}) != MapperTargets.query(job)
+  end
+
+  defp saves_selection?(_changeset), do: true
+
+  defp manual_seeds(%{context: %{mapper_seeds: seeds}}), do: {:ok, seeds}
+  defp manual_seeds(%{action_type: :update, data: job}), do: stored_seeds(job)
+  defp manual_seeds(_changeset), do: {:ok, []}
+
+  defp stored_seeds(job) do
+    actor = SystemActor.system(:mapper_seed_validation)
+
+    case Ash.load(job, :seeds, actor: actor, reuse_values?: false) do
+      {:ok, loaded} -> {:ok, MapperTargets.manual_seeds(loaded)}
+      {:error, _} -> {:error, "Could not read this job's manual seeds. Retry the change."}
     end
   end
 
@@ -50,21 +104,12 @@ defmodule ServiceRadar.NetworkDiscovery.Changes.NormalizeSeedQuery do
   defp starts_local_schedule?(_changeset), do: false
 
   defp require_manual_seed(changeset) do
-    actor = SystemActor.system(:mapper_seed_validation)
-
-    with {:ok, job} <- Ash.load(changeset.data, :seeds, actor: actor, reuse_values?: false),
-         true <-
-           job |> MapperTargets.manual_seeds() |> Enum.any?(&MapperTargets.collector_seed?/1) do
+    with {:ok, seeds} <- stored_seeds(changeset.data),
+         true <- Enum.any?(seeds, &MapperTargets.collector_seed?/1) do
       changeset
     else
-      false ->
-        Ash.Changeset.add_error(changeset, field: :options, message: @missing_seeds)
-
-      {:error, _} ->
-        Ash.Changeset.add_error(changeset,
-          field: :options,
-          message: "Could not read this job's manual seeds. Retry the change."
-        )
+      false -> reject(changeset, :options, @missing_seeds)
+      {:error, message} -> reject(changeset, :options, message)
     end
   end
 

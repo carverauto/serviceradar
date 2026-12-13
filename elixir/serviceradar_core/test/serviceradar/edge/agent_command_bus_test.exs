@@ -354,8 +354,8 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
       })
 
     Ash.update!(device, %{hostname: "moved-#{suffix}.example.com"}, action: :update, actor: actor)
-    timer = %Oban.Job{args: %{"job_id" => job.id, "interval" => job.interval}}
-    assert {:snooze, 420} = MapperScheduleWorker.perform(timer)
+    assert {:snooze, delay} = MapperScheduleWorker.perform(mapper_timer(job, 0))
+    assert delay in 360..420
     assert_receive {:push_config, :first, %{not_modified: false}}, 2_000
     assert_receive {:send_command, :first, scheduled, _}, 2_000
     assert Jason.decode!(scheduled.payload_json)["seeds"] == [manual]
@@ -366,10 +366,11 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
   end
 
   @tag :mapper_seeds
-  test "a run waits for the collector's current dispatch before it replaces the configuration", %{
-    agent_id: collector,
-    actor: actor
-  } do
+  test "a scheduled run waits for the collector's current dispatch and skips the slot that passed",
+       %{
+         agent_id: collector,
+         actor: actor
+       } do
     partition = "example-#{Ash.UUID.generate()}"
 
     Ash.create!(
@@ -390,6 +391,7 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
         MapperJob,
         %{
           name: "Example queue #{partition}",
+          interval: "7m",
           partition: partition,
           discovery_mode: :api,
           options: %{"seed_query" => ~s(in:devices hostname:"unused-#{partition}.example.com")}
@@ -421,10 +423,11 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
       end)
 
     assert_receive :held, 2_000
-    run = Task.async(fn -> MapperRun.dispatch(job, actor: actor) end)
+    run = Task.async(fn -> MapperScheduleWorker.perform(mapper_timer(job, 419_900)) end)
     refute_receive {:push_config, _}, 300
     send(holder, :release)
-    assert {:ok, _} = Task.await(run, 30_000)
+    assert {:snooze, delay} = Task.await(run, 30_000)
+    assert delay in 360..420
 
     {:messages, messages} = Process.info(self(), :messages)
 
@@ -558,6 +561,16 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
     end
   end
 
+  defp mapper_timer(job, age_ms) do
+    created = DateTime.add(DateTime.utc_now(), -age_ms, :millisecond)
+
+    %Oban.Job{
+      args: %{"job_id" => job.id, "interval" => job.interval},
+      inserted_at: created,
+      scheduled_at: created
+    }
+  end
+
   # The selection and then the compiler each read the seeds and both controller
   # tables, so the sixth read is the compiler's last.
   defp edit_after_compiler_read(statement, uuid) do
@@ -631,8 +644,8 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
 
     assert Enum.any?(errors, &(&1.message =~ "does not support discovery"))
 
-    timer = %Oban.Job{args: %{"job_id" => job.id, "interval" => job.interval}}
-    assert {:snooze, 420} = MapperScheduleWorker.perform(timer)
+    assert {:snooze, delay} = MapperScheduleWorker.perform(mapper_timer(job, 0))
+    assert delay in 360..420
     failed = Ash.get!(MapperJob, job.id, actor: actor)
     assert failed.last_run_error =~ "does not support discovery"
     refute_received {:send_command, _, _}

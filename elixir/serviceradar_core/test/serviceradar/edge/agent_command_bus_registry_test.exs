@@ -664,6 +664,30 @@ defmodule ServiceRadar.Edge.AgentCommandBusRegistryTest do
     assert {:error, :agent_offline} = AgentCommandBus.pick_online_agent("site-c", "mapper", opts)
   end
 
+  test "a registry that does not answer is not an offline agent" do
+    for {answer, unassigned, assigned} <- [
+          {[], :agent_offline, {:agent_offline, "agent-1"}},
+          {:unavailable, :registry_unavailable, :registry_unavailable}
+        ] do
+      opts = [registry_present?: false, registry_rpc: fn _function, _args -> answer end]
+
+      assert {:error, ^unassigned} = AgentCommandBus.pick_online_agent("site-a", "mapper", opts)
+
+      assert {:error, ^assigned} =
+               AgentCommandBus.lookup_online_agent("site-a", "agent-1", "mapper", opts)
+
+      assert AgentCommandBus.list_online_agents_for_assignment("site-a", "mapper", opts) == []
+    end
+
+    no_hosts = [registry_present?: false]
+
+    assert {:error, :registry_unavailable} =
+             AgentCommandBus.pick_online_agent("site-a", "mapper", no_hosts)
+
+    assert {:error, :registry_unavailable} =
+             AgentCommandBus.lookup_online_agent("site-a", "agent-1", "mapper", no_hosts)
+  end
+
   test "a named agent is found only in its partition and with the capability" do
     agent_id = "assigned-mapper-#{System.unique_integer([:positive])}"
     pid = start_session(agent_id, "site-a", :gateway@example, :assigned, ["mapper"])

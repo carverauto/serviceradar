@@ -208,6 +208,9 @@ func (p *PushLoop) applyConfigResponseWithSequence(
 	sameVersion := v != "" && v == p.getConfigVersion() &&
 		(lastAttempted == "" || lastAttempted == v)
 	if configResp.NotModified || sameVersion {
+		if lastAttempted != p.getConfigVersion() && p.lastFullConfig != nil {
+			p.applyMapperConfig(p.lastFullConfig.GetConfigJson())
+		}
 		p.reconcileNetperfResponder(ctx)
 		if p.hasRetryableConfigSectionFailure() {
 			if p.retryFailedFromRetained(ctx) {
@@ -241,7 +244,7 @@ func (p *PushLoop) applyConfigResponseWithSequence(
 	// The control plane re-streams the SAME deterministic config version on every dependency
 	// write (not_modified:false), and a genuinely-transient section keeps that version
 	// uncommitted, so the gateway re-streams it on every poll. Re-running the full idempotent
-	// pipeline (sweep clear, mapper, sysmon, SNMP, plugins, checks) on every resend is an
+	// pipeline (sweep clear, sysmon, SNMP, plugins, checks) on every resend is an
 	// apply storm. Because the version is a deterministic hash of the whole config, an equal
 	// version means identical inputs for those sections, so run them only on the FIRST attempt
 	// of a version — lastAttemptedConfigVersion is recorded once an attempt reaches the end of
@@ -251,8 +254,10 @@ func (p *PushLoop) applyConfigResponseWithSequence(
 
 	if firstAttempt {
 		p.applySweepConfig(ctx, configResp.ConfigJson)
-		p.applyMapperConfig(configResp.ConfigJson)
 	}
+	// The committed mapper section can replace a deferred one between two attempts. An
+	// unchanged section is a no-op.
+	p.applyMapperConfig(configResp.ConfigJson)
 
 	// Apply every config section independently. A section that cannot apply yet only DEFERS
 	// the config-version update so the gateway resends it — it must NOT short-circuit and
@@ -487,6 +492,21 @@ func (p *PushLoop) retryFailedFromRetained(ctx context.Context) bool {
 	}
 
 	return p.retryFailedConfigSections(ctx, cloned)
+}
+
+// restoreCommittedMapper activates the committed mapper section when it is the one a
+// run was resolved with. A deferred apply can leave another section active, and the
+// gateway does not resend the version that the agent reports.
+func (p *PushLoop) restoreCommittedMapper(hash string) {
+	p.configApplyMu.Lock()
+	defer p.configApplyMu.Unlock()
+
+	configJSON := p.lastFullConfig.GetConfigJson()
+	committed, err := parseGatewayMapperConfig(configJSON)
+	if err != nil || committed == nil || committed.ConfigHash != hash {
+		return
+	}
+	p.applyMapperConfig(configJSON)
 }
 
 func bumblebeeSectionPayloadHash(configResp *proto.AgentConfigResponse) string {

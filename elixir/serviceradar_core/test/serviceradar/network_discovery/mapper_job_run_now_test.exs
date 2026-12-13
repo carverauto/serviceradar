@@ -106,6 +106,21 @@ defmodule ServiceRadar.NetworkDiscovery.MapperJobRunNowTest do
     assert is_nil(Ash.get!(MapperJob, job.id, actor: actor).last_run_at)
   end
 
+  defp due_timer(job, age_seconds) do
+    created = DateTime.add(DateTime.utc_now(), -age_seconds, :second)
+
+    %Oban.Job{
+      args: %{"job_id" => job.id, "interval" => job.interval},
+      inserted_at: created,
+      scheduled_at: created
+    }
+  end
+
+  defp assert_next_run(timer, seconds) do
+    assert {:snooze, delay} = MapperScheduleWorker.perform(timer)
+    assert delay in (seconds - 15)..seconds
+  end
+
   defp timers(job) do
     [repo: ServiceRadar.Repo, prefix: "platform", worker: MapperScheduleWorker]
     |> Oban.Testing.all_enqueued()
@@ -137,19 +152,20 @@ defmodule ServiceRadar.NetworkDiscovery.MapperJobRunNowTest do
                false
            end)
 
-    due = %Oban.Job{args: %{"job_id" => job.id, "interval" => job.interval}}
-    assert {:snooze, 90} = MapperScheduleWorker.perform(due)
+    due = due_timer(job, 0)
+    assert_next_run(due, 90)
     failed = Ash.get!(MapperJob, job.id, actor: actor)
     assert failed.last_run_status == :error
     assert failed.last_run_error =~ "No eligible seed targets"
     assert is_nil(failed.last_run_interface_count)
     assert is_nil(failed.last_run_at)
-    assert {:snooze, 90} = MapperScheduleWorker.perform(due)
+    assert_next_run(due, 90)
+    assert_next_run(due_timer(job, 200), 70)
 
     changed = Ash.update!(job, %{interval: "30m"}, action: :update, actor: actor)
     assert :ok = MapperScheduleWorker.perform(due)
     disabled = Ash.update!(changed, %{enabled: false}, action: :update, actor: actor)
-    new_due = %Oban.Job{args: %{"job_id" => job.id, "interval" => "30m"}}
+    new_due = due_timer(changed, 0)
     assert :ok = MapperScheduleWorker.perform(new_due)
 
     Ash.create!(MapperSeed, %{mapper_job_id: job.id, seed: "192.0.2.19"},
@@ -192,8 +208,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperJobRunNowTest do
              Ash.update(job, %{}, action: :run_now, actor: actor)
 
     assert Enum.any?(errors, &(&1.message =~ "size limit"))
-    due = %Oban.Job{args: %{"job_id" => job.id, "interval" => job.interval}}
-    assert {:snooze, 900} = MapperScheduleWorker.perform(due)
+    assert_next_run(due_timer(job, 0), 900)
     assert Ash.get!(MapperJob, job.id, actor: actor).last_run_error =~ "size limit"
   end
 

@@ -360,6 +360,49 @@ defmodule ServiceRadar.NetworkDiscovery.MapperJobValidationTest do
     assert {:ok, _} = update.(paused, Map.put(accepted, :enabled, true))
   end
 
+  @tag :integration
+  @tag :mapper_seeds
+  test "saving a query and enabling its job check the stored list with the selection" do
+    actor = SystemActor.system(:test)
+    suffix = Ash.UUID.generate()
+
+    query = fn name ->
+      %{"seed_query" => ~s(in:devices hostname:"#{name}-#{suffix}.example.com")}
+    end
+
+    update = fn job, changes -> Ash.update(job, changes, action: :update, actor: actor) end
+
+    [paused, manual] =
+      for {kind, options} <- [{"paused", query.("first")}, {"manual", %{}}] do
+        attrs = %{name: "#{kind} #{suffix}", enabled: false, options: options}
+        job = Ash.create!(MapperJob, attrs, action: :create, actor: actor)
+
+        for n <- 1..40 do
+          seed = "host#{n}." <> String.duplicate("a", 1_700)
+
+          Ash.create!(MapperSeed, %{mapper_job_id: job.id, seed: seed},
+            action: :create,
+            actor: actor
+          )
+        end
+
+        job
+      end
+
+    for {job, changes} <- [
+          {paused, %{enabled: true}},
+          {paused, %{options: query.("second")}},
+          {paused, %{partition: "example-#{suffix}"}},
+          {manual, %{options: query.("first")}}
+        ] do
+      assert {:error, %Invalid{errors: errors}} = update.(job, changes)
+      assert [%{field: :options, message: message}] = errors
+      assert message =~ "size limit"
+    end
+
+    assert {:ok, %{enabled: false}} = update.(paused, %{description: "Example", enabled: false})
+  end
+
   @tag :mapper_seeds
   test "a query run is bounded by the collector's encoded result at exactly 64 KiB" do
     id = "00000000-0000-4000-8000-000000000001"

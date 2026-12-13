@@ -484,7 +484,10 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
         end
 
       agent_id ->
-        dispatch(agent_id, command_type, payload, opts)
+        case lookup_online_agent(partition, agent_id, nil) do
+          {:error, :registry_unavailable} = error -> error
+          _ -> dispatch(agent_id, command_type, payload, opts)
+        end
     end
   end
 
@@ -1257,7 +1260,7 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
 
   It does not consult the acknowledged version: that record can predate a later
   delivery, so it does not show what the collector runs now. The session skips a
-  version that the agent runs or has pending and reports whether it sent one.
+  version that the agent runs and reports whether it sent one.
   Credential use and deliveries are recorded only for a configuration that the
   session reports as sent. The answer of a session that does not report this is
   unknown and is never recorded. The collector's cached mapper configuration
@@ -2317,18 +2320,7 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
   @doc false
   def lookup_control_session_entries(partition_id, agent_id)
       when is_binary(partition_id) and is_binary(agent_id) do
-    if ProcessRegistry.registry_present?() do
-      ProcessRegistry.lookup_agent_control(partition_id, agent_id)
-    else
-      registry_rpc(:lookup_agent_control, [partition_id, agent_id])
-    end
-  rescue
-    error ->
-      Logger.warning(
-        "[AgentCommandBus] exact control-session lookup RPC failed: #{inspect(error)}"
-      )
-
-      []
+    partition_id |> read_agent_control(agent_id, []) |> entries_or_empty()
   end
 
   def lookup_control_session_entries(_partition_id, _agent_id), do: []
@@ -2345,47 +2337,61 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
 
   @doc false
   def list_control_session_entries(agent_id) when is_binary(agent_id) do
-    if ProcessRegistry.registry_present?() do
-      ProcessRegistry.list_agent_controls(agent_id)
-    else
-      registry_rpc(:list_agent_controls, [agent_id])
-    end
-  rescue
-    error ->
-      Logger.warning(
-        "[AgentCommandBus] control-session enumeration RPC failed: #{inspect(error)}"
-      )
-
-      []
+    local = fn -> ProcessRegistry.list_agent_controls(agent_id) end
+    :list_agent_controls |> read_registry([agent_id], local, []) |> entries_or_empty()
   end
 
   def list_control_session_entries(_agent_id), do: []
 
+  defp read_agent_control(partition_id, agent_id, opts) do
+    local = fn -> ProcessRegistry.lookup_agent_control(partition_id, agent_id) end
+    read_registry(:lookup_agent_control, [partition_id, agent_id], local, opts)
+  end
+
+  # web-ng deliberately does not join the Horde registry, so it reads over RPC.
+  # An empty answer from a registry host is not the same as no answer.
+  defp read_registry(function, args, local_reader, opts) do
+    entries =
+      if Keyword.get_lazy(opts, :registry_present?, &ProcessRegistry.registry_present?/0) do
+        local_reader.()
+      else
+        Keyword.get(opts, :registry_rpc, &registry_rpc/2).(function, args)
+      end
+
+    if is_list(entries), do: {:ok, entries}, else: {:error, :registry_unavailable}
+  rescue
+    error ->
+      Logger.warning("[AgentCommandBus] #{function} registry read failed: #{inspect(error)}")
+      {:error, :registry_unavailable}
+  end
+
+  defp entries_or_empty({:ok, entries}), do: entries
+  defp entries_or_empty({:error, _reason}), do: []
+
   defp registry_rpc(function, args) do
-    ProcessRegistry.registry_nodes()
-    |> Task.async_stream(
-      &registry_rpc_call(&1, function, args),
-      ordered: false,
-      max_concurrency: 8,
-      timeout: 5_500,
-      on_timeout: :kill_task
-    )
-    |> Enum.flat_map(fn
-      {:ok, entries} when is_list(entries) -> entries
-      _ -> []
-    end)
-    |> Enum.uniq()
+    answers =
+      ProcessRegistry.registry_nodes()
+      |> Task.async_stream(
+        &registry_rpc_call(&1, function, args),
+        ordered: false,
+        max_concurrency: 8,
+        timeout: 5_500,
+        on_timeout: :kill_task
+      )
+      |> Enum.flat_map(fn
+        {:ok, entries} when is_list(entries) -> [entries]
+        _ -> []
+      end)
+
+    if answers == [], do: :unavailable, else: answers |> Enum.concat() |> Enum.uniq()
   end
 
   defp registry_rpc_call(node, function, args) do
-    case :erpc.call(node, ProcessRegistry, function, args, 5_000) do
-      entries when is_list(entries) -> entries
-      _ -> []
-    end
+    :erpc.call(node, ProcessRegistry, function, args, 5_000)
   rescue
-    _ -> []
+    _ -> :unavailable
   catch
-    _, _ -> []
+    _, _ -> :unavailable
   end
 
   defp unique_control_partition(agent_id) when is_binary(agent_id) do
@@ -2573,39 +2579,21 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
   defp list_online_sessions, do: list_online_sessions([])
 
   defp list_online_sessions(opts) do
-    opts |> registered_sessions() |> Enum.filter(&valid_online_session?/1)
+    opts |> registered_sessions() |> entries_or_empty() |> Enum.filter(&valid_online_session?/1)
   end
 
   defp registered_sessions(opts) do
-    :agent_control
-    |> control_session_registry_entries(opts)
-    |> Enum.uniq_by(&control_session_registry_entry_identity/1)
-    |> Enum.map(&build_online_session/1)
-  end
+    local_reader =
+      Keyword.get(opts, :local_registry_reader, &ProcessRegistry.select_by_type/1)
 
-  # web-ng deliberately does not join the Horde registry. Keep unassigned
-  # command selection on the same remote-read path as exact, assigned-agent
-  # lookup so a live mapper session on a gateway remains discoverable there.
-  defp control_session_registry_entries(type, opts) do
-    registry_present? =
-      Keyword.get_lazy(opts, :registry_present?, &ProcessRegistry.registry_present?/0)
+    local = fn -> local_reader.(:agent_control) end
 
-    if registry_present? do
-      local_reader =
-        Keyword.get(opts, :local_registry_reader, &ProcessRegistry.select_by_type/1)
-
-      local_reader.(type)
-    else
-      remote_reader = Keyword.get(opts, :registry_rpc, &registry_rpc/2)
-      remote_reader.(:select_by_type, [type])
+    with {:ok, entries} <- read_registry(:select_by_type, [:agent_control], local, opts) do
+      {:ok,
+       entries
+       |> Enum.uniq_by(&control_session_registry_entry_identity/1)
+       |> Enum.map(&build_online_session/1)}
     end
-  rescue
-    error ->
-      Logger.warning(
-        "[AgentCommandBus] control-session registry enumeration failed: #{inspect(error)}"
-      )
-
-      []
   end
 
   # Every registry host may return the same CRDT entry over RPC. Preserve
@@ -2676,20 +2664,22 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
 
   @doc false
   def pick_online_agent(partition, capability, opts) when is_list(opts) do
-    opts
-    |> registered_sessions()
-    |> Enum.filter(&assignable?(&1, partition, capability))
-    |> Enum.sort_by(& &1.agent_id)
-    |> Enum.find(&valid_online_session?/1)
-    |> case do
-      %{agent_id: agent_id, pid: pid, metadata: metadata} -> {:ok, agent_id, pid, metadata}
-      nil -> {:error, :agent_offline}
+    with {:ok, sessions} <- registered_sessions(opts) do
+      sessions
+      |> Enum.filter(&assignable?(&1, partition, capability))
+      |> Enum.sort_by(& &1.agent_id)
+      |> Enum.find(&valid_online_session?/1)
+      |> case do
+        %{agent_id: agent_id, pid: pid, metadata: metadata} -> {:ok, agent_id, pid, metadata}
+        nil -> {:error, :agent_offline}
+      end
     end
   end
 
   @doc "Finds one named agent's live session without reading the rest of the fleet."
-  def lookup_online_agent(partition, agent_id, capability) do
-    with {:ok, pid, metadata} <- lookup_control_session(agent_id, nil, partition),
+  def lookup_online_agent(partition, agent_id, capability, opts \\ []) do
+    with {:ok, entries} <- read_agent_control(partition, agent_id, opts),
+         {:ok, pid, metadata} <- pick_control_session(entries, partition, agent_id, nil),
          :ok <- ensure_assignment(agent_id, metadata, partition, capability) do
       {:ok, agent_id, pid, metadata}
     end

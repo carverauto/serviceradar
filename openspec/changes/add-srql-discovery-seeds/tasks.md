@@ -16,6 +16,7 @@
 - [x] 2.10 Include controller bindings in that check, keep a run's configuration out of the shared cache and record only confirmed deliveries.
 - [x] 2.11 Send a replaced configuration again, look up assigned collectors directly and use the scheduled interval for sweep cooldowns.
 - [x] 2.12 Resend a configuration superseded before its acknowledgement, count only reported deliveries and name capability and registry errors.
+- [x] 2.13 Restore the committed mapper section after a deferred apply, keep scheduled slots fixed and report an unanswered registry.
 
 ## 3. Settings
 - [x] 3.1 Add the query field beside manual targets, a bounded non-mutating preview, actionable errors and a seed source summary.
@@ -25,6 +26,7 @@
 - [x] 3.5 Preserve the submitted manual order across reorder, insert and removal.
 - [x] 3.6 Validate timeout, concurrency, retries and local intervals by the collector's rules.
 - [x] 3.7 Let an operator clear a job's collector assignment.
+- [x] 3.8 Check the resolved targets on every query save and when a query job is enabled.
 
 ## 4. Acceptance
 - [x] 4.1 Document the selector, collector and recursion behavior with synthetic examples.

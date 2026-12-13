@@ -403,7 +403,8 @@ defmodule ServiceRadarAgentGateway.ControlStreamSessionTest do
 
     assert {:ok, :sent} = push.("config-a")
     sent.("config-a")
-    assert {:ok, :held} = push.("config-a")
+    assert {:ok, :sent} = push.("config-a")
+    sent.("config-a")
     ack.("config-a")
     assert {:ok, :held} = push.("config-a")
 
@@ -426,14 +427,22 @@ defmodule ServiceRadarAgentGateway.ControlStreamSessionTest do
       report.({:hello, %Monitoring.ControlStreamHello{agent_id: agent_id, config_version: version}})
     end
 
-    assert {:ok, :sent} = push.("config-c")
+    ordinary = fn version ->
+      ControlStreamSession.push_config(pid, %Monitoring.AgentConfigResponse{config_version: version})
+    end
+
+    assert :ok = ordinary.("config-c")
     sent.("config-c")
     hello.("config-a")
-    assert {:ok, :held} = push.("config-c")
-    hello.("config-b")
+    assert :ok = ordinary.("config-c")
+    refute_received {:stream_reply, _response}
     assert {:ok, :sent} = push.("config-c")
     sent.("config-c")
-    assert {:ok, :held} = push.("config-c")
+    hello.("config-b")
+    assert :ok = ordinary.("config-c")
+    sent.("config-c")
+    assert :ok = ordinary.("config-c")
+    refute_received {:stream_reply, _response}
   end
 
   test "config push to a config_push_chunks agent arrives as ordered chunks that reassemble to the config" do

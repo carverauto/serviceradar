@@ -42,6 +42,9 @@ The collector returns the seeds with the job and discovery identifiers in its
 result, and the gateway reports a result above 64 KiB as a failure. Apply that
 encoded limit to the distinct union of manual and matched seeds in preview, on
 save and before each dispatch. A save is rejected when its query cannot be read.
+The job resource applies this check when a query or its partition is saved and
+when a query job is enabled, so a direct write and the list toggle cannot skip
+it. The editor passes its submitted list, and the query is read once.
 
 ### Give each job one scheduler
 
@@ -56,7 +59,9 @@ scheduling pattern, keyed by job ID, to resolve the selection when due.
 Reload the job before each dispatch. Reconcile scheduling on create, edit,
 disable, delete and restart. Prevent duplicate schedules. Preserve the
 configured interval and ensure a failed or empty run does not stop the next
-one. Restore normal local scheduling when the query is removed. Leave
+one. Count run slots from the timer's creation, so that the time a dispatch
+takes does not move later runs. Skip a slot that passes during a dispatch.
+Restore normal local scheduling when the query is removed. Leave
 manual-only jobs on their existing agent timers.
 
 Run now and scheduled runs use the same resolver, then send one nonempty
@@ -86,15 +91,18 @@ job with the interval parser that schedules the job.
 Push the resolved configuration to one authenticated control session and send
 the command to that same session. Refuse the run if the session changed. Do not
 skip the push because of a stored acknowledgement, which can predate a later
-delivery. The session skips a version that the agent has pending or, with no
-unacknowledged push, reports as running. A pending push stops counting once the
-agent reports another version than it had at the push. The session therefore
-sends a version again when a poll has replaced it. An agent that applied part of
-another version since its last commit applies the committed version again. Look
+delivery. The session skips the version that the agent reports as running, but
+sends a run's configuration again while a push is unacknowledged. Ordinary
+pushes still do not repeat an unacknowledged version until the agent reports
+another one. An agent can apply the mapper section of a version whose commit is
+deferred. It restores the committed section from its retained configuration when
+a poll reports no change or when a run names that section, because the session
+does not send the reported version again. Look
 up an assigned collector by its partition and ID.
 Read the fleet only for an unassigned job, and stop at the first live match.
 Name a missing mapper capability or an unavailable registry instead of calling
-the assigned collector offline.
+the collector offline. A registry that answers with no session is available. No
+answer from any registry host is not.
 
 Pair the two messages with the mapper section's `config_hash`, which the
 collector already tracks. The command names the hash of the configuration its

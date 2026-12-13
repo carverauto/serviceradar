@@ -192,21 +192,26 @@ defmodule ServiceRadarAgentGateway.ControlStreamSession do
   end
 
   def handle_call({:push_config, config}, from, state) do
-    case handle_call({:push_config, config, :report_delivery}, from, state) do
-      {:reply, {:ok, _delivery}, state} -> {:reply, :ok, state}
-      refused -> refused
-    end
-  end
-
-  # Core sends this request only to sessions that register with
-  # `reports_config_delivery`.
-  def handle_call({:push_config, config, :report_delivery}, _from, state) do
-    if holds_config?(state, config) do
+    if repeats_pending_push?(state, config) do
       # Core skips a push only when the agent has acknowledged that version, so
       # an agent that has not acknowledged a pushed version is sent the same
       # full config again on every dependency write. Resending it on the same
       # stream gives the agent nothing new; a reconnected agent opens a new
       # session, and its config poll still fetches the version it lacks.
+      {:reply, :ok, state}
+    else
+      case handle_call({:push_config, config, :report_delivery}, from, state) do
+        {:reply, {:ok, _delivery}, state} -> {:reply, :ok, state}
+        refused -> refused
+      end
+    end
+  end
+
+  # Core sends this request only to sessions that register with
+  # `reports_config_delivery`. A run depends on this configuration, so a push
+  # that the agent has not acknowledged is sent again.
+  def handle_call({:push_config, config, :report_delivery}, _from, state) do
+    if runs_config?(state, config) do
       {:reply, {:ok, :held}, state}
     else
       deliver_config_push(config, state)
@@ -238,22 +243,26 @@ defmodule ServiceRadarAgentGateway.ControlStreamSession do
     end
   end
 
-  defp holds_config?(state, %Monitoring.AgentConfigResponse{not_modified: false} = config) do
-    version = normalize_config_version(config.config_version)
-    version != nil and version == held_config_version(state)
-  end
-
-  defp holds_config?(_state, _config), do: false
-
   # The agent can replace a push through its config poll. An unacknowledged push
   # counts only while the agent still reports the version it had at the push.
-  # After another report neither version is certain.
-  defp held_config_version(%{pending_config_version: pending, pending_config_acknowledged: false} = state)
-       when pending != nil do
-    if state.config_version == state.pending_config_base, do: pending
+  defp repeats_pending_push?(state, config) do
+    pushed_version(config) == state.pending_config_version and unacknowledged_push?(state) and
+      state.config_version == state.pending_config_base
   end
 
-  defp held_config_version(state), do: state.config_version
+  defp runs_config?(state, config) do
+    version = pushed_version(config)
+    version != nil and version == state.config_version and not unacknowledged_push?(state)
+  end
+
+  defp unacknowledged_push?(state) do
+    state.pending_config_version != nil and not state.pending_config_acknowledged
+  end
+
+  defp pushed_version(%Monitoring.AgentConfigResponse{not_modified: false} = config),
+    do: normalize_config_version(config.config_version)
+
+  defp pushed_version(_config), do: nil
 
   defp deliver_config_push(config, state) do
     with :ok <- validate_config_push(config),

@@ -1481,6 +1481,10 @@ func (p *PushLoop) handleMapperRun(ctx context.Context, cmd *proto.CommandReques
 		return
 	}
 
+	if payload.ConfigHash != "" && payload.ConfigHash != mapperSvc.GetConfigHash() {
+		p.restoreCommittedMapper(payload.ConfigHash)
+	}
+
 	var discoveryID string
 
 	var err error

@@ -3,7 +3,8 @@ defmodule ServiceRadar.NetworkDiscovery.MapperScheduleWorker do
   Core owns the timer only while a mapper job uses a query. A unique Oban
   job sleeps between executions. The minute reconciliation tick recovers
   missing timers and picks up interval changes without duplicating a timer.
-  Neither the query nor its results are stored in Oban.
+  Neither the query nor its results are stored in Oban. Runs keep to the slots
+  counted from the timer's creation. A slot that passes during a run is skipped.
   """
 
   use Oban.Worker,
@@ -22,11 +23,11 @@ defmodule ServiceRadar.NetworkDiscovery.MapperScheduleWorker do
   require Logger
 
   @impl Oban.Worker
-  def perform(%Oban.Job{args: %{"job_id" => id, "interval" => interval}}) do
+  def perform(%Oban.Job{args: %{"job_id" => id, "interval" => interval}} = timer) do
     actor = SystemActor.system(:mapper_schedule)
 
     case Ash.get(MapperJob, id, actor: actor, not_found_error?: false) do
-      {:ok, %{enabled: true, interval: ^interval} = job} -> execute(job, actor)
+      {:ok, %{enabled: true, interval: ^interval} = job} -> execute(job, timer, actor)
       {:ok, _obsolete} -> :ok
       {:error, reason} -> {:error, reason}
     end
@@ -61,7 +62,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperScheduleWorker do
     |> ObanSupport.safe_insert()
   end
 
-  defp execute(job, actor) do
+  defp execute(job, timer, actor) do
     with true <- MapperTargets.dynamic?(job),
          {:ok, seconds} <- MapperTargets.interval_seconds(job.interval) do
       case MapperRun.dispatch(job, actor: actor, source: :automation, trigger_source: "schedule") do
@@ -69,11 +70,21 @@ defmodule ServiceRadar.NetworkDiscovery.MapperScheduleWorker do
         {:error, reason} -> record_error(job, actor, MapperRun.message(reason))
       end
 
-      {:snooze, seconds}
+      {:snooze, until_next_slot(timer, seconds)}
     else
       false -> :ok
       _ -> record_error(job, actor, "Set a valid discovery interval and save the job.")
     end
+  end
+
+  # The timer never fires before its slot, but this node's clock can be behind.
+  defp until_next_slot(timer, seconds) do
+    now = DateTime.utc_now()
+    reached = Enum.max([now, timer.scheduled_at], DateTime)
+    elapsed = DateTime.diff(reached, timer.inserted_at, :millisecond)
+    interval = seconds * 1_000
+    next = DateTime.add(reached, interval - Integer.mod(elapsed, interval), :millisecond)
+    ceil(DateTime.diff(next, now, :millisecond) / 1_000)
   end
 
   # No run started, so last_run_at stays put. Sweep promotion measures its
