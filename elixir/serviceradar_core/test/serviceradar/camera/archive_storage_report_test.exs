@@ -70,6 +70,27 @@ defmodule ServiceRadar.Camera.ArchiveStorageReportTest do
     assert project([limit: 90] ++ fields).expected_bytes == 90 * @gib
   end
 
+  test "a camera without a known rate makes the estimate incomplete instead of counting as zero" do
+    unknown = %{rate(0, 30) | basis: :unknown}
+
+    report = project(stored: 5, rates: [unknown], price: "0.02")
+    assert report.estimate_incomplete?
+    assert report.expected_bytes == nil
+    assert report.cost.expected == nil
+    assert Decimal.equal?(report.cost.now, "0.10")
+
+    report = project(stored: 5, rates: [unknown, rate(10, 30)], price: "0.02")
+    assert report.estimate_incomplete?
+    assert report.expected_bytes == 300 * @gib
+    assert Decimal.equal?(report.cost.expected, "6.00")
+
+    # A camera measured as idle is a known zero, and a held upload adds nothing.
+    report = project(stored: 5, rates: [rate(0, 30)])
+    refute report.estimate_incomplete?
+    assert report.expected_bytes == 0
+    refute project(hosted?: true, rates: [unknown]).estimate_incomplete?
+  end
+
   test "a hosted install without an applied plan holds uploads, so nothing grows" do
     fields = [stored: 100, pinned: 40, rates: [rate(10, 30), rate(5, :unlimited)]]
 
@@ -123,5 +144,10 @@ defmodule ServiceRadar.Camera.ArchiveStorageReportTest do
     do: %{stored_bytes: stored * @gib, pinned_bytes: pinned * @gib, retention_days: days}
 
   defp rate(gib_per_day, days),
-    do: %{id: "camera", rate_bytes_per_day: gib_per_day * @gib, retention_days: days}
+    do: %{
+      id: "camera",
+      rate_bytes_per_day: gib_per_day * @gib,
+      basis: :measured,
+      retention_days: days
+    }
 end

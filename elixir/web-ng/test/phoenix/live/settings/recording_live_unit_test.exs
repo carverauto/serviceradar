@@ -454,6 +454,16 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
       assert count(doc, "#storage-cost-now") == 0
       assert count(doc, "#storage-price-form") == 1
 
+      assert count(doc, "#storage-estimate-incomplete") == 0
+
+      cost = %{now: Decimal.new("3.00"), expected: nil, growth: nil}
+      unknown = %{unlimited | expected_bytes: nil, estimate_incomplete?: true, cost: cost}
+      doc = open_storage_tab(%{load_storage_report: fn _ -> {:ok, unknown} end})
+      assert text(doc, "#storage-expected") =~ "Not known yet"
+      assert text(doc, "#storage-estimate-incomplete") =~ "not recorded long enough"
+      assert text(doc, "#storage-cost-now") =~ "$3.00 a month"
+      assert count(doc, "#storage-cost-expected") == 0
+
       held = %{unlimited | hosted?: true, expected_bytes: 150 * @gib}
       doc = open_storage_tab(%{load_storage_report: fn _ -> {:ok, held} end})
       assert text(doc, "#storage-free") =~ "Set by your plan"
@@ -596,6 +606,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
         added_per_day: 8 * @gib,
         removed_per_day: 0,
         expected_bytes: 200 * @gib,
+        estimate_incomplete?: false,
         days: [
           %{date: ~D[2026-12-12], added_bytes: 8 * @gib, removed_bytes: 0},
           %{date: ~D[2026-12-13], added_bytes: 2 * @gib, removed_bytes: 0}

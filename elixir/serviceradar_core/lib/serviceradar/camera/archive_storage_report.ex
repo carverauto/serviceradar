@@ -116,10 +116,14 @@ defmodule ServiceRadar.Camera.ArchiveStorageReport do
 
   `:streams` holds what each camera stream has stored. Footage without a time
   limit stays in the expected size after its camera stops uploading.
+
+  `:estimate_incomplete?` is true when a camera's rate is not known yet. The
+  expected size leaves that camera out, and is `nil` when no other camera uploads.
   """
   @spec project(map()) :: map()
   def project(%{object_retention_enforced?: enforced?} = figures) do
     rates = if figures.hosted? and is_nil(figures.limit_bytes), do: [], else: figures.rates
+    incomplete? = Enum.any?(rates, &(&1.basis == :unknown))
 
     {endless, expiring} =
       rates
@@ -131,7 +135,10 @@ defmodule ServiceRadar.Camera.ArchiveStorageReport do
         do: figures.pinned_bytes + unlimited_bytes(figures.streams),
         else: figures.stored_bytes
 
-    expected = expected_bytes(endless, expiring, kept_bytes, figures.limit_bytes)
+    expected =
+      if not incomplete? or endless != [] or expiring != [],
+        do: expected_bytes(endless, expiring, kept_bytes, figures.limit_bytes)
+
     growth = endless |> Enum.map(& &1.rate_bytes_per_day) |> Enum.sum()
     price = figures.price_per_gib_month
 
@@ -142,6 +149,7 @@ defmodule ServiceRadar.Camera.ArchiveStorageReport do
       added_per_day: average(figures, :added_bytes),
       removed_per_day: average(figures, :removed_bytes),
       expected_bytes: expected,
+      estimate_incomplete?: incomplete?,
       cost: price && cost(price, figures.stored_bytes, expected, growth)
     })
   end
@@ -176,7 +184,11 @@ defmodule ServiceRadar.Camera.ArchiveStorageReport do
   end
 
   defp cost(price, stored, expected, _rate),
-    do: %{now: monthly(price, stored), expected: monthly(price, expected), growth: nil}
+    do: %{
+      now: monthly(price, stored),
+      expected: expected && monthly(price, expected),
+      growth: nil
+    }
 
   defp monthly(price, bytes) do
     price |> Decimal.mult(bytes) |> Decimal.div(@bytes_per_gib) |> Decimal.round(2)

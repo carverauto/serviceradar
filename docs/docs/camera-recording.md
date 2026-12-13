@@ -199,7 +199,9 @@ all prefixes in that bucket. **Free** measures room left under the space limit.
   and retention period. The total includes footage that cannot be deleted and
   is capped at the space limit. Without a working delete credential, footage
   never expires. If uploads continue without a time or space limit, the tab
-  shows **Keeps growing**.
+  shows **Keeps growing**. A camera with no known bitrate and less than a day of
+  uploads is left out, and the tab says so. If no other camera uploads, the tab
+  shows **Not known yet** and no projected cost.
 - **Estimated object storage cost** appears only on self-hosted installations
   with an active archive destination. With
   [`settings.recording.manage`](./rbac-and-roles.md#camera-recording-holds-and-storage-settings),

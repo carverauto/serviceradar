@@ -85,6 +85,14 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.StorageComponents do
         </.stat>
       </dl>
 
+      <p
+        :if={@report.estimate_incomplete?}
+        id="storage-estimate-incomplete"
+        class="text-xs text-sr-muted"
+      >
+        Some cameras have not recorded long enough to estimate. “Heading for” leaves them out.
+      </p>
+
       <.meter
         :if={@report.limit_bytes}
         id="storage-object-meter"
@@ -368,9 +376,11 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.StorageComponents do
   defp free(%{limit_bytes: nil}), do: "No limit set"
   defp free(report), do: format_bytes(report.free_bytes)
 
+  defp expected(nil), do: "Not known yet"
   defp expected(:growing), do: "Keeps growing"
   defp expected(bytes), do: format_bytes(bytes)
 
+  defp expected_note(%{expected_bytes: nil}), do: nil
   defp expected_note(%{expected_bytes: limit, limit_bytes: limit} = report), do: limit_note(report)
   defp expected_note(%{object_retention_enforced?: false}), do: "no working delete credential, so nothing is deleted"
 

@@ -17,6 +17,7 @@ defmodule ServiceRadar.Camera.ArchiveRates do
   @type rate :: %{
           id: String.t(),
           rate_bytes_per_day: number(),
+          basis: RetentionCalculator.rate_basis(),
           retention_days: pos_integer() | :unlimited,
           configured_days: pos_integer() | :unlimited
         }
@@ -25,7 +26,7 @@ defmodule ServiceRadar.Camera.ArchiveRates do
   One entry per camera stream that archives. Empty while archiving is off.
 
   The rate comes from what was uploaded, or from the stream's nominal bitrate
-  until there is enough history.
+  until there is enough history. With neither, it is 0 with the basis `:unknown`.
   """
   @spec load(map(), map() | nil, ArchiveCapacity.usage(), DateTime.t()) ::
           {:ok, [rate()]} | {:error, term()}
@@ -63,6 +64,7 @@ defmodule ServiceRadar.Camera.ArchiveRates do
     %{
       id: policy.id,
       rate_bytes_per_day: rate.bytes_per_day,
+      basis: rate.basis,
       retention_days: retention.effective_days,
       configured_days: retention.configured_days
     }

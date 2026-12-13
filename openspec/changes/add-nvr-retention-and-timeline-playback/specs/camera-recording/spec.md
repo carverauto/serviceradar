@@ -800,6 +800,12 @@ An operator MAY record the storage provider's price per GiB per month in US doll
 - **WHEN** an operator opens the storage view
 - **THEN** that footage SHALL stay in the expected size and cost
 
+#### Scenario: Camera without a known upload rate
+- **GIVEN** an archiving camera has no known bitrate and less than 24 hours of uploads
+- **WHEN** an operator opens the storage view
+- **THEN** the view SHALL say that the expected size leaves that camera out
+- **AND** it SHALL show no expected size or cost when no other camera uploads
+
 #### Scenario: Hosted plan not applied to recordings
 - **GIVEN** a hosted install whose storage entitlement is not applied or has recordings disabled
 - **WHEN** an operator opens the storage view
