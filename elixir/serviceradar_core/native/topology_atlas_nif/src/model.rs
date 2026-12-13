@@ -406,10 +406,17 @@ impl Builder {
         }
         drop((egress, hidden, drawn));
         let mut internal = PortClaims::default();
+        let mut alternates: HashMap<String, HashSet<i32>> = HashMap::new();
         for row in &internal_relations {
             for &source in claim_sides(row) {
                 let (port, named) = port_keys(row, source, &bindings);
                 internal.add(port, named);
+                if let Some(named) = named {
+                    alternates
+                        .entry(port.0.to_owned())
+                        .or_default()
+                        .insert(named);
+                }
             }
         }
         for row in &mut external_relations {
@@ -418,7 +425,7 @@ impl Builder {
         }
         drop(internal);
         let mut internal_relations = normalize(internal_relations, &conflicts);
-        withhold_unproven_ports(&mut internal_relations, &bindings);
+        withhold_unproven_ports(&mut internal_relations, &alternates, &bindings);
         let pipeline_stats = publication_stats(raw_links, &internal_relations);
         drop(bindings);
         let digest = source_digest(
@@ -758,8 +765,13 @@ fn link_key<'a>(
 }
 
 // The published degree counts only indexed claims. Withhold a port that another
-// link identifies without an index, or whose index has several owners.
-fn withhold_unproven_ports(rows: &mut [RelationRow], bindings: &Bindings) {
+// link identifies without an index, or whose index has several owners. A report
+// whose label contradicts its index claims the labelled port as an alternate.
+fn withhold_unproven_ports(
+    rows: &mut [RelationRow],
+    alternates: &HashMap<String, HashSet<i32>>,
+    bindings: &Bindings,
+) {
     let mut indexed = HashSet::new();
     for row in rows.iter() {
         for &source in claim_sides(row) {
@@ -790,6 +802,9 @@ fn withhold_unproven_ports(rows: &mut [RelationRow], bindings: &Bindings) {
                 let (device, _, _) = port;
                 endpoint(row, source).0.is_some_and(|index| {
                     bindings.contests(device, index)
+                        || alternates
+                            .get(device)
+                            .is_some_and(|ports| ports.contains(&index))
                         || unindexed.shares(port, named)
                         || unindexed.count((device, None, bindings.port_name(device, index))) > 0
                 })

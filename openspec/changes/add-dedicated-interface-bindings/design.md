@@ -35,6 +35,10 @@ restore the measurement.
 
 The graph writer keys a learned report by port index when the port has no
 name. Reports of one peer on two ports then remain separate and conflict.
+A report whose label belongs to another port of the reporting device
+supplies neither port and rules out a match from either direction. It still
+places its peer on both ports. A label that inventory does not list is
+ignored.
 Keys of named reports and of all other edges do not change.
 Forwarding entries never create cables.
 
@@ -48,7 +52,8 @@ The reader also returns every current egress claim, including prefixes and
 vantages that Atlas does not draw. Any second claim on a port by index or
 name withholds its measurement before publication. An undrawn claim also
 withholds an internal link on the same port, because the published degree
-cannot show it. The same applies to a drawn WAN link whose name and index
+cannot show it. A completed external read keeps its claims even when it has
+no target to draw. The same applies to a drawn WAN link whose name and index
 point at different ports, and to a WAN link on a port that an internal link
 identifies only by name. Both links keep their geometry and evidence.
 Preserve logical evidence through publication and restart.
@@ -65,7 +70,9 @@ contested.
 Internal links compete with each other on the same terms. After coalescing,
 the published degree counts every current claim that has an index, granted or
 not. A link that identifies its port only by name has no index to count, so
-any other link measured on that port is withheld instead. A second report of
+any other link measured on that port is withheld instead. A report whose
+label and index point at different ports claims both, and keeps the labelled
+port claimed after it coalesces with an agreeing report. A second report of
 the same link between the same ports is one claim. A name never grants a
 measurement, and the unverified switch side of an attachment claims nothing.
 

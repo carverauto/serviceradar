@@ -46,6 +46,7 @@ changes SHALL NOT require a new layout.
 - **AND** the publisher SHALL leave the learned relations unmeasured
 - **AND** conflicting reports, a competing physical neighbor, a second candidate cable or missing port inventory SHALL prevent this match
 - **AND** a stale report SHALL NOT supply a port or break a tie
+- **AND** a report whose label identifies a different local port SHALL prevent this match in either direction
 
 #### Scenario: A cable carries contradictory port evidence
 - **GIVEN** a direct cable supplies an index on either end
@@ -73,6 +74,7 @@ changes SHALL NOT require a new layout.
 - **WHEN** another current attachment or cable identifies the same interface only by name
 - **THEN** the publisher SHALL NOT measure that interface for either link
 - **AND** the name alone SHALL NOT make the other link eligible
+- **AND** a link whose label and index identify different interfaces SHALL claim both
 - **AND** repeated reports of one link between the same ports SHALL count once
 - **AND** geometry and evidence SHALL remain unchanged
 
@@ -80,6 +82,7 @@ changes SHALL NOT require a new layout.
 - **WHEN** a current egress to an undrawn target names the index or name of an internal link's port
 - **THEN** the publisher SHALL NOT measure the internal link
 - **AND** its geometry SHALL remain unchanged
+- **AND** this SHALL hold when the external read returned nothing to draw
 
 #### Scenario: A drawn egress and an internal link identify one port differently
 - **GIVEN** current inventory maps a router interface name to an index

@@ -127,11 +127,26 @@ impl<'a> Forwarding<'a> {
                 continue;
             };
             let (a, b) = (row.source_id.as_str(), row.target_id.as_str());
-            record(&mut table.occupants, (a, index), b);
+            let named = row
+                .source_if_name
+                .as_deref()
+                .and_then(|label| inventory.named_port(a, label));
+            let contradictory = cable_ends(row)
+                .into_iter()
+                .any(|(device, index, label, _)| inventory.contradicts(device, index, label));
             // Trunks can learn many downstream stations. Only an existing
             // physical neighbor competes for the cable on this port.
-            if table.cables.contains_key(&device_pair(a, b)) {
-                record(&mut table.neighbors, (a, index), b);
+            let cabled = table.cables.contains_key(&device_pair(a, b));
+            for port in std::iter::once(index).chain(named) {
+                record(&mut table.occupants, (a, port), b);
+                if cabled {
+                    record(&mut table.neighbors, (a, port), b);
+                }
+            }
+            if cabled && contradictory {
+                table.learned.insert((a, b), None);
+                table.reports.insert((a, b), None);
+            } else if cabled {
                 record(&mut table.learned, (a, b), index);
                 record(
                     &mut table.reports,
@@ -144,7 +159,8 @@ impl<'a> Forwarding<'a> {
     }
 
     // A learned address never creates a cable. Each numeric port belongs
-    // to its reporting device. Never use a learned interface label.
+    // to its reporting device. A learned label never supplies a port, but one
+    // that names a different port rules the report out.
     fn resolve(
         &self,
         inventory: &Bindings,

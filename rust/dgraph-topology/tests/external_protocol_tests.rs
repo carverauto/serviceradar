@@ -2447,3 +2447,25 @@ async fn egress_claims_keep_current_targets_the_topology_does_not_return() {
     );
     task.abort();
 }
+
+#[tokio::test]
+async fn an_egress_without_a_drawable_target_returns_only_its_claim() {
+    let dev = json!({"uid": "0x1", "dgraph.type": ["Device"], "device.id": "sr:edge-gw"});
+    let vantage = ext_node("0x2", "vantage:probe-1", "Vantage", None);
+    let mut edge = topo_edge("0x10", "EGRESSES_TO", dev, vantage);
+    edge["topo.if_index_ab"] = json!(2);
+    let (client, _shared, task) = start_mock(MockExternalDgraph {
+        edges: vec![edge],
+        ..Default::default()
+    })
+    .await;
+
+    let result = client.query_egress_topology(3, 50).await.expect("egress");
+    assert!(result.external_nodes.is_empty());
+    assert!(result.edges.is_empty());
+    let claims: Vec<_> = result.claims.iter().collect();
+    assert_eq!(claims.len(), 1);
+    assert_eq!(claims[0].dst_id, "vantage:probe-1");
+    assert_eq!(claims[0].if_index, Some(2));
+    task.abort();
+}
