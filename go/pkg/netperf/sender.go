@@ -385,6 +385,10 @@ func (s *Sender) openSession(
 	client netperfpb.NetworkPerfPeerServiceClient,
 	req *netperfpb.OpenSessionRequest,
 ) (*netperfpb.OpenSessionResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
 	rpcCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.cfg.DialTimeout+s.cfg.RPCTimeout)
 	defer cancel()
 	stop := context.AfterFunc(ctx, func() { time.AfterFunc(abandonedOpenGrace, cancel) })

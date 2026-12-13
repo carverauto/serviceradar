@@ -102,7 +102,7 @@ defmodule ServiceRadarCoreElx.Test.StorageHTTPFixture do
     receive do
       :release_response -> respond(socket, response, method)
     after
-      2_000 -> :ok
+      @io_timeout -> :ok
     end
   end
 

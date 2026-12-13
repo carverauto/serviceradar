@@ -573,9 +573,9 @@ defmodule ServiceRadarCoreElx.CameraStorageTest do
     _socket = upload_socket(ctx, byte_size(ctx.bytes), "x")
 
     assert_receive :prepared, 5_000
-    response = refused_before_body(ctx)
-    assert response =~ "503"
-    assert response =~ "storage_busy"
+    assert {status, error} = refused_before_body(ctx)
+    assert status == "HTTP/1.1 503 Service Unavailable"
+    assert error == %{"error" => "storage_busy"}
     # Fault injection identifies the real request process; cleanup is asserted
     # through filesystem and subsequent HTTP behavior, not private state shape.
     stage = :sys.get_state(Session).stage
@@ -618,9 +618,9 @@ defmodule ServiceRadarCoreElx.CameraStorageTest do
     assert reason in [:eperm, :eisdir]
     Process.exit(stage.owner, :kill)
     assert eventually(fn -> not Process.alive?(stage.owner) end)
-    response = refused_before_body(ctx)
-    assert response =~ "503"
-    assert response =~ "storage_scratch_reconciliation_required"
+    assert {status, error} = refused_before_body(ctx)
+    assert status == "HTTP/1.1 503 Service Unavailable"
+    assert error == %{"error" => "storage_scratch_reconciliation_required"}
     assert File.dir?(stage.path)
     assert Agent.get(ctx.store, & &1.provider) == []
     assert Enum.count(Agent.get(ctx.store, & &1.core), fn {path, _} -> path == "/v1/media-uploads/prepare" end) == 1
@@ -1113,8 +1113,10 @@ defmodule ServiceRadarCoreElx.CameraStorageTest do
   # A 503 closes the connection without reading the body, and unread bytes can
   # reset it before the client reads the status. So this sends only the headers.
   defp refused_before_body(ctx) do
-    assert {:ok, response} = ctx |> upload_socket(byte_size(ctx.bytes)) |> :ssl.recv(0, 5_000)
-    response
+    assert {:ok, response} = ctx |> upload_socket(byte_size(ctx.bytes)) |> read_to_close([])
+    [head, body] = String.split(response, "\r\n\r\n", parts: 2)
+    [status_line | _] = String.split(head, "\r\n")
+    {status_line, Jason.decode!(body)}
   end
 
   defp raw_upload(ctx, opts \\ []) do
