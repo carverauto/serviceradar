@@ -45,13 +45,13 @@ var componentSpecs = []certSpec{
 	{
 		Component: "core",
 		CN:        "core.serviceradar",
-		DNSNames:  []string{"core", "core-elx", "serviceradar-core", "localhost"},
+		DNSNames:  []string{"core", "core.serviceradar", "core-elx", "serviceradar-core", "localhost"},
 		IPAddrs:   []string{"127.0.0.1", "172.28.0.3"},
 	},
 	{
 		Component: "nats",
 		CN:        "nats.serviceradar",
-		DNSNames:  []string{"nats", "serviceradar-nats", "localhost"},
+		DNSNames:  []string{"nats", "nats.serviceradar", "serviceradar-nats", "localhost"},
 		IPAddrs:   []string{"127.0.0.1", "172.28.0.4"},
 	},
 	{
@@ -63,31 +63,31 @@ var componentSpecs = []certSpec{
 	{
 		Component: "log-collector",
 		CN:        "log-collector.serviceradar",
-		DNSNames:  []string{"log-collector", "serviceradar-log-collector", "localhost"},
+		DNSNames:  []string{"log-collector", "log-collector.serviceradar", "serviceradar-log-collector", "localhost"},
 		IPAddrs:   []string{"127.0.0.1", "172.28.0.7"},
 	},
 	{
 		Component: "trapd",
 		CN:        "trapd.serviceradar",
-		DNSNames:  []string{"trapd", "serviceradar-trapd", "localhost"},
+		DNSNames:  []string{"trapd", "trapd.serviceradar", "serviceradar-trapd", "localhost"},
 		IPAddrs:   []string{"127.0.0.1", "172.28.0.9"},
 	},
 	{
 		Component: "agent",
 		CN:        "agent.serviceradar",
-		DNSNames:  []string{"agent", "agent-elx", "serviceradar-agent", "localhost"},
+		DNSNames:  []string{"agent", "agent.serviceradar", "agent-elx", "serviceradar-agent", "localhost"},
 		IPAddrs:   []string{"127.0.0.1"},
 	},
 	{
 		Component: "gateway",
 		CN:        "agent-gateway.serviceradar",
-		DNSNames:  []string{"gateway", "agent-gateway", "agent-gateway-t2", "serviceradar-agent-gateway", "localhost"},
+		DNSNames:  []string{"gateway", "agent-gateway", "agent-gateway.serviceradar", "agent-gateway-t2", "serviceradar-agent-gateway", "localhost"},
 		IPAddrs:   []string{"127.0.0.1"},
 	},
 	{
 		Component: "web",
 		CN:        "web.serviceradar",
-		DNSNames:  []string{"web", "serviceradar-web-ng", "web-ng", "serviceradar-web", "localhost"},
+		DNSNames:  []string{"web", "web.serviceradar", "serviceradar-web-ng", "web-ng", "serviceradar-web", "localhost"},
 		IPAddrs:   []string{"127.0.0.1"},
 	},
 }

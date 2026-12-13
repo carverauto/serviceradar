@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"golang.org/x/crypto/bcrypt"
 )
 
 const (
@@ -347,6 +349,9 @@ func runComposeUpdateConfig(opts composeUpdateOptions) error {
 	adminPasswordHash, err := readCredential(adminPasswordHashFile)
 	if err != nil {
 		return fmt.Errorf("read admin password hash: %w", err)
+	}
+	if err := bcrypt.CompareHashAndPassword([]byte(adminPasswordHash), []byte(strings.TrimSpace(adminPassword))); err != nil {
+		return fmt.Errorf("verify admin password against %s: %w", adminPasswordHashFile, err)
 	}
 
 	edgeKeySize, _, err := regularFileSize(edgeKeyFile)

@@ -487,3 +487,53 @@ func TestComposeUpdateConfigRejectsNullCoreConfig(t *testing.T) {
 		})
 	}
 }
+
+func TestComposeUpdateConfigRejectsHashThatDoesNotMatchPassword(t *testing.T) {
+	t.Parallel()
+
+	unrelated, err := bcrypt.GenerateFromPassword([]byte("synthetic-other-password"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		hash string
+		want error
+	}{
+		"mismatched": {string(unrelated), bcrypt.ErrMismatchedHashAndPassword},
+		"malformed":  {"not-a-bcrypt-hash", bcrypt.ErrHashTooShort},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newComposeFixture(t, `{}`)
+			if err := runComposeUpdateConfig(f.opts); err != nil {
+				t.Fatal(err)
+			}
+			corePath := filepath.Join(f.configDir, "core.json")
+			coreBefore, err := os.ReadFile(corePath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(f.authDir, "admin-password-hash"), []byte(tc.hash), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(f.opts.CertDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			legacy := filepath.Join(f.opts.CertDir, "admin-password-hash")
+			if err := os.WriteFile(legacy, []byte("synthetic-legacy-value"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := runComposeUpdateConfig(f.opts); !errors.Is(err, tc.want) {
+				t.Fatalf("error = %v, want %v", err, tc.want)
+			}
+			if coreAfter, err := os.ReadFile(corePath); err != nil || !bytes.Equal(coreAfter, coreBefore) {
+				t.Fatalf("core.json changed after a rejected hash: %v", err)
+			}
+			if raw, err := os.ReadFile(legacy); err != nil || string(raw) != "synthetic-legacy-value" {
+				t.Fatalf("legacy secret was not preserved: %q, %v", raw, err)
+			}
+		})
+	}
+}
