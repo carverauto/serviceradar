@@ -43,7 +43,8 @@ newgrp docker
 
 Install [Docker Desktop](https://www.docker.com/products/docker-desktop/) and ensure it's running.
 
-On Apple Silicon (`arm64`), the published ServiceRadar Elixir images currently run as `linux/amd64` under Rosetta 2 emulation. Set `ELIXIR_ERL_OPTIONS="+fnu +JMsingle true"` in `.env` (or your shell environment) before starting Compose so BEAM's single-mapped JIT stays coherent under Rosetta 2 and preloaded NIFs such as `prim_tty` initialize cleanly.
+For Apple Silicon Macs running the `linux/amd64` OTP 29 images under Rosetta 2,
+see the [Compose JIT setting](docs/docs/docker-setup.md#apple-silicon-with-rosetta-2).
 
 ## Quick Start
 

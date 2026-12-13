@@ -364,9 +364,8 @@ kernel/runtime visibility; the Compose stack acts as the NATS/CNPG/UI sink.
 
 ### Step 1: Start ServiceRadar With EventWriter Enabled
 
-```bash
-APP_TAG=sha-<release-sha> EVENT_WRITER_ENABLED=true docker compose up -d
-```
+Follow the [Docker Compose quick start](./docker-setup.md#quick-start) with
+EventWriter enabled.
 
 Regenerate certs if your `cert-data` volume was created before Falcosidekick
 certs were available:

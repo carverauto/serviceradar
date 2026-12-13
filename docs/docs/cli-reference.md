@@ -211,7 +211,7 @@ srctl nats-bootstrap --verify --config /etc/nats/nats.conf
 | `-output-dir` | Where to write NATS config files (default `/etc/nats`). |
 | `-operator-name` | NATS operator name (default `serviceradar`). |
 | `-import-operator-seed` | Import an existing operator seed instead of generating one. |
-| `-local` | Generate operator and accounts locally without the core API. |
+| `-local` | Generate the operator and accounts offline. The platform account uses canonical ServiceRadar subjects without namespace rewrites. |
 | `-jetstream` / `-jetstream-dir` | Enable JetStream and set its storage directory. |
 | `-tls-cert` / `-tls-key` / `-tls-ca` / `-no-tls` | TLS settings for the NATS server. |
 | `-verify` / `-config` | Verify an existing NATS bootstrap against a `nats.conf`. |

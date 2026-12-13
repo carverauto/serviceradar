@@ -16,6 +16,19 @@ posting-list cache with eviction on update. The defaults are in the `dgraph`
 service environment in `docker-compose.yml`.
 See [Network Topology](./network-topology.md).
 
+## Apple Silicon with Rosetta 2
+
+When running the `linux/amd64` OTP 29 images on Apple Silicon macOS under
+Rosetta 2, add this line to `.env` before starting Compose, or export the
+same setting in your shell.
+
+```dotenv
+ELIXIR_ERL_OPTIONS="+fnu +JMsingle true"
+```
+
+`+JMsingle true` selects single-mapped BEAM JIT code so preloaded NIFs such
+as `prim_tty` can initialize under Rosetta 2.
+
 ## Quick Start
 
 ```bash
@@ -25,11 +38,6 @@ cd serviceradar
 # Pin a published release tag or published sha tag.
 # Unset APP_TAG defaults to the moving `latest` tag, which is not reproducible.
 export APP_TAG=<published-release-tag>
-
-# On Apple Silicon (arm64 macOS) running linux/amd64 images under Rosetta 2,
-# pass +JMsingle true so BEAM JIT NIF stubs stay coherent across code-cache
-# invalidation:
-# export ELIXIR_ERL_OPTIONS="+fnu +JMsingle true"
 
 docker compose pull
 docker compose up -d
@@ -43,6 +51,9 @@ Access ServiceRadar at http://localhost (Caddy). Log in with `root@localhost` an
 MCP at `/mcp` is off by default. Enable it with
 `SERVICERADAR_MCP_ENABLED=true` and see [MCP Integration](./mcp-integration.md)
 for Helm, Compose, and Codex / Claude Code / Grok client setup.
+
+Compose enables EventWriter by default to persist telemetry from JetStream.
+Set `EVENT_WRITER_ENABLED=false` in `.env` to disable persistence by EventWriter.
 
 ## Common Commands
 
@@ -95,7 +106,8 @@ docker compose up -d
 ```
 
 Fresh installs and already-migrated PG18 volumes automatically no-op in the
-migration step.
+migration step. Fresh CNPG data volumes initialize with `UTF8` encoding and the
+`C.UTF-8` locale. Existing PG18 data volumes keep their encoding and locale.
 
 Current compose defaults store generated NATS runtime credentials in the named
 `nats-creds` volume, so `docker compose down -v` gives you a clean bootstrap for
@@ -130,6 +142,10 @@ docker compose run --rm \
 
 The stack auto-generates mTLS certificates on first boot. Certificates live in the `cert-data` volume and are mounted into each service as needed.
 Docker Compose uses the built-in certificate generator.
+
+Web-NG connects to NATS with its web certificate and the `platform.creds` JWT
+credential. The NATS resolver setup copies only that credential into the
+dedicated `nats-platform-creds` volume, which Web-NG mounts read-only.
 
 If you need to verify cert generation:
 
