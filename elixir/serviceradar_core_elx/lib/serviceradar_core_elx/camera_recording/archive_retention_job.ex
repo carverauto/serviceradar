@@ -10,9 +10,10 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJob do
 
   For each entry the pass compares all objects with the receipt, commits the
   decision to delete after the hold check, deletes each object, and marks the
-  copy `:deleted` only when a `HEAD` confirms that every object is gone. An entry
-  whose objects differ or were already gone becomes `:missing` instead. Only the
-  archive copy is deleted. A local copy stays under the local retention rules.
+  copy `:deleted` only after confirming every object's absence with `HEAD`.
+  A receipt mismatch during inspection marks the entry `:missing`. An absent
+  object also marks it `:missing` before a deletion starts. A resumed deletion
+  accepts objects already absent. Local retention still governs the local copy.
 
   Without a delete credential the pass deletes nothing. A batch with failures in
   which nothing was deleted ends the pass, so an unreachable provider or a key

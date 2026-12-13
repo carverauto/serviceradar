@@ -1649,13 +1649,8 @@ for the deleted version on versioned buckets). Only then does the entry move to
 resumption under the pass limit above (C1). Provider refusals become eligible
 again 24 hours after the refusal was recorded.
 
-Archive retention is also an explicit mode: `limited` (default 30 days, bounds 1
-to 3,650 days) or `unlimited` (never delete archive copies). Any limited value
-in bounds is valid. When both the archive retention and the maximum local age
-are limited and the retention is shorter than the maximum local age rounded up
-to whole days, the settings UI shows a warning, not a refusal: archive copies
-will then expire while their local copies remain, so that footage keeps a
-single local copy for the rest of its local life.
+See the [operator guide](../../../docs/docs/camera-recording.md#application-managed-object-retention-and-object-tier-byte-budget)
+for retention modes, effective limits, and the single-copy local tail warning.
 
 Expiry deletes only the archive copy. When the archive copy of a block whose
 local copy is still present expires, the job deletes the archive objects as
