@@ -21,6 +21,9 @@ defmodule ServiceRadar.Inventory.InterfaceSettings do
   alias ServiceRadar.Inventory.Changes.NormalizeInterfaceEgressConfig
   alias ServiceRadar.Inventory.Changes.NormalizeInterfaceMetricsConfig
   alias ServiceRadar.Inventory.Changes.ScheduleEgressProjection
+  alias ServiceRadar.Inventory.Changes.ScheduleThresholdEvaluator
+  alias ServiceRadar.Inventory.Changes.SyncMetricEventRules
+  alias ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig
   alias ServiceRadar.Inventory.InterfaceMetrics
   alias ServiceRadar.Policies.Checks.ActorHasPermission
 
@@ -86,6 +89,9 @@ defmodule ServiceRadar.Inventory.InterfaceSettings do
 
       change NormalizeInterfaceMetricsConfig
       change NormalizeInterfaceEgressConfig
+      change ScheduleThresholdEvaluator
+      change SyncMetricEventRules
+      change SyncSnmpInterfaceConfig
       change ScheduleEgressProjection
     end
 
@@ -95,6 +101,9 @@ defmodule ServiceRadar.Inventory.InterfaceSettings do
 
       change NormalizeInterfaceMetricsConfig
       change NormalizeInterfaceEgressConfig
+      change ScheduleThresholdEvaluator
+      change SyncMetricEventRules
+      change SyncSnmpInterfaceConfig
       change ScheduleEgressProjection
     end
 
@@ -112,9 +121,9 @@ defmodule ServiceRadar.Inventory.InterfaceSettings do
       change set_attribute(:interface_uid, arg(:interface_uid))
       change NormalizeInterfaceMetricsConfig
       change NormalizeInterfaceEgressConfig
-      change ServiceRadar.Inventory.Changes.ScheduleThresholdEvaluator
-      change ServiceRadar.Inventory.Changes.SyncMetricEventRules
-      change ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig
+      change ScheduleThresholdEvaluator
+      change SyncMetricEventRules
+      change SyncSnmpInterfaceConfig
       change ScheduleEgressProjection
     end
 
@@ -140,6 +149,9 @@ defmodule ServiceRadar.Inventory.InterfaceSettings do
       require_atomic? false
       change set_attribute(:metrics_enabled, arg(:enabled))
       change NormalizeInterfaceMetricsConfig
+      change ScheduleThresholdEvaluator
+      change SyncMetricEventRules
+      change SyncSnmpInterfaceConfig
     end
 
     update :set_tags do

@@ -13,8 +13,10 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
 
   A caller that passes `metric_source` in the context has its save rejected when the
   interface is gone, has since moved to another collection source, or has lost the
-  catalog that a changed, non-empty SNMP selection depends on. Polling is then synced
-  from that same checked interface, whatever discovery writes during the save.
+  catalog that a changed, non-empty SNMP selection depends on.
+
+  A save that adds counters or passes `metric_source` is checked and synced against one
+  read of the interface, whatever discovery writes during the save.
 
   A device without a profile, credential or host keeps its selection, and saving that
   selection again starts polling once they exist. Any other failure rejects the save.
@@ -52,7 +54,7 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
   @impl true
   def change(changeset, _opts, _context) do
     changeset
-    |> Ash.Changeset.before_action(&check_metric_source/1)
+    |> check_shown_source()
     |> Ash.Changeset.after_action(fn changeset, %InterfaceSettings{} = settings ->
       if InterfaceMetrics.selection_supplied?(changeset),
         do: sync(settings, changeset.context),
@@ -64,14 +66,21 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
   # An atomic update never calls change/3, so the hook is registered here too.
   def atomic(changeset, opts, context), do: {:ok, change(changeset, opts, context)}
 
-  defp check_metric_source(%{context: %{metric_source: expected}} = changeset) do
+  defp check_shown_source(%{context: %{metric_source: expected}} = changeset),
+    do: Ash.Changeset.before_action(changeset, &check_metric_source(&1, expected))
+
+  defp check_shown_source(changeset), do: changeset
+
+  defp check_metric_source(changeset, expected) do
     key = %{
       device_id: Ash.Changeset.get_attribute(changeset, :device_id),
       interface_uid: Ash.Changeset.get_attribute(changeset, :interface_uid)
     }
 
     with {:ok, interface} <-
-           load_interface(key, actor: SystemActor.system(:snmp_interface_config_sync)),
+           synced_interface(changeset.context, key,
+             actor: SystemActor.system(:snmp_interface_config_sync)
+           ),
          ^expected <- if(InterfaceMetrics.sysmon?(interface), do: :sysmon, else: :snmp),
          false <- catalog_lost?(changeset, interface) do
       Ash.Changeset.set_context(changeset, %{checked_interface: interface})
@@ -83,8 +92,6 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
         )
     end
   end
-
-  defp check_metric_source(changeset), do: changeset
 
   defp catalog_lost?(changeset, interface) do
     changeset.context[:snmp_selection_changed?] == true and

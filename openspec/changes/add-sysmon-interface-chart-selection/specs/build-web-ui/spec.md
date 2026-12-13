@@ -31,7 +31,8 @@ The interface details page SHALL offer Sysmon byte and total packet charts for a
 - **WHEN** one page saves a counter, threshold or group and the older page then saves a different one
 - **THEN** both changes are stored
 - **AND** an edit to a group that the other page changed or deleted is rejected
-- **AND** a threshold save for a counter that the other page selected or deselected is rejected
+- **AND** a threshold save is rejected when the other page selected, deselected or changed the threshold of that counter under either IF-MIB name
+- **AND** the form then shows the current values, so a second save is based on them
 
 #### Scenario: Source changes after the page is shown
 - **GIVEN** an operator changes a chart or collection choice on a displayed port

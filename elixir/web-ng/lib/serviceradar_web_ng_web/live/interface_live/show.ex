@@ -22,6 +22,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
 
   @settings_edits ~w(toggle_metric toggle_favorite save_egress_settings save_metric_settings save_group delete_group)
   @settings_unread "Interface settings could not be loaded. Reload the page to change them."
+  @metric_changed "This metric changed after this form was opened. Review the current values below, then save again."
 
   @impl true
   def mount(_params, _session, socket) do
@@ -256,15 +257,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
     if metric_name == "Unknown" or socket.assigns.metric_source == :sysmon do
       {:noreply, socket}
     else
-      config = metric_threshold_config(socket.assigns.settings, metric_name)
-      interface = socket.assigns.interface
-      form = to_form(metric_form_values(metric_name, config, interface), as: :metric)
-
-      {:noreply,
-       socket
-       |> assign(:metric_form, form)
-       |> assign(:metric_modal_metric, metric_name)
-       |> assign(:metric_modal_open, true)}
+      {:noreply, show_metric_form(socket, metric_name)}
     end
   end
 
@@ -291,7 +284,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
       {:noreply, put_flash(socket, :error, "Metric name is required")}
     else
       with {:ok, current} <- reload_settings(socket),
-           :ok <- check_shown_selection(socket, current, metric_name),
+           {:shown, true, _current} <- {:shown, same_metric?(socket, current, metric_name), current},
            attrs = metric_settings_attrs(current, params, metric_name),
            {:ok, updated_settings} <- upsert_chart_settings(current, attrs) do
         {:noreply,
@@ -301,6 +294,13 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
          |> assign(:metric_modal_metric, nil)
          |> put_flash(:info, "Metric settings saved")}
       else
+        {:shown, false, current} ->
+          {:noreply,
+           current
+           |> refresh_interface_metrics(current.assigns.settings)
+           |> show_metric_form(metric_name)
+           |> put_flash(:error, @metric_changed)}
+
         {:error, reason} ->
           {:noreply, put_flash(socket, :error, metrics_save_error(reason, "Failed to save metric settings."))}
       end
@@ -370,13 +370,27 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
     end
   end
 
-  defp check_shown_selection(shown, current, metric_name) do
-    selected = fn socket ->
-      names = MetricsQuery.selection(socket.assigns.settings, :snmp)
-      Enum.filter(InterfaceMetrics.counter_names(metric_name), &(&1 in names))
-    end
+  defp show_metric_form(socket, metric_name) do
+    config = metric_threshold_config(socket.assigns.settings, metric_name)
+    form = to_form(metric_form_values(metric_name, config, socket.assigns.interface), as: :metric)
 
-    if selected.(shown) == selected.(current), do: :ok, else: {:error, :selection_changed}
+    socket
+    |> assign(:metric_form, form)
+    |> assign(:metric_modal_metric, metric_name)
+    |> assign(:metric_modal_open, true)
+  end
+
+  defp same_metric?(shown, current, metric_name) do
+    names = InterfaceMetrics.counter_names(metric_name)
+
+    [shown, current] =
+      for %{assigns: %{settings: settings}} <- [shown, current] do
+        selected = MetricsQuery.selection(settings, :snmp)
+        thresholds = settings |> settings_map_value(:metric_thresholds) |> Map.take(names)
+        {Enum.filter(names, &(&1 in selected)), %{metric_thresholds: thresholds}}
+      end
+
+    elem(shown, 0) == elem(current, 0) and InterfaceMetrics.same_thresholds?(elem(shown, 1), elem(current, 1))
   end
 
   defp metric_settings_attrs(socket, params, metric_name) do

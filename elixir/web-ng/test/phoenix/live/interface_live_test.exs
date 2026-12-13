@@ -9,6 +9,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
   alias ServiceRadar.AgentConfig.DependencyDispatcher
   alias ServiceRadar.Inventory.InterfaceSettings
   alias ServiceRadarWebNG.AshTestHelpers
+  alias ServiceRadarWebNG.Auth.Guardian
   alias ServiceRadarWebNG.Repo
   alias ServiceRadarWebNGWeb.DeviceLive.InterfaceData
   alias ServiceRadarWebNGWeb.DeviceLive.InterfaceRuntime
@@ -1854,6 +1855,125 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
       assert polled_names(id) == ["ifOutErrors::#{uid}"]
     end
 
+    test "create, PATCH and the enable action sync polling and rules like a page save", %{
+      scope: scope,
+      user: user,
+      device_uid: id
+    } do
+      {:ok, token, _claims} = Guardian.create_access_token(user)
+
+      patch = fn settings, attrs ->
+        data = %{"type" => "interface_setting", "id" => settings.id, "attributes" => attrs}
+
+        build_conn()
+        |> put_req_header("authorization", "Bearer #{token}")
+        |> put_req_header("content-type", "application/vnd.api+json")
+        |> Phoenix.ConnTest.patch("/api/v2/interface-settings/#{settings.id}", %{"data" => data})
+        |> json_response(200)
+      end
+
+      action = fn settings, attrs ->
+        {:ok, _} =
+          settings
+          |> Ash.Changeset.for_update(:set_metrics_enabled, %{enabled: attrs["metrics_enabled"]}, scope: scope)
+          |> Ash.update()
+      end
+
+      uid = "ifindex:98"
+      _polled? = polled_host_port(id, uid, 98)
+      put_catalog(id, uid, @error_catalog)
+      Repo.query!("DELETE FROM platform.snmp_oid_configs WHERE name = $1", ["ifInErrors::#{uid}"])
+      threshold = %{"comparison" => "gt", "value" => 5, "alert" => %{"enabled" => true}}
+
+      rules = fn ->
+        for {table, kind} <- [{"event_rules", "event"}, {"stateful_alert_rules", "alert"}] do
+          name = "metric:#{kind}:#{id}:#{uid}:ifInErrors"
+          %{rows: [[enabled]]} = Repo.query!("SELECT enabled FROM platform.#{table} WHERE name = $1", [name])
+          enabled
+        end
+      end
+
+      current = fn ->
+        {:ok, settings} = InterfaceSettings.get_by_interface(id, uid, scope: scope)
+        settings
+      end
+
+      attrs = %{
+        device_id: id,
+        interface_uid: uid,
+        metrics_enabled: true,
+        metrics_selected: ["ifInErrors"],
+        metric_thresholds: %{"ifInErrors" => threshold}
+      }
+
+      {:ok, _} = InterfaceSettings |> Ash.Changeset.for_create(:create, attrs, scope: scope) |> Ash.create()
+      polled = ["ifInErrors::#{uid}"]
+      assert {polled_names(id), rules.()} == {polled, [true, true]}
+
+      for save <- [patch, action] do
+        save.(current.(), %{"metrics_enabled" => false})
+        assert current.().metrics_selected == []
+        assert {polled_names(id), rules.()} == {[], [false, false]}
+
+        save.(current.(), %{"metrics_enabled" => true})
+        assert current.().metrics_selected == ["ifInErrors"]
+        assert {polled_names(id), rules.()} == {polled, [true, true]}
+      end
+
+      Repo.query!("UPDATE platform.stateful_alert_rules SET enabled = false WHERE name = $1", [
+        "metric:alert:#{id}:#{uid}:ifInErrors"
+      ])
+
+      for unchanged <- [
+            %{"metrics_selected" => ["ifInErrors"]},
+            %{"tags" => ["edge"]},
+            %{"sysmon_metrics_selected" => ["network.packets_recv"]},
+            %{"sysmon_metrics_selected" => []}
+          ] do
+        patch.(current.(), unchanged)
+        assert {polled_names(id), rules.()} == {polled, [true, false]}
+      end
+
+      patch.(current.(), %{"metric_thresholds" => %{"ifInErrors" => %{threshold | "value" => 9}}})
+      assert rules.() == [true, true]
+    end
+
+    test "discovery that replaces the catalog during a save does not leave a chosen counter unpolled", %{
+      scope: scope,
+      device_uid: id
+    } do
+      uid = "ifindex:99"
+      _polled? = polled_host_port(id, uid, 99)
+      off = %{metrics_enabled: false, metrics_selected: []}
+
+      save = fn changeset ->
+        changeset
+        |> Ash.Changeset.before_action(fn changeset ->
+          put_catalog(id, uid, @octet_catalog)
+          changeset
+        end)
+        |> then(&if(&1.action_type == :update, do: Ash.update(&1), else: Ash.create(&1)))
+      end
+
+      for names <- [["ifInErrors"], []], opts <- [[], [context: %{metric_source: :snmp}], :update] do
+        put_catalog(id, uid, @error_catalog)
+        {:ok, stored} = InterfaceSettings.upsert(id, uid, off, scope: scope)
+        Repo.query!("DELETE FROM platform.snmp_oid_configs WHERE name = $1", ["ifInErrors::#{uid}"])
+        attrs = %{metrics_enabled: true, metrics_selected: names}
+
+        changeset =
+          if opts == :update do
+            Ash.Changeset.for_update(stored, :update, attrs, scope: scope)
+          else
+            key = %{device_id: id, interface_uid: uid}
+            Ash.Changeset.for_create(InterfaceSettings, :upsert, Map.merge(key, attrs), [scope: scope] ++ opts)
+          end
+
+        assert {:ok, %{metrics_selected: ["ifInErrors"]}} = save.(changeset)
+        assert polled_names(id) == ["ifInErrors::#{uid}"]
+      end
+    end
+
     test "turning off a port that was never on keeps its independent counter", %{scope: scope, device_uid: id} do
       uid = "ifindex:95"
       polled? = polled_host_port(id, uid, 95)
@@ -2335,13 +2455,70 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
         newer |> element(toggle) |> render_click()
         assert {[], _thresholds, []} = deselected = stored.()
 
-        assert save.(stale) =~ "Reload the page"
+        assert save.(stale) =~ "changed after this form was opened"
         assert stored.() == deselected
 
         {:ok, reloaded, _html} = live(conn, path)
         assert save.(reloaded) =~ "Metric settings saved"
         assert {[^name], _thresholds, [_ | _]} = stored.()
         reloaded |> element(toggle) |> render_click()
+      end
+    end
+
+    test "a threshold form opened before that threshold changed shows the new values instead of replacing them", %{
+      conn: conn,
+      scope: scope,
+      device_uid: id
+    } do
+      use_interface_rates()
+      names = ~w(ifInOctets ifHCInOctets ifOutOctets ifHCOutOctets)
+      uid = "ifindex:97"
+      _polled? = polled_host_port(id, uid, 97)
+      catalog = for {name, index} <- Enum.with_index(names, 1), do: %{"name" => name, "oid" => "1.3.6.1.4.1.#{index}"}
+      put_catalog(id, uid, catalog)
+
+      config = fn value, enabled ->
+        %{"enabled" => enabled, "threshold_type" => "absolute", "comparison" => "gt", "value" => value}
+      end
+
+      initial = Map.new(names, &{&1, config.(5, true)})
+      on = %{metrics_enabled: true, metrics_selected: names, metric_thresholds: initial}
+
+      stored = fn ->
+        {:ok, settings} = InterfaceSettings.get_by_interface(id, uid, scope: scope)
+        settings.metric_thresholds
+      end
+
+      submit = fn view, name ->
+        params = Map.put(config.("7", "true"), "name", name)
+        render_submit(view, "save_metric_settings", %{"metric" => params})
+      end
+
+      for {name, changed, unrelated} <- [
+            {"ifInOctets", "ifInOctets", "ifOutOctets"},
+            {"ifHCInOctets", "ifInOctets", "ifHCOutOctets"},
+            {"ifOutOctets", "ifHCOutOctets", "ifInOctets"},
+            {"ifHCOutOctets", "ifHCOutOctets", "ifHCInOctets"}
+          ] do
+        {:ok, _} = InterfaceSettings.upsert(id, uid, on, scope: scope)
+        {:ok, view, _html} = live(conn, ~p"/devices/#{id}/interfaces/#{uid}")
+        render_click(view, "open_metric_modal", %{"metric" => name})
+
+        newer = %{initial | changed => config.(9, false)}
+        {:ok, _} = InterfaceSettings.upsert(id, uid, %{metric_thresholds: newer}, scope: scope)
+        assert submit.(view, name) =~ "changed after this form was opened"
+        assert stored.() == newer
+
+        assert has_element?(view, "#metric-settings-form input[type=checkbox][name='metric[enabled]'][checked]") ==
+                 newer[name]["enabled"]
+
+        newer = %{newer | unrelated => config.(11, false)}
+        {:ok, _} = InterfaceSettings.upsert(id, uid, %{metric_thresholds: newer}, scope: scope)
+        assert submit.(view, name) =~ "Metric settings saved"
+        saved = stored.()
+        assert %{"enabled" => true, "value" => value} = saved[name]
+        assert value == 7
+        assert Map.delete(saved, name) == Map.delete(newer, name)
       end
     end
 

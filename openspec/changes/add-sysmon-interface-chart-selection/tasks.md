@@ -17,6 +17,7 @@
 - [x] 1.16 Refuse conflicting definitions of one OID and collapse equivalent ones.
 - [x] 1.17 Evaluate thresholds on the 32-bit or 64-bit counter that has samples.
 - [x] 1.18 Enable the counters discovery offers, reject new selections that cannot be polled, and treat an interface without settings as off.
+- [x] 1.19 Sync polling and rules for every settings action, from the interface the selection was checked against.
 
 ## 2. UI
 - [x] 2.1 Use one selection helper for the interface page, device table and favorites.
@@ -31,6 +32,7 @@
 - [x] 2.10 Apply each page edit to the current settings, and reject edits to a changed group.
 - [x] 2.11 Show discovery guidance instead of collection controls for ports without discovered counters.
 - [x] 2.12 Reject stale threshold saves for a deselected counter and groups without members.
+- [x] 2.13 Reject a threshold form whose stored threshold changed, and show the current values.
 
 ## 3. Verification
 - [x] 3.1 Add synthetic tests for both catalog transitions, groups, favorites, delayed saves and the column shape.

@@ -118,6 +118,16 @@ The system SHALL store the Sysmon chart selection for an interface separately fr
 - **THEN** the save is rejected and the stored settings, rules and polling OIDs are unchanged
 - **AND** a stored selection that discovery no longer fully offers can still be saved unchanged
 
+#### Scenario: Catalog replaced while a selection is saved
+- **GIVEN** a new selection that the discovered catalog offers
+- **WHEN** discovery replaces that catalog before the save finishes
+- **THEN** the selected counters are polled at the OIDs of the catalog they were checked against
+
+#### Scenario: Settings changed through the API
+- **GIVEN** a port with a polled counter and generated threshold rules
+- **WHEN** a caller turns its collection off or on, or changes its thresholds, through any settings action
+- **THEN** its polling OIDs and rules follow the change as they do for a page save
+
 #### Scenario: Turning off collection that was never on
 - **GIVEN** a port without stored settings and an independently configured counter named for it
 - **WHEN** its collection is turned off

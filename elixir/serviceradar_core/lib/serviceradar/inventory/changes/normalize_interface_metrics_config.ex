@@ -169,9 +169,16 @@ defmodule ServiceRadar.Inventory.Changes.NormalizeInterfaceMetricsConfig do
       case SyncSnmpInterfaceConfig.load_interface(settings_key(changeset),
              actor: SystemActor.system(:interface_settings)
            ) do
-        {:ok, interface} -> offered_selection(changeset, proposed, interface)
-        {:error, :interface_not_found} -> {:error, unresolved_selection()}
-        {:error, error} -> {:error, error}
+        {:ok, interface} ->
+          changeset
+          |> Ash.Changeset.set_context(%{checked_interface: interface})
+          |> offered_selection(proposed, interface)
+
+        {:error, :interface_not_found} ->
+          {:error, unresolved_selection()}
+
+        {:error, error} ->
+          {:error, error}
       end
     else
       {:ok, changeset}
