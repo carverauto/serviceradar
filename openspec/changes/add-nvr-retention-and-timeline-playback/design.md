@@ -1022,7 +1022,7 @@ claim is still live", with "the writer is retired", and keeps every other check:
 | The block is on the reserved storage lifetime | NVR member's storage UUID equals the row's `storage_id` |
 | Same identity | Block directory equals the row's `block_key`, and the verified journal identity, including the clock, equals `RecordingBlock.identity/1` of the row |
 | Fence history | The row is `open_local` (or already frozen with the identical descriptor, an exact retry); no disposition tombstone exists for the key |
-| Writer retired | The block is sealed (a sealed journal is immutable), or, for an incomplete journal, the row's claim is no longer live by database time, the Core worker for it has exited, and the NVR reports no active session for that source and profile |
+| Writer retired | The row's claim is no longer live by database time, or has since reserved a later block: a recorder finishes one block before it reserves the next. For an incomplete journal the NVR also refuses to recover a block that an admitted writer holds. It checks this in the process that admits writers, and a block directory is never reopened for writing, so no writer can start on the block during or after recovery. The reconciler leaves reservations younger than 10 minutes alone, longer than a block and its request can last |
 | Recovery state | The deployment recovery gate is ready for the current generation, and the storage lifetime is not awaiting current-history reconciliation after a restore |
 
 Live and historical freeze both take the same row lock (`recording_blocks.ex:226`
@@ -1081,10 +1081,12 @@ descriptor SHA-256. For each block:
    it as a sealed block. The tail after the last committed fragment is a gap
    with reason `incomplete_tail` and its exact media duration when known.
 4. **Rotated block**: apply the derived authority in R3, then as 2 or 3.
-5. **Unrecoverable**: if recovery fails (`empty_block`, identity mismatch,
-   corrupt or missing committed data), quarantine the block or journal (R2)
+5. **Unrecoverable**: if recovery fails (identity mismatch, corrupt or missing
+   committed data), quarantine the block or journal (R2)
    with its quarantined catalog entry and receipt; apply the quarantined-gap
-   rule (R2). Nothing is removed automatically.
+   rule (R2). Nothing is removed automatically. A block whose verified journal
+   commits no fragment is not such a block: it holds no media, so the NVR
+   removes it and Core marks its reservation `block_absent`.
 6. **Unattributable**: no Core authority. Quarantine it (R2) with reason class
    `unattributable`, raise an alarm and list it with the evidence on the
    health tab; never adopt it. Apply the quarantined-gap rule (R2).
@@ -1098,8 +1100,9 @@ the row is marked resolved so it is not re-examined.
 The NVR changes this needs:
 
 - `recover_block/2` refuses only when an active session or publication touches
-  that block or its source and profile, instead of whenever any recording is
-  active on the member (`capacity.ex:133-136`).
+  that block, instead of whenever any recording is active on the member. A
+  continuous recording always has an active session for its source and profile,
+  so refusing on those would keep its own earlier blocks from recovering.
 - The inventory page reports block state and the descriptor digest.
 - Recovery and the reconciler's reads use the existing read pool, bounded per
   page.

@@ -2614,13 +2614,15 @@ class NVRReleaseTest(unittest.TestCase):
         self.assertEqual(status, 200, next_receipt)
         self.assertEqual(self.member_status()["capacity"]["blocks"], 1)
 
-    def test_reclaim_refuses_active_and_unsealed_blocks_and_boot_finishes_pending_tombstone(self):
-        self.ingest_installation()
-        self.make_media(75)
-        units = self.ingest_units()
-        proc = self.start_ingest_release()
+    def block_header(self, sequence):
+        identity = {"source_id": "synthetic-network-camera", "profile": "recording", "recorder_epoch": 1,
+                    "block_sequence": sequence}
+        key = hashlib.sha256(json.dumps(list(identity.values()), separators=(",", ":")).encode()).hexdigest()
+        return key, self.ingest_header(identity=identity)
 
-        # Start an active ingest stream without sending the end marker.
+    def open_stream(self, units, sequence=0):
+        """Record into one block until it has committed media, and leave the stream open."""
+        block_id, header = self.block_header(sequence)
         connection = http.client.HTTPSConnection("localhost", self.ingest_port, context=self.ingest_tls, timeout=20)
         self.addCleanup(connection.close)
         connection.putrequest("POST", "/v1/recordings/ingest")
@@ -2628,18 +2630,101 @@ class NVRReleaseTest(unittest.TestCase):
         connection.putheader("Content-Type", "application/vnd.serviceradar.nvr-ingest.v1")
         connection.putheader("Transfer-Encoding", "chunked")
         connection.endheaders()
-        first = self.ingest_header() + b"".join(units)
+        first = header + b"".join(units)
         connection.send(f"{len(first):x}\r\n".encode() + first + b"\r\n")
-
+        media = self.spool / block_id / "media.m4s"
         deadline = time.monotonic() + 5
-        while time.monotonic() < deadline:
-            dirs = [p.name for p in self.spool.iterdir() if p.is_dir()]
-            if dirs and any(p.stat().st_size > 0 for p in self.spool.glob("*/media.m4s")):
-                active_id = dirs[0]
-                break
+        while not (media.exists() and media.stat().st_size > 0):
+            self.assertLess(time.monotonic(), deadline, "active stream did not persist a fragment")
             time.sleep(0.02)
-        else:
-            self.fail("active stream did not persist a fragment")
+        return connection, block_id
+
+    def drop_stream(self, connection, block_id):
+        """Cut the stream without its end marker and wait for the writer to let go of the block."""
+        connection.close()
+        deadline = time.monotonic() + 5
+        while True:
+            entry = json.loads(self.lookup([block_id])[1])["blocks"][0]
+            if not entry["writing"]:
+                break
+            self.assertLess(time.monotonic(), deadline, "writer did not retire after connection close")
+            time.sleep(0.05)
+        self.assertEqual(entry["state"], "incomplete", entry)
+
+    def recover_request(self, block_id, body, token=None):
+        return self.member_request_with_headers("POST", f"/v1/blocks/{block_id}/recover", body,
+                                                "application/vnd.serviceradar.nvr-recover.v1+json", token)
+
+    def test_interrupted_blocks_are_finished_while_another_block_records(self):
+        self.ingest_installation()
+        self.make_media(75)
+        units = self.ingest_units()
+        proc = self.start_ingest_release()
+        blocks = {}
+        for sequence in range(3):
+            connection, block_id = self.open_stream(units, sequence)
+            self.drop_stream(connection, block_id)
+            # The recover body is the ingest header without its length prefix.
+            blocks[sequence] = (block_id, self.block_header(sequence)[1][4:])
+        self.stop_ingest_release(proc)
+
+        (partial, partial_body), (empty, empty_body), (corrupt, corrupt_body) = blocks.values()
+        # One block stopped before its first fragment was committed: only the header record is left.
+        journal = (self.spool / empty / "journal").read_bytes()
+        (self.spool / empty / "journal").write_bytes(journal[:4 + struct.unpack("!I", journal[:4])[0] + 32])
+        # Another lost a committed byte, so nothing can vouch for it any more.
+        media = bytearray((self.spool / corrupt / "media.m4s").read_bytes())
+        media[0] ^= 0xff
+        (self.spool / corrupt / "media.m4s").write_bytes(media)
+
+        self.start_ingest_release()
+        # Refusals change nothing.
+        self.assertEqual(self.recover_request(partial, partial_body, token="incorrect-token")[0], 401)
+        other_generation = json.loads(partial_body) | {"recovery_generation": "00000000-0000-4000-8000-000000000098"}
+        for invalid in (empty_body, canonical(other_generation), b"not json"):
+            self.assertEqual(self.recover_request(partial, invalid)[:2], (400, b'{"error":"invalid_recover_request"}'))
+        self.recovery.write_bytes(self.ready.replace(b"ready", b"closed"))
+        self.assertEqual(self.recover_request(partial, partial_body)[:2], (503, b'{"error":"recover_unavailable"}'))
+        self.recovery.write_bytes(self.ready)
+        self.assertEqual(json.loads(self.lookup([partial])[1])["blocks"][0]["state"], "incomplete")
+
+        # A recording into another block goes on for the rest of the test.
+        _connection, active = self.open_stream(units, 3)
+        self.assertEqual(self.recover_request(active, self.block_header(3)[1][4:])[:2],
+                         (409, b'{"error":"block_active"}'))
+
+        recover = {"mode": "recover", "block_id": partial, "header": json.loads(partial_body), "timeout_ms": 30000}
+        self.assertEqual(self.run_client(recover), {"ok": "sealed"})
+        entry = json.loads(self.lookup([partial])[1])["blocks"][0]
+        status, descriptor = self.descriptor_request(partial)
+        self.assertEqual(status, 200, descriptor)
+        self.assertEqual((entry["state"], entry["descriptor_sha256"]), ("sealed", hashlib.sha256(descriptor).hexdigest()))
+        self.assertGreater(len(json.loads(descriptor)["fragments"]), 0)
+        self.assertEqual(self.run_client(recover), {"ok": "sealed"})
+        self.assertEqual(self.descriptor_request(partial), (200, descriptor))
+
+        status, body, _ = self.recover_request(empty, empty_body)
+        self.assertEqual((status, json.loads(body)["status"]), (200, "discarded"))
+        self.assertFalse((self.spool / empty).exists())
+        self.assertEqual(self.recover_request(empty, empty_body)[:2], (404, b'{"error":"block_not_found"}'))
+
+        self.assertEqual(self.recover_request(corrupt, corrupt_body)[:2], (409, b'{"error":"block_unrecoverable"}'))
+        self.assertEqual((self.spool / corrupt / "media.m4s").read_bytes(), bytes(media))
+
+        states = {entry["block_id"]: entry for entry in json.loads(self.lookup([active, empty])[1])["blocks"]}
+        self.assertTrue(states[active]["writing"])
+        self.assertEqual(states[empty]["state"], "absent")
+        report = self.member_status()
+        self.assertEqual(report["inventory"], "ready")
+        self.assertEqual(report["capacity"]["blocks"], sum(1 for p in self.spool.iterdir() if p.is_dir()))
+
+    def test_reclaim_refuses_active_and_unsealed_blocks_and_boot_finishes_pending_tombstone(self):
+        self.ingest_installation()
+        self.make_media(75)
+        units = self.ingest_units()
+        proc = self.start_ingest_release()
+
+        connection, active_id = self.open_stream(units)
 
         # Active writer block cannot be reclaimed.
         doc = self.reclaim_document("a" * 64)
@@ -2648,16 +2733,7 @@ class NVRReleaseTest(unittest.TestCase):
         self.assertFalse((self.spool / ".disposition-journal").exists())
 
         # Drop the connection without sealing; once writer retires, incomplete block is also refused.
-        connection.close()
-        deadline = time.monotonic() + 5
-        while time.monotonic() < deadline:
-            entry = json.loads(self.lookup([active_id])[1])["blocks"][0]
-            if not entry["writing"]:
-                break
-            time.sleep(0.05)
-        else:
-            self.fail("writer did not retire after connection close")
-        self.assertEqual(entry["state"], "incomplete", entry)
+        self.drop_stream(connection, active_id)
         self.assertEqual(self.reclaim_request(active_id, doc)[:2], (409, b'{"error":"block_not_sealed"}'))
         self.assertTrue((self.spool / active_id).is_dir())
 

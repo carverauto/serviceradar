@@ -528,6 +528,8 @@ defmodule ServiceRadarCoreElx.CameraRecording.ContinuousRecorderTest do
       assert_receive {:gap_recorded, %{reason: :nvr_refused, detail_class: "http_503", end_us: nil}}, 1_000
 
       # Advance past cooldown and start retry Block 1 in :streaming
+      # The refusal is announced before the recorder drains its queue; wait for the drain.
+      _ = ContinuousRecorder.status(pid)
       Agent.update(clock, fn _ -> 11_000 end)
       retry_us = @base_utc_us + 10_000_000
       send_unit(pid, harness.inbox_id, 3, 9_000, retry_us, @idr_payload)
@@ -598,6 +600,8 @@ defmodule ServiceRadarCoreElx.CameraRecording.ContinuousRecorderTest do
       assert_receive {:gap_recorded, %{reason: :nvr_refused, detail_class: "http_503", end_us: nil}}, 1_000
 
       # Advance past cooldown and start retry Block 1 in :streaming
+      # The refusal is announced before the recorder drains its queue; wait for the drain.
+      _ = ContinuousRecorder.status(pid)
       Agent.update(clock, fn _ -> 11_000 end)
       retry_us = @base_utc_us + 10_000_000
       send_unit(pid, harness.inbox_id, 3, 9_000, retry_us, @idr_payload)

@@ -642,7 +642,7 @@ case System.fetch_env!("NVR_TEST_MODE") do
     {:ok, %{publication_reserved_bytes: total}} = ServiceRadarNVR.capacity()
     true = total == 70_144 + pending
     {:error, :nvr_publication_capacity} = ServiceRadarNVR.prepare_publication(block_id, reference)
-    {:error, :nvr_publication_capacity} = ServiceRadarNVR.recover_block(block_id, identity)
+    {:error, :block_active} = ServiceRadarNVR.recover_block(block_id, identity)
     false = File.exists?(Path.join([root, block_id, "publication.json"]))
 
     # A stalled metadata write must not block admission, frame checks or rotation.
@@ -950,19 +950,9 @@ case System.fetch_env!("NVR_TEST_MODE") do
     read_files = fn -> Map.new(File.ls!(directory), &{&1, File.read!(Path.join(directory, &1))}) end
     before = read_files.()
 
+    # A recording into another block goes on throughout.
     {:ok, worker, _} = ServiceRadarNVR.start_recording(%{identity | source_id: "synthetic-other"}, clock)
-    {:error, :nvr_recordings_active} = ServiceRadarNVR.recover_block(block_id, expected)
-    ^before = read_files.()
-    monitor = Process.monitor(worker)
-    :ok = ServiceRadarNVR.stop(worker)
-
-    receive do
-      {:DOWN, ^monitor, :process, ^worker, :normal} -> :ok
-    after
-      5_000 -> raise "writer did not retire before recovery"
-    end
-
-    {:ok, %{reservations: 0}} = ServiceRadarNVR.capacity()
+    {:ok, %{reservations: 1}} = ServiceRadarNVR.capacity()
     {:error, :identity_or_header_mismatch} = ServiceRadarNVR.recover_block(block_id, %{expected | recorder_epoch: 2})
     {:error, :invalid_block_id} = ServiceRadarNVR.recover_block("../outside", expected)
     ^before = read_files.()
@@ -973,6 +963,8 @@ case System.fetch_env!("NVR_TEST_MODE") do
     {:ok, ^snapshot} = ServiceRadarNVR.recover_block(block_id, expected)
     ^sealed_files = read_files.()
     {:ok, ^snapshot} = ServiceRadarNVR.sealed_block(block_id)
+    {:ok, %{reservations: 1}} = ServiceRadarNVR.capacity()
+    :ok = ServiceRadarNVR.stop(worker)
 
   "recover_closed_in_flight" ->
     {:ok, [block_id]} = ServiceRadarNVR.list_blocks()

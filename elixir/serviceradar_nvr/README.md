@@ -369,9 +369,12 @@ a trusted same-VM caller may invoke
 `ServiceRadarNVR.recover_block(block_id, expected_identity)`. The expected identity
 includes the original source, profile, recorder epoch, block sequence and clock
 provenance. A directory name alone is insufficient. This is an explicit operation;
-startup does not repair blocks or resume capture.
+startup does not repair blocks or resume capture. Core's reconcile job uses the
+same recovery over
+[`POST /v1/blocks/<block_id>/recover`](../../docs/nvr-ingest.md#interrupted-block-recovery).
 
-Recovery refuses while any local writer holds a reservation or a publication task is active. The capacity owner
+Recovery refuses while a local writer or a publication task holds that block;
+recordings into other blocks continue. The capacity owner
 serializes the entire bounded repair against new admission, checks the retained
 inventory and physical free-space floor, and verifies the configured storage
 identity. It does not need capacity for a new media block. This local exclusion
@@ -383,7 +386,9 @@ bytes. Recovery discards only media beyond the committed high-water mark and an
 incomplete journal tail, then durably seals the nonempty prefix. It preserves
 the original identity and fragment timing. Complete corrupt records, mismatched
 identities, misplaced directories, empty blocks and changed initialization files
-are refused without repair. It never deletes a block or replaces committed media.
+are refused without repair. `recover_block/2` never deletes a block or replaces
+committed media; the HTTP route removes a block whose verified journal commits no
+fragment.
 Filesystem errors during repair can leave partial progress; retry the same
 operation after resolving the error. A timeout is an unknown outcome, not proof
 that nothing changed. Repeating a successful recovery returns the same sealed
@@ -394,8 +399,7 @@ The retained bytes remain available for reconciliation. A successful integrity
 check alone does not establish a supported media format.
 
 The resulting snapshot is local recovery evidence. Missing buffered frames are
-not recovered or advertised. Durable gap reporting, catalog publication, playback
-authorization and automatic assignment reconciliation remain pending.
+not recovered or advertised.
 
 ## Resource envelope
 

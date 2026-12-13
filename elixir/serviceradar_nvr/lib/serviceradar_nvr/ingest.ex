@@ -25,8 +25,10 @@ defmodule ServiceRadarNVR.Ingest do
   `POST /v1/blocks/<block_id>/reclaim` (`ServiceRadarNVR.Reclaim`, 30-second
   deadline) to tombstone and unlink one verified sealed block. Lookups and
   pages run in the shared read pool and report journal state, not verified
-  media. See `docs/nvr-ingest.md`, "Member status and block state" and "Local
-  block reclaim".
+  media. `POST /v1/blocks/<block_id>/recover` (`ServiceRadarNVR.Recover`,
+  35-second deadline) finishes one interrupted block. See `docs/nvr-ingest.md`,
+  "Member status and block state", "Local block reclaim" and "Interrupted block
+  recovery".
   """
   @behaviour Plug
 
@@ -38,6 +40,7 @@ defmodule ServiceRadarNVR.Ingest do
   alias ServiceRadarNVR.ListenerConfig
   alias ServiceRadarNVR.MemberStatus
   alias ServiceRadarNVR.Reclaim
+  alias ServiceRadarNVR.Recover
   alias ServiceRadarRecording.Inbox
   alias ServiceRadarRecordingControl.RecoveryGate
 
@@ -45,6 +48,7 @@ defmodule ServiceRadarNVR.Ingest do
 
   @archive_request_bytes 8192
   @reclaim_request_bytes 8192
+  @recover_request_bytes 1024
   # The read pool retires an admitted read after 10 s and its caller after 11 s.
   @read_deadline_ms 15_000
   @lookup_request_bytes 8192
@@ -125,6 +129,20 @@ defmodule ServiceRadarNVR.Ingest do
     else
       {:more, _partial, conn} -> respond(conn, 400, %{error: "invalid_reclaim_request"})
       _ -> respond(conn, 400, %{error: "invalid_reclaim_request"})
+    end
+  end
+
+  defp route(%{method: "POST", path_info: ["v1", "blocks", block_id, "recover"]} = conn, config) do
+    with ["application/vnd.serviceradar.nvr-recover.v1+json"] <- get_req_header(conn, "content-type"),
+         {:ok, body, conn} <-
+           read_body(conn, length: @recover_request_bytes, read_length: @recover_request_bytes, read_timeout: 5_000) do
+      case Recover.run(config, block_id, body) do
+        {503, %{error: error}} -> unavailable(conn, error)
+        {status, result} -> respond(conn, status, result)
+      end
+    else
+      {:more, _partial, conn} -> respond(conn, 400, %{error: "invalid_recover_request"})
+      _ -> respond(conn, 400, %{error: "invalid_recover_request"})
     end
   end
 
@@ -214,10 +232,11 @@ defmodule ServiceRadarNVR.Ingest do
   defp descriptor_refusal(conn, :block_not_sealed), do: respond(conn, 409, %{error: "block_not_sealed"})
   defp descriptor_refusal(conn, _class), do: respond(conn, 503, %{error: "descriptor_unavailable"})
 
-  # The archive, reclaim and read routes have their own deadlines; ingest
+  # The archive, reclaim, recover and read routes have their own deadlines; ingest
   # keeps the recording one.
   defp deadline_ms(%{path_info: ["v1", "blocks", _block_id, "archive"]}, _config), do: Archive.request_timeout_ms()
   defp deadline_ms(%{path_info: ["v1", "blocks", _block_id, "reclaim"]}, _config), do: Reclaim.request_timeout_ms()
+  defp deadline_ms(%{path_info: ["v1", "blocks", _block_id, "recover"]}, _config), do: Recover.request_timeout_ms()
   defp deadline_ms(%{path_info: ["v1", "blocks", _block_id, "descriptor"]}, _config), do: @read_deadline_ms
   defp deadline_ms(%{path_info: ["v1", "blocks", "lookup"]}, _config), do: @read_deadline_ms
   defp deadline_ms(%{path_info: ["v1", "blocks"]}, _config), do: @read_deadline_ms
@@ -304,8 +323,8 @@ defmodule ServiceRadarNVR.Ingest do
     :exit, _ -> :ok
   end
 
-  # A binary result is already canonical JSON, such as an archive receipt,
-  # reclaim receipt or a block descriptor.
+  # A binary result is already canonical JSON, such as an archive, reclaim or
+  # recovery receipt or a block descriptor.
   defp respond(conn, status, result) do
     body = if is_binary(result), do: result, else: Jason.encode!(result)
 

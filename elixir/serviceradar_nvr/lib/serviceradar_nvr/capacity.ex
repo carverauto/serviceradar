@@ -82,6 +82,13 @@ defmodule ServiceRadarNVR.Capacity do
   def recover_block(block_id, expected_identity),
     do: GenServer.call(__MODULE__, {:recover_block, block_id, expected_identity}, 30_000)
 
+  @doc """
+  Finish one interrupted block: `{:ok, :sealed}` after repairing and sealing it, or
+  `{:ok, :discarded}` after removing a block whose verified journal commits no media.
+  """
+  def finish_block(block_id, expected_identity),
+    do: GenServer.call(__MODULE__, {:finish_block, block_id, expected_identity}, 30_000)
+
   @impl true
   def init(config) do
     # Writers rotate at the configured fragment count. Reads, recovery and
@@ -235,30 +242,19 @@ defmodule ServiceRadarNVR.Capacity do
     end
   end
 
-  def handle_call({:recover_block, _block_id, _identity}, _from, %{publication: publication} = state)
-      when not is_nil(publication) do
-    {:reply, {:error, :nvr_publication_capacity}, state}
-  end
-
-  def handle_call({:recover_block, _block_id, _identity}, _from, %{reservations: reservations} = state)
-      when map_size(reservations) > 0 do
-    {:reply, {:error, :nvr_recordings_active}, state}
-  end
-
   def handle_call({:recover_block, block_id, identity}, _from, state) do
-    # Keep admission serialized through the repair and seal. There are no local
-    # writers, so verification cannot stall an admitted recording's write guard.
-    with {:ok, storage, state} <- storage_state(state),
-         :ok <- valid_block_id(block_id),
-         :ok <- not_tombstoned(state, block_id),
-         {:ok, state} <- ensure_ledger(state),
-         {:ok, free} <- Disk.available_bytes(storage.root),
-         :ok <- writable(free, state.config.reserve_bytes) do
-      result = Spool.recover_sealed(storage, block_id, identity, state.read_limits)
-      {:reply, result, settle(%{state | probe: nil}, block_id)}
-    else
-      {:error, _} = error -> {:reply, error, state}
-      {:error, reason, state} -> {:reply, {:error, reason}, state}
+    case recover(block_id, identity, state) do
+      {{:error, :enoent}, state} -> {:reply, {:error, missing(state.storage, block_id)}, state}
+      {result, state} -> {:reply, result, state}
+    end
+  end
+
+  def handle_call({:finish_block, block_id, identity}, _from, state) do
+    case recover(block_id, identity, state) do
+      {{:ok, _snapshot}, state} -> {:reply, {:ok, :sealed}, state}
+      {{:error, :empty_block}, state} -> discard_empty(block_id, state)
+      {{:error, :enoent}, state} -> {:reply, {:error, missing(state.storage, block_id)}, state}
+      {{:error, _} = error, state} -> {:reply, error, state}
     end
   end
 
@@ -419,6 +415,39 @@ defmodule ServiceRadarNVR.Capacity do
   end
 
   defp not_tombstoned(_state, _block_id), do: :ok
+
+  # Runs in this process, so no writer can be admitted for the block meanwhile.
+  # Other recordings continue: the work is bounded by one block, like reclaim.
+  defp recover(block_id, identity, state) do
+    with {:ok, storage, state} <- storage_state(state),
+         :ok <- valid_block_id(block_id),
+         true <- not MapSet.member?(busy_blocks(state), block_id) || {:error, :block_active},
+         :ok <- not_tombstoned(state, block_id),
+         {:ok, state} <- ensure_ledger(state),
+         {:ok, free} <- Disk.available_bytes(storage.root),
+         :ok <- writable(free, state.config.reserve_bytes) do
+      result = Spool.recover_sealed(storage, block_id, identity, state.read_limits)
+      {result, settle(%{state | probe: nil}, block_id)}
+    else
+      {:error, _} = error -> {error, state}
+      {:error, reason, state} -> {{:error, reason}, state}
+    end
+  end
+
+  defp missing(storage, block_id) do
+    if File.exists?(Path.join(storage.root, block_id)), do: :invalid_block_directory, else: :block_not_found
+  end
+
+  # The journal verified and commits no fragment, so any bytes left are a write
+  # that never completed.
+  defp discard_empty(block_id, state) do
+    result =
+      with :ok <- RecoveryGate.check(state.config.recovery_gate),
+           :ok <- DispositionJournal.unlink_block(state.storage, block_id),
+           do: {:ok, :discarded}
+
+    {:reply, result, settle(%{state | probe: nil}, block_id)}
+  end
 
   defp do_reclaim(storage, block_id, request, state) do
     case Map.fetch(state.tombstones, block_id) do

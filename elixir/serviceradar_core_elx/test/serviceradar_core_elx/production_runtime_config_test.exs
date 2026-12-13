@@ -1110,10 +1110,10 @@ defmodule ServiceRadarCoreElx.ProductionRuntimeConfigTest do
     assert queues_override[:nvr_archive] == 4
   end
 
-  test "prod Oban crontab schedules NVR local retention every 60 seconds on maintenance" do
+  test "prod Oban crontab schedules the NVR member jobs on maintenance" do
     crontab = oban_crontab(read_prod_config())
-    entry = {"* * * * *", ServiceRadarCoreElx.CameraRecording.LocalRetentionJob, [queue: :maintenance]}
-    assert entry in crontab
+    assert {"* * * * *", ServiceRadarCoreElx.CameraRecording.LocalRetentionJob, [queue: :maintenance]} in crontab
+    assert {"*/5 * * * *", ServiceRadarCoreElx.CameraRecording.NVRReconcileJob, [queue: :maintenance]} in crontab
   end
 
   test "prod Oban crontab deduplicates SettingsBackupDestination.ExportScheduler when AshOban is enabled" do

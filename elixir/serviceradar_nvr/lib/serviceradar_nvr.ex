@@ -298,7 +298,8 @@ defmodule ServiceRadarNVR do
   @doc """
   Recover and seal one retained block using its expected identity (including clock).
 
-  Refuses while any local recording or publication operation is active. The provisioned volume
+  Refuses with `:block_active` while a local writer or publication holds this
+  block; recordings into other blocks continue. The provisioned volume
   must already have exclusive attachment and the previous writer must be retired;
   this local guard does not fence another replica. No capture or publication starts.
   Includes `init_format` as in `sealed_block/1`. Format decoding follows repair
