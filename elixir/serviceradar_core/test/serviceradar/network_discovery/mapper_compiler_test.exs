@@ -2345,8 +2345,8 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
     pages = rows |> Enum.map(fn [uid] -> %{uid: uid} end) |> Enum.chunk_every(900)
 
     for {page, index} <- Enum.with_index(pages, 1) do
-      cursor = if index > 1, do: index
-      next = if index < length(pages), do: index + 1
+      cursor = if index > 1, do: "page-#{index}"
+      next = if index < length(pages), do: "page-#{index + 1}"
       Process.put({SelectionRunner, cursor}, {:ok, %{rows: page, next_cursor: next}})
     end
 
@@ -2359,6 +2359,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
              )
 
     assert %{seeds: ["192.0.2.13"], devices: [], matched: 24_000} = result
+    assert %{manual: 1, duplicates: 0} = result
     assert result.skipped == %{ambiguous_ip: 24_000}
   end
 

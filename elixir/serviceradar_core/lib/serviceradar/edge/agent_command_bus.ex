@@ -338,7 +338,7 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
   end
 
   defp lookup_dispatch_session(%{agent_id: agent_id} = ctx, partition_id) do
-    with {:ok, entries} <- read_agent_control(partition_id, agent_id, []) do
+    with {:ok, entries} <- read_agent_control(partition_id, agent_id) do
       entries
       |> Enum.filter(fn {pid, _metadata} -> pid == ctx.required_control_session_pid end)
       |> pick_control_session(partition_id, agent_id, ctx.required_gateway_node)
@@ -2298,7 +2298,7 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
         {:error, :authenticated_partition_required}
 
       partition_id ->
-        with {:ok, entries} <- read_agent_control(partition_id, agent_id, []) do
+        with {:ok, entries} <- read_agent_control(partition_id, agent_id) do
           pick_control_session(entries, partition_id, agent_id, required_gateway_node)
         end
     end
@@ -2309,7 +2309,7 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
 
   @doc false
   def lookup_control_session_entries(partition_id, agent_id) do
-    partition_id |> read_agent_control(agent_id, []) |> entries_or_empty()
+    partition_id |> read_agent_control(agent_id) |> entries_or_empty()
   end
 
   @doc false
@@ -2334,13 +2334,13 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
     read_registry(:list_agent_controls, [agent_id], local, [])
   end
 
-  defp read_agent_control(partition_id, agent_id, opts)
+  defp read_agent_control(partition_id, agent_id)
        when is_binary(partition_id) and is_binary(agent_id) do
     local = fn -> ProcessRegistry.lookup_agent_control(partition_id, agent_id) end
-    read_registry(:lookup_agent_control, [partition_id, agent_id], local, opts)
+    read_registry(:lookup_agent_control, [partition_id, agent_id], local, [])
   end
 
-  defp read_agent_control(_partition_id, _agent_id, _opts), do: {:ok, []}
+  defp read_agent_control(_partition_id, _agent_id), do: {:ok, []}
 
   # web-ng deliberately does not join the Horde registry, so it reads over RPC.
   # An empty answer from a registry host is not the same as no answer.
@@ -2670,8 +2670,8 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
   end
 
   @doc "Finds one named agent's live session without reading the rest of the fleet."
-  def lookup_online_agent(partition, agent_id, capability, opts \\ []) do
-    with {:ok, entries} <- read_agent_control(partition, agent_id, opts),
+  def lookup_online_agent(partition, agent_id, capability) do
+    with {:ok, entries} <- read_agent_control(partition, agent_id),
          {:ok, pid, metadata} <- pick_control_session(entries, partition, agent_id, nil),
          :ok <- ensure_assignment(agent_id, metadata, partition, capability) do
       {:ok, agent_id, pid, metadata}
