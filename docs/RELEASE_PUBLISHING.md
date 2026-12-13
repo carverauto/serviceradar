@@ -415,9 +415,18 @@ publishes core and web-ng together.
    - every workload that consumes a changed image, including jobs, uses its
      protected digest, and all other images are unchanged
 5. After merge, wait for automated sync at the merge commit. Require
-   `Synced|Healthy|Succeeded`, a completed migration job, ready replicas and
-   running image IDs matching the protected digests. Report any remaining
-   drift.
+   `Synced|Healthy|Succeeded`, a completed migration job and ready replicas.
+   Then check each changed image at two levels:
+   - The image reference in the admitted pod spec must name the promoted
+     repository and the protected root digest from the receipt.
+   - The running image ID must equal that root digest or, when the root is a
+     multi-platform index such as the agent image, the digest of its child
+     manifest for the node's platform. Read the index by its root digest
+     (`crane manifest <repository>@<root digest>`) and confirm that it lists
+     the running digest for that platform. Treat any other digest as a
+     failed rollout.
+
+   Report any remaining drift.
 
 The agent image updates the Kubernetes workload. Standalone agents follow
 the [signed agent rollout](docs/agent-release-management.md) separately.

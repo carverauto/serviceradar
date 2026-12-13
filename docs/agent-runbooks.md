@@ -52,7 +52,10 @@ When the entire diff from the deployed commit is under `elixir/web-ng/`, use
 the [web stack procedure](../.agents/skills/demo-web-ng-fastpath/SKILL.md).
 It requires the exact reviewed commit as `expected_commit` and publishes
 both core and web-ng. If the diff includes agent or mapper code, use the full
-workflow and check the agent digest as well.
+workflow and check the agent image as well. Its running image ID can be a
+platform manifest instead of the pinned root digest, so follow the
+[index membership check](RELEASE_PUBLISHING.md#signed-test-builds-before-a-release)
+before accepting a different digest.
 
 ## Docker Compose Refresh
 
