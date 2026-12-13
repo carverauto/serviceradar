@@ -83,10 +83,10 @@ defmodule ServiceRadarCoreElx.CameraRecording.NVRWorker do
   alias ServiceRadar.Camera.CameraRecordingPolicy
   alias ServiceRadar.Camera.IngestOwnership
   alias ServiceRadar.Camera.RecorderOwnership
-  alias ServiceRadar.Camera.RecordingBlock
   alias ServiceRadar.Camera.RecordingBlocks
   alias ServiceRadar.Camera.RelaySessionManager
   alias ServiceRadarCoreElx.CameraRecording.ArchiveBlockJob
+  alias ServiceRadarCoreElx.CameraRecording.NVRRegistration
   alias ServiceRadarCoreElx.CameraRecording.RecorderRenewal
   alias ServiceRadarCoreElx.CameraRelay.PipelineManager
   alias ServiceRadarNVRClient.Config, as: ClientConfig
@@ -349,7 +349,7 @@ defmodule ServiceRadarCoreElx.CameraRecording.NVRWorker do
          :ok <- Inbox.usable(inbox),
          {:ok, reserve_opts} <- capture_call_opts(state),
          {:ok, block} <- RecorderOwnership.reserve_block(state.owner, state.claim, retained_clock, reserve_opts),
-         {:ok, header} <- build_wire_header(state.storage_id, state.recovery_gate.generation, block),
+         header = NVRRegistration.wire_header(state.storage_id, state.recovery_gate.generation, block),
          {:ok, attach_timeout} <- capture_call_timeout(state.capture),
          :ok <- attach_pipeline(state.pipeline, inbox, attach_timeout) do
       next =
@@ -362,22 +362,6 @@ defmodule ServiceRadarCoreElx.CameraRecording.NVRWorker do
     else
       {:error, reason} -> stop_failed(state, reason)
     end
-  end
-
-  defp build_wire_header(storage_id, recovery_generation, block) do
-    identity =
-      block
-      |> RecordingBlock.identity()
-      |> Map.delete("clock")
-
-    {:ok,
-     %{
-       "version" => 1,
-       "storage_id" => storage_id,
-       "recovery_generation" => recovery_generation,
-       "identity" => identity,
-       "clock_epoch" => block.clock["clock_epoch"]
-     }}
   end
 
   defp attach_pipeline(pipeline, inbox, timeout) do
@@ -816,12 +800,9 @@ defmodule ServiceRadarCoreElx.CameraRecording.NVRWorker do
         run_id: clock_epoch,
         anchor_id: "#{clock_epoch}:#{state.block.block_sequence}"
       },
-      policy_attrs(policy)
+      NVRRegistration.policy_attrs(policy)
     )
   end
-
-  defp policy_attrs(%CameraRecordingPolicy{id: id, storage: storage}), do: %{policy_id: id, policy_storage: storage}
-  defp policy_attrs(nil), do: %{policy_storage: :local_only}
 
   defp capture_error(:ok), do: nil
   defp capture_error({:error, reason}), do: reason

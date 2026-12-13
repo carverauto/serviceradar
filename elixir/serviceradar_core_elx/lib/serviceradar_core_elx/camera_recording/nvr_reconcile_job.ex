@@ -41,10 +41,10 @@ defmodule ServiceRadarCoreElx.CameraRecording.NVRReconcileJob do
 
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Camera.CameraRecordingPolicy
-  alias ServiceRadar.Camera.RecordingBlock
   alias ServiceRadar.Camera.RecordingBlocks
   alias ServiceRadarCoreElx.CameraRecording.ArchiveBlockJob
   alias ServiceRadarCoreElx.CameraRecording.NVRMemberPass
+  alias ServiceRadarCoreElx.CameraRecording.NVRRegistration
 
   require Logger
 
@@ -163,24 +163,15 @@ defmodule ServiceRadarCoreElx.CameraRecording.NVRReconcileJob do
 
   defp finish(block, pass) do
     recover_fn = Keyword.get(pass.opts, :recover_fn, &ServiceRadarNVRClient.recover_block/3)
+    header = NVRRegistration.wire_header(pass.target.storage_id, pass.recovery_generation, block)
 
-    case recover_fn.(pass.target.client_config, block.block_key, header(block, pass)) do
+    case recover_fn.(pass.target.client_config, block.block_key, header) do
       {:ok, :sealed} -> adopt(block, pass)
       {:ok, :discarded} -> mark_absent(block, pass)
       {:error, {:recover_status, 409, %{"error" => "block_active"}}} -> :deferred
       {:error, {:recover_status, 409, %{"error" => "block_unrecoverable"}}} -> mark_unrecoverable(block, pass)
       {:error, _reason} = error -> error
     end
-  end
-
-  defp header(block, pass) do
-    %{
-      "version" => 1,
-      "storage_id" => pass.target.storage_id,
-      "recovery_generation" => pass.recovery_generation,
-      "identity" => Map.delete(RecordingBlock.identity(block), "clock"),
-      "clock_epoch" => block.clock["clock_epoch"]
-    }
   end
 
   defp adopt(block, pass) do
@@ -191,7 +182,7 @@ defmodule ServiceRadarCoreElx.CameraRecording.NVRReconcileJob do
 
     with {:ok, descriptor} <- descriptor_fn.(pass.target.client_config, block.block_key),
          {:ok, policy} <- policy_fn.(block),
-         {:ok, entry} <- freeze_fn.(block, descriptor, policy_attrs(policy), actor: @system_actor) do
+         {:ok, entry} <- freeze_fn.(block, descriptor, NVRRegistration.policy_attrs(policy), actor: @system_actor) do
       _ = archive_fn.(entry)
       :adopted
     else
@@ -206,9 +197,6 @@ defmodule ServiceRadarCoreElx.CameraRecording.NVRReconcileJob do
       not_found_error?: false
     )
   end
-
-  defp policy_attrs(%{id: id, storage: storage}), do: %{policy_id: id, policy_storage: storage}
-  defp policy_attrs(nil), do: %{policy_storage: :local_only}
 
   defp mark_absent(block, pass) do
     absent_fn = Keyword.get(pass.opts, :absent_fn, &RecordingBlocks.resolve_reservation_absent/3)
