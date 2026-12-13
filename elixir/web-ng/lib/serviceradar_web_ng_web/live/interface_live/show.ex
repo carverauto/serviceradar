@@ -1657,6 +1657,9 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
                   name="metric[alert_severity]"
                   class={ui_field_class(size: "sm", class: "w-full")}
                 >
+                  <option :if={@form[:alert_severity].value == ""} value="" selected>
+                    Select severity
+                  </option>
                   <option value="info" selected={@form[:alert_severity].value == "info"}>
                     Info
                   </option>
@@ -2333,23 +2336,25 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
 
     %{
       "name" => metric_name,
-      "enabled" => InterfaceMetrics.enabled_flag?(config_value(config, :enabled), true),
       "threshold_type" => current_threshold_type(metric_name, config, interface),
       "comparison" => config_value(config, :comparison, ""),
       "value" => InterfaceMetrics.threshold_number(config_value(config, :value)) || "",
-      "duration_seconds" => config_value(config, :duration_seconds, 0),
+      "duration_seconds" => parse_int(config_value(config, :duration_seconds)) || 0,
       "event_severity" => InterfaceMetrics.event_severity(config),
       "event_message" => config_value(event, :message, ""),
-      "alert_enabled" => InterfaceMetrics.enabled_flag?(config_value(alert, :enabled), false),
-      "alert_threshold" => config_value(alert, :threshold, 1),
-      "alert_window_seconds" => config_value(alert, :window_seconds, 300),
-      "alert_cooldown_seconds" => config_value(alert, :cooldown_seconds, 300),
-      "alert_renotify_seconds" => config_value(alert, :renotify_seconds, 21_600),
+      "alert_threshold" => parse_int(config_value(alert, :threshold)) || 1,
+      "alert_window_seconds" => parse_int(config_value(alert, :window_seconds)) || 300,
+      "alert_cooldown_seconds" => parse_int(config_value(alert, :cooldown_seconds)) || 300,
+      "alert_renotify_seconds" => parse_int(config_value(alert, :renotify_seconds)) || 21_600,
       "alert_severity" => config_value(alert, :severity, "warning"),
       "alert_title" => config_value(alert, :title, ""),
       "alert_description" => config_value(alert, :description, "")
     }
-    |> Map.new(fn {key, value} -> {key, if(is_map(value) or is_list(value), do: "", else: value)} end)
+    |> Map.new(fn {key, value} -> {key, if(is_binary(value) or is_number(value), do: value, else: "")} end)
+    |> Map.merge(%{
+      "enabled" => InterfaceMetrics.enabled_flag?(config_value(config, :enabled), true),
+      "alert_enabled" => InterfaceMetrics.enabled_flag?(config_value(alert, :enabled), false)
+    })
   end
 
   # Default to percentage for new traffic thresholds when interface has speed data

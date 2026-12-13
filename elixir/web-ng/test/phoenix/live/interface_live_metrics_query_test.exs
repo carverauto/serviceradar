@@ -81,6 +81,73 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.MetricsQueryTest do
     assert {true, false, "absolute"} = open.("ifInOctets", nil, %{"speed_bps" => 0, "if_speed" => 0})
   end
 
+  test "a browser submits an unchanged threshold form with the values it opened with" do
+    plain = %{"threshold_type" => "absolute", "comparison" => "gt", "value" => 24}
+    alert = &Map.put(plain, "alert", &1)
+
+    for stored <- [
+          plain,
+          alert.(%{"enabled" => true, "severity" => "critical", "title" => "Synthetic"}),
+          alert.(%{"severity" => "major"}),
+          alert.(%{"severity" => []}),
+          alert.(%{"severity" => %{}}),
+          alert.(%{"severity" => ""}),
+          alert.(%{"severity" => true}),
+          alert.(%{"title" => true, "description" => false}),
+          alert.(%{
+            "threshold" => "+2",
+            "window_seconds" => "+120",
+            "cooldown_seconds" => [],
+            "renotify_seconds" => "9x"
+          }),
+          %{plain | "comparison" => true},
+          Map.merge(plain, %{"duration_seconds" => "+5", "event" => %{"severity" => [], "message" => true}})
+        ] do
+      {:ok, socket} = Show.mount(%{}, %{}, %Phoenix.LiveView.Socket{})
+
+      socket =
+        Phoenix.Component.assign(socket,
+          loading: false,
+          device_uid: "node-a",
+          interface_uid: "ifindex:38",
+          current_scope: nil,
+          interface: %{"if_name" => "port38"},
+          settings: %{metrics_selected: ["ifInErrors"], metric_thresholds: %{"ifInErrors" => stored}}
+        )
+
+      {:noreply, socket} = Show.handle_event("open_metric_modal", %{"metric" => "ifInErrors"}, socket)
+
+      page =
+        socket.assigns
+        |> Map.put(:flash, %{})
+        |> Show.render()
+        |> Phoenix.LiveViewTest.rendered_to_string()
+        |> LazyHTML.from_fragment()
+
+      for {field, shown} <- socket.assigns.metric_form.params, field not in ~w(enabled alert_enabled threshold_type) do
+        assert {stored, field, browser_value(page, field)} == {stored, field, to_string(shown)}
+      end
+    end
+  end
+
+  defp browser_value(page, field) do
+    control = LazyHTML.query(page, "#metric-settings-form [name='metric[#{field}]']")
+    selected = LazyHTML.query(control, "option[selected]")
+
+    case {LazyHTML.tag(control), LazyHTML.attribute(control, "type")} do
+      {["select"], _} ->
+        options = if Enum.empty?(selected), do: LazyHTML.query(control, "option"), else: selected
+        options |> LazyHTML.attribute("value") |> hd()
+
+      {["input"], ["number"]} ->
+        value = control |> LazyHTML.attribute("value") |> Enum.join()
+        if value =~ ~r/\A-?(\d+|\d*\.\d+)([eE][-+]?\d+)?\z/, do: value, else: ""
+
+      {["input"], _} ->
+        control |> LazyHTML.attribute("value") |> Enum.join()
+    end
+  end
+
   test "an empty or unavailable host selection never requests a counter" do
     assert is_nil(MetricsQuery.build_counter_query("node-d", 41, [], :sysmon))
     assert is_nil(MetricsQuery.build_counter_query("node-d", 41, ["ifInUcastPkts"], :sysmon))

@@ -47,6 +47,7 @@
 - [x] 2.19 Enable generated rules and select a counter on a threshold save by that rule too, and open a malformed stored threshold for correction.
 - [x] 2.20 Read threshold flags, numbers and link speed the same way in the evaluator, rules, form and charts.
 - [x] 2.21 Show a stored threshold as the number it holds and publish its event when the stored event is malformed.
+- [x] 2.22 Open the threshold form with values a browser submits unchanged, including a blank alert severity.
 
 ## 3. Verification
 - [x] 3.1 Add synthetic tests for both catalog transitions, groups, favorites, delayed saves and the column shape.

@@ -3214,6 +3214,46 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
                ])
     end
 
+    test "a blank alert severity survives saves that do not choose one", %{
+      conn: conn,
+      scope: scope,
+      device_uid: id,
+      interface_uid: uid
+    } do
+      use_interface_rates()
+      healthy = %{"threshold_type" => "absolute", "comparison" => "gt", "value" => 24}
+
+      for blank <- [[], %{}, "", true] do
+        alert = %{"enabled" => true, "severity" => blank, "log_name" => "test"}
+        threshold = Map.put(healthy, "alert", alert)
+
+        settings = %{
+          metrics_enabled: true,
+          metrics_selected: ["ifInOctets"],
+          metric_thresholds: %{"ifInOctets" => threshold}
+        }
+
+        {:ok, _} = InterfaceSettings.upsert(id, uid, settings, scope: scope)
+        {:ok, view, _html} = live(conn, ~p"/devices/#{id}/interfaces/#{uid}")
+
+        submit = fn params ->
+          render_click(view, "open_metric_modal", %{"metric" => "ifInOctets"})
+          view |> form("#metric-settings-form", metric: params) |> render_submit()
+          {:ok, saved} = InterfaceSettings.get_by_interface(id, uid, scope: scope)
+          assert saved.metrics_selected == ["ifInOctets"]
+          saved.metric_thresholds["ifInOctets"]
+        end
+
+        assert submit.(%{}) == threshold
+        titled = Map.put(alert, "title", "Synthetic")
+        assert submit.(%{alert_title: "Synthetic"}) == %{threshold | "alert" => titled}
+
+        corrected = %{threshold | "alert" => %{titled | "severity" => "critical"}}
+        assert submit.(%{alert_severity: "critical"}) == corrected
+        assert submit.(%{}) == corrected
+      end
+    end
+
     test "a threshold form opened before its counter was deselected does not turn it back on", %{
       conn: conn,
       scope: scope,
