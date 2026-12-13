@@ -1,0 +1,29 @@
+## ADDED Requirements
+### Requirement: Agent-Reported Interface Charts
+The interface details page SHALL offer Sysmon byte and total packet charts for a port with a positive interface index that an agent reported and that has no SNMP metric catalog. A port with a catalog SHALL keep the SNMP collection and threshold controls.
+
+#### Scenario: Agent-reported port without a catalog
+- **GIVEN** an indexed port reported by host inventory or Sysmon with no SNMP metric catalog
+- **WHEN** an operator opens its details page
+- **THEN** the page offers received and sent byte and packet counters
+- **AND** queries only samples for that device and interface index
+
+#### Scenario: Ordinary port without a catalog
+- **GIVEN** a port that no agent reported and that has no SNMP metric catalog
+- **WHEN** an operator opens its details page
+- **THEN** the page offers discovery guidance
+
+#### Scenario: Source changes after the page is shown
+- **GIVEN** an operator changes a chart or collection choice on a displayed port
+- **WHEN** the port gains or loses its catalog, or is no longer listed, before the choice is saved
+- **THEN** the save is rejected
+- **AND** SNMP polling targets are unchanged
+
+### Requirement: Chart Groups Belong To One Metric Source
+The web UI SHALL assign a chart group to Sysmon only when every member is an exact Sysmon interface counter, and to SNMP otherwise. It SHALL show, query, edit and delete a group only on the page of its own source.
+
+#### Scenario: SNMP octet group after the catalog is lost
+- **GIVEN** a saved group of SNMP octet counters
+- **WHEN** the port loses its catalog and shows Sysmon charts
+- **THEN** the group is not shown or editable there
+- **AND** it is available again when the catalog returns

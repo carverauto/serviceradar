@@ -369,7 +369,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
         InterfaceSettings.upsert(
           id,
           uid,
-          %{metrics_enabled: true, metrics_selected: ["network.packets_recv"], metric_groups: [group]},
+          %{sysmon_metrics_selected: ["network.packets_recv"], metric_groups: [group]},
           scope: scope
         )
 
@@ -386,11 +386,12 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
         assert stale |> element(selector) |> render_click() =~ "Reload the page"
       end
 
-      stale_row = %{"interface_uid" => uid, "if_index" => 52, "metadata" => %{"source" => "sysmon"}}
-      assert InterfaceData.bulk_update_metrics(scope, id, [uid], false, [stale_row]) == 0
+      assert InterfaceData.bulk_update_metrics(scope, id, [uid], false, %{uid => :sysmon}) == 0
+      assert InterfaceData.bulk_update_metrics(scope, id, [uid], false, %{}) == 0
+      assert InterfaceData.bulk_update_metrics(scope, id, ["ifindex:99"], true, %{"ifindex:99" => :snmp}) == 0
 
       {:ok, saved} = InterfaceSettings.get_by_interface(id, uid, scope: scope)
-      assert saved.metrics_selected == ["network.packets_recv"]
+      assert saved.sysmon_metrics_selected == ["network.packets_recv"]
       assert [%{"id" => "host-group"}] = saved.metric_groups
       assert polled?.()
 
@@ -413,7 +414,159 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
       {:ok, saved} = InterfaceSettings.get_by_interface(id, uid, scope: scope)
       assert saved.favorited
       assert saved.metrics_selected == ["ifInErrors"]
+      assert saved.sysmon_metrics_selected == ["network.packets_recv"]
       assert polled?.()
+    end
+
+    test "agent edits after a catalog is lost keep SNMP settings, rules and groups", %{
+      conn: conn,
+      scope: scope,
+      device_uid: id
+    } do
+      use_interface_rates()
+      uid = "ifindex:56"
+      path = ~p"/devices/#{id}/interfaces/#{uid}"
+      polled? = polled_host_port(id, uid, 56)
+      put_catalog(id, uid, @error_catalog)
+
+      threshold = %{"enabled" => true, "comparison" => "gt", "value" => 5, "alert" => %{"enabled" => true}}
+
+      groups = [
+        %{"id" => "octets", "name" => "Port octets", "metrics" => ["ifInOctets", "ifHCOutOctets"]},
+        %{"id" => "errors", "name" => "Port errors", "metrics" => ["ifInErrors"]}
+      ]
+
+      {:ok, before} =
+        InterfaceSettings.upsert(
+          id,
+          uid,
+          %{
+            metrics_enabled: true,
+            metrics_selected: ["ifInErrors"],
+            metric_thresholds: %{"ifInErrors" => threshold},
+            metric_groups: groups
+          },
+          scope: scope
+        )
+
+      rules_enabled? = fn ->
+        %{rows: rows} =
+          Repo.query!(
+            """
+            SELECT 'event', enabled FROM platform.event_rules WHERE name = $1
+            UNION ALL
+            SELECT 'alert', enabled FROM platform.stateful_alert_rules WHERE name = $2
+            """,
+            ["metric:event:#{id}:#{uid}:ifInErrors", "metric:alert:#{id}:#{uid}:ifInErrors"]
+          )
+
+        Enum.sort(rows) == [["alert", true], ["event", true]]
+      end
+
+      unchanged? = fn ->
+        {:ok, now} = InterfaceSettings.get_by_interface(id, uid, scope: scope)
+        keys = [:metrics_enabled, :metrics_selected, :metric_thresholds]
+        Map.take(now, keys) == Map.take(before, keys) and Enum.take(now.metric_groups, 2) == groups
+      end
+
+      assert is_nil(before.sysmon_metrics_selected)
+      assert rules_enabled?.()
+      assert polled?.()
+      put_catalog(id, uid, [])
+
+      {:ok, view, html} = live(conn, path)
+      refute html =~ "Port octets"
+      refute html =~ "Port errors"
+
+      assert render_click(view, "delete_group", %{"group_id" => "octets"}) =~ "Failed to delete"
+      render_click(view, "open_group_modal", %{"group_id" => "octets"})
+      refute has_element?(view, "#chart-group-form input[value='Port octets']")
+
+      foreign = %{"id" => "octets", "name" => "Taken", "metrics" => %{"network.packets_recv" => "true"}}
+      assert render_submit(view, "save_group", %{"group" => foreign}) =~ "Failed to save"
+      assert unchanged?.()
+
+      new_group = %{"id" => "", "name" => "Packet rates", "metrics" => %{"network.packets_recv" => "true"}}
+      assert render_submit(view, "save_group", %{"group" => new_group}) =~ "Packet rates"
+
+      toggle = "button[phx-click=toggle_metric][phx-value-metric='network.packets_recv']"
+      assert has_element?(view, toggle <> "[aria-pressed=true]")
+      view |> element(toggle) |> render_click()
+
+      {:ok, hidden} = InterfaceSettings.get_by_interface(id, uid, scope: scope)
+      assert hidden.sysmon_metrics_selected == []
+      assert hidden.metric_groups == groups
+      {:ok, reloaded, _html} = live(conn, path)
+      assert has_element?(reloaded, toggle <> "[aria-pressed=false]")
+
+      assert InterfaceData.bulk_update_metrics(scope, id, [uid], true, %{uid => :sysmon}) == 1
+      assert InterfaceData.bulk_update_metrics(scope, id, [uid], false, %{uid => :sysmon}) == 1
+      assert unchanged?.()
+      assert rules_enabled?.()
+      assert polled?.()
+
+      put_catalog(id, uid, @error_catalog)
+      {:ok, _view, html} = live(conn, path)
+      assert html =~ "Port octets"
+      assert html =~ "Port errors"
+      refute html =~ "Select at least one metric to enable collection."
+      assert unchanged?.()
+      assert rules_enabled?.()
+      assert polled?.()
+    end
+
+    test "a catalog discovered during the save delay or an open bulk edit does not stop polling", %{
+      scope: scope,
+      device_uid: id
+    } do
+      uid = "ifindex:57"
+      polled? = polled_host_port(id, uid, 57)
+      {:ok, _} = InterfaceSettings.upsert(id, uid, %{sysmon_metrics_selected: ["network.bytes_recv"]}, scope: scope)
+
+      shown = %{"interface_uid" => uid, "if_index" => 57, "metadata" => %{"source" => "sysmon"}}
+      discovered = Map.put(shown, "available_metrics", @error_catalog)
+
+      socket = %Phoenix.LiveView.Socket{
+        assigns: %{
+          __changed__: %{},
+          flash: %{},
+          current_scope: scope,
+          device_uid: id,
+          favorited_interfaces: MapSet.new(),
+          selected_interfaces: MapSet.new([uid]),
+          metrics_enabled_interfaces: MapSet.new([uid]),
+          network_interfaces: [shown]
+        }
+      }
+
+      toggled = InterfaceRuntime.toggle_metrics(socket, uid, InterfaceRates)
+      editing = InterfaceRuntime.open_bulk_edit(socket)
+      put_catalog(id, uid, @error_catalog)
+
+      refresh = &Phoenix.Component.assign(&1, :network_interfaces, [discovered])
+      toggled = refresh.(toggled)
+      token = toggled.assigns.interface_metrics_flush_token
+      flushed = InterfaceRuntime.flush_interface_metrics(toggled, token, InterfaceRates)
+      assert flushed.assigns.flash["error"] =~ "Reload the page"
+
+      applied = InterfaceRuntime.apply_bulk_edit(refresh.(editing), %{"action" => "disable_metrics"}, InterfaceRates)
+      assert applied.assigns.flash["info"] =~ "0 interface(s)"
+
+      {:ok, saved} = InterfaceSettings.get_by_interface(id, uid, scope: scope)
+      assert saved.sysmon_metrics_selected == ["network.bytes_recv"]
+      assert polled?.()
+    end
+
+    test "the Sysmon selection column is nullable, has no default and starts unset", %{scope: scope, device_uid: id} do
+      assert %{rows: [["_text", "YES", nil]]} =
+               Repo.query!("""
+               SELECT udt_name, is_nullable, column_default FROM information_schema.columns
+               WHERE table_schema = 'platform' AND table_name = 'interface_settings'
+                 AND column_name = 'sysmon_metrics_selected'
+               """)
+
+      {:ok, settings} = InterfaceSettings.upsert(id, "ifindex:58", %{favorited: true}, scope: scope)
+      assert is_nil(settings.sysmon_metrics_selected)
     end
 
     test "a catalog discovered while host charts are being hidden does not stop polling", %{
@@ -423,11 +576,16 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
       uid = "ifindex:54"
       polled? = polled_host_port(id, uid, 54)
 
+      off = %{
+        sysmon: %{sysmon_metrics_selected: []},
+        snmp: %{metrics_enabled: false, metrics_selected: []}
+      }
+
       disable = fn source, discover ->
         InterfaceSettings
         |> Ash.Changeset.for_create(
           :upsert,
-          %{device_id: id, interface_uid: uid, metrics_enabled: false, metrics_selected: []},
+          Map.merge(off[source], %{device_id: id, interface_uid: uid}),
           scope: scope,
           context: %{metric_source: source}
         )
@@ -438,7 +596,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
         |> Ash.create(scope: scope)
       end
 
-      assert {:ok, %{metrics_enabled: false}} = disable.(:sysmon, fn -> put_catalog(id, uid, @error_catalog) end)
+      assert {:ok, %{sysmon_metrics_selected: []}} = disable.(:sysmon, fn -> put_catalog(id, uid, @error_catalog) end)
       assert polled?.()
 
       assert {:error, _} = disable.(:sysmon, fn -> :ok end)
@@ -469,7 +627,12 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
           %{"id" => "snmp-group", "name" => "Port errors", "metrics" => ["ifInErrors"]}
         ]
 
-        attrs = %{metrics_enabled: true, metrics_selected: [metric], metric_groups: groups}
+        selection =
+          if name == :sysmon,
+            do: %{sysmon_metrics_selected: [metric]},
+            else: %{metrics_enabled: true, metrics_selected: [metric]}
+
+        attrs = Map.put(selection, :metric_groups, groups)
         {:ok, _} = InterfaceSettings.upsert(id, uid, attrs, scope: scope, context: %{metric_source: name})
       end
 
@@ -494,8 +657,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
       assert group_ids.() == ["host-group"]
 
       save_groups.(:snmp, "ifInErrors")
-      row = %{"interface_uid" => uid, "if_index" => 55, "available_metrics" => @error_catalog}
-      assert InterfaceData.bulk_update_metrics(scope, id, [uid], false, [row]) == 1
+      assert InterfaceData.bulk_update_metrics(scope, id, [uid], false, %{uid => :snmp}) == 1
       assert group_ids.() == ["host-group"]
     end
 

@@ -101,9 +101,11 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
           iface
 
         setting ->
+          source = MetricsQuery.source(iface)
+
           iface
-          |> Map.put("metrics_enabled", metrics_enabled_setting?(setting, MetricsQuery.source(iface)))
-          |> Map.put("metrics_selected", setting.metrics_selected || [])
+          |> Map.put("metrics_enabled", MetricsQuery.enabled?(setting, source))
+          |> Map.put("metrics_selected", MetricsQuery.selection(setting, source))
           |> Map.put("favorited", setting.favorited)
           |> Map.put("metric_thresholds", setting.metric_thresholds || %{})
           |> Map.put("threshold_enabled", setting.threshold_enabled)
@@ -196,22 +198,29 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
     {success_count, new_favorites}
   end
 
-  def bulk_update_metrics(scope, device_uid, selected_uids, metrics_enabled, interfaces) do
-    rows = Enum.map(selected_uids, &{&1, metrics_enabled})
-    persist_metrics_rows(scope, device_uid, rows, metrics_row_writer(interfaces))
+  @doc "The metric source shown to the operator for each interface."
+  def metric_sources(interfaces) do
+    for %{"interface_uid" => uid} = iface <- interfaces, into: %{}, do: {uid, MetricsQuery.source(iface)}
+  end
+
+  @doc "Saves the selected rows that have a displayed source in `sources`."
+  def bulk_update_metrics(scope, device_uid, selected_uids, metrics_enabled, sources) do
+    rows = for uid <- selected_uids, source = sources[uid], do: {uid, metrics_enabled, source}
+    persist_metrics_rows(scope, device_uid, rows)
   end
 
   @doc """
   Persists every interface metric change, then invalidates SNMP config once.
 
-  `persist` is `fun(scope, device_uid, interface_uid, enabled?)`, normally
-  `metrics_row_writer/1`. Bulk enable and bulk edit both go through here
-  so a 50-interface save does not rebuild agent config once per row.
+  Each row is `{interface_uid, enabled?, source}`, where `source` is the metric source
+  the operator was shown. `persist` is `fun(scope, device_uid, interface_uid, enabled?, source)`.
+  Bulk enable and bulk edit both go through here so a 50-interface save does not
+  rebuild agent config once per row.
   """
-  def persist_metrics_rows(scope, device_uid, rows, persist) when is_function(persist, 4) do
+  def persist_metrics_rows(scope, device_uid, rows, persist \\ &save_metrics_row/5) when is_function(persist, 5) do
     count =
-      Enum.reduce(rows, 0, fn {interface_uid, enabled?}, acc ->
-        case persist.(scope, device_uid, interface_uid, enabled?) do
+      Enum.reduce(rows, 0, fn {interface_uid, enabled?, source}, acc ->
+        case persist.(scope, device_uid, interface_uid, enabled?, source) do
           {:ok, _} -> acc + 1
           _ -> acc
         end
@@ -224,39 +233,23 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
     count
   end
 
-  @doc "Saves a row under the metric source the caller was shown for that interface."
-  def metrics_row_writer(interfaces) do
-    sources = Map.new(interfaces, &{Map.get(&1, "interface_uid"), MetricsQuery.source(&1)})
+  defp save_metrics_row(scope, device_uid, interface_uid, enabled?, source) do
+    names = if enabled?, do: enabled_metrics(scope, device_uid, interface_uid, source), else: []
 
-    fn scope, device_uid, interface_uid, enabled? ->
-      source = Map.get(sources, interface_uid, :snmp)
-      attrs = metrics_update_attrs(scope, device_uid, interface_uid, enabled?, source)
-
-      upsert_interface_setting(scope, device_uid, interface_uid, attrs,
-        skip_snmp_config_invalidation: true,
-        metric_source: source
-      )
-    end
+    upsert_interface_setting(scope, device_uid, interface_uid, MetricsQuery.selection_attrs(names, source),
+      skip_snmp_config_invalidation: true,
+      metric_source: source
+    )
   end
 
-  defp metrics_update_attrs(scope, device_uid, interface_uid, true, source) do
+  defp enabled_metrics(scope, device_uid, interface_uid, source) do
     stored =
       case InterfaceSettings.get_by_interface(device_uid, interface_uid, scope: scope) do
-        {:ok, %{metrics_selected: names}} when is_list(names) -> names
+        {:ok, settings} -> MetricsQuery.selection(settings, source)
         _ -> []
       end
 
-    selected =
-      case MetricsQuery.selected_metrics(stored, source) do
-        [] -> MetricsQuery.default_metrics(source)
-        names -> names
-      end
-
-    %{metrics_enabled: true, metrics_selected: selected}
-  end
-
-  defp metrics_update_attrs(_scope, _device_uid, _interface_uid, _enabled, _source) do
-    %{metrics_enabled: false, metrics_selected: []}
+    if stored == [], do: MetricsQuery.default_metrics(source), else: stored
   end
 
   def bulk_update_tags(scope, device_uid, selected_uids, tags) do
@@ -342,19 +335,11 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
     label != "" and String.match?(label, ~r/^(?:port\s*)?\d+$/i)
   end
 
-  defp metrics_enabled_setting?(setting, source) do
-    setting.metrics_enabled == true and is_list(setting.metrics_selected) and
-      MetricsQuery.selected_metrics(setting.metrics_selected, source) != []
-  end
-
-  # A Sysmon port whose stored names are all unavailable stays empty. An SNMP
-  # favorite always has names to query, even before collection is enabled.
-  defp favorite_metrics([], source), do: MetricsQuery.default_metrics(source)
-  defp favorite_metrics(names, :sysmon), do: MetricsQuery.selected_metrics(names, :sysmon)
-
-  defp favorite_metrics(names, :snmp) do
-    case MetricsQuery.selected_metrics(names, :snmp) do
-      [] -> MetricsQuery.default_metrics(:snmp)
+  # A favorite always has names to query, even before collection is enabled. Hidden
+  # Sysmon charts are excluded by their flag, not by an empty selection.
+  defp favorite_metrics(names, source) do
+    case MetricsQuery.selected_metrics(names, source) do
+      [] -> MetricsQuery.default_metrics(source)
       selected -> selected
     end
   end

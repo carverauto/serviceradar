@@ -7,6 +7,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
   import ServiceRadarWebNGWeb.NorthboundActionComponents, only: [northbound_action_history: 1]
 
   alias ServiceRadar.Automation.Northbound.History, as: NorthboundHistory
+  alias ServiceRadar.Inventory.InterfaceMetrics
   alias ServiceRadar.Inventory.InterfaceSettings
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.Dashboard.Plugins.Timeseries
@@ -184,7 +185,8 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
 
   @impl true
   def handle_event("toggle_metric", %{"metric" => metric_name}, socket) do
-    selected_metrics = selected_metrics(socket.assigns.settings, socket.assigns.metric_source)
+    source = socket.assigns.metric_source
+    selected_metrics = MetricsQuery.selection(socket.assigns.settings, source)
 
     if metric_name == "Unknown" or not Enum.any?(socket.assigns.available_metrics, &(metric_raw_name(&1) == metric_name)) do
       {:noreply, socket}
@@ -196,7 +198,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
           Enum.uniq([metric_name | selected_metrics])
         end
 
-      attrs = %{metrics_selected: Enum.sort(updated_metrics), metrics_enabled: updated_metrics != []}
+      attrs = updated_metrics |> Enum.sort() |> MetricsQuery.selection_attrs(source)
 
       case upsert_chart_settings(socket, attrs) do
         {:ok, updated_settings} ->
@@ -282,17 +284,14 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
     else
       current_settings = socket.assigns.settings
       thresholds = settings_map_value(current_settings, :metric_thresholds)
-      selected_metrics = selected_metrics(current_settings, :snmp)
+      selected_metrics = MetricsQuery.selection(current_settings, :snmp)
       updated_config = build_metric_config(params)
 
       attrs = %{metric_thresholds: Map.put(thresholds, metric_name, updated_config)}
 
       attrs =
         if config_enabled?(updated_config) and metric_name not in selected_metrics do
-          Map.merge(attrs, %{
-            metrics_selected: Enum.sort([metric_name | selected_metrics]),
-            metrics_enabled: true
-          })
+          [metric_name | selected_metrics] |> Enum.sort() |> MetricsQuery.selection_attrs(:snmp) |> Map.merge(attrs)
         else
           attrs
         end
@@ -314,25 +313,18 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
 
   # Chart Group Management Events
   def handle_event("open_group_modal", params, socket) do
-    group_id = params["group_id"]
-    groups = settings_list_value(socket.assigns.settings, :metric_groups)
-
     {group, form_values} =
-      if group_id do
-        group = Enum.find(groups, &(&1["id"] == group_id))
+      case find_chart_group(socket, params["group_id"]) do
+        nil ->
+          {nil, new_group_form_values()}
 
-        if group do
+        group ->
           {group,
            %{
              "id" => group["id"],
              "name" => group["name"],
              "metrics" => group["metrics"] || []
            }}
-        else
-          {nil, new_group_form_values()}
-        end
-      else
-        {nil, new_group_form_values()}
       end
 
     form = to_form(form_values, as: :group)
@@ -369,17 +361,14 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
   def handle_event("delete_group", %{"group_id" => group_id}, socket) do
     groups = settings_list_value(socket.assigns.settings, :metric_groups)
 
-    updated_groups = Enum.reject(groups, &(&1["id"] == group_id))
-    attrs = %{metric_groups: updated_groups}
-
-    case upsert_chart_settings(socket, attrs) do
-      {:ok, updated_settings} ->
-        {:noreply,
-         socket
-         |> refresh_interface_metrics(updated_settings)
-         |> put_flash(:info, "Chart group deleted")}
-
-      {:error, _reason} ->
+    with %{} = group <- find_chart_group(socket, group_id),
+         {:ok, updated_settings} <- upsert_chart_settings(socket, %{metric_groups: List.delete(groups, group)}) do
+      {:noreply,
+       socket
+       |> refresh_interface_metrics(updated_settings)
+       |> put_flash(:info, "Chart group deleted")}
+    else
+      _ ->
         {:noreply, put_flash(socket, :error, "Failed to delete chart group. Reload the page and try again.")}
     end
   end
@@ -390,9 +379,10 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
 
     group_id = params["id"]
     metrics = parse_metrics_from_params(params["metrics"])
-    updated_groups = update_or_create_group(groups, group_id, group_name, metrics)
 
-    with {:ok, attrs} <- group_settings(socket.assigns.metric_source, current_settings, updated_groups, metrics),
+    with {:ok, updated_groups} <-
+           update_or_create_group(groups, find_chart_group(socket, group_id), group_id, group_name, metrics),
+         {:ok, attrs} <- group_settings(socket.assigns.metric_source, current_settings, updated_groups, metrics),
          {:ok, updated_settings} <- upsert_chart_settings(socket, attrs) do
       {:noreply,
        socket
@@ -409,15 +399,26 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
     end
   end
 
-  defp group_settings(:snmp, _settings, groups, _metrics), do: {:ok, %{metric_groups: groups}}
+  defp group_settings(source, settings, groups, metrics) do
+    cond do
+      InterfaceMetrics.group_source(%{"metrics" => metrics}) != source ->
+        {:error, :invalid_metrics}
 
-  defp group_settings(:sysmon, settings, groups, metrics) do
-    if metrics != [] and metrics == MetricsQuery.selected_metrics(metrics, :sysmon) do
-      selected = Enum.uniq(selected_metrics(settings, :sysmon) ++ metrics)
-      {:ok, %{metric_groups: groups, metrics_selected: selected, metrics_enabled: true}}
-    else
-      {:error, :invalid_metrics}
+      source == :sysmon ->
+        selected = Enum.uniq(MetricsQuery.selection(settings, :sysmon) ++ metrics)
+        {:ok, selected |> MetricsQuery.selection_attrs(:sysmon) |> Map.put(:metric_groups, groups)}
+
+      true ->
+        {:ok, %{metric_groups: groups}}
     end
+  end
+
+  defp find_chart_group(_socket, group_id) when group_id in [nil, ""], do: nil
+
+  defp find_chart_group(socket, group_id) do
+    socket.assigns.settings
+    |> chart_groups(socket.assigns.metric_source)
+    |> Enum.find(&(&1["id"] == group_id))
   end
 
   defp refresh_interface_metrics(socket, settings) do
@@ -439,22 +440,22 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
   defp parse_metrics_from_params(metrics) when is_list(metrics), do: Enum.sort(metrics)
   defp parse_metrics_from_params(_), do: []
 
-  defp update_or_create_group(groups, group_id, group_name, metrics) when is_binary(group_id) and group_id != "" do
-    Enum.map(groups, fn g ->
-      if g["id"] == group_id,
-        do: %{"id" => group_id, "name" => group_name, "metrics" => metrics},
-        else: g
-    end)
+  defp update_or_create_group(groups, %{} = group, group_id, group_name, metrics) do
+    updated = %{"id" => group_id, "name" => group_name, "metrics" => metrics}
+    {:ok, Enum.map(groups, &if(&1 == group, do: updated, else: &1))}
   end
 
-  defp update_or_create_group(groups, _group_id, group_name, metrics) do
+  defp update_or_create_group(_groups, nil, group_id, _group_name, _metrics)
+       when is_binary(group_id) and group_id != "", do: {:error, :group_not_found}
+
+  defp update_or_create_group(groups, nil, _group_id, group_name, metrics) do
     new_group = %{
       "id" => Ecto.UUID.generate(),
       "name" => group_name,
       "metrics" => metrics
     }
 
-    groups ++ [new_group]
+    {:ok, groups ++ [new_group]}
   end
 
   defp load_northbound_interface_history(_scope, _device_uid, _interface_uid, false), do: {[], nil}
@@ -784,7 +785,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
                   {if @metric_source == :sysmon, do: "Interface Charts", else: "Metrics Collection"}
                 </h2>
                 <div class="divide-y divide-sr-line">
-                  <% selected_metrics = selected_metrics(@settings, @metric_source) %>
+                  <% selected_metrics = MetricsQuery.selection(@settings, @metric_source) %>
                   <.sysmon_metrics
                     :if={@metric_source == :sysmon}
                     metrics={@available_metrics}
@@ -796,8 +797,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
                       <p class="text-xs text-sr-muted">
                         Enable SNMP collection per metric and configure events and alerts.
                       </p>
-                      <% enabled =
-                        settings_value(@settings, :metrics_enabled) and selected_metrics != [] %>
+                      <% enabled = MetricsQuery.enabled?(@settings, @metric_source) %>
                       <.ui_badge size="sm" variant={if(enabled, do: "success", else: "ghost")}>
                         {if enabled, do: "Enabled", else: "Disabled"}
                       </.ui_badge>
@@ -888,7 +888,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
             form={@group_form}
             group={@group_modal_group}
             available_metrics={@available_metrics}
-            selected_metrics={selected_metrics(@settings, @metric_source)}
+            selected_metrics={MetricsQuery.selection(@settings, @metric_source)}
           />
         </div>
 
@@ -1699,11 +1699,10 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
     source = MetricsQuery.source(interface)
 
     cond do
-      source == :sysmon and selected_metrics(settings, source) == [] ->
+      source == :sysmon and not MetricsQuery.enabled?(settings, source) ->
         %{panels: [], error: nil, message: "Select a Sysmon counter under Interface Charts to see its history."}
 
-      not settings_value(settings, :metrics_enabled) or
-          selected_metrics(settings, source) == [] ->
+      not MetricsQuery.enabled?(settings, source) ->
         %{
           panels: [
             interface_metrics_empty_panel(
@@ -1740,8 +1739,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
     # SRQL agg:rate returns per-second rates; Timeseries uses rate_mode :rate
     # below only for units/labels, never for a second client-side delta.
     source = MetricsQuery.source(interface)
-    names = if source == :sysmon, do: selected_metrics(settings, source), else: metric_query_names(settings, source)
-    query = MetricsQuery.build_counter_query(device_uid, if_index, names, source)
+    query = MetricsQuery.build_counter_query(device_uid, if_index, metric_query_names(settings, source), source)
 
     # Get interface speed for proper graph scaling (bps -> bytes per second)
     if_speed_bps = Map.get(interface, "speed_bps") || Map.get(interface, "if_speed")
@@ -1963,31 +1961,18 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
 
   defp format_metric_series_name(name), do: to_string(name)
 
-  defp selected_metrics(settings, source) do
-    settings |> settings_list_value(:metrics_selected) |> MetricsQuery.selected_metrics(source)
-  end
-
   defp chart_groups(settings, source) do
     settings
     |> settings_list_value(:metric_groups)
-    |> Enum.filter(fn group ->
-      metrics = group["metrics"] || []
-      metrics == [] or MetricsQuery.selected_metrics(metrics, source) != []
-    end)
+    |> Enum.filter(&(InterfaceMetrics.group_source(&1) == source))
   end
 
-  defp metric_query_names(settings, source) do
-    selected_metrics = settings_list_value(settings, :metrics_selected)
+  # A hidden Sysmon counter stays hidden in its groups; SNMP groups chart every member.
+  defp metric_query_names(settings, :sysmon), do: MetricsQuery.selection(settings, :sysmon)
 
-    grouped_metrics =
-      settings
-      |> settings_list_value(:metric_groups)
-      |> Enum.flat_map(fn
-        %{} = group -> Map.get(group, "metrics") || Map.get(group, :metrics) || []
-        _ -> []
-      end)
-
-    MetricsQuery.selected_metrics(selected_metrics ++ grouped_metrics, source)
+  defp metric_query_names(settings, :snmp) do
+    grouped_metrics = settings |> chart_groups(:snmp) |> Enum.flat_map(&(&1["metrics"] || []))
+    MetricsQuery.selection(settings, :snmp) ++ MetricsQuery.selected_metrics(grouped_metrics, :snmp)
   end
 
   defp escape_value(value) when is_binary(value) do

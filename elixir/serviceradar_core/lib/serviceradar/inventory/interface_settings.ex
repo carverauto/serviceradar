@@ -29,6 +29,7 @@ defmodule ServiceRadar.Inventory.InterfaceSettings do
     :favorited,
     :metrics_enabled,
     :metrics_selected,
+    :sysmon_metrics_selected,
     :metric_thresholds,
     :metric_groups,
     :metrics_interval_seconds,
@@ -239,6 +240,15 @@ defmodule ServiceRadar.Inventory.InterfaceSettings do
     attribute :metrics_selected, {:array, :string} do
       default []
       description "Selected interface metrics to collect"
+    end
+
+    attribute :sysmon_metrics_selected, {:array, :string} do
+      constraints items: [match: ~r/\Anetwork\.(bytes|packets)_(recv|sent)\z/]
+
+      description """
+      Sysmon counters charted for an agent-reported port. Unset inherits the stored
+      metrics selection; an empty list hides the charts. Never changes SNMP polling.
+      """
     end
 
     attribute :metric_thresholds, :map do

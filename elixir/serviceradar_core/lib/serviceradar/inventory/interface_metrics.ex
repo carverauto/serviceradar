@@ -27,7 +27,14 @@ defmodule ServiceRadar.Inventory.InterfaceMetrics do
   @spec agent_counter?(String.t() | atom()) :: boolean()
   def agent_counter?(name), do: to_string(name) in @agent_counters
 
-  @doc "Whether the caller set the metric selection, as opposed to inheriting create defaults."
+  @doc "The metric source that owns a chart group, by its stored counter names."
+  @spec group_source(map()) :: :sysmon | :snmp
+  def group_source(group) do
+    metrics = group["metrics"] || group[:metrics] || []
+    if metrics != [] and Enum.all?(metrics, &agent_counter?/1), do: :sysmon, else: :snmp
+  end
+
+  @doc "Whether the caller set the SNMP selection, as opposed to inheriting create defaults."
   @spec selection_changed?(Ash.Changeset.t()) :: boolean()
   def selection_changed?(changeset) do
     Enum.any?([:metrics_enabled, :metrics_selected], fn key ->

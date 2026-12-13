@@ -24,6 +24,34 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.MetricsQuery do
     interface |> Map.get("available_metrics") |> List.wrap() |> Enum.filter(&is_map/1)
   end
 
+  @doc """
+  The counters an operator charts for one source. An unset Sysmon selection inherits
+  the stored SNMP choice; an empty one is explicitly off.
+  """
+  def selection(nil, _source), do: []
+
+  def selection(settings, :sysmon) do
+    case {Map.get(settings, :sysmon_metrics_selected), Map.get(settings, :metrics_enabled), snmp_names(settings)} do
+      {names, _enabled, _snmp} when is_list(names) -> names
+      {nil, true, []} -> default_metrics(:sysmon)
+      {nil, true, names} -> selected_metrics(names, :sysmon)
+      _ -> []
+    end
+  end
+
+  def selection(settings, :snmp), do: settings |> snmp_names() |> selected_metrics(:snmp)
+
+  @doc "Whether the source charts anything, which for SNMP also needs collection on."
+  def enabled?(settings, source) do
+    selection(settings, source) != [] and (source == :sysmon or Map.get(settings, :metrics_enabled) == true)
+  end
+
+  @doc "The settings fields that store a selection for one source."
+  def selection_attrs(names, :sysmon), do: %{sysmon_metrics_selected: names}
+  def selection_attrs(names, :snmp), do: %{metrics_selected: names, metrics_enabled: names != []}
+
+  defp snmp_names(settings), do: Map.get(settings, :metrics_selected) || []
+
   # Enabling from the device table saves the historical octet defaults. Total
   # packets are different from IF-MIB unicast, so keep the native packet names.
   def selected_metrics(names, :sysmon) do

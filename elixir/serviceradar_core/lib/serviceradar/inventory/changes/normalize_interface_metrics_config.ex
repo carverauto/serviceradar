@@ -1,8 +1,8 @@
 defmodule ServiceRadar.Inventory.Changes.NormalizeInterfaceMetricsConfig do
   @moduledoc """
   Normalizes interface metrics settings so disablement consistently clears selections
-  and the composite groups of the metric source being disabled. The source comes
-  from `metric_source` in the changeset context and is SNMP when absent.
+  and the composite groups of the metric source being disabled. The SNMP selection
+  and the Sysmon chart selection are separate fields and never change each other.
   """
 
   use Ash.Resource.Change
@@ -12,28 +12,35 @@ defmodule ServiceRadar.Inventory.Changes.NormalizeInterfaceMetricsConfig do
   alias ServiceRadar.Inventory.InterfaceSettings
 
   @impl true
-  def change(%{action: %{name: :upsert}} = changeset, _opts, _context) do
-    # An upsert for a favorite or a chart group has create defaults, not the
-    # existing row. Forcing those defaults here would clear live selections.
+  def change(changeset, _opts, _context) do
+    changeset
+    |> normalize_snmp_selection()
+    |> clear_hidden_sysmon_groups()
+  end
+
+  # A favorite, chart group or Sysmon edit leaves the SNMP selection unset. Forcing
+  # the create defaults here would clear live selections.
+  defp normalize_snmp_selection(changeset) do
     if InterfaceMetrics.selection_changed?(changeset) do
-      normalize_changes(changeset)
+      metrics_enabled = Ash.Changeset.get_attribute(changeset, :metrics_enabled)
+      metrics_selected = Ash.Changeset.get_attribute(changeset, :metrics_selected)
+
+      {normalized_selected, normalized_enabled} = normalize(metrics_selected, metrics_enabled)
+
+      changeset
+      |> Ash.Changeset.force_change_attribute(:metrics_selected, normalized_selected)
+      |> Ash.Changeset.force_change_attribute(:metrics_enabled, normalized_enabled)
+      |> maybe_clear_metric_groups(normalized_selected, :snmp)
     else
       changeset
     end
   end
 
-  def change(changeset, _opts, _context), do: normalize_changes(changeset)
-
-  defp normalize_changes(changeset) do
-    metrics_enabled = Ash.Changeset.get_attribute(changeset, :metrics_enabled)
-    metrics_selected = Ash.Changeset.get_attribute(changeset, :metrics_selected)
-
-    {normalized_selected, normalized_enabled} = normalize(metrics_selected, metrics_enabled)
-
-    changeset
-    |> Ash.Changeset.force_change_attribute(:metrics_selected, normalized_selected)
-    |> Ash.Changeset.force_change_attribute(:metrics_enabled, normalized_enabled)
-    |> maybe_clear_metric_groups(normalized_selected)
+  defp clear_hidden_sysmon_groups(changeset) do
+    case Ash.Changeset.fetch_change(changeset, :sysmon_metrics_selected) do
+      {:ok, []} -> maybe_clear_metric_groups(changeset, [], :sysmon)
+      _ -> changeset
+    end
   end
 
   @impl true
@@ -75,10 +82,10 @@ defmodule ServiceRadar.Inventory.Changes.NormalizeInterfaceMetricsConfig do
   defp normalize_metric_name(metric) when is_binary(metric), do: String.trim(metric)
   defp normalize_metric_name(metric), do: to_string(metric)
 
-  defp maybe_clear_metric_groups(%{action: %{name: :upsert}} = changeset, []) do
+  defp maybe_clear_metric_groups(%{action: %{name: :upsert}} = changeset, [], source) do
     Ash.Changeset.before_action(changeset, fn changeset ->
       case upsert_groups(changeset) do
-        {:ok, groups} -> clear_metric_groups(changeset, groups)
+        {:ok, groups} -> clear_metric_groups(changeset, groups, source)
         {:error, error} -> Ash.Changeset.add_error(changeset, error)
       end
     end)
@@ -87,18 +94,22 @@ defmodule ServiceRadar.Inventory.Changes.NormalizeInterfaceMetricsConfig do
   # An atomic update has no stored groups to separate by source.
   defp maybe_clear_metric_groups(
          %{data: %Ash.Changeset.OriginalDataNotAvailable{}} = changeset,
-         []
+         [],
+         _source
        ),
        do: changeset
 
-  defp maybe_clear_metric_groups(changeset, []),
-    do: clear_metric_groups(changeset, Ash.Changeset.get_attribute(changeset, :metric_groups))
+  defp maybe_clear_metric_groups(changeset, [], source),
+    do:
+      clear_metric_groups(
+        changeset,
+        Ash.Changeset.get_attribute(changeset, :metric_groups),
+        source
+      )
 
-  defp maybe_clear_metric_groups(changeset, _), do: changeset
+  defp maybe_clear_metric_groups(changeset, _, _source), do: changeset
 
-  defp clear_metric_groups(changeset, groups) do
-    source = changeset.context[:metric_source] || :snmp
-
+  defp clear_metric_groups(changeset, groups, source) do
     Ash.Changeset.force_change_attribute(
       changeset,
       :metric_groups,
@@ -107,12 +118,8 @@ defmodule ServiceRadar.Inventory.Changes.NormalizeInterfaceMetricsConfig do
   end
 
   @doc false
-  def other_source_groups(groups, source) do
-    Enum.filter(groups, fn group ->
-      metrics = group["metrics"] || group[:metrics] || []
-      Enum.any?(metrics, &(InterfaceMetrics.agent_counter?(&1) != (source == :sysmon)))
-    end)
-  end
+  def other_source_groups(groups, source),
+    do: Enum.reject(groups, &(InterfaceMetrics.group_source(&1) == source))
 
   defp upsert_groups(changeset) do
     if Ash.Changeset.changing_attribute?(changeset, :metric_groups) and

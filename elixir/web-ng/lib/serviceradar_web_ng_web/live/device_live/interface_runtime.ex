@@ -4,7 +4,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceRuntime do
   import Phoenix.Component, only: [assign: 3, to_form: 2]
   import Phoenix.LiveView, only: [put_flash: 3]
 
-  alias ServiceRadar.Inventory.InterfaceMetrics
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntime
   alias ServiceRadarWebNGWeb.DeviceLive.InterfaceData
@@ -65,7 +64,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceRuntime do
 
   def open_bulk_edit(socket) do
     if RBAC.can?(socket.assigns.current_scope, "devices.update") do
-      assign(socket, :show_interfaces_bulk_edit, true)
+      socket
+      |> assign(:show_interfaces_bulk_edit, true)
+      |> assign(:interfaces_bulk_edit_sources, InterfaceData.metric_sources(socket.assigns.network_interfaces))
     else
       put_flash(socket, :error, "You do not have permission to update interface settings.")
     end
@@ -113,13 +114,25 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceRuntime do
 
           "enable_metrics" ->
             count =
-              InterfaceData.bulk_update_metrics(scope, device_uid, selected, true, socket.assigns.network_interfaces)
+              InterfaceData.bulk_update_metrics(
+                scope,
+                device_uid,
+                selected,
+                true,
+                socket.assigns.interfaces_bulk_edit_sources
+              )
 
             {socket, count, "enabled for metrics collection"}
 
           "disable_metrics" ->
             count =
-              InterfaceData.bulk_update_metrics(scope, device_uid, selected, false, socket.assigns.network_interfaces)
+              InterfaceData.bulk_update_metrics(
+                scope,
+                device_uid,
+                selected,
+                false,
+                socket.assigns.interfaces_bulk_edit_sources
+              )
 
             {socket, count, "disabled for metrics collection"}
 
@@ -175,10 +188,17 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceRuntime do
   end
 
   def toggle_metrics(socket, uid, _srql_module) when is_binary(uid) do
+    case InterfaceData.metric_sources(socket.assigns.network_interfaces) do
+      %{^uid => source} -> queue_metrics_toggle(socket, uid, source)
+      _ -> put_flash(socket, :error, "This interface is no longer listed. Reload the page and try again.")
+    end
+  end
+
+  defp queue_metrics_toggle(socket, uid, source) do
     enabled = Map.get(socket.assigns, :metrics_enabled_interfaces, MapSet.new())
     enable? = not MapSet.member?(enabled, uid)
     pending = Map.get(socket.assigns, :interface_metrics_pending, %{})
-    pending = Map.put(pending, uid, enable?)
+    pending = Map.put(pending, uid, {enable?, source})
 
     enabled =
       if enable? do
@@ -197,10 +217,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceRuntime do
 
   def flush_interface_metrics(socket, token, srql_module) do
     if Map.get(socket.assigns, :interface_metrics_flush_token) == token do
-      rows =
-        socket.assigns
-        |> Map.get(:interface_metrics_pending, %{})
-        |> Map.to_list()
+      pending = Map.get(socket.assigns, :interface_metrics_pending, %{})
+      rows = for {uid, {enable?, source}} <- pending, do: {uid, enable?, source}
 
       count =
         if rows == [] do
@@ -209,8 +227,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceRuntime do
           InterfaceData.persist_metrics_rows(
             socket.assigns.current_scope,
             socket.assigns.device_uid,
-            rows,
-            InterfaceData.metrics_row_writer(socket.assigns.network_interfaces)
+            rows
           )
         end
 
@@ -271,9 +288,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceRuntime do
     assign(socket, :network_interfaces, interfaces)
   end
 
-  defp metrics_saved_message([{_uid, true}], _count), do: "Interface metrics enabled"
+  defp metrics_saved_message([{_uid, true, _source}], _count), do: "Interface metrics enabled"
 
-  defp metrics_saved_message([{_uid, false}], _count), do: "Interface metrics disabled"
+  defp metrics_saved_message([{_uid, false, _source}], _count), do: "Interface metrics disabled"
 
   defp metrics_saved_message(_rows, count), do: "#{count} interface metric change(s) saved"
 
@@ -284,15 +301,15 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceRuntime do
     if MapSet.size(favorited) == 0 do
       put_flash(socket, :error, "Star at least one interface first.")
     else
-      sysmon = for iface <- interfaces, InterfaceMetrics.sysmon?(iface), into: MapSet.new(), do: iface["interface_uid"]
+      snmp_sources = Map.filter(InterfaceData.metric_sources(interfaces), fn {_uid, source} -> source == :snmp end)
 
       count =
         InterfaceData.bulk_update_metrics(
           socket.assigns.current_scope,
           socket.assigns.device_uid,
-          MapSet.difference(favorited, sysmon),
+          favorited,
           true,
-          interfaces
+          snmp_sources
         )
 
       socket

@@ -1,8 +1,10 @@
 defmodule ServiceRadar.Inventory.NormalizeInterfaceMetricsConfigTest do
   use ExUnit.Case, async: true
 
+  alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Inventory.Changes.NormalizeInterfaceMetricsConfig
   alias ServiceRadar.Inventory.InterfaceMetrics
+  alias ServiceRadar.Inventory.InterfaceSettings
 
   test "only indexed host inventory without a discovered catalog uses agent chart selections" do
     for source <- ["host_inventory", "sysmon"] do
@@ -29,10 +31,39 @@ defmodule ServiceRadar.Inventory.NormalizeInterfaceMetricsConfigTest do
   test "disabling one source keeps only the chart groups of the other" do
     host = %{"id" => "host", "metrics" => ["network.packets_recv"]}
     snmp = %{"id" => "snmp", "metrics" => ["ifInErrors"]}
-    groups = [host, snmp, %{"id" => "empty", "metrics" => []}]
+    octets = %{"id" => "octets", "metrics" => ["ifInOctets", "ifHCOutOctets"]}
+    empty = %{"id" => "empty", "metrics" => []}
+    groups = [host, snmp, octets, empty]
 
     assert NormalizeInterfaceMetricsConfig.other_source_groups(groups, :snmp) == [host]
-    assert NormalizeInterfaceMetricsConfig.other_source_groups(groups, :sysmon) == [snmp]
+
+    assert NormalizeInterfaceMetricsConfig.other_source_groups(groups, :sysmon) == [
+             snmp,
+             octets,
+             empty
+           ]
+  end
+
+  test "a chart selection accepts only the host counters and leaves the SNMP selection unset" do
+    build = fn names ->
+      Ash.Changeset.for_create(
+        InterfaceSettings,
+        :upsert,
+        %{device_id: "node-a", interface_uid: "ifindex:38", sysmon_metrics_selected: names},
+        actor: SystemActor.system(:interface_settings_test)
+      )
+    end
+
+    for names <- [[], ["network.bytes_recv", "network.packets_sent"]] do
+      changeset = build.(names)
+      assert changeset.valid?
+      assert changeset.attributes.sysmon_metrics_selected == names
+      refute InterfaceMetrics.selection_changed?(changeset)
+    end
+
+    for name <- ["ifInOctets", "network.errors_recv", "network.bytes_recv.total"] do
+      refute build.([name]).valid?
+    end
   end
 
   test "enabling with no selected metrics applies the default counters" do

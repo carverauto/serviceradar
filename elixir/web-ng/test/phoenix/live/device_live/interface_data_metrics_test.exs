@@ -99,8 +99,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceDataMetricsTest do
     setting = %InterfaceSettings{
       interface_uid: "br0",
       favorited: true,
-      metrics_enabled: true,
-      metrics_selected: ["network.packets_recv"]
+      metrics_enabled: false,
+      metrics_selected: [],
+      sysmon_metrics_selected: ["network.packets_recv"]
     }
 
     rows = InterfaceData.apply_interface_settings([dual], %{"br0" => setting})
@@ -112,6 +113,36 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceDataMetricsTest do
     assert query =~ ~s("ifOutOctets")
     refute query =~ "network."
     assert metrics.action == :enable_favorited_metrics
+  end
+
+  test "a favorite that lost its catalog charts its own selection, not the SNMP one" do
+    host = Map.put(@iface, "metadata", %{"source" => "sysmon"})
+
+    setting = %InterfaceSettings{
+      interface_uid: "br0",
+      favorited: true,
+      metrics_enabled: true,
+      metrics_selected: ["ifInErrors", "ifInOctets"]
+    }
+
+    load = fn setting ->
+      rows = InterfaceData.apply_interface_settings([host], %{"br0" => setting})
+      enabled = InterfaceData.metrics_enabled_uids(rows)
+      {enabled, InterfaceData.load_interface_metrics(RecordingSRQL, "node-c", MapSet.new(["br0"]), enabled, rows, %{})}
+    end
+
+    {_, _} = load.(%{setting | sysmon_metrics_selected: ["network.packets_sent"]})
+    assert_received {:srql, query}
+    assert query =~ ~s(metric_name:["network.packets_sent"])
+
+    {_, _} = load.(setting)
+    assert_received {:srql, query}
+    assert query =~ ~s(metric_name:["network.bytes_recv"])
+
+    {enabled, metrics} = load.(%{setting | sysmon_metrics_selected: []})
+    refute_received {:srql, _}
+    assert enabled == MapSet.new()
+    assert metrics.message =~ "hidden"
   end
 
   test "a hidden Sysmon favorite does not mask the state of an SNMP favorite" do

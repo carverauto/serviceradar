@@ -45,10 +45,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceMetricsInvalidationTest do
 
     on_exit(fn -> :telemetry.detach(id) end)
 
-    rows = for n <- 1..51, do: {"if-#{n}", true}
+    rows = for n <- 1..51, do: {"if-#{n}", true, :snmp}
 
     count =
-      InterfaceData.persist_metrics_rows(:scope, "device-01", rows, fn _scope, _device, _uid, enabled? ->
+      InterfaceData.persist_metrics_rows(:scope, "device-01", rows, fn _scope, _device, _uid, enabled?, _source ->
         assert enabled?
         {:ok, :saved}
       end)
@@ -86,6 +86,14 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceMetricsInvalidationTest do
     refute_received {:flush_interface_metrics, _token}, 0
 
     Process.cancel_timer(current)
+  end
+
+  test "a toggle on an interface that is no longer listed is rejected" do
+    socket = InterfaceRuntime.toggle_metrics(metrics_socket(), "if-99", :unused)
+
+    assert socket.assigns.flash["error"] =~ "Reload the page"
+    assert socket.assigns.interface_metrics_pending == %{}
+    assert is_nil(socket.assigns.interface_metrics_flush_timer)
   end
 
   test "metric controls stay disabled while a save is in flight" do
@@ -137,6 +145,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceMetricsInvalidationTest do
     %Phoenix.LiveView.Socket{
       assigns: %{
         __changed__: %{},
+        flash: %{},
         metrics_enabled_interfaces: MapSet.new(),
         interface_metrics_pending: %{},
         interface_metrics_busy: false,

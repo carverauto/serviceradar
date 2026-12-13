@@ -28,6 +28,29 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.MetricsQueryTest do
     assert is_nil(MetricsQuery.build_counter_query("node-d", 41, ["ifInUcastPkts"], :sysmon))
   end
 
+  test "a Sysmon selection inherits the SNMP choice until it is set" do
+    inherit = fn enabled, names ->
+      MetricsQuery.selection(%{metrics_enabled: enabled, metrics_selected: names}, :sysmon)
+    end
+
+    assert inherit.(true, ["ifHCInOctets", "ifInErrors"]) == ["network.bytes_recv"]
+    assert inherit.(true, []) == ["network.bytes_recv", "network.bytes_sent"]
+    assert inherit.(true, ["ifInErrors"]) == []
+    assert inherit.(false, []) == []
+
+    set = %{metrics_enabled: true, metrics_selected: ["ifInOctets"], sysmon_metrics_selected: []}
+    assert MetricsQuery.selection(set, :sysmon) == []
+    refute MetricsQuery.enabled?(set, :sysmon)
+    assert MetricsQuery.selection(set, :snmp) == ["ifInOctets"]
+    assert MetricsQuery.enabled?(set, :snmp)
+  end
+
+  test "a Sysmon selection does not depend on SNMP collection being on" do
+    set = %{metrics_enabled: false, metrics_selected: [], sysmon_metrics_selected: ["network.packets_sent"]}
+    assert MetricsQuery.enabled?(set, :sysmon)
+    refute MetricsQuery.enabled?(set, :snmp)
+  end
+
   test "sizes the bucket to the window so a chart is not sent points it cannot draw" do
     query =
       MetricsQuery.build_snmp_counter_query("device-1", 7, [

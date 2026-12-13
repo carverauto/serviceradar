@@ -1,0 +1,16 @@
+# Change: Store Sysmon interface chart choices separately from SNMP collection
+
+## Why
+An indexed port reported only by an agent has no SNMP metric catalog, so its page says metrics are enabled but offers no choices. Saving agent chart choices in the SNMP selection would fix the page and damage collection: a port can gain or lose its catalog at any time, and a shared field lets a chart edit remove polling targets, disable threshold rules or erase the other source's selection.
+
+## What Changes
+- Offer byte and total packet charts for indexed agent-reported ports without an SNMP catalog.
+- Add a nullable `sysmon_metrics_selected` array to interface settings. Unset inherits the stored selection, and an empty array means the charts are hidden.
+- Keep SNMP selections, polling targets, thresholds and rules unchanged when agent charts or groups change.
+- Assign each chart group to one source by its exact counter names.
+- Reject a save when the interface is gone or its metric source changed after the page was shown.
+
+## Impact
+- Affected specs: build-web-ui, device-inventory.
+- Affected code: interface settings resource and changes, interface details page, device interface table and favorites.
+- Migration: one additive, reversible column with no default and no backfill.
