@@ -44,7 +44,7 @@ When the assignment's capabilities include `record-relay:v1` and the running add
 - **THEN** its payload bytes on `addons.records.<addon_id>.v1` are identical to the bytes the add-on produced
 
 ### Requirement: Declared device access for add-ons
-An add-on manifest MAY declare device nodes from an allowlist, initially `/dev/tpmrm0` and PC/SC access. The agent SHALL grant only the declared, allowlisted devices to a systemd-supervised add-on, through `DeviceAllow=` and supplementary groups. It MUST refuse to activate an add-on that declares a device outside the allowlist.
+An add-on manifest MAY declare host access paths from an allowlist. The agent SHALL grant only declared, allowlisted access to a systemd-supervised add-on. Device nodes use `DeviceAllow=` and any required supplementary groups. The PC/SC socket uses the host's PC/SC access controls, with a supplementary group when present. The agent MUST refuse to activate an add-on that declares a path outside the allowlist.
 
 #### Scenario: TPM declared
 - **WHEN** an add-on declares `/dev/tpmrm0`

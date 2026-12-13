@@ -124,7 +124,7 @@
         "devices": {
           "type": "array",
           "title": "Required host devices",
-          "description": "Host devices a systemd-supervised add-on opens, named by path: /dev/tpmrm0 (TPM resource manager) or /run/pcscd/pcscd.comm (PC/SC smart cards). The agent grants exactly these through DeviceAllow= and supplementary groups, and refuses to activate an add-on that declares any other device or is not systemd-supervised. Empty by default.",
+          "description": "Host devices a systemd-supervised add-on opens, named by path: /dev/tpmrm0 (TPM resource manager) or /run/pcscd/pcscd.comm (PC/SC smart cards). The agent refuses activation for paths outside its host allowlist or for add-ons without systemd supervision. Empty by default.",
           "uniqueItems": true,
           "items": {
             "type": "string",

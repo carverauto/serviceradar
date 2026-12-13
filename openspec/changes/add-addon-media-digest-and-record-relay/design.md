@@ -330,8 +330,8 @@ Implementation details:
   device baseline. An operator who approves a package and manually selects it for an assignment
   has explicitly approved its devices, so manual selection is not bound by the baseline; a retry
   of a failed rollout is. A required add-on delivered without an assignment never uses a package
-  that declares devices: the agent gets the newest approved package without them, and a
-  device-bearing one needs an explicit assignment. Approval by add-on ID (`autoApproveAddonIds`) does not cover device
+  that declares devices. The agent gets the most recently approved eligible package without them,
+  and a device-bearing one needs an explicit assignment. Approval by add-on ID (`autoApproveAddonIds`) does not cover device
   expansion: a listed build is approved automatically only when its devices are within those of
   the newest other approved package of that add-on, and stays pending otherwise; such a pending
   build does not make the release sync again until that baseline would approve it. The review
@@ -365,7 +365,10 @@ Implementation details:
   the privileged tree, not the staged one, so a candidate staged but not yet installed is never
   reported as running; when it cannot be read, no version is reported. No version is reported
   while an install is in progress either, because the updater publishes a candidate before
-  activating it and may still roll it back.
+  activating it and may still roll it back. This guard is in memory. If both the agent and
+  updater stop after publication but before activation, the next agent process can briefly
+  report the published version. The missing activation record triggers a reinstall on the
+  next reconciliation.
 - The updater writes a `serviceradar-addon-owner` file, holding the add-on ID, in the drop-in
   directory of every unit it installs. It has no `.conf` suffix, so systemd never loads it, and
   the add-on ID is refused unless it is a single path segment free of control characters.
