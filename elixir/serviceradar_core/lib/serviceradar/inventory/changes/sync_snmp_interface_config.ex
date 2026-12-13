@@ -149,7 +149,7 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
          {:ok, host} <- resolve_target_host(interface, settings, opts),
          {:ok, target} <- find_target(profile.id, host, opts),
          {:ok, existing} <- load_target_oids(target.id, opts) do
-      case oid_changes(settings, target, existing, desired) do
+      case oid_changes(settings, target, existing, desired, []) do
         {:ok, []} ->
           :unchanged
 
@@ -337,20 +337,20 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
     # Keep the known profile so those pollers receive the removal.
     opts = put_in(opts, [:context, :snmp_config_profile_id], target.snmp_profile_id)
 
-    selected_names = selected_oid_names(settings)
-
     with {:ok, existing} <- load_target_oids(target.id, opts),
-         {:ok, changes} <- oid_changes(settings, target, existing, desired),
-         updated = for({:update, oid, _attrs} <- changes, do: oid.id),
-         deselected =
-           Enum.filter(
-             existing,
-             &(oid_for_interface?(&1, settings.interface_uid) and &1.name not in selected_names and
-                 &1.id not in updated)
-           ),
-         :ok <- each_ok(deselected, &write_oid({:destroy, &1}, target, opts)) do
+         deselected = deselected_oids(settings, existing),
+         {:ok, changes} <- oid_changes(settings, target, existing, desired, deselected) do
       each_ok(changes, &write_oid(&1, target, opts))
     end
+  end
+
+  defp deselected_oids(settings, existing) do
+    selected_names = selected_oid_names(settings)
+
+    Enum.filter(
+      existing,
+      &(oid_for_interface?(&1, settings.interface_uid) and &1.name not in selected_names)
+    )
   end
 
   defp selected_oid_names(settings) do
@@ -359,23 +359,28 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
     |> MapSet.new(&metric_oid_name(&1, settings.interface_uid))
   end
 
-  defp oid_changes(settings, target, existing, desired) do
-    if Enum.empty?(selected_oid_names(settings)),
-      do: {:ok, []},
-      else: selected_oid_changes(settings, target, existing, desired)
-  end
-
-  defp selected_oid_changes(settings, target, existing, desired) do
+  defp oid_changes(settings, target, existing, desired, deselected) do
     desired_oids = MapSet.new(desired, & &1.oid)
     desired? = &(SNMPOIDConfig.canonical_oid(&1.oid) in desired_oids)
     {own, custom} = Enum.split_with(existing, &oid_for_interface?(&1, settings.interface_uid))
-    selected_names = selected_oid_names(settings)
-    kept = custom ++ Enum.filter(own, &(&1.name in selected_names or desired?.(&1)))
 
-    with nil <- Enum.find(custom, desired?),
-         {:ok, _oids} <- SNMPCompiler.compile_oids(kept) do
-      {:ok, own_oid_changes(own, desired)}
+    changes = own_oid_changes(own, desired)
+    updates = for {:update, oid, attrs} <- changes, do: {oid, attrs}
+    replaced = Enum.map(updates, &elem(&1, 0)) ++ for({:destroy, oid} <- changes, do: oid)
+    removed = deselected -- replaced
+    updated = for {oid, attrs} <- updates, do: Map.merge(oid, attrs)
+    retained = ((existing -- replaced) -- removed) ++ updated
+    changes = Enum.map(removed, &{:destroy, &1}) ++ changes
+
+    with false <- Enum.empty?(selected_oid_names(settings)),
+         nil <- Enum.find(custom, desired?),
+         {:ok, _oids} <- SNMPCompiler.compile_oids(replaced ++ Enum.filter(removed, desired?)),
+         {:ok, _oids} <- SNMPCompiler.compile_oids(retained) do
+      {:ok, changes}
     else
+      true ->
+        {:ok, changes}
+
       %SNMPOIDConfig{} = oid ->
         {:error,
          selection_error(

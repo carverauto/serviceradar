@@ -509,10 +509,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
       name: iface_name,
       max_speed_bytes_per_sec: _max_speed,
       reference_lines: reference_lines,
-      metrics_selected: metrics_selected
-    } = iface = normalize_metric_interface(fav_iface)
+      metrics_selected: metrics_selected,
+      source: source
+    } = normalize_metric_interface(fav_iface)
 
-    source = Map.get(iface, :source, :snmp)
     query_opts = Keyword.take(opts, [:time_range, :bucket, :limit])
     query = MetricsQuery.build_counter_query(device_uid, if_index, metrics_selected, source, query_opts)
 
@@ -544,7 +544,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
         name: "Interface #{iface.if_index}",
         max_speed_bytes_per_sec: nil,
         reference_lines: [],
-        metrics_selected: []
+        metrics_selected: [],
+        source: MetricsQuery.source(iface)
       },
       iface
     )
@@ -560,7 +561,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
       name: Map.get(iface, "if_name") || Map.get(iface, "if_descr") || "Interface #{if_index}",
       max_speed_bytes_per_sec: if_speed_bytes_per_sec,
       reference_lines: interface_reference_lines(iface, if_speed_bytes_per_sec),
-      metrics_selected: Map.get(iface, "metrics_selected") || Map.get(iface, :metrics_selected) || []
+      metrics_selected: Map.get(iface, "metrics_selected") || Map.get(iface, :metrics_selected) || [],
+      source: MetricsQuery.source(iface)
     }
   end
 
@@ -570,7 +572,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
       name: "Interface #{if_index}",
       max_speed_bytes_per_sec: nil,
       reference_lines: [],
-      metrics_selected: []
+      metrics_selected: [],
+      source: :snmp
     }
   end
 

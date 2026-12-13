@@ -1244,6 +1244,12 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
       assert html =~ "conflicting definitions"
       assert stored.() == conflicting
 
+      put_catalog(id, uid, [%{hd(@error_catalog) | "oid" => "1.3.6.1.2.1.2.2.1.15"}])
+      assert {:error, error} = InterfaceSettings.upsert(id, uid, on.(["ifInErrors"]), scope: scope)
+      assert Exception.message(error) =~ "conflicting definitions"
+      assert stored.() == conflicting
+      put_catalog(id, uid, [@out_errors | @error_catalog])
+
       retune =
         &Repo.query!(
           "UPDATE platform.snmp_oid_configs SET scale = #{&1} WHERE id IN (SELECT id #{rows} AND oid LIKE '.%.14.86')",
@@ -1266,9 +1272,34 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
         set: [available_metrics: [], metadata: %{}]
       )
 
-      assert {:error, error} = InterfaceSettings.upsert(id, uid, %{favorited: true}, scope: scope)
+      assert {:error, error} =
+               InterfaceSettings.upsert(id, uid, on.(["ifInErrors", "ifOutErrors"]), scope: scope)
+
       assert Exception.message(error) =~ "conflicting definitions"
       assert stored.() == retained
+
+      assert {:ok, %{favorited: true}} = InterfaceSettings.upsert(id, uid, %{favorited: true}, scope: scope)
+      assert stored.() == retained
+
+      put_catalog(id, uid, [@out_errors])
+      assert {:ok, _} = InterfaceSettings.upsert(id, uid, on.(["ifOutErrors"]), scope: scope)
+      assert [[_id, out_name, _oid, _scale]] = stored.()
+      assert out_name == "ifOutErrors::#{uid}"
+
+      for {oid, scale} <- [{"1.3.6.1.2.1.2.2.1.14.86", 1}, {".1.3.6.1.2.1.2.2.1.14.86", 8}] do
+        Repo.query!(
+          """
+          INSERT INTO platform.snmp_oid_configs (oid, name, scale, snmp_target_id)
+          SELECT '#{oid}', $2, #{scale}, id FROM platform.snmp_targets WHERE host = $1
+          """,
+          host ++ ["ifInErrors::#{uid}"]
+        )
+      end
+
+      stale = stored.()
+      assert {:error, error} = InterfaceSettings.upsert(id, uid, on.(["ifOutErrors"]), scope: scope)
+      assert Exception.message(error) =~ "conflicting definitions"
+      assert stored.() == stale
 
       off = %{metrics_enabled: false, metrics_selected: []}
       assert {:ok, _} = InterfaceSettings.upsert(id, uid, off, scope: scope)

@@ -76,6 +76,49 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceDataReferenceLinesTest do
     end
   end
 
+  defmodule QuerySRQL do
+    @moduledoc false
+
+    def query(query, _opts) do
+      send(self(), {:srql, query})
+      {:ok, %{"results" => []}}
+    end
+  end
+
+  test "section charts query the counters of the interface's own source" do
+    section = fn iface ->
+      InterfaceData.load_interface_metric_section(QuerySRQL, "node-f", %{"if_index" => 7}, [iface], :scope)
+    end
+
+    sysmon = %{
+      "interface_uid" => "ifindex:7",
+      "if_index" => 7,
+      "metadata" => %{"source" => "sysmon"},
+      "metrics_selected" => ["network.packets_recv"]
+    }
+
+    atom_keyed = %{
+      if_index: 7,
+      metadata: %{"source" => "sysmon"},
+      available_metrics: [],
+      metrics_selected: ["network.packets_recv"]
+    }
+
+    for iface <- [sysmon, atom_keyed] do
+      assert {:empty, _query} = section.(iface)
+      assert_received {:srql, query}
+      assert query =~ "in:timeseries_metrics metric_type:sysmon.network"
+      assert query =~ "network.packets_recv"
+    end
+
+    section.(%{sysmon | "metrics_selected" => []})
+    refute_received {:srql, _query}
+
+    catalog = [%{"name" => "ifInErrors", "oid" => ".1.3.6.1.2.1.2.2.1.14"}]
+    section.(Map.merge(sysmon, %{"available_metrics" => catalog, "metrics_selected" => ["ifInErrors"]}))
+    assert_received {:srql, "in:snmp_metrics" <> _rest}
+  end
+
   test "converts per-metric interface thresholds to chart reference lines" do
     max_speed = 125_000_000.0
 
