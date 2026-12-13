@@ -1797,7 +1797,8 @@ enabling overage resumes archiving, and the backlog uploads oldest first.
 Inputs per enabled archive policy c:
 
 - `rate_c`: archived bytes per day from the catalog, the larger of the trailing
-  24 h and the trailing 7-day daily mean. With under 24 h of history,
+  24 h and the trailing 7-day daily mean. Copies deleted since still count, so
+  overwriting does not erase the measurement. With under 24 h of history,
   `nominal_bitrate_c * 86,400 / 8 * 1.02` (CMAF and descriptor overhead),
   labelled "estimated"; a profile never streamed is "unknown until recorded".
 - `ret_c`: configured archive retention in days (policy override, else the

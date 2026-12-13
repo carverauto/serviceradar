@@ -2,6 +2,7 @@ defmodule ServiceRadar.Camera.RetentionCalculatorTest do
   use ExUnit.Case, async: true
 
   alias Ash.Error.Forbidden
+  alias ServiceRadar.Camera.CameraRecordingPolicies
   alias ServiceRadar.Camera.RecordingArchiveSettings
   alias ServiceRadar.Camera.RecordingHolds
   alias ServiceRadar.Camera.RetentionCalculator
@@ -569,7 +570,8 @@ defmodule ServiceRadar.Camera.RetentionCalculatorTest do
           archive_binding_id: b_active_same,
           nvr_archive_receipt_id: "00000000-0000-4000-8000-000000000303",
           media_bytes: 8_800_000,
-          sealed_at: DateTime.shift(now, day: -3)
+          sealed_at: DateTime.shift(now, day: -3),
+          archived_at: DateTime.shift(now, day: -3)
         },
         %{
           id: "00000000-0000-4000-8000-000000000405",
@@ -615,6 +617,12 @@ defmodule ServiceRadar.Camera.RetentionCalculatorTest do
       assert summary.archive.quarantine_object_bytes == 700_000
       assert summary.archive.archive_used_bytes == 7_200_000
       assert summary.archive.archived_block_count == 2
+      assert summary.archive.oldest_verified_at == DateTime.shift(now, hour: -30)
+
+      # The deleted copy was uploaded this week, so it counts in the upload rate only.
+      assert summary.archive.trailing_24h_bytes == 4_000_000
+      assert summary.archive.trailing_7d_bytes == 15_500_000
+      assert summary.archive.history_seconds == 3 * 86_400
 
       # Non-reapable bytes default from catalog: quarantine (0.7M)
       assert summary.object_projection.non_reapable_bytes == 700_000
@@ -1048,6 +1056,89 @@ defmodule ServiceRadar.Camera.RetentionCalculatorTest do
       assert p_unlim.configured_days == :unlimited
       assert p_unlim.binding_bound == :capacity
       assert is_number(p_unlim.effective_days) and p_unlim.effective_days > 7
+    end
+
+    test "a camera whose day of uploads was overwritten keeps its measured rate" do
+      now = ~U[2026-12-20 12:00:00Z]
+      viewer = %{id: "v1", role: :viewer, permissions: MapSet.new(["settings.recording.view"])}
+      binding_id = "00000000-0000-4000-8000-000000000a01"
+      camera_id = "00000000-0000-4000-8000-000000000a02"
+      profile_id = "00000000-0000-4000-8000-000000000a03"
+
+      settings = %{
+        RecordingArchiveSettings.default_settings()
+        | active_archive_binding_id: binding_id,
+          archive_enabled: true,
+          object_budget_mode: :limited,
+          object_budget_bytes: 30 * @gb,
+          object_capacity_policy: :reap_oldest
+      }
+
+      policy = %{
+        id: "pol-overwritten",
+        camera_source_id: camera_id,
+        stream_profile_id: profile_id,
+        mode: :continuous,
+        nvr_member: "nvr-0",
+        storage: :local_and_archive,
+        archive_retention_override_mode: :inherit,
+        archive_retention_days_override: nil,
+        stream_profile: %{id: profile_id, metadata: %{}}
+      }
+
+      copy = fn state, hours_ago, bytes ->
+        %{
+          camera_source_id: camera_id,
+          stream_profile_id: profile_id,
+          local_state: :reclaimed,
+          archive_state: state,
+          archive_binding_id: binding_id,
+          media_bytes: bytes,
+          sealed_at: DateTime.shift(now, hour: -hours_ago),
+          archived_at: DateTime.shift(now, hour: -hours_ago)
+        }
+      end
+
+      entries = [
+        copy.(:verified, 6, 25 * @gb),
+        copy.(:deleted, 20, 60 * @gb),
+        copy.(:deleted, 30, 40 * @gb),
+        copy.(:deleted, 24 * 8, 900 * @gb)
+      ]
+
+      loaders = %{
+        settings_loader: fn -> {:ok, settings} end,
+        policies_loader: fn -> {:ok, [policy]} end,
+        catalog_loader: fn -> {:ok, entries} end,
+        archive_usage_loader: fn ^binding_id ->
+          {:ok, %{stored_bytes: 25 * @gb, pinned_bytes: 0}}
+        end
+      }
+
+      assert {:ok, %{archive: archive} = summary} =
+               RetentionCalculator.usage_summary(actor: viewer, now: now, loaders: loaders)
+
+      assert archive.archive_used_bytes == 25 * @gb
+      assert archive.oldest_verified_at == DateTime.shift(now, hour: -6)
+      assert archive.history_seconds == 30 * 3_600
+      assert archive.trailing_24h_bytes == 85 * @gb
+      assert archive.trailing_7d_bytes == 125 * @gb
+
+      assert [%{rate_basis: :measured, rate_bytes_per_day: rate}] =
+               summary.object_projection.policies
+
+      assert_rel_close(rate, 85 * @gb)
+
+      assert {:ok, preview} =
+               CameraRecordingPolicies.what_if_preview(Map.delete(policy, :id),
+                 actor: viewer,
+                 settings: settings,
+                 now: now,
+                 loaders: %{loaders | policies_loader: fn -> {:ok, []} end}
+               )
+
+      assert preview.candidate_object_policy.rate_basis == :measured
+      assert_rel_close(preview.candidate_object_policy.rate_bytes_per_day, 85 * @gb)
     end
   end
 

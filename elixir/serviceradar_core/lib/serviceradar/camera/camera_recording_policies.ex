@@ -737,16 +737,16 @@ defmodule ServiceRadar.Camera.CameraRecordingPolicies do
           into: %{},
           do: {to_string(id), r}
 
-    matching_verified =
+    matching =
       Enum.filter(catalog_entries, fn entry ->
         fetch_field(entry, :local_state) not in [:quarantined, "quarantined"] and
-          fetch_field(entry, :archive_state) in [:verified, "verified", :deleting, "deleting"] and
+          RetentionCalculator.counts_in_archive_rate?(entry, cutoff_7d) and
           to_string(fetch_field(entry, :camera_source_id) || "") == cam_id and
           to_string(fetch_field(entry, :stream_profile_id) || "") == prof_id
       end)
 
     {oldest, b24, b7} =
-      Enum.reduce(matching_verified, {nil, 0, 0}, fn entry, {old_acc, s24, s7} ->
+      Enum.reduce(matching, {nil, 0, 0}, fn entry, {old_acc, s24, s7} ->
         bytes = archived_entry_bytes(entry, receipts_by_id)
         ts = fetch_field(entry, :archived_at) || fetch_field(entry, :sealed_at)
         next_old = min_dt(old_acc, ts)

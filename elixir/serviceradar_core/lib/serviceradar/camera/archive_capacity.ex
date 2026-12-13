@@ -43,7 +43,8 @@ defmodule ServiceRadar.Camera.ArchiveCapacity do
           trailing_24h_bytes: non_neg_integer(),
           trailing_7d_bytes: non_neg_integer(),
           pinned_7d_bytes: non_neg_integer(),
-          oldest_archived_at: DateTime.t() | nil
+          oldest_archived_at: DateTime.t() | nil,
+          measured_since: DateTime.t() | nil
         }
 
   @type usage :: %{
@@ -94,7 +95,8 @@ defmodule ServiceRadar.Camera.ArchiveCapacity do
 
   # Pinned copies are in the bucket and cannot be overwritten: held footage,
   # quarantined copies, and copies the provider refuses to delete. A receipt
-  # without a catalog entry still occupies the bucket.
+  # without a catalog entry still occupies the bucket. Copies deleted since they
+  # were archived count only in the upload rate.
   @usage_sql """
   WITH same_bucket AS (#{@same_bucket}),
   copies AS (
@@ -102,6 +104,7 @@ defmodule ServiceRadar.Camera.ArchiveCapacity do
            c.stream_profile_id,
            c.archived_at AT TIME ZONE 'UTC' AS archived_at,
            c.archive_state IN ('verified', 'deleting') AS stored,
+           c.archive_state IN ('pending', 'failed_retryable') AS queued,
            (c.local_state = 'quarantined'
              OR c.archive_last_error_class IS NOT DISTINCT FROM '#{@blocked_class}'
              OR (c.archive_state = 'verified' AND #{@held})) AS pinned,
@@ -113,12 +116,14 @@ defmodule ServiceRadar.Camera.ArchiveCapacity do
            ) AS bytes
     FROM platform.camera_recording_catalog AS c
     #{@receipt_bytes}
-    WHERE c.archive_state IN ('verified', 'deleting', 'pending', 'failed_retryable')
+    WHERE (c.archive_state IN ('verified', 'deleting', 'pending', 'failed_retryable')
+        OR (c.archive_state = 'deleted'
+          AND c.archived_at >= $2::timestamptz AT TIME ZONE 'UTC' - interval '7 days'))
       AND CASE WHEN c.local_state = 'quarantined' THEN c.quarantine_binding_id
                ELSE c.archive_binding_id
           END IN (SELECT id FROM same_bucket)
     UNION ALL
-    SELECT NULL, NULL, r.verified_at AT TIME ZONE 'UTC', true, true, receipt.bytes
+    SELECT NULL, NULL, r.verified_at AT TIME ZONE 'UTC', true, false, true, receipt.bytes
     FROM platform.camera_nvr_archive_receipts AS r
     CROSS JOIN LATERAL (
       SELECT COALESCE(sum((object->>'length')::bigint), 0)::bigint AS bytes
@@ -135,15 +140,16 @@ defmodule ServiceRadar.Camera.ArchiveCapacity do
          stream_profile_id::text,
          COALESCE(sum(bytes) FILTER (WHERE stored), 0)::bigint,
          COALESCE(sum(bytes) FILTER (WHERE stored AND pinned), 0)::bigint,
-         COALESCE(sum(bytes) FILTER (WHERE NOT stored), 0)::bigint,
+         COALESCE(sum(bytes) FILTER (WHERE queued), 0)::bigint,
          COALESCE(sum(bytes) FILTER (
-           WHERE stored AND archived_at >= $2::timestamptz - interval '24 hours'), 0)::bigint,
+           WHERE NOT queued AND archived_at >= $2::timestamptz - interval '24 hours'), 0)::bigint,
          COALESCE(sum(bytes) FILTER (
-           WHERE stored AND archived_at >= $2::timestamptz - interval '7 days'), 0)::bigint,
+           WHERE NOT queued AND archived_at >= $2::timestamptz - interval '7 days'), 0)::bigint,
          COALESCE(sum(bytes) FILTER (
            WHERE stored AND pinned
              AND archived_at >= $2::timestamptz - interval '7 days'), 0)::bigint,
-         min(archived_at) FILTER (WHERE stored)
+         min(archived_at) FILTER (WHERE stored),
+         min(archived_at) FILTER (WHERE NOT queued)
   FROM copies
   GROUP BY camera_source_id, stream_profile_id
   """
@@ -234,7 +240,18 @@ defmodule ServiceRadar.Camera.ArchiveCapacity do
     end
   end
 
-  defp camera_usage([camera, profile, stored, pinned, queued, day, week, pinned_week, oldest]) do
+  defp camera_usage([
+         camera,
+         profile,
+         stored,
+         pinned,
+         queued,
+         day,
+         week,
+         pinned_week,
+         oldest,
+         measured_since
+       ]) do
     %{
       camera_source_id: camera,
       stream_profile_id: profile,
@@ -244,7 +261,8 @@ defmodule ServiceRadar.Camera.ArchiveCapacity do
       trailing_24h_bytes: day,
       trailing_7d_bytes: week,
       pinned_7d_bytes: pinned_week,
-      oldest_archived_at: oldest
+      oldest_archived_at: oldest,
+      measured_since: measured_since
     }
   end
 

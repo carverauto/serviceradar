@@ -3020,6 +3020,27 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
     assert {:ok, %{stored_bytes: left}} = ArchiveCapacity.usage(binding.id, now)
     assert left == 3 * size
 
+    # Once a day of uploads is overwritten, they still tell how fast the camera
+    # uploads. What is in the bucket is counted without them.
+    day_ago = archived_entry(ctx, binding, DateTime.shift(now, hour: -25), 5)
+    week_ago = archived_entry(ctx, binding, DateTime.shift(now, day: -8), 6)
+
+    for entry <- [day_ago, week_ago] do
+      {:ok, begun} = ArchiveRetention.begin(entry, %{reason: :object_capacity}, now)
+      {:ok, _} = ArchiveRetention.complete(begun.entry, begun.disposition, now)
+    end
+
+    assert {:ok, %{cameras: [measured]} = after_overwriting} =
+             ArchiveCapacity.usage(binding.id, now)
+
+    assert %{stored_bytes: ^left, pinned_bytes: ^size, queued_bytes: 0, pinned_7d_bytes: ^size} =
+             after_overwriting
+
+    assert DateTime.compare(measured.oldest_archived_at, newest.archived_at) == :eq
+    assert DateTime.compare(measured.measured_since, day_ago.archived_at) == :eq
+    assert measured.trailing_24h_bytes == 4 * size
+    assert measured.trailing_7d_bytes == 5 * size
+
     assert {:ok, %{archive_state: :verified}} =
              Ash.get(RecordingCatalogEntry, newest.id, ctx.opts)
 

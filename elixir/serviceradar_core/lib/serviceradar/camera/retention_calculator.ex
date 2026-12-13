@@ -1556,7 +1556,7 @@ defmodule ServiceRadar.Camera.RetentionCalculator do
     matching =
       Enum.filter(catalog_entries, fn entry ->
         normalize_atom_state(fetch_val(entry, :local_state)) != :quarantined and
-          normalize_atom_state(fetch_val(entry, :archive_state)) in [:verified, :deleting] and
+          counts_in_archive_rate?(entry, cutoff_7d) and
           to_string(fetch_val(entry, :camera_source_id) || "") == cam_id and
           to_string(fetch_val(entry, :stream_profile_id) || "") == prof_id
       end)
@@ -1587,6 +1587,19 @@ defmodule ServiceRadar.Camera.RetentionCalculator do
       nominal_bitrate_bps: nominal_bps
     })
   end
+
+  @doc false
+  @spec counts_in_archive_rate?(map(), DateTime.t()) :: boolean()
+  def counts_in_archive_rate?(entry, cutoff_7d) do
+    case normalize_atom_state(fetch_val(entry, :archive_state)) do
+      state when state in [:verified, :deleting] -> true
+      :deleted -> on_or_after?(fetch_val(entry, :archived_at), cutoff_7d)
+      _ -> false
+    end
+  end
+
+  defp on_or_after?(%DateTime{} = at, cutoff), do: DateTime.compare(at, cutoff) != :lt
+  defp on_or_after?(_at, _cutoff), do: false
 
   defp maybe_apply_policy_object_projection(
          %{archiving_specs: specs},
@@ -1838,6 +1851,19 @@ defmodule ServiceRadar.Camera.RetentionCalculator do
           }
         ]
 
+      archive_state == :deleted ->
+        receipt = lookup_entry_receipt(entry, binding_id, receipts_by_id, receipts_by_copy)
+        {bytes, _} = receipt_or_media_bytes(receipt, fetch_val(entry, :media_bytes), 3)
+
+        [
+          %{
+            kind: :deleted,
+            binding_id: to_string(binding_id),
+            bytes: bytes,
+            timestamp: fetch_val(entry, :archived_at)
+          }
+        ]
+
       archive_state in [:pending, :failed_retryable] ->
         bytes = max(0, trunc(number_or_zero(fetch_val(entry, :media_bytes))))
 
@@ -1948,6 +1974,7 @@ defmodule ServiceRadar.Camera.RetentionCalculator do
           object_count: 0,
           oldest: nil,
           newest: nil,
+          measured_since: nil,
           b24: 0,
           b7: 0
         },
@@ -1957,8 +1984,8 @@ defmodule ServiceRadar.Camera.RetentionCalculator do
       )
 
     history_seconds =
-      case acc.oldest do
-        %DateTime{} = oldest -> max(0, DateTime.diff(now, oldest, :second))
+      case acc.measured_since do
+        %DateTime{} = since -> max(0, DateTime.diff(now, since, :second))
         _ -> 0
       end
 
@@ -2012,9 +2039,25 @@ defmodule ServiceRadar.Camera.RetentionCalculator do
         object_count: st.object_count + item.object_count,
         oldest: min_datetime(st.oldest, ts),
         newest: max_datetime(st.newest, ts),
+        measured_since: min_datetime(st.measured_since, ts),
         b24: st.b24 + if(in_24h?, do: item.bytes, else: 0),
         b7: st.b7 + if(in_7d?, do: item.bytes, else: 0)
     }
+  end
+
+  defp accumulate_same_bucket_item(%{kind: :deleted} = item, st, cutoff_24h, cutoff_7d) do
+    if on_or_after?(item.timestamp, cutoff_7d) do
+      in_24h? = on_or_after?(item.timestamp, cutoff_24h)
+
+      %{
+        st
+        | measured_since: min_datetime(st.measured_since, item.timestamp),
+          b24: st.b24 + if(in_24h?, do: item.bytes, else: 0),
+          b7: st.b7 + item.bytes
+      }
+    else
+      st
+    end
   end
 
   defp accumulate_same_bucket_item(%{kind: :in_flight} = item, st, _cutoff_24h, _cutoff_7d) do
@@ -2037,6 +2080,7 @@ defmodule ServiceRadar.Camera.RetentionCalculator do
 
   defp summarize_other_bucket_items(other_items, bindings_by_id) do
     other_items
+    |> Enum.reject(&(&1.kind == :deleted))
     |> Enum.group_by(fn item ->
       case Map.get(bindings_by_id, item.binding_id) do
         nil ->

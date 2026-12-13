@@ -297,7 +297,7 @@ defmodule ServiceRadar.Camera.ArchiveCapacityAlerts do
 
       rate =
         RetentionCalculator.rate_from_history_or_nominal(%{
-          history_seconds: history_seconds(stored[:oldest_archived_at], now),
+          history_seconds: history_seconds(stored[:measured_since], now),
           trailing_24h_bytes: stored[:trailing_24h_bytes],
           trailing_7d_bytes: stored[:trailing_7d_bytes],
           nominal_bitrate_bps:
