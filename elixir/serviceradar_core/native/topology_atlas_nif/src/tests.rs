@@ -3169,32 +3169,37 @@ fn an_undrawn_egress_target_withholds_an_internal_link_on_its_port() {
 }
 
 #[test]
-fn a_learned_port_places_the_unindexed_end_of_a_cable() {
+fn learned_ports_must_agree_on_the_unindexed_end_of_a_cable() {
     let [a, b, c] = [
         "ochre.example.test",
         "jade.example.test",
         "slate.example.test",
     ];
-    let build = |rival_port| {
+    let (left, right) = ("02:00:00:00:88:12", "02:00:00:00:88:45");
+    let build = |near, rival_port, reports: &[(&str, i32)], reversed| {
         let cable = |id, port, peer, index| {
-            let ends = ((a, port, ""), (peer, index, ""));
+            let mut ends = [(a, port, ""), (peer, index, "")];
+            if reversed {
+                ends.reverse();
+            }
             view_edge(
                 "CANONICAL_TOPOLOGY",
                 id,
-                ends.0,
-                ends.1,
+                ends[0],
+                ends[1],
                 "direct-physical",
                 true,
             )
         };
-        let view = TopologyView::new(
-            [a, b, c].map(|id| canonical_device(id, id)).into(),
-            vec![
-                cable("cable", 0, b, 41),
-                cable("other", rival_port, c, 7),
-                learned_edge("INFERRED_TO", "to-jade", a, 31, b, "02:00:00:00:88:45"),
-            ],
-        );
+        let mut edges = vec![
+            cable("cable", near, b, 41),
+            cable("other", rival_port, c, 7),
+        ];
+        edges.extend(reports.iter().enumerate().map(|(i, &(from, port))| {
+            let (to, address) = if from == a { (b, right) } else { (a, left) };
+            learned_edge("INFERRED_TO", &format!("seen{i}"), from, port, to, address)
+        }));
+        let view = TopologyView::new([a, b, c].map(|id| canonical_device(id, id)).into(), edges);
         let published = Builder::new("synthetic-layout".into(), 16)
             .unwrap()
             .reconcile(SourceGraph::from_view(view).unwrap())
@@ -3202,6 +3207,99 @@ fn a_learned_port_places_the_unindexed_end_of_a_cable() {
         let cold = imported(&published).finish().unwrap();
         [0, 1].map(|i| cold.relations[i].telemetry_eligible)
     };
-    assert_eq!(build(32), [true, true]);
-    assert_eq!(build(31), [false, false]);
+    for reversed in [false, true] {
+        for (near, rival, reports, expected) in [
+            (0, 32, &[(a, 31)][..], [true, true]),
+            (0, 32, &[(a, 31), (b, 41)], [true, true]),
+            (0, 31, &[(a, 31)], [false, false]),
+            (0, 31, &[(a, 31), (a, 32)], [false, false]),
+            (0, 33, &[(a, 31), (a, 32)], [false, true]),
+            (0, 33, &[(b, 41), (b, 42)], [false, true]),
+            (0, 33, &[(b, 42)], [false, true]),
+            (31, 33, &[(a, 31), (a, 32)], [true, true]),
+        ] {
+            assert_eq!(
+                build(near, rival, reports, reversed),
+                expected,
+                "{near} {rival} {reports:?} {reversed}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_drawn_egress_and_an_internal_link_never_both_measure_one_port() {
+    use dgraph_topology::EgressClaim;
+
+    let peer = "peer.example.test";
+    let build = |(index, name): (i32, &str), wan: (Option<&str>, Option<i64>), truncated| {
+        let (_, mut egress) = egress_view();
+        egress.edges.truncate(1);
+        egress.edges[0].if_name = wan.0.map(str::to_owned);
+        egress.edges[0].if_index = wan.1;
+        egress.truncated = truncated;
+        egress.claims = [EgressClaim {
+            src_id: EXT_EDGE.into(),
+            dst_id: "asn:64512".into(),
+            if_name: egress.edges[0].if_name.clone(),
+            if_index: wan.1,
+        }]
+        .into();
+        let view = TopologyView::new(
+            [EXT_EDGE, peer].map(|id| canonical_device(id, id)).into(),
+            vec![view_edge(
+                "CANONICAL_TOPOLOGY",
+                "cable",
+                (EXT_EDGE, index, name),
+                (peer, 9, "p9"),
+                "direct-physical",
+                true,
+            )],
+        );
+        let mut builder = Builder::new("synthetic-layout".into(), 16).unwrap();
+        builder
+            .add_bindings(vec![
+                Binding::Physical(EXT_EDGE.into(), 2, "eth0".into(), None),
+                Binding::Physical(EXT_EDGE.into(), 3, "eth1".into(), None),
+            ])
+            .unwrap();
+        let published = builder
+            .reconcile(SourceGraph::from_view_with_egress(view, Some(egress)).unwrap())
+            .unwrap();
+        let cold = imported(&published).finish().unwrap();
+        assert_eq!(cold.relations, published.world.relations);
+        assert_eq!(cold.relations.len(), 2);
+        // The router end is measured when the row is granted and its port has one claim.
+        let mut measured = [false; 2];
+        for (row, degrees) in cold.relations.iter().zip(&cold.interface_degrees) {
+            let slot = usize::from(row.kind == "EGRESSES_TO");
+            measured[slot] = row.telemetry_eligible && degrees[0] == 1;
+        }
+        measured
+    };
+    let eth0 = (Some("eth0"), Some(2));
+    assert_eq!(build((3, ""), eth0, false), [true, true]);
+    assert_eq!(
+        build((3, "eth1"), (Some("eth0"), None), false),
+        [true, true]
+    );
+    assert_eq!(build((2, ""), (Some("eth1"), Some(3)), false), [true, true]);
+    for (cable, wan) in [
+        ((2, ""), eth0),
+        ((2, "eth0"), eth0),
+        ((0, "eth0"), eth0),
+        ((3, "eth0"), eth0),
+        ((2, ""), (Some("eth0"), Some(9))),
+        ((2, ""), (Some("eth0"), None)),
+        ((2, "uplink"), (Some("uplink"), None)),
+        ((2, ""), (None, Some(2))),
+    ] {
+        for truncated in [false, true] {
+            assert_eq!(
+                build(cable, wan, truncated),
+                [false, false],
+                "{cable:?} {wan:?}"
+            );
+        }
+    }
 }

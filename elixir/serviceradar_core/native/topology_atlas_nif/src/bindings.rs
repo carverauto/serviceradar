@@ -90,6 +90,7 @@ fn cable_ends(row: &RelationRow) -> [CableEnd<'_>; 2] {
 struct Forwarding<'a> {
     cables: HashMap<Pair<'a>, Option<usize>>,
     reports: HashMap<Pair<'a>, Option<(i32, Option<u64>)>>,
+    learned: HashMap<Pair<'a>, Option<i32>>,
     occupants: HashMap<SwitchPort<'a>, Option<&'a str>>,
     neighbors: HashMap<SwitchPort<'a>, Option<&'a str>>,
 }
@@ -127,6 +128,7 @@ impl<'a> Forwarding<'a> {
             // physical neighbor competes for the cable on this port.
             if table.cables.contains_key(&device_pair(a, b)) {
                 record(&mut table.neighbors, (a, index), b);
+                record(&mut table.learned, (a, b), index);
                 record(
                     &mut table.reports,
                     (a, b),
@@ -228,26 +230,31 @@ impl<'a> Forwarding<'a> {
         matches
     }
 
-    // A port that two neighbors claim measures neither of their cables. An
-    // end without a port of its own stands on the port that learned its peer.
+    // A port that two neighbors claim measures neither of their cables. A
+    // cable missing an index also needs its learned ports to agree on one.
     fn contested(&self, rows: &[RelationRow], inventory: &Bindings) -> HashSet<usize> {
         rows.iter()
             .enumerate()
             .filter(|(_, row)| row.is_cable() && row.active && !row.stale)
             .filter(|(_, row)| {
+                let partial = row.source_if_index.is_none() || row.target_if_index.is_none();
                 cable_ends(row)
                     .into_iter()
                     .any(|(device, index, label, peer)| {
                         let named = label.and_then(|label| inventory.named_port(device, label));
-                        let learned = match index.or(named) {
-                            Some(_) => None,
-                            None => self.reports.get(&(device, peer)).copied().flatten(),
+                        let learned = match self.learned.get(&(device, peer)) {
+                            Some(None) if partial => return true,
+                            Some(&Some(port)) if partial => Some(port),
+                            _ => None,
                         };
-                        index
-                            .into_iter()
-                            .chain(named)
-                            .chain(learned.map(|(port, _)| port))
-                            .any(|port| self.neighbors.get(&(device, port)) == Some(&None))
+                        let disagrees =
+                            matches!((index.or(named), learned), (Some(a), Some(b)) if a != b);
+                        disagrees
+                            || index
+                                .into_iter()
+                                .chain(named)
+                                .chain(learned)
+                                .any(|port| self.neighbors.get(&(device, port)) == Some(&None))
                     })
             })
             .map(|(i, _)| i)

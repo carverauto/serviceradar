@@ -59,11 +59,17 @@ changes SHALL NOT require a new layout.
 - **WHEN** another cable or a learned report places a different cabled neighbor on that port
 - **THEN** the publisher SHALL NOT measure either cable
 - **AND** learned stations without a direct cable SHALL NOT count as neighbors
+- **AND** a cable missing an index SHALL NOT be measured while learned reports place its peer on several ports
 
 #### Scenario: An undrawn egress shares an internal port
 - **WHEN** a current egress to an undrawn target names the index or name of an internal link's port
 - **THEN** the publisher SHALL NOT measure the internal link
 - **AND** its geometry SHALL remain unchanged
+
+#### Scenario: A drawn egress and an internal link identify one port differently
+- **GIVEN** current inventory maps a router interface name to an index
+- **WHEN** one link identifies the port by that name and the other by that index
+- **THEN** the publisher SHALL NOT measure the router port for either link
 
 #### Scenario: A WireGuard peer owns both tunnel interfaces
 - **GIVEN** a direct logical WireGuard relationship names two current tunnel interfaces

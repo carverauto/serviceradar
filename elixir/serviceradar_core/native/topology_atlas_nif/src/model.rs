@@ -378,22 +378,44 @@ impl Builder {
         let mut external_relations: Vec<RelationRow> =
             graph.external_relations.into_values().collect();
         let (egress, hidden) = egress_ports(&graph.egress_claims, &external_relations, &bindings);
+        for row in &mut external_relations {
+            bindings.apply(row);
+            // Links beyond the read limit could share any of the router ports.
+            row.telemetry_eligible &=
+                !graph.egress_truncated && egress.count(claimed_port(row, true)) <= 1;
+        }
+        let mut drawn = PortClaims::default();
+        for row in &external_relations {
+            drawn.add(claimed_port(row, true), None);
+        }
         for row in &mut internal_relations {
-            if shares_egress(row, &hidden, &bindings) {
+            let shared = claim_sides(row).iter().any(|&source| {
+                let (port, named) = port_keys(row, source, &bindings);
+                // The published degree shows a drawn link only by this key.
+                let counted =
+                    endpoint(row, source).0.is_none() || drawn.count(claimed_port(row, source)) > 0;
+                hidden.shares(port, named) || (!counted && egress.shares(port, named))
+            });
+            if shared {
                 row.telemetry_eligible = false;
                 conflicts.insert(row.relation_id.clone());
             }
         }
-        drop(hidden);
-        let internal_relations = normalize(internal_relations, &conflicts);
-        let pipeline_stats = publication_stats(raw_links, &internal_relations);
-        // Links beyond the read limit could share any of the router ports.
-        if !graph.egress_truncated {
-            for row in &mut external_relations {
-                bindings.apply(row);
-                row.telemetry_eligible &= egress.count(claimed_port(row, true)) <= 1;
+        drop((egress, hidden, drawn));
+        let mut internal = PortClaims::default();
+        for row in &internal_relations {
+            for &source in claim_sides(row) {
+                let (port, named) = port_keys(row, source, &bindings);
+                internal.add(port, named);
             }
         }
+        for row in &mut external_relations {
+            let (port, named) = port_keys(row, true, &bindings);
+            row.telemetry_eligible &= !internal.shares(port, named);
+        }
+        drop(internal);
+        let internal_relations = normalize(internal_relations, &conflicts);
+        let pipeline_stats = publication_stats(raw_links, &internal_relations);
         drop(bindings);
         let digest = source_digest(
             &devices,
@@ -595,6 +617,8 @@ fn build_world<'a>(
     }))
 }
 
+type PortKey<'a> = (&'a str, Option<i32>, Option<&'a str>);
+
 // Distinct claims on a port identified by index, name or both. Counting the
 // overlap separately keeps each lookup constant on a heavily shared port.
 #[derive(Default)]
@@ -605,19 +629,24 @@ struct PortClaims<'a> {
 }
 
 impl<'a> PortClaims<'a> {
-    fn add(&mut self, (device, index, name): (&'a str, Option<i32>, Option<&'a str>)) {
-        if let Some(index) = index {
+    // `named` is the inventory port of the name when it differs from the index.
+    fn add(&mut self, (device, index, name): PortKey<'a>, named: Option<i32>) {
+        for index in index.into_iter().chain(named) {
             *self.by_index.entry((device, index)).or_default() += 1;
+            if let Some(name) = name {
+                *self.by_both.entry((device, index, name)).or_default() += 1;
+            }
         }
         if let Some(name) = name {
             *self.by_name.entry((device, name)).or_default() += 1;
         }
-        if let Some((index, name)) = index.zip(name) {
-            *self.by_both.entry((device, index, name)).or_default() += 1;
-        }
     }
 
-    fn count(&self, (device, index, name): (&str, Option<i32>, Option<&str>)) -> u32 {
+    fn shares(&self, port: PortKey<'_>, named: Option<i32>) -> bool {
+        self.count(port) > 0 || self.count((port.0, named, None)) > 0
+    }
+
+    fn count(&self, (device, index, name): PortKey<'_>) -> u32 {
         let indexed = index.and_then(|index| self.by_index.get(&(device, index)));
         let named = name.and_then(|name| self.by_name.get(&(device, name)));
         let both = index
@@ -630,7 +659,7 @@ impl<'a> PortClaims<'a> {
 
 // Dedicated tunnel and WAN names are verified against inventory, so a peer
 // naming one claims that port even when its own index is missing or wrong.
-fn claimed_port(row: &RelationRow, source: bool) -> (&str, Option<i32>, Option<&str>) {
+fn claimed_port(row: &RelationRow, source: bool) -> PortKey<'_> {
     let device = if source {
         &row.source_id
     } else {
@@ -669,37 +698,47 @@ fn egress_ports<'a>(
             .if_index
             .and_then(|v| i32::try_from(v).ok())
             .and_then(positive);
-        let named = name.and_then(|name| bindings.named_port(device, name));
-        let resolved = index.or(named);
-        all.add((device, resolved, name));
+        let (port, named) = resolve_keys((device, index, name), bindings);
+        all.add(port, named);
         if !drawn.contains(&(device, claim.dst_id.as_str(), (index, name))) {
-            hidden.add((device, resolved, name));
-            if named != resolved {
-                hidden.add((device, named, None));
-            }
+            hidden.add(port, named);
         }
     }
     (all, hidden)
 }
 
-fn shares_egress(row: &RelationRow, hidden: &PortClaims, bindings: &Bindings) -> bool {
-    let sides: &[bool] = if row.is_cable() || row.is_wireguard_peer() {
-        &[true, false]
-    } else {
-        &[false]
-    };
-    row.active
-        && !row.stale
-        && sides.iter().any(|&source| {
-            let device = if source {
-                &row.source_id
-            } else {
-                &row.target_id
-            };
-            let (index, name) = endpoint(row, source);
-            let index = index.or_else(|| bindings.named_port(device, name?));
-            hidden.count((device, index, name)) > 0
-        })
+// Inventory supplies a missing index. A name that belongs to another port
+// keeps that port as a second claim.
+fn resolve_keys<'a>(
+    (device, index, name): PortKey<'a>,
+    bindings: &Bindings,
+) -> (PortKey<'a>, Option<i32>) {
+    let named = name.and_then(|name| bindings.named_port(device, name));
+    let index = index.or(named);
+    ((device, index, name), named.filter(|_| named != index))
+}
+
+fn port_keys<'a>(
+    row: &'a RelationRow,
+    source: bool,
+    bindings: &Bindings,
+) -> (PortKey<'a>, Option<i32>) {
+    let (index, name) = endpoint(row, source);
+    resolve_keys((claimed_port(row, source).0, index, name), bindings)
+}
+
+// The ends of a current relation that identify a port it would be measured on.
+fn claim_sides(row: &RelationRow) -> &'static [bool] {
+    if row.stale || !row.active {
+        return &[];
+    }
+    match (row.kind.as_str(), row.evidence_class.as_deref()) {
+        _ if row.is_cable() || row.is_wireguard_peer() => &[true, false],
+        ("ATTACHED_TO", Some("direct-physical")) | ("HOSTED_ON", Some("hosted-virtual")) => {
+            &[false]
+        }
+        _ => &[],
+    }
 }
 
 fn interface_degrees(relations: &[RelationRow]) -> Vec<[u32; 2]> {
@@ -716,7 +755,7 @@ fn interface_degrees(relations: &[RelationRow]) -> Vec<[u32; 2]> {
             None => continue,
         };
         for &source in sides {
-            claims.add(claimed_port(row, source));
+            claims.add(claimed_port(row, source), None);
         }
     }
     relations

@@ -4404,24 +4404,32 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   # An attachment identifies a client within a partition. When a MAC has
   # multiple owners, trust only a unique pair supplied by the controller.
   # Do not break ties by device ID, hostname, or a separately learned alias.
-  defp client_owner(%{client_owners: owners}, record, mac, ip)
-       when is_binary(mac) and is_map(record) do
-    with %{} = claims <- Map.get(owners, mac),
-         true <- controller_client?(record) do
-      metadata = topology_record_metadata(record)
+  # An unavailable lookup is not an absent owner, so only a registration that
+  # did load can still name the client.
+  defp client_owner(index, record, mac, ip) when is_binary(mac) and is_map(record) do
+    if controller_client?(record) do
+      claims = index |> Map.get(:client_owners, %{}) |> Map.get(mac, %{})
       partition = normalize_partition(topology_record_partition(record))
+      registered = Map.get(claims, {:registered, partition})
 
-      case Map.get(claims, {:registered, partition}) || Map.get(claims, partition) do
-        nil -> :ambiguous
-        :ambiguous -> client_pair(claims, partition, ip, metadata)
-        uid -> uid
+      cond do
+        is_binary(registered) -> registered
+        Map.get(index, :client_owners_unavailable, false) -> :ambiguous
+        claims == %{} -> nil
+        true -> claimed_client_owner(claims, registered, partition, ip, record)
       end
-    else
-      _ -> nil
     end
   end
 
   defp client_owner(_index, _record, _mac, _ip), do: nil
+
+  defp claimed_client_owner(claims, registered, partition, ip, record) do
+    case registered || Map.get(claims, partition) do
+      nil -> :ambiguous
+      :ambiguous -> client_pair(claims, partition, ip, topology_record_metadata(record))
+      uid -> uid
+    end
+  end
 
   defp controller_client?(record) do
     metadata_value(topology_record_metadata(record), "source") in [
@@ -4546,7 +4554,8 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     Map.get(record, :partition) || Map.get(record, "partition")
   end
 
-  defp build_topology_device_index(records) do
+  @doc false
+  def build_topology_device_index(records) do
     ips =
       records
       |> Enum.flat_map(
@@ -4581,47 +4590,59 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
       empty_topology_device_index()
     else
       partitions = topology_record_partitions(records)
-      identifier_index = build_identifier_topology_index(macs, ips, partitions)
 
-      query =
-        from(d in Device,
-          where: is_nil(d.deleted_at),
-          where:
-            d.ip in ^ips or d.uid in ^uids or fragment("LOWER(COALESCE(?, ''))", d.name) in ^names or
-              fragment("LOWER(COALESCE(?, ''))", d.hostname) in ^names or
-              fragment("LOWER(COALESCE(?->>'sys_name', ''))", d.metadata) in ^names or
-              fragment(
-                "REPLACE(REPLACE(REPLACE(UPPER(COALESCE(?, '')), ':', ''), '-', ''), '.', '')",
-                d.mac
-              ) in ^macs,
-          select: %{
-            uid: d.uid,
-            partition: d.partition,
-            ip: d.ip,
-            name: d.name,
-            hostname: d.hostname,
-            mac: d.mac,
-            metadata: d.metadata
-          }
-        )
-
-      query
-      |> Repo.all()
-      |> build_topology_device_index_maps(identifier_index)
-      |> merge_client_owner_index(records)
-      |> merge_alias_state_topology_index(ips, partitions)
-      |> merge_interface_ip_topology_index(ips, partitions)
+      macs
+      |> build_identifier_topology_index(ips, partitions)
+      |> merge_device_topology_index(records, ips, uids, names, macs)
     end
+  end
+
+  defp merge_device_topology_index(identifier_index, records, ips, uids, names, macs) do
+    partitions = topology_record_partitions(records)
+
+    query =
+      from(d in Device,
+        where: is_nil(d.deleted_at),
+        where:
+          d.ip in ^ips or d.uid in ^uids or fragment("LOWER(COALESCE(?, ''))", d.name) in ^names or
+            fragment("LOWER(COALESCE(?, ''))", d.hostname) in ^names or
+            fragment("LOWER(COALESCE(?->>'sys_name', ''))", d.metadata) in ^names or
+            fragment(
+              "REPLACE(REPLACE(REPLACE(UPPER(COALESCE(?, '')), ':', ''), '-', ''), '.', '')",
+              d.mac
+            ) in ^macs,
+        select: %{
+          uid: d.uid,
+          partition: d.partition,
+          ip: d.ip,
+          name: d.name,
+          hostname: d.hostname,
+          mac: d.mac,
+          metadata: d.metadata
+        }
+      )
+
+    query
+    |> Repo.all()
+    |> build_topology_device_index_maps(identifier_index)
+    |> merge_client_owner_index(records)
+    |> merge_alias_state_topology_index(ips, partitions)
+    |> merge_interface_ip_topology_index(ips, partitions)
   rescue
     e ->
       Logger.warning("Topology device index lookup failed: #{inspect(e)}")
-      empty_topology_device_index()
+
+      identifier_index
+      |> Map.take([:client_owners])
+      |> Map.merge(empty_topology_device_index())
+      |> Map.put(:client_owners_unavailable, true)
   end
 
   # A device column can hold several MACs. These rows only claim controller
   # clients; they do not join the general MAC, IP and name indexes. The token
   # expression must match ocsf_devices_display_mac_tokens_gin_idx.
-  defp merge_client_owner_index(index, records) do
+  @doc false
+  def merge_client_owner_index(index, records) do
     macs =
       for record <- records,
           controller_client?(record),
@@ -4650,6 +4671,10 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
       |> Enum.filter(&canonical_topology_uid?(normalize_string(&1.uid)))
       |> Enum.reduce(index, &index_client_owner(&2, &1))
     end
+  rescue
+    e ->
+      Logger.warning("Topology client owner lookup failed: #{inspect(e)}")
+      Map.put(index, :client_owners_unavailable, true)
   end
 
   defp topology_record_partitions(records) do
@@ -4663,7 +4688,8 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   # carrying a registered secondary identifier binds to its device. MAC values
   # are byte-identical to the index keys (12 uppercase hex). Kept in its own
   # rescue so a failure here degrades to the ocsf-only index instead of
-  # killing all binding for the payload.
+  # killing all binding for the payload. Controller clients stay unresolved
+  # then, because a column claim cannot rule out a registered owner.
   defp build_identifier_topology_index(macs, ips, partitions) do
     if macs == [] and ips == [] do
       empty_topology_device_index()
@@ -4707,7 +4733,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   rescue
     e ->
       Logger.warning("Topology identifier index lookup failed: #{inspect(e)}")
-      empty_topology_device_index()
+      Map.put(empty_topology_device_index(), :client_owners_unavailable, true)
   end
 
   # Identifier-graph entries seed the base index FIRST; ocsf_devices rows fold

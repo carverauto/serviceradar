@@ -26,7 +26,9 @@ Before matching, collect every port that other current cables identify by
 index, hardware address or name. A second peer on either port prevents the
 match. Every cable on that port stays unmeasured, including one that named
 the port only to lose it to a learned neighbor. Learned stations without a
-cable of their own do not compete. An index that disagrees with the labelled
+cable of their own do not compete. A cable that still lacks an index also
+stays unmeasured when learned reports place its peer on several ports or on
+a port other than the one it names. An index that disagrees with the labelled
 port withholds the whole cable, even when the graph already marked it
 eligible. Coalescing keeps that result, so an agreeing duplicate cannot
 restore the measurement.
@@ -46,7 +48,9 @@ The reader also returns every current egress claim, including prefixes and
 vantages that Atlas does not draw. Any second claim on a port by index or
 name withholds its measurement before publication. An undrawn claim also
 withholds an internal link on the same port, because the published degree
-cannot show it. The link keeps its geometry and evidence.
+cannot show it. The same applies to a drawn WAN link whose name and index
+point at different ports, and to a WAN link on a port that an internal link
+identifies only by name. Both links keep their geometry and evidence.
 Preserve logical evidence through publication and restart.
 
 An interface index with several owners cannot be bound. It still competes
@@ -80,6 +84,8 @@ Controller observations can identify which of several unregistered MAC
 claims matches a client. Every MAC in a device column is a claim, not only
 the first. Resolve a unique primary address and MAC pair
 within the observation partition. Preserve explicit identifiers and MAC
-owners registered in that partition. Never promote ambiguous pairs or use an observed
+owners registered in that partition. When the registration or column lookup
+fails, accept only an explicit ID or a registration that did load, and leave
+other controller clients unresolved until ownership is known. Never promote ambiguous pairs or use an observed
 address on its own to merge identities. Persist the evidence so later
 reconciliation can receive a better observation.

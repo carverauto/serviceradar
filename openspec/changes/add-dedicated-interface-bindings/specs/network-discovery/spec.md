@@ -18,6 +18,11 @@ This selection SHALL NOT merge devices or change primary addresses.
 - **WHEN** the controller reports the MAC
 - **THEN** both devices SHALL compete for the client in their partition
 
+#### Scenario: An ownership lookup fails
+- **WHEN** the registration or inventory lookup for a controller client cannot complete
+- **THEN** an explicit ID or a registration that did load SHALL still identify the client
+- **AND** any other controller client SHALL remain unresolved and SHALL NOT be promoted
+
 #### Scenario: The MAC is registered in another partition
 - **WHEN** one batch contains observations from several partitions
 - **THEN** a MAC registered in one partition SHALL NOT supply an identity in another

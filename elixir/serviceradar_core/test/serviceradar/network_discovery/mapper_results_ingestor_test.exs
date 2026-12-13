@@ -4,6 +4,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestorTest do
   use ExUnit.Case, async: true
 
   alias ServiceRadar.NetworkDiscovery.MapperResultsIngestor
+  alias ServiceRadar.Repo
 
   test "guest ports keep the SNMP media type without claiming a physical link" do
     for {name, kind} <- [
@@ -1240,6 +1241,87 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestorTest do
       end
     end
 
+    test "an unavailable lookup leaves the client unresolved until ownership is known", ctx do
+      %{older: older, current: current, observation: observation} = ctx
+      explicit = %{observation | neighbor_device_id: "sr:explicit"}
+
+      switch = %{
+        observation
+        | protocol: "SNMP-L2",
+          metadata: %{"source" => "snmp-arp-fdb"}
+      }
+
+      records = [observation, explicit, switch]
+
+      unregistered =
+        without_database(fn -> MapperResultsIngestor.build_topology_device_index(records) end)
+
+      unclaimed =
+        without_database(fn ->
+          [current]
+          |> MapperResultsIngestor.build_topology_device_index_maps()
+          |> MapperResultsIngestor.merge_client_owner_index(records)
+        end)
+
+      known = MapperResultsIngestor.build_topology_device_index_maps([older, current])
+
+      for index <- [
+            MapperResultsIngestor.build_topology_device_index_maps([current], unregistered),
+            unclaimed
+          ] do
+        [client, supplied, learned] =
+          MapperResultsIngestor.resolve_topology_records(records, index)
+
+        assert is_nil(client.neighbor_device_id)
+        assert supplied.neighbor_device_id == "sr:explicit"
+        assert learned.neighbor_device_id == current.uid
+
+        for enabled <- [true, false] do
+          assert %{endpoint: [], ip: []} =
+                   MapperResultsIngestor.partition_topology_sighting_candidates([client], enabled)
+        end
+
+        [still_unknown] = MapperResultsIngestor.resolve_topology_records([client], index)
+        assert is_nil(still_unknown.neighbor_device_id)
+        [resolved] = MapperResultsIngestor.resolve_topology_records([client], known)
+        assert resolved.neighbor_device_id == current.uid
+      end
+
+      [client, supplied, _learned] =
+        MapperResultsIngestor.resolve_topology_records(records, unregistered)
+
+      assert is_nil(client.neighbor_device_id)
+      assert supplied.neighbor_device_id == "sr:explicit"
+    end
+
+    test "a loaded registration still names its client when column claims are unavailable", ctx do
+      %{current: current, observation: observation} = ctx
+
+      registered = %{
+        uid_to_uid: %{},
+        name_to_uid: %{},
+        ip_to_uid: %{},
+        mac_to_uid: %{"02ABCF152111" => "sr:registered"},
+        client_owners: %{"02ABCF152111" => %{{:registered, "example"} => "sr:registered"}}
+      }
+
+      index =
+        without_database(fn ->
+          [current]
+          |> MapperResultsIngestor.build_topology_device_index_maps(registered)
+          |> MapperResultsIngestor.merge_client_owner_index([observation])
+        end)
+
+      [local, foreign] =
+        MapperResultsIngestor.resolve_topology_records(
+          [observation, %{observation | partition: "elsewhere"}],
+          index
+        )
+
+      assert local.neighbor_device_id == "sr:registered"
+      assert is_nil(foreign.neighbor_device_id)
+    end
+
     test "preserves explicit UIDs and identifier graph ownership", ctx do
       %{older: older, current: current, observation: observation} = ctx
 
@@ -1798,6 +1880,17 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestorTest do
 
       assert {:ok, nil} =
                MapperResultsIngestor.find_device_uid_by_alias("192.0.2.255/24", "default", nil)
+    end
+  end
+
+  defp without_database(fun) do
+    previous =
+      Repo.put_dynamic_repo(:"mapper_ingestor_unavailable_#{System.unique_integer([:positive])}")
+
+    try do
+      fun.()
+    after
+      Repo.put_dynamic_repo(previous)
     end
   end
 end
