@@ -26,8 +26,8 @@ defmodule ServiceRadarNVR.Recover do
   def run(config, block_id, body) do
     result =
       with true <- Blocks.valid_id?(block_id) || {:error, :block_not_found},
-           {:ok, identity} <- decode(config, block_id, body),
            :ok <- RecoveryGate.check(config.recovery_gate),
+           {:ok, identity} <- decode(config, block_id, body),
            {:ok, outcome} <- Capacity.finish_block(block_id, identity),
            :ok <- RecoveryGate.check(config.recovery_gate) do
         {:ok, outcome}

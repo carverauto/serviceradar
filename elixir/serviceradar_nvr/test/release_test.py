@@ -2677,6 +2677,14 @@ class NVRReleaseTest(unittest.TestCase):
         media[0] ^= 0xff
         (self.spool / corrupt / "media.m4s").write_bytes(media)
 
+        # Without a configured recovery gate the member is not ready to recover anything.
+        gate = {key: self.env.pop(key) for key in ("SERVICERADAR_NVR_RECOVERY_GENERATION",
+                                                   "SERVICERADAR_NVR_RECOVERY_STATE_FILE")}
+        proc = self.start_ingest_release()
+        self.assertEqual(self.recover_request(partial, partial_body)[:2], (503, b'{"error":"recover_unavailable"}'))
+        self.stop_ingest_release(proc)
+        self.env.update(gate)
+
         # Storage that was never reachable answers a retryable error, and recovery works once it returns.
         detached = self.root / "detached"
         self.spool.rename(detached)
