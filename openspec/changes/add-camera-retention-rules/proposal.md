@@ -16,9 +16,10 @@ or a control plane can read before space runs out.
 - **Retention rules.** An SRQL query picks a group of cameras and a rule gives
   the group a retention period. Example: `in:cameras tags.zone:entrance`, 90 days.
 - The override on a single recorded stream stays and wins over every rule.
-- Rules are edited in the recording settings. Before saving, the page shows the
-  cameras a rule picks, how their period changes, and how much video would be
-  deleted.
+- Rules are edited in the recording settings. Before a rule is saved,
+  deleted, disabled or reordered, the page shows the cameras it picks, the
+  cameras whose period changes and how much video would be deleted, and asks for
+  confirmation if there is any.
 - `in:cameras` in SRQL shows the retention period of each recorded stream and
   where it comes from. It can also be filtered by the camera's model and tags.
 - **Storage needed.** The product reports how much archive space the recorded

@@ -30,12 +30,17 @@ An operator SHALL be able to give the cameras picked by an SRQL query their own 
 
 ### Requirement: A Rule Never Deletes Video By Accident
 
-Before a new or changed rule is saved, the product SHALL show how much video it will delete and SHALL require confirmation when that is more than none. A failed query SHALL NOT change any retention period. A period that gets shorter because the inventory changed SHALL start 24 hours later and SHALL publish an event.
+Before a rule is saved, deleted, disabled or reordered, the product SHALL show how much video the change will delete and SHALL require confirmation when that is more than none. This SHALL cover every stream whose period gets shorter by the change, including streams of cameras that an edited query no longer picks. A failed query SHALL NOT change any retention period. A period that gets shorter because the inventory changed SHALL start 24 hours later and SHALL publish an event.
 
 #### Scenario: Shorter period
 - **GIVEN** cameras with 30 days of video
 - **WHEN** an operator changes their rule from 30 to 7 days
 - **THEN** the page SHALL show how much video is older than 7 days and ask for confirmation before saving
+
+#### Scenario: Rule deleted
+- **GIVEN** cameras with 90 days of video kept by a 90-day rule, and a default of 14 days
+- **WHEN** an operator deletes the rule
+- **THEN** the page SHALL show how much video is older than 14 days and ask for confirmation before deleting the rule
 
 #### Scenario: Query fails
 - **GIVEN** a camera kept for 90 days by a rule
@@ -50,7 +55,7 @@ Before a new or changed rule is saved, the product SHALL show how much video it 
 
 ### Requirement: Camera Retention In SRQL
 
-`in:cameras` SHALL return the recording mode, retention period and source of that period for each recorded stream, and SHALL accept them as filters.
+`in:cameras` SHALL return the retention period and source of that period for each recorded stream, and SHALL accept them as filters.
 
 #### Scenario: Cameras of a rule
 - **WHEN** an operator runs `in:cameras retention_rule:"Entrances"`
@@ -62,10 +67,10 @@ Before a new or changed rule is saved, the product SHALL show how much video it 
 
 ### Requirement: Storage Needed By Recorded Cameras
 
-The product SHALL report how much archive space the recorded cameras need for their retention periods, including the 10% kept free, and how many hours of video each recorder disk holds. It SHALL use measured rates where there is enough history and the stream's bitrate otherwise. The figures SHALL be available in the settings, as metrics and to a control plane.
+The product SHALL report how much archive space the recorded cameras need for their retention periods, including the space kept free above the overwrite threshold, and how many hours of video each recorder disk holds. It SHALL use measured rates where there is enough history and the stream's bitrate otherwise. It SHALL use a threshold of 90% when no space limit is set. The figures SHALL be available in the settings, as metrics and to a control plane.
 
 #### Scenario: Camera added
-- **GIVEN** cameras that need 900 GB
+- **GIVEN** cameras that need 900 GB and an overwrite threshold of 90%
 - **WHEN** a camera with a stream of 3 Mbps and 30 days of retention is set to record
 - **THEN** the space needed SHALL rise by about 1,100 GB before the camera has any history
 

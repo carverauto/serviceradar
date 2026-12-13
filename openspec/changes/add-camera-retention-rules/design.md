@@ -55,7 +55,6 @@ period that gets longer applies at once.
 
 `in:cameras` gains, for each recorded stream in `stream_profiles`:
 
-- `recording_mode`
 - `retention_days`, empty for unlimited
 - `retention_source`: `stream`, `rule` or `default`
 - `retention_rule`, the rule's name
@@ -71,28 +70,33 @@ needed.
 ## D6. Settings page
 
 The Retention tab gets a list of rules in priority order. A rule's form has the
-query builder other target queries use and, before saving, shows:
+query builder other target queries use. Before a rule is saved, deleted, disabled
+or moved in the order, the page shows:
 
 - how many cameras it picks, and their names
+- the cameras it no longer picks
 - how many of them have an own override, which still wins
-- the old and new period
-- how much video is older than the new period and will be deleted for good
+- the old and new period of every stream whose period changes
+- how much video is older than its new period and will be deleted for good
 - the archive space needed before and after
 
-Deleting video by a new or changed rule needs the same confirmation as
-shortening the default period. The recording policy of a camera shows the
-period and its source.
+When any of these changes deletes video, it needs the same confirmation as
+shortening the default period. That includes a stream that falls back to another
+rule or to the default. The recording policy of a camera shows the period and its
+source.
 
 ## D7. Storage needed
 
-    needed = sum over archived streams of (bytes per day x retention days) / 0.9
+    needed = sum over archived streams of (bytes per day x retention days)
+             / overwrite threshold
 
 Bytes per day are measured where there is enough history. For a new camera they
 come from its stream's bitrate, so the figure rises when the camera is set to
-record, not weeks later. The division by 0.9 is there because the oldest video
-is overwritten from 90% full. Streams without a known bitrate are counted and
-named, not guessed. Streams kept without limit have no total; they are reported
-as bytes per day.
+record, not weeks later. The overwrite threshold is the installation's setting
+for how full the archive gets before the oldest video is overwritten
+(`object_high_water_percent`). Without a space limit, 90% is used. Streams
+without a known bitrate are counted and named, not guessed. Streams kept without
+limit have no total; they are reported as bytes per day.
 
 For each recorder disk the product reports its size, the bytes written per day
 and the hours of video that fit.

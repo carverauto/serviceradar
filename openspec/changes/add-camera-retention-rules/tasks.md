@@ -13,15 +13,15 @@
 
 ## 3. Settings
 
-- [ ] 3.1 Rule list and form with the preview from D6.
+- [ ] 3.1 Rule list and form, with the preview and confirmation from D6 for saving, deleting, disabling and reordering.
 - [ ] 3.2 Period and source on each camera's recording policy.
 
 ## 4. Storage needed
 
-- [ ] 4.1 Calculation from measured rates and stream bitrates, and the hours each recorder disk holds.
+- [ ] 4.1 Calculation from measured rates and stream bitrates and the overwrite threshold, and the hours each recorder disk holds.
 - [ ] 4.2 Storage tab, metrics and control-plane storage status.
 
 ## 5. Documentation and proof
 
 - [ ] 5.1 `docs/docs/camera-recording.md`.
-- [ ] 5.2 Tests: order of override, rule and default; priority; a failing query; the 24-hour wait; a hold; a plan maximum; the preview's amount against what the deletion job then selects.
+- [ ] 5.2 Tests: order of override, rule and default; priority; a failing query; the 24-hour wait; a hold; a plan maximum; the preview's amount against what the deletion job then selects, for a saved, deleted, disabled and reordered rule and for cameras an edited query no longer picks; storage needed at a threshold other than 90% and without a space limit.
