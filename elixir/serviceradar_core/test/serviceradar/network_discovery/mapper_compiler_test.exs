@@ -2181,6 +2181,55 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
 
   @tag :integration
   @tag :mapper_seeds
+  test "a large selection of conflicting addresses still runs its manual seeds" do
+    actor = SystemActor.system(:test)
+    partition = "example-#{Ash.UUID.generate()}"
+    other = seed_device(partition, "192.0.2.75", actor)
+    address = "'2001:0db8:0001:0002:0003:0004:0005:' || lpad(to_hex(n), 4, '0')"
+
+    %{rows: rows} =
+      Repo.query!(
+        """
+        INSERT INTO platform.ocsf_devices (uid, partition, ip)
+        SELECT 'sr:' || gen_random_uuid(), $1, #{address} FROM generate_series(1, 24000) n
+        RETURNING uid
+        """,
+        [partition],
+        timeout: 120_000
+      )
+
+    Repo.query!(
+      """
+      INSERT INTO platform.device_alias_states
+        (device_id, partition, alias_type, alias_value, state, first_seen_at, last_seen_at)
+      SELECT $1, $2, 'ip', #{address}, 'confirmed', now(), now() FROM generate_series(1, 24000) n
+      """,
+      [other.uid, partition],
+      timeout: 120_000
+    )
+
+    pages = rows |> Enum.map(fn [uid] -> %{uid: uid} end) |> Enum.chunk_every(900)
+
+    for {page, index} <- Enum.with_index(pages, 1) do
+      cursor = if index > 1, do: index
+      next = if index < length(pages), do: index + 1
+      Process.put({SelectionRunner, cursor}, {:ok, %{rows: page, next_cursor: next}})
+    end
+
+    job = %{id: nil, name: "Example", options: %{"seed_query" => "in:devices"}}
+
+    assert {:ok, result} =
+             MapperTargets.resolve_run(job, ["192.0.2.13"], partition,
+               actor: actor,
+               runner: SelectionRunner
+             )
+
+    assert %{seeds: ["192.0.2.13"], devices: [], matched: 24_000} = result
+    assert result.skipped == %{ambiguous_ip: 24_000}
+  end
+
+  @tag :integration
+  @tag :mapper_seeds
   test "agent identity changes never turn the transport address into a discovery target" do
     actor = SystemActor.system(:test)
     suffix = Ash.UUID.generate()

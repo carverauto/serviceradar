@@ -453,9 +453,9 @@ defmodule ServiceRadar.NetworkDiscovery.MapperJobValidationTest do
     assert preview.seeds == ["192.0.2.41", "2001:db8:3::4", "edge.example.org", "192.0.2.0/26"]
     assert %{duplicates: 2, matched: 0, manual: 4} = preview
 
-    assert {:error, reason} =
-             MapperTargets.resolve(nil, [String.duplicate("a", 1_000_000)], "example", [])
+    names = for n <- 1..40_000, do: "host#{n}.example.com"
 
-    assert reason =~ "Narrow"
+    assert {:ok, %{seeds: ^names, manual: 40_000}} =
+             MapperTargets.resolve(nil, names, "example", [])
   end
 end

@@ -14,6 +14,8 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
   alias ServiceRadar.AgentConfig.ConfigCache
   alias ServiceRadar.AgentConfig.ConfigInstance
   alias ServiceRadar.AgentConfig.ConfigServer
+  alias ServiceRadar.Credentials.CredentialSecretResolutionAudit
+  alias ServiceRadar.Credentials.NetworkCredentialSecret
   alias ServiceRadar.Edge.AgentCommand
   alias ServiceRadar.Edge.AgentCommandBus
   alias ServiceRadar.Edge.AgentGatewaySync
@@ -21,6 +23,7 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
   alias ServiceRadar.Edge.NetperfPermitSigning
   alias ServiceRadar.Infrastructure.Agent
   alias ServiceRadar.Inventory.Device
+  alias ServiceRadar.Inventory.DeviceSNMPCredential
   alias ServiceRadar.NetworkDiscovery.MapperJob
   alias ServiceRadar.NetworkDiscovery.MapperMikrotikController
   alias ServiceRadar.NetworkDiscovery.MapperRun
@@ -444,7 +447,7 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
   end
 
   @tag :mapper_seeds
-  test "a run records a delivery only for a new configuration of an unchanged job", %{
+  test "a run records deliveries and credential use only once its configuration was sent", %{
     agent_id: collector,
     actor: actor
   } do
@@ -463,13 +466,62 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
       actor: actor
     )
 
+    [job_secret, device_secret, unifi_secret, broken_secret] =
+      for {name, provider} <- [
+            {"job", "snmp"},
+            {"device", "snmp"},
+            {"controller", "unifi"},
+            {"broken", "mikrotik"}
+          ] do
+        Ash.create!(
+          NetworkCredentialSecret,
+          %{
+            name: "Example #{name} #{partition}",
+            provider: provider,
+            credential_kind: :opaque,
+            secret_payload: "example-#{name}"
+          },
+          action: :create,
+          actor: actor
+        )
+      end
+
+    Repo.query!(
+      "UPDATE platform.network_credential_secrets SET encrypted_secret_payload = 'AAAA' WHERE id = $1",
+      [Ecto.UUID.dump!(broken_secret.id)]
+    )
+
+    device =
+      Ash.create!(
+        Device,
+        %{uid: "sr:" <> Ash.UUID.generate(), partition: partition, ip: "192.0.2.88"},
+        action: :create,
+        actor: actor
+      )
+
+    Ash.create!(
+      DeviceSNMPCredential,
+      %{device_id: device.uid, version: :v2c, credential_secret_id: device_secret.id},
+      action: :create,
+      actor: actor
+    )
+
+    outcomes = fn secret ->
+      secret.id
+      |> CredentialSecretResolutionAudit.list_for_secret!(actor: actor)
+      |> Enum.map(& &1.outcome)
+    end
+
+    uses = fn -> Enum.map([job_secret, device_secret, unifi_secret], outcomes) end
+
     job =
       Ash.create!(
         MapperJob,
         %{
           name: "Example edit #{partition}",
           partition: partition,
-          discovery_mode: :api,
+          discovery_mode: :snmp_api,
+          snmp_credential_secret_id: job_secret.id,
           options: %{"seed_query" => ~s(in:devices hostname:"unused-#{partition}.example.com")}
         },
         action: :create,
@@ -482,8 +534,9 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
     )
 
     for {resource, secret} <- [
-          {MapperUnifiController, %{api_key: "example-key"}},
-          {MapperMikrotikController, %{username: "example", password: "example-password"}}
+          {MapperUnifiController, %{credential_secret_id: unifi_secret.id}},
+          {MapperMikrotikController,
+           %{username: "example", credential_secret_id: broken_secret.id}}
         ] do
       controller = %{mapper_job_id: job.id, name: "Example", base_url: "https://192.0.2.203"}
       Ash.create!(resource, Map.merge(controller, secret), action: :create, actor: actor)
@@ -510,25 +563,34 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
     {session, _} = start_control_session(collector, self(), metadata)
     uuid = Ecto.UUID.dump!(job.id)
 
+    # The selection and then the compiler each read the seeds and both
+    # controller tables, so the third read is the selection's last and the sixth
+    # is the compiler's.
     edits = [
-      "UPDATE platform.mapper_unifi_controllers SET insecure_skip_verify = true WHERE mapper_job_id = $1",
-      "UPDATE platform.mapper_mikrotik_controllers SET updated_at = updated_at + interval '1 second' WHERE mapper_job_id = $1",
-      "UPDATE platform.mapper_jobs SET concurrency = 3 WHERE id = $1",
-      "UPDATE platform.mapper_job_seeds SET seed = '192.0.2.88' WHERE mapper_job_id = $1",
-      "UPDATE platform.mapper_jobs SET enabled = false WHERE id = $1"
+      {3, "UPDATE platform.mapper_jobs SET concurrency = 4 WHERE id = $1"},
+      {6,
+       "UPDATE platform.mapper_unifi_controllers SET insecure_skip_verify = true WHERE mapper_job_id = $1"},
+      {6,
+       "UPDATE platform.mapper_mikrotik_controllers SET updated_at = updated_at + interval '1 second' WHERE mapper_job_id = $1"},
+      {6, "UPDATE platform.mapper_jobs SET concurrency = 3 WHERE id = $1"},
+      {6, "UPDATE platform.mapper_job_seeds SET seed = '192.0.2.88' WHERE mapper_job_id = $1"},
+      {6, "UPDATE platform.mapper_jobs SET enabled = false WHERE id = $1"}
     ]
 
-    for edit <- edits do
+    for {last_read, edit} <- edits do
       current = Ash.get!(MapperJob, job.id, actor: actor)
-      reads = edit_after_compiler_read(edit, uuid)
+      reads = edit_after_read(last_read, edit, uuid)
       assert {:error, {:seed_selection, message}} = MapperRun.dispatch(current, actor: actor)
-      assert :atomics.get(reads, 1) >= 6
+      assert :atomics.get(reads, 1) >= last_read
       assert message =~ "job changed"
       assert ConfigCache.get(:mapper, partition, collector) == :miss
       assert deliveries.() == 0
+      assert uses.() == [[], [], []]
       refute_received {:push_config, _}
       refute_received {:send_command, _, _}
     end
+
+    assert outcomes.(broken_secret) == List.duplicate(:failed, 5)
 
     Repo.query!("UPDATE platform.mapper_jobs SET enabled = true WHERE id = $1", [uuid])
     current = Ash.get!(MapperJob, job.id, actor: actor)
@@ -536,6 +598,8 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
     assert {:ok, _} = MapperRun.dispatch(current, actor: actor)
     assert_received {:push_config, response}
     assert deliveries.() == 0
+    assert uses.() == [[], [], []]
+    assert outcomes.(broken_secret) == List.duplicate(:failed, 6)
 
     assert [%{"concurrency" => 3}] =
              Jason.decode!(response.config_json)["mapper"]["scheduled_jobs"]
@@ -546,6 +610,7 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
 
     assert {:ok, polled} = ConfigServer.get_config(:mapper, partition, collector, actor: actor)
     assert polled.config["config_hash"] == payload["config_hash"]
+    assert uses.() == List.duplicate([:success], 3)
 
     stop_control_session(partition, collector, session)
     version = response.config_version
@@ -557,6 +622,7 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
       assert {:ok, _} = MapperRun.dispatch(current, actor: actor)
       assert_received {:push_config, %{config_version: ^version}}
       assert deliveries.() == total
+      assert uses.() == List.duplicate(List.duplicate(:success, 1 + total), 3)
       stop_control_session(partition, collector, reporter)
     end
   end
@@ -571,9 +637,7 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
     }
   end
 
-  # The selection and then the compiler each read the seeds and both controller
-  # tables, so the sixth read is the compiler's last.
-  defp edit_after_compiler_read(statement, uuid) do
+  defp edit_after_read(last_read, statement, uuid) do
     reads = :atomics.new(1, [])
     handler = "mapper-edit-#{System.unique_integer([:positive])}"
     test_pid = self()
@@ -585,7 +649,7 @@ defmodule ServiceRadar.Edge.AgentCommandBusTest do
         fn _event, _measurements, %{query: query}, _config ->
           if test_pid in [self() | Process.get(:"$callers", [])] and
                query =~ ~r/"mapper_(job_seeds|unifi_controllers|mikrotik_controllers)"/ and
-               :atomics.add_get(reads, 1, 1) == 6 do
+               :atomics.add_get(reads, 1, 1) == last_read do
             Repo.query!(statement, [uuid])
           end
         end,

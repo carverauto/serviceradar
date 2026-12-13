@@ -263,6 +263,9 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
   rescue
     error ->
       {:error, {:database_error, error}}
+  catch
+    :mapper_job_changed ->
+      {:error, :mapper_job_changed}
   end
 
   @doc "Records the credential use and deliveries of a configuration the agent was sent."
@@ -2446,6 +2449,11 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
     :ok
   end
 
+  defp deferred_use_sink(%{outcome: outcome} = attrs) when outcome in [:denied, :failed],
+    do: SecretBroker.write_audit(attrs)
+
+  defp deferred_use_sink(attrs), do: deferred_audit_sink(attrs)
+
   # Generates a config with deferred-audit and deferred-instance-delivery
   # collectors active, returning the config plus the audits and ConfigInstance
   # IDs collected during generation (chronological order). The collectors are
@@ -3961,6 +3969,7 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
 
     result =
       if selection do
+        opts = Keyword.put(opts, :audit_sink, &deferred_use_sink/1)
         ConfigServer.compile_mapper_run(partition, agent_id, selection, opts)
       else
         ConfigServer.get_config(:mapper, partition, agent_id, opts)
@@ -3976,6 +3985,9 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
         )
 
         %{}
+
+      {:error, :mapper_job_changed} ->
+        throw(:mapper_job_changed)
 
       {:error, reason} ->
         raise "failed to load mapper config for agent #{agent_id}: #{inspect(reason)}"

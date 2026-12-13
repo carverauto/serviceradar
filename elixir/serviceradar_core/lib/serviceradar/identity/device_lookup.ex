@@ -136,6 +136,7 @@ defmodule ServiceRadar.Identity.DeviceLookup do
 
   # Address-holder reads select only a few columns, so they take larger pages.
   @holder_read_batch_size 1_000
+  @equivalent_read_batch_size 50_000
 
   @doc """
   Resolve identity keys to a canonical device record.
@@ -334,11 +335,14 @@ defmodule ServiceRadar.Identity.DeviceLookup do
   # IPv4-mapped equivalents.
   defp read_address_holders(addresses, partition, actor) do
     {v6, v4} = Enum.split_with(addresses, &String.contains?(&1, ":"))
-    parsed = Enum.join(v6 ++ Enum.map(v4, &("::ffff:" <> &1)), ",")
+    mapped = v6 ++ Enum.map(v4, &("::ffff:" <> &1))
 
-    with {:ok, exact} <- read_exact_holders(v4, partition, actor),
+    exact_batches = Enum.chunk_every(v4, @holder_read_batch_size)
+    equivalent_batches = Enum.chunk_every(mapped, @equivalent_read_batch_size)
+
+    with {:ok, exact} <- read_batches(exact_batches, &filter_exact/3, partition, actor),
          {:ok, equivalent} <-
-           read_held_addresses(&filter_equivalent(&1, &2, parsed), partition, actor) do
+           read_batches(equivalent_batches, &filter_equivalent/3, partition, actor) do
       holders =
         for {text, %Device{partition: ^partition} = device} <- exact ++ equivalent,
             live_canonical_candidate?(device),
@@ -349,11 +353,9 @@ defmodule ServiceRadar.Identity.DeviceLookup do
     end
   end
 
-  defp read_exact_holders(addresses, partition, actor) do
-    addresses
-    |> Enum.chunk_every(@holder_read_batch_size)
-    |> Enum.reduce_while({:ok, []}, fn chunk, {:ok, held} ->
-      case read_held_addresses(&Ash.Query.filter(&1, ^ref(&2) in ^chunk), partition, actor) do
+  defp read_batches(batches, filter, partition, actor) do
+    Enum.reduce_while(batches, {:ok, []}, fn batch, {:ok, held} ->
+      case read_held_addresses(&filter.(&1, &2, batch), partition, actor) do
         {:ok, more} -> {:cont, {:ok, more ++ held}}
         error -> {:halt, error}
       end
@@ -394,9 +396,13 @@ defmodule ServiceRadar.Identity.DeviceLookup do
     |> Ash.Query.select([:uid, :ip, :partition, :metadata, :deleted_at])
   end
 
+  defp filter_exact(query, field, ips), do: Ash.Query.filter(query, ^ref(field) in ^ips)
+
   # The subselect lets PostgreSQL hash the addresses instead of comparing each
   # row with every one. CASE keeps the cast away from text that is not an address.
-  defp filter_equivalent(query, field, parsed) do
+  defp filter_equivalent(query, field, ips) do
+    parsed = Enum.join(ips, ",")
+
     Ash.Query.filter(
       query,
       fragment(

@@ -45,7 +45,6 @@ defmodule ServiceRadar.NetworkDiscovery.MapperTargets do
     :updated_at
   ]
   @run_relationships [:seeds, :unifi_controllers, :mikrotik_controllers]
-  @max_seed_bytes 1_000_000
   # The gateway turns a larger command result into a failure.
   @max_result_bytes 64 * 1024
   @max_go_duration 9_223_372_036_854_775_807
@@ -345,18 +344,14 @@ defmodule ServiceRadar.NetworkDiscovery.MapperTargets do
     end
   end
 
-  defp empty, do: %{matched: 0, skipped: %{}, addresses: %{}, duplicates: 0, bytes: 0}
+  defp empty, do: %{matched: 0, skipped: %{}, addresses: %{}, duplicates: 0}
 
   defp collect_page(rows, entity, partition, actor, acc) do
     ids = Enum.map(rows, & &1["uid"])
     links = links(entity, ids, actor)
     page = %{devices: devices(links, actor), partition: partition}
     acc = %{acc | matched: acc.matched + length(rows)}
-    updated = Enum.reduce(links, acc, &add_link(&1, page, &2))
-
-    if updated.bytes > @max_seed_bytes,
-      do: {:halt, {:error, @too_large}},
-      else: {:cont, updated}
+    {:cont, Enum.reduce(links, acc, &add_link(&1, page, &2))}
   rescue
     _ -> {:halt, {:error, @lookup_error}}
   end
@@ -411,11 +406,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperTargets do
 
     case acc.addresses[key] do
       nil ->
-        %{
-          acc
-          | addresses: Map.put(acc.addresses, key, {uid, ip, 1}),
-            bytes: acc.bytes + byte_size(ip) + 3
-        }
+        %{acc | addresses: Map.put(acc.addresses, key, {uid, ip, 1})}
 
       {^uid, _, count} ->
         %{acc | addresses: Map.put(acc.addresses, key, {uid, ip, count + 1})}
@@ -468,18 +459,14 @@ defmodule ServiceRadar.NetworkDiscovery.MapperTargets do
     devices =
       for {_, {uid, ip, _}} <- selection.addresses, uid != :ambiguous, do: %{uid: uid, ip: ip}
 
-    if IO.iodata_length(Jason.encode_to_iodata!(seeds)) > @max_seed_bytes do
-      {:error, @too_large}
-    else
-      {:ok,
-       %{
-         seeds: seeds,
-         devices: devices,
-         matched: result.matched,
-         manual: length(unique),
-         duplicates: result.duplicates,
-         skipped: result.skipped
-       }}
-    end
+    {:ok,
+     %{
+       seeds: seeds,
+       devices: devices,
+       matched: result.matched,
+       manual: length(unique),
+       duplicates: result.duplicates,
+       skipped: result.skipped
+     }}
   end
 end

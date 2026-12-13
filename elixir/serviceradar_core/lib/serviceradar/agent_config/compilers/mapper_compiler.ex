@@ -64,17 +64,18 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
   @impl true
   def compile(partition, agent_id, opts \\ []) do
     actor = opts[:actor] || SystemActor.system(:mapper_compiler)
+    broker = [actor: actor, audit_sink: opts[:audit_sink]]
 
     jobs = load_jobs(partition, agent_id, actor)
 
     # A failed credential read fails the compile: delivering a config that
     # differs from what the data says would be cached by ConfigServer.
     with {:ok, targets} <- credential_targets(jobs, opts, actor),
-         {:ok, base_credentials} <- job_base_credentials(jobs, actor),
+         {:ok, base_credentials} <- job_base_credentials(jobs, broker),
          {:ok, target_specific} <-
-           target_specific_credentials(jobs, targets, partition, agent_id, actor),
-         {:ok, mikrotik_controllers} <- load_mikrotik_controllers(jobs, actor),
-         {:ok, unifi_controllers} <- load_unifi_controllers(jobs, partition, agent_id, actor),
+           target_specific_credentials(jobs, targets, partition, agent_id, broker),
+         {:ok, mikrotik_controllers} <- load_mikrotik_controllers(jobs, broker),
+         {:ok, unifi_controllers} <- load_unifi_controllers(jobs, partition, agent_id, broker),
          {:ok, proxmox_candidate_probe?} <-
            proxmox_candidate_probe_enabled?(partition, agent_id, actor) do
       config = %{
@@ -123,17 +124,21 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
     end)
   end
 
-  defp load_mikrotik_controllers(jobs, actor) do
+  defp load_mikrotik_controllers(jobs, broker) do
     jobs
     |> Enum.flat_map(fn job ->
       job.mikrotik_controllers || []
     end)
-    |> reduce_compiled(&compile_mikrotik_controller(&1, actor))
+    |> reduce_compiled(&compile_mikrotik_controller(&1, broker))
   end
 
-  defp compile_mikrotik_controller(controller, actor) do
+  defp compile_mikrotik_controller(controller, broker) do
     with {:ok, password} <-
-           mapper_controller_secret(controller, :password, actor, ["password", "value", "secret"]) do
+           mapper_controller_secret(controller, :password, broker, [
+             "password",
+             "value",
+             "secret"
+           ]) do
       {:ok,
        %{
          "base_url" => controller.base_url,
@@ -145,13 +150,14 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
     end
   end
 
-  defp load_unifi_controllers(jobs, partition, agent_id, actor) do
+  defp load_unifi_controllers(jobs, partition, agent_id, broker) do
+    actor = broker[:actor]
     controllers = Enum.flat_map(jobs, &(&1.unifi_controllers || []))
 
     rules = unifi_rules(controllers, agent_id, actor)
 
     with {:ok, bindings} <- unifi_rule_bindings(controllers, rules, partition, actor) do
-      reduce_compiled(controllers, &compile_unifi_controller(&1, bindings, actor))
+      reduce_compiled(controllers, &compile_unifi_controller(&1, bindings, broker))
     end
   end
 
@@ -216,25 +222,25 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
     end
   end
 
-  defp unifi_key(%{credential_secret_id: id} = controller, _, actor) when is_binary(id),
-    do: unifi_secret(controller, id, [:api_token, :opaque], actor, :empty_key)
+  defp unifi_key(%{credential_secret_id: id} = controller, _, broker) when is_binary(id),
+    do: unifi_secret(controller, id, [:api_token, :opaque], broker, :empty_key)
 
-  defp unifi_key(controller, bindings, actor) do
+  defp unifi_key(controller, bindings, broker) do
     case Map.fetch(bindings, controller.id) do
-      {:ok, id} -> unifi_secret(controller, id, [:api_token], actor, :error)
+      {:ok, id} -> unifi_secret(controller, id, [:api_token], broker, :error)
       :error -> {:ok, string_or_empty(controller.api_key)}
     end
   end
 
-  defp unifi_secret(controller, id, kinds, actor, on_failure) do
+  defp unifi_secret(controller, id, kinds, broker, on_failure) do
     with {:ok, %{provider: "unifi", credential_kind: kind}} <-
-           NetworkCredentialSecret.get_by_id(id, actor: actor),
+           NetworkCredentialSecret.get_by_id(id, actor: broker[:actor]),
          true <- kind in kinds,
          {:ok, key} <-
            resolve_mapper_controller_secret(
              controller,
              id,
-             actor,
+             broker,
              ["api_key", "token", "value", "secret"],
              on_failure
            ) do
@@ -245,8 +251,8 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
     end
   end
 
-  defp compile_unifi_controller(controller, bindings, actor) do
-    with {:ok, api_key} <- unifi_key(controller, bindings, actor) do
+  defp compile_unifi_controller(controller, bindings, broker) do
+    with {:ok, api_key} <- unifi_key(controller, bindings, broker) do
       {:ok,
        %{
          "base_url" => controller.base_url,
@@ -271,10 +277,10 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
     end
   end
 
-  defp mapper_controller_secret(controller, legacy_field, actor, payload_keys) do
+  defp mapper_controller_secret(controller, legacy_field, broker, payload_keys) do
     case Map.get(controller, :credential_secret_id) do
       secret_id when is_binary(secret_id) and secret_id != "" ->
-        resolve_mapper_controller_secret(controller, secret_id, actor, payload_keys)
+        resolve_mapper_controller_secret(controller, secret_id, broker, payload_keys)
 
       _ ->
         {:ok, string_or_empty(Map.get(controller, legacy_field))}
@@ -284,21 +290,21 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
   defp resolve_mapper_controller_secret(
          controller,
          secret_id,
-         actor,
+         broker,
          payload_keys,
          on_failure \\ :empty_key
        ) do
     broker_opts =
-      [
-        actor: actor,
-        audit?: true,
-        consumer_kind: :mapper,
-        consumer_id: mapper_controller_consumer_id(controller),
-        purpose: "mapper_discovery",
-        target_kind: :mapper_controller,
-        target_id: mapper_controller_consumer_id(controller),
-        resolution_location: :control_plane
-      ]
+      broker ++
+        [
+          audit?: true,
+          consumer_kind: :mapper,
+          consumer_id: mapper_controller_consumer_id(controller),
+          purpose: "mapper_discovery",
+          target_kind: :mapper_controller,
+          target_id: mapper_controller_consumer_id(controller),
+          resolution_location: :control_plane
+        ]
 
     case SecretBroker.resolve_network_credential_secret(secret_id, broker_opts) do
       {:ok, %{value: payload}} ->
@@ -435,9 +441,9 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
   # community. A failed credential read fails the compile; a deterministic
   # refusal (broker policy, unknown security level) leaves only that job without
   # a usable credential.
-  defp job_base_credentials(jobs, actor) do
+  defp job_base_credentials(jobs, broker) do
     Enum.reduce_while(jobs, {:ok, %{}}, fn job, {:ok, acc} ->
-      case job_base_credential(job, actor) do
+      case job_base_credential(job, broker) do
         {:ok, encoded} -> {:cont, {:ok, Map.put(acc, job.id, encoded)}}
         {:error, reason} -> {:halt, {:error, reason}}
       end
@@ -446,11 +452,12 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
 
   defp job_base_credential(
          %{discovery_mode: mode, snmp_credential_secret_id: secret_id} = job,
-         actor
+         broker
        )
        when mode in [:snmp, :snmp_api] and is_binary(secret_id) do
     %{version: nil, credential_secret_id: secret_id}
-    |> CredentialResolver.build_credential(actor,
+    |> CredentialResolver.build_credential(broker[:actor],
+      audit_sink: broker[:audit_sink],
       consumer_id: "mapper_job:#{job.id}",
       target_kind: "mapper_job",
       target_id: to_string(job.id),
@@ -459,7 +466,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
     |> encode_job_credential(job)
   end
 
-  defp job_base_credential(_job, _actor), do: {:ok, %{}}
+  defp job_base_credential(_job, _broker), do: {:ok, %{}}
 
   defp encode_job_credential({:error, reason}, job) do
     if CredentialResolver.credential_read_failure?(reason) do
@@ -527,7 +534,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
     else
       query_opts = opts |> Keyword.take([:runner]) |> Keyword.put(:actor, actor)
 
-      case MapperTargets.resolve(query, [], job.partition, query_opts) do
+      case MapperTargets.resolve_run(job, [], job.partition, query_opts) do
         {:ok, resolved} ->
           [resolved]
 
@@ -540,9 +547,9 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
     end
   end
 
-  defp target_specific_credentials(jobs, targets, partition, agent_id, actor) do
+  defp target_specific_credentials(jobs, targets, partition, agent_id, broker) do
     if Enum.any?(jobs, &snmp_job?/1) do
-      target_credentials(targets, partition, agent_id, actor)
+      target_credentials(targets, partition, agent_id, broker)
     else
       {:ok, %{}}
     end
@@ -556,7 +563,8 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
   # known matching targets so API/LLDP-discovered neighbours get the same scoped
   # credentials as explicitly configured seeds; addresses no rule or device
   # credential covers use the job's own credential.
-  defp target_credentials(%{seeds: seeds, devices: selected}, partition, agent_id, actor) do
+  defp target_credentials(%{seeds: seeds, devices: selected}, partition, agent_id, broker) do
+    actor = broker[:actor]
     {ips, names} = split_hosts(seeds)
     selected = Enum.map(selected, &collector_target/1)
     selected_ips = MapSet.new(selected, & &1.ip)
@@ -574,7 +582,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompiler do
       # One compile is one resolution pass: a brokered credential is audited
       # once for the pass, not once per target.
       CredentialResolver.with_bulk_audit(
-        [agent_id: agent_id, partition: partition],
+        [agent_id: agent_id, partition: partition, audit_sink: broker[:audit_sink]],
         fn bulk_audit ->
           resolve_target_credentials(devices, agent_id, partition, actor, bulk_audit)
         end
