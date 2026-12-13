@@ -2339,7 +2339,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
       "threshold_type" => current_threshold_type(metric_name, config, interface),
       "comparison" => config_value(config, :comparison, ""),
       "value" => InterfaceMetrics.threshold_number(config_value(config, :value)) || "",
-      "duration_seconds" => parse_int(config_value(config, :duration_seconds)) || 0,
+      "duration_seconds" => InterfaceMetrics.duration_seconds(config_value(config, :duration_seconds)),
       "event_severity" => InterfaceMetrics.event_severity(config),
       "event_message" => config_value(event, :message, ""),
       "alert_threshold" => parse_int(config_value(alert, :threshold)) || 1,
@@ -2440,7 +2440,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
       "threshold_type" => params["threshold_type"],
       "comparison" => blank_to_nil(params["comparison"]),
       "value" => InterfaceMetrics.threshold_number(params["value"]),
-      "duration_seconds" => parse_int(params["duration_seconds"]) || 0,
+      "duration_seconds" => InterfaceMetrics.duration_seconds(params["duration_seconds"]),
       "severity" => blank_to_nil(params["event_severity"]),
       "event" => compact_map(event),
       "alert" => compact_map(alert)

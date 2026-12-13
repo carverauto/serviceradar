@@ -101,7 +101,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.MetricsQueryTest do
             "renotify_seconds" => "9x"
           }),
           %{plain | "comparison" => true},
-          Map.merge(plain, %{"duration_seconds" => "+5", "event" => %{"severity" => [], "message" => true}})
+          Map.merge(plain, %{"duration_seconds" => "120s", "event" => %{"severity" => [], "message" => true}})
         ] do
       {:ok, socket} = Show.mount(%{}, %{}, %Phoenix.LiveView.Socket{})
 
@@ -127,6 +127,25 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.MetricsQueryTest do
       for {field, shown} <- socket.assigns.metric_form.params, field not in ~w(enabled alert_enabled threshold_type) do
         assert {stored, field, browser_value(page, field)} == {stored, field, to_string(shown)}
       end
+    end
+  end
+
+  test "the threshold form opens with the duration the evaluator waits for" do
+    for {stored, seconds} <- [{120, 120}, {"120s", 120}, {"+5", 5}, {"soon", 0}, {nil, 0}] do
+      config = %{"comparison" => "gt", "value" => 24, "duration_seconds" => stored}
+
+      assigns = %{
+        __changed__: %{},
+        settings_unread?: false,
+        metric_source: :snmp,
+        interface: %{},
+        settings: %{metrics_selected: ["ifInErrors"], metric_thresholds: %{"ifInErrors" => config}}
+      }
+
+      {:noreply, socket} =
+        Show.handle_event("open_metric_modal", %{"metric" => "ifInErrors"}, %Phoenix.LiveView.Socket{assigns: assigns})
+
+      assert {stored, socket.assigns.metric_form[:duration_seconds].value} == {stored, seconds}
     end
   end
 

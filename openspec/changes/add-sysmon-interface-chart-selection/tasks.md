@@ -48,6 +48,7 @@
 - [x] 2.20 Read threshold flags, numbers and link speed the same way in the evaluator, rules, form and charts.
 - [x] 2.21 Show a stored threshold as the number it holds and publish its event when the stored event is malformed.
 - [x] 2.22 Open the threshold form with values a browser submits unchanged, including a blank alert severity.
+- [x] 2.23 Show the threshold duration the evaluator waits for, so it can be set to zero.
 
 ## 3. Verification
 - [x] 3.1 Add synthetic tests for both catalog transitions, groups, favorites, delayed saves and the column shape.

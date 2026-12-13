@@ -298,6 +298,22 @@ defmodule ServiceRadar.Inventory.NormalizeInterfaceMetricsConfigTest do
     end
   end
 
+  test "a stored duration counts its leading whole seconds and is never negative" do
+    for {stored, seconds} <- [
+          {120, 120},
+          {"120", 120},
+          {"+120", 120},
+          {"120s", 120},
+          {"soon", 0},
+          {-5, 0},
+          {"-5", 0},
+          {nil, 0},
+          {[120], 0}
+        ] do
+      assert {stored, InterfaceMetrics.duration_seconds(stored)} == {stored, seconds}
+    end
+  end
+
   test "a link speed is the first positive one reported" do
     for {interface, speed} <- [
           {%{"speed_bps" => 8_000, "if_speed" => 4_000}, 8_000},

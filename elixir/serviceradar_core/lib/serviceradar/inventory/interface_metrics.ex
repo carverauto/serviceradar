@@ -162,6 +162,19 @@ defmodule ServiceRadar.Inventory.InterfaceMetrics do
 
   def threshold_number(_value), do: nil
 
+  @doc "The whole seconds a violation must last, from the leading integer of a stored duration."
+  @spec duration_seconds(term()) :: non_neg_integer()
+  def duration_seconds(value) when is_integer(value), do: max(value, 0)
+
+  def duration_seconds(value) when is_binary(value) do
+    case Integer.parse(value) do
+      {seconds, _} -> max(seconds, 0)
+      :error -> 0
+    end
+  end
+
+  def duration_seconds(_value), do: 0
+
   @doc "The link speed percentages are measured against, the first positive one reported."
   @spec link_speed_bps(map() | nil) :: number() | nil
   def link_speed_bps(nil), do: nil

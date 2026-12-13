@@ -3214,6 +3214,45 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
                ])
     end
 
+    test "a stored duration with a unit is shown, kept by other saves and can be set to zero", %{
+      conn: conn,
+      scope: scope,
+      device_uid: id,
+      interface_uid: uid
+    } do
+      use_interface_rates()
+
+      stored = %{
+        "threshold_type" => "absolute",
+        "comparison" => "gt",
+        "value" => 24,
+        "duration_seconds" => "120s"
+      }
+
+      settings = %{
+        metrics_enabled: true,
+        metrics_selected: ["ifInOctets"],
+        metric_thresholds: %{"ifInOctets" => stored}
+      }
+
+      {:ok, _} = InterfaceSettings.upsert(id, uid, settings, scope: scope)
+      {:ok, view, _html} = live(conn, ~p"/devices/#{id}/interfaces/#{uid}")
+
+      submit = fn params ->
+        render_click(view, "open_metric_modal", %{"metric" => "ifInOctets"})
+        view |> form("#metric-settings-form", metric: params) |> render_submit()
+        {:ok, saved} = InterfaceSettings.get_by_interface(id, uid, scope: scope)
+        saved.metric_thresholds["ifInOctets"]
+      end
+
+      render_click(view, "open_metric_modal", %{"metric" => "ifInOctets"})
+      assert has_element?(view, ~s(#metric-settings-form input[name="metric[duration_seconds]"][value="120"]))
+
+      assert submit.(%{}) == stored
+      assert submit.(%{value: "25"}) == %{stored | "value" => 25}
+      assert submit.(%{duration_seconds: "0"}) == %{stored | "value" => 25, "duration_seconds" => 0}
+    end
+
     test "a blank alert severity survives saves that do not choose one", %{
       conn: conn,
       scope: scope,

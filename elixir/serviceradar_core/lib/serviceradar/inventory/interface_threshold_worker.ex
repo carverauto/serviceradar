@@ -374,7 +374,7 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorker do
 
   defp handle_violation(setting, metric_name, config, metric_value, state, now) do
     violation_started_at = state.violation_started_at || now
-    duration_seconds = parse_int(config_value(config, :duration_seconds, 0)) || 0
+    duration_seconds = InterfaceMetrics.duration_seconds(config_value(config, :duration_seconds))
     duration_ms = duration_seconds * 1000
     violation_duration = DateTime.diff(now, violation_started_at, :millisecond)
 
