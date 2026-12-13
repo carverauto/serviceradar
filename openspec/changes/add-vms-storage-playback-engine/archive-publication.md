@@ -103,6 +103,12 @@ the same slot before reading a request body, including init. A slow partial
 init request therefore cannot bypass admission while media or manifest work is
 active. Oversize inputs are refused rather than split.
 
+After provider I/O ends, each observation or verification callback to core
+can use the operation's remaining time, with a minimum timeout of one second.
+The storage session allows up to 2.1 seconds beyond the original deadline for
+the two callbacks and scheduling. Reporting evidence neither extends the
+provider deadline nor authorizes another PUT.
+
 Media and manifest share one exclusive private `vms-media-staging` root under
 the temporary directory, with one registered child directory per admitted raw
 request. They create the root only when that path is absent. Every startup,

@@ -145,9 +145,9 @@ remote cancellation. The returned remaining duration is clamped to the original
 upload, dispatch, report and authority deadlines and at most five seconds.
 Storage computes its deadline from ingress-start monotonic time and also clamps
 it to its original installation window. One total deadline covers authorization,
-body reads, PUT, HEAD and verification GET; no step refreshes it. Late observation
-and verification callbacks have separate one-second transport caps and cannot
-grant another provider operation.
+body reads, PUT, HEAD and verification GET; no step refreshes it. The
+[shared storage contract](archive-publication.md#installed-purposes-and-private-routes)
+defines the time allowed to report evidence.
 
 ## Isolated execution and exact verification
 

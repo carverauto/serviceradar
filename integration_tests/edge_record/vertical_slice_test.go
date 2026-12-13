@@ -221,20 +221,29 @@ func describeShard() (*ShardCNPGConfig, error) {
 	return &cfg, nil
 }
 
-// freePort binds an ephemeral TCP port on 127.0.0.1 and immediately releases
-// it, so callers can hand a concrete port number to a subprocess's config
-// before that subprocess starts listening. Not perfectly race-free against
-// another process grabbing the same port in the interim, but this is the
-// same best-effort technique Go's own net/http/httptest package uses, and
-// good enough for one disposable, single-node test.
-func freePort(t *testing.T) int {
+// freePorts returns n distinct TCP ports for releases that bind them later: core
+// alone takes about half a minute to start before the gateway binds its ports.
+// The ports are below 32768, where Linux starts its default ephemeral range, so
+// no outgoing connection or ":0" listener can take one in the meantime.
+func freePorts(t *testing.T, n int) []int {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("allocate ephemeral port: %v", err)
+	const first, limit = 20000, 32768
+	ports := make([]int, 0, n)
+	start := os.Getpid() % (limit - first)
+	for i := range limit - first {
+		if len(ports) == n {
+			return ports
+		}
+		port := first + (start+i)%(limit-first)
+		l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", fmt.Sprintf(":%d", port))
+		if err != nil {
+			continue
+		}
+		_ = l.Close()
+		ports = append(ports, port)
 	}
-	defer l.Close()
-	return l.Addr().(*net.TCPAddr).Port
+	t.Fatalf("found %d of %d free ports", len(ports), n)
+	return nil
 }
 
 // harness bundles every live component of the composed path for one test
@@ -366,9 +375,8 @@ func newHarness(t *testing.T) *harness {
 
 	cnpg, cnpgCAFile := resolveCNPG(t, dir)
 
-	grpcPort := freePort(t)
-	gwMetricsPort := freePort(t)
-	coreMetricsPort := freePort(t)
+	ports := freePorts(t, 4)
+	grpcPort, gwArtifactPort, gwMetricsPort, coreMetricsPort := ports[0], ports[1], ports[2], ports[3]
 
 	h.gatewayAddr = fmt.Sprintf("127.0.0.1:%d", grpcPort)
 
@@ -383,6 +391,7 @@ func newHarness(t *testing.T) *harness {
 	// -- see GatewayEnvConfig's doc comment for exactly why.
 	h.gatewayEnv = GatewayEnvConfig{
 		GRPCPort:      grpcPort,
+		ArtifactPort:  gwArtifactPort,
 		MetricsPort:   gwMetricsPort,
 		CertDir:       certSet.Dir,
 		NATSURL:       gwNATS.URL,
