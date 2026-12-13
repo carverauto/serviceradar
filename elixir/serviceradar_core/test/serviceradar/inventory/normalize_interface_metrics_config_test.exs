@@ -1,11 +1,8 @@
 defmodule ServiceRadar.Inventory.NormalizeInterfaceMetricsConfigTest do
   use ExUnit.Case, async: true
 
-  import ExUnit.CaptureLog, only: [capture_log: 1]
-
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Inventory.Changes.NormalizeInterfaceMetricsConfig
-  alias ServiceRadar.Inventory.Changes.ScheduleThresholdEvaluator
   alias ServiceRadar.Inventory.Changes.SyncMetricEventRules
   alias ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig
   alias ServiceRadar.Inventory.InterfaceMetrics
@@ -228,38 +225,6 @@ defmodule ServiceRadar.Inventory.NormalizeInterfaceMetricsConfigTest do
     end
   end
 
-  test "a save schedules the evaluator only for a threshold it evaluates, however it is stored" do
-    Logger.put_process_level(self(), :debug)
-    limit = %{"comparison" => "gt", "value" => 5}
-    invalid = %{limit | "comparison" => %{"op" => "gt"}}
-
-    for {thresholds, scheduled?} <- [
-          {%{"ifInOctets" => limit}, true},
-          {%{"ifInOctets" => Map.put(limit, "enabled", true)}, true},
-          {%{"ifInOctets" => Map.put(limit, "enabled", "true")}, true},
-          {%{"ifInOctets" => Map.put(limit, "enabled", "true"), "ifInErrors" => invalid}, true},
-          {%{"ifInOctets" => Map.put(limit, "enabled", false)}, false},
-          {%{"ifInOctets" => Map.put(limit, "enabled", "false")}, false},
-          {%{"ifInErrors" => invalid}, false},
-          {%{"ifInOctets" => "gt 5"}, false},
-          {%{"ifOutOctets" => limit}, false},
-          {nil, false}
-        ] do
-      saved = %InterfaceSettings{
-        device_id: "node-a",
-        interface_uid: "ifindex:39",
-        metrics_selected: ["ifInOctets", "ifInErrors"],
-        metric_thresholds: thresholds
-      }
-
-      changeset = Ash.Changeset.new(saved)
-      %{after_action: [hook]} = ScheduleThresholdEvaluator.change(changeset, [], %{})
-
-      log = capture_log(fn -> assert hook.(changeset, saved) == {:ok, saved} end)
-      assert {thresholds, log =~ "threshold evaluator"} == {thresholds, scheduled?}
-    end
-  end
-
   test "SNMP selections compare by what is collected, not by order or a disabled remainder" do
     on = &%{metrics_enabled: true, metrics_selected: &1}
     off = &%{metrics_enabled: &1, metrics_selected: &2}
@@ -324,6 +289,7 @@ defmodule ServiceRadar.Inventory.NormalizeInterfaceMetricsConfigTest do
           {octets, "ifInOctets", %{limit | "comparison" => 1}, false},
           {octets, "ifInOctets", %{limit | "value" => nil}, false},
           {octets, "ifInOctets", %{limit | "value" => "many"}, false},
+          {octets, "ifInOctets", "gt 5", false},
           {octets, "ifInOctets", nil, false}
         ] do
       assert {selected, name, config,

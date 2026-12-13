@@ -685,7 +685,7 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorker do
   end
 
   defp build_metric_event(setting, metric_name, config, metric_value, duration_seconds) do
-    event_config = config_value(config, :event, %{})
+    event_config = event_config(config)
     severity_id = InterfaceMetrics.event_severity_id(config)
     severity = OCSF.severity_name(severity_id)
     {activity_id, class_uid, category_uid, type_uid} = event_uids(event_config)
@@ -777,7 +777,7 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorker do
       "threshold_type" => threshold_type,
       "metric_value" => metric_value,
       "duration_seconds" => duration_seconds,
-      "event_config" => config_value(config, :event, %{})
+      "event_config" => event_config(config)
     }
 
     # Add utilization fields if percentage threshold
@@ -789,6 +789,13 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorker do
       })
     else
       base
+    end
+  end
+
+  defp event_config(config) do
+    case config_value(config, :event) do
+      %{} = event -> event
+      _ -> %{}
     end
   end
 

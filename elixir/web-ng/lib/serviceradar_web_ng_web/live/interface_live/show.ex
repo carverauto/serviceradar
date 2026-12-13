@@ -2330,14 +2330,13 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
   defp metric_form_values(metric_name, config, interface) do
     alert = config_value(config, :alert, %{})
     event = config_value(config, :event, %{})
-    value = config_value(config, :value)
 
     %{
       "name" => metric_name,
       "enabled" => InterfaceMetrics.enabled_flag?(config_value(config, :enabled), true),
       "threshold_type" => current_threshold_type(metric_name, config, interface),
       "comparison" => config_value(config, :comparison, ""),
-      "value" => if(InterfaceMetrics.threshold_number(value), do: value, else: ""),
+      "value" => InterfaceMetrics.threshold_number(config_value(config, :value)) || "",
       "duration_seconds" => config_value(config, :duration_seconds, 0),
       "event_severity" => InterfaceMetrics.event_severity(config),
       "event_message" => config_value(event, :message, ""),

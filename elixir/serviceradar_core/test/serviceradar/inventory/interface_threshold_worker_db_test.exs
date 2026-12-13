@@ -41,9 +41,10 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorkerDBTest do
     for {event, severity} <- [
           {%{"severity" => "info", "severity_id" => 5}, 5},
           {%{"severity" => "info"}, 1},
-          {%{}, 3}
+          {%{}, 3},
+          {"critical", 3}
         ] do
-      id = "#{device_id}-#{severity}"
+      id = "#{device_id}-#{inspect(event)}"
       insert_setting!(id, %{"comparison" => "gt", "value" => 500, "event" => event})
       insert_rate!(id, 900.0)
 
@@ -203,6 +204,50 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorkerDBTest do
       assert {action, flag, Repo.aggregate(jobs, :count)} == {action, flag, scheduled}
       assert saved.metrics_selected == snmp.metrics_selected
       assert saved.metric_thresholds == snmp.metric_thresholds
+    end
+  end
+
+  test "a save schedules the evaluator only for a threshold it evaluates", %{
+    device_id: device_id
+  } do
+    actor = SystemActor.system(:interface_threshold_test)
+    worker = Oban.Worker.to_string(InterfaceThresholdWorker)
+    jobs = from(job in Oban.Job, where: job.worker == ^worker)
+    chart = %{sysmon_metrics_selected: ["network.packets_recv"]}
+    limit = %{"comparison" => "gt", "value" => 500}
+
+    for {{thresholds, scheduled}, index} <-
+          Enum.with_index([
+            {%{@metric => limit}, 1},
+            {%{@metric => %{limit | "comparison" => %{"op" => "gt"}}}, 0},
+            {%{@metric => "gt 500"}, 0},
+            {%{"ifOutOctets" => limit}, 0},
+            {%{}, 0}
+          ]) do
+      stored =
+        InterfaceSettings
+        |> Ash.Changeset.for_create(
+          :create,
+          %{
+            device_id: "#{device_id}-#{index}",
+            interface_uid: "ifindex:40",
+            metric_thresholds: thresholds
+          },
+          actor: actor
+        )
+        |> Ash.create!()
+
+      Repo.query!(
+        "UPDATE platform.interface_settings SET metrics_selected = $2 WHERE device_id = $1",
+        [stored.device_id, [@metric]]
+      )
+
+      Repo.delete_all(jobs)
+      saved = write_setting!(:upsert, stored, chart, actor)
+
+      assert {thresholds, Repo.aggregate(jobs, :count)} == {thresholds, scheduled}
+      assert saved.metrics_selected == [@metric]
+      assert saved.metric_thresholds == thresholds
     end
   end
 

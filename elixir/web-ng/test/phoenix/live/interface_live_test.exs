@@ -3183,6 +3183,37 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
       end
     end
 
+    test "an unchanged threshold form keeps a stored value the browser would blank", %{
+      conn: conn,
+      scope: scope,
+      device_uid: id,
+      interface_uid: uid
+    } do
+      use_interface_rates()
+      stored = %{"threshold_type" => "absolute", "comparison" => "gt", "value" => " 500.5 "}
+
+      settings = %{
+        metrics_enabled: true,
+        metrics_selected: ["ifInOctets"],
+        metric_thresholds: %{"ifInOctets" => stored}
+      }
+
+      {:ok, _} = InterfaceSettings.upsert(id, uid, settings, scope: scope)
+      {:ok, view, _html} = live(conn, ~p"/devices/#{id}/interfaces/#{uid}")
+
+      render_click(view, "open_metric_modal", %{"metric" => "ifInOctets"})
+      assert has_element?(view, ~s(#metric-settings-form input[name="metric[value]"][value="500.5"]))
+      view |> form("#metric-settings-form") |> render_submit()
+
+      assert {:ok, %{metric_thresholds: %{"ifInOctets" => ^stored}}} =
+               InterfaceSettings.get_by_interface(id, uid, scope: scope)
+
+      assert %{rows: [[true]]} =
+               Repo.query!("SELECT enabled FROM platform.event_rules WHERE name = $1", [
+                 "metric:event:#{id}:#{uid}:ifInOctets"
+               ])
+    end
+
     test "a threshold form opened before its counter was deselected does not turn it back on", %{
       conn: conn,
       scope: scope,

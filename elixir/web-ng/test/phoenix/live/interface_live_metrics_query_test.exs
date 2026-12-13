@@ -34,6 +34,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.MetricsQueryTest do
           {%{valid | "comparison" => %{"op" => "gt"}}, "", 24},
           {%{valid | "value" => %{"limit" => 24}}, "gt", ""},
           {%{valid | "value" => "24oops"}, "gt", ""},
+          {%{valid | "value" => " 500.5 "}, "gt", 500.5},
           {Map.merge(valid, %{"event" => "critical", "alert" => "on"}), "gt", 24}
         ] do
       assigns = %{
