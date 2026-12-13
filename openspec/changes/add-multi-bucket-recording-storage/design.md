@@ -30,8 +30,9 @@ bucket under the same name is usually moving away from the old one, and the
 limit they set is for the bucket in use.
 
 This rule exists in three places today: SQL in `ArchiveCapacity`, and Elixir in
-`RetentionCalculator` and `StorageUsageReports`. It moves to one module that the
-three use, so that the limit, the warnings and the report cannot disagree.
+`RetentionCalculator` and `StorageUsageReports`. It becomes one function for
+loaded rows, `ArchiveBinding.same_storage?/2`, and one SQL fragment in
+`ArchiveCapacity` that the other queries share. Tests cover both.
 
 Overwriting already orders candidates by recording time. With the wider set the
 oldest video goes first whichever bucket holds it.
@@ -47,7 +48,9 @@ It is refused, with nothing changed, when
 - the upload, playback or deletion key has not been delivered by the control
   plane;
 - no storage plan is applied;
-- an operator's own destination is active. The install's operator chose it.
+- an operator's own destination is active. The install's operator chose it;
+- another control-plane reference is active. The two would be separate storages,
+  and video in the first would drop out of the space limit.
 
 When no destination was active it makes the bucket active and turns cloud upload
 on. When another bucket of the same storage was active it only changes the
@@ -76,20 +79,53 @@ a malformed generation, a Secret shared with another purpose, or the variables
 being set through `extraEnv`. All enabled purposes must carry the same
 deployment reference. No field of the plan itself is a chart value.
 
-## D4. Running totals
+## D4. Storage checks at scale
 
-Usage is added up from the catalog and receipts each time. That is fine for
-hundreds of thousands of blocks and not for tens of millions, which is what
-several buckets mean.
+Two things stop working with tens of millions of recordings:
 
-A table keeps the stored bytes per destination, camera and
-stream. It is updated in the same transaction as the catalog's archive state, and
-a daily job recounts it and reports any difference. Held video is still found by
-query, because a hold covers few blocks and changes without touching the
-catalog.
+- `ArchiveCapacity.usage/2` adds up every archived recording in SQL, on uploads,
+  every five minutes for the warnings, and for the storage page.
+- `RetentionCalculator`, `RecordingHealth`, `StorageUsageReports` and
+  `CameraRecordingPolicies` load every catalog row and every receipt into memory.
+  The settings page, the health page, the metrics endpoint and the daily usage
+  report all go through them.
 
-This is a separate stage. It must be released before an install stores more than
-about 50 TB, and the rest does not wait for it.
+**Kept totals.** Two tables, changed by a trigger on the catalog whenever a
+recording becomes stored or stops being stored. A trigger, because several
+writers change that state and each would have to remember.
+
+| Table | Key | Holds |
+| --- | --- | --- |
+| `camera_archive_totals` | destination, camera, stream | bytes, objects and copies stored now |
+| `camera_archive_hours` | destination, camera, stream, hour | bytes, objects and copies uploaded and removed |
+
+Rates over 24 hours and 7 days, the 30-day chart and the daily report come from
+the hours table. Its windows start on the hour. Hours are kept for 40 days.
+
+**Still found by query**, each over a partial index, because they are few:
+recordings waiting for upload, on hold, in quarantine, refused by the provider
+or missing, and the oldest recording of a stream. What is on a recorder's disk
+is added up in SQL over the rows marked present, which the disk size limits.
+
+A receipt keeps its own byte and object count in generated columns, so that no
+query has to open its object list.
+
+**Receipts without a catalog entry** count as stored. The daily recount finds
+them, because they come from old installs and hardly change.
+
+**Overwriting** reads the oldest candidates in order and stops at the batch
+size, over an index on recording time.
+
+**Recount.** A daily job recounts one stream at a time. It locks that stream's
+total, so a writer of another stream never waits, adds up the rows and compares.
+A difference is corrected, logged and published as an event.
+
+**No row lists.** Nothing that runs on a page load, a metrics scrape or a
+schedule may read the catalog or the receipts without a limit. Lists on the
+health page show the newest 100 entries and the full count.
+
+This is a separate stage and pull request. It must be released before an install
+stores more than about 50 TB. That figure is an estimate; task 5.5 measures it.
 
 ## Alternatives
 

@@ -1677,7 +1677,7 @@ defmodule ServiceRadarWebNG.CameraRecordingSettings do
     writer_cloud? = slot_managed_by_cloud?(writer_summary, Map.get(settings, :writer_credential_secret_id), opts)
     reader_cloud? = slot_managed_by_cloud?(reader_summary, Map.get(settings, :reader_credential_secret_id), opts)
     retention_cloud? = slot_managed_by_cloud?(retention_summary, Map.get(settings, :retention_credential_secret_id), opts)
-    binding_cloud? = binding_managed_by_cloud?(active_binding)
+    binding_cloud? = ArchiveBinding.control_plane?(active_binding)
 
     {writer_label, writer_issue} =
       format_credential_summary(writer_summary, "None selected", "writer")
@@ -1831,7 +1831,7 @@ defmodule ServiceRadarWebNG.CameraRecordingSettings do
 
   defp build_archive_settings_attrs(params, existing, overview, can_manage_credentials?, opts) do
     active_binding = overview && Map.get(overview, :active_binding)
-    binding_cloud? = binding_managed_by_cloud?(active_binding)
+    binding_cloud? = ArchiveBinding.control_plane?(active_binding)
     existing_binding_id = existing && blank_to_nil(Map.get(existing, :active_archive_binding_id))
 
     submitted_binding_id =
@@ -1900,13 +1900,6 @@ defmodule ServiceRadarWebNG.CameraRecordingSettings do
     else
       if slot_managed_by_cloud?(summary, existing_id, opts), do: existing_id
     end
-  end
-
-  defp binding_managed_by_cloud?(nil), do: false
-
-  defp binding_managed_by_cloud?(binding) when is_map(binding) do
-    ref = to_string(fetch_map_or_struct(binding, :provisioning_ref) || "")
-    ref != "" and not String.starts_with?(ref, "operator:")
   end
 
   defp slot_managed_by_cloud?(nil, nil, _opts), do: false

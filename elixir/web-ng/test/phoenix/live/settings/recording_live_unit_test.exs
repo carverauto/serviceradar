@@ -3683,7 +3683,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
       assert Enum.count(banner) == 1
 
       assert LazyHTML.text(banner) =~
-               "Waiting for a storage entitlement — archive jobs are held while recording continues locally"
+               "Cloud storage for your recordings is being set up."
 
       {:noreply, ret_socket} =
         RecordingLive.handle_params(
@@ -3997,6 +3997,12 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
         mounted_with_runtime(scope, installed_open_runtime(), %{
           load_archive_settings_view: fn _ -> overview end,
           list_archive_bindings: fn _ -> [cloud_binding] end,
+          load_retention_usage_summary: fn _ ->
+            put_in(CameraRecordingSettings.default_usage_summary(), [:archive, :active_bucket], %{
+              endpoint: cloud_binding.endpoint,
+              bucket: cloud_binding.bucket
+            })
+          end,
           list_enabled_s3_credentials: fn _ -> [cloud_cred] end,
           list_policies: fn _ -> [existing_pol] end,
           save_policy: fn s, params ->
@@ -4025,6 +4031,31 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
                LazyHTML.query(arch_doc, "#active-archive-binding-select"),
                "disabled"
              ) == [""]
+
+      # The customer has one cloud storage, whichever buckets it is made of.
+      assert arch_doc
+             |> LazyHTML.query("#active-archive-binding-select option[selected]")
+             |> LazyHTML.text()
+             |> normalize_ws() == "ServiceRadar Cloud storage"
+
+      refute LazyHTML.text(arch_doc) =~ cloud_binding.bucket
+
+      {:noreply, ret_socket} =
+        RecordingLive.handle_params(
+          %{"tab" => "retention"},
+          "/settings/recording?tab=retention",
+          socket
+        )
+
+      scope_text =
+        ret_socket
+        |> render_mounted()
+        |> LazyHTML.from_fragment()
+        |> LazyHTML.query("#retention-same-bucket-scope")
+        |> LazyHTML.text()
+        |> normalize_ws()
+
+      assert scope_text == "Everything in your ServiceRadar Cloud storage"
 
       assert arch_doc
              |> LazyHTML.query("#writer-credential-cloud-managed-badge")
