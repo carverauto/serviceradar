@@ -97,6 +97,60 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.ExternalProjection do
 
   def normalize_status_event(_subject, _payload), do: {:ignore, :unmatched_event}
 
+  @doc """
+  Filters a normalized Horizon snapshot to only the external entities in the
+  deployment's egress set (`eligible_asns` and `eligible_prefixes`).
+
+  Drops all `Vantage`, `TransitRouter`, `IXP`, `Facility`, `AnycastPop`,
+  `SaasTarget`, out-of-set `ASN`/`Prefix` nodes, and all snapshot edges.
+  """
+  @spec filter_snapshot_to_egress_set(map(), map()) :: map()
+  def filter_snapshot_to_egress_set(snapshot, egress_set)
+      when is_map(snapshot) and is_map(egress_set) do
+    eligible_asns = Map.get(egress_set, :eligible_asns, MapSet.new())
+    eligible_prefixes = Map.get(egress_set, :eligible_prefixes, MapSet.new())
+
+    filtered_nodes =
+      snapshot
+      |> Map.get(:nodes, [])
+      |> Enum.filter(&node_in_egress_set?(&1, eligible_asns, eligible_prefixes))
+
+    %{snapshot | nodes: filtered_nodes, edges: []}
+  end
+
+  @doc """
+  Returns `true` iff a normalized Horizon status patch targets an upstream ASN
+  or egress prefix in the deployment's egress set.
+  """
+  @spec status_patch_in_egress_set?(map(), map()) :: boolean()
+  def status_patch_in_egress_set?(%{entity_id: entity_id}, egress_set)
+      when is_binary(entity_id) and is_map(egress_set) do
+    eligible_asns = Map.get(egress_set, :eligible_asns, MapSet.new())
+    eligible_prefixes = Map.get(egress_set, :eligible_prefixes, MapSet.new())
+    trimmed = String.trim(entity_id)
+
+    cond do
+      MapSet.member?(eligible_prefixes, trimmed) ->
+        true
+
+      match?({:ok, _}, parse_asn_entity_id(trimmed)) ->
+        {:ok, asn} = parse_asn_entity_id(trimmed)
+        MapSet.member?(eligible_asns, asn)
+
+      true ->
+        false
+    end
+  end
+
+  def status_patch_in_egress_set?(_patch, _egress_set), do: false
+
+  @doc """
+  Normalizes raw Horizon outage states into the persisted Dgraph vocabulary
+  (`"up"`, `"uncertain"`, `"confirmed_outage"`, or `nil`).
+  """
+  @spec normalize_outage_state_value(term()) :: String.t() | nil
+  def normalize_outage_state_value(val), do: normalize_outage_state(val)
+
   @doc "Formats `now` as a second-truncated RFC3339 timestamp for TTL pruning."
   @spec prune_timestamp(DateTime.t()) :: String.t()
   def prune_timestamp(now \\ DateTime.utc_now()) do
@@ -290,6 +344,45 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.ExternalProjection do
       non_blank(field(payload, :entity_id)) ||
       asn_entity_id(field(payload, :origin_asn) || field(payload, :asn))
   end
+
+  defp node_in_egress_set?(%{kind: "ASN"} = node, eligible_asns, _eligible_prefixes) do
+    case parse_node_asn(node) do
+      {:ok, asn} -> MapSet.member?(eligible_asns, asn)
+      :error -> false
+    end
+  end
+
+  defp node_in_egress_set?(%{kind: "Prefix", id: id}, _eligible_asns, eligible_prefixes)
+       when is_binary(id) do
+    MapSet.member?(eligible_prefixes, String.trim(id))
+  end
+
+  defp node_in_egress_set?(_node, _eligible_asns, _eligible_prefixes), do: false
+
+  defp parse_node_asn(%{asn: asn}) when is_integer(asn) and asn > 0, do: {:ok, asn}
+  defp parse_node_asn(%{id: id}) when is_binary(id), do: parse_asn_entity_id(id)
+  defp parse_node_asn(_), do: :error
+
+  defp parse_asn_entity_id(id) when is_binary(id) do
+    case id |> String.trim() |> String.downcase() do
+      "asn:" <> rest ->
+        case Integer.parse(rest) do
+          {n, ""} when n > 0 -> {:ok, n}
+          _ -> :error
+        end
+
+      "as" <> rest ->
+        case Integer.parse(rest) do
+          {n, ""} when n > 0 -> {:ok, n}
+          _ -> :error
+        end
+
+      _ ->
+        :error
+    end
+  end
+
+  defp parse_asn_entity_id(_), do: :error
 
   defp asn_entity_id(asn) when is_integer(asn) and asn > 0, do: "asn:#{asn}"
 

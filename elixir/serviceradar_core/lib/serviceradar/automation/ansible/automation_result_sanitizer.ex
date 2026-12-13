@@ -687,8 +687,6 @@ defmodule ServiceRadar.Automation.Ansible.AutomationResultSanitizer do
     end
   end
 
-  defp exact_payload(_raw, _expected_keys, _safe), do: :error
-
   defp exact_projection(raw, expected_keys, safe) when is_map(raw) do
     with {:ok, keys} <- normalized_keys(raw),
          true <- length(keys) == MapSet.size(MapSet.new(keys)),
@@ -698,8 +696,6 @@ defmodule ServiceRadar.Automation.Ansible.AutomationResultSanitizer do
       _ -> :error
     end
   end
-
-  defp exact_projection(_raw, _expected_keys, _safe), do: :error
 
   defp reduce_list(values, function) do
     values

@@ -17,8 +17,6 @@ defmodule ServiceRadarWebNGWeb.NetflowLive.Visualize.FlowList do
   alias ServiceRadarWebNGWeb.NetflowLive.Visualize.TimeWindow
   alias ServiceRadarWebNGWeb.SRQL.Builder, as: SRQLBuilder
 
-  require Ash.Query
-
   @default_limit Config.default_limit()
   @default_time Config.default_time()
 

@@ -41,10 +41,14 @@ local copies to web-ng. `core-elx` runs policy-driven continuous recording when
 uploads for `:pending` cataloged blocks via `ArchiveBlockJob`, and enforces
 local retention and capacity-driven ring eviction every 60 seconds per
 configured NVR member via `LocalRetentionJob` on the `maintenance` Oban queue
-(see [Local block reclaim](nvr-ingest.md#local-block-reclaim)); automatic pool
-assignment and automated restart reconciliation remain pending.
-See [Archive upload](#archive-upload). Do not enable production recording policies
-through this runtime until automated reconciliation is in place.
+(see [Local block reclaim](nvr-ingest.md#local-block-reclaim)). Core also runs
+[interrupted block recovery](nvr-ingest.md#interrupted-block-recovery). Automatic
+pool assignment and the quarantine of unrecoverable or unreserved blocks remain
+pending. See [Archive upload](#archive-upload).
+Do not enable production recording policies through this runtime yet. Open
+reservations are now reconciled, but reconciliation does not page the NVR
+inventory, adopt rotated blocks, handle blocks it cannot attribute to a
+reservation, or reconcile archive state.
 Workload updates use `OnDelete` until coordinated drain/fencing is implemented.
 The [first-camera milestone](nvr-ingest.md) tracks the remaining recording, archive
 playback and deployed storage acceptance boundaries.
@@ -56,9 +60,9 @@ retained blocks discovered after restart. Publication spends its own allowance
 while preserving the others. A single supervised publication task performs media
 verification and syncs outside capacity accounting, so capture and rotation can
 continue. Its pending bytes stay reserved until task exit, with a thirty-second
-deadline even if the caller disappears. Saturation refuses new publication work;
-recovery remains exclusive. These logical byte reservations do not preallocate
-filesystem blocks or replace filesystem/recovery overhead sizing.
+deadline even if the caller disappears. Saturation refuses new publication work.
+These logical byte reservations do not preallocate filesystem blocks or replace
+filesystem/recovery overhead sizing.
 `nvr.maxSpoolBytes` defaults to 1 GiB and `nvr.reserveBytes` to
 64 MiB. These integer byte settings configure admission, not PVC size: choose
 budgets below the actual qualified filesystem capacity with room for metadata,
@@ -98,7 +102,7 @@ Read-only [restart discovery](../elixir/serviceradar_nvr/README.md#read-only-res
 can enumerate retained block IDs and verify sealed snapshots without saved
 notifications. It preserves incomplete or corrupt evidence and grants no
 publication, playback or replacement-writer authority. Explicit authenticated
-delivery is available below; automatic reconciliation remains pending.
+delivery is available below.
 
 The read-only [publication recovery pages](../elixir/serviceradar_nvr/README.md#recovering-publication-work-after-restart)
 distinguish pending intents, matching retained acknowledgements, absent records
@@ -439,7 +443,9 @@ Oban queue (`OBAN_QUEUE_NVR_ARCHIVE`, default `2`). The replica uploads the
 block's files through Longshore, verifies each by reading it back, and writes an
 `archive-receipt.json` beside the block; Core then records `NVRArchiveReceipt`
 and transitions `RecordingCatalogEntry` to `:verified` in one transaction. The
-local copy is kept and nothing is deleted. The request uses the ingest listener
+local copy is kept. The same queue runs `ArchiveRetentionJob` for
+[application-managed object retention](docs/camera-recording.md#application-managed-object-retention-and-object-tier-byte-budget).
+The upload request uses the ingest listener
 and token, so the chart refuses `nvr.archive.enabled` without
 `nvr.ingest.enabled`. Automatic local reclamation of verified blocks runs
 separately via `LocalRetentionJob` on `core-elx` (see
@@ -817,3 +823,77 @@ for them.
 
 Storage references: [Longhorn replica placement](https://longhorn.io/docs/1.13.0/concepts/)
 and [StatefulSet storage semantics](https://kubernetes.io/docs/concepts/workloads/controllers/statefulset/).
+
+## Recording block events
+
+In Helm, `cameraRecordingEvents.enabled` defaults to `nvr.enabled`. Apply the
+database migration before starting core. The core coordinator enables capture
+independently of EventWriter. Capture applies to new catalog and archive
+transitions, with no backfill. Disabling capture pauses delivery and preserves
+queued rows. Outside Helm, `SERVICERADAR_CAMERA_RECORDING_EVENTS_ENABLED`
+defaults to `SERVICERADAR_CAMERA_RECORDING_ENABLED` (off if unset).
+`SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_MAX_BYTES` and
+`SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_REPLICAS` configure the stream limits.
+
+Both JSON event types use `schema_version: 1` and publish on
+`camera.recording.blocks.v1`. Match external metadata by `camera_source_id`,
+`stream_profile_id`, `block_id` and `descriptor_sha256`. The payload also carries
+`catalog_entry_id`, `init_sha256`, `fragment_count`, `media_bytes` (a count),
+and `contiguous_with_previous`. Use `timeline_start_us`, `timeline_end_us`,
+`time_basis` and `time_uncertainty_us` for timing. Null uncertainty means unknown.
+
+`recorder_id` is the recorder claim ID. The payload includes `policy_mode`
+and a `codec` label of `h264` or `other`. Treat `clock_epoch` as opaque text.
+Missing `run_id` and `clock_epoch` values remain null. Values exceeding 128 bytes
+are sent as null with the corresponding `run_id_oversized` or
+`clock_epoch_oversized` flag set. The publisher truncates `camera_name` and
+`stream_name` to 80 characters and may clear both to fit the 4 KiB JSON limit.
+Media content, object keys and storage credentials stay out of the event.
+
+- `block.cataloged` uses the block seal time as `occurred_at`.
+- `block.archive_verified` uses the archive transition time as `occurred_at`
+  and adds `verified_at` and `receipt_sha256`. A null digest means there was
+  no matching receipt for that block and archive binding.
+
+The transactional outbox retries with the same `Nats-Msg-Id` until JetStream
+acknowledges the expected stream. Delivery is at least once. Persist consumer
+deduplication state across restarts because the broker's deduplication window
+is two minutes. Monitor the
+`[:serviceradar, :camera, :recording_event_outbox]` telemetry event for depth and
+oldest age in seconds. A backlog older than ten minutes triggers degraded health.
+
+`CAMERA_RECORDING_EVENTS` retains up to seven days on disk, discarding the oldest
+messages at `cameraRecordingEvents.maxBytes`. Size it for the block rate and
+the longest expected consumer outage. See the
+[JetStream profile runbook](nats-jetstream-profile-runbook.md#recording-stream-reservation)
+for Helm defaults and decommissioning.
+
+With recording events enabled in Helm, the mTLS identity
+`serviceradar-integrity-forwarder` can read recording stream info, retrieve a
+message by stream sequence with `STREAM.MSG.GET` (for example,
+`get_raw_message(stream_seq)`), or read and acknowledge messages through a pull
+consumer. Configure the reader to receive replies under
+`_INBOX.serviceradar-integrity-forwarder.>`. Built-in and managed wildcard
+subscribers are excluded from recording traffic that their subscriptions
+would otherwise reach, including deliveries to the forwarder inbox. These
+subscription restrictions remain in force while capture is paused. Access to
+Vantage stream metadata requires separate enrollment under `addonRecords.consumers`.
+
+## Signed receipt status on the recording timeline
+
+Enable `webNg.recordingEvidence.enabled` with `cameraRecordingEvents.enabled`
+when a compatible receipt provider is running. Set `webNg.recordingEvidence.profile`
+to `test` for test receipts. Standalone web-ng uses
+`SERVICERADAR_RECORDING_EVIDENCE_PROFILE`. Both default to `production`.
+`production` and `test` are the supported profiles. Upgrade the provider
+before the viewer so it supports the
+[profile-bound reply contract](../openspec/changes/add-recording-and-audit-event-streams/design.md#d10-optional-block-receipt-status-in-web-ng).
+Helm configures the broker grants and takes both receipt environment variables
+from `webNg.recordingEvidence`, ignoring entries for them in `webNg.extraEnv`
+and `webNg.extraEnvValueFrom`. For standalone web-ng, configure the broker
+grants before setting `SERVICERADAR_RECORDING_EVIDENCE_ENABLED=true`. The
+lookup is off by default and uses catalog metadata without opening a camera session
+or reading media. An unavailable check can mean a timeout, an incompatible
+provider, or a missing grant. See the
+[camera recording guide](docs/camera-recording.md#signed-recording-receipts)
+for how to read the status.

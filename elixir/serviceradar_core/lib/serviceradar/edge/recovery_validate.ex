@@ -145,8 +145,6 @@ defmodule ServiceRadar.Edge.RecoveryValidate do
   # supplied list before the ceiling can reject it -- the traversal the ceiling exists to
   # prevent. `within?/2` walks at most @max_manifest_pages + 1 cells and answers the same
   # question for every input.
-  defp bound_received(raw) when not is_list(raw), do: {:error, :manifest_bounds}
-
   defp bound_received(raw) do
     if BoundedList.within?(raw, @max_manifest_pages),
       do: bound_received_bytes(raw),

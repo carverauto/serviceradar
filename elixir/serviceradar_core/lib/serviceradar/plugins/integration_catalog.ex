@@ -14,8 +14,6 @@ defmodule ServiceRadar.Plugins.IntegrationCatalog do
   alias ServiceRadar.Plugins.Manifest
   alias ServiceRadar.Plugins.PluginPackage
 
-  require Ash.Query
-
   @type catalog :: %{
           required(:credential_profiles) => [map()],
           required(:inventory_sources) => [map()]

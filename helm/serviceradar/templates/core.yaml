@@ -19,6 +19,7 @@
 {{- if lt $coreTerminationGrace (add $coreObanShutdownGrace 15) -}}
 {{- fail (printf "core.terminationGracePeriodSeconds (%d) must be at least 15s above core.obanShutdownGracePeriodSeconds (%d): Kubernetes kills the pod at the termination grace, so a shorter one cuts Oban's shutdown wait short and orphans the jobs it was waiting for" $coreTerminationGrace $coreObanShutdownGrace) -}}
 {{- end -}}
+{{- include "serviceradar.distributionTlsValidateOverrides" (dict "component" "core" "values" $coreVals) -}}
 {{- $migrationVals := default (dict) $coreVals.migrations -}}
 {{- $migrationsEnabled := include "serviceradar.boolDefaultTrue" (list $migrationVals "enabled") | eq "true" -}}
 {{- $webNg := default (dict) .Values.webNg -}}
@@ -156,8 +157,7 @@ metadata:
     app.kubernetes.io/part-of: serviceradar
 spec:
   replicas: {{ if hasKey $coreVals "replicas" }}{{ $coreVals.replicas }}{{ else }}1{{ end }}
-  strategy:
-    type: RollingUpdate
+  {{- include "serviceradar.deploymentStrategy" (dict "component" "core" "strategy" $coreVals.strategy "defaultType" "RollingUpdate") | nindent 2 }}
   selector:
     matchLabels:
       app: serviceradar-core
@@ -285,6 +285,7 @@ spec:
         {{- include "serviceradar.agentCertValidityEnv" . | nindent 8 }}
         - name: CLUSTER_ENABLED
           value: "true"
+        {{- include "serviceradar.distributionTlsEnv" . | nindent 8 }}
         - name: CLUSTER_STRATEGY
           value: {{ default "dns" $coreVals.clusterStrategy | quote }}
         - name: CLUSTER_DNS_QUERY
@@ -535,6 +536,14 @@ spec:
              collector-owned events, flows and ARANCINI_CAUSAL streams (used until a
              collector claims the stream), and core's threat-intel object store. */}}
         {{- $coreJs := (include "serviceradar.jetstreamBudget" . | fromJson).sizes }}
+        - name: SERVICERADAR_CAMERA_RECORDING_EVENTS_ENABLED
+          value: {{ include "serviceradar.cameraRecordingEventsEnabled" . | quote }}
+        {{- with $coreJs.cameraRecordingEvents }}
+        - name: SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_MAX_BYTES
+          value: {{ .maxBytes | quote }}
+        - name: SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_REPLICAS
+          value: {{ .replicas | quote }}
+        {{- end }}
         {{- range $id := list "metrics" "k8s_inventory" "analytics_predictions" "mtr_results" "scan_results" "trivy_reports" }}
         {{- $js := index $coreJs $id }}
         - name: {{ include "serviceradar.jetstreamEnvName" (dict "stream" $js.stream "suffix" "MAX_BYTES") }}
@@ -560,6 +569,14 @@ spec:
           value: {{ $coreJs.notifications.maxBytes | quote }}
         - name: {{ include "serviceradar.jetstreamEnvName" (dict "stream" $coreJs.notifications.stream "suffix" "REPLICAS") }}
           value: {{ $coreJs.notifications.replicas | quote }}
+        - name: {{ include "serviceradar.jetstreamEnvName" (dict "stream" $coreJs.addonRecords.stream "suffix" "MAX_BYTES") }}
+          value: {{ $coreJs.addonRecords.maxBytes | quote }}
+        - name: {{ include "serviceradar.jetstreamEnvName" (dict "stream" $coreJs.addonRecords.stream "suffix" "REPLICAS") }}
+          value: {{ $coreJs.addonRecords.replicas | quote }}
+        - name: {{ include "serviceradar.jetstreamEnvName" (dict "stream" $coreJs.addonReturns.stream "suffix" "MAX_BYTES") }}
+          value: {{ $coreJs.addonReturns.maxBytes | quote }}
+        - name: {{ include "serviceradar.jetstreamEnvName" (dict "stream" $coreJs.addonReturns.stream "suffix" "REPLICAS") }}
+          value: {{ $coreJs.addonReturns.replicas | quote }}
         - name: {{ include "serviceradar.jetstreamEnvName" (dict "stream" $coreJs.exposureRecovery.stream "suffix" "REPLICAS") }}
           value: {{ $coreJs.exposureRecovery.replicas | quote }}
         - name: {{ include "serviceradar.jetstreamEnvName" (dict "stream" $coreJs.exposureTransitions.stream "suffix" "MAX_BYTES") }}
@@ -976,17 +993,26 @@ spec:
         {{- end }}
         {{- end }}
         {{- include "serviceradar.graph.env" $ | nindent 8 }}
+        {{- /* Keep the publisher consistent with the broker grants and reserved storage. */}}
+        {{- $recordingEnv := list
+          "SERVICERADAR_CAMERA_RECORDING_EVENTS_ENABLED"
+          "SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_MAX_BYTES"
+          "SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_REPLICAS" }}
         {{- with $coreVals.extraEnv }}
         {{- range $name, $value := . }}
+        {{- if not (has $name $recordingEnv) }}
         - name: {{ $name | quote }}
           value: {{ $value | quote }}
         {{- end }}
         {{- end }}
+        {{- end }}
         {{- with $coreVals.extraEnvValueFrom }}
         {{- range $name, $valueFrom := . }}
+        {{- if not (has $name $recordingEnv) }}
         - name: {{ $name | quote }}
           valueFrom:
 {{- toYaml $valueFrom | nindent 12 }}
+        {{- end }}
         {{- end }}
         {{- end }}
         volumeMounts:
@@ -1009,6 +1035,7 @@ spec:
         - name: nats-static-users
           mountPath: /etc/serviceradar/nats-static-users
           readOnly: true
+        {{- include "serviceradar.distributionTlsMount" . | nindent 8 }}
         {{- include "serviceradar.runtimeCertRotationVolumeMount" . | nindent 8 }}
         {{- include "serviceradar.natsCalloutSeedsVolumeMount" . | nindent 8 }}
         {{- if $natsEnabled }}
@@ -1097,6 +1124,7 @@ spec:
       {{- include "serviceradar.webrtcIceVolume" $webrtcIce | nindent 6 }}
       - name: ansible-catalog
         emptyDir: {}
+      {{- include "serviceradar.distributionTlsVolume" "core" | nindent 6 }}
       - name: cert-data
         secret:
           secretName: {{ include "serviceradar.runtimeCertsSecretName" . | quote }}

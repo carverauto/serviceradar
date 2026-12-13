@@ -61,6 +61,30 @@ defmodule ServiceRadarWebNGWeb.EventLive.ShowTest do
   end
 
   @tag :web_ng_shared_fixture_db
+  test "renders Horizon PathSense card with plausibility band, score, and BGP facts", %{conn: conn} do
+    {:ok, lv, html} = live(conn, ~p"/events/horizon-bgp-pathsense-1")
+
+    assert has_element?(lv, "#horizon-bgp-summary")
+    assert has_element?(lv, "#horizon-bgp-summary .sr-ui-badge-warning", "unusual")
+    assert html =~ "Horizon PathSense"
+    assert html =~ "0.8734"
+    assert html =~ "20261203"
+  end
+
+  @tag :web_ng_shared_fixture_db
+  test "renders Horizon BGP card details and degrades gracefully without PathSense fields", %{conn: conn} do
+    {:ok, lv, html} = live(conn, ~p"/events/horizon-bgp-no-pathsense-1")
+
+    assert has_element?(lv, "#horizon-bgp-summary")
+    assert html =~ "Horizon BGP"
+    assert html =~ "198.51.100.0/24"
+    assert html =~ "AS64512"
+    assert has_element?(lv, "#horizon-bgp-summary .sr-ui-badge-warning", "Warning")
+    refute html =~ "Horizon PathSense"
+    assert horizon_bgp_fact_value(html, "PathSense Score") == "—"
+  end
+
+  @tag :web_ng_shared_fixture_db
   test "renders the event instant semantically in the authenticated timezone", %{conn: conn} do
     {:ok, lv, _html} = live(conn, ~p"/events/#{@event_id}")
 
@@ -436,6 +460,88 @@ defmodule ServiceRadarWebNGWeb.EventLive.ShowTest do
     end
   end
 
+  # === Horizon PathSense E2E Tests ===
+  describe "Horizon PathSense BGP event details" do
+    @tag :web_ng_shared_fixture_db
+    test "F7-T1-03: renders Horizon PathSense badge, score, and model date for horizon.bgp_anomaly", %{
+      conn: conn
+    } do
+      {:ok, lv, html} = live(conn, ~p"/events/horizon-bgp-hijack-1")
+
+      assert html =~ "Horizon PathSense"
+      assert html =~ "198.51.100.0/24"
+      assert html =~ "64512"
+      assert html =~ "20261203"
+      assert html =~ "0.88"
+      assert has_element?(lv, "span.sr-ui-badge", "unusual")
+    end
+
+    @tag :web_ng_shared_fixture_db
+    test "F7-T1-04 & F7-T2-06: renders horizon.bgp_watchlist with and without PathSense fields", %{
+      conn: conn
+    } do
+      {:ok, lv_ps, html_ps} = live(conn, ~p"/events/horizon-bgp-watchlist-ps-1")
+      assert html_ps =~ "wl-edge-1"
+      assert html_ps =~ "203.0.113.0/24"
+      assert html_ps =~ "Prod Edge Prefix"
+      assert html_ps =~ "Horizon PathSense"
+      assert has_element?(lv_ps, "span.sr-ui-badge", "unusual")
+      assert html_ps =~ "0.72"
+
+      {:ok, lv_plain, html_plain} = live(conn, ~p"/events/horizon-bgp-watchlist-plain-1")
+      assert html_plain =~ "wl-edge-1"
+      assert html_plain =~ "203.0.113.0/24"
+      assert html_plain =~ "Prod Edge Prefix"
+      refute html_plain =~ "Horizon PathSense"
+      refute has_element?(lv_plain, "span.sr-ui-badge", "unusual")
+    end
+
+    @tag :web_ng_shared_fixture_db
+    test "F7-T2-03 & F7-T2-02: renders reference 0.0 score and unscored nil score cleanly", %{
+      conn: conn
+    } do
+      {:ok, lv_ref, html_ref} = live(conn, ~p"/events/horizon-bgp-reference-1")
+      assert html_ref =~ "Horizon PathSense"
+      assert has_element?(lv_ref, "span.sr-ui-badge", "reference")
+      assert has_element?(lv_ref, "#horizon-bgp-summary span[title='0']", "0")
+      assert horizon_bgp_fact_value(html_ref, "PathSense Score") == "0"
+
+      {:ok, lv_unscored, html_unscored} = live(conn, ~p"/events/horizon-bgp-unscored-1")
+      assert html_unscored =~ "Horizon PathSense"
+      assert has_element?(lv_unscored, "span.sr-ui-badge", "unscored")
+      assert horizon_bgp_fact_value(html_unscored, "PathSense Score") == "—"
+      assert horizon_bgp_fact_value(html_unscored, "Model Date") == "20261203"
+    end
+
+    @tag :web_ng_shared_fixture_db
+    test "F7-T2-04 & F7-T2-05: handles malformed score safely and HTML-escapes XSS payloads", %{
+      conn: conn
+    } do
+      {:ok, lv_bad, html_bad} = live(conn, ~p"/events/horizon-bgp-malformed-1")
+      assert html_bad =~ "Horizon PathSense"
+      assert has_element?(lv_bad, "span.sr-ui-badge", "uncalibrated")
+      refute html_bad =~ "NaN"
+      assert horizon_bgp_fact_value(html_bad, "PathSense Score") == "—"
+
+      {:ok, _lv_xss, html_xss} = live(conn, ~p"/events/horizon-bgp-xss-1")
+      assert html_xss =~ "&lt;script&gt;alert(1)&lt;/script&gt;"
+      refute html_xss =~ "<script>alert(1)</script>"
+      refute html_xss =~ "onclick=\"alert(1)"
+    end
+  end
+
+  defp horizon_bgp_fact_value(html, label) do
+    html
+    |> LazyHTML.from_fragment()
+    |> LazyHTML.query("#horizon-bgp-summary div.min-w-0")
+    |> Enum.find_value(fn fact ->
+      case fact |> LazyHTML.query("span") |> Enum.map(&(&1 |> LazyHTML.text() |> String.trim())) do
+        [^label, value] -> value
+        _ -> nil
+      end
+    end)
+  end
+
   defp unwrap_page({:ok, %Ash.Page.Keyset{results: results}}), do: results
   defp unwrap_page({:ok, results}) when is_list(results), do: results
   defp unwrap_page(_), do: []
@@ -472,6 +578,21 @@ defmodule ServiceRadarWebNGWeb.EventLive.ShowTest do
 
         String.contains?(query, "in:events") and String.contains?(query, "capacity-forecast-1") ->
           {:ok, %{"results" => [capacity_forecast_event()], "pagination" => %{}, "error" => nil}}
+
+        String.contains?(query, "in:events") and String.contains?(query, "horizon-bgp-pathsense-1") ->
+          {:ok, %{"results" => [horizon_bgp_pathsense_event()], "pagination" => %{}, "error" => nil}}
+
+        String.contains?(query, "in:events") and String.contains?(query, "horizon-bgp-no-pathsense-1") ->
+          {:ok, %{"results" => [horizon_bgp_no_pathsense_event()], "pagination" => %{}, "error" => nil}}
+
+        # === Horizon PathSense E2E Tests ===
+        String.contains?(query, "in:events") and String.contains?(query, "horizon-bgp-") ->
+          {:ok,
+           %{
+             "results" => [horizon_bgp_event(query)],
+             "pagination" => %{},
+             "error" => nil
+           }}
 
         String.contains?(query, "in:events") ->
           {:ok, %{"results" => [proxmox_event()], "pagination" => %{}, "error" => nil}}
@@ -656,6 +777,49 @@ defmodule ServiceRadarWebNGWeb.EventLive.ShowTest do
       }
     end
 
+    defp horizon_bgp_pathsense_event do
+      %{
+        "id" => "horizon-bgp-pathsense-1",
+        "time" => "2026-12-03T16:05:00Z",
+        "severity" => "Critical",
+        "log_name" => "horizon.bgp_anomaly",
+        "log_provider" => "horizon.bgp_anomalies",
+        "message" => "BGP origin hijack detected for 198.51.100.0/24",
+        "unmapped" => %{
+          "event_id" => "horizon-bgp-pathsense-1",
+          "kind" => "hijack",
+          "level" => "critical",
+          "covering_prefix" => "198.51.100.0/24",
+          "origin_asn" => 64_512,
+          "as_path" => [3356, 64_500, 64_512],
+          "rpki_status" => "invalid",
+          "caida_leak_inference" => "valley_free_violation",
+          "pathsense_score" => 0.873412,
+          "pathsense_band" => "unusual",
+          "pathsense_model_date" => "20261203"
+        }
+      }
+    end
+
+    defp horizon_bgp_no_pathsense_event do
+      %{
+        "id" => "horizon-bgp-no-pathsense-1",
+        "time" => "2026-12-03T16:05:00Z",
+        "severity" => "Warning",
+        "log_name" => "horizon.bgp_anomaly",
+        "log_provider" => "horizon.bgp_anomalies",
+        "message" => "BGP anomaly detected for 198.51.100.0/24",
+        "unmapped" => %{
+          "event_id" => "horizon-bgp-no-pathsense-1",
+          "kind" => "anomaly",
+          "level" => "warning",
+          "covering_prefix" => "198.51.100.0/24",
+          "origin_asn" => 64_512,
+          "rpki_status" => "valid"
+        }
+      }
+    end
+
     defp snmp_metric_rows do
       [
         %{
@@ -685,5 +849,116 @@ defmodule ServiceRadarWebNGWeb.EventLive.ShowTest do
     defp component(name, value), do: "#{name}=#{hex(value)}"
     defp tag_component(name, value), do: "tag_#{hex(name)}=#{hex(value)}"
     defp hex(value), do: value |> to_string() |> Base.encode16(case: :lower)
+
+    # === Horizon PathSense E2E Tests ===
+    defp horizon_bgp_event(query) do
+      cond do
+        String.contains?(query, "horizon-bgp-hijack-1") ->
+          bgp_anomaly_fixture("horizon-bgp-hijack-1", %{
+            "kind" => "hijack",
+            "level" => "critical",
+            "covering_prefix" => "198.51.100.0/24",
+            "origin_asn" => 64_512,
+            "rpki_status" => "invalid",
+            "pathsense_score" => 0.88,
+            "pathsense_band" => "unusual",
+            "pathsense_model_date" => "20261203"
+          })
+
+        String.contains?(query, "horizon-bgp-watchlist-ps-1") ->
+          bgp_watchlist_fixture("horizon-bgp-watchlist-ps-1", %{
+            "pathsense_score" => 0.72,
+            "pathsense_band" => "unusual",
+            "pathsense_model_date" => "20261203"
+          })
+
+        String.contains?(query, "horizon-bgp-watchlist-plain-1") ->
+          bgp_watchlist_fixture("horizon-bgp-watchlist-plain-1", %{})
+
+        String.contains?(query, "horizon-bgp-reference-1") ->
+          bgp_anomaly_fixture("horizon-bgp-reference-1", %{
+            "kind" => "flap",
+            "level" => "info",
+            "pathsense_score" => 0.0,
+            "pathsense_band" => "reference",
+            "pathsense_model_date" => "20261203"
+          })
+
+        String.contains?(query, "horizon-bgp-unscored-1") ->
+          bgp_anomaly_fixture("horizon-bgp-unscored-1", %{
+            "kind" => "withdrawal",
+            "level" => "info",
+            "pathsense_score" => nil,
+            "pathsense_band" => "unscored",
+            "pathsense_model_date" => "20261203"
+          })
+
+        String.contains?(query, "horizon-bgp-malformed-1") ->
+          bgp_anomaly_fixture("horizon-bgp-malformed-1", %{
+            "pathsense_score" => "NaN",
+            "pathsense_band" => "uncalibrated",
+            "pathsense_model_date" => "20261203"
+          })
+
+        String.contains?(query, "horizon-bgp-xss-1") ->
+          bgp_anomaly_fixture("horizon-bgp-xss-1", %{
+            "pathsense_score" => 0.91,
+            "pathsense_band" => "<script>alert(1)</script>",
+            "pathsense_model_date" => "20261203\" onclick=\"alert(1)"
+          })
+
+        true ->
+          bgp_anomaly_fixture("horizon-bgp-default", %{})
+      end
+    end
+
+    defp bgp_anomaly_fixture(id, unmapped_overrides) do
+      %{
+        "id" => id,
+        "time" => "2026-12-03T16:05:00Z",
+        "severity" => "Critical",
+        "log_name" => "horizon.bgp_anomaly",
+        "log_provider" => "horizon.bgp_anomalies",
+        "message" => "Horizon BGP anomaly #{id}",
+        "unmapped" =>
+          Map.merge(
+            %{
+              "event_id" => id,
+              "kind" => "hijack",
+              "level" => "critical",
+              "covering_prefix" => "198.51.100.0/24",
+              "origin_asn" => 64_512,
+              "as_path" => [64_500, 64_512]
+            },
+            unmapped_overrides
+          )
+      }
+    end
+
+    defp bgp_watchlist_fixture(id, unmapped_overrides) do
+      %{
+        "id" => id,
+        "time" => "2026-12-03T16:10:00Z",
+        "severity" => "Medium",
+        "log_name" => "horizon.bgp_watchlist",
+        "log_provider" => "horizon.bgp_watchlist",
+        "message" => "Horizon BGP watchlist match #{id}",
+        "unmapped" =>
+          Map.merge(
+            %{
+              "event_id" => id,
+              "watchlist_id" => "wl-edge-1",
+              "label" => "Prod Edge Prefix",
+              "level" => "warning",
+              "event_type" => "origin_change",
+              "watched_prefix" => "203.0.113.0/24",
+              "observed_prefix" => "203.0.113.0/24",
+              "observed_origin_asn" => 64_555,
+              "observed_as_path" => [64_501, 64_555]
+            },
+            unmapped_overrides
+          )
+      }
+    end
   end
 end

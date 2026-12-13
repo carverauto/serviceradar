@@ -9,7 +9,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.DeviceManagement do
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.DeviceLive.IndexCsvImport
 
-  require Ash.Query
   require Logger
 
   def handle_event("open_add_device_modal", _params, socket) do

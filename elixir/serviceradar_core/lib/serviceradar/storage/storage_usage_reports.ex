@@ -22,8 +22,6 @@ defmodule ServiceRadar.Storage.StorageUsageReports do
   alias ServiceRadar.Storage.StorageEntitlements
   alias ServiceRadar.Storage.StorageUsageDailyReport
 
-  require Ash.Query
-
   @max_days_per_page 31
   @seconds_per_day 86_400
   @window_7d_seconds 604_800

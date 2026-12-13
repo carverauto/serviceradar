@@ -87,7 +87,7 @@ func TestParseVisibilityConfig(t *testing.T) {
 	if !cfg.GetDpi().GetEnabled() {
 		t.Fatal("DPI enabled = false, want true")
 	}
-	if got := cfg.GetDpi().GetProtocols(); len(got) != 3 || got[0] != "dns" || got[1] != "" || got[2] != "tls" {
+	if got := cfg.GetDpi().GetProtocols(); len(got) != 3 || got[0] != testDNSProtocol || got[1] != "" || got[2] != "tls" {
 		t.Fatalf("DPI protocols = %#v, want [dns \"\" tls]", got)
 	}
 	if len(cfg.GetDeviceBindings()) != 1 {
@@ -110,7 +110,7 @@ func TestParseVisibilityConfig(t *testing.T) {
 	if !binding.GetFingerprint().GetTcp() || !binding.GetFingerprint().GetTls() || binding.GetFingerprint().GetHttp() {
 		t.Fatalf("binding Fingerprint = %#v, want tcp/tls true and http false", binding.GetFingerprint())
 	}
-	if !binding.GetDpi().GetEnabled() || len(binding.GetDpi().GetProtocols()) != 1 || binding.GetDpi().GetProtocols()[0] != "dns" {
+	if !binding.GetDpi().GetEnabled() || len(binding.GetDpi().GetProtocols()) != 1 || binding.GetDpi().GetProtocols()[0] != testDNSProtocol {
 		t.Fatalf("binding DPI = %#v, want enabled dns", binding.GetDpi())
 	}
 }
@@ -244,8 +244,50 @@ func TestApplyAddonConfigJSONRejectsNonStringCaptureInterfaces(t *testing.T) {
 		`{"capture_interfaces": {"eth0": true}}`,
 		`{"capture_interfaces": [1, 2]}`,
 	} {
-		if _, err := ApplyAddonConfigJSON(nil, []byte(payload)); err == nil {
+		_, err := ApplyAddonConfigJSON(nil, []byte(payload))
+		if err == nil {
 			t.Fatalf("ApplyAddonConfigJSON(%s) error = nil, want unmarshal error", payload)
+		}
+		if !strings.Contains(err.Error(), "capture_interfaces") {
+			t.Fatalf("ApplyAddonConfigJSON(%s) error = %q, want field name capture_interfaces preserved", payload, err.Error())
+		}
+	}
+}
+
+func TestApplyAddonConfigJSONDpiProtocolsCompatibilityAndFieldErrors(t *testing.T) {
+	merged, err := ApplyAddonConfigJSON(nil, []byte(`{"dpi": {"enabled": true, "protocols": " dns "}}`))
+	if err != nil {
+		t.Fatalf("ApplyAddonConfigJSON(scalar dpi.protocols) error = %v", err)
+	}
+	if got := merged.GetDpi().GetProtocols(); len(got) != 1 || got[0] != testDNSProtocol {
+		t.Fatalf("dpi.protocols = %#v, want [dns]", got)
+	}
+
+	for _, payload := range []string{
+		`{"dpi": {"enabled": true, "protocols": ""}}`,
+		`{"dpi": {"enabled": true, "protocols": "   "}}`,
+		`{"dpi": {"enabled": true, "protocols": null}}`,
+	} {
+		cleared, err := ApplyAddonConfigJSON(nil, []byte(payload))
+		if err != nil {
+			t.Fatalf("ApplyAddonConfigJSON(%s) error = %v", payload, err)
+		}
+		if got := cleared.GetDpi().GetProtocols(); len(got) != 0 {
+			t.Fatalf("dpi.protocols = %#v for %s, want empty", got, payload)
+		}
+	}
+
+	for _, payload := range []string{
+		`{"dpi": {"enabled": true, "protocols": 42}}`,
+		`{"dpi": {"enabled": true, "protocols": [1, 2]}}`,
+		`{"device_bindings": [{"ip": "192.0.2.10", "dpi": {"enabled": true, "protocols": 42}}]}`,
+	} {
+		_, err := ApplyAddonConfigJSON(nil, []byte(payload))
+		if err == nil {
+			t.Fatalf("ApplyAddonConfigJSON(%s) error = nil, want unmarshal error", payload)
+		}
+		if !strings.Contains(err.Error(), "protocols") {
+			t.Fatalf("ApplyAddonConfigJSON(%s) error = %q, want field name protocols preserved", payload, err.Error())
 		}
 	}
 }

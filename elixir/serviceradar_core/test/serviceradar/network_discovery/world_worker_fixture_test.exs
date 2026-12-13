@@ -54,7 +54,12 @@ defmodule ServiceRadar.NetworkDiscovery.WorldWorkerFixtureTest do
       })
 
     edges = [parallel | edges]
+    assert {:ok, timer} = WorldWorker.enqueue_reconcile(schedule_in: 900)
+    assert DateTime.diff(timer.scheduled_at, DateTime.utc_now(), :second) > 800
     assert :ok = Dgraph.rebuild_canonical(edges)
+    advanced = reconcile_job!()
+    assert advanced.id == timer.id
+    assert DateTime.compare(advanced.scheduled_at, DateTime.utc_now()) != :gt
     guest = saved_hosted_inventory!(hd(ids), Enum.at(ids, 1))
 
     guest
@@ -536,7 +541,12 @@ defmodule ServiceRadar.NetworkDiscovery.WorldWorkerFixtureTest do
             fn ->
               %{rows: [[backend]]} = Repo.query!("SELECT pg_backend_pid()")
               send(owner, {:worker_backend, backend})
-              Oban.drain_queue(queue: :topology_world, with_limit: 1)
+
+              Oban.drain_queue(
+                queue: :topology_world,
+                with_limit: 1,
+                with_scheduled: DateTime.utc_now()
+              )
             end,
             timeout: 180_000
           )

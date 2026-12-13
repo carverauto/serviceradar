@@ -5,6 +5,29 @@ defmodule ServiceRadarWebNG.Topology.AtlasLevelTest do
 
   @moduletag :db_free
 
+  test "detail edges carry published parent pairs in either direction without exposing off-page parents" do
+    page = %{
+      nodes: [
+        %{device_id: "oat", parent_id: "barley"},
+        %{device_id: "barley", parent_id: "rye"},
+        %{device_id: "rye", parent_id: "off-page"}
+      ],
+      relations: [
+        %{source: 0, target: 1, id: "hosting", topology_class: "hosted"},
+        %{source: 2, target: 1, id: "uplink"},
+        %{source: 2, target: 0, id: "learned"},
+        %{source: 1, target: 2, id: "reciprocal"}
+      ]
+    }
+
+    assert AtlasLevel.page_edges(page) == [
+             %{source: "oat", target: "barley", id: "hosting", topology_class: "hosted", layout_tree: true},
+             %{source: "rye", target: "barley", id: "uplink", layout_tree: true},
+             %{source: "rye", target: "oat", id: "learned", layout_tree: false},
+             %{source: "barley", target: "rye", id: "reciprocal", layout_tree: true}
+           ]
+  end
+
   test "inventory-only changes revise the affected displayed level without moving geometry" do
     {global, first, second} = selected_levels()
     devices = devices()

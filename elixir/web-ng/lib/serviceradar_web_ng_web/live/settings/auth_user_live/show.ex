@@ -668,8 +668,6 @@ defmodule ServiceRadarWebNGWeb.Settings.AuthUserLive.Show do
     end
   end
 
-  defp mapping_summaries(nil), do: []
-
   defp mapping_summaries(event) do
     case event.metadata do
       %{"matched" => matched} when is_list(matched) -> matched

@@ -18,7 +18,8 @@ defmodule ServiceRadar.Inventory.ArmisSourceSnapshot do
 
   @source "armis"
 
-  @spec activate([map()], map(), keyword()) :: :ok | {:error, term()}
+  @spec activate([map()], map(), keyword()) ::
+          :ok | {:deferred, :sync_run_incomplete} | {:error, term()}
   def activate(updates, sync_meta, opts \\ [])
 
   def activate(updates, sync_meta, opts) when is_list(updates) and is_map(sync_meta) do
@@ -49,7 +50,7 @@ defmodule ServiceRadar.Inventory.ArmisSourceSnapshot do
   `{:activated, final_sync_meta, result}`; otherwise `:none`.
   """
   @spec activate_completed_run(map(), keyword()) ::
-          :none | {:activated, map(), :ok | {:error, term()}}
+          :none | {:activated, map(), :ok | {:deferred, :sync_run_incomplete} | {:error, term()}}
   def activate_completed_run(sync_meta, opts \\ []) do
     case SyncRunLedger.claim_completed_final(sync_meta) do
       {:ok, final_meta, observed_at} ->
@@ -67,8 +68,10 @@ defmodule ServiceRadar.Inventory.ArmisSourceSnapshot do
         :ok
 
       {:error, :sync_run_incomplete} = error ->
-        :ok = SyncRunLedger.defer_final(sync_meta, observed_at)
-        error
+        case SyncRunLedger.defer_final(sync_meta, observed_at) do
+          :deferred -> {:deferred, :sync_run_incomplete}
+          :not_deferred -> error
+        end
     end
   end
 

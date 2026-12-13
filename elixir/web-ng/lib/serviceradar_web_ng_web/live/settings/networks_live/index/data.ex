@@ -3,6 +3,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.Data do
 
   alias ServiceRadar.Credentials.NetworkCredentialSecret
   alias ServiceRadar.Infrastructure.Agent
+  alias ServiceRadar.Inventory.AvailabilitySettings
   alias ServiceRadar.NetworkDiscovery.MapperJob
   alias ServiceRadar.SweepJobs.LeaseDelivery
   alias ServiceRadar.SweepJobs.SweepGroup
@@ -12,6 +13,19 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.Data do
   alias ServiceRadarWebNGWeb.Live.Settings.NetworksLive.AgentPicker
 
   require Ash.Query
+
+  def load_availability_transition_events(scope) do
+    case AvailabilitySettings.get_settings(scope: scope) do
+      {:ok, %{transition_events: enabled?}} when is_boolean(enabled?) -> enabled?
+      _ -> nil
+    end
+  end
+
+  def set_availability_transition_events(scope, enabled?) when is_boolean(enabled?) do
+    with {:ok, settings} <- AvailabilitySettings.get_settings(scope: scope) do
+      AvailabilitySettings.update_settings(settings, %{transition_events: enabled?}, scope: scope)
+    end
+  end
 
   def load_sweep_groups(scope) do
     query =
@@ -242,10 +256,22 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.Data do
   the form never clears a credential the viewer was not shown.
   """
   def mapper_snmp_credential_options(scope, current_id \\ nil) do
+    NetworkCredentialSecret
+    |> Ash.Query.for_read(:read, %{}, scope: scope)
+    |> Ash.Query.filter(credential_kind == :snmp or provider == "snmp")
+    |> credential_options(scope, current_id)
+  end
+
+  def mapper_unifi_credential_options(scope, current_id) do
+    NetworkCredentialSecret
+    |> Ash.Query.for_read(:read, %{}, scope: scope)
+    |> Ash.Query.filter(provider == "unifi" and credential_kind == :api_token)
+    |> credential_options(scope, current_id)
+  end
+
+  defp credential_options(query, scope, current_id) do
     secrets =
-      NetworkCredentialSecret
-      |> Ash.Query.for_read(:read, %{}, scope: scope)
-      |> Ash.Query.filter(credential_kind == :snmp or provider == "snmp")
+      query
       |> Ash.Query.sort(name: :asc)
       |> Ash.read(scope: scope)
       |> case do
@@ -254,7 +280,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.Data do
       end
 
     options = Enum.map(secrets, &{&1.name, to_string(&1.id)})
-    current_id = current_id && to_string(current_id)
+    current_id = if current_id not in [nil, ""], do: to_string(current_id)
 
     if is_nil(current_id) or Enum.any?(options, fn {_label, id} -> id == current_id end) do
       options

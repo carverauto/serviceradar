@@ -21,13 +21,35 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use serde::Deserialize;
 
-use crate::types::{ExternalEdgeRef, ExternalNodeRef};
+use crate::types::{EgressClaim, ExternalEdgeRef, ExternalNodeRef};
 
 pub(crate) struct Subgraph {
     pub(crate) nodes: BTreeMap<String, RawNode>,
     pub(crate) edges: Vec<ExternalEdgeRef>,
-    pub(crate) peer_uids: HashSet<String>,
     pub(crate) truncated: bool,
+}
+
+/// Insert `node` into `nodes` if not already present and `nodes.len() < limit`.
+/// Returns `true` when the node is present in `nodes` (already present or newly
+/// inserted), `false` when dropped due to empty UID or `limit` truncation.
+pub(crate) fn insert_node(
+    node: RawNode,
+    nodes: &mut BTreeMap<String, RawNode>,
+    limit: usize,
+    truncated: &mut bool,
+) -> bool {
+    if node.uid.is_empty() {
+        return false;
+    }
+    if nodes.contains_key(&node.uid) {
+        return true;
+    }
+    if nodes.len() >= limit {
+        *truncated = true;
+        return false;
+    }
+    nodes.insert(node.uid.clone(), node);
+    true
 }
 
 /// Insert `node` into `nodes` and `next_frontier` if not already present and
@@ -71,7 +93,13 @@ pub(crate) fn record_edge(
     if src_id.is_empty() || dst_id.is_empty() {
         return;
     }
-    if !seen.insert(format!("{kind}|{src_id}|{dst_id}")) {
+    let dedup_key = if kind == "EGRESSES_TO" {
+        let iface = raw.if_name.as_deref().map_or("", str::trim);
+        format!("{kind}|{src_id}|{dst_id}|{iface}")
+    } else {
+        format!("{kind}|{src_id}|{dst_id}")
+    };
+    if !seen.insert(dedup_key) {
         return;
     }
     if edges.len() >= limit {
@@ -90,6 +118,7 @@ pub(crate) fn record_edge(
         if_name: raw.if_name.clone(),
         if_index: raw.if_index,
         egress_source: raw.egress_source.clone(),
+        egress_primary: raw.egress_primary,
         last_seen: raw.last_seen.clone(),
     });
 }
@@ -318,12 +347,29 @@ pub(crate) struct RawEdge {
     pub(crate) if_index: Option<i64>,
     #[serde(default, rename = "topo.egress_source")]
     pub(crate) egress_source: Option<String>,
+    #[serde(default, rename = "topo.egress_primary")]
+    pub(crate) egress_primary: Option<bool>,
     #[serde(default, rename = "topo.last_seen")]
     pub(crate) last_seen: Option<String>,
     #[serde(default, rename = "topo.src")]
     pub(crate) src: Vec<RawNode>,
     #[serde(default, rename = "topo.dst")]
     pub(crate) dst: Vec<RawNode>,
+}
+
+impl RawEdge {
+    /// The port a current device holds for this egress, drawable or not.
+    pub(crate) fn egress_claim(&self) -> Option<EgressClaim> {
+        let (src, dst) = (self.src.first()?, self.dst.first()?);
+        (self.kind == "EGRESSES_TO" && !src.stale && src.is_internal_device()).then(|| {
+            EgressClaim {
+                src_id: src.canonical_id(),
+                dst_id: dst.canonical_id(),
+                if_name: self.if_name.clone(),
+                if_index: self.if_index,
+            }
+        })
+    }
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -372,18 +418,4 @@ pub(crate) struct IfaceDevices {
     pub(crate) if_index: Option<i64>,
     #[serde(default, rename = "~device.interfaces")]
     pub(crate) devices: Vec<RawNode>,
-}
-
-#[derive(Debug, Deserialize, Default)]
-pub(crate) struct PrefixConeBlock {
-    #[serde(default)]
-    pub(crate) prefixes: Vec<PrefixConeRow>,
-}
-
-#[derive(Debug, Deserialize, Default)]
-pub(crate) struct PrefixConeRow {
-    #[serde(flatten)]
-    pub(crate) node: RawNode,
-    #[serde(default, rename = "~iface.prefixes")]
-    pub(crate) rev_ifaces: Vec<IfaceDevices>,
 }

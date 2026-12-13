@@ -1704,10 +1704,15 @@ defmodule ServiceRadarWebNG.CameraMediaUploadDBTest do
     path
   end
 
+  # The service binds this port later, after its own VM starts. The port is below
+  # 32768, where Linux starts its default ephemeral range, so no outgoing
+  # connection can take it in the meantime.
   defp free_port do
-    {:ok, socket} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
-    {:ok, {_, port}} = :inet.sockname(socket)
-    :ok = :gen_tcp.close(socket)
-    port
+    Enum.find(Enum.shuffle(20_000..32_767), fn port ->
+      case :gen_tcp.listen(port, []) do
+        {:ok, socket} -> :gen_tcp.close(socket) == :ok
+        _ -> false
+      end
+    end)
   end
 end

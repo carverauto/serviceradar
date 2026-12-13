@@ -1813,8 +1813,6 @@ defmodule ServiceRadarWebNGWeb.Plugins.ShowLive do
     end
   end
 
-  defp schedule_policy_recovery_poll(socket, _legacy_assignment_id, _recovery), do: socket
-
   defp schedule_policy_recovery_poll(socket, legacy_assignment_id, poll_ref, attempt)
        when is_binary(legacy_assignment_id) and is_reference(poll_ref) and is_integer(attempt) and
               attempt < @policy_recovery_poll_attempt_limit do
@@ -1984,8 +1982,6 @@ defmodule ServiceRadarWebNGWeb.Plugins.ShowLive do
     end
   end
 
-  defp parse_json_string(_), do: %{}
-
   defp stringify_keys(%{} = map) do
     Map.new(map, fn {key, value} -> {to_string(key), stringify_keys(value)} end)
   end
@@ -2037,7 +2033,6 @@ defmodule ServiceRadarWebNGWeb.Plugins.ShowLive do
     else
       {:error, {:invalid_json, message}} -> {:error, {:invalid_json, message}}
       {:error, message} -> {:error, message}
-      _ -> {:error, "invalid assignment"}
     end
   end
 
@@ -2348,7 +2343,6 @@ defmodule ServiceRadarWebNGWeb.Plugins.ShowLive do
           case Assignments.authenticated_partition_preview(agent_uid, scope: scope) do
             {:ok, preview} -> normalize_authenticated_partition_preview(agent_uid, preview)
             {:error, reason} -> unavailable_partition_preview(agent_uid, reason)
-            _other -> unavailable_partition_preview(agent_uid, :unavailable)
           end
 
         assign(socket, :authenticated_partition_preview, preview)
@@ -2377,9 +2371,6 @@ defmodule ServiceRadarWebNGWeb.Plugins.ShowLive do
       unavailable_partition_preview(agent_uid, value_from_map(preview, :reason) || :unavailable)
     end
   end
-
-  defp normalize_authenticated_partition_preview(agent_uid, _preview),
-    do: unavailable_partition_preview(agent_uid, :unavailable)
 
   defp unavailable_partition_preview(agent_uid, reason) do
     %{
@@ -2441,7 +2432,7 @@ defmodule ServiceRadarWebNGWeb.Plugins.ShowLive do
       {:error, :unsupported_policy_owner} -> {:error, :unsupported_policy_owner}
       {:error, :recovery_unavailable} -> {:error, :recovery_unavailable}
       :error -> {:error, :not_recoverable}
-      {:error, _reason} -> {:error, :kind_mismatch}
+      {:ok, _other_kind} -> {:error, :kind_mismatch}
     end
   end
 
@@ -2550,7 +2541,6 @@ defmodule ServiceRadarWebNGWeb.Plugins.ShowLive do
   defp legacy_recovery_label(:policy), do: "Unbound legacy policy assignment"
   defp legacy_recovery_label(:unsupported_policy_owner), do: "Unbound legacy policy assignment"
   defp legacy_recovery_label(:recovery_unavailable), do: "Unbound legacy assignment"
-  defp legacy_recovery_label(_kind), do: "Unbound legacy assignment"
 
   defp legacy_recovery_message(:manual),
     do:
@@ -2563,9 +2553,6 @@ defmodule ServiceRadarWebNGWeb.Plugins.ShowLive do
   defp legacy_recovery_message(:unsupported_policy_owner), do: unsupported_policy_owner_message()
 
   defp legacy_recovery_message(:recovery_unavailable), do: legacy_recovery_unavailable_message()
-
-  defp legacy_recovery_message(_kind),
-    do: "This historical row has no trustworthy partition and requires explicit recovery review."
 
   defp unsupported_policy_owner_message do
     "This historical policy assignment cannot be reconciled because its owner is not a supported current plugin target policy or credential rule. It remains disabled for audit history; recreate it from a supported current policy or credential rule."

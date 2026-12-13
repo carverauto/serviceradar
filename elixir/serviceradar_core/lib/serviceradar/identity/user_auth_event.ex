@@ -11,8 +11,6 @@ defmodule ServiceRadar.Identity.UserAuthEvent do
 
   alias ServiceRadar.Identity.User
 
-  require Ash.Query
-
   @event_fields [:user_id, :actor_user_id, :event_type, :auth_method, :ip, :user_agent, :metadata]
 
   postgres do

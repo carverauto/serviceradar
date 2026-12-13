@@ -12,7 +12,10 @@ defmodule ServiceRadar.DeclarativeChecks.DeclarativeCheck do
   use Ash.Resource,
     domain: ServiceRadar.DeclarativeChecks,
     data_layer: AshPostgres.DataLayer,
-    notifiers: [ServiceRadar.DeclarativeChecks.ScheduleNotifier],
+    notifiers: [
+      ServiceRadar.DeclarativeChecks.ScheduleNotifier,
+      ServiceRadar.AgentConfig.DependencyNotifier
+    ],
     authorizers: [Ash.Policy.Authorizer],
     primary_read_warning?: false
 
@@ -102,7 +105,6 @@ defmodule ServiceRadar.DeclarativeChecks.DeclarativeCheck do
       else
         case evaluate_and_stamp(changeset) do
           {:ok, stamped} when map_size(stamped) > 0 -> {:atomic, stamped}
-          {:ok, _} -> :ok
           {:error, errors} -> {:error, errors}
         end
       end

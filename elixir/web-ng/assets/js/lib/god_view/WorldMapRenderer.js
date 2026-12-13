@@ -7,6 +7,7 @@ import {GOD_VIEW_ALPHA_BLEND} from "./gpu_parameters"
 import {adoptDeckViewportSize, syncCanvasContextSize} from "./deck_canvas_size"
 import {WorldTileCache, tileId} from "./world_tile_cache"
 import {WorldOverlays} from "./world_overlays"
+import {WorldSceneTraffic} from "./world_scene_traffic"
 import {WorldMembership} from "./world_membership"
 import {WorldFilterPanel} from "./world_filter_panel"
 import {capabilityIdentity} from "./bitmap_capability"
@@ -15,10 +16,13 @@ import {WORLD_EXTENT, WORLD_TILE_SIZE, MAX_TILE_BYTES} from "./world_tile_decode
 import {readBoundedBody, topologyTarget, worldExchange, worldJson, worldJsonParams} from "./world_http"
 import {clearPlanLocation, readPlanLocation, planLocationURL} from "../spatial_location"
 import {
+  formatHorizonHealthSources,
   formatLossPct,
   formatPortSpeedMbps,
   formatRttUs,
   horizonDeviceChains,
+  horizonEdgeHealth,
+  horizonEdgePathLabel,
   horizonEntityBadges,
   horizonInspectUrl,
   horizonNodeDisplayLabel,
@@ -28,7 +32,9 @@ import {
 
 const QUERY_GENERATION = Symbol("topology query generation")
 
-const MAP_BUTTON_CLASS = "inline-flex min-h-9 shrink-0 items-center justify-center whitespace-nowrap rounded-sr-control border border-sr-line bg-sr-subtle px-3 text-sm font-semibold text-sr-brand shadow-sr-control outline-none hover:border-sr-line-hover hover:bg-sr-control focus-visible:ring-2 focus-visible:ring-sr-focus"
+const BUTTON_BASE = "inline-flex min-h-9 items-center justify-center rounded-sr-control border px-3 text-sm font-semibold outline-none focus-visible:ring-2 focus-visible:ring-sr-focus"
+const MAP_BUTTON_CLASS = `${BUTTON_BASE} shrink-0 whitespace-nowrap border-sr-line bg-sr-subtle text-sr-brand shadow-sr-control hover:border-sr-line-hover hover:bg-sr-control`
+const PRIMARY_BUTTON_CLASS = `${BUTTON_BASE} border-transparent bg-sr-brand text-sr-on-brand shadow-sr-button hover:bg-sr-brand-strong`
 
 function element(tag, className, text) {
   const node = document.createElement(tag)
@@ -38,9 +44,10 @@ function element(tag, className, text) {
 }
 
 function selectionTitle(object) {
-  const title = object.label || `${object.count.toLocaleString()} relations`
+  const title = object.label || `${object.count.toLocaleString()} ${object.count === 1 ? "relation" : "relations"}`
   const seen = typeof object.lastSeen === "string" && object.lastSeen !== "" ? object.lastSeen : ""
   const parts = [title]
+  if (object.topologyClass === "inferred") parts.push("inferred")
   if (object.stale) parts.push("last known")
   if (seen) parts.push(seen)
   return parts.join(" · ")
@@ -72,7 +79,8 @@ export default class WorldMapRenderer {
     this.membershipProtocolPinned = false
     this.packetFlow = true
     this.links = true
-    this.inferred = false
+    this.inferred = true
+    this.lastKnown = false
     this.horizonEgressEnabled = false
     this.horizonEgressData = null
     this.horizonMetadataById = new Map()
@@ -155,7 +163,7 @@ export default class WorldMapRenderer {
     share.addEventListener("click", () => this.shareMap())
     this.toolbar.append(input, find, share, this.back)
     this.toolbar.addEventListener("submit", event => {event.preventDefault(); void this.search(input.value.trim())})
-    this.panel = element("div", "absolute left-3 top-14 z-20 max-w-xs rounded-lg border border-sr-line bg-sr-surface p-3 text-sm")
+    this.panel = element("div", "absolute left-3 z-30 w-88 max-w-[calc(100%-1.5rem)] overflow-y-auto rounded-lg border border-sr-line bg-sr-surface p-3 text-sm text-sr-ink shadow-lg [overflow-wrap:anywhere]")
     this.panel.hidden = true
     this.horizonEgressPanel = element("section", "absolute bottom-10 left-3 z-20 max-h-[36vh] w-80 max-w-[calc(100%-1.5rem)] overflow-y-auto rounded-lg border border-sr-line bg-sr-surface/95 p-3 text-xs text-sr-ink shadow-lg backdrop-blur-md")
     this.horizonEgressPanel.hidden = true
@@ -169,7 +177,7 @@ export default class WorldMapRenderer {
     this.el.addEventListener("pointerdown", event => {
       if (this.detailRenderer && event.target.tagName === "CANVAS") this.dismissPanel()
     }, {signal: this.lifetime.signal})
-    this.viewState = this.overviewView()
+    this.setOverview()
     this.deck = new TopologyDeck({
       canvas: this.canvas, width: this.el.clientWidth, height: this.el.clientHeight,
       views: new OrthographicView({id: "god-view-world"}),
@@ -201,16 +209,18 @@ export default class WorldMapRenderer {
     this.resize = new ResizeObserver(() => {
       const width = this.el.clientWidth
       const height = this.el.clientHeight
+      if (!this.panel.hidden) this.positionPanel()
       this.flushPendingCommands()
       this.deck?.setProps({width, height})
       adoptDeckViewportSize(this.deck, width, height)
     })
     this.resize.observe(this.el)
+    this.resize.observe(this.toolbar)
     this.locationPath = window.location.pathname
     this.onLocationHistory = () => {
       if (this.destroyed || !this.cache.manifest || window.location.pathname !== this.locationPath) return
       this.returnToMap()
-      this.setView(this.overviewView())
+      this.setOverview()
       this.restoreLocation()
     }
     window.addEventListener("popstate", this.onLocationHistory)
@@ -218,12 +228,15 @@ export default class WorldMapRenderer {
       // The mounted detail renderer fits its own coordinate space. Fitting
       // must not also discard that scene or move the retained map camera.
       if (this.detailRenderer) this.detailHandlers.get("god_view:reset_view")?.({})
-      else {this.returnToMap(); this.setView(this.overviewView())}
+      else {this.returnToMap(); this.setOverview()}
     })
     this.handleEvent("god_view:set_layers", ({layers}) => {
       this.setSceneControl("god_view:set_layers", {layers})
-      this.packetFlow = layers?.atmosphere !== false
+      const packetFlow = layers?.atmosphere !== false
+      const trafficToggled = packetFlow !== this.packetFlow
+      this.packetFlow = packetFlow
       this.links = layers?.mantle !== false
+      if (trafficToggled) void this.sceneTraffic?.poll(packetFlow)
       this.render()
     })
     this.handleEvent("god_view:set_bitmap_query", ({query}) => this.setBitmapQuery(query))
@@ -279,14 +292,22 @@ export default class WorldMapRenderer {
   }
 
   setSceneControl(name, payload) {
-    this.sceneControls.set(name, payload)
+    if (name === "god_view:set_topology_layers") {
+      const previous = this.sceneControls.get(name)?.layers
+      this.sceneControls.set(name, {...payload, layers: {...previous, ...payload.layers}})
+    } else {
+      this.sceneControls.set(name, payload)
+    }
     this.detailHandlers?.get(name)?.(payload)
     this.pendingDetail?.handlers.get(name)?.(payload)
     if (name === "god_view:set_topology_layers") {
-      this.inferred = payload.layers?.inferred === true
-      this.horizonEgressEnabled = payload.layers?.horizon_egress === true
+      if (typeof payload.layers?.inferred === "boolean") this.inferred = payload.layers.inferred
+      if (typeof payload.layers?.last_known === "boolean") this.lastKnown = payload.layers.last_known
+      const wasOverview = !this.detailRenderer && this.atOverview()
+      if (typeof payload.layers?.horizon_egress === "boolean") this.horizonEgressEnabled = payload.layers.horizon_egress
       const layerToggled = this.cache.setExternalLayer(this.horizonEgressEnabled)
       if (layerToggled) {
+        if (wasOverview) this.setOverview()
         this.watchSignature = null
         this.overlays.setVisible([])
         this.scheduleWatch()
@@ -334,15 +355,35 @@ export default class WorldMapRenderer {
           this.render()
         }
       }
-      await this.overlays.poll()
+      if (this.sceneTraffic) await this.sceneTraffic.poll(this.packetFlow && !manifestError)
+      // Finish the page first so it does not compete for the four tile read
+      // slots. A return to the retained map should show current data.
+      if (!this.destroyed) await this.overlays.poll()
       if (manifestError && !this.destroyed) this.status(manifestError.message)
     } catch (error) {
       if (!this.destroyed) this.status(error.message)
     } finally {this.polling = false}
   }
 
+  setOverview() {
+    this.homeView = this.overviewView()
+    this.setView(this.homeView)
+  }
+
+  atOverview() {
+    if (!this.cache.manifest || !this.homeView || !this.viewState?.target) return false
+    const {target, zoom} = this.homeView
+    // Shared URLs round the zoom and center. Allow a pixel of projection drift.
+    return Math.abs(this.viewState.zoom - zoom) < 0.01 &&
+      target.slice(0, 2).every((value, axis) => Math.abs(value - this.viewState.target[axis]) * 2 ** zoom <= 1)
+  }
+
   overviewView() {
-    const bounds = this.cache.manifest?.bounds
+    // The manifest bounds only cover internal devices. External peers occupy
+    // separate cells anywhere in the world, including beyond those bounds.
+    const bounds = this.horizonEgressEnabled
+      ? [[0, 0], [WORLD_EXTENT, WORLD_EXTENT]]
+      : this.cache.manifest?.bounds
     if (!bounds) return {target: [256, 256, 0], zoom: Math.min(0, Math.max(-2, Math.log2(Math.max(128, Math.min(this.el.clientWidth, this.el.clientHeight) - 100) / WORLD_TILE_SIZE)))}
     const scale = WORLD_TILE_SIZE / WORLD_EXTENT
     const width = Math.max(2, (bounds[1][0] - bounds[0][0]) * scale)
@@ -383,7 +424,7 @@ export default class WorldMapRenderer {
       if (!location) return
       this.setView({target: [...location.center.map(value => value * WORLD_TILE_SIZE / WORLD_EXTENT), 0], zoom: location.zoom})
     } catch (error) {
-      this.setView(this.overviewView())
+      this.setOverview()
       this.locationNotice(`${error.message}. Showing the current Home view.`)
     }
   }
@@ -402,14 +443,24 @@ export default class WorldMapRenderer {
     if (focusMap) this.canvas.focus({preventScroll: true})
   }
 
-  openPanel(...content) {
+  positionPanel() {
+    const top = this.toolbar.offsetTop + this.toolbar.offsetHeight + 8
+    this.panel.style.top = `${top}px`
+    this.panel.style.maxHeight = `calc(100% - ${top + 32}px)`
+  }
+
+  openPanel(heading, ...content) {
     this.horizonPanelSelectionActive = false
-    const close = element("button", `${MAP_BUTTON_CLASS} float-right ml-2`, "Close")
+    const header = element("div", "flex items-center justify-between gap-3")
+    const close = element("button", MAP_BUTTON_CLASS, "Close")
     close.type = "button"
     close.setAttribute("aria-label", "Close map popup")
     close.addEventListener("click", () => this.dismissPanel(true))
-    this.panel.replaceChildren(close, ...content)
+    header.append(heading, close)
+    this.panel.replaceChildren(header, ...content)
+    this.positionPanel()
     this.panel.hidden = false
+    this.panel.scrollTop = 0
   }
 
   scheduleLocationUpdate() {
@@ -502,9 +553,9 @@ export default class WorldMapRenderer {
       this.sceneCache.clear()
       this.overlays.setVisible([])
       this.returnToMap()
-      if (!previous) {this.setView(this.overviewView()); this.restoreLocation()}
+      if (!previous) {this.setOverview(); this.restoreLocation()}
       else if (previous.layout_version !== accepted.layout_version) {
-        this.setView(this.overviewView())
+        this.setOverview()
         this.locationNotice("The topology layout changed. Showing the current Home view.")
       }
       this.render()
@@ -724,11 +775,36 @@ export default class WorldMapRenderer {
     header.append(openLink)
 
     const nodes = [header]
-    const outages = data.external_nodes.filter((node) => {
+    const deviceIds = new Set(
+      data.egress_devices
+        .map((device) => String(device?.id || "").trim())
+        .filter(Boolean),
+    )
+    const asnById = new Map(
+      data.external_nodes
+        .filter((node) => String(node?.kind || "").trim() === "ASN" && String(node?.id || "").trim() !== "")
+        .map((node) => [String(node.id).trim(), node]),
+    )
+    const seenDirectEdges = new Set()
+    const directEdges = []
+    const renderedAsns = new Map()
+    for (const edge of data.edges) {
+      const src = String(edge?.src_id || "").trim()
+      const dst = String(edge?.dst_id || "").trim()
+      const kind = String(edge?.kind || "EGRESSES_TO").trim().toUpperCase()
+      if (kind !== "EGRESSES_TO" || !deviceIds.has(src) || !asnById.has(dst)) continue
+      const iface = typeof edge?.if_name === "string" ? edge.if_name.trim() : ""
+      const key = `${src}|${iface}|${dst}`
+      if (seenDirectEdges.has(key)) continue
+      seenDirectEdges.add(key)
+      directEdges.push(edge)
+      renderedAsns.set(dst, asnById.get(dst))
+    }
+    const outages = [...renderedAsns.values()].filter((node) => {
       const sev = horizonSeverity(node)
       return sev === "outage" || sev === "degraded"
     }).length
-    const summaryText = `${data.egress_devices.length} egress · ${data.external_nodes.length} external · ${data.edges.length} links${outages > 0 ? ` · ${outages} alerts` : ""}`
+    const summaryText = `${data.egress_devices.length} egress · ${renderedAsns.size} external · ${directEdges.length} links${outages > 0 ? ` · ${outages} alerts` : ""}`
     nodes.push(element("div", "mt-1.5 text-[11px] text-sr-muted", summaryText))
 
     if (data.egress_devices.length === 0) {
@@ -747,14 +823,21 @@ export default class WorldMapRenderer {
         const chain = chains.get(devId) || []
         for (const {ext, edge} of chain) {
           const row = element("div", "flex items-center justify-between gap-2 text-[11px]")
-          const badges = horizonEntityBadges(ext)
+          const badges = horizonEntityBadges(edge?.health ? edge : ext)
           const edgeSpeed = formatPortSpeedMbps(edge?.port_speed_mbps)
           if (edgeSpeed && !badges.includes(edgeSpeed)) badges.push(edgeSpeed)
-          row.append(element("span", "truncate", [horizonNodeDisplayLabel(ext), ...badges].join(" ")))
+          const edgeLabel = edge?.if_name
+            ? `${edge.if_name} → ${horizonNodeDisplayLabel(ext)}`
+            : horizonNodeDisplayLabel(ext)
+          row.append(element("span", "truncate", [edgeLabel, ...badges].join(" ")))
           const inspect = element("a", "link link-primary shrink-0 font-semibold", "Inspect")
           inspect.href = horizonInspectUrl(ext)
           row.append(inspect)
           card.append(row)
+          const sources = formatHorizonHealthSources(edge || ext)
+          if (sources.length > 0) {
+            card.append(element("div", "text-[10px] text-sr-muted", sources.join(" · ")))
+          }
         }
         list.append(card)
       }
@@ -773,10 +856,20 @@ export default class WorldMapRenderer {
     const badges = horizonEntityBadges(object)
     if (badges.length > 0) content.push(element("p", "mt-1 font-mono text-xs", badges.join(" ")))
     if (isEdge) {
-      content.push(element("p", "mt-1 text-xs text-sr-muted", `${object.src_id} → ${object.dst_id}`))
+      content.push(element("p", "mt-1 text-xs text-sr-muted", horizonEdgePathLabel(object)))
+    }
+    if (object?.health) {
+      content.push(element("p", "mt-1 text-xs", `Health: ${horizonEdgeHealth(object)}`))
+    }
+    for (const sourceLine of formatHorizonHealthSources(object)) {
+      content.push(element("p", "mt-0.5 text-xs text-sr-muted", sourceLine))
     }
     const meta = []
-    if (object?.egress_source) meta.push(`source: ${object.egress_source}`)
+    if (object?.egress_source) {
+      const role =
+        object.egress_primary === true ? "primary" : object.egress_primary === false ? "secondary" : ""
+      meta.push(`source: ${role ? `${object.egress_source} (${role})` : object.egress_source}`)
+    }
     const speed = formatPortSpeedMbps(object?.port_speed_mbps)
     if (speed) meta.push(speed)
     const rtt = formatRttUs(object?.avg_rtt_us)
@@ -785,7 +878,7 @@ export default class WorldMapRenderer {
     if (loss) meta.push(`loss ${loss}`)
     if (meta.length > 0) content.push(element("p", "mt-1 text-xs text-sr-muted", meta.join(" · ")))
 
-    const link = element("a", "btn btn-sm mt-3", "Inspect in Horizon")
+    const link = element("a", `${MAP_BUTTON_CLASS} mt-3`, "Inspect in Horizon")
     link.href = horizonInspectUrl(object, object?.connectedNodes || [])
     content.push(link)
     this.openPanel(...content)
@@ -807,7 +900,8 @@ export default class WorldMapRenderer {
       membership: membershipApplied ? this.membership.entries : null, membershipRevision: this.membershipRevision,
       membershipEnabled: membershipApplied || membershipBlocked,
       membershipPending: (membershipApplied && this.membership.pending && this.membership.entries.size === 0) || membershipBlocked,
-      links: this.links, inferred: this.inferred, filters: this.filters, visibleTileCount: this.visibleTileCount ?? 64,
+      links: this.links, inferred: this.inferred, lastKnown: this.lastKnown,
+      filters: this.filters, visibleTileCount: this.visibleTileCount ?? 64,
       horizonSeverityById: this.horizonEgressEnabled ? this.horizonSeverityById : null,
       onViewportLoad: this.onViewportLoad, onTileSelection: this.onTileSelection, onTileError: this.onTileError, measureText: this.measureText,
     })], _animate: !this.detailRenderer && this.packetFlow})
@@ -876,7 +970,7 @@ export default class WorldMapRenderer {
     this.selection?.abort()
     const selection = new globalThis.AbortController()
     this.selection = selection
-    const title = element("div", "font-semibold", selectionTitle(object))
+    const title = element("h3", "min-w-0 text-base font-semibold", selectionTitle(object))
     this.openPanel(title)
     try {
       params = this.queryParams(params)
@@ -886,25 +980,30 @@ export default class WorldMapRenderer {
       const details = result.details
       const seen = storedObservation(details)
       const stale = object?.stale === true || details?.relation?.stale === true
-      title.textContent = selectionTitle({label: object.label, count: object.count, stale, lastSeen: seen})
+      title.textContent = selectionTitle({...object, stale, lastSeen: seen})
       const text = details.members ? `${details.members.toLocaleString()} devices` : details.device?.label || details.device?.id || "Selected topology connection"
-      this.panel.append(element("p", "mt-2 text-sr-muted", text))
+      if (text !== object.label) this.panel.append(element("p", "mt-2 text-sr-muted", text))
       const observation = []
       if (stale) observation.push("last known")
       if (seen) observation.push(seen)
       if (observation.length > 0) this.panel.append(element("p", "mt-2 text-sr-muted", observation.join(" · ")))
-      const open = element("button", "btn btn-sm mt-3", object.kind === "device" ? "Open neighborhood" : "Show members")
+      const actions = element("div", "mt-3 flex flex-wrap gap-2 border-t border-sr-line pt-3")
+      actions.setAttribute("role", "group")
+      actions.setAttribute("aria-label", object.kind === "device" ? "Device actions" : "Connection actions")
+      const open = element("button", `${PRIMARY_BUTTON_CLASS} grow`, object.kind === "device" ? "Open neighborhood" : "Show members")
+      open.type = "button"
       // Scene identity comes from the server. A device neighborhood is the
       // same scene when picked from a parent tile, child tile, or search.
       const scene = {layout_version: params.layout_version, generation: params.generation, ...details.scene, query: params.query}
       open.addEventListener("click", () => void this.openScene(scene))
-      this.panel.append(open)
+      actions.append(open)
       if (object.kind === "device") {
-        const share = element("button", "btn btn-sm mt-3", "Share device")
+        const share = element("button", `${MAP_BUTTON_CLASS} grow`, "Share device")
         share.type = "button"
         share.addEventListener("click", () => this.shareDevice(object.id))
-        this.panel.append(share)
+        actions.append(share)
       }
+      this.panel.append(actions)
     } catch (error) {if (!selection.signal.aborted && !this.destroyed) this.panel.append(element("p", "mt-2", error.message))}
   }
 
@@ -955,11 +1054,14 @@ export default class WorldMapRenderer {
         this.sceneCache.set(url, scene)
         while (this.sceneCache.size > 4) this.sceneCache.delete(this.sceneCache.keys().next().value)
       }
+      this.sceneTraffic?.cancel()
       this.detailRenderer?.destroy()
       this.detailEl?.remove()
       this.detailEl = candidate.el
       this.detailRenderer = candidate.renderer
       this.detailHandlers = candidate.handlers
+      this.sceneTraffic = new WorldSceneTraffic(params, headers, this.detailRenderer, this.csrfToken)
+      void this.sceneTraffic.poll(this.packetFlow)
       this.detailEl.style.visibility = "visible"
       this.pendingDetail = null
       candidate = null
@@ -970,7 +1072,7 @@ export default class WorldMapRenderer {
       this.nextPage?.remove()
       const cursor = headers.get("x-sr-topology-next-cursor")
       if (cursor) {
-        this.nextPage = element("button", "btn btn-sm", "Next page")
+        this.nextPage = element("button", MAP_BUTTON_CLASS, "Next page")
         this.nextPage.type = "button"
         this.nextPage.addEventListener("click", () => void this.openScene({...params, cursor}))
         this.toolbar.append(this.nextPage)
@@ -1013,6 +1115,8 @@ export default class WorldMapRenderer {
     this.pendingDetail?.el.remove()
     this.pendingDetail = null
     this.detailRenderer?.destroy()
+    this.sceneTraffic?.cancel()
+    this.sceneTraffic = null
     this.detailRenderer = null
     this.detailHandlers = null
     this.detailEl?.remove()

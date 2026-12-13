@@ -117,6 +117,4 @@ defmodule ServiceRadar.Inventory.EndpointInventoryArtifactStore do
       _ -> nil
     end
   end
-
-  defp string_value(_map, _key), do: nil
 end

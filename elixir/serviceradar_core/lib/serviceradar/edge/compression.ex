@@ -215,8 +215,7 @@ defmodule ServiceRadar.Edge.Compression do
     with :ok <- exact_record_shape(rec),
          :ok <- payload_in_range(payload),
          :ok <- encoded_size_bound(encoded, payload),
-         :ok <- payload_digest(digest, payload),
-         :ok <- admitted_codec(codec) do
+         :ok <- payload_digest(digest, payload) do
       admit_codec(codec, uncompressed, encoded, payload)
     end
   end
@@ -406,27 +405,20 @@ defmodule ServiceRadar.Edge.Compression do
 
   defp payload_digest(_, _), do: {:error, :payload_digest}
 
-  # The admitted SET lives here alone, ahead of the per-codec logic, so the switch below
-  # only decides HOW to validate an accepted codec -- Go's structure, for the same reason.
-  defp admitted_codec(c) when c in @admitted_codecs, do: :ok
-
-  defp admitted_codec(_), do: {:error, :compression}
-
-  defp admit_codec(:EDGE_RECORD_COMPRESSION_NONE, uncompressed, encoded, _payload) do
+  defp admit_codec(codec, uncompressed, encoded, _payload)
+       when codec in @admitted_codecs and codec == :EDGE_RECORD_COMPRESSION_NONE do
     if uncompressed == encoded, do: :ok, else: {:error, :uncompressed_size}
   end
 
-  defp admit_codec(:EDGE_RECORD_COMPRESSION_ZSTD, uncompressed, encoded, payload) do
+  defp admit_codec(codec, uncompressed, encoded, payload)
+       when codec in @admitted_codecs and codec == :EDGE_RECORD_COMPRESSION_ZSTD do
     case admit_declared(uncompressed, encoded) do
       :ok -> validate_payload(payload, uncompressed)
       {:error, :output_size} -> {:error, :uncompressed_size}
     end
   end
 
-  # FAIL-CLOSED, mirroring Go's `default:` arm. `admitted_codec/1` already guarantees the
-  # codec, so this is unreachable -- which is the point: without it, removing that gate turns
-  # an unlisted codec into a FunctionClauseError instead of a rejection, and this boundary is
-  # documented as total. Go fails closed twice here; so does the peer.
+  # Reject codecs outside the admission policy and codecs without a validator.
   defp admit_codec(_codec, _uncompressed, _encoded, _payload), do: {:error, :compression}
 
   # --- the frame walk --------------------------------------------------------------------
@@ -470,7 +462,7 @@ defmodule ServiceRadar.Edge.Compression do
 
   defp walk_blocks(rest, skip, off, checksum) do
     case rest do
-      <<_::binary-size(skip), blocks::binary>> -> blocks(blocks, off, checksum)
+      <<_::binary-size(^skip), blocks::binary>> -> blocks(blocks, off, checksum)
       _ -> {:error, :invalid}
     end
   end
@@ -508,7 +500,7 @@ defmodule ServiceRadar.Edge.Compression do
           else: {:error, :invalid}
 
       true ->
-        <<_::binary-size(on_wire), tail::binary>> = rest
+        <<_::binary-size(^on_wire), tail::binary>> = rest
         blocks(tail, off + 3 + on_wire, checksum)
     end
   end

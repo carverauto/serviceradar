@@ -393,6 +393,54 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.DgraphPersist do
     }
   end
 
+  @doc """
+  Project a batch of authoritative virtualization guest/host relationships
+  (both `HOSTED_ON` and `CONTAINS` twins) to Dgraph.
+
+  All unique endpoint devices are ensured in one `upsert_device_graphs` call
+  and the edge pairs are replaced in chunked atomic Dgraph transactions rather
+  than six round trips per guest.
+  """
+  @spec upsert_hosted_containment_links([map()]) :: :ok | {:error, term()}
+  def upsert_hosted_containment_links([]), do: :ok
+
+  def upsert_hosted_containment_links(payloads) when is_list(payloads) do
+    if Enum.all?(payloads, &valid_hosted_link?/1) do
+      devices =
+        Enum.flat_map(payloads, fn %{guest_device_id: guest, host_device_id: host} ->
+          [%{id: guest}, %{id: host}]
+        end)
+
+      edges = Enum.map(payloads, &hosted_edge/1)
+
+      persist(fn ->
+        with :ok <- upsert_device_graphs(devices, []) do
+          Dgraph.replace_hosted_containment_edges(edges)
+        end
+      end)
+    else
+      {:error, :invalid_hosted_link}
+    end
+  end
+
+  defp valid_hosted_link?(%{guest_device_id: guest, host_device_id: host})
+       when is_binary(guest) and is_binary(host) and guest != host, do: true
+
+  defp valid_hosted_link?(_), do: false
+
+  defp hosted_edge(%{guest_device_id: guest, host_device_id: host} = payload) do
+    %{
+      source: guest,
+      target: host,
+      kind: :hosted_on,
+      protocol: "virtualization_inventory",
+      evidence_class: "hosted-virtual",
+      ingestor: "hypervisor_enrichment_v1",
+      telemetry_eligible: false,
+      last_seen: payload[:observed_at]
+    }
+  end
+
   @doc "Project an authoritative virtualization guest/host relationship to Dgraph."
   @spec upsert_hosted_link(map()) :: :ok | {:error, term()}
   def upsert_hosted_link(%{guest_device_id: guest, host_device_id: host} = payload)
@@ -400,16 +448,7 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.DgraphPersist do
     persist(fn ->
       with :ok <- Dgraph.upsert_device(%{id: guest}),
            :ok <- Dgraph.upsert_device(%{id: host}) do
-        Dgraph.replace_hosted_edge(%{
-          source: guest,
-          target: host,
-          kind: :hosted_on,
-          protocol: "virtualization_inventory",
-          evidence_class: "hosted-virtual",
-          ingestor: "hypervisor_enrichment_v1",
-          telemetry_eligible: false,
-          last_seen: payload[:observed_at]
-        })
+        Dgraph.replace_hosted_edge(hosted_edge(payload))
       end
     end)
   end

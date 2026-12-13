@@ -7,6 +7,7 @@ defmodule ServiceRadar.EventWriter.PipelineAckTest do
   alias ServiceRadar.Analytics.StarRocks
   alias ServiceRadar.Analytics.StarRocks.LoadSupervisor
   alias ServiceRadar.Analytics.StarRocks.StreamLoad
+  alias ServiceRadar.Analytics.StarRocks.TraceWriteGate
   alias ServiceRadar.EventWriter.Config
   alias ServiceRadar.EventWriter.EdgeRecordDeferredError
   alias ServiceRadar.EventWriter.EdgeRecordRefusedError
@@ -1081,6 +1082,65 @@ defmodule ServiceRadar.EventWriter.PipelineAckTest do
 
     assert log =~ "[error]"
     assert log =~ "Batch processing failed"
+  end
+
+  test "a trace batch rejected while trace migration is paused is transient and NAKed with backoff" do
+    starrocks = StarRocks
+    previous = Application.get_env(:serviceradar_core, starrocks, [])
+    Application.put_env(:serviceradar_core, starrocks, Keyword.put(previous, :enabled, true))
+
+    on_exit(fn ->
+      TraceWriteGate.resume_local()
+      Application.put_env(:serviceradar_core, starrocks, previous)
+    end)
+
+    assert :ok = TraceWriteGate.pause_local(5_000)
+
+    parent = self()
+
+    span =
+      Jason.encode!(%{
+        "timestamp" => "2000-01-01T00:00:00Z",
+        "trace_id" => "00000000000000000000000000000003",
+        "span_id" => "0000000000000001",
+        "name" => "synthetic"
+      })
+
+    for {delivery_count, expected_delay_ms} <- [{1, 10_000}, {2, 20_000}] do
+      message = %Message{
+        data: span,
+        metadata: %{
+          subject: "otel.traces.synthetic",
+          reply_to: "$JS.ACK.OTEL_TRACES.consumer.#{delivery_count}.9.8.0.0",
+          jetstream_ack: %{
+            stream: "OTEL_TRACES",
+            consumer: "consumer",
+            delivery_count: delivery_count
+          },
+          max_deliver: 5
+        },
+        acknowledger:
+          {Pipeline, :ack_ref,
+           %{
+             ack_fun: fn action ->
+               send(parent, {:ack_action, action})
+               :ok
+             end
+           }}
+      }
+
+      {[failed], log} =
+        with_log(fn ->
+          Pipeline.handle_batch(:otel_traces, [message], %{batch_key: :default}, %{})
+        end)
+
+      assert {:failed, %TransientMessageError{reason: :trace_migration_paused}} = failed.status
+      refute log =~ "[error]"
+
+      assert :ok = Pipeline.ack(:ack_ref, [], [failed])
+      assert_receive {:ack_action, {:nack, ^expected_delay_ms}}
+      refute_receive {:ack_action, _}, 50
+    end
   end
 
   # Runs one span batch through the traces batcher against a warehouse whose every load fails

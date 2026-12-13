@@ -171,17 +171,21 @@ alpha:
       value: "size-mb=2048; remove-on-update=true"
 
   # client-cert/client-key accompany internal-port=true; see the note on zero.extraFlags.
+  # Raise Raft snapshot thresholds above v25.4.0 defaults (snapshot-after-entries=10000;
+  # snapshot-after-duration=30m) so the leader's Raft log outlives a ~15-20m follower
+  # snapshot round with margin instead of truncating mid-stream and wedging followers in an
+  # `opSnapshot is already running` loop (#7182).
   extraFlags: >-
     --tls "ca-cert=/dgraph/tls/ca.crt; server-cert=/dgraph/tls/tls.crt;
     server-key=/dgraph/tls/tls.key; client-cert=/dgraph/tls/tls.crt;
     client-key=/dgraph/tls/tls.key; internal-port=true"
     --acl "secret-file=/dgraph/acl/hmac_secret_file"
+    --raft "snapshot-after-entries=50000; snapshot-after-duration=2h"
 
   # HTTPS probes, for the same reason as Zero: TLS moves all of port 8080 to HTTPS.
-  # /health?live=1 answers as soon as the process is alive; plain /health only once the Alpha
-  # can serve -- that split is the point, so the two paths differ. Readiness also moves off the
-  # chart's /probe/graphql: this chart targets v24 and we run v25.4.0, and /health is what the
-  # v25 docs document.
+  # /health?live=1 answers as soon as the process is alive; /probe/graphql gates
+  # readiness on the Alpha's ability to serve reads so a lagging or wedged replica
+  # is pulled from Service endpoints without triggering liveness restart loops.
   livenessProbe:
     enabled: false
   readinessProbe:
@@ -200,7 +204,7 @@ alpha:
 
   customReadinessProbe:
     httpGet:
-      path: /health
+      path: /probe/graphql
       port: 8080
       scheme: HTTPS
     initialDelaySeconds: 15

@@ -24,25 +24,16 @@ defmodule ServiceRadarWebNGWeb.Api.AddonPackageController do
 
   action_fallback ServiceRadarWebNGWeb.Api.FallbackController
 
-  @sobelow_skip ["Traversal.SendFile"]
   def download_blob(conn, %{"id" => id}) do
     with {:ok, token} <- extract_blob_token(conn),
          {:ok, %{id: token_id, key: object_key}} <- Storage.verify_token(:download, token),
          true <- token_id == id,
          {:ok, package} <- fetch_package_for_blob(id),
          true <- known_artifact_object_key?(package, object_key),
-         {:ok, blob} <- fetch_addon_blob(conn, object_key) do
-      case blob do
-        {:file, path} ->
-          conn
-          |> put_resp_content_type("application/gzip")
-          |> send_file(200, path)
-
-        {:binary, data} ->
-          conn
-          |> put_resp_content_type("application/gzip")
-          |> send_resp(200, data)
-      end
+         {:ok, data} <- fetch_addon_blob(conn, object_key) do
+      conn
+      |> put_resp_content_type("application/gzip")
+      |> send_resp(200, data)
     else
       {:error, :missing_token} ->
         unauthorized(conn)
@@ -83,9 +74,7 @@ defmodule ServiceRadarWebNGWeb.Api.AddonPackageController do
       |> Map.get(:addon_package_controller_opts, [])
       |> Keyword.take([:download_object, :timeout])
 
-    with {:ok, data} <- NativeAddonArtifactMirror.fetch_blob(object_key, opts) do
-      {:ok, {:binary, data}}
-    end
+    NativeAddonArtifactMirror.fetch_blob(object_key, opts)
   end
 
   # The token's `key` must be one of the object keys the package actually mirrors in

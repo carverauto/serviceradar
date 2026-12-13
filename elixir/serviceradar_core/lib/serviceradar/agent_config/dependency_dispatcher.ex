@@ -52,7 +52,14 @@ defmodule ServiceRadar.AgentConfig.DependencyDispatcher do
     diagnostics = Keyword.get(opts, :diagnostics, DependencyDiagnostics)
     affected_agents = affected_agents(entry, notification)
     config_type = DependencyCatalog.effective_config_type(entry, notification.data)
-    base_diagnostic = build_diagnostic(entry, notification, affected_agents)
+
+    reported_agents =
+      case affected_agents do
+        {:partition, _partition, agents} -> agents
+        agents -> agents
+      end
+
+    base_diagnostic = build_diagnostic(entry, notification, reported_agents)
 
     result =
       case entry.dispatch do
@@ -71,6 +78,7 @@ defmodule ServiceRadar.AgentConfig.DependencyDispatcher do
     diagnostic
   end
 
+  defp invalidate(_config_server, :mapper, []), do: :ok
   defp invalidate(config_server, type, :all_online), do: config_server.invalidate(type)
   defp invalidate(config_server, type, agents), do: config_server.invalidate(type, agents)
 
@@ -80,8 +88,26 @@ defmodule ServiceRadar.AgentConfig.DependencyDispatcher do
     DependencyResolvers.snmp_target_agents(%{snmp_profile_id: id})
   end
 
+  defp affected_agents(%{id: :declarative_check_agent_config} = entry, %{
+         action: %{type: :update},
+         changeset: %{data: %{} = previous},
+         data: current
+       }) do
+    merge_affected_agents(
+      DependencyCatalog.affected_agents(entry, previous),
+      DependencyCatalog.affected_agents(entry, current)
+    )
+  end
+
   defp affected_agents(entry, notification),
     do: DependencyCatalog.affected_agents(entry, notification.data)
+
+  defp merge_affected_agents(:all_online, _right), do: :all_online
+  defp merge_affected_agents(_left, :all_online), do: :all_online
+
+  defp merge_affected_agents(left, right) when is_list(left) and is_list(right) do
+    (left ++ right) |> Enum.uniq() |> Enum.sort()
+  end
 
   defp push_affected_agents(command_bus, config_type, :all_online) do
     command_bus.push_config_for_type(config_type)

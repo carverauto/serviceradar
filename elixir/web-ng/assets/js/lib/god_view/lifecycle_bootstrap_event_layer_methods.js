@@ -20,9 +20,10 @@ export const godViewLifecycleBootstrapEventLayerMethods = {
             ? layers.horizon_egress
             : prev.horizon_egress === true
         this.state.topologyLayers = {
-          backbone: layers.backbone !== false,
-          inferred: layers.inferred === true,
-          endpoints: layers.endpoints === true,
+          backbone: typeof layers.backbone === "boolean" ? layers.backbone : prev.backbone !== false,
+          inferred: typeof layers.inferred === "boolean" ? layers.inferred : prev.inferred !== false,
+          last_known: typeof layers.last_known === "boolean" ? layers.last_known : prev.last_known === true,
+          endpoints: typeof layers.endpoints === "boolean" ? layers.endpoints : prev.endpoints !== false,
           mtr_paths:
             typeof layers.mtr_paths === "boolean" ? layers.mtr_paths : prev.mtr_paths !== false,
           horizon_egress: nextHorizonEgress,
@@ -32,9 +33,7 @@ export const godViewLifecycleBootstrapEventLayerMethods = {
           this.state.hoveredHorizonKey = null
         }
         // Turning the endpoints layer off hides attachment geometry; it does not discard which
-        // clusters the operator opened. Collapsing here meant any layer push that omitted
-        // `endpoints` -- and the server's own default is false -- silently closed every open
-        // cluster, which reads as one expansion closing another.
+        // clusters the operator opened. Keep expansion state across partial layer updates.
         if (this.state.lastGraph) this.deps.renderGraph(this.state.lastGraph)
       }
     })

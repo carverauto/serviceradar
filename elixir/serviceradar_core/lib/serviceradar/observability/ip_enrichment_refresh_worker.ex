@@ -37,7 +37,6 @@ defmodule ServiceRadar.Observability.IpEnrichmentRefreshWorker do
   alias ServiceRadar.Repo
   alias ServiceRadar.SweepJobs.ObanSupport
 
-  require Ash.Query
   require Logger
 
   @default_scan_window_seconds 3_600

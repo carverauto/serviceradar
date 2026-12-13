@@ -21,8 +21,6 @@ defmodule ServiceRadar.Inventory.Preparations.ExcludeSupersededLegacyIdentities 
 
   use Ash.Resource.Preparation
 
-  require Ash.Query
-
   @tables %{
     cluster: "virtualization_clusters",
     host: "virtualization_hosts",

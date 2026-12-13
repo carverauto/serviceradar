@@ -218,9 +218,20 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewTemplateComponents do
                     class={overlay_filter_button_class(@topology_layers.inferred)}
                     phx-click="toggle_topology_layer"
                     phx-value-layer="inferred"
+                    title="Show connections inferred from network observations"
                     aria-pressed={to_string(@topology_layers.inferred)}
                   >
                     Inferred
+                  </button>
+                  <button
+                    type="button"
+                    class={overlay_filter_button_class(Map.get(@topology_layers, :last_known, false))}
+                    phx-click="toggle_topology_layer"
+                    phx-value-layer="last_known"
+                    aria-pressed={to_string(Map.get(@topology_layers, :last_known, false))}
+                    title="Show older connections in gray without live traffic"
+                  >
+                    Last known
                   </button>
                   <button
                     type="button"

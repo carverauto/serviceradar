@@ -398,7 +398,7 @@ defmodule ServiceRadarCoreElx.RemoteDesktop.WebRTCSignalingManager do
           |> Map.put(:offer_sdp, extract_sdp(offer_data))
           |> Map.put(:pending_reply_to, nil)
 
-        maybe_reply_offer(session.pending_reply_to, updated)
+        GenServer.reply(from, {:ok, session_response(updated)})
         {:noreply, put_session(state, updated)}
 
       {:ok, session} ->
@@ -817,9 +817,6 @@ defmodule ServiceRadarCoreElx.RemoteDesktop.WebRTCSignalingManager do
       %{kind: kind, session_id: session_id, actor_id: actor_id}
     )
   end
-
-  defp maybe_reply_offer(nil, _session), do: :ok
-  defp maybe_reply_offer(from, session), do: GenServer.reply(from, {:ok, session_response(session)})
 
   defp maybe_reply_pending(%{pending_reply_to: nil}, _reply), do: :ok
   defp maybe_reply_pending(%{pending_reply_to: from}, reply), do: GenServer.reply(from, reply)

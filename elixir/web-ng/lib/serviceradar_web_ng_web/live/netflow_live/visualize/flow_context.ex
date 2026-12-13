@@ -16,7 +16,6 @@ defmodule ServiceRadarWebNGWeb.NetflowLive.Visualize.FlowContext do
   alias ServiceRadarWebNGWeb.NetflowLive.Visualize.FlowContext.LocalAnchor
   alias ServiceRadarWebNGWeb.NetflowLive.Visualize.FlowContext.MapMarkers
 
-  require Ash.Query
   require Logger
 
   def maybe_open_flow_from_params(socket, params) do

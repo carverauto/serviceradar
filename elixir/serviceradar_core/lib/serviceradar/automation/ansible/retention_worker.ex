@@ -58,17 +58,10 @@ defmodule ServiceRadar.Automation.Ansible.RetentionWorker do
     now = DateTime.utc_now()
     plan = pruning_plan(read_config(), now)
 
-    case do_prune(plan, actor) do
-      {:ok, summary} ->
-        Logger.info("AWX RetentionWorker: pruning complete", summary: inspect(summary))
-        schedule_next()
-        :ok
-
-      {:error, reason} ->
-        Logger.warning("AWX RetentionWorker: pruning failed", reason: inspect(reason))
-        schedule_next()
-        {:error, reason}
-    end
+    {:ok, summary} = do_prune(plan, actor)
+    Logger.info("AWX RetentionWorker: pruning complete", summary: inspect(summary))
+    schedule_next()
+    :ok
   end
 
   ## Pure helpers --------------------------------------------------------------

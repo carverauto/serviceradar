@@ -20,9 +20,9 @@ defmodule ServiceRadar.Events.HealthWriter do
 
   @doc """
   The internal log payload for a health transition. Public because the seeded
-  `core_health_state_change_events` promotion and `core_health_check_unhealthy`
-  stateful rules key on its `attributes.health` block, which must stay testable
-  without NATS.
+  health promotion and stateful alert rules key on its `attributes` block
+  (`health`, plus `agent_id` and optional `device_uid` for agent transitions),
+  which must stay testable without NATS.
   """
   @spec payload(HealthEvent.t()) :: map()
   def payload(%HealthEvent{} = event), do: build_event_attrs(event)
@@ -62,7 +62,10 @@ defmodule ServiceRadar.Events.HealthWriter do
   # Structured, matchable copy of the transition. The logs processor stores a
   # payload's `attributes` as the log row's attributes, so this is what an
   # event rule matches (`health.entity_type`) and a stateful rule groups by
-  # (`health.entity_id`). `unmapped` is not preserved on the stored log.
+  # (`health.entity_id`). Agent transitions also promote `agent_id` and any
+  # `metadata.device_uid` here so `LogPromotion` attaches `device.uid` and the
+  # alert engine can correlate the host device. `unmapped` is not preserved on
+  # the stored log.
   defp build_attributes(event) do
     %{
       "health" => %{
@@ -73,7 +76,25 @@ defmodule ServiceRadar.Events.HealthWriter do
         "reason" => maybe_string(event.reason)
       }
     }
+    |> maybe_put_agent_id(event)
+    |> maybe_put_device_uid(event)
   end
+
+  defp maybe_put_agent_id(attrs, %{entity_type: entity_type, entity_id: entity_id})
+       when entity_type in [:agent, "agent"] and is_binary(entity_id) and entity_id != "" do
+    Map.put(attrs, "agent_id", entity_id)
+  end
+
+  defp maybe_put_agent_id(attrs, _event), do: attrs
+
+  defp maybe_put_device_uid(attrs, %{metadata: metadata}) when is_map(metadata) do
+    case Map.get(metadata, :device_uid) || Map.get(metadata, "device_uid") do
+      uid when is_binary(uid) and uid != "" -> Map.put(attrs, "device_uid", uid)
+      _ -> attrs
+    end
+  end
+
+  defp maybe_put_device_uid(attrs, _event), do: attrs
 
   defp severity_for_state(state) when state in [:offline, :disconnected, :failing, :unhealthy],
     do: OCSF.severity_high()

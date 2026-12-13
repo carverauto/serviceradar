@@ -148,7 +148,7 @@ defmodule ServiceRadar.Edge.WireValidate do
   def take_field(2, bin) do
     case take_varint(bin) do
       {len, rest} when byte_size(rest) >= len ->
-        <<value::binary-size(len), rest2::binary>> = rest
+        <<value::binary-size(^len), rest2::binary>> = rest
         {value, rest2}
 
       _ ->

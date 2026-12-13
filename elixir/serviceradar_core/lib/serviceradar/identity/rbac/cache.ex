@@ -12,8 +12,6 @@ defmodule ServiceRadar.Identity.RBAC.Cache do
   """
   use GenServer
 
-  require Logger
-
   @table :rbac_permissions_cache
   @cleanup_interval to_timeout(minute: 1)
   @default_ttl_seconds 300

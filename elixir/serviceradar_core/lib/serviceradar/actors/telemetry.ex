@@ -34,8 +34,6 @@ defmodule ServiceRadar.Actors.Telemetry do
 
   alias ServiceRadar.Actors.DeviceRegistry
 
-  require Logger
-
   @prefix [:serviceradar, :actors, :device]
 
   @doc """

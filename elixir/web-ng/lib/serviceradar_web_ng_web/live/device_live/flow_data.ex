@@ -467,7 +467,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.FlowData do
   end
 
   defp to_safe_number(n) when is_number(n), do: n
-  defp to_safe_number(nil), do: 0
 
   defp to_safe_number(s) when is_binary(s) do
     case Float.parse(s) do

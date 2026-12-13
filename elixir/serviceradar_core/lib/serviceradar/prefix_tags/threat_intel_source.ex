@@ -26,8 +26,6 @@ defmodule ServiceRadar.PrefixTags.ThreatIntelSource do
   alias ServiceRadar.PrefixTags.Store
   alias ServiceRadar.Repo
 
-  require Logger
-
   @source "ti"
   @max_tags_per_prefix 8
 

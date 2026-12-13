@@ -9,8 +9,6 @@ defmodule ServiceRadar.Identity.GroupPolicy do
   alias ServiceRadar.Identity.UserGroupMembership
   alias ServiceRadar.Repo
 
-  require Ash.Query
-
   @permissions ["settings.rbac.manage", "identity.user_groups.manage"]
   @boundary_context %{privilege_boundary_owned: true}
 

@@ -314,15 +314,6 @@ defmodule ServiceRadar.Inventory.ProxmoxSourceScopeResolver do
     end
   end
 
-  defp validate_assignment(
-         _assignment,
-         _assignment_id,
-         _agent_id,
-         _partition_id,
-         _expected_plugin_id
-       ),
-       do: {:error, :plugin_assignment_not_found}
-
   defp assignment_policy_mismatch?(assignment) do
     policy_id = field(assignment, :policy_id)
 

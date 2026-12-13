@@ -24,7 +24,6 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
   alias ServiceRadar.Security.RateLimiter
   alias ServiceRadar.SweepJobs.AgentAssignment
 
-  require Ash.Query
   require Logger
 
   @default_ttl_seconds 60
@@ -1520,16 +1519,30 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
   defp normalize_source("automation"), do: :automation
   defp normalize_source(_), do: :on_demand
 
-  def push_config_for_type(config_type, scope \\ :all_online) do
+  def push_config_for_type(config_type, scope \\ :all_online)
+
+  def push_config_for_type(config_type, {:partition, partition, agents}) do
+    partition
+    |> list_online_agents_for_assignment(capability_for_config_type(config_type))
+    |> Enum.filter(&(agents == :all_online or &1.agent_id in agents))
+    |> push_config_to_sessions(&push_config(partition, &1))
+  end
+
+  def push_config_for_type(config_type, scope) do
     capability = capability_for_config_type(config_type)
     agents = ServiceRadar.AgentConfig.DependencyResolvers.invalidation_agents(config_type, scope)
 
     list_online_sessions()
     |> Enum.filter(fn session -> capability == nil or capability in session.capabilities end)
     |> Enum.filter(fn session -> agents == :all_online or session.agent_id in agents end)
+    |> push_config_to_sessions(&push_config/1)
+  end
+
+  defp push_config_to_sessions(sessions, push) do
+    sessions
     |> Enum.reject(&foreign_test_session?/1)
     |> Enum.each(fn %{agent_id: agent_id} ->
-      case push_config(agent_id) do
+      case push.(agent_id) do
         :ok ->
           :ok
 
@@ -2931,8 +2944,6 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
     |> Map.get(:partition_id, Map.get(command, "partition_id"))
     |> normalize_optional_string()
   end
-
-  defp command_partition(_command), do: nil
 
   defp mark_failed(command, reason, ash_opts) do
     if control_repo_available?() do

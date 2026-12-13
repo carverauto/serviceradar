@@ -228,7 +228,6 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessTargetIntentController do
   defp format_reason(:unsupported_remote_access_protocol), do: "requested remote-access protocol is not supported"
   defp format_reason(:unsupported_remote_access_adapter), do: "requested remote-access adapter is not supported"
   defp format_reason(:unsupported_remote_access_target), do: "requested remote-access target is not supported"
-  defp format_reason(reason), do: Atom.to_string(reason)
 
   defp require_feature_enabled(:remote_access_app_disabled) do
     if FeatureFlags.remote_access_app_enabled?(), do: :ok, else: {:error, :remote_access_app_disabled}

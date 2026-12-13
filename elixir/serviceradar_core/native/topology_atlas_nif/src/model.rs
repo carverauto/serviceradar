@@ -4,13 +4,15 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use dgraph_topology::{CanonicalEdge, EgressTopologyResult, TopologyView};
+use dgraph_topology::{CanonicalEdge, EgressClaim, EgressTopologyResult, TopologyView};
 use rustler::NifMap;
 use serviceradar_topology_atlas::{
     reconcile, reconcile_layer, Cell, Device, Position, Relation, TopologyClass, World, ALGORITHM,
     WORLD_EXTENT,
 };
 use sha2::{Digest, Sha256};
+
+use crate::bindings::{is_mac, Binding, Bindings, Side};
 
 pub const PAGE_LIMIT: usize = 500;
 pub type Result<T> = std::result::Result<T, String>;
@@ -106,11 +108,7 @@ impl RelationRow {
     pub(crate) fn topology_class(&self) -> TopologyClass {
         match (self.kind.as_str(), self.evidence_class.as_deref()) {
             (_, Some("external" | "external-egress")) => TopologyClass::External,
-            (
-                "EGRESSES_TO" | "BORDER_HANDOFF" | "TRACEROUTE_HOP" | "AS_REL_PROVIDER"
-                | "AS_REL_PEER" | "IXP_MEMBER" | "ANYCAST_SERVES" | "EXTERNAL_EGRESS",
-                _,
-            ) => TopologyClass::External,
+            ("EGRESSES_TO" | "BORDER_HANDOFF" | "EXTERNAL_EGRESS", _) => TopologyClass::External,
             // Dgraph retains raw evidence names. An inferred segment may be
             // stored as ATTACHED_TO; that does not establish a physical link.
             (_, Some("inferred" | "inferred-segment")) => TopologyClass::Inferred,
@@ -123,6 +121,20 @@ impl RelationRow {
             (_, Some("hosted" | "hosted-virtual")) => TopologyClass::Hosted,
             _ => TopologyClass::Unknown,
         }
+    }
+
+    pub(crate) fn is_cable(&self) -> bool {
+        physical_binding(self)
+    }
+
+    pub(crate) fn is_wireguard_peer(&self) -> bool {
+        self.kind == "CANONICAL_TOPOLOGY"
+            && self.evidence_class.as_deref() == Some("direct-logical")
+            && self.role.as_deref() == Some("wireguard")
+    }
+
+    pub(crate) fn is_external_egress(&self) -> bool {
+        self.kind == "EGRESSES_TO" && self.evidence_class.as_deref() == Some("external-egress")
     }
 
     pub fn geometry(&self) -> Relation {
@@ -141,7 +153,9 @@ impl RelationRow {
             source_id: edge.source().to_owned(),
             target_id: edge.target().to_owned(),
             evidence_class: nonempty(edge.evidence_class()),
-            role: None,
+            role: (edge.evidence_class() == "direct-logical"
+                && edge.protocol().eq_ignore_ascii_case("wireguard-derived"))
+            .then(|| "wireguard".into()),
             source_if_index: positive(edge.local_if_index_ab()),
             source_if_name: nonempty(edge.local_if_name_ab()),
             target_if_index: positive(edge.local_if_index_ba()),
@@ -256,6 +270,7 @@ pub struct Builder {
     positions: BTreeMap<String, PositionRow>,
     relations: BTreeMap<String, RelationRow>,
     inventory: HashMap<String, InventoryRow>,
+    bindings: Bindings,
 }
 
 impl Builder {
@@ -269,6 +284,7 @@ impl Builder {
             positions: BTreeMap::new(),
             relations: BTreeMap::new(),
             inventory: HashMap::new(),
+            bindings: Bindings::default(),
         })
     }
 
@@ -300,6 +316,10 @@ impl Builder {
         Ok(())
     }
 
+    pub fn add_bindings(&mut self, rows: Vec<Binding>) -> Result<()> {
+        self.bindings.add(rows)
+    }
+
     pub fn add_inventory(&mut self, rows: Vec<InventoryRow>) -> Result<()> {
         chunk(&rows)?;
         let mut ids = HashSet::new();
@@ -322,7 +342,7 @@ impl Builder {
             .into_values()
             .filter(|row| row.active)
             .partition(|row| row.topology_class() != TopologyClass::External);
-        let mut relations = normalize(internal_rows);
+        let mut relations = normalize(internal_rows, &HashSet::new());
         relations.append(&mut external_rows);
         relations.sort_by(|left, right| left.relation_id.cmp(&right.relation_id));
         build_world(
@@ -340,6 +360,7 @@ impl Builder {
             positions: old_positions,
             relations: old_relations,
             mut inventory,
+            bindings,
         } = self;
         let mut devices = graph.devices;
         for device in devices.values_mut() {
@@ -350,10 +371,76 @@ impl Builder {
         }
         drop(inventory);
         let raw_links = graph.raw_links;
-        let internal_relations = normalize(graph.relations.into_values());
-        let pipeline_stats = publication_stats(raw_links, &internal_relations);
+        let mut internal_relations = graph.relations.into_values().collect::<Vec<_>>();
+        let (mut conflicts, mut alternates) =
+            bindings.apply_internal(&mut internal_relations, &graph.learned_ports);
+        drop(graph.learned_ports);
         let external_devices = graph.external_devices;
-        let external_relations: Vec<RelationRow> = graph.external_relations.into_values().collect();
+        let mut external_relations: Vec<RelationRow> =
+            graph.external_relations.into_values().collect();
+        let (egress, hidden, unplaced) =
+            egress_ports(&graph.egress_claims, &external_relations, &bindings);
+        for row in &mut external_relations {
+            if !graph.invalid_egress.contains(&row.relation_id) {
+                bindings.apply(row);
+            }
+            // Links beyond the read limit could share any of the router ports.
+            let contested = row
+                .source_if_index
+                .is_some_and(|index| bindings.contests(&row.source_id, index));
+            row.telemetry_eligible &=
+                !graph.egress_truncated && !contested && egress.count(claimed_port(row, true)) <= 1;
+        }
+        let mut drawn = PortClaims::default();
+        for row in &external_relations {
+            drawn.add(claimed_port(row, true), None);
+        }
+        for row in &mut internal_relations {
+            let shared = claim_sides(row).iter().any(|&source| {
+                let (port, named) = port_keys(row, source, &bindings);
+                let (device, index, label) = port;
+                let name = index.and_then(|index| bindings.port_name(device, index));
+                let port = (device, index, label.filter(|_| label != name));
+                // The published degree shows a drawn link only by this key.
+                let counted =
+                    endpoint(row, source).0.is_none() || drawn.count(claimed_port(row, source)) > 0;
+                hidden.shares(port, named)
+                    || (!counted && egress.shares(port, named))
+                    || name.is_some_and(|name| unplaced.contains(&(device, name)))
+            });
+            if shared {
+                row.telemetry_eligible = false;
+                conflicts.insert(row.relation_id.clone());
+            }
+        }
+        drop((egress, hidden, unplaced, drawn));
+        let mut internal = PortClaims::default();
+        for row in &internal_relations {
+            for &source in claim_sides(row) {
+                let (port, named) = port_keys(row, source, &bindings);
+                internal.add(port, named);
+                if let Some(named) = named {
+                    alternates
+                        .entry(port.0.to_owned())
+                        .or_default()
+                        .insert(named);
+                }
+            }
+        }
+        for row in &mut external_relations {
+            let (port, named) = port_keys(row, true, &bindings);
+            let learned = row.source_if_index.is_some_and(|index| {
+                alternates
+                    .get(&row.source_id)
+                    .is_some_and(|ports| ports.contains(&index))
+            });
+            row.telemetry_eligible &= !learned && !internal.shares(port, named);
+        }
+        drop(internal);
+        let mut internal_relations = normalize(internal_relations, &conflicts);
+        withhold_unproven_ports(&mut internal_relations, &alternates, &bindings);
+        let pipeline_stats = publication_stats(raw_links, &internal_relations);
+        drop(bindings);
         let digest = source_digest(
             &devices,
             &internal_relations,
@@ -554,37 +641,246 @@ fn build_world<'a>(
     }))
 }
 
-fn interface_degrees(relations: &[RelationRow]) -> Vec<[u32; 2]> {
-    let mut bindings = HashMap::<(&str, i32), HashSet<&str>>::new();
-    for row in relations.iter().filter(|row| physical_binding(row)) {
-        if let Some(index) = row.source_if_index {
-            bindings
-                .entry((row.source_id.as_str(), index))
-                .or_default()
-                .insert(row.relation_id.as_str());
-        }
-        if let Some(index) = row.target_if_index {
-            let binding = (row.target_id.as_str(), index);
-            let source = row
-                .source_if_index
-                .map(|index| (row.source_id.as_str(), index));
-            if source != Some(binding) {
-                bindings
-                    .entry(binding)
-                    .or_default()
-                    .insert(row.relation_id.as_str());
+type PortKey<'a> = (&'a str, Option<i32>, Option<&'a str>);
+
+// Distinct claims on a port identified by index, name or both. Counting the
+// overlap separately keeps each lookup constant on a heavily shared port.
+#[derive(Default)]
+struct PortClaims<'a> {
+    by_index: HashMap<(&'a str, i32), u32>,
+    by_name: HashMap<(&'a str, &'a str), u32>,
+    by_both: HashMap<(&'a str, i32, &'a str), u32>,
+}
+
+impl<'a> PortClaims<'a> {
+    // `named` is the inventory port of the name when it differs from the index.
+    fn add(&mut self, (device, index, name): PortKey<'a>, named: Option<i32>) {
+        for index in index.into_iter().chain(named) {
+            *self.by_index.entry((device, index)).or_default() += 1;
+            if let Some(name) = name {
+                *self.by_both.entry((device, index, name)).or_default() += 1;
             }
+        }
+        if let Some(name) = name {
+            *self.by_name.entry((device, name)).or_default() += 1;
+        }
+    }
+
+    fn shares(&self, port: PortKey<'_>, named: Option<i32>) -> bool {
+        self.count(port) > 0 || self.count((port.0, named, None)) > 0
+    }
+
+    fn count(&self, (device, index, name): PortKey<'_>) -> u32 {
+        let indexed = index.and_then(|index| self.by_index.get(&(device, index)));
+        let named = name.and_then(|name| self.by_name.get(&(device, name)));
+        let both = index
+            .zip(name)
+            .and_then(|(index, name)| self.by_both.get(&(device, index, name)));
+        let [indexed, named, both] = [indexed, named, both].map(|n| n.copied().unwrap_or(0));
+        indexed + named - both
+    }
+}
+
+// Dedicated tunnel and WAN names are verified against inventory, so a peer
+// naming one claims that port even when its own index is missing or wrong.
+fn claimed_port(row: &RelationRow, source: bool) -> PortKey<'_> {
+    let device = if source {
+        &row.source_id
+    } else {
+        &row.target_id
+    };
+    let (index, name) = endpoint(row, source);
+    let named = row.is_wireguard_peer() || row.is_external_egress();
+    (device, index, name.filter(|_| named))
+}
+
+// Claims on every egress port, then those of targets Atlas never draws, then the
+// names that inventory cannot place on one port. A drawn target already counts
+// toward the published degree of its port.
+fn egress_ports<'a>(
+    claims: &'a BTreeSet<EgressClaim>,
+    drawn: &[RelationRow],
+    bindings: &Bindings,
+) -> (PortClaims<'a>, PortClaims<'a>, HashSet<(&'a str, &'a str)>) {
+    let drawn: HashSet<_> = drawn
+        .iter()
+        .map(|row| {
+            (
+                row.source_id.as_str(),
+                row.target_id.as_str(),
+                endpoint(row, true),
+            )
+        })
+        .collect();
+    let (mut all, mut hidden) = (PortClaims::default(), PortClaims::default());
+    let mut unplaced = HashSet::new();
+    for claim in claims {
+        let device = claim.src_id.as_str();
+        let name = claim
+            .if_name
+            .as_deref()
+            .filter(|name| !name.trim().is_empty());
+        let index = claim
+            .if_index
+            .and_then(|v| i32::try_from(v).ok())
+            .and_then(positive);
+        let named = name.and_then(|name| {
+            bindings
+                .named_port(device, name)
+                .or_else(|| bindings.tunnel_port(device, name))
+        });
+        let placed = index.and_then(|index| bindings.port_name(device, index));
+        if let Some(name) = name.filter(|_| named.is_none() && placed != name) {
+            unplaced.insert((device, name));
+        }
+        let (port, named) = resolve_keys((device, index, name), named);
+        all.add(port, named);
+        if !drawn.contains(&(device, claim.dst_id.as_str(), (index, name))) {
+            hidden.add(port, named);
+        }
+    }
+    (all, hidden, unplaced)
+}
+
+// Inventory supplies a missing index. A name that belongs to another port
+// keeps that port as a second claim.
+fn resolve_keys(
+    (device, index, name): PortKey<'_>,
+    named: Option<i32>,
+) -> (PortKey<'_>, Option<i32>) {
+    let index = index.or(named);
+    ((device, index, name), named.filter(|_| named != index))
+}
+
+fn port_keys<'a>(
+    row: &'a RelationRow,
+    source: bool,
+    bindings: &Bindings,
+) -> (PortKey<'a>, Option<i32>) {
+    let (index, name) = endpoint(row, source);
+    let device = claimed_port(row, source).0;
+    let named = name.and_then(|name| {
+        if row.is_wireguard_peer() {
+            bindings.tunnel_port(device, name)
+        } else {
+            bindings.named_port(device, name)
+        }
+    });
+    resolve_keys((device, index, name), named)
+}
+
+// The ends of a current relation that identify a port it would be measured on.
+fn claim_sides(row: &RelationRow) -> &'static [bool] {
+    if row.stale || !row.active {
+        return &[];
+    }
+    match (row.kind.as_str(), row.evidence_class.as_deref()) {
+        _ if row.is_cable() || row.is_wireguard_peer() => &[true, false],
+        ("ATTACHED_TO", Some("direct-physical")) | ("HOSTED_ON", Some("hosted-virtual")) => {
+            &[false]
+        }
+        _ => &[],
+    }
+}
+
+fn link_key<'a>(
+    row: &'a RelationRow,
+    source: bool,
+    bindings: &Bindings,
+) -> (&'a str, PortKey<'a>, PortKey<'a>) {
+    let end = |source| {
+        let (device, index, name) = port_keys(row, source, bindings).0;
+        (device, index, name.filter(|_| index.is_none()))
+    };
+    (&row.kind, end(source), end(!source))
+}
+
+// The published degree counts only indexed claims. Withhold a port that another
+// link identifies without an index, or whose index has several owners. Alternates
+// are ports claimed beyond the indices: by a label that contradicts its index, or
+// by learned evidence that could not bind its cable.
+fn withhold_unproven_ports(
+    rows: &mut [RelationRow],
+    alternates: &HashMap<String, HashSet<i32>>,
+    bindings: &Bindings,
+) {
+    let mut indexed = HashSet::new();
+    for row in rows.iter() {
+        for &source in claim_sides(row) {
+            if endpoint(row, source).0.is_some() {
+                indexed.insert(link_key(row, source, bindings));
+            }
+        }
+    }
+    let mut unindexed = PortClaims::default();
+    // Tunnels already count each other by name in the published degree.
+    let mut tunnels = HashSet::new();
+    for row in rows.iter() {
+        for &source in claim_sides(row) {
+            if row.is_wireguard_peer() {
+                if endpoint(row, source).0.is_none() {
+                    let ((device, index, _), _) = port_keys(row, source, bindings);
+                    tunnels.extend(index.map(|index| (device, index)));
+                }
+                continue;
+            }
+            // A second report of an indexed link is not another claim.
+            if endpoint(row, source).0.is_none()
+                && !indexed.contains(&link_key(row, source, bindings))
+            {
+                let ((device, index, name), named) = port_keys(row, source, bindings);
+                // Ports can share a chassis address, so it names none of them.
+                let name = name.filter(|name| !is_mac(name));
+                unindexed.add((device, index, name), named);
+            }
+        }
+    }
+    let unproven: Vec<_> = rows
+        .iter()
+        .map(|row| {
+            claim_sides(row).iter().any(|&source| {
+                let (port, named) = port_keys(row, source, bindings);
+                let (device, _, _) = port;
+                endpoint(row, source).0.is_some_and(|index| {
+                    bindings.contests(device, index)
+                        || alternates
+                            .get(device)
+                            .is_some_and(|ports| ports.contains(&index))
+                        || (!row.is_wireguard_peer() && tunnels.contains(&(device, index)))
+                        || unindexed.shares(port, named)
+                        || unindexed.count((device, None, bindings.port_name(device, index))) > 0
+                })
+            })
+        })
+        .collect();
+    for (row, unproven) in rows.iter_mut().zip(unproven) {
+        row.telemetry_eligible &= !unproven;
+    }
+}
+
+fn interface_degrees(relations: &[RelationRow]) -> Vec<[u32; 2]> {
+    let mut claims = PortClaims::default();
+    for row in relations {
+        let sides: &[bool] = match row.dedicated_endpoint() {
+            Some(Side::Both) => &[true, false],
+            Some(Side::Source) => &[true],
+            Some(Side::Target) => &[false],
+            // A second peer still shares the local counter when its own
+            // inventory is incomplete and it cannot itself be measured.
+            None if row.is_cable() || row.is_wireguard_peer() => &[true, false],
+            None if row.is_external_egress() => &[true],
+            None => claim_sides(row),
+        };
+        for &source in sides {
+            claims.add(claimed_port(row, source), None);
         }
     }
     relations
         .iter()
         .map(|row| {
-            let ids = [row.source_id.as_str(), row.target_id.as_str()];
-            let interfaces = [row.source_if_index, row.target_if_index];
-            std::array::from_fn(|side| {
-                interfaces[side]
-                    .and_then(|index| bindings.get(&(ids[side], index)).map(HashSet::len))
-                    .unwrap_or(0) as u32
+            [true, false].map(|source| match claimed_port(row, source) {
+                (_, None, _) => 0,
+                port => claims.count(port),
             })
         })
         .collect()
@@ -602,8 +898,14 @@ pub struct SourceGraph {
     pub relations: BTreeMap<String, RelationRow>,
     pub external_devices: BTreeMap<String, Device>,
     pub external_relations: BTreeMap<String, RelationRow>,
+    /// External relations whose evidence supplied an index no port can have.
+    pub invalid_egress: HashSet<String>,
+    pub egress_truncated: bool,
+    /// Every current egress of a device, including targets Atlas never draws.
+    pub egress_claims: BTreeSet<EgressClaim>,
     /// Admitted view edges before duplicate evidence is collapsed.
     pub raw_links: u64,
+    pub learned_ports: HashSet<String>,
 }
 
 impl SourceGraph {
@@ -616,11 +918,19 @@ impl SourceGraph {
         view: TopologyView,
         egress: Option<EgressTopologyResult>,
     ) -> Result<Self> {
-        let (nodes, edges) = view.into_parts();
+        let (nodes, edges, mut egress_claims) = view.into_parts();
         let raw_links = edges.len() as u64;
         let mut devices = admit_devices(nodes)?;
         let mut relations = BTreeMap::new();
+        let mut learned_ports = HashSet::new();
         for edge in edges {
+            if !edge.stale()
+                && matches!(edge.kind(), "ATTACHED_TO" | "INFERRED_TO")
+                && edge.edge().evidence_class() == "inferred-segment"
+                && edge.edge().protocol().eq_ignore_ascii_case("snmp-l2")
+            {
+                learned_ports.insert(edge.edge().link_key().to_owned());
+            }
             let stale = edge.stale();
             let seen = edge.last_seen().map(str::to_owned);
             let kind = edge.kind().to_owned();
@@ -633,16 +943,24 @@ impl SourceGraph {
             }
             insert_relation(&mut devices, &mut relations, row)?;
         }
-        let (external_devices, external_relations) = match egress {
-            Some(result) => admit_external_egress(&devices, result),
-            None => (BTreeMap::new(), BTreeMap::new()),
+        let egress_truncated = egress.as_ref().is_some_and(|result| result.truncated);
+        let (external_devices, external_relations, invalid_egress) = match egress {
+            Some(mut result) => {
+                egress_claims.append(&mut result.claims);
+                admit_external_egress(&devices, result)
+            }
+            None => Default::default(),
         };
         Ok(Self {
             devices,
             relations,
             external_devices,
             external_relations,
+            invalid_egress,
+            egress_truncated,
+            egress_claims,
             raw_links,
+            learned_ports,
         })
     }
 }
@@ -650,10 +968,17 @@ impl SourceGraph {
 fn admit_external_egress(
     internal_devices: &BTreeMap<String, Device>,
     egress: EgressTopologyResult,
-) -> (BTreeMap<String, Device>, BTreeMap<String, RelationRow>) {
+) -> (
+    BTreeMap<String, Device>,
+    BTreeMap<String, RelationRow>,
+    HashSet<String>,
+) {
     let mut candidate_nodes = BTreeMap::new();
     for node in egress.external_nodes {
-        if node.id.trim().is_empty() || internal_devices.contains_key(&node.id) {
+        if node.kind != "ASN"
+            || node.id.trim().is_empty()
+            || internal_devices.contains_key(&node.id)
+        {
             continue;
         }
         let label = bounded_label(
@@ -663,43 +988,36 @@ fn admit_external_egress(
                 .or_else(|| node.ip.as_deref().filter(|v| !v.trim().is_empty()))
                 .unwrap_or(&node.id),
         );
-        let importance = match node.kind.as_str() {
-            "ASN" | "IXP" | "SaasTarget" => 1,
-            _ => 2,
-        };
         candidate_nodes
             .entry(node.id.clone())
             .or_insert_with(|| Device {
                 id: node.id,
                 label,
-                importance,
+                importance: 1,
             });
     }
     let mut external_relations = BTreeMap::new();
+    let mut invalid_egress = HashSet::new();
     let mut referenced_external = HashSet::new();
     for edge in egress.edges {
-        if edge.src_id.trim().is_empty()
+        if edge.kind != "EGRESSES_TO"
+            || edge.src_id.trim().is_empty()
             || edge.dst_id.trim().is_empty()
             || edge.src_id == edge.dst_id
         {
             continue;
         }
-        let src_internal = internal_devices.contains_key(&edge.src_id);
-        let dst_internal = internal_devices.contains_key(&edge.dst_id);
-        let src_external = candidate_nodes.contains_key(&edge.src_id);
-        let dst_external = candidate_nodes.contains_key(&edge.dst_id);
-        if !((src_internal || src_external) && (dst_internal || dst_external)) {
+        if !internal_devices.contains_key(&edge.src_id)
+            || !candidate_nodes.contains_key(&edge.dst_id)
+        {
             continue;
         }
-        if !src_external && !dst_external {
-            continue;
-        }
-        let kind = if edge.kind.trim().is_empty() {
-            "EXTERNAL_EGRESS".to_owned()
-        } else {
-            edge.kind
+        let kind = edge.kind;
+        let source_if_name = edge.if_name.as_deref().and_then(nonempty);
+        let relation_id = match source_if_name.as_deref() {
+            Some(if_name) => format!("ext:{kind}:{}[{if_name}]->{}", edge.src_id, edge.dst_id),
+            None => format!("ext:{kind}:{}->{}", edge.src_id, edge.dst_id),
         };
-        let relation_id = format!("ext:{kind}:{}->{}", edge.src_id, edge.dst_id);
         let row = RelationRow {
             relation_id: relation_id.clone(),
             source_id: edge.src_id.clone(),
@@ -710,7 +1028,7 @@ fn admit_external_egress(
                 .if_index
                 .and_then(|v| i32::try_from(v).ok())
                 .and_then(positive),
-            source_if_name: edge.if_name.as_deref().and_then(nonempty),
+            source_if_name,
             target_if_index: None,
             target_if_name: None,
             telemetry_eligible: false,
@@ -720,17 +1038,15 @@ fn admit_external_egress(
             last_seen: edge.last_seen.as_deref().and_then(nonempty),
         };
         if row.validate().is_ok() {
-            if src_external {
-                referenced_external.insert(edge.src_id);
+            if edge.if_index.is_some() && row.source_if_index.is_none() {
+                invalid_egress.insert(relation_id.clone());
             }
-            if dst_external {
-                referenced_external.insert(edge.dst_id);
-            }
+            referenced_external.insert(edge.dst_id);
             external_relations.entry(relation_id).or_insert(row);
         }
     }
     candidate_nodes.retain(|id, _| referenced_external.contains(id));
-    (candidate_nodes, external_relations)
+    (candidate_nodes, external_relations, invalid_egress)
 }
 
 fn admit_devices(nodes: Vec<dgraph_topology::CanonicalDevice>) -> Result<BTreeMap<String, Device>> {
@@ -787,7 +1103,11 @@ fn physical_class(row: &RelationRow) -> bool {
     )
 }
 
-fn normalize(rows: impl IntoIterator<Item = RelationRow>) -> Vec<RelationRow> {
+// A conflicting report of a cable also withholds the reports it coalesces with.
+fn normalize(
+    rows: impl IntoIterator<Item = RelationRow>,
+    conflicts: &HashSet<String>,
+) -> Vec<RelationRow> {
     let rows: Vec<RelationRow> = rows.into_iter().collect();
     if rows.len() < 2 {
         return rows;
@@ -839,16 +1159,18 @@ fn normalize(rows: impl IntoIterator<Item = RelationRow>) -> Vec<RelationRow> {
                 row.relation_id.clone(),
             )
         });
-        let mut links: Vec<RelationRow> = Vec::new();
+        let mut links: Vec<(RelationRow, bool)> = Vec::new();
         for row in &resolved {
             let matches: Vec<_> = links
                 .iter()
                 .enumerate()
-                .filter(|(_, link)| compatible_link(link, row))
+                .filter(|(_, (link, _))| compatible_link(link, row))
                 .map(|(i, _)| i)
                 .collect();
+            let conflict = conflicts.contains(&row.relation_id);
             if let [index] = matches.as_slice() {
-                let keeper = &mut links[*index];
+                let (keeper, conflicted) = &mut links[*index];
+                *conflicted |= conflict;
                 if prefer(row, keeper) {
                     let old = std::mem::replace(keeper, row.clone());
                     merge_ports(keeper, &old);
@@ -856,10 +1178,13 @@ fn normalize(rows: impl IntoIterator<Item = RelationRow>) -> Vec<RelationRow> {
                     merge_ports(keeper, row);
                 }
             } else {
-                links.push(row.clone());
+                links.push((row.clone(), conflict));
             }
         }
-        kept.extend(links);
+        kept.extend(links.into_iter().map(|(mut row, conflicted)| {
+            row.telemetry_eligible &= !conflicted;
+            row
+        }));
     }
     kept.sort_by(|left, right| left.relation_id.cmp(&right.relation_id));
     kept
@@ -893,8 +1218,39 @@ fn validate_parent_tree(
     Ok(())
 }
 
+// Filter before union-find so historical associations cannot join AP components
+// through an endpoint, including clients associated on multiple radios.
+fn association_candidates(rows: &[RelationRow]) -> Vec<&RelationRow> {
+    let mut candidates = Vec::with_capacity(rows.len());
+    let mut clients = HashMap::new();
+    for row in rows {
+        if row.kind != "ATTACHED_TO"
+            || row.evidence_class.as_deref() != Some("endpoint-attachment")
+            || row.source_if_name.as_deref() != Some("wireless")
+        {
+            candidates.push(row);
+            continue;
+        }
+        if row.stale {
+            continue;
+        }
+        let key = &row.target_id;
+        let seen = row
+            .last_seen
+            .as_deref()
+            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok());
+        let priority = (seen, std::cmp::Reverse(&row.relation_id));
+        let best = clients.entry(key).or_insert((priority, row));
+        if priority > best.0 {
+            *best = (priority, row);
+        }
+    }
+    candidates.extend(clients.into_values().map(|(_, row)| row));
+    candidates
+}
+
 // Select a trusted spanning forest before ELK, using stable identities to
-// break equal-trust ties. Observation refreshes must not change the tree.
+// break equal-trust ties among eligible relations.
 // Cross-links stay in WorldState; only the parent forest is reduced, so tile
 // zoom never authors new network bindings.
 fn layout_forest(rows: &[RelationRow]) -> Vec<Relation> {
@@ -906,17 +1262,31 @@ fn layout_forest(rows: &[RelationRow]) -> Vec<Relation> {
         .enumerate()
         .map(|(i, id)| (id, i))
         .collect();
-    let mut candidates: Vec<_> = rows.iter().collect();
+    // A bridge learns guest MACs through the hypervisor uplink. Prefer
+    // the host attachment over a parallel guest observation before the
+    // stable ID tie-break. Retain the observation in the detail index.
+    let guests: HashSet<_> = rows
+        .iter()
+        .filter(|row| !row.stale && row.topology_class() == TopologyClass::Hosted)
+        .map(|row| row.source_id.as_str())
+        .collect();
+    let guest_attachment = |row: &RelationRow| {
+        matches!(row.kind.as_str(), "ATTACHED_TO" | "INFERRED_TO")
+            && guests.contains(row.target_id.as_str())
+    };
+    let mut candidates = association_candidates(rows);
     candidates.sort_unstable_by(|left, right| {
         (
             u8::from(left.stale),
             trust_rank(left),
+            guest_attachment(left),
             device_pair(&left.source_id, &left.target_id),
             &left.relation_id,
         )
             .cmp(&(
                 u8::from(right.stale),
                 trust_rank(right),
+                guest_attachment(right),
                 device_pair(&right.source_id, &right.target_id),
                 &right.relation_id,
             ))
@@ -946,7 +1316,7 @@ fn trust_rank(row: &RelationRow) -> u8 {
     }
 }
 
-fn device_pair<'a>(source: &'a str, target: &'a str) -> (&'a str, &'a str) {
+pub(super) fn device_pair<'a>(source: &'a str, target: &'a str) -> (&'a str, &'a str) {
     if source <= target {
         (source, target)
     } else {

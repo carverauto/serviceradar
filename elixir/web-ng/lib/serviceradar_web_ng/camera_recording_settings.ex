@@ -2324,7 +2324,7 @@ defmodule ServiceRadarWebNG.CameraRecordingSettings do
               not same? and fetch_map_or_struct(pol, :mode) in [:continuous, "continuous"]
             end)
 
-          if other_continuous + 1 > max_cams and (phase == :preview or policies != []) do
+          if other_continuous + 1 > max_cams do
             msg = "Continuous recording cameras are limited by your plan (maximum #{max_cams})."
 
             errors
@@ -2906,8 +2906,6 @@ defmodule ServiceRadarWebNG.CameraRecordingSettings do
       end
     end
   end
-
-  defp load_holds_for_catalog(_catalog_by_key, _scope, _opts), do: %{}
 
   @doc false
   @spec decorate_block_row(map(), map(), map(), map()) :: map()

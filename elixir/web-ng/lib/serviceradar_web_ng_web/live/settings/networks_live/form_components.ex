@@ -355,7 +355,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.FormComponents do
             When a sweep flips a device to unreachable, write a
             <code class="bg-sr-subtle px-1 rounded">device.unavailable</code>
             event. Recovery writes <code class="bg-sr-subtle px-1 rounded">device.available</code>
-            and clears the matching alert.
+            and clears the matching alert. Enabling this also turns on deployment-wide Device
+            Availability Events.
           </p>
         </div>
 

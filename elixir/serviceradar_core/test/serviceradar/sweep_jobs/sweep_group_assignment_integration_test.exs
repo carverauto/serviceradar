@@ -226,6 +226,46 @@ defmodule ServiceRadar.SweepJobs.SweepGroupAssignmentIntegrationTest do
     assert assignment_versions(group.id, "update") == [still_first, second]
   end
 
+  test "enabling emit_availability_events turns on deployment transition_events without overriding later mutes",
+       %{actor: actor, suffix: suffix} do
+    set_transition_events!(false)
+
+    {:ok, group} =
+      create_group("Events Off #{suffix}", %{emit_availability_events: false}, actor)
+
+    refute transition_events_enabled?()
+
+    {:ok, enabled} = update_group(group, %{emit_availability_events: true}, actor)
+    assert enabled.emit_availability_events
+    assert transition_events_enabled?()
+
+    # An explicit deployment mute must not be undone by an unrelated sweep group edit.
+    set_transition_events!(false)
+    {:ok, edited} = update_group(enabled, %{description: "updated #{suffix}"}, actor)
+    assert edited.emit_availability_events
+    refute transition_events_enabled?()
+
+    {:ok, created_enabled} =
+      create_group("Events On #{suffix}", %{emit_availability_events: true}, actor)
+
+    assert created_enabled.emit_availability_events
+    assert transition_events_enabled?()
+  end
+
+  defp set_transition_events!(enabled?) do
+    Repo.query!(
+      "UPDATE platform.availability_settings SET transition_events = $1 WHERE singleton",
+      [enabled?]
+    )
+  end
+
+  defp transition_events_enabled? do
+    %{rows: [[enabled?]]} =
+      Repo.query!("SELECT transition_events FROM platform.availability_settings WHERE singleton")
+
+    enabled?
+  end
+
   defp assignment_versions(group_id, action) do
     %{rows: rows} =
       Repo.query!(

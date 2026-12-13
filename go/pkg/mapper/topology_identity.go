@@ -12,8 +12,8 @@ func NormalizeTopologyLinkNeighborIdentity(link *TopologyLink) *TopologyNeighbor
 	identity := &TopologyNeighborIdentity{
 		ManagementIP: normalizeNeighborField(link.NeighborMgmtAddr),
 		DeviceID:     normalizeNeighborField(link.MetadataValue("neighbor_device_id")),
-		ChassisID:    canonicalMACLabel(normalizeNeighborField(link.NeighborChassisID)),
-		PortID:       canonicalMACLabel(normalizeNeighborField(link.NeighborPortID)),
+		ChassisID:    normalizeNeighborID(link.NeighborChassisID, link.literalChassisID),
+		PortID:       normalizeNeighborID(link.NeighborPortID, link.literalPortID),
 		PortDescr:    normalizeNeighborField(link.NeighborPortDescr),
 		SystemName:   normalizeNeighborField(link.NeighborSystemName),
 	}
@@ -73,6 +73,14 @@ func firstNonEmptyMetadata(link *TopologyLink, keys ...string) string {
 	}
 
 	return ""
+}
+
+func normalizeNeighborID(value string, literal bool) string {
+	if literal {
+		return value
+	}
+
+	return canonicalMACLabel(normalizeNeighborField(value))
 }
 
 func normalizeNeighborField(value string) string {

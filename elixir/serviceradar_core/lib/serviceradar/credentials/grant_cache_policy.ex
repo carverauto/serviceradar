@@ -27,8 +27,6 @@ defmodule ServiceRadar.Credentials.GrantCachePolicy do
   alias ServiceRadar.Credentials.NetworkCredentialSecret
   alias ServiceRadar.Plugins.ProxmoxHostAuthority
 
-  require Ash.Query
-
   @max_ttl_seconds 300
   @default_grant_ttl_seconds 300
 

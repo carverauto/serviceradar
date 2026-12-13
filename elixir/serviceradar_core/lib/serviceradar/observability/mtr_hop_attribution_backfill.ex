@@ -36,8 +36,6 @@ defmodule ServiceRadar.Observability.MtrHopAttributionBackfill do
 
   alias ServiceRadar.Repo
 
-  require Logger
-
   @schema "platform"
   @min_timescale Version.parse!("2.11.0")
   @default_batch 10_000

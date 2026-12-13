@@ -377,7 +377,7 @@ end
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `EVENT_WRITER_ENABLED` | Enable EventWriter | `true` when EventWriter NATS creds resolve, else `false` |
+| `EVENT_WRITER_ENABLED` | Enable with `true`, `1`, `yes`, or `on` (case-insensitive). Set `false` to disable. | Production releases enable EventWriter when a NATS credential path is configured. |
 | `EVENT_WRITER_NATS_URL` | NATS connection URL of a separate server | unset: core's `NATS_URL` |
 | `EVENT_WRITER_NATS_TLS` | Enable TLS | unset: core's `NATS_TLS` when the URL is unset, else `false` |
 | `EVENT_WRITER_NATS_SERVER_NAME` | TLS server name (SNI) | unset: core's `NATS_SERVER_NAME` when the URL is unset, else `nats.serviceradar` |
@@ -390,6 +390,11 @@ EventWriter uses core's NATS connection unless `EVENT_WRITER_NATS_URL` is set, s
 default chart install needs none of these. When `EVENT_WRITER_NATS_URL` is set, the
 `EVENT_WRITER_NATS_*` values apply as given and nothing is inherited from core, because
 they describe a different server.
+
+Blank credential paths are treated as unset. A production release rejects
+explicit enablement without a credential path. When EventWriter loads a
+configured file, it requires a signed NATS user JWT and the matching NKEY
+seed. Unreadable or invalid files cause configuration to fail.
 
 ## Related Files
 

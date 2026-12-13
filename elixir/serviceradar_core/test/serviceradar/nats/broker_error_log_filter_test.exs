@@ -110,13 +110,13 @@ defmodule ServiceRadar.NATS.BrokerErrorLogFilterTest do
       capture_log([level: :info], fn ->
         :ok = :gen_tcp.send(expiring, "-ERR 'User Authentication Expired'\r\n")
         :ok = :gen_tcp.close(expiring)
-        assert_receive {:accepted, _}, 5_000
+        accept_connected(:synthetic_publisher_bulk)
       end)
 
     closed_log =
       capture_log(fn ->
         :ok = :gen_tcp.close(closing)
-        assert_receive {:accepted, _}, 5_000
+        accept_connected(:synthetic_publisher_interactive)
       end)
 
     assert [line] = log_lines(expired_log)
@@ -140,7 +140,7 @@ defmodule ServiceRadar.NATS.BrokerErrorLogFilterTest do
         :ok = :gen_tcp.send(expiring, "-ERR 'User Authentication Expired'\r\n")
         await_expiry(conn)
         Process.exit(conn, :kill)
-        assert_receive {:accepted, replacement}, 5_000
+        replacement = accept_connected(:synthetic_publisher_recovery)
         send(self(), {:replacement, replacement})
       end)
 
@@ -151,7 +151,7 @@ defmodule ServiceRadar.NATS.BrokerErrorLogFilterTest do
     closed_log =
       capture_log(fn ->
         :ok = :gen_tcp.close(replacement)
-        assert_receive {:accepted, _}, 5_000
+        accept_connected(:synthetic_publisher_recovery)
       end)
 
     assert closed_log =~ "GenServer :synthetic_publisher_recovery terminating"
@@ -197,7 +197,14 @@ defmodule ServiceRadar.NATS.BrokerErrorLogFilterTest do
       )
     )
 
+    accept_connected(name)
+  end
+
+  defp accept_connected(name) do
     assert_receive {:accepted, socket}, 5_000
+    # Gnat sends its request inbox subscription during init. Wait for it before
+    # the test server sends the expiry or closes the socket.
+    _ = :sys.get_state(name, 5_000)
     socket
   end
 end

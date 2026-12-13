@@ -483,10 +483,6 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
 
   defp load_northbound_interface_history(nil, _device_uid, _interface_uid, true), do: {[], nil}
 
-  defp load_northbound_interface_history(_scope, nil, _interface_uid, true), do: {[], nil}
-
-  defp load_northbound_interface_history(_scope, _device_uid, nil, true), do: {[], nil}
-
   defp load_northbound_interface_history(scope, device_uid, interface_uid, true) do
     case NorthboundHistory.list_for_interface(device_uid, interface_uid,
            scope: scope,
@@ -2458,7 +2454,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
       nil -> default
       value when is_boolean(value) -> value
       value when is_binary(value) -> String.downcase(value) in ["true", "1", "yes", "on"]
-      value -> !!value
+      _ -> true
     end
   end
 

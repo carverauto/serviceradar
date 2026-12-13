@@ -251,6 +251,31 @@ defmodule ServiceRadarWebNG.Auth.Guardian do
   end
 
   @doc """
+  Revokes a Guardian token by verifying its signature and claims and recording
+  its `jti` in `TokenRevocation`.
+
+  Options:
+  - `:token_type` - Expected token type (e.g., `"refresh"` when revoking a refresh token)
+  - `:reason` - Revocation reason atom (defaults to `:user_logout`)
+  """
+  def revoke_token(token, opts \\ []) when is_binary(token) do
+    reason = Keyword.get(opts, :reason, :user_logout)
+    verify_opts = Keyword.take(opts, [:token_type])
+
+    with {:ok, claims} <- decode_and_verify(token, %{}, verify_opts),
+         jti when is_binary(jti) and jti != "" <- Map.get(claims, "jti") do
+      TokenRevocation.revoke_token(jti,
+        reason: reason,
+        user_id: user_id_from_claims(claims),
+        ttl: token_revocation_ttl(claims)
+      )
+    else
+      {:error, _} = error -> error
+      _ -> {:error, :missing_jti}
+    end
+  end
+
+  @doc """
   Extracts scopes from token claims.
 
   Returns a list of atoms representing the token's scopes.
@@ -282,7 +307,7 @@ defmodule ServiceRadarWebNG.Auth.Guardian do
     jti = Map.get(claims, "jti")
 
     if is_binary(jti) and jti != "" do
-      ttl = refresh_token_revocation_ttl(claims)
+      ttl = token_revocation_ttl(claims)
 
       TokenRevocation.revoke_token(jti,
         reason: :refresh_rotated,
@@ -294,7 +319,7 @@ defmodule ServiceRadarWebNG.Auth.Guardian do
     end
   end
 
-  defp refresh_token_revocation_ttl(claims) do
+  defp token_revocation_ttl(claims) do
     now = System.system_time(:second)
 
     case Map.get(claims, "exp") do
@@ -302,6 +327,9 @@ defmodule ServiceRadarWebNG.Auth.Guardian do
       _ -> 1_000
     end
   end
+
+  defp user_id_from_claims(%{"sub" => "user:" <> id}), do: id
+  defp user_id_from_claims(_claims), do: nil
 
   defp refresh_token_ttl do
     {session_absolute_timeout_seconds(), :second}

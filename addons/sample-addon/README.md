@@ -5,8 +5,7 @@ exists to prove the `go-plugin` add-on contract end to end — manifest →
 signed bundle → control-plane catalog → agent-side supervision — and to serve as
 the copy-me starting point for new first-party add-ons.
 
-It is intentionally trivial: it accepts a single `message` config field and
-reports healthy. The behavior is not the point; the wiring is.
+It reports healthy and demonstrates the three [data capabilities](#data-capabilities).
 
 ## `addons/<id>/` layout convention
 
@@ -31,26 +30,8 @@ compiled binary plus these manifest files.
 
 ## Manifest (`addon.yaml`) at a glance
 
-```yaml
-id: sample                    # stable add-on id (matches AddonPackage.addon_id)
-version: 0.1.0
-kind: native
-delivery: pushed-artifact     # compiled-in | pushed-artifact | os-package
-supervision: agent-sidecar    # config-toggle | agent-sidecar | systemd-service | systemd-timer | ephemeral-helper
-language: go                  # go | rust
-capabilities: [sample]        # capability ids this add-on advertises
-requires:
-  base_agent: ">=1.2.0"
-  platforms: [linux]
-  run_as: serviceradar
-plugin:
-  protocol: grpc              # go-plugin transport
-  app_protocol_version: 1
-exec:
-  binary: serviceradar-sample-addon
-  install_path: /usr/local/lib/serviceradar/bin
-config_schema: config.schema.json
-```
+See [the sample manifest](addon.yaml) for the current version,
+capabilities, and runtime requirements.
 
 `delivery` + `supervision` are the two axes the agent dispatches on. This sample is
 `pushed-artifact` / `agent-sidecar`: a signed per-arch tarball delivered over the
@@ -81,6 +62,35 @@ this source manifest — they are populated by the signed-bundle build
    binary/args change.
 6. **Report** — per-add-on `installed/active/unhealthy` status is reported upward in
    the agent capability status and surfaced per agent.
+
+## Data capabilities
+
+The add-on's sources in `go/cmd/serviceradar-sample-addon/records.go` show the
+three data capabilities working together. Every record it relays is a JSON object
+with `"schema": "serviceradar.sample_addon_record.v1"` and a `kind`:
+
+| Capability | What the add-on does | Record `kind` |
+| --- | --- | --- |
+| `record-relay:v1` | Serves its spool over `RelayRecords`. Each call re-sends every record the agent has not acked, with its original `seq`; an ack releases every record up to it. | all of the below |
+| `media-digest-feed:v1` | Queues one summary per digest frame when space is available, counting access units, gaps, reported drops (at most that many are missing), and session boundaries. It acks the frame even when the spool is full. | `media_digests` |
+| `record-return:v1` | Answers each return with a record naming its `return_id`, and acks the return only once that record is in the spool. With the spool full it leaves the return unacked, so core keeps it and offers it again. | `return` |
+| (config) | With a positive `record_interval_seconds`, relays a record carrying `message` at that interval, so the relay can be seen working without cameras or consumers. The default of zero disables heartbeats. | `heartbeat` |
+
+To try the round trip, approve the data capabilities and assign the sample to a
+compatible agent. Follow the
+[record relay setup](../../docs/docs/data-pipeline.md#native-add-on-record-relay)
+with `addons: [sample]` and `returns: true`. Read a sample record from
+`addons.records.sample.v1`, then publish a return to
+`addons.returns.sample.v1` with its `Sr-Agent-Id` and `Sr-Addon-Instance` headers
+and a stable `Nats-Msg-Id` for that return. Look for a new record on
+`addons.records.sample.v1` with `kind: "return"` and a `return_id` matching that
+`Nats-Msg-Id`.
+
+The sample uses a bounded in-memory spool. It seeds `seq` from the clock
+to avoid reusing sequence numbers on restart when the clock is ahead of
+the last sequence used. A production add-on should persist its spool and
+next `seq` so unacknowledged records survive restarts and sequence numbers
+stay unique if the clock moves backward.
 
 ## Authoring a new add-on
 

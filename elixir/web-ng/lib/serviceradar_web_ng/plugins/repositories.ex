@@ -18,7 +18,6 @@ defmodule ServiceRadarWebNG.Plugins.Repositories do
   alias ServiceRadar.Plugins.RepositoryCredentials
   alias ServiceRadar.Plugins.RepoUrl
 
-  require Ash.Query
   require Logger
 
   @doc "Every repository, for the settings surface."

@@ -319,6 +319,8 @@ class ReleaseAssetWorkflowTest(unittest.TestCase):
             "serviceradar-agent_9.8.7_amd64.deb", "serviceradar-agent_9.8.7_arm64.deb",
             "serviceradar-agent_9.8.7_linux_amd64.tar.gz",
             "serviceradar-agent_9.8.7_linux_arm64.tar.gz",
+            "terraform-provider-serviceradar_9.8.7_linux_amd64.tar.gz",
+            "terraform-provider-serviceradar_9.8.7_linux_arm64.tar.gz",
             "serviceradar-agent-9.8.7-1.x86_64.rpm", "serviceradar-agent-9.8.7-1.aarch64.rpm",
         )
         common = [
@@ -347,6 +349,8 @@ class ReleaseAssetWorkflowTest(unittest.TestCase):
             ("failure", without("SHA256SUMS"), missing),
             ("failure", without("SHA256SUMS.sigstore.json"), missing),
             ("failure", without("serviceradar-agent_9.8.7_amd64.deb.sha256"), unchecked),
+            ("failure", without("terraform-provider-serviceradar_9.8.7_linux_amd64.tar.gz"), missing),
+            ("failure", without("terraform-provider-serviceradar_9.8.7_linux_amd64.tar.gz.sha256"), unchecked),
         ]
         for status, assets, rejection in cases:
             with self.subTest(status=status, assets=[a["name"] for a in assets]):

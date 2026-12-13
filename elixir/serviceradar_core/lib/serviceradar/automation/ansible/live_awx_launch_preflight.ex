@@ -346,9 +346,7 @@ defmodule ServiceRadar.Automation.Ansible.LiveAwxLaunchPreflight do
              {:error, :invalid_controller_security_snapshot} do
       :ok
     else
-      false -> {:error, :invalid_controller_security_snapshot}
       {:error, _reason} = error -> error
-      _ -> {:error, :invalid_controller_security_snapshot}
     end
   end
 
@@ -533,7 +531,6 @@ defmodule ServiceRadar.Automation.Ansible.LiveAwxLaunchPreflight do
 
   defp normalize_target_result(:ok), do: :ok
   defp normalize_target_result({:error, _reason}), do: {:error, :awx_preflight_target_drift}
-  defp normalize_target_result(_result), do: {:error, :awx_preflight_target_drift}
 
   defp evidence_expiry(approval_expires_at, verified_at, opts) do
     with {:ok, ttl_seconds} <- evidence_ttl_seconds(opts),
@@ -549,9 +546,7 @@ defmodule ServiceRadar.Automation.Ansible.LiveAwxLaunchPreflight do
         do: {:ok, expiry},
         else: {:error, :binding_approval_expired}
     else
-      false -> {:error, :invalid_preflight_clock}
       {:error, _reason} = error -> error
-      _ -> {:error, :invalid_preflight_clock}
     end
   end
 

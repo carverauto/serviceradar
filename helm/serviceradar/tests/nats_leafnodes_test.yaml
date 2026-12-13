@@ -383,3 +383,68 @@ tests:
         documentSelector:
           path: kind
           value: Deployment
+
+  - it: gives Web-NG the strict leaf policy even with extra environment values
+    template: templates/web.yaml
+    set:
+      webNg.extraEnv.SERVICERADAR_NATS_LEAF_REQUIRE_HYBRID_KEX: "false"
+      webNg.extraEnvValueFrom.SERVICERADAR_NATS_LEAF_REQUIRE_HYBRID_KEX.configMapKeyRef:
+        name: synthetic-config
+        key: synthetic-policy
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          count: 1
+          content:
+            name: SERVICERADAR_NATS_LEAF_REQUIRE_HYBRID_KEX
+            value: "true"
+        documentSelector:
+          path: kind
+          value: Deployment
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVICERADAR_NATS_LEAF_REQUIRE_HYBRID_KEX
+            value: "false"
+        documentSelector:
+          path: kind
+          value: Deployment
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVICERADAR_NATS_LEAF_REQUIRE_HYBRID_KEX
+            valueFrom:
+              configMapKeyRef:
+                name: synthetic-config
+                key: synthetic-policy
+        documentSelector:
+          path: kind
+          value: Deployment
+
+  - it: propagates explicit leaf compatibility to web-ng
+    template: templates/web.yaml
+    set:
+      nats.leafnodes.requireHybridKex: false
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVICERADAR_NATS_LEAF_REQUIRE_HYBRID_KEX
+            value: "false"
+        documentSelector:
+          path: kind
+          value: Deployment
+
+  - it: propagates the demo leaf rollout hold to web-ng
+    values:
+      - ../values-demo.yaml
+    asserts:
+      - template: templates/web.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVICERADAR_NATS_LEAF_REQUIRE_HYBRID_KEX
+            value: "false"

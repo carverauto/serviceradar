@@ -1776,8 +1776,6 @@ defmodule ServiceRadarWebNGWeb.Settings.AgentsLive.Releases do
     end
   end
 
-  defp selected_import_provider(_params), do: {:ok, "github"}
-
   defp maybe_reload_recent_repo_releases(socket, previous_params, params) do
     if repo_source_params_changed?(previous_params, params) do
       {recent_repo_releases, recent_repo_release_error} = load_recent_repo_releases(params)

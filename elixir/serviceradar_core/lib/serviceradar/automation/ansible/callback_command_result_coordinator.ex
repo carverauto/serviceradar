@@ -70,7 +70,6 @@ defmodule ServiceRadar.Automation.Ansible.CallbackCommandResultCoordinator do
           Keyword.put(opts, :authenticated_partition_id, authenticated_partition_id)
         )
       else
-        false -> {:error, :authenticated_agent_required}
         {:error, _reason} = error -> error
       end
     else
@@ -1093,7 +1092,6 @@ defmodule ServiceRadar.Automation.Ansible.CallbackCommandResultCoordinator do
           {:error, reason}
       end
     else
-      false -> {:error, :terminal_job_evidence_missing}
       {:error, _reason} = error -> error
     end
   end

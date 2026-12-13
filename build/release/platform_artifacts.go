@@ -96,6 +96,11 @@ func prepareReleaseArtifacts(ctx *publishContext) error {
 	if err != nil {
 		return err
 	}
+	providerAssets, err := prepareTerraformProviderArtifacts(ctx)
+	if err != nil {
+		return err
+	}
+	ctx.packages = append(ctx.packages, providerAssets...)
 	for _, platform := range []struct{ arch, runfile string }{
 		{defaultAgentRuntimeArch, defaultAgentRuntimeRunfile},
 		{linuxARM64, arm64AgentRuntimeRunfile},
@@ -297,13 +302,21 @@ func validateMacOSSigningEvidence(proof macOSPackageProvenance) error {
 }
 
 func validateLinuxRuntimeArchive(path, arch string) error {
+	return validateLinuxExecutableArchive(path, arch, defaultAgentRuntimeEntrypoint)
+}
+
+func validateLinuxTerraformProviderArchive(path, arch string) error {
+	return validateLinuxExecutableArchive(path, arch, terraformProviderEntrypoint)
+}
+
+func validateLinuxExecutableArchive(path, arch, entrypoint string) error {
 	dir, err := os.MkdirTemp("", "serviceradar-runtime-validation-*")
 	if err != nil {
 		return err
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
-	binary := filepath.Join(dir, defaultAgentRuntimeEntrypoint)
-	if err := extractAgentTestRuntime(path, binary); err != nil {
+	binary := filepath.Join(dir, entrypoint)
+	if err := extractExecutableArchive(path, binary, entrypoint); err != nil {
 		return err
 	}
 	executable, err := elf.Open(binary)
@@ -316,6 +329,31 @@ func validateLinuxRuntimeArchive(path, arch string) error {
 		return fmt.Errorf("%w: ELF architecture %s does not match Linux %s", errRuntimePlatform, executable.Machine, arch)
 	}
 	return nil
+}
+
+func prepareTerraformProviderArtifacts(ctx *publishContext) ([]uploadAsset, error) {
+	assets := make([]uploadAsset, 0, 2)
+	for _, platform := range []struct{ arch, runfile string }{
+		{defaultAgentRuntimeArch, terraformProviderLinuxAMD64Runfile},
+		{linuxARM64, terraformProviderLinuxARM64Runfile},
+	} {
+		path, err := ctx.resolver.resolve(platform.runfile)
+		if err != nil {
+			return nil, fmt.Errorf("missing Linux %s Terraform provider archive: %w", platform.arch, err)
+		}
+		if err := validateLinuxTerraformProviderArchive(path, platform.arch); err != nil {
+			return nil, fmt.Errorf("invalid Linux %s Terraform provider archive: %w", platform.arch, err)
+		}
+		assets = append(assets, uploadAsset{
+			sourcePath: path,
+			uploadName: linuxTerraformProviderUploadName(ctx.releaseVersion, platform.arch),
+		})
+	}
+	return assets, nil
+}
+
+func linuxTerraformProviderUploadName(version, arch string) string {
+	return fmt.Sprintf("%s_%s_linux_%s.tar.gz", terraformProviderEntrypoint, version, arch)
 }
 
 func linuxAgentRuntimeUploadName(version, arch string) string {

@@ -16,9 +16,8 @@ defmodule ServiceRadarAgentGateway.GRPCTraceInterceptor do
 
   @behaviour GRPC.Server.Interceptor
 
+  alias OpenTelemetry.Tracer
   alias ServiceRadar.Otel
-
-  require OpenTelemetry.Tracer, as: Tracer
 
   @impl true
   def init(opts), do: opts

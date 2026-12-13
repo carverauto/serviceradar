@@ -75,6 +75,27 @@ defmodule ServiceRadar.NATS.CertificateAuthorizationToken do
 
   def decode_request(_, _, _), do: {:error, :invalid_authorization_request}
 
+  @doc "Verify a user JWT's issuer signature and return the user NKEY it authorizes."
+  @spec verify_user_jwt(String.t()) :: {:ok, String.t()} | {:error, :invalid_user_jwt}
+  def verify_user_jwt(token) when is_binary(token) do
+    with [header, body, signature] <- String.split(token, "."),
+         {:ok, @header} <- decode_json(header),
+         {:ok,
+          %{
+            "iss" => "A" <> _ = issuer,
+            "sub" => "U" <> _ = user_nkey,
+            "nats" => %{"type" => "user"}
+          }} <- decode_json(body),
+         {:ok, issuer_key} <- public_key(issuer, 0),
+         {:ok, signature} <- Base.url_decode64(signature, padding: false),
+         true <-
+           :crypto.verify(:eddsa, :none, header <> "." <> body, signature, [issuer_key, :ed25519]) do
+      {:ok, user_nkey}
+    else
+      _ -> {:error, :invalid_user_jwt}
+    end
+  end
+
   @doc "Bound a hub session by its certificate and a jittered broker-enforced grant."
   def grant_expiry(%DateTime{} = not_after) do
     ttl = Application.get_env(:serviceradar, :nats_certificate_grant_ttl_seconds, 43_200)

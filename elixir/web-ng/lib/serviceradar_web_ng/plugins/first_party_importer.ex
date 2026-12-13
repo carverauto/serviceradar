@@ -157,10 +157,7 @@ defmodule ServiceRadarWebNG.Plugins.FirstPartyImporter do
          manifest: manifest_map,
          manifest_struct: manifest_struct,
          config_schema: config_schema,
-         display_contract:
-           optional_bundle_json(bundle, "display_contract.json") ||
-             Map.get(manifest_map, "display_contract") ||
-             %{},
+         display_contract: optional_bundle_json(bundle, "display_contract.json"),
          display_contracts: display_contracts,
          wasm: wasm,
          content_hash: content_hash,

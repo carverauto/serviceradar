@@ -18,8 +18,6 @@ defmodule ServiceRadar.Plugins.AddonStatus do
     data_layer: AshPostgres.DataLayer,
     authorizers: [Ash.Policy.Authorizer]
 
-  require Ash.Query
-
   @report_fields [
     :state,
     :active,

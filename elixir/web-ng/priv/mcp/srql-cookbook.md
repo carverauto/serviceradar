@@ -342,6 +342,7 @@ in:horizon_bgp kind:%leak% time:last_24h sort:time:desc limit:50
 in:horizon_bgp rpki_status:%invalid% time:last_24h sort:time:desc limit:50
 in:horizon_bgp prefix:198.51.100.0/24 time:last_7d sort:time:desc limit:50
 in:horizon_bgp origin_asn:64512 time:last_24h sort:time:desc limit:50
+in:horizon_bgp pathsense_band:unusual pathsense_score:>=0.75 time:last_24h sort:pathsense_score:desc limit:50
 in:horizon_bgp kind:watchlist watchlist_id:<watchlist-id> time:last_24h limit:50
 ```
 
@@ -350,8 +351,11 @@ in:horizon_bgp kind:watchlist watchlist_id:<watchlist-id> time:last_24h limit:50
   `level` (`critical`, `warning`, `info`), `prefix`, `origin_asn`,
   `rpki_status` (e.g. `valid`, `invalid`, `invalid_asn`, `invalid_length`,
   `not_found`; use `rpki_status:%invalid%` to match all RPKI-invalid variants),
-  `caida_leak_inference`, `watchlist_id`, `client_label`.
-- Sort fields: `time`, `kind`, `level`, `origin_asn`.
+  `caida_leak_inference`, `watchlist_id`, `client_label`,
+  `pathsense_score` (numeric, e.g. `>=0.75`; list syntax is rejected),
+  `pathsense_band` (e.g. `unusual`, `typical`, `reference`, `uncalibrated`,
+  `unscored`), `pathsense_model_date`.
+- Sort fields: `time`, `kind`, `level`, `origin_asn`, `pathsense_score`.
 - Returned rows also include `as_path` and `raw_data`.
 
 ### Stuck & Zombie Routes (`in:horizon_zombies`)
@@ -472,11 +476,17 @@ for queries, permissions, safe fields, freshness, and drift semantics.
 ## Unified Inside-to-Outside Graph Reasoning
 
 Use the `topology_blast_radius` MCP tool (requires `observability.events.view`)
-for single-query bounded multi-hop traversal across internal devices, interfaces,
-and prefixes stitched with Horizon external Internet entities (`Vantage`,
-`TransitRouter`, `IXP`, `Facility`, `ASN`, `Prefix`, `AnycastPop`, `SaasTarget`):
+for bounded topology reasoning, split between Dgraph and Horizon:
 
-- `mode: "blast_radius"`, `seed: "asn:64512"` (or `"198.51.100.0/24"`, `"sr:edge-01"`)
-- `mode: "shared_fate_spofs"`, `min_targets: 2`, `limit: 20`
-- `mode: "customer_cone"`, `seed: "64512"`, `max_hops: 4`
-- `mode: "multi_hop_trace"`, `seed: "sr:edge-01"`, `target: "saas:api.example"`, `max_hops: 6`
+- Dgraph (`blast_radius`, `multi_hop_trace`): bounded multi-hop traversal across
+  internal devices, interfaces, and projected egress prefixes and upstream ASNs:
+  - `mode: "blast_radius"`, `seed: "asn:64512"` (or `"198.51.100.0/24"`, `"sr:edge-01"`)
+  - `mode: "multi_hop_trace"`, `seed: "sr:edge-01"`, `target: "asn:64512"`, `max_hops: 6`
+- Horizon via `HorizonProxy` (`shared_fate_spofs`, `customer_cone`): scoped to
+  the deployment's server-assembled egress scope, mapping returned ASNs back to
+  internal devices. Returns `horizon_not_configured` when Horizon is
+  unconfigured or `horizon_endpoint_unavailable` when the egress endpoints are
+  unavailable; `customer_cone` requires `seed` to belong to the deployment's
+  egress ASNs (otherwise `seed_outside_egress_scope`):
+  - `mode: "shared_fate_spofs"`, `min_targets: 2`, `limit: 20`
+  - `mode: "customer_cone"`, `seed: "64512"`, `max_hops: 4`

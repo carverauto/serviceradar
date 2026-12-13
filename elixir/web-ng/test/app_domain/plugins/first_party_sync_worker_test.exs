@@ -259,8 +259,8 @@ defmodule ServiceRadarWebNG.Plugins.FirstPartySyncWorkerTest do
     end
   end
 
-  describe "NativeAddonSyncWorker.release_already_synced?/5 and release_version_stale?/2" do
-    test "returns true when the target release was cleanly synced and all expected verified packages and auto-approvals remain" do
+  describe "NativeAddonSyncWorker.release_already_synced?/4 and release_version_stale?/2" do
+    test "returns true when the target release was cleanly synced and all expected verified packages remain" do
       status = %{
         status: "success",
         repo_url: "https://github.com/example/serviceradar",
@@ -298,7 +298,6 @@ defmodule ServiceRadarWebNG.Plugins.FirstPartySyncWorkerTest do
                status,
                "https://github.com/example/serviceradar",
                "v9.9.9",
-               ["anomaly-addon"],
                packages
              )
 
@@ -307,7 +306,7 @@ defmodule ServiceRadarWebNG.Plugins.FirstPartySyncWorkerTest do
       assert NativeAddonSyncWorker.release_version_stale?(nil, "v9.9.9")
     end
 
-    test "returns false when a package is missing, unverified, or not auto-approved per policy" do
+    test "returns false when a package the last sync imported is missing" do
       status = %{
         status: "success",
         repo_url: "https://github.com/example/serviceradar",
@@ -341,21 +340,11 @@ defmodule ServiceRadarWebNG.Plugins.FirstPartySyncWorkerTest do
         }
       ]
 
-      # anomaly-addon is configured for auto-approval but is still :staged
-      refute NativeAddonSyncWorker.release_already_synced?(
-               status,
-               "https://github.com/example/serviceradar",
-               "v9.9.9",
-               ["anomaly-addon"],
-               packages
-             )
-
       # Missing one of the two expected packages
       refute NativeAddonSyncWorker.release_already_synced?(
                status,
                "https://github.com/example/serviceradar",
                "v9.9.9",
-               [],
                Enum.take(packages, 1)
              )
 
@@ -367,7 +356,6 @@ defmodule ServiceRadarWebNG.Plugins.FirstPartySyncWorkerTest do
                status,
                "https://github.com/example/serviceradar",
                "v9.9.9",
-               [],
                [hd(packages), leftover]
              )
     end

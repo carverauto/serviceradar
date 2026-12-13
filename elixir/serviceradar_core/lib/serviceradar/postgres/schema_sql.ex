@@ -71,7 +71,8 @@ defmodule ServiceRadar.Postgres.SchemaSql do
         do_split(rest, [char | current], statements)
 
       tag ->
-        <<^tag::binary-size(byte_size(tag)), rest::binary>> = sql
+        tag_size = byte_size(tag)
+        <<^tag::binary-size(^tag_size), rest::binary>> = sql
         {quoted, rest} = take_dollar_quoted(rest, tag, [tag])
         do_split(rest, [quoted | current], statements)
     end
@@ -138,7 +139,8 @@ defmodule ServiceRadar.Postgres.SchemaSql do
 
   defp take_dollar_quoted(sql, tag, acc) do
     if String.starts_with?(sql, tag) do
-      <<^tag::binary-size(byte_size(tag)), rest::binary>> = sql
+      tag_size = byte_size(tag)
+      <<^tag::binary-size(^tag_size), rest::binary>> = sql
       {IO.iodata_to_binary(Enum.reverse([tag | acc])), rest}
     else
       case sql do

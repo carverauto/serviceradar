@@ -31,11 +31,6 @@ defmodule ServiceRadar.Observability.ServiceStateRegistry.HistoryRepair do
           {:error, reason} ->
             Logger.warning("Plugin service state cleanup failed: #{inspect(reason)}")
             {:error, reason}
-
-          other ->
-            error = {:unexpected_plugin_state_cleanup_result, other}
-            Logger.warning("Plugin service state cleanup failed: #{inspect(error)}")
-            {:error, error}
         end
 
       {:error, reason} ->
@@ -125,7 +120,6 @@ defmodule ServiceRadar.Observability.ServiceStateRegistry.HistoryRepair do
       end
     else
       {:error, reason} -> Repo.rollback(reason)
-      other -> Repo.rollback({:unexpected_plugin_history_repair_step, other})
     end
   end
 

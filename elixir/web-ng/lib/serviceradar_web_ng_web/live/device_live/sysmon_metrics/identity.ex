@@ -6,7 +6,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SysmonMetrics.Identity do
 
   alias ServiceRadar.Inventory.MergeAudit
 
-  require Ash.Query
   require Logger
 
   # Cap the merge-chain walk so a pathological chain can't fan out unbounded.

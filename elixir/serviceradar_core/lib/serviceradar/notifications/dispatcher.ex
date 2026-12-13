@@ -2902,6 +2902,12 @@ defmodule ServiceRadar.Notifications.Dispatcher do
   # a later rung of the same ladder is a different rung. What it does catch is a
   # policy REPEAT re-dispatching the same rung, which is exactly what
   # `renotify_seconds` and `throttle_seconds` govern (design D6).
+  #
+  # Resolution close-outs are never cadence-throttled against the incident
+  # pages they close, so skip the lookup entirely.
+  defp last_dispatch_at(%{lifecycle_reason: reason}, _actor, _opts)
+       when reason in [:resolve, "resolve"], do: {:ok, nil}
+
   defp last_dispatch_at(delivery, actor, opts) do
     loader = Keyword.get(opts, :load_last_dispatch_at, &read_last_dispatch_at/2)
 
@@ -2927,7 +2933,8 @@ defmodule ServiceRadar.Notifications.Dispatcher do
       NotificationDelivery
       |> Ash.Query.filter(
         dedupe_key == ^key and channel_id == ^channel_id and state == :sent and
-          is_test == false and id != ^delivery.id
+          is_test == false and id != ^delivery.id and
+          (is_nil(lifecycle_reason) or lifecycle_reason != :resolve)
       )
       |> Ash.Query.filter(step_number == ^delivery.step_number)
       |> Ash.Query.sort(finished_at: :desc)
@@ -2986,6 +2993,7 @@ defmodule ServiceRadar.Notifications.Dispatcher do
             policy: %{id: delivery.policy_id},
             rule: rule,
             last_dispatch_at: last_dispatch_at,
+            lifecycle_reason: field(delivery, :lifecycle_reason),
             dedupe_key: delivery.dedupe_key,
             alert_snapshot: delivery.alert_snapshot || %{}
           },

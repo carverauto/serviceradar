@@ -52,6 +52,10 @@ func (f *fakeBatchResults) Close() error {
 	return f.closeErr
 }
 
+func (f *fakeBatchResults) Tx() pgx.Tx {
+	return nil
+}
+
 func TestSendBatchExecAll_EmptyBatchDoesNotSend(t *testing.T) {
 	ctx := context.Background()
 	batch := &pgx.Batch{}

@@ -14,6 +14,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"os/user"
 	"path/filepath"
 	"reflect"
@@ -26,10 +27,18 @@ import (
 )
 
 const (
-	managedCertificateMaxRequest = 256 * 1024
-	managedServiceNATSLeaf       = "nats-leaf"
-	managedRoleLocalServer       = "local_server"
+	managedCertificateMaxRequest       = 256 * 1024
+	managedServiceNATSLeaf             = "nats-leaf"
+	managedRoleLocalServer             = "local_server"
+	managedCertificateUpdaterWaitDelay = 3 * time.Second
 )
+
+func configureManagedCertificateUpdaterCancel(cmd *exec.Cmd) {
+	cmd.Cancel = func() error {
+		return cmd.Process.Signal(unix.SIGTERM)
+	}
+	cmd.WaitDelay = managedCertificateUpdaterWaitDelay
+}
 
 type managedCertificateAdapter struct {
 	unit, operation, owner string
@@ -73,7 +82,7 @@ func RunManagedCertificateUpdater(ctx context.Context, action string, input io.R
 		return fmt.Errorf("%w: managed certificate installation requires the privileged agent updater", errManagedCertificates)
 	}
 	if action == "policy" {
-		return runManagedCertificatePolicyUpdater(input, output)
+		return runManagedCertificatePolicyUpdater(ctx, input, output)
 	}
 	if action == "local-nats-authorize" {
 		return runManagedLocalNATSAuthorization(ctx, input, output)

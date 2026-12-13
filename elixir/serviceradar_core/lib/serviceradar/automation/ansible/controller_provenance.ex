@@ -73,7 +73,6 @@ defmodule ServiceRadar.Automation.Ansible.ControllerProvenance do
       verified_job_payload(payload, job_id)
     else
       {:error, _reason} = error -> error
-      _ -> {:error, :controller_job_provenance_unavailable}
     end
   end
 
@@ -122,7 +121,6 @@ defmodule ServiceRadar.Automation.Ansible.ControllerProvenance do
       verified_credential_payload(payload, credential_id, expected)
     else
       {:error, _reason} = error -> error
-      _ -> {:error, :controller_credential_provenance_unavailable}
     end
   end
 
@@ -561,9 +559,6 @@ defmodule ServiceRadar.Automation.Ansible.ControllerProvenance do
     end
   end
 
-  defp exact_persisted_command(_command, _command_id, _verb, _args, _boundary),
-    do: {:error, :controller_provenance_command_mismatch}
-
   defp exact_command_context(context, verb, boundary) do
     with :ok <- exact_keys(context, @command_context_keys),
          true <- context["controller_id"] == boundary.controller_id,
@@ -782,9 +777,6 @@ defmodule ServiceRadar.Automation.Ansible.ControllerProvenance do
     end
   end
 
-  defp sanitize_credentials(_values, _expected),
-    do: {:error, :controller_credential_lookup_result_mismatch}
-
   defp normalize_credential_request(request) do
     request = stringify(request)
     name = request["credential_name"] || request["name"]
@@ -969,8 +961,6 @@ defmodule ServiceRadar.Automation.Ansible.ControllerProvenance do
       _ -> {:error, :invalid_controller_job_labels}
     end
   end
-
-  defp label_summary(_raw), do: {:error, :invalid_controller_job_labels}
 
   defp launched_by(raw) when is_map(raw) do
     raw = stringify(raw)

@@ -1,5 +1,8 @@
-# Multi-stage build to include ServiceRadar CLI
-FROM golang:1.25-alpine AS builder
+# Multi-stage build for ServiceRadar Compose config updater (srctl compose-update-config)
+#
+# Base images are pinned by the digest of their multi-arch index. A daily job reports when
+# Docker Hub's tag moves; bump the digest then (`crane digest docker.io/library/<image>:<tag>`).
+FROM golang:1.27.5-trixie@sha256:523e75d7317f946a01ec5c2be132f9b54a7440a23c82cc1c05410652921e8001 AS builder
 
 WORKDIR /src
 COPY go.mod go.sum ./
@@ -8,18 +11,22 @@ RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 GOOS=linux go build -o srctl ./go/cmd/cli
 
-# Runtime stage
-FROM alpine:3.24
+RUN mkdir -p /runtime-dirs/etc/serviceradar/certs \
+        /runtime-dirs/etc/serviceradar/config \
+        /runtime-dirs/usr/local/bin && \
+    cp /src/srctl /runtime-dirs/usr/local/bin/srctl && \
+    ln -s /usr/local/bin/srctl /runtime-dirs/usr/local/bin/serviceradar-cli
 
-# Install runtime dependencies
-RUN apk add --no-cache jq openssl
+# Runtime stage: the same shell-free distroless static-debian13 base as the Bazel image
+# (MODULE.bazel distroless_static_debian13).
+FROM registry.carverauto.dev/mirror/distroless/static-debian13@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
 
-# Copy the CLI binary (plus deprecated serviceradar-cli symlink)
-COPY --from=builder /src/srctl /usr/local/bin/srctl
-RUN chmod +x /usr/local/bin/srctl \
-    && ln -s srctl /usr/local/bin/serviceradar-cli
+COPY --from=builder --chown=10001:10001 /runtime-dirs/etc/serviceradar /etc/serviceradar
+COPY --from=builder /runtime-dirs/usr/local/bin/ /usr/local/bin/
 
-COPY docker/compose/update-config.sh /update-config.sh
-RUN chmod +x /update-config.sh
+USER 10001:10001
 
-CMD ["/update-config.sh"]
+WORKDIR /
+
+ENTRYPOINT ["/usr/local/bin/srctl"]
+CMD ["compose-update-config"]

@@ -686,8 +686,6 @@ defmodule ServiceRadar.Plugins.PolicyAssignmentReconciler do
       {:ok, assignment}
     end
 
-    defp disable_manual_duplicate(result, _spec, _actor), do: result
-
     defp manual_duplicates(spec, actor) do
       with {:ok, plugin_id} <- plugin_id_for_package(spec.plugin_package_id, actor) do
         PluginAssignment

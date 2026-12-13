@@ -953,7 +953,6 @@ defmodule ServiceRadar.Automation.CallbackGrants.AshStore do
       :ok
     else
       :error -> {:error, :invalid_cleanup_command_id}
-      false -> {:error, :cleanup_correlation_mismatch}
       {:error, _reason} = error -> error
     end
   end

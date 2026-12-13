@@ -230,8 +230,6 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.FieldSurveyPanel do
     "#{(value * 1.0) |> Float.round(0) |> trunc()}%"
   end
 
-  defp format_marker_percent(_value), do: "0%"
-
   defp format_ap_channel(%{channel: channel, frequency_mhz: frequency}) when is_number(channel) and is_number(frequency),
     do: "#{channel} / #{frequency} MHz"
 

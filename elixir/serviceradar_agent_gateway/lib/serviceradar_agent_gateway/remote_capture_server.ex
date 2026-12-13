@@ -22,8 +22,6 @@ defmodule ServiceRadarAgentGateway.RemoteCaptureServer do
   alias ServiceRadarAgentGateway.MediaIdentity
   alias ServiceRadarAgentGateway.RemoteCaptureForwarder
 
-  require Logger
-
   @agent_gateway_component_types [:agent]
   @default_credit_bytes 1_048_576
   @max_uint32 4_294_967_295

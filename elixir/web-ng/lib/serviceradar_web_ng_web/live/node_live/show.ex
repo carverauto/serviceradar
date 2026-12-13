@@ -11,8 +11,6 @@ defmodule ServiceRadarWebNGWeb.NodeLive.Show do
 
   alias ServiceRadarWebNGWeb.Settings.Shell
 
-  require Logger
-
   @impl true
   def mount(_params, _session, socket) do
     {:ok,
@@ -504,8 +502,6 @@ defmodule ServiceRadarWebNGWeb.NodeLive.Show do
       true -> "#{seconds}s"
     end
   end
-
-  defp format_bytes(nil), do: "—"
 
   defp format_bytes(bytes) when is_integer(bytes) do
     cond do

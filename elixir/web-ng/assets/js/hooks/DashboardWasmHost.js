@@ -17,6 +17,8 @@ const DASHBOARD_WASM_INTERFACE = "dashboard-wasm-v1"
 const DASHBOARD_BROWSER_MODULE_INTERFACE = "dashboard-browser-module-v1"
 const DASHBOARD_BUILT_IN_INTERFACE = "dashboard-built-in-v1"
 const MAX_MERCATOR_LAT = 85.05112878
+const SESSION_KEEPALIVE_INTERVAL_MS = 15 * 60 * 1000
+const SESSION_KEEPALIVE_PATH = "/auth/session/keepalive"
 
 let mapDependenciesPromise = null
 
@@ -325,6 +327,9 @@ const DashboardWasmHost = {
     this._bootGen = 0
     this._frameUpdateCallbacks = []
     this._hostPayloadSignature = null
+    this._keepaliveTimer = null
+    this._keepaliveInFlight = null
+    this._lastKeepaliveAt = Date.now()
     this._onResize = () => this.resizeMap()
     this._onThemeChange = () => this.applyThemeStyle()
     this._onVisibilityChange = () => {
@@ -332,6 +337,7 @@ const DashboardWasmHost = {
         this._cameraApi?.pageHidden()
       } else {
         this._cameraApi?.pageVisible()
+        this.maybeTriggerSessionKeepalive()
       }
     }
     window.addEventListener("resize", this._onResize)
@@ -347,6 +353,7 @@ const DashboardWasmHost = {
       attributeFilter: ["data-theme", "class", "style"],
     })
 
+    this.startSessionKeepalive()
     this.boot()
   },
 
@@ -517,6 +524,7 @@ const DashboardWasmHost = {
   destroyed() {
     this._destroyed = true
     this._bootGen = (this._bootGen || 0) + 1
+    this.stopSessionKeepalive()
     try {
       this._bootAbortController?.abort()
     } catch (_error) {}
@@ -538,6 +546,72 @@ const DashboardWasmHost = {
     this._eventsApi?.clear()
     this._eventsApi = null
     this._actionsApi = null
+  },
+
+  startSessionKeepalive() {
+    this.stopSessionKeepalive()
+    if (typeof setInterval !== "function") return
+
+    this._keepaliveTimer = setInterval(() => {
+      this.sendSessionKeepalive()
+    }, SESSION_KEEPALIVE_INTERVAL_MS)
+    this._keepaliveTimer?.unref?.()
+  },
+
+  stopSessionKeepalive() {
+    if (this._keepaliveTimer) {
+      clearInterval(this._keepaliveTimer)
+      this._keepaliveTimer = null
+    }
+    this._keepaliveInFlight = null
+  },
+
+  maybeTriggerSessionKeepalive() {
+    if (this._destroyed) return
+    if (Date.now() - (this._lastKeepaliveAt || 0) >= SESSION_KEEPALIVE_INTERVAL_MS) {
+      this.sendSessionKeepalive()
+    }
+  },
+
+  sendSessionKeepalive() {
+    if (this._destroyed) return Promise.resolve(false)
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") return Promise.resolve(false)
+    if (typeof globalThis.fetch !== "function") return Promise.resolve(false)
+    if (this._keepaliveInFlight) return this._keepaliveInFlight
+
+    const csrfToken = document?.querySelector?.("meta[name='csrf-token']")?.getAttribute?.("content") || ""
+
+    const request = Promise.resolve()
+      .then(() =>
+        globalThis.fetch(SESSION_KEEPALIVE_PATH, {
+          method: "POST",
+          credentials: "same-origin",
+          headers: {
+            "x-csrf-token": csrfToken,
+            accept: "application/json",
+          },
+        }),
+      )
+      .then((response) => {
+        if (this._destroyed) return false
+        if (response?.ok) {
+          this._lastKeepaliveAt = Date.now()
+          return true
+        }
+        if (response?.status === 401) {
+          this.stopSessionKeepalive()
+        }
+        return false
+      })
+      .catch(() => false)
+      .finally(() => {
+        if (this._keepaliveInFlight === request) {
+          this._keepaliveInFlight = null
+        }
+      })
+
+    this._keepaliveInFlight = request
+    return request
   },
 
   closeCameraSessions() {
@@ -793,6 +867,119 @@ const DashboardWasmHost = {
     return this._eventsApi.publicApi()
   },
 
+  proxyApiFor(host, capabilityAllowed) {
+    const slug = String(host?.instance?.route_slug || host?.instance?.slug || host?.route_slug || "").trim()
+    const allowed = () => capabilityAllowed("api.proxy") && slug.length > 0
+
+    const requireAllowed = () => {
+      if (!capabilityAllowed("api.proxy")) {
+        const error = new Error("dashboard capability is not approved: api.proxy")
+        error.code = "capability_denied"
+        throw error
+      }
+      if (!slug) {
+        const error = new Error("dashboard instance route_slug is unavailable for api.proxy")
+        error.code = "not_configured"
+        throw error
+      }
+    }
+
+    const buildUrl = (path, query) => {
+      requireAllowed()
+      const cleanPath = String(path || "").trim().replace(/^\/+/, "")
+      if (!cleanPath) throw new Error("dashboard api.proxy path is required")
+      const base = `/api/dashboards/${encodeURIComponent(slug)}/proxy/${cleanPath}`
+      if (!query) return base
+      if (typeof query === "string") {
+        const trimmed = query.replace(/^\?/, "")
+        return trimmed ? `${base}?${trimmed}` : base
+      }
+      const params = query instanceof URLSearchParams ? query : new URLSearchParams()
+      if (!(query instanceof URLSearchParams) && typeof query === "object") {
+        for (const [key, value] of Object.entries(query)) {
+          if (value === undefined || value === null) continue
+          if (Array.isArray(value)) {
+            for (const item of value) params.append(key, String(item))
+          } else {
+            params.set(key, String(value))
+          }
+        }
+      }
+      const qs = params.toString()
+      return qs ? `${base}?${qs}` : base
+    }
+
+    const proxyFetch = (path, init = {}) => {
+      const {query, body, headers: rawHeaders, ...rest} = init || {}
+      const url = buildUrl(path, query)
+      const method = String(rest.method || "GET").toUpperCase()
+      const headers = new globalThis.Headers(rawHeaders || {})
+
+      let normalizedBody = body
+      if (
+        body &&
+        typeof body === "object" &&
+        !(typeof globalThis.FormData === "function" && body instanceof globalThis.FormData) &&
+        !(body instanceof URLSearchParams) &&
+        !(typeof globalThis.Blob === "function" && body instanceof globalThis.Blob) &&
+        !(body instanceof ArrayBuffer) &&
+        !ArrayBuffer.isView(body)
+      ) {
+        normalizedBody = JSON.stringify(body)
+        if (!headers.has("content-type")) headers.set("content-type", "application/json")
+      }
+
+      if (
+        method !== "GET" &&
+        method !== "HEAD" &&
+        !headers.has("x-csrf-token") &&
+        typeof document !== "undefined" &&
+        typeof document?.querySelector === "function"
+      ) {
+        const csrfToken = document.querySelector('meta[name="csrf-token"]')?.getAttribute("content")
+        if (csrfToken) headers.set("x-csrf-token", csrfToken)
+      }
+
+      return globalThis.fetch(url, {
+        credentials: "same-origin",
+        ...rest,
+        method,
+        headers,
+        ...(normalizedBody !== undefined ? {body: normalizedBody} : {}),
+      })
+    }
+
+    const proxyJson = async (path, init = {}) => {
+      const headers = new globalThis.Headers(init?.headers || {})
+      if (!headers.has("accept")) headers.set("accept", "application/json")
+      const response = await proxyFetch(path, {...init, headers})
+      if (response.status === 204) return null
+      const text = await response.text()
+      let parsed = null
+      if (text) {
+        try {
+          parsed = JSON.parse(text)
+        } catch {
+          parsed = text
+        }
+      }
+      if (!response.ok) {
+        const error = new Error(`dashboard proxy request failed with status ${response.status}`)
+        error.status = response.status
+        error.body = parsed
+        throw error
+      }
+      return parsed
+    }
+
+    return {
+      allowed,
+      url: buildUrl,
+      fetch: proxyFetch,
+      json: proxyJson,
+    }
+  },
+
   browserModuleApi(host, options = {}) {
     const capabilities = new Set(Array.isArray(host?.package?.capabilities) ? host.package.capabilities : [])
     const capabilityAllowed = (capability) => capabilities.has(String(capability || ""))
@@ -937,6 +1124,7 @@ const DashboardWasmHost = {
       camera: this.cameraApiFor(host, capabilityAllowed),
       actions: this.actionsApiFor(host, capabilityAllowed),
       events: this.eventsApiFor(host, capabilityAllowed),
+      proxy: this.proxyApiFor(host, capabilityAllowed),
       refreshFrames: createFrameRefresh({capabilityAllowed, getChannel: () => this._frameChannel}),
       onFrameUpdate: (callback) => {
         if (typeof callback !== "function") return () => {}

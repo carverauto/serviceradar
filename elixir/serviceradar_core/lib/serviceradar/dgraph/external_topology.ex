@@ -76,47 +76,6 @@ defmodule ServiceRadar.Dgraph.ExternalTopology do
     end
   end
 
-  @spec shared_fate_spofs(keyword()) :: {:ok, [map()]} | {:error, term()}
-  def shared_fate_spofs(opts \\ []) when is_list(opts) do
-    min_targets = opts |> Keyword.get(:min_targets, 2) |> clamp_positive(2, @max_limit)
-    limit = clamp_limit(Keyword.get(opts, :limit, @default_limit))
-
-    with {:ok, url} <- Dgraph.url(),
-         {:ok, json} <-
-           call(
-             :query_shared_fate_spofs,
-             :bulk,
-             false,
-             &Native.query_shared_fate_spofs(url, min_targets, limit, &1)
-           ) do
-      decode_json(json)
-    end
-  end
-
-  @spec customer_cone_impact(String.t() | pos_integer(), keyword()) ::
-          {:ok, map()} | {:error, term()}
-  def customer_cone_impact(asn_id, opts \\ []) when is_list(opts) do
-    asn_str = asn_id |> to_string() |> String.trim()
-
-    if asn_str == "" do
-      {:error, "asn_id must not be empty"}
-    else
-      max_hops = clamp_hops(Keyword.get(opts, :max_hops, @default_max_hops))
-      limit = clamp_limit(Keyword.get(opts, :limit, @default_limit))
-
-      with {:ok, url} <- Dgraph.url(),
-           {:ok, json} <-
-             call(
-               :query_customer_cone,
-               :item,
-               false,
-               &Native.query_customer_cone(url, asn_str, max_hops, limit, &1)
-             ) do
-        decode_json(json)
-      end
-    end
-  end
-
   @spec multi_hop_trace(String.t(), String.t() | nil, keyword()) ::
           {:ok, map()} | {:error, term()}
   def multi_hop_trace(src_id, dst_id \\ nil, opts \\ [])
@@ -190,6 +149,40 @@ defmodule ServiceRadar.Dgraph.ExternalTopology do
     end
   end
 
+  @spec scan_external_prune_page(String.t(), non_neg_integer(), pos_integer()) ::
+          {:ok, map()} | {:error, term()}
+  def scan_external_prune_page(phase, after_uid \\ 0, page_size \\ 100)
+      when is_binary(phase) and is_integer(after_uid) and after_uid >= 0 and is_integer(page_size) and
+             page_size > 0 do
+    with {:ok, url} <- Dgraph.url(),
+         {:ok, json} <-
+           call(
+             :scan_external_prune_page,
+             :bulk,
+             false,
+             &Native.scan_external_prune_page(url, phase, after_uid, min(page_size, 500), &1)
+           ) do
+      decode_json(json)
+    end
+  end
+
+  @spec delete_external_prune_items(String.t(), [String.t()]) ::
+          {:ok, non_neg_integer()} | {:error, term()}
+  def delete_external_prune_items(phase, uids) when is_binary(phase) and is_list(uids) do
+    if uids == [] do
+      {:ok, 0}
+    else
+      with {:ok, url} <- Dgraph.url() do
+        call(
+          :delete_external_prune_items,
+          :bulk,
+          false,
+          &Native.delete_external_prune_items(url, phase, uids, &1)
+        )
+      end
+    end
+  end
+
   defp call(operation, class, retry?, submit) do
     Call.run(operation, submit, [cancel: &Native.cancel/1] ++ Dgraph.call_options(class, retry?))
   end
@@ -256,6 +249,7 @@ defmodule ServiceRadar.Dgraph.ExternalTopology do
       if_name: get_str(edge, :if_name),
       if_index: get_int(edge, :if_index),
       egress_source: get_str(edge, :egress_source),
+      egress_primary: get_bool(edge, :egress_primary),
       ingestor: ingestor,
       last_seen: get_str(edge, :last_seen) || to_string(fallback_seen),
       ttl_secs: if(ingestor == "egress_stitch_v1", do: ttl_secs, else: ttl_secs || default_ttl),

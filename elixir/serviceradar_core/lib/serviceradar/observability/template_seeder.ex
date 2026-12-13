@@ -14,7 +14,6 @@ defmodule ServiceRadar.Observability.TemplateSeeder do
   alias ServiceRadar.Observability.StatefulAlertRuleTemplate
   alias ServiceRadar.Observability.ZenRuleTemplate
 
-  require Ash.Query
   require Logger
 
   def seed_all do

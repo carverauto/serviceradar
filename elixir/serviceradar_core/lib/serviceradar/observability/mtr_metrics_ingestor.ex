@@ -147,12 +147,9 @@ defmodule ServiceRadar.Observability.MtrMetricsIngestor do
   defp normalize_results(%{"result" => result}) when is_map(result), do: [result]
   defp normalize_results(results) when is_list(results), do: results
   defp normalize_results(result) when is_map(result), do: [result]
-  defp normalize_results(_), do: []
 
   defp enrich_results_asn(results) when is_list(results),
     do: Enum.map(results, &enrich_result_asn/1)
-
-  defp enrich_results_asn(results), do: results
 
   defp enrich_result_asn(result) when is_map(result) do
     trace_key = trace_key(result)
@@ -252,9 +249,6 @@ defmodule ServiceRadar.Observability.MtrMetricsIngestor do
           :ok
 
         {:error, reason} ->
-          {:error, reason}
-
-        {:error, reason, _stacktrace} ->
           {:error, reason}
       end
     end
@@ -545,10 +539,6 @@ defmodule ServiceRadar.Observability.MtrMetricsIngestor do
 
     Map.merge(row, MtrTcpHandshake.hop_fields(hop, counters?))
   end
-
-  # Defensive catch-all for a non-map hop. build_hop_rows/5 already filters with
-  # Enum.filter(&is_map/1), so this branch is never reached in practice.
-  defp build_hop_row(_hop, _trace_id, _trace_time, _target_ip, _device_id, _counters?), do: nil
 
   defp map_get_any(map, keys, default) when is_map(map) and is_list(keys) do
     Enum.find_value(keys, default, fn key ->

@@ -703,8 +703,6 @@ defmodule ServiceRadarWebNG.FieldSurveyReview do
 
   defp inferred_cell_size_m([cell | _]), do: max((cell.radius_m || @default_raster_cell_size_m * 0.72) / 0.72, 0.01)
 
-  defp inferred_cell_size_m([]), do: @default_raster_cell_size_m
-
   defp scope_user_id(%{user: %{id: id}}) when not is_nil(id), do: to_string(id)
   defp scope_user_id(_scope), do: "system"
 
@@ -1203,38 +1201,33 @@ defmodule ServiceRadarWebNG.FieldSurveyReview do
   defp build_interference_raster([], _floorplan_segments), do: []
 
   defp build_interference_raster(interference_points, floorplan_segments) do
-    case raster_bounds(interference_points, floorplan_segments) do
-      %{min_x: min_x, max_x: max_x, min_z: min_z, max_z: max_z} ->
-        hull = floorplan_hull(floorplan_segments)
-        span = max(max_x - min_x, max_z - min_z)
-        cell_size = raster_cell_size(span)
-        length_scale = max(span / 4.0, 1.1)
-        max_distance = max(span * 0.38, 1.8)
+    %{min_x: min_x, max_x: max_x, min_z: min_z, max_z: max_z} = raster_bounds(interference_points, floorplan_segments)
+    hull = floorplan_hull(floorplan_segments)
+    span = max(max_x - min_x, max_z - min_z)
+    cell_size = raster_cell_size(span)
+    length_scale = max(span / 4.0, 1.1)
+    max_distance = max(span * 0.38, 1.8)
 
-        min_x
-        |> grid_values(max_x, cell_size)
-        |> Enum.flat_map(fn x ->
-          min_z
-          |> grid_values(max_z, cell_size)
-          |> Enum.map(fn z -> {x, z} end)
-        end)
-        |> Enum.filter(fn {x, z} -> hull == [] or point_in_polygon?({x, z}, hull) end)
-        |> Enum.map(fn {x, z} ->
-          interpolate_interference_cell(
-            x,
-            z,
-            interference_points,
-            length_scale,
-            max_distance,
-            cell_size
-          )
-        end)
-        |> Enum.reject(&is_nil/1)
-        |> Enum.take(@max_raster_cells)
-
-      _ ->
-        []
-    end
+    min_x
+    |> grid_values(max_x, cell_size)
+    |> Enum.flat_map(fn x ->
+      min_z
+      |> grid_values(max_z, cell_size)
+      |> Enum.map(fn z -> {x, z} end)
+    end)
+    |> Enum.filter(fn {x, z} -> hull == [] or point_in_polygon?({x, z}, hull) end)
+    |> Enum.map(fn {x, z} ->
+      interpolate_interference_cell(
+        x,
+        z,
+        interference_points,
+        length_scale,
+        max_distance,
+        cell_size
+      )
+    end)
+    |> Enum.reject(&is_nil/1)
+    |> Enum.take(@max_raster_cells)
   end
 
   defp interpolate_interference_cell(x, z, observations, length_scale, max_distance, cell_size) do
@@ -1878,8 +1871,6 @@ defmodule ServiceRadarWebNG.FieldSurveyReview do
       end)
     end
   end
-
-  defp point_in_polygon?(_point, _polygon), do: true
 
   defp valid_polygon_point?({x, z}), do: number?(x) and number?(z)
   defp valid_polygon_point?(_point), do: false

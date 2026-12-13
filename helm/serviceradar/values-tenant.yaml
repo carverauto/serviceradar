@@ -13,6 +13,8 @@ global:
     allowInsecureStorage: false
 
 image:
+  # Internal deployments pull from Harbor; the public default is ghcr.io.
+  registry: registry.carverauto.dev/serviceradar
   registryPullSecret: registry-carverauto-dev-cred
 
 certs:

@@ -1,16 +1,29 @@
 defmodule ServiceRadarWebNG.Topology.WorldOverlayReader do
-  @moduledoc "Two-stage tile telemetry reads that release native worlds before waiting for telemetry SQL."
+  @moduledoc "Two-stage topology telemetry reads that release native worlds before waiting for telemetry SQL."
 
   alias ServiceRadar.Observability.SRQLRunner
   alias ServiceRadar.TopologyAtlas
   alias ServiceRadarWebNG.Topology.TileControl
   alias ServiceRadarWebNG.Topology.TileKey
   alias ServiceRadarWebNG.Topology.WorldCache
+  alias ServiceRadarWebNG.Topology.WorldDetails
   alias ServiceRadarWebNG.Topology.WorldFlow
   alias ServiceRadarWebNG.Topology.WorldHealth
   alias ServiceRadarWebNG.Topology.WorldOverlayFrame
 
+  @max_prepared_bytes 8_388_608
+
   @doc "Returns only plain bounded data; the caller must end this task before starting read_rates/2."
+  def prepare(%{level_id: _} = request, expected, revision, _continuation, cache, _health_owner) do
+    with {:ok, level, relations} <- WorldDetails.traffic_page(request, cache),
+         true <- TileControl.fence(level) == expected and WorldDetails.traffic_revision(level) == revision do
+      prepare_scene(level, relations, revision)
+    else
+      false -> {:error, :stale_revision}
+      error -> error
+    end
+  end
+
   def prepare(key, expected, revision, continuation, cache, health_owner) do
     with {:ok, tile} <- WorldCache.fetch(key, :background, cache),
          true <- tile.revision == revision,
@@ -33,9 +46,7 @@ defmodule ServiceRadarWebNG.Topology.WorldOverlayReader do
         health: health |> Map.put(:source, source_progress(progress)) |> Map.put(:sampled_at, DateTime.utc_now())
       }
 
-      if :erlang.external_size(prepared) <= 8_388_608,
-        do: {:ok, prepared},
-        else: {:error, :overlay_budget_exceeded}
+      bounded(prepared)
     else
       false -> {:error, :source_changed}
       {:error, _reason} = error -> error
@@ -43,24 +54,77 @@ defmodule ServiceRadarWebNG.Topology.WorldOverlayReader do
     end
   end
 
+  @doc "Builds a plain single-relation receipt in the same order as the bounded scene."
+  def prepare_scene(level, relations, revision) when length(relations) <= 256 do
+    edges = Enum.map(level.edges, &%{id: &1.id, stale: &1.stale, count: 1})
+
+    page = %{
+      relations: Enum.map(relations, & &1.traffic),
+      total_rendered_relations: length(edges),
+      candidates: length(relations),
+      next_cursor: nil
+    }
+
+    with :ok <- validate_page(edges, page),
+         true <- Enum.map(edges, & &1.id) == Enum.map(page.relations, & &1.relation_id) do
+      prepared = %{
+        fence: TileControl.fence(level),
+        level_id: level.level_id,
+        revision: revision,
+        edges: edges,
+        page: exclude_stale_telemetry(page, edges)
+      }
+
+      bounded(prepared)
+    else
+      false -> {:error, :invalid_tile_receipt}
+      error -> error
+    end
+  end
+
+  def prepare_scene(_, _, _), do: {:error, :overlay_budget_exceeded}
+
   @doc "Reads backend-routed telemetry without retaining a native world or selection resource."
   def read_rates(prepared, settings) do
     request = WorldFlow.request(prepared.page.relations, DateTime.utc_now(), settings)
 
     with {:ok, rows} <- rates(request) do
-      payload = %{
-        layout_version: prepared.fence.layout_version,
-        generation: prepared.fence.generation,
-        tile_id: TileKey.id(prepared.key),
-        revision: prepared.revision,
-        health: prepared.health,
-        flow: WorldFlow.summarize(prepared.edges, prepared.page, rows, request),
-        sampled_at: request.until
-      }
+      flow = WorldFlow.summarize(prepared.edges, prepared.page, rows, request)
+      encode_rates(prepared, flow, request.until)
+    end
+  end
 
-      with {:ok, content} <- encode_payload(payload) do
-        {:ok, %{payload: content, continuation: %{revision: prepared.revision, cursor: prepared.page.next_cursor}}}
-      end
+  # The immutable detail page binds row ordinals to canonical identities.
+  # Only the directional measurements and their expiries leave the server.
+  defp encode_rates(%{level_id: level_id} = prepared, flow, sampled_at) do
+    content =
+      prepared.fence
+      |> Map.merge(%{level_id: level_id, revision: prepared.revision, sampled_at: sampled_at})
+      |> Map.merge(WorldFlow.scene_rates(flow))
+
+    encoded = Jason.encode!(content)
+
+    if byte_size(encoded) <= 262_144 do
+      payload = Map.put(prepared.fence, :json, encoded)
+      {:ok, %{payload: payload, continuation: nil}}
+    else
+      {:error, :overlay_budget_exceeded}
+    end
+  end
+
+  defp encode_rates(prepared, flow, sampled_at) do
+    payload = %{
+      layout_version: prepared.fence.layout_version,
+      generation: prepared.fence.generation,
+      tile_id: TileKey.id(prepared.key),
+      revision: prepared.revision,
+      health: prepared.health,
+      flow: flow,
+      sampled_at: sampled_at
+    }
+
+    with {:ok, content} <- encode_payload(payload) do
+      {:ok, %{payload: content, continuation: %{revision: prepared.revision, cursor: prepared.page.next_cursor}}}
     end
   end
 
@@ -70,6 +134,12 @@ defmodule ServiceRadarWebNG.Topology.WorldOverlayReader do
       {:error, :frame_budget} -> {:error, :overlay_budget_exceeded}
       error -> error
     end
+  end
+
+  defp bounded(prepared) do
+    if :erlang.external_size(prepared) <= @max_prepared_bytes,
+      do: {:ok, prepared},
+      else: {:error, :overlay_budget_exceeded}
   end
 
   defp rates(%{pairs: []}), do: {:ok, []}

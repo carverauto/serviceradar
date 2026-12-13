@@ -13,7 +13,6 @@ defmodule ServiceRadar.Observability.ZenRuleSeeder do
   alias ServiceRadar.Observability.ZenRuleSync
   alias ServiceRadar.Observability.ZenRuleTemplates
 
-  require Ash.Query
   require Logger
 
   def seed_all do
@@ -74,10 +73,8 @@ defmodule ServiceRadar.Observability.ZenRuleSeeder do
 
   defp rename_legacy_rules(rules, existing, opts) do
     Enum.reduce(rules, {existing, false}, fn rule, {acc, changed?} ->
-      case rename_legacy_rule(rule, acc, opts) do
-        {updated, renamed?} -> {updated, changed? or renamed?}
-        updated -> {updated, changed?}
-      end
+      {updated, renamed?} = rename_legacy_rule(rule, acc, opts)
+      {updated, changed? or renamed?}
     end)
   end
 

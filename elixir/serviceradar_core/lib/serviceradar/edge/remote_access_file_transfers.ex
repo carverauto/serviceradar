@@ -520,7 +520,6 @@ defmodule ServiceRadar.Edge.RemoteAccessFileTransfers do
            ) do
       :ok
     else
-      {:ok, nil} -> :ok
       {:error, %NotFound{}} -> :ok
       {:error, _reason} -> :ok
     end

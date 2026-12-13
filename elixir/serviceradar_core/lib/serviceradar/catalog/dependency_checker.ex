@@ -12,8 +12,6 @@ defmodule ServiceRadar.Catalog.DependencyChecker do
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Plugins.PluginPackage
 
-  require Ash.Query
-
   @plugins_review_path "/settings/agents/plugins"
 
   @type dependency_status :: %{

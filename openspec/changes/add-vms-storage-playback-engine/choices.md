@@ -457,11 +457,10 @@ A slow recorder can consume the upload deadline while sending its request body;
 the storage process does not reset that clock when it receives the last byte.
 One active task serves uploads, with a finite listener connection budget and a
 1.4 MB JSON ceiling for at most one MiB of decoded init bytes. The plan required
-bounded work but did not select those transport limits. A later observation or
-verification callback gets its own one-second cap so an expired provider budget
-does not discard already-observed facts. Those callbacks cannot authorize a
-second PUT. Capacity beyond this checkpoint requires measurement and its own
-admission design.
+bounded work but did not select those transport limits. The
+[shared storage contract](archive-publication.md#installed-purposes-and-private-routes)
+defines the callback budget for reporting facts already observed. Capacity
+beyond this checkpoint requires measurement and its own admission design.
 
 ### Require explicit installation sequencing instead of background renewal
 
@@ -1330,9 +1329,8 @@ manifest verification and index publication.
 When: explicit sealed-media upload checkpoint. Verdict: sound, medium confidence.
 
 If the provider deadline expires, the service stops the actual socket/request
-owners. It may spend up to 2.1 more seconds on two existing one-second evidence
-callbacks plus a 100 ms scheduling allowance. These callbacks record what was
-observed; they cannot authorize another provider request. The plan required a
+owners. The [shared storage contract](archive-publication.md#installed-purposes-and-private-routes)
+bounds the remaining time for evidence callbacks. The plan required a
 nonrenewable provider budget but left this reporting interval unspecified.
 Removing the interval can lose useful late evidence; extending it without a
 bound would hold admission indefinitely. If reporting still fails, the original
@@ -1433,8 +1431,9 @@ The provider can finish while the private HTTP connection is still sending its
 response. Releasing admission immediately would let a new body arrive while
 the previous connection still owns resources. The service instead removes
 scratch and stops its task/socket owners, then keeps the slot until the ingress
-process exits. The original operation deadline plus the existing 2.1-second
-reporting allowance bounds this closing phase. It never renews a provider grant.
+process exits. The deadline and reporting allowance in the
+[shared storage contract](archive-publication.md#installed-purposes-and-private-routes)
+bound this closing phase. It never renews a provider grant.
 
 The plan required cleanup before release but left this last connection interval
 unspecified. A caller opening another request before the first process exits can

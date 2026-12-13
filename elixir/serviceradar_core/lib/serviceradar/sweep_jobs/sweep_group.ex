@@ -58,6 +58,7 @@ defmodule ServiceRadar.SweepJobs.SweepGroup do
     authorizers: [Ash.Policy.Authorizer]
 
   alias AshPaperTrail.Resource.Changes.CreateNewVersion
+  alias ServiceRadar.SweepJobs.Changes.EnableAvailabilityTransitionEvents
   alias ServiceRadar.SweepJobs.Changes.NormalizeAgentAssignment
   alias ServiceRadar.SweepJobs.Changes.NormalizeStaticTargets
   alias ServiceRadar.SweepJobs.Changes.ReconcileProducerAssignments
@@ -137,6 +138,7 @@ defmodule ServiceRadar.SweepJobs.SweepGroup do
       validate AgentAssignment
       change ScheduleSweepMonitor
       change ValidateSrqlQuery
+      change EnableAvailabilityTransitionEvents
       change CreateNewVersion
     end
 
@@ -150,6 +152,7 @@ defmodule ServiceRadar.SweepJobs.SweepGroup do
       validate AgentAssignment
       change ScheduleSweepMonitor
       change ValidateSrqlQuery
+      change EnableAvailabilityTransitionEvents
       change CreateNewVersion
       change ReconcileProducerAssignments
     end

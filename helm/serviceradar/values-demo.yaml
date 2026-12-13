@@ -42,6 +42,8 @@ global:
     allowInsecureStorage: true
 
 image:
+  # Internal deployments pull from Harbor; the public default is ghcr.io.
+  registry: registry.carverauto.dev/serviceradar
   registryPullSecret: registry-carverauto-dev-cred
 
 argocdImageUpdater:
@@ -1286,10 +1288,14 @@ hostedRuntime:
 
 nats:
   replicas: 3
+  requireHybridRouteKex: true
+  # Keep the shared listener compatible until all demo clients qualify.
+  requireHybridClientKex: false
   # Edge leaf servers connect here; the listener exists only with certificate
   # authorization on.
   leafnodes:
     enabled: true
+    requireHybridKex: false
   certificateAuthorization:
     enabled: true
   jetstream:

@@ -12,7 +12,6 @@ defmodule ServiceRadarWebNGWeb.Flows.AttributedLive do
   alias ServiceRadarWebNGWeb.SRQL.Builder
   alias ServiceRadarWebNGWeb.SRQL.Page, as: SRQLPage
 
-  require Ash.Query
   require Logger
 
   @refresh_interval_ms 5_000
@@ -498,8 +497,6 @@ defmodule ServiceRadarWebNGWeb.Flows.AttributedLive do
       true -> nil
     end
   end
-
-  defp public_endpoint_route_label(_), do: nil
 
   defp refresh_selected_flow(nil, _rows_by_id), do: nil
   defp refresh_selected_flow(%{id: id} = selected, rows_by_id), do: Map.get(rows_by_id, id, selected)
@@ -1235,7 +1232,6 @@ defmodule ServiceRadarWebNGWeb.Flows.AttributedLive do
   end
 
   defp parse_int(%Decimal{} = value), do: Decimal.to_integer(value)
-  defp parse_int(value) when is_number(value), do: trunc(value)
   defp parse_int(value) when is_struct(value), do: value |> to_string() |> parse_int()
   defp parse_int(_), do: nil
 

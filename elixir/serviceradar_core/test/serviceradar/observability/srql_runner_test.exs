@@ -36,7 +36,7 @@ defmodule ServiceRadar.Observability.SRQLRunnerTest do
       {:ok,
        %Postgrex.Result{
          columns: ["observed_at", "previous_observed_at"],
-         rows: List.duplicate([~N[2001-02-03 04:05:47], ~N[2001-02-03 04:05:37]], 8)
+         rows: List.duplicate([~N[2001-02-03 04:05:47], ~N[2001-02-03 04:05:37]], 10)
        }}
     end)
 

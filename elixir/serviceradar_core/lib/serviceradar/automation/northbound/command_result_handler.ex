@@ -85,9 +85,6 @@ defmodule ServiceRadar.Automation.Northbound.CommandResultHandler do
 
           {:error, :not_northbound_command} ->
             apply_producer_schedule_result(data, context, actor)
-
-          {:error, reason} ->
-            Logger.debug("Northbound command result ignored: #{inspect(reason)}")
         end
 
       {:error, :not_northbound_command} ->
@@ -973,7 +970,6 @@ defmodule ServiceRadar.Automation.Northbound.CommandResultHandler do
     Map.get(map, key, Map.get(map, Atom.to_string(key), default))
   end
 
-  defp map_get(map, key, default) when is_map(map), do: Map.get(map, key, default)
   defp map_get(_map, _key, default), do: default
 
   defp sha256_hex(value) when is_binary(value) do

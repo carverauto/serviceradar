@@ -753,8 +753,6 @@ defmodule ServiceRadarWebNGWeb.SecurityLive.Index do
     ])
   end
 
-  defp detection_diagnostics(_row), do: %{}
-
   defp diagnostic_value(value, path) when is_map(value) and is_list(path) do
     Enum.reduce_while(path, value, fn key, acc ->
       cond do

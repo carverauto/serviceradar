@@ -704,7 +704,7 @@ defmodule ServiceRadar.Plugins.Manifest do
   end
 
   defp validate_notification(notification, index) when is_map(notification) do
-    notification = normalize_map(notification) || %{}
+    notification = normalize_map(notification)
     errors = unknown_notification_key_errors(notification, index)
 
     {key, errors} = required_notification_string(notification, :key, index, errors)
@@ -827,7 +827,7 @@ defmodule ServiceRadar.Plugins.Manifest do
         {%{}, errors}
 
       value when is_map(value) ->
-        schema = normalize_map(value) || %{}
+        schema = normalize_map(value)
 
         if schema == %{} do
           {schema, errors}
@@ -853,7 +853,7 @@ defmodule ServiceRadar.Plugins.Manifest do
         {%{}, errors}
 
       value when is_map(value) ->
-        requirements = normalize_map(value) || %{}
+        requirements = normalize_map(value)
 
         if map_size(requirements) > @max_notification_credential_requirements do
           {%{},
@@ -909,7 +909,7 @@ defmodule ServiceRadar.Plugins.Manifest do
         {default_inbound(), errors}
 
       value when is_map(value) ->
-        inbound = normalize_map(value) || %{}
+        inbound = normalize_map(value)
         errors = unknown_inbound_key_errors(inbound, index) ++ errors
         enabled? = truthy?(fetch(inbound, :enabled))
 
@@ -1159,7 +1159,7 @@ defmodule ServiceRadar.Plugins.Manifest do
   defp validate_alert_rules(_rules, errors), do: {[], ["alert_rules must be a list" | errors]}
 
   defp validate_alert_rule(rule, index) when is_map(rule) do
-    rule = normalize_map(rule) || %{}
+    rule = normalize_map(rule)
     errors = unknown_alert_rule_key_errors(rule, index)
 
     {name, errors} =
@@ -1241,7 +1241,7 @@ defmodule ServiceRadar.Plugins.Manifest do
     do: {[], ["snmp_requirements must be a list" | errors]}
 
   defp validate_snmp_requirement(requirement, index) when is_map(requirement) do
-    requirement = normalize_map(requirement) || %{}
+    requirement = normalize_map(requirement)
     errors = snmp_requirement_key_errors(requirement, index)
 
     {name, errors} =
@@ -1340,7 +1340,7 @@ defmodule ServiceRadar.Plugins.Manifest do
   # OID would otherwise be accepted into a package, materialize into a profile,
   # and then silently collect nothing.
   defp snmp_oid_errors(errors, oid, index, oid_index) when is_map(oid) do
-    oid = normalize_map(oid) || %{}
+    oid = normalize_map(oid)
     path = "snmp_requirements[#{index}].oids[#{oid_index}]"
 
     errors =
@@ -1453,7 +1453,7 @@ defmodule ServiceRadar.Plugins.Manifest do
     do: {[], ["producer_schedules must be a list" | errors]}
 
   defp validate_producer_schedule(schedule, index) when is_map(schedule) do
-    schedule = normalize_map(schedule) || %{}
+    schedule = normalize_map(schedule)
     errors = unknown_producer_schedule_key_errors(schedule, index)
 
     {schedule_id, errors} =
@@ -1724,7 +1724,7 @@ defmodule ServiceRadar.Plugins.Manifest do
   defp optional_producer_schedule_map(schedule, key, index, errors) do
     case fetch(schedule, key) do
       nil -> {%{}, errors}
-      value when is_map(value) -> {normalize_map(value) || %{}, errors}
+      value when is_map(value) -> {normalize_map(value), errors}
       _ -> {%{}, ["producer_schedules[#{index}].#{key} must be a map" | errors]}
     end
   end
@@ -1762,7 +1762,7 @@ defmodule ServiceRadar.Plugins.Manifest do
   end
 
   defp validate_signal_schema(schema, index) when is_map(schema) do
-    schema = normalize_map(schema) || %{}
+    schema = normalize_map(schema)
 
     errors = unknown_signal_schema_key_errors(schema, index)
 
@@ -2086,7 +2086,7 @@ defmodule ServiceRadar.Plugins.Manifest do
   defp validate_permissions(nil, errors), do: {%{}, errors}
 
   defp validate_permissions(permissions, errors) when is_map(permissions) do
-    permissions = normalize_map(permissions) || %{}
+    permissions = normalize_map(permissions)
 
     {allowed_domains, errors} =
       optional_string_list(permissions, :allowed_domains, errors)
@@ -2124,7 +2124,7 @@ defmodule ServiceRadar.Plugins.Manifest do
   defp validate_actions(_actions, errors), do: {[], ["actions must be a list" | errors]}
 
   defp validate_action(action, index) when is_map(action) do
-    action = normalize_map(action) || %{}
+    action = normalize_map(action)
     errors = forbidden_ui_contract_errors(action, index)
 
     {action_id, errors} = required_action_string(action, :action_id, index, errors)
@@ -2256,7 +2256,7 @@ defmodule ServiceRadar.Plugins.Manifest do
   defp optional_action_map(action, key, index, errors) do
     case fetch(action, key) do
       nil -> {%{}, errors}
-      value when is_map(value) -> {normalize_map(value) || %{}, errors}
+      value when is_map(value) -> {normalize_map(value), errors}
       _ -> {%{}, ["actions[#{index}].#{key} must be a map" | errors]}
     end
   end

@@ -19,7 +19,6 @@ defmodule ServiceRadarWebNG.Dashboards.ReportScannerWorker do
   alias ServiceRadarWebNG.Dashboards.Authored
   alias ServiceRadarWebNG.Dashboards.ReportDeliveryWorker
 
-  require Ash.Query
   require Logger
 
   @default_limit 100

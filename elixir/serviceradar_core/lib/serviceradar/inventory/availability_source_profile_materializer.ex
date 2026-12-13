@@ -16,9 +16,6 @@ defmodule ServiceRadar.Inventory.AvailabilitySourceProfileMaterializer do
   alias ServiceRadar.SRQLAst
   alias ServiceRadar.SRQLQuery
 
-  require Ash.Query
-  require Logger
-
   @default_page_limit 5_000
   @preview_limit 25
 

@@ -130,7 +130,6 @@ defmodule ServiceRadar.Automation.CallbackGrants.AwxCleanup do
          cancel_action: cancel_action
        }}
     else
-      false -> {:error, failure_statuses(grant, mode)}
       {:error, _reason} -> {:error, failure_statuses(grant, mode)}
     end
   end

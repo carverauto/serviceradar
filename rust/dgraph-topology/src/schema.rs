@@ -104,6 +104,7 @@ topo.as_boundary_confidence: float .
 topo.expires_at: datetime @index(hour) .
 topo.ttl_secs: int .
 topo.egress_source: string @index(exact) .
+topo.egress_primary: bool @index(bool) .
 
 prefix.cidr: string @index(exact) @upsert .
 prefix.family: string @index(exact) .
@@ -215,6 +216,7 @@ type TopologyEdge {
   topo.expires_at
   topo.ttl_secs
   topo.egress_source
+  topo.egress_primary
 }
 
 type Prefix {
@@ -403,6 +405,7 @@ pub const PREDICATES: &[&str] = &[
     "topo.expires_at",
     "topo.ttl_secs",
     "topo.egress_source",
+    "topo.egress_primary",
     "prefix.cidr",
     "prefix.family",
     "prefix.asn",

@@ -437,7 +437,9 @@ impl NATSPublisher {
         // The outer worker owns long-lived reconnect policy. Keeping each
         // async-nats client to one automatic reconnect prevents an abandoned
         // client from retaining an ambiguous publish indefinitely.
-        let mut options = ConnectOptions::new().max_reconnects(1);
+        let mut options = serviceradar_cert_policy::nats::prefer_hybrid_key_exchange(
+            ConnectOptions::new().max_reconnects(1),
+        );
 
         if let Some(creds_file) = &self.cfg.creds_file {
             options = options.credentials_file(creds_file).await?;

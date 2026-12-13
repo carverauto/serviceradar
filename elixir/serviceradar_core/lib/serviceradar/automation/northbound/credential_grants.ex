@@ -644,7 +644,6 @@ defmodule ServiceRadar.Automation.Northbound.CredentialGrants do
   defp normalize_key(key) when is_atom(key), do: Atom.to_string(key)
   defp normalize_key(key), do: key
 
-  defp map_get(map, key) when is_map(map) and is_atom(key), do: Map.get(map, Atom.to_string(key))
   defp map_get(map, key) when is_map(map), do: Map.get(map, key)
   defp map_get(_map, _key), do: nil
 end

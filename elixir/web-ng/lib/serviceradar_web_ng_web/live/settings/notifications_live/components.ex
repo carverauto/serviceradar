@@ -620,7 +620,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Components do
     <div
       :if={@advisory}
       class={ui_alert_class(variant: advisory_variant(@advisory))}
-      data-channel-failover-advisory={@advisory && to_string(@advisory.level)}
+      data-channel-failover-advisory={to_string(@advisory.level)}
     >
       <div>
         <div class="font-medium">{@advisory.headline}</div>

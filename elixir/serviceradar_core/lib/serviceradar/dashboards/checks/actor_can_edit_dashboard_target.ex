@@ -12,8 +12,6 @@ defmodule ServiceRadar.Dashboards.Checks.ActorCanEditDashboardTarget do
   alias ServiceRadar.Dashboards.AuthoredDashboard
   alias ServiceRadar.Dashboards.Checks.SubjectGrant
 
-  require Ash.Query
-
   @impl true
   def describe(_opts), do: "actor can edit target authored dashboard"
 

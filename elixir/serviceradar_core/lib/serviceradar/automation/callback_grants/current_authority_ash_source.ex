@@ -39,7 +39,6 @@ defmodule ServiceRadar.Automation.CallbackGrants.CurrentAuthorityAshSource do
          {:ok, authority} <- effective_authority(owner) do
       {:ok, %{principal: client, owner: owner, authority: authority}}
     else
-      false -> {:error, :principal_owner_changed}
       {:error, _} = error -> error
     end
   end

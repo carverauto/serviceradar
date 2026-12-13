@@ -38,7 +38,6 @@ defmodule ServiceRadar.SNMPProfiles.SNMPTargetCredentialBackfillWorker do
   alias ServiceRadar.SNMPProfiles.CredentialResolver
   alias ServiceRadar.SNMPProfiles.SNMPTarget
 
-  require Ash.Query
   require Logger
 
   @type outcome ::

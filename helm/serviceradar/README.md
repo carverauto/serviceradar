@@ -19,8 +19,10 @@ helm upgrade --install serviceradar oci://registry.carverauto.dev/serviceradar/c
 
 `my-values.yaml` holds only your site overrides. The chart version is the
 release version without the leading `v` (release `vX.Y.Z` is chart `X.Y.Z`).
-The chart and the first-party images under `registry.carverauto.dev/serviceradar`
-pull anonymously, so no registry login is needed. Release packaging fills
+First-party images default to `ghcr.io/carverauto` (set by `image.registry`),
+and the chart and images pull anonymously, so no registry login is needed. To
+pull from Harbor or your own mirror, set `image.registry`, for example
+`--set image.registry=registry.carverauto.dev/serviceradar`. Release packaging fills
 `image.digests` from the verified image promotion receipt, so published chart
 packages select exact first-party image contents. CNPG preserves its version tag
 alongside its digest. The source chart keeps an empty digest map for development.
@@ -93,7 +95,7 @@ To deploy edge agents:
 
 **Security Model:**
 - Edge agents communicate only via gRPC (no ERTS/Erlang distribution)
-- Internal service-to-service traffic uses mTLS by default
+- See the [Erlang distribution TLS runbook](../../docs/agent-runbooks.md#kubernetes-erlang-distribution-tls) for control-plane transport settings and cutover.
 - Default Kubernetes installs use deployment-managed certificates published into a Kubernetes Secret and mounted into workloads
 - For legacy SPIRE installations, follow [Migrating off SPIRE](../../docs/docs/migrating-off-spire.md) before upgrading
 - Isolation is enforced by deployment boundaries and database credentials
@@ -101,6 +103,45 @@ To deploy edge agents:
 For detailed edge agent deployment, see the [Edge Agent Guide](../docs/docs/edge-agents.md).
 
 ## Configuration
+
+### Add-on provisioning
+
+The chart renders the `serviceradar-addon-capabilities` ConfigMap when core
+and NATS are enabled and the release configures recording events or add-on
+record consumers. It declares enabled capabilities without credentials.
+`chart-version` identifies the chart and `consumer-identities` lists the
+configured NATS consumer identities as a JSON array, including the built-in
+recording-event forwarder when recording events are enabled. Check the consumer's
+subject grants as well as its identity before provisioning.
+See [managed component certificates](../../docs/managed-component-certificates.md#infrastructure-adoption)
+for optional add-on certificate enrollment and the projection metadata.
+
+The enabled capabilities are advertised as `addon-records: "v1"`,
+`camera-recording-events: "v1"`, and `recording-evidence: "v1"`.
+
+Set `cameraRecordingEvents.enabled`, `cameraRecordingEvents.maxBytes`, and
+`cameraRecordingEvents.replicas` to configure the publisher and its JetStream
+reservation. The chart ignores these environment variables in both
+`core.extraEnv` and `core.extraEnvValueFrom`:
+
+- `SERVICERADAR_CAMERA_RECORDING_EVENTS_ENABLED`
+- `SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_MAX_BYTES`
+- `SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_REPLICAS`
+
+See the [JetStream profile runbook](../../docs/nats-jetstream-profile-runbook.md#recording-stream-reservation)
+for reservation defaults and decommissioning instructions.
+
+For enabled Web NG, `web-ng-image` contains the `sha256:...` digest when the
+image is pinned by digest. Verify the running workload against that digest before
+provisioning. When the receipt lookup is enabled, `recording-evidence-profile`
+declares the profile the provider must support. See the
+[recording runtime guide](../../docs/nvr-runtime.md#signed-receipt-status-on-the-recording-timeline)
+for receipt lookup configuration.
+
+Pods labeled `serviceradar.io/dedicated-network-policy=true` need their own
+ingress and egress policies. The chart-wide Kubernetes policy and Calico
+egress policy exclude those pods even when their configured selectors match
+all pods.
 
 ### Key Values
 
@@ -116,7 +157,7 @@ For detailed edge agent deployment, see the [Edge Agent Guide](../docs/docs/edge
 | `gatewayApi.agentGateway.enabled` | Render Gateway API TCPRoute resources for edge-agent gRPC and artifact traffic so the agent gateway can share the Gateway data-plane Service | `false` |
 | `gatewayApi.agentGateway.envoyGatewayNamespace` | Envoy Gateway data-plane namespace admitted by the Gateway-mode agent-gateway NetworkPolicy | `envoy-gateway-system` |
 | `networkPolicy.enabled` | Render Kubernetes/Calico network policies | `false` |
-| `networkPolicy.podSelectorMatchAll` | Apply Kubernetes NetworkPolicy to all pods in the namespace | `false` |
+| `networkPolicy.podSelectorMatchAll` | Match all pods in the namespace before applying chart policy exclusions | `false` |
 | `networkPolicy.ingress.allowSameNamespace` | Allow ingress from pods in the release namespace when NetworkPolicy is enabled | `true` |
 | `networkPolicy.ingress.allowedNamespaces` | Additional namespace names allowed to initiate ingress | `[]` |
 | `networkPolicy.ingress.allowedCIDRs` | Additional ingress CIDR allow list | `[]` |
@@ -165,6 +206,9 @@ For detailed edge agent deployment, see the [Edge Agent Guide](../docs/docs/edge
 | `cnpg.backup.barmanObjectStore.s3Credentials.secretName` | Kubernetes Secret containing object-store access keys referenced by CNPG | `""` |
 | `cnpg.backup.scheduledBackup.schedule` | Six-field CNPG ScheduledBackup cron expression | `"0 0 0 * * *"` |
 | `nats.persistence.storageClassName` | StorageClass for NATS JetStream file-store volumes. Defaults to `global.storage.encryptedStorageClassName` when empty. | `""` |
+| `nats.requireHybridClientKex` | [Hybrid TLS policy for the NATS client listener](../../docs/docs/tls-security.md#nats-cluster-routes-and-upstream-leaf-links) | [Chart defaults](values.yaml) |
+| `nats.requireHybridRouteKex` | [Hybrid TLS policy for cluster routes](../../docs/docs/tls-security.md#nats-cluster-routes-and-upstream-leaf-links) | [Chart defaults](values.yaml) |
+| `nats.leafnodes.requireHybridKex` | [Hybrid TLS policy for leaf links](../../docs/docs/tls-security.md#nats-cluster-routes-and-upstream-leaf-links) | [Chart defaults](values.yaml) |
 | `datasvc.data.storageClassName` | StorageClass for optional datasvc local object-store volumes. Defaults to `global.storage.encryptedStorageClassName` when enabled and empty. | `""` |
 | `webNg.checkOrigin` | Enable Phoenix/LiveView origin checks for browser and WebSocket requests. Disable only for local reverse-proxy debugging. | `"true"` |
 | `cnpg.pooler.enabled` | Deploy a CNPG-managed PgBouncer pooler | `false` |
@@ -300,7 +344,7 @@ The control-plane and ingest workers above rely on shared JetStream durable cons
 | `objectStoreRetention.nativeAddonOrphanGraceSeconds` | Grace period before deleting unreferenced native add-on objects | `604800` |
 | `webNg.nativeAddonImport.autoSyncEnabled` | Import newly published first-party add-on releases automatically (staged, not approved); required for `track_latest_approved` profiles to see newer packages | `true` |
 | `webNg.nativeAddonImport.syncIntervalSeconds` | Seconds between add-on catalog syncs | `3600` |
-| `webNg.nativeAddonImport.autoApproveAddonIds` | Add-on ids whose imports are approved automatically; approval is the security boundary, so this is empty by default | `[]` |
+| `webNg.nativeAddonImport.autoApproveAddonIds` | Add-on ids whose imports are approved automatically; approval is the security boundary, so this is empty by default. It does not cover device access: a build declaring a device the add-on's newest other approved package did not stays pending explicit approval | `[]` |
 | `webNg.firstPartyPluginImport.autoApproveWithinGrant` | Approve a verified first-party Wasm plugin package automatically (audited) when it requests nothing beyond its plugin's latest approved grant; first versions, widened grants and non-first-party packages stay staged | `true` |
 | `core.wasmPluginAutomaticRollouts` | Roll Wasm plugin owners that track the latest approved version (manual assignments and target policies) forward to a newly approved stable version through a health-gated rollout; `false` leaves them until an operator starts one | `true` |
 | `logCollector.rfc3164Timezone` | Assumed IANA time zone for RFC3164 messages without a zone, shared by UDP and TCP collectors | `UTC` |
@@ -350,7 +394,7 @@ for the failure mode and recovery instructions.
 - That shared secret also owns the default edge onboarding signing key and Erlang cluster cookie. Leave `secrets.edgeOnboardingKey` and `webNg.clusterCookie` empty to auto-generate unique install-scoped values; set them explicitly only when you need deterministic secret material or are rotating to a planned replacement.
 - If `secrets.autoGenerate=false`, your pre-created secret must also include `edge-onboarding-key`, `cluster-cookie`, `web-ng-secret-key-base`, and the other runtime keys expected by the chart.
 - For runtime certificate and NATS signing key provisioning on install and upgrade, see the [in-chart certificate generator](../../docs/docs/tls-security.md#in-chart-certificate-generator).
-- The chart does not generate image pull secrets. Published images pull anonymously, so none is required; set `image.registryPullSecret=""` to drop the default `registry-carverauto-dev-cred` reference, or create that secret (or override the name) when pulling through an authenticated mirror. Keep a real secret name there if you enable `argocdImageUpdater.pullSecretReader`, whose Role needs one.
+- The chart does not generate image pull secrets. Published images pull anonymously, so `image.registryPullSecret` defaults to empty; set it to a secret you create when pulling through an authenticated mirror. Keep a real secret name there if you enable `argocdImageUpdater.pullSecretReader`, whose Role needs one.
 - The in-cluster agent writes mutable checker config, cache files, and managed release payloads under `/var/lib/serviceradar`; keep the default PVC-backed `agent.*Storage` settings enabled in Kubernetes production environments.
 
 ### Mirroring third-party images

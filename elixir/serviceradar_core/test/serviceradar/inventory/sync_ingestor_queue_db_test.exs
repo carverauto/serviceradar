@@ -296,7 +296,7 @@ defmodule ServiceRadar.Inventory.SyncIngestorQueueDbTest do
     assert :ok = SyncIngestorQueue.enqueue(control(first_unattributable))
     assert_eventually(fn -> :sys.get_state(queue).bytes == 0 end)
 
-    assert {:error, {:source_snapshot_activation_failed, :sync_run_incomplete}} =
+    assert {:deferred, :sync_run_incomplete} =
              SyncIngestorQueue.ingest_sync_results(control(final_unattributable))
 
     assert snapshot_count(source.id, run_unattributable) == 0
@@ -480,13 +480,14 @@ defmodule ServiceRadar.Inventory.SyncIngestorQueueDbTest do
     chunk_0 = Jason.encode!([device_update(source.id, run, 111, 0, 0, false, nil)])
     final = Jason.encode!([device_update(source.id, run, 112, 1, 2, true, population(2))])
 
-    assert {:error, {:source_snapshot_activation_failed, :sync_run_incomplete}} =
+    assert {:deferred, :sync_run_incomplete} =
              SyncIngestorQueue.ingest_sync_results(final)
 
     assert snapshot_count(source.id, run) == 0
     assert final_meta_kept?(source.id, run)
     {:ok, early} = IntegrationSource.get_by_id(source.id, actor: actor)
-    assert early.sync_status == :failed
+    assert early.sync_status == :running
+    assert is_nil(early.last_error_message)
 
     assert :ok = SyncIngestorQueue.ingest_sync_results(chunk_0)
 

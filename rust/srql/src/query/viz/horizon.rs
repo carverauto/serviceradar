@@ -58,6 +58,17 @@ pub(super) fn bgp_events() -> VizMeta {
             col("caida_leak_inference", ColumnType::Text, None),
             col("watchlist_id", ColumnType::Text, Some(ColumnSemantic::Id)),
             col("client_label", ColumnType::Text, None),
+            col(
+                "pathsense_score",
+                ColumnType::Float,
+                Some(ColumnSemantic::Value),
+            ),
+            col(
+                "pathsense_band",
+                ColumnType::Text,
+                Some(ColumnSemantic::Label),
+            ),
+            col("pathsense_model_date", ColumnType::Text, None),
             col("raw_data", ColumnType::Jsonb, None),
         ],
         suggestions: vec![VizSuggestion {

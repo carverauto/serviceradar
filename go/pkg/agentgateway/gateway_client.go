@@ -346,8 +346,7 @@ func (g *GatewayClient) PushStatus(ctx context.Context, req *proto.GatewayStatus
 	resp, err := client.PushStatus(pushCtx, req)
 	if err != nil {
 		g.logger.Error().Err(err).Msg("Failed to push status to gateway")
-		// Mark as disconnected on error to trigger reconnect
-		g.markDisconnected()
+		g.markDisconnectedOnTransportFailure(err)
 		return nil, fmt.Errorf("failed to push status: %w", err)
 	}
 
@@ -355,11 +354,12 @@ func (g *GatewayClient) PushStatus(ctx context.Context, req *proto.GatewayStatus
 }
 
 // markDisconnectedOnTransportFailure tears down the gateway connection only
-// when err means the connection itself failed. Hello and the camera relay RPCs
-// also fail for reasons scoped to one call -- the gateway closed a relay, its
-// core side drained, the caller cancelled -- and dropping the shared connection
-// for those would interrupt every other stream on it and discard the security
-// provider a concurrent caller may be using.
+// when err means the connection itself failed. Hello, PushStatus, and the
+// camera relay RPCs also fail for reasons scoped to one call -- a slow status
+// push timed out, the gateway closed a relay, its core side drained, the caller
+// cancelled -- and dropping the shared connection for those would interrupt
+// every other stream on it and discard the security provider a concurrent
+// caller may be using.
 func (g *GatewayClient) markDisconnectedOnTransportFailure(err error) {
 	if isGatewayTransportFailure(err) {
 		g.markDisconnected()
@@ -367,8 +367,8 @@ func (g *GatewayClient) markDisconnectedOnTransportFailure(err error) {
 }
 
 // isGatewayTransportFailure reports whether err indicates the connection to the
-// gateway is unusable. gRPC reports transport loss as codes.Unavailable; the
-// gateway reports relay-level failures with other codes.
+// gateway is unusable. gRPC reports transport loss as codes.Unavailable;
+// call-scoped cancellations, timeouts, and relay-level failures use other codes.
 func isGatewayTransportFailure(err error) bool {
 	if err == nil {
 		return false

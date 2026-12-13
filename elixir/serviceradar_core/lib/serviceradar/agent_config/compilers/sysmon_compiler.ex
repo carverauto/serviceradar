@@ -46,7 +46,6 @@ defmodule ServiceRadar.AgentConfig.Compilers.SysmonCompiler do
   alias ServiceRadar.SysmonProfiles.SrqlTargetResolver
   alias ServiceRadar.SysmonProfiles.SysmonProfile
 
-  require Ash.Query
   require Logger
 
   @default_process_limit 25

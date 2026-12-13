@@ -95,9 +95,6 @@ defmodule ServiceRadarWebNG.DeclarativeChecks do
            instance_rollup: rollup
          )}
 
-      {:ok, check} ->
-        {:ok, serialize_check(check)}
-
       {:error, :not_found} ->
         lookup_by_uuid_then_slug(slug_or_id, c_opts)
 
@@ -292,9 +289,6 @@ defmodule ServiceRadarWebNG.DeclarativeChecks do
                    credential_bindings: Map.get(result, :credential_bindings, []),
                    instance_rollup: Map.get(result, :instance_rollup, default_rollup())
                  )}
-
-              {:ok, check} ->
-                {:ok, serialize_check(check)}
 
               {:error, _} = err ->
                 err

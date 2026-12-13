@@ -1544,8 +1544,6 @@ defmodule ServiceRadarWebNGWeb.Plugins.CatalogLive do
     end
   end
 
-  defp selected_release_status_label([]), do: "the selected release"
-
   defp selected_release_status_label(plugins) do
     case first_party_release_options(plugins) do
       [release_tag] -> "release #{release_tag}"
@@ -1888,8 +1886,6 @@ defmodule ServiceRadarWebNGWeb.Plugins.CatalogLive do
       "github_token" => ""
     }
   end
-
-  defp repository_import_attrs(nil, _scope), do: %{}
 
   defp repository_import_attrs(repository, scope) do
     case Repositories.import_attrs(repository, scope: scope) do

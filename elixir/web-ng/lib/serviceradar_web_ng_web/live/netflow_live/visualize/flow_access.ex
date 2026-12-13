@@ -77,7 +77,6 @@ defmodule ServiceRadarWebNGWeb.NetflowLive.Visualize.FlowAccess do
       Map.get(flow, k) ||
         case Map.get(@flow_key_atom_map, k) do
           a when is_atom(a) -> Map.get(flow, a)
-          _ -> nil
         end
     end)
     |> case do
@@ -178,7 +177,6 @@ defmodule ServiceRadarWebNGWeb.NetflowLive.Visualize.FlowAccess do
     Map.get(acc, key) ||
       case Map.get(@flow_key_atom_map, key) do
         a when is_atom(a) -> Map.get(acc, a)
-        _ -> nil
       end
   end
 

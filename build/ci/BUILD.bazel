@@ -87,6 +87,21 @@ py_test(
     ],
 )
 
+# Reports Docker Hub base images and the Debian OpenSSL that upstream has replaced, from
+# .github/workflows/base-pin-watch.yml.
+py_library(
+    name = "base_pin_watch",
+    srcs = ["base_pin_watch.py"],
+)
+
+py_test(
+    name = "base_pin_watch_test",
+    size = "small",
+    srcs = ["base_pin_watch_test.py"],
+    data = ["//:MODULE.bazel"],
+    deps = [":base_pin_watch"],
+)
+
 py_binary(
     name = "rekor_signing_monitor",
     srcs = ["rekor_signing_monitor.py"],

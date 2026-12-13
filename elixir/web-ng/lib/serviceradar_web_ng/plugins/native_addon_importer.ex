@@ -472,8 +472,6 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonImporter do
     end
   end
 
-  defp extract_manifest(_bundle), do: {:error, :invalid_bundle}
-
   # `normalize_zip_name/1` flattens bundle entries to their basename, so a
   # contract shipped at `display/dns_activity.display.json` arrives here as
   # `dns_activity.display.json`. Match on the suffix rather than the directory.

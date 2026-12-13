@@ -419,8 +419,6 @@ defmodule ServiceRadar.Plugins.ProducerScheduleDispatcher do
   defp load_plugin_assignments_for_agents(nil, _agent_uids, _opts),
     do: {:error, :missing_plugin_package_id}
 
-  defp load_plugin_assignments_for_agents(_package_id, [], _opts), do: {:ok, []}
-
   defp load_plugin_assignments_for_agents(package_id, agent_uids, opts) do
     actor = Keyword.get(opts, :actor, SystemActor.system(:producer_schedule_dispatcher))
 
@@ -525,8 +523,6 @@ defmodule ServiceRadar.Plugins.ProducerScheduleDispatcher do
 
   defp load_addon_assignments_for_agents(nil, _agent_uids, _opts),
     do: {:error, :missing_addon_package_id}
-
-  defp load_addon_assignments_for_agents(_package_id, [], _opts), do: {:ok, []}
 
   defp load_addon_assignments_for_agents(package_id, agent_uids, opts) do
     actor = Keyword.get(opts, :actor, SystemActor.system(:producer_schedule_dispatcher))

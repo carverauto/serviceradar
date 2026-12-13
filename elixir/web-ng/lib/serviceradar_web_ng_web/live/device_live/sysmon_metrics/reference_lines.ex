@@ -75,8 +75,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SysmonMetrics.ReferenceLines do
     )
   end
 
-  defp threshold_reference_lines(_thresholds, _prefix, _label_prefix), do: []
-
   defp threshold_keys(prefix, severity) do
     severity = Atom.to_string(severity)
 

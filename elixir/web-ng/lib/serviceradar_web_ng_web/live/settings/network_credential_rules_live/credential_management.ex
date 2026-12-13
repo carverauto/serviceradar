@@ -119,9 +119,6 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive.CredentialMan
 
       {:error, :credential_in_use, context} ->
         {:error, :credential_in_use, context}
-
-      _other ->
-        {:error, :credential_delete_failed}
     end
   rescue
     _error -> {:error, :credential_delete_failed}

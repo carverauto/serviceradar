@@ -484,7 +484,8 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.Inbox do
 
   defp log_skipped(_signal, [], _limits), do: :ok
 
-  defp log_skipped(signal, skipped, limits) do
+  defp log_skipped(signal, skipped, %{rule_bytes: rule_bytes, pending_bytes: pending_bytes})
+       when is_integer(rule_bytes) and is_integer(pending_bytes) do
     RuntimeMetrics.skipped(signal, length(skipped))
     largest = skipped |> Enum.map(& &1.payload_bytes) |> Enum.max()
 
@@ -492,7 +493,7 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.Inbox do
 
     Logger.warning(
       "Alert evaluation skipped #{length(skipped)} #{signal} occurrence(s) larger than the " <>
-        "#{min(limits.rule_bytes, limits.pending_bytes)}-byte admission budget " <>
+        "#{min(rule_bytes, pending_bytes)}-byte admission budget " <>
         "(largest #{largest} bytes) for rule(s) #{rule_ids}: the records are stored " <>
         "but these rules do not evaluate them"
     )

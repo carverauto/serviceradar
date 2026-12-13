@@ -1188,4 +1188,84 @@ defmodule ServiceRadar.Analytics.StarRocks.SchemaMigratorTest do
     refute Enum.any?(state(fresh).ddl, &(&1 =~ "ADD COLUMN event_type"))
     refute Enum.any?(state(fresh).ddl, &(&1 =~ "bloom_filter_columns"))
   end
+
+  test "migration 47 adds horizon_bgp_events PathSense columns, skips on fresh 0044 schema, and retargets cleanly" do
+    migration_44 = shipped(44)
+    migration_47 = shipped(47)
+
+    expected_pathsense = %{
+      "pathsense_score" => %{type: "DOUBLE", nullable: true},
+      "pathsense_band" => %{type: "VARCHAR(32)", nullable: true},
+      "pathsense_model_date" => %{type: "VARCHAR(32)", nullable: true}
+    }
+
+    # Fresh schema from 0044 defines all three PathSense columns with expected types and nullability.
+    create_bgp =
+      Enum.find(
+        migration_44.statements,
+        &(&1 =~ ~r/^CREATE TABLE IF NOT EXISTS serviceradar\.horizon_bgp_events\b/i)
+      )
+
+    fresh_schema = parse_create_columns(create_bgp, "horizon_bgp_events")
+    assert Map.take(fresh_schema, Map.keys(expected_pathsense)) == expected_pathsense
+
+    # Upgraded warehouse: pre-0047 table lacks PathSense columns; migration 47 adds them with identical schema.
+    upgraded = start_warehouse()
+    assert migrate(upgraded, migrations: [migration_47]) == {:ok, [47]}
+
+    upgraded_pathsense =
+      parse_alter_added_columns(state(upgraded).ddl, "serviceradar.horizon_bgp_events")
+
+    assert upgraded_pathsense == expected_pathsense
+
+    # Fresh warehouse: columns derived from 0044 CREATE TABLE cause migration 47 to skip all ALTERs.
+    fresh = start_warehouse(%{columns: fresh_schema |> Map.keys() |> MapSet.new()})
+    assert migrate(fresh, migrations: [migration_47]) == {:ok, [47]}
+    assert parse_alter_added_columns(state(fresh).ddl, "serviceradar.horizon_bgp_events") == %{}
+
+    # Retargeting to a non-default database preserves exact column definitions and rewrites schema prefix.
+    retargeted = start_warehouse(%{backends: 1})
+    assert migrate(retargeted, migrations: [migration_47], database: "lab") == {:ok, [47]}
+
+    assert parse_alter_added_columns(state(retargeted).ddl, "lab.horizon_bgp_events") ==
+             expected_pathsense
+
+    refute Enum.any?(state(retargeted).ddl, &String.contains?(&1, "serviceradar."))
+  end
+
+  defp parse_create_columns(ddl, table_name) do
+    pattern =
+      ~r/^CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+`?[\w.]+#{Regex.escape(table_name)}`?\s*\((.*?)\)\s*(?:PRIMARY|DUPLICATE|AGGREGATE|UNIQUE|PARTITION|DISTRIBUTED|ORDER|PROPERTIES)/is
+
+    [_, body] = Regex.run(pattern, ddl)
+
+    body
+    |> String.split(~r/,\s*\n/)
+    |> Enum.map(&String.trim/1)
+    |> Enum.reject(&(&1 == ""))
+    |> Map.new(&parse_ddl_column/1)
+  end
+
+  defp parse_alter_added_columns(statements, qualified_table) do
+    pattern =
+      ~r/^ALTER\s+TABLE\s+`?#{Regex.escape(qualified_table)}`?\s+ADD\s+COLUMN\s+(.+?);?$/is
+
+    Enum.reduce(statements, %{}, fn stmt, acc ->
+      case Regex.run(pattern, String.trim(stmt)) do
+        [_, col_spec] ->
+          {name, spec} = parse_ddl_column(col_spec)
+          Map.put(acc, name, spec)
+
+        nil ->
+          acc
+      end
+    end)
+  end
+
+  defp parse_ddl_column(line) do
+    cleaned = line |> String.trim() |> String.trim_trailing(",")
+    [_, name, type, rest] = Regex.run(~r/^`?(\w+)`?\s+([A-Z]+(?:\(\d+\))?)(.*)$/i, cleaned)
+    nullable = not Regex.match?(~r/\bNOT\s+NULL\b/i, rest)
+    {name, %{type: String.upcase(type), nullable: nullable}}
+  end
 end

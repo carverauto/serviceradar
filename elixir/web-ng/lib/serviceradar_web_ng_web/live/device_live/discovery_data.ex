@@ -5,8 +5,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DiscoveryData do
   alias ServiceRadar.NetworkDiscovery.MapperJob
   alias ServiceRadar.SweepJobs.SweepHostResult
 
-  require Ash.Query
-
   def load_mapper_jobs_for_device(nil, _device_row), do: []
   def load_mapper_jobs_for_device(_scope, nil), do: []
 

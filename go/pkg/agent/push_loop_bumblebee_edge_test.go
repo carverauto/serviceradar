@@ -184,7 +184,7 @@ func TestPushLoopBumblebeeEdgeSpoolsValidatedRecordAndNoStatus(t *testing.T) {
 		addonTelemetry: newAddonTelemetryBuffer(0),
 		logger:         logger.NewTestLogger(),
 	}
-	pl := NewPushLoop(server, nil, time.Second, logger.NewTestLogger())
+	pl := newTestPushLoop(t, server, nil, time.Second, logger.NewTestLogger())
 	pl.SetEdgeDiscoverySpool(sp)
 	installTestEdgeGrants(t, pl, sysmonEdgeAgentID, []*proto.EdgeOutputGrant{bumblebeeGrant(t, 64)}, time.Now())
 
@@ -241,7 +241,7 @@ func TestPushLoopBumblebeeEdgeSpoolsNotScannedPostureWhenSpoolFileIsMissing(t *t
 		services: []Service{spoolSvc},
 		logger:   logger.NewTestLogger(),
 	}
-	pl := NewPushLoop(server, nil, time.Second, logger.NewTestLogger())
+	pl := newTestPushLoop(t, server, nil, time.Second, logger.NewTestLogger())
 	pl.SetEdgeDiscoverySpool(sp)
 	installTestEdgeGrants(t, pl, sysmonEdgeAgentID, []*proto.EdgeOutputGrant{bumblebeeGrant(t, 64)}, time.Now())
 
@@ -291,7 +291,7 @@ func TestPushLoopBumblebeeEdgeBackpressurePausesSpoolServicePollingAndRetainsEve
 		services: []Service{spoolSvc},
 		logger:   logger.NewTestLogger(),
 	}
-	pl := NewPushLoop(server, nil, time.Second, logger.NewTestLogger())
+	pl := newTestPushLoop(t, server, nil, time.Second, logger.NewTestLogger())
 	pl.SetEdgeDiscoverySpool(refusingEdgeSpool(t))
 	installTestEdgeGrants(t, pl, sysmonEdgeAgentID, []*proto.EdgeOutputGrant{bumblebeeGrant(t, 64)}, time.Now())
 
@@ -345,7 +345,7 @@ func TestPushLoopBumblebeeEdgeCountsInvalidRecordsAndHoldsWithoutGrant(t *testin
 		services: []Service{fakeSvc},
 		logger:   logger.NewTestLogger(),
 	}
-	pl := NewPushLoop(server, nil, time.Second, logger.NewTestLogger())
+	pl := newTestPushLoop(t, server, nil, time.Second, logger.NewTestLogger())
 	pl.SetEdgeDiscoverySpool(sp)
 	installTestEdgeGrants(t, pl, sysmonEdgeAgentID, []*proto.EdgeOutputGrant{bumblebeeGrant(t, 1)}, time.Now())
 

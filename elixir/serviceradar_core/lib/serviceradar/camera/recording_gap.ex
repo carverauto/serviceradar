@@ -19,8 +19,6 @@ defmodule ServiceRadar.Camera.RecordingGap do
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Policies.Checks.ActorHasPermission
 
-  require Ash.Query
-
   @detail_class_pattern ~r/\A[a-z0-9_:-]+\z/
   @time_bases [:received, :camera_reported]
   @reasons [

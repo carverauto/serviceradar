@@ -547,7 +547,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AvailabilityComponents do
 
   defp format_pct(value) when is_float(value), do: :erlang.float_to_binary(value, decimals: 1)
   defp format_pct(value) when is_integer(value), do: Integer.to_string(value)
-  defp format_pct(_), do: "—"
 
   defp present?(value) when is_binary(value), do: String.trim(value) != ""
   defp present?(value), do: not is_nil(value)

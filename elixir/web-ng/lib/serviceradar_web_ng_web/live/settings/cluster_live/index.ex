@@ -44,11 +44,7 @@ defmodule ServiceRadarWebNGWeb.Settings.ClusterLive.Index do
         schedule_refresh()
       end
 
-      is_admin =
-        case scope do
-          nil -> false
-          scope -> Scope.admin?(scope)
-        end
+      is_admin = Scope.admin?(scope)
 
       # Node RPCs, the tracker snapshot and the Oban GROUP BY run on the
       # connected render only; the static render is discarded on connect.

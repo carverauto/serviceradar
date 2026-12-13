@@ -44,6 +44,20 @@ defmodule Palisade.OutboundURLPolicyTest do
       assert {:error, _} = OutboundURLPolicy.validate_https_public_url("just-a-path")
       assert {:error, _} = OutboundURLPolicy.validate_https_public_url("https://")
     end
+
+    test "rejects userinfo, fragments, backslashes, control chars, and invalid UTF-8" do
+      for bad <- [
+            "https://user:pass@1.1.1.1/foo",
+            "https://1.1.1.1/foo#frag",
+            "https://1.1.1.1/foo\\bar",
+            "https://1.1.1.1/foo\r\nX-Injected: 1",
+            "https://1.1.1.1/foo\0",
+            "https://1.1.1.1/" <> <<0xFF>>
+          ] do
+        assert {:error, :invalid_url} = OutboundURLPolicy.validate_https_public_url(bad),
+               "expected #{inspect(bad)} rejected"
+      end
+    end
   end
 
   describe "validate_https_public_url/1 — private/loopback IPv4 literals" do
@@ -104,8 +118,13 @@ defmodule Palisade.OutboundURLPolicyTest do
     end
 
     test "fe80::/10 (link-local)" do
-      assert {:error, :disallowed_host} =
-               OutboundURLPolicy.validate_https_public_url("https://[fe80::1]/foo")
+      for url <- [
+            "https://[fe80::1]/foo",
+            "https://[fe81::1]/foo",
+            "https://[febf::1]/foo"
+          ] do
+        assert {:error, :disallowed_host} = OutboundURLPolicy.validate_https_public_url(url)
+      end
     end
 
     test "fc00::/7 (unique-local)" do

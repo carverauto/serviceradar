@@ -56,8 +56,8 @@ defmodule ServiceRadarCoreElx.CameraRecording.LocalRetentionJob do
   alias ServiceRadar.Camera.RecordingCatalogEntry
   alias ServiceRadar.Camera.RecordingDisposition
   alias ServiceRadar.Camera.RecordingHolds
+  alias ServiceRadarCoreElx.CameraRecording.NVRMemberPass
   alias ServiceRadarCoreElx.CameraRecording.NVRTargetConfig
-  alias ServiceRadarRecordingControl.RecoveryGate
 
   require Ash.Query
   require Logger
@@ -65,7 +65,6 @@ defmodule ServiceRadarCoreElx.CameraRecording.LocalRetentionJob do
   @system_actor SystemActor.system(:camera_nvr_local_retention)
   @actor_id "system:camera_nvr_local_retention"
   @max_blocks_per_pass 500
-  @lookup_batch_size 50
   @kind_a_states [:verified, :deleted]
   @default_high_water_percent 90
   @default_low_water_percent 80
@@ -110,43 +109,14 @@ defmodule ServiceRadarCoreElx.CameraRecording.LocalRetentionJob do
   deployment.
   """
   @spec enqueue_all(keyword()) :: {:ok, [Oban.Job.t()]} | {:error, term()}
-  def enqueue_all(opts \\ []) when is_list(opts) do
-    insert_fn = Keyword.get(opts, :insert_fn, &Oban.insert/1)
-
-    case list_targets(opts) do
-      {:ok, targets} ->
-        enqueue_targets(targets, insert_fn)
-
-      {:error, :nvr_client_not_configured} ->
-        {:ok, []}
-
-      {:error, _reason} = error ->
-        error
-    end
-  end
-
-  defp enqueue_targets(targets, insert_fn) do
-    targets
-    |> Enum.reduce_while({:ok, []}, fn %{member: member}, {:ok, acc} ->
-      changeset = new(%{"member" => member})
-
-      case insert_fn.(changeset) do
-        {:ok, job} -> {:cont, {:ok, [job | acc]}}
-        {:error, reason} -> {:halt, {:error, reason}}
-      end
-    end)
-    |> case do
-      {:ok, jobs} -> {:ok, Enum.reverse(jobs)}
-      {:error, _reason} = error -> error
-    end
-  end
+  def enqueue_all(opts \\ []) when is_list(opts), do: NVRMemberPass.enqueue_all(__MODULE__, opts)
 
   @doc """
   Runs one local retention pass for a single named NVR member.
   """
   @spec run_member(String.t(), keyword()) :: {:ok, member_summary()} | {:error, term()}
   def run_member(member, opts \\ []) when is_binary(member) and is_list(opts) do
-    with {:ok, target} <- resolve_target(member, opts) do
+    with {:ok, target} <- NVRMemberPass.resolve_target(member, opts) do
       run_target(target, opts)
     end
   end
@@ -170,13 +140,11 @@ defmodule ServiceRadarCoreElx.CameraRecording.LocalRetentionJob do
   - `:max_blocks_per_pass` (positive integer, default `500`)
   """
   @spec run_target(NVRTargetConfig.resolved_target(), keyword()) :: {:ok, member_summary()}
-  def run_target(%{member: member, storage_id: storage_id, client_config: client_config} = target, opts \\ [])
-      when is_list(opts) do
+  def run_target(%{member: member, storage_id: storage_id} = target, opts \\ []) when is_list(opts) do
     summary = empty_summary(member, storage_id)
 
     result =
-      with {:ok, gate_generation} <- check_recovery_gate(opts),
-           {:ok, status} <- fetch_ready_status(client_config, storage_id, gate_generation, opts),
+      with {:ok, status} <- NVRMemberPass.ready_status(target, opts),
            {:ok, settings} <- load_settings(opts) do
         execute_member_pass(target, status, settings, summary, opts)
       else
@@ -247,7 +215,7 @@ defmodule ServiceRadarCoreElx.CameraRecording.LocalRetentionJob do
 
   defp resume_batches(entries, pass_ctx, state) do
     entries
-    |> Enum.chunk_every(@lookup_batch_size)
+    |> NVRMemberPass.lookup_batches()
     |> Enum.reduce_while(state, fn chunk, acc ->
       if acc.summary.processed >= pass_ctx.limit do
         {:halt, acc}
@@ -260,7 +228,7 @@ defmodule ServiceRadarCoreElx.CameraRecording.LocalRetentionJob do
   defp resume_chunk(chunk, pass_ctx, state) do
     block_ids = Enum.map(chunk, & &1.block_key)
 
-    case lookup_blocks(pass_ctx.target.client_config, block_ids, pass_ctx.target.storage_id, pass_ctx.opts) do
+    case NVRMemberPass.lookup_blocks(pass_ctx.target, block_ids, pass_ctx.opts) do
       {:ok, states_by_id} ->
         resume_entries(chunk, states_by_id, pass_ctx, state)
 
@@ -608,7 +576,7 @@ defmodule ServiceRadarCoreElx.CameraRecording.LocalRetentionJob do
   end
 
   defp verify_and_finalize_reclaimed(entry, disposition, pass_ctx) do
-    case lookup_blocks(pass_ctx.target.client_config, [entry.block_key], pass_ctx.target.storage_id, pass_ctx.opts) do
+    case NVRMemberPass.lookup_blocks(pass_ctx.target, [entry.block_key], pass_ctx.opts) do
       {:ok, states_by_id} ->
         confirm_lookup_and_finalize(Map.get(states_by_id, entry.block_key), entry, disposition, pass_ctx)
 
@@ -729,60 +697,6 @@ defmodule ServiceRadarCoreElx.CameraRecording.LocalRetentionJob do
 
   defp datetime_sort_key(%DateTime{} = dt), do: DateTime.to_unix(dt, :microsecond)
   defp datetime_sort_key(_), do: 0
-
-  defp check_recovery_gate(opts) do
-    gate_fn = Keyword.get(opts, :recovery_gate_fn, &default_recovery_gate_check/0)
-
-    case gate_fn.() do
-      :ok -> {:ok, nil}
-      {:ok, generation} -> {:ok, generation}
-      {:error, reason} -> {:skip, reason}
-    end
-  end
-
-  defp default_recovery_gate_check do
-    gate = Application.get_env(:serviceradar_core, :nvr_recovery_gate)
-
-    case RecoveryGate.check(gate) do
-      :ok -> {:ok, gate.generation}
-      {:error, reason} -> {:error, reason}
-    end
-  end
-
-  defp fetch_ready_status(client_config, expected_storage_id, gate_generation, opts) do
-    status_fn = Keyword.get(opts, :status_fn, &ServiceRadarNVRClient.status/1)
-
-    case status_fn.(client_config) do
-      {:ok, status} ->
-        validate_member_status(status, expected_storage_id, gate_generation)
-
-      {:error, _reason} ->
-        {:skip, :status_unavailable}
-    end
-  end
-
-  defp validate_member_status(status, expected_storage_id, gate_generation) do
-    cond do
-      status.storage_id != expected_storage_id ->
-        Logger.warning(
-          "NVR local retention skipping member: status storage_id #{inspect(status.storage_id)} did not match configured #{expected_storage_id}"
-        )
-
-        {:skip, :storage_id_mismatch}
-
-      status.recovery.state != :ready or not is_binary(status.recovery.generation) ->
-        {:skip, :member_recovery_closed}
-
-      is_binary(gate_generation) and status.recovery.generation != gate_generation ->
-        {:skip, :recovery_generation_mismatch}
-
-      status.inventory != :ready or not is_map(status.capacity) ->
-        {:skip, :inventory_not_ready}
-
-      true ->
-        {:ok, status}
-    end
-  end
 
   defp load_settings(opts) do
     loader =
@@ -956,21 +870,6 @@ defmodule ServiceRadarCoreElx.CameraRecording.LocalRetentionJob do
     reclaim_fn.(client_config, block_id, request)
   end
 
-  defp lookup_blocks(client_config, block_ids, expected_storage_id, opts) do
-    lookup_fn = Keyword.get(opts, :lookup_fn, &ServiceRadarNVRClient.lookup_blocks/2)
-
-    case lookup_fn.(client_config, block_ids) do
-      {:ok, %{storage_id: ^expected_storage_id, blocks: blocks}} when is_list(blocks) ->
-        {:ok, Map.new(blocks, &{&1.block_id, &1})}
-
-      {:ok, _mismatched} ->
-        {:error, :storage_id_mismatch}
-
-      {:error, _reason} = error ->
-        error
-    end
-  end
-
   defp finalize_reclaimed(entry, now, opts) do
     finalize_fn = Keyword.get(opts, :finalize_reclaimed_fn, &default_finalize_reclaimed/2)
     finalize_fn.(entry, now)
@@ -984,17 +883,6 @@ defmodule ServiceRadarCoreElx.CameraRecording.LocalRetentionJob do
     })
     |> Ash.Changeset.filter(expr(local_state == :reclaiming))
     |> Ash.update(actor: @system_actor)
-  end
-
-  defp list_targets(opts) do
-    case Keyword.fetch(opts, :targets) do
-      {:ok, targets} when is_list(targets) -> {:ok, targets}
-      :error -> NVRTargetConfig.list_all(Keyword.get(opts, :target_opts, []))
-    end
-  end
-
-  defp resolve_target(member, opts) do
-    NVRTargetConfig.resolve(member, Keyword.get(opts, :target_opts, []))
   end
 
   defp settings_revision(settings) do

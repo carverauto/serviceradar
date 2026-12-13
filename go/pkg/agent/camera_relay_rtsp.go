@@ -184,6 +184,7 @@ func newRTSPCameraRelayStream(spec cameraRelaySessionSpec, log logger.Logger) (c
 			Payload:       payload,
 			Sequence:      sequence,
 			PTS:           pts,
+			PTSClockRate:  uint32(h264Format.ClockRate()),
 			DTS:           pts,
 			Keyframe:      codech264.IsRandomAccess(accessUnit),
 			Codec:         "h264",

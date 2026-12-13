@@ -12,6 +12,7 @@ defmodule ServiceRadar.NetworkDiscovery.WorldWorker do
   alias ServiceRadar.Dgraph
   alias ServiceRadar.Inventory.HypervisorEnrichmentIngestor
   alias ServiceRadar.NetworkDiscovery.World
+  alias ServiceRadar.NetworkDiscovery.WorldBindings
   alias ServiceRadar.NetworkDiscovery.WorldInventory
   alias ServiceRadar.Repo
   alias ServiceRadar.SweepJobs.ObanSupport
@@ -63,7 +64,18 @@ defmodule ServiceRadar.NetworkDiscovery.WorldWorker do
 
     %{"mode" => "reconcile", "layout_version" => Ash.UUID.generate()}
     |> new(opts)
+    |> ensure_reconcile_time()
     |> ObanSupport.safe_insert()
+  end
+
+  # Oban replaces only fields present in the changeset. An immediate insert
+  # normally relies on the database default, which leaves a pending timer intact.
+  defp ensure_reconcile_time(changeset) do
+    if Ecto.Changeset.get_field(changeset, :scheduled_at) do
+      changeset
+    else
+      Ecto.Changeset.put_change(changeset, :scheduled_at, DateTime.utc_now())
+    end
   end
 
   defp enqueue_hosted_repair do
@@ -127,6 +139,7 @@ defmodule ServiceRadar.NetworkDiscovery.WorldWorker do
            WorldInventory.stream(state.builder, fn rows, builder ->
              with :ok <- TopologyAtlas.add_inventory(builder, rows), do: {:ok, builder}
            end),
+         :ok <- WorldBindings.stream(&TopologyAtlas.add_bindings(builder, &1)),
          {:ok, candidate} <- TopologyAtlas.reconcile(builder, graph),
          {:ok, info} <- TopologyAtlas.candidate_info(candidate) do
       publish(state, candidate, info)

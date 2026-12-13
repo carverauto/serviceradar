@@ -6,8 +6,6 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
   alias ServiceRadar.Camera.RelaySourceFailure
   alias ServiceRadar.Camera.Source, as: CameraSource
 
-  require Ash.Query
-
   @source_limit 96
   @quality_options ["auto", "low", "medium", "high"]
   # Tiles follow relay state broadcasts; this timer is only a fallback for a

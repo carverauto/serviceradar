@@ -14,8 +14,6 @@ defmodule ServiceRadar.Inventory.BumblebeeIngestor do
   alias ServiceRadar.Inventory.DeviceRiskReducer
   alias ServiceRadar.Repo
 
-  require Ash.Query
-
   @source "bumblebee"
   @severity_scores %{
     "critical" => 95,
@@ -498,8 +496,6 @@ defmodule ServiceRadar.Inventory.BumblebeeIngestor do
     end
   end
 
-  defp integer_value(_map, _key, default), do: default
-
   defp parse_integer(value, default) do
     case Integer.parse(String.trim(value)) do
       {int, _rest} -> int
@@ -514,8 +510,6 @@ defmodule ServiceRadar.Inventory.BumblebeeIngestor do
       _ -> nil
     end
   end
-
-  defp boolean_value(_map, _key), do: nil
 
   defp datetime_value(map, key) when is_map(map) do
     case value(map, key) do
@@ -563,10 +557,7 @@ defmodule ServiceRadar.Inventory.BumblebeeIngestor do
     end
   end
 
-  defp map_value(_map, _key), do: %{}
-
   defp metadata(map) when is_map(map), do: map_value(map, :metadata)
-  defp metadata(_map), do: %{}
 
   defp root_count(payload, key) do
     payload

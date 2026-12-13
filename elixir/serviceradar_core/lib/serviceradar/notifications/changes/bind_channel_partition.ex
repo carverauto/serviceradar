@@ -72,8 +72,6 @@ defmodule ServiceRadar.Notifications.Changes.BindChannelPartition do
     end
   end
 
-  defp apply_evidence(changeset, _agent_uid, _evidence), do: partition_unavailable(changeset)
-
   defp partition_unavailable(changeset) do
     Ash.Changeset.add_error(changeset,
       field: :agent_uid,

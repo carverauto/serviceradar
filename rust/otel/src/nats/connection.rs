@@ -34,7 +34,8 @@ impl NATSOutput {
         Option<serviceradar_cert_policy::nats::Guard>,
     )> {
         debug!("Connecting to NATS server: {}", config.url);
-        let mut options = ConnectOptions::new();
+        let mut options =
+            serviceradar_cert_policy::nats::prefer_hybrid_key_exchange(ConnectOptions::new());
 
         if let Some(creds_file) = &config.creds_file {
             debug!("Using NATS creds file: {creds_file:?}");

@@ -689,8 +689,6 @@ defmodule ServiceRadar.Edge.SemanticValidate do
     if MapSet.equal?(actual, MapSet.new(ordinary ++ oneof_names)), do: :ok, else: :error
   end
 
-  defp storage_congruent(_props, _blank), do: :error
-
   defp fields_congruent(%{field_props: fps} = props, blank) do
     Enum.reduce_while(Map.values(fps), :ok, fn fp, _acc ->
       if congruent_field?(fp, props, blank), do: {:cont, :ok}, else: {:halt, :error}
@@ -743,7 +741,6 @@ defmodule ServiceRadar.Edge.SemanticValidate do
   defp coherent_type?(_fp), do: false
 
   defp module_atom?(a) when is_atom(a), do: String.starts_with?(Atom.to_string(a), "Elixir.")
-  defp module_atom?(_), do: false
 
   # A referenced ENUM module must load and actually BE an enum.
   defp enum_module?(mod) do
@@ -814,6 +811,4 @@ defmodule ServiceRadar.Edge.SemanticValidate do
       end
     end)
   end
-
-  defp oneofs_congruent(_props, _blank), do: :error
 end

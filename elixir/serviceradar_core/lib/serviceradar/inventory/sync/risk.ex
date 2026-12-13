@@ -3,8 +3,6 @@ defmodule ServiceRadar.Inventory.Sync.Risk do
 
   alias ServiceRadar.Inventory.Sync.Enrichment
 
-  require Logger
-
   def build_source_risk_contribution_records(resolved_updates) do
     resolved_updates
     |> Enum.map(fn {update, device_id} ->

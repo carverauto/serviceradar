@@ -172,8 +172,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RemoteAccessData do
     )
   end
 
-  defp device_identity_values(_device_row), do: []
-
   defp ssh_capability_strings(nil), do: []
   defp ssh_capability_strings(""), do: []
   defp ssh_capability_strings(value) when is_binary(value), do: [value]
@@ -205,8 +203,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RemoteAccessData do
     end)
   end
 
-  defp device_display_name(nil), do: "Device"
-
   defp device_display_name(row) when is_map(row) do
     hostname = Map.get(row, "hostname")
     ip = Map.get(row, "ip")
@@ -217,6 +213,4 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RemoteAccessData do
       true -> "Device"
     end
   end
-
-  defp device_display_name(_), do: "Device"
 end

@@ -257,8 +257,6 @@ defmodule ServiceRadar.Identity.AliasPolicy do
     |> Enum.reject(&is_nil/1)
   end
 
-  defp explicit_cidrs_from_list(_), do: []
-
   defp explicit_cidrs_from_metadata(metadata) when is_map(metadata) do
     ["ip_cidrs", :ip_cidrs, "cidr", :cidr, "subnet", :subnet]
     |> Enum.flat_map(fn key ->
@@ -271,8 +269,6 @@ defmodule ServiceRadar.Identity.AliasPolicy do
     |> Enum.map(&normalize_ipv4_cidr/1)
     |> Enum.reject(&is_nil/1)
   end
-
-  defp explicit_cidrs_from_metadata(_), do: []
 
   defp split_cidr_tokens(value) when is_binary(value) do
     value

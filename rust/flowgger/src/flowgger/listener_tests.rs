@@ -89,7 +89,7 @@ impl Drop for Pipeline {
 #[test]
 #[ignore = "subprocess entry point for bounded listener lifecycle tests"]
 fn pipeline_child() {
-    start_pipeline(&std::env::var(CHILD_CONFIG).unwrap());
+    start_pipeline(&std::fs::read_to_string(std::env::var(CHILD_CONFIG).unwrap()).unwrap());
 }
 
 fn output_config() -> &'static str {

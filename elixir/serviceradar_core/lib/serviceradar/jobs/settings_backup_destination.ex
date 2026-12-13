@@ -17,7 +17,6 @@ defmodule ServiceRadar.Jobs.SettingsBackupDestination do
   alias ServiceRadar.Jobs.SettingsBackup.S3Uploader
   alias ServiceRadar.Policies.Checks.ActorIsNil
 
-  require Ash.Query
   require Logger
 
   @default_cron "0 */6 * * *"

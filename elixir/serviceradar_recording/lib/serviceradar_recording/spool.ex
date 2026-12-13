@@ -529,7 +529,7 @@ defmodule ServiceRadarRecording.Spool do
   defp read_record(<<size::unsigned-big-32, rest::binary>>) when byte_size(rest) < size + 32, do: :incomplete
 
   defp read_record(<<size::unsigned-big-32, rest::binary>>) do
-    <<payload::binary-size(size), hash::binary-size(32), tail::binary>> = rest
+    <<payload::binary-size(^size), hash::binary-size(32), tail::binary>> = rest
 
     with true <- :crypto.hash(:sha256, payload) == hash || {:error, :journal_digest_mismatch},
          {:ok, record} when is_map(record) <- Jason.decode(payload) do

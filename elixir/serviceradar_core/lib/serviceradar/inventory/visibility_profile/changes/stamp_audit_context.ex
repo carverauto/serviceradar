@@ -5,8 +5,6 @@ defmodule ServiceRadar.Inventory.VisibilityProfile.Changes.StampAuditContext do
 
   use Ash.Resource.Change
 
-  require Logger
-
   @impl true
   def change(changeset, _opts, context) do
     actor = actor_from_context(context)

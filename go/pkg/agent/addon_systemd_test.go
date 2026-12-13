@@ -27,6 +27,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -814,6 +815,12 @@ case "$cmd" in
     exit 0
     ;;
   show)
+    if [ "${2:-}" = "--property=Unit" ]; then
+      timer="${4:-}"
+      target=$(cat "${SYSTEMCTL_UNIT_DIR:-/nonexistent}/$timer" "${SYSTEMCTL_UNIT_DIR:-/nonexistent}/$timer.d/"*.conf 2>/dev/null | sed -n 's/^Unit=//p' | head -n 1)
+      printf '%s\n' "${target:-${timer%.timer}.service}"
+      exit 0
+    fi
     printf 'ActiveState=active\nSubState=running\nResult=success\n'
     exit 0
     ;;
@@ -1148,6 +1155,16 @@ func TestInstallAddonSystemdUnitsValidation(t *testing.T) {
 	}
 }
 
+// systemd triggers only a timer's first Unit=, so a timer naming two bundled
+// services is refused rather than granting the second one.
+func TestTimerNamingTwoServicesIsRefused(t *testing.T) {
+	units := []string{"serviceradar-ref.timer", "serviceradar-ref-a.service", "serviceradar-ref-b.service"}
+	timer := "[Timer]\nUnit=serviceradar-ref-a.service\nUnit=serviceradar-ref-b.service\n"
+	if _, err := timerUnitService([]byte(timer), units[0], units); !errors.Is(err, ErrAddonSystemdEnableNotListed) || !IsPermanentAddonInstallError(err) {
+		t.Fatalf("timerUnitService = %v, want a permanent refusal", err)
+	}
+}
+
 func TestTimerCandidateActivationReevaluatesBackingServiceHealth(t *testing.T) {
 	for _, tc := range []struct {
 		name, timerContent, service string
@@ -1163,12 +1180,8 @@ func TestTimerCandidateActivationReevaluatesBackingServiceHealth(t *testing.T) {
 				t.Fatal(err)
 			}
 			host := systemHost{systemctlPath: installTimerSystemctlFixture(t, root, state, run, tc.service)}
-			timerPath := filepath.Join(root, "serviceradar-np.timer")
-			if err := os.WriteFile(timerPath, []byte(tc.timerContent), 0o600); err != nil {
-				t.Fatal(err)
-			}
 			units := []string{"serviceradar-np.timer", tc.service}
-			service, err := stagedTimerService(timerPath, units[0], units)
+			service, err := timerUnitService([]byte(tc.timerContent), units[0], units)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1410,20 +1423,20 @@ func TestPickPrimarySystemdUnit(t *testing.T) {
 }
 
 func TestSystemdAddonsToRemove(t *testing.T) {
-	installed := map[string][]string{
-		"netprobe":  {"serviceradar-netprobe.service"},
-		"bumblebee": {"serviceradar-bumblebee.service", "serviceradar-bumblebee.timer"},
-		"gone":      {"gone.service"},
+	installed := map[string]addonUnitInventory{
+		"alpha": {Owned: []string{"serviceradar-alpha.service"}},
+		"beta":  {Owned: []string{"serviceradar-beta.service", "serviceradar-beta.timer"}},
+		"gone":  {Owned: []string{"gone.service"}, Tentative: []string{"gone.timer"}},
 	}
 
-	// netprobe + bumblebee still desired; "gone" is no longer assigned.
-	toRemove := systemdAddonsToRemove(installed, map[string]bool{"netprobe": true, "bumblebee": true})
-	if !reflect.DeepEqual(toRemove, map[string][]string{"gone": {"gone.service"}}) {
+	// alpha + beta still desired; "gone" is no longer assigned.
+	toRemove := systemdAddonsToRemove(installed, map[string]bool{"alpha": true, "beta": true})
+	if !reflect.DeepEqual(toRemove, map[string][]string{"gone": {"gone.service", "gone.timer"}}) {
 		t.Fatalf("toRemove = %v, want only 'gone'", toRemove)
 	}
 
 	// All desired -> nothing to remove.
-	if got := systemdAddonsToRemove(installed, map[string]bool{"netprobe": true, "bumblebee": true, "gone": true}); got != nil {
+	if got := systemdAddonsToRemove(installed, map[string]bool{"alpha": true, "beta": true, "gone": true}); got != nil {
 		t.Fatalf("expected nil when all desired, got %v", got)
 	}
 
@@ -1465,74 +1478,77 @@ func stageTestAddonFiles(t *testing.T, addonsRoot, id string, files map[string]s
 	}
 }
 
-func TestDiscoverInstalledSystemdAddons(t *testing.T) {
+func TestEstablishInstalledSystemdUnits(t *testing.T) {
+	unitDir := t.TempDir()
 	root := filepath.Join(t.TempDir(), addonsDirName)
 	stageTestAddonFiles(t, root, "np", map[string]string{
 		"serviceradar-np.service": "[Service]\n",
 		"serviceradar-np.timer":   "[Timer]\n",
 	})
+	// A completed legacy activation records the units it installed.
+	stageTestAddonFiles(t, root, "done", map[string]string{
+		"serviceradar-done.service": "[Service]\n",
+		"serviceradar-done.timer":   "[Timer]\n",
+	})
+	if err := writeAddonSystemdActivationMetadata(filepath.Join(root, "done", addonVersionsDir, "1.0.0"),
+		addonSystemdActivationMetadata{AddonID: "done", Version: "1.0.0", Units: []string{"serviceradar-done.timer", "serviceradar-done.service"}}); err != nil {
+		t.Fatal(err)
+	}
+	for unit, content := range map[string]string{"serviceradar-done.service": "[Service]\n", "serviceradar-done.timer": "[Timer]\n"} {
+		path := filepath.Join(unitDir, unit)
+		if err := os.MkdirAll(unitDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Remove(path) })
+	}
 	// A sidecar-style add-on with no unit files must be excluded.
 	stageTestAddonFiles(t, root, "sidecaronly", map[string]string{
 		"serviceradar-sidecaronly-addon": "bin",
 	})
 
-	got := discoverInstalledSystemdAddons(root)
-	want := map[string][]string{"np": {"serviceradar-np.service", "serviceradar-np.timer"}}
+	got, failures, err := establishInstalledSystemdUnits(unitDir, root)
+	if err != nil || failures != nil {
+		t.Fatalf("establish = %v, %v", failures, err)
+	}
+	want := map[string]addonUnitInventory{
+		"np":   {Tentative: []string{"serviceradar-np.service", "serviceradar-np.timer"}},
+		"done": {Owned: []string{"serviceradar-done.service", "serviceradar-done.timer"}},
+	}
 	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("discoverInstalledSystemdAddons = %v, want %v", got, want)
+		t.Fatalf("establishInstalledSystemdUnits = %+v, want %+v", got, want)
 	}
-
-	if got := discoverInstalledSystemdAddons(filepath.Join(t.TempDir(), "absent")); got != nil {
-		t.Fatalf("expected nil for missing root, got %v", got)
-	}
-}
-
-func TestRenderSystemdResourceDropIn(t *testing.T) {
-	got := renderSystemdResourceDropIn(agentaddon.Resources{
-		CPUMaxPercent:   50,
-		MemoryMaxBytes:  268435456,
-		MemoryHighBytes: 201326592,
-		TasksMax:        32,
-		Slice:           "serviceradar-addons.slice",
-	})
-
-	for _, want := range []string{
-		"[Service]",
-		"CPUQuota=50%",
-		"MemoryHigh=201326592",
-		"MemoryMax=268435456",
-		"TasksMax=32",
-		"Slice=serviceradar-addons.slice",
-	} {
-		if !strings.Contains(got, want) {
-			t.Errorf("drop-in missing %q in:\n%s", want, got)
+	for id, inv := range want {
+		if recorded, err := readAddonUnitInventory(root, id); err != nil || !slices.Equal(recorded.Owned, inv.Owned) || !slices.Equal(recorded.Tentative, inv.Tentative) {
+			t.Fatalf("recorded inventory for %s = %+v (%v), want %+v persisted", id, recorded, err, inv)
 		}
 	}
-
-	// Only declared (non-zero) limits are emitted.
-	partial := renderSystemdResourceDropIn(agentaddon.Resources{MemoryMaxBytes: 1024})
-	if strings.Contains(partial, "CPUQuota") || strings.Contains(partial, "TasksMax") ||
-		strings.Contains(partial, "Slice=") {
-		t.Errorf("unset limits must not appear:\n%s", partial)
+	if _, err := os.Stat(addonInstalledUnitsPath(root, "sidecaronly")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("an add-on without units was recorded: %v", err)
 	}
-	if !strings.Contains(partial, "MemoryMax=1024") {
-		t.Errorf("MemoryMax should appear:\n%s", partial)
+
+	if got, failures, err := establishInstalledSystemdUnits(t.TempDir(), filepath.Join(t.TempDir(), "absent")); got != nil || failures != nil || err != nil {
+		t.Fatalf("expected nothing for a missing root, got %v, %v, %v", got, failures, err)
 	}
 }
 
-func TestWriteSystemdResourceDropInRejectsSliceInjection(t *testing.T) {
-	root := t.TempDir()
-	host := fixtureSystemHost(root)
-
-	err := host.writeSystemdResourceDropIn("serviceradar-np.service", agentaddon.Resources{
-		MemoryMaxBytes: 1024,
-		Slice:          "x\nExecStartPre=/tmp/pwn",
+func TestInstallRequestRejectsSliceInjection(t *testing.T) {
+	_, err := validateAddonSystemdInstallRequest(AddonSystemdInstallRequest{
+		AddonID:    "np",
+		Version:    "1.0.0",
+		BinaryName: "serviceradar-np",
+		Signature:  "sig",
+		Units:      []string{"serviceradar-np.service"},
+		Enable:     "serviceradar-np.service",
+		Resources: agentaddon.Resources{
+			MemoryMaxBytes: 1024,
+			Slice:          "x\nExecStartPre=/tmp/pwn",
+		},
 	})
 	if !errors.Is(err, ErrAddonSystemdSliceUnsafe) {
 		t.Fatalf("want ErrAddonSystemdSliceUnsafe, got %v", err)
-	}
-	if _, statErr := os.Stat(filepath.Join(root, "serviceradar-np.service.d")); !os.IsNotExist(statErr) {
-		t.Fatalf("injected drop-in was written: %v", statErr)
 	}
 }
 
@@ -1699,4 +1715,67 @@ esac
 	t.Setenv("SERVICE_FIXTURE_STATE", state)
 
 	return path
+}
+
+// Uninstall reports a unit it could not stop instead of removing its file and
+// drop-ins, so the caller keeps tracking it; a unit already gone counts as
+// removed.
+func TestUninstallReportsAUnitThatWouldNotStop(t *testing.T) {
+	unitDir := t.TempDir()
+	host := fixtureSystemHost(unitDir)
+	systemctl := filepath.Join(t.TempDir(), "systemctl")
+	if err := os.WriteFile(systemctl, []byte("#!/bin/sh\n[ \"$1\" = disable ] && { echo 'stop refused' >&2; exit 1; }\n[ \"$1\" = show ] && echo ActiveState=inactive\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	host.systemctlPath = systemctl
+
+	const absent, installed = "serviceradar-ref-gone.service", "serviceradar-ref.service"
+	if err := host.uninstallUnits(context.Background(), []string{absent}); err != nil {
+		t.Fatalf("uninstall of an absent unit = %v, want success", err)
+	}
+	dropIn := filepath.Join(unitDir, installed+".d", systemdDeviceDropInFileName)
+	if err := os.MkdirAll(filepath.Dir(dropIn), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{filepath.Join(unitDir, installed), dropIn} {
+		if err := os.WriteFile(path, []byte("[Service]\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := host.uninstallUnits(context.Background(), []string{installed}); err == nil || !strings.Contains(err.Error(), "stop refused") {
+		t.Fatalf("uninstall = %v, want the stop failure", err)
+	}
+	for _, path := range []string{filepath.Join(unitDir, installed), dropIn} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("%s removed although the unit did not stop: %v", path, err)
+		}
+	}
+}
+
+// Teardown is confirmed by systemd, not inferred from a missing unit file: a
+// unit that is still running after its file is gone is reported, and so is a
+// unit systemd cannot be asked about.
+func TestUninstallConfirmsTheUnitStopped(t *testing.T) {
+	const unit = "serviceradar-ref.service"
+	for name, show := range map[string]string{
+		"still active":   "echo ActiveState=active",
+		"query failure":  "exit 1",
+		"stopped":        "echo ActiveState=inactive",
+		"stopped failed": "echo ActiveState=failed",
+	} {
+		t.Run(name, func(t *testing.T) {
+			host := fixtureSystemHost(t.TempDir())
+			systemctl := filepath.Join(t.TempDir(), "systemctl")
+			script := "#!/bin/sh\nif [ \"$1\" = show ]; then " + show + "; exit 0; fi\nexit 0\n"
+			if err := os.WriteFile(systemctl, []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			host.systemctlPath = systemctl
+			err := host.uninstallUnits(context.Background(), []string{unit})
+			confirmed := name == "stopped" || name == "stopped failed"
+			if confirmed != (err == nil) {
+				t.Fatalf("uninstall = %v, want confirmed=%v", err, confirmed)
+			}
+		})
+	}
 }

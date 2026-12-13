@@ -540,8 +540,6 @@ defmodule ServiceRadar.Plugins.ProducerSchedule do
     end
   end
 
-  defp not_before(nil, _now), do: nil
-
   defp not_before(%DateTime{} = due_at, now) do
     if DateTime.before?(due_at, now), do: now, else: due_at
   end

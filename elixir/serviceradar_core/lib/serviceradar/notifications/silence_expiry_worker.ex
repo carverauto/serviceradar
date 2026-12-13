@@ -53,7 +53,6 @@ defmodule ServiceRadar.Notifications.SilenceExpiryWorker do
   alias ServiceRadar.Notifications.NotificationSilence
   alias ServiceRadar.SweepJobs.ObanSupport
 
-  require Ash.Query
   require Logger
 
   # Expiry first: see the moduledoc. Each pair is {read action, update action}.

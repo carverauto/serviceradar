@@ -20,7 +20,6 @@ defmodule ServiceRadarWebNG.Dashboards.ReportDeliveryWorker do
   alias ServiceRadar.OutboundMail
   alias ServiceRadarWebNG.Dashboards
 
-  require Ash.Query
   require Logger
 
   @preview_limit 100

@@ -35,13 +35,55 @@ In addition to flow-derived AS data, ServiceRadar deploys a dedicated **BMP coll
 
 The BMP collector:
 - Listens for BMP sessions over **TCP 11019** (`listen_addr`, default `0.0.0.0:11019`).
-- Publishes BMP updates to a JetStream stream named **`ARANCINI_CAUSAL`** (`stream_name`).
-- Uses the subject prefix **`arancini.updates`**, so the stream covers `arancini.updates.>`.
+- Publishes BMP telemetry to a JetStream stream named **`ARANCINI_CAUSAL`** (`stream_name`).
+- Uses the subject prefixes **`arancini.updates`** (route updates, including synthetic withdrawals on Peer Down), **`arancini.peers`** (Peer Up/Down notifications), and **`arancini.routers`** (router connection lifecycle and heartbeats), so `ARANCINI_CAUSAL` covers `arancini.updates.>`, `arancini.peers.>`, and `arancini.routers.>` (see `rust/bmp-collector/README.md` for payload schemas, per-session state, and config keys).
 - Connects to NATS with mTLS by default.
 
 Point a router's BMP station configuration at the collector's TCP 11019 endpoint to stream routing updates.
 
-What can be verified from the code today: BMP updates land in the `ARANCINI_CAUSAL` JetStream stream under `arancini.updates.>`. Routing events (`bmp_routing_events`, queried as `in:bmp_events`) are stored in the StarRocks warehouse when it is enabled and in CNPG when it is not. The warehouse table and retention contract is in `k8s/starrocks/README.md`. Whether and how those updates are joined into the `bgp_routing_info` table is not confirmed here — the BGP dashboard and `bgp_routing_info` queries described below are populated from NetFlow/IPFIX exports.
+EventWriter consumes all three subject families from `ARANCINI_CAUSAL`:
+- Route updates (`arancini.updates.>`) and Peer Up/Down notifications (`arancini.peers.>`) are written to `bmp_routing_events` (queried as `in:bmp_events`, stored in StarRocks when enabled and in CNPG otherwise; see `k8s/starrocks/README.md`) and promoted to OCSF (`ocsf_events`).
+- Current router connection and BGP peer session state is projected into CNPG (`platform.bmp_router_connections` and `platform.bmp_peer_sessions`).
+- Whether and how BMP route updates are joined into `bgp_routing_info` is not covered here; the BGP dashboard and `bgp_routing_info` queries below are populated from NetFlow/IPFIX exports.
+
+### Peer session state
+
+`platform.bmp_peer_sessions` stores the current state of each BGP peer session reported over BMP, keyed by `(router_ip, peer_type, peer_distinguisher, peer_ip, peer_asn)` so identical peer addresses in different VRFs remain distinct sessions. Each row records:
+
+- Last reported `state` (`up` or `down`), last transition timestamp, and last Peer Down reason code/text.
+- The collector `connection_id` that produced the state and `confidence` (`live` or `unknown`).
+- Joined internal `device_uid` and `interface_uid` (or ambiguity status when a join cannot be resolved uniquely).
+
+Replayed Peer Up messages on an existing session are idempotent. Events from stale connections are discarded using `stream_seq`-bounded cross-consumer ordering (allowing a peer event from a newer connection to apply even if it arrives ahead of the router consumer's `connected` event) and a per-session `last_stream_seq` redelivery guard.
+
+### Connection-based confidence and liveness
+
+Session confidence follows the router's BMP TCP connection (`platform.bmp_router_connections`), not a timer on peer transitions, so quiet established BGP sessions stay `live` as long as their router's BMP connection stays healthy:
+
+- **`connected` with a new `connection_id`** (BMP Initiation): invalidates all prior session evidence for that router to `confidence = "unknown"` (preserving last reported `state` for display) until the router replays Peer Up or reports a fresh transition on the new connection.
+- **`connected` or `heartbeat` repeating the current `connection_id` while `connected`**: refreshes router liveness without changing session rows.
+- **`disconnected`** (BMP Termination or connection loss): transitions the router to `disconnected` and marks all sessions for that router `unknown`, preserving their last reported `state`.
+- **Lapsed liveness**: if no router event or heartbeat arrives within `BMP_ROUTER_LIVENESS_TIMEOUT_SECONDS` (default `120` seconds, configurable via env or `:serviceradar_core, :bmp_router_liveness_timeout_seconds`), the router transitions to `lapsed` and its sessions become `unknown`. When non-stale liveness resumes on that same `connection_id`, the router returns to `connected` and matching sessions return to `live`.
+
+Set `BMP_ROUTER_LIVENESS_TIMEOUT_SECONDS >= 4 * router_heartbeat_interval_secs` (default `120 >= 4 * 30`) so transient collector or JetStream delivery jitter does not flap session confidence to `unknown`.
+
+### Session retirement
+
+A `bmp_peer_sessions` row is retired when:
+
+- It has remained continuously `down` or `unknown` for 7 days.
+- Its router device is deleted (non-merge deletion). Merge tombstones re-join existing sessions to the surviving device instead of retiring them.
+
+A BMP egress edge stays in the topology graph while its underlying sessions are `down` so Network Topology renders the upstream as `down` rather than hiding it. After commit, any session change that adds the first session behind a `(device_uid, interface_uid, peer_asn)` pair or retires the last one calls `EgressStitch.reconcile_device/1` for that device, keeping egress edges current even without Horizon snapshots.
+
+### Interface subnet join rule
+
+To attach a peer session to an egress interface:
+
+1. `router_ip` is matched to the owning device in CNPG inventory. If multiple candidate devices match `router_ip`, the projector records `router_ambiguous` candidates instead of guessing.
+2. `peer_ip` is matched against the subnets configured on that device's interfaces. If multiple interfaces match `peer_ip` (for example overlapping subnets across VRFs), the projector records `ambiguous` candidates instead of guessing.
+
+Multihop and loopback eBGP sessions do not fall within a local interface subnet; configure `egress_upstream_asn` on the egress interface to model those upstreams explicitly (see [Internet egress layer](./network-topology.md#internet-egress-layer)).
 
 ## BGP Data Model
 
@@ -123,6 +165,17 @@ Or directly: `http://your-serviceradar-instance/bgp-routing`
 - Lists NetFlow exporters reporting BGP data
 - Shows contribution by sampler
 - Validates data collection pipeline
+
+#### Horizon PathSense Plausibility
+
+With StarRocks enabled and permission to view events, the panel summarizes up
+to ten recent Horizon BGP events in the selected time range. It shows their
+plausibility bands, scores, and model dates when available. Event details show
+the PathSense facts for individual Horizon BGP events.
+
+**Horizon BGP Events** opens the Dashboard with a 24-hour query. Use the
+Dashboard to adjust the query and view the PathSense columns. See the
+[PathSense query recipe](./srql-cookbook.md#rank-recent-horizon-bgp-events-by-pathsense-score).
 
 ### Filtering and Time Ranges
 

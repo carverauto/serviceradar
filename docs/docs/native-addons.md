@@ -130,7 +130,8 @@ add-on id is on the deployment allowlist, or an enabled **Track latest approved*
 profile that is not version-pinned has a capability ceiling that covers every
 capability the package requests. Each profile is judged on its own ceiling; earlier
 package approvals and other profiles never widen it. A request beyond the ceiling
-stays staged for review.
+stays staged for review. Automatic approval also enforces the
+[device review rules](#device-access).
 
 This boundary is deliberate:
 
@@ -309,9 +310,9 @@ Use this path for a normal first-party deployment:
 3. Set the canary count, batch size, maximum parallel targets, soak time, and health
    timeout. Capability grants form a ceiling: a later package that asks for more
    privilege is blocked instead of silently expanding access.
-4. Publish future signed ServiceRadar releases normally. Catalog sync imports and
-   approves trusted first-party packages, and managed sources create rollouts without
-   per-agent clicks.
+4. Publish future signed ServiceRadar releases normally. Catalog sync imports packages
+   and applies the automatic approval policy. Managed sources roll out eligible packages
+   without per-agent clicks, subject to [device review](#device-access).
 5. Watch **Add-on Fleet** only when a rollout pauses or a row is classified as
    **Action required**. Healthy, updating, unavailable, expected-inactive, and
    observed-only rows are separate states and are not all treated as failures.
@@ -403,10 +404,37 @@ for the worked example.
 
 Like Wasm plugins, add-ons declare `capabilities` in the manifest, and an operator
 approves a package before it can be assigned. On approval the operator may narrow the
-granted set via `approved_capabilities`; the control plane sends that narrowed subset
-(not the full manifest list) to the agent. Confirm the capabilities and the
+granted set via `approved_capabilities`. The control plane sends the approved
+subset when the list is nonempty. An empty list falls back to manifest capabilities
+subject to the [record relay approval rule](./data-pipeline.md#native-add-on-record-relay).
+Confirm the capabilities and the
 delivery/supervision model during review, especially for add-ons that run as a
 privileged sidecar or apply OS capabilities.
+
+### Device access
+
+Declare host device access in `requires.devices` as a list of unique absolute
+paths. Device requests require systemd service or timer supervision and an agent
+reporting `addon_devices`. If an upgraded OS package adds updater support,
+reconnect the agent so the control plane refreshes that capability.
+
+The updater enforces the host allowlist on the service, including the backing
+service of a timer. TPM access via `/dev/tpmrm0` requires the host's `tss` group.
+PC/SC access via `/run/pcscd/pcscd.comm` adds the `pcscd` supplementary group
+when it exists and adds no device-node permission. The updater refuses paths
+outside the allowlist.
+
+Review the requested paths beside the package approval controls. Automatic
+approval by add-on ID can carry forward only devices declared by the newest
+other approved package. A tracking profile uses its current approved package as
+the device baseline for automatic approval and rollout. A candidate that expands
+the baseline is held with the rollout reason `device_review_required` even when it
+fits the capability ceiling.
+An in-place rebuild that adds devices requires explicit approval. To deploy
+expanded access, approve the package and select it manually for the assignment.
+A required add-on delivered without an assignment uses the most recently approved
+eligible package that declares no devices. A package that declares any needs an
+explicit assignment.
 
 ## Operator workflow in Edge Ops
 
@@ -460,8 +488,8 @@ versions. The expected release path is:
 3. Include payload schemas and display contracts for every emitted log or event in
    the bundle and list them in `signal_schemas`.
 4. Publish the add-on discovery index and artifact metadata with the release.
-5. Sync the package into ServiceRadar. A verified package covered by first-party
-   trust policy is approved automatically; other packages remain staged for review.
+5. Sync the package into ServiceRadar. Packages that qualify for automatic approval
+   must also satisfy the [device review rules](#device-access).
 6. Assign the approved package to agents or profiles and select **Track latest
    approved** or **Manual pin**. First-party assignments default to tracking.
 7. For a tracking source, let the rollout coordinator canary, health-gate, batch,

@@ -943,8 +943,6 @@ defmodule ServiceRadarWebNGWeb.SRQL.Page do
     end
   end
 
-  defp extract_limit_from_srql(_query, _max), do: nil
-
   # Intent reloads (no cursor) reset to page 1. Session paginate and legacy
   # ?page= URLs keep an explicit page number.
   defp resolve_pagination_page(params, socket, cursor) do
@@ -990,8 +988,6 @@ defmodule ServiceRadarWebNGWeb.SRQL.Page do
         preferred
     end
   end
-
-  defp default_filter_field(entity, _), do: Catalog.entity(entity).default_filter_field
 
   defp current_builder_entity(srql, opts) do
     candidate =

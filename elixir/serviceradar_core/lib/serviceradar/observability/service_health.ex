@@ -239,16 +239,12 @@ defmodule ServiceRadar.Observability.ServiceHealth do
     "#{agent_id}:#{partition}:#{service_type}:#{service_name}"
   end
 
-  defp parse_iso_datetime(%DateTime{} = dt), do: dt
-
   defp parse_iso_datetime(value) when is_binary(value) do
     case DateTime.from_iso8601(value) do
       {:ok, dt, _offset} -> dt
       _ -> nil
     end
   end
-
-  defp parse_iso_datetime(_), do: nil
 
   defp extract_available(%{available: avail}) when is_boolean(avail), do: avail
   defp extract_available(%{"available" => avail}) when is_boolean(avail), do: avail

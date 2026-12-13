@@ -1229,7 +1229,10 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLiveTest do
     {:ok, lv, html} = live(conn, ~p"/settings/networks/discovery/#{job.id}/edit")
 
     assert html =~ "API key stored"
-    assert has_element?(lv, "input[name='unifi[api_key]'][placeholder='stored']")
+    refute has_element?(lv, "input[name='unifi[api_key]']")
+    assert has_element?(lv, "select[name='unifi[credential_secret_id]'] option", "Use rules, then stored key")
+    assert has_element?(lv, "a[href='/settings/networks/credentials']", "Manage UniFi Network keys and rules")
+    refute html =~ "api-secret"
   end
 
   test "shows masked placeholders for stored mikrotik credentials", %{conn: conn, scope: scope} do
@@ -1464,5 +1467,48 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLiveTest do
       |> follow_redirect(conn)
 
     assert has_element?(lv, "#device-cleanup-form")
+  end
+
+  test "toggles deployment device availability transition events from the Sweep Groups tab", %{
+    conn: conn,
+    scope: scope
+  } do
+    unique = System.unique_integer([:positive])
+
+    {:ok, _group} =
+      SweepGroup
+      |> Ash.Changeset.for_create(:create, %{
+        name: "Availability Group #{unique}",
+        emit_availability_events: true
+      })
+      |> Ash.create(scope: scope)
+
+    Repo.query!("UPDATE platform.availability_settings SET transition_events = false WHERE singleton")
+
+    {:ok, lv, _html} = live(conn, ~p"/settings/networks")
+
+    assert has_element?(lv, "#availability-transition-events-panel")
+    assert render(element(lv, "#availability-transition-events-status")) =~ "Disabled"
+    assert has_element?(lv, "#availability-transition-events-muted-warning")
+
+    lv
+    |> element("#toggle-availability-transition-events")
+    |> render_click()
+
+    assert render(element(lv, "#availability-transition-events-status")) =~ "Enabled"
+    refute has_element?(lv, "#availability-transition-events-muted-warning")
+
+    assert %{rows: [[true]]} =
+             Repo.query!("SELECT transition_events FROM platform.availability_settings WHERE singleton")
+
+    lv
+    |> element("#toggle-availability-transition-events")
+    |> render_click()
+
+    assert render(element(lv, "#availability-transition-events-status")) =~ "Disabled"
+    assert has_element?(lv, "#availability-transition-events-muted-warning")
+
+    assert %{rows: [[false]]} =
+             Repo.query!("SELECT transition_events FROM platform.availability_settings WHERE singleton")
   end
 end

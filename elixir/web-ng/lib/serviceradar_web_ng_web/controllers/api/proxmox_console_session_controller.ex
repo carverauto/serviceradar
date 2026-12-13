@@ -308,7 +308,6 @@ defmodule ServiceRadarWebNGWeb.Api.ProxmoxConsoleSessionController do
   defp format_reason(:credential_use_policy_invalid), do: "console credential actor-use policy is invalid"
   defp format_reason(:credential_use_policy_denied), do: "console credential actor-use policy denied access"
   defp format_reason(:missing_agent_scope), do: "device has no assigned edge agent for console routing"
-  defp format_reason(reason), do: Atom.to_string(reason)
 
   defp console_session_manager do
     Application.get_env(

@@ -3,6 +3,7 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.ExternalProjectionTest do
 
   alias ServiceRadar.EventWriter.Processors.HorizonTopology
   alias ServiceRadar.NetworkDiscovery.TopologyGraph.ExternalProjection
+  alias ServiceRadar.NetworkDiscovery.TopologyGraph.HorizonEgressLookup
 
   test "normalizes Contract #4 snapshots, deduplicates nodes, and collapses duplicate edges" do
     payload = %{
@@ -177,6 +178,7 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.ExternalProjectionTest do
                "serviceradar.horizon.topology.snapshot",
                snapshot_json,
                now: now,
+               projection_narrowing_enabled?: false,
                upsert_external_topology: fn _snap, _opts -> {:error, :transient} end
              )
 
@@ -186,6 +188,7 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.ExternalProjectionTest do
                snapshot_json,
                now: now,
                final_delivery?: true,
+               projection_narrowing_enabled?: false,
                upsert_external_topology: fn _snap, _opts -> {:error, :transient} end
              )
   end
@@ -262,6 +265,7 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.ExternalProjectionTest do
                  "serviceradar.horizon.topology.snapshot",
                  shard.(generated_at),
                  now: now,
+                 projection_narrowing_enabled?: false,
                  upsert_external_topology: upsert
                )
     end
@@ -309,6 +313,7 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.ExternalProjectionTest do
                "serviceradar.horizon.bgp.rtbh",
                expired_bgp,
                now: now,
+               projection_narrowing_enabled?: false,
                upsert_external_status: upsert_status
              )
 
@@ -317,6 +322,7 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.ExternalProjectionTest do
                "serviceradar.horizon.outages.asn",
                expired_outage,
                now: now,
+               projection_narrowing_enabled?: false,
                upsert_external_status: upsert_status
              )
 
@@ -327,9 +333,438 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.ExternalProjectionTest do
                "serviceradar.horizon.outages.asn",
                fresh_outage,
                now: now,
+               projection_narrowing_enabled?: false,
                upsert_external_status: upsert_status
              )
 
     assert_received {:upsert_status, "asn:13335"}
+  end
+
+  test "egress-only projection filters snapshot shards to eligible ASNs/prefixes and acks out-of-set shards with zero graph calls" do
+    test_pid = self()
+
+    egress_set = %{
+      eligible_asns: MapSet.new([64_500]),
+      eligible_prefixes: MapSet.new(["203.0.113.0/24"])
+    }
+
+    upsert = fn snap, _opts ->
+      send(test_pid, {:upserted, snap})
+
+      {:ok,
+       %{nodes_upserted: length(snap.nodes), edges_upserted: length(snap.edges), edges_skipped: 0}}
+    end
+
+    now = ~U[2026-11-25 00:05:00Z]
+
+    out_of_set_shard =
+      Jason.encode!(%{
+        "schema_version" => 1,
+        "generated_at" => "2026-11-25T00:00:00Z",
+        "ttl_secs" => 900,
+        "nodes" => [
+          %{"id" => "asn:64599", "kind" => "ASN", "asn" => 64_599},
+          %{"id" => "vantage:probe-1", "kind" => "Vantage"},
+          %{"id" => "ixp:10", "kind" => "IXP"},
+          %{"id" => "fac:20", "kind" => "Facility"},
+          %{"id" => "transit:192.0.2.1", "kind" => "TransitRouter"},
+          %{"id" => "anycast:1", "kind" => "AnycastPop"},
+          %{"id" => "saas:app-1", "kind" => "SaasTarget"},
+          %{"id" => "198.51.100.0/24", "kind" => "Prefix", "asn" => 64_599}
+        ],
+        "edges" => [
+          %{"src_id" => "asn:64599", "dst_id" => "asn:64500", "kind" => "as_rel_provider"}
+        ]
+      })
+
+    assert :ok =
+             HorizonTopology.process_message(
+               "serviceradar.horizon.topology.snapshot",
+               out_of_set_shard,
+               now: now,
+               projection_narrowing_enabled?: true,
+               egress_set: egress_set,
+               upsert_external_topology: upsert,
+               reconcile_egress_fun: fn -> :ok end
+             )
+
+    refute_received {:upserted, _}
+
+    mixed_shard =
+      Jason.encode!(%{
+        "schema_version" => 1,
+        "generated_at" => "2026-11-25T00:00:00Z",
+        "ttl_secs" => 900,
+        "nodes" => [
+          %{"id" => "asn:64500", "kind" => "ASN", "asn" => 64_500, "label" => "Example ISP"},
+          %{
+            "id" => "203.0.113.0/24",
+            "kind" => "Prefix",
+            "asn" => 64_500,
+            "rpki_state" => "valid"
+          },
+          %{"id" => "asn:64599", "kind" => "ASN", "asn" => 64_599},
+          %{"id" => "saas:app-1", "kind" => "SaasTarget"}
+        ],
+        "edges" => [
+          %{"src_id" => "asn:64599", "dst_id" => "asn:64500", "kind" => "as_rel_provider"}
+        ]
+      })
+
+    assert :ok =
+             HorizonTopology.process_message(
+               "serviceradar.horizon.topology.snapshot",
+               mixed_shard,
+               now: now,
+               projection_narrowing_enabled?: true,
+               egress_set: egress_set,
+               upsert_external_topology: upsert,
+               reconcile_egress_fun: fn -> :ok end
+             )
+
+    assert_received {:upserted, snap}
+    assert Enum.sort(Enum.map(snap.nodes, & &1.id)) == ["203.0.113.0/24", "asn:64500"]
+    assert snap.edges == []
+  end
+
+  test "both snapshot shard orders converge via Horizon egress status lookup" do
+    now = ~U[2026-11-25 00:05:00Z]
+
+    asn_shard =
+      Jason.encode!(%{
+        "schema_version" => 1,
+        "generated_at" => "2026-11-25T00:00:00Z",
+        "ttl_secs" => 900,
+        "nodes" => [
+          %{"id" => "asn:64500", "kind" => "ASN", "asn" => 64_500, "label" => "Origin ISP"},
+          %{"id" => "asn:64588", "kind" => "ASN", "asn" => 64_588}
+        ],
+        "edges" => []
+      })
+
+    prefix_shard =
+      Jason.encode!(%{
+        "schema_version" => 1,
+        "generated_at" => "2026-11-25T00:00:00Z",
+        "ttl_secs" => 900,
+        "nodes" => [
+          %{
+            "id" => "203.0.113.0/24",
+            "kind" => "Prefix",
+            "asn" => 64_500,
+            "rpki_state" => "valid"
+          },
+          %{"id" => "198.51.100.0/24", "kind" => "Prefix", "asn" => 64_588}
+        ],
+        "edges" => []
+      })
+
+    for {order_name, shards} <- [
+          {:asn_first, [asn_shard, prefix_shard]},
+          {:prefix_first, [prefix_shard, asn_shard]}
+        ] do
+      table = :"egress_order_cache_#{order_name}_#{System.unique_integer([:positive])}"
+      written = fn -> %{} end |> Agent.start_link() |> elem(1)
+      reconciles = fn -> 0 end |> Agent.start_link() |> elem(1)
+
+      opts = [
+        now: now,
+        projection_narrowing_enabled?: true,
+        cache_table: table,
+        egress_scope: %{asns: [], prefixes: ["203.0.113.0/24"], addresses: ["203.0.113.10"]},
+        upstream_resolver: fn ->
+          {:ok, %{base_url: "https://horizon.example.net", api_key: "test-key"}}
+        end,
+        http_post: fn _url, _body, _headers, _req_opts ->
+          {:ok,
+           %{
+             status: 200,
+             body: %{
+               "rpki_stale" => false,
+               "asns" => [%{"asn" => 64_500, "outages" => []}],
+               "prefixes" => [],
+               "addresses" => [
+                 %{
+                   "address" => "203.0.113.10",
+                   "status" => "covered",
+                   "covering_prefix" => %{
+                     "prefix" => "203.0.113.0/24",
+                     "rtbh_active" => false,
+                     "rpki" => %{
+                       "status" => "evaluated",
+                       "origins" => [
+                         %{"origin_asn" => 64_500, "status" => "valid", "max_length" => 24}
+                       ]
+                     }
+                   },
+                   "origin_asns" => [
+                     %{"asn" => 64_500, "as_name" => "Origin ISP", "country_code" => "US"}
+                   ]
+                 }
+               ]
+             }
+           }}
+        end,
+        upsert_external_topology: fn snap, _opts ->
+          Agent.update(written, fn acc ->
+            Enum.reduce(snap.nodes, acc, &Map.put(&2, &1.id, &1))
+          end)
+
+          {:ok, %{nodes_upserted: length(snap.nodes), edges_upserted: 0, edges_skipped: 0}}
+        end,
+        reconcile_egress_fun: fn ->
+          Agent.update(reconciles, &(&1 + 1))
+          :ok
+        end
+      ]
+
+      for shard <- shards do
+        assert :ok =
+                 HorizonTopology.process_message(
+                   "serviceradar.horizon.topology.snapshot",
+                   shard,
+                   opts
+                 )
+      end
+
+      stored = Agent.get(written, & &1)
+      assert stored |> Map.keys() |> Enum.sort() == ["203.0.113.0/24", "asn:64500"]
+      assert stored["203.0.113.0/24"].rpki_state == "valid"
+      assert stored["asn:64500"].label == "Origin ISP"
+      assert Agent.get(reconciles, & &1) >= 1
+    end
+  end
+
+  test "address added between snapshots writes covering prefix and origin ASN without waiting for next snapshot" do
+    table = :"egress_between_snapshots_#{System.unique_integer([:positive])}"
+    written = fn -> %{} end |> Agent.start_link() |> elem(1)
+    reconciles = fn -> 0 end |> Agent.start_link() |> elem(1)
+
+    opts = [
+      now: ~U[2026-11-25 00:10:00Z],
+      cache_table: table,
+      egress_scope: %{
+        asns: [],
+        prefixes: ["198.51.100.0/24"],
+        addresses: ["198.51.100.25", "192.0.2.9"]
+      },
+      upstream_resolver: fn ->
+        {:ok, %{base_url: "https://horizon.example.net", api_key: "test-key"}}
+      end,
+      http_post: fn _url, _body, _headers, _req_opts ->
+        {:ok,
+         %{
+           status: 200,
+           body: %{
+             "rpki_stale" => false,
+             "asns" => [],
+             "prefixes" => [],
+             "addresses" => [
+               %{
+                 "address" => "198.51.100.25",
+                 "status" => "covered",
+                 "covering_prefix" => %{
+                   "prefix" => "198.51.100.0/24",
+                   "rtbh_active" => true,
+                   "rpki" => %{
+                     "status" => "evaluated",
+                     "origins" => [
+                       %{"origin_asn" => 64_510, "status" => "invalid", "max_length" => 24}
+                     ]
+                   }
+                 },
+                 "origin_asns" => [
+                   %{"asn" => 64_510, "as_name" => "New Upstream", "country_code" => "US"}
+                 ]
+               },
+               %{
+                 "address" => "192.0.2.9",
+                 "status" => "not_covered"
+               }
+             ]
+           }
+         }}
+      end,
+      upsert_external_topology: fn snap, _opts ->
+        Agent.update(written, fn acc -> Enum.reduce(snap.nodes, acc, &Map.put(&2, &1.id, &1)) end)
+        {:ok, %{nodes_upserted: length(snap.nodes), edges_upserted: 0, edges_skipped: 0}}
+      end,
+      reconcile_egress_fun: fn ->
+        Agent.update(reconciles, &(&1 + 1))
+        :ok
+      end
+    ]
+
+    assert {:ok, egress_set, meta} = HorizonEgressLookup.sync_egress_entities(opts)
+    assert meta.lookup_succeeded?
+    assert meta.covering_changed?
+    assert MapSet.member?(egress_set.eligible_prefixes, "198.51.100.0/24")
+    refute MapSet.member?(egress_set.eligible_prefixes, "192.0.2.0/24")
+    assert MapSet.member?(egress_set.eligible_asns, 64_510)
+
+    stored = Agent.get(written, & &1)
+    assert stored |> Map.keys() |> Enum.sort() == ["198.51.100.0/24", "asn:64510"]
+    assert stored["198.51.100.0/24"].rtbh_active == true
+    assert stored["198.51.100.0/24"].rpki_state == "invalid"
+    assert stored["asn:64510"].label == "New Upstream"
+    assert Agent.get(reconciles, & &1) == 1
+  end
+
+  test "egress-only status patches apply to projected upstream ASNs and egress prefixes and skip out-of-set entities" do
+    test_pid = self()
+
+    egress_set = %{
+      eligible_asns: MapSet.new([64_500]),
+      eligible_prefixes: MapSet.new(["203.0.113.0/24"])
+    }
+
+    upsert_status = fn patch, _opts ->
+      send(test_pid, {:status_patch, patch.entity_id})
+      :ok
+    end
+
+    now = ~U[2026-11-25 00:05:00Z]
+
+    common_opts = [
+      now: now,
+      projection_narrowing_enabled?: true,
+      egress_set: egress_set,
+      upsert_external_status: upsert_status
+    ]
+
+    in_set_asn =
+      Jason.encode!(%{
+        "target_id" => "asn:64500",
+        "belief_state" => "confirmed_outage",
+        "timestamp" => "2026-11-25T00:04:00Z"
+      })
+
+    in_set_prefix =
+      Jason.encode!(%{
+        "covering_prefix" => "203.0.113.0/24",
+        "rpki_status" => "invalid",
+        "event_type" => "rtbh_blackhole",
+        "timestamp" => "2026-11-25T00:04:00Z"
+      })
+
+    out_of_set_asn =
+      Jason.encode!(%{
+        "target_id" => "asn:64599",
+        "belief_state" => "confirmed_outage",
+        "timestamp" => "2026-11-25T00:04:00Z"
+      })
+
+    out_of_set_saas =
+      Jason.encode!(%{
+        "target_id" => "saas:api.example",
+        "belief_state" => "confirmed_outage",
+        "timestamp" => "2026-11-25T00:04:00Z"
+      })
+
+    assert :ok =
+             HorizonTopology.process_message(
+               "serviceradar.horizon.outages.asn",
+               in_set_asn,
+               common_opts
+             )
+
+    assert :ok =
+             HorizonTopology.process_message(
+               "serviceradar.horizon.bgp.rtbh",
+               in_set_prefix,
+               common_opts
+             )
+
+    assert :ok =
+             HorizonTopology.process_message(
+               "serviceradar.horizon.outages.asn",
+               out_of_set_asn,
+               common_opts
+             )
+
+    assert :ok =
+             HorizonTopology.process_message(
+               "serviceradar.horizon.outages.saas",
+               out_of_set_saas,
+               common_opts
+             )
+
+    assert_received {:status_patch, "asn:64500"}
+    assert_received {:status_patch, "203.0.113.0/24"}
+    refute_received {:status_patch, _}
+  end
+
+  test "status patches serve from cached egress set without reloading scope or calling Horizon after cold start" do
+    table = :"status_patch_cached_#{System.unique_integer([:positive])}"
+    scope_calls = fn -> 0 end |> Agent.start_link() |> elem(1)
+    http_calls = fn -> 0 end |> Agent.start_link() |> elem(1)
+    test_pid = self()
+
+    opts = [
+      now: ~U[2026-11-25 00:05:00Z],
+      projection_narrowing_enabled?: true,
+      cache_table: table,
+      scope_loader: fn ->
+        Agent.update(scope_calls, &(&1 + 1))
+        {:ok, %{asns: [64_500], prefixes: [], addresses: ["203.0.113.10"]}}
+      end,
+      upstream_resolver: fn ->
+        {:ok, %{base_url: "https://horizon.example.net", api_key: "test-key"}}
+      end,
+      http_post: fn _url, _body, _headers, _req_opts ->
+        Agent.update(http_calls, &(&1 + 1))
+
+        {:ok,
+         %{
+           status: 200,
+           body: %{
+             "asns" => [%{"asn" => 64_500, "outages" => []}],
+             "prefixes" => [],
+             "addresses" => [
+               %{
+                 "address" => "203.0.113.10",
+                 "status" => "covered",
+                 "covering_prefix" => %{"prefix" => "203.0.113.0/24"},
+                 "origin_asns" => [%{"asn" => 64_500}]
+               }
+             ]
+           }
+         }}
+      end,
+      upsert_external_status: fn patch, _opts ->
+        send(test_pid, {:cached_status_patch, patch.entity_id})
+        :ok
+      end
+    ]
+
+    patch_asn =
+      Jason.encode!(%{
+        "target_id" => "asn:64500",
+        "belief_state" => "confirmed_outage",
+        "timestamp" => "2026-11-25T00:04:00Z"
+      })
+
+    patch_prefix =
+      Jason.encode!(%{
+        "covering_prefix" => "203.0.113.0/24",
+        "rpki_status" => "invalid",
+        "timestamp" => "2026-11-25T00:04:00Z"
+      })
+
+    # Cold start loads scope + calls Horizon once.
+    assert :ok =
+             HorizonTopology.process_message("serviceradar.horizon.outages.asn", patch_asn, opts)
+
+    assert_received {:cached_status_patch, "asn:64500"}
+    assert Agent.get(scope_calls, & &1) == 1
+    assert Agent.get(http_calls, & &1) == 1
+
+    # Subsequent status patches serve from the cached egress set with zero scope/HTTP calls.
+    assert :ok =
+             HorizonTopology.process_message("serviceradar.horizon.bgp.rpki", patch_prefix, opts)
+
+    assert_received {:cached_status_patch, "203.0.113.0/24"}
+    assert Agent.get(scope_calls, & &1) == 1
+    assert Agent.get(http_calls, & &1) == 1
   end
 end

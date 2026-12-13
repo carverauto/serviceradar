@@ -1629,16 +1629,14 @@ defmodule ServiceRadar.Edge.AgentGatewaySync do
         :cert_renewed_at
       ])
       |> compact_attrs()
+      # An upsert is a hello report. An omitted version clears the prior report.
+      |> Map.put_new(:version, nil)
 
     # DB connection's search_path determines the schema
     result =
-      if map_size(update_attrs) > 0 do
-        agent
-        |> Ash.Changeset.for_update(:gateway_sync, update_attrs)
-        |> Ash.update(actor: actor)
-      else
-        {:ok, agent}
-      end
+      agent
+      |> Ash.Changeset.for_update(:gateway_sync, update_attrs)
+      |> Ash.update(actor: actor)
 
     case result do
       {:ok, updated} -> heartbeat_agent_record(updated, attrs, actor)
@@ -1850,7 +1848,7 @@ defmodule ServiceRadar.Edge.AgentGatewaySync do
   defp active_ip_unique_conflict?(reason), do: index_conflict?(reason)
 
   defp ip_taken_error?(%Ash.Error.Changes.InvalidChanges{} = error) do
-    fields = List.wrap(Map.get(error, :fields, [])) ++ List.wrap(Map.get(error, :field))
+    fields = List.wrap(error.fields)
     message = to_string(Map.get(error, :message, ""))
 
     :ip in fields and String.contains?(message, "has already been taken")
@@ -1878,8 +1876,6 @@ defmodule ServiceRadar.Edge.AgentGatewaySync do
   defp metadata_value(metadata, key) when is_map(metadata) do
     Map.get(metadata, key) || Map.get(metadata, to_string(key))
   end
-
-  defp metadata_value(_metadata, _key), do: nil
 
   defp present_string?(value) when is_binary(value), do: String.trim(value) != ""
   defp present_string?(_value), do: false

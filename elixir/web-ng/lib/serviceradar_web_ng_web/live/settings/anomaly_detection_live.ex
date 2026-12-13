@@ -761,8 +761,6 @@ defmodule ServiceRadarWebNGWeb.Settings.AnomalyDetectionLive do
     end
   end
 
-  defp class_field(_values, _field), do: ""
-
   defp authorize(socket) do
     if RBAC.can?(socket.assigns.current_scope, @permission),
       do: :ok,
@@ -1110,8 +1108,6 @@ defmodule ServiceRadarWebNGWeb.Settings.AnomalyDetectionLive do
       end
     end)
   end
-
-  defp ash_form_errors(_err), do: []
 
   defp first_path_field(%{path: [field | _]}) when is_atom(field), do: field
   defp first_path_field(_error), do: nil

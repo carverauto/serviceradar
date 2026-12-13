@@ -26,7 +26,7 @@ defmodule ServiceRadar.Inventory.Availability.History do
 
   @subject "availability.transitions.device"
 
-  @type record :: %{required(String.t()) => term()}
+  @type transition_record :: %{required(String.t()) => term()}
 
   @doc "The JetStream subject the history is published on."
   @spec subject() :: String.t()
@@ -37,7 +37,7 @@ defmodule ServiceRadar.Inventory.Availability.History do
   carries it (string keys): `uid`, `from`, `to`, `from_since`, `changed_at`, `decided_by` and
   `conflict`.
   """
-  @spec record(map()) :: record()
+  @spec record(map()) :: transition_record()
   def record(%{"uid" => uid, "from" => from, "to" => to} = transition) do
     decided_by = transition["decided_by"] || %{}
 
@@ -56,7 +56,7 @@ defmodule ServiceRadar.Inventory.Availability.History do
   end
 
   @doc "The stable message id of a history record."
-  @spec msg_id(record()) :: String.t()
+  @spec msg_id(transition_record()) :: String.t()
   def msg_id(%{"device_uid" => uid, "changed_at" => changed_at, "to_state" => to}) do
     digest =
       :sha256

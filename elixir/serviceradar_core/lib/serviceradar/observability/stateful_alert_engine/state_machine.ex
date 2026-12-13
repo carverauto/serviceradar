@@ -353,10 +353,8 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.StateMachine do
             {:halt, {:error, reason}}
 
           resolved ->
-            case store_snapshot(resolved, rule, state, key) do
-              :ok -> {:cont, acc + 1}
-              {:error, reason} -> {:halt, {:error, reason}}
-            end
+            :ok = store_snapshot(resolved, rule, state, key)
+            {:cont, acc + 1}
         end
       end
     end)

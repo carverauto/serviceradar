@@ -41,6 +41,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.View do
             form={@mapper_form}
             seeds_text={@mapper_seeds_text}
             mapper_agents={@mapper_agents}
+            unifi_credential_options={@mapper_unifi_credential_options}
             unifi_form={@mapper_unifi_form}
             unifi_present={@mapper_unifi_present}
             mikrotik={@mapper_mikrotik}
@@ -95,6 +96,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.View do
                   <% :groups -> %>
                     <SweepGroups.render
                       groups={@sweep_groups}
+                      availability_transition_events={@availability_transition_events}
                       summary_agents={@sweep_group_summary_agents}
                       lease_horizons={@sweep_lease_horizons}
                       sweep_command_statuses={@sweep_command_statuses}

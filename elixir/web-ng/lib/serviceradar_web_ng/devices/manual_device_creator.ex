@@ -697,14 +697,8 @@ defmodule ServiceRadarWebNG.Devices.ManualDeviceCreator do
       String.contains?(message, "ocsf_devices_unique_active_ip_idx")
   end
 
-  defp unique_uid_error_detail?(%InvalidAttribute{} = error) do
-    field = Map.get(error, :field)
-    validation = Map.get(error, :validation)
-    message = Map.get(error, :message)
-
-    field == :uid and
-      (unique_validation?(validation) or
-         (is_binary(message) and String.contains?(message, "has already been taken")))
+  defp unique_uid_error_detail?(%InvalidAttribute{field: field, message: message}) do
+    field == :uid and is_binary(message) and String.contains?(message, "has already been taken")
   end
 
   defp unique_uid_error_detail?(%Ash.Error.Changes.InvalidChanges{} = error) do

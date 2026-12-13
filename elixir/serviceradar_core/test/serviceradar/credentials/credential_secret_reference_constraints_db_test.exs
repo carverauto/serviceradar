@@ -585,6 +585,8 @@ defmodule ServiceRadar.Credentials.CredentialSecretReferenceConstraintsDbTest do
       "credential_broker_grants_secret_id_fkey" => "r",
       "declarative_check_credential_bindings_credential_secret_id_fkey" => "r",
       "device_snmp_credentials_credential_secret_id_fkey" => "r",
+      "horizon_integrations_api_key_secret_id_fkey" => "r",
+      "horizon_integrations_watchlist_api_key_secret_id_fkey" => "r",
       "installed_solution_pack_bindings_credential_secret_fkey" => "r",
       "integration_sources_credential_secret_id_fkey" => "r",
       "mapper_jobs_snmp_credential_secret_id_fkey" => "r",

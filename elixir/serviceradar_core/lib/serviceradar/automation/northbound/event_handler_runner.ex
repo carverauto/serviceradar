@@ -17,7 +17,6 @@ defmodule ServiceRadar.Automation.Northbound.EventHandlerRunner do
   alias ServiceRadar.Events.OcsfEventPublisher
   alias ServiceRadar.EventWriter.OCSF
 
-  require Ash.Query
   require Logger
 
   @type outcome ::

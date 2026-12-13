@@ -1276,8 +1276,6 @@ defmodule ServiceRadar.Automation.Ansible.AwxClient do
     MapSet.member?(keys, "template_id") and MapSet.subset?(keys, expected)
   end
 
-  defp subset_arg_keys?(_args, _expected), do: false
-
   defp exact_positive_arg(args, expected_keys, key) do
     if exact_arg_keys?(args, expected_keys), do: positive_arg(args, key), else: :error
   end
@@ -1285,8 +1283,6 @@ defmodule ServiceRadar.Automation.Ansible.AwxClient do
   defp positive_arg(args, key) when is_map(args) do
     positive_integer(Map.get(args, key))
   end
-
-  defp positive_arg(_args, _key), do: {:error, :invalid_positive_integer}
 
   defp valid_event_pair?(pair) when is_map(pair) do
     exact_arg_keys?(pair, @event_pair_keys) and

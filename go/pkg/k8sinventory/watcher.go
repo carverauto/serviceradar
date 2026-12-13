@@ -55,24 +55,34 @@ func StartCoreInformers(
 	}
 
 	svcLW := &cache.ListWatch{
-		ListFunc: func(opts metav1.ListOptions) (runtime.Object, error) {
-			return client.CoreV1().Services(namespace).List(ctx, opts)
+		ListWithContextFunc: func(callCtx context.Context, opts metav1.ListOptions) (runtime.Object, error) {
+			return client.CoreV1().Services(namespace).List(callCtx, opts)
 		},
-		WatchFunc: func(opts metav1.ListOptions) (watch.Interface, error) {
-			return client.CoreV1().Services(namespace).Watch(ctx, opts)
+		WatchFuncWithContext: func(callCtx context.Context, opts metav1.ListOptions) (watch.Interface, error) {
+			return client.CoreV1().Services(namespace).Watch(callCtx, opts)
 		},
 	}
-	wl.svcInformer = cache.NewSharedIndexInformer(svcLW, &corev1.Service{}, resync, cache.Indexers{})
+	wl.svcInformer = cache.NewSharedIndexInformer(
+		cache.ToListWatcherWithWatchListSemantics(svcLW, client),
+		&corev1.Service{},
+		resync,
+		cache.Indexers{},
+	)
 
 	sliceLW := &cache.ListWatch{
-		ListFunc: func(opts metav1.ListOptions) (runtime.Object, error) {
-			return client.DiscoveryV1().EndpointSlices(namespace).List(ctx, opts)
+		ListWithContextFunc: func(callCtx context.Context, opts metav1.ListOptions) (runtime.Object, error) {
+			return client.DiscoveryV1().EndpointSlices(namespace).List(callCtx, opts)
 		},
-		WatchFunc: func(opts metav1.ListOptions) (watch.Interface, error) {
-			return client.DiscoveryV1().EndpointSlices(namespace).Watch(ctx, opts)
+		WatchFuncWithContext: func(callCtx context.Context, opts metav1.ListOptions) (watch.Interface, error) {
+			return client.DiscoveryV1().EndpointSlices(namespace).Watch(callCtx, opts)
 		},
 	}
-	wl.sliceInformer = cache.NewSharedIndexInformer(sliceLW, &discoveryv1.EndpointSlice{}, resync, cache.Indexers{})
+	wl.sliceInformer = cache.NewSharedIndexInformer(
+		cache.ToListWatcherWithWatchListSemantics(sliceLW, client),
+		&discoveryv1.EndpointSlice{},
+		resync,
+		cache.Indexers{},
+	)
 
 	handler := cache.ResourceEventHandlerFuncs{
 		AddFunc:    func(any) { onChange() },
@@ -89,14 +99,19 @@ func StartCoreInformers(
 	synced := []cache.InformerSynced{wl.svcInformer.HasSynced, wl.sliceInformer.HasSynced}
 	if watchNodes {
 		nodeLW := &cache.ListWatch{
-			ListFunc: func(opts metav1.ListOptions) (runtime.Object, error) {
-				return client.CoreV1().Nodes().List(ctx, opts)
+			ListWithContextFunc: func(callCtx context.Context, opts metav1.ListOptions) (runtime.Object, error) {
+				return client.CoreV1().Nodes().List(callCtx, opts)
 			},
-			WatchFunc: func(opts metav1.ListOptions) (watch.Interface, error) {
-				return client.CoreV1().Nodes().Watch(ctx, opts)
+			WatchFuncWithContext: func(callCtx context.Context, opts metav1.ListOptions) (watch.Interface, error) {
+				return client.CoreV1().Nodes().Watch(callCtx, opts)
 			},
 		}
-		wl.nodeInformer = cache.NewSharedIndexInformer(nodeLW, &corev1.Node{}, resync, cache.Indexers{})
+		wl.nodeInformer = cache.NewSharedIndexInformer(
+			cache.ToListWatcherWithWatchListSemantics(nodeLW, client),
+			&corev1.Node{},
+			resync,
+			cache.Indexers{},
+		)
 		if _, err := wl.nodeInformer.AddEventHandler(handler); err != nil {
 			return nil, fmt.Errorf("node informer handler: %w", err)
 		}

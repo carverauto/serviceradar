@@ -17,7 +17,11 @@ defmodule ServiceRadar.AgentConfig.DependencyCatalog do
   alias ServiceRadar.AgentConfig.ConfigInstance
   alias ServiceRadar.AgentConfig.ConfigServer
   alias ServiceRadar.AgentConfig.DependencyResolvers
+  alias ServiceRadar.DeclarativeChecks.DeclarativeCheck
+  alias ServiceRadar.DeclarativeChecks.DeclarativeCheckCredentialBinding
   alias ServiceRadar.Edge.AgentConfigGenerator
+  alias ServiceRadar.Identity.AliasPolicy
+  alias ServiceRadar.Identity.DeviceAliasState
   alias ServiceRadar.Integrations.IntegrationSource
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.VisibilityProfile
@@ -94,6 +98,27 @@ defmodule ServiceRadar.AgentConfig.DependencyCatalog do
         dispatch: :push_affected_agents,
         action_names: [:create, :update, :destroy, :enable, :disable, :reassign_device],
         description: "Service checks are delivered in the unified agent check list."
+      },
+      %Entry{
+        id: :declarative_check_agent_config,
+        resource: DeclarativeCheck,
+        config_type: :agent,
+        generator: AgentConfigGenerator,
+        affected_agents: {DependencyResolvers, :declarative_check_agents, []},
+        dispatch: :push_affected_agents,
+        action_names: [:create, :update, :destroy],
+        description: "Edge-bearing declarative checks are compiled into agent plugin assignments."
+      },
+      %Entry{
+        id: :declarative_check_credential_binding_agent_config,
+        resource: DeclarativeCheckCredentialBinding,
+        config_type: :agent,
+        generator: AgentConfigGenerator,
+        affected_agents: {DependencyResolvers, :declarative_check_binding_agents, []},
+        dispatch: :push_affected_agents,
+        action_names: [:create, :upsert, :update, :destroy],
+        description:
+          "Declarative check credential bindings supply broker grants for compiled edge checks."
       },
       %Entry{
         id: :plugin_assignment_agent_config,
@@ -213,6 +238,13 @@ defmodule ServiceRadar.AgentConfig.DependencyCatalog do
         Device,
         :mapper,
         MapperCompiler
+      ),
+      config_server_entry(
+        :mapper_device_alias_state_config,
+        DeviceAliasState,
+        :mapper,
+        MapperCompiler,
+        affected_agents: {DependencyResolvers, :mapper_alias_agents, []}
       ),
       config_server_entry(
         :mapper_snmp_profile_config,
@@ -337,6 +369,22 @@ defmodule ServiceRadar.AgentConfig.DependencyCatalog do
 
   @doc "Returns entries matching an Ash notification resource and action."
   @spec for_notification(Notification.t()) :: [entry()]
+  def for_notification(%Notification{resource: DeviceAliasState, action: %{type: type}} = notice)
+      when type in [:create, :update, :destroy] do
+    previous =
+      case type do
+        :create -> nil
+        :update -> notice.changeset && notice.changeset.data
+        :destroy -> notice.data
+      end
+
+    current = if type == :destroy, do: nil, else: notice.data
+
+    if mapper_alias(previous) == mapper_alias(current),
+      do: [],
+      else: for_resource(DeviceAliasState)
+  end
+
   def for_notification(%Notification{resource: resource, action: action}) do
     resource
     |> for_resource()
@@ -344,6 +392,15 @@ defmodule ServiceRadar.AgentConfig.DependencyCatalog do
   end
 
   def for_notification(_notification), do: []
+
+  defp mapper_alias(%DeviceAliasState{alias_type: :ip, state: state} = record)
+       when state in [:confirmed, :updated] do
+    if AliasPolicy.valid_alias_ip?(record.alias_value) do
+      {record.partition, record.alias_value, record.device_id}
+    end
+  end
+
+  defp mapper_alias(_record), do: nil
 
   defp matches_action?(%Entry{} = entry, action) do
     action_type = Map.get(action, :type)
@@ -423,6 +480,8 @@ defmodule ServiceRadar.AgentConfig.DependencyCatalog do
       compiler_source_resources() ++
         [
           ConfigInstance,
+          DeclarativeCheck,
+          DeclarativeCheckCredentialBinding,
           IntegrationSource,
           ServiceCheck,
           PluginAssignment,

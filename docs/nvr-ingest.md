@@ -364,7 +364,7 @@ busy pool or a closed recovery gate. Malformed requests answer 400
 `invalid_lookup_request` or `invalid_inventory_request` before any read.
 
 The client functions are `ServiceRadarNVRClient.status/2`, `lookup_blocks/3`,
-`block_page/4` and `reclaim_block/4`.
+`block_page/4`, `reclaim_block/4` and `recover_block/4`.
 
 ## Local block reclaim
 
@@ -394,6 +394,57 @@ recovering a tombstoned block ID is refused. On restart, the NVR loads
 partial line, and failing closed on unsafe or corrupt journal files), completes
 any tombstoned unlinks left behind by a crash, and reports tombstoned blocks as
 `reclaimed` in lookup.
+
+## Interrupted block recovery
+
+`POST /v1/blocks/<block_id>/recover` on the same authenticated ingest listener
+finishes one block whose writer stopped before sealing it, within a 35-second
+request deadline. Send exactly one
+`Content-Type: application/vnd.serviceradar.nvr-recover.v1+json` header. The body
+is the canonical JSON header of the block's ingest request without its length
+prefix: `version: 1`, `storage_id`, `recovery_generation`, `identity` and
+`clock_epoch`, at most 1024 bytes. The generation is the member's current one, and
+the identity must derive `block_id`.
+
+A 200 answer is canonical JSON with `version: 1`, `storage_id`, `block_id` and
+`status`:
+
+| `status` | Meaning |
+| --- | --- |
+| `sealed` | The block was cut back to its last committed fragment and sealed, or was already sealed |
+| `discarded` | The verified journal committed no fragment, so the block held no media and its directory was removed |
+
+Other blocks keep recording meanwhile. The route returns 409 `block_active`
+while a writer, publication or recovery holds the block, 409 `block_unrecoverable`
+when the journal or committed media fails verification, 409 `block_reclaimed`
+for a tombstoned block, 404 `block_not_found` for a missing or malformed block ID,
+400 `invalid_recover_request` for a malformed request and 401 for an
+unauthorized caller.
+
+A 503 (`recover_unavailable` with `retry-after: 1`, or `ingest_unavailable`) and a
+lost response are unknown outcomes. The NVR answers 503 for unavailable storage or
+while it recovers another block, but also when the recovery gate closes after the
+block was sealed or removed, or when the recovery fails or reaches its own
+25-second deadline part way. Recovery also continues after its caller is gone. Look
+the block up or repeat the request; repeating it is safe. A block that was
+already removed then answers 404, and an empty one whose removal was cut off part
+way answers 409 `block_unrecoverable`.
+
+Core's `NVRReconcileJob` runs every 5 minutes for each configured member. It takes
+up to 100 of the oldest unresolved reservations and processes those older than
+10 minutes once the member is ready. It looks up their blocks, attempts recovery
+for incomplete or unresolved blocks, and catalogs verified sealed blocks once
+their writers have retired. The recorder claim counts as retired for a block
+when the claim is no longer live or has reserved a later block. Core applies
+the camera's recording policy at catalog registration and enqueues any required
+archive upload. Core defers blocks still being written and retries transient
+failures on later passes.
+
+Core marks a reservation `block_absent` when lookup reports an absent or
+reclaimed block or when recovery discards a verified empty block. It marks
+definitive recovery or media verification failures `unrecoverable_journal` and
+leaves their files on the volume. The job processes only blocks with a Core
+reservation.
 
 ## Playback read listener
 
@@ -540,6 +591,8 @@ packaged client and direct TLS requests: tombstone durability, partial-tail
 truncation and crash-unlink completion on restart, idempotent retries and
 conflict/mismatch refusals, immediate capacity and block-cap release, refusal
 to re-ingest tombstoned IDs, and fail-closed behavior on an unsafe journal.
+It also recovers an interrupted block, discards an empty one and refuses a
+corrupt one over the same listener while another block records.
 `//elixir/serviceradar_nvr:archive_release_test` runs the archive cases of the
 same harness on the Longshore-qualified executor pool: the packaged client
 archives a network-ingested block to a synthetic loopback object store, every

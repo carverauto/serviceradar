@@ -61,7 +61,6 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandResultCoordinato
           result -> result
         end
       else
-        false -> {:error, :authenticated_agent_required}
         {:error, _reason} = error -> error
       end
     else
@@ -643,7 +642,6 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandResultCoordinato
           fail_known_execution(bundle, token, digest, reason, now, opts)
       end
     else
-      false -> {:error, :terminal_job_evidence_missing}
       {:error, reason} -> fail_known_execution(bundle, token, digest, reason, now, opts)
     end
   end

@@ -43,6 +43,9 @@ newgrp docker
 
 Install [Docker Desktop](https://www.docker.com/products/docker-desktop/) and ensure it's running.
 
+For Apple Silicon Macs running the `linux/amd64` OTP 29 images under Rosetta 2,
+see the [Compose JIT setting](docs/docs/docker-setup.md#apple-silicon-with-rosetta-2).
+
 ## Quick Start
 
 1. **Clone and navigate**:
@@ -435,7 +438,8 @@ On first startup, ServiceRadar generates:
 **Save your admin password**. The password is stored in the `admin-creds` volume,
 separate from the shared cert volume, at `/etc/serviceradar/admin/admin-password`:
 ```bash
-docker compose exec web-ng cat /etc/serviceradar/admin/admin-password
+docker compose exec -T web-ng /app/bin/serviceradar_web_ng eval \
+  'IO.write(File.read!("/etc/serviceradar/admin/admin-password"))'
 ```
 
 ## Support

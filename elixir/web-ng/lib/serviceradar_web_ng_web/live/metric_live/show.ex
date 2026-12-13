@@ -352,7 +352,7 @@ defmodule ServiceRadarWebNGWeb.MetricLive.Show do
         entity: "otel_metrics",
         query: query,
         draft: query,
-        page_path: page_path || "/observability/metrics/#{span_id}",
+        page_path: page_path,
         error: nil,
         loading: false
       })
@@ -657,8 +657,6 @@ defmodule ServiceRadarWebNGWeb.MetricLive.Show do
       :error -> nil
     end
   end
-
-  defp span_detail_path(_), do: nil
 
   defp parse_timestamp(nil), do: :error
   defp parse_timestamp(""), do: :error

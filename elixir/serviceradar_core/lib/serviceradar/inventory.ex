@@ -71,6 +71,7 @@ defmodule ServiceRadar.Inventory do
     resource ServiceRadar.Inventory.DistinctDeviceAssertion
     resource ServiceRadar.Inventory.MergeAudit
     resource ServiceRadar.Inventory.Identity.ReconciliationRun
+    resource ServiceRadar.Inventory.AvailabilitySettings
     resource ServiceRadar.Inventory.DeviceCleanupSettings
     resource ServiceRadar.Inventory.DeviceHostnameRdnsSettings
     resource ServiceRadar.Inventory.VirtualizationCluster

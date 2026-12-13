@@ -267,9 +267,6 @@ defmodule ServiceRadar.Observability.ZenRuleSync do
 
       {:error, reason} ->
         {:error, reason, rule}
-
-      unexpected ->
-        {:error, {:unexpected_result, unexpected}, rule}
     end
   rescue
     error ->

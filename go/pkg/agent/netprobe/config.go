@@ -34,7 +34,7 @@ type ParsedVisibilityConfig struct {
 	BinaryOverridePath string
 }
 
-// stringList decodes a JSON array of strings while additionally tolerating the
+// decodeStringList decodes a JSON array of strings while additionally tolerating the
 // documented compatibility form of a plain JSON string: a non-empty string
 // (whitespace-trimmed) decodes as a single-element list, and an empty or
 // whitespace-only string decodes as an explicit empty list. Core-side delivery
@@ -45,48 +45,45 @@ type ParsedVisibilityConfig struct {
 // flow-attribution outage: `capture_interfaces` persisted as a scalar string
 // failed the `[]string` decode on every cycle and the agent never acked
 // another config version).
-type stringList []string
-
-func (s *stringList) UnmarshalJSON(data []byte) error {
+//
+// Callers decode via json.RawMessage and wrap errors with the field name because
+// Go 1.27's json/v2-backed encoding/json returns custom UnmarshalJSON errors
+// verbatim without attaching the enclosing struct field path.
+func decodeStringList(data []byte) ([]string, error) {
 	token := strings.TrimSpace(string(data))
 	if token == "null" {
-		*s = nil
-		return nil
+		return nil, nil
 	}
 
 	if strings.HasPrefix(token, `"`) {
 		var single string
 		if err := json.Unmarshal(data, &single); err != nil {
-			return err
+			return nil, err
 		}
 
 		if single = strings.TrimSpace(single); single == "" {
-			*s = stringList{}
-		} else {
-			*s = stringList{single}
+			return []string{}, nil
 		}
 
-		return nil
+		return []string{single}, nil
 	}
 
 	var values []string
 	if err := json.Unmarshal(data, &values); err != nil {
-		return err
+		return nil, err
 	}
 
-	*s = stringList(values)
-
-	return nil
+	return values, nil
 }
 
 type bootstrapConfig struct {
-	Enabled                      bool       `json:"enabled"`
-	CaptureInterfaces            stringList `json:"capture_interfaces,omitempty"`
-	FlowTableMaxEntries          uint32     `json:"flow_table_max_entries,omitempty"`
-	ProcessSnapshotIntervalS     uint32     `json:"process_snapshot_interval_s,omitempty"`
-	ExternalFlowMatchWindowMs    uint32     `json:"external_flow_match_window_ms,omitempty"`
-	FlowAttributionIpcBatch      bool       `json:"flow_attribution_ipc_batch"`
-	EmitRawFlowAttributionEvents bool       `json:"emit_raw_flow_attribution_events"`
+	Enabled                      bool     `json:"enabled"`
+	CaptureInterfaces            []string `json:"capture_interfaces,omitempty"`
+	FlowTableMaxEntries          uint32   `json:"flow_table_max_entries,omitempty"`
+	ProcessSnapshotIntervalS     uint32   `json:"process_snapshot_interval_s,omitempty"`
+	ExternalFlowMatchWindowMs    uint32   `json:"external_flow_match_window_ms,omitempty"`
+	FlowAttributionIpcBatch      bool     `json:"flow_attribution_ipc_batch"`
+	EmitRawFlowAttributionEvents bool     `json:"emit_raw_flow_attribution_events"`
 	// Written so netprobe has it from BOOT, not only once the agent connects and
 	// applies config. The payloads that need it (DPI subject selection, the
 	// process snapshot's subject) start flowing before the first apply.
@@ -94,14 +91,14 @@ type bootstrapConfig struct {
 }
 
 type addonConfig struct {
-	Enabled                      *bool      `json:"enabled"`
-	CaptureInterfaces            stringList `json:"capture_interfaces"`
-	DefaultSampleIntervalMs      *uint32    `json:"default_sample_interval_ms"`
-	FlowTableMaxEntries          *uint32    `json:"flow_table_max_entries"`
-	ProcessSnapshotIntervalS     *uint32    `json:"process_snapshot_interval_s"`
-	ExternalFlowMatchWindowMs    *uint32    `json:"external_flow_match_window_ms"`
-	FlowAttributionIpcBatch      *bool      `json:"flow_attribution_ipc_batch"`
-	EmitRawFlowAttributionEvents *bool      `json:"emit_raw_flow_attribution_events"`
+	Enabled                      *bool           `json:"enabled"`
+	CaptureInterfaces            json.RawMessage `json:"capture_interfaces"`
+	DefaultSampleIntervalMs      *uint32         `json:"default_sample_interval_ms"`
+	FlowTableMaxEntries          *uint32         `json:"flow_table_max_entries"`
+	ProcessSnapshotIntervalS     *uint32         `json:"process_snapshot_interval_s"`
+	ExternalFlowMatchWindowMs    *uint32         `json:"external_flow_match_window_ms"`
+	FlowAttributionIpcBatch      *bool           `json:"flow_attribution_ipc_batch"`
+	EmitRawFlowAttributionEvents *bool           `json:"emit_raw_flow_attribution_events"`
 	// Both declared by addons/netprobe/config.schema.json since the manifest
 	// was written, and both absent from this struct until now -- so an operator
 	// who set DPI or a per-device binding through the add-on surface had it
@@ -113,8 +110,32 @@ type addonConfig struct {
 }
 
 type addonDpiConfig struct {
-	Enabled   *bool      `json:"enabled"`
-	Protocols stringList `json:"protocols"`
+	Enabled   *bool    `json:"enabled"`
+	Protocols []string `json:"protocols"`
+}
+
+func (d *addonDpiConfig) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		Enabled   *bool           `json:"enabled"`
+		Protocols json.RawMessage `json:"protocols"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+
+	var protocols []string
+	if len(raw.Protocols) > 0 {
+		var err error
+		protocols, err = decodeStringList(raw.Protocols)
+		if err != nil {
+			return fmt.Errorf("protocols: %w", err)
+		}
+	}
+
+	d.Enabled = raw.Enabled
+	d.Protocols = protocols
+
+	return nil
 }
 
 type addonFingerprintConfig struct {
@@ -240,8 +261,14 @@ func ApplyAddonConfigJSON(
 	if addon.Enabled != nil {
 		merged.Enabled = *addon.Enabled
 	}
-	if addon.CaptureInterfaces != nil {
-		merged.CaptureInterfaces = trimStrings(addon.CaptureInterfaces)
+	if len(addon.CaptureInterfaces) > 0 {
+		captureInterfaces, err := decodeStringList(addon.CaptureInterfaces)
+		if err != nil {
+			return nil, fmt.Errorf("parse netprobe add-on config: capture_interfaces: %w", err)
+		}
+		if captureInterfaces != nil {
+			merged.CaptureInterfaces = trimStrings(captureInterfaces)
+		}
 	}
 	if addon.DefaultSampleIntervalMs != nil {
 		merged.DefaultSampleIntervalMs = *addon.DefaultSampleIntervalMs

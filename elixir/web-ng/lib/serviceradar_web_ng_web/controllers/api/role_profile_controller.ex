@@ -13,8 +13,6 @@ defmodule ServiceRadarWebNGWeb.Api.RoleProfileController do
   alias ServiceRadar.Identity.RoleProfile
   alias ServiceRadar.Identity.RoleProfilePolicy
 
-  require Ash.Query
-
   action_fallback(ServiceRadarWebNGWeb.Api.FallbackController)
 
   @impl true

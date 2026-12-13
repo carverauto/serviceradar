@@ -46,12 +46,27 @@ fn translates_horizon_outages_with_filters_and_time_bounds() {
 #[test]
 fn translates_horizon_bgp_zombies_and_paths() {
     let bgp = translate_starrocks(
-        "in:horizon_bgp kind:(hijack,watchlist) level:critical prefix:198.51.100.0/24 origin_asn:64512 rpki_status:invalid watchlist_id:wl-1 client_label:core-edge",
+        "in:horizon_bgp kind:(hijack,watchlist) level:critical prefix:198.51.100.0/24 origin_asn:64512 rpki_status:invalid watchlist_id:wl-1 client_label:core-edge pathsense_score:>=0.75 pathsense_band:(unusual,typical) pathsense_model_date:20261203 sort:pathsense_score:desc",
     )
     .expect("should translate horizon_bgp");
     assert!(bgp.sql.contains("FROM serviceradar.horizon_bgp_events"));
     assert!(bgp.sql.contains("`kind` IN ('hijack', 'watchlist')"));
     assert!(bgp.sql.contains("`origin_asn` = 64512"));
+    assert!(bgp.sql.contains("`pathsense_score` >= 0.75"));
+    assert!(
+        bgp.sql
+            .contains("`pathsense_band` IN ('unusual', 'typical')")
+    );
+    assert!(bgp.sql.contains("`pathsense_model_date` = '20261203'"));
+    assert!(bgp.sql.contains("ORDER BY `pathsense_score` DESC"));
+
+    let bgp_viz = bgp
+        .viz
+        .expect("should include viz metadata for horizon_bgp");
+    let bgp_cols: Vec<&str> = bgp_viz.columns.iter().map(|c| c.name.as_str()).collect();
+    assert!(bgp_cols.contains(&"pathsense_score"));
+    assert!(bgp_cols.contains(&"pathsense_band"));
+    assert!(bgp_cols.contains(&"pathsense_model_date"));
 
     let zombies = translate_starrocks(
         "in:horizon_zombies status:active prefix:203.0.113.0/24 origin_asn:64513 episode_id:ep-42 is_beacon:true divergence_pct:>=25.5",
@@ -252,6 +267,8 @@ fn rejects_non_finite_floats() {
         "in:horizon_isp_accountability forwarding_loss_pct:Infinity",
         "in:horizon_isp_accountability forwarding_loss_pct:-Infinity",
         "in:horizon_outages avg_forwarding_loss_pct:NaN",
+        "in:horizon_bgp pathsense_score:NaN",
+        "in:horizon_bgp pathsense_score:>inf",
         "in:horizon_zombies divergence_pct:>inf",
         "in:horizon_paths avg_rtt_ms:<-inf",
     ] {
@@ -314,6 +331,13 @@ fn supports_integer_in_lists_and_validates_numeric_and_bool_operators() {
         ServiceError::InvalidRequest(ref msg) if msg.contains("equality and ordered comparisons")
     ));
 
+    let bgp_float_list_err = translate_starrocks("in:horizon_bgp pathsense_score:(0.5,0.9)")
+        .expect_err("horizon_bgp float list filter should fail operator check");
+    assert!(matches!(
+        bgp_float_list_err,
+        ServiceError::InvalidRequest(ref msg) if msg.contains("equality and ordered comparisons")
+    ));
+
     let bool_list_err = translate_starrocks("in:horizon_zombies is_beacon:(true,false)")
         .expect_err("bool list filter should fail operator check");
     assert!(matches!(
@@ -352,4 +376,19 @@ fn horizon_isp_accountability_emits_day_partition_bounds_matching_time_window() 
     let unbounded = translate_starrocks("in:horizon_isp_accountability limit:10")
         .expect("unbounded query should translate");
     assert!(!unbounded.sql.contains(" WHERE "));
+}
+
+#[test]
+fn horizon_bgp_promotes_text_wildcards_to_like() {
+    let resp = translate_starrocks(
+        "in:horizon_bgp pathsense_band:%usu% !pathsense_model_date:%2025% kind:%leak% rpki_status:%invalid%",
+    )
+    .expect("wildcard filters on horizon_bgp text fields should translate");
+
+    assert!(resp.sql.contains("LOWER(`pathsense_band`) LIKE '%usu%'"));
+    assert!(resp.sql.contains(
+        "(`pathsense_model_date` IS NULL OR LOWER(`pathsense_model_date`) NOT LIKE '%2025%')"
+    ));
+    assert!(resp.sql.contains("LOWER(`kind`) LIKE '%leak%'"));
+    assert!(resp.sql.contains("LOWER(`rpki_status`) LIKE '%invalid%'"));
 }

@@ -29,7 +29,6 @@ defmodule ServiceRadar.Plugins.AlertRuleCatalog do
   alias ServiceRadar.Plugins.PluginPackage
 
   require Ash.Query
-  require Logger
 
   # What a plugin owns. Everything else on the row belongs to the operator.
   @definition_fields [:description, :signal, :match, :group_by, :event, :alert]

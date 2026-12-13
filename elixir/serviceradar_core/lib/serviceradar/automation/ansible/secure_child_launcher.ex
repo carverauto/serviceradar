@@ -632,9 +632,6 @@ defmodule ServiceRadar.Automation.Ansible.SecureChildLauncher do
       else: {:error, {:callback_permissions_required, missing}}
   end
 
-  defp require_action_permissions(_authorization, _contract),
-    do: {:error, :fresh_authorization_required}
-
   defp required_permissions(nil), do: [@launch_permission]
 
   defp required_permissions(contract) do

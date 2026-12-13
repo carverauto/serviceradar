@@ -122,7 +122,7 @@ func runEdgePackageCommand(cfg *CmdConfig) error {
 		return RunEdgePackageRevoke(cfg)
 	case "token":
 		return RunEdgePackageToken(cfg)
-	case "mtls":
+	case securityModeMTLS:
 		// Shorthand for sysmon-osx mTLS package creation
 		if cfg.EdgePackageComponentType == "" {
 			cfg.EdgePackageComponentType = "checker:sysmon-osx"

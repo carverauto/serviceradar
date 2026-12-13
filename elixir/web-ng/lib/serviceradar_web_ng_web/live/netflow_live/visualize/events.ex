@@ -183,7 +183,7 @@ defmodule ServiceRadarWebNGWeb.NetflowLive.Visualize.Events do
     asn = to_int(asn_raw)
     rir_hint = normalize_rir_hint(Map.get(params, "rir_hint"))
 
-    if is_integer(asn) and asn > 0 do
+    if asn > 0 do
       lookup =
         case fetch_asn_registry_data(asn, rir_hint) do
           {:ok, data} ->

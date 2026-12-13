@@ -189,6 +189,157 @@ defmodule ServiceRadar.Dashboards.ManifestTest do
     assert "data_frames[0].coordinates must include latitude/longitude or geometry field names" in errors
   end
 
+  test "allows empty data_frames for API-driven browser dashboards and rejects non-list data_frames" do
+    api_manifest = put_in(valid_manifest(), ["data_frames"], [])
+    assert {:ok, parsed} = Manifest.from_map(api_manifest)
+    assert parsed.data_frames == []
+
+    bad_manifest = put_in(valid_manifest(), ["data_frames"], "not-a-list")
+    assert {:error, errors} = Manifest.from_map(bad_manifest)
+    assert "data_frames must be a list" in errors
+  end
+
+  test "validates generic manifest-declared api_proxy with SecretBroker auth and typed route params" do
+    manifest =
+      valid_manifest()
+      |> Map.put("data_frames", [])
+      |> Map.put("capabilities", ["api.proxy", "map.deck.render"])
+      |> Map.put("api_proxy", %{
+        "allowed_hosts" => ["API.Example.COM", "api.example.com"],
+        "auth" => %{
+          "type" => "header",
+          "header" => "X-API-Key",
+          "credential_setting" => "vendor_secret_id",
+          "base_url_setting" => "vendor_base_url"
+        },
+        "routes" => [
+          %{
+            "method" => "get",
+            "path" => "/v1/sites/:site_id/asns/:asn/events/:event_uuid/:seq/:slug",
+            "permission" => "analytics.view",
+            "params" => %{
+              "site_id" => "id",
+              "asn" => "asn",
+              "event_uuid" => "uuid",
+              "seq" => "int",
+              "slug" => "slug"
+            }
+          },
+          %{
+            "method" => "post",
+            "path" => "/v1/alerts",
+            "permission" => "settings.integrations.manage"
+          }
+        ]
+      })
+
+    assert {:ok, parsed} = Manifest.from_map(manifest)
+    assert "api.proxy" in parsed.capabilities
+    assert parsed.api_proxy["allowed_hosts"] == ["api.example.com"]
+
+    assert parsed.api_proxy["auth"] == %{
+             "type" => "header",
+             "header" => "x-api-key",
+             "credential_setting" => "vendor_secret_id",
+             "base_url_setting" => "vendor_base_url"
+           }
+
+    assert [
+             %{
+               "method" => "GET",
+               "path" => "/v1/sites/:site_id/asns/:asn/events/:event_uuid/:seq/:slug",
+               "permission" => "analytics.view",
+               "params" => %{
+                 "site_id" => "id",
+                 "asn" => "asn",
+                 "event_uuid" => "uuid",
+                 "seq" => "int",
+                 "slug" => "slug"
+               }
+             },
+             %{
+               "method" => "POST",
+               "path" => "/v1/alerts",
+               "permission" => "settings.integrations.manage",
+               "params" => %{}
+             }
+           ] = parsed.api_proxy["routes"]
+  end
+
+  test "validates api_proxy using built-in horizon integration without requiring allowed_hosts" do
+    manifest =
+      valid_manifest()
+      |> Map.put("data_frames", [])
+      |> Map.put("capabilities", ["api.proxy"])
+      |> Map.put("api_proxy", %{
+        "auth" => %{"type" => "bearer", "integration" => "horizon"},
+        "routes" => [
+          %{
+            "method" => "GET",
+            "path" => "/api/v1/asn/:asn/routing-security",
+            "permission" => "analytics.view",
+            "params" => %{"asn" => "asn"}
+          }
+        ]
+      })
+
+    assert {:ok, parsed} = Manifest.from_map(manifest)
+    assert parsed.api_proxy["auth"]["integration"] == "horizon"
+    assert parsed.api_proxy["auth"]["header"] == "authorization"
+    assert parsed.api_proxy["auth"]["prefix"] == "Bearer "
+  end
+
+  test "rejects unsafe or malformed api_proxy declarations" do
+    manifest =
+      valid_manifest()
+      |> Map.put("capabilities", ["api.proxy"])
+      |> Map.put("api_proxy", %{
+        "allowed_hosts" => ["127.0.0.1"],
+        "auth" => %{
+          "type" => "header",
+          "header" => "Host",
+          "integration" => "unknown"
+        },
+        "routes" => [
+          %{
+            "method" => "PUT",
+            "path" => "/api/../admin/:id",
+            "permission" => "bad permission!",
+            "params" => %{"missing" => "id", "id" => "regex"}
+          }
+        ]
+      })
+
+    assert {:error, errors} = Manifest.from_map(manifest)
+    assert "api_proxy.allowed_hosts[0] must be a valid DNS hostname" in errors
+
+    assert "api_proxy.allowed_hosts must be non-empty unless api_proxy.auth.integration is set" in errors
+
+    assert "api_proxy.auth.header host is forbidden" in errors
+    assert "api_proxy.auth.integration must be one of: horizon (got unknown)" in errors
+
+    assert "api_proxy.routes[0].method must be one of: GET, POST, PATCH, DELETE (got PUT)" in errors
+
+    assert "api_proxy.routes[0].path contains forbidden characters" in errors
+    assert "api_proxy.routes[0].permission must be a valid permission identifier" in errors
+    assert "api_proxy.routes[0].params.missing does not match any path parameter" in errors
+  end
+
+  test "rejects api_proxy with empty routes or missing header when auth.type is header" do
+    manifest =
+      valid_manifest()
+      |> Map.put("capabilities", ["api.proxy"])
+      |> Map.put("api_proxy", %{
+        "allowed_hosts" => ["api.example.com"],
+        "auth" => %{"type" => "header"},
+        "routes" => []
+      })
+
+    assert {:error, errors} = Manifest.from_map(manifest)
+    assert "api_proxy.auth.header is required when api_proxy.auth.type is header" in errors
+    assert "api_proxy.routes must be a non-empty list" in errors
+  end
+
   test "validates settings schema with existing plugin config schema rules" do
     manifest =
       put_in(valid_manifest(), ["settings_schema"], %{

@@ -50,15 +50,16 @@ global:
     allowInsecureStorage: false
 
 image:
-  # Base registry/repository prefix for first-party ServiceRadar images. They
-  # are published only here and pull anonymously; ghcr.io/carverauto does not
-  # carry current releases. Override only to pull from your own mirror.
-  registry: registry.carverauto.dev/serviceradar
-  # Published images pull anonymously, so this secret is only needed for an
-  # authenticated mirror. Set it to "" to drop the reference. Every chart pod
+  # Base registry/repository prefix for first-party ServiceRadar images.
+  # Releases are mirrored to ghcr.io/carverauto, which pulls anonymously.
+  # Our own deployments set registry.carverauto.dev/serviceradar instead (see
+  # values-demo.yaml and values-tenant.yaml). Override to pull from a mirror.
+  registry: ghcr.io/carverauto
+  # Published images pull anonymously, so no secret is needed by default. Set a
+  # secret name when pulling through an authenticated mirror. Every chart pod
   # renders it, including those that pull image.thirdParty images. The dgraph
   # subchart does not read it; see dgraph.image.pullSecrets.
-  registryPullSecret: registry-carverauto-dev-cred
+  registryPullSecret: ""
   # Third-party images the chart's own templates render, as repository + tag
   # like gobgp.image, webrtc.turnServer.image and dgraph.image. To pull through
   # a mirror, override only `repository` so chart upgrades keep moving the tag.
@@ -233,9 +234,40 @@ natsCreds:
 # Kubernetes cluster.
 partitionId: ""
 
+# Consumers of the records native add-ons relay (record-relay:v1). Core
+# publishes them on addons.records.<addon_id>.v1 in its ADDON_RECORDS stream.
+# With no entries, no consumer identity can read it or publish a return; core,
+# the operator tools pod and the legacy organization-wide certificate keep
+# their existing grants (see docs/docs/data-pipeline.md).
+# Each entry renders a static NATS user for a client certificate whose subject
+# is CN=<identity>,OU=Kubernetes,O=ServiceRadar,L=San Francisco,ST=CA,C=US,
+# issued by the deployment's NATS CA. With nats.certificateAuthorization on,
+# core also has to adopt that certificate, like any other client.
+#   identity: the certificate CN; lowercase letters, digits and hyphens.
+#   addons:   the add-on IDs whose records it reads. For each, it may create
+#             and use one pull consumer, named <identity>_<addon_id> and
+#             filtered to addons.records.<addon_id>.v1 (the JetStream API's
+#             filtered create, which current NATS clients use).
+#   returns:  true also lets it publish addons.returns.<addon_id>.v1 for those
+#             add-ons (record-return:v1). Default false.
+# Its NATS client must use the inbox prefix _INBOX.<identity>.
+addonRecords:
+  # Set streamMetadata: true on a consumer to allow read-only JetStream
+  # lookups on the dedicated VANTAGE_STREAM_METADATA stream.
+  consumers: []
+  # - identity: example-consumer
+  #   addons: [example-addon]
+  #   returns: false
+
 nats:
   replicas: 3
   clusterName: "serviceradar"
+  # Require TLS 1.3 X25519MLKEM768 on the client listener. Enable only
+  # after every client has demonstrated hybrid negotiation with this broker.
+  requireHybridClientKex: false
+  # Require hybrid TLS on broker-to-broker routes. Use false temporarily
+  # during an upgrade if a route peer cannot yet negotiate the group.
+  requireHybridRouteKex: true
   # nats-server debug and trace logging. Debug writes [DBG] RAFT and ping-timer
   # lines continuously on every server; trace also logs every protocol message.
   # Turn them on only while diagnosing the NATS cluster.
@@ -308,6 +340,8 @@ nats:
   leafnodes:
     enabled: false
     port: 7422
+    # Requires hybrid TLS on the hub listener and managed leaf remotes.
+    requireHybridKex: true
     tls:
       extraDnsNames: []
   # NATS certificate authorization: with it on, the broker admits a client
@@ -321,6 +355,10 @@ nats:
   # it on, check that every chart identity is adopted.
   certificateAuthorization:
     enabled: false
+    # Optional public leaves for first adoption by Core. Use the consumer name
+    # without a leading serviceradar- for the Secret and PEM filenames.
+    # - {identity: example-reader, secretName: example-reader-tls, certificateKey: example-reader.pem}
+    addonCertificates: []
   # Do not set resources.limits.cpu by default: a CFS quota on nats-server can
   # freeze JetStream RAFT heartbeats and readloops across multiple periods after
   # a brief host/hypervisor vCPU pause (#5635).
@@ -530,6 +568,10 @@ vantage:
 
 core:
   replicas: 3
+  # Optional Deployment update strategy override (e.g. RollingUpdate with
+  # rollingUpdate: {maxSurge: 0, maxUnavailable: 1} on tightly-packed clusters
+  # with hard hostname topologySpread). Defaults to type: RollingUpdate.
+  strategy: {}
   # Graceful shutdown for the core-elx pod, which runs every core Oban queue.
   # On SIGTERM Oban stops fetching and waits obanShutdownGracePeriodSeconds for
   # executing jobs; one still running then is killed and left `executing` for a
@@ -790,6 +832,10 @@ core:
     # SERVICERADAR_JS_EXPOSURE_TRANSITIONS_MAX_BYTES.
     # exposure_dimensions is the corresponding CVE/package dictionary stream,
     # rendered as SERVICERADAR_JS_EXPOSURE_DIMENSIONS_MAX_BYTES.
+    #
+    # addon_records is the ADDON_RECORDS stream core creates for records native
+    # add-ons relay (three replicas, 7 days), rendered as
+    # SERVICERADAR_JS_ADDON_RECORDS_MAX_BYTES / _REPLICAS.
     streams:
       metrics: {}
       k8s_inventory: {}
@@ -802,6 +848,8 @@ core:
       telemetry_edge_record_recovery_v1: {}
       exposure_transitions: {}
       exposure_dimensions: {}
+      addon_records: {}
+      addon_returns: {}
       flows: {}
       ARANCINI_CAUSAL: {}
   # Core's threat-intel raw payload object store (OBJ_serviceradar_threat_intel,
@@ -1029,7 +1077,7 @@ core:
     #
     # Set to "" to fall back to the old existence-only check (for operators
     # running the chart against a deliberately pinned schema).
-    expectedVersion: "20261127120000"
+    expectedVersion: "20261211160000"
   # Stale device reaper settings - controls cleanup of IP-only "ghost" devices
   reaper:
     # How often to run the reaper job
@@ -1494,6 +1542,16 @@ geoipMmdb:
   storageClassName: ""
 webNg:
   replicas: 3
+  # Show signed receipt status for the recording catalog. Requires recording
+  # events and a configured receipt provider. This grants no export access.
+  recordingEvidence:
+    enabled: false
+    # Require a matching provider. Test receipts are never displayed as secured.
+    profile: production
+  # Optional Deployment update strategy override (e.g. RollingUpdate with
+  # rollingUpdate: {maxSurge: 0, maxUnavailable: 1} on tightly-packed clusters
+  # with hard hostname topologySpread).
+  strategy: {}
   database:
     poolSize: 10
     queueTargetMs: 2000
@@ -2683,9 +2741,13 @@ dgraph:
       timeoutSeconds: 5
       failureThreshold: 6
       successThreshold: 1
+    # Use /probe/graphql for readiness (matching upstream Dgraph defaults) so an
+    # Alpha that is still bootstrapping, lagging Raft, or unable to answer reads
+    # is kept out of Service endpoints. Keep liveness on /health?live=1 so
+    # Kubernetes does not restart-loop a follower while it catches up.
     customReadinessProbe:
       httpGet:
-        path: /health
+        path: /probe/graphql
         port: 8080
         scheme: HTTPS
       initialDelaySeconds: 15
@@ -3379,6 +3441,15 @@ analytics:
 # publication are not enabled by this workload; private workload-authenticated
 # ingest remains opt-in under nvr.ingest, and verified block upload to a bucket
 # under nvr.archive.
+# Defaults to nvr.enabled. Set enabled explicitly for standalone recorders.
+cameraRecordingEvents:
+  enabled: null
+  # Only set after removing the paused stream and its reservation from NATS.
+  decommissioned: false
+  # 3Mi on tenant-2g, 32Mi on medium, 64Mi elsewhere. Reserved until decommissioned.
+  maxBytes: null
+  replicas: 1
+
 nvr:
   enabled: false
   replicas: 2

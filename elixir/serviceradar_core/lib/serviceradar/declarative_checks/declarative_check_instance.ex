@@ -19,8 +19,6 @@ defmodule ServiceRadar.DeclarativeChecks.DeclarativeCheckInstance do
   alias ServiceRadar.DeclarativeChecks.ServiceStateProjector
   alias ServiceRadar.Policies.Checks.ActorHasPermission
 
-  require Ash.Query
-
   @view_check {ActorHasPermission, permission: "declarative_checks.view"}
   @manage_check {ActorHasPermission, permission: "declarative_checks.manage"}
   @evaluate_check {ActorHasPermission, permission: "declarative_checks.evaluate"}

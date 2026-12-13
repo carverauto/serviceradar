@@ -149,9 +149,19 @@ func ValidateConfig(cfg interface{}) error {
 
 // LoadAndValidate loads a configuration, normalizes SecurityConfig paths if present, and validates it.
 func (c *Config) LoadAndValidate(ctx context.Context, path string, cfg interface{}) error {
+	return c.LoadOverrideAndValidate(ctx, path, cfg, nil)
+}
+
+// LoadOverrideAndValidate loads a configuration, applies override (when non-nil) to the
+// loaded values, then normalizes SecurityConfig paths and validates the result.
+func (c *Config) LoadOverrideAndValidate(ctx context.Context, path string, cfg interface{}, override func(cfg interface{})) error {
 	err := c.loadAndValidateWithSource(ctx, path, cfg)
 	if err != nil {
 		return err
+	}
+
+	if override != nil {
+		override(cfg)
 	}
 
 	if err := c.normalizeSecurityConfig(cfg); err != nil {

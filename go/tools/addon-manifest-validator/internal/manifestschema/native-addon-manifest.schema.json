@@ -121,6 +121,16 @@
             "type": "string"
           }
         },
+        "devices": {
+          "type": "array",
+          "title": "Required host devices",
+          "description": "Host devices a systemd-supervised add-on opens, named by path: /dev/tpmrm0 (TPM resource manager) or /run/pcscd/pcscd.comm (PC/SC smart cards). The agent refuses activation for paths outside its host allowlist or for add-ons without systemd supervision. Empty by default.",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^/"
+          }
+        },
         "run_as": {
           "type": "string",
           "title": "Run-as user",
@@ -147,7 +157,7 @@
     "resources": {
       "type": "object",
       "title": "Resource limits",
-      "description": "CPU and memory limits the agent supervisor (agent-sidecar) and the systemd unit generator (systemd-service) enforce for this add-on. Add-ons that perform on-host compute (for example per-series anomaly detection) MUST declare limits so they cannot impact the host or the base agent. Omitted means unbounded, which is only acceptable for trivial control-only add-ons.",
+      "description": "Resource limits for this add-on. The agent supervisor applies limits to agent-sidecar processes. For systemd supervision, the updater writes a resource drop-in on the enabled service or on the bundled service named by the enabled timer (including systemd's same-name service default). A timer declaring resources must target a service in its bundle. Resource placement uses the bundled timer definition, so a host override that redirects the timer leaves the limits on the original service. On install or upgrade, the updater removes its resource drop-in from other bundled units and removes it from the service if the manifest no longer declares limits. Add-ons that perform on-host compute (for example per-series anomaly detection) MUST declare limits so they cannot impact the host or the base agent. Omission leaves the add-on without manifest limits, which is only acceptable for trivial control-only add-ons.",
       "additionalProperties": false,
       "properties": {
         "cpu_max_percent": {

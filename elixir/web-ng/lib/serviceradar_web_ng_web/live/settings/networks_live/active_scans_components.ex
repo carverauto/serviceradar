@@ -547,7 +547,6 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.ActiveScansComponents do
   def to_float(nil), do: 0.0
   def to_float(n) when is_float(n), do: n
   def to_float(n) when is_integer(n), do: n * 1.0
-  def to_float(n) when is_number(n), do: n * 1.0
 
   # Execution Status Badge
   attr :status, :atom, required: true

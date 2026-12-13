@@ -613,8 +613,6 @@ defmodule ServiceRadar.Plugins.SecretRefs do
     Map.get(params, "schema") == "serviceradar.plugin_inputs.v1" or Map.has_key?(params, "inputs")
   end
 
-  defp plugin_inputs_payload?(_params), do: false
-
   defp network_credential_ref?(value) when is_binary(value) do
     legacy_network_credential_ref?(value) or network_credential_grant_ref?(value)
   end
@@ -625,13 +623,9 @@ defmodule ServiceRadar.Plugins.SecretRefs do
     String.starts_with?(value, @network_credential_prefix)
   end
 
-  defp legacy_network_credential_ref?(_value), do: false
-
   defp network_credential_grant_ref?(value) when is_binary(value) do
     String.starts_with?(value, @network_credential_grant_prefix)
   end
-
-  defp network_credential_grant_ref?(_value), do: false
 
   defp legacy_network_credential_ref_id(ref) do
     secret_id = String.replace_prefix(ref, @network_credential_prefix, "")

@@ -12,8 +12,6 @@ defmodule ServiceRadarWebNGWeb.Api.BmpSettingsController do
   alias ServiceRadar.Observability.BmpSettings
   alias ServiceRadar.Observability.BmpSettingsRuntime
 
-  require Ash.Query
-
   action_fallback ServiceRadarWebNGWeb.Api.FallbackController
 
   @doc """

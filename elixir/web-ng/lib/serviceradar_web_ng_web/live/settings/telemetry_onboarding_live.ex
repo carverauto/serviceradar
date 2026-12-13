@@ -573,7 +573,6 @@ defmodule ServiceRadarWebNGWeb.Settings.TelemetryOnboardingLive do
   defp trace_link(_), do: nil
 
   defp error_detail({:error, detail}), do: detail
-  defp error_detail(_), do: nil
 
   # -- snippets ----------------------------------------------------------------
 

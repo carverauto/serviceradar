@@ -19,6 +19,8 @@ defmodule ServiceRadar.Notifications.DispatcherDeliveryTest do
 
   use ServiceRadar.DataCase, async: true
 
+  import Ecto.Query, only: [from: 2]
+
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Credentials.CredentialBrokerGrant
   alias ServiceRadar.Credentials.CredentialSecretProvider
@@ -35,6 +37,7 @@ defmodule ServiceRadar.Notifications.DispatcherDeliveryTest do
   alias ServiceRadar.Notifications.RateLimiter
   alias ServiceRadar.Notifications.Transport.Result
   alias ServiceRadar.Plugins.SecretRefs
+  alias ServiceRadar.Repo
   alias ServiceRadar.TestSupport
 
   require Ash.Query
@@ -289,6 +292,120 @@ defmodule ServiceRadar.Notifications.DispatcherDeliveryTest do
       assert {:ok, :suppressed} =
                Dispatcher.deliver(id, actor: actor, now: now, transport: StubTransport)
     end
+
+    test "a :resolve close-out is delivered even within the route throttle window", %{
+      actor: actor
+    } do
+      channel = create_channel!(actor, [])
+      policy = create_policy!(actor, %{resolve_notifies: true})
+      step = create_step!(actor, policy)
+      attach!(actor, step, channel)
+      create_route!(actor, policy, %{throttle_seconds: 300})
+
+      alert = create_alert!(actor)
+      fired_at = DateTime.shift(alert.triggered_at, second: 1)
+      resolved_at = DateTime.shift(fired_at, second: 30)
+
+      assert {:ok, %{planned: [fire_id]}} =
+               Dispatcher.route(alert.id, :fire, actor: actor, now: fired_at)
+
+      assert {:ok, :sent} =
+               Dispatcher.deliver(fire_id, actor: actor, now: fired_at, transport: StubTransport)
+
+      alert
+      |> Ash.Changeset.for_update(:resolve, %{resolved_by: "auto-recovery"}, actor: actor)
+      |> Ash.update!(actor: actor)
+
+      assert {:ok, %{planned: [resolve_id]}} =
+               Dispatcher.route(alert.id, :resolve, actor: actor, now: resolved_at)
+
+      assert {:ok, :sent} =
+               Dispatcher.deliver(resolve_id,
+                 actor: actor,
+                 now: resolved_at,
+                 transport: StubTransport
+               )
+
+      resolved_delivery = reload!(resolve_id, actor)
+      assert resolved_delivery.state == :sent
+      assert resolved_delivery.lifecycle_reason == :resolve
+      assert is_nil(resolved_delivery.suppression_reason)
+      assert length(StubTransport.requests()) == 2
+    end
+
+    test "a sent :resolve close-out does not throttle a subsequent incident :fire", %{
+      actor: actor
+    } do
+      channel = create_channel!(actor, [])
+      policy = create_policy!(actor, %{resolve_notifies: true})
+      step = create_step!(actor, policy)
+      attach!(actor, step, channel)
+      create_route!(actor, policy, %{throttle_seconds: 300})
+
+      dedupe_key = "rule:http-check:target-#{System.unique_integer([:positive])}"
+      first_alert = create_alert!(actor)
+      now = DateTime.shift(first_alert.triggered_at, second: 1)
+
+      assert {:ok, %{planned: [first_fire_id]}} =
+               Dispatcher.route(first_alert.id, :fire,
+                 actor: actor,
+                 now: now,
+                 dedupe_key: dedupe_key
+               )
+
+      assert {:ok, :sent} =
+               Dispatcher.deliver(first_fire_id,
+                 actor: actor,
+                 now: now,
+                 transport: StubTransport
+               )
+
+      # `:mark_sent` stamps `finished_at` with `DateTime.utc_now/0`. Shift the
+      # original `:fire` outside the 300s throttle window while leaving the
+      # `:resolve` close-out inside it so a regression that treats `:resolve`
+      # as `last_dispatch_at` withholds the next incident page.
+      prior_fire_finished_at = DateTime.shift(now, minute: -10)
+
+      {1, nil} =
+        Repo.update_all(
+          from(d in NotificationDelivery, where: d.id == ^first_fire_id),
+          set: [finished_at: prior_fire_finished_at]
+        )
+
+      first_alert
+      |> Ash.Changeset.for_update(:resolve, %{resolved_by: "auto-recovery"}, actor: actor)
+      |> Ash.update!(actor: actor)
+
+      assert {:ok, %{planned: [resolve_id]}} =
+               Dispatcher.route(first_alert.id, :resolve, actor: actor, now: now)
+
+      assert {:ok, :sent} =
+               Dispatcher.deliver(resolve_id,
+                 actor: actor,
+                 now: now,
+                 transport: StubTransport
+               )
+
+      second_alert = create_alert!(actor)
+      second_fired_at = DateTime.shift(now, second: 30)
+
+      assert {:ok, %{planned: [second_fire_id]}} =
+               Dispatcher.route(second_alert.id, :fire,
+                 actor: actor,
+                 now: second_fired_at,
+                 dedupe_key: dedupe_key
+               )
+
+      assert {:ok, :sent} =
+               Dispatcher.deliver(second_fire_id,
+                 actor: actor,
+                 now: second_fired_at,
+                 transport: StubTransport
+               )
+
+      assert reload!(second_fire_id, actor).state == :sent
+      assert length(StubTransport.requests()) == 3
+    end
   end
 
   describe "the rate limiter" do
@@ -454,8 +571,6 @@ defmodule ServiceRadar.Notifications.DispatcherDeliveryTest do
     end
   end
 
-  # --- fixtures -------------------------------------------------------------
-
   describe "channel credentials" do
     test "an externally held credential resolves through a grant bound to the channel", %{
       actor: actor
@@ -488,6 +603,8 @@ defmodule ServiceRadar.Notifications.DispatcherDeliveryTest do
       assert grant.target_id == channel.id
     end
   end
+
+  # --- fixtures -------------------------------------------------------------
 
   defp planned!(actor, channel_opts \\ []) do
     channel = create_channel!(actor, channel_opts)
@@ -595,13 +712,11 @@ defmodule ServiceRadar.Notifications.DispatcherDeliveryTest do
     )
   end
 
-  defp create_policy!(actor) do
+  defp create_policy!(actor, extra \\ %{}) do
+    attrs = Map.merge(%{name: "policy-#{System.unique_integer([:positive])}"}, extra)
+
     NotificationEscalationPolicy
-    |> Ash.Changeset.for_create(
-      :create,
-      %{name: "policy-#{System.unique_integer([:positive])}"},
-      actor: actor
-    )
+    |> Ash.Changeset.for_create(:create, attrs, actor: actor)
     |> Ash.create!(actor: actor)
   end
 
@@ -623,17 +738,19 @@ defmodule ServiceRadar.Notifications.DispatcherDeliveryTest do
     |> Ash.create!(actor: actor)
   end
 
-  defp create_route!(actor, policy) do
+  defp create_route!(actor, policy, extra \\ %{}) do
+    attrs =
+      Map.merge(
+        %{
+          name: "route-#{System.unique_integer([:positive])}",
+          escalation_policy_id: policy.id,
+          match_expression: %{}
+        },
+        extra
+      )
+
     NotificationRoute
-    |> Ash.Changeset.for_create(
-      :create,
-      %{
-        name: "route-#{System.unique_integer([:positive])}",
-        escalation_policy_id: policy.id,
-        match_expression: %{}
-      },
-      actor: actor
-    )
+    |> Ash.Changeset.for_create(:create, attrs, actor: actor)
     |> Ash.create!(actor: actor)
   end
 end

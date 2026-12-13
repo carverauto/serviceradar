@@ -8,12 +8,17 @@ defmodule ServiceRadar.AgentConfig.DependencyResolvers do
 
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.AgentConfig.Compilers.SNMPCompiler
+  alias ServiceRadar.DeclarativeChecks.DeclarativeCheck
+  alias ServiceRadar.NetworkDiscovery.MapperJob
   alias ServiceRadar.SNMPProfiles.SNMPProfile
   alias ServiceRadar.SNMPProfiles.SNMPTarget
 
-  require Ash.Query
+  require Logger
 
-  @type affected_agents :: [String.t()] | :all_online
+  @edge_probe_kinds ~w(http_request http_journey tcp_connect tls_handshake dns_lookup)
+
+  @type agent_selection :: [String.t()] | :all_online
+  @type affected_agents :: agent_selection() | {:partition, String.t(), agent_selection()}
 
   @doc "Resolves a coalesced invalidation scope, falling back to the fleet on uncertainty."
   def invalidation_agents(_type, :all_online), do: :all_online
@@ -33,6 +38,52 @@ defmodule ServiceRadar.AgentConfig.DependencyResolvers do
         end
     end)
   end
+
+  @doc "Resolves mapper consumers of a changed seed or unbound UniFi controller address."
+  def mapper_alias_agents(%{partition: partition, alias_value: address})
+      when is_binary(partition) and partition != "" do
+    actor = SystemActor.system(:mapper_alias_config_invalidation)
+
+    jobs =
+      MapperJob
+      |> Ash.Query.for_read(:enabled_by_partition, %{partition: partition}, actor: actor)
+      |> Ash.Query.load([:seeds, :unifi_controllers])
+      |> Ash.read!(actor: actor)
+
+    snmp_jobs = Enum.filter(jobs, &(&1.discovery_mode in [:snmp, :snmp_api]))
+    seed_jobs = Enum.filter(jobs, &Enum.any?(&1.seeds, fn seed -> seed.seed == address end))
+
+    # Seeds are pooled across the jobs visible to a compiler invocation.
+    seed_assignments =
+      for seed_job <- seed_jobs,
+          snmp_job <- snmp_jobs,
+          seed_job.agent_id == snmp_job.agent_id or
+            is_nil(seed_job.agent_id) or is_nil(snmp_job.agent_id),
+          do: seed_job.agent_id || snmp_job.agent_id
+
+    controller_assignments =
+      for job <- jobs,
+          Enum.any?(job.unifi_controllers, fn controller ->
+            is_nil(controller.credential_secret_id) and
+              URI.parse(controller.base_url).host == address
+          end),
+          do: job.agent_id
+
+    case Enum.uniq(seed_assignments ++ controller_assignments) do
+      [] when seed_jobs == [] or snmp_jobs == [] ->
+        []
+
+      assignments ->
+        {:partition, partition, if(nil in assignments, do: :all_online, else: assignments)}
+    end
+  rescue
+    _ ->
+      Logger.warning("Mapper alias lookup failed, invalidating the affected partition")
+
+      {:partition, partition, :all_online}
+  end
+
+  def mapper_alias_agents(_record), do: []
 
   @doc "Resolves every poller of a changed explicit SNMP target."
   def snmp_target_agents(record) do
@@ -91,10 +142,92 @@ defmodule ServiceRadar.AgentConfig.DependencyResolvers do
   end
 
   @doc """
+  Resolves the agents affected by a `DeclarativeCheck` lifecycle change.
+
+  Core-only checks (no edge probe nodes) return `[]` so posture checks do not
+  trigger agent config pushes. Checks with edge probes return the unique
+  explicit `agent_id` values when every edge probe names an agent, or
+  `:all_online` when any edge probe leaves `agent_id` unset.
+  """
+  @spec declarative_check_agents(map() | struct()) :: affected_agents()
+  def declarative_check_agents(record) when is_map(record) do
+    nodes = get_value(record, :nodes) || get_value(record, "nodes") || []
+
+    edge_probes =
+      nodes
+      |> List.wrap()
+      |> Enum.filter(&edge_probe_node?/1)
+
+    case edge_probes do
+      [] ->
+        []
+
+      probes ->
+        probes
+        |> Enum.reduce_while([], fn node, acc ->
+          case edge_probe_agent_id(node) do
+            nil -> {:halt, :all_online}
+            agent_id -> {:cont, [agent_id | acc]}
+          end
+        end)
+        |> case do
+          :all_online -> :all_online
+          agent_ids -> agent_ids |> Enum.uniq() |> Enum.sort()
+        end
+    end
+  end
+
+  def declarative_check_agents(_record), do: []
+
+  @doc """
+  Resolves the agents affected by a `DeclarativeCheckCredentialBinding` change
+  by looking up its parent `DeclarativeCheck`.
+  """
+  @spec declarative_check_binding_agents(map() | struct()) :: affected_agents()
+  def declarative_check_binding_agents(record) when is_map(record) do
+    case first_present(record, [:check_id, "check_id"]) do
+      nil ->
+        :all_online
+
+      check_id ->
+        actor = SystemActor.system(:declarative_check_config_invalidation)
+
+        case DeclarativeCheck.get_by_id(check_id, actor: actor) do
+          {:ok, check} -> declarative_check_agents(check)
+          _ -> :all_online
+        end
+    end
+  rescue
+    _ -> :all_online
+  end
+
+  def declarative_check_binding_agents(_record), do: :all_online
+
+  @doc """
   Marks the change as applying to all currently online agents.
   """
   @spec all_online(map() | struct()) :: :all_online
   def all_online(_record), do: :all_online
+
+  defp edge_probe_node?(node) when is_map(node) do
+    kind = node["kind"] || node[:kind] || node["type"] || node[:type]
+    to_string(kind) in @edge_probe_kinds
+  end
+
+  defp edge_probe_node?(_), do: false
+
+  defp edge_probe_agent_id(node) when is_map(node) do
+    config = node["config"] || node[:config] || %{}
+
+    case config["agent_id"] || config[:agent_id] do
+      value when is_binary(value) ->
+        trimmed = String.trim(value)
+        if trimmed == "", do: nil, else: trimmed
+
+      _ ->
+        nil
+    end
+  end
 
   defp first_present(record, keys) do
     Enum.find_value(keys, fn key ->

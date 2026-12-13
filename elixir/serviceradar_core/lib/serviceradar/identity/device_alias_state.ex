@@ -30,7 +30,10 @@ defmodule ServiceRadar.Identity.DeviceAliasState do
     domain: ServiceRadar.Identity,
     data_layer: AshPostgres.DataLayer,
     authorizers: [Ash.Policy.Authorizer],
-    notifiers: [ServiceRadar.Identity.DeviceAliasStateNotifier],
+    notifiers: [
+      ServiceRadar.Identity.DeviceAliasStateNotifier,
+      ServiceRadar.AgentConfig.DependencyNotifier
+    ],
     extensions: [AshStateMachine]
 
   alias ServiceRadar.Identity.Validations.AliasValue

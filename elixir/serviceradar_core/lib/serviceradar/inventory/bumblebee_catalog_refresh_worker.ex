@@ -23,7 +23,6 @@ defmodule ServiceRadar.Inventory.BumblebeeCatalogRefreshWorker do
   alias ServiceRadar.Repo
   alias ServiceRadar.SweepJobs.ObanSupport
 
-  require Ash.Query
   require Logger
 
   @default_timeout_ms 30_000

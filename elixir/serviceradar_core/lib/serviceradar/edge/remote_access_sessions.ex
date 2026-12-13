@@ -258,9 +258,6 @@ defmodule ServiceRadar.Edge.RemoteAccessSessions do
         else
           {:error, error}
         end
-
-      error ->
-        error
     end
   end
 

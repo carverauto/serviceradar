@@ -22,7 +22,6 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
-	"path/filepath"
 	"runtime"
 	"sort"
 	"strconv"
@@ -49,6 +48,7 @@ const (
 	capabilityHostNetworkVisibilitySnapshotUnavailable    = "host-network-visibility.process_snapshot.unavailable"
 	capabilityAddonNativeHost                             = "addon.native.host"
 	capabilityAddonNativeHostUnavailable                  = "addon.native.host.unavailable"
+	capabilityAddonDevices                                = "addon_devices"
 	capabilityAddonSystemdUpdater                         = "addon.systemd.updater"
 	capabilityAddonSystemdUpdaterUnavailable              = "addon.systemd.updater.unavailable"
 	capabilitySweepBannerGrab                             = "sweep.banner_grab"
@@ -173,7 +173,7 @@ func (p *PushLoop) buildAgentCapabilityGatewayStatus(
 		addonStatuses = addonManager.Status()
 	}
 	sidecars = append(sidecars, agentaddon.ToProtoStatuses(addonStatuses)...)
-	sidecars = append(sidecars, p.systemdAddonStatuses(resolveAddonArtifactRoot(""), sidecars)...)
+	sidecars = append(sidecars, p.systemdAddonStatuses(p.addonHost.runtimeRoot, sidecars)...)
 	// Surface add-ons whose pushed-artifact delivery failed permanently (404, sha
 	// mismatch, bad signature, …) so the control plane shows the failure instead of the
 	// add-on silently vanishing. Skip any add-on that already has a real status entry
@@ -194,13 +194,7 @@ func (p *PushLoop) buildAgentCapabilityGatewayStatus(
 		p.remoteAccessRDPAdapterPath(),
 		p.socketProbe(),
 	)
-	if probed, supported := p.probeSystemdAddonUpdater(); probed {
-		if supported {
-			capabilities = append(capabilities, capabilityAddonSystemdUpdater)
-		} else {
-			capabilities = append(capabilities, capabilityAddonSystemdUpdaterUnavailable)
-		}
-	}
+	capabilities = append(capabilities, p.probeSystemdAddonUpdater().capabilities()...)
 	capabilities = append(capabilities, addonCapabilities(addonStatuses)...)
 
 	resp := buildAgentCapabilityStatusResponseWithConfigSections(
@@ -371,39 +365,88 @@ func knownSidecarState(state string) bool {
 	}
 }
 
-func (p *PushLoop) probeSystemdAddonUpdater() (bool, bool) {
+// systemdUpdaterSupport is what the installed agent-updater can do for
+// systemd-supervised add-ons. devices is probed separately: an updater that
+// predates --addon-devices still installs add-ons that declare none.
+type systemdUpdaterSupport struct {
+	probed    bool
+	supported bool
+	devices   bool
+}
+
+// capabilities is the advertisement for this support: nothing until probed.
+func (s systemdUpdaterSupport) capabilities() []string {
+	switch {
+	case !s.probed:
+		return nil
+	case !s.supported:
+		return []string{capabilityAddonSystemdUpdaterUnavailable}
+	case s.devices:
+		return []string{capabilityAddonSystemdUpdater, capabilityAddonDevices}
+	default:
+		return []string{capabilityAddonSystemdUpdater}
+	}
+}
+
+func (p *PushLoop) probeSystemdAddonUpdater() systemdUpdaterSupport {
 	if p == nil {
-		return false, false
+		return systemdUpdaterSupport{}
 	}
 	if p.systemdUpdaterSupportedFunc != nil {
 		return p.systemdUpdaterSupportedFunc()
 	}
 	for _, failure := range p.addonDeliveryFailureSnapshot() {
-		if strings.Contains(failure.reason, errReleaseUpdaterFlagUnsupported.Error()) {
-			return true, false
+		if strings.Contains(failure.reason, errReleaseUpdaterFlagUnsupported.Error()) &&
+			!strings.Contains(failure.reason, "--"+updaterflags.AddonDevices) {
+			return systemdUpdaterSupport{probed: true}
 		}
 	}
 	if !runtimeSupportsNativeAddonHosting() {
-		return false, false
+		return systemdUpdaterSupport{}
 	}
 
 	p.systemdUpdaterProbeMu.Lock()
 	defer p.systemdUpdaterProbeMu.Unlock()
-	if p.systemdUpdaterProbed {
-		return true, p.systemdUpdaterSupported
+	return p.systemdUpdaterProbe.probe(statFileIdentity(p.systemdUpdaterPath()), func(flags ...string) error {
+		_, err := ValidatedPrivilegedAgentUpdaterPath(flags...)
+		return err
+	})
+}
+
+// systemdUpdaterProbeCache holds the last conclusive probe of the installed
+// agent-updater, bound to that binary's identity so a replaced updater is
+// probed again.
+type systemdUpdaterProbeCache struct {
+	identity string
+	support  systemdUpdaterSupport
+}
+
+// probe reports what the updater with this identity supports. check validates
+// that the updater accepts the given flags. Only a conclusive answer is cached:
+// a probe that fails for any reason other than an unsupported flag (a timeout,
+// an exec failure) is retried on the next call.
+func (c *systemdUpdaterProbeCache) probe(identity string, check func(flags ...string) error) systemdUpdaterSupport {
+	if c.support.probed && c.identity == identity {
+		return c.support
 	}
 
-	_, err := ValidatedPrivilegedAgentUpdaterPath(updaterflags.AddonVersion, updaterflags.AddonBinary)
+	err := check(updaterflags.AddonVersion, updaterflags.AddonBinary)
 	switch {
-	case err == nil:
-		p.systemdUpdaterProbed = true
-		p.systemdUpdaterSupported = true
 	case errors.Is(err, errReleaseUpdaterFlagUnsupported):
-		p.systemdUpdaterProbed = true
-		p.systemdUpdaterSupported = false
+		*c = systemdUpdaterProbeCache{identity: identity, support: systemdUpdaterSupport{probed: true}}
+	case err != nil:
+		return systemdUpdaterSupport{}
+	default:
+		devicesErr := check(updaterflags.AddonDevices)
+		if devicesErr != nil && !errors.Is(devicesErr, errReleaseUpdaterFlagUnsupported) {
+			return systemdUpdaterSupport{probed: true, supported: true}
+		}
+		*c = systemdUpdaterProbeCache{
+			identity: identity,
+			support:  systemdUpdaterSupport{probed: true, supported: true, devices: devicesErr == nil},
+		}
 	}
-
-	return p.systemdUpdaterProbed, p.systemdUpdaterSupported
+	return c.support
 }
 
 func sidecarStatusesForStatus(provider sidecarStatusProvider) []*proto.SidecarStatus {
@@ -439,13 +482,7 @@ func (p *PushLoop) getAgentCapabilities(cfg *ServerConfig) []string {
 	p.server.mu.RUnlock()
 
 	capabilities := getAgentCapabilitiesForSidecars(cfg, sidecarStatusesForStatus(sidecarStatus), false, p.socketProbe())
-	if probed, supported := p.probeSystemdAddonUpdater(); probed {
-		if supported {
-			capabilities = append(capabilities, capabilityAddonSystemdUpdater)
-		} else {
-			capabilities = append(capabilities, capabilityAddonSystemdUpdaterUnavailable)
-		}
-	}
+	capabilities = append(capabilities, p.probeSystemdAddonUpdater().capabilities()...)
 
 	return capabilities
 }
@@ -762,18 +799,16 @@ type systemdUnitStatus struct {
 // systemdAddonStatuses synthesizes `addon:<id>` entries so systemd-managed native
 // add-ons land in the control-plane AddonStatus read model. These add-ons are not
 // supervised by the go-plugin add-on manager, so they otherwise have no `addon:` status.
-// The installed version comes from the activation `current` symlink (target
-// `versions/<version>`). For add-ons that also expose a sidecar/IPC status such as
+// The version comes from the installed privileged bundle's `current` symlink (target
+// `versions/<version>`), never from the staging tree, whose link names a candidate
+// before it is installed; it is empty when the installed link cannot be read or
+// an install is in progress. For add-ons that also expose a sidecar/IPC status such as
 // netprobe, the richer sidecar state is folded in; standalone services such as
 // workload-identity use systemd active state and MainPID.
-func (p *PushLoop) systemdAddonStatuses(root string, sidecars []*proto.SidecarStatus) []*proto.SidecarStatus {
-	if root == "" {
-		root = resolveAddonArtifactRoot("")
+func (p *PushLoop) systemdAddonStatuses(runtimeRoot string, sidecars []*proto.SidecarStatus) []*proto.SidecarStatus {
+	if _, err := p.rehydrateSystemdAddonsFromRoot(resolveAddonArtifactRoot(runtimeRoot)); err != nil {
+		p.logger.Warn().Err(err).Msg("Cannot establish installed systemd add-on units for status")
 	}
-
-	p.systemdRehydrateOnce.Do(func() {
-		p.rehydrateSystemdAddonsFromRoot(root)
-	})
 
 	installed := p.systemdAddonSnapshot()
 	if len(installed) == 0 {
@@ -788,7 +823,7 @@ func (p *PushLoop) systemdAddonStatuses(root string, sidecars []*proto.SidecarSt
 
 	statuses := make([]agentaddon.Status, 0, len(ids))
 	for _, id := range ids {
-		st := p.systemdAddonStatus(root, id, installed[id], sidecars)
+		st := p.systemdAddonStatus(runtimeRoot, id, installed[id], sidecars)
 		if st.ID != "" {
 			statuses = append(statuses, st)
 		}
@@ -799,14 +834,14 @@ func (p *PushLoop) systemdAddonStatuses(root string, sidecars []*proto.SidecarSt
 
 // netprobeAddonStatus is retained for focused tests and legacy call sites; the
 // production path uses systemdAddonStatuses for every installed systemd add-on.
-func (p *PushLoop) netprobeAddonStatus(root string, sidecars []*proto.SidecarStatus) *proto.SidecarStatus {
+func (p *PushLoop) netprobeAddonStatus(runtimeRoot string, sidecars []*proto.SidecarStatus) *proto.SidecarStatus {
 	id := agentnetprobe.DefaultSidecarName
 	units := p.systemdAddonUnits(id)
 	if len(units) == 0 {
 		return nil
 	}
 
-	st := p.systemdAddonStatus(root, id, units, sidecars)
+	st := p.systemdAddonStatus(runtimeRoot, id, units, sidecars)
 	out := agentaddon.ToProtoStatuses([]agentaddon.Status{st})
 	if len(out) == 0 {
 		return nil
@@ -819,26 +854,27 @@ func (p *PushLoop) systemdAddonSnapshot() map[string][]string {
 	p.systemdAddonsMu.Lock()
 	defer p.systemdAddonsMu.Unlock()
 
-	if len(p.installedSystemdAddons) == 0 {
-		return nil
-	}
-
-	out := make(map[string][]string, len(p.installedSystemdAddons))
-	for id, units := range p.installedSystemdAddons {
-		out[id] = append([]string(nil), units...)
+	var out map[string][]string
+	for id, inv := range p.installedSystemdAddons {
+		live := p.liveSystemdUnits(id, inv.Owned)
+		if len(live) == 0 {
+			continue
+		}
+		if out == nil {
+			out = make(map[string][]string)
+		}
+		out[id] = live
 	}
 
 	return out
 }
 
-func (p *PushLoop) systemdAddonStatus(root, id string, units []string, sidecars []*proto.SidecarStatus) agentaddon.Status {
+func (p *PushLoop) systemdAddonStatus(runtimeRoot, id string, units []string, sidecars []*proto.SidecarStatus) agentaddon.Status {
 	st := agentaddon.Status{
-		ID:    id,
-		State: agentaddon.StateStopped,
-		Arch:  runtime.GOARCH,
-	}
-	if target, ok := readAddonCurrentTarget(filepath.Join(root, id)); ok {
-		st.Version = filepath.Base(target)
+		ID:      id,
+		State:   agentaddon.StateStopped,
+		Version: p.installedSystemdAddonVersion(runtimeRoot, id),
+		Arch:    runtime.GOARCH,
 	}
 
 	foldedSidecar := foldSidecarStatus(&st, id, sidecars)

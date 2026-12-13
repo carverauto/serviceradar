@@ -1,0 +1,178 @@
+suite: coordinated Erlang distribution TLS
+templates:
+  - templates/core.yaml
+  - templates/agent-gateway.yaml
+  - templates/web.yaml
+  - templates/distribution-tls.yaml
+  - templates/distribution-tls-upgrade.yaml
+tests:
+  - it: skips a peer migration job on a fresh install
+    template: templates/distribution-tls-upgrade.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders the coordinated restart as a pre-upgrade hook
+    template: templates/distribution-tls-upgrade.yaml
+    release:
+      upgrade: true
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - equal:
+          path: metadata.annotations["helm.sh/hook"]
+          value: pre-upgrade
+
+  - it: emits the ConfigMap keys required by all three peer Deployments by default
+    template: templates/distribution-tls.yaml
+    asserts:
+      - hasDocuments:
+          count: 1
+      - isKind:
+          of: ConfigMap
+      - equal:
+          path: metadata.name
+          value: serviceradar-distribution-tls
+      - isNotEmpty:
+          path: data["core.conf"]
+      - isNotEmpty:
+          path: data["gateway.conf"]
+      - isNotEmpty:
+          path: data["web.conf"]
+
+  - it: mounts a required core distribution config
+    template: templates/core.yaml
+    documentSelector: &deployment
+      path: kind
+      value: Deployment
+      skipEmptyTemplates: true
+    asserts:
+      - &optfile
+        contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: SSL_DIST_OPTFILE, value: /etc/serviceradar/distribution/ssl_dist.conf}
+      - &enable_tls
+        contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: ENABLE_TLS_DIST, value: "true"}
+      - &mount
+        contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content: {name: distribution-tls, mountPath: /etc/serviceradar/distribution, readOnly: true}
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: distribution-tls
+            configMap:
+              name: serviceradar-distribution-tls
+              items: [{key: core.conf, path: ssl_dist.conf}]
+
+  - it: mounts a required gateway distribution config
+    template: templates/agent-gateway.yaml
+    documentSelector: *deployment
+    asserts:
+      - *optfile
+      - *enable_tls
+      - *mount
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: distribution-tls
+            configMap:
+              name: serviceradar-distribution-tls
+              items: [{key: gateway.conf, path: ssl_dist.conf}]
+
+  - it: mounts a required web distribution config
+    template: templates/web.yaml
+    documentSelector: *deployment
+    asserts:
+      - *optfile
+      - *mount
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: CLUSTER_TLS_ENABLED, value: "true"}
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: distribution-tls
+            configMap:
+              name: serviceradar-distribution-tls
+              items: [{key: web.conf, path: ssl_dist.conf}]
+
+  - it: rejects core literal overrides of chart-owned TLS variables
+    template: templates/core.yaml
+    set:
+      core.extraEnv.ENABLE_TLS_DIST: "false"
+    asserts:
+      - failedTemplate:
+          errorMessage: core.extraEnv.ENABLE_TLS_DIST is reserved for Erlang distribution TLS
+
+  - it: rejects core valueFrom overrides of chart-owned TLS variables
+    template: templates/core.yaml
+    set:
+      core.extraEnvValueFrom.SSL_DIST_OPTFILE:
+        configMapKeyRef:
+          name: custom-env
+          key: optfile
+    asserts:
+      - failedTemplate:
+          errorMessage: core.extraEnvValueFrom.SSL_DIST_OPTFILE is reserved for Erlang distribution TLS
+
+  - it: rejects web literal overrides of chart-owned TLS variables
+    template: templates/web.yaml
+    set:
+      webNg.extraEnv.CLUSTER_TLS_ENABLED: "false"
+    asserts:
+      - failedTemplate:
+          errorMessage: webNg.extraEnv.CLUSTER_TLS_ENABLED is reserved for Erlang distribution TLS
+
+  - it: rejects web valueFrom overrides of chart-owned TLS variables
+    template: templates/web.yaml
+    set:
+      webNg.extraEnvValueFrom.ENABLE_TLS_DIST:
+        configMapKeyRef:
+          name: custom-env
+          key: enable-tls
+    asserts:
+      - failedTemplate:
+          errorMessage: webNg.extraEnvValueFrom.ENABLE_TLS_DIST is reserved for Erlang distribution TLS
+
+  - it: carries managed certificate policy references alongside chart TLS on web
+    template: templates/web.yaml
+    documentSelector: *deployment
+    set:
+      webNg.extraEnv.SERVICERADAR_CERT_POLICY_URL: https://policy.example.invalid/.well-known/serviceradar/certificate-policy
+      webNg.extraEnvValueFrom.SERVICERADAR_CERT_POLICY_KEY_FILE:
+        configMapKeyRef:
+          name: policy-env
+          key: key-file
+    asserts:
+      - *optfile
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVICERADAR_CERT_POLICY_KEY_FILE
+            valueFrom:
+              configMapKeyRef:
+                name: policy-env
+                key: key-file
+
+  - it: carries managed certificate policy environment values alongside chart TLS on core
+    template: templates/core.yaml
+    documentSelector: *deployment
+    set:
+      core.extraEnv.SERVICERADAR_CERT_POLICY_URL: https://policy.example.invalid/.well-known/serviceradar/certificate-policy
+      core.extraEnv.SERVICERADAR_CERT_POLICY_KEY_FILE: /etc/serviceradar/policy/key.pub
+    asserts:
+      - *optfile
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVICERADAR_CERT_POLICY_URL
+            value: https://policy.example.invalid/.well-known/serviceradar/certificate-policy
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVICERADAR_CERT_POLICY_KEY_FILE
+            value: /etc/serviceradar/policy/key.pub

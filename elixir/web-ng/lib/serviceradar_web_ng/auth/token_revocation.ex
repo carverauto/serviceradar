@@ -8,7 +8,6 @@ defmodule ServiceRadarWebNG.Auth.TokenRevocation do
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Identity.RevokedToken
 
-  require Ash.Query
   require Logger
 
   @table :revoked_tokens

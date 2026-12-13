@@ -844,6 +844,8 @@ func validateCompletionLeaf(l MtrCompletionLeaf, expected uint64) error {
 		if len(l.TraceID) != 0 {
 			return fmt.Errorf("%w: non-allocated leaf carries a trace id", ErrMtrCompletion)
 		}
+	case MtrDispositionUnspecified:
+		return fmt.Errorf("%w: unspecified/unknown disposition", ErrMtrCompletion)
 	default:
 		return fmt.Errorf("%w: unspecified/unknown disposition", ErrMtrCompletion)
 	}

@@ -262,6 +262,21 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Staging do
   end
 
   defp free_bytes(path) do
+    case System.find_executable("serviceradar-statfs") do
+      nil ->
+        free_bytes_from_df(path)
+
+      statfs_bin ->
+        case System.cmd(statfs_bin, [path], stderr_to_stdout: true) do
+          {out, 0} -> parse_statfs_bytes(out)
+          _ -> :unknown
+        end
+    end
+  rescue
+    _ -> :unknown
+  end
+
+  defp free_bytes_from_df(path) do
     case System.cmd("df", ["-Pk", path], stderr_to_stdout: true) do
       {out, 0} ->
         out
@@ -274,8 +289,16 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Staging do
       _ ->
         :unknown
     end
-  rescue
-    _ -> :unknown
+  end
+
+  defp parse_statfs_bytes(output) when is_binary(output) do
+    with [blocks, block_size] <- String.split(output),
+         {blocks, ""} when blocks >= 0 <- Integer.parse(blocks),
+         {block_size, ""} when block_size > 0 <- Integer.parse(block_size) do
+      {:ok, blocks * block_size}
+    else
+      _ -> :unknown
+    end
   end
 
   defp parse_df_kib(value) when is_binary(value) do

@@ -49,10 +49,6 @@ defmodule ServiceRadar.Plugins.Changes.BindAssignmentPartition do
     end
   end
 
-  defp bind_authenticated_partition(changeset, agent_uid, _evidence) do
-    partition_unavailable(changeset, agent_uid, :unavailable)
-  end
-
   defp partition_unavailable(changeset, agent_uid, reason) do
     Ash.Changeset.add_error(changeset,
       field: :agent_uid,

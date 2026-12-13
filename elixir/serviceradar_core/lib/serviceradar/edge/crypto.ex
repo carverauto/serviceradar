@@ -73,7 +73,7 @@ defmodule ServiceRadar.Edge.Crypto do
       # Extract IV (12 bytes), tag (16 bytes), and ciphertext
       <<iv::binary-12, rest::binary>> = data
       ciphertext_size = byte_size(rest) - 16
-      <<ciphertext::binary-size(ciphertext_size), tag::binary-16>> = rest
+      <<ciphertext::binary-size(^ciphertext_size), tag::binary-16>> = rest
 
       case :crypto.crypto_one_time_aead(:aes_256_gcm, key, iv, ciphertext, @aad, tag, false) do
         plaintext when is_binary(plaintext) -> plaintext

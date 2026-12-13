@@ -99,7 +99,8 @@ defmodule ServiceRadarWebNG.Plugins.AddonPackages do
     scope = Keyword.get(opts, :scope)
     actor = Keyword.get(opts, :actor)
 
-    with {:ok, package} <- get(id, scope: scope) do
+    with {:ok, package} <- get(id, scope: scope),
+         :ok <- ensure_reviewed_revision(package, Keyword.get(opts, :reviewed_updated_at)) do
       attrs =
         attrs
         |> drop_nil_values()
@@ -113,6 +114,16 @@ defmodule ServiceRadarWebNG.Plugins.AddonPackages do
   end
 
   def approve(_id, _attrs, _opts), do: {:error, :invalid_attributes}
+
+  # Approval applies to the revision the reviewer saw; the approve action's
+  # guard then refuses any change after this read.
+  defp ensure_reviewed_revision(_package, nil), do: :ok
+
+  defp ensure_reviewed_revision(%AddonPackage{updated_at: %DateTime{} = current}, %DateTime{} = reviewed) do
+    if DateTime.compare(current, reviewed) == :eq, do: :ok, else: {:error, :package_changed_since_review}
+  end
+
+  defp ensure_reviewed_revision(_package, _reviewed), do: {:error, :package_changed_since_review}
 
   # See `ServiceRadarWebNG.Plugins.Packages.refresh_contract_index/1`: approval
   # is what makes an add-on's display contracts visible to the runtime index.

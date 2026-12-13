@@ -654,7 +654,8 @@ func TestRunProxmoxConsoleSSHAddressPreferenceOpensTerminal(t *testing.T) {
 		t.Fatal(err)
 	}
 	select {
-	case <-done:
+	case err := <-done:
+		_ = err
 	case <-time.After(time.Second):
 		t.Fatal("terminal connector did not shut down")
 	}

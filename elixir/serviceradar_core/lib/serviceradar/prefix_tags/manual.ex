@@ -13,7 +13,6 @@ defmodule ServiceRadar.PrefixTags.Manual do
   alias ServiceRadar.PrefixTags.Snapshot
 
   require Ash.Query
-  require Logger
 
   @source "manual"
   # Align with rust/srql flows::literals::normalize_tag_literal

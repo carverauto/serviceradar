@@ -47,6 +47,9 @@ CREATE TABLE IF NOT EXISTS serviceradar.horizon_bgp_events (
   caida_leak_inference VARCHAR(256),
   watchlist_id VARCHAR(256),
   client_label VARCHAR(256),
+  pathsense_score DOUBLE,
+  pathsense_band VARCHAR(32),
+  pathsense_model_date VARCHAR(32),
   raw_data JSON
 )
 PRIMARY KEY (time, event_id)

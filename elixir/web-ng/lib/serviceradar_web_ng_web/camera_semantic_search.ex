@@ -185,6 +185,7 @@ defmodule ServiceRadarWebNGWeb.CameraSemanticSearch do
         VantageClient.frame_overlay_window(
           %{
             camera_source_id: cam_uuid,
+            authorized_camera_source_ids: [cam_uuid],
             from_us: from_us,
             to_us: to_us,
             stream_profile_id: normalize_optional_id(stream_profile_id),
@@ -722,7 +723,6 @@ defmodule ServiceRadarWebNGWeb.CameraSemanticSearch do
 
   defp stringify_basis(_), do: "received"
 
-  defp stringify_uncertainty(nil), do: "unmeasured"
   defp stringify_uncertainty(:unmeasured), do: "unmeasured"
   defp stringify_uncertainty(val) when is_integer(val), do: "#{val} us"
   defp stringify_uncertainty(val), do: to_string(val)

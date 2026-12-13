@@ -15,6 +15,7 @@ metadata:
     "helm.sh/hook-weight": "4"
     "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
 spec:
+  activeDeadlineSeconds: 600
   ttlSecondsAfterFinished: 300
   backoffLimit: 6
   template:
@@ -63,21 +64,41 @@ spec:
             body="$1"
             token="${2:-}"
             if [ -n "${token}" ]; then
-              curl -sS --cacert "${CA}" \
+              curl -sS --connect-timeout 5 --max-time 15 --cacert "${CA}" \
                 --header "Content-Type: application/json" \
                 --header "X-Dgraph-AccessToken: ${token}" \
                 --data "${body}" "${DGRAPH_ADMIN_URL}"
             else
-              curl -sS --cacert "${CA}" \
+              curl -sS --connect-timeout 5 --max-time 15 --cacert "${CA}" \
                 --header "Content-Type: application/json" \
                 --data "${body}" "${DGRAPH_ADMIN_URL}"
             fi
           }
 
+          admin_post_retry() {
+            body="$1"
+            token="${2:-}"
+            attempt=0
+            while :; do
+              if out="$(admin_post "${body}" "${token}")"; then
+                printf '%s' "${out}"
+                return 0
+              fi
+              attempt=$((attempt + 1))
+              if [ "${attempt}" -ge 10 ]; then
+                echo "Dgraph admin unreachable after 10 attempts" >&2
+                return 1
+              fi
+              echo "dgraph admin request failed, retry ${attempt}/10" >&2
+              sleep 3
+            done
+          }
+
           access_token_for() {
             printf '{"query":"mutation($p: String!){ login(userId: \\"groot\\", password: $p){ response{ accessJWT } } }","variables":{"p":%s}}' \
               "$(printf '%s' "$1" | jq -Rs .)" >/tmp/login.json
-            admin_post "$(cat /tmp/login.json)" | jq -r '.data.login.response.accessJWT // ""'
+            resp="$(admin_post_retry "$(cat /tmp/login.json)")" || return 1
+            printf '%s' "${resp}" | jq -r '.data.login.response.accessJWT // ""'
           }
 
           i=0
@@ -91,7 +112,8 @@ spec:
             sleep 5
           done
 
-          if [ -n "$(access_token_for "${DGRAPH_GROOT_PASSWORD}")" ]; then
+          TOKEN="$(access_token_for "${DGRAPH_GROOT_PASSWORD}")"
+          if [ -n "${TOKEN}" ]; then
             echo "groot already uses the generated password"
             exit 0
           fi
@@ -106,9 +128,10 @@ spec:
 
           printf '{"query":"mutation($newPassword: String!){ updateUser(input: {filter: {name: {eq: \\"groot\\"}}, set: {password: $newPassword}}){ user{ name } } }","variables":{"newPassword":%s}}' \
             "$(printf '%s' "${DGRAPH_GROOT_PASSWORD}" | jq -Rs .)" >/tmp/rotate.json
-          admin_post "$(cat /tmp/rotate.json)" "${TOKEN}" >/tmp/rotate-out
+          admin_post_retry "$(cat /tmp/rotate.json)" "${TOKEN}" >/tmp/rotate-out
 
-          if [ -z "$(access_token_for "${DGRAPH_GROOT_PASSWORD}")" ]; then
+          VERIFY_TOKEN="$(access_token_for "${DGRAPH_GROOT_PASSWORD}")"
+          if [ -z "${VERIFY_TOKEN}" ]; then
             echo "password rotation did not take effect"
             cat /tmp/rotate-out || true
             exit 1

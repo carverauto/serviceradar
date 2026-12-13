@@ -2,18 +2,14 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   @moduledoc false
   use ServiceRadarWebNGWeb, :live_view
 
-  import ServiceRadarWebNGWeb.MetricWindowComponents, only: [metric_window_controls: 1]
-  import ServiceRadarWebNGWeb.NetflowLive.Visualize.FlowAccess, only: [flow_source_label: 1]
   import ServiceRadarWebNGWeb.UIComponents
 
   alias Phoenix.LiveView.JS
-  alias ServiceRadar.Cluster.ClusterStatus
   alias ServiceRadar.Events.PubSub, as: EventsPubSub
   alias ServiceRadar.HTTP.EgressClient
   alias ServiceRadar.Integrations.MapboxSettings
   alias ServiceRadar.Logging.SecretRedaction
   alias ServiceRadar.Observability.AlertPubSub
-  alias ServiceRadar.Observability.EventTitle
   alias ServiceRadar.Observability.FlowPubSub
   alias ServiceRadar.Observability.IpGeoEnrichmentCache
   alias ServiceRadar.Observability.IpInfo
@@ -35,6 +31,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   alias ServiceRadarWebNGWeb.LogLive.NetflowRuntime
   alias ServiceRadarWebNGWeb.LogLive.NetflowSankey
   alias ServiceRadarWebNGWeb.LogLive.NetflowSummary
+  alias ServiceRadarWebNGWeb.LogLive.TabAssigns
   alias ServiceRadarWebNGWeb.MetricSeries
   alias ServiceRadarWebNGWeb.MetricWindowComponents
   alias ServiceRadarWebNGWeb.NetFlow.EnrichmentExpiry
@@ -46,14 +43,10 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   alias ServiceRadarWebNGWeb.NetflowVisualize.Query, as: NFQuery
   alias ServiceRadarWebNGWeb.NetflowVisualize.State, as: NFState
   alias ServiceRadarWebNGWeb.Observability.ServiceFilter
-  alias ServiceRadarWebNGWeb.Observability.ThreatIntelLinks
   alias ServiceRadarWebNGWeb.ObservabilityPaths
   alias ServiceRadarWebNGWeb.SRQL.Page, as: SRQLPage
   alias ServiceRadarWebNGWeb.Stats
-  alias ServiceRadarWebNGWeb.Stats.Query, as: StatsQuery
-  alias ServiceRadarWebNGWeb.TraceLive.Show
 
-  require Ash.Query
   require Logger
 
   @default_limit 20
@@ -69,9 +62,18 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   @default_netflow_limit 50
   @max_netflow_limit 100
   @default_netflow_stack_mode "ports"
+
+  def default_netflow_stack_mode, do: @default_netflow_stack_mode
+
+  def default_netflow_window, do: @default_netflow_window
+
   @multi_span_filter "span_count:>1"
   @default_trace_cards_window "last_24h"
   @default_traces_query_base "in:otel_trace_summaries time:#{@default_trace_cards_window}"
+
+  def default_trace_cards_window, do: @default_trace_cards_window
+
+  def default_traces_query_base, do: @default_traces_query_base
 
   @impl true
   def mount(_params, _session, socket) do
@@ -181,166 +183,8 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
         {:noreply, push_navigate(socket, to: to, replace: true)}
 
       nil ->
-        handle_params_resolved(params, uri, path, socket)
+        ServiceRadarWebNGWeb.LogLive.Params.resolve(params, uri, path, socket)
     end
-  end
-
-  defp handle_params_resolved(params, uri, path, socket) do
-    tab =
-      ObservabilityPaths.resolve_tab(
-        socket.assigns.live_action,
-        path,
-        params,
-        default_tab_for_path(path)
-      )
-
-    params = maybe_apply_netflow_nf_state(params, tab)
-    {entity, _list_key} = tab_entity(tab)
-    {default_limit, max_limit} = tab_limits(tab)
-    params = maybe_default_netflows_query(params, tab)
-    netflow_compact? = truthy_param?(Map.get(params, "compact"))
-    netflow_talker_cidr = parse_netflow_talker_cidr(Map.get(params, "talker_cidr"))
-    netflow_compare_mode = parse_netflow_compare_mode(Map.get(params, "compare"))
-    netflow_geo_side = parse_netflow_geo_side(Map.get(params, "geo"))
-    netflow_sankey_prefix = parse_netflow_sankey_prefix(Map.get(params, "sankey_prefix"))
-    netflow_stack_mode = parse_netflow_stack_mode(Map.get(params, "stack"))
-    netflow_view = parse_netflow_view(Map.get(params, "view"))
-    netflow_auto_open = tab == "netflows" and truthy_param?(Map.get(params, "open_flow"))
-    netflow_viz_state = extract_netflow_viz_state(params)
-
-    netflow_graph_mode =
-      parse_netflow_graph_mode(Map.get(params, "graph") || Map.get(netflow_viz_state, "graph"))
-
-    metrics_view = if tab == "metrics", do: parse_metrics_view(Map.get(params, "mview")), else: "samples"
-
-    otlp_selected_metric =
-      if tab == "metrics" and metrics_view == "points",
-        do: normalize_string(Map.get(params, "metric"))
-
-    same_tab_query_change =
-      socket.assigns[:_initial_load_done] && tab == socket.assigns[:_loaded_tab]
-
-    logs_live? = next_logs_live_state(socket, tab, params)
-    netflows_live? = next_netflows_live_state(socket, tab, params)
-    events_live? = next_tab_live_state(socket, tab, params, "events", :events_live?)
-    traces_live? = next_tab_live_state(socket, tab, params, "traces", :traces_live?)
-    metrics_live? = next_tab_live_state(socket, tab, params, "metrics", :metrics_live?)
-    alerts_live? = next_tab_live_state(socket, tab, params, "alerts", :alerts_live?)
-    log_view_params = if tab == "logs", do: tracked_log_view_params(params), else: %{}
-
-    # For same-tab query changes (stat card clicks), keep current data visible.
-    # For tab switches and initial loads, reset to empty defaults.
-    socket =
-      if same_tab_query_change do
-        socket
-        |> assign(:active_tab, tab)
-        |> assign(:logs_live?, logs_live?)
-        |> assign(:netflows_live?, netflows_live?)
-        |> assign(:events_live?, events_live?)
-        |> assign(:traces_live?, traces_live?)
-        |> assign(:metrics_live?, metrics_live?)
-        |> assign(:alerts_live?, alerts_live?)
-        |> assign(:current_params, params)
-        |> assign(:log_view_params, log_view_params)
-        |> assign(:netflow_compact?, netflow_compact?)
-        |> assign(:netflow_talker_cidr, netflow_talker_cidr)
-        |> assign(:netflow_compare_mode, netflow_compare_mode)
-        |> assign(:netflow_geo_side, netflow_geo_side)
-        |> assign(:netflow_sankey_prefix, netflow_sankey_prefix)
-        |> assign(:netflow_stack_mode, netflow_stack_mode)
-        |> assign(:netflow_graph_mode, netflow_graph_mode)
-        |> assign(:netflow_view, netflow_view)
-        |> assign(:netflow_auto_open, netflow_auto_open)
-        |> assign(:netflow_viz_state, netflow_viz_state)
-        |> assign(:metrics_view, metrics_view)
-        |> assign(:otlp_selected_metric, otlp_selected_metric)
-        |> ensure_srql_entity(entity, default_limit)
-        |> SRQLPage.sync_from_params(params, uri,
-          default_limit: default_limit,
-          max_limit: max_limit
-        )
-      else
-        socket
-        |> assign(:active_tab, tab)
-        |> assign(:logs_live?, logs_live?)
-        |> assign(:netflows_live?, netflows_live?)
-        |> assign(:events_live?, events_live?)
-        |> assign(:traces_live?, traces_live?)
-        |> assign(:metrics_live?, metrics_live?)
-        |> assign(:alerts_live?, alerts_live?)
-        |> assign(:current_params, params)
-        |> assign(:log_view_params, log_view_params)
-        |> assign(:logs, [])
-        |> assign(:traces, [])
-        |> assign(:metrics, [])
-        |> assign(:events, [])
-        |> assign(:alerts, [])
-        |> assign(:netflows, [])
-        |> assign(:selected_netflow, nil)
-        |> assign(:netflow_context, nil)
-        |> assign(:netflow_arin_lookup, %{})
-        |> assign(:netflow_top_talkers, [])
-        |> assign(:netflow_top_ports, [])
-        |> assign(:netflow_timeseries, %{bucket_seconds: 300, points: []})
-        |> assign(:netflow_timeseries_compare, %{bucket_seconds: 300, points: []})
-        |> assign(:netflow_timeseries_stacked, %{bucket_seconds: 300, points: []})
-        |> assign(:netflow_protocol_activity, %{
-          bucket_seconds: 300,
-          keys: [],
-          points: [],
-          colors: %{}
-        })
-        |> assign(:netflow_app_activity, %{
-          bucket_seconds: 300,
-          keys: [],
-          points: [],
-          colors: %{}
-        })
-        |> assign(:netflow_frequent_talkers_packets, [])
-        |> assign(:netflow_frequent_talkers_bytes, [])
-        |> assign(:netflow_rdns_map, %{})
-        |> assign(:netflow_threat_map, %{})
-        |> assign(:netflow_compact?, netflow_compact?)
-        |> assign(:netflow_talker_cidr, netflow_talker_cidr)
-        |> assign(:netflow_compare_mode, netflow_compare_mode)
-        |> assign(:netflow_geo_side, netflow_geo_side)
-        |> assign(:netflow_geo_heatmap, [])
-        |> assign(:netflow_sankey_prefix, netflow_sankey_prefix)
-        |> assign(:netflow_sankey, %{edges: [], sources: [], mids: [], dests: []})
-        |> assign(:netflow_stack_mode, netflow_stack_mode)
-        |> assign(:netflow_graph_mode, netflow_graph_mode)
-        |> assign(:netflow_view, netflow_view)
-        |> assign(:netflow_auto_open, netflow_auto_open)
-        |> assign(:netflow_viz_state, netflow_viz_state)
-        |> assign(:metrics_view, metrics_view)
-        |> assign(:otlp_selected_metric, otlp_selected_metric)
-        |> assign(:otlp_metric_names, [])
-        |> assign(:otlp_metric_series, [])
-        |> ensure_srql_entity(entity, default_limit)
-        |> SRQLPage.sync_from_params(params, uri,
-          default_limit: default_limit,
-          max_limit: max_limit
-        )
-      end
-
-    # A filter change invalidates the selection: the ids that were selected are
-    # no longer provably the ids this viewer can currently see.
-    socket =
-      socket
-      |> assign(:alert_selection, MapSet.new())
-      |> assign(:alert_bulk_result, nil)
-      |> assign(:service_filter_notice?, ObservabilityPaths.service_filter_not_carried?(params))
-      |> assign(:service_filter_allowed?, ServicePicker.authorized?(socket.assigns[:current_scope], tab))
-
-    socket =
-      if connected?(socket) do
-        dispatch_tab_load(socket, tab, params, uri)
-      else
-        # Disconnected mount — skip entirely (static HTML is replaced by WebSocket)
-        socket
-      end
-
-    {:noreply, socket}
   end
 
   @impl true
@@ -847,7 +691,6 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   # server rendered for the viewer's active filter and refuses anything else,
   # and it re-derives the caller's authority from persistence before it moves
   # a single alert.
-
   def handle_event("alert_select_toggle", %{"id" => id}, socket) when is_binary(id) do
     {:noreply, toggle_alert_selection(socket, id)}
   end
@@ -1133,7 +976,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   defp visible_alert_ids(socket) do
     socket.assigns
     |> Map.get(:alerts, [])
-    |> Enum.map(&alert_id/1)
+    |> Enum.map(&ServiceRadarWebNGWeb.LogLive.AlertsTable.alert_id/1)
     |> Enum.filter(&(is_binary(&1) and &1 != "" and &1 != "unknown"))
   end
 
@@ -1205,7 +1048,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp maybe_default_netflows_query(params, tab) when is_map(params) do
+  def maybe_default_netflows_query(params, tab) when is_map(params) do
     if tab == "netflows" and Map.get(params, "q") in [nil, ""] do
       Map.put(params, "q", "in:flows time:#{@default_netflow_window} sort:time:desc")
     else
@@ -1213,15 +1056,15 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp maybe_default_netflows_query(params, _tab), do: params
+  def maybe_default_netflows_query(params, _tab), do: params
 
-  defp maybe_apply_netflow_nf_state(params, tab) when is_map(params) and tab == "netflows" do
+  def maybe_apply_netflow_nf_state(params, tab) when is_map(params) and tab == "netflows" do
     nf_raw = Map.get(params, "nf")
 
     maybe_apply_decoded_netflow_nf_state(params, nf_raw)
   end
 
-  defp maybe_apply_netflow_nf_state(params, _tab), do: params
+  def maybe_apply_netflow_nf_state(params, _tab), do: params
 
   # Without an explicit `nf` state param there is nothing to restore;
   # decoding `nil` yields the default state, which would clobber an explicit
@@ -1267,7 +1110,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp extract_netflow_viz_state(params) when is_map(params) do
+  def extract_netflow_viz_state(params) when is_map(params) do
     case NFState.decode_param(Map.get(params, "nf")) do
       {:ok, %{} = state} -> state
       _ -> NFState.default()
@@ -1301,8 +1144,6 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
       dst_port_anomaly: safe_netflow_context_value(:dst_port_anomaly, fn -> read_port_anomaly(user, dst_port) end)
     }
   end
-
-  defp load_netflow_context(_flow, _scope), do: %{}
 
   defp safe_netflow_context_value(key, fun) when is_function(fun, 0) do
     fun.()
@@ -1381,8 +1222,6 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   end
 
   defp read_ipinfo(_user, _ip), do: nil
-
-  defp maybe_enrich_ipinfo(nil, _ip), do: nil
 
   defp maybe_enrich_ipinfo(user, ip) when is_binary(ip) do
     if IpInfo.available?() do
@@ -1579,475 +1418,11 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   end
 
   @impl true
-  def render(assigns) do
-    pagination = get_in(assigns, [:srql, :pagination]) || %{}
-    assigns = assign(assigns, :pagination, pagination)
-
-    ~H"""
-    <Layouts.app flash={@flash} current_scope={@current_scope} srql={@srql}>
-      <div class="sr-observability-page mx-auto max-w-7xl p-6 font-sans">
-        <div class="space-y-4">
-          <.observability_chrome
-            active_pane={@active_tab}
-            tab_link_kind="patch"
-            tab_paths={ObservabilityPaths.service_carry_paths(@active_tab, Map.get(@srql, :query))}
-          />
-
-          <div
-            :if={
-              @service_filter_allowed? and @service_filter_notice? and
-                @active_tab in ServiceFilter.signal_tabs()
-            }
-            id="service-filter-not-carried"
-            role="status"
-            class={ui_alert_class("info")}
-          >
-            <.icon name="hero-information-circle" class="size-5" />
-            <div class="text-sm">
-              The previous pane's service filter was not carried over: this pane
-              cannot express it (trace summaries match exact service names, not
-              wildcard patterns).
-            </div>
-          </div>
-
-          <div :if={@active_tab == "traces" and trace_rollup_warning?(@trace_rollup_status)}>
-            <div role="alert" class={ui_alert_class("warning")}>
-              <.icon name="hero-exclamation-triangle" class="size-5" />
-              <div class="text-sm">
-                <div class="font-semibold">Trace rollups need attention</div>
-                <div>{trace_rollup_warning_text(@trace_rollup_status)}</div>
-              </div>
-            </div>
-          </div>
-
-          <div :if={@active_tab == "logs" and logs_rollup_warning?(@logs_rollup_status)}>
-            <div id="logs-rollup-warning" role="alert" class={ui_alert_class("warning")}>
-              <.icon name="hero-exclamation-triangle" class="size-5" />
-              <div class="text-sm">
-                <div class="font-semibold">Log level rollup unavailable</div>
-                <div>{logs_rollup_warning_text(@logs_rollup_status)}</div>
-              </div>
-            </div>
-          </div>
-
-          <ServicePicker.stat_scope_badge
-            :if={@service_filter_allowed? and @active_tab in ServiceFilter.signal_tabs()}
-            id="service-stats-scope"
-            scope={@service_stats_scope}
-          />
-          <div
-            :if={@tab_loading}
-            id="observability-tab-loading"
-            role="status"
-            class="space-y-3 py-6 text-xs text-sr-muted"
-          >
-            <div class="flex items-center gap-2">
-              <.ui_spinner size="sm" />
-              <span>Loading...</span>
-            </div>
-            <div aria-hidden="true" class="space-y-3 animate-pulse">
-              <div class="h-12 rounded-sr-control bg-sr-subtle"></div>
-              <div class="h-12 rounded-sr-control bg-sr-subtle"></div>
-              <div class="h-12 rounded-sr-control bg-sr-subtle"></div>
-            </div>
-          </div>
-          <div id="observability-tab-content" hidden={@tab_loading}>
-            <.log_summary
-              :if={@active_tab == "logs"}
-              summary={@summary}
-              service_scope={@service_stats_scope}
-            />
-            <.event_summary :if={@active_tab == "events"} summary={@event_summary} />
-            <.alert_summary :if={@active_tab == "alerts"} summary={@alert_summary} />
-            <.traces_summary
-              :if={@active_tab == "traces"}
-              stats={@trace_stats}
-              latency={@trace_latency}
-              service_scope={@service_stats_scope}
-              time_window={@trace_cards_window}
-            />
-            <.metrics_summary
-              :if={@active_tab == "metrics"}
-              stats={@metrics_stats}
-              service_scope={@service_stats_scope}
-            />
-            <.metric_window_controls
-              :if={@active_tab == "netflows"}
-              id="netflow-window"
-              range={extract_time_from_query(@srql[:query] || "") || "last_1h"}
-              event="netflow_set_range"
-              custom_event="netflow_custom_range"
-            />
-            <.netflow_summary
-              :if={@active_tab == "netflows"}
-              timezone={@current_scope.user.timezone}
-              summary={@netflow_summary}
-              top_talkers={@netflow_top_talkers}
-              top_ports={@netflow_top_ports}
-              rdns_map={@netflow_rdns_map}
-              timeseries={@netflow_timeseries}
-              timeseries_compare={@netflow_timeseries_compare}
-              timeseries_stacked={@netflow_timeseries_stacked}
-              protocol_activity={@netflow_protocol_activity}
-              app_activity={@netflow_app_activity}
-              frequent_talkers_packets={@netflow_frequent_talkers_packets}
-              frequent_talkers_bytes={@netflow_frequent_talkers_bytes}
-              geo_heatmap={@netflow_geo_heatmap}
-              geo_side={@netflow_geo_side}
-              compare_mode={@netflow_compare_mode}
-              sankey_prefix={@netflow_sankey_prefix}
-              sankey={@netflow_sankey}
-              netflow_sankey_edges_json={@netflow_sankey_edges_json}
-              stack_mode={@netflow_stack_mode}
-              graph_mode={@netflow_graph_mode}
-              base_path={Map.get(@srql, :page_path) || "/observability"}
-              query={Map.get(@srql, :query, "")}
-              limit={@limit}
-              compact?={@netflow_compact?}
-              talker_cidr={@netflow_talker_cidr}
-              view={@netflow_view}
-            />
-
-            <.ui_panel :if={@active_tab != "netflows" or @netflow_view in ["explorer", "all"]}>
-              <:header>
-                <div class="min-w-0">
-                  <div class="text-sm font-semibold tracking-tight text-sr-ink">
-                    {panel_title(@active_tab, panel_live?(@active_tab, assigns))}
-                  </div>
-                  <div class="text-xs leading-relaxed text-sr-muted">
-                    {panel_subtitle(@active_tab, panel_live?(@active_tab, assigns))}
-                  </div>
-                </div>
-
-                <.log_panel_controls
-                  :if={@active_tab == "logs"}
-                  srql={@srql}
-                  limit={@limit}
-                  live?={@logs_live?}
-                  service_filter?={@service_filter_allowed?}
-                />
-                <.traces_panel_controls
-                  :if={@active_tab == "traces"}
-                  srql={@srql}
-                  limit={@limit}
-                  live?={@traces_live?}
-                  service_filter?={@service_filter_allowed?}
-                />
-                <.metrics_panel_controls
-                  :if={@active_tab == "metrics"}
-                  view={@metrics_view}
-                  srql={@srql}
-                  limit={@limit}
-                  live?={@metrics_live?}
-                  service_filter?={@service_filter_allowed?}
-                />
-                <.events_panel_controls :if={@active_tab == "events"} live?={@events_live?} />
-                <.alerts_panel_controls :if={@active_tab == "alerts"} live?={@alerts_live?} />
-                <.netflow_presets
-                  :if={@active_tab == "netflows"}
-                  srql={@srql}
-                  limit={@limit}
-                  compact?={@netflow_compact?}
-                  talker_cidr={@netflow_talker_cidr}
-                  compare_mode={@netflow_compare_mode}
-                  geo_side={@netflow_geo_side}
-                  sankey_prefix={@netflow_sankey_prefix}
-                  stack_mode={@netflow_stack_mode}
-                  graph_mode={@netflow_graph_mode}
-                  view={@netflow_view}
-                  live?={@netflows_live?}
-                />
-              </:header>
-
-              <.logs_table
-                :if={@active_tab == "logs"}
-                id="logs"
-                logs={@streams.logs}
-                query={Map.get(@srql, :query) || ""}
-                timezone={@current_scope.user.timezone}
-              />
-              <.traces_table
-                :if={@active_tab == "traces"}
-                id="traces"
-                traces={@traces}
-                query={Map.get(@srql, :query) || ""}
-                limit={@limit}
-                timezone={@current_scope.user.timezone}
-              />
-              <div :if={@active_tab == "metrics" and @metrics_view == "samples"}>
-                <div
-                  id="metrics-pane-label-samples"
-                  class="mb-2 text-xs font-semibold uppercase tracking-wide text-sr-muted"
-                >
-                  Span samples (slow-span exemplars)
-                </div>
-                <.metrics_table
-                  id="metrics"
-                  metrics={@metrics}
-                  query={Map.get(@srql, :query) || ""}
-                  timezone={@current_scope.user.timezone}
-                />
-              </div>
-              <div :if={@active_tab == "metrics" and @metrics_view == "points"}>
-                <div
-                  id="metrics-pane-label-points"
-                  class="mb-2 text-xs font-semibold uppercase tracking-wide text-sr-muted"
-                >
-                  OTLP metrics
-                </div>
-                <.otlp_points_view
-                  names={@otlp_metric_names}
-                  selected={@otlp_selected_metric}
-                  series={@otlp_metric_series}
-                  srql={@srql}
-                  limit={@limit}
-                />
-              </div>
-              <.events_table
-                :if={@active_tab == "events"}
-                id="events"
-                events={@streams.events}
-                timezone={@current_scope.user.timezone}
-              />
-              <div
-                :if={@active_tab == "alerts" and @alert_evaluation_mode != :active}
-                data-testid="alerts-evaluation-not-activated"
-                class="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-sr-surface border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200"
-              >
-                <div class="flex items-center gap-2">
-                  <.icon name="hero-exclamation-triangle" class="size-4 shrink-0 text-amber-500" />
-                  <span>
-                    Alert evaluation is not activated (mode: <code class="font-mono">{@alert_evaluation_mode}</code>). Set
-                    <code class="font-mono">core.alertEvaluation.mode=active</code>
-                    to evaluate alert rules.
-                  </span>
-                </div>
-                <.link
-                  navigate={~p"/settings/rules?#{%{tab: "alerts"}}"}
-                  class="font-medium underline underline-offset-2"
-                >
-                  Alert Rules
-                </.link>
-              </div>
-              <.alert_bulk_bar
-                :if={@active_tab == "alerts" and @can_manage_alerts?}
-                selection={@alert_selection}
-                duration={@alert_bulk_duration}
-                result={@alert_bulk_result}
-                visible_count={length(@alerts)}
-              />
-              <.alerts_table
-                :if={@active_tab == "alerts"}
-                id="alerts"
-                alerts={@alerts}
-                alert_evaluation_mode={@alert_evaluation_mode}
-                selectable?={@can_manage_alerts?}
-                selection={@alert_selection}
-                timezone={@current_scope.user.timezone}
-              />
-              <.netflows_table
-                :if={@active_tab == "netflows" and @netflow_view in ["explorer", "all"]}
-                timezone={@current_scope.user.timezone}
-                flows={@netflows}
-                rdns_map={@netflow_rdns_map}
-                threat_map={@netflow_threat_map}
-                base_path={Map.get(@srql, :page_path) || "/observability"}
-                query={Map.get(@srql, :query, "")}
-                limit={@limit}
-                compact?={@netflow_compact?}
-                talker_cidr={@netflow_talker_cidr}
-                compare_mode={@netflow_compare_mode}
-                geo_side={@netflow_geo_side}
-                sankey_prefix={@netflow_sankey_prefix}
-                stack_mode={@netflow_stack_mode}
-                graph_mode={@netflow_graph_mode}
-                view={@netflow_view}
-              />
-
-              <div
-                :if={@active_tab != "metrics" or @metrics_view == "samples"}
-                class="mt-4 pt-4 border-t border-sr-line"
-              >
-                <.ui_pagination
-                  prev_cursor={Map.get(@pagination, "prev_cursor")}
-                  next_cursor={Map.get(@pagination, "next_cursor")}
-                  limit={@limit}
-                  current_page={Map.get(assigns, :pagination_page, 1)}
-                  result_count={
-                    panel_result_count(
-                      @active_tab,
-                      @logs,
-                      @traces,
-                      @metrics,
-                      @events,
-                      @alerts,
-                      @netflows
-                    )
-                  }
-                />
-              </div>
-            </.ui_panel>
-          </div>
-
-          <.netflow_details_modal
-            :if={@active_tab == "netflows" and is_map(@selected_netflow)}
-            timezone={@current_scope.user.timezone}
-            flow={@selected_netflow}
-            context={@netflow_context}
-            base_path={Map.get(@srql, :page_path) || "/observability"}
-            query={Map.get(@srql, :query, "")}
-            limit={@limit}
-            compact?={@netflow_compact?}
-            talker_cidr={@netflow_talker_cidr}
-            compare_mode={@netflow_compare_mode}
-            geo_side={@netflow_geo_side}
-            sankey_prefix={@netflow_sankey_prefix}
-            stack_mode={@netflow_stack_mode}
-            graph_mode={@netflow_graph_mode}
-            view={@netflow_view}
-            arin_lookup={@netflow_arin_lookup}
-          />
-
-          <ServicePicker.service_picker picker={@service_picker} />
-        </div>
-      </div>
-    </Layouts.app>
-    """
-  end
-
-  attr(:summary, :map, required: true)
-  attr(:service_scope, :any, default: nil)
-
-  defp log_summary(assigns) do
-    total = assigns.summary.total
-    fatal = assigns.summary.fatal
-    error = assigns.summary.error
-    warning = assigns.summary.warning
-    info = assigns.summary.info
-    debug = assigns.summary.debug
-
-    assigns =
-      assigns
-      |> assign(:total, total)
-      |> assign(:fatal, fatal)
-      |> assign(:error, error)
-      |> assign(:warning, warning)
-      |> assign(:info, info)
-      |> assign(:debug, debug)
-
-    ~H"""
-    <div id="logs-level-summary" class="rounded-xl border border-sr-line bg-sr-surface p-4 font-sans">
-      <div class="mb-3 flex items-center justify-between">
-        <div class="flex items-center gap-3">
-          <div class="text-[11px] font-semibold uppercase tracking-wider text-sr-muted">
-            Log Level Breakdown
-          </div>
-          <div class="text-sm font-semibold tracking-tight tabular-nums text-sr-ink">
-            {format_compact_int(@total)}
-            <span class="text-xs font-normal text-sr-muted">total (24h)</span>
-          </div>
-        </div>
-        <div class="flex items-center gap-1">
-          <.ui_button patch={~p"/observability/logs"} size="xs" variant="ghost">
-            All Logs
-          </.ui_button>
-          <.ui_button
-            patch={
-              ~p"/observability/logs?#{%{q: StatsQuery.logs_severity_data_query([:fatal, :error], service_name: card_service_filter(@service_scope))}}"
-            }
-            size="xs"
-            variant="danger"
-          >
-            Errors Only
-          </.ui_button>
-        </div>
-      </div>
-      <div class="grid grid-cols-2 sm:grid-cols-5 gap-3">
-        <.level_stat
-          label="Fatal"
-          count={@fatal}
-          total={@total}
-          color="error"
-          level={:fatal}
-          service_scope={@service_scope}
-        />
-        <.level_stat
-          label="Error"
-          count={@error}
-          total={@total}
-          color="warning"
-          level={:error}
-          service_scope={@service_scope}
-        />
-        <.level_stat
-          label="Warning"
-          count={@warning}
-          total={@total}
-          color="info"
-          level={:warning}
-          service_scope={@service_scope}
-        />
-        <.level_stat
-          label="Info"
-          count={@info}
-          total={@total}
-          color="primary"
-          level={:info}
-          service_scope={@service_scope}
-        />
-        <.level_stat
-          label="Debug"
-          count={@debug}
-          total={@total}
-          color="success"
-          level={:debug}
-          service_scope={@service_scope}
-        />
-      </div>
-    </div>
-    """
-  end
-
-  attr(:label, :string, required: true)
-  attr(:count, :integer, required: true)
-  attr(:total, :integer, required: true)
-  attr(:color, :string, required: true)
-  attr(:level, :atom, required: true)
-  attr(:service_scope, :any, default: nil)
-
-  defp level_stat(assigns) do
-    pct = if assigns.total > 0, do: round(assigns.count / assigns.total * 100), else: 0
-
-    query =
-      StatsQuery.logs_severity_data_query(assigns.level, service_name: card_service_filter(assigns.service_scope))
-
-    assigns =
-      assigns
-      |> assign(:pct, pct)
-      |> assign(:query, query)
-
-    ~H"""
-    <.link
-      patch={~p"/observability/logs?#{%{q: @query}}"}
-      class="group cursor-pointer rounded-lg bg-sr-subtle/50 p-3 transition-colors hover:bg-sr-subtle"
-    >
-      <div class="mb-1 flex items-center justify-between">
-        <span class={["text-[11px] font-semibold tracking-wide", color_class(@color)]}>{@label}</span>
-        <span class="text-[11px] tabular-nums text-sr-muted">{@pct}%</span>
-      </div>
-      <div class="text-xl font-semibold tracking-tight tabular-nums group-hover:text-sr-brand">
-        {@count}
-      </div>
-      <div class="mt-2 h-1 overflow-hidden rounded-full bg-sr-control">
-        <div class={["h-full rounded-full", color_bg(@color)]} style={"width: #{@pct}%"} />
-      </div>
-    </.link>
-    """
-  end
+  def render(assigns), do: ServiceRadarWebNGWeb.LogLive.Page.render(assigns)
 
   attr(:summary, :map, required: true)
 
-  defp event_summary(assigns) do
+  def event_summary(assigns) do
     total = Map.get(assigns.summary, :total, 0)
     critical = Map.get(assigns.summary, :critical, 0)
     high = Map.get(assigns.summary, :high, 0)
@@ -2160,7 +1535,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
 
   attr(:summary, :map, required: true)
 
-  defp alert_summary(assigns) do
+  def alert_summary(assigns) do
     assigns =
       assigns
       |> assign(:total, Map.get(assigns.summary, :total, 0))
@@ -2203,1548 +1578,14 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     """
   end
 
-  attr(:summary, :map, required: true)
-  attr(:top_talkers, :list, default: [])
-  attr(:top_ports, :list, default: [])
-  attr(:rdns_map, :map, default: %{})
-  attr(:timeseries, :map, required: true)
-  attr(:timeseries_compare, :map, default: %{bucket_seconds: 300, points: []})
-  attr(:timeseries_stacked, :map, default: %{bucket_seconds: 300, points: []})
-
-  attr(:protocol_activity, :map, default: %{bucket_seconds: 300, keys: [], points: [], colors: %{}})
-
-  attr(:app_activity, :map, default: %{bucket_seconds: 300, keys: [], points: [], colors: %{}})
-  attr(:frequent_talkers_packets, :list, default: [])
-  attr(:frequent_talkers_bytes, :list, default: [])
-  attr(:compare_mode, :string, default: "off")
-  attr(:geo_heatmap, :list, default: [])
-  attr(:geo_side, :string, default: "dst")
-  attr(:sankey_prefix, :integer, default: 24)
-  attr(:sankey, :map, default: %{edges: [], sources: [], mids: [], dests: []})
-  attr(:netflow_sankey_edges_json, :string, default: "[]")
-  attr(:stack_mode, :string, default: @default_netflow_stack_mode)
-  attr(:graph_mode, :string, default: "stacked")
-  attr(:base_path, :string, required: true)
-  attr(:query, :string, required: true)
-  attr(:limit, :integer, required: true)
-  attr(:compact?, :boolean, default: false)
-  attr(:talker_cidr, :integer, default: nil)
-  attr(:view, :string, default: "overview")
-  attr(:timezone, :string, required: true)
-
-  defp netflow_summary(assigns) do
-    # This function is sometimes called directly (not as a component) with a
-    # manually-built assigns map. Guard against missing keys that would
-    # otherwise crash rendering (e.g. sankey JSON edges).
-    assigns =
-      assigns
-      |> assign_new(:netflow_sankey_edges_json, fn -> "[]" end)
-      |> assign_new(:sankey_prefix, fn -> 24 end)
-      |> assign_new(:stack_mode, fn -> @default_netflow_stack_mode end)
-
-    summary = assigns.summary
-
-    assigns =
-      assigns
-      |> assign(:total, Map.get(summary, :total, 0))
-      |> assign(:tcp, Map.get(summary, :tcp, 0))
-      |> assign(:udp, Map.get(summary, :udp, 0))
-      |> assign(:other, Map.get(summary, :other, 0))
-      |> assign(:total_bytes, Map.get(summary, :total_bytes, 0))
-
-    ~H"""
-    <div class="space-y-3">
-      <% patch_opts =
-        netflow_patch_opts(
-          @compact?,
-          @talker_cidr,
-          @compare_mode,
-          @geo_side,
-          @sankey_prefix,
-          @stack_mode,
-          @graph_mode,
-          @view
-        ) %>
-      <.ui_panel class="p-3">
-        <div class="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4">
-          <.link
-            patch={
-              netflow_talker_cidr_patch(
-                @base_path,
-                @query,
-                @limit,
-                Map.put(patch_opts, :view, "traffic")
-              )
-            }
-            class={[
-              "rounded-xl border bg-sr-surface p-3 transition hover:border-sr-brand/40 hover:bg-sr-subtle/30",
-              @view == "traffic" && "border-sr-brand/50 bg-sr-brand/5",
-              @view != "traffic" && "border-sr-line"
-            ]}
-          >
-            <div class="text-sm font-semibold">Traffic Analysis</div>
-            <div class="mt-1 text-xs text-sr-muted">
-              Rate trends, protocol/app activity, stacked series
-            </div>
-          </.link>
-          <.link
-            patch={
-              netflow_talker_cidr_patch(
-                @base_path,
-                @query,
-                @limit,
-                Map.put(patch_opts, :view, "talkers")
-              )
-            }
-            class={[
-              "rounded-xl border bg-sr-surface p-3 transition hover:border-sr-brand/40 hover:bg-sr-subtle/30",
-              @view == "talkers" && "border-sr-brand/50 bg-sr-brand/5",
-              @view != "talkers" && "border-sr-line"
-            ]}
-          >
-            <div class="text-sm font-semibold">Talkers & Ports</div>
-            <div class="mt-1 text-xs text-sr-muted">
-              Heavy hitters, frequent talkers, top destinations
-            </div>
-          </.link>
-          <.link
-            patch={
-              netflow_talker_cidr_patch(
-                @base_path,
-                @query,
-                @limit,
-                Map.put(patch_opts, :view, "topology")
-              )
-            }
-            class={[
-              "rounded-xl border bg-sr-surface p-3 transition hover:border-sr-brand/40 hover:bg-sr-subtle/30",
-              @view == "topology" && "border-sr-brand/50 bg-sr-brand/5",
-              @view != "topology" && "border-sr-line"
-            ]}
-          >
-            <div class="text-sm font-semibold">Topology</div>
-            <div class="mt-1 text-xs text-sr-muted">Sankey flow path and geo distribution</div>
-          </.link>
-          <.link
-            patch={
-              netflow_talker_cidr_patch(
-                @base_path,
-                @query,
-                @limit,
-                Map.put(patch_opts, :view, "explorer")
-              )
-            }
-            class={[
-              "rounded-xl border bg-sr-surface p-3 transition hover:border-sr-brand/40 hover:bg-sr-subtle/30",
-              @view == "explorer" && "border-sr-brand/50 bg-sr-brand/5",
-              @view != "explorer" && "border-sr-line"
-            ]}
-          >
-            <div class="text-sm font-semibold">Flow Explorer</div>
-            <div class="mt-1 text-xs text-sr-muted">
-              Raw records table with SRQL-driven filtering
-            </div>
-          </.link>
-        </div>
-      </.ui_panel>
-
-      <.ui_panel :if={@view in ["overview", "traffic"]} class="p-0" body_class="p-0">
-        <div class="p-3 border-b border-sr-line bg-sr-subtle/30 flex items-center justify-between">
-          <div class="text-xs uppercase tracking-wider text-sr-muted">Traffic Over Time</div>
-          <div class="flex flex-wrap items-center gap-1">
-            <.ui_button
-              size="xs"
-              variant="ghost"
-              active={@graph_mode == "lines"}
-              class="rounded-full"
-              patch={
-                netflow_talker_cidr_patch(
-                  @base_path,
-                  @query,
-                  @limit,
-                  Map.put(patch_opts, :graph_mode, "lines")
-                )
-              }
-            >
-              Lines
-            </.ui_button>
-            <.ui_button
-              size="xs"
-              variant="ghost"
-              active={@graph_mode == "grid"}
-              class="rounded-full"
-              patch={
-                netflow_talker_cidr_patch(
-                  @base_path,
-                  @query,
-                  @limit,
-                  Map.put(patch_opts, :graph_mode, "grid")
-                )
-              }
-            >
-              Grid
-            </.ui_button>
-            <.ui_button
-              size="xs"
-              variant="ghost"
-              active={@graph_mode == "stacked"}
-              class="rounded-full"
-              patch={
-                netflow_talker_cidr_patch(
-                  @base_path,
-                  @query,
-                  @limit,
-                  Map.put(patch_opts, :graph_mode, "stacked")
-                )
-              }
-            >
-              Stacked
-            </.ui_button>
-            <.ui_button
-              size="xs"
-              variant="ghost"
-              active={@graph_mode == "stacked100"}
-              class="rounded-full"
-              patch={
-                netflow_talker_cidr_patch(
-                  @base_path,
-                  @query,
-                  @limit,
-                  Map.put(patch_opts, :graph_mode, "stacked100")
-                )
-              }
-            >
-              100%
-            </.ui_button>
-            <.ui_button
-              size="xs"
-              variant="ghost"
-              active={@graph_mode == "sankey"}
-              class="rounded-full"
-              patch={
-                netflow_talker_cidr_patch(
-                  @base_path,
-                  @query,
-                  @limit,
-                  patch_opts
-                  |> Map.put(:graph_mode, "sankey")
-                  |> Map.put(:view, "topology")
-                )
-              }
-            >
-              Sankey
-            </.ui_button>
-            <span class="text-xs text-sr-muted font-mono">
-              bucket: {format_bucket(@timeseries.bucket_seconds)}
-            </span>
-          </div>
-        </div>
-        <div class="p-3">
-          <%= if @graph_mode in ["stacked", "stacked100"] do %>
-            <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
-              <div class="text-xs uppercase tracking-wider text-sr-muted">Series</div>
-              <div class="flex flex-wrap items-center gap-1">
-                <.ui_button
-                  size="xs"
-                  variant="ghost"
-                  active={@stack_mode == "ports"}
-                  class="rounded-full"
-                  patch={
-                    netflow_talker_cidr_patch(
-                      @base_path,
-                      @query,
-                      @limit,
-                      Map.put(patch_opts, :stack_mode, "ports")
-                    )
-                  }
-                >
-                  Ports
-                </.ui_button>
-                <.ui_button
-                  size="xs"
-                  variant="ghost"
-                  active={@stack_mode == "talkers"}
-                  class="rounded-full"
-                  patch={
-                    netflow_talker_cidr_patch(
-                      @base_path,
-                      @query,
-                      @limit,
-                      Map.put(patch_opts, :stack_mode, "talkers")
-                    )
-                  }
-                >
-                  Talkers
-                </.ui_button>
-              </div>
-            </div>
-            <.netflow_timeseries_stacked_area_chart
-              id="netflow-top-stacked"
-              timezone={@timezone}
-              points={
-                if(
-                  @graph_mode == "stacked100",
-                  do:
-                    netflow_stacked_percent_points(
-                      Map.get(@timeseries_stacked, :points, []),
-                      Map.get(@timeseries_stacked, :keys, [])
-                    ),
-                  else: Map.get(@timeseries_stacked, :points, [])
-                )
-              }
-              keys={Map.get(@timeseries_stacked, :keys, [])}
-              mode={@stack_mode}
-              range_intervals={RangeSelection.canonical_intervals(@timeseries.points)}
-              range_event="netflow_range_selected"
-            />
-          <% else %>
-            <.netflow_timeseries_chart
-              timezone={@timezone}
-              points={@timeseries.points}
-              compare_points={Map.get(@timeseries_compare, :points, [])}
-              bucket_seconds={@timeseries.bucket_seconds}
-              compare_mode={@compare_mode}
-              mode={@graph_mode}
-            />
-          <% end %>
-        </div>
-      </.ui_panel>
-
-      <.netflow_activity_cards
-        :if={@view == "traffic"}
-        timezone={@timezone}
-        timeseries={@timeseries}
-        protocol_activity={@protocol_activity}
-        app_activity={@app_activity}
-        graph_mode={@graph_mode}
-      />
-
-      <.ui_panel :if={@view == "talkers"} class="p-0" body_class="p-0">
-        <div class="p-3 border-b border-sr-line bg-sr-subtle/30 flex items-center justify-between gap-3">
-          <div class="text-xs uppercase tracking-wider text-sr-muted">
-            Frequent Talkers Icicle (src → dst → port)
-          </div>
-          <div class="text-[11px] text-sr-muted">
-            Click block to filter · click same depth to zoom out
-          </div>
-        </div>
-        <div class="p-3">
-          <div
-            id="netflow-talkers-icicle"
-            class="w-full h-72"
-            phx-hook="NetflowTalkersIcicle"
-            phx-update="ignore"
-            data-edges={@netflow_sankey_edges_json || "[]"}
-          >
-            <svg class="w-full h-full" role="img" aria-label="Frequent talkers icicle chart"></svg>
-          </div>
-        </div>
-      </.ui_panel>
-
-      <.ui_panel :if={@view == "traffic" and @graph_mode in ["lines", "grid"]} class="p-3">
-        <div>
-          <div class="text-xs uppercase tracking-wider text-sr-muted">Compare</div>
-          <div class="mt-2 flex flex-wrap items-center gap-2">
-            <.ui_button
-              size="xs"
-              variant="ghost"
-              active={@compare_mode == "off"}
-              class="rounded-full"
-              patch={
-                netflow_talker_cidr_patch(
-                  @base_path,
-                  @query,
-                  @limit,
-                  Map.put(patch_opts, :compare_mode, "off")
-                )
-              }
-            >
-              Off
-            </.ui_button>
-            <.ui_button
-              size="xs"
-              variant="ghost"
-              active={@compare_mode == "previous"}
-              class="rounded-full"
-              patch={
-                netflow_talker_cidr_patch(
-                  @base_path,
-                  @query,
-                  @limit,
-                  Map.put(patch_opts, :compare_mode, "previous")
-                )
-              }
-            >
-              Previous Window
-            </.ui_button>
-            <.ui_button
-              size="xs"
-              variant="ghost"
-              active={@compare_mode == "yesterday"}
-              class="rounded-full"
-              patch={
-                netflow_talker_cidr_patch(
-                  @base_path,
-                  @query,
-                  @limit,
-                  Map.put(patch_opts, :compare_mode, "yesterday")
-                )
-              }
-            >
-              Yesterday
-            </.ui_button>
-          </div>
-        </div>
-      </.ui_panel>
-
-      <.ui_panel :if={@view == "topology"} class="p-3">
-        <div class="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
-          <div>
-            <div class="text-xs uppercase tracking-wider text-sr-muted">Geo</div>
-            <div class="mt-2 flex flex-wrap items-center gap-2">
-              <.ui_button
-                size="xs"
-                variant="ghost"
-                active={@geo_side == "dst"}
-                class="rounded-full"
-                patch={
-                  netflow_talker_cidr_patch(
-                    @base_path,
-                    @query,
-                    @limit,
-                    Map.put(patch_opts, :geo_side, "dst")
-                  )
-                }
-              >
-                Destination
-              </.ui_button>
-              <.ui_button
-                size="xs"
-                variant="ghost"
-                active={@geo_side == "src"}
-                class="rounded-full"
-                patch={
-                  netflow_talker_cidr_patch(
-                    @base_path,
-                    @query,
-                    @limit,
-                    Map.put(patch_opts, :geo_side, "src")
-                  )
-                }
-              >
-                Source
-              </.ui_button>
-            </div>
-          </div>
-
-          <div>
-            <div class="text-xs uppercase tracking-wider text-sr-muted">Sankey</div>
-            <div class="mt-2 flex flex-wrap items-center gap-2">
-              <.ui_button
-                size="xs"
-                variant="ghost"
-                active={@sankey_prefix == 24}
-                class="rounded-full"
-                patch={
-                  netflow_talker_cidr_patch(
-                    @base_path,
-                    @query,
-                    @limit,
-                    Map.put(patch_opts, :sankey_prefix, 24)
-                  )
-                }
-              >
-                /24
-              </.ui_button>
-              <.ui_button
-                size="xs"
-                variant="ghost"
-                active={@sankey_prefix == 16}
-                class="rounded-full"
-                patch={
-                  netflow_talker_cidr_patch(
-                    @base_path,
-                    @query,
-                    @limit,
-                    Map.put(patch_opts, :sankey_prefix, 16)
-                  )
-                }
-              >
-                /16
-              </.ui_button>
-              <.ui_button
-                size="xs"
-                variant="ghost"
-                class="rounded-full"
-                patch={
-                  netflow_talker_cidr_patch(
-                    @base_path,
-                    @query
-                    |> strip_filter("src_cidr")
-                    |> strip_filter("dst_cidr")
-                    |> strip_filter("dst_port"),
-                    @limit,
-                    patch_opts
-                  )
-                }
-              >
-                Reset Edge Filter
-              </.ui_button>
-              <.ui_button
-                size="xs"
-                variant="ghost"
-                class="rounded-full"
-                patch={
-                  netflow_talker_cidr_patch(
-                    @base_path,
-                    @query
-                    |> strip_filter("src_cidr")
-                    |> strip_filter("dst_cidr")
-                    |> strip_filter("dst_port")
-                    |> strip_filter("src_country_iso2")
-                    |> strip_filter("dst_country_iso2"),
-                    @limit,
-                    patch_opts
-                  )
-                }
-              >
-                Reset Topology
-              </.ui_button>
-            </div>
-          </div>
-        </div>
-      </.ui_panel>
-
-      <div
-        :if={@view == "topology"}
-        class="grid grid-cols-1 gap-3 lg:grid-cols-3"
-      >
-        <.ui_panel class="p-3 lg:col-span-2">
-          <div class="flex items-center justify-between">
-            <div class="text-xs uppercase tracking-wider text-sr-muted">
-              Traffic Sankey (Top 40 Edges)
-            </div>
-            <div class="text-[10px] font-mono text-sr-muted">
-              src:/{@sankey_prefix} -> port -> dst:/{@sankey_prefix}
-            </div>
-          </div>
-          <div class="mt-3">
-            <div
-              id={"netflow-sankey-#{@sankey_prefix}"}
-              phx-hook="NetflowSankeyChart"
-              data-edges={@netflow_sankey_edges_json || "[]"}
-              class="w-full"
-            >
-              <svg class="w-full h-[34rem]"></svg>
-              <div
-                :if={Map.get(@sankey, :edges, []) == []}
-                class="py-8 text-center text-sm text-sr-muted"
-              >
-                No Sankey edges in this window.
-              </div>
-            </div>
-          </div>
-        </.ui_panel>
-
-        <.ui_panel class="p-3">
-          <div class="flex items-center justify-between">
-            <div class="text-xs uppercase tracking-wider text-sr-muted">
-              Geo Heatmap (Top Countries)
-            </div>
-            <div class="text-[10px] font-mono text-sr-muted">
-              {@geo_side}
-            </div>
-          </div>
-          <div class="mt-3">
-            <.netflow_geo_heatmap rows={@geo_heatmap} />
-          </div>
-        </.ui_panel>
-      </div>
-
-      <div :if={@view == "overview"} class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
-        <.ui_panel class="p-3">
-          <div class="flex items-center justify-between">
-            <div>
-              <p class="text-sm font-medium text-sr-muted">Total Flows</p>
-              <p class="text-2xl font-bold">{@total}</p>
-            </div>
-            <.icon name="hero-arrow-trending-up" class="h-8 w-8 text-sr-muted" />
-          </div>
-        </.ui_panel>
-
-        <.ui_panel class="p-3">
-          <div class="flex items-center justify-between">
-            <div>
-              <p class="text-sm font-medium text-sr-muted">TCP Flows</p>
-              <p class="text-2xl font-bold">{@tcp}</p>
-            </div>
-            <.ui_badge variant="success">TCP</.ui_badge>
-          </div>
-        </.ui_panel>
-
-        <.ui_panel class="p-3">
-          <div class="flex items-center justify-between">
-            <div>
-              <p class="text-sm font-medium text-sr-muted">UDP Flows</p>
-              <p class="text-2xl font-bold">{@udp}</p>
-            </div>
-            <.ui_badge variant="info">UDP</.ui_badge>
-          </div>
-        </.ui_panel>
-
-        <.ui_panel class="p-3">
-          <div class="flex items-center justify-between">
-            <div>
-              <p class="text-sm font-medium text-sr-muted">Other</p>
-              <p class="text-2xl font-bold">{@other}</p>
-            </div>
-            <.ui_badge variant="ghost">Other</.ui_badge>
-          </div>
-        </.ui_panel>
-
-        <.ui_panel class="p-3">
-          <div class="flex items-center justify-between">
-            <div>
-              <p class="text-sm font-medium text-sr-muted">Total Bytes</p>
-              <p class="text-2xl font-bold">{format_netflow_bytes(@total_bytes)}</p>
-            </div>
-            <.icon name="hero-circle-stack" class="h-8 w-8 text-sr-muted" />
-          </div>
-        </.ui_panel>
-      </div>
-
-      <.ui_panel :if={@view == "overview"} class="p-3">
-        <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div class="min-w-0">
-            <div class="text-xs uppercase tracking-wider text-sr-muted">
-              Protocol Distribution
-            </div>
-            <div class="mt-2 flex flex-wrap items-center gap-2">
-              <.ui_button
-                size="xs"
-                variant="ghost"
-                class="rounded-full"
-                patch={
-                  netflow_filter_patch(
-                    @base_path,
-                    @query,
-                    @limit,
-                    "proto",
-                    "",
-                    patch_opts
-                  )
-                }
-              >
-                All
-              </.ui_button>
-              <.ui_button
-                size="xs"
-                variant="ghost"
-                class="rounded-full"
-                patch={
-                  netflow_filter_patch(
-                    @base_path,
-                    @query,
-                    @limit,
-                    "proto",
-                    "6",
-                    patch_opts
-                  )
-                }
-              >
-                TCP
-              </.ui_button>
-              <.ui_button
-                size="xs"
-                variant="ghost"
-                class="rounded-full"
-                patch={
-                  netflow_filter_patch(
-                    @base_path,
-                    @query,
-                    @limit,
-                    "proto",
-                    "17",
-                    patch_opts
-                  )
-                }
-              >
-                UDP
-              </.ui_button>
-              <span class="text-xs text-sr-muted">
-                Other: {format_compact_int(@other)}
-              </span>
-            </div>
-
-            <div class="mt-3">
-              <div class="text-xs uppercase tracking-wider text-sr-muted">
-                Direction
-              </div>
-              <div class="mt-2 flex flex-wrap items-center gap-2">
-                <.ui_button
-                  size="xs"
-                  variant="ghost"
-                  class="rounded-full"
-                  patch={
-                    netflow_filter_patch(
-                      @base_path,
-                      @query,
-                      @limit,
-                      "direction",
-                      "",
-                      patch_opts
-                    )
-                  }
-                >
-                  All
-                </.ui_button>
-                <.ui_button
-                  size="xs"
-                  variant="ghost"
-                  class="rounded-full"
-                  patch={
-                    netflow_filter_patch(
-                      @base_path,
-                      @query,
-                      @limit,
-                      "direction",
-                      "internal",
-                      patch_opts
-                    )
-                  }
-                >
-                  Internal
-                </.ui_button>
-                <.ui_button
-                  size="xs"
-                  variant="ghost"
-                  class="rounded-full"
-                  patch={
-                    netflow_filter_patch(
-                      @base_path,
-                      @query,
-                      @limit,
-                      "direction",
-                      "outbound",
-                      patch_opts
-                    )
-                  }
-                >
-                  Outbound
-                </.ui_button>
-                <.ui_button
-                  size="xs"
-                  variant="ghost"
-                  class="rounded-full"
-                  patch={
-                    netflow_filter_patch(
-                      @base_path,
-                      @query,
-                      @limit,
-                      "direction",
-                      "inbound",
-                      patch_opts
-                    )
-                  }
-                >
-                  Inbound
-                </.ui_button>
-                <.ui_button
-                  size="xs"
-                  variant="ghost"
-                  class="rounded-full"
-                  patch={
-                    netflow_filter_patch(
-                      @base_path,
-                      @query,
-                      @limit,
-                      "direction",
-                      "external",
-                      patch_opts
-                    )
-                  }
-                >
-                  External
-                </.ui_button>
-              </div>
-            </div>
-          </div>
-
-          <div class="shrink-0">
-            <.netflow_protocol_donut tcp={@tcp} udp={@udp} other={@other} />
-          </div>
-        </div>
-      </.ui_panel>
-
-      <div :if={@view == "overview"} class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-        <.ui_panel class="p-3">
-          <div class="flex items-center justify-between">
-            <div>
-              <p class="text-sm font-medium text-sr-muted">Avg Bandwidth</p>
-              <p class="text-xl font-bold">
-                {format_netflow_bps(Map.get(@summary, :avg_bps, 0.0))}
-              </p>
-            </div>
-            <.icon name="hero-bolt" class="h-8 w-8 text-sr-muted" />
-          </div>
-        </.ui_panel>
-
-        <.ui_panel class="p-3">
-          <div class="flex items-center justify-between">
-            <div>
-              <p class="text-sm font-medium text-sr-muted">Avg PPS</p>
-              <p class="text-xl font-bold">
-                {format_netflow_pps(Map.get(@summary, :avg_pps, 0.0))}
-              </p>
-            </div>
-            <.icon name="hero-signal" class="h-8 w-8 text-sr-muted" />
-          </div>
-        </.ui_panel>
-
-        <.ui_panel class="p-3">
-          <div class="flex items-center justify-between">
-            <div>
-              <p class="text-sm font-medium text-sr-muted">Total Packets</p>
-              <p class="text-xl font-bold">
-                {format_compact_int(Map.get(@summary, :total_packets, 0))}
-              </p>
-            </div>
-            <.icon name="hero-inbox-stack" class="h-8 w-8 text-sr-muted" />
-          </div>
-        </.ui_panel>
-      </div>
-
-      <div :if={@view == "talkers"} class="grid grid-cols-1 gap-3 lg:grid-cols-2">
-        <.ui_panel class="p-0" body_class="p-0">
-          <div class="p-4 border-b border-sr-line bg-sr-subtle/30 flex items-center justify-between">
-            <div class="text-xs uppercase tracking-wider text-sr-muted">Top Talkers</div>
-            <div class="flex items-center gap-2">
-              <div class="flex items-center gap-1">
-                <.ui_button
-                  patch={
-                    netflow_talker_cidr_patch(
-                      @base_path,
-                      @query,
-                      @limit,
-                      Map.put(patch_opts, :talker_cidr, nil)
-                    )
-                  }
-                  size="xs"
-                  variant={if is_nil(@talker_cidr), do: "primary", else: "ghost"}
-                  class="font-mono"
-                >
-                  Host
-                </.ui_button>
-                <.ui_button
-                  patch={
-                    netflow_talker_cidr_patch(
-                      @base_path,
-                      @query,
-                      @limit,
-                      Map.put(patch_opts, :talker_cidr, 24)
-                    )
-                  }
-                  size="xs"
-                  variant={if @talker_cidr == 24, do: "primary", else: "ghost"}
-                  class="font-mono"
-                >
-                  /24
-                </.ui_button>
-                <.ui_button
-                  patch={
-                    netflow_talker_cidr_patch(
-                      @base_path,
-                      @query,
-                      @limit,
-                      Map.put(patch_opts, :talker_cidr, 16)
-                    )
-                  }
-                  size="xs"
-                  variant={if @talker_cidr == 16, do: "primary", else: "ghost"}
-                  class="font-mono"
-                >
-                  /16
-                </.ui_button>
-              </div>
-              <.ui_badge variant="ghost" size="xs">{length(@top_talkers)}</.ui_badge>
-            </div>
-          </div>
-          <div class="p-2">
-            <div :if={@top_talkers == []} class="px-2 py-6 text-center text-sm text-sr-muted">
-              No talker stats for this window.
-            </div>
-            <div :if={@top_talkers != []} class="space-y-1">
-              <%= for row <- @top_talkers do %>
-                <div class="flex items-center justify-between gap-3 rounded-lg px-3 py-2 hover:bg-sr-subtle/40">
-                  <div class="min-w-0">
-                    <% ip = Map.get(row, :ip) || "—" %>
-                    <.link
-                      patch={
-                        netflow_filter_patch(
-                          @base_path,
-                          @query,
-                          @limit,
-                          "src_ip",
-                          if(is_integer(@talker_cidr),
-                            do: cidr_to_like_prefix(Map.get(row, :ip), @talker_cidr),
-                            else: Map.get(row, :ip)
-                          ),
-                          patch_opts
-                        )
-                      }
-                      class="text-sm font-mono hover:underline"
-                    >
-                      {ip}
-                    </.link>
-                    <div
-                      :if={hostname = Map.get(@rdns_map, ip)}
-                      class="mt-0.5 text-[11px] text-sr-muted max-w-60 truncate font-mono"
-                      title={hostname}
-                    >
-                      {hostname}
-                    </div>
-                    <div class="text-[10px] uppercase tracking-wider text-sr-muted">
-                      Source
-                    </div>
-                  </div>
-                  <div class="shrink-0 text-right">
-                    <div class="text-sm font-mono">{format_netflow_bytes(Map.get(row, :bytes))}</div>
-                    <div class="text-[10px] uppercase tracking-wider text-sr-muted">Bytes</div>
-                  </div>
-                </div>
-              <% end %>
-            </div>
-          </div>
-        </.ui_panel>
-
-        <.ui_panel class="p-0" body_class="p-0">
-          <div class="p-4 border-b border-sr-line bg-sr-subtle/30 flex items-center justify-between">
-            <div class="text-xs uppercase tracking-wider text-sr-muted">Top Ports</div>
-            <.ui_badge variant="ghost" size="xs">{length(@top_ports)}</.ui_badge>
-          </div>
-          <div class="p-2">
-            <div :if={@top_ports == []} class="px-2 py-6 text-center text-sm text-sr-muted">
-              No port stats for this window.
-            </div>
-            <div :if={@top_ports != []} class="space-y-1">
-              <%= for row <- @top_ports do %>
-                <div class="flex items-center justify-between gap-3 rounded-lg px-3 py-2 hover:bg-sr-subtle/40">
-                  <div class="min-w-0">
-                    <div class="flex items-center gap-2">
-                      <% service = netflow_service_label(Map.get(row, :port)) %>
-                      <.link
-                        patch={
-                          netflow_filter_patch(
-                            @base_path,
-                            @query,
-                            @limit,
-                            "dst_port",
-                            to_string(Map.get(row, :port)),
-                            patch_opts
-                          )
-                        }
-                        class="text-sm font-mono hover:underline"
-                      >
-                        {Map.get(row, :port) || "—"}
-                      </.link>
-                      <.ui_badge
-                        :if={service}
-                        variant="ghost"
-                        size="xs"
-                        class="font-mono"
-                      >
-                        {service}
-                      </.ui_badge>
-                    </div>
-                    <div class="text-[10px] uppercase tracking-wider text-sr-muted">
-                      Destination port{if(service, do: " · #{service}", else: "")}
-                    </div>
-                  </div>
-                  <div class="shrink-0 text-right">
-                    <div class="text-sm font-mono">{format_netflow_bytes(Map.get(row, :bytes))}</div>
-                    <div class="text-[10px] uppercase tracking-wider text-sr-muted">Bytes</div>
-                  </div>
-                </div>
-              <% end %>
-            </div>
-          </div>
-        </.ui_panel>
-      </div>
-      <.ui_panel :if={@view == "explorer"} class="p-4">
-        <div class="text-sm font-medium">Flow Explorer</div>
-        <div class="text-xs text-sr-muted mt-1">
-          Detailed flow rows are shown below in the table. Use SRQL and presets to refine the dataset.
-        </div>
-      </.ui_panel>
-    </div>
-    """
-  end
-
-  attr(:rows, :list, default: [])
-
-  defp netflow_geo_heatmap(assigns) do
-    rows =
-      assigns.rows
-      |> Enum.filter(&is_map/1)
-      |> Enum.take(48)
-
-    max_bytes =
-      rows
-      |> Enum.map(&Map.get(&1, :bytes, 0))
-      |> Enum.max(fn -> 0 end)
-
-    assigns =
-      assigns
-      |> assign(:rows, rows)
-      |> assign(:max_bytes, max_bytes)
-
-    ~H"""
-    <div :if={@rows == []} class="py-6 text-center text-sm text-sr-muted">
-      No GeoIP samples in this window.
-    </div>
-
-    <div :if={@rows != []} class="grid grid-cols-4 sm:grid-cols-6 gap-2">
-      <%= for row <- @rows do %>
-        {alpha = netflow_heat_alpha(Map.get(row, :bytes, 0), @max_bytes)}
-        <button
-          type="button"
-          phx-click="netflow_geo_click"
-          phx-value-country={Map.get(row, :country)}
-          class="rounded-lg border border-sr-line p-2 text-left hover:border-sr-brand/50 transition-colors"
-          style={"background-color: rgba(59, 130, 246, #{alpha})"}
-        >
-          <div class="text-xs font-mono">{Map.get(row, :country)}</div>
-          <div class="text-[10px] text-sr-muted font-mono">
-            {format_netflow_bytes(Map.get(row, :bytes))}
-          </div>
-        </button>
-      <% end %>
-    </div>
-    """
-  end
-
-  defp netflow_heat_alpha(bytes, max_bytes) when is_integer(bytes) and is_integer(max_bytes) and max_bytes > 0 do
-    ratio = bytes / max_bytes
-    Float.round(0.08 + min(max(ratio, 0.0), 1.0) * 0.65, 3)
-  end
-
-  defp netflow_heat_alpha(_bytes, _max_bytes), do: 0.08
-
-  attr(:tcp, :integer, required: true)
-  attr(:udp, :integer, required: true)
-  attr(:other, :integer, required: true)
-
-  defp netflow_protocol_donut(assigns) do
-    total = max(assigns.tcp + assigns.udp + assigns.other, 1)
-    tcp = assigns.tcp * 1.0
-    udp = assigns.udp * 1.0
-    other = assigns.other * 1.0
-
-    # Simple donut chart using stroke dasharray. Keep it small and readable.
-    r = 14
-    c = 2 * :math.pi() * r
-
-    tcp_len = c * (tcp / total)
-    udp_len = c * (udp / total)
-    other_len = c * (other / total)
-
-    # Start at 12 o'clock.
-    tcp_off = 0.0
-    udp_off = tcp_off - tcp_len
-    other_off = udp_off - udp_len
-
-    assigns =
-      assigns
-      |> assign(:circumference, c)
-      |> assign(:tcp_len, tcp_len)
-      |> assign(:udp_len, udp_len)
-      |> assign(:other_len, other_len)
-      |> assign(:tcp_off, tcp_off)
-      |> assign(:udp_off, udp_off)
-      |> assign(:other_off, other_off)
-      |> assign(:total, total)
-
-    ~H"""
-    <div class="flex items-center gap-3">
-      <svg viewBox="0 0 40 40" class="h-12 w-12">
-        <g transform="rotate(-90 20 20)">
-          <circle
-            cx="20"
-            cy="20"
-            r="14"
-            fill="none"
-            stroke-width="6"
-            class="stroke-sr-line"
-          />
-          <circle
-            cx="20"
-            cy="20"
-            r="14"
-            fill="none"
-            stroke-width="6"
-            stroke-linecap="butt"
-            class="stroke-emerald-400"
-            stroke-dasharray={"#{@tcp_len} #{@circumference}"}
-            stroke-dashoffset={@tcp_off}
-          />
-          <circle
-            cx="20"
-            cy="20"
-            r="14"
-            fill="none"
-            stroke-width="6"
-            stroke-linecap="butt"
-            class="stroke-sky-400"
-            stroke-dasharray={"#{@udp_len} #{@circumference}"}
-            stroke-dashoffset={@udp_off}
-          />
-          <circle
-            cx="20"
-            cy="20"
-            r="14"
-            fill="none"
-            stroke-width="6"
-            stroke-linecap="butt"
-            class="stroke-sr-muted/30"
-            stroke-dasharray={"#{@other_len} #{@circumference}"}
-            stroke-dashoffset={@other_off}
-          />
-        </g>
-      </svg>
-
-      <div class="text-xs font-mono text-sr-muted leading-tight">
-        <div class="flex items-center gap-2">
-          <span class="inline-block size-2 rounded-full bg-emerald-400"></span>
-          <span>TCP {format_compact_int(@tcp)}</span>
-        </div>
-        <div class="flex items-center gap-2">
-          <span class="inline-block size-2 rounded-full bg-sky-400"></span>
-          <span>UDP {format_compact_int(@udp)}</span>
-        </div>
-      </div>
-    </div>
-    """
-  end
-
-  attr(:points, :list, default: [])
-  attr(:compare_points, :list, default: [])
-  attr(:bucket_seconds, :integer, required: true)
-  attr(:compare_mode, :string, default: "off")
-  attr(:mode, :string, default: "grid")
-  attr(:timezone, :string, required: true)
-
-  def netflow_timeseries_chart(assigns) do
-    points =
-      Enum.filter(assigns.points, fn point ->
-        is_map(point) and RangeSelection.canonical_intervals([point]) != []
-      end)
-
-    compare_points = Enum.filter(assigns.compare_points, &is_map/1)
-
-    max_bytes =
-      [points, compare_points]
-      |> List.flatten()
-      |> Enum.map(&Map.get(&1, :bytes, 0))
-      |> Enum.max(fn -> 0 end)
-
-    bucket_seconds = assigns.bucket_seconds
-
-    mode = if assigns.mode == "lines", do: :lines, else: :grid
-
-    range_points =
-      points
-      |> RangeSelection.intervals(mode, 1000)
-      |> Enum.zip_with(points, fn interval, point -> Map.put(interval, :point, point) end)
-
-    {axis_start, axis_middle, axis_end} =
-      case points do
-        [] ->
-          {nil, nil, nil}
-
-        [first_point | _] ->
-          middle_point = Enum.at(points, div(length(points), 2)) || first_point
-          last_point = List.last(points)
-
-          {
-            DateTime.to_iso8601(first_point.bucket_start),
-            DateTime.to_iso8601(middle_point.bucket_start),
-            DateTime.to_iso8601(last_point.bucket_end)
-          }
-      end
-
-    assigns =
-      assigns
-      |> assign(:points, points)
-      |> assign(:compare_points, compare_points)
-      |> assign(:max_bytes, max_bytes)
-      |> assign(:bucket_seconds, bucket_seconds)
-      |> assign(:range_points, range_points)
-      |> assign(:range_buckets, Enum.map(range_points, &Map.take(&1, [:x, :start, :end])))
-      |> assign(:axis_start, axis_start)
-      |> assign(:axis_middle, axis_middle)
-      |> assign(:axis_end, axis_end)
-
-    ~H"""
-    <div :if={@points == []} class="py-8 text-center text-sm text-sr-muted">
-      No traffic samples in this window.
-    </div>
-
-    <div
-      :if={@points != []}
-      id="netflow-traffic-timeseries"
-      phx-hook="NetflowTrafficTooltip"
-      data-timezone={@timezone}
-      data-points={netflow_timeseries_tooltip_points_json(@range_points, @bucket_seconds)}
-      data-bucket-seconds={@bucket_seconds}
-      data-range-buckets={Jason.encode!(@range_buckets)}
-      data-range-event="netflow_range_selected"
-      data-chart-width="1000"
-      data-chart-height="160"
-      role="group"
-      tabindex="0"
-      aria-label="Select a Traffic Over Time range"
-      aria-describedby="netflow-traffic-range-instructions"
-      class="w-full relative touch-pan-y focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sr-brand/70"
-    >
-      <p id="netflow-traffic-range-instructions" class="sr-only">
-        Use Left and Right Arrow to move through traffic buckets. Hold Shift to extend a range,
-        press Enter to apply it, or Escape to clear it.
-      </p>
-      <svg
-        viewBox="0 0 1000 160"
-        class="w-full h-40"
-        preserveAspectRatio="none"
-        role="img"
-        aria-label="NetFlow traffic over time"
-        data-range-svg
-      >
-        <defs>
-          <linearGradient id="netflowArea" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stop-color="currentColor" stop-opacity="0.20" />
-            <stop offset="100%" stop-color="currentColor" stop-opacity="0.02" />
-          </linearGradient>
-        </defs>
-
-        <%= for y <- [20, 50, 80, 110, 140] do %>
-          <line
-            x1="0"
-            y1={y}
-            x2="1000"
-            y2={y}
-            class="stroke-sr-line"
-            stroke-width="1"
-          />
-        <% end %>
-
-        <%= for x <- [0, 200, 400, 600, 800, 1000] do %>
-          <line
-            x1={x}
-            y1="10"
-            x2={x}
-            y2="150"
-            class="stroke-sr-line/60"
-            stroke-width="1"
-          />
-        <% end %>
-
-        <rect
-          data-range-surface
-          x="0"
-          y="10"
-          width="1000"
-          height="140"
-          fill="transparent"
-          pointer-events="all"
-        />
-
-        <rect
-          data-range-overlay
-          y="10"
-          height="140"
-          class="hidden fill-sr-brand/15 stroke-sr-brand/70"
-          stroke-width="1"
-          pointer-events="none"
-        />
-
-        <text x="4" y="16" class="fill-sr-muted text-[10px] font-mono">
-          {format_netflow_bytes(@max_bytes)}
-        </text>
-        <text x="4" y="82" class="fill-sr-muted text-[10px] font-mono">
-          {format_netflow_bytes(trunc(@max_bytes / 2))}
-        </text>
-        <text x="4" y="150" class="fill-sr-muted text-[10px] font-mono">0 B</text>
-        <text
-          x="0"
-          y="158"
-          class="fill-sr-muted text-[10px] font-mono"
-          data-netflow-time="axis"
-          data-time-iso={@axis_start}
-          data-time-fallback={@axis_start}
-        >
-          {@axis_start}
-        </text>
-        <text
-          x="500"
-          y="158"
-          text-anchor="middle"
-          class="fill-sr-muted text-[10px] font-mono"
-          data-netflow-time="axis"
-          data-time-iso={@axis_middle}
-          data-time-fallback={@axis_middle}
-        >
-          {@axis_middle}
-        </text>
-        <text
-          x="1000"
-          y="158"
-          text-anchor="end"
-          class="fill-sr-muted text-[10px] font-mono"
-          data-netflow-time="axis"
-          data-time-iso={@axis_end}
-          data-time-fallback={@axis_end}
-        >
-          {@axis_end}
-        </text>
-
-        <%= if @mode != "lines" do %>
-          <%= for %{point: point, x: center_x, start: start_time, end: end_time} <- @range_points do %>
-            {w = netflow_chart_bar_w(length(@points), 1000)}
-            {x = center_x - w / 2}
-            {h = netflow_chart_h(Map.get(point, :bytes, 0), @max_bytes, 140)}
-            <% title = netflow_bucket_hover_title(point, @bucket_seconds, end_time) %>
-            <rect
-              x={x}
-              y={150 - h}
-              width={w}
-              height={h}
-              class="fill-sr-brand/20 hover:fill-sr-brand/35 transition-colors cursor-pointer"
-              phx-click="netflow_bucket"
-              phx-value-start={start_time}
-              phx-value-end={end_time}
-            >
-              <title
-                data-netflow-time="range-title"
-                data-time-start={start_time}
-                data-time-end={end_time}
-                data-time-fallback={title}
-              >
-                {title}
-              </title>
-            </rect>
-          <% end %>
-        <% end %>
-
-        <polyline
-          points={netflow_timeseries_polyline(@points, @max_bytes, 1000, 140, @mode)}
-          fill="none"
-          class="stroke-sr-brand opacity-80"
-          stroke-width="2"
-        />
-
-        <polyline
-          :if={@compare_points != [] and @compare_mode in ["previous", "yesterday"]}
-          points={netflow_timeseries_polyline(@compare_points, @max_bytes, 1000, 140, @mode)}
-          fill="none"
-          class="stroke-sr-muted/50"
-          stroke-dasharray="4 4"
-          stroke-width="2"
-        />
-
-        <%= for %{point: point, x: cx, start: start_time, end: end_time} <- @range_points do %>
-          {cy = 150 - netflow_chart_h(Map.get(point, :bytes, 0), @max_bytes, 140)}
-          <% title = netflow_bucket_hover_title(point, @bucket_seconds, end_time) %>
-          <circle
-            cx={cx}
-            cy={cy}
-            r="2.6"
-            class="fill-sr-brand/80 stroke-sr-surface cursor-pointer"
-            stroke-width="1"
-            phx-click="netflow_bucket"
-            phx-value-start={start_time}
-            phx-value-end={end_time}
-          >
-            <title
-              data-netflow-time="range-title"
-              data-time-start={start_time}
-              data-time-end={end_time}
-              data-time-fallback={title}
-            >
-              {title}
-            </title>
-          </circle>
-        <% end %>
-      </svg>
-
-      <p data-range-status aria-live="polite" class="sr-only"></p>
-
-      <div class="mt-2 flex items-center justify-between text-[10px] text-sr-muted font-mono">
-        <div>
-          <.user_time
-            id="netflow-chart-window-start"
-            value={@axis_start}
-            timezone={@timezone}
-            style={:compact}
-            fallback={@axis_start}
-          />
-        </div>
-        <div :if={@compare_points != [] and @compare_mode in ["previous", "yesterday"]}>
-          compare: {@compare_mode}
-        </div>
-        <div>
-          max: {format_netflow_bytes(@max_bytes)}
-        </div>
-        <div>
-          <.user_time
-            id="netflow-chart-window-end"
-            value={@axis_end}
-            timezone={@timezone}
-            style={:compact}
-            fallback={@axis_end}
-          />
-        </div>
-      </div>
-    </div>
-    """
-  end
-
-  attr(:id, :string, required: true)
-  attr(:points, :list, default: [])
-  attr(:keys, :list, default: [])
-  attr(:mode, :string, default: @default_netflow_stack_mode)
-  attr(:series_field, :string, default: nil)
-  attr(:colors, :map, default: %{})
-  attr(:range_intervals, :list, default: [])
-  attr(:range_event, :string, default: nil)
-  attr(:range_accessible_name, :string, default: "Select a NetFlow Traffic Over Time range")
-  attr(:range_bucket_name, :string, default: "traffic")
-  attr(:timezone, :string, required: true)
-
-  def netflow_timeseries_stacked_area_chart(assigns) do
-    points = Enum.filter(assigns.points, &is_map/1)
-
-    assigns =
-      assigns
-      |> assign(:points, points)
-      |> assign(:keys, Enum.filter(assigns.keys || [], &is_binary/1))
-
-    ~H"""
-    <div :if={@points == [] or @keys == []} class="py-6 text-center text-sm text-sr-muted">
-      No {@mode} samples in this window.
-    </div>
-
-    <div :if={@points != [] and @keys != []} class="w-full">
-      <div
-        id={@id}
-        class={["w-full h-56", @range_event && "touch-pan-y"]}
-        phx-hook="NetflowStackedAreaChart"
-        phx-update="ignore"
-        data-timezone={@timezone}
-        data-keys={Jason.encode!(@keys)}
-        data-points={Jason.encode!(@points)}
-        data-series-field={@series_field || ""}
-        data-colors={Jason.encode!(@colors || %{})}
-        data-range-intervals={@range_event && Jason.encode!(@range_intervals)}
-        data-range-event={@range_event}
-        role={@range_event && "group"}
-        tabindex={@range_event && "0"}
-        aria-label={@range_event && @range_accessible_name}
-        aria-describedby={@range_event && "#{@id}-range-instructions"}
-      >
-        <svg class="w-full h-full" role="img" aria-label={"NetFlow #{@mode} over time"}></svg>
-        <p :if={@range_event} id={"#{@id}-range-instructions"} class="sr-only">
-          Use Left and Right Arrow to move through {@range_bucket_name} buckets. Hold Shift to
-          extend a range, press Enter to apply it, or Escape to clear it.
-        </p>
-        <p :if={@range_event} data-range-status aria-live="polite" class="sr-only"></p>
-      </div>
-    </div>
-    """
-  end
-
-  attr(:timeseries, :map, required: true)
-  attr(:protocol_activity, :map, required: true)
-  attr(:app_activity, :map, required: true)
-  attr(:graph_mode, :string, required: true)
-  attr(:timezone, :string, required: true)
-
-  def netflow_activity_cards(assigns) do
-    ~H"""
-    <div class="grid grid-cols-1 gap-3 lg:grid-cols-2">
-      <.ui_panel class="p-0" body_class="p-0">
-        <div class="p-3 border-b border-sr-line bg-sr-subtle/30 flex items-center justify-between">
-          <div class="text-xs uppercase tracking-wider text-sr-muted">
-            Activity By Protocol
-          </div>
-          <div class="text-xs text-sr-muted font-mono">
-            bucket: {format_bucket(
-              Map.get(@protocol_activity, :bucket_seconds, @timeseries.bucket_seconds)
-            )}
-          </div>
-        </div>
-        <div class="p-3">
-          <.netflow_timeseries_stacked_area_chart
-            id="netflow-protocol-stacked"
-            timezone={@timezone}
-            points={Map.get(@protocol_activity, :points, [])}
-            keys={Map.get(@protocol_activity, :keys, [])}
-            colors={Map.get(@protocol_activity, :colors, %{})}
-            series_field="protocol_group"
-            mode="protocols"
-            range_intervals={
-              if(@graph_mode != "sankey",
-                do: RangeSelection.canonical_intervals(@timeseries.points),
-                else: []
-              )
-            }
-            range_event={@graph_mode != "sankey" && "netflow_range_selected"}
-            range_accessible_name="Select an Activity by Protocol time range"
-            range_bucket_name="protocol activity"
-          />
-        </div>
-      </.ui_panel>
-
-      <.ui_panel class="p-0" body_class="p-0">
-        <div class="p-3 border-b border-sr-line bg-sr-subtle/30 flex items-center justify-between">
-          <div class="text-xs uppercase tracking-wider text-sr-muted">
-            Activity By Application
-          </div>
-          <div class="text-xs text-sr-muted font-mono">
-            top: {length(Map.get(@app_activity, :keys, []))}
-          </div>
-        </div>
-        <div class="p-3">
-          <.netflow_timeseries_stacked_area_chart
-            id="netflow-app-stacked"
-            timezone={@timezone}
-            points={Map.get(@app_activity, :points, [])}
-            keys={Map.get(@app_activity, :keys, [])}
-            colors={Map.get(@app_activity, :colors, %{})}
-            series_field="app"
-            mode="apps"
-            range_intervals={
-              if(@graph_mode != "sankey",
-                do: RangeSelection.canonical_intervals(@timeseries.points),
-                else: []
-              )
-            }
-            range_event={@graph_mode != "sankey" && "netflow_range_selected"}
-            range_accessible_name="Select an Activity by Application time range"
-            range_bucket_name="application activity"
-          />
-        </div>
-      </.ui_panel>
-    </div>
-    """
-  end
-
-  defp netflow_stacked_percent_points(points, keys) when is_list(points) and is_list(keys) do
+  def netflow_stacked_percent_points(points, keys) when is_list(points) and is_list(keys) do
     Enum.map(points, fn
       %{"t" => _} = point -> normalize_point_to_percent(point, keys)
       other -> other
     end)
   end
 
-  defp netflow_stacked_percent_points(points, _keys), do: points
+  def netflow_stacked_percent_points(points, _keys), do: points
 
   defp normalize_point_to_percent(point, keys) do
     total =
@@ -3761,42 +1602,6 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
       end)
     end
   end
-
-  defp netflow_bucket_hover_title(point, bucket_seconds, canonical_end) when is_map(point) do
-    bytes = to_int(Map.get(point, :bytes, 0))
-    start_dt = Map.get(point, :bucket_start)
-    bucket = if is_integer(bucket_seconds) and bucket_seconds > 0, do: bucket_seconds, else: 1
-    avg_bps = bytes * 8.0 / bucket
-
-    start_label =
-      case start_dt do
-        %DateTime{} = dt -> DateTime.to_iso8601(dt)
-        _ -> "unknown"
-      end
-
-    end_label = if is_binary(canonical_end), do: canonical_end, else: "unknown"
-
-    "window: #{start_label} → #{end_label}\nbytes: #{format_netflow_bytes(bytes)}\navg rate: #{format_netflow_bps(avg_bps)}"
-  end
-
-  defp netflow_timeseries_tooltip_points_json(points, bucket_seconds)
-       when is_list(points) and is_integer(bucket_seconds) do
-    points
-    |> Enum.filter(&is_map/1)
-    |> Enum.map(fn %{point: point, start: start_time, end: end_time} ->
-      %{
-        "start" => start_time,
-        "end" => end_time,
-        "bytes" => to_int(Map.get(point, :bytes, 0)),
-        "bucket_seconds" => bucket_seconds
-      }
-    end)
-    |> Jason.encode!()
-  rescue
-    _ -> "[]"
-  end
-
-  defp netflow_timeseries_tooltip_points_json(_points, _bucket_seconds), do: "[]"
 
   attr(:label, :string, required: true)
   attr(:count, :integer, required: true)
@@ -3895,7 +1700,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   attr(:live?, :boolean, default: false)
   attr(:service_filter?, :boolean, default: false)
 
-  defp log_panel_controls(assigns) do
+  def log_panel_controls(assigns) do
     assigns =
       assigns
       |> assign(:toggle_title, if(assigns.live?, do: "Pause live log streaming", else: "Start live log streaming"))
@@ -3965,7 +1770,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   # controls are just the live toggle, right-aligned like the logs pane.
   attr(:live?, :boolean, default: false)
 
-  defp events_panel_controls(assigns) do
+  def events_panel_controls(assigns) do
     ~H"""
     <div class="flex flex-wrap items-center justify-end gap-2">
       <.live_toggle_button
@@ -3981,7 +1786,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
 
   attr(:live?, :boolean, default: false)
 
-  defp alerts_panel_controls(assigns) do
+  def alerts_panel_controls(assigns) do
     ~H"""
     <div class="flex flex-wrap items-center justify-end gap-2">
       <.live_toggle_button
@@ -3995,168 +1800,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     """
   end
 
-  attr(:srql, :map, required: true)
-  attr(:limit, :integer, required: true)
-  attr(:compact?, :boolean, default: false)
-  attr(:talker_cidr, :integer, default: nil)
-  attr(:compare_mode, :string, default: "off")
-  attr(:geo_side, :string, default: "dst")
-  attr(:sankey_prefix, :integer, default: 24)
-  attr(:stack_mode, :string, default: @default_netflow_stack_mode)
-  attr(:graph_mode, :string, default: "stacked")
-  attr(:view, :string, default: "overview")
-  attr(:live?, :boolean, default: false)
-
-  defp netflow_presets(assigns) do
-    query = Map.get(assigns.srql, :query) || ""
-
-    presets = [
-      %{label: "Recent", query: "in:flows time:#{@default_netflow_window} sort:time:desc"},
-      %{
-        label: "Top Bytes",
-        query: "in:flows time:#{@default_netflow_window} sort:bytes_total:desc"
-      },
-      %{
-        label: "Top Packets",
-        query: "in:flows time:#{@default_netflow_window} sort:packets_total:desc"
-      },
-      %{
-        label: "TCP",
-        query: "in:flows time:#{@default_netflow_window} proto:6 sort:bytes_total:desc"
-      },
-      %{
-        label: "UDP",
-        query: "in:flows time:#{@default_netflow_window} proto:17 sort:bytes_total:desc"
-      }
-    ]
-
-    assigns =
-      assigns
-      |> assign(:query, query)
-      |> assign(:presets, presets)
-      |> assign(:base_path, Map.get(assigns.srql, :page_path) || "/observability")
-      |> assign(:compact?, assigns.compact?)
-      |> assign(:talker_cidr, assigns.talker_cidr)
-      |> assign(:compare_mode, assigns.compare_mode)
-      |> assign(:geo_side, assigns.geo_side)
-      |> assign(:sankey_prefix, assigns.sankey_prefix)
-      |> assign(:stack_mode, assigns.stack_mode)
-      |> assign(:graph_mode, assigns.graph_mode)
-      |> assign(:view, assigns.view)
-      |> assign(:toggle_title, if(assigns.live?, do: "Pause live flow refresh", else: "Start live flow refresh"))
-      |> assign(:toggle_badge_variant, if(assigns.live?, do: "success", else: "ghost"))
-      |> assign(:toggle_variant, if(assigns.live?, do: "primary", else: "outline"))
-
-    current_tag =
-      PrefixTagQuery.tag_from_query(query) || ""
-
-    assigns = assign(assigns, :current_tag, current_tag)
-
-    ~H"""
-    <div class="flex flex-col items-end gap-2">
-      <div class="flex items-center justify-end gap-2">
-        <% patch_opts =
-          netflow_patch_opts(
-            @compact?,
-            @talker_cidr,
-            @compare_mode,
-            @geo_side,
-            @sankey_prefix,
-            @stack_mode,
-            @graph_mode,
-            @view
-          ) %>
-        <.ui_button
-          id="netflows-live-toggle"
-          phx-click="toggle_netflows_live"
-          variant={@toggle_variant}
-          size="xs"
-          active={@live?}
-          class="rounded-full gap-2"
-          title={@toggle_title}
-        >
-          <span class="text-xs font-medium">Live</span>
-          <.ui_badge id="netflows-live-status" size="xs" variant={@toggle_badge_variant}>
-            {if @live?, do: "On", else: "Off"}
-          </.ui_badge>
-        </.ui_button>
-        <span class="text-[10px] uppercase tracking-wider text-sr-muted">Presets</span>
-        <div class="flex flex-wrap gap-1">
-          <%= for preset <- @presets do %>
-            <.ui_button
-              size="xs"
-              variant="ghost"
-              active={preset_active?(@query, preset.query)}
-              class="rounded-full"
-              patch={netflow_talker_cidr_patch(@base_path, preset.query, @limit, patch_opts)}
-            >
-              {preset.label}
-            </.ui_button>
-          <% end %>
-
-          <.ui_button
-            size="xs"
-            variant="ghost"
-            active={@compact?}
-            class="rounded-full"
-            patch={
-              netflow_talker_cidr_patch(
-                @base_path,
-                @query,
-                @limit,
-                Map.put(patch_opts, :compact?, not @compact?)
-              )
-            }
-          >
-            Compact
-          </.ui_button>
-
-          <.ui_button
-            id="netflows-ioc-filter"
-            size="xs"
-            variant="ghost"
-            active={ThreatIntelLinks.threat_matched?(@query)}
-            class="rounded-full"
-            title="Show only flows with a current threat-intel (IOC) match"
-            patch={
-              netflow_talker_cidr_patch(
-                @base_path,
-                ThreatIntelLinks.toggle_threat_matched(@query),
-                @limit,
-                patch_opts
-              )
-            }
-          >
-            IOC matches
-          </.ui_button>
-        </div>
-      </div>
-
-      <form phx-submit="netflow_prefix_tag_filter" class="flex items-center gap-2">
-        <label class="text-[10px] uppercase tracking-wider text-sr-muted whitespace-nowrap">
-          Prefix tag
-        </label>
-        <input
-          type="text"
-          name="tag"
-          value={@current_tag}
-          placeholder="site:austin"
-          class={ui_field_class(size: "xs", mono: true, class: "w-40")}
-          autocomplete="off"
-        />
-        <.ui_button type="submit" size="xs" variant="ghost">Filter</.ui_button>
-      </form>
-    </div>
-    """
-  end
-
-  defp preset_active?(current, target) when is_binary(current) and is_binary(target) do
-    String.trim(current) == target
-  end
-
-  defp preset_active?(_, _), do: false
-
-  defp next_logs_live_state(socket, tab, params) do
+  def next_logs_live_state(socket, tab, params) do
     cond do
       tab != "logs" ->
         false
@@ -4169,7 +1813,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp next_netflows_live_state(socket, tab, params) do
+  def next_netflows_live_state(socket, tab, params) do
     cond do
       tab != "netflows" ->
         false
@@ -4189,7 +1833,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   # Generic live-tail state for the events/traces/metrics/alerts tabs, mirroring
   # the logs/netflows rules: live survives only on the head of the same result
   # set — same tab, same tracked query params, no cursor or paged position.
-  defp next_tab_live_state(socket, tab, params, expected_tab, flag) do
+  def next_tab_live_state(socket, tab, params, expected_tab, flag) do
     cond do
       tab != expected_tab ->
         false
@@ -4235,11 +1879,11 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
       tracked_log_view_params(params) != Map.get(socket.assigns, :log_view_params, %{})
   end
 
-  defp tracked_log_view_params(params) when is_map(params) do
+  def tracked_log_view_params(params) when is_map(params) do
     Map.take(params, ["q", "limit", "cursor", "page", "tab"])
   end
 
-  defp tracked_log_view_params(_), do: %{}
+  def tracked_log_view_params(_), do: %{}
 
   attr(:label, :string, required: true)
   attr(:value, :string, default: nil)
@@ -4302,10 +1946,10 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp strip_filter(nil, _field), do: ""
-  defp strip_filter("", _field), do: ""
+  def strip_filter(nil, _field), do: ""
+  def strip_filter("", _field), do: ""
 
-  defp strip_filter(query, field) when is_binary(query) and is_binary(field) do
+  def strip_filter(query, field) when is_binary(query) and is_binary(field) do
     pattern = ~r/(?:^|\s)#{Regex.escape(field)}:(?:"[^"]+"|\S+)/
 
     query
@@ -4314,9 +1958,9 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     |> String.trim()
   end
 
-  defp maybe_put_param(params, _key, nil), do: params
-  defp maybe_put_param(params, _key, ""), do: params
-  defp maybe_put_param(params, key, value), do: Map.put(params, key, value)
+  def maybe_put_param(params, _key, nil), do: params
+  def maybe_put_param(params, _key, ""), do: params
+  def maybe_put_param(params, key, value), do: Map.put(params, key, value)
 
   defp append_query_param(path, key, value) do
     joiner = if String.contains?(path, "?"), do: "&", else: "?"
@@ -4334,135 +1978,24 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp color_class("error"), do: "text-rose-400"
-  defp color_class("warning"), do: "text-amber-400"
-  defp color_class("info"), do: "text-sky-400"
-  defp color_class("primary"), do: "text-sr-brand"
-  defp color_class("success"), do: "text-emerald-400"
-  defp color_class(_), do: "text-sr-ink"
+  def color_class("error"), do: "text-rose-400"
+  def color_class("warning"), do: "text-amber-400"
+  def color_class("info"), do: "text-sky-400"
+  def color_class("primary"), do: "text-sr-brand"
+  def color_class("success"), do: "text-emerald-400"
+  def color_class(_), do: "text-sr-ink"
 
-  defp color_bg("error"), do: "bg-rose-500"
-  defp color_bg("warning"), do: "bg-amber-400"
-  defp color_bg("info"), do: "bg-sky-400"
-  defp color_bg("primary"), do: "bg-sr-brand"
-  defp color_bg("success"), do: "bg-emerald-400"
-  defp color_bg(_), do: "bg-sr-ink"
-
-  attr(:stats, :map, required: true)
-  attr(:latency, :map, required: true)
-  attr(:service_scope, :any, default: nil)
-  attr(:time_window, :string, required: true)
-
-  defp traces_summary(assigns) do
-    total = Map.get(assigns.stats, :total, 0)
-    error_traces = Map.get(assigns.stats, :error_traces, 0)
-    slow_traces = Map.get(assigns.stats, :slow_traces, 0)
-    counted? = is_integer(total) and is_integer(error_traces)
-    error_rate = if counted? and total > 0, do: Float.round(error_traces / total * 100.0, 1), else: 0.0
-    successful = if counted?, do: max(total - error_traces, 0)
-
-    avg_duration_ms = Map.get(assigns.latency, :avg_duration_ms, 0.0)
-    p95_duration_ms = Map.get(assigns.latency, :p95_duration_ms, 0.0)
-    services_count = Map.get(assigns.latency, :service_count, 0)
-    sample_size = Map.get(assigns.latency, :sample_size, 0)
-
-    assigns =
-      assigns
-      |> assign(:total, total)
-      |> assign(:successful, successful)
-      |> assign(:error_traces, error_traces)
-      |> assign(:slow_traces, slow_traces)
-      |> assign(:error_rate, error_rate)
-      |> assign(:avg_duration_ms, avg_duration_ms)
-      |> assign(:p95_duration_ms, p95_duration_ms)
-      |> assign(:services_count, services_count)
-      |> assign(:sample_size, sample_size)
-      |> assign(:counted?, counted?)
-      |> assign(:latency_all_services?, Map.get(assigns.latency, :all_services?, false))
-
-    ~H"""
-    <div id="traces-summary-cards" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
-      <.obs_stat
-        id="traces-card-total"
-        title="Total Traces"
-        value={trace_count_value(@total)}
-        icon="hero-clock"
-        href={
-          traces_card_href(
-            @service_scope,
-            @time_window,
-            "in:otel_trace_summaries sort:timestamp:desc"
-          )
-        }
-      />
-      <.obs_stat
-        id="traces-card-successful"
-        title="Successful"
-        value={trace_count_value(@successful)}
-        icon="hero-check-circle"
-        tone="success"
-        href={
-          traces_card_href(
-            @service_scope,
-            @time_window,
-            "in:otel_trace_summaries error_count:0 sort:timestamp:desc"
-          )
-        }
-      />
-      <.obs_stat
-        id="traces-card-errors"
-        title="Errors"
-        value={trace_count_value(@error_traces)}
-        icon="hero-x-circle"
-        tone={if @counted? and @error_traces > 0, do: "error", else: "success"}
-        href={
-          traces_card_href(
-            @service_scope,
-            @time_window,
-            "in:otel_trace_summaries error_count:>0 sort:timestamp:desc"
-          )
-        }
-      />
-      <.obs_stat
-        id="traces-card-error-rate"
-        title="Error Rate"
-        value={if @counted?, do: "#{format_pct(@error_rate)}%", else: "—"}
-        icon="hero-trending-up"
-        tone={if @error_rate > 1.0, do: "error", else: "success"}
-        href={
-          traces_card_href(
-            @service_scope,
-            @time_window,
-            "in:otel_trace_summaries error_count:>0 sort:timestamp:desc"
-          )
-        }
-      />
-      <.obs_stat
-        id="traces-card-avg-duration"
-        title="Avg Duration"
-        value={format_duration_ms(@avg_duration_ms)}
-        subtitle={if @sample_size > 0, do: "sample (#{@sample_size})", else: "sample"}
-        icon="hero-chart-bar"
-        tone="info"
-        all_services?={@latency_all_services?}
-      />
-      <.obs_stat
-        id="traces-card-p95-duration"
-        title="P95 Duration"
-        value={format_duration_ms(@p95_duration_ms)}
-        subtitle={if @services_count > 0, do: "#{@services_count} services", else: "sample"}
-        icon="hero-bolt"
-        tone="warning"
-        all_services?={@latency_all_services?}
-      />
-    </div>
-    """
-  end
+  def color_bg("error"), do: "bg-rose-500"
+  def color_bg("warning"), do: "bg-amber-400"
+  def color_bg("info"), do: "bg-sky-400"
+  def color_bg("primary"), do: "bg-sr-brand"
+  def color_bg("success"), do: "bg-emerald-400"
+  def color_bg(_), do: "bg-sr-ink"
 
   attr(:stats, :map, required: true)
   attr(:service_scope, :any, default: nil)
 
-  defp metrics_summary(assigns) do
+  def metrics_summary(assigns) do
     total = Map.get(assigns.stats, :total, 0)
     slow_spans = Map.get(assigns.stats, :slow_spans, 0)
     error_spans = Map.get(assigns.stats, :error_spans, 0)
@@ -4548,7 +2081,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   # The card's number is NOT narrowed by the pane's service filter.
   attr(:all_services?, :boolean, default: false)
 
-  defp obs_stat(assigns) do
+  def obs_stat(assigns) do
     {bg, fg} =
       case assigns.tone do
         "success" -> {"bg-emerald-400/10", "text-emerald-400"}
@@ -4629,16 +2162,12 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     """
   end
 
-  # A trace count that could not be computed renders as unknown, never as 0.
-  defp trace_count_value(count) when is_integer(count), do: format_compact_int(count)
-  defp trace_count_value(_count), do: "—"
-
   attr(:id, :string, required: true)
   attr(:logs, :any, required: true)
   attr(:query, :string, default: "")
   attr(:timezone, :string, required: true)
 
-  defp logs_table(assigns) do
+  def logs_table(assigns) do
     ~H"""
     <div class="overflow-x-auto">
       <table id={@id} class={ui_table_class(size: "sm", zebra: true, class: "w-full")}>
@@ -4704,151 +2233,13 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     """
   end
 
-  attr(:id, :string, required: true)
-  attr(:traces, :list, default: [])
-  attr(:query, :string, default: "")
-  attr(:limit, :integer, default: @default_limit)
-  attr(:timezone, :string, required: true)
-
-  defp traces_table(assigns) do
-    {sort_field, sort_dir} = trace_sort_state(assigns.query)
-
-    assigns =
-      assigns
-      |> assign(:sort_field, sort_field)
-      |> assign(:sort_dir, sort_dir)
-
-    ~H"""
-    <div class="sr-ui-table-shell">
-      <table id={@id} class={ui_table_class(size: "sm", zebra: true, class: "w-full")}>
-        <thead>
-          <tr>
-            <th class="whitespace-nowrap text-xs font-semibold text-sr-muted bg-sr-subtle/60 w-40">
-              Time
-            </th>
-            <th class="whitespace-nowrap text-xs font-semibold text-sr-muted bg-sr-subtle/60 w-40">
-              Service
-            </th>
-            <th class="whitespace-nowrap text-xs font-semibold text-sr-muted bg-sr-subtle/60">
-              Operation
-            </th>
-            <th class="whitespace-nowrap text-xs font-semibold text-sr-muted bg-sr-subtle/60 w-24 text-right">
-              <.link
-                id={"#{@id}-sort-duration"}
-                patch={traces_sort_href(@query, "duration_ms", @limit)}
-                class="inline-flex items-center gap-1 hover:text-sr-brand"
-                title="Sort by duration"
-              >
-                Duration
-                <.icon
-                  :if={@sort_field == "duration_ms"}
-                  name={if @sort_dir == "asc", do: "hero-chevron-up", else: "hero-chevron-down"}
-                  class="size-3"
-                />
-              </.link>
-            </th>
-            <th class="whitespace-nowrap text-xs font-semibold text-sr-muted bg-sr-subtle/60 w-20 text-right">
-              <.link
-                id={"#{@id}-sort-spans"}
-                patch={traces_sort_href(@query, "span_count", @limit)}
-                class="inline-flex items-center gap-1 hover:text-sr-brand"
-                title="Sort by span count"
-              >
-                Spans
-                <.icon
-                  :if={@sort_field == "span_count"}
-                  name={if @sort_dir == "asc", do: "hero-chevron-up", else: "hero-chevron-down"}
-                  class="size-3"
-                />
-              </.link>
-            </th>
-            <th class="whitespace-nowrap text-xs font-semibold text-sr-muted bg-sr-subtle/60 w-24 text-right">
-              Errors
-            </th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr :if={@traces == []}>
-            <td colspan="6" class="text-sm text-sr-muted py-8 text-center">
-              <%= if multi_span_active?(@query) do %>
-                No multi-span traces found. Single-span traces are excluded by this filter.
-              <% else %>
-                No traces found.
-              <% end %>
-            </td>
-          </tr>
-
-          <%= for {trace, idx} <- Enum.with_index(@traces) do %>
-            <% trace_path = trace_detail_path(trace) %>
-            <tr
-              id={"#{@id}-row-#{idx}"}
-              class={["hover:bg-sr-subtle/40 transition-colors", trace_path && "cursor-pointer"]}
-              phx-click={trace_path && JS.navigate(trace_path)}
-            >
-              <td class="whitespace-nowrap text-xs font-mono">
-                <% time = timestamp_meta(Map.get(trace, "timestamp")) %>
-                <.user_time
-                  id={
-                    "trace-time-#{@id}-row-#{signal_time_key(trace, ["trace_id", "span_id"], idx)}#{trace_day_key(trace)}"
-                  }
-                  value={time.value}
-                  timezone={@timezone}
-                  style={:full}
-                  fallback={time.fallback}
-                />
-              </td>
-              <td
-                class="whitespace-nowrap text-xs truncate max-w-[14rem]"
-                title={trace_service_name(trace)}
-              >
-                <ServicePicker.service_row_link
-                  id={"#{@id}-row-#{idx}-service"}
-                  name={trace_service_name(trace)}
-                  tab="traces"
-                  query={@query}
-                />
-              </td>
-              <td class="text-xs truncate max-w-[28rem]" title={trace_operation_name(trace)}>
-                {trace_operation_name(trace) || "—"}
-              </td>
-              <td class="whitespace-nowrap text-right">
-                <% dur_ms = trace_duration_ms(trace) %>
-                <span
-                  class={[
-                    "inline-flex min-w-[3.25rem] items-center justify-end rounded-md px-1.5 py-0.5 font-mono text-xs tabular-nums",
-                    duration_ms_class(dur_ms)
-                  ]}
-                  title={duration_ms_title(dur_ms)}
-                >
-                  {format_duration_ms(dur_ms)}
-                </span>
-              </td>
-              <td
-                id={"#{@id}-row-#{idx}-spans"}
-                class="whitespace-nowrap text-xs font-mono text-right"
-              >
-                {Map.get(trace, "span_count", 0) |> to_int()}
-              </td>
-              <td class="whitespace-nowrap text-xs font-mono text-right">
-                <span class={error_count_class(trace_error_count(trace))}>
-                  {trace_error_count(trace)}
-                </span>
-              </td>
-            </tr>
-          <% end %>
-        </tbody>
-      </table>
-    </div>
-    """
-  end
-
   attr(:srql, :map, required: true)
   attr(:limit, :integer, required: true)
 
   attr(:live?, :boolean, default: false)
   attr(:service_filter?, :boolean, default: false)
 
-  defp traces_panel_controls(assigns) do
+  def traces_panel_controls(assigns) do
     query = Map.get(assigns.srql, :query) || ""
 
     assigns =
@@ -4886,31 +2277,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     """
   end
 
-  defp trace_sort_state(query) do
-    case Regex.run(~r/(?:^|\s)sort:([A-Za-z0-9_]+)(?::(asc|desc))?(?=\s|$)/, to_string(query)) do
-      [_, field] -> {field, "desc"}
-      [_, field, dir] -> {field, dir}
-      _ -> {nil, nil}
-    end
-  end
-
-  defp traces_sort_href(query, field, _limit) do
-    {current_field, current_dir} = trace_sort_state(query)
-    dir = if current_field == field and current_dir == "desc", do: "asc", else: "desc"
-
-    base =
-      case strip_filter(to_string(query), "sort") do
-        "" -> @default_traces_query_base
-        cleaned -> cleaned
-      end
-
-    ObservabilityPaths.path(
-      "traces",
-      maybe_put_param(%{}, :q, base <> " sort:#{field}:#{dir}")
-    )
-  end
-
-  defp multi_span_active?(query) do
+  def multi_span_active?(query) do
     query |> to_string() |> String.split() |> Enum.member?(@multi_span_filter)
   end
 
@@ -4933,163 +2300,6 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     ObservabilityPaths.path("traces", maybe_put_param(%{}, :q, new_query))
   end
 
-  attr(:id, :string, required: true)
-  attr(:metrics, :list, default: [])
-  attr(:query, :string, default: "")
-  attr(:timezone, :string, required: true)
-
-  defp metrics_table(assigns) do
-    values =
-      assigns.metrics
-      |> Enum.filter(&is_map/1)
-      |> Enum.map(&metric_value_ms/1)
-      |> Enum.filter(&is_number/1)
-
-    {min_v, max_v} =
-      case values do
-        [] -> {0.0, 0.0}
-        _ -> {Enum.min(values), Enum.max(values)}
-      end
-
-    assigns =
-      assigns
-      |> assign(:min_v, min_v)
-      |> assign(:max_v, max_v)
-
-    ~H"""
-    <div class="sr-ui-table-shell">
-      <table id={@id} class={ui_table_class(size: "sm", zebra: true, class: "w-full")}>
-        <thead>
-          <tr>
-            <th class="whitespace-nowrap text-xs font-semibold text-sr-muted bg-sr-subtle/60 w-40">
-              Time
-            </th>
-            <th class="whitespace-nowrap text-xs font-semibold text-sr-muted bg-sr-subtle/60 w-40">
-              Service
-            </th>
-            <th class="whitespace-nowrap text-xs font-semibold text-sr-muted bg-sr-subtle/60 w-36">
-              Type
-            </th>
-            <th class="whitespace-nowrap text-xs font-semibold text-sr-muted bg-sr-subtle/60">
-              Operation
-            </th>
-            <th class="whitespace-nowrap text-xs font-semibold text-sr-muted bg-sr-subtle/60 w-24 text-right">
-              Value
-            </th>
-            <th class="whitespace-nowrap text-xs font-semibold text-sr-muted bg-sr-subtle/60 w-32">
-              Trend
-            </th>
-            <th class="whitespace-nowrap text-xs font-semibold text-sr-muted bg-sr-subtle/60 w-20 text-right">
-              Logs
-            </th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr :if={@metrics == []}>
-            <td colspan="7" class="text-sm text-sr-muted py-8 text-center">
-              No metrics found.
-            </td>
-          </tr>
-
-          <%= for {metric, idx} <- Enum.with_index(@metrics) do %>
-            <tr id={"#{@id}-row-#{idx}"} class="hover:bg-sr-subtle/40 transition-colors">
-              <td class="whitespace-nowrap text-xs font-mono">
-                <% time = timestamp_meta(Map.get(metric, "timestamp")) %>
-                <.user_time
-                  id={
-                    "metric-time-#{@id}-row-#{signal_time_key(metric, ["span_id", "trace_id"], idx)}"
-                  }
-                  value={time.value}
-                  timezone={@timezone}
-                  style={:full}
-                  fallback={time.fallback}
-                />
-              </td>
-              <td
-                class="whitespace-nowrap text-xs truncate max-w-[14rem]"
-                title={Map.get(metric, "service_name")}
-              >
-                <ServicePicker.service_row_link
-                  id={"#{@id}-row-#{idx}-service"}
-                  name={Map.get(metric, "service_name")}
-                  tab="metrics"
-                  query={@query}
-                />
-              </td>
-              <td
-                class="whitespace-nowrap text-xs truncate max-w-[10rem]"
-                title={Map.get(metric, "metric_type")}
-              >
-                <span class="inline-flex items-center gap-2">
-                  <.ui_badge size="sm" variant={metric_type_badge_variant(metric)}>
-                    {metric_type_label(metric)}
-                  </.ui_badge>
-                </span>
-              </td>
-              <td class="text-xs truncate max-w-[28rem]" title={metric_operation(metric)}>
-                <.link
-                  :if={is_binary(Map.get(metric, "span_id")) and Map.get(metric, "span_id") != ""}
-                  navigate={~p"/observability/metrics/#{Map.get(metric, "span_id")}"}
-                  class="text-sr-brand hover:underline"
-                >
-                  {metric_operation(metric)}
-                </.link>
-                <span :if={
-                  not (is_binary(Map.get(metric, "span_id")) and Map.get(metric, "span_id") != "")
-                }>
-                  {metric_operation(metric)}
-                </span>
-              </td>
-              <td class="whitespace-nowrap text-right">
-                <% val_ms = metric_value_ms(metric) %>
-                <span
-                  class={[
-                    "inline-flex min-w-[3.25rem] items-center justify-end rounded-md px-1.5 py-0.5 font-mono text-xs tabular-nums",
-                    duration_ms_class(val_ms)
-                  ]}
-                  title={duration_ms_title(val_ms)}
-                >
-                  {format_metric_value(metric)}
-                </span>
-                <span
-                  :if={cumulative_metric?(metric)}
-                  class="ml-1 font-sans text-[10px] text-sr-muted"
-                  title="Raw cumulative counter value; rate rendering arrives with OTLP metric points"
-                >
-                  cumulative
-                </span>
-              </td>
-              <td class="whitespace-nowrap text-xs">
-                <.metric_viz metric={metric} />
-              </td>
-              <td class="whitespace-nowrap text-xs text-right">
-                <.ui_icon_button
-                  :if={is_binary(Map.get(metric, "trace_id")) and Map.get(metric, "trace_id") != ""}
-                  navigate={correlate_metric_href(metric)}
-                  size="xs"
-                  variant="ghost"
-                  title="View correlated logs"
-                  aria-label="View correlated logs"
-                >
-                  <.icon name="hero-arrow-top-right-on-square" class="size-4" />
-                </.ui_icon_button>
-                <span
-                  :if={
-                    not (is_binary(Map.get(metric, "trace_id")) and Map.get(metric, "trace_id") != "")
-                  }
-                  class="text-sr-muted"
-                >
-                  —
-                </span>
-              </td>
-            </tr>
-          <% end %>
-        </tbody>
-      </table>
-    </div>
-    """
-  end
-
   attr(:view, :string, required: true)
   attr(:srql, :map, required: true)
   attr(:limit, :integer, required: true)
@@ -5099,7 +2309,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   # Toggle between the legacy span-sample exemplars and real OTLP metric
   # points (in:otel_metric_points). Patch links keep the toggle URL-driven,
   # matching the rest of the pane's navigation.
-  defp metrics_panel_controls(assigns) do
+  def metrics_panel_controls(assigns) do
     ~H"""
     <div id="metrics-view-toggle" class="flex items-center gap-1">
       <.live_toggle_button
@@ -5132,164 +2342,11 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     """
   end
 
-  attr(:names, :list, default: [])
-  attr(:selected, :any, default: nil)
-  attr(:series, :list, default: [])
-  attr(:srql, :map, required: true)
-  attr(:limit, :integer, required: true)
-
-  defp otlp_points_view(assigns) do
-    ~H"""
-    <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
-      <div class="lg:col-span-1 overflow-x-auto">
-        <table id="otlp-metric-names" class={ui_table_class(size: "sm", zebra: true, class: "w-full")}>
-          <thead>
-            <tr>
-              <th class="whitespace-nowrap text-xs font-semibold text-sr-muted bg-sr-subtle/60">
-                Metric
-              </th>
-              <th class="whitespace-nowrap text-xs font-semibold text-sr-muted bg-sr-subtle/60 w-24">
-                Type
-              </th>
-              <th class="whitespace-nowrap text-xs font-semibold text-sr-muted bg-sr-subtle/60 w-16">
-                Unit
-              </th>
-              <th class="whitespace-nowrap text-xs font-semibold text-sr-muted bg-sr-subtle/60 w-20 text-right">
-                Points
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr :if={@names == []}>
-              <td colspan="4" class="text-sm text-sr-muted py-8 text-center">
-                No OTLP metric points found in the active window.
-              </td>
-            </tr>
-            <%= for {entry, idx} <- Enum.with_index(@names) do %>
-              <tr
-                id={"otlp-metric-name-#{idx}"}
-                class={[
-                  "hover:bg-sr-subtle/40 transition-colors",
-                  @selected == entry.name && "bg-sr-subtle/60"
-                ]}
-              >
-                <td class="text-xs max-w-[16rem]">
-                  <.link
-                    patch={otlp_metric_href(@srql, @limit, entry.name)}
-                    class="text-sr-brand hover:underline font-mono break-all"
-                  >
-                    {entry.name}
-                  </.link>
-                </td>
-                <td class="whitespace-nowrap text-xs">
-                  <.ui_badge size="sm" variant={otlp_type_badge_variant(entry.type)}>
-                    {entry.type || "—"}
-                  </.ui_badge>
-                </td>
-                <td class="whitespace-nowrap text-xs">{entry.unit || "—"}</td>
-                <td class="whitespace-nowrap text-xs font-mono text-right">
-                  {format_compact_int(entry.points)}
-                </td>
-              </tr>
-            <% end %>
-          </tbody>
-        </table>
-      </div>
-
-      <div class="lg:col-span-2">
-        <div :if={is_nil(@selected)} class="text-sm text-sr-muted py-8 text-center">
-          Select a metric to load its recent points.
-        </div>
-        <div :if={is_binary(@selected)}>
-          <div class="mb-3 flex flex-wrap items-center gap-2">
-            <span class="font-mono text-sm font-semibold break-all">{@selected}</span>
-            <.ui_badge :if={@series != []} size="sm" variant="ghost">
-              temporality: {otlp_temporality_label(List.first(@series))}
-            </.ui_badge>
-            <span class="text-xs text-sr-muted">
-              {length(@series)} series · grouped by attributes
-            </span>
-          </div>
-          <div :if={@series == []} class="text-sm text-sr-muted py-8 text-center">
-            No points found for this metric.
-          </div>
-          <div class="space-y-2">
-            <%= for {series, idx} <- Enum.with_index(@series) do %>
-              <.otlp_series_card series={series} idx={idx} />
-            <% end %>
-          </div>
-        </div>
-      </div>
-    </div>
-    """
-  end
-
-  attr(:series, :map, required: true)
-  attr(:idx, :integer, required: true)
-
-  defp otlp_series_card(assigns) do
-    ~H"""
-    <div
-      id={"otlp-series-#{@idx}"}
-      class="rounded-xl border border-sr-line bg-sr-surface p-3 flex flex-wrap items-center gap-3"
-    >
-      <div class="min-w-0 flex-1">
-        <div
-          class="text-xs font-mono text-sr-muted truncate max-w-[28rem]"
-          title={@series.attributes || @series.attributes_hash}
-        >
-          {@series.attributes || "(no attributes)"}
-        </div>
-        <div class="mt-1 flex items-center gap-2 text-[10px] text-sr-muted">
-          <.ui_badge size="sm" variant={otlp_type_badge_variant(@series.metric_type)}>
-            {@series.metric_type || "—"}
-          </.ui_badge>
-          <span>{otlp_kind_label(@series.kind)}</span>
-          <span>temporality: {otlp_temporality_label(@series)}</span>
-          <span>{@series.point_count} pts</span>
-        </div>
-      </div>
-
-      <div class="flex items-center gap-3">
-        <%= case @series.kind do %>
-          <% :rate -> %>
-            <span class="text-xs text-sr-muted">current rate</span>
-            <span class="text-sm font-mono font-semibold">
-              {format_otlp_rate(@series.current_rate)}
-            </span>
-            <.sparkline :if={length(@series.rates) >= 3} data={@series.rates} />
-          <% :delta_sum -> %>
-            <span class="text-xs text-sr-muted">sum over window</span>
-            <span class="text-sm font-mono font-semibold">
-              {format_series_number(@series.window_sum)}{otlp_unit_suffix(@series.unit)}
-            </span>
-            <.sparkline :if={length(@series.values) >= 3} data={@series.values} />
-          <% :gauge -> %>
-            <span class="text-xs text-sr-muted">last value</span>
-            <span class="text-sm font-mono font-semibold">
-              {format_series_number(@series.last_value)}{otlp_unit_suffix(@series.unit)}
-            </span>
-            <.sparkline :if={length(@series.values) >= 3} data={@series.values} />
-          <% :histogram -> %>
-            <span class="text-xs text-sr-muted">histogram</span>
-            <span class="text-sm font-mono font-semibold">
-              count {format_series_number(@series.histogram_count)} · sum {format_series_number(
-                @series.histogram_sum
-              )}
-            </span>
-          <% _ -> %>
-            <span class="text-sr-ink/30">—</span>
-        <% end %>
-      </div>
-    </div>
-    """
-  end
-
   attr(:id, :string, required: true)
   attr(:events, :any, required: true)
   attr(:timezone, :string, required: true)
 
-  defp events_table(assigns) do
+  def events_table(assigns) do
     ~H"""
     <div class="sr-ui-table-shell">
       <table id={@id} class={ui_table_class(size: "sm", zebra: true, class: "w-full")}>
@@ -5436,7 +2493,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   attr(:result, :map, default: nil)
   attr(:visible_count, :integer, default: 0)
 
-  defp alert_bulk_bar(assigns) do
+  def alert_bulk_bar(assigns) do
     assigns =
       assigns
       |> assign(:selected_count, MapSet.size(assigns.selection))
@@ -5521,605 +2578,9 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     """
   end
 
-  attr(:id, :string, required: true)
-  attr(:alerts, :list, default: [])
-  attr(:alert_evaluation_mode, :atom, required: true)
-  attr(:selectable?, :boolean, default: false)
-  attr(:selection, :any, default: nil)
-  attr(:timezone, :string, required: true)
+  def country_flag_emoji(nil), do: nil
 
-  defp alerts_table(assigns) do
-    assigns =
-      assigns
-      |> assign(:colspan, if(assigns.selectable?, do: 5, else: 4))
-      |> assign(:alert_evaluation_active?, assigns.alert_evaluation_mode == :active)
-
-    ~H"""
-    <div class="sr-ui-table-shell">
-      <table id={@id} class={ui_table_class(size: "sm", zebra: true, class: "w-full")}>
-        <thead>
-          <tr>
-            <th :if={@selectable?} class="w-10 bg-sr-subtle/60">
-              <input
-                type="checkbox"
-                id={"#{@id}-select-all"}
-                checked={@alerts != [] and MapSet.size(@selection) >= length(@alerts)}
-                phx-click="alert_select_all"
-                aria-label="Select every alert on this page"
-                class="size-4 cursor-pointer accent-sr-brand"
-              />
-            </th>
-            <th class="whitespace-nowrap text-xs font-semibold text-sr-muted bg-sr-subtle/60 w-40">
-              Time
-            </th>
-            <th class="whitespace-nowrap text-xs font-semibold text-sr-muted bg-sr-subtle/60 w-24">
-              Severity
-            </th>
-            <th class="whitespace-nowrap text-xs font-semibold text-sr-muted bg-sr-subtle/60 w-28">
-              Status
-            </th>
-            <th class="whitespace-nowrap text-xs font-semibold text-sr-muted bg-sr-subtle/60">
-              Title
-            </th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr :if={@alerts == []}>
-            <td colspan={@colspan} class="text-sm text-sr-muted py-8 text-center">
-              <%= if @alert_evaluation_active? do %>
-                No alerts found.
-              <% else %>
-                <div data-testid="alerts-table-not-activated" class="space-y-1">
-                  <p class="font-medium text-sr-ink">
-                    Alert evaluation is not activated ({@alert_evaluation_mode}).
-                  </p>
-                  <p class="text-xs text-sr-muted">
-                    Set <code class="font-mono">core.alertEvaluation.mode=active</code>
-                    or review
-                    <.link navigate={~p"/settings/rules?#{%{tab: "alerts"}}"} class="underline">
-                      Alert Rules
-                    </.link>
-                    to activate evaluation.
-                  </p>
-                </div>
-              <% end %>
-            </td>
-          </tr>
-
-          <%= for {alert, idx} <- Enum.with_index(@alerts) do %>
-            <tr
-              id={"#{@id}-row-#{idx}"}
-              class="hover:bg-sr-subtle/40 transition-colors"
-            >
-              <td :if={@selectable?} class="w-10">
-                <input
-                  type="checkbox"
-                  id={"#{@id}-select-#{idx}"}
-                  checked={alert_selected?(@selection, alert_id(alert))}
-                  phx-click="alert_select_toggle"
-                  phx-value-id={alert_id(alert)}
-                  aria-label={"Select alert " <> String.slice(to_string(alert_id(alert)), 0, 8)}
-                  class="size-4 cursor-pointer accent-sr-brand"
-                />
-              </td>
-              <td
-                class="whitespace-nowrap text-xs font-mono cursor-pointer"
-                phx-click={JS.navigate(~p"/alerts/#{alert_id(alert)}")}
-              >
-                <% time = timestamp_meta(alert_timestamp(alert)) %>
-                <.user_time
-                  id={
-                    "alert-time-#{@id}-row-#{signal_time_key(alert, ["alert_id", "id"], idx)}"
-                  }
-                  value={time.value}
-                  timezone={@timezone}
-                  style={:full}
-                  fallback={time.fallback}
-                />
-              </td>
-              <td class="whitespace-nowrap text-xs">
-                <.alert_severity_badge value={Map.get(alert, "severity")} />
-              </td>
-              <td class="whitespace-nowrap text-xs">
-                <.alert_status_badge value={Map.get(alert, "status")} />
-              </td>
-              <td
-                class="text-xs truncate max-w-[36rem] cursor-pointer"
-                title={alert_title(alert)}
-                phx-click={JS.navigate(~p"/alerts/#{alert_id(alert)}")}
-              >
-                {alert_title(alert)}
-              </td>
-            </tr>
-          <% end %>
-        </tbody>
-      </table>
-    </div>
-    """
-  end
-
-  defp alert_selected?(%MapSet{} = selection, id) when is_binary(id), do: MapSet.member?(selection, id)
-  defp alert_selected?(_selection, _id), do: false
-
-  attr(:value, :any, default: nil)
-
-  defp alert_severity_badge(assigns) do
-    variant = alert_severity_variant(assigns.value)
-    label = alert_severity_label(assigns.value)
-
-    assigns = assigns |> assign(:variant, variant) |> assign(:label, label)
-
-    ~H"""
-    <.ui_badge variant={@variant} size="xs">{@label}</.ui_badge>
-    """
-  end
-
-  defp alert_severity_variant(value) do
-    case normalize_alert_severity(value) do
-      s when s in ["emergency", "critical"] -> "error"
-      s when s in ["warning"] -> "warning"
-      s when s in ["info"] -> "info"
-      _ -> "ghost"
-    end
-  end
-
-  defp alert_severity_label(nil), do: "—"
-  defp alert_severity_label(""), do: "—"
-  defp alert_severity_label(value) when is_binary(value), do: value
-  defp alert_severity_label(value), do: to_string(value)
-
-  defp normalize_alert_severity(nil), do: ""
-  defp normalize_alert_severity(v) when is_binary(v), do: v |> String.trim() |> String.downcase()
-  defp normalize_alert_severity(v), do: v |> to_string() |> normalize_alert_severity()
-
-  attr(:value, :any, default: nil)
-
-  defp alert_status_badge(assigns) do
-    variant = alert_status_variant(assigns.value)
-    label = alert_status_label(assigns.value)
-
-    assigns = assigns |> assign(:variant, variant) |> assign(:label, label)
-
-    ~H"""
-    <.ui_badge variant={@variant} size="xs">{@label}</.ui_badge>
-    """
-  end
-
-  defp alert_status_variant(value) do
-    case normalize_alert_status(value) do
-      "pending" -> "warning"
-      "acknowledged" -> "info"
-      "resolved" -> "success"
-      "escalated" -> "error"
-      "suppressed" -> "ghost"
-      _ -> "ghost"
-    end
-  end
-
-  defp alert_status_label(nil), do: "—"
-  defp alert_status_label(""), do: "—"
-  defp alert_status_label(value) when is_binary(value), do: String.capitalize(value)
-  defp alert_status_label(value), do: value |> to_string() |> String.capitalize()
-
-  defp normalize_alert_status(nil), do: ""
-  defp normalize_alert_status(v) when is_binary(v), do: String.downcase(v)
-  defp normalize_alert_status(v), do: v |> to_string() |> normalize_alert_status()
-
-  defp alert_id(alert) do
-    Map.get(alert, "id") || Map.get(alert, "alert_id") || "unknown"
-  end
-
-  defp alert_title(alert) do
-    EventTitle.alert_title(alert)
-  end
-
-  defp alert_timestamp(alert) do
-    raw = Map.get(alert, "triggered_at") || Map.get(alert, "timestamp")
-
-    case parse_srql_datetime(raw) do
-      {:ok, datetime} -> datetime
-      _ -> raw
-    end
-  end
-
-  attr(:flows, :list, default: [])
-  attr(:rdns_map, :map, default: %{})
-  attr(:threat_map, :map, default: %{})
-  attr(:base_path, :string, required: true)
-  attr(:query, :string, required: true)
-  attr(:limit, :integer, required: true)
-  attr(:compact?, :boolean, default: false)
-  attr(:talker_cidr, :integer, default: nil)
-  attr(:compare_mode, :string, default: "off")
-  attr(:geo_side, :string, default: "dst")
-  attr(:sankey_prefix, :integer, default: 24)
-  attr(:stack_mode, :string, default: @default_netflow_stack_mode)
-  attr(:graph_mode, :string, default: "stacked")
-  attr(:view, :string, default: "overview")
-  attr(:timezone, :string, required: true)
-
-  defp netflows_table(assigns) do
-    ~H"""
-    <div class="w-full">
-      <% patch_opts =
-        netflow_patch_opts(
-          @compact?,
-          @talker_cidr,
-          @compare_mode,
-          @geo_side,
-          @sankey_prefix,
-          @stack_mode,
-          @graph_mode,
-          @view
-        ) %>
-      <table class={
-        ui_table_class(
-          size: if(@compact?, do: "xs", else: "sm"),
-          zebra: true,
-          fixed: true,
-          class: "w-full"
-        )
-      }>
-        <thead>
-          <tr>
-            <th class="w-40">Time</th>
-            <th>Source</th>
-            <th>Destination</th>
-            <th class="w-24">Protocol</th>
-            <th class="w-20">Version</th>
-            <th class="w-32 text-right">Packets/Bytes</th>
-            <th class="w-10 text-right"></th>
-          </tr>
-        </thead>
-        <tbody>
-          <%= for {flow, idx} <- Enum.with_index(@flows) do %>
-            <tr>
-              <td class="whitespace-nowrap text-xs font-mono">
-                <% timestamp = Map.get(flow, "time") || Map.get(flow, "timestamp") %>
-                <.user_time
-                  id={"netflow-row-time-#{idx}"}
-                  value={timestamp}
-                  timezone={@timezone}
-                  style={:compact}
-                  fallback={timestamp || "—"}
-                />
-              </td>
-              <td class="text-xs align-top">
-                <% src_ip = netflow_addr(flow, :src) %>
-                <% src_threat = netflow_threat(@threat_map, src_ip) %>
-                <div class="flex items-baseline gap-0.5 min-w-0 font-mono">
-                  <% src_port = netflow_port(flow, :src) %>
-                  <span
-                    :if={cc = netflow_country_iso2(flow, :src)}
-                    class="shrink-0 text-sm leading-none"
-                    title={cc}
-                  >
-                    {iso2_flag_emoji(cc)}
-                  </span>
-                  <.link
-                    :if={netflow_present?(src_ip)}
-                    patch={
-                      netflow_filter_patch(
-                        @base_path,
-                        @query,
-                        @limit,
-                        "src_ip",
-                        src_ip,
-                        patch_opts
-                      )
-                    }
-                    class="min-w-0 truncate hover:underline"
-                  >
-                    {src_ip}
-                  </.link>
-                  <span :if={not netflow_present?(src_ip)} class="min-w-0 truncate">{src_ip}</span>
-                  <span class="shrink-0">{if src_port, do: ":#{src_port}", else: ""}</span>
-                  <.netflow_threat_badge :if={src_threat} threat={src_threat} />
-                </div>
-                <div
-                  :if={hostname = Map.get(@rdns_map, src_ip)}
-                  class="mt-0.5 text-[11px] text-sr-muted max-w-60 truncate font-mono"
-                  title={hostname}
-                >
-                  {hostname}
-                </div>
-                <div
-                  :if={asn = netflow_asn(flow, :src)}
-                  class="mt-0.5 text-[11px] text-sr-muted font-mono"
-                >
-                  AS{asn}
-                </div>
-                <PrefixTagChips.linked items={
-                  netflow_linked_tag_items(
-                    netflow_prefix_tags(flow, :src),
-                    @base_path,
-                    @query,
-                    @limit,
-                    patch_opts
-                  )
-                } />
-              </td>
-              <td class="text-xs align-top">
-                <% dst_ip = netflow_addr(flow, :dst) %>
-                <% dst_threat = netflow_threat(@threat_map, dst_ip) %>
-                <div class="flex flex-col gap-0.5 min-w-0">
-                  <div class="flex items-start gap-2 min-w-0">
-                    <% dst_port = netflow_port(flow, :dst) %>
-                    <div class="flex items-baseline gap-0.5 min-w-0 font-mono">
-                      <span
-                        :if={cc = netflow_country_iso2(flow, :dst)}
-                        class="shrink-0 text-sm leading-none"
-                        title={cc}
-                      >
-                        {iso2_flag_emoji(cc)}
-                      </span>
-                      <.link
-                        :if={netflow_present?(dst_ip)}
-                        patch={
-                          netflow_filter_patch(
-                            @base_path,
-                            @query,
-                            @limit,
-                            "dst_ip",
-                            dst_ip,
-                            patch_opts
-                          )
-                        }
-                        class="min-w-0 truncate hover:underline"
-                      >
-                        {dst_ip}
-                      </.link>
-                      <span :if={not netflow_present?(dst_ip)} class="min-w-0 truncate">
-                        {dst_ip}
-                      </span>
-                      <span class="shrink-0">{if dst_port, do: ":#{dst_port}", else: ""}</span>
-                      <.netflow_threat_badge :if={dst_threat} threat={dst_threat} />
-                    </div>
-                    <div :if={service_label = netflow_service_label(flow, dst_port)} class="shrink-0">
-                      <.ui_badge variant="ghost" size="xs" class="font-mono">
-                        {service_label}
-                      </.ui_badge>
-                    </div>
-                  </div>
-                  <div
-                    :if={hostname = Map.get(@rdns_map, dst_ip)}
-                    class="text-[11px] text-sr-muted max-w-60 truncate font-mono"
-                    title={hostname}
-                  >
-                    {hostname}
-                  </div>
-                  <PrefixTagChips.linked items={
-                    netflow_linked_tag_items(
-                      netflow_prefix_tags(flow, :dst),
-                      @base_path,
-                      @query,
-                      @limit,
-                      patch_opts
-                    )
-                  } />
-                  <div
-                    :if={asn = netflow_asn(flow, :dst)}
-                    class="text-[11px] text-sr-muted font-mono"
-                  >
-                    AS{asn}
-                  </div>
-                </div>
-              </td>
-              <td class="whitespace-nowrap text-xs">
-                <.netflow_protocol_badge
-                  protocol={netflow_protocol_num(flow)}
-                  name={netflow_protocol_name(flow)}
-                />
-              </td>
-              <td class="whitespace-nowrap text-xs">
-                <.netflow_flow_source_badge flow_source={flow_source_label(flow)} />
-              </td>
-              <td class="whitespace-nowrap text-xs text-right font-mono">
-                <div>{format_netflow_number(netflow_packets(flow))}</div>
-                <div class="text-[10px] text-sr-muted">
-                  {format_netflow_bytes(netflow_bytes(flow))}
-                </div>
-              </td>
-              <td class="whitespace-nowrap text-xs text-right">
-                <.ui_dropdown align="end">
-                  <:trigger>
-                    <.ui_icon_button variant="ghost" size="xs" aria-label="Flow actions">
-                      <.icon name="hero-ellipsis-vertical" class="size-4" />
-                    </.ui_icon_button>
-                  </:trigger>
-                  <:item>
-                    <.link phx-click="netflow_open" phx-value-idx={idx} class="text-xs">
-                      Open details
-                    </.link>
-                  </:item>
-                  <:item>
-                    <.link
-                      patch={
-                        netflow_filter_patch(
-                          @base_path,
-                          @query,
-                          @limit,
-                          "src_ip",
-                          netflow_addr(flow, :src),
-                          patch_opts
-                        )
-                      }
-                      class="text-xs"
-                    >
-                      Filter source
-                    </.link>
-                  </:item>
-                  <:item>
-                    <.link
-                      patch={
-                        netflow_filter_patch(
-                          @base_path,
-                          @query,
-                          @limit,
-                          "dst_ip",
-                          netflow_addr(flow, :dst),
-                          patch_opts
-                        )
-                      }
-                      class="text-xs"
-                    >
-                      Filter destination
-                    </.link>
-                  </:item>
-                  <:item :if={
-                    is_integer(to_int(netflow_port(flow, :dst))) and
-                      to_int(netflow_port(flow, :dst)) > 0
-                  }>
-                    <.link
-                      patch={
-                        netflow_filter_patch(
-                          @base_path,
-                          @query,
-                          @limit,
-                          "dst_port",
-                          to_string(netflow_port(flow, :dst)),
-                          patch_opts
-                        )
-                      }
-                      class="text-xs"
-                    >
-                      Filter port
-                    </.link>
-                  </:item>
-                </.ui_dropdown>
-              </td>
-            </tr>
-          <% end %>
-        </tbody>
-      </table>
-
-      <div :if={@flows == []} class="py-12 text-center text-sr-muted">
-        No network flows found. Generate some NetFlow data to see it here!
-      </div>
-    </div>
-    """
-  end
-
-  attr(:threat, :map, required: true)
-
-  defp netflow_threat_badge(assigns) do
-    assigns =
-      assigns
-      |> assign(:count, Map.get(assigns.threat, :match_count, 0))
-      |> assign(:severity, Map.get(assigns.threat, :max_severity, 0))
-      |> assign(:sources, Map.get(assigns.threat, :sources, []))
-
-    ~H"""
-    <.ui_badge
-      size="xs"
-      variant={netflow_threat_badge_variant(@severity)}
-      class="shrink-0 font-mono"
-      title={netflow_threat_title(@count, @severity, @sources)}
-    >
-      IOC
-    </.ui_badge>
-    """
-  end
-
-  defp netflow_threat(threat_map, ip) when is_map(threat_map) and is_binary(ip) do
-    case Map.get(threat_map, String.trim(ip)) do
-      %{match_count: count} = threat when is_integer(count) and count > 0 -> threat
-      _ -> nil
-    end
-  end
-
-  defp netflow_threat(_threat_map, _ip), do: nil
-
-  defp netflow_threat_badge_variant(severity) when is_integer(severity) and severity >= 4, do: "error"
-
-  defp netflow_threat_badge_variant(severity) when is_integer(severity) and severity >= 2, do: "warning"
-
-  defp netflow_threat_badge_variant(_severity), do: "info"
-
-  defp netflow_threat_title(count, severity, sources) do
-    source_text =
-      sources
-      |> List.wrap()
-      |> Enum.map(&to_string/1)
-      |> Enum.reject(&(&1 == ""))
-      |> case do
-        [] -> "unknown source"
-        values -> Enum.join(values, ", ")
-      end
-
-    "#{count} IOC match#{if count == 1, do: "", else: "es"}; severity #{severity}; #{source_text}"
-  end
-
-  attr(:side, :string, required: true)
-  attr(:geo, :any, default: nil)
-
-  defp netflow_geoip_asn_line(assigns) do
-    geo = assigns.geo
-
-    assigns =
-      assigns
-      |> assign(:country_iso2, if(geo, do: geo.country_iso2))
-      |> assign(:flag, country_flag_emoji(if(geo, do: geo.country_iso2)))
-      |> assign(:loc, geo_loc_string(geo))
-      |> assign(:asn, geo_asn_string(geo))
-      |> assign(:as_org, if(geo, do: geo.as_org))
-
-    ~H"""
-    <div class="mt-1 text-sr-muted">
-      {@side}:
-      <%= if @geo do %>
-        <span class="font-mono">
-          <%= if is_binary(@country_iso2) and @country_iso2 != "" do %>
-            <.ui_badge size="xs" variant="ghost" class="font-mono">{@country_iso2}</.ui_badge>
-            <span :if={is_binary(@flag)} class="ml-1">{@flag}</span>
-          <% end %>
-
-          <%= if is_binary(@loc) and @loc != "" do %>
-            <span class="ml-2">{@loc}</span>
-          <% end %>
-
-          <%= if is_binary(@asn) and @asn != "" do %>
-            <span class="ml-2">{@asn}</span>
-          <% end %>
-
-          <%= if is_binary(@as_org) and @as_org != "" do %>
-            <span class="ml-2 text-sr-muted">{@as_org}</span>
-          <% end %>
-        </span>
-      <% else %>
-        <span class="text-sr-muted">n/a</span>
-      <% end %>
-    </div>
-    """
-  end
-
-  defp geo_loc_string(nil), do: nil
-
-  defp geo_loc_string(geo) do
-    [geo.city, geo.region, geo.country_name]
-    |> Enum.filter(&is_binary/1)
-    |> Enum.map(&String.trim/1)
-    |> Enum.reject(&(&1 == ""))
-    |> Enum.uniq()
-    |> Enum.join(", ")
-    |> case do
-      "" -> nil
-      s -> s
-    end
-  end
-
-  defp geo_asn_string(nil), do: nil
-
-  defp geo_asn_string(geo) do
-    case geo.asn do
-      n when is_integer(n) and n > 0 -> "AS#{n}"
-      _ -> nil
-    end
-  end
-
-  defp country_flag_emoji(nil), do: nil
-
-  defp country_flag_emoji(iso2) when is_binary(iso2) do
+  def country_flag_emoji(iso2) when is_binary(iso2) do
     iso2 = iso2 |> String.trim() |> String.upcase()
 
     if String.length(iso2) == 2 and Regex.match?(~r/^[A-Z]{2}$/, iso2) do
@@ -6129,9 +2590,9 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp country_flag_emoji(_), do: nil
+  def country_flag_emoji(_), do: nil
 
-  defp flow_get(flow, keys) when is_map(flow) and is_list(keys) do
+  def flow_get(flow, keys) when is_map(flow) and is_list(keys) do
     Enum.find_value(keys, fn key ->
       case key do
         k when is_binary(k) -> Map.get(flow, k)
@@ -6141,7 +2602,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end)
   end
 
-  defp flow_get(_flow, _keys), do: nil
+  def flow_get(_flow, _keys), do: nil
 
   defp flow_get_in(data, path) when is_map(data) and is_list(path) do
     get_in(data, Enum.map(path, &to_string/1))
@@ -6149,7 +2610,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
 
   defp flow_get_in(_data, _path), do: nil
 
-  defp tcp_flag_tooltip(flag) when is_binary(flag) do
+  def tcp_flag_tooltip(flag) when is_binary(flag) do
     case String.upcase(String.trim(flag)) do
       "FIN" -> "FIN: sender finished sending data."
       "SYN" -> "SYN: synchronize sequence numbers."
@@ -6164,7 +2625,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp tcp_flag_tooltip(_), do: "TCP flag."
+  def tcp_flag_tooltip(_), do: "TCP flag."
 
   defp fetch_arin_asn(asn) when is_integer(asn) and asn > 0 do
     url = "https://whois.arin.net/rest/asn/AS#{asn}.json"
@@ -6226,687 +2687,17 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   defp arin_error_text(:not_found), do: "ASN not found in ARIN."
   defp arin_error_text(_), do: "ASN lookup failed."
 
-  attr(:flow, :map, required: true)
-  attr(:context, :map, default: %{})
-  attr(:base_path, :string, required: true)
-  attr(:query, :string, required: true)
-  attr(:limit, :integer, required: true)
-  attr(:compact?, :boolean, default: false)
-  attr(:talker_cidr, :integer, default: nil)
-  attr(:compare_mode, :string, default: "off")
-  attr(:geo_side, :string, default: "dst")
-  attr(:sankey_prefix, :integer, default: 24)
-  attr(:stack_mode, :string, default: @default_netflow_stack_mode)
-  attr(:graph_mode, :string, default: "stacked")
-  attr(:view, :string, default: "overview")
-  attr(:arin_lookup, :map, default: %{})
-  attr(:timezone, :string, required: true)
+  def netflow_addr(flow, :src), do: netflow_value(flow, ["src_endpoint_ip", "src_addr"]) || "—"
 
-  defp netflow_details_modal(assigns) do
-    src_provider = flow_get(assigns.flow, ["src_hosting_provider"])
-    dst_provider = flow_get(assigns.flow, ["dst_hosting_provider"])
+  def netflow_addr(flow, :dst), do: netflow_value(flow, ["dst_endpoint_ip", "dst_addr"]) || "—"
 
-    src_prefix_tags = netflow_prefix_tags(assigns.flow, :src)
-    dst_prefix_tags = netflow_prefix_tags(assigns.flow, :dst)
+  def netflow_port(flow, :src), do: netflow_value(flow, ["src_endpoint_port", "src_port"])
+  def netflow_port(flow, :dst), do: netflow_value(flow, ["dst_endpoint_port", "dst_port"])
 
-    direction_label = flow_get(assigns.flow, ["direction_label"])
+  def netflow_protocol_num(flow), do: netflow_value(flow, ["protocol_num", "protocol"])
+  def netflow_protocol_name(flow), do: netflow_value(flow, ["protocol_name"])
 
-    tcp_flags_labels = flow_get(assigns.flow, ["tcp_flags_labels"])
-
-    tcp_flags_labels =
-      if is_list(tcp_flags_labels), do: Enum.map(tcp_flags_labels, &to_string/1), else: []
-
-    tcp_flags_raw = flow_get(assigns.flow, ["tcp_flags"])
-    attribution = netflow_attribution(assigns.flow)
-
-    assigns =
-      assigns
-      |> assign(:src_ip, netflow_addr(assigns.flow, :src))
-      |> assign(:dst_ip, netflow_addr(assigns.flow, :dst))
-      |> assign(:src_port, netflow_port(assigns.flow, :src))
-      |> assign(:dst_port, netflow_port(assigns.flow, :dst))
-      |> assign(:service_label, netflow_service_label(assigns.flow, netflow_port(assigns.flow, :dst)))
-      |> assign(:src_cc, netflow_country_iso2(assigns.flow, :src))
-      |> assign(:dst_cc, netflow_country_iso2(assigns.flow, :dst))
-      |> assign(:mapbox, Map.get(assigns.context || %{}, :mapbox))
-      |> assign(:map_markers, netflow_map_markers(assigns.context || %{}, assigns.flow))
-      |> assign(:src_provider, src_provider)
-      |> assign(:dst_provider, dst_provider)
-      |> assign(:src_prefix_tags, src_prefix_tags)
-      |> assign(:dst_prefix_tags, dst_prefix_tags)
-      |> assign(:direction_label, direction_label)
-      |> assign(:tcp_flags_labels, tcp_flags_labels)
-      |> assign(:tcp_flags_raw, tcp_flags_raw)
-      |> assign(:attribution, attribution)
-
-    ~H"""
-    <dialog
-      id="observability-netflow-details-modal"
-      class="sr-ui-modal sr-ui-modal-open"
-      phx-hook="DialogTopLayer"
-      data-cancel="netflow_close"
-      phx-window-keydown="netflow_close"
-      phx-key="escape"
-    >
-      <div class="sr-ui-modal-box sr-ui-modal-box-wide">
-        <div class="flex shrink-0 items-start justify-between gap-4 border-b border-sr-line px-5 py-4">
-          <div class="min-w-0">
-            <div class="text-sm font-semibold tracking-tight text-sr-ink">Flow details</div>
-            <div class="text-xs text-sr-muted font-mono">
-              <% timestamp = Map.get(@flow, "time") || Map.get(@flow, "timestamp") %>
-              <.user_time
-                id="netflow-flow-detail-time"
-                value={timestamp}
-                timezone={@timezone}
-                style={:full}
-                fallback={timestamp || "—"}
-              />
-            </div>
-          </div>
-          <.ui_icon_button variant="ghost" size="sm" phx-click="netflow_close" aria-label="Close">
-            <.icon name="hero-x-mark" class="size-5" />
-          </.ui_icon_button>
-        </div>
-
-        <div class="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-hidden p-3 lg:grid-cols-3">
-          <.ui_panel
-            class="min-h-0 min-w-0 max-h-full overflow-y-auto lg:col-span-2"
-            body_class="!p-0"
-          >
-            <div class="divide-y divide-sr-line">
-              <div class="p-4">
-                <div class="text-xs font-medium uppercase tracking-wider text-sr-muted">
-                  Endpoints
-                </div>
-                <div class="mt-2 grid grid-cols-1 gap-3 md:grid-cols-2">
-                  <div class="min-w-0 rounded-lg border border-sr-line bg-sr-subtle/30 p-3">
-                    <div class="text-[10px] uppercase tracking-wider text-sr-muted">
-                      Source
-                    </div>
-                    <div class="mt-1 break-all font-mono text-sm leading-snug text-sr-ink">
-                      {@src_ip}{if @src_port, do: ":#{@src_port}", else: ""}
-                    </div>
-                    <div :if={@src_cc} class="mt-1 text-xs text-sr-muted">
-                      <span class="mr-1">{country_flag_emoji(@src_cc)}</span>
-                      <span class="font-mono">{@src_cc}</span>
-                      <span :if={geo = Map.get(@context, :src_geo)} class="ml-2">
-                        <%= if is_binary(geo.country_name) and geo.country_name != "" do %>
-                          {geo.country_name}
-                        <% end %>
-                      </span>
-                    </div>
-                    <div
-                      :if={is_binary(@src_provider) and @src_provider != ""}
-                      class="mt-1 text-xs text-sr-muted"
-                    >
-                      Provider: <span class="font-mono">{@src_provider}</span>
-                    </div>
-                    <PrefixTagChips.static
-                      tags={@src_prefix_tags}
-                      wrapper_class="mt-1 flex flex-wrap gap-1"
-                    />
-                    <div class="mt-2 flex flex-wrap gap-2">
-                      <.ui_button
-                        size="xs"
-                        variant="ghost"
-                        phx-click="netflow_modal_filter"
-                        phx-value-field="src_ip"
-                        phx-value-value={@src_ip}
-                      >
-                        Filter src
-                      </.ui_button>
-                    </div>
-                  </div>
-
-                  <div class="min-w-0 rounded-lg border border-sr-line bg-sr-subtle/30 p-3">
-                    <div class="text-[10px] uppercase tracking-wider text-sr-muted">
-                      Destination
-                    </div>
-                    <div class="mt-1 break-all font-mono text-sm leading-snug text-sr-ink">
-                      {@dst_ip}{if @dst_port, do: ":#{@dst_port}", else: ""}
-                    </div>
-                    <div :if={@dst_cc} class="mt-1 text-xs text-sr-muted">
-                      <span class="mr-1">{country_flag_emoji(@dst_cc)}</span>
-                      <span class="font-mono">{@dst_cc}</span>
-                      <span :if={geo = Map.get(@context, :dst_geo)} class="ml-2">
-                        <%= if is_binary(geo.country_name) and geo.country_name != "" do %>
-                          {geo.country_name}
-                        <% end %>
-                      </span>
-                    </div>
-                    <div :if={@service_label} class="mt-1 text-xs text-sr-muted">
-                      Service: <span class="font-mono">{@service_label}</span>
-                    </div>
-                    <div
-                      :if={is_binary(@dst_provider) and @dst_provider != ""}
-                      class="mt-1 text-xs text-sr-muted"
-                    >
-                      Provider: <span class="font-mono">{@dst_provider}</span>
-                    </div>
-                    <PrefixTagChips.static
-                      tags={@dst_prefix_tags}
-                      wrapper_class="mt-1 flex flex-wrap gap-1"
-                    />
-                    <div class="mt-2 flex flex-wrap gap-2">
-                      <.ui_button
-                        size="xs"
-                        variant="ghost"
-                        phx-click="netflow_modal_filter"
-                        phx-value-field="dst_ip"
-                        phx-value-value={@dst_ip}
-                      >
-                        Filter dst
-                      </.ui_button>
-                      <.ui_button
-                        :if={@dst_port}
-                        size="xs"
-                        variant="ghost"
-                        phx-click="netflow_modal_filter"
-                        phx-value-field="dst_port"
-                        phx-value-value={to_string(@dst_port)}
-                      >
-                        Filter port
-                      </.ui_button>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <div class="p-4">
-                <div class="text-xs uppercase tracking-wider text-sr-muted">Traffic</div>
-                <div class="mt-2 grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div class="rounded-lg border border-sr-line bg-sr-subtle/30 p-3">
-                    <div class="text-[10px] uppercase tracking-wider text-sr-muted">Flow</div>
-                    <div class="mt-1 flex flex-wrap items-center gap-2">
-                      <.netflow_protocol_badge
-                        protocol={netflow_protocol_num(@flow)}
-                        name={netflow_protocol_name(@flow)}
-                      />
-                      <.netflow_flow_source_badge flow_source={flow_source_label(@flow)} />
-                    </div>
-                    <div
-                      :if={is_binary(@direction_label) and @direction_label != ""}
-                      class="mt-1 text-[11px] text-sr-muted"
-                    >
-                      direction: <span class="font-mono">{@direction_label}</span>
-                    </div>
-                  </div>
-                  <div class="rounded-lg border border-sr-line bg-sr-subtle/30 p-3">
-                    <div class="text-[10px] uppercase tracking-wider text-sr-muted">
-                      Volume
-                    </div>
-                    <div class="mt-1 flex items-center gap-4">
-                      <div>
-                        <div class="text-[10px] text-sr-muted">Packets</div>
-                        <div class="font-mono text-sm">
-                          {format_netflow_number(netflow_packets(@flow))}
-                        </div>
-                      </div>
-                      <div>
-                        <div class="text-[10px] text-sr-muted">Bytes</div>
-                        <div class="font-mono text-sm">
-                          {format_netflow_bytes(netflow_bytes(@flow))}
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                <div
-                  :if={netflow_protocol_num(@flow) |> to_int() == 6}
-                  class="mt-3 rounded border border-sr-line bg-sr-surface/60 p-2"
-                >
-                  <% flag_set = MapSet.new(Enum.map(@tcp_flags_labels, &String.upcase(to_string(&1)))) %>
-                  <div class="text-[10px] uppercase tracking-wide text-sr-muted">
-                    TCP Flags
-                  </div>
-                  <div class="mt-1 flex flex-wrap gap-1">
-                    <%= for flag <- ["CWR", "ECE", "URG", "ACK", "PSH", "RST", "SYN", "FIN"] do %>
-                      <% active = MapSet.member?(flag_set, flag) %>
-                      <span class="sr-ui-tooltip sr-ui-tooltip-top" data-tip={tcp_flag_tooltip(flag)}>
-                        <span class={[
-                          "inline-flex h-5 min-w-6 items-center justify-center rounded border px-1 text-[10px] font-mono cursor-help",
-                          if(active,
-                            do: "border-sr-brand bg-sr-brand/15 text-sr-brand",
-                            else: "border-sr-line text-sr-muted"
-                          )
-                        ]}>
-                          {flag}
-                        </span>
-                      </span>
-                    <% end %>
-                  </div>
-                  <div
-                    :if={not is_nil(@tcp_flags_raw) and @tcp_flags_labels == []}
-                    class="mt-1 text-[10px] text-sr-muted"
-                  >
-                    raw mask: <span class="font-mono">{@tcp_flags_raw}</span>
-                  </div>
-                </div>
-              </div>
-
-              <div class="p-4">
-                <div class="text-xs uppercase tracking-wider text-sr-muted">Map</div>
-                <%= if @mapbox && @mapbox.enabled &&
-                      is_binary(Map.get(@mapbox, :access_token)) &&
-                      String.trim(Map.get(@mapbox, :access_token)) != "" do %>
-                  <div class="mt-2 rounded-lg overflow-hidden border border-sr-line bg-sr-subtle/30">
-                    <div
-                      id={netflow_map_dom_id(@flow)}
-                      class="h-64 w-full"
-                      phx-hook="MapboxFlowMap"
-                      phx-update="ignore"
-                      data-enabled="true"
-                      data-access-token={Map.get(@mapbox, :access_token) || ""}
-                      data-style-light={
-                        Map.get(@mapbox, :style_light) || "mapbox://styles/mapbox/light-v11"
-                      }
-                      data-style-dark={
-                        Map.get(@mapbox, :style_dark) || "mapbox://styles/mapbox/dark-v11"
-                      }
-                      data-markers={Jason.encode!(@map_markers)}
-                    >
-                    </div>
-                  </div>
-                  <div class="mt-1 text-xs text-sr-muted">
-                    <%= if @map_markers != [] do %>
-                      Tip: click markers for details.
-                    <% else %>
-                      No GeoIP coordinates available for this flow yet (showing default map).
-                    <% end %>
-                  </div>
-                <% else %>
-                  <div class="mt-2 text-sm text-sr-muted">
-                    Mapbox is disabled or missing an access token.
-                  </div>
-                <% end %>
-              </div>
-            </div>
-          </.ui_panel>
-
-          <.ui_panel class="min-h-0 min-w-0 max-h-full overflow-y-auto lg:col-span-1">
-            <div>
-              <div class="text-xs font-medium uppercase tracking-wider text-sr-muted">
-                Security and Enrichment
-              </div>
-
-              <div class="mt-3 space-y-4 text-xs leading-relaxed">
-                <div>
-                  <div class="flex items-center justify-between gap-2">
-                    <div class="font-semibold">Process attribution</div>
-                    <.ui_badge :if={is_map(@attribution)} size="xs" variant="success">
-                      attributed
-                    </.ui_badge>
-                  </div>
-                  <%= if is_map(@attribution) do %>
-                    <div class="mt-1 text-sr-muted">
-                      Process:
-                      <span class="font-mono">
-                        {netflow_attribution_process_label(@attribution)}
-                      </span>
-                    </div>
-                    <div class="mt-1 text-sr-muted">
-                      Agent:
-                      <span class="font-mono">
-                        {display_text(netflow_attribution_agent_id(@flow))}
-                      </span>
-                      <span
-                        :if={partition = netflow_attribution_partition(@flow)}
-                        class="ml-2 font-mono text-sr-muted"
-                      >
-                        ({partition})
-                      </span>
-                    </div>
-                    <div
-                      :if={uid = netflow_attribution_uid(@attribution)}
-                      class="mt-1 text-sr-muted"
-                    >
-                      UID: <span class="font-mono">{uid}</span>
-                    </div>
-                    <div
-                      :if={container_id = netflow_attribution_container_id(@attribution)}
-                      class="mt-1 text-sr-muted"
-                    >
-                      Container: <span class="font-mono break-all">{container_id}</span>
-                    </div>
-                    <div class="mt-1 text-sr-muted">
-                      Workload:
-                      <span class="font-mono">
-                        {display_text(netflow_attribution_workload_label(@attribution))}
-                      </span>
-                    </div>
-                    <div
-                      :if={cmdline = netflow_attribution_cmdline(@attribution)}
-                      class="mt-1 text-sr-muted"
-                    >
-                      Command: <span class="font-mono break-all">{cmdline}</span>
-                    </div>
-                    <div
-                      :if={public_endpoint = netflow_attribution_public_endpoint_label(@attribution)}
-                      class="mt-1 text-sr-muted"
-                    >
-                      Public endpoint: <span class="font-mono break-all">{public_endpoint}</span>
-                    </div>
-                    <div class="mt-2 flex flex-wrap gap-2">
-                      <.ui_button href={attributed_flow_path(@flow)} variant="ghost" size="xs">
-                        <.icon name="hero-cpu-chip" class="size-3.5" /> Attributed Flow
-                      </.ui_button>
-                    </div>
-                  <% else %>
-                    <div class="mt-1 text-sr-muted">
-                      <.ui_badge size="xs" variant="ghost">no match</.ui_badge>
-                      <span class="ml-2">No process context is attached to this flow row.</span>
-                    </div>
-                  <% end %>
-                </div>
-
-                <div>
-                  <div class="font-semibold">GeoIP / ASN</div>
-                  <.netflow_geoip_asn_line side="Source" geo={Map.get(@context, :src_geo)} />
-                  <.netflow_geoip_asn_line side="Dest" geo={Map.get(@context, :dst_geo)} />
-                </div>
-
-                <div>
-                  <div class="font-semibold">Threat intel</div>
-                  <div class="mt-1 text-sr-muted">
-                    Source: <span class="font-mono">{@src_ip}</span>
-                    <%= if match = Map.get(@context, :src_threat) do %>
-                      <.ui_badge size="xs" variant="warning" class="ml-2">match</.ui_badge>
-                      <span class="ml-2 font-mono">
-                        {match.match_count} indicators
-                      </span>
-                    <% else %>
-                      <.ui_badge size="xs" variant="ghost" class="ml-2">none</.ui_badge>
-                    <% end %>
-                  </div>
-                  <div class="mt-1 text-sr-muted">
-                    Dest: <span class="font-mono">{@dst_ip}</span>
-                    <%= if match = Map.get(@context, :dst_threat) do %>
-                      <.ui_badge size="xs" variant="warning" class="ml-2">match</.ui_badge>
-                      <span class="ml-2 font-mono">
-                        {match.match_count} indicators
-                      </span>
-                    <% else %>
-                      <.ui_badge size="xs" variant="ghost" class="ml-2">none</.ui_badge>
-                    <% end %>
-                  </div>
-                </div>
-
-                <div>
-                  <div class="font-semibold">Port scan</div>
-                  <%= if scan = Map.get(@context, :src_port_scan) do %>
-                    <div class="mt-1 text-sr-muted">
-                      <.ui_badge size="xs" variant="error">flagged</.ui_badge>
-                      <span class="ml-2 font-mono">{scan.unique_ports} unique ports</span>
-                    </div>
-                  <% else %>
-                    <div class="mt-1 text-sr-muted">
-                      <.ui_badge size="xs" variant="ghost">not flagged</.ui_badge>
-                    </div>
-                  <% end %>
-                </div>
-
-                <div :if={anomaly = Map.get(@context, :dst_port_anomaly)}>
-                  <div class="font-semibold">Port anomaly</div>
-                  <div class="mt-1 text-sr-muted">
-                    <.ui_badge size="xs" variant="error">anomalous</.ui_badge>
-                    <span class="ml-2 font-mono">
-                      {format_netflow_bytes(anomaly.current_bytes)} vs baseline {format_netflow_bytes(
-                        anomaly.baseline_bytes
-                      )}
-                    </span>
-                  </div>
-                </div>
-
-                <div>
-                  <div class="font-semibold">ipinfo.io/lite</div>
-                  <%= if info = Map.get(@context, :src_ipinfo) do %>
-                    <div class="mt-1 text-sr-muted">
-                      Source:
-                      <span class="font-mono">
-                        {Enum.join(
-                          Enum.filter([info.city, info.region, info.country_code], &(&1 && &1 != "")),
-                          ", "
-                        )}
-                        <%= if is_integer(info.as_number) and info.as_number > 0 do %>
-                          <button
-                            type="button"
-                            phx-click="netflow_lookup_asn"
-                            phx-value-asn={info.as_number}
-                            class={[
-                              "ml-2 font-mono underline decoration-dotted underline-offset-2 hover:text-sr-brand",
-                              Map.get(@arin_lookup || %{}, :asn) == info.as_number && "text-sr-brand"
-                            ]}
-                          >
-                            AS{info.as_number}
-                          </button>
-                        <% end %>
-                        <%= if is_binary(info.as_name) and info.as_name != "" do %>
-                          <span class="ml-2 text-sr-muted">{info.as_name}</span>
-                        <% end %>
-                      </span>
-                    </div>
-                  <% else %>
-                    <div class="mt-1 text-sr-muted">
-                      Source: <span class="text-sr-muted">n/a</span>
-                    </div>
-                  <% end %>
-
-                  <%= if info = Map.get(@context, :dst_ipinfo) do %>
-                    <div class="mt-1 text-sr-muted">
-                      Dest:
-                      <span class="font-mono">
-                        {Enum.join(
-                          Enum.filter([info.city, info.region, info.country_code], &(&1 && &1 != "")),
-                          ", "
-                        )}
-                        <%= if is_integer(info.as_number) and info.as_number > 0 do %>
-                          <button
-                            type="button"
-                            phx-click="netflow_lookup_asn"
-                            phx-value-asn={info.as_number}
-                            class={[
-                              "ml-2 font-mono underline decoration-dotted underline-offset-2 hover:text-sr-brand",
-                              Map.get(@arin_lookup || %{}, :asn) == info.as_number && "text-sr-brand"
-                            ]}
-                          >
-                            AS{info.as_number}
-                          </button>
-                        <% end %>
-                        <%= if is_binary(info.as_name) and info.as_name != "" do %>
-                          <span class="ml-2 text-sr-muted">{info.as_name}</span>
-                        <% end %>
-                      </span>
-                    </div>
-                  <% else %>
-                    <div class="mt-1 text-sr-muted">
-                      Dest: <span class="text-sr-muted">n/a</span>
-                    </div>
-                  <% end %>
-                </div>
-
-                <div>
-                  <div class="font-semibold">ARIN ASN lookup</div>
-                  <div class="mt-1 text-sr-muted">
-                    Click any AS number above to load ARIN details.
-                  </div>
-                  <%= if is_binary(Map.get(@arin_lookup || %{}, :error)) and Map.get(@arin_lookup || %{}, :error) != "" do %>
-                    <div class="mt-1 text-rose-400">{Map.get(@arin_lookup, :error)}</div>
-                  <% end %>
-                  <%= if data = Map.get(@arin_lookup || %{}, :data) do %>
-                    <div class="mt-2 rounded-lg border border-sr-line bg-sr-subtle/30 p-2 text-[11px] font-mono space-y-1">
-                      <div>
-                        {data.handle} {if is_binary(data.name), do: "- #{data.name}", else: ""}
-                      </div>
-                      <div :if={is_binary(data.org_name) and data.org_name != ""}>
-                        org: {data.org_name}
-                      </div>
-                      <div :if={is_binary(data.range) and data.range != ""}>range: {data.range}</div>
-                      <div :if={is_binary(data.registration_date) and data.registration_date != ""}>
-                        registered: {data.registration_date}
-                      </div>
-                      <div :if={is_binary(data.update_date) and data.update_date != ""}>
-                        updated: {data.update_date}
-                      </div>
-                      <div :if={is_binary(data.ref) and data.ref != ""}>
-                        whois:
-                        <a
-                          href={data.ref}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          class="text-sr-brand hover:underline"
-                        >
-                          {data.ref}
-                        </a>
-                      </div>
-                    </div>
-                  <% end %>
-                </div>
-
-                <div>
-                  <div class="font-semibold">rDNS</div>
-                  <%= if rdns = Map.get(@context, :src_rdns) do %>
-                    <div class="mt-1 text-sr-muted">
-                      Source:
-                      <span class="font-mono">
-                        <%= if rdns.status == "ok" and is_binary(rdns.hostname) and rdns.hostname != "" do %>
-                          {rdns.hostname}
-                        <% else %>
-                          <span class="text-sr-muted">n/a</span>
-                        <% end %>
-                      </span>
-                    </div>
-                  <% else %>
-                    <div class="mt-1 text-sr-muted">
-                      Source: <span class="text-sr-muted">n/a</span>
-                    </div>
-                  <% end %>
-
-                  <%= if rdns = Map.get(@context, :dst_rdns) do %>
-                    <div class="mt-1 text-sr-muted">
-                      Dest:
-                      <span class="font-mono">
-                        <%= if rdns.status == "ok" and is_binary(rdns.hostname) and rdns.hostname != "" do %>
-                          {rdns.hostname}
-                        <% else %>
-                          <span class="text-sr-muted">n/a</span>
-                        <% end %>
-                      </span>
-                    </div>
-                  <% else %>
-                    <div class="mt-1 text-sr-muted">
-                      Dest: <span class="text-sr-muted">n/a</span>
-                    </div>
-                  <% end %>
-                </div>
-
-                <% as_path = netflow_bgp_as_path(@flow) %>
-                <% bgp_communities = netflow_bgp_communities(@flow) %>
-                <%= if as_path || bgp_communities do %>
-                  <div class="pt-3 border-t border-sr-line mt-3">
-                    <div class="font-semibold">BGP Routing</div>
-
-                    <%= if as_path do %>
-                      <div class="mt-2">
-                        <div class="text-[10px] uppercase tracking-wider text-sr-muted">
-                          AS Path ({length(as_path)} hops)
-                        </div>
-                        <div class="mt-1 font-mono text-xs text-sr-ink/90 break-all">
-                          {format_bgp_as_path(as_path)}
-                        </div>
-                      </div>
-                    <% end %>
-
-                    <%= if bgp_communities do %>
-                      <div class="mt-2">
-                        <div class="text-[10px] uppercase tracking-wider text-sr-muted">
-                          BGP Communities
-                        </div>
-                        <div class="mt-1 flex flex-wrap gap-1">
-                          <%= for community <- bgp_communities do %>
-                            <.ui_badge size="sm" variant="outline" class="font-mono">
-                              {format_bgp_community(community)}
-                            </.ui_badge>
-                          <% end %>
-                        </div>
-                      </div>
-                    <% end %>
-                  </div>
-                <% end %>
-              </div>
-            </div>
-          </.ui_panel>
-        </div>
-      </div>
-
-      <form method="dialog" class="sr-ui-modal-backdrop">
-        <button phx-click="netflow_close">close</button>
-      </form>
-    </dialog>
-    """
-  end
-
-  attr(:protocol, :any, default: nil)
-  attr(:name, :any, default: nil)
-
-  defp netflow_protocol_badge(assigns) do
-    protocol = assigns.protocol
-    name = assigns.name
-    protocol_num = to_int(protocol)
-
-    {label, variant} = netflow_protocol_label_variant(protocol_num, protocol, name)
-
-    assigns = assign(assigns, label: label, variant: variant)
-
-    ~H"""
-    <.ui_badge variant={@variant}>{@label}</.ui_badge>
-    """
-  end
-
-  defp netflow_protocol_label_variant(6, _protocol, _name), do: {"TCP", "success"}
-  defp netflow_protocol_label_variant(17, _protocol, _name), do: {"UDP", "info"}
-  defp netflow_protocol_label_variant(1, _protocol, _name), do: {"ICMP", "ghost"}
-
-  defp netflow_protocol_label_variant(_protocol_num, protocol, name) do
-    label =
-      cond do
-        is_binary(name) and name != "" -> String.upcase(name)
-        is_binary(protocol) and protocol != "" -> protocol
-        true -> "Unknown"
-      end
-
-    {label, "ghost"}
-  end
-
-  defp netflow_flow_source_badge(assigns) do
-    {label, variant} =
-      case assigns.flow_source do
-        "sFlow" <> _ = label -> {label, "primary"}
-        "NetFlow v5" -> {"NetFlow v5", "warning"}
-        "NetFlow v9" -> {"NetFlow v9", "info"}
-        "IPFIX" -> {"IPFIX", "success"}
-        nil -> {"Unknown", "ghost"}
-        other -> {other, "ghost"}
-      end
-
-    assigns = assign(assigns, label: label, variant: variant)
-
-    ~H"""
-    <.ui_badge variant={@variant}>{@label}</.ui_badge>
-    """
-  end
-
-  defp netflow_addr(flow, :src), do: netflow_value(flow, ["src_endpoint_ip", "src_addr"]) || "—"
-
-  defp netflow_addr(flow, :dst), do: netflow_value(flow, ["dst_endpoint_ip", "dst_addr"]) || "—"
-
-  defp netflow_port(flow, :src), do: netflow_value(flow, ["src_endpoint_port", "src_port"])
-  defp netflow_port(flow, :dst), do: netflow_value(flow, ["dst_endpoint_port", "dst_port"])
-
-  defp netflow_protocol_num(flow), do: netflow_value(flow, ["protocol_num", "protocol"])
-  defp netflow_protocol_name(flow), do: netflow_value(flow, ["protocol_name"])
-
-  defp netflow_packets(flow) do
+  def netflow_packets(flow) do
     total = flow |> netflow_value(["packets_total", "packets"]) |> to_int()
 
     if total > 0 do
@@ -6919,9 +2710,9 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp netflow_bytes(flow), do: netflow_value(flow, ["bytes_total", "octets"])
+  def netflow_bytes(flow), do: netflow_value(flow, ["bytes_total", "octets"])
 
-  defp netflow_attribution(flow) when is_map(flow) do
+  def netflow_attribution(flow) when is_map(flow) do
     pid = flow |> flow_get(["pid"]) |> clean_display_value()
     uid = flow |> flow_get(["uid"]) |> clean_display_value()
     comm = flow |> flow_get(["comm"]) |> clean_display_value()
@@ -6945,9 +2736,9 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp netflow_attribution(_flow), do: nil
+  def netflow_attribution(_flow), do: nil
 
-  defp netflow_attribution_process_label(%{} = attribution) do
+  def netflow_attribution_process_label(%{} = attribution) do
     comm = attribution |> flow_get_in(["comm"]) |> clean_display_value()
     pid = attribution |> flow_get_in(["pid"]) |> clean_display_value()
 
@@ -6959,39 +2750,31 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp netflow_attribution_process_label(_), do: "No process match"
-
-  defp netflow_attribution_agent_id(flow) when is_map(flow) do
+  def netflow_attribution_agent_id(flow) when is_map(flow) do
     flow |> flow_get(["agent_id"]) |> clean_display_value()
   end
 
-  defp netflow_attribution_agent_id(_), do: nil
+  def netflow_attribution_agent_id(_), do: nil
 
-  defp netflow_attribution_partition(flow) when is_map(flow) do
+  def netflow_attribution_partition(flow) when is_map(flow) do
     flow |> flow_get(["partition"]) |> clean_display_value()
   end
 
-  defp netflow_attribution_partition(_), do: nil
+  def netflow_attribution_partition(_), do: nil
 
-  defp netflow_attribution_uid(%{} = attribution) do
+  def netflow_attribution_uid(%{} = attribution) do
     attribution |> flow_get_in(["uid"]) |> clean_display_value()
   end
 
-  defp netflow_attribution_uid(_), do: nil
-
-  defp netflow_attribution_container_id(%{} = attribution) do
+  def netflow_attribution_container_id(%{} = attribution) do
     attribution |> flow_get_in(["container_id"]) |> clean_display_value()
   end
 
-  defp netflow_attribution_container_id(_), do: nil
-
-  defp netflow_attribution_cmdline(%{} = attribution) do
+  def netflow_attribution_cmdline(%{} = attribution) do
     attribution |> flow_get_in(["cmdline"]) |> clean_display_value()
   end
 
-  defp netflow_attribution_cmdline(_), do: nil
-
-  defp netflow_attribution_workload_label(%{} = attribution) do
+  def netflow_attribution_workload_label(%{} = attribution) do
     workload = attribution |> flow_get_in(["workload_identity"]) |> normalize_json_map()
     ns = workload |> flow_get(["pod_namespace"]) |> clean_display_value()
     pod = workload |> flow_get(["pod_name"]) |> clean_display_value()
@@ -7005,9 +2788,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp netflow_attribution_workload_label(_), do: nil
-
-  defp netflow_attribution_public_endpoint_label(%{} = attribution) do
+  def netflow_attribution_public_endpoint_label(%{} = attribution) do
     endpoint = attribution |> flow_get_in(["public_endpoint"]) |> normalize_json_map()
     service_name = endpoint |> flow_get(["service_name"]) |> clean_display_value()
     namespace = endpoint |> flow_get(["namespace"]) |> clean_display_value()
@@ -7044,8 +2825,6 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp netflow_attribution_public_endpoint_label(_), do: nil
-
   defp normalize_json_map(%{} = map) do
     Map.new(map, fn {k, v} -> {to_string(k), v} end)
   end
@@ -7059,7 +2838,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
 
   defp normalize_json_map(_), do: %{}
 
-  defp attributed_flow_path(flow) do
+  def attributed_flow_path(flow) do
     "/observability/flows/attributed?" <>
       URI.encode_query(%{
         q: attributed_flow_query(flow),
@@ -7099,7 +2878,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp display_text(value), do: clean_display_value(value) || "-"
+  def display_text(value), do: clean_display_value(value) || "-"
 
   defp clean_display_value(nil), do: nil
   defp clean_display_value(""), do: nil
@@ -7125,10 +2904,9 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
 
   defp netflow_value(_flow, _keys), do: nil
 
-  defp netflow_present?(nil), do: false
-  defp netflow_present?(""), do: false
+  def netflow_present?(""), do: false
 
-  defp netflow_present?(value) when is_binary(value) do
+  def netflow_present?(value) when is_binary(value) do
     value
     |> String.trim()
     |> case do
@@ -7139,17 +2917,17 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp netflow_present?(_), do: false
+  def netflow_present?(_), do: false
 
-  defp netflow_map_markers(context, flow) when is_map(context) and is_map(flow) do
+  def netflow_map_markers(context, flow) when is_map(context) and is_map(flow) do
     MapMarkers.netflow_map_markers(context, flow)
   end
 
-  defp netflow_map_markers(_context, _flow), do: []
+  def netflow_map_markers(_context, _flow), do: []
 
-  defp netflow_map_dom_id(flow) when is_map(flow) do
-    src = to_string(netflow_addr(flow, :src) || "")
-    dst = to_string(netflow_addr(flow, :dst) || "")
+  def netflow_map_dom_id(flow) when is_map(flow) do
+    src = to_string(netflow_addr(flow, :src))
+    dst = to_string(netflow_addr(flow, :dst))
     sp = to_string(netflow_port(flow, :src) || "")
     dp = to_string(netflow_port(flow, :dst) || "")
     ts = to_string(Map.get(flow, "time") || Map.get(flow, :time) || "")
@@ -7157,45 +2935,45 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     "netflow-flow-map-#{digest}"
   end
 
-  defp netflow_map_dom_id(_), do: "netflow-flow-map"
+  def netflow_map_dom_id(_), do: "netflow-flow-map"
 
-  defp netflow_asn(flow, :src) when is_map(flow) do
+  def netflow_asn(flow, :src) when is_map(flow) do
     case to_int(netflow_value(flow, ["src_as_number", "src_asn"])) do
       n when is_integer(n) and n > 0 -> n
       _ -> nil
     end
   end
 
-  defp netflow_asn(flow, :dst) when is_map(flow) do
+  def netflow_asn(flow, :dst) when is_map(flow) do
     case to_int(netflow_value(flow, ["dst_as_number", "dst_asn"])) do
       n when is_integer(n) and n > 0 -> n
       _ -> nil
     end
   end
 
-  defp netflow_asn(_flow, _side), do: nil
+  def netflow_asn(_flow, _side), do: nil
 
-  defp netflow_country_iso2(flow, :src) when is_map(flow) do
+  def netflow_country_iso2(flow, :src) when is_map(flow) do
     value = netflow_value(flow, ["src_country_iso2", "src_country"])
     normalize_iso2(value)
   end
 
-  defp netflow_country_iso2(flow, :dst) when is_map(flow) do
+  def netflow_country_iso2(flow, :dst) when is_map(flow) do
     value = netflow_value(flow, ["dst_country_iso2", "dst_country"])
     normalize_iso2(value)
   end
 
-  defp netflow_country_iso2(_flow, _side), do: nil
+  def netflow_country_iso2(_flow, _side), do: nil
 
   # BGP data extraction
-  defp netflow_bgp_as_path(flow) when is_map(flow) do
+  def netflow_bgp_as_path(flow) when is_map(flow) do
     case netflow_value(flow, ["as_path"]) do
       path when is_list(path) and path != [] -> path
       _ -> nil
     end
   end
 
-  defp netflow_bgp_communities(flow) when is_map(flow) do
+  def netflow_bgp_communities(flow) when is_map(flow) do
     case netflow_value(flow, ["bgp_communities"]) do
       communities when is_list(communities) and communities != [] -> communities
       _ -> nil
@@ -7203,14 +2981,12 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   end
 
   # Format AS path as "AS1 → AS2 → AS3"
-  defp format_bgp_as_path([]), do: nil
-
-  defp format_bgp_as_path(path) when is_list(path) do
+  def format_bgp_as_path(path) when is_list(path) do
     Enum.map_join(path, " → ", &to_string/1)
   end
 
   # Format BGP community (decode 32-bit integer to AS:value format)
-  defp format_bgp_community(community) when is_integer(community) do
+  def format_bgp_community(community) when is_integer(community) do
     # Well-known communities (RFC 1997)
     case community do
       0xFFFFFF01 ->
@@ -7233,14 +3009,14 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp format_bgp_community(community) when is_binary(community) do
+  def format_bgp_community(community) when is_binary(community) do
     case Integer.parse(community) do
       {int_val, ""} -> format_bgp_community(int_val)
       _ -> community
     end
   end
 
-  defp format_bgp_community(_), do: "—"
+  def format_bgp_community(_), do: "—"
 
   defp normalize_iso2(value) when is_binary(value) do
     value = value |> String.trim() |> String.upcase()
@@ -7255,7 +3031,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
 
   # Render country as a flag icon without adding an asset pipeline dependency.
   # Uses Unicode Regional Indicator Symbols.
-  defp iso2_flag_emoji(iso2) when is_binary(iso2) do
+  def iso2_flag_emoji(iso2) when is_binary(iso2) do
     iso2 = iso2 |> String.trim() |> String.upcase()
 
     with true <- String.length(iso2) == 2,
@@ -7268,24 +3044,22 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp iso2_flag_emoji(_), do: nil
+  def parse_netflow_talker_cidr(nil), do: nil
+  def parse_netflow_talker_cidr(""), do: nil
 
-  defp parse_netflow_talker_cidr(nil), do: nil
-  defp parse_netflow_talker_cidr(""), do: nil
-
-  defp parse_netflow_talker_cidr(value) when is_binary(value) do
+  def parse_netflow_talker_cidr(value) when is_binary(value) do
     case Integer.parse(value) do
       {n, ""} when n in [16, 24] -> n
       _ -> nil
     end
   end
 
-  defp parse_netflow_talker_cidr(_), do: nil
+  def parse_netflow_talker_cidr(_), do: nil
 
-  defp parse_netflow_compare_mode(nil), do: "off"
-  defp parse_netflow_compare_mode(""), do: "off"
+  def parse_netflow_compare_mode(nil), do: "off"
+  def parse_netflow_compare_mode(""), do: "off"
 
-  defp parse_netflow_compare_mode(value) when is_binary(value) do
+  def parse_netflow_compare_mode(value) when is_binary(value) do
     case String.trim(String.downcase(value)) do
       "off" -> "off"
       "previous" -> "previous"
@@ -7294,12 +3068,12 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp parse_netflow_compare_mode(_), do: "off"
+  def parse_netflow_compare_mode(_), do: "off"
 
-  defp parse_netflow_geo_side(nil), do: "dst"
-  defp parse_netflow_geo_side(""), do: "dst"
+  def parse_netflow_geo_side(nil), do: "dst"
+  def parse_netflow_geo_side(""), do: "dst"
 
-  defp parse_netflow_geo_side(value) when is_binary(value) do
+  def parse_netflow_geo_side(value) when is_binary(value) do
     case String.trim(String.downcase(value)) do
       "src" -> "src"
       "dst" -> "dst"
@@ -7307,24 +3081,24 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp parse_netflow_geo_side(_), do: "dst"
+  def parse_netflow_geo_side(_), do: "dst"
 
-  defp parse_netflow_sankey_prefix(nil), do: 24
-  defp parse_netflow_sankey_prefix(""), do: 24
+  def parse_netflow_sankey_prefix(nil), do: 24
+  def parse_netflow_sankey_prefix(""), do: 24
 
-  defp parse_netflow_sankey_prefix(value) when is_binary(value) do
+  def parse_netflow_sankey_prefix(value) when is_binary(value) do
     case Integer.parse(String.trim(value)) do
       {n, ""} when n in [16, 24] -> n
       _ -> 24
     end
   end
 
-  defp parse_netflow_sankey_prefix(_), do: 24
+  def parse_netflow_sankey_prefix(_), do: 24
 
-  defp parse_netflow_stack_mode(nil), do: @default_netflow_stack_mode
-  defp parse_netflow_stack_mode(""), do: @default_netflow_stack_mode
+  def parse_netflow_stack_mode(nil), do: @default_netflow_stack_mode
+  def parse_netflow_stack_mode(""), do: @default_netflow_stack_mode
 
-  defp parse_netflow_stack_mode(value) when is_binary(value) do
+  def parse_netflow_stack_mode(value) when is_binary(value) do
     case String.downcase(String.trim(value)) do
       "talkers" -> "talkers"
       "ports" -> "ports"
@@ -7332,12 +3106,12 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp parse_netflow_stack_mode(_), do: @default_netflow_stack_mode
+  def parse_netflow_stack_mode(_), do: @default_netflow_stack_mode
 
-  defp parse_netflow_graph_mode(nil), do: "stacked"
-  defp parse_netflow_graph_mode(""), do: "stacked"
+  def parse_netflow_graph_mode(nil), do: "stacked"
+  def parse_netflow_graph_mode(""), do: "stacked"
 
-  defp parse_netflow_graph_mode(value) when is_binary(value) do
+  def parse_netflow_graph_mode(value) when is_binary(value) do
     case String.downcase(String.trim(value)) do
       "stacked" -> "stacked"
       "stacked100" -> "stacked100"
@@ -7348,12 +3122,12 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp parse_netflow_graph_mode(_), do: "stacked"
+  def parse_netflow_graph_mode(_), do: "stacked"
 
-  defp parse_netflow_view(nil), do: "overview"
-  defp parse_netflow_view(""), do: "overview"
+  def parse_netflow_view(nil), do: "overview"
+  def parse_netflow_view(""), do: "overview"
 
-  defp parse_netflow_view(value) when is_binary(value) do
+  def parse_netflow_view(value) when is_binary(value) do
     case String.downcase(String.trim(value)) do
       "overview" -> "overview"
       "traffic" -> "traffic"
@@ -7365,13 +3139,13 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp parse_netflow_view(_), do: "overview"
+  def parse_netflow_view(_), do: "overview"
 
-  defp cidr_to_like_prefix(nil, _cidr), do: ""
-  defp cidr_to_like_prefix("", _cidr), do: ""
-  defp cidr_to_like_prefix("Unknown", _cidr), do: ""
+  def cidr_to_like_prefix(nil, _cidr), do: ""
+  def cidr_to_like_prefix("", _cidr), do: ""
+  def cidr_to_like_prefix("Unknown", _cidr), do: ""
 
-  defp cidr_to_like_prefix(value, cidr) when is_binary(value) and cidr in [16, 24] do
+  def cidr_to_like_prefix(value, cidr) when is_binary(value) and cidr in [16, 24] do
     # For /24 and /16, approximate the subnet as a string prefix match against src_endpoint_ip.
     # This relies on SRQL's '%' wildcard mapping to ILIKE.
     case String.split(value, "/") do
@@ -7389,9 +3163,9 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp cidr_to_like_prefix(value, _cidr) when is_binary(value), do: value
+  def cidr_to_like_prefix(value, _cidr) when is_binary(value), do: value
 
-  defp netflow_talker_cidr_patch(_base_path, query, limit, %{} = opts) do
+  def netflow_talker_cidr_patch(_base_path, query, limit, %{} = opts) do
     ObservabilityPaths.path("netflows", netflow_params(query, limit, opts))
   end
 
@@ -7443,7 +3217,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     )
   end
 
-  defp netflow_filter_patch(_base_path, query, limit, field, value, opts) do
+  def netflow_filter_patch(_base_path, query, limit, field, value, opts) do
     value = (value || "") |> to_string() |> String.trim()
     value = if value in ["—", "-"], do: "", else: value
 
@@ -7464,14 +3238,14 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
 
   defp netflow_legacy_limit(_query, _limit), do: nil
 
-  defp netflow_prefix_tags(flow, side) when side in [:src, :dst] do
+  def netflow_prefix_tags(flow, side) when side in [:src, :dst] do
     prefix = to_string(side)
     tags = flow_get(flow, ["#{prefix}_prefix_tags"])
 
     PrefixTagChips.normalize_tags(tags, 4)
   end
 
-  defp netflow_linked_tag_items(tags, base_path, query, limit, patch_opts) do
+  def netflow_linked_tag_items(tags, base_path, query, limit, patch_opts) do
     Enum.map(tags, fn tag ->
       %{
         tag: tag,
@@ -7556,67 +3330,29 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp netflow_service_label(nil), do: nil
-  defp netflow_service_label(""), do: nil
+  def netflow_service_label(nil), do: nil
+  def netflow_service_label(""), do: nil
 
-  defp netflow_service_label(port) do
+  def netflow_service_label(port) do
     port
     |> to_int()
     |> ServicePorts.label()
   end
 
-  defp netflow_service_label(flow, port) do
+  def netflow_service_label(flow, port) do
     protocol_num = flow |> netflow_protocol_num() |> to_int()
     port = to_int(port)
 
     ServicePorts.label(protocol_num, port) || ServicePorts.label(port)
   end
 
-  defp format_netflow_bytes(nil), do: "0 B"
+  def format_netflow_pps(nil), do: "0 pps"
 
-  defp format_netflow_bytes(bytes) when is_binary(bytes) do
-    case Integer.parse(bytes) do
-      {value, _} -> format_netflow_bytes(value)
-      _ -> "—"
-    end
-  end
-
-  defp format_netflow_bytes(bytes) when is_integer(bytes) and bytes < 1024, do: "#{bytes} B"
-
-  defp format_netflow_bytes(bytes) when is_integer(bytes) and bytes < 1_048_576, do: "#{Float.round(bytes / 1024, 1)} KB"
-
-  defp format_netflow_bytes(bytes) when is_integer(bytes) and bytes < 1_073_741_824,
-    do: "#{Float.round(bytes / 1_048_576, 1)} MB"
-
-  defp format_netflow_bytes(bytes) when is_integer(bytes), do: "#{Float.round(bytes / 1_073_741_824, 2)} GB"
-
-  defp format_netflow_bytes(_), do: "—"
-
-  defp format_netflow_bps(nil), do: "0 bps"
-
-  defp format_netflow_bps(value) when is_integer(value) do
-    format_netflow_bps(value * 1.0)
-  end
-
-  defp format_netflow_bps(value) when is_float(value) do
-    cond do
-      value >= 1_000_000_000 -> "#{Float.round(value / 1_000_000_000, 2)} Gbps"
-      value >= 1_000_000 -> "#{Float.round(value / 1_000_000, 2)} Mbps"
-      value >= 1_000 -> "#{Float.round(value / 1_000, 1)} Kbps"
-      value >= 0 -> "#{Float.round(value, 0)} bps"
-      true -> "—"
-    end
-  end
-
-  defp format_netflow_bps(_), do: "—"
-
-  defp format_netflow_pps(nil), do: "0 pps"
-
-  defp format_netflow_pps(value) when is_integer(value) do
+  def format_netflow_pps(value) when is_integer(value) do
     format_netflow_pps(value * 1.0)
   end
 
-  defp format_netflow_pps(value) when is_float(value) do
+  def format_netflow_pps(value) when is_float(value) do
     cond do
       value >= 1_000_000 -> "#{Float.round(value / 1_000_000, 2)} Mpps"
       value >= 1_000 -> "#{Float.round(value / 1_000, 1)} Kpps"
@@ -7628,13 +3364,13 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp format_netflow_pps(_), do: "—"
+  def format_netflow_pps(_), do: "—"
 
-  defp format_netflow_number(num) when is_integer(num), do: Integer.to_string(num)
+  def format_netflow_number(num) when is_integer(num), do: Integer.to_string(num)
 
   attr(:metric, :map, required: true)
 
-  defp metric_viz(assigns) do
+  def metric_viz(assigns) do
     metric_type = normalize_string(Map.get(assigns.metric, "metric_type")) || ""
     assigns = assign(assigns, :metric_type, metric_type)
 
@@ -7647,21 +3383,6 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
       <% _ -> %>
         <span class="text-sr-ink/30">—</span>
     <% end %>
-    """
-  end
-
-  attr(:data, :list, required: true)
-
-  defp sparkline(assigns) do
-    data = Enum.map(assigns.data, &to_number/1)
-    first_val = List.first(data) || 0
-    last_val = List.last(data) || 0
-    tone = if last_val > first_val * 1.1, do: "warning", else: "info"
-
-    assigns = assigns |> assign(:values, data) |> assign(:tone, tone)
-
-    ~H"""
-    <ServiceRadarUI.Charts.sparkline values={@values} tone={@tone} class="h-6 w-20" />
     """
   end
 
@@ -7791,7 +3512,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
 
   defp extract_duration_ms(metric), do: duration_ms_from_metric(metric)
 
-  defp metric_type_badge_variant(metric) do
+  def metric_type_badge_variant(metric) do
     case metric |> Map.get("metric_type") |> normalize_severity() do
       "histogram" -> "info"
       "gauge" -> "success"
@@ -7803,7 +3524,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
 
   # Span performance samples and OTLP metric points are distinct signals;
   # label them so the pane doesn't present slow-span samples as "metrics".
-  defp metric_type_label(metric) do
+  def metric_type_label(metric) do
     case metric |> Map.get("metric_type") |> normalize_severity() do
       "" -> "—"
       "span" -> "span sample"
@@ -7814,11 +3535,11 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
 
   # Falco/OTLP sums are raw cumulative counters today; rate rendering arrives
   # once otel_metric_points data flows.
-  defp cumulative_metric?(metric) do
+  def cumulative_metric?(metric) do
     normalize_severity(Map.get(metric, "metric_type")) == "sum"
   end
 
-  defp format_metric_value(metric) do
+  def format_metric_value(metric) do
     # Get metric name from multiple possible fields
     metric_name = get_metric_name(metric)
     metric_type = normalize_string(Map.get(metric, "metric_type"))
@@ -8026,7 +3747,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
 
   defp extract_duration_value(metric), do: duration_ms_from_metric(metric)
 
-  defp format_duration_ms(ms) when is_number(ms) do
+  def format_duration_ms(ms) when is_number(ms) do
     cond do
       ms >= 60_000 -> "#{Float.round(ms / 60_000, 1)}m"
       ms >= 1000 -> "#{Float.round(ms / 1000, 2)}s"
@@ -8036,7 +3757,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp format_duration_ms(_ms), do: "—"
+  def format_duration_ms(_ms), do: "—"
 
   defp format_number(n) when n >= 1_000_000, do: "#{Float.round(n / 1_000_000 * 1.0, 1)}M"
   defp format_number(n) when n >= 1_000, do: "#{Float.round(n / 1_000 * 1.0, 1)}k"
@@ -8050,10 +3771,10 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
       ""
   end
 
-  defp normalize_string(nil), do: nil
-  defp normalize_string(""), do: nil
-  defp normalize_string(s) when is_binary(s), do: String.trim(s)
-  defp normalize_string(_), do: nil
+  def normalize_string(nil), do: nil
+  def normalize_string(""), do: nil
+  def normalize_string(s) when is_binary(s), do: String.trim(s)
+  def normalize_string(_), do: nil
 
   defp bytes_metric?(nil), do: false
   defp bytes_metric?(""), do: false
@@ -8174,7 +3895,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   end
 
   # Used for the visualization bar - extracts numeric value for comparison
-  defp metric_value_ms(metric) when is_map(metric) do
+  def metric_value_ms(metric) when is_map(metric) do
     case duration_ms_from_metric(metric) do
       value when is_number(value) ->
         value * 1.0
@@ -8187,7 +3908,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp metric_value_ms(_), do: nil
+  def metric_value_ms(_), do: nil
 
   attr(:value, :any, default: nil)
 
@@ -8271,7 +3992,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
 
   defp uuid_to_string(_), do: "unknown"
 
-  defp signal_time_key(row, identity_fields, index) when is_map(row) do
+  def signal_time_key(row, identity_fields, index) when is_map(row) do
     identity =
       Enum.find_value(identity_fields, fn field ->
         case Map.get(row, field) do
@@ -8295,15 +4016,6 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp signal_time_key(_row, _identity_fields, index), do: "i-#{index}"
-
-  defp trace_day_key(trace) do
-    case Show.normalize_trace_day(Map.get(trace, "day")) do
-      {:ok, day} -> "-d-#{Date.to_iso8601(day)}"
-      :error -> ""
-    end
-  end
-
   defp signal_dom_token(value) do
     value = to_string(value)
 
@@ -8314,16 +4026,16 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp timestamp_meta(%DateTime{} = value), do: timestamp_meta_value(value)
-  defp timestamp_meta(%NaiveDateTime{} = value), do: timestamp_meta_value(value)
+  def timestamp_meta(%DateTime{} = value), do: timestamp_meta_value(value)
+  def timestamp_meta(%NaiveDateTime{} = value), do: timestamp_meta_value(value)
 
-  defp timestamp_meta(%{} = log) do
+  def timestamp_meta(%{} = log) do
     log
     |> effective_log_timestamp()
     |> timestamp_meta_value()
   end
 
-  defp timestamp_meta(value), do: timestamp_meta_value(value)
+  def timestamp_meta(value), do: timestamp_meta_value(value)
 
   defp timestamp_meta_value(value) do
     case parse_timestamp(value) do
@@ -8350,7 +4062,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
 
   # The query's time window as SRQL itself reads it (`time:` or `timeframe:`,
   # absolute ranges included), as a `time:` value, or nil when it has none.
-  defp query_time_window(query) do
+  def query_time_window(query) do
     with {:ok, json} <- ServiceRadarWebNG.SRQL.Native.parse_ast(query),
          {:ok, %{"time_filter" => %{"type" => type} = spec}} <- Jason.decode(json) do
       time_window_value(type, Map.get(spec, "value"))
@@ -8369,16 +4081,15 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   defp time_window_value("absolute_open_start", %{"end" => to}), do: "[,#{to}]"
   defp time_window_value(_type, _value), do: nil
 
-  defp extract_time_from_query(""), do: nil
+  def extract_time_from_query(""), do: nil
 
-  defp extract_time_from_query(query) when is_binary(query) do
+  def extract_time_from_query(query) when is_binary(query) do
     case Regex.run(~r/(?:^|\s)time:(\S+)/, query) do
       [_, time] -> time
       _ -> nil
     end
   end
 
-  defp extract_filter_from_query(nil, _field), do: nil
   defp extract_filter_from_query("", _field), do: nil
 
   defp extract_filter_from_query(query, field) when is_binary(query) and is_binary(field) do
@@ -8393,26 +4104,26 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp truthy_param?(value) when is_binary(value) do
+  def truthy_param?(value) when is_binary(value) do
     value = value |> String.trim() |> String.downcase()
     value in ["1", "true", "t", "yes", "y", "on"]
   end
 
-  defp truthy_param?(value) when is_integer(value), do: value != 0
-  defp truthy_param?(true), do: true
-  defp truthy_param?(_), do: false
+  def truthy_param?(value) when is_integer(value), do: value != 0
+  def truthy_param?(true), do: true
+  def truthy_param?(_), do: false
 
-  defp to_int(value) when is_integer(value), do: value
-  defp to_int(value) when is_float(value), do: trunc(value)
+  def to_int(value) when is_integer(value), do: value
+  def to_int(value) when is_float(value), do: trunc(value)
 
-  defp to_int(value) when is_binary(value) do
+  def to_int(value) when is_binary(value) do
     case Integer.parse(String.trim(value)) do
       {parsed, ""} -> parsed
       _ -> 0
     end
   end
 
-  defp to_int(_), do: 0
+  def to_int(_), do: 0
 
   defp srql_module do
     Application.get_env(:serviceradar_web_ng, :srql_module, ServiceRadarWebNG.SRQL)
@@ -8470,61 +4181,59 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     )
   end
 
-  defp compute_netflow_summary(_), do: empty_netflow_summary()
+  def panel_live?("logs", assigns), do: Map.get(assigns, :logs_live?, false)
+  def panel_live?("netflows", assigns), do: Map.get(assigns, :netflows_live?, false)
+  def panel_live?("events", assigns), do: Map.get(assigns, :events_live?, false)
+  def panel_live?("traces", assigns), do: Map.get(assigns, :traces_live?, false)
+  def panel_live?("metrics", assigns), do: Map.get(assigns, :metrics_live?, false)
+  def panel_live?("alerts", assigns), do: Map.get(assigns, :alerts_live?, false)
+  def panel_live?(_, _), do: false
 
-  defp panel_live?("logs", assigns), do: Map.get(assigns, :logs_live?, false)
-  defp panel_live?("netflows", assigns), do: Map.get(assigns, :netflows_live?, false)
-  defp panel_live?("events", assigns), do: Map.get(assigns, :events_live?, false)
-  defp panel_live?("traces", assigns), do: Map.get(assigns, :traces_live?, false)
-  defp panel_live?("metrics", assigns), do: Map.get(assigns, :metrics_live?, false)
-  defp panel_live?("alerts", assigns), do: Map.get(assigns, :alerts_live?, false)
-  defp panel_live?(_, _), do: false
+  def panel_title("logs", true), do: "Log Stream"
+  def panel_title("logs", false), do: "Logs"
+  def panel_title("traces", true), do: "Trace Stream"
+  def panel_title("traces", false), do: "Traces"
+  def panel_title("metrics", true), do: "Metric Stream"
+  def panel_title("metrics", false), do: "Metrics"
+  def panel_title("events", true), do: "Event Stream"
+  def panel_title("events", false), do: "Events"
+  def panel_title("alerts", true), do: "Alert Stream"
+  def panel_title("alerts", false), do: "Alerts"
+  def panel_title("netflows", true), do: "Flow Stream"
+  def panel_title("netflows", false), do: "Flows"
+  def panel_title(_, _), do: "Logs"
 
-  defp panel_title("logs", true), do: "Log Stream"
-  defp panel_title("logs", false), do: "Logs"
-  defp panel_title("traces", true), do: "Trace Stream"
-  defp panel_title("traces", false), do: "Traces"
-  defp panel_title("metrics", true), do: "Metric Stream"
-  defp panel_title("metrics", false), do: "Metrics"
-  defp panel_title("events", true), do: "Event Stream"
-  defp panel_title("events", false), do: "Events"
-  defp panel_title("alerts", true), do: "Alert Stream"
-  defp panel_title("alerts", false), do: "Alerts"
-  defp panel_title("netflows", true), do: "Flow Stream"
-  defp panel_title("netflows", false), do: "Flows"
-  defp panel_title(_, _), do: "Logs"
+  def panel_subtitle("logs", true), do: "Streaming newest log updates. Click any log entry to view full details."
+  def panel_subtitle("logs", false), do: "Click any log entry to view full details."
+  def panel_subtitle("traces", true), do: "Streaming newest trace updates. Click a trace to open the span waterfall."
+  def panel_subtitle("traces", _), do: "Click a trace to open the span waterfall."
 
-  defp panel_subtitle("logs", true), do: "Streaming newest log updates. Click any log entry to view full details."
-  defp panel_subtitle("logs", false), do: "Click any log entry to view full details."
-  defp panel_subtitle("traces", true), do: "Streaming newest trace updates. Click a trace to open the span waterfall."
-  defp panel_subtitle("traces", _), do: "Click a trace to open the span waterfall."
-
-  defp panel_subtitle("metrics", true),
+  def panel_subtitle("metrics", true),
     do: "Streaming newest metric updates. Click a metric to jump to correlated logs (if trace_id is present)."
 
-  defp panel_subtitle("metrics", _), do: "Click a metric to jump to correlated logs (if trace_id is present)."
+  def panel_subtitle("metrics", _), do: "Click a metric to jump to correlated logs (if trace_id is present)."
 
-  defp panel_subtitle("events", true), do: "Streaming newest event updates. Click any event to view full details."
-  defp panel_subtitle("events", _), do: "Click any event to view full details."
-  defp panel_subtitle("alerts", true), do: "Streaming newest alert updates. Click any alert to view full details."
-  defp panel_subtitle("alerts", _), do: "Click any alert to view full details."
-  defp panel_subtitle("netflows", true), do: "Refreshing newest network flow data from NetFlow collectors."
-  defp panel_subtitle("netflows", false), do: "Network flow data from NetFlow collectors."
-  defp panel_subtitle(_, _), do: "Click any log entry to view full details."
+  def panel_subtitle("events", true), do: "Streaming newest event updates. Click any event to view full details."
+  def panel_subtitle("events", _), do: "Click any event to view full details."
+  def panel_subtitle("alerts", true), do: "Streaming newest alert updates. Click any alert to view full details."
+  def panel_subtitle("alerts", _), do: "Click any alert to view full details."
+  def panel_subtitle("netflows", true), do: "Refreshing newest network flow data from NetFlow collectors."
+  def panel_subtitle("netflows", false), do: "Network flow data from NetFlow collectors."
+  def panel_subtitle(_, _), do: "Click any log entry to view full details."
 
-  defp panel_result_count("traces", _logs, traces, _metrics, _events, _alerts, _netflows), do: length(traces)
+  def panel_result_count("traces", _logs, traces, _metrics, _events, _alerts, _netflows), do: length(traces)
 
-  defp panel_result_count("metrics", _logs, _traces, metrics, _events, _alerts, _netflows), do: length(metrics)
+  def panel_result_count("metrics", _logs, _traces, metrics, _events, _alerts, _netflows), do: length(metrics)
 
-  defp panel_result_count("events", _logs, _traces, _metrics, events, _alerts, _netflows), do: length(events)
+  def panel_result_count("events", _logs, _traces, _metrics, events, _alerts, _netflows), do: length(events)
 
-  defp panel_result_count("alerts", _logs, _traces, _metrics, _events, alerts, _netflows), do: length(alerts)
+  def panel_result_count("alerts", _logs, _traces, _metrics, _events, alerts, _netflows), do: length(alerts)
 
-  defp panel_result_count("netflows", _logs, _traces, _metrics, _events, _alerts, netflows), do: length(netflows)
+  def panel_result_count("netflows", _logs, _traces, _metrics, _events, _alerts, netflows), do: length(netflows)
 
-  defp panel_result_count(_, logs, _traces, _metrics, _events, _alerts, _netflows), do: length(logs)
+  def panel_result_count(_, logs, _traces, _metrics, _events, _alerts, _netflows), do: length(logs)
 
-  defp default_tab_for_path(path) when is_binary(path) do
+  def default_tab_for_path(path) when is_binary(path) do
     ObservabilityPaths.tab_from_path(path) ||
       case path do
         "/observability" -> "logs"
@@ -8533,74 +4242,19 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
       end
   end
 
-  defp default_tab_for_path(_), do: "logs"
+  def default_tab_for_path(_), do: "logs"
 
-  defp tab_entity("traces"), do: {"otel_trace_summaries", :traces}
-  defp tab_entity("metrics"), do: {"otel_metrics", :metrics}
-  defp tab_entity("events"), do: {"events", :events}
-  defp tab_entity("alerts"), do: {"alerts", :alerts}
-  defp tab_entity("netflows"), do: {"flows", :netflows}
-  defp tab_entity(_), do: {"logs", :logs}
+  def tab_entity("traces"), do: {"otel_trace_summaries", :traces}
+  def tab_entity("metrics"), do: {"otel_metrics", :metrics}
+  def tab_entity("events"), do: {"events", :events}
+  def tab_entity("alerts"), do: {"alerts", :alerts}
+  def tab_entity("netflows"), do: {"flows", :netflows}
+  def tab_entity(_), do: {"logs", :logs}
 
-  defp tab_limits("events"), do: {@default_events_limit, @max_events_limit}
-  defp tab_limits("alerts"), do: {@default_alerts_limit, @max_alerts_limit}
-  defp tab_limits("netflows"), do: {@default_netflow_limit, @max_netflow_limit}
-  defp tab_limits(_), do: {@default_limit, @max_limit}
-
-  defp apply_tab_assigns(socket, "traces", srql_module) do
-    scope = Map.get(socket.assigns, :current_scope)
-    query = socket.assigns |> Map.get(:srql, %{}) |> Map.get(:query) |> to_string()
-    service_scope = socket |> service_stats_scope() |> trace_cards_scope()
-    window = query_time_window(query) || @default_trace_cards_window
-    rollup_status = Task.async(fn -> Stats.trace_rollup_status() end)
-    {trace_stats, trace_latency} = load_trace_summary_cards(srql_module, scope, service_scope, window)
-
-    socket
-    |> assign(:service_stats_scope, service_scope)
-    |> assign(:trace_stats, trace_stats)
-    |> assign(:trace_cards_window, window)
-    |> assign(:trace_latency, trace_latency)
-    |> assign(:trace_rollup_status, Task.await(rollup_status, :infinity))
-    |> assign(:metrics_stats, empty_metrics_stats())
-  end
-
-  defp apply_tab_assigns(socket, "metrics", srql_module) do
-    scope = Map.get(socket.assigns, :current_scope)
-    service_scope = service_stats_scope(socket)
-    metrics_stats = build_metrics_stats(srql_module, scope, service_scope)
-
-    socket
-    |> assign(:service_stats_scope, service_scope)
-    |> assign(:metrics_stats, metrics_stats)
-    |> assign(:trace_stats, empty_trace_stats())
-    |> assign(:trace_latency, empty_trace_latency())
-    |> apply_otlp_points_assigns(srql_module, scope)
-  end
-
-  defp apply_tab_assigns(socket, "events", _srql_module) do
-    query = socket.assigns |> Map.get(:srql, %{}) |> Map.get(:query, "")
-
-    socket
-    |> assign(:event_summary, EventSummary.load(query))
-    |> assign(:alert_summary, empty_alert_summary())
-    |> assign(:netflow_summary, empty_netflow_summary())
-    |> assign(:trace_stats, empty_trace_stats())
-    |> assign(:trace_latency, empty_trace_latency())
-    |> assign(:metrics_stats, empty_metrics_stats())
-  end
-
-  defp apply_tab_assigns(socket, "alerts", _srql_module) do
-    summary = Stats.alerts_summary()
-
-    socket
-    |> assign(:alert_summary, summary)
-    |> assign(:alert_evaluation_mode, ClusterStatus.alert_evaluation_mode())
-    |> assign(:event_summary, empty_event_summary())
-    |> assign(:netflow_summary, empty_netflow_summary())
-    |> assign(:trace_stats, empty_trace_stats())
-    |> assign(:trace_latency, empty_trace_latency())
-    |> assign(:metrics_stats, empty_metrics_stats())
-  end
+  def tab_limits("events"), do: {@default_events_limit, @max_events_limit}
+  def tab_limits("alerts"), do: {@default_alerts_limit, @max_alerts_limit}
+  def tab_limits("netflows"), do: {@default_netflow_limit, @max_netflow_limit}
+  def tab_limits(_), do: {@default_limit, @max_limit}
 
   @tab_secondary_assign_keys [
     :alert_evaluation_mode,
@@ -8635,160 +4289,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     :_summary_service_scope
   ]
 
-  defp apply_tab_assigns(socket, "netflows", srql_module) do
-    scope = Map.get(socket.assigns, :current_scope)
-    query = Map.get(socket.assigns.srql, :query)
-    tab = socket.assigns.active_tab
-    view = Map.get(socket.assigns, :netflow_view, "overview")
-    compare_mode = Map.get(socket.assigns, :netflow_compare_mode, "off")
-    stack_mode = Map.get(socket.assigns, :netflow_stack_mode, @default_netflow_stack_mode)
-    geo_side = Map.get(socket.assigns, :netflow_geo_side, "dst")
-    sankey_prefix = Map.get(socket.assigns, :netflow_sankey_prefix, 24)
-    talker_cidr = Map.get(socket.assigns, :netflow_talker_cidr)
-    netflows = socket.assigns.netflows
-    default_timeseries = %{bucket_seconds: 300, points: []}
-
-    # Every loader below is one or more warehouse round trips. Active panels in
-    # the first wave run concurrently (bounded by NetflowRuntime) while panels
-    # inactive for the current view are skipped entirely.
-    first_wave_jobs =
-      List.flatten([
-        netflow_panel_job(tab, view, :summary, empty_netflow_summary(), fn ->
-          maybe_load_netflow_summary(socket, srql_module, scope)
-        end),
-        netflow_panel_job(tab, view, :top_talkers, [], fn ->
-          load_netflow_top_talkers(srql_module, query, scope, talker_cidr)
-        end),
-        netflow_panel_job(tab, view, :threat_map, %{}, fn ->
-          load_netflow_threat_map(netflows, scope)
-        end),
-        netflow_panel_job(tab, view, :top_ports, [], fn ->
-          load_netflow_top_ports(srql_module, query, scope)
-        end),
-        netflow_panel_job(tab, view, :timeseries, default_timeseries, fn ->
-          load_netflow_timeseries(srql_module, query, scope)
-        end),
-        netflow_panel_job(tab, view, :frequent_talkers_packets, [], fn ->
-          load_netflow_frequent_talkers_packets(srql_module, query, scope)
-        end),
-        netflow_panel_job(tab, view, :frequent_talkers_bytes, [], fn ->
-          load_netflow_frequent_talkers_bytes(srql_module, query, scope)
-        end),
-        netflow_panel_job(tab, view, :geo_heatmap, [], fn ->
-          load_netflow_geo_heatmap(srql_module, query, scope, geo_side)
-        end),
-        netflow_panel_job(tab, view, :sankey, empty_netflow_sankey(), fn ->
-          load_netflow_sankey(srql_module, query, scope, sankey_prefix)
-        end)
-      ])
-
-    first_wave = NetflowRuntime.run_concurrently(first_wave_jobs)
-
-    summary = Map.get(first_wave, :summary, empty_netflow_summary())
-    top_talkers = Map.get(first_wave, :top_talkers, [])
-    threat_map = Map.get(first_wave, :threat_map, %{})
-    top_ports = Map.get(first_wave, :top_ports, [])
-    timeseries = Map.get(first_wave, :timeseries, default_timeseries)
-    frequent_talkers_packets = Map.get(first_wave, :frequent_talkers_packets, [])
-    frequent_talkers_bytes = Map.get(first_wave, :frequent_talkers_bytes, [])
-    geo_heatmap = Map.get(first_wave, :geo_heatmap, [])
-    sankey = Map.get(first_wave, :sankey, empty_netflow_sankey())
-
-    bucket_seconds = Map.get(timeseries, :bucket_seconds, 300)
-    points = Map.get(timeseries, :points, [])
-    empty_series = %{bucket_seconds: bucket_seconds, keys: [], points: [], colors: %{}}
-    default_compare = %{bucket_seconds: bucket_seconds, points: []}
-
-    # These need the total series' bucket and points, or the top talkers.
-    second_wave_jobs =
-      List.flatten([
-        netflow_panel_job(tab, view, :rdns_map, %{}, fn ->
-          load_netflow_rdns_map(netflows, top_talkers, scope)
-        end),
-        if compare_mode in ["previous", "yesterday"] do
-          netflow_panel_job(tab, view, :timeseries_compare, default_compare, fn ->
-            load_netflow_timeseries_compare(srql_module, query, scope, compare_mode, bucket_seconds)
-          end)
-        else
-          []
-        end,
-        netflow_panel_job(tab, view, :stacked_timeseries, empty_series, fn ->
-          load_netflow_timeseries_stacked(
-            srql_module,
-            query,
-            scope,
-            bucket_seconds,
-            points,
-            stack_mode
-          )
-        end),
-        netflow_panel_job(tab, view, :protocol_activity, empty_series, fn ->
-          load_netflow_protocol_activity(srql_module, query, scope, bucket_seconds, points)
-        end),
-        netflow_panel_job(tab, view, :app_activity, empty_series, fn ->
-          load_netflow_app_activity(srql_module, query, scope, bucket_seconds, points)
-        end)
-      ])
-
-    second_wave = NetflowRuntime.run_concurrently(second_wave_jobs)
-
-    rdns_map = Map.get(second_wave, :rdns_map, %{})
-    timeseries_compare = Map.get(second_wave, :timeseries_compare, default_compare)
-    timeseries_stacked = Map.get(second_wave, :stacked_timeseries, %{empty_series | bucket_seconds: 300})
-    protocol_activity = Map.get(second_wave, :protocol_activity, empty_series)
-    app_activity = Map.get(second_wave, :app_activity, empty_series)
-
-    sankey_edges_json =
-      try do
-        Jason.encode!(Map.get(sankey, :edges, []))
-      rescue
-        _ -> "[]"
-      end
-
-    socket
-    |> assign(:netflow_summary, summary)
-    |> assign(:netflow_rdns_map, rdns_map)
-    |> assign(:netflow_threat_map, threat_map)
-    |> assign(:netflow_top_talkers, top_talkers)
-    |> assign(:netflow_top_ports, top_ports)
-    |> assign(:netflow_timeseries, timeseries)
-    |> assign(:netflow_timeseries_compare, timeseries_compare)
-    |> assign(:netflow_timeseries_stacked, timeseries_stacked)
-    |> assign(:netflow_protocol_activity, protocol_activity)
-    |> assign(:netflow_app_activity, app_activity)
-    |> assign(:netflow_frequent_talkers_packets, frequent_talkers_packets)
-    |> assign(:netflow_frequent_talkers_bytes, frequent_talkers_bytes)
-    |> assign(:netflow_geo_heatmap, geo_heatmap)
-    |> assign(:netflow_sankey, sankey)
-    |> assign(:netflow_sankey_edges_json, sankey_edges_json)
-    |> assign(:event_summary, empty_event_summary())
-    |> assign(:alert_summary, empty_alert_summary())
-    |> assign(:trace_stats, empty_trace_stats())
-    |> assign(:trace_latency, empty_trace_latency())
-    |> assign(:metrics_stats, empty_metrics_stats())
-    |> maybe_auto_open_netflow(scope)
-  end
-
-  defp apply_tab_assigns(socket, _tab, srql_module) do
-    scope = Map.get(socket.assigns, :current_scope)
-    service_scope = service_stats_scope(socket)
-    {summary, logs_rollup_status} = maybe_load_log_summary(socket, srql_module, scope, service_scope)
-
-    socket
-    |> assign(:summary, summary)
-    |> assign(:logs_rollup_status, logs_rollup_status)
-    |> assign(:_summary_loaded, true)
-    |> assign(:_summary_service_scope, service_scope)
-    |> assign(:service_stats_scope, service_scope)
-    |> assign(:event_summary, empty_event_summary())
-    |> assign(:alert_summary, empty_alert_summary())
-    |> assign(:netflow_summary, empty_netflow_summary())
-    |> assign(:trace_stats, empty_trace_stats())
-    |> assign(:trace_latency, empty_trace_latency())
-    |> assign(:metrics_stats, empty_metrics_stats())
-  end
-
-  defp netflow_panel_job(tab, view, panel, default, fun) when is_function(fun, 0) do
+  def netflow_panel_job(tab, view, panel, default, fun) when is_function(fun, 0) do
     if NetflowRuntime.should_load_panel?(tab, view, panel) do
       [
         {panel,
@@ -8807,7 +4308,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
 
   # The OTLP points view is loaded only when active: a metric-name rollup for
   # the list plus (when a metric is selected) its recent raw points.
-  defp apply_otlp_points_assigns(socket, srql_module, scope) do
+  def apply_otlp_points_assigns(socket, srql_module, scope) do
     if Map.get(socket.assigns, :metrics_view, "samples") == "points" do
       query = socket.assigns |> Map.get(:srql, %{}) |> Map.get(:query, "")
       names = load_otlp_metric_names(srql_module, scope, query)
@@ -8830,7 +4331,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp maybe_auto_open_netflow(socket, scope) do
+  def maybe_auto_open_netflow(socket, scope) do
     if Map.get(socket.assigns, :netflow_auto_open, false) do
       case List.first(Map.get(socket.assigns, :netflows, [])) do
         %{} = flow ->
@@ -8848,7 +4349,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp dispatch_tab_load(socket, tab, params, uri) do
+  def dispatch_tab_load(socket, tab, params, uri) do
     # Return the shell before querying. Same-tab filters retain their current
     # results; initial loads and tab switches display a loading state.
     loading? = !socket.assigns[:_initial_load_done] or tab != socket.assigns[:_loaded_tab]
@@ -8909,7 +4410,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     socket
     |> cancel_async(:tab_cards)
     |> start_async(:tab_cards, fn ->
-      cards = apply_tab_assigns(worker_socket, tab, srql_mod)
+      cards = TabAssigns.apply(worker_socket, tab, srql_mod)
       %{tab: tab, match_params: match_params, tab_assigns: Map.take(cards.assigns, @tab_secondary_assign_keys)}
     end)
   end
@@ -8922,7 +4423,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   defp list_tab_assigns(worker_socket, tab, _srql_mod) when tab in @independent_card_tabs, do: {worker_socket, %{}}
 
   defp list_tab_assigns(worker_socket, tab, srql_mod) do
-    worker_socket = apply_tab_assigns(worker_socket, tab, srql_mod)
+    worker_socket = TabAssigns.apply(worker_socket, tab, srql_mod)
     {worker_socket, Map.take(worker_socket.assigns, @tab_secondary_assign_keys)}
   end
 
@@ -9178,19 +4679,19 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
 
   defp stream_active_tab(socket, _tab), do: socket
 
-  defp build_metrics_stats(srql_module, scope, service_scope) do
+  def build_metrics_stats(srql_module, scope, service_scope) do
     # rollup_stats:red over spans_red_1h already includes error_rate (0-100).
     Stats.metrics_summary(srql_module: srql_module, scope: scope, service_name: card_service_filter(service_scope))
   end
 
   # What the active pane's service filter means for its stat cards; see
   # `ServiceFilter.stats_scope/1`.
-  defp service_stats_scope(socket) do
+  def service_stats_scope(socket) do
     socket.assigns |> Map.get(:srql, %{}) |> Map.get(:query) |> ServiceFilter.stats_scope()
   end
 
-  defp parse_metrics_view("points"), do: "points"
-  defp parse_metrics_view(_), do: "samples"
+  def parse_metrics_view("points"), do: "points"
+  def parse_metrics_view(_), do: "samples"
 
   # Scope the OTLP points rollup to the pane's active window (time: token of
   # the current query) and service filter, mirroring how the stat cards
@@ -9283,56 +4784,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     ObservabilityPaths.path("metrics", params)
   end
 
-  defp otlp_metric_href(srql, _limit, name) do
-    ObservabilityPaths.path("metrics", %{
-      q: Map.get(srql, :query, ""),
-      mview: "points",
-      metric: name
-    })
-  end
-
-  defp otlp_type_badge_variant(type) do
-    case type do
-      "histogram" -> "info"
-      "gauge" -> "success"
-      "sum" -> "primary"
-      _ -> "ghost"
-    end
-  end
-
-  defp otlp_kind_label(:rate), do: "rate (cumulative counter)"
-  defp otlp_kind_label(:delta_sum), do: "delta sum"
-  defp otlp_kind_label(:gauge), do: "gauge"
-  defp otlp_kind_label(:histogram), do: "histogram"
-  defp otlp_kind_label(_), do: "—"
-
-  # Temporality is labeled from the stored field — no hardcoded assumption
-  # once real point data is available.
-  defp otlp_temporality_label(%{temporality: temporality}) when is_binary(temporality) and temporality != "",
-    do: temporality
-
-  defp otlp_temporality_label(_), do: "—"
-
-  defp format_otlp_rate(rate) when is_number(rate), do: "#{format_series_number(rate)}/s"
-  defp format_otlp_rate(_), do: "—"
-
-  defp otlp_unit_suffix(unit) when is_binary(unit) and unit not in ["", "1"], do: " #{unit}"
-  defp otlp_unit_suffix(_), do: ""
-
-  defp format_series_number(value) when is_integer(value), do: Integer.to_string(value)
-
-  defp format_series_number(value) when is_float(value) do
-    cond do
-      value == trunc(value) -> Integer.to_string(trunc(value))
-      abs(value) >= 100 -> :erlang.float_to_binary(value, decimals: 1)
-      abs(value) >= 1 -> :erlang.float_to_binary(value, decimals: 2)
-      true -> :erlang.float_to_binary(value, decimals: 4)
-    end
-  end
-
-  defp format_series_number(_), do: "—"
-
-  defp maybe_load_log_summary(socket, srql_module, scope, service_scope) do
+  def maybe_load_log_summary(socket, srql_module, scope, service_scope) do
     # If we already attempted to load the summary (even if still 0 while async
     # counts are pending), don't re-query on every handle_params/refresh call.
     # The summary shows the 24h breakdown for the pane's service filter only --
@@ -9357,7 +4809,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp maybe_load_netflow_summary(socket, srql_module, scope) do
+  def maybe_load_netflow_summary(socket, srql_module, scope) do
     summary = load_netflow_summary(srql_module, Map.get(socket.assigns.srql, :query), scope)
 
     case summary do
@@ -9379,25 +4831,25 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp empty_trace_stats do
+  def empty_trace_stats do
     %{total: 0, error_traces: 0, slow_traces: 0}
   end
 
-  defp empty_trace_latency do
+  def empty_trace_latency do
     %{avg_duration_ms: 0.0, p95_duration_ms: 0.0, service_count: 0, sample_size: 0}
   end
 
-  defp empty_metrics_stats do
+  def empty_metrics_stats do
     Stats.empty_metrics_summary()
   end
 
-  defp empty_event_summary, do: EventSummary.empty()
+  def empty_event_summary, do: EventSummary.empty()
 
-  defp empty_alert_summary do
+  def empty_alert_summary do
     %{total: 0, pending: 0, acknowledged: 0, resolved: 0, escalated: 0, suppressed: 0}
   end
 
-  defp empty_netflow_summary do
+  def empty_netflow_summary do
     %{
       total: 0,
       tcp: 0,
@@ -9411,7 +4863,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     }
   end
 
-  defp ensure_srql_entity(socket, entity, default_limit) when is_binary(entity) do
+  def ensure_srql_entity(socket, entity, default_limit) when is_binary(entity) do
     current = socket.assigns |> Map.get(:srql, %{}) |> Map.get(:entity)
 
     if current == entity do
@@ -9428,9 +4880,9 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   # Trace summaries match a service anywhere in the trace and reject `%`
   # patterns, so only an exact selection can scope the trace cards; any other
   # service filter leaves them unscoped and labelled as covering all services.
-  defp trace_cards_scope(names) when is_list(names), do: names
-  defp trace_cards_scope(nil), do: nil
-  defp trace_cards_scope(_pattern_or_unsupported), do: :all_services
+  def trace_cards_scope(names) when is_list(names), do: names
+  def trace_cards_scope(nil), do: nil
+  def trace_cards_scope(_pattern_or_unsupported), do: :all_services
 
   # Unfiltered, every trace card comes from the pre-computed CAGG
   # (rollup_stats:summary) for the list's window, and the services count from the
@@ -9445,7 +4897,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   #
   # The rollup, the scoped counts and the service count are independent
   # queries, so they run side by side rather than one after another.
-  defp load_trace_summary_cards(srql_module, scope, names, window) when is_list(names) and names != [] do
+  def load_trace_summary_cards(srql_module, scope, names, window) when is_list(names) and names != [] do
     service_count = Task.async(fn -> trace_service_count(srql_module, scope, nil) end)
 
     counts =
@@ -9462,7 +4914,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     {trace_stats, trace_latency(rollup, Task.await(service_count, :infinity), true)}
   end
 
-  defp load_trace_summary_cards(srql_module, scope, _service_scope, window) do
+  def load_trace_summary_cards(srql_module, scope, _service_scope, window) do
     service_count = Task.async(fn -> trace_service_count(srql_module, scope, nil) end)
     summary = Stats.traces_summary(srql_module: srql_module, scope: scope, time: window)
 
@@ -9524,7 +4976,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
       empty_netflow_summary()
   end
 
-  defp load_netflow_top_talkers(srql_module, current_query, scope, talker_cidr, limit \\ 10) do
+  def load_netflow_top_talkers(srql_module, current_query, scope, talker_cidr, limit \\ 10) do
     base_query =
       current_query
       |> netflow_base_query()
@@ -9578,7 +5030,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end)
   end
 
-  defp load_netflow_top_ports(srql_module, current_query, scope, limit \\ 10) do
+  def load_netflow_top_ports(srql_module, current_query, scope, limit \\ 10) do
     base_query =
       current_query
       |> netflow_base_query()
@@ -9613,7 +5065,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
 
   defp netflow_base_query(query), do: NFQuery.flows_base_query(to_string(query || ""), @default_netflow_window)
 
-  defp load_netflow_rdns_map(flows, top_talkers, scope) when is_list(flows) do
+  def load_netflow_rdns_map(flows, top_talkers, scope) when is_list(flows) do
     user = scope && scope.user
 
     ips =
@@ -9625,7 +5077,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     rdns_map_for_ips(ips, user)
   end
 
-  defp load_netflow_rdns_map(_flows, _top_talkers, _scope), do: %{}
+  def load_netflow_rdns_map(_flows, _top_talkers, _scope), do: %{}
 
   defp netflow_rdns_ips(_flows, nil), do: []
   defp netflow_rdns_ips([], _user), do: []
@@ -9676,7 +5128,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp load_netflow_threat_map(flows, scope) when is_list(flows) do
+  def load_netflow_threat_map(flows, scope) when is_list(flows) do
     ips =
       flows
       |> Enum.flat_map(fn flow -> [netflow_addr(flow, :src), netflow_addr(flow, :dst)] end)
@@ -9694,11 +5146,11 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp load_netflow_threat_map(_flows, _scope), do: %{}
+  def load_netflow_threat_map(_flows, _scope), do: %{}
 
   defp sanitize_srql_for_stats(query), do: NFQuery.flows_sanitize_for_stats(to_string(query))
 
-  defp load_netflow_timeseries(srql_module, current_query, scope) do
+  def load_netflow_timeseries(srql_module, current_query, scope) do
     base_query =
       current_query
       |> netflow_base_query()
@@ -9757,8 +5209,8 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
       %{bucket_seconds: 300, points: []}
   end
 
-  defp load_netflow_timeseries_stacked(srql_module, current_query, scope, bucket_seconds, total_points, mode)
-       when is_integer(bucket_seconds) and is_list(total_points) and is_binary(mode) do
+  def load_netflow_timeseries_stacked(srql_module, current_query, scope, bucket_seconds, total_points, mode)
+      when is_integer(bucket_seconds) and is_list(total_points) and is_binary(mode) do
     base_query =
       current_query
       |> netflow_base_query()
@@ -9791,11 +5243,11 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
       %{bucket_seconds: bucket_seconds, keys: [], points: []}
   end
 
-  defp load_netflow_timeseries_stacked(_srql_module, _current_query, _scope, bucket_seconds, _points, _mode),
+  def load_netflow_timeseries_stacked(_srql_module, _current_query, _scope, bucket_seconds, _points, _mode),
     do: %{bucket_seconds: bucket_seconds, keys: [], points: []}
 
-  defp load_netflow_protocol_activity(srql_module, current_query, scope, bucket_seconds, total_points)
-       when is_integer(bucket_seconds) and is_list(total_points) do
+  def load_netflow_protocol_activity(srql_module, current_query, scope, bucket_seconds, total_points)
+      when is_integer(bucket_seconds) and is_list(total_points) do
     keys = ["tcp", "udp", "other"]
 
     colors =
@@ -9822,11 +5274,11 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
       %{bucket_seconds: bucket_seconds, keys: [], points: [], colors: %{}}
   end
 
-  defp load_netflow_protocol_activity(_srql_module, _current_query, _scope, bucket_seconds, _points),
+  def load_netflow_protocol_activity(_srql_module, _current_query, _scope, bucket_seconds, _points),
     do: %{bucket_seconds: bucket_seconds, keys: [], points: [], colors: %{}}
 
-  defp load_netflow_app_activity(srql_module, current_query, scope, bucket_seconds, total_points)
-       when is_integer(bucket_seconds) and is_list(total_points) do
+  def load_netflow_app_activity(srql_module, current_query, scope, bucket_seconds, total_points)
+      when is_integer(bucket_seconds) and is_list(total_points) do
     base_query =
       current_query
       |> netflow_base_query()
@@ -9863,10 +5315,10 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
       %{bucket_seconds: bucket_seconds, keys: [], points: [], colors: %{}}
   end
 
-  defp load_netflow_app_activity(_srql_module, _current_query, _scope, bucket_seconds, _points),
+  def load_netflow_app_activity(_srql_module, _current_query, _scope, bucket_seconds, _points),
     do: %{bucket_seconds: bucket_seconds, keys: [], points: [], colors: %{}}
 
-  defp load_netflow_frequent_talkers_packets(srql_module, current_query, scope, limit \\ 10) do
+  def load_netflow_frequent_talkers_packets(srql_module, current_query, scope, limit \\ 10) do
     base_query =
       current_query
       |> netflow_base_query()
@@ -9889,7 +5341,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
       []
   end
 
-  defp load_netflow_frequent_talkers_bytes(srql_module, current_query, scope, limit \\ 10) do
+  def load_netflow_frequent_talkers_bytes(srql_module, current_query, scope, limit \\ 10) do
     base_query =
       current_query
       |> netflow_base_query()
@@ -10150,13 +5602,13 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     _ -> %{}
   end
 
-  defp load_netflow_timeseries_compare(_srql_module, _current_query, _scope, mode, bucket_seconds)
-       when mode not in ["previous", "yesterday"] do
+  def load_netflow_timeseries_compare(_srql_module, _current_query, _scope, mode, bucket_seconds)
+      when mode not in ["previous", "yesterday"] do
     %{bucket_seconds: bucket_seconds, points: []}
   end
 
-  defp load_netflow_timeseries_compare(srql_module, current_query, scope, mode, bucket_seconds)
-       when mode in ["previous", "yesterday"] do
+  def load_netflow_timeseries_compare(srql_module, current_query, scope, mode, bucket_seconds)
+      when mode in ["previous", "yesterday"] do
     base_query =
       current_query
       |> netflow_base_query()
@@ -10225,7 +5677,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
       %{bucket_seconds: bucket_seconds, points: []}
   end
 
-  defp load_netflow_geo_heatmap(srql_module, current_query, scope, geo_side) do
+  def load_netflow_geo_heatmap(srql_module, current_query, scope, geo_side) do
     base_query =
       current_query
       |> netflow_base_query()
@@ -10255,7 +5707,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
       []
   end
 
-  defp load_netflow_sankey(srql_module, current_query, scope, prefix) when prefix in [16, 24] do
+  def load_netflow_sankey(srql_module, current_query, scope, prefix) when prefix in [16, 24] do
     base_query =
       current_query
       |> netflow_base_query()
@@ -10269,9 +5721,9 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
       empty_netflow_sankey()
   end
 
-  defp load_netflow_sankey(_srql_module, _current_query, _scope, _prefix), do: empty_netflow_sankey()
+  def load_netflow_sankey(_srql_module, _current_query, _scope, _prefix), do: empty_netflow_sankey()
 
-  defp empty_netflow_sankey, do: %{edges: [], sources: [], mids: [], dests: []}
+  def empty_netflow_sankey, do: %{edges: [], sources: [], mids: [], dests: []}
 
   defp build_netflow_sankey(srql_module, base_query, scope, prefix) do
     edges =
@@ -10419,7 +5871,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   defp duration_unit_multiplier("d"), do: 86_400
   defp duration_unit_multiplier(_), do: 0
 
-  defp netflow_patch_opts(compact?, talker_cidr, compare_mode, geo_side, sankey_prefix, stack_mode, graph_mode, view) do
+  def netflow_patch_opts(compact?, talker_cidr, compare_mode, geo_side, sankey_prefix, stack_mode, graph_mode, view) do
     %{
       compact?: compact?,
       talker_cidr: talker_cidr,
@@ -10456,7 +5908,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
 
   defp bucket_seconds_to_srql(seconds) when is_integer(seconds), do: "#{seconds}s"
 
-  defp parse_srql_datetime(value) when is_binary(value) do
+  def parse_srql_datetime(value) when is_binary(value) do
     value = String.trim(value)
 
     case DateTime.from_iso8601(value) do
@@ -10473,59 +5925,30 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp parse_srql_datetime(%DateTime{} = dt), do: {:ok, dt}
+  def parse_srql_datetime(%DateTime{} = dt), do: {:ok, dt}
 
-  defp parse_srql_datetime(%NaiveDateTime{} = ndt), do: {:ok, DateTime.from_naive!(ndt, "Etc/UTC")}
+  def parse_srql_datetime(%NaiveDateTime{} = ndt), do: {:ok, DateTime.from_naive!(ndt, "Etc/UTC")}
 
-  defp parse_srql_datetime(_), do: :error
+  def parse_srql_datetime(_), do: :error
 
-  defp to_number(%Decimal{} = d), do: Decimal.to_float(d)
-  defp to_number(v) when is_integer(v), do: v * 1.0
-  defp to_number(v) when is_float(v), do: v
+  def to_number(%Decimal{} = d), do: Decimal.to_float(d)
+  def to_number(v) when is_integer(v), do: v * 1.0
+  def to_number(v) when is_float(v), do: v
 
-  defp to_number(v) when is_binary(v) do
+  def to_number(v) when is_binary(v) do
     case Float.parse(String.trim(v)) do
       {f, ""} -> f
       _ -> 0.0
     end
   end
 
-  defp to_number(_), do: 0.0
+  def to_number(_), do: 0.0
 
-  defp netflow_chart_bar_w(total, _width) when total <= 0, do: 1.0
-  defp netflow_chart_bar_w(total, width), do: max(width / total, 1.0)
+  def format_pct(value) when is_float(value), do: :erlang.float_to_binary(value, decimals: 1)
+  def format_pct(value) when is_integer(value), do: Integer.to_string(value)
+  def format_pct(_), do: "0.0"
 
-  defp netflow_chart_h(_bytes, 0, _height), do: 1.0
-
-  defp netflow_chart_h(bytes, max_bytes, height) when is_integer(bytes) and is_integer(max_bytes) do
-    scaled = bytes / max(max_bytes, 1) * height
-    max(scaled, 1.0)
-  end
-
-  defp netflow_timeseries_polyline(points, max_bytes, width, height, mode) do
-    chart_mode = if mode == "lines", do: :lines, else: :grid
-
-    points
-    |> Enum.zip(RangeSelection.x_positions(length(points), chart_mode, width))
-    |> Enum.map_join(" ", fn {p, x} ->
-      y = 150 - netflow_chart_h(Map.get(p, :bytes, 0), max_bytes, height)
-      "#{Float.round(x, 1)},#{Float.round(y, 1)}"
-    end)
-  end
-
-  defp format_bucket(seconds) when is_integer(seconds) and seconds < 60, do: "#{seconds}s"
-
-  defp format_bucket(seconds) when is_integer(seconds) and rem(seconds, 3600) == 0, do: "#{div(seconds, 3600)}h"
-
-  defp format_bucket(seconds) when is_integer(seconds) and rem(seconds, 60) == 0, do: "#{div(seconds, 60)}m"
-
-  defp format_bucket(seconds) when is_integer(seconds), do: "#{seconds}s"
-
-  defp format_pct(value) when is_float(value), do: :erlang.float_to_binary(value, decimals: 1)
-  defp format_pct(value) when is_integer(value), do: Integer.to_string(value)
-  defp format_pct(_), do: "0.0"
-
-  defp format_compact_int(n) when is_integer(n) and n >= 1_000_000 do
+  def format_compact_int(n) when is_integer(n) and n >= 1_000_000 do
     (n / 1_000_000)
     |> :erlang.float_to_binary(decimals: 1)
     |> String.trim_trailing("0")
@@ -10533,7 +5956,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     |> Kernel.<>("M")
   end
 
-  defp format_compact_int(n) when is_integer(n) and n >= 1_000 do
+  def format_compact_int(n) when is_integer(n) and n >= 1_000 do
     (n / 1_000)
     |> :erlang.float_to_binary(decimals: 1)
     |> String.trim_trailing("0")
@@ -10541,14 +5964,11 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     |> Kernel.<>("k")
   end
 
-  defp format_compact_int(n) when is_integer(n), do: Integer.to_string(n)
-  defp format_compact_int(_), do: "0"
-
-  defp error_count_class(count) when is_integer(count) and count > 0, do: "text-rose-400 font-bold"
-  defp error_count_class(_), do: "text-sr-muted"
+  def format_compact_int(n) when is_integer(n), do: Integer.to_string(n)
+  def format_compact_int(_), do: "0"
 
   # Heat scale for trace duration cells (absolute thresholds; easy to scan).
-  defp duration_ms_class(ms) when is_number(ms) do
+  def duration_ms_class(ms) when is_number(ms) do
     cond do
       ms < 50 -> "text-sr-muted"
       ms < 100 -> "text-emerald-400/90"
@@ -10560,9 +5980,9 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp duration_ms_class(_), do: "text-sr-muted"
+  def duration_ms_class(_), do: "text-sr-muted"
 
-  defp duration_ms_title(ms) when is_number(ms) do
+  def duration_ms_title(ms) when is_number(ms) do
     cond do
       ms < 50 -> "Fast (<50ms)"
       ms < 100 -> "Fast"
@@ -10574,56 +5994,9 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp duration_ms_title(_), do: nil
+  def duration_ms_title(_), do: nil
 
-  defp trace_service_name(trace) do
-    normalize_string(Map.get(trace, "root_service_name")) ||
-      normalize_string(Map.get(trace, "service_name")) ||
-      first_service(Map.get(trace, "service_set"))
-  end
-
-  # Orphan traces (no exported root span) can have a NULL root_service_name in
-  # the summary, but service_set still records the services seen on the trace.
-  # Fall back to the first known service so the list never renders a blank.
-  defp first_service(services) when is_list(services) do
-    Enum.find_value(services, fn svc -> normalize_string(svc) end)
-  end
-
-  defp first_service(_), do: nil
-
-  defp trace_operation_name(trace) do
-    normalize_string(Map.get(trace, "root_span_name")) ||
-      normalize_string(Map.get(trace, "span_name")) ||
-      normalize_string(Map.get(trace, "name"))
-  end
-
-  defp trace_duration_ms(trace) do
-    cond do
-      is_number(Map.get(trace, "duration_ms")) ->
-        Map.get(trace, "duration_ms")
-
-      is_number(Map.get(trace, "end_time_unix_nano")) and is_number(Map.get(trace, "start_time_unix_nano")) ->
-        (Map.get(trace, "end_time_unix_nano") - Map.get(trace, "start_time_unix_nano")) / 1_000_000
-
-      true ->
-        nil
-    end
-  end
-
-  defp trace_error_count(trace) do
-    cond do
-      Map.has_key?(trace, "error_count") ->
-        trace |> Map.get("error_count", 0) |> to_int()
-
-      to_int(Map.get(trace, "status_code")) == 2 ->
-        1
-
-      true ->
-        0
-    end
-  end
-
-  defp metric_operation(metric) do
+  def metric_operation(metric) do
     grpc = grpc_operation(metric)
     http = http_operation(metric)
 
@@ -10659,28 +6032,13 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  # A StarRocks summary row carries its fixed partition `day`; the link carries
-  # it so trace detail can bound its summary lookup and open this exact row.
-  defp trace_detail_path(trace) do
-    case Show.normalize_trace_id(Map.get(trace, "trace_id")) do
-      {:ok, trace_id} ->
-        case Show.normalize_trace_day(Map.get(trace, "day")) do
-          {:ok, day} -> "/observability/traces/#{trace_id}?day=#{Date.to_iso8601(day)}"
-          :error -> "/observability/traces/#{trace_id}"
-        end
-
-      :error ->
-        nil
-    end
-  end
-
   # Stat-card click-through targets (same patch pattern as the logs cards).
   # Card drill-downs keep an exact service selection (a pattern is not carried:
   # trace summaries match service names exactly).
   # A traces card's drill-down lists the window the card counted.
-  defp traces_card_href(service_scope, window, q), do: traces_card_href(service_scope, "#{q} time:#{window}")
+  def traces_card_href(service_scope, window, q), do: traces_card_href(service_scope, "#{q} time:#{window}")
 
-  defp traces_card_href(service_scope, q), do: ObservabilityPaths.path("traces", %{q: scope_card_query(q, service_scope)})
+  def traces_card_href(service_scope, q), do: ObservabilityPaths.path("traces", %{q: scope_card_query(q, service_scope)})
 
   defp metrics_card_href(service_scope, q),
     do: ObservabilityPaths.path("metrics", %{q: scope_card_query(q, service_scope)})
@@ -10690,11 +6048,11 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
 
   # The service filter the stats layer takes for a card: exact names or a
   # pattern; nothing for an unfiltered pane or one the cards cannot scope.
-  defp card_service_filter(names) when is_list(names), do: names
-  defp card_service_filter(pattern) when is_binary(pattern), do: pattern
-  defp card_service_filter(_service_scope), do: nil
+  def card_service_filter(names) when is_list(names), do: names
+  def card_service_filter(pattern) when is_binary(pattern), do: pattern
+  def card_service_filter(_service_scope), do: nil
 
-  defp correlate_metric_href(metric) do
+  def correlate_metric_href(metric) do
     trace_id = Map.get(metric, "trace_id")
 
     if is_binary(trace_id) and trace_id != "" do
@@ -10795,27 +6153,27 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  defp trace_rollup_warning?(%{healthy?: false}), do: true
-  defp trace_rollup_warning?(_), do: false
+  def trace_rollup_warning?(%{healthy?: false}), do: true
+  def trace_rollup_warning?(_), do: false
 
-  defp trace_rollup_warning_text(%{messages: messages}) when is_list(messages) do
+  def trace_rollup_warning_text(%{messages: messages}) when is_list(messages) do
     messages
     |> Enum.reject(&(&1 in [nil, ""]))
     |> Enum.join(" ")
   end
 
-  defp trace_rollup_warning_text(_), do: "Trace observability data may be stale."
+  def trace_rollup_warning_text(_), do: "Trace observability data may be stale."
 
-  defp logs_rollup_warning?(%{healthy?: false}), do: true
-  defp logs_rollup_warning?(_), do: false
+  def logs_rollup_warning?(%{healthy?: false}), do: true
+  def logs_rollup_warning?(_), do: false
 
-  defp logs_rollup_warning_text(%{messages: messages}) when is_list(messages) do
+  def logs_rollup_warning_text(%{messages: messages}) when is_list(messages) do
     messages
     |> Enum.reject(&(&1 in [nil, ""]))
     |> Enum.join(" ")
   end
 
-  defp logs_rollup_warning_text(_), do: "Log severity rollup data may be unavailable or stale."
+  def logs_rollup_warning_text(_), do: "Log severity rollup data may be unavailable or stale."
 
   defp unavailable_logs_rollup_status do
     Stats.empty_logs_rollup_status()

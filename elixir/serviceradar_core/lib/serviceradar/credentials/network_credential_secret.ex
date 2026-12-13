@@ -193,6 +193,8 @@ defmodule ServiceRadar.Credentials.NetworkCredentialSecret do
       {:id, "ansible_controllers_callback_credential_secret_id_fkey", @credential_in_use_message},
       {:id, "ansible_playbook_repositories_credential_secret_id_fkey",
        @credential_in_use_message},
+      {:id, "horizon_integrations_api_key_secret_id_fkey", @credential_in_use_message},
+      {:id, "horizon_integrations_watchlist_api_key_secret_id_fkey", @credential_in_use_message},
       {:id, "outbound_mail_settings_password_secret_id_fkey", @credential_in_use_message},
       {:id, "outbound_mail_settings_api_key_secret_id_fkey", @credential_in_use_message},
       {:id, "camera_archive_settings_writer_secret_fkey", @credential_in_use_message},

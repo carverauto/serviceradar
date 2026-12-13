@@ -73,7 +73,7 @@ func TestEnrichmentGoldenFingerprint(t *testing.T) {
 				ProfileId:          "linux-hosts",
 				InterfaceName:      "eth0",
 				ObservedAtUnixNano: 1_787_500_000_000_000_000,
-				Evidence: &netprobepb.FingerprintEvent_Tcp{Tcp: &netprobepb.TcpFingerprint{
+				Evidence: &netprobepb.FingerprintEvent_Tcp{Tcp: &netprobepb.TcpFingerprint{ //nolint:staticcheck // SA1019: covers legacy proto field during migration window
 					Signature:     "64240:64:1:60:M1460,S,T,N,W7",
 					OsFamily:      "linux",
 					OsName:        "Linux 5.x",
@@ -97,7 +97,7 @@ func TestEnrichmentGoldenFingerprint(t *testing.T) {
 				Ip:                 "10.20.30.42",
 				ProfileId:          "sweep_active",
 				ObservedAtUnixNano: 1_787_500_000_000_000_000,
-				Evidence: &netprobepb.FingerprintEvent_Tcp{Tcp: &netprobepb.TcpFingerprint{
+				Evidence: &netprobepb.FingerprintEvent_Tcp{Tcp: &netprobepb.TcpFingerprint{ //nolint:staticcheck // SA1019: covers legacy proto field during migration window
 					Signature: "s", OsFamily: "linux", Confidence: 0.5,
 				}},
 			},
@@ -107,7 +107,7 @@ func TestEnrichmentGoldenFingerprint(t *testing.T) {
 			name: "tcp_no_observed_at",
 			event: &netprobepb.FingerprintEvent{
 				Ip: "10.20.30.43",
-				Evidence: &netprobepb.FingerprintEvent_Tcp{Tcp: &netprobepb.TcpFingerprint{
+				Evidence: &netprobepb.FingerprintEvent_Tcp{Tcp: &netprobepb.TcpFingerprint{ //nolint:staticcheck // SA1019: covers legacy proto field during migration window
 					Signature: "s",
 				}},
 			},
@@ -117,7 +117,7 @@ func TestEnrichmentGoldenFingerprint(t *testing.T) {
 			event: &netprobepb.FingerprintEvent{
 				Ip:                 "10.20.30.44",
 				ObservedAtUnixNano: 1_787_500_000_000_000_000,
-				Evidence: &netprobepb.FingerprintEvent_Tls{Tls: &netprobepb.TlsFingerprint{
+				Evidence: &netprobepb.FingerprintEvent_Tls{Tls: &netprobepb.TlsFingerprint{ //nolint:staticcheck // SA1019: covers legacy proto field during migration window
 					Ja4: "t13d1516h2_synthetic", Ja4S: "t130200_synthetic", SniRedacted: "not-a-real-host",
 				}},
 			},
@@ -127,7 +127,7 @@ func TestEnrichmentGoldenFingerprint(t *testing.T) {
 			event: &netprobepb.FingerprintEvent{
 				Ip:                 "10.20.30.45",
 				ObservedAtUnixNano: 1_787_500_000_000_000_000,
-				Evidence: &netprobepb.FingerprintEvent_Http{Http: &netprobepb.HttpFingerprint{
+				Evidence: &netprobepb.FingerprintEvent_Http{Http: &netprobepb.HttpFingerprint{ //nolint:staticcheck // SA1019: covers legacy proto field during migration window
 					UserAgent: "synthetic-agent/1.0", Server: "synthetic-server/2.0", AcceptLanguage: "en",
 				}},
 			},

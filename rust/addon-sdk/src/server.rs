@@ -19,24 +19,29 @@
 //! agent's go-plugin client pings (`grpc.health.v1.Health/Check` for the service
 //! named `plugin`, i.e. `GRPCServiceName`).
 
+use std::pin::Pin;
 use std::sync::Arc;
 
 use tokio::net::UnixListener;
-use tokio_stream::StreamExt as _;
 use tokio_stream::wrappers::UnixListenerStream;
+use tokio_stream::{Stream, StreamExt as _};
 use tonic::transport::Server;
 use tonic::{Request, Response, Status, Streaming};
 
 use crate::handshake::{self, HandshakeError};
 use crate::pb::addon_service_server::{AddonService, AddonServiceServer};
 use crate::pb::{
-    ConfigureRequest, ConfigureResponse, HealthRequest, HealthResponse, InfoRequest, InfoResponse,
-    MetricFeedFrame, OtlpRelayAck, RunCommandRequest, RunCommandResponse, StreamTelemetryRequest,
+    AddonRecordFrame, ArtifactUploadChunk, ConfigureRequest, ConfigureResponse, HealthRequest,
+    HealthResponse, InfoRequest, InfoResponse, MediaDigestFrame, MetricFeedFrame, OtlpRelayAck,
+    RecordRelayAck, RecordReturnFrame, RunCommandRequest, RunCommandResponse,
+    StreamArtifactsRequest, StreamTelemetryRequest,
 };
+use crate::records::validate_record_frame;
 use crate::tls::{self, MtlsError};
 use crate::{
-    Addon, CommandRequest, MetricFeedAckStream, MetricFeedStream, OtlpRelayAckStream,
-    OtlpRelayStream, TelemetryStream,
+    Addon, CommandRequest, MediaDigestAckStream, MediaDigestStream, MetricFeedAckStream,
+    MetricFeedStream, OtlpRelayAckStream, OtlpRelayStream, RecordRelayAckStream, RecordRelayStream,
+    RecordReturnAckStream, RecordReturnStream, TelemetryStream,
 };
 
 /// The gRPC health-check service name the go-plugin client probes
@@ -351,5 +356,101 @@ impl AddonService for AddonGrpc {
         // UNIMPLEMENTED for add-ons without metric-feed:v1.
         let frames: MetricFeedStream = Box::pin(request.into_inner());
         Ok(Response::new(self.inner.stream_metric_feed(frames)?))
+    }
+
+    type StreamArtifactsStream = ArtifactChunkStream;
+
+    async fn stream_artifacts(
+        &self,
+        _request: Request<StreamArtifactsRequest>,
+    ) -> Result<Response<Self::StreamArtifactsStream>, Status> {
+        Err(Status::unimplemented(
+            "the Rust add-on SDK does not implement artifact-staging:v1",
+        ))
+    }
+
+    type StreamMediaDigestsStream = MediaDigestAckStream;
+
+    async fn stream_media_digests(
+        &self,
+        request: Request<Streaming<MediaDigestFrame>>,
+    ) -> Result<Response<Self::StreamMediaDigestsStream>, Status> {
+        let frames: MediaDigestStream = Box::pin(request.into_inner());
+        Ok(Response::new(self.inner.stream_media_digests(frames)?))
+    }
+
+    type RelayRecordsStream = RecordRelayStream;
+
+    async fn relay_records(
+        &self,
+        request: Request<Streaming<RecordRelayAck>>,
+    ) -> Result<Response<Self::RelayRecordsStream>, Status> {
+        let acks: RecordRelayAckStream = Box::pin(request.into_inner());
+        let frames = self.inner.relay_records(acks)?;
+        Ok(Response::new(Box::pin(validated_record_frames(frames))))
+    }
+
+    type StreamRecordReturnsStream = RecordReturnAckStream;
+
+    async fn stream_record_returns(
+        &self,
+        request: Request<Streaming<RecordReturnFrame>>,
+    ) -> Result<Response<Self::StreamRecordReturnsStream>, Status> {
+        let frames: RecordReturnStream = Box::pin(request.into_inner());
+        Ok(Response::new(self.inner.stream_record_returns(frames)?))
+    }
+}
+
+/// Outbound artifact chunk stream; the Rust SDK does not stage artifacts yet.
+type ArtifactChunkStream =
+    Pin<Box<dyn Stream<Item = Result<ArtifactUploadChunk, Status>> + Send + 'static>>;
+
+/// Checks every record frame against the `record-relay:v1` contract. tonic ends
+/// the response with the first `Err` it yields, so an invalid frame stops the
+/// stream with INVALID_ARGUMENT and never reaches the agent.
+fn validated_record_frames(
+    frames: RecordRelayStream,
+) -> impl Stream<Item = Result<AddonRecordFrame, Status>> + Send + 'static {
+    let mut last_seq = 0;
+    frames.map(move |item| {
+        let frame = item?;
+        validate_record_frame(&frame)?;
+        if frame.seq <= last_seq {
+            return Err(Status::invalid_argument(format!(
+                "record frame seq {} does not follow seq {last_seq}",
+                frame.seq
+            )));
+        }
+        last_seq = frame.seq;
+        Ok(frame)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn record_frames_stop_at_the_first_contract_violation() {
+        let frame = |seq: u64, len: usize| AddonRecordFrame {
+            seq,
+            payload: vec![0x5a; len],
+        };
+        for (accepted, refused) in [
+            (frame(1, 262_144), frame(2, 262_145)),
+            (frame(8, 1), frame(7, 1)),
+        ] {
+            let expected_seq = accepted.seq;
+            let frames: RecordRelayStream =
+                Box::pin(tokio_stream::iter([Ok(accepted), Ok(refused)]));
+
+            let items: Vec<_> = validated_record_frames(frames).collect().await;
+
+            assert_eq!(items[0].as_ref().map(|f| f.seq).ok(), Some(expected_seq));
+            assert_eq!(
+                items[1].as_ref().err().map(Status::code),
+                Some(tonic::Code::InvalidArgument)
+            );
+        }
     }
 }

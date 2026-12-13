@@ -8,7 +8,6 @@ defmodule ServiceRadar.Edge.PlatformServiceCertificates do
   alias ServiceRadar.Edge.OnboardingPackages
 
   require Ash.Query
-  require Logger
 
   @default_partition_id "platform"
   @default_sync_component_id "platform-sync"

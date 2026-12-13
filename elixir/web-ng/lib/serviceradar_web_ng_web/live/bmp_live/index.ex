@@ -615,8 +615,6 @@ defmodule ServiceRadarWebNGWeb.BmpLive.Index do
     end)
   end
 
-  defp compute_summary(_), do: empty_summary()
-
   defp bump_type(acc, "route_update"), do: Map.update!(acc, :route_update, &(&1 + 1))
   defp bump_type(acc, "route_withdraw"), do: Map.update!(acc, :route_withdraw, &(&1 + 1))
   defp bump_type(acc, "peer_up"), do: Map.update!(acc, :peer_up, &(&1 + 1))

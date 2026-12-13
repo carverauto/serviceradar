@@ -949,8 +949,6 @@ defmodule ServiceRadar.Inventory.Identity.Resolver do
     |> Enum.uniq()
   end
 
-  defp alt_macs_from_metadata(_), do: []
-
   def most_recent_device_id([], _actor), do: nil
 
   def most_recent_device_id(device_ids, actor) do

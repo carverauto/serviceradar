@@ -26,6 +26,9 @@ defmodule Palisade.OutboundFetch do
   alias Palisade.NetworkAddressPolicy
   alias Palisade.OutboundURLPolicy
   alias Req.Request
+  alias Req.Response
+
+  @default_max_body_bytes 1_048_576
 
   @type request_target :: %{uri: URI.t(), address: tuple(), host: String.t()}
 
@@ -43,10 +46,45 @@ defmodule Palisade.OutboundFetch do
           {:ok, Req.Response.t()} | {:error, Exception.t() | atom()}
   def request(method, url, opts \\ []) when is_atom(method) and is_binary(url) do
     with {:ok, request} <- build_request(method, url, opts) do
-      case Request.run_request(request) do
-        {_request, %Req.Response{} = response} -> {:ok, response}
-        {_request, exception} -> {:error, exception}
-      end
+      run_checked_request(request)
+    end
+  end
+
+  @doc false
+  @spec local_request(atom(), String.t(), keyword()) ::
+          {:ok, Req.Response.t()} | {:error, Exception.t() | atom()}
+  def local_request(method, url, opts \\ []) when is_atom(method) and is_binary(url) do
+    with {:ok, _uri} <- OutboundURLPolicy.validate_loopback_http_url(url),
+         {:ok, max_body_bytes} <- validate_max_body_bytes(opts) do
+      request_opts =
+        opts
+        |> Keyword.drop([:max_body_bytes, :allowed_ports, :resolved_address])
+        |> then(&Keyword.merge(local_req_opts(), &1))
+        |> Keyword.put(:redirect, false)
+        |> Keyword.put(:retry, false)
+        |> maybe_put_body_cap(max_body_bytes)
+
+      request =
+        [method: method, url: url]
+        |> Req.new()
+        |> Req.merge(request_opts)
+        |> maybe_attach_body_cap_step(max_body_bytes, opts)
+
+      run_checked_request(request)
+    end
+  end
+
+  defp run_checked_request(request) do
+    case Request.run_request(request) do
+      {_request, %Response{} = response} ->
+        if Response.get_private(response, :palisade_body_too_large, false) do
+          {:error, :response_too_large}
+        else
+          {:ok, response}
+        end
+
+      {_request, exception} ->
+        {:error, exception}
     end
   end
 
@@ -74,9 +112,20 @@ defmodule Palisade.OutboundFetch do
     [
       connect_options: [timeout: 5_000],
       receive_timeout: 10_000,
+      compressed: false,
       redirect: false,
       retry: &retry_stale_connection?/2,
       retry_log_level: false
+    ]
+  end
+
+  defp local_req_opts do
+    [
+      connect_options: [timeout: 5_000],
+      receive_timeout: 10_000,
+      compressed: false,
+      redirect: false,
+      retry: false
     ]
   end
 
@@ -89,12 +138,14 @@ defmodule Palisade.OutboundFetch do
   @spec build_request(atom(), String.t(), keyword()) ::
           {:ok, Request.t()} | {:error, atom()}
   def build_request(method, url, opts \\ []) when is_atom(method) and is_binary(url) do
-    with {:ok, target} <- resolve_target(url, opts) do
+    with {:ok, max_body_bytes} <- validate_max_body_bytes(opts),
+         {:ok, target} <- resolve_target(url, opts) do
       request =
         [method: method, url: request_url(target)]
         |> Req.new()
-        |> Req.merge(request_opts(target, opts))
+        |> Req.merge(request_opts(target, opts, max_body_bytes))
         |> Request.put_header("host", host_header(target.uri))
+        |> maybe_attach_body_cap_step(max_body_bytes, opts)
 
       {:ok, request}
     end
@@ -120,11 +171,12 @@ defmodule Palisade.OutboundFetch do
     %{uri | host: address_to_string(address)}
   end
 
-  defp request_opts(target, opts) do
+  defp request_opts(target, opts, max_body_bytes) do
     opts =
       opts
       |> Keyword.delete(:resolved_address)
       |> Keyword.delete(:allowed_ports)
+      |> Keyword.delete(:max_body_bytes)
       |> Keyword.update(:connect_options, connect_options(target), fn current ->
         Keyword.merge(current, connect_options(target))
       end)
@@ -139,6 +191,77 @@ defmodule Palisade.OutboundFetch do
     req_opts()
     |> Keyword.merge(opts)
     |> Keyword.put(:redirect, false)
+    |> maybe_put_body_cap(max_body_bytes)
+  end
+
+  defp validate_max_body_bytes(opts) do
+    case Keyword.get(opts, :max_body_bytes, @default_max_body_bytes) do
+      :infinity -> {:ok, :infinity}
+      bytes when is_integer(bytes) and bytes > 0 -> {:ok, bytes}
+      _invalid -> {:error, :invalid_max_body_bytes}
+    end
+  end
+
+  defp maybe_put_body_cap(opts, :infinity), do: opts
+
+  defp maybe_put_body_cap(opts, max_body_bytes) do
+    if Keyword.has_key?(opts, :into) do
+      opts
+    else
+      Keyword.put(opts, :into, bounded_body_collector(max_body_bytes))
+    end
+  end
+
+  defp maybe_attach_body_cap_step(request, :infinity, _opts), do: request
+
+  defp maybe_attach_body_cap_step(request, _max_body_bytes, opts) do
+    if Keyword.has_key?(opts, :into) do
+      request
+    else
+      Request.prepend_response_steps(request,
+        palisade_finalize_body_cap: &finalize_bounded_body/1
+      )
+    end
+  end
+
+  defp bounded_body_collector(max_body_bytes) do
+    fn {:data, chunk}, {req, resp} ->
+      size = Response.get_private(resp, :palisade_body_bytes, 0) + byte_size(chunk)
+
+      if size > max_body_bytes do
+        halted =
+          resp
+          |> Response.put_private(:palisade_body_too_large, true)
+          |> Response.put_private(:palisade_body_chunks, [])
+          |> Map.put(:body, "")
+
+        {:halt, {req, halted}}
+      else
+        chunks = [chunk | Response.get_private(resp, :palisade_body_chunks, [])]
+
+        updated =
+          resp
+          |> Response.put_private(:palisade_body_bytes, size)
+          |> Response.put_private(:palisade_body_chunks, chunks)
+
+        {:cont, {req, updated}}
+      end
+    end
+  end
+
+  defp finalize_bounded_body({request, %Response{} = response}) do
+    if Response.get_private(response, :palisade_body_too_large, false) do
+      Request.halt(request, response)
+    else
+      case Response.get_private(response, :palisade_body_chunks) do
+        chunks when is_list(chunks) ->
+          body = chunks |> Enum.reverse() |> IO.iodata_to_binary()
+          {request, %{response | body: body}}
+
+        nil ->
+          {request, response}
+      end
+    end
   end
 
   defp url_policy_opts(opts) do

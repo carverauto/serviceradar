@@ -3,7 +3,7 @@
 ## Context
 
 - **Block cataloging.** `ServiceRadar.Camera.RecordingBlocks.freeze_and_catalog/6` creates each
-  catalog row and broadcasts `:block_cataloged` on Phoenix PubSub only.
+  catalog row and broadcasts `:block_cataloged` on Phoenix PubSub for live timeline refresh.
 - **Audit history.** It comes from three places:
   - AshPaperTrail versions on 45 resources;
   - AshEvents `platform.api_events`, used today only by `StatefulAlertRule`;
@@ -60,9 +60,8 @@ catch none of those.
 
   The `recording.*` sources use base-table triggers, so they work even for writes that skip
   PaperTrail.
-- **Block events.** `camera_recording_catalog` gets a separate trigger that emits
-  `block.cataloged` on INSERT of a sealed row, and `block.archive_verified` when `archive_state`
-  changes to `verified`.
+- **Block events.** The catalog trigger captures transitions separately from audit sources.
+  See the [recording block event contract](../../../docs/nvr-runtime.md#recording-block-events).
 
 ### D2. Source selection from Helm, and scope events
 - **Helm values.**
@@ -124,7 +123,7 @@ catch none of those.
   dropped.
 
 ### D6. Envelope
-Every message is JSON with these fields:
+Audit messages are JSON with these fields:
 - `schema_version` (1);
 - `event_id` (outbox id);
 - `event_kind`, `source_id`;
@@ -134,7 +133,7 @@ Every message is JSON with these fields:
 - `camera_source_id` and `stream_profile_id` where they apply;
 - the kind-specific fields from D1 and D3.
 
-Block messages are at most 4 KiB. Audit messages are at most 32 KiB.
+Audit messages are at most 32 KiB.
 
 ### D7. Streams
 Both streams are core-owned, using file storage, limits retention, `max_age` of 7 days, a finite
@@ -145,6 +144,10 @@ metadata `serviceradar.owner = core-elx`.
   `audit.capture.v1.status`.
 
 ### D8. Permissions
+The [recording block event contract](../../../docs/nvr-runtime.md#recording-block-events)
+describes the recording-only grant. The following describes the combined
+permissions planned for audit and evidence export.
+
 - **core-elx** may publish `camera.recording.>` and `audit.>`.
 - **The new `CN=serviceradar-integrity-forwarder`** may:
   - create, read and ack consumers on the two streams, via
@@ -160,6 +163,40 @@ metadata `serviceradar.owner = core-elx`.
 - **Authorization and audit.** It checks `devices.cameras.recordings.hold` plus camera scope,
   writes the `evidence_exported` access-audit row, then calls `integrity.rpc.evidence.bundle.v1`.
 - **No bundle storage.** web-ng never builds or stores the bundle itself.
+
+### D10. Optional block receipt status in web-ng
+
+The capability request also accepts the versioned lookup `integrity.evidence.coverage.v1`.
+Only this lookup is needed for the recording UI. Grant web-ng publish on the exact
+capabilities subject and subscribe on `integrity.replies.coverage.v1.*`. Give the
+recording reader the inverse routes. The last token is 18 random bytes encoded as
+unpadded base64url. Reserve these routes from wildcard clients. The broader export
+access described in D8 and D9 remains a separate operation.
+
+Send a JSON object with `schema`, `profile` (`production` or `test`) and an ordered
+`blocks` array of 1 to 512 identities.
+Each identity contains only `camera_source_id`, `stream_profile_id`, `recording_block_id`,
+`descriptor_sha256`, `timeline_start_us` and `timeline_end_us`. Send exact stored
+bounds even when only part of the block is visible. The three IDs use 1 to 128
+ASCII letters, digits, underscores or hyphens. The descriptor digest is 64
+lowercase hexadecimal characters. A reply of at most 8192 bytes must echo the
+schema, the requested profile and the lowercase SHA-256 of the exact request
+bytes in `request_sha256`. It lists unique zero-based positions in `covered`.
+An empty list means no matching receipts. Any failed batch, incompatible
+provider or invalid position makes the entire check unavailable. The provider
+matches the receipt origin and enrollment to the requested profile.
+
+See the [chart's add-on provisioning guidance](../../../helm/serviceradar/README.md#add-on-provisioning)
+for capability discovery and dedicated network policies.
+
+Only query an authorized timeline and the latest available block of each other
+camera on the current switcher page. Apply the latest-available eligibility
+rules in the [receipt status requirement](specs/camera-recording-events/spec.md#requirement-receipt-status-for-authorized-recordings)
+before validating the selected block's identity and descriptor.
+Cap the window at 8192 catalog entries. Perform the
+lookup asynchronously and discard superseded responses. Group touching intervals
+after excluding gaps and overlaps with unconfirmed blocks. Keep hold state,
+archive availability and clock uncertainty visible independently.
 
 ## Risks / Trade-offs
 
@@ -184,5 +221,4 @@ metadata `serviceradar.owner = core-elx`.
 
 ## Open Questions
 
-- Should block events also back-publish catalog rows created before the migration? Proposed: no.
 - Should the 32 KiB cap be configurable per source?

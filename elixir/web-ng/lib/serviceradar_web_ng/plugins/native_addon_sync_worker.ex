@@ -84,18 +84,11 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonSyncWorker do
   @doc """
   True when an unattended sync can skip querying GitHub because `release_tag`
   has already been cleanly imported and every add-on the last sync imported or
-  reused still has a verified package for that release (approved when it is
-  configured for auto-approval).
+  reused still has a verified package for that release.
   """
-  @spec release_already_synced?(
-          map() | nil,
-          String.t() | nil,
-          String.t() | nil,
-          [String.t()],
-          [map()]
-        ) :: boolean()
-  def release_already_synced?(status, repo_url, release_tag, auto_approve_addon_ids, packages)
-      when is_map(status) and is_binary(release_tag) and is_list(auto_approve_addon_ids) and is_list(packages) do
+  @spec release_already_synced?(map() | nil, String.t() | nil, String.t() | nil, [map()]) :: boolean()
+  def release_already_synced?(status, repo_url, release_tag, packages)
+      when is_map(status) and is_binary(release_tag) and is_list(packages) do
     synced_addon_ids = status_addon_ids(status)
     valid_packages = Enum.filter(packages, &valid_synced_package?(&1, release_tag))
     present_addon_ids = MapSet.new(valid_packages, &package_field(&1, :addon_id))
@@ -107,14 +100,10 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonSyncWorker do
       status_field(status, :release_tag) == release_tag and
       status_count(status, :failed) == 0 and
       synced_addon_ids != [] and
-      Enum.all?(synced_addon_ids, &MapSet.member?(present_addon_ids, &1)) and
-      Enum.all?(valid_packages, fn pkg ->
-        package_field(pkg, :addon_id) not in auto_approve_addon_ids or
-          package_field(pkg, :status) == :approved
-      end)
+      Enum.all?(synced_addon_ids, &MapSet.member?(present_addon_ids, &1))
   end
 
-  def release_already_synced?(_status, _repo_url, _release_tag, _auto_approve_addon_ids, _packages), do: false
+  def release_already_synced?(_status, _repo_url, _release_tag, _packages), do: false
 
   @spec enqueue_now(keyword()) :: {:ok, Oban.Job.t()} | {:error, term()}
   def enqueue_now(opts \\ []) do
@@ -312,8 +301,8 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonSyncWorker do
          status_field(status, :release_tag) == release_tag do
       packages = imported_release_packages(release_tag)
 
-      release_already_synced?(status, repo_url, release_tag, auto_approve_addon_ids, packages) and
-        not Enum.any?(packages, &staged_package_auto_approvable?/1)
+      release_already_synced?(status, repo_url, release_tag, packages) and
+        not Enum.any?(packages, &NativeAddonSync.staged_package_auto_approvable?(&1, auto_approve_addon_ids))
     else
       false
     end
@@ -338,12 +327,6 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonSyncWorker do
   rescue
     _ -> []
   end
-
-  defp staged_package_auto_approvable?(%AddonPackage{status: :staged} = package) do
-    NativeAddonSync.tracking_profile_auto_approves?(package)
-  end
-
-  defp staged_package_auto_approvable?(_package), do: false
 
   defp valid_synced_package?(pkg, release_tag) when is_map(pkg) do
     addon_id = package_field(pkg, :addon_id)
@@ -506,8 +489,6 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonSyncWorker do
       "\\1REDACTED@"
     )
   end
-
-  defp redact_url_userinfo(value), do: value
 
   defp sensitive_log_key?(key) do
     normalized =

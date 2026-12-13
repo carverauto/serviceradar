@@ -59,7 +59,6 @@ defmodule ServiceRadar.Edge.RemoteAccessTargetPolicy do
        }}
     else
       {:error, _reason} = error -> error
-      _other -> {:error, :invalid_remote_access_target_policy}
     end
   end
 
@@ -81,7 +80,6 @@ defmodule ServiceRadar.Edge.RemoteAccessTargetPolicy do
        }}
     else
       {:error, _reason} = error -> error
-      _other -> {:error, :invalid_remote_access_target_policy}
     end
   end
 

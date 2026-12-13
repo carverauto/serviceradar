@@ -7,8 +7,6 @@ defmodule ServiceRadar.Plugins.AddonProfileOps do
   alias ServiceRadar.Plugins.AddonProfile
   alias ServiceRadar.Plugins.AddonProfileReconciler
 
-  require Ash.Query
-
   @spec preview_by_id(String.t(), keyword()) :: {:ok, map()} | {:error, term()}
   def preview_by_id(id, opts \\ []) do
     actor = Keyword.get(opts, :actor, SystemActor.system(:addon_profile_preview))

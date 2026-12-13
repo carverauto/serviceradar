@@ -208,8 +208,8 @@ func TestDesktopMediaGatewaySenderRoutesAcks(t *testing.T) {
 			!ack.Pause {
 			t.Fatalf("ack = %#v", ack)
 		}
-	case <-sender.RecvErr():
-		t.Fatal("sender returned receive error before ack")
+	case recvErr := <-sender.RecvErr():
+		t.Fatalf("sender returned receive error before ack: %v", recvErr)
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for desktop media ack")
 	}

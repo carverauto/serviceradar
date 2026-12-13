@@ -13,8 +13,6 @@ defmodule ServiceRadarWebNGWeb.Api.AuthorizationSettingsController do
 
   alias ServiceRadar.Identity.AuthorizationSettings
 
-  require Ash.Query
-
   action_fallback ServiceRadarWebNGWeb.Api.FallbackController
 
   @doc """

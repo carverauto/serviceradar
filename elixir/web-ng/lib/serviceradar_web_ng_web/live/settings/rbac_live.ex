@@ -25,7 +25,6 @@ defmodule ServiceRadarWebNGWeb.Settings.RbacLive do
   alias ServiceRadarWebNGWeb.Settings.RbacLive.PolicyData
   alias ServiceRadarWebNGWeb.Settings.Shell
 
-  require Ash.Query
   require Logger
 
   # ── Mount ─────────────────────────────────────────────────────

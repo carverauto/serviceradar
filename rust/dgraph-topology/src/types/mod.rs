@@ -22,11 +22,12 @@ mod writes;
 pub use canonical_edge::{CanonicalEdge, NeighbourhoodEdge, link_key};
 pub use canonical_graph::{CanonicalDevice, CanonicalGraph, TopologyView};
 pub use external::{
-    BlastRadiusResult, CustomerConeResult, DEFAULT_EGRESS_TARGETS_LIMIT, EgressDeviceRef,
+    BlastRadiusResult, DEFAULT_EGRESS_TARGETS_LIMIT, EgressClaim, EgressDeviceRef,
     EgressTopologyResult, ExternalEdgeKind, ExternalEdgeRef, ExternalEdgeWrite,
     ExternalEgressTargetsResult, ExternalNodeKind, ExternalNodeRef, ExternalNodeWrite,
-    ExternalSnapshotWrite, ExternalStatusPatch, ExternalUpsertStats, MAX_EGRESS_TARGETS_LIMIT,
-    MultiHopTraceResult, SharedFateSpof, clamp_max_hops, clamp_query_limit,
+    ExternalPruneItem, ExternalPrunePage, ExternalPrunePhase, ExternalSnapshotWrite,
+    ExternalStatusPatch, ExternalUpsertStats, MAX_EGRESS_TARGETS_LIMIT, MultiHopTraceResult,
+    clamp_max_hops, clamp_query_limit,
 };
 pub use writes::{
     ChangeWrite, DeviceWrite, EdgeKind, EdgeWrite, HopWrite, InterfaceWrite, MtrMetrics,

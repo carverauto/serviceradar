@@ -25,6 +25,7 @@ defmodule ServiceRadar.Credentials.CredentialUsage do
   alias ServiceRadar.Credentials.NetworkCredentialSecretBinding
   alias ServiceRadar.DeclarativeChecks.DeclarativeCheck
   alias ServiceRadar.DeclarativeChecks.DeclarativeCheckCredentialBinding
+  alias ServiceRadar.Integrations.HorizonSettings
   alias ServiceRadar.Integrations.IntegrationSource
   alias ServiceRadar.Integrations.OutboundMailSettings
   alias ServiceRadar.Inventory.DeviceSNMPCredential
@@ -176,6 +177,7 @@ defmodule ServiceRadar.Credentials.CredentialUsage do
       {:mapper_mikrotik_controllers, &load_mapper_mikrotik_controllers/1},
       {:mapper_jobs, &load_mapper_jobs/1},
       {:integration_sources, &load_integration_sources/1},
+      {:horizon_integrations, &load_horizon_integrations/1},
       {:outbound_mail_settings, &load_outbound_mail_settings/1},
       {:recording_archive_settings, &load_recording_archive_settings/1},
       {:plugin_repositories, &load_plugin_repositories/1},
@@ -298,6 +300,47 @@ defmodule ServiceRadar.Credentials.CredentialUsage do
       unload: [:credentials_encrypted]
     )
     |> map_direct(:integration_source, :credential_secret_id, :name)
+  end
+
+  defp load_horizon_integrations(ids) do
+    query =
+      Ash.Query.filter(
+        HorizonSettings,
+        api_key_secret_id in ^ids or watchlist_api_key_secret_id in ^ids
+      )
+
+    with {:ok, rows} <-
+           read_selected(
+             HorizonSettings,
+             query,
+             [:id, :api_key_secret_id, :watchlist_api_key_secret_id, :api_base_url],
+             unload: [:api_key, :watchlist_api_key]
+           ) do
+      {:ok,
+       Enum.flat_map(rows, fn row ->
+         label = "Horizon integration (#{row.api_base_url})"
+
+         Enum.reject(
+           [
+             direct_entry(
+               row.api_key_secret_id,
+               :horizon_integrations,
+               row.id,
+               label,
+               :api_key
+             ),
+             direct_entry(
+               row.watchlist_api_key_secret_id,
+               :horizon_integrations,
+               row.id,
+               label,
+               :watchlist_api_key
+             )
+           ],
+           &is_nil/1
+         )
+       end)}
+    end
   end
 
   defp load_outbound_mail_settings(ids) do

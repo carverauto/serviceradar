@@ -44,7 +44,6 @@ defmodule ServiceRadarWebNG.Dashboards.SystemReports do
   alias ServiceRadarWebNG.Dashboards.ReportIndex
   alias ServiceRadarWebNG.Plugins.FirstPartyReleaseClient
 
-  require Ash.Query
   require Logger
 
   @create_delay_ms 7_000

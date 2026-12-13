@@ -8,8 +8,6 @@ defmodule ServiceRadarWebNGWeb.NetflowLive.Dashboard.Enrichment do
   alias ServiceRadar.Observability.IpRdnsCache
   alias ServiceRadarWebNGWeb.NetFlow.EnrichmentExpiry
 
-  require Ash.Query
-
   # ---------------------------------------------------------------------------
   # IP enrichment (reads from pre-populated DB caches, no live lookups)
   # ---------------------------------------------------------------------------

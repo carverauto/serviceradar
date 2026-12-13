@@ -2,6 +2,34 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.HealthComponents do
   @moduledoc false
   use ServiceRadarWebNGWeb, :html
 
+  attr :alerts, :list, required: true
+
+  @doc "Active archive space warnings, shown above every tab."
+  def storage_warnings(assigns) do
+    assigns =
+      assign(
+        assigns,
+        :warnings,
+        Enum.filter(assigns.alerts, &String.starts_with?(&1.check_id, "storage.recordings."))
+      )
+
+    ~H"""
+    <ul
+      :if={@warnings != []}
+      id="recording-storage-warnings"
+      role="alert"
+      class="rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 space-y-2 text-sm text-sr-ink"
+    >
+      <li :for={warning <- @warnings} class="flex items-start gap-2">
+        <.ui_badge size="xs" variant={alert_severity_variant(warning.severity)}>
+          {to_string(warning.severity)}
+        </.ui_badge>
+        <span>{alert_text(warning)}</span>
+      </li>
+    </ul>
+    """
+  end
+
   # --- C.17 Per-Member NVRStorageSettings on Recorders tab -------------------
 
   attr :can_manage?, :boolean, required: true
@@ -1224,7 +1252,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.HealthComponents do
                 />
               </span>
             </div>
-            <p :if={alert.reason} class="text-sr-muted">{alert.reason}</p>
+            <p :if={alert_text(alert)} class="text-sr-muted">{alert_text(alert)}</p>
           </li>
         </ul>
       </div>
@@ -1404,6 +1432,8 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.HealthComponents do
     Enum.map_join(pairs, ", ", fn {reason, count} -> "#{reason}: #{count}" end)
   end
 
+  defp alert_text(alert), do: fetch_val(alert.metadata, :message) || alert.reason
+
   defp alert_severity_variant(sev) when sev in [:critical, "critical", :error, "error"], do: "error"
 
   defp alert_severity_variant(sev) when sev in [:warning, "warning"], do: "warning"
@@ -1510,8 +1540,6 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.HealthComponents do
       :erlang.float_to_binary(rounded, decimals: 1)
     end
   end
-
-  defp format_num(_), do: "0"
 
   defp extract_reservations_breakdown(health_summary) when is_map(health_summary) do
     raw = Map.get(health_summary, :reservations, %{})

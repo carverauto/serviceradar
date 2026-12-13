@@ -29,9 +29,6 @@ defmodule ServiceRadar.SysmonProfiles.SrqlTargetResolver do
   alias ServiceRadar.SRQLProfileResolver
   alias ServiceRadar.SysmonProfiles.SysmonProfile
 
-  require Ash.Query
-  require Logger
-
   @doc """
   Resolves the matching sysmon profile for a device using SRQL targeting.
 

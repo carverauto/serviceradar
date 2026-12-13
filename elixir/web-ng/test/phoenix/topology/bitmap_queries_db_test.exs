@@ -30,6 +30,8 @@ defmodule ServiceRadarWebNG.Topology.BitmapQueriesDBTest do
   alias ServiceRadarWebNG.Topology.TileKey
   alias ServiceRadarWebNG.Topology.TileWatchTasks
   alias ServiceRadarWebNG.Topology.WorldCache
+  alias ServiceRadarWebNG.Topology.WorldDetailGuards
+  alias ServiceRadarWebNG.Topology.WorldDetailTasks
   alias ServiceRadarWebNG.Topology.WorldHealth
   alias ServiceRadarWebNG.Topology.WorldOverlay
   alias ServiceRadarWebNG.Topology.WorldTile
@@ -313,6 +315,63 @@ defmodule ServiceRadarWebNG.Topology.BitmapQueriesDBTest do
     Application.put_env(:serviceradar_web_ng, :god_view_enabled, false)
     assert {:error, :bitmap_disabled} = BitmapIndex.snapshot()
     assert {:ok, %{ready: false, cardinality: 0}} = Native.bitmap_index_status(snapshot.device)
+  end
+
+  test "detail traffic requires the exact page and current authority even on a cache hit" do
+    first = create("sr:invented-oak", %{is_available: true})
+    second = create("sr:invented-ash", %{is_available: true})
+
+    user =
+      User
+      |> Ash.Changeset.for_create(:create, %{email: "forest-view@example.com", role: :viewer}, actor: @actor)
+      |> Ash.create!()
+
+    scope = Scope.for_user(user)
+    tasks = start_supervised!({Task.Supervisor, max_children: 4})
+
+    for name <- [WorldDetailGuards, WorldDetailTasks] do
+      start_supervised!(Supervisor.child_spec({Task.Supervisor, name: name, max_children: 4}, id: name))
+    end
+
+    start_supervised!({WorldCache, task_supervisor: tasks, pubsub: ServiceRadar.PubSub})
+
+    install_world([first, second], <<92::128>>, [
+      %{relation_id: "invented-branch", source_id: first.uid, target_id: second.uid, evidence_class: "direct-physical"}
+    ])
+
+    start_supervised!(
+      {WorldOverlay,
+       name: WorldOverlay, cache: WorldCache, health: nil, task_supervisor: tasks, pubsub: ServiceRadar.PubSub}
+    )
+
+    params = %{"kind" => "neighborhood", "id" => first.uid, "generation" => "1", "layout_version" => @version}
+    scene = TopologyTileController.scene(binary_conn(scope), params)
+    assert scene.status == 200
+    assert <<"ARROW1", _::binary>> = scene.resp_body
+    [revision] = Plug.Conn.get_resp_header(scene, "x-sr-topology-traffic-revision")
+    [level] = Plug.Conn.get_resp_header(scene, "x-sr-topology-level-id")
+    traffic = Map.put(params, "traffic_revision", revision)
+    before = System.system_time(:millisecond)
+    response = TopologyTileController.scene(binary_conn(scope), traffic)
+    assert response.status == 200
+    [served_at] = Plug.Conn.get_resp_header(response, "x-sr-topology-server-time")
+    assert String.to_integer(served_at) in before..System.system_time(:millisecond)
+
+    assert %{"level_id" => ^level, "generation" => 1, "revision" => ^revision, "rates" => [[nil, nil, nil, nil]]} =
+             Jason.decode!(response.resp_body)
+
+    [etag] = Plug.Conn.get_resp_header(response, "etag")
+    refute [etag] == Plug.Conn.get_resp_header(scene, "etag")
+    cached = scope |> binary_conn() |> Plug.Conn.put_req_header("if-none-match", etag)
+    not_modified = TopologyTileController.scene(cached, traffic)
+    assert not_modified.status == 304
+    [revalidated_at] = Plug.Conn.get_resp_header(not_modified, "x-sr-topology-server-time")
+    assert String.to_integer(revalidated_at) >= String.to_integer(served_at)
+    assert TopologyTileController.scene(cached, %{traffic | "id" => second.uid}).status == 409
+    assert TopologyTileController.scene(cached, %{traffic | "generation" => "2"}).status == 409
+    assert TopologyTileController.scene(cached, Map.put(traffic, "query", "{}")).status == 422
+    {1, _} = Repo.update_all(from(u in User, where: u.id == ^user.id), set: [status: :inactive])
+    assert TopologyTileController.scene(cached, traffic).status == 403
   end
 
   test "real channel projects admitted Arrow rows and binary HTTP preserves authority before cached delivery", %{
@@ -633,6 +692,10 @@ defmodule ServiceRadarWebNG.Topology.BitmapQueriesDBTest do
     send(socket.channel_pid, :tile_tick)
     refute_push "membership:frame", _skipped, 200
 
+    # Keep periodic ticks from rebuilding the published revision while the test
+    # saturates TileWatchTasks and then BitmapQueryAdmission.
+    suspend_idle(socket)
+
     {:ok, before} = BitmapIndex.snapshot()
 
     assert {:ok, _} =
@@ -650,8 +713,10 @@ defmodule ServiceRadarWebNG.Topology.BitmapQueriesDBTest do
     holders = occupy_watch_tasks()
 
     try do
+      :ok = :sys.resume(socket.channel_pid)
       send(socket.channel_pid, :tile_tick)
       refute_push "membership:frame", _reset, 200
+      :ok = :sys.suspend(socket.channel_pid)
     after
       Enum.each(holders, &Process.exit(&1, :kill))
     end
@@ -660,18 +725,50 @@ defmodule ServiceRadarWebNG.Topology.BitmapQueriesDBTest do
 
     # Waiting out the whole build deadline in admission is equally transient.
     # The retained binding is rechecked within its own budget, not the spent one.
+    test_pid = self()
+    gate = make_ref()
+
     slots =
       for _ <- 1..8 do
         Task.async(fn ->
-          BitmapQueryAdmission.run(fn -> Process.sleep(3_000) end, System.monotonic_time(:millisecond) + 5_000)
+          BitmapQueryAdmission.run(
+            fn ->
+              send(test_pid, {:admission_slot_entered, gate, self()})
+
+              receive do
+                {:release_admission_slot, ^gate} -> :ok
+              after
+                15_000 -> :ok
+              end
+            end,
+            System.monotonic_time(:millisecond) + 15_000
+          )
         end)
       end
 
-    await(fn -> Task.Supervisor.children(BitmapQueryTasks) end, &(length(&1) == 8))
-    send(socket.channel_pid, :tile_tick)
-    refute_push "membership:frame", _expired_reset, 2_000
+    worker_pids =
+      for _ <- 1..8 do
+        assert_receive {:admission_slot_entered, ^gate, pid}, 5_000
+        pid
+      end
+
+    try do
+      :ok = :sys.resume(socket.channel_pid)
+      send(socket.channel_pid, :tile_tick)
+      refute_push "membership:frame", _expired_reset, 2_000
+      assert stream_identity(socket).index_revision == built.progress.index_revision
+    after
+      try do
+        :sys.resume(socket.channel_pid)
+      catch
+        :exit, _ -> :ok
+      end
+
+      Enum.each(worker_pids, &send(&1, {:release_admission_slot, gate}))
+    end
+
     Enum.each(slots, &assert({:ok, :ok} = Task.await(&1, 5_000)))
-    assert stream_identity(socket).index_revision == built.progress.index_revision
+    await(fn -> Task.Supervisor.children(BitmapQueryTasks) end, &(&1 == []))
     send(socket.channel_pid, :tile_tick)
     assert_push "membership:frame", {:binary, refreshed}, 5_000
     assert stream_identity(socket).index_revision == published.progress.index_revision

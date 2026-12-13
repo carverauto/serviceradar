@@ -178,7 +178,6 @@ defmodule ServiceRadar.Observability.CapacityForecasting.Source do
     case Map.get(values, key, Map.get(values, to_string(key), default)) do
       value when is_binary(value) -> value
       value when is_atom(value) -> Atom.to_string(value)
-      nil -> nil
       value -> to_string(value)
     end
   end

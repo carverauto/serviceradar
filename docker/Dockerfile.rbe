@@ -2,7 +2,7 @@
 
 # Custom RBE executor image based on Ubuntu 24.04 (glibc 2.39) with development tooling.
 # This image provides a hermetic build environment for BuildBuddy RBE.
-FROM --platform=linux/amd64 ubuntu:24.04
+FROM --platform=linux/amd64 ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
 
 # Set non-interactive frontend for apt to prevent prompts
 ENV DEBIAN_FRONTEND=noninteractive

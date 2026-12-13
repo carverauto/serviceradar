@@ -23,9 +23,6 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.GraphStore do
   @callback prune_stale_external(String.t(), keyword()) ::
               {:ok, non_neg_integer()} | {:error, term()}
   @callback blast_radius(map() | String.t(), keyword()) :: {:ok, map()} | {:error, term()}
-  @callback shared_fate_spofs(keyword()) :: {:ok, [map()]} | {:error, term()}
-  @callback customer_cone_impact(pos_integer() | String.t(), keyword()) ::
-              {:ok, map()} | {:error, term()}
   @callback multi_hop_trace(map(), keyword()) :: {:ok, map()} | {:error, term()}
   @callback egress_topology(keyword()) :: {:ok, map()} | {:error, term()}
 

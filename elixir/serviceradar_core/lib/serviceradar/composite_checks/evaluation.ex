@@ -471,8 +471,6 @@ defmodule ServiceRadar.CompositeChecks.Evaluation do
     end
   end
 
-  defp load_live_devices([]), do: %{}
-
   defp load_live_devices(uids) do
     Device
     |> where([d], d.uid in ^uids and is_nil(d.deleted_at))
@@ -577,8 +575,6 @@ defmodule ServiceRadar.CompositeChecks.Evaluation do
 
     Enum.reverse(transitions)
   end
-
-  defp load_existing(_check, []), do: %{}
 
   defp load_existing(check, rows) do
     uids = Enum.map(rows, & &1.device_uid)

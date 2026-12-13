@@ -391,6 +391,54 @@ fn promotes_vulnerability_assessment_text_wildcards_to_like() {
 }
 
 #[test]
+fn promotes_horizon_bgp_text_wildcards_to_like() {
+    for field in [
+        "caida_leak_inference",
+        "client_label",
+        "event_id",
+        "kind",
+        "level",
+        "pathsense_band",
+        "pathsense_model_date",
+        "prefix",
+        "rpki_status",
+        "watchlist_id",
+    ] {
+        let query = format!("in:horizon_bgp {field}:%needle%");
+        let ast = parse(&query).unwrap();
+        assert!(
+            matches!(ast.filters[0].op, FilterOp::Like),
+            "{field} must promote % wildcard to Like: {query}"
+        );
+
+        let negated_query = format!("in:horizon_bgp !{field}:%needle%");
+        let negated_ast = parse(&negated_query).unwrap();
+        assert!(
+            matches!(negated_ast.filters[0].op, FilterOp::NotLike),
+            "{field} must promote negated % wildcard to NotLike: {negated_query}"
+        );
+    }
+
+    let exact = parse("in:horizon_bgp pathsense_band:unusual").unwrap();
+    assert!(matches!(exact.filters[0].op, FilterOp::Eq));
+
+    for query in [
+        "in:logs level:%warn%",
+        "in:events kind:%bgp%",
+        "in:horizon_zombies prefix:%198.51%",
+        "in:events event_id:%evt%",
+        "in:events rpki_status:%invalid%",
+        "in:events watchlist_id:%wl%",
+    ] {
+        let ast = parse(query).unwrap();
+        assert!(
+            matches!(ast.filters[0].op, FilterOp::Eq),
+            "non-BGP query '{query}' must not promote % wildcard to Like"
+        );
+    }
+}
+
+#[test]
 fn rejects_cpes_as_an_advisory_entity_alias() {
     let err = parse("in:cpes limit:1").unwrap_err();
     assert!(
@@ -1167,4 +1215,21 @@ fn an_escaped_quote_does_not_end_the_token() {
         r#"a" severity_text:b"#
     );
     assert_eq!(ast.limit, Some(5));
+}
+
+#[test]
+fn rejects_negated_range_comparisons() {
+    for query in [
+        "in:horizon_bgp !pathsense_score:>0.5",
+        "in:horizon_bgp !pathsense_score:>=0.5",
+        "in:horizon_bgp !pathsense_score:<0.5",
+        "in:horizon_bgp !pathsense_score:<=0.5",
+        "in:logs !severity_number:>10",
+    ] {
+        let err = parse(query).unwrap_err();
+        assert!(
+            matches!(err, ServiceError::InvalidRequest(_)),
+            "expected InvalidRequest for '{query}', got {err:?}"
+        );
+    }
 }

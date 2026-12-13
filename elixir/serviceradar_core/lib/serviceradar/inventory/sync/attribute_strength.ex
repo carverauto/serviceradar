@@ -227,7 +227,6 @@ defmodule ServiceRadar.Inventory.Sync.AttributeStrength do
   end
 
   defp ip_literal?(value) when is_binary(value), do: Address.classify(value) != :invalid
-  defp ip_literal?(_value), do: false
 
   defp address_fallback(ip, source) when is_binary(ip) do
     if Address.classify(ip) in [:global, :private, :unique_local] do

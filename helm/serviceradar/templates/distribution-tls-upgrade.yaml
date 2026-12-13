@@ -1,0 +1,301 @@
+{{- if .Release.IsUpgrade }}
+{{- $hook := dict "helm.sh/hook" "pre-upgrade" "helm.sh/hook-weight" "100" "helm.sh/hook-delete-policy" "before-hook-creation,hook-succeeded" }}
+{{- $coreVals := default (dict) .Values.core }}
+{{- $coreTerminationGrace := int (default 90 $coreVals.terminationGracePeriodSeconds) }}
+{{- $configuredGrace := max $coreTerminationGrace 30 }}
+{{- $activeDeadlineSeconds := add $configuredGrace 120 }}
+{{- $maxWaitSeconds := sub $activeDeadlineSeconds 60 }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: serviceradar-distribution-tls-upgrade
+  annotations:
+    {{- toYaml $hook | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: serviceradar-distribution-tls-upgrade
+  annotations:
+    {{- toYaml $hook | nindent 4 }}
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    resourceNames: ["serviceradar-core", "serviceradar-web-ng", "serviceradar-agent-gateway"]
+    verbs: ["get"]
+  - apiGroups: ["apps"]
+    resources: ["deployments/scale"]
+    resourceNames: ["serviceradar-core", "serviceradar-web-ng", "serviceradar-agent-gateway"]
+    verbs: ["get", "update"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: serviceradar-distribution-tls-upgrade
+  annotations:
+    {{- toYaml $hook | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: serviceradar-distribution-tls-upgrade
+subjects:
+  - kind: ServiceAccount
+    name: serviceradar-distribution-tls-upgrade
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: serviceradar-distribution-tls-upgrade
+  annotations:
+    {{- toYaml $hook | nindent 4 }}
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: {{ $activeDeadlineSeconds }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: distribution-tls-upgrade
+        app.kubernetes.io/part-of: serviceradar
+    spec:
+      {{- include "serviceradar.podDnsConfig" . | nindent 6 }}
+      {{- include "serviceradar.podSecurityContext" . | nindent 6 }}
+      {{- include "serviceradar.imagePullSecrets" . | nindent 6 }}
+      restartPolicy: Never
+      serviceAccountName: serviceradar-distribution-tls-upgrade
+      automountServiceAccountToken: true
+      containers:
+        - name: quiesce
+          image: {{ include "serviceradar.thirdPartyImage" (dict "Values" .Values "name" "kubectl") }}
+          {{- include "serviceradar.containerSecurityContext" . | nindent 10 }}
+          env:
+            - name: RELEASE_NAMESPACE
+              value: {{ .Release.Namespace | quote }}
+            - name: HELM_RELEASE
+              value: {{ .Release.Name | quote }}
+            - name: MAX_WAIT_SECONDS
+              value: {{ $maxWaitSeconds | quote }}
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              kube() {
+                kubectl --kubeconfig=/dev/stdin --namespace "$RELEASE_NAMESPACE" --request-timeout=5s "$@" <<'CONFIG'
+              apiVersion: v1
+              kind: Config
+              current-context: upgrade-hook
+              clusters:
+                - name: kubernetes
+                  cluster:
+                    server: https://kubernetes.default.svc
+                    certificate-authority: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+              contexts:
+                - name: upgrade-hook
+                  context:
+                    cluster: kubernetes
+                    user: service-account
+              users:
+                - name: service-account
+                  user:
+                    tokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
+              CONFIG
+              }
+
+              max_grace=30
+              record_grace() {
+                case "$1" in
+                  ''|*[!0-9]*) ;;
+                  *)
+                    if [ "$1" -gt "$max_grace" ]; then
+                      max_grace=$1
+                    fi
+                    ;;
+                esac
+              }
+
+              env_fields() {
+                prefix=$1
+                container=$2
+                flag=$3
+                e="$prefix.containers[?(@.name==\"$container\")].env"
+                flag_e="$e[?(@.name==\"$flag\")]"
+                opt_e="$e[?(@.name==\"SSL_DIST_OPTFILE\")]"
+                url_e="$e[?(@.name==\"SERVICERADAR_CERT_POLICY_URL\")]"
+                key_e="$e[?(@.name==\"SERVICERADAR_CERT_POLICY_KEY_FILE\")]"
+                printf '%s' "{$flag_e.value}{'|'}{$flag_e.valueFrom}{'|'}{$opt_e.value}{'|'}{$opt_e.valueFrom}{'|'}{$url_e.value}{'|'}{$url_e.valueFrom}{'|'}{$key_e.value}{'|'}{$key_e.valueFrom}"
+              }
+
+              is_encrypted_transport() {
+                enabled=$1
+                enabled_from=$2
+                optfile=$3
+                optfile_from=$4
+                managed_url=$5
+                managed_url_from=$6
+                managed_key=$7
+                managed_key_from=$8
+                if [ "$enabled" = "true" ] && [ -z "$enabled_from" ] && [ "$optfile" = "/etc/serviceradar/distribution/ssl_dist.conf" ] && [ -z "$optfile_from" ]; then
+                  return 0
+                fi
+                if [ -n "$managed_url" ] && [ -z "$managed_url_from" ]; then
+                  return 0
+                fi
+                if [ -n "$managed_key" ] && [ -z "$managed_key_from" ]; then
+                  return 0
+                fi
+                return 1
+              }
+
+              is_retained_terminal_pod() {
+                phase=$1
+                deleted=$2
+                [ -z "$deleted" ] && { [ "$phase" = "Failed" ] || [ "$phase" = "Succeeded" ]; }
+              }
+
+              members=
+              legacy=false
+              owner_path='{.metadata.annotations.meta\.helm\.sh/release-name}{"|"}{.metadata.annotations.meta\.helm\.sh/release-namespace}'
+              for deployment in serviceradar-core serviceradar-web-ng serviceradar-agent-gateway; do
+                case "$deployment" in
+                  serviceradar-core) container=core-elx; flag=ENABLE_TLS_DIST ;;
+                  serviceradar-web-ng) container=web-ng; flag=CLUSTER_TLS_ENABLED ;;
+                  serviceradar-agent-gateway) container=agent-gateway; flag=ENABLE_TLS_DIST ;;
+                esac
+
+                dep_env=$(env_fields '.spec.template.spec' "$container" "$flag")
+                dep_info=$(kube get deployment "$deployment" --ignore-not-found -o "jsonpath={.spec.replicas}{'|'}$owner_path{'|'}{.metadata.generation}{'|'}{.status.observedGeneration}{'|'}{.status.replicas}{'|'}{.spec.template.spec.terminationGracePeriodSeconds}{'|'}$dep_env{'|end'}")
+                [ -n "$dep_info" ] || continue
+
+                IFS='|' read -r replicas rel_name rel_ns gen obs_gen status_replicas dep_grace d_en d_en_from d_opt d_opt_from d_url d_url_from d_key d_key_from _ <<EOF
+              $dep_info
+              EOF
+                [ -n "$replicas" ] || replicas=1
+                if [ "$rel_name|$rel_ns" != "$HELM_RELEASE|$RELEASE_NAMESPACE" ]; then
+                  echo "Refusing to scale a deployment outside this Helm release: $deployment" >&2
+                  exit 1
+                fi
+                members="$members $deployment=$replicas"
+
+                if [ "$replicas" -gt 0 ] || [ -z "$gen" ] || [ "$obs_gen" != "$gen" ] || [ "${status_replicas:-0}" -gt 0 ]; then
+                  record_grace "$dep_grace"
+                  if ! is_encrypted_transport "$d_en" "$d_en_from" "$d_opt" "$d_opt_from" "$d_url" "$d_url_from" "$d_key" "$d_key_from"; then
+                    legacy=true
+                  fi
+                fi
+
+                pod_env=$(env_fields '.spec' "$container" "$flag")
+                pod_transport="{range .items[*]}{.metadata.name}{'|'}{.status.phase}{'|'}{.metadata.deletionTimestamp}{'|'}{.spec.terminationGracePeriodSeconds}{'|'}$pod_env{'|end'}{'\n'}{end}"
+                pod_transports=$(kube get pods -l "app=$deployment" -o "jsonpath=$pod_transport")
+                while IFS='|' read -r pod pod_phase pod_deleted pod_grace p_en p_en_from p_opt p_opt_from p_url p_url_from p_key p_key_from _; do
+                  [ -n "$pod" ] || continue
+                  if is_retained_terminal_pod "$pod_phase" "$pod_deleted"; then
+                    continue
+                  fi
+                  record_grace "$pod_grace"
+                  if ! is_encrypted_transport "$p_en" "$p_en_from" "$p_opt" "$p_opt_from" "$p_url" "$p_url_from" "$p_key" "$p_key_from"; then
+                    legacy=true
+                  fi
+                done <<EOF
+              $pod_transports
+              EOF
+              done
+
+              if [ "$legacy" = "false" ]; then
+                echo "No plaintext Erlang distribution peers require a coordinated restart"
+                exit 0
+              fi
+
+              wait_seconds=$((max_grace + 30))
+              if [ "$wait_seconds" -gt "$MAX_WAIT_SECONDS" ]; then
+                echo "Terminating workloads require a ${wait_seconds}s stop wait (${max_grace}s grace), exceeding this hook Job's ${MAX_WAIT_SECONDS}s wait budget; set core.terminationGracePeriodSeconds to at least ${max_grace} and pass a Helm --timeout above the rendered Job activeDeadlineSeconds plus scheduling margin" >&2
+                exit 1
+              fi
+
+              scaled=
+              restore_on_error() {
+                result=$?
+                set +e
+                trap - EXIT
+                if [ "$result" -ne 0 ]; then
+                  for member in $scaled; do
+                    dep=${member%=*}
+                    prior=${member#*=}
+                    if observed=$(kube get deployment "$dep" -o 'jsonpath={.spec.replicas}'); then
+                      [ -n "$observed" ] || observed=1
+                      if [ "$observed" -gt 0 ]; then
+                        continue
+                      fi
+                    fi
+                    if ! kube scale "deployment/$dep" --current-replicas=0 --replicas="$prior"; then
+                      echo "Could not restore the replica count for $dep" >&2
+                    fi
+                  done
+                fi
+                exit "$result"
+              }
+              trap restore_on_error EXIT
+              trap 'exit 1' HUP INT TERM
+
+              for member in $members; do
+                deployment=${member%=*}
+                replicas=${member#*=}
+                if [ "$replicas" -gt 0 ]; then
+                  prev_scaled=$scaled
+                  scaled="$scaled $member"
+                  if ! scale_err=$(kube scale "deployment/$deployment" --current-replicas="$replicas" --replicas=0 2>&1); then
+                    printf '%s\n' "$scale_err" >&2
+                    case "$scale_err" in
+                      *"Expected replicas to be "*)
+                        scaled=$prev_scaled
+                        ;;
+                    esac
+                    exit 1
+                  fi
+                fi
+              done
+
+              deadline=$(($(date +%s) + wait_seconds))
+              while :; do
+                settled=true
+                for member in $members; do
+                  deployment=${member%=*}
+                  state=$(kube get deployment "$deployment" -o 'jsonpath={.spec.replicas}{"|"}{.metadata.generation}{"|"}{.status.observedGeneration}{"|"}{.status.replicas}{"|end"}')
+                  IFS='|' read -r cur_replicas gen obs_gen status_replicas _ <<EOF
+              $state
+              EOF
+                  [ -n "$cur_replicas" ] || cur_replicas=1
+                  if [ "$cur_replicas" -ne 0 ]; then
+                    echo "Deployment $deployment was scaled to $cur_replicas replicas during cutover" >&2
+                    exit 1
+                  fi
+                  if [ -z "$gen" ] || [ "$obs_gen" != "$gen" ] || [ "${status_replicas:-0}" -ne 0 ]; then
+                    settled=false
+                    break
+                  fi
+                done
+                if [ "$settled" = "true" ]; then
+                  pod_states=$(kube get pods -l 'app in (serviceradar-core,serviceradar-web-ng,serviceradar-agent-gateway)' -o "jsonpath={range .items[*]}{.metadata.name}{'|'}{.status.phase}{'|'}{.metadata.deletionTimestamp}{'|end'}{'\n'}{end}")
+                  remaining=false
+                  while IFS='|' read -r pod pod_phase pod_deleted _; do
+                    [ -n "$pod" ] || continue
+                    if is_retained_terminal_pod "$pod_phase" "$pod_deleted"; then
+                      continue
+                    fi
+                    remaining=true
+                    break
+                  done <<EOF
+              $pod_states
+              EOF
+                  if [ "$remaining" = "false" ]; then
+                    echo "Previous Erlang distribution peers have stopped"
+                    exit 0
+                  fi
+                fi
+                if [ "$(date +%s)" -ge "$deadline" ]; then
+                  echo "Timed out waiting for the previous Erlang distribution peers to stop" >&2
+                  exit 1
+                fi
+                sleep 2
+              done
+{{- end }}

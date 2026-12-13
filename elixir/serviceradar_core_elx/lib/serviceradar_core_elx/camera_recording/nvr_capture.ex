@@ -353,8 +353,8 @@ defmodule ServiceRadarCoreElx.CameraRecording.NVRCapture do
       match?({:ok, _pid}, PipelineManager.recording_pipeline(relay_id, media_ingest_id)) ->
         {:ok, node()}
 
-      is_atom(RelayHosts.host_node(relay_id)) and RelayHosts.host_node(relay_id) != nil ->
-        {:ok, RelayHosts.host_node(relay_id)}
+      host_node = RelayHosts.host_node(relay_id) ->
+        {:ok, host_node}
 
       Process.whereis(:serviceradar_camera_relay_hosts) != nil ->
         wait_step(caller_monitor, deadline, fn ->

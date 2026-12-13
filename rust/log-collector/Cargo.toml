@@ -21,6 +21,7 @@ log = { workspace = true }
 otel = { path = "../otel", optional = true }
 rustls = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
+serviceradar-cert-policy = { path = "../cert-policy" }
 serviceradar-zen-normalize = { path = "../zen-normalize" }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "sync", "time"] }
 toml = { workspace = true }

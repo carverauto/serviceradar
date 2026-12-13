@@ -1,5 +1,9 @@
 # ServiceRadar to DeepCausality Integration Assessment
 
+This assessment describes the topology pipeline evaluated at the time.
+See [Network Topology](./network-topology.md#serving-model) for the current
+layout and serving model.
+
 > **Method:** strict first-principles derivation from the existing CNPG schema
 > and the Dgraph topology graph. Every causaloid in §3 reduces to `A ∧ B → C` where A
 > and B are present in the database today. Gaps are listed in §3.7 and treated

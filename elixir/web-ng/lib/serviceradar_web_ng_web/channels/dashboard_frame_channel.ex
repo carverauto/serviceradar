@@ -333,21 +333,13 @@ defmodule ServiceRadarWebNGWeb.DashboardFrameChannel do
     scope = socket.assigns.current_scope
     data_frames = apply_frame_cursors(data_frames, socket.assigns[:frame_cursors] || %{})
 
-    case Task.start(fn -> send(parent, {:dashboard_frame_result, ref, run_data_frames(data_frames, scope)}) end) do
-      {:ok, _pid} ->
-        socket
-        |> assign(:refresh_task_ref, ref)
-        |> assign(:refresh_task_kind, kind)
-        |> record_frame_refresh(data_frames)
+    {:ok, _pid} =
+      Task.start(fn -> send(parent, {:dashboard_frame_result, ref, run_data_frames(data_frames, scope)}) end)
 
-      {:error, reason} ->
-        Logger.error(
-          "dashboard frame stream task failed route_slug=#{socket.assigns[:route_slug]} error=#{inspect(reason)}"
-        )
-
-        push(socket, "frames:error", %{"reason" => "frame_stream_unavailable"})
-        socket
-    end
+    socket
+    |> assign(:refresh_task_ref, ref)
+    |> assign(:refresh_task_kind, kind)
+    |> record_frame_refresh(data_frames)
   end
 
   defp run_data_frames(data_frames, scope) do

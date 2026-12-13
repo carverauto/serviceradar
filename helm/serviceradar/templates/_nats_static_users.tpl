@@ -1,5 +1,5 @@
 {{- /*
-serviceradar.natsStaticUsers is the one definition of every built-in NATS client
+serviceradar.natsBuiltinUsers is the one definition of every built-in NATS client
 identity and its permissions. It renders a YAML list; each entry names the
 certificate subject the broker maps (`user`) and its `publish` and `subscribe`
 blocks with `allow` and optional `deny` lists, using static NATS semantics: an
@@ -8,7 +8,10 @@ relies on that. An identity that may use every subject says `allow: [">"]`, and
 an identity whose feature is off denies `>` in both directions;
 templates/nats.yaml refuses to render any other empty allow list.
 
-Two consumers read it, so they cannot drift apart:
+serviceradar.natsStaticUsers (templates/_nats_addon_records.tpl) completes it:
+it applies the add-on record publish guard and appends the operator's
+add-on record consumer identities.
+Two consumers read that complete list, so they cannot drift apart:
 
   * templates/nats.yaml renders these users into the broker's static
     configuration (verify_and_map).
@@ -30,7 +33,7 @@ Add or change a built-in identity's subjects only here.
 _INBOX.media-worker
 {{- end -}}
 
-{{- define "serviceradar.natsStaticUsers" -}}
+{{- define "serviceradar.natsBuiltinUsers" -}}
 {{- $kvBucket := default "serviceradar-datasvc" .Values.kv.bucket -}}
 {{- /* ServiceRadar.Observability.Zen.RuleBucket.bucket/0 and the collector's
      default [rules.nats] bucket. */ -}}
@@ -119,6 +122,9 @@ _INBOX.media-worker
            capabilities, semantic_search, and frame_overlay request/reply calls.
            Replies arrive on _INBOX.>. */}}
       - "vantage.rpc.>"
+      {{- if eq (include "serviceradar.recordingEvidenceEnabled" .) "true" }}
+      - "integrity.rpc.evidence.capabilities.v1"
+      {{- end }}
       {{- /* Zen rule bundles (Zen.RuleBucket). Saving a rule in web-ng writes
            its subject's bundle from web-ng, as core's reconcile does. */}}
       - "$KV.{{ $zenRuleBucket }}.>"
@@ -134,6 +140,9 @@ _INBOX.media-worker
            durable cursor so a reconnecting subscriber replays what it missed.
            Subscribe only - web-ng is not a firehose publisher. */}}
       - "notifications.>"
+      {{- if eq (include "serviceradar.recordingEvidenceEnabled" .) "true" }}
+      - "integrity.replies.coverage.v1.*"
+      {{- end }}
       - "$JS.API.>"
       - "$JS.ACK.>"
       - "_INBOX.>"
@@ -218,6 +227,18 @@ _INBOX.media-worker
       - "otel.traces.raw"
       - "otel.metrics.raw"
       - "otel.metrics.derived"
+      {{- /* Add-on records republished from edge records
+           (Edge.Projectors.AddonRecord) into ADDON_RECORDS, one subject per
+           add-on: addons.records.<addon_id>.v1. The publish waits for a
+           PubAck. A missing entry is a publish denial, which dead-letters
+           the record on its first delivery; a missing stream or a timeout
+           redelivers it until the edge-record retry budget is spent, then
+           dead-letters it. Either way the record is kept for an operator
+           redrive. */}}
+      - "addons.records.>"
+      {{- if eq (include "serviceradar.cameraRecordingEventsEnabled" .) "true" }}
+      - "camera.recording.blocks.v1"
+      {{- end }}
       {{- /* Exposure transitions and CVE/package dimensions, relayed from their
            outboxes into EXPOSURE_TRANSITIONS and EXPOSURE_DIMENSIONS, plus each
            relay's health metrics. Outbox publishes wait for a PubAck, so a
@@ -523,6 +544,7 @@ _INBOX.media-worker
       - "_INBOX.>"
       - "media.rpc.visual_text_embed.v1.>"
       - "media.jobs.visual_index.>"
+      - "vantage.events.stream_metadata.v1"
       - "$JS.API.>"
       - "$JS.ACK.>"
     deny: ["$SYS.>", "logs.normalized.>"]

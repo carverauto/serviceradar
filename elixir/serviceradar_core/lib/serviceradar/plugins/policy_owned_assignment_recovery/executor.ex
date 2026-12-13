@@ -161,7 +161,6 @@ defmodule ServiceRadar.Plugins.PolicyOwnedAssignmentRecovery.Executor do
          {:ok, preflight_partition} <- authenticated_partition(request.legacy_agent_uid) do
       materialize_under_partition_guard(request, preflight_partition, lease_token)
     else
-      false -> {:error, :failed}
       {:error, _reason} = error -> error
     end
   end

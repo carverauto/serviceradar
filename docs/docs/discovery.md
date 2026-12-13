@@ -17,6 +17,18 @@ Each job's discovery mode is delivered to the agent: SNMP (`snmp`), API (`api`),
 or both (`snmp_api`). For target selection, scoped SNMP credentials, and handling
 credential failures, see [Mapper target credentials](./credentials.md#mapper-target-credentials).
 
+### Polling a Mapper job
+
+The gRPC `StartDiscovery` call returns a discovery ID when the Mapper accepts
+the job. The job continues after the call ends. Use that ID with `GetStatus`
+to track the job and with `GetDiscoveryResults` to retrieve its results.
+
+If a queued job is canceled, its canceled result is available immediately.
+For a running job, the status reports cancellation immediately, but the
+results call reports that the job is still active until outstanding work
+finishes. Retry the results call to retrieve the canceled job's partial
+observations.
+
 ## Discovery Types
 
 - **Mapper SNMP Discovery** – populates inventory, interfaces, and topology.
@@ -45,9 +57,63 @@ detail beyond what SNMP alone provides.
 SNMP, LLDP, and CDP remain the universal baseline and are authoritative wherever
 they provide stronger interface attribution than vendor-API data.
 
+Mapper interprets each LLDP chassis and port identifier using its own subtype.
+Mapper formats a six-byte identifier as a MAC address when its subtype declares
+a MAC address or is missing. For other identifiers, Mapper publishes invalid
+UTF-8 and values containing a NUL byte as `base64:` followed by the standard
+Base64 encoding of the original bytes.
+
+Text with an explicit non-MAC subtype retains its whitespace and spelling,
+including MAC-shaped text. For other text, Mapper trims surrounding whitespace.
+If the text as it would be published starts with `base64:`, Mapper encodes the
+original bytes to distinguish it from an encoded binary identifier. Topology
+observations leave the target MAC field empty for chassis IDs with an explicit
+non-MAC subtype and for chassis IDs encoded with `base64:`.
+
+Mapper keeps the first usable management IPv4 address for each exact LLDP
+neighbor row and ignores addresses with no matching row.
+
+When a topology link reports a local interface index without a name, Mapper
+uses interface observations from that device in the same discovery job. It
+prefers an exact device ID. Address fallback requires unambiguous ownership
+and respects any known device ID. A native interface name takes precedence
+over generated names.
+Completed job results reflect interface observations collected during
+recursion as well as the initial scan. If equally strong names disagree,
+the completed link retains the index without an inferred name. Mapper
+preserves any explicit name on the link.
+
+For neighbors eligible for recursive discovery, Mapper uses an explicit
+management IPv4 address when available. When Mapper must infer the address,
+ambiguous aliases cannot select a target.
+
 Need enriched API discovery for a platform that is not listed? Open a request on
 the [ServiceRadar repository](https://github.com/carverauto/serviceradar/issues)
 so it can be prioritized.
+
+## UniFi API Discovery
+
+See [UniFi Network credentials](./credentials.md#unifi-network) for setting up
+a controller key or an agent-scoped rule for a Mapper discovery job.
+
+The mapper queries each selected controller for site-wide inventory once per
+applicable discovery phase, regardless of the number of SNMP seeds. An API
+authentication failure does not trigger retries for individual seeds. When SNMP
+discovery is enabled, it still polls its configured seeds independently.
+
+When LLDP is unavailable or a device detail request fails, the mapper can still
+publish an uplink reported in the site inventory if that inventory identifies the
+upstream device.
+
+When the same controller reports a gateway more than once with the same MAC and
+device ID, the mapper can promote a reported public IPv4 address over a private
+primary. The published gateway retains the private address as an alias.
+
+For controller client attachments, Mapper preserves explicit device IDs and
+registered MAC ownership. If several devices in the observation partition claim
+the same unregistered MAC, Mapper attaches the client only when exactly one
+claimant also has the reported address as its primary IP. This selection
+leaves the device records intact.
 
 ## MikroTik RouterOS API Discovery
 

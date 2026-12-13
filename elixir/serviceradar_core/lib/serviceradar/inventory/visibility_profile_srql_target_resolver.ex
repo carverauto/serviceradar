@@ -11,8 +11,6 @@ defmodule ServiceRadar.Inventory.VisibilityProfileSrqlTargetResolver do
   alias ServiceRadar.SRQLDeviceMatcher
   alias ServiceRadar.SRQLProfileResolver
 
-  require Ash.Query
-
   @default_target_query "in:devices"
 
   @spec resolve_for_device(String.t() | nil, map()) ::

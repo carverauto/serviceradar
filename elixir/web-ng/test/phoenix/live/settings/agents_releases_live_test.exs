@@ -85,8 +85,7 @@ defmodule ServiceRadarWebNGWeb.Settings.AgentsReleasesLiveTest do
             "arch" => "amd64",
             "format" => "tar.gz",
             "entrypoint" => "serviceradar-agent",
-            "url" =>
-              "https://github.com/carverauto/serviceradar/releases/download/v#{version}/serviceradar-agent-linux-amd64.tar.gz",
+            "url" => "https://1.1.1.1/releases/download/v#{version}/serviceradar-agent-linux-amd64.tar.gz",
             "sha256" => String.duplicate("a", 64)
           }
         ]
@@ -215,6 +214,12 @@ defmodule ServiceRadarWebNGWeb.Settings.AgentsReleasesLiveTest do
       Application.get_env(:serviceradar_core, :agent_release_artifact_mirror_module)
 
     Application.put_env(
+      :serviceradar_web_ng,
+      :agent_release_import_http_client,
+      ReleaseImportClient
+    )
+
+    Application.put_env(
       :serviceradar_core,
       :agent_release_artifact_mirror_module,
       ReleaseArtifactMirrorStub
@@ -318,8 +323,7 @@ defmodule ServiceRadarWebNGWeb.Settings.AgentsReleasesLiveTest do
       "release" => %{
         "version" => version,
         "signature" => signature,
-        "artifact_url" =>
-          "https://github.com/carverauto/serviceradar/releases/download/v#{version}/serviceradar-agent.tar.gz",
+        "artifact_url" => "https://1.1.1.1/releases/download/v#{version}/serviceradar-agent.tar.gz",
         "artifact_sha256" => String.duplicate("a", 64),
         "artifact_format" => "tar.gz",
         "entrypoint" => "serviceradar-agent",
@@ -1903,7 +1907,7 @@ defmodule ServiceRadarWebNGWeb.Settings.AgentsReleasesLiveTest do
           "arch" => "amd64",
           "format" => "tar.gz",
           "entrypoint" => "serviceradar-agent",
-          "url" => "https://github.com/carverauto/serviceradar/releases/download/v#{version}/serviceradar-agent.tar.gz",
+          "url" => "https://1.1.1.1/releases/download/v#{version}/serviceradar-agent.tar.gz",
           "sha256" => String.duplicate("a", 64)
         }
       ]
@@ -1922,8 +1926,7 @@ defmodule ServiceRadarWebNGWeb.Settings.AgentsReleasesLiveTest do
           "capabilities" => ["agent", "remote_access.rdp"],
           "helper_protocol_version" => "srdp-helper-v1",
           "compatible_agent_versions" => %{"min" => version, "max" => version},
-          "url" =>
-            "https://github.com/carverauto/serviceradar/releases/download/v#{version}/serviceradar-agent-rdp-linux-amd64.tar.gz",
+          "url" => "https://1.1.1.1/releases/download/v#{version}/serviceradar-agent-rdp-linux-amd64.tar.gz",
           "sha256" => String.duplicate("b", 64),
           "deployment_requirements" => %{
             "helper" => "serviceradar-rdp-adapter",

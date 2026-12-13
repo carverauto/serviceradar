@@ -7,8 +7,6 @@ defmodule ServiceRadarWebNG.FieldSurveyArtifactStore do
   alias Gnat.Jetstream.API.Util
   alias ServiceRadar.NATS.StateBucketSizing
 
-  require Logger
-
   @default_bucket "serviceradar_fieldsurvey"
   @default_max_upload_bytes 104_857_600
   @default_max_bucket_bytes 1_073_741_824

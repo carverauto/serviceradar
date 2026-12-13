@@ -16,8 +16,6 @@ defmodule ServiceRadarWebNGWeb.GatewayLive.Show do
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.GatewayHelpers
 
-  require Logger
-
   @impl true
   def mount(_params, _session, socket) do
     {:ok,
@@ -445,8 +443,6 @@ defmodule ServiceRadarWebNGWeb.GatewayLive.Show do
       true -> "#{seconds}s"
     end
   end
-
-  defp format_bytes(nil), do: "—"
 
   defp format_bytes(bytes) when is_integer(bytes) do
     cond do

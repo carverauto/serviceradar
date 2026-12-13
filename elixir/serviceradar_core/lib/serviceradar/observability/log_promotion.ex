@@ -646,8 +646,6 @@ defmodule ServiceRadar.Observability.LogPromotion do
     end
   end
 
-  defp severity_from_otel_number(_), do: OCSF.severity_unknown()
-
   defp override_int(value) when is_integer(value), do: value
 
   defp override_int(value) when is_binary(value) do

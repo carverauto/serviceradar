@@ -78,7 +78,7 @@ defmodule ServiceRadarWebNG.Capabilities do
           :error -> config != []
         end
       else
-        config != []
+        true
       end
 
     %{configured?: configured?, enabled: enabled}

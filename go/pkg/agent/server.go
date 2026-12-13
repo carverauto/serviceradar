@@ -315,7 +315,10 @@ func (s *Server) initAddonManager() {
 		s.addonTelemetry = newAddonTelemetryBuffer(defaultAddonTelemetryQueueSize)
 	}
 	if s.addonOtlpRelay == nil {
-		s.addonOtlpRelay = newAddonOtlpRelayDeps()
+		s.addonOtlpRelay = newEdgeRelayDeps()
+	}
+	if s.addonRecordRelay == nil {
+		s.addonRecordRelay = newEdgeRelayDeps()
 	}
 
 	localOtlpEndpoint := ""
@@ -342,6 +345,7 @@ func (s *Server) initAddonManager() {
 		TelemetryHandler:   s.handleAddonTelemetry,
 		ArtifactHandler:    s.handleAddonArtifact,
 		OtlpRelayRunner:    s.runAddonOtlpRelay,
+		RecordRelayRunner:  s.runAddonRecordRelay,
 		// Fallback self-telemetry endpoint (agent.local_otlp_endpoint); the
 		// endpoint derived from a sidecar otel-collector add-on's delivered
 		// config wins inside the manager.

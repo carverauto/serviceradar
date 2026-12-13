@@ -311,8 +311,6 @@ defmodule ServiceRadarWebNGWeb.Settings.CompositeChecksLive.FormState do
     Map.new(params, fn {key, value} -> {to_string(key), value} end)
   end
 
-  defp stringify(_params), do: %{}
-
   @doc "Human-readable message for an Ash error returned by save or enable."
   def error_message(%{errors: errors}) when is_list(errors) and errors != [] do
     Enum.map_join(errors, "; ", fn error ->

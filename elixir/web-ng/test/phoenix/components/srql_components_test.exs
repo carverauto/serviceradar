@@ -296,4 +296,118 @@ defmodule ServiceRadarWebNGWeb.Components.SRQLComponentsTest do
              "2026-08-30T18:01:00Z"
            ]
   end
+
+  test "results table renders pathsense_band badges with semantic variants" do
+    html =
+      render_component(&SRQLComponents.srql_results_table/1,
+        id: "pathsense-bands",
+        columns: ["pathsense_band"],
+        timezone: "Etc/UTC",
+        rows: [
+          %{"pathsense_band" => "unusual"},
+          %{"pathsense_band" => "typical"},
+          %{"pathsense_band" => "reference"},
+          %{"pathsense_band" => "uncalibrated"},
+          %{"pathsense_band" => "unscored"},
+          %{"pathsense_band" => "UNUSUAL"},
+          %{"pathsense_band" => "custom"},
+          %{"pathsense_band" => nil},
+          %{"pathsense_band" => "  "}
+        ]
+      )
+
+    document = LazyHTML.from_fragment(html)
+    badges = LazyHTML.query(document, ".sr-ui-badge")
+    classes = LazyHTML.attribute(badges, "class")
+    texts = Enum.map(badges, &String.trim(LazyHTML.text(&1)))
+
+    assert texts == ["unusual", "typical", "reference", "uncalibrated", "unscored", "UNUSUAL", "custom"]
+
+    assert Enum.map(classes, &badge_variant_class/1) == [
+             "sr-ui-badge-warning",
+             "sr-ui-badge-info",
+             "sr-ui-badge-success",
+             "sr-ui-badge-outline",
+             "sr-ui-badge-ghost",
+             "sr-ui-badge-warning",
+             "sr-ui-badge-ghost"
+           ]
+  end
+
+  test "results table formats numeric and string pathsense_score values safely" do
+    html =
+      render_component(&SRQLComponents.srql_results_table/1,
+        id: "pathsense-scores",
+        columns: ["pathsense_score"],
+        timezone: "Etc/UTC",
+        rows: [
+          %{"pathsense_score" => 0.873412},
+          %{"pathsense_score" => "0.4200"},
+          %{"pathsense_score" => nil},
+          %{"pathsense_score" => "n/a"},
+          %{"pathsense_score" => "NaN"},
+          %{"pathsense_score" => "Infinity"},
+          %{"pathsense_score" => "-Infinity"}
+        ]
+      )
+
+    document = LazyHTML.from_fragment(html)
+    cells = LazyHTML.query(document, "tbody td span")
+    texts = Enum.map(cells, &String.trim(LazyHTML.text(&1)))
+    titles = LazyHTML.attribute(cells, "title")
+
+    assert texts == ["0.8734", "0.42", "", "n/a", "", "", ""]
+    assert Enum.at(titles, 0) == "0.873412"
+    refute html =~ "NaN"
+    refute html =~ "Infinity"
+  end
+
+  test "results table rejects overflowing, partial, non-decimal, and negative pathsense_score strings while preserving n/a and -0.0" do
+    html =
+      render_component(&SRQLComponents.srql_results_table/1,
+        id: "pathsense-score-edge-cases",
+        columns: ["pathsense_score"],
+        timezone: "Etc/UTC",
+        rows: [
+          %{"pathsense_score" => "n/a"},
+          %{"pathsense_score" => "1.0e309"},
+          %{"pathsense_score" => "-1.0e309"},
+          %{"pathsense_score" => "0.42abc"},
+          %{"pathsense_score" => "0x10"},
+          %{"pathsense_score" => "0b10"},
+          %{"pathsense_score" => "0o10"},
+          %{"pathsense_score" => "-0.5"},
+          %{"pathsense_score" => "-1.0e-5"},
+          %{"pathsense_score" => "-0.0"},
+          %{"pathsense_score" => Integer.pow(10, 309)},
+          %{"pathsense_score" => 1.0e300},
+          %{"pathsense_score" => "1.0e300"}
+        ]
+      )
+
+    document = LazyHTML.from_fragment(html)
+    cells = LazyHTML.query(document, "tbody td span")
+    texts = Enum.map(cells, &String.trim(LazyHTML.text(&1)))
+
+    assert texts == ["n/a", "", "", "", "", "", "", "", "", "0", "", "1.0e300", "1.0e300"]
+    refute html =~ "1.0e309"
+    refute html =~ "0.42abc"
+    refute html =~ "0x10"
+    refute html =~ "-0.5"
+    refute html =~ "-1.0e-5"
+  end
+
+  defp badge_variant_class(class_attr) do
+    variants = ~w(
+      sr-ui-badge-warning
+      sr-ui-badge-info
+      sr-ui-badge-success
+      sr-ui-badge-outline
+      sr-ui-badge-ghost
+    )
+
+    class_attr
+    |> String.split()
+    |> Enum.find(&(&1 in variants))
+  end
 end

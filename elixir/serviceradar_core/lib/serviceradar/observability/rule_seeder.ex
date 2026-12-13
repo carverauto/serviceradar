@@ -36,7 +36,6 @@ defmodule ServiceRadar.Observability.RuleSeeder do
   alias ServiceRadar.Observability.EventRule
   alias ServiceRadar.Observability.StatefulAlertRule
 
-  require Ash.Query
   require Logger
 
   # Fields owned by the stateful rule templates: reconciled on template version

@@ -3,6 +3,7 @@ defmodule ServiceRadarWebNGWeb.Api.OpenApiV2ControllerTest do
 
   import Plug.Test
 
+  alias Mix.Tasks.Serviceradar.Openapi.Dump
   alias ServiceRadarWebNGWeb.Api.OpenApiV2Controller
   alias ServiceRadarWebNGWeb.AshJsonApiRouter
 
@@ -91,15 +92,17 @@ defmodule ServiceRadarWebNGWeb.Api.OpenApiV2ControllerTest do
   end
 
   test "committed priv/static/openapi.json matches AshJsonApiRouter.spec/0 with zero drift" do
-    expected =
-      AshJsonApiRouter.spec()
-      |> Jason.encode!(pretty: true)
-      |> Kernel.<>("\n")
+    assert {:ok, expected} =
+             AshJsonApiRouter.spec()
+             |> Jason.encode!()
+             |> Dump.decode_document()
 
-    committed = File.read!(@committed_openapi_path)
-    assert committed == expected
+    assert {:ok, decoded} =
+             @committed_openapi_path
+             |> File.read!()
+             |> Dump.decode_document()
 
-    decoded = Jason.decode!(committed)
+    assert decoded === expected
 
     for rel_path <- [
           "/declarative-checks",
@@ -123,6 +126,24 @@ defmodule ServiceRadarWebNGWeb.Api.OpenApiV2ControllerTest do
       assert Map.has_key?(decoded["paths"], rel_path),
              "expected #{rel_path} in priv/static/openapi.json"
     end
+  end
+
+  test "OpenAPI drift decoding rejects duplicate keys while ignoring key order" do
+    canonical =
+      ~s({"openapi":"3.0.3","paths":{"/declarative-checks":{"get":{"operationId":"list"}}}})
+
+    reordered =
+      ~s({"paths":{"/declarative-checks":{"get":{"operationId":"list"}}},"openapi":"3.0.3"})
+
+    duplicate_path =
+      ~s({"openapi":"3.0.3","paths":{"/declarative-checks":{"get":{"operationId":"list"}},"/declarative-checks":{}}})
+
+    duplicate_in_array = ~s({"openapi":"3.0.3","tags":[{"name":"a","name":"b"}]})
+
+    assert {:ok, canonical_doc} = Dump.decode_document(canonical)
+    assert {:ok, ^canonical_doc} = Dump.decode_document(reordered)
+    assert {:error, _reason} = Dump.decode_document(duplicate_path)
+    assert {:error, _reason} = Dump.decode_document(duplicate_in_array)
   end
 
   test "show/2 includes all /api/v2/catalog endpoints and schemas" do

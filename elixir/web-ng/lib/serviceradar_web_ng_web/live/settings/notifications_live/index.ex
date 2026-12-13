@@ -1210,7 +1210,6 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Index do
     ConfigSchema.normalize_params(schema, config)
   end
 
-  defp normalize_channel_config(_schema, config) when is_map(config), do: config
   defp normalize_channel_config(_schema, _config), do: %{}
 
   # Resolved through the same runtime contract mechanism the form renders from

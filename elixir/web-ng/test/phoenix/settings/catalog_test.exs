@@ -650,6 +650,30 @@ defmodule ServiceRadarWebNGWeb.Settings.CatalogTest do
       assert Enum.any?(palette, &(&1.route == "/settings/networks/netperf"))
       assert Enum.any?(palette, &(&1.route == "/settings/networks/netperf?tab=responders"))
     end
+
+    test "Sweep Profiles and Sweep Groups palette entries expose availability event search keywords" do
+      permitted_scope = %Scope{permissions: MapSet.new(["settings.networks.manage"])}
+      palette = Catalog.palette_index(permitted_scope)
+
+      sweep_profiles = Enum.find(palette, &(&1.id == :sweep_profiles))
+      sweep_groups_tab = Enum.find(palette, &(&1.id == :sweep_profiles_groups))
+
+      assert sweep_profiles
+      assert sweep_profiles.route == "/settings/networks"
+      assert "availability events" in sweep_profiles.keywords
+      assert "transition events" in sweep_profiles.keywords
+      assert "device unreachable" in sweep_profiles.keywords
+
+      assert sweep_groups_tab
+      assert sweep_groups_tab.route == "/settings/networks?tab=groups"
+      assert "availability events" in sweep_groups_tab.keywords
+      assert "transition events" in sweep_groups_tab.keywords
+      assert "device unreachable" in sweep_groups_tab.keywords
+
+      unpermitted_scope = %Scope{permissions: MapSet.new(["devices.view"])}
+      unpermitted_palette = Catalog.palette_index(unpermitted_scope)
+      refute Enum.any?(unpermitted_palette, &(&1.id in [:sweep_profiles, :sweep_profiles_groups]))
+    end
   end
 
   # --- helpers ---------------------------------------------------------------

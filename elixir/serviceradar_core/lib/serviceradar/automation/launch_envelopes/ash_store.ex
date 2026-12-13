@@ -19,8 +19,6 @@ defmodule ServiceRadar.Automation.LaunchEnvelopes.AshStore do
   alias ServiceRadar.Edge.AgentCommand
   alias ServiceRadar.Repo
 
-  require Ash.Query
-
   @actor SystemActor.system(:automation_launch_envelope_store)
 
   @impl true

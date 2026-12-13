@@ -43,8 +43,8 @@ flowchart TB
   TURN <-->|relayed media, in-cluster| CoreSvc
 
   Agent <-->|mTLS gRPC<br/>streaming, chunking, control stream| GW
-  GW <-->|mTLS ERTS/RPC/PubSub| CoreSvc
-  Web <-->|mTLS ERTS/RPC/PubSub| CoreSvc
+  GW <-->|ERTS/RPC/PubSub| CoreSvc
+  Web <-->|ERTS/RPC/PubSub| CoreSvc
 
   %% Bulk ingestion
   NATS --> CoreSvc --> DB
@@ -71,7 +71,9 @@ The core platform is an ERTS cluster of:
 - `web-ng`: UI and HTTP API surface; SRQL is embedded via Rustler/NIF
 - `agent-gateway`: edge ingress (agent connectivity and ingestion)
 
-These components communicate internally over mTLS-secured Erlang distribution (ERTS), using RPC and PubSub semantics.
+These components use Erlang distribution for internal RPC and PubSub. For
+Kubernetes transport settings, see the
+[distribution TLS runbook](https://github.com/carverauto/serviceradar/blob/staging/docs/agent-runbooks.md#kubernetes-erlang-distribution-tls).
 
 ## Edge Agent
 
@@ -165,7 +167,6 @@ sizing.
 
 ## Identity And TLS
 
-- Everything is mTLS by default.
 - Deployment-managed mTLS is the supported identity model. For legacy installations, see [Migrating off SPIRE](./migrating-off-spire.md).
 - Docker Compose uses mTLS bootstrapping (cert generation + distribution via volumes).
 

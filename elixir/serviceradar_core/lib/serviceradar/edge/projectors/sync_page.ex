@@ -66,7 +66,7 @@ defmodule ServiceRadar.Edge.Projectors.SyncPage do
   standing grant is still current.
   """
   @impl true
-  def publish(%EdgeRecordV1{} = record, %SyncPageBatchV1{} = batch, _opts) do
+  def publish(%EdgeRecordV1{} = record, %SyncPageBatchV1{} = batch, opts) do
     DiscoveryCommon.with_current_grant(record, fn _agent_id ->
       meta = sync_meta(batch.sync_meta)
 
@@ -75,7 +75,7 @@ defmodule ServiceRadar.Edge.Projectors.SyncPage do
 
       updates
       |> DiscoveryCommon.encode_updates()
-      |> DiscoveryCommon.schedule_sync_ingestion()
+      |> DiscoveryCommon.schedule_sync_ingestion(opts)
     end)
   end
 

@@ -484,7 +484,7 @@ defmodule ServiceRadar.Inventory.ProxmoxEnrichmentIngestor do
       if blank?(name) and blank?(mac_address) and ip_addresses == [] do
         acc
       else
-        key = mac_address || name || Integer.to_string(index)
+        key = mac_address || name
 
         record = %{
           provider: @provider,

@@ -603,8 +603,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.VisibilityComponents do
     end
   end
 
-  defp proxmox_metadata_group(_metadata), do: metadata_group("Proxmox", "hero-cube-transparent", [], logo: :proxmox)
-
   defp proxmox_metadata_evidence?(metadata) when is_map(metadata) do
     truthy?(metadata_lookup(metadata, "proxmox_candidate")) or
       metadata_present?(metadata_lookup(metadata, "proxmox_candidate_evidence")) or
@@ -681,8 +679,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.VisibilityComponents do
     end
   end
 
-  defp armis_metadata_group(_metadata, _sources), do: metadata_group("Armis", "hero-shield-check", [], logo: :armis)
-
   defp netbox_metadata_group(metadata, sources) when is_map(metadata) do
     netbox_keys = ["netbox_device_id", "netbox_id", "netbox_role", "netbox_device_type", "netbox_tags"]
 
@@ -730,8 +726,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.VisibilityComponents do
     end
   end
 
-  defp netbox_metadata_group(_metadata, _sources), do: metadata_group("NetBox", "hero-server-stack", [], logo: :netbox)
-
   # Neutral home for generic device descriptors that any discovery source may
   # populate. These are NOT integration provenance, so they never imply Armis /
   # NetBox / etc. — they simply describe the device. Hardware/OS and identity
@@ -753,8 +747,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.VisibilityComponents do
     ])
   end
 
-  defp device_descriptor_group(_metadata), do: metadata_group("Device", "hero-computer-desktop", [])
-
   defp integration_provenance?(metadata, sources, name, specific_keys) when is_map(metadata) and is_list(specific_keys) do
     MapSet.member?(sources, name) or
       integration_type_matches?(metadata, name) or
@@ -769,8 +761,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.VisibilityComponents do
       _ -> false
     end
   end
-
-  defp integration_type_matches?(_metadata, _name), do: false
 
   # Build the authoritative set of discovery sources for this device from the
   # top-level `discovery_sources` array (DIRE-merged). Accepts a decoded list,
@@ -976,8 +966,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.VisibilityComponents do
     end
   end
 
-  defp active_recog_payload(_active), do: %{}
-
   defp active_protocol_payload(metadata, recog, protocol) do
     case Map.get(recog, protocol) || metadata_lookup(metadata, "active_fingerprint.recog.#{protocol}") do
       payload when is_map(payload) -> payload
@@ -1029,7 +1017,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.VisibilityComponents do
     os = Map.get(row, "os") || Map.get(row, "os_info") || %{}
 
     cond do
-      is_map(active) and is_map(metadata_lookup(active, "os")) ->
+      is_map(metadata_lookup(active, "os")) ->
         metadata_lookup(active, "os")
 
       is_map(os) and is_map(metadata_lookup(os, "active_fingerprint")) ->

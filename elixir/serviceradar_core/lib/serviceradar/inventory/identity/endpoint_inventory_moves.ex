@@ -10,8 +10,6 @@ defmodule ServiceRadar.Inventory.Identity.EndpointInventoryMoves do
   alias ServiceRadar.Inventory.Identity.Ids
   alias ServiceRadar.Repo
 
-  require Logger
-
   @endpoint_inventory_current_device_uid_tables [
     "endpoint_inventory_scans",
     "endpoint_inventory_artifacts",

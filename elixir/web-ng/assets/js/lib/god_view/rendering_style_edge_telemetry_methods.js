@@ -9,6 +9,7 @@ export const godViewRenderingStyleEdgeTelemetryMethods = {
   formatPps(value) {
     const n = Number(value || 0)
     if (!Number.isFinite(n) || n <= 0) return "0 pps"
+    if (n < 1) return "<1 pps"
     if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)} Mpps`
     if (n >= 1_000) return `${(n / 1_000).toFixed(1)} Kpps`
     return `${Math.round(n)} pps`

@@ -59,9 +59,6 @@ defmodule ServiceRadar.Automation.Northbound.PollWorker do
           {:error, reason}
       end
     else
-      {:ok, nil} ->
-        :ok
-
       {:error, :expired} ->
         :ok
 
@@ -120,8 +117,6 @@ defmodule ServiceRadar.Automation.Northbound.PollWorker do
       :ok
     end
   end
-
-  defp ensure_not_expired(_target, _actor), do: :ok
 
   defp expire_invocation_if_terminal(nil, _actor), do: :ok
 

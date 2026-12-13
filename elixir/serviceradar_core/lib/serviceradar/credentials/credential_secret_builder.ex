@@ -422,8 +422,6 @@ defmodule ServiceRadar.Credentials.CredentialSecretBuilder do
     String.contains?(value, "-----BEGIN ") and String.contains?(value, " PRIVATE KEY-----")
   end
 
-  defp ssh_private_key?(_value), do: false
-
   defp fingerprint(payload) do
     digest = :sha256 |> :crypto.hash(payload) |> Base.encode16(case: :lower)
     "sha256:" <> digest

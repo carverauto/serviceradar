@@ -27,7 +27,7 @@ Get the base registry/repository prefix for first-party ServiceRadar images.
 */}}
 {{- define "serviceradar.imageRegistry" -}}
 {{- $image := .Values.image | default dict -}}
-{{- trimSuffix "/" (default "registry.carverauto.dev/serviceradar" $image.registry) -}}
+{{- trimSuffix "/" (default "ghcr.io/carverauto" $image.registry) -}}
 {{- end -}}
 
 {{/*
@@ -227,6 +227,23 @@ Takes (dict "name" <value path> "value" <value> "default" <int>). Renders the nu
 {{- end -}}
 {{- end -}}
 
+{{- define "serviceradar.cameraRecordingEventsEnabled" -}}
+{{- $recording := default (dict) .Values.cameraRecordingEvents -}}
+{{- include "serviceradar.strictBool" (dict "name" "cameraRecordingEvents.enabled" "value" $recording.enabled "default" (default false .Values.nvr.enabled)) -}}
+{{- end -}}
+
+{{- define "serviceradar.recordingEvidenceEnabled" -}}
+{{- $config := default (dict) (default (dict) .Values.webNg).recordingEvidence -}}
+{{- $enabled := eq (include "serviceradar.strictBool" (dict "name" "webNg.recordingEvidence.enabled" "value" $config.enabled "default" false)) "true" -}}
+{{- if and $enabled (not (has $config.profile (list "production" "test"))) -}}
+  {{- fail "webNg.recordingEvidence.profile must be production or test" -}}
+{{- end -}}
+{{- if and $enabled (ne (include "serviceradar.cameraRecordingEventsEnabled" .) "true") -}}
+  {{- fail "webNg.recordingEvidence.enabled requires cameraRecordingEvents.enabled" -}}
+{{- end -}}
+{{- $enabled -}}
+{{- end -}}
+
 {{/*
 Hooks for the commercial ServiceRadar Vantage addon, which deploys its own
 services. vantage.enabled turns on the serviceradar-vantage and
@@ -389,6 +406,11 @@ all be on, matching templates/nats.yaml.
 {{- ternary "true" "false" (and $natsEnabled $leafnodesEnabled $certAuthEnabled) -}}
 {{- end -}}
 
+{{- define "serviceradar.natsLeafRequireHybridKex" -}}
+{{- $leafnodes := default dict (get (default dict .Values.nats) "leafnodes") -}}
+{{- ternary "false" "true" (eq (toString (get $leafnodes "requireHybridKex")) "false") -}}
+{{- end -}}
+
 {{/*
 Settings telling core what the chart rendered for the NATS hub so it can report
 hub readiness without inspecting the broker configuration.
@@ -490,8 +512,26 @@ every key of the Secret, private keys included.
 */}}
 {{- define "serviceradar.natsInventoryVolume" -}}
 {{- $files := include "serviceradar.natsInventoryCertificateFiles" . | fromJsonArray -}}
+{{- $certs := include "serviceradar.addonCertificates" . | fromJsonArray -}}
 - name: nats-infrastructure-certs
-{{- if $files }}
+{{- if $certs }}
+  projected:
+    sources:
+      {{- if $files }}
+      - secret:
+          name: {{ include "serviceradar.runtimeCertsSecretName" . | quote }}
+          items:
+{{ include "serviceradar.runtimeCertItems" $files | indent 12 }}
+      {{- end }}
+      {{- range $certs }}
+      - secret:
+          name: {{ .secretName | quote }}
+          optional: true
+          items:
+            - key: {{ .certificateKey | quote }}
+              path: {{ printf "addon-%s.pem" .identity | quote }}
+      {{- end }}
+{{- else if $files }}
   secret:
     secretName: {{ include "serviceradar.runtimeCertsSecretName" . | quote }}
     items:
@@ -758,6 +798,52 @@ topologySpreadConstraints:
     labelSelector:
       matchLabels:
         app: {{ $app | quote }}
+{{- end }}
+{{- end -}}
+
+{{/*
+Deployment update strategy helper. Renders `strategy:` from a component's
+`.strategy` map when provided (supporting `type: RollingUpdate` with optional
+`rollingUpdate.maxSurge` / `rollingUpdate.maxUnavailable`, or `type: Recreate`).
+When omitted, renders `defaultType` if non-empty or nothing.
+Usage: {{- include "serviceradar.deploymentStrategy" (dict "component" "core" "strategy" $coreVals.strategy "defaultType" "RollingUpdate") | nindent 2 }}
+*/}}
+{{- define "serviceradar.deploymentStrategy" -}}
+{{- $component := default "component" .component -}}
+{{- $strategy := .strategy -}}
+{{- $defaultType := default "" .defaultType -}}
+{{- if and $strategy (not (kindIs "map" $strategy)) -}}
+  {{- fail (printf "%s.strategy must be a map" $component) -}}
+{{- end -}}
+{{- if and (kindIs "map" $strategy) (gt (len $strategy) 0) }}
+{{- $type := default "RollingUpdate" $strategy.type -}}
+{{- if not (has $type (list "RollingUpdate" "Recreate")) -}}
+  {{- fail (printf "%s.strategy.type must be RollingUpdate or Recreate (got %v)" $component $type) -}}
+{{- end -}}
+{{- $hasRu := and (hasKey $strategy "rollingUpdate") (not (empty $strategy.rollingUpdate)) -}}
+{{- if and (eq $type "Recreate") $hasRu -}}
+  {{- fail (printf "%s.strategy.rollingUpdate cannot be set when strategy.type is Recreate" $component) -}}
+{{- end -}}
+{{- if $hasRu -}}
+  {{- $ru := $strategy.rollingUpdate -}}
+  {{- if not (kindIs "map" $ru) -}}
+    {{- fail (printf "%s.strategy.rollingUpdate must be a map" $component) -}}
+  {{- end -}}
+  {{- $surgeZero := and (hasKey $ru "maxSurge") (or (eq (toString $ru.maxSurge) "0") (eq (toString $ru.maxSurge) "0%")) -}}
+  {{- $unavailZero := and (hasKey $ru "maxUnavailable") (or (eq (toString $ru.maxUnavailable) "0") (eq (toString $ru.maxUnavailable) "0%")) -}}
+  {{- if and $surgeZero $unavailZero -}}
+    {{- fail (printf "%s.strategy.rollingUpdate cannot set both maxSurge and maxUnavailable to 0" $component) -}}
+  {{- end -}}
+{{- end }}
+strategy:
+  type: {{ $type }}
+  {{- if $hasRu }}
+  rollingUpdate:
+    {{- toYaml $strategy.rollingUpdate | nindent 4 }}
+  {{- end }}
+{{- else if $defaultType }}
+strategy:
+  type: {{ $defaultType }}
 {{- end }}
 {{- end -}}
 
@@ -1659,6 +1745,8 @@ is about the disk, and nats.jetstream.allowOvercommit does not skip it.
 {{- $ewEdgeRecordRecovery := default (dict) (index $ewStreams "telemetry_edge_record_recovery_v1") -}}
 {{- $ewExposureTransitions := default (dict) (index $ewStreams "exposure_transitions") -}}
 {{- $ewExposureDimensions := default (dict) (index $ewStreams "exposure_dimensions") -}}
+{{- $ewAddonRecords := default (dict) (index $ewStreams "addon_records") -}}
+{{- $ewAddonReturns := default (dict) (index $ewStreams "addon_returns") -}}
 {{- $entries = concat $entries (list
   (dict "id" "notifications" "stream" "NOTIFICATIONS" "source" "core.eventWriter.streams.notifications.maxBytes" "value" $ewNotifications.maxBytes "replicaSource" "core.eventWriter.streams.notifications.replicas" "replicaValue" $ewNotifications.replicas "counted" true)
   (dict "id" "telemetry_edge_record_v1_bulk" "stream" "TELEMETRY_EDGE_RECORD_V1_BULK" "source" "core.eventWriter.streams.telemetry_edge_record_v1_bulk.maxBytes" "value" $ewEdgeRecord.maxBytes "replicaSource" "core.eventWriter.streams.telemetry_edge_record_v1_bulk.replicas" "replicaValue" $ewEdgeRecord.replicas "counted" true)
@@ -1668,6 +1756,8 @@ is about the disk, and nats.jetstream.allowOvercommit does not skip it.
   (dict "id" "telemetry_edge_record_recovery_v1" "stream" "TELEMETRY_EDGE_RECORD_RECOVERY_V1" "source" "core.eventWriter.streams.telemetry_edge_record_recovery_v1.maxBytes" "value" $ewEdgeRecordRecovery.maxBytes "replicaSource" "core.eventWriter.streams.telemetry_edge_record_recovery_v1.replicas" "replicaValue" $ewEdgeRecordRecovery.replicas "counted" true)
   (dict "id" "exposureTransitions" "stream" "EXPOSURE_TRANSITIONS" "source" "core.eventWriter.streams.exposure_transitions.maxBytes" "value" $ewExposureTransitions.maxBytes "replicaSource" "core.eventWriter.streams.exposure_transitions.replicas" "replicaValue" $ewExposureTransitions.replicas "counted" true)
   (dict "id" "exposureDimensions" "stream" "EXPOSURE_DIMENSIONS" "source" "core.eventWriter.streams.exposure_dimensions.maxBytes" "value" $ewExposureDimensions.maxBytes "replicaSource" "core.eventWriter.streams.exposure_dimensions.replicas" "replicaValue" $ewExposureDimensions.replicas "counted" true)
+  (dict "id" "addonRecords" "stream" "ADDON_RECORDS" "source" "core.eventWriter.streams.addon_records.maxBytes" "value" $ewAddonRecords.maxBytes "replicaSource" "core.eventWriter.streams.addon_records.replicas" "replicaValue" $ewAddonRecords.replicas "replicaFloor" true "counted" true)
+  (dict "id" "addonReturns" "stream" "ADDON_RETURNS" "source" "core.eventWriter.streams.addon_returns.maxBytes" "value" $ewAddonReturns.maxBytes "replicaSource" "core.eventWriter.streams.addon_returns.replicas" "replicaValue" $ewAddonReturns.replicas "replicaFloor" true "counted" true)
   (dict "id" "exposureRecovery" "stream" "EXPOSURE_RECOVERY" "source" "fixed exposure recovery reservation" "value" "64Mi" "replicaSource" "fixed exposure recovery replicas" "replicaValue" 3 "counted" true)
   (dict "id" "fieldsurvey" "stream" (printf "OBJ_%s" (default "serviceradar_fieldsurvey" $fieldSurvey.jetstreamBucket)) "source" "webNg.fieldSurveyArtifactStore.jetstreamMaxBucketBytes" "value" $fieldSurvey.jetstreamMaxBucketBytes "replicaSource" "" "replicaValue" nil "counted" true)
   (dict "id" "threatIntel" "stream" "OBJ_serviceradar_threat_intel" "source" "core.threatIntelRawPayloadStore.jetstreamMaxBucketBytes" "value" $threatIntel.jetstreamMaxBucketBytes "replicaSource" "" "replicaValue" nil "counted" true)
@@ -1685,6 +1775,17 @@ is about the disk, and nats.jetstream.allowOvercommit does not skip it.
 ) -}}
 {{- end -}}
 
+{{- $events := .Values.cameraRecordingEvents -}}
+{{- $capture := eq (include "serviceradar.cameraRecordingEventsEnabled" .) "true" -}}
+{{- $removed := eq (include "serviceradar.strictBool" (dict "name" "cameraRecordingEvents.decommissioned" "value" $events.decommissioned "default" false)) "true" -}}
+{{- if and $capture $removed -}}{{ fail "cameraRecordingEvents cannot be enabled and decommissioned" }}{{- end -}}
+{{- if not $removed -}}
+{{- $recordingBytes := $events.maxBytes -}}
+{{- if kindIs "invalid" $recordingBytes -}}
+{{- $recordingBytes = (get (dict "tenant-2g" "3Mi" "medium" "32Mi") $profileName | default "64Mi") -}}
+{{- end -}}
+{{- $entries = append $entries (dict "id" "cameraRecordingEvents" "stream" "CAMERA_RECORDING_EVENTS" "source" "cameraRecordingEvents.maxBytes" "value" $recordingBytes "replicaSource" "cameraRecordingEvents.replicas" "replicaValue" $events.replicas "counted" true) -}}
+{{- end -}}
 {{- $sizes := dict -}}
 {{- $full := int64 0 -}}
 {{- $spread := int64 0 -}}
@@ -1713,17 +1814,25 @@ is about the disk, and nats.jetstream.allowOvercommit does not skip it.
 {{- if ne $r $configuredR -}}
 {{- $capNote = printf " (capped from R%d by nats.replicas)" $configuredR -}}
 {{- end -}}
+{{- $budgetR := $r -}}
+{{- if $e.replicaFloor -}}
+{{- $floorR := int64 (include "serviceradar.jetstreamEffectiveReplicas" (dict "root" $ "value" (index $profileReplicas $e.id) "what" "files/jetstream-profiles.yaml replicas")) -}}
+{{- if gt $floorR $budgetR -}}
+{{- $budgetR = $floorR -}}
+{{- $capNote = printf "%s (budgeted at the profile's R%d: an existing stream's replicas are never lowered)" $capNote $floorR -}}
+{{- end -}}
+{{- end -}}
 {{- $bucket := "not counted" -}}
 {{- if $e.counted -}}
-{{- if ge $r $natsReplicas -}}
+{{- if ge $budgetR $natsReplicas -}}
 {{- $full = add $full $mb -}}
 {{- $bucket = "full" -}}
 {{- else -}}
-{{- $spread = add $spread (mul $mb $r) -}}
+{{- $spread = add $spread (mul $mb $budgetR) -}}
 {{- if gt $mb $largest -}}{{- $largest = $mb -}}{{- end -}}
 {{- $bucket = "spread" -}}
 {{- end -}}
-{{- $lines = append $lines (printf "%s: %d bytes (%.2f GiB) x R%d%s, %s [%s]" $e.stream $mb (divf $mb 1073741824) $r $capNote $bucket $src) -}}
+{{- $lines = append $lines (printf "%s: %d bytes (%.2f GiB) x R%d%s, %s [%s]" $e.stream $mb (divf $mb 1073741824) $budgetR $capNote $bucket $src) -}}
 {{- end -}}
 {{- $_ := set $sizes $e.id (dict "stream" $e.stream "maxBytes" (printf "%d" $mb) "replicas" (printf "%d" $r) "source" $src "bucket" $bucket) -}}
 {{- end -}}
@@ -2167,4 +2276,43 @@ dnsConfig:
   {{- $resultPorts = append $resultPorts (dict "name" "syslog-tcp" "protocol" "TCP" "port" (default 514 $tcpPort.port) "targetPort" (default 514 $tcpPort.targetPort)) -}}
 {{- end -}}
 {{- toJson (dict "enabled" (and (eq (include "serviceradar.boolDefaultTrue" (list $collector "enabled")) "true") (gt (len $resultPorts) 0)) "type" (default "LoadBalancer" $service.type) "annotations" (default (dict) $service.annotations) "externalTrafficPolicy" (default "" $service.externalTrafficPolicy) "loadBalancerIP" (default "" $address) "ports" $resultPorts) -}}
+{{- end -}}
+
+{{- define "serviceradar.distributionTlsValidateOverrides" -}}
+  {{- $component := .component -}}
+  {{- $vals := default (dict) .values -}}
+  {{- $extraEnv := default (dict) $vals.extraEnv -}}
+  {{- $extraEnvValueFrom := default (dict) $vals.extraEnvValueFrom -}}
+  {{- range $key := list "CLUSTER_TLS_ENABLED" "ENABLE_TLS_DIST" "SSL_DIST_OPTFILE" -}}
+    {{- if hasKey $extraEnv $key -}}
+      {{- fail (printf "%s.extraEnv.%s is reserved for Erlang distribution TLS" $component $key) -}}
+    {{- end -}}
+    {{- if hasKey $extraEnvValueFrom $key -}}
+      {{- fail (printf "%s.extraEnvValueFrom.%s is reserved for Erlang distribution TLS" $component $key) -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+
+{{- define "serviceradar.distributionTlsEnv" -}}
+- name: CLUSTER_TLS_ENABLED
+  value: "true"
+- name: ENABLE_TLS_DIST
+  value: "true"
+- name: SSL_DIST_OPTFILE
+  value: "/etc/serviceradar/distribution/ssl_dist.conf"
+{{- end -}}
+
+{{- define "serviceradar.distributionTlsMount" -}}
+- name: distribution-tls
+  mountPath: /etc/serviceradar/distribution
+  readOnly: true
+{{- end -}}
+
+{{- define "serviceradar.distributionTlsVolume" -}}
+- name: distribution-tls
+  configMap:
+    name: serviceradar-distribution-tls
+    items:
+      - key: {{ printf "%s.conf" . | quote }}
+        path: ssl_dist.conf
 {{- end -}}

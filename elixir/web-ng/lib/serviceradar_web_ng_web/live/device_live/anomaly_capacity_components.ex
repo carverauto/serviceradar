@@ -1546,7 +1546,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
 
   defp cleared_capacity_notice?(row) do
     status = normalize_text(value(row, "status"))
-    text = normalize_text(finding_title(row) || finding_reason(row))
+    text = normalize_text(finding_title(row))
 
     status in ["inactive", "cleared", "resolved", "closed"] or String.contains?(text, "cleared")
   end

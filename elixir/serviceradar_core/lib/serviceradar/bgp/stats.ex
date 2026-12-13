@@ -11,8 +11,6 @@ defmodule ServiceRadar.BGP.Stats do
 
   alias ServiceRadar.Repo
 
-  require Ash.Query
-
   @doc """
   Get traffic aggregated by AS number.
 

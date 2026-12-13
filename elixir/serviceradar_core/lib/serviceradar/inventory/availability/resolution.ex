@@ -462,7 +462,6 @@ defmodule ServiceRadar.Inventory.Availability.Resolution do
     at |> DateTime.from_naive!("Etc/UTC") |> microsecond_precision()
   end
 
-  defp to_naive(nil), do: nil
   defp to_naive(%DateTime{} = at), do: DateTime.to_naive(at)
 
   defp microsecond_precision(%DateTime{microsecond: {microsecond, _}} = at),

@@ -33,6 +33,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.Events do
       when event in [
              "switch_tab",
              "active_scans_filter",
+             "toggle_availability_transition_events",
              "toggle_group",
              "delete_group",
              "run_sweep_group",

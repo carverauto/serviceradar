@@ -68,6 +68,9 @@ result =
           request["timeout_ms"]
         )
 
+      "recover" ->
+        ServiceRadarNVRClient.recover_block(config, request["block_id"], request["header"], request["timeout_ms"])
+
       "status" ->
         ServiceRadarNVRClient.status(config, request["timeout_ms"])
 

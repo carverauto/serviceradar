@@ -73,11 +73,8 @@ defmodule ServiceRadar.Plugins.PolicyOwnedAssignmentRecovery do
            permissions: permissions
          }}
 
-      {:error, :current_authority_denied} ->
-        {:error, :current_authority_denied}
-
-      _ ->
-        {:error, :initiating_principal_required}
+      {:error, :current_authority_denied} = error ->
+        error
     end
   end
 

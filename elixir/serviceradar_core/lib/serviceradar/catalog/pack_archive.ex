@@ -411,7 +411,8 @@ defmodule ServiceRadar.Catalog.PackArchive do
   end
 
   defp inflate_chunks(z, input, max_bytes, total, acc) do
-    <<slice::binary-size(min(byte_size(input), 16_384)), rest::binary>> = input
+    slice_size = min(byte_size(input), 16_384)
+    <<slice::binary-size(^slice_size), rest::binary>> = input
     chunks = :zlib.inflate(z, slice)
     next_total = total + IO.iodata_length(chunks)
 
@@ -544,8 +545,8 @@ defmodule ServiceRadar.Catalog.PackArchive do
         if byte_size(rest) < padded_len do
           {:error, :truncated_tar_archive}
         else
-          <<body::binary-size(size), _pad::binary-size(padded_len - size), after_entry::binary>> =
-            rest
+          padding = padded_len - size
+          <<body::binary-size(^size), _pad::binary-size(^padding), after_entry::binary>> = rest
 
           handle_tar_entry(
             typeflag,

@@ -42,7 +42,7 @@ defmodule ServiceRadar.Notifications.Suppression do
   | 2 | `:silence` | A deliberate, time-bounded, individually attributed act with a required comment. "Alice silenced this until 14:00 while migrating the core switch" ends the investigation; standing configuration does not. |
   | 3 | `:schedule` | Standing route configuration. Broad and durable, but nobody decided it *for this incident*. |
   | 4 | `:snoozed` | A per-alert deferral. Below silence and schedule because it is the narrowest and most transient of the three deliberate mutes; if a silence also covers the alert, the silence outlives the snooze and is the durable cause. |
-  | 5 | `:throttled` | Cadence, owned by the rule (`cooldown_seconds`) and only ever narrowed by the route (`throttle_seconds`). It says "you were paged recently", which is only interesting once nobody has muted the alert outright. |
+  | 5 | `:throttled` | Cadence, owned by the rule (`cooldown_seconds`) and only ever narrowed by the route (`throttle_seconds`). It says "you were paged recently", which is only interesting once nobody has muted the alert outright. Applies only to incident pages (`:fire`, `:renotify`, `:escalate`), never to `:resolve` close-outs. |
   | 6 | `:acknowledged` | A human already owns the incident, so an `:if_unacknowledged` rung of the ladder has nothing left to do. |
   | 7 | `:channel_disabled` | Mechanical and per-channel: the same dispatch to a sibling channel in the same fan-out set may go out normally. |
   | 8 | `:dependency` | RESERVED. Never returned by this change; see below. |
@@ -180,6 +180,8 @@ defmodule ServiceRadar.Notifications.Suppression do
       `route.throttle_seconds`, and `rule.cooldown_seconds`.
     * `:rule` - the stateful alert rule (`:cooldown_seconds`).
     * `:last_dispatch_at` - when this dedupe key last produced a dispatch.
+    * `:lifecycle_reason` - `:fire`, `:renotify`, `:escalate`, or `:resolve`.
+      `:resolve` close-outs are exempt from `:throttled` cadence suppression.
     * `:dedupe_key`, `:alert_snapshot` - carried through to
       `to_delivery_attributes/2`; never inspected by a decision.
 
@@ -463,6 +465,11 @@ defmodule ServiceRadar.Notifications.Suppression do
       :allow
     end
   end
+
+  # Resolution close-outs close an open incident notification and must not be
+  # suppressed by the cadence window of the fire/renotify page they close.
+  defp check(:throttled, %{lifecycle_reason: reason}) when reason in [:resolve, "resolve"],
+    do: :allow
 
   defp check(:throttled, context) do
     now = fetch_now!(context)

@@ -18,7 +18,8 @@ defmodule ServiceRadar.Notifications.PluginTargetTest do
       capability the agent then refuses.
   """
 
-  use ExUnit.Case, async: true
+  # Mutates application env in `describe "platform_agent/0"`.
+  use ExUnit.Case, async: false
 
   alias ServiceRadar.Notifications.PluginTarget
 

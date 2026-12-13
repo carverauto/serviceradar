@@ -517,9 +517,6 @@ defmodule ServiceRadar.Inventory.Remediation.ProxmoxUnfuse do
 
         {:error, reason} ->
           {:error, reason}
-
-        {:error, reason, _stacktrace} ->
-          {:error, reason}
       end
     else
       {:error, reason} -> {:error, {:manifest_preflight_failed, reason}}

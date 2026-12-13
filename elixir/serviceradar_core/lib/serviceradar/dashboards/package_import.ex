@@ -93,7 +93,8 @@ defmodule ServiceRadar.Dashboards.PackageImport do
       "data_frames" => manifest.data_frames,
       "capabilities" => manifest.capabilities,
       "settings_schema" => manifest.settings_schema,
-      "source" => manifest.source
+      "source" => manifest.source,
+      "api_proxy" => manifest.api_proxy
     }
     |> Enum.reject(fn {_key, value} -> is_nil(value) end)
     |> Map.new()

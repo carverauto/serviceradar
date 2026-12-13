@@ -11,8 +11,6 @@ defmodule ServiceRadar.Inventory.Sync.Normalize do
   alias ServiceRadar.Inventory.PassiveFingerprintPayload
   alias ServiceRadar.Inventory.Sync.FieldAliases
 
-  require Logger
-
   @unknown_inventory_values ~w(unknown n/a na none null unspecified)
 
   def normalize_update(update) when is_map(update) do
@@ -139,8 +137,6 @@ defmodule ServiceRadar.Inventory.Sync.Normalize do
     |> maybe_put("model", get_string(update, ["model", :model]))
     |> maybe_put("risk_score", get_int_string(update, ["risk_score", :risk_score]))
   end
-
-  defp merge_top_level_inventory_metadata(_metadata, _update), do: %{}
 
   defp merge_canonical_inventory_metadata(metadata) when is_map(metadata) do
     device_type = first_meaningful_string(metadata, FieldAliases.device_type_aliases())

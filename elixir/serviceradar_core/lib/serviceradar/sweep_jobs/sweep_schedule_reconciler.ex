@@ -15,7 +15,6 @@ defmodule ServiceRadar.SweepJobs.SweepScheduleReconciler do
   alias ServiceRadar.SweepJobs.SweepGroup
   alias ServiceRadar.SweepJobs.SweepMonitorWorker
 
-  require Ash.Query
   require Logger
 
   @default_interval_seconds 60

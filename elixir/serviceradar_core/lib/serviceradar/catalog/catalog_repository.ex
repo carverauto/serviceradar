@@ -80,7 +80,6 @@ defmodule ServiceRadar.Catalog.CatalogRepository do
       else
         case normalize_and_validate(changeset) do
           {:ok, updates} when map_size(updates) > 0 -> {:atomic, updates}
-          {:ok, _} -> :ok
           {:error, errors} -> {:error, errors}
         end
       end

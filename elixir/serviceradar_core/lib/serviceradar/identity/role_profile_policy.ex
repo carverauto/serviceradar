@@ -15,8 +15,6 @@ defmodule ServiceRadar.Identity.RoleProfilePolicy do
   alias ServiceRadar.Identity.UserGroup
   alias ServiceRadar.Repo
 
-  require Ash.Query
-
   @permission "settings.rbac.manage"
   @boundary_context %{privilege_boundary_owned: true}
 

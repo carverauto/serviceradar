@@ -773,14 +773,9 @@ defmodule ServiceRadarWebNGWeb.Admin.JobLive.Show do
     format_ms(diff_ms)
   end
 
-  defp format_ms(nil), do: "—"
-
   defp format_ms(ms) when ms < 1000, do: "#{round(ms)}ms"
   defp format_ms(ms) when ms < 60_000, do: "#{Float.round(ms / 1000, 1)}s"
   defp format_ms(ms), do: "#{Float.round(ms / 60_000, 1)}m"
-
-  defp format_errors(nil), do: "No error details"
-  defp format_errors([]), do: "No error details"
 
   defp format_errors(errors) when is_list(errors) do
     Enum.map_join(errors, "\n", fn error ->

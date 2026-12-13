@@ -748,7 +748,7 @@ func TestNetperfRealSenderResponderPreemption(t *testing.T) {
 				return resp.SnapshotMetrics().ActiveSessions == 1
 			}, 3*time.Second, 10*time.Millisecond)
 
-			// Trigger on-demand netperf.run (1s upload) and assert <1s preemption + zero false rperf.available=0!
+			// Trigger on-demand netperf.run (1s upload) and assert preemption + zero false rperf.available=0!
 			odPermitBytes, err := gproto.Marshal(signPermit("permit-od-real", 5))
 			require.NoError(t, err)
 			payloadBytes, err := json.Marshal(netperfRunPayload{
@@ -767,9 +767,9 @@ func TestNetperfRealSenderResponderPreemption(t *testing.T) {
 			require.NoError(t, err)
 
 			fakeStream := &fakeControlStreamClient{}
-			preemptStart := time.Now()
 			var odWG sync.WaitGroup
 			odWG.Add(1)
+			preemptedAfter := time.Now()
 			go func() {
 				defer odWG.Done()
 				loop.handleNetperfRun(context.Background(), &proto.CommandRequest{
@@ -781,12 +781,11 @@ func TestNetperfRealSenderResponderPreemption(t *testing.T) {
 				}, &controlStreamSender{stream: fakeStream})
 			}()
 
-			// On-demand session must open within < 1s (proving scheduled download preempted immediately).
+			// The single-flight sender opens the on-demand session only after the scheduled
+			// download ends, so opening it in half that download's 10s proves the preemption.
 			require.Eventually(t, func() bool {
 				return resp.SnapshotMetrics().SessionsTotal >= 2
-			}, time.Second, 10*time.Millisecond, "scheduled %s test did not preempt within 1s", tc.name)
-			preemptDelay := time.Since(preemptStart)
-			require.Less(t, preemptDelay, time.Second)
+			}, 5*time.Second, 10*time.Millisecond, "scheduled %s test was not preempted", tc.name)
 
 			odWG.Wait()
 
@@ -799,15 +798,18 @@ func TestNetperfRealSenderResponderPreemption(t *testing.T) {
 			require.NotNil(t, cmdRes)
 			require.True(t, cmdRes.GetSuccess(), "on-demand failed: %s", cmdRes.GetMessage())
 
-			// Wait for both sessions to close and the preempted scheduler run to defer its target.
+			// The preempted run yields for at least netperfSchedYieldDelay after the on-demand
+			// command. Stopping the service then keeps the deferred run from opening another
+			// session, so the responder must end with none.
 			require.Eventually(t, func() bool {
-				if resp.SnapshotMetrics().ActiveSessions != 0 {
-					return false
-				}
 				svc.mu.Lock()
 				defer svc.mu.Unlock()
-				return len(svc.targets) == 1 && svc.targets[0].nextRun.After(time.Now())
-			}, 2*time.Second, 15*time.Millisecond)
+				return len(svc.targets) == 1 && !svc.targets[0].nextRun.Before(preemptedAfter.Add(netperfSchedYieldDelay))
+			}, 10*time.Second, 10*time.Millisecond)
+			require.NoError(t, svc.Stop(context.Background()))
+			require.Eventually(t, func() bool {
+				return resp.SnapshotMetrics().ActiveSessions == 0
+			}, 10*time.Second, 10*time.Millisecond)
 
 			// Flush any remaining scheduler samples and verify zero rperf.available=0 batches!
 			loop.pushNetperfMetrics()

@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/hex"
@@ -15,9 +16,16 @@ import (
 	"time"
 
 	"github.com/carverauto/serviceradar/go/pkg/natsutil"
+	"golang.org/x/sys/unix"
 )
 
-const managedCertificatePolicyDomain = "serviceradar.certificate-policy.v1\x00"
+const (
+	managedCertificatePolicyDomain     = "serviceradar.certificate-policy.v1\x00"
+	managedCertificatePolicyTempPrefix = ".policy-"
+	managedCertificatePolicyStageName  = ".policy.tmp"
+	managedCertificatePolicyTempMaxAge = time.Minute
+	managedCertificatePolicyFileMode   = 0644
+)
 
 type managedCertificatePolicySnapshot struct {
 	Version             int                                        `json:"version"`
@@ -33,7 +41,7 @@ type managedCertificatePolicyStore struct {
 	now  func() time.Time
 }
 
-func runManagedCertificatePolicyUpdater(input io.Reader, output io.Writer) error {
+func runManagedCertificatePolicyUpdater(ctx context.Context, input io.Reader, output io.Writer) error {
 	if err := validatePrivilegedAddonRootOwnership(managedCertificateRoot); err != nil {
 		return err
 	}
@@ -66,14 +74,14 @@ func runManagedCertificatePolicyUpdater(input io.Reader, output io.Writer) error
 	}
 	defer unlock()
 	store := managedCertificatePolicyStore{path: ManagedCertificatePolicyPath, key: ed25519.PublicKey(key), now: time.Now}
-	result, err := store.install(envelope)
+	result, err := store.install(ctx, envelope)
 	if err != nil {
 		return err
 	}
 	return json.NewEncoder(output).Encode(result)
 }
 
-func (s managedCertificatePolicyStore) install(envelope ManagedCertificatePolicyEnvelope) (*ManagedCertificatePolicyInstallation, error) {
+func (s managedCertificatePolicyStore) install(ctx context.Context, envelope ManagedCertificatePolicyEnvelope) (*ManagedCertificatePolicyInstallation, error) {
 	message := append([]byte(managedCertificatePolicyDomain), envelope.Payload...)
 	if !ed25519.Verify(s.key, message, envelope.Signature) {
 		return nil, fmt.Errorf("%w: certificate policy signature is invalid", errManagedCertificates)
@@ -83,6 +91,11 @@ func (s managedCertificatePolicyStore) install(envelope ManagedCertificatePolicy
 		return nil, err
 	}
 	if err := snapshot.validate(s.now()); err != nil {
+		return nil, err
+	}
+	dir := filepath.Dir(s.path)
+	sweepStalePolicyTempFiles(dir, s.now())
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	previous, err := os.ReadFile(s.path)
@@ -101,29 +114,64 @@ func (s managedCertificatePolicyStore) install(envelope ManagedCertificatePolicy
 			return &ManagedCertificatePolicyInstallation{true, snapshot.GeneratedAt, snapshot.ValidUntil}, nil
 		}
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(s.path), ".policy-")
-	if err != nil {
+	// Use a fixed staging name under the exclusive .policy.lock so even a hard kill
+	// between write and rename cannot accumulate unbounded temp files in the directory.
+	stagePath := filepath.Join(dir, managedCertificatePolicyStageName)
+	defer func() { _ = os.Remove(stagePath) }()
+	if err := writeAndSyncPolicyStageFile(stagePath, envelope.Payload); err != nil {
 		return nil, err
 	}
-	path := tmp.Name()
-	defer func() { _ = os.Remove(path) }()
-	if err := tmp.Close(); err != nil {
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if err := writeAndSyncTempFile(path, envelope.Payload, 0644); err != nil {
+	if err := os.Rename(stagePath, s.path); err != nil {
 		return nil, err
 	}
-	// A restrictive agent umask must not prevent receiver processes reading policy.
-	if err := os.Chmod(path, 0644); err != nil {
-		return nil, err
-	}
-	if err := os.Rename(path, s.path); err != nil {
-		return nil, err
-	}
-	if err := syncCertDir(filepath.Dir(s.path)); err != nil {
+	if err := syncCertDir(dir); err != nil {
 		return nil, err
 	}
 	return &ManagedCertificatePolicyInstallation{true, snapshot.GeneratedAt, snapshot.ValidUntil}, nil
+}
+
+func sweepStalePolicyTempFiles(dir string, now time.Time) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasPrefix(name, managedCertificatePolicyTempPrefix) || entry.IsDir() {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		if now.Sub(info.ModTime()) >= managedCertificatePolicyTempMaxAge {
+			_ = os.Remove(filepath.Join(dir, name))
+		}
+	}
+}
+
+func writeAndSyncPolicyStageFile(stagePath string, data []byte) error {
+	f, err := os.OpenFile(stagePath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|unix.O_NOFOLLOW, managedCertificatePolicyFileMode)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	// A restrictive agent umask must not prevent receiver processes reading policy.
+	if err := f.Chmod(managedCertificatePolicyFileMode); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
 }
 
 func (p managedCertificatePolicySnapshot) validate(now time.Time) error {

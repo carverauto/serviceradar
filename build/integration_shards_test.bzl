@@ -29,6 +29,7 @@ load(
 
 _FIXED_EXTERNAL_RESOURCE_SRCS = [
     "test/serviceradar/network_discovery/contained_dgraph_projection_test.exs",
+    "test/serviceradar/network_discovery/horizon_egress_prune_dgraph_test.exs",
     "test/serviceradar/network_discovery/mapper_dgraph_projection_test.exs",
     "test/serviceradar/observability/mtr_graph_integration_test.exs",
     "test/serviceradar/scans/adhoc_scan_nats_e2e_test.exs",

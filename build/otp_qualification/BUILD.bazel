@@ -1,0 +1,38 @@
+# Exercise the BEAM release and crypto files that are passed to OCI packaging.
+genrule(
+    name = "nats_tls_qualification",
+    srcs = [
+        "nats_handshake.exs",
+        "//elixir/serviceradar_core_elx:release_tar",
+        "//third_party/openssl:elixir_runtime_layer",
+    ],
+    outs = ["nats_tls_qualification.ok"],
+    cmd = """
+set -euo pipefail
+work=$$(mktemp -d)
+trap 'rm -rf "$$work"' EXIT
+mkdir -p "$$work/app" "$$work/nats"
+tar -xzf "$(location //elixir/serviceradar_core_elx:release_tar)" -C "$$work/app"
+tar -xf "$(location //third_party/openssl:elixir_runtime_layer)" -C "$$work"
+
+export SR_QUALIFICATION_TMP="$$work/nats"
+export SR_QUALIFICATION_BROKER="$$PWD/$(location @nats_server_linux_amd64//:nats_server)"
+export SR_QUALIFICATION_TEST="$$PWD/$(location nats_handshake.exs)"
+export PATH="$$work/app/bin:$$PATH"
+export LD_LIBRARY_PATH="$$work/app/openssl/lib"
+export OPENSSL_MODULES="$$work/app/openssl/modules"
+# The transport probe starts OTP and Gnat with an isolated release config.
+printf '[].\n' > "$$work/qualification.config"
+export RELEASE_SYS_CONFIG="$$work/qualification"
+export RELEASE_DISTRIBUTION=none
+export ELIXIR_ERL_OPTIONS="+S 2:2 +A 2 +fnu"
+"$$work/app/bin/serviceradar_core_elx" eval 'Code.require_file(System.fetch_env!("SR_QUALIFICATION_TEST"))'
+touch "$@"
+""",
+    tags = ["manual"],
+    target_compatible_with = [
+        "@platforms//cpu:x86_64",
+        "@platforms//os:linux",
+    ],
+    tools = ["@nats_server_linux_amd64//:nats_server"],
+)

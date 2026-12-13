@@ -5,6 +5,7 @@ defmodule ServiceRadar.Inventory.DeviceInventoryRollupDbTest do
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Inventory.SyncIngestor
   alias ServiceRadar.Repo
+  alias ServiceRadar.Repo.DirectSession
   alias ServiceRadar.Repo.Migrations.BatchDeviceInventoryRollups, as: Migration
 
   @moduletag :integration
@@ -323,27 +324,28 @@ defmodule ServiceRadar.Inventory.DeviceInventoryRollupDbTest do
   # closes its connection; the lock timeout ends any wait a closed session left behind.
   defp start_session(statements) do
     parent = self()
-    config = Keyword.drop(Repo.config(), [:pool, :pool_size, :name])
 
     session =
       Task.async(fn ->
-        {:ok, conn} = Postgrex.start_link(Keyword.put(config, :pool_size, 1))
-
-        Postgrex.transaction(conn, fn tx ->
-          Postgrex.query!(tx, "SET LOCAL lock_timeout = #{@wait_ms}", [])
-          %{rows: [[backend]]} = Postgrex.query!(tx, "SELECT pg_backend_pid()", [])
-          send(parent, {:backend, self(), backend})
-          send(parent, {:ran, self(), run_statements(tx, statements)})
-
-          receive do
-            :release -> Postgrex.rollback(tx, :released)
-          end
-        end)
+        DirectSession.run(&run_session(&1, parent, statements))
       end)
 
     task_pid = session.pid
     assert_receive {:backend, ^task_pid, backend}, @wait_ms
     {session, backend}
+  end
+
+  defp run_session(conn, parent, statements) do
+    Postgrex.transaction(conn, fn tx ->
+      Postgrex.query!(tx, "SET LOCAL lock_timeout = #{@wait_ms}", [])
+      %{rows: [[backend]]} = Postgrex.query!(tx, "SELECT pg_backend_pid()", [])
+      send(parent, {:backend, self(), backend})
+      send(parent, {:ran, self(), run_statements(tx, statements)})
+
+      receive do
+        :release -> Postgrex.rollback(tx, :released)
+      end
+    end)
   end
 
   defp run_statements(tx, statements) do

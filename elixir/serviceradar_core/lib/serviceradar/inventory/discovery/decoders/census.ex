@@ -22,8 +22,6 @@ defmodule ServiceRadar.Inventory.Discovery.Decoders.Census do
   alias ServiceRadar.Inventory.Discovery.Decoders.Timestamps
   alias ServiceRadar.Inventory.Identity.Address
 
-  require Logger
-
   @metadata_prefix "device_census."
 
   @type observation :: %{optional(String.t()) => term()}

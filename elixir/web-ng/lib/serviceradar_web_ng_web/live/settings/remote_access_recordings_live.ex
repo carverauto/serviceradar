@@ -12,8 +12,6 @@ defmodule ServiceRadarWebNGWeb.Settings.RemoteAccessRecordingsLive do
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.Settings.Shell
 
-  require Ash.Query
-
   @current_path "/settings/networks/recordings"
   @ssh_view_permission "devices.remote_access.ssh.open"
   @rdp_view_permission "devices.remote_access.rdp.open"

@@ -22,7 +22,6 @@ defmodule ServiceRadar.Plugins.Changes.PreparePolicyAssignmentRecoveryRequest do
       stamp_immutable_request(changeset, assignment, owner, requester)
     else
       {:error, reason} -> invalid_request(changeset, reason)
-      _ -> invalid_request(changeset, :legacy_assignment_unavailable)
     end
   end
 

@@ -16,6 +16,7 @@ rust_binary(
         cargo_only = True,
         normal = True,
     ) + [
+        "//rust/cert-policy:cert_policy",
         "//rust/config-bootstrap:config_bootstrap",
         "//rust/flowgger:flowgger_lib",
         "//rust/kvutil",

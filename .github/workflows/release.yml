@@ -1073,6 +1073,8 @@ jobs:
             "serviceradar-agent_${VERSION}_arm64.deb"
             "serviceradar-agent_${VERSION}_linux_amd64.tar.gz"
             "serviceradar-agent_${VERSION}_linux_arm64.tar.gz"
+            "terraform-provider-serviceradar_${VERSION}_linux_amd64.tar.gz"
+            "terraform-provider-serviceradar_${VERSION}_linux_arm64.tar.gz"
             "serviceradar-agent-release-manifest.json"
             "serviceradar-agent-release-manifest.sig"
             "SHA256SUMS"
@@ -1108,7 +1110,7 @@ jobs:
             [.assets[]? | select(.size > 0) | .name] as $names
             | $names[]
             | select(test("^serviceradar-.*\\.(deb|rpm|pkg|msi)$")
-                     or test("^serviceradar-agent_.*_linux_[a-z0-9]+\\.tar\\.gz$"))
+                     or test("^(serviceradar-agent|terraform-provider-serviceradar)_.*_linux_[a-z0-9]+\\.tar\\.gz$"))
             | select(. as $name | ($names | index($name + ".sha256")) == null)
           ' <<<"${response}")
           if [[ -n "${unchecked}" ]]; then

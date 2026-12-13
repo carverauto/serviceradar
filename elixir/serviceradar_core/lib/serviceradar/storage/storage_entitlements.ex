@@ -2,21 +2,18 @@ defmodule ServiceRadar.Storage.StorageEntitlements do
   @moduledoc """
   Runtime SaaS storage entitlement validation, row-locked singleton application,
   effective bounds evaluation, `pending` decrease projection/application at DB
-  `clock_timestamp()`, archive job holding, and `C3a` object-capacity reaping
-  (`F.3`, `F.4`, `F.5`, `F.7`, `F.9`, `design.md` `F1`–`F4`, `F8`).
+  `clock_timestamp()`, and archive job holding (`F.3`, `F.4`, `F.5`, `F.9`,
+  `design.md` `F1`–`F4`, `F8`). `ServiceRadar.Camera.ArchiveCapacity` enforces the
+  resulting space limit.
   """
 
   alias Ash.Error.Query.InvalidArgument
   alias Ecto.Adapters.SQL
   alias ServiceRadar.Actors.SystemActor
-  alias ServiceRadar.Camera.ArchiveBinding
   alias ServiceRadar.Camera.ArchiveCanonicalJSON
-  alias ServiceRadar.Camera.NVRArchiveReceipt
+  alias ServiceRadar.Camera.ArchiveCapacity
   alias ServiceRadar.Camera.RecordingArchiveSettings
-  alias ServiceRadar.Camera.RecordingCatalogEntry
   alias ServiceRadar.Camera.RecordingControlState
-  alias ServiceRadar.Camera.RecordingHold
-  alias ServiceRadar.Camera.RecordingHolds
   alias ServiceRadar.Camera.RetentionCalculator
   alias ServiceRadar.Repo
   alias ServiceRadar.Storage.StorageEntitlement
@@ -344,33 +341,6 @@ defmodule ServiceRadar.Storage.StorageEntitlements do
     }
   end
 
-  @doc """
-  Executes one `C3a` object-capacity reaper pass (`F.7`, `F.9`).
-
-  Enabled when `reaper_enabled?` holds (either from an applied hosted entitlement
-  setting `capacity_policy = :reap_oldest`, recording `entitlement:<revision>` on
-  each `RecordingDisposition`, or on a self-hosted install with
-  `object_budget_mode == :limited`, `object_capacity_policy == :reap_oldest`, and
-  `reaper_enabled: true`). Continues running under a durable recording stop (`F.9`),
-  never reaps held archive copies (`PD5`), and leaves any remaining `:present`
-  local copy untouched as local-only-after-archive-reaping (`C1`/`C3a`).
-  """
-  @spec reap_object_capacity(keyword()) :: {:ok, map()} | {:error, term()}
-  def reap_object_capacity(opts \\ []) when is_list(opts) do
-    now = Keyword.get(opts, :now, DateTime.utc_now())
-    eff = effective_state(Keyword.put(opts, :now, now))
-
-    with {:ok, base_settings} <- RecordingArchiveSettings.get_settings(actor: @system_actor) do
-      reap_spec = resolve_reaper_spec(base_settings, eff, opts)
-
-      if reap_spec.enabled? do
-        run_reaper_pass(base_settings, reap_spec, now, opts)
-      else
-        {:ok, %{reaper_enabled?: false, reaped_count: 0, reaped_bytes: 0, entries: []}}
-      end
-    end
-  end
-
   ## Internal lock & apply
 
   defp apply_locked(inst, parsed, actor, opts) do
@@ -496,9 +466,6 @@ defmodule ServiceRadar.Storage.StorageEntitlements do
         0
       end
 
-    reaper_enabled? =
-      row.recordings_enabled and row.recordings_capacity_policy == :reap_oldest
-
     recordings_state = %{
       present?: row.recordings_present,
       enabled: row.recordings_enabled,
@@ -509,7 +476,6 @@ defmodule ServiceRadar.Storage.StorageEntitlements do
       capacity_policy: row.recordings_capacity_policy,
       capacity_policy_source: "entitlement:#{row.revision}",
       entitlement_revision: row.revision,
-      reaper_enabled?: reaper_enabled?,
       retention_max_days: active_max_days,
       retention_default_days: row.recordings_retention_default_days,
       max_recording_cameras: row.recordings_max_cameras,
@@ -681,7 +647,8 @@ defmodule ServiceRadar.Storage.StorageEntitlements do
           "overage" => overage_json,
           "capacity_policy" => Atom.to_string(rec.capacity_policy),
           "capacity_policy_source" => rec.capacity_policy_source,
-          "reaper_enabled" => rec.reaper_enabled?,
+          "reaper_enabled" =>
+            ArchiveCapacity.reaper_enabled?(RecordingArchiveSettings.default_settings(), eff),
           "retention" => %{
             "max_days" => rec.retention_max_days,
             "default_days" => rec.retention_default_days
@@ -978,241 +945,6 @@ defmodule ServiceRadar.Storage.StorageEntitlements do
 
   defp maybe_put_pending(map, _key, :absent), do: map
   defp maybe_put_pending(map, key, {:present, val}), do: Map.put(map, key, val)
-
-  ## C3a object reaper pass
-
-  defp resolve_reaper_spec(settings, %{hosted?: true, applied?: true, recordings: rec}, _opts)
-       when is_map(rec) do
-    %{
-      enabled?: rec.reaper_enabled? == true and rec.hard_limit_bytes > 0,
-      hard_limit_bytes: rec.hard_limit_bytes,
-      low_water_percent: settings.object_low_water_percent || 80,
-      high_water_percent: settings.object_high_water_percent || 90,
-      settings_revision: "entitlement:#{rec.entitlement_revision}",
-      effective_settings: %{
-        "capacity_policy" => "reap_oldest",
-        "entitlement_revision" => rec.entitlement_revision,
-        "hard_limit_bytes" => rec.hard_limit_bytes,
-        "low_water_percent" => settings.object_low_water_percent || 80,
-        "high_water_percent" => settings.object_high_water_percent || 90
-      }
-    }
-  end
-
-  defp resolve_reaper_spec(settings, _eff, opts) do
-    flag_on? =
-      Keyword.get(
-        opts,
-        :self_hosted_reaper_enabled?,
-        Application.get_env(:serviceradar_core, :camera_object_reaper_enabled, false) == true
-      )
-
-    enabled? =
-      flag_on? and
-        settings.object_budget_mode == :limited and
-        is_integer(settings.object_budget_bytes) and settings.object_budget_bytes > 0 and
-        settings.object_capacity_policy == :reap_oldest
-
-    hard_limit = settings.object_budget_bytes || 0
-
-    %{
-      enabled?: enabled?,
-      hard_limit_bytes: hard_limit,
-      low_water_percent: settings.object_low_water_percent || 80,
-      high_water_percent: settings.object_high_water_percent || 90,
-      settings_revision: "operator:deployment",
-      effective_settings: %{
-        "capacity_policy" => "reap_oldest",
-        "hard_limit_bytes" => hard_limit,
-        "low_water_percent" => settings.object_low_water_percent || 80,
-        "high_water_percent" => settings.object_high_water_percent || 90
-      }
-    }
-  end
-
-  defp run_reaper_pass(settings, reap_spec, now, opts) do
-    high_water = trunc(reap_spec.hard_limit_bytes * reap_spec.high_water_percent / 100)
-    low_water = trunc(reap_spec.hard_limit_bytes * reap_spec.low_water_percent / 100)
-
-    with {:ok, summary} <- RetentionCalculator.usage_summary(actor: @system_actor, now: now) do
-      used_bytes = summary.archive.archive_used_bytes
-
-      if used_bytes <= high_water do
-        {:ok,
-         %{
-           reaper_enabled?: true,
-           used_bytes: used_bytes,
-           high_water_bytes: high_water,
-           low_water_bytes: low_water,
-           reaped_count: 0,
-           reaped_bytes: 0,
-           entries: []
-         }}
-      else
-        bytes_needed = max(0, used_bytes - low_water)
-        reap_candidates_until_target(settings, reap_spec, bytes_needed, now, opts)
-      end
-    end
-  end
-
-  defp reap_candidates_until_target(settings, reap_spec, bytes_needed, now, opts) do
-    entries = load_verified_reap_candidates(settings.active_archive_binding_id)
-    holds = load_active_holds()
-    receipts_by_id = load_receipts_map()
-    complete_delete? = Keyword.get(opts, :complete_deletion?, false)
-
-    {reaped_entries, reaped_bytes, _remaining} =
-      Enum.reduce_while(entries, {[], 0, bytes_needed}, fn entry, {acc, sum_b, rem_b} ->
-        if rem_b <= 0 do
-          {:halt, {acc, sum_b, 0}}
-        else
-          maybe_reap_single_entry(
-            entry,
-            holds,
-            receipts_by_id,
-            reap_spec,
-            complete_delete?,
-            now,
-            {acc, sum_b, rem_b}
-          )
-        end
-      end)
-
-    {:ok,
-     %{
-       reaper_enabled?: true,
-       settings_revision: reap_spec.settings_revision,
-       reaped_count: length(reaped_entries),
-       reaped_bytes: reaped_bytes,
-       entries: Enum.reverse(reaped_entries)
-     }}
-  end
-
-  defp maybe_reap_single_entry(
-         entry,
-         holds,
-         receipts_by_id,
-         reap_spec,
-         complete_delete?,
-         now,
-         {acc, sum_b, rem_b}
-       ) do
-    held? = Enum.any?(holds, &RecordingHolds.hold_protects_entry?(&1, entry))
-    blocked? = entry.archive_last_error_class == "blocked_by_provider"
-
-    if held? or blocked? do
-      {:cont, {acc, sum_b, rem_b}}
-    else
-      bytes = entry_archive_bytes(entry, receipts_by_id)
-      local_remained? = entry.local_state == :present
-
-      intent_attrs = %{
-        reason: :object_capacity,
-        settings_revision: reap_spec.settings_revision,
-        effective_settings: reap_spec.effective_settings,
-        local_copy_remained: local_remained?,
-        actor_id: "system:object_capacity_reaper"
-      }
-
-      case RecordingHolds.begin_copy_deletion_intent(
-             entry.id,
-             :archive,
-             intent_attrs,
-             actor: @system_actor,
-             now: now
-           ) do
-        {:ok, %{entry: deleting_entry, disposition: disp}} ->
-          final_entry =
-            maybe_complete_archive_reap(deleting_entry, disp, complete_delete?, now)
-
-          {:cont, {[final_entry | acc], sum_b + bytes, rem_b - bytes}}
-
-        {:error, _} ->
-          {:cont, {acc, sum_b, rem_b}}
-      end
-    end
-  end
-
-  defp maybe_complete_archive_reap(entry, _disp, false, _now), do: entry
-
-  defp maybe_complete_archive_reap(entry, disp, true, now) do
-    {:ok, _} =
-      RecordingHolds.record_disposition_step(disp, :executed, %{}, actor: @system_actor)
-
-    {:ok, _} =
-      RecordingHolds.record_disposition_step(disp, :verified_absent, %{}, actor: @system_actor)
-
-    {:ok, deleted} =
-      entry
-      |> Ash.Changeset.for_update(:transition_archive_state, %{
-        archive_state: :deleted,
-        archive_deleted_reason: :object_capacity,
-        archive_state_at: now
-      })
-      |> Ash.update(actor: @system_actor)
-
-    deleted
-  end
-
-  defp load_verified_reap_candidates(active_binding_id) do
-    same_bucket_ids = same_bucket_binding_ids(active_binding_id)
-
-    query =
-      RecordingCatalogEntry
-      |> Ash.Query.filter(local_state != :quarantined and archive_state == :verified)
-      |> Ash.Query.sort(timeline_start_us: :asc, sealed_at: :asc, id: :asc)
-
-    query =
-      if same_bucket_ids == [] do
-        query
-      else
-        Ash.Query.filter(query, archive_binding_id in ^same_bucket_ids)
-      end
-
-    Ash.read!(query, actor: @system_actor)
-  end
-
-  defp same_bucket_binding_ids(nil), do: []
-
-  defp same_bucket_binding_ids(active_id) do
-    bindings = Ash.read!(ArchiveBinding, actor: @system_actor)
-
-    case Enum.find(bindings, &(to_string(&1.id) == to_string(active_id))) do
-      nil ->
-        [active_id]
-
-      active ->
-        bindings
-        |> Enum.filter(&(&1.endpoint == active.endpoint and &1.bucket == active.bucket))
-        |> Enum.map(& &1.id)
-    end
-  end
-
-  defp load_active_holds do
-    RecordingHold
-    |> Ash.Query.filter(state == :accepted)
-    |> Ash.read!(actor: @system_actor)
-  end
-
-  defp load_receipts_map do
-    NVRArchiveReceipt
-    |> Ash.read!(actor: @system_actor)
-    |> Map.new(&{to_string(&1.id), &1})
-  end
-
-  defp entry_archive_bytes(entry, receipts_by_id) do
-    case entry.nvr_archive_receipt_id &&
-           Map.get(receipts_by_id, to_string(entry.nvr_archive_receipt_id)) do
-      %NVRArchiveReceipt{objects: objects} when is_list(objects) ->
-        Enum.reduce(objects, 0, fn obj, acc ->
-          len = if is_map(obj), do: obj["length"] || obj[:length] || 0, else: 0
-          acc + max(0, len)
-        end)
-
-      _ ->
-        max(0, entry.media_bytes || 0)
-    end
-  end
 
   ## Helpers & DB loading
 

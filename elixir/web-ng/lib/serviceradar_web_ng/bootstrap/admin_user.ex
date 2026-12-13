@@ -16,7 +16,6 @@ defmodule ServiceRadarWebNG.Bootstrap.AdminUser do
   alias ServiceRadar.Identity.Users
   alias ServiceRadar.Repo
 
-  require Ash.Query
   require Logger
 
   Module.register_attribute(__MODULE__, :sobelow_skip, accumulate: true)

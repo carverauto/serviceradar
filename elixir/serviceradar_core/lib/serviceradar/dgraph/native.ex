@@ -81,6 +81,14 @@ defmodule ServiceRadar.Dgraph.Native do
   @spec replace_contained_edge(url(), map(), deadline_ms()) :: submission()
   def replace_contained_edge(_url, _edge, _deadline_ms), do: :erlang.nif_error(:nif_not_loaded)
 
+  @doc """
+  Replace a batch of `HOSTED_ON` edges and their `CONTAINS` twins in chunked
+  atomic transactions.
+  """
+  @spec replace_hosted_containment_edges(url(), [map()], deadline_ms()) :: submission()
+  def replace_hosted_containment_edges(_url, _edges, _deadline_ms),
+    do: :erlang.nif_error(:nif_not_loaded)
+
   @spec upsert_canonical_edge(url(), map(), deadline_ms()) :: submission()
   def upsert_canonical_edge(_url, _edge, _deadline_ms), do: :erlang.nif_error(:nif_not_loaded)
 
@@ -156,16 +164,6 @@ defmodule ServiceRadar.Dgraph.Native do
   def query_blast_radius(_url, _seed_id, _max_hops, _limit, _deadline_ms),
     do: :erlang.nif_error(:nif_not_loaded)
 
-  @spec query_shared_fate_spofs(url(), pos_integer(), pos_integer(), deadline_ms()) ::
-          submission()
-  def query_shared_fate_spofs(_url, _min_targets, _limit, _deadline_ms),
-    do: :erlang.nif_error(:nif_not_loaded)
-
-  @spec query_customer_cone(url(), String.t(), non_neg_integer(), pos_integer(), deadline_ms()) ::
-          submission()
-  def query_customer_cone(_url, _asn_id, _max_hops, _limit, _deadline_ms),
-    do: :erlang.nif_error(:nif_not_loaded)
-
   @spec query_multi_hop_trace(
           url(),
           String.t(),
@@ -188,5 +186,21 @@ defmodule ServiceRadar.Dgraph.Native do
 
   @spec reconcile_egress_edges(url(), [String.t()], [String.t()], deadline_ms()) :: submission()
   def reconcile_egress_edges(_url, _device_ids, _keep_link_keys, _deadline_ms),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  @spec scan_external_prune_page(
+          url(),
+          String.t(),
+          non_neg_integer(),
+          pos_integer(),
+          deadline_ms()
+        ) ::
+          submission()
+  def scan_external_prune_page(_url, _phase, _after_uid, _page_size, _deadline_ms),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  @spec delete_external_prune_items(url(), String.t(), [String.t()], deadline_ms()) ::
+          submission()
+  def delete_external_prune_items(_url, _phase, _uids, _deadline_ms),
     do: :erlang.nif_error(:nif_not_loaded)
 end

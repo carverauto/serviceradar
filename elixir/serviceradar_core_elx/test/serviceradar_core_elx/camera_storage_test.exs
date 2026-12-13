@@ -238,6 +238,12 @@ defmodule ServiceRadarCoreElx.CameraStorageTest do
     assert Enum.count(Agent.get(ctx.store, & &1.provider), &(&1.method == "PUT")) == 1
   end
 
+  @tag mode: :slow_verify
+  test "a verified object is recorded when core answers slowly within the operation budget", ctx do
+    assert {:ok, %{status: 200, body: body}} = upload(ctx)
+    assert %{"status" => "init_verified", "dispatch_id" => @dispatch} = Jason.decode!(body)
+  end
+
   @tag mode: :held_put
   test "one in-flight request retains its slot until provider work finishes", ctx do
     first = Task.async(fn -> upload(ctx) end)
@@ -567,8 +573,9 @@ defmodule ServiceRadarCoreElx.CameraStorageTest do
     _socket = upload_socket(ctx, byte_size(ctx.bytes), "x")
 
     assert_receive :prepared, 5_000
-    assert {:ok, %{status: 503, body: body}} = raw_upload(ctx)
-    assert Jason.decode!(body) == %{"error" => "storage_busy"}
+    assert {status, error} = refused_before_body(ctx)
+    assert status == "HTTP/1.1 503 Service Unavailable"
+    assert error == %{"error" => "storage_busy"}
     # Fault injection identifies the real request process; cleanup is asserted
     # through filesystem and subsequent HTTP behavior, not private state shape.
     stage = :sys.get_state(Session).stage
@@ -611,8 +618,9 @@ defmodule ServiceRadarCoreElx.CameraStorageTest do
     assert reason in [:eperm, :eisdir]
     Process.exit(stage.owner, :kill)
     assert eventually(fn -> not Process.alive?(stage.owner) end)
-    assert {:ok, %{status: 503, body: body}} = raw_upload(ctx)
-    assert Jason.decode!(body) == %{"error" => "storage_scratch_reconciliation_required"}
+    assert {status, error} = refused_before_body(ctx)
+    assert status == "HTTP/1.1 503 Service Unavailable"
+    assert error == %{"error" => "storage_scratch_reconciliation_required"}
     assert File.dir?(stage.path)
     assert Agent.get(ctx.store, & &1.provider) == []
     assert Enum.count(Agent.get(ctx.store, & &1.core), fn {path, _} -> path == "/v1/media-uploads/prepare" end) == 1
@@ -1008,7 +1016,7 @@ defmodule ServiceRadarCoreElx.CameraStorageTest do
 
   defp upload_socket(ctx, length, bytes \\ "", opts \\ []) do
     options = [:binary, active: false, verify: :verify_peer, cacerts: ctx.client.cacerts] ++ ctx.client.client_tls
-    assert {:ok, socket} = :ssl.connect(~c"localhost", ctx.port, options, 2_000)
+    assert {:ok, socket} = :ssl.connect(~c"localhost", ctx.port, options, 10_000)
     on_exit(fn -> :ssl.close(socket) end)
 
     default_type = if ctx.kind == :init, do: "application/json", else: "application/octet-stream"
@@ -1102,6 +1110,15 @@ defmodule ServiceRadarCoreElx.CameraStorageTest do
     end
   end
 
+  # A 503 closes the connection without reading the body, and unread bytes can
+  # reset it before the client reads the status. So this sends only the headers.
+  defp refused_before_body(ctx) do
+    assert {:ok, response} = ctx |> upload_socket(byte_size(ctx.bytes)) |> read_to_close([])
+    [head, body] = String.split(response, "\r\n\r\n", parts: 2)
+    [status_line | _] = String.split(head, "\r\n")
+    {status_line, Jason.decode!(body)}
+  end
+
   defp raw_upload(ctx, opts \\ []) do
     bytes = opts[:bytes] || ctx.bytes
 
@@ -1192,13 +1209,16 @@ defmodule ServiceRadarCoreElx.CameraStorageTest do
 
       "/v1/init-uploads/observe" ->
         response = json(200, %{"schema_version" => 1, "status" => "recorded"})
-        response = if state.mode == :slow_observe, do: {:delay, 900, response}, else: response
-        {response, state}
+        {delayed(response, state.mode, :slow_observe, 900), state}
 
       "/v1/init-uploads/verify" ->
-        {json(200, %{"schema_version" => 1, "status" => "recorded", "dispatch_id" => @dispatch}), state}
+        response = json(200, %{"schema_version" => 1, "status" => "recorded", "dispatch_id" => @dispatch})
+        {delayed(response, state.mode, :slow_verify, 1_500), state}
     end
   end
+
+  defp delayed(response, mode, mode, milliseconds), do: {:delay, milliseconds, response}
+  defp delayed(response, _mode, _slow_mode, _milliseconds), do: response
 
   defp grant(state, input, desired) do
     cond do

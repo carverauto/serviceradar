@@ -451,11 +451,12 @@ func TestAddonLastGoodSpecCache(t *testing.T) {
 		t.Fatal("expected empty cache initially")
 	}
 
-	spec := agentaddon.Spec{ID: "a", Version: "1.0.0", BinaryPath: "/run/a", Args: []string{"--x"}}
+	const cachedAddonVersion = "1.0.0"
+	spec := agentaddon.Spec{ID: "a", Version: cachedAddonVersion, BinaryPath: "/run/a", Args: []string{"--x"}}
 	pl.rememberAddonSpec(spec)
 
 	got, ok := pl.lastGoodAddonSpec("a")
-	if !ok || got.BinaryPath != "/run/a" || got.Version != "1.0.0" {
+	if !ok || got.BinaryPath != "/run/a" || got.Version != cachedAddonVersion {
 		t.Fatalf("cache did not return the remembered spec: ok=%v spec=%#v", ok, got)
 	}
 }

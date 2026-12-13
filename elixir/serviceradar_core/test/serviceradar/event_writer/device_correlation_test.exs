@@ -49,6 +49,37 @@ defmodule ServiceRadar.EventWriter.DeviceCorrelationTest do
     assert DeviceCorrelation.resolve(%{partition: partition, pod_uid: pod_uid}) == device.uid
   end
 
+  test "resolves canonical device UID inline inside an active Repo.transaction without timing out",
+       %{device: device, unique: unique} do
+    DeviceCorrelationCache.clear()
+    parent = self()
+    handler_id = "device-correlation-in-tx-#{unique}"
+
+    :telemetry.attach(
+      handler_id,
+      [:serviceradar, :event_writer, :device_correlation, :lookup_timeout],
+      fn _event, _measurements, metadata, _config ->
+        if self() == parent do
+          send(parent, {:device_correlation_timeout, metadata})
+        end
+      end,
+      nil
+    )
+
+    on_exit(fn -> :telemetry.detach(handler_id) end)
+
+    candidate = %{device_uid: device.uid}
+
+    assert {:ok, resolved} =
+             Repo.transaction(fn ->
+               assert Repo.in_transaction?()
+               DeviceCorrelation.resolve(candidate)
+             end)
+
+    assert resolved == device.uid
+    refute_receive {:device_correlation_timeout, _}, 100
+  end
+
   test "Trivy finding normalization uses workload identity when no agent id is present", %{
     partition: partition,
     device: device,

@@ -700,8 +700,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.MtrComponents do
     end
   end
 
-  defp mtr_trace_total_hops(_trace), do: 0
-
   defp mtr_trace_metric(trace, key) when is_map(trace) do
     case Map.get(trace, key) do
       value when is_integer(value) and value > 0 -> value
@@ -860,8 +858,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.MtrComponents do
       _ -> 0
     end
   end
-
-  defp mtr_hop_metric(_hop, _key), do: 0
 
   defp hop_avg_us(hop) when is_map(hop) do
     case hop["avg_us"] do

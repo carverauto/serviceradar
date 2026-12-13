@@ -110,5 +110,4 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DevicePropertiesComponents do
 
   defp map_size_or_length(value) when is_map(value), do: map_size(value)
   defp map_size_or_length(value) when is_list(value), do: length(value)
-  defp map_size_or_length(_), do: 0
 end

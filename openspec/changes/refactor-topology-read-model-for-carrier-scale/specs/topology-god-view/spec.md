@@ -112,7 +112,7 @@ God-View SHALL support an invented topology of 1,000,000 devices and at least 2,
 
 Fresh world placement SHALL reuse the existing pinned ELK radial engine through bounded hierarchy batches of at most 512 nodes, with validated subtree envelopes composed into persisted coordinates before tile generation. Tiles SHALL NOT run independent layout passes. The layout worker SHALL retain the prior accepted publication when ELK execution or geometry validation fails. An incompatible placement algorithm SHALL trigger a staged new layout version on reconciliation and SHALL NOT relabel old Morton coordinates as ELK output.
 
-Initial placement SHALL use authoritative sites when available, otherwise stable transport components, then infrastructure and attachment groups. Stable identifiers SHALL break ties independently of input row order and observation timestamps. Label, telemetry and interface-metadata changes SHALL NOT alone trigger a relayout. Deleted slots SHALL NOT cause surviving positions to be renumbered within an unchanged parent tree.
+Initial placement SHALL use authoritative sites when available, otherwise stable transport components, then infrastructure and attachment groups. After [wireless association selection](../../../../../docs/docs/network-topology.md#serving-model), stable identifiers SHALL break placement ties independently of input row order and observation timestamps. Label, telemetry and interface-metadata changes SHALL NOT alone trigger a relayout. Deleted slots SHALL NOT cause surviving positions to be renumbered within an unchanged parent tree.
 
 #### Scenario: Parent changes rebuild the drawing atomically
 - **GIVEN** an accepted layout whose persisted parent bindings differ from the current trusted forest
@@ -123,6 +123,7 @@ Initial placement SHALL use authoritative sites when available, otherwise stable
 
 #### Scenario: Radial layout remains visible through the tile engine
 - **GIVEN** an invented root with endpoint attachments whose count fits a standard tile
+- **AND** the Internet Egress / Horizon layer is off
 - **WHEN** the background worker computes and publishes a fresh world
 - **THEN** the endpoints SHALL occupy the ELK radial level and the tile SHALL retain their names, coordinates and connections
 - **AND** the Home view SHALL fit the accepted active-device bounds
@@ -222,6 +223,15 @@ The tile engine SHALL bundle low-zoom relations by their visible endpoint or agg
 - **AND** an unowned tangential corner contact SHALL NOT create a segment
 - **AND** a genuine self-loop SHALL contribute to the owning representation's internal-relation count
 
+#### Scenario: Distinguish current attachments from historical evidence
+- **GIVEN** the published forest contains current inferred and stale relations
+- **WHEN** an operator opens the map or enters a bounded detail scene
+- **THEN** current inferred relations SHALL be visible by default and individually identified as inferred at inspection
+- **AND** stale relations SHALL require Last known and stale inferred relations SHALL also require Inferred
+- **AND** a partial layer update SHALL preserve omitted settings across detail transitions
+- **AND** hiding historical links SHALL preserve inventory identity and device search
+- **AND** unnamed devices SHALL prefer a usable IP or normalized MAC address over an opaque inventory identifier and rank IP literals in name fields under the same inventory policy as primary addresses
+
 #### Scenario: Low-zoom bundles remain explainable
 - **GIVEN** many admitted relations connect the same visible aggregate pair
 - **WHEN** the overview uses a bundled edge
@@ -281,7 +291,7 @@ Overlay bodies SHALL use authenticated HTTP with a separate ETag and a 256 KiB e
 
 The geometry receipt SHALL retain every rendered edge, including stale edges, with its identity and represented-relation count. Overlay preparation SHALL strictly validate selected membership and counts against that complete receipt before reading telemetry. Relations belonging to stale rendered edges SHALL be telemetry-ineligible without changing selection coverage or removing health rollups.
 
-Packet attribution SHALL admit only direct physical evidence with no virtual role; only a globally exclusive endpoint interface SHALL supply a relation measurement. Fresh measured packet or octet rates SHALL drive directional traffic animation without requiring every packet family. The response SHALL distinguish observed packet rates from complete packet totals: missing families remain unknown, never zero. Summing packet families SHALL require common identified producer provenance; a uniquely measured single family SHALL NOT require cross-family identity proof. Ambiguous measurements and excluded evidence SHALL remain unknown. A bundle direction SHALL animate only after its rendered membership is fully selected in that frame. It MAY animate the observed contribution from fresh, unambiguous physical bindings while other selected bindings have no telemetry; complete totals SHALL remain unknown and observed coverage SHALL be explicit. Sampled rates SHALL NOT be extrapolated or accumulated across pages as a complete current measurement. Health SHALL distinguish healthy, unavailable and unknown counts, with explicit seed/source freshness metadata.
+Packet attribution SHALL admit direct physical evidence without a virtual role and inventory-verified dedicated endpoints for wired hosts, running guests, border egress and WireGuard peers. Only globally exclusive interfaces SHALL supply measurements. Fresh measured packet or octet rates SHALL drive directional traffic animation without requiring every packet family. The response SHALL distinguish observed packet rates from complete packet totals: missing families remain unknown, never zero. Summing packet families SHALL require common identified producer provenance; a uniquely measured single family SHALL NOT require cross-family identity proof. Ambiguous measurements and excluded evidence SHALL remain unknown. A bundle direction SHALL animate only after its rendered membership is fully selected in that frame. It MAY animate the observed contribution from fresh, unambiguous interface bindings while other selected bindings have no telemetry; complete totals SHALL remain unknown and observed coverage SHALL be explicit. Sampled rates SHALL NOT be extrapolated or accumulated across pages as a complete current measurement. Health SHALL distinguish healthy, unavailable and unknown counts, with explicit seed/source freshness metadata.
 
 #### Scenario: Stale links do not reject a mixed tile's overlay
 - **GIVEN** a tile contains live physical links and retained stale links

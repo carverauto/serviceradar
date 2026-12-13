@@ -81,10 +81,10 @@ func TestSuperviseGivesUpOnAnAddonWhoseRPCServerIsGone(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	relay := newRelayLifecycle(ctx, "sample", nil, func(context.Context, string, coreaddon.OtlpRelayClient) {})
+	relays := relayLifecycles{newRelayLifecycle(ctx, func(context.Context) {})}
 
 	addon := &probeScriptAddon{failAll: true}
-	err := r.supervise(ctx, neverStartedClient(), addon, 4242, relay)
+	err := r.supervise(ctx, neverStartedClient(), addon, 4242, relays)
 
 	if !errors.Is(err, ErrAddonUnresponsive) {
 		t.Fatalf("supervise must return ErrAddonUnresponsive for a dead RPC server, got %v after %d probes", err, addon.probes.Load())
@@ -108,10 +108,10 @@ func TestSuperviseKeepsAnAddonThatRecoversBeforeTheRestartThreshold(t *testing.T
 
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
-	relay := newRelayLifecycle(ctx, "sample", nil, func(context.Context, string, coreaddon.OtlpRelayClient) {})
+	relays := relayLifecycles{newRelayLifecycle(ctx, func(context.Context) {})}
 
 	addon := &probeScriptAddon{failFirst: 5}
-	if err := r.supervise(ctx, neverStartedClient(), addon, 4242, relay); err != nil {
+	if err := r.supervise(ctx, neverStartedClient(), addon, 4242, relays); err != nil {
 		t.Fatalf("an add-on that answers again before the threshold must not be restarted, got %v", err)
 	}
 	if got := r.snapshot().State; got != StateRunning {

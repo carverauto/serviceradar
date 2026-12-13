@@ -3,7 +3,8 @@ use std::sync::{Arc, Mutex};
 
 use dgraph_topology::{
     EGRESS_STITCH_INGESTOR, ExternalEdgeKind, ExternalEdgeWrite, ExternalNodeKind,
-    ExternalNodeWrite, ExternalSnapshotWrite, ExternalStatusPatch, TopologyClient,
+    ExternalNodeWrite, ExternalPrunePhase, ExternalSnapshotWrite, ExternalStatusPatch,
+    TopologyClient,
 };
 use proto_dgraph::api;
 use proto_dgraph::api::dgraph_server::{Dgraph, DgraphServer};
@@ -21,6 +22,8 @@ struct MockExternalDgraph {
     queries: Vec<String>,
     /// Every committed `set_json` object, in commit order.
     sets: Vec<Value>,
+    /// Every committed `delete_json` object, in commit order.
+    deletes: Vec<Value>,
     next_uid: u64,
     next_ts: u64,
     /// Latency added to every request, to model a slow Alpha.
@@ -114,6 +117,9 @@ impl MockExternalDgraph {
         }
         if req.query.contains("edges(func: type(TopologyEdge)") {
             return self.handle_spof_edges(&req.query);
+        }
+        if req.query.contains("items(func: ") {
+            return self.handle_prune_scan(&req.query);
         }
         if req.query.contains("q(func: uid(") {
             return self.handle_hop_expand(&req.query);
@@ -450,8 +456,10 @@ impl MockExternalDgraph {
             if !m.delete_json.is_empty()
                 && let Ok(Value::Array(items)) = serde_json::from_slice::<Value>(&m.delete_json)
             {
-                let remove: HashSet<String> = items
+                self.deletes.extend(items.iter().cloned());
+                let remove_whole: HashSet<String> = items
                     .iter()
+                    .filter(|v| v.as_object().is_some_and(|m| m.len() == 1))
                     .filter_map(|v| {
                         v.get("uid")
                             .and_then(Value::as_str)
@@ -459,10 +467,77 @@ impl MockExternalDgraph {
                     })
                     .collect();
                 self.edges
-                    .retain(|e| !e["uid"].as_str().is_some_and(|u| remove.contains(u)));
+                    .retain(|e| !e["uid"].as_str().is_some_and(|u| remove_whole.contains(u)));
+                self.nodes
+                    .retain(|n| !n["uid"].as_str().is_some_and(|u| remove_whole.contains(u)));
+                self.prefix_links
+                    .retain(|p| !p["uid"].as_str().is_some_and(|u| remove_whole.contains(u)));
             }
         }
         Ok(ok_json(json!({})))
+    }
+
+    fn handle_prune_scan(&self, query: &str) -> Result<api::Response, Status> {
+        let first = parse_arg_usize(query, "first:").unwrap_or(500);
+        let after = parse_arg_hex(query, "after:").unwrap_or(0);
+        if query.contains("func: eq(topo.kind, [") {
+            let mut rows: Vec<Value> = self
+                .edges
+                .iter()
+                .filter(|e| {
+                    let kind = e.get("topo.kind").and_then(Value::as_str).unwrap_or("");
+                    matches!(
+                        kind,
+                        "EGRESSES_TO"
+                            | "BORDER_HANDOFF"
+                            | "TRACEROUTE_HOP"
+                            | "AS_REL_PROVIDER"
+                            | "AS_REL_PEER"
+                            | "IXP_MEMBER"
+                            | "ANYCAST_SERVES"
+                    ) && parse_uid_hex(&e["uid"]) > after
+                })
+                .cloned()
+                .collect();
+            rows.sort_by_key(|e| parse_uid_hex(&e["uid"]));
+            rows.truncate(first);
+            Ok(ok_json(json!({ "items": rows })))
+        } else if query.contains("func: type(Prefix)") {
+            let external_only = query.contains("has(prefix.last_seen)")
+                || query.contains("has(prefix.expires_at)")
+                || query.contains("gt(prefix.asn, 0)");
+            let mut rows: Vec<Value> = self
+                .nodes
+                .iter()
+                .filter(|n| {
+                    n.get("prefix.cidr").is_some()
+                        && parse_uid_hex(&n["uid"]) > after
+                        && (!external_only || is_external_prefix(n))
+                })
+                .map(|n| {
+                    let mut row = n.clone();
+                    if let Some(link) = self.prefix_links.iter().find(|p| p["uid"] == n["uid"])
+                        && let Some(rev) = link.get("~iface.prefixes")
+                    {
+                        row["~iface.prefixes"] = rev.clone();
+                    }
+                    row
+                })
+                .collect();
+            rows.sort_by_key(|n| parse_uid_hex(&n["uid"]));
+            rows.truncate(first);
+            Ok(ok_json(json!({ "items": rows })))
+        } else {
+            let mut rows: Vec<Value> = self
+                .nodes
+                .iter()
+                .filter(|n| n.get("ext.id").is_some() && parse_uid_hex(&n["uid"]) > after)
+                .cloned()
+                .collect();
+            rows.sort_by_key(|n| parse_uid_hex(&n["uid"]));
+            rows.truncate(first);
+            Ok(ok_json(json!({ "items": rows })))
+        }
     }
 
     fn handle_hop_expand(&self, query: &str) -> Result<api::Response, Status> {
@@ -485,7 +560,18 @@ impl MockExternalDgraph {
                     .filter(|s| !s.is_empty())
                     .collect()
             });
+        let prefix_delete_filter = query.contains("@filter(type(Prefix) AND (");
         for uid in uids {
+            if prefix_delete_filter {
+                let matches = self
+                    .nodes
+                    .iter()
+                    .find(|n| n["uid"].as_str() == Some(uid))
+                    .is_some_and(|n| n.get("prefix.cidr").is_some() && is_external_prefix(n));
+                if !matches {
+                    continue;
+                }
+            }
             let out_edges: Vec<Value> = self
                 .edges
                 .iter()
@@ -499,36 +585,30 @@ impl MockExternalDgraph {
                 })
                 .cloned()
                 .collect();
-            let in_egress_only = query.contains(
-                "~topo.dst @filter(NOT eq(topo.stale, true) AND eq(topo.kind, [\"EGRESSES_TO\", \"BORDER_HANDOFF\"]))",
-            );
-            let in_asn_rel_only = query.contains(
-                "~topo.dst @filter(NOT eq(topo.stale, true) AND eq(topo.kind, [\"AS_REL_PROVIDER\", \"AS_REL_PEER\"]))",
-            );
-            let in_provider_only = query.contains(
-                "~topo.dst @filter(NOT eq(topo.stale, true) AND eq(topo.kind, [\"AS_REL_PROVIDER\"]))",
-            );
+            let dst_clause = query
+                .split_once("~topo.dst")
+                .and_then(|(_, r)| r.split_once('{'))
+                .map_or("", |(head, _)| head);
+            let allowed_in_kinds: Option<Vec<String>> = dst_clause
+                .split_once("eq(topo.kind, [")
+                .and_then(|(_, r)| r.split_once(']'))
+                .map(|(list, _)| {
+                    list.split(',')
+                        .map(|part| part.trim().trim_matches('"').to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect()
+                });
             let has_in_clause = query.contains("~topo.dst");
             let in_edges: Vec<Value> = if has_in_clause {
                 self.edges
                     .iter()
                     .filter(|e| {
                         edge_end_uid(e, "topo.dst") == Some(uid)
-                            && (!in_egress_only
-                                || matches!(
-                                    e.get("topo.kind").and_then(Value::as_str),
-                                    Some("EGRESSES_TO" | "BORDER_HANDOFF")
-                                ))
-                            && (!in_asn_rel_only
-                                || matches!(
-                                    e.get("topo.kind").and_then(Value::as_str),
-                                    Some("AS_REL_PROVIDER" | "AS_REL_PEER")
-                                ))
-                            && (!in_provider_only
-                                || matches!(
-                                    e.get("topo.kind").and_then(Value::as_str),
-                                    Some("AS_REL_PROVIDER")
-                                ))
+                            && allowed_in_kinds.as_ref().is_none_or(|kinds| {
+                                e.get("topo.kind")
+                                    .and_then(Value::as_str)
+                                    .is_some_and(|k| kinds.iter().any(|allowed| allowed == k))
+                            })
                     })
                     .cloned()
                     .collect()
@@ -782,6 +862,15 @@ fn matches_prune(exp: Option<&str>, last_seen: Option<&str>, now: &str, fallback
     }
 }
 
+fn is_external_prefix(node: &Value) -> bool {
+    node.get("prefix.last_seen").is_some()
+        || node.get("prefix.expires_at").is_some()
+        || node
+            .get("prefix.asn")
+            .and_then(Value::as_i64)
+            .is_some_and(|asn| asn > 0)
+}
+
 fn edge_end_uid<'a>(edge: &'a Value, key: &str) -> Option<&'a str> {
     edge.get(key)?.as_array()?.first()?.get("uid")?.as_str()
 }
@@ -941,27 +1030,6 @@ async fn six_way_star_truncation_emits_zero_dangling_edges() {
 }
 
 #[tokio::test]
-async fn customer_cone_clamps_seeds_to_limit_without_dangling_edges() {
-    let nodes = vec![
-        ext_node("0x1", "asn:64512", "ASN", Some(64512)),
-        ext_node("0x2", "asn:64513", "ASN", Some(64512)),
-        ext_node("0x3", "asn:64514", "ASN", Some(64512)),
-    ];
-    let (client, _shared, task) = start_mock(MockExternalDgraph {
-        nodes,
-        ..Default::default()
-    })
-    .await;
-    let cone = client
-        .query_customer_cone("64512", 4, 2)
-        .await
-        .expect("cone");
-    assert!(cone.truncated);
-    assert!(cone.edges.is_empty());
-    task.abort();
-}
-
-#[tokio::test]
 async fn expand_subgraph_bridges_prefix_to_asn_via_prefix_asn() {
     let pfx = json!({"uid": "0x2", "dgraph.type": ["Prefix"], "prefix.cidr": "198.51.100.0/24", "prefix.asn": 64512});
     let dev = json!({
@@ -995,60 +1063,7 @@ async fn expand_subgraph_bridges_prefix_to_asn_via_prefix_asn() {
 }
 
 #[tokio::test]
-async fn shared_fate_spofs_pages_past_2000_canonical_edges_and_includes_device_interface_prefix() {
-    let mut edges = Vec::new();
-    for i in 1..=2100usize {
-        let d1 = json!({"uid": format!("{:#x}", 10_000 + i), "dgraph.type": ["Device"], "device.id": format!("sr:d{i}")});
-        let d2 = json!({"uid": format!("{:#x}", 20_000 + i), "dgraph.type": ["Device"], "device.id": format!("sr:n{i}")});
-        edges.push(topo_edge(
-            &format!("{:#x}", i),
-            "CANONICAL_TOPOLOGY",
-            d1,
-            d2,
-        ));
-    }
-
-    let tr = ext_node("0x5001", "tr:spof", "TransitRouter", Some(64512));
-    let s1 = ext_node("0x5002", "saas:1", "SaasTarget", None);
-    let s2 = ext_node("0x5003", "saas:2", "SaasTarget", None);
-    let pfx1 = json!({"uid": "0x5004", "dgraph.type": ["Prefix"], "prefix.cidr": "203.0.113.0/24", "prefix.asn": 64513});
-    let dev1 = json!({"uid": "0x5005", "dgraph.type": ["Device"], "device.id": "sr:edge-01"});
-
-    edges.push(topo_edge(
-        "0x6001",
-        "TRACEROUTE_HOP",
-        pfx1.clone(),
-        tr.clone(),
-    ));
-    edges.push(topo_edge("0x6002", "TRACEROUTE_HOP", tr.clone(), s1));
-    edges.push(topo_edge("0x6003", "TRACEROUTE_HOP", tr, s2));
-
-    let prefix_links = vec![json!({
-        "uid": "0x5004",
-        "dgraph.type": ["Prefix"],
-        "prefix.cidr": "203.0.113.0/24",
-        "prefix.asn": 64513,
-        "~iface.prefixes": [{"~device.interfaces": [dev1]}]
-    })];
-
-    let (client, _shared, task) = start_mock(MockExternalDgraph {
-        edges,
-        prefix_links,
-        ..Default::default()
-    })
-    .await;
-
-    let spofs = client.query_shared_fate_spofs(2, 10).await.expect("spofs");
-    assert_eq!(spofs.len(), 1);
-    assert_eq!(spofs[0].id, "tr:spof");
-    assert_eq!(spofs[0].target_count, 2);
-    assert_eq!(spofs[0].device_count, 1);
-    assert_eq!(spofs[0].devices, vec!["sr:edge-01"]);
-    task.abort();
-}
-
-#[tokio::test]
-async fn egress_stitch_traverses_all_four_modes_and_preserves_port_speed_mbps() {
+async fn egress_stitch_traverses_blast_radius_trace_and_egress_topology() {
     let dev = json!({"uid": "0x1", "dgraph.type": ["Device"], "device.id": "sr:gw-01", "device.hostname": "edge-gw-01", "device.ip": "198.51.100.1"});
     let pfx = json!({"uid": "0x2", "dgraph.type": ["Prefix"], "prefix.cidr": "198.51.100.0/24", "prefix.asn": 64512});
     let mut asn = ext_node("0x3", "asn:64512", "ASN", Some(64512));
@@ -1066,6 +1081,7 @@ async fn egress_stitch_traverses_all_four_modes_and_preserves_port_speed_mbps() 
     egress_edge["topo.if_name_ab"] = json!("xe-0/0/0");
     egress_edge["topo.if_index_ab"] = json!(101);
     egress_edge["topo.egress_source"] = json!("manual");
+    egress_edge["topo.egress_primary"] = json!(true);
 
     let mut ixp_edge = topo_edge("0x11", "IXP_MEMBER", asn.clone(), ixp.clone());
     ixp_edge["topo.port_speed_mbps"] = json!(100_000);
@@ -1122,33 +1138,9 @@ async fn egress_stitch_traverses_all_four_modes_and_preserves_port_speed_mbps() 
     assert_eq!(egress_ref.if_name.as_deref(), Some("xe-0/0/0"));
     assert_eq!(egress_ref.if_index, Some(101));
     assert_eq!(egress_ref.egress_source.as_deref(), Some("manual"));
+    assert_eq!(egress_ref.egress_primary, Some(true));
 
-    // 2. Shared-fate SPOFs includes EGRESSES_TO, Vantage, and ASN edge bottleneck fallback
-    let spofs = client.query_shared_fate_spofs(2, 10).await.expect("spofs");
-    let asn_spof = spofs
-        .iter()
-        .find(|s| s.id == "asn:64512")
-        .expect("asn spof");
-    assert_eq!(asn_spof.port_speed_mbps, Some(10_000));
-    assert_eq!(asn_spof.devices, vec!["sr:gw-01"]);
-    let ixp_spof = spofs.iter().find(|s| s.id == "ixp:501").expect("ixp spof");
-    assert_eq!(ixp_spof.port_speed_mbps, Some(100_000));
-    assert_eq!(ixp_spof.devices, vec!["sr:gw-01"]);
-    let van_spof = spofs
-        .iter()
-        .find(|s| s.id == "vantage:van-1")
-        .expect("vantage spof");
-    assert_eq!(van_spof.devices, vec!["sr:gw-01"]);
-
-    // 3. Customer cone discovers inbound Device via ~topo.dst EGRESSES_TO
-    let cone = client
-        .query_customer_cone("64512", 4, 50)
-        .await
-        .expect("customer cone");
-    assert!(cone.impacted_devices.iter().any(|d| d.id == "sr:gw-01"));
-    assert!(cone.saas_targets.iter().any(|t| t.id == "saas:app-1"));
-
-    // 4. Multi-hop trace inside -> outside
+    // 2. Multi-hop trace inside -> outside
     let trace = client
         .query_multi_hop_trace("sr:gw-01", Some("saas:app-1"), 4, 50)
         .await
@@ -1164,7 +1156,11 @@ async fn egress_stitch_traverses_all_four_modes_and_preserves_port_speed_mbps() 
     assert_eq!(egress.egress_devices[0].id, "sr:gw-01");
     assert_eq!(egress.egress_devices[0].egress_source, "manual");
     assert_eq!(egress.egress_devices[0].port_speed_mbps, Some(10_000));
-    assert!(egress.external_nodes.iter().any(|n| n.id == "saas:app-1"));
+    assert!(egress.external_nodes.iter().any(|n| n.id == "asn:64512"));
+    assert!(
+        !egress.external_nodes.iter().any(|n| n.id == "saas:app-1"),
+        "non-egress SaaS targets must not be expanded by query_egress_topology"
+    );
 
     let targets = client
         .query_external_egress_targets(100)
@@ -1259,126 +1255,13 @@ async fn prune_stale_external_preserves_egress_stitch_and_reconcile_removes_stal
             if_name: Some("eth0".to_string()),
             if_index: Some(1),
             egress_source: Some("manual".to_string()),
+            egress_primary: Some(true),
             ingestor: Some(EGRESS_STITCH_INGESTOR.to_string()),
             last_seen: "2026-11-25T00:00:00Z".to_string(),
             ttl_secs: None,
             expires_at: None,
         }],
     };
-    task.abort();
-}
-
-#[tokio::test]
-async fn customer_cone_prefix_attached_multihomed_device_does_not_leak_secondary_isp() {
-    let asn174 = ext_node("0x1", "asn:174", "ASN", Some(174));
-    let asn64512 = ext_node("0x2", "asn:64512", "ASN", Some(64512));
-    let asn64599 = ext_node("0x3", "asn:64599", "ASN", Some(64599));
-    let saas_cust = ext_node("0x4", "saas:64512-cust", "SaasTarget", None);
-    let saas_other = ext_node("0x5", "saas:other-isp", "SaasTarget", None);
-    let pfx = json!({
-        "uid": "0x6",
-        "dgraph.type": ["Prefix"],
-        "prefix.cidr": "198.51.100.0/24",
-        "prefix.asn": 64512
-    });
-    let dev_prefix = json!({
-        "uid": "0x7",
-        "dgraph.type": ["Device"],
-        "device.id": "sr:gw-via-prefix"
-    });
-    let dev_egress = json!({
-        "uid": "0x8",
-        "dgraph.type": ["Device"],
-        "device.id": "sr:gw-via-egress"
-    });
-
-    let edges = vec![
-        topo_edge("0x10", "AS_REL_PROVIDER", asn174, asn64512.clone()),
-        topo_edge("0x11", "AS_REL_PROVIDER", asn64512.clone(), saas_cust),
-        topo_edge("0x12", "EGRESSES_TO", dev_egress.clone(), asn64512.clone()),
-        topo_edge("0x13", "EGRESSES_TO", dev_prefix.clone(), asn64599.clone()),
-        topo_edge("0x14", "EGRESSES_TO", dev_egress, asn64599.clone()),
-        topo_edge("0x15", "AS_REL_PROVIDER", asn64599.clone(), saas_other),
-    ];
-
-    let prefix_links = vec![json!({
-        "uid": "0x6",
-        "dgraph.type": ["Prefix"],
-        "prefix.cidr": "198.51.100.0/24",
-        "prefix.asn": 64512,
-        "~iface.prefixes": [{"~device.interfaces": [dev_prefix]}]
-    })];
-
-    let (client, _shared, task) = start_mock(MockExternalDgraph {
-        nodes: vec![asn64512, asn64599, pfx],
-        edges,
-        prefix_links,
-        ..Default::default()
-    })
-    .await;
-
-    let cone = client
-        .query_customer_cone("asn:64512", 4, 50)
-        .await
-        .expect("customer cone");
-
-    let dev_ids: Vec<&str> = cone
-        .impacted_devices
-        .iter()
-        .map(|d| d.id.as_str())
-        .collect();
-    assert!(dev_ids.contains(&"sr:gw-via-prefix"));
-    assert!(dev_ids.contains(&"sr:gw-via-egress"));
-
-    let saas_ids: Vec<&str> = cone.saas_targets.iter().map(|t| t.id.as_str()).collect();
-    assert_eq!(saas_ids, vec!["saas:64512-cust"]);
-
-    assert!(
-        cone.customer_asns.is_empty(),
-        "unexpected customer ASNs leaked: {:?}",
-        cone.customer_asns
-    );
-    assert!(
-        cone.edges.iter().all(|e| e.dst_id != "asn:64599"
-            && e.src_id != "asn:64599"
-            && e.dst_id != "saas:other-isp"),
-        "unexpected secondary ISP edges leaked: {:?}",
-        cone.edges
-    );
-
-    task.abort();
-}
-
-#[tokio::test]
-async fn shared_fate_spofs_asn_falls_back_to_min_incident_edge_port_speed_mbps() {
-    let dev = json!({"uid": "0x1", "dgraph.type": ["Device"], "device.id": "sr:gw-01"});
-    let asn = ext_node("0x2", "asn:64512", "ASN", Some(64512));
-    let saas1 = ext_node("0x3", "saas:1", "SaasTarget", None);
-    let saas2 = ext_node("0x4", "saas:2", "SaasTarget", None);
-
-    let mut egress_10g = topo_edge("0x10", "EGRESSES_TO", dev, asn.clone());
-    egress_10g["topo.port_speed_mbps"] = json!(10_000);
-
-    let mut provider_100g = topo_edge("0x11", "AS_REL_PROVIDER", asn.clone(), saas1);
-    provider_100g["topo.port_speed_mbps"] = json!(100_000);
-
-    let mut provider_25g = topo_edge("0x12", "AS_REL_PROVIDER", asn, saas2);
-    provider_25g["topo.port_speed_mbps"] = json!(25_000);
-
-    let (client, _shared, task) = start_mock(MockExternalDgraph {
-        edges: vec![egress_10g, provider_100g, provider_25g],
-        ..Default::default()
-    })
-    .await;
-
-    let spofs = client.query_shared_fate_spofs(2, 10).await.expect("spofs");
-    let asn_spof = spofs
-        .iter()
-        .find(|s| s.id == "asn:64512")
-        .expect("asn spof");
-    assert_eq!(asn_spof.port_speed_mbps, Some(10_000));
-    assert_eq!(asn_spof.devices, vec!["sr:gw-01"]);
-
     task.abort();
 }
 
@@ -1429,33 +1312,35 @@ async fn egress_topology_ignores_external_border_handoffs_before_device_egresses
 }
 
 #[tokio::test]
-async fn egress_topology_traverses_upstream_provider_and_peer_edges_via_rev_dst() {
+async fn egress_topology_returns_only_direct_upstream_asns_and_excludes_non_projected_kinds() {
     let dev = json!({
         "uid": "0x1",
         "dgraph.type": ["Device"],
-        "device.id": "sr:tonka-gw",
-        "device.hostname": "unifi.tonka.carverauto.dev"
+        "device.id": "sr:edge-gw",
+        "device.hostname": "edge-gw.example.net"
     });
-    let asn10242 = ext_node("0x2", "asn:10242", "ASN", Some(10_242));
-    let asn174 = ext_node("0x3", "asn:174", "ASN", Some(174));
-    let asn3356 = ext_node("0x4", "asn:3356", "ASN", Some(3356));
+    let asn64501 = ext_node("0x2", "asn:64501", "ASN", Some(64_501));
+    let asn64502 = ext_node("0x3", "asn:64502", "ASN", Some(64_502));
+    let asn64503 = ext_node("0x4", "asn:64503", "ASN", Some(64_503));
     let asn64520 = ext_node("0x5", "asn:64520", "ASN", Some(64_520));
-    let asn64521 = ext_node("0x6", "asn:64521", "ASN", Some(64_521));
     let ixp = ext_node("0x7", "ixp:14", "IXP", None);
-    let saas = ext_node("0x8", "saas:github", "SaasTarget", None);
+    let saas = ext_node("0x8", "saas:app-1", "SaasTarget", None);
+    let vantage = ext_node("0x9", "vantage:probe-1", "Vantage", None);
 
     let (client, _shared, task) = start_mock(MockExternalDgraph {
         edges: vec![
-            topo_edge("0x10", "EGRESSES_TO", dev, asn10242.clone()),
-            // Horizon stores AS_REL_PROVIDER as provider -> customer (upstream -> downstream)
-            topo_edge("0x11", "AS_REL_PROVIDER", asn174.clone(), asn10242.clone()),
-            topo_edge("0x12", "AS_REL_PROVIDER", asn3356, asn174.clone()),
-            // Direct ISP (depth == 0) peers in both directions
-            topo_edge("0x13", "AS_REL_PEER", asn64520, asn10242.clone()),
-            topo_edge("0x14", "AS_REL_PEER", asn10242, asn64521),
-            // Upstream IXP & monitored SaaS targets stay reachable
-            topo_edge("0x15", "IXP_MEMBER", asn174.clone(), ixp),
-            topo_edge("0x16", "ANYCAST_SERVES", asn174, saas),
+            topo_edge("0x10", "EGRESSES_TO", dev.clone(), asn64501.clone()),
+            topo_edge("0x11", "EGRESSES_TO", dev, vantage),
+            topo_edge(
+                "0x12",
+                "AS_REL_PROVIDER",
+                asn64502.clone(),
+                asn64501.clone(),
+            ),
+            topo_edge("0x13", "AS_REL_PROVIDER", asn64503, asn64502.clone()),
+            topo_edge("0x14", "AS_REL_PEER", asn64520, asn64501),
+            topo_edge("0x15", "IXP_MEMBER", asn64502.clone(), ixp),
+            topo_edge("0x16", "ANYCAST_SERVES", asn64502, saas),
         ],
         ..Default::default()
     })
@@ -1467,104 +1352,147 @@ async fn egress_topology_traverses_upstream_provider_and_peer_edges_via_rev_dst(
         .expect("egress topology");
 
     let ext_ids: BTreeSet<&str> = res.external_nodes.iter().map(|n| n.id.as_str()).collect();
-    assert!(ext_ids.contains("asn:10242"));
-    assert!(ext_ids.contains("asn:174"));
-    assert!(ext_ids.contains("asn:3356"));
-    assert!(ext_ids.contains("asn:64520"));
-    assert!(ext_ids.contains("asn:64521"));
-    assert!(ext_ids.contains("ixp:14"));
-    assert!(ext_ids.contains("saas:github"));
-
-    assert!(res.edges.iter().any(|e| {
-        e.kind == "AS_REL_PROVIDER" && e.src_id == "asn:174" && e.dst_id == "asn:10242"
-    }));
-    assert!(res.edges.iter().any(|e| {
-        e.kind == "AS_REL_PROVIDER" && e.src_id == "asn:3356" && e.dst_id == "asn:174"
-    }));
-    assert!(res.edges.iter().any(|e| {
-        e.kind == "AS_REL_PEER" && e.src_id == "asn:64520" && e.dst_id == "asn:10242"
-    }));
+    assert_eq!(ext_ids, BTreeSet::from(["asn:64501"]));
+    assert_eq!(res.edges.len(), 1);
+    assert_eq!(res.edges[0].kind, "EGRESSES_TO");
+    assert_eq!(res.edges[0].dst_id, "asn:64501");
 
     task.abort();
 }
 
 #[tokio::test]
-async fn egress_topology_blocks_provider_customer_cones_and_caps_shallow_peers() {
-    let dev = json!({
-        "uid": "0x1",
-        "dgraph.type": ["Device"],
-        "device.id": "sr:tonka-gw",
-        "device.hostname": "unifi.tonka.carverauto.dev"
+async fn scan_and_delete_external_prune_items_paginates_and_detaches_prefixes() {
+    let dev = json!({"uid": "0x1", "dgraph.type": ["Device"], "device.id": "sr:edge-01"});
+    let asn_keep = ext_node("0x2", "asn:64500", "ASN", Some(64_500));
+    let asn_drop = ext_node("0x3", "asn:64599", "ASN", Some(64_599));
+    let vantage = ext_node("0x4", "vantage:probe-01", "Vantage", None);
+    let pfx_drop = json!({
+        "uid": "0x5",
+        "dgraph.type": ["Prefix"],
+        "prefix.cidr": "198.51.100.0/24",
+        "prefix.asn": 64_599
     });
-    let asn10242 = ext_node("0x2", "asn:10242", "ASN", Some(10_242));
-    let asn174 = ext_node("0x3", "asn:174", "ASN", Some(174));
-    let downstream_customer = ext_node("0x4", "asn:99001", "ASN", Some(99_001));
-    let upstream_transitive_peer = ext_node("0x5", "asn:15267", "ASN", Some(15_267));
-    let upstream_rev_peer = ext_node("0x6", "asn:209", "ASN", Some(209));
-    let saas = ext_node("0x7", "saas:github", "SaasTarget", None);
+    let pfx_internal = json!({
+        "uid": "0x6",
+        "dgraph.type": ["Prefix"],
+        "prefix.cidr": "10.0.0.0/24",
+        "prefix.family": "ipv4"
+    });
+    let pfx_link = json!({
+        "uid": "0x5",
+        "prefix.cidr": "198.51.100.0/24",
+        "~iface.prefixes": [{"uid": "0x20"}]
+    });
+    let pfx_internal_link = json!({
+        "uid": "0x6",
+        "prefix.cidr": "10.0.0.0/24",
+        "~iface.prefixes": [{"uid": "0x20"}]
+    });
+    let edge_keep = topo_edge("0x10", "EGRESSES_TO", dev, asn_keep.clone());
+    let edge_drop = topo_edge(
+        "0x11",
+        "AS_REL_PROVIDER",
+        asn_drop.clone(),
+        asn_keep.clone(),
+    );
+    let edge_canon = topo_edge(
+        "0x12",
+        "CANONICAL_TOPOLOGY",
+        asn_keep.clone(),
+        asn_drop.clone(),
+    );
 
-    let mut edges = vec![
-        topo_edge("0x10", "EGRESSES_TO", dev, asn10242.clone()),
-        topo_edge("0x11", "AS_REL_PROVIDER", asn174.clone(), asn10242.clone()),
-        // Downstream customer cone of asn:174 must NEVER be traversed
-        topo_edge(
-            "0x12",
-            "AS_REL_PROVIDER",
-            asn174.clone(),
-            downstream_customer,
-        ),
-        // Transitive peers of upstream asn:174 (depth >= 1) must NEVER explode
-        topo_edge(
-            "0x13",
-            "AS_REL_PEER",
-            asn174.clone(),
-            upstream_transitive_peer,
-        ),
-        topo_edge("0x14", "AS_REL_PEER", upstream_rev_peer, asn174.clone()),
-        topo_edge("0x15", "ANYCAST_SERVES", asn174, saas),
-    ];
-
-    // 10 shallow peers on asn:10242 (cap = 8), with one outage peer at the end of list
-    for idx in 0..9 {
-        let uid = format!("0x10{idx}");
-        let id = format!("asn:6460{idx}");
-        let peer = ext_node(&uid, &id, "ASN", Some(64_600 + i64::from(idx)));
-        let edge_uid = format!("0x20{idx}");
-        edges.push(topo_edge(&edge_uid, "AS_REL_PEER", asn10242.clone(), peer));
-    }
-    let mut outage_peer = ext_node("0x199", "asn:64699", "ASN", Some(64_699));
-    outage_peer["ext.outage_state"] = json!("outage");
-    edges.push(topo_edge("0x299", "AS_REL_PEER", asn10242, outage_peer));
-
-    let (client, _shared, task) = start_mock(MockExternalDgraph {
-        edges,
+    let (client, shared, task) = start_mock(MockExternalDgraph {
+        nodes: vec![asn_keep, asn_drop, vantage, pfx_drop, pfx_internal],
+        edges: vec![edge_keep, edge_drop, edge_canon],
+        prefix_links: vec![pfx_link, pfx_internal_link],
         ..Default::default()
     })
     .await;
 
-    let res = client
-        .query_egress_topology(4, 200)
+    // 1. Scan external edges with pagination (page_size = 1); internal CANONICAL_TOPOLOGY is skipped.
+    let page1 = client
+        .scan_external_prune_page(ExternalPrunePhase::ExternalEdges, 0, 1)
         .await
-        .expect("egress topology");
+        .expect("edge page 1");
+    assert_eq!(page1.items.len(), 1);
+    assert_eq!(page1.items[0].uid, "0x10");
+    assert_eq!(page1.items[0].src_is_internal, Some(true));
+    assert!(page1.has_more);
 
-    let ext_ids: BTreeSet<&str> = res.external_nodes.iter().map(|n| n.id.as_str()).collect();
-    assert!(ext_ids.contains("asn:10242"));
-    assert!(ext_ids.contains("asn:174"));
-    assert!(ext_ids.contains("saas:github"));
+    let page2 = client
+        .scan_external_prune_page(ExternalPrunePhase::ExternalEdges, page1.next_after_uid, 2)
+        .await
+        .expect("edge page 2");
+    assert_eq!(page2.items.len(), 1);
+    assert_eq!(page2.items[0].uid, "0x11");
+    assert_eq!(page2.items[0].kind.as_deref(), Some("AS_REL_PROVIDER"));
+    assert!(!page2.has_more);
+
+    // 2. Scan prefixes and verify attached interface UIDs are reported.
+    let pfx_page = client
+        .scan_external_prune_page(ExternalPrunePhase::Prefixes, 0, 10)
+        .await
+        .expect("prefix page");
+    assert_eq!(pfx_page.items.len(), 1);
+    assert_eq!(
+        pfx_page.items[0].entity_id.as_deref(),
+        Some("198.51.100.0/24")
+    );
+    assert_eq!(pfx_page.items[0].attached_iface_uids, vec!["0x20"]);
+
+    // 3. Delete out-of-set prefix and verify iface.prefixes detach + prefix delete emitted together,
+    // while a mapper-written internal prefix is ignored even if passed directly.
+    let deleted_pfx = client
+        .delete_external_prune_items(
+            ExternalPrunePhase::Prefixes,
+            &["0x5".to_string(), "0x6".to_string()],
+        )
+        .await
+        .expect("delete prefix");
+    assert_eq!(deleted_pfx, 1);
+
+    let deleted_nodes = client
+        .delete_external_prune_items(
+            ExternalPrunePhase::ExternalNodes,
+            &["0x3".to_string(), "0x4".to_string()],
+        )
+        .await
+        .expect("delete nodes");
+    assert_eq!(deleted_nodes, 2);
+
+    // 4. Reject invalid UIDs without mutating Dgraph.
     assert!(
-        !ext_ids.contains("asn:99001"),
-        "downstream customer cone leaked: {ext_ids:?}"
+        client
+            .delete_external_prune_items(
+                ExternalPrunePhase::ExternalNodes,
+                &["not-a-uid".to_string()]
+            )
+            .await
+            .is_err()
+    );
+
+    let guard = shared.lock().expect("lock");
+    assert!(
+        guard
+            .deletes
+            .iter()
+            .any(|d| d["uid"] == "0x20" && d["iface.prefixes"][0]["uid"] == "0x5"),
+        "prefix delete must detach iface.prefixes first: {:?}",
+        guard.deletes
     );
     assert!(
-        !ext_ids.contains("asn:15267") && !ext_ids.contains("asn:209"),
-        "transitive upstream peers leaked: {ext_ids:?}"
+        guard.edges.iter().any(|e| e["uid"] == "0x12"),
+        "internal CANONICAL_TOPOLOGY edge must never be deleted"
     );
     assert!(
-        ext_ids.contains("asn:64699"),
-        "outage peer must be prioritized under per-node peer cap: {ext_ids:?}"
+        guard.nodes.iter().any(|n| n["uid"] == "0x6"),
+        "mapper-written internal prefix node must never be deleted"
     );
-    let peer_count = res.edges.iter().filter(|e| e.kind == "AS_REL_PEER").count();
-    assert_eq!(peer_count, 8, "shallow peers must be capped at 8");
+    assert!(
+        guard.prefix_links.iter().any(|p| p["uid"] == "0x6"),
+        "mapper-written internal prefix attachment must never be detached"
+    );
 
     task.abort();
 }
@@ -1612,6 +1540,7 @@ fn horizon_shard(
         if_name: Some("eth0".to_string()),
         if_index: Some(3),
         egress_source: Some("manual".to_string()),
+        egress_primary: Some(true),
         ingestor: None,
         last_seen: generated_at.to_string(),
         ttl_secs: Some(900),
@@ -1702,8 +1631,8 @@ async fn reasserting_external_snapshot_writes_only_new_entities_and_changed_pred
         assert_eq!(asn["ext.stale"], false);
         assert_eq!(asn["ext.label"], "AS64500");
         assert_eq!(asn["ext.last_seen"], "2026-11-25T00:00:00Z");
-        // The stored lease carries a third of the TTL as refresh slack.
-        assert_eq!(asn["ext.expires_at"], "2026-11-25T00:20:00Z");
+        // The stored lease carries one full TTL of refresh slack.
+        assert_eq!(asn["ext.expires_at"], "2026-11-25T00:30:00Z");
         let border = stored(
             &guard,
             "topo.link_key",
@@ -1716,7 +1645,7 @@ async fn reasserting_external_snapshot_writes_only_new_entities_and_changed_pred
         assert_eq!(border["topo.stale"], false);
         assert_eq!(border["topo.avg_rtt_us"], 1_000);
         assert_eq!(border["topo.src"].as_array().map(Vec::len), Some(1));
-        assert_eq!(border["topo.expires_at"], "2026-11-25T00:20:00Z");
+        assert_eq!(border["topo.expires_at"], "2026-11-25T00:30:00Z");
     }
 
     // The next shard a minute later asserts the same topology: one read per
@@ -1782,7 +1711,7 @@ async fn external_lease_refreshes_only_once_due_and_never_moves_back() {
     // Once a shard's own expiry reaches the stored lease, only the lease is
     // rewritten, again padded by the slack.
     client
-        .upsert_external_topology(&shard("2026-11-25T00:05:00Z", "2026-11-25T00:20:00Z"))
+        .upsert_external_topology(&shard("2026-11-25T00:15:00Z", "2026-11-25T00:30:00Z"))
         .await
         .expect("refresh");
     let sets = take_sets(&shared);
@@ -1797,9 +1726,435 @@ async fn external_lease_refreshes_only_once_due_and_never_moves_back() {
     }
     let guard = shared.lock().expect("lock");
     let asn = stored(&guard, "ext.id", "asn:64500");
-    assert_eq!(asn["ext.expires_at"], "2026-11-25T00:25:00Z");
-    assert_eq!(asn["ext.last_seen"], "2026-11-25T00:05:00Z");
+    assert_eq!(asn["ext.expires_at"], "2026-11-25T00:45:00Z");
+    assert_eq!(asn["ext.last_seen"], "2026-11-25T00:15:00Z");
     drop(guard);
+    task.abort();
+}
+
+#[tokio::test]
+async fn snapshot_without_expires_at_refreshes_last_seen_before_default_ttl_prune() {
+    let (client, shared, task) = start_with_gateway().await;
+    let shard_without_expiry = |at: &str, ttl_secs: u64| {
+        let mut shard = horizon_shard(at, at, "AS64500", 1_000);
+        shard.ttl_secs = ttl_secs;
+        for node in &mut shard.nodes {
+            node.expires_at = None;
+        }
+        for edge in &mut shard.edges {
+            edge.expires_at = None;
+            edge.ttl_secs = None;
+        }
+        shard
+    };
+
+    client
+        .upsert_external_topology(&shard_without_expiry("2026-11-25T00:00:00Z", 900))
+        .await
+        .expect("create");
+    take_sets(&shared);
+
+    let last_seen_only = |sets: &[Value]| {
+        assert_eq!(sets.len(), 5);
+        for set in sets {
+            let lease: BTreeSet<&str> = keys(set)
+                .into_iter()
+                .filter(|k| *k != "uid")
+                .map(|k| k.rsplit('.').next().expect("suffix"))
+                .collect();
+            assert_eq!(lease, BTreeSet::from(["last_seen"]), "{set}");
+        }
+    };
+
+    // Inside the fallback refresh interval (< 300s), reassertion sends no write.
+    client
+        .upsert_external_topology(&shard_without_expiry("2026-11-25T00:04:00Z", 900))
+        .await
+        .expect("within refresh interval");
+    assert_eq!(take_sets(&shared), Vec::<Value>::new());
+
+    // At 300s (well before the 900s fallback prune cutoff), last_seen is rewritten.
+    client
+        .upsert_external_topology(&shard_without_expiry("2026-11-25T00:05:00Z", 900))
+        .await
+        .expect("fallback refresh");
+    last_seen_only(&take_sets(&shared));
+
+    // Prune after DEFAULT_EXTERNAL_TTL_SECS from T0 preserves the refreshed entities.
+    let pruned = client
+        .prune_stale_external("2026-11-25T00:15:01Z")
+        .await
+        .expect("prune after 900s");
+    assert_eq!(pruned, 0);
+    take_sets(&shared);
+
+    // Even with a larger snapshot TTL (3600s), absence of expires_at still refreshes
+    // before the 900s fallback prune window expires.
+    client
+        .upsert_external_topology(&shard_without_expiry("2026-11-25T00:10:00Z", 3_600))
+        .await
+        .expect("fallback refresh with large ttl");
+    last_seen_only(&take_sets(&shared));
+
+    let pruned_later = client
+        .prune_stale_external("2026-11-25T00:20:01Z")
+        .await
+        .expect("prune after second 900s window");
+    assert_eq!(pruned_later, 0);
+
+    let guard = shared.lock().expect("lock");
+    let asn = stored(&guard, "ext.id", "asn:64500");
+    assert_eq!(asn["ext.last_seen"], "2026-11-25T00:10:00Z");
+    assert!(asn.get("ext.expires_at").is_none());
+    let border = stored(
+        &guard,
+        "topo.link_key",
+        "BORDER_HANDOFF|transit:192.0.2.1|asn:64500||",
+    );
+    assert_eq!(border["topo.last_seen"], "2026-11-25T00:10:00Z");
+    assert!(border.get("topo.expires_at").is_none());
+    drop(guard);
+    task.abort();
+}
+
+#[tokio::test]
+async fn volatile_edge_rtt_jitter_is_suppressed_until_material_or_lease_due() {
+    let (client, shared, task) = start_with_gateway().await;
+    client
+        .upsert_external_topology(&horizon_shard(
+            "2026-11-25T00:00:00Z",
+            "2026-11-25T00:15:00Z",
+            "AS64500",
+            25_000,
+        ))
+        .await
+        .expect("create");
+    take_sets(&shared);
+
+    // Routine microsecond jitter (< 1ms and < 10%) between lease refreshes
+    // sends no mutation at all.
+    client
+        .upsert_external_topology(&horizon_shard(
+            "2026-11-25T00:01:00Z",
+            "2026-11-25T00:16:00Z",
+            "AS64500",
+            25_400,
+        ))
+        .await
+        .expect("small rtt jitter");
+    assert_eq!(take_sets(&shared), Vec::<Value>::new());
+
+    // A material RTT spike (>= 1ms and >= 10%) writes immediately.
+    client
+        .upsert_external_topology(&horizon_shard(
+            "2026-11-25T00:02:00Z",
+            "2026-11-25T00:17:00Z",
+            "AS64500",
+            30_000,
+        ))
+        .await
+        .expect("material rtt jump");
+    let spike_sets = take_sets(&shared);
+    assert_eq!(spike_sets.len(), 2);
+    for set in &spike_sets {
+        assert_eq!(keys(set), BTreeSet::from(["uid", "topo.avg_rtt_us"]));
+        assert_eq!(set["topo.avg_rtt_us"], 30_000);
+    }
+
+    // Once the lease is due, even sub-threshold RTT drift flushes alongside
+    // the lease refresh so stored telemetry stays current.
+    client
+        .upsert_external_topology(&horizon_shard(
+            "2026-11-25T00:15:00Z",
+            "2026-11-25T00:30:00Z",
+            "AS64500",
+            30_250,
+        ))
+        .await
+        .expect("due lease flush");
+    let lease_sets = take_sets(&shared);
+    assert_eq!(lease_sets.len(), 5);
+    let guard = shared.lock().expect("lock");
+    let border = stored(
+        &guard,
+        "topo.link_key",
+        "BORDER_HANDOFF|transit:192.0.2.1|asn:64500||",
+    );
+    assert_eq!(border["topo.avg_rtt_us"], 30_250);
+    assert_eq!(border["topo.expires_at"], "2026-11-25T00:45:00Z");
+    drop(guard);
+    task.abort();
+}
+
+#[tokio::test]
+async fn volatile_edge_deadband_enforces_combined_rtt_thresholds_loss_pct_and_zero_transitions() {
+    let (client, shared, task) = start_with_gateway().await;
+    let shard_with_metrics = |at: &str, exp: &str, rtt_us: i64, loss_pct: f64| {
+        let mut shard = horizon_shard(at, exp, "AS64500", rtt_us);
+        for edge in &mut shard.edges {
+            edge.loss_pct = Some(loss_pct);
+        }
+        shard
+    };
+
+    client
+        .upsert_external_topology(&shard_with_metrics(
+            "2026-11-25T00:00:00Z",
+            "2026-11-25T00:15:00Z",
+            25_000,
+            2.0,
+        ))
+        .await
+        .expect("create");
+    take_sets(&shared);
+
+    // RTT diff >= 1ms (1_500us) but < 10% (6%) stays suppressed.
+    client
+        .upsert_external_topology(&shard_with_metrics(
+            "2026-11-25T00:01:00Z",
+            "2026-11-25T00:16:00Z",
+            26_500,
+            2.0,
+        ))
+        .await
+        .expect("rtt above abs but below rel");
+    assert_eq!(take_sets(&shared), Vec::<Value>::new());
+
+    // Material drop to 2_000us writes immediately.
+    client
+        .upsert_external_topology(&shard_with_metrics(
+            "2026-11-25T00:02:00Z",
+            "2026-11-25T00:17:00Z",
+            2_000,
+            2.0,
+        ))
+        .await
+        .expect("material rtt drop");
+    let drop_sets = take_sets(&shared);
+    assert_eq!(drop_sets.len(), 2);
+    for set in &drop_sets {
+        assert_eq!(keys(set), BTreeSet::from(["uid", "topo.avg_rtt_us"]));
+        assert_eq!(set["topo.avg_rtt_us"], 2_000);
+    }
+
+    // RTT diff >= 10% (25%) but < 1ms (500us) stays suppressed.
+    client
+        .upsert_external_topology(&shard_with_metrics(
+            "2026-11-25T00:03:00Z",
+            "2026-11-25T00:18:00Z",
+            2_500,
+            2.0,
+        ))
+        .await
+        .expect("rtt above rel but below abs");
+    assert_eq!(take_sets(&shared), Vec::<Value>::new());
+
+    // Zero transitions on RTT always write, even below 1ms.
+    client
+        .upsert_external_topology(&shard_with_metrics(
+            "2026-11-25T00:04:00Z",
+            "2026-11-25T00:19:00Z",
+            0,
+            2.0,
+        ))
+        .await
+        .expect("rtt to zero");
+    assert_eq!(take_sets(&shared).len(), 2);
+
+    client
+        .upsert_external_topology(&shard_with_metrics(
+            "2026-11-25T00:05:00Z",
+            "2026-11-25T00:20:00Z",
+            100,
+            2.0,
+        ))
+        .await
+        .expect("rtt from zero");
+    let from_zero_sets = take_sets(&shared);
+    assert_eq!(from_zero_sets.len(), 2);
+    for set in &from_zero_sets {
+        assert_eq!(keys(set), BTreeSet::from(["uid", "topo.avg_rtt_us"]));
+        assert_eq!(set["topo.avg_rtt_us"], 100);
+    }
+
+    client
+        .upsert_external_topology(&shard_with_metrics(
+            "2026-11-25T00:06:00Z",
+            "2026-11-25T00:21:00Z",
+            0,
+            2.0,
+        ))
+        .await
+        .expect("small rtt back to zero");
+    assert_eq!(take_sets(&shared).len(), 2);
+
+    // Loss jitter < 0.5 percentage points is suppressed.
+    client
+        .upsert_external_topology(&shard_with_metrics(
+            "2026-11-25T00:07:00Z",
+            "2026-11-25T00:22:00Z",
+            0,
+            2.4,
+        ))
+        .await
+        .expect("small loss jitter");
+    assert_eq!(take_sets(&shared), Vec::<Value>::new());
+
+    // Material loss shift >= 0.5 percentage points writes immediately.
+    client
+        .upsert_external_topology(&shard_with_metrics(
+            "2026-11-25T00:08:00Z",
+            "2026-11-25T00:23:00Z",
+            0,
+            2.6,
+        ))
+        .await
+        .expect("material loss jump");
+    let loss_sets = take_sets(&shared);
+    assert_eq!(loss_sets.len(), 2);
+    for set in &loss_sets {
+        assert_eq!(keys(set), BTreeSet::from(["uid", "topo.loss_pct"]));
+        assert_eq!(set["topo.loss_pct"], 2.6);
+    }
+
+    // Drop to 0.2% (material), then 0.2% -> 0.0% and 0.0% -> 0.1% zero
+    // transitions write immediately.
+    client
+        .upsert_external_topology(&shard_with_metrics(
+            "2026-11-25T00:09:00Z",
+            "2026-11-25T00:24:00Z",
+            0,
+            0.2,
+        ))
+        .await
+        .expect("drop loss to 0.2");
+    assert_eq!(take_sets(&shared).len(), 2);
+
+    client
+        .upsert_external_topology(&shard_with_metrics(
+            "2026-11-25T00:10:00Z",
+            "2026-11-25T00:25:00Z",
+            0,
+            0.0,
+        ))
+        .await
+        .expect("loss to zero");
+    assert_eq!(take_sets(&shared).len(), 2);
+
+    client
+        .upsert_external_topology(&shard_with_metrics(
+            "2026-11-25T00:11:00Z",
+            "2026-11-25T00:26:00Z",
+            0,
+            0.1,
+        ))
+        .await
+        .expect("loss from zero");
+    let loss_from_zero = take_sets(&shared);
+    assert_eq!(loss_from_zero.len(), 2);
+    for set in &loss_from_zero {
+        assert_eq!(keys(set), BTreeSet::from(["uid", "topo.loss_pct"]));
+        assert_eq!(set["topo.loss_pct"], 0.1);
+    }
+
+    // Sub-threshold loss drift (0.1% -> 0.3%) flushes when the lease becomes due.
+    client
+        .upsert_external_topology(&shard_with_metrics(
+            "2026-11-25T00:15:00Z",
+            "2026-11-25T00:30:00Z",
+            0,
+            0.3,
+        ))
+        .await
+        .expect("due lease flushes sub-threshold loss");
+    assert_eq!(take_sets(&shared).len(), 5);
+    let guard = shared.lock().expect("lock");
+    let border = stored(
+        &guard,
+        "topo.link_key",
+        "BORDER_HANDOFF|transit:192.0.2.1|asn:64500||",
+    );
+    assert_eq!(border["topo.loss_pct"], 0.3);
+    assert_eq!(border["topo.expires_at"], "2026-11-25T00:45:00Z");
+    drop(guard);
+    task.abort();
+}
+
+#[tokio::test]
+async fn external_upsert_batches_in_500_entity_chunks() {
+    let (client, shared, task) = start_mock(MockExternalDgraph::default()).await;
+    let make_nodes = |count: i64, offset: i64| -> Vec<ExternalNodeWrite> {
+        (0..count)
+            .map(|i| {
+                let asn = 4_200_000_000i64 + offset + i;
+                ExternalNodeWrite {
+                    id: format!("asn:{asn}"),
+                    kind: ExternalNodeKind::Asn,
+                    asn: Some(asn),
+                    label: Some(format!("AS{asn}")),
+                    region: None,
+                    ip: None,
+                    rpki_state: None,
+                    rtbh_active: None,
+                    max_length: None,
+                    irr_status: None,
+                    metro: None,
+                    iata: None,
+                    country_code: None,
+                    outage_state: None,
+                    port_speed_mbps: None,
+                    ingestor: None,
+                    last_seen: "2026-11-25T00:00:00Z".to_string(),
+                    expires_at: Some("2026-11-25T00:15:00Z".to_string()),
+                }
+            })
+            .collect()
+    };
+
+    // Exactly 500 entities fit into 1 chunk (1 entity read + 1 commit write).
+    let stats_500 = client
+        .upsert_external_topology(&ExternalSnapshotWrite {
+            generated_at: chrono::Utc::now().to_rfc3339(),
+            ttl_secs: 900,
+            discard_when_expired: true,
+            nodes: make_nodes(500, 0),
+            edges: Vec::new(),
+        })
+        .await
+        .expect("upsert 500 nodes");
+    assert_eq!(stats_500.nodes_upserted, 500);
+    {
+        let mut guard = shared.lock().expect("lock");
+        let reads = guard.queries.iter().filter(|q| !q.is_empty()).count();
+        let writes = guard.queries.iter().filter(|q| q.is_empty()).count();
+        assert_eq!(reads, 1, "500 entities must be read in a single chunk");
+        assert_eq!(writes, 1, "500 entities must commit in a single chunk");
+        assert_eq!(guard.sets.len(), 500);
+        guard.queries.clear();
+        guard.sets.clear();
+    }
+
+    // 501 fresh entities split into 2 chunks (500 + 1).
+    let stats_501 = client
+        .upsert_external_topology(&ExternalSnapshotWrite {
+            generated_at: chrono::Utc::now().to_rfc3339(),
+            ttl_secs: 900,
+            discard_when_expired: true,
+            nodes: make_nodes(501, 1_000),
+            edges: Vec::new(),
+        })
+        .await
+        .expect("upsert 501 nodes");
+    assert_eq!(stats_501.nodes_upserted, 501);
+    {
+        let guard = shared.lock().expect("lock");
+        let reads = guard.queries.iter().filter(|q| !q.is_empty()).count();
+        let writes = guard.queries.iter().filter(|q| q.is_empty()).count();
+        assert_eq!(reads, 2, "501 entities must split into 2 read chunks");
+        assert_eq!(writes, 2, "501 entities must commit in 2 write chunks");
+        assert_eq!(guard.sets.len(), 501);
+    }
+
     task.abort();
 }
 
@@ -1937,7 +2292,7 @@ async fn due_lease_refresh_rewrites_last_seen_only_when_the_observation_advances
     // is due, so only the expiry moves.
     client
         .upsert_external_topology(&observed_at(
-            shard("2026-11-25T00:05:00Z", "2026-11-25T00:20:00Z"),
+            shard("2026-11-25T00:15:00Z", "2026-11-25T00:30:00Z"),
             "2026-11-25T00:00:00Z",
         ))
         .await
@@ -1947,7 +2302,7 @@ async fn due_lease_refresh_rewrites_last_seen_only_when_the_observation_advances
     // An older observation never replaces the stored one.
     client
         .upsert_external_topology(&observed_at(
-            shard("2026-11-25T00:10:00Z", "2026-11-25T00:25:00Z"),
+            shard("2026-11-25T00:30:00Z", "2026-11-25T00:45:00Z"),
             "2026-11-24T23:59:00Z",
         ))
         .await
@@ -1957,14 +2312,14 @@ async fn due_lease_refresh_rewrites_last_seen_only_when_the_observation_advances
     let guard = shared.lock().expect("lock");
     let asn = stored(&guard, "ext.id", "asn:64500");
     assert_eq!(asn["ext.last_seen"], "2026-11-25T00:00:00Z");
-    assert_eq!(asn["ext.expires_at"], "2026-11-25T00:30:00Z");
+    assert_eq!(asn["ext.expires_at"], "2026-11-25T01:00:00Z");
     let border = stored(
         &guard,
         "topo.link_key",
         "BORDER_HANDOFF|transit:192.0.2.1|asn:64500||",
     );
     assert_eq!(border["topo.last_seen"], "2026-11-25T00:00:00Z");
-    assert_eq!(border["topo.expires_at"], "2026-11-25T00:30:00Z");
+    assert_eq!(border["topo.expires_at"], "2026-11-25T01:00:00Z");
     drop(guard);
     task.abort();
 }
@@ -2029,7 +2384,88 @@ async fn status_patch_that_changes_nothing_sends_no_mutation() {
         .expect("due lease");
     assert_eq!(
         take_sets(&shared),
-        vec![json!({"uid": "0x2", "ext.expires_at": "2026-11-25T00:26:40Z"})]
+        vec![json!({"uid": "0x2", "ext.expires_at": "2026-11-25T00:40:00Z"})]
     );
+    task.abort();
+}
+
+#[tokio::test]
+async fn egress_claims_keep_current_targets_the_topology_does_not_return() {
+    let dev = json!({"uid": "0x1", "dgraph.type": ["Device"], "device.id": "sr:edge-gw"});
+    let asn = ext_node("0x2", "asn:64501", "ASN", Some(64_501));
+    let vantage = ext_node("0x3", "vantage:probe-1", "Vantage", None);
+    let prefix = json!({"uid": "0x4", "dgraph.type": ["Prefix"], "prefix.cidr": "198.51.100.0/24"});
+    let egress = |uid: &str, dst: &Value, name: Option<&str>, index: i64| {
+        let mut edge = topo_edge(uid, "EGRESSES_TO", dev.clone(), dst.clone());
+        edge["topo.if_index_ab"] = json!(index);
+        if let Some(name) = name {
+            edge["topo.if_name_ab"] = json!(name);
+        }
+        edge
+    };
+    let (client, _shared, task) = start_mock(MockExternalDgraph {
+        edges: vec![
+            egress("0x10", &asn, Some("eth0"), 2),
+            egress("0x11", &vantage, Some("eth0"), 2),
+            egress("0x12", &prefix, Some("eth1"), 3),
+            egress("0x13", &asn, None, 4),
+            egress("0x14", &asn, None, 5),
+            topo_edge("0x15", "BORDER_HANDOFF", dev.clone(), asn.clone()),
+        ],
+        ..Default::default()
+    })
+    .await;
+
+    let result = client.query_egress_topology(3, 50).await.expect("egress");
+    let claims: BTreeSet<_> = result
+        .claims
+        .iter()
+        .map(|claim| {
+            assert_eq!(claim.src_id, "sr:edge-gw");
+            (
+                claim.dst_id.as_str(),
+                claim.if_name.as_deref(),
+                claim.if_index,
+            )
+        })
+        .collect();
+    assert_eq!(
+        claims,
+        BTreeSet::from([
+            ("asn:64501", Some("eth0"), Some(2)),
+            ("asn:64501", None, Some(4)),
+            ("asn:64501", None, Some(5)),
+            ("vantage:probe-1", Some("eth0"), Some(2)),
+            ("198.51.100.0/24", Some("eth1"), Some(3)),
+        ])
+    );
+    assert!(
+        !result
+            .external_nodes
+            .iter()
+            .any(|node| node.kind == "Vantage")
+    );
+    task.abort();
+}
+
+#[tokio::test]
+async fn an_egress_without_a_drawable_target_returns_only_its_claim() {
+    let dev = json!({"uid": "0x1", "dgraph.type": ["Device"], "device.id": "sr:edge-gw"});
+    let vantage = ext_node("0x2", "vantage:probe-1", "Vantage", None);
+    let mut edge = topo_edge("0x10", "EGRESSES_TO", dev, vantage);
+    edge["topo.if_index_ab"] = json!(2);
+    let (client, _shared, task) = start_mock(MockExternalDgraph {
+        edges: vec![edge],
+        ..Default::default()
+    })
+    .await;
+
+    let result = client.query_egress_topology(3, 50).await.expect("egress");
+    assert!(result.external_nodes.is_empty());
+    assert!(result.edges.is_empty());
+    let claims: Vec<_> = result.claims.iter().collect();
+    assert_eq!(claims.len(), 1);
+    assert_eq!(claims[0].dst_id, "vantage:probe-1");
+    assert_eq!(claims[0].if_index, Some(2));
     task.abort();
 }

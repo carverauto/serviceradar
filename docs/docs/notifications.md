@@ -331,9 +331,12 @@ The seeded rule `agent_disconnected` opens one critical incident per agent when
 the state monitor marks it `disconnected`, which happens after the agent has not
 checked in for the stale-agent timeout (5 minutes by default), so a short restart
 does not page. The incident clears when the agent checks in again (`connected`)
-or is superseded or retired (`unavailable`). Route it with a match on
-`alert.metadata.incident_rule_name` equal to `agent_disconnected`, as above.
-Gateway and checker transitions appear on the health timeline but raise no alert.
+or is superseded or retired (`unavailable`). When the agent is linked to a host
+device, the alert is attributed to that device (`device_uid`), so `device.*`
+route and silence predicates and device out-of-service suppression apply. Route
+it with a match on `alert.metadata.incident_rule_name` equal to
+`agent_disconnected`, as above. Gateway and checker transitions appear on the
+health timeline but raise no alert.
 
 ### The match expression grammar
 
@@ -494,6 +497,11 @@ If an incident is paging too often, the fix is the rule's `renotify_seconds`, no
 a notification setting. If an incident is paging too rarely, check whether a
 route `throttle_seconds` or a policy `repeat_interval_seconds` is narrowing it.
 
+Cadence throttling applies only to incident pages (`fire`, `renotify`,
+`escalate`): resolution close-outs (`resolve`) are never suppressed by an active
+cadence window, and a sent close-out never counts as a prior incident dispatch
+to throttle a subsequent `fire` page.
+
 Routing requests are idempotent on `{alert_id, lifecycle_reason, step_number,
 dedupe_key}`, where `lifecycle_reason` is one of fire, renotify, escalate, or
 resolve. A duplicate lifecycle callback, an Oban retry, or an overlapping
@@ -562,7 +570,7 @@ the conditionals nest.
 | 2 | `silence` | An active silence's matchers matched this alert | Silences tab; the row names the silence |
 | 3 | `schedule` | The dispatch instant fell outside the route's schedule window | The route's bound schedule |
 | 4 | `snoozed` | The alert is snoozed until a future timestamp | Alert detail page: `snooze_until` |
-| 5 | `throttled` | Cadence: you were paged for this incident recently | Rule `cooldown_seconds`, route `throttle_seconds` |
+| 5 | `throttled` | Cadence: you were paged for this incident recently (incident pages only; `resolve` close-outs are never throttled) | Rule `cooldown_seconds`, route `throttle_seconds` |
 | 6 | `acknowledged` | A human already owns the incident, so an `if_unacknowledged` rung has nothing to do | Alert detail page: who acknowledged |
 | 7 | `channel_disabled` | The channel is disabled or its provider is deactivated. Per-channel: siblings in the same fan-out set may have gone out normally | Channels tab |
 | 8 | `dependency` | **Reserved and not emitted today.** Topology-driven parent/child suppression ("do not page for fifty devices behind one downed switch") is a follow-on. It is in the vocabulary so the enum does not have to change when the feature lands | n/a |

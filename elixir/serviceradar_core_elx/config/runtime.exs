@@ -4,6 +4,7 @@ alias Geolix.Adapter.MMDB2
 alias Oban.Plugins.Cron
 alias ServiceRadar.Automation.Ansible.FileCallbackResponsePolicyProvider
 alias ServiceRadar.Automation.CallbackGrants.RuntimeConfig
+alias ServiceRadar.Edge.AddonRecordsStream
 alias ServiceRadar.EventWriter.Config
 alias ServiceRadar.EventWriter.Processors.AnalyticsSignals
 alias ServiceRadar.Inventory.ExposureDimensionRelay
@@ -622,6 +623,21 @@ root_span_ratio_threshold =
     _ -> 0.85
   end
 
+# ADDON_RECORDS, the core-owned stream of records native add-ons relay (a discard-old buffer
+# the coordinator creates or reconciles at start; its max_age is a fixed 7 days). Unset or
+# blank means 1 GiB / R3; an invalid size or replica count fails boot naming the variable.
+config :serviceradar_core, AddonRecordsStream,
+  max_bytes:
+    StateBucketSizing.bytes_from_env!(
+      "SERVICERADAR_JS_ADDON_RECORDS_MAX_BYTES",
+      AddonRecordsStream.default_max_bytes()
+    ),
+  replicas:
+    StateBucketSizing.replicas_from_env!(
+      "SERVICERADAR_JS_ADDON_RECORDS_REPLICAS",
+      AddonRecordsStream.default_replicas()
+    )
+
 config :serviceradar_core, ExposureDimensionRelay,
   max_bytes:
     StateBucketSizing.bytes_from_env!(
@@ -687,6 +703,35 @@ config :serviceradar_core, RuleBucket,
 config :serviceradar_core,
        ServiceRadar.Analytics.StarRocks,
        ServiceRadar.Analytics.StarRocks.Env.config()
+
+config :serviceradar_core, ServiceRadar.Camera.RecordingEventRelay,
+  enabled:
+    System.get_env(
+      "SERVICERADAR_CAMERA_RECORDING_EVENTS_ENABLED",
+      System.get_env("SERVICERADAR_CAMERA_RECORDING_ENABLED", "false")
+    ) == "true",
+  max_bytes:
+    StateBucketSizing.bytes_from_env!(
+      "SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_MAX_BYTES",
+      67_108_864
+    ),
+  replicas:
+    StateBucketSizing.replicas_from_env!(
+      "SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_REPLICAS",
+      1
+    )
+
+config :serviceradar_core, ServiceRadar.Edge.AddonReturns,
+  max_bytes:
+    StateBucketSizing.bytes_from_env!(
+      "SERVICERADAR_JS_ADDON_RETURNS_MAX_BYTES",
+      67_108_864
+    ),
+  replicas:
+    StateBucketSizing.replicas_from_env!(
+      "SERVICERADAR_JS_ADDON_RETURNS_REPLICAS",
+      3
+    )
 
 # Terminal agent_command pruning (platform.agent_commands has a documented
 # bloat history, so these are incident-response levers).
@@ -1451,7 +1496,10 @@ if config_env() == :prod do
   extra_cron_entries =
     ServiceRadar.Jobs.CoreCrontab.cron_entries() ++
       [
-        {"* * * * *", ServiceRadarCoreElx.CameraRecording.LocalRetentionJob, queue: :maintenance}
+        {"* * * * *", ServiceRadarCoreElx.CameraRecording.LocalRetentionJob, queue: :maintenance},
+        {"*/5 * * * *", ServiceRadarCoreElx.CameraRecording.NVRReconcileJob, queue: :maintenance},
+        {"*/5 * * * *", ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJob, queue: :nvr_archive},
+        {"*/5 * * * *", ServiceRadarCoreElx.CameraRecording.ArchiveCapacityAlertsJob, queue: :maintenance}
       ]
 
   add_cron_entries = fn config, entries ->
@@ -1711,8 +1759,33 @@ if config_env() == :prod do
       tls: nats_tls_config
   end
 
-  # EventWriter configuration (NATS JetStream → CNPG consumer)
-  event_writer_enabled = System.get_env("EVENT_WRITER_ENABLED", "false") in ~w(true 1 yes)
+  # EventWriter configuration (NATS JetStream → CNPG consumer).
+  # Default ON when EventWriter's resolved NATS creds are present (matching
+  # serviceradar_core/config/runtime.exs) so Compose or Helm deployments that
+  # wire NATS_CREDS_FILE without repeating EVENT_WRITER_ENABLED still persist
+  # telemetry. Stays OFF when no creds are configured or when explicitly disabled.
+  present_env = fn name ->
+    case name |> System.get_env("") |> String.trim() do
+      "" -> nil
+      value -> value
+    end
+  end
+
+  {nats_url, event_writer_tls, event_writer_server_name, event_writer_creds} =
+    case present_env.("EVENT_WRITER_NATS_URL") do
+      nil ->
+        {present_env.("NATS_URL") || "nats://localhost:4222",
+         present_env.("EVENT_WRITER_NATS_TLS") || present_env.("NATS_TLS") || "false",
+         present_env.("EVENT_WRITER_NATS_SERVER_NAME") || present_env.("NATS_SERVER_NAME") ||
+           "nats.serviceradar", present_env.("EVENT_WRITER_NATS_CREDS_FILE") || present_env.("NATS_CREDS_FILE")}
+
+      url ->
+        {url, present_env.("EVENT_WRITER_NATS_TLS") || "false",
+         present_env.("EVENT_WRITER_NATS_SERVER_NAME") || "nats.serviceradar",
+         present_env.("EVENT_WRITER_NATS_CREDS_FILE")}
+    end
+
+  event_writer_enabled = Config.enabled_from_env(event_writer_creds != nil)
 
   host_slice_subscriber_enabled =
     System.get_env("EVENT_WRITER_HOST_SLICE_SUBSCRIBER_ENABLED", "false") in ~w(true 1 yes)
@@ -1724,29 +1797,12 @@ if config_env() == :prod do
     # localhost and stored no telemetry. When EVENT_WRITER_NATS_URL is set, every
     # EVENT_WRITER_NATS_* setting applies as given, so a writer pointed at another server
     # never inherits core's TLS or credentials.
-    present_env = fn name ->
-      case System.get_env(name) do
-        value when value in [nil, ""] -> nil
-        value -> value
-      end
-    end
-
-    {nats_url, event_writer_tls, event_writer_server_name, event_writer_creds} =
-      case present_env.("EVENT_WRITER_NATS_URL") do
-        nil ->
-          {present_env.("NATS_URL") || "nats://localhost:4222",
-           present_env.("EVENT_WRITER_NATS_TLS") || present_env.("NATS_TLS") || "false",
-           present_env.("EVENT_WRITER_NATS_SERVER_NAME") || present_env.("NATS_SERVER_NAME") ||
-             "nats.serviceradar", present_env.("EVENT_WRITER_NATS_CREDS_FILE") || present_env.("NATS_CREDS_FILE")}
-
-        url ->
-          {url, present_env.("EVENT_WRITER_NATS_TLS") || "false",
-           present_env.("EVENT_WRITER_NATS_SERVER_NAME") || "nats.serviceradar",
-           present_env.("EVENT_WRITER_NATS_CREDS_FILE")}
-      end
-
     if event_writer_creds == nil do
-      IO.puts("[EventWriter] No NATS creds file set; connecting without JWT auth")
+      raise """
+      EventWriter NATS credentials are required when EVENT_WRITER_ENABLED=true.
+      Set NATS_CREDS_FILE (shared with core), or EVENT_WRITER_NATS_CREDS_FILE together
+      with EVENT_WRITER_NATS_URL for a separate server.
+      """
     end
 
     nats_uri = URI.parse(nats_url)
@@ -1905,6 +1961,22 @@ if config_env() == :prod do
           stream_name: "ARANCINI_CAUSAL",
           subject: "arancini.updates.>",
           processor: AnalyticsSignals,
+          batch_size: 100,
+          batch_timeout: 1_000
+        },
+        %{
+          name: "ARANCINI_PEERS",
+          stream_name: "ARANCINI_CAUSAL",
+          subject: "arancini.peers.>",
+          processor: AnalyticsSignals,
+          batch_size: 100,
+          batch_timeout: 1_000
+        },
+        %{
+          name: "ARANCINI_ROUTERS",
+          stream_name: "ARANCINI_CAUSAL",
+          subject: "arancini.routers.>",
+          processor: ServiceRadar.EventWriter.Processors.BmpRouterState,
           batch_size: 100,
           batch_timeout: 1_000
         },

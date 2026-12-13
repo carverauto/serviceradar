@@ -534,8 +534,6 @@ defmodule ServiceRadarWebNG.Dashboards.FrameRunner do
     |> normalize_fields()
   end
 
-  defp frame_fields(_frame), do: nil
-
   defp normalize_fields(fields) when is_list(fields) do
     fields
     |> Enum.map(&normalize_field/1)

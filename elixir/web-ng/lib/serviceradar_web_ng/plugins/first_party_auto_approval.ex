@@ -39,8 +39,8 @@ defmodule ServiceRadarWebNG.Plugins.FirstPartyAutoApproval do
   @approved_by "system:first_party_auto_approval"
   @metadata_key "auto_approval"
 
-  @type record :: %{String.t() => term()}
-  @type decision :: {:approve, PluginPackage.t(), map()} | {:hold, record()}
+  @type approval_record :: %{String.t() => term()}
+  @type decision :: {:approve, PluginPackage.t(), map()} | {:hold, approval_record()}
 
   @doc "The actor every automatic approval and its bookkeeping runs as."
   @spec actor() :: map()
@@ -81,7 +81,7 @@ defmodule ServiceRadarWebNG.Plugins.FirstPartyAutoApproval do
   `post_approval_error` is the error a sync after the committed approval
   returned.
   """
-  @spec approved_record(PluginPackage.t(), term()) :: record()
+  @spec approved_record(PluginPackage.t(), term()) :: approval_record()
   def approved_record(%PluginPackage{} = prior, post_approval_error \\ nil) do
     details =
       prior
@@ -97,7 +97,7 @@ defmodule ServiceRadarWebNG.Plugins.FirstPartyAutoApproval do
   end
 
   @doc "The decision record for a qualifying package whose approval failed."
-  @spec approval_failed_record(PluginPackage.t(), term()) :: record()
+  @spec approval_failed_record(PluginPackage.t(), term()) :: approval_record()
   def approval_failed_record(%PluginPackage{} = prior, reason) do
     record("held", "approval_failed", Map.put(prior_details(prior), "error", inspect(reason)))
   end

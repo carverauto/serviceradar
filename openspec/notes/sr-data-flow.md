@@ -13,7 +13,7 @@ ServiceRadar has **two parallel planes** that both feed the UI:
    ([NetFlow](../../docs/docs/netflow.md#flow-cutover-and-delivery)). Other telemetry is written
    to CNPG unless that dataset's warehouse path is the active store.
 2. **Control / coordination plane** — `agent-gateway`, `core`, and `web-ng` form one
-   **Erlang (ERTS) mTLS cluster** and coordinate live status/config over RPC + Phoenix PubSub,
+   **Erlang (ERTS) cluster** and coordinate live status/config over RPC + Phoenix PubSub,
    *not* NATS. The UI gets history from CNPG and live changes from PubSub.
 
 **Hard rule (AGENTS.md:37-49):** all metrics MUST publish to a JetStream subject first and be
@@ -29,7 +29,7 @@ direct-to-DB metric writes.
 ## 1. High-level data flow
 
 ```
-                          EDGE                          │        CONTROL PLANE (ERTS mTLS cluster)      │   STORAGE
+                          EDGE                          │          CONTROL PLANE (ERTS cluster)        │   STORAGE
                                                         │                                              │
 ┌────────────────────────────────────────┐             │                                              │
 │ serviceradar-agent (Go)                 │             │                                              │
@@ -90,7 +90,7 @@ Which opted-in agent metric producers use the durable edge-record lane is in [Da
 | 2 | agent → agent-gateway | **mTLS gRPC** | `AgentGatewayService.StreamStatus(stream GatewayStatusChunk)` — `proto/monitoring.proto:43`; handler `agent_gateway_server.ex:369`. Other RPCs: `PushStatus`, `StreamConfig`, `ControlStream` (`monitoring.proto:39-45`) |
 | 3 | agent-gateway → NATS | **JetStream publish** | `StatusProcessor` fans status into `metrics.{icmp,snmp,sysmon,rperf,sweep,mtr,timeseries}` + OTLP relay subjects. Config `serviceradar_agent_gateway/config/config.exs:22-68`, `config/runtime.exs:355-399` |
 | 3′ | Rust collectors → NATS | **JetStream publish** | flow-collector, trapd, otel publish *directly*, bypassing the gateway |
-| 4 | gateway ↔ core ↔ web-ng | **mTLS Erlang distribution (ERTS)** | RPC + Phoenix PubSub. No gRPC between control-plane nodes (`docs/docs/architecture.md:39-40,49-60`). This is how live status reaches LiveView without a DB round-trip |
+| 4 | gateway ↔ core ↔ web-ng | **Erlang distribution (ERTS)** | RPC + Phoenix PubSub deliver live status to LiveView without a DB round-trip. See the [distribution TLS runbook](../../docs/agent-runbooks.md#kubernetes-erlang-distribution-tls) for Kubernetes transport configuration. |
 | 5 | NATS → core | **JetStream pull consumers** | `event_writer` Broadway pipeline; durable consumer `serviceradar-event-writer` (`runtime.exs:1525`). Modules `lib/serviceradar/event_writer/{producer,pipeline,processor}.ex`, `lib/serviceradar/nats/jetstream_consumer.ex` |
 | 6 | core → CNPG | **Ecto `insert_all`** | `EventWriter.BulkInsert.insert_all/3` (`bulk_insert.ex:26-50`), chunked under the 65,535 bind-param limit (`:13-15`). Acks after successful write (`event_writer/jetstream_ack.ex`) |
 | 7 | web-ng → CNPG | **SRQL → SQL via Ecto** | reads for the UI (`data-pipeline.md:59`, `architecture.md:46`) |

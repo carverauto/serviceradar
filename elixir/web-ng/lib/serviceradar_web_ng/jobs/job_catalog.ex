@@ -27,8 +27,6 @@ defmodule ServiceRadarWebNG.Jobs.JobCatalog do
   alias ServiceRadar.Oban.Router
   alias ServiceRadar.ObjectStore.RetentionWorker, as: ObjectStoreRetentionWorker
 
-  require Logger
-
   @dashboard_package_retention_worker Module.concat([
                                         "ServiceRadarWebNG",
                                         "Dashboards",
@@ -515,7 +513,6 @@ defmodule ServiceRadarWebNG.Jobs.JobCatalog do
     plugins =
       case get_oban_plugins() do
         plugins when is_list(plugins) -> plugins
-        _ -> []
       end
 
     plugins
@@ -834,15 +831,9 @@ defmodule ServiceRadarWebNG.Jobs.JobCatalog do
   end
 
   defp worker_queue(worker) when is_atom(worker) do
-    case worker.__info__(:attributes) do
-      attrs when is_list(attrs) ->
-        case Keyword.get(attrs, :oban_worker) do
-          [{opts}] when is_list(opts) -> Keyword.get(opts, :queue, :default)
-          _ -> :default
-        end
-
-      _ ->
-        :default
+    case Keyword.get(worker.__info__(:attributes), :oban_worker) do
+      [{opts}] when is_list(opts) -> Keyword.get(opts, :queue, :default)
+      _ -> :default
     end
   rescue
     _ -> :default

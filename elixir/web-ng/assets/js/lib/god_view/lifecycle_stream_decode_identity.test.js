@@ -351,7 +351,7 @@ describe("Arrow relation identity integration", () => {
     const all = allLayers.buildVisibleGraphData(effectiveGraph(forward, forwardScene))
     expect(all.edgeData).toHaveLength(1)
     expect(all.edgeData[0]).toMatchObject({
-      flowPps: 187,
+      flowPps: 180,
       edgeCount: 4,
       topologyClassCounts: expect.objectContaining({backbone: 3, inferred: 1}),
     })
@@ -366,14 +366,15 @@ describe("Arrow relation identity integration", () => {
 
     const inferredOnly = renderingContext({backbone: false, inferred: true, endpoints: false})
     expect(inferredOnly.buildVisibleGraphData(effectiveGraph(forward, forwardScene)).edgeData[0]).toMatchObject({
-      flowPps: 7,
+      flowPps: 0,
+      telemetryEligible: false,
       edgeCount: 1,
       topologyClass: "inferred",
       topologyClassCounts: expect.objectContaining({backbone: 0, inferred: 1}),
     })
 
     const shuffledAll = renderingContext({backbone: true, inferred: true, endpoints: false})
-    expect(shuffledAll.buildVisibleGraphData(effectiveGraph(shuffled, shuffledScene)).edgeData[0].flowPps).toEqual(187)
+    expect(shuffledAll.buildVisibleGraphData(effectiveGraph(shuffled, shuffledScene)).edgeData[0].flowPps).toEqual(180)
   })
 
   it("selects one coherent duplicate presentation record across Arrow row order", () => {

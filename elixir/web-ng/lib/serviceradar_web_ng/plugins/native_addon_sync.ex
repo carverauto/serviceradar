@@ -29,8 +29,11 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonSync do
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Plugins.AddonPackage
   alias ServiceRadar.Plugins.AddonProfile
+  alias ServiceRadar.Plugins.AddonRequirements
+  alias ServiceRadar.Plugins.LatestApprovedPluginPackage
   alias ServiceRadar.Plugins.NativeAddonArtifactMirror
   alias ServiceRadar.Plugins.RetiredNativeAddons
+  alias ServiceRadar.Repo
   alias ServiceRadarWebNG.Plugins.AddonFleet
   alias ServiceRadarWebNG.Plugins.NativeAddonImporter
 
@@ -354,20 +357,25 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonSync do
         normalize_source_digest(Map.get(addon, :bundle_digest))
   end
 
-  defp maybe_approve(%AddonPackage{addon_id: addon_id, status: :staged} = package, opts) do
-    cond do
-      addon_id in Keyword.get(opts, :auto_approve_addon_ids, []) ->
-        approve_package(package)
-
-      tracking_profile_auto_approves?(package) ->
-        approve_package(package)
-
-      true ->
-        {:ok, package}
-    end
+  defp maybe_approve(%AddonPackage{} = package, opts) do
+    if staged_package_auto_approvable?(package, Keyword.get(opts, :auto_approve_addon_ids, [])),
+      do: approve_package(package),
+      else: {:ok, package}
   end
 
-  defp maybe_approve(%AddonPackage{} = package, _opts), do: {:ok, package}
+  @doc """
+  Whether a sync approves a staged package: never while it awaits device
+  review; otherwise when its add-on ID is configured for auto-approval and the
+  build is ID-approvable, or an enabled tracking profile covers it.
+  """
+  @spec staged_package_auto_approvable?(AddonPackage.t(), [String.t()]) :: boolean()
+  def staged_package_auto_approvable?(%AddonPackage{status: :staged} = package, auto_approve_addon_ids) do
+    not AddonRequirements.device_review_required?(package.source_metadata) and
+      ((package.addon_id in auto_approve_addon_ids and devices_within_latest_approved?(package)) or
+         tracking_profile_auto_approves?(package))
+  end
+
+  def staged_package_auto_approvable?(_package, _auto_approve_addon_ids), do: false
 
   defp approve_package(package) do
     package
@@ -402,9 +410,12 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonSync do
 
   # Fails closed: any lookup error means "do not auto-approve". Each profile
   # must independently cover the entire request; never union reviewed scopes.
-  @doc false
-  @spec tracking_profile_auto_approves?(AddonPackage.t()) :: boolean()
-  def tracking_profile_auto_approves?(%AddonPackage{source_type: :first_party, addon_id: addon_id} = package) do
+  defp tracking_profile_auto_approves?(%AddonPackage{source_type: :first_party, addon_id: addon_id} = package),
+    do: tracking_profile_covers?(addon_id, package)
+
+  defp tracking_profile_auto_approves?(_package), do: false
+
+  defp tracking_profile_covers?(addon_id, package) do
     AddonProfile
     |> Ash.Query.for_read(:read)
     |> Ash.Query.filter(
@@ -414,11 +425,17 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonSync do
     |> Ash.read(actor: SystemActor.system(:native_addon_sync))
     |> case do
       {:ok, profiles} ->
+        approved_requires = approved_requires_by_id(profiles)
+
         Enum.any?(profiles, fn profile ->
           auto_approve_eligible?(
             package.capabilities,
             MapSet.new(profile.capability_ceiling || [])
-          )
+          ) and
+            AddonRequirements.devices_within?(
+              package.requires,
+              Map.get(approved_requires, profile.addon_package_id, %{})
+            )
         end)
 
       {:error, _reason} ->
@@ -426,7 +443,44 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonSync do
     end
   end
 
-  def tracking_profile_auto_approves?(_package), do: false
+  # Tracking a profile authorizes newer builds, not wider device access: a
+  # build may declare only devices the profile's current package declared
+  # under an approval still in force. A rebuild restaged in place is no longer
+  # approved, so it cannot vouch for its own devices. Each distinct baseline is
+  # read once for all profiles.
+  defp approved_requires_by_id(profiles) do
+    case profiles |> Enum.map(& &1.addon_package_id) |> Enum.reject(&is_nil/1) |> Enum.uniq() do
+      [] ->
+        %{}
+
+      ids ->
+        AddonPackage
+        |> Ash.Query.for_read(:approved)
+        |> Ash.Query.filter(id in ^ids)
+        |> Ash.read(actor: SystemActor.system(:native_addon_sync))
+        |> case do
+          {:ok, approved} -> Map.new(approved, &{&1.id, &1.requires})
+          {:error, _reason} -> %{}
+        end
+    end
+  end
+
+  # Approval by add-on ID covers new builds, not wider device access, so the
+  # build may declare only devices the newest other approved package of the
+  # add-on declared, and none when there is no such package.
+  defp devices_within_latest_approved?(%AddonPackage{id: id, addon_id: addon_id} = package) do
+    approved_requires =
+      AddonPackage
+      |> Ash.Query.for_read(:approved)
+      |> Ash.Query.filter(addon_id == ^addon_id and id != ^id)
+      |> Ash.read(actor: SystemActor.system(:native_addon_sync))
+      |> case do
+        {:ok, [_ | _] = approved} -> LatestApprovedPluginPackage.latest(approved).requires
+        _ -> %{}
+      end
+
+    AddonRequirements.devices_within?(package.requires, approved_requires)
+  end
 
   defp maybe_approve_repaired(%AddonPackage{} = package, opts) do
     case Keyword.get(opts, :existing_review_status) do
@@ -446,28 +500,36 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonSync do
     |> Ash.update()
   end
 
+  # Approval and revocation commit together, so no reader sees the repaired
+  # package approved.
   defp restore_revoked(%AddonPackage{} = package) do
     actor = SystemActor.system(:native_addon_sync)
 
-    with {:ok, approved} <-
-           package
-           |> Ash.Changeset.for_update(
-             :approve,
-             %{
-               approved_capabilities: package.capabilities || [],
-               approved_by: "system:native_addon_sync_review_restore"
-             },
-             actor: actor
-           )
-           |> Ash.update() do
-      approved
-      |> Ash.Changeset.for_update(
-        :revoke,
-        %{denied_reason: "Preserved after verified first-party package repair"},
-        actor: actor
-      )
-      |> Ash.update()
-    end
+    Repo.transaction(fn ->
+      with {:ok, approved} <-
+             package
+             |> Ash.Changeset.for_update(
+               :approve,
+               %{
+                 approved_capabilities: package.capabilities || [],
+                 approved_by: "system:native_addon_sync_review_restore"
+               },
+               actor: actor
+             )
+             |> Ash.update(),
+           {:ok, revoked} <-
+             approved
+             |> Ash.Changeset.for_update(
+               :revoke,
+               %{denied_reason: "Preserved after verified first-party package repair"},
+               actor: actor
+             )
+             |> Ash.update() do
+        revoked
+      else
+        {:error, error} -> Repo.rollback(error)
+      end
+    end)
   end
 
   defp reusable_package?(%AddonPackage{} = package, addon) do

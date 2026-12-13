@@ -48,7 +48,8 @@ inventory grows, but do not establish whole-system throughput or memory use.
 
 The server maintains whole-world indexes. A trusted parent-tree change now
 requires a staged full layout, with the accepted world available until atomic
-activation. Observation timestamps no longer break equal-trust forest ties.
+activation. See [Network Topology](docs/network-topology.md#serving-model)
+for how wireless observation timestamps affect the parent tree.
 At large inventory sizes, measure rebuild duration, simultaneous old/new world
 memory, publication/reload cost and churn recovery as well as tile latency.
 

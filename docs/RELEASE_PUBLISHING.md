@@ -365,15 +365,82 @@ SERVICERADAR_INTEGRATION_RUN_ID=<run id> scripts/validate-large-ingestion.sh
 `helm/serviceradar/.argocd-source-serviceradar-demo-prod.yaml` to the release
 tag on the release commit. When that file exists,
 `scripts/validate-release-metadata.sh` fails unless `global.imageTag` equals
-the release tag. `.github/workflows/release.yml` runs that check in its
-release-source steps, before publication. A missing file is allowed.
+the release tag. The [release workflow](../.github/workflows/release.yml)
+runs that check in its release-source steps, before publication. A missing
+file is allowed.
 Successful stable, non-draft publication then advances `demo/prod-release` to
 that commit.
 
 `serviceradar-demo-prod` tracks the branch and syncs it automatically, with
 prune and self-heal off. Image Updater stays disabled. Do not patch
-`global.imageTag` on the live Application. Rollout checks are in
-`.agents/skills/release-cut-and-demo-roll/SKILL.md`.
+`global.imageTag` on the live Application. See the
+[stable release rollout procedure](../.agents/skills/release-cut-and-demo-roll/SKILL.md)
+for rollout checks.
+
+### Signed test builds before a release
+
+Use the [demo rollout procedure](../.agents/skills/demo-local-rollout/SKILL.md)
+to test a reviewed commit without creating a release tag. Dispatch
+the [OCI publish workflow](../.github/workflows/publish-oci.yml) on a fresh
+`test/demo-test-<N>` branch at that commit. Use `publish_scope=full`
+to test core, web-ng and the Kubernetes agent together. If every change since
+the deployed commit is under `elixir/web-ng/`, the
+[web stack procedure](../.agents/skills/demo-web-ng-fastpath/SKILL.md)
+uses `publish_scope=web-stack-commit-only` with `expected_commit` set to the
+full reviewed SHA and publishes core and web-ng together.
+
+1. Verify the successful run's head SHA against the reviewed commit. The
+   workflow signs and verifies the images before promoting them into the
+   protected `serviceradar` project. Download the run's `harbor-promotion-*`
+   artifact and take the protected repository digests from the promotion
+   receipt's `published` entries for that SHA.
+2. Confirm the Application tracks the deployment repository and
+   `demo/prod-release` branch where the pin PR will land. Branch from the
+   current `demo/prod-release` and open a PR back to that branch. In the
+   Argo source file above, update the pins for the services
+   under test. A combined rollout uses `image.digests.core` for
+   `serviceradar-core-elx`, `image.digests.webNg` for `serviceradar-web-ng`
+   and `image.digests.agent` for `serviceradar-agent`. Preserve unrelated
+   digests, the chart version and `global.imageTag`. The digest-only PR
+   allows one exception for an existing schema guard pin, as described in
+   step 3. Include the workflow run, commit SHA and promotion receipt in
+   the PR.
+3. Compare the newest [migration version](agent-runbooks.md#ecto-migration-versions)
+   in the reviewed commit with the deployment branch's existing
+   `core.migrations.expectedVersion` pin. If the pin is older, update it
+   to the reviewed version in the same PR as the selected digests. Leave a
+   matching pin unchanged. Never lower the pin. If the pin is newer, stop
+   the rollout. If there is no pin, use the deployment branch's chart
+   default and stop if it differs from the reviewed version.
+4. Before merging, render the chart from the PR branch with
+   `values-demo.yaml` and every parameter in the source file, then compare
+   it with a render of the current deployment branch. Release tagging does
+   not perform this check: the release metadata validation covers
+   `global.imageTag`, not the digests or the schema guard. Confirm that:
+   - the `serviceradar-core-migrations` job runs the new core digest
+   - the `wait-migrations` init containers in both core and web-ng have
+     `MIGRATIONS_EXPECTED_VERSION` set to the reviewed schema version
+   - every workload that consumes a changed image, including jobs, uses its
+     protected digest, and all other images are unchanged
+5. After merge, confirm both `.status.sync.revision` and
+   `.status.operationState.syncResult.revision` match the pin PR's merge
+   commit. Require `.status.operationState.operation.initiatedBy.automated`
+   to be `true` for that operation. Require
+   `Synced|Healthy|Succeeded`, a completed migration job and ready replicas.
+   Then check each changed image at two levels:
+   - The image reference in the admitted pod spec must name the promoted
+     repository and the protected root digest from the receipt.
+   - The running image ID must equal that root digest or, when the root is a
+     multi-platform index such as the agent image, the digest of its child
+     manifest for the node's platform. Read the index by its root digest
+     (`crane manifest <repository>@<root digest>`) and confirm that it lists
+     the running digest for that platform. Treat any other digest as a
+     failed rollout.
+
+   Report any remaining drift.
+
+The agent image updates the Kubernetes workload. Standalone agents follow
+the [signed agent rollout](docs/agent-release-management.md) separately.
 
 ## CI Prerequisites
 

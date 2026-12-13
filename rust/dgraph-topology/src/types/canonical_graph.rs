@@ -14,7 +14,9 @@
  * limitations under the License.
  */
 
-use super::{CanonicalEdge, NeighbourhoodEdge};
+use std::collections::BTreeSet;
+
+use super::{CanonicalEdge, EgressClaim, NeighbourhoodEdge};
 
 /// Canonical vertices and relations read from one Dgraph transaction snapshot.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,17 +76,29 @@ impl CanonicalDevice {
 }
 
 /// One read-only snapshot of the tiled world: the canonical backbone plus
-/// mapper-admitted attachment, inferred, and hosted edges.
+/// mapper-admitted attachment, inferred, and hosted edges. The claims of every
+/// current device egress come with it, without their destinations.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TopologyView {
     nodes: Vec<CanonicalDevice>,
     edges: Vec<NeighbourhoodEdge>,
+    egress_claims: BTreeSet<EgressClaim>,
 }
 
 impl TopologyView {
     #[must_use]
     pub fn new(nodes: Vec<CanonicalDevice>, edges: Vec<NeighbourhoodEdge>) -> Self {
-        Self { nodes, edges }
+        Self {
+            nodes,
+            edges,
+            egress_claims: BTreeSet::new(),
+        }
+    }
+
+    #[must_use]
+    pub fn with_egress_claims(mut self, claims: impl IntoIterator<Item = EgressClaim>) -> Self {
+        self.egress_claims.extend(claims);
+        self
     }
 
     #[must_use]
@@ -98,7 +112,18 @@ impl TopologyView {
     }
 
     #[must_use]
-    pub fn into_parts(self) -> (Vec<CanonicalDevice>, Vec<NeighbourhoodEdge>) {
-        (self.nodes, self.edges)
+    pub fn egress_claims(&self) -> &BTreeSet<EgressClaim> {
+        &self.egress_claims
+    }
+
+    #[must_use]
+    pub fn into_parts(
+        self,
+    ) -> (
+        Vec<CanonicalDevice>,
+        Vec<NeighbourhoodEdge>,
+        BTreeSet<EgressClaim>,
+    ) {
+        (self.nodes, self.edges, self.egress_claims)
     }
 }

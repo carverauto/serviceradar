@@ -14,6 +14,7 @@ defmodule ServiceRadar.Jobs.SettingsBackup.Collector do
   alias ServiceRadar.Edge.PipelineSetting
   alias ServiceRadar.Identity.AuthorizationSettings
   alias ServiceRadar.Identity.RoleProfile
+  alias ServiceRadar.Integrations.HorizonSettings
   alias ServiceRadar.Integrations.MapboxSettings
   alias ServiceRadar.Integrations.OutboundMailSettings
   alias ServiceRadar.Inventory.DeviceHostnameRdnsSettings
@@ -49,7 +50,9 @@ defmodule ServiceRadar.Jobs.SettingsBackup.Collector do
                              "secret_id",
                              "secret_provider_id",
                              "sync_credential_secret_id",
-                             "values_version"
+                             "values_version",
+                             "watchlist_api_key_present",
+                             "watchlist_api_key_secret_id"
                            ])
 
   @sensitive_substrings [
@@ -156,6 +159,8 @@ defmodule ServiceRadar.Jobs.SettingsBackup.Collector do
       {"role_profiles", :role_profiles, RoleProfile, &serialize_role_profile/1, &sort_by_id/1},
       {"authorization_settings", :authorization_settings, AuthorizationSettings,
        &serialize_authorization_settings/1, &Enum.sort_by(&1, fn item -> item["key"] end)},
+      {"horizon_integrations", :horizon_integrations, HorizonSettings,
+       &serialize_horizon_settings/1, &sort_by_id/1},
       {"outbound_mail_settings", :outbound_mail_settings, OutboundMailSettings,
        &serialize_outbound_mail_settings/1, &sort_by_id/1},
       {"netflow_settings", :netflow_settings, NetflowSettings, &serialize_netflow_settings/1,
@@ -506,6 +511,24 @@ defmodule ServiceRadar.Jobs.SettingsBackup.Collector do
       "cli_session_ttl_days" => get_field(record, :cli_session_ttl_days),
       "cli_allowed_scopes" =>
         record |> get_field(:cli_allowed_scopes) |> List.wrap() |> Enum.sort()
+    }
+  end
+
+  defp serialize_horizon_settings(record) do
+    %{
+      "id" => get_field(record, :id),
+      "enabled" => get_field(record, :enabled),
+      "api_base_url" => get_field(record, :api_base_url),
+      "feed_mode" => get_field(record, :feed_mode),
+      "api_key_secret_id" => get_field(record, :api_key_secret_id),
+      "watchlist_api_key_secret_id" => get_field(record, :watchlist_api_key_secret_id),
+      "api_key_present" => ciphertext_present?(record, :encrypted_api_key, :api_key_present),
+      "watchlist_api_key_present" =>
+        ciphertext_present?(
+          record,
+          :encrypted_watchlist_api_key,
+          :watchlist_api_key_present
+        )
     }
   end
 

@@ -122,8 +122,6 @@ defmodule ServiceRadar.Automation.CallbackGrants.LaunchContract do
     end
   end
 
-  defp exact_string_map(_map), do: {:error, :callback_launch_contract_required}
-
   defp exact_action_version(contract, action_contract) do
     if contract["action_version"] == action_contract.version,
       do: :ok,

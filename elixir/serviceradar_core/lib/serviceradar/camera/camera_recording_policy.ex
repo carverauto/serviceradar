@@ -449,8 +449,6 @@ defmodule ServiceRadar.Camera.CameraRecordingPolicy do
       end
     end
 
-    defp override_changing?(%{action_type: :create}), do: true
-
     defp override_changing?(changeset) do
       existing_mode =
         if is_map(changeset.data) and not match?(%OriginalDataNotAvailable{}, changeset.data),

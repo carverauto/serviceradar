@@ -6,8 +6,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.FlowIpEnrichment do
   alias ServiceRadar.Observability.IpRdnsCache
   alias ServiceRadarWebNGWeb.NetFlow.EnrichmentExpiry
 
-  require Ash.Query
-
   @default_timeout_ms 3_000
 
   def enrich_socket(socket, timeout_ms \\ @default_timeout_ms) do

@@ -21,8 +21,6 @@ defmodule ServiceRadarWebNG.NotificationsFixtures do
   alias ServiceRadar.Notifications.ProviderSeeder
   alias ServiceRadarWebNG.AshTestHelpers
 
-  require Ash.Query
-
   @doc "Seeds the first-party provider catalog. Idempotent."
   def seed_providers do
     :ok = ProviderSeeder.seed_providers()

@@ -2,6 +2,7 @@ defmodule ServiceRadarCoreElx.CameraRecording.Supervisor do
   @moduledoc "Node-local supervision for explicitly enabled, independently leased recorders."
   use Supervisor
 
+  alias ServiceRadarCoreElx.CameraRecording.ArchiveUsage
   alias ServiceRadarCoreElx.CameraRecording.ContinuousManager
   alias ServiceRadarCoreElx.CameraRecording.ContinuousRecorder
   alias ServiceRadarCoreElx.CameraRecording.ContinuousWorkers
@@ -38,7 +39,8 @@ defmodule ServiceRadarCoreElx.CameraRecording.Supervisor do
         {Registry, keys: :unique, name: ServiceRadarCoreElx.CameraRecording.Registry},
         {DynamicSupervisor, strategy: :one_for_one, max_children: 4, name: Workers},
         {DynamicSupervisor, strategy: :one_for_one, name: ContinuousWorkers},
-        ContinuousManager
+        ContinuousManager,
+        ArchiveUsage
       ],
       strategy: :rest_for_one
     )

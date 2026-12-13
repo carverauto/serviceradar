@@ -993,7 +993,6 @@ defmodule ServiceRadarWebNGWeb.Channels.RemoteAccessStreamHandler do
   defp normalize_message_type(type) when is_list(type), do: "list"
   defp normalize_message_type(type) when is_integer(type), do: "integer"
   defp normalize_message_type(type) when is_float(type), do: "float"
-  defp normalize_message_type(type) when is_boolean(type), do: "boolean"
   defp normalize_message_type(type) when is_pid(type), do: "pid"
   defp normalize_message_type(type) when is_reference(type), do: "reference"
   defp normalize_message_type(type) when is_function(type), do: "function"

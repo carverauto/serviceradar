@@ -17,8 +17,6 @@ defmodule ServiceRadar.PrefixTags.ProviderSource do
   alias ServiceRadar.PrefixTags.Store
   alias ServiceRadar.Repo
 
-  require Logger
-
   @source "provider"
 
   @active_meta_sql """

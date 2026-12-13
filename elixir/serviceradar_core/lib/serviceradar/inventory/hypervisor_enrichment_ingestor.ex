@@ -486,8 +486,6 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestor do
       :ok
   end
 
-  defp retire_legacy_proxmox_records(_records, _actor), do: :ok
-
   @doc """
   Repairs one bounded page of saved owners and existing projections.
 
@@ -589,9 +587,19 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestor do
 
   # The owners' records are read once for the page. A live record is its own canonical
   # record; only one that is not (merged, deleted or absent) is resolved on its own.
+  # Valid links are projected as a single batch (unique devices + atomic HOSTED_ON/CONTAINS
+  # chunks) rather than six Dgraph round trips per guest.
   defp reconcile_saved_guests(guests, actor) do
     live = live_owner_uids(guests, actor)
-    Enum.reduce_while(guests, {:ok, 0}, &reconcile_saved_guest(&1, &2, actor, live))
+
+    with {:ok, links_rev, unresolved} <- collect_saved_guest_links(guests, actor, live),
+         :ok <- DgraphPersist.upsert_hosted_containment_links(Enum.reverse(links_rev)) do
+      {:ok, unresolved}
+    end
+  end
+
+  defp collect_saved_guest_links(guests, actor, live) do
+    Enum.reduce_while(guests, {:ok, [], 0}, &collect_saved_guest_link(&1, &2, actor, live))
   end
 
   defp live_owner_uids(guests, actor) do
@@ -637,18 +645,18 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestor do
     end
   end
 
-  defp reconcile_saved_guest(guest, {:ok, unresolved}, actor, live) do
+  defp collect_saved_guest_link(guest, {:ok, links, unresolved}, actor, live) do
     case saved_hosted_link(guest, actor, live) do
       # A valid owner without an observation can retain last-known evidence,
       # but cannot create or refresh it from a host heartbeat.
       {:ok, %{observed_at: nil}} ->
-        {:cont, {:ok, unresolved}}
+        {:cont, {:ok, links, unresolved}}
 
       {:ok, link} ->
-        reduce_hosted_result(reconcile_saved_containment(link), unresolved)
+        {:cont, {:ok, [link | links], unresolved}}
 
       {:skip, _reason} ->
-        {:cont, {:ok, unresolved}}
+        {:cont, {:ok, links, unresolved}}
 
       {:unresolved, reason} ->
         Logger.warning(
@@ -656,7 +664,7 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestor do
             "owner identity unresolved: #{inspect(reason)}"
         )
 
-        {:cont, {:ok, unresolved + 1}}
+        {:cont, {:ok, links, unresolved + 1}}
 
       {:error, _reason} = error ->
         {:halt, error}
@@ -794,19 +802,6 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestor do
         unsettled -> {:halt, unsettled}
       end
     end)
-  end
-
-  defp reduce_hosted_result(:ok, unresolved), do: {:cont, {:ok, unresolved}}
-  defp reduce_hosted_result({:error, _reason} = error, _unresolved), do: {:halt, error}
-
-  # The CONTAINS twin of a hosted link carries the same evidence in the
-  # opposite direction (host contains guest). It is projected with the
-  # HOSTED_ON edge so the two cannot diverge by a half-applied page: either
-  # both persist calls succeed or the page halts.
-  defp reconcile_saved_containment(link) do
-    with :ok <- DgraphPersist.upsert_hosted_link(link) do
-      DgraphPersist.upsert_contained_link(link)
-    end
   end
 
   defp enqueue_world_reconcile do
@@ -1240,10 +1235,12 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestor do
              guest_resolution.merge_sources,
              actor
            ) do
+      observed_guest_ip_by_ref = primary_ip_by_guest(records.network_interfaces)
+
       guest_ip_by_ref =
         Map.merge(
           guest_resolution.inferred_ips,
-          primary_ip_by_guest(records.network_interfaces)
+          observed_guest_ip_by_ref
         )
 
       host_ip_by_ref = primary_ip_by_host(records.network_interfaces)
@@ -1278,6 +1275,11 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestor do
         end)
         |> reject_guests_without_network_identity()
 
+      # Existing guest devices only get IPs the hypervisor itself observed on
+      # their NICs (or metadata). Passing `guest_resolution.inferred_ips` here
+      # echoed a device's already-stored IP back as a fresh `hypervisor_enrichment`
+      # sighting every poll, hijacking `ip_source`/`ip_seen_at` even for link-local
+      # addresses on guests without a guest agent.
       updates =
         host_updates ++
           guest_updates ++
@@ -1285,7 +1287,7 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestor do
           existing_device_updates(
             records.guests,
             :virtual_guest,
-            guest_ip_by_ref,
+            observed_guest_ip_by_ref,
             guest_macs,
             guest_device_macs
           )
@@ -1611,8 +1613,6 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestor do
   defp private_management_ip?(value) when is_binary(value) do
     String.starts_with?(value, ["10.", "192.168."]) or private_172_ip?(value)
   end
-
-  defp private_management_ip?(_value), do: false
 
   defp private_172_ip?("172." <> rest) do
     case rest |> String.split(".", parts: 2) |> List.first() |> Integer.parse() do
@@ -2674,9 +2674,9 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestor do
 
         inferred_ip =
           if MapSet.size(g_ips) == 0 do
-            Enum.find_value(matched, fn cand ->
-              cand.ip || (cand.awx && cand.awx.ip)
-            end)
+            matched
+            |> Enum.flat_map(fn cand -> [cand.ip, cand.awx && cand.awx.ip] end)
+            |> Address.best()
           end
 
         by_ref =
@@ -3601,8 +3601,6 @@ defmodule ServiceRadar.Inventory.HypervisorEnrichmentIngestor do
     |> List.first()
     |> blank_to_nil()
   end
-
-  defp strip_cidr(_value), do: nil
 
   defp field_value(map, key) do
     string_key = to_string(key)

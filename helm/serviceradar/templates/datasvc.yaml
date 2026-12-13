@@ -31,6 +31,7 @@ metadata:
   name: serviceradar-datasvc
 spec:
   replicas: {{ get $datasvc "replicaCount" | default 1 }}
+  {{- include "serviceradar.deploymentStrategy" (dict "component" "datasvc" "strategy" $datasvc.strategy) | nindent 2 }}
   selector:
     matchLabels:
       app: serviceradar-datasvc

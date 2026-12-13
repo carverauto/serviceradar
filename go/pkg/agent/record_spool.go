@@ -168,6 +168,14 @@ func storedTreeBytes(root string, excluded map[string]bool) (uint64, error) {
 // previously prepared records keep the immutable decision made at construction.
 func (s *RecordSpool) SetTrustProvider(provider func() *edgerecord.TrustSnapshot) { s.trust = provider }
 
+// TrustSnapshot is the authenticated policy new seals are made under.
+func (s *RecordSpool) TrustSnapshot() *edgerecord.TrustSnapshot {
+	if s.trust == nil {
+		return nil
+	}
+	return s.trust()
+}
+
 // Ready reports whether new producer work can obtain authenticated policy.
 func (s *RecordSpool) Ready() bool {
 	return s != nil && s.recoveryReady.Load() && s.trust != nil && s.trust() != nil
@@ -320,7 +328,11 @@ func (s *RecordSpool) NextLaneSource(key spool.LaneKey, ordinal *uint64) (Record
 
 // edgePreparedRecord lives inside an existing bounded producer queue entry.
 // The seal is minted before first admission and survives every refusal unchanged.
-type edgePreparedRecord struct{ value *spool.AttributedAppend }
+// trust is the snapshot current when a producer that checks it began sealing.
+type edgePreparedRecord struct {
+	value *spool.AttributedAppend
+	trust *edgerecord.TrustSnapshot
+}
 
 func (p *edgePreparedRecord) prepare(app edgeMetricsAppender, record *edgev1.EdgeRecordV1, raw []byte) error {
 	if p.value != nil {

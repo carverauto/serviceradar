@@ -211,7 +211,17 @@
           "contract_bundle_sha256": "f084db085172c4145e6930651fd6450d28a03a4df82a4517f2c91564e1ce09c5"
         }
       ]
+    },
+    {
+      "contract_id": "serviceradar.addon.record",
+      "contract_version": 1,
+      "history": [
+        {
+          "contract_bundle_sha256": "6c76856604ad8e913b96e4d13b3f56998e6db1cdd9bf0b47461087a263a65527",
+          "projection_revision": 1
+        }
+      ]
     }
   ],
-  "registry_snapshot_sha256": "4b68ad42c4f40ec74090b511ca663696e72d717ac000508ccfd57b6ebd3a815a"
+  "registry_snapshot_sha256": "087cb75ebdc44845a802a9de1ef9c11c85b1956d568979b7b21ab91959106d82"
 }

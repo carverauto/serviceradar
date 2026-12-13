@@ -19,6 +19,7 @@
 package chartacl
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -53,6 +54,8 @@ import (
 const (
 	chartYAMLEnv = "SERVICERADAR_CHART_YAML"
 	unttEnv      = "SERVICERADAR_HELM_UNITTEST_BINARY"
+
+	loopbackAddress = "127.0.0.1"
 
 	coreSubject  = "CN=serviceradar-core,OU=Kubernetes,O=ServiceRadar,L=San Francisco,ST=CA,C=US"
 	webNgSubject = "CN=serviceradar-web-ng,OU=Kubernetes,O=ServiceRadar,L=San Francisco,ST=CA,C=US"
@@ -92,8 +95,8 @@ func durablePublishSubjects() []string {
 // Subjects core publishes besides the durable ones, the edge-record
 // projectors' republish targets among them (MetricsBatchProjection's
 // metrics.<family>.<type>.<name>, so a sweep summary is
-// metrics.sweep.sweep.<name>; TelemetryBatch; OtlpRelay; the edge-record dead
-// letter).
+// metrics.sweep.sweep.<name>; TelemetryBatch; OtlpRelay; AddonRecord's
+// addons.records.<addon_id>.v1; the edge-record dead letter).
 func coreAllowedSubjects() []string {
 	return []string{
 		"scans.results.run01",
@@ -112,6 +115,7 @@ func coreAllowedSubjects() []string {
 		"logs.otel",
 		"otel.metrics.raw",
 		"otel.metrics.derived",
+		"addons.records.ref-addon.v1",
 		"telemetry.edge-record-dlq.v1.bulk.synthetic",
 		"vulnerability.assessment.transitions.7",
 		"metrics.exposure_transitions",
@@ -174,6 +178,177 @@ func TestChartPublishPermissions(t *testing.T) {
 	srv := startServer(t, rendered.conf)
 
 	assertChartPublishers(t, srv, pki)
+}
+
+func TestChartNATSClientHybridPolicy(t *testing.T) {
+	pki := newTestPKI(t)
+	cert, _ := pki.issue(t, clientSubject(t, coreSubject), x509.ExtKeyUsageClientAuth)
+	checkConnection := func(srv *server.Server, group tls.CurveID, minVersion, maxVersion uint16) error {
+		conn, err := nats.Connect(srv.ClientURL(), nats.Secure(&tls.Config{
+			Certificates:     []tls.Certificate{cert},
+			RootCAs:          pki.pool,
+			MinVersion:       minVersion,
+			MaxVersion:       maxVersion,
+			CurvePreferences: []tls.CurveID{group},
+		}), nats.Timeout(3*time.Second), nats.NoReconnect())
+		if err != nil {
+			return err
+		}
+		defer conn.Close()
+
+		state, err := conn.TLSConnectionState()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if state.CurveID != group || state.Version != maxVersion {
+			t.Fatalf("negotiated TLS version %#x and group %v, want %#x and %v", state.Version, state.CurveID, maxVersion, group)
+		}
+		if err := conn.FlushTimeout(3 * time.Second); err != nil {
+			t.Fatalf("NATS round trip: %v", err)
+		}
+		return nil
+	}
+
+	compatible := startServer(t, renderChart(t, pki, nil).conf)
+	strict := startServer(t, renderChart(t, pki, map[string]any{"requireHybridClientKex": true}).conf)
+	if err := checkConnection(strict, tls.X25519MLKEM768, tls.VersionTLS13, tls.VersionTLS13); err != nil {
+		t.Fatalf("strict listener rejected hybrid client: %v", err)
+	}
+	for _, version := range []uint16{tls.VersionTLS13, tls.VersionTLS12} {
+		// Reuse the same credentials and client on the compatibility listener
+		// to prove the negative is specific to the strict policy.
+		if err := checkConnection(compatible, tls.CurveP256, version, version); err != nil {
+			t.Fatalf("compatibility listener rejected classical client on %#x: %v", version, err)
+		}
+		if err := checkConnection(strict, tls.CurveP256, version, version); err == nil {
+			t.Fatalf("strict listener accepted classical client on %#x", version)
+		}
+	}
+}
+
+func TestChartNATSRouteAndLeafHybridPolicies(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		routeCompatible bool
+		leafCompatible  bool
+		demoOverlay     bool
+	}{
+		{name: "strict by default"},
+		{name: "route compatibility", routeCompatible: true},
+		{name: "leaf compatibility", leafCompatible: true},
+		{name: "demo strict routes with compatible leaves", leafCompatible: true, demoOverlay: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pki := newTestPKI(t)
+			values := map[string]any{
+				"replicas":                 3,
+				"certificateAuthorization": map[string]any{"enabled": true},
+				"leafnodes":                map[string]any{"enabled": true},
+			}
+			if tc.demoOverlay {
+				chartYAML := runfile(t, chartYAMLEnv)
+				data, err := os.ReadFile(filepath.Join(filepath.Dir(chartYAML), "values-demo.yaml"))
+				if err != nil {
+					t.Fatalf("read demo overlay: %v", err)
+				}
+				var demo struct {
+					NATS map[string]any `yaml:"nats"`
+				}
+				if err := yaml.Unmarshal(data, &demo); err != nil {
+					t.Fatalf("decode demo overlay: %v", err)
+				}
+				values = demo.NATS
+			} else {
+				if tc.routeCompatible {
+					values["requireHybridRouteKex"] = false
+				}
+				if tc.leafCompatible {
+					values["leafnodes"].(map[string]any)["requireHybridKex"] = false
+				}
+			}
+			writeCalloutFragments(t, pki,
+				publicKey(t, newKey(t, nkeys.CreateAccount)),
+				publicKey(t, newKey(t, nkeys.CreateUser)),
+				publicKey(t, newKey(t, nkeys.CreateUser)))
+			opts := loadServerOptions(t, renderChart(t, pki, values).conf)
+			// This fixture has one broker and no route URLs. JetStream
+			// requires configured peers when cluster routing is enabled.
+			opts.JetStream = false
+			opts.Cluster.Host, opts.Cluster.Port = loopbackAddress, -1
+			opts.LeafNode.Host, opts.LeafNode.Port = loopbackAddress, -1
+			srv := startServerWithOptions(t, opts)
+			stats, err := srv.Varz(nil)
+			if err != nil || stats.LeafNode.Port <= 0 {
+				t.Fatalf("leaf listener did not start: %v", err)
+			}
+			leafAddr := &net.TCPAddr{IP: net.ParseIP(stats.LeafNode.Host), Port: stats.LeafNode.Port}
+
+			cert, _ := pki.issue(t, pkix.Name{CommonName: "Synthetic NATS peer"}, x509.ExtKeyUsageClientAuth)
+			for _, link := range []struct {
+				name       string
+				addr       net.Addr
+				compatible bool
+			}{
+				{"route", srv.ClusterAddr(), tc.routeCompatible},
+				{"leaf", leafAddr, tc.leafCompatible},
+			} {
+				t.Run(link.name, func(t *testing.T) {
+					connect := func(group tls.CurveID, version uint16) error {
+						return checkTopologyTLS(t, link.addr, link.name == "leaf", &tls.Config{
+							Certificates:     []tls.Certificate{cert},
+							RootCAs:          pki.pool,
+							ServerName:       "localhost",
+							MinVersion:       version,
+							MaxVersion:       version,
+							CurvePreferences: []tls.CurveID{group},
+						})
+					}
+					if err := connect(tls.X25519MLKEM768, tls.VersionTLS13); err != nil {
+						t.Fatalf("trusted hybrid peer rejected: %v", err)
+					}
+					for _, version := range []uint16{tls.VersionTLS13, tls.VersionTLS12} {
+						err := connect(tls.CurveP256, version)
+						if link.compatible && err != nil {
+							t.Fatalf("compatibility rejected trusted classical peer on %#x: %v", version, err)
+						}
+						if !link.compatible && err == nil {
+							t.Fatalf("strict listener accepted classical peer on %#x", version)
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
+func checkTopologyTLS(t *testing.T, addr net.Addr, readInfo bool, config *tls.Config) error {
+	t.Helper()
+
+	conn, err := (&net.Dialer{Timeout: 3 * time.Second}).DialContext(t.Context(), "tcp", addr.String())
+	if err != nil {
+		t.Fatalf("dial topology listener: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+	if err := conn.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if readInfo {
+		// The chart's leaf listener sends INFO before TLS and then waits
+		// for a ClientHello. Cluster routes start with TLS.
+		info, err := bufio.NewReader(conn).ReadString('\n')
+		if err != nil || !strings.HasPrefix(info, "INFO ") {
+			t.Fatalf("leaf listener did not send INFO before TLS: %v", err)
+		}
+	}
+	peer := tls.Client(conn, config)
+	if err := peer.HandshakeContext(t.Context()); err != nil {
+		return err
+	}
+	state := peer.ConnectionState()
+	if state.Version != config.MinVersion || state.CurveID != config.CurvePreferences[0] {
+		t.Fatalf("negotiated TLS %#x with %v", state.Version, state.CurveID)
+	}
+	return nil
 }
 
 // TestCalloutGrantsMatchStaticUsers enables certificate authorization, so the
@@ -583,12 +758,23 @@ func publicKey(t *testing.T, kp nkeys.KeyPair) string {
 func startServer(t *testing.T, conf string) *server.Server {
 	t.Helper()
 
+	return startServerWithOptions(t, loadServerOptions(t, conf))
+}
+
+func loadServerOptions(t *testing.T, conf string) *server.Options {
+	t.Helper()
+
 	opts, err := server.ProcessConfigFile(conf)
 	if err != nil {
 		t.Fatalf("process rendered config: %v", err)
 	}
+	return opts
+}
 
-	opts.Host = "127.0.0.1"
+func startServerWithOptions(t *testing.T, opts *server.Options) *server.Server {
+	t.Helper()
+
+	opts.Host = loopbackAddress
 	opts.Port = -1
 	opts.HTTPHost = ""
 	opts.HTTPPort = 0
@@ -718,6 +904,8 @@ func renderChartWith(t *testing.T, pki *testPKI, natsValues, otherValues map[str
 	conf := strings.NewReplacer(
 		`\$`, `$`,
 		"${POD_NAME}", "nats-0",
+		"${POD_NAMESPACE}", "synthetic",
+		`$(printf "%b" "${ROUTES_BLOCK}")`, "",
 		"/etc/serviceradar/certs", pki.dir,
 		"/data/jetstream", filepath.Join(work, "jetstream"),
 	).Replace(body[:end])
@@ -949,7 +1137,7 @@ func (p *testPKI) issue(t *testing.T, subject pkix.Name, usage x509.ExtKeyUsage)
 		NotAfter:     time.Now().Add(24 * time.Hour),
 		KeyUsage:     x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:  []x509.ExtKeyUsage{usage},
-		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
+		IPAddresses:  []net.IP{net.ParseIP(loopbackAddress)},
 		DNSNames:     []string{"localhost"},
 	}
 

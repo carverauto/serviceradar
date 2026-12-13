@@ -6,7 +6,10 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os/exec"
 )
+
+func configureManagedCertificateUpdaterCancel(_ *exec.Cmd) {}
 
 func RunManagedCertificateUpdater(_ context.Context, _ string, _ io.Reader, _ io.Writer) error {
 	return fmt.Errorf("%w: service installation currently requires Linux systemd", errManagedCertificates)

@@ -1602,7 +1602,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
       %{
         profile_id: Map.get(profile, :id, Map.get(profile, "id")),
         profile_name: Map.get(profile, :name, Map.get(profile, "name")),
-        agent_scope: if(agent_uids == [], do: :all_agents, else: :pinned_agents),
+        agent_scope: :pinned_agents,
         agent_uids: agent_uids,
         target_count: length(target_uids)
       }

@@ -273,7 +273,6 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Acquisition do
       {:ok, %{osv: osv, vex: vex}}
     else
       {:error, _} = error -> error
-      false -> {:error, :invalid_publication}
     end
   end
 
@@ -378,7 +377,6 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Acquisition do
       {:ok, %{etag: etag, last_modified: modified, timestamp: timestamp}}
     else
       {:error, _} = error -> error
-      false -> {:error, :missing_validator}
     end
   end
 
@@ -611,7 +609,7 @@ defmodule ServiceRadar.Inventory.AdvisoryFeeds.Acquisition do
   defp write_to_file(path, fetch) do
     case File.open(path, [:write, :binary], fn file ->
            fetch.(fn {:data, chunk}, acc ->
-             case IO.binwrite(file, chunk) do
+             case :file.write(file, chunk) do
                :ok -> {:cont, acc}
                {:error, reason} -> {:error, reason}
              end

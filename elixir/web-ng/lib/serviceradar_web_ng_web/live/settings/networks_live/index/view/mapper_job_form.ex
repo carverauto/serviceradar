@@ -13,6 +13,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.View.MapperJobForm do
   attr :unifi_form, :any, required: true
   attr :unifi_present, :boolean, default: false
   attr :mikrotik, :map, default: %{}
+  attr :unifi_credential_options, :list, default: []
   attr :snmp_credential_options, :list, default: []
 
   def render(assigns) do
@@ -131,7 +132,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.View.MapperJobForm do
                 <%= if @unifi_present do %>
                   API key stored
                 <% else %>
-                  No API key saved
+                  Use Credentials and Rules
                 <% end %>
               </span>
             </div>
@@ -143,12 +144,23 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.View.MapperJobForm do
                 label="Controller URL"
                 placeholder="https://controller:8443 or https://controller:8443/proxy/network/integration/v1"
               />
-              <.input
-                field={@unifi_form[:api_key]}
-                type="password"
-                label="API Key"
-                placeholder={if(@unifi_present, do: "stored", else: "required")}
-              />
+              <div class="space-y-2">
+                <.input
+                  field={@unifi_form[:credential_secret_id]}
+                  type="select"
+                  label="UniFi Network credential"
+                  options={@unifi_credential_options}
+                  prompt={
+                    if @unifi_present, do: "Use rules, then stored key", else: "Use credential rules"
+                  }
+                />
+                <p class="text-xs text-sr-muted">
+                  A selected credential overrides agent rules.
+                  <.link navigate={~p"/settings/networks/credentials"} class="link">
+                    Manage UniFi Network keys and rules
+                  </.link>
+                </p>
+              </div>
               <.input
                 field={@unifi_form[:insecure_skip_verify]}
                 type="checkbox"

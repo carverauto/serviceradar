@@ -915,7 +915,6 @@ defmodule ServiceRadar.Inventory.DeviceHostnameRdns do
   defp stringify_ip(%Postgrex.INET{} = inet) do
     case Cidr.cast_stored(inet, []) do
       {:ok, value} when is_binary(value) -> host_address(value)
-      _ -> ""
     end
   end
 

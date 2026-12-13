@@ -126,6 +126,17 @@ func NewAccountSigner(operator *Operator) *AccountSigner {
 	}
 }
 
+// WithoutDefaultSubjectMappings returns a shallow copy of the signer that
+// does not attach multi-tenant namespace rewrite mappings (such as
+// "logs.>" -> "<account>.logs.>") to newly created accounts. Single-tenant
+// bootstrap accounts (e.g. "platform") use this so JetStream streams bound
+// to canonical unprefixed subjects receive published messages directly.
+func (s *AccountSigner) WithoutDefaultSubjectMappings() *AccountSigner {
+	clone := *s
+	clone.defaultSubjectMappings = nil
+	return &clone
+}
+
 // CreateAccount generates new account NKeys and a signed account JWT.
 // The returned AccountSeed should be stored encrypted by the caller.
 func (s *AccountSigner) CreateAccount(
@@ -419,6 +430,7 @@ func allowedSystemSubject(
 		case subject == "$JS.API.>",
 			subject == "$JS.ACK.>",
 			subject == "$JS.FC.>",
+			strings.HasPrefix(subject, "$KV."),
 			strings.HasPrefix(subject, "$O."),
 			strings.HasPrefix(subject, "$JS.API."),
 			strings.HasPrefix(subject, "$JS.ACK."),

@@ -1014,6 +1014,7 @@ defmodule ServiceRadar.Jobs.SettingsBackupCollectorAndDestinationTest do
       device_hostname_rdns_settings: fn _actor -> [] end,
       role_profiles: fn _actor -> [] end,
       authorization_settings: fn _actor -> [] end,
+      horizon_integrations: fn _actor -> [] end,
       outbound_mail_settings: fn _actor -> [] end,
       netflow_settings: fn _actor -> [] end,
       mapbox_settings: fn _actor -> [] end
@@ -1165,6 +1166,22 @@ defmodule ServiceRadar.Jobs.SettingsBackupCollectorAndDestinationTest do
       device_hostname_rdns_settings: fn _actor -> [] end,
       role_profiles: fn _actor -> [] end,
       authorization_settings: fn _actor -> [] end,
+      horizon_integrations: fn _actor ->
+        [
+          %{
+            id: "51000000-0000-4000-8000-000000000001",
+            enabled: true,
+            api_base_url: "https://api.horizon.serviceradar.cloud",
+            feed_mode: "accountability_only",
+            api_key: @synthetic_secret_value,
+            watchlist_api_key: @synthetic_secret_value,
+            encrypted_api_key: @synthetic_ciphertext,
+            encrypted_watchlist_api_key: nil,
+            api_key_secret_id: "00000000-0000-4000-8000-000000000001",
+            watchlist_api_key_secret_id: nil
+          }
+        ]
+      end,
       outbound_mail_settings: fn _actor ->
         [
           %{

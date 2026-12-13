@@ -65,7 +65,6 @@ defmodule ServiceRadar.Edge.Projectors.MapperInterfaces do
 
       case MapperResultsIngestor.ingest_interfaces(message, %{}) do
         :ok -> :ok
-        {:ok, _} -> :ok
         {:error, reason} -> {:error, {:mapper_interface_ingest_failed, reason}}
       end
     end)

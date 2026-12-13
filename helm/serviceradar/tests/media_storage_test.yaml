@@ -244,6 +244,7 @@ tests:
           value:
             matchExpressions:
               - {key: app, operator: NotIn, values: [serviceradar-media-storage]}
+              - {key: serviceradar.io/dedicated-network-policy, operator: NotIn, values: ["true"]}
 
   - it: excludes storage from an operator supplied Calico selector too
     template: templates/calico-network-policy.yaml
@@ -254,7 +255,7 @@ tests:
     asserts:
       - equal:
           path: spec.selector
-          value: "(all()) && app != 'serviceradar-media-storage'"
+          value: "((all()) && app != 'serviceradar-media-storage') && serviceradar.io/dedicated-network-policy != 'true'"
 
   - it: rejects enabling storage without explicit provider or proxy egress
     template: templates/media-storage.yaml

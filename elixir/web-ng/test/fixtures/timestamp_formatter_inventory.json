@@ -139,7 +139,7 @@
     "path": "assets/js/lib/god_view/WorldMapRenderer.js",
     "matcher": "js_to_locale_time",
     "occurrence": 1,
-    "fingerprint": "8b27343716a8dc1bb07d48a94860c9a6a59af5bc60269cd1334e70dd3c3e6b39",
+    "fingerprint": "9632af8af8b8686948fe4cb45b4a5d352f21752b3dc03df29538c435ef542fb8",
     "classification": "infrastructure",
     "reason": "Numeric device, aggregate, and relation counts; not timestamps."
   },
@@ -147,7 +147,7 @@
     "path": "assets/js/lib/god_view/WorldMapRenderer.js",
     "matcher": "js_to_locale_time",
     "occurrence": 2,
-    "fingerprint": "d1b90bef87b9acef8f49bdcda9444b9ad8307ec879da239adb8aae6da211d950",
+    "fingerprint": "b5eaff3744db7a6e127ce46311dfd741074ccc4862bd240aebad7488c0fb2489",
     "classification": "infrastructure",
     "reason": "Numeric device, aggregate, and relation counts; not timestamps."
   },
@@ -1251,38 +1251,6 @@
     "path": "lib/serviceradar_web_ng_web/live/log_live/index.ex",
     "matcher": "datetime_iso8601",
     "occurrence": 1,
-    "fingerprint": "79b280d8880166efe9644aa882e7a52edf056805c9803f2a265753a3cdc5e923",
-    "classification": "canonical_machine",
-    "reason": null
-  },
-  {
-    "path": "lib/serviceradar_web_ng_web/live/log_live/index.ex",
-    "matcher": "datetime_iso8601",
-    "occurrence": 2,
-    "fingerprint": "b33e500834a953cbff31b69a61c32e7414aff9052b7ea3854e5ce8a228321da2",
-    "classification": "canonical_machine",
-    "reason": null
-  },
-  {
-    "path": "lib/serviceradar_web_ng_web/live/log_live/index.ex",
-    "matcher": "datetime_iso8601",
-    "occurrence": 3,
-    "fingerprint": "5522750d0d4d6807aa02df051d62cd39de1b4c25b292f3a9762441bdc09f6ea0",
-    "classification": "canonical_machine",
-    "reason": null
-  },
-  {
-    "path": "lib/serviceradar_web_ng_web/live/log_live/index.ex",
-    "matcher": "datetime_iso8601",
-    "occurrence": 4,
-    "fingerprint": "808a1769f8118deffe5546be9492523db3c854ceed4748e5744b3b8a46d5920e",
-    "classification": "canonical_machine",
-    "reason": null
-  },
-  {
-    "path": "lib/serviceradar_web_ng_web/live/log_live/index.ex",
-    "matcher": "datetime_iso8601",
-    "occurrence": 5,
     "fingerprint": "e80284d8241212b502433ab8fbec4cb0c8a773bd2213920a6828aea42e08dca5",
     "classification": "canonical_machine",
     "reason": null
@@ -1290,15 +1258,15 @@
   {
     "path": "lib/serviceradar_web_ng_web/live/log_live/index.ex",
     "matcher": "datetime_iso8601",
-    "occurrence": 6,
-    "fingerprint": "b98088df03058cd7ac5d500fd2658068eb45adef10ae557448a491f0829ba4da",
+    "occurrence": 2,
+    "fingerprint": "70f8696b33ca37c28def21ec42a23523001d0f7a80422f1648c8ea12c8c5c820",
     "classification": "canonical_machine",
     "reason": null
   },
   {
     "path": "lib/serviceradar_web_ng_web/live/log_live/index.ex",
     "matcher": "datetime_iso8601",
-    "occurrence": 7,
+    "occurrence": 3,
     "fingerprint": "9a5f3dcdb72bb74756240ba4d47431d614d03dcec93229776b66cef2008239d8",
     "classification": "canonical_machine",
     "reason": null
@@ -1306,23 +1274,23 @@
   {
     "path": "lib/serviceradar_web_ng_web/live/log_live/index.ex",
     "matcher": "datetime_iso8601",
-    "occurrence": 8,
-    "fingerprint": "36486d5206f2ccc8268da530a7b071022e34436bd3051364fd68a781a99cfed4",
+    "occurrence": 4,
+    "fingerprint": "2718a933dca10c1325faa5bce9393b3c4f40332440efafa79f8509b94c3265ea",
     "classification": "canonical_machine",
     "reason": null
   },
   {
     "path": "lib/serviceradar_web_ng_web/live/log_live/index.ex",
     "matcher": "datetime_iso8601",
-    "occurrence": 9,
-    "fingerprint": "806fe1fe1562cecdc566bfac47b000f6ea2d43af775a8d99f612aabe3a3b8bfa",
+    "occurrence": 5,
+    "fingerprint": "faecf76fe16307d406e5fb4960a1cc3a54fc890f98b09b9353329ef63b6d929d",
     "classification": "canonical_machine",
     "reason": null
   },
   {
     "path": "lib/serviceradar_web_ng_web/live/log_live/index.ex",
     "matcher": "datetime_iso8601",
-    "occurrence": 10,
+    "occurrence": 6,
     "fingerprint": "8c6987272afec6974134f9d9586b4ea3ab1766f044a736da39a9f89ee0e81b78",
     "classification": "canonical_machine",
     "reason": null
@@ -1330,8 +1298,40 @@
   {
     "path": "lib/serviceradar_web_ng_web/live/log_live/index.ex",
     "matcher": "datetime_iso8601",
-    "occurrence": 11,
+    "occurrence": 7,
     "fingerprint": "4b3230b524c3f84c53a3d9ada6d7926aa966bc6e04836e60ee2ddd051d4a822c",
+    "classification": "canonical_machine",
+    "reason": null
+  },
+  {
+    "path": "lib/serviceradar_web_ng_web/live/log_live/index/timeseries_chart.ex",
+    "matcher": "datetime_iso8601",
+    "occurrence": 1,
+    "fingerprint": "79b280d8880166efe9644aa882e7a52edf056805c9803f2a265753a3cdc5e923",
+    "classification": "canonical_machine",
+    "reason": null
+  },
+  {
+    "path": "lib/serviceradar_web_ng_web/live/log_live/index/timeseries_chart.ex",
+    "matcher": "datetime_iso8601",
+    "occurrence": 2,
+    "fingerprint": "b33e500834a953cbff31b69a61c32e7414aff9052b7ea3854e5ce8a228321da2",
+    "classification": "canonical_machine",
+    "reason": null
+  },
+  {
+    "path": "lib/serviceradar_web_ng_web/live/log_live/index/timeseries_chart.ex",
+    "matcher": "datetime_iso8601",
+    "occurrence": 3,
+    "fingerprint": "5522750d0d4d6807aa02df051d62cd39de1b4c25b292f3a9762441bdc09f6ea0",
+    "classification": "canonical_machine",
+    "reason": null
+  },
+  {
+    "path": "lib/serviceradar_web_ng_web/live/log_live/index/timeseries_chart.ex",
+    "matcher": "datetime_iso8601",
+    "occurrence": 4,
+    "fingerprint": "808a1769f8118deffe5546be9492523db3c854ceed4748e5744b3b8a46d5920e",
     "classification": "canonical_machine",
     "reason": null
   },

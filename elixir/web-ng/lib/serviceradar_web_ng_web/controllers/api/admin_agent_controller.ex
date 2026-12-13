@@ -15,8 +15,6 @@ defmodule ServiceRadarWebNGWeb.Api.AdminAgentController do
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.RBAC
 
-  require Ash.Query
-
   action_fallback ServiceRadarWebNGWeb.Api.FallbackController
 
   @default_limit 200

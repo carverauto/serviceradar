@@ -2,9 +2,11 @@ defmodule ServiceRadarWebNG.SRQLStarRocksModeTest do
   use ExUnit.Case, async: false
 
   alias ServiceRadar.Analytics.StarRocks
+  alias ServiceRadarSRQL.Native
   alias ServiceRadarWebNG.SRQL
   alias ServiceRadarWebNGWeb.DashboardLive.Data
   alias ServiceRadarWebNGWeb.DashboardLive.Window
+  alias ServiceRadarWebNGWeb.SRQL.Catalog
 
   @moduletag :db_free
 
@@ -636,7 +638,11 @@ defmodule ServiceRadarWebNG.SRQLStarRocksModeTest do
             {:ok, postgrex_result(["outage_id", "status", "origin_asn"], [["out-900", "active", 64_500]])}
 
           sql =~ "serviceradar.horizon_bgp_events" ->
-            {:ok, postgrex_result(["event_id", "kind", "prefix"], [["bgp-900", "watchlist", "198.51.100.0/24"]])}
+            {:ok,
+             postgrex_result(
+               ["event_id", "kind", "prefix", "pathsense_score", "pathsense_band", "pathsense_model_date"],
+               [["bgp-900", "watchlist", "198.51.100.0/24", 0.8734, "unusual", "20261203"]]
+             )}
 
           sql =~ "serviceradar.horizon_bgp_zombies" ->
             {:ok, postgrex_result(["episode_id", "is_beacon", "divergence_pct"], [["ep-900", 1, 35.5]])}
@@ -671,15 +677,23 @@ defmodule ServiceRadarWebNG.SRQLStarRocksModeTest do
 
       assert {:ok, %{"results" => [bgp], "viz" => bgp_viz, "error" => nil}} =
                SRQL.query(
-                 "in:horizon_bgp kind:(hijack,watchlist) prefix:198.51.100.0/24 time:last_24h limit:10",
+                 "in:horizon_bgp kind:(hijack,watchlist) prefix:198.51.100.0/24 " <>
+                   "pathsense_score:>=0.75 pathsense_band:unusual pathsense_model_date:20261203 " <>
+                   "time:last_24h sort:pathsense_score:desc limit:10",
                  %{scope: @horizon_events_scope}
                )
 
       assert bgp["event_id"] == "bgp-900"
+      assert bgp["pathsense_score"] == 0.8734
+      assert bgp["pathsense_band"] == "unusual"
       assert is_map(bgp_viz) and bgp_viz["columns"] != []
       assert_received {:starrocks_query, bgp_sql}
       assert bgp_sql =~ "FROM serviceradar.horizon_bgp_events"
       assert bgp_sql =~ "`kind` IN ('hijack', 'watchlist')"
+      assert bgp_sql =~ "`pathsense_score` >= 0.75"
+      assert bgp_sql =~ "`pathsense_band` = 'unusual'"
+      assert bgp_sql =~ "`pathsense_model_date` = '20261203'"
+      assert bgp_sql =~ "ORDER BY `pathsense_score` DESC"
 
       assert {:ok, %{"results" => [zombie], "viz" => zombie_viz, "error" => nil}} =
                SRQL.query(
@@ -745,10 +759,29 @@ defmodule ServiceRadarWebNG.SRQLStarRocksModeTest do
 
       for entity <- ~w(horizon_outages horizon_bgp horizon_zombies horizon_paths) do
         assert {:error, reason} =
-                 ServiceRadarSRQL.Native.translate("in:#{entity} limit:5", nil, nil, nil, nil)
+                 Native.translate("in:#{entity} limit:5", nil, nil, nil, nil)
 
         assert to_string(reason) =~ "StarRocks"
       end
+    end
+
+    test "translates horizon_bgp % wildcards to LIKE SQL" do
+      query =
+        "in:horizon_bgp pathsense_band:%usu% !pathsense_model_date:%2025% " <>
+          "kind:%leak% rpki_status:%invalid% limit:10"
+
+      assert {:ok, json} = Native.translate(query, nil, nil, nil, "starrocks")
+      %{"sql" => sql} = Jason.decode!(json)
+
+      assert sql =~ "LOWER(`pathsense_band`) LIKE '%usu%'"
+      assert sql =~ "LOWER(`pathsense_model_date`) NOT LIKE '%2025%'"
+      assert sql =~ "LOWER(`kind`) LIKE '%leak%'"
+      assert sql =~ "LOWER(`rpki_status`) LIKE '%invalid%'"
+    end
+
+    test "keeps Catalog default_filter_op exact for horizon_bgp PathSense fields" do
+      assert Catalog.default_filter_op("horizon_bgp", "pathsense_band") == "equals"
+      assert Catalog.default_filter_op("horizon_bgp", "pathsense_model_date") == "equals"
     end
   end
 

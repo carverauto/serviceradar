@@ -112,8 +112,6 @@ defmodule ServiceRadar.Observability.EventTitle do
     end
   end
 
-  defp finding_subject(_), do: nil
-
   defp finding_kind(alert, values) do
     rule_name =
       nested_text(alert, ["metadata", "incident_rule_name"]) ||
@@ -239,8 +237,6 @@ defmodule ServiceRadar.Observability.EventTitle do
       do: nil,
       else: value
   end
-
-  defp unless_generic_message(_), do: nil
 
   defp map_field(map, key) when is_map(map) do
     case Map.get(map, key) || Map.get(map, atom_key(key)) do

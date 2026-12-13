@@ -167,8 +167,6 @@ defmodule ServiceRadar.Inventory.Identity.HardwareSerial do
     end)
   end
 
-  defp first_string(_map, _keys), do: nil
-
   defp blank_to_nil(""), do: nil
   defp blank_to_nil(value), do: value
 end

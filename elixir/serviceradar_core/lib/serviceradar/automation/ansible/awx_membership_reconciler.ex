@@ -746,7 +746,6 @@ defmodule ServiceRadar.Automation.Ansible.AwxMembershipReconciler do
       {:ok, other_controller} -> {:error, {:controller_mismatch, other_controller, controller_id}}
       nil -> {:error, :missing_awx_host_metadata}
       {:error, reason} -> {:error, reason}
-      :error -> {:error, :invalid_awx_host}
     end
   end
 

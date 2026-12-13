@@ -618,6 +618,70 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorker do
     rescued
   end
 
+  @doc """
+  Runs `fun` while holding this worker's PostgreSQL transaction-scoped advisory
+  lock (`#{@watermark_key}`), serializing against concurrent summary refreshes.
+
+  `fun` receives a 1-arity `set_watermark` callback that writes the
+  `#{@watermark_key}` watermark inside the same transaction. Returning
+  `{:ok, value}` commits and returns `{:ok, value}`; returning `{:error, reason}`
+  rolls back the transaction and returns `{:error, reason}`. Callers must not
+  already be inside a `Repo.transaction`. Polls up to `:wait_ms` (default
+  `30_000`) before returning `{:error, :refresh_lock_busy}`.
+  """
+  @spec with_refresh_lock(
+          ((DateTime.t() -> {:ok, DateTime.t()} | {:error, term()}) ->
+             {:ok, result} | {:error, term()}),
+          keyword()
+        ) :: {:ok, result} | {:error, term()}
+        when result: term()
+  def with_refresh_lock(fun, opts \\ []) when is_function(fun, 1) do
+    wait_ms = Keyword.get(opts, :wait_ms, 30_000)
+    poll_ms = Keyword.get(opts, :poll_ms, 250)
+    lock_timeout_ms = Keyword.get(opts, :timeout_ms, 120_000)
+    sleep = Keyword.get(opts, :sleep, &Process.sleep/1)
+    monotonic_ms = Keyword.get(opts, :monotonic_ms, fn -> System.monotonic_time(:millisecond) end)
+    deadline = monotonic_ms.() + wait_ms
+
+    poll_refresh_lock(fun, deadline, poll_ms, lock_timeout_ms, sleep, monotonic_ms)
+  end
+
+  defp poll_refresh_lock(fun, deadline, poll_ms, lock_timeout_ms, sleep, monotonic_ms) do
+    result =
+      Repo.transaction(
+        fn ->
+          case SQL.query!(Repo, @try_refresh_lock_sql, [@watermark_key],
+                 timeout: probe_timeout_ms()
+               ) do
+            %{rows: [[true]]} ->
+              case fun.(&write_watermark/1) do
+                {:ok, value} -> value
+                {:error, reason} -> Repo.rollback(reason)
+              end
+
+            %{rows: [[false]]} ->
+              Repo.rollback(:refresh_lock_busy)
+          end
+        end,
+        timeout: lock_timeout_ms
+      )
+
+    case result do
+      {:error, :refresh_lock_busy} ->
+        remaining = deadline - monotonic_ms.()
+
+        if remaining <= 0 do
+          {:error, :refresh_lock_busy}
+        else
+          sleep.(min(poll_ms, remaining))
+          poll_refresh_lock(fun, deadline, poll_ms, lock_timeout_ms, sleep, monotonic_ms)
+        end
+
+      other ->
+        other
+    end
+  end
+
   @impl Oban.Worker
   def perform(_job) do
     result =

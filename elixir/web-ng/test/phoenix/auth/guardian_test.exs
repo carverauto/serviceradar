@@ -188,6 +188,43 @@ defmodule ServiceRadarWebNG.Auth.GuardianTest do
 
       assert {:error, :user_revoked} = Guardian.verify_token(token, token_type: "access")
     end
+
+    test "allows concurrent read-only verification of refresh tokens without revoking jti" do
+      user = user_fixture()
+      {:ok, refresh_token, _claims} = Guardian.create_refresh_token(user)
+
+      results =
+        1..6
+        |> Task.async_stream(
+          fn _ -> Guardian.verify_token(refresh_token, token_type: "refresh") end,
+          max_concurrency: 6
+        )
+        |> Enum.map(fn {:ok, res} -> res end)
+
+      assert Enum.all?(results, fn
+               {:ok, verified_user, claims} ->
+                 verified_user.id == user.id and claims["typ"] == "refresh"
+
+               _ ->
+                 false
+             end)
+
+      assert {:ok, _user, _claims} = Guardian.verify_token(refresh_token, token_type: "refresh")
+    end
+  end
+
+  describe "revoke_token/2" do
+    test "revokes both access and refresh tokens by jti" do
+      user = user_fixture()
+      {:ok, access_token, _access_claims} = Guardian.create_access_token(user)
+      {:ok, refresh_token, _refresh_claims} = Guardian.create_refresh_token(user)
+
+      assert :ok = Guardian.revoke_token(access_token, reason: :user_logout)
+      assert :ok = Guardian.revoke_token(refresh_token, token_type: "refresh", reason: :user_logout)
+
+      assert {:error, :revoked} = Guardian.verify_token(access_token, token_type: "access")
+      assert {:error, :revoked} = Guardian.verify_token(refresh_token, token_type: "refresh")
+    end
   end
 
   describe "exchange_refresh_token/1" do

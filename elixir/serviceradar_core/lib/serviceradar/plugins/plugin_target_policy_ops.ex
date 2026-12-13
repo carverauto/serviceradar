@@ -9,8 +9,6 @@ defmodule ServiceRadar.Plugins.PluginTargetPolicyOps do
   alias ServiceRadar.Plugins.PolicyAssignmentReconciler
   alias ServiceRadar.Plugins.SRQLInputResolver
 
-  require Ash.Query
-
   @policy_recovery_executor SystemActor.system(:plugin_policy_assignment_recovery_executor)
 
   @spec preview_by_id(String.t(), keyword()) :: {:ok, map()} | {:error, term()}

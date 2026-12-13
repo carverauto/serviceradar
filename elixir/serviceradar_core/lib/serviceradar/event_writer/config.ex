@@ -54,14 +54,13 @@ defmodule ServiceRadar.EventWriter.Config do
   """
 
   alias ServiceRadar.EventWriter.Processors.AnalyticsSignals
+  alias ServiceRadar.EventWriter.Processors.BmpRouterState
   alias ServiceRadar.EventWriter.Processors.EdgeRecord
   alias ServiceRadar.EventWriter.Processors.Events
   alias ServiceRadar.EventWriter.Processors.Flows
   alias ServiceRadar.EventWriter.Processors.PowerDNS
   alias ServiceRadar.EventWriter.StreamOwnership
   alias ServiceRadar.NATS.StateBucketSizing
-
-  require Logger
 
   @default_batch_size 100
   @default_batch_timeout 1_000
@@ -141,7 +140,7 @@ defmodule ServiceRadar.EventWriter.Config do
   @default_startup_wait_bound_ms 60_000
 
   # See coordinator_stream?/1 for why each stays on the coordinator.
-  @coordinator_streams ~w(ANALYTICS_PREDICTIONS BMP_CAUSAL ARANCINI_CAUSAL SIEM_CAUSAL K8S_INVENTORY TRIVY)
+  @coordinator_streams ~w(ANALYTICS_PREDICTIONS BMP_CAUSAL ARANCINI_CAUSAL ARANCINI_PEERS ARANCINI_ROUTERS SIEM_CAUSAL K8S_INVENTORY TRIVY)
 
   # `max_ack_pending` is still the server-side delivered-but-unacked ceiling for
   # each durable, but pull mode means it is a safety bound rather than a push
@@ -457,8 +456,12 @@ defmodule ServiceRadar.EventWriter.Config do
 
     * `ANALYTICS_PREDICTIONS` - anomaly episodes merge `producer_states` from an
       unlocked read and have no unique open-episode index.
-    * `BMP_CAUSAL`, `ARANCINI_CAUSAL`, `SIEM_CAUSAL` - causal prediction events
-      decide "new transition" from a read of existing ids, then replace.
+    * `BMP_CAUSAL`, `ARANCINI_CAUSAL`, `ARANCINI_PEERS`, `SIEM_CAUSAL` - causal
+      prediction events decide "new transition" from a read of existing ids,
+      then replace (`ARANCINI_PEERS` also projects `platform.bmp_peer_sessions`).
+    * `ARANCINI_ROUTERS` - serializes router BMP connection lifecycle updates
+      for `platform.bmp_router_connections` and `platform.bmp_peer_sessions`
+      confidence transitions on the coordinator.
     * `K8S_INVENTORY` - public endpoint snapshots soft-delete rows missing from
       the snapshot with no fence against an older snapshot committing last.
     * `TRIVY` - report and finding upserts are last-arrival-wins with unsorted
@@ -708,6 +711,15 @@ defmodule ServiceRadar.EventWriter.Config do
   def default_ack_wait_ns, do: @default_ack_wait_ns
 
   @doc """
+  Returns the effective consumer `ack_wait` in milliseconds.
+  """
+  @spec ack_wait_ms() :: pos_integer()
+  def ack_wait_ms do
+    config = Application.get_env(:serviceradar_core, ServiceRadar.EventWriter, [])
+    div(load_ack_wait_ns(config), 1_000_000)
+  end
+
+  @doc """
   Returns the default consumer `max_deliver`.
   """
   @spec default_max_deliver() :: pos_integer()
@@ -930,16 +942,20 @@ defmodule ServiceRadar.EventWriter.Config do
   """
   @spec enabled?() :: boolean()
   def enabled? do
+    :serviceradar_core
+    |> Application.get_env(ServiceRadar.EventWriter, [])
+    |> Keyword.get(:enabled, false)
+    |> enabled_from_env()
+  end
+
+  @doc """
+  `EVENT_WRITER_ENABLED` as a boolean, or `default` when it is unset.
+  """
+  @spec enabled_from_env(boolean()) :: boolean()
+  def enabled_from_env(default) do
     case System.get_env("EVENT_WRITER_ENABLED") do
-      nil ->
-        config = Application.get_env(:serviceradar_core, ServiceRadar.EventWriter, [])
-        Keyword.get(config, :enabled, false)
-
-      value when value in ["true", "1", "yes"] ->
-        true
-
-      _ ->
-        false
+      nil -> default
+      value -> String.downcase(String.trim(value)) in ["1", "true", "yes", "on"]
     end
   end
 
@@ -1018,8 +1034,8 @@ defmodule ServiceRadar.EventWriter.Config do
   backlog fills `MaxBytes`. `MaxAge` is disabled: a record that is never
   acknowledged comes from a stuck consumer and raises the backlog alert, it
   does not expire silently. `MaxBytes` is sized from the worst
-  outage-plus-catch-up backlog (6h EventWriter outage at burst rate on the
-  small profile), not from total traffic. 20 deliveries with the 80-second
+  outage-plus-catch-up backlog (a 5.6h EventWriter outage at the ~160 MiB/h
+  burst rate on the small profile's 896 MiB), not from total traffic. 20 deliveries with the 80-second
   backoff cap keep retrying a record for about 25 minutes.
   """
   @spec edge_record_stream() :: stream_config()
@@ -1437,6 +1453,22 @@ defmodule ServiceRadar.EventWriter.Config do
         batch_timeout: 1_000
       },
       %{
+        name: "ARANCINI_PEERS",
+        stream_name: "ARANCINI_CAUSAL",
+        subject: "arancini.peers.>",
+        processor: AnalyticsSignals,
+        batch_size: 100,
+        batch_timeout: 1_000
+      },
+      %{
+        name: "ARANCINI_ROUTERS",
+        stream_name: "ARANCINI_CAUSAL",
+        subject: "arancini.routers.>",
+        processor: BmpRouterState,
+        batch_size: 100,
+        batch_timeout: 1_000
+      },
+      %{
         name: "SIEM_CAUSAL",
         stream_name: "events",
         subject: "siem.events.>",
@@ -1710,10 +1742,9 @@ defmodule ServiceRadar.EventWriter.Config do
     {host, port} = parse_nats_url(url_env)
 
     creds_file =
-      System.get_env(creds_file_env) ||
-        resolve_value(config_get(nats_config, :creds_file))
+      normalize(System.get_env(creds_file_env)) ||
+        nats_config |> config_get(:creds_file) |> resolve_value() |> normalize()
 
-    creds_file = normalize(creds_file)
     jwt = nats_config |> config_get(:jwt) |> resolve_value() |> normalize()
     nkey_seed = nats_config |> config_get(:nkey_seed) |> resolve_value() |> normalize()
     {jwt, nkey_seed} = load_creds(creds_file, jwt, nkey_seed)
@@ -2048,17 +2079,14 @@ defmodule ServiceRadar.EventWriter.Config do
   defp load_creds(nil, jwt, nkey_seed), do: {jwt, nkey_seed}
   defp load_creds("", jwt, nkey_seed), do: {jwt, nkey_seed}
 
-  defp load_creds(creds_file, jwt, nkey_seed) do
+  defp load_creds(creds_file, _jwt, _nkey_seed) do
     case ServiceRadar.NATS.Creds.read(creds_file) do
       {:ok, creds} ->
         {creds.jwt, creds.nkey_seed}
 
       {:error, reason} ->
-        Logger.warning(
-          "Failed to read EventWriter NATS creds file #{creds_file}: #{inspect(reason)}"
-        )
-
-        {jwt, nkey_seed}
+        raise ArgumentError,
+              "EventWriter NATS creds file #{creds_file} is unusable: #{inspect(reason)}"
     end
   end
 

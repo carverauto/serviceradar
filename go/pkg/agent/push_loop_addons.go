@@ -24,6 +24,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -33,15 +34,38 @@ import (
 	"github.com/carverauto/serviceradar/proto"
 )
 
+var errSystemdAddonHostUnavailable = errors.New("systemd add-on host unavailable")
+
+// systemdAddonHost holds the host paths and operations used by add-on reconciliation.
+type systemdAddonHost struct {
+	runtimeRoot string
+	unitDir     string
+	install     installUnitsFn
+	uninstall   func(context.Context, []string) error
+	activeState func(string) (string, error)
+}
+
+func (h systemdAddonHost) unitActiveState(unit string) (string, error) {
+	if h.activeState == nil {
+		return "", errSystemdAddonHostUnavailable
+	}
+	return h.activeState(unit)
+}
+
 // addonCapabilities returns the capability identifiers advertised by add-ons that
-// are currently running, so the control plane can reconcile active add-ons.
+// are currently running, so the control plane can reconcile active add-ons. It
+// never includes addon_devices: only the agent-updater probe reports that.
 func addonCapabilities(statuses []agentaddon.Status) []string {
 	var capabilities []string
 	for _, status := range statuses {
 		if status.State != agentaddon.StateRunning {
 			continue
 		}
-		capabilities = append(capabilities, status.Capabilities...)
+		for _, capability := range status.Capabilities {
+			if capability != capabilityAddonDevices {
+				capabilities = append(capabilities, capability)
+			}
+		}
 	}
 	return capabilities
 }
@@ -155,7 +179,7 @@ func (p *PushLoop) stageAndCapability(ctx context.Context, a *proto.AddonAssignm
 	// signature) is applied to the fetched bytes regardless of which path produced them.
 	httpClient := p.gatewayAddonHTTPClient(a)
 
-	root := resolveAddonArtifactRoot("")
+	root := resolveAddonArtifactRoot(p.addonHost.runtimeRoot)
 	resolved, err := stageAddonArtifactWithClient(ctx, store, httpClient, root, a, embeddedReleaseSigningPublicKey())
 	if err != nil {
 		return "", err
@@ -361,8 +385,12 @@ func (p *PushLoop) applyEffectiveAddonAssignmentsWithActivationBlocks(
 
 	// Rehydrate systemd add-on tracking from the staging root once per process, so a
 	// restart can still uninstall the units of an add-on that is later disabled/removed
-	// (the in-memory map is otherwise empty after a restart).
-	p.systemdRehydrateOnce.Do(p.rehydrateSystemdAddons)
+	// (the in-memory map is otherwise empty after a restart). An add-on whose units
+	// cannot be established is held, and the rehydration retried, until they can.
+	unitFailures, err := p.rehydrateSystemdAddonsFromRoot(resolveAddonArtifactRoot(p.addonHost.runtimeRoot))
+	if err != nil {
+		return addonDeliveryTransientFailure, fmt.Errorf("establish installed systemd add-on units: %w", err)
+	}
 
 	specs := make([]agentaddon.Spec, 0, len(assignments))
 	desiredSystemd := make(map[string]bool)
@@ -379,7 +407,15 @@ func (p *PushLoop) applyEffectiveAddonAssignmentsWithActivationBlocks(
 	now := time.Now()
 
 	for _, a := range assignments {
-		if a == nil || !a.GetEnabled() {
+		if a == nil {
+			continue
+		}
+		if _, held := unitFailures[a.GetAddonId()]; held {
+			desiredSystemd[a.GetAddonId()] = true
+			continue
+		}
+		if !a.GetEnabled() {
+			p.clearAddonDeliveryFailure(a.GetAddonId())
 			continue
 		}
 
@@ -391,6 +427,18 @@ func (p *PushLoop) applyEffectiveAddonAssignmentsWithActivationBlocks(
 		supervision := a.GetSupervision()
 		if supervision == "" {
 			supervision = addonSupervisionAgentSidecar
+		}
+
+		// Only a systemd unit can be granted a device, so an add-on supervised any
+		// other way that declares one is refused rather than started without it.
+		if len(declaredAddonDevices(a.GetDevices())) > 0 && classifyAddonSupervision(supervision) != addonDispatchSystemd {
+			p.logger.Warn().
+				Str("addon", a.GetAddonId()).
+				Str("supervision", supervision).
+				Strs("devices", a.GetDevices()).
+				Msg("Add-on declares devices but is not systemd-supervised; assignment not applied")
+			p.recordAddonDeliveryFailure(a, ErrAddonDevicesNeedSystemd, now)
+			continue
 		}
 
 		switch classifyAddonSupervision(supervision) {
@@ -405,6 +453,7 @@ func (p *PushLoop) applyEffectiveAddonAssignmentsWithActivationBlocks(
 		case addonDispatchConfigToggle:
 			// Compiled-in capability selected by this assignment; it self-configures
 			// from agent config, so there is nothing for the supervisor to launch.
+			p.clearAddonDeliveryFailure(a.GetAddonId())
 			p.logger.Info().
 				Str("addon", a.GetAddonId()).
 				Msg("Config-toggle add-on acknowledged; capability is compiled into the agent")
@@ -416,12 +465,7 @@ func (p *PushLoop) applyEffectiveAddonAssignmentsWithActivationBlocks(
 				p.logger.Debug().
 					Str("addon", a.GetAddonId()).
 					Msg("Systemd add-on activation blocked until startup config applies")
-				recorded, recordedHash := p.configSectionFailureRecord(configSectionAddons)
-				contribution, touchRecord := activationHeldAddonDecision(
-					recorded, recordedHash, payloadHash, visibilityDisposition,
-				)
-				if p.configSectionFailureNamesAddon(configSectionAddons, a.GetAddonId()) &&
-					((recorded != nil && !touchRecord) || contribution != addonDeliverySucceeded) {
+				if p.shouldDeferBlockedSystemdAddon(a.GetAddonId(), payloadHash, visibilityDisposition) {
 					deferredAddons = append(deferredAddons, a.GetAddonId())
 					activationHeld[a.GetAddonId()] = struct{}{}
 				}
@@ -462,14 +506,26 @@ func (p *PushLoop) applyEffectiveAddonAssignmentsWithActivationBlocks(
 	p.pruneAddonDeliveryFailures(present)
 
 	// Uninstall systemd units for add-ons that are no longer desired (disabled/removed).
-	p.reconcileSystemdAddons(ctx, desiredSystemd)
+	// A teardown that is not confirmed, like units that cannot be established, is a
+	// transient failure: it is reported and retried, and defers the configuration
+	// acknowledgement until the section failure escalates.
+	teardownFailures := p.reconcileSystemdAddons(ctx, desiredSystemd, p.addonHost.runtimeRoot)
+	for id, reason := range unitFailures {
+		teardownFailures = addAddonFailureReason(teardownFailures, id, reason)
+	}
+	failedIDs := make([]string, 0, len(teardownFailures))
+	for id := range teardownFailures {
+		failedIDs = append(failedIDs, id)
+	}
+	sort.Strings(failedIDs)
+	deferredAddons = append(deferredAddons, failedIDs...)
 
 	// Deregister ephemeral helpers that are no longer desired so consumers stop using
 	// them (the staged binary stays on disk; there is nothing system-level to tear down).
 	p.reconcileEphemeralHelpers(desiredEphemeral)
 
 	return p.finishEffectiveAddonAssignments(
-		ctx, manager, specs, deferredAddons, activationHeld, payloadHash, visibilityDisposition,
+		ctx, manager, specs, deferredAddons, teardownFailures, activationHeld, payloadHash, visibilityDisposition,
 	)
 }
 
@@ -480,6 +536,7 @@ func (p *PushLoop) finishEffectiveAddonAssignments(
 	manager agentaddon.AddonManager,
 	specs []agentaddon.Spec,
 	deferredAddons []string,
+	teardownFailures map[string]string,
 	activationHeld map[string]struct{},
 	payloadHash string,
 	visibilityDisposition addonDeliveryDisposition,
@@ -510,7 +567,7 @@ func (p *PushLoop) finishEffectiveAddonAssignments(
 		}
 		return addonDeliveryTransientFailure, &addonAssignmentsDeferredError{
 			addonIDs: addonIDs,
-			reasons:  p.deferredAddonFailureReasons(deferredAddons),
+			reasons:  p.deferredAddonFailureReasons(deferredAddons, teardownFailures),
 			err:      fmt.Errorf("apply add-on assignments via supervisor: %w", err),
 		}
 	}
@@ -533,14 +590,14 @@ func (p *PushLoop) finishEffectiveAddonAssignments(
 		}
 		return contribution, &addonAssignmentsDeferredError{
 			addonIDs: deferredAddons,
-			reasons:  p.deferredAddonFailureReasons(deferredAddons),
+			reasons:  p.deferredAddonFailureReasons(deferredAddons, teardownFailures),
 			err:      heldErr,
 		}
 	}
 	if len(deferredAddons) > 0 {
 		return addonDeliveryTransientFailure, &addonAssignmentsDeferredError{
 			addonIDs: deferredAddons,
-			reasons:  p.deferredAddonFailureReasons(deferredAddons),
+			reasons:  p.deferredAddonFailureReasons(deferredAddons, teardownFailures),
 			err:      errAddonAssignmentsDeferred,
 		}
 	}
@@ -554,18 +611,18 @@ func (p *PushLoop) finishEffectiveAddonAssignments(
 	return addonDeliverySucceeded, nil
 }
 
-func (p *PushLoop) deferredAddonFailureReasons(addonIDs []string) map[string]string {
+func (p *PushLoop) deferredAddonFailureReasons(addonIDs []string, teardownFailures map[string]string) map[string]string {
 	if len(addonIDs) == 0 {
 		return nil
 	}
 	failures := p.addonApplyFailureSnapshot()
-	if len(failures) == 0 {
-		return nil
-	}
 	reasons := make(map[string]string, len(addonIDs))
 	for _, id := range addonIDs {
 		if failure, ok := failures[strings.TrimSpace(id)]; ok && failure.reason != "" {
 			reasons[id] = failure.reason
+		}
+		if reason, ok := teardownFailures[id]; ok {
+			reasons[id] = reason
 		}
 	}
 	if len(reasons) == 0 {
@@ -633,10 +690,9 @@ func (p *PushLoop) buildSidecarAddonSpec(
 
 	binaryPath, disposition, err := p.deliverAddonArtifact(ctx, a, delivery, now)
 	if err != nil {
-		// Delivery/verification/capability failed (or is in backoff). Reuse the cached
-		// last-known-good spec so a running add-on keeps running exactly as it was rather
-		// than pairing an old binary with new config; with no cached spec the add-on was
-		// not running here, so skip it until delivery succeeds.
+		// Delivery failed or is in backoff. Keep the last-known-good binary and
+		// config, subject to current record-relay
+		// approval. Without a cached spec, skip the add-on until delivery succeeds.
 		cached, hit := p.lastGoodAddonSpec(a.GetAddonId())
 		if !hit {
 			p.logSidecarDeliveryFailure(a, err, disposition,
@@ -648,6 +704,7 @@ func (p *PushLoop) buildSidecarAddonSpec(
 		p.logSidecarDeliveryFailure(a, err, disposition,
 			"Pushed-artifact add-on delivery failed; keeping last-known-good assignment")
 
+		cached.Capabilities = agentaddon.LimitRecordRelay(cached.Capabilities, a.GetCapabilities())
 		return cached, true, disposition
 	}
 
@@ -661,20 +718,21 @@ func (p *PushLoop) buildSidecarAddonSpec(
 	}
 
 	spec := agentaddon.Spec{
-		AssignmentID: a.GetAddonId(),
-		ID:           a.GetAddonId(),
-		Version:      a.GetVersion(),
-		BinaryPath:   binaryPath,
-		Args:         a.GetArgs(),
-		ConfigJSON:   a.GetConfigJson(),
-		Capabilities: a.GetCapabilities(),
-		DownloadURL:  a.GetDownloadUrl(),
-		Resources:    addonResourcesFromProto(a.GetResources()),
-		StateDir:     addonStateDir("", a.GetAddonId()),
+		AssignmentID:   a.GetAddonId(),
+		RecordInstance: a.GetAssignmentId(),
+		ID:             a.GetAddonId(),
+		Version:        a.GetVersion(),
+		BinaryPath:     binaryPath,
+		Args:           a.GetArgs(),
+		ConfigJSON:     a.GetConfigJson(),
+		Capabilities:   a.GetCapabilities(),
+		DownloadURL:    a.GetDownloadUrl(),
+		Resources:      addonResourcesFromProto(a.GetResources()),
+		StateDir:       addonStateDir("", a.GetAddonId()),
 	}
 
 	// Cache the fully verified, freshly staged spec as last-known-good so a later
-	// transient delivery failure can reuse it unchanged.
+	// transient delivery failure can reuse it.
 	if freshlyStaged {
 		p.rememberAddonSpec(spec)
 	}
@@ -721,6 +779,13 @@ func (p *PushLoop) logSidecarDeliveryFailure(
 		Msg(msg)
 }
 
+func (p *PushLoop) shouldDeferBlockedSystemdAddon(id, payloadHash string, visibilityDisposition addonDeliveryDisposition) bool {
+	recorded, recordedHash := p.configSectionFailureRecord(configSectionAddons)
+	contribution, touchRecord := activationHeldAddonDecision(recorded, recordedHash, payloadHash, visibilityDisposition)
+	return p.configSectionFailureNamesAddon(configSectionAddons, id) &&
+		((recorded != nil && !touchRecord) || contribution != addonDeliverySucceeded)
+}
+
 // applySystemdAddon stages a systemd-supervised add-on and then installs + enables its
 // bundled systemd units via the root-owned agent-updater. The unit files ride inside the
 // signed staged bundle; the agent discovers them (reading its own staging area) and names
@@ -740,10 +805,10 @@ func (p *PushLoop) applySystemdAddon(
 		delivery,
 		supervision,
 		now,
-		"",
+		p.addonHost.runtimeRoot,
 		p.systemdAddonRuntimeReady,
 		p.deliverAddonArtifact,
-		installStagedAddonSystemdUnitsViaUpdater,
+		p.addonHost.install,
 	)
 }
 
@@ -768,6 +833,10 @@ func (p *PushLoop) applySystemdAddonAtRoot(
 			Str("addon", a.GetAddonId()).
 			Msg("Privileged systemd add-on activation requires a signed artifact; rejecting unsigned assignment")
 		p.recordAddonDeliveryFailure(a, ErrAddonSignatureRequired, now)
+		return addonDeliveryPermanentFailure
+	}
+	if !safeAddonSegment(a.GetAddonId()) {
+		p.recordAddonDeliveryFailure(a, fmt.Errorf("%w: addon_id %q", ErrAddonUnsafePath, a.GetAddonId()), now)
 		return addonDeliveryPermanentFailure
 	}
 
@@ -809,6 +878,13 @@ func (p *PushLoop) applySystemdAddonAtRoot(
 
 	root := resolveAddonArtifactRoot(runtimeRoot)
 	priorTarget, _ := readAddonCurrentTarget(filepath.Join(root, a.GetAddonId()))
+
+	if err := ensureAddonUnitInventory(p.addonHost.unitDir, root, a.GetAddonId()); err != nil {
+		p.recordTransientAddonApplyFailure(a, err, now)
+		p.logSidecarDeliveryFailure(a, err, addonDeliveryTransientFailure,
+			"Could not establish the installed systemd units; not staging")
+		return addonDeliveryTransientFailure
+	}
 
 	if _, disposition, err := deliver(ctx, a, delivery, now); err != nil {
 		p.logSidecarDeliveryFailure(a, err, disposition,
@@ -906,7 +982,7 @@ func (p *PushLoop) systemdAddonAssignmentCurrent(a *proto.AddonAssignmentConfig,
 	versionDir := filepath.Join(addonDir, addonVersionsDir, version)
 
 	binName := addonBinaryName(a)
-	return stagedAddonArtifactCurrent(addonDir, versionDir, version, binName, wantSHA, a.GetArtifactSignature()) &&
+	return stagedAddonArtifactCurrent(addonDir, versionDir, version, binName, wantSHA, a.GetArtifactSignature(), true) &&
 		systemdAddonActivationCurrent(
 			versionDir,
 			version,
@@ -915,6 +991,7 @@ func (p *PushLoop) systemdAddonAssignmentCurrent(a *proto.AddonAssignmentConfig,
 			a.GetArtifactSignature(),
 			addonAssignmentConfigSHA256(a.GetConfigJson()),
 			units,
+			a.GetDevices(),
 		)
 }
 
@@ -1092,14 +1169,85 @@ func (p *PushLoop) reconcileStagedSystemdUnits(
 		Enable:            enable,
 		Resources:         addonResourcesFromProto(a.GetResources()),
 		Capabilities:      a.GetOsCapabilities(),
+		Devices:           a.GetDevices(),
 		RunTimerNow:       runTimerNow,
 		StateSnapshotPath: addonStateRollbackPath(runtimeRoot, a.GetAddonId()),
 	}
-	if err := install(ctx, req); err != nil {
-		rollback("failed to install systemd add-on units; rolled back", err)
+	recorded, err := readAddonUnitInventory(root, a.GetAddonId())
+	if err != nil {
+		rollback("could not read the installed systemd units; not applied", err)
 		return err
 	}
+	recorded.Tentative = p.unconfirmedSystemdUnits(recorded.Tentative)
+	if err := p.refuseUnitsOwnedElsewhere(root, a.GetAddonId(), units); err != nil {
+		rollback("a systemd unit belongs to another add-on; not applied", err)
+		return err
+	}
+	pending := addonUnitInventory{
+		Owned:     recorded.Owned,
+		Tentative: append(append([]string(nil), recorded.Tentative...), stringsNotIn(units, recorded.all())...),
+	}
+	sort.Strings(pending.Tentative)
+	inventory := pending.all()
+
+	recordDirs := []string{versionDir}
+	if priorTarget != "" {
+		recordDirs = append(recordDirs, filepath.Join(root, a.GetAddonId(), priorTarget))
+	}
+	for _, dir := range recordDirs {
+		if err := clearAddonSystemdActivationMetadata(dir); err != nil {
+			rollback("could not clear the previous activation record; not applied", err)
+			return err
+		}
+	}
+	req.beforeInvoke = func() error {
+		if err := writeAddonUnitInventory(root, a.GetAddonId(), pending); err != nil {
+			return err
+		}
+		p.rememberSystemdAddon(a.GetAddonId(), pending)
+		return nil
+	}
+
+	if err := p.runSystemdAddonInstall(ctx, req, install); err != nil {
+		rollback("failed to install systemd add-on units; rolled back", err)
+		if IsPermanentAddonInstallError(err) || errors.Is(err, errAgentUpdaterNotStarted) {
+			if restoreErr := p.restoreSystemdAddonInventory(root, a.GetAddonId(), recorded); restoreErr != nil {
+				return restoreErr
+			}
+		}
+		return err
+	}
+	confirmed := addonUnitInventory{
+		Owned:     append(append([]string(nil), recorded.Owned...), stringsNotIn(units, recorded.Owned)...),
+		Tentative: stringsNotIn(pending.Tentative, units),
+	}
+	sort.Strings(confirmed.Owned)
+	if err := writeAddonUnitInventory(root, a.GetAddonId(), confirmed); err != nil {
+		return err
+	}
+	p.rememberSystemdAddon(a.GetAddonId(), confirmed)
 	_ = os.Remove(req.StateSnapshotPath)
+
+	// If an update renamed or dropped unit files, uninstall the previously-installed
+	// units the new bundle no longer ships so they do not leak on the host. Until
+	// that succeeds they stay recorded and the activation is retried.
+	tracked := addonUnitInventory{Owned: units}
+	if stale := stringsNotIn(inventory, units); len(stale) > 0 {
+		unresolved, err := p.teardownSystemdUnits(ctx, a.GetAddonId(), confirmed.Owned, stale)
+		if err != nil {
+			p.logger.Warn().
+				Err(err).
+				Str("addon", a.GetAddonId()).
+				Strs("units", stale).
+				Msg("Failed to remove stale systemd units after add-on update; will retry activation")
+			return fmt.Errorf("remove stale systemd units: %w", err)
+		}
+		tracked.Tentative = unresolved
+		if err := writeAddonUnitInventory(root, a.GetAddonId(), tracked); err != nil {
+			return err
+		}
+		p.rememberSystemdAddon(a.GetAddonId(), tracked)
+	}
 
 	if wantSHA := strings.ToLower(strings.TrimSpace(a.GetArtifactSha256())); wantSHA != "" {
 		version := addonStagedVersion(a, wantSHA)
@@ -1112,8 +1260,8 @@ func (p *PushLoop) reconcileStagedSystemdUnits(
 			ConfigSHA256:   addonAssignmentConfigSHA256(a.GetConfigJson()),
 			Units:          units,
 			Enable:         enable,
+			Devices:        a.GetDevices(),
 		}); err != nil {
-			p.rememberSystemdAddon(a.GetAddonId(), units)
 			p.logger.Warn().
 				Err(err).
 				Str("addon", a.GetAddonId()).
@@ -1122,19 +1270,6 @@ func (p *PushLoop) reconcileStagedSystemdUnits(
 		}
 	}
 
-	// If an update renamed or dropped unit files, uninstall the previously-installed
-	// units the new bundle no longer ships so they do not leak on the host.
-	if stale := stringsNotIn(p.systemdAddonUnits(a.GetAddonId()), units); len(stale) > 0 {
-		if err := uninstallAddonSystemdUnitsViaUpdater(ctx, stale); err != nil {
-			p.logger.Warn().
-				Err(err).
-				Str("addon", a.GetAddonId()).
-				Strs("units", stale).
-				Msg("Failed to remove stale systemd units after add-on update")
-		}
-	}
-
-	p.rememberSystemdAddon(a.GetAddonId(), units)
 	p.logger.Info().
 		Str("addon", a.GetAddonId()).
 		Str("enable", enable).
@@ -1144,76 +1279,273 @@ func (p *PushLoop) reconcileStagedSystemdUnits(
 	return nil
 }
 
-// systemdAddonUnits returns the unit names currently tracked as installed for an add-on.
+// restoreSystemdAddonInventory puts back the installed-unit record read before
+// an install the updater refused, or never started, without changing the host,
+// so only that candidate's own tentative units are dropped. Until the record is
+// written the wider inventory stays tracked and the error is returned, so the
+// transition is retried.
+func (p *PushLoop) restoreSystemdAddonInventory(root, id string, recorded addonUnitInventory) error {
+	if err := writeAddonUnitInventory(root, id, recorded); err != nil {
+		p.logger.Warn().Err(err).Str("addon", id).Msg("Failed to restore the installed systemd units record")
+		return err
+	}
+	if len(recorded.all()) == 0 {
+		p.forgetSystemdAddon(id)
+		return nil
+	}
+	p.rememberSystemdAddon(id, recorded)
+	return nil
+}
+
+// forgetSystemdAddon stops tracking an add-on whose units are recorded as none.
+func (p *PushLoop) forgetSystemdAddon(id string) {
+	p.systemdAddonsMu.Lock()
+	defer p.systemdAddonsMu.Unlock()
+
+	delete(p.installedSystemdAddons, id)
+}
+
+func addAddonFailureReason(failures map[string]string, id, reason string) map[string]string {
+	if failures == nil {
+		failures = make(map[string]string)
+	}
+	failures[id] = reason
+	return failures
+}
+
+// teardownSystemdUnits removes the units resolveSystemdUnitTeardown allows and
+// returns the unresolved ones, which stay on the host and in the add-on's
+// inventory as tentative until a later teardown finds them gone.
+func (p *PushLoop) teardownSystemdUnits(ctx context.Context, id string, owned, units []string) ([]string, error) {
+	remove, unresolved, err := resolveSystemdUnitTeardown(p.addonHost.unitDir, id, owned, units, p.addonHost.unitActiveState)
+	if err != nil {
+		return nil, err
+	}
+	if len(unresolved) > 0 {
+		p.logger.Warn().
+			Str("addon", id).
+			Strs("units", unresolved).
+			Msg(unresolvedSystemdUnitsReason(unresolved))
+	}
+	if len(remove) == 0 {
+		return unresolved, nil
+	}
+	return unresolved, p.uninstallSystemdUnits(ctx, remove)
+}
+
+// uninstallSystemdUnits removes systemd units through the root-owned updater.
+func (p *PushLoop) uninstallSystemdUnits(ctx context.Context, units []string) error {
+	if p.addonHost.uninstall == nil {
+		return errSystemdAddonHostUnavailable
+	}
+	return p.addonHost.uninstall(ctx, units)
+}
+
+// systemdAddonUnits returns the units confirmed installed for an add-on: the
+// ones its health, PID and circuit state are read from. Tentative units are
+// tracked for teardown only.
 func (p *PushLoop) systemdAddonUnits(id string) []string {
 	p.systemdAddonsMu.Lock()
 	defer p.systemdAddonsMu.Unlock()
 
-	return p.installedSystemdAddons[id]
+	return p.liveSystemdUnits(id, p.installedSystemdAddons[id].Owned)
 }
 
-// rehydrateSystemdAddons repopulates the in-memory installed-systemd-units tracking from
-// the on-disk staging root (each add-on's current/ dir), so after an agent restart the
-// reconciler still knows which add-ons own systemd units and can uninstall them when an
-// assignment is later disabled or removed.
-func (p *PushLoop) rehydrateSystemdAddons() {
-	p.rehydrateSystemdAddonsFromRoot(resolveAddonArtifactRoot(""))
-}
-
-func (p *PushLoop) rehydrateSystemdAddonsFromRoot(addonsRoot string) {
-	discovered := discoverInstalledSystemdAddons(addonsRoot)
-	if len(discovered) == 0 {
-		return // no staging root / no systemd add-ons to rehydrate
+// liveSystemdUnits drops from an add-on's owned units those whose ownership
+// marker names another add-on, which took the unit over.
+func (p *PushLoop) liveSystemdUnits(id string, owned []string) []string {
+	var live []string
+	for _, unit := range owned {
+		if !systemdUnitOwnedElsewhere(p.addonHost.unitDir, id, unit) {
+			live = append(live, unit)
+		}
 	}
+	return live
+}
 
+// unconfirmedSystemdUnits drops from tentative units those the host confirms
+// removed. An install that was refused, or never ran, left nothing behind, so
+// its units are neither a baseline for the next attempt nor a claim that keeps
+// another add-on from using them.
+func (p *PushLoop) unconfirmedSystemdUnits(tentative []string) []string {
+	var remaining []string
+	for _, unit := range tentative {
+		if confirmSystemdUnitRemoved(p.addonHost.unitDir, unit, p.addonHost.unitActiveState) != nil {
+			remaining = append(remaining, unit)
+		}
+	}
+	return remaining
+}
+
+// refuseUnitsOwnedElsewhere refuses an install of a unit another add-on owns,
+// so an updater that cannot transfer ownership never overwrites it. A complete
+// ownership marker decides a unit's owner; only for a unit without one are the
+// other add-ons' installed-unit records consulted.
+func (p *PushLoop) refuseUnitsOwnedElsewhere(root, id string, units []string) error {
+	var unmarked []string
+	for _, unit := range units {
+		owner, err := readSystemdUnitOwner(p.addonHost.unitDir, unit)
+		switch {
+		case errors.Is(err, errSystemdOwnerMarkerIncomplete) || (err == nil && owner == ""):
+			unmarked = append(unmarked, unit)
+		case err != nil:
+			return err
+		case owner != id:
+			return fmt.Errorf("%w: %s is owned by %s", ErrAddonSystemdUnitOwnedElsewhere, unit, owner)
+		}
+	}
+	if len(unmarked) == 0 {
+		return nil
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return fmt.Errorf("read add-on staging root: %w", err)
+	}
+	for _, e := range entries {
+		other := e.Name()
+		if !e.IsDir() || other == id || !safeAddonSegment(other) {
+			continue
+		}
+		inv, err := establishAddonSystemdUnits(p.addonHost.unitDir, root, other)
+		if err != nil {
+			return fmt.Errorf("establish installed systemd units of %s: %w", other, err)
+		}
+		for _, unit := range unmarked {
+			if slices.Contains(inv.Owned, unit) ||
+				(slices.Contains(inv.Tentative, unit) && len(p.unconfirmedSystemdUnits([]string{unit})) > 0) {
+				return fmt.Errorf("%w: %s is recorded for %s", ErrAddonSystemdUnitOwnedElsewhere, unit, other)
+			}
+		}
+	}
+	return nil
+}
+
+// rehydrateSystemdAddonsFromRoot repopulates the in-memory installed-systemd-units
+// tracking from the staging root once per process, so after an agent restart the
+// reconciler still knows which add-ons own systemd units and can uninstall them
+// when an assignment is later disabled or removed. It returns the add-ons whose
+// units could not be established; until there are none it is retried rather than
+// treating them as having none.
+func (p *PushLoop) rehydrateSystemdAddonsFromRoot(addonsRoot string) (map[string]string, error) {
 	p.systemdAddonsMu.Lock()
 	defer p.systemdAddonsMu.Unlock()
 
-	if p.installedSystemdAddons == nil {
-		p.installedSystemdAddons = make(map[string][]string)
+	if p.systemdUnitsEstablished {
+		return nil, nil
 	}
-	for id, units := range discovered {
-		if _, exists := p.installedSystemdAddons[id]; !exists {
-			p.installedSystemdAddons[id] = units
-		}
+	discovered, failures, err := establishInstalledSystemdUnits(p.addonHost.unitDir, addonsRoot)
+	if err != nil {
+		return nil, err
 	}
+	p.systemdUnitsEstablished = len(failures) == 0
+
+	if len(discovered) > 0 && p.installedSystemdAddons == nil {
+		p.installedSystemdAddons = make(map[string]addonUnitInventory)
+	}
+	for id, inv := range discovered {
+		p.installedSystemdAddons[id] = p.installedSystemdAddons[id].merge(inv)
+	}
+
+	return failures, nil
+}
+
+// runSystemdAddonInstall marks the add-on as installing while the updater runs:
+// the updater publishes the candidate's version before activating it and may
+// still roll it back.
+func (p *PushLoop) runSystemdAddonInstall(ctx context.Context, req AddonSystemdInstallRequest, install installUnitsFn) error {
+	if install == nil {
+		return errSystemdAddonHostUnavailable
+	}
+	p.systemdAddonsMu.Lock()
+	if p.installingSystemdAddons == nil {
+		p.installingSystemdAddons = make(map[string]struct{})
+	}
+	p.installingSystemdAddons[req.AddonID] = struct{}{}
+	p.systemdAddonsMu.Unlock()
+
+	defer func() {
+		p.systemdAddonsMu.Lock()
+		defer p.systemdAddonsMu.Unlock()
+		delete(p.installingSystemdAddons, req.AddonID)
+	}()
+
+	return install(ctx, req)
+}
+
+// installedSystemdAddonVersion returns the version published in the privileged
+// tree, or "" when it cannot be read or an install in progress has not
+// confirmed it. The link is read under the lock that guards the in-progress
+// set, so no install can start or finish between the two checks.
+func (p *PushLoop) installedSystemdAddonVersion(runtimeRoot, id string) string {
+	p.systemdAddonsMu.Lock()
+	defer p.systemdAddonsMu.Unlock()
+
+	target, ok := readAddonCurrentTarget(filepath.Join(resolvePrivilegedAddonRoot("", runtimeRoot), id))
+	if _, installing := p.installingSystemdAddons[id]; installing || !ok {
+		return ""
+	}
+	return filepath.Base(target)
 }
 
 // rememberSystemdAddon records the units installed for a systemd-supervised add-on so
 // reconciliation can uninstall them if the add-on is later disabled/removed.
-func (p *PushLoop) rememberSystemdAddon(id string, units []string) {
+func (p *PushLoop) rememberSystemdAddon(id string, inv addonUnitInventory) {
 	p.systemdAddonsMu.Lock()
 	defer p.systemdAddonsMu.Unlock()
 
 	if p.installedSystemdAddons == nil {
-		p.installedSystemdAddons = make(map[string][]string)
+		p.installedSystemdAddons = make(map[string]addonUnitInventory)
 	}
-	p.installedSystemdAddons[id] = units
+	p.installedSystemdAddons[id] = inv
 }
 
 // reconcileSystemdAddons uninstalls the units of systemd add-ons that are no longer
 // desired (disabled or unassigned), via the root-owned agent-updater.
-func (p *PushLoop) reconcileSystemdAddons(ctx context.Context, desired map[string]bool) {
+func (p *PushLoop) reconcileSystemdAddons(ctx context.Context, desired map[string]bool, runtimeRoot string) map[string]string {
 	p.systemdAddonsMu.Lock()
 	toRemove := systemdAddonsToRemove(p.installedSystemdAddons, desired)
 	p.systemdAddonsMu.Unlock()
 
+	root := resolveAddonArtifactRoot(runtimeRoot)
+	var failures map[string]string
 	for id, units := range toRemove {
-		uninstall := p.uninstallSystemdAddonUnits
-		if uninstall == nil {
-			uninstall = uninstallAddonSystemdUnitsViaUpdater
+		recorded, err := readAddonUnitInventory(root, id)
+		if err != nil {
+			p.logger.Error().Err(err).Str("addon", id).Msg("Cannot establish the installed systemd units; keeping the add-on for retry")
+			failures = addAddonFailureReason(failures, id, err.Error())
+			continue
 		}
-		if err := uninstall(ctx, units); err != nil {
+		if target, ok := readAddonCurrentTarget(filepath.Join(root, id)); ok {
+			if err := clearAddonSystemdActivationMetadata(filepath.Join(root, id, target)); err != nil {
+				p.logger.Error().Err(err).Str("addon", id).Msg("Cannot clear the activation record; keeping the systemd add-on for retry")
+				failures = addAddonFailureReason(failures, id, err.Error())
+				continue
+			}
+		}
+		units = append(append([]string(nil), units...), stringsNotIn(recorded.all(), units)...)
+		unresolved, err := p.teardownSystemdUnits(ctx, id, recorded.Owned, units)
+		if err != nil {
 			p.logger.Error().Err(err).Str("addon", id).Msg("Failed to uninstall systemd add-on units")
+			failures = addAddonFailureReason(failures, id, err.Error())
 			continue
 		}
 
-		p.systemdAddonsMu.Lock()
-		delete(p.installedSystemdAddons, id)
-		p.systemdAddonsMu.Unlock()
+		if err := writeAddonUnitInventory(root, id, addonUnitInventory{Tentative: unresolved}); err != nil && !errors.Is(err, os.ErrNotExist) {
+			p.logger.Error().Err(err).Str("addon", id).Msg("Failed to record the removal of the installed systemd units; keeping the add-on for retry")
+			failures = addAddonFailureReason(failures, id, err.Error())
+			continue
+		}
+		if len(unresolved) > 0 {
+			p.rememberSystemdAddon(id, addonUnitInventory{Tentative: unresolved})
+			failures = addAddonFailureReason(failures, id, unresolvedSystemdUnitsReason(unresolved))
+			continue
+		}
+		p.forgetSystemdAddon(id)
 
 		p.logger.Info().Str("addon", id).Int("units", len(units)).Msg("Uninstalled systemd add-on (no longer assigned)")
 	}
+
+	return failures
 }
 
 // applyEphemeralAddon stages an ephemeral-helper add-on (a one-shot binary the agent does

@@ -169,17 +169,22 @@ pub(crate) async fn read_topology_view(
     let remaining_for_egress = deadline.saturating_sub(entry.elapsed());
     let egress = if remaining_for_egress > Duration::from_secs(2) {
         let egress_budget = remaining_for_egress.min(Duration::from_secs(10));
-        let egress_read = async { client.query_egress_topology(3, 200).await };
-        match tokio::time::timeout(egress_budget, CatchUnwind(Box::pin(egress_read))).await {
-            Ok(Ok(Ok(result))) if !result.external_nodes.is_empty() && !result.edges.is_empty() => {
-                Some(result)
-            }
-            _ => None,
-        }
+        read_egress(egress_budget, client.query_egress_topology(3, 200)).await
     } else {
         None
     };
     (Ok((view, egress)), Kind::Ok)
+}
+
+/// A result without drawable targets still carries claims on router ports.
+pub(crate) async fn read_egress<E>(
+    budget: Duration,
+    read: impl Future<Output = std::result::Result<EgressTopologyResult, E>>,
+) -> Option<EgressTopologyResult> {
+    match tokio::time::timeout(budget, CatchUnwind(Box::pin(read))).await {
+        Ok(Ok(Ok(result))) => Some(result),
+        _ => None,
+    }
 }
 
 fn kind_atom(kind: Kind) -> Atom {

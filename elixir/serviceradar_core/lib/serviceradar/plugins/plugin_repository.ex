@@ -43,8 +43,6 @@ defmodule ServiceRadar.Plugins.PluginRepository do
   alias ServiceRadar.Plugins.Validations.RepositoryCredentialKind
   alias ServiceRadar.Plugins.Validations.RepositorySource
 
-  require Ash.Query
-
   @writable_fields [
     :name,
     :repo_url,

@@ -12,6 +12,7 @@ defmodule ServiceRadar.Plugins.AddonProfileReconciler do
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.AgentConfig.WarningLedger
   alias ServiceRadar.Plugins.AddonAssignment
+  alias ServiceRadar.Plugins.AddonRequirements
   alias ServiceRadar.Plugins.AddonRolloutArtifact
   alias ServiceRadar.Plugins.MapUtils
   alias ServiceRadar.Plugins.SRQLInputResolver
@@ -535,7 +536,13 @@ defmodule ServiceRadar.Plugins.AddonProfileReconciler do
 
   defp target_skip(profile, target) do
     compatibility_row = target.compatibility_row
-    missing_agent_capabilities = missing_required_agent_capabilities(profile, compatibility_row)
+
+    missing_agent_capabilities =
+      profile
+      |> package_requires()
+      |> AddonRequirements.missing_agent_capabilities(
+        target_agent_capabilities(compatibility_row)
+      )
 
     cond do
       profile.enabled == false ->
@@ -557,9 +564,12 @@ defmodule ServiceRadar.Plugins.AddonProfileReconciler do
         {"incompatible_base_agent_version",
          "target base agent version does not satisfy package requirement"}
 
-      missing_agent_capabilities != [] ->
+      missing_agent_capabilities == {:error, :invalid_requirements} ->
+        {"invalid_package_requirements", "add-on package declares malformed host requirements"}
+
+      missing_agent_capabilities != {:ok, []} ->
         {"missing_required_capability",
-         "target is missing package-required agent capabilities: #{Enum.join(missing_agent_capabilities, ", ")}"}
+         "target is missing package-required agent capabilities: #{Enum.join(elem(missing_agent_capabilities, 1), ", ")}"}
 
       not AddonRolloutArtifact.hostable_addon?(package_supervision(profile), compatibility_row) ->
         {"cannot_host_native_addons",
@@ -761,22 +771,6 @@ defmodule ServiceRadar.Plugins.AddonProfileReconciler do
       {:ok, parsed} -> {:ok, parsed}
       :error -> :error
     end
-  end
-
-  defp missing_required_agent_capabilities(profile, row) do
-    actual = row |> target_agent_capabilities() |> MapSet.new()
-
-    profile
-    |> required_agent_capabilities()
-    |> Enum.reject(&MapSet.member?(actual, &1))
-  end
-
-  defp required_agent_capabilities(profile) do
-    requires = package_requires(profile)
-
-    direct = ValueUtils.list_value(requires, [:agent_capabilities, "agent_capabilities"]) || []
-
-    Enum.map(direct, &to_string/1)
   end
 
   defp target_agent_capabilities(row) when is_map(row) do
