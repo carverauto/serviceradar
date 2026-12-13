@@ -20,7 +20,7 @@ so the pair of agent ID and instance names exactly one running add-on.
 - **Stream.** `ADDON_RETURNS` is core-owned, file-backed, subjects `addons.returns.*.v1`, with a
   24-hour default `max_age` and a finite `max_bytes` counted in the render-time budget. It is a
   work queue with the discard-new policy. See the
-  [JetStream profile runbook](../../../docs/nats-jetstream-profile-runbook.md#what-the-chart-enforces)
+  [JetStream profile runbook](../../../../docs/nats-jetstream-profile-runbook.md#what-the-chart-enforces)
   for capacity and upgrade guidance.
   `Nats-Msg-Id` set by the publisher deduplicates within the stream window.
 - **Core to agent.** Core consumes `ADDON_RETURNS` and sends each return to the addressed agent
@@ -29,7 +29,7 @@ so the pair of agent ID and instance names exactly one running add-on.
   agent reconnects or `max_age` expires.
 - **Agent to add-on.** The agent is the client and the producer, as with `StreamMetricFeed`, so
   frames travel on the request stream. The
-  [add-on protobuf contract](../../../proto/agent/addon/v1/addon.proto) defines the
+  [add-on protobuf contract](../../../../proto/agent/addon/v1/addon.proto) defines the
   `StreamRecordReturns` frames and acknowledgements.
 - **Bounds.** A return payload is at most 64 KiB. The agent keeps at most a fixed number of
   unacked returns per add-on instance; past that it stops pulling from core, which leaves the
@@ -84,7 +84,7 @@ previous owner left unconfirmed, which breaks the order D3 promises.
 
 Core pulls into `_INBOX.addon_returns.<uuid>`. JetStream can carry the stored
 return subject on the wire, so the chart's subscription guard covers both
-subject spaces. See the [data pipeline guide](../../../docs/docs/data-pipeline.md#native-add-on-record-relay)
+subject spaces. See the [data pipeline guide](../../../../docs/docs/data-pipeline.md#native-add-on-record-relay)
 for the static-user grants.
 
 The publisher supplies a stable `Nats-Msg-Id` as the return ID. Core sends

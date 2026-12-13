@@ -211,6 +211,23 @@ Operational guidance:
 - Treat digest mismatch or signature verification failures as release-pipeline problems, not agent-host problems, until proven otherwise.
 - Use cancel only to stop undispatched targets; already running targets will continue until they reach a terminal state.
 
+### One-time systemd add-on reinstall after v1.9.1
+
+The first upgrade from v1.9.1 or earlier to a later agent reinstalls and restarts
+every assigned systemd add-on on the host once, including netprobe and workload
+identity. Earlier agents could leave files from a previous bundle in an add-on's
+version directory, so the new agent replaces each one with a verified copy before
+it trusts the directory's units. Add-ons that declare no devices are included.
+
+- Expect a short gap in each add-on's data while its service restarts.
+- A failed download leaves the running add-on untouched, and the agent retries it.
+- A host where installs were already failing can report an add-on error that the
+  older agent did not retry.
+
+Upgrade one or two hosts that run systemd add-ons first and confirm their add-ons
+are healthy. Then roll out the rest in small batches with a non-zero
+`batch_delay_seconds`, which also spreads the artifact downloads.
+
 ## Rollback Behavior
 
 Agent activation uses a separate updater and a stable package-managed launcher.
