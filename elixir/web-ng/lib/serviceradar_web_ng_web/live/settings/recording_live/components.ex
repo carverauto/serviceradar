@@ -2484,6 +2484,14 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
         assigns.settings_record && Map.get(assigns.settings_record, :object_capacity_policy)
       end
 
+    space_limited? =
+      if entitlement_applied? do
+        is_integer(Map.get(assigns.entitlement, :hard_limit_bytes))
+      else
+        Map.get(assigns.entitlement, :hosted?) != true and
+          match?(%{object_budget_mode: :limited}, assigns.settings_record)
+      end
+
     confirmed_by =
       assigns.settings_record &&
         Map.get(assigns.settings_record, :object_capacity_policy_confirmed_by_id)
@@ -2514,6 +2522,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
       |> assign(:plan_default_days, plan_default_days)
       |> assign(:stored_cap_label, stored_cap_label)
       |> assign(:persisted_cap, persisted_cap)
+      |> assign(:space_limited?, space_limited?)
       |> assign(:confirmed_by, confirmed_by)
       |> assign(:confirmed_at, confirmed_at)
       |> assign(:effective_budget_mode, effective_budget_mode)
@@ -2566,17 +2575,17 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
           <.ui_badge
             id="retention-object-capacity-effective-state"
             size="xs"
-            variant={if(@persisted_cap, do: "success", else: "ghost")}
+            variant={if(@space_limited? && @persisted_cap, do: "success", else: "ghost")}
           >
             {cond do
-              @entitlement_applied? and @persisted_cap != nil ->
+              not @space_limited? ->
+                "No space limit"
+
+              @entitlement_applied? ->
                 "In effect #{when_full(@persisted_cap, @object_retention_enforced?)} (set by plan)"
 
-              @persisted_cap != nil ->
-                "In effect #{when_full(@persisted_cap, @object_retention_enforced?)}"
-
               true ->
-                "In effect when full: uploads pause"
+                "In effect #{when_full(@persisted_cap, @object_retention_enforced?)}"
             end}
           </.ui_badge>
         </div>
@@ -2610,14 +2619,14 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
               {format_bytes(Map.get(@entitlement, :hard_limit_bytes))}
             </span>
           </span>
-          <span>
+          <span :if={@space_limited?}>
             · {String.capitalize(when_full(@persisted_cap, @object_retention_enforced?))}
           </span>
           <.ui_badge size="xs" variant="info">Set by plan</.ui_badge>
         </div>
         <p class="text-sr-muted">
-          Your plan sets the space and what happens when it is full. The high-water and low-water
-          marks can still be changed below.
+          Your plan sets the space{if @space_limited?, do: " and what happens when it is full"}. The
+          high-water and low-water marks can still be changed below.
         </p>
       </div>
 
@@ -2852,7 +2861,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
               value=""
               selected={@effective_cap_policy in [nil, ""]}
             >
-              Not chosen (uploads pause)
+              Choose what happens
             </option>
             <option
               value="reap_oldest"

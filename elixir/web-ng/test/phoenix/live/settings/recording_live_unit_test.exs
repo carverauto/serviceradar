@@ -489,13 +489,14 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
         refute text(doc, selector) =~ "kept forever"
       end
 
-      for {enforced?, effect} <- [
-            {true, "near the limit: oldest footage is overwritten"},
-            {false, "when full: uploads pause (no working delete credential)"}
+      for {mode, enforced?, effect} <- [
+            {:limited, true, "In effect near the limit: oldest footage is overwritten"},
+            {:limited, false, "In effect when full: uploads pause (no working delete credential)"},
+            {:unlimited, true, "No space limit"}
           ] do
         record = %RecordingArchiveSettings{
           id: "deployment",
-          object_budget_mode: :limited,
+          object_budget_mode: mode,
           object_capacity_policy: :reap_oldest
         }
 
@@ -510,7 +511,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
           |> LazyHTML.from_fragment()
           |> text("#retention-object-capacity-effective-state")
 
-        assert badge =~ "In effect " <> effect
+        assert String.trim(badge) == effect
       end
     end
 
