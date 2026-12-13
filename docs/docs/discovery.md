@@ -14,8 +14,8 @@ Discovery keeps the registry aligned with real-world infrastructure. Use Mapper 
 - Supports provider API discovery alongside SNMP for selected platforms, including UniFi and MikroTik RouterOS.
 
 Each job's discovery mode is delivered to the agent: SNMP (`snmp`), API (`api`),
-or both (`snmp_api`). For target selection, scoped SNMP credentials, and handling
-credential failures, see [Mapper target credentials](./credentials.md#mapper-target-credentials).
+or both (`snmp_api`). For scoped SNMP credentials and credential failures, see
+[Mapper target credentials](./credentials.md#mapper-target-credentials).
 
 ### Polling a Mapper job
 
@@ -52,32 +52,38 @@ targets**, use either input or combine them.
   does not resolve hostnames. It skips them and runs the remaining seeds.
 - **SRQL query** selects inventory records. Use `in:devices` to select devices
   or `in:agents status:connected` to select the hosts of connected agents.
-  Add filters to narrow the selection. Result limits and aggregations are
-  unsupported because discovery evaluates every matching page.
+  Filters without an entity select devices. Result limits and aggregations
+  are unsupported because discovery evaluates every matching page.
 
 An agent match contributes the primary IP of its linked device. The selected
 agent does not become the collector. The job still uses its configured
 collector or an eligible collector in the partition.
 
-Choose **Preview targets** to check the combined count, a sample of seeds,
-duplicates and skipped matches before saving. Preview reads inventory without
-starting a scan. A missing host link, a superseded agent, an inactive device, a
-device in another partition or an unusable or ambiguous IP can exclude a match.
+Choose **Preview targets** to see the combined seed count, a sample of seeds,
+and counts for SRQL matches, duplicates, and skipped matches. Preview uses the
+unsaved inputs and lists reasons for exclusions without saving or starting a
+scan. For example, it can exclude a device whose primary IP is a broadcast
+address for a subnet recorded on that device.
 
-Core evaluates the query again at each scheduled run and when you choose
-**Run now**. A successful query with no eligible matches runs only the
-manual seeds. With no seeds, the run is skipped. If a page fails or the
-combined seed list exceeds the command size limit, the whole run stops.
-The encoded list of a query job, including its name, must fit in 64 KiB.
-Check the job error, narrow the query or split the job. The next scheduled
-run tries again.
+Core schedules query-driven jobs and evaluates the selector again at each
+scheduled run and when you choose **Run now**. The collector needs an active
+connection to receive the run. A successful query with no eligible matches
+uses the manual seeds alone. If the combined list is empty, core skips the
+run. If any page fails or the combined list is too large, core sends no run
+command. The encoded JSON result, including the seeds, job name, and
+identifiers, must fit in 64 KiB. Check the job error in the Discovery list.
+For a size error, narrow the query or split the job. The next scheduled run
+tries again.
 
 The selection determines where discovery starts. The existing recursion
-settings determine how far it continues. Credential rules still apply per
-target. Sweep promotions continue to use only the addresses they promote.
-Clearing the query returns the job to its normal collector schedule. An enabled
-job needs at least one manual IP address or network before you can clear its
-query, and so does a paused job without a query before you enable it. Intervals use hours, minutes and seconds, such as `24h` or `15m`.
+settings determine how far it continues. Sweep promotions continue to use
+only the addresses they promote.
+
+Clearing the query returns the job to its collector schedule. An enabled job
+needs at least one manual IP address or network before you can clear its query.
+The same requirement applies when enabling a paused job without a query.
+Use positive durations such as `24h` or `15m`. Query-driven jobs require an
+interval equal to a whole number of seconds.
 
 ## Supported Devices for Enriched Discovery
 

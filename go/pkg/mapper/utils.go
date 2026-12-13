@@ -157,7 +157,8 @@ const (
 	defaultHostBitsCheckMin = 8
 )
 
-// collectIPsFromRange collects IPs from a CIDR range, limiting if necessary
+// collectIPsFromRange leaves seen unchanged so a filtered address remains
+// available to a later seed that explicitly includes it.
 func (e *DiscoveryEngine) collectIPsFromRange(ip net.IP, ipNet *net.IPNet, hostBits int, seen map[string]bool) []string {
 	var targets []string
 
