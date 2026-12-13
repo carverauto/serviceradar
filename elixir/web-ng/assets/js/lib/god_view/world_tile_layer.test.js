@@ -648,6 +648,7 @@ describe("world tile rendering contract", () => {
     expect(nodeLayer(next).props.getFillColor(null, {index: 0})).toEqual([245, 117, 88, 240])
     expect(nodeLayer(next).props.data.length).toBe(1) // The boundary endpoint is not a pickable device.
     const packets = first.find(layer => layer.id.endsWith("-packets"))
+    expect(packets.props.periodsPerUnit).toBe(2 ** geometry.key.z / 1024)
     expect(packets.props.data.length).toBe(1)
     expect(Array.from(packets.props.data.attributes.instancePhase)).toEqual([0.25, 0.75])
     expect(Array.from(packets.props.data.attributes.instanceEndpoints)).toEqual([256, 0, 512, 256])
@@ -850,6 +851,16 @@ describe("world tile rendering contract", () => {
     expect(weights({...packets, observed_octets_per_second: 480}, octets))
       .toEqual(side === "forward" ? [0.75, 0.25] : [0.25, 0.75])
     expect(weights(packets, {...octets, animate: false})).toEqual(side === "forward" ? [1, 0] : [0, 1])
+  })
+
+  it("retains lane shares when a tile reports less than one packet per second", () => {
+    const geometry = tile()
+    const forward = {...measuredForward, packets_per_second: 0.125}
+    const reverse = {...measuredForward, packets_per_second: 0.375}
+    for (const [flow, expected] of [[{forward}, [1, 0]], [{reverse}, [0, 1]], [{forward, reverse}, [0.25, 0.75]]]) {
+      const packets = layers(geometry, overlay(geometry, {flows: [flow]})).find(layer => layer.id.endsWith("-packets"))
+      expect(Array.from(packets.props.data.attributes.instanceFlow.slice(1, 3))).toEqual(expected)
+    }
   })
 
   it("keeps canonical packet seeds across tile segments despite local row reordering", () => {

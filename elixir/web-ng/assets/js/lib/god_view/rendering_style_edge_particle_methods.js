@@ -54,16 +54,18 @@ export const godViewRenderingStyleEdgeParticleMethods = {
       const mixedUnits = (ppsAb > 0 && ppsBa === 0 && bpsBa > 0) || (ppsBa > 0 && ppsAb === 0 && bpsAb > 0)
       let abWeight = 1
       let baWeight = 0
+      // These are shares of a positive rate. Rounding the denominator up
+      // to one starves both lanes when polling reports fractional rates.
       if (totalDirectionalPps > 0 && !mixedUnits) {
-        abWeight = ppsAb / Math.max(1, totalDirectionalPps)
-        baWeight = ppsBa / Math.max(1, totalDirectionalPps)
+        abWeight = ppsAb / totalDirectionalPps
+        baWeight = ppsBa / totalDirectionalPps
       } else if (mixedUnits && (bpsAb === 0 || bpsBa === 0)) {
         // Both directions have traffic, but packets and bits cannot define a ratio.
         abWeight = 0.5
         baWeight = 0.5
       } else if (totalDirectionalBps > 0) {
-        abWeight = bpsAb / Math.max(1, totalDirectionalBps)
-        baWeight = bpsBa / Math.max(1, totalDirectionalBps)
+        abWeight = bpsAb / totalDirectionalBps
+        baWeight = bpsBa / totalDirectionalBps
       }
       const baseSpeed = Math.min(0.11, 0.045 + (intensity * 0.014))
       const tubeWidth = typeof this.edgeWidthPixels === "function" ? this.edgeWidthPixels(cap, pps, bps) : 3.2

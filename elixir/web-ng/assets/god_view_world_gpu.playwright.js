@@ -1018,6 +1018,37 @@ for (const deviceScaleFactor of [1, 2]) {
   test.describe(`world tiles at DPR ${deviceScaleFactor}`, () => {
     test.use({viewport: {width: 1280, height: 720}, deviceScaleFactor})
 
+    test("measured packets keep moving across tile boundaries at deep zoom", async ({page}) => {
+      await page.route("http://localhost:4774/**", route => route.fulfill({path: html, contentType: "text/html"}))
+      await page.goto("http://localhost:4774/?flow-route=1")
+      await expect(page.locator("#status")).toContainText("GPU smoke: webgpu")
+
+      // Only the line and its particles are in this strip. A running render
+      // loop or the presence of a packet layer alone does not prove motion.
+      const strip = () => page.screenshot({clip: {x: 168, y: 400, width: 944, height: 20}})
+      for (const [zoom, center] of [[2, 0.5], [10, 0.5], [13, 0.5], [12, 2 ** -12]]) {
+        await page.evaluate(({zoom, center}) => {
+          const target = [512 * center, 256 + 128 / 2 ** zoom, 0]
+          window.__SR_WORLD_GPU_SMOKE__.deck.setProps({initialViewState: {target, zoom}})
+        }, {zoom, center})
+        await page.waitForFunction(zoom => {
+          const {deck} = window.__SR_WORLD_GPU_SMOKE__
+          return deck.getViewports()[0].zoom === zoom && deck.props.layers[0].isLoaded &&
+            deck.layerManager.getLayers().filter(layer => layer.id.endsWith("-packets") &&
+              layer.props.tile.isVisible && layer.props.tile.index.z === zoom).length >= 2
+        }, zoom)
+        const before = await strip()
+        await expect.poll(async () => (await strip()).equals(before), {timeout: 3000}).toBe(false)
+      }
+      await page.locator("#telemetry").click()
+      await page.waitForFunction(() => !window.__SR_WORLD_GPU_SMOKE__.deck.layerManager.getLayers()
+        .some(layer => layer.props.tile?.isVisible && layer.id.endsWith("-packets")))
+      const quiet = await strip()
+      await page.waitForTimeout(150)
+      expect((await strip()).equals(quiet)).toBe(true)
+      await expect(page.locator("#status")).not.toContainText("FAIL")
+    })
+
     test("retains label buffers until queued GPU work is submitted", async ({page}) => {
       const errors = []
       page.on("pageerror", error => errors.push(error.message))

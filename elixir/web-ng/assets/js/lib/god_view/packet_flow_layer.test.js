@@ -118,6 +118,7 @@ describe("PacketFlowLayer on WebGPU", () => {
     layer.props = {
       ...layer.props,
       time: 4.5,
+      periodsPerUnit: 16,
       zoomDensity: 0.8,
       spreadScale: 1.2,
       alphaScale: 0.5,
@@ -134,6 +135,7 @@ describe("PacketFlowLayer on WebGPU", () => {
         cyan: [1, 0, 0, 1],
         magenta: [0, 0, 1, 1],
         time: 4.5,
+        periodsPerUnit: 16,
         zoomDensity: 0.8,
         spreadScale: 1.2,
         alphaScale: 0.5,

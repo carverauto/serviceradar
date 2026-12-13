@@ -19,6 +19,7 @@ if (new URLSearchParams(window.location.search).has("bitmap")) {
 // GPU smoke only: invented bounded Arrow tiles. This does not stand in for the
 // million-device server/HTTP/browser acceptance workload.
 const status = document.querySelector("#status")
+const flowRoute = new URLSearchParams(window.location.search).has("flow-route")
 const samples = new Map()
 const overlays = new Map()
 let overlayRevision = 0
@@ -40,10 +41,31 @@ window.addEventListener("error", event => fail(event.error || event.message))
 window.addEventListener("unhandledrejection", event => fail(event.reason))
 
 function telemetry(tile) {
+  if (flowRoute) {
+    const lane = {status: "measured", animate: true, packets_per_second: 40, octets_per_second: 4000}
+    const flows = [unhealthy ? {} : tile.key.z === 13 ? {reverse: lane} : {forward: lane}]
+    return decodeWorldOverlay(telemetryFrame(tile, {complete: true, flows}), tile)
+  }
   const health = [unhealthy ? [0, 1, 0, 1, 1] : [1, 0, 0, 1, 1]]
   const flows = [{forward: {status: "measured", animate: true, packets_per_second: 200, octets_per_second: 30000},
     reverse: {status: "measured", animate: true, packets_per_second: 75, octets_per_second: 10000}}]
   return decodeWorldOverlay(telemetryFrame(tile, {complete: true, health, flows}), tile)
+}
+
+// A single horizontal relation across the world. At high zoom each tile
+// represents only a small fraction of its canonical length.
+function routeTile(index, width) {
+  const side = 2 ** index.z
+  const visible = index.y === side / 2
+  return worldTileIpc({
+    metadata: {...index, origin_x: index.x * width, origin_y: index.y * width, coordinate_scale: width / 65535, device_count: 0},
+    nodes: visible ? [0, 65535].map(x => ({
+      x, y: 16384, label: "", details: {id: `portal-${x}`, type: "boundary", cluster_member_count: 0},
+    })) : [],
+    edges: visible ? [{source: 0, target: 1, topologyClass: "backbone", details: {
+      id: "synthetic-span", represented_count: 1, phase_start: index.x / side, phase_end: (index.x + 1) / side,
+    }}] : [],
+  })
 }
 
 function getTileData({index}) {
@@ -51,7 +73,7 @@ function getTileData({index}) {
   if (samples.has(id)) return samples.get(id)
   const width = 2 ** (24 - index.z)
   const key = {...worldTileKey, ...index}
-  const bytes = worldTileIpc({
+  const bytes = flowRoute ? routeTile(index, width) : worldTileIpc({
     metadata: {...index, origin_x: index.x * width, origin_y: index.y * width, coordinate_scale: width / 65535, device_count: 1},
     nodes: [
       {x: 16384, y: 32768, label: "Synthetic router", details: {id: "invented-router", type: "device", cluster_member_count: 1}},

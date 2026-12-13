@@ -403,6 +403,8 @@ export default class WorldTileLayer extends TileLayer {
       }),
       flow && flow.length > 0 && new PacketFlowLayer(props, common, {
         id: `${props.id}-packets`, data: flow, animate: true, pickable: false,
+        // World units to periods of two tile widths, shared across this level.
+        periodsPerUnit: 2 ** geometry.key.z / (2 * WORLD_TILE_SIZE),
         parameters: GOD_VIEW_ADDITIVE_BLEND,
         // Across at most 64 tiles, bound particles globally as well as per edge.
         zoomDensity: 1 / Math.max(1, Math.min(64, this.props.visibleTileCount)),
