@@ -2185,8 +2185,8 @@ defmodule ServiceRadarWebNG.CameraRecordingSettings do
 
   defp parse_space_limit(_form, :unlimited, _existing, errors), do: {nil, errors}
 
-  # The form shows two decimals. A limit the operator did not touch keeps its
-  # exact bytes instead of being saved as the rounded figure.
+  # Reuse the saved bytes when the displayed GiB value is unchanged.
+  # Converting the rounded value back to bytes can shift the limit.
   defp limit_bytes(text, existing) do
     saved = existing && Map.get(existing, :object_budget_bytes)
 
