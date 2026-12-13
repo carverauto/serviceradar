@@ -1329,8 +1329,10 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestorTest do
 
         [still_unknown] = MapperResultsIngestor.resolve_topology_records([client], index)
         assert is_nil(still_unknown.neighbor_device_id)
+        assert still_unknown.metadata["ambiguous_client_mac"]
         [resolved] = MapperResultsIngestor.resolve_topology_records([client], known)
         assert resolved.neighbor_device_id == current.uid
+        refute Map.has_key?(resolved.metadata, "ambiguous_client_mac")
       end
 
       [client, supplied, _learned] =

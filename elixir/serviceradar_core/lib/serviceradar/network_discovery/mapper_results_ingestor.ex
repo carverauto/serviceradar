@@ -3810,8 +3810,11 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     |> put_in([:metadata, "ambiguous_client_mac"], true)
   end
 
-  defp maybe_put_neighbor_id(record, uid) when is_binary(uid),
-    do: Map.put(record, :neighbor_device_id, uid)
+  defp maybe_put_neighbor_id(record, uid) when is_binary(uid) do
+    record
+    |> Map.put(:neighbor_device_id, uid)
+    |> Map.update!(:metadata, &Map.delete(&1, "ambiguous_client_mac"))
+  end
 
   defp maybe_put_neighbor_id(record, nil) do
     current = normalize_string(record.neighbor_device_id)
