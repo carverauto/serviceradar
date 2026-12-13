@@ -61,10 +61,14 @@ Mapper interprets each LLDP chassis and port identifier using its own subtype.
 It preserves identifiers with an explicit non-MAC subtype, including whitespace,
 even when they are six bytes long or look like a MAC address. An identifier that
 is not valid text (invalid UTF-8 or containing a NUL byte) is published as
-`base64:` followed by its standard Base64 encoding. Text that already starts
-with `base64:` is encoded the same way, so the two cannot be confused. When a subtype is missing, it still treats a six-byte identifier
-as a MAC address. Mapper keeps the first usable management IPv4 address for
-each exact LLDP neighbor row and ignores addresses with no matching row.
+`base64:` followed by the standard Base64 encoding of its original bytes. When a
+subtype is missing or declares a MAC address, Mapper trims surrounding
+whitespace from text identifiers. Text that would be published starting with
+`base64:` is encoded from its original bytes in the same way, so it cannot be
+confused with an encoded binary identifier. When a subtype is missing, Mapper
+still treats a six-byte identifier as a MAC address. Mapper keeps the first
+usable management IPv4 address for each exact LLDP neighbor row and ignores
+addresses with no matching row.
 
 When a topology link reports a local interface index without a name, Mapper
 uses interface observations from that device in the same discovery job. It

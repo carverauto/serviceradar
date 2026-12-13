@@ -58,7 +58,11 @@ func formatLLDPID(raw string, subtype, macSubtype int32) (id string, literal boo
 	if len(raw) == defaultByteLength && mayBeMAC {
 		return formatMACAddress([]byte(raw)), false
 	}
-	if !utf8.ValidString(raw) || strings.ContainsRune(raw, 0) || strings.HasPrefix(raw, lldpBinaryIDTag) {
+	published := raw
+	if mayBeMAC {
+		published = strings.TrimSpace(raw)
+	}
+	if !utf8.ValidString(raw) || strings.ContainsRune(raw, 0) || strings.HasPrefix(published, lldpBinaryIDTag) {
 		return lldpBinaryIDTag + base64.StdEncoding.EncodeToString([]byte(raw)), true
 	}
 	return raw, !mayBeMAC

@@ -131,6 +131,33 @@ func TestLLDPIdentifiersSurvivePublicationAndSerialization(t *testing.T) {
 			portSubtype: 0, port: []byte{2, 0, 0, 0, 0x50, 0x6d},
 			wantChassis: "base64:/wEC", wantPort: "02:00:00:00:50:6d",
 		},
+		{
+			name:    "padded tag text chassis beside binary port without subtypes",
+			chassis: []byte(" base64:/wEC"), port: []byte{0xff, 1, 2},
+			wantChassis: "base64:IGJhc2U2NDovd0VD", wantPort: "base64:/wEC",
+		},
+		{
+			name:    "binary chassis beside padded tag text port without subtypes",
+			chassis: []byte{0xff, 1, 2}, port: []byte(" base64:/wEC"),
+			wantChassis: "base64:/wEC", wantPort: "base64:IGJhc2U2NDovd0VD",
+		},
+		{
+			name:           "padded tag text with MAC subtypes",
+			chassisSubtype: lldpChassisMAC, chassis: []byte(" base64:/wEC"),
+			portSubtype: lldpPortMAC, port: []byte(" base64:/wEC"),
+			wantChassis: "base64:IGJhc2U2NDovd0VD", wantPort: "base64:IGJhc2U2NDovd0VD",
+		},
+		{
+			name:           "padded tag text with explicit non-MAC subtypes",
+			chassisSubtype: chassisLocal, chassis: []byte(" base64:/wEC"),
+			portSubtype: portLocal, port: []byte(" base64:/wEC"),
+			wantChassis: " base64:/wEC", wantPort: " base64:/wEC",
+		},
+		{
+			name:    "ordinary padded text without subtypes",
+			chassis: []byte(" switch01 "), port: []byte(" Gi1/0/24 "),
+			wantChassis: "switch01", wantMAC: "switch01", wantPort: "Gi1/0/24",
+		},
 	}
 
 	for _, tt := range tests {
