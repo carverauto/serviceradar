@@ -55,23 +55,26 @@ targets**, use either input or combine them.
   Filters without an entity select devices. Result limits and aggregations
   are unsupported because discovery evaluates every matching page.
 
-An agent match contributes the primary IP of its linked device. The selected
-agent does not become the collector. The job still uses its configured
-collector or an eligible collector in the partition.
+The query adds only usable, unambiguous primary IP addresses of active devices
+in the job's partition. Agent matches use their linked devices and exclude
+superseded agents. The job runs on its configured collector or an eligible
+collector in the partition.
 
 Choose **Preview targets** to see the combined seed count, a sample of seeds,
 and counts for SRQL matches, duplicates, and skipped matches. Preview uses the
 unsaved inputs and lists reasons for exclusions without saving or starting a
-scan. For example, it can exclude a device whose primary IP is a broadcast
-address for a subnet recorded on that device.
+scan. Counts are before network expansion and recursive discovery. For
+example, preview can exclude a device whose primary IP is a broadcast address
+for a subnet recorded on that device.
 
 Core schedules query-driven jobs and evaluates the selector again at each
 scheduled run and when you choose **Run now**. The collector needs an active
 connection to receive the run. A successful query with no eligible matches
 uses the manual seeds alone. If the combined list is empty, core skips the
 run. If any page fails or the combined list is too large, core sends no run
-command. The encoded JSON result, including the seeds, job name, and
-identifiers, must fit in 64 KiB. Check the job error in the Discovery list.
+command. Preview, save, and dispatch check that the encoded JSON result,
+including the seeds, job name, and identifiers, fits in 64 KiB. Check the job
+error in the Discovery list.
 For a size error, narrow the query or split the job. The next scheduled run
 tries again.
 
@@ -84,6 +87,9 @@ needs at least one manual IP address or network before you can clear its query.
 The same requirement applies when enabling a paused job without a query.
 Use positive durations such as `24h` or `15m`. Query-driven jobs require an
 interval equal to a whole number of seconds.
+
+If the editor reports that the job changed after you opened it, reload it and
+reapply your edits to the current settings, seeds, and controller bindings.
 
 ## Supported Devices for Enriched Discovery
 

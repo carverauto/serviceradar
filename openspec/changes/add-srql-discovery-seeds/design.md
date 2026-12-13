@@ -46,9 +46,9 @@ encoded limit to the distinct union of manual and matched seeds in preview, on
 save and before each dispatch. Apply it only after ownership checks and
 deduplication, so that excluded addresses never count. Compiling credentials reads
 a shared query once and applies the same limit to each job's own union. A save is rejected when its query cannot be read.
-The job resource applies this check when a query or its partition is saved and
-when a query job is enabled, so a direct write and the list toggle cannot skip
-it. The editor passes its submitted list, and the query is read once. An update
+The job resource applies this check when a query changes, when a query job is
+renamed or moved to another partition, and when a query job is enabled. The
+editor passes its submitted list, and the query is read once. An update
 locks the stored job and is refused when an execution setting differs from the
 record it was built from. An update that checked a selection is also refused
 when the manual list it read has changed. An editor save compares the manual
