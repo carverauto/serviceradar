@@ -103,9 +103,16 @@ func (p *PushLoop) fetchAndApplyConfig(ctx context.Context) {
 	p.server.mu.RLock()
 	agentID := p.server.config.AgentID
 	p.server.mu.RUnlock()
+	version := p.getConfigVersion()
+	if attempted := p.getLastAttemptedConfigVersion(); attempted != "" && attempted != version {
+		// A deferred apply left its own sections active. Only a full configuration
+		// shows which version is current: the gateway also answers NotModified when
+		// core is unavailable.
+		version = ""
+	}
 	configReq := &proto.AgentConfigRequest{
 		AgentId:       agentID,
-		ConfigVersion: p.getConfigVersion(),
+		ConfigVersion: version,
 	}
 
 	configResp, err := p.gateway.GetConfig(ctx, configReq)
@@ -208,9 +215,6 @@ func (p *PushLoop) applyConfigResponseWithSequence(
 	sameVersion := v != "" && v == p.getConfigVersion() &&
 		(lastAttempted == "" || lastAttempted == v)
 	if configResp.NotModified || sameVersion {
-		if lastAttempted != p.getConfigVersion() && p.lastFullConfig != nil {
-			p.applyMapperConfig(p.lastFullConfig.GetConfigJson())
-		}
 		p.reconcileNetperfResponder(ctx)
 		if p.hasRetryableConfigSectionFailure() {
 			if p.retryFailedFromRetained(ctx) {

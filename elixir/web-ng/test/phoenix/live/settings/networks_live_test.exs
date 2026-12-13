@@ -1324,6 +1324,45 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLiveTest do
   end
 
   @tag :mapper_seeds
+  test "an editor opened before another change cannot overwrite it", %{conn: conn, scope: scope} do
+    name = "Example tabs #{Ash.UUID.generate()}"
+    query = ~s(in:devices hostname:"unused-#{Ash.UUID.generate()}.example.org")
+    attrs = %{name: name, enabled: false, options: %{"seed_query" => query}}
+    {:ok, job} = Ash.create(MapperJob, attrs, action: :create, scope: scope)
+
+    open = fn ->
+      {:ok, edit, _} = live(conn, ~p"/settings/networks/discovery/#{job.id}/edit")
+      edit
+    end
+
+    stored = fn ->
+      job = Ash.get!(MapperJob, job.id, scope: scope, load: [:seeds])
+      {job.enabled, job.options["seed_query"], Enum.map(job.seeds, & &1.seed)}
+    end
+
+    submit = fn edit, input -> edit |> form("#mapper-job-form", input) |> render_submit() end
+    clear = %{"mapper_job" => %{"seed_query" => ""}}
+
+    before_seed = open.()
+    submit.(open.(), %{"seeds" => "192.0.2.56"})
+    assert stored.() == {false, query, ["192.0.2.56"]}
+    submit.(before_seed, %{"seeds" => "192.0.2.57"})
+    assert has_element?(before_seed, "#flash-error", "Reload it")
+    assert stored.() == {false, query, ["192.0.2.56"]}
+
+    before_enable = open.()
+    {:ok, list, _} = live(conn, ~p"/settings/networks/discovery")
+    render_click(list, "toggle_mapper_job", %{"id" => job.id})
+    assert stored.() == {true, query, ["192.0.2.56"]}
+    submit.(before_enable, clear)
+    assert has_element?(before_enable, "#flash-error", "Reload it")
+    assert stored.() == {true, query, ["192.0.2.56"]}
+
+    submit.(open.(), clear)
+    assert stored.() == {true, nil, ["192.0.2.56"]}
+  end
+
+  @tag :mapper_seeds
   test "preview and save accept 64 KiB of encoded seeds and refuse one more byte", %{conn: conn, scope: scope} do
     {:ok, job} = Ash.create(MapperJob, %{name: "Example size #{Ash.UUID.generate()}"}, action: :create, scope: scope)
     {:ok, edit, _} = live(conn, ~p"/settings/networks/discovery/#{job.id}/edit")

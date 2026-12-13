@@ -61,6 +61,12 @@ Core SHALL schedule query-driven mapper jobs once per interval and deliver the r
 - **WHEN** a run needs the first configuration again
 - **THEN** the session sends it again and the delivery is recorded
 
+#### Scenario: Configuration fetch fails after a deferred apply
+- **GIVEN** a collector that runs the mapper section of a configuration whose commit is deferred
+- **WHEN** its poll fails or reports no change
+- **THEN** it keeps that section and does not restart the earlier schedule
+- **AND** a full answer with the committed configuration restores it
+
 #### Scenario: Configuration changes during dispatch
 - **WHEN** another mapper configuration becomes active on the collector before the run command is handled
 - **THEN** the collector refuses the run and reports that the configuration changed

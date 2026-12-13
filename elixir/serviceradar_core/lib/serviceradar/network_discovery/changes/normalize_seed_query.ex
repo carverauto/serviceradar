@@ -5,16 +5,31 @@ defmodule ServiceRadar.NetworkDiscovery.Changes.NormalizeSeedQuery do
   The editor stores manual seeds in the same transaction as the job. It passes
   the submitted list as `mapper_seeds` in the changeset context, so that the
   query is read once with the list that will be saved.
+
+  These checks compare an update with the record it was built from. An update is
+  refused when the stored settings or manual seeds have changed since then.
   """
   use Ash.Resource.Change
 
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.NetworkDiscovery.MapperJob
   alias ServiceRadar.NetworkDiscovery.MapperTargets
 
+  require Ash.Query
+
+  @changed "This job changed after it was opened. Reload it and make your changes again."
   @missing_seeds "Add a manual IP address or network, or keep the job disabled, before using it without an SRQL query."
 
   @impl true
-  def change(changeset, _opts, context) do
+  def change(%{action_type: :update} = changeset, _opts, context) do
+    changeset
+    |> normalize(context)
+    |> Ash.Changeset.before_action(&check_stored_job/1)
+  end
+
+  def change(changeset, _opts, context), do: normalize(changeset, context)
+
+  defp normalize(changeset, context) do
     options = Ash.Changeset.get_attribute(changeset, :options) || %{}
     interval = Ash.Changeset.get_attribute(changeset, :interval)
 
@@ -91,26 +106,71 @@ defmodule ServiceRadar.NetworkDiscovery.Changes.NormalizeSeedQuery do
       changeset
       |> check_local_interval(interval)
       |> check_execution()
-      |> Ash.Changeset.before_action(&require_manual_seed/1)
     else
       changeset
     end
   end
 
   defp starts_local_schedule?(%{action_type: :update, data: job} = changeset) do
+    options = Ash.Changeset.get_attribute(changeset, :options)
+
     Ash.Changeset.get_attribute(changeset, :enabled) and
+      not MapperTargets.dynamic?(%{options: options}) and
       (not job.enabled or MapperTargets.dynamic?(job))
   end
 
   defp starts_local_schedule?(_changeset), do: false
 
-  defp require_manual_seed(changeset) do
-    with {:ok, seeds} <- stored_seeds(changeset.data),
-         true <- Enum.any?(seeds, &MapperTargets.collector_seed?/1) do
-      changeset
+  # The lock keeps the job unchanged until this update commits.
+  defp check_stored_job(%{data: job} = changeset) do
+    MapperJob
+    |> Ash.Query.filter(id == ^job.id)
+    |> Ash.Query.lock(:for_update)
+    |> Ash.read_one(actor: SystemActor.system(:mapper_seed_validation))
+    |> case do
+      {:ok, nil} ->
+        changeset
+
+      {:ok, stored} ->
+        with :ok <- check_unchanged(changeset, stored),
+             :ok <- check_manual_seed(changeset) do
+          changeset
+        else
+          {:error, message} -> reject(changeset, :options, message)
+        end
+
+      {:error, _} ->
+        reject(changeset, :options, "Could not read this job. Retry the change.")
+    end
+  end
+
+  defp check_unchanged(%{data: job} = changeset, stored) do
+    if MapperTargets.settings(stored) == MapperTargets.settings(job),
+      do: check_seeds_unchanged(changeset),
+      else: {:error, @changed}
+  end
+
+  # Only the editor replaces the whole list, so only it can undo another edit.
+  defp check_seeds_unchanged(%{context: %{mapper_seeds: _}, data: %{seeds: seeds} = job})
+       when is_list(seeds) do
+    with {:ok, stored} <- stored_seeds(job) do
+      if Enum.sort(stored) == Enum.sort(MapperTargets.manual_seeds(job)),
+        do: :ok,
+        else: {:error, @changed}
+    end
+  end
+
+  defp check_seeds_unchanged(_changeset), do: :ok
+
+  defp check_manual_seed(changeset) do
+    if starts_local_schedule?(changeset) do
+      with {:ok, seeds} <- manual_seeds(changeset) do
+        if Enum.any?(seeds, &MapperTargets.collector_seed?/1),
+          do: :ok,
+          else: {:error, @missing_seeds}
+      end
     else
-      false -> reject(changeset, :options, @missing_seeds)
-      {:error, message} -> reject(changeset, :options, message)
+      :ok
     end
   end
 

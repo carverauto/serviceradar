@@ -13,18 +13,18 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.MapperPersistence do
 
   def save_mapper_job(job, job_params, seeds, unifi_params, mikrotik_params, scope) do
     {query, attrs} = Map.pop(job_params, "seed_query", MapperTargets.query(job))
-    options = if job, do: job.options, else: %{}
+    options = if(job, do: job.options) || %{}
+    options = options |> Map.put("seed_query", query) |> MapperTargets.put_seed_order(seeds)
 
-    with {:ok, options} <- MapperTargets.put_query(options, query),
-         :ok <- validate_unifi_credential(job, unifi_params, scope),
-         params = Map.put(attrs, "options", MapperTargets.put_seed_order(options, seeds)),
-         {:ok, changeset} <- job_changeset(job, params, seeds, scope) do
+    with {:ok, changeset} <- job_changeset(job, Map.put(attrs, "options", options), seeds, scope),
+         :ok <- validate_unifi_credential(job, unifi_params, scope) do
       # Publish the config change only when the job, seeds and controller
       # bindings can be read together. A failed edit keeps the prior inputs.
       NotificationQueue.transact(
         [MapperJob, MapperSeed, MapperUnifiController, MapperMikrotikController],
         fn ->
-          with {:ok, saved} <- upsert_job_with_seeds(job, changeset, seeds, scope),
+          with {:ok, saved} <- upsert_job(job, changeset, scope),
+               :ok <- reconcile_mapper_seeds(saved, seeds, scope),
                :ok <- upsert_unifi_controller(saved, unifi_params, scope),
                :ok <- upsert_mikrotik_controller(saved, mikrotik_params, scope) do
             saved
@@ -49,20 +49,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.MapperPersistence do
       else: {:error, Ash.Error.to_error_class(changeset.errors, changeset: changeset)}
   end
 
-  defp upsert_job_with_seeds(nil, changeset, seeds, scope) do
-    with {:ok, saved} <- Ash.create(changeset, scope: scope),
-         :ok <- reconcile_mapper_seeds(saved, seeds, scope) do
-      {:ok, saved}
-    end
-  end
-
-  # The job rejects removing its query without a usable manual seed, so the
-  # submitted list has to be in place before the job is updated.
-  defp upsert_job_with_seeds(job, changeset, seeds, scope) do
-    with :ok <- reconcile_mapper_seeds(job, seeds, scope) do
-      Ash.update(changeset, scope: scope)
-    end
-  end
+  defp upsert_job(nil, changeset, scope), do: Ash.create(changeset, scope: scope)
+  defp upsert_job(_job, changeset, scope), do: Ash.update(changeset, scope: scope)
 
   defp validate_unifi_credential(
          %{unifi_controllers: [%{credential_secret_id: id} | _]},

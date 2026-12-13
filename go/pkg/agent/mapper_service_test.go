@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/carverauto/serviceradar/go/pkg/agentgateway"
 	"github.com/carverauto/serviceradar/go/pkg/logger"
 	"github.com/carverauto/serviceradar/go/pkg/mapper"
 	"github.com/carverauto/serviceradar/proto"
@@ -360,7 +361,10 @@ func TestMapperCommandRunsOnlyWithItsConfiguration(t *testing.T) {
 	}
 }
 
-func TestMapperRunsFollowTheCommittedConfigAfterADeferredApply(t *testing.T) {
+// newDeferredMapperLoop returns a loop, a configuration that it can commit, and one
+// whose mapper section applies while its Bumblebee section defers the commit.
+func newDeferredMapperLoop(t *testing.T) (*PushLoop, *proto.AgentConfigResponse, *proto.AgentConfigResponse) {
+	t.Helper()
 	dir := t.TempDir()
 	loop := newTestPushLoop(t, &Server{config: &ServerConfig{
 		AgentID: "agent-example",
@@ -391,6 +395,57 @@ func TestMapperRunsFollowTheCommittedConfigAfterADeferredApply(t *testing.T) {
 		},
 	}
 
+	return loop, committed, deferred
+}
+
+func TestConfigPollRestoresTheCommittedMapperOnlyFromAFullConfig(t *testing.T) {
+	loop, committed, deferred := newDeferredMapperLoop(t)
+	notModified := &proto.AgentConfigResponse{NotModified: true}
+	requests := make(chan string, 1)
+	responses := make(chan *proto.AgentConfigResponse, 1)
+	attachPollGateway(t, loop, func(req *proto.AgentConfigRequest) *proto.AgentConfigResponse {
+		requests <- req.GetConfigVersion()
+		return cloneConfig(<-responses)
+	})
+	connected := loop.gateway
+
+	// A nil answer is a failed fetch.
+	for i, step := range []struct {
+		answer    *proto.AgentConfigResponse
+		requested string
+		active    string
+	}{
+		{committed, "", "hash-b"},
+		{notModified, "config-b", "hash-b"},
+		{deferred, "config-b", "hash-a"},
+		{notModified, "", "hash-a"},
+		{nil, "", "hash-a"},
+		{deferred, "", "hash-a"},
+		{committed, "", "hash-b"},
+		{notModified, "config-b", "hash-b"},
+	} {
+		if step.answer == nil {
+			loop.gateway = agentgateway.NewGatewayClient("127.0.0.1:0", nil, logger.NewTestLogger())
+			loop.fetchAndApplyConfig(t.Context())
+			loop.gateway = connected
+		} else {
+			responses <- step.answer
+			loop.fetchAndApplyConfig(t.Context())
+			if got := <-requests; got != step.requested {
+				t.Fatalf("step %d requested %q, want %q", i, got, step.requested)
+			}
+		}
+		if got := loop.server.mapperService.GetConfigHash(); got != step.active {
+			t.Fatalf("step %d runs %q, want %q", i, got, step.active)
+		}
+		if got := loop.getConfigVersion(); got != "config-b" {
+			t.Fatalf("step %d committed %q, want config-b", i, got)
+		}
+	}
+}
+
+func TestMapperRunsFollowTheCommittedConfigAfterADeferredApply(t *testing.T) {
+	loop, committed, deferred := newDeferredMapperLoop(t)
 	stream := &fakeControlStreamClient{}
 	sender := newControlStreamSender(stream)
 	commands := 0
@@ -420,7 +475,7 @@ func TestMapperRunsFollowTheCommittedConfigAfterADeferredApply(t *testing.T) {
 		{deferred, "hash-a", "hash-a"},
 		{nil, "hash-a", "hash-b"},
 		{deferred, "hash-a", "hash-a"},
-		{&proto.AgentConfigResponse{NotModified: true}, "hash-b", "hash-b"},
+		{&proto.AgentConfigResponse{NotModified: true}, "hash-a", "hash-b"},
 		{deferred, "hash-a", "hash-a"},
 		{committed, "hash-b", "hash-b"},
 		{committed, "hash-b", "hash-b"},

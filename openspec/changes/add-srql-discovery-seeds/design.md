@@ -48,7 +48,10 @@ deduplication, so that excluded addresses never count. Compiling credentials rea
 a shared query once and applies the same limit to each job's own union. A save is rejected when its query cannot be read.
 The job resource applies this check when a query or its partition is saved and
 when a query job is enabled, so a direct write and the list toggle cannot skip
-it. The editor passes its submitted list, and the query is read once.
+it. The editor passes its submitted list, and the query is read once. An update
+locks the stored job and is refused when an execution setting differs from the
+record it was built from. The editor's manual list is compared as well. Run
+status is not compared, so a background run does not block a save.
 
 ### Give each job one scheduler
 
@@ -102,9 +105,11 @@ sends a run's configuration again while a push is unacknowledged. It reports
 the delivery without waiting for core to record the push. Ordinary
 pushes still do not repeat an unacknowledged version until the agent reports
 another one. An agent can apply the mapper section of a version whose commit is
-deferred. It restores the committed section from its retained configuration when
-a poll reports no change or when a run names that section, because the session
-does not send the reported version again. Look
+deferred. Its polls then request the full configuration, because an unchanged
+answer can also mean that core is unavailable. An unchanged or failed answer
+leaves the mapper section as it is. A run that names the committed section
+restores it from the retained configuration, because the session does not send
+the reported version again. Look
 up an assigned collector by its partition and ID.
 Read the fleet only for an unassigned job, and stop at the first live match.
 Name a missing mapper capability or an unavailable registry instead of calling

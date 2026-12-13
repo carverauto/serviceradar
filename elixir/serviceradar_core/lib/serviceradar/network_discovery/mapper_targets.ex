@@ -84,6 +84,9 @@ defmodule ServiceRadar.NetworkDiscovery.MapperTargets do
     job.enabled and dynamic?(job) and snapshot(job) == selection.job
   end
 
+  @doc "The saved settings that decide when a job runs and what a run uses."
+  def settings(job), do: Map.take(job, [:enabled | @run_fields])
+
   @doc "Read the selected job again and verify that the selection still belongs to it."
   def recheck(%{job: %{id: id}} = selection) do
     actor = SystemActor.system(:mapper_selection_recheck)

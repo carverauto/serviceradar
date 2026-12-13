@@ -302,10 +302,16 @@ defmodule ServiceRadar.NetworkDiscovery.MapperJobValidationTest do
 
     update = fn job, changes -> Ash.update(job, changes, action: :update, actor: actor) end
 
-    for interval <- ["1500ms", ".5s", "1h0.5s", "+90s", "2\u03BCs"] do
-      {:ok, paused} = update.(job, %{enabled: false, interval: interval})
-      assert {:ok, %{enabled: true, interval: ^interval}} = update.(paused, %{enabled: true})
-    end
+    job =
+      for interval <- ["1500ms", ".5s", "1h0.5s", "+90s", "2\u03BCs"], reduce: job do
+        job ->
+          {:ok, paused} = update.(job, %{enabled: false, interval: interval})
+
+          assert {:ok, %{enabled: true, interval: ^interval} = running} =
+                   update.(paused, %{enabled: true})
+
+          running
+      end
 
     {:ok, paused} = update.(job, %{enabled: false})
 
@@ -317,9 +323,39 @@ defmodule ServiceRadar.NetworkDiscovery.MapperJobValidationTest do
     end
 
     query = %{options: unmatched_query()}
-    assert {:error, %Invalid{errors: errors}} = update.(job, query)
+    assert {:error, %Invalid{errors: errors}} = update.(paused, query)
     assert Enum.map(errors, & &1.field) == [:interval]
-    assert {:ok, _} = update.(job, Map.put(query, :interval, "90s"))
+    assert {:ok, _} = update.(paused, Map.put(query, :interval, "90s"))
+  end
+
+  @tag :integration
+  @tag :mapper_seeds
+  test "a stale record cannot overwrite an execution change, but a run status is no conflict" do
+    actor = SystemActor.system(:test)
+    attrs = %{name: "Stale #{Ash.UUID.generate()}", enabled: false, options: unmatched_query()}
+    opened = Ash.create!(MapperJob, attrs, action: :create, actor: actor)
+    update = fn job, changes -> Ash.update(job, changes, action: :update, actor: actor) end
+    stored = fn -> Ash.get!(MapperJob, opened.id, actor: actor) end
+
+    Ash.update!(stored.(), %{last_run_status: :error, last_run_error: "Example"},
+      action: :record_run,
+      actor: actor
+    )
+
+    assert {:ok, _} = update.(opened, %{enabled: true})
+
+    for changes <- [%{options: %{}}, %{interval: "30m"}] do
+      assert {:error, %Invalid{errors: [%{field: :options, message: message}]}} =
+               update.(opened, changes)
+
+      assert message =~ "Reload it"
+    end
+
+    unchanged = stored.()
+    assert unchanged.enabled
+    assert unchanged.options == opened.options
+    assert unchanged.interval == opened.interval
+    assert {:ok, %{interval: "30m"}} = update.(unchanged, %{interval: "30m"})
   end
 
   @tag :integration

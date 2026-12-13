@@ -2166,10 +2166,9 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
 
     targets = fn mode ->
       job =
-        Ash.update!(api, %{discovery_mode: mode, options: options},
-          action: :update,
-          actor: actor
-        )
+        MapperJob
+        |> Ash.get!(api.id, actor: actor)
+        |> Ash.update!(%{discovery_mode: mode, options: options}, action: :update, actor: actor)
 
       assert {:ok, %{seeds: ["192.0.2.61"]} = selection} =
                MapperTargets.for_job(job, actor: actor)

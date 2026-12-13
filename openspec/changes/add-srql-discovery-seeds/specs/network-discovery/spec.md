@@ -46,6 +46,11 @@ The system SHALL let an authorized operator save manual seeds, one SRQL target q
 - **WHEN** a selector fails validation, targets an unsupported entity, names more than one entity or contains a result control forbidden for target queries
 - **THEN** the editor explains the problem and the write is rejected without changing the saved job or seed rows
 
+#### Scenario: Job changed in another tab
+- **WHEN** an operator saves a job after its execution settings or manual entries changed elsewhere
+- **THEN** the save is refused with a request to reload, and the stored job and entries stay unchanged
+- **AND** a run status recorded in the meantime does not refuse the save
+
 ### Requirement: Discovery seed resolution and preview
 The system SHALL use the same scoped resolver for preview, scheduled runs and Run now, taking the union of manual entries and all eligible matches.
 
