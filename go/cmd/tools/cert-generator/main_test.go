@@ -128,10 +128,21 @@ func TestCertGeneratorCreatesValidChainedCertificatesIdempotently(t *testing.T) 
 		serials[want.component] = cert.SerialNumber.String()
 	}
 
+	// entrypoint-certs.sh, which this generator replaces, created every key with mode 0644.
+	if err := os.Chmod(filepath.Join(dir, "root-key.pem"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, identity := range legacyIdentities {
+		if err := os.Chmod(filepath.Join(dir, identity.component+"-key.pem"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	// Second run without FORCE_CERT_REGEN must leave existing certificates untouched.
 	if err := run(opts); err != nil {
 		t.Fatalf("second run failed: %v", err)
 	}
+	requireFileModes(t, dir)
 	for _, want := range legacyIdentities {
 		cert := readCert(t, filepath.Join(dir, want.component+".pem"))
 		if cert.SerialNumber.String() != serials[want.component] {

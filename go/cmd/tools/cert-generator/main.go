@@ -194,6 +194,9 @@ func ensureRootCA(opts generatorOptions) (*x509.Certificate, *rsa.PrivateKey, bo
 		if !canSignCertificates(cert) {
 			return nil, nil, false, errRootNotCA
 		}
+		if err := restrictPrivateKey(keyPath); err != nil {
+			return nil, nil, false, err
+		}
 		return cert, key, false, nil
 	}
 
@@ -325,7 +328,7 @@ func ensureComponentCert(
 
 	if !opts.Force && leafIsValid(certPath, keyPath, caCert, spec) {
 		fmt.Printf("Certificate for %s already exists, skipping\n", spec.Component)
-		return false, nil
+		return false, restrictPrivateKey(keyPath)
 	}
 
 	fmt.Printf("Generating certificate for %s...\n", spec.Component)
@@ -368,6 +371,20 @@ func ensureComponentCert(
 		return false, err
 	}
 	return true, writePEMFile(certPath, "CERTIFICATE", der, 0o644)
+}
+
+func restrictPrivateKey(path string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("stat %s: %w", path, err)
+	}
+	if info.Mode().Perm()&0o077 == 0 {
+		return nil
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		return fmt.Errorf("chmod %s: %w", path, err)
+	}
+	return nil
 }
 
 func writePEMFile(dest, blockType string, der []byte, mode os.FileMode) error {

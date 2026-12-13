@@ -1,12 +1,12 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"reflect"
 	"testing"
 
 	"golang.org/x/crypto/bcrypt"
@@ -365,7 +365,11 @@ func TestComposeUpdateConfigRejectsBlankRestoredCredentials(t *testing.T) {
 			if err := runComposeUpdateConfig(f.opts); err != nil {
 				t.Fatal(err)
 			}
-			coreBefore := f.readCore(t)
+			corePath := filepath.Join(f.configDir, "core.json")
+			coreBefore, err := os.ReadFile(corePath)
+			if err != nil {
+				t.Fatal(err)
+			}
 			root := filepath.Dir(f.opts.CertDir)
 			if err := os.WriteFile(filepath.Join(root, tc.path), []byte(tc.content), 0o600); err != nil {
 				t.Fatal(err)
@@ -380,11 +384,26 @@ func TestComposeUpdateConfigRejectsBlankRestoredCredentials(t *testing.T) {
 				}
 			}
 
-			if err := runComposeUpdateConfig(f.opts); !errors.Is(err, errEmptyCredential) {
-				t.Fatalf("error = %v, want %v", err, errEmptyCredential)
+			for _, force := range []string{"false", "true"} {
+				f.env["FORCE_REGENERATE_CONFIG"] = force
+				if err := runComposeUpdateConfig(f.opts); !errors.Is(err, errEmptyCredential) {
+					t.Fatalf("force=%s: error = %v, want %v", force, err, errEmptyCredential)
+				}
+				coreAfter, err := os.ReadFile(corePath)
+				if err != nil || !bytes.Equal(coreAfter, coreBefore) {
+					t.Fatalf("force=%s: core.json changed after a rejected credential: %s, %v", force, coreAfter, err)
+				}
 			}
-			if coreAfter := f.readCore(t); !reflect.DeepEqual(coreAfter, coreBefore) {
-				t.Fatalf("core.json changed after a rejected credential: %v", coreAfter)
+
+			f.env["FORCE_REGENERATE_CONFIG"] = "false"
+			if err := os.Remove(corePath); err != nil {
+				t.Fatal(err)
+			}
+			if err := runComposeUpdateConfig(f.opts); !errors.Is(err, errEmptyCredential) {
+				t.Fatalf("initial seed: error = %v, want %v", err, errEmptyCredential)
+			}
+			if _, err := os.Stat(corePath); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("initial seed published core.json after a rejected credential, stat err=%v", err)
 			}
 			if tc.content != "" {
 				if raw, err := os.ReadFile(legacy); err != nil || string(raw) != "synthetic-legacy-value" {

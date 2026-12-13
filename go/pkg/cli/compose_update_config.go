@@ -156,14 +156,6 @@ func removeFileIfExists(path string) error {
 	return nil
 }
 
-func composeCopyFile(src, dest string, mode os.FileMode) error {
-	data, err := os.ReadFile(src)
-	if err != nil {
-		return err
-	}
-	return composeWriteFileAtomic(dest, data, mode)
-}
-
 func composeWriteFileAtomic(dest string, data []byte, mode os.FileMode) error {
 	if info, err := os.Stat(dest); err == nil {
 		mode = info.Mode().Perm()
@@ -257,10 +249,17 @@ func runComposeUpdateConfig(opts composeUpdateOptions) error {
 	if err != nil {
 		return fmt.Errorf("stat core.json: %w", err)
 	}
+	sourcePath := coreConfigPath
 	if coreMissing || forceRegen {
-		if err := composeCopyFile(opts.TemplatePath, coreConfigPath, 0o644); err != nil {
-			return fmt.Errorf("seed core.json from %s: %w", opts.TemplatePath, err)
-		}
+		sourcePath = opts.TemplatePath
+	}
+	rawCore, err := os.ReadFile(sourcePath)
+	if err != nil {
+		return fmt.Errorf("read core config %s: %w", sourcePath, err)
+	}
+	doc := map[string]any{}
+	if err := json.Unmarshal(rawCore, &doc); err != nil {
+		return fmt.Errorf("parse core config %s: %w", sourcePath, err)
 	}
 
 	legacyPairs := [][2]string{
@@ -362,15 +361,6 @@ func runComposeUpdateConfig(opts composeUpdateOptions) error {
 		if err := removeFileIfExists(pair[0]); err != nil {
 			return fmt.Errorf("remove legacy secret %s: %w", pair[0], err)
 		}
-	}
-
-	rawCore, err := os.ReadFile(coreConfigPath)
-	if err != nil {
-		return fmt.Errorf("read core.json: %w", err)
-	}
-	doc := map[string]any{}
-	if err := json.Unmarshal(rawCore, &doc); err != nil {
-		return fmt.Errorf("parse core.json: %w", err)
 	}
 
 	authMap := ensureMapField(doc, "auth")
