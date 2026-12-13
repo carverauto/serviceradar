@@ -22,6 +22,15 @@ physical neighbor claiming either port, conflicting reports or missing
 inventory prevents attribution. When either switch reports the other, an
 unindexed cable binds only through this match, never through a chassis
 address alone. Any label on the far end must agree with the matched port.
+Before matching, collect every port that other current cables identify by
+index, hardware address or name. A second peer on either port prevents the
+match. The same claims prevent a hardware address from choosing a port that
+two peers share. An index that disagrees with the labelled port withholds the
+whole cable, even when the graph already marked it eligible.
+
+The graph writer keys a learned report by port index when the port has no
+name. Reports of one peer on two ports then remain separate and conflict.
+Keys of named reports and of all other edges do not change.
 Forwarding entries never create cables.
 
 Direct WireGuard
@@ -30,6 +39,9 @@ peer bindings even when a far endpoint cannot be measured, including a peer
 that names the local tunnel without a usable index. The same rule applies to
 WAN peers on a router port. A truncated external read cannot prove that a
 WAN port is exclusive, so it publishes geometry without WAN measurements.
+The reader also returns every current egress claim, including prefixes and
+vantages that Atlas does not draw. Any second claim on a port by index or
+name withholds its measurement before publication.
 Preserve logical evidence through publication and restart.
 
 An interface index with several owners cannot be bound. It still competes

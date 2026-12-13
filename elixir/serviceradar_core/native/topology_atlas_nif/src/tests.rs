@@ -50,6 +50,7 @@ fn graph(ids: &[&str], interface: i32, rate: i64) -> SourceGraph {
         external_devices: BTreeMap::new(),
         external_relations: BTreeMap::new(),
         egress_truncated: false,
+        egress_claims: Default::default(),
         raw_links: u64::from(ids.len() >= 2),
         learned_ports: Default::default(),
     }
@@ -581,6 +582,7 @@ fn duplicate_physical_evidence_collapses_without_merging_parallel_ports() {
             external_devices: BTreeMap::new(),
             external_relations: BTreeMap::new(),
             egress_truncated: false,
+            egress_claims: Default::default(),
             raw_links,
             learned_ports: Default::default(),
         })
@@ -1000,6 +1002,7 @@ fn logical_relations_are_not_reported_as_physical_backbone() {
             external_devices: BTreeMap::new(),
             external_relations: BTreeMap::new(),
             egress_truncated: false,
+            egress_claims: Default::default(),
             raw_links: 1,
             learned_ports: Default::default(),
         })
@@ -1423,6 +1426,7 @@ fn egress_view() -> (TopologyView, dgraph_topology::EgressTopologyResult) {
     let egress = EgressTopologyResult {
         max_hops: 3,
         truncated: false,
+        claims: Default::default(),
         egress_devices: vec![],
         external_nodes: vec![
             ExternalNodeRef {
@@ -2603,4 +2607,315 @@ fn an_ambiguous_port_still_competes_for_its_address_and_name() {
             .unwrap();
         assert_eq!(wan.dedicated_endpoint(), expected);
     }
+}
+
+#[test]
+fn another_cable_naming_the_learned_port_blocks_a_reciprocal_match() {
+    let [a, b, c] = [
+        "ochre.example.test",
+        "jade.example.test",
+        "slate.example.test",
+    ];
+    let (west, east, north) = (
+        "02:00:00:00:82:12",
+        "02:00:00:00:82:13",
+        "02:00:00:00:82:45",
+    );
+    let cable = |id: &str, mut ends: [(&'static str, i32, &'static str); 2], reversed| {
+        if reversed {
+            ends.reverse();
+        }
+        view_edge(
+            "CANONICAL_TOPOLOGY",
+            id,
+            ends[0],
+            ends[1],
+            "direct-physical",
+            false,
+        )
+    };
+    let build = |label: &'static str, reversed| {
+        let view = TopologyView::new(
+            [a, b, c].map(|id| canonical_device(id, id)).into(),
+            vec![
+                cable("cable", [(a, 0, ""), (b, 0, north)], false),
+                cable("other", [(a, 0, label), (c, 0, "")], reversed),
+                learned_edge("INFERRED_TO", "to-jade", a, 31, b, north),
+                learned_edge("INFERRED_TO", "to-ochre", b, 41, a, west),
+            ],
+        );
+        let mut builder = Builder::new("synthetic-layout".into(), 16).unwrap();
+        builder
+            .add_bindings(vec![
+                Binding::Physical(a.into(), 31, "west".into(), Some(west.into())),
+                Binding::Physical(a.into(), 32, "east".into(), Some(east.into())),
+                Binding::Physical(b.into(), 41, "north".into(), Some(north.into())),
+            ])
+            .unwrap();
+        let candidate = builder
+            .reconcile(SourceGraph::from_view(view).unwrap())
+            .unwrap();
+        let row = &candidate.relations[0];
+        assert_eq!(row.relation_id, "cable");
+        (
+            row.telemetry_eligible,
+            row.source_if_index,
+            row.target_if_index,
+        )
+    };
+    for reversed in [false, true] {
+        for elsewhere in [east, "east", ""] {
+            assert_eq!(
+                build(elsewhere, reversed),
+                (true, Some(31), Some(41)),
+                "{elsewhere}"
+            );
+        }
+        for rival in [west, "west"] {
+            assert_eq!(build(rival, reversed), (false, None, None), "{rival}");
+        }
+    }
+}
+
+#[test]
+fn contradictory_physical_evidence_on_one_end_withholds_the_whole_cable() {
+    let [a, b, c] = [
+        "ochre.example.test",
+        "jade.example.test",
+        "slate.example.test",
+    ];
+    let (left, right) = ("02:00:00:00:83:12", "02:00:00:00:83:45");
+    let build = |edges: Vec<NeighbourhoodEdge>| {
+        let view = TopologyView::new([a, b, c].map(|id| canonical_device(id, id)).into(), edges);
+        let mut builder = Builder::new("synthetic-layout".into(), 16).unwrap();
+        builder
+            .add_bindings(vec![
+                Binding::Physical(a.into(), 31, "west".into(), Some(left.into())),
+                Binding::Physical(b.into(), 41, "north".into(), Some(right.into())),
+                Binding::Physical(b.into(), 42, "south".into(), None),
+            ])
+            .unwrap();
+        builder
+            .reconcile(SourceGraph::from_view(view).unwrap())
+            .unwrap()
+    };
+    for (index, label, expected) in [
+        (41, right, true),
+        (41, "north", true),
+        (41, "unlisted", true),
+        (42, right, false),
+        (42, "north", false),
+    ] {
+        for upstream in [false, true] {
+            for reversed in [false, true] {
+                let mut ends = [(a, 0, left), (b, index, label)];
+                if reversed {
+                    ends.reverse();
+                }
+                let candidate = build(vec![view_edge(
+                    "CANONICAL_TOPOLOGY",
+                    "cable",
+                    ends[0],
+                    ends[1],
+                    "direct-physical",
+                    upstream,
+                )]);
+                assert_eq!(
+                    candidate.relations[0].telemetry_eligible, expected,
+                    "{index} {label} {upstream} {reversed}"
+                );
+            }
+        }
+    }
+
+    let cable = |id: &str, peer, index| {
+        view_edge(
+            "CANONICAL_TOPOLOGY",
+            id,
+            (a, 0, left),
+            (peer, index, ""),
+            "direct-physical",
+            true,
+        )
+    };
+    let shared = build(vec![cable("first", b, 41), cable("second", c, 7)]);
+    assert!(shared.relations.iter().all(|row| !row.telemetry_eligible));
+    assert_eq!(shared.world.interface_degrees, [[2, 1], [2, 1]]);
+    let cold = imported(&shared).finish().unwrap();
+    assert!(cold.relations.iter().all(|row| !row.telemetry_eligible));
+}
+
+#[test]
+fn index_only_learned_ports_stay_distinct_through_the_writer_key() {
+    use dgraph_topology::{EdgeKind, EdgeWrite};
+
+    let (a, b) = ("ochre.example.test", "jade.example.test");
+    let (left, right) = ("02:00:00:00:84:12", "02:00:00:00:84:45");
+    let write = |kind, from: &str, index, to: &str, address: &str| {
+        EdgeWrite::mapper_evidence(from, to, kind, "SNMP-L2", "inferred-segment")
+            .with_interfaces("", index, address, 0)
+    };
+    // The graph holds one edge per link key and the latest write replaces it.
+    let publish = |writes: &[EdgeWrite]| {
+        let stored: std::collections::BTreeMap<String, &EdgeWrite> = writes
+            .iter()
+            .chain(writes)
+            .map(|write| (write.link_key(), write))
+            .collect();
+        let mut edges = vec![view_edge(
+            "CANONICAL_TOPOLOGY",
+            "cable",
+            (a, 0, left),
+            (b, 0, ""),
+            "direct-physical",
+            false,
+        )];
+        edges.extend(stored.into_iter().map(|(key, write)| {
+            learned_edge(
+                write.kind().as_str(),
+                &key,
+                write.source(),
+                write.if_index_ab(),
+                write.target(),
+                write.if_name_ba(),
+            )
+        }));
+        let mut builder = Builder::new("synthetic-layout".into(), 16).unwrap();
+        builder
+            .add_bindings(vec![
+                Binding::Physical(a.into(), 31, "west".into(), Some(left.into())),
+                Binding::Physical(a.into(), 32, "east".into(), Some(left.into())),
+                Binding::Physical(b.into(), 41, "north".into(), Some(right.into())),
+            ])
+            .unwrap();
+        let candidate = builder.reconcile(graph_pair(a, b, edges)).unwrap();
+        let cable = candidate
+            .relations
+            .iter()
+            .find(|row| row.relation_id == "cable")
+            .unwrap();
+        (cable.telemetry_eligible, cable.source_if_index)
+    };
+    for kind in [EdgeKind::AttachedTo, EdgeKind::InferredTo] {
+        let reports = [31, 32].map(|index| write(kind, a, index, b, right));
+        let reverse = write(kind, b, 41, a, left);
+        assert_eq!(
+            publish(&[reports[0].clone(), reverse.clone()]),
+            (true, Some(31))
+        );
+        for order in [[0, 1], [1, 0]] {
+            let [first, second] = order.map(|i| reports[i].clone());
+            assert_eq!(publish(&[first, second, reverse.clone()]), (false, None));
+        }
+    }
+}
+
+#[test]
+fn an_egress_target_atlas_does_not_draw_still_shares_the_router_port() {
+    use dgraph_topology::EgressClaim;
+
+    let claim = |target: &str, if_name: Option<&str>, if_index| EgressClaim {
+        src_id: EXT_EDGE.into(),
+        dst_id: target.into(),
+        if_name: if_name.map(str::to_owned),
+        if_index,
+    };
+    let build = |rival: Option<EgressClaim>| {
+        let (view, mut egress) = egress_view();
+        egress.claims = [
+            claim("asn:64512", Some("eth0"), Some(2)),
+            claim("asn:64512", Some("eth1"), Some(3)),
+        ]
+        .into_iter()
+        .chain(rival)
+        .collect();
+        let mut builder = Builder::new("synthetic-layout".into(), 16).unwrap();
+        builder
+            .add_bindings(vec![Binding::Physical(
+                EXT_EDGE.into(),
+                2,
+                "eth0".into(),
+                None,
+            )])
+            .unwrap();
+        let published = builder
+            .reconcile(SourceGraph::from_view_with_egress(view, Some(egress)).unwrap())
+            .unwrap();
+        let wan = |relations: &[RelationRow]| {
+            let rows: Vec<_> = relations
+                .iter()
+                .filter(|row| row.kind == "EGRESSES_TO")
+                .collect();
+            assert_eq!(rows.len(), 2);
+            assert_eq!(rows[0].source_if_name.as_deref(), Some("eth0"));
+            rows[0].dedicated_endpoint()
+        };
+        let cold = imported(&published).finish().unwrap();
+        assert_eq!(wan(&cold.relations), wan(&published.relations));
+        wan(&published.relations)
+    };
+    let prefix = "198.51.100.0/24";
+    for unrelated in [
+        None,
+        Some(claim(prefix, Some("eth7"), Some(7))),
+        Some(claim(prefix, None, None)),
+    ] {
+        assert_eq!(build(unrelated), Some(Side::Source));
+    }
+    for rival in [
+        claim(prefix, Some("eth0"), Some(2)),
+        claim(prefix, Some("eth0"), None),
+        claim(prefix, None, Some(2)),
+        claim("vantage:probe", Some("uplink"), Some(2)),
+    ] {
+        assert_eq!(build(Some(rival)), None);
+    }
+}
+
+#[test]
+fn a_tunnel_hub_counts_each_peer_once_across_index_and_name_claims() {
+    let hub = "north.example.test";
+    let peers: Vec<_> = (0..4).map(|i| format!("peer{i}.example.test")).collect();
+    let claims = [(12, "wg-red"), (12, ""), (0, "wg-red"), (99, "wg-red")];
+    let edges = peers.iter().zip(claims).map(|(peer, (index, name))| {
+        NeighbourhoodEdge::new(
+            "CANONICAL_TOPOLOGY",
+            CanonicalEdge::new(
+                hub.into(),
+                peer.clone(),
+                0,
+                0,
+                0,
+                0,
+                0,
+                false,
+                "wireguard-derived".into(),
+                "direct-logical".into(),
+                "high".into(),
+                index,
+                name.into(),
+                0,
+                String::new(),
+                peer.clone(),
+                "synthetic".into(),
+            ),
+        )
+    });
+    let view = TopologyView::new(
+        std::iter::once(hub)
+            .chain(peers.iter().map(String::as_str))
+            .map(|id| canonical_device(id, id))
+            .collect(),
+        edges.collect(),
+    );
+    let published = Builder::new("synthetic-layout".into(), 16)
+        .unwrap()
+        .reconcile(SourceGraph::from_view(view).unwrap())
+        .unwrap();
+    let expected = [[4, 0], [2, 0], [0, 0], [3, 0]];
+    assert_eq!(published.world.interface_degrees, expected);
+    assert_eq!(
+        imported(&published).finish().unwrap().interface_degrees,
+        expected
+    );
 }

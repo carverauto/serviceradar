@@ -27,6 +27,7 @@ changes SHALL NOT require a new layout.
 - **THEN** the overlay SHALL use only that router interface
 - **AND** multiple upstream links sharing the interface SHALL remain unmeasured
 - **AND** no external link SHALL be measured when the external read was truncated
+- **AND** a current egress to a target that is not drawn SHALL count as sharing the interface
 
 #### Scenario: A restart reloads the published world
 - **WHEN** the accepted world is reloaded without a topology read
@@ -45,6 +46,12 @@ changes SHALL NOT require a new layout.
 - **AND** the publisher SHALL leave the learned relations unmeasured
 - **AND** conflicting reports, a competing physical neighbor, a second candidate cable or missing port inventory SHALL prevent this match
 - **AND** a stale report SHALL NOT supply a port or break a tie
+
+#### Scenario: A cable carries contradictory port evidence
+- **GIVEN** a direct cable supplies an index on either end
+- **WHEN** its label uniquely identifies a different port of that device
+- **THEN** the publisher SHALL NOT measure the cable from either end
+- **AND** existing upstream eligibility SHALL NOT override the conflict
 
 #### Scenario: A WireGuard peer owns both tunnel interfaces
 - **GIVEN** a direct logical WireGuard relationship names two current tunnel interfaces

@@ -53,9 +53,9 @@ pub use crate::schema::{
 };
 pub use crate::types::{
     BlastRadiusResult, CanonicalDevice, CanonicalEdge, CanonicalGraph, ChangeWrite, DeviceWrite,
-    EdgeKind, EdgeWrite, EgressDeviceRef, EgressTopologyResult, ExternalEdgeKind, ExternalEdgeRef,
-    ExternalEdgeWrite, ExternalEgressTargetsResult, ExternalNodeKind, ExternalNodeRef,
-    ExternalNodeWrite, ExternalPruneItem, ExternalPrunePage, ExternalPrunePhase,
+    EdgeKind, EdgeWrite, EgressClaim, EgressDeviceRef, EgressTopologyResult, ExternalEdgeKind,
+    ExternalEdgeRef, ExternalEdgeWrite, ExternalEgressTargetsResult, ExternalNodeKind,
+    ExternalNodeRef, ExternalNodeWrite, ExternalPruneItem, ExternalPrunePage, ExternalPrunePhase,
     ExternalSnapshotWrite, ExternalStatusPatch, ExternalUpsertStats, HopWrite, InterfaceWrite,
     MtrMetrics, MultiHopTraceResult, NeighbourhoodEdge, PrefixWrite, TopologyView, clamp_max_hops,
     clamp_query_limit, link_key,

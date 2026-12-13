@@ -2010,3 +2010,83 @@ fn unsupported<T>() -> Result<Response<T>, Status> {
         "not a canonical read protocol operation",
     ))
 }
+
+#[tokio::test]
+async fn bulk_writes_keep_every_index_only_learned_port_readable() {
+    use dgraph_topology::{EdgeKind, EdgeWrite};
+
+    let seen = "2030-01-02T00:00:00Z";
+    for kind in [EdgeKind::AttachedTo, EdgeKind::InferredTo] {
+        let reports = [31, 32].map(|index| {
+            EdgeWrite::mapper_evidence(
+                "sr:ochre.example.test",
+                "sr:jade.example.test",
+                kind,
+                "SNMP-L2",
+                "inferred-segment",
+            )
+            .with_interfaces("", index, "02:00:00:00:85:45", 0)
+            .with_last_seen(seen)
+        });
+        let one = json!([{"uid": "0x1"}]);
+        let writer = RunningServer::start(Fixture {
+            allow_multi_mutation: true,
+            mutation_response: json!({"src0": one, "dst0": one, "src1": one, "dst1": one}),
+            ..Default::default()
+        })
+        .await;
+        let [first, second] = &reports;
+        for batch in [
+            [first.clone(), second.clone(), first.clone()],
+            [second.clone(), first.clone(), second.clone()],
+        ] {
+            let skipped = writer.client.upsert_edges(&batch).await.expect("upsert");
+            assert!(skipped.is_empty());
+        }
+        let mut stored = std::collections::BTreeMap::new();
+        for (_, batch) in &writer
+            .fixture
+            .lock()
+            .expect("fixture lock")
+            .mutation_batches
+        {
+            assert_eq!(batch.len(), 2);
+            for (_, node, _) in batch {
+                let mut row = node.clone();
+                row["topo.src"] = json!([{"device.id": "sr:ochre.example.test"}]);
+                row["topo.dst"] = json!([{"device.id": "sr:jade.example.test"}]);
+                stored.insert(row["topo.link_key"].to_string(), row);
+            }
+        }
+        let edges = stored
+            .into_values()
+            .enumerate()
+            .map(|(i, mut row)| {
+                row["uid"] = json!(format!("{:#x}", i + 1));
+                row
+            })
+            .collect();
+        let reader = RunningServer::start(Fixture {
+            edges,
+            ..Default::default()
+        })
+        .await;
+        let view = reader
+            .client
+            .query_topology_view("2030-01-01T00:00:00Z")
+            .await
+            .expect("view");
+        let ports: Vec<_> = view
+            .edges()
+            .iter()
+            .map(|edge| (edge.kind().to_owned(), edge.edge().local_if_index_ab()))
+            .collect();
+        assert_eq!(
+            ports,
+            [
+                (kind.as_str().to_owned(), 31),
+                (kind.as_str().to_owned(), 32)
+            ]
+        );
+    }
+}

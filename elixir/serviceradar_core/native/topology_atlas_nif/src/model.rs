@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use dgraph_topology::{CanonicalEdge, EgressTopologyResult, TopologyView};
+use dgraph_topology::{CanonicalEdge, EgressClaim, EgressTopologyResult, TopologyView};
 use rustler::NifMap;
 use serviceradar_topology_atlas::{
     reconcile, reconcile_layer, Cell, Device, Position, Relation, TopologyClass, World, ALGORITHM,
@@ -381,8 +381,21 @@ impl Builder {
             graph.external_relations.into_values().collect();
         // Links beyond the read limit could share any of the router ports.
         if !graph.egress_truncated {
+            let mut claims = PortClaims::default();
+            for claim in &graph.egress_claims {
+                let index = claim.if_index.and_then(|v| i32::try_from(v).ok());
+                claims.add((
+                    &claim.src_id,
+                    index.and_then(positive),
+                    claim
+                        .if_name
+                        .as_deref()
+                        .filter(|name| !name.trim().is_empty()),
+                ));
+            }
             for row in &mut external_relations {
                 bindings.apply(row);
+                row.telemetry_eligible &= claims.count(claimed_port(row, true)) <= 1;
             }
         }
         drop(bindings);
@@ -586,30 +599,54 @@ fn build_world<'a>(
     }))
 }
 
-#[derive(PartialEq, Eq, Hash)]
-enum Port<'a> {
-    Index(&'a str, i32),
-    Name(&'a str, &'a str),
+// Distinct claims on a port identified by index, name or both. Counting the
+// overlap separately keeps each lookup constant on a heavily shared port.
+#[derive(Default)]
+struct PortClaims<'a> {
+    by_index: HashMap<(&'a str, i32), u32>,
+    by_name: HashMap<(&'a str, &'a str), u32>,
+    by_both: HashMap<(&'a str, i32, &'a str), u32>,
+}
+
+impl<'a> PortClaims<'a> {
+    fn add(&mut self, (device, index, name): (&'a str, Option<i32>, Option<&'a str>)) {
+        if let Some(index) = index {
+            *self.by_index.entry((device, index)).or_default() += 1;
+        }
+        if let Some(name) = name {
+            *self.by_name.entry((device, name)).or_default() += 1;
+        }
+        if let Some((index, name)) = index.zip(name) {
+            *self.by_both.entry((device, index, name)).or_default() += 1;
+        }
+    }
+
+    fn count(&self, (device, index, name): (&str, Option<i32>, Option<&str>)) -> u32 {
+        let indexed = index.and_then(|index| self.by_index.get(&(device, index)));
+        let named = name.and_then(|name| self.by_name.get(&(device, name)));
+        let both = index
+            .zip(name)
+            .and_then(|(index, name)| self.by_both.get(&(device, index, name)));
+        let [indexed, named, both] = [indexed, named, both].map(|n| n.copied().unwrap_or(0));
+        indexed + named - both
+    }
 }
 
 // Dedicated tunnel and WAN names are verified against inventory, so a peer
 // naming one claims that port even when its own index is missing or wrong.
-fn port_claims(row: &RelationRow, source: bool) -> impl Iterator<Item = Port<'_>> {
-    let id = if source {
+fn claimed_port(row: &RelationRow, source: bool) -> (&str, Option<i32>, Option<&str>) {
+    let device = if source {
         &row.source_id
     } else {
         &row.target_id
     };
     let (index, name) = endpoint(row, source);
     let named = row.is_wireguard_peer() || row.is_external_egress();
-    index
-        .map(|index| Port::Index(id, index))
-        .into_iter()
-        .chain(name.filter(|_| named).map(|name| Port::Name(id, name)))
+    (device, index, name.filter(|_| named))
 }
 
 fn interface_degrees(relations: &[RelationRow]) -> Vec<[u32; 2]> {
-    let mut bindings = HashMap::<Port<'_>, HashSet<&str>>::new();
+    let mut claims = PortClaims::default();
     for row in relations {
         let sides: &[bool] = match row.dedicated_endpoint() {
             Some(Side::Both) => &[true, false],
@@ -621,25 +658,16 @@ fn interface_degrees(relations: &[RelationRow]) -> Vec<[u32; 2]> {
             None if row.is_external_egress() => &[true],
             None => continue,
         };
-        for port in sides.iter().flat_map(|&source| port_claims(row, source)) {
-            bindings
-                .entry(port)
-                .or_default()
-                .insert(row.relation_id.as_str());
+        for &source in sides {
+            claims.add(claimed_port(row, source));
         }
     }
     relations
         .iter()
         .map(|row| {
-            [true, false].map(|source| {
-                if endpoint(row, source).0.is_none() {
-                    return 0;
-                }
-                port_claims(row, source)
-                    .filter_map(|port| bindings.get(&port))
-                    .flatten()
-                    .collect::<HashSet<_>>()
-                    .len() as u32
+            [true, false].map(|source| match claimed_port(row, source) {
+                (_, None, _) => 0,
+                port => claims.count(port),
             })
         })
         .collect()
@@ -658,6 +686,8 @@ pub struct SourceGraph {
     pub external_devices: BTreeMap<String, Device>,
     pub external_relations: BTreeMap<String, RelationRow>,
     pub egress_truncated: bool,
+    /// Every current egress of a device, including targets Atlas never draws.
+    pub egress_claims: BTreeSet<EgressClaim>,
     /// Admitted view edges before duplicate evidence is collapsed.
     pub raw_links: u64,
     pub learned_ports: HashSet<String>,
@@ -699,8 +729,12 @@ impl SourceGraph {
             insert_relation(&mut devices, &mut relations, row)?;
         }
         let egress_truncated = egress.as_ref().is_some_and(|result| result.truncated);
+        let mut egress_claims = BTreeSet::new();
         let (external_devices, external_relations) = match egress {
-            Some(result) => admit_external_egress(&devices, result),
+            Some(mut result) => {
+                egress_claims = std::mem::take(&mut result.claims);
+                admit_external_egress(&devices, result)
+            }
             None => (BTreeMap::new(), BTreeMap::new()),
         };
         Ok(Self {
@@ -709,6 +743,7 @@ impl SourceGraph {
             external_devices,
             external_relations,
             egress_truncated,
+            egress_claims,
             raw_links,
             learned_ports,
         })

@@ -2388,3 +2388,62 @@ async fn status_patch_that_changes_nothing_sends_no_mutation() {
     );
     task.abort();
 }
+
+#[tokio::test]
+async fn egress_claims_keep_current_targets_the_topology_does_not_return() {
+    let dev = json!({"uid": "0x1", "dgraph.type": ["Device"], "device.id": "sr:edge-gw"});
+    let asn = ext_node("0x2", "asn:64501", "ASN", Some(64_501));
+    let vantage = ext_node("0x3", "vantage:probe-1", "Vantage", None);
+    let prefix = json!({"uid": "0x4", "dgraph.type": ["Prefix"], "prefix.cidr": "198.51.100.0/24"});
+    let egress = |uid: &str, dst: &Value, name: Option<&str>, index: i64| {
+        let mut edge = topo_edge(uid, "EGRESSES_TO", dev.clone(), dst.clone());
+        edge["topo.if_index_ab"] = json!(index);
+        if let Some(name) = name {
+            edge["topo.if_name_ab"] = json!(name);
+        }
+        edge
+    };
+    let (client, _shared, task) = start_mock(MockExternalDgraph {
+        edges: vec![
+            egress("0x10", &asn, Some("eth0"), 2),
+            egress("0x11", &vantage, Some("eth0"), 2),
+            egress("0x12", &prefix, Some("eth1"), 3),
+            egress("0x13", &asn, None, 4),
+            egress("0x14", &asn, None, 5),
+            topo_edge("0x15", "BORDER_HANDOFF", dev.clone(), asn.clone()),
+        ],
+        ..Default::default()
+    })
+    .await;
+
+    let result = client.query_egress_topology(3, 50).await.expect("egress");
+    let claims: BTreeSet<_> = result
+        .claims
+        .iter()
+        .map(|claim| {
+            assert_eq!(claim.src_id, "sr:edge-gw");
+            (
+                claim.dst_id.as_str(),
+                claim.if_name.as_deref(),
+                claim.if_index,
+            )
+        })
+        .collect();
+    assert_eq!(
+        claims,
+        BTreeSet::from([
+            ("asn:64501", Some("eth0"), Some(2)),
+            ("asn:64501", None, Some(4)),
+            ("asn:64501", None, Some(5)),
+            ("vantage:probe-1", Some("eth0"), Some(2)),
+            ("198.51.100.0/24", Some("eth1"), Some(3)),
+        ])
+    );
+    assert!(
+        !result
+            .external_nodes
+            .iter()
+            .any(|node| node.kind == "Vantage")
+    );
+    task.abort();
+}

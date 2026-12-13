@@ -81,11 +81,12 @@ struct Forwarding<'a> {
     cables: HashMap<Pair<'a>, Option<usize>>,
     reports: HashMap<Pair<'a>, Option<(i32, Option<u64>)>>,
     occupants: HashMap<SwitchPort<'a>, Option<&'a str>>,
+    claims: HashMap<SwitchPort<'a>, Option<&'a str>>,
     neighbors: HashMap<SwitchPort<'a>, Option<&'a str>>,
 }
 
 impl<'a> Forwarding<'a> {
-    fn collect(rows: &'a [RelationRow], learned: &HashSet<String>) -> Self {
+    fn collect(rows: &'a [RelationRow], learned: &HashSet<String>, inventory: &Bindings) -> Self {
         let mut table = Self::default();
         for (i, row) in rows.iter().enumerate() {
             if row.stale || !row.active || !row.is_cable() {
@@ -93,13 +94,17 @@ impl<'a> Forwarding<'a> {
             }
             let (a, b) = (row.source_id.as_str(), row.target_id.as_str());
             record(&mut table.cables, device_pair(a, b), i);
-            for (device, index, peer) in [(a, row.source_if_index, b), (b, row.target_if_index, a)]
-            {
-                if let Some(index) = index {
-                    record(&mut table.neighbors, (device, index), peer);
+            for (device, index, label, peer) in [
+                (a, row.source_if_index, row.source_if_name.as_deref(), b),
+                (b, row.target_if_index, row.target_if_name.as_deref(), a),
+            ] {
+                let named = label.and_then(|label| inventory.named_port(device, label));
+                for port in index.into_iter().chain(named) {
+                    record(&mut table.claims, (device, port), peer);
                 }
             }
         }
+        table.neighbors = table.claims.clone();
         for row in rows {
             if row.stale || !row.active || !learned.contains(&row.relation_id) {
                 continue;
@@ -213,6 +218,27 @@ impl<'a> Forwarding<'a> {
         }
         matches
     }
+
+    // A chassis address cannot choose a port that cables to two peers claim.
+    fn contested(&self, rows: &[RelationRow], inventory: &Bindings) -> HashSet<usize> {
+        rows.iter()
+            .enumerate()
+            .filter(|(_, row)| {
+                row.is_cable()
+                    && [
+                        (&row.source_id, &row.source_if_name),
+                        (&row.target_id, &row.target_if_name),
+                    ]
+                    .into_iter()
+                    .filter_map(|(id, label)| {
+                        let label = label.as_deref().filter(|label| mac(label).is_some())?;
+                        Some((id.as_str(), inventory.named_port(id, label)?))
+                    })
+                    .any(|port| self.claims.get(&port) == Some(&None))
+            })
+            .map(|(i, _)| i)
+            .collect()
+    }
 }
 
 impl Bindings {
@@ -270,16 +296,24 @@ impl Bindings {
         Ok(())
     }
 
-    fn physical(&self, id: &str, name: Option<&str>) -> Option<i32> {
-        let key = mac(name?)?;
-        *self.0.get(id)?.by_mac.get(&key)?
+    fn named_port(&self, id: &str, label: &str) -> Option<i32> {
+        let ports = self.0.get(id)?;
+        match mac(label) {
+            Some(key) => *ports.by_mac.get(&key)?,
+            None => *ports.by_name.get(label)?,
+        }
     }
 
-    fn resolve_port(&self, id: &str, name: Option<&str>, index: &mut Option<i32>) -> bool {
-        let Some(port) = self.physical(id, name) else {
-            return false;
-        };
-        *index.get_or_insert(port) == port
+    // Only a hardware address supplies a port. A name can still contradict one.
+    fn resolve_port(&self, id: &str, label: Option<&str>, index: &mut Option<i32>) -> Option<bool> {
+        let label = label?;
+        let port = self.named_port(id, label)?;
+        if index.is_some_and(|existing| existing != port) {
+            return Some(false);
+        }
+        mac(label)?;
+        *index = Some(port);
+        Some(true)
     }
 
     fn tunnel(&self, device: &str, index: Option<i32>, name: Option<&str>) -> bool {
@@ -290,11 +324,9 @@ impl Bindings {
     }
 
     pub fn apply_internal(&self, rows: &mut [RelationRow], learned: &HashSet<String>) {
-        let mut matches = if learned.is_empty() {
-            HashMap::new()
-        } else {
-            Forwarding::collect(rows, learned).matches(rows, self)
-        };
+        let table = Forwarding::collect(rows, learned, self);
+        let mut matches = table.matches(rows, self);
+        let contested = table.contested(rows, self);
         for (i, row) in rows.iter_mut().enumerate() {
             match matches.remove(&i) {
                 Some(Some([(source, source_name), (target, target_name)])) => {
@@ -305,7 +337,10 @@ impl Bindings {
                     row.telemetry_eligible = true;
                 }
                 Some(None) => row.telemetry_eligible = false,
-                None => self.apply(row),
+                None => {
+                    self.apply(row);
+                    row.telemetry_eligible &= !contested.contains(&i);
+                }
             }
         }
     }
@@ -345,14 +380,16 @@ impl Bindings {
                     row.target_if_name.as_deref(),
                     &mut row.target_if_index,
                 );
-                row.telemetry_eligible |= source || target;
+                let ends = [source, target];
+                row.telemetry_eligible = !ends.contains(&Some(false))
+                    && (row.telemetry_eligible || ends.contains(&Some(true)));
             }
             ("ATTACHED_TO", Some("direct-physical")) if row.role.is_none() => {
                 row.telemetry_eligible = self.resolve_port(
                     &row.target_id,
                     row.target_if_name.as_deref(),
                     &mut row.target_if_index,
-                );
+                ) == Some(true);
             }
             ("HOSTED_ON", Some("hosted-virtual")) if row.role.is_none() => {
                 let Some(Some((index, name))) = self
