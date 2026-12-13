@@ -372,7 +372,8 @@ impl Builder {
         drop(inventory);
         let raw_links = graph.raw_links;
         let mut internal_relations = graph.relations.into_values().collect::<Vec<_>>();
-        let mut conflicts = bindings.apply_internal(&mut internal_relations, &graph.learned_ports);
+        let (mut conflicts, mut alternates) =
+            bindings.apply_internal(&mut internal_relations, &graph.learned_ports);
         drop(graph.learned_ports);
         let external_devices = graph.external_devices;
         let mut external_relations: Vec<RelationRow> =
@@ -406,7 +407,6 @@ impl Builder {
         }
         drop((egress, hidden, drawn));
         let mut internal = PortClaims::default();
-        let mut alternates: HashMap<String, HashSet<i32>> = HashMap::new();
         for row in &internal_relations {
             for &source in claim_sides(row) {
                 let (port, named) = port_keys(row, source, &bindings);
@@ -421,7 +421,12 @@ impl Builder {
         }
         for row in &mut external_relations {
             let (port, named) = port_keys(row, true, &bindings);
-            row.telemetry_eligible &= !internal.shares(port, named);
+            let learned = row.source_if_index.is_some_and(|index| {
+                alternates
+                    .get(&row.source_id)
+                    .is_some_and(|ports| ports.contains(&index))
+            });
+            row.telemetry_eligible &= !learned && !internal.shares(port, named);
         }
         drop(internal);
         let mut internal_relations = normalize(internal_relations, &conflicts);
@@ -765,8 +770,9 @@ fn link_key<'a>(
 }
 
 // The published degree counts only indexed claims. Withhold a port that another
-// link identifies without an index, or whose index has several owners. A report
-// whose label contradicts its index claims the labelled port as an alternate.
+// link identifies without an index, or whose index has several owners. Alternates
+// are ports claimed beyond the indices: by a label that contradicts its index, or
+// by learned evidence that could not bind its cable.
 fn withhold_unproven_ports(
     rows: &mut [RelationRow],
     alternates: &HashMap<String, HashSet<i32>>,
@@ -874,7 +880,7 @@ impl SourceGraph {
         view: TopologyView,
         egress: Option<EgressTopologyResult>,
     ) -> Result<Self> {
-        let (nodes, edges) = view.into_parts();
+        let (nodes, edges, mut egress_claims) = view.into_parts();
         let raw_links = edges.len() as u64;
         let mut devices = admit_devices(nodes)?;
         let mut relations = BTreeMap::new();
@@ -900,10 +906,9 @@ impl SourceGraph {
             insert_relation(&mut devices, &mut relations, row)?;
         }
         let egress_truncated = egress.as_ref().is_some_and(|result| result.truncated);
-        let mut egress_claims = BTreeSet::new();
         let (external_devices, external_relations) = match egress {
             Some(mut result) => {
-                egress_claims = std::mem::take(&mut result.claims);
+                egress_claims.append(&mut result.claims);
                 admit_external_egress(&devices, result)
             }
             None => (BTreeMap::new(), BTreeMap::new()),

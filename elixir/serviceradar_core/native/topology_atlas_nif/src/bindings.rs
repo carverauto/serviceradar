@@ -162,21 +162,20 @@ impl<'a> Forwarding<'a> {
             .filter(|row| !row.stale && row.active && learned.contains(&row.relation_id))
             .filter_map(|row| {
                 let (a, b) = (row.source_id.as_str(), row.target_id.as_str());
-                let cable = table.cables.get(&device_pair(a, b))?;
+                let cable = (*table.cables.get(&device_pair(a, b))?)?;
                 let occupant = table.occupants.get(&(a, row.source_if_index?));
                 if table.reports.contains_key(&(b, a)) || occupant != Some(&Some(b)) {
                     return None;
                 }
                 let port = inventory.named_port(b, row.target_if_name.as_deref()?)?;
-                let identified = cable.is_some_and(|i| {
-                    cable_ends(&rows[i])
+                let identified =
+                    cable_ends(&rows[cable])
                         .into_iter()
                         .any(|(id, index, label, _)| {
                             id == b
                                 && (index.is_some()
                                     || label.is_some_and(|l| inventory.named_port(b, l).is_some()))
-                        })
-                });
+                        });
                 (!identified).then_some((a, b, port))
             })
             .collect();
@@ -407,16 +406,22 @@ impl Bindings {
         matches!((index, named), (Some(index), Some(named)) if index != named)
     }
 
-    /// Returns the relations whose own evidence rules out a measurement. The
-    /// caller keeps that result when it coalesces them with other reports.
+    /// Returns the relations whose own evidence rules out a measurement, and the
+    /// ports that cables claim without binding them. The caller keeps the first
+    /// when it coalesces reports and lets no other link measure the second.
     pub fn apply_internal(
         &self,
         rows: &mut [RelationRow],
         learned: &HashSet<String>,
-    ) -> HashSet<String> {
+    ) -> (HashSet<String>, HashMap<String, HashSet<i32>>) {
         let table = Forwarding::collect(rows, learned, self);
         let mut matches = table.matches(rows, self);
         let contested = table.contested(rows, self);
+        let claims: Vec<_> = table
+            .neighbors
+            .iter()
+            .map(|(&(device, port), peer)| (device.to_owned(), port, peer.map(str::to_owned)))
+            .collect();
         let mut conflicts = HashSet::new();
         for (i, row) in rows.iter_mut().enumerate() {
             match matches.remove(&i) {
@@ -436,7 +441,22 @@ impl Bindings {
                 }
             }
         }
-        conflicts
+        let ends: HashSet<_> = rows
+            .iter()
+            .filter(|row| row.is_cable() && row.active && !row.stale)
+            .flat_map(|row| cable_ends(row).map(|(device, index, _, peer)| (device, peer, index)))
+            .collect();
+        let mut unbound: HashMap<String, HashSet<i32>> = HashMap::new();
+        for (device, port, peer) in claims {
+            let open = peer.as_deref().is_none_or(|peer| {
+                ends.contains(&(device.as_str(), peer, None))
+                    && !ends.contains(&(device.as_str(), peer, Some(port)))
+            });
+            if open {
+                unbound.entry(device).or_default().insert(port);
+            }
+        }
+        (conflicts, unbound)
     }
 
     /// An index absent from inventory is unknown, not contested.

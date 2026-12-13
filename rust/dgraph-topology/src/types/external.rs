@@ -415,7 +415,8 @@ pub struct EgressClaim {
 pub struct EgressTopologyResult {
     pub max_hops: usize,
     pub truncated: bool,
-    /// Complete unless `truncated`. Read in process; not part of the JSON shape.
+    /// Complete unless `truncated`; [`super::TopologyView`] always has the
+    /// complete set. Read in process; not part of the JSON shape.
     #[serde(skip)]
     pub claims: BTreeSet<EgressClaim>,
     pub egress_devices: Vec<EgressDeviceRef>,

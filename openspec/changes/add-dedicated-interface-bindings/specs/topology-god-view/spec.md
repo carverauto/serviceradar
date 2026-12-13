@@ -60,6 +60,8 @@ changes SHALL NOT require a new layout.
 - **WHEN** another cable or a learned report places a different cabled neighbor on that port
 - **THEN** the publisher SHALL NOT measure either cable
 - **AND** one-sided reports from two cabled switches that resolve to one peer port SHALL leave both cables unmeasured
+- **AND** an attachment, tunnel or WAN link on a port claimed by learned evidence of an unbound cable SHALL NOT be measured
+- **AND** a one-sided report SHALL NOT place a switch on a peer port when several cables join the pair
 - **AND** indexed learned reports SHALL remain distinct when port names repeat
 - **AND** learned stations without a direct cable SHALL NOT count as neighbors
 - **AND** a cable missing an index SHALL NOT be measured while learned reports place its peer on several ports
@@ -84,7 +86,9 @@ changes SHALL NOT require a new layout.
 - **WHEN** a current egress to an undrawn target names the index or name of an internal link's port
 - **THEN** the publisher SHALL NOT measure the internal link
 - **AND** its geometry SHALL remain unchanged
-- **AND** this SHALL hold when the external read returned nothing to draw
+- **AND** this SHALL hold when the external read returned nothing to draw, was truncated, failed or did not run
+- **AND** a missing or truncated external read SHALL NOT withhold an internal link whose port no current egress claims
+- **AND** the publisher SHALL NOT publish from an incomplete set of egress claims
 
 #### Scenario: A drawn egress and an internal link identify one port differently
 - **GIVEN** current inventory maps a router interface name to an index

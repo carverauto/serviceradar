@@ -173,14 +173,7 @@ impl TopologyClient {
             if src.stale || !src.is_internal_device() {
                 continue;
             }
-            if edge.kind == "EGRESSES_TO" {
-                claims.insert(EgressClaim {
-                    src_id: src.canonical_id(),
-                    dst_id: dst.canonical_id(),
-                    if_name: edge.if_name.clone(),
-                    if_index: edge.if_index,
-                });
-            }
+            claims.extend(edge.egress_claim());
             if dst.stale || !matches!(dst.kind(), "ASN" | "Prefix") {
                 continue;
             }

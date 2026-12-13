@@ -36,7 +36,15 @@ restore the measurement.
 A single report also places its switch on the peer's port when no other
 evidence identifies the cable there. These placements are collected before any
 cable is bound. Two switches placed on one port leave both cables unmeasured,
-as does another cable that already identifies the port.
+as does another cable that already identifies the port. Only a pair with a
+single cable is placed this way, because a report cannot say which of several
+parallel cables it describes.
+
+A cable that cannot be bound still claims the ports learned for it, and a port
+with two neighbors stays claimed after both cables are rejected. No attachment,
+tunnel or WAN link is measured on such a port, and the learned report is never
+measured itself. A learned port makes no such claim when every cable of the
+pair already has an index on that device, since the report can come from transit.
 
 The graph writer includes the port index in the key of an indexed learned
 report, beside any name, because names can repeat across ports. Reports of one
@@ -56,12 +64,15 @@ peer bindings even when a far endpoint cannot be measured, including a peer
 that names the local tunnel without a usable index. The same rule applies to
 WAN peers on a router port. A truncated external read cannot prove that a
 WAN port is exclusive, so it publishes geometry without WAN measurements.
-The reader also returns every current egress claim, including prefixes and
-vantages that Atlas does not draw. Any second claim on a port by index or
-name withholds its measurement before publication. An undrawn claim also
-withholds an internal link on the same port, because the published degree
-cannot show it. A completed external read keeps its claims even when it has
-no target to draw. The same applies to a drawn WAN link whose name and index
+The topology view pages through every current egress claim, including prefixes
+and vantages that Atlas does not draw, in the same read-only transaction as its
+devices and links. It reads only endpoint identities and the port, and a failed
+page fails the whole view. The drawable external read is separate and capped.
+When it is slow, missing or truncated, internal links are still judged against
+the complete claims. The same claim from both reads counts once. Any second
+claim on a port by index or name withholds its measurement before publication.
+An undrawn claim also withholds an internal link on the same port, because the
+published degree cannot show it. The same applies to a drawn WAN link whose name and index
 point at different ports, and to a WAN link on a port that an internal link
 identifies only by name. Both links keep their geometry and evidence.
 Preserve logical evidence through publication and restart.
