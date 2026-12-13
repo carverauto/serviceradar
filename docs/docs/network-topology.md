@@ -422,6 +422,12 @@ Eligible existing link bindings can use measured counters from
 including host-side guest-port counters, through the same shared reader.
 Counter samples alone do not establish guest adjacency.
 
+When both directions have measured traffic and only one has a packet rate,
+Atlas animates both directions. It weights the two streams by their bit rates
+if both are available. With only a packet rate in one direction and only a bit
+rate in the other, the streams get equal visual weight. This weighting leaves
+the reported rates and totals unchanged.
+
 A fully selected bundle can animate its measured contribution even when some
 selected bindings have no telemetry. Complete totals remain unknown and observed
 coverage is reported separately. Bundles with unselected membership do not

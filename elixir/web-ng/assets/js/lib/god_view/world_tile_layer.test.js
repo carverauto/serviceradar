@@ -728,6 +728,24 @@ describe("world tile rendering contract", () => {
     expect(unavailable.props.getWidth(null, {index: 0})).toBe(0)
   })
 
+  it.each(["forward", "reverse"])("keeps the %s packet lane when its peer only reports octets", side => {
+    const geometry = tile()
+    const packets = {status: "partial", animate: true, observed_packets_per_second: 7}
+    const octets = {status: "unknown", animate: true, observed_octets_per_second: 160}
+    const weights = (packetSide, byteSide) => {
+      const flow = side === "forward" ? {forward: packetSide, reverse: byteSide} : {forward: byteSide, reverse: packetSide}
+      const telemetry = overlay(geometry, {flows: [flow]})
+      const layer = layers(geometry, telemetry).find(item => item.id.endsWith("-packets"))
+      return Array.from(layer.props.data.attributes.instanceFlow).slice(1, 3)
+    }
+
+    // Different units cannot establish a rate ratio. Both directions still have traffic.
+    expect(weights(packets, octets)).toEqual([0.5, 0.5])
+    expect(weights({...packets, observed_octets_per_second: 480}, octets))
+      .toEqual(side === "forward" ? [0.75, 0.25] : [0.25, 0.75])
+    expect(weights(packets, {...octets, animate: false})).toEqual(side === "forward" ? [1, 0] : [0, 1])
+  })
+
   it("keeps canonical packet seeds across tile segments despite local row reordering", () => {
     const geometry = tile()
     const first = layers(geometry, overlay(geometry)).find(layer => layer.id.endsWith("-packets")).props.data
