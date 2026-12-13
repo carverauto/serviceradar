@@ -22,10 +22,11 @@ defmodule ServiceRadar.Inventory.Changes.SyncMetricEventRules do
   # An atomic update never calls change/3, so the hook is registered here too.
   def atomic(changeset, opts, context), do: {:ok, change(changeset, opts, context)}
 
-  defp sync_changed(%{snmp_selection_changed?: true}, settings), do: MetricRuleSync.sync(settings)
+  defp sync_changed(%{snmp_selection_changed?: true} = context, settings),
+    do: MetricRuleSync.sync(settings, context.stored_threshold_names)
 
-  defp sync_changed(%{metric_thresholds_changed?: true}, settings),
-    do: MetricRuleSync.sync(settings)
+  defp sync_changed(%{metric_thresholds_changed?: true} = context, settings),
+    do: MetricRuleSync.sync(settings, context.stored_threshold_names)
 
   defp sync_changed(_context, _settings), do: :ok
 end

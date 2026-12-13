@@ -15,8 +15,10 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
   interface is gone, has since moved to another collection source, or has lost the
   catalog that a changed, non-empty SNMP selection depends on.
 
-  A save that adds counters or passes `metric_source` is checked and synced against one
-  read of the interface, whatever discovery writes during the save.
+  A save that changes an enabled selection or passes `metric_source` is checked and
+  synced against one read of the interface, whatever discovery writes during the save.
+  A changed selection is rejected before any OID is removed when none of its counters
+  can be resolved or is already polled for this interface on its own target.
 
   A device without a profile, credential or host keeps its selection, and saving that
   selection again starts polling once they exist. Any other failure rejects the save.
@@ -142,14 +144,40 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
   defp synced_interface(%{checked_interface: interface}, _settings, _opts), do: {:ok, interface}
   defp synced_interface(_context, settings, opts), do: load_interface(settings, opts)
 
-  defp reconcile(%{snmp_selection_changed?: true}, settings, interface, desired, opts),
-    do: sync_polling(settings, interface, desired, opts)
+  defp reconcile(%{snmp_selection_changed?: true}, settings, interface, desired, opts) do
+    with :ok <- check_pollable(settings, interface, desired, opts),
+         do: sync_polling(settings, interface, desired, opts)
+  end
 
   defp reconcile(_context, settings, interface, desired, opts) do
     if Enum.empty?(selected_oid_names(settings)),
       do: :unchanged,
       else: reconcile_selected(settings, interface, desired, opts)
   end
+
+  defp check_pollable(%{metrics_enabled: true} = settings, interface, desired, opts) do
+    names = Enum.map(settings.metrics_selected, &metric_oid_name(&1, settings.interface_uid))
+
+    if Enum.any?(desired, &(&1.name in names)) do
+      :ok
+    else
+      with {:ok, profile} <- load_polling_profile(settings, opts),
+           {:ok, host} <- resolve_target_host(interface, settings, opts),
+           {:ok, target} <- find_target(profile.id, host, opts),
+           {:ok, existing} <- load_target_oids(target.id, opts),
+           true <- Enum.any?(existing, &(&1.name in names)) do
+        :ok
+      else
+        {:error, reason} when reason != :not_found and reason not in @unconfigured ->
+          {:error, reason}
+
+        _ ->
+          {:error, unresolved_selection()}
+      end
+    end
+  end
+
+  defp check_pollable(_settings, _interface, _desired, _opts), do: :ok
 
   defp reconcile_selected(settings, interface, desired, opts) do
     with {:ok, profile} <- load_polling_profile(settings, opts),
@@ -408,6 +436,13 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
         owner = "SNMP target \"#{target.name}\""
         {:error, selection_error(SNMPCompiler.ambiguous_oid_message(conflict, owner))}
     end
+  end
+
+  @doc false
+  def unresolved_selection do
+    selection_error(
+      "None of the selected counters can be polled on this interface. Run interface discovery, then choose from the counters it lists."
+    )
   end
 
   defp selection_error(message) do

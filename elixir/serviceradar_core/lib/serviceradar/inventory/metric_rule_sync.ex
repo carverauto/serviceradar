@@ -3,8 +3,9 @@ defmodule ServiceRadar.Inventory.MetricRuleSync do
   Sync metric-derived EventRules and StatefulAlertRules from interface settings.
 
   The rules of a metric that is no longer collected are only disabled, so a stored
-  threshold that cannot make a rule never blocks turning collection off. Every
-  failure, including a rejected rule, is returned.
+  threshold that cannot make a rule never blocks turning collection off. So are the
+  rules of a threshold or an alert that was removed. Every failure, including a
+  rejected rule, is returned.
   """
 
   alias ServiceRadar.Actors.SystemActor
@@ -15,13 +16,20 @@ defmodule ServiceRadar.Inventory.MetricRuleSync do
   require Ash.Query
   require Logger
 
-  @spec sync(InterfaceSettings.t()) :: :ok | {:error, term()}
-  def sync(%InterfaceSettings{} = settings) do
+  @doc "Syncs the rules of every stored threshold and of the previously stored names."
+  @spec sync(InterfaceSettings.t(), [String.t()]) :: :ok | {:error, term()}
+  def sync(%InterfaceSettings{} = settings, previous_names) do
     actor = SystemActor.system(:metric_rule_sync)
-    thresholds = normalize_thresholds(settings.metric_thresholds)
+
+    current =
+      Map.new(normalize_thresholds(settings.metric_thresholds), fn {metric, config} ->
+        {normalize_metric_name(metric), config}
+      end)
+
+    thresholds = Map.merge(Map.new(previous_names, &{&1, nil}), current)
 
     Enum.reduce_while(thresholds, :ok, fn {metric, config}, :ok ->
-      case sync_metric(settings, normalize_metric_name(metric), config, actor) do
+      case sync_metric(settings, metric, config, actor) do
         :ok -> {:cont, :ok}
         error -> {:halt, error}
       end
@@ -33,7 +41,7 @@ defmodule ServiceRadar.Inventory.MetricRuleSync do
   end
 
   defp sync_metric(settings, metric_name, config, actor) do
-    if collected?(settings, metric_name) do
+    if config && collected?(settings, metric_name) do
       with :ok <- sync_event_rule(settings, metric_name, config, actor),
            do: sync_alert_rule(settings, metric_name, config, actor)
     else
@@ -66,9 +74,9 @@ defmodule ServiceRadar.Inventory.MetricRuleSync do
 
   defp sync_alert_rule(settings, metric_name, config, actor) do
     alert_config = config_value(config, :alert)
+    name = metric_alert_rule_name(settings, metric_name)
 
     if is_map(alert_config) do
-      name = metric_alert_rule_name(settings, metric_name)
       enabled = metric_rule_enabled?(config) and config_bool(alert_config, :enabled, false)
       window = config_value(alert_config, :window_seconds, 300)
 
@@ -90,7 +98,7 @@ defmodule ServiceRadar.Inventory.MetricRuleSync do
 
       upsert_rule(StatefulAlertRule, name, attrs, actor)
     else
-      :ok
+      disable_rule(StatefulAlertRule, name, actor)
     end
   end
 

@@ -8,8 +8,9 @@ defmodule ServiceRadar.Inventory.Changes.NormalizeInterfaceMetricsConfig do
   groups of that source. The stored groups of the other source are kept.
 
   A save records `snmp_selection_changed?` and `metric_thresholds_changed?` in the
-  context, so later changes act only when the stored SNMP settings really differ. An
-  interface without stored settings counts as off.
+  context, so later changes act only when the stored SNMP settings really differ, with
+  the stored threshold names so the rules of removed ones can be disabled. An interface
+  without stored settings counts as off.
 
   Enabling SNMP collection without naming counters selects the discovered ones. A save
   that adds counters is rejected when none of its counters can be polled. Agent
@@ -147,7 +148,8 @@ defmodule ServiceRadar.Inventory.Changes.NormalizeInterfaceMetricsConfig do
             snmp_selection_changed?:
               selection? and not InterfaceMetrics.same_selection?(stored, proposed),
             metric_thresholds_changed?:
-              thresholds? and not InterfaceMetrics.same_thresholds?(stored, proposed)
+              thresholds? and not InterfaceMetrics.same_thresholds?(stored, proposed),
+            stored_threshold_names: Map.keys(stored.metric_thresholds || %{})
           })
         else
           {:error, error} -> Ash.Changeset.add_error(changeset, error)
@@ -164,7 +166,8 @@ defmodule ServiceRadar.Inventory.Changes.NormalizeInterfaceMetricsConfig do
   defp resolve_selection(changeset, stored, selection?) do
     proposed = proposed_settings(changeset)
 
-    if selection? and added_names(stored, proposed) != [] and
+    if selection? and proposed.metrics_enabled and
+         not InterfaceMetrics.same_selection?(stored, proposed) and
          not Enum.all?(proposed.metrics_selected, &InterfaceMetrics.agent_counter?/1) do
       case SyncSnmpInterfaceConfig.load_interface(settings_key(changeset),
              actor: SystemActor.system(:interface_settings)
@@ -172,10 +175,10 @@ defmodule ServiceRadar.Inventory.Changes.NormalizeInterfaceMetricsConfig do
         {:ok, interface} ->
           changeset
           |> Ash.Changeset.set_context(%{checked_interface: interface})
-          |> offered_selection(proposed, interface)
+          |> offered_selection(stored, proposed, interface)
 
         {:error, :interface_not_found} ->
-          {:error, unresolved_selection()}
+          {:error, SyncSnmpInterfaceConfig.unresolved_selection()}
 
         {:error, error} ->
           {:error, error}
@@ -185,7 +188,7 @@ defmodule ServiceRadar.Inventory.Changes.NormalizeInterfaceMetricsConfig do
     end
   end
 
-  defp offered_selection(changeset, proposed, interface) do
+  defp offered_selection(changeset, stored, proposed, interface) do
     offered =
       if is_integer(interface.if_index),
         do: InterfaceMetrics.pollable_names(interface.available_metrics),
@@ -203,23 +206,13 @@ defmodule ServiceRadar.Inventory.Changes.NormalizeInterfaceMetricsConfig do
       Enum.any?(selected, &(&1 in offered)) ->
         {:ok, Ash.Changeset.force_change_attribute(changeset, :metrics_selected, selected)}
 
+      stored.metrics_enabled and
+          proposed.metrics_selected -- (stored.metrics_selected || []) == [] ->
+        {:ok, changeset}
+
       true ->
-        {:error, unresolved_selection()}
+        {:error, SyncSnmpInterfaceConfig.unresolved_selection()}
     end
-  end
-
-  defp added_names(stored, %{metrics_enabled: true, metrics_selected: names}) do
-    if stored.metrics_enabled, do: names -- (stored.metrics_selected || []), else: names
-  end
-
-  defp added_names(_stored, _proposed), do: []
-
-  defp unresolved_selection do
-    Ash.Error.Changes.InvalidAttribute.exception(
-      field: :metrics_selected,
-      message:
-        "None of the selected counters can be polled on this interface. Run interface discovery, then choose from the counters it lists."
-    )
   end
 
   @impl true

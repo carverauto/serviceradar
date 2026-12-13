@@ -118,6 +118,18 @@ The system SHALL store the Sysmon chart selection for an interface separately fr
 - **THEN** the save is rejected and the stored settings, rules and polling OIDs are unchanged
 - **AND** a stored selection that discovery no longer fully offers can still be saved unchanged
 
+#### Scenario: Last pollable counter deselected
+- **GIVEN** a stored selection of which discovery now offers only one counter
+- **WHEN** a caller deselects that counter and leaves the others selected
+- **THEN** the save is rejected and the polling OIDs are unchanged
+- **AND** it is accepted when the interface's own target still polls one of the others
+
+#### Scenario: Threshold or alert removed
+- **GIVEN** a threshold with generated event and alert rules
+- **WHEN** a caller removes the threshold, or only its alert
+- **THEN** the rules generated for what was removed are disabled
+- **AND** the rules of other counters and interfaces are unchanged
+
 #### Scenario: Catalog replaced while a selection is saved
 - **GIVEN** a new selection that the discovered catalog offers
 - **WHEN** discovery replaces that catalog before the save finishes

@@ -101,6 +101,37 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
     )
   end
 
+  defp poll_counter(id, uid, name, index) do
+    target = polling_target(id, "#{id}.example.test")
+
+    Repo.query!(
+      "INSERT INTO platform.snmp_oid_configs (oid, name, snmp_target_id) VALUES ($1, $2, $3)",
+      ["1.3.6.1.2.1.2.2.1.14.#{index}", "#{name}::#{uid}", target]
+    )
+
+    target
+  end
+
+  defp drop_polled_errors(id, uid) do
+    Repo.query!(
+      """
+      DELETE FROM platform.snmp_oid_configs
+      WHERE name = $1 AND snmp_target_id IN (SELECT id FROM platform.snmp_targets WHERE host = $2)
+      """,
+      ["ifInErrors::#{uid}", "#{id}.example.test"]
+    )
+  end
+
+  defp patch_settings(user, settings, attrs) do
+    {:ok, token, _claims} = Guardian.create_access_token(user)
+    data = %{"type" => "interface_setting", "id" => settings.id, "attributes" => attrs}
+
+    build_conn()
+    |> put_req_header("authorization", "Bearer #{token}")
+    |> put_req_header("content-type", "application/vnd.api+json")
+    |> patch("/api/v2/interface-settings/#{settings.id}", %{"data" => data})
+  end
+
   # A Sysmon port that an independent SNMP target already polls.
   defp polled_host_port(id, uid, index) do
     host = "#{id}.example.test"
@@ -117,12 +148,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
       }
     ])
 
-    target = polling_target(id, host)
-
-    Repo.query!(
-      "INSERT INTO platform.snmp_oid_configs (oid, name, snmp_target_id) VALUES ($1, $2, $3)",
-      ["1.3.6.1.2.1.2.2.1.14.#{index}", "ifInErrors::#{uid}", target]
-    )
+    target = poll_counter(id, uid, "ifInErrors", index)
 
     fn ->
       %{rows: [[count]]} =
@@ -1860,17 +1886,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
       user: user,
       device_uid: id
     } do
-      {:ok, token, _claims} = Guardian.create_access_token(user)
-
-      patch = fn settings, attrs ->
-        data = %{"type" => "interface_setting", "id" => settings.id, "attributes" => attrs}
-
-        build_conn()
-        |> put_req_header("authorization", "Bearer #{token}")
-        |> put_req_header("content-type", "application/vnd.api+json")
-        |> Phoenix.ConnTest.patch("/api/v2/interface-settings/#{settings.id}", %{"data" => data})
-        |> json_response(200)
-      end
+      patch = fn settings, attrs -> user |> patch_settings(settings, attrs) |> json_response(200) end
 
       action = fn settings, attrs ->
         {:ok, _} =
@@ -1882,7 +1898,9 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
       uid = "ifindex:98"
       _polled? = polled_host_port(id, uid, 98)
       put_catalog(id, uid, @error_catalog)
-      Repo.query!("DELETE FROM platform.snmp_oid_configs WHERE name = $1", ["ifInErrors::#{uid}"])
+      sibling = "#{id}-sibling"
+      poll_counter(sibling, uid, "ifInErrors", 98)
+      drop_polled_errors(id, uid)
       threshold = %{"comparison" => "gt", "value" => 5, "alert" => %{"enabled" => true}}
 
       rules = fn ->
@@ -1936,6 +1954,112 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
 
       patch.(current.(), %{"metric_thresholds" => %{"ifInErrors" => %{threshold | "value" => 9}}})
       assert rules.() == [true, true]
+      assert polled_names(sibling) == ["ifInErrors::#{uid}"]
+    end
+
+    test "removing a threshold or its alert disables only the rules it generated", %{
+      scope: scope,
+      user: user,
+      device_uid: id
+    } do
+      uid = "ifindex:100"
+      _polled? = polled_host_port(id, uid, 100)
+      put_catalog(id, uid, [@out_errors | @error_catalog])
+      limit = %{"comparison" => "gt", "value" => 5}
+      alerting = Map.put(limit, "alert", %{"enabled" => true})
+      percentage = Map.put(alerting, "threshold_type", "percentage")
+
+      rules = fn counter ->
+        for {table, kind} <- [{"event_rules", "event"}, {"stateful_alert_rules", "alert"}] do
+          name = "metric:#{kind}:#{id}:#{uid}:#{counter}"
+          %{rows: [[enabled]]} = Repo.query!("SELECT enabled FROM platform.#{table} WHERE name = $1", [name])
+          enabled
+        end
+      end
+
+      patch = fn thresholds ->
+        {:ok, settings} = InterfaceSettings.get_by_interface(id, uid, scope: scope)
+        user |> patch_settings(settings, %{"metric_thresholds" => thresholds}) |> json_response(200)
+      end
+
+      upsert = fn thresholds ->
+        {:ok, _} = InterfaceSettings.upsert(id, uid, %{metric_thresholds: thresholds}, scope: scope)
+      end
+
+      for save <- [patch, upsert],
+          {thresholds, inbound, outbound} <- [
+            {%{"ifInErrors" => limit, "ifOutErrors" => percentage}, [true, false], [true, true]},
+            {%{"ifOutErrors" => percentage}, [false, false], [true, true]},
+            {%{}, [false, false], [false, false]}
+          ] do
+        initial = %{"ifInErrors" => alerting, "ifOutErrors" => alerting}
+        on = %{metrics_enabled: true, metrics_selected: ["ifInErrors", "ifOutErrors"], metric_thresholds: initial}
+        {:ok, _} = InterfaceSettings.upsert(id, uid, on, scope: scope)
+        assert {rules.("ifInErrors"), rules.("ifOutErrors")} == {[true, true], [true, true]}
+
+        Repo.update_all(
+          from(s in "interface_settings", where: s.device_id == ^id and s.interface_uid == ^uid),
+          set: [metric_thresholds: %{initial | "ifOutErrors" => percentage}]
+        )
+
+        save.(thresholds)
+        {:ok, saved} = InterfaceSettings.get_by_interface(id, uid, scope: scope)
+        assert saved.metric_thresholds == thresholds
+        assert {rules.("ifInErrors"), rules.("ifOutErrors")} == {inbound, outbound}
+      end
+    end
+
+    test "deselecting the last counter that can be polled is rejected unless another is still polled", %{
+      scope: scope,
+      user: user,
+      device_uid: id
+    } do
+      uid = "ifindex:101"
+      _polled? = polled_host_port(id, uid, 101)
+      poll_counter("#{id}-sibling", uid, "ifInOctets", 101)
+      packets = %{"name" => "ifInUcastPkts", "oid" => "1.3.6.1.2.1.2.2.1.11", "data_type" => "counter"}
+      partial = %{metrics_enabled: true, metrics_selected: ["ifInOctets", "ifOutErrors"]}
+
+      stored = fn ->
+        {:ok, settings} = InterfaceSettings.get_by_interface(id, uid, scope: scope)
+        settings
+      end
+
+      patch = fn names ->
+        case patch_settings(user, stored.(), %{"metrics_selected" => names}) do
+          %{status: 200} -> :ok
+          %{status: status} when status in 400..499 -> :rejected
+        end
+      end
+
+      upsert = fn names ->
+        case InterfaceSettings.upsert(id, uid, %{metrics_enabled: true, metrics_selected: names}, scope: scope) do
+          {:ok, _} -> :ok
+          {:error, _} -> :rejected
+        end
+      end
+
+      for save <- [patch, upsert] do
+        put_catalog(id, uid, [@out_errors])
+        {:ok, _} = InterfaceSettings.upsert(id, uid, partial, scope: scope)
+
+        for catalog <- [[@out_errors], [@out_errors, packets]] do
+          put_catalog(id, uid, catalog)
+          assert save.(["ifInOctets"]) == :rejected
+          assert stored.().metrics_selected == partial.metrics_selected
+          assert polled_names(id) == ["ifOutErrors::#{uid}"]
+        end
+
+        put_catalog(id, uid, [@out_errors | @octet_catalog])
+        {:ok, _} = InterfaceSettings.upsert(id, uid, partial, scope: scope)
+        put_catalog(id, uid, [@out_errors])
+        assert save.(["ifInOctets"]) == :ok
+        assert polled_names(id) == ["ifInOctets::#{uid}"]
+
+        off = %{metrics_enabled: false, metrics_selected: []}
+        assert {:ok, _} = InterfaceSettings.upsert(id, uid, off, scope: scope)
+        assert polled_names(id) == []
+      end
     end
 
     test "discovery that replaces the catalog during a save does not leave a chosen counter unpolled", %{
@@ -1944,6 +2068,8 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
     } do
       uid = "ifindex:99"
       _polled? = polled_host_port(id, uid, 99)
+      sibling = "#{id}-sibling"
+      poll_counter(sibling, uid, "ifInErrors", 99)
       off = %{metrics_enabled: false, metrics_selected: []}
 
       save = fn changeset ->
@@ -1958,7 +2084,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
       for names <- [["ifInErrors"], []], opts <- [[], [context: %{metric_source: :snmp}], :update] do
         put_catalog(id, uid, @error_catalog)
         {:ok, stored} = InterfaceSettings.upsert(id, uid, off, scope: scope)
-        Repo.query!("DELETE FROM platform.snmp_oid_configs WHERE name = $1", ["ifInErrors::#{uid}"])
+        drop_polled_errors(id, uid)
         attrs = %{metrics_enabled: true, metrics_selected: names}
 
         changeset =
@@ -1971,6 +2097,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
 
         assert {:ok, %{metrics_selected: ["ifInErrors"]}} = save.(changeset)
         assert polled_names(id) == ["ifInErrors::#{uid}"]
+        assert polled_names(sibling) == ["ifInErrors::#{uid}"]
       end
     end
 
