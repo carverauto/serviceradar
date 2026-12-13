@@ -912,7 +912,8 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
         }
       ]
 
-      # Entry 1: archive-verified (1,000 MiB >= 921.6 MiB high water) covered by Hold 1 -> PD5 pins archive copy, NOT local copy
+      # Entry 1: archive-verified (1,000 MiB >= 921.6 MiB high water) covered by Hold 1
+      # -> PD5 pins archive copy, NOT local copy
       # Entry 2: in-flight pending (200 MiB) -> not in the bucket yet, so not non-reapable
       # Entry 3: local-only not_required (64 MiB) covered by Hold 2 -> PD5 pins local copy
       catalog_entries = [
