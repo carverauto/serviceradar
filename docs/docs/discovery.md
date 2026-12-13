@@ -57,6 +57,22 @@ detail beyond what SNMP alone provides.
 SNMP, LLDP, and CDP remain the universal baseline and are authoritative wherever
 they provide stronger interface attribution than vendor-API data.
 
+Mapper interprets each LLDP chassis and port identifier using its own subtype.
+Mapper formats a six-byte identifier as a MAC address when its subtype declares
+a MAC address or is missing. For other identifiers, Mapper publishes invalid
+UTF-8 and values containing a NUL byte as `base64:` followed by the standard
+Base64 encoding of the original bytes.
+
+Text with an explicit non-MAC subtype retains its whitespace and spelling,
+including MAC-shaped text. For other text, Mapper trims surrounding whitespace.
+If the text as it would be published starts with `base64:`, Mapper encodes the
+original bytes to distinguish it from an encoded binary identifier. Topology
+observations leave the target MAC field empty for chassis IDs with an explicit
+non-MAC subtype and for chassis IDs encoded with `base64:`.
+
+Mapper keeps the first usable management IPv4 address for each exact LLDP
+neighbor row and ignores addresses with no matching row.
+
 When a topology link reports a local interface index without a name, Mapper
 uses interface observations from that device in the same discovery job. It
 prefers an exact device ID. Address fallback requires unambiguous ownership

@@ -355,7 +355,9 @@ type TopologyLink struct {
 	LocalIfName        string
 	inferredIfName     bool
 	NeighborChassisID  string
+	literalChassisID   bool
 	NeighborPortID     string
+	literalPortID      bool
 	NeighborPortDescr  string
 	NeighborSystemName string
 	NeighborMgmtAddr   string

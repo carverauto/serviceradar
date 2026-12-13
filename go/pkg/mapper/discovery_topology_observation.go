@@ -66,7 +66,17 @@ func buildTopologyObservationV2(link *TopologyLink) *TopologyObservationV2 {
 	if sourceUID == "" {
 		sourceUID = strings.TrimSpace(link.LocalDeviceIP)
 	}
-	targetUID := strings.TrimSpace(link.NeighborChassisID)
+	chassisID := link.NeighborChassisID
+	chassisMAC := ""
+	if !link.literalChassisID {
+		chassisID = strings.TrimSpace(chassisID)
+		chassisMAC = chassisID
+	}
+	portID := link.NeighborPortID
+	if !link.literalPortID {
+		portID = strings.TrimSpace(portID)
+	}
+	targetUID := chassisID
 	if targetUID == "" {
 		targetUID = strings.TrimSpace(link.NeighborMgmtAddr)
 	}
@@ -98,8 +108,8 @@ func buildTopologyObservationV2(link *TopologyLink) *TopologyObservationV2 {
 			UID:      targetUID,
 			DeviceID: neighborDeviceID,
 			IP:       strings.TrimSpace(link.NeighborMgmtAddr),
-			MAC:      strings.TrimSpace(link.NeighborChassisID),
-			PortID:   strings.TrimSpace(link.NeighborPortID),
+			MAC:      chassisMAC,
+			PortID:   portID,
 			SysName:  strings.TrimSpace(link.NeighborSystemName),
 		},
 		RawAttributes: map[string]string{
