@@ -3,6 +3,7 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJobTest do
 
   import ExUnit.CaptureLog
 
+  alias ServiceRadarCoreElx.CameraRecording.ArchiveObjects
   alias ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJob
   alias ServiceRadarCoreElx.Test.StorageHTTPFixture, as: Fixture
 
@@ -22,10 +23,10 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJobTest do
     def resumable_entries(_now, limit), do: {:ok, Enum.take(get(:resumable), limit)}
     def due_entries(_settings, _entitlement, _now, limit), do: {:ok, Enum.take(get(:due), limit)}
 
-    def begin(entry, attrs, _now) do
+    def begin(entry, attrs, now) do
       case get(:begin) do
         :ok ->
-          log({:begin, entry.id, attrs})
+          log({:begin, entry.id, attrs}, now)
           {:ok, %{entry: %{entry | archive_state: :deleting}, disposition: %{entry_id: entry.id}}}
 
         {:error, _} = error ->
@@ -34,17 +35,20 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJobTest do
     end
 
     def requested_disposition(entry), do: {:ok, %{entry_id: entry.id}}
-    def complete(entry, _disposition, _now), do: record({:complete, entry.id})
-    def refused(entry, _disposition, opts), do: record({:refused, entry.id, opts[:intact?]})
-    def missing(entry, disposition, class, _now), do: record({:missing, entry.id, disposition, class})
-    def failed(entry, class, _now), do: record({:failed, entry.id, class})
+    def complete(entry, _disposition, now), do: record({:complete, entry.id}, now)
+    def refused(entry, _disposition, opts), do: record({:refused, entry.id, opts[:intact?]}, opts[:now])
+    def missing(entry, disposition, class, now), do: record({:missing, entry.id, disposition, class}, now)
+    def failed(entry, class, now), do: record({:failed, entry.id, class}, now)
 
-    defp record(event) do
-      log(event)
+    defp record(event, now) do
+      log(event, now)
       {:ok, event}
     end
 
-    defp log(event), do: Agent.update(__MODULE__, &%{&1 | events: [event | &1.events]})
+    defp log(event, now) do
+      Agent.update(__MODULE__, &%{&1 | events: [event | &1.events], times: [{elem(event, 0), now} | &1.times]})
+    end
+
     defp get(key), do: Agent.get(__MODULE__, &Map.fetch!(&1, key))
   end
 
@@ -70,6 +74,7 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJobTest do
                resumable: [],
                begin: :ok,
                events: [],
+               times: [],
                objects: %{},
                markers: MapSet.new(),
                mode: nil,
@@ -178,9 +183,12 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJobTest do
   test "a request still open at the end of the pass is cut off and its entry left for the next one", ctx do
     entry = seed(1)
     put(due: [{entry, 30}], mode: {:hold_delete, self()})
-    opts = Keyword.put(ctx.opts, :deadline, System.monotonic_time(:millisecond) + 2_000)
+    deadline = System.monotonic_time(:millisecond) + 2_000
+    opts = Keyword.put(ctx.opts, :deadline, deadline)
 
     assert {:ok, %{status: :ok, deleted: 0, skipped: 1, failed: 0}} = ArchiveRetentionJob.run_pass(opts)
+    # The fixture itself lets go of the connection only after 10 seconds.
+    assert System.monotonic_time(:millisecond) < deadline + 4_000
     assert_received {:held_response, _}
     assert Enum.any?(events(), &match?({:begin, _, _}, &1))
     refute Enum.any?(events(), &(elem(&1, 0) in [:complete, :failed, :missing]))
@@ -301,6 +309,38 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJobTest do
 
     assert {:failed, entry.id, "provider_denied"} in events()
     refute {:complete, entry.id} in events()
+  end
+
+  test "records each outcome at the time it happened, not at the start of the pass", ctx do
+    [expired, locked, missing] = for n <- 1..3, do: seed(n)
+    update_object(locked, "init.mp4", &Map.put(&1, :locked, true))
+    update_object(missing, "init.mp4", fn _object -> nil end)
+    unreadable = %{seed(4) | archive_state: :deleting, nvr_archive_receipt_id: nil}
+    put(due: for(entry <- [expired, locked, missing], do: {entry, 30}), resumable: [unreadable])
+
+    started = DateTime.utc_now()
+
+    assert {:ok, %{deleted: 1, refused: 1, missing: 1, failed: 1}} = ArchiveRetentionJob.run_pass(ctx.opts)
+
+    finished = DateTime.utc_now()
+    times = Agent.get(Catalog, & &1.times)
+    assert times |> Keyword.keys() |> Enum.uniq() |> Enum.sort() == [:begin, :complete, :failed, :missing, :refused]
+
+    for {_kind, time} <- times do
+      assert DateTime.compare(time, started) != :lt
+      assert DateTime.compare(time, finished) != :gt
+    end
+  end
+
+  test "recognizes the quarantine prefix only below the binding namespace" do
+    binding = %{namespace: "recordings/_quarantine/site-a"}
+    receipt = fn key -> %{objects: [%{"key" => key, "etag" => "\"e\"", "length" => 1}]} end
+    key = "recordings/_quarantine/site-a/block/init.mp4"
+
+    assert {:ok, [%{key: ^key}]} = ArchiveObjects.from_receipt(receipt.(key), binding)
+
+    assert {:error, :invalid_archive_receipt} =
+             ArchiveObjects.from_receipt(receipt.("recordings/_quarantine/site-a/_quarantine/block/init.mp4"), binding)
   end
 
   test "refuses receipt keys outside the recording namespace", ctx do

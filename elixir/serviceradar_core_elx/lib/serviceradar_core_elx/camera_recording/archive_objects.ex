@@ -49,7 +49,8 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveObjects do
 
   defp parse(%{"key" => key, "etag" => etag, "length" => length} = object, prefix)
        when is_binary(key) and is_binary(etag) and etag != "" and is_integer(length) and length >= 0 do
-    if String.starts_with?(key, prefix) and "_quarantine" not in String.split(key, "/") do
+    if String.starts_with?(key, prefix) and
+         "_quarantine" not in (key |> String.replace_prefix(prefix, "") |> String.split("/")) do
       {:ok, %{key: key, etag: etag, length: length, version_id: object["version_id"]}}
     else
       :error

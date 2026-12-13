@@ -196,7 +196,7 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJob do
     }
 
     with :ok <- check_pass_open(ctx),
-         {:ok, %{entry: entry, disposition: disposition}} <- ctx.catalog.begin(entry, attrs, ctx.now) do
+         {:ok, %{entry: entry, disposition: disposition}} <- ctx.catalog.begin(entry, attrs, DateTime.utc_now()) do
       remove(entry, disposition, objects, present, provider, ctx)
     else
       {:skip, reason} -> {:skipped, reason}
@@ -236,7 +236,7 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJob do
     end)
     |> case do
       :ok ->
-        entry |> ctx.catalog.complete(disposition, ctx.now) |> outcome(:deleted)
+        entry |> ctx.catalog.complete(disposition, DateTime.utc_now()) |> outcome(:deleted)
 
       {:skip, reason} ->
         {:skipped, reason}
@@ -245,7 +245,7 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJob do
         intact? = index == 0 and length(present) == length(objects)
 
         entry
-        |> ctx.catalog.refused(disposition, intact?: intact?, now: ctx.now)
+        |> ctx.catalog.refused(disposition, intact?: intact?, now: DateTime.utc_now())
         |> outcome(:refused, :blocked_by_provider)
 
       {:error, reason, _index} ->
@@ -254,7 +254,7 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJob do
   end
 
   defp missing(entry, disposition, reason, ctx),
-    do: entry |> ctx.catalog.missing(disposition, Atom.to_string(reason), ctx.now) |> outcome(:missing)
+    do: entry |> ctx.catalog.missing(disposition, Atom.to_string(reason), DateTime.utc_now()) |> outcome(:missing)
 
   # The pass ended mid-way. Whatever state was committed stands.
   defp unknown(_mode, _entry, :pass_deadline, _ctx), do: {:skipped, :pass_deadline}
@@ -264,7 +264,7 @@ defmodule ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJob do
 
   defp unknown(:resume, entry, reason, ctx) do
     class = error_atom(reason)
-    entry |> ctx.catalog.failed(Atom.to_string(class), ctx.now) |> outcome(:failed, class)
+    entry |> ctx.catalog.failed(Atom.to_string(class), DateTime.utc_now()) |> outcome(:failed, class)
   end
 
   defp outcome(result, kind, reason \\ nil)
