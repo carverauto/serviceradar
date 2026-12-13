@@ -214,7 +214,8 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveDBTest do
     assert ret_html =~ "at the current rate"
 
     # Pre-save phx-change what-if with a 1 GiB (1,073,741,824 B) object budget:
-    # 80% low water = 858,993,459 B / 104,857,600 B/day = ~8.2 days (capacity binds)
+    # The two uploads have receipts but no catalog entries, so neither can be overwritten.
+    # (858,993,459 B at 80% low water - 209,715,200 B) / 104,857,600 B/day = ~6.2 days
     changed_html =
       ret_view
       |> element("#recording-retention-settings-form")
@@ -228,8 +229,8 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveDBTest do
         }
       })
 
-    assert changed_html =~ "Object archive holds about 8.2 days"
-    assert changed_html =~ "configured 30 days, effective about 8.2 days (capacity binds)"
+    assert changed_html =~ "Object archive holds about 6.2 days"
+    assert changed_html =~ "configured 30 days, effective about 6.2 days (capacity binds)"
 
     # Persist E1 retention settings with explicit confirmations for overwrite_oldest and reap_oldest
     saved_html =
@@ -262,7 +263,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveDBTest do
 
     assert saved_html =~ "Confirmed: overwrite_oldest"
     assert saved_html =~ "Confirmed: reap_oldest"
-    assert saved_html =~ "configured 30 days, effective about 8.2 days (capacity binds)"
+    assert saved_html =~ "configured 30 days, effective about 6.2 days (capacity binds)"
 
     {:ok, persisted} = RecordingArchiveSettings.get_settings(actor: actor)
     assert persisted.retention_credential_secret_id == retention_secret.id
