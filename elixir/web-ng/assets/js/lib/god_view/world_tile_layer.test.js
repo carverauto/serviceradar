@@ -31,6 +31,20 @@ function layers(geometry, telemetry, controls = {}) {
   return layer.renderSubLayers({id: "synthetic-tile", data: geometry}).filter(Boolean)
 }
 
+function groveTraffic() {
+  const servedAt = Date.UTC(2001, 3, 5, 6, 7, 8)
+  const revision = "d".repeat(64)
+  const fetcher = vi.fn().mockImplementation(async () => new globalThis.Response(JSON.stringify({
+    layout_version: "synthetic-layout", generation: 2, level_id: "grove", revision,
+    rates: [[null, null, 9, null]], fresh_until: [[null, null, servedAt + 30_000, null]],
+  }), {headers: {"x-sr-topology-server-time": String(servedAt)}}))
+  vi.stubGlobal("fetch", fetcher)
+  const page = {setSceneTraffic: vi.fn()}
+  const traffic = new WorldSceneTraffic({layout_version: "synthetic-layout", generation: 2},
+    new globalThis.Headers({"x-sr-topology-traffic-revision": revision, "x-sr-topology-level-id": "grove"}), page, "")
+  return {page, traffic, fetcher}
+}
+
 describe("world tile rendering contract", () => {
   it("keeps the overview current behind a detail page and clears detail rates if the manifest fails", async () => {
     const renderer = new WorldMapRenderer({}, vi.fn(), vi.fn())
@@ -54,21 +68,14 @@ describe("world tile rendering contract", () => {
 
   it("expires detail rates while an overview refresh is stalled", async () => {
     vi.useFakeTimers({toFake: ["setTimeout", "clearTimeout", "performance"]})
-    const servedAt = Date.UTC(2001, 3, 5, 6, 7, 8)
-    const revision = "d".repeat(64)
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new globalThis.Response(JSON.stringify({
-      layout_version: "synthetic-layout", generation: 2, level_id: "grove", revision,
-      rates: [[null, null, 9, null]], fresh_until: [[null, null, servedAt + 30_000, null]],
-    }), {headers: {"x-sr-topology-server-time": String(servedAt)}})))
+    const {page, traffic} = groveTraffic()
     const renderer = new WorldMapRenderer({}, vi.fn(), vi.fn())
     try {
       renderer.channel = {}
       vi.spyOn(renderer, "refreshManifest").mockResolvedValue()
       let finish
       const stalled = vi.spyOn(renderer.overlays, "poll").mockReturnValue(new Promise(resolve => {finish = resolve}))
-      const page = {setSceneTraffic: vi.fn()}
-      renderer.sceneTraffic = new WorldSceneTraffic({layout_version: "synthetic-layout", generation: 2},
-        new globalThis.Headers({"x-sr-topology-traffic-revision": revision, "x-sr-topology-level-id": "grove"}), page, "")
+      renderer.sceneTraffic = traffic
       const polling = renderer.poll()
       await vi.waitFor(() => expect(stalled).toHaveBeenCalledTimes(1))
       expect(page.setSceneTraffic).toHaveBeenLastCalledWith([[null, null, 9, null]])
@@ -79,6 +86,54 @@ describe("world tile rendering contract", () => {
     } finally {
       vi.useRealTimers()
       vi.unstubAllGlobals()
+    }
+  })
+
+  it("keeps the detail sample when only other layers change and reads again when Traffic is enabled", async () => {
+    vi.useFakeTimers({toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "performance"]})
+    const domNode = () => ({style: {}, append(...children) {this.firstChild ??= children[0]}, replaceChildren() {}, querySelectorAll() {return []}, setAttribute() {}, addEventListener() {}, remove() {}})
+    vi.stubGlobal("document", {createElement: domNode, addEventListener() {}})
+    vi.stubGlobal("window", {location: {pathname: "/topology"}, addEventListener() {}, removeEventListener() {}})
+    vi.stubGlobal("ResizeObserver", class {observe() {} disconnect() {}})
+    vi.spyOn(luma, "createDevice").mockReturnValue(new Promise(() => {}))
+    vi.spyOn(Deck.prototype, "_createAnimationLoop").mockReturnValue({start() {}, stop() {}, destroy() {}, setProps() {}})
+    const {page, traffic, fetcher} = groveTraffic()
+    const handlers = new Map()
+    const renderer = new WorldMapRenderer({...domNode(), clientWidth: 800, clientHeight: 600}, vi.fn(),
+      (name, handler) => handlers.set(name, handler))
+    vi.spyOn(renderer, "poll").mockResolvedValue()
+    try {
+      await renderer.mount()
+      const redraw = vi.spyOn(renderer, "render").mockImplementation(() => {})
+      const forwarded = vi.fn()
+      renderer.detailHandlers = new Map([["god_view:set_layers", forwarded]])
+      renderer.sceneTraffic = traffic
+      const setLayers = layers => handlers.get("god_view:set_layers")({layers})
+      await traffic.poll(true)
+      expect(page.setSceneTraffic.mock.calls).toEqual([[[[null, null, 9, null]]]])
+
+      setLayers({mantle: false, atmosphere: true})
+      await vi.advanceTimersByTimeAsync(29_999)
+      expect(fetcher).toHaveBeenCalledTimes(1)
+      expect(page.setSceneTraffic).toHaveBeenCalledTimes(1)
+      expect(forwarded).toHaveBeenLastCalledWith({layers: {mantle: false, atmosphere: true}})
+      expect(renderer.links).toBe(false)
+      expect(redraw).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(page.setSceneTraffic).toHaveBeenLastCalledWith([[null, null, null, null]])
+
+      setLayers({mantle: false, atmosphere: false})
+      expect(page.setSceneTraffic).toHaveBeenLastCalledWith(null)
+      expect(fetcher).toHaveBeenCalledTimes(1)
+      setLayers({mantle: false, atmosphere: true})
+      await vi.advanceTimersByTimeAsync(0)
+      await vi.waitFor(() => expect(page.setSceneTraffic).toHaveBeenLastCalledWith([[null, null, 9, null]]))
+      expect(fetcher).toHaveBeenCalledTimes(2)
+    } finally {
+      renderer.destroy()
+      vi.restoreAllMocks()
+      vi.unstubAllGlobals()
+      vi.useRealTimers()
     }
   })
 

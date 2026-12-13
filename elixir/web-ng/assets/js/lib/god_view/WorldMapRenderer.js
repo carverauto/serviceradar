@@ -232,9 +232,11 @@ export default class WorldMapRenderer {
     })
     this.handleEvent("god_view:set_layers", ({layers}) => {
       this.setSceneControl("god_view:set_layers", {layers})
-      this.packetFlow = layers?.atmosphere !== false
+      const packetFlow = layers?.atmosphere !== false
+      const trafficToggled = packetFlow !== this.packetFlow
+      this.packetFlow = packetFlow
       this.links = layers?.mantle !== false
-      void this.sceneTraffic?.poll(this.packetFlow)
+      if (trafficToggled) void this.sceneTraffic?.poll(packetFlow)
       this.render()
     })
     this.handleEvent("god_view:set_bitmap_query", ({query}) => this.setBitmapQuery(query))
