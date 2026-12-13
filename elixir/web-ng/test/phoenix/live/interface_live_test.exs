@@ -76,6 +76,21 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
 
   @error_catalog [%{"name" => "ifInErrors", "oid" => "1.3.6.1.2.1.2.2.1.14", "data_type" => "counter"}]
 
+  @out_errors %{"name" => "ifOutErrors", "oid" => "1.3.6.1.2.1.2.2.1.20", "data_type" => "counter"}
+
+  defp polled_names(id) do
+    %{rows: rows} =
+      Repo.query!(
+        """
+        SELECT o.name FROM platform.snmp_oid_configs o
+        JOIN platform.snmp_targets t ON t.id = o.snmp_target_id WHERE t.host = $1 ORDER BY o.name
+        """,
+        ["#{id}.example.test"]
+      )
+
+    List.flatten(rows)
+  end
+
   defp put_catalog(id, uid, metrics) do
     Repo.update_all(
       from(i in "discovered_interfaces", where: i.device_id == ^id and i.interface_uid == ^uid),
@@ -931,7 +946,154 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
 
       tune.()
       save.(on.(["ifInErrors"]))
-      assert state.() == {true, 1.0}
+      assert state.() == {true, 8.0}
+    end
+
+    test "a host with two targets rejects SNMP saves until the target is unambiguous", %{scope: scope, device_uid: id} do
+      uid = "ifindex:68"
+      _polled? = polled_host_port(id, uid, 68)
+      put_catalog(id, uid, [@out_errors | @error_catalog])
+      on = &%{metrics_enabled: true, metrics_selected: &1}
+      off = %{metrics_enabled: false, metrics_selected: []}
+      {:ok, _} = InterfaceSettings.upsert(id, uid, on.(["ifInErrors"]), scope: scope)
+
+      Repo.query!(
+        """
+        INSERT INTO platform.snmp_targets (name, host, port, snmp_profile_id)
+        SELECT name || '-alternate', host, 1161, snmp_profile_id FROM platform.snmp_targets WHERE host = $1
+        """,
+        ["#{id}.example.test"]
+      )
+
+      for attrs <- [on.(["ifInErrors", "ifOutErrors"]), on.(["ifInErrors"]), off] do
+        assert {:error, _} = InterfaceSettings.upsert(id, uid, attrs, scope: scope)
+        assert {:ok, %{metrics_selected: ["ifInErrors"]}} = InterfaceSettings.get_by_interface(id, uid, scope: scope)
+        assert polled_names(id) == ["ifInErrors::#{uid}"]
+      end
+
+      Repo.query!("DELETE FROM platform.snmp_targets WHERE host = $1 AND port = 1161", ["#{id}.example.test"])
+      assert {:ok, _} = InterfaceSettings.upsert(id, uid, off, scope: scope)
+      assert polled_names(id) == []
+    end
+
+    test "a threshold saves only with the alert it asks for, and a bad stored one can still be turned off", %{
+      scope: scope,
+      device_uid: id
+    } do
+      uid = "ifindex:69"
+      _polled? = polled_host_port(id, uid, 69)
+      put_catalog(id, uid, @error_catalog)
+
+      limit = fn window ->
+        alert = %{"enabled" => true, "window_seconds" => window}
+        %{metric_thresholds: %{"ifInErrors" => %{"comparison" => "gt", "value" => 5, "alert" => alert}}}
+      end
+
+      rule = fn ->
+        Repo.query!(
+          "SELECT enabled, window_seconds, bucket_seconds FROM platform.stateful_alert_rules WHERE name = $1",
+          ["metric:alert:#{id}:#{uid}:ifInErrors"]
+        ).rows
+      end
+
+      on = %{metrics_enabled: true, metrics_selected: ["ifInErrors"]}
+      assert {:error, _} = InterfaceSettings.upsert(id, uid, Map.merge(on, limit.(0)), scope: scope)
+      assert {:ok, nil} = InterfaceSettings.get_by_interface(id, uid, scope: scope, not_found_error?: false)
+      assert rule.() == []
+
+      for window <- [90, 300, 61] do
+        assert {:ok, _} = InterfaceSettings.upsert(id, uid, Map.merge(on, limit.(window)), scope: scope)
+        assert [[true, ^window, bucket]] = rule.()
+        assert bucket in 1..60 and rem(window, bucket) == 0
+      end
+
+      assert {:error, _} = InterfaceSettings.upsert(id, uid, limit.(0), scope: scope)
+      assert [[true, 61, _bucket]] = rule.()
+
+      Repo.update_all(
+        from(s in "interface_settings", where: s.device_id == ^id and s.interface_uid == ^uid),
+        set: [metric_thresholds: limit.(0).metric_thresholds]
+      )
+
+      off = %{metrics_enabled: false, metrics_selected: []}
+      assert {:ok, _} = InterfaceSettings.upsert(id, uid, off, scope: scope)
+      assert [[false, 61, _bucket]] = rule.()
+    end
+
+    test "saving the same selection adds counters discovered later and keeps tuned ones", %{
+      scope: scope,
+      device_uid: id
+    } do
+      uid = "ifindex:70"
+      _polled? = polled_host_port(id, uid, 70)
+
+      [inbound | later] =
+        for {name, column} <- [ifInOctets: 10, ifInUcastPkts: 11, ifOutOctets: 16, ifOutUcastPkts: 17] do
+          %{"name" => "#{name}", "oid" => "1.3.6.1.2.1.2.2.1.#{column}", "data_type" => "counter"}
+        end
+
+      put_catalog(id, uid, [inbound])
+      octets = %{metrics_enabled: true, metrics_selected: ["ifInOctets", "ifOutOctets"]}
+      {:ok, _} = InterfaceSettings.upsert(id, uid, octets, scope: scope)
+      assert polled_names(id) == ["ifInOctets::#{uid}"]
+
+      tuned =
+        "FROM platform.snmp_oid_configs WHERE snmp_target_id IN (SELECT id FROM platform.snmp_targets WHERE host = $1)"
+
+      Repo.query!("UPDATE platform.snmp_oid_configs SET scale = 8 WHERE id IN (SELECT id #{tuned})", [
+        "#{id}.example.test"
+      ])
+
+      put_catalog(id, uid, [inbound | later])
+
+      for _ <- 1..2 do
+        assert InterfaceData.bulk_update_metrics(scope, id, [uid], true, %{uid => :snmp}) == 1
+
+        assert Repo.query!("SELECT name, scale #{tuned} ORDER BY name", ["#{id}.example.test"]).rows == [
+                 ["ifInOctets::#{uid}", 8.0],
+                 ["ifInUcastPkts::#{uid}", 1.0],
+                 ["ifOutOctets::#{uid}", 1.0],
+                 ["ifOutUcastPkts::#{uid}", 1.0]
+               ]
+      end
+    end
+
+    test "losing an ordinary port's catalog rejects a stale choice but not turning collection off", %{
+      conn: conn,
+      scope: scope,
+      device_uid: id
+    } do
+      uid = "ifindex:71"
+      path = ~p"/devices/#{id}/interfaces/#{uid}"
+      _polled? = polled_host_port(id, uid, 71)
+
+      Repo.update_all(
+        from(i in "discovered_interfaces", where: i.device_id == ^id and i.interface_uid == ^uid),
+        set: [metadata: %{}]
+      )
+
+      put_catalog(id, uid, [@out_errors | @error_catalog])
+      both = %{metrics_enabled: true, metrics_selected: ["ifInErrors", "ifOutErrors"]}
+      {:ok, _} = InterfaceSettings.upsert(id, uid, both, scope: scope)
+      {:ok, stale, _html} = live(conn, path)
+      deselect = "button[phx-click=toggle_metric][phx-value-metric=ifInErrors]"
+
+      put_catalog(id, uid, [])
+      assert stale |> element(deselect) |> render_click() =~ "Reload the page"
+      {:ok, kept} = InterfaceSettings.get_by_interface(id, uid, scope: scope)
+      assert kept.metrics_selected == ["ifInErrors", "ifOutErrors"]
+      assert polled_names(id) == ["ifInErrors::#{uid}", "ifOutErrors::#{uid}"]
+
+      put_catalog(id, uid, @error_catalog)
+      {:ok, partial, _html} = live(conn, path)
+      partial |> element(deselect) |> render_click()
+      {:ok, kept} = InterfaceSettings.get_by_interface(id, uid, scope: scope)
+      assert kept.metrics_selected == ["ifOutErrors"]
+      assert polled_names(id) == ["ifOutErrors::#{uid}"]
+
+      put_catalog(id, uid, [])
+      assert InterfaceData.bulk_update_metrics(scope, id, [uid], false, %{uid => :snmp}) == 1
+      assert polled_names(id) == []
     end
 
     test "a failed polling or rule write rejects the save and the same save works after recovery", %{

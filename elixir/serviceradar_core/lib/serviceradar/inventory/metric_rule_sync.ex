@@ -2,8 +2,9 @@ defmodule ServiceRadar.Inventory.MetricRuleSync do
   @moduledoc """
   Sync metric-derived EventRules and StatefulAlertRules from interface settings.
 
-  A threshold that does not make a valid rule is logged and skipped. Any other
-  failure is returned.
+  The rules of a metric that is no longer collected are only disabled, so a stored
+  threshold that cannot make a rule never blocks turning collection off. Every
+  failure, including a rejected rule, is returned.
   """
 
   alias ServiceRadar.Actors.SystemActor
@@ -20,12 +21,8 @@ defmodule ServiceRadar.Inventory.MetricRuleSync do
     thresholds = normalize_thresholds(settings.metric_thresholds)
 
     Enum.reduce_while(thresholds, :ok, fn {metric, config}, :ok ->
-      metric_name = normalize_metric_name(metric)
-
-      with :ok <- sync_event_rule(settings, metric_name, config, actor),
-           :ok <- sync_alert_rule(settings, metric_name, config, actor) do
-        {:cont, :ok}
-      else
+      case sync_metric(settings, normalize_metric_name(metric), config, actor) do
+        :ok -> {:cont, :ok}
         error -> {:halt, error}
       end
     end)
@@ -35,9 +32,20 @@ defmodule ServiceRadar.Inventory.MetricRuleSync do
       {:error, error}
   end
 
+  defp sync_metric(settings, metric_name, config, actor) do
+    if collected?(settings, metric_name) do
+      with :ok <- sync_event_rule(settings, metric_name, config, actor),
+           do: sync_alert_rule(settings, metric_name, config, actor)
+    else
+      with :ok <- disable_rule(EventRule, metric_event_rule_name(settings, metric_name), actor),
+           do:
+             disable_rule(StatefulAlertRule, metric_alert_rule_name(settings, metric_name), actor)
+    end
+  end
+
   defp sync_event_rule(settings, metric_name, config, actor) do
     name = metric_event_rule_name(settings, metric_name)
-    enabled = metric_rule_enabled?(settings, metric_name, config)
+    enabled = metric_rule_enabled?(config)
 
     attrs = %{
       name: name,
@@ -61,7 +69,8 @@ defmodule ServiceRadar.Inventory.MetricRuleSync do
 
     if is_map(alert_config) do
       name = metric_alert_rule_name(settings, metric_name)
-      enabled = alert_enabled?(settings, metric_name, config, alert_config)
+      enabled = metric_rule_enabled?(config) and config_bool(alert_config, :enabled, false)
+      window = config_value(alert_config, :window_seconds, 300)
 
       attrs = %{
         name: name,
@@ -71,8 +80,8 @@ defmodule ServiceRadar.Inventory.MetricRuleSync do
         match: alert_match(settings, metric_name),
         group_by: alert_group_by(),
         threshold: config_value(alert_config, :threshold, 1),
-        window_seconds: config_value(alert_config, :window_seconds, 300),
-        bucket_seconds: config_value(alert_config, :bucket_seconds, 60),
+        window_seconds: window,
+        bucket_seconds: config_value(alert_config, :bucket_seconds, default_bucket(window)),
         cooldown_seconds: config_value(alert_config, :cooldown_seconds, 300),
         renotify_seconds: config_value(alert_config, :renotify_seconds, 21_600),
         event: alert_event_map(settings, metric_name, alert_config),
@@ -85,13 +94,11 @@ defmodule ServiceRadar.Inventory.MetricRuleSync do
     end
   end
 
-  defp upsert_rule(resource, name, attrs, actor) do
-    query =
-      resource
-      |> Ash.Query.for_read(:read, %{})
-      |> Ash.Query.filter(name == ^name)
+  defp default_bucket(window) when is_integer(window) and window > 0, do: Integer.gcd(window, 60)
+  defp default_bucket(_window), do: 60
 
-    case Ash.read_one(query, actor: actor) do
+  defp upsert_rule(resource, name, attrs, actor) do
+    case load_rule(resource, name, actor) do
       {:ok, nil} ->
         resource
         |> Ash.Changeset.for_create(:create, attrs, actor: actor)
@@ -99,14 +106,33 @@ defmodule ServiceRadar.Inventory.MetricRuleSync do
         |> log_result(resource, name, :create)
 
       {:ok, rule} ->
-        rule
-        |> Ash.Changeset.for_update(:update, attrs, actor: actor)
-        |> Ash.update()
-        |> log_result(resource, name, :update)
+        update_rule(rule, attrs, actor)
 
-      {:error, reason} ->
-        log_result({:error, reason}, resource, name, :load)
+      error ->
+        log_result(error, resource, name, :load)
     end
+  end
+
+  defp disable_rule(resource, name, actor) do
+    case load_rule(resource, name, actor) do
+      {:ok, nil} -> :ok
+      {:ok, rule} -> update_rule(rule, %{enabled: false}, actor)
+      error -> log_result(error, resource, name, :load)
+    end
+  end
+
+  defp load_rule(resource, name, actor) do
+    resource
+    |> Ash.Query.for_read(:read, %{})
+    |> Ash.Query.filter(name == ^name)
+    |> Ash.read_one(actor: actor)
+  end
+
+  defp update_rule(%resource{} = rule, attrs, actor) do
+    rule
+    |> Ash.Changeset.for_update(:update, attrs, actor: actor)
+    |> Ash.update()
+    |> log_result(resource, rule.name, :update)
   end
 
   defp log_result({:ok, _}, _resource, _name, _action), do: :ok
@@ -114,7 +140,7 @@ defmodule ServiceRadar.Inventory.MetricRuleSync do
   defp log_result({:error, reason}, resource, name, action) do
     Logger.warning("Failed to #{action} #{resource} #{name}: #{inspect(reason)}")
 
-    if match?(%Ash.Error.Invalid{}, reason), do: :ok, else: {:error, reason}
+    {:error, reason}
   end
 
   defp metric_event_rule_name(settings, metric_name) do
@@ -125,21 +151,17 @@ defmodule ServiceRadar.Inventory.MetricRuleSync do
     "metric:alert:#{settings.device_id}:#{settings.interface_uid}:#{metric_name}"
   end
 
-  defp metric_rule_enabled?(settings, metric_name, config) do
-    selected =
-      settings.metrics_enabled == true and
-        normalize_metric_name(metric_name) in normalize_selected(settings.metrics_selected)
+  defp collected?(settings, metric_name) do
+    settings.metrics_enabled == true and
+      metric_name in normalize_selected(settings.metrics_selected)
+  end
 
+  defp metric_rule_enabled?(config) do
     enabled = config_bool(config, :enabled, true)
     comparison = blank_to_nil(config_value(config, :comparison))
     value = config_value(config, :value)
 
-    selected and enabled and not is_nil(comparison) and not is_nil(value)
-  end
-
-  defp alert_enabled?(settings, metric_name, config, alert_config) do
-    metric_rule_enabled?(settings, metric_name, config) and
-      config_bool(alert_config, :enabled, false)
+    enabled and not is_nil(comparison) and not is_nil(value)
   end
 
   defp alert_match(settings, metric_name) do

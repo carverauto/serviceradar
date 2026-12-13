@@ -2,11 +2,14 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
   @moduledoc """
   Sync SNMP target/OID configs from interface settings selections.
 
-  Only a changed SNMP metric selection, or one that nothing polls yet, reconciles
-  polling targets. It owns their interface OIDs, never their credentials: an existing
+  A changed SNMP metric selection removes the OIDs of deselected metrics and adds the
+  missing ones. Saving an unchanged selection only adds missing OIDs. An OID that is
+  already configured keeps its tuning. A selection never owns credentials: an existing
   target keeps what it has, and a generated one names none, so the compiler resolves it.
+
   A caller that passes `metric_source` in the context has its save rejected when the
-  interface is gone or has since moved to another collection source.
+  interface is gone, has since moved to another collection source, or has lost the
+  catalog that a changed, non-empty SNMP selection depends on.
 
   A device without a profile, credential or host keeps its selection, and saving that
   selection again starts polling once they exist. Any other failure rejects the save.
@@ -61,23 +64,27 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
       interface_uid: Ash.Changeset.get_attribute(changeset, :interface_uid)
     }
 
-    current =
-      case load_interface(key, actor: SystemActor.system(:snmp_interface_config_sync)) do
-        {:ok, interface} -> if InterfaceMetrics.sysmon?(interface), do: :sysmon, else: :snmp
-        {:error, _reason} -> :unknown
-      end
-
-    if current == expected do
+    with {:ok, interface} <-
+           load_interface(key, actor: SystemActor.system(:snmp_interface_config_sync)),
+         ^expected <- if(InterfaceMetrics.sysmon?(interface), do: :sysmon, else: :snmp),
+         false <- catalog_lost?(changeset, interface) do
       changeset
     else
-      Ash.Changeset.add_error(changeset,
-        field: :metrics_selected,
-        message: "the interface metric source changed"
-      )
+      _ ->
+        Ash.Changeset.add_error(changeset,
+          field: :metrics_selected,
+          message: "the interface metric source or catalog changed"
+        )
     end
   end
 
   defp check_metric_source(changeset), do: changeset
+
+  defp catalog_lost?(changeset, interface) do
+    changeset.context[:snmp_selection_changed?] == true and
+      Ash.Changeset.get_attribute(changeset, :metrics_selected) != [] and
+      interface.available_metrics in [nil, []]
+  end
 
   defp skip_snmp_invalidation?(context) when is_map(context) do
     context[:skip_snmp_config_invalidation] == true or
@@ -95,8 +102,7 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
     with {:ok, interface} <- load_interface(settings, opts),
          false <- InterfaceMetrics.sysmon?(interface) or agent_selection?(settings),
          desired = desired_oids(settings, interface),
-         {:ok, true} <- sync_needed(context, settings, interface, desired, opts),
-         {:ok, profile_id} <- sync_polling(settings, interface, desired, opts) do
+         {:ok, profile_id} <- reconcile(context, settings, interface, desired, opts) do
       if !skip_invalidation?, do: ConfigServer.invalidate(:snmp, {:device, settings.device_id})
       {:ok, Ash.Resource.put_metadata(settings, :snmp_config_profile_id, profile_id)}
     else
@@ -104,7 +110,7 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
         # Chart choices for host counters must never create or prune SNMP targets.
         {:ok, settings}
 
-      {:ok, false} ->
+      :unchanged ->
         {:ok, settings}
 
       {:error, reason} ->
@@ -120,19 +126,28 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
       {:error, error}
   end
 
-  defp sync_needed(%{snmp_selection_changed?: true}, _settings, _interface, _desired, _opts),
-    do: {:ok, true}
+  defp reconcile(%{snmp_selection_changed?: true}, settings, interface, desired, opts),
+    do: sync_polling(settings, interface, desired, opts)
 
-  defp sync_needed(_context, _settings, _interface, [], _opts), do: {:ok, false}
+  defp reconcile(_context, _settings, _interface, [], _opts), do: :unchanged
 
-  defp sync_needed(_context, settings, interface, _desired, opts) do
+  defp reconcile(_context, settings, interface, desired, opts) do
     with {:ok, profile} <- load_polling_profile(settings, opts),
          {:ok, host} <- resolve_target_host(interface, settings, opts),
          {:ok, target} <- find_target(profile.id, host, opts),
-         {:ok, oids} <- load_target_oids(target.id, opts) do
-      {:ok, not Enum.any?(oids, &oid_for_interface?(&1, settings.interface_uid))}
+         {:ok, existing} <- load_target_oids(target.id, opts) do
+      configured = MapSet.new(Enum.flat_map(existing, &[&1.oid, &1.name]))
+
+      case Enum.reject(desired, &(&1.oid in configured or &1.name in configured)) do
+        [] ->
+          :unchanged
+
+        missing ->
+          with :ok <- each_ok(missing, &create_oid(target, &1, opts)),
+               do: {:ok, target.snmp_profile_id}
+      end
     else
-      {:error, :not_found} -> {:ok, true}
+      {:error, :not_found} -> sync_polling(settings, interface, desired, opts)
       error -> error
     end
   end
@@ -221,8 +236,6 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
     query =
       SNMPTarget
       |> Ash.Query.filter(snmp_profile_id == ^profile_id and host == ^host)
-      |> Ash.Query.sort(:id)
-      |> Ash.Query.limit(1)
       |> Ash.Query.load(:snmp_profile)
 
     case Ash.read_one(query, opts) do
@@ -323,22 +336,35 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
     |> normalize_selected(settings.metrics_enabled)
     |> Enum.map(&build_oid_config(&1, metrics, interface))
     |> Enum.reject(&is_nil/1)
+    |> Enum.reverse()
+    |> Enum.uniq_by(& &1.oid)
   end
 
   defp sync_target_oids(settings, target, desired, opts) do
     # The async destroy notifier may run after prune_empty_target removes its
     # parent. Keep the known profile so those pollers receive the removal.
     opts = put_in(opts, [:context, :snmp_config_profile_id], target.snmp_profile_id)
-    desired_names = MapSet.new(desired, & &1.name)
+    desired_oids = MapSet.new(desired, & &1.oid)
+
+    selected_names =
+      settings.metrics_selected
+      |> normalize_selected(settings.metrics_enabled)
+      |> MapSet.new(&metric_oid_name(&1, settings.interface_uid))
 
     with {:ok, existing} <- load_target_oids(target.id, opts),
-         stale =
+         deselected =
            Enum.filter(
              existing,
-             &(oid_for_interface?(&1, settings.interface_uid) and &1.name not in desired_names)
+             &(oid_for_interface?(&1, settings.interface_uid) and &1.name not in selected_names and
+                 &1.oid not in desired_oids)
            ),
-         :ok <- each_ok(stale, &Ash.destroy(&1, opts)) do
-      each_ok(desired, &upsert_oid(target.id, &1, opts))
+         :ok <- each_ok(deselected, &Ash.destroy(&1, opts)) do
+      each_ok(desired, fn attrs ->
+        case Enum.find(existing, &(&1.oid == attrs.oid)) do
+          nil -> create_oid(target, attrs, opts)
+          oid -> claim_oid(oid, attrs.name, selected_names, opts)
+        end
+      end)
     end
   end
 
@@ -480,24 +506,19 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
     end
   end
 
-  defp upsert_oid(target_id, attrs, opts) do
-    query = Ash.Query.filter(SNMPOIDConfig, snmp_target_id == ^target_id and oid == ^attrs.oid)
+  defp create_oid(target, attrs, opts) do
+    SNMPOIDConfig
+    |> Ash.Changeset.for_create(:create, Map.put(attrs, :snmp_target_id, target.id), opts)
+    |> Ash.create()
+  end
 
-    case Ash.read_one(query, opts) do
-      {:ok, nil} ->
-        create_attrs = Map.put(attrs, :snmp_target_id, target_id)
-
-        SNMPOIDConfig
-        |> Ash.Changeset.for_create(:create, create_attrs, opts)
-        |> Ash.create()
-
-      {:ok, oid} ->
-        oid
-        |> Ash.Changeset.for_update(:update, attrs, opts)
-        |> Ash.update()
-
-      {:error, reason} ->
-        {:error, reason}
+  defp claim_oid(oid, name, selected_names, opts) do
+    if oid.name in selected_names do
+      :ok
+    else
+      oid
+      |> Ash.Changeset.for_update(:update, %{name: name}, opts)
+      |> Ash.update()
     end
   end
 

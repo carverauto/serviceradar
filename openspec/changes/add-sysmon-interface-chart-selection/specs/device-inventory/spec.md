@@ -41,6 +41,29 @@ The system SHALL store the Sysmon chart selection for an interface separately fr
 - **WHEN** a credential is added and the same selection is saved again
 - **THEN** the interface is polled
 
+#### Scenario: Counter discovered after the selection was saved
+- **GIVEN** a selection whose catalog named only some of its counters
+- **WHEN** discovery adds the others and the same selection is saved again
+- **THEN** the missing OIDs are added
+- **AND** the OIDs already configured keep their tuning
+
+#### Scenario: Catalog lost before a selection is saved
+- **GIVEN** a polled port whose SNMP metric catalog is now empty
+- **WHEN** an operator saves a different, non-empty selection from a page shown earlier
+- **THEN** the save is rejected and the polling OIDs are unchanged
+- **AND** turning collection off still succeeds
+
+#### Scenario: Two targets at one host
+- **GIVEN** a profile with two SNMP targets at the interface's host
+- **WHEN** an operator saves an SNMP selection for that interface
+- **THEN** the save is rejected and neither target changes
+
+#### Scenario: Alert window that is not a whole number of minutes
+- **GIVEN** a threshold with a 90 second alert window
+- **WHEN** the threshold is saved
+- **THEN** an alert rule with a 90 second window is created
+- **AND** a window that cannot make a valid rule rejects the save
+
 #### Scenario: Batch of interface saves
 - **GIVEN** several interfaces whose SNMP selections change in one bulk action
 - **WHEN** the saved rows change polling targets and OIDs
