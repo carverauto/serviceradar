@@ -124,4 +124,14 @@ defmodule ServiceRadar.Camera.ArchiveBinding do
   identities do
     identity :provisioned_generation, [:provisioning_ref, :generation]
   end
+
+  @doc """
+  Whether a control plane issued this destination. Operator destinations carry an
+  `operator:` reference.
+  """
+  @spec control_plane?(map()) :: boolean()
+  def control_plane?(%{provisioning_ref: ref}) when is_binary(ref) and ref != "",
+    do: not String.starts_with?(ref, "operator:")
+
+  def control_plane?(_binding), do: false
 end
