@@ -78,6 +78,12 @@ The product SHALL report how much archive space the recorded cameras need for th
 - **WHEN** a camera with a stream of 3 Mbps and 30 days of retention is set to record
 - **THEN** the space needed SHALL rise by about 1,100 GB before the camera has any history
 
+#### Scenario: Video that cannot be deleted
+- **GIVEN** an overwrite threshold of 90% and cameras with 900 GB of video within their retention periods
+- **WHEN** another 180 GB on hold is older than the retention periods
+- **THEN** the space needed SHALL be 1,200 GB
+- **AND** the 180 GB SHALL also be reported as a separate figure
+
 #### Scenario: Unknown bitrate
 - **WHEN** a recorded stream has neither history nor a known bitrate
 - **THEN** it SHALL be listed as not included in the figure

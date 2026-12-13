@@ -92,8 +92,13 @@ source.
 
 ## D7. Storage needed
 
-    needed = sum over archived streams of (bytes per day x retention days)
+    needed = (sum over archived streams of (bytes per day x retention days)
+              + locked bytes)
              / overwrite threshold
+
+Locked bytes are stored video that cannot be deleted (on hold, in quarantine or
+refused by the provider) and is older than its stream's retention period, so
+nothing is counted twice; they are also reported as a separate figure.
 
 Bytes per day are measured where there is enough history. For a new camera they
 come from its stream's bitrate, so the figure rises when the camera is set to
@@ -109,7 +114,7 @@ and the hours of video that fit.
 | Place | Figures |
 | --- | --- |
 | Storage tab | space needed next to the limit, with the cameras that need most |
-| Metrics | needed bytes, unlimited bytes per day, streams without an estimate, and per recorder the hours that fit |
+| Metrics | needed bytes, locked bytes, unlimited bytes per day, streams without an estimate, and per recorder the hours that fit |
 | Control-plane storage status | the same |
 
 The product reports. It does not buy or resize anything.
