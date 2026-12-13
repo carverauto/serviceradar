@@ -28,15 +28,17 @@ type legacyIdentity struct {
 // the openssl script this generator replaces, plus the core, nats, datasvc,
 // agent and agent-gateway .serviceradar DNS names that TLS clients configure as
 // server_name.
-var legacyIdentities = []legacyIdentity{
-	{"core", "core.serviceradar", []string{"core", "core.serviceradar", "core-elx", "serviceradar-core", "localhost"}, []string{"127.0.0.1", "172.28.0.3"}},
-	{"nats", "nats.serviceradar", []string{"nats", "nats.serviceradar", "serviceradar-nats", "localhost"}, []string{"127.0.0.1", "172.28.0.4"}},
-	{"datasvc", "datasvc.serviceradar", []string{"datasvc", "datasvc.serviceradar", "serviceradar-datasvc", "localhost"}, []string{"127.0.0.1", "172.28.0.5"}},
-	{"log-collector", "log-collector.serviceradar", []string{"log-collector", "serviceradar-log-collector", "localhost"}, []string{"127.0.0.1", "172.28.0.7"}},
-	{"trapd", "trapd.serviceradar", []string{"trapd", "serviceradar-trapd", "localhost"}, []string{"127.0.0.1", "172.28.0.9"}},
-	{"agent", "agent.serviceradar", []string{"agent", "agent.serviceradar", "agent-elx", "serviceradar-agent", "localhost"}, []string{"127.0.0.1"}},
-	{"gateway", "agent-gateway.serviceradar", []string{"gateway", "agent-gateway", "agent-gateway.serviceradar", "agent-gateway-t2", "serviceradar-agent-gateway", "localhost"}, []string{"127.0.0.1"}},
-	{"web", "web.serviceradar", []string{"web", "serviceradar-web-ng", "web-ng", "serviceradar-web", "localhost"}, []string{"127.0.0.1"}},
+func legacyIdentities() []legacyIdentity {
+	return []legacyIdentity{
+		{"core", "core.serviceradar", []string{"core", "core.serviceradar", "core-elx", "serviceradar-core", "localhost"}, []string{"127.0.0.1", "172.28.0.3"}},
+		{"nats", "nats.serviceradar", []string{"nats", "nats.serviceradar", "serviceradar-nats", "localhost"}, []string{"127.0.0.1", "172.28.0.4"}},
+		{"datasvc", "datasvc.serviceradar", []string{"datasvc", "datasvc.serviceradar", "serviceradar-datasvc", "localhost"}, []string{"127.0.0.1", "172.28.0.5"}},
+		{"log-collector", "log-collector.serviceradar", []string{"log-collector", "serviceradar-log-collector", "localhost"}, []string{"127.0.0.1", "172.28.0.7"}},
+		{"trapd", "trapd.serviceradar", []string{"trapd", "serviceradar-trapd", "localhost"}, []string{"127.0.0.1", "172.28.0.9"}},
+		{"agent", "agent.serviceradar", []string{"agent", "agent.serviceradar", "agent-elx", "serviceradar-agent", "localhost"}, []string{"127.0.0.1"}},
+		{"gateway", "agent-gateway.serviceradar", []string{"gateway", "agent-gateway", "agent-gateway.serviceradar", "agent-gateway-t2", "serviceradar-agent-gateway", "localhost"}, []string{"127.0.0.1"}},
+		{"web", "web.serviceradar", []string{"web", "serviceradar-web-ng", "web-ng", "serviceradar-web", "localhost"}, []string{"127.0.0.1"}},
+	}
 }
 
 func testOptions(dir string) generatorOptions {
@@ -79,8 +81,10 @@ func requireIdentity(t *testing.T, cert *x509.Certificate, want legacyIdentity) 
 
 func requireFileModes(t *testing.T, dir string) {
 	t.Helper()
-	components := []string{"root"}
-	for _, identity := range legacyIdentities {
+	identities := legacyIdentities()
+	components := make([]string, 1, 1+len(identities))
+	components[0] = "root"
+	for _, identity := range identities {
 		components = append(components, identity.component)
 	}
 	for _, component := range components {
@@ -116,7 +120,7 @@ func TestCertGeneratorCreatesValidChainedCertificatesIdempotently(t *testing.T) 
 	pool.AddCert(rootCert)
 
 	serials := map[string]string{}
-	for _, want := range legacyIdentities {
+	for _, want := range legacyIdentities() {
 		cert := readCert(t, filepath.Join(dir, want.component+".pem"))
 		requireIdentity(t, cert, want)
 		for _, usage := range []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth} {
@@ -135,7 +139,7 @@ func TestCertGeneratorCreatesValidChainedCertificatesIdempotently(t *testing.T) 
 	if err := os.Chmod(filepath.Join(dir, "root-key.pem"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	for _, identity := range legacyIdentities {
+	for _, identity := range legacyIdentities() {
 		if err := os.Chmod(filepath.Join(dir, identity.component+"-key.pem"), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -146,7 +150,7 @@ func TestCertGeneratorCreatesValidChainedCertificatesIdempotently(t *testing.T) 
 		t.Fatalf("second run failed: %v", err)
 	}
 	requireFileModes(t, dir)
-	for _, want := range legacyIdentities {
+	for _, want := range legacyIdentities() {
 		cert := readCert(t, filepath.Join(dir, want.component+".pem"))
 		if cert.SerialNumber.String() != serials[want.component] {
 			t.Fatalf("%s was regenerated unexpectedly without FORCE_CERT_REGEN", want.component)
@@ -388,7 +392,7 @@ func TestCertGeneratorReplacesLeafWithWrongIdentity(t *testing.T) {
 	if err := run(testOptions(dir)); err != nil {
 		t.Fatalf("repair run failed: %v", err)
 	}
-	for _, want := range legacyIdentities {
+	for _, want := range legacyIdentities() {
 		pair, err := tls.LoadX509KeyPair(filepath.Join(dir, want.component+".pem"), filepath.Join(dir, want.component+"-key.pem"))
 		if err != nil {
 			t.Fatalf("%s certificate and key do not form a pair: %v", want.component, err)
@@ -474,7 +478,11 @@ func TestCertGeneratorRefusesRootOutsideValidity(t *testing.T) {
 func TestOptionsFromEnvRequiresExactTrue(t *testing.T) {
 	t.Parallel()
 
-	for value, want := range map[string]bool{"true": true, "TRUE": false, "True": false, " true": false, "1": false} {
+	for _, tc := range []struct {
+		value string
+		want  bool
+	}{{"true", true}, {"TRUE", false}, {"True", false}, {" true", false}, {"1", false}} {
+		value, want := tc.value, tc.want
 		got := optionsFromEnv(func(key string) (string, bool) {
 			if key == "FORCE_CERT_REGEN" {
 				return value, true

@@ -17,6 +17,7 @@ import (
 )
 
 const (
+	securityModeMTLS           = "mtls"
 	defaultComposeCertDir      = "/etc/serviceradar/certs"
 	defaultComposeAuthDir      = "/etc/serviceradar/auth"
 	defaultComposeAdminDir     = "/etc/serviceradar/admin"
@@ -202,7 +203,6 @@ func runComposeUpdateConfig(opts composeUpdateOptions) error {
 	lookup := opts.LookupEnv
 
 	coreConfigPath := filepath.Join(opts.ConfigDir, "core.json")
-	checkersDir := filepath.Join(opts.ConfigDir, "checkers")
 	jwtSecretFile := filepath.Join(opts.AuthDir, "jwt-secret")
 	apiKeyFile := filepath.Join(opts.AuthDir, "api-key")
 	adminPasswordFile := filepath.Join(opts.AdminDir, "admin-password")
@@ -233,38 +233,9 @@ func runComposeUpdateConfig(opts composeUpdateOptions) error {
 		}
 	}
 
-	for _, dir := range []string{opts.ConfigDir, checkersDir} {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return fmt.Errorf("create dir %s: %w", dir, err)
-		}
-	}
-	for _, dir := range []string{opts.AuthDir, opts.AdminDir} {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return fmt.Errorf("create dir %s: %w", dir, err)
-		}
-		if err := os.Chmod(dir, 0o700); err != nil {
-			return fmt.Errorf("chmod dir %s: %w", dir, err)
-		}
-	}
-
-	coreMissing, err := fileMissing(coreConfigPath)
+	doc, err := loadComposeCoreConfig(opts, coreConfigPath, forceRegen)
 	if err != nil {
-		return fmt.Errorf("stat core.json: %w", err)
-	}
-	sourcePath := coreConfigPath
-	if coreMissing || forceRegen {
-		sourcePath = opts.TemplatePath
-	}
-	rawCore, err := os.ReadFile(sourcePath)
-	if err != nil {
-		return fmt.Errorf("read core config %s: %w", sourcePath, err)
-	}
-	doc := map[string]any{}
-	if err := json.Unmarshal(rawCore, &doc); err != nil {
-		return fmt.Errorf("parse core config %s: %w", sourcePath, err)
-	}
-	if doc == nil {
-		return fmt.Errorf("parse core config %s: %w", sourcePath, errNullCoreConfig)
+		return err
 	}
 
 	legacyPairs := [][2]string{
@@ -281,95 +252,20 @@ func runComposeUpdateConfig(opts composeUpdateOptions) error {
 		}
 	}
 
-	if missing, err := fileMissing(jwtSecretFile); err != nil {
-		return fmt.Errorf("stat jwt secret: %w", err)
-	} else if missing {
-		secret, genErr := randomHexBytes(32)
-		if genErr != nil {
-			return fmt.Errorf("generate jwt secret: %w", genErr)
-		}
-		if err := composeWriteFileAtomic(jwtSecretFile, []byte(secret), 0o600); err != nil {
-			return fmt.Errorf("write jwt secret: %w", err)
-		}
-	}
-	jwtSecret, err := readCredential(jwtSecretFile)
+	jwtSecret, err := ensureHexCredential(jwtSecretFile, "jwt secret")
 	if err != nil {
-		return fmt.Errorf("read jwt secret: %w", err)
+		return err
 	}
-
-	if missing, err := fileMissing(apiKeyFile); err != nil {
-		return fmt.Errorf("stat api key: %w", err)
-	} else if missing {
-		key, genErr := randomHexBytes(32)
-		if genErr != nil {
-			return fmt.Errorf("generate api key: %w", genErr)
-		}
-		if err := composeWriteFileAtomic(apiKeyFile, []byte(key), 0o600); err != nil {
-			return fmt.Errorf("write api key: %w", err)
-		}
+	if _, err := ensureHexCredential(apiKeyFile, "api key"); err != nil {
+		return err
 	}
-	if _, err := readCredential(apiKeyFile); err != nil {
-		return fmt.Errorf("read api key: %w", err)
-	}
-
-	if missing, err := fileMissing(adminPasswordFile); err != nil {
-		return fmt.Errorf("stat admin password: %w", err)
-	} else if missing {
-		hashMissing, hashErr := fileMissing(adminPasswordHashFile)
-		if hashErr != nil {
-			return fmt.Errorf("stat admin password hash: %w", hashErr)
-		}
-		if !hashMissing {
-			return fmt.Errorf("%w: %s", errOrphanedAdminHash, adminPasswordHashFile)
-		}
-		pwd, genErr := randomBase64Bytes(12)
-		if genErr != nil {
-			return fmt.Errorf("generate admin password: %w", genErr)
-		}
-		if err := composeWriteFileAtomic(adminPasswordFile, []byte(pwd), 0o600); err != nil {
-			return fmt.Errorf("write admin password: %w", err)
-		}
-	}
-	adminPassword, err := readCredential(adminPasswordFile)
+	adminPasswordHash, err := ensureAdminPasswordHash(adminPasswordFile, adminPasswordHashFile)
 	if err != nil {
-		return fmt.Errorf("read admin password: %w", err)
+		return err
 	}
-
-	if missing, err := fileMissing(adminPasswordHashFile); err != nil {
-		return fmt.Errorf("stat admin password hash: %w", err)
-	} else if missing {
-		hash, hashErr := generateBcryptNonInteractive(strings.TrimSpace(adminPassword), defaultCost)
-		if hashErr != nil {
-			return fmt.Errorf("hash admin password: %w", hashErr)
-		}
-		if err := composeWriteFileAtomic(adminPasswordHashFile, []byte(hash), 0o600); err != nil {
-			return fmt.Errorf("write admin password hash: %w", err)
-		}
-	}
-	adminPasswordHash, err := readCredential(adminPasswordHashFile)
+	edgeKey, err := ensureEdgeKey(edgeKeyFile)
 	if err != nil {
-		return fmt.Errorf("read admin password hash: %w", err)
-	}
-	if err := bcrypt.CompareHashAndPassword([]byte(adminPasswordHash), []byte(strings.TrimSpace(adminPassword))); err != nil {
-		return fmt.Errorf("verify admin password against %s: %w", adminPasswordHashFile, err)
-	}
-
-	edgeKeySize, _, err := regularFileSize(edgeKeyFile)
-	if err != nil {
-		return fmt.Errorf("stat edge onboarding key: %w", err)
-	}
-	if edgeKeySize == 0 {
-		key, genErr := randomBase64Bytes(32)
-		if genErr != nil {
-			return fmt.Errorf("generate edge onboarding key: %w", genErr)
-		}
-		if err := composeWriteFileAtomic(edgeKeyFile, []byte(key), 0o600); err != nil {
-			return fmt.Errorf("write edge onboarding key: %w", err)
-		}
-	}
-	edgeKey, err := readCredential(edgeKeyFile)
-	if err != nil {
-		return fmt.Errorf("read edge onboarding key: %w", err)
+		return err
 	}
 
 	for _, pair := range legacyPairs {
@@ -385,11 +281,11 @@ func runComposeUpdateConfig(opts composeUpdateOptions) error {
 
 	delete(doc, "srql")
 
-	coreSecMode := envOrDefault(lookup, "CORE_SECURITY_MODE", "mtls")
+	coreSecMode := envOrDefault(lookup, "CORE_SECURITY_MODE", securityModeMTLS)
 	coreServerName := envOrDefault(lookup, "CORE_SERVER_NAME", "core.serviceradar")
-	if coreSecMode == "mtls" {
+	if coreSecMode == securityModeMTLS {
 		sec := ensureMapField(doc, "security")
-		sec["mode"] = "mtls"
+		sec["mode"] = securityModeMTLS
 		sec["cert_dir"] = opts.CertDir
 		sec["server_name"] = coreServerName
 		sec["role"] = "core"
@@ -444,7 +340,7 @@ func runComposeUpdateConfig(opts composeUpdateOptions) error {
 	}
 	if jqAbsent(natsMap, "security") {
 		natsMap["security"] = map[string]any{
-			"mode":        "mtls",
+			"mode":        securityModeMTLS,
 			"cert_dir":    opts.CertDir,
 			"role":        "core",
 			"server_name": "nats.serviceradar",
@@ -464,9 +360,9 @@ func runComposeUpdateConfig(opts composeUpdateOptions) error {
 		edgeMap["default_selectors"] = []string{"unix:uid:0", "unix:gid:0", "unix:user:root", "unix:group:root"}
 	}
 	defaultMeta := ensureMapField(edgeMap, "default_metadata")
-	if edgeEndpoint != "" && edgeSecMode == "mtls" {
+	if edgeEndpoint != "" && edgeSecMode == securityModeMTLS {
 		defaultMeta["checker"] = map[string]any{
-			"security_mode":    "mtls",
+			"security_mode":    securityModeMTLS,
 			"checker_endpoint": edgeEndpoint,
 			"gateway_endpoint": edgeEndpoint,
 			"core_address":     "core:50052",
@@ -493,4 +389,129 @@ func runComposeUpdateConfig(opts composeUpdateOptions) error {
 
 	fmt.Println("Configuration update complete!")
 	return nil
+}
+
+func loadComposeCoreConfig(opts composeUpdateOptions, coreConfigPath string, forceRegen bool) (map[string]any, error) {
+	for _, dir := range []string{opts.ConfigDir, filepath.Join(opts.ConfigDir, "checkers")} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return nil, fmt.Errorf("create dir %s: %w", dir, err)
+		}
+	}
+	for _, dir := range []string{opts.AuthDir, opts.AdminDir} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return nil, fmt.Errorf("create dir %s: %w", dir, err)
+		}
+		if err := os.Chmod(dir, 0o700); err != nil {
+			return nil, fmt.Errorf("chmod dir %s: %w", dir, err)
+		}
+	}
+
+	coreMissing, err := fileMissing(coreConfigPath)
+	if err != nil {
+		return nil, fmt.Errorf("stat core.json: %w", err)
+	}
+	sourcePath := coreConfigPath
+	if coreMissing || forceRegen {
+		sourcePath = opts.TemplatePath
+	}
+	rawCore, err := os.ReadFile(sourcePath)
+	if err != nil {
+		return nil, fmt.Errorf("read core config %s: %w", sourcePath, err)
+	}
+	doc := map[string]any{}
+	if err := json.Unmarshal(rawCore, &doc); err != nil {
+		return nil, fmt.Errorf("parse core config %s: %w", sourcePath, err)
+	}
+	if doc == nil {
+		return nil, fmt.Errorf("parse core config %s: %w", sourcePath, errNullCoreConfig)
+	}
+
+	return doc, nil
+}
+
+func ensureHexCredential(path, name string) (string, error) {
+	if missing, err := fileMissing(path); err != nil {
+		return "", fmt.Errorf("stat %s: %w", name, err)
+	} else if missing {
+		secret, err := randomHexBytes(32)
+		if err != nil {
+			return "", fmt.Errorf("generate %s: %w", name, err)
+		}
+		if err := composeWriteFileAtomic(path, []byte(secret), 0o600); err != nil {
+			return "", fmt.Errorf("write %s: %w", name, err)
+		}
+	}
+	secret, err := readCredential(path)
+	if err != nil {
+		return "", fmt.Errorf("read %s: %w", name, err)
+	}
+	return secret, nil
+}
+
+func ensureAdminPasswordHash(adminPasswordFile, adminPasswordHashFile string) (string, error) {
+	if missing, err := fileMissing(adminPasswordFile); err != nil {
+		return "", fmt.Errorf("stat admin password: %w", err)
+	} else if missing {
+		hashMissing, hashErr := fileMissing(adminPasswordHashFile)
+		if hashErr != nil {
+			return "", fmt.Errorf("stat admin password hash: %w", hashErr)
+		}
+		if !hashMissing {
+			return "", fmt.Errorf("%w: %s", errOrphanedAdminHash, adminPasswordHashFile)
+		}
+		pwd, genErr := randomBase64Bytes(12)
+		if genErr != nil {
+			return "", fmt.Errorf("generate admin password: %w", genErr)
+		}
+		if err := composeWriteFileAtomic(adminPasswordFile, []byte(pwd), 0o600); err != nil {
+			return "", fmt.Errorf("write admin password: %w", err)
+		}
+	}
+	adminPassword, err := readCredential(adminPasswordFile)
+	if err != nil {
+		return "", fmt.Errorf("read admin password: %w", err)
+	}
+
+	if missing, err := fileMissing(adminPasswordHashFile); err != nil {
+		return "", fmt.Errorf("stat admin password hash: %w", err)
+	} else if missing {
+		hash, hashErr := generateBcryptNonInteractive(strings.TrimSpace(adminPassword), defaultCost)
+		if hashErr != nil {
+			return "", fmt.Errorf("hash admin password: %w", hashErr)
+		}
+		if err := composeWriteFileAtomic(adminPasswordHashFile, []byte(hash), 0o600); err != nil {
+			return "", fmt.Errorf("write admin password hash: %w", err)
+		}
+	}
+	adminPasswordHash, err := readCredential(adminPasswordHashFile)
+	if err != nil {
+		return "", fmt.Errorf("read admin password hash: %w", err)
+	}
+	if err := bcrypt.CompareHashAndPassword([]byte(adminPasswordHash), []byte(strings.TrimSpace(adminPassword))); err != nil {
+		return "", fmt.Errorf("verify admin password against %s: %w", adminPasswordHashFile, err)
+	}
+
+	return adminPasswordHash, nil
+}
+
+func ensureEdgeKey(edgeKeyFile string) (string, error) {
+	edgeKeySize, _, err := regularFileSize(edgeKeyFile)
+	if err != nil {
+		return "", fmt.Errorf("stat edge onboarding key: %w", err)
+	}
+	if edgeKeySize == 0 {
+		key, genErr := randomBase64Bytes(32)
+		if genErr != nil {
+			return "", fmt.Errorf("generate edge onboarding key: %w", genErr)
+		}
+		if err := composeWriteFileAtomic(edgeKeyFile, []byte(key), 0o600); err != nil {
+			return "", fmt.Errorf("write edge onboarding key: %w", err)
+		}
+	}
+	edgeKey, err := readCredential(edgeKeyFile)
+	if err != nil {
+		return "", fmt.Errorf("read edge onboarding key: %w", err)
+	}
+
+	return edgeKey, nil
 }

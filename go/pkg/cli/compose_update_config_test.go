@@ -12,6 +12,8 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
+const legacySecretValue = "synthetic-legacy-value"
+
 func TestRunComposeUpdateConfigGeneratesSecretsAndPatchesCoreJSON(t *testing.T) {
 	t.Parallel()
 
@@ -180,16 +182,17 @@ func TestComposeUpdateConfigKeepsCNPGPasswordVerbatim(t *testing.T) {
 	t.Parallel()
 
 	f := newComposeFixture(t, `{}`)
-	f.env["CNPG_PASSWORD"] = "  padded secret  "
+	const password = "  padded secret  "
+	f.env["CNPG_PASSWORD"] = password
 	if err := runComposeUpdateConfig(f.opts); err != nil {
 		t.Fatal(err)
 	}
 
 	doc := f.readCore(t)
-	if got := doc["cnpg"].(map[string]any)["password"]; got != "  padded secret  " {
+	if got := doc["cnpg"].(map[string]any)["password"]; got != password {
 		t.Fatalf("cnpg.password = %q", got)
 	}
-	if got := doc["database"].(map[string]any)["password"]; got != "  padded secret  " {
+	if got := doc["database"].(map[string]any)["password"]; got != password {
 		t.Fatalf("database.password = %q", got)
 	}
 }
@@ -258,7 +261,11 @@ func TestComposeUpdateConfigTreatsNullLikeJQDefaults(t *testing.T) {
 func TestComposeUpdateConfigForceRegenerateAcceptsOnlyLegacySpellings(t *testing.T) {
 	t.Parallel()
 
-	for value, reseed := range map[string]bool{"true": true, "TRUE": true, "1": true, "ON": true, "True": false, " true": false, "On": false} {
+	for _, tc := range []struct {
+		value  string
+		reseed bool
+	}{{"true", true}, {"TRUE", true}, {"1", true}, {"ON", true}, {"True", false}, {" true", false}, {"On", false}} {
+		value, reseed := tc.value, tc.reseed
 		f := newComposeFixture(t, `{"marker": "template"}`)
 		if err := os.MkdirAll(f.configDir, 0o755); err != nil {
 			t.Fatal(err)
@@ -299,7 +306,7 @@ func TestComposeUpdateConfigPreservesLegacySecretWhenDestinationIsDirectory(t *t
 			if err := os.MkdirAll(f.opts.CertDir, 0o755); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(legacy, []byte("synthetic-legacy-value"), 0o600); err != nil {
+			if err := os.WriteFile(legacy, []byte(legacySecretValue), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			dest := filepath.Join(filepath.Dir(f.opts.CertDir), destPath)
@@ -311,7 +318,7 @@ func TestComposeUpdateConfigPreservesLegacySecretWhenDestinationIsDirectory(t *t
 				t.Fatalf("error = %v, want %v", err, errNotRegularFile)
 			}
 			raw, err := os.ReadFile(legacy)
-			if err != nil || string(raw) != "synthetic-legacy-value" {
+			if err != nil || string(raw) != legacySecretValue {
 				t.Fatalf("legacy secret was not preserved: %q, %v", raw, err)
 			}
 		})
@@ -379,7 +386,7 @@ func TestComposeUpdateConfigRejectsBlankRestoredCredentials(t *testing.T) {
 				if err := os.MkdirAll(f.opts.CertDir, 0o755); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.WriteFile(legacy, []byte("synthetic-legacy-value"), 0o600); err != nil {
+				if err := os.WriteFile(legacy, []byte(legacySecretValue), 0o600); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -406,7 +413,7 @@ func TestComposeUpdateConfigRejectsBlankRestoredCredentials(t *testing.T) {
 				t.Fatalf("initial seed published core.json after a rejected credential, stat err=%v", err)
 			}
 			if tc.content != "" {
-				if raw, err := os.ReadFile(legacy); err != nil || string(raw) != "synthetic-legacy-value" {
+				if raw, err := os.ReadFile(legacy); err != nil || string(raw) != legacySecretValue {
 					t.Fatalf("legacy secret was not preserved: %q, %v", raw, err)
 				}
 			}
@@ -463,7 +470,7 @@ func TestComposeUpdateConfigRejectsNullCoreConfig(t *testing.T) {
 				t.Fatal(err)
 			}
 			legacy := filepath.Join(f.opts.CertDir, "jwt-secret")
-			if err := os.WriteFile(legacy, []byte("synthetic-legacy-value"), 0o600); err != nil {
+			if err := os.WriteFile(legacy, []byte(legacySecretValue), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			if existing {
@@ -481,7 +488,7 @@ func TestComposeUpdateConfigRejectsNullCoreConfig(t *testing.T) {
 			if err := runComposeUpdateConfig(f.opts); !errors.Is(err, errNullCoreConfig) {
 				t.Fatalf("error = %v, want %v", err, errNullCoreConfig)
 			}
-			if raw, err := os.ReadFile(legacy); err != nil || string(raw) != "synthetic-legacy-value" {
+			if raw, err := os.ReadFile(legacy); err != nil || string(raw) != legacySecretValue {
 				t.Fatalf("legacy secret was moved before the config was validated: %q, %v", raw, err)
 			}
 		})
@@ -521,7 +528,7 @@ func TestComposeUpdateConfigRejectsHashThatDoesNotMatchPassword(t *testing.T) {
 				t.Fatal(err)
 			}
 			legacy := filepath.Join(f.opts.CertDir, "admin-password-hash")
-			if err := os.WriteFile(legacy, []byte("synthetic-legacy-value"), 0o600); err != nil {
+			if err := os.WriteFile(legacy, []byte(legacySecretValue), 0o600); err != nil {
 				t.Fatal(err)
 			}
 
@@ -531,7 +538,7 @@ func TestComposeUpdateConfigRejectsHashThatDoesNotMatchPassword(t *testing.T) {
 			if coreAfter, err := os.ReadFile(corePath); err != nil || !bytes.Equal(coreAfter, coreBefore) {
 				t.Fatalf("core.json changed after a rejected hash: %v", err)
 			}
-			if raw, err := os.ReadFile(legacy); err != nil || string(raw) != "synthetic-legacy-value" {
+			if raw, err := os.ReadFile(legacy); err != nil || string(raw) != legacySecretValue {
 				t.Fatalf("legacy secret was not preserved: %q, %v", raw, err)
 			}
 		})

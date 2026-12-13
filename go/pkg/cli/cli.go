@@ -563,7 +563,7 @@ func (EdgeHandler) Parse(args []string, cfg *CmdConfig) error {
 	switch action {
 	case "create":
 		return parseEdgePackageCreateFlags(subArgs, cfg)
-	case "mtls":
+	case securityModeMTLS:
 		// Shorthand for mTLS sysmon-osx create
 		return parseEdgePackageCreateFlags(append([]string{
 			"--component-type", "checker:sysmon-osx",

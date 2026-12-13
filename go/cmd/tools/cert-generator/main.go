@@ -41,55 +41,57 @@ type certSpec struct {
 	IPAddrs   []string
 }
 
-var componentSpecs = []certSpec{
-	{
-		Component: "core",
-		CN:        "core.serviceradar",
-		DNSNames:  []string{"core", "core.serviceradar", "core-elx", "serviceradar-core", "localhost"},
-		IPAddrs:   []string{"127.0.0.1", "172.28.0.3"},
-	},
-	{
-		Component: "nats",
-		CN:        "nats.serviceradar",
-		DNSNames:  []string{"nats", "nats.serviceradar", "serviceradar-nats", "localhost"},
-		IPAddrs:   []string{"127.0.0.1", "172.28.0.4"},
-	},
-	{
-		Component: "datasvc",
-		CN:        "datasvc.serviceradar",
-		DNSNames:  []string{"datasvc", "datasvc.serviceradar", "serviceradar-datasvc", "localhost"},
-		IPAddrs:   []string{"127.0.0.1", "172.28.0.5"},
-	},
-	{
-		Component: "log-collector",
-		CN:        "log-collector.serviceradar",
-		DNSNames:  []string{"log-collector", "serviceradar-log-collector", "localhost"},
-		IPAddrs:   []string{"127.0.0.1", "172.28.0.7"},
-	},
-	{
-		Component: "trapd",
-		CN:        "trapd.serviceradar",
-		DNSNames:  []string{"trapd", "serviceradar-trapd", "localhost"},
-		IPAddrs:   []string{"127.0.0.1", "172.28.0.9"},
-	},
-	{
-		Component: "agent",
-		CN:        "agent.serviceradar",
-		DNSNames:  []string{"agent", "agent.serviceradar", "agent-elx", "serviceradar-agent", "localhost"},
-		IPAddrs:   []string{"127.0.0.1"},
-	},
-	{
-		Component: "gateway",
-		CN:        "agent-gateway.serviceradar",
-		DNSNames:  []string{"gateway", "agent-gateway", "agent-gateway.serviceradar", "agent-gateway-t2", "serviceradar-agent-gateway", "localhost"},
-		IPAddrs:   []string{"127.0.0.1"},
-	},
-	{
-		Component: "web",
-		CN:        "web.serviceradar",
-		DNSNames:  []string{"web", "serviceradar-web-ng", "web-ng", "serviceradar-web", "localhost"},
-		IPAddrs:   []string{"127.0.0.1"},
-	},
+func componentSpecs() []certSpec {
+	return []certSpec{
+		{
+			Component: "core",
+			CN:        "core.serviceradar",
+			DNSNames:  []string{"core", "core.serviceradar", "core-elx", "serviceradar-core", "localhost"},
+			IPAddrs:   []string{"127.0.0.1", "172.28.0.3"},
+		},
+		{
+			Component: "nats",
+			CN:        "nats.serviceradar",
+			DNSNames:  []string{"nats", "nats.serviceradar", "serviceradar-nats", "localhost"},
+			IPAddrs:   []string{"127.0.0.1", "172.28.0.4"},
+		},
+		{
+			Component: "datasvc",
+			CN:        "datasvc.serviceradar",
+			DNSNames:  []string{"datasvc", "datasvc.serviceradar", "serviceradar-datasvc", "localhost"},
+			IPAddrs:   []string{"127.0.0.1", "172.28.0.5"},
+		},
+		{
+			Component: "log-collector",
+			CN:        "log-collector.serviceradar",
+			DNSNames:  []string{"log-collector", "serviceradar-log-collector", "localhost"},
+			IPAddrs:   []string{"127.0.0.1", "172.28.0.7"},
+		},
+		{
+			Component: "trapd",
+			CN:        "trapd.serviceradar",
+			DNSNames:  []string{"trapd", "serviceradar-trapd", "localhost"},
+			IPAddrs:   []string{"127.0.0.1", "172.28.0.9"},
+		},
+		{
+			Component: "agent",
+			CN:        "agent.serviceradar",
+			DNSNames:  []string{"agent", "agent.serviceradar", "agent-elx", "serviceradar-agent", "localhost"},
+			IPAddrs:   []string{"127.0.0.1"},
+		},
+		{
+			Component: "gateway",
+			CN:        "agent-gateway.serviceradar",
+			DNSNames:  []string{"gateway", "agent-gateway", "agent-gateway.serviceradar", "agent-gateway-t2", "serviceradar-agent-gateway", "localhost"},
+			IPAddrs:   []string{"127.0.0.1"},
+		},
+		{
+			Component: "web",
+			CN:        "web.serviceradar",
+			DNSNames:  []string{"web", "serviceradar-web-ng", "web-ng", "serviceradar-web", "localhost"},
+			IPAddrs:   []string{"127.0.0.1"},
+		},
+	}
 }
 
 type generatorOptions struct {
@@ -128,7 +130,7 @@ func run(opts generatorOptions) error {
 		return err
 	}
 
-	for _, spec := range componentSpecs {
+	for _, spec := range componentSpecs() {
 		leafGenerated, err := ensureComponentCert(opts, caCert, caKey, spec)
 		if err != nil {
 			return fmt.Errorf("generate cert for %s: %w", spec.Component, err)
@@ -150,7 +152,7 @@ func fileExists(path string) bool {
 }
 
 func hasExistingComponentFiles(certDir string) bool {
-	for _, spec := range componentSpecs {
+	for _, spec := range componentSpecs() {
 		if fileExists(filepath.Join(certDir, spec.Component+".pem")) ||
 			fileExists(filepath.Join(certDir, spec.Component+"-key.pem")) {
 			return true
