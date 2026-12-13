@@ -1218,6 +1218,28 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestorTest do
       end
     end
 
+    test "every MAC a device column lists competes for the client", ctx do
+      %{older: older, current: current, observation: observation} = ctx
+      other_mac = "02:ab:cf:15:21:99"
+
+      for separator <- [",", "; ", " "],
+          macs <- [[other_mac, current.mac], [current.mac, other_mac]] do
+        listed = %{current | mac: Enum.join(macs, separator)}
+
+        for rows <- [[older, listed], [listed, older]],
+            {address, owner} <- [
+              {current.ip, current.uid},
+              {older.ip, older.uid},
+              {"192.0.2.99", nil}
+            ] do
+          index = MapperResultsIngestor.build_topology_device_index_maps(rows)
+          record = %{observation | neighbor_mgmt_addr: address}
+          [resolved] = MapperResultsIngestor.resolve_topology_records([record], index)
+          assert resolved.neighbor_device_id == owner
+        end
+      end
+    end
+
     test "preserves explicit UIDs and identifier graph ownership", ctx do
       %{older: older, current: current, observation: observation} = ctx
 

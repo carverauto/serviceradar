@@ -52,6 +52,18 @@ changes SHALL NOT require a new layout.
 - **WHEN** its label uniquely identifies a different port of that device
 - **THEN** the publisher SHALL NOT measure the cable from either end
 - **AND** existing upstream eligibility SHALL NOT override the conflict
+- **AND** coalescing with an agreeing report of the same cable SHALL NOT restore the measurement
+
+#### Scenario: Two neighbors claim one switch port
+- **GIVEN** a current cable identifies a port by index, hardware address or name
+- **WHEN** another cable or a learned report places a different cabled neighbor on that port
+- **THEN** the publisher SHALL NOT measure either cable
+- **AND** learned stations without a direct cable SHALL NOT count as neighbors
+
+#### Scenario: An undrawn egress shares an internal port
+- **WHEN** a current egress to an undrawn target names the index or name of an internal link's port
+- **THEN** the publisher SHALL NOT measure the internal link
+- **AND** its geometry SHALL remain unchanged
 
 #### Scenario: A WireGuard peer owns both tunnel interfaces
 - **GIVEN** a direct logical WireGuard relationship names two current tunnel interfaces

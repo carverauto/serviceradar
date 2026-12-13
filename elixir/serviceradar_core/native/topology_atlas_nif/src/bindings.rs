@@ -76,12 +76,21 @@ type BoundPorts = [(i32, String); 2];
 type Pair<'a> = (&'a str, &'a str);
 type SwitchPort<'a> = (&'a str, i32);
 
+type CableEnd<'a> = (&'a str, Option<i32>, Option<&'a str>, &'a str);
+
+fn cable_ends(row: &RelationRow) -> [CableEnd<'_>; 2] {
+    let (a, b) = (row.source_id.as_str(), row.target_id.as_str());
+    [
+        (a, row.source_if_index, row.source_if_name.as_deref(), b),
+        (b, row.target_if_index, row.target_if_name.as_deref(), a),
+    ]
+}
+
 #[derive(Default)]
 struct Forwarding<'a> {
     cables: HashMap<Pair<'a>, Option<usize>>,
     reports: HashMap<Pair<'a>, Option<(i32, Option<u64>)>>,
     occupants: HashMap<SwitchPort<'a>, Option<&'a str>>,
-    claims: HashMap<SwitchPort<'a>, Option<&'a str>>,
     neighbors: HashMap<SwitchPort<'a>, Option<&'a str>>,
 }
 
@@ -94,17 +103,17 @@ impl<'a> Forwarding<'a> {
             }
             let (a, b) = (row.source_id.as_str(), row.target_id.as_str());
             record(&mut table.cables, device_pair(a, b), i);
-            for (device, index, label, peer) in [
-                (a, row.source_if_index, row.source_if_name.as_deref(), b),
-                (b, row.target_if_index, row.target_if_name.as_deref(), a),
-            ] {
+            for (device, index, label, peer) in cable_ends(row) {
                 let named = label.and_then(|label| inventory.named_port(device, label));
+                let contradictory = inventory.contradicts(device, index, label);
                 for port in index.into_iter().chain(named) {
-                    record(&mut table.claims, (device, port), peer);
+                    record(&mut table.neighbors, (device, port), peer);
+                    if contradictory {
+                        table.neighbors.insert((device, port), None);
+                    }
                 }
             }
         }
-        table.neighbors = table.claims.clone();
         for row in rows {
             if row.stale || !row.active || !learned.contains(&row.relation_id) {
                 continue;
@@ -219,22 +228,27 @@ impl<'a> Forwarding<'a> {
         matches
     }
 
-    // A chassis address cannot choose a port that cables to two peers claim.
+    // A port that two neighbors claim measures neither of their cables. An
+    // end without a port of its own stands on the port that learned its peer.
     fn contested(&self, rows: &[RelationRow], inventory: &Bindings) -> HashSet<usize> {
         rows.iter()
             .enumerate()
+            .filter(|(_, row)| row.is_cable() && row.active && !row.stale)
             .filter(|(_, row)| {
-                row.is_cable()
-                    && [
-                        (&row.source_id, &row.source_if_name),
-                        (&row.target_id, &row.target_if_name),
-                    ]
+                cable_ends(row)
                     .into_iter()
-                    .filter_map(|(id, label)| {
-                        let label = label.as_deref().filter(|label| mac(label).is_some())?;
-                        Some((id.as_str(), inventory.named_port(id, label)?))
+                    .any(|(device, index, label, peer)| {
+                        let named = label.and_then(|label| inventory.named_port(device, label));
+                        let learned = match index.or(named) {
+                            Some(_) => None,
+                            None => self.reports.get(&(device, peer)).copied().flatten(),
+                        };
+                        index
+                            .into_iter()
+                            .chain(named)
+                            .chain(learned.map(|(port, _)| port))
+                            .any(|port| self.neighbors.get(&(device, port)) == Some(&None))
                     })
-                    .any(|port| self.claims.get(&port) == Some(&None))
             })
             .map(|(i, _)| i)
             .collect()
@@ -296,7 +310,7 @@ impl Bindings {
         Ok(())
     }
 
-    fn named_port(&self, id: &str, label: &str) -> Option<i32> {
+    pub(crate) fn named_port(&self, id: &str, label: &str) -> Option<i32> {
         let ports = self.0.get(id)?;
         match mac(label) {
             Some(key) => *ports.by_mac.get(&key)?,
@@ -304,16 +318,20 @@ impl Bindings {
         }
     }
 
+    fn contradicts(&self, id: &str, index: Option<i32>, label: Option<&str>) -> bool {
+        let named = label.and_then(|label| self.named_port(id, label));
+        matches!((index, named), (Some(index), Some(named)) if index != named)
+    }
+
     // Only a hardware address supplies a port. A name can still contradict one.
-    fn resolve_port(&self, id: &str, label: Option<&str>, index: &mut Option<i32>) -> Option<bool> {
-        let label = label?;
-        let port = self.named_port(id, label)?;
-        if index.is_some_and(|existing| existing != port) {
-            return Some(false);
-        }
-        mac(label)?;
-        *index = Some(port);
-        Some(true)
+    fn resolve_port(&self, id: &str, label: Option<&str>, index: &mut Option<i32>) -> bool {
+        let Some(port) = label
+            .filter(|label| mac(label).is_some())
+            .and_then(|label| self.named_port(id, label))
+        else {
+            return false;
+        };
+        *index.get_or_insert(port) == port
     }
 
     fn tunnel(&self, device: &str, index: Option<i32>, name: Option<&str>) -> bool {
@@ -323,10 +341,22 @@ impl Bindings {
         self.0.get(device).and_then(|ports| ports.tunnels.get(name)) == Some(&Some(index))
     }
 
-    pub fn apply_internal(&self, rows: &mut [RelationRow], learned: &HashSet<String>) {
+    fn contradicts_tunnel(&self, id: &str, index: Option<i32>, name: Option<&str>) -> bool {
+        let named = name.and_then(|name| *self.0.get(id)?.tunnels.get(name)?);
+        matches!((index, named), (Some(index), Some(named)) if index != named)
+    }
+
+    /// Returns the relations whose own evidence rules out a measurement. The
+    /// caller keeps that result when it coalesces them with other reports.
+    pub fn apply_internal(
+        &self,
+        rows: &mut [RelationRow],
+        learned: &HashSet<String>,
+    ) -> HashSet<String> {
         let table = Forwarding::collect(rows, learned, self);
         let mut matches = table.matches(rows, self);
         let contested = table.contested(rows, self);
+        let mut conflicts = HashSet::new();
         for (i, row) in rows.iter_mut().enumerate() {
             match matches.remove(&i) {
                 Some(Some([(source, source_name), (target, target_name)])) => {
@@ -338,20 +368,24 @@ impl Bindings {
                 }
                 Some(None) => row.telemetry_eligible = false,
                 None => {
-                    self.apply(row);
-                    row.telemetry_eligible &= !contested.contains(&i);
+                    if self.apply(row) | contested.contains(&i) {
+                        row.telemetry_eligible = false;
+                        conflicts.insert(row.relation_id.clone());
+                    }
                 }
             }
         }
+        conflicts
     }
 
     fn port(&self, id: &str, index: i32) -> Option<&(String, Option<u64>)> {
         self.0.get(id)?.physical.get(&index)?.as_ref()
     }
 
-    pub fn apply(&self, row: &mut RelationRow) {
+    /// Returns whether the relation names a different port than its index.
+    pub fn apply(&self, row: &mut RelationRow) -> bool {
         if row.stale || !row.active {
-            return;
+            return false;
         }
         match (row.kind.as_str(), row.evidence_class.as_deref()) {
             ("CANONICAL_TOPOLOGY", Some("direct-logical")) => {
@@ -366,10 +400,16 @@ impl Bindings {
                         row.target_if_index,
                         row.target_if_name.as_deref(),
                     );
+                cable_ends(row)
+                    .into_iter()
+                    .any(|(id, index, name, _)| self.contradicts_tunnel(id, index, name))
             }
             ("CANONICAL_TOPOLOGY", Some("direct-physical" | "direct")) if row.role.is_none() => {
                 // Resolve both endpoint MACs before coalescing reciprocal reports.
                 // The overlay still needs fresh rates on a globally exclusive port.
+                let contradictory = cable_ends(row)
+                    .into_iter()
+                    .any(|(id, index, label, _)| self.contradicts(id, index, label));
                 let source = self.resolve_port(
                     &row.source_id,
                     row.source_if_name.as_deref(),
@@ -380,16 +420,21 @@ impl Bindings {
                     row.target_if_name.as_deref(),
                     &mut row.target_if_index,
                 );
-                let ends = [source, target];
-                row.telemetry_eligible = !ends.contains(&Some(false))
-                    && (row.telemetry_eligible || ends.contains(&Some(true)));
+                row.telemetry_eligible |= source || target;
+                contradictory
             }
             ("ATTACHED_TO", Some("direct-physical")) if row.role.is_none() => {
+                let contradictory = self.contradicts(
+                    &row.target_id,
+                    row.target_if_index,
+                    row.target_if_name.as_deref(),
+                );
                 row.telemetry_eligible = self.resolve_port(
                     &row.target_id,
                     row.target_if_name.as_deref(),
                     &mut row.target_if_index,
-                ) == Some(true);
+                );
+                contradictory
             }
             ("HOSTED_ON", Some("hosted-virtual")) if row.role.is_none() => {
                 let Some(Some((index, name))) = self
@@ -397,38 +442,41 @@ impl Bindings {
                     .get(&row.target_id)
                     .and_then(|ports| ports.by_guest.get(&row.source_id))
                 else {
-                    return;
+                    return false;
                 };
-                if row
+                let agrees = row
                     .target_if_index
                     .is_none_or(|existing| existing == *index)
                     && row
                         .target_if_name
                         .as_ref()
-                        .is_none_or(|existing| existing == name)
-                {
+                        .is_none_or(|existing| existing == name);
+                if agrees {
                     row.target_if_index = Some(*index);
                     row.target_if_name = Some(name.clone());
                     row.telemetry_eligible = true;
                 }
+                !agrees
             }
             ("EGRESSES_TO", Some("external-egress")) => {
                 let Some(name) = row.source_if_name.as_ref() else {
-                    return;
+                    return false;
                 };
                 let Some(&Some(index)) = self
                     .0
                     .get(&row.source_id)
                     .and_then(|ports| ports.by_name.get(name))
                 else {
-                    return;
+                    return false;
                 };
-                if row.source_if_index.is_none_or(|existing| existing == index) {
+                let agrees = row.source_if_index.is_none_or(|existing| existing == index);
+                if agrees {
                     row.source_if_index = Some(index);
                     row.telemetry_eligible = true;
                 }
+                !agrees
             }
-            _ => {}
+            _ => false,
         }
     }
 }

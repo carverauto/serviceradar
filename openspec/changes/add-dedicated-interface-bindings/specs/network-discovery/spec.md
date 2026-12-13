@@ -13,6 +13,11 @@ This selection SHALL NOT merge devices or change primary addresses.
 - **WHEN** the controller reports the MAC together with one matching eligible address
 - **THEN** both resolution passes SHALL retain the ID for that pair regardless of row order
 
+#### Scenario: A device column lists several MACs
+- **GIVEN** one device reports only the client MAC and another lists it after a different MAC
+- **WHEN** the controller reports the MAC
+- **THEN** both devices SHALL compete for the client in their partition
+
 #### Scenario: The MAC is registered in another partition
 - **WHEN** one batch contains observations from several partitions
 - **THEN** a MAC registered in one partition SHALL NOT supply an identity in another

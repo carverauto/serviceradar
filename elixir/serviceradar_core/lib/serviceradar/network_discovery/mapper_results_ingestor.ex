@@ -4406,14 +4406,9 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   # Do not break ties by device ID, hostname, or a separately learned alias.
   defp client_owner(%{client_owners: owners}, record, mac, ip)
        when is_binary(mac) and is_map(record) do
-    metadata = topology_record_metadata(record)
-
     with %{} = claims <- Map.get(owners, mac),
-         true <-
-           metadata_value(metadata, "source") in [
-             "unifi-api-wireless-client",
-             "unifi-api-wired-client"
-           ] do
+         true <- controller_client?(record) do
+      metadata = topology_record_metadata(record)
       partition = normalize_partition(topology_record_partition(record))
 
       case Map.get(claims, {:registered, partition}) || Map.get(claims, partition) do
@@ -4427,6 +4422,13 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   end
 
   defp client_owner(_index, _record, _mac, _ip), do: nil
+
+  defp controller_client?(record) do
+    metadata_value(topology_record_metadata(record), "source") in [
+      "unifi-api-wireless-client",
+      "unifi-api-wired-client"
+    ]
+  end
 
   defp client_pair(claims, partition, ip, metadata) do
     if valid_alias_ip?(ip) and not weak_l2_neighbor_identity?(metadata) do
@@ -4606,6 +4608,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
       query
       |> Repo.all()
       |> build_topology_device_index_maps(identifier_index)
+      |> merge_client_owner_index(records)
       |> merge_alias_state_topology_index(ips, partitions)
       |> merge_interface_ip_topology_index(ips, partitions)
     end
@@ -4613,6 +4616,40 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     e ->
       Logger.warning("Topology device index lookup failed: #{inspect(e)}")
       empty_topology_device_index()
+  end
+
+  # A device column can hold several MACs. These rows only claim controller
+  # clients; they do not join the general MAC, IP and name indexes. The token
+  # expression must match ocsf_devices_display_mac_tokens_gin_idx.
+  defp merge_client_owner_index(index, records) do
+    macs =
+      for record <- records,
+          controller_client?(record),
+          mac = normalize_mac(record.neighbor_chassis_id),
+          uniq: true,
+          do: mac
+
+    if macs == [] do
+      index
+    else
+      query =
+        from(d in Device,
+          where: is_nil(d.deleted_at),
+          where: not is_nil(d.mac),
+          where:
+            fragment(
+              "regexp_split_to_array(upper(translate(?, ':-.', '')), '[,;[:space:]]+') && CAST(? AS text[])",
+              d.mac,
+              ^macs
+            ),
+          select: %{uid: d.uid, partition: d.partition, ip: d.ip, mac: d.mac}
+        )
+
+      query
+      |> Repo.all()
+      |> Enum.filter(&canonical_topology_uid?(normalize_string(&1.uid)))
+      |> Enum.reduce(index, &index_client_owner(&2, &1))
+    end
   end
 
   defp topology_record_partitions(records) do
@@ -4702,7 +4739,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
         |> put_topology_index_entry(:uid_to_uid, uid)
         |> put_topology_index_entry(:ip_to_uid, ip, uid)
         |> put_topology_index_entry(:mac_to_uid, mac, uid)
-        |> index_client_owner(row, mac, ip, uid)
+        |> index_client_owner(row)
         |> put_topology_name_entries(name_candidates, uid)
       else
         acc
@@ -4712,14 +4749,18 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
 
   # Registered identifiers stay authoritative within their own partition.
   # Column claims that conflict remain ambiguous across duplicate rows.
-  defp index_client_owner(index, _row, nil, _ip, _uid), do: index
-
-  defp index_client_owner(index, row, mac, ip, uid) do
+  defp index_client_owner(index, row) do
+    uid = normalize_string(row.uid)
+    ip = normalize_string(row.ip)
     partition = normalize_partition(Map.get(row, :partition))
 
-    index
-    |> put_client_owner(mac, partition, uid)
-    |> put_client_owner(mac, {partition, ip}, uid)
+    row.mac
+    |> Mac.normalize_mac_list()
+    |> Enum.reduce(index, fn mac, acc ->
+      acc
+      |> put_client_owner(mac, partition, uid)
+      |> put_client_owner(mac, {partition, ip}, uid)
+    end)
   end
 
   defp put_client_owner(index, mac, key, uid) do

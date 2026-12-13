@@ -342,7 +342,7 @@ impl Builder {
             .into_values()
             .filter(|row| row.active)
             .partition(|row| row.topology_class() != TopologyClass::External);
-        let mut relations = normalize(internal_rows);
+        let mut relations = normalize(internal_rows, &HashSet::new());
         relations.append(&mut external_rows);
         relations.sort_by(|left, right| left.relation_id.cmp(&right.relation_id));
         build_world(
@@ -372,30 +372,26 @@ impl Builder {
         drop(inventory);
         let raw_links = graph.raw_links;
         let mut internal_relations = graph.relations.into_values().collect::<Vec<_>>();
-        bindings.apply_internal(&mut internal_relations, &graph.learned_ports);
+        let mut conflicts = bindings.apply_internal(&mut internal_relations, &graph.learned_ports);
         drop(graph.learned_ports);
-        let internal_relations = normalize(internal_relations);
-        let pipeline_stats = publication_stats(raw_links, &internal_relations);
         let external_devices = graph.external_devices;
         let mut external_relations: Vec<RelationRow> =
             graph.external_relations.into_values().collect();
+        let (egress, hidden) = egress_ports(&graph.egress_claims, &external_relations, &bindings);
+        for row in &mut internal_relations {
+            if shares_egress(row, &hidden, &bindings) {
+                row.telemetry_eligible = false;
+                conflicts.insert(row.relation_id.clone());
+            }
+        }
+        drop(hidden);
+        let internal_relations = normalize(internal_relations, &conflicts);
+        let pipeline_stats = publication_stats(raw_links, &internal_relations);
         // Links beyond the read limit could share any of the router ports.
         if !graph.egress_truncated {
-            let mut claims = PortClaims::default();
-            for claim in &graph.egress_claims {
-                let index = claim.if_index.and_then(|v| i32::try_from(v).ok());
-                claims.add((
-                    &claim.src_id,
-                    index.and_then(positive),
-                    claim
-                        .if_name
-                        .as_deref()
-                        .filter(|name| !name.trim().is_empty()),
-                ));
-            }
             for row in &mut external_relations {
                 bindings.apply(row);
-                row.telemetry_eligible &= claims.count(claimed_port(row, true)) <= 1;
+                row.telemetry_eligible &= egress.count(claimed_port(row, true)) <= 1;
             }
         }
         drop(bindings);
@@ -645,6 +641,67 @@ fn claimed_port(row: &RelationRow, source: bool) -> (&str, Option<i32>, Option<&
     (device, index, name.filter(|_| named))
 }
 
+// Claims on every egress port, then those of targets Atlas never draws. A drawn
+// target already counts toward the published degree of its port.
+fn egress_ports<'a>(
+    claims: &'a BTreeSet<EgressClaim>,
+    drawn: &[RelationRow],
+    bindings: &Bindings,
+) -> (PortClaims<'a>, PortClaims<'a>) {
+    let drawn: HashSet<_> = drawn
+        .iter()
+        .map(|row| {
+            (
+                row.source_id.as_str(),
+                row.target_id.as_str(),
+                endpoint(row, true),
+            )
+        })
+        .collect();
+    let (mut all, mut hidden) = (PortClaims::default(), PortClaims::default());
+    for claim in claims {
+        let device = claim.src_id.as_str();
+        let name = claim
+            .if_name
+            .as_deref()
+            .filter(|name| !name.trim().is_empty());
+        let index = claim
+            .if_index
+            .and_then(|v| i32::try_from(v).ok())
+            .and_then(positive);
+        let named = name.and_then(|name| bindings.named_port(device, name));
+        let resolved = index.or(named);
+        all.add((device, resolved, name));
+        if !drawn.contains(&(device, claim.dst_id.as_str(), (index, name))) {
+            hidden.add((device, resolved, name));
+            if named != resolved {
+                hidden.add((device, named, None));
+            }
+        }
+    }
+    (all, hidden)
+}
+
+fn shares_egress(row: &RelationRow, hidden: &PortClaims, bindings: &Bindings) -> bool {
+    let sides: &[bool] = if row.is_cable() || row.is_wireguard_peer() {
+        &[true, false]
+    } else {
+        &[false]
+    };
+    row.active
+        && !row.stale
+        && sides.iter().any(|&source| {
+            let device = if source {
+                &row.source_id
+            } else {
+                &row.target_id
+            };
+            let (index, name) = endpoint(row, source);
+            let index = index.or_else(|| bindings.named_port(device, name?));
+            hidden.count((device, index, name)) > 0
+        })
+}
+
 fn interface_degrees(relations: &[RelationRow]) -> Vec<[u32; 2]> {
     let mut claims = PortClaims::default();
     for row in relations {
@@ -880,7 +937,11 @@ fn physical_class(row: &RelationRow) -> bool {
     )
 }
 
-fn normalize(rows: impl IntoIterator<Item = RelationRow>) -> Vec<RelationRow> {
+// A conflicting report of a cable also withholds the reports it coalesces with.
+fn normalize(
+    rows: impl IntoIterator<Item = RelationRow>,
+    conflicts: &HashSet<String>,
+) -> Vec<RelationRow> {
     let rows: Vec<RelationRow> = rows.into_iter().collect();
     if rows.len() < 2 {
         return rows;
@@ -932,16 +993,18 @@ fn normalize(rows: impl IntoIterator<Item = RelationRow>) -> Vec<RelationRow> {
                 row.relation_id.clone(),
             )
         });
-        let mut links: Vec<RelationRow> = Vec::new();
+        let mut links: Vec<(RelationRow, bool)> = Vec::new();
         for row in &resolved {
             let matches: Vec<_> = links
                 .iter()
                 .enumerate()
-                .filter(|(_, link)| compatible_link(link, row))
+                .filter(|(_, (link, _))| compatible_link(link, row))
                 .map(|(i, _)| i)
                 .collect();
+            let conflict = conflicts.contains(&row.relation_id);
             if let [index] = matches.as_slice() {
-                let keeper = &mut links[*index];
+                let (keeper, conflicted) = &mut links[*index];
+                *conflicted |= conflict;
                 if prefer(row, keeper) {
                     let old = std::mem::replace(keeper, row.clone());
                     merge_ports(keeper, &old);
@@ -949,10 +1012,13 @@ fn normalize(rows: impl IntoIterator<Item = RelationRow>) -> Vec<RelationRow> {
                     merge_ports(keeper, row);
                 }
             } else {
-                links.push(row.clone());
+                links.push((row.clone(), conflict));
             }
         }
-        kept.extend(links);
+        kept.extend(links.into_iter().map(|(mut row, conflicted)| {
+            row.telemetry_eligible &= !conflicted;
+            row
+        }));
     }
     kept.sort_by(|left, right| left.relation_id.cmp(&right.relation_id));
     kept

@@ -126,6 +126,48 @@ defmodule ServiceRadar.NetworkDiscovery.EndpointAttachmentBindingE2ETest do
     assert device_count(deterministic_uid(mac)) == 0
   end
 
+  test "a MAC listed second in a device column competes for a controller client", %{actor: actor} do
+    mac = "02:7d:46:a1:1b:55"
+    listed_mac = "02:7d:46:a1:1b:99,#{mac}"
+    single = create_device!(actor, %{uid: "sr:binding-first", ip: "192.0.2.27", mac: mac})
+    listed = create_device!(actor, %{uid: "sr:binding-second", ip: "192.0.2.28", mac: listed_mac})
+    assert listed.mac == listed_mac
+
+    payload = fn radio, address ->
+      %{
+        "timestamp" => DateTime.utc_now(),
+        "protocol" => "UniFi-API",
+        "agent_id" => "agent-example",
+        "gateway_id" => "agent-example",
+        "partition" => "default",
+        "local_device_id" => radio,
+        "local_device_ip" => "192.0.2.29",
+        "local_if_name" => "wireless",
+        "neighbor_chassis_id" => mac,
+        "neighbor_mgmt_addr" => address,
+        "metadata" => %{
+          "source" => "unifi-api-wireless-client",
+          "evidence_class" => "endpoint-attachment",
+          "relation_family" => "ATTACHED_TO",
+          "confidence_reason" => "controller_client_association"
+        }
+      }
+    end
+
+    for {radio, address, owner} <- [
+          {"sr:binding-radio-unknown", "192.0.2.31", nil},
+          {"sr:binding-radio-listed", listed.ip, listed.uid},
+          {"sr:binding-radio-single", single.ip, single.uid}
+        ] do
+      body = Jason.encode!([payload.(radio, address)])
+      assert :ok = MapperResultsIngestor.ingest_topology(body, %{})
+      assert [row] = topology_rows(radio)
+      assert row["neighbor_device_id"] == owner
+    end
+
+    assert device_count(deterministic_uid(mac)) == 0
+  end
+
   test "a MAC registered in another partition does not own a controller client", %{actor: actor} do
     mac = "a8:20:66:0d:e2:44"
     create_device!(actor, %{uid: "sr:binding-first", ip: "fdac:8::67", mac: mac})

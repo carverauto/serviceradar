@@ -199,7 +199,10 @@ fn only_nameless_learned_reports_are_keyed_by_port_index() {
     for kind in [EdgeKind::AttachedTo, EdgeKind::InferredTo] {
         let learned = |name, index| key(kind, "SNMP-L2", "inferred-segment", name, index);
         assert_ne!(learned("", 31), learned("", 32));
-        assert_eq!(learned("", 31), learned("", 31));
+        assert_eq!(
+            learned("", 31),
+            format!("{}|sr:a|sr:b|ifindex:31|02:00:00:00:00:0b", kind.as_str())
+        );
         assert_eq!(learned("lan1", 31), learned("lan1", 32));
         assert_eq!(
             learned("", 0),

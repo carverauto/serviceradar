@@ -24,9 +24,12 @@ unindexed cable binds only through this match, never through a chassis
 address alone. Any label on the far end must agree with the matched port.
 Before matching, collect every port that other current cables identify by
 index, hardware address or name. A second peer on either port prevents the
-match. The same claims prevent a hardware address from choosing a port that
-two peers share. An index that disagrees with the labelled port withholds the
-whole cable, even when the graph already marked it eligible.
+match. Every cable on that port stays unmeasured, including one that named
+the port only to lose it to a learned neighbor. Learned stations without a
+cable of their own do not compete. An index that disagrees with the labelled
+port withholds the whole cable, even when the graph already marked it
+eligible. Coalescing keeps that result, so an agreeing duplicate cannot
+restore the measurement.
 
 The graph writer keys a learned report by port index when the port has no
 name. Reports of one peer on two ports then remain separate and conflict.
@@ -41,7 +44,9 @@ WAN peers on a router port. A truncated external read cannot prove that a
 WAN port is exclusive, so it publishes geometry without WAN measurements.
 The reader also returns every current egress claim, including prefixes and
 vantages that Atlas does not draw. Any second claim on a port by index or
-name withholds its measurement before publication.
+name withholds its measurement before publication. An undrawn claim also
+withholds an internal link on the same port, because the published degree
+cannot show it. The link keeps its geometry and evidence.
 Preserve logical evidence through publication and restart.
 
 An interface index with several owners cannot be bound. It still competes
@@ -72,7 +77,8 @@ single-index relationship. Leave it unmeasured until a complete mapping
 can be represented. Do not sum a shared uplink or choose an arbitrary NIC.
 
 Controller observations can identify which of several unregistered MAC
-claims matches a client. Resolve a unique primary address and MAC pair
+claims matches a client. Every MAC in a device column is a claim, not only
+the first. Resolve a unique primary address and MAC pair
 within the observation partition. Preserve explicit identifiers and MAC
 owners registered in that partition. Never promote ambiguous pairs or use an observed
 address on its own to merge identities. Persist the evidence so later
