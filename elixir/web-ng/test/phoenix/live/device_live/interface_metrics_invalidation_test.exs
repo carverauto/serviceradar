@@ -145,6 +145,36 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceMetricsInvalidationTest do
     assert is_nil(socket.assigns.interface_metrics_flush_timer)
   end
 
+  test "a failed settings read shows metrics as unavailable and rejects every metric change until a reload" do
+    stale = [%{"interface_uid" => "if-1", "if_name" => "Gi0/1", "metrics_enabled" => true}]
+    unread = InterfaceData.unread_interface_settings()
+    rows = InterfaceData.apply_interface_settings(stale, unread.by_uid)
+    assert InterfaceData.metrics_enabled_uids(rows) == MapSet.new()
+
+    html = render_interfaces(false, rows)
+    assert button_disabled?(html, "interface-metrics-toggle-if-1")
+    assert html =~ "Interface settings could not be loaded"
+
+    socket = Phoenix.Component.assign(metrics_socket(), :network_interfaces, rows)
+    socket = Phoenix.Component.assign(socket, :favorited_interfaces, MapSet.new(["if-1"]))
+
+    for rejected <- [
+          InterfaceRuntime.toggle_metrics(socket, "if-1", :unused),
+          InterfaceRuntime.apply_bulk_edit(socket, %{"action" => "disable_metrics"}, :unused),
+          InterfaceRuntime.enable_favorited_metrics(socket, :unused)
+        ] do
+      assert rejected.assigns.flash["error"] =~ "Interface settings could not be loaded"
+      assert rejected.assigns.interface_metrics_pending == %{}
+    end
+
+    reloaded = InterfaceData.apply_interface_settings(rows, %{})
+    refute button_disabled?(render_interfaces(false, reloaded), "interface-metrics-toggle-if-1")
+    socket = Phoenix.Component.assign(socket, :network_interfaces, reloaded)
+    toggled = InterfaceRuntime.toggle_metrics(socket, "if-1", :unused)
+    assert toggled.assigns.interface_metrics_pending == %{"if-1" => {true, :snmp}}
+    Process.cancel_timer(toggled.assigns.interface_metrics_flush_timer)
+  end
+
   test "metric controls stay disabled while a save is in flight" do
     html = render_interfaces(true)
 
@@ -165,15 +195,11 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceMetricsInvalidationTest do
     |> LazyHTML.attribute("disabled") != []
   end
 
-  defp render_interfaces(busy?) do
+  @shown [%{"interface_uid" => "if-1", "if_name" => "Gi0/1", "metrics_enabled" => false}]
+
+  defp render_interfaces(busy?, interfaces \\ @shown) do
     render_component(&InterfaceComponents.interfaces_tab_content/1,
-      interfaces: [
-        %{
-          "interface_uid" => "if-1",
-          "if_name" => "Gi0/1",
-          "metrics_enabled" => false
-        }
-      ],
+      interfaces: interfaces,
       selected_interfaces: MapSet.new(),
       favorited_interfaces: MapSet.new(["if-1"]),
       device_uid: "device-01",

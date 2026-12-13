@@ -20,6 +20,13 @@ defmodule ServiceRadar.Inventory.InterfaceMetrics do
 
   def sysmon?(_), do: false
 
+  @doc """
+  The metrics discovered for an interface. The `available_metrics` jsonb[] column has
+  been observed holding JSON-encoded strings instead of objects, so both are read.
+  """
+  @spec catalog(term()) :: [map()]
+  def catalog(metrics), do: metrics |> List.wrap() |> Enum.flat_map(&catalog_entry/1)
+
   @spec agent_counters() :: [String.t()]
   def agent_counters, do: @agent_counters
 
@@ -63,7 +70,18 @@ defmodule ServiceRadar.Inventory.InterfaceMetrics do
   defp agent_port?(index, %{"source" => source}, metrics),
     do:
       is_integer(index) and index > 0 and source in ["sysmon", "host_inventory"] and
-        metrics in [nil, []]
+        catalog(metrics) == []
 
   defp agent_port?(_, _, _), do: false
+
+  defp catalog_entry(metric) when is_map(metric), do: [metric]
+
+  defp catalog_entry(metric) when is_binary(metric) do
+    case Jason.decode(metric) do
+      {:ok, decoded} when is_map(decoded) -> [decoded]
+      _ -> []
+    end
+  end
+
+  defp catalog_entry(_metric), do: []
 end

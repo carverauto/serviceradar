@@ -6,8 +6,9 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
   missing OID and moves a metric to a new one, such as its 64-bit counter, keeping the
   tuning. Only a changed selection removes the OIDs of deselected metrics. An OID that
   a counter not named for this interface already polls rejects the save. A selection
-  never owns a target's name or credentials: an existing target keeps what it has, and
-  a generated one names no credential, so the compiler resolves it.
+  never owns a target: an existing one keeps its name, port and credentials and stays
+  when its last OID is removed, since nothing records whether an operator configured it.
+  A generated one names no credential, so the compiler resolves it.
 
   A caller that passes `metric_source` in the context has its save rejected when the
   interface is gone, has since moved to another collection source, or has lost the
@@ -20,7 +21,7 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
   A batch passes `skip_snmp_config_invalidation` and requests one refresh itself. Its
   target and OID writes then send no refresh of their own, and the saved record names
   the written profile in its `snmp_config_profile_id` metadata so the batch can reach
-  that profile's pollers even after the target is pruned.
+  that profile's pollers even when the device's hosts no longer match the target.
   """
 
   use Ash.Resource.Change
@@ -86,7 +87,7 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
   defp catalog_lost?(changeset, interface) do
     changeset.context[:snmp_selection_changed?] == true and
       Ash.Changeset.get_attribute(changeset, :metrics_selected) != [] and
-      interface.available_metrics in [nil, []]
+      InterfaceMetrics.catalog(interface.available_metrics) == []
   end
 
   defp skip_snmp_invalidation?(context) when is_map(context) do
@@ -219,9 +220,7 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
 
   defp sync_target(settings, target, desired, opts) do
     with :ok <- sync_target_oids(settings, target, desired, opts),
-         :ok <- prune_empty_target(target, opts) do
-      {:ok, target.snmp_profile_id}
-    end
+         do: {:ok, target.snmp_profile_id}
   end
 
   defp resolve_target_host(%{device_ip: ip}, _settings, _opts) when ip not in [nil, ""],
@@ -327,8 +326,8 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
   end
 
   defp sync_target_oids(settings, target, desired, opts) do
-    # The async destroy notifier may run after prune_empty_target removes its
-    # parent. Keep the known profile so those pollers receive the removal.
+    # The async destroy notifier may run after the target itself is deleted.
+    # Keep the known profile so those pollers receive the removal.
     opts = put_in(opts, [:context, :snmp_config_profile_id], target.snmp_profile_id)
     desired_oids = MapSet.new(desired, & &1.oid)
 
@@ -434,35 +433,13 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
     end
   end
 
-  defp normalize_metrics(metrics) when is_list(metrics) do
+  defp normalize_metrics(metrics) do
     metrics
-    |> Enum.map(&decode_metric/1)
-    |> Enum.filter(&is_map/1)
+    |> InterfaceMetrics.catalog()
     |> Map.new(fn metric ->
       {normalize_metric_name(Map.get(metric, "name") || Map.get(metric, :name)), metric}
     end)
   end
-
-  defp normalize_metrics(_), do: %{}
-
-  # `available_metrics` is an `{:array, :map}` column, but the
-  # `platform.discovered_interfaces.available_metrics` jsonb[] has been observed
-  # holding an array of JSON-encoded strings (e.g.
-  # `"{\"oid\": ..., \"supports_64bit\": true}"`) instead of jsonb objects.
-  # Without decoding, the `is_map/1` filter silently drops every element, so the
-  # 64-bit capability (`supports_64bit`/`oid_64bit`) is never seen and the
-  # selector falls back to the 32-bit OID. Decode string elements so
-  # `resolve_metric_oid/1` can honor the high-capacity counters.
-  defp decode_metric(metric) when is_map(metric), do: metric
-
-  defp decode_metric(metric) when is_binary(metric) do
-    case Jason.decode(metric) do
-      {:ok, decoded} when is_map(decoded) -> decoded
-      _ -> nil
-    end
-  end
-
-  defp decode_metric(_), do: nil
 
   defp normalize_metric_name(metric) when is_atom(metric), do: Atom.to_string(metric)
   defp normalize_metric_name(metric) when is_binary(metric), do: metric
@@ -526,14 +503,6 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
     SNMPOIDConfig
     |> Ash.Query.filter(snmp_target_id == ^target_id)
     |> Ash.read(opts)
-  end
-
-  defp prune_empty_target(target, opts) do
-    with {:ok, oids} <- load_target_oids(target.id, opts) do
-      if oids == [] and not CredentialResolver.record_has_credential?(target),
-        do: Ash.destroy(target, opts),
-        else: :ok
-    end
   end
 
   defp write_oid({:create, attrs}, target, opts) do

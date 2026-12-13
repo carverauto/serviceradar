@@ -112,6 +112,12 @@ An interface metric selection SHALL change only the interface OIDs of an existin
 - **WHEN** an operator changes or clears the metrics selected for an interface at that host
 - **THEN** the target keeps its version and credential
 
+#### Scenario: Target loses its last OID
+- **GIVEN** an SNMP target with a custom name and port that uses its profile's credential
+- **WHEN** an operator turns off the only metric polled through it
+- **THEN** the target is kept and left out of the compiled SNMP config
+- **AND** selecting the metric again polls it through the same target
+
 #### Scenario: First selection on a profile-backed device
 - **GIVEN** a device whose SNMP credential comes from a profile and that has no explicit target
 - **WHEN** an operator selects interface metrics

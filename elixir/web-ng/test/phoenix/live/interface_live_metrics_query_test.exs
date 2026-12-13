@@ -28,6 +28,17 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.MetricsQueryTest do
     assert is_nil(MetricsQuery.build_counter_query("node-d", 41, ["ifInUcastPkts"], :sysmon))
   end
 
+  test "a catalog of JSON strings offers its metrics under the source it selects" do
+    row = %{
+      "if_index" => 81,
+      "metadata" => %{"source" => "sysmon"},
+      "available_metrics" => [~s({"name":"ifInErrors","oid":"1.3.6.1.2.1.2.2.1.14"}), %{"name" => "ifOutErrors"}]
+    }
+
+    assert MetricsQuery.source(row) == :snmp
+    assert Enum.map(MetricsQuery.available_metrics(row, :snmp), & &1["name"]) == ["ifInErrors", "ifOutErrors"]
+  end
+
   test "a Sysmon selection inherits the SNMP choice until it is set" do
     inherit = fn enabled, names ->
       MetricsQuery.selection(%{metrics_enabled: enabled, metrics_selected: names}, :sysmon)

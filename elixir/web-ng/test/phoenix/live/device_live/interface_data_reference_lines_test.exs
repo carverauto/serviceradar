@@ -39,6 +39,43 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceDataReferenceLinesTest do
     def query_request(%{"query" => query}), do: query(query, %{})
   end
 
+  defmodule HighCapacitySRQL do
+    @moduledoc false
+
+    def query(_query, _opts) do
+      rows =
+        for {name, value} <- [{"ifInOctets", 0.0}, {"ifHCInOctets", 27.0}, {"ifHCOutOctets", 19.0}, {"ifInErrors", 3.0}] do
+          %{"timestamp" => "2026-07-04T12:00:00Z", "value" => value, "metric_name" => name}
+        end
+
+      {:ok, %{"results" => rows}}
+    end
+  end
+
+  test "favorite and section charts draw an octet threshold on its 64-bit series" do
+    threshold = &%{"enabled" => true, "comparison" => "gt", "value" => &1}
+
+    iface = %{
+      "interface_uid" => "ifindex:82",
+      "if_index" => 82,
+      "metrics_enabled" => true,
+      "metric_thresholds" => %{"ifInOctets" => threshold.(24), "ifOutOctets" => threshold.(11)}
+    }
+
+    favorites = MapSet.new(["ifindex:82"])
+
+    %{panels: favorite} =
+      InterfaceData.load_interface_metrics(HighCapacitySRQL, "node-e", favorites, favorites, [iface], :scope)
+
+    {:ok, section} = InterfaceData.load_interface_metric_section(HighCapacitySRQL, "node-e", iface, [iface], :scope)
+
+    for panels <- [favorite, section] do
+      assert [panel] = panels
+      lines = Enum.map(panel.assigns.reference_lines, &{&1.series, &1.value})
+      assert Enum.sort(lines) == [{"ifHCInOctets", 24}, {"ifHCOutOctets", 11}]
+    end
+  end
+
   test "converts per-metric interface thresholds to chart reference lines" do
     max_speed = 125_000_000.0
 

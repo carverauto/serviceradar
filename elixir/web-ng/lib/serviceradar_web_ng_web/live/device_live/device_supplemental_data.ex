@@ -406,7 +406,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceSupplementalData do
   defp extract_log_results(_batch_results, false), do: {[], %{}, nil}
 
   defp extract_interface_settings(batch_results, true) do
-    Map.get(batch_results, :iface_settings, InterfaceData.empty_interface_settings())
+    Map.get(batch_results, :iface_settings, InterfaceData.unread_interface_settings())
   end
 
   defp extract_interface_settings(_batch_results, false) do

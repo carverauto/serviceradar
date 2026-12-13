@@ -11,11 +11,13 @@
 - [x] 1.10 Move upgraded counters to their new OID, and sync from the checked interface.
 - [x] 1.11 Reject OIDs owned by custom counters, and keep existing target names.
 - [x] 1.12 Keep configured packet counters when the compiler derives missing ones.
+- [x] 1.13 Keep polling targets that lose their last OID, and read JSON string catalogs.
 
 ## 2. UI
 - [x] 2.1 Use one selection helper for the interface page, device table and favorites.
 - [x] 2.2 Carry the displayed source through delayed and bulk saves.
 - [x] 2.3 Show, query and edit chart groups only for their own source.
+- [x] 2.4 Draw thresholds on 64-bit series everywhere, and reject device table metric changes while settings are unread.
 
 ## 3. Verification
 - [x] 3.1 Add synthetic tests for both catalog transitions, groups, favorites, delayed saves and the column shape.

@@ -20,6 +20,19 @@ defmodule ServiceRadar.Inventory.NormalizeInterfaceMetricsConfigTest do
     end
   end
 
+  test "a catalog of JSON strings counts as discovered and one without any metric does not" do
+    metric = %{"name" => "ifInErrors", "oid" => "1.3.6.1.2.1.2.2.1.14"}
+    stored = [Jason.encode!(metric), metric, "not json", "[]", nil]
+    assert InterfaceMetrics.catalog(stored) == [metric, metric]
+
+    for {metrics, sysmon?} <- [{[Jason.encode!(metric)], false}, {["not json", "[]"], true}] do
+      ash = %{if_index: 31, metadata: %{"source" => "sysmon"}, available_metrics: metrics}
+      row = Map.new(ash, fn {key, value} -> {to_string(key), value} end)
+      assert InterfaceMetrics.sysmon?(ash) == sysmon?
+      assert InterfaceMetrics.sysmon?(row) == sysmon?
+    end
+  end
+
   test "only the four host byte and packet counters are agent selections" do
     for name <-
           ~w(network.bytes_recv network.bytes_sent network.packets_recv network.packets_sent) do

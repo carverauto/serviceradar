@@ -409,14 +409,17 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
         }
       ])
 
-      # An empty target would be pruned by syncing an empty SNMP selection.
       target = polling_target(id, host)
+      oid = ["1.3.6.1.2.1.2.2.1.14.47", "ifInErrors::#{uid}", target]
+      Repo.query!("INSERT INTO platform.snmp_oid_configs (oid, name, snmp_target_id) VALUES ($1, $2, $3)", oid)
 
       for enabled <- [true, false] do
         assert {:ok, _} = InterfaceSettings.upsert(id, uid, %{metrics_enabled: enabled}, scope: scope)
 
         assert %{rows: [[true]]} =
-                 Repo.query!("SELECT EXISTS(SELECT 1 FROM platform.snmp_targets WHERE id = $1)", [target])
+                 Repo.query!("SELECT EXISTS(SELECT 1 FROM platform.snmp_oid_configs WHERE snmp_target_id = $1)", [
+                   target
+                 ])
       end
     end
 
@@ -1266,6 +1269,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
                  |> Ash.create(scope: scope)
 
         assert polled_names(id) == []
+        Repo.query!("DELETE FROM platform.snmp_targets WHERE host = $1", ["#{id}.example.test"])
       end
     end
 
@@ -1372,8 +1376,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
       )
 
       fails_then_saves.(on.(["ifInErrors"]), ["ifInErrors"], hold.("snmp_oid_configs", oids))
-      fails_then_saves.(off, [], hold.("snmp_targets", targets))
-      assert Repo.query!(targets).rows == []
+      fails_then_saves.(off, [], hold.("snmp_oid_configs", oids))
     end
 
     test "a page that could not read its settings rejects edits until they load", %{
@@ -1455,7 +1458,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
         ])
       end
 
-      # The profile reaches this device only through the target the batch removes.
+      # The profile reaches this device only through its explicit target.
       Repo.query!(
         """
         UPDATE platform.snmp_profiles SET agent_ids = ARRAY['agent-batch-01'], target_query = $2
@@ -1488,8 +1491,74 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
 
       assert InterfaceData.bulk_update_metrics(scope, id, uids, false, sources) == 2
       assert polled.() == []
-      assert %{rows: [[0]]} = Repo.query!("SELECT count(*) FROM platform.snmp_targets WHERE host = $1", [host])
       assert config_requests() == {1, scope_of_batch}
+    end
+
+    test "an explicit target without its own credential survives losing its last OID and is reused", %{
+      scope: scope,
+      device_uid: id
+    } do
+      uid = "ifindex:83"
+      host = "#{id}.example.test"
+      _polled? = polled_host_port(id, uid, 83)
+      put_catalog(id, uid, @error_catalog)
+      Repo.query!("UPDATE platform.snmp_targets SET name = 'Edge Router 1', port = 1161 WHERE host = $1", [host])
+      stored = "SELECT to_jsonb(t) - 'updated_at' FROM platform.snmp_targets t WHERE host = $1"
+      targets = fn -> Repo.query!(stored, [host]).rows end
+
+      on = %{metrics_enabled: true, metrics_selected: ["ifInErrors"]}
+      {:ok, _} = InterfaceSettings.upsert(id, uid, on, scope: scope)
+      [[%{"name" => "Edge Router 1", "port" => 1161, "credential_secret_id" => nil}]] = explicit = targets.()
+
+      for {attrs, names} <- [{%{metrics_enabled: false, metrics_selected: []}, []}, {on, ["ifInErrors::#{uid}"]}] do
+        {:ok, _} = InterfaceSettings.upsert(id, uid, attrs, scope: scope)
+        assert polled_names(id) == names
+        assert targets.() == explicit
+      end
+    end
+
+    test "a failed save whose settings reload also fails rejects toggles until settings load", %{
+      scope: scope,
+      device_uid: id
+    } do
+      uid = "ifindex:84"
+      _polled? = polled_host_port(id, uid, 84)
+      counters = ["network.bytes_recv"]
+      {:ok, _} = InterfaceSettings.upsert(id, uid, %{sysmon_metrics_selected: counters}, scope: scope)
+
+      row = %{"interface_uid" => uid, "if_index" => 84, "metadata" => %{"source" => "sysmon"}}
+
+      socket = %Phoenix.LiveView.Socket{
+        assigns: %{
+          __changed__: %{},
+          flash: %{},
+          current_scope: scope,
+          device_uid: id,
+          favorited_interfaces: MapSet.new(),
+          metrics_enabled_interfaces: MapSet.new([uid]),
+          network_interfaces: [Map.put(row, "metrics_enabled", true)]
+        }
+      }
+
+      rename = &"ALTER TABLE platform.interface_settings RENAME COLUMN #{&1} TO #{&2}"
+      toggle = &InterfaceRuntime.toggle_metrics(&1, uid, InterfaceRates)
+
+      flush =
+        &InterfaceRuntime.flush_interface_metrics(&1, &1.assigns.interface_metrics_flush_token, InterfaceRates)
+
+      queued = toggle.(socket)
+      Repo.query!(rename.("metric_groups", "metric_groups_held"))
+      failed = flush.(queued)
+      assert [%{"metrics_enabled" => false}] = failed.assigns.network_interfaces
+      rejected = toggle.(failed)
+      assert rejected.assigns.flash["error"] =~ "Interface settings could not be loaded"
+      assert rejected.assigns.interface_metrics_pending == %{}
+
+      Repo.query!(rename.("metric_groups_held", "metric_groups"))
+      {:ok, kept} = InterfaceSettings.get_by_interface(id, uid, scope: scope)
+      assert kept.sysmon_metrics_selected == counters
+      saved = flush.(queued)
+      assert toggle.(saved).assigns.interface_metrics_pending == %{uid => {true, :sysmon}}
     end
 
     test "enabling SNMP favorites leaves a hidden Sysmon favorite hidden", %{

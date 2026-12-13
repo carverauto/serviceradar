@@ -85,7 +85,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
         %{favorited: favorited, by_uid: by_uid}
 
       {:error, _reason} ->
-        empty_interface_settings()
+        unread_interface_settings()
     end
   end
 
@@ -93,9 +93,17 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
     %{favorited: MapSet.new(), by_uid: %{}}
   end
 
+  @doc "The result of a failed settings read. Its rows reject metric changes until a read succeeds."
+  def unread_interface_settings, do: %{favorited: MapSet.new(), by_uid: :unread}
+
+  def apply_interface_settings(interfaces, :unread) when is_list(interfaces) do
+    Enum.map(interfaces, &Map.merge(&1, %{"metrics_enabled" => false, "settings_unread" => true}))
+  end
+
   def apply_interface_settings(interfaces, settings_by_uid) when is_list(interfaces) do
     Enum.map(interfaces, fn iface ->
       uid = Map.get(iface, "interface_uid")
+      iface = Map.delete(iface, "settings_unread")
 
       case Map.get(settings_by_uid, uid) do
         nil ->
@@ -123,6 +131,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
   end
 
   def apply_interface_settings(interfaces, _settings_by_uid), do: interfaces
+
+  def settings_unread?(interfaces), do: Enum.any?(interfaces, &(&1["settings_unread"] == true))
 
   def metrics_enabled_uids(interfaces) do
     for %{"interface_uid" => uid, "metrics_enabled" => true} <- interfaces, into: MapSet.new(), do: uid
@@ -233,7 +243,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
     length(saved)
   end
 
-  # A removed target no longer ties its profile to the device, so the pollers of every
+  # Discovery can change the device's hosts during the saves, so the pollers of every
   # written profile are named beside the device's own consumers.
   defp batch_scope(device_uid, saved) do
     profiles =

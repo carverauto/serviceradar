@@ -1762,12 +1762,11 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
     # Get user-defined metric groups for composite charts
     metric_groups = chart_groups(settings, source)
 
-    reference_lines_by_metric =
-      metric_threshold_reference_lines(settings, if_speed_bytes_per_sec)
+    reference_lines = metric_threshold_reference_lines(settings, if_speed_bytes_per_sec)
 
     case srql_module.query(query, %{scope: scope}) do
       {:ok, %{"results" => results} = response} when is_list(results) and results != [] ->
-        panels = build_metrics_panels(response, if_speed_bytes_per_sec, metric_groups, reference_lines_by_metric)
+        panels = build_metrics_panels(response, if_speed_bytes_per_sec, metric_groups, reference_lines)
         %{panels: panels, error: nil, message: nil}
 
       {:ok, %{"results" => []}} when source == :sysmon ->
@@ -1842,7 +1841,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
   # needs the original counter names to distinguish packet rates from bytes.
   defp build_metrics_panels(response, speed, groups, reference_lines) do
     rows = Map.get(response, "results", [])
-    opts = [max_speed_bytes_per_sec: speed]
+    opts = [max_speed_bytes_per_sec: speed, reference_lines: reference_lines]
 
     grouped =
       Enum.flat_map(groups, fn group ->
@@ -1863,10 +1862,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
     remaining = Enum.reject(rows, &SnmpMetricNames.selected?(metric_result_name(&1), grouped_names))
     individual = MetricsPanels.from_srql(Map.put(response, "results", remaining), opts)
 
-    Enum.map(grouped ++ individual, fn panel ->
-      lines = reference_lines_for_panel(panel, reference_lines)
-      %{panel | assigns: Map.put(panel.assigns, :reference_lines, lines)}
-    end)
+    grouped ++ individual
   end
 
   defp metric_result_name(row), do: row["metric_name"] || row[:metric_name] || row["series"] || row[:series]
@@ -1874,14 +1870,10 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
   defp metric_threshold_reference_lines(settings, max_speed_bytes_per_sec) do
     settings
     |> settings_map_value(:metric_thresholds)
-    |> Enum.reduce(%{}, fn {metric_name, config}, acc ->
-      metric_name = to_string(metric_name)
-
-      case metric_threshold_reference_line(metric_name, config, max_speed_bytes_per_sec) do
-        nil -> acc
-        reference_line -> Map.put(acc, metric_name, [reference_line])
-      end
+    |> Enum.map(fn {metric_name, config} ->
+      metric_threshold_reference_line(to_string(metric_name), config, max_speed_bytes_per_sec)
     end)
+    |> Enum.reject(&is_nil/1)
   end
 
   defp metric_threshold_reference_line(metric_name, config, max_speed_bytes_per_sec) do
@@ -1942,17 +1934,6 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
   defp comparison_symbol("lte"), do: "<="
   defp comparison_symbol("eq"), do: "="
   defp comparison_symbol(_), do: "threshold"
-
-  defp reference_lines_for_panel(panel, reference_lines_by_metric) do
-    panel.assigns.series_points
-    |> Enum.flat_map(fn {name, _points} ->
-      [name]
-      |> SnmpMetricNames.expand()
-      |> Enum.flat_map(&Map.get(reference_lines_by_metric, &1, []))
-      |> Enum.map(&Map.put(&1, :series, name))
-    end)
-    |> Enum.uniq_by(&{&1.value, &1.label, &1.severity, &1.series})
-  end
 
   # Format metric name for display in chart legend
   defp format_metric_series_name(name) when is_binary(name) do

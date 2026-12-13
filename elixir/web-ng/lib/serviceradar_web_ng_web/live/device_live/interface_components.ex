@@ -280,7 +280,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceComponents do
                         phx-click="toggle_interface_metrics"
                         phx-value-uid={iface_uid}
                         phx-disable-with="Saving..."
-                        disabled={@interface_metrics_busy}
+                        disabled={@interface_metrics_busy or iface["settings_unread"] == true}
                         title={metric_toggle_title(iface, metrics_enabled)}
                         size="xs"
                         variant="ghost"
@@ -678,6 +678,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceComponents do
     </.ui_modal>
     """
   end
+
+  defp metric_toggle_title(%{"settings_unread" => true}, _enabled),
+    do: "Interface settings could not be loaded. Reload the page to change metrics."
 
   defp metric_toggle_title(iface, enabled) do
     if InterfaceMetrics.sysmon?(iface) do

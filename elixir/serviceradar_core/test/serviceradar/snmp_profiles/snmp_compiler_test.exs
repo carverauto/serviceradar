@@ -2703,7 +2703,21 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
 
       select.([])
       assert kept?.()
-      refute is_map_key(stored.(), new_host)
+      assert stored.()[new_host].id == created.id
+
+      assert {:ok, %{"enabled" => false, "targets" => []}} =
+               SNMPCompiler.compile_profile(profile, actor, agent_id: agent_id)
+
+      select_one = %{metrics_enabled: true, metrics_selected: ["ifInErrors"]}
+
+      {:ok, _} =
+        InterfaceSettings.upsert(hd(devices).uid, "ifindex:7", select_one,
+          actor: actor,
+          context: %{metric_source: :snmp}
+        )
+
+      assert {:ok, %{"enabled" => true, "targets" => [%{"host" => ^legacy_host}]}} =
+               SNMPCompiler.compile_profile(profile, actor, agent_id: agent_id)
     end
 
     test "packet counters added for octets never repeat a configured name or OID",

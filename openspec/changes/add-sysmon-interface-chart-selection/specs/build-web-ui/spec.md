@@ -8,6 +8,11 @@ The interface details page SHALL offer Sysmon byte and total packet charts for a
 - **THEN** the page offers received and sent byte and packet counters
 - **AND** queries only samples for that device and interface index
 
+#### Scenario: Catalog stored as JSON strings
+- **GIVEN** an indexed port reported by an agent whose SNMP metric catalog holds JSON-encoded entries
+- **WHEN** an operator opens its details page
+- **THEN** the page shows SNMP collection with every metric in the catalog
+
 #### Scenario: Ordinary port without a catalog
 - **GIVEN** a port that no agent reported and that has no SNMP metric catalog
 - **WHEN** an operator opens its details page
@@ -24,6 +29,17 @@ The interface details page SHALL offer Sysmon byte and total packet charts for a
 - **WHEN** an operator edits metrics, thresholds, groups, the favorite or Internet egress
 - **THEN** the edit is rejected and the stored settings are unchanged
 - **AND** edits work again after the settings load
+
+#### Scenario: Device table settings cannot be read
+- **GIVEN** a device table whose interface settings failed to load, at first or after a save
+- **WHEN** an operator toggles metrics, edits them in bulk or enables them for favorites
+- **THEN** metrics are shown as unavailable and the change is rejected
+- **AND** changes work again after the settings load
+
+#### Scenario: Threshold on a counter charted in 64 bits
+- **GIVEN** an enabled threshold on a received or sent octet counter whose rates come from the 64-bit counter
+- **WHEN** the interface is charted on its details page, in the device view or as a favorite
+- **THEN** the threshold line is drawn on the 64-bit series
 
 ### Requirement: Chart Groups Belong To One Metric Source
 The web UI SHALL assign a chart group to Sysmon only when every member is an exact Sysmon interface counter, and to SNMP otherwise. It SHALL show, query, edit and delete a group only on the page of its own source.

@@ -10,14 +10,16 @@ An indexed port reported only by an agent has no SNMP metric catalog, so its pag
 - Assign each chart group to one source by its exact counter names.
 - Sync generated event and alert rules only when the stored SNMP selection or thresholds change, and polling targets only when the selection changes.
 - Request one SNMP config refresh for a batch of interface saves, including its target and OID writes.
-- Reject edits while the stored settings cannot be read.
+- Reject edits while the stored settings cannot be read, and show metrics as unavailable on the device table.
 - Reject a save whose polling target, OID or rule writes fail, so the same save can be retried.
 - Reject an SNMP save for a host with more than one target, and a changed selection on a port that lost its catalog.
 - Add missing OIDs, move a metric to the OID its catalog names now, and keep the tuning of configured ones.
 - Reject a save whose OID is already polled by a counter not named for the interface, and name that counter.
 - Derive a packet counter for a polled octet counter only when no configured OID has its name or OID.
 - Sync polling from the interface that the save was checked against.
-- Keep the name and credentials of an existing polling target when interface selections change, and store none on a generated target.
+- Keep an existing polling target, with its name, port and credentials, when interface selections change or its last OID is removed, and store no credentials on a generated target.
+- Read catalogs stored as JSON strings the same way when choosing the metric source, showing choices and polling.
+- Draw a threshold on the 64-bit series of its counter on the details page, device charts and favorites.
 - Reject a save when the interface is gone or its metric source changed after the page was shown.
 
 ## Impact

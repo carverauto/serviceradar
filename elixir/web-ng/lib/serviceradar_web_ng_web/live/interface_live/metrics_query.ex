@@ -20,9 +20,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.MetricsQuery do
     end
   end
 
-  def available_metrics(interface, :snmp) do
-    interface |> Map.get("available_metrics") |> List.wrap() |> Enum.filter(&is_map/1)
-  end
+  def available_metrics(interface, :snmp), do: InterfaceMetrics.catalog(interface["available_metrics"])
 
   @doc """
   The counters an operator charts for one source. An unset Sysmon selection inherits
