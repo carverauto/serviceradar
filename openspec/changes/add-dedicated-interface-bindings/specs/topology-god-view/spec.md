@@ -61,6 +61,21 @@ changes SHALL NOT require a new layout.
 - **AND** learned stations without a direct cable SHALL NOT count as neighbors
 - **AND** a cable missing an index SHALL NOT be measured while learned reports place its peer on several ports
 
+#### Scenario: Several inventory interfaces own one index
+- **GIVEN** current inventory lists several interfaces for one index of a device
+- **WHEN** a link identifies a port it would be measured on by that index
+- **THEN** the publisher SHALL NOT measure the link from either end
+- **AND** a unique match on the other end or existing upstream eligibility SHALL NOT override this
+- **AND** an index missing from inventory or owned by one unnamed port SHALL NOT count as contested
+
+#### Scenario: Two internal links identify one port differently
+- **GIVEN** a verified attachment or a cable identifies an interface by index or hardware address
+- **WHEN** another current attachment or cable identifies the same interface only by name
+- **THEN** the publisher SHALL NOT measure that interface for either link
+- **AND** the name alone SHALL NOT make the other link eligible
+- **AND** repeated reports of one link between the same ports SHALL count once
+- **AND** geometry and evidence SHALL remain unchanged
+
 #### Scenario: An undrawn egress shares an internal port
 - **WHEN** a current egress to an undrawn target names the index or name of an internal link's port
 - **THEN** the publisher SHALL NOT measure the internal link

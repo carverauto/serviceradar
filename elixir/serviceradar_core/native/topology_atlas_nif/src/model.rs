@@ -12,7 +12,7 @@ use serviceradar_topology_atlas::{
 };
 use sha2::{Digest, Sha256};
 
-use crate::bindings::{Binding, Bindings, Side};
+use crate::bindings::{is_mac, Binding, Bindings, Side};
 
 pub const PAGE_LIMIT: usize = 500;
 pub type Result<T> = std::result::Result<T, String>;
@@ -381,8 +381,11 @@ impl Builder {
         for row in &mut external_relations {
             bindings.apply(row);
             // Links beyond the read limit could share any of the router ports.
+            let contested = row
+                .source_if_index
+                .is_some_and(|index| bindings.contests(&row.source_id, index));
             row.telemetry_eligible &=
-                !graph.egress_truncated && egress.count(claimed_port(row, true)) <= 1;
+                !graph.egress_truncated && !contested && egress.count(claimed_port(row, true)) <= 1;
         }
         let mut drawn = PortClaims::default();
         for row in &external_relations {
@@ -414,7 +417,8 @@ impl Builder {
             row.telemetry_eligible &= !internal.shares(port, named);
         }
         drop(internal);
-        let internal_relations = normalize(internal_relations, &conflicts);
+        let mut internal_relations = normalize(internal_relations, &conflicts);
+        withhold_unproven_ports(&mut internal_relations, &bindings);
         let pipeline_stats = publication_stats(raw_links, &internal_relations);
         drop(bindings);
         let digest = source_digest(
@@ -741,6 +745,62 @@ fn claim_sides(row: &RelationRow) -> &'static [bool] {
     }
 }
 
+fn link_key<'a>(
+    row: &'a RelationRow,
+    source: bool,
+    bindings: &Bindings,
+) -> (&'a str, PortKey<'a>, PortKey<'a>) {
+    let end = |source| {
+        let (device, index, name) = port_keys(row, source, bindings).0;
+        (device, index, name.filter(|_| index.is_none()))
+    };
+    (&row.kind, end(source), end(!source))
+}
+
+// The published degree counts only indexed claims. Withhold a port that another
+// link identifies without an index, or whose index has several owners.
+fn withhold_unproven_ports(rows: &mut [RelationRow], bindings: &Bindings) {
+    let mut indexed = HashSet::new();
+    for row in rows.iter() {
+        for &source in claim_sides(row) {
+            if endpoint(row, source).0.is_some() {
+                indexed.insert(link_key(row, source, bindings));
+            }
+        }
+    }
+    let mut unindexed = PortClaims::default();
+    for row in rows.iter().filter(|row| !row.is_wireguard_peer()) {
+        for &source in claim_sides(row) {
+            // A second report of an indexed link is not another claim.
+            if endpoint(row, source).0.is_none()
+                && !indexed.contains(&link_key(row, source, bindings))
+            {
+                let ((device, index, name), named) = port_keys(row, source, bindings);
+                // Ports can share a chassis address, so it names none of them.
+                let name = name.filter(|name| !is_mac(name));
+                unindexed.add((device, index, name), named);
+            }
+        }
+    }
+    let unproven: Vec<_> = rows
+        .iter()
+        .map(|row| {
+            claim_sides(row).iter().any(|&source| {
+                let (port, named) = port_keys(row, source, bindings);
+                let (device, _, _) = port;
+                endpoint(row, source).0.is_some_and(|index| {
+                    bindings.contests(device, index)
+                        || unindexed.shares(port, named)
+                        || unindexed.count((device, None, bindings.port_name(device, index))) > 0
+                })
+            })
+        })
+        .collect();
+    for (row, unproven) in rows.iter_mut().zip(unproven) {
+        row.telemetry_eligible &= !unproven;
+    }
+}
+
 fn interface_degrees(relations: &[RelationRow]) -> Vec<[u32; 2]> {
     let mut claims = PortClaims::default();
     for row in relations {
@@ -752,7 +812,7 @@ fn interface_degrees(relations: &[RelationRow]) -> Vec<[u32; 2]> {
             // inventory is incomplete and it cannot itself be measured.
             None if row.is_cable() || row.is_wireguard_peer() => &[true, false],
             None if row.is_external_egress() => &[true],
-            None => continue,
+            None => claim_sides(row),
         };
         for &source in sides {
             claims.add(claimed_port(row, source), None);

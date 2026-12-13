@@ -33,8 +33,8 @@ defmodule ServiceRadar.NetworkDiscovery.WorldBindingsTest do
     port(id, 11, "alias", "physical", %{interface_uid: "renamed"})
 
     assert Enum.sort(rows(id)) == [
-             {:ambiguous, id, "alias", "02:12:34:56:78:9a"},
-             {:ambiguous, id, "duplicate", "02:12:34:56:78:9a"},
+             {:ambiguous, id, 11, "alias", "02:12:34:56:78:9a"},
+             {:ambiguous, id, 11, "duplicate", "02:12:34:56:78:9a"},
              {:physical, id, 6, "en1", "02:12:34:56:78:9a"}
            ]
 
@@ -51,8 +51,8 @@ defmodule ServiceRadar.NetworkDiscovery.WorldBindingsTest do
     port(id, 22, "wg-old", "unknown", %{interface_uid: "renamed"})
 
     assert Enum.sort(rows(id)) == [
-             {:ambiguous, id, "wg-old", nil},
-             {:ambiguous, id, "wg-red", nil},
+             {:ambiguous, id, 22, "wg-old", nil},
+             {:ambiguous, id, 22, "wg-red", nil},
              {:tunnel, id, 19, "wg-red"},
              {:tunnel, id, 20, "wg-blue"}
            ]
@@ -63,7 +63,7 @@ defmodule ServiceRadar.NetworkDiscovery.WorldBindingsTest do
     port(id, 7, nil, "physical")
 
     assert Enum.sort(rows(id)) == [
-             {:ambiguous, id, "", "02:12:34:56:78:9a"},
+             {:ambiguous, id, nil, "", "02:12:34:56:78:9a"},
              {:physical, id, 6, "en1", "02:12:34:56:78:9a"}
            ]
   end
@@ -110,11 +110,12 @@ defmodule ServiceRadar.NetworkDiscovery.WorldBindingsTest do
 
     port(id, 48, "veth846i1", "virtual")
     port(id, 48, "renamed", "virtual", %{interface_uid: "renamed"})
-    assert rows(id) == [vm_row]
+    contested = List.duplicate({:ambiguous, id, 48, "", nil}, 2)
+    assert Enum.sort(rows(id)) == contested ++ [vm_row]
 
     nic(vm, "net5")
-    assert rows(id) == []
-    assert rows(id, DateTime.shift(@now, minute: 31)) == []
+    assert rows(id) == contested
+    assert rows(id, DateTime.shift(@now, minute: 31)) == contested
   end
 
   defp rows(id, now \\ @now) do

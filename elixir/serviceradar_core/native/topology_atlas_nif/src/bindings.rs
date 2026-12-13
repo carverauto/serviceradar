@@ -11,7 +11,7 @@ pub enum Binding {
     Physical(String, i32, String, Option<String>),
     Guest(String, i32, String, String),
     Tunnel(String, i32, String),
-    Ambiguous(String, String, Option<String>),
+    Ambiguous(String, Option<i32>, String, Option<String>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, NifUnitEnum)]
@@ -42,6 +42,10 @@ fn record<K: std::hash::Hash + Eq, V: Eq>(map: &mut HashMap<K, Option<V>>, key: 
             }
         })
         .or_insert(Some(value));
+}
+
+pub(crate) fn is_mac(value: &str) -> bool {
+    mac(value).is_some()
 }
 
 fn mac(value: &str) -> Option<u64> {
@@ -272,7 +276,9 @@ impl Bindings {
                 Binding::Physical(id, index, name, _)
                 | Binding::Tunnel(id, index, name)
                 | Binding::Guest(id, index, name, _) => (id, index, name),
-                Binding::Ambiguous(id, ..) if id.is_empty() => {
+                Binding::Ambiguous(id, index, ..)
+                    if id.is_empty() || index.is_some_and(|index| index <= 0) =>
+                {
                     return Err("invalid interface binding".into());
                 }
                 Binding::Ambiguous(..) => continue,
@@ -304,8 +310,11 @@ impl Bindings {
                     record(&mut ports.by_guest, guest, (index, name));
                 }
                 // A port without a usable identity still competes for its keys.
-                Binding::Ambiguous(id, name, address) => {
+                Binding::Ambiguous(id, index, name, address) => {
                     let ports = self.0.entry(id).or_default();
+                    if let Some(index) = index {
+                        ports.physical.insert(index, None);
+                    }
                     ports.tunnels.insert(name.clone(), None);
                     ports.by_name.insert(name, None);
                     if let Some(key) = address.as_deref().and_then(mac) {
@@ -383,6 +392,17 @@ impl Bindings {
             }
         }
         conflicts
+    }
+
+    /// An index absent from inventory is unknown, not contested.
+    pub(crate) fn contests(&self, id: &str, index: i32) -> bool {
+        self.0
+            .get(id)
+            .is_some_and(|ports| ports.physical.get(&index) == Some(&None))
+    }
+
+    pub(crate) fn port_name(&self, id: &str, index: i32) -> Option<&str> {
+        self.port(id, index).map(|(name, _)| name.as_str())
     }
 
     fn port(&self, id: &str, index: i32) -> Option<&(String, Option<u64>)> {

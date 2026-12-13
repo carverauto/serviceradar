@@ -56,6 +56,18 @@ Preserve logical evidence through publication and restart.
 An interface index with several owners cannot be bound. It still competes
 for its hardware address, name and guest port, so dropping it cannot make
 another interface look unique.
+Inventory reports every such index. A link that identifies a port it would
+be measured on by a contested index is withheld whole, whatever its other
+end resolves to and even when the graph already marked it eligible. An index
+that inventory does not list, or that belongs to one unnamed port, is not
+contested.
+
+Internal links compete with each other on the same terms. After coalescing,
+the published degree counts every current claim that has an index, granted or
+not. A link that identifies its port only by name has no index to count, so
+any other link measured on that port is withheld instead. A second report of
+the same link between the same ports is one claim. A name never grants a
+measurement, and the unverified switch side of an attachment claims nothing.
 
 Select human-readable names before addresses. When a discovery source
 put an IP literal in a name field, apply the shared inventory address

@@ -5,8 +5,8 @@ defmodule ServiceRadar.NetworkDiscovery.WorldBindings do
   Read the control-plane inventory at one statement snapshot. Include every
   candidate before checking uniqueness so filtering an inactive port cannot
   turn a multi-NIC guest into a single-NIC guest. A port whose index has more
-  than one owner cannot be bound, but it still competes for its name and
-  hardware address. Device IDs and host IDs are authoritative. Display labels,
+  than one owner cannot be bound or measured, but it still competes for its
+  name and hardware address. An unnamed port reports no contested index. Device IDs and host IDs are authoritative. Display labels,
   IP addresses and VM numbers alone are not.
   """
 
@@ -73,10 +73,11 @@ defmodule ServiceRadar.NetworkDiscovery.WorldBindings do
   FROM ports
   WHERE owners = 1 AND tunnel
   UNION ALL
-  SELECT 'ambiguous', device_id, if_index, if_name,
+  SELECT 'ambiguous', device_id, CASE WHEN owners > 1 THEN if_index END,
+         CASE WHEN physical OR tunnel THEN if_name ELSE '' END,
          CASE WHEN physical THEN if_phys_address END
   FROM ports
-  WHERE (owners > 1 AND (physical OR tunnel)) OR (physical AND if_name = '')
+  WHERE owners > 1 OR (physical AND if_name = '')
   UNION ALL
   SELECT 'guest', device_id, if_index, if_name, guest
   FROM guest_ports
@@ -107,8 +108,8 @@ defmodule ServiceRadar.NetworkDiscovery.WorldBindings do
 
   defp decode_binding(["tunnel", device, index, name, nil]), do: {:tunnel, device, index, name}
 
-  defp decode_binding(["ambiguous", device, _index, name, address]),
-    do: {:ambiguous, device, name, address}
+  defp decode_binding(["ambiguous", device, index, name, address]),
+    do: {:ambiguous, device, index, name, address}
 
   defp decode_binding(["guest", host, index, name, guest]), do: {:guest, host, index, name, guest}
 end

@@ -4668,8 +4668,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
 
       query
       |> Repo.all()
-      |> Enum.filter(&canonical_topology_uid?(normalize_string(&1.uid)))
-      |> Enum.reduce(index, &index_client_owner(&2, &1))
+      |> index_client_owners(index)
     end
   rescue
     e ->
@@ -4765,7 +4764,6 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
         |> put_topology_index_entry(:uid_to_uid, uid)
         |> put_topology_index_entry(:ip_to_uid, ip, uid)
         |> put_topology_index_entry(:mac_to_uid, mac, uid)
-        |> index_client_owner(row)
         |> put_topology_name_entries(name_candidates, uid)
       else
         acc
@@ -4775,6 +4773,13 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
 
   # Registered identifiers stay authoritative within their own partition.
   # Column claims that conflict remain ambiguous across duplicate rows.
+  @doc false
+  def index_client_owners(rows, index) do
+    rows
+    |> Enum.filter(&canonical_topology_uid?(normalize_string(&1.uid)))
+    |> Enum.reduce(index, &index_client_owner(&2, &1))
+  end
+
   defp index_client_owner(index, row) do
     uid = normalize_string(row.uid)
     ip = normalize_string(row.ip)

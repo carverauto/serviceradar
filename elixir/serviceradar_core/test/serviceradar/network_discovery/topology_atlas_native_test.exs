@@ -12,7 +12,8 @@ defmodule ServiceRadar.TopologyAtlasNativeTest do
       {:guest, "host", 37, "tap121i0", "guest"},
       {:physical, "host", 9, "uplink", nil},
       {:tunnel, "host", 11, "wg-blue"},
-      {:ambiguous, "host", "lan0", nil}
+      {:ambiguous, "host", 12, "lan0", nil},
+      {:ambiguous, "host", nil, "", nil}
     ]
 
     assert :ok = TopologyAtlas.add_bindings(builder, bindings)

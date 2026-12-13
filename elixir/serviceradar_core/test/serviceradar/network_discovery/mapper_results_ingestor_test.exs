@@ -1174,7 +1174,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestorTest do
 
       for rows <- [[older, current, other], [other, current, older, current]],
           source <- ["unifi-api-wireless-client", "unifi-api-wired-client"] do
-        index = MapperResultsIngestor.build_topology_device_index_maps(rows)
+        index = claimed_index(rows)
         record = %{observation | metadata: %{"source" => source}}
         [first] = MapperResultsIngestor.resolve_topology_records([record], index)
         [second] = MapperResultsIngestor.resolve_topology_records([first], index)
@@ -1191,6 +1191,21 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestorTest do
       end
     end
 
+    test "the ownership lookup decides the client whichever rows the general lookup saw", ctx do
+      %{older: older, current: current, observation: observation} = ctx
+
+      for general <- [[older], [current], [older, current], []] do
+        index = MapperResultsIngestor.build_topology_device_index_maps(general)
+        index = MapperResultsIngestor.index_client_owners([older, current], index)
+        unknown = %{observation | neighbor_mgmt_addr: "192.0.2.99"}
+
+        assert [current.uid, nil] ==
+                 [observation, unknown]
+                 |> MapperResultsIngestor.resolve_topology_records(index)
+                 |> Enum.map(& &1.neighbor_device_id)
+      end
+    end
+
     test "does not promote an ambiguous client or fall through to its name or IP", ctx do
       %{older: older, current: current, observation: observation} = ctx
       duplicate = %{current | uid: "sr:second-claim"}
@@ -1204,7 +1219,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestorTest do
             {[older, current],
              put_in(observation, [:metadata, "confidence_reason"], "cross_device_arp_fdb_join")}
           ] do
-        index = MapperResultsIngestor.build_topology_device_index_maps(rows)
+        index = claimed_index(rows)
         [resolved] = MapperResultsIngestor.resolve_topology_records([record], index)
         assert is_nil(resolved.neighbor_device_id)
         assert resolved.local_device_id == observation.local_device_id
@@ -1233,7 +1248,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestorTest do
               {older.ip, older.uid},
               {"192.0.2.99", nil}
             ] do
-          index = MapperResultsIngestor.build_topology_device_index_maps(rows)
+          index = claimed_index(rows)
           record = %{observation | neighbor_mgmt_addr: address}
           [resolved] = MapperResultsIngestor.resolve_topology_records([record], index)
           assert resolved.neighbor_device_id == owner
@@ -1263,7 +1278,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestorTest do
           |> MapperResultsIngestor.merge_client_owner_index(records)
         end)
 
-      known = MapperResultsIngestor.build_topology_device_index_maps([older, current])
+      known = claimed_index([older, current])
 
       for index <- [
             MapperResultsIngestor.build_topology_device_index_maps([current], unregistered),
@@ -1333,7 +1348,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestorTest do
         client_owners: %{"02ABCF152111" => %{{:registered, "example"} => "sr:registered"}}
       }
 
-      index = MapperResultsIngestor.build_topology_device_index_maps([older, current], base)
+      index = claimed_index([older, current], base)
       explicit = %{observation | neighbor_device_id: "sr:explicit"}
 
       [registered, supplied] =
@@ -1881,6 +1896,15 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestorTest do
       assert {:ok, nil} =
                MapperResultsIngestor.find_device_uid_by_alias("192.0.2.255/24", "default", nil)
     end
+  end
+
+  defp claimed_index(rows, base \\ nil) do
+    index =
+      if base,
+        do: MapperResultsIngestor.build_topology_device_index_maps(rows, base),
+        else: MapperResultsIngestor.build_topology_device_index_maps(rows)
+
+    MapperResultsIngestor.index_client_owners(rows, index)
   end
 
   defp without_database(fun) do

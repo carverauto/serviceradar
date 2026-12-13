@@ -2564,7 +2564,8 @@ fn an_ambiguous_port_still_competes_for_its_address_and_name() {
     let (switch, host) = ("sw.example.test", "compute.example.test");
     let address = "02:12:34:56:78:9a";
     let nic = || Binding::Physical(host.into(), 6, "lan0".into(), Some(address.into()));
-    let rival = |mac: &str| Binding::Ambiguous(host.into(), "lan1".into(), Some(mac.to_owned()));
+    let rival =
+        |mac: &str| Binding::Ambiguous(host.into(), None, "lan1".into(), Some(mac.to_owned()));
     let build = |inventory: Vec<Binding>| {
         let graph = graph_pair(
             switch,
@@ -2594,7 +2595,7 @@ fn an_ambiguous_port_still_competes_for_its_address_and_name() {
         builder
             .add_bindings(vec![
                 Binding::Physical(EXT_EDGE.into(), 2, "eth0".into(), None),
-                Binding::Ambiguous(EXT_EDGE.into(), name.into(), None),
+                Binding::Ambiguous(EXT_EDGE.into(), Some(5), name.into(), None),
             ])
             .unwrap();
         let published = builder
@@ -3302,4 +3303,239 @@ fn a_drawn_egress_and_an_internal_link_never_both_measure_one_port() {
             );
         }
     }
+}
+
+fn measured_ends(world: &crate::model::WorldState) -> Vec<(String, [bool; 2])> {
+    // WorldFlow measures an allowed end of a granted row when its degree is one.
+    world
+        .relations
+        .iter()
+        .zip(&world.interface_degrees)
+        .map(|(row, degrees)| {
+            let allowed = match row.dedicated_endpoint() {
+                Some(Side::Both) => [true, true],
+                Some(Side::Source) => [true, false],
+                Some(Side::Target) => [false, true],
+                None => [row.kind == "CANONICAL_TOPOLOGY"; 2],
+            };
+            let indexed = [row.source_if_index, row.target_if_index].map(|v| v.is_some());
+            let ends = [0, 1]
+                .map(|i| row.telemetry_eligible && allowed[i] && indexed[i] && degrees[i] == 1);
+            (row.relation_id.clone(), ends)
+        })
+        .collect()
+}
+
+#[test]
+fn an_index_with_several_owners_is_never_measured_from_any_evidence() {
+    let (a, b) = ("ochre.example.test", "jade.example.test");
+    let (left, right) = ("02:00:00:00:89:11", "02:00:00:00:89:17");
+    let contested = |index, name: &str| Binding::Ambiguous(a.into(), index, name.into(), None);
+    let remote = || Binding::Physical(b.into(), 17, "north".into(), Some(right.into()));
+    let build = |edges: Vec<NeighbourhoodEdge>, pages: Vec<Vec<Binding>>| {
+        let mut builder = Builder::new("synthetic-layout".into(), 16).unwrap();
+        for page in pages {
+            builder.add_bindings(page).unwrap();
+        }
+        let published = builder.reconcile(graph_pair(a, b, edges)).unwrap();
+        let cold = imported(&published).finish().unwrap();
+        assert_eq!(cold.relations, published.world.relations);
+        assert_eq!(cold.interface_degrees, published.world.interface_degrees);
+        measured_ends(&cold)
+            .into_iter()
+            .map(|(_, ends)| ends)
+            .collect::<Vec<_>>()
+    };
+    let cable = |id: &str, near: (i32, &'static str), upstream, reversed| {
+        let mut ends = [(a, near.0, near.1), (b, 0, right)];
+        if reversed {
+            ends.reverse();
+        }
+        view_edge(
+            "CANONICAL_TOPOLOGY",
+            id,
+            ends[0],
+            ends[1],
+            "direct-physical",
+            upstream,
+        )
+    };
+    let owners = || vec![contested(Some(11), "east"), contested(Some(11), "west")];
+    for (upstream, reversed) in [(false, false), (true, false), (false, true), (true, true)] {
+        let row = || vec![cable("cable", (11, ""), upstream, reversed)];
+        for pages in [
+            vec![owners(), vec![remote()]],
+            vec![vec![remote()], owners()],
+        ] {
+            assert_eq!(build(row(), pages), [[false; 2]], "{upstream} {reversed}");
+        }
+        let unnamed = vec![vec![contested(None, ""), remote()]];
+        assert_eq!(build(row(), unnamed), [[true; 2]], "{upstream} {reversed}");
+    }
+    assert_eq!(
+        build(
+            vec![cable("cable", (11, ""), true, false)],
+            vec![owners(), vec![contested(None, ""), remote()]]
+        ),
+        [[false; 2]]
+    );
+    for [indexed, partial] in [["first", "second"], ["second", "first"]] {
+        let reports = || {
+            vec![
+                cable(indexed, (11, "east"), true, false),
+                cable(partial, (0, "east"), true, true),
+            ]
+        };
+        assert_eq!(
+            build(reports(), vec![vec![remote()], owners()]),
+            [[false; 2]]
+        );
+        assert_eq!(build(reports(), vec![vec![remote()]]), [[true; 2]]);
+    }
+
+    let nic = |index| Binding::Physical(a.into(), index, "east".into(), Some(left.into()));
+    let guest = || Binding::Guest(a.into(), 11, "tap7".into(), b.into());
+    let attachment =
+        |kind, class, name| view_edge(kind, "link", (b, 3, ""), (a, 0, name), class, false);
+    for (link, binding) in [
+        (
+            attachment("ATTACHED_TO", "direct-physical", left),
+            &(|| nic(11)) as &dyn Fn() -> Binding,
+        ),
+        (attachment("HOSTED_ON", "hosted-virtual", ""), &guest),
+    ] {
+        for (rival, measured) in [(12, true), (11, false)] {
+            for reversed in [false, true] {
+                let mut pages = vec![vec![binding()], vec![contested(Some(rival), "other")]];
+                if reversed {
+                    pages.reverse();
+                }
+                assert_eq!(build(vec![link.clone()], pages), [[false, measured]]);
+            }
+        }
+    }
+
+    let invalid = Builder::new("synthetic-layout".into(), 16)
+        .unwrap()
+        .add_bindings(vec![contested(Some(0), "east")]);
+    assert!(invalid.is_err());
+}
+
+#[test]
+fn internal_links_never_both_claim_a_port_that_one_of_them_only_names() {
+    let [first, second, host] = [
+        "ochre.example.test",
+        "jade.example.test",
+        "compute.example.test",
+    ];
+    let address = "02:00:00:00:90:07";
+    type End = (&'static str, i32, &'static str);
+    let attachment = |id, from: End, index, name| {
+        view_edge(
+            "ATTACHED_TO",
+            id,
+            from,
+            (host, index, name),
+            "direct-physical",
+            false,
+        )
+    };
+    let cable = |id, from: End, index, name, reversed| {
+        let mut ends = [from, (host, index, name)];
+        if reversed {
+            ends.reverse();
+        }
+        view_edge(
+            "CANONICAL_TOPOLOGY",
+            id,
+            ends[0],
+            ends[1],
+            "direct-physical",
+            true,
+        )
+    };
+    let build = |edges: Vec<NeighbourhoodEdge>| {
+        let view = TopologyView::new(
+            [first, second, host]
+                .map(|id| canonical_device(id, id))
+                .into(),
+            edges,
+        );
+        let mut builder = Builder::new("synthetic-layout".into(), 16).unwrap();
+        builder
+            .add_bindings(vec![
+                Binding::Physical(host.into(), 7, "eth0".into(), Some(address.into())),
+                Binding::Physical(host.into(), 8, "eth1".into(), None),
+            ])
+            .unwrap();
+        let published = builder
+            .reconcile(SourceGraph::from_view(view).unwrap())
+            .unwrap();
+        let cold = imported(&published).finish().unwrap();
+        assert_eq!(cold.relations, published.world.relations);
+        assert_eq!(cold.interface_degrees, published.world.interface_degrees);
+        measured_ends(&cold)
+    };
+    let of = |measured: &[(String, [bool; 2])], id: &str| {
+        measured.iter().find(|(key, _)| key == id).unwrap().1
+    };
+
+    let bound = |id| attachment(id, (first, 3, "p3"), 0, address);
+    for [id, rival] in [["a", "b"], ["b", "a"]] {
+        for (index, name, measured) in [
+            (0, "eth0", false),
+            (7, "", false),
+            (7, "eth0", false),
+            (0, "eth1", true),
+            (8, "", true),
+            (0, "", true),
+        ] {
+            let links = build(vec![
+                bound(id),
+                attachment(rival, (second, 4, "p4"), index, name),
+            ]);
+            assert_eq!(links.len(), 2);
+            assert_eq!(of(&links, id), [false, measured], "{index} {name}");
+            assert_eq!(of(&links, rival), [false; 2], "{index} {name}");
+            for reversed in [false, true] {
+                let links = build(vec![
+                    bound(id),
+                    cable(rival, (second, 4, "p4"), index, name, reversed),
+                ]);
+                assert_eq!(links.len(), 2);
+                assert_eq!(of(&links, id), [false, measured], "{index} {name}");
+                let [near, far] = of(&links, rival);
+                let (switch_end, host_end) = if reversed { (far, near) } else { (near, far) };
+                assert!(switch_end, "{index} {name}");
+                assert_eq!(host_end, index == 8, "{index} {name}");
+            }
+        }
+    }
+
+    let explicit = || cable("cable", (second, 4, "p4"), 7, "", false);
+    assert_eq!(of(&build(vec![explicit()]), "cable"), [true, true]);
+    let named = attachment("named", (first, 3, "p3"), 0, "eth0");
+    let links = build(vec![explicit(), named]);
+    assert!(links.iter().all(|(_, ends)| !ends[1]));
+
+    let coalesced = build(vec![bound("a"), attachment("b", (first, 3, ""), 7, "eth0")]);
+    assert_eq!(coalesced, [("a".to_owned(), [false, true])]);
+    let repeated = build(vec![
+        bound("a"),
+        attachment("b", (first, 3, "p3"), 0, "eth0"),
+    ]);
+    assert_eq!(repeated.len(), 2);
+    assert_eq!(of(&repeated, "a"), [false, true]);
+
+    let trunk = attachment("access", (second, 4, "p4"), 0, "eth1");
+    let links = build(vec![explicit(), trunk]);
+    assert_eq!(of(&links, "cable"), [true, true]);
+
+    let chassis = "02:00:00:00:90:99";
+    let links = build(vec![
+        cable("one", (first, 3, chassis), 7, "", false),
+        cable("two", (first, 0, chassis), 8, "", false),
+    ]);
+    assert_eq!(of(&links, "one"), [true, true]);
+    assert_eq!(of(&links, "two"), [false, true]);
 }
