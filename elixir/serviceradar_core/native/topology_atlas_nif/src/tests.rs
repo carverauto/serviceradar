@@ -4259,8 +4259,9 @@ fn a_coalesced_tunnel_report_still_claims_the_interface_it_names() {
     let blue = (21, "wg-blue");
     // Each granted hub port, with the links claiming its hub end and its far end.
     type Grants = Vec<(i32, [u32; 2])>;
+    type Case = (Vec<(i32, &'static str)>, i32, Grants, [bool; 2]);
     let exclusive = || vec![(21, [1, 1]), (22, [1, 1])];
-    let cases: [(Vec<(i32, &str)>, i32, Grants, [bool; 2]); 7] = [
+    let cases: [Case; 7] = [
         (vec![blue], 34, exclusive(), [true, true]),
         (
             vec![blue],
@@ -4448,6 +4449,130 @@ fn an_egress_index_no_port_can_have_never_matches_by_name_alone() {
         for rival in [Rival::Cable, Rival::Wan] {
             let (_, eth0, eth1) = build(index, rival);
             assert_eq!((eth0, eth1), (0, true), "{index:?} {rival:?}");
+        }
+    }
+}
+
+#[test]
+fn an_egress_name_with_several_owners_withholds_internal_links_on_each() {
+    use dgraph_topology::EgressClaim;
+
+    let [one, two] = ["peer-1.example.test", "peer-2.example.test"];
+    let [address, other] = ["02:00:00:00:95:12", "02:00:00:00:95:13"];
+    let unindexed = || Binding::Ambiguous(EXT_EDGE.into(), None, "eth0".into(), Some(other.into()));
+    let indexed = || Binding::Physical(EXT_EDGE.into(), 5, "eth0".into(), Some(other.into()));
+    let links = || {
+        let cable = |from, to| {
+            view_edge(
+                "CANONICAL_TOPOLOGY",
+                "link",
+                from,
+                to,
+                "direct-physical",
+                true,
+            )
+        };
+        [
+            cable((EXT_EDGE, 2, ""), (one, 9, "p9")),
+            cable((one, 9, "p9"), (EXT_EDGE, 2, "")),
+            view_edge(
+                "ATTACHED_TO",
+                "link",
+                (one, 9, "p9"),
+                (EXT_EDGE, 0, address),
+                "direct-physical",
+                false,
+            ),
+        ]
+    };
+    // Whether the router end of the link on port 2 and of the cable on port 4
+    // are measured.
+    let build = |link: NeighbourhoodEdge, rival, wan: Option<(&str, Option<i64>)>, drawn| {
+        let mut claims = BTreeSet::new();
+        let mut display = None;
+        if let Some((name, index)) = wan {
+            let target = if drawn { "asn:64512" } else { "asn:64999" };
+            claims.insert(EgressClaim {
+                src_id: EXT_EDGE.into(),
+                dst_id: target.into(),
+                if_name: Some(name.into()),
+                if_index: index,
+            });
+            if drawn {
+                let (_, mut egress) = egress_view();
+                egress.edges.truncate(1);
+                egress.edges[0].if_name = Some(name.into());
+                egress.edges[0].if_index = index;
+                egress.claims = claims.clone();
+                display = Some(egress);
+            }
+        }
+        let spare = view_edge(
+            "CANONICAL_TOPOLOGY",
+            "spare",
+            (EXT_EDGE, 4, ""),
+            (two, 9, "p9"),
+            "direct-physical",
+            true,
+        );
+        let view = TopologyView::new(
+            [EXT_EDGE, one, two]
+                .map(|id| canonical_device(id, id))
+                .into(),
+            vec![link, spare],
+        )
+        .with_egress_claims(claims);
+        let mut builder = Builder::new("synthetic-layout".into(), 16).unwrap();
+        builder
+            .add_bindings(vec![
+                Binding::Physical(EXT_EDGE.into(), 2, "eth0".into(), Some(address.into())),
+                Binding::Physical(EXT_EDGE.into(), 4, "eth2".into(), None),
+                rival,
+            ])
+            .unwrap();
+        let published = builder
+            .reconcile(SourceGraph::from_view_with_egress(view, display).unwrap())
+            .unwrap();
+        let cold = imported(&published).finish().unwrap();
+        assert_eq!(cold.relations, published.world.relations);
+        assert_eq!(cold.interface_degrees, published.world.interface_degrees);
+        let ends = measured_ends(&cold);
+        assert!(ends
+            .iter()
+            .all(|(id, ends)| !id.starts_with("ext:") || *ends == [false; 2]));
+        ["link", "spare"].map(|id| {
+            let at = ends.iter().position(|(key, _)| key == id).unwrap();
+            ends[at].1[usize::from(cold.relations[at].source_id != EXT_EDGE)]
+        })
+    };
+    for link in links() {
+        assert_eq!(build(link, unindexed(), None, false), [true; 2]);
+    }
+    for drawn in [false, true] {
+        for link in links() {
+            for index in [None, Some(0), Some(9)] {
+                assert_eq!(
+                    build(link.clone(), unindexed(), Some(("eth0", index)), drawn),
+                    [false, true],
+                    "{index:?} {drawn}"
+                );
+            }
+            assert_eq!(
+                build(link.clone(), indexed(), Some(("eth0", None)), drawn),
+                [false, true],
+                "{drawn}"
+            );
+            // Inventory confirms the WAN is on the other port of that name.
+            assert_eq!(
+                build(link.clone(), indexed(), Some(("eth0", Some(5))), drawn),
+                [true; 2],
+                "{drawn}"
+            );
+            assert_eq!(
+                build(link, unindexed(), Some(("eth9", None)), drawn),
+                [true; 2],
+                "{drawn}"
+            );
         }
     }
 }

@@ -378,7 +378,8 @@ impl Builder {
         let external_devices = graph.external_devices;
         let mut external_relations: Vec<RelationRow> =
             graph.external_relations.into_values().collect();
-        let (egress, hidden) = egress_ports(&graph.egress_claims, &external_relations, &bindings);
+        let (egress, hidden, unplaced) =
+            egress_ports(&graph.egress_claims, &external_relations, &bindings);
         for row in &mut external_relations {
             if !graph.invalid_egress.contains(&row.relation_id) {
                 bindings.apply(row);
@@ -397,17 +398,21 @@ impl Builder {
         for row in &mut internal_relations {
             let shared = claim_sides(row).iter().any(|&source| {
                 let (port, named) = port_keys(row, source, &bindings);
+                let (device, index, _) = port;
+                let name = index.and_then(|index| bindings.port_name(device, index));
                 // The published degree shows a drawn link only by this key.
                 let counted =
                     endpoint(row, source).0.is_none() || drawn.count(claimed_port(row, source)) > 0;
-                hidden.shares(port, named) || (!counted && egress.shares(port, named))
+                hidden.shares(port, named)
+                    || (!counted && egress.shares(port, named))
+                    || name.is_some_and(|name| unplaced.contains(&(device, name)))
             });
             if shared {
                 row.telemetry_eligible = false;
                 conflicts.insert(row.relation_id.clone());
             }
         }
-        drop((egress, hidden, drawn));
+        drop((egress, hidden, unplaced, drawn));
         let mut internal = PortClaims::default();
         for row in &internal_relations {
             for &source in claim_sides(row) {
@@ -688,13 +693,14 @@ fn claimed_port(row: &RelationRow, source: bool) -> PortKey<'_> {
     (device, index, name.filter(|_| named))
 }
 
-// Claims on every egress port, then those of targets Atlas never draws. A drawn
-// target already counts toward the published degree of its port.
+// Claims on every egress port, then those of targets Atlas never draws, then the
+// names that inventory cannot place on one port. A drawn target already counts
+// toward the published degree of its port.
 fn egress_ports<'a>(
     claims: &'a BTreeSet<EgressClaim>,
     drawn: &[RelationRow],
     bindings: &Bindings,
-) -> (PortClaims<'a>, PortClaims<'a>) {
+) -> (PortClaims<'a>, PortClaims<'a>, HashSet<(&'a str, &'a str)>) {
     let drawn: HashSet<_> = drawn
         .iter()
         .map(|row| {
@@ -706,6 +712,7 @@ fn egress_ports<'a>(
         })
         .collect();
     let (mut all, mut hidden) = (PortClaims::default(), PortClaims::default());
+    let mut unplaced = HashSet::new();
     for claim in claims {
         let device = claim.src_id.as_str();
         let name = claim
@@ -717,13 +724,17 @@ fn egress_ports<'a>(
             .and_then(|v| i32::try_from(v).ok())
             .and_then(positive);
         let named = name.and_then(|name| bindings.named_port(device, name));
+        let placed = index.and_then(|index| bindings.port_name(device, index));
+        if let Some(name) = name.filter(|_| named.is_none() && placed != name) {
+            unplaced.insert((device, name));
+        }
         let (port, named) = resolve_keys((device, index, name), named);
         all.add(port, named);
         if !drawn.contains(&(device, claim.dst_id.as_str(), (index, name))) {
             hidden.add(port, named);
         }
     }
-    (all, hidden)
+    (all, hidden, unplaced)
 }
 
 // Inventory supplies a missing index. A name that belongs to another port

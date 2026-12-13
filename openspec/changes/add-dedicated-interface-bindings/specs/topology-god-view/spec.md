@@ -29,6 +29,7 @@ changes SHALL NOT require a new layout.
 - **AND** multiple upstream links sharing the interface SHALL remain unmeasured
 - **AND** no external link SHALL be measured when the external read was truncated
 - **AND** a current egress to a target that is not drawn SHALL count as sharing the interface
+- **AND** an egress name that inventory cannot place on one interface SHALL withhold internal links on every interface with that name
 
 #### Scenario: A restart reloads the published world
 - **WHEN** the accepted world is reloaded without a topology read

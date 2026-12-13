@@ -50,12 +50,13 @@ defmodule ServiceRadar.NetworkDiscovery.WorldBindingsTest do
     port(id, 22, "wg-red", "unknown")
     port(id, 22, "wg-old", "unknown", %{interface_uid: "renamed"})
 
-    assert Enum.sort(rows(id)) == [
-             {:ambiguous, id, 22, "wg-old", nil},
-             {:ambiguous, id, 22, "wg-red", nil},
-             {:tunnel, id, 19, "wg-red"},
-             {:tunnel, id, 20, "wg-blue"}
-           ]
+    assert Enum.sort(rows(id)) ==
+             Enum.sort([
+               {:ambiguous, id, 22, "wg-old", nil},
+               {:ambiguous, id, 22, "wg-red", nil},
+               {:tunnel, id, 19, "wg-red"},
+               {:tunnel, id, 20, "wg-blue"}
+             ])
   end
 
   test "an active physical port without a name still reports its address as contested", %{id: id} do
@@ -81,7 +82,7 @@ defmodule ServiceRadar.NetworkDiscovery.WorldBindingsTest do
     unindexed.("old", "physical", %{timestamp: DateTime.shift(@now, day: -2)})
     unindexed.("br0", "physical", %{})
     unindexed.("lo", "loopback", %{})
-    assert Enum.sort(rows(id)) == usable
+    assert Enum.sort(rows(id)) == Enum.sort(usable)
 
     competitors =
       for {index, name} <- [{nil, "en2"}, {0, "en3"}, {-1, "en4"}, {2_147_483_648, "en5"}] do
@@ -92,7 +93,7 @@ defmodule ServiceRadar.NetworkDiscovery.WorldBindingsTest do
     unindexed.("wg-red", "unknown", %{})
 
     assert Enum.sort(rows(id)) ==
-             competitors ++ [{:ambiguous, id, nil, "wg-red", nil}] ++ usable
+             Enum.sort(competitors ++ [{:ambiguous, id, nil, "wg-red", nil}] ++ usable)
   end
 
   test "only the sole configured NIC of a running guest on its own host may supply a port", %{
